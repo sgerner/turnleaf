@@ -16,8 +16,11 @@ permissions:
 jobs:
   build-release-apk:
     if: >-
-      github.event_name == 'workflow_dispatch' ||
-      github.ref_type == 'tag'
+      (github.event_name == 'workflow_dispatch' &&
+       github.ref == 'refs/heads/master') ||
+      (github.event_name == 'push' &&
+       github.ref_type == 'tag' &&
+       startsWith(github.ref, 'refs/tags/v'))
     runs-on: ubuntu-latest
     timeout-minutes: 35
     permissions:
@@ -28,12 +31,14 @@ jobs:
       TESTED_REVISION: ${{ github.sha }}
     outputs:
       already_released: ${{ steps.release_preflight.outputs.already_released }}
+      should_release: ${{ steps.release_check.outputs.should_release }}
       release_tag: ${{ steps.release_version.outputs.release_tag }}
       version_base: ${{ steps.release_version.outputs.version_base }}
       version_code: ${{ steps.release_version.outputs.version_code }}
       version_name: ${{ steps.release_version.outputs.version_name }}
       tested_revision: ${{ steps.release_version.outputs.tested_revision }}
       apk_sha256: ${{ steps.stage_release.outputs.apk_sha256 }}
+      bundle_sha256: ${{ steps.stage_bundle.outputs.bundle_sha256 }}
       notes_sha256: ${{ steps.stage_release.outputs.notes_sha256 }}
       min_sdk_version: ${{ steps.stage_release.outputs.min_sdk_version }}
 
@@ -42,6 +47,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ env.TESTED_REVISION }}
+          fetch-depth: 0
 
       - name: Confirm release revision is current master
         env:
@@ -69,8 +75,18 @@ jobs:
           node-version: 22
           cache: npm
 
-      - name: Set up Java
+      - name: Check shipping release inputs
         if: steps.release_preflight.outputs.already_released != 'true'
+        id: release_check
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          GITHUB_EVENT_NAME: ${{ github.event_name }}
+          TESTED_REVISION: ${{ env.TESTED_REVISION }}
+        run: npm run release:check
+
+      - name: Set up Java
+        if: steps.release_preflight.outputs.already_released != 'true' && steps.release_check.outputs.should_release == 'true'
         uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: temurin
@@ -78,15 +94,15 @@ jobs:
           cache: gradle
 
       - name: Set up Android SDK
-        if: steps.release_preflight.outputs.already_released != 'true'
+        if: steps.release_preflight.outputs.already_released != 'true' && steps.release_check.outputs.should_release == 'true'
         uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4.0.4
 
       - name: Install dependencies
-        if: steps.release_preflight.outputs.already_released != 'true'
+        if: steps.release_preflight.outputs.already_released != 'true' && steps.release_check.outputs.should_release == 'true'
         run: npm ci
 
       - name: Derive release version
-        if: steps.release_preflight.outputs.already_released != 'true'
+        if: steps.release_preflight.outputs.already_released != 'true' && steps.release_check.outputs.should_release == 'true'
         id: release_version
         run: |
           set -eu
@@ -114,27 +130,31 @@ jobs:
           echo "tested_revision=${TESTED_REVISION}" >> "$GITHUB_OUTPUT"
 
       - name: Finalize release notes
-        if: steps.release_preflight.outputs.already_released != 'true'
+        if: steps.release_preflight.outputs.already_released != 'true' && steps.release_check.outputs.should_release == 'true' && github.event_name == 'workflow_dispatch'
         run: npm run release:finalize
 
+      - name: Validate release notes
+        if: steps.release_preflight.outputs.already_released != 'true' && steps.release_check.outputs.should_release == 'true'
+        run: npm run --silent release:notes > /dev/null
+
       - name: Run release quality gates
-        if: steps.release_preflight.outputs.already_released != 'true'
+        if: steps.release_preflight.outputs.already_released != 'true' && steps.release_check.outputs.should_release == 'true'
         run: npm run verify
 
       - name: Build debug APK for manual release journey
-        if: steps.release_preflight.outputs.already_released != 'true' && github.event_name == 'workflow_dispatch'
+        if: steps.release_preflight.outputs.already_released != 'true' && steps.release_check.outputs.should_release == 'true' && github.event_name == 'workflow_dispatch'
         env:
           TURNLEAF_REUSE_WEB_BUILD: 'true'
         run: npm run android:debug
 
       - name: Run Android lint for manual release
-        if: steps.release_preflight.outputs.already_released != 'true' && github.event_name == 'workflow_dispatch'
+        if: steps.release_preflight.outputs.already_released != 'true' && steps.release_check.outputs.should_release == 'true' && github.event_name == 'workflow_dispatch'
         env:
           TURNLEAF_REUSE_WEB_BUILD: 'true'
         run: npm run android:lint
 
       - name: Enable emulator hardware acceleration
-        if: steps.release_preflight.outputs.already_released != 'true'
+        if: steps.release_preflight.outputs.already_released != 'true' && steps.release_check.outputs.should_release == 'true'
         run: |
           if [ -c /dev/kvm ]; then
             sudo chgrp "$(id -gn)" /dev/kvm
@@ -142,7 +162,7 @@ jobs:
           fi
 
       - name: Cache Android AVD snapshot
-        if: steps.release_preflight.outputs.already_released != 'true'
+        if: steps.release_preflight.outputs.already_released != 'true' && steps.release_check.outputs.should_release == 'true'
         id: avd-cache
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -152,7 +172,7 @@ jobs:
           key: avd-${{ runner.os }}-api-36-google_apis-x86_64-pixel_6-v1
 
       - name: Create AVD and generate snapshot for caching
-        if: steps.release_preflight.outputs.already_released != 'true' && steps.avd-cache.outputs.cache-hit != 'true'
+        if: steps.release_preflight.outputs.already_released != 'true' && steps.release_check.outputs.should_release == 'true' && steps.avd-cache.outputs.cache-hit != 'true'
         uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
         with:
           api-level: 36
@@ -166,7 +186,7 @@ jobs:
           script: echo "Generated AVD snapshot for caching."
 
       - name: Verify manually dispatched revision with reading journey
-        if: steps.release_preflight.outputs.already_released != 'true' && github.event_name == 'workflow_dispatch'
+        if: steps.release_preflight.outputs.already_released != 'true' && steps.release_check.outputs.should_release == 'true' && github.event_name == 'workflow_dispatch'
         uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
         with:
           api-level: 36
@@ -180,7 +200,7 @@ jobs:
           script: npm run android:journey
 
       - name: Confirm release revision is current before signing
-        if: steps.release_preflight.outputs.already_released != 'true'
+        if: steps.release_preflight.outputs.already_released != 'true' && steps.release_check.outputs.should_release == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           TESTED_REVISION: ${{ env.TESTED_REVISION }}
@@ -193,7 +213,7 @@ jobs:
           fi
 
       - name: Restore signing key
-        if: steps.release_preflight.outputs.already_released != 'true'
+        if: steps.release_preflight.outputs.already_released != 'true' && steps.release_check.outputs.should_release == 'true'
         env:
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
         run: |
@@ -212,7 +232,7 @@ jobs:
           fi
 
       - name: Build signed release APK
-        if: steps.release_preflight.outputs.already_released != 'true'
+        if: steps.release_preflight.outputs.already_released != 'true' && steps.release_check.outputs.should_release == 'true'
         env:
           TURNLEAF_REUSE_WEB_BUILD: 'true'
           TURNLEAF_STORE_FILE: ${{ runner.temp }}/turnleaf-release.jks
@@ -234,7 +254,7 @@ jobs:
           done
 
       - name: Verify Android Capacitor sync and manifests
-        if: steps.release_preflight.outputs.already_released != 'true'
+        if: steps.release_preflight.outputs.already_released != 'true' && steps.release_check.outputs.should_release == 'true'
         run: |
           set -eu
           ANDROID_STATUS="$(git status --porcelain -- android)"
@@ -246,7 +266,7 @@ jobs:
           fi
 
       - name: Smoke-test signed release APK
-        if: steps.release_preflight.outputs.already_released != 'true'
+        if: steps.release_preflight.outputs.already_released != 'true' && steps.release_check.outputs.should_release == 'true'
         uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
         env:
           ANDROID_PACKAGE_NAME: app.turnleaf.reader
@@ -263,7 +283,7 @@ jobs:
           script: npm run android:smoke
 
       - name: Stage release artifacts and notes
-        if: steps.release_preflight.outputs.already_released != 'true'
+        if: steps.release_preflight.outputs.already_released != 'true' && steps.release_check.outputs.should_release == 'true'
         id: stage_release
         env:
           TESTED_REVISION: ${{ steps.release_version.outputs.tested_revision }}
@@ -301,13 +321,31 @@ jobs:
           echo "min_sdk_version=${MIN_SDK_VERSION}" >> "$GITHUB_OUTPUT"
 
       - name: Attest release APK build provenance
-        if: steps.release_preflight.outputs.already_released != 'true'
+        if: steps.release_preflight.outputs.already_released != 'true' && steps.release_check.outputs.should_release == 'true'
+        id: attest_apk
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-path: release-payload/app-release.apk
 
+      - name: Stage provenance attestation bundle
+        if: steps.release_preflight.outputs.already_released != 'true' && steps.release_check.outputs.should_release == 'true'
+        id: stage_bundle
+        env:
+          BUNDLE_PATH: ${{ steps.attest_apk.outputs.bundle-path }}
+        run: |
+          set -eu
+          if [ -z "${BUNDLE_PATH:-}" ] || [ ! -s "$BUNDLE_PATH" ]; then
+            echo "Missing or empty provenance bundle from attest-build-provenance." >&2
+            exit 1
+          fi
+          cp "$BUNDLE_PATH" release-payload/app-release.apk.intoto.jsonl
+          test -s release-payload/app-release.apk.intoto.jsonl
+          BUNDLE_SHA256="$(sha256sum release-payload/app-release.apk.intoto.jsonl | awk '{print $1}')"
+          test "${#BUNDLE_SHA256}" -eq 64
+          echo "bundle_sha256=${BUNDLE_SHA256}" >> "$GITHUB_OUTPUT"
+
       - name: Upload release artifacts
-        if: steps.release_preflight.outputs.already_released != 'true'
+        if: steps.release_preflight.outputs.already_released != 'true' && steps.release_check.outputs.should_release == 'true'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: turnleaf-release
@@ -317,7 +355,7 @@ jobs:
 
   publish-github-release:
     needs: build-release-apk
-    if: needs.build-release-apk.outputs.already_released != 'true'
+    if: needs.build-release-apk.outputs.already_released != 'true' && needs.build-release-apk.outputs.should_release == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -353,13 +391,14 @@ jobs:
         env:
           TESTED_REVISION: ${{ needs.build-release-apk.outputs.tested_revision }}
           EXPECTED_APK_SHA256: ${{ needs.build-release-apk.outputs.apk_sha256 }}
+          EXPECTED_BUNDLE_SHA256: ${{ needs.build-release-apk.outputs.bundle_sha256 }}
           EXPECTED_NOTES_SHA256: ${{ needs.build-release-apk.outputs.notes_sha256 }}
           MIN_SDK_VERSION: ${{ needs.build-release-apk.outputs.min_sdk_version }}
           VERSION_CODE: ${{ needs.build-release-apk.outputs.version_code }}
           VERSION_NAME: ${{ needs.build-release-apk.outputs.version_name }}
         run: |
           set -eu
-          if [ -z "${TESTED_REVISION:-}" ] || [ -z "${EXPECTED_APK_SHA256:-}" ] || [ -z "${EXPECTED_NOTES_SHA256:-}" ] || [ -z "${MIN_SDK_VERSION:-}" ] || [ -z "${VERSION_CODE:-}" ] || [ -z "${VERSION_NAME:-}" ]; then
+          if [ -z "${TESTED_REVISION:-}" ] || [ -z "${EXPECTED_APK_SHA256:-}" ] || [ -z "${EXPECTED_BUNDLE_SHA256:-}" ] || [ -z "${EXPECTED_NOTES_SHA256:-}" ] || [ -z "${MIN_SDK_VERSION:-}" ] || [ -z "${VERSION_CODE:-}" ] || [ -z "${VERSION_NAME:-}" ]; then
             echo "Missing required provenance outputs from build-release-apk." >&2
             exit 1
           fi
@@ -367,6 +406,10 @@ jobs:
             *[!0-9a-f]*) echo "Invalid apk_sha256 output." >&2; exit 1 ;;
           esac
           test "${#EXPECTED_APK_SHA256}" -eq 64
+          case "$EXPECTED_BUNDLE_SHA256" in
+            *[!0-9a-f]*) echo "Invalid bundle_sha256 output." >&2; exit 1 ;;
+          esac
+          test "${#EXPECTED_BUNDLE_SHA256}" -eq 64
           case "$EXPECTED_NOTES_SHA256" in
             *[!0-9a-f]*) echo "Invalid notes_sha256 output." >&2; exit 1 ;;
           esac
@@ -380,13 +423,19 @@ jobs:
           test "$(cat release-payload/tested-revision.txt)" = "$TESTED_REVISION"
           grep -Fq "Tested revision: \`$TESTED_REVISION\`" release-payload/turnleaf-release-notes.md
           test -s release-payload/app-release.apk
+          test -s release-payload/app-release.apk.intoto.jsonl
           test -s release-payload/turnleaf-release-notes.md
           (cd release-payload && sha256sum --check app-release.apk.sha256)
           test "$(cat release-payload/app-release.apk.sha256)" = "${EXPECTED_APK_SHA256}  app-release.apk"
           ACTUAL_APK_SHA256="$(sha256sum release-payload/app-release.apk | awk '{print $1}')"
+          ACTUAL_BUNDLE_SHA256="$(sha256sum release-payload/app-release.apk.intoto.jsonl | awk '{print $1}')"
           ACTUAL_NOTES_SHA256="$(sha256sum release-payload/turnleaf-release-notes.md | awk '{print $1}')"
           if [ "$ACTUAL_APK_SHA256" != "$EXPECTED_APK_SHA256" ]; then
             echo "APK SHA-256 digest mismatch: expected $EXPECTED_APK_SHA256, got $ACTUAL_APK_SHA256" >&2
+            exit 1
+          fi
+          if [ "$ACTUAL_BUNDLE_SHA256" != "$EXPECTED_BUNDLE_SHA256" ]; then
+            echo "Provenance bundle SHA-256 digest mismatch: expected $EXPECTED_BUNDLE_SHA256, got $ACTUAL_BUNDLE_SHA256" >&2
             exit 1
           fi
           if [ "$ACTUAL_NOTES_SHA256" != "$EXPECTED_NOTES_SHA256" ]; then
@@ -405,13 +454,46 @@ jobs:
       - name: Verify APK provenance attestation
         env:
           GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ needs.build-release-apk.outputs.release_tag }}
+          TESTED_REVISION: ${{ needs.build-release-apk.outputs.tested_revision }}
         run: |
           set -eu
+          if [ "$GITHUB_EVENT_NAME" = "workflow_dispatch" ]; then
+            if [ "$GITHUB_REF" != "refs/heads/master" ]; then
+              echo "Manual release dispatch must run from refs/heads/master (got ${GITHUB_REF})." >&2
+              exit 1
+            fi
+            SOURCE_REF="refs/heads/master"
+            SIGNER_WORKFLOW="${GITHUB_REPOSITORY}/.github/workflows/android-release.yml@refs/heads/master"
+          elif [ "$GITHUB_EVENT_NAME" = "push" ] && [ "$GITHUB_REF_TYPE" = "tag" ]; then
+            case "$RELEASE_TAG" in
+              v[0-9]*.[0-9]*.[0-9]*)
+                case "${RELEASE_TAG#v}" in
+                  *[!0-9.]*) echo "Invalid SemVer release tag: $RELEASE_TAG" >&2; exit 1 ;;
+                esac
+                ;;
+              *)
+                echo "Invalid SemVer release tag: $RELEASE_TAG" >&2
+                exit 1
+                ;;
+            esac
+            SOURCE_REF="refs/tags/${RELEASE_TAG}"
+            if [ "$GITHUB_REF" != "$SOURCE_REF" ]; then
+              echo "Tag release ref mismatch: expected ${SOURCE_REF}, got ${GITHUB_REF}." >&2
+              exit 1
+            fi
+            SIGNER_WORKFLOW="${GITHUB_REPOSITORY}/.github/workflows/android-release.yml@${SOURCE_REF}"
+          else
+            echo "Unsupported release trigger ${GITHUB_EVENT_NAME} (${GITHUB_REF})." >&2
+            exit 1
+          fi
           ATTEMPT=1
           MAX_ATTEMPTS=3
           until gh attestation verify "release-payload/app-release.apk" \
             --repo "$GITHUB_REPOSITORY" \
-            --signer-workflow "${GITHUB_REPOSITORY}/.github/workflows/android-release.yml" \
+            --signer-workflow "$SIGNER_WORKFLOW" \
+            --source-ref "$SOURCE_REF" \
+            --source-digest "$TESTED_REVISION" \
             --deny-self-hosted-runners; do
             if [ "$ATTEMPT" -ge "$MAX_ATTEMPTS" ]; then
               echo "APK provenance attestation verification failed after ${MAX_ATTEMPTS} attempts." >&2
@@ -421,6 +503,13 @@ jobs:
             ATTEMPT=$((ATTEMPT + 1))
             sleep 5
           done
+          gh attestation verify "release-payload/app-release.apk" \
+            --bundle "release-payload/app-release.apk.intoto.jsonl" \
+            --repo "$GITHUB_REPOSITORY" \
+            --signer-workflow "$SIGNER_WORKFLOW" \
+            --source-ref "$SOURCE_REF" \
+            --source-digest "$TESTED_REVISION" \
+            --deny-self-hosted-runners
 
       - name: Confirm release revision is still current master
         env:
