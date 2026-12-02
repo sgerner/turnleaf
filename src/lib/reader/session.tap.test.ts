@@ -5,103 +5,34 @@ import { flushSync, mount, tick, unmount } from 'svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { defaultAppearance } from './appearance';
 
-const mocks = vi.hoisted(() => {
-  type HookTask = (...args: unknown[]) => unknown;
-  function createMockSpineContentHook() {
-    const tasks: HookTask[] = [];
-    return {
-      register(...entries: unknown[]) {
-        for (const entry of entries) {
-          if (typeof entry === 'function') tasks.push(entry as HookTask);
-          else if (Array.isArray(entry)) {
-            for (const nested of entry) {
-              if (typeof nested === 'function') tasks.push(nested as HookTask);
-            }
-          }
-        }
-      },
-      deregister(fn: HookTask) {
-        const index = tasks.indexOf(fn);
-        if (index >= 0) tasks.splice(index, 1);
-      },
-      list() {
-        return tasks;
-      },
-      async trigger(...args: unknown[]) {
-        const promises: Promise<unknown>[] = [];
-        for (const task of tasks) {
-          const result = task(...args);
-          if (result && typeof (result as PromiseLike<unknown>).then === 'function') {
-            promises.push(Promise.resolve(result));
-          }
-        }
-        return Promise.all(promises);
-      },
-      clear() {
-        tasks.length = 0;
-        return tasks;
-      },
-    };
-  }
-
-  const rendition = {
-    hooks: { content: { register: vi.fn() } },
-    on: vi.fn(),
-    off: vi.fn(),
-    started: Promise.resolve(),
-    location: undefined as { start: { cfi: string } } | undefined,
-    themes: { register: vi.fn(), select: vi.fn() },
-    annotations: { highlight: vi.fn(), remove: vi.fn() },
-    display: vi.fn(async () => {}),
-    next: vi.fn(async () => {}),
-    prev: vi.fn(async () => {}),
-    getContents: vi.fn((): unknown[] => []),
-    resize: vi.fn(),
-    destroy: vi.fn(),
-    settings: {} as { gap?: number },
-    manager: { settings: {} as { gap?: number }, updateLayout: vi.fn() },
-  };
-  const book = {
-    renderTo: vi.fn(() => rendition),
-    destroy: vi.fn(),
-    packaging: { navPath: '' as string | false, ncxPath: '' as string | false },
-    spine: {
-      hooks: { content: createMockSpineContentHook() },
-      each: vi.fn(),
-    },
-    navigation: { toc: [] },
-  };
-  const getPreferencesMock = vi.fn<() => Promise<Map<string, string>>>(() =>
-    Promise.resolve(new Map()),
-  );
-  const setPreferencesMock = vi.fn<() => Promise<void>>(() => Promise.resolve());
-
-  return {
-    createMockSpineContentHook,
-    rendition,
-    book,
-    getPreferencesMock,
-    setPreferencesMock,
-  };
-});
+const { createBookMock, getPreferencesMock, setPreferencesMock } = vi.hoisted(() => ({
+  createBookMock: vi.fn<(...args: unknown[]) => unknown>(),
+  getPreferencesMock: vi.fn<() => Promise<Map<string, string>>>(() => Promise.resolve(new Map())),
+  setPreferencesMock: vi.fn<() => Promise<void>>(() => Promise.resolve()),
+}));
 
 vi.mock('epubjs', async (importOriginal) => ({
   ...(await importOriginal()),
-  default: vi.fn(() => mocks.book),
+  default: (...args: unknown[]) => createBookMock(...args),
 }));
 
 vi.mock('../database/database', () => ({
-  getPreferences: mocks.getPreferencesMock,
-  setPreferences: mocks.setPreferencesMock,
+  getPreferences: getPreferencesMock,
+  setPreferences: setPreferencesMock,
 }));
 
 import Reader from '../components/Reader.svelte';
+import { createMockEpubHarness } from './fixtures/session-test-helpers';
 import {
   ReaderSession,
   getReaderColumnCapPx,
   resolveReaderSurfaceTapZone,
   resolveReaderTapZone,
 } from './session';
+
+const { rendition: mockRendition, reset: resetMockEpubHarness } = createMockEpubHarness({
+  createBook: createBookMock,
+});
 
 if (typeof Element.prototype.animate !== 'function') {
   Element.prototype.animate = function animateStub() {
@@ -134,7 +65,7 @@ if (typeof Element.prototype.animate !== 'function') {
 }
 
 function getClickListener(): (event: MouseEvent, contents: Contents) => void {
-  const listener = mocks.rendition.on.mock.calls.find(([name]) => name === 'click')?.[1];
+  const listener = mockRendition.on.mock.calls.find(([name]) => name === 'click')?.[1];
   if (typeof listener !== 'function') {
     throw new Error('Expected rendition click listener');
   }
@@ -155,11 +86,9 @@ describe('Reader shell and centered viewport tap zones', () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
-    mocks.rendition.settings = {};
-    mocks.rendition.manager.settings = {};
-    mocks.book.spine.hooks.content = mocks.createMockSpineContentHook();
-    mocks.getPreferencesMock.mockResolvedValue(new Map());
-    mocks.setPreferencesMock.mockResolvedValue(undefined);
+    resetMockEpubHarness();
+    getPreferencesMock.mockResolvedValue(new Map());
+    setPreferencesMock.mockResolvedValue(undefined);
     host = document.createElement('div');
     document.body.append(host);
   });
@@ -289,8 +218,8 @@ describe('Reader shell and centered viewport tap zones', () => {
       new MouseEvent('click', { bubbles: true, clientX: shellWidth * 0.1, clientY: 400 }),
     );
     await settle();
-    expect(mocks.rendition.prev).toHaveBeenCalledTimes(1);
-    expect(mocks.rendition.next).not.toHaveBeenCalled();
+    expect(mockRendition.prev).toHaveBeenCalledTimes(1);
+    expect(mockRendition.next).not.toHaveBeenCalled();
 
     expect(host.querySelector('.reader-overlay')).toBeNull();
     shell.dispatchEvent(
@@ -303,7 +232,7 @@ describe('Reader shell and centered viewport tap zones', () => {
       new MouseEvent('click', { bubbles: true, clientX: shellWidth * 0.9, clientY: 400 }),
     );
     await settle();
-    expect(mocks.rendition.next).toHaveBeenCalledTimes(1);
+    expect(mockRendition.next).toHaveBeenCalledTimes(1);
 
     // Hide controls again via 50% shell tap
     shell.dispatchEvent(
@@ -326,15 +255,15 @@ describe('Reader shell and centered viewport tap zones', () => {
       },
     } as unknown as Contents;
 
-    mocks.rendition.prev.mockClear();
-    mocks.rendition.next.mockClear();
+    mockRendition.prev.mockClear();
+    mockRendition.next.mockClear();
 
     click(
       new MouseEvent('click', { clientX: shellWidth * 0.1 - viewportLeft, clientY: 400 }),
       contents,
     );
     await settle();
-    expect(mocks.rendition.prev).toHaveBeenCalledTimes(1);
+    expect(mockRendition.prev).toHaveBeenCalledTimes(1);
 
     click(
       new MouseEvent('click', { clientX: shellWidth * 0.5 - viewportLeft, clientY: 400 }),
@@ -348,10 +277,10 @@ describe('Reader shell and centered viewport tap zones', () => {
       contents,
     );
     await settle();
-    expect(mocks.rendition.next).toHaveBeenCalledTimes(1);
+    expect(mockRendition.next).toHaveBeenCalledTimes(1);
 
     // 3. Accessible .tap-zones button clicks do not double-fire through handleShellClick
-    mocks.rendition.next.mockClear();
+    mockRendition.next.mockClear();
     const centerZoneButton = host.querySelectorAll<HTMLButtonElement>('.tap-zones button')[1]!;
     centerZoneButton.click();
     await settle();
@@ -360,6 +289,6 @@ describe('Reader shell and centered viewport tap zones', () => {
     const nextZoneButton = host.querySelector<HTMLButtonElement>('[aria-label="Next page"]')!;
     nextZoneButton.click();
     await settle();
-    expect(mocks.rendition.next).toHaveBeenCalledTimes(1);
+    expect(mockRendition.next).toHaveBeenCalledTimes(1);
   });
 });
