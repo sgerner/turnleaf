@@ -592,7 +592,12 @@ describe('Library download banners, cancellation, and offline guards', () => {
       )!
       .click();
     await flushUi();
-    expect(buttonByText('Remove download')?.disabled).toBe(true);
+    buttonByText('Remove download')!.click();
+    await flushUi();
+    expect(mocks.deleteDownloadedEpub).not.toHaveBeenCalled();
+    expect(document.querySelector('#book-actions-error')?.textContent).toContain(
+      'Wait for the current download or cleanup to finish before removing a book.',
+    );
     document.querySelector<HTMLButtonElement>('[aria-label="Close book actions"]')!.click();
     await flushUi();
 
@@ -621,8 +626,10 @@ describe('Library download banners, cancellation, and offline guards', () => {
       )!
       .click();
     await flushUi();
-    expect(buttonByText('Remove download')?.disabled).toBe(false);
-    document.querySelector<HTMLButtonElement>('[aria-label="Close book actions"]')!.click();
+    buttonByText('Remove download')!.click();
+    await vi.waitFor(() =>
+      expect(mocks.deleteDownloadedEpub).toHaveBeenCalledWith('books/srv-1-2-2.epub'),
+    );
     await flushUi();
 
     // New downloads are unlocked immediately.
@@ -826,6 +833,8 @@ describe('Library download banners, cancellation, and offline guards', () => {
       .click();
     await flushUi();
     buttonByText('Mark as read')!.click();
+    await flushUi();
+    buttonByText('Mark as read', document.querySelector('[role="alertdialog"]')!)!.click();
     await flushUi();
 
     const markReadBanner = document.querySelector('[data-banner="status-message"]');
