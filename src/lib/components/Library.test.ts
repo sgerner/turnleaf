@@ -504,7 +504,7 @@ describe('Library card snippets', () => {
     getProgressMock.mockResolvedValue(null);
   });
 
-  afterEach(() => {
+  afterEach(async () => {
     if (mountedComponent) {
       unmount(mountedComponent);
       mountedComponent = null;
@@ -512,7 +512,7 @@ describe('Library card snippets', () => {
     stage?.remove();
     stage = null;
     document.body.innerHTML = '';
-    setLocalePreference('system');
+    await setLocalePreference('system');
   });
 
   it('preserves distinct [data-book-open] aria-labels, .sr-only text, and 44px [data-book-actions] buttons across grid and list views', async () => {
@@ -970,9 +970,8 @@ describe('Library card snippets', () => {
     });
     await tick();
 
-    flushSync(() => {
-      setLocalePreference('zh-Hans');
-    });
+    await setLocalePreference('zh-Hans');
+    flushSync();
 
     const listOrphaned = getCard(root, 'book-1');
     expect(
