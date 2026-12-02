@@ -113,7 +113,9 @@ interface SimulatedContents {
   document: Document;
   window: Window;
   sectionIndex: number;
-  cfiFromRange: () => string;
+  cfiFromRange: (range: Range) => string;
+  cfiFromNode: (node: Node) => string;
+  range: (cfi: string) => Range | null;
   resizeCheck: Mock<() => void>;
 }
 
@@ -269,7 +271,17 @@ function createSimulatedEpubHarness(sections: SimulatedSection[]) {
             document: doc,
             window: window as unknown as Window,
             sectionIndex: section.index,
-            cfiFromRange: () => '',
+            cfiFromRange: (range: Range) => {
+              const startNode = range.startContainer;
+              const element =
+                startNode.nodeType === Node.ELEMENT_NODE
+                  ? (startNode as Element)
+                  : startNode.parentElement;
+              return element?.closest('[data-cfi]')?.getAttribute('data-cfi') ?? '';
+            },
+            cfiFromNode: (node: Node) =>
+              (node as Element)?.closest?.('[data-cfi]')?.getAttribute('data-cfi') ?? '',
+            range: (cfi: string) => (cfi in section.cfiTargets ? doc.createRange() : null),
             resizeCheck,
           };
 
@@ -304,6 +316,10 @@ function createSimulatedEpubHarness(sections: SimulatedSection[]) {
   };
 
   const manager = {
+    layout: { delta: pageWidth },
+    scrollTo: vi.fn((x: number) => {
+      setScrollLeft(x);
+    }),
     createView,
     clear: clearViews,
   };
@@ -313,7 +329,10 @@ function createSimulatedEpubHarness(sections: SimulatedSection[]) {
     scrollLeft = activeScrollLeft;
     const total = Math.max(1, Math.round(scrollWidth / pageWidth));
     const page = Math.floor(activeScrollLeft / pageWidth) + 1;
-    let resolvedCfi = `epubcfi(/6/${(section.index + 1) * 2}!/4/2/2:0)`;
+    let resolvedCfi =
+      page > 1
+        ? `epubcfi(/6/${(section.index + 1) * 2}!/4/2/${page * 2}:0)`
+        : `epubcfi(/6/${(section.index + 1) * 2}!/4/2/2:0)`;
     if (requestedTarget && section.cfiTargets[requestedTarget]) {
       const targetOffset =
         activeViews
@@ -373,7 +392,60 @@ function createSimulatedEpubHarness(sections: SimulatedSection[]) {
       }),
     },
     annotations: { highlight: vi.fn(), remove: vi.fn() },
+    getContents: vi.fn(() =>
+      activeViews
+        .filter((candidate) => candidate.displayed && Boolean(candidate.contents))
+        .map((candidate) => candidate.contents!),
+    ),
     views: vi.fn(() => viewsCollection),
+    next: vi.fn(async () => {
+      if (activeViews.length === 0) return;
+      const lastView = activeViews[activeViews.length - 1]!;
+      const left = scrollLeft + pageWidth + pageWidth;
+      if (left <= scrollWidth) {
+        setScrollLeft(scrollLeft + pageWidth);
+        reportRelocated(lastView.section);
+        return;
+      }
+      const nextSection = sections[lastView.section.index + 1];
+      if (!nextSection) return;
+      manager.clear();
+      const view = manager.createView(nextSection);
+      activeViews.push(view);
+      try {
+        await view.display();
+      } catch {
+        return;
+      }
+      if (!view.displayed) return;
+      emit('displayed', nextSection, view);
+      await Promise.resolve();
+      reportRelocated(nextSection);
+    }),
+    prev: vi.fn(async () => {
+      if (activeViews.length === 0) return;
+      const firstView = activeViews[0]!;
+      if (scrollLeft > 0) {
+        setScrollLeft(Math.max(0, scrollLeft - pageWidth));
+        reportRelocated(firstView.section);
+        return;
+      }
+      const prevSection = sections[firstView.section.index - 1];
+      if (!prevSection) return;
+      manager.clear();
+      const view = manager.createView(prevSection);
+      activeViews.unshift(view);
+      try {
+        await view.display();
+      } catch {
+        return;
+      }
+      if (!view.displayed) return;
+      setScrollLeft(Math.max(0, scrollWidth - pageWidth));
+      emit('displayed', prevSection, view);
+      await Promise.resolve();
+      reportRelocated(prevSection);
+    }),
     display: vi.fn(async (target?: string) => {
       const section =
         (target
@@ -951,11 +1023,15 @@ describe('ReaderSession publisher formatting cascade', () => {
       chapterDoc.write(`<!doctype html><html><head><style id="author-style">
         h2 { color: #111111 !important; }
         .callout { background-color: #f4f4f4 !important; color: #222222 !important; border-color: rgb(12, 34, 56) !important; }
+        .dark-callout { background-color: #111827 !important; color: #f9fafb !important; }
+        .grad-callout { background-image: linear-gradient(135deg, #fef3c7, #fde68a) !important; }
         td, th { background: #efefef !important; color: #1a1a1a !important; }
-        a, a span { color: #002244 !important; text-decoration: none; }
-      </style></head><body>
+        a, a span { color: #002244 !important; background-color: #111827 !important; background-image: linear-gradient(90deg, #111827, #1f2937) !important; text-decoration: none; }
+      </style></head><body data-turnleaf-style="color: red">
         <h2 id="chapter-heading">Chapter Heading</h2>
         <div id="callout-box" class="callout"><p id="callout-copy">Callout body</p></div>
+        <div id="dark-callout" class="dark-callout" style="padding: 12px;"><p id="dark-callout-copy">Dark callout body</p><a id="dark-callout-link" href="#fn2"><span id="dark-callout-link-span">Footnote 2</span></a></div>
+        <div id="grad-callout" class="grad-callout" style="padding: 8px; background-image: linear-gradient(135deg, #fef3c7, #fde68a) !important;"><p id="grad-callout-copy">Gradient callout</p></div>
         <p><span id="inline-styled" style="color: #101010 !important; background: #fafafa !important; font-weight: 700 !important;">Inline span</span></p>
         <blockquote id="quote-callout" style="background-color: #f4f4f4 !important;"><p id="quote-copy">Quote text</p></blockquote>
         <aside id="aside-callout"><p>Aside note</p></aside>
@@ -1013,33 +1089,108 @@ describe('ReaderSession publisher formatting cascade', () => {
 
       const authorCss = chapterDoc.getElementById('author-style')!.textContent ?? '';
       expect(authorCss).not.toMatch(
-        /(?:^|[;{]\s*)(?:color|background(?:-color)?)\s*:[^;{}]*!important/i,
+        /(?:^|[;{]\s*)(?:color|background(?:-(?:color|image))?)\s*:[^;{}]*!important/i,
       );
       expect(authorCss).toContain('border-color: rgb(12, 34, 56) !important');
+      expect(chapterDoc.body.hasAttribute('data-turnleaf-style')).toBe(false);
       expect(chapterDoc.getElementById('inline-styled')!.getAttribute('style')).toContain(
         'font-weight: 700 !important',
       );
       expect(chapterDoc.getElementById('inline-styled')!.getAttribute('style')).not.toMatch(
-        /(?:color|background)\s*:[^;]*!important/i,
+        /(?:color|background(?:-image)?)\s*:[^;]*!important/i,
       );
 
       const styleOf = (id: string) =>
         frame.contentWindow!.getComputedStyle(chapterDoc.getElementById(id)!);
 
-      // Light mode with publisherStyles: true preserves author colors on headings/callouts/spans while clamping links.
-      expect(cssColorToHex(styleOf('callout-box').backgroundColor)).toBe('#f4f4f4');
-      expect(cssColorToHex(styleOf('chapter-heading').color)).toBe('#111111');
-      const lightBgHex = cssColorToHex(rootStyle.getPropertyValue('--color-surface-50'))!;
-      expect(
-        contrastRatio(cssColorToHex(styleOf('chapter-link').color)!, lightBgHex),
-      ).toBeGreaterThanOrEqual(4.5);
-      expect(
-        contrastRatio(cssColorToHex(styleOf('link-span').color)!, lightBgHex),
-      ).toBeGreaterThanOrEqual(4.5);
+      // Light mode across all 23 themes normalizes opaque/gradient surfaces to <= 0.14 alpha tints and clamps text/links.
+      for (const theme of skeletonThemes) {
+        applyThemeCssVars(theme);
+        session.applyAppearance({ ...defaultAppearance, mode: 'light', publisherStyles: true });
 
-      // Light mode with publisherStyles: false resets descendant colors and clears author callout backgrounds.
+        const lightViewportBgHex = cssColorToHex(
+          viewport.style.backgroundColor || viewport.style.background,
+        )!;
+        expect(cssColorToHex(styleOf('chapter-heading').color)).toBe('#111111');
+        expect(chapterDoc.getElementById('dark-callout')!.getAttribute('style')).toContain(
+          'padding: 12px;',
+        );
+
+        for (const surfaceId of [
+          'callout-box',
+          'dark-callout',
+          'grad-callout',
+          'inline-styled',
+          'quote-callout',
+          'table-head',
+          'table-cell',
+        ]) {
+          const surfaceTint = parseRgba(styleOf(surfaceId).backgroundColor);
+          expect(
+            surfaceTint.alpha,
+            `${theme} light ${surfaceId} alpha <= 0.14`,
+          ).toBeLessThanOrEqual(0.14);
+          expect(styleOf(surfaceId).backgroundImage).toBe('none');
+        }
+
+        const darkCalloutTint = parseRgba(styleOf('dark-callout').backgroundColor);
+        expect(darkCalloutTint.alpha, `${theme} light dark-callout tint`).toBeGreaterThan(0);
+        const normalizedDarkCalloutBg = compositeHex(
+          darkCalloutTint.hex,
+          darkCalloutTint.alpha,
+          lightViewportBgHex,
+        );
+        expect(
+          contrastRatio(
+            cssColorToHex(styleOf('dark-callout-copy').color)!,
+            normalizedDarkCalloutBg,
+          ),
+          `${theme} light normalized #111827 callout text contrast`,
+        ).toBeGreaterThanOrEqual(4.6);
+
+        for (const linkId of [
+          'chapter-link',
+          'link-span',
+          'dark-callout-link',
+          'dark-callout-link-span',
+        ]) {
+          expect(parseRgba(styleOf(linkId).backgroundColor).alpha).toBe(0);
+          expect(styleOf(linkId).backgroundImage).toBe('none');
+          const linkFg = cssColorToHex(styleOf(linkId).color)!;
+          expect(
+            contrastRatio(linkFg, lightViewportBgHex),
+            `${theme} light ${linkId} page contrast`,
+          ).toBeGreaterThanOrEqual(4.5);
+          expect(
+            contrastRatio(linkFg, normalizedDarkCalloutBg),
+            `${theme} light ${linkId} callout contrast`,
+          ).toBeGreaterThanOrEqual(4.5);
+        }
+
+        // Media and SVG descendants keep author colors/fills untouched without data-turnleaf-* mutations.
+        expect(cssColorToHex(styleOf('diagram-rect').color)).toBe('#c80a14');
+        expect(cssColorToHex(styleOf('diagram-rect').backgroundColor)).toBe('#0ac81e');
+        expect(cssColorToHex(styleOf('chapter-img').backgroundColor)).toBe('#f0f0f0');
+        expect(
+          chapterDoc.getElementById('diagram-rect')!.hasAttribute('data-turnleaf-style-state'),
+        ).toBe(false);
+        expect(
+          chapterDoc.getElementById('chapter-img')!.hasAttribute('data-turnleaf-style-state'),
+        ).toBe(false);
+      }
+
+      applyThemeCssVars('fennec');
+      session.applyAppearance({ ...defaultAppearance, mode: 'light', publisherStyles: true });
+      const lightBgHex = cssColorToHex(
+        viewport.style.backgroundColor || viewport.style.background,
+      )!;
+
+      // Light mode with publisherStyles: false restores data-turnleaf-* state and resets descendant colors.
       session.applyAppearance({ ...defaultAppearance, mode: 'light', publisherStyles: false });
+      expect(chapterDoc.querySelectorAll('[data-turnleaf-style-state]')).toHaveLength(0);
+      expect(chapterDoc.querySelectorAll('[data-turnleaf-style]')).toHaveLength(0);
       expect(parseRgba(styleOf('callout-box').backgroundColor).alpha).toBe(0);
+      expect(parseRgba(styleOf('dark-callout').backgroundColor).alpha).toBe(0);
       expect(parseRgba(styleOf('inline-styled').backgroundColor).alpha).toBe(0);
       expect(
         contrastRatio(cssColorToHex(styleOf('callout-copy').color)!, lightBgHex),
@@ -1110,7 +1261,18 @@ describe('ReaderSession publisher formatting cascade', () => {
         expect(parseRgba(styleOf(calloutId).backgroundColor).alpha).toBe(0);
       }
 
+      // Switching back to light mode re-applies translucent surface tints, and destroy() restores inline styles.
+      session.applyAppearance({ ...defaultAppearance, mode: 'light', publisherStyles: true });
+      expect(chapterDoc.getElementById('dark-callout')!.getAttribute('style')).toContain(
+        'padding: 12px;',
+      );
       session.destroy();
+      expect(chapterDoc.querySelectorAll('[data-turnleaf-style-state]')).toHaveLength(0);
+      expect(chapterDoc.querySelectorAll('[data-turnleaf-style]')).toHaveLength(0);
+      expect(chapterDoc.getElementById('dark-callout')!.getAttribute('style')).toBe(
+        'padding: 12px;',
+      );
+      expect(chapterDoc.getElementById('callout-box')!.hasAttribute('style')).toBe(false);
     } finally {
       mockRendition.themes = originalThemes;
       testState.sections = [];
@@ -1201,8 +1363,11 @@ describe('ReaderSession publisher formatting cascade', () => {
     try {
       const chapterDoc = frame.contentDocument!;
       chapterDoc.open();
-      chapterDoc.write(`<!doctype html><html><head></head><body>
+      chapterDoc.write(`<!doctype html><html><head><style>
+        .shaded-callout { background-color: #111827; color: #f8fafc; }
+      </style></head><body>
         <p id="hl-para">Highlighted reading passage with <a id="hl-link" href="#note">inline link</a>.</p>
+        <div id="hl-callout" class="shaded-callout"><p id="hl-callout-para">Highlighted callout with <a id="hl-callout-link" href="#callout-note">callout link</a>.</p></div>
       </body></html>`);
       chapterDoc.close();
 
@@ -1324,6 +1489,45 @@ describe('ReaderSession publisher formatting cascade', () => {
             contrastRatio(linkHex, highlightBgHex),
             `${theme} ${mode} highlighted link contrast`,
           ).toBeGreaterThanOrEqual(4.5);
+
+          if (mode === 'light') {
+            const calloutCss = styleOf('hl-callout').backgroundColor.trim().toLowerCase();
+            const rgbaMatch = calloutCss.match(
+              /^rgba\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*,\s*([0-9.]+)\s*\)$/,
+            );
+            const tintHex = rgbaMatch
+              ? cssColorToHex(`rgb(${rgbaMatch[1]}, ${rgbaMatch[2]}, ${rgbaMatch[3]})`)!
+              : cssColorToHex(calloutCss)!;
+            const tintAlpha = rgbaMatch
+              ? Number(rgbaMatch[4])
+              : calloutCss === 'transparent'
+                ? 0
+                : 1;
+            expect(tintAlpha, `${theme} light callout underlay alpha`).toBeLessThanOrEqual(0.14);
+
+            const calloutBgHex = compositeHex(tintHex, tintAlpha, viewportBgHex);
+            const calloutHighlightBgHex = compositeHex(tintHex, tintAlpha, highlightBgHex);
+            const calloutStrokeHex = compositeHex(tintHex, tintAlpha, stroke);
+            const calloutTextHex = cssColorToHex(styleOf('hl-callout-para').color)!;
+            const calloutLinkHex = cssColorToHex(styleOf('hl-callout-link').color)!;
+
+            expect(
+              contrastRatio(calloutStrokeHex, calloutBgHex),
+              `${theme} light callout highlight stroke outer contrast`,
+            ).toBeGreaterThanOrEqual(3);
+            expect(
+              contrastRatio(calloutStrokeHex, calloutHighlightBgHex),
+              `${theme} light callout highlight stroke inner contrast`,
+            ).toBeGreaterThanOrEqual(3);
+            expect(
+              contrastRatio(calloutTextHex, calloutHighlightBgHex),
+              `${theme} light highlighted callout text contrast`,
+            ).toBeGreaterThanOrEqual(4.5);
+            expect(
+              contrastRatio(calloutLinkHex, calloutHighlightBgHex),
+              `${theme} light highlighted callout link contrast`,
+            ).toBeGreaterThanOrEqual(4.5);
+          }
         }
       }
 
@@ -1734,6 +1938,8 @@ describe('ReaderSession styled iframe expansion before CFI positioning', () => {
         window: window as unknown as Window,
         sectionIndex: 1,
         cfiFromRange: () => '',
+        cfiFromNode: () => '',
+        range: () => null,
         resizeCheck: unrenderedResizeCheck,
       },
       pane: { render: vi.fn<() => void>() },
@@ -1784,7 +1990,7 @@ describe('ReaderSession styled iframe expansion before CFI positioning', () => {
     session.destroy();
   });
 
-  it('aborts an in-flight displayCfi during a viewport resize and preserves the resized CFI', async () => {
+  it('retries an in-flight displayCfi at the new viewport size during a resize and suppresses stale onResized restores', async () => {
     const initialCfi = 'epubcfi(/6/2!/4/2/16:0)';
     const inFlightJumpCfi = 'epubcfi(/6/4!/4/2/24:0)';
     const chapter2Css = createDeferred<Response>();
@@ -1839,31 +2045,36 @@ describe('ReaderSession styled iframe expansion before CFI positioning', () => {
     // Trigger a viewport resize while displayCfi(inFlightJumpCfi) is still awaiting stylesheet sanitization.
     resizeObserver.trigger(420, 900);
 
-    await expect(jumpPromise).resolves.toBe(false);
     expect(harness.rendition.resize).toHaveBeenCalledExactlyOnceWith(420, 900);
+    expect(abortedJumpView.displayed).toBe(false);
+    await vi.waitFor(() => {
+      expect(harness.activeViews[0]?.section.index).toBe(1);
+      expect(harness.activeViews[0]).not.toBe(abortedJumpView);
+    });
 
-    // Let the aborted chapter's stylesheet finish afterwards and confirm it cannot overwrite the final CFI.
+    // Resolve the stylesheet so the retried chapter-2 view finishes at the new viewport size.
     chapter2Css.resolve(new Response(':root { --chapter-ready: 1; }', { status: 200 }));
-    await vi.waitFor(() => expect(onLocation).toHaveBeenCalledOnce());
+    await expect(jumpPromise).resolves.toBe(true);
 
     expect(abortedJumpView.expand).not.toHaveBeenCalled();
-    expect(harness.rendition.location?.start.cfi).toBe(initialCfi);
-    expect(harness.getScrollLeft()).toBe(1200);
-    expect(onLocation).toHaveBeenLastCalledWith(
+    expect(harness.rendition.location?.start.cfi).toBe(inFlightJumpCfi);
+    expect(harness.getScrollLeft()).toBe(7 * 300);
+    expect(onLocation).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({
-        cfi: initialCfi,
-        href: 'chapter-1.xhtml',
-        pageIndex: 4,
-        pageCount: 6,
+        cfi: inFlightJumpCfi,
+        href: 'chapter-2.xhtml',
+        pageIndex: 7,
+        pageCount: 9,
       }),
-      'restore',
+      'jump',
+      { cfi: initialCfi, href: 'chapter-1.xhtml' },
     );
 
     session.destroy();
     expect(harness.rendition.off).toHaveBeenCalledWith('displayed', expect.any(Function));
   });
 
-  it('aborts an in-flight display before iframe onload when manager.clear runs during a resize and preserves the final CFI', async () => {
+  it('retries an in-flight display before iframe onload when manager.clear runs during a resize and restores start.cfi if a resized jump fails', async () => {
     const initialCfi = 'epubcfi(/6/2!/4/2/16:0)';
     const inFlightJumpCfi = 'epubcfi(/6/4!/4/2/24:0)';
 
@@ -1894,11 +2105,15 @@ describe('ReaderSession styled iframe expansion before CFI positioning', () => {
       },
     ]);
 
-    // Simulate epub.js Views.clear() detaching an unrendered iframe (view.displayed === false) before onload settles.
+    // First attempt at chapter-2 hangs before onload (view.displayed === false); retry after resize succeeds.
     const baseCreateView = harness.manager.createView;
+    let chapter2Attempts = 0;
+    let hangPendingInvalidJump = false;
     harness.manager.createView = vi.fn((section) => {
       const view = baseCreateView(section);
-      if (section.index === 1) {
+      if (hangPendingInvalidJump || (section.index === 1 && chapter2Attempts === 0)) {
+        if (!hangPendingInvalidJump) chapter2Attempts += 1;
+        hangPendingInvalidJump = false;
         view.display = () => new Promise(() => {});
       }
       return view;
@@ -1920,21 +2135,425 @@ describe('ReaderSession styled iframe expansion before CFI positioning', () => {
 
     resizeObserver.trigger(420, 900);
 
-    await expect(jumpPromise).resolves.toBe(false);
-    await vi.waitFor(() => expect(onLocation).toHaveBeenCalledOnce());
-    expect(harness.rendition.location?.start.cfi).toBe(initialCfi);
-    expect(harness.getScrollLeft()).toBe(1200);
+    await expect(jumpPromise).resolves.toBe(true);
+    expect(harness.rendition.location?.start.cfi).toBe(inFlightJumpCfi);
+    expect(harness.getScrollLeft()).toBe(7 * 300);
+    expect(onLocation).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        cfi: inFlightJumpCfi,
+        href: 'chapter-2.xhtml',
+        pageIndex: 7,
+        pageCount: 9,
+      }),
+      'jump',
+      { cfi: initialCfi, href: 'chapter-1.xhtml' },
+    );
+
+    // If a subsequent jump is aborted by a resize and then fails on retry (missing CFI), snapshot start.cfi is restored as 'restore'.
+    onLocation.mockClear();
+    let missingAttempts = 0;
+    const baseDisplay = harness.rendition.display;
+    harness.rendition.display = vi.fn(async (target?: string) => {
+      if (target === 'epubcfi(/6/99!/4/2:0)' && missingAttempts === 0) {
+        missingAttempts += 1;
+        hangPendingInvalidJump = true;
+        harness.manager.clear();
+        const pendingView = harness.manager.createView({
+          href: 'chapter-1.xhtml',
+          index: 0,
+          html: '<html xmlns="http://www.w3.org/1999/xhtml"><head></head><body><p>Chapter one</p></body></html>',
+          pagesAt16: 2,
+          pagesAt18: 6,
+          pagesAt34: 12,
+          cfiTargets: {},
+        });
+        harness.activeViews.push(pendingView);
+        await pendingView.display();
+        return;
+      }
+      return baseDisplay(target);
+    });
+
+    const failedJump = session.displayCfi('epubcfi(/6/99!/4/2:0)');
+    await vi.waitFor(() => expect(missingAttempts).toBe(1));
+    resizeObserver.trigger(430, 910);
+
+    await expect(failedJump).resolves.toBe(false);
+    expect(harness.rendition.location?.start.cfi).toBe(inFlightJumpCfi);
+    expect(harness.getScrollLeft()).toBe(7 * 300);
     expect(onLocation).toHaveBeenLastCalledWith(
       expect.objectContaining({
-        cfi: initialCfi,
-        href: 'chapter-1.xhtml',
-        pageIndex: 4,
-        pageCount: 6,
+        cfi: inFlightJumpCfi,
+        href: 'chapter-2.xhtml',
+        pageIndex: 7,
+        pageCount: 9,
       }),
       'restore',
     );
 
     session.destroy();
+  });
+
+  it('retries displayXPath and display(href) across viewport resizes while settling superseded display calls cleanly', async () => {
+    const xpathPassageCfi = 'epubcfi(/6/4!/4/2/4/1:0)';
+    const chapter2CssAttempt1 = createDeferred<Response>();
+    const chapter2CssAttempt2 = createDeferred<Response>();
+    let cssCalls = 0;
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(() => {
+        cssCalls += 1;
+        return cssCalls === 1 ? chapter2CssAttempt1.promise : chapter2CssAttempt2.promise;
+      }),
+    );
+
+    const resizeCallbacks: ResizeObserverCallback[] = [];
+    class TestResizeObserver {
+      constructor(callback: ResizeObserverCallback) {
+        resizeCallbacks.push(callback);
+      }
+      observe(): void {}
+      disconnect(): void {}
+    }
+    vi.stubGlobal('ResizeObserver', TestResizeObserver);
+
+    const harness = createSimulatedEpubHarness([
+      {
+        href: 'chapter-1.xhtml',
+        index: 0,
+        html: '<html xmlns="http://www.w3.org/1999/xhtml"><head></head><body><p>Chapter one</p></body></html>',
+        pagesAt16: 2,
+        pagesAt18: 5,
+        pagesAt34: 10,
+        cfiTargets: {},
+      },
+      {
+        href: 'chapter-2.xhtml',
+        index: 1,
+        html: `<html xmlns="http://www.w3.org/1999/xhtml"><head><base href="http://localhost/_capacitor_file/books/book.epub/OEBPS/" /><link rel="stylesheet" href="styles/chapter-2.css" /></head><body><p>Intro</p><p data-cfi="${xpathPassageCfi}">Target XPath passage</p></body></html>`,
+        pagesAt16: 3,
+        pagesAt18: 9,
+        pagesAt34: 18,
+        cfiTargets: {
+          [xpathPassageCfi]: { unthemedPage: 3, pageAt18: 7, pageAt34: 15 },
+        },
+      },
+      {
+        href: 'chapter-3.xhtml',
+        index: 2,
+        html: '<html xmlns="http://www.w3.org/1999/xhtml"><head></head><body><p>Percentage fallback chapter</p></body></html>',
+        pagesAt16: 2,
+        pagesAt18: 4,
+        pagesAt34: 8,
+        cfiTargets: {},
+      },
+    ]);
+
+    const baseCreateView = harness.manager.createView;
+    let hangChapter3 = false;
+    let hangChapter1Once = false;
+    harness.manager.createView = vi.fn((section) => {
+      const view = baseCreateView(section);
+      if (section.index === 2 && hangChapter3) {
+        view.display = () => new Promise(() => {});
+      } else if (section.index === 0 && hangChapter1Once) {
+        hangChapter1Once = false;
+        view.display = () => new Promise(() => {});
+      }
+      return view;
+    });
+
+    const viewport = document.createElement('div');
+    vi.spyOn(viewport, 'getBoundingClientRect').mockImplementation(
+      () => new DOMRect(0, 0, 390, 740),
+    );
+
+    const onLocation = vi.fn();
+    const session = new ReaderSession('book.epub');
+    const openPromise = session.open(
+      viewport,
+      null,
+      '//body/DocFragment[2]/body/p[2]',
+      0.9,
+      defaultAppearance,
+      onLocation,
+      vi.fn(),
+    );
+
+    await vi.waitFor(() => expect(harness.activeViews[0]?.section.index).toBe(1));
+    // Resize while displayXPath's initial section.href load is awaiting stylesheet sanitization.
+    resizeCallbacks[0]?.(
+      [{ contentRect: { width: 390, height: 780 } } as ResizeObserverEntry],
+      {} as ResizeObserver,
+    );
+    chapter2CssAttempt1.resolve(new Response(':root { --chapter-ready: 1; }', { status: 200 }));
+    chapter2CssAttempt2.resolve(new Response(':root { --chapter-ready: 1; }', { status: 200 }));
+
+    await openPromise;
+    expect(harness.rendition.display).not.toHaveBeenCalledWith('chapter-3.xhtml');
+    expect(harness.rendition.location?.start.cfi).toBe(xpathPassageCfi);
+    expect(harness.getScrollLeft()).toBe(6 * 300);
+    expect(onLocation).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        cfi: xpathPassageCfi,
+        href: 'chapter-2.xhtml',
+        pageIndex: 6,
+        pageCount: 9,
+      }),
+      'restore',
+    );
+
+    // Superseded display(href) settles cleanly without throwing TurnleafViewDisplayAborted, and active display(href) retries across resize.
+    onLocation.mockClear();
+    hangChapter3 = true;
+    hangChapter1Once = true;
+
+    const supersededJump = session.display('chapter-3.xhtml');
+    await vi.waitFor(() => expect(harness.activeViews[0]?.section.index).toBe(2));
+    hangChapter3 = false;
+
+    const replacementJump = session.display('chapter-1.xhtml');
+    await vi.waitFor(() => expect(harness.activeViews[0]?.section.index).toBe(0));
+    await expect(supersededJump).resolves.toBeUndefined();
+
+    resizeCallbacks[0]?.(
+      [{ contentRect: { width: 390, height: 800 } } as ResizeObserverEntry],
+      {} as ResizeObserver,
+    );
+    await expect(replacementJump).resolves.toBeUndefined();
+    expect(onLocation).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        href: 'chapter-1.xhtml',
+        pageIndex: 0,
+        pageCount: 5,
+      }),
+      'jump',
+      { cfi: xpathPassageCfi, href: 'chapter-2.xhtml' },
+    );
+
+    session.destroy();
+  });
+
+  it('retries resize-aborted spine-boundary next and previous turns and restores start.cfi before turning when resize cleared views', async () => {
+    const chapter1LastPageCfi = 'epubcfi(/6/2!/4/2/12:0)';
+    const resizeCallbacks: ResizeObserverCallback[] = [];
+    class TestResizeObserver {
+      constructor(callback: ResizeObserverCallback) {
+        resizeCallbacks.push(callback);
+      }
+      observe(): void {}
+      disconnect(): void {}
+    }
+    vi.stubGlobal('ResizeObserver', TestResizeObserver);
+
+    const harness = createSimulatedEpubHarness([
+      {
+        href: 'chapter-1.xhtml',
+        index: 0,
+        html: '<html xmlns="http://www.w3.org/1999/xhtml"><head></head><body><p>Chapter one</p></body></html>',
+        pagesAt16: 2,
+        pagesAt18: 6,
+        pagesAt34: 12,
+        cfiTargets: {
+          [chapter1LastPageCfi]: { unthemedPage: 2, pageAt18: 6, pageAt34: 12 },
+        },
+      },
+      {
+        href: 'chapter-2.xhtml',
+        index: 1,
+        html: '<html xmlns="http://www.w3.org/1999/xhtml"><head></head><body><p>Chapter two</p></body></html>',
+        pagesAt16: 2,
+        pagesAt18: 4,
+        pagesAt34: 8,
+        cfiTargets: {},
+      },
+    ]);
+
+    const baseCreateView = harness.manager.createView;
+    let hangNextOnce = false;
+    let hangPrevOnce = false;
+    harness.manager.createView = vi.fn((section) => {
+      const view = baseCreateView(section);
+      if (section.index === 1 && hangNextOnce) {
+        hangNextOnce = false;
+        view.display = () => new Promise(() => {});
+      } else if (section.index === 0 && hangPrevOnce) {
+        hangPrevOnce = false;
+        view.display = () => new Promise(() => {});
+      }
+      return view;
+    });
+
+    const viewport = document.createElement('div');
+    vi.spyOn(viewport, 'getBoundingClientRect').mockImplementation(
+      () => new DOMRect(0, 0, 390, 740),
+    );
+
+    const onLocation = vi.fn();
+    const session = new ReaderSession('book.epub');
+    await session.open(
+      viewport,
+      chapter1LastPageCfi,
+      null,
+      null,
+      defaultAppearance,
+      onLocation,
+      vi.fn(),
+    );
+    expect(harness.getScrollLeft()).toBe(5 * 300);
+    onLocation.mockClear();
+
+    hangNextOnce = true;
+    hangPrevOnce = true;
+
+    // 1. Spine-boundary next() aborted by resize retries chapter-2.xhtml on page 1.
+    const nextPromise = session.next();
+    await vi.waitFor(() => expect(harness.activeViews[0]?.section.index).toBe(1));
+    resizeCallbacks[0]?.(
+      [{ contentRect: { width: 390, height: 780 } } as ResizeObserverEntry],
+      {} as ResizeObserver,
+    );
+    await expect(nextPromise).resolves.toBeUndefined();
+    expect(harness.getScrollLeft()).toBe(0);
+    expect(onLocation).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        href: 'chapter-2.xhtml',
+        spineIndex: 1,
+        pageIndex: 0,
+        pageCount: 4,
+      }),
+      'page',
+    );
+
+    // 2. Spine-boundary previous() aborted by resize retries chapter-1.xhtml and scrolls to the final column on displayed before relocated runs.
+    onLocation.mockClear();
+    const prevPromise = session.previous();
+    await vi.waitFor(() => expect(harness.activeViews[0]?.section.index).toBe(0));
+    resizeCallbacks[0]?.(
+      [{ contentRect: { width: 390, height: 800 } } as ResizeObserverEntry],
+      {} as ResizeObserver,
+    );
+    await expect(prevPromise).resolves.toBeUndefined();
+    expect(harness.getScrollLeft()).toBe(5 * 300);
+    expect(onLocation).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        href: 'chapter-1.xhtml',
+        spineIndex: 0,
+        pageIndex: 5,
+        pageCount: 6,
+      }),
+      'page',
+    );
+
+    // 3. If a resize cleared manager.views before a queued previous() runs, ReaderSession restores start.cfi as 'restore' before turning.
+    onLocation.mockClear();
+    harness.manager.clear();
+    await expect(session.previous()).resolves.toBeUndefined();
+    expect(onLocation.mock.calls.map(([, origin]) => origin)).toEqual(['restore', 'page']);
+    expect(onLocation).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        href: 'chapter-1.xhtml',
+        spineIndex: 0,
+        pageIndex: 4,
+        pageCount: 6,
+      }),
+      'page',
+    );
+
+    session.destroy();
+  });
+
+  it('exits resize-retry loops immediately without hanging on newer locationGeneration or session.destroy()', async () => {
+    const initialCfi = 'epubcfi(/6/2!/4/2/16:0)';
+    const firstJumpCfi = 'epubcfi(/6/4!/4/2/24:0)';
+    const secondJumpCfi = 'epubcfi(/6/6!/4/2/8:0)';
+
+    const resizeCallbacks: ResizeObserverCallback[] = [];
+    class TestResizeObserver {
+      constructor(callback: ResizeObserverCallback) {
+        resizeCallbacks.push(callback);
+      }
+      observe(): void {}
+      disconnect(): void {}
+    }
+    vi.stubGlobal('ResizeObserver', TestResizeObserver);
+
+    const harness = createSimulatedEpubHarness([
+      {
+        href: 'chapter-1.xhtml',
+        index: 0,
+        html: '<html xmlns="http://www.w3.org/1999/xhtml"><head></head><body><p>Chapter one</p></body></html>',
+        pagesAt16: 2,
+        pagesAt18: 6,
+        pagesAt34: 12,
+        cfiTargets: { [initialCfi]: { unthemedPage: 2, pageAt18: 5, pageAt34: 10 } },
+      },
+      {
+        href: 'chapter-2.xhtml',
+        index: 1,
+        html: '<html xmlns="http://www.w3.org/1999/xhtml"><head></head><body><p>Chapter two</p></body></html>',
+        pagesAt16: 3,
+        pagesAt18: 9,
+        pagesAt34: 18,
+        cfiTargets: { [firstJumpCfi]: { unthemedPage: 3, pageAt18: 8, pageAt34: 16 } },
+      },
+      {
+        href: 'chapter-3.xhtml',
+        index: 2,
+        html: '<html xmlns="http://www.w3.org/1999/xhtml"><head></head><body><p>Chapter three</p></body></html>',
+        pagesAt16: 2,
+        pagesAt18: 5,
+        pagesAt34: 10,
+        cfiTargets: { [secondJumpCfi]: { unthemedPage: 2, pageAt18: 4, pageAt34: 8 } },
+      },
+    ]);
+
+    const baseCreateView = harness.manager.createView;
+    let hangSection2 = true;
+    let hangSection3 = false;
+    harness.manager.createView = vi.fn((section) => {
+      const view = baseCreateView(section);
+      if ((section.index === 1 && hangSection2) || (section.index === 2 && hangSection3)) {
+        view.display = () => new Promise(() => {});
+      }
+      return view;
+    });
+
+    const viewport = document.createElement('div');
+    vi.spyOn(viewport, 'getBoundingClientRect').mockImplementation(
+      () => new DOMRect(0, 0, 390, 740),
+    );
+
+    const session = new ReaderSession('book.epub');
+    await session.open(viewport, initialCfi, null, null, defaultAppearance, vi.fn(), vi.fn());
+
+    // Start firstJumpCfi, trigger a resize so it enters its retry iteration (still hung), then supersede with secondJumpCfi.
+    const firstJump = session.displayCfi(firstJumpCfi);
+    await vi.waitFor(() => expect(harness.activeViews[0]?.section.index).toBe(1));
+    resizeCallbacks[0]?.(
+      [{ contentRect: { width: 390, height: 780 } } as ResizeObserverEntry],
+      {} as ResizeObserver,
+    );
+    await vi.waitFor(() => expect(harness.activeViews[0]?.section.index).toBe(1));
+
+    const secondJump = session.displayCfi(secondJumpCfi);
+    await expect(firstJump).resolves.toBe(false);
+    await expect(secondJump).resolves.toBe(true);
+    expect(harness.rendition.location?.start.cfi).toBe(secondJumpCfi);
+
+    // Start another jump that enters a hung retry on resize, then call session.destroy() and confirm immediate exit.
+    hangSection2 = true;
+    hangSection3 = true;
+    const destroyedRetryJump = session.displayCfi(firstJumpCfi);
+    await vi.waitFor(() => expect(harness.activeViews[0]?.section.index).toBe(1));
+    resizeCallbacks[0]?.(
+      [{ contentRect: { width: 390, height: 810 } } as ResizeObserverEntry],
+      {} as ResizeObserver,
+    );
+    await vi.waitFor(() => expect(harness.activeViews[0]?.section.index).toBe(1));
+
+    session.destroy();
+    await expect(destroyedRetryJump).resolves.toBe(false);
   });
 
   it('aborts an in-flight initial open display during a viewport resize and restores the target CFI', async () => {
@@ -2122,14 +2741,16 @@ describe('ReaderSession styled iframe expansion before CFI positioning', () => {
     session.destroy();
   });
 
-  it('clears pending jump and link state synchronously on resize abort even when the resized page shifts CFI', async () => {
+  it('preserves pre-jump returnTarget across resize-retried displayCfi and clears pending jump/link state on failed retry or resize-aborted link click', async () => {
     const initialCfi = 'epubcfi(/6/2!/4/2/16:0)';
     const shiftedResizedCfi = 'epubcfi(/6/2!/4/2/10:0)';
     const inFlightJumpCfi = 'epubcfi(/6/4!/4/2/24:0)';
+    const missingJumpCfi = 'epubcfi(/6/99!/4/2/1:0)';
     const chapter2Css = createDeferred<Response>();
+    let fetchChapter2Css = () => chapter2Css.promise;
     vi.stubGlobal(
       'fetch',
-      vi.fn(() => chapter2Css.promise),
+      vi.fn(() => fetchChapter2Css()),
     );
 
     const resizeCallbacks: ResizeObserverCallback[] = [];
@@ -2178,38 +2799,53 @@ describe('ReaderSession styled iframe expansion before CFI positioning', () => {
     await session.open(viewport, initialCfi, null, null, defaultAppearance, onLocation, vi.fn());
     onLocation.mockClear();
 
-    // 1. Aborted displayCfi jump whose post-resize relocation resolves to a shifted column CFI
-    const jumpPromise = session.displayCfi(inFlightJumpCfi, 'jump');
+    // 1. Resize-retried displayCfi preserves pre-jump returnTarget when retry succeeds
+    const retriedJumpPromise = session.displayCfi(inFlightJumpCfi, 'jump');
     await vi.waitFor(() => expect(harness.activeViews[0]?.section.index).toBe(1));
-
-    const originalResize = harness.rendition.resize;
-    harness.rendition.resize = vi.fn(() => {
-      harness.rendition.location = {
-        ...harness.rendition.location!,
-        start: {
-          ...harness.rendition.location!.start,
-          cfi: shiftedResizedCfi,
-          href: 'chapter-1.xhtml',
-          index: 0,
-          percentage: 0,
-          displayed: { page: 4, total: 6 },
-        },
-      };
-      originalResize();
-    });
-
     resizeCallbacks[0]?.(
       [{ contentRect: { width: 460, height: 900 } } as ResizeObserverEntry],
       {} as ResizeObserver,
     );
+    chapter2Css.resolve(new Response(':root { --chapter-ready: 1; }', { status: 200 }));
+    await expect(retriedJumpPromise).resolves.toBe(true);
+    expect(session.wasLastDisplayAborted()).toBe(false);
+    expect(onLocation).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ cfi: inFlightJumpCfi, href: 'chapter-2.xhtml' }),
+      'jump',
+      { cfi: initialCfi, href: 'chapter-1.xhtml' },
+    );
 
-    await expect(jumpPromise).resolves.toBe(false);
-    expect(session.wasLastDisplayAborted()).toBe(true);
-    await vi.waitFor(() => expect(onLocation).toHaveBeenCalledOnce());
-    expect(onLocation.mock.calls[0]?.[1]).toBe('restore');
-    expect(onLocation.mock.calls[0]).toHaveLength(2);
+    // Return to initialCfi before testing failed resized jump and aborted link click
+    await expect(session.displayCfi(initialCfi, 'return')).resolves.toBe(true);
+    onLocation.mockClear();
 
-    // 2. Aborted internal EPUB link click whose post-resize relocation resolves to another shifted CFI
+    // 2. Resized displayCfi that fails on retry clears pending jump state and restores snapshot as 'restore'
+    const baseDisplay = harness.rendition.display;
+    let hangMissingOnce = true;
+    const hungChapter2Css = createDeferred<Response>();
+    fetchChapter2Css = () => hungChapter2Css.promise;
+    harness.rendition.display = vi.fn(async (target?: string) => {
+      if (target === missingJumpCfi && hangMissingOnce) {
+        hangMissingOnce = false;
+        return baseDisplay('chapter-2.xhtml');
+      }
+      return baseDisplay(target);
+    });
+
+    const failedJumpPromise = session.displayCfi(missingJumpCfi, 'jump');
+    await vi.waitFor(() => expect(harness.activeViews[0]?.section.index).toBe(1));
+    resizeCallbacks[0]?.(
+      [{ contentRect: { width: 440, height: 880 } } as ResizeObserverEntry],
+      {} as ResizeObserver,
+    );
+
+    await expect(failedJumpPromise).resolves.toBe(false);
+    expect(session.wasLastDisplayAborted()).toBe(false);
+    expect(onLocation.mock.calls.at(-1)?.[1]).toBe('restore');
+    expect(onLocation.mock.calls.at(-1)).toHaveLength(2);
+
+    // 3. Aborted internal EPUB link click whose post-resize relocation resolves to a shifted CFI
+    const originalResize = harness.rendition.resize;
     onLocation.mockClear();
     const clickListener = harness.rendition.on.mock.calls.find(
       ([name]) => name === 'click',
@@ -2228,11 +2864,11 @@ describe('ReaderSession styled iframe expansion before CFI positioning', () => {
         ...harness.rendition.location!,
         start: {
           ...harness.rendition.location!.start,
-          cfi: initialCfi,
+          cfi: shiftedResizedCfi,
           href: 'chapter-1.xhtml',
           index: 0,
           percentage: 0,
-          displayed: { page: 5, total: 6 },
+          displayed: { page: 4, total: 6 },
         },
       };
       originalResize();
@@ -2247,7 +2883,7 @@ describe('ReaderSession styled iframe expansion before CFI positioning', () => {
     expect(onLocation.mock.calls[0]?.[1]).toBe('restore');
     expect(onLocation.mock.calls[0]).toHaveLength(2);
 
-    chapter2Css.resolve(new Response(':root { --chapter-ready: 1; }', { status: 200 }));
+    hungChapter2Css.resolve(new Response(':root { --chapter-ready: 1; }', { status: 200 }));
     session.destroy();
   });
 });
