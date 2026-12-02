@@ -1478,74 +1478,55 @@ it('skips browser storage writes when removing an unmatched server or empty pref
   await expect(getPreferences(['uiTheme'])).resolves.toEqual(new Map([['uiTheme', 'eink']]));
 });
 
-it('purges server-scoped filter and reader preferences on removeServer while preserving global preferences', async () => {
+it('scopes browser filter preference purge to the active server', async () => {
   const storage = new MemoryStorage();
   Object.defineProperty(window, 'localStorage', {
     configurable: true,
     value: storage,
   });
-  await saveServer({
-    id: 'primary',
-    displayName: 'Primary Kavita',
-    baseUrl: 'https://books.example.com',
-    credentialRef: 'kavita-api-key',
+  const serverConfig = {
+    ...testServer,
     kavitaVersion: '0.8.4',
     lastConnectedAt: '2026-09-07T00:00:00.000Z',
-  });
+  };
+  await saveServer(serverConfig);
   await setPreferences(
     new Map([
       ['libraryAuthor', 'Ursula K. Le Guin'],
       ['librarySeries', 'Earthsea'],
-      ['readerBookmarks:primary:1:10', '[{"cfi":"epubcfi(/6/2)"}]'],
-      ['readerAnnotations:primary:1:10', '[{"id":"a1"}]'],
-      ['readerHistory:primary:1:10', '[{"cfi":"epubcfi(/6/4)"}]'],
+      ['readerBookmarks:server:1:10', '[{"cfi":"epubcfi(/6/2)"}]'],
       ['readerBookmarks:other:1:10', '[{"cfi":"epubcfi(/6/8)"}]'],
-      ['uiTheme', 'vintage'],
-      ['uiMode', 'dark'],
-      ['appearance', '{"fontSize":115}'],
-      ['syncFurthest', 'true'],
-      ['librarySort', 'title'],
-      ['libraryView', 'list'],
-      ['locale', 'fr'],
-      ['libraryDownloadedOnly', 'true'],
-      ['libraryHideCompleted', 'true'],
+      ['uiTheme', 'eink'],
     ]),
   );
 
-  await removeServer('primary');
+  const setItemSpy = vi.spyOn(storage, 'setItem');
+  await removeServer('other');
 
-  const remaining = await getPreferences([
-    'libraryAuthor',
-    'librarySeries',
-    'readerBookmarks:primary:1:10',
-    'readerAnnotations:primary:1:10',
-    'readerHistory:primary:1:10',
-    'readerBookmarks:other:1:10',
-    'uiTheme',
-    'uiMode',
-    'appearance',
-    'syncFurthest',
-    'librarySort',
-    'libraryView',
-    'locale',
-    'libraryDownloadedOnly',
-    'libraryHideCompleted',
-  ]);
-  expect(remaining.has('libraryAuthor')).toBe(false);
-  expect(remaining.has('librarySeries')).toBe(false);
-  expect(remaining.has('readerBookmarks:primary:1:10')).toBe(false);
-  expect(remaining.has('readerAnnotations:primary:1:10')).toBe(false);
-  expect(remaining.has('readerHistory:primary:1:10')).toBe(false);
-  expect(remaining.get('readerBookmarks:other:1:10')).toBe('[{"cfi":"epubcfi(/6/8)"}]');
-  expect(remaining.get('uiTheme')).toBe('vintage');
-  expect(remaining.get('uiMode')).toBe('dark');
-  expect(remaining.get('appearance')).toBe('{"fontSize":115}');
-  expect(remaining.get('syncFurthest')).toBe('true');
-  expect(remaining.get('librarySort')).toBe('title');
-  expect(remaining.get('libraryView')).toBe('list');
-  expect(remaining.get('locale')).toBe('fr');
-  expect(remaining.get('libraryDownloadedOnly')).toBe('true');
-  expect(remaining.get('libraryHideCompleted')).toBe('true');
+  expect(setItemSpy).toHaveBeenCalledOnce();
+  await expect(
+    getPreferences([
+      'libraryAuthor',
+      'librarySeries',
+      'readerBookmarks:server:1:10',
+      'readerBookmarks:other:1:10',
+      'uiTheme',
+    ]),
+  ).resolves.toEqual(
+    new Map([
+      ['libraryAuthor', 'Ursula K. Le Guin'],
+      ['librarySeries', 'Earthsea'],
+      ['readerBookmarks:server:1:10', '[{"cfi":"epubcfi(/6/2)"}]'],
+      ['uiTheme', 'eink'],
+    ]),
+  );
+
+  await removeServer(serverConfig.id);
+
+  expect(setItemSpy).toHaveBeenCalledTimes(2);
+  await expect(
+    getPreferences(['libraryAuthor', 'librarySeries', 'readerBookmarks:server:1:10', 'uiTheme']),
+  ).resolves.toEqual(new Map([['uiTheme', 'eink']]));
 });
 
 it('saves normalized browser remote progress and guards against concurrent local edits', async () => {
@@ -1997,6 +1978,8 @@ it('purges replaced-server books, reading state, queued progress, and reader pre
   await setPreferences(
     new Map([
       ['uiTheme', 'eink'],
+      ['libraryAuthor', 'Ursula K. Le Guin'],
+      ['librarySeries', 'Earthsea'],
       ['readerBookmarks:primary:1:10', '[{"cfi":"epubcfi(/6/2)"}]'],
       ['readerAnnotations:primary:1:10', '[{"id":"a1"}]'],
       ['readerHistory:primary:1:10', '["epubcfi(/6/2)"]'],
@@ -2030,12 +2013,16 @@ it('purges replaced-server books, reading state, queued progress, and reader pre
   await expect(getReadingState('primary:1:10')).resolves.toBeNull();
   const prefs = await getPreferences([
     'uiTheme',
+    'libraryAuthor',
+    'librarySeries',
     'staleCredentialRefs',
     'readerBookmarks:primary:1:10',
     'readerAnnotations:primary:1:10',
     'readerHistory:primary:1:10',
   ]);
   expect(prefs.get('uiTheme')).toBe('eink');
+  expect(prefs.has('libraryAuthor')).toBe(false);
+  expect(prefs.has('librarySeries')).toBe(false);
   expect(prefs.get('staleCredentialRefs')).toBe(JSON.stringify(['server_primary_api_key']));
   expect(prefs.has('readerBookmarks:primary:1:10')).toBe(false);
   expect(prefs.has('readerAnnotations:primary:1:10')).toBe(false);

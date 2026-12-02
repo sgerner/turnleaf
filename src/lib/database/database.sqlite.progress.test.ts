@@ -2,7 +2,8 @@
 
 import { existsSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { KavitaClient } from '../kavita/client';
@@ -22,13 +23,9 @@ const native = vi.hoisted(() => ({
   databasePath: '',
   database: null as DatabaseSync | null,
   isOpen: false,
-  failCloseWith: null as Error | null,
-  failDeleteDatabaseWith: null as Error | null,
-  failUnlinkSuffix: null as string | null,
   failPragmaContains: null as string | null,
   failTransactionAt: null as number | null,
   failStatementMatching: null as string | null,
-  onOpen: null as (() => void | Promise<void>) | null,
   onTransactionTask: null as ((index: number) => void | Promise<void>) | null,
   beforeQuery: null as ((statement: string) => void | Promise<void>) | null,
   beforeCreateConnection: null as (() => void | Promise<void>) | null,
@@ -42,16 +39,6 @@ vi.mock('@capacitor/core', () => ({
     getPlatform: () => native.platform,
     isNativePlatform: () => true,
   },
-  registerPlugin: () => ({
-    deleteDatabaseFiles: async () => {
-      for (const suffix of ['', '-wal', '-shm', '-journal']) {
-        if (native.failUnlinkSuffix === suffix) {
-          throw new Error(`ANDROID_UNLINK_ERR:${suffix}`);
-        }
-        rmSync(`${native.databasePath}${suffix}`, { force: true });
-      }
-    },
-  }),
 }));
 
 vi.mock('@capacitor/filesystem', () => ({
@@ -61,6 +48,14 @@ vi.mock('@capacitor/filesystem', () => ({
   },
   Filesystem: {
     deleteFile: async ({ path, directory }: { path: string; directory?: string }) => {
+      if (directory === undefined) {
+        const targetPath = fileURLToPath(path);
+        if (!existsSync(targetPath)) {
+          throw Object.assign(new Error('File does not exist'), { code: 'OS-PLUG-FILE-0008' });
+        }
+        rmSync(targetPath, { force: true });
+        return;
+      }
       if (directory !== 'DOCUMENTS') {
         throw new Error(`Unexpected directory ${String(directory)}`);
       }
@@ -68,10 +63,10 @@ vi.mock('@capacitor/filesystem', () => ({
       const suffix = path.startsWith('turnleafSQLite.db')
         ? path.slice('turnleafSQLite.db'.length)
         : null;
-      if (suffix !== null && native.failUnlinkSuffix === suffix) {
-        throw new Error(`IOS_UNLINK_ERR:${suffix}`);
-      }
-      const targetPath = suffix !== null ? `${native.databasePath}${suffix}` : path;
+      const targetPath =
+        suffix !== null
+          ? `${native.databasePath}${suffix}`
+          : join(dirname(native.databasePath), path);
       if (!existsSync(targetPath)) {
         throw Object.assign(new Error('File does not exist'), { code: 'OS-PLUG-FILE-0008' });
       }
@@ -82,13 +77,8 @@ vi.mock('@capacitor/filesystem', () => ({
 
 vi.mock('@capacitor-community/sqlite', () => ({
   CapacitorSQLite: {
-    isDBOpen: async () => ({ result: native.isOpen }),
+    isDatabase: async () => ({ result: existsSync(native.databasePath) }),
     deleteDatabase: async () => {
-      if (native.failDeleteDatabaseWith) {
-        const error = native.failDeleteDatabaseWith;
-        native.failDeleteDatabaseWith = null;
-        throw error;
-      }
       if (native.enforceNativePluginContracts && !native.hasRegisteredConnection) {
         throw new Error(
           native.platform === 'ios'
@@ -96,19 +86,14 @@ vi.mock('@capacitor-community/sqlite', () => ({
             : 'No available connection for database turnleaf',
         );
       }
-      if (native.isOpen) {
-        throw new Error('deleteDatabase called before handle was closed');
-      }
       await native.beforeDeleteDatabase?.();
       if (native.database) native.database.close();
       native.database = null;
       native.isOpen = false;
       rmSync(native.databasePath, { force: true });
-      if (native.platform !== 'ios') {
-        rmSync(`${native.databasePath}-wal`, { force: true });
-        rmSync(`${native.databasePath}-shm`, { force: true });
-        if (native.enforceNativePluginContracts && native.platform === 'android') {
-          rmSync(`${native.databasePath}-journal`, { force: true });
+      if (native.enforceNativePluginContracts && native.platform === 'android') {
+        for (const suffix of ['-wal', '-shm', '-journal']) {
+          rmSync(`${native.databasePath}${suffix}`, { force: true });
         }
       }
     },
@@ -179,16 +164,12 @@ describe('native progress transactions against SQLite', () => {
     native.retrieveConnectionCalls = 0;
     native.closeConnectionCalls = 0;
     native.deletedIosSidecars = [];
-    native.databasePath = join(directory, 'turnleaf.sqlite');
+    native.databasePath = join(directory, 'turnleafSQLite.db');
     native.database = null;
     native.isOpen = false;
-    native.failCloseWith = null;
-    native.failDeleteDatabaseWith = null;
-    native.failUnlinkSuffix = null;
     native.failPragmaContains = null;
     native.failTransactionAt = null;
     native.failStatementMatching = null;
-    native.onOpen = null;
     native.onTransactionTask = null;
     native.beforeQuery = null;
     native.beforeCreateConnection = null;
@@ -205,20 +186,15 @@ describe('native progress transactions against SQLite', () => {
     native.enforceNativePluginContracts = false;
     native.platform = 'android';
     native.deletedIosSidecars = [];
-    native.failCloseWith = null;
-    native.failDeleteDatabaseWith = null;
-    native.failUnlinkSuffix = null;
     native.failPragmaContains = null;
     native.failTransactionAt = null;
     native.failStatementMatching = null;
-    native.onOpen = null;
     native.onTransactionTask = null;
     native.beforeQuery = null;
     native.beforeCreateConnection = null;
     native.beforeOpenDatabase = null;
     native.beforeDeleteDatabase = null;
     native.createAdapter = () => createSqliteTestAdapter(native);
-    vi.unstubAllGlobals();
     rmSync(directory, { recursive: true, force: true });
   });
 
@@ -263,10 +239,15 @@ describe('native progress transactions against SQLite', () => {
     await database.reconcileBooks(server.id, [book]);
     const remote = { ...book, pageNum: 41, bookScrollId: '/remote' };
 
-    expect(await database.saveRemoteProgress(book, remote, null)).toBe(true);
+    expect(await database.saveRemoteProgress(book, remote, null, 'resolved-cfi')).toBe(true);
     const reopened = await reopenDatabase(database);
     const saved = await reopened.getReadingState(book.id);
-    expect(saved).toMatchObject({ xpath: '/remote', percentage: 0.41, pendingSync: false });
+    expect(saved).toMatchObject({
+      cfi: 'resolved-cfi',
+      xpath: '/remote',
+      percentage: 0.41,
+      pendingSync: false,
+    });
     expect((await reopened.getBooks(server.id))[0]?.pagesRead).toBe(41);
     expect(await reopened.getPendingSync(server.id)).toEqual([]);
 
@@ -3134,6 +3115,12 @@ describe('native progress transactions against SQLite', () => {
       });
       expect(native.database?.prepare('PRAGMA user_version').get()).toEqual({ user_version: 8 });
       expect(existsSync(`${native.databasePath}-wal`)).toBe(true);
+      if (platform === 'ios') {
+        writeFileSync(
+          join(dirname(native.databasePath), 'backup-turnleafSQLite.db'),
+          'stale backup',
+        );
+      }
 
       await database.resetLocalDatabase();
       expect(readdirSync(directory)).toEqual([]);
@@ -3154,6 +3141,8 @@ describe('native progress transactions against SQLite', () => {
           'turnleafSQLite.db-wal',
           'turnleafSQLite.db-shm',
           'turnleafSQLite.db-journal',
+          'backup-turnleafSQLite.db',
+          'turnleafSQLite.db',
         ]);
       } else {
         expect(native.deletedIosSidecars).toEqual([]);
@@ -3514,6 +3503,46 @@ describe('native progress transactions against SQLite', () => {
     expect(native.database?.prepare('PRAGMA foreign_key_check').all() ?? []).toEqual([]);
   });
 
+  it('probes cold and repeated resets while a SQLite reader holds the WAL checkpoint lock', async () => {
+    const database = await importDatabase();
+    await seedDatabase(database);
+    const appHandle = await database.openDatabase();
+    const reader = new DatabaseSync(native.databasePath);
+    reader.exec('PRAGMA journal_mode = WAL; BEGIN; SELECT id FROM books LIMIT 1;');
+
+    try {
+      await database.saveLocalProgress(book, 'locked-cfi', '/locked', 0.5);
+      await appHandle.close();
+      const coldDatabase = await importDatabase();
+
+      await expect(coldDatabase.resetLocalDatabase()).rejects.toThrow(
+        /WAL checkpoint busy or incomplete/,
+      );
+      expect(existsSync(native.databasePath)).toBe(true);
+
+      await expect(coldDatabase.resetLocalDatabase()).rejects.toThrow(
+        /WAL checkpoint busy or incomplete/,
+      );
+      expect(existsSync(native.databasePath)).toBe(true);
+
+      reader.exec('ROLLBACK;');
+      reader.close();
+      await coldDatabase.resetLocalDatabase();
+      expect(existsSync(native.databasePath)).toBe(false);
+    } finally {
+      try {
+        reader.exec('ROLLBACK;');
+      } catch {
+        // The reader transaction was already released before the successful retry.
+      }
+      try {
+        reader.close();
+      } catch {
+        // The reader was already closed before the successful retry.
+      }
+    }
+  });
+
   it('enforces saveServer CAS against stale writers and fences resetLocalDatabase through nativeTransactionQueue and databaseEpoch', async () => {
     const database = await importDatabase();
     await seedDatabase(database);
@@ -3579,86 +3608,5 @@ describe('native progress transactions against SQLite', () => {
     expect(await database.getServer()).toBeNull();
     expect(await database.getBooks(replacementServer.id)).toEqual([]);
     expect((await database.getPreferences(['staleEpochPref'])).has('staleEpochPref')).toBe(false);
-  });
-
-  it('closes real SQLite handles before unlinking, preserves data on failed close, and purges orphaned WAL files after partial deletion on iOS and Android restarts', async () => {
-    const storage = new Map<string, string>();
-    vi.stubGlobal('window', {
-      localStorage: {
-        getItem: (key: string) => storage.get(key) ?? null,
-        setItem: (key: string, value: string) => void storage.set(key, value),
-        removeItem: (key: string) => void storage.delete(key),
-      },
-    });
-
-    // 1. Failed close preserves the live SQLite database and rows without unlinking files
-    native.platform = 'ios';
-    const database = await importDatabase();
-    await seedDatabase(database);
-    expect(existsSync(native.databasePath)).toBe(true);
-
-    native.failCloseWith = new Error('SQLITE_BUSY: active statement');
-    await expect(database.resetLocalDatabase()).rejects.toThrow('SQLITE_BUSY: active statement');
-    expect(native.isOpen).toBe(true);
-    expect(existsSync(native.databasePath)).toBe(true);
-
-    // Retry succeeds: closes handle first, deletes main DB, and unlinks iOS WAL/SHM sidecars
-    await database.resetLocalDatabase();
-    expect(existsSync(native.databasePath)).toBe(false);
-    expect(existsSync(`${native.databasePath}-wal`)).toBe(false);
-    expect(existsSync(`${native.databasePath}-shm`)).toBe(false);
-
-    // 2. Held open serialized with resetLocalDatabase and mid-reset write on real SQLite
-    let releaseHeldOpen!: () => void;
-    const enteredHeldOpen = new Promise<void>((resolve) => {
-      native.onOpen = async () => {
-        native.onOpen = null;
-        resolve();
-        await new Promise<void>((done) => {
-          releaseHeldOpen = done;
-        });
-      };
-    });
-    const preResetSeed = database.saveServer(server);
-    await enteredHeldOpen;
-    const concurrentReset = database.resetLocalDatabase();
-    const postResetPref = database.setPreference('survivedReset', 'yes');
-
-    releaseHeldOpen();
-    await expect(preResetSeed).resolves.toBeUndefined();
-    await concurrentReset;
-    await postResetPref;
-
-    expect(await database.getServer()).toBeNull();
-    expect((await database.getPreferences(['survivedReset'])).get('survivedReset')).toBe('yes');
-
-    // 3. Partial deletion on iOS (main .sqlite unlinked, -wal unlink fails) followed by cold restart
-    await seedDatabase(database);
-    native.failDeleteDatabaseWith = new Error('No available connection');
-    native.failUnlinkSuffix = '-wal';
-    await expect(database.resetLocalDatabase()).rejects.toThrow('IOS_UNLINK_ERR:-wal');
-    expect(existsSync(native.databasePath)).toBe(false);
-    expect(storage.get('turnleaf_pending_db_reset_v1')).toBe('turnleaf');
-
-    native.failUnlinkSuffix = null;
-    const restartedIos = await importDatabase();
-    expect(await restartedIos.getServer()).toBeNull();
-    expect(await restartedIos.getBooks(server.id)).toEqual([]);
-    expect(storage.has('turnleaf_pending_db_reset_v1')).toBe(false);
-
-    // 4. Partial deletion on Android followed by cold restart
-    native.platform = 'android';
-    await seedDatabase(restartedIos);
-    native.failDeleteDatabaseWith = new Error('SQLiteDatabaseCorruptException');
-    native.failUnlinkSuffix = '-wal';
-    await expect(restartedIos.resetLocalDatabase()).rejects.toThrow('ANDROID_UNLINK_ERR:-wal');
-    expect(existsSync(native.databasePath)).toBe(false);
-    expect(storage.get('turnleaf_pending_db_reset_v1')).toBe('turnleaf');
-
-    native.failUnlinkSuffix = null;
-    const restartedAndroid = await importDatabase();
-    expect(await restartedAndroid.getServer()).toBeNull();
-    expect(await restartedAndroid.getBooks(server.id)).toEqual([]);
-    expect(storage.has('turnleaf_pending_db_reset_v1')).toBe(false);
   });
 });

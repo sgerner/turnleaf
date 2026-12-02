@@ -17,11 +17,14 @@ import {
 } from './color-contrast';
 import {
   MAX_READER_SEARCH_RESULTS,
+  compareSearchCfis,
   normalizeReaderSearchQuery,
-  searchSectionDocument,
+  searchSectionMatches,
   selectChapterStepMatch,
   sortChapterSearchMatches,
   type ReaderSearchExcerptSegment,
+  type ReaderSearchCursor,
+  type ReaderSectionSearchCursor,
   type ReaderSearchResult,
   type ReaderSearchStepDirection,
 } from './search';
@@ -69,11 +72,13 @@ export interface ReaderSearchProgress {
   totalChapters: number;
   truncated: boolean;
   limit: number;
+  nextCursor?: ReaderSearchCursor | null | undefined;
 }
 
 export interface ReaderStreamSearchOptions {
   signal?: AbortSignal | undefined;
   limit?: number | undefined;
+  cursor?: ReaderSearchCursor | null | undefined;
   onProgress?: ((progress: ReaderSearchProgress) => void) | undefined;
 }
 
@@ -5442,6 +5447,8 @@ export class ReaderSession {
     signal: AbortSignal,
     limit: number,
     onHasMore?: (hasMore: boolean) => void,
+    cursor?: ReaderSectionSearchCursor | null,
+    onNextCursor?: (cursor: ReaderSectionSearchCursor | null) => void,
   ): Promise<ReaderSearchResult[]> {
     if (signal.aborted || this.destroyed) throw new DOMException('Aborted', 'AbortError');
     const wasLoaded = Boolean(section.contents);
@@ -5452,13 +5459,15 @@ export class ReaderSession {
         onHasMore?.(false);
         return [];
       }
-      const matches = searchSectionDocument(
+      const batch = searchSectionMatches(
         section.document,
         normalizedQuery,
         (range) => section.cfiFromRange(range),
-        { limit, signal, includeSegments: true, onHasMore },
+        { limit, signal, includeSegments: true, cursor },
       );
-      return matches.map((match) => {
+      onHasMore?.(batch.hasMore);
+      onNextCursor?.(batch.nextCursor);
+      return batch.matches.map((match) => {
         const fallbackSegments: ReaderSearchExcerptSegment[] = match.excerpt
           ? [{ text: match.excerpt, match: false }]
           : [];
@@ -5489,6 +5498,7 @@ export class ReaderSession {
         totalChapters: 0,
         truncated: false,
         limit: Math.max(0, limit),
+        nextCursor: null,
       };
     }
     this.assertSpineSanitizerReady();
@@ -5498,10 +5508,19 @@ export class ReaderSession {
       const { sections } = this.getSpine();
       const totalChapters = sections.length;
       const request = this.book.load.bind(this.book) as (url: string) => Promise<Document>;
+      const requestedCursor = options.cursor;
+      const cursor =
+        requestedCursor?.query === normalizedQuery &&
+        Number.isInteger(requestedCursor.sectionIndex) &&
+        requestedCursor.sectionIndex >= 0 &&
+        requestedCursor.sectionIndex < sections.length
+          ? requestedCursor
+          : null;
+      const startSection = cursor?.sectionIndex ?? 0;
       let scannedChapters = 0;
-      let truncated = false;
+      let nextCursor: ReaderSearchCursor | null = null;
 
-      for (let sectionIdx = 0; sectionIdx < sections.length; sectionIdx += 1) {
+      for (let sectionIdx = startSection; sectionIdx < sections.length; sectionIdx += 1) {
         if (taskSignal.aborted) throw new DOMException('Aborted', 'AbortError');
         const section = sections[sectionIdx]!;
         const remaining = limit - results.length;
@@ -5515,13 +5534,14 @@ export class ReaderSession {
           );
           scannedChapters += 1;
           if (probe.length > 0) {
-            truncated = true;
+            nextCursor = { query: normalizedQuery, sectionIndex: sectionIdx, sectionCursor: null };
             onProgress?.({
               results: [...results],
               scannedChapters,
               totalChapters,
               truncated: true,
               limit,
+              nextCursor,
             });
             break;
           }
@@ -5531,11 +5551,13 @@ export class ReaderSession {
             totalChapters,
             truncated: false,
             limit,
+            nextCursor: null,
           });
           continue;
         }
 
         let sectionHasMore = false;
+        let nextSectionCursor: ReaderSectionSearchCursor | null = null;
         const chapterMatches = await this.scanSpineSectionMatches(
           section,
           normalizedQuery,
@@ -5545,21 +5567,27 @@ export class ReaderSession {
           (hasMore) => {
             sectionHasMore = hasMore;
           },
+          sectionIdx === startSection ? cursor?.sectionCursor : null,
+          (sectionCursor) => {
+            nextSectionCursor = sectionCursor;
+          },
         );
         scannedChapters += 1;
-        for (const match of chapterMatches) {
-          results.push(match);
-          if (results.length >= limit) break;
-        }
+        results.push(...chapterMatches);
 
         if (results.length >= limit && sectionHasMore) {
-          truncated = true;
+          nextCursor = {
+            query: normalizedQuery,
+            sectionIndex: sectionIdx,
+            sectionCursor: nextSectionCursor,
+          };
           onProgress?.({
             results: [...results],
             scannedChapters,
             totalChapters,
             truncated: true,
             limit,
+            nextCursor,
           });
           break;
         }
@@ -5570,6 +5598,7 @@ export class ReaderSession {
           totalChapters,
           truncated: false,
           limit,
+          nextCursor: null,
         });
       }
 
@@ -5577,8 +5606,9 @@ export class ReaderSession {
         results,
         scannedChapters,
         totalChapters,
-        truncated,
+        truncated: nextCursor !== null,
         limit,
+        nextCursor,
       };
     });
   }
@@ -5847,6 +5877,10 @@ export class ReaderSession {
       if (restored) this.syncImmediateRestoreLocation(generation);
       return restored;
     });
+  }
+
+  hasPendingUserNavigation(): boolean {
+    return this.hasPendingNavigation();
   }
 
   applyAppearance(value: Appearance): void {
@@ -8373,10 +8407,38 @@ export class ReaderSession {
         if (!rendition) return false;
         const revisionAtAttemptStart = this.resizeRevision;
         try {
+          if (target.contentXPath !== '/html/body') {
+            let targetDocument = this.getLoadedContents().find(
+              (item) => item.sectionIndex === target.spineIndex,
+            )?.document;
+            if (!targetDocument) {
+              const wasLoaded = Boolean(section.contents);
+              try {
+                const request = this.book.load.bind(this.book) as (
+                  url: string,
+                ) => Promise<Document>;
+                await section.load(request);
+                targetDocument = section.document ?? undefined;
+              } finally {
+                if (!wasLoaded) section.unload();
+              }
+            }
+            if (
+              !this.isCurrentLocationOperation(generation) ||
+              !targetDocument ||
+              !resolveContentXPath(targetDocument, target.contentXPath)
+            ) {
+              return false;
+            }
+          }
           if (!(await this.displayAtGeneration(section.href, generation))) {
             return false;
           }
           if (!this.isCurrentLocationOperation(generation)) return false;
+          const liveSection = this.readCurrentRenditionLocation();
+          if (!liveSection?.start?.cfi || liveSection.start.index !== target.spineIndex) {
+            return false;
+          }
           if (target.contentXPath === '/html/body') return true;
           const revisionAfterSection = this.resizeRevision;
           const contents = this.getLoadedContents().find(
@@ -8392,8 +8454,15 @@ export class ReaderSession {
           if (!node) return false;
           const cfi = this.cfiFromXPathNode(contents, node);
           if (!(contents.range(cfi) as Range | null)) return false;
-          if (await this.displayAtGeneration(cfi, generation)) {
-            return true;
+          const displayedTarget = await this.displayAtGeneration(cfi, generation);
+          if (displayedTarget) {
+            const live = this.readCurrentRenditionLocation();
+            if (!live?.start?.cfi || live.start.index !== target.spineIndex) return false;
+            if (live.start.cfi === cfi) return true;
+            if (!live.end?.cfi) return false;
+            const fromStart = compareSearchCfis(live.start.cfi, cfi);
+            const toEnd = compareSearchCfis(cfi, live.end.cfi);
+            return fromStart !== null && fromStart <= 0 && toEnd !== null && toEnd <= 0;
           }
           if (
             this.isCurrentLocationOperation(generation) &&

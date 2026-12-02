@@ -184,6 +184,10 @@ export const pt: PartialMessages = {
   'library.allAuthors': 'Todos os autores',
   'library.series': 'Série',
   'library.allSeries': 'Todas as séries',
+  'library.clearFilterValue': 'Limpar filtro de {label}',
+  'library.filterSelectedAnnouncement': '{label}: {value}',
+  'library.filterMatchesShown': '{shown} opções disponíveis.',
+  'library.filterNoMatches': 'Nenhuma opção correspondente.',
   'library.viewAriaLabel': 'Visualização da biblioteca',
   'library.viewGrid': 'Grade',
   'library.viewList': 'Lista',
@@ -551,12 +555,13 @@ export const pt: PartialMessages = {
   'reader.search.resultUnavailable':
     'Este resultado de pesquisa não está mais disponível no EPUB atual.',
   'reader.search.findAll': 'Todos os resultados',
+  'reader.search.continueResults': 'Continuar resultados',
   'reader.search.allResultsAriaLabel': 'Mostrar todos os resultados da pesquisa',
   'reader.search.scanningProgress': 'Pesquisando capítulo {current} de {total}…',
   'reader.search.scanningProgressWithMatches':
     'Pesquisando capítulo {current} de {total} ({count} encontrados)…',
   'reader.search.limitWarning':
-    'Mostrando os primeiros {max} resultados. Refine sua pesquisa ou use Próximo e Anterior para percorrer cada ocorrência.',
+    'São exibidos até {max} resultados por vez. Continue para carregar mais ou refine sua pesquisa.',
   'reader.search.matchBarAriaLabel': 'Navegação de resultados da pesquisa',
   'reader.search.previousMatch': 'Anterior',
   'reader.search.previousMatchAriaLabel': 'Resultado de pesquisa anterior',
@@ -645,6 +650,7 @@ export const pt: PartialMessages = {
   'reader.annotations.selectionCopied': 'Texto selecionado copiado.',
   'reader.annotations.selectionCopyFailed': 'O Turnleaf não conseguiu copiar a seleção.',
   'reader.annotations.markdownCopied': 'Markdown copiado.',
+  'reader.annotations.savedMarkdown': 'Markdown salvo como {filename}.',
   'reader.annotations.savedToDocuments': 'Salvo em Documentos como {filename}.',
   'reader.annotations.copyFallback': 'Copie o Markdown do campo abaixo.',
   'reader.annotations.markdownHeading': 'Notas de {title}',

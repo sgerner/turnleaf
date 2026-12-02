@@ -175,6 +175,10 @@ export const en = {
   'library.allAuthors': 'All authors',
   'library.series': 'Series',
   'library.allSeries': 'All series',
+  'library.clearFilterValue': 'Clear {label} filter',
+  'library.filterSelectedAnnouncement': '{label}: {value}',
+  'library.filterMatchesShown': '{shown} options available.',
+  'library.filterNoMatches': 'No matching options.',
   'library.viewAriaLabel': 'Library view',
   'library.viewGrid': 'Grid',
   'library.viewList': 'List',
@@ -532,12 +536,13 @@ export const en = {
   'reader.search.resultUnavailable':
     'This search result is no longer available in the current EPUB.',
   'reader.search.findAll': 'All results',
+  'reader.search.continueResults': 'Continue results',
   'reader.search.allResultsAriaLabel': 'Show all search results',
   'reader.search.scanningProgress': 'Searching chapter {current} of {total}…',
   'reader.search.scanningProgressWithMatches':
     'Searching chapter {current} of {total} ({count} found)…',
   'reader.search.limitWarning':
-    'Showing the first {max} matches. Refine your search or use Next and Previous to step through every occurrence.',
+    'Showing up to {max} matches at a time. Continue to load more results, or refine your search.',
   'reader.search.matchBarAriaLabel': 'Search match navigation',
   'reader.search.previousMatch': 'Previous',
   'reader.search.previousMatchAriaLabel': 'Previous search match',
@@ -626,6 +631,7 @@ export const en = {
   'reader.annotations.selectionCopied': 'Selected text copied.',
   'reader.annotations.selectionCopyFailed': 'Turnleaf could not copy the selection.',
   'reader.annotations.markdownCopied': 'Markdown copied.',
+  'reader.annotations.savedMarkdown': 'Saved Markdown as {filename}.',
   'reader.annotations.savedToDocuments': 'Saved to Documents as {filename}.',
   'reader.annotations.copyFallback': 'Copy the Markdown from the field below.',
   'reader.annotations.markdownHeading': 'Notes for {title}',

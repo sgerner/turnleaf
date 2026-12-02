@@ -1,4 +1,5 @@
 import { DatabaseSync } from 'node:sqlite';
+import { pathToFileURL } from 'node:url';
 import type { SQLInputValue } from 'node:sqlite';
 import type { capSQLiteSet } from '@capacitor-community/sqlite';
 import type { ServerConfig } from '../database';
@@ -9,11 +10,9 @@ export interface SqliteTestConnectionState {
   databasePath: string;
   database: DatabaseSync | null;
   isOpen: boolean;
-  failCloseWith?: Error | null;
   failPragmaContains?: string | null;
   failTransactionAt?: number | null;
   failStatementMatching?: string | null;
-  onOpen?: (() => void | Promise<void>) | null;
   onTransactionTask?: ((index: number) => void | Promise<void>) | null;
   beforeQuery?: ((statement: string) => void | Promise<void>) | null;
   beforeOpenDatabase?: (() => void | Promise<void>) | null;
@@ -39,20 +38,17 @@ export function createSqliteTestAdapter(target: DatabaseSync | SqliteTestConnect
 
   return {
     async open(): Promise<void> {
-      await state.onOpen?.();
       if (!state.database) state.database = new DatabaseSync(state.databasePath);
       state.isOpen = true;
       await state.beforeOpenDatabase?.();
     },
     async close(): Promise<void> {
-      if (state.failCloseWith) {
-        const error = state.failCloseWith;
-        state.failCloseWith = null;
-        throw error;
-      }
       if (state.database) state.database.close();
       state.database = null;
       state.isOpen = false;
+    },
+    async getUrl(): Promise<{ url: string }> {
+      return { url: pathToFileURL(state.databasePath).href };
     },
     async isDBOpen(): Promise<{ result: boolean }> {
       return { result: state.isOpen && state.database !== null };

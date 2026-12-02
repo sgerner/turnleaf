@@ -1,4 +1,7 @@
 <script lang="ts">
+  import FilterCombobox from './FilterCombobox.svelte';
+  import { normalizeLibrarySearch } from './library-search';
+  import LanguageSelect from './LanguageSelect.svelte';
   import { App } from '@capacitor/app';
   import { Capacitor } from '@capacitor/core';
   import { Network, type ConnectionStatus } from '@capacitor/network';
@@ -161,7 +164,6 @@
     LOCALE_PREFERENCE_KEY,
     normalizeLocalePreference,
     setLocalePreference,
-    SUPPORTED_LOCALES,
     t,
     translateDescriptor,
     type MessageKey,
@@ -901,16 +903,6 @@
   let coverLoadController: AbortController | null = null;
   let coverLoadGeneration = 0;
 
-  function normalizeLibrarySearch(value: string): string {
-    return value
-      .normalize('NFKD')
-      .toLowerCase()
-      .replace(/\p{M}/gu, '')
-      .replace(/['’]/g, '')
-      .replace(/[^\p{L}\p{N}]+/gu, ' ')
-      .trim();
-  }
-
   function progressOf(book: BookRecord): number {
     return book.pages ? Math.min(100, (book.pagesRead / book.pages) * 100) : 0;
   }
@@ -948,14 +940,14 @@
     syncVirtualWindow();
   }
 
-  function handleAuthorChange(event: Event): void {
-    authorFilter = (event.currentTarget as HTMLSelectElement).value;
+  function handleAuthorSelect(value: string): void {
+    authorFilter = value;
     void setPreference('libraryAuthor', authorFilter);
     syncVirtualWindow();
   }
 
-  function handleSeriesChange(event: Event): void {
-    seriesFilter = (event.currentTarget as HTMLSelectElement).value;
+  function handleSeriesSelect(value: string): void {
+    seriesFilter = value;
     void setPreference('librarySeries', seriesFilter);
     syncVirtualWindow();
   }
@@ -5148,7 +5140,7 @@
   ): Promise<{
     xpath: string | null;
     percentage: number | null;
-    accept?: () => Promise<void>;
+    accept?: (resolvedCfi?: string) => Promise<void>;
   } | null> {
     const expectedReaderSession = readingSessionSeq;
     if (!manual && !pendingAutoSync) return null;
@@ -5269,7 +5261,7 @@
     return {
       xpath: remote.bookScrollId ?? null,
       percentage: pageRatio(book, remote.pageNum),
-      accept: async () => {
+      accept: async (resolvedCfi) => {
         acceptingRemoteProgress = true;
         try {
           // An upload cannot race with deletion of the exact revision it is sending.
@@ -5281,7 +5273,7 @@
             ) {
               return false;
             }
-            return await saveRemoteProgress(book, remote, local);
+            return await saveRemoteProgress(book, remote, local, resolvedCfi);
           });
           if (!accepted) throw new Error(t('library.msg.savedPositionChangedResync'));
           if (isCurrentConnection(expectedGeneration, expectedServerId, expectedCredentialRef)) {
@@ -7066,32 +7058,22 @@
                 <option value="recent">{t('library.sortRecent')}</option>
               </select>
             </label>
-            <label class="label">
-              <span class="label-text">{t('library.author')}</span>
-              <select
-                class="select preset-tonal-surface"
-                value={authorFilter}
-                onchange={handleAuthorChange}
-              >
-                <option value="">{t('library.allAuthors')}</option>
-                {#each authors as author (author)}
-                  <option value={author}>{author}</option>
-                {/each}
-              </select>
-            </label>
-            <label class="label">
-              <span class="label-text">{t('library.series')}</span>
-              <select
-                class="select preset-tonal-surface"
-                value={seriesFilter}
-                onchange={handleSeriesChange}
-              >
-                <option value="">{t('library.allSeries')}</option>
-                {#each seriesNames as series (series)}
-                  <option value={series}>{series}</option>
-                {/each}
-              </select>
-            </label>
+            <FilterCombobox
+              id="library-author-filter"
+              label={t('library.author')}
+              allLabel={t('library.allAuthors')}
+              options={authors}
+              value={authorFilter}
+              onChange={handleAuthorSelect}
+            />
+            <FilterCombobox
+              id="library-series-filter"
+              label={t('library.series')}
+              allLabel={t('library.allSeries')}
+              options={seriesNames}
+              value={seriesFilter}
+              onChange={handleSeriesSelect}
+            />
           </div>
         </div>
       {/if}
@@ -7910,25 +7892,10 @@
       {/if}
 
       <div class="mt-6">
-        <label class="label" for="library-settings-language">
-          <span class="text-xs uppercase tracking-wider text-surface-700-300">
-            {t('settings.languageTitle')}
-          </span>
-          <p class="mt-1 text-sm text-surface-700-300">
-            {t('settings.languageDescription')}
-          </p>
-          <select
-            id="library-settings-language"
-            class="select preset-tonal-surface mt-2"
-            value={getLocalePreference()}
-            onchange={(event) => void updateLocale(event)}
-          >
-            <option value="system">{t('settings.languageSystemDefault')}</option>
-            {#each SUPPORTED_LOCALES as option (option.code)}
-              <option value={option.code}>{option.nativeName}</option>
-            {/each}
-          </select>
-        </label>
+        <LanguageSelect
+          id="library-settings-language"
+          onchange={(event) => void updateLocale(event)}
+        />
       </div>
 
       <p class="mt-6 text-xs uppercase tracking-wider text-surface-700-300">

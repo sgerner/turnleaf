@@ -8,6 +8,7 @@
   import { Animation, StatusBar } from '@capacitor/status-bar';
   import { getPreferences, setPreferences } from '../database/database';
   import { KeepAwake } from '../native/keep-awake';
+  import { AppPrivateTransfer } from '../native/private-transfer';
   import { ReaderChrome } from '../native/reader-chrome';
   import { VolumeButtons } from '../native/volume-buttons';
   import { createReaderNativeFeatures } from '../native/reader-native-features';
@@ -40,6 +41,7 @@
   import {
     MAX_READER_SEARCH_RESULTS,
     normalizeReaderSearchQuery,
+    type ReaderSearchCursor,
     type ReaderSearchExcerptSegment,
     type ReaderSearchResult,
   } from '../reader/search';
@@ -112,7 +114,7 @@
   type SyncedLocation = {
     xpath: string | null;
     percentage: number | null;
-    accept?: () => Promise<void>;
+    accept?: (resolvedCfi?: string) => Promise<void>;
   };
 
   type TocSelectionOperation = {
@@ -230,7 +232,7 @@
   let bookmarkMessage = $state('');
   let bookmarkLimitMessage = $state('');
   let annotations = $state<StoredAnnotation[]>([]);
-  const androidReader = Capacitor.getPlatform() === 'android';
+  const androidReader = Capacitor.getPlatform?.() === 'android';
   let exportMessage = $state('');
   let exportFallback = $state('');
   let exporting = $state(false);
@@ -294,6 +296,7 @@
   let searchScannedChapters = $state(0);
   let searchTotalChapters = $state(0);
   let searchTruncated = $state(false);
+  let searchNextCursor = $state<ReaderSearchCursor | null>(null);
   let searchMatchBarVisible = $state(false);
   let activeSearchQuery = $state('');
   let activeSearchMatch = $state<ReaderSearchResult | null>(null);
@@ -2183,6 +2186,17 @@
       if (copy) {
         await navigator.clipboard.writeText(markdown);
         exportMessage = t('reader.annotations.markdownCopied');
+      } else if (Capacitor.isNativePlatform() && androidReader) {
+        const filename = `${name}-notes-${Date.now()}.md`;
+        const result = await AppPrivateTransfer.exportMarkdown({
+          fileName: filename,
+          content: markdown,
+        });
+        if (result.exported) {
+          exportMessage = t('reader.annotations.savedMarkdown', {
+            filename: result.fileName || filename,
+          });
+        }
       } else if (Capacitor.isNativePlatform()) {
         const filename = `${name}-notes-${Date.now()}.md`;
         await Filesystem.writeFile({
@@ -2309,6 +2323,7 @@
     query: string,
     signal: AbortSignal,
     onProgress: (progress: ReaderSearchProgress) => void,
+    cursor: ReaderSearchCursor | null = null,
   ): Promise<ReaderSearchProgress> {
     const activeSession = session as
       | (ReaderSession & {
@@ -2328,6 +2343,7 @@
       return activeSession.streamSearch(query, {
         signal,
         limit: MAX_READER_SEARCH_RESULTS,
+        cursor,
         onProgress,
       });
     }
@@ -2465,27 +2481,34 @@
     return !destroyed && session === reader && attempt === navigationGeneration;
   }
 
-  async function runFullBookSearch(): Promise<void> {
+  async function runFullBookSearch(resumeCursor: ReaderSearchCursor | null = null): Promise<void> {
     const trimmed = searchQuery.trim();
     if (!session || !trimmed) {
       searched = false;
       searchResults = [];
       searchTruncated = false;
+      searchNextCursor = null;
       searchScannedChapters = 0;
       searchTotalChapters = 0;
       searchError = trimmed ? t('reader.search.stillOpening') : '';
       return;
     }
+    const cursor =
+      resumeCursor?.query === normalizeReaderSearchQuery(trimmed) ? resumeCursor : null;
+    const priorResults = cursor ? searchResults : [];
     searchController?.abort();
     const controller = new AbortController();
     searchController = controller;
     searching = true;
     searchStepping = false;
     searched = false;
-    searchResults = [];
-    searchTruncated = false;
-    searchScannedChapters = 0;
-    searchTotalChapters = spineHrefs.length;
+    if (!cursor) {
+      searchResults = [];
+      searchTruncated = false;
+      searchNextCursor = null;
+      searchScannedChapters = 0;
+      searchTotalChapters = spineHrefs.length;
+    }
     searchError = '';
     if (!activeSearchMatch) {
       activeSearchQuery = trimmed;
@@ -2496,23 +2519,31 @@
         controller.signal,
         (progress) => {
           if (searchController !== controller) return;
-          searchResults = progress.results;
           searchScannedChapters = progress.scannedChapters;
           searchTotalChapters = progress.totalChapters;
-          searchTruncated = progress.truncated;
+          if (!cursor) {
+            searchResults = progress.results;
+            searchTruncated = progress.truncated;
+            searchNextCursor = progress.nextCursor ?? null;
+          }
         },
+        cursor,
       );
       if (searchController === controller) {
-        searchResults = finalProgress.results;
+        searchResults = [...priorResults, ...finalProgress.results];
         searchScannedChapters = finalProgress.scannedChapters;
         searchTotalChapters = finalProgress.totalChapters;
         searchTruncated = finalProgress.truncated;
+        searchNextCursor = finalProgress.nextCursor ?? null;
         searched = true;
       }
     } catch (cause) {
-      if (!controller.signal.aborted) {
-        searchResults = [];
-        searchTruncated = false;
+      if (!controller.signal.aborted && searchController === controller) {
+        if (!cursor) {
+          searchResults = [];
+          searchTruncated = false;
+          searchNextCursor = null;
+        }
         searchError = cause instanceof Error ? cause.message : t('reader.search.failed');
       }
     } finally {
@@ -2532,6 +2563,11 @@
         }
       }
     }
+  }
+
+  function continueFullBookSearch(): void {
+    const cursor = searchNextCursor;
+    if (cursor) void runFullBookSearch(cursor);
   }
 
   async function stepActiveSearch(direction: ReaderSearchDirection): Promise<void> {
@@ -2854,21 +2890,31 @@
     reader: ReaderSession,
     progress: { xpath: string | null; percentage: number | null },
     attempt: number,
-  ): Promise<void> {
+  ): Promise<'restored' | 'failed' | 'superseded'> {
     linkReturnRevision += 1;
+    const linkRevision = linkReturnRevision;
     awaitingPostDisplayRelocation = false;
+    const superseded = () =>
+      !isCurrentNavigationAttempt(reader, attempt) ||
+      linkReturnRevision !== linkRevision ||
+      reader.hasPendingUserNavigation?.() === true;
+    if (superseded()) return 'superseded';
     if (progress.xpath) {
       const restored = await reader.displayServerLocation(progress.xpath);
-      if (!isCurrentNavigationAttempt(reader, attempt)) return;
-      if (restored) return;
+      if (superseded()) return 'superseded';
+      if (restored) return 'restored';
     }
+    if (superseded()) return 'superseded';
     if (
       typeof progress.percentage === 'number' &&
       Number.isFinite(progress.percentage) &&
       progress.percentage > 0
     ) {
-      await reader.displayServerPercentage(progress.percentage);
+      const restored = await reader.displayServerPercentage(progress.percentage);
+      if (superseded()) return 'superseded';
+      return restored ? 'restored' : 'failed';
     }
+    return 'failed';
   }
 
   async function confirmSyncLocation(): Promise<void> {
@@ -2882,10 +2928,24 @@
     const attempt = ++navigationGeneration;
     closeSyncConfirmation(false);
     try {
-      await progress.accept?.();
-      if (!isCurrentNavigationAttempt(reader, attempt)) return;
-      await displaySyncedLocation(reader, progress, attempt);
-      if (!isCurrentNavigationAttempt(reader, attempt)) return;
+      flushPendingAppearance();
+      const priorLocation = location;
+      const restored = await displaySyncedLocation(reader, progress, attempt);
+      if (!isCurrentNavigationAttempt(reader, attempt) || restored === 'superseded') return;
+      if (restored !== 'restored') throw new Error(t('reader.sync.latestOpenFailed'));
+      const restoreLinkRevision = linkReturnRevision;
+      const stillOwnsRestore = () =>
+        isCurrentNavigationAttempt(reader, attempt) &&
+        linkReturnRevision === restoreLinkRevision &&
+        reader.hasPendingUserNavigation?.() !== true;
+      try {
+        await progress.accept?.(location !== priorLocation ? location?.cfi : undefined);
+      } catch (cause) {
+        if (!stillOwnsRestore()) return;
+        if (priorLocation) await reader.displayCfi(priorLocation.cfi, 'search').catch(() => false);
+        throw cause;
+      }
+      if (!stillOwnsRestore()) return;
       showControls();
       restoreModalFocus(opener, () => readerToolbar ?? topRevealButton);
     } catch (cause) {
@@ -2914,11 +2974,17 @@
         return;
       }
       if (progress && !showFeedback && hasDivergentSyncLocation(progress)) {
-        await progress.accept?.();
-        if (destroyed || session !== reader || localNavigationDuringSession) return;
         const attempt = ++navigationGeneration;
-        await displaySyncedLocation(reader, progress, attempt);
-        if (!isCurrentNavigationAttempt(reader, attempt)) return;
+        flushPendingAppearance();
+        const priorLocation = location;
+        const restored = await displaySyncedLocation(reader, progress, attempt);
+        if (
+          restored !== 'restored' ||
+          localNavigationDuringSession ||
+          !isCurrentNavigationAttempt(reader, attempt)
+        )
+          return;
+        await progress.accept?.(location !== priorLocation ? location?.cfi : undefined);
       }
       if (showFeedback) {
         readerSyncMessage = t('reader.sync.synced');
@@ -4295,6 +4361,16 @@
                 max: new Intl.NumberFormat(getResolvedLocale()).format(MAX_READER_SEARCH_RESULTS),
               })}
             </p>
+            {#if searchNextCursor && searchNextCursor.query === normalizeReaderSearchQuery(searchQuery)}
+              <button
+                class="btn btn-multiline preset-tonal-surface preset-outlined-surface-300-700 mt-2"
+                type="button"
+                disabled={searching}
+                onclick={continueFullBookSearch}
+              >
+                {searching ? t('reader.search.searching') : t('reader.search.continueResults')}
+              </button>
+            {/if}
           {/if}
           {#if searchResults.length > 0}
             <ol class="mt-4 grid min-w-0 gap-2" aria-label={t('reader.search.resultsAriaLabel')}>

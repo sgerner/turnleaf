@@ -181,6 +181,10 @@ export const es: PartialMessages = {
   'library.allAuthors': 'Todos los autores',
   'library.series': 'Serie',
   'library.allSeries': 'Todas las series',
+  'library.clearFilterValue': 'Borrar filtro de {label}',
+  'library.filterSelectedAnnouncement': '{label}: {value}',
+  'library.filterMatchesShown': '{shown} opciones disponibles.',
+  'library.filterNoMatches': 'No hay opciones coincidentes.',
   'library.viewAriaLabel': 'Vista de biblioteca',
   'library.viewGrid': 'Cuadrícula',
   'library.viewList': 'Lista',
@@ -544,12 +548,13 @@ export const es: PartialMessages = {
   'reader.search.resultUnavailable':
     'Este resultado de búsqueda ya no está disponible en el EPUB actual.',
   'reader.search.findAll': 'Todos los resultados',
+  'reader.search.continueResults': 'Continuar resultados',
   'reader.search.allResultsAriaLabel': 'Mostrar todos los resultados de búsqueda',
   'reader.search.scanningProgress': 'Buscando en el capítulo {current} de {total}…',
   'reader.search.scanningProgressWithMatches':
     'Buscando en el capítulo {current} de {total} ({count} encontrados)…',
   'reader.search.limitWarning':
-    'Se muestran las primeras {max} coincidencias. Afina la búsqueda o usa Siguiente y Anterior para recorrer cada aparición.',
+    'Se muestran hasta {max} coincidencias por lote. Continúa para cargar más resultados o afina la búsqueda.',
   'reader.search.matchBarAriaLabel': 'Navegación de coincidencias de búsqueda',
   'reader.search.previousMatch': 'Anterior',
   'reader.search.previousMatchAriaLabel': 'Coincidencia de búsqueda anterior',
@@ -638,6 +643,7 @@ export const es: PartialMessages = {
   'reader.annotations.selectionCopied': 'Texto seleccionado copiado.',
   'reader.annotations.selectionCopyFailed': 'Turnleaf no pudo copiar la selección.',
   'reader.annotations.markdownCopied': 'Markdown copiado.',
+  'reader.annotations.savedMarkdown': 'Markdown guardado como {filename}.',
   'reader.annotations.savedToDocuments': 'Guardado en Documentos como {filename}.',
   'reader.annotations.copyFallback': 'Copia el Markdown del campo de abajo.',
   'reader.annotations.markdownHeading': 'Notas de {title}',

@@ -183,6 +183,10 @@ export const de: PartialMessages = {
   'library.allAuthors': 'Alle Autoren',
   'library.series': 'Reihe',
   'library.allSeries': 'Alle Reihen',
+  'library.clearFilterValue': 'Filter {label} zurücksetzen',
+  'library.filterSelectedAnnouncement': '{label}: {value}',
+  'library.filterMatchesShown': '{shown} Optionen verfügbar.',
+  'library.filterNoMatches': 'Keine passenden Optionen.',
   'library.viewAriaLabel': 'Bibliotheksansicht',
   'library.viewGrid': 'Raster',
   'library.viewList': 'Liste',
@@ -560,12 +564,13 @@ export const de: PartialMessages = {
   'reader.search.resultUnavailable':
     'Dieses Suchergebnis ist im aktuellen EPUB nicht mehr verfügbar.',
   'reader.search.findAll': 'Alle Treffer',
+  'reader.search.continueResults': 'Weitere Ergebnisse',
   'reader.search.allResultsAriaLabel': 'Alle Suchergebnisse anzeigen',
   'reader.search.scanningProgress': 'Kapitel {current} von {total} wird durchsucht…',
   'reader.search.scanningProgressWithMatches':
     'Kapitel {current} von {total} wird durchsucht ({count} gefunden)…',
   'reader.search.limitWarning':
-    'Es werden die ersten {max} Treffer angezeigt. Verfeinern Sie die Suche oder nutzen Sie Weiter und Zurück, um jede Fundstelle durchzugehen.',
+    'Es werden bis zu {max} Treffer pro Durchgang angezeigt. Laden Sie weitere oder verfeinern Sie die Suche.',
   'reader.search.matchBarAriaLabel': 'Navigation durch Suchtreffer',
   'reader.search.previousMatch': 'Zurück',
   'reader.search.previousMatchAriaLabel': 'Vorheriger Suchtreffer',
@@ -654,6 +659,7 @@ export const de: PartialMessages = {
   'reader.annotations.selectionCopied': 'Ausgewählter Text kopiert.',
   'reader.annotations.selectionCopyFailed': 'Turnleaf konnte die Auswahl nicht kopieren.',
   'reader.annotations.markdownCopied': 'Markdown kopiert.',
+  'reader.annotations.savedMarkdown': 'Markdown als {filename} gespeichert.',
   'reader.annotations.savedToDocuments': 'In Dokumente als {filename} gespeichert.',
   'reader.annotations.copyFallback': 'Kopiere das Markdown aus dem Feld unten.',
   'reader.annotations.markdownHeading': 'Notizen zu {title}',

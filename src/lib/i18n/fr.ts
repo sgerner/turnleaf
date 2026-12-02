@@ -181,6 +181,10 @@ export const fr: PartialMessages = {
   'library.allAuthors': 'Tous les auteurs',
   'library.series': 'Série',
   'library.allSeries': 'Toutes les séries',
+  'library.clearFilterValue': 'Effacer le filtre {label}',
+  'library.filterSelectedAnnouncement': '{label} : {value}',
+  'library.filterMatchesShown': '{shown} options disponibles.',
+  'library.filterNoMatches': 'Aucune option correspondante.',
   'library.viewAriaLabel': 'Vue de la bibliothèque',
   'library.viewGrid': 'Grille',
   'library.viewList': 'Liste',
@@ -551,12 +555,13 @@ export const fr: PartialMessages = {
   'reader.search.resultUnavailable':
     'Ce résultat de recherche n’est plus disponible dans l’EPUB actuel.',
   'reader.search.findAll': 'Tous les résultats',
+  'reader.search.continueResults': 'Continuer les résultats',
   'reader.search.allResultsAriaLabel': 'Afficher tous les résultats de recherche',
   'reader.search.scanningProgress': 'Recherche dans le chapitre {current} sur {total}…',
   'reader.search.scanningProgressWithMatches':
     'Recherche dans le chapitre {current} sur {total} ({count} trouvés)…',
   'reader.search.limitWarning':
-    'Affichage des {max} premiers résultats. Affinez votre recherche ou utilisez Suivant et Précédent pour parcourir chaque occurrence.',
+    'Jusqu’à {max} résultats sont affichés par lot. Continuez pour en charger davantage ou affinez votre recherche.',
   'reader.search.matchBarAriaLabel': 'Navigation dans les résultats de recherche',
   'reader.search.previousMatch': 'Précédent',
   'reader.search.previousMatchAriaLabel': 'Résultat de recherche précédent',
@@ -645,6 +650,7 @@ export const fr: PartialMessages = {
   'reader.annotations.selectionCopied': 'Texte sélectionné copié.',
   'reader.annotations.selectionCopyFailed': 'Turnleaf n’a pas pu copier la sélection.',
   'reader.annotations.markdownCopied': 'Markdown copié.',
+  'reader.annotations.savedMarkdown': 'Markdown enregistré sous {filename}.',
   'reader.annotations.savedToDocuments': 'Enregistré dans Documents sous {filename}.',
   'reader.annotations.copyFallback': 'Copiez le Markdown depuis le champ ci-dessous.',
   'reader.annotations.markdownHeading': 'Notes pour {title}',
