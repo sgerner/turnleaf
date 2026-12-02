@@ -5,6 +5,13 @@
 - test(database): add populated v12->v13 migration replay and patch tar audit
 - feat(database): move sync_queue error columns to SQLite v13 and expand upgrade tests
 - feat(i18n): add typed error descriptors, SQLite v13 sync error columns, and live locale updates
+- fix: apply EPUB appearance before layout and preserve final queued reading progress
+- fix: speed up startup and use dark-aware native splash screens
+- ci: group npm Dependabot updates and gate Swift CodeQL
+- ci: run Swift CodeQL on master with codeql-gate and CI push recovery
+- fix: preserve passage drafts and recover SQLite connections safely
+- feat: add incremental search match stepping, page highlights, and progressive result streaming
+- fix(reader): retry resize-aborted displays and guard sheet navigation
 - fix: normalize light publisher surfaces and clamp contrast
 - fix: anchor virtualized library rows and synchronize window updates
 - Guard destructive reading actions with confirmation dialogs

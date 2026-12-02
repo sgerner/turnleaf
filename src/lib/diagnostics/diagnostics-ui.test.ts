@@ -73,6 +73,7 @@ vi.mock('../database/database', () => ({
     return env.savedServer;
   }),
   getPreferences: vi.fn(async () => new Map<string, string>()),
+  getBooks: vi.fn(async () => []),
   setPreference: vi.fn(async () => undefined),
   saveServer: vi.fn(async (server) => {
     if (env.failSaveServer) throw new Error('SQLite write error');
@@ -85,6 +86,7 @@ vi.mock('../database/database', () => ({
 }));
 
 vi.mock('../native/credentials', () => ({
+  prepare: vi.fn(async () => undefined),
   getApiKey: vi.fn(async () => {
     if (env.failGetApiKey) throw new Error('Keystore locked');
     return env.savedApiKey;
