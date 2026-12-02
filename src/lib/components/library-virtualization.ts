@@ -41,14 +41,6 @@ export function readTypographyMetrics(): TypographyMetrics {
   return { rootFontPx: 16, textScaling: 1 };
 }
 
-export function columnsForWidth(width: number, viewMode: LibraryViewMode = 'grid'): number {
-  if (viewMode === 'list') return 1;
-  if (width >= 1024) return 5;
-  if (width >= 768) return 4;
-  if (width >= 640) return 3;
-  return 2;
-}
-
 export function rowHeightFor(
   width: number,
   columns: number,
