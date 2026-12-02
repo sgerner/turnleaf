@@ -3,7 +3,6 @@
 ## Unreleased
 
 - fix: gate browser requests, cancel stale sync probes, and scope modal focus
-- Preserve keyboard focus across view switches, conditional controls, and modals, and serialize progress flushes and native connectivity transitions across offline and unvalidated LAN reconnects.
 - feat: bound single-column EPUB reading width on wide screens
 - feat: track the active EPUB chapter and focus it when opening Contents
 - fix: round reader page margins and cover delayed cutout inset reflows

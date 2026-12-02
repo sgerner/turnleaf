@@ -747,7 +747,6 @@
         : (viewport?.querySelector<HTMLElement>('iframe') ?? activeElement());
     closeOpenSubpanels();
     activeIllustration = illustration;
-    focusModal(() => imageViewerDialog);
   }
 
   function closeImageViewer(): void {
@@ -2535,6 +2534,23 @@
       if (searchController === controller) {
         searchStepping = false;
         searchController = null;
+        if (
+          searchMatchBarVisible &&
+          !hasOpenReaderPanel() &&
+          opener &&
+          searchMatchBar?.contains(opener)
+        ) {
+          void tick().then(() => {
+            if (
+              !destroyed &&
+              searchMatchBarVisible &&
+              !hasOpenReaderPanel() &&
+              (hasLostFocus() || searchMatchBar?.contains(document.activeElement))
+            ) {
+              restoreFocus(opener, searchMatchBar);
+            }
+          });
+        }
       }
     }
   }
@@ -2592,7 +2608,7 @@
   }
 
   function closeSearchMatchBar(): void {
-    const restoreFocus = Boolean(
+    const shouldRestoreFocus = Boolean(
       searchMatchBar && document.activeElement && searchMatchBar.contains(document.activeElement),
     );
     searchController?.abort();
@@ -2606,8 +2622,15 @@
     searchReturnTarget = null;
     searchStatusAnnouncement = '';
     applySearchHighlight(null);
-    if (restoreFocus) {
-      void tick().then(() => topRevealButton?.focus());
+    if (shouldRestoreFocus) {
+      void tick().then(() => {
+        if (!destroyed && !hasOpenReaderPanel()) {
+          restoreFocus(
+            controlsVisible ? null : topRevealButton,
+            readerToolbar ?? topRevealButton ?? readerShell,
+          );
+        }
+      });
     }
   }
 
@@ -3478,6 +3501,7 @@
       role="region"
       aria-label={t('reader.search.matchBarAriaLabel')}
       inert={hasOpenReaderPanel()}
+      use:focusAfterUnmount={'.reader-shell'}
     >
       <div class="reader-search-bar-status">
         <span class="reader-search-bar-query">{activeSearchQuery}</span>
@@ -3495,6 +3519,7 @@
           class="btn btn-sm preset-tonal-surface preset-outlined-surface-300-700 min-h-11 min-w-11"
           type="button"
           disabled={searchStepping}
+          use:focusAfterUnmount={() => searchMatchBar ?? readerShell}
           aria-label={t('reader.search.previousMatchAriaLabel')}
           title={t('reader.search.previousMatchAriaLabel')}
           onclick={() => void stepActiveSearch('prev')}
@@ -3516,6 +3541,7 @@
           class="btn btn-sm preset-tonal-surface active-mode min-h-11 min-w-11"
           type="button"
           disabled={searchStepping}
+          use:focusAfterUnmount={() => searchMatchBar ?? readerShell}
           aria-label={t('reader.search.nextMatchAriaLabel')}
           title={t('reader.search.nextMatchAriaLabel')}
           onclick={() => void stepActiveSearch('next')}
@@ -4799,6 +4825,7 @@
   {#if activeIllustration}
     <ReaderImageViewer
       illustration={activeIllustration}
+      inert={Boolean(error || pendingSyncLocation || readerConfirm)}
       onClose={closeImageViewer}
       bind:dialogElement={imageViewerDialog}
     />

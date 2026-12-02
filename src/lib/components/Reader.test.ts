@@ -3381,4 +3381,120 @@ describe('Reader mount lifecycle and TOC accessibility', () => {
     await settle();
     expect(displayServerPercentageMock).not.toHaveBeenCalled();
   });
+
+  it('preserves keyboard focus across #reader-search-match-bar async stepping, Return, and Close when controls are visible', async () => {
+    mounted = mount(Reader, {
+      target,
+      props: {
+        bookUrl: 'blob:search-focus-book',
+        bookId: 'book-search-focus',
+        title: 'Search Focus Book',
+        onBack: vi.fn(),
+        onRelocated: vi.fn(),
+      },
+    });
+    await settle();
+
+    currentHandlers()!.onRelocated(
+      makeLocation({
+        cfi: 'epubcfi(/6/2!/4/2/1:0)',
+        href: 'chapter-1.xhtml',
+        spineIndex: 0,
+      }),
+      'restore',
+    );
+    await settle();
+
+    target
+      .querySelector<HTMLButtonElement>('.reader-top-reveal[aria-label="Show reading controls"]')!
+      .click();
+    await settle();
+    target.querySelector<HTMLButtonElement>('[aria-controls="reader-search"]')!.click();
+    await settle();
+
+    const firstStep: ReaderSearchStepOutcome = {
+      match: {
+        cfi: 'epubcfi(/6/4!/4/2/1:0)',
+        excerpt: 'Beacon one',
+        href: 'chapter-2.xhtml',
+        spineIndex: 1,
+        segments: [{ text: 'Beacon one', match: true }],
+      },
+      wrapped: false,
+      chapterMatchIndex: 0,
+      chapterMatchCount: 2,
+      scannedChapters: 2,
+      totalChapters: 4,
+    };
+    stepSearchMock.mockResolvedValueOnce(firstStep);
+    const queryInput = target.querySelector<HTMLInputElement>('#reader-search-query')!;
+    queryInput.value = 'beacon';
+    queryInput.dispatchEvent(new Event('input', { bubbles: true }));
+    await settle();
+    queryInput
+      .closest('form')!
+      .dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    await settle();
+
+    const matchBar = target.querySelector<HTMLElement>('#reader-search-match-bar')!;
+    const nextBtn = matchBar.querySelector<HTMLButtonElement>('[aria-label="Next search match"]')!;
+    expect(document.activeElement).toBe(nextBtn);
+
+    // 1. Async Next step disables nextBtn while pending without dropping focus to body, then restores nextBtn
+    let resolveNextStep!: (value: ReaderSearchStepOutcome) => void;
+    stepSearchMock.mockImplementationOnce(
+      () =>
+        new Promise<ReaderSearchStepOutcome>((resolve) => {
+          resolveNextStep = resolve;
+        }),
+    );
+    nextBtn.click();
+    flushSync();
+    await Promise.resolve();
+    expect(nextBtn.disabled).toBe(true);
+    expect(document.activeElement).not.toBe(document.body);
+    expect(matchBar.contains(document.activeElement)).toBe(true);
+
+    resolveNextStep({
+      ...firstStep,
+      match: {
+        ...firstStep.match!,
+        cfi: 'epubcfi(/6/4!/4/4/1:0)',
+      },
+      chapterMatchIndex: 1,
+    });
+    await settle();
+    expect(nextBtn.disabled).toBe(false);
+    expect(document.activeElement).toBe(nextBtn);
+
+    // 2. Closing #reader-search-match-bar while controlsVisible is true (topRevealButton unmounted) focuses toolbar instead of body
+    const closeBarBtn = matchBar.querySelector<HTMLButtonElement>(
+      '[aria-label="Close search match bar"]',
+    )!;
+    closeBarBtn.focus();
+    closeBarBtn.click();
+    await settle();
+    expect(target.querySelector('#reader-search-match-bar')).toBeNull();
+    expect(document.activeElement).not.toBe(document.body);
+    expect(target.querySelector('header.reader-top')?.contains(document.activeElement)).toBe(true);
+
+    // 3. Re-open search match bar and verify Return restores focus off unmounted match bar instead of body
+    target.querySelector<HTMLButtonElement>('[aria-controls="reader-search"]')!.click();
+    await settle();
+    stepSearchMock.mockResolvedValueOnce(firstStep);
+    target
+      .querySelector<HTMLInputElement>('#reader-search-query')!
+      .closest('form')!
+      .dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    await settle();
+
+    const returnBtn = target.querySelector<HTMLButtonElement>(
+      '#reader-search-match-bar [aria-label="Return to page before search"]',
+    )!;
+    returnBtn.focus();
+    returnBtn.click();
+    await settle();
+    expect(target.querySelector('#reader-search-match-bar')).toBeNull();
+    expect(document.activeElement).toBe(target.querySelector('.reader-shell'));
+  });
 });
