@@ -8,7 +8,7 @@ import {
   serializeAnnotations,
   type StoredAnnotation,
 } from '../reader/annotations';
-import { defaultAppearance } from '../reader/appearance';
+import { defaultAppearance, serializeAppearance } from '../reader/appearance';
 import {
   MAX_BOOKMARKS,
   parseBookmarks,
@@ -1249,5 +1249,140 @@ describe('Reader mount lifecycle', () => {
     expect(document.activeElement).toBe(
       emptyPassagesDialog.querySelector('[aria-label="Close highlights and notes"]'),
     );
+  });
+
+  it('applies reader color-scheme on .reader-shell independently of app mode across mixed-mode combinations', async () => {
+    document.documentElement.dataset.theme = 'fennec';
+    document.documentElement.dataset.mode = 'light';
+    document.documentElement.style.colorScheme = 'light';
+    getPreferencesMock.mockResolvedValue(
+      new Map([['appearance', serializeAppearance({ ...defaultAppearance, mode: 'dark' })]]),
+    );
+
+    try {
+      mounted = mount(Reader, {
+        target,
+        props: {
+          bookUrl: 'blob:test-book',
+          bookId: 'book-mixed',
+          title: 'Mixed Mode Book',
+          onBack: vi.fn(),
+          onRelocated: vi.fn(),
+        },
+      });
+      await settle();
+
+      getHandlers()?.onRelocated(
+        {
+          cfi: 'epubcfi(/6/2!/4/2/1:0)',
+          xpath: null,
+          href: 'ch1.xhtml',
+          percentage: 0.42,
+          spineIndex: 0,
+          pageIndex: 1,
+          pageCount: 5,
+        },
+        'restore',
+      );
+      await settle();
+
+      const shell = target.querySelector<HTMLElement>('main.reader-shell')!;
+      expect(document.documentElement.dataset.mode).toBe('light');
+      expect(shell.dataset.mode).toBe('dark');
+      expect(getComputedStyle(shell).colorScheme).toBe('dark');
+
+      const progressBar = shell.querySelector<HTMLElement>('.reader-progress[role="progressbar"]')!;
+      expect(getComputedStyle(progressBar).colorScheme).toBe('dark');
+      expect(progressBar.getAttribute('aria-valuenow')).toBe('42');
+      expect(progressBar.querySelector<HTMLElement>('.reader-progress-fill')?.style.width).toBe(
+        '42%',
+      );
+
+      // Reveal toolbar, move keyboard focus to Text button, and open Appearance panel
+      shell.querySelector<HTMLButtonElement>('.reader-top-reveal')!.click();
+      await settle();
+
+      const textBtn = shell.querySelector<HTMLButtonElement>(
+        '[aria-controls="reader-appearance"]',
+      )!;
+      expect(getComputedStyle(textBtn).colorScheme).toBe('dark');
+      textBtn.focus();
+      expect(document.activeElement).toBe(textBtn);
+
+      textBtn.click();
+      await settle();
+
+      const appearanceDialog = shell.querySelector<HTMLElement>('#reader-appearance')!;
+      expect(getComputedStyle(appearanceDialog).colorScheme).toBe('dark');
+      const darkBtn = Array.from(
+        appearanceDialog.querySelectorAll<HTMLButtonElement>('button'),
+      ).find((btn) => btn.textContent?.trim().toLowerCase() === 'dark')!;
+      const lightBtn = Array.from(
+        appearanceDialog.querySelectorAll<HTMLButtonElement>('button'),
+      ).find((btn) => btn.textContent?.trim().toLowerCase() === 'light')!;
+      expect(darkBtn.getAttribute('aria-pressed')).toBe('true');
+      expect(lightBtn.getAttribute('aria-pressed')).toBe('false');
+
+      // Inverse mixed-mode combination: dark app + light reader
+      document.documentElement.dataset.mode = 'dark';
+      document.documentElement.style.colorScheme = 'dark';
+      lightBtn.focus();
+      expect(document.activeElement).toBe(lightBtn);
+      lightBtn.click();
+      await settle();
+
+      expect(document.documentElement.dataset.mode).toBe('dark');
+      expect(shell.dataset.mode).toBe('light');
+      expect(getComputedStyle(shell).colorScheme).toBe('light');
+      expect(getComputedStyle(progressBar).colorScheme).toBe('light');
+      expect(getComputedStyle(textBtn).colorScheme).toBe('light');
+      expect(getComputedStyle(appearanceDialog).colorScheme).toBe('light');
+      expect(lightBtn.getAttribute('aria-pressed')).toBe('true');
+      expect(darkBtn.getAttribute('aria-pressed')).toBe('false');
+
+      // Toggle progress bar off and back on inside the mixed-mode appearance panel
+      const progressCheckbox = Array.from(
+        appearanceDialog.querySelectorAll<HTMLInputElement>('input.checkbox[type="checkbox"]'),
+      ).find((input) => input.closest('label')?.textContent?.toLowerCase().includes('progress'))!;
+      expect(getComputedStyle(progressCheckbox).colorScheme).toBe('light');
+      progressCheckbox.focus();
+      expect(document.activeElement).toBe(progressCheckbox);
+      progressCheckbox.checked = false;
+      progressCheckbox.dispatchEvent(new Event('change', { bubbles: true }));
+      await settle();
+      expect(shell.querySelector('.reader-progress[role="progressbar"]')).toBeNull();
+
+      progressCheckbox.checked = true;
+      progressCheckbox.dispatchEvent(new Event('change', { bubbles: true }));
+      await settle();
+      const restoredProgress = shell.querySelector<HTMLElement>(
+        '.reader-progress[role="progressbar"]',
+      )!;
+      expect(getComputedStyle(restoredProgress).colorScheme).toBe('light');
+      expect(
+        restoredProgress.querySelector<HTMLElement>('.reader-progress-fill')?.style.width,
+      ).toBe('42%');
+
+      // Keyboard Escape closes the panel and restores focus to the toolbar Text button
+      appearanceDialog.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }),
+      );
+      await settle();
+      expect(shell.querySelector('#reader-appearance')).toBeNull();
+      expect(document.activeElement).toBe(textBtn);
+
+      const progressRevealBtn = shell.querySelector<HTMLButtonElement>('.reader-progress-reveal')!;
+      expect(getComputedStyle(progressRevealBtn).colorScheme).toBe('light');
+      progressRevealBtn.focus();
+      progressRevealBtn.click();
+      await settle();
+      const bottomBar = shell.querySelector<HTMLElement>('footer.reader-bottom')!;
+      expect(getComputedStyle(bottomBar).colorScheme).toBe('light');
+      expect(progressRevealBtn.getAttribute('aria-pressed')).toBe('true');
+    } finally {
+      delete document.documentElement.dataset.theme;
+      delete document.documentElement.dataset.mode;
+      document.documentElement.style.removeProperty('color-scheme');
+    }
   });
 });

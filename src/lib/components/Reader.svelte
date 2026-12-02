@@ -252,6 +252,7 @@
   async function openReaderSession(): Promise<void> {
     const nextSession = new ReaderSession(bookUrl);
     session = nextSession;
+    nextSession.updateHighlights(annotations);
     await nextSession.open(
       viewport,
       initialCfi,
@@ -306,7 +307,6 @@
     if (!destroyed) {
       sessionReady = true;
       toc = nextSession.tableOfContents();
-      nextSession.updateHighlights(annotations);
       updateDocumentTitle();
     }
   }
@@ -1661,6 +1661,7 @@
 <main
   class="reader-shell"
   data-mode={appearance.mode}
+  style:color-scheme={appearance.mode}
   style:--reader-margin={`${appearance.margin}px`}
   aria-describedby={hasOpenReaderPanel() ? undefined : 'reader-keyboard-help'}
 >
@@ -2001,7 +2002,9 @@
             {#each ['light', 'dark'] as mode (mode)}
               <button
                 class:active-mode={appearance.mode === mode}
-                class="btn btn-multiline preset-tonal-surface preset-outlined-surface-300-700 capitalize"
+                class="btn btn-multiline capitalize {appearance.mode === mode
+                  ? 'preset-filled-primary-700-300'
+                  : 'preset-tonal-surface preset-outlined-surface-300-700'}"
                 type="button"
                 aria-pressed={appearance.mode === mode}
                 onclick={() => updateAppearance({ mode: mode as ReadingMode })}
@@ -2237,7 +2240,7 @@
                     {item.label}
                   </button>
                   {#if item.children.length > 0}
-                    <div class="ml-3 min-w-0 border-l border-surface-300/50 pl-2">
+                    <div class="ml-3 min-w-0 border-l border-[var(--control-border)] pl-2">
                       {@render contentsList(item.children)}
                     </div>
                   {/if}
@@ -2271,7 +2274,7 @@
                     >
                       <div
                         class="min-w-0 flex-1 {row.depth > 0
-                          ? 'border-l border-surface-300/50 pl-2'
+                          ? 'border-l border-[var(--control-border)] pl-2'
                           : ''}"
                         style:margin-left={row.depth > 0 ? `${row.depth}rem` : undefined}
                       >
@@ -2832,7 +2835,7 @@
     >
       <div
         bind:this={syncConfirmationPanel}
-        class="card preset-filled-surface-50-950 max-h-[calc(100dvh-2rem)] min-w-0 w-full max-w-sm overflow-auto p-5 shadow-xl"
+        class="card preset-filled-surface-50-950 preset-outlined-surface-300-700 max-h-[calc(100dvh-2rem)] min-w-0 w-full max-w-sm overflow-auto p-5 shadow-xl"
         role="alertdialog"
         aria-modal="true"
         aria-labelledby="reader-sync-confirm-title"
@@ -2945,12 +2948,15 @@
     overflow: hidden;
     background: var(--reader-background);
     color: var(--reader-text);
+    color-scheme: light;
     touch-action: pan-y;
     user-select: none;
     --reader-background: var(--color-surface-50);
     --reader-text: var(--color-surface-950);
-    --reader-overlay-top: color-mix(in oklab, var(--reader-text) 34%, transparent);
-    --reader-overlay-bottom: color-mix(in oklab, var(--reader-text) 28%, transparent);
+    --reader-bar-bg: var(--color-surface-50);
+    --reader-overlay-top: color-mix(in oklab, var(--reader-background) 92%, transparent);
+    --reader-overlay-bottom: color-mix(in oklab, var(--reader-background) 92%, transparent);
+    --reader-bar-text: color-mix(in oklab, var(--color-surface-950) 50%, oklch(0 0 0));
     --reader-inset-top: max(env(safe-area-inset-top, 0px), var(--safe-area-inset-top, 0px));
     --reader-inset-right: max(env(safe-area-inset-right, 0px), var(--safe-area-inset-right, 0px));
     --reader-inset-bottom: max(
@@ -2963,7 +2969,7 @@
     --reader-safe-bottom: max(1rem, var(--reader-inset-bottom));
     --reader-safe-left: max(1rem, var(--reader-inset-left));
     --reader-bottom-gutter: 3rem;
-    --reader-progress-height: 0.25rem;
+    --reader-progress-height: 0.375rem;
   }
 
   .reader-viewport {
@@ -2993,11 +2999,6 @@
     max-width: none;
     contain: layout paint;
     background: var(--reader-background);
-    color-scheme: light;
-  }
-
-  .reader-shell[data-mode='dark'] .reader-viewport {
-    color-scheme: dark;
   }
 
   .reader-viewport :global(.epub-container) {
@@ -3025,10 +3026,13 @@
   }
 
   .reader-shell[data-mode='dark'] {
+    color-scheme: dark;
     --reader-background: var(--color-surface-950);
     --reader-text: var(--color-surface-50);
-    --reader-overlay-top: color-mix(in oklab, var(--reader-text) 38%, transparent);
-    --reader-overlay-bottom: color-mix(in oklab, var(--reader-text) 32%, transparent);
+    --reader-bar-bg: var(--color-surface-950);
+    --reader-overlay-top: color-mix(in oklab, var(--reader-background) 92%, transparent);
+    --reader-overlay-bottom: color-mix(in oklab, var(--reader-background) 92%, transparent);
+    --reader-bar-text: color-mix(in oklab, var(--color-surface-50) 50%, oklch(1 0 0));
   }
 
   .reader-overlay {
@@ -3042,6 +3046,10 @@
       transparent 78%,
       var(--reader-overlay-bottom)
     );
+  }
+
+  :global([data-theme='eink']) .reader-overlay {
+    background: none;
   }
 
   .tap-zones {
@@ -3123,11 +3131,15 @@
     gap: 0.75rem;
     padding-inline-start: var(--reader-safe-left);
     padding-inline-end: var(--reader-safe-right);
+    background: var(--reader-bar-bg);
+    color: var(--reader-bar-text);
   }
 
   .reader-top {
     top: 0;
-    padding-top: var(--reader-inset-top);
+    padding-top: max(0.375rem, var(--reader-inset-top));
+    padding-bottom: 0.375rem;
+    border-bottom: 1px solid var(--control-border);
   }
 
   .reader-toolbar {
@@ -3187,6 +3199,7 @@
     text-align: center;
     font-size: 0.875rem;
     font-weight: 700;
+    color: var(--reader-bar-text);
   }
 
   @container (min-width: 44rem) {
@@ -3227,7 +3240,8 @@
   .reader-bottom {
     bottom: calc(var(--reader-progress-height) + max(3rem, var(--reader-inset-bottom) + 2.75rem));
     justify-content: space-between;
-    padding-bottom: 0;
+    padding-block: 0.25rem;
+    border-top: 1px solid var(--control-border);
   }
 
   .reader-link-return {
@@ -3270,16 +3284,18 @@
   }
 
   .reader-progress-track {
+    box-sizing: border-box;
     height: var(--reader-progress-height);
     overflow: hidden;
     border-radius: 9999px;
-    background: color-mix(in oklab, var(--reader-text) 12%, transparent);
+    border: 1px solid var(--control-border);
+    background: var(--progress-track-bg);
   }
 
   .reader-progress-fill {
     height: 100%;
     border-radius: inherit;
-    background: var(--reader-text);
+    background: var(--progress-fill-bg);
     transition: width 120ms linear;
   }
 
@@ -3309,6 +3325,7 @@
     );
     overflow-x: hidden;
     overflow-y: auto;
+    border: 1px solid var(--control-border);
     padding: clamp(0.75rem, 4vw, 1.25rem);
     z-index: 1;
   }
