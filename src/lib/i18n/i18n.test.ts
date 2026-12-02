@@ -274,5 +274,15 @@ describe('i18n locale resolution and fallback', () => {
         ).toEqual(extractPlaceholders(en[key]));
       }
     }
+
+    const allBundles: Array<[string, PartialMessages]> = [['en', en], ...bundles];
+    for (const [locale, messages] of allBundles) {
+      const visible = messages['reader.returnToLink']!;
+      const ariaLabel = messages['reader.returnToLinkAriaLabel']!;
+      expect(
+        ariaLabel.startsWith(visible),
+        `WCAG 2.5.3 Return to link prefix mismatch for ${locale}: "${ariaLabel}" vs "${visible}"`,
+      ).toBe(true);
+    }
   });
 });
