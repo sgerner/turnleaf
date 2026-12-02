@@ -216,9 +216,9 @@ vi.mock('../downloads/native-download', () => ({
   bookDownloadPath: (bookId: string) => `books/${bookId.replaceAll(':', '-')}.epub`,
   cacheCover: vi.fn(
     async (
-      _url: string,
+      _urls: string | readonly string[],
       _apiKey: string,
-      _seriesId: number,
+      _coverKey: string,
       _signal?: AbortSignal,
       _namespace?: string,
       allowDownload?: boolean | (() => boolean | Promise<boolean>),
@@ -364,8 +364,8 @@ function mountLibrary(): void {
       onThemeChange: () => {},
       onModeChange: () => {},
       onApiKeyChange: () => {},
+      onServerChange: () => {},
       onServerDeleted: () => {},
-      onChangeServerAddress: () => {},
       onOverlayActiveChange: (active: boolean) => void runtime.overlayStates.push(active),
       onReaderOpenChange: (open: boolean) => void runtime.readerOpenStates.push(open),
     },
@@ -510,9 +510,13 @@ it('settles stalled native refresh on disconnect, ignores stale reconnect events
 
   await vi.waitFor(() =>
     expect(cacheCover).toHaveBeenCalledWith(
-      'https://books.example.com/kavita/api/Image/series-cover?seriesId=1',
+      [
+        'https://books.example.com/kavita/api/Image/chapter-cover?chapterId=20',
+        'https://books.example.com/kavita/api/Image/volume-cover?volumeId=1',
+        'https://books.example.com/kavita/api/Image/series-cover?seriesId=1',
+      ],
       'secret',
-      1,
+      's1-v1-c20.cvs',
       expect.any(AbortSignal),
       'primary',
       expect.any(Function),
@@ -521,6 +525,7 @@ it('settles stalled native refresh on disconnect, ignores stale reconnect events
         offlineFallback: expect.any(Boolean),
         beforeTransfer: expect.any(Function),
       }),
+      expect.any(Function),
     ),
   );
   const remoteCoverCall = vi
