@@ -12,6 +12,7 @@ export interface FlatTocItem {
   displayLabel: string;
   href: string;
   sectionHref: string;
+  fragmentId: string;
   depth: number;
   level: number;
   posInSet: number;
@@ -32,6 +33,15 @@ export interface IndexedToc {
   tree: IndexedTocNode[];
   labels: Map<string, string>;
   firstRowBySectionHref: Map<string, number>;
+  rowsBySectionHref: Map<string, number[]>;
+  nodeIndices: Map<TocItem, number>;
+}
+
+export interface ActiveTocTarget {
+  href: string;
+  spineIndex?: number | undefined;
+  passedAnchors?: readonly string[] | undefined;
+  spineHrefs?: readonly string[] | undefined;
 }
 
 export const TOC_VIRTUALIZATION_THRESHOLD = 100;
@@ -64,6 +74,12 @@ export function splitEpubHref(href: string): { path: string; fragment: string } 
 
 export function stripHrefFragment(href: string): string {
   return splitEpubHref(href).path;
+}
+
+export function decodeHrefFragment(href: string): string {
+  const { fragment } = splitEpubHref(href);
+  if (!fragment || fragment === '#') return '';
+  return safeDecodeEpubPath(fragment.slice(1)).trim();
 }
 
 export function safeDecodeEpubPath(value: string): string {
@@ -246,15 +262,19 @@ function canonicalLookupKey(href: string, canonicalPath?: string): string {
 
 function* labelLookupKeys(
   href: string,
-  precomputed?: { rawSectionHref: string; sectionHref: string },
+  precomputed?: { rawSectionHref: string; sectionHref: string; fragmentId?: string },
 ): Generator<string> {
   const trimmed = href.trim();
   if (!trimmed) return;
   yield trimmed;
   const rawSectionHref = precomputed?.rawSectionHref ?? stripHrefFragment(trimmed);
   const sectionHref = precomputed?.sectionHref ?? canonicalizeEpubPath(rawSectionHref);
+  const fragmentId = precomputed?.fragmentId ?? decodeHrefFragment(trimmed);
   const canonicalKey = canonicalLookupKey(trimmed, sectionHref);
   if (canonicalKey) yield canonicalKey;
+  if (fragmentId) {
+    yield sectionHref ? `${sectionHref}#${fragmentId}` : `#${fragmentId}`;
+  }
   if (rawSectionHref) yield rawSectionHref;
   if (sectionHref) yield sectionHref;
 }
@@ -267,6 +287,14 @@ export function indexToc(
   const items: FlatTocItem[] = [];
   const labels = new Map<string, string>();
   const firstRowBySectionHref = new Map<string, number>();
+  const rowsBySectionHref = new Map<string, number[]>();
+  const nodeIndices = new Map<TocItem, number>();
+
+  const registerRow = (key: string, index: number) => {
+    const existing = rowsBySectionHref.get(key);
+    if (existing) existing.push(index);
+    else rowsBySectionHref.set(key, [index]);
+  };
 
   const spineList: string[] = [];
   const spineIndexes = new Map<string, number>();
@@ -290,18 +318,25 @@ export function indexToc(
       const node = nodes[siblingIndex]!;
       const rawSectionHref = stripHrefFragment(node.href);
       const sectionHref = canonicalizeEpubPath(rawSectionHref);
+      const fragmentId = decodeHrefFragment(node.href);
       const index = items.length;
+      nodeIndices.set(node, index);
       items.push({
         index,
         label: node.label,
         displayLabel: '',
         href: node.href,
         sectionHref,
+        fragmentId,
         depth,
         level: depth + 1,
         posInSet: siblingIndex + 1,
         setSize,
       });
+
+      if (sectionHref || fragmentId) {
+        registerRow(sectionHref, index);
+      }
 
       const treeNode: IndexedTocNode = {
         index,
@@ -321,7 +356,11 @@ export function indexToc(
       }
 
       if (node.label.trim()) {
-        for (const key of labelLookupKeys(node.href, { rawSectionHref, sectionHref })) {
+        for (const key of labelLookupKeys(node.href, {
+          rawSectionHref,
+          sectionHref,
+          fragmentId,
+        })) {
           if (!labels.has(key)) labels.set(key, node.label);
         }
       }
@@ -353,20 +392,174 @@ export function indexToc(
     allTreeNodes[i]!.displayLabel = displayLabel;
   }
 
-  return { items, tree, labels, firstRowBySectionHref };
+  return { items, tree, labels, firstRowBySectionHref, rowsBySectionHref, nodeIndices };
 }
+
+function resolveSpinePosition(
+  href: string,
+  spineIndex: number | undefined,
+  spineHrefs: readonly string[],
+): number {
+  const targetSection = canonicalSectionHref(href);
+  if (!targetSection) return -1;
+  if (
+    typeof spineIndex === 'number' &&
+    Number.isInteger(spineIndex) &&
+    spineIndex >= 0 &&
+    spineIndex < spineHrefs.length &&
+    canonicalSectionHref(spineHrefs[spineIndex] ?? '') === targetSection
+  ) {
+    return spineIndex;
+  }
+  for (let index = 0; index < spineHrefs.length; index += 1) {
+    if (canonicalSectionHref(spineHrefs[index] ?? '') === targetSection) {
+      return index;
+    }
+  }
+  if (
+    typeof spineIndex === 'number' &&
+    Number.isInteger(spineIndex) &&
+    spineIndex >= 0 &&
+    spineIndex < spineHrefs.length &&
+    canonicalSectionHref(spineHrefs[spineIndex] ?? '').endsWith(`/${targetSection}`)
+  ) {
+    return spineIndex;
+  }
+  return -1;
+}
+
+function lastCompletedSectionRow(indexed: IndexedToc, rows: readonly number[]): number {
+  for (let idx = rows.length - 1; idx >= 0; idx -= 1) {
+    const rowIndex = rows[idx]!;
+    if (indexed.items[rowIndex]?.fragmentId) return rowIndex;
+  }
+  return rows[0] ?? -1;
+}
+
+export function resolveActiveTocIndex(
+  indexed: IndexedToc,
+  target: ActiveTocTarget | null | undefined,
+): number {
+  if (!target || indexed.items.length === 0) return -1;
+  const trimmedHref = target.href.trim();
+  if (!trimmedHref) return -1;
+
+  const sectionHref = canonicalSectionHref(trimmedHref);
+  const explicitFragment = decodeHrefFragment(trimmedHref);
+  const sectionRows = sectionHref ? indexed.rowsBySectionHref.get(sectionHref) : undefined;
+  const fragmentOnlyRows = indexed.rowsBySectionHref.get('');
+
+  if (explicitFragment) {
+    for (const rowIndex of sectionRows ?? []) {
+      if (indexed.items[rowIndex]?.fragmentId === explicitFragment) return rowIndex;
+    }
+    for (const rowIndex of fragmentOnlyRows ?? []) {
+      if (indexed.items[rowIndex]?.fragmentId === explicitFragment) return rowIndex;
+    }
+  }
+
+  const buildPassedSet = (anchors: readonly string[]): Set<string> => {
+    const set = new Set<string>();
+    for (const raw of anchors) {
+      const trimmed = raw.trim();
+      if (!trimmed) continue;
+      set.add(trimmed);
+      const decoded = safeDecodeEpubPath(trimmed).trim();
+      if (decoded) set.add(decoded);
+    }
+    return set;
+  };
+
+  if (sectionRows && sectionRows.length > 0) {
+    if (target.passedAnchors !== undefined) {
+      const passedSet = buildPassedSet(target.passedAnchors);
+      let firstBareRow = -1;
+      let lastMatchedFragmentRow = -1;
+      for (const rowIndex of sectionRows) {
+        const item = indexed.items[rowIndex];
+        if (!item) continue;
+        if (!item.fragmentId) {
+          if (firstBareRow < 0) firstBareRow = rowIndex;
+        } else if (passedSet.has(item.fragmentId)) {
+          lastMatchedFragmentRow = rowIndex;
+        }
+      }
+      if (lastMatchedFragmentRow < 0 && fragmentOnlyRows) {
+        for (const rowIndex of fragmentOnlyRows) {
+          const item = indexed.items[rowIndex];
+          if (item?.fragmentId && passedSet.has(item.fragmentId)) {
+            lastMatchedFragmentRow = rowIndex;
+          }
+        }
+      }
+      if (lastMatchedFragmentRow >= 0) return lastMatchedFragmentRow;
+      if (firstBareRow >= 0) return firstBareRow;
+    } else {
+      return sectionRows[0]!;
+    }
+  } else if (!sectionHref && fragmentOnlyRows && target.passedAnchors !== undefined) {
+    const passedSet = buildPassedSet(target.passedAnchors);
+    let lastMatched = -1;
+    for (const rowIndex of fragmentOnlyRows) {
+      const item = indexed.items[rowIndex];
+      if (item?.fragmentId && passedSet.has(item.fragmentId)) {
+        lastMatched = rowIndex;
+      }
+    }
+    if (lastMatched >= 0) return lastMatched;
+  }
+
+  if (target.spineHrefs && target.spineHrefs.length > 0) {
+    const currentSpinePos = resolveSpinePosition(trimmedHref, target.spineIndex, target.spineHrefs);
+    for (let idx = currentSpinePos - 1; idx >= 0; idx -= 1) {
+      const prevSectionHref = canonicalSectionHref(target.spineHrefs[idx] ?? '');
+      if (!prevSectionHref) continue;
+      const prevRows = indexed.rowsBySectionHref.get(prevSectionHref);
+      if (prevRows && prevRows.length > 0) {
+        return lastCompletedSectionRow(indexed, prevRows);
+      }
+    }
+  }
+
+  return -1;
+}
+
+function lookupSectionLabel(labels: ReadonlyMap<string, string>, href: string): string | null {
+  for (const key of labelLookupKeys(href)) {
+    const label = labels.get(key);
+    if (label) return label;
+  }
+  return null;
+}
+
+export type SectionFallbackLabel = (spineIndex: number) => string;
+
+const defaultSectionFallback: SectionFallbackLabel = (index) => `Section ${index + 1}`;
 
 export function sectionLabelForHref(
   labels: ReadonlyMap<string, string>,
   href: string,
   spineIndex: number,
-  fallbackLabel: (spineIndex: number) => string = (index) => `Section ${index + 1}`,
+  spineHrefsOrFallback?: readonly string[] | SectionFallbackLabel,
+  fallbackLabel?: SectionFallbackLabel,
 ): string {
-  for (const key of labelLookupKeys(href)) {
-    const label = labels.get(key);
-    if (label) return label;
+  const spineHrefs = typeof spineHrefsOrFallback === 'function' ? undefined : spineHrefsOrFallback;
+  const resolveFallback =
+    typeof spineHrefsOrFallback === 'function'
+      ? spineHrefsOrFallback
+      : (fallbackLabel ?? defaultSectionFallback);
+  const direct = lookupSectionLabel(labels, href);
+  if (direct !== null) return direct;
+
+  if (spineHrefs && spineHrefs.length > 0 && href.trim()) {
+    const currentSpinePos = resolveSpinePosition(href, spineIndex, spineHrefs);
+    for (let idx = currentSpinePos - 1; idx >= 0; idx -= 1) {
+      const fallback = lookupSectionLabel(labels, spineHrefs[idx] ?? '');
+      if (fallback !== null) return fallback;
+    }
   }
-  return fallbackLabel(spineIndex);
+
+  return resolveFallback(spineIndex);
 }
 
 export function getRenderedTocIndices(

@@ -109,6 +109,7 @@ vi.mock('../database/database', async (importOriginal) => {
 });
 
 vi.mock('../native/credentials', () => ({
+  prepare: vi.fn(async () => undefined),
   getApiKey: getApiKeyMock,
   saveApiKey: saveApiKeyMock,
   removeApiKey: removeApiKeyMock,
@@ -195,6 +196,7 @@ import { EpubValidationError } from '../downloads/epub-validation';
 import { EpubTransferError } from '../downloads/native-download';
 import { ServerUrlError } from '../kavita/url';
 import {
+  clearBootLocaleCache,
   LOCALE_PREFERENCE_KEY,
   setLocalePreference,
   translate,
@@ -278,9 +280,12 @@ function ensureAnimations(): void {
   }
 }
 
-function selectLanguage(select: HTMLSelectElement, value: string): void {
+async function selectLanguage(select: HTMLSelectElement, value: string): Promise<void> {
   select.value = value;
   select.dispatchEvent(new Event('change', { bubbles: true }));
+  await vi.waitFor(() => {
+    expect(document.documentElement.lang).toBe(value);
+  });
   flushSync();
 }
 
@@ -289,10 +294,10 @@ describe('i18n pre-login selectors, UI error boundaries, and formatters', () => 
   let mounted: Record<string, unknown> | null = null;
   const originalLanguages = navigator.languages;
 
-  beforeEach(() => {
+  beforeEach(async () => {
     vi.clearAllMocks();
     ensureAnimations();
-    setLocalePreference('en');
+    await setLocalePreference('en');
     getServerMock.mockResolvedValue(null);
     getPreferencesMock.mockResolvedValue(new Map());
     setPreferenceMock.mockResolvedValue(undefined);
@@ -336,7 +341,8 @@ describe('i18n pre-login selectors, UI error boundaries, and formatters', () => 
       value: originalLanguages,
       configurable: true,
     });
-    setLocalePreference('system');
+    await setLocalePreference('system');
+    clearBootLocaleCache();
   });
 
   it('switches pre-login language in Onboarding across fallback OS tags, updates <html lang>, persists to SQLite, and derives displayName until edited', async () => {
@@ -345,7 +351,7 @@ describe('i18n pre-login selectors, UI error boundaries, and formatters', () => 
         value: fallbackLanguages,
         configurable: true,
       });
-      setLocalePreference('system');
+      await setLocalePreference('system');
       expect(document.documentElement.lang).toBe('en');
     }
 
@@ -364,15 +370,13 @@ describe('i18n pre-login selectors, UI error boundaries, and formatters', () => 
     const displayNameInput = inputs.at(-1)!;
     expect(displayNameInput.value).toBe('Books');
 
-    selectLanguage(languageSelect!, 'de');
-    await tick();
-    expect(document.documentElement.lang).toBe('de');
-    expect(setPreferenceMock).toHaveBeenCalledWith(LOCALE_PREFERENCE_KEY, 'de');
+    await selectLanguage(languageSelect!, 'de');
+    await vi.waitFor(() => {
+      expect(setPreferenceMock).toHaveBeenCalledWith(LOCALE_PREFERENCE_KEY, 'de');
+    });
     expect(displayNameInput.value).toBe(translate('de', 'onboarding.defaultLibraryName'));
 
-    selectLanguage(languageSelect!, 'ja');
-    await tick();
-    expect(document.documentElement.lang).toBe('ja');
+    await selectLanguage(languageSelect!, 'ja');
     expect(displayNameInput.value).toBe(translate('ja', 'onboarding.defaultLibraryName'));
 
     // Once edited by the user, changing language preserves the custom name.
@@ -380,9 +384,7 @@ describe('i18n pre-login selectors, UI error boundaries, and formatters', () => 
     displayNameInput.dispatchEvent(new Event('input', { bubbles: true }));
     flushSync();
 
-    selectLanguage(languageSelect!, 'fr');
-    await tick();
-    expect(document.documentElement.lang).toBe('fr');
+    await selectLanguage(languageSelect!, 'fr');
     expect(displayNameInput.value).toBe('My Custom Shelf');
   });
 
@@ -399,9 +401,8 @@ describe('i18n pre-login selectors, UI error boundaries, and formatters', () => 
     const startupSelect = target.querySelector<HTMLSelectElement>('#startup-language');
     expect(startupSelect).not.toBeNull();
 
-    selectLanguage(startupSelect!, 'es');
+    await selectLanguage(startupSelect!, 'es');
     await tick();
-    expect(document.documentElement.lang).toBe('es');
     expect(target.querySelector('[role="alert"]')?.textContent).toContain(
       translate('es', 'app.error.databaseOpenFailed'),
     );
@@ -411,7 +412,7 @@ describe('i18n pre-login selectors, UI error boundaries, and formatters', () => 
     mounted = null;
 
     // Case 2: Credential read failed (server !== null -> SQLite open)
-    setLocalePreference('en');
+    await setLocalePreference('en');
     getServerMock.mockResolvedValueOnce(server);
     getApiKeyMock.mockRejectedValueOnce(new Error('Keystore locked'));
     mounted = mount(App, { target });
@@ -422,13 +423,13 @@ describe('i18n pre-login selectors, UI error boundaries, and formatters', () => 
     });
 
     const credentialStartupSelect = target.querySelector<HTMLSelectElement>('#startup-language')!;
-    selectLanguage(credentialStartupSelect, 'fr');
-    await tick();
-    expect(document.documentElement.lang).toBe('fr');
+    await selectLanguage(credentialStartupSelect, 'fr');
+    await vi.waitFor(() => {
+      expect(setPreferenceMock).toHaveBeenCalledWith(LOCALE_PREFERENCE_KEY, 'fr');
+    });
     expect(target.querySelector('[role="alert"]')?.textContent).toContain(
       translate('fr', 'app.error.credentialReadFailed'),
     );
-    expect(setPreferenceMock).toHaveBeenCalledWith(LOCALE_PREFERENCE_KEY, 'fr');
   });
 
   it('maps Onboarding domain errors without English fragments across all 7 non-English locales', async () => {
@@ -510,7 +511,7 @@ describe('i18n pre-login selectors, UI error boundaries, and formatters', () => 
     ];
 
     for (const scenario of scenarios) {
-      setLocalePreference('en');
+      await setLocalePreference('en');
       flushSync();
       scenario.setup();
       form.dispatchEvent(new SubmitEvent('submit', { bubbles: true, cancelable: true }));
@@ -519,7 +520,7 @@ describe('i18n pre-login selectors, UI error boundaries, and formatters', () => 
       });
 
       for (const locale of NON_ENGLISH_LOCALES) {
-        setLocalePreference(locale);
+        await setLocalePreference(locale);
         flushSync();
         const text = alert.textContent?.trim() ?? '';
         expect(text).toBe(scenario.expected(locale));
@@ -551,7 +552,7 @@ describe('i18n pre-login selectors, UI error boundaries, and formatters', () => 
       new KavitaError('Kavita request failed (502).', 'server', 502),
     );
 
-    setLocalePreference('de');
+    await setLocalePreference('de');
     mounted = mount(Library, {
       target,
       props: {
@@ -598,7 +599,7 @@ describe('i18n pre-login selectors, UI error boundaries, and formatters', () => 
     flushSync();
 
     for (const locale of NON_ENGLISH_LOCALES) {
-      setLocalePreference(locale);
+      await setLocalePreference(locale);
       flushSync();
       const syncBannerText =
         [...target.querySelectorAll('.alert.preset-tonal-warning')]
@@ -641,7 +642,7 @@ describe('i18n pre-login selectors, UI error boundaries, and formatters', () => 
       },
     ];
 
-    setLocalePreference('fr');
+    await setLocalePreference('fr');
     flushSync();
     // Uncheck downloadedOnly / hideCompleted if needed and trigger download on Remote Book via action menu
     const actionButtons = target.querySelectorAll<HTMLButtonElement>('[data-book-actions]');
@@ -649,7 +650,7 @@ describe('i18n pre-login selectors, UI error boundaries, and formatters', () => 
 
     for (const item of downloadErrors) {
       for (const locale of NON_ENGLISH_LOCALES) {
-        setLocalePreference(locale);
+        await setLocalePreference(locale);
         flushSync();
         downloadEpubMock.mockRejectedValueOnce(item.error);
         const menuButtons = [...target.querySelectorAll<HTMLButtonElement>('[data-book-actions]')];
@@ -681,7 +682,7 @@ describe('i18n pre-login selectors, UI error boundaries, and formatters', () => 
     }
 
     // 4. Settings: localized MB formatter, updateApiKey credential error, and deleteServer credential error
-    setLocalePreference('fr');
+    await setLocalePreference('fr');
     flushSync();
     const settingsBtn = target.querySelector<HTMLButtonElement>(
       `button[aria-label="${translate('fr', 'library.openSettingsAriaLabel')}"]`,
@@ -709,7 +710,7 @@ describe('i18n pre-login selectors, UI error boundaries, and formatters', () => 
     });
 
     for (const locale of NON_ENGLISH_LOCALES) {
-      setLocalePreference(locale);
+      await setLocalePreference(locale);
       flushSync();
       const errText = target.querySelector('#settings-key-error')?.textContent?.trim() ?? '';
       expect(errText).toBe(translate(locale, 'settings.error.credentialSaveFailed'));
@@ -719,7 +720,7 @@ describe('i18n pre-login selectors, UI error boundaries, and formatters', () => 
     }
 
     // Inline server address editing error reacts across all 7 non-English locales
-    setLocalePreference('de');
+    await setLocalePreference('de');
     flushSync();
     const changeAddressBtn = [...target.querySelectorAll<HTMLButtonElement>('button')].find((btn) =>
       btn.textContent?.includes(translate('de', 'settings.changeServerAddress')),
@@ -739,7 +740,7 @@ describe('i18n pre-login selectors, UI error boundaries, and formatters', () => 
     });
 
     for (const locale of NON_ENGLISH_LOCALES) {
-      setLocalePreference(locale);
+      await setLocalePreference(locale);
       flushSync();
       const addrErrText =
         target.querySelector('#settings-address-error')?.textContent?.trim() ?? '';
@@ -753,7 +754,7 @@ describe('i18n pre-login selectors, UI error boundaries, and formatters', () => 
     flushSync();
 
     // Delete server cleanup failure & credential failure
-    setLocalePreference('de');
+    await setLocalePreference('de');
     flushSync();
     const deleteServerBtn = [...target.querySelectorAll<HTMLButtonElement>('button')].find((btn) =>
       btn.textContent?.includes(translate('de', 'settings.deleteServer')),
@@ -806,7 +807,7 @@ describe('i18n pre-login selectors, UI error boundaries, and formatters', () => 
     expect(readerSource).not.toContain('@container (min-width: 44rem)');
     expect(readerSource).not.toContain('@media (max-width: 40rem)');
 
-    setLocalePreference('de');
+    await setLocalePreference('de');
     mounted = mount(Reader, {
       target,
       props: {
@@ -958,7 +959,7 @@ describe('i18n pre-login selectors, UI error boundaries, and formatters', () => 
     onboardingKeyInput.dispatchEvent(new Event('input', { bubbles: true }));
 
     for (const redirectCase of redirectCases) {
-      setLocalePreference('de');
+      await setLocalePreference('de');
       flushSync();
       testConnectionMock.mockRejectedValueOnce(redirectCase.makeRedirectError());
       onboardingForm.dispatchEvent(new SubmitEvent('submit', { bubbles: true, cancelable: true }));
@@ -967,7 +968,7 @@ describe('i18n pre-login selectors, UI error boundaries, and formatters', () => 
       });
 
       for (const locale of NON_ENGLISH_LOCALES) {
-        setLocalePreference(locale);
+        await setLocalePreference(locale);
         flushSync();
         const text = onboardingAlert.textContent?.trim() ?? '';
         expect(text, `Onboarding ${redirectCase.name} in ${locale}`).toBe(
@@ -1004,7 +1005,7 @@ describe('i18n pre-login selectors, UI error boundaries, and formatters', () => 
     });
     getBookSeriesMock.mockRejectedValueOnce(redirectCases[0]!.makeRedirectError());
 
-    setLocalePreference('de');
+    await setLocalePreference('de');
     mounted = mount(Library, {
       target,
       props: {
@@ -1032,7 +1033,7 @@ describe('i18n pre-login selectors, UI error boundaries, and formatters', () => 
     for (let index = 0; index < redirectCases.length; index += 1) {
       const redirectCase = redirectCases[index]!;
       if (index > 0) {
-        setLocalePreference('de');
+        await setLocalePreference('de');
         flushSync();
         getBookSeriesMock.mockRejectedValueOnce(redirectCase.makeRedirectError());
         const refreshBtn = target.querySelector<HTMLButtonElement>(
@@ -1048,7 +1049,7 @@ describe('i18n pre-login selectors, UI error boundaries, and formatters', () => 
       }
 
       for (const locale of NON_ENGLISH_LOCALES) {
-        setLocalePreference(locale);
+        await setLocalePreference(locale);
         flushSync();
         const bannerText = [...target.querySelectorAll('.alert.preset-tonal-warning')]
           .map((node) => node.textContent ?? '')
@@ -1079,7 +1080,7 @@ describe('i18n pre-login selectors, UI error boundaries, and formatters', () => 
         redirectCase.makeTransferTargetError,
       ]) {
         for (const locale of ['de', 'ja', 'zh-Hans'] as const) {
-          setLocalePreference(locale);
+          await setLocalePreference(locale);
           flushSync();
           downloadEpubMock.mockRejectedValueOnce(errorFactory());
           const menuButtons = [
@@ -1115,7 +1116,7 @@ describe('i18n pre-login selectors, UI error boundaries, and formatters', () => 
 
     // Verify active sync failure preserves redirect guidance across non-English locales
     for (const redirectCase of redirectCases) {
-      setLocalePreference('de');
+      await setLocalePreference('de');
       flushSync();
       flushProgressMock.mockRejectedValueOnce(
         new AggregateError([redirectCase.makeRedirectError()]),
@@ -1136,7 +1137,7 @@ describe('i18n pre-login selectors, UI error boundaries, and formatters', () => 
       });
 
       for (const locale of NON_ENGLISH_LOCALES) {
-        setLocalePreference(locale);
+        await setLocalePreference(locale);
         flushSync();
         const syncBannerText = [...target.querySelectorAll('.alert.preset-tonal-warning')]
           .map((node) => node.textContent ?? '')
@@ -1153,7 +1154,7 @@ describe('i18n pre-login selectors, UI error boundaries, and formatters', () => 
     }
 
     // Verify Settings updateApiKey preserves redirect guidance across non-English locales
-    setLocalePreference('de');
+    await setLocalePreference('de');
     flushSync();
     const settingsBtn = target.querySelector<HTMLButtonElement>(
       `button[aria-label="${translate('de', 'library.openSettingsAriaLabel')}"]`,
@@ -1163,7 +1164,7 @@ describe('i18n pre-login selectors, UI error boundaries, and formatters', () => 
 
     const replacementKeyInput = target.querySelector<HTMLInputElement>('#replacement-api-key')!;
     for (const redirectCase of redirectCases) {
-      setLocalePreference('de');
+      await setLocalePreference('de');
       flushSync();
       replacementKeyInput.value = 'replacement-auth-key';
       replacementKeyInput.dispatchEvent(new Event('input', { bubbles: true }));
@@ -1179,7 +1180,7 @@ describe('i18n pre-login selectors, UI error boundaries, and formatters', () => 
       });
 
       for (const locale of NON_ENGLISH_LOCALES) {
-        setLocalePreference(locale);
+        await setLocalePreference(locale);
         flushSync();
         const errText = target.querySelector('#settings-key-error')?.textContent?.trim() ?? '';
         expect(errText, `Settings key update ${redirectCase.name} in ${locale}`).toBe(

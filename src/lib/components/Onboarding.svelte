@@ -152,10 +152,18 @@
     return t('onboarding.error.setupFailed');
   }
 
+  let localeSwitchSequence = 0;
+
   async function updateLocale(event: Event): Promise<void> {
-    const value = (event.currentTarget as HTMLSelectElement).value;
-    const next = normalizeLocalePreference(value);
-    setLocalePreference(next);
+    const select = event.currentTarget as HTMLSelectElement;
+    const requestId = ++localeSwitchSequence;
+    const next = normalizeLocalePreference(select.value);
+    const applied = await setLocalePreference(next);
+    if (requestId !== localeSwitchSequence || !select.isConnected) return;
+    if (!applied) {
+      select.value = getLocalePreference();
+      return;
+    }
     if ('setPreference' in database && typeof database.setPreference === 'function') {
       await database.setPreference(LOCALE_PREFERENCE_KEY, next).catch(() => {});
     }
