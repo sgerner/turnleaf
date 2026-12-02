@@ -1260,7 +1260,7 @@ describe('Library local EPUB reconciliation and server deletion gating', () => {
     findButton(target, 'Delete now')?.click();
 
     await vi.waitFor(() => {
-      expect(target.textContent).toContain('Storage locked');
+      expect(target.textContent).toContain('Could not remove City of Illusions: storage error');
     });
     expect(harness.removeApiKeyMock).not.toHaveBeenCalled();
     expect(onServerDeleted).not.toHaveBeenCalled();
@@ -1275,7 +1275,7 @@ describe('Library local EPUB reconciliation and server deletion gating', () => {
     findButton(target, 'Delete now')?.click();
 
     await vi.waitFor(() => {
-      expect(target.textContent).toContain('Books directory busy');
+      expect(target.textContent).toContain('Could not clear all local book files: storage error');
     });
     expect(harness.removeApiKeyMock).not.toHaveBeenCalled();
     expect(onServerDeleted).not.toHaveBeenCalled();
