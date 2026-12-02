@@ -7,8 +7,8 @@ const scriptDirectory = dirname(fileURLToPath(import.meta.url));
 export const projectRoot = dirname(scriptDirectory);
 
 const GIT_MAX_BUFFER = 32 * 1024 * 1024;
-export const GITHUB_API_TIMEOUT_MS = 10_000;
-export const DEFAULT_PUSH_WORKFLOW_FILE = 'ci.yml';
+const GITHUB_API_TIMEOUT_MS = 10_000;
+const DEFAULT_PUSH_WORKFLOW_FILE = 'ci.yml';
 const COMMIT_SHA_PATTERN = /^[0-9a-f]{40}$/i;
 const ALL_ZERO_SHA_PATTERN = /^0+$/;
 const REPOSITORY_SLUG_PATTERN = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
@@ -28,7 +28,7 @@ export function normalizeRepoPath(rawPath) {
     .replace(/^\.\//, '');
 }
 
-export function isAndroidOnlyPackageName(packageName) {
+function isAndroidOnlyPackageName(packageName) {
   const normalized = String(packageName ?? '')
     .trim()
     .toLowerCase();
@@ -103,7 +103,7 @@ export function extractNodeModulesPackageName(lockfileKey) {
   return normalized.slice(lastIndex + marker.length);
 }
 
-export function extractPackageSwiftNodeModuleKeys(packageSwiftContent) {
+function extractPackageSwiftNodeModuleKeys(packageSwiftContent) {
   const keys = new Set();
   const normalizedSource = String(packageSwiftContent ?? '').replace(/\r\n?/g, '\n');
   const pattern = /\bpath:\s*"([^"]+)"/g;
@@ -408,44 +408,17 @@ function collectTransitiveIosLockfileKeys(packages, localSpmPackageKeys, extraIo
   return trackedKeys;
 }
 
-function collectLegacyLockDependencies(
-  dependencies,
-  { prefix = '', target = {}, ancestorIos = false, extraIosPackageNames = null } = {},
-) {
-  if (!dependencies || typeof dependencies !== 'object' || Array.isArray(dependencies)) {
-    return target;
-  }
-
-  for (const name of Object.keys(dependencies).sort()) {
-    if (isAndroidOnlyPackageName(name)) {
-      continue;
-    }
-    const entry = dependencies[name];
-    const entryPath = prefix ? `${prefix}>${name}` : name;
-    const matched = ancestorIos || isIosRelatedPackageName(name, extraIosPackageNames);
-    if (matched && entry && typeof entry === 'object') {
-      target[entryPath] = {
-        version: entry.version ?? null,
-        resolved: entry.resolved ?? null,
-        integrity: entry.integrity ?? null,
-      };
-    }
-    if (entry && typeof entry === 'object' && entry.dependencies) {
-      collectLegacyLockDependencies(entry.dependencies, {
-        prefix: entryPath,
-        target,
-        ancestorIos: matched,
-        extraIosPackageNames,
-      });
-    }
-  }
-
-  return target;
-}
-
 export function extractPackageLockIosSnapshot(packageLock, { packageSwiftContent = '' } = {}) {
   if (!packageLock || typeof packageLock !== 'object' || Array.isArray(packageLock)) {
     throw new Error('Expected package-lock.json root to be a JSON object.');
+  }
+
+  if (
+    !packageLock.packages ||
+    typeof packageLock.packages !== 'object' ||
+    Array.isArray(packageLock.packages)
+  ) {
+    throw new Error('Expected a modern package-lock.json packages map.');
   }
 
   const localSpmPackageKeys = extractPackageSwiftNodeModuleKeys(packageSwiftContent);
@@ -453,56 +426,44 @@ export function extractPackageLockIosSnapshot(packageLock, { packageSwiftContent
   const rootPackages = {};
   const resolvedPackages = {};
 
-  if (
-    packageLock.packages &&
-    typeof packageLock.packages === 'object' &&
-    !Array.isArray(packageLock.packages)
-  ) {
-    const rootEntry = packageLock.packages[''];
-    if (rootEntry && typeof rootEntry === 'object' && !Array.isArray(rootEntry)) {
-      for (const section of DEPENDENCY_SECTIONS) {
-        const entries = rootEntry[section];
-        if (!entries || typeof entries !== 'object' || Array.isArray(entries)) {
-          continue;
-        }
-        for (const name of Object.keys(entries).sort()) {
-          if (isIosRelatedPackageName(name, extraIosPackageNames)) {
-            rootPackages[`${section}:${name}`] = entries[name];
-          }
-        }
-      }
-    }
-
-    const trackedKeys = collectTransitiveIosLockfileKeys(
-      packageLock.packages,
-      localSpmPackageKeys,
-      extraIosPackageNames,
-    );
-
-    for (const key of [...trackedKeys].sort()) {
-      const info = packageLock.packages[key];
-      if (!info || typeof info !== 'object' || Array.isArray(info)) {
+  const rootEntry = packageLock.packages[''];
+  if (rootEntry && typeof rootEntry === 'object' && !Array.isArray(rootEntry)) {
+    for (const section of DEPENDENCY_SECTIONS) {
+      const entries = rootEntry[section];
+      if (!entries || typeof entries !== 'object' || Array.isArray(entries)) {
         continue;
       }
-      resolvedPackages[key] = {
-        version: info.version ?? null,
-        resolved: info.resolved ?? null,
-        integrity: info.integrity ?? null,
-        link: info.link ?? false,
-      };
+      for (const name of Object.keys(entries).sort()) {
+        if (isIosRelatedPackageName(name, extraIosPackageNames)) {
+          rootPackages[`${section}:${name}`] = entries[name];
+        }
+      }
     }
   }
 
-  const legacyDependencies =
-    Object.keys(resolvedPackages).length === 0
-      ? collectLegacyLockDependencies(packageLock.dependencies, { extraIosPackageNames })
-      : {};
+  const trackedKeys = collectTransitiveIosLockfileKeys(
+    packageLock.packages,
+    localSpmPackageKeys,
+    extraIosPackageNames,
+  );
+
+  for (const key of [...trackedKeys].sort()) {
+    const info = packageLock.packages[key];
+    if (!info || typeof info !== 'object' || Array.isArray(info)) {
+      continue;
+    }
+    resolvedPackages[key] = {
+      version: info.version ?? null,
+      resolved: info.resolved ?? null,
+      integrity: info.integrity ?? null,
+      link: info.link ?? false,
+    };
+  }
 
   return {
     version: typeof packageLock.version === 'string' ? packageLock.version : null,
     rootPackages,
     resolvedPackages,
-    legacyDependencies,
   };
 }
 

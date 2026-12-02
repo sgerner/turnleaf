@@ -396,6 +396,123 @@ describe('detect-ios-changes path and package rules', () => {
       }).changed,
     ).toBe(false);
   });
+
+  it('extracts iOS lockfile snapshots from packages while excluding @capacitor/android and ignoring legacy dependencies', () => {
+    const snapshot = extractPackageLockIosSnapshot({
+      name: 'turnleaf',
+      version: '0.4.1',
+      lockfileVersion: 3,
+      packages: {
+        '': {
+          version: '0.4.1',
+          dependencies: {
+            '@capacitor/core': '^8.6.3',
+            svelte: '^5.59.2',
+          },
+          devDependencies: {
+            '@capacitor/android': '^8.6.3',
+            '@capacitor/ios': '^8.6.3',
+            eslint: '^10.16.0',
+          },
+          optionalDependencies: {
+            '@capacitor-community/sqlite': '^8.1.1',
+          },
+          peerDependencies: {
+            '@capacitor/app': '^8.1.2',
+          },
+        },
+        'node_modules/@capacitor/android': {
+          version: '8.6.3',
+          resolved: 'https://registry.npmjs.org/@capacitor/android/-/android-8.6.3.tgz',
+          integrity: 'sha512-android',
+        },
+        'node_modules/@capacitor/core': {
+          version: '8.6.3',
+          resolved: 'https://registry.npmjs.org/@capacitor/core/-/core-8.6.3.tgz',
+          integrity: 'sha512-core',
+        },
+        'node_modules/@capacitor/ios': {
+          version: '8.6.3',
+          link: true,
+        },
+        'node_modules/@capacitor-community/sqlite/node_modules/@capacitor/core': {
+          version: '8.6.2',
+        },
+        'node_modules/svelte': {
+          version: '5.59.2',
+        },
+      },
+      dependencies: {
+        '@capacitor/status-bar': {
+          version: '8.0.4',
+          resolved: 'https://registry.npmjs.org/@capacitor/status-bar/-/status-bar-8.0.4.tgz',
+          integrity: 'sha512-legacy',
+        },
+      },
+    });
+
+    expect(snapshot).toEqual({
+      version: '0.4.1',
+      rootPackages: {
+        'dependencies:@capacitor/core': '^8.6.3',
+        'devDependencies:@capacitor/ios': '^8.6.3',
+        'optionalDependencies:@capacitor-community/sqlite': '^8.1.1',
+        'peerDependencies:@capacitor/app': '^8.1.2',
+      },
+      resolvedPackages: {
+        'node_modules/@capacitor-community/sqlite/node_modules/@capacitor/core': {
+          version: '8.6.2',
+          resolved: null,
+          integrity: null,
+          link: false,
+        },
+        'node_modules/@capacitor/core': {
+          version: '8.6.3',
+          resolved: 'https://registry.npmjs.org/@capacitor/core/-/core-8.6.3.tgz',
+          integrity: 'sha512-core',
+          link: false,
+        },
+        'node_modules/@capacitor/ios': {
+          version: '8.6.3',
+          resolved: null,
+          integrity: null,
+          link: true,
+        },
+      },
+    });
+
+    expect(() =>
+      extractPackageLockIosSnapshot({
+        lockfileVersion: 1,
+        dependencies: {
+          '@capacitor/ios': {
+            version: '8.6.3',
+            dependencies: {
+              '@capacitor/core': { version: '8.6.3' },
+            },
+          },
+        },
+      }),
+    ).toThrow('Expected a modern package-lock.json packages map.');
+
+    const legacyLock = JSON.stringify({
+      lockfileVersion: 1,
+      dependencies: { '@capacitor/ios': { version: '8.6.3' } },
+    });
+    expect(compareManifestIosSnapshots(legacyLock, legacyLock, 'package-lock.json').changed).toBe(
+      true,
+    );
+
+    expect(() => extractPackageLockIosSnapshot(null)).toThrow(
+      'Expected package-lock.json root to be a JSON object.',
+    );
+    expect(() => extractPackageLockIosSnapshot('invalid')).toThrow(
+      'Expected package-lock.json root to be a JSON object.',
+    );
+    expect(() => extractPackageLockIosSnapshot([])).toThrow(
+      'Expected package-lock.json root to be a JSON object.',
+    );
+  });
 });
 
 describe('detectIosChanges git event, API push recovery, and diff integration', () => {

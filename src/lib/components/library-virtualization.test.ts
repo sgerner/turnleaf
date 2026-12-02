@@ -1,25 +1,17 @@
 // @vitest-environment jsdom
 
-import { mount, tick, unmount } from 'svelte';
+import { mount, onDestroy, tick, unmount } from 'svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { BookRecord, ServerConfig } from '../database/database';
 import {
   calculateVirtualWindow,
   columnsForLibraryWidth,
-  columnsForWidth,
   GRID_ROW_GAP_PX,
   LIST_ROW_GAP_PX,
   readTypographyMetrics,
   resultsContainerHeight,
   rowHeightFor,
 } from './library-virtualization';
-
-vi.mock('svelte', async () => {
-  const { pathToFileURL } = await import('node:url');
-  const { resolve } = await import('node:path');
-  const clientEntry = pathToFileURL(resolve('node_modules/svelte/src/index-client.js')).href;
-  return import(/* @vite-ignore */ clientEntry) as Promise<Record<string, unknown>>;
-});
 
 const mockState = vi.hoisted(() => ({
   books: [] as BookRecord[],
@@ -74,11 +66,7 @@ vi.mock('./Reader.svelte', () => ({
     button.textContent = 'Close reader';
     button.addEventListener('click', () => props.onBack());
     anchor.before(button);
-    return {
-      $destroy() {
-        button.remove();
-      },
-    };
+    onDestroy(() => button.remove());
   },
 }));
 
@@ -171,16 +159,7 @@ describe('columnsForLibraryWidth', () => {
   });
 });
 
-describe('columnsForWidth, rowHeightFor, and resultsContainerHeight', () => {
-  it('selects responsive column counts for grid mode and single column for list mode', () => {
-    expect(columnsForWidth(360, 'grid')).toBe(2);
-    expect(columnsForWidth(640, 'grid')).toBe(3);
-    expect(columnsForWidth(768, 'grid')).toBe(4);
-    expect(columnsForWidth(1024, 'grid')).toBe(5);
-    expect(columnsForWidth(1280, 'list')).toBe(1);
-    expect(columnsForWidth(360, 'list')).toBe(1);
-  });
-
+describe('rowHeightFor and resultsContainerHeight', () => {
   it('scales grid row height across 16px and 32px fonts and 1.067 text scaling', () => {
     // 1024px wide, 5 columns -> cardWidth = (1024 - 64) / 5 = 192 -> coverHeight = 288
     expect(rowHeightFor(1024, 5, 'grid', 16, 1)).toBe(420);
@@ -524,9 +503,7 @@ describe('Library virtual DOM caching and containment', () => {
     const originalResizeObserver = globalThis.ResizeObserver;
     const observerCallbacks: ResizeObserverCallback[] = [];
     class MockResizeObserver {
-      private readonly callback: ResizeObserverCallback;
       constructor(callback: ResizeObserverCallback) {
-        this.callback = callback;
         observerCallbacks.push(callback);
       }
       observe(): void {}
@@ -696,6 +673,7 @@ describe('Library virtual DOM caching and containment', () => {
 
     host.querySelector<HTMLButtonElement>('[data-reader-back]')!.click();
     await vi.waitFor(() => {
+      expect(host.querySelector('[data-reader-back]')).toBeNull();
       expect(host.querySelector('#library-results article')).not.toBeNull();
     });
     await flushFrames();
