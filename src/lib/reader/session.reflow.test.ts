@@ -615,9 +615,16 @@ describe('ReaderSession concurrent inset resize, in-place column reflow, large-f
       () => undefined,
     );
 
-    const internalRendition = (session as unknown as { rendition: { location?: unknown } })
-      .rendition;
-    expect(internalRendition.location).toBeUndefined();
+    const internalRendition = (
+      session as unknown as {
+        rendition: {
+          _reportedLocationEpoch?: number;
+          location?: { start?: { displayed?: { page?: number } } };
+        };
+      }
+    ).rendition;
+    expect(internalRendition._reportedLocationEpoch).toBeUndefined();
+    expect(internalRendition.location?.start?.displayed?.page).toBe(42);
     expect(viewport.querySelectorAll('iframe')).toHaveLength(1);
     const initialIframe = viewport.querySelector('iframe');
     const clearCallsAfterOpen = clearSpy.mock.calls.length;
@@ -1026,11 +1033,13 @@ describe('ReaderSession concurrent inset resize, in-place column reflow, large-f
       () => undefined,
     );
 
-    // Chapter 1 DOM is visible (1-page chapter), while open()'s reportLocation rAF has not fired yet.
+    // Chapter 1 DOM is visible (1-page chapter) and finishInitialOpen reported initial restore,
+    // while open()'s reportLocation rAF has not fired yet.
     expect(viewport.querySelector('iframe')?.contentDocument?.body.textContent).toContain(
       'Chapter One',
     );
-    expect(relocations).toHaveLength(0);
+    expect(relocations).toHaveLength(1);
+    expect(relocations[0]?.origin).toBe('restore');
 
     // Pause DefaultViewManager.append right after DefaultViewManager.next() calls this.clear()
     // (so views.displayed() is empty) to fire the concurrent immersive ResizeObserver callback.
@@ -1150,6 +1159,9 @@ describe('ReaderSession concurrent inset resize, in-place column reflow, large-f
     expect(viewport.querySelector('iframe')?.contentDocument?.body.textContent).toContain(
       'Chapter Two',
     );
+    expect(relocations.at(-1)?.loc.href).toBe('ch2.xhtml');
+    expect(relocations.at(-1)?.origin).toBe('navigation');
+    expect(heldRafQueue).toHaveLength(1);
 
     viewportRect = new DOMRect(0, 0, 412, 891);
     for (const observerCallback of [...resizeObservers]) {
@@ -1175,7 +1187,10 @@ describe('ReaderSession concurrent inset resize, in-place column reflow, large-f
       expect(relocations.at(-1)?.loc.spineIndex).toBe(1);
     });
     expect(relocations.at(-1)?.loc.href).toBe('ch2.xhtml');
-    expect(relocations.at(-1)?.origin).toBe('navigation');
+    expect(
+      relocations.some((entry) => entry.loc.href === 'ch2.xhtml' && entry.origin === 'navigation'),
+    ).toBe(true);
+    expect(relocations.at(-1)?.origin).toBe('restore');
 
     session.destroy();
   });
@@ -1483,7 +1498,7 @@ describe('ReaderSession concurrent inset resize, in-place column reflow, large-f
         ?.contentDocument?.getElementById('epubjs-inserted-css-turnleaf') as
         HTMLStyleElement | null | undefined;
       expect(style?.textContent).toContain('font-size: 28px !important;');
-      expect(style?.sheet?.cssRules).toHaveLength(10);
+      expect(style?.sheet?.cssRules).toHaveLength(16);
       expect(relocations.length).toBeGreaterThan(relocationsBeforeAppearance);
       expect(relocations.at(-1)?.loc.pageCount).toBeGreaterThan(25);
     });

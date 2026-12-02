@@ -251,7 +251,7 @@ describe('Library scroll cover loading and cache clearing', () => {
         onModeChange: vi.fn(),
         onApiKeyChange: vi.fn(),
         onServerDeleted: vi.fn(),
-        onChangeServerAddress: vi.fn(),
+        onServerChange: vi.fn(),
       },
     });
     await vi.waitFor(() => {
@@ -270,15 +270,17 @@ describe('Library scroll cover loading and cache clearing', () => {
 
     nativeMocks.cacheCover.mockImplementation(
       async (
-        _url: string,
+        _urls: string | readonly string[],
         _apiKey: string,
-        seriesId: number,
+        coverKey: string,
         _signal?: AbortSignal,
         _namespace?: string,
         allowDownload?: boolean | (() => boolean | Promise<boolean>),
       ) => {
+        const seriesId = Number(/^s(\d+)/.exec(coverKey)?.[1]);
+        const fileName = coverKey.replace(/\.[a-z]+$/, '.img');
         if (cachedSeries.has(seriesId)) {
-          return `web://covers/server/${seriesId}.img`;
+          return `web://covers/server/${fileName}`;
         }
         const canDownload =
           typeof allowDownload === 'function' ? await allowDownload() : allowDownload;
@@ -288,7 +290,7 @@ describe('Library scroll cover loading and cache clearing', () => {
         await new Promise<void>((resolve) => {
           remoteReleases.push(resolve);
         });
-        return `web://covers/server/${seriesId}.img`;
+        return `web://covers/server/${fileName}`;
       },
     );
 
@@ -319,8 +321,8 @@ describe('Library scroll cover loading and cache clearing', () => {
       const renderedCovers = [...stage.querySelectorAll('img')].map((img) =>
         img.getAttribute('src'),
       );
-      expect(renderedCovers).toContain('web://covers/server/491.img');
-      expect(renderedCovers).toContain('web://covers/server/492.img');
+      expect(renderedCovers).toContain('web://covers/server/s491-v491-c491.img');
+      expect(renderedCovers).toContain('web://covers/server/s492-v492-c492.img');
     });
     expect(remoteReleases.length).toBe(6);
 
@@ -361,14 +363,14 @@ describe('Library scroll cover loading and cache clearing', () => {
       revokedUrls.push(url);
     });
 
-    const coverFetchSignals = new Map<number, AbortSignal>();
+    const coverFetchSignals = new Map<string, AbortSignal>();
     let holdCovers = true;
 
     vi.stubGlobal(
       'fetch',
       vi.fn(((input: string | URL | Request, init?: RequestInit) => {
         const url = String(input);
-        if (!url.includes('/api/Image/series-cover')) {
+        if (!url.includes('/api/Image/')) {
           if (url.includes('/api/Series/v2')) {
             return Promise.resolve({
               ok: false,
@@ -383,8 +385,13 @@ describe('Library scroll cover loading and cache clearing', () => {
             json: async () => [],
           } as unknown as Response);
         }
-        const seriesId = Number(new URL(url).searchParams.get('seriesId'));
-        if (init?.signal) coverFetchSignals.set(seriesId, init.signal);
+        const coverUrl = new URL(url);
+        const coverId =
+          coverUrl.searchParams.get('chapterId') ??
+          coverUrl.searchParams.get('volumeId') ??
+          coverUrl.searchParams.get('seriesId') ??
+          '';
+        if (init?.signal) coverFetchSignals.set(coverId, init.signal);
         if (holdCovers) {
           return new Promise<Response>(() => {});
         }
