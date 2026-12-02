@@ -49,6 +49,7 @@
   import {
     MAX_BOOKMARKS,
     findBookmark,
+    hasCustomBookmarkLabel,
     mergeReaderPreferenceValue,
     parseBookmarks,
     parseLocationHistory,
@@ -69,6 +70,7 @@
     restoreModalFocus,
     trapModalKeydown,
   } from '../a11y/modal-focus';
+  import ConfirmDialog from './ConfirmDialog.svelte';
   import {
     MAX_TOC_VISUAL_DEPTH,
     TOC_FALLBACK_VIEWPORT_HEIGHT_PX,
@@ -109,6 +111,19 @@
     hasFragment: boolean;
     settled: boolean;
   };
+
+  type ReaderConfirmation =
+    | {
+        kind: 'delete-annotation';
+        annotation: StoredAnnotation;
+        opener: HTMLElement | null;
+      }
+    | {
+        kind: 'delete-bookmark';
+        bookmark: StoredReaderLocation;
+        source: 'list' | 'current';
+        opener: HTMLElement | null;
+      };
 
   let {
     bookUrl,
@@ -159,6 +174,7 @@
   let annotationsPanel = $state<HTMLElement | null>(null);
   let searchPanel = $state<HTMLElement | null>(null);
   let syncConfirmationPanel = $state<HTMLElement | null>(null);
+  let readerConfirmPanel = $state<HTMLElement | null>(null);
   let errorPanel = $state<HTMLElement | null>(null);
   let activeIllustration = $state<ReaderIllustration | null>(null);
   let imageViewerDialog = $state<HTMLElement | null>(null);
@@ -193,6 +209,7 @@
   let locationHistory = $state<StoredReaderLocation[]>([]);
   let editingBookmarkId = $state<string | null>(null);
   let bookmarkDraft = $state('');
+  let bookmarkMessage = $state('');
   let bookmarkLimitMessage = $state('');
   let annotations = $state<StoredAnnotation[]>([]);
   const androidReader = Capacitor.getPlatform() === 'android';
@@ -260,6 +277,7 @@
   let location = $state<ReaderLocation | null>(null);
   let linkReturnTarget = $state<ReaderLinkReturnTarget | null>(null);
   let pendingSyncLocation = $state<SyncedLocation | null>(null);
+  let readerConfirm = $state<ReaderConfirmation | null>(null);
   let error = $state('');
   let startupOpenFailed = $state(false);
   let retryingReader = $state(false);
@@ -641,12 +659,18 @@
       searchVisible ||
       activeIllustration !== null ||
       pendingSyncLocation !== null ||
+      readerConfirm !== null ||
       Boolean(error)
     );
   }
 
   function hasTopLevelAlert(): boolean {
-    return activeIllustration !== null || pendingSyncLocation !== null || Boolean(error);
+    return (
+      activeIllustration !== null ||
+      pendingSyncLocation !== null ||
+      readerConfirm !== null ||
+      Boolean(error)
+    );
   }
 
   function revokeIllustrationUrl(item: ReaderIllustration | null): void {
@@ -663,6 +687,7 @@
       destroyed ||
       Boolean(error) ||
       Boolean(pendingSyncLocation) ||
+      Boolean(readerConfirm) ||
       settingsVisible ||
       tocVisible ||
       bookmarksVisible ||
@@ -721,6 +746,7 @@
     restoreReturnLink = false,
   ): void {
     pauseChromeHide();
+    readerConfirm = null;
     if (activeIllustration) {
       revokeIllustrationUrl(activeIllustration);
       activeIllustration = null;
@@ -862,6 +888,7 @@
     pauseChromeHide();
     bookmarksOpener = activeElement();
     resetTocDialogState();
+    bookmarkMessage = '';
     bookmarksVisible = true;
     settingsVisible = false;
     if (annotationsVisible) annotationsPanelGeneration += 1;
@@ -876,6 +903,7 @@
   function closeBookmarks(): void {
     bookmarksVisible = false;
     editingBookmarkId = null;
+    bookmarkMessage = '';
     bookmarkLimitMessage = '';
     const opener = bookmarksOpener;
     bookmarksOpener = null;
@@ -992,6 +1020,7 @@
     annotationsOpener = null;
     searchOpener = null;
     editingBookmarkId = null;
+    bookmarkMessage = '';
     bookmarkLimitMessage = '';
     if (!hasSelectionDraft()) {
       selectedText = null;
@@ -1013,6 +1042,7 @@
     opener: HTMLElement | null = activeElement(),
   ): void {
     pauseChromeHide();
+    readerConfirm = null;
     if (activeIllustration) {
       revokeIllustrationUrl(activeIllustration);
       activeIllustration = null;
@@ -1032,6 +1062,16 @@
       restoreModalFocus(opener, () => readerToolbar ?? topRevealButton);
     }
     resumeChromeHide();
+  }
+
+  function cancelReaderConfirm(): void {
+    readerConfirm = null;
+    resumeChromeHide();
+  }
+
+  function previewText(value: string, limit: number): string {
+    const normalized = value.trim().replace(/\s+/g, ' ');
+    return normalized.length > limit ? `${normalized.slice(0, limit - 1).trimEnd()}…` : normalized;
   }
 
   function showFooter(): void {
@@ -1671,7 +1711,20 @@
   function toggleCurrentBookmark(): void {
     if (!location) return;
     const target = readerLocation(location);
-    const wasBookmarked = findBookmark(bookmarks, target) !== null;
+    const existing = findBookmark(bookmarks, target);
+    if (existing && hasCustomBookmarkLabel(existing)) {
+      pauseChromeHide();
+      selectionMessage = '';
+      bookmarkMessage = '';
+      readerConfirm = {
+        kind: 'delete-bookmark',
+        bookmark: existing,
+        source: 'current',
+        opener: activeElement(),
+      };
+      return;
+    }
+    const wasBookmarked = existing !== null;
     const next = toggleBookmark(bookmarks, target);
     if (!wasBookmarked && !findBookmark(next, target)) {
       bookmarkLimitMessage = bookmarkLimitText();
@@ -1679,6 +1732,7 @@
       return;
     }
     bookmarks = next;
+    bookmarkMessage = '';
     bookmarkLimitMessage = '';
     queuePreference(preferenceKeys.bookmarks, serializeLocations(bookmarks));
     showControls();
@@ -1698,11 +1752,37 @@
   }
 
   function deleteBookmark(bookmark: StoredReaderLocation): void {
+    pauseChromeHide();
+    selectionMessage = '';
+    bookmarkMessage = '';
+    readerConfirm = {
+      kind: 'delete-bookmark',
+      bookmark,
+      source: 'list',
+      opener: activeElement(),
+    };
+  }
+
+  function confirmDeleteBookmark(bookmark: StoredReaderLocation, source: 'list' | 'current'): void {
     const index = bookmarks.findIndex((entry) => entry.id === bookmark.id);
     bookmarks = removeBookmark(bookmarks, bookmark.id);
     if (editingBookmarkId === bookmark.id) editingBookmarkId = null;
     if (bookmarks.length < MAX_BOOKMARKS) bookmarkLimitMessage = '';
+    readerConfirm = null;
     queuePreference(preferenceKeys.bookmarks, serializeLocations(bookmarks));
+    const deletedMessage = t('reader.bookmarks.deleted', { label: bookmark.label });
+    if (bookmarksVisible) {
+      bookmarkMessage = deletedMessage;
+      selectionMessage = '';
+    } else {
+      bookmarkMessage = '';
+      selectionMessage = deletedMessage;
+    }
+    resumeChromeHide();
+    if (source === 'current') {
+      focusReaderTarget(() => bookmarksPanel, 'bookmark-current');
+      return;
+    }
     const next = bookmarks[Math.min(Math.max(index, 0), bookmarks.length - 1)];
     focusReaderTarget(
       () => bookmarksPanel,
@@ -1891,13 +1971,36 @@
   }
 
   function deleteAnnotation(annotation: StoredAnnotation): void {
+    pauseChromeHide();
+    selectionMessage = '';
+    annotationMessage = '';
+    readerConfirm = {
+      kind: 'delete-annotation',
+      annotation,
+      opener: activeElement(),
+    };
+  }
+
+  function confirmDeleteAnnotation(annotation: StoredAnnotation): void {
     const visibleIndex = filteredAnnotations.findIndex((entry) => entry.id === annotation.id);
     annotations = removeAnnotation(annotations, annotation.id);
     annotationDrafts.delete(annotation.id);
     if (editingAnnotationId === annotation.id) editingAnnotationId = null;
     if (annotations.length < MAX_ANNOTATIONS) annotationLimitMessage = '';
+    readerConfirm = null;
     session?.updateHighlights(annotations);
     queuePreference(preferenceKeys.annotations, serializeAnnotations(annotations));
+    const deletedMessage = annotation.note
+      ? t('reader.annotations.highlightAndNoteDeleted')
+      : t('reader.annotations.highlightDeleted');
+    if (annotationsVisible) {
+      annotationMessage = deletedMessage;
+      selectionMessage = '';
+    } else {
+      annotationMessage = '';
+      selectionMessage = deletedMessage;
+    }
+    resumeChromeHide();
     const next =
       visibleIndex >= 0
         ? filteredAnnotations[Math.min(visibleIndex, filteredAnnotations.length - 1)]
@@ -1924,7 +2027,8 @@
       annotationsVisible &&
       annotationsPanelGeneration === panelGeneration &&
       !error &&
-      !pendingSyncLocation;
+      !pendingSyncLocation &&
+      !readerConfirm;
     const resolveErrorOpener = (): HTMLElement | null =>
       opener && annotationsPanel?.contains(opener) ? opener : annotationsPanel;
 
@@ -2257,6 +2361,7 @@
     if (pendingSyncLocation) {
       return { panel: syncConfirmationPanel, close: () => closeSyncConfirmation() };
     }
+    if (readerConfirm) return { panel: readerConfirmPanel, close: cancelReaderConfirm };
     if (activeIllustration) return { panel: imageViewerDialog, close: closeImageViewer };
     if (settingsVisible) return { panel: settingsPanel, close: closeSettings };
     if (tocVisible) return { panel: tocPanel, close: closeToc };
@@ -2283,6 +2388,10 @@
       }
       if (pendingSyncLocation) {
         closeSyncConfirmation();
+        return;
+      }
+      if (readerConfirm) {
+        cancelReaderConfirm();
         return;
       }
       if (activeIllustration) {
@@ -2342,6 +2451,10 @@
     }
     if (pendingSyncLocation) {
       closeSyncConfirmation();
+      return true;
+    }
+    if (readerConfirm) {
+      cancelReaderConfirm();
       return true;
     }
     if (activeIllustration) {
@@ -3448,6 +3561,7 @@
               {bookmarkLimitMessage}
             </p>
           {/if}
+          <p class="sr-only" role="status">{bookmarkMessage}</p>
 
           <section class="mt-5" aria-labelledby="reader-bookmark-list-title">
             <h3
@@ -4000,6 +4114,60 @@
         </div>
       </div>
     </div>
+  {/if}
+
+  {#if readerConfirm}
+    {#if readerConfirm.kind === 'delete-annotation'}
+      {@const targetAnnotation = readerConfirm.annotation}
+      <ConfirmDialog
+        bind:dialogElement={readerConfirmPanel}
+        title={targetAnnotation.note
+          ? t('reader.annotations.deleteHighlightAndNoteTitle')
+          : t('reader.annotations.deleteHighlightTitle')}
+        description={targetAnnotation.note
+          ? t('reader.annotations.deleteHighlightAndNoteBody')
+          : t('reader.annotations.deleteHighlightBody')}
+        confirmLabel={t('reader.annotations.deleteHighlightConfirm')}
+        inert={Boolean(error)}
+        zIndexClass="z-40"
+        opener={readerConfirm.opener}
+        fallbackFocus={() => annotationsPanel ?? readerToolbar ?? topRevealButton}
+        onCancel={cancelReaderConfirm}
+        onConfirm={() => confirmDeleteAnnotation(targetAnnotation)}
+      >
+        <blockquote
+          class="rounded-md preset-tonal-surface p-2.5 text-xs italic text-surface-950-50"
+        >
+          {t('reader.annotations.previewExcerpt', {
+            excerpt: previewText(targetAnnotation.excerpt, 180),
+          })}
+        </blockquote>
+        {#if targetAnnotation.note}
+          <p class="rounded-md preset-tonal-surface p-2.5 text-xs text-surface-800-200">
+            {t('reader.annotations.previewNote', {
+              note: previewText(targetAnnotation.note, 220),
+            })}
+          </p>
+        {/if}
+      </ConfirmDialog>
+    {:else}
+      {@const targetBookmark = readerConfirm.bookmark}
+      {@const targetSource = readerConfirm.source}
+      <ConfirmDialog
+        bind:dialogElement={readerConfirmPanel}
+        title={t('reader.bookmarks.deleteConfirmTitle')}
+        description={t('reader.bookmarks.deleteConfirmBody', {
+          label: previewText(targetBookmark.label, 120),
+        })}
+        confirmLabel={t('reader.bookmarks.deleteConfirmAction')}
+        inert={Boolean(error)}
+        zIndexClass="z-40"
+        opener={readerConfirm.opener}
+        fallbackFocus={() => bookmarksPanel ?? readerToolbar ?? topRevealButton}
+        onCancel={cancelReaderConfirm}
+        onConfirm={() => confirmDeleteBookmark(targetBookmark, targetSource)}
+      />
+    {/if}
   {/if}
 
   {#if error}
