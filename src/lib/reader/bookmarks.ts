@@ -188,6 +188,16 @@ export function toggleBookmark(
   return [bookmarkLocation(current, savedAt, currentPageLabel), ...bookmarks];
 }
 
+export function hasCustomBookmarkLabel(
+  bookmark: StoredReaderLocation,
+  currentPageLabel = 'current page',
+): boolean {
+  return (
+    bookmark.label !== locationLabel(bookmark.percentage, bookmark.href, currentPageLabel) &&
+    bookmark.label !== locationLabel(bookmark.percentage, bookmark.href)
+  );
+}
+
 export function renameBookmark(
   bookmarks: readonly StoredReaderLocation[],
   id: string,
