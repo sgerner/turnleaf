@@ -19,6 +19,7 @@ export const zhHans: PartialMessages = {
   'app.startupErrorTitle': '无法打开 Turnleaf',
   'app.updateAvailable': '发现新版本',
   'app.updateFoundAtStartup': '启动时检测到更新的 GitHub 版本。',
+  'app.updateFoundManual': '有更新的 GitHub 版本可用。',
   'app.downloadApk': '下载 APK',
   'app.releaseNotes': '更新日志',
   'app.enterAuthKey': '输入认证密钥',
@@ -67,6 +68,8 @@ export const zhHans: PartialMessages = {
   'onboarding.error.acceptHttp': '请确认您接受未加密的 HTTP 连接。',
   'onboarding.error.missingAuthKey': '请输入 Kavita 认证密钥。',
   'onboarding.error.noBookLibraries': '此账号没有书籍或轻小说书库。不支持其他媒体类型。',
+  'onboarding.error.apiNotFound404':
+    '在此地址未找到 Kavita API (404)。请检查服务器地址或反向代理子路径，或直接粘贴您的 Kavita OPDS 链接。',
   'onboarding.error.reconnectSaveFailed':
     '新地址测试成功，但无法保存本地配置。原连接和认证密钥已保留；请重试重新连接。',
   'onboarding.error.reconnectCleanupFailed':
@@ -231,6 +234,8 @@ export const zhHans: PartialMessages = {
   'library.msg.removeAllCleanupFailed': '无法清除全部本地书籍文件：{detail}。请重试。',
   'library.msg.coverCacheCleared': '已清除封面缓存。',
   'library.msg.apiKeyUpdated': 'API 密钥已更新。',
+  'library.msg.serverAddressUpdated': '服务器地址已更新。',
+  'library.msg.previousAuthKeyRemoved': '已从本设备移除旧的认证密钥。',
   'library.msg.serverRemoved': '服务器已移除。重新添加后即可浏览书库。',
 
   // Book actions modal
@@ -284,6 +289,9 @@ export const zhHans: PartialMessages = {
   'settings.serverLabel': '服务器',
   'settings.addressLabel': '地址',
   'settings.changeServerAddress': '更改服务器地址',
+  'settings.changeAddressHelp':
+    '仅当新地址指向同一个 Kavita 服务器和书库时使用此选项。“替换 API 密钥”留空即可保留当前密钥，也可直接粘贴 Kavita OPDS 链接。',
+  'settings.saveAddress': '保存地址',
   'settings.plainHttpWarning':
     '当前已启用明文 HTTP。同一网络中的其他人可能会看到您的阅读流量和 Kavita 认证密钥。强烈建议使用 HTTPS。',
   'settings.replaceApiKey': '替换 API 密钥',
@@ -293,7 +301,18 @@ export const zhHans: PartialMessages = {
   'settings.error.enterNewKey': '请输入新的 Kavita 认证密钥。',
   'settings.error.updateApiKeyOffline': '无网络连接。请连接到 Kavita 以更新 API 密钥。',
   'settings.error.noBookLibraries': '此账号没有书籍或轻小说书库。仅支持 EPUB 书籍。',
+  'settings.error.updateAddressFailed': 'Turnleaf 无法更新服务器地址。',
   'settings.error.updateApiKeyFailed': 'Turnleaf 无法更新 API 密钥。',
+  'settings.warning.staleCredentialCleanup':
+    '服务器地址已更新，但无法从本设备移除旧的认证密钥。请重试清理以将其移除。',
+  'settings.warning.staleCredentialPersistFailed':
+    '服务器地址已更新，但无法移除旧的认证密钥，也无法记录待清理状态。请在关闭 Turnleaf 前重试清理。',
+  'settings.warning.staleCredentialRetryFailed':
+    'Turnleaf 仍无法从本设备移除旧的认证密钥。请稍后再次重试清理。',
+  'settings.warning.staleCredentialRetryPersistFailed':
+    'Turnleaf 仍无法移除旧的认证密钥或保存本地清理状态。请在关闭 Turnleaf 前重试清理。',
+  'settings.warning.staleCredentialStatusPersistFailed':
+    '旧的认证密钥已移除，但无法保存本地清理状态。请重试清理以消除此提示。',
   'settings.deleteServer': '删除服务器',
   'settings.storageTitle': '存储与维护',
   'settings.storageDescription':
@@ -301,6 +320,13 @@ export const zhHans: PartialMessages = {
   'settings.clearCoverCache': '清除封面缓存',
   'settings.removeAllDownloads': '移除全部已下载书籍',
   'settings.downloadedStorage': '已下载占用空间',
+  'settings.updatesTitle': '应用更新',
+  'settings.updatesDescription':
+    '当前版本：{version}。检查 GitHub Releases 是否有更新的已签名 Android APK。',
+  'settings.checkForUpdates': '检查更新',
+  'settings.checkingForUpdates': '正在检查更新…',
+  'settings.noUpdatesFound': '未发现比 Turnleaf {version} 更新的版本。',
+  'settings.updatesOffline': '请连接网络后再检查更新。',
   'settings.deleteServerConfirmTitle': '确定要删除此服务器吗？',
   'settings.deleteServerConfirmBody':
     '这将从本设备移除服务器连接、已下载的书籍、缓存的封面以及本地阅读进度。',

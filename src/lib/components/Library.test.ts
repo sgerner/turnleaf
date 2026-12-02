@@ -155,6 +155,8 @@ vi.mock('../downloads/native-download', () => {
 
   return {
     bookDownloadPath: bookDownloadPathMock,
+    isServerBookDownloadPath: (path: string, serverId: string) =>
+      path.startsWith(`books/${serverId.replaceAll(':', '-')}-`),
     cacheCover: cacheCoverMock,
     clearCoverCache: clearCoverCacheMock,
     clearDownloadedBooks: clearDownloadedBooksMock,
@@ -397,8 +399,8 @@ describe('Library card snippets', () => {
         onThemeChange: vi.fn(),
         onModeChange: vi.fn(),
         onApiKeyChange: vi.fn(),
+        onServerChange: vi.fn(),
         onServerDeleted: vi.fn(),
-        onChangeServerAddress: vi.fn(),
       },
     });
 
@@ -1132,8 +1134,8 @@ describe('Library reading progress helpers and reconciliation flows', () => {
         onThemeChange: vi.fn(),
         onModeChange: vi.fn(),
         onApiKeyChange: vi.fn(),
+        onServerChange: vi.fn(),
         onServerDeleted: vi.fn(),
-        onChangeServerAddress: vi.fn(),
       },
     });
 

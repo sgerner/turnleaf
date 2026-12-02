@@ -1049,6 +1049,42 @@ it('rejects duplicate EPUB IDs within a single page before reconciliation', asyn
   );
 });
 
+it('aborts active browser getCover requests immediately during fetch or body download', async () => {
+  const client = new KavitaClient('https://books.example.com', 'abc123');
+  const fetchSignals: AbortSignal[] = [];
+
+  vi.mocked(fetch).mockImplementationOnce(((_url, init) => {
+    if (init?.signal) fetchSignals.push(init.signal);
+    return new Promise<Response>(() => {});
+  }) as typeof fetch);
+
+  const fetchController = new AbortController();
+  const pendingFetch = client.getCover(10, fetchController.signal);
+  await vi.waitFor(() => {
+    expect(fetchSignals).toHaveLength(1);
+  });
+
+  fetchController.abort();
+  expect(fetchSignals[0]?.aborted).toBe(true);
+  await expect(pendingFetch).rejects.toMatchObject({ name: 'AbortError' });
+
+  vi.mocked(fetch).mockResolvedValueOnce({
+    ok: true,
+    status: 200,
+    headers: { get: () => null },
+    blob: () => new Promise<Blob>(() => {}),
+  } as unknown as Response);
+
+  const bodyController = new AbortController();
+  const pendingBody = client.getCover(11, bodyController.signal);
+  await vi.waitFor(() => {
+    expect(fetch).toHaveBeenCalledTimes(2);
+  });
+
+  bodyController.abort();
+  await expect(pendingBody).rejects.toMatchObject({ name: 'AbortError' });
+});
+
 function makeSeriesPage(pageNumber: number, count = 500): Record<string, unknown>[] {
   const startId = (pageNumber - 1) * 500 + 1;
   return Array.from({ length: count }, (_, index) => ({
@@ -1561,4 +1597,243 @@ it('continues trailing sequential fetches past short pages until advertised tota
   expect(series).toHaveLength(330);
   expect(series[0]?.id).toBe(1);
   expect(series[329]?.id).toBe(1530);
+});
+
+it('normalizes zoneless 7-tick progress timestamps and strips unread 0001-01-01 sentinels', async () => {
+  const fetchMock = vi
+    .fn()
+    .mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      headers: { get: () => null },
+      json: async () => ({
+        libraryId: 1,
+        seriesId: 2,
+        volumeId: 3,
+        chapterId: 7,
+        pageNum: 14,
+        bookScrollId: '//body/p[14]',
+        lastModifiedUtc: '2026-09-04T10:00:00.1234567',
+      }),
+    })
+    .mockResolvedValueOnce({
+      ok: false,
+      status: 502,
+      headers: { get: () => null },
+    })
+    .mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      headers: { get: () => null },
+      json: async () => ({
+        libraryId: 1,
+        seriesId: 2,
+        volumeId: 3,
+        chapterId: 8,
+        pageNum: 0,
+        bookScrollId: null,
+        lastModifiedUtc: '0001-01-01T00:00:00',
+      }),
+    })
+    .mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      headers: { get: () => null },
+      json: async () => ({
+        libraryId: 1,
+        seriesId: 2,
+        volumeId: 3,
+        chapterId: 10,
+        pageNum: 19,
+        bookScrollId: '//body/p[19]',
+        lastModifiedUtc: '2024-02-29T16:30:00+02:00',
+      }),
+    })
+    .mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      headers: { get: () => null },
+      json: async () => ({
+        libraryId: 1,
+        seriesId: 2,
+        volumeId: 3,
+        chapterId: 11,
+        pageNum: 22,
+        bookScrollId: '//body/p[22]',
+        lastModifiedUtc: '2026-02-30T10:00:00Z',
+      }),
+    })
+    .mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      headers: { get: () => null },
+      json: async () => ({
+        libraryId: 1,
+        seriesId: 2,
+        volumeId: 3,
+        chapterId: 9,
+        pageNum: 3,
+        lastModifiedUtc: 12345,
+      }),
+    });
+  vi.stubGlobal('fetch', fetchMock as unknown as typeof fetch);
+
+  const client = new KavitaClient('https://books.example.com', 'abc123');
+
+  await expect(client.getProgress(7)).resolves.toEqual({
+    libraryId: 1,
+    seriesId: 2,
+    volumeId: 3,
+    chapterId: 7,
+    pageNum: 14,
+    bookScrollId: '//body/p[14]',
+    lastModifiedUtc: '2026-09-04T10:00:00.123Z',
+  });
+
+  const unread = await client.getProgress(8);
+  expect(unread).toEqual({
+    libraryId: 1,
+    seriesId: 2,
+    volumeId: 3,
+    chapterId: 8,
+    pageNum: 0,
+    bookScrollId: null,
+  });
+  expect(unread.lastModifiedUtc).toBeUndefined();
+
+  await expect(client.getProgress(10)).resolves.toEqual({
+    libraryId: 1,
+    seriesId: 2,
+    volumeId: 3,
+    chapterId: 10,
+    pageNum: 19,
+    bookScrollId: '//body/p[19]',
+    lastModifiedUtc: '2024-02-29T14:30:00.000Z',
+  });
+
+  const invalidCalendar = await client.getProgress(11);
+  expect(invalidCalendar).toEqual({
+    libraryId: 1,
+    seriesId: 2,
+    volumeId: 3,
+    chapterId: 11,
+    pageNum: 22,
+    bookScrollId: '//body/p[22]',
+  });
+  expect(invalidCalendar.lastModifiedUtc).toBeUndefined();
+
+  await expect(client.getProgress(9)).rejects.toMatchObject({
+    kind: 'invalid-response',
+  });
+});
+
+it('probes Kavita account identity via /api/Account/refresh-account, handles omitted user id, and fails closed without polluting diagnostics on HTTP errors', async () => {
+  const client = new KavitaClient('https://books.example.com', 'reader-key');
+
+  vi.mocked(fetch)
+    .mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      headers: { get: () => null },
+      json: async () => ({ id: 7, username: ' alice ', oidcId: ' oidc-sub-7 ' }),
+    } as unknown as Response)
+    .mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      headers: { get: () => null },
+      json: async () => ({ username: 'reader-without-id' }),
+    } as unknown as Response)
+    .mockResolvedValueOnce({
+      ok: false,
+      status: 401,
+      headers: { get: () => null },
+      json: async () => ({}),
+    } as unknown as Response);
+
+  await expect(client.getAccountIdentity()).resolves.toEqual({
+    userId: 7,
+    username: 'alice',
+    oidcId: 'oidc-sub-7',
+  });
+  await expect(client.getAccountIdentity()).resolves.toEqual({
+    userId: null,
+    username: 'reader-without-id',
+    oidcId: null,
+  });
+  await expect(client.getAccountIdentity()).resolves.toBeNull();
+  expect(exportDiagnostics({ appVersion: '0.3.5', platform: 'web' })).not.toContain(
+    '/api/Account/refresh-account',
+  );
+
+  const controller = new AbortController();
+  controller.abort();
+  await expect(client.getAccountIdentity(controller.signal)).rejects.toMatchObject({
+    name: 'AbortError',
+  });
+});
+
+it('enforces browser offline and beforeNativeRequest transport gates before attaching x-api-key or calling fetch across redirects', async () => {
+  capacitorRuntime.native = false;
+  const seenHeaders: Array<HeadersInit | undefined> = [];
+  const fetchSpy = vi.fn(async (_url: string, init?: RequestInit) => {
+    seenHeaders.push(init?.headers);
+    return {
+      ok: true,
+      status: 200,
+      headers: { get: () => null },
+      json: async () => [{ id: 1, name: 'Books', type: 2 }],
+    } as unknown as Response;
+  });
+  vi.stubGlobal('fetch', fetchSpy as unknown as typeof fetch);
+
+  // 1. navigator.onLine === false blocks browser requests before fetch or auth header attachment
+  Object.defineProperty(window.navigator, 'onLine', { configurable: true, value: false });
+  try {
+    const offlineClient = new KavitaClient('https://books.example.com', 'browser-secret');
+    await expect(offlineClient.testConnection()).rejects.toMatchObject({
+      kind: 'network',
+      transportDenied: true,
+    });
+    await expect(offlineClient.getAccountIdentity()).rejects.toMatchObject({
+      kind: 'network',
+      transportDenied: true,
+    });
+    expect(fetchSpy).not.toHaveBeenCalled();
+  } finally {
+    Object.defineProperty(window.navigator, 'onLine', { configurable: true, value: true });
+  }
+
+  // 2. Async beforeNativeRequest blocks mid-flight offline transition across redirect hop before attaching x-api-key
+  let allowTransport = false;
+  const gatedClient = new KavitaClient('https://books.example.com', 'browser-secret', async () => {
+    return allowTransport;
+  });
+  await expect(gatedClient.getAccountIdentity()).rejects.toMatchObject({
+    kind: 'network',
+    transportDenied: true,
+  });
+  expect(fetchSpy).not.toHaveBeenCalled();
+
+  // Redirect hop goes offline before hop 2 dispatches
+  allowTransport = true;
+  fetchSpy.mockImplementationOnce(async (_url: string, init?: RequestInit) => {
+    seenHeaders.push(init?.headers);
+    allowTransport = false;
+    return {
+      ok: false,
+      status: 302,
+      type: 'basic',
+      headers: {
+        get: (name: string) =>
+          name.toLowerCase() === 'location' ? 'https://books.example.com/kavita/api/Health' : null,
+      },
+      json: async () => ({}),
+    } as unknown as Response;
+  });
+  await expect(gatedClient.getSeriesDetail(4)).rejects.toMatchObject({
+    kind: 'network',
+    transportDenied: true,
+  });
+  expect(fetchSpy).toHaveBeenCalledTimes(1);
+  expect(seenHeaders).toHaveLength(1);
 });
