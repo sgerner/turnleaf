@@ -3,6 +3,8 @@
 ## Unreleased
 
 - feat: add sortable chapter notes panel and structured Markdown exports
+- fix: scale virtualized EPUB contents rows and preserve dialog focus
+- feat: add reader swipe turns, drag cancellation, and reachable tap zones
 - fix: keep EPUB highlights aligned after reader appearance changes
 - fix: accept valid mimetype layouts and ZIP64 in EPUB validation
 - fix: bypass download queue for locally cached covers
