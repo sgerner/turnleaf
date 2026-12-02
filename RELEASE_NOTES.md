@@ -4,6 +4,7 @@
 
 - fix(downloads): fence unwinding download finalizers and post-commit backup cleanup
 - fix(downloads): fence deferred renames, preserve prior copies, and clean up late listeners
+- feat: follow Android per-app languages and preserve scripts in library search
 - fix: verify SQLite locks and handle closure during cold reset
 - feat: continue EPUB search results in bounded batches
 - feat: share the language selector and follow system language changes
