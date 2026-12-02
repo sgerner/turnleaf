@@ -383,6 +383,7 @@ public final class TurnleafPrivateTransferPlugin: CAPPlugin, CAPBridgedPlugin {
     private static func isSafeSegment(_ segment: String) -> Bool {
         guard
             !segment.isEmpty,
+            segment.utf8.count <= 240,
             segment != ".",
             segment != "..",
             !segment.hasPrefix("."),

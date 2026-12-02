@@ -35,7 +35,7 @@ public class PrivateTransferPlugin extends Plugin {
     private static final int DEFAULT_TIMEOUT_MS = 60_000;
     private static final int STREAM_BUFFER_BYTES = 16 * 1024;
     private static final long PROGRESS_INTERVAL_NS = 100_000_000L;
-    private static final int MAX_SEGMENT_LENGTH = 160;
+    private static final int MAX_SEGMENT_LENGTH = 240;
     private static final Set<String> ALLOWED_HEADERS = Collections.unmodifiableSet(
         new HashSet<>(Arrays.asList("x-api-key", "accept", "accept-language"))
     );
