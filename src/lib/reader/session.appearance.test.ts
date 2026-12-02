@@ -17,6 +17,44 @@ function makeLocation(cfi: string, page = 3, total = 12): Location {
 }
 
 const { mockBook, mockRendition, resetMocks } = vi.hoisted(() => {
+  type HookTask = (...args: unknown[]) => unknown;
+  function createMockSpineContentHook() {
+    const tasks: HookTask[] = [];
+    return {
+      register(...entries: unknown[]) {
+        for (const entry of entries) {
+          if (typeof entry === 'function') tasks.push(entry as HookTask);
+          else if (Array.isArray(entry)) {
+            for (const nested of entry) {
+              if (typeof nested === 'function') tasks.push(nested as HookTask);
+            }
+          }
+        }
+      },
+      deregister(fn: HookTask) {
+        const index = tasks.indexOf(fn);
+        if (index >= 0) tasks.splice(index, 1);
+      },
+      list() {
+        return tasks;
+      },
+      async trigger(...args: unknown[]) {
+        const promises: Promise<unknown>[] = [];
+        for (const task of tasks) {
+          const result = task(...args);
+          if (result && typeof (result as PromiseLike<unknown>).then === 'function') {
+            promises.push(Promise.resolve(result));
+          }
+        }
+        return Promise.all(promises);
+      },
+      clear() {
+        tasks.length = 0;
+        return tasks;
+      },
+    };
+  }
+
   let contentHooks: Array<(contents: Contents) => Promise<void> | void> = [];
   const listeners = new Map<string, Array<(...args: unknown[]) => void>>();
   let loadedContents: Array<{ document: Document }> = [];
@@ -65,15 +103,18 @@ const { mockBook, mockRendition, resetMocks } = vi.hoisted(() => {
     destroy: vi.fn(),
   };
 
+  const spine = {
+    hooks: { content: createMockSpineContentHook() },
+    each: vi.fn((visit: (section: { href: string; index: number }) => void) => {
+      visit({ href: 'chapter-1.xhtml', index: 0 });
+      visit({ href: 'chapter-2.xhtml', index: 1 });
+    }),
+  };
+
   const book = {
     renderTo: vi.fn(() => rendition),
     destroy: vi.fn(),
-    spine: {
-      each: vi.fn((visit: (section: { href: string; index: number }) => void) => {
-        visit({ href: 'chapter-1.xhtml', index: 0 });
-        visit({ href: 'chapter-2.xhtml', index: 1 });
-      }),
-    },
+    spine,
     navigation: { toc: [] },
   };
 
@@ -84,6 +125,7 @@ const { mockBook, mockRendition, resetMocks } = vi.hoisted(() => {
       contentHooks = [];
       listeners.clear();
       loadedContents = [];
+      spine.hooks.content = createMockSpineContentHook();
       rendition.display.mockReset();
       rendition.display.mockImplementation(async () => {});
       rendition.resize.mockReset();
@@ -131,7 +173,7 @@ describe('ReaderSession theme CSS replacement, palette caching, and resize inter
     vi.restoreAllMocks();
   });
 
-  it('keeps #epubjs-inserted-css-turnleaf at 10 rules in place and caches getComputedStyle across 30 appearance updates', async () => {
+  it('keeps #epubjs-inserted-css-turnleaf at 16 rules in place and caches getComputedStyle across 30 appearance updates', async () => {
     const chapterDoc = createChapterDocument();
     mockRendition.setContents([{ document: chapterDoc }]);
     const onLocation = vi.fn();
@@ -163,7 +205,7 @@ describe('ReaderSession theme CSS replacement, palette caching, and resize inter
     const styles = chapterDoc.querySelectorAll<HTMLStyleElement>('#epubjs-inserted-css-turnleaf');
     expect(styles).toHaveLength(1);
     const styleEl = styles[0]!;
-    expect(styleEl.sheet?.cssRules).toHaveLength(10);
+    expect(styleEl.sheet?.cssRules).toHaveLength(16);
     expect(styleEl.textContent).toContain('font-size: 24px !important;');
     expect(styleEl.textContent).toContain('background: transparent !important;');
     expect(styleEl.textContent).toContain('0 0 0 2px #faf8f5 !important');
@@ -205,7 +247,7 @@ describe('ReaderSession theme CSS replacement, palette caching, and resize inter
     const darkStyle = firstChapter.getElementById(
       'epubjs-inserted-css-turnleaf',
     ) as HTMLStyleElement | null;
-    expect(darkStyle?.sheet?.cssRules).toHaveLength(12);
+    expect(darkStyle?.sheet?.cssRules).toHaveLength(18);
     expect(darkStyle?.textContent).toContain('0 0 0 2px #18181b !important');
 
     // Switching back to light mode reuses the cached light palette
@@ -222,7 +264,7 @@ describe('ReaderSession theme CSS replacement, palette caching, and resize inter
       '0 0 0 2px #eff1f5 !important',
     );
 
-    // Newly opened chapters receive the current 10 light-mode rules in harden
+    // Newly opened chapters receive the current 16 light-mode rules in harden
     const secondChapter = createChapterDocument();
     await mockRendition.runContentHooks({
       document: secondChapter,
@@ -231,7 +273,7 @@ describe('ReaderSession theme CSS replacement, palette caching, and resize inter
     const secondStyle = secondChapter.getElementById(
       'epubjs-inserted-css-turnleaf',
     ) as HTMLStyleElement | null;
-    expect(secondStyle?.sheet?.cssRules).toHaveLength(10);
+    expect(secondStyle?.sheet?.cssRules).toHaveLength(16);
     expect(secondStyle?.textContent).toContain('0 0 0 2px #eff1f5 !important');
 
     session.destroy();
@@ -291,7 +333,7 @@ describe('ReaderSession theme CSS replacement, palette caching, and resize inter
     const styleEl = chapterDoc.getElementById(
       'epubjs-inserted-css-turnleaf',
     ) as HTMLStyleElement | null;
-    expect(styleEl?.sheet?.cssRules).toHaveLength(10);
+    expect(styleEl?.sheet?.cssRules).toHaveLength(16);
     expect(styleOf('body-copy').fontSize).toBe('24px');
     expect(styleOf('body-copy').textAlign).toBe('justify');
     expect(styleOf('body-copy').marginBottom).toBe('24px');
@@ -311,7 +353,7 @@ describe('ReaderSession theme CSS replacement, palette caching, and resize inter
     });
 
     expect(mockRendition.display).toHaveBeenCalledExactlyOnceWith(savedCfi);
-    expect(styleEl?.sheet?.cssRules).toHaveLength(11);
+    expect(styleEl?.sheet?.cssRules).toHaveLength(17);
     expect(styleOf('body-copy').textAlign).toBe('justify');
     expect(styleOf('body-copy').marginBottom).toBe('24px');
     expect(styleOf('scene-break').textAlign).toBe('justify');
@@ -330,7 +372,7 @@ describe('ReaderSession theme CSS replacement, palette caching, and resize inter
     });
 
     expect(mockRendition.display).toHaveBeenCalledExactlyOnceWith(savedCfi);
-    expect(styleEl?.sheet?.cssRules).toHaveLength(10);
+    expect(styleEl?.sheet?.cssRules).toHaveLength(16);
     expect(styleOf('body-copy').fontSize).toBe('20px');
     expect(styleOf('body-copy').textAlign).toBe('justify');
     expect(styleOf('body-copy').marginBottom).toBe('10px');

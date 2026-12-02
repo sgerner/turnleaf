@@ -64,8 +64,36 @@ function transition(
   return snapshot();
 }
 
+export interface CredentialSnapshot {
+  readonly status: CredentialStatus;
+  readonly statusCode: number | undefined;
+  readonly reference: string | null;
+  readonly apiKey: string | null;
+  readonly managed: boolean;
+}
+
 export function getCredentialState(): CredentialState {
   return snapshot();
+}
+
+export function captureCredentialSnapshot(): CredentialSnapshot {
+  return {
+    status: currentStatus,
+    statusCode: currentStatusCode,
+    reference: activeReference,
+    apiKey: activeApiKey,
+    managed,
+  };
+}
+
+export function restoreCredentialSnapshot(prior: CredentialSnapshot): CredentialState {
+  return transition(prior.status, {
+    advanceEpoch: true,
+    reference: prior.reference,
+    apiKey: prior.apiKey,
+    statusCode: prior.statusCode,
+    isManaged: prior.managed,
+  });
 }
 
 export function subscribeCredentialState(listener: (state: CredentialState) => void): () => void {

@@ -392,6 +392,11 @@ import {
   markCredentialMissing,
   resetCredentialState,
 } from '../native/credentials';
+import {
+  SERVER_IDENTITY_BINDING_PREFERENCE_KEY,
+  createLibraryFingerprint,
+  serializeServerIdentityBinding,
+} from '../kavita/connection';
 import type { BookRecord, ServerConfig } from '../database/database';
 
 const DB_STORAGE_KEY = 'turnleaf_browser_database_v1';
@@ -554,6 +559,17 @@ function seedDatabase({
     },
     preferences: {
       hideCompleted: 'false',
+      ...(server
+        ? {
+            [SERVER_IDENTITY_BINDING_PREFERENCE_KEY]: serializeServerIdentityBinding({
+              serverId: server.id,
+              accountKey: '1:reader',
+              libraryFingerprint: createLibraryFingerprint([{ id: 1, name: 'Books', type: 2 }]),
+              libraries: [{ id: 1, name: 'Books', type: 2 }],
+              verifiedAt: '2026-01-01T00:00:00.000Z',
+            }),
+          }
+        : {}),
     },
   };
   window.localStorage.setItem(DB_STORAGE_KEY, JSON.stringify(db));
@@ -704,7 +720,7 @@ describe('credential state and 401 gating across App, Library, Onboarding, and R
           json: async () => [],
         } as unknown as Response;
       }
-      if (url.includes('/api/Image/series-cover')) {
+      if (url.includes('/api/Image/')) {
         return {
           ok: true,
           status: 200,
@@ -963,7 +979,7 @@ describe('credential state and 401 gating across App, Library, Onboarding, and R
           }),
         } as unknown as Response;
       }
-      if (url.includes('/api/Image/series-cover')) {
+      if (url.includes('/api/Image/')) {
         return {
           ok: true,
           status: 200,
@@ -1079,7 +1095,15 @@ describe('credential state and 401 gating across App, Library, Onboarding, and R
           json: async () => ({}),
         } as unknown as Response;
       }
-      if (url.includes('/api/Image/series-cover')) {
+      if (url.includes('/api/Account/refresh-account')) {
+        return {
+          ok: true,
+          status: 200,
+          headers: { get: () => null },
+          json: async () => ({ id: 1, username: 'reader' }),
+        } as unknown as Response;
+      }
+      if (url.includes('/api/Image/')) {
         return {
           ok: true,
           status: 200,
@@ -1364,6 +1388,14 @@ describe('credential state and 401 gating across App, Library, Onboarding, and R
               },
             ],
           }),
+        };
+      }
+      if (options.url.includes('/api/Account/refresh-account')) {
+        return {
+          status: 200,
+          headers: {},
+          url: options.url,
+          data: JSON.stringify({ id: 1, username: 'reader' }),
         };
       }
       throw new Error(`Unexpected native request ${options.url}`);

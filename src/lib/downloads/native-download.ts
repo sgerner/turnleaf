@@ -29,6 +29,9 @@ import {
   resolveCredentialEpoch,
 } from '../native/credentials';
 import { EpubValidationError, validateEpubArchive } from './epub-validation';
+import { assertSafeBookFileId, isServerBookDownloadPath, isServerBookFileName } from './book-paths';
+
+export { isServerBookDownloadPath, isServerBookFileName };
 
 const BOOK_DIRECTORY = 'books';
 const PARTIAL_SUFFIX = '.partial';
@@ -114,9 +117,7 @@ async function readNativeRange(path: string, offset: number, length: number): Pr
 }
 
 function assertSafeBookId(bookId: string): void {
-  if (!bookId || bookId === '.' || bookId === '..' || /[\\/\0]/.test(bookId)) {
-    throw new Error('Invalid EPUB file name.');
-  }
+  assertSafeBookFileId(bookId);
 }
 
 function assertSafeBookPath(path: string): void {
@@ -1374,24 +1375,80 @@ export async function cacheCover(
   return promise;
 }
 
-export async function clearDownloadedBooks(): Promise<void> {
-  if (!Capacitor.isNativePlatform()) return;
-  try {
-    await rmdirDataDirectory(BOOK_DIRECTORY);
-  } catch (error) {
-    if ((error as { code?: unknown } | null)?.code === 'OS-PLUG-FILE-0008') return;
-    throw error;
-  }
+export interface ClearDownloadedBooksOptions {
+  serverId?: string;
+  trackedPaths?: readonly string[];
 }
 
-export async function clearCoverCache(): Promise<void> {
-  if (!Capacitor.isNativePlatform()) {
-    coverSlots.clear();
+export async function clearDownloadedBooks(options?: ClearDownloadedBooksOptions): Promise<void> {
+  if (!Capacitor.isNativePlatform()) return;
+  if (!options?.serverId) {
+    try {
+      await rmdirDataDirectory(BOOK_DIRECTORY);
+    } catch (error) {
+      if ((error as { code?: unknown } | null)?.code === 'OS-PLUG-FILE-0008') return;
+      throw error;
+    }
     return;
   }
-  for (const queued of pendingCoverTransfers) {
+
+  const namespacePrefix = options.serverId.replaceAll(':', '-');
+  assertSafeBookId(namespacePrefix);
+  const targets = new Set<string>();
+  for (const trackedPath of options.trackedPaths ?? []) {
+    if (!isServerBookDownloadPath(trackedPath, options.serverId)) continue;
+    try {
+      assertSafeBookPath(trackedPath);
+      targets.add(trackedPath);
+    } catch {
+      // Ignore invalid or empty paths; directory scan still catches namespace files.
+    }
+  }
+
+  try {
+    const { files } = await readdirDataDirectory(BOOK_DIRECTORY);
+    for (const file of files) {
+      if (file.type !== 'file' || !isServerBookFileName(file.name, options.serverId)) continue;
+      targets.add(`${BOOK_DIRECTORY}/${file.name}`);
+    }
+  } catch (error) {
+    if ((error as { code?: unknown } | null)?.code !== 'OS-PLUG-FILE-0008') {
+      throw error;
+    }
+  }
+
+  let firstError: unknown = null;
+  for (const path of targets) {
+    try {
+      await deleteDataFile(path);
+    } catch (error) {
+      if ((error as { code?: unknown } | null)?.code === 'OS-PLUG-FILE-0008') continue;
+      firstError ??= error;
+    }
+  }
+  if (firstError !== null) throw firstError;
+}
+
+export async function clearCoverCache(serverId?: string): Promise<void> {
+  const namespace = serverId === undefined ? null : safeCoverNamespace(serverId);
+  const directory = namespace ? `covers/${namespace}` : 'covers';
+  const isTarget = (path: string): boolean =>
+    path === directory || path.startsWith(`${directory}/`);
+  const isSlotTarget = (key: string): boolean => key.startsWith(`${directory}/`);
+
+  if (!Capacitor.isNativePlatform()) {
+    for (const key of coverSlots.keys()) {
+      if (!namespace || isSlotTarget(key)) coverSlots.delete(key);
+    }
+    return;
+  }
+
+  for (const queued of [...pendingCoverTransfers]) {
+    if (!isTarget(queued.path)) continue;
     queued.aborted = true;
     queued.closing = true;
+    const queuedIndex = pendingCoverTransfers.indexOf(queued);
+    if (queuedIndex >= 0) pendingCoverTransfers.splice(queuedIndex, 1);
     if (coverTransfers.get(queued.path) === queued) coverTransfers.delete(queued.path);
     for (const sub of queued.subscribers) {
       sub.cleanup?.();
@@ -1399,19 +1456,29 @@ export async function clearCoverCache(): Promise<void> {
     }
     queued.subscribers.clear();
   }
-  pendingCoverTransfers.length = 0;
-  for (const activeEntry of coverTransfers.values()) {
-    activeEntry.aborted = true;
+
+  const activeEntries = (): CoverTransferEntry[] =>
+    [...coverTransfers.values()].filter((entry) => isTarget(entry.path));
+  for (const activeEntry of activeEntries()) activeEntry.aborted = true;
+
+  const pendingSlots = (): CoverSlotState[] =>
+    [...coverSlots.entries()]
+      .filter(([key, slot]) => isSlotTarget(key) && slot.pendingCommits > 0)
+      .map(([, slot]) => slot);
+  while (activeEntries().length > 0 || pendingSlots().length > 0) {
+    const work = activeEntries().flatMap((entry) => (entry.work ? [entry.work] : []));
+    const slots = pendingSlots().map((slot) => slot.tail);
+    if (work.length === 0 && slots.length === 0) break;
+    await Promise.allSettled([...work, ...slots]);
   }
-  while (
-    activeCoverTransfers.size > 0 ||
-    [...coverSlots.values()].some((slot) => slot.pendingCommits > 0)
-  ) {
-    await Promise.allSettled([
-      ...activeCoverTransfers,
-      ...[...coverSlots.values()].map((slot) => slot.tail),
-    ]);
+
+  for (const key of coverSlots.keys()) {
+    if (!namespace || isSlotTarget(key)) coverSlots.delete(key);
   }
-  coverSlots.clear();
-  await rmdirDataDirectory('covers').catch(() => {});
+  try {
+    await rmdirDataDirectory(directory);
+  } catch (error) {
+    if ((error as { code?: unknown } | null)?.code === 'OS-PLUG-FILE-0008') return;
+    if (namespace !== null) throw error;
+  }
 }

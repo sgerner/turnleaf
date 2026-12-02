@@ -76,6 +76,8 @@ export const de: PartialMessages = {
   'onboarding.error.missingAuthKey': 'Gib einen Kavita-Auth-Schlüssel ein.',
   'onboarding.error.noBookLibraries':
     'Dieses Konto hat keine Buch- oder Light-Novel-Bibliotheken. Andere Medientypen werden nicht unterstützt.',
+  'onboarding.error.apiNotFound404':
+    'Unter dieser Adresse wurde keine Kavita-API gefunden (404). Prüfe die Serveradresse oder den Reverse-Proxy-Unterpfad oder füge deine Kavita-OPDS-URL ein.',
   'onboarding.error.reconnectSaveFailed':
     'Die neue Adresse wurde erfolgreich getestet, aber die lokale Einrichtung konnte nicht gespeichert werden. Verbindung und Schlüssel blieben erhalten; versuche es erneut.',
   'onboarding.error.reconnectCleanupFailed':
@@ -303,6 +305,9 @@ export const de: PartialMessages = {
     'Nicht alle lokalen Buchdateien konnten gelöscht werden: {detail}. Erneut versuchen.',
   'library.msg.coverCacheCleared': 'Cover-Cache geleert.',
   'library.msg.apiKeyUpdated': 'API-Schlüssel aktualisiert.',
+  'library.msg.serverAddressUpdated': 'Serveradresse aktualisiert.',
+  'library.msg.previousAuthKeyRemoved':
+    'Vorheriger Auth-Schlüssel wurde von diesem Gerät entfernt.',
   'library.msg.serverRemoved':
     'Server entfernt. Füge ihn erneut hinzu, um die Bibliothek zu durchsuchen.',
 
@@ -363,6 +368,9 @@ export const de: PartialMessages = {
   'settings.serverLabel': 'Server',
   'settings.addressLabel': 'Adresse',
   'settings.changeServerAddress': 'Serveradresse ändern',
+  'settings.changeAddressHelp':
+    'Nur verwenden, wenn die neue Adresse denselben Kavita-Server und dieselben Bibliotheken erreicht. Lass „API-Schlüssel ersetzen“ leer, um deinen aktuellen Schlüssel zu behalten, oder füge eine Kavita-OPDS-URL ein.',
+  'settings.saveAddress': 'Adresse speichern',
   'settings.plainHttpWarning':
     'Unverschlüsseltes HTTP ist aktiv. Andere in diesem Netzwerk könnten deinen Leseverkehr und deinen Kavita-Auth-Schlüssel mitlesen. HTTPS wird dringend empfohlen.',
   'settings.replaceApiKey': 'API-Schlüssel ersetzen',
@@ -376,7 +384,18 @@ export const de: PartialMessages = {
     'Dieses Konto hat keine Buch- oder Light-Novel-Bibliotheken. Es werden nur EPUB-Bücher unterstützt.',
   'settings.error.saveServerDetailsFailed':
     'Der Auth-Schlüssel wurde aktualisiert, aber die lokalen Serverdetails konnten nicht gespeichert werden. Versuche es in den Einstellungen erneut.',
+  'settings.error.updateAddressFailed': 'Turnleaf konnte die Serveradresse nicht aktualisieren.',
   'settings.error.updateApiKeyFailed': 'Turnleaf konnte den API-Schlüssel nicht aktualisieren.',
+  'settings.warning.staleCredentialCleanup':
+    'Die Serveradresse wurde aktualisiert, aber der vorherige Auth-Schlüssel konnte nicht von diesem Gerät entfernt werden. Wiederhole die Bereinigung, um ihn zu entfernen.',
+  'settings.warning.staleCredentialPersistFailed':
+    'Die Serveradresse wurde aktualisiert, aber der vorherige Auth-Schlüssel konnte weder entfernt noch für eine spätere Bereinigung vorgemerkt werden. Wiederhole die Bereinigung vor dem Schließen von Turnleaf.',
+  'settings.warning.staleCredentialRetryFailed':
+    'Turnleaf konnte den vorherigen Auth-Schlüssel weiterhin nicht von diesem Gerät entfernen. Versuche die Bereinigung später erneut.',
+  'settings.warning.staleCredentialRetryPersistFailed':
+    'Turnleaf konnte weiterhin weder den vorherigen Auth-Schlüssel entfernen noch den lokalen Bereinigungsstatus speichern. Wiederhole die Bereinigung vor dem Schließen von Turnleaf.',
+  'settings.warning.staleCredentialStatusPersistFailed':
+    'Der vorherige Auth-Schlüssel wurde entfernt, aber der lokale Bereinigungsstatus konnte nicht gespeichert werden. Wiederhole die Bereinigung, um diese Warnung auszublenden.',
   'settings.deleteServer': 'Server löschen',
   'settings.storageTitle': 'Speicher und Wartung',
   'settings.storageDescription':
@@ -554,6 +573,21 @@ export const de: PartialMessages = {
     'Die Position vor diesem Link ist im aktuellen EPUB nicht mehr verfügbar.',
   'reader.error.pageDisplayFailed':
     'Diese Seite konnte nicht angezeigt werden. Versuche das Buch erneut zu öffnen.',
+
+  // Reader illustration viewer
+  'reader.imageViewer.title': 'Abbildungsansicht',
+  'reader.imageViewer.closeAriaLabel': 'Abbildungsansicht schließen',
+  'reader.imageViewer.zoomOut': 'Verkleinern',
+  'reader.imageViewer.zoomIn': 'Vergrößern',
+  'reader.imageViewer.fit': 'Einpassen',
+  'reader.imageViewer.fitAriaLabel': 'Abbildung an Bildschirm anpassen',
+  'reader.imageViewer.actualSize': '100%',
+  'reader.imageViewer.actualSizeAriaLabel': 'Abbildung in 100 % Originalgröße anzeigen',
+  'reader.imageViewer.zoomLevel': '{percent}%',
+  'reader.imageViewer.canvasAriaLabel': 'Interaktive Abbildungsfläche',
+  'reader.imageViewer.keyboardHelp':
+    'Verwende Plus und Minus oder die Schaltflächen zum Zoomen, Pfeiltasten oder Ziehen zum Verschieben und Escape zum Schließen.',
+  'reader.imageViewer.illustrationAlt': 'Buchabbildung',
 
   // Book accessibility labels
   'bookLabels.byAuthor': 'von {author}',

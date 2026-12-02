@@ -1,7 +1,19 @@
 import { Capacitor, CapacitorHttp, type HttpOptions, type HttpResponse } from '@capacitor/core';
 import { Network, type ConnectionStatus } from '@capacitor/network';
-import type { ConnectedServer, KavitaProgress, KavitaSeries, KavitaSeriesDetail } from './types';
-import { isInteger, isRecord, normalizeKavitaProgress, readHealthVersion } from './validation';
+import type {
+  ConnectedServer,
+  KavitaAccountIdentity,
+  KavitaProgress,
+  KavitaSeries,
+  KavitaSeriesDetail,
+} from './types';
+import {
+  isInteger,
+  isRecord,
+  normalizeKavitaProgress,
+  readAccountIdentity,
+  readHealthVersion,
+} from './validation';
 import {
   KavitaPayloadError,
   normalizeLibraries,
@@ -15,6 +27,7 @@ import {
   markCredentialRejected,
   resolveCredentialEpoch,
 } from '../native/credentials';
+import { parseCoverKey } from './mapper';
 import {
   getTransportDisconnectEpoch,
   hasActiveTransport,
@@ -29,6 +42,22 @@ import {
 } from './redirects';
 
 export { KavitaError };
+
+export interface CoverTarget {
+  seriesId: number;
+  volumeId?: number | null;
+  chapterId?: number | null;
+  coverKey?: string | null;
+  chapterHasCoverImage?: boolean | null;
+  volumeHasCoverImage?: boolean | null;
+  seriesHasCoverImage?: boolean | null;
+  rev?: string | null;
+}
+
+function appendCoverRev(path: string, rev?: string | null): string {
+  const token = typeof rev === 'string' ? rev.trim() : '';
+  return token ? `${path}&rev=${encodeURIComponent(token)}` : path;
+}
 
 const REQUEST_TIMEOUT_MS = 12_000;
 const BOOK_LIBRARY_TYPE = 2;
@@ -173,6 +202,24 @@ export class KavitaClient {
           library.type === BOOK_LIBRARY_TYPE || library.type === LIGHT_NOVEL_LIBRARY_TYPE,
       ),
     };
+  }
+
+  async getAccountIdentity(signal?: AbortSignal): Promise<KavitaAccountIdentity | null> {
+    if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
+    try {
+      const { data } = await this.requestWithHeaders<unknown>(
+        '/api/Account/refresh-account',
+        signal ? { signal } : {},
+        true,
+        false,
+      );
+      return readAccountIdentity(data);
+    } catch (error) {
+      if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
+      if (error instanceof DOMException && error.name === 'AbortError') throw error;
+      if (error instanceof KavitaError && error.transportDenied) throw error;
+      return null;
+    }
   }
 
   async getBookSeries(signal?: AbortSignal): Promise<KavitaSeries[]> {
@@ -342,17 +389,70 @@ export class KavitaClient {
     return this.resolveUrl(`/api/Download/chapter?chapterId=${chapterId}`);
   }
 
-  coverUrl(seriesId: number): string {
-    return this.resolveUrl(`/api/Image/series-cover?seriesId=${seriesId}`);
+  coverUrl(seriesId: number, rev?: string | null): string {
+    return this.resolveUrl(appendCoverRev(`/api/Image/series-cover?seriesId=${seriesId}`, rev));
   }
 
-  async getCover(seriesId: number, signal?: AbortSignal): Promise<Blob> {
+  volumeCoverUrl(volumeId: number, rev?: string | null): string {
+    return this.resolveUrl(appendCoverRev(`/api/Image/volume-cover?volumeId=${volumeId}`, rev));
+  }
+
+  chapterCoverUrl(chapterId: number, rev?: string | null): string {
+    return this.resolveUrl(appendCoverRev(`/api/Image/chapter-cover?chapterId=${chapterId}`, rev));
+  }
+
+  coverUrls(target: number | string | CoverTarget): string[] {
+    if (typeof target === 'number') {
+      return target > 0 ? [this.coverUrl(target)] : [];
+    }
+    if (typeof target === 'string') {
+      const parsed = parseCoverKey(target);
+      if (!parsed) {
+        if (/^\d+$/.test(target)) {
+          const seriesId = Number(target);
+          if (Number.isSafeInteger(seriesId) && seriesId > 0) return [this.coverUrl(seriesId)];
+        }
+        return [];
+      }
+      const urls: string[] = [];
+      if (parsed.chapterAllowed) urls.push(this.chapterCoverUrl(parsed.chapterId, parsed.rev));
+      if (parsed.volumeAllowed) urls.push(this.volumeCoverUrl(parsed.volumeId, parsed.rev));
+      if (parsed.seriesAllowed) urls.push(this.coverUrl(parsed.seriesId, parsed.rev));
+      return urls;
+    }
+
+    const parsed = target.coverKey ? parseCoverKey(target.coverKey) : null;
+    const rev = target.rev !== undefined ? target.rev : (parsed?.rev ?? null);
+    const chapterId = target.chapterId ?? parsed?.chapterId ?? 0;
+    const volumeId = target.volumeId ?? parsed?.volumeId ?? 0;
+    const seriesId = target.seriesId || parsed?.seriesId || 0;
+    const chapterAllowed =
+      chapterId > 0 &&
+      target.chapterHasCoverImage !== false &&
+      (parsed ? parsed.chapterAllowed : true);
+    const volumeAllowed =
+      volumeId > 0 &&
+      target.volumeHasCoverImage !== false &&
+      (parsed ? parsed.volumeAllowed : true);
+    const seriesAllowed =
+      seriesId > 0 &&
+      target.seriesHasCoverImage !== false &&
+      (parsed ? parsed.seriesAllowed : true);
+
+    const urls: string[] = [];
+    if (chapterAllowed) urls.push(this.chapterCoverUrl(chapterId, rev));
+    if (volumeAllowed) urls.push(this.volumeCoverUrl(volumeId, rev));
+    if (seriesAllowed) urls.push(this.coverUrl(seriesId, rev));
+    return urls;
+  }
+
+  async getCover(target: number | string | CoverTarget, signal?: AbortSignal): Promise<Blob> {
     if (Capacitor.isNativePlatform()) {
       throw new Error('Covers on native platforms must use cacheCover.');
     }
     if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
     this.assertCredentialReady();
-    return this.fetchCoverUrls([this.coverUrl(seriesId)], signal);
+    return this.fetchCoverUrls(this.coverUrls(target), signal);
   }
 
   private async fetchCoverUrls(urls: readonly string[], signal?: AbortSignal): Promise<Blob> {
@@ -373,7 +473,6 @@ export class KavitaClient {
           this.assertCredentialReady();
           const fetchPromise = this.browserFetchWithRedirects(urls[index]!, {
             signal: combined,
-            headers: { 'x-api-key': this.apiKey },
           });
           fetchPromise.catch(() => {});
           const response = await Promise.race([fetchPromise, aborted]);
@@ -439,10 +538,11 @@ export class KavitaClient {
     path: string,
     init: RequestInit = {},
     probe = this.probe,
+    recordErrors = true,
   ): Promise<KavitaResponse<T>> {
     this.assertCredentialReady(probe);
     if (Capacitor.isNativePlatform()) {
-      return this.nativeRequest<T>(path, init, probe);
+      return this.nativeRequest<T>(path, init, probe, recordErrors);
     }
     return this.withBrowserTimeout(init.signal, async (signal, timeoutSignal) => {
       try {
@@ -455,22 +555,27 @@ export class KavitaClient {
               Accept: 'application/json',
               'Content-Type': 'application/json',
               ...init.headers,
-              'x-api-key': this.apiKey,
             },
           },
           probe,
         );
 
         const getHeader = (name: string): string | null => response.headers.get(name);
-        this.assertStatus(response.status, path, probe);
+        this.assertStatus(response.status, recordErrors ? path : undefined, probe);
         if (response.status === 204 || getHeader('content-length') === '0') {
           return { data: undefined as T, getHeader };
         }
-        const data = await this.parseJsonPayload<T>(path, () => response.json() as Promise<T>);
+        const data = await this.parseJsonPayload<T>(
+          path,
+          () => response.json() as Promise<T>,
+          recordErrors,
+        );
         return { data, getHeader };
       } catch (error) {
         if (error instanceof KavitaError) throw error;
-        recordDiagnostic({ category: 'request', endpoint: path, detail: 'network-error' });
+        if (recordErrors) {
+          recordDiagnostic({ category: 'request', endpoint: path, detail: 'network-error' });
+        }
         const message = timeoutSignal.aborted
           ? 'Kavita did not respond in time.'
           : 'Kavita could not be reached. Check the address and network.';
@@ -483,18 +588,19 @@ export class KavitaClient {
     path: string,
     init: RequestInit,
     probe = this.probe,
+    recordErrors = true,
   ): Promise<KavitaResponse<T>> {
     if (init.signal?.aborted) throw new DOMException('Aborted', 'AbortError');
     this.assertCredentialReady(probe);
     const method = init.method ?? 'GET';
+    const baseHeaders = {
+      Accept: 'application/json',
+      'Content-Type': 'application/json',
+    };
     const options: HttpOptions = {
       url: this.resolveUrl(path),
       method,
-      headers: {
-        Accept: 'application/json',
-        'Content-Type': 'application/json',
-        'x-api-key': this.apiKey,
-      },
+      headers: baseHeaders,
       connectTimeout: REQUEST_TIMEOUT_MS,
       readTimeout: REQUEST_TIMEOUT_MS,
       disableRedirects: true,
@@ -563,11 +669,18 @@ export class KavitaClient {
           this.assertCredentialReady(probe);
           throw new KavitaError('No network connection.', 'network', undefined, true);
         }
-        response = await CapacitorHttp.request({ ...options, url: redirects.currentUrl });
+        response = await CapacitorHttp.request({
+          ...options,
+          url: redirects.currentUrl,
+          headers: {
+            ...baseHeaders,
+            'x-api-key': this.apiKey,
+          },
+        });
         if (!probe && (response.status === 401 || response.status === 403)) {
           this.localRejectedStatus = response.status;
           markCredentialRejected(this.credentialEpoch, response.status);
-          if (init.signal?.aborted) {
+          if (init.signal?.aborted && recordErrors) {
             recordDiagnostic({ category: 'response', endpoint: path, status: response.status });
           }
         }
@@ -578,23 +691,58 @@ export class KavitaClient {
           break;
         }
       }
-      this.assertStatus(response.status, path, probe);
+      this.assertStatus(response.status, recordErrors ? path : undefined, probe);
       const headers = response.headers ?? {};
       const getHeader = (name: string): string | null => nativeHeader(headers, name);
       if (typeof response.data === 'string') {
         if (!response.data.trim()) return { data: undefined as T, getHeader };
-        const data = await this.parseJsonPayload<T>(path, () => JSON.parse(response.data) as T);
+        const data = await this.parseJsonPayload<T>(
+          path,
+          () => JSON.parse(response.data) as T,
+          recordErrors,
+        );
         return { data, getHeader };
       }
       return { data: response.data as T, getHeader };
     } catch (error) {
       if (error instanceof KavitaError || error instanceof DOMException) throw error;
-      recordDiagnostic({ category: 'request', endpoint: path, detail: 'network-error' });
+      if (recordErrors) {
+        recordDiagnostic({ category: 'request', endpoint: path, detail: 'network-error' });
+      }
       throw new KavitaError(
         'Kavita could not be reached. Check the address and network.',
         'network',
       );
     }
+  }
+
+  private assertBrowserTransportActive(signal?: AbortSignal | null): void {
+    if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      throw new KavitaError(
+        'Kavita could not be reached while offline.',
+        'network',
+        undefined,
+        true,
+      );
+    }
+  }
+
+  private attachBrowserAuthHeaders(headersInit?: HeadersInit): Record<string, string> {
+    const headers: Record<string, string> = {};
+    if (headersInit instanceof Headers) {
+      headersInit.forEach((value, key) => {
+        headers[key] = value;
+      });
+    } else if (Array.isArray(headersInit)) {
+      for (const [key, value] of headersInit) {
+        headers[key] = value;
+      }
+    } else if (headersInit) {
+      Object.assign(headers, headersInit);
+    }
+    headers['x-api-key'] = this.apiKey;
+    return headers;
   }
 
   private async browserFetchWithRedirects(
@@ -604,9 +752,24 @@ export class KavitaClient {
   ): Promise<Response> {
     const redirects = createRedirectState(url, new URL(this.baseUrl).origin, init.method ?? 'GET');
     while (true) {
-      if (init.signal?.aborted) throw new DOMException('Aborted', 'AbortError');
+      this.assertBrowserTransportActive(init.signal);
       this.assertCredentialReady(probe);
-      const response = await fetch(redirects.currentUrl, { ...init, redirect: 'manual' });
+      if (this.beforeNativeRequest) {
+        const pendingCheck = this.beforeNativeRequest(init.signal ?? undefined);
+        const allowed = pendingCheck instanceof Promise ? await pendingCheck : pendingCheck;
+        if (!allowed) {
+          if (init.signal?.aborted) throw new DOMException('Aborted', 'AbortError');
+          this.assertCredentialReady(probe);
+          throw new KavitaError('No network connection.', 'network', undefined, true);
+        }
+        this.assertBrowserTransportActive(init.signal);
+        this.assertCredentialReady(probe);
+      }
+      const response = await fetch(redirects.currentUrl, {
+        ...init,
+        headers: this.attachBrowserAuthHeaders(init.headers),
+        redirect: 'manual',
+      });
       if (!probe && init.signal?.aborted && (response.status === 401 || response.status === 403)) {
         this.localRejectedStatus = response.status;
         markCredentialRejected(this.credentialEpoch, response.status);
@@ -638,11 +801,15 @@ export class KavitaClient {
     }
   }
 
-  private async parseJsonPayload<T>(endpoint: string, parse: () => T | Promise<T>): Promise<T> {
+  private async parseJsonPayload<T>(
+    endpoint: string,
+    parse: () => T | Promise<T>,
+    recordErrors = true,
+  ): Promise<T> {
     try {
       return await parse();
     } catch {
-      if (endpoint === '/api/Health') return undefined as T;
+      if (endpoint === '/api/Health' || !recordErrors) return undefined as T;
       recordDiagnostic({ category: 'validation', endpoint, detail: 'invalid-json' });
       throw new KavitaError(
         `Kavita returned malformed JSON at ${endpoint.split('?')[0]}.`,

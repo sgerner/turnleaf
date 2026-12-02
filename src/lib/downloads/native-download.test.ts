@@ -66,6 +66,8 @@ import {
   clearDownloadedBooks,
   deleteDownloadedEpub,
   downloadEpub,
+  isServerBookDownloadPath,
+  isServerBookFileName,
   listDownloadedEpubs,
   resolveCoverCacheKey,
   verifyDownloadedEpub,
@@ -2036,5 +2038,74 @@ describe('local EPUB directory listing and bulk cleanup', () => {
       transportDenied: true,
     });
     expect(FileTransfer.downloadFile).not.toHaveBeenCalled();
+  });
+
+  it('scopes clearDownloadedBooks(serverId) and clearCoverCache(serverId) to exact server namespaces without deleting sibling or prefix-similar namespaces', async () => {
+    expect(isServerBookFileName('server-1-2-42.epub', 'server-1')).toBe(true);
+    expect(isServerBookFileName('server-1-2-42.epub.partial', 'server-1')).toBe(true);
+    expect(isServerBookFileName('server-1-next-2-42.epub', 'server-1')).toBe(false);
+    expect(isServerBookDownloadPath('books/server-1-2-42.epub', 'server-1')).toBe(true);
+    expect(isServerBookDownloadPath('books/server-1-next-2-42.epub', 'server-1')).toBe(false);
+
+    vi.mocked(Filesystem.readdir).mockResolvedValueOnce({
+      files: [
+        {
+          name: 'server-1-2-42.epub',
+          type: 'file',
+          size: 2048,
+          mtime: 0,
+          uri: 'file://books/server-1-2-42.epub',
+        },
+        {
+          name: 'server-1-2-43.epub.partial',
+          type: 'file',
+          size: 512,
+          mtime: 0,
+          uri: 'file://books/server-1-2-43.epub.partial',
+        },
+        {
+          name: 'server-1-next-2-42.epub',
+          type: 'file',
+          size: 4096,
+          mtime: 0,
+          uri: 'file://books/server-1-next-2-42.epub',
+        },
+        {
+          name: 'server_rotated-1-10.epub',
+          type: 'file',
+          size: 4096,
+          mtime: 0,
+          uri: 'file://books/server_rotated-1-10.epub',
+        },
+      ],
+    });
+
+    await clearDownloadedBooks({
+      serverId: 'server-1',
+      trackedPaths: [
+        'books/server-1-9-99.epub',
+        'books/custom-legacy-book.epub',
+        'books/server-1-next-2-42.epub',
+        'books/server_rotated-1-10.epub',
+        '../outside.epub',
+      ],
+    });
+
+    expect(Filesystem.rmdir).not.toHaveBeenCalled();
+    expect(native.deleted.sort()).toEqual([
+      'books/server-1-2-42.epub',
+      'books/server-1-2-43.epub.partial',
+      'books/server-1-9-99.epub',
+    ]);
+
+    await clearCoverCache('server-1');
+    expect(Filesystem.rmdir).toHaveBeenCalledExactlyOnceWith({
+      path: 'covers/server-1',
+      directory: 'DATA',
+      recursive: true,
+    });
+
+    vi.mocked(Filesystem.rmdir).mockRejectedValueOnce(new Error('EACCES: cover dir busy'));
+    await expect(clearCoverCache('server-1')).rejects.toThrow('EACCES: cover dir busy');
   });
 });
