@@ -196,6 +196,7 @@ export function clearBootLocaleCache(): void {
 let localePreference = $state<LocalePreference>('system');
 let activeLocale = $state<LocaleCode>('en');
 let localeSwitchSequence = 0;
+let localeSwitchPending = false;
 
 export function syncDocumentLang(locale: LocaleCode = activeLocale): void {
   if (typeof document !== 'undefined') {
@@ -218,6 +219,7 @@ export async function setLocalePreference(
   const normalized = normalizeLocalePreference(next);
   const requestedLocale = resolveLocale(normalized);
   const requestId = ++localeSwitchSequence;
+  localeSwitchPending = true;
 
   let loaded: boolean;
   try {
@@ -226,15 +228,26 @@ export async function setLocalePreference(
     loaded = false;
   }
 
-  if (!loaded || requestId !== localeSwitchSequence) {
-    return false;
-  }
+  if (requestId !== localeSwitchSequence) return false;
+  localeSwitchPending = false;
+  if (!loaded) return false;
 
   localePreference = normalized;
   activeLocale = requestedLocale;
   writeBootLocaleCache(normalized);
   syncDocumentLang(requestedLocale);
   return true;
+}
+
+export async function refreshSystemLocale(): Promise<void> {
+  if (localePreference !== 'system' || localeSwitchPending) return;
+  const requestId = ++localeSwitchSequence;
+  const requestedLocale = resolveSystemLocale();
+  if (requestedLocale === activeLocale) return;
+  const loaded = await loadLocale(requestedLocale).catch(() => false);
+  if (!loaded || requestId !== localeSwitchSequence) return;
+  activeLocale = requestedLocale;
+  syncDocumentLang(requestedLocale);
 }
 
 export async function initLocale(
@@ -244,6 +257,7 @@ export async function initLocale(
   const normalized = normalizeLocalePreference(savedPreference);
   const requestedLocale = resolveLocale(normalized);
   const requestId = ++localeSwitchSequence;
+  localeSwitchPending = false;
 
   let nextPreference: LocalePreference = 'en';
   let resolvedLocale: LocaleCode = 'en';
