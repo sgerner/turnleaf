@@ -134,7 +134,7 @@
 >
   <div
     bind:this={dialogElement}
-    class="card preset-filled-surface-50-950 max-h-[calc(100dvh-2rem)] w-full max-w-sm min-w-0 overflow-y-auto p-5 break-words shadow-2xl"
+    class="card preset-filled-surface-50-950 preset-outlined-surface-300-700 max-h-[calc(100dvh-2rem)] w-full max-w-sm min-w-0 overflow-y-auto p-5 break-words shadow-2xl"
     role="alertdialog"
     aria-modal="true"
     aria-labelledby={titleId}
