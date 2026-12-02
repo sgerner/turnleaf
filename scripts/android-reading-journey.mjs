@@ -801,6 +801,32 @@ export const journeyExpressions = {
   })()`,
   hasDownloadedBookProgress: (bookTitle, percent) =>
     `Boolean(document.querySelector(${JSON.stringify(`[aria-label="Open ${bookTitle}, downloaded for offline reading, ${percent}% complete"]`)}))`,
+  hasDownloadedBookAnyProgress: (bookTitle) =>
+    `Boolean(document.querySelector(${JSON.stringify(`[aria-label^="Open ${bookTitle}, downloaded for offline reading, "]`)}))`,
+  hasTextSizeSlider: () =>
+    `Boolean(document.querySelector('#reader-appearance [aria-label="Text size"]'))`,
+  setTextSizeSlider: (sizePx) => `(() => {
+    const slider = document.querySelector('#reader-appearance [aria-label="Text size"]');
+    if (!slider) return false;
+    slider.value = ${JSON.stringify(String(sizePx))};
+    slider.dispatchEvent(new Event('input', { bubbles: true }));
+    slider.dispatchEvent(new Event('change', { bubbles: true }));
+    return slider.value === ${JSON.stringify(String(sizePx))};
+  })()`,
+  hasChapterParagraphFontSize: (
+    number,
+    fontSize,
+  ) => `Array.from(document.querySelectorAll('iframe')).some(frame => {
+    const doc = frame.contentDocument;
+    const heading = doc && doc.querySelector('h1');
+    if (!doc || !heading || heading.textContent !== 'Chapter ${number}') return false;
+    const paragraph = doc.querySelector('p');
+    return Boolean(
+      paragraph &&
+        frame.contentWindow &&
+        frame.contentWindow.getComputedStyle(paragraph).fontSize === ${JSON.stringify(fontSize)}
+    );
+  })`,
 };
 
 const { click, clickByText, chapter } = journeyExpressions;
@@ -808,6 +834,142 @@ const renderedCover = journeyExpressions.renderedCover();
 const retryDownloadReady = journeyExpressions.retryDownloadReady();
 const networkStatus = journeyExpressions.networkStatus();
 const readerProgressValue = journeyExpressions.readerProgressValue();
+
+export const chapterPosition = (number) => `(() => {
+  const frame = Array.from(document.querySelectorAll('iframe')).find(candidate => {
+    const candidateDoc = candidate.contentDocument;
+    const heading = candidateDoc ? candidateDoc.querySelector('h1') : null;
+    return Boolean(heading && heading.textContent === 'Chapter ${number}');
+  });
+  const doc = frame ? frame.contentDocument : null;
+  const win = frame ? frame.contentWindow : null;
+  if (!doc || !win) return null;
+  const container = frame.closest ? frame.closest('.epub-container') : null;
+  const containerRect = container ? container.getBoundingClientRect() : null;
+  const frameRect = frame.getBoundingClientRect();
+  const width = Math.max(
+    1,
+    doc.body.clientWidth || doc.documentElement.clientWidth || frame.clientWidth || win.innerWidth,
+  );
+  const height = Math.max(
+    1,
+    (container ? container.clientHeight : 0) ||
+      doc.documentElement.clientHeight ||
+      frame.clientHeight ||
+      win.innerHeight,
+  );
+  const viewportLeft = containerRect ? containerRect.left : 0;
+  const viewportTop = containerRect ? containerRect.top : 0;
+  const viewportRight = containerRect ? containerRect.right : width;
+  const viewportBottom = containerRect ? containerRect.bottom : height;
+  const scrollingLeft = doc.scrollingElement ? doc.scrollingElement.scrollLeft : 0;
+  const contentOffset = Math.max(
+    container ? container.scrollLeft : 0,
+    containerRect ? containerRect.left - frameRect.left : 0,
+    win.scrollX,
+    scrollingLeft,
+    doc.body.scrollLeft,
+  );
+  const paragraphs = Array.from(doc.body.children).filter(element => element.localName === 'p');
+  const visibleParagraphIndex =
+    paragraphs.findIndex(paragraph =>
+      Array.from(paragraph.getClientRects()).some(
+        rect =>
+          frameRect.left + rect.right > viewportLeft &&
+          frameRect.left + rect.left < viewportRight &&
+          frameRect.top + rect.bottom > viewportTop &&
+          frameRect.top + rect.top < viewportBottom,
+      ),
+    ) + 1;
+  const progressBar = document.querySelector('.reader-progress');
+  const progress = Number(progressBar ? progressBar.getAttribute('aria-valuenow') : NaN);
+  const visibleParagraph =
+    visibleParagraphIndex > 0 ? paragraphs[visibleParagraphIndex - 1] : null;
+  const rawPassage =
+    visibleParagraph && visibleParagraph.textContent ? visibleParagraph.textContent : '';
+  return {
+    chapter: ${number},
+    pageIndex: Math.max(0, Math.round(contentOffset / width)),
+    paragraphIndex: visibleParagraphIndex,
+    passage: rawPassage.trim().replace(/\\s+/g, ' ').slice(0, 80),
+    progress: Number.isFinite(progress) ? progress : null,
+  };
+})()`;
+
+export function isLaterChapterPosition(start, position) {
+  return Boolean(
+    start &&
+    position &&
+    position.chapter === start.chapter &&
+    position.paragraphIndex > 0 &&
+    (position.pageIndex > start.pageIndex ||
+      position.paragraphIndex > start.paragraphIndex ||
+      position.passage !== start.passage),
+  );
+}
+
+export function isSameChapterPosition(expected, actual) {
+  return Boolean(
+    expected &&
+    actual &&
+    expected.chapter === actual.chapter &&
+    expected.pageIndex === actual.pageIndex &&
+    expected.paragraphIndex === actual.paragraphIndex &&
+    expected.passage === actual.passage &&
+    expected.progress === actual.progress,
+  );
+}
+
+export async function waitForStableMidChapterPosition(web, number, start) {
+  let candidate = null;
+  let consecutiveSamples = 0;
+  return waitFor(`stable mid-chapter position in chapter ${number}`, async () => {
+    const position = await web.evaluate(chapterPosition(number));
+    if (!isLaterChapterPosition(start, position) || position.progress < start.progress) {
+      candidate = null;
+      consecutiveSamples = 0;
+      return false;
+    }
+    if (isSameChapterPosition(candidate, position)) {
+      consecutiveSamples += 1;
+    } else {
+      candidate = position;
+      consecutiveSamples = 1;
+    }
+    return consecutiveSamples >= 4 ? position : false;
+  });
+}
+
+export async function waitForStableChapterPosition(web, number, expected) {
+  let consecutiveSamples = 0;
+  return waitFor(`stable restored position in chapter ${number}`, async () => {
+    const position = await web.evaluate(chapterPosition(number));
+    consecutiveSamples = isSameChapterPosition(expected, position) ? consecutiveSamples + 1 : 0;
+    return consecutiveSamples >= 4 ? position : false;
+  });
+}
+
+export async function waitForStablePassageUpload(uploads, startIndex, expectedPath) {
+  let previousPayload = null;
+  let consecutiveSamples = 0;
+  return waitFor('stable upload of the restored passage', () => {
+    const progress = uploads.slice(startIndex).at(-1);
+    if (
+      !progress ||
+      progress.chapterId !== 1 ||
+      typeof progress.bookScrollId !== 'string' ||
+      !progress.bookScrollId.includes(expectedPath)
+    ) {
+      previousPayload = null;
+      consecutiveSamples = 0;
+      return false;
+    }
+    const payload = JSON.stringify(progress);
+    consecutiveSamples = payload === previousPayload ? consecutiveSamples + 1 : 1;
+    previousPayload = payload;
+    return consecutiveSamples >= 4 ? progress : false;
+  });
+}
 
 export const chapterIsolated = (number) => `(() => {
   const frame = Array.from(document.querySelectorAll('iframe')).find((candidate) => {
@@ -950,6 +1112,27 @@ export async function turnUntilChapter(web, number) {
   throw new Error(`Could not reach chapter ${number} after 20 page turns.`);
 }
 
+export async function turnUntilMidChapter(web, number, initialPosition = null) {
+  const positionExpression = chapterPosition(number);
+  let previous = initialPosition;
+  for (let turn = 0; turn < 20; turn += 1) {
+    previous ??= await web.evaluate(positionExpression);
+    if (!previous || previous.paragraphIndex < 1) {
+      throw new Error(`Could not inspect the visible passage in chapter ${number}.`);
+    }
+    if (!(await web.evaluate(click('[aria-label="Next page"]')))) {
+      throw new Error('The next-page control is unavailable.');
+    }
+    const next = await waitFor(`a later page in chapter ${number}`, async () => {
+      const position = await web.evaluate(positionExpression);
+      return isLaterChapterPosition(previous, position) ? position : false;
+    });
+    if (isLaterChapterPosition(previous, next)) return next;
+    previous = next;
+  }
+  throw new Error(`Could not reach a later page in chapter ${number} after 20 page turns.`);
+}
+
 let receivedSignal;
 
 function throwIfInterrupted() {
@@ -1009,6 +1192,10 @@ async function run() {
     web = await connectWebView();
     await web.evaluate(installCspMonitor);
     await waitFor('onboarding', () => web.evaluate(journeyExpressions.hasOnboardingUrlInput()));
+    const launchMode = await web.evaluate('document.documentElement.dataset.mode');
+    if (launchMode !== 'dark') {
+      throw new Error(`Expected dark launch mode, received ${String(launchMode)}.`);
+    }
     await web.evaluate(
       journeyExpressions.fillOnboardingCredentials(`http://127.0.0.1:${fixture.port}`, key),
     );
@@ -1103,13 +1290,30 @@ async function run() {
     await waitFor('reader position in the second chapter', () =>
       web.evaluate(journeyExpressions.hasReaderProgressAtLeast(50)),
     );
+    const appearanceButton = '[aria-label="Text, reading appearance"]';
+    await web.evaluate(click('[aria-label="Show reading controls"]'));
+    await waitFor('reading appearance control', () => web.evaluate(click(appearanceButton)));
+    await waitFor('text size slider', () => web.evaluate(journeyExpressions.hasTextSizeSlider()));
+    await web.evaluate(journeyExpressions.setTextSizeSlider(34));
+    await waitFor('34px appearance applied before the mid-chapter turn', () =>
+      web.evaluate(journeyExpressions.hasChapterParagraphFontSize(2, '34px')),
+    );
+    await waitFor('close reading appearance panel', () =>
+      web.evaluate(click('[aria-label="Close reading appearance"]')),
+    );
+    const firstChapterPosition = await waitFor('visible first position in Chapter 2', async () => {
+      const position = await web.evaluate(chapterPosition(2));
+      return position?.paragraphIndex > 0 ? position : false;
+    });
+    await turnUntilMidChapter(web, 2, firstChapterPosition);
+    const savedPosition = await waitForStableMidChapterPosition(web, 2, firstChapterPosition);
     await waitFor('return to library control', async () => {
       if (await web.evaluate(click('[aria-label="Back to library"]'))) return true;
       await web.evaluate(click('[aria-label="Show reading controls"]'));
       return false;
     });
     await waitFor('saved offline progress', () =>
-      web.evaluate(journeyExpressions.hasDownloadedBookProgress(title, 50)),
+      web.evaluate(journeyExpressions.hasDownloadedBookAnyProgress(title)),
     );
     await waitFor('rendered offline cover before restart', () => web.evaluate(renderedCover));
 
@@ -1152,6 +1356,7 @@ async function run() {
     await waitFor('offline passage restored after restart', () => web.evaluate(chapter(2)));
     await waitFor('isolated offline chapter after restart', () => web.evaluate(chapterIsolated(2)));
     await waitFor('offline styles restored after restart', () => web.evaluate(styledChapter(2)));
+    const restoredPosition = await waitForStableChapterPosition(web, 2, savedPosition);
     web.assertNoOfflineRequests('offline reload');
     assertNoHostileRequests(fixture, 'reopening offline after restart');
     if (fixture.offlineRequests.length > 0) {
@@ -1201,14 +1406,8 @@ async function run() {
       const status = await web.evaluate(networkStatus);
       return status?.connectionType === 'wifi' && status?.connected === false;
     });
-    await waitFor('queued passage uploaded after reconnect on unvalidated Wi-Fi', () =>
-      fixture.uploads
-        .slice(uploadCount)
-        .some(
-          (progress) =>
-            progress.chapterId === 1 && progress.bookScrollId?.includes('DocFragment[2]'),
-        ),
-    );
+    const expectedPassagePath = `/DocFragment[${restoredPosition.chapter}]/body/p[${restoredPosition.paragraphIndex}]`;
+    await waitForStablePassageUpload(fixture.uploads, uploadCount, expectedPassagePath);
     const syncNetworkStatus = await web.evaluate(networkStatus);
     if (syncNetworkStatus?.connectionType !== 'wifi' || syncNetworkStatus?.connected !== false) {
       throw new Error(

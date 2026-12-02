@@ -6,15 +6,21 @@ import {
   attachNetworkMonitor,
   cancelSystemExportSheet,
   chapterIsolated,
+  chapterPosition,
   completeSystemExportSheet,
   createJourneyEpub,
   installCspMonitor,
+  isLaterChapterPosition,
+  isSameChapterPosition,
   isOutboundWebViewRequest,
   journeyExpressions,
   parseUiNodes,
   startFixture,
   styledChapter,
   turnUntilChapter,
+  turnUntilMidChapter,
+  waitForStableChapterPosition,
+  waitForStablePassageUpload,
 } from './android-reading-journey.mjs';
 
 const fixtures = [];
@@ -59,6 +65,13 @@ describe('Android reading journey WebView expressions', () => {
         'hasDownloadedBookProgress',
         journeyExpressions.hasDownloadedBookProgress('Turnleaf CI EPUB', 50),
       ],
+      [
+        'hasDownloadedBookAnyProgress',
+        journeyExpressions.hasDownloadedBookAnyProgress('Turnleaf CI EPUB'),
+      ],
+      ['hasTextSizeSlider', journeyExpressions.hasTextSizeSlider()],
+      ['setTextSizeSlider', journeyExpressions.setTextSizeSlider(34)],
+      ['hasChapterParagraphFontSize', journeyExpressions.hasChapterParagraphFontSize(2, '34px')],
     ];
 
     expect(journeySamples.map(([name]) => name).sort()).toEqual(
@@ -68,6 +81,7 @@ describe('Android reading journey WebView expressions', () => {
     const samples = [
       ...journeySamples,
       ['chapterIsolated', chapterIsolated(1)],
+      ['chapterPosition', chapterPosition(2)],
       ['installCspMonitor', installCspMonitor],
       ['styledChapter', styledChapter(1)],
     ];
@@ -267,6 +281,112 @@ function createJourneyWindow({
 }
 
 describe('Android reading journey fixture', () => {
+  it('captures a chapter page, visible paragraph, and persisted progress', () => {
+    const window = new JSDOM('<div class="reader-progress" aria-valuenow="62"></div>', {
+      runScripts: 'outside-only',
+    }).window;
+    const frame = window.document.createElement('iframe');
+    window.document.body.append(frame);
+    const doc = frame.contentDocument;
+    doc.body.innerHTML = '<h1>Chapter 2</h1><p>First passage</p><p>Saved passage text</p>';
+    Object.defineProperty(doc.documentElement, 'clientWidth', { configurable: true, value: 100 });
+    Object.defineProperty(doc.documentElement, 'clientHeight', { configurable: true, value: 400 });
+    doc.documentElement.scrollLeft = 140;
+    doc.body.scrollLeft = 140;
+    const paragraphs = doc.body.querySelectorAll('p');
+    paragraphs[0].getClientRects = () => [];
+    paragraphs[1].getClientRects = () => [{ left: 0, right: 80, top: 40, bottom: 80 }];
+
+    expect(window.eval(chapterPosition(2))).toEqual({
+      chapter: 2,
+      pageIndex: 1,
+      paragraphIndex: 2,
+      passage: 'Saved passage text',
+      progress: 62,
+    });
+    window.close();
+  });
+
+  it('requires a later page or paragraph and matches the same restored checkpoint', () => {
+    const firstPage = {
+      chapter: 2,
+      pageIndex: 0,
+      paragraphIndex: 1,
+      passage: 'First passage',
+      progress: 50,
+    };
+    const laterPage = {
+      chapter: 2,
+      pageIndex: 1,
+      paragraphIndex: 2,
+      passage: 'Saved passage',
+      progress: 58,
+    };
+
+    expect(isLaterChapterPosition(firstPage, firstPage)).toBe(false);
+    expect(isLaterChapterPosition(firstPage, laterPage)).toBe(true);
+    expect(isSameChapterPosition(laterPage, { ...laterPage })).toBe(true);
+    expect(isSameChapterPosition(laterPage, { ...laterPage, paragraphIndex: 1 })).toBe(false);
+  });
+
+  it('turns until the Android journey reaches a mid-chapter checkpoint', async () => {
+    const firstPage = {
+      chapter: 2,
+      pageIndex: 0,
+      paragraphIndex: 1,
+      passage: 'First passage',
+      progress: 50,
+    };
+    const laterPage = {
+      chapter: 2,
+      pageIndex: 1,
+      paragraphIndex: 2,
+      passage: 'Saved passage',
+      progress: 58,
+    };
+    const positions = [firstPage, laterPage];
+    const web = {
+      evaluate: async (expression) => {
+        if (expression === chapterPosition(2)) return positions.shift() ?? laterPage;
+        return true;
+      },
+    };
+
+    await expect(turnUntilMidChapter(web, 2)).resolves.toEqual(laterPage);
+  });
+
+  it('waits through a transient restore checkpoint before accepting the stable position', async () => {
+    const expected = {
+      chapter: 2,
+      pageIndex: 1,
+      paragraphIndex: 2,
+      passage: 'Saved passage',
+      progress: 58,
+    };
+    const positions = [
+      expected,
+      { ...expected, progress: 50 },
+      expected,
+      expected,
+      expected,
+      expected,
+    ];
+    let sampleCount = 0;
+    const web = {
+      evaluate: async () => positions[sampleCount++] ?? expected,
+    };
+
+    await expect(waitForStableChapterPosition(web, 2, expected)).resolves.toEqual(expected);
+    expect(sampleCount).toBe(6);
+  });
+
+  it('waits for the restored passage to remain the latest progress upload', async () => {
+    const path = '/DocFragment[2]/body/p[2]';
+    const uploads = [{ chapterId: 1, pageNum: 1, bookScrollId: `//body${path}` }];
+
+    await expect(waitForStablePassageUpload(uploads, 0, path)).resolves.toEqual(uploads[0]);
+  });
+
   it('serves series covers as PNG with zero 404 responses and enforces the API key', async () => {
     const fixture = await startFixture();
     fixtures.push(fixture);

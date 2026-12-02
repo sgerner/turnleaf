@@ -100,15 +100,16 @@ describe('native and web annotation Markdown export', () => {
     expect(navigator.clipboard.writeText).toHaveBeenCalledExactlyOnceWith(sampleMarkdown);
   });
 
-  afterEach(() => {
-    setLocalePreference('system');
+  afterEach(async () => {
+    vi.unstubAllGlobals();
+    await setLocalePreference('system');
   });
 
   it('triggers a Blob download when running in a browser', async () => {
     runtime.native = false;
     const createObjectURL = vi.fn(() => 'blob:notes');
     const revokeObjectURL = vi.fn();
-    vi.stubGlobal('URL', { ...URL, createObjectURL, revokeObjectURL });
+    vi.stubGlobal('URL', Object.assign(class extends URL {}, { createObjectURL, revokeObjectURL }));
     const clickSpy = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
 
     await expect(
@@ -123,7 +124,7 @@ describe('native and web annotation Markdown export', () => {
   });
 
   it('localizes native export titles and status messages for zh-Hans', async () => {
-    setLocalePreference('zh-Hans');
+    await setLocalePreference('zh-Hans');
     vi.mocked(NoteExport.exportMarkdown).mockResolvedValueOnce({
       status: 'saved',
       filename: 'Sample-Book-notes-1000.md',
