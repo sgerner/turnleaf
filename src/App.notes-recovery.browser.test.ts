@@ -74,8 +74,7 @@ describe('App.svelte durable reading-notes recovery across browser crash, relaun
   });
 
   afterEach(() => {
-    unmountCurrent?.();
-    unmountCurrent = null;
+    unmountActive();
     flushCurrent = null;
     vi.restoreAllMocks();
   });
@@ -189,8 +188,7 @@ describe('App.svelte durable reading-notes recovery across browser crash, relaun
     expect(durableCopyRaw).toContain('Opening epigraph');
 
     // 3. Simulate browser crash/kill and fresh relaunch (unmount + resetModules + fresh mount).
-    unmountCurrent?.();
-    unmountCurrent = null;
+    unmountActive();
     document.body.innerHTML = '';
     failBrowserRestoreWrite = false;
     vi.restoreAllMocks();
@@ -216,8 +214,7 @@ describe('App.svelte durable reading-notes recovery across browser crash, relaun
 
     // 4. Simulate a crash after restore committed but before durable recovery cleanup finished:
     // replaying the same durable recovery copy on another relaunch must be strictly idempotent.
-    unmountCurrent?.();
-    unmountCurrent = null;
+    unmountActive();
     document.body.innerHTML = '';
     window.localStorage.setItem(SALVAGED_NOTES_RECOVERY_STORAGE_KEY, durableCopyRaw!);
 

@@ -140,12 +140,14 @@
     readerOpen = false;
     const checkRevision = ++releaseCheckRevision;
     try {
-      const preferencesPromise = database.getPreferences([
-        themePreferenceKey,
-        modePreferenceKey,
-        LOCALE_PREFERENCE_KEY,
-        dismissedReleasePreferenceKey,
-      ]);
+      const preferencesPromise = Promise.resolve(
+        database.getPreferences([
+          themePreferenceKey,
+          modePreferenceKey,
+          LOCALE_PREFERENCE_KEY,
+          dismissedReleasePreferenceKey,
+        ]),
+      ).then((map) => map ?? new Map<string, string>());
       void preferencesPromise.catch(() => undefined);
       void checkForRelease(preferencesPromise, checkRevision);
       const [saved, preferences] = await Promise.all([database.getServer(), preferencesPromise]);
@@ -388,7 +390,9 @@
     dismissedReleaseVersion = version;
     releaseBanner = null;
     if ('setPreference' in database && typeof database.setPreference === 'function') {
-      void database.setPreference(dismissedReleasePreferenceKey, version).catch(() => undefined);
+      void Promise.resolve(database.setPreference(dismissedReleasePreferenceKey, version)).catch(
+        () => undefined,
+      );
     }
   }
 

@@ -1089,10 +1089,14 @@
         'libraryHideCompleted',
       ]),
       getBooks(server.id, { includeDescription: false }),
-      ('getPreferencesByPrefix' in database && typeof database.getPreferencesByPrefix === 'function'
-        ? database.getPreferencesByPrefix(READING_NOTE_PREFERENCE_PREFIXES)
-        : Promise.resolve(new Map<string, string>())
-      ).catch(() => new Map<string, string>()),
+      Promise.resolve(
+        'getPreferencesByPrefix' in database &&
+          typeof database.getPreferencesByPrefix === 'function'
+          ? database.getPreferencesByPrefix(READING_NOTE_PREFERENCE_PREFIXES)
+          : undefined,
+      )
+        .then((map) => map ?? new Map<string, string>())
+        .catch(() => new Map<string, string>()),
     ]);
     if (destroyed) return;
     let reconciledBooks = await reconcileLocalDownloads(savedBooks);
@@ -1427,9 +1431,9 @@
       ) {
         return;
       }
-      const notePreferences = await database.getPreferencesByPrefix(
-        READING_NOTE_PREFERENCE_PREFIXES,
-      );
+      const notePreferences =
+        (await database.getPreferencesByPrefix(READING_NOTE_PREFERENCE_PREFIXES)) ??
+        new Map<string, string>();
       if (!destroyed) {
         booksWithSavedNotes = bookIdsWithSavedNotes(notePreferences);
       }
@@ -3170,12 +3174,18 @@
 
   async function loadLibraryNotesBackupItems() {
     const [notePreferences, metadata] = await Promise.all([
-      'getPreferencesByPrefix' in database && typeof database.getPreferencesByPrefix === 'function'
-        ? database.getPreferencesByPrefix(READING_NOTE_PREFERENCE_PREFIXES)
-        : Promise.resolve(new Map<string, string>()),
-      'getAllBookNoteMetadata' in database && typeof database.getAllBookNoteMetadata === 'function'
-        ? database.getAllBookNoteMetadata()
-        : Promise.resolve([]),
+      Promise.resolve(
+        'getPreferencesByPrefix' in database &&
+          typeof database.getPreferencesByPrefix === 'function'
+          ? database.getPreferencesByPrefix(READING_NOTE_PREFERENCE_PREFIXES)
+          : undefined,
+      ).then((map) => map ?? new Map<string, string>()),
+      Promise.resolve(
+        'getAllBookNoteMetadata' in database &&
+          typeof database.getAllBookNoteMetadata === 'function'
+          ? database.getAllBookNoteMetadata()
+          : undefined,
+      ).then((items) => items ?? []),
     ]);
     const combinedBooks = new SvelteMap(metadata.map((item) => [item.id, item]));
     for (const book of books) {
@@ -3257,7 +3267,8 @@
         const existingPreferences =
           'getPreferencesByPrefix' in database &&
           typeof database.getPreferencesByPrefix === 'function'
-            ? await database.getPreferencesByPrefix(READING_NOTE_PREFERENCE_PREFIXES)
+            ? ((await database.getPreferencesByPrefix(READING_NOTE_PREFERENCE_PREFIXES)) ??
+              new Map<string, string>())
             : new Map<string, string>();
         const restored = buildRestorePreferencesUpdate(parsed, existingPreferences);
         restoredBookCount = restored.restoredBookCount;

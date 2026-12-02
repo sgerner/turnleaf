@@ -618,6 +618,11 @@ describe('App.svelte repairLocalData on corrupt native SQLite', () => {
     document.body.innerHTML = '';
 
     let unmountCold: (() => void) | null = null;
+    const closeColdRelaunch = () => {
+      const fn = unmountCold;
+      unmountCold = null;
+      fn?.();
+    };
     const mountColdRelaunch = async () => {
       vi.resetModules();
       const svelte = await import('svelte');
@@ -640,8 +645,7 @@ describe('App.svelte repairLocalData on corrupt native SQLite', () => {
 
       // 4. Simulate another cold relaunch once SQLite writes succeed, with deleteFile failing once
       // right after commit so we can also prove post-commit replay idempotency on a 3rd relaunch.
-      unmountCold?.();
-      unmountCold = null;
+      closeColdRelaunch();
       document.body.innerHTML = '';
       failPreferencesRestore = false;
       mocks.deleteDataFile.mockImplementationOnce(async ({ path }) => {
@@ -664,8 +668,7 @@ describe('App.svelte repairLocalData on corrupt native SQLite', () => {
       expect(mocks.dataFiles.has('salvaged-reading-notes-recovery.json')).toBe(true);
 
       // 5. Third cold relaunch replays the durable recovery file idempotently (zero duplicates) and deletes it.
-      unmountCold?.();
-      unmountCold = null;
+      closeColdRelaunch();
       document.body.innerHTML = '';
 
       await mountColdRelaunch();
@@ -681,7 +684,7 @@ describe('App.svelte repairLocalData on corrupt native SQLite', () => {
       expect(finalAnnotations).toHaveLength(1);
       expect(finalAnnotations[0]?.note).toBe('Crash-safe native note');
     } finally {
-      unmountCold?.();
+      closeColdRelaunch();
     }
   });
 });
