@@ -210,6 +210,67 @@ describe('ReaderSession', () => {
     vi.unstubAllGlobals();
   });
 
+  it('refreshes archived stylesheet CSS when resource mappings change', async () => {
+    const stylesheet = '.cover { background-image: url("../Images/cover.png"); }';
+    const archiveUrlCache: Record<string, string> = {};
+    const archive = {
+      urlCache: archiveUrlCache,
+      getText: vi.fn(async () => stylesheet),
+    };
+    const resources = {
+      urls: ['Styles/book.css', 'Images/cover.png'],
+      cssUrls: ['Styles/book.css'],
+      replacementUrls: ['', 'blob:http://localhost/cover-v1'],
+      settings: {
+        archive,
+        resolver: (href: string) => `/OEBPS/${href}`,
+      },
+    };
+    const createdCss: Blob[] = [];
+    let blobIndex = 0;
+    const createObjectUrl = vi.spyOn(URL, 'createObjectURL').mockImplementation((blob) => {
+      createdCss.push(blob as Blob);
+      blobIndex += 1;
+      return `blob:${window.location.origin}/stylesheet-${blobIndex}`;
+    });
+    const session = new ReaderSession('book.epub');
+    const instrumentedResources = resources as typeof resources & {
+      createCssFile?: (href: string) => Promise<string | undefined>;
+    };
+
+    try {
+      (
+        session as unknown as { installResourceCssSanitizer: (target: unknown) => void }
+      ).installResourceCssSanitizer(resources);
+
+      const first = await instrumentedResources.createCssFile?.('Styles/book.css');
+      expect(first).toBe(`blob:${window.location.origin}/stylesheet-1`);
+      expect(await createdCss[0]?.text()).toContain('blob:http://localhost/cover-v1');
+
+      resources.replacementUrls[1] = 'blob:http://localhost/cover-v2';
+      const second = await instrumentedResources.createCssFile?.('Styles/book.css');
+
+      expect(second).toBe(`blob:${window.location.origin}/stylesheet-2`);
+      expect(archive.getText).toHaveBeenCalledTimes(2);
+      expect(await createdCss[1]?.text()).toContain('blob:http://localhost/cover-v2');
+
+      resources.replacementUrls[1] = '';
+      archiveUrlCache['/OEBPS/Images/cover.png'] = 'blob:http://localhost/archive-v1';
+      const third = await instrumentedResources.createCssFile?.('Styles/book.css');
+      expect(third).toBe(`blob:${window.location.origin}/stylesheet-3`);
+      expect(await createdCss[2]?.text()).toContain('blob:http://localhost/archive-v1');
+
+      archiveUrlCache['/OEBPS/Images/cover.png'] = 'blob:http://localhost/archive-v2';
+      const fourth = await instrumentedResources.createCssFile?.('Styles/book.css');
+      expect(fourth).toBe(`blob:${window.location.origin}/stylesheet-4`);
+      expect(archive.getText).toHaveBeenCalledTimes(4);
+      expect(await createdCss[3]?.text()).toContain('blob:http://localhost/archive-v2');
+    } finally {
+      session.destroy();
+      createObjectUrl.mockRestore();
+    }
+  });
+
   it('forwards EPUB iframe key events to the reader and removes the listener on destroy', async () => {
     const onKeyboardNavigation = vi.fn();
     const session = new ReaderSession('book.epub');

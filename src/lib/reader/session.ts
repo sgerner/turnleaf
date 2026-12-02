@@ -2280,6 +2280,7 @@ function resolveArchiveUrl(reference: string, basePath: string): URL | null {
 interface ArchivedStylesheetOptions {
   baseURI?: string | undefined;
   lookupAssetUrl?: ((archivePathname: string) => string | undefined) | undefined;
+  assetUrlCacheKey?: string | undefined;
   isAborted?: (() => boolean) | undefined;
 }
 
@@ -2386,9 +2387,14 @@ async function loadArchivedStylesheet(
     throw createAbortedSpineSanitizeError();
   }
   if (!archive.getText) return null;
-  const hasCachedUrls = Boolean(archive.urlCache && Object.keys(archive.urlCache).length > 0);
+  const archiveUrlEntries = Object.entries(archive.urlCache ?? {});
+  const hasCachedUrls = archiveUrlEntries.length > 0;
   const mode = options?.lookupAssetUrl ? 'manifest' : hasCachedUrls ? 'cached' : 'rel';
-  const key = `archive:${mode}:${sectionDirectory ?? 'blob'}->${stylesheetPath}`;
+  const usesMutableAssetUrls = Boolean(options?.lookupAssetUrl || archiveUrlEntries.length > 0);
+  const assetUrlCacheKey = usesMutableAssetUrls
+    ? JSON.stringify([options?.assetUrlCacheKey ?? null, archiveUrlEntries])
+    : '';
+  const key = `archive:${mode}:${sectionDirectory ?? 'blob'}->${stylesheetPath}:${assetUrlCacheKey}`;
   return rememberCachedStylesheet(
     key,
     () =>
@@ -5619,7 +5625,8 @@ export class ReaderSession {
 
     const buildManifestAssetLookup = (
       resolveHref: (path: string) => string,
-    ): ((archivePathname: string) => string | undefined) | undefined => {
+    ):
+      { lookup: (archivePathname: string) => string | undefined; cacheKey: string } | undefined => {
       if (!Array.isArray(resources.urls) || !Array.isArray(resources.replacementUrls)) {
         return undefined;
       }
@@ -5642,7 +5649,11 @@ export class ReaderSession {
           // Ignore malformed manifest entries.
         }
       });
-      return (pathname: string) => map.get(pathname);
+      const entries = [...map.entries()];
+      return {
+        lookup: (pathname: string) => map.get(pathname),
+        cacheKey: JSON.stringify(entries),
+      };
     };
 
     const loadSanitizedResourceCss = async (
@@ -5678,6 +5689,7 @@ export class ReaderSession {
         const archiveUrl = resolveArchiveUrl(absolute, '/');
         if (!archiveUrl) return null;
         try {
+          const manifestAssets = buildManifestAssetLookup(resolveHref);
           return await loadArchivedStylesheet(
             archiveSource,
             archiveUrl.pathname,
@@ -5685,7 +5697,8 @@ export class ReaderSession {
             this.stylesheetCache,
             {
               baseURI: baseOrigin(),
-              lookupAssetUrl: buildManifestAssetLookup(resolveHref),
+              lookupAssetUrl: manifestAssets?.lookup,
+              assetUrlCacheKey: manifestAssets?.cacheKey,
               isAborted: () => this.destroyed,
             },
           );
