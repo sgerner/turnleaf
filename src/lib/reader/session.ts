@@ -426,7 +426,23 @@ export const EPUB_CONTENT_SECURITY_POLICY = [
   "style-src 'self' 'unsafe-inline' data: blob:",
   "worker-src 'none'",
 ].join('; ');
-const PASSAGE_BLOCK_SELECTOR = 'p, li, blockquote, pre, h1, h2, h3, h4, h5, h6, dt, dd, figcaption';
+const PASSAGE_BLOCK_TAGS = new Set([
+  'p',
+  'li',
+  'blockquote',
+  'pre',
+  'h1',
+  'h2',
+  'h3',
+  'h4',
+  'h5',
+  'h6',
+  'dt',
+  'dd',
+  'figcaption',
+]);
+const PASSAGE_BINARY_SEARCH_THRESHOLD = 32;
+const PASSAGE_OFFSCREEN_STOP_COUNT = 4;
 const FOCUSABLE_LINK_SELECTOR = 'a[href], area[href]';
 const SAVED_TABINDEX_ATTR = 'data-turnleaf-tabindex';
 const VIEWPORT_RECT_EPSILON = 0.5;
@@ -434,6 +450,49 @@ const POINTER_DRAG_THRESHOLD_PX = 8;
 const RECENT_SCROLL_GUARD_MS = 200;
 const HORIZONTAL_CLIP_OVERFLOWS = new Set(['auto', 'scroll', 'hidden', 'clip']);
 const SVG_DIMENSION_PATTERN = /^\s*(\d+(?:\.\d+)?)\s*(?:px)?\s*$/i;
+
+type ViewportMetrics = {
+  viewportWidth: number;
+  viewportHeight: number;
+  frameOffsetLeft: number;
+  frameOffsetTop: number;
+};
+
+type PassageProgressionAxis = 'ltr' | 'rtl' | 'vertical';
+
+function isPassageBlockElement(element: Element): boolean {
+  const localName = element.localName;
+  if (localName) {
+    if (PASSAGE_BLOCK_TAGS.has(localName)) return true;
+    const first = localName.charCodeAt(0);
+    return first >= 65 && first <= 90 && PASSAGE_BLOCK_TAGS.has(localName.toLowerCase());
+  }
+  const tagName = element.tagName;
+  return typeof tagName === 'string' && PASSAGE_BLOCK_TAGS.has(tagName.toLowerCase());
+}
+
+function hasDescendantPassageBlock(root: Element): boolean {
+  let current: Element | null = root.firstElementChild;
+  while (current !== null) {
+    if (isPassageBlockElement(current)) return true;
+    if (current.firstElementChild !== null) {
+      current = current.firstElementChild;
+      continue;
+    }
+    while (current !== null && current !== root && current.nextElementSibling === null) {
+      current = current.parentElement;
+    }
+    if (current === null || current === root) return false;
+    current = current.nextElementSibling;
+  }
+  return false;
+}
+
+function readNonEmptyBoundingRect(element: Element): DOMRect | null {
+  if (typeof element.getBoundingClientRect !== 'function') return null;
+  const rect = element.getBoundingClientRect();
+  return rect.width > 0 || rect.height > 0 ? rect : null;
+}
 
 function computeHorizontalBoxBorders(element: Element, win: Window): number {
   const style = win.getComputedStyle(element);
@@ -4785,33 +4844,14 @@ export class ReaderSession {
       const metrics = this.getViewportMetrics(contents);
       const pageRange = metrics === null ? this.resolveLocationRange(contents) : null;
       if (metrics === null && pageRange === null) continue;
-      const candidates = Array.from(doc.body.querySelectorAll<HTMLElement>(PASSAGE_BLOCK_SELECTOR));
-
-      for (const block of candidates) {
-        if (block.querySelector(PASSAGE_BLOCK_SELECTOR)) continue;
-        if (metrics !== null) {
-          if (!this.isElementVisibleInViewport(block, contents, metrics)) continue;
-        } else if (pageRange && typeof pageRange.intersectsNode === 'function') {
-          try {
-            if (!pageRange.intersectsNode(block)) continue;
-          } catch {
-            // Fall through when range belongs to another document.
-          }
-        }
-        const text = normalizePassageText(block.textContent ?? '');
-        if (!text) continue;
-        try {
-          const range = doc.createRange();
-          range.selectNodeContents(block);
-          const cfi = contents.cfiFromRange(range);
-          if (cfi && !seenCfis.has(cfi)) {
-            seenCfis.add(cfi);
-            passages.push({ cfi, text });
-          }
-        } catch {
-          // Skip blocks whose CFI range cannot be computed while unloading.
-        }
-      }
+      this.collectVisiblePassagesInContainer(
+        doc.body,
+        contents,
+        metrics,
+        pageRange,
+        seenCfis,
+        passages,
+      );
     }
 
     if (passages.length > 0) return passages;
@@ -6530,32 +6570,267 @@ export class ReaderSession {
     return [];
   }
 
+  private isRectVisibleInViewport(rect: DOMRectReadOnly, metrics: ViewportMetrics): boolean {
+    const left = metrics.frameOffsetLeft + rect.left;
+    const right = metrics.frameOffsetLeft + rect.right;
+    const horizontallyVisible =
+      right > VIEWPORT_RECT_EPSILON && left < metrics.viewportWidth - VIEWPORT_RECT_EPSILON;
+    if (!horizontallyVisible) return false;
+    if (metrics.viewportHeight <= 0) return true;
+    const top = metrics.frameOffsetTop + rect.top;
+    const bottom = metrics.frameOffsetTop + rect.bottom;
+    return bottom > VIEWPORT_RECT_EPSILON && top < metrics.viewportHeight - VIEWPORT_RECT_EPSILON;
+  }
+
   private isElementVisibleInViewport(
     element: Element,
     contents: Contents,
-    precomputedMetrics?: {
-      viewportWidth: number;
-      viewportHeight: number;
-      frameOffsetLeft: number;
-      frameOffsetTop: number;
-    },
+    precomputedMetrics?: ViewportMetrics,
   ): boolean {
     const metrics = precomputedMetrics ?? this.getViewportMetrics(contents);
     if (!metrics) return true;
     const rects = this.getElementRects(element);
     if (rects.length === 0) return false;
-    const { viewportWidth, viewportHeight, frameOffsetLeft, frameOffsetTop } = metrics;
-    return rects.some((rect) => {
-      const left = frameOffsetLeft + rect.left;
-      const right = frameOffsetLeft + rect.right;
-      const horizontallyVisible =
-        right > VIEWPORT_RECT_EPSILON && left < viewportWidth - VIEWPORT_RECT_EPSILON;
-      if (!horizontallyVisible) return false;
-      if (viewportHeight <= 0) return true;
-      const top = frameOffsetTop + rect.top;
-      const bottom = frameOffsetTop + rect.bottom;
-      return bottom > VIEWPORT_RECT_EPSILON && top < viewportHeight - VIEWPORT_RECT_EPSILON;
-    });
+    return rects.some((rect) => this.isRectVisibleInViewport(rect, metrics));
+  }
+
+  private projectRectOnAxis(
+    rect: DOMRectReadOnly,
+    metrics: ViewportMetrics,
+    axis: PassageProgressionAxis,
+  ): { start: number; end: number; span: number } {
+    if (axis === 'vertical') {
+      return {
+        start: metrics.frameOffsetTop + rect.top,
+        end: metrics.frameOffsetTop + rect.bottom,
+        span: metrics.viewportHeight,
+      };
+    }
+    const left = metrics.frameOffsetLeft + rect.left;
+    const right = metrics.frameOffsetLeft + rect.right;
+    const span = metrics.viewportWidth;
+    if (axis === 'rtl') {
+      return {
+        start: span - right,
+        end: span - left,
+        span,
+      };
+    }
+    return {
+      start: left,
+      end: right,
+      span,
+    };
+  }
+
+  private inferPassageAxis(
+    children: HTMLCollection,
+    metrics: ViewportMetrics,
+  ): PassageProgressionAxis | null {
+    let firstIndex = 0;
+    let firstRect: DOMRect | null = null;
+    while (firstIndex < children.length) {
+      firstRect = readNonEmptyBoundingRect(children[firstIndex]!);
+      if (firstRect !== null) break;
+      firstIndex += 1;
+    }
+    if (firstRect === null) return null;
+
+    let lastIndex = children.length - 1;
+    let lastRect: DOMRect | null = null;
+    while (lastIndex > firstIndex) {
+      lastRect = readNonEmptyBoundingRect(children[lastIndex]!);
+      if (lastRect !== null) break;
+      lastIndex -= 1;
+    }
+    if (lastRect === null) return null;
+
+    const dx = lastRect.left - firstRect.left;
+    const dy = lastRect.top - firstRect.top;
+    const horizontalViewports = Math.abs(dx) / metrics.viewportWidth;
+    const verticalViewports =
+      metrics.viewportHeight > 0 ? Math.abs(dy) / metrics.viewportHeight : 0;
+
+    if (horizontalViewports >= 1 && horizontalViewports >= verticalViewports) {
+      return dx >= 0 ? 'ltr' : 'rtl';
+    }
+    if (verticalViewports >= 1 && dy > 0) {
+      return 'vertical';
+    }
+    return null;
+  }
+
+  private findPassageStartIndex(
+    children: HTMLCollection,
+    metrics: ViewportMetrics,
+    axis: PassageProgressionAxis,
+  ): number {
+    let low = 0;
+    let high = children.length - 1;
+    while (low <= high) {
+      const mid = (low + high) >>> 1;
+      const midRect = readNonEmptyBoundingRect(children[mid]!);
+      if (midRect !== null) {
+        const { end, span } = this.projectRectOnAxis(midRect, metrics, axis);
+        if (end >= -span) {
+          high = mid - 1;
+        } else {
+          low = mid + 1;
+        }
+        continue;
+      }
+
+      let probeLeft = mid - 1;
+      let leftRect: DOMRect | null = null;
+      while (probeLeft >= low) {
+        leftRect = readNonEmptyBoundingRect(children[probeLeft]!);
+        if (leftRect !== null) break;
+        probeLeft -= 1;
+      }
+      if (leftRect !== null) {
+        const { end, span } = this.projectRectOnAxis(leftRect, metrics, axis);
+        if (end >= -span) {
+          high = probeLeft - 1;
+          continue;
+        }
+      }
+
+      let probeRight = mid + 1;
+      let rightRect: DOMRect | null = null;
+      while (probeRight <= high) {
+        rightRect = readNonEmptyBoundingRect(children[probeRight]!);
+        if (rightRect !== null) break;
+        probeRight += 1;
+      }
+      if (rightRect !== null) {
+        const { end, span } = this.projectRectOnAxis(rightRect, metrics, axis);
+        if (end < -span) {
+          low = probeRight + 1;
+          continue;
+        }
+      }
+
+      return probeLeft >= low ? probeLeft + 1 : low;
+    }
+    return low;
+  }
+
+  private collectVisiblePassagesInContainer(
+    container: Element,
+    contents: Contents,
+    metrics: ViewportMetrics | null,
+    pageRange: Range | null,
+    seenCfis: Set<string>,
+    passages: ReaderSelection[],
+  ): void {
+    if (metrics === null) {
+      for (
+        let child = container.firstElementChild;
+        child !== null;
+        child = child.nextElementSibling
+      ) {
+        this.visitPassageCandidate(child, null, contents, null, pageRange, seenCfis, passages);
+      }
+      return;
+    }
+
+    const children = container.children;
+    const axis =
+      children.length > PASSAGE_BINARY_SEARCH_THRESHOLD
+        ? this.inferPassageAxis(children, metrics)
+        : null;
+
+    if (axis === null) {
+      for (let index = 0; index < children.length; index += 1) {
+        this.visitPassageCandidate(
+          children[index]!,
+          undefined,
+          contents,
+          metrics,
+          null,
+          seenCfis,
+          passages,
+        );
+      }
+      return;
+    }
+
+    const startIndex = this.findPassageStartIndex(children, metrics, axis);
+    let offscreenPastSpan = 0;
+    for (let index = startIndex; index < children.length; index += 1) {
+      const child = children[index]!;
+      const rect = readNonEmptyBoundingRect(child);
+      this.visitPassageCandidate(child, rect, contents, metrics, null, seenCfis, passages);
+      if (rect !== null) {
+        const { start, span } = this.projectRectOnAxis(rect, metrics, axis);
+        if (start >= 2 * span && !this.isRectVisibleInViewport(rect, metrics)) {
+          offscreenPastSpan += 1;
+          if (offscreenPastSpan >= PASSAGE_OFFSCREEN_STOP_COUNT) break;
+        } else {
+          offscreenPastSpan = 0;
+        }
+      }
+    }
+  }
+
+  private visitPassageCandidate(
+    element: Element,
+    precomputedRect: DOMRect | null | undefined,
+    contents: Contents,
+    metrics: ViewportMetrics | null,
+    pageRange: Range | null,
+    seenCfis: Set<string>,
+    passages: ReaderSelection[],
+  ): void {
+    if (isPassageBlockElement(element) && !hasDescendantPassageBlock(element)) {
+      if (metrics !== null) {
+        const rect =
+          precomputedRect === undefined ? readNonEmptyBoundingRect(element) : precomputedRect;
+        if (rect !== null && !this.isRectVisibleInViewport(rect, metrics)) return;
+        if (!this.isElementVisibleInViewport(element, contents, metrics)) return;
+      } else if (pageRange && typeof pageRange.intersectsNode === 'function') {
+        try {
+          if (!pageRange.intersectsNode(element)) return;
+        } catch {
+          // Fall through when range belongs to another document.
+        }
+      }
+      this.appendPassageForBlock(element, contents, seenCfis, passages);
+      return;
+    }
+    if (element.firstElementChild !== null) {
+      this.collectVisiblePassagesInContainer(
+        element,
+        contents,
+        metrics,
+        pageRange,
+        seenCfis,
+        passages,
+      );
+    }
+  }
+
+  private appendPassageForBlock(
+    block: Element,
+    contents: Contents,
+    seenCfis: Set<string>,
+    passages: ReaderSelection[],
+  ): void {
+    const doc = contents.document;
+    if (!doc) return;
+    const text = normalizePassageText(block.textContent ?? '');
+    if (!text) return;
+    try {
+      const range = doc.createRange();
+      range.selectNodeContents(block);
+      const cfi = contents.cfiFromRange(range);
+      if (cfi && !seenCfis.has(cfi)) {
+        seenCfis.add(cfi);
+        passages.push({ cfi, text });
+      }
+    } catch {
+      // Skip blocks whose CFI range cannot be computed while unloading.
+    }
   }
 
   private resolveSingleCfiRange(cfi: string, contents?: Contents): Range | null {
