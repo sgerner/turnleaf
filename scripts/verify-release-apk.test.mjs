@@ -853,6 +853,9 @@ describe('Android release APK verification', () => {
       'version_name: ${{ steps.release_version.outputs.version_name }}',
     );
     expect(buildSection).toContain('apk_sha256: ${{ steps.stage_release.outputs.apk_sha256 }}');
+    expect(buildSection).toContain(
+      'bundle_sha256: ${{ steps.stage_bundle.outputs.bundle_sha256 }}',
+    );
     expect(buildSection).toContain('notes_sha256: ${{ steps.stage_release.outputs.notes_sha256 }}');
     expect(buildSection).toContain(
       'min_sdk_version: ${{ steps.stage_release.outputs.min_sdk_version }}',
@@ -885,9 +888,10 @@ describe('Android release APK verification', () => {
     expect(buildSteps[preSigningMasterCheckIndex].body).toContain(
       'CURRENT_MASTER="$(gh api "repos/${GITHUB_REPOSITORY}/git/ref/heads/master" --jq \'.object.sha\')"',
     );
-    expect(buildStepNames.slice(-3)).toEqual([
+    expect(buildStepNames.slice(-4)).toEqual([
       'Stage release artifacts and notes',
       'Attest release APK build provenance',
+      'Stage provenance attestation bundle',
       'Upload release artifacts',
     ]);
     const stageReleaseStep = buildSteps.find(
@@ -911,9 +915,7 @@ describe('Android release APK verification', () => {
       ).toContain("steps.release_preflight.outputs.already_released != 'true'");
     }
 
-    expect(publishSection).toContain(
-      "if: needs.build-release-apk.outputs.already_released != 'true'",
-    );
+    expect(publishSection).toContain("needs.build-release-apk.outputs.already_released != 'true'");
     expect(publishSection).toContain('contents: write');
     expect(publishSection).toContain('attestations: read');
 
