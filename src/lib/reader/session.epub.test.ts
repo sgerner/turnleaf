@@ -11,6 +11,7 @@ import {
   TOC_OVERSCAN_ROWS,
   getRenderedTocIndices,
   indexToc,
+  resolveActiveTocIndex,
   sectionLabelForHref,
   tocRowHeightFor,
 } from './toc';
@@ -46,6 +47,8 @@ import {
   sanitizeEpubDocument,
   type ReaderSelection,
 } from './session';
+
+const PASSAGE_BLOCK_SELECTOR = 'p, li, blockquote, pre, h1, h2, h3, h4, h5, h6, dt, dd, figcaption';
 
 const {
   book: mockBook,
@@ -303,6 +306,55 @@ describe('ReaderSession', () => {
       expect(cssomStyle.sheet?.cssRules.length).toBe(1);
     } finally {
       frame.remove();
+    }
+  });
+
+  it('applies current reader CSS at serialization without changing passage anchors', async () => {
+    const chapter = new DOMParser().parseFromString(
+      '<html xmlns="http://www.w3.org/1999/xhtml"><head></head><body><p id="epubjs-inserted-css-turnleaf">Original passage</p></body></html>',
+      'application/xhtml+xml',
+    );
+    const section = {
+      href: 'first.xhtml',
+      index: 0,
+      document: chapter,
+      contents: chapter.documentElement,
+      hooks: mockBook.spine.hooks,
+      async load() {
+        await mockBook.spine.hooks.content.trigger(chapter, section);
+        return chapter.documentElement;
+      },
+      render: async () => '',
+    };
+    mockBook.spine.sections = [section];
+    Object.defineProperty(mockBook.spine, 'spineItems', { value: [section], configurable: true });
+    const session = new ReaderSession('book.epub');
+
+    try {
+      await session.open(
+        document.createElement('div'),
+        null,
+        null,
+        null,
+        defaultAppearance,
+        vi.fn(),
+        vi.fn(),
+      );
+      expect(session.spineHrefs()).toEqual(['first.xhtml']);
+      expect(chapter.querySelector('head style')).toBeNull();
+      const initial = await section.render();
+      expect(initial).toContain(`font-size: ${defaultAppearance.fontSize}px !important;`);
+      expect(chapter.querySelector('body p')?.textContent).toBe('Original passage');
+
+      const nextSize = defaultAppearance.fontSize + 6;
+      session.applyAppearance({ ...defaultAppearance, fontSize: nextSize });
+      const updated = await section.render();
+      expect(updated).toContain(`font-size: ${nextSize}px !important;`);
+      expect(chapter.querySelectorAll('head style#epubjs-inserted-css-turnleaf')).toHaveLength(1);
+      expect(chapter.querySelector('body p')?.textContent).toBe('Original passage');
+    } finally {
+      session.destroy();
+      Reflect.deleteProperty(mockBook.spine, 'spineItems');
     }
   });
 
@@ -933,7 +985,7 @@ describe('ReaderSession', () => {
     ]);
     expect(docQsaSpy).not.toHaveBeenCalled();
     expect(bodyQsaSpy).not.toHaveBeenCalled();
-    expect(elementQsSpy).not.toHaveBeenCalled();
+    expect(elementQsSpy).not.toHaveBeenCalledWith(PASSAGE_BLOCK_SELECTOR);
     expect(clientRectCalls).toBe(7);
 
     elementQsSpy.mockRestore();
@@ -964,13 +1016,84 @@ describe('ReaderSession', () => {
       { cfi: 'cfi:Term', text: 'Term' },
       { cfi: 'cfi:XHTML definition', text: 'XHTML definition' },
     ]);
-    expect(xhtmlQsSpy).not.toHaveBeenCalled();
+    expect(xhtmlQsSpy).not.toHaveBeenCalledWith(PASSAGE_BLOCK_SELECTOR);
     xhtmlQsSpy.mockRestore();
 
     session.destroy();
   });
 
-  it('infers RTL, vertical-rl, vertical-lr, and vertical-scroll axes and preserves fallback chapters without selector queries', async () => {
+  it('includes visible grid items after offscreen DOM siblings', async () => {
+    const session = new ReaderSession('book.epub');
+    const viewport = document.createElement('div');
+    const container = document.createElement('div');
+    container.className = 'epub-container';
+    const frame = document.createElement('iframe');
+    container.append(frame);
+    viewport.append(container);
+    vi.spyOn(viewport, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 300, 400));
+    vi.spyOn(container, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 300, 400));
+    vi.spyOn(frame, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 300, 400));
+
+    await session.open(viewport, null, null, null, defaultAppearance, vi.fn(), vi.fn());
+    const prepareContents = mockRendition.hooks.content.register.mock.calls[0]?.[0];
+    const relocated = getRenditionListener('relocated');
+    const doc = document.implementation.createHTMLDocument('reordered-grid');
+    const grid = doc.createElement('div');
+    // Grid order can place a later DOM sibling in the active viewport.
+    grid.style.display = 'grid';
+    let clientRectCalls = 0;
+
+    for (let index = 0; index < 40; index += 1) {
+      const block = doc.createElement('p');
+      block.textContent = `Grid passage ${index}`;
+      block.style.order = String(index === 5 ? -1 : index);
+      const rect =
+        index === 0 || index === 5
+          ? new DOMRect(20, 40, 240, 30)
+          : new DOMRect(index === 39 ? 6000 : 600, 40, 240, 30);
+      vi.spyOn(block, 'getBoundingClientRect').mockReturnValue(rect);
+      vi.spyOn(block, 'getClientRects').mockImplementation(() => {
+        clientRectCalls += 1;
+        return [rect] as unknown as DOMRectList;
+      });
+      grid.append(block);
+    }
+    doc.body.append(grid);
+
+    await prepareContents({
+      window: { frameElement: frame },
+      document: doc,
+      sectionIndex: 0,
+      cfiFromRange: (range: Range) => `cfi:${range.toString().trim()}`,
+    });
+    relocated({
+      start: {
+        href: 'first.xhtml',
+        index: 0,
+        cfi: 'epubcfi(/6/2!/4/2/1:0)',
+        displayed: { page: 1, total: 1 },
+      },
+    });
+
+    const qsaSpy = vi.spyOn(doc.body, 'querySelectorAll');
+    const qsSpy = vi.spyOn(
+      doc.defaultView?.Element.prototype ?? Element.prototype,
+      'querySelector',
+    );
+    expect(session.getVisiblePassages()).toEqual([
+      { cfi: 'cfi:Grid passage 0', text: 'Grid passage 0' },
+      { cfi: 'cfi:Grid passage 5', text: 'Grid passage 5' },
+    ]);
+    expect(clientRectCalls).toBe(2);
+    expect(qsaSpy).not.toHaveBeenCalled();
+    expect(qsSpy).not.toHaveBeenCalledWith(PASSAGE_BLOCK_SELECTOR);
+    qsaSpy.mockRestore();
+    qsSpy.mockRestore();
+
+    session.destroy();
+  });
+
+  it('collects visible passages in RTL, vertical, and fallback layouts without selector queries', async () => {
     const session = new ReaderSession('book.epub');
     const viewport = document.createElement('div');
     const container = document.createElement('div');
@@ -1069,7 +1192,7 @@ describe('ReaderSession', () => {
       const qsaSpy = vi.spyOn(doc.body, 'querySelectorAll');
       const actual = session.getVisiblePassages();
       expect(actual).toEqual(expected);
-      expect(qsSpy).not.toHaveBeenCalled();
+      expect(qsSpy).not.toHaveBeenCalledWith(PASSAGE_BLOCK_SELECTOR);
       expect(qsaSpy).not.toHaveBeenCalled();
       if (mode !== 'jsdom-zero-bbox') {
         expect(clientRectCalls).toBe(expected.length);
@@ -1122,7 +1245,7 @@ describe('ReaderSession', () => {
     expect(session.getVisiblePassages()).toEqual([
       { cfi: 'cfi:Second fallback block', text: 'Second fallback block' },
     ]);
-    expect(fallbackQsSpy).not.toHaveBeenCalled();
+    expect(fallbackQsSpy).not.toHaveBeenCalledWith(PASSAGE_BLOCK_SELECTOR);
     expect(fallbackQsaSpy).not.toHaveBeenCalled();
     fallbackQsSpy.mockRestore();
 
@@ -1256,6 +1379,282 @@ describe('ReaderSession', () => {
     expect(rendered.at(-1)).toBe(window.endIndex - 1);
     expect(rendered).toContain(activeRow);
     expect(rendered.length).toBeLessThan(25);
+    session.destroy();
+  });
+
+  it('reports passedAnchors across multi-anchor pages, visible end-range headings, CFI step IDs, front matter, and split continuations', async () => {
+    mockBook.spine.sections = [
+      { href: 'Text/cover.xhtml', index: 0 },
+      { href: 'Text/omnibus.xhtml', index: 1 },
+      { href: 'Text/omnibus_split_001.xhtml', index: 2 },
+    ];
+    mockBook.packaging = { navPath: 'Text/nav.xhtml', ncxPath: false };
+    mockBook.navigation.toc = [
+      {
+        label: 'Part One',
+        href: 'omnibus.xhtml#part-1',
+        subitems: [
+          { label: 'Chapter One', href: 'omnibus.xhtml#ch-1' },
+          { label: 'Chapter Two', href: 'omnibus.xhtml#ch-2' },
+        ],
+      },
+    ];
+
+    const onLocation = vi.fn();
+    const session = new ReaderSession('book.epub');
+    const viewport = document.createElement('div');
+    const container = document.createElement('div');
+    container.className = 'epub-container';
+    const frame = document.createElement('iframe');
+    container.append(frame);
+    viewport.append(container);
+    vi.spyOn(viewport, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 300, 400));
+    vi.spyOn(container, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 300, 400));
+    vi.spyOn(frame, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 900, 400));
+
+    await session.open(viewport, null, null, null, defaultAppearance, onLocation, vi.fn());
+    expect(session.spineHrefs()).toEqual([
+      'Text/cover.xhtml',
+      'Text/omnibus.xhtml',
+      'Text/omnibus_split_001.xhtml',
+    ]);
+
+    const indexed = indexToc(session.tableOfContents());
+    const prepareContents = mockRendition.hooks.content.register.mock.calls[0]?.[0];
+    const relocated = getRenditionListener('relocated');
+
+    const doc = document.implementation.createHTMLDocument('omnibus');
+    doc.body.innerHTML = [
+      '<p id="front-epigraph">Front-matter epigraph before any heading</p>',
+      '<p id="page-lead">Lead-in line above first heading</p>',
+      '<h1 id="part-1">Part One</h1>',
+      '<p id="p-part">Opening paragraph</p>',
+      '<h2 id="ch-1">Chapter One</h2>',
+      '<p id="p-ch1">Chapter one body</p>',
+      '<h2 id="ch-2">Chapter Two</h2>',
+      '<p id="p-ch2">Chapter two body</p>',
+    ].join('');
+
+    const ch1Heading = doc.getElementById('ch-1')!;
+    const ch2Heading = doc.getElementById('ch-2')!;
+    const partHeading = doc.getElementById('part-1')!;
+    vi.spyOn(partHeading, 'getClientRects').mockReturnValue([
+      new DOMRect(20, 60, 240, 32),
+    ] as unknown as DOMRectList);
+    // ch-1 and ch-2 start in later off-screen paginated columns (x > 300 viewport width)
+    const ch1RectSpy = vi
+      .spyOn(ch1Heading, 'getClientRects')
+      .mockReturnValue([new DOMRect(340, 20, 240, 32)] as unknown as DOMRectList);
+    const ch2RectSpy = vi
+      .spyOn(ch2Heading, 'getClientRects')
+      .mockReturnValue([new DOMRect(640, 180, 240, 32)] as unknown as DOMRectList);
+
+    const rangeMap = new Map<string, Range>();
+    const registerNodeStartRange = (cfi: string, id: string) => {
+      const el = doc.getElementById(id)!;
+      const range = doc.createRange();
+      range.selectNodeContents(el);
+      rangeMap.set(cfi, range);
+    };
+    registerNodeStartRange('cfi:epigraph', 'front-epigraph');
+    registerNodeStartRange('cfi:lead', 'page-lead');
+    registerNodeStartRange('cfi:p-part', 'p-part');
+    registerNodeStartRange('cfi:p-ch1', 'p-ch1');
+    registerNodeStartRange('cfi:p-ch2', 'p-ch2');
+
+    await prepareContents({
+      window: { frameElement: frame },
+      document: doc,
+      sectionIndex: 1,
+      range: (cfi: string) => rangeMap.get(cfi) ?? null,
+    });
+
+    // 1. Front-matter section before omnibus.xhtml resolves to -1
+    relocated({
+      start: {
+        href: 'Text/cover.xhtml',
+        index: 0,
+        cfi: 'epubcfi(/6/2!/4/2/1:0)',
+        displayed: { page: 1, total: 1 },
+      },
+    });
+    const coverLoc = onLocation.mock.calls.at(-1)?.[0];
+    expect(coverLoc.href).toBe('Text/cover.xhtml');
+    expect(
+      resolveActiveTocIndex(indexed, {
+        href: coverLoc.href,
+        spineIndex: coverLoc.spineIndex,
+        passedAnchors: coverLoc.passedAnchors,
+        spineHrefs: session.spineHrefs(),
+      }),
+    ).toBe(-1);
+
+    // 2. Front-matter page inside omnibus.xhtml before #part-1 reports passedAnchors: [] -> -1
+    relocated({
+      start: {
+        href: 'Text/omnibus.xhtml',
+        index: 1,
+        cfi: 'cfi:epigraph',
+        displayed: { page: 1, total: 5 },
+      },
+      end: {
+        href: 'Text/omnibus.xhtml',
+        index: 1,
+        cfi: 'cfi:lead',
+        displayed: { page: 1, total: 5 },
+      },
+    });
+    const preHeadingLoc = onLocation.mock.calls.at(-1)?.[0];
+    expect(preHeadingLoc.href).toBe('Text/omnibus.xhtml');
+    expect(preHeadingLoc.passedAnchors).toEqual([]);
+    expect(
+      resolveActiveTocIndex(indexed, {
+        href: preHeadingLoc.href,
+        spineIndex: preHeadingLoc.spineIndex,
+        passedAnchors: preHeadingLoc.passedAnchors,
+        spineHrefs: session.spineHrefs(),
+      }),
+    ).toBe(-1);
+
+    // 3. start.cfi precedes #part-1 on the same page while end.cfi spans into #p-ch1 (with #ch-1 off-screen)
+    relocated({
+      start: {
+        href: 'Text/omnibus.xhtml',
+        index: 1,
+        cfi: 'cfi:lead',
+        displayed: { page: 2, total: 5 },
+      },
+      end: {
+        href: 'Text/omnibus.xhtml',
+        index: 1,
+        cfi: 'cfi:p-ch1',
+        displayed: { page: 2, total: 5 },
+      },
+    });
+    const leadLoc = onLocation.mock.calls.at(-1)?.[0];
+    expect(leadLoc.passedAnchors).toEqual(['part-1']);
+    expect(
+      resolveActiveTocIndex(indexed, {
+        href: leadLoc.href,
+        spineIndex: leadLoc.spineIndex,
+        passedAnchors: leadLoc.passedAnchors,
+        spineHrefs: session.spineHrefs(),
+      }),
+    ).toBe(0);
+
+    // 4. Advancing into Chapter One body reports ['part-1', 'ch-1'] via compareDocumentPosition
+    vi.spyOn(partHeading, 'getClientRects').mockReturnValue([
+      new DOMRect(-280, 60, 240, 32),
+    ] as unknown as DOMRectList);
+    ch1RectSpy.mockReturnValue([new DOMRect(-280, 20, 240, 32)] as unknown as DOMRectList);
+    relocated({
+      start: {
+        href: 'Text/omnibus.xhtml',
+        index: 1,
+        cfi: 'cfi:p-ch1',
+        displayed: { page: 3, total: 5 },
+      },
+    });
+    const ch1Loc = onLocation.mock.calls.at(-1)?.[0];
+    expect(ch1Loc.passedAnchors).toEqual(['part-1', 'ch-1']);
+    expect(
+      resolveActiveTocIndex(indexed, {
+        href: ch1Loc.href,
+        spineIndex: ch1Loc.spineIndex,
+        passedAnchors: ch1Loc.passedAnchors,
+        spineHrefs: session.spineHrefs(),
+      }),
+    ).toBe(1);
+
+    // 4b. Mid-section column starting in trailing Chapter One text where #ch-2 is visible lower on the same page
+    ch2RectSpy.mockReturnValue([new DOMRect(20, 180, 240, 32)] as unknown as DOMRectList);
+    relocated({
+      start: {
+        href: 'Text/omnibus.xhtml',
+        index: 1,
+        cfi: 'cfi:p-ch1',
+        displayed: { page: 4, total: 5 },
+      },
+      end: {
+        href: 'Text/omnibus.xhtml',
+        index: 1,
+        cfi: 'cfi:p-ch2',
+        displayed: { page: 4, total: 5 },
+      },
+    });
+    const midColumnCh2Loc = onLocation.mock.calls.at(-1)?.[0];
+    expect(midColumnCh2Loc.passedAnchors).toEqual(['part-1', 'ch-1', 'ch-2']);
+    expect(
+      resolveActiveTocIndex(indexed, {
+        href: midColumnCh2Loc.href,
+        spineIndex: midColumnCh2Loc.spineIndex,
+        passedAnchors: midColumnCh2Loc.passedAnchors,
+        spineHrefs: session.spineHrefs(),
+      }),
+    ).toBe(2);
+
+    // 4c. Single-page multi-anchor column where #ch-1 is visible at the top keeps #ch-1 as start anchor
+    ch1RectSpy.mockReturnValue([new DOMRect(20, 20, 240, 32)] as unknown as DOMRectList);
+    registerNodeStartRange('cfi:h-ch1', 'ch-1');
+    relocated({
+      start: {
+        href: 'Text/omnibus.xhtml',
+        index: 1,
+        cfi: 'cfi:h-ch1',
+        displayed: { page: 4, total: 5 },
+      },
+      end: {
+        href: 'Text/omnibus.xhtml',
+        index: 1,
+        cfi: 'cfi:p-ch2',
+        displayed: { page: 4, total: 5 },
+      },
+    });
+    const singlePageMultiAnchorLoc = onLocation.mock.calls.at(-1)?.[0];
+    expect(singlePageMultiAnchorLoc.passedAnchors).toEqual(['part-1', 'ch-1']);
+
+    // 5. Fallback to CFI step IDs when range lookup returns null
+    relocated({
+      start: {
+        href: 'Text/omnibus.xhtml',
+        index: 1,
+        cfi: 'epubcfi(/6/4!/4/14[ch-2]/1:0)',
+        displayed: { page: 4, total: 5 },
+      },
+    });
+    const cfiStepLoc = onLocation.mock.calls.at(-1)?.[0];
+    expect(cfiStepLoc.passedAnchors).toEqual(['part-1', 'ch-1', 'ch-2']);
+    expect(
+      resolveActiveTocIndex(indexed, {
+        href: cfiStepLoc.href,
+        spineIndex: cfiStepLoc.spineIndex,
+        passedAnchors: cfiStepLoc.passedAnchors,
+        spineHrefs: session.spineHrefs(),
+      }),
+    ).toBe(2);
+
+    // 6. Split continuation section omnibus_split_001.xhtml walks backward to Chapter Two
+    relocated({
+      start: {
+        href: 'Text/omnibus_split_001.xhtml',
+        index: 2,
+        cfi: 'epubcfi(/6/6!/4/2/1:0)',
+        displayed: { page: 1, total: 2 },
+      },
+    });
+    const splitLoc = onLocation.mock.calls.at(-1)?.[0];
+    expect(
+      resolveActiveTocIndex(indexed, {
+        href: splitLoc.href,
+        spineIndex: splitLoc.spineIndex,
+        passedAnchors: splitLoc.passedAnchors,
+        spineHrefs: session.spineHrefs(),
+      }),
+    ).toBe(2);
+    expect(
+      sectionLabelForHref(indexed.labels, splitLoc.href, splitLoc.spineIndex, session.spineHrefs()),
+    ).toBe('Part One');
+
     session.destroy();
   });
 
