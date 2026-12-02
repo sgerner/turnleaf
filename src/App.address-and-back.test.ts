@@ -1024,11 +1024,7 @@ describe('Onboarding, inline Settings address editing, OPDS paste, and Android B
     };
     expect(reconnectedServer.baseUrl).toBe('https://reconnected.example.com');
     expect(reconnectedServer.id).not.toBe('primary');
-    expect(syncMocks.flushProgress).toHaveBeenCalledWith(
-      expect.anything(),
-      reconnectedServer.id,
-      expect.any(AbortSignal),
-    );
+    expect(syncMocks.flushProgress).toHaveBeenCalledWith(expect.anything(), reconnectedServer.id);
     expect(fetch).toHaveBeenCalledWith(
       'https://reconnected.example.com/api/Series/v2?PageNumber=1&PageSize=500',
       expect.objectContaining({
@@ -1444,11 +1440,7 @@ describe('Onboarding, inline Settings address editing, OPDS paste, and Android B
     await settle();
     expect(persistedServer.id).toBe('primary');
     expect(persistedPrefs.has('pendingServerIdentityGate')).toBe(false);
-    expect(syncMocks.flushProgress).toHaveBeenCalledWith(
-      expect.anything(),
-      'primary',
-      expect.any(AbortSignal),
-    );
+    expect(syncMocks.flushProgress).toHaveBeenCalledWith(expect.anything(), 'primary');
 
     // 2. Second address update + restart where post-restart account identity differs rotates namespace
     target.querySelector<HTMLButtonElement>('[aria-label="Open settings"]')!.click();
@@ -1487,11 +1479,7 @@ describe('Onboarding, inline Settings address editing, OPDS paste, and Android B
 
     expect(persistedServer.id).not.toBe('primary');
     expect(persistedPrefs.has('pendingServerIdentityGate')).toBe(false);
-    expect(syncMocks.flushProgress).not.toHaveBeenCalledWith(
-      expect.anything(),
-      'primary',
-      expect.any(AbortSignal),
-    );
+    expect(syncMocks.flushProgress).not.toHaveBeenCalledWith(expect.anything(), 'primary');
     expect(mocks.clearDownloadedBooks).toHaveBeenCalledWith({
       serverId: 'primary',
       trackedPaths: ['books/primary-1-10.epub'],
@@ -1614,11 +1602,7 @@ describe('Onboarding, inline Settings address editing, OPDS paste, and Android B
       serverId: 'primary',
       trackedPaths: ['books/primary-1-10.epub'],
     });
-    expect(syncMocks.flushProgress).not.toHaveBeenCalledWith(
-      expect.anything(),
-      'primary',
-      expect.any(AbortSignal),
-    );
+    expect(syncMocks.flushProgress).not.toHaveBeenCalledWith(expect.anything(), 'primary');
   });
 
   it('blocks inline Settings server address probes when offline without sending authenticated requests', async () => {
@@ -1829,11 +1813,7 @@ describe('Onboarding, inline Settings address editing, OPDS paste, and Android B
     });
     await settle();
     expect(mocks.saveLocalProgress).not.toHaveBeenCalled();
-    expect(syncMocks.flushProgress).not.toHaveBeenCalledWith(
-      expect.anything(),
-      'primary',
-      expect.any(AbortSignal),
-    );
+    expect(syncMocks.flushProgress).not.toHaveBeenCalledWith(expect.anything(), 'primary');
 
     // Overlapping Change #2 -> https://server-b.example.com while serverA's post-rotate refresh is still suspended
     expect(releaseServerARefresh).toBeDefined();
