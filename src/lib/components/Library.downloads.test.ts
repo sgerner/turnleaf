@@ -223,6 +223,7 @@ function makeBook(overrides: Partial<BookRecord> = {}): BookRecord {
 
 import { KavitaClient } from '../kavita/client';
 import { clearDiagnostics, exportDiagnostics } from '../diagnostics/log';
+import { createBackButtonStack } from '../native/back-button';
 import Library from './Library.svelte';
 
 async function flushAsync(turns = 6): Promise<void> {
@@ -235,7 +236,7 @@ async function flushAsync(turns = 6): Promise<void> {
 describe('Library abortable downloads, card cancel, sticky tray, and modal guards', () => {
   let target: HTMLDivElement;
   let component: Record<string, unknown> | null = null;
-  let onChangeServerAddress = vi.fn();
+  let onServerChange = vi.fn();
 
   beforeEach(async () => {
     vi.restoreAllMocks();
@@ -252,7 +253,7 @@ describe('Library abortable downloads, card cancel, sticky tray, and modal guard
     }));
     exitAppMock.mockReset().mockResolvedValue(undefined);
     netState.connected = true;
-    onChangeServerAddress = vi.fn();
+    onServerChange = vi.fn();
     vi.stubGlobal('localStorage', new MemoryStorage());
     Element.prototype.animate ??= () => {
       let canceled = false;
@@ -353,6 +354,14 @@ describe('Library abortable downloads, card cancel, sticky tray, and modal guard
   });
 
   async function mountLibrary(): Promise<void> {
+    const backStack = createBackButtonStack({
+      exitApp: () => {
+        void exitAppMock();
+      },
+    });
+    backListeners.add(() => {
+      backStack.dispatch();
+    });
     component = mount(Library, {
       target,
       props: {
@@ -363,8 +372,9 @@ describe('Library abortable downloads, card cancel, sticky tray, and modal guard
         onThemeChange: vi.fn(),
         onModeChange: vi.fn(),
         onApiKeyChange: vi.fn(),
+        onServerChange,
         onServerDeleted: vi.fn(),
-        onChangeServerAddress,
+        registerBackHandler: backStack.register,
       },
     });
     await flushAsync();
@@ -596,7 +606,8 @@ describe('Library abortable downloads, card cancel, sticky tray, and modal guard
     flushSync();
 
     expect(downloadCalls[0]!.signal?.aborted).toBe(true);
-    expect(onChangeServerAddress).toHaveBeenCalledOnce();
+    await flushAsync(2);
+    expect(target.querySelector('#settings-server-url')).not.toBeNull();
   });
 
   it('saves downloads finishing under Settings (z-50) or Book actions (z-40) without mounting Reader, and routes Back to Settings first', async () => {
