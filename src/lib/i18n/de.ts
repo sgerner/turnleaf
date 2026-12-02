@@ -17,6 +17,7 @@ export const de: PartialMessages = {
   // App shell, startup & release banner
   'app.openingAriaLabel': 'Turnleaf wird geöffnet',
   'app.openingLibrary': 'Bibliothek wird geöffnet…',
+  'app.startupErrorTitle': 'Turnleaf kann nicht geöffnet werden',
   'app.updateAvailable': 'Update verfügbar',
   'app.updateFoundAtStartup': 'Beim Start wurde eine neuere GitHub-Version gefunden.',
   'app.downloadApk': 'APK herunterladen',

@@ -15,6 +15,7 @@ export const en = {
   // App shell, startup & release banner
   'app.openingAriaLabel': 'Opening Turnleaf',
   'app.openingLibrary': 'Opening your library...',
+  'app.startupErrorTitle': 'Unable to open Turnleaf',
   'app.updateAvailable': 'Update available',
   'app.updateFoundAtStartup': 'A newer GitHub release was found at startup.',
   'app.downloadApk': 'Download APK',
