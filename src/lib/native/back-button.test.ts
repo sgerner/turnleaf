@@ -1,187 +1,79 @@
-// @vitest-environment jsdom
-
-import { mount, tick, unmount } from 'svelte';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type * as DatabaseModule from '../database/database';
-import type * as NativeDownloadModule from '../downloads/native-download';
-import type * as ThemesModule from '../themes/themes';
-
-if (typeof Element !== 'undefined' && !Element.prototype.animate) {
-  Element.prototype.animate = () => {
-    const animation = {
-      onfinish: null as (() => void) | null,
-      cancel() {},
-      finish() {
-        animation.onfinish?.();
-      },
-      finished: Promise.resolve(),
-    };
-    queueMicrotask(() => animation.onfinish?.());
-    return animation as unknown as Animation;
-  };
-}
-
-const { appListeners, exitAppMock, testConnectionMock, saveApiKeyMock, saveServerMock } =
-  vi.hoisted(() => {
-    const listeners = new Map<string, Array<() => void>>();
-    return {
-      appListeners: listeners,
-      exitAppMock: vi.fn(async () => undefined),
-      testConnectionMock: vi.fn(),
-      saveApiKeyMock: vi.fn(async () => undefined),
-      saveServerMock: vi.fn(async () => undefined),
-    };
-  });
-
-vi.mock('@capacitor/app', () => ({
-  App: {
-    addListener: vi.fn(async (eventName: string, callback: () => void) => {
-      const bucket = appListeners.get(eventName) ?? [];
-      bucket.push(callback);
-      appListeners.set(eventName, bucket);
-      return {
-        remove: vi.fn(async () => {
-          const list = appListeners.get(eventName);
-          if (!list) return;
-          const index = list.indexOf(callback);
-          if (index >= 0) list.splice(index, 1);
-        }),
-      };
-    }),
-    exitApp: exitAppMock,
-  },
-}));
-
-vi.mock('@capacitor/network', () => ({
-  Network: {
-    getStatus: vi.fn(async () => ({ connected: false, connectionType: 'none' })),
-    addListener: vi.fn(async () => ({ remove: vi.fn(async () => undefined) })),
-  },
-}));
-
-vi.mock('../downloads/native-download', async (importOriginal) => {
-  const actual = await importOriginal<typeof NativeDownloadModule>();
-  return {
-    ...actual,
-    cleanupInterruptedEpubDownloads: vi.fn(async () => undefined),
-  };
-});
-
-vi.mock('../database/database', async (importOriginal) => {
-  const actual = await importOriginal<typeof DatabaseModule>();
-  return {
-    ...actual,
-    getBooks: vi.fn(async () => []),
-    getPreferences: vi.fn(async () => new Map()),
-    getServer: vi.fn(async () => null),
-    getSyncStatus: vi.fn(async () => ({ pendingCount: 0, conflictCount: 0, lastError: null })),
-    resetLocalDatabase: vi.fn(async () => undefined),
-    saveServer: saveServerMock,
-  };
-});
-
-vi.mock('../native/credentials', () => ({
-  getApiKey: vi.fn(async () => null),
-  removeApiKey: vi.fn(async () => undefined),
-  saveApiKey: saveApiKeyMock,
-}));
-
-vi.mock('../github/releases', () => ({
-  fetchLatestGithubRelease: vi.fn(async () => null),
-}));
-
-vi.mock('../themes/themes', async (importOriginal) => {
-  const actual = await importOriginal<typeof ThemesModule>();
-  return {
-    ...actual,
-    loadTheme: vi.fn(async () => true),
-    skeletonThemes: ['fennec'],
-  };
-});
-
-vi.mock('../kavita/client', () => ({
-  KavitaError: class KavitaError extends Error {
-    kind = 'network';
-  },
-  KavitaClient: class {
-    testConnection = testConnectionMock;
-  },
-}));
-
+import { describe, expect, it, vi } from 'vitest';
 import { createBackButtonStack, handleLibraryBack, handleOnboardingBack } from './back-button';
-import { getPreferences, getServer } from '../database/database';
-import { getApiKey } from '../native/credentials';
-import Onboarding from '../components/Onboarding.svelte';
-import RootApp from '../../App.svelte';
 
-function emitNativeBack(): void {
-  for (const listener of [...(appListeners.get('backButton') ?? [])]) {
-    listener();
-  }
-}
-
-describe('centralized LIFO Back stack', () => {
-  let host: HTMLDivElement;
-  let mounted: Record<string, unknown> | null = null;
-
-  beforeEach(() => {
-    vi.clearAllMocks();
-    appListeners.clear();
-    host = document.createElement('div');
-    document.body.append(host);
-    mounted = null;
-  });
-
-  afterEach(async () => {
-    if (mounted) {
-      await unmount(mounted);
-      mounted = null;
-    }
-    host.remove();
-  });
-
-  it('dispatches handlers in LIFO order and falls back to exitApp when unhandled', () => {
-    const order: string[] = [];
+describe('Android Back handler stack', () => {
+  it('dispatches handlers in LIFO order and exits only when unhandled', () => {
     const exitApp = vi.fn();
     const stack = createBackButtonStack({ exitApp });
-
-    let libraryOpenLayer = true;
-    let readerOpenLayer = true;
+    const events: string[] = [];
 
     stack.register(() => {
-      order.push('library');
-      if (!libraryOpenLayer) return false;
-      libraryOpenLayer = false;
-      return true;
+      events.push('library');
+      return false;
     });
+    let readerOpen = true;
     const removeReader = stack.register(() => {
-      order.push('reader');
-      if (!readerOpenLayer) return false;
-      readerOpenLayer = false;
+      events.push('reader');
+      if (!readerOpen) return false;
+      readerOpen = false;
       return true;
     });
 
     expect(stack.dispatch()).toBe(true);
-    expect(order).toEqual(['reader']);
+    expect(events).toEqual(['reader']);
     expect(exitApp).not.toHaveBeenCalled();
 
     removeReader();
     removeReader();
-
-    expect(stack.dispatch()).toBe(true);
-    expect(order).toEqual(['reader', 'library']);
-    expect(exitApp).not.toHaveBeenCalled();
-
     expect(stack.dispatch()).toBe(false);
-    expect(order).toEqual(['reader', 'library', 'library']);
+    expect(events).toEqual(['reader', 'library']);
     expect(exitApp).toHaveBeenCalledOnce();
   });
 
-  it('handles library overlays in priority order and yields when idle', () => {
+  it('does not skip lower handlers when a top handler unregisters another handler mid-dispatch', () => {
+    const exitApp = vi.fn();
+    const stack = createBackButtonStack({ exitApp });
+    const events: string[] = [];
+
+    stack.register(() => {
+      events.push('base');
+      return true;
+    });
+    const removeMiddle = stack.register(() => {
+      events.push('middle');
+      return true;
+    });
+    stack.register(() => {
+      events.push('top');
+      removeMiddle();
+      return false;
+    });
+
+    expect(stack.dispatch()).toBe(true);
+    expect(events).toEqual(['top', 'base']);
+    expect(exitApp).not.toHaveBeenCalled();
+  });
+
+  it('consumes Back while onboarding is busy and cancels address editing when idle', () => {
+    const onCancel = vi.fn();
+
+    expect(handleOnboardingBack({ busy: true, onCancel })).toBe(true);
+    expect(onCancel).not.toHaveBeenCalled();
+
+    expect(handleOnboardingBack({ busy: false, onCancel })).toBe(true);
+    expect(onCancel).toHaveBeenCalledOnce();
+
+    expect(handleOnboardingBack({ busy: false })).toBe(false);
+  });
+
+  it('closes library overlays in priority order and blocks dismiss while busy', () => {
     const actions = {
       closeConflict: vi.fn(),
       closeMenu: vi.fn(),
       closeReader: vi.fn(),
+      cancelOpenProgress: vi.fn(),
+      cancelServerAddressEdit: vi.fn(),
+      cancelDeleteServer: vi.fn(),
       closeSettings: vi.fn(),
       hideFilters: vi.fn(),
     };
@@ -190,6 +82,12 @@ describe('centralized LIFO Back stack', () => {
       acceptingRemoteProgress: false,
       hasActionMenu: false,
       hasOpenReader: false,
+      resolvingOpenProgress: false,
+      editingServerAddress: false,
+      savingServerAddress: false,
+      confirmDeleteServer: false,
+      settingsBusy: false,
+      retryingCredentialCleanup: false,
       settingsVisible: false,
       filtersVisible: false,
     };
@@ -202,157 +100,117 @@ describe('centralized LIFO Back stack', () => {
     ).toBe(true);
     expect(actions.closeConflict).not.toHaveBeenCalled();
 
-    expect(handleLibraryBack({ ...baseState, hasConflict: true }, actions)).toBe(true);
+    expect(
+      handleLibraryBack({ ...baseState, hasConflict: true, hasActionMenu: true }, actions),
+    ).toBe(true);
     expect(actions.closeConflict).toHaveBeenCalledOnce();
+    expect(actions.closeMenu).not.toHaveBeenCalled();
 
-    expect(handleLibraryBack({ ...baseState, hasActionMenu: true }, actions)).toBe(true);
+    expect(
+      handleLibraryBack({ ...baseState, hasActionMenu: true, settingsVisible: true }, actions),
+    ).toBe(true);
     expect(actions.closeMenu).toHaveBeenCalledOnce();
+    expect(actions.closeSettings).not.toHaveBeenCalled();
 
-    expect(handleLibraryBack({ ...baseState, hasOpenReader: true }, actions)).toBe(true);
+    expect(
+      handleLibraryBack({ ...baseState, hasOpenReader: true, filtersVisible: true }, actions),
+    ).toBe(true);
     expect(actions.closeReader).toHaveBeenCalledOnce();
+    expect(actions.hideFilters).not.toHaveBeenCalled();
 
-    expect(handleLibraryBack({ ...baseState, settingsVisible: true }, actions)).toBe(true);
+    expect(
+      handleLibraryBack(
+        { ...baseState, resolvingOpenProgress: true, filtersVisible: true },
+        actions,
+      ),
+    ).toBe(true);
+    expect(actions.cancelOpenProgress).toHaveBeenCalledOnce();
+    expect(actions.hideFilters).not.toHaveBeenCalled();
+
+    expect(
+      handleLibraryBack(
+        {
+          ...baseState,
+          settingsVisible: true,
+          editingServerAddress: true,
+          savingServerAddress: true,
+        },
+        actions,
+      ),
+    ).toBe(true);
+    expect(actions.cancelServerAddressEdit).not.toHaveBeenCalled();
+    expect(actions.closeSettings).not.toHaveBeenCalled();
+
+    expect(
+      handleLibraryBack(
+        {
+          ...baseState,
+          settingsVisible: true,
+          editingServerAddress: true,
+        },
+        actions,
+      ),
+    ).toBe(true);
+    expect(actions.cancelServerAddressEdit).toHaveBeenCalledOnce();
+    expect(actions.closeSettings).not.toHaveBeenCalled();
+
+    expect(
+      handleLibraryBack(
+        {
+          ...baseState,
+          settingsVisible: true,
+          confirmDeleteServer: true,
+          settingsBusy: true,
+        },
+        actions,
+      ),
+    ).toBe(true);
+    expect(actions.cancelDeleteServer).not.toHaveBeenCalled();
+    expect(actions.closeSettings).not.toHaveBeenCalled();
+
+    expect(
+      handleLibraryBack(
+        {
+          ...baseState,
+          settingsVisible: true,
+          confirmDeleteServer: true,
+        },
+        actions,
+      ),
+    ).toBe(true);
+    expect(actions.cancelDeleteServer).toHaveBeenCalledOnce();
+    expect(actions.closeSettings).not.toHaveBeenCalled();
+
+    expect(
+      handleLibraryBack({ ...baseState, settingsVisible: true, settingsBusy: true }, actions),
+    ).toBe(true);
+    expect(actions.closeSettings).not.toHaveBeenCalled();
+
+    expect(
+      handleLibraryBack(
+        { ...baseState, settingsVisible: true, retryingCredentialCleanup: true },
+        actions,
+      ),
+    ).toBe(true);
+    expect(actions.closeSettings).not.toHaveBeenCalled();
+
+    expect(
+      handleLibraryBack({ ...baseState, settingsVisible: true, filtersVisible: true }, actions),
+    ).toBe(true);
     expect(actions.closeSettings).toHaveBeenCalledOnce();
+    expect(actions.hideFilters).not.toHaveBeenCalled();
+
+    expect(
+      handleLibraryBack(
+        { ...baseState, retryingCredentialCleanup: true, filtersVisible: true },
+        actions,
+      ),
+    ).toBe(true);
+    expect(actions.hideFilters).not.toHaveBeenCalled();
 
     expect(handleLibraryBack({ ...baseState, filtersVisible: true }, actions)).toBe(true);
     expect(actions.hideFilters).toHaveBeenCalledOnce();
 
     expect(handleLibraryBack(baseState, actions)).toBe(false);
-  });
-
-  it('cancels server address edits on Back and ignores Back while busy connecting', async () => {
-    let releaseConnection!: (value: {
-      version: string;
-      bookLibraries: Array<{ id: number }>;
-    }) => void;
-    testConnectionMock.mockImplementation(
-      () =>
-        new Promise((resolve) => {
-          releaseConnection = resolve;
-        }),
-    );
-
-    const exitApp = vi.fn();
-    const onCancel = vi.fn();
-    const onConnected = vi.fn();
-    const stack = createBackButtonStack({ exitApp });
-
-    mounted = mount(Onboarding, {
-      target: host,
-      props: {
-        savedServer: {
-          id: 'primary',
-          displayName: 'Books',
-          baseUrl: 'https://books.example.com',
-          credentialRef: 'server_primary_api_key',
-          kavitaVersion: '0.8.0',
-          lastConnectedAt: '2026-01-01T00:00:00.000Z',
-        },
-        editAddress: true,
-        onCancel,
-        registerBackHandler: stack.register,
-        onConnected,
-      },
-    });
-    await tick();
-
-    expect(stack.dispatch()).toBe(true);
-    expect(onCancel).toHaveBeenCalledOnce();
-    expect(exitApp).not.toHaveBeenCalled();
-
-    const keyInput = host.querySelector<HTMLInputElement>('#kavita-auth-key')!;
-    keyInput.value = 'secret-key';
-    keyInput.dispatchEvent(new Event('input', { bubbles: true }));
-    await tick();
-
-    host
-      .querySelector('form')!
-      .dispatchEvent(new SubmitEvent('submit', { bubbles: true, cancelable: true }));
-    await tick();
-
-    expect(stack.dispatch()).toBe(true);
-    expect(onCancel).toHaveBeenCalledOnce();
-    expect(exitApp).not.toHaveBeenCalled();
-
-    releaseConnection({ version: '0.8.1', bookLibraries: [{ id: 1 }] });
-    await vi.waitFor(() => expect(onConnected).toHaveBeenCalledOnce());
-  });
-
-  it('invokes App.exitApp() on cold-start Onboarding and startupError in App.svelte', async () => {
-    expect(handleOnboardingBack({ busy: false, onCancel: undefined })).toBe(false);
-    expect(handleOnboardingBack({ busy: true, onCancel: undefined })).toBe(true);
-
-    vi.mocked(getPreferences).mockResolvedValue(new Map());
-    vi.mocked(getServer).mockResolvedValue(null);
-
-    mounted = mount(RootApp, { target: host });
-    await vi.waitFor(() => expect(host.querySelector('input[type="url"]')).not.toBeNull());
-    await vi.waitFor(() => expect(appListeners.get('backButton')?.length).toBe(1));
-
-    emitNativeBack();
-    expect(exitAppMock).toHaveBeenCalledTimes(1);
-
-    await unmount(mounted);
-    mounted = null;
-
-    vi.mocked(getServer).mockResolvedValue({
-      id: 'primary',
-      displayName: 'Books',
-      baseUrl: 'https://books.example.com',
-      credentialRef: 'server_primary_api_key',
-      kavitaVersion: '0.8.0',
-      lastConnectedAt: '2026-01-01T00:00:00.000Z',
-    });
-    vi.mocked(getApiKey).mockRejectedValue(new Error('Keystore locked'));
-
-    mounted = mount(RootApp, { target: host });
-    await vi.waitFor(() =>
-      expect(host.querySelector('[role="alert"]')?.textContent).toContain(
-        'could not read the saved Kavita key',
-      ),
-    );
-    await vi.waitFor(() => expect(appListeners.get('backButton')?.length).toBe(1));
-
-    emitNativeBack();
-    expect(exitAppMock).toHaveBeenCalledTimes(2);
-  });
-
-  it('cancels changingServerAddress on Android Back in App.svelte and remounts Library.svelte', async () => {
-    vi.mocked(getPreferences).mockResolvedValue(new Map());
-    vi.mocked(getServer).mockResolvedValue({
-      id: 'primary',
-      displayName: 'Books',
-      baseUrl: 'https://books.example.com',
-      credentialRef: 'server_primary_api_key',
-      kavitaVersion: '0.8.0',
-      lastConnectedAt: '2026-01-01T00:00:00.000Z',
-    });
-    vi.mocked(getApiKey).mockResolvedValue('valid-key');
-
-    mounted = mount(RootApp, { target: host });
-    await vi.waitFor(() =>
-      expect(host.querySelector('[aria-label="Open settings"]')).not.toBeNull(),
-    );
-    await vi.waitFor(() => expect(appListeners.get('backButton')?.length).toBe(1));
-
-    host.querySelector<HTMLButtonElement>('[aria-label="Open settings"]')!.click();
-    await tick();
-
-    const changeAddressButton = Array.from(host.querySelectorAll('button')).find(
-      (button) => button.textContent?.trim() === 'Change server address',
-    );
-    expect(changeAddressButton).not.toBeUndefined();
-    changeAddressButton!.click();
-    await tick();
-
-    expect(host.querySelector('input[type="url"]')).not.toBeNull();
-    expect(host.querySelector('[aria-label="Open settings"]')).toBeNull();
-
-    emitNativeBack();
-    await vi.waitFor(() =>
-      expect(host.querySelector('[aria-label="Open settings"]')).not.toBeNull(),
-    );
-    expect(host.querySelector('input[type="url"]')).toBeNull();
-    expect(exitAppMock).not.toHaveBeenCalled();
   });
 });

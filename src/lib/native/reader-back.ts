@@ -1,6 +1,7 @@
 export interface ReaderBackState {
   hasError: boolean;
   pendingSyncLocation: boolean;
+  hasActiveIllustration: boolean;
   settingsVisible: boolean;
   tocVisible: boolean;
   bookmarksVisible: boolean;
@@ -14,6 +15,7 @@ export interface ReaderBackState {
 export interface ReaderBackActions {
   closeError: () => void;
   closeSyncConfirmation: () => void;
+  closeImageViewer: () => void;
   closeSettings: () => void;
   closeToc: () => void;
   closeBookmarks: () => void;
@@ -34,6 +36,10 @@ export function handleReaderBack(state: ReaderBackState, actions: ReaderBackActi
   }
   if (state.pendingSyncLocation) {
     actions.closeSyncConfirmation();
+    return true;
+  }
+  if (state.hasActiveIllustration) {
+    actions.closeImageViewer();
     return true;
   }
   if (state.settingsVisible) {

@@ -12,27 +12,29 @@ export function createBackButtonStack(
     exitApp?: (() => void) | undefined;
   } = {},
 ): BackButtonStack {
-  const entries: Array<{ handler: BackButtonHandler }> = [];
+  const entries: Array<{ handler: BackButtonHandler; active: boolean }> = [];
 
-  function register(handler: BackButtonHandler): () => void {
-    const entry = { handler };
-    entries.push(entry);
-    return () => {
-      const index = entries.indexOf(entry);
-      if (index >= 0) entries.splice(index, 1);
-    };
-  }
-
-  function dispatch(): boolean {
-    const snapshot = [...entries];
-    for (let index = snapshot.length - 1; index >= 0; index -= 1) {
-      if (snapshot[index]!.handler()) return true;
-    }
-    options.exitApp?.();
-    return false;
-  }
-
-  return { register, dispatch };
+  return {
+    register(handler: BackButtonHandler): () => void {
+      const entry = { handler, active: true };
+      entries.push(entry);
+      return () => {
+        if (!entry.active) return;
+        entry.active = false;
+        const index = entries.indexOf(entry);
+        if (index >= 0) entries.splice(index, 1);
+      };
+    },
+    dispatch(): boolean {
+      const snapshot = [...entries];
+      for (let index = snapshot.length - 1; index >= 0; index -= 1) {
+        const entry = snapshot[index];
+        if (entry?.active && entry.handler()) return true;
+      }
+      options.exitApp?.();
+      return false;
+    },
+  };
 }
 
 export function handleOnboardingBack(options: {
@@ -50,6 +52,12 @@ export interface LibraryBackState {
   acceptingRemoteProgress: boolean;
   hasActionMenu: boolean;
   hasOpenReader: boolean;
+  resolvingOpenProgress?: boolean;
+  editingServerAddress?: boolean;
+  savingServerAddress?: boolean;
+  confirmDeleteServer?: boolean;
+  settingsBusy?: boolean;
+  retryingCredentialCleanup?: boolean;
   settingsVisible: boolean;
   filtersVisible: boolean;
 }
@@ -58,6 +66,9 @@ export interface LibraryBackActions {
   closeConflict: () => void;
   closeMenu: () => void;
   closeReader: () => void;
+  cancelOpenProgress?: () => void;
+  cancelServerAddressEdit?: () => void;
+  cancelDeleteServer?: () => void;
   closeSettings: () => void;
   hideFilters: () => void;
 }
@@ -75,8 +86,25 @@ export function handleLibraryBack(state: LibraryBackState, actions: LibraryBackA
     actions.closeReader();
     return true;
   }
+  if (state.resolvingOpenProgress) {
+    actions.cancelOpenProgress?.();
+    return true;
+  }
+  if (state.settingsVisible && state.editingServerAddress) {
+    if (!state.savingServerAddress) actions.cancelServerAddressEdit?.();
+    return true;
+  }
+  if (state.settingsVisible && state.confirmDeleteServer) {
+    if (!state.settingsBusy && !state.retryingCredentialCleanup) actions.cancelDeleteServer?.();
+    return true;
+  }
   if (state.settingsVisible) {
-    actions.closeSettings();
+    if (!state.savingServerAddress && !state.settingsBusy && !state.retryingCredentialCleanup) {
+      actions.closeSettings();
+    }
+    return true;
+  }
+  if (state.retryingCredentialCleanup) {
     return true;
   }
   if (state.filtersVisible) {
