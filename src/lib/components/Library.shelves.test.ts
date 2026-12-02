@@ -17,10 +17,10 @@ import {
   saveServerLibraries,
   saveWantToReadShelf,
 } from '../database/shelves';
+import { createBackButtonStack } from '../native/back-button';
 import type * as ThemesModule from '../themes/themes';
 import Library from './Library.svelte';
 
-const backButtonListeners = new Set<() => void>();
 let networkConnected = false;
 
 vi.mock('@capacitor/network', () => ({
@@ -34,17 +34,11 @@ vi.mock('@capacitor/network', () => ({
 }));
 
 const exitAppMock = vi.fn(async () => undefined);
+let backStack = createBackButtonStack({ exitApp: () => void exitAppMock() });
 
 vi.mock('@capacitor/app', () => ({
   App: {
-    addListener: vi.fn(async (event: string, listener: () => void) => {
-      if (event === 'backButton') backButtonListeners.add(listener);
-      return {
-        remove: async () => {
-          backButtonListeners.delete(listener);
-        },
-      };
-    }),
+    addListener: vi.fn(async () => ({ remove: async () => undefined })),
     exitApp: () => exitAppMock(),
   },
 }));
@@ -169,8 +163,8 @@ describe('Library offline shelves, filter chips, comboboxes, co-authors, and scr
 
   beforeEach(async () => {
     clearDiagnostics();
-    backButtonListeners.clear();
     exitAppMock.mockClear();
+    backStack = createBackButtonStack({ exitApp: () => void exitAppMock() });
     networkConnected = false;
     Object.defineProperty(navigator, 'onLine', { configurable: true, value: false });
     Object.defineProperty(window, 'localStorage', {
@@ -251,8 +245,9 @@ describe('Library offline shelves, filter chips, comboboxes, co-authors, and scr
         onThemeChange: vi.fn(),
         onModeChange: vi.fn(),
         onApiKeyChange: vi.fn(),
+        onServerChange: vi.fn(),
         onServerDeleted: vi.fn(),
-        onChangeServerAddress: vi.fn(),
+        registerBackHandler: backStack.register,
       },
     });
     await vi.waitFor(() => {
@@ -613,7 +608,7 @@ describe('Library offline shelves, filter chips, comboboxes, co-authors, and scr
     flushSync();
     expect(seriesInput.getAttribute('aria-expanded')).toBe('true');
 
-    for (const listener of backButtonListeners) listener();
+    expect(backStack.dispatch()).toBe(true);
     flushSync();
 
     expect(seriesInput.getAttribute('aria-expanded')).toBe('false');

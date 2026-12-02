@@ -1,68 +1,171 @@
 // @vitest-environment jsdom
 
 import type { Contents, Location } from 'epubjs';
+import { flushSync, mount, tick, unmount } from 'svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type * as DatabaseModule from '../database/database';
 import { calculateVirtualWindow } from '../components/library-virtualization';
 import { defaultAppearance, type Appearance } from './appearance';
 import { contrastRatio, parseCssColor } from './color-contrast';
 import {
   TOC_OVERSCAN_ROWS,
-  TOC_ROW_HEIGHT_PX,
   getRenderedTocIndices,
   indexToc,
   sectionLabelForHref,
+  tocRowHeightFor,
 } from './toc';
 
 type TestTocItem = { label: string; href: string; subitems?: TestTocItem[] };
 type TestSpineSection = { href: string; index: number };
 
-const { defaultSpineSections, mockBook, mockRendition } = vi.hoisted(() => {
-  const defaultSpineSections: TestSpineSection[] = [
-    { href: 'first.xhtml', index: 0 },
-    { href: 'second.xhtml', index: 1 },
-  ];
-  let loadedContents: unknown[] = [];
-  const rendition = {
-    hooks: { content: { register: vi.fn() }, unloaded: { register: vi.fn() } },
-    on: vi.fn(),
-    off: vi.fn(),
-    started: Promise.resolve(),
-    location: undefined as { start: { cfi: string } } | undefined,
-    themes: { register: vi.fn(), select: vi.fn() },
-    annotations: { highlight: vi.fn(), remove: vi.fn() },
-    getContents: vi.fn((): unknown[] => loadedContents),
-    setContents(next: unknown[]) {
-      loadedContents = next;
-      rendition.getContents.mockImplementation(() => loadedContents);
-    },
-    display: vi.fn(async () => {}),
-    resize: vi.fn(),
-    destroy: vi.fn(),
-  };
-  const spine = {
-    sections: [...defaultSpineSections],
-    each: vi.fn((visit: (section: TestSpineSection) => void) => {
-      for (const section of spine.sections) {
-        visit(section);
-      }
-    }),
-  };
-  const book = {
-    renderTo: vi.fn(() => rendition),
-    destroy: vi.fn(),
-    packaging: { navPath: '' as string | false, ncxPath: '' as string | false },
-    spine,
-    navigation: { toc: [] as TestTocItem[] },
-  };
-  return { defaultSpineSections, mockBook: book, mockRendition: rendition };
-});
+const { createMockSpineContentHook, defaultSpineSections, mockBook, mockRendition } = vi.hoisted(
+  () => {
+    type HookTask = (...args: unknown[]) => unknown;
+    function createMockSpineContentHook() {
+      const tasks: HookTask[] = [];
+      return {
+        register(...entries: unknown[]) {
+          for (const entry of entries) {
+            if (typeof entry === 'function') tasks.push(entry as HookTask);
+            else if (Array.isArray(entry)) {
+              for (const nested of entry) {
+                if (typeof nested === 'function') tasks.push(nested as HookTask);
+              }
+            }
+          }
+        },
+        deregister(fn: HookTask) {
+          const index = tasks.indexOf(fn);
+          if (index >= 0) tasks.splice(index, 1);
+        },
+        list() {
+          return tasks;
+        },
+        async trigger(...args: unknown[]) {
+          const promises: Promise<unknown>[] = [];
+          for (const task of tasks) {
+            const result = task(...args);
+            if (result && typeof (result as PromiseLike<unknown>).then === 'function') {
+              promises.push(Promise.resolve(result));
+            }
+          }
+          return Promise.all(promises);
+        },
+        clear() {
+          tasks.length = 0;
+          return tasks;
+        },
+      };
+    }
 
+    const defaultSpineSections: TestSpineSection[] = [
+      { href: 'first.xhtml', index: 0 },
+      { href: 'second.xhtml', index: 1 },
+    ];
+    let loadedContents: unknown[] = [];
+    const rendition = {
+      hooks: { content: { register: vi.fn() }, unloaded: { register: vi.fn() } },
+      on: vi.fn(),
+      off: vi.fn(),
+      started: Promise.resolve(),
+      location: undefined as { start: { cfi: string } } | undefined,
+      themes: { register: vi.fn(), select: vi.fn() },
+      annotations: { highlight: vi.fn(), remove: vi.fn() },
+      getContents: vi.fn((): unknown[] => loadedContents),
+      setContents(next: unknown[]) {
+        loadedContents = next;
+        rendition.getContents.mockImplementation(() => loadedContents);
+      },
+      display: vi.fn<(target?: string) => Promise<void>>(async () => {}),
+      next: vi.fn(async () => {}),
+      prev: vi.fn(async () => {}),
+      resize: vi.fn(),
+      destroy: vi.fn(),
+    };
+    const spine = {
+      hooks: { content: createMockSpineContentHook() },
+      sections: [...defaultSpineSections],
+      each: vi.fn((visit: (section: TestSpineSection) => void) => {
+        for (const section of spine.sections) {
+          visit(section);
+        }
+      }),
+    };
+    const book = {
+      renderTo: vi.fn(() => rendition),
+      destroy: vi.fn(),
+      packaging: { navPath: '' as string | false, ncxPath: '' as string | false },
+      spine,
+      navigation: { toc: [] as TestTocItem[] },
+    };
+    return {
+      createMockSpineContentHook,
+      defaultSpineSections,
+      mockBook: book,
+      mockRendition: rendition,
+    };
+  },
+);
 vi.mock('epubjs', () => ({ default: vi.fn(() => mockBook) }));
 
-import { ReaderSession, resolveReaderKeyboardAction } from './session';
+vi.mock('../database/database', async (importOriginal) => {
+  const actual = await importOriginal<typeof DatabaseModule>();
+  return {
+    ...actual,
+    getPreferences: vi.fn(async () => new Map<string, string>()),
+    setPreferences: vi.fn(async () => {}),
+  };
+});
+
+import Reader from '../components/Reader.svelte';
+import {
+  ReaderSession,
+  resolveReaderKeyboardAction,
+  resolveReaderSwipeAction,
+  resolveReaderTapZone,
+} from './session';
+
+if (typeof Element.prototype.animate !== 'function') {
+  Element.prototype.animate = function animateStub() {
+    let canceled = false;
+    let finishHandler: ((event: AnimationPlaybackEvent) => void) | null = null;
+    const animation = {
+      currentTime: 0,
+      cancel() {
+        canceled = true;
+      },
+      finish() {
+        if (!canceled) finishHandler?.(new Event('finish') as AnimationPlaybackEvent);
+      },
+      get onfinish() {
+        return finishHandler;
+      },
+      set onfinish(handler: ((event: AnimationPlaybackEvent) => void) | null) {
+        finishHandler = handler;
+        if (handler) {
+          queueMicrotask(() => {
+            if (!canceled && finishHandler === handler) {
+              handler(new Event('finish') as AnimationPlaybackEvent);
+            }
+          });
+        }
+      },
+    };
+    return animation as unknown as Animation;
+  };
+}
 
 function getRenditionListener(
-  event: 'click' | 'keydown' | 'relocated',
+  event:
+    | 'click'
+    | 'keydown'
+    | 'mousedown'
+    | 'mousemove'
+    | 'mouseup'
+    | 'relocated'
+    | 'touchend'
+    | 'touchmove'
+    | 'touchstart',
 ): (...args: unknown[]) => void {
   const listener = mockRendition.on.mock.calls.find(([name]) => name === event)?.[1];
   if (typeof listener !== 'function') {
@@ -87,10 +190,13 @@ describe('ReaderSession', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mockRendition.display.mockImplementation(async () => {});
+    mockRendition.next = vi.fn(async () => {});
+    mockRendition.prev = vi.fn(async () => {});
     mockRendition.resize.mockImplementation(() => {});
     (mockRendition as { views?: unknown }).views = undefined;
     mockBook.packaging = { navPath: '', ncxPath: '' };
     mockBook.navigation.toc = [];
+    mockBook.spine.hooks.content = createMockSpineContentHook();
     mockBook.spine.sections = [...defaultSpineSections];
     mockRendition.location = undefined;
     mockRendition.setContents([]);
@@ -102,6 +208,67 @@ describe('ReaderSession', () => {
     document.documentElement.removeAttribute('data-theme');
     document.documentElement.removeAttribute('data-mode');
     vi.unstubAllGlobals();
+  });
+
+  it('refreshes archived stylesheet CSS when resource mappings change', async () => {
+    const stylesheet = '.cover { background-image: url("../Images/cover.png"); }';
+    const archiveUrlCache: Record<string, string> = {};
+    const archive = {
+      urlCache: archiveUrlCache,
+      getText: vi.fn(async () => stylesheet),
+    };
+    const resources = {
+      urls: ['Styles/book.css', 'Images/cover.png'],
+      cssUrls: ['Styles/book.css'],
+      replacementUrls: ['', 'blob:http://localhost/cover-v1'],
+      settings: {
+        archive,
+        resolver: (href: string) => `/OEBPS/${href}`,
+      },
+    };
+    const createdCss: Blob[] = [];
+    let blobIndex = 0;
+    const createObjectUrl = vi.spyOn(URL, 'createObjectURL').mockImplementation((blob) => {
+      createdCss.push(blob as Blob);
+      blobIndex += 1;
+      return `blob:${window.location.origin}/stylesheet-${blobIndex}`;
+    });
+    const session = new ReaderSession('book.epub');
+    const instrumentedResources = resources as typeof resources & {
+      createCssFile?: (href: string) => Promise<string | undefined>;
+    };
+
+    try {
+      (
+        session as unknown as { installResourceCssSanitizer: (target: unknown) => void }
+      ).installResourceCssSanitizer(resources);
+
+      const first = await instrumentedResources.createCssFile?.('Styles/book.css');
+      expect(first).toBe(`blob:${window.location.origin}/stylesheet-1`);
+      expect(await createdCss[0]?.text()).toContain('blob:http://localhost/cover-v1');
+
+      resources.replacementUrls[1] = 'blob:http://localhost/cover-v2';
+      const second = await instrumentedResources.createCssFile?.('Styles/book.css');
+
+      expect(second).toBe(`blob:${window.location.origin}/stylesheet-2`);
+      expect(archive.getText).toHaveBeenCalledTimes(2);
+      expect(await createdCss[1]?.text()).toContain('blob:http://localhost/cover-v2');
+
+      resources.replacementUrls[1] = '';
+      archiveUrlCache['/OEBPS/Images/cover.png'] = 'blob:http://localhost/archive-v1';
+      const third = await instrumentedResources.createCssFile?.('Styles/book.css');
+      expect(third).toBe(`blob:${window.location.origin}/stylesheet-3`);
+      expect(await createdCss[2]?.text()).toContain('blob:http://localhost/archive-v1');
+
+      archiveUrlCache['/OEBPS/Images/cover.png'] = 'blob:http://localhost/archive-v2';
+      const fourth = await instrumentedResources.createCssFile?.('Styles/book.css');
+      expect(fourth).toBe(`blob:${window.location.origin}/stylesheet-4`);
+      expect(archive.getText).toHaveBeenCalledTimes(4);
+      expect(await createdCss[3]?.text()).toContain('blob:http://localhost/archive-v2');
+    } finally {
+      session.destroy();
+      createObjectUrl.mockRestore();
+    }
   });
 
   it('forwards EPUB iframe key events to the reader and removes the listener on destroy', async () => {
@@ -167,9 +334,19 @@ describe('ReaderSession', () => {
     );
     expect(resolveReaderKeyboardAction(escapeOnButton, { hasSelection: false })).toBeNull();
     actionButton.remove();
+
+    for (const mediaTag of ['audio', 'video'] as const) {
+      const mediaElement = document.createElement(mediaTag);
+      const spaceOnMedia = new KeyboardEvent('keydown', { key: ' ', bubbles: true });
+      Object.defineProperty(spaceOnMedia, 'target', { value: mediaElement });
+      expect(resolveReaderKeyboardAction(spaceOnMedia)).toBeNull();
+      const arrowOnMedia = new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true });
+      Object.defineProperty(arrowOnMedia, 'target', { value: mediaElement });
+      expect(resolveReaderKeyboardAction(arrowOnMedia)).toBeNull();
+    }
   });
 
-  it('turns pages on ordinary content clicks while leaving links and text selection available', async () => {
+  it('turns pages on ordinary content clicks while leaving links, media controls, and text selection available', async () => {
     const onTap = vi.fn();
     const session = new ReaderSession('book.epub');
     const viewport = document.createElement('div');
@@ -186,6 +363,8 @@ describe('ReaderSession', () => {
       },
     };
     click({ target: document.createElement('a'), clientX: 250 }, contents);
+    click({ target: document.createElement('audio'), clientX: 40 }, contents);
+    click({ target: document.createElement('video'), clientX: 250 }, contents);
     click(
       { target: document.createElement('p'), clientX: 250 },
       {
@@ -663,31 +842,40 @@ describe('ReaderSession', () => {
     }));
     mockBook.packaging = { navPath: 'Text/nav.xhtml', ncxPath: 'toc.ncx' };
     mockBook.navigation.toc = Array.from({ length: chapterCount }, (_, idx) => ({
-      label: `Chapter ${idx + 1}`,
+      label: idx === 14 ? '   ' : `Chapter ${idx + 1}`,
       href: `ch-${idx + 1}.xhtml#start`,
     }));
 
     const session = new ReaderSession('book.epub');
-    const indexed = indexToc(session.tableOfContents());
+    const spineHrefs = session.spineHrefs();
+    expect(spineHrefs).toHaveLength(chapterCount);
+    expect(spineHrefs[0]).toBe('Text/ch-1.xhtml');
+    expect(spineHrefs[14]).toBe('Text/ch-15.xhtml');
+
+    const indexed = indexToc(session.tableOfContents(), spineHrefs);
     expect(indexed.items).toHaveLength(chapterCount);
+    expect(indexed.items[14]?.displayLabel).toBe('Section 15');
     expect(sectionLabelForHref(indexed.labels, 'Text/ch-1200.xhtml', 1_199)).toBe('Chapter 1200');
     expect(sectionLabelForHref(indexed.labels, 'Text/missing.xhtml', 1_499)).toBe('Section 1500');
 
     const activeRow = indexed.firstRowBySectionHref.get('Text/ch-900.xhtml')!;
     expect(activeRow).toBe(899);
 
+    const rowHeight = tocRowHeightFor(32, 1.067);
     const window = calculateVirtualWindow(
       indexed.items.length,
       1,
-      TOC_ROW_HEIGHT_PX,
-      activeRow * TOC_ROW_HEIGHT_PX,
+      rowHeight,
+      activeRow * rowHeight,
       384,
       TOC_OVERSCAN_ROWS,
     );
     const rendered = getRenderedTocIndices(indexed.items.length, window, -1);
 
-    expect(rendered[0]).toBe(0);
-    expect(rendered.at(-1)).toBe(1_499);
+    expect(rendered).not.toContain(0);
+    expect(rendered).not.toContain(1_499);
+    expect(rendered[0]).toBe(window.startIndex);
+    expect(rendered.at(-1)).toBe(window.endIndex - 1);
     expect(rendered).toContain(activeRow);
     expect(rendered.length).toBeLessThan(25);
     session.destroy();
@@ -1573,12 +1761,593 @@ describe('ReaderSession', () => {
     await session.open(viewport, null, null, null, defaultAppearance, vi.fn(), onTap);
     const click = getRenditionListener('click');
 
-    for (const clientX of [60, 80, 215]) {
+    // Against outer .reader-shell (390px): 56+35=91 (0.233 -> 'previous'), 56+60=116 (0.297 -> 'center', vs 60/278=0.216 on inset viewport), 56+215=271 (0.695 -> 'next')
+    for (const clientX of [35, 60, 215]) {
       click(new MouseEvent('click', { clientX }), contents);
     }
 
     expect(onTap.mock.calls).toEqual([['previous'], ['center'], ['next']]);
     session.destroy();
+  });
+
+  it('widens forward tap reach across scrolled columns and mirrors inline zones in RTL', async () => {
+    expect(resolveReaderTapZone(0.24, 0.5, 'ltr')).toBe('previous');
+    expect(resolveReaderTapZone(0.25, 0.5, 'ltr')).toBe('center');
+    expect(resolveReaderTapZone(0.58, 0.65, 'ltr')).toBe('center');
+    expect(resolveReaderTapZone(0.59, 0.4, 'ltr')).toBe('next');
+    expect(resolveReaderTapZone(0.4, 0.7, 'ltr')).toBe('next');
+    expect(resolveReaderTapZone(0.8, 0.5, 'rtl')).toBe('previous');
+    expect(resolveReaderTapZone(0.5, 0.5, 'rtl')).toBe('center');
+    expect(resolveReaderTapZone(0.5, 0.7, 'rtl')).toBe('next');
+    expect(resolveReaderTapZone(0.35, 0.4, 'rtl')).toBe('next');
+
+    const viewport = document.createElement('div');
+    vi.spyOn(viewport, 'getBoundingClientRect').mockReturnValue(new DOMRect(10, 20, 400, 600));
+    const frame = document.createElement('iframe');
+    vi.spyOn(frame, 'getBoundingClientRect').mockReturnValue(new DOMRect(-390, 20, 1600, 600));
+    const doc = document.implementation.createHTMLDocument('chapter');
+    const contents = {
+      document: doc,
+      window: {
+        frameElement: frame,
+        innerWidth: 1600,
+        getSelection: () => ({ isCollapsed: true }),
+      },
+    } as unknown as Contents;
+    const onTap = vi.fn();
+    const session = new ReaderSession('book.epub');
+    await session.open(viewport, null, null, null, defaultAppearance, vi.fn(), onTap);
+    const click = getRenditionListener('click');
+
+    // Column offset = 400px: x=240 -> 0.60 ('next'), x=160,y=450 -> 0.40,0.75 ('next'), x=160,y=300 -> 0.40,0.50 ('center'), x=80 -> 0.20 ('previous')
+    click(new MouseEvent('click', { clientX: 400 + 240, clientY: 200 }), contents);
+    click(new MouseEvent('click', { clientX: 400 + 160, clientY: 450 }), contents);
+    click(new MouseEvent('click', { clientX: 400 + 160, clientY: 300 }), contents);
+    click(new MouseEvent('click', { clientX: 400 + 80, clientY: 300 }), contents);
+
+    expect(onTap.mock.calls).toEqual([['next'], ['next'], ['center'], ['previous']]);
+
+    onTap.mockClear();
+    doc.documentElement.setAttribute('dir', 'rtl');
+    click(new MouseEvent('click', { clientX: 400 + 80, clientY: 200 }), contents);
+    click(new MouseEvent('click', { clientX: 400 + 200, clientY: 200 }), contents);
+    click(new MouseEvent('click', { clientX: 400 + 200, clientY: 450 }), contents);
+    click(new MouseEvent('click', { clientX: 400 + 340, clientY: 200 }), contents);
+
+    expect(onTap.mock.calls).toEqual([['next'], ['center'], ['next'], ['previous']]);
+    session.destroy();
+  });
+
+  it('turns pages on horizontal touch swipes, inverts RTL, and detaches listeners on destroy', async () => {
+    expect(resolveReaderSwipeAction(-20, 4, 180, 'ltr')).toBe('next');
+    expect(resolveReaderSwipeAction(20, -4, 180, 'ltr')).toBe('previous');
+    expect(resolveReaderSwipeAction(-20, 4, 180, 'rtl')).toBe('previous');
+    expect(resolveReaderSwipeAction(20, -4, 180, 'rtl')).toBe('next');
+    expect(resolveReaderSwipeAction(-15, 0, 120, 'ltr')).toBeNull();
+    expect(resolveReaderSwipeAction(-24, 16, 120, 'ltr')).toBeNull();
+    expect(resolveReaderSwipeAction(-80, 0, 601, 'ltr')).toBeNull();
+
+    const viewport = document.createElement('div');
+    vi.spyOn(viewport, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 360, 640));
+    const frame = document.createElement('iframe');
+    vi.spyOn(frame, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 360, 640));
+    const doc = document.implementation.createHTMLDocument('chapter');
+    const contents = {
+      document: doc,
+      window: { frameElement: frame, getSelection: () => ({ isCollapsed: true }) },
+    } as unknown as Contents;
+    const onTap = vi.fn();
+    const session = new ReaderSession('book.epub');
+    await session.open(viewport, null, null, null, defaultAppearance, vi.fn(), onTap);
+
+    const touchstart = getRenditionListener('touchstart');
+    const touchmove = getRenditionListener('touchmove');
+    const touchend = getRenditionListener('touchend');
+
+    // Left swipe (-20px) advances next in LTR
+    touchstart(
+      { touches: [{ identifier: 1, clientX: 200, clientY: 300 }], timeStamp: 10 },
+      contents,
+    );
+    touchmove(
+      { touches: [{ identifier: 1, clientX: 185, clientY: 302 }], timeStamp: 60 },
+      contents,
+    );
+    touchend(
+      {
+        touches: [],
+        changedTouches: [{ identifier: 1, clientX: 180, clientY: 302 }],
+        timeStamp: 120,
+      },
+      contents,
+    );
+    expect(onTap).toHaveBeenLastCalledWith('next');
+
+    // Right swipe (+40px) goes previous in LTR
+    touchstart(
+      { touches: [{ identifier: 2, clientX: 100, clientY: 300 }], timeStamp: 200 },
+      contents,
+    );
+    touchend(
+      {
+        touches: [],
+        changedTouches: [{ identifier: 2, clientX: 140, clientY: 305 }],
+        timeStamp: 320,
+      },
+      contents,
+    );
+    expect(onTap).toHaveBeenLastCalledWith('previous');
+
+    // Diagonal / vertical scroll and slow swipes are ignored
+    onTap.mockClear();
+    touchstart(
+      { touches: [{ identifier: 3, clientX: 200, clientY: 200 }], timeStamp: 100 },
+      contents,
+    );
+    touchend(
+      {
+        touches: [],
+        changedTouches: [{ identifier: 3, clientX: 170, clientY: 225 }],
+        timeStamp: 220,
+      },
+      contents,
+    );
+    touchstart(
+      { touches: [{ identifier: 4, clientX: 200, clientY: 200 }], timeStamp: 100 },
+      contents,
+    );
+    touchend(
+      {
+        touches: [],
+        changedTouches: [{ identifier: 4, clientX: 120, clientY: 200 }],
+        timeStamp: 750,
+      },
+      contents,
+    );
+    expect(onTap).not.toHaveBeenCalled();
+
+    // RTL packaging metadata inverts horizontal swipe directions
+    (mockBook.packaging as Record<string, unknown>).metadata = { direction: 'rtl' };
+    touchstart(
+      { touches: [{ identifier: 5, clientX: 100, clientY: 300 }], timeStamp: 100 },
+      contents,
+    );
+    touchend(
+      {
+        touches: [],
+        changedTouches: [{ identifier: 5, clientX: 160, clientY: 300 }],
+        timeStamp: 220,
+      },
+      contents,
+    );
+    expect(onTap).toHaveBeenLastCalledWith('next');
+
+    touchstart(
+      { touches: [{ identifier: 6, clientX: 220, clientY: 300 }], timeStamp: 300 },
+      contents,
+    );
+    touchend(
+      {
+        touches: [],
+        changedTouches: [{ identifier: 6, clientX: 160, clientY: 300 }],
+        timeStamp: 420,
+      },
+      contents,
+    );
+    expect(onTap).toHaveBeenLastCalledWith('previous');
+
+    session.destroy();
+    expect(mockRendition.off).toHaveBeenCalledWith('touchstart', touchstart);
+    expect(mockRendition.off).toHaveBeenCalledWith('touchmove', touchmove);
+    expect(mockRendition.off).toHaveBeenCalledWith('touchend', touchend);
+    expect(mockRendition.off).toHaveBeenCalledWith('mousedown', expect.any(Function));
+    expect(mockRendition.off).toHaveBeenCalledWith('mousemove', expect.any(Function));
+    expect(mockRendition.off).toHaveBeenCalledWith('mouseup', expect.any(Function));
+  });
+
+  it('aborts swipes and suppresses synthetic clicks on selectionchange, multi-touch, touchcancel, and touch drags', async () => {
+    vi.useFakeTimers();
+    try {
+      const viewport = document.createElement('div');
+      vi.spyOn(viewport, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 360, 640));
+      const frame = document.createElement('iframe');
+      vi.spyOn(frame, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 360, 640));
+      const doc = document.implementation.createHTMLDocument('chapter');
+      let selectionCollapsed = true;
+      const contents = {
+        document: doc,
+        sectionIndex: 0,
+        window: {
+          frameElement: frame,
+          getSelection: () => ({ isCollapsed: selectionCollapsed }),
+        },
+        cfiFromRange: () => 'cfi',
+      } as unknown as Contents;
+
+      const onTap = vi.fn();
+      const session = new ReaderSession('book.epub');
+      await session.open(viewport, null, null, null, defaultAppearance, vi.fn(), onTap);
+      const prepareContents = mockRendition.hooks.content.register.mock.calls[0]?.[0];
+      await prepareContents(contents);
+
+      const touchstart = getRenditionListener('touchstart');
+      const touchmove = getRenditionListener('touchmove');
+      const touchend = getRenditionListener('touchend');
+      const click = getRenditionListener('click');
+
+      // 1. Swipe triggers once and suppresses WebView synthetic click within 400ms
+      touchstart({ touches: [{ identifier: 1, clientX: 260, clientY: 300 }] }, contents);
+      touchmove({ touches: [{ identifier: 1, clientX: 160, clientY: 300 }] }, contents);
+      touchend(
+        { touches: [], changedTouches: [{ identifier: 1, clientX: 160, clientY: 300 }] },
+        contents,
+      );
+      expect(onTap).toHaveBeenCalledExactlyOnceWith('next');
+
+      onTap.mockClear();
+      vi.advanceTimersByTime(250);
+      click(new MouseEvent('click', { clientX: 160, clientY: 300 }), contents);
+      expect(onTap).not.toHaveBeenCalled();
+
+      vi.advanceTimersByTime(200);
+      click(new MouseEvent('click', { clientX: 300, clientY: 300 }), contents);
+      expect(onTap).toHaveBeenCalledExactlyOnceWith('next');
+
+      // 2. Non-collapsed selection reported via selectionchange aborts swipe & synthetic click
+      onTap.mockClear();
+      touchstart({ touches: [{ identifier: 2, clientX: 260, clientY: 300 }] }, contents);
+      selectionCollapsed = false;
+      doc.dispatchEvent(new Event('selectionchange'));
+      selectionCollapsed = true;
+      touchend(
+        { touches: [], changedTouches: [{ identifier: 2, clientX: 120, clientY: 300 }] },
+        contents,
+      );
+      click(new MouseEvent('click', { clientX: 180, clientY: 200 }), contents);
+      expect(onTap).not.toHaveBeenCalled();
+      vi.advanceTimersByTime(450);
+
+      // 3. Multi-touch gesture aborts swipe & synthetic click
+      touchstart(
+        {
+          touches: [
+            { identifier: 3, clientX: 260, clientY: 300 },
+            { identifier: 4, clientX: 140, clientY: 300 },
+          ],
+        },
+        contents,
+      );
+      touchend(
+        { touches: [], changedTouches: [{ identifier: 3, clientX: 100, clientY: 300 }] },
+        contents,
+      );
+      click(new MouseEvent('click', { clientX: 300, clientY: 300 }), contents);
+      expect(onTap).not.toHaveBeenCalled();
+      vi.advanceTimersByTime(450);
+
+      // 4. touchcancel on contents.document aborts active touch & synthetic click
+      touchstart({ touches: [{ identifier: 5, clientX: 260, clientY: 300 }] }, contents);
+      doc.dispatchEvent(new Event('touchcancel'));
+      touchend(
+        { touches: [], changedTouches: [{ identifier: 5, clientX: 100, clientY: 300 }] },
+        contents,
+      );
+      click(new MouseEvent('click', { clientX: 300, clientY: 300 }), contents);
+      expect(onTap).not.toHaveBeenCalled();
+
+      session.destroy();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('cancels pointer drags past 10px slop while keeping stationary and direct clicks active', async () => {
+    const viewport = document.createElement('div');
+    vi.spyOn(viewport, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 360, 640));
+    const frame = document.createElement('iframe');
+    vi.spyOn(frame, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 360, 640));
+    const paragraph = document.createElement('p');
+    const contents = {
+      window: { frameElement: frame, getSelection: () => ({ isCollapsed: true }) },
+    } as unknown as Contents;
+    const onTap = vi.fn();
+    const session = new ReaderSession('book.epub');
+    await session.open(viewport, null, null, null, defaultAppearance, vi.fn(), onTap);
+
+    const mousedown = getRenditionListener('mousedown');
+    const mousemove = getRenditionListener('mousemove');
+    const mouseup = getRenditionListener('mouseup');
+    const click = getRenditionListener('click');
+
+    // Dragging from right to left (280 -> 40) cancels instead of turning backward
+    mousedown(new MouseEvent('mousedown', { clientX: 280, clientY: 300, button: 0 }), contents);
+    mousemove(new MouseEvent('mousemove', { clientX: 160, clientY: 300 }), contents);
+    mouseup(new MouseEvent('mouseup', { clientX: 40, clientY: 300, button: 0 }), contents);
+    click({ target: paragraph, clientX: 40, clientY: 300 }, contents);
+    expect(onTap).not.toHaveBeenCalled();
+
+    // Out-and-back drag (> 10px excursion returning to start) also cancels instead of opening chrome
+    mousedown(new MouseEvent('mousedown', { clientX: 160, clientY: 200, button: 0 }), contents);
+    mousemove(new MouseEvent('mousemove', { clientX: 185, clientY: 200 }), contents);
+    mouseup(new MouseEvent('mouseup', { clientX: 162, clientY: 200, button: 0 }), contents);
+    click({ target: paragraph, clientX: 162, clientY: 200 }, contents);
+    expect(onTap).not.toHaveBeenCalled();
+
+    // Minor jitter within 10px slop still activates tap zone
+    mousedown(new MouseEvent('mousedown', { clientX: 260, clientY: 300, button: 0 }), contents);
+    mousemove(new MouseEvent('mousemove', { clientX: 266, clientY: 304 }), contents);
+    mouseup(new MouseEvent('mouseup', { clientX: 266, clientY: 304, button: 0 }), contents);
+    click({ target: paragraph, clientX: 266, clientY: 304 }, contents);
+    expect(onTap).toHaveBeenCalledExactlyOnceWith('next');
+
+    // Direct click without prior mousedown still works (keyboard / synthetic activation)
+    onTap.mockClear();
+    click({ target: paragraph, clientX: 160, clientY: 200 }, contents);
+    expect(onTap).toHaveBeenCalledExactlyOnceWith('center');
+
+    session.destroy();
+  });
+
+  it('consumes iframe clicks after gestures starting on an EPUB link while preserving normal tap and keyboard activation', async () => {
+    vi.useFakeTimers();
+    try {
+      mockBook.spine.sections = [{ href: 'chapter.xhtml', index: 0 }];
+      const viewport = document.createElement('div');
+      vi.spyOn(viewport, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 360, 640));
+      const frame = document.createElement('iframe');
+      vi.spyOn(frame, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 360, 640));
+      const doc = document.implementation.createHTMLDocument('chapter');
+      const link = doc.createElement('a');
+      link.setAttribute('href', '#footnote');
+      link.textContent = 'Footnote 1';
+      doc.body.append(link);
+
+      const contents = {
+        document: doc,
+        sectionIndex: 0,
+        window: {
+          frameElement: frame,
+          getSelection: () => ({ isCollapsed: true }),
+        },
+        cfiFromRange: () => 'cfi',
+      } as unknown as Contents;
+
+      const onLocation = vi.fn();
+      const onTap = vi.fn();
+      const session = new ReaderSession('book.epub');
+      await session.open(viewport, null, null, null, defaultAppearance, onLocation, onTap);
+
+      // Mirror epub.js Contents.linksHandler() + addEventListeners() order on the iframe document.
+      const click = getRenditionListener('click');
+      link.onclick = () => {
+        void mockRendition.display('chapter.xhtml#footnote');
+        return false;
+      };
+      doc.addEventListener('click', (event) => click(event, contents), { passive: true });
+
+      const prepareContents = mockRendition.hooks.content.register.mock.calls[0]?.[0];
+      await prepareContents(contents);
+
+      const relocated = getRenditionListener('relocated');
+      const touchstart = getRenditionListener('touchstart');
+      const touchmove = getRenditionListener('touchmove');
+      const touchend = getRenditionListener('touchend');
+      const mousedown = getRenditionListener('mousedown');
+      const mousemove = getRenditionListener('mousemove');
+      const mouseup = getRenditionListener('mouseup');
+
+      relocated(location('source-cfi'));
+      mockRendition.display.mockClear();
+      onLocation.mockClear();
+
+      // 1. Touch swipe starting on an EPUB link turns the page and consumes the trailing click.
+      touchstart(
+        { target: link, touches: [{ identifier: 1, clientX: 240, clientY: 300 }] },
+        contents,
+      );
+      touchmove(
+        { target: link, touches: [{ identifier: 1, clientX: 160, clientY: 300 }] },
+        contents,
+      );
+      touchend(
+        {
+          target: link,
+          touches: [],
+          changedTouches: [{ identifier: 1, clientX: 160, clientY: 300 }],
+        },
+        contents,
+      );
+      expect(onTap).toHaveBeenCalledExactlyOnceWith('next');
+
+      const swipeClick = new MouseEvent('click', {
+        bubbles: true,
+        cancelable: true,
+        clientX: 160,
+        clientY: 300,
+      });
+      link.dispatchEvent(swipeClick);
+      expect(swipeClick.defaultPrevented).toBe(true);
+      expect(mockRendition.display).not.toHaveBeenCalled();
+      expect(onTap).toHaveBeenCalledTimes(1);
+      relocated(location('after-swipe-cfi'));
+      expect(onLocation.mock.calls.at(-1)?.[1]).toBe('restore');
+
+      // 2. Sub-swipe touch drag (>10px slop) starting on an EPUB link also consumes the click without navigating.
+      vi.advanceTimersByTime(450);
+      onTap.mockClear();
+      touchstart(
+        { target: link, touches: [{ identifier: 2, clientX: 200, clientY: 300 }] },
+        contents,
+      );
+      touchmove(
+        { target: link, touches: [{ identifier: 2, clientX: 200, clientY: 320 }] },
+        contents,
+      );
+      touchend(
+        {
+          target: link,
+          touches: [],
+          changedTouches: [{ identifier: 2, clientX: 200, clientY: 320 }],
+        },
+        contents,
+      );
+      const touchDragClick = new MouseEvent('click', {
+        bubbles: true,
+        cancelable: true,
+        clientX: 200,
+        clientY: 320,
+      });
+      link.dispatchEvent(touchDragClick);
+      expect(touchDragClick.defaultPrevented).toBe(true);
+      expect(mockRendition.display).not.toHaveBeenCalled();
+      expect(onTap).not.toHaveBeenCalled();
+
+      // 3. Mouse drag (>10px slop) starting on an EPUB link consumes the click without navigating.
+      vi.advanceTimersByTime(450);
+      doc.addEventListener('mousedown', (event) => mousedown(event, contents), { passive: true });
+      doc.addEventListener('mousemove', (event) => mousemove(event, contents), { passive: true });
+      doc.addEventListener('mouseup', (event) => mouseup(event, contents), { passive: true });
+      link.dispatchEvent(
+        new MouseEvent('mousedown', { bubbles: true, clientX: 220, clientY: 300, button: 0 }),
+      );
+      link.dispatchEvent(
+        new MouseEvent('mousemove', { bubbles: true, clientX: 195, clientY: 300 }),
+      );
+      link.dispatchEvent(
+        new MouseEvent('mouseup', { bubbles: true, clientX: 195, clientY: 300, button: 0 }),
+      );
+      const mouseDragClick = new MouseEvent('click', {
+        bubbles: true,
+        cancelable: true,
+        clientX: 195,
+        clientY: 300,
+      });
+      link.dispatchEvent(mouseDragClick);
+      expect(mouseDragClick.defaultPrevented).toBe(true);
+      expect(mockRendition.display).not.toHaveBeenCalled();
+      expect(onTap).not.toHaveBeenCalled();
+      relocated(location('after-drag-cfi'));
+      expect(onLocation.mock.calls.at(-1)?.[1]).toBe('restore');
+
+      // 4. Normal tap (<=10px slop) on the EPUB link immediately (<400ms) after a touch swipe still navigates and records the return target.
+      touchstart(
+        { target: link, touches: [{ identifier: 10, clientX: 240, clientY: 300 }] },
+        contents,
+      );
+      touchend(
+        {
+          target: link,
+          touches: [],
+          changedTouches: [{ identifier: 10, clientX: 180, clientY: 300 }],
+        },
+        contents,
+      );
+      onTap.mockClear();
+      vi.advanceTimersByTime(50);
+      touchstart(
+        { target: link, touches: [{ identifier: 3, clientX: 200, clientY: 300 }] },
+        contents,
+      );
+      touchend(
+        {
+          target: link,
+          touches: [],
+          changedTouches: [{ identifier: 3, clientX: 203, clientY: 302 }],
+        },
+        contents,
+      );
+      const tapClick = new MouseEvent('click', {
+        bubbles: true,
+        cancelable: true,
+        clientX: 203,
+        clientY: 302,
+      });
+      link.dispatchEvent(tapClick);
+      expect(tapClick.defaultPrevented).toBe(true);
+      expect(mockRendition.display).toHaveBeenCalledExactlyOnceWith('chapter.xhtml#footnote');
+      expect(onTap).not.toHaveBeenCalled();
+      relocated(location('footnote-cfi'));
+      expect(onLocation.mock.calls.at(-1)?.[1]).toBe('link');
+      expect(onLocation.mock.calls.at(-1)?.[2]).toEqual({
+        cfi: 'after-drag-cfi',
+        href: 'chapter.xhtml',
+      });
+
+      // 5. Keyboard activation (Enter -> detail=0 click without mousedown, even <400ms after a swipe or out-of-iframe dragstart) still navigates the link.
+      mockRendition.display.mockClear();
+      touchstart(
+        { target: link, touches: [{ identifier: 11, clientX: 240, clientY: 300 }] },
+        contents,
+      );
+      touchend(
+        {
+          target: link,
+          touches: [],
+          changedTouches: [{ identifier: 11, clientX: 180, clientY: 300 }],
+        },
+        contents,
+      );
+      onTap.mockClear();
+      link.dispatchEvent(
+        new MouseEvent('mousedown', { bubbles: true, clientX: 220, clientY: 300, button: 0 }),
+      );
+      link.dispatchEvent(
+        new MouseEvent('mousemove', { bubbles: true, clientX: 180, clientY: 300 }),
+      );
+      link.dispatchEvent(new Event('dragstart', { bubbles: true }));
+      vi.advanceTimersByTime(50);
+      const enterEvent = new KeyboardEvent('keydown', {
+        key: 'Enter',
+        bubbles: true,
+        cancelable: true,
+      });
+      link.dispatchEvent(enterEvent);
+      expect(resolveReaderKeyboardAction(enterEvent)).toBeNull();
+      const keyboardClick = new MouseEvent('click', {
+        bubbles: true,
+        cancelable: true,
+        detail: 0,
+      });
+      link.dispatchEvent(keyboardClick);
+      expect(mockRendition.display).toHaveBeenCalledExactlyOnceWith('chapter.xhtml#footnote');
+      expect(onTap).not.toHaveBeenCalled();
+      relocated(location('footnote-2-cfi'));
+      expect(onLocation.mock.calls.at(-1)?.[1]).toBe('link');
+      expect(onLocation.mock.calls.at(-1)?.[2]).toEqual({
+        cfi: 'footnote-cfi',
+        href: 'chapter.xhtml',
+      });
+
+      // 6. External EPUB <a target="_blank"> link also has default navigation prevented after a gesture.
+      const externalLink = doc.createElement('a');
+      externalLink.setAttribute('href', 'https://example.org/notes');
+      externalLink.setAttribute('target', '_blank');
+      doc.body.append(externalLink);
+      touchstart(
+        { target: externalLink, touches: [{ identifier: 12, clientX: 240, clientY: 300 }] },
+        contents,
+      );
+      touchend(
+        {
+          target: externalLink,
+          touches: [],
+          changedTouches: [{ identifier: 12, clientX: 180, clientY: 300 }],
+        },
+        contents,
+      );
+      const externalSwipeClick = new MouseEvent('click', {
+        bubbles: true,
+        cancelable: true,
+        clientX: 180,
+        clientY: 300,
+      });
+      externalLink.dispatchEvent(externalSwipeClick);
+      expect(externalSwipeClick.defaultPrevented).toBe(true);
+
+      session.destroy();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('applies theme CSS on initial mount and mode updates without reflowing the CFI', async () => {
@@ -1606,7 +2375,12 @@ describe('ReaderSession', () => {
     );
 
     const styleEl = chapterDoc.getElementById('epubjs-inserted-css-turnleaf');
-    expect(styleEl?.textContent).toContain('padding: 0.5rem 0 0px 0 !important;');
+    expect(styleEl?.textContent).toContain(
+      'html { background: transparent !important; background-color: transparent !important; color-scheme: light; box-sizing: border-box; touch-action: pan-y; }',
+    );
+    expect(styleEl?.textContent).toContain(
+      'padding: 0.5rem 0 0px 0 !important; box-sizing: border-box; touch-action: pan-y;',
+    );
     expect(styleEl?.textContent).toContain(
       'a { color: #1d4ed8 !important; text-decoration: underline !important; text-decoration-line: underline !important; text-underline-offset: 0.15em; }',
     );
@@ -1774,6 +2548,175 @@ describe('ReaderSession', () => {
     session.destroy();
   });
 
+  it('does not let a delayed initial rAF relocation steal user navigation origin from next()', async () => {
+    const queuedTasks: Array<() => Promise<unknown> | unknown> = [];
+    const renditionWithQueue = mockRendition as typeof mockRendition & {
+      next?: () => Promise<void>;
+      currentLocation?: () => Location | undefined;
+      q?: { enqueue: (task: () => Promise<unknown> | unknown) => Promise<unknown> };
+    };
+    let activeLocation: Location | undefined;
+    renditionWithQueue.currentLocation = () => activeLocation;
+    renditionWithQueue.q = {
+      enqueue: vi.fn(async (task: () => Promise<unknown> | unknown) => {
+        queuedTasks.push(task);
+      }),
+    };
+    let resolveNext!: () => void;
+    renditionWithQueue.next = vi.fn(
+      () =>
+        new Promise<void>((resolve) => {
+          resolveNext = resolve;
+        }),
+    );
+
+    try {
+      const onLocation = vi.fn();
+      const session = new ReaderSession('book.epub');
+      await session.open(
+        document.createElement('div'),
+        null,
+        null,
+        null,
+        defaultAppearance,
+        onLocation,
+        vi.fn(),
+      );
+      const relocated = getRenditionListener('relocated');
+
+      // User taps Next page before epub.js's 2-rAF initial reportLocation() has fired.
+      const nextPromise = session.next();
+      expect(queuedTasks).toHaveLength(1);
+
+      // Stale rAF relocation for Chapter 1 fires BEFORE rendition.q dispatches next().
+      const chapterOneLocation = {
+        start: {
+          href: 'first.xhtml',
+          index: 0,
+          cfi: 'epubcfi(/6/2!/4/2/1:0)',
+          percentage: 0,
+          displayed: { page: 1, total: 1 },
+        },
+      } as Location;
+      relocated(chapterOneLocation);
+      expect(onLocation).toHaveBeenLastCalledWith(
+        expect.objectContaining({ cfi: 'epubcfi(/6/2!/4/2/1:0)', percentage: 0 }),
+        'restore',
+      );
+
+      // Now rendition.q dispatches our marker and next() renders Chapter 2.
+      activeLocation = chapterOneLocation;
+      await queuedTasks.shift()?.();
+      const chapterTwoLocation = {
+        start: {
+          href: 'second.xhtml',
+          index: 1,
+          cfi: 'epubcfi(/6/4!/4/2/1:0)',
+          percentage: 0.5,
+          displayed: { page: 1, total: 1 },
+        },
+      } as Location;
+      activeLocation = chapterTwoLocation;
+      resolveNext();
+      await nextPromise;
+
+      expect(onLocation).toHaveBeenLastCalledWith(
+        expect.objectContaining({ cfi: 'epubcfi(/6/4!/4/2/1:0)', percentage: 0.5 }),
+        'navigation',
+      );
+
+      // Subsequent 2-rAF reportLocation() for Chapter 2 reports idempotent 'restore'.
+      relocated(chapterTwoLocation);
+      expect(onLocation).toHaveBeenLastCalledWith(
+        expect.objectContaining({ cfi: 'epubcfi(/6/4!/4/2/1:0)', percentage: 0.5 }),
+        'restore',
+      );
+
+      session.destroy();
+    } finally {
+      Reflect.deleteProperty(renditionWithQueue, 'next');
+      delete renditionWithQueue.currentLocation;
+      delete renditionWithQueue.q;
+    }
+  });
+
+  it('queues premature ResizeObserver callbacks until rendition manager and initial display are ready', async () => {
+    const resizeCallbacks: ResizeObserverCallback[] = [];
+    class TestResizeObserver {
+      constructor(callback: ResizeObserverCallback) {
+        resizeCallbacks.push(callback);
+      }
+      observe(): void {}
+      disconnect(): void {}
+    }
+    vi.stubGlobal('ResizeObserver', TestResizeObserver);
+
+    let resolveStarted!: () => void;
+    const originalStarted = mockRendition.started;
+    const renditionWithManager = mockRendition as typeof mockRendition & {
+      manager?: { stage?: object; rendered?: boolean } | undefined;
+      currentLocation?: () => Location | undefined;
+    };
+    mockRendition.started = new Promise<void>((resolve) => {
+      resolveStarted = resolve;
+    });
+    renditionWithManager.manager = undefined;
+    const chapterOneLocation = {
+      start: {
+        href: 'first.xhtml',
+        index: 0,
+        cfi: 'epubcfi(/6/2!/4/2/1:0)',
+        percentage: 0,
+        displayed: { page: 1, total: 1 },
+      },
+    } as Location;
+    renditionWithManager.currentLocation = () =>
+      renditionWithManager.manager?.rendered ? chapterOneLocation : undefined;
+    mockRendition.display.mockImplementationOnce(async () => {
+      renditionWithManager.manager = { rendered: false };
+      // Resize firing while manager.rendered === false (before attachTo) defers until rendered.
+      resizeCallbacks[0]?.(
+        [{ contentRect: { width: 412, height: 915 } } as ResizeObserverEntry],
+        {} as ResizeObserver,
+      );
+      expect(mockRendition.resize).not.toHaveBeenCalled();
+      renditionWithManager.manager = { stage: {}, rendered: true };
+    });
+
+    try {
+      const viewport = document.createElement('div');
+      vi.spyOn(viewport, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 412, 843));
+      const session = new ReaderSession('book.epub');
+      const openPromise = session.open(
+        viewport,
+        null,
+        null,
+        null,
+        defaultAppearance,
+        vi.fn(),
+        vi.fn(),
+      );
+
+      // Resize firing before rendition.started / manager initialization must not throw or call resize().
+      resizeCallbacks[0]?.(
+        [{ contentRect: { width: 412, height: 900 } } as ResizeObserverEntry],
+        {} as ResizeObserver,
+      );
+      expect(mockRendition.resize).not.toHaveBeenCalled();
+
+      resolveStarted();
+      await openPromise;
+
+      expect(mockRendition.location).toEqual(chapterOneLocation);
+      expect(mockRendition.resize).toHaveBeenCalledExactlyOnceWith(412, 915);
+      session.destroy();
+    } finally {
+      mockRendition.started = originalStarted;
+      delete renditionWithManager.manager;
+      delete renditionWithManager.currentLocation;
+    }
+  });
+
   it('clamps low-contrast theme links to >= 4.5:1 and updates highlight SVG styles across reading modes', async () => {
     document.documentElement.dataset.theme = 'reign';
     for (const [name, value] of Object.entries({
@@ -1882,5 +2825,469 @@ describe('ReaderSession', () => {
     expect(darkHighlight).not.toEqual(lightHighlight);
 
     session.destroy();
+  });
+
+  it('re-expands rendered views and reports updated location when table styles shrink overflow width', async () => {
+    const reportLocation = vi.fn();
+    (mockRendition as typeof mockRendition & { reportLocation?: () => void }).reportLocation =
+      reportLocation;
+    const session = new ReaderSession('book.epub');
+    await session.open(
+      document.createElement('div'),
+      null,
+      null,
+      null,
+      defaultAppearance,
+      vi.fn(),
+      vi.fn(),
+    );
+
+    const rendered = mockRendition.on.mock.calls.find(([name]) => name === 'rendered')?.[1];
+    expect(typeof rendered).toBe('function');
+
+    let currentWidth = 780;
+    const expand = vi.fn(() => {
+      currentWidth = 390;
+    });
+    rendered(
+      {},
+      {
+        expand,
+        width: () => currentWidth,
+      },
+    );
+
+    expect(expand).toHaveBeenCalledOnce();
+    expect(reportLocation).toHaveBeenCalledOnce();
+    delete (mockRendition as typeof mockRendition & { reportLocation?: () => void }).reportLocation;
+    session.destroy();
+  });
+
+  it('suppresses accidental page turns during pointer drags, table scrolling, and scrollbar clicks', async () => {
+    const onTap = vi.fn();
+    const session = new ReaderSession('book.epub');
+    const viewport = document.createElement('div');
+    vi.spyOn(viewport, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 390, 844));
+
+    await session.open(viewport, null, null, null, defaultAppearance, vi.fn(), onTap);
+
+    const prepare = mockRendition.hooks.content.register.mock.calls[0]?.[0];
+    const click = getRenditionListener('click');
+    const frame = document.createElement('iframe');
+    vi.spyOn(frame, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 390, 844));
+
+    const doc = document.implementation.createHTMLDocument('scroll-guard');
+    doc.body.innerHTML = `
+      <table id="wide-table"><tbody><tr><td id="cell">Wide value</td></tr></tbody></table>
+      <p id="prose">Body paragraph</p>
+    `;
+    const table = doc.getElementById('wide-table') as HTMLElement;
+    const cell = doc.getElementById('cell') as HTMLElement;
+    const prose = doc.getElementById('prose') as HTMLElement;
+    Object.defineProperties(table, {
+      clientWidth: { value: 350, configurable: true },
+      scrollWidth: { value: 920, configurable: true },
+      clientHeight: { value: 120, configurable: true },
+      scrollHeight: { value: 134, configurable: true },
+    });
+    vi.spyOn(table, 'getBoundingClientRect').mockReturnValue(new DOMRect(20, 100, 350, 134));
+
+    const contents = {
+      document: doc,
+      content: doc.body,
+      window: {
+        frameElement: frame,
+        innerWidth: 390,
+        getSelection: () => ({ isCollapsed: true }),
+      },
+    } as unknown as Contents;
+    await prepare(contents);
+
+    // 1. Horizontal pointer drag across table cell
+    const down = new Event('pointerdown', { bubbles: true });
+    Object.assign(down, { clientX: 300, clientY: 140 });
+    doc.dispatchEvent(down);
+    const move = new Event('pointermove', { bubbles: true });
+    Object.assign(move, { clientX: 180, clientY: 142 });
+    doc.dispatchEvent(move);
+    click({ target: cell, clientX: 180, clientY: 142 }, contents);
+    expect(onTap).not.toHaveBeenCalled();
+
+    // 2. Click inside horizontal scrollbar track (offsetY >= clientHeight)
+    click({ target: table, clientX: 320, clientY: 226 }, contents);
+    expect(onTap).not.toHaveBeenCalled();
+
+    // 3. Click right after a content scroll event
+    let now = 10_000;
+    const nowSpy = vi.spyOn(Date, 'now').mockImplementation(() => now);
+    doc.dispatchEvent(new Event('scroll'));
+    now += 50;
+    click({ target: cell, clientX: 340, clientY: 140 }, contents);
+    expect(onTap).not.toHaveBeenCalled();
+
+    // 4. Ordinary tap after scroll guard window still turns pages
+    now += 300;
+    click({ target: prose, clientX: 340, clientY: 400 }, contents);
+    expect(onTap).toHaveBeenCalledExactlyOnceWith('next');
+
+    nowSpy.mockRestore();
+    session.destroy();
+  });
+
+  it('opens the modal viewer for standalone img and svg taps across all zones while keeping linked images navigable', async () => {
+    const onLocation = vi.fn();
+    const onTap = vi.fn();
+    const onIllustration = vi.fn();
+    let createdBlob: Blob | null = null;
+    vi.spyOn(URL, 'createObjectURL').mockImplementation((obj: Blob | MediaSource) => {
+      createdBlob = obj as Blob;
+      return 'blob:turnleaf-test-svg';
+    });
+
+    const session = new ReaderSession('book.epub');
+    const viewport = document.createElement('div');
+    vi.spyOn(viewport, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 390, 844));
+    const frame = document.createElement('iframe');
+    viewport.appendChild(frame);
+    document.body.appendChild(viewport);
+    vi.spyOn(frame, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 390, 844));
+
+    await session.open(
+      viewport,
+      null,
+      null,
+      null,
+      defaultAppearance,
+      onLocation,
+      onTap,
+      undefined,
+      undefined,
+      onIllustration,
+    );
+
+    const relocated = getRenditionListener('relocated');
+    relocated(location('epubcfi(/6/2!/4/2/1:0)'));
+    onLocation.mockClear();
+
+    const click = getRenditionListener('click');
+    const doc = document.implementation.createHTMLDocument('illustrations');
+    Object.defineProperty(doc, 'baseURI', {
+      value: 'http://localhost/epub/OEBPS/chapter1.xhtml',
+      configurable: true,
+    });
+    doc.body.innerHTML = `
+      <figure>
+        <img id="standalone-img" src="images/map.png" alt="Harbor chart" width="1600" height="1200" />
+        <figcaption>Figure 2.1: Northern harbor sounding map.</figcaption>
+      </figure>
+      <figure>
+        <svg id="standalone-svg" viewBox="0 0 1600 1200" style="max-width: 100%;">
+          <title>Turbine cross-section</title>
+          <script>alert('xss')</script>
+          <rect id="svg-shape" width="1600" height="1200" onclick="alert('xss')" />
+        </svg>
+      </figure>
+      <a id="linked-anchor" href="chapter2.xhtml#footnote-3">
+        <img id="linked-img" src="images/footnote-icon.png" alt="Footnote diagram" width="800" height="600" />
+      </a>
+    `;
+
+    const standaloneImg = doc.getElementById('standalone-img') as HTMLImageElement;
+    Object.defineProperties(standaloneImg, {
+      naturalWidth: { value: 1600, configurable: true },
+      naturalHeight: { value: 1200, configurable: true },
+    });
+    const svgShape = doc.getElementById('svg-shape')!;
+    const linkedImg = doc.getElementById('linked-img')!;
+
+    const contents = {
+      document: doc,
+      content: doc.body,
+      window: {
+        frameElement: frame,
+        innerWidth: 390,
+        location: { href: 'http://localhost/epub/OEBPS/chapter1.xhtml' },
+        getSelection: () => ({ isCollapsed: true }),
+      },
+    } as unknown as Contents;
+
+    // Tap left (x=30), center (x=195), and right (x=360) on standalone 1600x1200 img
+    for (const [idx, clientX] of [30, 195, 360].entries()) {
+      click({ target: standaloneImg, clientX, clientY: 200 }, contents);
+      await vi.waitFor(() => {
+        expect(onIllustration).toHaveBeenCalledTimes(idx + 1);
+      });
+    }
+    expect(onTap).not.toHaveBeenCalled();
+    expect(onIllustration).toHaveBeenLastCalledWith(
+      {
+        src: 'http://localhost/epub/OEBPS/images/map.png',
+        alt: 'Harbor chart',
+        caption: 'Figure 2.1: Northern harbor sounding map.',
+        naturalWidth: 1600,
+        naturalHeight: 1200,
+        revokeOnClose: false,
+      },
+      frame,
+    );
+
+    // Tap inside standalone 1600x1200 svg child element
+    click({ target: svgShape, clientX: 350, clientY: 420 }, contents);
+    await vi.waitFor(() => {
+      expect(onIllustration).toHaveBeenCalledTimes(4);
+    });
+    expect(onTap).not.toHaveBeenCalled();
+    expect(onIllustration).toHaveBeenLastCalledWith(
+      {
+        src: 'blob:turnleaf-test-svg',
+        alt: 'Turbine cross-section',
+        caption: '',
+        naturalWidth: 1600,
+        naturalHeight: 1200,
+        revokeOnClose: true,
+      },
+      frame,
+    );
+    expect(createdBlob).not.toBeNull();
+    const svgMarkup = await new Promise<string>((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(String(reader.result));
+      reader.onerror = () => reject(reader.error);
+      reader.readAsText(createdBlob!);
+    });
+    expect(svgMarkup).toContain('xmlns="http://www.w3.org/2000/svg"');
+    expect(svgMarkup).toContain('width="1600"');
+    expect(svgMarkup).toContain('height="1200"');
+    expect(svgMarkup).not.toContain('<script');
+    expect(svgMarkup).not.toContain('onclick');
+    expect(svgMarkup).not.toContain('max-width');
+
+    // Tap image wrapped in internal anchor link -> preserves link navigation + return target
+    click({ target: linkedImg, clientX: 195, clientY: 600 }, contents);
+    await Promise.resolve();
+    expect(onIllustration).toHaveBeenCalledTimes(4);
+    expect(onTap).not.toHaveBeenCalled();
+
+    relocated({
+      start: {
+        cfi: 'epubcfi(/6/4!/4/6/1:0)',
+        href: 'second.xhtml',
+        index: 1,
+        percentage: 0.5,
+        displayed: { page: 1, total: 3 },
+      },
+    } as Location);
+    expect(onLocation).toHaveBeenCalledWith(
+      expect.objectContaining({ cfi: 'epubcfi(/6/4!/4/6/1:0)', href: 'second.xhtml' }),
+      'link',
+      { cfi: 'epubcfi(/6/2!/4/2/1:0)', href: 'chapter.xhtml' },
+    );
+
+    session.destroy();
+    viewport.remove();
+  });
+
+  it('keeps the viewer closed and releases any object URL when a held SVG extraction finishes after page turn and chapter unload', async () => {
+    const createdUrls: string[] = [];
+    const revokedUrls: string[] = [];
+    let blobSeq = 0;
+    vi.spyOn(URL, 'createObjectURL').mockImplementation(() => {
+      const url = `blob:turnleaf-held-svg-${++blobSeq}`;
+      createdUrls.push(url);
+      return url;
+    });
+    vi.spyOn(URL, 'revokeObjectURL').mockImplementation((url: string) => {
+      revokedUrls.push(url);
+    });
+
+    const pendingFetches: Array<(response: Response) => void> = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(
+        () =>
+          new Promise<Response>((resolve) => {
+            pendingFetches.push(resolve);
+          }),
+      ),
+    );
+
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const mounted = mount(Reader, {
+      target: host,
+      props: {
+        bookUrl: 'blob:test-book',
+        bookId: 'held-svg-book',
+        title: 'Held SVG Test',
+        onBack: vi.fn(),
+        onRelocated: vi.fn(),
+      },
+    });
+
+    try {
+      await vi.waitFor(() => {
+        expect(mockBook.renderTo).toHaveBeenCalledOnce();
+        expect(mockRendition.on.mock.calls.some(([name]) => name === 'click')).toBe(true);
+      });
+      await tick();
+      flushSync();
+
+      const viewport = host.querySelector<HTMLElement>('.reader-viewport')!;
+      vi.spyOn(viewport, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 390, 844));
+      const frame = document.createElement('iframe');
+      viewport.appendChild(frame);
+      vi.spyOn(frame, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 390, 844));
+
+      const prepare = mockRendition.hooks.content.register.mock.calls[0]?.[0] as
+        ((contents: Contents) => Promise<void>) | undefined;
+      const unloaded = mockRendition.hooks.unloaded.register.mock.calls[0]?.[0] as
+        ((view: { contents?: Contents }) => void) | undefined;
+      expect(typeof prepare).toBe('function');
+      expect(typeof unloaded).toBe('function');
+
+      const click = getRenditionListener('click');
+      const relocated = getRenditionListener('relocated');
+
+      const createChapterContents = (chapterHref: string) => {
+        const doc = document.implementation.createHTMLDocument(chapterHref);
+        Object.defineProperty(doc, 'baseURI', {
+          value: `http://localhost/epub/OEBPS/${chapterHref}`,
+          configurable: true,
+        });
+        doc.body.innerHTML = `
+          <figure>
+            <svg id="held-svg" viewBox="0 0 1600 1200">
+              <title>Schematic diagram</title>
+              <image id="svg-raster" href="images/diagram-layer.png" width="1600" height="1200" />
+            </svg>
+          </figure>
+        `;
+        const svgImage = doc.getElementById('svg-raster')!;
+        const contents = {
+          document: doc,
+          content: doc.body,
+          window: {
+            frameElement: frame,
+            innerWidth: 390,
+            location: { href: `http://localhost/epub/OEBPS/${chapterHref}` },
+            getSelection: () => ({ isCollapsed: true }),
+          },
+        } as unknown as Contents;
+        return { doc, svgImage, contents };
+      };
+
+      const makePngResponse = (): Response =>
+        ({
+          ok: true,
+          status: 200,
+          headers: new Headers({ 'Content-Type': 'image/png' }),
+          blob: async () => new Blob([new Uint8Array([137, 80, 78, 71])], { type: 'image/png' }),
+        }) as unknown as Response;
+
+      // 1. Held SVG extraction -> page turn + chapter unload -> extraction finishes
+      const chapter1 = createChapterContents('first.xhtml');
+      await prepare!(chapter1.contents);
+      relocated({
+        start: {
+          cfi: 'epubcfi(/6/2!/4/2/1:0)',
+          href: 'first.xhtml',
+          index: 0,
+          percentage: 0.1,
+          displayed: { page: 1, total: 2 },
+        },
+      } as Location);
+
+      click({ target: chapter1.svgImage, clientX: 195, clientY: 320 }, chapter1.contents);
+      await vi.waitFor(() => {
+        expect(pendingFetches).toHaveLength(1);
+      });
+      expect(host.querySelector('#reader-image-viewer')).toBeNull();
+
+      // Turn page and unload chapter while SVG extraction is still held in flight
+      const nextPageButton = host.querySelector<HTMLButtonElement>('[aria-label="Next page"]')!;
+      nextPageButton.click();
+      await vi.waitFor(() => {
+        expect(mockRendition.next).toHaveBeenCalledOnce();
+      });
+      relocated({
+        start: {
+          cfi: 'epubcfi(/6/4!/4/2/1:0)',
+          href: 'second.xhtml',
+          index: 1,
+          percentage: 0.5,
+          displayed: { page: 1, total: 3 },
+        },
+      } as Location);
+      unloaded!({ contents: chapter1.contents });
+      chapter1.doc.body.innerHTML = '';
+
+      // Release held SVG asset fetch so extraction creates and returns the blob URL
+      pendingFetches.shift()!(makePngResponse());
+      await vi.waitFor(() => {
+        expect(createdUrls).toEqual(['blob:turnleaf-held-svg-1']);
+        expect(revokedUrls).toEqual(['blob:turnleaf-held-svg-1']);
+      });
+      await tick();
+      flushSync();
+      expect(host.querySelector('#reader-image-viewer')).toBeNull();
+
+      // 2. Held SVG extraction -> same-chapter page turn without chapter unload -> extraction finishes
+      const chapter2 = createChapterContents('second.xhtml');
+      await prepare!(chapter2.contents);
+      click({ target: chapter2.svgImage, clientX: 195, clientY: 320 }, chapter2.contents);
+      await vi.waitFor(() => {
+        expect(pendingFetches).toHaveLength(1);
+      });
+
+      nextPageButton.click();
+      await vi.waitFor(() => {
+        expect(mockRendition.next).toHaveBeenCalledTimes(2);
+      });
+      relocated({
+        start: {
+          cfi: 'epubcfi(/6/4!/4/6/1:0)',
+          href: 'second.xhtml',
+          index: 1,
+          percentage: 0.67,
+          displayed: { page: 2, total: 3 },
+        },
+      } as Location);
+
+      pendingFetches.shift()!(makePngResponse());
+      await vi.waitFor(() => {
+        expect(createdUrls).toEqual(['blob:turnleaf-held-svg-1', 'blob:turnleaf-held-svg-2']);
+        expect(revokedUrls).toEqual(['blob:turnleaf-held-svg-1', 'blob:turnleaf-held-svg-2']);
+      });
+      await tick();
+      flushSync();
+      expect(host.querySelector('#reader-image-viewer')).toBeNull();
+
+      // 3. Held SVG extraction -> chapter unload alone -> extraction finishes
+      click({ target: chapter2.svgImage, clientX: 195, clientY: 320 }, chapter2.contents);
+      await vi.waitFor(() => {
+        expect(pendingFetches).toHaveLength(1);
+      });
+      unloaded!({ contents: chapter2.contents });
+
+      pendingFetches.shift()!(makePngResponse());
+      await vi.waitFor(() => {
+        expect(createdUrls).toEqual([
+          'blob:turnleaf-held-svg-1',
+          'blob:turnleaf-held-svg-2',
+          'blob:turnleaf-held-svg-3',
+        ]);
+        expect(revokedUrls).toEqual([
+          'blob:turnleaf-held-svg-1',
+          'blob:turnleaf-held-svg-2',
+          'blob:turnleaf-held-svg-3',
+        ]);
+      });
+      await tick();
+      flushSync();
+      expect(host.querySelector('#reader-image-viewer')).toBeNull();
+    } finally {
+      unmount(mounted);
+      host.remove();
+    }
   });
 });
