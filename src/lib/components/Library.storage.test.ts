@@ -68,6 +68,7 @@ const harness = vi.hoisted(() => {
   }
 
   const dbConnection = {
+    isDBOpen: vi.fn(async () => ({ result: sqliteDb !== null })),
     open: vi.fn(async () => {
       ensureSqlite();
     }),
@@ -151,6 +152,9 @@ const harness = vi.hoisted(() => {
   };
 
   const sqlite = {
+    closeConnection: vi.fn(async () => {
+      closeSqlite();
+    }),
     checkConnectionsConsistency: vi.fn(async () => ({ result: false })),
     isConnection: vi.fn(async () => ({ result: false })),
     retrieveConnection: vi.fn(async () => dbConnection),

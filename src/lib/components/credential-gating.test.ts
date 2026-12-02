@@ -842,9 +842,7 @@ describe('credential state and 401 gating across App, Library, Onboarding, and R
     const searchInput = target.querySelector<HTMLInputElement>('#reader-search-query')!;
     searchInput.value = 'offline';
     searchInput.dispatchEvent(new Event('input', { bubbles: true }));
-    searchInput
-      .closest('form')!
-      .dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    target.querySelector<HTMLButtonElement>('[data-search-find-all]')!.click();
     await waitForCondition(
       () => target.textContent?.includes('Matched offline in offline EPUB') === true,
     );
