@@ -618,6 +618,7 @@
     retryingReader = true;
     try {
       await onRetryDownload();
+      await tick();
       if (destroyed) return;
       error = '';
       await enableNativeReaderChrome();

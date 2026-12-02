@@ -3931,6 +3931,13 @@ export class ReaderSession {
   private spineSanitizerError: Error | null = null;
   private rejectSpineSanitizerFailed: ((error: Error) => void) | null = null;
   private readonly spineSanitizerFailedPromise: Promise<never>;
+  private rejectBookOpen: ((error: Error) => void) | null = null;
+  private readonly bookOpenFailed = new Promise<never>((_, reject) => {
+    this.rejectBookOpen = reject;
+  });
+  private readonly handleBookOpenFailed = (cause: unknown): void => {
+    this.rejectBookOpen?.(normalizeError(cause, 'This EPUB could not be opened.'));
+  };
   private destroyed = false;
   private bookDestroyed = false;
   private resolveDestroyed: (() => void) | null = null;
@@ -4065,7 +4072,9 @@ export class ReaderSession {
     });
     this.spineSanitizerFailedPromise.catch(() => {});
 
+    this.bookOpenFailed.catch(() => {});
     this.book = ePub(bookUrl);
+    this.book.on?.('openFailed', this.handleBookOpenFailed);
     const book = this.book as unknown as EpubBookLike & object;
     interceptBookProperty(book, 'archive', (archive) => {
       this.installArchiveUrlTracker(archive);
@@ -4889,52 +4898,81 @@ export class ReaderSession {
       this.keyboardNavigation = onKeyboardNavigation;
       this.rendition.on('keydown', this.keyboardNavigation);
     }
+    let timer: ReturnType<typeof setTimeout> | undefined;
     try {
-      this.applyAppearance(appearance);
-      const restoreGeneration = this.beginLocationOperation(false);
-      await this.rendition.started;
-      if (this.spineSanitizerError) throw this.spineSanitizerError;
-      if (this.destroyed) return;
-      this.renditionStarted = true;
-      this.assertSpineSanitizerReady();
-      this.bindEpubContainer();
-      if (!this.isCurrentLocationOperation(restoreGeneration)) return;
-      this.installViewExpansion(this.rendition);
-      this.activeTargetOperations += 1;
-      try {
-        if (cfi) {
-          try {
-            if (await this.displayAtGeneration(cfi, restoreGeneration)) {
-              this.finishInitialOpen(restoreGeneration);
-              return;
-            }
-          } catch (error) {
-            if (this.spineSanitizerError) throw this.spineSanitizerError;
-            void error;
-            // A saved CFI can name a section removed in a newer copy of the EPUB.
-          }
-        }
-        if (serverXPath && (await this.displayXPath(serverXPath, restoreGeneration))) {
-          this.finishInitialOpen(restoreGeneration);
-          return;
-        }
-        if (
-          serverPercentage &&
-          serverPercentage > 0 &&
-          (await this.displayPercentage(serverPercentage, restoreGeneration))
-        ) {
-          this.finishInitialOpen(restoreGeneration);
-          return;
-        }
-        if (await this.displayAtGeneration(undefined, restoreGeneration)) {
-          this.finishInitialOpen(restoreGeneration);
-        }
-      } finally {
-        this.activeTargetOperations = Math.max(0, this.activeTargetOperations - 1);
-      }
+      await Promise.race([
+        this.restoreInitialPosition(cfi, serverXPath, serverPercentage, appearance),
+        this.bookOpenFailed,
+        this.spineSanitizerFailedPromise,
+        this.destroyedPromise,
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(() => reject(new Error('Opening this EPUB timed out.')), 15000);
+        }),
+      ]);
     } catch (error) {
       this.destroy();
       throw error;
+    } finally {
+      clearTimeout(timer);
+      this.detachBookOpenError();
+    }
+  }
+
+  private detachBookOpenError(): void {
+    if (this.rejectBookOpen === null) return;
+    this.rejectBookOpen = null;
+    this.book.off?.('openFailed', this.handleBookOpenFailed);
+  }
+
+  private async restoreInitialPosition(
+    cfi: string | null,
+    serverXPath: string | null,
+    serverPercentage: number | null,
+    appearance: Appearance,
+  ): Promise<void> {
+    const rendition = this.rendition;
+    if (!rendition) return;
+    this.applyAppearance(appearance);
+    const restoreGeneration = this.beginLocationOperation(false);
+    await rendition.started;
+    if (this.spineSanitizerError) throw this.spineSanitizerError;
+    if (this.destroyed) return;
+    this.renditionStarted = true;
+    this.assertSpineSanitizerReady();
+    this.bindEpubContainer();
+    if (!this.isCurrentLocationOperation(restoreGeneration)) return;
+    this.installViewExpansion(rendition);
+    this.activeTargetOperations += 1;
+    try {
+      if (cfi) {
+        try {
+          if (await this.displayAtGeneration(cfi, restoreGeneration)) {
+            this.finishInitialOpen(restoreGeneration);
+            return;
+          }
+        } catch (error) {
+          if (this.spineSanitizerError) throw this.spineSanitizerError;
+          void error;
+          // A saved CFI can name a section removed in a newer copy of the EPUB.
+        }
+      }
+      if (serverXPath && (await this.displayXPath(serverXPath, restoreGeneration))) {
+        this.finishInitialOpen(restoreGeneration);
+        return;
+      }
+      if (
+        serverPercentage &&
+        serverPercentage > 0 &&
+        (await this.displayPercentage(serverPercentage, restoreGeneration))
+      ) {
+        this.finishInitialOpen(restoreGeneration);
+        return;
+      }
+      if (await this.displayAtGeneration(undefined, restoreGeneration)) {
+        this.finishInitialOpen(restoreGeneration);
+      }
+    } finally {
+      this.activeTargetOperations = Math.max(0, this.activeTargetOperations - 1);
     }
   }
 
@@ -5724,6 +5762,7 @@ export class ReaderSession {
 
   destroy(): void {
     this.destroyed = true;
+    this.detachBookOpenError();
     this.activeSearchAbort?.abort();
     this.activeSearchAbort = null;
     this.resolveDestroyed?.();
@@ -7359,6 +7398,7 @@ export class ReaderSession {
     displayErrorPromise.catch(() => {});
     if (rendition?.on && onDisplayError) {
       rendition.on('displayerror', onDisplayError);
+      rendition.on('displayError', onDisplayError);
     }
     try {
       const result = await Promise.race([
@@ -7378,6 +7418,7 @@ export class ReaderSession {
     } finally {
       if (rendition?.off && onDisplayError) {
         rendition.off('displayerror', onDisplayError);
+        rendition.off('displayError', onDisplayError);
       }
       this.finishDisplayOperation();
     }

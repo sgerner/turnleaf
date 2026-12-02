@@ -551,6 +551,7 @@
   let openGeneration = $state(0);
   let localProgressWriteGeneration = 0;
   let readingSessionSeq = 0;
+  let readerRetryCount = 0;
   let acceptingRemoteProgress = $state(false);
   const DISMISSED_RELEASE_PREFERENCE_KEY = 'dismissedReleaseVersion';
   const isAndroid = Capacitor.getPlatform() === 'android';
@@ -4772,22 +4773,26 @@
       current.book.id !== expectedBook.id ||
       localAccessBlocked ||
       !isCurrentConnection(expectedGeneration, expectedServerId, expectedCredentialRef) ||
-      offline ||
       current.book.remoteAvailable === false
     ) {
       throw new Error(t('library.msg.bookUnavailableFromKavita'));
     }
-    const refreshed = await download(current.book);
+    if (offline) throw new Error(t('library.msg.downloadOffline'));
+    const readerSession = readingSessionSeq;
+    const downloaded = await downloadBookFile(current.book);
     if (
-      !refreshed ||
+      destroyed ||
       localAccessBlocked ||
+      readingSessionSeq !== readerSession ||
+      !reading ||
+      reading.book.id !== current.book.id ||
       !isCurrentConnection(expectedGeneration, expectedServerId, expectedCredentialRef)
-    ) {
-      throw new Error(t('library.msg.couldNotDownloadBook'));
-    }
-    if (!destroyed && reading?.book.id === current.book.id) {
-      reading = { ...current, book: refreshed };
-    }
+    )
+      return;
+    if (!downloaded) throw new Error(message || t('library.msg.couldNotDownloadBook'));
+    const url = new URL(downloaded.file.webViewUrl, window.location.href);
+    if (Capacitor.isNativePlatform()) url.searchParams.set('retry', String(++readerRetryCount));
+    reading = { ...reading, book: downloaded.book, url: url.href };
   }
 
   function pageRatio(book: BookRecord, page: number): number | null {

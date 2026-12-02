@@ -128,9 +128,14 @@ const {
   };
   const sessionState = {
     callbacks: null as CapturedSessionCallbacks | null,
+    bookUrls: [] as string[],
   };
 
   class MockReaderSession {
+    constructor(bookUrl: string) {
+      sessionState.bookUrls.push(bookUrl);
+    }
+
     open = async (...args: Parameters<SessionModule.ReaderSession['open']>) => {
       const [container, , , , , onRelocated, onZoneTap, onSelection, onKeydown] = args;
       const frame = document.createElement('iframe');
@@ -295,6 +300,7 @@ describe('Reader mount lifecycle and TOC accessibility', () => {
     sessionConfig.spineHrefs = [];
     sessionConfig.onRelocated = null;
     sessionState.callbacks = null;
+    sessionState.bookUrls = [];
     getPreferencesMock.mockResolvedValue(new Map());
     setPreferencesMock.mockResolvedValue(undefined);
     openSessionMock.mockResolvedValue(undefined);
@@ -873,6 +879,39 @@ describe('Reader mount lifecycle and TOC accessibility', () => {
     expect(panel.querySelector('[data-toc-index="0"]')?.textContent?.trim()).toBe('Section 1');
     expect(panel.querySelector('[data-toc-index="1"]')?.textContent?.trim()).toBe('Chapter 2');
     expect(panel.querySelector('[data-toc-index="2"]')?.textContent?.trim()).toBe('Section 3');
+  });
+
+  it('reopens the reader with the verified replacement URL after downloading again', async () => {
+    openSessionMock.mockRejectedValueOnce(new Error('Could not read the saved EPUB.'));
+    let bookUrl = 'https://localhost/_capacitor_file_/books/42.epub';
+    mounted = mount(Reader, {
+      target,
+      props: {
+        get bookUrl() {
+          return bookUrl;
+        },
+        bookId: 'retry-book',
+        title: 'Retry book',
+        onBack: vi.fn(),
+        onRelocated: vi.fn(),
+        onRetryDownload: async () => {
+          bookUrl += '?retry=1';
+        },
+      },
+    });
+    await settle();
+    const retry = [...target.querySelectorAll<HTMLButtonElement>('button')].find(
+      (button) => button.textContent?.trim() === 'Retry download',
+    );
+    expect(retry).toBeDefined();
+    retry!.click();
+    await settle();
+
+    expect(sessionState.bookUrls).toEqual([
+      'https://localhost/_capacitor_file_/books/42.epub',
+      'https://localhost/_capacitor_file_/books/42.epub?retry=1',
+    ]);
+    expect(target.querySelector('[role="alertdialog"]')).toBeNull();
   });
 
   it('turns from wide side margins with the same direction as the EPUB surface', async () => {

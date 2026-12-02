@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- fix: report failed EPUB startup and reopen verified downloads on retry
 - perf: store library catalog books in raw state and update progress immutably
 - fix(reader): bound visible passage discovery to active viewport
 - feat: bound single-column EPUB reading width on wide screens
