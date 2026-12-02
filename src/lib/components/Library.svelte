@@ -45,9 +45,11 @@
     type ReachabilityState,
   } from '../kavita/reachability';
   import { mapSeriesToBooks } from '../kavita/mapper';
+  import { normalizeKavitaUtcTimestamp } from '../kavita/normalization';
   import type { KavitaProgress } from '../kavita/types';
   import type { ReaderLocation } from '../reader/session';
   import { clearDiagnostics, recordDiagnostic } from '../diagnostics/log';
+  import type { ReleaseBanner } from '../github/releases';
   import { removeApiKey } from '../native/credentials';
   import { chooseOpenProgress, shouldPreferFurthest, toKavitaPageNumber } from '../sync/conflict';
   import { flushProgress } from '../sync/sync';
@@ -94,6 +96,7 @@
     onChangeServerAddress,
     onReaderOpenChange,
     onOverlayActiveChange,
+    onCheckForUpdates,
   }: {
     server: ServerConfig;
     apiKey: string;
@@ -106,6 +109,7 @@
     onChangeServerAddress: () => void;
     onReaderOpenChange?: ((open: boolean) => void) | undefined;
     onOverlayActiveChange?: (active: boolean) => void;
+    onCheckForUpdates?: (() => Promise<ReleaseBanner | null>) | undefined;
   } = $props();
   type LibrarySortOrder = 'title' | 'author' | 'recent';
   const EPUB_DOWNLOAD_ENDPOINT = '/api/Download/chapter';
@@ -167,44 +171,80 @@
   let activeApiKey = $derived(apiKey);
   const client = $derived(new KavitaClient(server.baseUrl, activeApiKey, ensureClientTransport));
   const serverOrigin = $derived(new URL(server.baseUrl).origin);
-  const sharedCoverLoader = createSharedCoverLoader<string | Blob>(async (seriesId, signal) => {
-    const allowCoverDownload = async (): Promise<boolean> =>
-      !initialRefreshPending &&
-      (await networkAvailable({ manual: false })) &&
-      !initialRefreshPending;
-    if (Capacitor.isNativePlatform()) {
+  const COVER_LOAD_CONCURRENCY = 6;
+  const sharedCoverLoader = createSharedCoverLoader<string | Blob>(
+    async (seriesId, signal) => {
+      const allowCoverDownload = async (): Promise<boolean> =>
+        !initialRefreshPending &&
+        (await networkAvailable({ manual: false })) &&
+        !initialRefreshPending;
+      if (Capacitor.isNativePlatform()) {
+        try {
+          const { cacheCover } = await loadNativeDownloads();
+          if (signal.aborted) throw new DOMException('Aborted', 'AbortError');
+          return await cacheCover(
+            client.coverUrl(seriesId),
+            activeApiKey,
+            seriesId,
+            signal,
+            server.id,
+            allowCoverDownload,
+            serverOrigin,
+            {
+              offlineFallback: !initialRefreshPending,
+              beforeTransfer: (transferSignal) =>
+                !transferSignal?.aborted &&
+                !initialRefreshPending &&
+                networkAvailable({ manual: false }),
+            },
+          );
+        } catch (error) {
+          if (!signal.aborted && isKavitaNetworkFailure(error)) {
+            markKavitaUnreachable();
+          }
+          throw error;
+        }
+      }
+      if (!(await allowCoverDownload())) throw new Error('Offline');
       try {
-        const { cacheCover } = await loadNativeDownloads();
+        const blob = await client.getCover(seriesId, signal);
         if (signal.aborted) throw new DOMException('Aborted', 'AbortError');
-        return await cacheCover(
-          client.coverUrl(seriesId),
-          activeApiKey,
-          seriesId,
-          signal,
-          server.id,
-          allowCoverDownload,
-          serverOrigin,
-          (transferSignal) => !transferSignal?.aborted && networkAvailable({ manual: false }),
-        );
+        return blob;
       } catch (error) {
         if (!signal.aborted && isKavitaNetworkFailure(error)) {
           markKavitaUnreachable();
         }
         throw error;
       }
-    }
-    if (!(await allowCoverDownload())) throw new Error('Offline');
-    try {
-      const blob = await client.getCover(seriesId, signal);
-      if (signal.aborted) throw new DOMException('Aborted', 'AbortError');
-      return blob;
-    } catch (error) {
-      if (!signal.aborted && isKavitaNetworkFailure(error)) {
-        markKavitaUnreachable();
-      }
-      throw error;
-    }
-  });
+    },
+    {
+      concurrency: COVER_LOAD_CONCURRENCY,
+      readCached: (seriesId, signal) => {
+        if (!Capacitor.isNativePlatform()) return null;
+        return (async () => {
+          try {
+            const { cacheCover } = await loadNativeDownloads();
+            if (signal.aborted) throw new DOMException('Aborted', 'AbortError');
+            return await cacheCover(
+              client.coverUrl(seriesId),
+              activeApiKey,
+              seriesId,
+              signal,
+              server.id,
+              false,
+              serverOrigin,
+              { offlineFallback: !canAttemptKavitaRequest(reachability, { manual: false }) },
+            );
+          } catch (error) {
+            if (signal.aborted || (error instanceof DOMException && error.name === 'AbortError')) {
+              throw error;
+            }
+            return null;
+          }
+        })();
+      },
+    },
+  );
   let books = $state<BookRecord[]>([]);
   let displayableBooks = $derived(
     books.filter(
@@ -307,6 +347,9 @@
     local: StoredReadingState;
     remote: KavitaProgress;
   } | null>(null);
+  let conflictRemoteUpdatedAt = $derived(
+    conflict ? normalizeKavitaUtcTimestamp(conflict.remote.lastModifiedUtc) : null,
+  );
   let conflictError = $state('');
   const covers = new SvelteMap<number, string>();
   let coverReloadRequest = $state(0);
@@ -348,6 +391,7 @@
     ),
   );
   const offline = $derived(reachability.offline);
+  const internetOffline = $derived(offline || !reachability.validated);
   let initialRefreshPending = false;
   let lastKnownNativeStatus: ConnectionStatus | null = null;
   let nativeConnectivityRecheckTimer: number | null = null;
@@ -447,7 +491,6 @@
   const cleanups: Array<() => Promise<void>> = [];
   const SERIES_DETAIL_BATCH_SIZE = 8;
   const VIRTUALIZATION_OVERSCAN_ROWS = 2;
-  const COVER_LOAD_CONCURRENCY = 6;
   const OFFSCREEN_COVER_LIMIT = 48;
   let destroyed = false;
   let coverLoadController: AbortController | null = null;
@@ -1962,7 +2005,7 @@
     try {
       await loadCoversWithConcurrency(items, {
         signal: controller.signal,
-        concurrency: COVER_LOAD_CONCURRENCY,
+        concurrency: Math.max(COVER_LOAD_CONCURRENCY, items.length),
         hasCover: (seriesId) => Boolean(covers.get(seriesId)),
         load: (seriesId) => sharedCoverLoader.load(seriesId),
         onLoaded: (seriesId, cover) => {
@@ -2777,8 +2820,11 @@
   function updateRemoteBookProgress(book: BookRecord, remote: KavitaProgress): void {
     const savedBook = books.find((item) => item.id === book.id);
     if (savedBook) {
+      const hasRemoteProgress = remote.pageNum > 0 || Boolean(remote.bookScrollId);
       savedBook.pagesRead = Math.max(0, Math.min(book.pages, remote.pageNum));
-      savedBook.lastReadAt = remote.lastModifiedUtc ?? new Date().toISOString();
+      savedBook.lastReadAt =
+        normalizeKavitaUtcTimestamp(remote.lastModifiedUtc) ??
+        (hasRemoteProgress ? new Date().toISOString() : null);
     }
   }
 
@@ -2900,6 +2946,29 @@
     const opener = settingsOpener;
     settingsOpener = null;
     restoreModalFocus(opener);
+  }
+
+  async function internetAvailable(): Promise<boolean> {
+    if (destroyed || (typeof navigator !== 'undefined' && navigator.onLine === false)) {
+      return false;
+    }
+    if (!Capacitor.isNativePlatform()) {
+      return !internetOffline;
+    }
+    const disconnectAtStart = disconnectRevision;
+    const probeId = ++statusProbeSequence;
+    const status = await Network.getStatus().catch(() => null);
+    if (destroyed || disconnectRevision !== disconnectAtStart) return false;
+    if (probeId > latestAppliedProbeId) {
+      latestAppliedProbeId = probeId;
+      lastKnownNativeStatus = status;
+      applyAcceptedNetworkStatus(status);
+    }
+    return (
+      !destroyed &&
+      status?.connected === true &&
+      (typeof navigator === 'undefined' || navigator.onLine !== false)
+    );
   }
 
   async function removeAllDownloads(): Promise<void> {
@@ -3057,6 +3126,8 @@
       cleanupInProgress = false;
       refreshController?.abort();
       cancelCoverLoading();
+      sharedCoverLoader.retain(new Set());
+      await sharedCoverLoader.waitForIdle();
       if (Capacitor.isNativePlatform()) {
         await loadNativeDownloads()
           .then(({ clearCoverCache }) => clearCoverCache())
@@ -3233,14 +3304,8 @@
             <p class="mt-0.5 truncate text-xs text-surface-700-300">{continueSeries}</p>
           {/if}
           <div class="mt-2 flex items-center gap-2">
-            <div
-              class="h-2 flex-1 overflow-hidden rounded-full preset-filled-surface-200-800"
-              aria-hidden="true"
-            >
-              <div
-                class="h-full preset-filled-primary-600-400"
-                style:width={`${progressOf(continueBook)}%`}
-              ></div>
+            <div class="progress-track h-2 flex-1 overflow-hidden rounded-full" aria-hidden="true">
+              <div class="progress-fill h-full" style:width={`${progressOf(continueBook)}%`}></div>
             </div>
             <span class="text-xs tabular-nums text-surface-700-300">
               {Math.round(progressOf(continueBook))}%
@@ -3302,11 +3367,16 @@
             ? 'preset-filled-primary-700-300'
             : 'preset-filled-tertiary-100-900'}"
           type="button"
+          data-pressed-indicator
           aria-pressed={downloadedOnly}
           onclick={toggleDownloadedOnly}
         >
-          <svg aria-hidden="true" viewBox="0 0 24 24" class="h-4 w-4">
-            <path fill="currentColor" d="M5 20h14v-2H5v2zM19 9h-4V3H9v6H5l7 7 7-7z" />
+          <svg aria-hidden="true" viewBox="0 0 24 24" class="h-4 w-4 shrink-0">
+            {#if downloadedOnly}
+              <path fill="currentColor" d="M9 16.17 4.83 12l-1.42 1.41L9 19 21 7l-1.41-1.41z" />
+            {:else}
+              <path fill="currentColor" d="M5 20h14v-2H5v2zM19 9h-4V3H9v6H5l7 7 7-7z" />
+            {/if}
           </svg>
           <span class="sm:hidden">{t('library.downloadedShort')}</span>
           <span class="hidden sm:inline">{t('library.downloadedOnly')}</span>
@@ -3316,14 +3386,19 @@
             ? 'preset-filled-primary-700-300'
             : 'preset-filled-tertiary-100-900'}"
           type="button"
+          data-pressed-indicator
           aria-pressed={hideCompleted}
           onclick={toggleHideCompleted}
         >
-          <svg aria-hidden="true" viewBox="0 0 24 24" class="h-4 w-4">
-            <path
-              fill="currentColor"
-              d="M12 4.5C7 4.5 2.73 7.61 1 12c1.73 4.39 6 7.5 11 7.5s9.27-3.11 11-7.5c-1.73-4.39-6-7.5-11-7.5zM12 17a5 5 0 1 1 0-10 5 5 0 0 1 0 10zm0-8a3 3 0 1 0 0 6 3 3 0 0 0 0-6z"
-            />
+          <svg aria-hidden="true" viewBox="0 0 24 24" class="h-4 w-4 shrink-0">
+            {#if hideCompleted}
+              <path fill="currentColor" d="M9 16.17 4.83 12l-1.42 1.41L9 19 21 7l-1.41-1.41z" />
+            {:else}
+              <path
+                fill="currentColor"
+                d="M12 4.5C7 4.5 2.73 7.61 1 12c1.73 4.39 6 7.5 11 7.5s9.27-3.11 11-7.5c-1.73-4.39-6-7.5-11-7.5zM12 17a5 5 0 1 1 0-10 5 5 0 0 1 0 10zm0-8a3 3 0 1 0 0 6 3 3 0 0 0 0-6z"
+              />
+            {/if}
           </svg>
           <span class="sm:hidden">{t('library.hideDoneShort')}</span>
           <span class="hidden sm:inline">{t('library.hideCompleted')}</span>
@@ -3364,7 +3439,7 @@
     {#if filtersVisible}
       <div
         id="library-filter-panel"
-        class="preset-tonal-surface mt-3 rounded-xl border border-surface-300/40 p-4"
+        class="preset-tonal-surface mt-3 rounded-xl p-4"
         role="region"
         aria-labelledby="library-filter-panel-title"
         transition:fly={{ y: -8, duration: 160 }}
@@ -3480,7 +3555,7 @@
     {/if}
     {#snippet downloadProgressBar(book: BookRecord | undefined, trackClass: string)}
       <div
-        class={trackClass}
+        class="progress-track {trackClass}"
         role="progressbar"
         aria-label={book ? downloadProgressLabel(book) : t('library.downloadProgressFallback')}
         aria-valuemin="0"
@@ -3489,7 +3564,7 @@
         aria-valuetext={downloadProgressValueText(downloadPercent)}
       >
         <div
-          class="h-full preset-filled-primary-600-400"
+          class="progress-fill h-full"
           class:animate-pulse={downloadPercent === null}
           style:width={`${downloadPercent ?? 35}%`}
         ></div>
@@ -3525,7 +3600,7 @@
       {#if progress > 0}
         {@const roundedProgress = Math.round(progress)}
         <div
-          class={trackClass}
+          class="progress-track {trackClass}"
           role="progressbar"
           aria-label={t('library.readingProgressFor', { title: book.title })}
           aria-valuemin="0"
@@ -3533,7 +3608,7 @@
           aria-valuenow={roundedProgress}
           aria-valuetext={t('library.percentComplete', { percent: roundedProgress })}
         >
-          <div class="h-full preset-filled-primary-600-400" style:width={`${progress}%`}></div>
+          <div class="progress-fill h-full" style:width={`${progress}%`}></div>
         </div>
       {/if}
     {/snippet}
@@ -3651,7 +3726,7 @@
                 )}
           </p>
           {#if syncStatus.lastError}
-            <p class="mt-1 truncate text-xs opacity-80">
+            <p class="mt-1 truncate text-xs">
               {t('library.lastError', { error: syncStatus.lastError })}
             </p>
           {/if}
@@ -3918,7 +3993,7 @@
         {/if}
       </div>
       <button
-        class="btn btn-sm h-11 w-11 shrink-0 !p-0"
+        class="btn btn-sm preset-tonal-surface h-11 w-11 shrink-0 !p-0"
         type="button"
         onclick={closeMenu}
         aria-label={t('bookActions.closeAriaLabel')}
@@ -3936,13 +4011,9 @@
     {#if actionMenuBook.remoteAvailable === false}
       <div
         id="book-actions-removed-warning"
-        class="mt-4 flex items-start gap-2.5 rounded-xl border border-warning-600-400 bg-warning-500/15 p-3 text-sm text-surface-950-50"
+        class="mt-4 flex items-start gap-2.5 rounded-xl preset-tonal-warning p-3 text-sm"
       >
-        <svg
-          aria-hidden="true"
-          viewBox="0 0 24 24"
-          class="mt-0.5 h-5 w-5 shrink-0 text-warning-800-200"
-        >
+        <svg aria-hidden="true" viewBox="0 0 24 24" class="mt-0.5 h-5 w-5 shrink-0">
           <path
             fill="currentColor"
             d="M12 2 1 21h22L12 2Zm0 4.2L19.5 19h-15L12 6.2ZM11 10v4h2v-4h-2Zm0 5v2h2v-2h-2Z"
@@ -4106,8 +4177,8 @@
           {:else}
             {t('conflict.page', { page: conflict.remote.pageNum })}
           {/if}
-          {#if conflict.remote.lastModifiedUtc}
-            · {new Date(conflict.remote.lastModifiedUtc).toLocaleString()}
+          {#if conflictRemoteUpdatedAt}
+            · {new Date(conflictRemoteUpdatedAt).toLocaleString()}
           {/if}
         </dd>
       </div>
@@ -4153,6 +4224,7 @@
       {server}
       {downloadActive}
       {offline}
+      {internetOffline}
       {cleanupInProgress}
       {deletingServer}
       {confirmDeleteServer}
@@ -4175,6 +4247,7 @@
       }}
       {onChangeServerAddress}
       checkManualNetworkAvailable={() => networkAvailable({ manual: true })}
+      checkInternetAvailable={internetAvailable}
       {ensureClientTransport}
       onKavitaNetworkFailure={(cause) => {
         if (isKavitaNetworkFailure(cause)) markKavitaUnreachable();
@@ -4186,6 +4259,7 @@
         confirmDeleteServer = next;
       }}
       onDeleteServer={deleteServer}
+      {onCheckForUpdates}
     />
   {:else}
     {#key settingsAttempt}
@@ -4212,6 +4286,7 @@
           {server}
           {downloadActive}
           {offline}
+          {internetOffline}
           {cleanupInProgress}
           {deletingServer}
           {confirmDeleteServer}
@@ -4234,6 +4309,7 @@
           }}
           {onChangeServerAddress}
           checkManualNetworkAvailable={() => networkAvailable({ manual: true })}
+          checkInternetAvailable={internetAvailable}
           {ensureClientTransport}
           onKavitaNetworkFailure={(cause) => {
             if (isKavitaNetworkFailure(cause)) markKavitaUnreachable();
@@ -4245,6 +4321,7 @@
             confirmDeleteServer = next;
           }}
           onDeleteServer={deleteServer}
+          {onCheckForUpdates}
         />
       {:catch}
         <div

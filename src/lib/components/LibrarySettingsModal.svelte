@@ -1,10 +1,12 @@
 <script lang="ts">
-  import { onDestroy, onMount } from 'svelte';
+  import { Capacitor } from '@capacitor/core';
+  import { onDestroy, onMount, tick } from 'svelte';
   import { fade } from 'svelte/transition';
   import { focusModal } from '../a11y/modal-focus';
   import DiagnosticsPanel from './DiagnosticsPanel.svelte';
   import DialogShell from './DialogShell.svelte';
   import { saveServer, setPreference, type ServerConfig } from '../database/database';
+  import type { ReleaseBanner } from '../github/releases';
   import {
     getLocalePreference,
     LOCALE_PREFERENCE_KEY,
@@ -21,6 +23,7 @@
     server,
     downloadActive,
     offline,
+    internetOffline,
     cleanupInProgress,
     deletingServer,
     confirmDeleteServer,
@@ -35,6 +38,7 @@
     onAutoSyncSelected,
     onChangeServerAddress,
     checkManualNetworkAvailable,
+    checkInternetAvailable,
     ensureClientTransport,
     onKavitaNetworkFailure,
     onApiKeySaved,
@@ -42,10 +46,12 @@
     onRemoveAllDownloads,
     onConfirmDeleteServerChange,
     onDeleteServer,
+    onCheckForUpdates,
   }: {
     server: ServerConfig;
     downloadActive: boolean;
     offline: boolean;
+    internetOffline: boolean;
     cleanupInProgress: boolean;
     deletingServer: boolean;
     confirmDeleteServer: boolean;
@@ -60,6 +66,7 @@
     onAutoSyncSelected: (autoSync: boolean) => void;
     onChangeServerAddress: () => void;
     checkManualNetworkAvailable: () => Promise<boolean>;
+    checkInternetAvailable: () => Promise<boolean>;
     ensureClientTransport: (signal?: AbortSignal) => Promise<boolean>;
     onKavitaNetworkFailure: (cause: unknown) => void;
     onApiKeySaved: (nextKey: string) => Promise<void>;
@@ -67,7 +74,12 @@
     onRemoveAllDownloads: () => Promise<void>;
     onConfirmDeleteServerChange: (confirm: boolean) => void;
     onDeleteServer: () => Promise<string>;
+    onCheckForUpdates?: (() => Promise<ReleaseBanner | null>) | undefined;
   } = $props();
+
+  const DISMISSED_RELEASE_PREFERENCE_KEY = 'dismissedReleaseVersion';
+  const isAndroid = Capacitor.getPlatform() === 'android';
+  const displayAppVersion = __APP_VERSION__.split('+', 1)[0] ?? __APP_VERSION__;
 
   let settingsDialog = $state<HTMLElement | null>(null);
   let replacementApiKey = $state('');
@@ -76,6 +88,9 @@
   let settingsError = $state('');
   let themeSwitchSequence = 0;
   let replacingApiKey = $state(false);
+  let checkingForUpdates = $state(false);
+  let updateCheckStatus = $state('');
+  let checkForUpdatesButton = $state<HTMLButtonElement | null>(null);
   let destroyed = false;
 
   onMount(() => {
@@ -169,6 +184,48 @@
     const error = await onDeleteServer();
     if (!destroyed) settingsError = error;
   }
+
+  async function checkForUpdates(): Promise<void> {
+    if (!isAndroid || checkingForUpdates || destroyed) return;
+    const hadButtonFocus =
+      typeof document !== 'undefined' && document.activeElement === checkForUpdatesButton;
+    checkingForUpdates = true;
+    updateCheckStatus = '';
+    if (hadButtonFocus) settingsDialog?.focus();
+    try {
+      const online = await checkInternetAvailable();
+      if (!online) {
+        if (!destroyed) updateCheckStatus = t('settings.updatesOffline');
+        return;
+      }
+      await setPreference(DISMISSED_RELEASE_PREFERENCE_KEY, '');
+      if (destroyed || internetOffline) return;
+      const latest = onCheckForUpdates
+        ? await onCheckForUpdates()
+        : await (await import('../github/releases')).fetchLatestGithubRelease(__APP_VERSION__);
+      if (destroyed || internetOffline) return;
+      if (latest) {
+        onClose();
+        return;
+      }
+      updateCheckStatus = t('settings.noUpdatesFound', { version: displayAppVersion });
+    } catch {
+      if (!destroyed) {
+        updateCheckStatus = t('settings.noUpdatesFound', { version: displayAppVersion });
+      }
+    } finally {
+      if (!destroyed) {
+        checkingForUpdates = false;
+        if (hadButtonFocus && !internetOffline) {
+          void tick().then(() => {
+            if (!destroyed && !internetOffline) {
+              checkForUpdatesButton?.focus();
+            }
+          });
+        }
+      }
+    }
+  }
 </script>
 
 <DialogShell bind:dialogElement={settingsDialog} labelledBy="library-settings-title" {onClose}>
@@ -242,11 +299,12 @@
       {#each skeletonThemes as option (option)}
         {@const swatch = themeSwatches[option]}
         <button
-          class="relative inline-flex h-11 w-11 items-center justify-center overflow-hidden rounded-md {pendingTheme ===
+          class="relative inline-flex h-11 w-11 items-center justify-center overflow-hidden rounded-md border border-[var(--control-border)] {pendingTheme ===
           option
-            ? 'preset-filled-primary-700-300 ring-2 ring-primary-500 ring-offset-2'
+            ? 'preset-filled-primary-700-300'
             : 'preset-tonal-surface'}"
           type="button"
+          data-pressed-indicator
           aria-pressed={pendingTheme === option}
           aria-label={t('settings.useThemeAriaLabel', { theme: option })}
           title={option}
@@ -258,8 +316,16 @@
             <span class="h-full flex-1" style:background-color={swatch.tertiary}></span>
           </span>
           {#if pendingTheme === option}
-            <span class="absolute inset-0 grid place-items-center bg-black/20" aria-hidden="true">
-              <svg viewBox="0 0 24 24" class="h-5 w-5 drop-shadow" fill="white">
+            <span
+              class="pointer-events-none absolute inset-0 grid place-items-center rounded-md bg-black/25 ring-2 ring-inset ring-black/85"
+              aria-hidden="true"
+            >
+              <svg
+                aria-hidden="true"
+                viewBox="0 0 24 24"
+                class="h-6 w-6 rounded-full bg-black/85 p-1 ring-2 ring-white"
+                fill="white"
+              >
                 <path d="m9 16.2-3.5-3.5L4 14.2l5 5 11-11-1.5-1.4z" />
               </svg>
             </span>
@@ -315,13 +381,8 @@
         aria-label={t('settings.autoSyncFurthest')}
         onclick={() => void updateAutoSync(!pendingAutoSync)}
       >
-        <span
-          class={`switch-track ${pendingAutoSync ? 'switch-checked' : ''} ${
-            pendingAutoSync ? 'preset-filled-primary-700-300' : 'preset-filled-secondary-700-300'
-          }`}
-          aria-hidden="true"
-        >
-          <span class="switch-thumb preset-filled-tertiary-100-900"></span>
+        <span class={`switch-track ${pendingAutoSync ? 'switch-checked' : ''}`} aria-hidden="true">
+          <span class="switch-thumb"></span>
         </span>
       </button>
     </div>
@@ -449,9 +510,35 @@
       </div>
     </dl>
   </section>
+  {#if isAndroid}
+    <section class="mt-7" aria-labelledby="library-settings-updates-title">
+      <h3 id="library-settings-updates-title" class="text-lg font-medium">
+        {t('settings.updatesTitle')}
+      </h3>
+      <p class="mt-1 text-sm text-surface-700-300">
+        {t('settings.updatesDescription', { version: displayAppVersion })}
+      </p>
+      <div class="mt-3 grid gap-2">
+        <button
+          bind:this={checkForUpdatesButton}
+          class="btn preset-tonal-surface min-h-11 w-full whitespace-normal text-center"
+          type="button"
+          disabled={internetOffline || checkingForUpdates}
+          onclick={() => void checkForUpdates()}
+        >
+          {checkingForUpdates ? t('settings.checkingForUpdates') : t('settings.checkForUpdates')}
+        </button>
+      </div>
+      {#if updateCheckStatus}
+        <p class="mt-3 text-sm text-surface-700-300" role="status">
+          {updateCheckStatus}
+        </p>
+      {/if}
+    </section>
+  {/if}
   <DiagnosticsPanel kavitaVersion={server.kavitaVersion} />
   {#if confirmDeleteServer}
-    <div class="mt-7 rounded-xl border border-error-500/35 p-4" transition:fade>
+    <div class="mt-7 rounded-xl border border-[var(--control-border-error)] p-4" transition:fade>
       <p class="text-sm font-medium text-error-700-300">
         {t('settings.deleteServerConfirmTitle')}
       </p>
@@ -489,16 +576,18 @@
     height: 1.75rem;
     flex: none;
     border-radius: 9999px;
-    border: 1px solid color-mix(in srgb, var(--color-primary-900) 35%, transparent);
-    padding: 0.2rem;
-    box-shadow:
-      inset 0 1px 1px hsl(0 0% 100% / 0.08),
-      0 1px 4px hsl(0 0% 0% / 0.2);
+    border: 2px solid var(--control-border);
+    background-color: var(--switch-track-bg);
+    padding: 0.15rem;
     cursor: pointer;
     transition:
       background-color 160ms ease,
-      border-color 160ms ease,
-      box-shadow 160ms ease;
+      border-color 160ms ease;
+  }
+
+  .switch-track.switch-checked {
+    background-color: var(--switch-track-checked-bg);
+    border-color: var(--switch-track-checked-bg);
   }
 
   .switch-button {
@@ -514,17 +603,18 @@
   }
 
   .switch-thumb {
-    width: 1.35rem;
-    height: 1.35rem;
+    width: 1.25rem;
+    height: 1.25rem;
     border-radius: 9999px;
-    box-shadow:
-      inset 0 1px 1px hsl(0 0% 100% / 0.3),
-      0 1px 2px hsl(0 0% 0% / 0.28);
+    background-color: var(--switch-thumb-bg);
     transform: translateX(0);
-    transition: transform 160ms ease;
+    transition:
+      transform 160ms ease,
+      background-color 160ms ease;
   }
 
   .switch-checked .switch-thumb {
+    background-color: var(--switch-thumb-checked-bg);
     transform: translateX(1.2rem);
   }
 </style>
