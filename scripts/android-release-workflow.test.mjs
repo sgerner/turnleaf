@@ -1,0 +1,528 @@
+import { spawnSync } from 'node:child_process';
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { parsers } from 'prettier/plugins/yaml';
+import { afterEach, describe, expect, it } from 'vitest';
+import { auditWorkflowContent, checkWorkflowPins } from './check-workflow-pins.mjs';
+
+const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+const releaseWorkflowPath = join(repoRoot, '.github', 'workflows', 'android-release.yml');
+
+const CURRENT_SHA = 'a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4';
+const NEWER_MASTER_SHA = 'ffffffffffffffffffffffffffffffffffffffff';
+
+const PRE_SIGNING_GUARD =
+  "steps.confirm_current_master.outputs.is_current == 'true' && steps.release_preflight.outputs.already_released != 'true'";
+const POST_SIGNING_GUARD =
+  "steps.confirm_current_master.outputs.is_current == 'true' && steps.release_preflight.outputs.already_released != 'true' && steps.release_check.outputs.should_release == 'true' && steps.confirm_current_before_signing.outputs.is_current == 'true'";
+
+function yamlAstNodeToJs(node) {
+  if (!node) return undefined;
+
+  if (node.type === 'plain') {
+    if (node.value === 'true') return true;
+    if (node.value === 'false') return false;
+    return node.value;
+  }
+
+  if (node.type === 'quoteSingle' || node.type === 'quoteDouble') {
+    return node.value;
+  }
+
+  if (node.type === 'blockFolded') {
+    return String(node.value ?? '')
+      .replace(/\s+/g, ' ')
+      .trim();
+  }
+
+  if (node.type === 'blockLiteral') {
+    const text = String(node.value ?? '');
+    return text.endsWith('\n') ? text : `${text}\n`;
+  }
+
+  if (node.type === 'sequence' || node.type === 'flowSequence') {
+    return (node.children ?? []).map((item) => yamlAstNodeToJs(item.children?.[0] ?? null));
+  }
+
+  if (node.type === 'mapping' || node.type === 'flowMapping') {
+    const map = {};
+    for (const item of node.children ?? []) {
+      const keyNode = item.children?.[0]?.children?.[0] ?? null;
+      const valueNode = item.children?.[1]?.children?.[0] ?? null;
+      if (!keyNode || typeof keyNode.value !== 'string') continue;
+      map[keyNode.value] = yamlAstNodeToJs(valueNode);
+    }
+    return map;
+  }
+
+  return node.value;
+}
+
+function parseWorkflowYaml(source) {
+  const ast = parsers.yaml.parse(source);
+  const documentNode = ast?.children?.[0];
+  const bodyNode = documentNode?.children?.find((child) => child.type === 'documentBody');
+  const rootNode = bodyNode?.children?.[0];
+  const parsed = yamlAstNodeToJs(rootNode) ?? {};
+  const topLevelKeys = (rootNode?.children ?? [])
+    .map((item) => item.children?.[0]?.children?.[0]?.value)
+    .filter((key) => typeof key === 'string');
+
+  return {
+    ...parsed,
+    topLevelKeys,
+  };
+}
+
+function validatePostSigningStepGating(buildJob) {
+  const preSignIndex = buildJob.steps.findIndex(
+    (step) => step.id === 'confirm_current_before_signing',
+  );
+  if (preSignIndex === -1) {
+    return ['missing confirm_current_before_signing step'];
+  }
+
+  const issues = [];
+  for (const step of buildJob.steps.slice(preSignIndex + 1)) {
+    if (step.name === 'Clean up signing files') {
+      if (step.if !== 'always()') {
+        issues.push(`${step.name}: expected if === "always()", got "${step.if ?? '<unset>'}"`);
+      }
+      continue;
+    }
+
+    if (step.if !== POST_SIGNING_GUARD) {
+      issues.push(
+        `${step.name}: expected post-signing revision guard "${POST_SIGNING_GUARD}", got "${step.if ?? '<unset>'}"`,
+      );
+    }
+  }
+  return issues;
+}
+
+describe('android-release.yml concurrency scoping and superseded revision skips', () => {
+  const workflowSource = readFileSync(releaseWorkflowPath, 'utf8');
+  const workflow = parseWorkflowYaml(workflowSource);
+  const tempDirs = [];
+
+  function createTempDir() {
+    const dir = mkdtempSync(join(tmpdir(), 'turnleaf-android-release-wf-'));
+    tempDirs.push(dir);
+    return dir;
+  }
+
+  function runGuardScript(
+    script,
+    {
+      currentMasterStdout = `${CURRENT_SHA}\n`,
+      ghExitCode = 0,
+      ghStderr = '',
+      eventName = 'push',
+      githubRef = 'refs/tags/v0.4.0',
+      githubRefType,
+      testedRevision = CURRENT_SHA,
+      repository = 'sgerner/turnleaf',
+    } = {},
+  ) {
+    const dir = createTempDir();
+    const binDir = join(dir, 'bin');
+    const outputFile = join(dir, 'github-output.txt');
+    const argsLogFile = join(dir, 'gh-args.txt');
+    const ghPath = join(binDir, 'gh');
+
+    mkdirSync(binDir, { recursive: true });
+    writeFileSync(outputFile, '', 'utf8');
+    writeFileSync(
+      ghPath,
+      [
+        '#!/usr/bin/env sh',
+        'printf "%s\\n" "$*" >> "$FAKE_GH_ARGS_LOG"',
+        'if [ "${FAKE_GH_EXIT_CODE:-0}" -ne 0 ]; then',
+        '  printf "%s" "${FAKE_GH_STDERR:-}" >&2',
+        '  exit "${FAKE_GH_EXIT_CODE}"',
+        'fi',
+        'printf "%s" "${FAKE_GH_STDOUT:-}"',
+        '',
+      ].join('\n'),
+      'utf8',
+    );
+    chmodSync(ghPath, 0o755);
+
+    const env = {
+      PATH: `${binDir}:${process.env.PATH ?? '/usr/bin:/bin'}`,
+      GH_TOKEN: 'test-token',
+      GITHUB_REPOSITORY: repository,
+      GITHUB_EVENT_NAME: eventName,
+      GITHUB_REF: githubRef,
+      GITHUB_OUTPUT: outputFile,
+      TESTED_REVISION: testedRevision,
+      FAKE_GH_STDOUT: currentMasterStdout,
+      FAKE_GH_STDERR: ghStderr,
+      FAKE_GH_EXIT_CODE: String(ghExitCode),
+      FAKE_GH_ARGS_LOG: argsLogFile,
+    };
+    if (githubRefType !== undefined) {
+      env.GITHUB_REF_TYPE = githubRefType;
+    }
+
+    const result = spawnSync('sh', ['-c', script], {
+      encoding: 'utf8',
+      env,
+    });
+
+    const ghCalls = readOptionalFile(argsLogFile)
+      .split('\n')
+      .filter((line) => line.length > 0);
+
+    return {
+      status: result.status,
+      stdout: result.stdout,
+      stderr: result.stderr,
+      githubOutput: readFileSync(outputFile, 'utf8'),
+      ghCalls,
+    };
+  }
+
+  function readOptionalFile(targetPath) {
+    try {
+      return readFileSync(targetPath, 'utf8');
+    } catch {
+      return '';
+    }
+  }
+
+  afterEach(() => {
+    while (tempDirs.length > 0) {
+      rmSync(tempDirs.length > 0 ? tempDirs.pop() : '', { recursive: true, force: true });
+    }
+  });
+
+  it('passes Prettier YAML AST parsing and repository workflow SHA pin checks', async () => {
+    const singleAudit = auditWorkflowContent(
+      workflowSource,
+      '.github/workflows/android-release.yml',
+    );
+    expect(singleAudit.checkedCount).toBe(13);
+    expect(singleAudit.violations).toEqual([]);
+
+    const repoPinCheck = await checkWorkflowPins();
+    expect(repoPinCheck.ok).toBe(true);
+    expect(repoPinCheck.violations).toEqual([]);
+  });
+
+  it('removes root concurrency and isolates build-release-apk and publish-github-release concurrency groups', () => {
+    expect(workflow.topLevelKeys).not.toContain('concurrency');
+    expect(workflow.concurrency).toBeUndefined();
+    expect(workflow.permissions).toEqual({ contents: 'read' });
+
+    const buildJob = workflow.jobs['build-release-apk'];
+    const publishJob = workflow.jobs['publish-github-release'];
+
+    expect(buildJob.concurrency).toEqual({
+      group: 'android-apk-release',
+      'cancel-in-progress': false,
+    });
+    expect(publishJob.concurrency).toEqual({
+      group: 'android-apk-release-publish',
+      'cancel-in-progress': false,
+    });
+    expect(buildJob.permissions).toEqual({
+      contents: 'read',
+      'id-token': 'write',
+      attestations: 'write',
+    });
+    expect(publishJob.permissions).toEqual({
+      contents: 'write',
+      attestations: 'read',
+    });
+  });
+
+  it('enforces master workflow_dispatch and SemVer tag push guards ahead of both job concurrency queues', () => {
+    expect(workflow.on).toEqual({
+      push: {
+        tags: ['v[0-9]+.[0-9]+.[0-9]+'],
+      },
+      workflow_dispatch: undefined,
+    });
+    expect(workflowSource).not.toContain('workflow_run:');
+
+    const buildIf = workflow.jobs['build-release-apk'].if;
+    expect(buildIf).toBe(
+      "(github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/master') || (github.event_name == 'push' && github.ref_type == 'tag' && startsWith(github.ref, 'refs/tags/v'))",
+    );
+
+    const publishIf = workflow.jobs['publish-github-release'].if;
+    expect(publishIf).toBe(
+      "needs.build-release-apk.outputs.already_released != 'true' && needs.build-release-apk.result == 'success' && needs.build-release-apk.outputs.should_publish == 'true' && needs.build-release-apk.outputs.should_release == 'true' && ((github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/master') || (github.event_name == 'push' && github.ref_type == 'tag' && startsWith(github.ref, 'refs/tags/v')))",
+    );
+  });
+
+  it('gates intermediate, signing, provenance, artifact, and publish steps on revision guard outputs while keeping signing cleanup always()', () => {
+    const buildJob = workflow.jobs['build-release-apk'];
+    const publishJob = workflow.jobs['publish-github-release'];
+
+    expect(buildJob.outputs).toMatchObject({
+      already_released: '${{ steps.release_preflight.outputs.already_released }}',
+      should_publish: `\${{ ${POST_SIGNING_GUARD} }}`,
+      release_tag: '${{ steps.release_version.outputs.release_tag }}',
+      version_base: '${{ steps.release_version.outputs.version_base }}',
+      tested_revision: '${{ steps.release_version.outputs.tested_revision }}',
+      apk_sha256: '${{ steps.stage_release.outputs.apk_sha256 }}',
+      notes_sha256: '${{ steps.stage_release.outputs.notes_sha256 }}',
+      min_sdk_version: '${{ steps.stage_release.outputs.min_sdk_version }}',
+    });
+
+    const stepByName = new Map(buildJob.steps.map((step) => [step.name, step]));
+    const confirmMasterIndex = buildJob.steps.findIndex(
+      (step) => step.id === 'confirm_current_master',
+    );
+    const preflightIndex = buildJob.steps.findIndex((step) => step.id === 'release_preflight');
+    const preSignIndex = buildJob.steps.findIndex(
+      (step) => step.id === 'confirm_current_before_signing',
+    );
+
+    expect(confirmMasterIndex).toBe(1);
+    expect(preflightIndex).toBe(2);
+    expect(preSignIndex).toBeGreaterThan(preflightIndex);
+
+    expect(stepByName.get('Confirm release revision is current master')?.if).toBeUndefined();
+    expect(stepByName.get('Check for existing release')?.if).toBe(
+      "steps.confirm_current_master.outputs.is_current == 'true'",
+    );
+
+    for (const step of buildJob.steps.slice(preflightIndex + 1, preSignIndex + 1)) {
+      expect(step.if, `Expected ${step.name} to require confirm_current_master`).toContain(
+        PRE_SIGNING_GUARD,
+      );
+    }
+
+    for (const manualStep of [
+      'Build debug APK for manual release journey',
+      'Run Android lint for manual release',
+      'Verify manually dispatched revision with reading journey',
+    ]) {
+      expect(stepByName.get(manualStep)?.if).toContain("github.event_name == 'workflow_dispatch'");
+    }
+
+    for (const expectedPostSignStep of [
+      'Restore signing key',
+      'Build signed release APK',
+      'Verify Android Capacitor sync and manifests',
+      'Smoke-test signed release APK',
+      'Stage release artifacts and notes',
+      'Attest release APK build provenance',
+      'Upload release artifacts',
+    ]) {
+      expect(stepByName.has(expectedPostSignStep), `Missing ${expectedPostSignStep}`).toBe(true);
+    }
+
+    expect(stepByName.get('Attest release APK build provenance')?.id).toBe('attest_apk');
+    expect(validatePostSigningStepGating(buildJob)).toEqual([]);
+
+    // Ensure post-signing provenance bundle steps (e.g. staging outputs.bundle-path) must also carry POST_SIGNING_GUARD
+    const unguardedBundleStepJob = {
+      ...buildJob,
+      steps: [
+        ...buildJob.steps.slice(0, -1),
+        {
+          name: 'Stage provenance attestation bundle',
+          id: 'stage_bundle',
+          if: "steps.release_preflight.outputs.already_released != 'true'",
+        },
+        buildJob.steps.at(-1),
+      ],
+    };
+    expect(validatePostSigningStepGating(unguardedBundleStepJob)).toEqual([
+      expect.stringContaining('Stage provenance attestation bundle'),
+    ]);
+
+    const guardedBundleStepJob = {
+      ...buildJob,
+      steps: [
+        ...buildJob.steps.slice(0, -1),
+        {
+          name: 'Stage provenance attestation bundle',
+          id: 'stage_bundle',
+          if: POST_SIGNING_GUARD,
+        },
+        buildJob.steps.at(-1),
+      ],
+    };
+    expect(validatePostSigningStepGating(guardedBundleStepJob)).toEqual([]);
+
+    const publishConfirmIndex = publishJob.steps.findIndex(
+      (step) => step.id === 'confirm_current_before_publish',
+    );
+    const verifyProvenanceIndex = publishJob.steps.findIndex(
+      (step) => step.name === 'Verify release provenance',
+    );
+    const verifyAttestationIndex = publishJob.steps.findIndex(
+      (step) => step.name === 'Verify APK provenance attestation',
+    );
+    expect(verifyProvenanceIndex).toBeGreaterThan(-1);
+    expect(verifyAttestationIndex).toBeGreaterThan(verifyProvenanceIndex);
+    expect(publishConfirmIndex).toBeGreaterThan(verifyAttestationIndex);
+
+    for (const step of publishJob.steps.slice(publishConfirmIndex + 1)) {
+      expect(step.if, `Expected ${step.name} to require confirm_current_before_publish`).toBe(
+        "steps.confirm_current_before_publish.outputs.is_current == 'true'",
+      );
+    }
+  });
+
+  it('marks is_current=true and exits 0 across all three guards when TESTED_REVISION matches current master', () => {
+    const guards = [
+      workflow.jobs['build-release-apk'].steps.find((step) => step.id === 'confirm_current_master'),
+      workflow.jobs['build-release-apk'].steps.find(
+        (step) => step.id === 'confirm_current_before_signing',
+      ),
+      workflow.jobs['publish-github-release'].steps.find(
+        (step) => step.id === 'confirm_current_before_publish',
+      ),
+    ];
+
+    for (const guard of guards) {
+      expect(guard?.run).toBeTruthy();
+
+      const tagRun = runGuardScript(guard.run, {
+        eventName: 'push',
+        githubRef: 'refs/tags/v0.4.0',
+        githubRefType: 'tag',
+      });
+      expect(tagRun.status).toBe(0);
+      expect(tagRun.githubOutput).toBe('is_current=true\n');
+      expect(tagRun.stdout).not.toContain('::notice::');
+      expect(tagRun.ghCalls).toEqual([
+        'api repos/sgerner/turnleaf/git/ref/heads/master --jq .object.sha',
+      ]);
+
+      const dispatchMasterRun = runGuardScript(guard.run, {
+        eventName: 'workflow_dispatch',
+        githubRef: 'refs/heads/master',
+      });
+      expect(dispatchMasterRun.status).toBe(0);
+      expect(dispatchMasterRun.githubOutput).toBe('is_current=true\n');
+      expect(dispatchMasterRun.stdout).not.toContain('::notice::');
+    }
+  });
+
+  it('cleanly skips with exit 0, is_current=false, and ::notice:: when master has moved past TESTED_REVISION', () => {
+    const guards = [
+      workflow.jobs['build-release-apk'].steps.find((step) => step.id === 'confirm_current_master'),
+      workflow.jobs['build-release-apk'].steps.find(
+        (step) => step.id === 'confirm_current_before_signing',
+      ),
+      workflow.jobs['publish-github-release'].steps.find(
+        (step) => step.id === 'confirm_current_before_publish',
+      ),
+    ];
+
+    for (const guard of guards) {
+      const supersededTagRun = runGuardScript(guard.run, {
+        currentMasterStdout: `${NEWER_MASTER_SHA}\n`,
+        eventName: 'push',
+        githubRef: 'refs/tags/v0.4.0',
+        githubRefType: 'tag',
+        testedRevision: CURRENT_SHA,
+      });
+      expect(supersededTagRun.status).toBe(0);
+      expect(supersededTagRun.githubOutput).toBe('is_current=false\n');
+      expect(supersededTagRun.stdout).toContain('::notice::');
+      expect(supersededTagRun.stdout).toContain(CURRENT_SHA);
+      expect(supersededTagRun.stdout).toContain(NEWER_MASTER_SHA);
+
+      const supersededDispatchRun = runGuardScript(guard.run, {
+        currentMasterStdout: `${NEWER_MASTER_SHA}\n`,
+        eventName: 'workflow_dispatch',
+        githubRef: 'refs/heads/master',
+        testedRevision: CURRENT_SHA,
+      });
+      expect(supersededDispatchRun.status).toBe(0);
+      expect(supersededDispatchRun.githubOutput).toBe('is_current=false\n');
+      expect(supersededDispatchRun.stdout).toContain('::notice::');
+    }
+  });
+
+  it('exits with code 1 on non-master dispatches, non-SemVer tag pushes, unsupported triggers, malformed SHAs, and API failures', () => {
+    const guards = [
+      workflow.jobs['build-release-apk'].steps.find((step) => step.id === 'confirm_current_master'),
+      workflow.jobs['build-release-apk'].steps.find(
+        (step) => step.id === 'confirm_current_before_signing',
+      ),
+      workflow.jobs['publish-github-release'].steps.find(
+        (step) => step.id === 'confirm_current_before_publish',
+      ),
+    ];
+
+    for (const guard of guards) {
+      const nonMasterDispatch = runGuardScript(guard.run, {
+        eventName: 'workflow_dispatch',
+        githubRef: 'refs/heads/feature/custom-branch',
+      });
+      expect(nonMasterDispatch.status).toBe(1);
+      expect(nonMasterDispatch.stderr).toContain('refs/heads/master');
+      expect(nonMasterDispatch.githubOutput).toBe('');
+      expect(nonMasterDispatch.ghCalls).toEqual([]);
+
+      const branchPush = runGuardScript(guard.run, {
+        eventName: 'push',
+        githubRef: 'refs/heads/master',
+        githubRefType: 'branch',
+      });
+      expect(branchPush.status).toBe(1);
+      expect(branchPush.stderr).toContain('tag refs');
+      expect(branchPush.githubOutput).toBe('');
+      expect(branchPush.ghCalls).toEqual([]);
+
+      const prereleaseTagPush = runGuardScript(guard.run, {
+        eventName: 'push',
+        githubRef: 'refs/tags/v0.4.0-rc.1',
+        githubRefType: 'tag',
+      });
+      expect(prereleaseTagPush.status).toBe(1);
+      expect(prereleaseTagPush.stderr).toContain('refs/tags/vX.Y.Z');
+      expect(prereleaseTagPush.githubOutput).toBe('');
+      expect(prereleaseTagPush.ghCalls).toEqual([]);
+
+      const unsupportedEvent = runGuardScript(guard.run, {
+        eventName: 'pull_request',
+        githubRef: 'refs/pull/385/merge',
+      });
+      expect(unsupportedEvent.status).toBe(1);
+      expect(unsupportedEvent.stderr).toContain('Unsupported release trigger');
+      expect(unsupportedEvent.githubOutput).toBe('');
+      expect(unsupportedEvent.ghCalls).toEqual([]);
+
+      const emptyMaster = runGuardScript(guard.run, {
+        currentMasterStdout: '',
+      });
+      expect(emptyMaster.status).toBe(1);
+      expect(emptyMaster.stderr).toContain('Unable to read current master SHA');
+      expect(emptyMaster.githubOutput).toBe('');
+
+      const nullMaster = runGuardScript(guard.run, {
+        currentMasterStdout: 'null\n',
+      });
+      expect(nullMaster.status).toBe(1);
+      expect(nullMaster.stderr).toContain('Unable to read current master SHA');
+      expect(nullMaster.githubOutput).toBe('');
+
+      const missingRevision = runGuardScript(guard.run, {
+        testedRevision: '',
+      });
+      expect(missingRevision.status).toBe(1);
+      expect(missingRevision.stderr).toContain('TESTED_REVISION');
+      expect(missingRevision.githubOutput).toBe('');
+
+      const apiFailure = runGuardScript(guard.run, {
+        ghExitCode: 1,
+        ghStderr: 'HTTP 503 Service Unavailable',
+      });
+      expect(apiFailure.status).toBe(1);
+      expect(apiFailure.stderr).toContain('HTTP 503 Service Unavailable');
+      expect(apiFailure.githubOutput).toBe('');
+    }
+  });
+});

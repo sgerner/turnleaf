@@ -2,6 +2,7 @@
 
 import { flushSync, mount, unmount } from 'svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import * as DatabaseModule from '../database/database';
 import {
   getPreferences,
   reconcileBooks,
@@ -206,7 +207,7 @@ describe('Library filter preference persistence', () => {
         onModeChange: vi.fn(),
         onApiKeyChange: vi.fn(),
         onServerDeleted: vi.fn(),
-        onChangeServerAddress: vi.fn(),
+        onServerChange: vi.fn(),
       },
     });
     await vi.waitFor(() => {
@@ -347,6 +348,74 @@ describe('Library filter preference persistence', () => {
     expect(target.textContent).toContain('3 of 3 books');
   });
 
+  it('caps Author and Series combobox options at 50 each with a large catalog', async () => {
+    const tenThousandBooks: BookRecord[] = Array.from({ length: 10_000 }, (_, i) => ({
+      id: `server:1:${i + 1}`,
+      serverId: server.id,
+      libraryId: 1,
+      seriesId: (i % 3_500) + 1,
+      volumeId: i + 1,
+      chapterId: i + 1,
+      title: `Book ${String(i).padStart(5, '0')}`,
+      author: `Author ${String(i % 3_500).padStart(4, '0')}`,
+      series: `Series ${String(i % 3_500).padStart(4, '0')}`,
+      descriptionHtml: null,
+      format: 'epub',
+      pages: 200,
+      pagesRead: 10,
+      createdAt: '2026-01-01T00:00:00.000Z',
+      lastReadAt: null,
+      downloadPath: null,
+      downloadStatus: 'none',
+      fileSize: null,
+    }));
+
+    const getBooksSpy = vi.spyOn(DatabaseModule, 'getBooks').mockResolvedValue(tenThousandBooks);
+
+    try {
+      await mountLibrary();
+
+      const filterToggle = target.querySelector<HTMLButtonElement>(
+        'button[aria-controls="library-filter-panel"]',
+      )!;
+      expect(filterToggle).not.toBeNull();
+
+      flushSync(() => {
+        filterToggle.click();
+      });
+
+      const panel = target.querySelector<HTMLElement>('#library-filter-panel')!;
+      expect(panel).not.toBeNull();
+
+      const initialOptionNodes = panel.querySelectorAll('option, [role="option"]');
+      expect(initialOptionNodes.length).toBeLessThanOrEqual(105);
+
+      // Expand Author combobox -> capped at 50 visible options
+      const authorCombobox = panel.querySelector<HTMLInputElement>('#library-author-filter')!;
+      flushSync(() => {
+        authorCombobox.click();
+      });
+      const authorOptions = panel.querySelectorAll(
+        '#library-author-filter-listbox [role="option"]',
+      );
+      expect(authorOptions.length).toBe(50);
+      expect(panel.querySelectorAll('option, [role="option"]').length).toBeLessThanOrEqual(105);
+
+      // Expand Series combobox -> capped at 50 visible options
+      const seriesCombobox = panel.querySelector<HTMLInputElement>('#library-series-filter')!;
+      flushSync(() => {
+        seriesCombobox.click();
+      });
+      const seriesOptions = panel.querySelectorAll(
+        '#library-series-filter-listbox [role="option"]',
+      );
+      expect(seriesOptions.length).toBe(50);
+      expect(panel.querySelectorAll('option, [role="option"]').length).toBeLessThanOrEqual(105);
+    } finally {
+      getBooksSpy.mockRestore();
+    }
+  });
+
   it('renders distinct series labels across Grid, List, Continue reading, and Book actions while hiding duplicate series titles', async () => {
     const duplicateSeriesBook: BookRecord = {
       id: 'server:4:4',
@@ -443,12 +512,20 @@ describe('Library filter preference persistence', () => {
     flushSync(() => {
       filterToggle.click();
     });
-    const seriesSelect = [...target.querySelectorAll('label')]
-      .find((label) => label.textContent?.includes('Series'))!
-      .querySelector('select')!;
-    seriesSelect.value = 'Computing';
+    const seriesCombobox = target.querySelector<HTMLInputElement>(
+      '#library-series-filter[role="combobox"]',
+    )!;
     flushSync(() => {
-      seriesSelect.dispatchEvent(new Event('change', { bubbles: true }));
+      seriesCombobox.focus();
+    });
+    seriesCombobox.value = 'Computing';
+    flushSync(() => {
+      seriesCombobox.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    flushSync(() => {
+      seriesCombobox.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }),
+      );
     });
     expect(
       [...target.querySelectorAll('[data-book-id]')].map((el) => el.getAttribute('data-book-id')),

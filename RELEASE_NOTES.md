@@ -2,7 +2,85 @@
 
 ## Unreleased
 
-- Preflight XPath targets and anchor on rendered nodes
+- fix(sync): keep saved progress until a remote XPath target is restored
+
+- feat: add searchable, bounded author and series filters
+
+- fix: stream Android transfers into private storage and export notes through the system picker
+
+- fix: settle canceled Kavita reads during native requests and transport checks
+
+- feat: follow Android per-app languages and preserve scripts in library search
+
+- fix: verify SQLite locks and handle closure during cold reset
+- feat: continue EPUB search results in bounded batches
+- feat: share the language selector and follow system language changes
+- feat: translate startup and connection errors and reflow localized controls
+- fix: restore focus when opening and returning from EPUB links
+- fix: report failed EPUB startup and reopen verified downloads on retry
+- perf: store library catalog books in raw state and update progress immutably
+- fix(reader): bound visible passage discovery to active viewport
+- feat: bound single-column EPUB reading width on wide screens
+- feat: track the active EPUB chapter and focus it when opening Contents
+- fix: round reader page margins and cover delayed cutout inset reflows
+- perf(i18n): lazy-load non-English locale dictionaries at startup
+
+- fix: retain the reading anchor across appearance changes and bound resize retries
+- fix: apply EPUB appearance before layout and preserve final queued reading progress
+- fix: speed up startup and use dark-aware native splash screens
+- ci: group npm Dependabot updates and gate Swift CodeQL
+- ci: run Swift CodeQL on master with codeql-gate and CI push recovery
+- fix: preserve passage drafts and recover SQLite connections safely
+- feat: add incremental search match stepping, page highlights, and progressive result streaming
+- fix(reader): retry resize-aborted displays and guard sheet navigation
+- fix: normalize light publisher surfaces and clamp contrast
+- fix: anchor virtualized library rows and synchronize window updates
+- Guard destructive reading actions with confirmation dialogs
+- perf(library): decouple virtualized resize observers and preserve card heights across width updates
+- test(reader): consolidate resize tests and share session mock harnesses
+- refactor: consolidate reader scroll locking and display helpers
+- refactor(ci): simplify iOS lockfile change detection
+- chore: remove shadowed color-scheme and vintage CSS rules
+- refactor: remove dead column helper and observer field
+- refactor(themes): extract shared color module and theme CSS test helper
+- test: remove obsolete Svelte shims in virtualization tests
+- refactor(i18n): remove dead locale keys and test bulk download removal
+- refactor: prune dead exports and state in iOS scripts
+- refactor(ios): migrate deprecated Swift and MediaPlayer APIs
+- feat: add sortable chapter notes and structured Markdown exports
+- fix: retain supported EPUB styles through sanitization
+- ci(android): pin Gradle dependencies with lockfiles and wrapper checksums
+- fix: use per-book Kavita covers and refresh their cached revisions
+- ci(release): skip Android build and publication when shipping inputs do not change
+- fix: scale virtualized EPUB contents rows and preserve dialog focus
+- feat: add reader swipe turns, drag cancellation, and reachable tap zones
+- fix: keep EPUB highlights aligned after reader appearance changes
+- fix: accept valid mimetype layouts and ZIP64 in EPUB validation
+- fix: bypass download queue for locally cached covers
+- fix: normalize Kavita UTC timestamps and filter sentinel dates
+- fix: gate Android release checks on connectivity and SemVer
+- fix: improve theme contrast and control boundaries
+- test(reader): mock jsdom-compatible Response for held SVG extraction
+- fix(reader): cancel in-flight SVG extraction on page turn and chapter unload
+- feat: contain inline tables and add reader image viewer
+- chore(deps): update Capacitor CLI tar to 8.0.4
+- fix: keep diagnostics disclosure target mounted when collapsed
+- fix: expose diagnostics disclosure state and scope startup alerts
+- fix(kavita): fence connection switches, preserve indeterminate gates, and journal cleanup
+- Edit Kavita server addresses inline from Settings with OPDS URL paste support, retryable credential cleanup, and server-identity isolation.
+
+## 0.4.1
+
+- fix: gate APK update banner to online Android and persist dismissals
+- refactor: remove unreachable guards in Kavita module
+- test(android): cover CLI cert pin override precedence and CI step flags
+- ci(android): enforce release cert pin and upfront master check on tags
+- ci(android): support Build-Tools 37+ apksigner certificate output formats
+- ci(android): pin release signing certificate and verify APK manifest
+- ci: validate Capacitor manifests statically in verify and enforce clean Android sync
+- ci: add retarget-aware master CodeQL triggers and execution guards
+- ci: include manifest validator helpers in release provenance checkout
+- chore(deps): patch transitive npm audit advisories
 - fix: share generation-bound reader sync and gate recovery reachability on I/O
 - fix: serialize download ownership, handover probes, and offline sync retries
 - fix: ignore superseded offline probe results in networkAvailable
@@ -13,7 +91,6 @@
 - refactor: prune dead code in Android SDK preflight
 - ci: restrict iOS simulator slices and scope Swift caches
 - refactor: consolidate reader preference and bookmark helpers
-- chore(release): v0.4.0
 
 ## 0.4.0
 

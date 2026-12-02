@@ -66,15 +66,6 @@ export interface OpenRemoteProgress {
 
 export type OpenProgressDecision = 'local' | 'remote' | 'conflict' | 'none';
 
-function isSameKavitaLocation(
-  localXPath: string | null | undefined,
-  remoteXPath: string | null | undefined,
-): boolean {
-  if (!localXPath || !remoteXPath) return false;
-  if (localXPath === remoteXPath) return true;
-  return compareKavitaLocations(localXPath, remoteXPath) === 'same';
-}
-
 export function chooseOpenProgress(
   local: OpenLocalProgress | null,
   remote: OpenRemoteProgress | null,
@@ -87,7 +78,7 @@ export function chooseOpenProgress(
   if (!hasRemoteLocation) return 'local';
 
   if (local.pendingSync) {
-    return !isSameKavitaLocation(local.xpath, remote?.bookScrollId) ? 'conflict' : 'local';
+    return !local.xpath || remote?.bookScrollId !== local.xpath ? 'conflict' : 'local';
   }
 
   if (preferFurthest && remote && bookPages > 0 && remote.pageNum >= bookPages) {
@@ -97,7 +88,7 @@ export function chooseOpenProgress(
   // Kavita's XPath does not retain EPUB.js's exact CFI. When both snapshots
   // point at the same element, keep the finer local locator even with
   // automatic furthest selection turned off.
-  if (isSameKavitaLocation(local.xpath, remote?.bookScrollId)) return 'local';
+  if (local.xpath && remote?.bookScrollId === local.xpath) return 'local';
 
   if (preferFurthest && remote) {
     if (local.percentage >= 1) return 'local';

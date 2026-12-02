@@ -3,16 +3,15 @@ name: CodeQL
 on:
   push:
     branches:
-      - main
       - master
   pull_request:
     branches:
-      - main
       - master
     types:
       - opened
       - synchronize
       - reopened
+      - edited
       - closed
   schedule:
     - cron: 17 3 * * 1
@@ -24,15 +23,18 @@ permissions:
   security-events: write
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  group: ${{ github.workflow }}-${{ (github.event_name == 'pull_request' && !(github.event.action == 'edited' && !github.event.changes.base.ref.from) && github.event.pull_request.number) || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' && !(github.event.action == 'edited' && !github.event.changes.base.ref.from) }}
 
 jobs:
   detect-ios-changes:
-    if: github.event.action != 'closed'
+    if: >-
+      github.event.action != 'closed' &&
+      !(github.event.action == 'edited' && !github.event.changes.base.ref.from)
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
+      actions: read
       contents: read
     outputs:
       ios_changed: ${{ steps.ios_changes.outputs.ios_changed }}
@@ -46,6 +48,12 @@ jobs:
       - name: Detect iOS changes
         id: ios_changes
         env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_API_URL: ${{ github.api_url }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          GITHUB_WORKFLOW_FILE: codeql.yml
+          GITHUB_BRANCH: ${{ github.ref_name }}
+          GITHUB_RUN_ID: ${{ github.run_id }}
           GITHUB_EVENT_NAME: ${{ github.event_name }}
           PULL_REQUEST_BASE_SHA: ${{ github.event.pull_request.base.sha }}
           PULL_REQUEST_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
@@ -53,8 +61,23 @@ jobs:
           HEAD_SHA: ${{ github.sha }}
         run: node scripts/detect-ios-changes.mjs
 
+      - name: Set up Node.js
+        if: github.event_name != 'pull_request' || steps.ios_changes.outputs.ios_changed == 'true'
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Validate iOS Capacitor manifests
+        if: github.event_name != 'pull_request' || steps.ios_changes.outputs.ios_changed == 'true'
+        run: |
+          npm ci
+          node scripts/ios-sync.mjs --check --manifests-only
+
   analyze:
-    if: github.event.action != 'closed'
+    if: >-
+      github.event.action != 'closed' &&
+      !(github.event.action == 'edited' && !github.event.changes.base.ref.from)
     runs-on: ubuntu-latest
     timeout-minutes: 45
 
@@ -87,6 +110,10 @@ jobs:
           cache: gradle
           cache-read-only: ${{ github.event_name == 'pull_request' }}
 
+      - name: Validate Gradle Wrapper
+        if: matrix.language == 'java-kotlin'
+        uses: gradle/actions/wrapper-validation@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+
       - name: Set up Android SDK
         if: matrix.language == 'java-kotlin'
         uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4.0.4
@@ -101,7 +128,16 @@ jobs:
 
       - name: Sync Capacitor Android
         if: matrix.language == 'java-kotlin'
-        run: npx cap sync android
+        run: |
+          set -eu
+          npx cap sync android
+          ANDROID_STATUS="$(git status --porcelain -- android)"
+          if [ -n "$ANDROID_STATUS" ]; then
+            printf '%s\n' "$ANDROID_STATUS" >&2
+            git --no-pager diff -- android >&2
+            echo "Android project files have out-of-sync changes. Run 'npm run cap:sync' and commit updated files in android/." >&2
+            exit 1
+          fi
 
       - name: Initialize CodeQL
         uses: github/codeql-action/init@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
@@ -122,7 +158,10 @@ jobs:
   analyze-swift:
     name: analyze (swift)
     needs: detect-ios-changes
-    if: github.event.action != 'closed' && needs.detect-ios-changes.outputs.ios_changed == 'true'
+    if: >-
+      github.event.action != 'closed' &&
+      needs.detect-ios-changes.result == 'success' &&
+      (github.event_name != 'pull_request' || needs.detect-ios-changes.outputs.ios_changed == 'true')
     runs-on: macos-latest
     timeout-minutes: 45
 
@@ -149,9 +188,14 @@ jobs:
             spm-${{ runner.os }}-${{ runner.arch }}-
 
       - name: Prepare iOS Capacitor project
+        env:
+          TURNLEAF_REUSE_WEB_BUILD: 'true'
         run: |
+          set -eu
           npm ci
-          npm run ios:sync
+          mkdir -p dist
+          printf '<!doctype html><title>Turnleaf</title>\n' > dist/index.html
+          npm run ios:check
 
       - name: Initialize CodeQL
         uses: github/codeql-action/init@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
@@ -168,3 +212,100 @@ jobs:
         uses: github/codeql-action/analyze@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
         with:
           category: /language:swift
+
+  codeql-gate:
+    needs:
+      - detect-ios-changes
+      - analyze
+      - analyze-swift
+    if: always() && github.event.action != 'closed'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read
+
+    steps:
+      - name: Verify CodeQL job results
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_API_URL: ${{ github.api_url }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          GITHUB_RUN_ID: ${{ github.run_id }}
+          GITHUB_EVENT_NAME: ${{ github.event_name }}
+          GITHUB_EVENT_ACTION: ${{ github.event.action }}
+          BASE_REF_FROM: ${{ github.event.changes.base.ref.from }}
+          PULL_REQUEST_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          DETECT_IOS_RESULT: ${{ needs.detect-ios-changes.result }}
+          ANALYZE_RESULT: ${{ needs.analyze.result }}
+          ANALYZE_SWIFT_RESULT: ${{ needs.analyze-swift.result }}
+          IOS_CHANGED: ${{ needs.detect-ios-changes.outputs.ios_changed }}
+        run: |
+          set -eu
+          echo "detect-ios-changes: ${DETECT_IOS_RESULT} (ios_changed=${IOS_CHANGED})"
+          echo "analyze: ${ANALYZE_RESULT}"
+          echo "analyze-swift: ${ANALYZE_SWIFT_RESULT} (event=${GITHUB_EVENT_NAME})"
+
+          if [ "${GITHUB_EVENT_NAME}" = "pull_request" ] &&
+             [ "${GITHUB_EVENT_ACTION}" = "edited" ] &&
+             [ -z "${BASE_REF_FROM}" ]; then
+            node -e '
+              const token = (process.env.GITHUB_TOKEN || "").trim();
+              const repo = (process.env.GITHUB_REPOSITORY || "").trim();
+              const headSha = (process.env.PULL_REQUEST_HEAD_SHA || "").trim();
+              const runId = String(process.env.GITHUB_RUN_ID || "").trim();
+              const apiUrl = (process.env.GITHUB_API_URL || "https://api.github.com").replace(/\/+$/, "");
+              if (!token || !repo || !/^[0-9a-f]{40}$/i.test(headSha)) {
+                console.error("Missing token, repository, or head SHA for non-base PR edit CodeQL check.");
+                process.exit(1);
+              }
+              const url = `${apiUrl}/repos/${repo}/actions/workflows/codeql.yml/runs?head_sha=${headSha}&status=completed&per_page=20`;
+              (async () => {
+                const res = await fetch(url, {
+                  headers: {
+                    Accept: "application/vnd.github+json",
+                    Authorization: `Bearer ${token}`,
+                    "X-GitHub-Api-Version": "2022-11-28",
+                  },
+                  signal: AbortSignal.timeout(10000),
+                });
+                if (!res.ok) {
+                  console.error(`CodeQL history lookup returned HTTP ${res.status}.`);
+                  process.exit(1);
+                }
+                const data = await res.json();
+                const runs = Array.isArray(data.workflow_runs) ? data.workflow_runs : [];
+                const latest = runs.find(
+                  (r) => r && String(r.id) !== runId && r.conclusion && r.conclusion !== "skipped"
+                );
+                if (!latest || latest.conclusion !== "success") {
+                  console.error(`No prior passing CodeQL run found for ${headSha} (latest=${latest ? latest.conclusion : "none"}).`);
+                  process.exit(1);
+                }
+                console.log(`Preserved prior passing CodeQL run ${latest.id} for non-base PR edit.`);
+              })().catch((err) => {
+                console.error("Failed to verify prior CodeQL run:", err && err.message ? err.message : String(err));
+                process.exit(1);
+              });
+            '
+            exit 0
+          fi
+
+          if [ "${DETECT_IOS_RESULT}" != "success" ]; then
+            echo "Required job detect-ios-changes did not pass (${DETECT_IOS_RESULT})." >&2
+            exit 1
+          fi
+
+          if [ "${ANALYZE_RESULT}" != "success" ]; then
+            echo "Required job analyze did not pass (${ANALYZE_RESULT})." >&2
+            exit 1
+          fi
+
+          if [ "${GITHUB_EVENT_NAME}" != "pull_request" ] || [ "${IOS_CHANGED}" = "true" ]; then
+            if [ "${ANALYZE_SWIFT_RESULT}" != "success" ]; then
+              echo "analyze-swift must succeed on ${GITHUB_EVENT_NAME} or when ios_changed=true (got ${ANALYZE_SWIFT_RESULT})." >&2
+              exit 1
+            fi
+          elif [ "${ANALYZE_SWIFT_RESULT}" != "success" ] && [ "${ANALYZE_SWIFT_RESULT}" != "skipped" ]; then
+            echo "analyze-swift neither succeeded nor skipped (got ${ANALYZE_SWIFT_RESULT})." >&2
+            exit 1
+          fi

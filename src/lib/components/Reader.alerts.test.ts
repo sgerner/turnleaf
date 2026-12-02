@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type * as DatabaseModule from '../database/database';
 import type * as SessionModule from '../reader/session';
 import type {
+  ReaderIllustration,
   ReaderLinkReturnTarget,
   ReaderLocation,
   ReaderLocationOrigin,
@@ -22,6 +23,7 @@ const mocks = vi.hoisted(() => {
     onZoneTap: (zone: 'previous' | 'center' | 'next') => void;
     onSelection: (selection: ReaderSelection | null) => void;
     onKeydown: (event: KeyboardEvent) => void;
+    onIllustration?: (illustration: ReaderIllustration, opener: HTMLElement | null) => void;
   };
 
   let latestHandlers: OpenHandlers | null = null;
@@ -33,15 +35,24 @@ const mocks = vi.hoisted(() => {
   const displayServerLocationImpl = vi.fn<(xpath: string) => Promise<boolean>>(() =>
     Promise.resolve(true),
   );
-  const displayServerPercentageImpl = vi.fn<(pct: number) => Promise<void>>(() =>
-    Promise.resolve(),
+  const hasPendingUserNavigationImpl = vi.fn<() => boolean>(() => false);
+  const displayServerPercentageImpl = vi.fn<(pct: number) => Promise<boolean>>(() =>
+    Promise.resolve(true),
   );
+  const focusLinkReturnTargetImpl = vi.fn<
+    (target: ReaderLinkReturnTarget, canFocus?: () => boolean) => Promise<boolean>
+  >(() => Promise.resolve(true));
   const getPreferencesMock = vi.fn<(keys: string[]) => Promise<Map<string, string>>>(() =>
     Promise.resolve(new Map()),
   );
   const setPreferencesMock = vi.fn<(entries: ReadonlyMap<string, string>) => Promise<void>>(() =>
     Promise.resolve(),
   );
+
+  const getVisiblePassagesMock = vi.fn<() => ReaderSelection[]>(() => []);
+  const tableOfContentsMock = vi.fn<() => TocItem[]>(() => [
+    { label: 'Chapter 1', href: 'ch1.xhtml', children: [] },
+  ]);
 
   class MockReaderSession {
     open = vi.fn(
@@ -55,8 +66,15 @@ const mocks = vi.hoisted(() => {
         onZoneTap: OpenHandlers['onZoneTap'],
         onSelection: OpenHandlers['onSelection'],
         onKeydown: OpenHandlers['onKeydown'],
+        onIllustration?: OpenHandlers['onIllustration'],
       ) => {
-        latestHandlers = { onRelocated, onZoneTap, onSelection, onKeydown };
+        latestHandlers = {
+          onRelocated,
+          onZoneTap,
+          onSelection,
+          onKeydown,
+          ...(onIllustration ? { onIllustration } : {}),
+        };
         await openImpl();
       },
     );
@@ -67,14 +85,35 @@ const mocks = vi.hoisted(() => {
     displayCfi = (cfi: string) => displayCfiImpl(cfi);
     displayServerLocation = (xpath: string) => displayServerLocationImpl(xpath);
     displayServerPercentage = (pct: number) => displayServerPercentageImpl(pct);
+    hasPendingUserNavigation = () => hasPendingUserNavigationImpl();
+    focusLinkReturnTarget = (target: ReaderLinkReturnTarget, canFocus?: () => boolean) =>
+      focusLinkReturnTargetImpl(target, canFocus);
     applyAppearance = vi.fn();
     updateHighlights = vi.fn();
     clearTextSelection = vi.fn();
-    getVisiblePassages = vi.fn<() => ReaderSelection[]>(() => []);
-    tableOfContents = vi.fn<() => TocItem[]>(() => [
-      { label: 'Chapter 1', href: 'ch1.xhtml', children: [] },
-    ]);
+    getVisiblePassages = getVisiblePassagesMock;
+    tableOfContents = tableOfContentsMock;
     search = vi.fn(() => Promise.resolve([]));
+    stepSearch = vi.fn(() =>
+      Promise.resolve({
+        match: null,
+        wrapped: false,
+        chapterMatchIndex: -1,
+        chapterMatchCount: 0,
+        scannedChapters: 0,
+        totalChapters: 0,
+      }),
+    );
+    streamSearch = vi.fn(() =>
+      Promise.resolve({
+        results: [],
+        scannedChapters: 0,
+        totalChapters: 0,
+        truncated: false,
+        limit: 1000,
+      }),
+    );
+    setSearchHighlight = vi.fn();
   }
 
   return {
@@ -86,8 +125,12 @@ const mocks = vi.hoisted(() => {
     displayCfiImpl,
     displayServerLocationImpl,
     displayServerPercentageImpl,
+    hasPendingUserNavigationImpl,
+    focusLinkReturnTargetImpl,
     getPreferencesMock,
     setPreferencesMock,
+    tableOfContentsMock,
+    getVisiblePassagesMock,
     getHandlers: () => latestHandlers,
     resetHandlers: () => {
       latestHandlers = null;
@@ -170,9 +213,15 @@ describe('Reader alert modals and focus containment', () => {
     mocks.displayImpl.mockReset().mockResolvedValue(undefined);
     mocks.displayCfiImpl.mockReset().mockResolvedValue(true);
     mocks.displayServerLocationImpl.mockReset().mockResolvedValue(true);
-    mocks.displayServerPercentageImpl.mockReset().mockResolvedValue(undefined);
+    mocks.displayServerPercentageImpl.mockReset().mockResolvedValue(true);
+    mocks.hasPendingUserNavigationImpl.mockReset().mockReturnValue(false);
+    mocks.focusLinkReturnTargetImpl.mockReset().mockResolvedValue(true);
     mocks.getPreferencesMock.mockReset().mockResolvedValue(new Map());
     mocks.setPreferencesMock.mockReset().mockResolvedValue(undefined);
+    mocks.getVisiblePassagesMock.mockReset().mockReturnValue([]);
+    mocks.tableOfContentsMock
+      .mockReset()
+      .mockReturnValue([{ label: 'Chapter 1', href: 'ch1.xhtml', children: [] }]);
 
     document.body.innerHTML = '';
     target = document.createElement('div');
@@ -307,6 +356,186 @@ describe('Reader alert modals and focus containment', () => {
     vi.advanceTimersByTime(5_000);
     await settle();
     expect(target.querySelector('.reader-overlay')).toBeNull();
+  });
+
+  it('does not save remote progress when neither the XPath nor percentage target opens', async () => {
+    mocks.displayServerLocationImpl.mockResolvedValueOnce(false);
+    mocks.displayServerPercentageImpl.mockResolvedValueOnce(false);
+    const accept = vi.fn(async () => undefined);
+    mounted = mount(Reader, {
+      target,
+      props: {
+        bookUrl: 'blob:test-book',
+        bookId: 'book-1',
+        title: 'Test Book',
+        onBack: vi.fn(),
+        onRelocated: vi.fn(),
+        onSyncLatest: async () => ({
+          xpath: '/body/DocFragment[2]/body/p[9]',
+          percentage: 0.65,
+          accept,
+        }),
+      },
+    });
+    await settle();
+    target.querySelector<HTMLButtonElement>('.reader-top-reveal')!.click();
+    await settle();
+    target.querySelector<HTMLButtonElement>('[aria-label="Sync latest reading position"]')!.click();
+    await settle();
+
+    const confirm = [
+      ...target.querySelectorAll<HTMLButtonElement>('[role="alertdialog"] button'),
+    ].find((button) => button.textContent?.includes('Go to latest position'));
+    expect(confirm).toBeDefined();
+    confirm!.click();
+    await settle();
+
+    expect(accept).not.toHaveBeenCalled();
+    expect(target.querySelector('[role="alertdialog"]')?.textContent).toContain(
+      'could not be opened',
+    );
+  });
+
+  it('does not start percentage fallback when a link begins during XPath restoration', async () => {
+    let resolveXPath!: (restored: boolean) => void;
+    mocks.displayServerLocationImpl.mockImplementationOnce(
+      () =>
+        new Promise<boolean>((resolve) => {
+          resolveXPath = resolve;
+        }),
+    );
+    const accept = vi.fn(async () => undefined);
+    mounted = mount(Reader, {
+      target,
+      props: {
+        bookUrl: 'blob:test-book',
+        bookId: 'book-1',
+        title: 'Test Book',
+        onBack: vi.fn(),
+        onRelocated: vi.fn(),
+        onSyncLatest: async () => ({
+          xpath: '/body/DocFragment[2]/body/p[9]',
+          percentage: 0.65,
+          accept,
+        }),
+      },
+    });
+    await settle();
+    target.querySelector<HTMLButtonElement>('.reader-top-reveal')!.click();
+    await settle();
+    target.querySelector<HTMLButtonElement>('[aria-label="Sync latest reading position"]')!.click();
+    await settle();
+    const confirm = [
+      ...target.querySelectorAll<HTMLButtonElement>('[role="alertdialog"] button'),
+    ].find((button) => button.textContent?.includes('Go to latest position'))!;
+    confirm.click();
+    await settle();
+
+    mocks.hasPendingUserNavigationImpl.mockReturnValue(true);
+    resolveXPath(false);
+    await settle();
+
+    expect(mocks.displayServerPercentageImpl).not.toHaveBeenCalled();
+    expect(accept).not.toHaveBeenCalled();
+    expect(target.querySelector('[role="alertdialog"]')).toBeNull();
+  });
+
+  it('does not restore focus or report a failed save after link navigation begins', async () => {
+    let rejectSave!: (error: Error) => void;
+    const accept = vi.fn(
+      () =>
+        new Promise<void>((_resolve, reject) => {
+          rejectSave = reject;
+        }),
+    );
+    mounted = mount(Reader, {
+      target,
+      props: {
+        bookUrl: 'blob:test-book',
+        bookId: 'book-1',
+        title: 'Test Book',
+        onBack: vi.fn(),
+        onRelocated: vi.fn(),
+        onSyncLatest: async () => ({
+          xpath: '/body/DocFragment[2]/body/p[9]',
+          percentage: 0.65,
+          accept,
+        }),
+      },
+    });
+    await settle();
+    target.querySelector<HTMLButtonElement>('.reader-top-reveal')!.click();
+    await settle();
+    target.querySelector<HTMLButtonElement>('[aria-label="Sync latest reading position"]')!.click();
+    await settle();
+    const confirm = [
+      ...target.querySelectorAll<HTMLButtonElement>('[role="alertdialog"] button'),
+    ].find((button) => button.textContent?.includes('Go to latest position'))!;
+    confirm.click();
+    await settle();
+
+    mocks.hasPendingUserNavigationImpl.mockReturnValue(true);
+    rejectSave(new Error('Stale sync save failure'));
+    await settle();
+
+    expect(mocks.displayServerPercentageImpl).not.toHaveBeenCalled();
+    expect(accept).toHaveBeenCalledOnce();
+    expect(mocks.displayCfiImpl).not.toHaveBeenCalled();
+    expect(target.querySelector('[role="alertdialog"]')).toBeNull();
+  });
+
+  it('passes the resolved local CFI to progress acceptance after a successful restore', async () => {
+    let resolveXPath!: (restored: boolean) => void;
+    mocks.displayServerLocationImpl.mockImplementationOnce(
+      () =>
+        new Promise<boolean>((resolve) => {
+          resolveXPath = resolve;
+        }),
+    );
+    const accept = vi.fn(async () => undefined);
+    const resolvedCfi = 'epubcfi(/6/4!/4/2/6:0)';
+    mounted = mount(Reader, {
+      target,
+      props: {
+        bookUrl: 'blob:test-book',
+        bookId: 'book-1',
+        title: 'Test Book',
+        onBack: vi.fn(),
+        onRelocated: vi.fn(),
+        onSyncLatest: async () => ({
+          xpath: '/body/DocFragment[2]/body/p[9]',
+          percentage: 0.65,
+          accept,
+        }),
+      },
+    });
+    await settle();
+    target.querySelector<HTMLButtonElement>('.reader-top-reveal')!.click();
+    await settle();
+    target.querySelector<HTMLButtonElement>('[aria-label="Sync latest reading position"]')!.click();
+    await settle();
+    const confirm = [
+      ...target.querySelectorAll<HTMLButtonElement>('[role="alertdialog"] button'),
+    ].find((button) => button.textContent?.includes('Go to latest position'))!;
+    confirm.click();
+    await settle();
+
+    mocks.getHandlers()?.onRelocated(
+      {
+        cfi: resolvedCfi,
+        xpath: '/body/DocFragment[2]/body/p[9]',
+        href: 'ch2.xhtml',
+        percentage: 0.65,
+        spineIndex: 1,
+        pageIndex: 2,
+        pageCount: 5,
+      },
+      'restore',
+    );
+    resolveXPath(true);
+    await settle();
+
+    expect(accept).toHaveBeenCalledExactlyOnceWith(resolvedCfi);
   });
 
   it('renders sync conflict alertdialog when controls are hidden and falls back to topRevealButton', async () => {
@@ -596,14 +825,22 @@ describe('Reader alert modals and focus containment', () => {
         pageCount: 2,
       },
       'link',
-      { cfi: 'epubcfi(/6/2!/4/2)', href: 'ch1.xhtml' },
+      {
+        cfi: 'epubcfi(/6/2!/4/2)',
+        href: 'ch1.xhtml',
+        linkId: 'fn-ref-1',
+        linkCfi: 'epubcfi(/6/2!/4/2/2/1:0)',
+        linkHref: 'ch2.xhtml#fn-1',
+      },
     );
     await settle();
 
     const returnLinkBtn = target.querySelector<HTMLButtonElement>(
-      '[aria-label="Return to the location before this link"]',
+      '[aria-label="Return to link origin"]',
     );
     expect(returnLinkBtn).not.toBeNull();
+    expect(returnLinkBtn!.textContent?.trim()).toBe('Return to link');
+    expect(returnLinkBtn!.getAttribute('aria-label')?.startsWith('Return to link')).toBe(true);
     mocks.displayCfiImpl.mockRejectedValueOnce(new Error('Link target gone'));
     returnLinkBtn!.focus();
     returnLinkBtn!.click();
@@ -612,9 +849,7 @@ describe('Reader alert modals and focus containment', () => {
     expect(target.querySelector('[role="alertdialog"]')?.textContent).toContain(
       'The location before this link is no longer available in the current EPUB.',
     );
-    expect(
-      target.querySelector('[aria-label="Return to the location before this link"]'),
-    ).toBeNull();
+    expect(target.querySelector('[aria-label="Return to link origin"]')).toBeNull();
 
     backHandler?.();
     await settle();
@@ -622,10 +857,76 @@ describe('Reader alert modals and focus containment', () => {
     expect(target.querySelector('[role="alertdialog"]')).toBeNull();
     expect(onBack).not.toHaveBeenCalled();
     const remountedReturnLinkBtn = target.querySelector<HTMLButtonElement>(
-      '[aria-label="Return to the location before this link"]',
+      '[aria-label="Return to link origin"]',
     );
     expect(remountedReturnLinkBtn).not.toBeNull();
     expect(document.activeElement).toBe(remountedReturnLinkBtn);
+
+    // Successful Return to link restores focus via focusLinkReturnTarget or falls back to toolbar when missing
+    mocks.focusLinkReturnTargetImpl.mockResolvedValueOnce(false);
+    remountedReturnLinkBtn!.click();
+    await settle();
+
+    expect(mocks.focusLinkReturnTargetImpl).toHaveBeenCalledWith(
+      {
+        cfi: 'epubcfi(/6/2!/4/2)',
+        href: 'ch1.xhtml',
+        linkId: 'fn-ref-1',
+        linkCfi: 'epubcfi(/6/2!/4/2/2/1:0)',
+        linkHref: 'ch2.xhtml#fn-1',
+      },
+      expect.any(Function),
+    );
+    expect(target.querySelector('[aria-label="Return to link origin"]')).toBeNull();
+    expect(document.activeElement).toBe(target.querySelector('[aria-label="Back to library"]'));
+
+    // Deferred returnToLink suppresses focus side effects when a sync conflict modal opens before display resolves
+    const readerFrame = document.createElement('iframe');
+    readerFrame.tabIndex = -1;
+    target.querySelector('.reader-viewport')!.append(readerFrame);
+    const frameFocusSpy = vi.spyOn(readerFrame, 'focus');
+    let resolveDelayedDisplay!: () => void;
+    mocks.focusLinkReturnTargetImpl.mockImplementationOnce(async (_target, canFocus) => {
+      await new Promise<void>((resolve) => {
+        resolveDelayedDisplay = resolve;
+      });
+      if (canFocus && !canFocus()) return false;
+      readerFrame.focus();
+      return true;
+    });
+    mocks.getHandlers()?.onRelocated(
+      {
+        cfi: 'epubcfi(/6/4!/4/2)',
+        xpath: '/body/DocFragment[2]/body/p[1]',
+        href: 'ch2.xhtml',
+        percentage: 0.4,
+        spineIndex: 1,
+        pageIndex: 0,
+        pageCount: 2,
+      },
+      'link',
+      { cfi: 'epubcfi(/6/2!/4/2)', href: 'ch1.xhtml', linkHref: 'ch2.xhtml#fn-1' },
+    );
+    await settle();
+    target.querySelector<HTMLButtonElement>('[aria-label="Return to link origin"]')!.click();
+    await settle();
+
+    // Open sync conflict alertdialog before display inside focusLinkReturnTarget resolves
+    target.querySelector<HTMLButtonElement>('[aria-label="Sync latest reading position"]')!.click();
+    await settle();
+    const conflictStayBtn = Array.from(
+      target.querySelectorAll<HTMLButtonElement>('[role="alertdialog"] button'),
+    ).find((btn) => btn.textContent?.includes('Stay here'))!;
+    expect(document.activeElement).toBe(conflictStayBtn);
+
+    resolveDelayedDisplay();
+    await settle();
+    expect(frameFocusSpy).not.toHaveBeenCalled();
+    expect(document.activeElement).toBe(conflictStayBtn);
+    frameFocusSpy.mockRestore();
+    readerFrame.remove();
+    conflictStayBtn.click();
+    await settle();
 
     // Verify failed confirmSyncLocation skips showControls() when controls were hidden
     const syncBtn = target.querySelector<HTMLButtonElement>(
@@ -633,9 +934,13 @@ describe('Reader alert modals and focus containment', () => {
     )!;
     syncBtn.focus();
     syncBtn.click();
-    await settle();
 
-    // Hide controls before confirming sync location
+    // Hide controls while sync is in flight before the confirmation dialog opens
+    mocks.getHandlers()?.onZoneTap('center');
+    await settle();
+    expect(target.querySelector('.reader-overlay')).toBeNull();
+
+    // Taps while the confirmation alertdialog is open are ignored
     mocks.getHandlers()?.onZoneTap('center');
     await settle();
     expect(target.querySelector('.reader-overlay')).toBeNull();
@@ -660,116 +965,637 @@ describe('Reader alert modals and focus containment', () => {
     expect(document.activeElement).toBe(target.querySelector('.reader-top-reveal'));
   });
 
-  it('verifies mid-session sync navigation before calling accept, keeps the active page on failure, and reports resolved CFIs', async () => {
-    const callOrder: string[] = [];
-    const acceptSpy = vi.fn(async (_resolved?: ReaderLocation) => {
-      callOrder.push('accept');
-    });
-    const onRestoreLocation = vi.fn<(loc: ReaderLocation, usedFallback: boolean) => void>();
-    let remoteProgress: {
-      xpath: string | null;
-      percentage: number | null;
-      accept: (resolved?: ReaderLocation) => Promise<void>;
-    } = {
-      xpath: '//body/DocFragment[1]/body/section[1]/p[99]',
-      percentage: null,
-      accept: acceptSpy,
-    };
+  it('closes the full-screen illustration viewer on Escape and Android Back, revokes blob URLs, restores focus, and keeps CFI unchanged', async () => {
+    const revokeSpy = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {});
+    const onBack = vi.fn();
+    const onRelocated = vi.fn();
+    let backHandler = null as (() => boolean) | null;
 
     mounted = mount(Reader, {
       target,
       props: {
         bookUrl: 'blob:test-book',
-        bookId: 'book-sync-guard',
-        title: 'Test Book',
-        initialXPath: '//body/DocFragment[2]/body/p[1]',
-        onBack: vi.fn(),
-        onRelocated: vi.fn(),
-        onRestoreLocation,
-        onSyncLatest: vi.fn(async () => remoteProgress),
+        bookId: 'book-illustrations',
+        title: 'Illustrated Atlas',
+        onBack,
+        onRelocated,
+        registerBackHandler: (handler) => {
+          backHandler = handler;
+          return () => {
+            backHandler = null;
+          };
+        },
       },
     });
     await settle();
 
-    // Initial remote restore reports its resolved CFI
-    const activeChapterTwoLocation: ReaderLocation = {
-      cfi: 'epubcfi(/6/4!/4/2/1:0)',
-      xpath: '//body/DocFragment[2]/body/p[1]',
-      href: 'ch2.xhtml',
-      percentage: 0.35,
-      spineIndex: 1,
-      pageIndex: 1,
-      pageCount: 4,
-    };
-    mocks.getHandlers()?.onRelocated(activeChapterTwoLocation, 'restore');
-    await settle();
-    expect(onRestoreLocation).toHaveBeenCalledExactlyOnceWith(activeChapterTwoLocation, false);
-    onRestoreLocation.mockClear();
+    const viewport = target.querySelector<HTMLElement>('.reader-viewport')!;
+    const epubFrame = document.createElement('iframe');
+    epubFrame.tabIndex = 0;
+    viewport.appendChild(epubFrame);
+    epubFrame.focus();
 
-    // 1. Failed mid-session sync: displayServerLocation returns false and percentage is null
-    mocks.displayServerLocationImpl.mockImplementationOnce(async () => {
-      callOrder.push('displayServerLocation:fail');
-      return false;
+    mocks.getHandlers()?.onRelocated(
+      {
+        cfi: 'epubcfi(/6/2!/4/8)',
+        xpath: '/body/DocFragment[1]/body/figure[1]',
+        href: 'ch1.xhtml',
+        percentage: 0.32,
+        spineIndex: 0,
+        pageIndex: 1,
+        pageCount: 5,
+      },
+      'restore',
+    );
+    await settle();
+
+    mocks.getHandlers()?.onIllustration?.(
+      {
+        src: 'blob:svg-diagram-1',
+        alt: 'Cross-section diagram',
+        caption: 'Figure 1.1: Valve assembly.',
+        naturalWidth: 1600,
+        naturalHeight: 1200,
+        revokeOnClose: true,
+      },
+      epubFrame,
+    );
+    await settle();
+
+    const viewer = target.querySelector<HTMLElement>('#reader-image-viewer[role="dialog"]');
+    expect(viewer).not.toBeNull();
+    expect(isMarkedInert(viewport)).toBe(true);
+    expect(isMarkedInert(target.querySelector('.tap-zones'))).toBe(true);
+    expect(viewer!.contains(document.activeElement)).toBe(true);
+
+    // External Tab from document.body traps focus back into the illustration viewer
+    (document.activeElement as HTMLElement | null)?.blur();
+    expect(document.activeElement).toBe(document.body);
+    const forwardTab = new KeyboardEvent('keydown', {
+      key: 'Tab',
+      bubbles: true,
+      cancelable: true,
     });
+    window.dispatchEvent(forwardTab);
+    expect(forwardTab.defaultPrevented).toBe(true);
+    expect(viewer!.contains(document.activeElement)).toBe(true);
+
+    // Arrow keys inside viewer do not turn book pages
+    viewer!.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true, cancelable: true }),
+    );
+    await settle();
+    expect(mocks.nextImpl).not.toHaveBeenCalled();
+
+    // Escape closes viewer, revokes blob URL, restores focus to iframe, and leaves CFI intact
+    viewer!.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }),
+    );
+    await settle();
+
+    expect(target.querySelector('#reader-image-viewer')).toBeNull();
+    expect(revokeSpy).toHaveBeenCalledWith('blob:svg-diagram-1');
+    expect(isMarkedInert(viewport)).toBe(false);
+    expect(document.activeElement).toBe(epubFrame);
+    expect(target.querySelector('.reader-overlay')).toBeNull();
+    expect(onRelocated).not.toHaveBeenCalled();
+    expect(mocks.displayCfiImpl).not.toHaveBeenCalled();
+    expect(target.querySelector('.reader-progress-reveal')?.textContent?.trim()).toBe('32%');
+
+    // Reopen and dismiss via Android Back button
+    mocks.getHandlers()?.onIllustration?.(
+      {
+        src: 'blob:svg-diagram-2',
+        alt: 'Electrical schematic',
+        caption: '',
+        naturalWidth: 1600,
+        naturalHeight: 1200,
+        revokeOnClose: true,
+      },
+      epubFrame,
+    );
+    await settle();
+    expect(target.querySelector('#reader-image-viewer')).not.toBeNull();
+
+    expect(backHandler?.()).toBe(true);
+    await settle();
+
+    expect(target.querySelector('#reader-image-viewer')).toBeNull();
+    expect(revokeSpy).toHaveBeenCalledWith('blob:svg-diagram-2');
+    expect(onBack).not.toHaveBeenCalled();
+    expect(document.activeElement).toBe(epubFrame);
+    expect(target.querySelector('.reader-progress-reveal')?.textContent?.trim()).toBe('32%');
+
+    // If an error alert opens, any late illustration callback keeps the viewer closed and revokes its blob URL
+    mocks.nextImpl.mockRejectedValueOnce(new Error('Navigation failed'));
+    mocks.getHandlers()?.onZoneTap('next');
+    await settle();
+    expect(target.querySelector('[role="alertdialog"]')).not.toBeNull();
+
+    mocks.getHandlers()?.onIllustration?.(
+      {
+        src: 'blob:svg-diagram-late',
+        alt: 'Late diagram',
+        caption: '',
+        naturalWidth: 800,
+        naturalHeight: 600,
+        revokeOnClose: true,
+      },
+      epubFrame,
+    );
+    await settle();
+    expect(target.querySelector('#reader-image-viewer')).toBeNull();
+    expect(revokeSpy).toHaveBeenCalledWith('blob:svg-diagram-late');
+    revokeSpy.mockRestore();
+  });
+
+  it('reports standard and virtualized TOC display rejections and unavailable highlight jumps via openReaderError while restoring opener focus', async () => {
+    const savedAnnotations = JSON.stringify([
+      {
+        id: '2026:epubcfi(/6/12!/4/2/1:0)',
+        cfi: 'epubcfi(/6/12!/4/2/1:0)',
+        excerpt: 'Unavailable highlighted quote',
+        note: 'Chapter removed in revised edition',
+        createdAt: '2026-11-21T00:00:00.000Z',
+      },
+    ]);
+    mocks.getPreferencesMock.mockResolvedValue(
+      new Map([['readerAnnotations:book-toc-highlights', savedAnnotations]]),
+    );
+
+    mounted = mount(Reader, {
+      target,
+      props: {
+        bookUrl: 'blob:test-book',
+        bookId: 'book-toc-highlights',
+        title: 'TOC & Highlights Error Book',
+        onBack: vi.fn(),
+        onRelocated: vi.fn(),
+      },
+    });
+    await settle();
+
+    // 1. Non-virtualized TOC display rejection keeps #reader-contents open behind alertdialog and restores focus on Dismiss.
+    target
+      .querySelector<HTMLButtonElement>('.reader-top-reveal[aria-label="Show reading controls"]')!
+      .click();
+    await settle();
+    target.querySelector<HTMLButtonElement>('[aria-controls="reader-contents"]')!.click();
+    await settle();
+
+    const tocChapterBtn = Array.from(
+      target.querySelectorAll<HTMLButtonElement>('#reader-contents ul button'),
+    ).find((btn) => btn.textContent?.trim() === 'Chapter 1')!;
+    mocks.displayImpl.mockRejectedValueOnce(new Error('Chapter 1 missing from archive.'));
+    tocChapterBtn.focus();
+    tocChapterBtn.click();
+    await settle();
+
+    let errorDialog = target.querySelector<HTMLElement>('[role="alertdialog"][aria-modal="true"]');
+    expect(errorDialog).not.toBeNull();
+    expect(errorDialog!.textContent).toContain('Chapter 1 missing from archive.');
+    expect(target.querySelector('#reader-contents')).not.toBeNull();
+    expect(isMarkedInert(target.querySelector('.reader-overlay'))).toBe(true);
+
+    Array.from(errorDialog!.querySelectorAll<HTMLButtonElement>('button'))
+      .find((btn) => btn.textContent?.trim() === 'Dismiss')!
+      .click();
+    await settle();
+
+    expect(target.querySelector('[role="alertdialog"]')).toBeNull();
+    expect(target.querySelector('#reader-contents')).not.toBeNull();
+    expect(document.activeElement).toBe(tocChapterBtn);
+
+    // 2. Saved highlight displayCfi returning false opens alertdialog with savedLocationUnavailable and restores focus on Dismiss.
+    target.querySelector<HTMLButtonElement>('[aria-controls="reader-annotations"]')!.click();
+    await settle();
+
+    const highlightJumpBtn = Array.from(
+      target.querySelectorAll<HTMLButtonElement>('#reader-annotations article > button'),
+    ).find((btn) => btn.textContent?.includes('Unavailable highlighted quote'))!;
+    mocks.displayCfiImpl.mockResolvedValueOnce(false);
+    highlightJumpBtn.focus();
+    highlightJumpBtn.click();
+    await settle();
+
+    errorDialog = target.querySelector<HTMLElement>('[role="alertdialog"][aria-modal="true"]');
+    expect(errorDialog).not.toBeNull();
+    expect(errorDialog!.textContent).toContain(
+      'This saved location is no longer available in the current EPUB.',
+    );
+    expect(target.querySelector('#reader-annotations')).not.toBeNull();
+    expect(isMarkedInert(target.querySelector('.reader-overlay'))).toBe(true);
+
+    Array.from(errorDialog!.querySelectorAll<HTMLButtonElement>('button'))
+      .find((btn) => btn.textContent?.trim() === 'Dismiss')!
+      .click();
+    await settle();
+
+    expect(target.querySelector('[role="alertdialog"]')).toBeNull();
+    expect(target.querySelector('#reader-annotations')).not.toBeNull();
+    expect(document.activeElement).toBe(highlightJumpBtn);
+
+    // 3. Virtualized TOC (> 100 rows) display rejection also surfaces via openReaderError and restores treeitem focus.
+    unmount(mounted);
+    mounted = null;
+    mocks.tableOfContentsMock.mockReturnValue(
+      Array.from({ length: 120 }, (_, index) => ({
+        label: `Section ${index + 1}`,
+        href: `section-${index + 1}.xhtml`,
+        children: [],
+      })),
+    );
+
+    mounted = mount(Reader, {
+      target,
+      props: {
+        bookUrl: 'blob:virtual-toc-book',
+        bookId: 'book-virtual-toc',
+        title: 'Virtual TOC Error Book',
+        onBack: vi.fn(),
+        onRelocated: vi.fn(),
+      },
+    });
+    await settle();
 
     target
       .querySelector<HTMLButtonElement>('.reader-top-reveal[aria-label="Show reading controls"]')!
       .click();
     await settle();
-    target.querySelector<HTMLButtonElement>('[aria-label="Sync latest reading position"]')!.click();
+    target.querySelector<HTMLButtonElement>('[aria-controls="reader-contents"]')!.click();
     await settle();
 
-    const confirmBtn = Array.from(
-      target.querySelectorAll<HTMLButtonElement>('[role="alertdialog"] button'),
-    ).find((btn) => btn.textContent?.includes('Go to latest position'))!;
-    confirmBtn.click();
+    const virtualTreeItem = target.querySelector<HTMLButtonElement>(
+      '#reader-contents [role="treeitem"][data-toc-index="0"]',
+    )!;
+    expect(virtualTreeItem).not.toBeNull();
+    mocks.displayImpl.mockRejectedValueOnce(new Error('Virtualized section failed to render.'));
+    virtualTreeItem.focus();
+    virtualTreeItem.click();
     await settle();
 
-    expect(callOrder).toEqual(['displayServerLocation:fail']);
-    expect(acceptSpy).not.toHaveBeenCalled();
-    expect(onRestoreLocation).not.toHaveBeenCalled();
-    expect(target.querySelector('[role="alertdialog"]')?.textContent).toContain(
-      'Kavita’s latest reading position could not be opened.',
-    );
+    errorDialog = target.querySelector<HTMLElement>('[role="alertdialog"][aria-modal="true"]');
+    expect(errorDialog).not.toBeNull();
+    expect(errorDialog!.textContent).toContain('Virtualized section failed to render.');
+    expect(target.querySelector('#reader-contents')).not.toBeNull();
 
-    // Dismiss error dialog
-    Array.from(target.querySelectorAll<HTMLButtonElement>('[role="alertdialog"] button'))
+    Array.from(errorDialog!.querySelectorAll<HTMLButtonElement>('button'))
       .find((btn) => btn.textContent?.trim() === 'Dismiss')!
       .click();
     await settle();
 
-    // 2. Successful mid-session sync: displayServerLocation resolves before accept() and forwards resolved CFI
-    callOrder.length = 0;
-    const syncedLocation: ReaderLocation = {
-      cfi: 'epubcfi(/6/2!/4/2/10)',
-      xpath: '//body/DocFragment[1]/body/section[1]/figure[1]',
-      href: 'ch1.xhtml',
-      percentage: 0.125,
-      spineIndex: 0,
-      pageIndex: 4,
-      pageCount: 8,
-    };
-    remoteProgress = {
-      xpath: '//body/DocFragment[1]/body/section[1]/figure[1]',
-      percentage: 0.125,
-      accept: acceptSpy,
-    };
-    mocks.displayServerLocationImpl.mockImplementationOnce(async () => {
-      callOrder.push('displayServerLocation:ok');
-      mocks.getHandlers()?.onRelocated(syncedLocation, 'restore');
-      return true;
-    });
+    expect(target.querySelector('[role="alertdialog"]')).toBeNull();
+    expect(document.activeElement).toBe(virtualTreeItem);
+  });
 
-    target.querySelector<HTMLButtonElement>('[aria-label="Sync latest reading position"]')!.click();
+  it('preserves passage targets and unsaved passage drafts across panel switches, closes, sync alerts, and page turns', async () => {
+    const pageOnePassages: ReaderSelection[] = [
+      { cfi: 'epubcfi(/6/2!/4/2/1:0)', text: 'First passage on page one.' },
+      { cfi: 'epubcfi(/6/2!/4/4/1:0)', text: 'Second passage on page one.' },
+    ];
+    const pageTwoPassages: ReaderSelection[] = [
+      { cfi: 'epubcfi(/6/2!/4/8/1:0)', text: 'Opening passage on page two.' },
+    ];
+    mocks.getVisiblePassagesMock.mockImplementation(() => pageOnePassages);
+
+    const onSyncLatest = vi.fn(() =>
+      Promise.resolve({
+        xpath: '/body/DocFragment[2]/body/p[6]',
+        percentage: 0.6,
+        accept: vi.fn(() => Promise.resolve()),
+      }),
+    );
+
+    mounted = mount(Reader, {
+      target,
+      props: {
+        bookUrl: 'blob:test-book',
+        bookId: 'book-passages',
+        title: 'Passage Book',
+        onBack: vi.fn(),
+        onRelocated: vi.fn(),
+        onSyncLatest,
+      },
+    });
     await settle();
 
-    Array.from(target.querySelectorAll<HTMLButtonElement>('[role="alertdialog"] button'))
-      .find((btn) => btn.textContent?.includes('Go to latest position'))!
+    mocks.getHandlers()?.onRelocated(
+      {
+        cfi: 'epubcfi(/6/2!/4/2)',
+        xpath: '/body/DocFragment[1]/body/p[1]',
+        href: 'ch1.xhtml',
+        percentage: 0.1,
+        spineIndex: 0,
+        pageIndex: 0,
+        pageCount: 4,
+      },
+      'restore',
+    );
+    await settle();
+
+    target
+      .querySelector<HTMLButtonElement>('.reader-top-reveal[aria-label="Show reading controls"]')!
       .click();
     await settle();
 
-    expect(callOrder).toEqual(['displayServerLocation:ok', 'accept']);
-    expect(acceptSpy).toHaveBeenCalledExactlyOnceWith(syncedLocation);
-    expect(onRestoreLocation).toHaveBeenCalledExactlyOnceWith(syncedLocation, false);
+    target.querySelector<HTMLButtonElement>('[aria-controls="reader-annotations"]')!.click();
+    await settle();
+
+    let passageSelect = target.querySelector<HTMLSelectElement>(
+      '#reader-annotations select[aria-label="Passage on this page"]',
+    );
+    expect(passageSelect).not.toBeNull();
+    expect(passageSelect!.value).toBe('0');
+
+    // Choose Passage 2, survive a soft-keyboard restore reflow while Notes is open, and switch across Marks, Contents, and Text before typing a note
+    passageSelect!.value = '1';
+    passageSelect!.dispatchEvent(new Event('change', { bubbles: true }));
+    await settle();
+
+    mocks.getHandlers()?.onRelocated(
+      {
+        cfi: 'epubcfi(/6/2!/4/2/1:4)',
+        xpath: '/body/DocFragment[1]/body/p[1]',
+        href: 'ch1.xhtml',
+        percentage: 0.1,
+        spineIndex: 0,
+        pageIndex: 0,
+        pageCount: 4,
+      },
+      'restore',
+    );
+    await settle();
+    expect(passageSelect!.value).toBe('1');
+
+    target.querySelector<HTMLButtonElement>('[aria-controls="reader-bookmarks"]')!.click();
+    await settle();
+    expect(target.querySelector('#reader-bookmarks')).not.toBeNull();
+
+    target.querySelector<HTMLButtonElement>('[aria-controls="reader-contents"]')!.click();
+    await settle();
+    expect(target.querySelector('#reader-contents')).not.toBeNull();
+
+    target.querySelector<HTMLButtonElement>('[aria-controls="reader-appearance"]')!.click();
+    await settle();
+    expect(target.querySelector('#reader-appearance')).not.toBeNull();
+
+    target.querySelector<HTMLButtonElement>('[aria-controls="reader-annotations"]')!.click();
+    await settle();
+
+    passageSelect = target.querySelector<HTMLSelectElement>(
+      '#reader-annotations select[aria-label="Passage on this page"]',
+    );
+    expect(passageSelect!.value).toBe('1');
+    expect(target.querySelector('#reader-annotations')?.textContent).toContain(
+      'Second passage on page one.',
+    );
+
+    // Enter an unsaved note draft on Passage 2
+    let noteInput = target.querySelector<HTMLTextAreaElement>('#reader-annotations textarea')!;
+    noteInput.value = 'Draft note for passage two';
+    noteInput.dispatchEvent(new Event('input', { bubbles: true }));
+    await settle();
+
+    // Closing Notes preserves the unsaved passage draft and passage target without showing selection chrome
+    target.querySelector<HTMLButtonElement>('[aria-label="Close highlights and notes"]')!.click();
+    await settle();
+    expect(target.querySelector('#reader-annotations')).toBeNull();
+    expect(target.querySelector('[aria-label="Selected text"]')).toBeNull();
+
+    target.querySelector<HTMLButtonElement>('[aria-controls="reader-annotations"]')!.click();
+    await settle();
+
+    passageSelect = target.querySelector<HTMLSelectElement>(
+      '#reader-annotations select[aria-label="Passage on this page"]',
+    );
+    noteInput = target.querySelector<HTMLTextAreaElement>('#reader-annotations textarea')!;
+    expect(passageSelect!.value).toBe('1');
+    expect(noteInput.value).toBe('Draft note for passage two');
+
+    // Sync confirmation closes subpanels, but Stay here preserves both Passage 2 and its draft
+    target.querySelector<HTMLButtonElement>('[aria-label="Sync latest reading position"]')!.click();
+    await settle();
+
+    const alertDialog = target.querySelector<HTMLElement>(
+      '[role="alertdialog"][aria-modal="true"]',
+    );
+    expect(alertDialog).not.toBeNull();
+    expect(target.querySelector('#reader-annotations')).toBeNull();
+
+    Array.from(alertDialog!.querySelectorAll<HTMLButtonElement>('button'))
+      .find((btn) => btn.textContent?.includes('Stay here'))!
+      .click();
+    await settle();
+
+    target.querySelector<HTMLButtonElement>('[aria-controls="reader-annotations"]')!.click();
+    await settle();
+
+    passageSelect = target.querySelector<HTMLSelectElement>(
+      '#reader-annotations select[aria-label="Passage on this page"]',
+    );
+    noteInput = target.querySelector<HTMLTextAreaElement>('#reader-annotations textarea')!;
+    expect(passageSelect!.value).toBe('1');
+    expect(noteInput.value).toBe('Draft note for passage two');
+
+    // Close Notes and turn the page: Reader pins the original Passage 2 in selectedText to prevent misattribution
+    target.querySelector<HTMLButtonElement>('[aria-label="Close highlights and notes"]')!.click();
+    await settle();
+
+    mocks.getVisiblePassagesMock.mockImplementation(() => pageTwoPassages);
+    mocks.getHandlers()?.onRelocated(
+      {
+        cfi: 'epubcfi(/6/2!/4/8)',
+        xpath: '/body/DocFragment[1]/body/p[4]',
+        href: 'ch1.xhtml',
+        percentage: 0.25,
+        spineIndex: 0,
+        pageIndex: 1,
+        pageCount: 4,
+      },
+      'navigation',
+    );
+    await settle();
+
+    target.querySelector<HTMLButtonElement>('[aria-controls="reader-annotations"]')!.click();
+    await settle();
+
+    const annotationsDialog = target.querySelector<HTMLElement>('#reader-annotations')!;
+    expect(annotationsDialog.querySelector('select[aria-label="Passage on this page"]')).toBeNull();
+    expect(annotationsDialog.textContent).toContain('Second passage on page one.');
+    expect(annotationsDialog.textContent).not.toContain('Opening passage on page two.');
+    noteInput = annotationsDialog.querySelector<HTMLTextAreaElement>('textarea')!;
+    expect(noteInput.value).toBe('Draft note for passage two');
+
+    annotationsDialog
+      .querySelector<HTMLFormElement>('form')!
+      .dispatchEvent(new SubmitEvent('submit', { bubbles: true, cancelable: true }));
+    await settle();
+
+    const savedBatch = mocks.setPreferencesMock.mock.calls
+      .map(([entries]) => entries)
+      .filter((entries) => entries.has('readerAnnotations:book-passages'))
+      .at(-1);
+    expect(savedBatch).toBeDefined();
+    const savedAnnotations = JSON.parse(
+      savedBatch!.get('readerAnnotations:book-passages') ?? '[]',
+    ) as Array<{ cfi: string; excerpt: string; note: string }>;
+    expect(savedAnnotations).toEqual([
+      expect.objectContaining({
+        cfi: 'epubcfi(/6/2!/4/4/1:0)',
+        excerpt: 'Second passage on page one.',
+        note: 'Draft note for passage two',
+      }),
+    ]);
+  });
+
+  it('enqueues notes, bookmarks, history, and debounced appearance synchronously ahead of immediate book reopen', async () => {
+    const stored = new Map<string, string>();
+    let queue = Promise.resolve();
+    let releaseQueue!: () => void;
+
+    mocks.setPreferencesMock.mockImplementation((entries: ReadonlyMap<string, string>) => {
+      const snapshot = new Map(entries);
+      const next = queue.then(() => {
+        for (const [key, value] of snapshot) {
+          stored.set(key, value);
+        }
+      });
+      queue = next.catch(() => undefined);
+      return next;
+    });
+    mocks.getPreferencesMock.mockImplementation((keys: string[]) => {
+      const requested = [...keys];
+      const next = queue.then(() => {
+        const result = new Map<string, string>();
+        for (const key of requested) {
+          const value = stored.get(key);
+          if (value !== undefined) result.set(key, value);
+        }
+        return result;
+      });
+      queue = next.then(
+        () => undefined,
+        () => undefined,
+      );
+      return next;
+    });
+
+    mocks.getVisiblePassagesMock.mockReturnValue([
+      { cfi: 'epubcfi(/6/4!/4/2/1:0)', text: 'Persisted passage excerpt.' },
+    ]);
+
+    mounted = mount(Reader, {
+      target,
+      props: {
+        bookUrl: 'blob:test-book',
+        bookId: 'book-reopen',
+        title: 'Reopen Book',
+        onBack: vi.fn(),
+        onRelocated: vi.fn(),
+      },
+    });
+    await settle();
+
+    // Hold the simulated native queue so multiple writes and unmount race with reopen
+    queue = queue.then(
+      () =>
+        new Promise<void>((resolve) => {
+          releaseQueue = resolve;
+        }),
+    );
+
+    mocks.getHandlers()?.onRelocated(
+      {
+        cfi: 'epubcfi(/6/4!/4/2)',
+        xpath: '/body/DocFragment[2]/body/p[1]',
+        href: 'ch2.xhtml',
+        percentage: 0.35,
+        spineIndex: 1,
+        pageIndex: 1,
+        pageCount: 5,
+      },
+      'navigation',
+    );
+    await settle();
+
+    target
+      .querySelector<HTMLButtonElement>('.reader-top-reveal[aria-label="Show reading controls"]')!
+      .click();
+    await settle();
+
+    // Save a bookmark
+    target.querySelector<HTMLButtonElement>('[aria-controls="reader-bookmarks"]')!.click();
+    await settle();
+    target.querySelector<HTMLButtonElement>('[data-reader-focus="bookmark-current"]')!.click();
+    await settle();
+
+    // Save a passage note
+    target.querySelector<HTMLButtonElement>('[aria-controls="reader-annotations"]')!.click();
+    await settle();
+    const noteInput = target.querySelector<HTMLTextAreaElement>('#reader-annotations textarea')!;
+    noteInput.value = 'Saved before reopen';
+    noteInput.dispatchEvent(new Event('input', { bubbles: true }));
+    await settle();
+    target
+      .querySelector<HTMLFormElement>('#reader-annotations form')!
+      .dispatchEvent(new SubmitEvent('submit', { bubbles: true, cancelable: true }));
+    await settle();
+
+    // Change appearance within the 500ms debounce window and immediately unmount + reopen
+    target.querySelector<HTMLButtonElement>('[aria-controls="reader-appearance"]')!.click();
+    await settle();
+    Array.from(target.querySelectorAll<HTMLButtonElement>('#reader-appearance button'))
+      .find((btn) => btn.textContent?.trim() === 'Light')!
+      .click();
+    await settle();
+
+    expect(stored.size).toBe(0);
+    unmount(mounted);
+    mounted = null;
+
+    // Appearance flush was enqueued synchronously during onDestroy before timer elapsed
+    const appearanceWriteQueuedBeforeReopen = mocks.setPreferencesMock.mock.calls.some(([batch]) =>
+      batch.has('appearance'),
+    );
+    expect(appearanceWriteQueuedBeforeReopen).toBe(true);
+
+    // Immediately reopen the same book before queued writes finish settling
+    mounted = mount(Reader, {
+      target,
+      props: {
+        bookUrl: 'blob:test-book',
+        bookId: 'book-reopen',
+        title: 'Reopen Book',
+        onBack: vi.fn(),
+        onRelocated: vi.fn(),
+      },
+    });
+    expect(stored.size).toBe(0);
+
+    releaseQueue();
+    await settle();
+
+    expect(target.querySelector('.reader-shell')?.getAttribute('data-mode')).toBe('light');
+
+    target
+      .querySelector<HTMLButtonElement>('.reader-top-reveal[aria-label="Show reading controls"]')!
+      .click();
+    await settle();
+
+    target.querySelector<HTMLButtonElement>('[aria-controls="reader-bookmarks"]')!.click();
+    await settle();
+    expect(target.querySelectorAll('[data-reader-focus="bookmark-location"]')).toHaveLength(1);
+    expect(target.querySelector('#reader-bookmarks')?.textContent).not.toContain(
+      'Recent page turns will appear here.',
+    );
+
+    target.querySelector<HTMLButtonElement>('[aria-controls="reader-annotations"]')!.click();
+    await settle();
+    expect(target.querySelector('#reader-annotations')?.textContent).toContain(
+      'Persisted passage excerpt.',
+    );
+    expect(target.querySelector('#reader-annotations')?.textContent).toContain(
+      'Saved before reopen',
+    );
   });
 });

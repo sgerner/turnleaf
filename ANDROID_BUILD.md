@@ -34,18 +34,39 @@ printf 'sdk.dir=%s\n' "/absolute/path/to/Android/Sdk" > android/local.properties
 export ANDROID_HOME="$HOME/Android/Sdk"
 export PATH="$ANDROID_HOME/platform-tools:$ANDROID_HOME/cmdline-tools/latest/bin:$PATH"
 npm ci
+npm run android:check
 npm run android:debug
 npm run android:lint
 ```
 
 Debug APK: `android/app/build/outputs/apk/debug/app-debug.apk`.
 
-For release readiness:
+## Gradle Wrapper and dependency lockfiles
+
+Android builds pin the Gradle Wrapper distribution in `android/gradle/wrapper/gradle-wrapper.properties` to the official binary-only `gradle-<version>-bin.zip` archive with `distributionSha256Sum` and `validateDistributionUrl=true`, and `scripts/android-build.mjs` verifies both `distributionSha256Sum` and the `android/gradle/wrapper/gradle-wrapper.jar` SHA-256 (`621008afc4f5d59357fcf06ffa644dd5aade5e091bdc363742710445f73cdaf8`) before invoking `./gradlew` (paired with `gradle/actions/wrapper-validation` in CI, CodeQL, and release workflows).
+
+Gradle dependency locking (`lockAllConfigurations()`) is enabled across:
+
+- `android/settings-gradle.lockfile` (`settings.gradle` plugin classpath)
+- `android/buildscript-gradle.lockfile` (root `build.gradle` `buildscript` classpath)
+- `android/app/gradle.lockfile` (`:app` configurations)
+- `android/gradle/dependency-locks/<subproject>.lockfile` (all Capacitor Android plugin subprojects resolved from `node_modules/`, redirected into tracked repository files so `node_modules/` stays clean)
+
+Use `npm run android:check` to verify wrapper checksums, tracked lockfiles, clean `git status --porcelain -- android` state after `cap sync android`, and locked Gradle resolution. Whenever Android Gradle dependencies, `android/variables.gradle`, or Capacitor Android plugins change (including Dependabot Gradle manifest PRs, since Dependabot runs without `node_modules/`), refresh and commit the lockfiles:
+
+```bash
+npm run android:lock -- --no-daemon
+npm run android:check -- --no-daemon
+```
+
+For release readiness (setting explicit release version metadata so Gradle and Vite do not fall back to `versionCode = 1` or an unannotated `package.json` version, and overriding the pinned production certificate when using a local test keystore):
 
 ```bash
 keytool -genkeypair -v -keystore android/turnleaf-release.jks -alias turnleaf -keyalg RSA -keysize 4096 -validity 10000
+export TURNLEAF_VERSION_CODE=300
+export TURNLEAF_VERSION_NAME="0.4.0+local.300"
 npm run android:release -- --no-daemon
-npm run android:verify-release
+npm run android:verify-release -- --allow-any-cert
 ```
 
 Extra flags after `--` (such as `--no-daemon`) are forwarded to Gradle, and release builds stop the Gradle daemon after signing so credentials do not remain in background daemon memory.
@@ -66,9 +87,13 @@ GitHub Actions expects these repository secrets, decodes the keystore into an ow
 - `ANDROID_KEY_ALIAS`
 - `ANDROID_KEY_PASSWORD`
 
-The release script produces a signed APK when all four signing values are present and fails loudly if any release signing value is missing or empty. `npm run android:verify-release` verifies `android/app/build/outputs/apk/release/app-release.apk` (or a custom APK path) with `apksigner` against `minSdkVersion` from `android/variables.gradle` and validates an adjacent `.sha256` file when staged.
+`ANDROID_KEYSTORE_*` stay at repository scope so releases run without extra admin setup, which means in-repository branch runs of CI workflows share the repository secret boundary—only [GitHub deployment environments](https://docs.github.com/en/actions/reference/workflows-and-actions/deployments-and-environments) with branch or tag protection rules isolate secrets from modified branch workflows.
 
-In `.github/workflows/android-release.yml`, `build-release-apk` signs an OIDC SLSA build provenance attestation for `app-release.apk` with [GitHub Artifact Attestations](https://docs.github.com/en/actions/how-tos/secure-your-work/use-artifact-attestations/use-artifact-attestations), exports immutable SHA-256 job outputs, and gates `publish-github-release` on digest matching, `apksigner verify`, and `gh attestation verify`. Artifact attestations are included on public repositories; private forks require GitHub Enterprise Cloud.
+The release script produces a signed APK when all four signing values are present and fails loudly if any release signing value is missing or empty. `npm run android:verify-release` verifies `android/app/build/outputs/apk/release/app-release.apk` (or a custom APK path) with `apksigner` against `minSdkVersion` from `android/variables.gradle`, enforces a single signer matching Turnleaf's production certificate SHA-256 (`062acb01b22c972bdfe81f224131eb0ea186c1493d046f6dff1ae64f77903e6c`) by default, inspects compiled manifest badging with `aapt2 dump badging` (`package: name='app.turnleaf.reader'`, non-debuggable, `versionCode > 1`, and expected `versionCode`/`versionName` via `--version-code` / `TURNLEAF_VERSION_CODE` and `--version-name` / `TURNLEAF_VERSION_NAME`), and validates an adjacent `.sha256` file when staged. For local test keystores, pass `--cert-sha256 <sha256>` (`ANDROID_EXPECTED_CERT_SHA256`) or `--allow-any-cert` (`ANDROID_ALLOW_ANY_CERT=true`).
+
+In `.github/workflows/android-release.yml`, `build-release-apk` enforces job-level `master` and SemVer tag ref guards, confirms `TESTED_REVISION` matches current `master` up front (before running repository tooling) and again before signing, verifies the staged APK with `npm run android:verify-release` passing `--cert-sha256 062acb01b22c972bdfe81f224131eb0ea186c1493d046f6dff1ae64f77903e6c` explicitly, signs an OIDC SLSA build provenance attestation for `app-release.apk` with [GitHub Artifact Attestations](https://docs.github.com/en/actions/how-tos/secure-your-work/use-artifact-attestations/use-artifact-attestations), copies `outputs.bundle-path` to `release-payload/app-release.apk.intoto.jsonl`, exports immutable SHA-256 and release version (`version_code`, `version_name`) job outputs, and gates `publish-github-release` on digest matching, `node scripts/verify-release-apk.mjs --cert-sha256 062acb01b22c972bdfe81f224131eb0ea186c1493d046f6dff1ae64f77903e6c`, pinned online and local-bundle `gh attestation verify` checks (`@refs/heads/master` or `@refs/tags/<tag>`, `--source-ref`, `--source-digest`), and a final `master` head check before publishing `app-release.apk`, `app-release.apk.sha256`, and `app-release.apk.intoto.jsonl`. Artifact attestations are included on public repositories; private forks require GitHub Enterprise Cloud.
+
+For an air-gapped verification, export current trust roots with `gh attestation trusted-root > trusted_root.jsonl` on a connected machine, transfer the file with the APK and bundle, and pass `--custom-trusted-root trusted_root.jsonl` to `gh attestation verify`; see [GitHub's offline verification guide](https://docs.github.com/en/actions/how-tos/secure-your-work/use-artifact-attestations/verify-attestations-offline).
 
 Device commands used:
 

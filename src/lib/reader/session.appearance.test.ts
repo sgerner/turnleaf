@@ -16,88 +16,61 @@ function makeLocation(cfi: string, page = 3, total = 12): Location {
   } as Location;
 }
 
-const { mockBook, mockRendition, resetMocks } = vi.hoisted(() => {
-  let contentHooks: Array<(contents: Contents) => Promise<void> | void> = [];
-  const listeners = new Map<string, Array<(...args: unknown[]) => void>>();
-  let loadedContents: Array<{ document: Document }> = [];
+const createBookMock = vi.hoisted(() => vi.fn<(...args: unknown[]) => unknown>());
+vi.mock('epubjs', () => ({ default: (...args: unknown[]) => createBookMock(...args) }));
 
-  const rendition = {
-    hooks: {
-      content: {
-        register: vi.fn((hook: (contents: Contents) => Promise<void> | void) => {
-          contentHooks.push(hook);
-        }),
-      },
-    },
-    on: vi.fn((event: string, callback: (...args: unknown[]) => void) => {
-      const group = listeners.get(event) ?? [];
-      group.push(callback);
-      listeners.set(event, group);
-    }),
-    off: vi.fn((event: string, callback: (...args: unknown[]) => void) => {
-      const group = listeners.get(event) ?? [];
-      listeners.set(
-        event,
-        group.filter((entry) => entry !== callback),
-      );
-    }),
-    emit(event: string, ...args: unknown[]) {
-      for (const callback of listeners.get(event) ?? []) {
-        callback(...args);
-      }
-    },
-    async runContentHooks(contents: Contents) {
-      for (const hook of contentHooks) {
-        await hook(contents);
-      }
-    },
-    setContents(next: Array<{ document: Document }>) {
-      loadedContents = next;
-    },
-    started: Promise.resolve(),
-    themes: { register: vi.fn(), select: vi.fn() },
-    annotations: { highlight: vi.fn(), remove: vi.fn() },
-    getContents: vi.fn(() => loadedContents),
-    display: vi.fn(async (_target?: string) => {}),
-    next: vi.fn(async () => {}),
-    prev: vi.fn(async () => {}),
-    resize: vi.fn(),
-    destroy: vi.fn(),
-  };
+import { createMockEpubHarness, stubResizeObserver } from './fixtures/session-test-helpers';
+import { ReaderSession } from './session';
 
-  const book = {
-    renderTo: vi.fn(() => rendition),
-    destroy: vi.fn(),
-    load: vi.fn(async (_url: string): Promise<Document> => {
-      throw new Error('Unexpected book.load call');
-    }),
-    spine: {
-      each: vi.fn((visit: (section: Record<string, unknown>) => void) => {
-        visit({ href: 'chapter-1.xhtml', index: 0 });
-        visit({ href: 'chapter-2.xhtml', index: 1 });
-      }),
-    },
-    navigation: { toc: [] },
-  };
+let contentHooks: Array<(contents: Contents) => Promise<void> | void> = [];
+const listeners = new Map<string, Array<(...args: unknown[]) => void>>();
 
-  return {
-    mockBook: book,
-    mockRendition: rendition,
-    resetMocks() {
-      contentHooks = [];
-      listeners.clear();
-      loadedContents = [];
-      rendition.display.mockReset();
-      rendition.display.mockImplementation(async () => {});
-      rendition.resize.mockReset();
-      book.load.mockReset();
-    },
-  };
+const { rendition: baseMockRendition, reset: resetBaseHarness } = createMockEpubHarness({
+  createBook: createBookMock,
+  spine: {
+    sections: [
+      { href: 'chapter-1.xhtml', index: 0 },
+      { href: 'chapter-2.xhtml', index: 1 },
+    ],
+  },
 });
 
-vi.mock('epubjs', () => ({ default: vi.fn(() => mockBook) }));
+const mockRendition = Object.assign(baseMockRendition, {
+  emit(event: string, ...args: unknown[]) {
+    for (const callback of listeners.get(event) ?? []) {
+      callback(...args);
+    }
+  },
+  async runContentHooks(contents: Contents) {
+    for (const hook of contentHooks) {
+      await hook(contents);
+    }
+  },
+});
 
-import { ReaderSession } from './session';
+function resetMocks(): void {
+  resetBaseHarness();
+  contentHooks = [];
+  listeners.clear();
+  mockRendition.hooks.content.register.mockImplementation(
+    (hook: (contents: Contents) => Promise<void> | void) => {
+      contentHooks.push(hook);
+    },
+  );
+  mockRendition.on.mockImplementation((event: string, callback: (...args: unknown[]) => void) => {
+    const group = listeners.get(event) ?? [];
+    group.push(callback);
+    listeners.set(event, group);
+  });
+  mockRendition.off.mockImplementation((event: string, callback: (...args: unknown[]) => void) => {
+    const group = listeners.get(event) ?? [];
+    listeners.set(
+      event,
+      group.filter((entry) => entry !== callback),
+    );
+  });
+}
+resetMocks();
 
 const mountedFrames: HTMLIFrameElement[] = [];
 
@@ -135,7 +108,7 @@ describe('ReaderSession theme CSS replacement, palette caching, and resize inter
     vi.restoreAllMocks();
   });
 
-  it('keeps #epubjs-inserted-css-turnleaf at 10 rules in place and caches getComputedStyle across 30 appearance updates', async () => {
+  it('keeps #epubjs-inserted-css-turnleaf at 17 rules in place and caches getComputedStyle across 30 appearance updates', async () => {
     const chapterDoc = createChapterDocument();
     mockRendition.setContents([{ document: chapterDoc }]);
     const onLocation = vi.fn();
@@ -167,7 +140,7 @@ describe('ReaderSession theme CSS replacement, palette caching, and resize inter
     const styles = chapterDoc.querySelectorAll<HTMLStyleElement>('#epubjs-inserted-css-turnleaf');
     expect(styles).toHaveLength(1);
     const styleEl = styles[0]!;
-    expect(styleEl.sheet?.cssRules).toHaveLength(10);
+    expect(styleEl.sheet?.cssRules).toHaveLength(17);
     expect(styleEl.textContent).toContain('font-size: 24px !important;');
     expect(styleEl.textContent).toContain('background: transparent !important;');
     expect(styleEl.textContent).toContain('0 0 0 2px #faf8f5 !important');
@@ -209,7 +182,7 @@ describe('ReaderSession theme CSS replacement, palette caching, and resize inter
     const darkStyle = firstChapter.getElementById(
       'epubjs-inserted-css-turnleaf',
     ) as HTMLStyleElement | null;
-    expect(darkStyle?.sheet?.cssRules).toHaveLength(12);
+    expect(darkStyle?.sheet?.cssRules).toHaveLength(19);
     expect(darkStyle?.textContent).toContain('0 0 0 2px #18181b !important');
 
     // Switching back to light mode reuses the cached light palette
@@ -226,7 +199,7 @@ describe('ReaderSession theme CSS replacement, palette caching, and resize inter
       '0 0 0 2px #eff1f5 !important',
     );
 
-    // Newly opened chapters receive the current 10 light-mode rules in harden
+    // Newly opened chapters receive the current 17 light-mode rules in harden
     const secondChapter = createChapterDocument();
     await mockRendition.runContentHooks({
       document: secondChapter,
@@ -235,7 +208,7 @@ describe('ReaderSession theme CSS replacement, palette caching, and resize inter
     const secondStyle = secondChapter.getElementById(
       'epubjs-inserted-css-turnleaf',
     ) as HTMLStyleElement | null;
-    expect(secondStyle?.sheet?.cssRules).toHaveLength(10);
+    expect(secondStyle?.sheet?.cssRules).toHaveLength(17);
     expect(secondStyle?.textContent).toContain('0 0 0 2px #eff1f5 !important');
 
     session.destroy();
@@ -295,7 +268,7 @@ describe('ReaderSession theme CSS replacement, palette caching, and resize inter
     const styleEl = chapterDoc.getElementById(
       'epubjs-inserted-css-turnleaf',
     ) as HTMLStyleElement | null;
-    expect(styleEl?.sheet?.cssRules).toHaveLength(10);
+    expect(styleEl?.sheet?.cssRules).toHaveLength(17);
     expect(styleOf('body-copy').fontSize).toBe('24px');
     expect(styleOf('body-copy').textAlign).toBe('justify');
     expect(styleOf('body-copy').marginBottom).toBe('24px');
@@ -315,7 +288,7 @@ describe('ReaderSession theme CSS replacement, palette caching, and resize inter
     });
 
     expect(mockRendition.display).toHaveBeenCalledExactlyOnceWith(savedCfi);
-    expect(styleEl?.sheet?.cssRules).toHaveLength(11);
+    expect(styleEl?.sheet?.cssRules).toHaveLength(18);
     expect(styleOf('body-copy').textAlign).toBe('justify');
     expect(styleOf('body-copy').marginBottom).toBe('24px');
     expect(styleOf('scene-break').textAlign).toBe('justify');
@@ -334,7 +307,7 @@ describe('ReaderSession theme CSS replacement, palette caching, and resize inter
     });
 
     expect(mockRendition.display).toHaveBeenCalledExactlyOnceWith(savedCfi);
-    expect(styleEl?.sheet?.cssRules).toHaveLength(10);
+    expect(styleEl?.sheet?.cssRules).toHaveLength(17);
     expect(styleOf('body-copy').fontSize).toBe('20px');
     expect(styleOf('body-copy').textAlign).toBe('justify');
     expect(styleOf('body-copy').marginBottom).toBe('10px');
@@ -358,15 +331,7 @@ describe('ReaderSession theme CSS replacement, palette caching, and resize inter
   });
 
   it('aborts a display that is in flight during a resize and checks the final CFI', async () => {
-    const resizeCallbacks: ResizeObserverCallback[] = [];
-    class TestResizeObserver {
-      constructor(callback: ResizeObserverCallback) {
-        resizeCallbacks.push(callback);
-      }
-      observe(): void {}
-      disconnect(): void {}
-    }
-    vi.stubGlobal('ResizeObserver', TestResizeObserver);
+    const resizeObserver = stubResizeObserver();
 
     const chapterDoc = createChapterDocument();
     mockRendition.setContents([{ document: chapterDoc }]);
@@ -402,10 +367,7 @@ describe('ReaderSession theme CSS replacement, palette caching, and resize inter
     const navigationResultPromise = session.displayCfi('epubcfi(/6/4!/4/2/12:0)');
     expect(mockRendition.display).toHaveBeenCalledExactlyOnceWith('epubcfi(/6/4!/4/2/12:0)');
 
-    resizeCallbacks[0]?.(
-      [{ contentRect: { width: 480, height: 720 } } as ResizeObserverEntry],
-      {} as ResizeObserver,
-    );
+    resizeObserver.trigger(480, 720);
 
     await expect(navigationResultPromise).resolves.toBe(false);
     await vi.waitFor(() => {
@@ -445,15 +407,13 @@ describe('ReaderSession theme CSS replacement, palette caching, and resize inter
     session.applyAppearance({ ...defaultAppearance, fontSize: 24 });
     expect(mockRendition.display).toHaveBeenCalledExactlyOnceWith(resizedAfterNavAbortCfi);
 
-    resizeCallbacks[0]?.(
-      [{ contentRect: { width: 520, height: 760 } } as ResizeObserverEntry],
-      {} as ResizeObserver,
-    );
+    Object.defineProperty(viewport, 'clientWidth', { value: 520 });
+    resizeObserver.trigger(519.7, 760);
 
     await vi.waitFor(() => {
       expect(onLocation).toHaveBeenCalledTimes(1);
     });
-    expect(mockRendition.resize).toHaveBeenCalledExactlyOnceWith(520, 760);
+    expect(mockRendition.resize).toHaveBeenCalledExactlyOnceWith(520, 760, resizedAfterNavAbortCfi);
     expect(onLocation.mock.calls.at(-1)).toEqual([
       expect.objectContaining({
         cfi: finalResizedCfi,
@@ -463,294 +423,138 @@ describe('ReaderSession theme CSS replacement, palette caching, and resize inter
       'restore',
     ]);
 
+    mockRendition.display.mockClear();
+    session.applyAppearance({ ...defaultAppearance, fontSize: 26 });
+    session.applyAppearance({ ...defaultAppearance, fontSize: 28 });
+    expect(mockRendition.display.mock.calls).toEqual([
+      [resizedAfterNavAbortCfi],
+      [resizedAfterNavAbortCfi],
+    ]);
+
+    const navigationCfi = 'epubcfi(/6/2!/4/2/10:0)';
+    await session.displayCfi(navigationCfi);
+    mockRendition.emit('relocated', makeLocation(navigationCfi, 4, 8));
+    mockRendition.display.mockClear();
+    session.applyAppearance({ ...defaultAppearance, fontSize: 30 });
+    expect(mockRendition.display).toHaveBeenCalledExactlyOnceWith(navigationCfi);
     session.destroy();
   });
 
-  it('preserves rendered-node XPath anchors across #291 appearance updates, mid-flight restore reflows, margin resizes, and broken XPath preflight', async () => {
-    const resizeCallbacks: ResizeObserverCallback[] = [];
-    class TestResizeObserver {
-      constructor(callback: ResizeObserverCallback) {
-        resizeCallbacks.push(callback);
-      }
-      observe(): void {}
-      disconnect(): void {}
-    }
-    vi.stubGlobal('ResizeObserver', TestResizeObserver);
-
-    const frame = document.createElement('iframe');
-    document.body.appendChild(frame);
-    mountedFrames.push(frame);
-    const chapterDoc = frame.contentDocument!;
-    chapterDoc.open();
-    chapterDoc.write(`<!doctype html><html><head></head><body>
-      <section>
-        <p id="intro">Opening prose</p>
-        <figure id="map-plate">
-          <svg viewBox="0 0 100 100">
-            <title>Non-rendered map title</title>
-            <desc>Non-rendered map description</desc>
-            <rect width="100" height="100" />
-          </svg>
-        </figure>
-      </section>
-    </body></html>`);
-    chapterDoc.close();
-
-    const figureEl = chapterDoc.getElementById('map-plate')!;
-    const figureCfi = 'epubcfi(/6/2!/4/2/4[map-plate])';
-    const sectionRootCfi = 'epubcfi(/6/2!/4)';
-
-    const chapterContents = {
-      document: chapterDoc,
-      window: frame.contentWindow!,
-      sectionIndex: 0,
-      cfiFromRange: vi.fn(() => 'epubcfi(/6/2!/4/2/4/2/2/1:0)'),
-      cfiFromNode: vi.fn((node: Node) => (node === figureEl ? figureCfi : sectionRootCfi)),
-      range: vi.fn((cfi: string) => {
-        if (cfi !== figureCfi && cfi !== sectionRootCfi) return null;
-        const range = chapterDoc.createRange();
-        range.selectNode(figureEl);
-        return range;
-      }),
-    };
-    mockRendition.setContents([chapterContents]);
-
-    let resolveHrefDisplay: (() => void) | null = null;
-    mockRendition.display.mockImplementation((target?: string) => {
-      if (target === 'chapter-1.xhtml') {
-        return new Promise<void>((resolve) => {
-          resolveHrefDisplay = () => {
-            // Transient section-root relocated before XPath anchor CFI is displayed
-            mockRendition.emit('relocated', makeLocation(sectionRootCfi, 1, 5));
-            resolve();
-          };
-        });
-      }
-      if (target === figureCfi) {
-        // On an SVG-only column, epub.js reports the section root as location.start.cfi
-        const pages = chapterDoc
-          .getElementById('epubjs-inserted-css-turnleaf')
-          ?.textContent?.includes('font-size: 30px')
-          ? 8
-          : 5;
-        const page = pages === 8 ? 8 : 5;
-        mockRendition.emit('relocated', makeLocation(sectionRootCfi, page, pages));
-      }
-      return Promise.resolve();
-    });
-
-    const secondChapterDoc = new DOMParser().parseFromString(
-      '<!doctype html><html><body><section><p>Only one paragraph</p></section></body></html>',
-      'application/xhtml+xml',
-    );
-    const unloadSecondChapter = vi.fn();
-    mockBook.load.mockResolvedValue(secondChapterDoc);
-    mockBook.spine.each.mockImplementation((visit: (section: Record<string, unknown>) => void) => {
-      visit({ href: 'chapter-1.xhtml', index: 0 });
-      visit({
-        href: 'chapter-2.xhtml',
-        index: 1,
-        contents: undefined,
-        document: secondChapterDoc,
-        load: async (request: (url: string) => Promise<Document>) => {
-          const loaded = await request('chapter-2.xhtml');
-          return loaded.documentElement;
-        },
-        unload: unloadSecondChapter,
+  it('stops retrying a display that is interrupted by every viewport resize', async () => {
+    const resizeObserver = stubResizeObserver();
+    const initialCfi = 'epubcfi(/6/2!/4/2/4:0)';
+    const targetCfi = 'epubcfi(/6/4!/4/2/4:0)';
+    const session = new ReaderSession('book.epub');
+    const viewport = document.createElement('div');
+    await session.open(viewport, initialCfi, null, null, defaultAppearance, vi.fn(), vi.fn());
+    mockRendition.emit('relocated', makeLocation(initialCfi, 1, 10));
+    let attempts = 0;
+    mockRendition.display.mockImplementation(async (cfi) => {
+      if (cfi !== targetCfi) return;
+      attempts += 1;
+      resizeObserver.trigger(480 + attempts, 720);
+      throw Object.assign(new Error('Interrupted by resize'), {
+        name: 'TurnleafViewDisplayAborted',
       });
     });
 
-    const onLocation = vi.fn();
-    const viewport = document.createElement('div');
-    vi.spyOn(viewport, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 360, 640));
-
-    const session = new ReaderSession('book.epub');
-    const openPromise = session.open(
-      viewport,
-      null,
-      '//body/DocFragment[1]/body/section[1]/figure[1]',
-      null,
-      defaultAppearance,
-      onLocation,
-      vi.fn(),
-    );
-    await mockRendition.runContentHooks(chapterContents as unknown as Contents);
-
-    await vi.waitFor(() => {
-      expect(resolveHrefDisplay).not.toBeNull();
-    });
-
-    // Mid-flight #291 appearance update while displayXPath is still displaying section.href
-    // defers reflow via reflowPending instead of preserving the transient section-root CFI.
-    session.applyAppearance({ ...defaultAppearance, fontSize: 30, lineHeight: 1.9 });
-    expect(mockRendition.display).toHaveBeenCalledExactlyOnceWith('chapter-1.xhtml');
-
-    resolveHrefDisplay!();
-    await openPromise;
-
-    // cfiFromXPathNode skipped <svg><title>/<desc> and anchored directly on <figure>,
-    // then reflowPending preserved figureCfi (not sectionRootCfi) at 30px (page 8 of 8).
-    expect(chapterContents.cfiFromRange).not.toHaveBeenCalled();
-    expect(chapterContents.cfiFromNode).toHaveBeenCalledWith(figureEl);
-    expect(mockRendition.display.mock.calls.map(([arg]) => arg)).toEqual([
-      'chapter-1.xhtml',
-      figureCfi,
-      figureCfi,
-    ]);
-    expect(onLocation.mock.calls.at(-1)).toEqual([
-      expect.objectContaining({
-        cfi: figureCfi,
-        pageIndex: 7,
-        pageCount: 8,
-      }),
-      'restore',
-    ]);
-
-    // Subsequent #291 appearance update replaces #epubjs-inserted-css-turnleaf in place and preserves figureCfi
-    mockRendition.display.mockClear();
-    session.applyAppearance({
-      ...defaultAppearance,
-      fontSize: 32,
-      lineHeight: 2.0,
-      publisherStyles: false,
-    });
-    expect(chapterDoc.querySelectorAll('#epubjs-inserted-css-turnleaf')).toHaveLength(1);
-    expect(chapterDoc.getElementById('epubjs-inserted-css-turnleaf')?.textContent).toContain(
-      'font-size: 32px !important;',
-    );
-    expect(mockRendition.display).toHaveBeenCalledExactlyOnceWith(figureCfi);
-
-    // Outer --reader-margin viewport resize forwards figureCfi to rendition.resize(w, h, figureCfi)
-    resizeCallbacks[0]?.(
-      [{ contentRect: { width: 312, height: 640 } } as ResizeObserverEntry],
-      {} as ResizeObserver,
-    );
-    expect(mockRendition.resize).toHaveBeenCalledExactlyOnceWith(312, 640, figureCfi);
-
-    // Broken mid-session XPath preflight unloads unrendered section without touching active chapter or theme CSS
-    mockRendition.display.mockClear();
-    await expect(
-      session.displayServerLocation('//body/DocFragment[2]/body/section[1]/p[99]'),
-    ).resolves.toBe(false);
-    expect(unloadSecondChapter).toHaveBeenCalledOnce();
-    expect(mockRendition.display).not.toHaveBeenCalled();
-    expect(chapterDoc.getElementById('epubjs-inserted-css-turnleaf')?.textContent).toContain(
-      'font-size: 32px !important;',
-    );
-
-    session.destroy();
+    try {
+      await expect(session.displayCfi(targetCfi)).resolves.toBe(false);
+      expect(attempts).toBe(4);
+    } finally {
+      session.destroy();
+    }
   });
 
-  it('recovers XPath restoration when a viewport resize aborts in-flight initial display', async () => {
-    const resizeCallbacks: ResizeObserverCallback[] = [];
-    class TestResizeObserver {
-      constructor(callback: ResizeObserverCallback) {
-        resizeCallbacks.push(callback);
-      }
-      observe(): void {}
-      disconnect(): void {}
-    }
-    vi.stubGlobal('ResizeObserver', TestResizeObserver);
+  it('renders dark-safe active search match SVG highlights, refreshes on mode switches, and preserves overlapping user highlights', async () => {
+    const doc = createChapterDocument();
+    const contents = { document: doc };
+    mockRendition.setContents([contents]);
+    const matchCfi = 'epubcfi(/6/2!/4/2/1:0)';
 
-    const frame = document.createElement('iframe');
-    document.body.appendChild(frame);
-    mountedFrames.push(frame);
-    const chapterDoc = frame.contentDocument!;
-    chapterDoc.open();
-    chapterDoc.write(`<!doctype html><html><head></head><body>
-      <section>
-        <p id="p1">First paragraph</p>
-        <p id="p2">Target XPath paragraph</p>
-      </section>
-    </body></html>`);
-    chapterDoc.close();
-
-    const targetCfi = 'epubcfi(/6/2!/4/2/4[p2]/1:0)';
-    const sectionRootCfi = 'epubcfi(/6/2!/4)';
-    const chapterContents = {
-      document: chapterDoc,
-      window: frame.contentWindow!,
-      sectionIndex: 0,
-      cfiFromRange: vi.fn(() => targetCfi),
-      cfiFromNode: vi.fn(() => sectionRootCfi),
-      range: vi.fn((cfi: string) => {
-        if (cfi !== targetCfi && cfi !== sectionRootCfi) return null;
-        const range = chapterDoc.createRange();
-        range.setStart(chapterDoc.getElementById('p2')!, 0);
-        range.collapse(true);
-        return range;
-      }),
-    };
-    mockRendition.setContents([chapterContents]);
-
-    let firstHrefAttempt = true;
-    let rejectFirstHref: ((reason?: unknown) => void) | null = null;
-    mockRendition.display.mockImplementation((target?: string) => {
-      if (target === 'chapter-1.xhtml' && firstHrefAttempt) {
-        firstHrefAttempt = false;
-        return new Promise<void>((_resolve, reject) => {
-          rejectFirstHref = reject;
-        });
-      }
-      if (target === 'chapter-1.xhtml') {
-        const loc = makeLocation(sectionRootCfi, 1, 6);
-        mockRendition.emit('relocated', loc);
-        return Promise.resolve();
-      }
-      if (target === targetCfi) {
-        const loc = makeLocation(targetCfi, 4, 6);
-        mockRendition.emit('relocated', loc);
-        return Promise.resolve();
-      }
-      return Promise.resolve();
-    });
-
-    mockRendition.resize.mockImplementationOnce(() => {
-      const aborted = new Error('EPUB view destroyed before display completed.');
-      aborted.name = 'TurnleafViewDisplayAborted';
-      rejectFirstHref?.(aborted);
-    });
-
-    const onLocation = vi.fn();
+    const viewContainer = document.createElement('div');
+    viewContainer.className = 'epub-view';
+    const iframe = document.createElement('iframe');
+    viewContainer.appendChild(iframe);
     const viewport = document.createElement('div');
-    vi.spyOn(viewport, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 360, 640));
+    const epubContainer = document.createElement('div');
+    epubContainer.className = 'epub-container';
+    epubContainer.appendChild(viewContainer);
+    viewport.appendChild(epubContainer);
+    document.body.appendChild(viewport);
+
+    const mockRange = {
+      getClientRects: () => [new DOMRect(12, 24, 96, 18)],
+    } as unknown as Range;
+    const viewContents = {
+      ...contents,
+      document: doc,
+      window: window,
+      sectionIndex: 0,
+      range: vi.fn((cfi: string) => (cfi === matchCfi ? mockRange : null)),
+      resizeCheck: vi.fn(),
+    };
+    const mockView = {
+      index: 0,
+      displayed: true,
+      element: viewContainer,
+      iframe,
+      contents: viewContents,
+      on: vi.fn(),
+      off: vi.fn(),
+    };
+    (mockRendition as unknown as { views?: () => unknown[] }).views = () => [mockView];
 
     const session = new ReaderSession('book.epub');
-    const openPromise = session.open(
-      viewport,
-      null,
-      '//body/DocFragment[1]/body/section[1]/p[2]',
-      null,
-      defaultAppearance,
-      onLocation,
-      vi.fn(),
-    );
+    try {
+      await session.open(
+        viewport,
+        matchCfi,
+        null,
+        null,
+        { ...defaultAppearance, mode: 'light' },
+        vi.fn(),
+        vi.fn(),
+      );
 
-    await vi.waitFor(() => {
-      expect(rejectFirstHref).not.toBeNull();
-    });
+      // 1. Highlight active search match with 0 user annotations and verify mode switch refreshes styles
+      session.setSearchHighlight(matchCfi);
+      expect(session.getSearchHighlight()).toBe(matchCfi);
+      const lightSearchGroup = viewContainer.querySelector<SVGGElement>(
+        'svg.turnleaf-highlight-layer g.turnleaf-search-highlight[data-search-match="true"]',
+      );
+      expect(lightSearchGroup).not.toBeNull();
+      expect(lightSearchGroup?.dataset.epubcfi).toBe(matchCfi);
+      expect(lightSearchGroup?.getAttribute('stroke-width')).toBe('2');
+      const lightStroke = lightSearchGroup?.getAttribute('stroke');
 
-    resizeCallbacks[0]?.(
-      [{ contentRect: { width: 312, height: 640 } } as ResizeObserverEntry],
-      {} as ResizeObserver,
-    );
+      document.documentElement.dataset.mode = 'dark';
+      session.applyAppearance({ ...defaultAppearance, mode: 'dark' });
+      const darkSearchGroup = viewContainer.querySelector<SVGGElement>(
+        'svg.turnleaf-highlight-layer g.turnleaf-search-highlight[data-search-match="true"]',
+      );
+      expect(darkSearchGroup).not.toBeNull();
+      expect(darkSearchGroup?.getAttribute('stroke')).not.toBe(lightStroke);
 
-    await openPromise;
+      // 2. Add an overlapping saved user annotation at the exact same CFI, then clear search highlight
+      session.updateHighlights([{ cfi: matchCfi }]);
+      expect(
+        viewContainer.querySelectorAll('svg.turnleaf-highlight-layer g.turnleaf-highlight'),
+      ).toHaveLength(2);
 
-    expect(mockRendition.display.mock.calls.map(([arg]) => arg)).toEqual([
-      'chapter-1.xhtml',
-      'chapter-1.xhtml',
-      targetCfi,
-    ]);
-    expect(onLocation.mock.calls.at(-1)).toEqual([
-      expect.objectContaining({
-        cfi: targetCfi,
-        pageIndex: 3,
-        pageCount: 6,
-      }),
-      'restore',
-    ]);
-
-    session.destroy();
+      session.setSearchHighlight(null);
+      expect(session.getSearchHighlight()).toBeNull();
+      expect(viewContainer.querySelector('g.turnleaf-search-highlight')).toBeNull();
+      const preservedUserGroup = viewContainer.querySelectorAll<SVGGElement>(
+        'svg.turnleaf-highlight-layer g.turnleaf-highlight',
+      );
+      expect(preservedUserGroup).toHaveLength(1);
+      expect(preservedUserGroup[0]?.dataset.epubcfi).toBe(matchCfi);
+      expect(preservedUserGroup[0]?.getAttribute('stroke-width')).toBe('1.5');
+    } finally {
+      session.destroy();
+      (mockRendition as unknown as { views?: unknown }).views = undefined;
+      viewport.remove();
+    }
   });
 });

@@ -2,29 +2,44 @@ import { describe, expect, it } from 'vitest';
 import { calculateVirtualWindow } from '../components/library-virtualization';
 import * as tocModule from './toc';
 import {
+  MAX_TOC_VISUAL_DEPTH,
   TOC_FALLBACK_VIEWPORT_HEIGHT_PX,
   TOC_OVERSCAN_ROWS,
   TOC_ROW_HEIGHT_PX,
   TOC_VIRTUALIZATION_THRESHOLD,
   canonicalSectionHref,
   createSpineHrefLookup,
+  decodeHrefFragment,
   directorySegments,
   getRenderedTocIndices,
   indexToc,
   matchSpineHref,
   normalizeEpubPath,
+  resolveActiveTocIndex,
   resolveDisplayHref,
   resolveTocHref,
   safeDecodeEpubPath,
   sectionLabelForHref,
   splitEpubHref,
   stripHrefFragment,
+  tocRowHeightFor,
   type FlatTocItem,
   type IndexedToc,
   type TocItem,
 } from './toc';
 
 describe('TOC path resolution and indexing', () => {
+  it('scales TOC row stride with rootFontPx and --text-scaling without shrinking below 3rem', () => {
+    expect(tocRowHeightFor()).toBe(TOC_ROW_HEIGHT_PX);
+    expect(tocRowHeightFor(16, 1)).toBe(48);
+    expect(tocRowHeightFor(16, 0.85)).toBe(48);
+    expect(tocRowHeightFor(16, 1.067)).toBe(52);
+    expect(tocRowHeightFor(16, 2)).toBe(96);
+    expect(tocRowHeightFor(32, 1)).toBe(96);
+    expect(tocRowHeightFor(32, 1.067)).toBe(103);
+    expect(tocRowHeightFor(0, Number.NaN)).toBe(48);
+  });
+
   it('resolves subdirectory nav.xhtml links to OPF-relative spine keys while keeping fragments', () => {
     const spine = createSpineHrefLookup([
       'Text/prologue.xhtml',
@@ -77,7 +92,8 @@ describe('TOC path resolution and indexing', () => {
     );
   });
 
-  it('flattens nested TOC items with depth and indexes first-match section labels with Section N fallback', () => {
+  it('indexes ARIA tree hierarchy metadata and resolves blank displayLabels via spineHrefs or row index', () => {
+    expect(MAX_TOC_VISUAL_DEPTH).toBe(4);
     const toc: TocItem[] = [
       { label: 'Jump to notes', href: '#notes', children: [] },
       {
@@ -103,18 +119,89 @@ describe('TOC path resolution and indexing', () => {
         ],
       },
       { label: '   ', href: 'Text/blank.xhtml', children: [] },
+      { label: '', href: 'Text/unlisted.xhtml', children: [] },
     ];
 
-    const indexed = indexToc(toc);
+    const spineHrefs = [
+      'Text/part-1.xhtml',
+      'Text/Chapter%202.xhtml',
+      'Text/interlude-1.xhtml',
+      'Text/interlude-2.xhtml',
+      'Text/interlude-3.xhtml',
+      'Text/blank.xhtml',
+    ];
 
-    expect(indexed.items.map((item) => ({ label: item.label, depth: item.depth }))).toEqual([
-      { label: 'Jump to notes', depth: 0 },
-      { label: 'Part I', depth: 0 },
-      { label: 'Chapter 1', depth: 1 },
-      { label: 'Scene 1.1', depth: 2 },
-      { label: 'Chapter 2', depth: 1 },
-      { label: '   ', depth: 0 },
+    const indexed = indexToc(toc, spineHrefs);
+
+    expect(
+      indexed.items.map((item) => ({
+        label: item.label,
+        displayLabel: item.displayLabel,
+        depth: item.depth,
+        level: item.level,
+        posInSet: item.posInSet,
+        setSize: item.setSize,
+      })),
+    ).toEqual([
+      {
+        label: 'Jump to notes',
+        displayLabel: 'Jump to notes',
+        depth: 0,
+        level: 1,
+        posInSet: 1,
+        setSize: 4,
+      },
+      {
+        label: 'Part I',
+        displayLabel: 'Part I',
+        depth: 0,
+        level: 1,
+        posInSet: 2,
+        setSize: 4,
+      },
+      {
+        label: 'Chapter 1',
+        displayLabel: 'Chapter 1',
+        depth: 1,
+        level: 2,
+        posInSet: 1,
+        setSize: 2,
+      },
+      {
+        label: 'Scene 1.1',
+        displayLabel: 'Scene 1.1',
+        depth: 2,
+        level: 3,
+        posInSet: 1,
+        setSize: 1,
+      },
+      {
+        label: 'Chapter 2',
+        displayLabel: 'Chapter 2',
+        depth: 1,
+        level: 2,
+        posInSet: 2,
+        setSize: 2,
+      },
+      {
+        label: '   ',
+        displayLabel: 'Section 6',
+        depth: 0,
+        level: 1,
+        posInSet: 3,
+        setSize: 4,
+      },
+      {
+        label: '',
+        displayLabel: 'Section 7',
+        depth: 0,
+        level: 1,
+        posInSet: 4,
+        setSize: 4,
+      },
     ]);
+    expect(indexed.tree[2]?.displayLabel).toBe('Section 6');
+    expect(indexed.tree[3]?.displayLabel).toBe('Section 7');
     expect(indexed.firstRowBySectionHref.get('Text/part-1.xhtml')).toBe(1);
     expect(sectionLabelForHref(indexed.labels, 'Text/part-1.xhtml', 0)).toBe('Part I');
     expect(sectionLabelForHref(indexed.labels, 'Text/part-1.xhtml#chapter-1', 0)).toBe('Chapter 1');
@@ -124,28 +211,54 @@ describe('TOC path resolution and indexing', () => {
     expect(sectionLabelForHref(indexed.labels, 'Text/unlisted.xhtml', 4)).toBe('Section 5');
     expect(sectionLabelForHref(indexed.labels, 'Text/blank.xhtml', 5)).toBe('Section 6');
     expect(sectionLabelForHref(indexed.labels, '', 0)).toBe('Section 1');
+    expect(
+      sectionLabelForHref(
+        indexed.labels,
+        'Text/unlisted.xhtml',
+        4,
+        (index) => `Abschnitt ${index + 1}`,
+      ),
+    ).toBe('Abschnitt 5');
+    expect(sectionLabelForHref(indexed.labels, '', 0, (index) => `第 ${index + 1} 节`)).toBe(
+      '第 1 节',
+    );
+    const localizedIndexed = indexToc(toc, spineHrefs, (index) => `Abschnitt ${index + 1}`);
+    expect(localizedIndexed.items[5]?.displayLabel).toBe('Abschnitt 6');
+    expect(localizedIndexed.items[6]?.displayLabel).toBe('Abschnitt 7');
+    expect(localizedIndexed.tree[2]?.displayLabel).toBe('Abschnitt 6');
+    expect(localizedIndexed.tree[3]?.displayLabel).toBe('Abschnitt 7');
   });
 
-  it('keeps boundary, focused, and visible rows sorted and deduplicated across 1,500 chapters', () => {
+  it('renders only the visible window and focused row without off-screen sentinels across 1,500 chapters', () => {
     const count = 1_500;
     expect(count).toBeGreaterThan(TOC_VIRTUALIZATION_THRESHOLD);
 
+    const rowHeight = tocRowHeightFor(32, 1.067);
     const midWindow = calculateVirtualWindow(
       count,
       1,
-      TOC_ROW_HEIGHT_PX,
-      800 * TOC_ROW_HEIGHT_PX,
+      rowHeight,
+      800 * rowHeight,
       384,
       TOC_OVERSCAN_ROWS,
     );
-    const midIndices = getRenderedTocIndices(count, midWindow, 42);
+    const unfocusedIndices = getRenderedTocIndices(count, midWindow, -1);
+    expect(unfocusedIndices).not.toContain(0);
+    expect(unfocusedIndices).not.toContain(1_499);
+    expect(unfocusedIndices[0]).toBe(midWindow.startIndex);
+    expect(unfocusedIndices.at(-1)).toBe(midWindow.endIndex - 1);
+    expect(unfocusedIndices).toContain(800);
 
-    expect(midIndices[0]).toBe(0);
-    expect(midIndices[1]).toBe(42);
-    expect(midIndices.at(-1)).toBe(1_499);
+    const midIndices = getRenderedTocIndices(count, midWindow, 42);
+    expect(midIndices[0]).toBe(42);
+    expect(midIndices).not.toContain(0);
+    expect(midIndices).not.toContain(1_499);
     expect(midIndices).toContain(800);
     expect(midIndices.length).toBeLessThan(25);
     expect(midIndices).toEqual([...new Set(midIndices)].sort((a, b) => a - b));
+    const trailingFocused = getRenderedTocIndices(count, midWindow, 1_450);
+    expect(trailingFocused.at(-1)).toBe(1_450);
+    expect(trailingFocused).toEqual([...new Set(trailingFocused)].sort((a, b) => a - b));
     expect(TOC_FALLBACK_VIEWPORT_HEIGHT_PX).toBe(TOC_ROW_HEIGHT_PX * 8);
   });
 
@@ -287,6 +400,194 @@ describe('TOC path resolution and indexing', () => {
     expect(sectionLabelForHref(indexed.labels, 'Text/Ch%203.xhtml#other', 2)).toBe('Encoded Ch 3');
     expect(sectionLabelForHref(indexed.labels, 'Text/Ch 3.xhtml#other', 2)).toBe('Encoded Ch 3');
     expect(sectionLabelForHref(indexed.labels, '   ', 2)).toBe('Section 3');
-    expect(Object.keys(tocModule)).toHaveLength(17);
+    expect(Object.keys(tocModule)).toHaveLength(21);
+  });
+
+  it('records decoded fragment IDs, pre-order node indices, and rows per canonical section', () => {
+    const scene2: TocItem = {
+      label: 'Scene 1.2',
+      href: 'Text/part-1.xhtml#scene%202',
+      children: [],
+    };
+    const chapter1: TocItem = {
+      label: 'Chapter 1',
+      href: 'Text/part-1.xhtml#chapter-1',
+      children: [scene2],
+    };
+    const part1: TocItem = {
+      label: 'Part I',
+      href: 'Text/part-1.xhtml#part-1',
+      children: [chapter1],
+    };
+    const notes: TocItem = {
+      label: 'Endnotes',
+      href: '#endnotes',
+      children: [],
+    };
+    const chapter2: TocItem = {
+      label: 'Chapter 2',
+      href: 'Text/Chapter%202.xhtml',
+      children: [],
+    };
+
+    const indexed = indexToc([part1, chapter2, notes]);
+
+    expect(decodeHrefFragment('Text/part-1.xhtml#scene%202')).toBe('scene 2');
+    expect(decodeHrefFragment('Text/part-1.xhtml#')).toBe('');
+    expect(decodeHrefFragment('Text/part-1.xhtml')).toBe('');
+    expect(indexed.items.map((item) => item.fragmentId)).toEqual([
+      'part-1',
+      'chapter-1',
+      'scene 2',
+      '',
+      'endnotes',
+    ]);
+    expect(indexed.nodeIndices.get(part1)).toBe(0);
+    expect(indexed.nodeIndices.get(chapter1)).toBe(1);
+    expect(indexed.nodeIndices.get(scene2)).toBe(2);
+    expect(indexed.nodeIndices.get(chapter2)).toBe(3);
+    expect(indexed.nodeIndices.get(notes)).toBe(4);
+    expect(indexed.rowsBySectionHref.get('Text/part-1.xhtml')).toEqual([0, 1, 2]);
+    expect(indexed.rowsBySectionHref.get('Text/Chapter 2.xhtml')).toEqual([3]);
+    expect(indexed.rowsBySectionHref.get('')).toEqual([4]);
+  });
+
+  it('resolves active TOC rows and section labels across multi-anchor, split continuation, and front-matter spine sections', () => {
+    const spineHrefs = [
+      'Text/cover.xhtml',
+      'Text/copyright.xhtml',
+      'Text/part-1.xhtml',
+      'Text/part-1_split_001.xhtml',
+      'Text/part-1_split_002.xhtml',
+      'Text/ch-2.xhtml',
+      'Text/ch-2_split_001.xhtml',
+    ];
+    const toc: TocItem[] = [
+      {
+        label: 'Part I',
+        href: 'Text/part-1.xhtml#part-1',
+        children: [
+          {
+            label: 'Chapter 1',
+            href: 'Text/part-1.xhtml#chapter-1',
+            children: [
+              {
+                label: 'Scene 1.2',
+                href: 'Text/part-1.xhtml#scene%202',
+                children: [],
+              },
+            ],
+          },
+        ],
+      },
+      {
+        label: 'Chapter 2',
+        href: 'Text/ch-2.xhtml',
+        children: [],
+      },
+      {
+        label: 'Chapter 2 (Duplicate)',
+        href: 'Text/ch-2.xhtml',
+        children: [],
+      },
+    ];
+
+    const indexed = indexToc(toc);
+
+    // Front-matter pages before the first TOC chapter resolve to -1 and Section N
+    expect(
+      resolveActiveTocIndex(indexed, {
+        href: 'Text/cover.xhtml',
+        spineIndex: 0,
+        spineHrefs,
+      }),
+    ).toBe(-1);
+    expect(
+      resolveActiveTocIndex(indexed, {
+        href: 'Text/copyright.xhtml',
+        spineIndex: 1,
+        spineHrefs,
+      }),
+    ).toBe(-1);
+    expect(sectionLabelForHref(indexed.labels, 'Text/copyright.xhtml', 1, spineHrefs)).toBe(
+      'Section 2',
+    );
+
+    // Single-file front matter before the first heading in part-1.xhtml (passedAnchors = [])
+    expect(
+      resolveActiveTocIndex(indexed, {
+        href: 'Text/part-1.xhtml',
+        spineIndex: 2,
+        passedAnchors: [],
+        spineHrefs,
+      }),
+    ).toBe(-1);
+
+    // Multi-anchor progression within Text/part-1.xhtml
+    expect(
+      resolveActiveTocIndex(indexed, {
+        href: 'Text/part-1.xhtml',
+        spineIndex: 2,
+        passedAnchors: ['part-1'],
+        spineHrefs,
+      }),
+    ).toBe(0);
+    expect(
+      resolveActiveTocIndex(indexed, {
+        href: 'Text/part-1.xhtml',
+        spineIndex: 2,
+        passedAnchors: ['part-1', 'chapter-1'],
+        spineHrefs,
+      }),
+    ).toBe(1);
+    expect(
+      resolveActiveTocIndex(indexed, {
+        href: 'Text/part-1.xhtml',
+        spineIndex: 2,
+        passedAnchors: ['part-1', 'chapter-1', 'scene%202'],
+        spineHrefs,
+      }),
+    ).toBe(2);
+
+    // Explicit tapped fragment overrides section-level ambiguity
+    expect(
+      resolveActiveTocIndex(indexed, {
+        href: 'Text/part-1.xhtml#chapter-1',
+        spineIndex: 2,
+        passedAnchors: ['part-1'],
+        spineHrefs,
+      }),
+    ).toBe(1);
+
+    // Split continuation sections walk backward across preceding spine sections
+    expect(
+      resolveActiveTocIndex(indexed, {
+        href: 'Text/part-1_split_002.xhtml',
+        spineIndex: 4,
+        spineHrefs,
+      }),
+    ).toBe(2);
+    expect(sectionLabelForHref(indexed.labels, 'Text/part-1_split_002.xhtml', 4, spineHrefs)).toBe(
+      'Part I',
+    );
+
+    // Duplicate bare-section TOC entries resolve to a single row and preserve continuation tracking
+    expect(
+      resolveActiveTocIndex(indexed, {
+        href: 'Text/ch-2.xhtml',
+        spineIndex: 5,
+        spineHrefs,
+      }),
+    ).toBe(3);
+    expect(
+      resolveActiveTocIndex(indexed, {
+        href: 'Text/ch-2_split_001.xhtml',
+        spineIndex: 6,
+        spineHrefs,
+      }),
+    ).toBe(3);
+    expect(sectionLabelForHref(indexed.labels, 'Text/ch-2_split_001.xhtml', 6, spineHrefs)).toBe(
+      'Chapter 2',
+    );
   });
 });

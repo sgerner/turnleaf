@@ -12,12 +12,15 @@ export const pt: PartialMessages = {
   'common.light': 'Claro',
   'common.dark': 'Escuro',
   'common.opensInNewTab': '(abre em uma nova aba)',
+  'confirm.errorFailed': 'Não foi possível concluir a ação. Tente novamente.',
 
   // App shell, startup & release banner
   'app.openingAriaLabel': 'Abrindo o Turnleaf',
   'app.openingLibrary': 'Abrindo sua biblioteca…',
+  'app.startupErrorTitle': 'Não foi possível abrir o Turnleaf',
   'app.updateAvailable': 'Atualização disponível',
   'app.updateFoundAtStartup': 'Uma versão mais recente do GitHub foi encontrada na inicialização.',
+  'app.updateFoundManual': 'Uma versão mais recente do GitHub está disponível.',
   'app.downloadApk': 'Baixar APK',
   'app.releaseNotes': 'Notas da versão',
   'app.enterAuthKey': 'Inserir chave de autenticação',
@@ -74,6 +77,8 @@ export const pt: PartialMessages = {
   'onboarding.error.missingAuthKey': 'Insira uma chave de autenticação do Kavita.',
   'onboarding.error.noBookLibraries':
     'Esta conta não tem bibliotecas de livros ou light novels. Outros tipos de mídia não são suportados.',
+  'onboarding.error.apiNotFound404':
+    'A API do Kavita não foi encontrada neste endereço (404). Verifique o endereço do servidor ou o subcaminho do proxy reverso, ou cole sua URL OPDS do Kavita.',
   'onboarding.error.reconnectSaveFailed':
     'O novo endereço foi testado com sucesso, mas a configuração local não pôde ser salva. A conexão e a chave salvas foram mantidas; tente reconectar.',
   'onboarding.error.reconnectCleanupFailed':
@@ -83,6 +88,34 @@ export const pt: PartialMessages = {
   'onboarding.error.setupCleanupFailed':
     'A conexão funcionou, mas a configuração local não pôde ser salva e a chave não pôde ser removida. Tente novamente ou remova o servidor nas configurações.',
   'onboarding.error.setupFailed': 'O Turnleaf não conseguiu concluir a configuração.',
+  'onboarding.error.invalidServerUrl': 'Insira uma URL de servidor Kavita HTTP ou HTTPS válida.',
+  'onboarding.error.credentialSaveFailed':
+    'O Turnleaf não conseguiu salvar a chave do Kavita no armazenamento seguro.',
+  'kavita.error.authRejected': 'O Kavita rejeitou esta chave de autenticação.',
+  'kavita.error.network':
+    'Não foi possível conectar ao servidor Kavita. Verifique o endereço e sua conexão de rede.',
+  'kavita.error.serverStatus': 'O Kavita retornou HTTP {status}.',
+  'kavita.error.server': 'O Kavita retornou um erro do servidor.',
+  'kavita.error.invalidResponse': 'O Kavita retornou uma resposta inesperada.',
+  'kavita.error.redirectHttpsToHttp':
+    'O Kavita redirecionou de HTTPS para HTTP inseguro. Verifique a configuração de proxy do servidor.',
+  'kavita.error.redirectHttpToHttps':
+    'O Kavita redirecionou de HTTP para HTTPS. Atualize o endereço salvo para o endereço HTTPS final.',
+  'kavita.error.redirectDifferentServer':
+    'O Kavita redirecionou para um servidor diferente. Atualize o endereço salvo para o endereço final.',
+  'kavita.error.redirectOpaque':
+    'O Kavita redirecionou, mas o navegador não pôde verificar o destino com segurança. Atualize o endereço salvo para o endereço final do Kavita.',
+  'kavita.error.redirectUnsupportedStatus':
+    'O Kavita retornou um tipo de redirecionamento que o Turnleaf não pode seguir. Atualize o endereço salvo para o endereço final da API.',
+  'kavita.error.redirectMissingLocation': 'O Kavita redirecionou sem um endereço de destino.',
+  'kavita.error.redirectInvalidLocation':
+    'O Kavita retornou um endereço de redirecionamento inválido.',
+  'kavita.error.redirectPostMethodChanged':
+    'O Kavita redirecionou uma solicitação POST com um status que altera seu método. Atualize o endereço salvo para o endereço final da API.',
+  'kavita.error.redirectTooMany':
+    'O Kavita redirecionou vezes demais. Verifique o endereço do servidor salvo.',
+  'kavita.error.redirectLoop':
+    'O Kavita redirecionou em loop. Verifique o endereço do servidor salvo.',
 
   // Diagnostics panel
   'diagnostics.title': 'Diagnóstico',
@@ -151,6 +184,10 @@ export const pt: PartialMessages = {
   'library.allAuthors': 'Todos os autores',
   'library.series': 'Série',
   'library.allSeries': 'Todas as séries',
+  'library.clearFilterValue': 'Limpar filtro de {label}',
+  'library.filterSelectedAnnouncement': '{label}: {value}',
+  'library.filterMatchesShown': '{shown} opções disponíveis.',
+  'library.filterNoMatches': 'Nenhuma opção correspondente.',
   'library.viewAriaLabel': 'Visualização da biblioteca',
   'library.viewGrid': 'Grade',
   'library.viewList': 'Lista',
@@ -181,6 +218,8 @@ export const pt: PartialMessages = {
   'library.syncPendingOne': '{count} atualização de progresso aguardando sincronização.',
   'library.syncPendingOther': '{count} atualizações de progresso aguardando sincronização.',
   'library.lastError': 'Último erro: {error}',
+  'library.syncErrorHint':
+    'Verifique sua conexão com o Kavita ou abra as Configurações para copiar o diagnóstico.',
   'library.retrying': 'Tentando novamente…',
   'library.retrySync': 'Tentar sincronizar novamente',
 
@@ -204,8 +243,12 @@ export const pt: PartialMessages = {
     'O Kavita retornou alguns detalhes incompletos. Os livros disponíveis foram atualizados e os salvos foram mantidos. Abra as Configurações para copiar o diagnóstico se faltarem livros.',
   'library.msg.refreshAuthRejected':
     'O Kavita rejeitou a chave salva. Atualize-a nas Configurações. {savedBooks}',
+  'library.msg.refreshInvalidUrl':
+    'A URL salva do servidor Kavita é inválida. Atualize-a nas Configurações. {savedBooks}',
+  'library.msg.refreshNetworkFailed': 'Não foi possível conectar ao servidor Kavita. {savedBooks}',
+  'library.msg.refreshHttpStatus': 'O Kavita retornou HTTP {status} ao atualizar. {savedBooks}',
   'library.msg.refreshInvalidResponse':
-    '{message} Abra as Configurações para copiar o diagnóstico. {savedBooks}',
+    'O Kavita retornou uma resposta de catálogo inesperada. Abra as Configurações para copiar o diagnóstico. {savedBooks}',
   'library.msg.refreshFailed': 'Não foi possível atualizar a biblioteca do Kavita. {savedBooks}',
   'library.msg.downloadBusy':
     'Um livro já está sendo baixado ou limpo. Tente novamente quando terminar.',
@@ -216,9 +259,13 @@ export const pt: PartialMessages = {
     'O Kavita rejeitou a autenticação para este download. Verifique sua chave de API.',
   'library.msg.downloadDenied':
     'O Kavita negou o download. Verifique as permissões de download da sua conta.',
+  'library.msg.downloadInvalidUrl': 'A URL de download do Kavita é inválida.',
   'library.msg.downloadHttpStatus': 'O Kavita retornou HTTP {status} durante o download.',
   'library.msg.downloadConnectionFailed':
     'O Turnleaf não conseguiu se conectar ao Kavita para baixar este livro.',
+  'library.msg.downloadInvalidResponse':
+    'O Kavita retornou uma resposta inesperada durante o download.',
+  'library.msg.downloadValidationFailed': 'O arquivo baixado não é um arquivo EPUB válido.',
   'library.msg.downloadTransferFailed': 'A transferência do arquivo falhou.',
   'library.msg.downloadSaveFailed': 'O Turnleaf não conseguiu salvar o livro neste dispositivo.',
   'library.msg.downloadCleanupFailed':
@@ -259,11 +306,11 @@ export const pt: PartialMessages = {
   'library.msg.savedPositionChangedResync':
     'A posição de leitura salva mudou. Sincronize novamente para tentar outra vez.',
   'library.msg.markedAsRead': '{title} marcado como lido.',
+  'library.msg.removedBook': '{title} removido deste dispositivo.',
   'library.msg.removeAllConfirmOne': 'Remover {count} livro baixado deste dispositivo?',
   'library.msg.removeAllConfirmOther': 'Remover {count} livros baixados deste dispositivo?',
   'library.msg.removedAllOne': '{count} livro baixado removido. O Kavita não foi alterado.',
   'library.msg.removedAllOther': '{count} livros baixados removidos. O Kavita não foi alterado.',
-  'library.msg.noDownloadsToRemove': 'Nenhum livro baixado para remover.',
   'library.msg.removedPartialOne':
     '{succeeded} download removido; {failed} não puderam ser removidos ({names}). Tente novamente.',
   'library.msg.removedPartialOther':
@@ -272,6 +319,9 @@ export const pt: PartialMessages = {
     'Não foi possível limpar todos os arquivos locais de livros: {detail}. Tente novamente.',
   'library.msg.coverCacheCleared': 'Cache de capas limpo.',
   'library.msg.apiKeyUpdated': 'Chave de API atualizada.',
+  'library.msg.serverAddressUpdated': 'Endereço do servidor atualizado.',
+  'library.msg.previousAuthKeyRemoved':
+    'A chave de autenticação anterior foi removida deste dispositivo.',
   'library.msg.serverRemoved':
     'Servidor removido. Adicione-o novamente para navegar na biblioteca.',
 
@@ -291,6 +341,38 @@ export const pt: PartialMessages = {
   'bookActions.syncFurthestRead': 'Sincronizar leitura mais avançada',
   'bookActions.markAsRead': 'Marcar como lido',
   'bookActions.removeDownload': 'Remover download',
+
+  // Library destructive action confirmations
+  'library.confirm.markDoneTitle': 'Marcar “{title}” como lido?',
+  'library.confirm.markDoneReplaceProgressHideOn':
+    'Isso substitui sua posição de leitura salva ({percent}% concluído) por 100% concluído e sincroniza 100% com o Kavita. “Ocultar concluídos” está ativo, então este livro ficará oculto na visualização atual da biblioteca.',
+  'library.confirm.markDoneReplaceProgressHideOff':
+    'Isso substitui sua posição de leitura salva ({percent}% concluído) por 100% concluído e sincroniza 100% com o Kavita. “Ocultar concluídos” está desativado, então este livro continuará visível na sua biblioteca.',
+  'library.confirm.markDoneOverwriteProgressHideOn':
+    'Isso substitui qualquer posição de leitura salva por 100% concluído e sincroniza 100% com o Kavita. “Ocultar concluídos” está ativo, então este livro ficará oculto na visualização atual da biblioteca.',
+  'library.confirm.markDoneOverwriteProgressHideOff':
+    'Isso substitui qualquer posição de leitura salva por 100% concluído e sincroniza 100% com o Kavita. “Ocultar concluídos” está desativado, então este livro continuará visível na sua biblioteca.',
+  'library.confirm.removePermanentTitle': 'Remover “{title}” permanentemente?',
+  'library.confirm.removePermanentBody':
+    'O Kavita não disponibiliza mais este livro, então o Turnleaf não pode baixar este EPUB novamente. Remover a única cópia local remove este livro permanentemente da sua biblioteca.',
+  'library.confirm.removePermanentAction': 'Remover permanentemente',
+  'library.confirm.removeFailedRetry':
+    'Não foi possível remover {title}: {detail}. Tente novamente.',
+  'library.confirm.removeAllTitleOne': 'Remover {count} livro baixado?',
+  'library.confirm.removeAllTitleOther': 'Remover {count} livros baixados?',
+  'library.confirm.removeAllBodyOne':
+    'Isso exclui {count} arquivo EPUB local deste dispositivo. Seu progresso de leitura permanece salvo e o Kavita não é alterado.',
+  'library.confirm.removeAllBodyOther':
+    'Isso exclui {count} arquivos EPUB locais deste dispositivo. Seu progresso de leitura permanece salvo e o Kavita não é alterado.',
+  'library.confirm.removeAllMissingOneOfOne':
+    'Isso exclui {count} arquivo EPUB local deste dispositivo. {missing} livro não está mais disponível no Kavita e será removido permanentemente da sua biblioteca.',
+  'library.confirm.removeAllMissingOneOfOther':
+    'Isso exclui {count} arquivos EPUB locais deste dispositivo. {missing} livro não está mais disponível no Kavita e será removido permanentemente da sua biblioteca.',
+  'library.confirm.removeAllMissingOtherOfOther':
+    'Isso exclui {count} arquivos EPUB locais deste dispositivo. {missing} livros não estão mais disponíveis no Kavita e serão removidos permanentemente da sua biblioteca.',
+  'library.confirm.removeAllChanged':
+    'Os livros baixados mudaram enquanto esta confirmação estava aberta. Revise o aviso atualizado e confirme novamente.',
+  'library.confirm.removeAllAction': 'Remover downloads',
 
   // Sync conflict modal
   'conflict.title': 'Escolha onde continuar',
@@ -331,6 +413,9 @@ export const pt: PartialMessages = {
   'settings.serverLabel': 'Servidor',
   'settings.addressLabel': 'Endereço',
   'settings.changeServerAddress': 'Alterar endereço do servidor',
+  'settings.changeAddressHelp':
+    'Use isso apenas quando o novo endereço apontar para o mesmo servidor e bibliotecas do Kavita. Deixe "Substituir chave de API" em branco para manter sua chave atual, ou cole uma URL OPDS do Kavita.',
+  'settings.saveAddress': 'Salvar endereço',
   'settings.plainHttpWarning':
     'HTTP sem criptografia está ativado. Qualquer pessoa nesta rede pode observar seu tráfego de leitura e sua chave Kavita. HTTPS é fortemente recomendado.',
   'settings.replaceApiKey': 'Substituir chave de API',
@@ -342,7 +427,21 @@ export const pt: PartialMessages = {
     'Sem conexão de rede. Conecte-se ao Kavita para atualizar a chave de API.',
   'settings.error.noBookLibraries':
     'Esta conta não tem bibliotecas de livros ou light novels. Apenas livros EPUB são suportados.',
+  'settings.error.credentialSaveFailed':
+    'A nova chave funcionou, mas o Turnleaf não conseguiu salvá-la no armazenamento seguro.',
+  'settings.error.updateAddressFailed':
+    'O Turnleaf não conseguiu atualizar o endereço do servidor.',
   'settings.error.updateApiKeyFailed': 'O Turnleaf não conseguiu atualizar a chave de API.',
+  'settings.warning.staleCredentialCleanup':
+    'O endereço do servidor foi atualizado, mas a chave de autenticação anterior não pôde ser removida deste dispositivo. Tente a limpeza novamente para removê-la.',
+  'settings.warning.staleCredentialPersistFailed':
+    'O endereço do servidor foi atualizado, mas a chave de autenticação anterior não pôde ser removida nem registrada para limpeza posterior. Tente a limpeza novamente antes de fechar o Turnleaf.',
+  'settings.warning.staleCredentialRetryFailed':
+    'O Turnleaf ainda não conseguiu remover a chave de autenticação anterior deste dispositivo. Tente a limpeza novamente mais tarde.',
+  'settings.warning.staleCredentialRetryPersistFailed':
+    'O Turnleaf ainda não conseguiu remover a chave de autenticação anterior nem salvar o status local da limpeza. Tente a limpeza novamente antes de fechar o Turnleaf.',
+  'settings.warning.staleCredentialStatusPersistFailed':
+    'A chave de autenticação anterior foi removida, mas o status local da limpeza não pôde ser salvo. Tente a limpeza novamente para limpar este aviso.',
   'settings.deleteServer': 'Excluir servidor',
   'settings.storageTitle': 'Armazenamento e manutenção',
   'settings.storageDescription':
@@ -350,6 +449,15 @@ export const pt: PartialMessages = {
   'settings.clearCoverCache': 'Limpar cache de capas',
   'settings.removeAllDownloads': 'Remover todos os livros baixados',
   'settings.downloadedStorage': 'Espaço de downloads',
+  'settings.megabytes': '{value} MB',
+  'settings.updatesTitle': 'Atualizações do aplicativo',
+  'settings.updatesDescription':
+    'Versão instalada: {version}. Verifique o GitHub Releases para procurar um APK Android assinado mais recente.',
+  'settings.checkForUpdates': 'Verificar atualizações',
+  'settings.checkingForUpdates': 'Verificando atualizações…',
+  'settings.noUpdatesFound':
+    'Nenhuma versão mais recente foi encontrada para o Turnleaf {version}.',
+  'settings.updatesOffline': 'Conecte-se à internet para verificar atualizações.',
   'settings.deleteServerConfirmTitle': 'Excluir este servidor?',
   'settings.deleteServerConfirmBody':
     'Isso remove a conexão do servidor, livros baixados, capas em cache e progresso local deste dispositivo.',
@@ -357,6 +465,8 @@ export const pt: PartialMessages = {
   'settings.deleteNow': 'Excluir agora',
   'settings.error.deleteServerPartial':
     'A chave de autenticação foi removida, mas a configuração local do servidor não pôde ser limpa. Tente Excluir servidor novamente.',
+  'settings.error.deleteServerCredentialFailed':
+    'Não foi possível remover a chave salva do Kavita do armazenamento seguro. A conexão foi mantida; tente Excluir servidor novamente.',
   'settings.error.deleteServerDetail':
     'Não foi possível remover o servidor com segurança: {detail} A conexão foi mantida; tente Excluir servidor novamente.',
   'settings.error.deleteServerGeneric':
@@ -364,6 +474,7 @@ export const pt: PartialMessages = {
 
   // Reader shell, toolbar & navigation
   'reader.openingBook': 'Abrindo livro…',
+  'reader.sectionFallback': 'Seção {index}',
   'reader.documentTitlePage': 'página {page}',
   'reader.selectedTextAriaLabel': 'Texto selecionado',
   'reader.highlight': 'Destacar',
@@ -377,7 +488,7 @@ export const pt: PartialMessages = {
   'reader.nextPage': 'Próxima página',
   'reader.showControls': 'Mostrar controles de leitura',
   'reader.hideControls': 'Ocultar controles de leitura',
-  'reader.returnToLinkAriaLabel': 'Voltar à posição anterior a este link',
+  'reader.returnToLinkAriaLabel': 'Voltar ao link de origem',
   'reader.returnToLink': 'Voltar ao link',
   'reader.bookProgressAriaLabel': 'Progresso de leitura do livro',
   'reader.toolbar.backAriaLabel': 'Voltar à biblioteca',
@@ -395,7 +506,6 @@ export const pt: PartialMessages = {
   'reader.toolbar.search': 'Pesquisar',
   'reader.toolbar.syncTitle': 'Sincronizar última posição de leitura',
   'reader.toolbar.sync': 'Sincronizar',
-  'reader.closePanelAriaLabel': 'Fechar painel do leitor',
   'reader.showReadingDetails': 'Mostrar detalhes de leitura',
   'reader.hideReadingDetails': 'Ocultar detalhes de leitura',
   'reader.showReadingDetailsAriaLabel': 'Mostrar detalhes de leitura, {progress} concluído',
@@ -444,6 +554,28 @@ export const pt: PartialMessages = {
   'reader.search.failed': 'Não foi possível concluir a pesquisa.',
   'reader.search.resultUnavailable':
     'Este resultado de pesquisa não está mais disponível no EPUB atual.',
+  'reader.search.findAll': 'Todos os resultados',
+  'reader.search.continueResults': 'Continuar resultados',
+  'reader.search.allResultsAriaLabel': 'Mostrar todos os resultados da pesquisa',
+  'reader.search.scanningProgress': 'Pesquisando capítulo {current} de {total}…',
+  'reader.search.scanningProgressWithMatches':
+    'Pesquisando capítulo {current} de {total} ({count} encontrados)…',
+  'reader.search.limitWarning':
+    'São exibidos até {max} resultados por vez. Continue para carregar mais ou refine sua pesquisa.',
+  'reader.search.matchBarAriaLabel': 'Navegação de resultados da pesquisa',
+  'reader.search.previousMatch': 'Anterior',
+  'reader.search.previousMatchAriaLabel': 'Resultado de pesquisa anterior',
+  'reader.search.nextMatch': 'Próximo',
+  'reader.search.nextMatchAriaLabel': 'Próximo resultado de pesquisa',
+  'reader.search.returnBeforeSearch': 'Voltar',
+  'reader.search.returnBeforeSearchAriaLabel': 'Voltar para a página anterior à pesquisa',
+  'reader.search.closeMatchBar': 'Fechar',
+  'reader.search.closeMatchBarAriaLabel': 'Fechar barra de resultados da pesquisa',
+  'reader.search.matchPositionInSection': '{section} · {index} de {total}',
+  'reader.search.matchWrappedStart': 'Continuou do início do livro.',
+  'reader.search.matchWrappedEnd': 'Continuou do final do livro.',
+  'reader.search.returnLocationUnavailable':
+    'A página anterior a esta pesquisa não está mais disponível no EPUB atual.',
 
   // Reader bookmarks & history panel
   'reader.bookmarks.title': 'Marcadores e histórico',
@@ -457,10 +589,16 @@ export const pt: PartialMessages = {
   'reader.bookmarks.nameAriaLabel': 'Nome do marcador',
   'reader.bookmarks.renameAriaLabel': 'Renomear {label}',
   'reader.bookmarks.deleteAriaLabel': 'Excluir {label}',
+  'reader.bookmarks.deleteConfirmTitle': 'Excluir marcador?',
+  'reader.bookmarks.deleteConfirmBody':
+    'Excluir o marcador “{label}” deste dispositivo? Esta ação não pode ser desfeita.',
+  'reader.bookmarks.deleteConfirmAction': 'Excluir marcador',
+  'reader.bookmarks.deleted': 'Marcador “{label}” excluído.',
   'reader.bookmarks.limitReached':
     'Você pode salvar até {max} marcadores por livro. Exclua um para adicionar outro.',
   'reader.bookmarks.recentTitle': 'Locais recentes',
   'reader.bookmarks.recentEmpty': 'As viradas de página recentes aparecerão aqui.',
+  'reader.bookmarks.currentPage': 'página atual',
 
   // Reader highlights & notes panel
   'reader.annotations.title': 'Destaques e notas',
@@ -473,6 +611,20 @@ export const pt: PartialMessages = {
   'reader.annotations.passageOnPage': 'Trecho nesta página',
   'reader.annotations.passageOption': 'Trecho {index}: {preview}',
   'reader.annotations.savedTitle': 'Destaques salvos',
+  'reader.annotations.searchLabel': 'Pesquisar destaques e notas',
+  'reader.annotations.searchPlaceholder': 'Pesquisar trechos, notas ou capítulos',
+  'reader.annotations.sortLabel': 'Ordenação',
+  'reader.annotations.sortReadingOrder': 'Ordem de leitura',
+  'reader.annotations.sortNewest': 'Mais recentes primeiro',
+  'reader.annotations.chapterFilterLabel': 'Capítulo',
+  'reader.annotations.allChapters': 'Todos os capítulos',
+  'reader.annotations.noteFilterLabel': 'Filtro',
+  'reader.annotations.filterAll': 'Todos os destaques',
+  'reader.annotations.filterWithNotes': 'Com notas',
+  'reader.annotations.filterWithoutNotes': 'Apenas destaques',
+  'reader.annotations.filteredCount': '{visible} de {total} exibidos',
+  'reader.annotations.noMatches': 'Nenhum destaque corresponde aos seus filtros.',
+  'reader.annotations.clearFilters': 'Limpar filtros',
   'reader.annotations.exportMarkdown': 'Exportar Markdown',
   'reader.annotations.copyMarkdown': 'Copiar Markdown',
   'reader.annotations.exportedMarkdown': 'Markdown exportado',
@@ -480,6 +632,17 @@ export const pt: PartialMessages = {
   'reader.annotations.editNote': 'Editar nota',
   'reader.annotations.editNoteAriaLabel': 'Editar nota para {excerpt}',
   'reader.annotations.deleteHighlightAriaLabel': 'Excluir destaque {excerpt}',
+  'reader.annotations.deleteHighlightTitle': 'Excluir destaque?',
+  'reader.annotations.deleteHighlightAndNoteTitle': 'Excluir destaque e nota?',
+  'reader.annotations.deleteHighlightBody':
+    'Isso exclui permanentemente o destaque salvo deste dispositivo.',
+  'reader.annotations.deleteHighlightAndNoteBody':
+    'Isso exclui permanentemente o destaque e a nota salvos deste dispositivo.',
+  'reader.annotations.deleteHighlightConfirm': 'Excluir destaque',
+  'reader.annotations.previewExcerpt': '“{excerpt}”',
+  'reader.annotations.previewNote': 'Nota: {note}',
+  'reader.annotations.highlightDeleted': 'Destaque excluído.',
+  'reader.annotations.highlightAndNoteDeleted': 'Destaque e nota excluídos.',
   'reader.annotations.highlightSaved': 'Destaque salvo.',
   'reader.annotations.highlightAndNoteSaved': 'Destaque e nota salvos.',
   'reader.annotations.limitReached':
@@ -487,8 +650,10 @@ export const pt: PartialMessages = {
   'reader.annotations.selectionCopied': 'Texto selecionado copiado.',
   'reader.annotations.selectionCopyFailed': 'O Turnleaf não conseguiu copiar a seleção.',
   'reader.annotations.markdownCopied': 'Markdown copiado.',
+  'reader.annotations.savedMarkdown': 'Markdown salvo como {filename}.',
   'reader.annotations.savedToDocuments': 'Salvo em Documentos como {filename}.',
   'reader.annotations.copyFallback': 'Copie o Markdown do campo abaixo.',
+  'reader.annotations.markdownHeading': 'Notas de {title}',
 
   // Reader sync & errors
   'reader.sync.confirmTitle': 'Ir para a última posição do Kavita?',
@@ -511,6 +676,21 @@ export const pt: PartialMessages = {
   'reader.error.linkLocationUnavailable':
     'O local anterior a este link não está mais disponível no EPUB atual.',
   'reader.error.pageDisplayFailed': 'Esta página não pôde ser exibida. Tente reabrir o livro.',
+
+  // Reader illustration viewer
+  'reader.imageViewer.title': 'Visualizador de ilustrações',
+  'reader.imageViewer.closeAriaLabel': 'Fechar visualizador de ilustrações',
+  'reader.imageViewer.zoomOut': 'Diminuir zoom',
+  'reader.imageViewer.zoomIn': 'Aumentar zoom',
+  'reader.imageViewer.fit': 'Ajustar',
+  'reader.imageViewer.fitAriaLabel': 'Ajustar ilustração à tela',
+  'reader.imageViewer.actualSize': '100%',
+  'reader.imageViewer.actualSizeAriaLabel': 'Mostrar ilustração em 100% do tamanho real',
+  'reader.imageViewer.zoomLevel': '{percent}%',
+  'reader.imageViewer.canvasAriaLabel': 'Área interativa da ilustração',
+  'reader.imageViewer.keyboardHelp':
+    'Use mais e menos ou os botões para aplicar zoom, as setas ou arraste para mover quando ampliado e Escape para fechar.',
+  'reader.imageViewer.illustrationAlt': 'Ilustração do livro',
 
   // Book accessibility labels
   'bookLabels.byAuthor': 'por {author}',
