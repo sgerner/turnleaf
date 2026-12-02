@@ -3,9 +3,14 @@
 import { EpubCFI } from 'epubjs';
 import { describe, expect, it, vi } from 'vitest';
 import {
+  MAX_READER_SEARCH_RESULTS,
+  buildBlockExcerptSegments,
   clipReaderSearchExcerpt,
+  compareSearchCfis,
   normalizeReaderSearchQuery,
   searchSectionDocument,
+  selectChapterStepMatch,
+  sortChapterSearchMatches,
 } from './search';
 import { ReaderSession } from './session';
 
@@ -324,6 +329,340 @@ describe('reader search helpers', () => {
       expect(secondSection.cfiFromRange).not.toHaveBeenCalled();
       expect(secondSection.unload).toHaveBeenCalledTimes(3);
       expect(secondSection.document).toBeUndefined();
+    } finally {
+      session.destroy();
+    }
+  });
+
+  it('emits typed plain and matched excerpt segments with 100% centered match edge retention', () => {
+    const filler = 'steady footsteps along the ridge '.repeat(9);
+    const doc = parseXhtml(
+      `<html xmlns="http://www.w3.org/1999/xhtml"><body>
+        <p>Startbeacon ${filler} middle text ${filler} tail.</p>
+        <p>${filler}<em>Center</em><span>Beacon</span>${filler}</p>
+        <p>Lead text ${filler} middle text ${filler} Endbeacon.</p>
+        <p>${'   '.repeat(90)}${'longquerytoken'.repeat(12)} trailing words</p>
+      </body></html>`,
+    );
+
+    const startHits = searchSectionDocument(doc, 'startbeacon', cfiBuilder(), {
+      includeSegments: true,
+    });
+    expect(startHits).toHaveLength(1);
+    expect(startHits[0]?.segments?.[0]).toEqual({ text: 'Startbeacon', match: true });
+    expect(startHits[0]?.segments?.map((segment) => segment.text).join('')).toBe(
+      startHits[0]?.excerpt,
+    );
+    expect(startHits[0]?.excerpt.length).toBeLessThanOrEqual(180);
+
+    const centerHits = searchSectionDocument(doc, 'centerbeacon', cfiBuilder(), {
+      includeSegments: true,
+    });
+    expect(centerHits).toHaveLength(1);
+    expect(
+      centerHits[0]?.segments?.some((segment) => segment.match && segment.text === 'CenterBeacon'),
+    ).toBe(true);
+    expect(centerHits[0]?.segments?.map((segment) => segment.text).join('')).toBe(
+      centerHits[0]?.excerpt,
+    );
+    expect(centerHits[0]?.excerpt.startsWith('…')).toBe(true);
+    expect(centerHits[0]?.excerpt.endsWith('…')).toBe(true);
+    expect(centerHits[0]?.excerpt.length).toBeLessThanOrEqual(180);
+
+    const endHits = searchSectionDocument(doc, 'endbeacon', cfiBuilder(), {
+      includeSegments: true,
+    });
+    expect(endHits).toHaveLength(1);
+    expect(endHits[0]?.segments).toEqual([
+      expect.objectContaining({ match: false }),
+      { text: 'Endbeacon', match: true },
+      { text: '.', match: false },
+    ]);
+    expect(endHits[0]?.segments?.map((segment) => segment.text).join('')).toBe(endHits[0]?.excerpt);
+    expect(endHits[0]?.excerpt.length).toBeLessThanOrEqual(180);
+
+    const whitespaceHeavy = searchSectionDocument(doc, 'longquerytoken'.repeat(12), cfiBuilder(), {
+      includeSegments: true,
+    });
+    expect(whitespaceHeavy).toHaveLength(1);
+    expect(whitespaceHeavy[0]?.segments?.find((segment) => segment.match)?.text).toBe(
+      'longquerytoken'.repeat(12),
+    );
+    expect(whitespaceHeavy[0]?.excerpt.length).toBeLessThanOrEqual(180);
+
+    const oversized = buildBlockExcerptSegments('x'.repeat(240), 10, 220, 40);
+    expect(oversized.excerpt.length).toBeLessThanOrEqual(40);
+    expect(oversized.segments.some((segment) => segment.match)).toBe(true);
+    expect(oversized.segments.map((segment) => segment.text).join('')).toBe(oversized.excerpt);
+  });
+
+  it('orders chapter matches with EpubCFI.compare and selects inclusive or strict directional hits', () => {
+    const doc = parseXhtml(
+      `<html xmlns="http://www.w3.org/1999/xhtml"><body>
+        <p id="p1">Alpha river and second river in paragraph one.</p>
+        <p id="p2">Third river in paragraph two.</p>
+      </body></html>`,
+    );
+    const build = cfiBuilder('/6/4[ch2]');
+    const hits = searchSectionDocument(doc, 'river', build, { includeSegments: true });
+    expect(hits).toHaveLength(3);
+
+    expect(compareSearchCfis(hits[0]!.cfi, hits[1]!.cfi)).toBe(-1);
+    expect(compareSearchCfis(hits[2]!.cfi, hits[1]!.cfi)).toBe(1);
+    expect(compareSearchCfis('not-a-cfi', hits[0]!.cfi)).toBeNull();
+
+    const scrambled = [hits[2]!, hits[0]!, hits[1]!];
+    const ordered = sortChapterSearchMatches(scrambled);
+    expect(ordered.map((entry) => entry.cfi)).toEqual(hits.map((entry) => entry.cfi));
+
+    // Pivot at exact first match CFI: inclusive picks index 0; strict next picks index 1; strict prev returns null
+    expect(selectChapterStepMatch(ordered, hits[0]!.cfi, 'next', true)?.index).toBe(0);
+    expect(selectChapterStepMatch(ordered, hits[0]!.cfi, 'next', false)?.index).toBe(1);
+    expect(selectChapterStepMatch(ordered, hits[0]!.cfi, 'prev', false)).toBeNull();
+
+    // Pivot at start of paragraph two (before Third river)
+    const p2Range = doc.createRange();
+    p2Range.setStart(doc.getElementById('p2')!.firstChild!, 0);
+    p2Range.collapse(true);
+    const p2StartCfi = build(p2Range);
+    expect(selectChapterStepMatch(ordered, p2StartCfi, 'next', true)?.index).toBe(2);
+    expect(selectChapterStepMatch(ordered, p2StartCfi, 'prev', false)?.index).toBe(1);
+  });
+
+  it('steps incrementally from a mid-book chapter without loading earlier chapters, wraps at ends, and keeps single-step unbounded past 100 hits', async () => {
+    const makeChapterDoc = (bodyHtml: string) =>
+      parseXhtml(`<html xmlns="http://www.w3.org/1999/xhtml"><body>${bodyHtml}</body></html>`);
+
+    const ch0Doc = makeChapterDoc('<p>Beacon zero</p>');
+    const ch1Doc = makeChapterDoc('<p>Quiet interlude without hits</p>');
+    const ch2Doc = makeChapterDoc(
+      '<p id="a">Early beacon in chapter three.</p><p id="b">Midpoint prose.</p><p id="c">Later beacon in chapter three.</p>',
+    );
+    const denseParagraphs = Array.from(
+      { length: 130 },
+      (_, idx) => `<p>Beacon dense-${idx + 1}</p>`,
+    ).join('');
+    const ch3Doc = makeChapterDoc(denseParagraphs);
+
+    const makeSection = (index: number, spineStep: number, href: string, doc: Document) => {
+      const section = {
+        href,
+        index,
+        document: undefined as Document | undefined,
+        contents: undefined as Element | undefined,
+        load: vi.fn(async () => {
+          section.document = doc;
+          section.contents = doc.documentElement;
+          return doc.documentElement;
+        }),
+        cfiFromRange: vi.fn((range: Range) =>
+          new EpubCFI(range, `/6/${spineStep}[ch${index + 1}]`).toString(),
+        ),
+        unload: vi.fn(() => {
+          section.document = undefined;
+          section.contents = undefined;
+        }),
+      };
+      return section;
+    };
+
+    const s0 = makeSection(0, 2, 'Text/ch1.xhtml', ch0Doc);
+    const s1 = makeSection(1, 4, 'Text/ch2.xhtml', ch1Doc);
+    const s2 = makeSection(2, 6, 'Text/ch3.xhtml', ch2Doc);
+    const s3 = makeSection(3, 8, 'Text/ch4.xhtml', ch3Doc);
+
+    const session = new ReaderSession('');
+    try {
+      const internalBook = (session as unknown as { book: Record<string, unknown> }).book;
+      internalBook.load = vi.fn(async () => ch0Doc);
+      const existingSpineHooks = (internalBook.spine as { hooks?: unknown } | undefined)?.hooks;
+      internalBook.spine = {
+        hooks: existingSpineHooks,
+        each: (visit: (section: unknown) => void) => {
+          for (const sec of [s0, s1, s2, s3]) visit(sec);
+        },
+        destroy: vi.fn(),
+      };
+
+      // Midpoint CFI inside chapter 2 (#b)
+      const midRange = ch2Doc.createRange();
+      midRange.setStart(ch2Doc.getElementById('b')!.firstChild!, 0);
+      midRange.collapse(true);
+      const midCfi = new EpubCFI(midRange, '/6/6[ch3]').toString();
+
+      const firstStep = await session.stepSearch('beacon', {
+        pivotCfi: midCfi,
+        direction: 'next',
+        inclusive: true,
+      });
+      expect(firstStep.match?.excerpt).toBe('Later beacon in chapter three.');
+      expect(firstStep.wrapped).toBe(false);
+      expect(firstStep.chapterMatchIndex).toBe(1);
+      expect(firstStep.chapterMatchCount).toBe(2);
+      // Chapters 0 and 1 were NEVER loaded!
+      expect(s0.load).not.toHaveBeenCalled();
+      expect(s1.load).not.toHaveBeenCalled();
+      expect(s2.load).toHaveBeenCalledOnce();
+      expect(s3.load).not.toHaveBeenCalled();
+
+      // Step past hit #105 inside dense chapter 3 (130 hits — no 100-hit cutoff!)
+      const denseHits = searchSectionDocument(ch3Doc, 'beacon', (range) =>
+        new EpubCFI(range, '/6/8[ch4]').toString(),
+      );
+      expect(denseHits).toHaveLength(130);
+      const step106 = await session.stepSearch('beacon', {
+        pivotCfi: denseHits[104]!.cfi,
+        direction: 'next',
+        inclusive: false,
+      });
+      expect(step106.match?.excerpt).toBe('Beacon dense-106');
+      expect(step106.chapterMatchIndex).toBe(105);
+      expect(step106.chapterMatchCount).toBe(130);
+      expect(step106.wrapped).toBe(false);
+
+      // Step next from very last match in chapter 3 wraps around to chapter 0
+      const wrappedForward = await session.stepSearch('beacon', {
+        pivotCfi: denseHits[129]!.cfi,
+        direction: 'next',
+        inclusive: false,
+      });
+      expect(wrappedForward.match?.excerpt).toBe('Beacon zero');
+      expect(wrappedForward.wrapped).toBe(true);
+
+      // Step prev from first match in chapter 0 wraps backwards to match #130 in chapter 3
+      const wrappedBackward = await session.stepSearch('beacon', {
+        pivotCfi: wrappedForward.match!.cfi,
+        direction: 'prev',
+        inclusive: false,
+      });
+      expect(wrappedBackward.match?.excerpt).toBe('Beacon dense-130');
+      expect(wrappedBackward.wrapped).toBe(true);
+    } finally {
+      session.destroy();
+    }
+  });
+
+  it('streams progressive chapter progress, enforces the 1,000-match ceiling warning, and serializes abortable spine loads', async () => {
+    expect(MAX_READER_SEARCH_RESULTS).toBe(1000);
+
+    const makeDoc = (count: number, label: string) =>
+      parseXhtml(
+        `<html xmlns="http://www.w3.org/1999/xhtml"><head></head><body>${Array.from(
+          { length: count },
+          (_, i) => `<p>${label} lantern ${i + 1}</p>`,
+        ).join('')}</body></html>`,
+      );
+
+    const docA = makeDoc(3, 'ChA');
+    const docB = makeDoc(4, 'ChB');
+    const docC = makeDoc(2, 'ChC');
+
+    let gateBResolve: (() => void) | null = null;
+    let loadBWithGate = false;
+    const activeOps: string[] = [];
+
+    const createTrackedSection = (index: number, step: number, href: string, doc: Document) => {
+      const sec = {
+        href,
+        index,
+        document: undefined as Document | undefined,
+        contents: undefined as Element | undefined,
+        load: vi.fn(async () => {
+          activeOps.push(`load:${index}`);
+          if (index === 1 && loadBWithGate) {
+            await new Promise<void>((resolve) => {
+              gateBResolve = resolve;
+            });
+          }
+          sec.document = doc;
+          sec.contents = doc.documentElement;
+          return doc.documentElement;
+        }),
+        cfiFromRange: vi.fn((range: Range) =>
+          new EpubCFI(range, `/6/${step}[s${index}]`).toString(),
+        ),
+        unload: vi.fn(() => {
+          activeOps.push(`unload:${index}`);
+          sec.document = undefined;
+          sec.contents = undefined;
+        }),
+      };
+      return sec;
+    };
+
+    const sA = createTrackedSection(0, 2, 'a.xhtml', docA);
+    const sB = createTrackedSection(1, 4, 'b.xhtml', docB);
+    const sC = createTrackedSection(2, 6, 'c.xhtml', docC);
+
+    const session = new ReaderSession('');
+    try {
+      const internalBook = (session as unknown as { book: Record<string, unknown> }).book;
+      internalBook.load = vi.fn(async () => docA);
+      const existingSpineHooks = (internalBook.spine as { hooks?: unknown } | undefined)?.hooks;
+      internalBook.spine = {
+        hooks: existingSpineHooks,
+        each: (visit: (section: unknown) => void) => {
+          for (const sec of [sA, sB, sC]) visit(sec);
+        },
+        destroy: vi.fn(),
+      };
+
+      // 1. Exact ceiling (limit = 9, total = 9) -> truncated: false
+      const progressSnapshots: Array<{ scanned: number; count: number; truncated: boolean }> = [];
+      const exact = await session.streamSearch('lantern', {
+        limit: 9,
+        onProgress: (p) => {
+          progressSnapshots.push({
+            scanned: p.scannedChapters,
+            count: p.results.length,
+            truncated: p.truncated,
+          });
+        },
+      });
+      expect(exact.truncated).toBe(false);
+      expect(exact.results).toHaveLength(9);
+      expect(progressSnapshots).toEqual([
+        { scanned: 1, count: 3, truncated: false },
+        { scanned: 2, count: 7, truncated: false },
+        { scanned: 3, count: 9, truncated: false },
+      ]);
+
+      // 2. Ceiling exceeded mid-chapter (limit = 5, total = 9) -> stops at chapter 2 with truncated: true, never loads chapter 3
+      sA.load.mockClear();
+      sB.load.mockClear();
+      sC.load.mockClear();
+      const capped = await session.streamSearch('lantern', { limit: 5 });
+      expect(capped.truncated).toBe(true);
+      expect(capped.results).toHaveLength(5);
+      expect(capped.scannedChapters).toBe(2);
+      expect(capped.totalChapters).toBe(3);
+      expect(sC.load).not.toHaveBeenCalled();
+
+      // 3. Starting stepSearch while streamSearch is mid-load aborts streamSearch and waits for unload before stepping
+      activeOps.length = 0;
+      loadBWithGate = true;
+      const streamPromise = session.streamSearch('lantern', { limit: 20 });
+      await vi.waitFor(() => {
+        expect(gateBResolve).not.toBeNull();
+      });
+
+      const stepPromise = session.stepSearch('lantern', {
+        pivotCfi: 'epubcfi(/6/6[s2]!/4/2/1:0)',
+        direction: 'next',
+        inclusive: true,
+      });
+
+      // sC must NOT be loaded until gated sB load settles and unloads
+      expect(activeOps).not.toContain('load:2');
+      gateBResolve!();
+
+      await expect(streamPromise).rejects.toMatchObject({ name: 'AbortError' });
+      const stepResult = await stepPromise;
+      expect(stepResult.match?.excerpt).toBe('ChC lantern 1');
+      const unloadBIndex = activeOps.lastIndexOf('unload:1');
+      const loadCIndex = activeOps.indexOf('load:2');
+      expect(unloadBIndex).toBeGreaterThan(-1);
+      expect(loadCIndex).toBeGreaterThan(unloadBIndex);
     } finally {
       session.destroy();
     }
