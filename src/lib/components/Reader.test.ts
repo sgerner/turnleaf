@@ -480,16 +480,12 @@ describe('Reader overlays, focus, keyboard shortcuts, and Back navigation', () =
     await flushReader();
 
     expect(host.querySelector('[data-controls]')).toBeNull();
-    expect(
-      host.querySelector('[aria-label="Return to the location before this link"]'),
-    ).not.toBeNull();
+    expect(host.querySelector('[aria-label="Return to link origin"]')).not.toBeNull();
 
     // Turning pages inside a multi-page footnote preserves Return to link.
     sessionState.emitLocation(makeLocation('footnote-2', 3), 'navigation');
     await flushReader();
-    expect(
-      host.querySelector('[aria-label="Return to the location before this link"]'),
-    ).not.toBeNull();
+    expect(host.querySelector('[aria-label="Return to link origin"]')).not.toBeNull();
 
     // Activate chrome, a dialog, and a text selection to verify full Back dismissal order.
     host.querySelector<HTMLButtonElement>('.reader-top-reveal')!.click();
@@ -520,15 +516,13 @@ describe('Reader overlays, focus, keyboard shortcuts, and Back navigation', () =
     await flushReader();
     expect(host.querySelector('[data-controls]')).toBeNull();
     expect(document.activeElement).toBe(host.querySelector('.reader-top-reveal'));
-    expect(
-      host.querySelector('[aria-label="Return to the location before this link"]'),
-    ).not.toBeNull();
+    expect(host.querySelector('[aria-label="Return to link origin"]')).not.toBeNull();
 
     // 4. Back returns to the saved link origin without reopening chrome or exiting the reader.
     expect(backHandler?.()).toBe(true);
     await flushReader();
     expect(displayCfiMock).toHaveBeenCalledWith('source-cfi');
-    expect(host.querySelector('[aria-label="Return to the location before this link"]')).toBeNull();
+    expect(host.querySelector('[aria-label="Return to link origin"]')).toBeNull();
     expect(host.querySelector('[data-controls]')).toBeNull();
     expect(onBack).not.toHaveBeenCalled();
 
@@ -551,9 +545,7 @@ describe('Reader overlays, focus, keyboard shortcuts, and Back navigation', () =
         href: 'ch1.xhtml',
       });
       await flushReader();
-      expect(
-        host.querySelector('[aria-label="Return to the location before this link"]'),
-      ).not.toBeNull();
+      expect(host.querySelector('[aria-label="Return to link origin"]')).not.toBeNull();
     };
 
     // Jump via Contents
@@ -564,7 +556,7 @@ describe('Reader overlays, focus, keyboard shortcuts, and Back navigation', () =
     await flushReader();
     host.querySelector<HTMLButtonElement>('#reader-contents ul button')!.click();
     await flushReader();
-    expect(host.querySelector('[aria-label="Return to the location before this link"]')).toBeNull();
+    expect(host.querySelector('[aria-label="Return to link origin"]')).toBeNull();
 
     // Jump via Bookmark
     await setLinkOrigin();
@@ -574,7 +566,7 @@ describe('Reader overlays, focus, keyboard shortcuts, and Back navigation', () =
     await flushReader();
     host.querySelector<HTMLButtonElement>('[data-reader-focus="bookmark-location"]')!.click();
     await flushReader();
-    expect(host.querySelector('[aria-label="Return to the location before this link"]')).toBeNull();
+    expect(host.querySelector('[aria-label="Return to link origin"]')).toBeNull();
 
     // Jump via Search result
     await setLinkOrigin();
@@ -587,7 +579,7 @@ describe('Reader overlays, focus, keyboard shortcuts, and Back navigation', () =
     await flushReader();
     host.querySelector<HTMLButtonElement>('[aria-label="Search results"] button')!.click();
     await flushReader();
-    expect(host.querySelector('[aria-label="Return to the location before this link"]')).toBeNull();
+    expect(host.querySelector('[aria-label="Return to link origin"]')).toBeNull();
     // Dismiss search match bar and re-show controls for subsequent checks
     host
       .querySelector<HTMLButtonElement>(
@@ -613,7 +605,7 @@ describe('Reader overlays, focus, keyboard shortcuts, and Back navigation', () =
     await flushReader();
     host.querySelector<HTMLButtonElement>('#reader-annotations article > button')!.click();
     await flushReader();
-    expect(host.querySelector('[aria-label="Return to the location before this link"]')).toBeNull();
+    expect(host.querySelector('[aria-label="Return to link origin"]')).toBeNull();
 
     // Jump via Synced position
     await setLinkOrigin();
@@ -624,7 +616,7 @@ describe('Reader overlays, focus, keyboard shortcuts, and Back navigation', () =
     ).find((btn) => btn.textContent?.includes('Go to latest position'))!;
     goLatest.click();
     await flushReader();
-    expect(host.querySelector('[aria-label="Return to the location before this link"]')).toBeNull();
+    expect(host.querySelector('[aria-label="Return to link origin"]')).toBeNull();
   });
 
   it('closes only the active panel on Escape without wiping selectedText, then dismisses selectedText and chrome', async () => {
@@ -720,7 +712,7 @@ describe('Reader overlays, focus, keyboard shortcuts, and Back navigation', () =
     });
     await flushReader();
     const returnButton = host.querySelector<HTMLButtonElement>(
-      '[aria-label="Return to the location before this link"]',
+      '[aria-label="Return to link origin"]',
     )!;
     returnButton.focus();
     returnButton.click();
@@ -878,9 +870,7 @@ describe('Reader overlays, focus, keyboard shortcuts, and Back navigation', () =
       'Reading progress synced.',
     );
     expect(container!.querySelector('[role="group"][aria-label="Selected text"]')).not.toBeNull();
-    expect(
-      container!.querySelector('[aria-label="Return to the location before this link"]'),
-    ).not.toBeNull();
+    expect(container!.querySelector('[aria-label="Return to link origin"]')).not.toBeNull();
 
     // Revealing the footer lifts the bottom overlay container above .reader-bottom
     host.querySelector<HTMLButtonElement>('.reader-progress-reveal')!.click();
@@ -911,9 +901,7 @@ describe('Reader overlays, focus, keyboard shortcuts, and Back navigation', () =
     expect(
       stackedContainer.querySelector('[role="group"][aria-label="Selected text"]'),
     ).not.toBeNull();
-    expect(
-      stackedContainer.querySelector('[aria-label="Return to the location before this link"]'),
-    ).not.toBeNull();
+    expect(stackedContainer.querySelector('[aria-label="Return to link origin"]')).not.toBeNull();
 
     // Back dismisses selectedText first, then searchMatchBar (keeping controls open and restoring toolbar focus)
     expect(backHandler?.()).toBe(true);
@@ -4088,9 +4076,7 @@ describe('Reader mount lifecycle and TOC accessibility', () => {
     );
     displayMock.mockClear();
 
-    target
-      .querySelector<HTMLButtonElement>('[aria-label="Return to the location before this link"]')!
-      .click();
+    target.querySelector<HTMLButtonElement>('[aria-label="Return to link origin"]')!.click();
     await settle();
 
     // User turns to next page while Return-to-link CFI jump is in flight.
