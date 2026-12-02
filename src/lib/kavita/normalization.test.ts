@@ -4,6 +4,7 @@ import { issue51VolumeDetail } from './fixtures/issue-51-volume-detail';
 import {
   KavitaPayloadError,
   normalizeCollections,
+  normalizeKavitaUtcTimestamp,
   normalizeLibraries,
   normalizeReadingListItems,
   normalizeReadingLists,
@@ -820,6 +821,117 @@ describe('normalizeSeriesDetail', () => {
     );
     expect(normalizedDetail.specials[0]!.lastReadingProgressUtc).toBe('0001-01-01T00:00:00Z');
     expect(normalizedSeries[0]!.latestReadDate).toBe('0001-01-01T00:00:00Z');
+  });
+
+  it('preserves 7-tick unread sentinels and accepts 7-tick zoneless UTC dates on chapters', () => {
+    const parseSpy = vi.spyOn(Date, 'parse');
+    const sentinelDetail = normalizeSeriesDetail(
+      detail({
+        chapters: [chapter({ id: 101, lastReadingProgressUtc: '0001-01-01T00:00:00.0000000' })],
+      }),
+    );
+    expect(parseSpy).not.toHaveBeenCalled();
+    expect(sentinelDetail.chapters[0]!.lastReadingProgressUtc).toBe('0001-01-01T00:00:00.0000000');
+
+    const tickDetail = normalizeSeriesDetail(
+      detail({
+        chapters: [
+          chapter({ id: 102, lastReadingProgressUtc: '2026-09-04T10:00:00.1234567' }),
+          chapter({ id: 103, lastReadingProgressUtc: '2024-02-29T16:30:00+02:00' }),
+          chapter({ id: 104, lastReadingProgressUtc: '2026-02-30T10:00:00Z' }),
+        ],
+      }),
+    );
+    expect(tickDetail.chapters[0]!.lastReadingProgressUtc).toBe('2026-09-04T10:00:00.1234567');
+    expect(tickDetail.chapters[1]!.lastReadingProgressUtc).toBe('2024-02-29T16:30:00+02:00');
+    expect(tickDetail.chapters[2]!.lastReadingProgressUtc).toBeNull();
+    expect(getDiagnosticCount()).toBe(1);
+    expect(exportDiagnostics({ appVersion: 'test', platform: 'web' })).toContain(
+      'path=$.chapters[2].lastReadingProgressUtc',
+    );
+  });
+});
+
+describe('normalizeKavitaUtcTimestamp', () => {
+  it.each(['America/Los_Angeles', 'UTC', 'Asia/Tokyo'])(
+    'normalizes zoneless, leap-day, 7-tick, and offset timestamps identically in %s',
+    (timeZone) => {
+      const previousTz = process.env.TZ;
+      process.env.TZ = timeZone;
+      try {
+        expect(normalizeKavitaUtcTimestamp('2026-09-04T10:00:00')).toBe('2026-09-04T10:00:00.000Z');
+        expect(normalizeKavitaUtcTimestamp('2024-02-29')).toBe('2024-02-29T00:00:00.000Z');
+        expect(normalizeKavitaUtcTimestamp('2024-02-29T14:30:00.1234567')).toBe(
+          '2024-02-29T14:30:00.123Z',
+        );
+        expect(normalizeKavitaUtcTimestamp('2000-02-29T23:59:59Z')).toBe(
+          '2000-02-29T23:59:59.000Z',
+        );
+        expect(normalizeKavitaUtcTimestamp('2024-03-01T01:30:00+02:00')).toBe(
+          '2024-02-29T23:30:00.000Z',
+        );
+        expect(normalizeKavitaUtcTimestamp('2024-02-29T23:30:00-0200')).toBe(
+          '2024-03-01T01:30:00.000Z',
+        );
+        expect(normalizeKavitaUtcTimestamp('2026-09-04 10:00:00.1234567')).toBe(
+          '2026-09-04T10:00:00.123Z',
+        );
+        expect(normalizeKavitaUtcTimestamp('2026-09-04T10:00:00.9999999')).toBe(
+          '2026-09-04T10:00:00.999Z',
+        );
+        expect(normalizeKavitaUtcTimestamp('2026-09-04T10:00:00.1234567Z')).toBe(
+          '2026-09-04T10:00:00.123Z',
+        );
+        expect(normalizeKavitaUtcTimestamp('2026-09-04T12:00:00.1234567+02:00')).toBe(
+          '2026-09-04T10:00:00.123Z',
+        );
+        expect(normalizeKavitaUtcTimestamp('2026-09-04T02:00:00-08:00')).toBe(
+          '2026-09-04T10:00:00.000Z',
+        );
+      } finally {
+        if (previousTz === undefined) delete process.env.TZ;
+        else process.env.TZ = previousTz;
+      }
+    },
+  );
+
+  it.each([
+    null,
+    undefined,
+    '',
+    '   ',
+    'not-a-date',
+    '2026',
+    '2026/02/28',
+    '2026-2-5',
+    'February 30, 2026',
+    'hello 2026-01-01',
+    '2026-01-01Z',
+    '2026-00-10T10:00:00Z',
+    '2026-13-01T10:00:00',
+    '2026-01-00T10:00:00Z',
+    '2026-02-30',
+    '2026-02-30T10:00:00',
+    '2026-02-30T10:00:00Z',
+    '2024-02-30T10:00:00Z',
+    '2025-02-29T10:00:00Z',
+    '1900-02-29T10:00:00Z',
+    '2026-04-31T10:00:00Z',
+    '2026-09-31T10:00:00Z',
+    '2026-09-04T24:00:00Z',
+    '2026-09-04T10:60:00Z',
+    '2026-09-04T10:00:60Z',
+    '2026-09-04T10:00:00+24:00',
+    '2026-09-04T10:00:00+02:60',
+    '0000-06-15T00:00:00Z',
+    '0001-01-01',
+    '0001-01-01T00:00:00',
+    '0001-01-01T00:00:00Z',
+    '0001-01-01T00:00:00.0000000',
+    '0001-01-02T01:00:00+02:00',
+    '0000-12-31T16:00:00-08:00',
+  ])('maps empty, malformed, impossible-calendar, and sentinel timestamp %j to null', (value) => {
+    expect(normalizeKavitaUtcTimestamp(value)).toBeNull();
   });
 });
 

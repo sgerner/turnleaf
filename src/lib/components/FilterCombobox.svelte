@@ -272,7 +272,7 @@
 
   {#if open}
     <div
-      class="card preset-filled-surface-50-950 absolute left-0 right-0 top-full z-30 mt-1 max-h-72 overflow-y-auto border border-surface-300/50 p-1 shadow-xl"
+      class="card preset-filled-surface-50-950 absolute left-0 right-0 top-full z-30 mt-1 max-h-72 overflow-y-auto border border-[var(--control-border)] p-1 shadow-xl"
     >
       <ul
         bind:this={listboxEl}

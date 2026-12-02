@@ -12,7 +12,9 @@ import type {
   KavitaVolume,
 } from './types';
 
-import { EMPTY_DATE, isInteger, isRecord } from './validation';
+import { EMPTY_DATE, isInteger, isRecord, normalizeKavitaUtcTimestamp } from './validation';
+
+export { normalizeKavitaUtcTimestamp };
 
 type Row = Record<string, unknown>;
 type CollectionPath =
@@ -171,8 +173,16 @@ function nonNegativeNumber(
   return undefined;
 }
 
+function isSentinelDateString(value: string): boolean {
+  return (
+    value === EMPTY_DATE ||
+    value === EMPTY_DATE_UTC ||
+    /^0001-01-01(?:[T ]00:00:00(?:\.0{1,9})?(?:Z|[+-]00:?00)?)?$/i.test(value)
+  );
+}
+
 function isValidDateString(value: string): boolean {
-  return value === EMPTY_DATE || value === EMPTY_DATE_UTC || Number.isFinite(Date.parse(value));
+  return isSentinelDateString(value) || normalizeKavitaUtcTimestamp(value) !== null;
 }
 
 function date(

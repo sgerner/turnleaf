@@ -19,6 +19,7 @@ export const de: PartialMessages = {
   'app.startupErrorTitle': 'Turnleaf kann nicht geöffnet werden',
   'app.updateAvailable': 'Update verfügbar',
   'app.updateFoundAtStartup': 'Beim Start wurde eine neuere GitHub-Version gefunden.',
+  'app.updateFoundManual': 'Eine neuere GitHub-Version ist verfügbar.',
   'app.downloadApk': 'APK herunterladen',
   'app.releaseNotes': 'Versionshinweise',
   'app.enterAuthKey': 'Auth-Schlüssel eingeben',
@@ -393,6 +394,13 @@ export const de: PartialMessages = {
   'settings.clearCoverCache': 'Cover-Cache leeren',
   'settings.removeAllDownloads': 'Alle heruntergeladenen Bücher entfernen',
   'settings.downloadedStorage': 'Download-Speicher',
+  'settings.updatesTitle': 'App-Updates',
+  'settings.updatesDescription':
+    'Installierte Version: {version}. Auf GitHub Releases nach einer neueren signierten Android-APK suchen.',
+  'settings.checkForUpdates': 'Nach Updates suchen',
+  'settings.checkingForUpdates': 'Suche nach Updates…',
+  'settings.noUpdatesFound': 'Keine neuere Version für Turnleaf {version} gefunden.',
+  'settings.updatesOffline': 'Verbinde dich mit dem Internet, um nach Updates zu suchen.',
   'settings.deleteServerConfirmTitle': 'Diesen Server löschen?',
   'settings.deleteServerConfirmBody':
     'Dadurch werden Serververbindung, heruntergeladene Bücher, zwischengespeicherte Cover und lokaler Fortschritt von diesem Gerät entfernt.',
