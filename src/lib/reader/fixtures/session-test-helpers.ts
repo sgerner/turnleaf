@@ -114,7 +114,7 @@ export function createMockEpubHarness(options: MockEpubHarnessOptions = {}) {
 
   const book = {
     load: vi.fn(),
-    renderTo: vi.fn((_target?: unknown, _options?: Record<string, unknown>) => rendition),
+    renderTo: vi.fn(() => rendition),
     destroy: vi.fn(),
     packaging: { navPath: '' as string | false, ncxPath: '' as string | false },
     spine,

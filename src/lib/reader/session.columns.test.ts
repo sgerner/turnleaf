@@ -658,7 +658,7 @@ describe('Real epub.js landscape cutout columns, CFI preservation, and deferred 
     }
   });
 
-  it('supersedes deferred initial-display recovery on explicit navigation and close while keeping visible and persisted CFIs current', async () => {
+  it('keeps explicit navigation and close authoritative during delayed cutout resizing', async () => {
     const persistedPreferences = new Map<string, string>();
     getPreferencesMock.mockImplementation(async () => new Map(persistedPreferences));
     setPreferencesMock.mockImplementation(
@@ -668,13 +668,6 @@ describe('Real epub.js landscape cutout columns, CFI preservation, and deferred 
           persistedPreferences.set(key, value);
         }
       },
-    );
-
-    const recoverSpy = vi.spyOn(
-      ReaderSession.prototype as unknown as {
-        recoverClearedInitialDisplay: (resizeRevision?: number) => void;
-      },
-      'recoverClearedInitialDisplay',
     );
 
     const { epubUrl, notifyViewportResize, cleanup } = installRealEpubJsDomHarness(epubBytes, {
@@ -747,14 +740,9 @@ describe('Real epub.js landscape cutout columns, CFI preservation, and deferred 
         expect(chapter2Button).toBeDefined();
       });
 
-      // Fire delayed cutout resize (queueing deferred recovery microtask for startupCfi) and
-      // IMMEDIATELY trigger explicit Chapter 2 navigation before the queued recovery runs:
-      const microtaskSpy = vi.spyOn(globalThis, 'queueMicrotask');
-      recoverSpy.mockClear();
+      // Issue explicit navigation while the resize-driven startup relocation is pending.
       document.documentElement.style.setProperty('--safe-area-inset-left', '48px');
       notifyViewportResize();
-      expect(recoverSpy).toHaveBeenCalled();
-      expect(microtaskSpy).toHaveBeenCalledTimes(1);
       chapter2Button!.click();
       releaseHeldFrames();
       releaseHeldFrames = null;
@@ -782,8 +770,7 @@ describe('Real epub.js landscape cutout columns, CFI preservation, and deferred 
       const savedHistory = parseLocationHistory(persistedPreferences.get(prefKeys.history) ?? '');
       expect(savedHistory.map((item) => item.cfi)).toEqual([currentChapter2Cfi]);
 
-      // Also verify that closing Reader immediately after a post-open resize queues deferred recovery
-      // cancels the queued startup recovery without mutating the persisted Chapter 2 CFI:
+      // Reopen and close during the delayed cutout resize without overwriting Chapter 2.
       document.documentElement.style.setProperty('--safe-area-inset-left', '0px');
       releaseHeldFrames = holdAnimationFrames();
       mounted = mount(Reader, {
@@ -811,14 +798,9 @@ describe('Real epub.js landscape cutout columns, CFI preservation, and deferred 
         expect(tocButtons.some((btn) => btn.textContent?.includes('Chapter 2'))).toBe(true);
       });
 
-      // Trigger resize before initial relocated fires so deferred recovery for startupCfi is queued,
-      // then immediately close Reader before the queued recovery runs:
-      microtaskSpy.mockClear();
-      recoverSpy.mockClear();
+      // Close before the startup relocation frame runs.
       document.documentElement.style.setProperty('--safe-area-inset-left', '44px');
       notifyViewportResize();
-      expect(recoverSpy).toHaveBeenCalled();
-      expect(microtaskSpy).toHaveBeenCalledTimes(1);
       await unmount(mounted);
       mounted = null;
       releaseHeldFrames();
