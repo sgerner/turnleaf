@@ -149,14 +149,19 @@ vi.mock('@capacitor/app', () => ({
   },
 }));
 
-vi.mock('epubjs', () => ({ default: vi.fn(() => mockBook) }));
+vi.mock('epubjs', async (importOriginal) => ({
+  ...(await importOriginal()),
+  default: vi.fn(() => mockBook),
+}));
 
 import Reader from '../components/Reader.svelte';
 import {
   ReaderSession,
+  parseCfiSpineIndex,
   resolveReaderKeyboardAction,
   resolveReaderSwipeAction,
   resolveReaderTapZone,
+  sanitizeEpubDocument,
 } from './session';
 
 if (typeof Element.prototype.animate !== 'function') {
@@ -230,7 +235,7 @@ describe('ReaderSession', () => {
     (mockRendition as { views?: unknown }).views = undefined;
     mockBook.packaging = { navPath: '', ncxPath: '' };
     mockBook.navigation.toc = [];
-    mockBook.spine.hooks.content = createMockSpineContentHook();
+    mockBook.spine.hooks = { content: createMockSpineContentHook() };
     mockBook.spine.sections = [...defaultSpineSections];
     mockRendition.location = undefined;
     mockRendition.setContents([]);
@@ -314,6 +319,123 @@ describe('ReaderSession', () => {
     } finally {
       session.destroy();
       createObjectUrl.mockRestore();
+    }
+  });
+
+  it('fails closed before search loads sections when sanitizer hooks are unavailable', async () => {
+    (mockBook.spine as unknown as { hooks?: unknown }).hooks = undefined;
+    const missingSpineHookSession = new ReaderSession('book.epub');
+    await expect(missingSpineHookSession.search('Chapter')).rejects.toThrow(
+      /spine content sanitizer hook is unavailable/i,
+    );
+    expect(mockBook.load).not.toHaveBeenCalled();
+    missingSpineHookSession.destroy();
+
+    mockBook.spine.hooks = { content: createMockSpineContentHook() };
+    const sectionLoad = vi.fn();
+    mockBook.spine.sections = [
+      {
+        href: 'broken.xhtml',
+        index: 0,
+        hooks: {},
+        load: sectionLoad,
+      } as unknown as TestSpineSection,
+    ];
+    const missingSectionHookSession = new ReaderSession('book.epub');
+    await expect(missingSectionHookSession.search('Chapter')).rejects.toThrow(
+      /section content sanitizer hook is unavailable/i,
+    );
+    expect(sectionLoad).not.toHaveBeenCalled();
+    expect(mockBook.load).not.toHaveBeenCalled();
+    missingSectionHookSession.destroy();
+  });
+
+  it('does not index text removed from chapter content before search', async () => {
+    const rawChapter = new DOMParser().parseFromString(
+      '<html xmlns="http://www.w3.org/1999/xhtml"><head></head><body><form><p>FormOnlyNeedle</p></form><p>VisibleIndexableNeedle passage.</p></body></html>',
+      'application/xhtml+xml',
+    );
+    const section = {
+      href: 'first.xhtml',
+      index: 0,
+      document: undefined as Document | undefined,
+      contents: undefined as Element | undefined,
+      hooks: mockBook.spine.hooks,
+      async load() {
+        section.document = rawChapter;
+        section.contents = rawChapter.documentElement;
+        await mockBook.spine.hooks.content.trigger(rawChapter, section);
+        return section.contents;
+      },
+      cfiFromRange: () => 'epubcfi(/6/2!/4/2/1:0)',
+      unload() {
+        section.document = undefined;
+        section.contents = undefined;
+      },
+    };
+    mockBook.spine.sections = [section as unknown as TestSpineSection];
+    const session = new ReaderSession('book.epub');
+
+    try {
+      const visibleResults = await session.search('VisibleIndexableNeedle');
+      expect(visibleResults).toHaveLength(1);
+      expect(visibleResults[0]?.excerpt).toContain('VisibleIndexableNeedle');
+      expect(await session.search('FormOnlyNeedle')).toEqual([]);
+    } finally {
+      session.destroy();
+    }
+  });
+
+  it('resolves a safe nested same-origin blob stylesheet import', async () => {
+    const blobStyles = new Map([
+      [
+        `blob:${window.location.origin}/reader-style-a`,
+        `@import "blob:${window.location.origin}/reader-style-b";\n.reader-layout { color: rgb(12, 34, 56); }`,
+      ],
+      [`blob:${window.location.origin}/reader-style-b`, '.reader-import { font-style: italic; }'],
+    ]);
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        const href = input instanceof URL ? input.href : String(input);
+        const body = blobStyles.get(href);
+        return {
+          ok: body !== undefined,
+          text: async () => body ?? '',
+        } as Response;
+      }),
+    );
+    const document = new DOMParser().parseFromString(
+      `<html xmlns="http://www.w3.org/1999/xhtml"><head><link rel="stylesheet" href="blob:${window.location.origin}/reader-style-a" /></head><body><p>Reader content</p></body></html>`,
+      'application/xhtml+xml',
+    );
+
+    await sanitizeEpubDocument(document);
+
+    expect(document.querySelector('link[rel="stylesheet"]')).toBeNull();
+    expect(document.querySelector('style')?.textContent).toContain('.reader-layout');
+    expect(document.querySelector('style')?.textContent).toContain('.reader-import');
+  });
+
+  it('sanitizes and preserves safe CSSOM-backed styles in HTML documents', async () => {
+    const frame = document.createElement('iframe');
+    document.body.appendChild(frame);
+    try {
+      const htmlDocument = frame.contentDocument!;
+      const cssomStyle = htmlDocument.createElement('style');
+      htmlDocument.head.appendChild(cssomStyle);
+      cssomStyle.sheet?.insertRule('.reader-layout { column-width: 320px; }', 0);
+
+      expect(cssomStyle.textContent).toBe('');
+      expect(cssomStyle.sheet?.cssRules.length).toBe(1);
+
+      await sanitizeEpubDocument(htmlDocument);
+
+      expect(cssomStyle.isConnected).toBe(true);
+      expect(cssomStyle.textContent).toContain('.reader-layout');
+      expect(cssomStyle.sheet?.cssRules.length).toBe(1);
+    } finally {
+      frame.remove();
     }
   });
 
@@ -2761,6 +2883,38 @@ describe('ReaderSession', () => {
       delete renditionWithManager.manager;
       delete renditionWithManager.currentLocation;
     }
+  });
+
+  it('resolves spine href, spineIndex, and percentage for legacy and subdirectory annotation CFIs', () => {
+    mockBook.spine.sections = [
+      { href: 'Text/prologue.xhtml', index: 0 },
+      { href: 'Text/Chapter%201.xhtml', index: 1 },
+      { href: 'Text/chapter-2.xhtml', index: 2 },
+      { href: 'Text/epilogue.xhtml', index: 3 },
+    ];
+    mockBook.packaging = { navPath: 'Text/nav.xhtml', ncxPath: false };
+    const session = new ReaderSession('book.epub');
+
+    expect(parseCfiSpineIndex('epubcfi(/6/2!/4/2/1:0)')).toBe(0);
+    expect(parseCfiSpineIndex('epubcfi(/6/6[ch2]!/4/2,/1:0,/1:18)')).toBe(2);
+    expect(parseCfiSpineIndex('not-a-cfi')).toBeNull();
+    expect(parseCfiSpineIndex('epubcfi(/6/3!/4/2)')).toBeNull();
+
+    expect(session.resolveAnnotationLocation('epubcfi(/6/6[ch2]!/4/2,/1:0,/1:18)')).toEqual({
+      href: 'Text/chapter-2.xhtml',
+      spineIndex: 2,
+      percentage: 0.5,
+    });
+
+    expect(session.resolveAnnotationLocation('malformed-cfi', 'Chapter 1.xhtml#opening')).toEqual({
+      href: 'Text/Chapter%201.xhtml',
+      spineIndex: 1,
+      percentage: 0.25,
+    });
+
+    expect(session.resolveAnnotationLocation('epubcfi(/6/99!/4/2)')).toBeNull();
+    expect(session.resolveAnnotationLocation('not-a-cfi')).toBeNull();
+    session.destroy();
   });
 
   it('clamps low-contrast theme links to >= 4.5:1 and updates highlight SVG styles across reading modes', async () => {
