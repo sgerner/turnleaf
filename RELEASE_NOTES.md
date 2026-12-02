@@ -5,6 +5,9 @@
 - fix(reader): match mid-page CFI ranges and section hrefs in pending relocations
 - fix: bind reader relocations per operation and guard offline sync dispatch
 - feat: add one-tap reader corner bookmark toggle, visible CFI range matching across reflows, and jump-only location history
+- fix: report failed EPUB startup and reopen verified downloads on retry
+- perf: store library catalog books in raw state and update progress immutably
+- fix(reader): bound visible passage discovery to active viewport
 - feat: bound single-column EPUB reading width on wide screens
 - feat: track the active EPUB chapter and focus it when opening Contents
 - fix: round reader page margins and cover delayed cutout inset reflows
