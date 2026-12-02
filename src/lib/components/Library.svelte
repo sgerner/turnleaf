@@ -352,7 +352,7 @@
       },
     },
   );
-  let books = $state<BookRecord[]>([]);
+  let books = $state.raw<BookRecord[]>([]);
   let seededBooks = $state.raw<BookRecord[]>([]);
   let displayableBooks = $derived(
     localAccessBlocked
@@ -505,6 +505,7 @@
   let downloadFailureBook = $state<BookRecord | null>(null);
   let failedDownloadCleanupPath = $state<string | null>(null);
   let downloadNeedsRefresh = $state(false);
+  let downloadFailureRevision = 0;
   const RECONNECT_FAST_POLL_CHECKS = 30;
   const MAX_RECONNECT_SETTLE_CHECKS = 84;
   let reachability = $state<ReachabilityState>(initialReachability);
@@ -558,6 +559,7 @@
   let openGeneration = $state(0);
   let localProgressWriteGeneration = 0;
   let readingSessionSeq = 0;
+  let readerRetryCount = 0;
   let acceptingRemoteProgress = $state(false);
   const DISMISSED_RELEASE_PREFERENCE_KEY = 'dismissedReleaseVersion';
   const isAndroid = Capacitor.getPlatform() === 'android';
@@ -864,6 +866,7 @@
   }
 
   function clearDownloadFailure(): void {
+    downloadFailureRevision += 1;
     downloadFailureMessage = '';
     downloadFailureBook = null;
     failedDownloadCleanupPath = null;
@@ -875,6 +878,7 @@
     book: BookRecord | null,
     options: { cleanupPath?: string | null; needsRefresh?: boolean } = {},
   ): void {
+    downloadFailureRevision += 1;
     downloadFailureMessage = alertMessage;
     downloadFailureBook = book;
     failedDownloadCleanupPath = options.cleanupPath ?? null;
@@ -4020,13 +4024,15 @@
       downloadedPages: number | null,
     ): void => {
       if (destroyed || activeServer.id !== downloadServerId || localAccessBlocked) return;
+      const baseBook =
+        books.find((item) => item.id === persistedBookId || item.id === book.id) ?? book;
       const updated: BookRecord = {
-        ...book,
+        ...baseBook,
         id: persistedBookId,
         downloadPath: file.relativePath,
         downloadStatus: 'available',
         fileSize: file.size,
-        remoteFileSize: book.remoteFileSize ?? downloadedBytes,
+        remoteFileSize: baseBook.remoteFileSize ?? downloadedBytes,
         downloadedBytes,
         downloadedPages,
         downloadOutdated: false,
@@ -4239,7 +4245,17 @@
           }
         }
       }
-      const refreshed: BookRecord = {
+      const refreshed: BookRecord = replaceBookById(book.id, (savedBook) => ({
+        ...savedBook,
+        downloadPath: file.relativePath,
+        downloadStatus: 'available',
+        fileSize: file.size,
+        remoteFileSize: savedBook.remoteFileSize ?? downloadedBytes,
+        downloadedBytes,
+        downloadedPages,
+        downloadOutdated: false,
+        hasLocalData: true,
+      })) ?? {
         ...book,
         downloadPath: file.relativePath,
         downloadStatus: 'available',
@@ -4250,7 +4266,6 @@
         downloadOutdated: false,
         hasLocalData: true,
       };
-      books = books.map((item) => (item.id === book.id ? refreshed : item));
       if (actionMenuBook?.id === book.id) actionMenuBook = refreshed;
       if (reading?.book.id === book.id) reading = { ...reading, book: refreshed };
       if (downloadFailureBook?.id === book.id) {
@@ -5020,6 +5035,7 @@
       const preferFurthest = shouldPreferFurthest(pendingAutoSync, options.preferFurthest);
       const openProgress = chooseOpenProgress(local, remote, resolvedBook.pages, preferFurthest);
       if (openProgress === 'remote' && remote) {
+        let updatedBook: BookRecord;
         try {
           const savedRemote = await trackLocalProgressWrite(async () => {
             if (isOpenCancelled()) return null;
@@ -5033,7 +5049,7 @@
             return;
           }
           if (isOpenCancelled() || reading || conflict || deletingServer) return;
-          updateRemoteBookProgress(resolvedBook, remote);
+          updatedBook = updateRemoteBookProgress(resolvedBook, remote);
         } catch {
           if (!isOpenCancelled()) {
             setMessage(t('library.msg.saveRemotePositionFailed'));
@@ -5041,7 +5057,7 @@
           return;
         }
         if (isOpenCancelled() || reading || conflict || deletingServer) return;
-        enterReader(buildRemoteReading(resolvedBook, file.webViewUrl, remote));
+        enterReader(buildRemoteReading(updatedBook, file.webViewUrl, remote));
         return;
       }
       if (openProgress === 'local') {
@@ -5094,22 +5110,34 @@
       current.book.id !== expectedBook.id ||
       localAccessBlocked ||
       !isCurrentConnection(expectedGeneration, expectedServerId, expectedCredentialRef) ||
-      offline ||
       current.book.remoteAvailable === false
     ) {
       throw new Error(t('library.msg.bookUnavailableFromKavita'));
     }
-    const refreshed = await download(current.book);
+    if (offline) throw new Error(t('library.msg.downloadOffline'));
+    const readerSession = readingSessionSeq;
+    const baselineFailureRevision = downloadFailureRevision;
+    const baselineMessageRevision = messageRevision;
+    const downloaded = await downloadBookFile(current.book);
     if (
-      !refreshed ||
+      destroyed ||
       localAccessBlocked ||
+      readingSessionSeq !== readerSession ||
+      !reading ||
+      reading.book.id !== current.book.id ||
       !isCurrentConnection(expectedGeneration, expectedServerId, expectedCredentialRef)
-    ) {
-      throw new Error(t('library.msg.couldNotDownloadBook'));
+    )
+      return;
+    if (!downloaded) {
+      const retryFailure =
+        (downloadFailureRevision !== baselineFailureRevision && downloadFailureMessage) ||
+        (messageRevision !== baselineMessageRevision && message) ||
+        t('library.msg.couldNotDownloadBook');
+      throw new Error(retryFailure);
     }
-    if (!destroyed && reading?.book.id === current.book.id) {
-      reading = { ...current, book: refreshed };
-    }
+    const url = new URL(downloaded.file.webViewUrl, window.location.href);
+    if (Capacitor.isNativePlatform()) url.searchParams.set('retry', String(++readerRetryCount));
+    reading = { ...reading, book: downloaded.book, url: url.href };
   }
 
   function pageRatio(book: BookRecord, page: number): number | null {
@@ -5201,12 +5229,12 @@
       activeBook.downloadPath ? activeBook.downloadedPages : null,
     );
     const lastReadAt = new Date().toISOString();
-    const savedBook = books.find((item) => item.id === activeBook.id);
-    if (savedBook) {
-      savedBook.pagesRead = pagesRead;
-      savedBook.lastReadAt = lastReadAt;
-      savedBook.hasLocalData = true;
-    }
+    replaceBookById(activeBook.id, (savedBook) => ({
+      ...savedBook,
+      pagesRead,
+      lastReadAt,
+      hasLocalData: true,
+    }));
     if (reading?.book.id === activeBook.id) {
       reading = {
         ...reading,
@@ -5292,6 +5320,7 @@
     percentage: number | null;
     accept?: () => Promise<void>;
   } | null> {
+    const expectedReaderSession = readingSessionSeq;
     if (!manual && !pendingAutoSync) return null;
     if (book.remoteAvailable === false || book.serverId !== expectedServerId) {
       if (manual) throw new Error(t('library.msg.kavitaUnavailableSavedHere'));
@@ -5412,7 +5441,13 @@
           });
           if (!accepted) throw new Error(t('library.msg.savedPositionChangedResync'));
           if (isCurrentConnection(expectedGeneration, expectedServerId, expectedCredentialRef)) {
-            updateRemoteBookProgress(book, remote);
+            const updatedBook = updateRemoteBookProgress(book, remote);
+            if (
+              readingSessionSeq === expectedReaderSession &&
+              reading?.book.id === updatedBook.id
+            ) {
+              reading = { ...reading, book: updatedBook };
+            }
             void refreshSyncStatus();
           }
         } finally {
@@ -5422,15 +5457,38 @@
     };
   }
 
-  function updateRemoteBookProgress(book: BookRecord, remote: KavitaProgress): void {
-    const savedBook = books.find((item) => item.id === book.id);
-    if (savedBook) {
-      const hasRemoteProgress = remote.pageNum > 0 || Boolean(remote.bookScrollId);
-      savedBook.pagesRead = Math.max(0, Math.min(book.pages, remote.pageNum));
-      savedBook.lastReadAt =
-        normalizeKavitaUtcTimestamp(remote.lastModifiedUtc) ??
-        (hasRemoteProgress ? new Date().toISOString() : null);
-    }
+  function replaceBookById(
+    bookId: string,
+    update: (savedBook: BookRecord) => BookRecord,
+  ): BookRecord | null {
+    if (!bookId) return null;
+    const index = books.findIndex((item) => item.id === bookId);
+    const savedBook = books[index];
+    if (!savedBook) return null;
+    const updatedBook = update(savedBook);
+    const updatedBooks = books.slice();
+    updatedBooks[index] = updatedBook;
+    books = updatedBooks;
+    return updatedBook;
+  }
+
+  function updateRemoteBookProgress(book: BookRecord, remote: KavitaProgress): BookRecord {
+    const hasRemoteProgress = remote.pageNum > 0 || Boolean(remote.bookScrollId);
+    const pagesRead = Math.max(0, Math.min(book.pages, remote.pageNum));
+    const lastReadAt =
+      normalizeKavitaUtcTimestamp(remote.lastModifiedUtc) ??
+      (hasRemoteProgress ? new Date().toISOString() : null);
+    return (
+      replaceBookById(book.id, (savedBook) => ({
+        ...savedBook,
+        pagesRead,
+        lastReadAt,
+      })) ?? {
+        ...book,
+        pagesRead,
+        lastReadAt,
+      }
+    );
   }
 
   function requestMarkDone(book: BookRecord): void {
@@ -5492,11 +5550,12 @@
         return false;
       }
       void refreshSyncStatus();
-      const savedBook = books.find((item) => item.id === targetBook.id);
-      if (savedBook) {
-        savedBook.pagesRead = targetBook.pages;
-        savedBook.lastReadAt = new Date().toISOString();
-      }
+      const lastReadAt = new Date().toISOString();
+      replaceBookById(targetBook.id, (savedBook) => ({
+        ...savedBook,
+        pagesRead: targetBook.pages,
+        lastReadAt,
+      }));
       void syncProgress(false);
       setMessage(t('library.msg.markedAsRead', { title: targetBook.title }));
       if (libraryConfirm?.id === initiatingConfirm.id) {
@@ -5634,8 +5693,8 @@
         return;
       }
 
-      updateRemoteBookProgress(current.book, current.remote);
-      enterReader(buildRemoteReading(current.book, current.url, current.remote));
+      const updatedBook = updateRemoteBookProgress(current.book, current.remote);
+      enterReader(buildRemoteReading(updatedBook, current.url, current.remote));
       dismissConflict();
       void refreshSyncStatus();
     } catch {

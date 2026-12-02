@@ -3,7 +3,7 @@
 import { createRequire } from 'node:module';
 import type { DatabaseSync as DatabaseSyncType, SQLInputValue } from 'node:sqlite';
 import type { capSQLiteChanges, capSQLiteSet, capTask } from '@capacitor-community/sqlite';
-import { mount, tick, unmount } from 'svelte';
+import { mount, onDestroy, tick, unmount } from 'svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type * as SyncModule from '../sync/sync';
 import type * as ThemesModule from '../themes/themes';
@@ -323,9 +323,38 @@ vi.mock('../themes/themes', async (importOriginal) => {
   };
 });
 
-vi.mock('./Reader.svelte', () => {
-  throw new Error('Reader view stub');
-});
+let latestReaderProps: {
+  readonly bookUrl: string;
+  readonly onBack: () => void;
+  readonly onRetryDownload?: (() => Promise<void>) | undefined;
+} | null = null;
+
+vi.mock('./Reader.svelte', () => ({
+  default: function MockReader(
+    anchor: Comment,
+    props: {
+      bookUrl: string;
+      onBack: () => void;
+      onRetryDownload?: (() => Promise<void>) | undefined;
+    },
+  ) {
+    latestReaderProps = props;
+    const container = document.createElement('div');
+    const backButton = document.createElement('button');
+    backButton.type = 'button';
+    backButton.textContent = 'Back to library';
+    backButton.addEventListener('click', () => props.onBack());
+    container.append(backButton);
+    anchor.before(container);
+    onDestroy(() => {
+      container.remove();
+      if (latestReaderProps === props) {
+        latestReaderProps = null;
+      }
+    });
+    return {};
+  },
+}));
 
 import {
   getBooks,
@@ -1303,5 +1332,64 @@ describe('Library download banners, cancellation, and offline guards', () => {
     );
     const savedBooks = await getBooks(server.id);
     expect(savedBooks.find((item) => item.id === book.id)?.downloadPath).toBeNull();
+  });
+
+  it('surfaces decoupled download failure details from Reader onRetryDownload instead of stale status messages', async () => {
+    mocks.setPlatform('android');
+    await resetLocalDatabase();
+    await saveServer(server);
+    const book = makeBook({ chapterId: 1, title: 'Reader Retry Book' });
+    await reconcileBooks(server.id, [book]);
+    setupCatalogFromBooks([book]);
+
+    mocks.downloadEpub.mockResolvedValueOnce({
+      relativePath: 'books/srv-1-1-1.epub',
+      nativeUri: 'file://books/srv-1-1-1.epub',
+      webViewUrl: 'https://localhost/_capacitor_file_/books/srv-1-1-1.epub',
+      size: 4096,
+      ownerToken: 1,
+    });
+    mocks.verifyDownloadedEpub.mockResolvedValue({
+      relativePath: 'books/srv-1-1-1.epub',
+      nativeUri: 'file://books/srv-1-1-1.epub',
+      webViewUrl: 'https://localhost/_capacitor_file_/books/srv-1-1-1.epub',
+      size: 4096,
+    });
+
+    await mountLibrary();
+    // Initial download populates transient status `message` ("Reader Retry Book is ready offline.").
+    document
+      .querySelector<HTMLButtonElement>(`[data-book-id="${book.id}"] [data-book-actions]`)!
+      .click();
+    await flushUi();
+    buttonByText('Download for offline', document.querySelector('[role="dialog"]')!)!.click();
+    await vi.waitFor(() =>
+      expect(document.querySelector('[data-banner="status-message"]')?.textContent).toContain(
+        'Reader Retry Book is ready offline.',
+      ),
+    );
+
+    // Open into Reader; retry download fails with HTTP 503 and must not surface the stale status message.
+    document
+      .querySelector<HTMLButtonElement>(`[data-book-id="${book.id}"] [data-book-open]`)!
+      .click();
+    await vi.waitFor(() => expect(latestReaderProps).not.toBeNull());
+    expect(latestReaderProps?.onRetryDownload).toBeDefined();
+
+    mocks.downloadEpub.mockRejectedValueOnce(new EpubTransferError(503, false, false));
+    await expect(latestReaderProps!.onRetryDownload!()).rejects.toThrow(/HTTP 503/);
+
+    mocks.downloadEpub.mockResolvedValueOnce({
+      relativePath: 'books/srv-1-1-1.epub',
+      nativeUri: 'file://books/srv-1-1-1.epub',
+      webViewUrl: 'https://localhost/_capacitor_file_/books/srv-1-1-1.epub',
+      size: 5120,
+      ownerToken: 2,
+    });
+    await latestReaderProps!.onRetryDownload!();
+    await flushUi();
+    expect(latestReaderProps?.bookUrl).toBe(
+      'https://localhost/_capacitor_file_/books/srv-1-1-1.epub?retry=1',
+    );
   });
 });
