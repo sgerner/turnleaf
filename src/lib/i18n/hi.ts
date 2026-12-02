@@ -280,7 +280,6 @@ export const hi: PartialMessages = {
   'library.msg.removeAllConfirmOther': 'क्या इस डिवाइस से {count} डाउनलोड की गई पुस्तकें हटाएं?',
   'library.msg.removedAllOne': '{count} डाउनलोड की गई पुस्तक हटाई गई। Kavita में कोई बदलाव नहीं हुआ।',
   'library.msg.removedAllOther': '{count} डाउनलोड की गई पुस्तकें हटाई गईं। Kavita में कोई बदलाव नहीं हुआ।',
-  'library.msg.noDownloadsToRemove': 'हटाने के लिए कोई डाउनलोड की गई पुस्तक नहीं है।',
   'library.msg.removedPartialOne':
     '{succeeded} डाउनलोड हटाया गया; {failed} हटाए नहीं जा सके ({names})। पुनः प्रयास करें।',
   'library.msg.removedPartialOther':
@@ -433,7 +432,6 @@ export const hi: PartialMessages = {
   'reader.toolbar.search': 'खोजें',
   'reader.toolbar.syncTitle': 'नवीनतम पठन स्थिति सिंक करें',
   'reader.toolbar.sync': 'सिंक',
-  'reader.closePanelAriaLabel': 'रीडर पैनल बंद करें',
   'reader.showReadingDetails': 'पठन विवरण दिखाएं',
   'reader.hideReadingDetails': 'पठन विवरण छिपाएं',
   'reader.showReadingDetailsAriaLabel': 'पठन विवरण दिखाएं, {progress} पूर्ण',
