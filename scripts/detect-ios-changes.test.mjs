@@ -2,13 +2,17 @@ import { execFileSync } from 'node:child_process';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   classifyChangedPath,
   compareManifestIosSnapshots,
   detectIosChanges,
   evaluateChangedFiles,
+  extractNodeModulesPackageChain,
+  extractPackageLockIosSnapshot,
+  fetchLastPassingPushSha,
   isIosRelatedPackageName,
+  projectRoot,
   runCli,
 } from './detect-ios-changes.mjs';
 
@@ -24,6 +28,24 @@ async function writeRepoFile(repoDir, relativePath, content) {
   const fullPath = join(repoDir, relativePath);
   await mkdir(dirname(fullPath), { recursive: true });
   await writeFile(fullPath, content, 'utf8');
+}
+
+function createPassingPushFetch(headSha, { runId = 100, branch = 'master' } = {}) {
+  return vi.fn(async () => ({
+    ok: true,
+    status: 200,
+    json: async () => ({
+      workflow_runs: [
+        {
+          id: runId,
+          event: 'push',
+          conclusion: 'success',
+          head_branch: branch,
+          head_sha: headSha,
+        },
+      ],
+    }),
+  }));
 }
 
 async function initTempGitRepo() {
@@ -45,6 +67,7 @@ async function initTempGitRepo() {
           'ios:sync': 'node scripts/ios-sync.mjs',
           'ios:check': 'node scripts/ios-sync.mjs --check',
           'ios:simulator': 'node scripts/ios-simulator-build.mjs',
+          'ios:open': 'node scripts/capacitor-open.mjs ios',
         },
         dependencies: {
           '@aparajita/capacitor-secure-storage': '^8.0.1',
@@ -57,6 +80,11 @@ async function initTempGitRepo() {
           '@capacitor/cli': '^8.6.0',
           '@capacitor/ios': '^8.6.2',
           eslint: '^10.15.0',
+        },
+        overrides: {
+          '@capacitor/cli': {
+            tar: '8.0.4',
+          },
         },
       },
       null,
@@ -92,6 +120,13 @@ async function initTempGitRepo() {
             version: '8.6.2',
             resolved: 'https://registry.npmjs.org/@capacitor/android/-/android-8.6.2.tgz',
           },
+          'node_modules/@capacitor/cli': {
+            version: '8.6.0',
+            resolved: 'https://registry.npmjs.org/@capacitor/cli/-/cli-8.6.0.tgz',
+            dependencies: {
+              tar: '8.0.4',
+            },
+          },
           'node_modules/@capacitor/core': {
             version: '8.6.2',
             resolved: 'https://registry.npmjs.org/@capacitor/core/-/core-8.6.2.tgz',
@@ -104,6 +139,10 @@ async function initTempGitRepo() {
             version: '5.59.2',
             resolved: 'https://registry.npmjs.org/svelte/-/svelte-5.59.2.tgz',
           },
+          'node_modules/tar': {
+            version: '8.0.4',
+            resolved: 'https://registry.npmjs.org/tar/-/tar-8.0.4.tgz',
+          },
         },
       },
       null,
@@ -111,6 +150,7 @@ async function initTempGitRepo() {
     ),
   );
 
+  await writeRepoFile(repoDir, '.nvmrc', '22\n');
   await writeRepoFile(repoDir, 'src/lib/app.ts', 'export const ready = true;\n');
   await writeRepoFile(repoDir, 'android/build.gradle', '// android build\n');
   await writeRepoFile(repoDir, 'ios/App/App/Info.plist', '<plist/>\n');
@@ -123,11 +163,16 @@ async function initTempGitRepo() {
 }
 
 describe('detect-ios-changes path and package rules', () => {
-  it('classifies iOS paths, Capacitor config, iOS scripts, and workflows accurately', () => {
+  it('classifies iOS paths, Capacitor config, .nvmrc, Capacitor/iOS scripts, and workflows accurately', () => {
     expect(classifyChangedPath('ios/App/App/AppDelegate.swift')).toContain('ios path');
     expect(classifyChangedPath('capacitor.config.ts')).toContain('Capacitor config');
+    expect(classifyChangedPath('.nvmrc')).toContain('Node version');
+    expect(classifyChangedPath('.node-version')).toContain('Node version');
     expect(classifyChangedPath('scripts/ios-sync.mjs')).toContain('iOS script');
     expect(classifyChangedPath('scripts/ios-simulator-build.mjs')).toContain('iOS script');
+    expect(classifyChangedPath('scripts/capacitor-open.mjs')).toContain('iOS script');
+    expect(classifyChangedPath('scripts/capacitor-plugins.mjs')).toContain('iOS script');
+    expect(classifyChangedPath('scripts/check-capacitor-manifests.mjs')).toContain('iOS script');
     expect(classifyChangedPath('scripts/detect-ios-changes.mjs')).toContain('iOS script');
     expect(classifyChangedPath('scripts/run-command.mjs')).toContain('iOS script');
     expect(classifyChangedPath('.github/workflows/ci.yml')).toContain('workflow');
@@ -139,31 +184,66 @@ describe('detect-ios-changes path and package rules', () => {
     expect(classifyChangedPath('README.md')).toBeNull();
   });
 
-  it('recognizes Capacitor packages while excluding Android-only @capacitor/android', () => {
+  it('recognizes Capacitor, Cordova, and Ionic packages while excluding Android-only packages', () => {
     expect(isIosRelatedPackageName('@capacitor/ios')).toBe(true);
     expect(isIosRelatedPackageName('@capacitor/core')).toBe(true);
     expect(isIosRelatedPackageName('@capacitor/cli')).toBe(true);
     expect(isIosRelatedPackageName('@capacitor-community/sqlite')).toBe(true);
     expect(isIosRelatedPackageName('@aparajita/capacitor-secure-storage')).toBe(true);
+    expect(isIosRelatedPackageName('cordova-plugin-camera')).toBe(true);
+    expect(isIosRelatedPackageName('cordova-ios')).toBe(true);
+    expect(isIosRelatedPackageName('@awesome-cordova-plugins/core')).toBe(true);
+    expect(isIosRelatedPackageName('@ionic-native/core')).toBe(true);
+    expect(isIosRelatedPackageName('@ionic/utils-subprocess')).toBe(true);
+
     expect(isIosRelatedPackageName('@capacitor/android')).toBe(false);
+    expect(isIosRelatedPackageName('cordova-android')).toBe(false);
+    expect(isIosRelatedPackageName('cordova-plugin-android-permissions')).toBe(false);
     expect(isIosRelatedPackageName('svelte')).toBe(false);
   });
 
-  it('distinguishes web/Android npm updates from Capacitor version changes', () => {
+  it('extracts nested node_modules package chains for spm_key parity', () => {
+    expect(extractNodeModulesPackageChain('node_modules/@capacitor/cli/node_modules/tar')).toEqual([
+      '@capacitor/cli',
+      'tar',
+    ]);
+    expect(extractNodeModulesPackageChain('src/lib/app.ts')).toEqual([]);
+  });
+
+  it('distinguishes web/Android npm updates from Capacitor, Cordova, and nested override changes', () => {
     const basePkg = JSON.stringify({
       version: '0.3.5',
       dependencies: { '@capacitor/core': '^8.6.2', svelte: '^5.58.0' },
       devDependencies: { '@capacitor/android': '^8.6.2', '@capacitor/ios': '^8.6.2' },
+      overrides: { '@capacitor/cli': { tar: '8.0.4' } },
     });
     const svelteAndAndroidBump = JSON.stringify({
       version: '0.3.5',
       dependencies: { '@capacitor/core': '^8.6.2', svelte: '^5.59.2' },
       devDependencies: { '@capacitor/android': '^8.6.3', '@capacitor/ios': '^8.6.2' },
+      overrides: { '@capacitor/cli': { tar: '8.0.4' } },
     });
     const capacitorIosBump = JSON.stringify({
       version: '0.3.5',
       dependencies: { '@capacitor/core': '^8.6.2', svelte: '^5.58.0' },
       devDependencies: { '@capacitor/android': '^8.6.2', '@capacitor/ios': '^8.6.3' },
+      overrides: { '@capacitor/cli': { tar: '8.0.4' } },
+    });
+    const nestedTarOverrideBump = JSON.stringify({
+      version: '0.3.5',
+      dependencies: { '@capacitor/core': '^8.6.2', svelte: '^5.58.0' },
+      devDependencies: { '@capacitor/android': '^8.6.2', '@capacitor/ios': '^8.6.2' },
+      overrides: { '@capacitor/cli': { tar: '8.0.5' } },
+    });
+    const cordovaPluginAdded = JSON.stringify({
+      version: '0.3.5',
+      dependencies: {
+        '@capacitor/core': '^8.6.2',
+        'cordova-plugin-file': '^8.1.0',
+        svelte: '^5.58.0',
+      },
+      devDependencies: { '@capacitor/android': '^8.6.2', '@capacitor/ios': '^8.6.2' },
+      overrides: { '@capacitor/cli': { tar: '8.0.4' } },
     });
 
     expect(compareManifestIosSnapshots(basePkg, svelteAndAndroidBump, 'package.json').changed).toBe(
@@ -172,44 +252,275 @@ describe('detect-ios-changes path and package rules', () => {
     expect(compareManifestIosSnapshots(basePkg, capacitorIosBump, 'package.json').changed).toBe(
       true,
     );
+    expect(
+      compareManifestIosSnapshots(basePkg, nestedTarOverrideBump, 'package.json').changed,
+    ).toBe(true);
+    expect(compareManifestIosSnapshots(basePkg, cordovaPluginAdded, 'package.json').changed).toBe(
+      true,
+    );
     expect(compareManifestIosSnapshots('{invalid', capacitorIosBump, 'package.json').changed).toBe(
       true,
     );
   });
 
-  it('evaluates lockfile-only resolved Capacitor updates as iOS changes', () => {
-    const baseLock = JSON.stringify({
+  it('evaluates hoisted, nested, Cordova, and Package.swift local SwiftPM lockfile updates as iOS changes', () => {
+    const customPackageSwift = `
+      let package = Package(
+        name: "CapApp-SPM",
+        dependencies: [
+          .package(name: "CustomPlugin", path: "../../../node_modules/@acme/custom-ios-plugin")
+        ]
+      )
+    `;
+    const baseLockObj = {
       version: '0.3.5',
       lockfileVersion: 3,
       packages: {
-        '': { version: '0.3.5', devDependencies: { '@capacitor/ios': '^8.6.2' } },
+        '': {
+          version: '0.3.5',
+          dependencies: {
+            '@acme/custom-ios-plugin': '^1.0.0',
+            'cordova-plugin-camera': '^7.0.0',
+          },
+          devDependencies: {
+            '@capacitor/android': '^8.6.2',
+            '@capacitor/cli': '^8.6.2',
+            '@capacitor/ios': '^8.6.2',
+          },
+        },
+        'node_modules/@acme/custom-ios-plugin': {
+          version: '1.0.0',
+          dependencies: { 'plist-helper': '^2.0.0' },
+        },
+        'node_modules/@capacitor/android': { version: '8.6.2' },
+        'node_modules/@capacitor/cli': {
+          version: '8.6.2',
+          dependencies: { tar: '^8.0.4' },
+        },
+        'node_modules/@capacitor/cli/node_modules/tar': { version: '8.0.4' },
         'node_modules/@capacitor/ios': { version: '8.6.2' },
+        'node_modules/cordova-plugin-camera': {
+          version: '7.0.0',
+          dependencies: { 'cordova-helper': '^1.1.0' },
+        },
+        'node_modules/cordova-helper': { version: '1.1.0' },
+        'node_modules/plist-helper': { version: '2.0.0' },
+        'node_modules/svelte': { version: '5.59.2' },
       },
-    });
-    const updatedLock = JSON.stringify({
-      version: '0.3.5',
+    };
+    const baseLock = JSON.stringify(baseLockObj);
+
+    const checkMutation = (mutateFn) => {
+      const clone = structuredClone(baseLockObj);
+      mutateFn(clone);
+      return evaluateChangedFiles(['package-lock.json'], {
+        baseCommit: 'base',
+        headCommit: 'head',
+        readRevisionFile: (rev, path) => {
+          if (path === 'ios/App/CapApp-SPM/Package.swift') return customPackageSwift;
+          return rev === 'base' ? baseLock : JSON.stringify(clone);
+        },
+      }).iosChanged;
+    };
+
+    expect(
+      checkMutation((lock) => {
+        lock.packages['node_modules/@capacitor/ios'].version = '8.6.3';
+      }),
+    ).toBe(true);
+    expect(
+      checkMutation((lock) => {
+        lock.packages['node_modules/@capacitor/cli/node_modules/tar'].version = '8.0.5';
+      }),
+    ).toBe(true);
+    expect(
+      checkMutation((lock) => {
+        lock.packages['node_modules/cordova-helper'].version = '1.1.1';
+      }),
+    ).toBe(true);
+    expect(
+      checkMutation((lock) => {
+        lock.packages['node_modules/plist-helper'].version = '2.0.1';
+      }),
+    ).toBe(true);
+
+    expect(
+      checkMutation((lock) => {
+        lock.packages['node_modules/@capacitor/android'].version = '8.6.3';
+        lock.packages['node_modules/svelte'].version = '5.60.0';
+      }),
+    ).toBe(false);
+  });
+
+  it('tracks all 114+ transitive iOS packages in repository package-lock.json while ignoring web/Android packages', async () => {
+    const [rawLock, packageSwiftContent] = await Promise.all([
+      readFile(join(projectRoot, 'package-lock.json'), 'utf8'),
+      readFile(join(projectRoot, 'ios', 'App', 'CapApp-SPM', 'Package.swift'), 'utf8'),
+    ]);
+    const parsedLock = JSON.parse(rawLock);
+    const snapshot = extractPackageLockIosSnapshot(parsedLock, { packageSwiftContent });
+    const trackedKeys = Object.keys(snapshot.resolvedPackages);
+    const uniquePackageNames = new Set(
+      trackedKeys.map((key) => key.replace(/^.*node_modules\//, '')),
+    );
+
+    expect(uniquePackageNames.size).toBeGreaterThanOrEqual(114);
+    expect(trackedKeys).toContain('node_modules/tar');
+    expect(trackedKeys).toContain('node_modules/jeep-sqlite');
+    expect(trackedKeys).toContain('node_modules/plist');
+    expect(trackedKeys).toContain('node_modules/native-run');
+    expect(trackedKeys).not.toContain('node_modules/@capacitor/android');
+    expect(trackedKeys).not.toContain('node_modules/svelte');
+    expect(trackedKeys).not.toContain('node_modules/vite');
+    expect(trackedKeys).not.toContain('node_modules/eslint');
+
+    for (const key of ['node_modules/tar', 'node_modules/plist', 'node_modules/jeep-sqlite']) {
+      const mutated = structuredClone(parsedLock);
+      mutated.packages[key].integrity = 'sha512-updated-integrity';
+      expect(
+        compareManifestIosSnapshots(rawLock, JSON.stringify(mutated), 'package-lock.json', {
+          basePackageSwift: packageSwiftContent,
+          headPackageSwift: packageSwiftContent,
+        }).changed,
+      ).toBe(true);
+    }
+
+    const webAndroidOnly = structuredClone(parsedLock);
+    webAndroidOnly.packages['node_modules/@capacitor/android'].version = '8.6.99';
+    webAndroidOnly.packages['node_modules/svelte'].version = '5.99.0';
+    webAndroidOnly.packages['node_modules/vite'].version = '8.99.0';
+    expect(
+      compareManifestIosSnapshots(rawLock, JSON.stringify(webAndroidOnly), 'package-lock.json', {
+        basePackageSwift: packageSwiftContent,
+        headPackageSwift: packageSwiftContent,
+      }).changed,
+    ).toBe(false);
+  });
+
+  it('extracts iOS lockfile snapshots from packages while excluding @capacitor/android and ignoring legacy dependencies', () => {
+    const snapshot = extractPackageLockIosSnapshot({
+      name: 'turnleaf',
+      version: '0.4.1',
       lockfileVersion: 3,
       packages: {
-        '': { version: '0.3.5', devDependencies: { '@capacitor/ios': '^8.6.2' } },
-        'node_modules/@capacitor/ios': { version: '8.6.3' },
+        '': {
+          version: '0.4.1',
+          dependencies: {
+            '@capacitor/core': '^8.6.3',
+            svelte: '^5.59.2',
+          },
+          devDependencies: {
+            '@capacitor/android': '^8.6.3',
+            '@capacitor/ios': '^8.6.3',
+            eslint: '^10.16.0',
+          },
+          optionalDependencies: {
+            '@capacitor-community/sqlite': '^8.1.1',
+          },
+          peerDependencies: {
+            '@capacitor/app': '^8.1.2',
+          },
+        },
+        'node_modules/@capacitor/android': {
+          version: '8.6.3',
+          resolved: 'https://registry.npmjs.org/@capacitor/android/-/android-8.6.3.tgz',
+          integrity: 'sha512-android',
+        },
+        'node_modules/@capacitor/core': {
+          version: '8.6.3',
+          resolved: 'https://registry.npmjs.org/@capacitor/core/-/core-8.6.3.tgz',
+          integrity: 'sha512-core',
+        },
+        'node_modules/@capacitor/ios': {
+          version: '8.6.3',
+          link: true,
+        },
+        'node_modules/@capacitor-community/sqlite/node_modules/@capacitor/core': {
+          version: '8.6.2',
+        },
+        'node_modules/svelte': {
+          version: '5.59.2',
+        },
+      },
+      dependencies: {
+        '@capacitor/status-bar': {
+          version: '8.0.4',
+          resolved: 'https://registry.npmjs.org/@capacitor/status-bar/-/status-bar-8.0.4.tgz',
+          integrity: 'sha512-legacy',
+        },
       },
     });
 
-    const result = evaluateChangedFiles(['package-lock.json'], {
-      baseCommit: 'base',
-      headCommit: 'head',
-      readRevisionFile: (rev) => (rev === 'base' ? baseLock : updatedLock),
+    expect(snapshot).toEqual({
+      version: '0.4.1',
+      rootPackages: {
+        'dependencies:@capacitor/core': '^8.6.3',
+        'devDependencies:@capacitor/ios': '^8.6.3',
+        'optionalDependencies:@capacitor-community/sqlite': '^8.1.1',
+        'peerDependencies:@capacitor/app': '^8.1.2',
+      },
+      resolvedPackages: {
+        'node_modules/@capacitor-community/sqlite/node_modules/@capacitor/core': {
+          version: '8.6.2',
+          resolved: null,
+          integrity: null,
+          link: false,
+        },
+        'node_modules/@capacitor/core': {
+          version: '8.6.3',
+          resolved: 'https://registry.npmjs.org/@capacitor/core/-/core-8.6.3.tgz',
+          integrity: 'sha512-core',
+          link: false,
+        },
+        'node_modules/@capacitor/ios': {
+          version: '8.6.3',
+          resolved: null,
+          integrity: null,
+          link: true,
+        },
+      },
     });
-    expect(result.iosChanged).toBe(true);
+
+    expect(() =>
+      extractPackageLockIosSnapshot({
+        lockfileVersion: 1,
+        dependencies: {
+          '@capacitor/ios': {
+            version: '8.6.3',
+            dependencies: {
+              '@capacitor/core': { version: '8.6.3' },
+            },
+          },
+        },
+      }),
+    ).toThrow('Expected a modern package-lock.json packages map.');
+
+    const legacyLock = JSON.stringify({
+      lockfileVersion: 1,
+      dependencies: { '@capacitor/ios': { version: '8.6.3' } },
+    });
+    expect(compareManifestIosSnapshots(legacyLock, legacyLock, 'package-lock.json').changed).toBe(
+      true,
+    );
+
+    expect(() => extractPackageLockIosSnapshot(null)).toThrow(
+      'Expected package-lock.json root to be a JSON object.',
+    );
+    expect(() => extractPackageLockIosSnapshot('invalid')).toThrow(
+      'Expected package-lock.json root to be a JSON object.',
+    );
+    expect(() => extractPackageLockIosSnapshot([])).toThrow(
+      'Expected package-lock.json root to be a JSON object.',
+    );
   });
 });
 
-describe('detectIosChanges git event and diff integration', () => {
-  it('defaults to true on workflow_dispatch, schedule, and missing diff bases', async () => {
+describe('detectIosChanges git event, API push recovery, and diff integration', () => {
+  it('defaults to true on workflow_dispatch, schedule, missing diff bases, and push API failures', async () => {
     const { repoDir, baseSha } = await initTempGitRepo();
     try {
       expect(
-        detectIosChanges({
+        await detectIosChanges({
           cwd: repoDir,
           env: { GITHUB_EVENT_NAME: 'workflow_dispatch' },
           allowFetch: false,
@@ -220,7 +531,7 @@ describe('detectIosChanges git event and diff integration', () => {
       });
 
       expect(
-        detectIosChanges({
+        await detectIosChanges({
           cwd: repoDir,
           env: { GITHUB_EVENT_NAME: 'schedule' },
           allowFetch: false,
@@ -231,31 +542,100 @@ describe('detectIosChanges git event and diff integration', () => {
       });
 
       expect(
-        detectIosChanges({
-          cwd: repoDir,
-          env: {
-            GITHUB_EVENT_NAME: 'push',
-            PUSH_BEFORE_SHA: '0000000000000000000000000000000000000000',
-            HEAD_SHA: baseSha,
-          },
-          allowFetch: false,
-        }).iosChanged,
+        (
+          await detectIosChanges({
+            cwd: repoDir,
+            env: {
+              GITHUB_EVENT_NAME: 'push',
+              PUSH_BEFORE_SHA: '0000000000000000000000000000000000000000',
+              HEAD_SHA: baseSha,
+            },
+            allowFetch: false,
+          })
+        ).iosChanged,
       ).toBe(true);
 
       expect(
-        detectIosChanges({
-          cwd: repoDir,
-          env: {
-            GITHUB_EVENT_NAME: 'pull_request',
-            PULL_REQUEST_BASE_SHA: 'deadbeefdeadbeefdeadbeefdeadbeefdeadbeef',
-            PULL_REQUEST_HEAD_SHA: baseSha,
-          },
-          allowFetch: false,
-        }).iosChanged,
+        (
+          await detectIosChanges({
+            cwd: repoDir,
+            env: {
+              GITHUB_EVENT_NAME: 'pull_request',
+              PULL_REQUEST_BASE_SHA: 'deadbeefdeadbeefdeadbeefdeadbeefdeadbeef',
+              PULL_REQUEST_HEAD_SHA: baseSha,
+            },
+            allowFetch: false,
+          })
+        ).iosChanged,
       ).toBe(true);
     } finally {
       await rm(repoDir, { recursive: true, force: true });
     }
+  });
+
+  it('fails closed on push history HTTP errors, empty runs, malformed payloads, and API timeouts', async () => {
+    const baseEnv = {
+      GITHUB_TOKEN: 'test-token',
+      GITHUB_REPOSITORY: 'sgerner/turnleaf',
+      GITHUB_BRANCH: 'master',
+      GITHUB_WORKFLOW_FILE: 'ci.yml',
+      GITHUB_RUN_ID: '200',
+    };
+
+    const httpError = await fetchLastPassingPushSha({
+      env: baseEnv,
+      fetchImpl: vi.fn(async () => ({ ok: false, status: 503, json: async () => ({}) })),
+    });
+    expect(httpError).toEqual({
+      ok: false,
+      sha: null,
+      reason: 'GitHub API push history lookup returned HTTP 503',
+    });
+
+    const emptyRuns = await fetchLastPassingPushSha({
+      env: baseEnv,
+      fetchImpl: vi.fn(async () => ({
+        ok: true,
+        status: 200,
+        json: async () => ({ workflow_runs: [] }),
+      })),
+    });
+    expect(emptyRuns.ok).toBe(false);
+    expect(emptyRuns.reason).toContain('no passing push workflow run found');
+
+    const malformed = await fetchLastPassingPushSha({
+      env: baseEnv,
+      fetchImpl: vi.fn(async () => ({
+        ok: true,
+        status: 200,
+        json: async () => ({ unexpected: true }),
+      })),
+    });
+    expect(malformed).toEqual({
+      ok: false,
+      sha: null,
+      reason: 'GitHub API push history response missing workflow_runs array',
+    });
+
+    const hungFetch = await fetchLastPassingPushSha({
+      env: baseEnv,
+      apiTimeoutMs: 25,
+      fetchImpl: vi.fn(
+        (_url, options) =>
+          new Promise((_, reject) => {
+            options.signal.addEventListener('abort', () => {
+              const abortErr = new Error('Aborted');
+              abortErr.name = 'AbortError';
+              reject(abortErr);
+            });
+          }),
+      ),
+    });
+    expect(hungFetch).toEqual({
+      ok: false,
+      sha: null,
+      reason: 'GitHub API push history lookup timed out after 25ms',
+    });
   });
 
   it('returns false on web/Android-only PRs and ignores unrelated master iOS commits via merge-base', async () => {
@@ -279,7 +659,7 @@ describe('detectIosChanges git event and diff integration', () => {
       git(repoDir, ['commit', '-m', 'web and android update']);
       const prHeadSha = git(repoDir, ['rev-parse', 'HEAD']);
 
-      const prResult = runCli({
+      const prResult = await runCli({
         cwd: repoDir,
         argv: [],
         env: {
@@ -298,7 +678,63 @@ describe('detectIosChanges git event and diff integration', () => {
     }
   });
 
-  it('returns true on pushes or PRs touching ios/, capacitor.config.ts, or Capacitor versions', async () => {
+  it('recovers unrecovered iOS failures on subsequent web pushes while keeping healthy web pushes false', async () => {
+    const { repoDir, baseSha } = await initTempGitRepo();
+    try {
+      // Commit 2: iOS script change whose CI push run failed (so baseSha remains last passing push)
+      await writeRepoFile(repoDir, 'scripts/capacitor-open.mjs', '// updated launcher\n');
+      git(repoDir, ['add', 'scripts/capacitor-open.mjs']);
+      git(repoDir, ['commit', '-m', 'update capacitor-open']);
+      const failedIosSha = git(repoDir, ['rev-parse', 'HEAD']);
+
+      // Commit 3: Web-only push following the failed iOS push
+      await writeRepoFile(repoDir, 'src/lib/app.ts', 'export const ready = false;\n');
+      git(repoDir, ['add', 'src/lib/app.ts']);
+      git(repoDir, ['commit', '-m', 'web tweak after failed ios push']);
+      const webAfterFailedIosSha = git(repoDir, ['rev-parse', 'HEAD']);
+
+      // Diffing against last passing push (baseSha) detects the unrecovered iOS change!
+      const recoveredResult = await detectIosChanges({
+        cwd: repoDir,
+        env: {
+          GITHUB_EVENT_NAME: 'push',
+          GITHUB_TOKEN: 'test-token',
+          GITHUB_REPOSITORY: 'sgerner/turnleaf',
+          GITHUB_REF_NAME: 'master',
+          GITHUB_WORKFLOW_FILE: 'ci.yml',
+          GITHUB_RUN_ID: '301',
+          PUSH_BEFORE_SHA: failedIosSha,
+          HEAD_SHA: webAfterFailedIosSha,
+        },
+        fetchImpl: createPassingPushFetch(baseSha, { runId: 299 }),
+        allowFetch: false,
+      });
+      expect(recoveredResult.iosChanged).toBe(true);
+      expect(recoveredResult.reason).toContain('scripts/capacitor-open.mjs');
+
+      // Once failedIosSha passes, a web-only push diffs from failedIosSha -> iosChanged=false
+      const healthyWebResult = await detectIosChanges({
+        cwd: repoDir,
+        env: {
+          GITHUB_EVENT_NAME: 'push',
+          GITHUB_TOKEN: 'test-token',
+          GITHUB_REPOSITORY: 'sgerner/turnleaf',
+          GITHUB_REF_NAME: 'master',
+          GITHUB_WORKFLOW_FILE: 'ci.yml',
+          GITHUB_RUN_ID: '302',
+          PUSH_BEFORE_SHA: failedIosSha,
+          HEAD_SHA: webAfterFailedIosSha,
+        },
+        fetchImpl: createPassingPushFetch(failedIosSha, { runId: 300 }),
+        allowFetch: false,
+      });
+      expect(healthyWebResult.iosChanged).toBe(false);
+    } finally {
+      await rm(repoDir, { recursive: true, force: true });
+    }
+  });
+
+  it('returns true on pushes or PRs touching ios/, capacitor.config.ts, .nvmrc, or transitive Capacitor versions', async () => {
     const { repoDir, baseSha } = await initTempGitRepo();
     try {
       await writeRepoFile(repoDir, 'capacitor.config.ts', 'export default { appName: "Test" };\n');
@@ -307,34 +743,61 @@ describe('detectIosChanges git event and diff integration', () => {
       const configSha = git(repoDir, ['rev-parse', 'HEAD']);
 
       expect(
-        detectIosChanges({
-          cwd: repoDir,
-          env: {
-            GITHUB_EVENT_NAME: 'push',
-            PUSH_BEFORE_SHA: baseSha,
-            HEAD_SHA: configSha,
-          },
-          allowFetch: false,
-        }).iosChanged,
+        (
+          await detectIosChanges({
+            cwd: repoDir,
+            env: {
+              GITHUB_EVENT_NAME: 'push',
+              GITHUB_TOKEN: 'test-token',
+              GITHUB_REPOSITORY: 'sgerner/turnleaf',
+              GITHUB_REF_NAME: 'master',
+              PUSH_BEFORE_SHA: baseSha,
+              HEAD_SHA: configSha,
+            },
+            fetchImpl: createPassingPushFetch(baseSha),
+            allowFetch: false,
+          })
+        ).iosChanged,
       ).toBe(true);
 
       const lock = JSON.parse(await readFile(join(repoDir, 'package-lock.json'), 'utf8'));
-      lock.packages['node_modules/@capacitor/core'].version = '8.6.3';
+      lock.packages['node_modules/tar'].version = '8.0.5';
       await writeRepoFile(repoDir, 'package-lock.json', JSON.stringify(lock, null, 2));
       git(repoDir, ['add', 'package-lock.json']);
-      git(repoDir, ['commit', '-m', 'bump @capacitor/core in lockfile']);
+      git(repoDir, ['commit', '-m', 'bump transitive tar in lockfile']);
       const lockBumpSha = git(repoDir, ['rev-parse', 'HEAD']);
 
       expect(
-        detectIosChanges({
-          cwd: repoDir,
-          env: {
-            GITHUB_EVENT_NAME: 'push',
-            PUSH_BEFORE_SHA: configSha,
-            HEAD_SHA: lockBumpSha,
-          },
-          allowFetch: false,
-        }).iosChanged,
+        (
+          await detectIosChanges({
+            cwd: repoDir,
+            env: {
+              GITHUB_EVENT_NAME: 'push',
+              GITHUB_TOKEN: 'test-token',
+              GITHUB_REPOSITORY: 'sgerner/turnleaf',
+              GITHUB_REF_NAME: 'master',
+              PUSH_BEFORE_SHA: configSha,
+              HEAD_SHA: lockBumpSha,
+            },
+            fetchImpl: createPassingPushFetch(configSha),
+            allowFetch: false,
+          })
+        ).iosChanged,
+      ).toBe(true);
+
+      await writeRepoFile(repoDir, '.nvmrc', '22.14.0\n');
+      git(repoDir, ['add', '.nvmrc']);
+      git(repoDir, ['commit', '-m', 'pin exact node version']);
+      const nvmrcSha = git(repoDir, ['rev-parse', 'HEAD']);
+
+      expect(
+        (
+          await detectIosChanges({
+            cwd: repoDir,
+            argv: ['--base', lockBumpSha, '--head', nvmrcSha],
+            allowFetch: false,
+          })
+        ).iosChanged,
       ).toBe(true);
     } finally {
       await rm(repoDir, { recursive: true, force: true });

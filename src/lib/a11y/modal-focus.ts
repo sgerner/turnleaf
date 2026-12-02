@@ -219,7 +219,11 @@ export function focusModal(
   });
 }
 
-export function restoreFocus(element: HTMLElement | null, fallback?: HTMLElement | null): void {
+export function restoreFocus(
+  element: HTMLElement | null,
+  fallback?: HTMLElement | null,
+  options?: { useDefaultFallback?: boolean },
+): void {
   const activeModal = getTopmostActiveModal();
   if (
     canRestoreFocusTarget(element) &&
@@ -249,7 +253,9 @@ export function restoreFocus(element: HTMLElement | null, fallback?: HTMLElement
     if (focusElement(cardActions)) return;
   }
 
-  focusElement(resolveDefaultFallback());
+  if (options?.useDefaultFallback !== false) {
+    focusElement(resolveDefaultFallback());
+  }
 }
 
 export function restoreModalFocus(

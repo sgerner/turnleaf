@@ -3,6 +3,7 @@
   import { fade, fly } from 'svelte/transition';
   import {
     activeElement,
+    hasLostFocus,
     modalFocusTrap,
     restoreFocus,
     trapModalKeydown,
@@ -13,6 +14,8 @@
     labelledBy,
     describedBy = undefined,
     role = 'dialog',
+    opener: explicitOpener = undefined,
+    inert = false,
     maxWidthClass = 'max-w-md',
     panelClass = 'p-4 sm:p-6',
     backdropClass = 'z-40 bg-black/50',
@@ -24,6 +27,8 @@
     labelledBy: string;
     describedBy?: string | undefined;
     role?: 'dialog' | 'alertdialog';
+    opener?: HTMLElement | null | undefined;
+    inert?: boolean | undefined;
     maxWidthClass?: string;
     panelClass?: string;
     backdropClass?: string;
@@ -37,8 +42,15 @@
   let wasOpen = false;
 
   $effect.pre(() => {
-    if (open && !wasOpen) {
-      opener = activeElement();
+    if (open) {
+      if (dialogElement) {
+        dialogElement.inert = false;
+      }
+      if (!wasOpen) {
+        opener = explicitOpener !== undefined ? explicitOpener : activeElement();
+      }
+    } else if (wasOpen && dialogElement) {
+      dialogElement.inert = true;
     }
   });
 
@@ -51,8 +63,11 @@
       opener = null;
       untrack(() => {
         void tick().then(() => {
-          restoreFocus(previousOpener);
+          restoreFocus(previousOpener, undefined, { useDefaultFallback: !onAfterClose });
           onAfterClose?.();
+          if (hasLostFocus()) {
+            restoreFocus(null);
+          }
         });
       });
     }
@@ -67,6 +82,7 @@
   <div
     class="fixed inset-0 grid place-items-center overflow-y-auto p-4 {backdropClass}"
     role="presentation"
+    inert={inert || !open}
     transition:fade
     onclick={(event) => event.target === event.currentTarget && onClose()}
   >
