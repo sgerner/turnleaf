@@ -360,61 +360,61 @@
         onOverlayActiveChange={(active) => (stageOverlayActive = active)}
       />
     {:else if startupError}
-      <div
-        class="alert preset-tonal-error mx-4 mt-6 flex max-w-lg flex-col gap-3 sm:mx-auto"
-        role="alert"
-      >
-        <label class="label max-w-xs" for="startup-language">
-          <span class="text-xs uppercase tracking-wider text-surface-800-200">
-            {t('settings.languageTitle')}
-          </span>
-          <select
-            id="startup-language"
-            class="select preset-tonal-surface mt-1"
-            value={getLocalePreference()}
-            onchange={(event) => void updateStartupLocale(event)}
-          >
-            <option value="system">{t('settings.languageSystemDefault')}</option>
-            {#each SUPPORTED_LOCALES as option (option.code)}
-              <option value={option.code}>{option.nativeName}</option>
-            {/each}
-          </select>
-        </label>
-        <p class="break-words">{startupError}</p>
-        <div class="flex flex-wrap gap-2">
-          <button
-            class="btn btn-sm btn-multiline min-h-11 preset-filled-error-500 !text-sm"
-            type="button"
-            onclick={() => void loadLocalData()}
-            disabled={repairing}
-          >
-            {t('common.retry')}
-          </button>
-          {#if server}
-            <button
-              class="btn btn-sm btn-multiline min-h-11 preset-tonal-surface !text-sm"
-              type="button"
-              onclick={() => (startupError = '')}
+      <main class="px-4 pb-6 pt-[max(1.5rem,env(safe-area-inset-top))]">
+        <div class="alert preset-tonal-error mx-auto flex max-w-lg flex-col gap-3">
+          <h1 class="break-words font-serif text-xl">{t('app.startupErrorTitle')}</h1>
+          <label class="label max-w-xs" for="startup-language">
+            <span class="text-xs uppercase tracking-wider text-surface-800-200">
+              {t('settings.languageTitle')}
+            </span>
+            <select
+              id="startup-language"
+              class="select preset-tonal-surface mt-1"
+              value={getLocalePreference()}
+              onchange={(event) => void updateStartupLocale(event)}
             >
-              {t('app.enterAuthKey')}
-            </button>
-          {:else}
+              <option value="system">{t('settings.languageSystemDefault')}</option>
+              {#each SUPPORTED_LOCALES as option (option.code)}
+                <option value={option.code}>{option.nativeName}</option>
+              {/each}
+            </select>
+          </label>
+          <p class="break-words" role="alert">{startupError}</p>
+          <div class="flex flex-wrap gap-2">
             <button
-              class="btn btn-sm btn-multiline min-h-11 preset-tonal-error !text-sm"
+              class="btn btn-sm btn-multiline min-h-11 preset-filled-error-500 !text-sm"
               type="button"
+              onclick={() => void loadLocalData()}
               disabled={repairing}
-              onclick={() => {
-                if (window.confirm(t('app.resetLocalDataConfirm'))) {
-                  void repairLocalData();
-                }
-              }}
             >
-              {repairing ? t('app.resetting') : t('app.resetLocalData')}
+              {t('common.retry')}
             </button>
-          {/if}
+            {#if server}
+              <button
+                class="btn btn-sm btn-multiline min-h-11 preset-tonal-surface !text-sm"
+                type="button"
+                onclick={() => (startupError = '')}
+              >
+                {t('app.enterAuthKey')}
+              </button>
+            {:else}
+              <button
+                class="btn btn-sm btn-multiline min-h-11 preset-tonal-error !text-sm"
+                type="button"
+                disabled={repairing}
+                onclick={() => {
+                  if (window.confirm(t('app.resetLocalDataConfirm'))) {
+                    void repairLocalData();
+                  }
+                }}
+              >
+                {repairing ? t('app.resetting') : t('app.resetLocalData')}
+              </button>
+            {/if}
+          </div>
+          <DiagnosticsPanel compact kavitaVersion={server?.kavitaVersion} />
         </div>
-        <DiagnosticsPanel compact kavitaVersion={server?.kavitaVersion} />
-      </div>
+      </main>
     {:else}
       <Onboarding
         savedServer={server}
