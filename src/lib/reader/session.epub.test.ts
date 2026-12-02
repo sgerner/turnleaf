@@ -46,7 +46,10 @@ import {
   resolveReaderTapZone,
   sanitizeEpubDocument,
   syncDocumentWritingMode,
+  type ReaderSelection,
 } from './session';
+
+const PASSAGE_BLOCK_SELECTOR = 'p, li, blockquote, pre, h1, h2, h3, h4, h5, h6, dt, dd, figcaption';
 
 const {
   book: mockBook,
@@ -833,6 +836,420 @@ describe('ReaderSession', () => {
     });
 
     expect(session.getVisiblePassages()).toEqual([]);
+    session.destroy();
+  });
+
+  it('bounds visible passage discovery to the active viewport without selector queries across nested, multi-column, and XHTML chapters', async () => {
+    const session = new ReaderSession('book.epub');
+    const viewport = document.createElement('div');
+    const container = document.createElement('div');
+    container.className = 'epub-container';
+    const frame = document.createElement('iframe');
+    container.append(frame);
+    viewport.append(container);
+    vi.spyOn(viewport, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 300, 400));
+    vi.spyOn(container, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 300, 400));
+    vi.spyOn(frame, 'getBoundingClientRect').mockReturnValue(new DOMRect(-3000, 0, 9000, 400));
+
+    await session.open(viewport, null, null, null, defaultAppearance, vi.fn(), vi.fn());
+    const prepareContents = mockRendition.hooks.content.register.mock.calls[0]?.[0];
+    const relocated = getRenditionListener('relocated');
+
+    const doc = document.implementation.createHTMLDocument('large-chapter');
+    const section = doc.createElement('section');
+    doc.body.append(section);
+
+    let clientRectCalls = 0;
+    const mockBlockGeometry = (
+      element: Element,
+      bounding: DOMRect,
+      clientRects: DOMRect[] = [bounding],
+    ) => {
+      vi.spyOn(element, 'getBoundingClientRect').mockReturnValue(bounding);
+      vi.spyOn(element, 'getClientRects').mockImplementation(() => {
+        clientRectCalls += 1;
+        return clientRects as unknown as DOMRectList;
+      });
+    };
+
+    // 120 paragraphs across columns 0..29 (4 per 300px column); active viewport is column 10 (x: 3000..3300).
+    for (let index = 0; index < 120; index += 1) {
+      const col = Math.floor(index / 4);
+      const row = index % 4;
+      const x = col * 300 + 20;
+      const y = row * 80 + 20;
+
+      if (index === 40) {
+        // Multi-column paragraph starting on previous page (col 9) and ending on active page (col 10)
+        const splitP = doc.createElement('p');
+        splitP.textContent = 'Split multi-column passage';
+        mockBlockGeometry(splitP, new DOMRect(2720, 20, 560, 360), [
+          new DOMRect(2720, 320, 260, 60),
+          new DOMRect(3020, 20, 260, 40),
+        ]);
+        section.append(splitP);
+        continue;
+      }
+
+      if (index === 41) {
+        // Nested blockquote > p + leaf blockquote inside a zero-area display:contents wrapper
+        const zeroAreaWrapper = doc.createElement('div');
+        vi.spyOn(zeroAreaWrapper, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 0, 0));
+        const quote = doc.createElement('blockquote');
+        vi.spyOn(quote, 'getBoundingClientRect').mockReturnValue(new DOMRect(3020, 80, 260, 110));
+        const nestedP = doc.createElement('p');
+        nestedP.textContent = 'Nested quote paragraph';
+        mockBlockGeometry(nestedP, new DOMRect(3024, 84, 250, 40));
+        quote.append(nestedP);
+
+        const leafQuote = doc.createElement('blockquote');
+        leafQuote.innerHTML = '<em>Leaf blockquote text</em>';
+        mockBlockGeometry(leafQuote, new DOMRect(3024, 134, 250, 40));
+
+        const hiddenP = doc.createElement('p');
+        hiddenP.textContent = 'Hidden display-none passage';
+        mockBlockGeometry(hiddenP, new DOMRect(0, 0, 0, 0), []);
+
+        zeroAreaWrapper.append(quote, leafQuote, hiddenP);
+        section.append(zeroAreaWrapper);
+        continue;
+      }
+
+      if (index === 42) {
+        // Nested list where outer <li> contains inner <ul><li>
+        const list = doc.createElement('ul');
+        vi.spyOn(list, 'getBoundingClientRect').mockReturnValue(new DOMRect(3020, 190, 260, 70));
+        const outerLi = doc.createElement('li');
+        outerLi.textContent = 'Outer list heading ';
+        vi.spyOn(outerLi, 'getBoundingClientRect').mockReturnValue(new DOMRect(3020, 190, 260, 70));
+        const innerUl = doc.createElement('ul');
+        const innerLi = doc.createElement('li');
+        innerLi.textContent = 'Nested list leaf item';
+        mockBlockGeometry(innerLi, new DOMRect(3040, 215, 240, 35));
+        innerUl.append(innerLi);
+        outerLi.append(innerUl);
+        list.append(outerLi);
+        section.append(list);
+        continue;
+      }
+
+      if (index === 44) {
+        // Floated figure in column 11 whose caption floats back into active column 10 within 1-page margin
+        const figure = doc.createElement('figure');
+        vi.spyOn(figure, 'getBoundingClientRect').mockReturnValue(new DOMRect(3250, 280, 320, 60));
+        const caption = doc.createElement('figcaption');
+        caption.textContent = 'Floated figure caption';
+        mockBlockGeometry(caption, new DOMRect(3250, 280, 200, 40));
+        figure.append(caption);
+        section.append(figure);
+        continue;
+      }
+
+      const p = doc.createElement('p');
+      p.textContent = `Paragraph ${index}`;
+      mockBlockGeometry(p, new DOMRect(x, y, 260, 50));
+      section.append(p);
+    }
+
+    vi.spyOn(section, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 9000, 400));
+
+    await prepareContents({
+      window: { frameElement: frame },
+      document: doc,
+      sectionIndex: 0,
+      cfiFromRange: (range: Range) => `cfi:${range.toString().trim()}`,
+    });
+    relocated({
+      start: {
+        href: 'first.xhtml',
+        index: 0,
+        cfi: 'epubcfi(/6/2!/4/2/1:0)',
+        displayed: { page: 11, total: 30 },
+      },
+    });
+
+    const docQsaSpy = vi.spyOn(doc, 'querySelectorAll');
+    const bodyQsaSpy = vi.spyOn(doc.body, 'querySelectorAll');
+    const elementQsSpy = vi.spyOn(
+      doc.defaultView?.Element.prototype ?? Element.prototype,
+      'querySelector',
+    );
+    clientRectCalls = 0;
+
+    expect(session.getVisiblePassages()).toEqual([
+      { cfi: 'cfi:Split multi-column passage', text: 'Split multi-column passage' },
+      { cfi: 'cfi:Nested quote paragraph', text: 'Nested quote paragraph' },
+      { cfi: 'cfi:Leaf blockquote text', text: 'Leaf blockquote text' },
+      { cfi: 'cfi:Nested list leaf item', text: 'Nested list leaf item' },
+      { cfi: 'cfi:Paragraph 43', text: 'Paragraph 43' },
+      { cfi: 'cfi:Floated figure caption', text: 'Floated figure caption' },
+    ]);
+    expect(docQsaSpy).not.toHaveBeenCalled();
+    expect(bodyQsaSpy).not.toHaveBeenCalled();
+    expect(elementQsSpy).not.toHaveBeenCalledWith(PASSAGE_BLOCK_SELECTOR);
+    expect(clientRectCalls).toBe(7);
+
+    elementQsSpy.mockRestore();
+
+    // Verify XHTML namespace tags (application/xhtml+xml) work identically without selector queries.
+    const xhtmlDoc = new DOMParser().parseFromString(
+      '<html xmlns="http://www.w3.org/1999/xhtml"><body><dl><dt>Term</dt><dd><p>XHTML definition</p></dd></dl><pre>Code sample</pre></body></html>',
+      'application/xhtml+xml',
+    );
+    const dt = xhtmlDoc.getElementsByTagName('dt')[0]!;
+    const ddP = xhtmlDoc.getElementsByTagName('p')[0]!;
+    const pre = xhtmlDoc.getElementsByTagName('pre')[0]!;
+    vi.spyOn(frame, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 300, 400));
+    mockBlockGeometry(dt, new DOMRect(20, 20, 240, 30));
+    mockBlockGeometry(ddP, new DOMRect(20, 60, 240, 40));
+    mockBlockGeometry(pre, new DOMRect(340, 20, 240, 60));
+
+    mockRendition.getContents.mockReturnValue([
+      {
+        window: { frameElement: frame },
+        document: xhtmlDoc,
+        sectionIndex: 0,
+        cfiFromRange: (range: Range) => `cfi:${range.toString().trim()}`,
+      } as unknown as Contents,
+    ]);
+    const xhtmlQsSpy = vi.spyOn(Element.prototype, 'querySelector');
+    expect(session.getVisiblePassages()).toEqual([
+      { cfi: 'cfi:Term', text: 'Term' },
+      { cfi: 'cfi:XHTML definition', text: 'XHTML definition' },
+    ]);
+    expect(xhtmlQsSpy).not.toHaveBeenCalledWith(PASSAGE_BLOCK_SELECTOR);
+    xhtmlQsSpy.mockRestore();
+
+    session.destroy();
+  });
+
+  it('includes visible grid items after offscreen DOM siblings', async () => {
+    const session = new ReaderSession('book.epub');
+    const viewport = document.createElement('div');
+    const container = document.createElement('div');
+    container.className = 'epub-container';
+    const frame = document.createElement('iframe');
+    container.append(frame);
+    viewport.append(container);
+    vi.spyOn(viewport, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 300, 400));
+    vi.spyOn(container, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 300, 400));
+    vi.spyOn(frame, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 300, 400));
+
+    await session.open(viewport, null, null, null, defaultAppearance, vi.fn(), vi.fn());
+    const prepareContents = mockRendition.hooks.content.register.mock.calls[0]?.[0];
+    const relocated = getRenditionListener('relocated');
+    const doc = document.implementation.createHTMLDocument('reordered-grid');
+    const grid = doc.createElement('div');
+    // Grid order can place a later DOM sibling in the active viewport.
+    grid.style.display = 'grid';
+    let clientRectCalls = 0;
+
+    for (let index = 0; index < 40; index += 1) {
+      const block = doc.createElement('p');
+      block.textContent = `Grid passage ${index}`;
+      block.style.order = String(index === 5 ? -1 : index);
+      const rect =
+        index === 0 || index === 5
+          ? new DOMRect(20, 40, 240, 30)
+          : new DOMRect(index === 39 ? 6000 : 600, 40, 240, 30);
+      vi.spyOn(block, 'getBoundingClientRect').mockReturnValue(rect);
+      vi.spyOn(block, 'getClientRects').mockImplementation(() => {
+        clientRectCalls += 1;
+        return [rect] as unknown as DOMRectList;
+      });
+      grid.append(block);
+    }
+    doc.body.append(grid);
+
+    await prepareContents({
+      window: { frameElement: frame },
+      document: doc,
+      sectionIndex: 0,
+      cfiFromRange: (range: Range) => `cfi:${range.toString().trim()}`,
+    });
+    relocated({
+      start: {
+        href: 'first.xhtml',
+        index: 0,
+        cfi: 'epubcfi(/6/2!/4/2/1:0)',
+        displayed: { page: 1, total: 1 },
+      },
+    });
+
+    const qsaSpy = vi.spyOn(doc.body, 'querySelectorAll');
+    const qsSpy = vi.spyOn(
+      doc.defaultView?.Element.prototype ?? Element.prototype,
+      'querySelector',
+    );
+    expect(session.getVisiblePassages()).toEqual([
+      { cfi: 'cfi:Grid passage 0', text: 'Grid passage 0' },
+      { cfi: 'cfi:Grid passage 5', text: 'Grid passage 5' },
+    ]);
+    expect(clientRectCalls).toBe(2);
+    expect(qsaSpy).not.toHaveBeenCalled();
+    expect(qsSpy).not.toHaveBeenCalledWith(PASSAGE_BLOCK_SELECTOR);
+    qsaSpy.mockRestore();
+    qsSpy.mockRestore();
+
+    session.destroy();
+  });
+
+  it('collects visible passages in RTL, vertical, and fallback layouts without selector queries', async () => {
+    const session = new ReaderSession('book.epub');
+    const viewport = document.createElement('div');
+    const container = document.createElement('div');
+    container.className = 'epub-container';
+    const frame = document.createElement('iframe');
+    container.append(frame);
+    viewport.append(container);
+    vi.spyOn(viewport, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 300, 400));
+    vi.spyOn(container, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 300, 400));
+
+    await session.open(viewport, null, null, null, defaultAppearance, vi.fn(), vi.fn());
+    const relocated = getRenditionListener('relocated');
+
+    const runLayoutScenario = (
+      mode: 'rtl' | 'vertical-rl' | 'vertical-lr' | 'vertical-scroll' | 'jsdom-zero-bbox',
+    ) => {
+      const doc = document.implementation.createHTMLDocument(mode);
+      let clientRectCalls = 0;
+
+      if (mode === 'rtl') {
+        // 80 paragraphs across 20 RTL columns (col 0 at x=5700..6000, col 19 at x=0..300); active col 8 at x=3300..3600
+        vi.spyOn(frame, 'getBoundingClientRect').mockReturnValue(new DOMRect(-3300, 0, 6000, 400));
+      } else if (mode === 'vertical-rl') {
+        // 80 vertical columns progressing right-to-left (width 50px each, x=3950 down to 0); active window x=1800..2100
+        vi.spyOn(frame, 'getBoundingClientRect').mockReturnValue(new DOMRect(-1800, 0, 4000, 400));
+      } else if (mode === 'vertical-lr') {
+        // 80 vertical columns progressing left-to-right (width 50px each, x=0..3950); active window x=1800..2100
+        vi.spyOn(frame, 'getBoundingClientRect').mockReturnValue(new DOMRect(-1800, 0, 4000, 400));
+      } else if (mode === 'vertical-scroll') {
+        // 80 paragraphs stacked vertically (height 100px each, y=0..7900); active window y=2000..2400
+        vi.spyOn(frame, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, -2000, 300, 8000));
+      } else {
+        vi.spyOn(frame, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 300, 400));
+      }
+
+      const expected: ReaderSelection[] = [];
+      for (let index = 0; index < 80; index += 1) {
+        const block = doc.createElement(index % 10 === 0 ? 'h2' : 'p');
+        const label = `${mode} block ${index}`;
+        block.textContent = label;
+
+        let rect: DOMRect;
+        if (mode === 'rtl') {
+          const col = Math.floor(index / 4);
+          const row = index % 4;
+          const x = (19 - col) * 300 + 20;
+          rect = new DOMRect(x, row * 80 + 20, 260, 50);
+          if (col === 8) expected.push({ cfi: `cfi:${label}`, text: label });
+        } else if (mode === 'vertical-rl') {
+          const x = (79 - index) * 50 + 5;
+          rect = new DOMRect(x, 20, 40, 360);
+          if (x + 40 > 1800.5 && x < 2099.5) expected.push({ cfi: `cfi:${label}`, text: label });
+        } else if (mode === 'vertical-lr') {
+          const x = index * 50 + 5;
+          rect = new DOMRect(x, 20, 40, 360);
+          if (x + 40 > 1800.5 && x < 2099.5) expected.push({ cfi: `cfi:${label}`, text: label });
+        } else if (mode === 'vertical-scroll') {
+          const y = index * 100 + 10;
+          rect = new DOMRect(20, y, 260, 80);
+          if (y + 80 > 2000.5 && y < 2399.5) expected.push({ cfi: `cfi:${label}`, text: label });
+        } else {
+          // Unmocked 0x0 getBoundingClientRect with mocked getClientRects
+          const visible = index === 52 || index === 53;
+          rect = visible ? new DOMRect(20, 40, 240, 40) : new DOMRect(600, 40, 240, 40);
+          if (visible) expected.push({ cfi: `cfi:${label}`, text: label });
+        }
+
+        if (mode !== 'jsdom-zero-bbox') {
+          vi.spyOn(block, 'getBoundingClientRect').mockReturnValue(rect);
+        }
+        vi.spyOn(block, 'getClientRects').mockImplementation(() => {
+          clientRectCalls += 1;
+          return [rect] as unknown as DOMRectList;
+        });
+        doc.body.append(block);
+      }
+
+      mockRendition.getContents.mockReturnValue([
+        {
+          window: { frameElement: frame },
+          document: doc,
+          sectionIndex: 0,
+          cfiFromRange: (range: Range) => `cfi:${range.toString().trim()}`,
+        } as unknown as Contents,
+      ]);
+      relocated({
+        start: {
+          href: 'first.xhtml',
+          index: 0,
+          cfi: 'epubcfi(/6/2!/4/2/1:0)',
+          displayed: { page: 5, total: 20 },
+        },
+      });
+
+      const qsSpy = vi.spyOn(Element.prototype, 'querySelector');
+      const qsaSpy = vi.spyOn(doc.body, 'querySelectorAll');
+      const actual = session.getVisiblePassages();
+      expect(actual).toEqual(expected);
+      expect(qsSpy).not.toHaveBeenCalledWith(PASSAGE_BLOCK_SELECTOR);
+      expect(qsaSpy).not.toHaveBeenCalled();
+      if (mode !== 'jsdom-zero-bbox') {
+        expect(clientRectCalls).toBe(expected.length);
+      }
+      qsSpy.mockRestore();
+    };
+
+    runLayoutScenario('rtl');
+    runLayoutScenario('vertical-rl');
+    runLayoutScenario('vertical-lr');
+    runLayoutScenario('vertical-scroll');
+    runLayoutScenario('jsdom-zero-bbox');
+
+    // Fallback when metrics === null (viewport width 0) uses pageRange.intersectsNode without querySelector
+    vi.spyOn(viewport, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 0, 0));
+    vi.spyOn(container, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 0, 0));
+    const fallbackDoc = document.implementation.createHTMLDocument('fallback');
+    fallbackDoc.body.innerHTML =
+      '<blockquote><p>First fallback block</p><p>Second fallback block</p></blockquote>';
+    const secondP = fallbackDoc.body.firstElementChild!.firstElementChild!.nextElementSibling!;
+    mockRendition.getContents.mockReturnValue([
+      {
+        window: { frameElement: frame },
+        document: fallbackDoc,
+        sectionIndex: 0,
+        range: () => {
+          const r = fallbackDoc.createRange();
+          r.selectNodeContents(secondP);
+          return r;
+        },
+        cfiFromRange: (range: Range) => `cfi:${range.toString().trim()}`,
+      } as unknown as Contents,
+    ]);
+    relocated({
+      start: {
+        href: 'first.xhtml',
+        index: 0,
+        cfi: 'epubcfi(/6/2!/4/2/4/1:0)',
+        displayed: { page: 2, total: 2 },
+      },
+      end: {
+        href: 'first.xhtml',
+        index: 0,
+        cfi: 'epubcfi(/6/2!/4/2/4/1:21)',
+        displayed: { page: 2, total: 2 },
+      },
+    });
+    const fallbackQsSpy = vi.spyOn(Element.prototype, 'querySelector');
+    const fallbackQsaSpy = vi.spyOn(fallbackDoc.body, 'querySelectorAll');
+    expect(session.getVisiblePassages()).toEqual([
+      { cfi: 'cfi:Second fallback block', text: 'Second fallback block' },
+    ]);
+    expect(fallbackQsSpy).not.toHaveBeenCalledWith(PASSAGE_BLOCK_SELECTOR);
+    expect(fallbackQsaSpy).not.toHaveBeenCalled();
+    fallbackQsSpy.mockRestore();
+
     session.destroy();
   });
 
