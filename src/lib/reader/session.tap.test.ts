@@ -119,11 +119,12 @@ describe('Reader shell and centered viewport tap zones', () => {
   });
 
   it('resolves 10%, 50%, and 90% shell positions to previous, center, and next', () => {
-    const shellRect = new DOMRect(0, 0, 1280, 800);
-    expect(resolveReaderTapZone(1280 * 0.1, shellRect)).toBe('previous');
-    expect(resolveReaderTapZone(1280 * 0.5, shellRect)).toBe('center');
-    expect(resolveReaderTapZone(1280 * 0.9, shellRect)).toBe('next');
-    expect(resolveReaderTapZone(100, new DOMRect(0, 0, 0, 800))).toBeNull();
+    expect(resolveReaderTapZone(0.1, 0.5)).toBe('previous');
+    expect(resolveReaderTapZone(0.5, 0.5)).toBe('center');
+    expect(resolveReaderTapZone(0.9, 0.5)).toBe('next');
+    expect(resolveReaderTapZone(0.5, 0.8)).toBe('next');
+    expect(resolveReaderTapZone(0.1, 0.5, 'rtl')).toBe('next');
+    expect(resolveReaderTapZone(0.9, 0.5, 'rtl')).toBe('previous');
   });
 
   it('resolves EPUB iframe clicks against full .reader-shell width when .reader-viewport is centered', async () => {

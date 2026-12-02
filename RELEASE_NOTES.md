@@ -9,6 +9,8 @@
 - fix(reader): reconcile viewport/CFI reflow, wide-column prose sizing, resource caching, and reader lifecycle teardown
 - fix(reader): merge master and guard concurrent ReaderChrome resize races
 - fix: run reader chrome concurrently and reflow EPUB columns in place
+- fix: scale virtualized EPUB contents rows and preserve dialog focus
+- feat: add reader swipe turns, drag cancellation, and reachable tap zones
 - fix: keep EPUB highlights aligned after reader appearance changes
 - fix: accept valid mimetype layouts and ZIP64 in EPUB validation
 - fix: bypass download queue for locally cached covers
