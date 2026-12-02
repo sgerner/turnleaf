@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { normalizeLibrarySearch } from './library-search';
   import LanguageSelect from './LanguageSelect.svelte';
   import { App } from '@capacitor/app';
   import { Capacitor } from '@capacitor/core';
@@ -927,16 +928,6 @@
       seriesFilter = '';
       void setPreference('librarySeries', '');
     }
-  }
-
-  function normalizeLibrarySearch(value: string): string {
-    return value
-      .normalize('NFKD')
-      .toLowerCase()
-      .replace(/\p{M}/gu, '')
-      .replace(/['’]/g, '')
-      .replace(/[^\p{L}\p{N}]+/gu, ' ')
-      .trim();
   }
 
   function progressOf(book: BookRecord): number {

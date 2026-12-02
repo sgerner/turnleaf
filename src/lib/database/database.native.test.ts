@@ -17,6 +17,7 @@ const mocks = vi.hoisted(() => {
     return [];
   }
   const deleteDatabase = vi.fn(async () => undefined);
+  const isDatabase = vi.fn(async () => ({ result: false }));
   const deleteFile = vi.fn<(options: { path: string; directory?: string }) => Promise<void>>(
     async () => undefined,
   );
@@ -25,6 +26,7 @@ const mocks = vi.hoisted(() => {
   }));
   const db = {
     close: vi.fn(async () => undefined),
+    getUrl: vi.fn(async () => ({ url: 'file:///data/data/app/databases/turnleafSQLite.db' })),
     execute: vi.fn<(statements: string, transaction?: boolean) => Promise<capSQLiteChanges>>(
       async () => ({ changes: { changes: 0 } }),
     ),
@@ -50,6 +52,7 @@ const mocks = vi.hoisted(() => {
     db,
     defaultPragmaRows,
     deleteDatabase,
+    isDatabase,
     deleteFile,
     executeSet,
     getPlatform: () => platform,
@@ -60,6 +63,7 @@ const mocks = vi.hoisted(() => {
       platform = 'android';
       vi.clearAllMocks();
       deleteDatabase.mockImplementation(async () => undefined);
+      isDatabase.mockImplementation(async () => ({ result: false }));
       deleteFile.mockImplementation(async () => undefined);
       executeSet.mockImplementation(async () => ({ changes: { changes: 0 } }));
       db.close.mockImplementation(async () => undefined);
@@ -112,6 +116,7 @@ vi.mock('@capacitor/filesystem', () => ({
 vi.mock('@capacitor-community/sqlite', () => ({
   CapacitorSQLite: {
     deleteDatabase: mocks.deleteDatabase,
+    isDatabase: mocks.isDatabase,
   },
   SQLiteConnection: class {
     constructor() {
@@ -759,6 +764,7 @@ it('drains queued writes and reverts WAL mode before closing and deleting on res
   expect(events).toEqual([
     'write:start',
     'write:done',
+    'query:PRAGMA busy_timeout = 100;',
     'query:PRAGMA wal_checkpoint(TRUNCATE);',
     'query:PRAGMA journal_mode = DELETE;',
     'close',
@@ -771,11 +777,27 @@ it('drains queued writes and reverts WAL mode before closing and deleting on res
 
   await openDatabase();
   mocks.reset();
+  events.length = 0;
   mocks.db.query.mockRejectedValue(new Error('database disk image is malformed'));
+  mocks.db.close.mockImplementationOnce(async () => void events.push('corrupt:close'));
+  mocks.sqlite.closeConnection.mockImplementationOnce(
+    async () => void events.push('corrupt:closeConnection'),
+  );
+  mocks.deleteFile.mockImplementation(
+    async ({ path }) => void events.push(`corrupt:unlink:${path}`),
+  );
   await expect(resetLocalDatabase()).resolves.toBeUndefined();
-  expect(mocks.db.query.mock.calls).toEqual([['PRAGMA wal_checkpoint(TRUNCATE);']]);
-  expect(mocks.db.close).toHaveBeenCalledOnce();
-  expect(mocks.deleteDatabase).toHaveBeenCalledOnce();
+  expect(mocks.db.query.mock.calls).toEqual([['PRAGMA busy_timeout = 100;']]);
+  expect(mocks.deleteDatabase).not.toHaveBeenCalled();
+  expect(events).toEqual([
+    'corrupt:close',
+    'corrupt:closeConnection',
+    'corrupt:unlink:file:///data/data/app/databases/turnleafSQLite.db-wal',
+    'corrupt:unlink:file:///data/data/app/databases/turnleafSQLite.db-shm',
+    'corrupt:unlink:file:///data/data/app/databases/turnleafSQLite.db-journal',
+    'corrupt:unlink:file:///data/data/app/databases/backup-turnleafSQLite.db',
+    'corrupt:unlink:file:///data/data/app/databases/turnleafSQLite.db',
+  ]);
 });
 
 it('waits for native close before deletion and keeps reset retryable when close fails', async () => {
@@ -892,7 +914,10 @@ it('gates concurrent openDatabase, reads, and writes until resetLocalDatabase fi
     0.5,
   );
   await new Promise((resolve) => setTimeout(resolve, 5));
-  expect(events).toEqual(['query:PRAGMA wal_checkpoint(TRUNCATE);']);
+  expect(events).toEqual([
+    'query:PRAGMA busy_timeout = 100;',
+    'query:PRAGMA wal_checkpoint(TRUNCATE);',
+  ]);
 
   checkpoint.release();
   await deleting.entered;
@@ -901,6 +926,7 @@ it('gates concurrent openDatabase, reads, and writes until resetLocalDatabase fi
   await new Promise((resolve) => setTimeout(resolve, 5));
   expect(mocks.db.open).not.toHaveBeenCalled();
   expect(events).toEqual([
+    'query:PRAGMA busy_timeout = 100;',
     'query:PRAGMA wal_checkpoint(TRUNCATE);',
     'query:PRAGMA journal_mode = DELETE;',
     'close',
@@ -915,7 +941,7 @@ it('gates concurrent openDatabase, reads, and writes until resetLocalDatabase fi
   ]);
 
   expect(prefs.get('uiTheme')).toBe('eink');
-  expect(events.slice(4)).toEqual([
+  expect(events.slice(5)).toEqual([
     'deleteDatabase:done',
     'createConnection',
     'open',
@@ -1232,6 +1258,7 @@ it('serializes resetLocalDatabase and new-generation opens/writes through one li
   expect(events).toEqual([
     'old:write:start',
     'old:write:done',
+    'old:query:PRAGMA busy_timeout = 100;',
     'old:query:PRAGMA wal_checkpoint(TRUNCATE);',
     'old:query:PRAGMA journal_mode = DELETE;',
     'old:close',
@@ -1295,7 +1322,7 @@ it('serializes resetLocalDatabase and new-generation opens/writes through one li
       ['uiMode', 'db:uiMode'],
     ]),
   );
-  expect(events.slice(6)).toEqual([
+  expect(events.slice(7)).toEqual([
     'deleteDatabase:done',
     'recreated:createConnection',
     'recreated:open',
@@ -1815,6 +1842,7 @@ it('keeps deferred open continuations isolated across reset without mutating the
   expect(mocks.deleteDatabase).toHaveBeenCalledOnce();
   expect(mocks.sqlite.createConnection).not.toHaveBeenCalled();
   expect(mocks.db.query.mock.calls.map(([sql]) => sql)).toEqual([
+    'PRAGMA busy_timeout = 100;',
     'PRAGMA wal_checkpoint(TRUNCATE);',
     'PRAGMA journal_mode = DELETE;',
   ]);
@@ -2697,5 +2725,6 @@ it('verifies checkpoint busy status, refused journal_mode transitions, missing n
     [{ path: 'turnleafSQLite.db-wal', directory: 'DOCUMENTS' }],
     [{ path: 'turnleafSQLite.db-shm', directory: 'DOCUMENTS' }],
     [{ path: 'turnleafSQLite.db-journal', directory: 'DOCUMENTS' }],
+    [{ path: 'backup-turnleafSQLite.db', directory: 'DOCUMENTS' }],
   ]);
 });
