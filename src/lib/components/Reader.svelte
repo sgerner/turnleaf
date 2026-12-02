@@ -239,6 +239,7 @@
   let selectedTextGroup = $state<HTMLElement | null>(null);
   let visiblePassages = $state<ReaderSelection[]>([]);
   let selectedPassageIndex = $state(0);
+  let visiblePassagesStale = false;
   let selectedPassage = $state<ReaderSelection | null>(null);
   let annotationMessage = $state('');
   let editingAnnotationId = $state<string | null>(null);
@@ -306,6 +307,8 @@
   let appearance = $state<Appearance>({ ...defaultAppearance });
   let location = $state<ReaderLocation | null>(null);
   let linkReturnTarget = $state<ReaderLinkReturnTarget | null>(null);
+  let linkReturnRevision = 0;
+  let activeReturnRevision = 0;
   let pendingSyncLocation = $state<SyncedLocation | null>(null);
   let readerConfirm = $state<ReaderConfirmation | null>(null);
   let error = $state('');
@@ -466,12 +469,24 @@
         }
         location = next;
         readingDirection = nextSession.readingDirection?.() ?? 'ltr';
-        if (annotationsVisible) refreshVisiblePassages();
+        if (annotationsVisible) {
+          if (selectedText !== null) {
+            visiblePassages = [];
+            selectedPassageIndex = 0;
+            visiblePassagesStale = true;
+          } else {
+            refreshVisiblePassages();
+          }
+        }
         updateDocumentTitle();
         if (origin === 'link') {
+          linkReturnRevision += 1;
           navigationGeneration += 1;
           linkReturnTarget = returnTarget ?? null;
         } else if (origin === 'navigation') {
+          if (activeReturnRevision === 0) {
+            linkReturnRevision += 1;
+          }
           linkReturnTarget = null;
         }
         if (origin === 'navigation' || origin === 'link' || origin === 'search') {
@@ -479,7 +494,12 @@
         }
         if (origin === 'navigation' || origin === 'link') {
           onRelocated(next);
-          locationHistory = recordLocation(locationHistory, next);
+          locationHistory = recordLocation(
+            locationHistory,
+            next,
+            undefined,
+            t('reader.bookmarks.currentPage'),
+          );
           queuePreference(preferenceKeys.history, serializeLocations(locationHistory));
           if (origin === 'link') showControls();
         }
@@ -614,6 +634,7 @@
     retryingReader = true;
     try {
       await onRetryDownload();
+      await tick();
       if (destroyed) return;
       error = '';
       await enableNativeReaderChrome();
@@ -964,6 +985,7 @@
   }
 
   function refreshVisiblePassages(): void {
+    visiblePassagesStale = false;
     const nextPassages = session?.getVisiblePassages() ?? [];
     visiblePassages = nextPassages;
     if (nextPassages.length === 0) {
@@ -1006,7 +1028,10 @@
   }
 
   function restoreViewportFrameFocus(): void {
-    void tick().then(() => viewport?.querySelector<HTMLElement>('iframe')?.focus());
+    void tick().then(() => {
+      const frame = viewport?.querySelector<HTMLElement>('iframe') ?? null;
+      restoreFocus(frame, readerToolbar ?? topRevealButton);
+    });
   }
 
   function openAnnotations(focusAnnotationId?: string): void {
@@ -1014,7 +1039,13 @@
     controlsVisible = true;
     pauseChromeHide();
     annotationsOpener = activeElement();
-    refreshVisiblePassages();
+    if (selectedText !== null) {
+      visiblePassages = [];
+      selectedPassageIndex = 0;
+      visiblePassagesStale = true;
+    } else {
+      refreshVisiblePassages();
+    }
     annotationMessage = '';
     resetTocDialogState();
     annotationsPanelGeneration += 1;
@@ -1048,6 +1079,7 @@
     }
     visiblePassages = [];
     selectedPassageIndex = 0;
+    visiblePassagesStale = false;
     annotationMessage = '';
     annotationLimitMessage = '';
     exportFallback = '';
@@ -1118,6 +1150,7 @@
     }
     visiblePassages = [];
     selectedPassageIndex = 0;
+    visiblePassagesStale = false;
     annotationMessage = '';
     annotationLimitMessage = '';
     exportFallback = '';
@@ -1175,11 +1208,21 @@
     else showFooter();
   }
 
-  const tocIndex = $derived(indexToc(toc, spineHrefs));
+  function localizedSectionFallback(spineIndex: number): string {
+    return t('reader.sectionFallback', { index: spineIndex + 1 });
+  }
+
+  const tocIndex = $derived(indexToc(toc, spineHrefs, localizedSectionFallback));
   const tocRows = $derived(tocIndex.items);
   const tocVirtualized = $derived(tocRows.length > TOC_VIRTUALIZATION_THRESHOLD);
   const renderedTocIndices = $derived(
     tocVirtualized ? getRenderedTocIndices(tocRows.length, tocVirtualWindow, focusedTocIndex) : [],
+  );
+  const decimalFormatter = $derived(
+    new Intl.NumberFormat(getResolvedLocale(), {
+      minimumFractionDigits: 1,
+      maximumFractionDigits: 1,
+    }),
   );
   const activeTocIndex = $derived.by(() => {
     if (!location) return -1;
@@ -1204,7 +1247,13 @@
   const activeSectionLabel = $derived(
     location
       ? tocRows[activeTocIndex]?.label.trim() ||
-          sectionLabelForHref(tocIndex.labels, location.href, location.spineIndex, spineHrefs)
+          sectionLabelForHref(
+            tocIndex.labels,
+            location.href,
+            location.spineIndex,
+            spineHrefs,
+            localizedSectionFallback,
+          )
       : t('reader.openingBook'),
   );
 
@@ -1455,6 +1504,7 @@
   ): Promise<void> {
     const activeSession = session;
     if (!activeSession || !tocVisible || hasTopLevelAlert()) return;
+    linkReturnRevision += 1;
     flushPendingAppearance();
     const opener = triggerElement ?? activeElement();
     tocFocusRequestId += 1;
@@ -1577,7 +1627,13 @@
   }
 
   function searchResultSectionLabel(result: ReaderSearchResult): string {
-    return sectionLabelForHref(tocIndex.labels, result.href, result.spineIndex, spineHrefs);
+    return sectionLabelForHref(
+      tocIndex.labels,
+      result.href,
+      result.spineIndex,
+      spineHrefs,
+      localizedSectionFallback,
+    );
   }
 
   function updateDocumentTitle(): void {
@@ -1752,8 +1808,9 @@
   function toggleCurrentBookmark(): void {
     if (!location) return;
     const target = readerLocation(location);
+    const currentPageLabel = t('reader.bookmarks.currentPage');
     const existing = findBookmark(bookmarks, target);
-    if (existing && hasCustomBookmarkLabel(existing)) {
+    if (existing && hasCustomBookmarkLabel(existing, currentPageLabel)) {
       pauseChromeHide();
       selectionMessage = '';
       bookmarkMessage = '';
@@ -1766,7 +1823,7 @@
       return;
     }
     const wasBookmarked = existing !== null;
-    const next = toggleBookmark(bookmarks, target);
+    const next = toggleBookmark(bookmarks, target, undefined, currentPageLabel);
     if (!wasBookmarked && !findBookmark(next, target)) {
       bookmarkLimitMessage = bookmarkLimitText();
       showControls();
@@ -1947,6 +2004,9 @@
     const unmountedSelection = annotationsVisible && selectedText !== null;
     annotationDraft = '';
     selectedText = null;
+    if (unmountedSelection && visiblePassagesStale) {
+      refreshVisiblePassages();
+    }
     selectedPassage = visiblePassages[selectedPassageIndex] ?? visiblePassages[0] ?? null;
     annotationMessage = hadNote
       ? t('reader.annotations.highlightAndNoteSaved')
@@ -2062,6 +2122,7 @@
   async function openAnnotationLocation(annotation: StoredAnnotation): Promise<void> {
     const reader = session;
     if (!reader) return;
+    linkReturnRevision += 1;
     awaitingPostDisplayRelocation = false;
     flushPendingAppearance();
     const opener = activeElement();
@@ -2127,9 +2188,11 @@
     exportMessage = '';
     exportFallback = '';
     exporting = true;
+    const cleanExportTitle = title.replace(/\s+/g, ' ').trim() || 'Book';
     const markdown = annotationsMarkdown(title, annotations, {
       locale: getResolvedLocale(),
       defaultChapter: t('reader.annotations.savedTitle'),
+      heading: t('reader.annotations.markdownHeading', { title: cleanExportTitle }),
     });
     const name = title.replace(/[^a-z0-9]+/gi, '-').replace(/^-|-$/g, '') || 'book';
     try {
@@ -2327,6 +2390,7 @@
     searchError = '';
 
     const reader = session;
+    linkReturnRevision += 1;
     const attempt = ++navigationGeneration;
     const normalized = normalizeReaderSearchQuery(trimmed);
     const stayedOnMatchPage =
@@ -2490,6 +2554,7 @@
     const query = (activeSearchQuery || searchQuery).trim();
     const reader = session;
     if (!reader || !query) return;
+    linkReturnRevision += 1;
     const attempt = ++navigationGeneration;
     awaitingPostDisplayRelocation = false;
     searchController?.abort();
@@ -2579,6 +2644,7 @@
     searchStepping = false;
     flushPendingAppearance();
     const candidateReturn = captureSearchReturnTarget();
+    linkReturnRevision += 1;
     const attempt = ++navigationGeneration;
     awaitingPostDisplayRelocation = false;
     searchError = '';
@@ -2636,6 +2702,7 @@
       closeSearchMatchBar();
       return;
     }
+    linkReturnRevision += 1;
     flushPendingAppearance();
     const opener = activeElement();
     const target = searchReturnTarget;
@@ -2669,6 +2736,7 @@
   async function returnToLocation(saved: StoredReaderLocation): Promise<void> {
     const reader = session;
     if (!reader) return;
+    linkReturnRevision += 1;
     flushPendingAppearance();
     const opener = activeElement();
     const attempt = ++navigationGeneration;
@@ -2699,29 +2767,52 @@
     const opener = activeElement();
     const restoreLink = opener === returnToLinkButton;
     const target = linkReturnTarget;
+    const revision = ++linkReturnRevision;
+    activeReturnRevision = revision;
     const attempt = ++navigationGeneration;
     try {
       const restored = await reader.displayCfi(target.cfi);
-      if (!isCurrentNavigationAttempt(reader, attempt)) return;
+      if (!isCurrentNavigationAttempt(reader, attempt) || linkReturnRevision !== revision) return;
       if (!restored) {
         if (!target.href) {
           openReaderError(t('reader.error.linkLocationUnavailable'), opener, restoreLink);
           return;
         }
         await reader.display(target.href);
-        if (!isCurrentNavigationAttempt(reader, attempt)) return;
+        if (!isCurrentNavigationAttempt(reader, attempt) || linkReturnRevision !== revision) return;
       }
       linkReturnTarget = null;
       showControls();
+      await tick();
+      const canFocusReturnTarget = () =>
+        isCurrentNavigationAttempt(reader, attempt) &&
+        !hasOpenReaderPanel() &&
+        linkReturnRevision === revision &&
+        linkReturnTarget === null;
+      if (!canFocusReturnTarget()) return;
+      const focusedOrigin =
+        (await reader.focusLinkReturnTarget?.(target, canFocusReturnTarget)) ?? false;
+      if (!canFocusReturnTarget()) return;
+      if (!focusedOrigin) {
+        const frame = viewport?.querySelector<HTMLElement>('iframe') ?? null;
+        if (!frame || document.activeElement !== frame) {
+          restoreFocus(frame, readerToolbar ?? topRevealButton);
+        }
+      }
     } catch {
-      if (!isCurrentNavigationAttempt(reader, attempt)) return;
+      if (!isCurrentNavigationAttempt(reader, attempt) || linkReturnRevision !== revision) return;
       openReaderError(t('reader.error.linkLocationUnavailable'), opener, restoreLink);
+    } finally {
+      if (activeReturnRevision === revision) {
+        activeReturnRevision = 0;
+      }
     }
   }
 
   async function turn(direction: 'next' | 'previous'): Promise<void> {
     const reader = session;
     if (!reader || Boolean(error)) return;
+    linkReturnRevision += 1;
     awaitingPostDisplayRelocation = false;
     if (turnInFlight) {
       queuedTurnDirection = direction;
@@ -2808,6 +2899,7 @@
     progress: { xpath: string | null; percentage: number | null },
     attempt: number,
   ): Promise<void> {
+    linkReturnRevision += 1;
     awaitingPostDisplayRelocation = false;
     if (progress.xpath) {
       const restored = await reader.displayServerLocation(progress.xpath);
@@ -3894,13 +3986,13 @@
           <label class="label mt-4">
             <span class="label-text">
               {t('reader.appearance.lineHeight')}:
-              <span aria-hidden="true">{appearance.lineHeight.toFixed(1)}</span>
+              <span aria-hidden="true">{decimalFormatter.format(appearance.lineHeight)}</span>
             </span>
             <input
               class="range"
               type="range"
               aria-label={t('reader.appearance.lineHeight')}
-              aria-valuetext={appearance.lineHeight.toFixed(1)}
+              aria-valuetext={decimalFormatter.format(appearance.lineHeight)}
               min="1.2"
               max="2"
               step="0.1"
@@ -3957,14 +4049,14 @@
           <label class="label mt-4">
             <span class="label-text">
               {t('reader.appearance.paragraphSpacing')}:
-              <span aria-hidden="true">{appearance.paragraphSpacing.toFixed(1)}</span>
+              <span aria-hidden="true">{decimalFormatter.format(appearance.paragraphSpacing)}</span>
             </span>
             <input
               class="range"
               type="range"
               aria-label={t('reader.appearance.paragraphSpacing')}
               aria-valuetext={t('reader.appearance.em', {
-                value: appearance.paragraphSpacing.toFixed(1),
+                value: decimalFormatter.format(appearance.paragraphSpacing),
               })}
               min="0"
               max="1.5"
@@ -4500,6 +4592,7 @@
                       visiblePassages[selectedPassageIndex] ?? visiblePassages[0] ?? null;
                     annotationDraft = '';
                     annotationLimitMessage = '';
+                    if (visiblePassagesStale) refreshVisiblePassages();
                     focusReaderTarget(() => annotationsPanel, 'passage-select');
                   }}
                 >
@@ -5280,7 +5373,7 @@
     color: var(--reader-bar-text);
   }
 
-  @container (min-width: 44rem) {
+  @container (min-width: 64rem) {
     .reader-toolbar {
       display: flex;
       flex-wrap: wrap;

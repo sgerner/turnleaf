@@ -7,6 +7,12 @@
 - fix(reader): index visual page order for CFI mapping and drain queued progress writes
 - fix(reader): defer viewport resize across pending page turns
 - fix(reader): optimize pagination hooks, binary-search CFI mapping, and burst turns
+- feat: share the language selector and follow system language changes
+- feat: translate startup and connection errors and reflow localized controls
+- fix: restore focus when opening and returning from EPUB links
+- fix: report failed EPUB startup and reopen verified downloads on retry
+- perf: store library catalog books in raw state and update progress immutably
+- fix(reader): bound visible passage discovery to active viewport
 - feat: bound single-column EPUB reading width on wide screens
 - feat: track the active EPUB chapter and focus it when opening Contents
 - fix: round reader page margins and cover delayed cutout inset reflows
