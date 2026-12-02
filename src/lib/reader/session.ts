@@ -1,5 +1,6 @@
 import ePub, { type Book, type Contents, type Location, type Rendition } from 'epubjs';
 import type { RenditionOptions } from 'epubjs/types/rendition';
+import { activeElement } from '../a11y/modal-focus';
 import type { Appearance, ReadingMode } from './appearance';
 import { resolveReaderPalette, type ResolvedReaderPalette } from './color-contrast';
 import {
@@ -37,7 +38,57 @@ export interface ReaderSelection {
   text: string;
 }
 
+export interface ReaderIllustration {
+  src: string;
+  alt: string;
+  caption: string;
+  naturalWidth: number;
+  naturalHeight: number;
+  revokeOnClose: boolean;
+}
+
 export type ReaderKeyboardAction = 'next' | 'previous' | 'clear-selection' | null;
+export type ReaderReadingDirection = 'ltr' | 'rtl';
+export type ReaderTapZone = 'previous' | 'center' | 'next';
+
+const POINTER_DRAG_SLOP_PX = 10;
+const SWIPE_MIN_DISTANCE_PX = 16;
+const SWIPE_DIRECTION_RATIO = 1.5;
+const SWIPE_MAX_DURATION_MS = 600;
+const TOUCH_CLICK_SUPPRESS_MS = 400;
+
+export function resolveReaderSwipeAction(
+  deltaX: number,
+  deltaY: number,
+  elapsedMs: number,
+  direction: ReaderReadingDirection = 'ltr',
+): 'previous' | 'next' | null {
+  const absX = Math.abs(deltaX);
+  const absY = Math.abs(deltaY);
+  if (
+    absX < SWIPE_MIN_DISTANCE_PX ||
+    absX <= SWIPE_DIRECTION_RATIO * absY ||
+    elapsedMs < 0 ||
+    elapsedMs > SWIPE_MAX_DURATION_MS
+  ) {
+    return null;
+  }
+  if (direction === 'rtl') {
+    return deltaX > 0 ? 'next' : 'previous';
+  }
+  return deltaX < 0 ? 'next' : 'previous';
+}
+
+export function resolveReaderTapZone(
+  xRatio: number,
+  yRatio: number,
+  direction: ReaderReadingDirection = 'ltr',
+): ReaderTapZone {
+  const inlineRatio = direction === 'rtl' ? 1 - xRatio : xRatio;
+  if (inlineRatio < 0.25) return 'previous';
+  if (inlineRatio <= 0.58 && yRatio <= 0.65) return 'center';
+  return 'next';
+}
 
 export function resolveReaderKeyboardAction(
   event: KeyboardEvent,
@@ -252,6 +303,7 @@ interface ExpandableView {
   display?: ((...args: unknown[]) => Promise<unknown>) | undefined;
   destroy?: ((...args: unknown[]) => unknown) | undefined;
   expand?: ((force?: boolean) => void) | undefined;
+  width?: (() => unknown) | undefined;
   pane?: { render?: (() => void) | undefined } | undefined;
 }
 
@@ -378,6 +430,126 @@ const PASSAGE_BLOCK_SELECTOR = 'p, li, blockquote, pre, h1, h2, h3, h4, h5, h6, 
 const FOCUSABLE_LINK_SELECTOR = 'a[href], area[href]';
 const SAVED_TABINDEX_ATTR = 'data-turnleaf-tabindex';
 const VIEWPORT_RECT_EPSILON = 0.5;
+const POINTER_DRAG_THRESHOLD_PX = 8;
+const RECENT_SCROLL_GUARD_MS = 200;
+const HORIZONTAL_CLIP_OVERFLOWS = new Set(['auto', 'scroll', 'hidden', 'clip']);
+const SVG_DIMENSION_PATTERN = /^\s*(\d+(?:\.\d+)?)\s*(?:px)?\s*$/i;
+
+function computeHorizontalBoxBorders(element: Element, win: Window): number {
+  const style = win.getComputedStyle(element);
+  return (
+    (Number.parseFloat(style.paddingRight) || 0) +
+    (Number.parseFloat(style.paddingLeft) || 0) +
+    (Number.parseFloat(style.marginRight) || 0) +
+    (Number.parseFloat(style.marginLeft) || 0) +
+    (Number.parseFloat(style.borderRightWidth) || 0) +
+    (Number.parseFloat(style.borderLeftWidth) || 0)
+  );
+}
+
+export function measureClampedContentsTextWidth(contents: {
+  document?: Document | null;
+  content?: HTMLElement | null;
+  window?: Window | null;
+}): number {
+  const doc = contents.document;
+  const content = contents.content ?? doc?.body ?? null;
+  if (!doc || !content) return 0;
+  const win = contents.window ?? doc.defaultView ?? window;
+  const borderWidth = computeHorizontalBoxBorders(content, win);
+
+  const clipContainers = new Set<Element>();
+  for (const element of content.querySelectorAll('*')) {
+    const overflowX = win.getComputedStyle(element).overflowX;
+    if (HORIZONTAL_CLIP_OVERFLOWS.has(overflowX)) {
+      clipContainers.add(element);
+    }
+  }
+
+  let rawWidth: number;
+  if (clipContainers.size === 0) {
+    const range = doc.createRange();
+    range.selectNodeContents(content);
+    rawWidth = range.getBoundingClientRect().width;
+  } else {
+    const ancestors = new Set<Element>([content]);
+    for (const clip of clipContainers) {
+      for (
+        let parent = clip.parentElement;
+        parent && parent !== content;
+        parent = parent.parentElement
+      ) {
+        ancestors.add(parent);
+      }
+    }
+
+    let minLeft = Number.POSITIVE_INFINITY;
+    let maxRight = Number.NEGATIVE_INFINITY;
+    const includeRect = (rect: DOMRect | DOMRectReadOnly) => {
+      if (rect.width <= 0 && rect.height <= 0) return;
+      if (rect.left < minLeft) minLeft = rect.left;
+      if (rect.right > maxRight) maxRight = rect.right;
+    };
+    const range = doc.createRange();
+    const visitChildren = (parent: Element) => {
+      let runStart: ChildNode | null = null;
+      let runEnd: ChildNode | null = null;
+      const flushRun = () => {
+        if (!runStart || !runEnd) return;
+        range.setStartBefore(runStart);
+        range.setEndAfter(runEnd);
+        includeRect(range.getBoundingClientRect());
+        runStart = null;
+        runEnd = null;
+      };
+      for (const child of parent.childNodes) {
+        if (child.nodeType === Node.ELEMENT_NODE) {
+          const childElement = child as Element;
+          if (clipContainers.has(childElement)) {
+            flushRun();
+            includeRect(childElement.getBoundingClientRect());
+            continue;
+          }
+          if (ancestors.has(childElement)) {
+            flushRun();
+            visitChildren(childElement);
+            continue;
+          }
+        }
+        if (!runStart) runStart = child;
+        runEnd = child;
+      }
+      flushRun();
+    };
+    visitChildren(content);
+    rawWidth = maxRight > minLeft ? maxRight - minLeft : 0;
+  }
+
+  return Math.round(rawWidth + borderWidth);
+}
+
+const epubContentsClass = (
+  ePub as unknown as {
+    Contents?: {
+      prototype?: {
+        textWidth?: (this: Contents) => number;
+      };
+    };
+  }
+).Contents;
+if (epubContentsClass?.prototype) {
+  epubContentsClass.prototype.textWidth = function clampedContentsTextWidth(
+    this: Contents,
+  ): number {
+    return measureClampedContentsTextWidth(
+      this as unknown as {
+        document?: Document | null;
+        content?: HTMLElement | null;
+        window?: Window | null;
+      },
+    );
+  };
+}
 
 function createEpubElement<K extends keyof HTMLElementTagNameMap>(
   document: Document,
@@ -1791,12 +1963,147 @@ function isLocalUrlObject(url: URL, referenceBaseURI?: string): boolean {
   return ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname);
 }
 
-function isLocalContentUrl(value: string, document: Document): boolean {
+function resolveDocumentBaseUri(document: Document, fallbackWindow?: Window | null): string {
+  const baseUri = document.baseURI;
+  if (baseUri && baseUri !== 'about:blank') return baseUri;
+  const winHref = fallbackWindow?.location?.href;
+  if (winHref && winHref !== 'about:blank') return winHref;
+  return typeof window !== 'undefined' ? window.location.href : 'http://localhost/';
+}
+
+function isLocalContentUrl(
+  value: string,
+  document: Document,
+  fallbackWindow?: Window | null,
+): boolean {
   try {
-    return isLocalUrlObject(new URL(value, document.baseURI), document.baseURI);
+    const baseURI = resolveDocumentBaseUri(document, fallbackWindow);
+    return isLocalUrlObject(new URL(value, baseURI), baseURI);
   } catch {
     return false;
   }
+}
+
+function extractIllustrationText(element: Element): { alt: string; caption: string } {
+  const resolveAriaLabelledBy = (): string => {
+    const ids = (element.getAttribute('aria-labelledby') ?? '').trim().split(/\s+/).filter(Boolean);
+    if (ids.length === 0) return '';
+    const ownerDoc = element.ownerDocument;
+    return ids
+      .map((id) => ownerDoc?.getElementById(id)?.textContent ?? '')
+      .filter(Boolean)
+      .join(' ');
+  };
+  let rawAlt = '';
+  if (element.localName === 'img') {
+    rawAlt =
+      element.getAttribute('alt') ?? element.getAttribute('aria-label') ?? resolveAriaLabelledBy();
+  } else if (element.localName === 'svg') {
+    const ariaLabel = element.getAttribute('aria-label') ?? '';
+    const labelledBy = resolveAriaLabelledBy();
+    const titleText = element.querySelector('title')?.textContent ?? '';
+    const descText = element.querySelector('desc')?.textContent ?? '';
+    rawAlt = ariaLabel || labelledBy || titleText || descText;
+  }
+  const figure = element.closest('figure');
+  const rawCaption = figure?.querySelector('figcaption')?.textContent ?? '';
+  return {
+    alt: normalizePassageText(rawAlt),
+    caption: normalizePassageText(rawCaption),
+  };
+}
+
+function parseSvgPixelAttribute(value: string | null): number {
+  if (!value) return 0;
+  const match = value.match(SVG_DIMENSION_PATTERN);
+  if (!match?.[1]) return 0;
+  const parsed = Number.parseFloat(match[1]);
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : 0;
+}
+
+function measureSvgDimensions(svg: Element): { naturalWidth: number; naturalHeight: number } {
+  let viewBoxWidth = 0;
+  let viewBoxHeight = 0;
+  const viewBoxAttr = svg.getAttribute('viewBox');
+  if (viewBoxAttr) {
+    const parts = viewBoxAttr
+      .trim()
+      .split(/[\s,]+/)
+      .map((part) => Number.parseFloat(part));
+    if (
+      parts.length === 4 &&
+      parts.every((part) => Number.isFinite(part)) &&
+      (parts[2] ?? 0) > 0 &&
+      (parts[3] ?? 0) > 0
+    ) {
+      viewBoxWidth = parts[2]!;
+      viewBoxHeight = parts[3]!;
+    }
+  }
+  const attrWidth = parseSvgPixelAttribute(svg.getAttribute('width'));
+  const attrHeight = parseSvgPixelAttribute(svg.getAttribute('height'));
+  const rect = typeof svg.getBoundingClientRect === 'function' ? svg.getBoundingClientRect() : null;
+  const rectWidth = rect && rect.width > 0 ? rect.width : 0;
+  const rectHeight = rect && rect.height > 0 ? rect.height : 0;
+  return {
+    naturalWidth: Math.max(1, Math.round(viewBoxWidth || attrWidth || rectWidth || 800)),
+    naturalHeight: Math.max(1, Math.round(viewBoxHeight || attrHeight || rectHeight || 600)),
+  };
+}
+
+function blobToDataUrl(blob: Blob): Promise<string | null> {
+  return new Promise((resolve) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(typeof reader.result === 'string' ? reader.result : null);
+    reader.onerror = () => resolve(null);
+    reader.readAsDataURL(blob);
+  });
+}
+
+async function inlineLocalSvgImages(
+  svg: Element,
+  sourceDoc: Document,
+  sourceWindow?: Window | null,
+): Promise<void> {
+  const images = [...svg.querySelectorAll('image')];
+  await Promise.all(
+    images.map(async (image) => {
+      const hrefAttr = image.hasAttribute('href')
+        ? 'href'
+        : image.hasAttribute('xlink:href')
+          ? 'xlink:href'
+          : null;
+      if (!hrefAttr) return;
+      const rawHref = image.getAttribute(hrefAttr) ?? '';
+      if (!rawHref || SAFE_DATA_IMAGE.test(rawHref.trim())) return;
+      if (
+        !isSafeEpubReference(rawHref, 'resource') ||
+        !isLocalContentUrl(rawHref, sourceDoc, sourceWindow)
+      ) {
+        image.removeAttribute('href');
+        image.removeAttribute('xlink:href');
+        return;
+      }
+      try {
+        const resolved = new URL(rawHref, resolveDocumentBaseUri(sourceDoc, sourceWindow));
+        const response = await fetch(resolved);
+        if (!response.ok) return;
+        const blob = await response.blob();
+        if (!blob.type.toLowerCase().startsWith('image/')) {
+          image.removeAttribute('href');
+          image.removeAttribute('xlink:href');
+          return;
+        }
+        const dataUrl = await blobToDataUrl(blob);
+        if (dataUrl && SAFE_DATA_IMAGE.test(dataUrl)) {
+          image.setAttribute('href', dataUrl);
+          if (image.hasAttribute('xlink:href')) image.setAttribute('xlink:href', dataUrl);
+        }
+      } catch {
+        // Keep safe local reference if fetch is unavailable in test environments.
+      }
+    }),
+  );
 }
 
 function decodeDataStylesheet(value: string): string | null {
@@ -1984,6 +2291,7 @@ function resolveArchiveUrl(reference: string, basePath: string): URL | null {
 interface ArchivedStylesheetOptions {
   baseURI?: string | undefined;
   lookupAssetUrl?: ((archivePathname: string) => string | undefined) | undefined;
+  assetUrlCacheKey?: string | undefined;
   isAborted?: (() => boolean) | undefined;
 }
 
@@ -2090,9 +2398,14 @@ async function loadArchivedStylesheet(
     throw createAbortedSpineSanitizeError();
   }
   if (!archive.getText) return null;
-  const hasCachedUrls = Boolean(archive.urlCache && Object.keys(archive.urlCache).length > 0);
+  const archiveUrlEntries = Object.entries(archive.urlCache ?? {});
+  const hasCachedUrls = archiveUrlEntries.length > 0;
   const mode = options?.lookupAssetUrl ? 'manifest' : hasCachedUrls ? 'cached' : 'rel';
-  const key = `archive:${mode}:${sectionDirectory ?? 'blob'}->${stylesheetPath}`;
+  const usesMutableAssetUrls = Boolean(options?.lookupAssetUrl || archiveUrlEntries.length > 0);
+  const assetUrlCacheKey = usesMutableAssetUrls
+    ? JSON.stringify([options?.assetUrlCacheKey ?? null, archiveUrlEntries])
+    : '';
+  const key = `archive:${mode}:${sectionDirectory ?? 'blob'}->${stylesheetPath}:${assetUrlCacheKey}`;
   return rememberCachedStylesheet(
     key,
     () =>
@@ -2724,11 +3037,26 @@ export async function sanitizeEpubDocument(
           }
           return;
         }
+        let stylesheetText = currentStyle;
+        if (
+          currentStyle === '' &&
+          document.contentType === 'text/html' &&
+          style.localName === 'style'
+        ) {
+          try {
+            const cssRules = (style as HTMLStyleElement).sheet?.cssRules;
+            if (cssRules?.length) {
+              stylesheetText = Array.from(cssRules, (rule) => rule.cssText).join('\n');
+            }
+          } catch {
+            // An unreadable CSSOM stylesheet is dropped below rather than trusted.
+          }
+        }
         let safeStyle: string;
         try {
           safeStyle =
             (await sanitizeCssWithImports(
-              currentStyle,
+              stylesheetText,
               document.baseURI,
               (reference) => defaultCssResourceResolver(reference, document.baseURI),
               (safeTarget, nextDepth, nextBudget) =>
@@ -2742,14 +3070,6 @@ export async function sanitizeEpubDocument(
           safeStyle = '';
         }
         if (!safeStyle.trim()) {
-          if (
-            currentStyle === '' &&
-            document.contentType === 'text/html' &&
-            style.localName === 'style' &&
-            ((style as HTMLStyleElement).sheet?.cssRules?.length ?? 0) > 0
-          ) {
-            return;
-          }
           style.remove();
         } else if (style.localName !== 'style') {
           const ns = style.namespaceURI;
@@ -3367,7 +3687,32 @@ export class ReaderSession {
   private rendition: Rendition | null = null;
   private relocated: ((location: Location) => void) | null = null;
   private contentClick: ((event: MouseEvent, contents: Contents) => void) | null = null;
+  private contentTouchStart: ((event: TouchEvent, contents: Contents) => void) | null = null;
+  private contentTouchMove: ((event: TouchEvent, contents: Contents) => void) | null = null;
+  private contentTouchEnd: ((event: TouchEvent, contents: Contents) => void) | null = null;
+  private contentMouseDown: ((event: MouseEvent, contents: Contents) => void) | null = null;
+  private contentMouseMove: ((event: MouseEvent, contents: Contents) => void) | null = null;
+  private contentMouseUp: ((event: MouseEvent, contents: Contents) => void) | null = null;
   private keyboardNavigation: ((event: KeyboardEvent) => void) | null = null;
+  private touchGesture: {
+    identifier: number | null;
+    startX: number;
+    startY: number;
+    maxTravel: number;
+    startWallTime: number;
+    startEventTime: number | null;
+    aborted: boolean;
+  } | null = null;
+  private mouseGesture: {
+    startX: number;
+    startY: number;
+    maxTravel: number;
+    aborted: boolean;
+  } | null = null;
+  private selectionActive = false;
+  private suppressClickUntil = 0;
+  private cancelMouseClickUntil = 0;
+  private readonly suppressedClicks = new WeakSet<object>();
   private current: Location | null = null;
   private spine: {
     sections: SpineSection[];
@@ -3394,20 +3739,29 @@ export class ReaderSession {
   private lockedScrollLeft = 0;
   private displayOperationCount = 0;
   private aligningFocusTarget: Element | null = null;
+
   private renderedListener:
     ((section?: { index?: number }, view?: EpubHighlightView) => void) | null = null;
   private removedListener: ((section?: unknown, view?: EpubHighlightView) => void) | null = null;
+
   private resizedListener: (() => void) | null = null;
   private unloadedHookRegistered = false;
   private readonly trackedContents = new Set<Contents>();
   private readonly contentCleanups = new Map<Contents, Array<() => void>>();
   private highlightsBySection = new Map<number, string[]>();
   private appliedThemeKey: string | null = null;
+
   private readonly activeViews = new Map<EpubHighlightView, ActiveHighlightViewState>();
   private readonly resizingViews = new Set<EpubHighlightView>();
   private readonly pendingSelectionCancels = new Set<() => void>();
   private readonly unloadedContents = new WeakSet<Contents>();
   private readonly contentsFrames = new WeakMap<Contents, Node>();
+  private pointerGesture: { startX: number; startY: number; moved: boolean } | null = null;
+  private lastContentScrollAt = 0;
+  private illustrationGeneration = 0;
+  private onIllustration:
+    ((illustration: ReaderIllustration, opener: HTMLElement | null) => void) | null = null;
+
   private onLocation:
     | ((
         location: ReaderLocation,
@@ -3759,10 +4113,12 @@ export class ReaderSession {
     onTap: (zone: 'previous' | 'center' | 'next') => void,
     onSelection?: (selection: ReaderSelection | null) => void,
     onKeyboardNavigation?: (event: KeyboardEvent) => void,
+    onIllustration?: (illustration: ReaderIllustration, opener: HTMLElement | null) => void,
   ): Promise<void> {
     try {
       this.assertSpineSanitizerReady();
       if (this.destroyed) return;
+      this.onIllustration = onIllustration ?? null;
       this.viewportTarget = target;
       this.rendition = (
         this.book as Book & {
@@ -3785,6 +4141,7 @@ export class ReaderSession {
       this.destroy();
       throw error;
     }
+
     this.rendition.hooks.content.register((contents: Contents) => this.prepareContents(contents));
     if (!this.unloadedHookRegistered && this.rendition.hooks.unloaded?.register) {
       this.unloadedHookRegistered = true;
@@ -3937,11 +4294,21 @@ export class ReaderSession {
     }
     this.onLocation = onLocation;
     this.relocated = (location) => {
-      const startCfi = this.userNavigationStartCfi ?? this.current?.start.cfi ?? null;
+      const prevStart = this.current?.start ?? null;
+      const startCfi = this.userNavigationStartCfi ?? prevStart?.cfi ?? null;
       const isUserNavigation =
         this.userNavigationPending &&
         this.userNavigationDispatched &&
         (startCfi ? startCfi !== location.start.cfi : !this.reflowPending);
+      if (
+        isUserNavigation ||
+        (prevStart !== null &&
+          (prevStart.cfi !== location.start.cfi ||
+            prevStart.index !== location.start.index ||
+            prevStart.displayed.page !== location.start.displayed.page))
+      ) {
+        this.illustrationGeneration += 1;
+      }
       const origin = isUserNavigation ? this.userNavigationOrigin : 'restore';
       const returnTarget = origin === 'link' ? this.pendingLinkReturnTarget : null;
       if (startCfi !== location.start.cfi) {
@@ -3974,8 +4341,11 @@ export class ReaderSession {
       }
     };
     this.rendition.on('relocated', this.relocated);
+
     this.renderedListener = (section, view) => {
       this.handleViewRendered(section, view);
+      this.syncViewExpansion(view);
+
       const container = this.bindEpubContainer();
       if (container) this.lockedScrollLeft = container.scrollLeft;
       this.syncHighlightUnderlayStacking();
@@ -4008,13 +4378,185 @@ export class ReaderSession {
     this.rendition.on('displayed', this.renderedListener);
     this.rendition.on('removed', this.removedListener);
     this.rendition.on('resized', this.resizedListener);
-    this.contentClick = (event, contents) => {
+
+    this.contentTouchStart = (event, contents) => {
+      if (contents?.document) this.registerContentFocusAndLinks(contents);
+      const touches = event.touches;
+      if (!touches || touches.length !== 1) {
+        if (this.touchGesture) this.touchGesture.aborted = true;
+        else {
+          this.touchGesture = {
+            identifier: null,
+            startX: 0,
+            startY: 0,
+            maxTravel: 0,
+            startWallTime: Date.now(),
+            startEventTime: null,
+            aborted: true,
+          };
+        }
+        this.suppressClickUntil = Date.now() + TOUCH_CLICK_SUPPRESS_MS;
+        return;
+      }
+      const touch = touches[0]!;
+      const point = this.getEventViewportPoint(touch, contents);
       const eventTarget = event.target as Element | null;
-      const selection = contents.window.getSelection();
-      if (selection && !selection.isCollapsed) return;
-      const link = eventTarget?.closest?.('a') as HTMLAnchorElement | null;
-      if (link) {
-        const href = link.getAttribute('href') ?? '';
+      const interactiveControl = Boolean(
+        eventTarget?.closest?.('input, select, textarea, [contenteditable="true"]'),
+      );
+      const nonCollapsed = this.hasNonCollapsedSelection(contents);
+      this.selectionActive = nonCollapsed;
+      if (!point) {
+        this.touchGesture = null;
+        return;
+      }
+      this.touchGesture = {
+        identifier: typeof touch.identifier === 'number' ? touch.identifier : null,
+        startX: point.x,
+        startY: point.y,
+        maxTravel: 0,
+        startWallTime: Date.now(),
+        startEventTime:
+          typeof event.timeStamp === 'number' && Number.isFinite(event.timeStamp)
+            ? event.timeStamp
+            : null,
+        aborted: Boolean(event.defaultPrevented) || interactiveControl || nonCollapsed,
+      };
+    };
+    this.contentTouchMove = (event, contents) => {
+      const gesture = this.touchGesture;
+      if (!gesture) return;
+      const touches = event.touches;
+      if (!touches || touches.length !== 1) {
+        gesture.aborted = true;
+        this.suppressClickUntil = Date.now() + TOUCH_CLICK_SUPPRESS_MS;
+        return;
+      }
+      const touch = touches[0]!;
+      if (
+        gesture.identifier !== null &&
+        typeof touch.identifier === 'number' &&
+        touch.identifier !== gesture.identifier
+      ) {
+        gesture.aborted = true;
+        this.suppressClickUntil = Date.now() + TOUCH_CLICK_SUPPRESS_MS;
+        return;
+      }
+      if (this.hasNonCollapsedSelection(contents)) {
+        gesture.aborted = true;
+      }
+      const point = this.getEventViewportPoint(touch, contents);
+      if (!point) return;
+      const travel = Math.hypot(point.x - gesture.startX, point.y - gesture.startY);
+      if (travel > gesture.maxTravel) gesture.maxTravel = travel;
+    };
+    this.contentTouchEnd = (event, contents) => {
+      const gesture = this.touchGesture;
+      if (!gesture) return;
+      const remainingTouches = event.touches?.length ?? 0;
+      if (remainingTouches > 0) {
+        gesture.aborted = true;
+        this.suppressClickUntil = Date.now() + TOUCH_CLICK_SUPPRESS_MS;
+        return;
+      }
+      this.touchGesture = null;
+      const now = Date.now();
+      const changed = event.changedTouches?.[0];
+      if (
+        !changed ||
+        (gesture.identifier !== null &&
+          typeof changed.identifier === 'number' &&
+          changed.identifier !== gesture.identifier)
+      ) {
+        this.suppressClickUntil = now + TOUCH_CLICK_SUPPRESS_MS;
+        return;
+      }
+      const point = this.getEventViewportPoint(changed, contents);
+      const deltaX = point ? point.x - gesture.startX : 0;
+      const deltaY = point ? point.y - gesture.startY : 0;
+      const maxTravel = Math.max(gesture.maxTravel, Math.hypot(deltaX, deltaY));
+      const nonCollapsed = this.hasNonCollapsedSelection(contents);
+      if (maxTravel > POINTER_DRAG_SLOP_PX || gesture.aborted || nonCollapsed) {
+        this.suppressClickUntil = now + TOUCH_CLICK_SUPPRESS_MS;
+      } else if (point && !event.defaultPrevented) {
+        this.suppressClickUntil = 0;
+      }
+      if (!point || gesture.aborted || nonCollapsed || event.defaultPrevented) {
+        return;
+      }
+      const wallElapsed = Math.max(0, now - gesture.startWallTime);
+      const eventElapsed =
+        gesture.startEventTime !== null &&
+        typeof event.timeStamp === 'number' &&
+        Number.isFinite(event.timeStamp) &&
+        event.timeStamp >= gesture.startEventTime
+          ? event.timeStamp - gesture.startEventTime
+          : 0;
+      const action = resolveReaderSwipeAction(
+        deltaX,
+        deltaY,
+        Math.max(wallElapsed, eventElapsed),
+        this.readingDirection(contents),
+      );
+      if (action) {
+        this.illustrationGeneration += 1;
+        onTap(action);
+      }
+    };
+    this.contentMouseDown = (event, contents) => {
+      if (contents?.document) this.registerContentFocusAndLinks(contents);
+      if (typeof event.button === 'number' && event.button !== 0) return;
+      this.cancelMouseClickUntil = 0;
+      const point = this.getEventViewportPoint(event, contents);
+      const nonCollapsed = this.hasNonCollapsedSelection(contents);
+      this.selectionActive = nonCollapsed;
+      this.mouseGesture = {
+        startX: point?.x ?? 0,
+        startY: point?.y ?? 0,
+        maxTravel: 0,
+        aborted: nonCollapsed,
+      };
+    };
+    this.contentMouseMove = (event, contents) => {
+      const gesture = this.mouseGesture;
+      if (!gesture) return;
+      if (this.hasNonCollapsedSelection(contents)) {
+        gesture.aborted = true;
+      }
+      const point = this.getEventViewportPoint(event, contents);
+      if (!point) return;
+      const travel = Math.hypot(point.x - gesture.startX, point.y - gesture.startY);
+      if (travel > gesture.maxTravel) gesture.maxTravel = travel;
+      if (gesture.maxTravel > POINTER_DRAG_SLOP_PX) gesture.aborted = true;
+    };
+    this.contentMouseUp = (event, contents) => {
+      const gesture = this.mouseGesture;
+      if (!gesture) return;
+      this.mouseGesture = null;
+      const point = this.getEventViewportPoint(event, contents);
+      if (point) {
+        const travel = Math.hypot(point.x - gesture.startX, point.y - gesture.startY);
+        if (travel > gesture.maxTravel) gesture.maxTravel = travel;
+      }
+      if (
+        gesture.aborted ||
+        gesture.maxTravel > POINTER_DRAG_SLOP_PX ||
+        this.hasNonCollapsedSelection(contents)
+      ) {
+        this.cancelMouseClickUntil = Date.now() + TOUCH_CLICK_SUPPRESS_MS;
+      }
+    };
+    this.contentClick = (event, contents) => {
+      if (this.consumeSuppressedClick(event)) return;
+      const gestureMoved = this.pointerGesture?.moved ?? false;
+      this.pointerGesture = null;
+      if (this.hasNonCollapsedSelection(contents)) return;
+      if (gestureMoved || Date.now() - this.lastContentScrollAt < RECENT_SCROLL_GUARD_MS) return;
+      const eventTarget = event.target as Element | null;
+      if (this.isScrollbarClick(event, eventTarget)) return;
+      const anchor = eventTarget?.closest?.('a, area') ?? null;
+      if (anchor && (anchor.hasAttribute('href') || anchor.hasAttribute('xlink:href'))) {
+        const href = anchor.getAttribute('href') ?? anchor.getAttribute('xlink:href') ?? '';
         if (isSafeEpubReference(href, 'link')) this.beginLinkedNavigation();
         return;
       }
@@ -4026,15 +4568,40 @@ export class ReaderSession {
       ) {
         return;
       }
+      const media = eventTarget?.closest?.('svg, img') ?? null;
+      if (media && this.onIllustration) {
+        const frameElement = (contents.window?.frameElement as HTMLElement | null) ?? null;
+        const active = activeElement();
+        const opener =
+          active && active !== document.body && active !== document.documentElement
+            ? active
+            : frameElement;
+        void this.handleIllustrationTap(media, contents, opener);
+        return;
+      }
+      if (anchor) return;
       const frame = contents.window.frameElement;
       const tapSurface = target.closest('.reader-shell') ?? target;
       const viewport = tapSurface.getBoundingClientRect();
       if (!frame || viewport.width === 0) return;
       // EPUB.js lays out multiple pages in one iframe and scrolls it past the viewport.
-      const position =
-        (frame.getBoundingClientRect().left + event.clientX - viewport.left) / viewport.width;
-      onTap(position < 0.33 ? 'previous' : position > 0.67 ? 'next' : 'center');
+
+      const frameRect = frame.getBoundingClientRect();
+      const xRatio = (frameRect.left + event.clientX - viewport.left) / viewport.width;
+      const yRatio =
+        viewport.height > 0
+          ? (frameRect.top + (event.clientY ?? 0) - viewport.top) / viewport.height
+          : 0;
+      const zone = resolveReaderTapZone(xRatio, yRatio, this.readingDirection(contents));
+      if (zone !== 'center') this.illustrationGeneration += 1;
+      onTap(zone);
     };
+    this.rendition.on('touchstart', this.contentTouchStart);
+    this.rendition.on('touchmove', this.contentTouchMove);
+    this.rendition.on('touchend', this.contentTouchEnd);
+    this.rendition.on('mousedown', this.contentMouseDown);
+    this.rendition.on('mousemove', this.contentMouseMove);
+    this.rendition.on('mouseup', this.contentMouseUp);
     this.rendition.on('click', this.contentClick);
     if (onKeyboardNavigation) {
       this.keyboardNavigation = onKeyboardNavigation;
@@ -4125,6 +4692,34 @@ export class ReaderSession {
     await this.navigate(() => this.rendition!.prev());
   }
 
+  readingDirection(contents?: Contents): ReaderReadingDirection {
+    const candidateContents = contents ?? this.getActiveContents()[0];
+    const doc = candidateContents?.document;
+    const explicitDirs = [
+      doc?.documentElement?.getAttribute?.('dir'),
+      doc?.body?.getAttribute?.('dir'),
+      doc?.dir,
+      (this.rendition as { settings?: { direction?: string } } | null)?.settings?.direction,
+      (
+        this.book as typeof this.book & {
+          packaging?: { metadata?: { direction?: string | null } };
+          package?: { metadata?: { direction?: string | null } };
+        }
+      ).packaging?.metadata?.direction,
+      (
+        this.book as typeof this.book & {
+          package?: { metadata?: { direction?: string | null } };
+        }
+      ).package?.metadata?.direction,
+    ];
+    for (const candidate of explicitDirs) {
+      const normalized = typeof candidate === 'string' ? candidate.trim().toLowerCase() : '';
+      if (normalized === 'rtl') return 'rtl';
+      if (normalized === 'ltr') return 'ltr';
+    }
+    return 'ltr';
+  }
+
   tableOfContents(): TocItem[] {
     const { hrefs } = this.getSpine();
     const navPath = this.navigationBasePath();
@@ -4136,6 +4731,10 @@ export class ReaderSession {
       }));
 
     return mapItems(this.book.navigation?.toc ?? []);
+  }
+
+  spineHrefs(): string[] {
+    return this.getSpine().sections.map((section) => section.href);
   }
 
   updateHighlights(annotations: Array<{ cfi: string }>): void {
@@ -4398,14 +4997,17 @@ export class ReaderSession {
       this.syncThemeCss(nextCss, value.publisherStyles, layoutChanged);
     }
     this.syncHighlightUnderlayStacking();
+
     if (!layoutChanged) {
       if (highlightsNeedUpdate) {
         this.syncActiveHighlights(false);
       }
       return;
     }
+    this.syncVisibleColumnLinks();
     const cfi = this.current?.start.cfi ?? rendition.location?.start.cfi ?? null;
     if (!cfi || this.userNavigationPending) {
+      this.expandActiveViews(rendition);
       this.syncActiveHighlights(true);
       this.syncVisibleColumnLinks();
       if (cfi && this.userNavigationPending) {
@@ -4428,6 +5030,10 @@ export class ReaderSession {
       this.rendition as unknown as { starting?: { resolve?: () => void } } | null
     )?.starting?.resolve?.();
     this.locationGeneration += 1;
+    this.illustrationGeneration += 1;
+    this.pointerGesture = null;
+    this.lastContentScrollAt = 0;
+    this.onIllustration = null;
     for (const abort of [...this.pendingViewWaits]) {
       abort();
     }
@@ -4448,6 +5054,17 @@ export class ReaderSession {
     }
     if (this.rendition && this.removedListener) this.rendition.off('removed', this.removedListener);
     if (this.rendition && this.resizedListener) this.rendition.off('resized', this.resizedListener);
+    if (this.rendition && this.contentTouchStart)
+      this.rendition.off('touchstart', this.contentTouchStart);
+    if (this.rendition && this.contentTouchMove)
+      this.rendition.off('touchmove', this.contentTouchMove);
+    if (this.rendition && this.contentTouchEnd)
+      this.rendition.off('touchend', this.contentTouchEnd);
+    if (this.rendition && this.contentMouseDown)
+      this.rendition.off('mousedown', this.contentMouseDown);
+    if (this.rendition && this.contentMouseMove)
+      this.rendition.off('mousemove', this.contentMouseMove);
+    if (this.rendition && this.contentMouseUp) this.rendition.off('mouseup', this.contentMouseUp);
     if (this.rendition && this.contentClick) this.rendition.off('click', this.contentClick);
     if (this.rendition && this.keyboardNavigation)
       this.rendition.off('keydown', this.keyboardNavigation);
@@ -4475,8 +5092,19 @@ export class ReaderSession {
     this.renderedListener = null;
     this.removedListener = null;
     this.resizedListener = null;
+    this.contentTouchStart = null;
+    this.contentTouchMove = null;
+    this.contentTouchEnd = null;
+    this.contentMouseDown = null;
+    this.contentMouseMove = null;
+    this.contentMouseUp = null;
     this.contentClick = null;
     this.keyboardNavigation = null;
+    this.touchGesture = null;
+    this.mouseGesture = null;
+    this.selectionActive = false;
+    this.suppressClickUntil = 0;
+    this.cancelMouseClickUntil = 0;
     this.onLocation = null;
     this.current = null;
     this.userNavigationPending = false;
@@ -4853,6 +5481,17 @@ export class ReaderSession {
     if (frame) this.contentsFrames.set(contents, frame);
     disableEpubSelectionListeners(contents as unknown as EpubRuntimeContents);
     try {
+      const mutableContents = contents as Contents & { textWidth?: () => number };
+      if (typeof mutableContents.textWidth === 'function') {
+        mutableContents.textWidth = () =>
+          measureClampedContentsTextWidth(
+            contents as unknown as {
+              document?: Document | null;
+              content?: HTMLElement | null;
+              window?: Window | null;
+            },
+          );
+      }
       await this.harden(contents);
       if (!this.isContentsAlive(contents)) return;
       this.registerContentFocusAndLinks(contents);
@@ -5012,7 +5651,8 @@ export class ReaderSession {
 
     const buildManifestAssetLookup = (
       resolveHref: (path: string) => string,
-    ): ((archivePathname: string) => string | undefined) | undefined => {
+    ):
+      { lookup: (archivePathname: string) => string | undefined; cacheKey: string } | undefined => {
       if (!Array.isArray(resources.urls) || !Array.isArray(resources.replacementUrls)) {
         return undefined;
       }
@@ -5035,7 +5675,11 @@ export class ReaderSession {
           // Ignore malformed manifest entries.
         }
       });
-      return (pathname: string) => map.get(pathname);
+      const entries = [...map.entries()];
+      return {
+        lookup: (pathname: string) => map.get(pathname),
+        cacheKey: JSON.stringify(entries),
+      };
     };
 
     const loadSanitizedResourceCss = async (
@@ -5071,6 +5715,7 @@ export class ReaderSession {
         const archiveUrl = resolveArchiveUrl(absolute, '/');
         if (!archiveUrl) return null;
         try {
+          const manifestAssets = buildManifestAssetLookup(resolveHref);
           return await loadArchivedStylesheet(
             archiveSource,
             archiveUrl.pathname,
@@ -5078,7 +5723,8 @@ export class ReaderSession {
             this.stylesheetCache,
             {
               baseURI: baseOrigin(),
-              lookupAssetUrl: buildManifestAssetLookup(resolveHref),
+              lookupAssetUrl: manifestAssets?.lookup,
+              assetUrlCacheKey: manifestAssets?.cacheKey,
               isAborted: () => this.destroyed,
             },
           );
@@ -5223,6 +5869,7 @@ export class ReaderSession {
     if (typeof manager.clear === 'function') {
       const clear = manager.clear.bind(manager);
       manager.clear = (...args: unknown[]) => {
+        this.illustrationGeneration += 1;
         for (const abort of [...this.pendingViewWaits]) {
           abort();
         }
@@ -5272,6 +5919,7 @@ export class ReaderSession {
       const destroy = view.destroy.bind(view);
       view.destroy = (...args: unknown[]) => {
         abortPendingDisplay();
+        if (view.contents) this.cleanupContents(view.contents);
         return destroy(...args);
       };
     }
@@ -5367,7 +6015,13 @@ export class ReaderSession {
       if (focusTarget === doc.documentElement || focusTarget === doc.body) return;
 
       const metrics = this.getViewportMetrics(contents);
-      if (!metrics || this.isElementVisibleInViewport(focusTarget, contents, metrics)) {
+      const enclosingTable = focusTarget.closest?.('table') ?? null;
+      if (
+        !metrics ||
+        this.isElementVisibleInViewport(focusTarget, contents, metrics) ||
+        (enclosingTable !== null &&
+          this.isElementVisibleInViewport(enclosingTable, contents, metrics))
+      ) {
         if (
           container &&
           !this.isProgrammaticScrollAllowed() &&
@@ -5383,9 +6037,83 @@ export class ReaderSession {
       void this.alignOffscreenFocus(cfi, focusTarget, contents);
     };
 
+    const handlePointerDown = (event: PointerEvent) => {
+      this.pointerGesture = { startX: event.clientX, startY: event.clientY, moved: false };
+    };
+    const handlePointerMove = (event: PointerEvent) => {
+      if (!this.pointerGesture || this.pointerGesture.moved) return;
+      const distance = Math.hypot(
+        event.clientX - this.pointerGesture.startX,
+        event.clientY - this.pointerGesture.startY,
+      );
+      if (distance > POINTER_DRAG_THRESHOLD_PX) this.pointerGesture.moved = true;
+    };
+    const handleContentScroll = () => {
+      this.lastContentScrollAt = Date.now();
+      this.syncVisibleColumnLinks();
+    };
+
+    const handleSelectionGuard = () => {
+      const nonCollapsed = this.hasNonCollapsedSelection(contents);
+      if (nonCollapsed || this.selectionActive) {
+        if (this.touchGesture) this.touchGesture.aborted = true;
+        if (this.mouseGesture) this.mouseGesture.aborted = true;
+      }
+      this.selectionActive = nonCollapsed;
+    };
+
+    const handleTouchCancel = () => {
+      this.touchGesture = null;
+      this.suppressClickUntil = Date.now() + TOUCH_CLICK_SUPPRESS_MS;
+    };
+
+    const handleCaptureClick = (event: MouseEvent) => {
+      this.consumeSuppressedClick(event);
+    };
+
+    const handleDragStart = () => {
+      if (this.mouseGesture) {
+        this.mouseGesture.aborted = true;
+      }
+      this.cancelMouseClickUntil = Date.now() + TOUCH_CLICK_SUPPRESS_MS;
+    };
+
+    const handleDragEnd = () => {
+      this.mouseGesture = null;
+      this.cancelMouseClickUntil = Date.now() + TOUCH_CLICK_SUPPRESS_MS;
+    };
+
+    const handleActivationKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Enter' || event.key === ' ') {
+        this.mouseGesture = null;
+        this.cancelMouseClickUntil = 0;
+        this.suppressClickUntil = 0;
+      }
+    };
+
+    doc.addEventListener('click', handleCaptureClick, true);
+    doc.addEventListener('dragstart', handleDragStart);
+    doc.addEventListener('dragend', handleDragEnd);
+    doc.addEventListener('keydown', handleActivationKeyDown, true);
     doc.addEventListener('focusin', handleFocusIn);
+    doc.addEventListener('pointerdown', handlePointerDown, { passive: true });
+    doc.addEventListener('pointermove', handlePointerMove, { passive: true });
+    doc.addEventListener('scroll', handleContentScroll, { capture: true, passive: true });
+    doc.addEventListener('selectionchange', handleSelectionGuard);
+    doc.addEventListener('touchcancel', handleTouchCancel);
+
     this.addContentCleanup(contents, () => {
+      doc.removeEventListener('click', handleCaptureClick, true);
+      doc.removeEventListener('dragstart', handleDragStart);
+      doc.removeEventListener('dragend', handleDragEnd);
+      doc.removeEventListener('keydown', handleActivationKeyDown, true);
       doc.removeEventListener('focusin', handleFocusIn);
+      doc.removeEventListener('pointerdown', handlePointerDown);
+      doc.removeEventListener('pointermove', handlePointerMove);
+      doc.removeEventListener('scroll', handleContentScroll, true);
+      doc.removeEventListener('selectionchange', handleSelectionGuard);
+      doc.removeEventListener('touchcancel', handleTouchCancel);
+
       if (doc.querySelectorAll) {
         for (const link of doc.querySelectorAll<HTMLElement>(`[${SAVED_TABINDEX_ATTR}]`)) {
           this.restoreSavedTabIndex(link);
@@ -5394,14 +6122,241 @@ export class ReaderSession {
     });
   }
 
+  private consumeSuppressedClick(event?: Partial<Event> | null): boolean {
+    if (event && typeof event === 'object' && this.suppressedClicks.has(event)) {
+      event.preventDefault?.();
+      event.stopPropagation?.();
+      event.stopImmediatePropagation?.();
+      return true;
+    }
+    const now = Date.now();
+    const draggedMouse =
+      now < this.cancelMouseClickUntil ||
+      Boolean(this.mouseGesture?.aborted) ||
+      (this.mouseGesture?.maxTravel ?? 0) > POINTER_DRAG_SLOP_PX;
+    this.cancelMouseClickUntil = 0;
+    this.mouseGesture = null;
+    if (now >= this.suppressClickUntil && !draggedMouse) {
+      return false;
+    }
+    if (event && typeof event === 'object') {
+      this.suppressedClicks.add(event);
+    }
+    event?.preventDefault?.();
+    event?.stopPropagation?.();
+    event?.stopImmediatePropagation?.();
+    return true;
+  }
+
+  private hasNonCollapsedSelection(contents?: Contents): boolean {
+    const selection = contents?.window?.getSelection?.();
+    return Boolean(selection && !selection.isCollapsed);
+  }
+
+  private getEventViewportPoint(
+    point: { clientX?: number; clientY?: number; screenX?: number; screenY?: number },
+    contents?: Contents,
+  ): { x: number; y: number } | null {
+    const rawX = point.clientX ?? point.screenX;
+    const rawY = point.clientY ?? point.screenY ?? 0;
+    if (typeof rawX !== 'number' || !Number.isFinite(rawX) || !Number.isFinite(rawY)) {
+      return null;
+    }
+    const frame = contents?.window?.frameElement as HTMLElement | null | undefined;
+    if (frame && typeof frame.getBoundingClientRect === 'function') {
+      const rect = frame.getBoundingClientRect();
+      return { x: rect.left + rawX, y: rect.top + rawY };
+    }
+    return { x: rawX, y: rawY };
+  }
+
+  private isScrollbarClick(event: MouseEvent, target: Element | null): boolean {
+    const candidate = (target?.closest?.('table, pre') ?? target) as HTMLElement | null;
+    if (!candidate || typeof candidate.getBoundingClientRect !== 'function') return false;
+    const clientWidth = candidate.clientWidth || 0;
+    const clientHeight = candidate.clientHeight || 0;
+    if (clientWidth <= 0 && clientHeight <= 0) return false;
+    const hasHorizontalScrollbar = clientWidth > 0 && candidate.scrollWidth > clientWidth;
+    const hasVerticalScrollbar = clientHeight > 0 && candidate.scrollHeight > clientHeight;
+    if (!hasHorizontalScrollbar && !hasVerticalScrollbar) return false;
+    const rect = candidate.getBoundingClientRect();
+    const offsetX = event.clientX - rect.left;
+    const offsetY = event.clientY - rect.top;
+    return (
+      (hasVerticalScrollbar && offsetX >= clientWidth) ||
+      (hasHorizontalScrollbar && offsetY >= clientHeight)
+    );
+  }
+
+  private syncViewExpansion(view?: {
+    displayed?: boolean;
+    expand?: ((force?: boolean) => void) | undefined;
+    width?: (() => unknown) | undefined;
+  }): void {
+    if (!view || view.displayed === false || typeof view.expand !== 'function') return;
+    const before = typeof view.width === 'function' ? Number(view.width()) : undefined;
+    this.displayOperationCount += 1;
+    try {
+      view.expand();
+      const after = typeof view.width === 'function' ? Number(view.width()) : undefined;
+      if (before !== undefined && after !== undefined && before !== after) {
+        (
+          this.rendition as (Rendition & { reportLocation?: () => void }) | null
+        )?.reportLocation?.();
+      }
+    } finally {
+      const container = this.bindEpubContainer();
+      if (container) this.lockedScrollLeft = container.scrollLeft;
+      this.displayOperationCount = Math.max(0, this.displayOperationCount - 1);
+    }
+  }
+
+  private async handleIllustrationTap(
+    element: Element,
+    contents: Contents,
+    opener: HTMLElement | null,
+  ): Promise<void> {
+    const generation = ++this.illustrationGeneration;
+    const wasConnected = element.isConnected;
+    let contentsUnloaded = false;
+    const invalidateOnUnload = () => {
+      contentsUnloaded = true;
+      if (this.illustrationGeneration === generation) {
+        this.illustrationGeneration += 1;
+      }
+    };
+    this.addContentCleanup(contents, invalidateOnUnload);
+    let illustration: ReaderIllustration | null;
+    try {
+      illustration = await this.extractIllustration(element, contents);
+    } finally {
+      const cleanups = this.contentCleanups.get(contents);
+      if (cleanups) {
+        const idx = cleanups.indexOf(invalidateOnUnload);
+        if (idx >= 0) cleanups.splice(idx, 1);
+        if (cleanups.length === 0) this.contentCleanups.delete(contents);
+      }
+    }
+    if (!illustration) return;
+    if (
+      generation !== this.illustrationGeneration ||
+      contentsUnloaded ||
+      (wasConnected && !element.isConnected) ||
+      !this.rendition ||
+      !this.onIllustration
+    ) {
+      if (illustration.revokeOnClose && illustration.src.startsWith('blob:')) {
+        URL.revokeObjectURL(illustration.src);
+      }
+      return;
+    }
+    this.onIllustration(illustration, opener);
+  }
+
+  private async extractIllustration(
+    element: Element,
+    contents: Contents,
+  ): Promise<ReaderIllustration | null> {
+    const doc = contents.document ?? element.ownerDocument;
+    const win = contents.window ?? doc?.defaultView ?? null;
+    if (!doc) return null;
+
+    if (element.localName === 'img') {
+      const img = element as HTMLImageElement;
+      const rawSrc = img.getAttribute('src')?.trim() ?? '';
+      const currentSrc = img.currentSrc?.trim() || '';
+      const chosen = currentSrc || rawSrc;
+      if (!chosen) return null;
+      const safeData = SAFE_DATA_IMAGE.test(chosen);
+      const safeLocal =
+        !safeData &&
+        isSafeEpubReference(rawSrc || chosen, 'resource') &&
+        isLocalContentUrl(chosen, doc, win);
+      if (!safeData && !safeLocal) return null;
+      const resolvedSrc = safeData
+        ? chosen
+        : new URL(chosen, resolveDocumentBaseUri(doc, win)).href;
+      const rect =
+        typeof img.getBoundingClientRect === 'function' ? img.getBoundingClientRect() : null;
+      const attrWidth = parseSvgPixelAttribute(img.getAttribute('width'));
+      const attrHeight = parseSvgPixelAttribute(img.getAttribute('height'));
+      const naturalWidth = Math.max(
+        1,
+        Math.round(img.naturalWidth || attrWidth || rect?.width || 800),
+      );
+      const naturalHeight = Math.max(
+        1,
+        Math.round(img.naturalHeight || attrHeight || rect?.height || 600),
+      );
+      const { alt, caption } = extractIllustrationText(img);
+      return {
+        src: resolvedSrc,
+        alt,
+        caption,
+        naturalWidth,
+        naturalHeight,
+        revokeOnClose: false,
+      };
+    }
+
+    if (element.localName === 'svg') {
+      let rootSvg = element;
+      while (rootSvg.parentElement?.closest?.('svg')) {
+        rootSvg = rootSvg.parentElement.closest('svg')!;
+      }
+      const { naturalWidth, naturalHeight } = measureSvgDimensions(rootSvg);
+      const { alt, caption } = extractIllustrationText(rootSvg);
+
+      const scratchDoc = new DOMParser().parseFromString(
+        '<html xmlns="http://www.w3.org/1999/xhtml"><head></head><body></body></html>',
+        'application/xhtml+xml',
+      );
+      const clonedSvg = scratchDoc.importNode(rootSvg, true) as Element;
+      clonedSvg.querySelectorAll('foreignObject').forEach((node) => node.remove());
+      scratchDoc.body.appendChild(clonedSvg);
+      await sanitizeEpubDocument(scratchDoc, this.stylesheetCache);
+      await inlineLocalSvgImages(clonedSvg, doc, win);
+
+      clonedSvg.setAttribute('xmlns', 'http://www.w3.org/2000/svg');
+      const hasXlinkHref =
+        clonedSvg.hasAttribute('xlink:href') ||
+        [...clonedSvg.querySelectorAll('*')].some((node) => node.hasAttribute('xlink:href'));
+      if (!clonedSvg.hasAttribute('xmlns:xlink') && hasXlinkHref) {
+        clonedSvg.setAttribute('xmlns:xlink', 'http://www.w3.org/1999/xlink');
+      }
+      if (!clonedSvg.hasAttribute('viewBox')) {
+        clonedSvg.setAttribute('viewBox', `0 0 ${naturalWidth} ${naturalHeight}`);
+      }
+      clonedSvg.setAttribute('width', String(naturalWidth));
+      clonedSvg.setAttribute('height', String(naturalHeight));
+      const styledSvg = clonedSvg as Element & { style?: CSSStyleDeclaration };
+      styledSvg.style?.removeProperty('max-width');
+      styledSvg.style?.removeProperty('max-height');
+
+      const serialized = new XMLSerializer().serializeToString(clonedSvg);
+      const blob = new Blob([serialized], { type: 'image/svg+xml;charset=utf-8' });
+      const src = URL.createObjectURL(blob);
+      return {
+        src,
+        alt,
+        caption,
+        naturalWidth,
+        naturalHeight,
+        revokeOnClose: true,
+      };
+    }
+
+    return null;
+  }
+
   private cleanupContents(contents: Contents): void {
     this.unloadedContents.add(contents);
     this.contentReadiness.get(contents)?.resolve();
     this.contentReadiness.delete(contents);
     const cleanups = this.contentCleanups.get(contents);
     if (cleanups) {
-      for (const cleanup of cleanups) cleanup();
       this.contentCleanups.delete(contents);
+      for (const cleanup of [...cleanups]) cleanup();
     }
     this.trackedContents.delete(contents);
   }
@@ -5982,6 +6937,7 @@ export class ReaderSession {
   private beginLocationOperation(userNavigation: boolean): number {
     this.cancelPendingSelections();
     this.locationGeneration += 1;
+    this.illustrationGeneration += 1;
     this.userNavigationPending = userNavigation;
     this.userNavigationDispatched = false;
     this.userNavigationOrigin = userNavigation ? 'navigation' : 'restore';
@@ -5996,6 +6952,7 @@ export class ReaderSession {
   }
 
   private beginLinkedNavigation(): void {
+    this.illustrationGeneration += 1;
     const start =
       this.current?.start ??
       this.rendition?.location?.start ??
@@ -6045,8 +7002,8 @@ export class ReaderSession {
       ? `a, a * { color: ${palette.link} !important; background-color: transparent !important; }`
       : `a, a * { color: ${palette.link} !important; }`;
     const rules = [
-      `html { background: transparent !important; background-color: transparent !important; color-scheme: ${value.mode}; box-sizing: border-box; }`,
-      `body { color: ${palette.text} !important; background: transparent !important; background-color: transparent !important; font-family: ${family} !important; font-size: ${value.fontSize}px !important; line-height: ${value.lineHeight} !important; text-align: ${bodyTextAlign}; padding: 0.5rem 0 ${value.bottomMargin}px 0 !important; box-sizing: border-box; }`,
+      `html { background: transparent !important; background-color: transparent !important; color-scheme: ${value.mode}; box-sizing: border-box; touch-action: pan-y; }`,
+      `body { color: ${palette.text} !important; background: transparent !important; background-color: transparent !important; font-family: ${family} !important; font-size: ${value.fontSize}px !important; line-height: ${value.lineHeight} !important; text-align: ${bodyTextAlign}; padding: 0.5rem 0 ${value.bottomMargin}px 0 !important; box-sizing: border-box; touch-action: pan-y; }`,
       paragraphRule,
     ];
     if (shouldResetDescendantColors) {
@@ -6058,8 +7015,14 @@ export class ReaderSession {
       rules.push(`blockquote, aside, pre, th { background-color: ${darkCalloutTint} !important; }`);
     }
     rules.push(
-      'img, svg, video, canvas, table, pre, blockquote { max-width: 100% !important; }',
-      'img { height: auto !important; }',
+      'img, svg, video, canvas, table, pre, blockquote { max-width: 100% !important; box-sizing: border-box !important; }',
+      'pre { white-space: pre-wrap !important; overflow-wrap: anywhere !important; }',
+      'pre code { white-space: inherit !important; }',
+      'table { display: block !important; overflow-x: auto !important; -webkit-overflow-scrolling: touch; touch-action: pan-x pan-y; }',
+      'img { height: auto !important; cursor: zoom-in; }',
+      'svg { cursor: zoom-in; }',
+      'svg[viewBox] { height: auto !important; }',
+      'a[href] img, a[href] svg { cursor: pointer; }',
       `a { color: ${palette.link} !important; text-decoration: underline !important; text-decoration-line: underline !important; text-underline-offset: 0.15em; }`,
       linkSubtreeRule,
       `a:link, a:visited, a:hover, a:active { color: ${palette.link} !important; text-decoration: underline !important; text-decoration-line: underline !important; }`,

@@ -251,7 +251,7 @@ describe('Library scroll cover loading and cache clearing', () => {
         onModeChange: vi.fn(),
         onApiKeyChange: vi.fn(),
         onServerDeleted: vi.fn(),
-        onChangeServerAddress: vi.fn(),
+        onServerChange: vi.fn(),
       },
     });
     await vi.waitFor(() => {

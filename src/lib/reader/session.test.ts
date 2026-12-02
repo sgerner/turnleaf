@@ -120,7 +120,7 @@ vi.mock('epubjs', async (importOriginal) => {
 });
 
 import { Book, Contents, Rendition } from 'epubjs';
-import { ReaderSession } from './session';
+import { measureClampedContentsTextWidth, ReaderSession } from './session';
 
 function createSectionContents(
   xhtml: string,
@@ -1401,6 +1401,180 @@ describe('ReaderSession publisher formatting cascade', () => {
         document.documentElement.dataset.theme = prevDatasetTheme;
       }
       viewport.remove();
+    }
+  });
+
+  it('styles pre and table elements in place without inserting DOM wrappers that shift XPath indices', async () => {
+    const originalThemes = mockRendition.themes;
+    const frame = document.createElement('iframe');
+    document.body.appendChild(frame);
+
+    try {
+      const chapterDoc = frame.contentDocument!;
+      chapterDoc.open();
+      chapterDoc.write(`<!doctype html>
+        <html>
+          <head>
+            <style>
+              pre { white-space: pre; }
+              pre code { white-space: pre; }
+              table { display: table; }
+            </style>
+          </head>
+          <body>
+            <p id="intro">Opening paragraph.</p>
+            <pre id="code-block"><code id="code-inner">const line = "very-long-inline-token";</code></pre>
+            <table id="wide-table"><tbody><tr><td>A</td><td>B</td><td>C</td></tr></tbody></table>
+            <p id="follow-up">Paragraph after table.</p>
+          </body>
+        </html>`);
+      chapterDoc.close();
+
+      const contents = Object.assign(Object.create(Contents.prototype) as Contents, {
+        document: chapterDoc,
+        content: chapterDoc.body,
+        window: frame.contentWindow!,
+        locationOf: vi.fn(async () => ({ left: 0, top: 0 })),
+      });
+      testState.activeSectionIndex = 0;
+      testState.sections = [{ href: 'chapter-one.xhtml', index: 0, contents }];
+
+      const realThemes = new Rendition(new Book(), {})
+        .themes as unknown as typeof mockRendition.themes & {
+        rendition: unknown;
+      };
+      realThemes.rendition = mockRendition;
+      mockRendition.themes = realThemes;
+
+      const session = new ReaderSession('book.epub');
+      await session.open(
+        document.createElement('div'),
+        null,
+        null,
+        null,
+        defaultAppearance,
+        vi.fn(),
+        vi.fn(),
+      );
+
+      const prepare = mockRendition.hooks.content.register.mock.calls[0]?.[0];
+      await prepare?.(contents);
+
+      const preStyle = frame.contentWindow!.getComputedStyle(
+        chapterDoc.getElementById('code-block')!,
+      );
+      const codeStyle = frame.contentWindow!.getComputedStyle(
+        chapterDoc.getElementById('code-inner')!,
+      );
+      const tableStyle = frame.contentWindow!.getComputedStyle(
+        chapterDoc.getElementById('wide-table')!,
+      );
+
+      expect(preStyle.whiteSpace).toBe('pre-wrap');
+      expect(preStyle.overflowWrap).toBe('anywhere');
+      expect(codeStyle.whiteSpace).toBe('pre-wrap');
+      expect(tableStyle.display).toBe('block');
+      expect(tableStyle.overflowX).toBe('auto');
+
+      expect([...chapterDoc.body.children].map((child) => child.localName)).toEqual([
+        'p',
+        'pre',
+        'table',
+        'p',
+      ]);
+      const kavitaXPath = toKavitaXPath('/body/p[2]', 0);
+      expect(kavitaXPath).toBe('//body/DocFragment[1]/body/p[2]');
+      const parsed = parseKavitaXPath(kavitaXPath!);
+      expect(parsed).not.toBeNull();
+      expect(resolveContentXPath(chapterDoc, parsed!.contentXPath)).toBe(
+        chapterDoc.getElementById('follow-up'),
+      );
+
+      session.destroy();
+    } finally {
+      mockRendition.themes = originalThemes;
+      testState.sections = [];
+      frame.remove();
+    }
+  });
+
+  it('clamps Contents.textWidth across horizontally scrollable tables while keeping multi-column prose width', async () => {
+    const frame = document.createElement('iframe');
+    document.body.appendChild(frame);
+    try {
+      const doc = frame.contentDocument!;
+      doc.open();
+      doc.write(
+        '<!doctype html><html><body>' +
+          '<p id="p1">Short intro</p>' +
+          '<table id="t1" style="display: block; overflow-x: auto;"><tbody><tr><td id="cell-wide">Wide cell</td></tr></tbody></table>' +
+          '</body></html>',
+      );
+      doc.close();
+      const p1 = doc.getElementById('p1')!;
+      const t1 = doc.getElementById('t1')!;
+      const cellWide = doc.getElementById('cell-wide')!;
+
+      vi.spyOn(t1, 'getBoundingClientRect').mockReturnValue(new DOMRect(20, 40, 350, 120));
+      vi.spyOn(cellWide, 'getBoundingClientRect').mockReturnValue(new DOMRect(20, 40, 980, 120));
+      vi.spyOn(doc, 'createRange').mockImplementation(() => {
+        let startNode: Node | null = null;
+        let endNode: Node | null = null;
+        return {
+          selectNodeContents(node: Node) {
+            startNode = node.firstChild;
+            endNode = node.lastChild;
+          },
+          setStartBefore(node: Node) {
+            startNode = node;
+          },
+          setEndAfter(node: Node) {
+            endNode = node;
+          },
+          getBoundingClientRect() {
+            if (startNode && (startNode as Element).id === 'p2') {
+              return new DOMRect(410, 0, 350, 30);
+            }
+            if (startNode === p1 && endNode === p1) {
+              return new DOMRect(20, 0, 350, 30);
+            }
+            // Unclamped selectNodeContents(body) would include cellWide (width 980)
+            return new DOMRect(20, 0, 980, 160);
+          },
+        } as unknown as Range;
+      });
+
+      const contents = Object.assign(Object.create(Contents.prototype) as Contents, {
+        document: doc,
+        content: doc.body,
+        window: frame.contentWindow!,
+      });
+
+      const session = new ReaderSession('book.epub');
+      await session.open(
+        document.createElement('div'),
+        null,
+        null,
+        null,
+        defaultAppearance,
+        vi.fn(),
+        vi.fn(),
+      );
+      const prepare = mockRendition.hooks.content.register.mock.calls[0]?.[0];
+      await prepare?.(contents);
+
+      expect(measureClampedContentsTextWidth(contents)).toBe(350);
+      expect(contents.textWidth()).toBe(350);
+
+      const p2 = doc.createElement('p');
+      p2.id = 'p2';
+      p2.textContent = 'Second column prose';
+      doc.body.appendChild(p2);
+
+      expect(contents.textWidth()).toBe(740);
+      session.destroy();
+    } finally {
+      frame.remove();
     }
   });
 });

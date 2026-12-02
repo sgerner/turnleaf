@@ -235,7 +235,7 @@ describe('android-release.yml branch guard, OIDC pin, and bundle staging audit',
 
     // The upload step must keep the same nonempty guard as attestation generation and staging.
     const missingUploadGuard = validRelease.replace(
-      "      - name: Upload release artifacts\n        if: steps.release_preflight.outputs.already_released != 'true'\n",
+      "      - name: Upload release artifacts\n        if: steps.release_preflight.outputs.already_released != 'true' && steps.release_check.outputs.should_release == 'true'\n",
       '      - name: Upload release artifacts\n',
     );
     expect(
@@ -275,7 +275,7 @@ describe('android-release.yml branch guard, OIDC pin, and bundle staging audit',
   it('reconciles cleanly with per-job concurrency and superseded-revision step guards (#385)', async () => {
     const validRelease = await readFile(releaseWorkflowPath, 'utf8');
     const postSignGuard =
-      "steps.confirm_current_master.outputs.is_current == 'true' && steps.release_preflight.outputs.already_released != 'true' && steps.confirm_current_before_signing.outputs.is_current == 'true'";
+      "steps.confirm_current_master.outputs.is_current == 'true' && steps.release_preflight.outputs.already_released != 'true' && steps.release_check.outputs.should_release == 'true' && steps.confirm_current_before_signing.outputs.is_current == 'true'";
 
     const reconciledWith385 = validRelease
       .replace('concurrency:\n  group: android-apk-release\n  cancel-in-progress: false\n\n', '')
@@ -325,19 +325,19 @@ describe('android-release.yml branch guard, OIDC pin, and bundle staging audit',
         ].join('\n'),
       )
       .replace(
-        "      - name: Attest release APK build provenance\n        if: steps.release_preflight.outputs.already_released != 'true'",
+        "      - name: Attest release APK build provenance\n        if: steps.release_preflight.outputs.already_released != 'true' && steps.release_check.outputs.should_release == 'true'",
         `      - name: Attest release APK build provenance\n        if: ${postSignGuard}`,
       )
       .replace(
-        "      - name: Stage provenance attestation bundle\n        if: steps.release_preflight.outputs.already_released != 'true'",
+        "      - name: Stage provenance attestation bundle\n        if: steps.release_preflight.outputs.already_released != 'true' && steps.release_check.outputs.should_release == 'true'",
         `      - name: Stage provenance attestation bundle\n        if: ${postSignGuard}`,
       )
       .replace(
-        "      - name: Upload release artifacts\n        if: steps.release_preflight.outputs.already_released != 'true'",
+        "      - name: Upload release artifacts\n        if: steps.release_preflight.outputs.already_released != 'true' && steps.release_check.outputs.should_release == 'true'",
         `      - name: Upload release artifacts\n        if: ${postSignGuard}`,
       )
       .replace(
-        "  publish-github-release:\n    needs: build-release-apk\n    if: needs.build-release-apk.outputs.already_released != 'true'\n    runs-on: ubuntu-latest",
+        "  publish-github-release:\n    needs: build-release-apk\n    if: needs.build-release-apk.outputs.already_released != 'true' && needs.build-release-apk.outputs.should_release == 'true'\n    runs-on: ubuntu-latest",
         "  publish-github-release:\n    needs: build-release-apk\n    if: needs.build-release-apk.outputs.already_released != 'true' && needs.build-release-apk.result == 'success' && needs.build-release-apk.outputs.should_publish == 'true' && ((github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/master') || (github.event_name == 'push' && github.ref_type == 'tag' && startsWith(github.ref, 'refs/tags/v')))\n    concurrency:\n      group: android-apk-release-publish\n      cancel-in-progress: false\n    runs-on: ubuntu-latest",
       );
 
@@ -348,7 +348,7 @@ describe('android-release.yml branch guard, OIDC pin, and bundle staging audit',
     // Mismatched if guard on Stage provenance attestation bundle is caught
     const driftedStageBundleIf = reconciledWith385.replace(
       `      - name: Stage provenance attestation bundle\n        if: ${postSignGuard}`,
-      "      - name: Stage provenance attestation bundle\n        if: steps.release_preflight.outputs.already_released != 'true'",
+      "      - name: Stage provenance attestation bundle\n        if: steps.release_preflight.outputs.already_released != 'true' && steps.release_check.outputs.should_release == 'true'",
     );
     expect(
       auditWorkflowContent(driftedStageBundleIf, '.github/workflows/android-release.yml')
