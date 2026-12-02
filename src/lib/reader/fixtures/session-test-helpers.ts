@@ -113,6 +113,7 @@ export function createMockEpubHarness(options: MockEpubHarnessOptions = {}) {
   };
 
   const book = {
+    load: vi.fn(),
     renderTo: vi.fn(() => rendition),
     destroy: vi.fn(),
     packaging: { navPath: '' as string | false, ncxPath: '' as string | false },
@@ -149,6 +150,7 @@ export function createMockEpubHarness(options: MockEpubHarnessOptions = {}) {
     spine.each.mockReset();
     spine.each.mockImplementation(defaultSpineEach);
 
+    book.load.mockReset();
     book.renderTo.mockReset();
     book.renderTo.mockImplementation(() => rendition);
     book.destroy.mockReset();
