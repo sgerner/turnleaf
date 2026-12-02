@@ -6,6 +6,51 @@ updates:
     schedule:
       interval: weekly
     open-pull-requests-limit: 10
+    groups:
+      capacitor:
+        patterns:
+          - '@capacitor/core'
+          - '@capacitor/cli'
+          - '@capacitor/android'
+          - '@capacitor/ios'
+      capacitor-plugins:
+        patterns:
+          - '@capacitor/*'
+          - '@capacitor-community/*'
+          - '@aparajita/capacitor-*'
+          - 'capacitor-*'
+        exclude-patterns:
+          - '@capacitor/core'
+          - '@capacitor/cli'
+          - '@capacitor/android'
+          - '@capacitor/ios'
+      svelte:
+        patterns:
+          - 'svelte'
+          - 'svelte-*'
+          - '@sveltejs/*'
+          - 'prettier-plugin-svelte'
+      eslint:
+        patterns:
+          - 'eslint'
+          - 'eslint-*'
+          - '@eslint/*'
+          - 'typescript-eslint'
+          - '@typescript-eslint/*'
+          - 'globals'
+      tailwindcss:
+        patterns:
+          - 'tailwindcss'
+          - '@tailwindcss/*'
+      vite:
+        patterns:
+          - 'vite'
+          - 'vitest'
+          - '@vitejs/*'
+          - '@vitest/*'
+      skeleton:
+        patterns:
+          - '@skeletonlabs/*'
 
   - package-ecosystem: github-actions
     directory: /

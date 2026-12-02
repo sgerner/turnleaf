@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- fix: retain the reading anchor across appearance changes and bound resize retries
+- fix: apply EPUB appearance before layout and preserve final queued reading progress
+- fix: speed up startup and use dark-aware native splash screens
+- ci: group npm Dependabot updates and gate Swift CodeQL
+- ci: run Swift CodeQL on master with codeql-gate and CI push recovery
+- fix: preserve passage drafts and recover SQLite connections safely
+- feat: add incremental search match stepping, page highlights, and progressive result streaming
+- fix(reader): retry resize-aborted displays and guard sheet navigation
+- fix: normalize light publisher surfaces and clamp contrast
+- fix: anchor virtualized library rows and synchronize window updates
 - Guard destructive reading actions with confirmation dialogs
 - perf(library): decouple virtualized resize observers and preserve card heights across width updates
 - test(reader): consolidate resize tests and share session mock harnesses
