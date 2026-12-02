@@ -5,6 +5,7 @@ import { readFileSync } from 'node:fs';
 import type * as NodeSqlite from 'node:sqlite';
 import type { DatabaseSync, SQLInputValue } from 'node:sqlite';
 import type { capSQLiteChanges, capSQLiteSet, capTask } from '@capacitor-community/sqlite';
+import type * as CapacitorCoreModule from '@capacitor/core';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { flushSync, mount, unmount } from 'svelte';
 import type * as DatabaseModule from '../database/database';
@@ -245,15 +246,22 @@ const harness = vi.hoisted(() => {
   };
 });
 
-vi.mock('@capacitor/core', () => ({
-  Capacitor: {
-    isNativePlatform: () => true,
-    convertFileSrc: (value: string) => `web://${value}`,
-  },
-  CapacitorHttp: {
-    request: vi.fn((options: { url: string; method?: string }) => harness.httpHandler(options)),
-  },
-}));
+vi.mock('@capacitor/core', async (importOriginal) => {
+  const actual = await importOriginal<typeof CapacitorCoreModule>();
+  return {
+    ...actual,
+    Capacitor: {
+      ...actual.Capacitor,
+      isNativePlatform: () => true,
+      getPlatform: () => 'android',
+      convertFileSrc: (value: string) => `web://${value}`,
+    },
+    CapacitorHttp: {
+      ...actual.CapacitorHttp,
+      request: vi.fn((options: { url: string; method?: string }) => harness.httpHandler(options)),
+    },
+  };
+});
 
 vi.mock('@capacitor-community/sqlite', () => ({
   CapacitorSQLite: {
