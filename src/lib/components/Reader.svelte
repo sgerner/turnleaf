@@ -245,6 +245,7 @@
   let selectedTextGroup = $state<HTMLElement | null>(null);
   let visiblePassages = $state<ReaderSelection[]>([]);
   let selectedPassageIndex = $state(0);
+  let visiblePassagesStale = false;
   let selectedPassage = $state<ReaderSelection | null>(null);
   let annotationMessage = $state('');
   let editingAnnotationId = $state<string | null>(null);
@@ -491,7 +492,15 @@
         }
         location = next;
         readingDirection = nextSession.readingDirection?.() ?? 'ltr';
-        if (annotationsVisible) refreshVisiblePassages();
+        if (annotationsVisible) {
+          if (selectedText !== null) {
+            visiblePassages = [];
+            selectedPassageIndex = 0;
+            visiblePassagesStale = true;
+          } else {
+            refreshVisiblePassages();
+          }
+        }
         updateDocumentTitle();
         if (origin === 'restore') {
           if (!nextSession.hasPendingNavigation?.('return')) {
@@ -736,6 +745,7 @@
     retryingReader = true;
     try {
       await onRetryDownload();
+      await tick();
       if (destroyed) return;
       error = '';
       await enableNativeReaderChrome();
@@ -1075,6 +1085,7 @@
   }
 
   function refreshVisiblePassages(): void {
+    visiblePassagesStale = false;
     const nextPassages = session?.getVisiblePassages() ?? [];
     visiblePassages = nextPassages;
     if (nextPassages.length === 0) {
@@ -1125,7 +1136,13 @@
     controlsVisible = true;
     pauseChromeHide();
     annotationsOpener = activeElement();
-    refreshVisiblePassages();
+    if (selectedText !== null) {
+      visiblePassages = [];
+      selectedPassageIndex = 0;
+      visiblePassagesStale = true;
+    } else {
+      refreshVisiblePassages();
+    }
     annotationMessage = '';
     resetTocDialogState();
     annotationsPanelGeneration += 1;
@@ -1159,6 +1176,7 @@
     }
     visiblePassages = [];
     selectedPassageIndex = 0;
+    visiblePassagesStale = false;
     annotationMessage = '';
     annotationLimitMessage = '';
     exportFallback = '';
@@ -1229,6 +1247,7 @@
     }
     visiblePassages = [];
     selectedPassageIndex = 0;
+    visiblePassagesStale = false;
     annotationMessage = '';
     annotationLimitMessage = '';
     exportFallback = '';
@@ -2107,6 +2126,9 @@
     const unmountedSelection = annotationsVisible && selectedText !== null;
     annotationDraft = '';
     selectedText = null;
+    if (unmountedSelection && visiblePassagesStale) {
+      refreshVisiblePassages();
+    }
     selectedPassage = visiblePassages[selectedPassageIndex] ?? visiblePassages[0] ?? null;
     annotationMessage = hadNote
       ? t('reader.annotations.highlightAndNoteSaved')
@@ -4783,6 +4805,7 @@
                       visiblePassages[selectedPassageIndex] ?? visiblePassages[0] ?? null;
                     annotationDraft = '';
                     annotationLimitMessage = '';
+                    if (visiblePassagesStale) refreshVisiblePassages();
                     focusReaderTarget(() => annotationsPanel, 'passage-select');
                   }}
                 >
