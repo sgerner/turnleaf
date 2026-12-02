@@ -1,4 +1,5 @@
 import type { BookRecord } from '../database/database';
+import { normalizeKavitaUtcTimestamp } from './normalization';
 import type {
   KavitaChapter,
   KavitaFile,
@@ -6,7 +7,6 @@ import type {
   KavitaSeriesDetail,
   KavitaVolume,
 } from './types';
-import { EMPTY_DATE } from './validation';
 
 const LOOSE_LEAF_SENTINEL_PATTERN = /(?:^|[\s#])-100000(?=$|\s)/;
 const NUMERIC_VOLUME_PATTERN = /^\d+(?:\.\d+)?$/;
@@ -232,8 +232,7 @@ function extractChapterKey(chapter: KavitaChapter): string | null {
 }
 
 function lastReadAt(chapter: KavitaChapter): string | null {
-  const value = chapter.lastReadingProgressUtc;
-  return !value || value.startsWith(EMPTY_DATE) ? null : value;
+  return normalizeKavitaUtcTimestamp(chapter.lastReadingProgressUtc);
 }
 
 function isEpubFile(file: KavitaFile): boolean {

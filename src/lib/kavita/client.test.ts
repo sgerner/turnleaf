@@ -1049,6 +1049,42 @@ it('rejects duplicate EPUB IDs within a single page before reconciliation', asyn
   );
 });
 
+it('aborts active browser getCover requests immediately during fetch or body download', async () => {
+  const client = new KavitaClient('https://books.example.com', 'abc123');
+  const fetchSignals: AbortSignal[] = [];
+
+  vi.mocked(fetch).mockImplementationOnce(((_url, init) => {
+    if (init?.signal) fetchSignals.push(init.signal);
+    return new Promise<Response>(() => {});
+  }) as typeof fetch);
+
+  const fetchController = new AbortController();
+  const pendingFetch = client.getCover(10, fetchController.signal);
+  await vi.waitFor(() => {
+    expect(fetchSignals).toHaveLength(1);
+  });
+
+  fetchController.abort();
+  expect(fetchSignals[0]?.aborted).toBe(true);
+  await expect(pendingFetch).rejects.toMatchObject({ name: 'AbortError' });
+
+  vi.mocked(fetch).mockResolvedValueOnce({
+    ok: true,
+    status: 200,
+    headers: { get: () => null },
+    blob: () => new Promise<Blob>(() => {}),
+  } as unknown as Response);
+
+  const bodyController = new AbortController();
+  const pendingBody = client.getCover(11, bodyController.signal);
+  await vi.waitFor(() => {
+    expect(fetch).toHaveBeenCalledTimes(2);
+  });
+
+  bodyController.abort();
+  await expect(pendingBody).rejects.toMatchObject({ name: 'AbortError' });
+});
+
 function makeSeriesPage(pageNumber: number, count = 500): Record<string, unknown>[] {
   const startId = (pageNumber - 1) * 500 + 1;
   return Array.from({ length: count }, (_, index) => ({
@@ -2000,4 +2036,132 @@ it('preserves shared redirect checks and detaches abort listeners on native requ
   await expect(
     settleOnAbort(Promise.reject(new Error('late failure')), preAborted.signal),
   ).rejects.toMatchObject({ name: 'AbortError' });
+});
+
+it('normalizes zoneless 7-tick progress timestamps and strips unread 0001-01-01 sentinels', async () => {
+  const fetchMock = vi
+    .fn()
+    .mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      headers: { get: () => null },
+      json: async () => ({
+        libraryId: 1,
+        seriesId: 2,
+        volumeId: 3,
+        chapterId: 7,
+        pageNum: 14,
+        bookScrollId: '//body/p[14]',
+        lastModifiedUtc: '2026-09-04T10:00:00.1234567',
+      }),
+    })
+    .mockResolvedValueOnce({
+      ok: false,
+      status: 502,
+      headers: { get: () => null },
+    })
+    .mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      headers: { get: () => null },
+      json: async () => ({
+        libraryId: 1,
+        seriesId: 2,
+        volumeId: 3,
+        chapterId: 8,
+        pageNum: 0,
+        bookScrollId: null,
+        lastModifiedUtc: '0001-01-01T00:00:00',
+      }),
+    })
+    .mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      headers: { get: () => null },
+      json: async () => ({
+        libraryId: 1,
+        seriesId: 2,
+        volumeId: 3,
+        chapterId: 10,
+        pageNum: 19,
+        bookScrollId: '//body/p[19]',
+        lastModifiedUtc: '2024-02-29T16:30:00+02:00',
+      }),
+    })
+    .mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      headers: { get: () => null },
+      json: async () => ({
+        libraryId: 1,
+        seriesId: 2,
+        volumeId: 3,
+        chapterId: 11,
+        pageNum: 22,
+        bookScrollId: '//body/p[22]',
+        lastModifiedUtc: '2026-02-30T10:00:00Z',
+      }),
+    })
+    .mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      headers: { get: () => null },
+      json: async () => ({
+        libraryId: 1,
+        seriesId: 2,
+        volumeId: 3,
+        chapterId: 9,
+        pageNum: 3,
+        lastModifiedUtc: 12345,
+      }),
+    });
+  vi.stubGlobal('fetch', fetchMock as unknown as typeof fetch);
+
+  const client = new KavitaClient('https://books.example.com', 'abc123');
+
+  await expect(client.getProgress(7)).resolves.toEqual({
+    libraryId: 1,
+    seriesId: 2,
+    volumeId: 3,
+    chapterId: 7,
+    pageNum: 14,
+    bookScrollId: '//body/p[14]',
+    lastModifiedUtc: '2026-09-04T10:00:00.123Z',
+  });
+
+  const unread = await client.getProgress(8);
+  expect(unread).toEqual({
+    libraryId: 1,
+    seriesId: 2,
+    volumeId: 3,
+    chapterId: 8,
+    pageNum: 0,
+    bookScrollId: null,
+  });
+  expect(unread.lastModifiedUtc).toBeUndefined();
+
+  await expect(client.getProgress(10)).resolves.toEqual({
+    libraryId: 1,
+    seriesId: 2,
+    volumeId: 3,
+    chapterId: 10,
+    pageNum: 19,
+    bookScrollId: '//body/p[19]',
+    lastModifiedUtc: '2024-02-29T14:30:00.000Z',
+  });
+
+  const invalidCalendar = await client.getProgress(11);
+  expect(invalidCalendar).toEqual({
+    libraryId: 1,
+    seriesId: 2,
+    volumeId: 3,
+    chapterId: 11,
+    pageNum: 22,
+    bookScrollId: '//body/p[22]',
+  });
+  expect(invalidCalendar.lastModifiedUtc).toBeUndefined();
+
+  await expect(client.getProgress(9)).rejects.toMatchObject({
+    kind: 'invalid-response',
+  });
 });

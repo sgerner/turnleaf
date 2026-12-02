@@ -37,6 +37,7 @@ const runtime = vi.hoisted(() => ({
 vi.mock('@capacitor/core', () => ({
   Capacitor: {
     isNativePlatform: () => runtime.native,
+    getPlatform: () => (runtime.native ? 'android' : 'web'),
     convertFileSrc: (value: string) => value,
   },
   CapacitorHttp: { request: vi.fn() },
@@ -213,7 +214,21 @@ vi.mock('../downloads/native-download', () => ({
     }
   },
   bookDownloadPath: (bookId: string) => `books/${bookId.replaceAll(':', '-')}.epub`,
-  cacheCover: vi.fn(async () => 'file:///cover.img'),
+  cacheCover: vi.fn(
+    async (
+      _url: string,
+      _apiKey: string,
+      _seriesId: number,
+      _signal?: AbortSignal,
+      _namespace?: string,
+      allowDownload?: boolean | (() => boolean | Promise<boolean>),
+    ) => {
+      if (allowDownload === false) {
+        throw new Error('Offline');
+      }
+      return 'file:///cover.img';
+    },
+  ),
   clearCoverCache: vi.fn(async () => {}),
   clearDownloadedBooks: vi.fn(async () => {}),
   cleanupInterruptedEpubDownloads: vi.fn(async () => {}),
@@ -493,17 +508,26 @@ it('settles stalled native refresh on disconnect, ignores stale reconnect events
   await vi.waitFor(() => expect(refreshBtn?.disabled).toBe(false));
   flushSync();
 
-  expect(cacheCover).toHaveBeenCalledWith(
-    'https://books.example.com/kavita/api/Image/series-cover?seriesId=1',
-    'secret',
-    1,
-    expect.any(AbortSignal),
-    'primary',
-    expect.any(Function),
-    'https://books.example.com',
-    expect.any(Function),
+  await vi.waitFor(() =>
+    expect(cacheCover).toHaveBeenCalledWith(
+      'https://books.example.com/kavita/api/Image/series-cover?seriesId=1',
+      'secret',
+      1,
+      expect.any(AbortSignal),
+      'primary',
+      expect.any(Function),
+      'https://books.example.com',
+      expect.objectContaining({
+        offlineFallback: expect.any(Boolean),
+        beforeTransfer: expect.any(Function),
+      }),
+    ),
   );
-  const allowDownload = vi.mocked(cacheCover).mock.calls.at(-1)?.[5];
+  const remoteCoverCall = vi
+    .mocked(cacheCover)
+    .mock.calls.filter((call) => typeof call[5] === 'function')
+    .at(-1);
+  const allowDownload = remoteCoverCall?.[5];
   await expect(typeof allowDownload === 'function' ? allowDownload() : allowDownload).resolves.toBe(
     true,
   );
