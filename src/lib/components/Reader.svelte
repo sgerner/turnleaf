@@ -40,6 +40,7 @@
   import {
     MAX_READER_SEARCH_RESULTS,
     normalizeReaderSearchQuery,
+    type ReaderSearchCursor,
     type ReaderSearchExcerptSegment,
     type ReaderSearchResult,
   } from '../reader/search';
@@ -294,6 +295,7 @@
   let searchScannedChapters = $state(0);
   let searchTotalChapters = $state(0);
   let searchTruncated = $state(false);
+  let searchNextCursor = $state<ReaderSearchCursor | null>(null);
   let searchMatchBarVisible = $state(false);
   let activeSearchQuery = $state('');
   let activeSearchMatch = $state<ReaderSearchResult | null>(null);
@@ -2309,6 +2311,7 @@
     query: string,
     signal: AbortSignal,
     onProgress: (progress: ReaderSearchProgress) => void,
+    cursor: ReaderSearchCursor | null = null,
   ): Promise<ReaderSearchProgress> {
     const activeSession = session as
       | (ReaderSession & {
@@ -2328,6 +2331,7 @@
       return activeSession.streamSearch(query, {
         signal,
         limit: MAX_READER_SEARCH_RESULTS,
+        cursor,
         onProgress,
       });
     }
@@ -2465,27 +2469,34 @@
     return !destroyed && session === reader && attempt === navigationGeneration;
   }
 
-  async function runFullBookSearch(): Promise<void> {
+  async function runFullBookSearch(resumeCursor: ReaderSearchCursor | null = null): Promise<void> {
     const trimmed = searchQuery.trim();
     if (!session || !trimmed) {
       searched = false;
       searchResults = [];
       searchTruncated = false;
+      searchNextCursor = null;
       searchScannedChapters = 0;
       searchTotalChapters = 0;
       searchError = trimmed ? t('reader.search.stillOpening') : '';
       return;
     }
+    const cursor =
+      resumeCursor?.query === normalizeReaderSearchQuery(trimmed) ? resumeCursor : null;
+    const priorResults = cursor ? searchResults : [];
     searchController?.abort();
     const controller = new AbortController();
     searchController = controller;
     searching = true;
     searchStepping = false;
     searched = false;
-    searchResults = [];
-    searchTruncated = false;
-    searchScannedChapters = 0;
-    searchTotalChapters = spineHrefs.length;
+    if (!cursor) {
+      searchResults = [];
+      searchTruncated = false;
+      searchNextCursor = null;
+      searchScannedChapters = 0;
+      searchTotalChapters = spineHrefs.length;
+    }
     searchError = '';
     if (!activeSearchMatch) {
       activeSearchQuery = trimmed;
@@ -2496,23 +2507,31 @@
         controller.signal,
         (progress) => {
           if (searchController !== controller) return;
-          searchResults = progress.results;
           searchScannedChapters = progress.scannedChapters;
           searchTotalChapters = progress.totalChapters;
-          searchTruncated = progress.truncated;
+          if (!cursor) {
+            searchResults = progress.results;
+            searchTruncated = progress.truncated;
+            searchNextCursor = progress.nextCursor ?? null;
+          }
         },
+        cursor,
       );
       if (searchController === controller) {
-        searchResults = finalProgress.results;
+        searchResults = [...priorResults, ...finalProgress.results];
         searchScannedChapters = finalProgress.scannedChapters;
         searchTotalChapters = finalProgress.totalChapters;
         searchTruncated = finalProgress.truncated;
+        searchNextCursor = finalProgress.nextCursor ?? null;
         searched = true;
       }
     } catch (cause) {
-      if (!controller.signal.aborted) {
-        searchResults = [];
-        searchTruncated = false;
+      if (!controller.signal.aborted && searchController === controller) {
+        if (!cursor) {
+          searchResults = [];
+          searchTruncated = false;
+          searchNextCursor = null;
+        }
         searchError = cause instanceof Error ? cause.message : t('reader.search.failed');
       }
     } finally {
@@ -2532,6 +2551,11 @@
         }
       }
     }
+  }
+
+  function continueFullBookSearch(): void {
+    const cursor = searchNextCursor;
+    if (cursor) void runFullBookSearch(cursor);
   }
 
   async function stepActiveSearch(direction: ReaderSearchDirection): Promise<void> {
@@ -4272,6 +4296,16 @@
                 max: new Intl.NumberFormat(getResolvedLocale()).format(MAX_READER_SEARCH_RESULTS),
               })}
             </p>
+            {#if searchNextCursor && searchNextCursor.query === normalizeReaderSearchQuery(searchQuery)}
+              <button
+                class="btn btn-multiline preset-tonal-surface preset-outlined-surface-300-700 mt-2"
+                type="button"
+                disabled={searching}
+                onclick={continueFullBookSearch}
+              >
+                {searching ? t('reader.search.searching') : t('reader.search.continueResults')}
+              </button>
+            {/if}
           {/if}
           {#if searchResults.length > 0}
             <ol

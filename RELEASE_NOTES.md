@@ -3,6 +3,8 @@
 ## Unreleased
 
 - fix: unify library modals and reader panels on DialogShell
+- feat: continue EPUB search results in bounded batches
+- feat: share the language selector and follow system language changes
 - feat: translate startup and connection errors and reflow localized controls
 - fix: restore focus when opening and returning from EPUB links
 - fix: report failed EPUB startup and reopen verified downloads on retry
