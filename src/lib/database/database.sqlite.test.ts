@@ -1251,7 +1251,7 @@ describe('native metadata transactions against SQLite', () => {
   });
 });
 
-function createMigrationAdapter(db: DatabaseSync): Parameters<typeof migrateDatabase>[0] {
+function createMigrationAdapter(db: DatabaseSync) {
   return createSqliteTestAdapter(db);
 }
 
@@ -1872,7 +1872,7 @@ describe('coordinated schema v8-v11 migrations and legacy study-data rollback ag
   }
 
   function createOrderRecordingAdapter(
-    baseAdapter: Parameters<typeof migrateDatabase>[0],
+    baseAdapter: ReturnType<typeof createSqliteTestAdapter>,
     executedStatements: string[],
   ): Parameters<typeof migrateDatabase>[0] {
     return {

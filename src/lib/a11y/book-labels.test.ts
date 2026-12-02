@@ -8,8 +8,8 @@ import {
   type BookLabelTarget,
 } from './book-labels';
 
-afterEach(() => {
-  setLocalePreference('system');
+afterEach(async () => {
+  await setLocalePreference('system');
 });
 
 function makeBook(overrides: Partial<BookLabelTarget> = {}): BookLabelTarget {
@@ -157,7 +157,7 @@ describe('book accessibility labels', () => {
     );
   });
 
-  it('announces saved highlight counts and view-highlights action for retained undownloaded books', () => {
+  it('announces saved highlight counts and view-highlights action for retained undownloaded books', async () => {
     const activeBook = makeBook({
       title: 'Seascraper',
       author: 'Benjamin Wood',
@@ -178,7 +178,7 @@ describe('book accessibility labels', () => {
       'View 1 saved highlight for Seascraper, by Benjamin Wood, removed from server',
     );
 
-    setLocalePreference('zh-Hans');
+    await setLocalePreference('zh-Hans');
     expect(openBookLabel(activeBook, { annotationCount: 2 })).toBe(
       '打开《Seascraper》, 作者 Benjamin Wood, 2 条已保存高亮',
     );

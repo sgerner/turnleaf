@@ -27,7 +27,10 @@
   import { VolumeButtons } from '../native/volume-buttons';
   import { createReaderNativeFeatures } from '../native/reader-native-features';
   import {
+    clampPageMargin,
     defaultAppearance,
+    MAX_PAGE_MARGIN,
+    MIN_PAGE_MARGIN,
     parseAppearance,
     serializeAppearance,
     type Appearance,
@@ -36,15 +39,25 @@
   import {
     ReaderSession,
     resolveReaderKeyboardAction,
+    resolveReaderTapZone,
     resolveReaderSwipeAction,
     type ReaderIllustration,
     type ReaderLocation,
     type ReaderLinkReturnTarget,
     type ReaderReadingDirection,
+    type ReaderSearchDirection,
+    type ReaderSearchProgress,
+    type ReaderSearchStepOutcome,
     type ReaderSelection,
+    type ReaderTapZone,
     type TocItem,
   } from '../reader/session';
-  import type { ReaderSearchResult } from '../reader/search';
+  import {
+    MAX_READER_SEARCH_RESULTS,
+    normalizeReaderSearchQuery,
+    type ReaderSearchExcerptSegment,
+    type ReaderSearchResult,
+  } from '../reader/search';
   import {
     MAX_ANNOTATIONS,
     annotationChapters,
@@ -79,8 +92,10 @@
     TOC_ROW_HEIGHT_PX,
     TOC_VIRTUALIZATION_THRESHOLD,
     canonicalSectionHref,
+    decodeHrefFragment,
     getRenderedTocIndices,
     indexToc,
+    resolveActiveTocIndex,
     sectionLabelForHref,
     tocRowHeightFor,
     type IndexedTocNode,
@@ -99,6 +114,17 @@
     xpath: string | null;
     percentage: number | null;
     accept?: () => Promise<void>;
+  };
+
+  type TocSelectionOperation = {
+    session: ReaderSession;
+    dialogId: number;
+    requestId: number;
+    navigationAttempt: number;
+    href: string;
+    rowIndex: number;
+    hasFragment: boolean;
+    settled: boolean;
   };
 
   type ReaderConfirmation =
@@ -156,10 +182,14 @@
     registerFlushHandler?: ((handler: () => Promise<void> | void) => () => void) | undefined;
   } = $props();
 
+  let readerShell: HTMLElement;
   let viewport: HTMLDivElement;
+  let marginPointer: { id: number; x: number; y: number; dragged: boolean } | null = null;
   let readerToolbar = $state<HTMLElement | null>(null);
   let topRevealButton = $state<HTMLButtonElement | null>(null);
   let returnToLinkButton = $state<HTMLButtonElement | null>(null);
+  let searchMatchBar = $state<HTMLElement | null>(null);
+  let nextMatchButton = $state<HTMLButtonElement | null>(null);
   let session: ReaderSession | null = null;
   let sessionReady = $state(false);
   let controlsVisible = $state(false);
@@ -190,6 +220,14 @@
   let errorRestoreReturnLink = false;
   let toc = $state<TocItem[]>([]);
   let spineHrefs = $state<string[]>([]);
+  let selectedTocHref = $state<string | null>(null);
+  let selectedTocRowIndex = $state(-1);
+  let selectedTocCfi = $state<string | null>(null);
+  let tocDialogId = 0;
+  let tocFocusRequestId = 0;
+  let tocSelectionRequestId = 0;
+  let pendingTocSelection: TocSelectionOperation | null = null;
+  let awaitingPostDisplayRelocation = false;
   let tocRowHeight = $state(TOC_ROW_HEIGHT_PX);
   let tocTypographyDirty = true;
   let tocVirtualWindow = $state<VirtualWindow>(
@@ -214,6 +252,7 @@
   let selectedTextGroup = $state<HTMLElement | null>(null);
   let visiblePassages = $state<ReaderSelection[]>([]);
   let selectedPassageIndex = $state(0);
+  let selectedPassage = $state<ReaderSelection | null>(null);
   let annotationMessage = $state('');
   let editingAnnotationId = $state<string | null>(null);
   let annotationDraft = $state('');
@@ -257,12 +296,23 @@
   const annotationLimitText = () => t('reader.annotations.limitReached', { max: MAX_ANNOTATIONS });
 
   function hasSelectionDraft(): boolean {
-    return Boolean(selectedText && annotationDraft.trim());
+    return Boolean((selectedText ?? selectedPassage) && annotationDraft.trim());
   }
   let searchQuery = $state('');
   let searched = $state(false);
   let searchResults = $state<ReaderSearchResult[]>([]);
   let searching = $state(false);
+  let searchStepping = $state(false);
+  let searchScannedChapters = $state(0);
+  let searchTotalChapters = $state(0);
+  let searchTruncated = $state(false);
+  let searchMatchBarVisible = $state(false);
+  let activeSearchQuery = $state('');
+  let activeSearchMatch = $state<ReaderSearchResult | null>(null);
+  let activeSearchStep = $state<ReaderSearchStepOutcome | null>(null);
+  let activeSearchLocationCfi: string | null = null;
+  let searchStatusAnnouncement = $state('');
+  let searchReturnTarget = $state<ReaderLinkReturnTarget | null>(null);
   let readerSyncMessage = $state('');
   let searchError = $state('');
   let searchController: AbortController | null = null;
@@ -325,7 +375,7 @@
       session?.flushPendingNavigation?.();
     }
     flushPendingPreferences();
-    await pendingHistoryWork;
+    await Promise.all([pendingHistoryWork, pendingPreferenceWork]);
   }
 
   onMount(async () => {
@@ -335,6 +385,10 @@
     if (registerBackHandler) removeBackHandler = registerBackHandler(handleBackButton);
     if (registerFlushHandler) removeFlushHandler = registerFlushHandler(flushBeforeClose);
     window.addEventListener('keydown', handleKeyboardNavigation);
+    readerShell.addEventListener('pointerdown', trackMarginPointer);
+    readerShell.addEventListener('pointermove', trackMarginDrag);
+    readerShell.addEventListener('pointercancel', trackMarginDrag);
+    readerShell.addEventListener('click', handleMarginClick);
     const requestedBookId = bookId;
     const [preferences, savedBookmarks, savedHistory, savedAnnotations] = await Promise.all([
       getPreferences(['appearance']),
@@ -373,6 +427,13 @@
     navigationGeneration += 1;
     const nextSession = new ReaderSession(bookUrl);
     session = nextSession;
+    spineHrefs = [];
+    selectedTocHref = null;
+    selectedTocRowIndex = -1;
+    selectedTocCfi = null;
+    tocSelectionRequestId += 1;
+    pendingTocSelection = null;
+    awaitingPostDisplayRelocation = false;
     nextSession.updateHighlights(annotations);
     await nextSession.open(
       viewport,
@@ -381,13 +442,48 @@
       initialPercentage,
       appearance,
       (next, origin, returnTarget) => {
-        if (destroyed) return;
-        if (
-          location?.cfi !== next.cfi &&
-          !hasSelectionDraft() &&
-          !(origin === 'restore' && annotationsVisible)
+        if (destroyed || session !== nextSession) return;
+        if (location?.cfi !== next.cfi && !(origin === 'restore' && annotationsVisible)) {
+          if (!hasSelectionDraft()) {
+            selectedText = null;
+            selectedPassage = null;
+          } else if (!selectedText && selectedPassage) {
+            selectedText = selectedPassage;
+            selectedPassage = null;
+          }
+        }
+        const activePendingToc =
+          origin === 'navigation' &&
+          pendingTocSelection &&
+          ownsTocSelection(pendingTocSelection) &&
+          matchesPendingTocSection(pendingTocSelection.href, next.href)
+            ? pendingTocSelection
+            : null;
+        if (activePendingToc) {
+          if (activePendingToc.hasFragment) {
+            selectedTocHref = activePendingToc.href;
+            selectedTocRowIndex = activePendingToc.rowIndex;
+            selectedTocCfi = next.cfi;
+          } else {
+            selectedTocHref = null;
+            selectedTocRowIndex = -1;
+            selectedTocCfi = null;
+          }
+          activePendingToc.settled = true;
+          awaitingPostDisplayRelocation = false;
+        } else if (
+          origin === 'navigation' &&
+          awaitingPostDisplayRelocation &&
+          selectedTocHref !== null &&
+          canonicalSectionHref(next.href) === canonicalSectionHref(selectedTocHref)
         ) {
-          selectedText = null;
+          selectedTocCfi = next.cfi;
+          awaitingPostDisplayRelocation = false;
+        } else if (selectedTocHref !== null && next.cfi !== selectedTocCfi) {
+          selectedTocHref = null;
+          selectedTocRowIndex = -1;
+          selectedTocCfi = null;
+          awaitingPostDisplayRelocation = false;
         }
         location = next;
         readingDirection = nextSession.readingDirection?.() ?? 'ltr';
@@ -399,8 +495,10 @@
         } else if (origin === 'navigation') {
           linkReturnTarget = null;
         }
-        if (origin === 'navigation' || origin === 'link') {
+        if (origin === 'navigation' || origin === 'link' || origin === 'search') {
           localNavigationDuringSession = true;
+        }
+        if (origin === 'navigation' || origin === 'link') {
           onRelocated(next);
           locationHistory = recordLocation(locationHistory, readerLocation(next));
           pendingHistoryWork = pendingHistoryWork
@@ -412,13 +510,7 @@
           if (origin === 'link') showControls();
         }
       },
-      (zone) => {
-        if (destroyed || hasOpenReaderPanel()) return;
-        if (zone === 'center') {
-          if (controlsVisible) controlsVisible = false;
-          else showControls();
-        } else void turn(zone);
-      },
+      handleReaderTap,
       (selection) => {
         if (destroyed) return;
         if (selection) {
@@ -680,9 +772,14 @@
     removeFlushHandler?.();
     removeFlushHandler = null;
     window.removeEventListener('keydown', handleKeyboardNavigation);
+    readerShell?.removeEventListener('pointerdown', trackMarginPointer);
+    readerShell?.removeEventListener('pointermove', trackMarginDrag);
+    readerShell?.removeEventListener('pointercancel', trackMarginDrag);
+    readerShell?.removeEventListener('click', handleMarginClick);
     document.title = previousDocumentTitle;
     if (hideTimer !== null) window.clearTimeout(hideTimer);
     if (tocVirtualizationFrame !== null) window.cancelAnimationFrame(tocVirtualizationFrame);
+    pendingTocSelection = null;
     searchController?.abort();
     revokeIllustrationUrl(activeIllustration);
     activeIllustration = null;
@@ -858,16 +955,57 @@
     if (controlsVisible && !hasOpenReaderPanel()) scheduleChromeHide();
   }
 
+  function resetTocDialogState(): void {
+    tocDialogId += 1;
+    tocFocusRequestId += 1;
+    tocSelectionRequestId += 1;
+    pendingTocSelection = null;
+    tocVisible = false;
+    tocOpener = null;
+    focusedTocIndex = -1;
+    if (tocVirtualizationFrame !== null) {
+      window.cancelAnimationFrame(tocVirtualizationFrame);
+      tocVirtualizationFrame = null;
+    }
+  }
+
+  function isActiveTocDialog(dialogId: number): boolean {
+    return !destroyed && tocVisible && tocDialogId === dialogId;
+  }
+
+  function isTopTocDialog(dialogId: number): boolean {
+    return isActiveTocDialog(dialogId) && !hasTopLevelAlert();
+  }
+
+  function ownsTocSelection(operation: TocSelectionOperation): boolean {
+    return (
+      isTopTocDialog(operation.dialogId) &&
+      isCurrentNavigationAttempt(operation.session, operation.navigationAttempt) &&
+      tocSelectionRequestId === operation.requestId &&
+      pendingTocSelection === operation
+    );
+  }
+
+  function matchesPendingTocSection(pendingHref: string, relocatedHref: string): boolean {
+    const pendingSection = canonicalSectionHref(pendingHref);
+    const relocatedSection = canonicalSectionHref(relocatedHref);
+    if (!pendingSection || !relocatedSection) return true;
+    return (
+      pendingSection === relocatedSection ||
+      relocatedSection.endsWith(`/${pendingSection}`) ||
+      pendingSection.endsWith(`/${relocatedSection}`)
+    );
+  }
+
   function openSettings(): void {
     pauseChromeHide();
     settingsOpener = activeElement();
+    resetTocDialogState();
     settingsVisible = true;
-    tocVisible = false;
     bookmarksVisible = false;
     if (annotationsVisible) annotationsPanelGeneration += 1;
     annotationsVisible = false;
     searchVisible = false;
-    tocOpener = null;
     bookmarksOpener = null;
     annotationsOpener = null;
     searchOpener = null;
@@ -886,8 +1024,9 @@
   function openToc(): void {
     flushPendingAppearance();
     pauseChromeHide();
-    tocOpener = activeElement();
-    tocFocusRequest += 1;
+    const opener = activeElement();
+    resetTocDialogState();
+    tocOpener = opener;
     tocVisible = true;
     settingsVisible = false;
     bookmarksVisible = false;
@@ -898,20 +1037,13 @@
     bookmarksOpener = null;
     annotationsOpener = null;
     searchOpener = null;
-    focusedTocIndex = -1;
     tocTypographyDirty = true;
-    void initializeTocDialog();
+    void initializeTocDialog(tocDialogId, tocFocusRequestId);
   }
 
   function closeToc(): void {
-    tocVisible = false;
-    focusedTocIndex = -1;
-    if (tocVirtualizationFrame !== null) {
-      window.cancelAnimationFrame(tocVirtualizationFrame);
-      tocVirtualizationFrame = null;
-    }
     const opener = tocOpener;
-    tocOpener = null;
+    resetTocDialogState();
     restoreModalFocus(opener);
     resumeChromeHide();
   }
@@ -920,15 +1052,14 @@
     flushPendingAppearance();
     pauseChromeHide();
     bookmarksOpener = activeElement();
+    resetTocDialogState();
     bookmarkMessage = '';
     bookmarksVisible = true;
     settingsVisible = false;
-    tocVisible = false;
     if (annotationsVisible) annotationsPanelGeneration += 1;
     annotationsVisible = false;
     searchVisible = false;
     settingsOpener = null;
-    tocOpener = null;
     annotationsOpener = null;
     searchOpener = null;
     focusModal(() => bookmarksPanel);
@@ -946,8 +1077,40 @@
   }
 
   function refreshVisiblePassages(): void {
-    visiblePassages = session?.getVisiblePassages() ?? [];
-    selectedPassageIndex = 0;
+    const nextPassages = session?.getVisiblePassages() ?? [];
+    visiblePassages = nextPassages;
+    if (nextPassages.length === 0) {
+      selectedPassageIndex = 0;
+      if (!hasSelectionDraft()) {
+        selectedPassage = null;
+      } else if (!selectedText && selectedPassage) {
+        selectedText = selectedPassage;
+        selectedPassage = null;
+      }
+      return;
+    }
+    const target = selectedPassage;
+    const exactIndex = target
+      ? nextPassages.findIndex(
+          (passage) => passage.cfi === target.cfi && passage.text === target.text,
+        )
+      : -1;
+    const resolvedIndex =
+      exactIndex >= 0
+        ? exactIndex
+        : target
+          ? nextPassages.findIndex((passage) => passage.cfi === target.cfi)
+          : -1;
+    if (resolvedIndex >= 0) {
+      selectedPassageIndex = resolvedIndex;
+      selectedPassage = nextPassages[resolvedIndex] ?? null;
+    } else {
+      if (!selectedText && target && annotationDraft.trim()) {
+        selectedText = target;
+      }
+      selectedPassageIndex = 0;
+      selectedPassage = nextPassages[0] ?? null;
+    }
   }
 
   function clipPassageOptionLabel(text: string, index: number): string {
@@ -966,14 +1129,13 @@
     annotationsOpener = activeElement();
     refreshVisiblePassages();
     annotationMessage = '';
+    resetTocDialogState();
     annotationsPanelGeneration += 1;
     annotationsVisible = true;
     settingsVisible = false;
-    tocVisible = false;
     bookmarksVisible = false;
     searchVisible = false;
     settingsOpener = null;
-    tocOpener = null;
     bookmarksOpener = null;
     searchOpener = null;
     searchController?.abort();
@@ -994,6 +1156,7 @@
     annotationsVisible = false;
     if (!hasSelectionDraft()) {
       selectedText = null;
+      selectedPassage = null;
       annotationDraft = '';
     }
     visiblePassages = [];
@@ -1016,16 +1179,19 @@
 
   function openSearch(): void {
     flushPendingAppearance();
+    controlsVisible = true;
     pauseChromeHide();
     searchOpener = activeElement();
+    if (!searchQuery.trim() && activeSearchQuery) {
+      searchQuery = activeSearchQuery;
+    }
+    resetTocDialogState();
     searchVisible = true;
     settingsVisible = false;
-    tocVisible = false;
     bookmarksVisible = false;
     if (annotationsVisible) annotationsPanelGeneration += 1;
     annotationsVisible = false;
     settingsOpener = null;
-    tocOpener = null;
     bookmarksOpener = null;
     annotationsOpener = null;
     searchError = '';
@@ -1037,6 +1203,7 @@
     searchController?.abort();
     searchController = null;
     searching = false;
+    searchStepping = false;
     const opener = searchOpener;
     searchOpener = null;
     restoreModalFocus(opener);
@@ -1046,18 +1213,12 @@
   function closeOpenSubpanels(): void {
     flushPendingAppearance();
     settingsVisible = false;
-    tocVisible = false;
-    focusedTocIndex = -1;
-    if (tocVirtualizationFrame !== null) {
-      window.cancelAnimationFrame(tocVirtualizationFrame);
-      tocVirtualizationFrame = null;
-    }
+    resetTocDialogState();
     bookmarksVisible = false;
     if (annotationsVisible) annotationsPanelGeneration += 1;
     annotationsVisible = false;
     searchVisible = false;
     settingsOpener = null;
-    tocOpener = null;
     bookmarksOpener = null;
     annotationsOpener = null;
     searchOpener = null;
@@ -1077,6 +1238,7 @@
     searchController?.abort();
     searchController = null;
     searching = false;
+    searchStepping = false;
   }
 
   function openSyncConfirmation(
@@ -1133,10 +1295,30 @@
   const renderedTocIndices = $derived(
     tocVirtualized ? getRenderedTocIndices(tocRows.length, tocVirtualWindow, focusedTocIndex) : [],
   );
-  const activeSectionHref = $derived(location ? canonicalSectionHref(location.href) : '');
+  const activeTocIndex = $derived.by(() => {
+    if (!location) return -1;
+    if (
+      selectedTocRowIndex >= 0 &&
+      selectedTocRowIndex < tocRows.length &&
+      selectedTocCfi !== null &&
+      location.cfi === selectedTocCfi
+    ) {
+      return selectedTocRowIndex;
+    }
+    return resolveActiveTocIndex(tocIndex, {
+      href:
+        selectedTocHref !== null && location.cfi === selectedTocCfi
+          ? selectedTocHref
+          : location.href,
+      spineIndex: location.spineIndex,
+      passedAnchors: location.passedAnchors,
+      spineHrefs,
+    });
+  });
   const activeSectionLabel = $derived(
     location
-      ? sectionLabelForHref(tocIndex.labels, location.href, location.spineIndex)
+      ? tocRows[activeTocIndex]?.label.trim() ||
+          sectionLabelForHref(tocIndex.labels, location.href, location.spineIndex, spineHrefs)
       : t('reader.openingBook'),
   );
 
@@ -1175,13 +1357,24 @@
     }
   }
 
-  function updateTocVirtualWindow(): void {
+  function updateTocVirtualWindow(explicitFocusedIndex?: number): void {
     if (destroyed || !tocVirtualized || !tocScrollContainer) return;
     if (tocTypographyDirty) refreshTocRowHeight(true);
-    const activeControl = document.activeElement?.closest<HTMLElement>('[data-toc-index]');
-    const activeIdx = activeControl ? Number(activeControl.dataset.tocIndex) : -1;
-    focusedTocIndex =
-      Number.isInteger(activeIdx) && activeIdx >= 0 && activeIdx < tocRows.length ? activeIdx : -1;
+    if (explicitFocusedIndex !== undefined) {
+      focusedTocIndex =
+        Number.isInteger(explicitFocusedIndex) &&
+        explicitFocusedIndex >= 0 &&
+        explicitFocusedIndex < tocRows.length
+          ? explicitFocusedIndex
+          : -1;
+    } else {
+      const activeControl = document.activeElement?.closest<HTMLElement>('[data-toc-index]');
+      const activeIdx = activeControl ? Number(activeControl.dataset.tocIndex) : -1;
+      focusedTocIndex =
+        Number.isInteger(activeIdx) && activeIdx >= 0 && activeIdx < tocRows.length
+          ? activeIdx
+          : -1;
+    }
     tocVirtualWindow = calculateVirtualWindow(
       tocRows.length,
       1,
@@ -1208,44 +1401,67 @@
     });
   }
 
-  async function initializeTocDialog(): Promise<void> {
-    const request = tocFocusRequest;
+  async function initializeTocDialog(
+    dialogId = tocDialogId,
+    focusRequestId = tocFocusRequestId,
+  ): Promise<void> {
     await tick();
     if (
-      destroyed ||
-      request !== tocFocusRequest ||
+      !isActiveTocDialog(dialogId) ||
+      tocFocusRequestId !== focusRequestId ||
       !tocPanel ||
       activeReaderModal()?.panel !== tocPanel
-    )
+    ) {
       return;
+    }
     const container = tocScrollContainer;
     if (container) {
       if (tocVirtualized) {
         refreshTocRowHeight(false);
-        const activeIndex = activeSectionHref
-          ? (tocIndex.firstRowBySectionHref.get(activeSectionHref) ?? -1)
-          : -1;
         const viewportHeight = tocViewportHeight(container);
         const centerOffset = Math.max(0, Math.floor((viewportHeight - tocRowHeight) / 2));
         container.scrollTop =
-          activeIndex >= 0
-            ? clampTocScrollTop(activeIndex * tocRowHeight - centerOffset, viewportHeight)
+          activeTocIndex >= 0
+            ? clampTocScrollTop(activeTocIndex * tocRowHeight - centerOffset, viewportHeight)
             : 0;
-        updateTocVirtualWindow();
+        updateTocVirtualWindow(activeTocIndex);
         await tick();
-      } else if (activeSectionHref) {
+      } else if (activeTocIndex >= 0) {
+        const viewportHeight = tocViewportHeight(container, TOC_ROW_HEIGHT_PX);
         const currentItem = container.querySelector<HTMLElement>('[aria-current="location"]');
-        currentItem?.scrollIntoView?.({ block: 'nearest' });
+        const itemHeight =
+          currentItem && currentItem.offsetHeight > 0
+            ? currentItem.offsetHeight
+            : TOC_ROW_HEIGHT_PX;
+        const itemTop =
+          currentItem && currentItem.offsetTop > 0
+            ? currentItem.offsetTop
+            : activeTocIndex * TOC_ROW_HEIGHT_PX;
+        const centerOffset = Math.max(0, Math.floor((viewportHeight - itemHeight) / 2));
+        const maxScrollTop =
+          container.scrollHeight > viewportHeight
+            ? container.scrollHeight - viewportHeight
+            : Math.max(0, tocRows.length * TOC_ROW_HEIGHT_PX - viewportHeight);
+        container.scrollTop = Math.min(maxScrollTop, Math.max(0, itemTop - centerOffset));
+        currentItem?.scrollIntoView?.({ block: 'center' });
+      } else {
+        container.scrollTop = 0;
       }
     }
     if (
-      destroyed ||
-      request !== tocFocusRequest ||
+      !isTopTocDialog(dialogId) ||
+      tocFocusRequestId !== focusRequestId ||
       !tocPanel ||
       activeReaderModal()?.panel !== tocPanel
-    )
+    ) {
       return;
-    focusFirstElement(tocPanel);
+    }
+    const currentItem = container?.querySelector<HTMLElement>('[aria-current="location"]') ?? null;
+    if (currentItem) {
+      currentItem.focus({ preventScroll: true });
+    } else {
+      focusFirstElement(tocPanel);
+    }
   }
 
   function handleTocFocusIn(event: FocusEvent): void {
@@ -1253,7 +1469,6 @@
     const control = (event.target as Element | null)?.closest<HTMLElement>('[data-toc-index]');
     const index = control ? Number(control.dataset.tocIndex) : -1;
     if (!Number.isInteger(index) || index < 0 || index >= tocRows.length) return;
-    focusedTocIndex = index;
     const viewportHeight = tocViewportHeight(tocScrollContainer);
     const rowTop = index * tocRowHeight;
     const rowBottom = rowTop + tocRowHeight;
@@ -1262,16 +1477,17 @@
     } else if (rowBottom > tocScrollContainer.scrollTop + viewportHeight) {
       tocScrollContainer.scrollTop = clampTocScrollTop(rowBottom - viewportHeight, viewportHeight);
     }
-    updateTocVirtualWindow();
+    updateTocVirtualWindow(index);
   }
 
-  let tocFocusRequest = 0;
-
-  async function scrollToTocRow(index: number): Promise<void> {
+  async function focusTocRow(index: number): Promise<void> {
+    const dialogId = tocDialogId;
     const container = tocScrollContainer;
     const panel = tocPanel;
-    if (!container || !panel || activeReaderModal()?.panel !== panel) return;
-    const request = ++tocFocusRequest;
+    if (!container || !panel || !isTopTocDialog(dialogId) || activeReaderModal()?.panel !== panel) {
+      return;
+    }
+    const requestId = ++tocFocusRequestId;
     const viewportHeight = tocViewportHeight(container);
     const rowTop = index * tocRowHeight;
     const rowBottom = rowTop + tocRowHeight;
@@ -1280,16 +1496,16 @@
     } else if (rowBottom > container.scrollTop + viewportHeight) {
       container.scrollTop = clampTocScrollTop(rowBottom - viewportHeight, viewportHeight);
     }
-    focusedTocIndex = index;
-    updateTocVirtualWindow();
+    updateTocVirtualWindow(index);
     await tick();
     if (
-      destroyed ||
-      request !== tocFocusRequest ||
+      !isTopTocDialog(dialogId) ||
+      tocFocusRequestId !== requestId ||
       tocScrollContainer !== container ||
       activeReaderModal()?.panel !== panel
-    )
+    ) {
       return;
+    }
     container.querySelector<HTMLButtonElement>(`[data-toc-index="${index}"]`)?.focus();
   }
 
@@ -1297,11 +1513,8 @@
     if (tocRows.length === 0) return -1;
     const viewportHeight = tocViewportHeight(container);
     const scrollTop = container.scrollTop;
-    const activeIndex = activeSectionHref
-      ? (tocIndex.firstRowBySectionHref.get(activeSectionHref) ?? -1)
-      : -1;
-    if (activeIndex >= 0) {
-      const activeTop = activeIndex * tocRowHeight;
+    if (activeTocIndex >= 0) {
+      const activeTop = activeTocIndex * tocRowHeight;
       const activeBottom = activeTop + tocRowHeight;
       const fullyVisible = activeTop >= scrollTop && activeBottom <= scrollTop + viewportHeight;
       const intersectsCompactViewport =
@@ -1309,7 +1522,7 @@
         activeBottom > scrollTop &&
         activeTop < scrollTop + viewportHeight;
       if (fullyVisible || intersectsCompactViewport) {
-        return activeIndex;
+        return activeTocIndex;
       }
     }
     const firstFullyVisible = Math.min(
@@ -1329,7 +1542,8 @@
       !tocVirtualized ||
       tocRows.length === 0 ||
       !tocPanel ||
-      !tocScrollContainer
+      !tocScrollContainer ||
+      !isTopTocDialog(tocDialogId)
     ) {
       return;
     }
@@ -1345,11 +1559,89 @@
       ? tocRows.length - 1
       : firstTargetTocIndex(tocScrollContainer);
     if (targetIndex < 0) return;
-    void scrollToTocRow(targetIndex);
+    void focusTocRow(targetIndex);
+  }
+
+  async function selectTocItem(
+    href: string,
+    rowIndex: number,
+    triggerElement: HTMLElement | null = null,
+  ): Promise<void> {
+    const activeSession = session;
+    if (!activeSession || !tocVisible || hasTopLevelAlert()) return;
+    flushPendingAppearance();
+    const opener = triggerElement ?? activeElement();
+    tocFocusRequestId += 1;
+    tocSelectionRequestId += 1;
+    const operation: TocSelectionOperation = {
+      session: activeSession,
+      dialogId: tocDialogId,
+      requestId: tocSelectionRequestId,
+      navigationAttempt: ++navigationGeneration,
+      href,
+      rowIndex,
+      hasFragment: Boolean(decodeHrefFragment(href)),
+      settled: false,
+    };
+    pendingTocSelection = operation;
+    awaitingPostDisplayRelocation = false;
+    try {
+      await activeSession.display(href);
+      if (!ownsTocSelection(operation)) return;
+      if (operation.hasFragment) {
+        if (!operation.settled) {
+          selectedTocHref = href;
+          selectedTocRowIndex = rowIndex;
+          selectedTocCfi = location?.cfi ?? null;
+          awaitingPostDisplayRelocation = true;
+        }
+      } else {
+        selectedTocHref = null;
+        selectedTocRowIndex = -1;
+        selectedTocCfi = null;
+        awaitingPostDisplayRelocation = false;
+      }
+      closeToc();
+    } catch (cause) {
+      if (!ownsTocSelection(operation)) return;
+      if (operation.settled) {
+        selectedTocHref = null;
+        selectedTocRowIndex = -1;
+        selectedTocCfi = null;
+      }
+      awaitingPostDisplayRelocation = false;
+      tocSelectionRequestId += 1;
+      pendingTocSelection = null;
+      const liveRowButton =
+        rowIndex >= 0
+          ? (tocScrollContainer?.querySelector<HTMLElement>(`[data-toc-index="${rowIndex}"]`) ??
+            null)
+          : null;
+      const errorReturnTarget =
+        opener && opener.isConnected && tocPanel?.contains(opener)
+          ? opener
+          : (liveRowButton ?? opener);
+      openReaderError(
+        cause instanceof Error && cause.message
+          ? cause.message
+          : t('reader.error.pageDisplayFailed'),
+        errorReturnTarget,
+      );
+    } finally {
+      if (pendingTocSelection === operation) {
+        pendingTocSelection = null;
+      }
+    }
   }
 
   async function continueTocTabbing(event: KeyboardEvent, index: number): Promise<void> {
-    if (event.key !== 'Tab' || event.defaultPrevented || !tocVirtualized || !tocScrollContainer) {
+    if (
+      event.key !== 'Tab' ||
+      event.defaultPrevented ||
+      !tocVirtualized ||
+      !tocScrollContainer ||
+      !isTopTocDialog(tocDialogId)
+    ) {
       return;
     }
     const nextIndex = index + (event.shiftKey ? -1 : 1);
@@ -1362,7 +1654,7 @@
     if (tocScrollContainer.querySelector(`[data-toc-index="${nextIndex}"]`)) return;
 
     event.preventDefault();
-    await scrollToTocRow(nextIndex);
+    await focusTocRow(nextIndex);
   }
 
   async function handleTocItemKeydown(event: KeyboardEvent, index: number): Promise<void> {
@@ -1371,7 +1663,14 @@
       await continueTocTabbing(event, index);
       return;
     }
-    if (!tocVirtualized || !tocScrollContainer || event.altKey || event.ctrlKey || event.metaKey) {
+    if (
+      !tocVirtualized ||
+      !tocScrollContainer ||
+      !isTopTocDialog(tocDialogId) ||
+      event.altKey ||
+      event.ctrlKey ||
+      event.metaKey
+    ) {
       return;
     }
     let targetIndex: number;
@@ -1388,11 +1687,11 @@
     }
     event.preventDefault();
     if (targetIndex === index) return;
-    await scrollToTocRow(targetIndex);
+    await focusTocRow(targetIndex);
   }
 
   function searchResultSectionLabel(result: ReaderSearchResult): string {
-    return sectionLabelForHref(tocIndex.labels, result.href, result.spineIndex);
+    return sectionLabelForHref(tocIndex.labels, result.href, result.spineIndex, spineHrefs);
   }
 
   function updateDocumentTitle(): void {
@@ -1428,8 +1727,12 @@
   }
 
   function updateAppearance(patch: Partial<Appearance>, deferSessionUpdate = false): void {
-    appearance = { ...appearance, ...patch };
-    if (deferSessionUpdate) {
+    appearance = {
+      ...appearance,
+      ...patch,
+      margin: patch.margin === undefined ? appearance.margin : clampPageMargin(patch.margin),
+    };
+    if (deferSessionUpdate && typeof window.requestAnimationFrame === 'function') {
       if (appearanceFrame === null) {
         appearanceFrame = window.requestAnimationFrame(() => {
           appearanceFrame = null;
@@ -1471,8 +1774,7 @@
     };
   }
 
-  const pendingPreferences = new SvelteMap<string, string>();
-  let preferenceWrite = Promise.resolve();
+  let pendingPreferenceWork = Promise.resolve();
 
   async function syncReaderStudyForBook(targetBookId: string): Promise<void> {
     try {
@@ -1494,28 +1796,16 @@
     }
   }
 
-  function flushPreferences(): void {
-    preferenceWrite = preferenceWrite.then(async () => {
-      const batch = new Map(pendingPreferences);
-      if (batch.size === 0) return;
-      try {
-        await setPreferences(batch);
-        for (const [key, value] of batch) {
-          if (pendingPreferences.get(key) === value) pendingPreferences.delete(key);
-        }
-      } catch {
-        // Keep pending preferences for the next save or lifecycle flush.
-      }
-    });
+  function queuePreference(key: string, value: string): void {
+    pendingPreferenceWork = setPreferences(new Map([[key, value]])).catch(() => undefined);
   }
 
   function flushPendingPreferences(): void {
-    if (saveTimer !== null) {
-      window.clearTimeout(saveTimer);
-      saveTimer = null;
-      pendingPreferences.set('appearance', serializeAppearance(appearance));
-    }
-    flushPreferences();
+    if (saveTimer === null) return;
+    window.clearTimeout(saveTimer);
+    saveTimer = null;
+    flushPendingAppearance();
+    queuePreference('appearance', serializeAppearance(appearance));
   }
 
   function currentBookmark(): StoredReaderLocation | null {
@@ -1661,7 +1951,12 @@
       let chapter = annotation.chapter?.trim() || '';
       if (!chapter) {
         if (resolved) {
-          chapter = sectionLabelForHref(indexed.labels, href || resolved.href, resolved.spineIndex);
+          chapter = sectionLabelForHref(
+            indexed.labels,
+            href || resolved.href,
+            resolved.spineIndex,
+            nextSpineHrefs,
+          );
         } else if (href) {
           chapter =
             indexed.labels.get(href) ?? indexed.labels.get(canonicalSectionHref(href)) ?? '';
@@ -1693,21 +1988,26 @@
   }
 
   function currentAnnotationMetadata(cfi: string): AnnotationLocationMetadata {
-    if (location) {
-      return {
-        ...(location.href ? { href: location.href } : {}),
-        chapter: sectionLabelForHref(tocIndex.labels, location.href, location.spineIndex),
-        percentage: location.percentage,
-      };
-    }
     const resolved =
       session && typeof session.resolveAnnotationLocation === 'function'
         ? session.resolveAnnotationLocation(cfi)
         : null;
+    if (
+      location &&
+      (!resolved ||
+        resolved.spineIndex === location.spineIndex ||
+        canonicalSectionHref(resolved.href) === canonicalSectionHref(location.href))
+    ) {
+      return {
+        ...(location.href ? { href: location.href } : {}),
+        chapter: activeSectionLabel,
+        percentage: location.percentage,
+      };
+    }
     if (!resolved) return {};
     return {
       href: resolved.href,
-      chapter: sectionLabelForHref(tocIndex.labels, resolved.href, resolved.spineIndex),
+      chapter: sectionLabelForHref(tocIndex.labels, resolved.href, resolved.spineIndex, spineHrefs),
       percentage: resolved.percentage,
     };
   }
@@ -1767,6 +2067,7 @@
     const unmountedSelection = annotationsVisible && selectedText !== null;
     annotationDraft = '';
     selectedText = null;
+    selectedPassage = visiblePassages[selectedPassageIndex] ?? visiblePassages[0] ?? null;
     annotationMessage = hadNote
       ? t('reader.annotations.highlightAndNoteSaved')
       : t('reader.annotations.highlightSaved');
@@ -1889,6 +2190,7 @@
   async function openAnnotationLocation(annotation: StoredAnnotation): Promise<void> {
     const reader = session;
     if (!reader) return;
+    awaitingPostDisplayRelocation = false;
     flushPendingAppearance();
     const opener = activeElement();
     const navGeneration = ++navigationGeneration;
@@ -2013,32 +2315,241 @@
     }
   }
 
-  async function runSearch(): Promise<void> {
-    if (!session || !searchQuery.trim()) {
+  function resultExcerptSegments(result: ReaderSearchResult): ReaderSearchExcerptSegment[] {
+    if (result.segments && result.segments.length > 0) {
+      return result.segments;
+    }
+    return result.excerpt ? [{ text: result.excerpt, match: false }] : [];
+  }
+
+  function captureSearchReturnTarget(): ReaderLinkReturnTarget | null {
+    if (searchReturnTarget) return searchReturnTarget;
+    if (!location) return null;
+    return { cfi: location.cfi, href: location.href };
+  }
+
+  function formatActiveSearchSummary(
+    match: ReaderSearchResult | null,
+    step: ReaderSearchStepOutcome | null,
+  ): string {
+    if (!match) return '';
+    const section = searchResultSectionLabel(match);
+    if (step && step.chapterMatchCount > 0 && step.chapterMatchIndex >= 0) {
+      return t('reader.search.matchPositionInSection', {
+        section,
+        index: step.chapterMatchIndex + 1,
+        total: step.chapterMatchCount,
+      });
+    }
+    return section;
+  }
+
+  async function performSessionStepSearch(
+    query: string,
+    options: {
+      pivotCfi: string | null;
+      direction: ReaderSearchDirection;
+      inclusive: boolean;
+      signal: AbortSignal;
+    },
+  ): Promise<ReaderSearchStepOutcome> {
+    const activeSession = session as
+      | (ReaderSession & {
+          stepSearch?: ReaderSession['stepSearch'];
+        })
+      | null;
+    if (!activeSession) {
+      return {
+        match: null,
+        wrapped: false,
+        chapterMatchIndex: -1,
+        chapterMatchCount: 0,
+        scannedChapters: 0,
+        totalChapters: 0,
+      };
+    }
+    if (typeof activeSession.stepSearch === 'function') {
+      return activeSession.stepSearch(query, options);
+    }
+    const fallbackResults = await activeSession.search(query, options.signal);
+    if (fallbackResults.length === 0) {
+      return {
+        match: null,
+        wrapped: false,
+        chapterMatchIndex: -1,
+        chapterMatchCount: 0,
+        scannedChapters: 0,
+        totalChapters: 0,
+      };
+    }
+    const exactIdx = options.pivotCfi
+      ? fallbackResults.findIndex((item) => item.cfi === options.pivotCfi)
+      : -1;
+    let chosenIdx = options.direction === 'next' ? 0 : fallbackResults.length - 1;
+    let wrapped = false;
+    if (exactIdx >= 0) {
+      if (options.inclusive) {
+        chosenIdx = exactIdx;
+      } else if (options.direction === 'next') {
+        chosenIdx = (exactIdx + 1) % fallbackResults.length;
+        wrapped = exactIdx + 1 >= fallbackResults.length;
+      } else {
+        chosenIdx = (exactIdx - 1 + fallbackResults.length) % fallbackResults.length;
+        wrapped = exactIdx - 1 < 0;
+      }
+    }
+    const chosen = fallbackResults[chosenIdx] ?? null;
+    return {
+      match: chosen,
+      wrapped,
+      chapterMatchIndex: chosen ? 0 : -1,
+      chapterMatchCount: chosen ? 1 : 0,
+      scannedChapters: 1,
+      totalChapters: 1,
+    };
+  }
+
+  async function performSessionStreamSearch(
+    query: string,
+    signal: AbortSignal,
+    onProgress: (progress: ReaderSearchProgress) => void,
+  ): Promise<ReaderSearchProgress> {
+    const activeSession = session as
+      | (ReaderSession & {
+          streamSearch?: ReaderSession['streamSearch'];
+        })
+      | null;
+    if (!activeSession) {
+      return {
+        results: [],
+        scannedChapters: 0,
+        totalChapters: 0,
+        truncated: false,
+        limit: MAX_READER_SEARCH_RESULTS,
+      };
+    }
+    if (typeof activeSession.streamSearch === 'function') {
+      return activeSession.streamSearch(query, {
+        signal,
+        limit: MAX_READER_SEARCH_RESULTS,
+        onProgress,
+      });
+    }
+    const fallbackResults = await activeSession.search(query, signal);
+    const normalizedResults = fallbackResults.slice(0, MAX_READER_SEARCH_RESULTS).map((item) => ({
+      ...item,
+      segments: resultExcerptSegments(item),
+    }));
+    const progress: ReaderSearchProgress = {
+      results: normalizedResults,
+      scannedChapters: spineHrefs.length,
+      totalChapters: spineHrefs.length,
+      truncated: fallbackResults.length > MAX_READER_SEARCH_RESULTS,
+      limit: MAX_READER_SEARCH_RESULTS,
+    };
+    onProgress(progress);
+    return progress;
+  }
+
+  function applySearchHighlight(cfi: string | null): void {
+    (
+      session as
+        | (ReaderSession & {
+            setSearchHighlight?: ReaderSession['setSearchHighlight'];
+          })
+        | null
+    )?.setSearchHighlight?.(cfi);
+  }
+
+  async function runIncrementalSearch(): Promise<void> {
+    const trimmed = searchQuery.trim();
+    if (!session || !trimmed) {
       searched = false;
       searchResults = [];
-      searchError = searchQuery.trim() ? t('reader.search.stillOpening') : '';
+      searchTruncated = false;
+      searchError = trimmed ? t('reader.search.stillOpening') : '';
       return;
     }
     searchController?.abort();
     const controller = new AbortController();
     searchController = controller;
     searching = true;
+    searchStepping = true;
     searchError = '';
+
+    const reader = session;
+    const attempt = ++navigationGeneration;
+    const normalized = normalizeReaderSearchQuery(trimmed);
+    const stayedOnMatchPage =
+      activeSearchMatch !== null &&
+      (location === null ||
+        activeSearchLocationCfi === null ||
+        location.cfi === activeSearchLocationCfi);
+    const sameActiveQuery =
+      stayedOnMatchPage && normalizeReaderSearchQuery(activeSearchQuery) === normalized;
+    const pivotCfi = sameActiveQuery ? activeSearchMatch!.cfi : (location?.cfi ?? null);
+    const inclusive = !sameActiveQuery;
+    const candidateReturn = captureSearchReturnTarget();
+
     try {
-      const results = await session.search(searchQuery, controller.signal);
-      if (searchController === controller) {
-        searchResults = results;
+      const outcome = await performSessionStepSearch(trimmed, {
+        pivotCfi,
+        direction: 'next',
+        inclusive,
+        signal: controller.signal,
+      });
+      if (searchController !== controller || !isCurrentNavigationAttempt(reader, attempt)) return;
+
+      if (!outcome.match) {
         searched = true;
-      }
-    } catch (cause) {
-      if (!controller.signal.aborted) {
         searchResults = [];
+        searchTruncated = false;
+        searchScannedChapters = outcome.scannedChapters;
+        searchTotalChapters = outcome.totalChapters;
+        if (!sameActiveQuery) {
+          searchMatchBarVisible = false;
+          activeSearchMatch = null;
+          activeSearchStep = null;
+          activeSearchLocationCfi = null;
+          applySearchHighlight(null);
+        }
+        return;
+      }
+
+      flushPendingAppearance();
+      const displayed = await reader.displayCfi(outcome.match.cfi, 'search');
+      if (searchController !== controller || !isCurrentNavigationAttempt(reader, attempt)) return;
+      if (!displayed) {
+        searchError = t('reader.search.resultUnavailable');
+        return;
+      }
+      if (!searchReturnTarget && candidateReturn) {
+        searchReturnTarget = candidateReturn;
+      }
+
+      applySearchHighlight(outcome.match.cfi);
+      activeSearchQuery = trimmed;
+      activeSearchMatch = outcome.match;
+      activeSearchStep = outcome;
+      activeSearchLocationCfi = location?.cfi ?? outcome.match.cfi;
+      searchMatchBarVisible = true;
+      const summary = formatActiveSearchSummary(outcome.match, outcome);
+      searchStatusAnnouncement = outcome.wrapped
+        ? `${t('reader.search.matchWrappedStart')} ${summary}`.trim()
+        : summary;
+
+      searchVisible = false;
+      searchOpener = null;
+      resumeChromeHide();
+      void tick().then(() => nextMatchButton?.focus());
+    } catch (cause) {
+      if (!controller.signal.aborted && isCurrentNavigationAttempt(reader, attempt)) {
         searchError = cause instanceof Error ? cause.message : t('reader.search.failed');
       }
     } finally {
       if (searchController === controller) {
         searching = false;
+        searchStepping = false;
         searchController = null;
         if (searchVisible && searchPanel && !searchPanel.contains(document.activeElement)) {
           void tick().then(() => {
@@ -2053,69 +2564,354 @@
     }
   }
 
-  async function openSearchResult(result: ReaderSearchResult): Promise<void> {
-    if (!session) return;
-    flushPendingAppearance();
-    navigationGeneration += 1;
+  function isCurrentNavigationAttempt(reader: ReaderSession, attempt: number): boolean {
+    return !destroyed && session === reader && attempt === navigationGeneration;
+  }
+
+  async function runFullBookSearch(): Promise<void> {
+    const trimmed = searchQuery.trim();
+    if (!session || !trimmed) {
+      searched = false;
+      searchResults = [];
+      searchTruncated = false;
+      searchScannedChapters = 0;
+      searchTotalChapters = 0;
+      searchError = trimmed ? t('reader.search.stillOpening') : '';
+      return;
+    }
+    searchController?.abort();
+    const controller = new AbortController();
+    searchController = controller;
+    searching = true;
+    searchStepping = false;
+    searched = false;
+    searchResults = [];
+    searchTruncated = false;
+    searchScannedChapters = 0;
+    searchTotalChapters = spineHrefs.length;
+    searchError = '';
+    if (!activeSearchMatch) {
+      activeSearchQuery = trimmed;
+    }
     try {
-      await session.displayCfi(result.cfi);
-      closeSearch();
-      showControls();
+      const finalProgress = await performSessionStreamSearch(
+        trimmed,
+        controller.signal,
+        (progress) => {
+          if (searchController !== controller) return;
+          searchResults = progress.results;
+          searchScannedChapters = progress.scannedChapters;
+          searchTotalChapters = progress.totalChapters;
+          searchTruncated = progress.truncated;
+        },
+      );
+      if (searchController === controller) {
+        searchResults = finalProgress.results;
+        searchScannedChapters = finalProgress.scannedChapters;
+        searchTotalChapters = finalProgress.totalChapters;
+        searchTruncated = finalProgress.truncated;
+        searched = true;
+      }
+    } catch (cause) {
+      if (!controller.signal.aborted) {
+        searchResults = [];
+        searchTruncated = false;
+        searchError = cause instanceof Error ? cause.message : t('reader.search.failed');
+      }
+    } finally {
+      if (searchController === controller) {
+        searching = false;
+        searchController = null;
+        if (searchVisible && searchPanel && !searchPanel.contains(document.activeElement)) {
+          void tick().then(() => {
+            if (searchVisible && searchPanel && !searchPanel.contains(document.activeElement)) {
+              (
+                searchPanel.querySelector<HTMLElement>('[data-search-find-all]') ??
+                searchPanel.querySelector<HTMLElement>('button[type="submit"]') ??
+                searchPanel
+              ).focus();
+            }
+          });
+        }
+      }
+    }
+  }
+
+  async function stepActiveSearch(direction: ReaderSearchDirection): Promise<void> {
+    const query = (activeSearchQuery || searchQuery).trim();
+    const reader = session;
+    if (!reader || !query) return;
+    const attempt = ++navigationGeneration;
+    awaitingPostDisplayRelocation = false;
+    searchController?.abort();
+    const controller = new AbortController();
+    searchController = controller;
+    searchStepping = true;
+
+    const stayedOnMatchPage =
+      activeSearchMatch !== null &&
+      (location === null ||
+        activeSearchLocationCfi === null ||
+        location.cfi === activeSearchLocationCfi);
+    const pivotCfi = stayedOnMatchPage ? activeSearchMatch!.cfi : (location?.cfi ?? null);
+    const inclusive = !stayedOnMatchPage && direction === 'next';
+    const candidateReturn = captureSearchReturnTarget();
+    const opener = activeElement();
+
+    try {
+      const outcome = await performSessionStepSearch(query, {
+        pivotCfi,
+        direction,
+        inclusive,
+        signal: controller.signal,
+      });
+      if (searchController !== controller || !isCurrentNavigationAttempt(reader, attempt)) return;
+      if (!outcome.match) {
+        searchStatusAnnouncement = t('reader.search.noMatches');
+        return;
+      }
+
+      flushPendingAppearance();
+      const displayed = await reader.displayCfi(outcome.match.cfi, 'search');
+      if (searchController !== controller || !isCurrentNavigationAttempt(reader, attempt)) return;
+      if (!displayed) {
+        searchError = t('reader.search.resultUnavailable');
+        searchStatusAnnouncement = searchError;
+        return;
+      }
+      if (!searchReturnTarget && candidateReturn) {
+        searchReturnTarget = candidateReturn;
+      }
+
+      applySearchHighlight(outcome.match.cfi);
+      activeSearchQuery = query;
+      activeSearchMatch = outcome.match;
+      activeSearchStep = outcome;
+      activeSearchLocationCfi = location?.cfi ?? outcome.match.cfi;
+      searchMatchBarVisible = true;
+      const summary = formatActiveSearchSummary(outcome.match, outcome);
+      const wrapNotice = outcome.wrapped
+        ? direction === 'next'
+          ? t('reader.search.matchWrappedStart')
+          : t('reader.search.matchWrappedEnd')
+        : '';
+      searchStatusAnnouncement = wrapNotice ? `${wrapNotice} ${summary}`.trim() : summary;
+    } catch (cause) {
+      if (!controller.signal.aborted && isCurrentNavigationAttempt(reader, attempt)) {
+        openReaderError(cause instanceof Error ? cause.message : t('reader.search.failed'), opener);
+      }
+    } finally {
+      if (searchController === controller) {
+        searchStepping = false;
+        searchController = null;
+      }
+    }
+  }
+
+  function openAllSearchResults(): void {
+    if (activeSearchQuery && !searchQuery.trim()) {
+      searchQuery = activeSearchQuery;
+    } else if (
+      activeSearchQuery &&
+      normalizeReaderSearchQuery(searchQuery) !== normalizeReaderSearchQuery(activeSearchQuery)
+    ) {
+      searchQuery = activeSearchQuery;
+    }
+    openSearch();
+    void runFullBookSearch();
+  }
+
+  async function openSearchResult(result: ReaderSearchResult): Promise<void> {
+    const reader = session;
+    if (!reader) return;
+    searchController?.abort();
+    searchController = null;
+    searching = false;
+    searchStepping = false;
+    flushPendingAppearance();
+    const candidateReturn = captureSearchReturnTarget();
+    const attempt = ++navigationGeneration;
+    awaitingPostDisplayRelocation = false;
+    searchError = '';
+    try {
+      const displayed = await reader.displayCfi(result.cfi, 'search');
+      if (!isCurrentNavigationAttempt(reader, attempt) || !searchVisible) return;
+      if (!displayed) {
+        searchError = t('reader.search.resultUnavailable');
+        return;
+      }
+      if (!searchReturnTarget && candidateReturn) {
+        searchReturnTarget = candidateReturn;
+      }
+      applySearchHighlight(result.cfi);
+      activeSearchQuery = searchQuery.trim() || activeSearchQuery;
+      activeSearchMatch = result;
+      activeSearchStep = null;
+      activeSearchLocationCfi = location?.cfi ?? result.cfi;
+      searchMatchBarVisible = true;
+      searchStatusAnnouncement = formatActiveSearchSummary(result, null);
+      searchVisible = false;
+      searchOpener = null;
+      resumeChromeHide();
+      void tick().then(() => nextMatchButton?.focus());
     } catch {
+      if (!isCurrentNavigationAttempt(reader, attempt)) return;
       searchError = t('reader.search.resultUnavailable');
     }
   }
 
-  async function returnToLocation(saved: StoredReaderLocation): Promise<void> {
-    if (!session) return;
+  function closeSearchMatchBar(): void {
+    const restoreFocus = Boolean(
+      searchMatchBar && document.activeElement && searchMatchBar.contains(document.activeElement),
+    );
+    searchController?.abort();
+    searchController = null;
+    searching = false;
+    searchStepping = false;
+    searchMatchBarVisible = false;
+    activeSearchMatch = null;
+    activeSearchStep = null;
+    activeSearchLocationCfi = null;
+    searchReturnTarget = null;
+    searchStatusAnnouncement = '';
+    applySearchHighlight(null);
+    if (restoreFocus) {
+      void tick().then(() => topRevealButton?.focus());
+    }
+  }
+
+  async function returnBeforeSearch(): Promise<void> {
+    const reader = session;
+    if (!reader) return;
+    if (!searchReturnTarget) {
+      closeSearchMatchBar();
+      return;
+    }
     flushPendingAppearance();
     const opener = activeElement();
-    navigationGeneration += 1;
+    const target = searchReturnTarget;
+    searchController?.abort();
+    searchController = null;
+    searching = false;
+    searchStepping = false;
+    const attempt = ++navigationGeneration;
     try {
-      const restored = await session.displayStudyLocation({
-        cfi: saved.cfi,
-        xpath: saved.xpath,
-        pageNumber: saved.pageNumber,
-        href: saved.href,
-        percentage: saved.percentage,
-      });
+      const restored = await reader.displayCfi(target.cfi, 'search');
+      if (!isCurrentNavigationAttempt(reader, attempt)) return;
       if (!restored) {
-        openReaderError(t('reader.error.savedLocationUnavailable'), opener);
-        return;
+        if (!target.href) throw new Error(t('reader.search.returnLocationUnavailable'));
+        await reader.display(target.href, 'search');
+        if (!isCurrentNavigationAttempt(reader, attempt)) return;
+      }
+      searchReturnTarget = null;
+      searchMatchBarVisible = false;
+      activeSearchMatch = null;
+      activeSearchStep = null;
+      activeSearchLocationCfi = null;
+      searchStatusAnnouncement = '';
+      applySearchHighlight(null);
+      showControls();
+    } catch {
+      if (!isCurrentNavigationAttempt(reader, attempt)) return;
+      openReaderError(t('reader.search.returnLocationUnavailable'), opener);
+    }
+  }
+
+  async function returnToLocation(saved: StoredReaderLocation): Promise<void> {
+    const reader = session;
+    if (!reader) return;
+    flushPendingAppearance();
+    const opener = activeElement();
+    const attempt = ++navigationGeneration;
+    try {
+      let restored = false;
+      if (saved.cfi.trim()) {
+        restored = await reader.displayCfi(saved.cfi);
+        if (!isCurrentNavigationAttempt(reader, attempt)) return;
+      }
+      if (
+        !restored &&
+        (saved.xpath?.trim() || saved.pageNumber !== undefined) &&
+        typeof reader.displayStudyLocation === 'function'
+      ) {
+        restored = await reader.displayStudyLocation({
+          cfi: '',
+          xpath: saved.xpath,
+          pageNumber: saved.pageNumber,
+          href: saved.href,
+          percentage: saved.percentage,
+        });
+        if (!isCurrentNavigationAttempt(reader, attempt)) return;
+      }
+      if (!restored) {
+        if (!saved.href) {
+          if (
+            saved.percentage > 0 &&
+            typeof reader.displayStudyLocation === 'function' &&
+            (await reader.displayStudyLocation({
+              cfi: '',
+              percentage: saved.percentage,
+            }))
+          ) {
+            if (!isCurrentNavigationAttempt(reader, attempt)) return;
+          } else {
+            if (!isCurrentNavigationAttempt(reader, attempt)) return;
+            openReaderError(t('reader.error.savedLocationUnavailable'), opener);
+            return;
+          }
+        } else {
+          await reader.display(saved.href);
+          if (!isCurrentNavigationAttempt(reader, attempt)) return;
+        }
       }
       closeBookmarks();
       showControls();
     } catch {
+      if (!isCurrentNavigationAttempt(reader, attempt)) return;
       openReaderError(t('reader.error.savedLocationUnavailable'), opener);
     }
   }
 
   async function returnToLink(): Promise<void> {
-    if (!session || !linkReturnTarget) return;
+    const reader = session;
+    if (!reader || !linkReturnTarget) return;
+    awaitingPostDisplayRelocation = false;
     flushPendingAppearance();
     const opener = activeElement();
     const restoreLink = opener === returnToLinkButton;
     const target = linkReturnTarget;
-    navigationGeneration += 1;
+    const attempt = ++navigationGeneration;
     try {
-      const restored = await session.displayCfi(target.cfi);
-      if (!restored && target.href) await session.display(target.href);
+      const restored = await reader.displayCfi(target.cfi);
+      if (!isCurrentNavigationAttempt(reader, attempt)) return;
+      if (!restored) {
+        if (!target.href) {
+          openReaderError(t('reader.error.linkLocationUnavailable'), opener, restoreLink);
+          return;
+        }
+        await reader.display(target.href);
+        if (!isCurrentNavigationAttempt(reader, attempt)) return;
+      }
       linkReturnTarget = null;
       showControls();
     } catch {
+      if (!isCurrentNavigationAttempt(reader, attempt)) return;
       openReaderError(t('reader.error.linkLocationUnavailable'), opener, restoreLink);
     }
   }
 
   async function turn(direction: 'next' | 'previous'): Promise<void> {
-    if (!session || Boolean(error)) return;
+    const reader = session;
+    if (!reader || Boolean(error)) return;
+    awaitingPostDisplayRelocation = false;
     const opener = activeElement();
+    const attempt = ++navigationGeneration;
     try {
       flushPendingAppearance();
-      navigationGeneration += 1;
-      if (direction === 'next') await session.next();
-      else await session.previous();
+      if (direction === 'next') await reader.next();
+      else await reader.previous();
     } catch (cause) {
+      if (!isCurrentNavigationAttempt(reader, attempt)) return;
       openReaderError(
         cause instanceof Error ? cause.message : t('reader.error.pageDisplayFailed'),
         opener,
@@ -2163,9 +2959,12 @@
   async function displaySyncedLocation(
     reader: ReaderSession,
     progress: { xpath: string | null; percentage: number | null },
+    attempt: number,
   ): Promise<void> {
+    awaitingPostDisplayRelocation = false;
     if (progress.xpath) {
       const restored = await reader.displayServerLocation(progress.xpath);
+      if (!isCurrentNavigationAttempt(reader, attempt)) return;
       if (restored) return;
     }
     if (
@@ -2185,16 +2984,17 @@
       closeSyncConfirmation();
       return;
     }
+    const attempt = ++navigationGeneration;
     closeSyncConfirmation(false);
     try {
       await progress.accept?.();
-      if (destroyed || session !== reader) return;
-      navigationGeneration += 1;
-      await displaySyncedLocation(reader, progress);
+      if (!isCurrentNavigationAttempt(reader, attempt)) return;
+      await displaySyncedLocation(reader, progress, attempt);
+      if (!isCurrentNavigationAttempt(reader, attempt)) return;
       showControls();
       restoreModalFocus(opener, () => readerToolbar ?? topRevealButton);
     } catch (cause) {
-      if (destroyed || session !== reader) return;
+      if (!isCurrentNavigationAttempt(reader, attempt)) return;
       openReaderError(
         cause instanceof Error ? cause.message : t('reader.sync.latestOpenFailed'),
         opener,
@@ -2224,8 +3024,9 @@
       if (progress && !showFeedback && hasDivergentSyncLocation(progress)) {
         await progress.accept?.();
         if (destroyed || session !== reader || localNavigationDuringSession) return;
-        navigationGeneration += 1;
-        await displaySyncedLocation(reader, progress);
+        const attempt = ++navigationGeneration;
+        await displaySyncedLocation(reader, progress, attempt);
+        if (!isCurrentNavigationAttempt(reader, attempt)) return;
       }
       if (showFeedback) {
         readerSyncMessage = t('reader.sync.synced');
@@ -2320,11 +3121,25 @@
       if (modal?.panel && !modal.panel.contains(document.activeElement)) {
         if (modal.panel === tocPanel && event.shiftKey && tocVirtualized && tocRows.length > 0) {
           event.preventDefault();
-          void scrollToTocRow(tocRows.length - 1);
+          void focusTocRow(tocRows.length - 1);
           return;
         }
         trapModalKeydown(event, modal.panel, modal.close);
       }
+      return;
+    }
+    if (
+      !event.ctrlKey &&
+      !event.metaKey &&
+      !event.altKey &&
+      !event.shiftKey &&
+      event.key === 'Escape' &&
+      !hasOpenReaderPanel() &&
+      selectedText === null &&
+      searchMatchBarVisible
+    ) {
+      event.preventDefault();
+      closeSearchMatchBar();
       return;
     }
     const action = resolveReaderKeyboardAction(event, {
@@ -2372,6 +3187,9 @@
     else if (linkReturnTarget) {
       void returnToLink();
       return true;
+    } else if (searchMatchBarVisible) {
+      closeSearchMatchBar();
+      return true;
     } else if (controlsVisible) {
       controlsVisible = false;
       footerVisible = false;
@@ -2384,6 +3202,76 @@
     }
     showControls();
     return true;
+  }
+
+  function handleReaderTap(zone: ReaderTapZone): void {
+    if (destroyed || hasOpenReaderPanel()) return;
+    if (zone === 'center') {
+      if (controlsVisible) controlsVisible = false;
+      else showControls();
+    } else {
+      void turn(zone);
+    }
+  }
+
+  function trackMarginPointer(event: PointerEvent): void {
+    if (!event.isPrimary) {
+      if (marginPointer) marginPointer.dragged = true;
+      return;
+    }
+    if (event.target === readerShell) {
+      marginPointer = { id: event.pointerId, x: event.clientX, y: event.clientY, dragged: false };
+    } else {
+      marginPointer = null;
+    }
+  }
+
+  function trackMarginDrag(event: PointerEvent): void {
+    if (
+      marginPointer?.id === event.pointerId &&
+      (event.type === 'pointercancel' ||
+        Math.hypot(event.clientX - marginPointer.x, event.clientY - marginPointer.y) > 10)
+    ) {
+      marginPointer.dragged = true;
+    }
+  }
+
+  function handleMarginClick(event: MouseEvent): void {
+    const dragged = marginPointer?.dragged;
+    marginPointer = null;
+    if (
+      dragged ||
+      event.target !== readerShell ||
+      event.defaultPrevented ||
+      event.button !== 0 ||
+      hasOpenReaderPanel()
+    )
+      return;
+
+    const shell = readerShell.getBoundingClientRect();
+    const page = viewport.getBoundingClientRect();
+    if (
+      !shell.width ||
+      !shell.height ||
+      !page.width ||
+      event.clientY < page.top ||
+      event.clientY >= page.bottom ||
+      (event.clientX >= page.left && event.clientX < page.right)
+    )
+      return;
+
+    if (selectedText && !hasSelectionDraft()) {
+      session?.clearTextSelection();
+      selectedText = null;
+      return;
+    }
+    handleReaderTap(
+      resolveReaderTapZone(
+        (event.clientX - shell.left) / shell.width,
+        (event.clientY - shell.top) / shell.height,
+        currentReadingDirection(),
+      ),
+    );
   }
 
   function currentReadingDirection(): ReaderReadingDirection {
@@ -2672,9 +3560,11 @@
 </script>
 
 <main
+  bind:this={readerShell}
   class="reader-shell"
   data-mode={appearance.mode}
   style:color-scheme={appearance.mode}
+  style:--reader-font-size={`${appearance.fontSize}px`}
   style:--reader-margin={`${appearance.margin}px`}
   aria-describedby={hasOpenReaderPanel() ? undefined : 'reader-keyboard-help'}
 >
@@ -2761,12 +3651,90 @@
     <button
       bind:this={returnToLinkButton}
       class="reader-link-return z-30 btn min-h-11 preset-filled-surface-50-950 preset-outlined-surface-300-700 shadow"
+      class:reader-link-return-above-search={searchMatchBarVisible}
+      class:reader-link-return-with-controls={searchMatchBarVisible && controlsVisible}
       type="button"
       aria-label={t('reader.returnToLinkAriaLabel')}
       onclick={() => void returnToLink()}
     >
       {t('reader.returnToLink')}
     </button>
+  {/if}
+
+  {#if searchMatchBarVisible}
+    <div
+      bind:this={searchMatchBar}
+      id="reader-search-match-bar"
+      class="reader-search-bar z-30 card preset-filled-surface-50-950 preset-outlined-surface-300-700 shadow-lg"
+      class:reader-search-bar-with-controls={controlsVisible}
+      role="region"
+      aria-label={t('reader.search.matchBarAriaLabel')}
+      inert={hasOpenReaderPanel()}
+    >
+      <div class="reader-search-bar-status">
+        <span class="reader-search-bar-query">{activeSearchQuery}</span>
+        {#if activeSearchMatch}
+          <span class="reader-search-bar-meta">
+            {formatActiveSearchSummary(activeSearchMatch, activeSearchStep)}
+          </span>
+        {/if}
+      </div>
+      <p class="sr-only" role="status" aria-live="polite" aria-atomic="true">
+        {searchStatusAnnouncement}
+      </p>
+      <div class="reader-search-bar-actions">
+        <button
+          class="btn btn-sm preset-tonal-surface preset-outlined-surface-300-700 min-h-11 min-w-11"
+          type="button"
+          disabled={searchStepping}
+          aria-label={t('reader.search.previousMatchAriaLabel')}
+          title={t('reader.search.previousMatchAriaLabel')}
+          onclick={() => void stepActiveSearch('prev')}
+        >
+          {t('reader.search.previousMatch')}
+        </button>
+        <button
+          class="btn btn-sm preset-tonal-surface preset-outlined-surface-300-700 min-h-11 min-w-11"
+          type="button"
+          aria-label={t('reader.search.allResultsAriaLabel')}
+          title={t('reader.search.allResultsAriaLabel')}
+          aria-controls="reader-search"
+          onclick={openAllSearchResults}
+        >
+          {t('reader.search.findAll')}
+        </button>
+        <button
+          bind:this={nextMatchButton}
+          class="btn btn-sm preset-tonal-surface active-mode min-h-11 min-w-11"
+          type="button"
+          disabled={searchStepping}
+          aria-label={t('reader.search.nextMatchAriaLabel')}
+          title={t('reader.search.nextMatchAriaLabel')}
+          onclick={() => void stepActiveSearch('next')}
+        >
+          {t('reader.search.nextMatch')}
+        </button>
+        <button
+          class="btn btn-sm preset-tonal-surface preset-outlined-surface-300-700 min-h-11 min-w-11"
+          type="button"
+          disabled={!searchReturnTarget}
+          aria-label={t('reader.search.returnBeforeSearchAriaLabel')}
+          title={t('reader.search.returnBeforeSearchAriaLabel')}
+          onclick={() => void returnBeforeSearch()}
+        >
+          {t('reader.search.returnBeforeSearch')}
+        </button>
+        <button
+          class="btn btn-sm preset-tonal-surface preset-outlined-surface-300-700 min-h-11 min-w-11"
+          type="button"
+          aria-label={t('reader.search.closeMatchBarAriaLabel')}
+          title={t('reader.search.closeMatchBarAriaLabel')}
+          onclick={closeSearchMatchBar}
+        >
+          {t('reader.search.closeMatchBar')}
+        </button>
+      </div>
+    </div>
   {/if}
 
   {#if readerSyncMessage && controlsVisible}
@@ -3105,8 +4073,8 @@
               type="range"
               aria-label={t('reader.appearance.pageMargins')}
               aria-valuetext={t('reader.appearance.pixels', { value: appearance.margin })}
-              min="8"
-              max="56"
+              min={MIN_PAGE_MARGIN}
+              max={MAX_PAGE_MARGIN}
               value={appearance.margin}
               oninput={(event) =>
                 updateAppearance({ margin: Number(event.currentTarget.value) }, true)}
@@ -3248,19 +4216,16 @@
           {#snippet contentsList(items: readonly IndexedTocNode[])}
             <ul class="mt-2 grid min-w-0 list-none gap-1 p-0">
               {#each items as item (item.index)}
-                {@const isCurrent =
-                  activeSectionHref !== '' && item.sectionHref === activeSectionHref}
+                {@const isCurrent = item.index === activeTocIndex}
                 <li class="min-w-0">
                   <button
                     class:active-mode={isCurrent}
                     class="btn btn-multiline preset-tonal-surface min-w-0 w-full justify-start whitespace-normal text-left"
                     aria-current={isCurrent ? 'location' : undefined}
+                    data-toc-index={item.index}
                     type="button"
-                    onclick={() => {
-                      navigationGeneration += 1;
-                      void session?.display(item.href);
-                      closeToc();
-                    }}
+                    onclick={(event) =>
+                      void selectTocItem(item.href, item.index, event.currentTarget)}
                   >
                     {item.displayLabel}
                   </button>
@@ -3290,8 +4255,7 @@
                 >
                   {#each renderedTocIndices as rowIndex (rowIndex)}
                     {@const row = tocRows[rowIndex]!}
-                    {@const isCurrent =
-                      activeSectionHref !== '' && row.sectionHref === activeSectionHref}
+                    {@const isCurrent = row.index === activeTocIndex}
                     {@const visualDepth = Math.min(row.depth, MAX_TOC_VISUAL_DEPTH)}
                     <li
                       class="absolute inset-x-0 flex items-center"
@@ -3320,11 +4284,8 @@
                           data-toc-index={row.index}
                           type="button"
                           onkeydown={(event) => void handleTocItemKeydown(event, row.index)}
-                          onclick={() => {
-                            navigationGeneration += 1;
-                            void session?.display(row.href);
-                            closeToc();
-                          }}
+                          onclick={(event) =>
+                            void selectTocItem(row.href, row.index, event.currentTarget)}
                         >
                           <span class="truncate">{row.displayLabel}</span>
                         </button>
@@ -3366,7 +4327,7 @@
             class="responsive-input-row mt-4"
             onsubmit={(event) => {
               event.preventDefault();
-              void runSearch();
+              void runIncrementalSearch();
             }}
           >
             <label class="sr-only" for="reader-search-query">{t('reader.search.title')}</label>
@@ -3383,7 +4344,21 @@
               type="submit"
               disabled={searching}
             >
-              {searching ? t('reader.search.searching') : t('reader.search.submit')}
+              {searching && searchStepping
+                ? t('reader.search.searching')
+                : t('reader.search.submit')}
+            </button>
+            <button
+              class="btn btn-multiline preset-tonal-surface preset-outlined-surface-300-700"
+              type="button"
+              data-search-find-all
+              disabled={searching}
+              aria-label={t('reader.search.allResultsAriaLabel')}
+              onclick={() => void runFullBookSearch()}
+            >
+              {searching && !searchStepping
+                ? t('reader.search.searching')
+                : t('reader.search.findAll')}
             </button>
           </form>
           {#if searchError}
@@ -3394,8 +4369,23 @@
               {searchError}
             </p>
           {/if}
-          <p class="mt-3 text-sm" role="status">
-            {#if searched && !searching && !searchError}
+          <p class="mt-3 text-sm" role="status" aria-live="polite">
+            {#if searching && !searchStepping && !searchError}
+              {#if searchTotalChapters > 0}
+                {searchResults.length > 0
+                  ? t('reader.search.scanningProgressWithMatches', {
+                      current: Math.max(1, searchScannedChapters),
+                      total: searchTotalChapters,
+                      count: searchResults.length,
+                    })
+                  : t('reader.search.scanningProgress', {
+                      current: Math.max(1, searchScannedChapters),
+                      total: searchTotalChapters,
+                    })}
+              {:else}
+                {t('reader.search.searching')}
+              {/if}
+            {:else if searched && !searching && !searchError}
               {searchResults.length === 0
                 ? t('reader.search.noMatches')
                 : t(
@@ -3406,6 +4396,16 @@
                   )}
             {/if}
           </p>
+          {#if searchTruncated && !searchError}
+            <p
+              class="reader-search-limit-warning mt-3 break-words rounded-md preset-tonal-warning preset-outlined-warning-300-700 px-3 py-2 text-sm font-medium"
+              role="status"
+            >
+              {t('reader.search.limitWarning', {
+                max: new Intl.NumberFormat(getResolvedLocale()).format(MAX_READER_SEARCH_RESULTS),
+              })}
+            </p>
+          {/if}
           {#if searchResults.length > 0}
             <ol class="mt-4 grid min-w-0 gap-2" aria-label={t('reader.search.resultsAriaLabel')}>
               {#each searchResults as result, index (result.cfi)}
@@ -3421,7 +4421,11 @@
                         {searchResultSectionLabel(result)}
                       </span>
                       <span class="line-clamp-3 whitespace-normal break-words">
-                        {result.excerpt}
+                        {#each resultExcerptSegments(result) as segment, segIndex (segIndex)}{#if segment.match}<mark
+                              class="reader-search-mark"
+                            >
+                              {segment.text}
+                            </mark>{:else}{segment.text}{/if}{/each}
                       </span>
                     </span>
                   </button>
@@ -3642,6 +4646,8 @@
                   type="button"
                   onclick={() => {
                     selectedText = null;
+                    selectedPassage =
+                      visiblePassages[selectedPassageIndex] ?? visiblePassages[0] ?? null;
                     annotationDraft = '';
                     annotationLimitMessage = '';
                     focusReaderTarget(() => annotationsPanel, 'passage-select');
@@ -3669,7 +4675,9 @@
                   data-reader-focus="passage-select"
                   value={String(selectedPassageIndex)}
                   onchange={(event) => {
-                    selectedPassageIndex = Number(event.currentTarget.value);
+                    const nextIndex = Number(event.currentTarget.value);
+                    selectedPassageIndex = nextIndex;
+                    selectedPassage = visiblePassages[nextIndex] ?? visiblePassages[0] ?? null;
                     annotationMessage = '';
                     annotationLimitMessage = '';
                   }}
@@ -3686,7 +4694,12 @@
               {/if}
               <label class="label mt-3">
                 <span class="label-text">{t('reader.annotations.noteOptional')}</span>
-                <textarea class="textarea min-h-20" bind:value={annotationDraft}></textarea>
+                <textarea
+                  class="textarea min-h-20"
+                  bind:value={annotationDraft}
+                  oninput={() => {
+                    selectedPassage = activePassage;
+                  }}></textarea>
               </label>
               <div class="mt-3 flex flex-wrap gap-2">
                 <button
@@ -4207,7 +5220,8 @@
     width: auto;
     height: auto;
     min-width: 0;
-    max-width: none;
+    max-width: calc(28 * var(--reader-font-size, 18px));
+    margin-inline: auto;
     contain: layout paint;
     background: var(--reader-background);
   }
@@ -4469,6 +5483,95 @@
     margin-left: auto;
     width: fit-content;
     max-width: calc(100% - var(--reader-safe-left) - var(--reader-safe-right));
+  }
+
+  .reader-link-return-above-search {
+    bottom: calc(var(--reader-safe-bottom) + var(--reader-bottom-gutter) + 6.75rem);
+  }
+
+  .reader-link-return-above-search.reader-link-return-with-controls {
+    bottom: calc(
+      var(--reader-progress-height) + max(3rem, var(--reader-inset-bottom) + 2.75rem) + 10.25rem
+    );
+  }
+
+  .reader-search-bar {
+    position: absolute;
+    left: var(--reader-safe-left);
+    right: var(--reader-safe-right);
+    bottom: calc(var(--reader-safe-bottom) + var(--reader-bottom-gutter));
+    margin-inline: auto;
+    width: min(38rem, calc(100% - var(--reader-safe-left) - var(--reader-safe-right)));
+    max-width: calc(100% - var(--reader-safe-left) - var(--reader-safe-right));
+    padding: 0.5rem 0.625rem;
+    pointer-events: auto;
+  }
+
+  .reader-search-bar-with-controls {
+    bottom: calc(
+      var(--reader-progress-height) + max(3rem, var(--reader-inset-bottom) + 2.75rem) + 3.5rem
+    );
+  }
+
+  .reader-search-bar[inert] {
+    z-index: 12;
+    opacity: 0;
+    pointer-events: none;
+  }
+
+  .reader-search-bar-status {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 0.25rem 0.75rem;
+    margin-bottom: 0.375rem;
+    padding-inline: 0.25rem;
+    font-size: 0.75rem;
+    line-height: 1.25;
+  }
+
+  .reader-search-bar-query {
+    min-width: 0;
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-weight: 700;
+  }
+
+  .reader-search-bar-meta {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    opacity: 0.85;
+  }
+
+  .reader-search-bar-actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: center;
+    gap: 0.375rem;
+  }
+
+  .reader-search-bar-actions > button {
+    flex: 1 1 auto;
+    min-width: 44px;
+    min-width: max(44px, 2.75rem);
+    min-height: 44px;
+    min-height: max(44px, 2.75rem);
+    padding-inline: 0.625rem;
+  }
+
+  .reader-search-mark {
+    border-radius: 0.1875rem;
+    padding-inline: 0.125rem;
+    font-weight: 700;
+    background: color-mix(in oklab, var(--color-warning-500) 28%, transparent);
+    color: inherit;
+    box-shadow: inset 0 -2px 0 0 var(--color-warning-600-400, currentColor);
   }
 
   .reader-banner {
