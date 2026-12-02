@@ -3,6 +3,8 @@
 ## Unreleased
 
 - Centralize Kavita credential state, gate 401/403 requests, and stop queued syncs on disconnect.
+- fix: normalize light publisher surfaces and clamp contrast
+- fix: anchor virtualized library rows and synchronize window updates
 - Guard destructive reading actions with confirmation dialogs
 - perf(library): decouple virtualized resize observers and preserve card heights across width updates
 - test(reader): consolidate resize tests and share session mock harnesses
