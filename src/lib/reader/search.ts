@@ -21,11 +21,30 @@ export interface ReaderSectionSearchMatch {
   segments?: ReaderSearchExcerptSegment[];
 }
 
+export interface ReaderSectionSearchCursor {
+  query: string;
+  lowerOffset: number;
+  segmentIndex: number;
+}
+
+export interface ReaderSearchCursor {
+  query: string;
+  sectionIndex: number;
+  sectionCursor: ReaderSectionSearchCursor | null;
+}
+
+export interface ReaderSectionSearchBatch {
+  matches: ReaderSectionSearchMatch[];
+  hasMore: boolean;
+  nextCursor: ReaderSectionSearchCursor | null;
+}
+
 export interface ReaderSectionSearchOptions {
   limit?: number | undefined;
   signal?: AbortSignal | undefined;
   includeSegments?: boolean | undefined;
   onHasMore?: ((hasMore: boolean) => void) | undefined;
+  cursor?: ReaderSectionSearchCursor | null | undefined;
 }
 
 export type ReaderSearchStepDirection = 'next' | 'prev';
@@ -443,32 +462,27 @@ export function selectChapterStepMatch<T extends { cfi: string }>(
   return null;
 }
 
-export function searchSectionDocument(
+export function searchSectionMatches(
   document: Document,
   query: string,
   cfiFromRange: (range: Range) => string,
-  options: ReaderSectionSearchOptions = {},
-): ReaderSectionSearchMatch[] {
-  const { signal, limit = Number.POSITIVE_INFINITY, includeSegments = false, onHasMore } = options;
+  options: Omit<ReaderSectionSearchOptions, 'onHasMore'> = {},
+): ReaderSectionSearchBatch {
+  const { signal, limit = Number.POSITIVE_INFINITY, includeSegments = false, cursor } = options;
   throwIfAborted(signal);
 
   const normalizedQuery = normalizeReaderSearchQuery(query);
   if (!normalizedQuery || normalizedQuery.includes(BLOCK_SEPARATOR) || !(limit > 0)) {
-    onHasMore?.(false);
-    return [];
+    return { matches: [], hasMore: false, nextCursor: null };
   }
 
   const root = document.body ?? document.querySelector?.('body') ?? document.documentElement;
   if (!root || elementTagName(root) === 'head') {
-    onHasMore?.(false);
-    return [];
+    return { matches: [], hasMore: false, nextCursor: null };
   }
 
   const queryLower = normalizedQuery.toLowerCase();
-  if (!queryLower) {
-    onHasMore?.(false);
-    return [];
-  }
+  if (!queryLower) return { matches: [], hasMore: false, nextCursor: null };
 
   const segments: TextSegment[] = [];
   const blocks: string[] = [];
@@ -555,15 +569,20 @@ export function searchSectionDocument(
     });
   }
 
-  if (segments.length === 0) {
-    onHasMore?.(false);
-    return [];
-  }
+  if (segments.length === 0) return { matches: [], hasMore: false, nextCursor: null };
 
   const sectionLower = lowerChunks.join('');
+  const validCursor =
+    cursor?.query === normalizedQuery &&
+    Number.isInteger(cursor.lowerOffset) &&
+    cursor.lowerOffset >= 0 &&
+    cursor.lowerOffset <= sectionLower.length &&
+    Number.isInteger(cursor.segmentIndex) &&
+    cursor.segmentIndex >= 0 &&
+    cursor.segmentIndex < segments.length;
   const matches: ReaderSectionSearchMatch[] = [];
-  let searchFrom = 0;
-  let minSegmentIndex = 0;
+  let searchFrom = validCursor ? cursor.lowerOffset : 0;
+  let minSegmentIndex = validCursor ? cursor.segmentIndex : 0;
 
   while (searchFrom <= sectionLower.length - queryLower.length) {
     throwIfAborted(signal);
@@ -624,16 +643,28 @@ export function searchSectionDocument(
       matches.push({ cfi, excerpt: built.excerpt });
     }
     if (matches.length >= limit) {
-      if (onHasMore) {
-        onHasMore(
-          searchFrom <= sectionLower.length - queryLower.length &&
-            sectionLower.indexOf(queryLower, searchFrom) !== -1,
-        );
-      }
-      return matches;
+      const hasMore = sectionLower.indexOf(queryLower, searchFrom) !== -1;
+      return {
+        matches,
+        hasMore,
+        nextCursor: hasMore
+          ? { query: normalizedQuery, lowerOffset: searchFrom, segmentIndex: minSegmentIndex }
+          : null,
+      };
     }
   }
 
-  onHasMore?.(false);
-  return matches;
+  return { matches, hasMore: false, nextCursor: null };
+}
+
+export function searchSectionDocument(
+  document: Document,
+  query: string,
+  cfiFromRange: (range: Range) => string,
+  options: ReaderSectionSearchOptions = {},
+): ReaderSectionSearchMatch[] {
+  const { onHasMore, ...searchOptions } = options;
+  const batch = searchSectionMatches(document, query, cfiFromRange, searchOptions);
+  onHasMore?.(batch.hasMore);
+  return batch.matches;
 }

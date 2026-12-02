@@ -20,10 +20,12 @@ import {
 import {
   MAX_READER_SEARCH_RESULTS,
   normalizeReaderSearchQuery,
-  searchSectionDocument,
+  searchSectionMatches,
   selectChapterStepMatch,
   sortChapterSearchMatches,
   type ReaderSearchExcerptSegment,
+  type ReaderSearchCursor,
+  type ReaderSectionSearchCursor,
   type ReaderSearchResult,
   type ReaderSearchStepDirection,
 } from './search';
@@ -76,11 +78,13 @@ export interface ReaderSearchProgress {
   totalChapters: number;
   truncated: boolean;
   limit: number;
+  nextCursor?: ReaderSearchCursor | null | undefined;
 }
 
 export interface ReaderStreamSearchOptions {
   signal?: AbortSignal | undefined;
   limit?: number | undefined;
+  cursor?: ReaderSearchCursor | null | undefined;
   onProgress?: ((progress: ReaderSearchProgress) => void) | undefined;
 }
 
@@ -5768,6 +5772,8 @@ export class ReaderSession {
     signal: AbortSignal,
     limit: number,
     onHasMore?: (hasMore: boolean) => void,
+    cursor?: ReaderSectionSearchCursor | null,
+    onNextCursor?: (cursor: ReaderSectionSearchCursor | null) => void,
   ): Promise<ReaderSearchResult[]> {
     if (signal.aborted || this.destroyed) throw new DOMException('Aborted', 'AbortError');
     return this.withTransientSection(section as LeaseableSpineSection, request, () => {
@@ -5776,13 +5782,15 @@ export class ReaderSession {
         onHasMore?.(false);
         return [];
       }
-      const matches = searchSectionDocument(
+      const batch = searchSectionMatches(
         section.document,
         normalizedQuery,
         (range) => this.sectionCfiFromRange(section, range),
-        { limit, signal, includeSegments: true, onHasMore },
+        { limit, signal, includeSegments: true, cursor },
       );
-      return matches.map((match) => {
+      onHasMore?.(batch.hasMore);
+      onNextCursor?.(batch.nextCursor);
+      return batch.matches.map((match) => {
         const fallbackSegments: ReaderSearchExcerptSegment[] = match.excerpt
           ? [{ text: match.excerpt, match: false }]
           : [];
@@ -5811,6 +5819,7 @@ export class ReaderSession {
         totalChapters: 0,
         truncated: false,
         limit: Math.max(0, limit),
+        nextCursor: null,
       };
     }
     this.assertSpineSanitizerReady();
@@ -5820,10 +5829,19 @@ export class ReaderSession {
       const { sections } = this.getSpine();
       const totalChapters = sections.length;
       const request = this.book.load.bind(this.book) as (url: string) => Promise<Document>;
+      const requestedCursor = options.cursor;
+      const cursor =
+        requestedCursor?.query === normalizedQuery &&
+        Number.isInteger(requestedCursor.sectionIndex) &&
+        requestedCursor.sectionIndex >= 0 &&
+        requestedCursor.sectionIndex < sections.length
+          ? requestedCursor
+          : null;
+      const startSection = cursor?.sectionIndex ?? 0;
       let scannedChapters = 0;
-      let truncated = false;
+      let nextCursor: ReaderSearchCursor | null = null;
 
-      for (let sectionIdx = 0; sectionIdx < sections.length; sectionIdx += 1) {
+      for (let sectionIdx = startSection; sectionIdx < sections.length; sectionIdx += 1) {
         if (taskSignal.aborted) throw new DOMException('Aborted', 'AbortError');
         const section = sections[sectionIdx]!;
         const remaining = limit - results.length;
@@ -5837,13 +5855,14 @@ export class ReaderSession {
           );
           scannedChapters += 1;
           if (probe.length > 0) {
-            truncated = true;
+            nextCursor = { query: normalizedQuery, sectionIndex: sectionIdx, sectionCursor: null };
             onProgress?.({
               results: [...results],
               scannedChapters,
               totalChapters,
               truncated: true,
               limit,
+              nextCursor,
             });
             break;
           }
@@ -5853,11 +5872,13 @@ export class ReaderSession {
             totalChapters,
             truncated: false,
             limit,
+            nextCursor: null,
           });
           continue;
         }
 
         let sectionHasMore = false;
+        let nextSectionCursor: ReaderSectionSearchCursor | null = null;
         const chapterMatches = await this.scanSpineSectionMatches(
           section,
           normalizedQuery,
@@ -5867,21 +5888,27 @@ export class ReaderSession {
           (hasMore) => {
             sectionHasMore = hasMore;
           },
+          sectionIdx === startSection ? cursor?.sectionCursor : null,
+          (sectionCursor) => {
+            nextSectionCursor = sectionCursor;
+          },
         );
         scannedChapters += 1;
-        for (const match of chapterMatches) {
-          results.push(match);
-          if (results.length >= limit) break;
-        }
+        results.push(...chapterMatches);
 
         if (results.length >= limit && sectionHasMore) {
-          truncated = true;
+          nextCursor = {
+            query: normalizedQuery,
+            sectionIndex: sectionIdx,
+            sectionCursor: nextSectionCursor,
+          };
           onProgress?.({
             results: [...results],
             scannedChapters,
             totalChapters,
             truncated: true,
             limit,
+            nextCursor,
           });
           break;
         }
@@ -5892,6 +5919,7 @@ export class ReaderSession {
           totalChapters,
           truncated: false,
           limit,
+          nextCursor: null,
         });
       }
 
@@ -5899,8 +5927,9 @@ export class ReaderSession {
         results,
         scannedChapters,
         totalChapters,
-        truncated,
+        truncated: nextCursor !== null,
         limit,
+        nextCursor,
       };
     });
   }
