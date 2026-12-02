@@ -187,7 +187,7 @@ describe('Library filter preference persistence', () => {
       await unmount(instance);
       instance = null;
     }
-    setLocalePreference('system');
+    await setLocalePreference('system');
     target.remove();
   });
 
@@ -447,7 +447,7 @@ describe('Library filter preference persistence', () => {
     };
     window.localStorage.setItem('turnleaf_browser_database_v1', JSON.stringify(rawState));
 
-    setLocalePreference('en');
+    await setLocalePreference('en');
     await mountLibrary();
 
     await vi.waitFor(() => {

@@ -40,7 +40,7 @@ describe('Onboarding live language switching and reactive localized errors', () 
   let target: HTMLDivElement;
   let instance: Record<string, unknown> | null = null;
 
-  beforeEach(() => {
+  beforeEach(async () => {
     if (!Element.prototype.animate) {
       Element.prototype.animate = () =>
         ({
@@ -53,7 +53,7 @@ describe('Onboarding live language switching and reactive localized errors', () 
       configurable: true,
       value: new MemoryStorage(),
     });
-    setLocalePreference('en');
+    await setLocalePreference('en');
     target = document.createElement('div');
     document.body.appendChild(target);
   });
@@ -63,7 +63,7 @@ describe('Onboarding live language switching and reactive localized errors', () 
       await unmount(instance);
       instance = null;
     }
-    setLocalePreference('system');
+    await setLocalePreference('system');
     target.remove();
   });
 
@@ -105,11 +105,13 @@ describe('Onboarding live language switching and reactive localized errors', () 
       languageSelect!.dispatchEvent(new Event('change', { bubbles: true }));
     });
 
-    expect(document.documentElement.lang).toBe('hi');
-    expect(libraryNameInput.value).toBe(hi['onboarding.defaultLibraryName']);
-    expect(target.querySelector('#connection-error')?.textContent?.trim()).toBe(
-      hi['errors.serverUrl.protocol'],
-    );
+    await vi.waitFor(() => {
+      expect(document.documentElement.lang).toBe('hi');
+      expect(libraryNameInput.value).toBe(hi['onboarding.defaultLibraryName']);
+      expect(target.querySelector('#connection-error')?.textContent?.trim()).toBe(
+        hi['errors.serverUrl.protocol'],
+      );
+    });
     await vi.waitFor(async () => {
       const prefs = await getPreferences(['uiLocale']);
       expect(prefs.get('uiLocale')).toBe('hi');
@@ -120,10 +122,12 @@ describe('Onboarding live language switching and reactive localized errors', () 
       languageSelect!.dispatchEvent(new Event('change', { bubbles: true }));
     });
 
-    expect(document.documentElement.lang).toBe('ja');
-    expect(libraryNameInput.value).toBe(ja['onboarding.defaultLibraryName']);
-    expect(target.querySelector('#connection-error')?.textContent?.trim()).toBe(
-      ja['errors.serverUrl.protocol'],
-    );
+    await vi.waitFor(() => {
+      expect(document.documentElement.lang).toBe('ja');
+      expect(libraryNameInput.value).toBe(ja['onboarding.defaultLibraryName']);
+      expect(target.querySelector('#connection-error')?.textContent?.trim()).toBe(
+        ja['errors.serverUrl.protocol'],
+      );
+    });
   });
 });

@@ -1564,7 +1564,7 @@ it('keeps PRAGMA user_version at V8_MIGRATION_VERSION without adding an i18n mig
     kavitaVersion: '0.8.4',
     lastConnectedAt: '2026-09-07T00:00:00.000Z',
   });
-  setLocalePreference('hi');
+  await setLocalePreference('hi');
   await setPreference('uiLocale', 'hi');
   await setPreference('uiTheme', 'eink');
   expect(storage.getItem(BOOT_LOCALE_STORAGE_KEY)).toBe('hi');
@@ -1620,19 +1620,19 @@ it('decodes structured sync_queue descriptors dynamically by locale while preser
     }),
   );
 
-  setLocalePreference('en');
+  await setLocalePreference('en');
   await expect(getSyncStatus('server')).resolves.toMatchObject({
     pendingCount: 1,
     lastError: 'Kavita returned an error (502).',
   });
 
-  setLocalePreference('ja');
+  await setLocalePreference('ja');
   await expect(getSyncStatus('server')).resolves.toMatchObject({
     pendingCount: 1,
     lastError: 'Kavita がエラーを返しました（502）。',
   });
 
-  setLocalePreference('hi');
+  await setLocalePreference('hi');
   const hindiStatus = await getSyncStatus('server');
   expect(hindiStatus.lastError).toContain('502');
   expect(hindiStatus.lastError).not.toBe('Kavita returned an error (502).');
@@ -1663,7 +1663,7 @@ it('decodes structured sync_queue descriptors dynamically by locale while preser
     pendingCount: 1,
     lastError: 'legacy plain text sync failure',
   });
-  setLocalePreference('system');
+  await setLocalePreference('system');
 });
 
 it('disqualifies title fallback for conflicting chapter numbers, redirects stale-ID downloads, and prunes unretained removed books on removeDownload', async () => {

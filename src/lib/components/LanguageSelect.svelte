@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { onDestroy } from 'svelte';
   import { setPreference } from '../database/database';
   import {
     getLocalePreference,
@@ -7,7 +8,6 @@
     setLocalePreference,
     SUPPORTED_LOCALES,
     t,
-    writeBootLocaleCache,
     type LocalePreference,
   } from '../i18n/index.svelte';
 
@@ -23,11 +23,23 @@
     onChange?: ((next: LocalePreference) => void) | undefined;
   } = $props();
 
+  let localeSwitchSequence = 0;
+  let destroyed = false;
+
+  onDestroy(() => {
+    destroyed = true;
+  });
+
   async function handleChange(event: Event): Promise<void> {
-    const value = (event.currentTarget as HTMLSelectElement).value;
-    const next = normalizeLocalePreference(value);
-    setLocalePreference(next);
-    writeBootLocaleCache(next);
+    const select = event.currentTarget as HTMLSelectElement;
+    const requestId = ++localeSwitchSequence;
+    const next = normalizeLocalePreference(select.value);
+    const applied = await setLocalePreference(next);
+    if (requestId !== localeSwitchSequence || destroyed) return;
+    if (!applied) {
+      select.value = getLocalePreference();
+      return;
+    }
     onChange?.(next);
     await setPreference(LOCALE_PREFERENCE_KEY, next);
   }

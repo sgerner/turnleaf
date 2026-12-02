@@ -75,8 +75,8 @@ beforeEach(() => {
   localStorage.clear();
 });
 
-afterEach(() => {
-  setLocalePreference('system');
+afterEach(async () => {
+  await setLocalePreference('system');
   vi.useRealTimers();
 });
 
@@ -255,7 +255,7 @@ it('stores structured KavitaError descriptors in sync_queue.last_error while kee
     .mockResolvedValueOnce(new Response('Service Unavailable', { status: 503 }));
 
   try {
-    setLocalePreference('hi');
+    await setLocalePreference('hi');
     const client = new KavitaClient('https://kavita.example.com', 'test-key');
     await expect(flushProgress(client, 'server')).rejects.toThrow('1');
   } finally {
@@ -277,13 +277,13 @@ it('stores structured KavitaError descriptors in sync_queue.last_error while kee
   });
   expect(diagnosticExport).toContain('response endpoint=/api/Reader/progress status=503');
 
-  setLocalePreference('en');
+  await setLocalePreference('en');
   await expect(getSyncStatus('server')).resolves.toMatchObject({
     pendingCount: 1,
     lastError: 'Kavita returned an error (503).',
   });
 
-  setLocalePreference('ja');
+  await setLocalePreference('ja');
   await expect(getSyncStatus('server')).resolves.toMatchObject({
     pendingCount: 1,
     lastError: 'Kavita がエラーを返しました（503）。',
