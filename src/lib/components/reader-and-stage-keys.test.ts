@@ -178,7 +178,7 @@ vi.mock('../database/database', async (importOriginal) => {
       }
       return out;
     }),
-    setPreferences: vi.fn(async (entries: Map<string, string>) => {
+    setPreferences: vi.fn(async (entries: ReadonlyMap<string, string>) => {
       for (const [k, v] of entries) dbMocks.preferences.set(k, v);
     }),
     setPreference: vi.fn(async (key: string, value: string) => {
@@ -654,6 +654,11 @@ describe('Reader and .app-stage keyboard and hardware button behavior', () => {
     flushSync(() => clearEmptyStateButton.click());
 
     expect(document.activeElement).toBe(document.body);
+    expect(libraryStage.scrollTop).toBe(0);
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'PageDown', cancelable: true }));
+    expect(libraryStage.scrollTop).toBe(350);
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', cancelable: true }));
+    expect(libraryStage.scrollTop).toBe(390);
     window.dispatchEvent(new KeyboardEvent('keydown', { key: 'PageUp', cancelable: true }));
     expect(libraryStage.scrollTop).toBe(40);
   });
