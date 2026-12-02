@@ -215,7 +215,7 @@ describe('android-release.yml concurrency scoping and superseded revision skips'
       workflowSource,
       '.github/workflows/android-release.yml',
     );
-    expect(singleAudit.checkedCount).toBe(13);
+    expect(singleAudit.checkedCount).toBe(14);
     expect(singleAudit.violations).toEqual([]);
 
     const repoPinCheck = await checkWorkflowPins();
