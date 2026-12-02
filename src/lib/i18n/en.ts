@@ -10,6 +10,7 @@ export const en = {
   'common.light': 'Light',
   'common.dark': 'Dark',
   'common.opensInNewTab': '(opens in a new tab)',
+  'confirm.errorFailed': 'The action could not be completed. Try again.',
 
   // App shell, startup & release banner
   'app.openingAriaLabel': 'Opening Turnleaf',
@@ -17,6 +18,7 @@ export const en = {
   'app.startupErrorTitle': 'Unable to open Turnleaf',
   'app.updateAvailable': 'Update available',
   'app.updateFoundAtStartup': 'A newer GitHub release was found at startup.',
+  'app.updateFoundManual': 'A newer GitHub release is available.',
   'app.downloadApk': 'Download APK',
   'app.releaseNotes': 'Release notes',
   'app.enterAuthKey': 'Enter auth key',
@@ -72,6 +74,8 @@ export const en = {
   'onboarding.error.missingAuthKey': 'Enter a Kavita auth key.',
   'onboarding.error.noBookLibraries':
     'This account has no book or light novel libraries. Other media types are not supported.',
+  'onboarding.error.apiNotFound404':
+    'Kavita API was not found at this address (404). Check the server address or reverse-proxy subpath, or paste your Kavita OPDS URL.',
   'onboarding.error.reconnectSaveFailed':
     'The new address tested successfully, but local setup could not be saved. The saved connection and auth key were left in place; retry reconnect.',
   'onboarding.error.reconnectCleanupFailed':
@@ -257,11 +261,11 @@ export const en = {
   'library.msg.savedPositionChangedResync':
     'The saved reading position changed. Sync again to retry.',
   'library.msg.markedAsRead': '{title} marked as read.',
+  'library.msg.removedBook': '{title} removed from this device.',
   'library.msg.removeAllConfirmOne': 'Remove {count} downloaded book from this device?',
   'library.msg.removeAllConfirmOther': 'Remove {count} downloaded books from this device?',
   'library.msg.removedAllOne': 'Removed {count} downloaded book. Kavita was not changed.',
   'library.msg.removedAllOther': 'Removed {count} downloaded books. Kavita was not changed.',
-  'library.msg.noDownloadsToRemove': 'No downloaded books to remove.',
   'library.msg.removedPartialOne':
     '{succeeded} download removed; {failed} could not be removed ({names}). Try again.',
   'library.msg.removedPartialOther':
@@ -270,6 +274,8 @@ export const en = {
     'Could not clear all local book files: {detail}. Try again.',
   'library.msg.coverCacheCleared': 'Cover cache cleared.',
   'library.msg.apiKeyUpdated': 'API key updated.',
+  'library.msg.serverAddressUpdated': 'Server address updated.',
+  'library.msg.previousAuthKeyRemoved': 'Previous auth key removed from this device.',
   'library.msg.serverRemoved': 'Server removed. Add it again to browse the library.',
 
   // Book actions modal
@@ -293,6 +299,37 @@ export const en = {
   'bookActions.syncFurthestRead': 'Sync furthest read',
   'bookActions.markAsRead': 'Mark as read',
   'bookActions.removeDownload': 'Remove download',
+
+  // Library destructive action confirmations
+  'library.confirm.markDoneTitle': 'Mark “{title}” as read?',
+  'library.confirm.markDoneReplaceProgressHideOn':
+    'This replaces your saved reading position ({percent}% complete) with 100% completion and syncs 100% to Kavita. Hide completed is active, so this book will be hidden from the current library view.',
+  'library.confirm.markDoneReplaceProgressHideOff':
+    'This replaces your saved reading position ({percent}% complete) with 100% completion and syncs 100% to Kavita. Hide completed is off, so this book will remain visible in your library.',
+  'library.confirm.markDoneOverwriteProgressHideOn':
+    'This overwrites any saved reading position with 100% completion and syncs 100% to Kavita. Hide completed is active, so this book will be hidden from the current library view.',
+  'library.confirm.markDoneOverwriteProgressHideOff':
+    'This overwrites any saved reading position with 100% completion and syncs 100% to Kavita. Hide completed is off, so this book will remain visible in your library.',
+  'library.confirm.removePermanentTitle': 'Remove “{title}” permanently?',
+  'library.confirm.removePermanentBody':
+    'Kavita no longer serves this book, so Turnleaf cannot re-download this EPUB. Removing the sole local copy permanently removes this book from your library.',
+  'library.confirm.removePermanentAction': 'Remove permanently',
+  'library.confirm.removeFailedRetry': 'Could not remove {title}: {detail}. Try again.',
+  'library.confirm.removeAllTitleOne': 'Remove {count} downloaded book?',
+  'library.confirm.removeAllTitleOther': 'Remove {count} downloaded books?',
+  'library.confirm.removeAllBodyOne':
+    'This deletes {count} local EPUB file from this device. Your reading progress stays saved and Kavita is not changed.',
+  'library.confirm.removeAllBodyOther':
+    'This deletes {count} local EPUB files from this device. Your reading progress stays saved and Kavita is not changed.',
+  'library.confirm.removeAllMissingOneOfOne':
+    'This deletes {count} local EPUB file from this device. {missing} book is no longer available on Kavita and will be permanently removed from your library.',
+  'library.confirm.removeAllMissingOneOfOther':
+    'This deletes {count} local EPUB files from this device. {missing} book is no longer available on Kavita and will be permanently removed from your library.',
+  'library.confirm.removeAllMissingOtherOfOther':
+    'This deletes {count} local EPUB files from this device. {missing} books are no longer available on Kavita and will be permanently removed from your library.',
+  'library.confirm.removeAllChanged':
+    'Downloaded books changed while this confirmation was open. Review the updated warning and confirm again.',
+  'library.confirm.removeAllAction': 'Remove downloads',
 
   // Sync conflict modal
   'conflict.title': 'Choose where to continue',
@@ -333,6 +370,9 @@ export const en = {
   'settings.serverLabel': 'Server',
   'settings.addressLabel': 'Address',
   'settings.changeServerAddress': 'Change server address',
+  'settings.changeAddressHelp':
+    'Use this only when the new address reaches the same Kavita server and libraries. Leave Replace API key blank to keep your current key, or paste a Kavita OPDS URL.',
+  'settings.saveAddress': 'Save address',
   'settings.plainHttpWarning':
     'Plain HTTP is enabled. Anyone on this network may be able to observe your reading traffic and Kavita auth key. HTTPS is strongly recommended.',
   'settings.replaceApiKey': 'Replace API key',
@@ -344,7 +384,18 @@ export const en = {
     'No network connection. Connect to Kavita to update the API key.',
   'settings.error.noBookLibraries':
     'This account has no book or light novel libraries. Only EPUB books are supported.',
+  'settings.error.updateAddressFailed': 'Turnleaf could not update the server address.',
   'settings.error.updateApiKeyFailed': 'Turnleaf could not update the API key.',
+  'settings.warning.staleCredentialCleanup':
+    'Server address updated, but the previous auth key could not be removed from this device. Retry cleanup to remove it.',
+  'settings.warning.staleCredentialPersistFailed':
+    'Server address updated, but the previous auth key could not be removed or recorded for later cleanup. Retry cleanup before closing Turnleaf.',
+  'settings.warning.staleCredentialRetryFailed':
+    'Turnleaf still could not remove the previous auth key from this device. Retry cleanup again later.',
+  'settings.warning.staleCredentialRetryPersistFailed':
+    'Turnleaf still could not remove the previous auth key or save local cleanup status. Retry cleanup before closing Turnleaf.',
+  'settings.warning.staleCredentialStatusPersistFailed':
+    'Previous auth key was removed, but local cleanup status could not be saved. Retry cleanup to clear this warning.',
   'settings.deleteServer': 'Delete server',
   'settings.storageTitle': 'Storage and maintenance',
   'settings.storageDescription':
@@ -352,6 +403,13 @@ export const en = {
   'settings.clearCoverCache': 'Clear cover cache',
   'settings.removeAllDownloads': 'Remove all downloaded books',
   'settings.downloadedStorage': 'Downloaded storage',
+  'settings.updatesTitle': 'App updates',
+  'settings.updatesDescription':
+    'Installed version: {version}. Check GitHub Releases for a newer signed Android APK.',
+  'settings.checkForUpdates': 'Check for updates',
+  'settings.checkingForUpdates': 'Checking for updates…',
+  'settings.noUpdatesFound': 'No newer release was found for Turnleaf {version}.',
+  'settings.updatesOffline': 'Connect to the internet to check for updates.',
   'settings.deleteServerConfirmTitle': 'Delete this server?',
   'settings.deleteServerConfirmBody':
     'This removes the server connection, downloaded books, cached covers, and local progress from this device.',
@@ -397,7 +455,6 @@ export const en = {
   'reader.toolbar.search': 'Search',
   'reader.toolbar.syncTitle': 'Sync latest reading position',
   'reader.toolbar.sync': 'Sync',
-  'reader.closePanelAriaLabel': 'Close reader panel',
   'reader.showReadingDetails': 'Show reading details',
   'reader.hideReadingDetails': 'Hide reading details',
   'reader.showReadingDetailsAriaLabel': 'Show reading details, {progress} complete',
@@ -459,6 +516,11 @@ export const en = {
   'reader.bookmarks.nameAriaLabel': 'Bookmark name',
   'reader.bookmarks.renameAriaLabel': 'Rename {label}',
   'reader.bookmarks.deleteAriaLabel': 'Delete {label}',
+  'reader.bookmarks.deleteConfirmTitle': 'Delete bookmark?',
+  'reader.bookmarks.deleteConfirmBody':
+    'Delete bookmark “{label}” from this device? This cannot be undone.',
+  'reader.bookmarks.deleteConfirmAction': 'Delete bookmark',
+  'reader.bookmarks.deleted': 'Bookmark “{label}” deleted.',
   'reader.bookmarks.limitReached':
     'You can save up to {max} bookmarks per book. Delete a bookmark to add another.',
   'reader.bookmarks.recentTitle': 'Recent locations',
@@ -475,6 +537,20 @@ export const en = {
   'reader.annotations.passageOnPage': 'Passage on this page',
   'reader.annotations.passageOption': 'Passage {index}: {preview}',
   'reader.annotations.savedTitle': 'Saved highlights',
+  'reader.annotations.searchLabel': 'Search highlights and notes',
+  'reader.annotations.searchPlaceholder': 'Search passages, notes, or chapters',
+  'reader.annotations.sortLabel': 'Sort order',
+  'reader.annotations.sortReadingOrder': 'Reading order',
+  'reader.annotations.sortNewest': 'Newest first',
+  'reader.annotations.chapterFilterLabel': 'Chapter',
+  'reader.annotations.allChapters': 'All chapters',
+  'reader.annotations.noteFilterLabel': 'Filter',
+  'reader.annotations.filterAll': 'All highlights',
+  'reader.annotations.filterWithNotes': 'With notes',
+  'reader.annotations.filterWithoutNotes': 'Highlights only',
+  'reader.annotations.filteredCount': '{visible} of {total} shown',
+  'reader.annotations.noMatches': 'No highlights match your filters.',
+  'reader.annotations.clearFilters': 'Clear filters',
   'reader.annotations.exportMarkdown': 'Export Markdown',
   'reader.annotations.copyMarkdown': 'Copy Markdown',
   'reader.annotations.exportedMarkdown': 'Exported Markdown',
@@ -482,6 +558,17 @@ export const en = {
   'reader.annotations.editNote': 'Edit note',
   'reader.annotations.editNoteAriaLabel': 'Edit note for {excerpt}',
   'reader.annotations.deleteHighlightAriaLabel': 'Delete highlight {excerpt}',
+  'reader.annotations.deleteHighlightTitle': 'Delete highlight?',
+  'reader.annotations.deleteHighlightAndNoteTitle': 'Delete highlight and note?',
+  'reader.annotations.deleteHighlightBody':
+    'This permanently deletes your saved highlight from this device.',
+  'reader.annotations.deleteHighlightAndNoteBody':
+    'This permanently deletes your saved highlight and note from this device.',
+  'reader.annotations.deleteHighlightConfirm': 'Delete highlight',
+  'reader.annotations.previewExcerpt': '“{excerpt}”',
+  'reader.annotations.previewNote': 'Note: {note}',
+  'reader.annotations.highlightDeleted': 'Highlight deleted.',
+  'reader.annotations.highlightAndNoteDeleted': 'Highlight and note deleted.',
   'reader.annotations.highlightSaved': 'Highlight saved.',
   'reader.annotations.highlightAndNoteSaved': 'Highlight and note saved.',
   'reader.annotations.limitReached':
@@ -531,6 +618,21 @@ export const en = {
   'reader.endOfBook.announceNextOffline':
     'Finished {title}. Next volume {nextTitle} is unavailable offline.',
   'reader.endOfBook.announceFinished': 'Finished {title}. You have reached the end of this book.',
+
+  // Reader illustration viewer
+  'reader.imageViewer.title': 'Illustration viewer',
+  'reader.imageViewer.closeAriaLabel': 'Close illustration viewer',
+  'reader.imageViewer.zoomOut': 'Zoom out',
+  'reader.imageViewer.zoomIn': 'Zoom in',
+  'reader.imageViewer.fit': 'Fit',
+  'reader.imageViewer.fitAriaLabel': 'Fit illustration to screen',
+  'reader.imageViewer.actualSize': '100%',
+  'reader.imageViewer.actualSizeAriaLabel': 'Show illustration at 100% actual size',
+  'reader.imageViewer.zoomLevel': '{percent}%',
+  'reader.imageViewer.canvasAriaLabel': 'Interactive illustration canvas',
+  'reader.imageViewer.keyboardHelp':
+    'Use plus and minus or the toolbar buttons to zoom, arrow keys or drag to pan when zoomed in, and Escape to close.',
+  'reader.imageViewer.illustrationAlt': 'Book illustration',
 
   // Book accessibility labels
   'bookLabels.byAuthor': 'by {author}',

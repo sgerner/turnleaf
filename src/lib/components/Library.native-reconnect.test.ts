@@ -6,6 +6,8 @@ import type * as CoreModule from '@capacitor/core';
 import type { ConnectionStatus } from '@capacitor/network';
 import type * as SessionModule from '../reader/session';
 import type * as ThemesModule from '../themes/themes';
+import type * as NativeDownloadModule from '../downloads/native-download';
+import type * as DatabaseModule from '../database/database';
 import type { BookRecord, PendingSyncItem, ServerConfig, SyncStatus } from '../database/database';
 
 const state = vi.hoisted(() => {
@@ -183,23 +185,25 @@ vi.mock('@capacitor/app', () => ({
   },
 }));
 
-vi.mock('../downloads/native-download', () => ({
-  EPUB_DOWNLOAD_ENDPOINT: '/api/Download/chapter',
-  EpubTransferError: class EpubTransferError extends Error {},
-  bookDownloadPath: (bookId: string) => `books/${bookId.replaceAll(':', '-')}.epub`,
-  cacheBookCover: vi.fn(async () => 'file:///cover.img'),
-  cacheCover: vi.fn(async () => 'file:///cover.img'),
-  clearCoverCache: vi.fn(async () => undefined),
-  clearDownloadedBooks: vi.fn(async () => undefined),
-  cleanupInterruptedEpubDownloads: vi.fn(async () => undefined),
-  deleteDownloadedEpub: vi.fn(async () => undefined),
-  downloadEpub: vi.fn(async () => ({ relativePath: 'books/book-1.epub', size: 1024 })),
-  listDownloadedEpubs: vi.fn(async () => null),
-  verifyDownloadedEpub: vi.fn(async (path: string) => ({
-    relativePath: path,
-    webViewUrl: `capacitor://localhost/${path}`,
-  })),
-}));
+vi.mock('../downloads/native-download', async (importOriginal) => {
+  const actual = await importOriginal<typeof NativeDownloadModule>();
+  return {
+    ...actual,
+    cacheBookCover: vi.fn(async () => 'file:///cover.img'),
+    cacheCover: vi.fn(async () => 'file:///cover.img'),
+    clearCoverCache: vi.fn(async () => undefined),
+    clearDownloadedBooks: vi.fn(async () => undefined),
+    cleanupInterruptedEpubDownloads: vi.fn(async () => undefined),
+    cleanupPendingNamespaceFiles: vi.fn(async () => []),
+    deleteDownloadedEpub: vi.fn(async () => undefined),
+    downloadEpub: vi.fn(async () => ({ relativePath: 'books/book-1.epub', size: 1024 })),
+    listDownloadedEpubs: vi.fn(async () => null),
+    verifyDownloadedEpub: vi.fn(async (path: string) => ({
+      relativePath: path,
+      webViewUrl: `capacitor://localhost/${path}`,
+    })),
+  };
+});
 
 vi.mock('../native/credentials', () => ({
   saveApiKey: vi.fn(async () => undefined),
@@ -252,6 +256,7 @@ vi.mock('../reader/session', async (importOriginal) => {
       next = vi.fn(async () => true);
       prev = vi.fn(async () => undefined);
       previous = vi.fn(async () => undefined);
+      readingDirection = vi.fn(() => 'ltr' as const);
       goTo = vi.fn(async () => undefined);
       applyAppearance = vi.fn();
       tableOfContents = () => [];
@@ -293,66 +298,70 @@ const seededBook: BookRecord = {
   fileSize: 2048,
 };
 
-vi.mock('../database/database', () => ({
-  getBooks: vi.fn(async () => [{ ...seededBook }]),
-  getBookById: vi.fn(async () => ({ ...seededBook })),
-  getBookDescription: vi.fn(async () => null),
-  getPreferences: vi.fn(async () => new Map<string, string>()),
-  setPreference: vi.fn(async () => undefined),
-  setPreferences: vi.fn(async () => undefined),
-  getReadingState: vi.fn(async () => ({
-    ...state.storedState,
-    pendingSync: state.pendingItems.length > 0,
-  })),
-  getPendingSync: vi.fn(async () => [...state.pendingItems]),
-  confirmSync: vi.fn(async (bookId: string) => {
-    state.pendingItems = state.pendingItems.filter((item) => item.bookId !== bookId);
-  }),
-  recordSyncFailure: vi.fn(async () => undefined),
-  getSyncStatus: vi.fn(async (): Promise<SyncStatus> => ({
-    pendingCount: state.pendingItems.length,
-    failedCount: 0,
-    lastError: null,
-    lastUpdatedAt: null,
-  })),
-  reconcileBooks: vi.fn(async () => undefined),
-  isBookDownloadOutdated: vi.fn(() => false),
-  saveLocalProgress: vi.fn(
-    async (_book: BookRecord, cfi: string, xpath: string | null, percentage: number) => {
-      const localUpdatedAt = new Date().toISOString();
-      state.storedState = {
-        cfi,
-        xpath,
-        percentage,
-        localUpdatedAt,
-        syncedLocalUpdatedAt: null,
-        serverUpdatedAt: null,
-      };
-      state.pendingItems = [
-        {
-          bookId: _book.id,
-          payload: JSON.stringify({
-            libraryId: _book.libraryId,
-            seriesId: _book.seriesId,
-            volumeId: _book.volumeId,
-            chapterId: _book.chapterId,
-            pageNum: Math.max(0, Math.round(percentage * _book.pages)),
-            bookScrollId: xpath,
-          }),
-          revision: (state.pendingItems[0]?.revision ?? 0) + 1,
-          updatedAt: localUpdatedAt,
-        },
-      ];
-    },
-  ),
-  saveRemoteProgress: vi.fn(async () => true),
-  acceptRemoteProgress: vi.fn(async () => true),
-  markBookCompleted: vi.fn(async () => undefined),
-  markDownloaded: vi.fn(async () => undefined),
-  removeDownload: vi.fn(async () => undefined),
-  removeServer: vi.fn(async () => undefined),
-  saveServer: vi.fn(async () => undefined),
-}));
+vi.mock('../database/database', async (importOriginal) => {
+  const actual = await importOriginal<typeof DatabaseModule>();
+  return {
+    ...actual,
+    getBooks: vi.fn(async () => [{ ...seededBook }]),
+    getBookById: vi.fn(async () => ({ ...seededBook })),
+    getBookDescription: vi.fn(async () => null),
+    getPreferences: vi.fn(async () => new Map<string, string>()),
+    setPreference: vi.fn(async () => undefined),
+    setPreferences: vi.fn(async () => undefined),
+    getReadingState: vi.fn(async () => ({
+      ...state.storedState,
+      pendingSync: state.pendingItems.length > 0,
+    })),
+    getPendingSync: vi.fn(async () => [...state.pendingItems]),
+    confirmSync: vi.fn(async (bookId: string) => {
+      state.pendingItems = state.pendingItems.filter((item) => item.bookId !== bookId);
+    }),
+    recordSyncFailure: vi.fn(async () => undefined),
+    getSyncStatus: vi.fn(async (): Promise<SyncStatus> => ({
+      pendingCount: state.pendingItems.length,
+      failedCount: 0,
+      lastError: null,
+      lastUpdatedAt: null,
+    })),
+    reconcileBooks: vi.fn(async () => undefined),
+    isBookDownloadOutdated: vi.fn(() => false),
+    saveLocalProgress: vi.fn(
+      async (_book: BookRecord, cfi: string, xpath: string | null, percentage: number) => {
+        const localUpdatedAt = new Date().toISOString();
+        state.storedState = {
+          cfi,
+          xpath,
+          percentage,
+          localUpdatedAt,
+          syncedLocalUpdatedAt: null,
+          serverUpdatedAt: null,
+        };
+        state.pendingItems = [
+          {
+            bookId: _book.id,
+            payload: JSON.stringify({
+              libraryId: _book.libraryId,
+              seriesId: _book.seriesId,
+              volumeId: _book.volumeId,
+              chapterId: _book.chapterId,
+              pageNum: Math.max(0, Math.round(percentage * _book.pages)),
+              bookScrollId: xpath,
+            }),
+            revision: (state.pendingItems[0]?.revision ?? 0) + 1,
+            updatedAt: localUpdatedAt,
+          },
+        ];
+      },
+    ),
+    saveRemoteProgress: vi.fn(async () => true),
+    acceptRemoteProgress: vi.fn(async () => true),
+    markBookCompleted: vi.fn(async () => undefined),
+    markDownloaded: vi.fn(async () => undefined),
+    removeDownload: vi.fn(async () => undefined),
+    removeServer: vi.fn(async () => undefined),
+    saveServer: vi.fn(async () => undefined),
+  };
+});
 
 const server: ServerConfig = {
   id: 'server-1',
@@ -447,7 +456,7 @@ describe('Library native reconnect and Reader close/reopen serialization', () =>
         onModeChange: vi.fn(),
         onApiKeyChange: vi.fn(),
         onServerDeleted: vi.fn(),
-        onChangeServerAddress: vi.fn(),
+        onServerChange: vi.fn(),
       },
     });
 
@@ -506,7 +515,7 @@ describe('Library native reconnect and Reader close/reopen serialization', () =>
         onModeChange: vi.fn(),
         onApiKeyChange: vi.fn(),
         onServerDeleted: vi.fn(),
-        onChangeServerAddress: vi.fn(),
+        onServerChange: vi.fn(),
       },
     });
 
@@ -649,7 +658,7 @@ describe('Library native reconnect and Reader close/reopen serialization', () =>
         onModeChange: vi.fn(),
         onApiKeyChange: vi.fn(),
         onServerDeleted: vi.fn(),
-        onChangeServerAddress: vi.fn(),
+        onServerChange: vi.fn(),
       },
     });
 
@@ -763,7 +772,7 @@ describe('Library native reconnect and Reader close/reopen serialization', () =>
         onModeChange: vi.fn(),
         onApiKeyChange: vi.fn(),
         onServerDeleted: vi.fn(),
-        onChangeServerAddress: vi.fn(),
+        onServerChange: vi.fn(),
       },
     });
 

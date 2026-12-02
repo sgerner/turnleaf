@@ -19,6 +19,12 @@ export interface ConnectedServer {
   bookLibraries: KavitaLibrary[];
 }
 
+export interface KavitaAccountIdentity {
+  userId: number | null;
+  username: string;
+  oidcId?: string | null;
+}
+
 export interface KavitaSeries {
   id: number;
   name?: string | null;
@@ -29,6 +35,10 @@ export interface KavitaSeries {
   created: string;
   latestReadDate: string;
   coverImage?: string | null;
+  hasCoverImage?: boolean | null;
+  coverImageLocked?: boolean | null;
+  lastModifiedUtc?: string | null;
+  lastFolderScanned?: string | null;
 }
 
 export interface KavitaPerson {
@@ -57,6 +67,11 @@ export interface KavitaChapter {
   files: KavitaFile[];
   writers: KavitaPerson[];
   lastReadingProgressUtc?: string | null;
+  coverImage?: string | null;
+  hasCoverImage?: boolean | null;
+  coverImageLocked?: boolean | null;
+  lastModifiedUtc?: string | null;
+  lastFolderScanned?: string | null;
   range?: string | null;
   number?: string | null;
   sortOrder?: number | null;
@@ -64,7 +79,6 @@ export interface KavitaChapter {
   maxNumber?: number | null;
   volumeNumber?: number | null;
   volumeTitle?: string | null;
-  hasCoverImage?: boolean | null;
   isSpecial?: boolean | null;
   isbn?: string | null;
 }
@@ -76,6 +90,11 @@ export interface KavitaVolume {
   maxNumber?: number | null;
   number?: number | null;
   name?: string | null;
+  coverImage?: string | null;
+  hasCoverImage?: boolean | null;
+  coverImageLocked?: boolean | null;
+  lastModifiedUtc?: string | null;
+  lastFolderScanned?: string | null;
 }
 
 export interface KavitaSeriesDetail {

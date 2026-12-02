@@ -2,7 +2,13 @@ import { expect, it } from 'vitest';
 import { bookActionsLabel, distinctBookSeries, openBookLabel } from '../a11y/book-labels';
 import { buildBookArchiveTarget } from '../downloads/epub-validation';
 import { issue51VolumeDetail } from './fixtures/issue-51-volume-detail';
-import { mapSeriesToBooks } from './mapper';
+import {
+  bookCoverKey,
+  computeCoverKey,
+  coverSlotKey,
+  mapSeriesToBooks,
+  parseCoverKey,
+} from './mapper';
 import { normalizeSeriesPage, normalizeSeriesDetail } from './normalization';
 import type { KavitaSeries, KavitaSeriesDetail } from './types';
 
@@ -39,7 +45,7 @@ it.each([
     pagesRead: null,
     lastReadingProgressUtc: '2026-09-04T10:00:00Z',
     expectedPagesRead: 0,
-    expectedLastReadAt: '2026-09-04T10:00:00Z',
+    expectedLastReadAt: '2026-09-04T10:00:00.000Z',
     hasProgressFlag: true,
     hasReadDateFlag: false,
   },
@@ -404,7 +410,7 @@ it('retains nested chapter volumeTitle when a preferred flat row omits it while 
     descriptionHtml: '<p>Flat summary wins</p>',
     pages: 240,
     pagesRead: 45,
-    lastReadAt: '2026-09-10T12:00:00Z',
+    lastReadAt: '2026-09-10T12:00:00.000Z',
     fileSize: 4096,
   });
   expect(books[1]).toMatchObject({
@@ -423,7 +429,7 @@ it('retains nested chapter volumeTitle when a preferred flat row omits it while 
     series: 'Legend of the Galactic Heroes',
     descriptionHtml: '<p>Storyline flat summary</p>',
     pagesRead: 10,
-    lastReadAt: '2026-09-11T12:00:00Z',
+    lastReadAt: '2026-09-11T12:00:00.000Z',
     fileSize: 6144,
   });
 });
@@ -764,7 +770,7 @@ it('keeps chapter progress and dates separate from series aggregates', () => {
   } satisfies KavitaSeriesDetail;
 
   expect(mapSeriesToBooks('primary', series, detail)).toMatchObject([
-    { chapterId: 120, pagesRead: 12, lastReadAt: '2026-09-04T10:00:00' },
+    { chapterId: 120, pagesRead: 12, lastReadAt: '2026-09-04T10:00:00.000Z' },
     { chapterId: 121, pagesRead: 0, lastReadAt: null },
   ]);
 });
@@ -912,6 +918,104 @@ it('resolves volumeNumber from parent volumes even when chapters also appear in 
   ]);
 });
 
+it('computes distinct per-chapter coverKeys across volumes, shares keys across sibling EPUBs, and updates revisions only on cover metadata changes', () => {
+  const series = {
+    id: 82,
+    name: 'The Seven Great Monarchies Of The Ancient Eastern World',
+    libraryId: 1,
+    format: 3,
+    pages: 44,
+    pagesRead: 0,
+    created: '2026-09-05',
+    latestReadDate: '0001-01-01T00:00:00',
+    coverImage: 'series.webp',
+  } satisfies KavitaSeries;
+
+  const books = mapSeriesToBooks('primary', series, issue51VolumeDetail);
+  const keys = books.map((book) => bookCoverKey(book));
+  expect(keys).toHaveLength(5);
+  expect(keys[0]).toBe(keys[1]);
+  const distinctKeys = [...new Set(keys)];
+  expect(distinctKeys).toHaveLength(4);
+  expect(distinctKeys[0]).toMatch(/^s82-v188-c1406\.cvs--[a-z0-9]+$/);
+  expect(distinctKeys[1]).toMatch(/^s82-v189-c1407\.cvs--[a-z0-9]+$/);
+  expect(distinctKeys[2]).toMatch(/^s82-v191-c1409\.cvs--[a-z0-9]+$/);
+  expect(distinctKeys[3]).toMatch(/^s82-v190-c1408\.cvs--[a-z0-9]+$/);
+
+  const firstChapter = issue51VolumeDetail.volumes[0]!.chapters[0]!;
+  const firstVolume = issue51VolumeDetail.volumes[0]!;
+  const progressOnlyChanged = computeCoverKey(
+    series,
+    {
+      ...firstChapter,
+      pagesRead: 9,
+      lastReadingProgressUtc: '2026-09-12T10:00:00Z',
+    },
+    firstVolume,
+  );
+  expect(progressOnlyChanged).toBe(keys[0]);
+
+  const chapterCoverUpdated = computeCoverKey(
+    series,
+    {
+      ...firstChapter,
+      lastModifiedUtc: '2026-09-12T10:00:00Z',
+    },
+    firstVolume,
+  );
+  expect(chapterCoverUpdated).not.toBe(keys[0]);
+
+  const volumeCoverUpdated = computeCoverKey(series, firstChapter, {
+    ...firstVolume,
+    coverImage: 'volume-188-v2.webp',
+  });
+  expect(volumeCoverUpdated).not.toBe(keys[0]);
+  expect(volumeCoverUpdated).not.toBe(chapterCoverUpdated);
+  expect(coverSlotKey(keys[0]!)).toBe('s82-v188-c1406');
+  expect(coverSlotKey(chapterCoverUpdated)).toBe('s82-v188-c1406');
+  expect(coverSlotKey(volumeCoverUpdated)).toBe('s82-v188-c1406');
+  expect(distinctKeys.map((key) => coverSlotKey(key ?? ''))).toEqual([
+    's82-v188-c1406',
+    's82-v189-c1407',
+    's82-v191-c1409',
+    's82-v190-c1408',
+  ]);
+});
+
+it('encodes skipped cover scopes for zero volumeId and hasCoverImage === false', () => {
+  const series = {
+    id: 82,
+    name: 'Monarchies',
+    libraryId: 1,
+    format: 3,
+    pages: 10,
+    pagesRead: 0,
+    created: '2026-09-05',
+    latestReadDate: '0001-01-01T00:00:00',
+    coverImage: null,
+    hasCoverImage: true,
+  } satisfies KavitaSeries;
+  const chapter = {
+    ...issue51VolumeDetail.volumes[0]!.chapters[0]!,
+    volumeId: 0,
+    hasCoverImage: false,
+  };
+
+  const key = computeCoverKey(series, chapter);
+  expect(parseCoverKey(key)).toMatchObject({
+    seriesId: 82,
+    volumeId: 0,
+    chapterId: 1406,
+    chapterAllowed: false,
+    volumeAllowed: false,
+    seriesAllowed: true,
+  });
+
+  const noneKey = computeCoverKey({ ...series, hasCoverImage: false }, chapter);
+  expect(
+    bookCoverKey({ seriesId: 82, volumeId: 0, chapterId: 1406, coverKey: noneKey }),
+  ).toBeNull();
+});
 it('derives stable chapterKey markers while keeping composite server:series:chapter IDs', () => {
   const series = {
     id: 42,
@@ -1045,7 +1149,7 @@ it('maps only EPUB files from mixed-format chapters and indexes EPUB siblings in
       title: 'Collected Edition (Collected Edition Main)',
       pages: 18,
       pagesRead: 12,
-      lastReadAt: '2026-09-05T10:00:00',
+      lastReadAt: '2026-09-05T10:00:00.000Z',
       fileSize: 3000,
       remoteFileSize: 3000,
       chapterEpubIndex: 0,
@@ -1268,4 +1372,72 @@ it('disambiguates sibling EPUB titles across path, stem, prefix, suffix, and dup
     expectedByteSize: 1000,
     ambiguous: true,
   });
+});
+
+it('normalizes 7-tick zoneless, leap-day, and offset chapter dates to canonical UTC while rejecting February 30 and preserving unread sentinels', () => {
+  const series = normalizeSeriesPage([{ id: 15, libraryId: 1, format: 3, pages: 40 }])[0]!;
+  const detail = normalizeSeriesDetail({
+    chapters: [
+      {
+        id: 150,
+        volumeId: 15,
+        pages: 40,
+        pagesRead: 10,
+        lastReadingProgressUtc: '2026-09-04T10:00:00.9876543',
+        files: [{ id: 150, format: 3, bytes: 1000 }],
+      },
+      {
+        id: 151,
+        volumeId: 15,
+        pages: 40,
+        pagesRead: 0,
+        lastReadingProgressUtc: '0001-01-01T00:00:00.0000000',
+        files: [{ id: 151, format: 3, bytes: 1000 }],
+      },
+      {
+        id: 152,
+        volumeId: 15,
+        pages: 40,
+        pagesRead: 14,
+        lastReadingProgressUtc: '2024-02-29T16:30:00+02:00',
+        files: [{ id: 152, format: 3, bytes: 1000 }],
+      },
+      {
+        id: 153,
+        volumeId: 15,
+        pages: 40,
+        pagesRead: 20,
+        lastReadingProgressUtc: '2026-02-30T10:00:00Z',
+        files: [{ id: 153, format: 3, bytes: 1000 }],
+      },
+    ],
+  });
+
+  const books = mapSeriesToBooks('primary', series, detail);
+  expect(books).toMatchObject([
+    {
+      chapterId: 150,
+      pagesRead: 10,
+      lastReadAt: '2026-09-04T10:00:00.987Z',
+    },
+    {
+      chapterId: 151,
+      pagesRead: 0,
+      lastReadAt: null,
+    },
+    {
+      chapterId: 152,
+      pagesRead: 14,
+      lastReadAt: '2024-02-29T14:30:00.000Z',
+    },
+    {
+      chapterId: 153,
+      pagesRead: 20,
+      lastReadAt: null,
+      remoteReadDateKnown: false,
+    },
+  ]);
+  expect(books[0]?.remoteReadDateKnown).toBeUndefined();
+  expect(books[1]?.remoteReadDateKnown).toBeUndefined();
+  expect(books[2]?.remoteReadDateKnown).toBeUndefined();
 });
