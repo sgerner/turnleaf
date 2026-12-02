@@ -3,6 +3,10 @@
 ## Unreleased
 
 - Centralize Android Back handling across screens and scope native reader plugin state to MainActivity.
+- feat: follow Android per-app languages and preserve scripts in library search
+- fix: verify SQLite locks and handle closure during cold reset
+- feat: continue EPUB search results in bounded batches
+- feat: share the language selector and follow system language changes
 - feat: translate startup and connection errors and reflow localized controls
 - fix: restore focus when opening and returning from EPUB links
 - fix: report failed EPUB startup and reopen verified downloads on retry
