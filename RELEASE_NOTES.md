@@ -5,6 +5,8 @@
 - fix(reader): bound step resize retries and recover moved origin
 - fix(reader): drain queued resize restores before page steps
 - feat: cap single-column reader viewport width on wide screens
+- fix: normalize light publisher surfaces and clamp contrast
+- fix: anchor virtualized library rows and synchronize window updates
 - Guard destructive reading actions with confirmation dialogs
 - perf(library): decouple virtualized resize observers and preserve card heights across width updates
 - test(reader): consolidate resize tests and share session mock harnesses
