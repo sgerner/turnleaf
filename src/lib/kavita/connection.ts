@@ -923,7 +923,9 @@ export async function verifyKavitaConnection(
     result = await new KavitaClient(baseUrl, key, beforeNativeRequest).testConnection(signal);
   } catch (cause) {
     if (cause instanceof KavitaError && cause.status === 404) {
-      throw new KavitaError(t('onboarding.error.apiNotFound404'), 'server', 404);
+      throw new KavitaError(t('onboarding.error.apiNotFound404'), 'server', 404, false, {
+        key: 'onboarding.error.apiNotFound404',
+      });
     }
     throw cause;
   }
