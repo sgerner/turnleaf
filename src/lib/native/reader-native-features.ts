@@ -131,9 +131,11 @@ export function createReaderNativeFeatures(
       return enqueue(async () => undefined);
     }
     return enqueue(async () => {
-      if (windowOwner !== null && windowOwner !== id) return;
+      if ((windowOwner !== null && windowOwner !== id) || (windowOwner !== id && isSuperseded())) {
+        return;
+      }
       windowOwner = null;
-      if (mode !== undefined) {
+      if (mode !== undefined && lastClaimToken > 0) {
         await attempt(() => actions.setSystemBarsStyle(mode));
       }
       await attempt(actions.showSystemBars);

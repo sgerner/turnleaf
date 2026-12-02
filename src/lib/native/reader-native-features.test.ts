@@ -360,4 +360,70 @@ describe('reader native features', () => {
     await features.restore('light');
     expect(calls).toEqual([]);
   });
+
+  it('does not overwrite shell SystemBars style when an un-enabled reader tears down', async () => {
+    const calls: string[] = [];
+    const nativeActions = actions({
+      showSystemBars: async () => void calls.push('show'),
+      setSystemBarsStyle: async (mode) => void calls.push(`style:${mode}`),
+      setReaderChrome: async (enabled) => void calls.push(`chrome:${enabled}`),
+      setVolumeButtons: async (enabled) => void calls.push(`volume:${enabled}`),
+      setKeepAwake: async (enabled) => void calls.push(`awake:${enabled}`),
+    });
+    const features = createReaderNativeFeatures(nativeActions);
+
+    await features.disable('dark');
+
+    expect(calls).toEqual(['show', 'chrome:false', 'volume:false', 'awake:false']);
+  });
+
+  it('skips queued post-restore disable when superseded before the queued callback runs', async () => {
+    let releaseRestore!: () => void;
+    const calls: string[] = [];
+    const sharedActions = actions({
+      hideSystemBars: async () => void calls.push('hide'),
+      showSystemBars: () =>
+        new Promise<void>((resolve) => {
+          calls.push('show');
+          if (!releaseRestore) {
+            releaseRestore = resolve;
+          } else {
+            resolve();
+          }
+        }),
+      setSystemBarsStyle: async (mode) => void calls.push(`style:${mode}`),
+      setReaderChrome: async (enabled) => void calls.push(`chrome:${enabled}`),
+      setVolumeButtons: async (enabled) => void calls.push(`volume:${enabled}`),
+      setKeepAwake: async (enabled) => void calls.push(`awake:${enabled}`),
+    });
+
+    const firstReader = createReaderNativeFeatures(sharedActions);
+    await firstReader.enable(true, false, 'dark');
+    calls.length = 0;
+
+    const firstRestore = firstReader.restore('dark');
+    await vi.waitFor(() => expect(releaseRestore).toBeTypeOf('function'));
+
+    const firstDisable = firstReader.disable('dark');
+    const secondReader = createReaderNativeFeatures(sharedActions);
+    const secondEnable = secondReader.enable(false, true, 'light');
+
+    releaseRestore();
+    await Promise.all([firstRestore, firstDisable, secondEnable]);
+
+    expect(calls).toEqual([
+      'style:dark',
+      'show',
+      'chrome:false',
+      'volume:false',
+      'awake:false',
+      'style:light',
+      'hide',
+      'chrome:true',
+      'volume:true',
+      'awake:false',
+    ]);
+
+    await secondReader.disable('dark');
+  });
 });

@@ -6,6 +6,8 @@ import UIKit
 @objc(TurnleafBridgeViewController)
 final class TurnleafBridgeViewController: CAPBridgeViewController {
     override func viewDidLoad() {
+        TurnleafReaderChromeController.shared.setEnabled(false)
+        TurnleafVolumeButtonsController.shared.setEnabled(false)
         super.viewDidLoad()
         if bridge?.plugin(withName: "VolumeButtons") == nil {
             bridge?.registerPluginInstance(TurnleafVolumeButtonsPlugin())
@@ -36,9 +38,12 @@ public final class TurnleafVolumeButtonsPlugin: CAPPlugin, CAPBridgedPlugin {
     }
 
     @objc func setEnabled(_ call: CAPPluginCall) {
-        TurnleafVolumeButtonsController.shared.attach(to: bridge)
-        TurnleafVolumeButtonsController.shared.setEnabled(call.getBool("enabled", false))
-        call.resolve()
+        let enabled = call.getBool("enabled", false)
+        DispatchQueue.main.async { [weak self] in
+            TurnleafVolumeButtonsController.shared.attach(to: self?.bridge)
+            TurnleafVolumeButtonsController.shared.setEnabled(enabled)
+            call.resolve()
+        }
     }
 }
 

@@ -148,6 +148,7 @@
   let focusedTocIndex = $state(-1);
   let tocVirtualizationFrame: number | null = null;
   let previousDocumentTitle = '';
+  let appliedDocumentTitle = '';
   let bookmarks = $state<StoredReaderLocation[]>([]);
   let locationHistory = $state<StoredReaderLocation[]>([]);
   let editingBookmarkId = $state<string | null>(null);
@@ -221,7 +222,8 @@
   onMount(async () => {
     onMountChange?.(true);
     previousDocumentTitle = document.title;
-    document.title = `${title} · Turnleaf`;
+    appliedDocumentTitle = `${title} · Turnleaf`;
+    document.title = appliedDocumentTitle;
     if (registerBackHandler) removeBackHandler = registerBackHandler(handleBackButton);
     window.addEventListener('keydown', handleKeyboardNavigation);
     const requestedBookId = bookId;
@@ -424,7 +426,9 @@
     removeBackHandler?.();
     removeBackHandler = null;
     window.removeEventListener('keydown', handleKeyboardNavigation);
-    document.title = previousDocumentTitle;
+    if (document.title === appliedDocumentTitle) {
+      document.title = previousDocumentTitle;
+    }
     if (hideTimer !== null) window.clearTimeout(hideTimer);
     if (tocVirtualizationFrame !== null) window.cancelAnimationFrame(tocVirtualizationFrame);
     flushPendingPreferences();
@@ -906,7 +910,8 @@
     const section = location
       ? ` · ${activeSectionLabel} · ${t('reader.documentTitlePage', { page: location.pageIndex + 1 })}`
       : '';
-    document.title = `${title}${section} · Turnleaf`;
+    appliedDocumentTitle = `${title}${section} · Turnleaf`;
+    document.title = appliedDocumentTitle;
   }
 
   function currentProgressLabel(): string {

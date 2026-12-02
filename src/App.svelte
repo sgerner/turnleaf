@@ -336,7 +336,9 @@
         onOverlayActiveChange={(active) => (stageOverlayActive = active)}
       />
     {:else if startupError}
-      <main class="px-4 pb-6 pt-[max(1.5rem,env(safe-area-inset-top))]">
+      <main
+        class="px-4 pb-[calc(1.5rem+max(env(safe-area-inset-bottom,0px),var(--safe-area-inset-bottom,0px)))] pt-[max(1.5rem,env(safe-area-inset-top,0px),var(--safe-area-inset-top,0px))]"
+      >
         <div class="alert preset-tonal-error mx-auto flex max-w-lg flex-col gap-3">
           <h1 class="break-words font-serif text-xl">{t('app.startupErrorTitle')}</h1>
           <p class="break-words" role="alert">{startupError}</p>

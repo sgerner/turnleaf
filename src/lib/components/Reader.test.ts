@@ -874,6 +874,7 @@ describe('Reader mount lifecycle', () => {
         expect(secondTarget.querySelector('.reader-shell')?.getAttribute('data-mode')).toBe(
           'light',
         );
+        expect(document.title).toContain('Second Book');
         expect(document.documentElement.style.getPropertyValue('--safe-area-inset-top')).toBe(
           platform === 'android' ? '24px' : '59px',
         );
