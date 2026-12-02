@@ -934,20 +934,37 @@ describe('native progress transactions against SQLite', () => {
     expect(chooseOpenProgress(accepted, completedRemote, book.pages, true)).toBe('local');
   });
 
-  it('backfills missing baselines for synced books on open without touching pending books or changing user_version', async () => {
+  it('keeps legacy synced baselines unknown across open and catalog progress advances, detects same-XPath page moves, and bootstraps verified baselines without changing user_version', async () => {
     const updatedAt = '2026-01-01T00:00:00.000Z';
+    const chapterXPath = '//body/DocFragment[2]/body/section[1]';
     native.database = new DatabaseSync(native.databasePath);
     native.database.exec(`
       CREATE TABLE books (
         id TEXT PRIMARY KEY NOT NULL,
         server_id TEXT NOT NULL,
-        library_id INTEGER NOT NULL DEFAULT 0,
-        series_id INTEGER NOT NULL DEFAULT 0,
-        volume_id INTEGER NOT NULL DEFAULT 0,
-        chapter_id INTEGER NOT NULL DEFAULT 0,
+        library_id INTEGER NOT NULL DEFAULT 1,
+        series_id INTEGER NOT NULL DEFAULT 1,
+        volume_id INTEGER NOT NULL DEFAULT 10,
+        chapter_id INTEGER NOT NULL DEFAULT 10,
+        title TEXT NOT NULL DEFAULT 'Book',
+        author TEXT,
+        series TEXT,
+        description_html TEXT,
+        cover_path TEXT,
+        format TEXT NOT NULL DEFAULT 'epub',
+        metadata_refreshed_at TEXT NOT NULL DEFAULT '${updatedAt}',
+        download_path TEXT,
+        download_status TEXT NOT NULL DEFAULT 'none',
+        file_size INTEGER,
+        pages INTEGER NOT NULL DEFAULT 100,
         pages_read INTEGER NOT NULL DEFAULT 0,
+        created_at TEXT NOT NULL DEFAULT '${updatedAt}',
         last_read_at TEXT,
-        remote_available INTEGER NOT NULL DEFAULT 1
+        remote_available INTEGER NOT NULL DEFAULT 1,
+        remote_file_size INTEGER,
+        downloaded_bytes INTEGER,
+        downloaded_pages INTEGER,
+        chapter_key TEXT
       );
       CREATE TABLE reading_state (
         book_id TEXT PRIMARY KEY NOT NULL,
@@ -972,24 +989,37 @@ describe('native progress transactions against SQLite', () => {
         updated_at TEXT NOT NULL,
         revision INTEGER NOT NULL DEFAULT 0
       );
-      INSERT INTO books(id,server_id,pages_read,last_read_at)
-        VALUES ('server:1:10','server',35,'${updatedAt}'),
-               ('server:1:11','server',60,'${updatedAt}');
+      CREATE TABLE preferences (
+        key TEXT PRIMARY KEY NOT NULL,
+        value TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+      INSERT INTO books(id,server_id,chapter_id,pages,pages_read,last_read_at)
+        VALUES ('server:1:10','server',10,100,20,'${updatedAt}'),
+               ('server:1:11','server',11,100,60,'${updatedAt}'),
+               ('server:1:12','server',12,100,20,'${updatedAt}');
       INSERT INTO reading_state(
         book_id,cfi,kavita_xpath,percentage,local_updated_at,synced_local_updated_at,server_updated_at,pending_sync,sync_revision
       ) VALUES
-        ('server:1:10','synced-cfi','//body/DocFragment[3]/body/p[5]',0.35,'${updatedAt}','${updatedAt}','${updatedAt}',0,2),
-        ('server:1:11','pending-cfi','//body/DocFragment[6]/body/p[1]',0.6,'${updatedAt}',NULL,NULL,1,1);
+        ('server:1:10','stale-page-20-cfi','${chapterXPath}',0.2,'${updatedAt}','${updatedAt}','${updatedAt}',0,2),
+        ('server:1:11','pending-cfi','//body/DocFragment[6]/body/p[1]',0.6,'${updatedAt}',NULL,NULL,1,1),
+        ('server:1:12','matching-page-20-cfi','${chapterXPath}',0.2,'${updatedAt}','${updatedAt}','${updatedAt}',0,2);
       INSERT INTO sync_queue(book_id,payload_json,created_at,updated_at,revision)
         VALUES ('server:1:11','{"pageNum":60}','${updatedAt}','${updatedAt}',1);
       PRAGMA user_version = 8;
     `);
 
     const database = await importDatabase();
+    const { chooseOpenProgress } = await import('../sync/conflict');
+    expect(native.database?.prepare('PRAGMA user_version').get()).toEqual({ user_version: 8 });
+
+    // Unknown baselines remain null on open (never fabricated from books.pages_read).
     expect(await database.getReadingState('server:1:10')).toMatchObject({
-      cfi: 'synced-cfi',
-      serverPageNum: 35,
-      serverXPath: '//body/DocFragment[3]/body/p[5]',
+      cfi: 'stale-page-20-cfi',
+      xpath: chapterXPath,
+      percentage: 0.2,
+      serverPageNum: null,
+      serverXPath: null,
       pendingSync: false,
     });
     expect(await database.getReadingState('server:1:11')).toMatchObject({
@@ -998,7 +1028,77 @@ describe('native progress transactions against SQLite', () => {
       serverXPath: null,
       pendingSync: true,
     });
-    expect(native.database?.prepare('PRAGMA user_version').get()).toEqual({ user_version: 8 });
+
+    // Catalog refresh advances pages_read to 40 before the book is opened; baseline must stay unknown.
+    const movedBook = { ...book, id: 'server:1:10', chapterId: 10, pages: 100, pagesRead: 40 };
+    const matchingBook = { ...book, id: 'server:1:12', chapterId: 12, pages: 100, pagesRead: 20 };
+    await database.reconcileBooks('server', [
+      movedBook,
+      { ...book, id: 'server:1:11', chapterId: 11, pages: 100, pagesRead: 60 },
+      matchingBook,
+    ]);
+
+    const reopened = await reopenDatabase(database);
+    const legacyMoved = await reopened.getReadingState('server:1:10');
+    expect(legacyMoved).toMatchObject({
+      cfi: 'stale-page-20-cfi',
+      serverPageNum: null,
+      serverXPath: null,
+      pendingSync: false,
+    });
+
+    // Opening against remote page 40 at the same XPath detects the page move and clears the stale CFI.
+    const remoteAt40 = {
+      libraryId: 1,
+      seriesId: 1,
+      volumeId: 10,
+      chapterId: 10,
+      pageNum: 40,
+      bookScrollId: chapterXPath,
+      lastModifiedUtc: '2026-01-02T00:00:00.000Z',
+    };
+    expect(chooseOpenProgress(legacyMoved, remoteAt40, 100, true)).toBe('remote');
+    expect(await reopened.saveRemoteProgress(movedBook, remoteAt40, legacyMoved)).toBe(true);
+    const adopted40 = await reopened.getReadingState('server:1:10');
+    expect(adopted40).toMatchObject({
+      cfi: '',
+      xpath: chapterXPath,
+      percentage: 0.4,
+      serverPageNum: 40,
+      serverXPath: chapterXPath,
+      pendingSync: false,
+    });
+
+    // Matching legacy synced row keeps its CFI and bootstraps a verified baseline, enabling forward/backward same-XPath detection.
+    const legacyMatching = await reopened.getReadingState('server:1:12');
+    const remoteAt20 = {
+      libraryId: 1,
+      seriesId: 1,
+      volumeId: 10,
+      chapterId: 12,
+      pageNum: 20,
+      bookScrollId: chapterXPath,
+      lastModifiedUtc: updatedAt,
+    };
+    expect(chooseOpenProgress(legacyMatching, remoteAt20, 100, true)).toBe('local');
+    expect(await reopened.bootstrapReadingBaseline(matchingBook, remoteAt20, legacyMatching!)).toBe(
+      true,
+    );
+    const bootstrapped = await reopened.getReadingState('server:1:12');
+    expect(bootstrapped).toMatchObject({
+      cfi: 'matching-page-20-cfi',
+      xpath: chapterXPath,
+      percentage: 0.2,
+      serverPageNum: 20,
+      serverXPath: chapterXPath,
+      pendingSync: false,
+    });
+    expect(
+      chooseOpenProgress(bootstrapped, { pageNum: 55, bookScrollId: chapterXPath }, 100, true),
+    ).toBe('remote');
+    expect(
+      chooseOpenProgress(bootstrapped, { pageNum: 8, bookScrollId: chapterXPath }, 100, true),
+    ).toBe('remote');
   });
 
   it('interleaves progress and baseline writes with removeServer and resetLocalDatabase so no stale row survives and nothing post-reset is lost', async () => {
@@ -1948,5 +2048,170 @@ describe('native progress transactions against SQLite', () => {
     expect(chooseOpenProgress(migrated, { pageNum: 0, bookScrollId: null }, 100, true)).toBe(
       'local',
     );
+  });
+
+  it('reconciles late old upload A after SQLite reset/reconnect so the server remains at acknowledged upload B', async () => {
+    const database = await importDatabase();
+    const { flushProgress } = await import('../sync/sync');
+    await database.saveServer(server);
+    await database.reconcileBooks(server.id, [book]);
+    await database.saveLocalProgress(book, 'cfi-a', '//body/DocFragment[1]/body/p[2]', 0.1);
+
+    const serverProgress = new Map<number, { pageNum: number; bookScrollId: string | null }>();
+    let notifyAHeld!: () => void;
+    const aHeld = new Promise<void>((resolve) => {
+      notifyAHeld = resolve;
+    });
+    let releaseACommit!: () => void;
+    const aCommitGate = new Promise<void>((resolve) => {
+      releaseACommit = resolve;
+    });
+
+    const clientA = {
+      baseUrl: server.baseUrl,
+      saveProgress: vi.fn(
+        async (progress: { chapterId: number; pageNum: number; bookScrollId?: string | null }) => {
+          notifyAHeld();
+          await aCommitGate;
+          serverProgress.set(progress.chapterId, {
+            pageNum: progress.pageNum,
+            bookScrollId: progress.bookScrollId ?? null,
+          });
+        },
+      ),
+    } as unknown as KavitaClient;
+
+    const flushA = flushProgress(clientA, server.id);
+    await aHeld;
+    expect(serverProgress.has(book.chapterId)).toBe(false);
+
+    await database.resetLocalDatabase();
+    await database.saveServer(server);
+    await database.reconcileBooks(server.id, [book]);
+    await database.saveLocalProgress(book, 'cfi-b', '//body/DocFragment[4]/body/p[8]', 0.45);
+
+    const clientB = {
+      baseUrl: server.baseUrl,
+      saveProgress: vi.fn(
+        async (progress: { chapterId: number; pageNum: number; bookScrollId?: string | null }) => {
+          serverProgress.set(progress.chapterId, {
+            pageNum: progress.pageNum,
+            bookScrollId: progress.bookScrollId ?? null,
+          });
+        },
+      ),
+    } as unknown as KavitaClient;
+
+    await flushProgress(clientB, server.id);
+    expect(serverProgress.get(book.chapterId)).toEqual({
+      pageNum: 45,
+      bookScrollId: '//body/DocFragment[4]/body/p[8]',
+    });
+
+    releaseACommit();
+    await flushA;
+
+    expect(serverProgress.get(book.chapterId)).toEqual({
+      pageNum: 45,
+      bookScrollId: '//body/DocFragment[4]/body/p[8]',
+    });
+    expect(await database.getPendingSync(server.id)).toEqual([]);
+    expect(await database.getReadingState(book.id)).toMatchObject({
+      cfi: 'cfi-b',
+      pendingSync: false,
+      serverPageNum: 45,
+      serverXPath: '//body/DocFragment[4]/body/p[8]',
+    });
+  });
+
+  it('preserves SQLite reading_state when catalog pages_read is 0 with a nonempty XPath across normal and remapped refreshes while clearing genuine unread resets', async () => {
+    const database = await importDatabase();
+    const { flushProgress } = await import('../sync/sync');
+    await database.saveServer(server);
+
+    const pageZeroBook = {
+      ...book,
+      id: 'server:1:20',
+      chapterId: 20,
+      pages: 100,
+      pagesRead: 0,
+      lastReadAt: '2026-01-01T00:00:00.000Z',
+    };
+    const remappedPageZeroBook = {
+      ...book,
+      id: 'server:2:30',
+      seriesId: 2,
+      chapterId: 30,
+      title: 'Page Zero Remapped',
+      chapterKey: 'isbn:9780000000030',
+      pages: 100,
+      pagesRead: 0,
+      lastReadAt: '2026-01-01T00:00:00.000Z',
+    };
+    const resetFromMidBook = {
+      ...book,
+      id: 'server:3:40',
+      seriesId: 3,
+      chapterId: 40,
+      pages: 100,
+      pagesRead: 35,
+      lastReadAt: '2026-01-01T00:00:00.000Z',
+    };
+
+    await database.reconcileBooks(server.id, [
+      pageZeroBook,
+      remappedPageZeroBook,
+      resetFromMidBook,
+    ]);
+    await database.saveLocalProgress(
+      pageZeroBook,
+      'epubcfi(/6/2!/4/2/6:0)',
+      '//body/DocFragment[1]/body/p[3]',
+      0.003,
+    );
+    await database.saveLocalProgress(
+      remappedPageZeroBook,
+      'epubcfi(/6/2!/4/2/8:0)',
+      '//body/DocFragment[1]/body/p[4]',
+      0.004,
+    );
+    await database.saveLocalProgress(
+      resetFromMidBook,
+      'epubcfi(/6/6!/4/2/2:0)',
+      '//body/DocFragment[3]/body/p[2]',
+      0.35,
+    );
+    await flushProgress({ saveProgress: vi.fn().mockResolvedValue(undefined) } as never, server.id);
+
+    // Refresh catalog with pagesRead = 0 for all three (including a chapterId remap with lastReadAt set).
+    const remapped = await database.reconcileBooks(server.id, [
+      { ...pageZeroBook, pagesRead: 0, lastReadAt: '2026-01-02T00:00:00.000Z' },
+      {
+        ...remappedPageZeroBook,
+        id: 'server:2:31',
+        chapterId: 31,
+        pagesRead: 0,
+        lastReadAt: '2026-01-02T00:00:00.000Z',
+      },
+      { ...resetFromMidBook, pagesRead: 0, lastReadAt: null },
+    ]);
+    expect(remapped).toEqual(new Map([['server:2:30', 'server:2:31']]));
+
+    expect(await database.getReadingState(pageZeroBook.id)).toMatchObject({
+      cfi: 'epubcfi(/6/2!/4/2/6:0)',
+      xpath: '//body/DocFragment[1]/body/p[3]',
+      serverPageNum: 0,
+      serverXPath: '//body/DocFragment[1]/body/p[3]',
+      pendingSync: false,
+    });
+    expect(await database.getReadingState('server:2:31')).toMatchObject({
+      cfi: 'epubcfi(/6/2!/4/2/8:0)',
+      xpath: '//body/DocFragment[1]/body/p[4]',
+      serverPageNum: 0,
+      serverXPath: '//body/DocFragment[1]/body/p[4]',
+      pendingSync: false,
+    });
+    // Mid-book row whose server_page_num was 35 is cleared when Kavita reports pagesRead = 0.
+    expect(await database.getReadingState(resetFromMidBook.id)).toBeNull();
   });
 });

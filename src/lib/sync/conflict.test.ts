@@ -300,6 +300,43 @@ describe('reader open progress selection', () => {
       ),
     ).toBe('local');
   });
+
+  it('detects a same-XPath remote page advance for a legacy synced CFI with an unknown baseline instead of keeping the stale CFI', () => {
+    const chapterXPath = '//body/DocFragment[2]/body/section[1]';
+    const legacyPage20 = {
+      cfi: 'epubcfi(/6/6!/4/2/4:0)',
+      percentage: 0.2,
+      pendingSync: false,
+      xpath: chapterXPath,
+      serverPageNum: null,
+      serverXPath: null,
+    };
+
+    // Matching page 20 at the same XPath keeps the exact local CFI.
+    expect(
+      chooseOpenProgress(legacyPage20, { pageNum: 20, bookScrollId: chapterXPath }, 100, true),
+    ).toBe('local');
+
+    // Remote advancing to page 40 at the same XPath is detected even with serverPageNum: null.
+    expect(
+      chooseOpenProgress(legacyPage20, { pageNum: 40, bookScrollId: chapterXPath }, 100, true),
+    ).toBe('remote');
+
+    // Once baseline is bootstrapped at page 40, both forward and backward same-XPath moves adopt remote.
+    const bootstrappedAt40 = {
+      ...legacyPage20,
+      cfi: 'epubcfi(/6/6!/4/2/12:0)',
+      percentage: 0.4,
+      serverPageNum: 40,
+      serverXPath: chapterXPath,
+    };
+    expect(
+      chooseOpenProgress(bootstrappedAt40, { pageNum: 55, bookScrollId: chapterXPath }, 100, true),
+    ).toBe('remote');
+    expect(
+      chooseOpenProgress(bootstrappedAt40, { pageNum: 15, bookScrollId: chapterXPath }, 100, true),
+    ).toBe('remote');
+  });
 });
 
 describe('Kavita page updates', () => {

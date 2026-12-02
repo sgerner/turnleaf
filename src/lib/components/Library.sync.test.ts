@@ -1045,4 +1045,163 @@ describe('Library concurrent progress uploads and catalog refreshes', () => {
     await waitForCondition(() => uploaded);
     await waitForCondition(async () => (await getPendingSync(server.id)).length === 0);
   });
+
+  it('detects a same-XPath remote page advance for a legacy synced CFI with no stored baseline and bootstraps matching legacy baselines on open', async () => {
+    const chapterXPath = '//body/DocFragment[2]/body/section[1]';
+    const updatedAt = '2026-09-07T00:05:00.000Z';
+
+    // Seed a legacy synced row at page 20 with no serverPageNum / serverXPath while catalog refresh reports page 40.
+    const browserStorageKey = 'turnleaf_browser_database_v1';
+    localStorage.setItem(
+      browserStorageKey,
+      JSON.stringify({
+        serverConfig: server,
+        books: [{ ...seededBook, pagesRead: 20, lastReadAt: updatedAt }],
+        readingState: {
+          [seededBook.id]: {
+            cfi: 'epubcfi(/6/6!/4/2/4:0)',
+            xpath: chapterXPath,
+            percentage: 0.2,
+            localUpdatedAt: updatedAt,
+            syncedLocalUpdatedAt: updatedAt,
+            serverUpdatedAt: updatedAt,
+            pendingSync: false,
+            syncRevision: 1,
+          },
+        },
+        syncQueue: {},
+        preferences: {},
+      }),
+    );
+
+    const remotePageNum = 40;
+    let progressSaveCount = 0;
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = new URL(String(input));
+      if (url.pathname === '/api/Reader/progress') {
+        progressSaveCount += 1;
+        return new Response(null, { status: 204 });
+      }
+      if (url.pathname === '/api/Reader/get-progress') {
+        return jsonResponse({
+          libraryId: seededBook.libraryId,
+          seriesId: seededBook.seriesId,
+          volumeId: seededBook.volumeId,
+          chapterId: seededBook.chapterId,
+          pageNum: remotePageNum,
+          bookScrollId: chapterXPath,
+          lastModifiedUtc: '2026-09-07T00:10:00.000Z',
+        });
+      }
+      if (url.pathname === '/api/Series/v2') {
+        return jsonResponse([seriesListItem(remotePageNum)]);
+      }
+      if (url.pathname === '/api/Series/series-detail') {
+        return jsonResponse(seriesDetailPayload(remotePageNum));
+      }
+      if (url.pathname === '/api/Image/series-cover') {
+        return new Response(new Blob(['cover']), { status: 200 });
+      }
+      return jsonResponse({});
+    });
+
+    const firstMount = await mountLibrary();
+    await waitForCondition(async () => (await getBooks(server.id))[0]?.pagesRead === 40);
+    // Catalog refresh advancing pagesRead to 40 must not fabricate serverPageNum = 40.
+    expect(await getReadingState(seededBook.id)).toMatchObject({
+      cfi: 'epubcfi(/6/6!/4/2/4:0)',
+      serverPageNum: null,
+      serverXPath: null,
+      pendingSync: false,
+    });
+
+    firstMount.target.querySelector<HTMLButtonElement>('[data-book-open]')!.click();
+    flushSync();
+
+    await waitForCondition(async () => {
+      const state = await getReadingState(seededBook.id);
+      return state?.serverPageNum === 40;
+    });
+    expect(progressSaveCount).toBe(0);
+    // Stale page-20 CFI was cleared rather than silently retained.
+    expect(await getReadingState(seededBook.id)).toMatchObject({
+      cfi: '',
+      xpath: chapterXPath,
+      percentage: 0.4,
+      serverPageNum: 40,
+      serverXPath: chapterXPath,
+      pendingSync: false,
+    });
+  });
+
+  it('bootstraps a verified baseline while keeping the exact local CFI when a legacy synced row matches remote progress on open', async () => {
+    const chapterXPath = '//body/DocFragment[2]/body/section[1]';
+    const updatedAt = '2026-09-07T00:05:00.000Z';
+    const browserStorageKey = 'turnleaf_browser_database_v1';
+
+    localStorage.setItem(
+      browserStorageKey,
+      JSON.stringify({
+        serverConfig: server,
+        books: [{ ...seededBook, pagesRead: 20, lastReadAt: updatedAt }],
+        readingState: {
+          [seededBook.id]: {
+            cfi: 'epubcfi(/6/6!/4/2/4:0)',
+            xpath: chapterXPath,
+            percentage: 0.2,
+            localUpdatedAt: updatedAt,
+            syncedLocalUpdatedAt: updatedAt,
+            serverUpdatedAt: updatedAt,
+            pendingSync: false,
+            syncRevision: 1,
+          },
+        },
+        syncQueue: {},
+        preferences: {},
+      }),
+    );
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = new URL(String(input));
+      if (url.pathname === '/api/Reader/get-progress') {
+        return jsonResponse({
+          libraryId: seededBook.libraryId,
+          seriesId: seededBook.seriesId,
+          volumeId: seededBook.volumeId,
+          chapterId: seededBook.chapterId,
+          pageNum: 20,
+          bookScrollId: chapterXPath,
+          lastModifiedUtc: updatedAt,
+        });
+      }
+      if (url.pathname === '/api/Series/v2') {
+        return jsonResponse([seriesListItem(20)]);
+      }
+      if (url.pathname === '/api/Series/series-detail') {
+        return jsonResponse(seriesDetailPayload(20));
+      }
+      if (url.pathname === '/api/Image/series-cover') {
+        return new Response(new Blob(['cover']), { status: 200 });
+      }
+      return jsonResponse({});
+    });
+
+    const { target } = await mountLibrary();
+    await waitForCondition(() => Boolean(target.querySelector('[data-book-open]')));
+    target.querySelector<HTMLButtonElement>('[data-book-open]')!.click();
+    flushSync();
+
+    await waitForCondition(async () => {
+      const state = await getReadingState(seededBook.id);
+      return state?.serverPageNum === 20;
+    });
+    expect(await getReadingState(seededBook.id)).toMatchObject({
+      cfi: 'epubcfi(/6/6!/4/2/4:0)',
+      xpath: chapterXPath,
+      percentage: 0.2,
+      serverPageNum: 20,
+      serverXPath: chapterXPath,
+      pendingSync: false,
+    });
+  });
 });

@@ -12,6 +12,7 @@
     getPreferences,
     getSyncStatus,
     acceptRemoteProgress,
+    bootstrapReadingBaseline,
     isBookDownloadOutdated,
     markDownloaded,
     markBookCompleted,
@@ -1559,31 +1560,35 @@
         return { status: 'unavailable' };
       }
       disconnectAtFlushStart = disconnectRevision;
+      let flushInFlight = true;
       const baseFlushClient = Capacitor.isNativePlatform()
         ? new KavitaClient(
             server.baseUrl,
             activeApiKey,
             async (signal) =>
-              disconnectRevision === disconnectAtFlushStart &&
+              (!flushInFlight
+                ? !destroyed && !reachability.offline
+                : disconnectRevision === disconnectAtFlushStart) &&
               (await ensureClientTransport(signal)),
           )
         : client;
       const flushClient = Object.create(baseFlushClient, {
         saveProgress: {
-          value: async (progress: KavitaProgress) => {
+          value: async (progress: KavitaProgress, signal?: AbortSignal) => {
             if (
               !Capacitor.isNativePlatform() &&
-              (disconnectRevision !== disconnectAtFlushStart ||
+              ((flushInFlight && disconnectRevision !== disconnectAtFlushStart) ||
+                destroyed ||
                 !webNetworkAvailable({ manual: true }))
             ) {
-              stoppedByTransport = true;
+              if (flushInFlight) stoppedByTransport = true;
               throw new KavitaError('No network connection.', 'network', undefined, true);
             }
             try {
-              await baseFlushClient.saveProgress(progress);
-              uploadedCount += 1;
+              await baseFlushClient.saveProgress(progress, signal);
+              if (flushInFlight) uploadedCount += 1;
             } catch (cause) {
-              if (cause instanceof KavitaError && cause.transportDenied) {
+              if (flushInFlight && cause instanceof KavitaError && cause.transportDenied) {
                 stoppedByTransport = true;
               }
               throw cause;
@@ -1592,7 +1597,11 @@
         },
       }) as KavitaClient;
       pendingReconnectSync = false;
-      await flushProgress(flushClient, server.id);
+      try {
+        await flushProgress(flushClient, server.id);
+      } finally {
+        flushInFlight = false;
+      }
       const remaining = await getSyncStatus(server.id).catch(() => null);
       if (!destroyed && remaining) syncStatus = remaining;
       if (
@@ -2530,6 +2539,16 @@
         return;
       }
       if (openProgress === 'local') {
+        if (
+          local &&
+          !local.pendingSync &&
+          local.serverPageNum == null &&
+          remote &&
+          localMatchesRemoteBaseline(resolvedBook, local, remote)
+        ) {
+          await bootstrapReadingBaseline(resolvedBook, remote, local).catch(() => false);
+          if (isOpenCancelled() || reading || conflict || deletingServer) return;
+        }
         reading = buildLocalReading(resolvedBook, file.webViewUrl, local);
         if (activeOpenController === openController) {
           activeOpenController = null;
@@ -2601,6 +2620,35 @@
       xpath: remote.bookScrollId ?? null,
       percentage: pageRatio(book, remote.pageNum),
     };
+  }
+
+  function localMatchesRemoteBaseline(
+    book: BookRecord,
+    local: StoredReadingState,
+    remote: KavitaProgress,
+  ): boolean {
+    const localXPath = local.xpath?.trim() || null;
+    const remoteXPath = remote.bookScrollId?.trim() || null;
+    if (!remoteXPath && remote.pageNum <= 0) return false;
+    if (
+      !localXPath &&
+      !remoteXPath &&
+      local.percentage >= 1 &&
+      book.pages > 0 &&
+      remote.pageNum >= book.pages
+    ) {
+      return true;
+    }
+    return (
+      localXPath === remoteXPath &&
+      book.pages > 0 &&
+      toKavitaPageNumber(
+        local.percentage,
+        book.pages,
+        undefined,
+        book.downloadPath ? book.downloadedPages : null,
+      ) === remote.pageNum
+    );
   }
 
   function buildLocalReading(
@@ -2704,7 +2752,17 @@
       if (isKavitaNetworkFailure(cause)) markKavitaUnreachable();
       throw cause;
     }
-    if (!manual && chooseOpenProgress(local, remote, book.pages, true) !== 'remote') return null;
+    if (!manual && chooseOpenProgress(local, remote, book.pages, true) !== 'remote') {
+      if (
+        local &&
+        !local.pendingSync &&
+        local.serverPageNum == null &&
+        localMatchesRemoteBaseline(book, local, remote)
+      ) {
+        await bootstrapReadingBaseline(book, remote, local).catch(() => false);
+      }
+      return null;
+    }
     return {
       xpath: remote.bookScrollId ?? null,
       percentage: pageRatio(book, remote.pageNum),

@@ -4,6 +4,7 @@ import { expect, it, vi } from 'vitest';
 import type { capSQLiteChanges, capSQLiteSet } from '@capacitor-community/sqlite';
 import {
   acceptRemoteProgress,
+  bootstrapReadingBaseline,
   confirmSync,
   getBookById,
   getBooks,
@@ -1905,4 +1906,214 @@ it('resets server baseline to unread when a synced browser book is remapped onto
   });
   const { chooseOpenProgress } = await import('../sync/conflict');
   expect(chooseOpenProgress(migrated, { pageNum: 0, bookScrollId: null }, 100, true)).toBe('local');
+});
+
+it('keeps browser legacy synced baselines unknown across catalog progress advances, detects same-XPath page moves, and bootstraps verified baselines', async () => {
+  const storage = new MemoryStorage();
+  Object.defineProperty(window, 'localStorage', {
+    configurable: true,
+    value: storage,
+  });
+  const updatedAt = '2026-09-07T00:00:00.000Z';
+  const chapterXPath = '//body/DocFragment[2]/body/section[1]';
+  const movedBook: BookRecord = {
+    ...existingBook,
+    id: 'server:1:10',
+    chapterId: 10,
+    pages: 100,
+    pagesRead: 20,
+    lastReadAt: updatedAt,
+  };
+  const matchingBook: BookRecord = {
+    ...existingBook,
+    id: 'server:1:12',
+    chapterId: 12,
+    pages: 100,
+    pagesRead: 20,
+    lastReadAt: updatedAt,
+  };
+
+  storage.setItem(
+    BROWSER_STORAGE_KEY,
+    JSON.stringify({
+      serverConfig: { id: 'server' },
+      books: [movedBook, matchingBook],
+      readingState: {
+        [movedBook.id]: {
+          cfi: 'stale-page-20-cfi',
+          xpath: chapterXPath,
+          percentage: 0.2,
+          localUpdatedAt: updatedAt,
+          syncedLocalUpdatedAt: updatedAt,
+          serverUpdatedAt: updatedAt,
+          pendingSync: false,
+          syncRevision: 2,
+        },
+        [matchingBook.id]: {
+          cfi: 'matching-page-20-cfi',
+          xpath: chapterXPath,
+          percentage: 0.2,
+          localUpdatedAt: updatedAt,
+          syncedLocalUpdatedAt: updatedAt,
+          serverUpdatedAt: updatedAt,
+          pendingSync: false,
+          syncRevision: 2,
+        },
+      },
+      syncQueue: {},
+      preferences: {},
+    }),
+  );
+
+  // Advance catalog pagesRead to 40 before opening; unknown baseline must remain null.
+  await reconcileBooks('server', [{ ...movedBook, pagesRead: 40 }, matchingBook]);
+  const legacyMoved = await getReadingState(movedBook.id);
+  expect(legacyMoved).toMatchObject({
+    cfi: 'stale-page-20-cfi',
+    serverPageNum: null,
+    serverXPath: null,
+    pendingSync: false,
+  });
+
+  const { chooseOpenProgress } = await import('../sync/conflict');
+  const remoteAt40 = {
+    libraryId: 1,
+    seriesId: 1,
+    volumeId: 10,
+    chapterId: 10,
+    pageNum: 40,
+    bookScrollId: chapterXPath,
+    lastModifiedUtc: '2026-09-07T00:05:00.000Z',
+  };
+  expect(chooseOpenProgress(legacyMoved, remoteAt40, 100, true)).toBe('remote');
+  expect(await saveRemoteProgress({ ...movedBook, pagesRead: 40 }, remoteAt40, legacyMoved)).toBe(
+    true,
+  );
+  expect(await getReadingState(movedBook.id)).toMatchObject({
+    cfi: '',
+    xpath: chapterXPath,
+    percentage: 0.4,
+    serverPageNum: 40,
+    serverXPath: chapterXPath,
+    pendingSync: false,
+  });
+
+  // Matching legacy synced row keeps its CFI and bootstraps baseline 20 for subsequent forward/backward moves.
+  const legacyMatching = await getReadingState(matchingBook.id);
+  const remoteAt20 = {
+    libraryId: 1,
+    seriesId: 1,
+    volumeId: 10,
+    chapterId: 12,
+    pageNum: 20,
+    bookScrollId: chapterXPath,
+    lastModifiedUtc: updatedAt,
+  };
+  expect(chooseOpenProgress(legacyMatching, remoteAt20, 100, true)).toBe('local');
+  expect(await bootstrapReadingBaseline(matchingBook, remoteAt20, legacyMatching!)).toBe(true);
+  const bootstrapped = await getReadingState(matchingBook.id);
+  expect(bootstrapped).toMatchObject({
+    cfi: 'matching-page-20-cfi',
+    serverPageNum: 20,
+    serverXPath: chapterXPath,
+    pendingSync: false,
+  });
+  expect(
+    chooseOpenProgress(bootstrapped, { pageNum: 50, bookScrollId: chapterXPath }, 100, true),
+  ).toBe('remote');
+  expect(
+    chooseOpenProgress(bootstrapped, { pageNum: 5, bookScrollId: chapterXPath }, 100, true),
+  ).toBe('remote');
+});
+
+it('preserves browser readingState when catalog pagesRead is 0 with a nonempty XPath while clearing genuine unread resets', async () => {
+  const storage = new MemoryStorage();
+  Object.defineProperty(window, 'localStorage', {
+    configurable: true,
+    value: storage,
+  });
+  const pageZeroBook: BookRecord = {
+    ...existingBook,
+    id: 'server:1:20',
+    chapterId: 20,
+    pages: 100,
+    pagesRead: 0,
+    lastReadAt: '2026-09-07T00:00:00.000Z',
+  };
+  const remappedPageZero: BookRecord = {
+    ...existingBook,
+    id: 'server:2:30',
+    seriesId: 2,
+    chapterId: 30,
+    title: 'Browser Page Zero Remapped',
+    chapterKey: 'isbn:9780000000030',
+    pages: 100,
+    pagesRead: 0,
+    lastReadAt: '2026-09-07T00:00:00.000Z',
+  };
+  const midBook: BookRecord = {
+    ...existingBook,
+    id: 'server:3:40',
+    seriesId: 3,
+    chapterId: 40,
+    pages: 100,
+    pagesRead: 35,
+    lastReadAt: '2026-09-07T00:00:00.000Z',
+  };
+
+  await reconcileBooks('server', [pageZeroBook, remappedPageZero, midBook]);
+  await saveLocalProgress(
+    pageZeroBook,
+    'epubcfi(/6/2!/4/2/6:0)',
+    '//body/DocFragment[1]/body/p[3]',
+    0.003,
+  );
+  await saveLocalProgress(
+    remappedPageZero,
+    'epubcfi(/6/2!/4/2/8:0)',
+    '//body/DocFragment[1]/body/p[4]',
+    0.004,
+  );
+  await saveLocalProgress(
+    midBook,
+    'epubcfi(/6/6!/4/2/2:0)',
+    '//body/DocFragment[3]/body/p[2]',
+    0.35,
+  );
+  for (const item of await getPendingSync('server')) {
+    const parsed = JSON.parse(item.payload) as { pageNum: number; bookScrollId?: string | null };
+    await confirmSync(item.bookId, '2026-09-07T00:01:00.000Z', item.revision, item.updatedAt, {
+      pageNum: parsed.pageNum,
+      bookScrollId: parsed.bookScrollId ?? null,
+    });
+  }
+
+  const remapped = await reconcileBooks('server', [
+    { ...pageZeroBook, pagesRead: 0, lastReadAt: '2026-09-07T00:02:00.000Z' },
+    {
+      ...remappedPageZero,
+      id: 'server:2:31',
+      chapterId: 31,
+      pagesRead: 0,
+      lastReadAt: '2026-09-07T00:02:00.000Z',
+    },
+    { ...midBook, pagesRead: 0, lastReadAt: null },
+  ]);
+  expect(remapped).toEqual(new Map([['server:2:30', 'server:2:31']]));
+
+  await expect(getReadingState(pageZeroBook.id)).resolves.toMatchObject({
+    cfi: 'epubcfi(/6/2!/4/2/6:0)',
+    xpath: '//body/DocFragment[1]/body/p[3]',
+    serverPageNum: 0,
+    serverXPath: '//body/DocFragment[1]/body/p[3]',
+    pendingSync: false,
+  });
+  await expect(getReadingState('server:2:31')).resolves.toMatchObject({
+    cfi: 'epubcfi(/6/2!/4/2/8:0)',
+    xpath: '//body/DocFragment[1]/body/p[4]',
+    serverPageNum: 0,
+    serverXPath: '//body/DocFragment[1]/body/p[4]',
+    pendingSync: false,
+  });
+  await expect(getReadingState(midBook.id)).resolves.toBeNull();
 });
