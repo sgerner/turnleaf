@@ -4,6 +4,8 @@
 
 - Map each EPUB file in multi-file Kavita chapters and unwrap outer chapter archives during download
 - fix(library): retain closing reader progress ownership and tighten native recheck fence
+- fix: normalize light publisher surfaces and clamp contrast
+- fix: anchor virtualized library rows and synchronize window updates
 - Guard destructive reading actions with confirmation dialogs
 - perf(library): decouple virtualized resize observers and preserve card heights across width updates
 - test(reader): consolidate resize tests and share session mock harnesses
