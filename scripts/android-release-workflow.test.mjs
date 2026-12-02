@@ -16,7 +16,7 @@ const NEWER_MASTER_SHA = 'ffffffffffffffffffffffffffffffffffffffff';
 const PRE_SIGNING_GUARD =
   "steps.confirm_current_master.outputs.is_current == 'true' && steps.release_preflight.outputs.already_released != 'true'";
 const POST_SIGNING_GUARD =
-  "steps.confirm_current_master.outputs.is_current == 'true' && steps.release_preflight.outputs.already_released != 'true' && steps.confirm_current_before_signing.outputs.is_current == 'true'";
+  "steps.confirm_current_master.outputs.is_current == 'true' && steps.release_preflight.outputs.already_released != 'true' && steps.release_check.outputs.should_release == 'true' && steps.confirm_current_before_signing.outputs.is_current == 'true'";
 
 function yamlAstNodeToJs(node) {
   if (!node) return undefined;
@@ -255,7 +255,7 @@ describe('android-release.yml concurrency scoping and superseded revision skips'
 
     const publishIf = workflow.jobs['publish-github-release'].if;
     expect(publishIf).toBe(
-      "needs.build-release-apk.outputs.already_released != 'true' && needs.build-release-apk.result == 'success' && needs.build-release-apk.outputs.should_publish == 'true' && ((github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/master') || (github.event_name == 'push' && github.ref_type == 'tag' && startsWith(github.ref, 'refs/tags/v')))",
+      "needs.build-release-apk.outputs.already_released != 'true' && needs.build-release-apk.result == 'success' && needs.build-release-apk.outputs.should_publish == 'true' && needs.build-release-apk.outputs.should_release == 'true' && ((github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/master') || (github.event_name == 'push' && github.ref_type == 'tag' && startsWith(github.ref, 'refs/tags/v')))",
     );
   });
 
