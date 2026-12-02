@@ -3872,9 +3872,7 @@ export class ReaderSession {
       this.lockedScrollLeft = container.scrollLeft;
       return;
     }
-    if (container.scrollLeft !== this.lockedScrollLeft) {
-      container.scrollLeft = this.lockedScrollLeft;
-    }
+    this.restoreLockedScrollLeft(container);
   };
 
   constructor(private readonly bookUrl: string | ArrayBuffer) {
@@ -4441,9 +4439,7 @@ export class ReaderSession {
         this.userNavigationDispatched = false;
         this.userNavigationStartCfi = null;
       }
-      const container = this.bindEpubContainer();
-      if (container) this.lockedScrollLeft = container.scrollLeft;
-      this.syncVisibleColumnLinks();
+      this.syncViewportScrollAndLinks();
       if (matchedLink) {
         this.focusLinkDestination(matchedLink);
       }
@@ -4458,9 +4454,7 @@ export class ReaderSession {
     this.renderedListener = (section, view) => {
       this.handleViewRendered(section, view);
       this.syncViewExpansion(view);
-
-      const container = this.bindEpubContainer();
-      if (container) this.lockedScrollLeft = container.scrollLeft;
+      this.syncScrollLock();
       this.syncHighlightUnderlayStacking();
       this.syncVisibleColumnLinks();
     };
@@ -4472,9 +4466,7 @@ export class ReaderSession {
       this.cancelPendingSelections();
       this.cleanupDetachedContents();
       this.syncActiveHighlights(true);
-      const container = this.bindEpubContainer();
-      if (container) this.lockedScrollLeft = container.scrollLeft;
-      this.syncVisibleColumnLinks();
+      this.syncViewportScrollAndLinks();
       const pendingLink = this.pendingLinkOperation;
       if (pendingLink && pendingLink.displayControlled && this.rendition) {
         const retryAttemptId = pendingLink.activeAttemptId + 1;
@@ -6242,13 +6234,7 @@ export class ReaderSession {
       if (rawTarget === doc.documentElement || rawTarget === doc.body) return;
 
       const container = this.bindEpubContainer(contents);
-      if (
-        container &&
-        !this.isProgrammaticScrollAllowed() &&
-        container.scrollLeft !== this.lockedScrollLeft
-      ) {
-        container.scrollLeft = this.lockedScrollLeft;
-      }
+      this.restoreLockedScrollLeft(container);
 
       const focusTarget =
         (rawTarget.closest?.(
@@ -6264,13 +6250,7 @@ export class ReaderSession {
         (enclosingTable !== null &&
           this.isElementVisibleInViewport(enclosingTable, contents, metrics))
       ) {
-        if (
-          container &&
-          !this.isProgrammaticScrollAllowed() &&
-          container.scrollLeft !== this.lockedScrollLeft
-        ) {
-          container.scrollLeft = this.lockedScrollLeft;
-        }
+        this.restoreLockedScrollLeft(container);
         return;
       }
 
@@ -6516,8 +6496,7 @@ export class ReaderSession {
         )?.reportLocation?.();
       }
     } finally {
-      const container = this.bindEpubContainer();
-      if (container) this.lockedScrollLeft = container.scrollLeft;
+      this.syncScrollLock();
       this.displayOperationCount = Math.max(0, this.displayOperationCount - 1);
     }
   }
@@ -6707,9 +6686,7 @@ export class ReaderSession {
       const generation = this.locationGeneration;
       await pending;
       if (!this.isCurrentLocationOperation(generation)) return;
-      const container = this.bindEpubContainer(contents);
-      if (container) this.lockedScrollLeft = container.scrollLeft;
-      this.syncVisibleColumnLinks();
+      this.syncViewportScrollAndLinks(contents);
       const frame = contents.window?.frameElement as HTMLElement | null | undefined;
       const hostDoc = frame?.ownerDocument;
       const hostActive = hostDoc?.activeElement;
@@ -6751,6 +6728,32 @@ export class ReaderSession {
 
   private hasPendingNavigation(): boolean {
     return this.userNavigationPending || this.pendingLinkOperation !== null;
+  }
+
+  private syncScrollLock(contents?: Contents): void {
+    const container = this.bindEpubContainer(contents);
+    if (container) this.lockedScrollLeft = container.scrollLeft;
+  }
+
+  private syncViewportScrollAndLinks(contents?: Contents): void {
+    this.syncScrollLock(contents);
+    this.syncVisibleColumnLinks();
+  }
+
+  private finishDisplayOperation(): void {
+    this.syncScrollLock();
+    this.displayOperationCount = Math.max(0, this.displayOperationCount - 1);
+    this.syncVisibleColumnLinks();
+  }
+
+  private restoreLockedScrollLeft(container: HTMLElement | null): void {
+    if (
+      container &&
+      !this.isProgrammaticScrollAllowed() &&
+      container.scrollLeft !== this.lockedScrollLeft
+    ) {
+      container.scrollLeft = this.lockedScrollLeft;
+    }
   }
 
   private isProgrammaticScrollAllowed(): boolean {
@@ -6801,23 +6804,20 @@ export class ReaderSession {
       if (rendition?.off && onDisplayError) {
         rendition.off('displayerror', onDisplayError);
       }
-      const container = this.bindEpubContainer();
-      if (container) this.lockedScrollLeft = container.scrollLeft;
-      this.displayOperationCount = Math.max(0, this.displayOperationCount - 1);
-      this.syncVisibleColumnLinks();
+      this.finishDisplayOperation();
     }
   }
 
-  private getRenderedContents(): Contents[] {
+  private getLoadedContents(): Contents[] {
     const rendition = this.rendition as
-      (Rendition & { getContents?: () => Contents | Contents[] }) | null;
+      (Rendition & { getContents?: () => Contents | Contents[] | null | undefined }) | null;
     const fromRendition =
       typeof rendition?.getContents === 'function' ? rendition.getContents() : null;
-    const list = Array.isArray(fromRendition)
-      ? fromRendition
-      : fromRendition
-        ? [fromRendition]
-        : [];
+    return Array.isArray(fromRendition) ? fromRendition : fromRendition ? [fromRendition] : [];
+  }
+
+  private getRenderedContents(): Contents[] {
+    const list = this.getLoadedContents();
     return list.length > 0 ? list : [...this.trackedContents];
   }
 
@@ -7056,9 +7056,7 @@ export class ReaderSession {
       }
       if (this.current === null) {
         this.current = initial;
-        const container = this.bindEpubContainer();
-        if (container) this.lockedScrollLeft = container.scrollLeft;
-        this.syncVisibleColumnLinks();
+        this.syncViewportScrollAndLinks();
         this.reportLocation(initial, 'restore');
       }
     }
@@ -7095,10 +7093,7 @@ export class ReaderSession {
       rendition.resize(width, height);
     } finally {
       this.inResizeExecution = false;
-      const container = this.bindEpubContainer();
-      if (container) this.lockedScrollLeft = container.scrollLeft;
-      this.displayOperationCount = Math.max(0, this.displayOperationCount - 1);
-      this.syncVisibleColumnLinks();
+      this.finishDisplayOperation();
     }
   }
 
@@ -7193,7 +7188,7 @@ export class ReaderSession {
       await this.runDisplayOperation(() => rendition.display(section.href));
       if (!this.isCurrentLocationOperation(generation)) return false;
       if (target.contentXPath === '/html/body') return true;
-      const contents = (rendition.getContents() as unknown as Contents[]).find(
+      const contents = this.getLoadedContents().find(
         (item) => item.sectionIndex === target.spineIndex,
       );
       if (!contents) return false;
@@ -7735,6 +7730,7 @@ export class ReaderSession {
     const paragraphRule = value.publisherStyles
       ? `p { margin-bottom: ${value.paragraphSpacing}em; hyphens: ${hyphens}; }`
       : `p { margin-bottom: ${value.paragraphSpacing}em !important; text-align: ${value.alignment} !important; hyphens: ${hyphens} !important; }`;
+    const linkStyles = `color: ${palette.link} !important; text-decoration: underline !important; text-decoration-line: underline !important;`;
     const linkSubtreeRule = shouldResetDescendantColors
       ? `a[href], a[href] * { color: ${palette.link} !important; background-color: transparent !important; }`
       : `a[href], a[href] * { color: ${palette.link} !important; }`;
@@ -7760,9 +7756,9 @@ export class ReaderSession {
       'svg { cursor: zoom-in; }',
       'svg[viewBox] { height: auto !important; }',
       'a[href] img, a[href] svg { cursor: pointer; }',
-      `a[href] { color: ${palette.link} !important; text-decoration: underline !important; text-decoration-line: underline !important; text-underline-offset: 0.15em; }`,
+      `a[href] { ${linkStyles} text-underline-offset: 0.15em; }`,
       linkSubtreeRule,
-      `a[href]:link, a[href]:visited, a[href]:hover, a[href]:active { color: ${palette.link} !important; text-decoration: underline !important; text-decoration-line: underline !important; }`,
+      `a[href]:link, a[href]:visited, a[href]:hover, a[href]:active { ${linkStyles} }`,
       'a:not([href]) { color: inherit !important; text-decoration: none !important; text-decoration-line: none !important; }',
       `a[href]:focus-visible, area[href]:focus-visible, [tabindex]:not(body):focus-visible { outline: 3px solid ${palette.focusOuter} !important; outline-offset: 2px !important; box-shadow: 0 0 0 2px ${palette.focusInner} !important; border-radius: 2px; }`,
       `::selection { background: ${palette.selection} !important; }`,
@@ -7775,8 +7771,6 @@ export class ReaderSession {
     publisherStyles = this.appearance?.publisherStyles !== false,
     expandContents = false,
   ): void {
-    const rawContents = (this.rendition?.getContents?.() ?? []) as unknown;
-    const list = Array.isArray(rawContents) ? rawContents : rawContents ? [rawContents] : [];
     const documents = new Set<Document>();
     const expanded = new Set<object>();
     const apply = (item: unknown, doc: Document | null | undefined) => {
@@ -7790,8 +7784,8 @@ export class ReaderSession {
         (item as { expand?: () => void }).expand?.();
       }
     };
-    for (const item of [...list, ...this.trackedContents]) {
-      apply(item, (item as Contents | null | undefined)?.document);
+    for (const item of [...this.getLoadedContents(), ...this.trackedContents]) {
+      apply(item, item?.document);
     }
     (this.rendition as unknown as ExpandableRendition | null)?.views?.()?.forEach?.((view) => {
       if (view && typeof view === 'object' && view.displayed !== false) {
