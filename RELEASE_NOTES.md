@@ -6,6 +6,13 @@
 - fix: preserve final CFI across overlapping turns and direct resizes
 - fix: harden eager location settlement across resize, rapid turns, and flushes
 - fix: settle reader locations eagerly with sync coordinator
+- feat: follow Android per-app languages and preserve scripts in library search
+- fix: verify SQLite locks and handle closure during cold reset
+- feat: continue EPUB search results in bounded batches
+- feat: share the language selector and follow system language changes
+- feat: translate startup and connection errors and reflow localized controls
+- fix: restore focus when opening and returning from EPUB links
+- fix: report failed EPUB startup and reopen verified downloads on retry
 - perf: store library catalog books in raw state and update progress immutably
 - fix(reader): bound visible passage discovery to active viewport
 - feat: bound single-column EPUB reading width on wide screens

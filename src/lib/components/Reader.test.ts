@@ -132,9 +132,14 @@ const {
   };
   const sessionState = {
     callbacks: null as CapturedSessionCallbacks | null,
+    bookUrls: [] as string[],
   };
 
   class MockReaderSession {
+    constructor(bookUrl: string) {
+      sessionState.bookUrls.push(bookUrl);
+    }
+
     open = async (...args: Parameters<SessionModule.ReaderSession['open']>) => {
       const [container, , , , , onRelocated, onZoneTap, onSelection, onKeydown] = args;
       const frame = document.createElement('iframe');
@@ -316,6 +321,7 @@ describe('Reader mount lifecycle and TOC accessibility', () => {
     sessionConfig.spineHrefs = [];
     sessionConfig.onRelocated = null;
     sessionState.callbacks = null;
+    sessionState.bookUrls = [];
     getPreferencesMock.mockResolvedValue(new Map());
     setPreferencesMock.mockResolvedValue(undefined);
     openSessionMock.mockResolvedValue(undefined);
@@ -999,6 +1005,39 @@ describe('Reader mount lifecycle and TOC accessibility', () => {
     expect(panel.querySelector('[data-toc-index="0"]')?.textContent?.trim()).toBe('Section 1');
     expect(panel.querySelector('[data-toc-index="1"]')?.textContent?.trim()).toBe('Chapter 2');
     expect(panel.querySelector('[data-toc-index="2"]')?.textContent?.trim()).toBe('Section 3');
+  });
+
+  it('reopens the reader with the verified replacement URL after downloading again', async () => {
+    openSessionMock.mockRejectedValueOnce(new Error('Could not read the saved EPUB.'));
+    let bookUrl = 'https://localhost/_capacitor_file_/books/42.epub';
+    mounted = mount(Reader, {
+      target,
+      props: {
+        get bookUrl() {
+          return bookUrl;
+        },
+        bookId: 'retry-book',
+        title: 'Retry book',
+        onBack: vi.fn(),
+        onRelocated: vi.fn(),
+        onRetryDownload: async () => {
+          bookUrl += '?retry=1';
+        },
+      },
+    });
+    await settle();
+    const retry = [...target.querySelectorAll<HTMLButtonElement>('button')].find(
+      (button) => button.textContent?.trim() === 'Retry download',
+    );
+    expect(retry).toBeDefined();
+    retry!.click();
+    await settle();
+
+    expect(sessionState.bookUrls).toEqual([
+      'https://localhost/_capacitor_file_/books/42.epub',
+      'https://localhost/_capacitor_file_/books/42.epub?retry=1',
+    ]);
+    expect(target.querySelector('[role="alertdialog"]')).toBeNull();
   });
 
   it('turns from wide side margins with the same direction as the EPUB surface', async () => {
@@ -3489,7 +3528,7 @@ describe('Reader mount lifecycle and TOC accessibility', () => {
 
     const warning = searchDialog.querySelector<HTMLElement>('.reader-search-limit-warning');
     expect(warning).not.toBeNull();
-    expect(warning!.textContent).toContain('Showing the first 1,000 matches');
+    expect(warning!.textContent).toContain('up to 1,000 matches at a time');
 
     // Selecting a streamed result closes #reader-search, highlights the match CFI, and opens the match bar
     const resultBtn = searchDialog.querySelector<HTMLButtonElement>('ol button')!;
@@ -3498,6 +3537,105 @@ describe('Reader mount lifecycle and TOC accessibility', () => {
     expect(target.querySelector('#reader-search')).toBeNull();
     expect(setSearchHighlightMock).toHaveBeenLastCalledWith('epubcfi(/6/2!/4/2/1:0)');
     expect(target.querySelector('#reader-search-match-bar')).not.toBeNull();
+  });
+
+  it('appends bounded search continuations and ignores a result after search closes', async () => {
+    mounted = mount(Reader, {
+      target,
+      props: {
+        bookUrl: 'blob:search-continuation',
+        bookId: 'book-search-continuation',
+        title: 'Search continuation',
+        onBack: vi.fn(),
+        onRelocated: vi.fn(),
+      },
+    });
+    await settle();
+
+    currentHandlers()!.onRelocated(makeLocation(), 'restore');
+    await settle();
+    target
+      .querySelector<HTMLButtonElement>('.reader-top-reveal[aria-label="Show reading controls"]')!
+      .click();
+    await settle();
+    target.querySelector<HTMLButtonElement>('[aria-controls="reader-search"]')!.click();
+    await settle();
+
+    const cursor = {
+      query: 'needle',
+      sectionIndex: 1,
+      sectionCursor: { query: 'needle', lowerOffset: 20, segmentIndex: 0 },
+    };
+    const firstResult: ReaderSearchResult = {
+      cfi: 'epubcfi(/6/2!/4/2/1:0)',
+      excerpt: 'First needle result',
+      segments: [{ text: 'First needle result', match: true }],
+      href: 'chapter-1.xhtml',
+      spineIndex: 0,
+    };
+    streamSearchMock.mockResolvedValueOnce({
+      results: [firstResult],
+      scannedChapters: 1,
+      totalChapters: 3,
+      truncated: true,
+      limit: 1000,
+      nextCursor: cursor,
+    });
+
+    const dialog = target.querySelector<HTMLElement>('#reader-search')!;
+    const queryInput = dialog.querySelector<HTMLInputElement>('#reader-search-query')!;
+    queryInput.value = 'needle';
+    queryInput.dispatchEvent(new Event('input', { bubbles: true }));
+    await settle();
+    dialog.querySelector<HTMLButtonElement>('[data-search-find-all]')!.click();
+    await settle();
+    expect(dialog.querySelectorAll('ol button')).toHaveLength(1);
+
+    let resolveContinuation: ((progress: ReaderSearchProgress) => void) | null = null;
+    streamSearchMock.mockImplementationOnce((query, options) => {
+      expect(query).toBe('needle');
+      expect(options?.cursor).toEqual(cursor);
+      return new Promise<ReaderSearchProgress>((resolve) => {
+        resolveContinuation = resolve;
+      });
+    });
+    const continueButton = [...dialog.querySelectorAll<HTMLButtonElement>('button')].find(
+      (button) => button.textContent?.includes('Continue results'),
+    );
+    expect(continueButton).toBeDefined();
+    continueButton!.click();
+    await settle();
+    expect(streamSearchMock).toHaveBeenCalledTimes(2);
+
+    dialog.querySelector<HTMLButtonElement>('[aria-label="Close book search"]')!.click();
+    await settle();
+    const focusAfterClose = document.activeElement;
+    resolveContinuation!({
+      results: [
+        {
+          cfi: 'epubcfi(/6/4!/4/2/1:0)',
+          excerpt: 'Second needle result',
+          segments: [{ text: 'Second needle result', match: true }],
+          href: 'chapter-2.xhtml',
+          spineIndex: 1,
+        },
+      ],
+      scannedChapters: 1,
+      totalChapters: 3,
+      truncated: false,
+      limit: 1000,
+      nextCursor: null,
+    });
+    await settle();
+    expect(document.activeElement).toBe(focusAfterClose);
+    expect(target.querySelector('#reader-search')).toBeNull();
+
+    target.querySelector<HTMLButtonElement>('[aria-controls="reader-search"]')!.click();
+    await settle();
+    expect(target.querySelectorAll('#reader-search ol button')).toHaveLength(1);
+    expect(target.querySelector('#reader-search')?.textContent).not.toContain(
+      'Second needle result',
+    );
   });
 
   it('keeps #reader-search open with resultUnavailable when displayCfi returns false and prevents superseded bookmark, link, or sync fallbacks', async () => {
@@ -3643,9 +3781,7 @@ describe('Reader mount lifecycle and TOC accessibility', () => {
     );
     displayMock.mockClear();
 
-    target
-      .querySelector<HTMLButtonElement>('[aria-label="Return to the location before this link"]')!
-      .click();
+    target.querySelector<HTMLButtonElement>('[aria-label="Return to link origin"]')!.click();
     await settle();
 
     // User turns to next page while Return-to-link CFI jump is in flight.
