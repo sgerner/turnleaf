@@ -219,6 +219,42 @@ describe('Android Back handler stack', () => {
     expect(handleLibraryBack({ ...baseState, filtersVisible: true }, actions)).toBe(true);
     expect(actions.hideFilters).toHaveBeenCalledOnce();
 
+    const cancelLibraryConfirm = vi.fn();
+    expect(
+      handleLibraryBack(
+        {
+          ...baseState,
+          hasLibraryConfirm: true,
+          libraryConfirmBusy: true,
+          settingsVisible: true,
+        },
+        { ...actions, cancelLibraryConfirm },
+      ),
+    ).toBe(true);
+    expect(cancelLibraryConfirm).not.toHaveBeenCalled();
+
+    expect(
+      handleLibraryBack(
+        {
+          ...baseState,
+          hasLibraryConfirm: true,
+          hasActionMenu: true,
+          settingsVisible: true,
+        },
+        { ...actions, cancelLibraryConfirm },
+      ),
+    ).toBe(true);
+    expect(cancelLibraryConfirm).toHaveBeenCalledOnce();
+
+    const menuBusyClose = vi.fn();
+    expect(
+      handleLibraryBack(
+        { ...baseState, hasActionMenu: true, actionMenuBusy: true },
+        { ...actions, closeMenu: menuBusyClose },
+      ),
+    ).toBe(true);
+    expect(menuBusyClose).not.toHaveBeenCalled();
+
     expect(handleLibraryBack(baseState, actions)).toBe(false);
   });
 });

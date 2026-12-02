@@ -12,6 +12,7 @@ export const pt: PartialMessages = {
   'common.light': 'Claro',
   'common.dark': 'Escuro',
   'common.opensInNewTab': '(abre em uma nova aba)',
+  'confirm.errorFailed': 'Não foi possível concluir a ação. Tente novamente.',
 
   // App shell, startup & release banner
   'app.openingAriaLabel': 'Abrindo o Turnleaf',
@@ -293,6 +294,7 @@ export const pt: PartialMessages = {
   'library.msg.savedPositionChangedResync':
     'A posição de leitura salva mudou. Sincronize novamente para tentar outra vez.',
   'library.msg.markedAsRead': '{title} marcado como lido.',
+  'library.msg.removedBook': '{title} removido deste dispositivo.',
   'library.msg.removeAllConfirmOne': 'Remover {count} livro baixado deste dispositivo?',
   'library.msg.removeAllConfirmOther': 'Remover {count} livros baixados deste dispositivo?',
   'library.msg.removedAllOne': '{count} livro baixado removido. O Kavita não foi alterado.',
@@ -329,6 +331,38 @@ export const pt: PartialMessages = {
   'bookActions.removeDownload': 'Remover download',
   'bookActions.filterByAuthor': 'Filtrar por {author}',
   'bookActions.filterBySeries': 'Filtrar por série: {series}',
+
+  // Library destructive action confirmations
+  'library.confirm.markDoneTitle': 'Marcar “{title}” como lido?',
+  'library.confirm.markDoneReplaceProgressHideOn':
+    'Isso substitui sua posição de leitura salva ({percent}% concluído) por 100% concluído e sincroniza 100% com o Kavita. “Ocultar concluídos” está ativo, então este livro ficará oculto na visualização atual da biblioteca.',
+  'library.confirm.markDoneReplaceProgressHideOff':
+    'Isso substitui sua posição de leitura salva ({percent}% concluído) por 100% concluído e sincroniza 100% com o Kavita. “Ocultar concluídos” está desativado, então este livro continuará visível na sua biblioteca.',
+  'library.confirm.markDoneOverwriteProgressHideOn':
+    'Isso substitui qualquer posição de leitura salva por 100% concluído e sincroniza 100% com o Kavita. “Ocultar concluídos” está ativo, então este livro ficará oculto na visualização atual da biblioteca.',
+  'library.confirm.markDoneOverwriteProgressHideOff':
+    'Isso substitui qualquer posição de leitura salva por 100% concluído e sincroniza 100% com o Kavita. “Ocultar concluídos” está desativado, então este livro continuará visível na sua biblioteca.',
+  'library.confirm.removePermanentTitle': 'Remover “{title}” permanentemente?',
+  'library.confirm.removePermanentBody':
+    'O Kavita não disponibiliza mais este livro, então o Turnleaf não pode baixar este EPUB novamente. Remover a única cópia local remove este livro permanentemente da sua biblioteca.',
+  'library.confirm.removePermanentAction': 'Remover permanentemente',
+  'library.confirm.removeFailedRetry':
+    'Não foi possível remover {title}: {detail}. Tente novamente.',
+  'library.confirm.removeAllTitleOne': 'Remover {count} livro baixado?',
+  'library.confirm.removeAllTitleOther': 'Remover {count} livros baixados?',
+  'library.confirm.removeAllBodyOne':
+    'Isso exclui {count} arquivo EPUB local deste dispositivo. Seu progresso de leitura permanece salvo e o Kavita não é alterado.',
+  'library.confirm.removeAllBodyOther':
+    'Isso exclui {count} arquivos EPUB locais deste dispositivo. Seu progresso de leitura permanece salvo e o Kavita não é alterado.',
+  'library.confirm.removeAllMissingOneOfOne':
+    'Isso exclui {count} arquivo EPUB local deste dispositivo. {missing} livro não está mais disponível no Kavita e será removido permanentemente da sua biblioteca.',
+  'library.confirm.removeAllMissingOneOfOther':
+    'Isso exclui {count} arquivos EPUB locais deste dispositivo. {missing} livro não está mais disponível no Kavita e será removido permanentemente da sua biblioteca.',
+  'library.confirm.removeAllMissingOtherOfOther':
+    'Isso exclui {count} arquivos EPUB locais deste dispositivo. {missing} livros não estão mais disponíveis no Kavita e serão removidos permanentemente da sua biblioteca.',
+  'library.confirm.removeAllChanged':
+    'Os livros baixados mudaram enquanto esta confirmação estava aberta. Revise o aviso atualizado e confirme novamente.',
+  'library.confirm.removeAllAction': 'Remover downloads',
 
   // Sync conflict modal
   'conflict.title': 'Escolha onde continuar',
@@ -518,6 +552,11 @@ export const pt: PartialMessages = {
   'reader.bookmarks.nameAriaLabel': 'Nome do marcador',
   'reader.bookmarks.renameAriaLabel': 'Renomear {label}',
   'reader.bookmarks.deleteAriaLabel': 'Excluir {label}',
+  'reader.bookmarks.deleteConfirmTitle': 'Excluir marcador?',
+  'reader.bookmarks.deleteConfirmBody':
+    'Excluir o marcador “{label}” deste dispositivo? Esta ação não pode ser desfeita.',
+  'reader.bookmarks.deleteConfirmAction': 'Excluir marcador',
+  'reader.bookmarks.deleted': 'Marcador “{label}” excluído.',
   'reader.bookmarks.limitReached':
     'Você pode salvar até {max} marcadores por livro. Exclua um para adicionar outro.',
   'reader.bookmarks.recentTitle': 'Locais recentes',
@@ -555,6 +594,17 @@ export const pt: PartialMessages = {
   'reader.annotations.editNote': 'Editar nota',
   'reader.annotations.editNoteAriaLabel': 'Editar nota para {excerpt}',
   'reader.annotations.deleteHighlightAriaLabel': 'Excluir destaque {excerpt}',
+  'reader.annotations.deleteHighlightTitle': 'Excluir destaque?',
+  'reader.annotations.deleteHighlightAndNoteTitle': 'Excluir destaque e nota?',
+  'reader.annotations.deleteHighlightBody':
+    'Isso exclui permanentemente o destaque salvo deste dispositivo.',
+  'reader.annotations.deleteHighlightAndNoteBody':
+    'Isso exclui permanentemente o destaque e a nota salvos deste dispositivo.',
+  'reader.annotations.deleteHighlightConfirm': 'Excluir destaque',
+  'reader.annotations.previewExcerpt': '“{excerpt}”',
+  'reader.annotations.previewNote': 'Nota: {note}',
+  'reader.annotations.highlightDeleted': 'Destaque excluído.',
+  'reader.annotations.highlightAndNoteDeleted': 'Destaque e nota excluídos.',
   'reader.annotations.highlightSaved': 'Destaque salvo.',
   'reader.annotations.highlightAndNoteSaved': 'Destaque e nota salvos.',
   'reader.annotations.limitReached':
