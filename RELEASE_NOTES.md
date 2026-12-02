@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- chore(deps-dev): override @capacitor/cli tar to 8.0.5 for security audit
 - fix(reader): guard cross-instance native teardown state and startup ordering
 - fix(reader): track failed native feature teardown across reader instances
 - fix(reader): settle Queue.clear/stop promises and preserve pre-relocated targets
