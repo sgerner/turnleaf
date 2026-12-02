@@ -1,0 +1,828 @@
+// @vitest-environment jsdom
+
+import type * as CapacitorCore from '@capacitor/core';
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { flushSync, mount, tick, unmount } from 'svelte';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+
+const {
+  isNativePlatformMock,
+  readerChromeSetEnabledMock,
+  systemBarsSetStyleMock,
+  systemBarsHideMock,
+  systemBarsShowMock,
+  volumeButtonsSetEnabledMock,
+  keepAwakeSetEnabledMock,
+  getPreferencesMock,
+  setPreferencesMock,
+} = vi.hoisted(() => ({
+  isNativePlatformMock: vi.fn(() => false),
+  readerChromeSetEnabledMock: vi.fn(async (_options: { enabled: boolean }) => undefined),
+  systemBarsSetStyleMock: vi.fn(async () => undefined),
+  systemBarsHideMock: vi.fn(async () => undefined),
+  systemBarsShowMock: vi.fn(async () => undefined),
+  volumeButtonsSetEnabledMock: vi.fn(async () => undefined),
+  keepAwakeSetEnabledMock: vi.fn(async () => undefined),
+  getPreferencesMock: vi.fn<() => Promise<Map<string, string>>>(async () => new Map()),
+  setPreferencesMock: vi.fn<
+    (entries: ReadonlyMap<string, string> | Record<string, string>) => Promise<void>
+  >(async () => undefined),
+}));
+
+vi.mock('@capacitor/core', async (importOriginal) => {
+  const actual = await importOriginal<typeof CapacitorCore>();
+  return {
+    ...actual,
+    Capacitor: {
+      ...actual.Capacitor,
+      isNativePlatform: () => isNativePlatformMock(),
+      getPlatform: () => (isNativePlatformMock() ? 'android' : 'web'),
+    },
+    SystemBars: {
+      setStyle: () => systemBarsSetStyleMock(),
+      hide: () => systemBarsHideMock(),
+      show: () => systemBarsShowMock(),
+    },
+  };
+});
+
+vi.mock('@capacitor/app', () => ({
+  App: {
+    addListener: async () => ({ remove: async () => undefined }),
+  },
+}));
+
+vi.mock('../native/reader-chrome', () => ({
+  ReaderChrome: {
+    setEnabled: (options: { enabled: boolean }) => readerChromeSetEnabledMock(options),
+  },
+}));
+
+vi.mock('../native/volume-buttons', () => ({
+  VolumeButtons: {
+    setEnabled: () => volumeButtonsSetEnabledMock(),
+  },
+}));
+
+vi.mock('../native/keep-awake', () => ({
+  KeepAwake: {
+    setEnabled: () => keepAwakeSetEnabledMock(),
+  },
+}));
+
+vi.mock('../database/database', () => ({
+  getPreferences: () => getPreferencesMock(),
+  setPreferences: (entries: ReadonlyMap<string, string> | Record<string, string>) =>
+    setPreferencesMock(entries),
+}));
+
+vi.mock('svelte/transition', () => ({
+  fade: () => ({ duration: 0 }),
+  fly: () => ({ duration: 0 }),
+}));
+
+const baseRequestAnimationFrame = window.requestAnimationFrame.bind(window);
+const baseCancelAnimationFrame = window.cancelAnimationFrame.bind(window);
+let activeRequestAnimationFrame: typeof window.requestAnimationFrame = baseRequestAnimationFrame;
+let activeCancelAnimationFrame: typeof window.cancelAnimationFrame = baseCancelAnimationFrame;
+window.requestAnimationFrame = (callback: FrameRequestCallback): number =>
+  activeRequestAnimationFrame(callback);
+window.cancelAnimationFrame = (id: number): void => activeCancelAnimationFrame(id);
+
+import Reader from '../components/Reader.svelte';
+import { clampPageMargin, defaultAppearance, serializeAppearance } from './appearance';
+import { parseLocationHistory } from './bookmarks';
+import { readerPreferenceKeys } from './preferences';
+import { ReaderSession, type ReaderLocation } from './session';
+
+if (typeof Element.prototype.animate !== 'function') {
+  Element.prototype.animate = () =>
+    ({
+      cancel: () => undefined,
+      finish: () => undefined,
+      onfinish: null,
+      finished: Promise.resolve(),
+    }) as unknown as Animation;
+}
+window.scrollTo = () => {};
+
+interface LayoutState {
+  shellWidth: number;
+  shellHeight: number;
+  safeTop: number;
+  safeRight: number;
+  safeBottom: number;
+  safeLeft: number;
+}
+
+function computeReaderViewportRect(viewport: HTMLElement, state: LayoutState): DOMRect {
+  const shell = viewport.closest<HTMLElement>('.reader-shell');
+  const rawMargin =
+    Number.parseFloat(
+      shell?.style.getPropertyValue('--reader-margin') ||
+        viewport.style.getPropertyValue('--reader-margin'),
+    ) || defaultAppearance.margin;
+  const margin = clampPageMargin(rawMargin);
+
+  const rootStyle = document.documentElement.style;
+  const insetLeft = Math.max(
+    state.safeLeft,
+    Number.parseFloat(rootStyle.getPropertyValue('--safe-area-inset-left')) || 0,
+  );
+  const insetRight = Math.max(
+    state.safeRight,
+    Number.parseFloat(rootStyle.getPropertyValue('--safe-area-inset-right')) || 0,
+  );
+  const insetTop = Math.max(
+    state.safeTop,
+    Number.parseFloat(rootStyle.getPropertyValue('--safe-area-inset-top')) || 0,
+  );
+  const insetBottom = Math.max(
+    state.safeBottom,
+    Number.parseFloat(rootStyle.getPropertyValue('--safe-area-inset-bottom')) || 0,
+  );
+
+  // Matches Reader.svelte .reader-viewport outer inset geometry:
+  const left = Math.max(
+    insetLeft,
+    Math.min(
+      margin,
+      Math.max(0, (state.shellWidth - 120) / 2),
+      Math.max(0, state.shellWidth - 120 - insetRight),
+    ),
+  );
+  const right = Math.max(
+    insetRight,
+    Math.min(
+      margin,
+      Math.max(0, (state.shellWidth - 120) / 2),
+      Math.max(0, state.shellWidth - 120 - insetLeft),
+    ),
+  );
+  const width = Math.max(0, state.shellWidth - left - right);
+  const top = Math.max(8, insetTop);
+  const bottom = Math.max(16, insetBottom) + 48;
+  const height = Math.max(120, state.shellHeight - top - bottom);
+
+  return new DOMRect(left, top, width, height);
+}
+
+function installRealEpubJsDomHarness(
+  epubBytes: Uint8Array,
+  initialLayout: LayoutState,
+): {
+  epubUrl: string;
+  layout: LayoutState;
+  notifyViewportResize: () => DOMRect;
+  cleanup: () => void;
+} {
+  const layout: LayoutState = { ...initialLayout };
+  const observedElements = new Map<Element, Set<ResizeObserverCallback>>();
+
+  class HarnessResizeObserver {
+    private readonly callback: ResizeObserverCallback;
+    constructor(callback: ResizeObserverCallback) {
+      this.callback = callback;
+    }
+    observe(target: Element): void {
+      let listeners = observedElements.get(target);
+      if (!listeners) {
+        listeners = new Set();
+        observedElements.set(target, listeners);
+      }
+      listeners.add(this.callback);
+    }
+    unobserve(target: Element): void {
+      observedElements.get(target)?.delete(this.callback);
+    }
+    disconnect(): void {
+      for (const listeners of observedElements.values()) {
+        listeners.delete(this.callback);
+      }
+    }
+  }
+  vi.stubGlobal('ResizeObserver', HarnessResizeObserver);
+
+  const blobContents = new Map<string, Blob>();
+  let nextBlobId = 1;
+  const originalCreateObjectURL = URL.createObjectURL;
+  const originalRevokeObjectURL = URL.revokeObjectURL;
+  URL.createObjectURL = (obj: Blob | MediaSource) => {
+    const url = `blob:http://localhost:3000/epub-${nextBlobId++}`;
+    if (obj instanceof Blob) blobContents.set(url, obj);
+    return url;
+  };
+  URL.revokeObjectURL = (url: string) => {
+    blobContents.delete(url);
+  };
+  const epubUrl = 'http://localhost:3000/books/lorem-ipsum.epub';
+  blobContents.set(
+    epubUrl,
+    new Blob([new Uint8Array(epubBytes)], { type: 'application/epub+zip' }),
+  );
+
+  class MockBlobXHR {
+    static readonly UNSENT = 0;
+    static readonly OPENED = 1;
+    static readonly HEADERS_RECEIVED = 2;
+    static readonly LOADING = 3;
+    static readonly DONE = 4;
+    readonly DONE = 4;
+    responseType = '';
+    status = 0;
+    statusText = '';
+    readyState = 0;
+    response: unknown = null;
+    responseText = '';
+    onreadystatechange: (() => void) | null = null;
+    onload: (() => void) | null = null;
+    onerror: ((err: unknown) => void) | null = null;
+    private requestUrl = '';
+    open(_method: string, url: string): void {
+      this.requestUrl = url;
+    }
+    setRequestHeader(): void {}
+    overrideMimeType(): void {}
+    send(): void {
+      const stored = blobContents.get(this.requestUrl);
+      if (!stored) {
+        this.status = 404;
+        this.readyState = 4;
+        this.onreadystatechange?.();
+        this.onerror?.(new Error(`Missing ${this.requestUrl}`));
+        return;
+      }
+      void stored.arrayBuffer().then((buffer) => {
+        this.status = 200;
+        this.readyState = 4;
+        if (this.responseType === 'arraybuffer') this.response = buffer;
+        else if (this.responseType === 'blob') this.response = stored;
+        else {
+          const text = new TextDecoder().decode(buffer);
+          this.response = text;
+          this.responseText = text;
+        }
+        this.onreadystatechange?.();
+        this.onload?.();
+      });
+    }
+  }
+  vi.stubGlobal('XMLHttpRequest', MockBlobXHR);
+  vi.stubGlobal('fetch', async (input: RequestInfo | URL) => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+    const stored = blobContents.get(url);
+    if (!stored) return new Response(null, { status: 404 });
+    return new Response(stored, { status: 200 });
+  });
+
+  if (!('srcdoc' in HTMLIFrameElement.prototype)) {
+    Object.defineProperty(HTMLIFrameElement.prototype, 'srcdoc', {
+      configurable: true,
+      get(this: HTMLIFrameElement) {
+        return this.getAttribute('srcdoc') ?? '';
+      },
+      set(this: HTMLIFrameElement, value: string) {
+        this.setAttribute('srcdoc', String(value));
+      },
+    });
+  }
+
+  const polyfillFrameGeometry = (win: Window & typeof globalThis) => {
+    const sampleRect = () => new DOMRect(0, 0, 100, 20);
+    if (win.HTMLElement?.prototype && win !== window) {
+      win.HTMLElement.prototype.getBoundingClientRect = sampleRect;
+    }
+    if (win.Range?.prototype) {
+      win.Range.prototype.getBoundingClientRect = sampleRect;
+      win.Range.prototype.getClientRects = () =>
+        Object.assign([sampleRect()], {
+          item: (index: number) => (index === 0 ? sampleRect() : null),
+        }) as unknown as DOMRectList;
+    }
+  };
+  polyfillFrameGeometry(window);
+
+  const originalClientWidth = Object.getOwnPropertyDescriptor(Element.prototype, 'clientWidth');
+  const originalClientHeight = Object.getOwnPropertyDescriptor(Element.prototype, 'clientHeight');
+  Object.defineProperty(HTMLElement.prototype, 'clientWidth', {
+    configurable: true,
+    get(this: HTMLElement): number {
+      if (this.classList.contains('reader-shell')) return layout.shellWidth;
+      if (this.classList.contains('reader-viewport')) {
+        return Math.floor(computeReaderViewportRect(this, layout).width);
+      }
+      if (this.classList.contains('epub-container')) {
+        const explicit = Number.parseFloat(this.style.width);
+        if (Number.isFinite(explicit) && !this.style.width.endsWith('%')) return explicit;
+        return this.parentElement?.clientWidth ?? 0;
+      }
+      return originalClientWidth?.get ? originalClientWidth.get.call(this) : 0;
+    },
+  });
+  Object.defineProperty(HTMLElement.prototype, 'clientHeight', {
+    configurable: true,
+    get(this: HTMLElement): number {
+      if (this.classList.contains('reader-shell')) return layout.shellHeight;
+      if (this.classList.contains('reader-viewport')) {
+        return Math.floor(computeReaderViewportRect(this, layout).height);
+      }
+      if (this.classList.contains('epub-container')) {
+        const explicit = Number.parseFloat(this.style.height);
+        if (Number.isFinite(explicit) && !this.style.height.endsWith('%')) return explicit;
+        return this.parentElement?.clientHeight ?? 0;
+      }
+      return originalClientHeight?.get ? originalClientHeight.get.call(this) : 0;
+    },
+  });
+
+  const originalGetBoundingClientRect = HTMLElement.prototype.getBoundingClientRect;
+  const rectSpy = vi
+    .spyOn(HTMLElement.prototype, 'getBoundingClientRect')
+    .mockImplementation(function (this: HTMLElement): DOMRect {
+      if (this.classList.contains('reader-shell')) {
+        return new DOMRect(0, 0, layout.shellWidth, layout.shellHeight);
+      }
+      if (this.classList.contains('reader-viewport')) {
+        return computeReaderViewportRect(this, layout);
+      }
+      if (this.classList.contains('epub-container')) {
+        return new DOMRect(0, 0, this.clientWidth, this.clientHeight);
+      }
+      const w = Number.parseFloat(this.style.width);
+      const h = Number.parseFloat(this.style.height);
+      if (Number.isFinite(w) && w > 0 && !this.style.width.endsWith('%')) {
+        return new DOMRect(0, 0, w, Number.isFinite(h) && h > 0 ? h : 20);
+      }
+      return originalGetBoundingClientRect.call(this);
+    });
+
+  const originalAppendChild = HTMLElement.prototype.appendChild;
+  const appendSpy = vi.spyOn(HTMLElement.prototype, 'appendChild').mockImplementation(function <
+    T extends Node,
+  >(this: HTMLElement, node: T): T {
+    if (node instanceof HTMLIFrameElement) {
+      const srcdoc = node.getAttribute('srcdoc') || node.srcdoc;
+      const savedOnload = node.onload;
+      node.onload = null;
+      const appended = originalAppendChild.call(this, node) as T;
+      if (node.contentWindow) {
+        node.contentWindow.scrollTo = () => {};
+        polyfillFrameGeometry(node.contentWindow as Window & typeof globalThis);
+      }
+      if (srcdoc && node.contentDocument) {
+        node.contentDocument.open();
+        node.contentDocument.write(srcdoc);
+        node.contentDocument.close();
+        if (node.contentWindow) {
+          node.contentWindow.scrollTo = () => {};
+          polyfillFrameGeometry(node.contentWindow as Window & typeof globalThis);
+        }
+        if (savedOnload) {
+          node.onload = savedOnload;
+          setTimeout(() => {
+            if (node.isConnected && node.onload === savedOnload) {
+              savedOnload.call(node, new Event('load'));
+            }
+          }, 0);
+        }
+      } else {
+        node.onload = savedOnload;
+      }
+      return appended;
+    }
+    return originalAppendChild.call(this, node) as T;
+  });
+
+  const notifyViewportResize = (): DOMRect => {
+    let latestRect = new DOMRect(0, 0, 0, 0);
+    for (const [element, callbacks] of observedElements.entries()) {
+      if (element instanceof HTMLElement && element.classList.contains('reader-viewport')) {
+        latestRect = computeReaderViewportRect(element, layout);
+        const entry = {
+          target: element,
+          contentRect: latestRect,
+        } as unknown as ResizeObserverEntry;
+        for (const cb of [...callbacks]) {
+          cb([entry], {} as ResizeObserver);
+        }
+      }
+    }
+    return latestRect;
+  };
+
+  return {
+    epubUrl,
+    layout,
+    notifyViewportResize,
+    cleanup: () => {
+      rectSpy.mockRestore();
+      appendSpy.mockRestore();
+      if (originalClientWidth) {
+        Object.defineProperty(HTMLElement.prototype, 'clientWidth', originalClientWidth);
+      } else {
+        Reflect.deleteProperty(HTMLElement.prototype, 'clientWidth');
+      }
+      if (originalClientHeight) {
+        Object.defineProperty(HTMLElement.prototype, 'clientHeight', originalClientHeight);
+      } else {
+        Reflect.deleteProperty(HTMLElement.prototype, 'clientHeight');
+      }
+      document.documentElement.style.removeProperty('--safe-area-inset-left');
+      document.documentElement.style.removeProperty('--safe-area-inset-right');
+      document.documentElement.style.removeProperty('--safe-area-inset-top');
+      document.documentElement.style.removeProperty('--safe-area-inset-bottom');
+      URL.createObjectURL = originalCreateObjectURL;
+      URL.revokeObjectURL = originalRevokeObjectURL;
+    },
+  };
+}
+
+function getActiveIframeBody(root: ParentNode): HTMLElement | null {
+  const frames = root.querySelectorAll<HTMLIFrameElement>('.epub-view iframe');
+  const lastFrame = frames[frames.length - 1];
+  return lastFrame?.contentDocument?.body ?? null;
+}
+
+afterEach(() => {
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+  isNativePlatformMock.mockReset();
+  isNativePlatformMock.mockReturnValue(false);
+  readerChromeSetEnabledMock.mockReset();
+  readerChromeSetEnabledMock.mockResolvedValue(undefined);
+  systemBarsSetStyleMock.mockReset();
+  systemBarsSetStyleMock.mockResolvedValue(undefined);
+  systemBarsHideMock.mockReset();
+  systemBarsHideMock.mockResolvedValue(undefined);
+  systemBarsShowMock.mockReset();
+  systemBarsShowMock.mockResolvedValue(undefined);
+  volumeButtonsSetEnabledMock.mockReset();
+  volumeButtonsSetEnabledMock.mockResolvedValue(undefined);
+  keepAwakeSetEnabledMock.mockReset();
+  keepAwakeSetEnabledMock.mockResolvedValue(undefined);
+  getPreferencesMock.mockReset();
+  getPreferencesMock.mockResolvedValue(new Map());
+  setPreferencesMock.mockReset();
+  setPreferencesMock.mockResolvedValue(undefined);
+  window.scrollTo = () => {};
+});
+
+describe('Real epub.js landscape cutout columns, CFI preservation, and deferred recovery', () => {
+  const epubBytes = new Uint8Array(
+    readFileSync(resolve(process.cwd(), 'dev/kavita/data/Books/lorem-ipsum.epub')),
+  );
+
+  it('produces intended landscape columns and preserves the requested CFI across delayed Android insets and margin changes', async () => {
+    isNativePlatformMock.mockReturnValue(true);
+    getPreferencesMock.mockResolvedValue(
+      new Map([
+        ['appearance', serializeAppearance({ ...defaultAppearance, fontSize: 34, margin: 24 })],
+      ]),
+    );
+
+    const { epubUrl, notifyViewportResize, cleanup } = installRealEpubJsDomHarness(epubBytes, {
+      shellWidth: 915,
+      shellHeight: 412,
+      safeTop: 0,
+      safeRight: 0,
+      safeBottom: 0,
+      safeLeft: 0,
+    });
+
+    // Resolve a real Chapter 2 CFI from lorem-ipsum.epub first so we can verify exact CFI preservation.
+    const probeShell = document.createElement('div');
+    probeShell.className = 'reader-shell';
+    const probeViewport = document.createElement('div');
+    probeViewport.className = 'reader-viewport';
+    probeShell.append(probeViewport);
+    document.body.append(probeShell);
+    let requestedChapter2Cfi = '';
+    try {
+      let probeLoc: ReaderLocation | null = null;
+      const probeSession = new ReaderSession(epubUrl);
+      await probeSession.open(
+        probeViewport,
+        null,
+        '//body/DocFragment[2]/body/p[2]',
+        null,
+        defaultAppearance,
+        (loc) => {
+          probeLoc = loc;
+        },
+        vi.fn(),
+      );
+      await vi.waitFor(() => {
+        expect(probeLoc?.href).toBe('text/chapter2.xhtml');
+        expect(probeLoc?.cfi).toMatch(/^epubcfi\(/);
+      });
+      requestedChapter2Cfi = probeLoc!.cfi;
+      probeSession.destroy();
+    } finally {
+      probeShell.remove();
+    }
+
+    let deliverDelayedCutoutInsets!: () => void;
+    const cutoutReady = new Promise<void>((resolveReady) => {
+      readerChromeSetEnabledMock.mockImplementationOnce(async () => {
+        deliverDelayedCutoutInsets = () => {
+          document.documentElement.style.setProperty('--safe-area-inset-left', '48px');
+          notifyViewportResize();
+        };
+        resolveReady();
+      });
+    });
+
+    const host = document.createElement('div');
+    document.body.append(host);
+    const navigationRelocations: ReaderLocation[] = [];
+    let mounted: ReturnType<typeof mount> | null = null;
+
+    try {
+      mounted = mount(Reader, {
+        target: host,
+        props: {
+          bookUrl: epubUrl,
+          bookId: 'lorem-landscape-cfi',
+          title: 'Lorem Ipsum',
+          initialCfi: requestedChapter2Cfi,
+          onBack: vi.fn(),
+          onRelocated: (loc) => navigationRelocations.push(loc),
+        },
+      });
+
+      await cutoutReady;
+      expect(readerChromeSetEnabledMock).toHaveBeenCalledWith({ enabled: true });
+
+      // Wait for Chapter 2 iframe to mount before delayed insets arrive (915 - 24 - 24 = 867px),
+      // then inject delayed Android cutout insets (--safe-area-inset-left: 48px -> 915 - 48 - 24 = 843px)
+      // immediately in the post-open / pre-relocated window:
+      await vi.waitFor(() => {
+        const body = getActiveIframeBody(host);
+        expect(body?.style.columnWidth).toBe('867px');
+      });
+
+      deliverDelayedCutoutInsets();
+
+      await vi.waitFor(() => {
+        const body = getActiveIframeBody(host);
+        expect(body).not.toBeNull();
+        expect(body?.style.columnWidth).toBe('843px');
+        expect(body?.style.columnGap).toBe('0px');
+        expect(body?.textContent).toContain('Chapter 2');
+      });
+
+      const cutoutBody = getActiveIframeBody(host)!;
+      const cutoutComputed = cutoutBody.ownerDocument.defaultView!.getComputedStyle(cutoutBody);
+      expect(cutoutComputed.paddingLeft).toBe('0px');
+      expect(cutoutComputed.paddingRight).toBe('0px');
+      expect(cutoutBody.style.getPropertyPriority('padding-left')).toBe('important');
+      expect(cutoutBody.style.getPropertyPriority('padding-right')).toBe('important');
+      expect(navigationRelocations).toEqual([]);
+
+      // Verify exact requested Chapter 2 CFI is preserved by opening bookmarks and adding one at current location:
+      host.querySelector<HTMLButtonElement>('.reader-top-reveal')?.click();
+      await tick();
+      flushSync();
+      host.querySelector<HTMLButtonElement>('[aria-controls="reader-appearance"]')?.click();
+      await tick();
+      flushSync();
+
+      const marginSlider = host.querySelector<HTMLInputElement>(
+        '#reader-appearance input[type="range"][min="8"][max="56"]',
+      );
+      expect(marginSlider).not.toBeNull();
+
+      // Margin 8px on right side while left cutout stays 48px -> 915 - 48 - 8 = 859px:
+      marginSlider!.value = '8';
+      marginSlider!.dispatchEvent(new Event('input', { bubbles: true }));
+      await new Promise((r) => requestAnimationFrame(() => r(undefined)));
+      notifyViewportResize();
+
+      await vi.waitFor(() => {
+        const body = getActiveIframeBody(host);
+        expect(body?.style.columnWidth).toBe('859px');
+        expect(body?.style.columnGap).toBe('0px');
+        expect(body?.textContent).toContain('Chapter 2');
+      });
+
+      // Margin 56px > 48px left cutout -> 915 - 56 - 56 = 803px:
+      marginSlider!.value = '56';
+      marginSlider!.dispatchEvent(new Event('input', { bubbles: true }));
+      await new Promise((r) => requestAnimationFrame(() => r(undefined)));
+      notifyViewportResize();
+
+      await vi.waitFor(() => {
+        const body = getActiveIframeBody(host);
+        expect(body?.style.columnWidth).toBe('803px');
+        expect(body?.style.columnGap).toBe('0px');
+        expect(body?.textContent).toContain('Chapter 2');
+      });
+
+      // Also verify ReaderSession directly reports and preserves the exact requested CFI across delayed pre-rAF resize:
+      const directShell = document.createElement('div');
+      directShell.className = 'reader-shell';
+      const directViewport = document.createElement('div');
+      directViewport.className = 'reader-viewport';
+      directShell.append(directViewport);
+      document.body.append(directShell);
+      try {
+        document.documentElement.style.setProperty('--safe-area-inset-left', '0px');
+        let latestReported: ReaderLocation | null = null;
+        const directSession = new ReaderSession(epubUrl);
+        await directSession.open(
+          directViewport,
+          requestedChapter2Cfi,
+          null,
+          null,
+          defaultAppearance,
+          (loc) => {
+            latestReported = loc;
+          },
+          vi.fn(),
+        );
+        // Trigger delayed Android cutout inset BEFORE reportLocation's animation frame runs:
+        document.documentElement.style.setProperty('--safe-area-inset-left', '48px');
+        notifyViewportResize();
+
+        await vi.waitFor(() => {
+          expect(getActiveIframeBody(directViewport)?.style.columnWidth).toBe('843px');
+          expect(latestReported?.cfi).toBe(requestedChapter2Cfi);
+          expect(latestReported?.href).toBe('text/chapter2.xhtml');
+        });
+        directSession.destroy();
+      } finally {
+        directShell.remove();
+      }
+    } finally {
+      if (mounted) await unmount(mounted);
+      host.remove();
+      cleanup();
+    }
+  });
+
+  it('keeps explicit navigation and close authoritative during delayed cutout resizing', async () => {
+    const persistedPreferences = new Map<string, string>();
+    getPreferencesMock.mockImplementation(async () => new Map(persistedPreferences));
+    setPreferencesMock.mockImplementation(
+      async (entries: ReadonlyMap<string, string> | Record<string, string>) => {
+        const pairs = entries instanceof Map ? entries.entries() : Object.entries(entries);
+        for (const [key, value] of pairs) {
+          persistedPreferences.set(key, value);
+        }
+      },
+    );
+
+    const { epubUrl, notifyViewportResize, cleanup } = installRealEpubJsDomHarness(epubBytes, {
+      shellWidth: 915,
+      shellHeight: 412,
+      safeTop: 0,
+      safeRight: 0,
+      safeBottom: 0,
+      safeLeft: 0,
+    });
+
+    const bookId = 'lorem-deferred-recovery';
+    const prefKeys = readerPreferenceKeys(bookId);
+    const startupCfi = 'epubcfi(/6/2!/4/2/1:0)';
+    const host = document.createElement('div');
+    document.body.append(host);
+    const persistedRelocations: ReaderLocation[] = [];
+    let mounted: ReturnType<typeof mount> | null = null;
+
+    const holdAnimationFrames = () => {
+      let nextFrameId = 1;
+      const held = new Map<number, FrameRequestCallback>();
+      activeRequestAnimationFrame = (callback: FrameRequestCallback): number => {
+        const id = nextFrameId++;
+        held.set(id, callback);
+        return id;
+      };
+      activeCancelAnimationFrame = (id: number): void => {
+        held.delete(id);
+      };
+      return () => {
+        activeRequestAnimationFrame = baseRequestAnimationFrame;
+        activeCancelAnimationFrame = baseCancelAnimationFrame;
+        for (const callback of held.values()) {
+          baseRequestAnimationFrame(callback);
+        }
+        held.clear();
+      };
+    };
+
+    let releaseHeldFrames: (() => void) | null = null;
+    try {
+      releaseHeldFrames = holdAnimationFrames();
+      mounted = mount(Reader, {
+        target: host,
+        props: {
+          bookUrl: epubUrl,
+          bookId,
+          title: 'Lorem Ipsum',
+          initialCfi: startupCfi,
+          onBack: vi.fn(),
+          onRelocated: (loc) => persistedRelocations.push(loc),
+        },
+      });
+
+      // Wait until openReaderSession() resolves (populating TOC) while epub.js's
+      // reportLocation requestAnimationFrame is still pending:
+      flushSync(() => {
+        host.querySelector<HTMLButtonElement>('.reader-top-reveal')?.click();
+      });
+      flushSync(() => {
+        host.querySelector<HTMLButtonElement>('[aria-controls="reader-contents"]')?.click();
+      });
+
+      let chapter2Button: HTMLButtonElement | undefined;
+      await vi.waitFor(() => {
+        expect(getActiveIframeBody(host)?.textContent).toContain('Chapter 1');
+        const tocButtons = [...host.querySelectorAll<HTMLButtonElement>('#reader-contents button')];
+        chapter2Button = tocButtons.find((btn) => btn.textContent?.includes('Chapter 2'));
+        expect(chapter2Button).toBeDefined();
+      });
+
+      // Issue explicit navigation while the resize-driven startup relocation is pending.
+      document.documentElement.style.setProperty('--safe-area-inset-left', '48px');
+      notifyViewportResize();
+      chapter2Button!.click();
+      releaseHeldFrames();
+      releaseHeldFrames = null;
+
+      await vi.waitFor(() => {
+        expect(getActiveIframeBody(host)?.textContent).toContain('Chapter 2');
+        expect(persistedRelocations.at(-1)?.href).toBe('text/chapter2.xhtml');
+      });
+
+      // Flush extra microtasks and animation frames to confirm no stale Chapter 1 recovery replays:
+      await new Promise((r) => requestAnimationFrame(() => r(undefined)));
+      await new Promise((r) => requestAnimationFrame(() => r(undefined)));
+
+      const currentChapter2Cfi = persistedRelocations.at(-1)!.cfi;
+      expect(currentChapter2Cfi).not.toBe(startupCfi);
+      expect(getActiveIframeBody(host)?.textContent).toContain('Chapter 2');
+      expect(persistedRelocations.map((loc) => loc.cfi)).toEqual([currentChapter2Cfi]);
+
+      // Close Reader (unmount flushes pending preferences and destroys session) and verify persisted CFIs:
+      await unmount(mounted);
+      mounted = null;
+
+      await new Promise((r) => requestAnimationFrame(() => r(undefined)));
+      expect(persistedRelocations.map((loc) => loc.cfi)).toEqual([currentChapter2Cfi]);
+      const savedHistory = parseLocationHistory(persistedPreferences.get(prefKeys.history) ?? '');
+      expect(savedHistory.map((item) => item.cfi)).toEqual([currentChapter2Cfi]);
+
+      // Reopen and close during the delayed cutout resize without overwriting Chapter 2.
+      document.documentElement.style.setProperty('--safe-area-inset-left', '0px');
+      releaseHeldFrames = holdAnimationFrames();
+      mounted = mount(Reader, {
+        target: host,
+        props: {
+          bookUrl: epubUrl,
+          bookId,
+          title: 'Lorem Ipsum',
+          initialCfi: startupCfi,
+          onBack: vi.fn(),
+          onRelocated: (loc) => persistedRelocations.push(loc),
+        },
+      });
+
+      flushSync(() => {
+        host.querySelector<HTMLButtonElement>('.reader-top-reveal')?.click();
+      });
+      flushSync(() => {
+        host.querySelector<HTMLButtonElement>('[aria-controls="reader-contents"]')?.click();
+      });
+
+      await vi.waitFor(() => {
+        expect(getActiveIframeBody(host)?.textContent).toContain('Chapter 1');
+        const tocButtons = [...host.querySelectorAll<HTMLButtonElement>('#reader-contents button')];
+        expect(tocButtons.some((btn) => btn.textContent?.includes('Chapter 2'))).toBe(true);
+      });
+
+      // Close before the startup relocation frame runs.
+      document.documentElement.style.setProperty('--safe-area-inset-left', '44px');
+      notifyViewportResize();
+      await unmount(mounted);
+      mounted = null;
+      releaseHeldFrames();
+      releaseHeldFrames = null;
+
+      await Promise.resolve();
+      await new Promise((r) => requestAnimationFrame(() => r(undefined)));
+      await new Promise((r) => requestAnimationFrame(() => r(undefined)));
+
+      expect(persistedRelocations.map((loc) => loc.cfi)).toEqual([currentChapter2Cfi]);
+      const savedHistoryAfterClose = parseLocationHistory(
+        persistedPreferences.get(prefKeys.history) ?? '',
+      );
+      expect(savedHistoryAfterClose.map((item) => item.cfi)).toEqual([currentChapter2Cfi]);
+    } finally {
+      releaseHeldFrames?.();
+      if (mounted) await unmount(mounted);
+      host.remove();
+      cleanup();
+    }
+  });
+});

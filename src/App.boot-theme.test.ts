@@ -3,13 +3,23 @@
 import { flushSync, mount, unmount } from 'svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type * as DatabaseModule from './lib/database/database';
+import type * as I18nModule from './lib/i18n/index.svelte';
 import type * as ReleasesModule from './lib/github/releases';
 import type * as ThemesModule from './lib/themes/themes';
 
 const mocks = vi.hoisted(() => ({
   isNative: true,
   loadTheme: vi.fn<(theme: string) => Promise<boolean>>(async () => true),
-  getServer: vi.fn(async () => null),
+  initLocale: vi.fn<(savedPreference?: string | null) => Promise<I18nModule.LocaleCode>>(
+    async () => 'en',
+  ),
+  actualInitLocale: null as
+    | ((
+        savedPreference?: string | null,
+        loader?: (locale: I18nModule.LocaleCode) => Promise<boolean>,
+      ) => Promise<I18nModule.LocaleCode>)
+    | null,
+  getServer: vi.fn<() => Promise<DatabaseModule.ServerConfig | null>>(async () => null),
   getPreferences: vi.fn(async () => new Map<string, string>()),
   resetLocalDatabase: vi.fn(async () => undefined),
   setStyle: vi.fn(async () => undefined),
@@ -46,6 +56,15 @@ vi.mock('./lib/themes/themes', async (importOriginal) => {
   };
 });
 
+vi.mock('./lib/i18n/index.svelte', async (importOriginal) => {
+  const actual = await importOriginal<typeof I18nModule>();
+  mocks.actualInitLocale = actual.initLocale;
+  return {
+    ...actual,
+    initLocale: mocks.initLocale,
+  };
+});
+
 vi.mock('./lib/database/database', async (importOriginal) => {
   const actual = await importOriginal<typeof DatabaseModule>();
   return {
@@ -57,6 +76,13 @@ vi.mock('./lib/database/database', async (importOriginal) => {
 });
 
 import App from './App.svelte';
+import {
+  BOOT_LOCALE_STORAGE_KEY,
+  clearBootLocaleCache,
+  LOCALE_PREFERENCE_KEY,
+  setLocalePreference,
+  writeBootLocaleCache,
+} from './lib/i18n/index.svelte';
 import { writeBootThemeCache } from './lib/themes/themes';
 
 let target: HTMLDivElement;
@@ -74,6 +100,10 @@ beforeEach(() => {
   mocks.isNative = true;
   mocks.loadTheme.mockReset();
   mocks.loadTheme.mockResolvedValue(true);
+  mocks.initLocale.mockReset();
+  mocks.initLocale.mockImplementation((savedPreference) =>
+    mocks.actualInitLocale ? mocks.actualInitLocale(savedPreference) : Promise.resolve('en'),
+  );
   mocks.getServer.mockReset();
   mocks.getServer.mockResolvedValue(null);
   mocks.getPreferences.mockReset();
@@ -88,11 +118,13 @@ beforeEach(() => {
   document.body.append(target);
 });
 
-afterEach(() => {
+afterEach(async () => {
   if (instance) {
     unmount(instance);
     instance = null;
   }
+  await setLocalePreference('system');
+  clearBootLocaleCache();
 });
 
 describe('App cold boot appearance and reconciliation', () => {
@@ -152,5 +184,53 @@ describe('App cold boot appearance and reconciliation', () => {
       expect(document.documentElement.dataset.theme).toBe('fennec');
       expect(document.documentElement.dataset.mode).toBe('light');
     });
+  });
+
+  it('falls back to en without database-open-failed when boot locale chunk fails and clears boot locale cache on reset', async () => {
+    mocks.initLocale.mockImplementationOnce((savedPreference) =>
+      mocks.actualInitLocale!(savedPreference, async () => {
+        throw new Error('locale chunk failed');
+      }),
+    );
+    mocks.getPreferences.mockResolvedValueOnce(new Map([[LOCALE_PREFERENCE_KEY, 'zh-Hans']]));
+
+    instance = mount(App, { target });
+    flushSync();
+
+    await vi.waitFor(() => {
+      expect(target.querySelector('#kavita-auth-key')).not.toBeNull();
+    });
+    expect(target.textContent).not.toContain('Turnleaf could not open local storage');
+    expect(document.documentElement.lang).toBe('en');
+
+    unmount(instance);
+    instance = null;
+
+    writeBootLocaleCache('zh-Hans');
+    expect(window.localStorage.getItem(BOOT_LOCALE_STORAGE_KEY)).toBe('zh-Hans');
+    mocks.getServer.mockRejectedValueOnce(new Error('corrupt database'));
+    const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(true);
+
+    try {
+      instance = mount(App, { target });
+      await vi.waitFor(() => {
+        const resetBtn = [...target.querySelectorAll('button')].find(
+          (btn) => btn.textContent?.trim() === 'Reset local data',
+        );
+        expect(resetBtn).toBeTruthy();
+      });
+
+      const resetBtn = [...target.querySelectorAll<HTMLButtonElement>('button')].find(
+        (btn) => btn.textContent?.trim() === 'Reset local data',
+      )!;
+      resetBtn.click();
+
+      await vi.waitFor(() => {
+        expect(mocks.resetLocalDatabase).toHaveBeenCalledOnce();
+        expect(window.localStorage.getItem(BOOT_LOCALE_STORAGE_KEY)).toBeNull();
+      });
+    } finally {
+      confirmSpy.mockRestore();
+    }
   });
 });
