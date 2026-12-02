@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- fix: normalize Kavita UTC timestamps and filter sentinel dates
+- fix: gate Android release checks on connectivity and SemVer
+- fix: improve theme contrast and control boundaries
+- chore(deps): update Capacitor CLI tar to 8.0.4
 - fix: keep diagnostics disclosure target mounted when collapsed
 - fix: expose diagnostics disclosure state and scope startup alerts
 

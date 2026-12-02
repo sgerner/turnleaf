@@ -163,15 +163,22 @@ function sameFileStat(left, right) {
   );
 }
 
-export function inspectRemoteReleaseState({ exec, tag, verifiedCommitSha, createdTagObjectSha }) {
+export function inspectRemoteReleaseState({
+  exec,
+  tag,
+  baseHeadSha,
+  verifiedCommitSha,
+  createdTagObjectSha,
+}) {
   if (
+    !OBJECT_SHA_PATTERN.test(baseHeadSha) ||
     !OBJECT_SHA_PATTERN.test(verifiedCommitSha) ||
     !OBJECT_SHA_PATTERN.test(createdTagObjectSha) ||
     verifiedCommitSha === createdTagObjectSha
   ) {
     return {
       status: 'indeterminate',
-      reason: 'invalid expected release object SHAs',
+      reason: 'invalid expected release SHAs',
     };
   }
 
@@ -281,7 +288,7 @@ export function inspectRemoteReleaseState({ exec, tag, verifiedCommitSha, create
   }
 
   if (
-    remoteMasterSha !== verifiedCommitSha &&
+    remoteMasterSha === baseHeadSha &&
     remoteTagObjectSha !== createdTagObjectSha &&
     remoteTagObjectSha !== verifiedCommitSha &&
     remoteTagPeeledSha !== verifiedCommitSha
@@ -1013,6 +1020,7 @@ export function main(
       const remoteState = inspectRemoteReleaseState({
         exec,
         tag,
+        baseHeadSha,
         verifiedCommitSha,
         createdTagObjectSha,
       });

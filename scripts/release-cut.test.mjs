@@ -304,6 +304,7 @@ describe('bumpSemver and compareSemver', () => {
           ].join('\n');
         },
         tag: 'v0.5.0',
+        baseHeadSha: baseSha,
         verifiedCommitSha,
         createdTagObjectSha,
       }),
@@ -327,6 +328,7 @@ describe('bumpSemver and compareSemver', () => {
       inspectRemoteReleaseState({
         exec: () => `${baseSha}\trefs/heads/master\n`,
         tag: 'v0.5.0',
+        baseHeadSha: baseSha,
         verifiedCommitSha,
         createdTagObjectSha,
       }),
@@ -338,10 +340,21 @@ describe('bumpSemver and compareSemver', () => {
 
     expect(
       inspectRemoteReleaseState({
+        exec: () => `${otherSha}\trefs/heads/master\n`,
+        tag: 'v0.5.0',
+        baseHeadSha: baseSha,
+        verifiedCommitSha,
+        createdTagObjectSha,
+      }).status,
+    ).toBe('indeterminate');
+
+    expect(
+      inspectRemoteReleaseState({
         exec: () => {
           throw new Error('fatal: unable to access origin');
         },
         tag: 'v0.5.0',
+        baseHeadSha: baseSha,
         verifiedCommitSha,
         createdTagObjectSha,
       }),
@@ -365,6 +378,7 @@ describe('bumpSemver and compareSemver', () => {
         inspectRemoteReleaseState({
           exec: () => indeterminateOutput,
           tag: 'v0.5.0',
+          baseHeadSha: baseSha,
           verifiedCommitSha,
           createdTagObjectSha,
         }).status,
@@ -375,6 +389,7 @@ describe('bumpSemver and compareSemver', () => {
       inspectRemoteReleaseState({
         exec: () => `${verifiedCommitSha}\trefs/heads/master\n`,
         tag: 'v0.5.0',
+        baseHeadSha: baseSha,
         verifiedCommitSha,
         createdTagObjectSha: verifiedCommitSha,
       }).status,
@@ -904,7 +919,7 @@ describe('release-cut main() integration with bare remote', { timeout: 90_000 },
     expect(git(worktree, ['rev-parse', 'refs/tags/v0.6.0']).trim()).toBe(verifiedCandidateSha);
     git(worktree, ['tag', '-d', 'v0.6.0']);
 
-    // 3. Remote origin/master rewound to an ancestor after fetch -> --force-with-lease rejects push and rolls back cleanly
+    // 3. Remote origin/master rewound after fetch -> push fails and local release state is preserved as indeterminate
     expect(() =>
       main(['minor'], {
         root: worktree,
@@ -917,11 +932,16 @@ describe('release-cut main() integration with bare remote', { timeout: 90_000 },
         },
         log: () => {},
       }),
-    ).toThrow();
+    ).toThrow(/Remote release state is indeterminate/);
+    const preservedReleaseSha = git(worktree, ['rev-parse', 'HEAD']).trim();
     expect(git(remoteDir, ['rev-parse', 'refs/heads/master']).trim()).toBe(initialHead);
     expect(git(remoteDir, ['tag', '-l', 'v0.6.0']).trim()).toBe('');
-    expect(git(worktree, ['rev-parse', 'HEAD']).trim()).toBe(preSecondCutHead);
-    expect(git(worktree, ['tag', '-l', 'v0.6.0']).trim()).toBe('');
+    expect(preservedReleaseSha).not.toBe(preSecondCutHead);
+    expect(git(worktree, ['rev-parse', 'refs/heads/master']).trim()).toBe(preservedReleaseSha);
+    expect(git(worktree, ['cat-file', '-t', 'refs/tags/v0.6.0']).trim()).toBe('tag');
+    expect(git(worktree, ['rev-parse', 'refs/tags/v0.6.0^{commit}']).trim()).toBe(
+      preservedReleaseSha,
+    );
     expect(git(worktree, ['status', '--porcelain']).trim()).toBe('');
   });
 
@@ -1580,11 +1600,12 @@ describe('release-cut main() integration with bare remote', { timeout: 90_000 },
       expect(git(worktree, ['status', '--porcelain']).trim()).toBe('');
     }
 
-    // 3. Push fails AND remote state is indeterminate (e.g. partial remote ref state) -> preserves local release commit and tag
+    // 3. Push fails AND remote master has advanced independently without the release tag -> preserves local release commit and tag
     {
       const { worktree, remoteDir } = setupReleaseRepoFixture();
       const initialHead = git(worktree, ['rev-parse', 'HEAD']).trim();
       let pushFailed = false;
+      let remoteAdvanceSha = null;
 
       expect(() =>
         main(['minor'], {
@@ -1596,8 +1617,17 @@ describe('release-cut main() integration with bare remote', { timeout: 90_000 },
               throw new Error('fatal: RPC failed; HTTP 502');
             }
             if (pushFailed && command === 'git' && args[0] === 'ls-remote') {
-              const localHead = git(worktree, ['rev-parse', 'HEAD']).trim();
-              return `${localHead}\trefs/heads/master\n`;
+              const initialTree = git(worktree, ['rev-parse', `${initialHead}^{tree}`]).trim();
+              remoteAdvanceSha = git(worktree, [
+                'commit-tree',
+                initialTree,
+                '-p',
+                initialHead,
+                '-m',
+                'concurrent remote master update',
+              ]).trim();
+              git(worktree, ['push', 'origin', `${remoteAdvanceSha}:refs/heads/master`]);
+              return execFileSync(command, args, options);
             }
             return execFileSync(command, args, options);
           },
@@ -1606,11 +1636,13 @@ describe('release-cut main() integration with bare remote', { timeout: 90_000 },
       ).toThrow(/Remote release state is indeterminate .* preserved local release commit and tag/);
 
       const localHead = git(worktree, ['rev-parse', 'HEAD']).trim();
+      expect(remoteAdvanceSha).not.toBeNull();
       expect(localHead).not.toBe(initialHead);
       expect(git(worktree, ['rev-parse', 'refs/heads/master']).trim()).toBe(localHead);
       expect(git(worktree, ['cat-file', '-t', 'refs/tags/v0.5.0']).trim()).toBe('tag');
       expect(git(worktree, ['rev-parse', 'refs/tags/v0.5.0^{commit}']).trim()).toBe(localHead);
-      expect(git(remoteDir, ['rev-parse', 'refs/heads/master']).trim()).toBe(initialHead);
+      expect(git(remoteDir, ['rev-parse', 'refs/heads/master']).trim()).toBe(remoteAdvanceSha);
+      expect(git(remoteDir, ['tag', '-l', 'v0.5.0']).trim()).toBe('');
       expect(git(worktree, ['status', '--porcelain']).trim()).toBe('');
     }
   });
