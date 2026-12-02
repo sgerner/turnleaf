@@ -221,7 +221,8 @@ vi.mock('../github/releases', async (importOriginal) => {
   };
 });
 
-vi.mock('epubjs', () => ({
+vi.mock('epubjs', async (importOriginal) => ({
+  ...(await importOriginal()),
   default: vi.fn(() => {
     const sections = [{ href: 'chapter-1.xhtml', index: 0 }];
     const rendition = {
