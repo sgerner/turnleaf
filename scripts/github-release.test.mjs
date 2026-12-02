@@ -22,6 +22,7 @@ function makeRelease({
   assets = [
     { name: 'app-release.apk', size: 4096, state: 'uploaded' },
     { name: 'app-release.apk.sha256', size: 85, state: 'uploaded' },
+    { name: 'app-release.apk.intoto.jsonl', size: 1536, state: 'uploaded' },
   ],
 } = {}) {
   return {
@@ -74,16 +75,19 @@ describe('GitHub release deduplication and draft staging', () => {
   function createPayloadDir({
     apkContent = 'signed-apk-binary-payload',
     shaContent = '0123456789abcdef  app-release.apk\n',
+    bundleContent = '{"mediaType":"application/vnd.dev.sigstore.bundle.v0.3+json"}\n',
     notesContent = `- Ship release improvements\n\nTested revision: \`${TESTED_REVISION}\`\n`,
   } = {}) {
     const payloadDir = createTempDir();
     writeFileSync(join(payloadDir, 'app-release.apk'), apkContent);
     writeFileSync(join(payloadDir, 'app-release.apk.sha256'), shaContent);
+    writeFileSync(join(payloadDir, 'app-release.apk.intoto.jsonl'), bundleContent);
     writeFileSync(join(payloadDir, 'turnleaf-release-notes.md'), notesContent);
     return {
       payloadDir,
       apkSize: Buffer.byteLength(apkContent),
       shaSize: Buffer.byteLength(shaContent),
+      bundleSize: Buffer.byteLength(bundleContent),
     };
   }
 
@@ -175,35 +179,50 @@ describe('GitHub release deduplication and draft staging', () => {
     expect(readFileSync(secondOutput, 'utf8')).toBe('already_released=true\n');
   });
 
-  it('treats published releases missing either required asset or with zero-byte sizes as incomplete', async () => {
+  it('treats published releases missing any required asset or with zero-byte sizes as incomplete', async () => {
     const incompleteCases = [
       makeRelease({ tagName: 'v0.3.5+1', assets: [] }),
       makeRelease({
         tagName: 'v0.3.5+2',
-        assets: [{ name: 'app-release.apk', size: 4096, state: 'uploaded' }],
+        assets: [
+          { name: 'app-release.apk', size: 4096, state: 'uploaded' },
+          { name: 'app-release.apk.sha256', size: 85, state: 'uploaded' },
+        ],
       }),
       makeRelease({
         tagName: 'v0.3.5+3',
-        assets: [{ name: 'app-release.apk.sha256', size: 85, state: 'uploaded' }],
+        assets: [
+          { name: 'app-release.apk', size: 4096, state: 'uploaded' },
+          { name: 'app-release.apk.intoto.jsonl', size: 1536, state: 'uploaded' },
+        ],
       }),
       makeRelease({
         tagName: 'v0.3.5+4',
         assets: [
-          { name: 'app-release.apk', size: 0, state: 'uploaded' },
           { name: 'app-release.apk.sha256', size: 85, state: 'uploaded' },
+          { name: 'app-release.apk.intoto.jsonl', size: 1536, state: 'uploaded' },
         ],
       }),
       makeRelease({
         tagName: 'v0.3.5+5',
         assets: [
-          { name: 'app-release.apk', size: 4096, state: 'starter' },
+          { name: 'app-release.apk', size: 4096, state: 'uploaded' },
           { name: 'app-release.apk.sha256', size: 85, state: 'uploaded' },
+          { name: 'app-release.apk.intoto.jsonl', size: 0, state: 'uploaded' },
         ],
       }),
-      makeRelease({ tagName: 'v0.3.5+6', prerelease: true }),
+      makeRelease({
+        tagName: 'v0.3.5+6',
+        assets: [
+          { name: 'app-release.apk', size: 4096, state: 'uploaded' },
+          { name: 'app-release.apk.sha256', size: 85, state: 'uploaded' },
+          { name: 'app-release.apk.intoto.jsonl', size: 1536, state: 'starter' },
+        ],
+      }),
+      makeRelease({ tagName: 'v0.3.5+7', prerelease: true }),
     ];
 
-    for (const candidate of incompleteCases.slice(0, 5)) {
+    for (const candidate of incompleteCases.slice(0, 6)) {
       expect(hasCompleteReleaseAssets(candidate)).toBe(false);
     }
 
@@ -225,10 +244,32 @@ describe('GitHub release deduplication and draft staging', () => {
 
     expect(preflight.alreadyReleased).toBe(false);
     expect(readFileSync(githubOutput, 'utf8')).toBe('already_released=false\n');
+
+    const missingBundleDir = createTempDir();
+    writeFileSync(join(missingBundleDir, 'app-release.apk'), 'signed-apk');
+    writeFileSync(join(missingBundleDir, 'app-release.apk.sha256'), '0123  app-release.apk\n');
+    writeFileSync(
+      join(missingBundleDir, 'turnleaf-release-notes.md'),
+      `## Changes\n\nTested revision: \`${TESTED_REVISION}\`\n`,
+    );
+
+    await expect(
+      runPublish({
+        env: {
+          GITHUB_REPOSITORY: 'sgerner/turnleaf',
+          RELEASE_TAG: 'v0.3.5+282',
+          VERSION_BASE: '0.3.5',
+          TESTED_REVISION,
+        },
+        payloadDir: missingBundleDir,
+        spawnImpl,
+        log: () => {},
+      }),
+    ).rejects.toThrow(/app-release\.apk\.intoto\.jsonl/);
   });
 
   it('stages a new draft, uploads with --clobber, verifies byte sizes, and promotes to latest', async () => {
-    const { payloadDir, apkSize, shaSize } = createPayloadDir();
+    const { payloadDir, apkSize, shaSize, bundleSize } = createPayloadDir();
     let releaseListCalls = 0;
 
     const { calls, spawnImpl } = createFakeSpawn((_command, args) => {
@@ -245,6 +286,7 @@ describe('GitHub release deduplication and draft staging', () => {
               assets: [
                 { name: 'app-release.apk', size: apkSize, state: 'uploaded' },
                 { name: 'app-release.apk.sha256', size: shaSize, state: 'uploaded' },
+                { name: 'app-release.apk.intoto.jsonl', size: bundleSize, state: 'uploaded' },
               ],
             }),
           ]),
@@ -291,6 +333,7 @@ describe('GitHub release deduplication and draft staging', () => {
         'v0.3.5+77',
         join(payloadDir, 'app-release.apk'),
         join(payloadDir, 'app-release.apk.sha256'),
+        join(payloadDir, 'app-release.apk.intoto.jsonl'),
         '--clobber',
         '--repo',
         'sgerner/turnleaf',
@@ -302,7 +345,7 @@ describe('GitHub release deduplication and draft staging', () => {
   });
 
   it('reuses an existing draft for the same tag and overwrites partial assets via --clobber', async () => {
-    const { payloadDir, apkSize, shaSize } = createPayloadDir();
+    const { payloadDir, apkSize, shaSize, bundleSize } = createPayloadDir();
     let releaseListCalls = 0;
 
     const { calls, spawnImpl } = createFakeSpawn((_command, args) => {
@@ -327,6 +370,7 @@ describe('GitHub release deduplication and draft staging', () => {
               assets: [
                 { name: 'app-release.apk', size: apkSize, state: 'uploaded' },
                 { name: 'app-release.apk.sha256', size: shaSize, state: 'uploaded' },
+                { name: 'app-release.apk.intoto.jsonl', size: bundleSize, state: 'uploaded' },
               ],
             }),
           ]),
@@ -377,7 +421,7 @@ describe('GitHub release deduplication and draft staging', () => {
   });
 
   it('repairs an incomplete release matching the tested revision and rejects mismatched published tags', async () => {
-    const { payloadDir, apkSize, shaSize } = createPayloadDir();
+    const { payloadDir, apkSize, shaSize, bundleSize } = createPayloadDir();
     let repairListCalls = 0;
 
     const repairRun = createFakeSpawn((_command, args) => {
@@ -389,7 +433,10 @@ describe('GitHub release deduplication and draft staging', () => {
               makeRelease({
                 tagName: 'v0.3.5+79',
                 draft: false,
-                assets: [],
+                assets: [
+                  { name: 'app-release.apk', size: apkSize, state: 'uploaded' },
+                  { name: 'app-release.apk.sha256', size: shaSize, state: 'uploaded' },
+                ],
               }),
             ]),
           };
@@ -402,6 +449,7 @@ describe('GitHub release deduplication and draft staging', () => {
               assets: [
                 { name: 'app-release.apk', size: apkSize, state: 'uploaded' },
                 { name: 'app-release.apk.sha256', size: shaSize, state: 'uploaded' },
+                { name: 'app-release.apk.intoto.jsonl', size: bundleSize, state: 'uploaded' },
               ],
             }),
           ]),
@@ -460,7 +508,7 @@ describe('GitHub release deduplication and draft staging', () => {
   });
 
   it('keeps the release in draft when asset upload fails, remote sizes mismatch, or master advances', async () => {
-    const { payloadDir, apkSize, shaSize } = createPayloadDir();
+    const { payloadDir, apkSize, shaSize, bundleSize } = createPayloadDir();
 
     // 1. Asset upload failure
     const uploadFailure = createFakeSpawn((_command, args) => {
@@ -500,8 +548,9 @@ describe('GitHub release deduplication and draft staging', () => {
               tagName: 'v0.3.5+81',
               draft: true,
               assets: [
-                { name: 'app-release.apk', size: apkSize - 1, state: 'uploaded' },
+                { name: 'app-release.apk', size: apkSize, state: 'uploaded' },
                 { name: 'app-release.apk.sha256', size: shaSize, state: 'uploaded' },
+                { name: 'app-release.apk.intoto.jsonl', size: bundleSize - 1, state: 'uploaded' },
               ],
             }),
           ]),
@@ -539,6 +588,7 @@ describe('GitHub release deduplication and draft staging', () => {
               assets: [
                 { name: 'app-release.apk', size: apkSize, state: 'uploaded' },
                 { name: 'app-release.apk.sha256', size: shaSize, state: 'uploaded' },
+                { name: 'app-release.apk.intoto.jsonl', size: bundleSize, state: 'uploaded' },
               ],
             }),
           ]),
