@@ -177,13 +177,72 @@ describe('reading notes backup and restore helpers', () => {
           author: 'Frank Herbert',
           series: 'Dune Chronicles',
           bookmarks: [sampleBookmark],
-          annotations: [sampleAnnotation],
+          annotations: [
+            {
+              ...sampleAnnotation,
+              chapter: 'Book One: Dune',
+              href: 'Text/ch1.xhtml',
+              percentage: 0.42,
+            },
+          ],
         },
       ],
       '2026-03-05T00:00:00.000Z',
     );
     expect(libraryMd).toContain('# Turnleaf Reading Notes');
     expect(libraryMd).toContain('## Dune');
+    expect(libraryMd).toContain('#### Book One: Dune · 42% · 2026-03-02T12:00:00.000Z');
+  });
+
+  it('preserves chapter location metadata and non-empty notes when merging older backups', () => {
+    const legacyBackup = serializeReadingNotesBackup(
+      [
+        {
+          bookId: 'primary:1:10',
+          title: 'Dune',
+          author: 'Frank Herbert',
+          series: null,
+          bookmarks: [],
+          annotations: [
+            {
+              id: 'ann-legacy',
+              cfi: 'epubcfi(/6/4!/4/8)',
+              excerpt: 'Fear is the mind-killer.',
+              note: '',
+              createdAt: '2026-03-01T08:00:00.000Z',
+            },
+          ],
+        },
+      ],
+      '2026-03-03T00:00:00.000Z',
+    );
+
+    const existing = new Map<string, string>([
+      [
+        annotationsPreferenceKey('primary:1:10'),
+        JSON.stringify([
+          {
+            ...sampleAnnotation,
+            chapter: 'Book One: Dune',
+            href: 'Text/ch1.xhtml',
+            percentage: 0.42,
+          },
+        ]),
+      ],
+    ]);
+
+    const { updates } = buildRestorePreferencesUpdate(
+      parseReadingNotesBackup(legacyBackup),
+      existing,
+    );
+    expect(JSON.parse(updates.get(annotationsPreferenceKey('primary:1:10')) ?? '[]')).toEqual([
+      {
+        ...sampleAnnotation,
+        chapter: 'Book One: Dune',
+        href: 'Text/ch1.xhtml',
+        percentage: 0.42,
+      },
+    ]);
   });
 
   it('falls back to clipboard and readonly text when Directory.Documents writes fail', async () => {

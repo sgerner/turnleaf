@@ -1,7 +1,13 @@
 import { Capacitor } from '@capacitor/core';
 import { Directory, Encoding, Filesystem } from '@capacitor/filesystem';
 import { t } from '../i18n/index.svelte';
-import { parseAnnotations, type StoredAnnotation } from './annotation-storage';
+import {
+  clampAnnotationPercentage,
+  normalizeAnnotationLocationMetadata,
+  parseAnnotations,
+  type AnnotationLocationMetadata,
+  type StoredAnnotation,
+} from './annotation-storage';
 import { parseBookmarks, type StoredReaderLocation } from './bookmarks';
 
 export const BOOKMARKS_PREFERENCE_PREFIX = 'readerBookmarks:';
@@ -175,6 +181,16 @@ export function collectLibraryReadingNotes(
   return items.sort((a, b) => a.title.localeCompare(b.title) || a.bookId.localeCompare(b.bookId));
 }
 
+function formatAnnotationBackupHeading(annotation: StoredAnnotation): string {
+  const details: string[] = [];
+  if (annotation.chapter) details.push(annotation.chapter);
+  if (typeof annotation.percentage === 'number' && Number.isFinite(annotation.percentage)) {
+    details.push(`${Math.round(clampAnnotationPercentage(annotation.percentage) * 100)}%`);
+  }
+  details.push(annotation.createdAt);
+  return details.join(' · ');
+}
+
 export function bookReadingNotesMarkdown(
   title: string,
   bookmarks: readonly StoredReaderLocation[],
@@ -200,7 +216,7 @@ export function bookReadingNotesMarkdown(
     lines.push('## Highlights and notes', '');
     for (const annotation of annotations) {
       lines.push(
-        `### ${annotation.createdAt}`,
+        `### ${formatAnnotationBackupHeading(annotation)}`,
         '',
         `> ${annotation.excerpt.replaceAll('\n', ' ')}`,
         '',
@@ -259,7 +275,7 @@ export function readingNotesBackupMarkdown(
       lines.push('### Highlights and notes', '');
       for (const annotation of book.annotations) {
         lines.push(
-          `#### ${annotation.createdAt}`,
+          `#### ${formatAnnotationBackupHeading(annotation)}`,
           '',
           `> ${annotation.excerpt.replaceAll('\n', ' ')}`,
           '',
@@ -371,7 +387,31 @@ export function mergeAnnotations(
 ): StoredAnnotation[] {
   const byCfi = new Map<string, StoredAnnotation>();
   for (const item of existing) byCfi.set(item.cfi, item);
-  for (const item of incoming) byCfi.set(item.cfi, item);
+  for (const item of incoming) {
+    const prev = byCfi.get(item.cfi);
+    if (!prev) {
+      byCfi.set(item.cfi, item);
+      continue;
+    }
+    const prevHasNote = prev.note.trim().length > 0;
+    const itemHasNote = item.note.trim().length > 0;
+    const incomingNewerOrEqual = item.createdAt >= prev.createdAt;
+    const primary = incomingNewerOrEqual ? item : prev;
+    const secondary = incomingNewerOrEqual ? prev : item;
+    const note = itemHasNote && prevHasNote ? primary.note : itemHasNote ? item.note : prev.note;
+    const mergedMeta: AnnotationLocationMetadata = {
+      ...normalizeAnnotationLocationMetadata(secondary),
+      ...normalizeAnnotationLocationMetadata(primary),
+    };
+    byCfi.set(item.cfi, {
+      id: primary.id,
+      cfi: primary.cfi,
+      excerpt: primary.excerpt,
+      note,
+      createdAt: primary.createdAt,
+      ...mergedMeta,
+    });
+  }
   return [...byCfi.values()].sort((a, b) => a.createdAt.localeCompare(b.createdAt));
 }
 
