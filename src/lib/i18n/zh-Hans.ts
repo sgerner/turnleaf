@@ -490,12 +490,12 @@ export const zhHans: PartialMessages = {
   'reader.search.failed': '无法完成搜索。',
   'reader.search.resultUnavailable': '当前 EPUB 中已无法找到该搜索结果。',
   'reader.search.findAll': '全部结果',
+  'reader.search.continueResults': '继续显示结果',
   'reader.search.allResultsAriaLabel': '显示全部搜索结果',
   'reader.search.scanningProgress': '正在搜索第 {current} / {total} 章…',
   'reader.search.scanningProgressWithMatches':
     '正在搜索第 {current} / {total} 章（已找到 {count} 处）…',
-  'reader.search.limitWarning':
-    '仅显示前 {max} 个匹配项。请缩小搜索范围，或使用“下一个”和“上一个”逐处查看所有匹配。',
+  'reader.search.limitWarning': '每批最多显示 {max} 个匹配项。继续加载更多结果，或缩小搜索范围。',
   'reader.search.matchBarAriaLabel': '搜索匹配导航',
   'reader.search.previousMatch': '上一个',
   'reader.search.previousMatchAriaLabel': '上一个搜索匹配',

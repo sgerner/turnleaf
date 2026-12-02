@@ -535,12 +535,13 @@ export const en = {
   'reader.search.resultUnavailable':
     'This search result is no longer available in the current EPUB.',
   'reader.search.findAll': 'All results',
+  'reader.search.continueResults': 'Continue results',
   'reader.search.allResultsAriaLabel': 'Show all search results',
   'reader.search.scanningProgress': 'Searching chapter {current} of {total}…',
   'reader.search.scanningProgressWithMatches':
     'Searching chapter {current} of {total} ({count} found)…',
   'reader.search.limitWarning':
-    'Showing the first {max} matches. Refine your search or use Next and Previous to step through every occurrence.',
+    'Showing up to {max} matches at a time. Continue to load more results, or refine your search.',
   'reader.search.matchBarAriaLabel': 'Search match navigation',
   'reader.search.previousMatch': 'Previous',
   'reader.search.previousMatchAriaLabel': 'Previous search match',

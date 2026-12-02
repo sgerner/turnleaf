@@ -547,12 +547,13 @@ export const es: PartialMessages = {
   'reader.search.resultUnavailable':
     'Este resultado de búsqueda ya no está disponible en el EPUB actual.',
   'reader.search.findAll': 'Todos los resultados',
+  'reader.search.continueResults': 'Continuar resultados',
   'reader.search.allResultsAriaLabel': 'Mostrar todos los resultados de búsqueda',
   'reader.search.scanningProgress': 'Buscando en el capítulo {current} de {total}…',
   'reader.search.scanningProgressWithMatches':
     'Buscando en el capítulo {current} de {total} ({count} encontrados)…',
   'reader.search.limitWarning':
-    'Se muestran las primeras {max} coincidencias. Afina la búsqueda o usa Siguiente y Anterior para recorrer cada aparición.',
+    'Se muestran hasta {max} coincidencias por lote. Continúa para cargar más resultados o afina la búsqueda.',
   'reader.search.matchBarAriaLabel': 'Navegación de coincidencias de búsqueda',
   'reader.search.previousMatch': 'Anterior',
   'reader.search.previousMatchAriaLabel': 'Coincidencia de búsqueda anterior',
