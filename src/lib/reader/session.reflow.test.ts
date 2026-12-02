@@ -1498,7 +1498,7 @@ describe('ReaderSession concurrent inset resize, in-place column reflow, large-f
         ?.contentDocument?.getElementById('epubjs-inserted-css-turnleaf') as
         HTMLStyleElement | null | undefined;
       expect(style?.textContent).toContain('font-size: 28px !important;');
-      expect(style?.sheet?.cssRules).toHaveLength(16);
+      expect(style?.sheet?.cssRules).toHaveLength(17);
       expect(relocations.length).toBeGreaterThan(relocationsBeforeAppearance);
       expect(relocations.at(-1)?.loc.pageCount).toBeGreaterThan(25);
     });
