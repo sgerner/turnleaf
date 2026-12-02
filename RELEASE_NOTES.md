@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- chore(deps): override transitive tar for npm audit and test startup focus
 - fix: gate browser requests, cancel stale sync probes, and scope modal focus
 - Preserve keyboard focus across view switches, conditional controls, and modals, and serialize progress flushes and native connectivity transitions across offline and unvalidated LAN reconnects.
 - fix: keep diagnostics disclosure target mounted when collapsed

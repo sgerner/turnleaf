@@ -740,6 +740,9 @@ describe('App.svelte static ambient glows and reader unmount behavior', () => {
       await vi.waitFor(() => {
         expect(findResetButton()).not.toBeNull();
       });
+      const startupErrorHeading = target.querySelector<HTMLElement>('main h1')!;
+      expect(startupErrorHeading.textContent?.trim()).toBe('Unable to open Turnleaf');
+      expect(document.activeElement).toBe(startupErrorHeading);
 
       findResetButton()?.click();
       flushSync();
