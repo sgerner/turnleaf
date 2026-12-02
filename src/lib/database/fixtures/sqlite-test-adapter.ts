@@ -14,6 +14,7 @@ export interface SqliteTestConnectionState {
   onTransactionTask?: ((index: number) => void | Promise<void>) | null;
   beforeOpenDatabase?: (() => void | Promise<void>) | null;
   onQuery?: ((statement: string, values: unknown[]) => void | Promise<void>) | null;
+  strictReceiver?: boolean;
 }
 
 function splitStatements(statements: string): string[] {
@@ -25,6 +26,8 @@ function splitStatements(statements: string): string[] {
 }
 
 export function createSqliteTestAdapter(target: DatabaseSync | SqliteTestConnectionState) {
+  const enforceStrictReceiver =
+    target instanceof DatabaseSync ? false : (target.strictReceiver ?? true);
   const state: SqliteTestConnectionState =
     target instanceof DatabaseSync
       ? {
@@ -35,7 +38,7 @@ export function createSqliteTestAdapter(target: DatabaseSync | SqliteTestConnect
       : target;
 
   function assertReceiver(receiver: unknown): void {
-    if (receiver !== adapter) {
+    if (receiver == null || (enforceStrictReceiver && receiver !== adapter)) {
       throw new TypeError('SQLiteDBConnection method called with unbound receiver');
     }
   }
