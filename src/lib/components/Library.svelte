@@ -84,6 +84,7 @@
     GRID_GAP_PX,
     GRID_ROW_GAP_PX,
     LIST_ROW_GAP_PX,
+    readTypographyMetrics,
     resultsContainerHeight,
     rowHeightFor,
     type LibraryViewMode,
@@ -618,13 +619,9 @@
   }
 
   function refreshTypographyMetrics(): void {
-    if (typeof document !== 'undefined' && typeof getComputedStyle === 'function') {
-      const rootStyle = getComputedStyle(document.documentElement);
-      const parsedFontPx = Number.parseFloat(rootStyle.fontSize);
-      cachedRootFontPx = Number.isFinite(parsedFontPx) && parsedFontPx > 0 ? parsedFontPx : 16;
-      const parsedScaling = Number.parseFloat(rootStyle.getPropertyValue('--text-scaling'));
-      cachedTextScaling = Number.isFinite(parsedScaling) && parsedScaling > 0 ? parsedScaling : 1;
-    }
+    const metrics = readTypographyMetrics();
+    cachedRootFontPx = metrics.rootFontPx;
+    cachedTextScaling = metrics.textScaling;
     typographyMetricsDirty = false;
   }
 
