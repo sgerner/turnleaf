@@ -1,8 +1,10 @@
+import { spawnSync } from 'node:child_process';
 import { EventEmitter } from 'node:events';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { PassThrough } from 'node:stream';
+import { fileURLToPath } from 'node:url';
 import { describe, expect, it, vi } from 'vitest';
 import {
   buildXcodeSimulatorArgs,
@@ -16,6 +18,9 @@ import {
   verifyBuiltSimulatorApp,
 } from './ios-simulator-build.mjs';
 import {
+  IOS_CAP_SYNC_TIMEOUT_MS,
+  IOS_WEB_BUILD_TIMEOUT_MS,
+  LOCKSTEP_CAPACITOR_PACKAGES,
   canReuseWebBuild,
   computeIosCacheKeys,
   computeIosIntermediatesCacheKeys,
@@ -30,6 +35,8 @@ import {
   validateIosManifests,
   validatePackageResolved,
 } from './ios-sync.mjs';
+
+const projectRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 
 const samplePrivacyManifest = `<?xml version="1.0" encoding="UTF-8"?>
 <plist version="1.0">
@@ -146,11 +153,334 @@ describe('iOS sync and manifest validation', () => {
   });
 
   it('validates the checked-in repository iOS manifests', () => {
+    expect(LOCKSTEP_CAPACITOR_PACKAGES).toEqual([
+      '@capacitor/core',
+      '@capacitor/cli',
+      '@capacitor/android',
+      '@capacitor/ios',
+    ]);
     const state = readIosManifestState();
+    expect(Object.keys(state)).toEqual([
+      'packageVersion',
+      'capacitorIosVersion',
+      'capacitorDeclaredVersions',
+      'capacitorInstalledVersions',
+      'expectedAppId',
+      'iosPlugins',
+      'pluginResolutionErrors',
+      'packageSwiftPath',
+      'packageSwiftContent',
+      'pbxprojPath',
+      'pbxprojContent',
+      'infoPlistContent',
+      'privacyManifestExists',
+      'privacyManifestContent',
+      'packageResolvedPath',
+      'packageResolvedExists',
+      'packageResolvedContent',
+      'localPackageManifests',
+    ]);
     expect(state.packageResolvedExists).toBe(true);
-    expect(state.localPackageManifests.length).toBe(7);
+    expect(state.localPackageManifests).toHaveLength(7);
+    for (const manifest of state.localPackageManifests) {
+      expect(Object.keys(manifest)).toEqual(['name', 'path', 'relativePath', 'exists', 'content']);
+    }
+    expect(state.capacitorDeclaredVersions).toEqual({
+      '@capacitor/core': '^8.6.3',
+      '@capacitor/cli': '^8.6.3',
+      '@capacitor/android': '^8.6.3',
+      '@capacitor/ios': '^8.6.3',
+    });
+    expect(state.capacitorInstalledVersions).toEqual({
+      '@capacitor/core': '8.6.3',
+      '@capacitor/cli': '8.6.3',
+      '@capacitor/android': '8.6.3',
+      '@capacitor/ios': '8.6.3',
+    });
     const validation = validateIosManifests(state);
     expect(validation).toEqual({ ok: true, errors: [] });
+  });
+
+  it('rejects Capacitor declared range skew, installed version skew, and stale node_modules versions', () => {
+    const state = readIosManifestState();
+
+    const declaredSkew = validateIosManifests({
+      ...state,
+      capacitorDeclaredVersions: {
+        '@capacitor/core': '^8.6.2',
+        '@capacitor/cli': '^8.6.3',
+        '@capacitor/android': '^8.6.3',
+        '@capacitor/ios': '^8.6.2',
+      },
+    });
+    expect(declaredSkew.ok).toBe(false);
+    expect(declaredSkew.errors).toEqual([
+      'package.json must declare matching version ranges across @capacitor/core, @capacitor/cli, @capacitor/android, @capacitor/ios (found @capacitor/core@^8.6.2, @capacitor/cli@^8.6.3, @capacitor/android@^8.6.3, @capacitor/ios@^8.6.2).',
+    ]);
+
+    const installedSkew = validateIosManifests({
+      ...state,
+      capacitorIosVersion: '8.6.2',
+      capacitorInstalledVersions: {
+        '@capacitor/core': '8.6.2',
+        '@capacitor/cli': '8.6.3',
+        '@capacitor/android': '8.6.3',
+        '@capacitor/ios': '8.6.2',
+      },
+    });
+    expect(installedSkew.ok).toBe(false);
+    expect(installedSkew.errors).toEqual([
+      'Installed Capacitor packages must resolve to the same version across @capacitor/core, @capacitor/cli, @capacitor/android, @capacitor/ios (found @capacitor/core@8.6.2, @capacitor/cli@8.6.3, @capacitor/android@8.6.3, @capacitor/ios@8.6.2).',
+      'ios/App/CapApp-SPM/Package.swift pins capacitor-swift-pm to 8.6.3, expected 8.6.2 from @capacitor/ios.',
+    ]);
+
+    const staleInstalled = validateIosManifests({
+      ...state,
+      packageSwiftContent: state.packageSwiftContent.replace('8.6.3', '8.6.2'),
+      packageResolvedExists: undefined,
+      packageResolvedContent: undefined,
+      capacitorIosVersion: '8.6.2',
+      capacitorDeclaredVersions: {
+        '@capacitor/core': '^8.6.3',
+        '@capacitor/cli': '^8.6.3',
+        '@capacitor/android': '^8.6.3',
+        '@capacitor/ios': '^8.6.3',
+      },
+      capacitorInstalledVersions: {
+        '@capacitor/core': '8.6.2',
+        '@capacitor/cli': '8.6.2',
+        '@capacitor/android': '8.6.2',
+        '@capacitor/ios': '8.6.2',
+      },
+    });
+    expect(staleInstalled.ok).toBe(false);
+    expect(staleInstalled.errors).toEqual([
+      'Installed @capacitor/core@8.6.2 in node_modules does not satisfy declared range ^8.6.3 in package.json. Run `npm ci`.',
+      'Installed @capacitor/cli@8.6.2 in node_modules does not satisfy declared range ^8.6.3 in package.json. Run `npm ci`.',
+      'Installed @capacitor/android@8.6.2 in node_modules does not satisfy declared range ^8.6.3 in package.json. Run `npm ci`.',
+      'Installed @capacitor/ios@8.6.2 in node_modules does not satisfy declared range ^8.6.3 in package.json. Run `npm ci`.',
+    ]);
+
+    const tempRepo = mkdtempSync(join(tmpdir(), 'turnleaf-cap-skew-'));
+    try {
+      for (const pkg of ['core', 'cli', 'android', 'ios']) {
+        mkdirSync(join(tempRepo, 'node_modules', '@capacitor', pkg), { recursive: true });
+      }
+      mkdirSync(join(tempRepo, 'ios', 'App', 'CapApp-SPM'), { recursive: true });
+      mkdirSync(join(tempRepo, 'ios', 'App', 'App.xcodeproj'), { recursive: true });
+      mkdirSync(join(tempRepo, 'ios', 'App', 'App'), { recursive: true });
+
+      writeFileSync(
+        join(tempRepo, 'package.json'),
+        JSON.stringify({
+          version: '0.4.1',
+          dependencies: { '@capacitor/core': '^8.6.2' },
+          devDependencies: {
+            '@capacitor/android': '^8.6.3',
+            '@capacitor/cli': '^8.6.3',
+            '@capacitor/ios': '^8.6.3',
+          },
+        }),
+      );
+      writeFileSync(
+        join(tempRepo, 'capacitor.config.ts'),
+        "export default { appId: 'app.turnleaf.reader' };\n",
+      );
+      for (const [pkg, ver] of [
+        ['core', '8.6.2'],
+        ['cli', '8.6.3'],
+        ['android', '8.6.3'],
+        ['ios', '8.6.3'],
+      ]) {
+        writeFileSync(
+          join(tempRepo, 'node_modules', '@capacitor', pkg, 'package.json'),
+          JSON.stringify({ version: ver }),
+        );
+      }
+      writeFileSync(
+        join(tempRepo, 'ios', 'App', 'CapApp-SPM', 'Package.swift'),
+        samplePackageSwift.replace('8.6.2', '8.6.3'),
+      );
+      writeFileSync(
+        join(tempRepo, 'ios', 'App', 'App.xcodeproj', 'project.pbxproj'),
+        samplePbxproj.replaceAll('0.3.5', '0.4.1'),
+      );
+      writeFileSync(join(tempRepo, 'ios', 'App', 'App', 'Info.plist'), state.infoPlistContent);
+      writeFileSync(
+        join(tempRepo, 'ios', 'App', 'App', 'PrivacyInfo.xcprivacy'),
+        state.privacyManifestContent,
+      );
+
+      const diskValidation = validateIosManifests({
+        ...readIosManifestState(tempRepo),
+        iosPlugins: undefined,
+        packageResolvedExists: undefined,
+        packageResolvedContent: undefined,
+        expectedAppId: undefined,
+      });
+      expect(diskValidation.ok).toBe(false);
+      expect(diskValidation.errors).toEqual([
+        'package.json must declare matching version ranges across @capacitor/core, @capacitor/cli, @capacitor/android, @capacitor/ios (found @capacitor/core@^8.6.2, @capacitor/cli@^8.6.3, @capacitor/android@^8.6.3, @capacitor/ios@^8.6.3).',
+        'Installed Capacitor packages must resolve to the same version across @capacitor/core, @capacitor/cli, @capacitor/android, @capacitor/ios (found @capacitor/core@8.6.2, @capacitor/cli@8.6.3, @capacitor/android@8.6.3, @capacitor/ios@8.6.3).',
+      ]);
+    } finally {
+      rmSync(tempRepo, { recursive: true, force: true });
+    }
+  });
+
+  it('fails when any resolved plugin package or product is removed from Package.swift', () => {
+    const state = readIosManifestState();
+    expect(state.iosPlugins.length).toBeGreaterThanOrEqual(7);
+
+    for (const plugin of state.iosPlugins) {
+      const withoutPackage = validateIosManifests({
+        ...state,
+        packageSwiftContent: state.packageSwiftContent.replace(
+          new RegExp(`^.*\\.package\\(name:\\s*"${plugin.packageName}".*$\\n?`, 'm'),
+          '',
+        ),
+      });
+      expect(withoutPackage.ok).toBe(false);
+      expect(withoutPackage.errors.join('\n')).toContain(plugin.packageName);
+
+      const withoutProduct = validateIosManifests({
+        ...state,
+        packageSwiftContent: state.packageSwiftContent.replace(
+          new RegExp(`^.*\\.product\\(name:\\s*"${plugin.productName}".*$\\n?`, 'm'),
+          '',
+        ),
+      });
+      expect(withoutProduct.ok).toBe(false);
+      expect(withoutProduct.errors.join('\n')).toContain(plugin.productName);
+    }
+  });
+
+  it('rejects unexpected SPM plugins, commented-out plugins, and mismatched package paths', () => {
+    const state = readIosManifestState();
+    const commentedOut = state.packageSwiftContent.replace(
+      '.package(name: "CapacitorApp"',
+      '// .package(name: "CapacitorApp"',
+    );
+    const commentedResult = validateIosManifests({
+      ...state,
+      packageSwiftContent: commentedOut,
+    });
+    expect(commentedResult.ok).toBe(false);
+    expect(commentedResult.errors.join('\n')).toContain(
+      'missing Swift package "CapacitorApp" for plugin "@capacitor/app"',
+    );
+
+    const wrongPath = state.packageSwiftContent.replace(
+      'path: "../../../node_modules/@capacitor/app"',
+      'path: "../../../node_modules/@capacitor/wrong-path"',
+    );
+    const wrongPathResult = validateIosManifests({
+      ...state,
+      packageSwiftContent: wrongPath,
+    });
+    expect(wrongPathResult.ok).toBe(false);
+    expect(wrongPathResult.errors.join('\n')).toContain('maps Swift package "CapacitorApp"');
+
+    const extraPlugin = state.packageSwiftContent.replace(
+      '.package(name: "CapacitorStatusBar", path: "../../../node_modules/@capacitor/status-bar")',
+      '.package(name: "CapacitorStatusBar", path: "../../../node_modules/@capacitor/status-bar"),\n        .package(name: "CapacitorCamera", path: "../../../node_modules/@capacitor/camera")',
+    );
+    const extraResult = validateIosManifests({
+      ...state,
+      packageSwiftContent: extraPlugin,
+      checkPathsOnDisk: false,
+    });
+    expect(extraResult.ok).toBe(false);
+    expect(extraResult.errors.join('\n')).toContain(
+      'declares unexpected Swift package "CapacitorCamera"',
+    );
+  });
+
+  it('rejects malformed XML and missing bundle/privacy keys in Info.plist and PrivacyInfo.xcprivacy', () => {
+    const state = readIosManifestState();
+
+    const malformedInfo = validateIosManifests({
+      ...state,
+      infoPlistContent: state.infoPlistContent.replace('</dict>', '<unclosed></dict>'),
+    });
+    expect(malformedInfo.ok).toBe(false);
+    expect(malformedInfo.errors.join('\n')).toContain(
+      'ios/App/App/Info.plist contains malformed XML',
+    );
+
+    const malformedPrivacy = validateIosManifests({
+      ...state,
+      privacyManifestContent: state.privacyManifestContent.replace('<false/>', '<false></true>'),
+    });
+    expect(malformedPrivacy.ok).toBe(false);
+    expect(malformedPrivacy.errors.join('\n')).toContain(
+      'ios/App/App/PrivacyInfo.xcprivacy contains malformed XML',
+    );
+
+    const missingBundleIdKey = validateIosManifests({
+      ...state,
+      infoPlistContent: state.infoPlistContent.replace(
+        /<key>CFBundleIdentifier<\/key>\s*<string>\$\(PRODUCT_BUNDLE_IDENTIFIER\)<\/string>/,
+        '',
+      ),
+    });
+    expect(missingBundleIdKey.ok).toBe(false);
+    expect(missingBundleIdKey.errors).toContain(
+      'ios/App/App/Info.plist must set CFBundleIdentifier to $(PRODUCT_BUNDLE_IDENTIFIER).',
+    );
+  });
+
+  it('rejects PRODUCT_BUNDLE_IDENTIFIER drift against capacitor.config.ts appId', () => {
+    const state = readIosManifestState();
+    const driftedReleaseOnly = state.pbxprojContent.replace(
+      'PRODUCT_BUNDLE_IDENTIFIER = app.turnleaf.reader;',
+      'PRODUCT_BUNDLE_IDENTIFIER = com.example.drifted;',
+    );
+    const result = validateIosManifests({
+      ...state,
+      pbxprojContent: driftedReleaseOnly,
+    });
+    expect(result.ok).toBe(false);
+    expect(result.errors).toContain(
+      'ios/App/App.xcodeproj/project.pbxproj PRODUCT_BUNDLE_IDENTIFIER (com.example.drifted, app.turnleaf.reader) does not match capacitor.config.ts appId app.turnleaf.reader.',
+    );
+  });
+
+  it('bounds web build and Capacitor iOS sync child commands with timeoutMs', async () => {
+    const runSpy = vi.fn().mockResolvedValue(undefined);
+    await syncIosProject({
+      check: true,
+      env: {},
+      execFileSyncImpl: () => '',
+      run: runSpy,
+    });
+
+    expect(runSpy).toHaveBeenCalledTimes(2);
+    expect(runSpy.mock.calls[0][1]).toEqual(['run', 'build']);
+    expect(runSpy.mock.calls[0][2]).toMatchObject({
+      label: 'npm run build',
+      timeoutMs: IOS_WEB_BUILD_TIMEOUT_MS,
+    });
+    expect(runSpy.mock.calls[1][1]).toEqual(['exec', '--', 'cap', 'sync', 'ios']);
+    expect(runSpy.mock.calls[1][2]).toMatchObject({
+      label: 'cap sync ios',
+      timeoutMs: IOS_CAP_SYNC_TIMEOUT_MS,
+    });
+
+    const reuseRunSpy = vi.fn().mockResolvedValue(undefined);
+    await syncIosProject({
+      check: true,
+      env: { TURNLEAF_REUSE_WEB_BUILD: 'true' },
+      execFileSyncImpl: () => '',
+      run: reuseRunSpy,
+    });
+
+    expect(reuseRunSpy).toHaveBeenCalledTimes(1);
+    expect(reuseRunSpy.mock.calls[0][1]).toEqual(['exec', '--', 'cap', 'sync', 'ios']);
+    expect(reuseRunSpy.mock.calls[0][2]).toMatchObject({
+      label: 'cap sync ios',
+      timeoutMs: IOS_CAP_SYNC_TIMEOUT_MS,
+    });
   });
 
   it('validates Package.resolved pins against CapApp-SPM and plugin manifests', () => {
@@ -683,6 +1013,84 @@ let package = Package(
     expect(repoKeys.spmKey).toMatch(/^[0-9a-f]{64}$/);
     expect(repoKeys.xcodeKey).toMatch(/^[0-9a-f]{64}$/);
     expect(repoKeys.intermediatesKey).toMatch(/^[0-9a-f]{64}$/);
+  });
+
+  it('computes --cache-keys from CLI before npm ci when node_modules is absent', () => {
+    const tempRoot = mkdtempSync(join(tmpdir(), 'turnleaf-ios-cache-keys-'));
+    try {
+      mkdirSync(join(tempRoot, 'scripts'), { recursive: true });
+      mkdirSync(join(tempRoot, 'ios', 'App', 'CapApp-SPM'), { recursive: true });
+      mkdirSync(
+        join(
+          tempRoot,
+          'ios',
+          'App',
+          'App.xcodeproj',
+          'project.xcworkspace',
+          'xcshareddata',
+          'swiftpm',
+        ),
+        { recursive: true },
+      );
+      mkdirSync(join(tempRoot, 'ios', 'App', 'App'), { recursive: true });
+
+      for (const relPath of [
+        'scripts/ios-sync.mjs',
+        'scripts/capacitor-plugins.mjs',
+        'scripts/run-command.mjs',
+        'ios/App/CapApp-SPM/Package.swift',
+        'ios/App/App.xcodeproj/project.pbxproj',
+        'ios/App/App.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved',
+        'ios/debug.xcconfig',
+        'ios/App/App/AppDelegate.swift',
+        'package-lock.json',
+      ]) {
+        copyFileSync(join(projectRoot, relPath), join(tempRoot, relPath));
+      }
+
+      const spmOnlyRun = spawnSync(
+        process.execPath,
+        [join(tempRoot, 'scripts', 'ios-sync.mjs'), '--cache-keys', '--spm-only'],
+        { cwd: tempRoot, encoding: 'utf8' },
+      );
+      expect(spmOnlyRun.status).toBe(0);
+      expect(spmOnlyRun.stdout).toMatch(/^spm_key=[0-9a-f]{64}\n$/);
+
+      const fullRun = spawnSync(
+        process.execPath,
+        [join(tempRoot, 'scripts', 'ios-sync.mjs'), '--cache-keys'],
+        {
+          cwd: tempRoot,
+          encoding: 'utf8',
+          env: { ...process.env, TURNLEAF_XCODE_VERSION: 'Xcode 16.2\nBuild version 16C5032a' },
+        },
+      );
+      expect(fullRun.status).toBe(0);
+      expect(fullRun.stdout).toMatch(
+        /^spm_key=[0-9a-f]{64}\nxcode_key=[0-9a-f]{64}\nintermediates_key=[0-9a-f]{64}\n$/,
+      );
+    } finally {
+      rmSync(tempRoot, { recursive: true, force: true });
+    }
+  });
+
+  it('keeps iOS Swift sources free of deprecated @UIApplicationMain and MPVolumeView.showsRouteButton APIs', () => {
+    const appDelegateSource = readFileSync(
+      join(projectRoot, 'ios', 'App', 'App', 'AppDelegate.swift'),
+      'utf8',
+    );
+    const bridgeViewControllerSource = readFileSync(
+      join(projectRoot, 'ios', 'App', 'App', 'TurnleafBridgeViewController.swift'),
+      'utf8',
+    );
+
+    expect(appDelegateSource).toMatch(/(?:^|\r?\n)@main\r?\nclass AppDelegate:/);
+    expect(appDelegateSource).not.toContain('@UIApplicationMain');
+    expect(appDelegateSource).not.toContain('showsRouteButton');
+
+    expect(bridgeViewControllerSource).toContain('showsVolumeSlider = true');
+    expect(bridgeViewControllerSource).not.toContain('@UIApplicationMain');
+    expect(bridgeViewControllerSource).not.toContain('showsRouteButton');
   });
 });
 

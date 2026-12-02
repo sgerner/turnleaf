@@ -46,6 +46,8 @@ vi.mock('../downloads/native-download', () => ({
   EPUB_DOWNLOAD_ENDPOINT: '/api/Download/chapter',
   EpubTransferError: class EpubTransferError extends Error {},
   bookDownloadPath: (bookId: string) => `books/${bookId.replaceAll(':', '-')}.epub`,
+  isServerBookDownloadPath: (path: string, serverId: string) =>
+    path.startsWith(`books/${serverId.replaceAll(':', '-')}-`),
   cacheCover: vi.fn(async () => 'cover'),
   clearCoverCache: vi.fn(async () => {}),
   clearDownloadedBooks: vi.fn(async () => {}),
@@ -209,7 +211,7 @@ async function mountLibrary() {
       onModeChange: vi.fn(),
       onApiKeyChange: vi.fn(),
       onServerDeleted: vi.fn(),
-      onChangeServerAddress: vi.fn(),
+      onServerChange: vi.fn(),
     },
   });
   mountedInstances.push(instance);
@@ -389,83 +391,5 @@ describe('Library single-book getBookById recovery paths', () => {
     expect(getBookByIdSpy).toHaveBeenCalledWith(bookAlpha.id, { includeDescription: false });
     expect(getBooksSpy).not.toHaveBeenCalled();
     expect(deleteDownloadedEpubMock).not.toHaveBeenCalled();
-  });
-
-  it('persists a final navigated CFI flushed by ReaderSession.destroy() when closing the reader via Back', async () => {
-    const actualDb = await vi.importActual<typeof DatabaseModule>('../database/database');
-    await actualDb.reconcileBooks(server.id, [bookAlpha]);
-
-    let capturedOnLocation:
-      | ((
-          location: {
-            cfi: string;
-            xpath: string | null;
-            href: string;
-            percentage: number;
-            spineIndex: number;
-            pageIndex: number;
-            pageCount: number;
-          },
-          origin: 'link' | 'navigation' | 'restore',
-        ) => void)
-      | null = null;
-
-    openSessionMock.mockImplementationOnce(
-      async (
-        _target: HTMLElement,
-        _cfi: string | null,
-        _xpath: string | null,
-        _percentage: number | null,
-        _appearance: unknown,
-        onLocation: typeof capturedOnLocation,
-      ) => {
-        capturedOnLocation = onLocation;
-      },
-    );
-    destroySessionMock.mockImplementationOnce(() => {
-      capturedOnLocation?.(
-        {
-          cfi: 'epubcfi(/6/4!/4/2/1:0)',
-          xpath: '/body/DocFragment[2]/body/p[1]',
-          href: 'text/chapter2.xhtml',
-          percentage: 0.5,
-          spineIndex: 1,
-          pageIndex: 0,
-          pageCount: 2,
-        },
-        'navigation',
-      );
-    });
-
-    const { target } = await mountLibrary();
-    await waitForCondition(
-      () => target.querySelectorAll<HTMLButtonElement>('[data-book-open]').length === 1,
-    );
-
-    target.querySelector<HTMLButtonElement>('[data-book-open]')!.click();
-    await waitForCondition(() => openSessionMock.mock.calls.length === 1);
-    await waitForCondition(() =>
-      Boolean(target.querySelector<HTMLButtonElement>('.reader-top-reveal')),
-    );
-    target.querySelector<HTMLButtonElement>('.reader-top-reveal')!.click();
-    await waitForCondition(() =>
-      Boolean(target.querySelector<HTMLButtonElement>('[aria-label="Back to library"]')),
-    );
-
-    target.querySelector<HTMLButtonElement>('[aria-label="Back to library"]')!.click();
-    await waitForCondition(() => destroySessionMock.mock.calls.length === 1);
-    await waitForCondition(
-      async () => (await actualDb.getReadingState(bookAlpha.id))?.cfi === 'epubcfi(/6/4!/4/2/1:0)',
-    );
-
-    const savedState = await actualDb.getReadingState(bookAlpha.id);
-    expect(savedState).toEqual(
-      expect.objectContaining({
-        cfi: 'epubcfi(/6/4!/4/2/1:0)',
-        xpath: '/body/DocFragment[2]/body/p[1]',
-        percentage: 0.5,
-        pendingSync: true,
-      }),
-    );
   });
 });

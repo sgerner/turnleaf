@@ -11,12 +11,23 @@ import {
 import { homedir } from 'node:os';
 import { basename, dirname, join, posix, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import {
+  parseXmlPlist,
+  resolveInstalledCapacitorPlugins,
+  stripCodeComments,
+} from './capacitor-plugins.mjs';
 import { runCommand } from './run-command.mjs';
 
 const scriptDirectory = dirname(fileURLToPath(import.meta.url));
-export const projectRoot = dirname(scriptDirectory);
-export const PACKAGE_RESOLVED_RELATIVE_PATH =
+const projectRoot = dirname(scriptDirectory);
+const PACKAGE_RESOLVED_RELATIVE_PATH =
   'ios/App/App.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved';
+export const LOCKSTEP_CAPACITOR_PACKAGES = [
+  '@capacitor/core',
+  '@capacitor/cli',
+  '@capacitor/android',
+  '@capacitor/ios',
+];
 
 const LOWERCASE_SHA_PATTERN = /^[0-9a-f]{40}$/;
 const SEMVER_PATTERN =
@@ -26,7 +37,7 @@ export function canReuseWebBuild(environment = process.env) {
   return environment.TURNLEAF_REUSE_WEB_BUILD === 'true';
 }
 
-export function computeSwiftPackageIdentity(location) {
+function computeSwiftPackageIdentity(location) {
   const cleaned = String(location ?? '')
     .trim()
     .replace(/[?#].*$/, '')
@@ -36,7 +47,7 @@ export function computeSwiftPackageIdentity(location) {
   return lastSegment.replace(/\.git$/i, '').toLowerCase();
 }
 
-export function normalizeSwiftPackageUrl(location) {
+function normalizeSwiftPackageUrl(location) {
   return String(location ?? '')
     .trim()
     .replace(/[?#].*$/, '')
@@ -83,7 +94,7 @@ function comparePrereleaseIdentifiers(leftIds, rightIds) {
   return 0;
 }
 
-export function compareSemver(leftVersion, rightVersion) {
+function compareSemver(leftVersion, rightVersion) {
   const left = typeof leftVersion === 'string' ? parseSemver(leftVersion) : leftVersion;
   const right = typeof rightVersion === 'string' ? parseSemver(rightVersion) : rightVersion;
   if (!left || !right) {
@@ -100,7 +111,7 @@ export function compareSemver(leftVersion, rightVersion) {
   return comparePrereleaseIdentifiers(left.prerelease, right.prerelease);
 }
 
-export function versionSatisfiesRequirement(versionString, requirement) {
+function versionSatisfiesRequirement(versionString, requirement) {
   const version = parseSemver(versionString);
   if (!version || !requirement) {
     return false;
@@ -316,7 +327,7 @@ function parseRemoteRequirement(remainder, sourceLabel) {
   };
 }
 
-export function parseSwiftPackageManifest(manifestContent, sourceLabel = 'Package.swift') {
+function parseSwiftPackageManifest(manifestContent, sourceLabel = 'Package.swift') {
   const localPackages = [];
   const remotePackages = [];
 
@@ -351,7 +362,7 @@ export function parseSwiftPackageManifest(manifestContent, sourceLabel = 'Packag
   };
 }
 
-export function collectSwiftPackageRequirements(packageSwiftContent, localPackageManifests = []) {
+function collectSwiftPackageRequirements(packageSwiftContent, localPackageManifests = []) {
   const errors = [];
   const packages = new Map();
   const rootLabel = 'ios/App/CapApp-SPM/Package.swift';
@@ -743,7 +754,7 @@ export function resolvePackageResolvedPins({
   };
 }
 
-export function extractPbxprojSection(pbxprojContent, sectionName) {
+function extractPbxprojSection(pbxprojContent, sectionName) {
   const beginMarker = `/* Begin ${sectionName} section */`;
   const endMarker = `/* End ${sectionName} section */`;
   const start = pbxprojContent.indexOf(beginMarker);
@@ -774,29 +785,255 @@ export function syncMarketingVersion(pbxprojContent, expectedVersion) {
   };
 }
 
+function validatePackageSwiftPlugins({
+  strippedPackageSwift,
+  iosPlugins,
+  packageSwiftPath,
+  checkPathsOnDisk,
+  errors,
+}) {
+  const localPackageMatches = Array.from(
+    strippedPackageSwift.matchAll(
+      /\.package\(\s*name:\s*"([^"]+)"\s*,\s*path:\s*"([^"]+)"(?:\s*,[^)]*)?\)/g,
+    ),
+  );
+  const declaredPackages = new Map();
+  for (const match of localPackageMatches) {
+    const [, pkgName, pkgPath] = match;
+    if (declaredPackages.has(pkgName)) {
+      errors.push(
+        `ios/App/CapApp-SPM/Package.swift declares duplicate Swift package "${pkgName}".`,
+      );
+    }
+    declaredPackages.set(pkgName, pkgPath);
+  }
+
+  for (const plugin of iosPlugins) {
+    if (!declaredPackages.has(plugin.packageName)) {
+      errors.push(
+        `ios/App/CapApp-SPM/Package.swift is missing Swift package "${plugin.packageName}" for plugin "${plugin.id}".`,
+      );
+      continue;
+    }
+
+    const declaredPath = declaredPackages.get(plugin.packageName);
+    if (plugin.packagePath && declaredPath !== plugin.packagePath) {
+      errors.push(
+        `ios/App/CapApp-SPM/Package.swift maps Swift package "${plugin.packageName}" to "${declaredPath}", expected "${plugin.packagePath}".`,
+      );
+    }
+
+    if (checkPathsOnDisk && packageSwiftPath) {
+      const resolvedPath = resolve(dirname(packageSwiftPath), declaredPath);
+      if (!existsSync(resolvedPath)) {
+        errors.push(
+          `ios/App/CapApp-SPM/Package.swift references missing package directory "${declaredPath}" for "${plugin.packageName}".`,
+        );
+      }
+    }
+  }
+
+  const expectedPackageNames = new Set(iosPlugins.map((plugin) => plugin.packageName));
+  for (const declaredName of declaredPackages.keys()) {
+    if (!expectedPackageNames.has(declaredName)) {
+      errors.push(
+        `ios/App/CapApp-SPM/Package.swift declares unexpected Swift package "${declaredName}" not present in installed Capacitor plugins.`,
+      );
+    }
+  }
+
+  const productMatches = Array.from(
+    strippedPackageSwift.matchAll(
+      /\.product\(\s*name:\s*"([^"]+)"\s*,\s*package:\s*"([^"]+)"(?:\s*,[^)]*)?\)/g,
+    ),
+  );
+  const declaredProducts = new Map();
+  for (const match of productMatches) {
+    const [, productName, packageName] = match;
+    const key = `${productName}@${packageName}`;
+    if (declaredProducts.has(key)) {
+      errors.push(
+        `ios/App/CapApp-SPM/Package.swift target CapApp-SPM declares duplicate product "${productName}" (package "${packageName}").`,
+      );
+    }
+    declaredProducts.set(key, { productName, packageName });
+  }
+
+  const expectedProducts = [
+    { productName: 'Capacitor', packageName: 'capacitor-swift-pm', label: '@capacitor/ios' },
+    { productName: 'Cordova', packageName: 'capacitor-swift-pm', label: '@capacitor/ios' },
+    ...iosPlugins.map((plugin) => ({
+      productName: plugin.productName,
+      packageName: plugin.packageName,
+      label: plugin.id,
+    })),
+  ];
+
+  const expectedProductKeys = new Set();
+  for (const expected of expectedProducts) {
+    const key = `${expected.productName}@${expected.packageName}`;
+    expectedProductKeys.add(key);
+    if (!declaredProducts.has(key)) {
+      errors.push(
+        `ios/App/CapApp-SPM/Package.swift target CapApp-SPM is missing product "${expected.productName}" from package "${expected.packageName}" (${expected.label}).`,
+      );
+    }
+  }
+
+  for (const [key, entry] of declaredProducts) {
+    if (!expectedProductKeys.has(key)) {
+      errors.push(
+        `ios/App/CapApp-SPM/Package.swift target CapApp-SPM declares unexpected product "${entry.productName}" (package "${entry.packageName}").`,
+      );
+    }
+  }
+}
+
+function parseDeclaredNpmRequirement(rawRange) {
+  const trimmed = typeof rawRange === 'string' ? rawRange.trim() : '';
+  if (!trimmed) {
+    return null;
+  }
+  if (trimmed.startsWith('^')) {
+    const lower = trimmed.slice(1).trim();
+    const parsed = parseSemver(lower);
+    if (!parsed || parsed.major === 0) {
+      return null;
+    }
+    return { kind: 'upToNextMajor', lower };
+  }
+  if (trimmed.startsWith('~')) {
+    const lower = trimmed.slice(1).trim();
+    if (!parseSemver(lower)) {
+      return null;
+    }
+    return { kind: 'upToNextMinor', lower };
+  }
+  if (parseSemver(trimmed)) {
+    return { kind: 'exact', version: trimmed };
+  }
+  return null;
+}
+
+function validateCapacitorLockstep({
+  capacitorDeclaredVersions,
+  capacitorInstalledVersions,
+  errors,
+}) {
+  const normalizeVersionEntry = (record, pkgName) => {
+    const value = record?.[pkgName];
+    return typeof value === 'string' && value.trim() !== '' ? value.trim() : null;
+  };
+
+  if (capacitorDeclaredVersions !== undefined) {
+    const declaredEntries = LOCKSTEP_CAPACITOR_PACKAGES.map((pkgName) => [
+      pkgName,
+      normalizeVersionEntry(capacitorDeclaredVersions, pkgName),
+    ]);
+    const presentDeclared = declaredEntries
+      .map(([, range]) => range)
+      .filter((range) => range !== null);
+    const uniqueDeclared = new Set(presentDeclared);
+
+    if (presentDeclared.length !== LOCKSTEP_CAPACITOR_PACKAGES.length || uniqueDeclared.size > 1) {
+      const summary = declaredEntries
+        .map(([pkgName, range]) => `${pkgName}@${range ?? 'missing'}`)
+        .join(', ');
+      errors.push(
+        `package.json must declare matching version ranges across ${LOCKSTEP_CAPACITOR_PACKAGES.join(', ')} (found ${summary}).`,
+      );
+    }
+  }
+
+  if (capacitorInstalledVersions !== undefined) {
+    const installedEntries = LOCKSTEP_CAPACITOR_PACKAGES.map((pkgName) => [
+      pkgName,
+      normalizeVersionEntry(capacitorInstalledVersions, pkgName),
+    ]);
+    const presentInstalled = installedEntries
+      .map(([, version]) => version)
+      .filter((version) => version !== null);
+    const uniqueInstalled = new Set(presentInstalled);
+
+    if (
+      presentInstalled.length !== LOCKSTEP_CAPACITOR_PACKAGES.length ||
+      uniqueInstalled.size > 1
+    ) {
+      const summary = installedEntries
+        .map(([pkgName, version]) => `${pkgName}@${version ?? 'missing'}`)
+        .join(', ');
+      errors.push(
+        `Installed Capacitor packages must resolve to the same version across ${LOCKSTEP_CAPACITOR_PACKAGES.join(', ')} (found ${summary}).`,
+      );
+    } else if (capacitorDeclaredVersions !== undefined) {
+      for (const [pkgName, installedVersion] of installedEntries) {
+        const declaredRange = normalizeVersionEntry(capacitorDeclaredVersions, pkgName);
+        const requirement = parseDeclaredNpmRequirement(declaredRange);
+        if (
+          installedVersion &&
+          requirement &&
+          !versionSatisfiesRequirement(installedVersion, requirement)
+        ) {
+          errors.push(
+            `Installed ${pkgName}@${installedVersion} in node_modules does not satisfy declared range ${declaredRange} in package.json. Run \`npm ci\`.`,
+          );
+        }
+      }
+    }
+  }
+}
+
 export function validateIosManifests({
   packageVersion,
   capacitorIosVersion,
+  capacitorDeclaredVersions,
+  capacitorInstalledVersions,
+  packageSwiftPath,
   packageSwiftContent,
   pbxprojContent,
   infoPlistContent,
   privacyManifestExists,
   privacyManifestContent = '',
+  expectedAppId,
+  iosPlugins,
+  pluginResolutionErrors = [],
+  checkPathsOnDisk = Boolean(packageSwiftPath),
   packageResolvedExists,
   packageResolvedContent,
   localPackageManifests = [],
 }) {
-  const errors = [];
+  const errors = [...pluginResolutionErrors];
+  validateCapacitorLockstep({
+    capacitorDeclaredVersions,
+    capacitorInstalledVersions,
+    errors,
+  });
+
+  const strippedPackageSwift = stripCodeComments(packageSwiftContent);
+  const expectedCapacitorIosVersion =
+    capacitorIosVersion !== undefined
+      ? capacitorIosVersion
+      : (capacitorInstalledVersions?.['@capacitor/ios'] ?? null);
 
   const spmMatch =
     /\.package\(\s*url:\s*"https:\/\/github\.com\/ionic-team\/capacitor-swift-pm\.git",\s*exact:\s*"([^"]+)"\s*\)/.exec(
-      packageSwiftContent,
+      strippedPackageSwift,
     );
   const pinnedSpmVersion = spmMatch?.[1] ?? null;
-  if (pinnedSpmVersion !== capacitorIosVersion) {
+  if (pinnedSpmVersion !== expectedCapacitorIosVersion) {
     errors.push(
-      `ios/App/CapApp-SPM/Package.swift pins capacitor-swift-pm to ${pinnedSpmVersion ?? 'missing'}, expected ${capacitorIosVersion} from @capacitor/ios.`,
+      `ios/App/CapApp-SPM/Package.swift pins capacitor-swift-pm to ${pinnedSpmVersion ?? 'missing'}, expected ${expectedCapacitorIosVersion} from @capacitor/ios.`,
     );
+  }
+
+  if (Array.isArray(iosPlugins)) {
+    validatePackageSwiftPlugins({
+      strippedPackageSwift,
+      iosPlugins,
+      packageSwiftPath,
+      checkPathsOnDisk,
+      errors,
+    });
   }
 
   if (packageResolvedExists !== undefined || packageResolvedContent !== undefined) {
@@ -822,25 +1059,90 @@ export function validateIosManifests({
     );
   }
 
-  if (
-    !/<key>CFBundleShortVersionString<\/key>\s*<string>\$\(MARKETING_VERSION\)<\/string>/.test(
-      infoPlistContent,
-    )
-  ) {
-    errors.push(
-      'ios/App/App/Info.plist must set CFBundleShortVersionString to $(MARKETING_VERSION).',
+  if (expectedAppId !== undefined) {
+    const bundleIdentifiers = Array.from(
+      pbxprojContent.matchAll(/^\s*PRODUCT_BUNDLE_IDENTIFIER = ([^;]+);$/gm),
+      (match) => match[1].trim().replace(/^"(.*)"$/, '$1'),
     );
+    if (
+      !expectedAppId ||
+      bundleIdentifiers.length < 2 ||
+      bundleIdentifiers.some((bundleId) => bundleId !== expectedAppId)
+    ) {
+      errors.push(
+        `ios/App/App.xcodeproj/project.pbxproj PRODUCT_BUNDLE_IDENTIFIER (${bundleIdentifiers.join(', ') || 'missing'}) does not match capacitor.config.ts appId ${expectedAppId || 'missing'}.`,
+      );
+    }
+  }
+
+  const infoPlistParsed = parseXmlPlist(infoPlistContent, 'ios/App/App/Info.plist');
+  if (!infoPlistParsed.ok) {
+    errors.push(infoPlistParsed.error);
+  } else {
+    if (
+      infoPlistParsed.fieldTypes.CFBundleShortVersionString !== 'string' ||
+      infoPlistParsed.dict.CFBundleShortVersionString !== '$(MARKETING_VERSION)'
+    ) {
+      errors.push(
+        'ios/App/App/Info.plist must set CFBundleShortVersionString to $(MARKETING_VERSION).',
+      );
+    }
+
+    if (expectedAppId !== undefined) {
+      const bundleIdentifierValue = infoPlistParsed.dict.CFBundleIdentifier;
+      if (
+        infoPlistParsed.fieldTypes.CFBundleIdentifier !== 'string' ||
+        (bundleIdentifierValue !== '$(PRODUCT_BUNDLE_IDENTIFIER)' &&
+          bundleIdentifierValue !== expectedAppId)
+      ) {
+        errors.push(
+          'ios/App/App/Info.plist must set CFBundleIdentifier to $(PRODUCT_BUNDLE_IDENTIFIER).',
+        );
+      }
+
+      const requiredNonEmptyStrings = [
+        'CFBundleDisplayName',
+        'CFBundleExecutable',
+        'CFBundleName',
+        'CFBundleVersion',
+      ];
+      for (const keyName of requiredNonEmptyStrings) {
+        if (
+          infoPlistParsed.fieldTypes[keyName] !== 'string' ||
+          infoPlistParsed.dict[keyName].trim() === ''
+        ) {
+          errors.push(`ios/App/App/Info.plist is missing required string key ${keyName}.`);
+        }
+      }
+
+      if (
+        infoPlistParsed.fieldTypes.CFBundlePackageType !== 'string' ||
+        infoPlistParsed.dict.CFBundlePackageType !== 'APPL'
+      ) {
+        errors.push('ios/App/App/Info.plist must set CFBundlePackageType to APPL.');
+      }
+    }
   }
 
   if (!privacyManifestExists) {
     errors.push('Missing privacy manifest at ios/App/App/PrivacyInfo.xcprivacy.');
-  } else if (
-    !privacyManifestContent.includes('<key>NSPrivacyAccessedAPITypes</key>') ||
-    !privacyManifestContent.includes('<key>NSPrivacyTracking</key>')
-  ) {
-    errors.push(
-      'ios/App/App/PrivacyInfo.xcprivacy is missing required Apple privacy manifest keys.',
+  } else {
+    const privacyParsed = parseXmlPlist(
+      privacyManifestContent,
+      'ios/App/App/PrivacyInfo.xcprivacy',
     );
+    if (!privacyParsed.ok) {
+      errors.push(privacyParsed.error);
+    } else if (
+      privacyParsed.fieldTypes.NSPrivacyAccessedAPITypes !== 'array' ||
+      privacyParsed.fieldTypes.NSPrivacyTracking !== 'boolean' ||
+      (expectedAppId !== undefined &&
+        privacyParsed.fieldTypes.NSPrivacyCollectedDataTypes !== 'array')
+    ) {
+      errors.push(
+        'ios/App/App/PrivacyInfo.xcprivacy is missing required Apple privacy manifest keys.',
+      );
+    }
   }
 
   const fileReferenceSection = extractPbxprojSection(pbxprojContent, 'PBXFileReference');
@@ -906,7 +1208,6 @@ function readLocalPackageManifests(rootDir, packageSwiftPath, packageSwiftConten
           ? localPkg.path
           : relative(dirname(packageSwiftPath), resolvedDir).replaceAll('\\', '/'),
         relativePath: relative(rootDir, childManifestPath).replaceAll('\\', '/'),
-        manifestPath: childManifestPath,
         exists,
         content: childContent,
       });
@@ -923,9 +1224,63 @@ function readLocalPackageManifests(rootDir, packageSwiftPath, packageSwiftConten
 
 export function readIosManifestState(rootDir = projectRoot) {
   const packageJson = JSON.parse(readFileSync(join(rootDir, 'package.json'), 'utf8'));
-  const capacitorIosJson = JSON.parse(
-    readFileSync(join(rootDir, 'node_modules', '@capacitor', 'ios', 'package.json'), 'utf8'),
-  );
+  const hasCapacitorConfig =
+    existsSync(join(rootDir, 'capacitor.config.ts')) ||
+    existsSync(join(rootDir, 'capacitor.config.json'));
+  const hasPackageDependencies =
+    packageJson.dependencies !== undefined || packageJson.devDependencies !== undefined;
+  const resolvedPlugins =
+    hasCapacitorConfig || hasPackageDependencies ? resolveInstalledCapacitorPlugins(rootDir) : null;
+
+  const capacitorIosPkgPath = join(rootDir, 'node_modules', '@capacitor', 'ios', 'package.json');
+  const pluginResolutionErrors = resolvedPlugins ? [...resolvedPlugins.errors] : [];
+  let capacitorDeclaredVersions;
+  let capacitorInstalledVersions;
+
+  if (hasPackageDependencies) {
+    capacitorDeclaredVersions = {};
+    capacitorInstalledVersions = {};
+
+    for (const pkgName of LOCKSTEP_CAPACITOR_PACKAGES) {
+      const depSpec = packageJson.dependencies?.[pkgName];
+      const devDepSpec = packageJson.devDependencies?.[pkgName];
+      if (
+        typeof depSpec === 'string' &&
+        typeof devDepSpec === 'string' &&
+        depSpec.trim() !== devDepSpec.trim()
+      ) {
+        pluginResolutionErrors.push(
+          `package.json declares conflicting version ranges for "${pkgName}" across dependencies (${depSpec.trim()}) and devDependencies (${devDepSpec.trim()}).`,
+        );
+      }
+      const declaredSpec = depSpec ?? devDepSpec;
+      capacitorDeclaredVersions[pkgName] =
+        typeof declaredSpec === 'string' && declaredSpec.trim() !== '' ? declaredSpec.trim() : null;
+
+      const pkgJsonPath = join(rootDir, 'node_modules', ...pkgName.split('/'), 'package.json');
+      if (existsSync(pkgJsonPath)) {
+        const installedVersion = JSON.parse(readFileSync(pkgJsonPath, 'utf8')).version;
+        capacitorInstalledVersions[pkgName] =
+          typeof installedVersion === 'string' && installedVersion.trim() !== ''
+            ? installedVersion.trim()
+            : null;
+      } else {
+        capacitorInstalledVersions[pkgName] = null;
+      }
+    }
+  }
+
+  let capacitorIosVersion = capacitorInstalledVersions?.['@capacitor/ios'] ?? null;
+  if (capacitorIosVersion === null) {
+    if (existsSync(capacitorIosPkgPath)) {
+      capacitorIosVersion = JSON.parse(readFileSync(capacitorIosPkgPath, 'utf8')).version;
+    } else {
+      pluginResolutionErrors.push(
+        'Dependency "@capacitor/ios" is missing from node_modules. Run `npm ci`.',
+      );
+    }
+  }
+
   const packageSwiftPath = join(rootDir, 'ios', 'App', 'CapApp-SPM', 'Package.swift');
   const packageSwiftContent = readFileSync(packageSwiftPath, 'utf8');
   const pbxprojPath = join(rootDir, 'ios', 'App', 'App.xcodeproj', 'project.pbxproj');
@@ -950,15 +1305,18 @@ export function readIosManifestState(rootDir = projectRoot) {
   );
 
   return {
-    packageVersion: packageJson.version,
-    capacitorIosVersion: capacitorIosJson.version,
+    packageVersion: resolvedPlugins ? resolvedPlugins.packageVersion : packageJson.version,
+    capacitorIosVersion,
+    capacitorDeclaredVersions,
+    capacitorInstalledVersions,
+    expectedAppId: resolvedPlugins ? resolvedPlugins.appId : undefined,
+    iosPlugins: resolvedPlugins ? resolvedPlugins.iosPlugins : undefined,
+    pluginResolutionErrors,
     packageSwiftPath,
     packageSwiftContent,
     pbxprojPath,
     pbxprojContent: readFileSync(pbxprojPath, 'utf8'),
-    infoPlistPath,
     infoPlistContent: readFileSync(infoPlistPath, 'utf8'),
-    privacyManifestPath,
     privacyManifestExists,
     privacyManifestContent: privacyManifestExists ? readFileSync(privacyManifestPath, 'utf8') : '',
     packageResolvedPath,
@@ -968,7 +1326,7 @@ export function readIosManifestState(rootDir = projectRoot) {
   };
 }
 
-export function syncPackageResolved({
+function syncPackageResolved({
   rootDir = projectRoot,
   env = process.env,
   platform = process.platform,
@@ -982,7 +1340,7 @@ export function syncPackageResolved({
     packageResolvedContent: state.packageResolvedContent,
   });
   if (currentValidation.ok) {
-    return { updated: false, method: 'kept' };
+    return;
   }
 
   if (platform === 'darwin') {
@@ -1014,10 +1372,7 @@ export function syncPackageResolved({
         packageResolvedContent: afterXcodeState.packageResolvedContent,
       });
       if (afterXcodeValidation.ok) {
-        return {
-          updated: afterXcodeState.packageResolvedContent !== state.packageResolvedContent,
-          method: 'xcodebuild',
-        };
+        return;
       }
     } catch {
       // Fall back to git ls-remote tag resolution when xcodebuild is unavailable or cannot resolve.
@@ -1032,10 +1387,6 @@ export function syncPackageResolved({
   });
   mkdirSync(dirname(state.packageResolvedPath), { recursive: true });
   writeFileSync(state.packageResolvedPath, resolved.content);
-  return {
-    updated: resolved.content !== state.packageResolvedContent,
-    method: 'git-ls-remote',
-  };
 }
 
 const IOS_NPM_PACKAGE_NAME_PATTERN =
@@ -1136,7 +1487,7 @@ export function computeIosSpmCacheKey({
   );
 }
 
-export function readIosSwiftFiles(appDir = join(projectRoot, 'ios', 'App', 'App')) {
+function readIosSwiftFiles(appDir = join(projectRoot, 'ios', 'App', 'App')) {
   const files = [];
 
   const visit = (currentDir, relativePrefix = '') => {
@@ -1166,7 +1517,7 @@ export function readIosSwiftFiles(appDir = join(projectRoot, 'ios', 'App', 'App'
   return files;
 }
 
-export function readXcodeVersion(execFileSyncImpl = execFileSync) {
+function readXcodeVersion(execFileSyncImpl = execFileSync) {
   return execFileSyncImpl('xcodebuild', ['-version'], { encoding: 'utf8' }).trim();
 }
 
@@ -1266,7 +1617,7 @@ export function computeIosCacheKeys({
   };
 }
 
-export function verifyGitCleanIos({ cwd = projectRoot, execFileSyncImpl = execFileSync } = {}) {
+function verifyGitCleanIos({ cwd = projectRoot, execFileSyncImpl = execFileSync } = {}) {
   const status = execFileSyncImpl('git', ['status', '--porcelain', '--', 'ios'], {
     cwd,
     encoding: 'utf8',
@@ -1288,6 +1639,9 @@ export function verifyGitCleanIos({ cwd = projectRoot, execFileSyncImpl = execFi
   );
 }
 
+export const IOS_WEB_BUILD_TIMEOUT_MS = 300_000;
+export const IOS_CAP_SYNC_TIMEOUT_MS = 180_000;
+
 export async function syncIosProject({
   check = false,
   manifestsOnly = false,
@@ -1295,6 +1649,9 @@ export async function syncIosProject({
   rootDir = projectRoot,
   platform = process.platform,
   execFileSyncImpl = execFileSync,
+  run = runCommand,
+  webBuildTimeoutMs = IOS_WEB_BUILD_TIMEOUT_MS,
+  capSyncTimeoutMs = IOS_CAP_SYNC_TIMEOUT_MS,
 } = {}) {
   const npm = process.platform === 'win32' ? 'npm.cmd' : 'npm';
 
@@ -1309,9 +1666,19 @@ export async function syncIosProject({
 
   if (!manifestsOnly) {
     if (!canReuseWebBuild(env)) {
-      await runCommand(npm, ['run', 'build'], { cwd: rootDir, env });
+      await run(npm, ['run', 'build'], {
+        cwd: rootDir,
+        env,
+        label: 'npm run build',
+        timeoutMs: webBuildTimeoutMs,
+      });
     }
-    await runCommand(npm, ['exec', '--', 'cap', 'sync', 'ios'], { cwd: rootDir, env });
+    await run(npm, ['exec', '--', 'cap', 'sync', 'ios'], {
+      cwd: rootDir,
+      env,
+      label: 'cap sync ios',
+      timeoutMs: capSyncTimeoutMs,
+    });
   }
 
   if (!check) {
@@ -1333,7 +1700,7 @@ export async function syncIosProject({
   }
 }
 
-export async function main(args = process.argv.slice(2), { env = process.env } = {}) {
+async function main(args = process.argv.slice(2), { env = process.env } = {}) {
   const check = args.includes('--check');
   const manifestsOnly = args.includes('--manifests-only');
   const cacheKeys = args.includes('--cache-keys');
