@@ -8,7 +8,9 @@ import { flushSync, mount, unmount } from 'svelte';
 import type * as DatabaseModule from '../database/database';
 import type * as NativeDownloadModule from '../downloads/native-download';
 import type * as ThemesModule from '../themes/themes';
+import type { ReaderLocation } from '../reader/session';
 import { createLibraryFingerprint, serializeServerIdentityBinding } from '../kavita/connection';
+import { createStartupNetworkHandoff } from '../kavita/reachability';
 import {
   getBooks,
   getPendingSync,
@@ -30,6 +32,13 @@ import {
   probeNativeNetworkStatus,
   resetNativeNetworkTracker,
 } from '../native/network';
+
+let saveLocalProgressInterceptor:
+  | ((
+      original: typeof DatabaseModule.saveLocalProgress,
+      ...args: Parameters<typeof DatabaseModule.saveLocalProgress>
+    ) => Promise<void>)
+  | null = null;
 
 const nativeRuntime = vi.hoisted(() => ({
   enabled: false,
@@ -74,6 +83,11 @@ vi.mock('../database/database', async (importOriginal) => {
     wrapped[key] =
       typeof value === 'function' ? wrap(value as (...args: unknown[]) => unknown) : value;
   }
+  const wrappedSaveLocalProgress = wrap(actual.saveLocalProgress);
+  wrapped.saveLocalProgress = (...args: Parameters<typeof DatabaseModule.saveLocalProgress>) =>
+    saveLocalProgressInterceptor
+      ? saveLocalProgressInterceptor(wrappedSaveLocalProgress, ...args)
+      : wrappedSaveLocalProgress(...args);
   wrapped.getSyncStatus = async (serverId: string) => {
     await nativeRuntime.getSyncStatusGate?.();
     return (wrapped.getSyncStatusBase as typeof actual.getSyncStatus)(serverId);
@@ -81,6 +95,12 @@ vi.mock('../database/database', async (importOriginal) => {
   wrapped.getSyncStatusBase = wrap(actual.getSyncStatus);
   return wrapped;
 });
+
+let latestMockReaderProps: {
+  initialCfi: string | null;
+  onBack: () => void;
+  onRelocated: (location: ReaderLocation) => void;
+} | null = null;
 
 const networkListeners = new Set<
   (status: { connected: boolean; connectionType: string }) => void
@@ -153,6 +173,7 @@ vi.mock('../native/credentials', () => ({
 }));
 
 interface CapturedReaderProps {
+  initialCfi?: string | null;
   onBack: () => void;
   onRelocated?: (location: {
     cfi: string;
@@ -170,8 +191,20 @@ interface CapturedReaderProps {
 let latestReaderProps: CapturedReaderProps | null = null;
 
 vi.mock('./Reader.svelte', () => ({
-  default: function MockReader(anchor: Comment, props: CapturedReaderProps) {
+  default: function MockReader(
+    anchor: Comment,
+    props: CapturedReaderProps & {
+      initialCfi: string | null;
+      onRelocated: (location: ReaderLocation) => void;
+    },
+  ) {
+    const capturedMockProps = {
+      initialCfi: props.initialCfi,
+      onBack: props.onBack,
+      onRelocated: props.onRelocated,
+    };
     latestReaderProps = props;
+    latestMockReaderProps = capturedMockProps;
     const marker = document.createElement('div');
     marker.dataset.mockReader = 'true';
     anchor.before(marker);
@@ -179,6 +212,7 @@ vi.mock('./Reader.svelte', () => ({
       $destroy() {
         marker.remove();
         if (latestReaderProps === props) latestReaderProps = null;
+        if (latestMockReaderProps === capturedMockProps) latestMockReaderProps = null;
       },
     };
   },
@@ -350,6 +384,8 @@ beforeEach(async () => {
   networkConnected = true;
   Object.defineProperty(navigator, 'onLine', { configurable: true, value: true });
   resetNativeNetworkTracker();
+  saveLocalProgressInterceptor = null;
+  latestMockReaderProps = null;
   networkListeners.clear();
   appStateListeners.clear();
   vi.mocked(CapacitorHttp.request).mockReset();
@@ -828,6 +864,145 @@ describe('Library concurrent progress uploads and catalog refreshes', () => {
     for (const listener of networkListeners) listener({ connected: true, connectionType: 'wifi' });
     await new Promise((resolve) => setTimeout(resolve, 20));
     expect(progressSaveCount).toBe(0);
+  });
+
+  it('persists the final queued reader location through close and reopen, then ignores a stale reader after a connection switch', async () => {
+    networkConnected = false;
+    Object.defineProperty(navigator, 'onLine', { configurable: true, value: false });
+    const firstWriteStarted = deferred<void>();
+    const releaseFirstWrite = deferred<void>();
+    const persistedCfis: string[] = [];
+    saveLocalProgressInterceptor = async (original, book, cfi, xpath, percentage, spineIndex) => {
+      persistedCfis.push(cfi);
+      if (persistedCfis.length === 1) {
+        firstWriteStarted.resolve();
+        await releaseFirstWrite.promise;
+      }
+      await original(book, cfi, xpath, percentage, spineIndex);
+    };
+
+    const onServerChange = vi.fn();
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = new URL(String(input));
+      if (url.origin === 'https://replacement.example') {
+        if (url.pathname === '/api/Reader/progress') return new Response(null, { status: 204 });
+        if (url.pathname === '/api/Library/libraries') {
+          return jsonResponse([{ id: 1, name: 'Books', type: 2 }]);
+        }
+        if (url.pathname === '/api/Health') return jsonResponse({ version: '0.8.8' });
+        if (url.pathname === '/api/Series/v2') return jsonResponse([seriesListItem()]);
+        if (url.pathname === '/api/Series/series-detail') {
+          return jsonResponse(seriesDetailPayload());
+        }
+        if (url.pathname === '/api/Image/series-cover') {
+          return new Response(new Blob(['cover']), { status: 200 });
+        }
+      }
+      return jsonResponse({}, 401);
+    });
+
+    const { target } = await mountLibrary({ onServerChange });
+    await waitForCondition(() => Boolean(target.querySelector('[data-book-open]')));
+
+    target.querySelector<HTMLButtonElement>('[data-book-open]')!.click();
+    await waitForCondition(() => Boolean(latestMockReaderProps));
+    const firstReaderProps = latestMockReaderProps!;
+    latestMockReaderProps!.onRelocated({
+      cfi: 'epubcfi(/6/4!/4/4[ch2-p1]/1:0)',
+      xpath: '//body/DocFragment[2]/body/p[1]',
+      href: 'OEBPS/text/chapter2.xhtml',
+      percentage: 0.5,
+      spineIndex: 1,
+      pageIndex: 0,
+      pageCount: 7,
+    });
+    await firstWriteStarted.promise;
+    latestMockReaderProps!.onRelocated({
+      cfi: 'epubcfi(/6/4!/4/10[ch2-p4]/1:0)',
+      xpath: '//body/DocFragment[2]/body/p[4]',
+      href: 'OEBPS/text/chapter2.xhtml',
+      percentage: 0.5714,
+      spineIndex: 1,
+      pageIndex: 1,
+      pageCount: 7,
+    });
+    latestMockReaderProps!.onRelocated({
+      cfi: 'epubcfi(/6/4!/4/18[ch2-p8]/1:0)',
+      xpath: '//body/DocFragment[2]/body/p[8]',
+      href: 'OEBPS/text/chapter2.xhtml',
+      percentage: 0.6428,
+      spineIndex: 1,
+      pageIndex: 2,
+      pageCount: 7,
+    });
+
+    latestMockReaderProps!.onBack();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(target.querySelector('[data-mock-reader="true"]')).not.toBeNull();
+    releaseFirstWrite.resolve();
+    await waitForCondition(() => target.querySelector('[data-mock-reader="true"]') === null);
+
+    const finalCfi = 'epubcfi(/6/4!/4/18[ch2-p8]/1:0)';
+    expect(persistedCfis).toEqual(['epubcfi(/6/4!/4/4[ch2-p1]/1:0)', finalCfi]);
+    await expect(getReadingState(seededBook.id)).resolves.toMatchObject({
+      cfi: finalCfi,
+      xpath: '//body/DocFragment[2]/body/p[8]',
+      percentage: 0.6428,
+    });
+
+    target.querySelector<HTMLButtonElement>('[data-book-open]')!.click();
+    await waitForCondition(
+      () =>
+        Boolean(target.querySelector('[data-mock-reader="true"]')) &&
+        latestMockReaderProps !== firstReaderProps,
+    );
+    expect(latestMockReaderProps?.initialCfi).toBe(finalCfi);
+    const staleReaderProps = latestMockReaderProps!;
+    staleReaderProps.onBack();
+    await waitForCondition(() => target.querySelector('[data-mock-reader="true"]') === null);
+
+    networkConnected = true;
+    Object.defineProperty(navigator, 'onLine', { configurable: true, value: true });
+    for (const listener of networkListeners) listener({ connected: true, connectionType: 'wifi' });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+
+    target.querySelector<HTMLButtonElement>('[aria-label="Open settings"]')!.click();
+    flushSync();
+    const changeServerButton = Array.from(target.querySelectorAll('button')).find(
+      (button) => button.textContent?.trim() === 'Change server address',
+    );
+    expect(changeServerButton).toBeDefined();
+    changeServerButton!.click();
+    flushSync();
+    const urlInput = target.querySelector<HTMLInputElement>('#settings-server-url')!;
+    const keyInput = target.querySelector<HTMLInputElement>('#replacement-api-key')!;
+    urlInput.value = 'https://replacement.example';
+    urlInput.dispatchEvent(new Event('input', { bubbles: true }));
+    keyInput.value = 'replacement-server-key';
+    keyInput.dispatchEvent(new Event('input', { bubbles: true }));
+    flushSync();
+    urlInput
+      .closest('form')!
+      .dispatchEvent(new SubmitEvent('submit', { bubbles: true, cancelable: true }));
+
+    await waitForCondition(() => onServerChange.mock.calls.length === 1);
+    const [rotatedServer, rotatedKey] = onServerChange.mock.calls[0] as [ServerConfig, string];
+    expect(rotatedServer.baseUrl).toBe('https://replacement.example');
+    expect(rotatedKey).toBe('replacement-server-key');
+    await waitForCondition(async () => (await getBooks(rotatedServer.id)).length === 1);
+
+    staleReaderProps.onRelocated({
+      cfi: 'epubcfi(/6/4!/4/22[stale-after-rotation]/1:0)',
+      xpath: '//body/DocFragment[2]/body/p[11]',
+      href: 'OEBPS/text/chapter2.xhtml',
+      percentage: 0.8,
+      spineIndex: 1,
+      pageIndex: 3,
+      pageCount: 7,
+    });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(persistedCfis).not.toContain('epubcfi(/6/4!/4/22[stale-after-rotation]/1:0)');
+    await expect(getReadingState(`${rotatedServer.id}:1:10`)).resolves.toBeNull();
   });
 
   it('rotates server identity and isolates queued progress when switching to a different server origin', async () => {
@@ -2785,5 +2960,117 @@ describe('Library concurrent progress uploads and catalog refreshes', () => {
     expect(progressUploads).toEqual([]);
     await expect(getPendingSync(server.id)).resolves.toEqual([]);
     await expect(getPendingSync(rotated.id)).resolves.toEqual([]);
+  });
+
+  it('withholds authenticated Kavita requests when preloaded StartupNetworkHandoff observes a disconnect followed by a transient positive reconnect before settling offline', async () => {
+    vi.useFakeTimers();
+    try {
+      nativeRuntime.enabled = true;
+      networkConnected = true;
+      await saveLocalProgress(seededBook, 'epubcfi(/6/4!/4/8)', '//body/p[8]', 0.65, 1);
+
+      const requestedUrls: string[] = [];
+      vi.mocked(CapacitorHttp.request).mockImplementation(async (options: HttpOptions) => {
+        requestedUrls.push(options.url);
+        if (options.url.endsWith('/api/Reader/progress')) {
+          return { status: 204, data: '', headers: {}, url: options.url } satisfies HttpResponse;
+        }
+        if (options.url.includes('/api/Series/v2')) {
+          return {
+            status: 200,
+            data: [seriesListItem()],
+            headers: {},
+            url: options.url,
+          } satisfies HttpResponse;
+        }
+        if (options.url.includes('/api/Series/series-detail')) {
+          return {
+            status: 200,
+            data: seriesDetailPayload(),
+            headers: {},
+            url: options.url,
+          } satisfies HttpResponse;
+        }
+        return { status: 200, data: {}, headers: {}, url: options.url } satisfies HttpResponse;
+      });
+
+      const handoff = createStartupNetworkHandoff();
+      const initialStatus = await handoff.readInitialStatus();
+      expect(initialStatus).toEqual({ connected: true, connectionType: 'wifi' });
+
+      // Disconnect followed immediately by a transient positive reconnect during startup hydration
+      for (const listener of [...networkListeners]) {
+        listener({ connected: false, connectionType: 'none' });
+      }
+      await vi.advanceTimersByTimeAsync(40);
+      for (const listener of [...networkListeners]) {
+        listener({ connected: true, connectionType: 'wifi' });
+      }
+      const handoffStatus = await handoff.readInitialStatus();
+      expect(handoffStatus).toEqual({ connected: true, connectionType: 'wifi' });
+
+      const Library = (await import('./Library.svelte')).default;
+      const target = document.createElement('div');
+      target.className = 'app-stage';
+      document.body.appendChild(target);
+      containers.push(target);
+      const instance = mount(Library, {
+        target,
+        props: {
+          server,
+          apiKey: 'initial-key',
+          theme: 'fennec',
+          mode: 'dark',
+          initialBooks: [seededBook],
+          initialPreferences: new Map(),
+          initialNetworkStatus: handoffStatus,
+          initialNetworkHandoff: handoff,
+          onThemeChange: vi.fn(),
+          onModeChange: vi.fn(),
+          onApiKeyChange: vi.fn(),
+          onServerDeleted: vi.fn(),
+          onServerChange: vi.fn(),
+        },
+      });
+      mountedInstances.push(instance);
+
+      await vi.advanceTimersByTimeAsync(80);
+      expect(requestedUrls).toEqual([]);
+      expect(getSettledNativeTransportGeneration()).toBeNull();
+
+      // Disconnect settles before the 300 ms transport handoff window completes
+      networkConnected = false;
+      for (const listener of [...networkListeners]) {
+        listener({ connected: false, connectionType: 'none' });
+      }
+      await vi.advanceTimersByTimeAsync(NATIVE_NETWORK_SETTLE_DELAY_MS + 50);
+      expect(requestedUrls).toEqual([]);
+      expect(await getPendingSync(server.id)).toHaveLength(1);
+      expect(await getSyncStatus(server.id)).toMatchObject({
+        pendingCount: 1,
+        failedCount: 0,
+        lastError: null,
+      });
+
+      // Reconnect arriving during a disconnect/handoff settle window waits the full 300 ms before flushing queued progress + catalog refresh
+      for (const listener of [...networkListeners]) {
+        listener({ connected: false, connectionType: 'none' });
+      }
+      networkConnected = true;
+      for (const listener of [...networkListeners]) {
+        listener({ connected: true, connectionType: 'wifi' });
+      }
+      await vi.advanceTimersByTimeAsync(NATIVE_NETWORK_SETTLE_DELAY_MS - 20);
+      expect(requestedUrls).toEqual([]);
+
+      await vi.advanceTimersByTimeAsync(40);
+      await vi.waitFor(() => {
+        expect(requestedUrls.some((url) => url.endsWith('/api/Reader/progress'))).toBe(true);
+        expect(requestedUrls.some((url) => url.includes('/api/Series/v2'))).toBe(true);
+      });
+      expect(getSettledNativeTransportGeneration()).not.toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

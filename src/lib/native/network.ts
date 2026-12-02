@@ -36,6 +36,7 @@ let settleSequence = 0;
 let activeSettlingId: number | null = null;
 let probeSequence = 0;
 let latestAppliedProbeId = 0;
+let forwardedEventInTurn: ConnectionStatus | null = null;
 const transitionSubscribers = new Set<NativeNetworkListener>();
 
 function isWebViewOffline(): boolean {
@@ -184,29 +185,67 @@ function runNativeSettleProbe(settleId: number): Promise<NativeNetworkSnapshot |
   return tracked;
 }
 
+function handleRawNetworkStatusEvent(epoch: number, rawStatus: ConnectionStatus): void {
+  if (epoch !== trackerEpoch) return;
+  const normalized = normalizeNativeNetworkStatus(rawStatus);
+  if (rawStatus?.connectionType === 'none') {
+    latestAppliedProbeId = ++probeSequence;
+    commitSnapshot(DISCONNECTED_SNAPSHOT);
+    if (epoch === trackerEpoch) {
+      scheduleSettleRecheck(epoch, { restart: true });
+    }
+    return;
+  }
+  if (!normalized.active) {
+    scheduleSettleRecheck(epoch, { restart: true });
+    void probeNativeNetworkStatus({ suspectDisconnect: true });
+    return;
+  }
+  if (isSettling()) {
+    scheduleSettleRecheck(epoch, { restart: true });
+    return;
+  }
+  void probeNativeNetworkStatus();
+}
+
+export function forwardNativeNetworkStatusEvent(rawStatus: ConnectionStatus): void {
+  forwardedEventInTurn = rawStatus;
+  queueMicrotask(() => {
+    if (forwardedEventInTurn === rawStatus) {
+      forwardedEventInTurn = null;
+    }
+  });
+  handleRawNetworkStatusEvent(trackerEpoch, rawStatus);
+}
+
+export function seedDisconnectedNativeNetworkStatus(options: { settle?: boolean } = {}): void {
+  if (cachedSnapshot !== null || pendingSeed !== null || isSettling()) {
+    if (options.settle) {
+      scheduleSettleRecheck(trackerEpoch, { restart: false });
+    }
+    return;
+  }
+  if (typeof Network.addListener !== 'function') {
+    return;
+  }
+  statusGeneration += 1;
+  osTransportSettled = false;
+  awaitingWebViewOnline = false;
+  disconnectGeneration = Math.max(1, disconnectGeneration);
+  cachedSnapshot = DISCONNECTED_SNAPSHOT;
+  if (options.settle) {
+    scheduleSettleRecheck(trackerEpoch, { restart: false });
+  }
+}
+
 async function registerNetworkListener(epoch: number): Promise<boolean> {
   try {
     const handle = await Network.addListener('networkStatusChange', (rawStatus) => {
-      if (epoch !== trackerEpoch) return;
-      const normalized = normalizeNativeNetworkStatus(rawStatus);
-      if (rawStatus?.connectionType === 'none') {
-        latestAppliedProbeId = ++probeSequence;
-        commitSnapshot(DISCONNECTED_SNAPSHOT);
-        if (epoch === trackerEpoch) {
-          scheduleSettleRecheck(epoch, { restart: true });
-        }
+      if (forwardedEventInTurn === rawStatus) {
+        forwardedEventInTurn = null;
         return;
       }
-      if (!normalized.active) {
-        scheduleSettleRecheck(epoch, { restart: true });
-        void probeNativeNetworkStatus({ suspectDisconnect: true });
-        return;
-      }
-      if (isSettling()) {
-        scheduleSettleRecheck(epoch, { restart: true });
-        return;
-      }
-      void probeNativeNetworkStatus();
+      handleRawNetworkStatusEvent(epoch, rawStatus);
     });
     if (!handle || typeof handle.remove !== 'function') {
       return false;
@@ -541,16 +580,35 @@ export function getSettledNativeTransportGeneration(): number | null {
 
 export async function subscribeNativeNetworkTransitions(
   listener: NativeNetworkListener,
+  signal?: AbortSignal,
 ): Promise<{ remove: () => Promise<void> }> {
   const epoch = trackerEpoch;
+  let removed = false;
+  const cleanup = () => {
+    if (removed) return;
+    removed = true;
+    transitionSubscribers.delete(listener);
+    if (epoch === trackerEpoch && transitionSubscribers.size === 0) {
+      resetNativeNetworkTracker();
+    }
+  };
+  if (signal?.aborted) {
+    return { remove: async () => {} };
+  }
   transitionSubscribers.add(listener);
-  await ensureListener();
+  signal?.addEventListener('abort', cleanup, { once: true });
+  const subscribed = await ensureListener();
+  if (removed || signal?.aborted) {
+    cleanup();
+    return { remove: async () => {} };
+  }
+  if (!subscribed && cachedSnapshot === DISCONNECTED_SNAPSHOT && !isSettling()) {
+    cachedSnapshot = null;
+  }
   return {
     remove: async () => {
-      transitionSubscribers.delete(listener);
-      if (epoch === trackerEpoch && transitionSubscribers.size === 0) {
-        resetNativeNetworkTracker();
-      }
+      signal?.removeEventListener('abort', cleanup);
+      cleanup();
     },
   };
 }
@@ -639,6 +697,7 @@ export function resetNativeNetworkTracker(): void {
   pendingSettleProbe = null;
   pendingDisconnectProbe = null;
   pendingDisconnectProbeId = 0;
+  forwardedEventInTurn = null;
   listenerPromise = null;
   listenerSubscribed = false;
   transitionSubscribers.clear();
