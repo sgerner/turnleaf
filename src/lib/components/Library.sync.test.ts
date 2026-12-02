@@ -2494,7 +2494,7 @@ describe('Library concurrent progress uploads and catalog refreshes', () => {
     refreshButton().click();
     flushSync();
     await waitForCondition(() =>
-      Boolean(target.textContent?.includes('Kavita response at /api/Series/v2 could not be read')),
+      Boolean(target.textContent?.includes('Kavita returned an unexpected catalog response.')),
     );
     target.querySelector<HTMLButtonElement>('[data-book-open]')!.click();
     flushSync();
@@ -2504,7 +2504,7 @@ describe('Library concurrent progress uploads and catalog refreshes', () => {
     latestReaderProps!.onBack();
     flushSync();
     await waitForCondition(() => Boolean(target.querySelector('[data-book-open]')));
-    expect(target.textContent).toContain('Kavita response at /api/Series/v2 could not be read');
+    expect(target.textContent).toContain('Kavita returned an unexpected catalog response.');
 
     // 4) Server 500 outage banner clears and reloads missing covers when Kavita I/O succeeds.
     vi.mocked(cacheCover).mockRejectedValue(new Error('cover unavailable'));
@@ -2512,7 +2512,7 @@ describe('Library concurrent progress uploads and catalog refreshes', () => {
     refreshButton().click();
     flushSync();
     await waitForCondition(() =>
-      Boolean(target.textContent?.includes('Kavita returned an error (500).')),
+      Boolean(target.textContent?.includes('Kavita returned HTTP 500 while refreshing.')),
     );
     await new Promise((resolve) => setTimeout(resolve, 20));
 
@@ -2526,7 +2526,7 @@ describe('Library concurrent progress uploads and catalog refreshes', () => {
     latestReaderProps!.onBack();
     flushSync();
     await waitForCondition(() => Boolean(target.querySelector('[data-book-open]')));
-    expect(target.textContent).not.toContain('Kavita returned an error (500).');
+    expect(target.textContent).not.toContain('Kavita returned HTTP 500 while refreshing.');
     await waitForCondition(
       () => vi.mocked(cacheCover).mock.calls.length > coverCallsBeforeRecovery,
     );

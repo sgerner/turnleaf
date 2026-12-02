@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- feat: translate startup and connection errors and reflow localized controls
 - fix: restore focus when opening and returning from EPUB links
 - fix: report failed EPUB startup and reopen verified downloads on retry
 - perf: store library catalog books in raw state and update progress immutably
