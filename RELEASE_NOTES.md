@@ -6,6 +6,9 @@
 - fix(reader): preserve navigation origin across deferred font reflow and bound font decode waits
 - fix(reader): synchronize font readiness, resize recovery, and navigation origin
 - Bundle curated reading and accessible WOFF2 fonts
+- fix: report failed EPUB startup and reopen verified downloads on retry
+- perf: store library catalog books in raw state and update progress immutably
+- fix(reader): bound visible passage discovery to active viewport
 - feat: bound single-column EPUB reading width on wide screens
 - feat: track the active EPUB chapter and focus it when opening Contents
 - fix: round reader page margins and cover delayed cutout inset reflows
