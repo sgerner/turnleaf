@@ -1,6 +1,7 @@
 <script lang="ts">
+  import { App } from '@capacitor/app';
   import { Capacitor } from '@capacitor/core';
-  import { onMount, untrack } from 'svelte';
+  import { onDestroy, onMount, untrack } from 'svelte';
   import { fade } from 'svelte/transition';
   import Onboarding from './lib/components/Onboarding.svelte';
   import Library from './lib/components/Library.svelte';
@@ -26,6 +27,23 @@
     syncDocumentLang,
     t,
   } from './lib/i18n/index.svelte';
+  import {
+    cleanupPendingNamespaceFiles,
+    cleanupStaleCredentials,
+    createEmptyPendingCleanupJournal,
+    hasPendingCleanupWork,
+    hasPendingServerIdentityGate,
+    parsePendingCleanupJournal,
+    parseStaleCredentialRefs,
+    PENDING_CLEANUP_JOURNAL_PREFERENCE_KEY,
+    PENDING_SERVER_IDENTITY_GATE_PREFERENCE_KEY,
+    savePendingCleanupJournal,
+    saveStaleCredentialRefs,
+    SERVER_IDENTITY_BINDING_PREFERENCE_KEY,
+    STALE_CREDENTIAL_REFS_PREFERENCE_KEY,
+    type PendingCleanupJournal,
+  } from './lib/kavita/connection';
+  import { createBackButtonStack } from './lib/native/back-button';
   import { getApiKey } from './lib/native/credentials';
   import { getVerifiedNativeNetworkStatus } from './lib/native/network-transport';
   import {
@@ -73,8 +91,12 @@
   let booting = $state(Capacitor.isNativePlatform());
   let startupError = $state('');
   let repairing = $state(false);
-  let changingServerAddress = $state(false);
+  let autoFocusOnboarding = $state(false);
   let apiKey = $state<string | null>(null);
+  let staleCredentialRefs = $state<string[]>([]);
+  let pendingCleanupJournal = $state<PendingCleanupJournal>(createEmptyPendingCleanupJournal());
+  let credentialCleanupWarning = $state<string | null>(null);
+  let verifyServerIdentity = $state(false);
   let uiTheme = $state<SkeletonTheme>(untrack(() => initialTheme ?? bootAppearance.theme));
   let uiMode = $state<UiMode>(untrack(() => initialMode ?? bootAppearance.mode));
   let readerOpen = $state(false);
@@ -84,12 +106,24 @@
   let mounted = true;
   let releaseCheckRevision = 0;
   let dismissedReleaseVersion: string | null = null;
+  const backStack = createBackButtonStack({
+    exitApp: () => {
+      void Promise.resolve()
+        .then(() => App.exitApp())
+        .catch(() => {});
+    },
+  });
+  const registerBackHandler = backStack.register;
 
   async function loadLocalData(): Promise<void> {
     booting = true;
     startupError = '';
     server = null;
     apiKey = null;
+    staleCredentialRefs = [];
+    pendingCleanupJournal = createEmptyPendingCleanupJournal();
+    credentialCleanupWarning = null;
+    verifyServerIdentity = false;
     readerOpen = false;
     const checkRevision = ++releaseCheckRevision;
     const preferencesPromise = getPreferences([
@@ -97,6 +131,10 @@
       modePreferenceKey,
       LOCALE_PREFERENCE_KEY,
       dismissedReleasePreferenceKey,
+      STALE_CREDENTIAL_REFS_PREFERENCE_KEY,
+      PENDING_CLEANUP_JOURNAL_PREFERENCE_KEY,
+      PENDING_SERVER_IDENTITY_GATE_PREFERENCE_KEY,
+      SERVER_IDENTITY_BINDING_PREFERENCE_KEY,
     ]);
     void checkForRelease(preferencesPromise, checkRevision);
     try {
@@ -122,8 +160,83 @@
       if (savedTheme !== undefined || savedMode !== undefined) {
         writeBootThemeCache(resolvedTheme, resolvedMode);
       }
+      const savedStaleRefs = parseStaleCredentialRefs(
+        preferences.get(STALE_CREDENTIAL_REFS_PREFERENCE_KEY),
+        saved?.credentialRef,
+      );
+      const loadedJournal = parsePendingCleanupJournal(
+        preferences.get(PENDING_CLEANUP_JOURNAL_PREFERENCE_KEY),
+        {
+          ...(saved?.id !== undefined ? { activeServerId: saved.id } : {}),
+          ...(saved?.credentialRef !== undefined
+            ? { activeCredentialRef: saved.credentialRef }
+            : {}),
+        },
+      );
+      const candidateRefs = [
+        ...new Set([...savedStaleRefs, ...loadedJournal.credentialRefs]),
+      ].filter((ref) => Boolean(ref) && ref !== saved?.credentialRef);
+
+      let nextStaleRefs = savedStaleRefs;
+      let nextJournal = loadedJournal;
+      let nextWarning: string | null = null;
+
+      if (candidateRefs.length > 0) {
+        const remainingRefs = await cleanupStaleCredentials(candidateRefs, saved?.credentialRef);
+        const persistedRefs = await saveStaleCredentialRefs(remainingRefs, {
+          previousRefs: savedStaleRefs,
+          ...(saved?.credentialRef !== undefined
+            ? { activeCredentialRef: saved.credentialRef }
+            : {}),
+        });
+        nextStaleRefs = persistedRefs.refs;
+        if (remainingRefs.length > 0) {
+          nextWarning = persistedRefs.persisted
+            ? t('settings.warning.staleCredentialCleanup')
+            : t('settings.warning.staleCredentialPersistFailed');
+        } else if (!persistedRefs.persisted) {
+          nextWarning = t('settings.warning.staleCredentialStatusPersistFailed');
+        }
+      }
+
+      if (hasPendingCleanupWork(loadedJournal)) {
+        const remainingNamespaces = await cleanupPendingNamespaceFiles(
+          loadedJournal.rotatedNamespaces,
+          saved?.id,
+        );
+        const persistedJournal = await savePendingCleanupJournal(
+          { credentialRefs: [], rotatedNamespaces: remainingNamespaces },
+          {
+            previousJournal: loadedJournal,
+            ...(saved?.id !== undefined ? { activeServerId: saved.id } : {}),
+            ...(saved?.credentialRef !== undefined
+              ? { activeCredentialRef: saved.credentialRef }
+              : {}),
+          },
+        );
+        nextJournal = persistedJournal.journal;
+        if (remainingNamespaces.length > 0) {
+          nextWarning =
+            nextWarning ??
+            (persistedJournal.persisted
+              ? t('settings.warning.staleCredentialCleanup')
+              : t('settings.warning.staleCredentialPersistFailed'));
+        } else if (!persistedJournal.persisted) {
+          nextWarning = nextWarning ?? t('settings.warning.staleCredentialStatusPersistFailed');
+        }
+      }
+
+      staleCredentialRefs = nextStaleRefs;
+      pendingCleanupJournal = nextJournal;
+      credentialCleanupWarning = nextWarning;
+
       if (saved) {
         server = saved;
+        verifyServerIdentity = hasPendingServerIdentityGate(
+          preferences.get(PENDING_SERVER_IDENTITY_GATE_PREFERENCE_KEY),
+          saved.id,
+          preferences.get(SERVER_IDENTITY_BINDING_PREFERENCE_KEY),
+        );
         try {
           apiKey = await getApiKey(saved.credentialRef);
         } catch {
@@ -147,14 +260,33 @@
     }
   }
 
+  let destroyed = false;
+  let backListenerHandle: { remove: () => Promise<void> } | null = null;
+
   onMount(() => {
     mounted = true;
+    void App.addListener('backButton', () => {
+      if (destroyed || booting || repairing) return;
+      backStack.dispatch();
+    })
+      .then((handle) => {
+        if (destroyed) void handle.remove();
+        else backListenerHandle = handle;
+      })
+      .catch(() => {});
+
     void hydrateDiagnostics();
     void loadLocalData();
     return () => {
       mounted = false;
       releaseCheckRevision += 1;
     };
+  });
+
+  onDestroy(() => {
+    destroyed = true;
+    void backListenerHandle?.remove();
+    backListenerHandle = null;
   });
 
   async function repairLocalData(): Promise<void> {
@@ -344,7 +476,7 @@
           <p class="text-sm tracking-wide text-surface-700-300">{t('app.openingLibrary')}</p>
         </div>
       </main>
-    {:else if server && apiKey && !changingServerAddress}
+    {:else if server && apiKey}
       <Library
         {server}
         {apiKey}
@@ -353,16 +485,29 @@
         onThemeChange={(value) => (uiTheme = value)}
         onModeChange={(value) => (uiMode = value)}
         onApiKeyChange={(value) => (apiKey = value)}
-        onReaderOpenChange={(open) => (readerOpen = open)}
-        onChangeServerAddress={() => {
-          readerOpen = false;
-          changingServerAddress = true;
+        onServerChange={(updatedServer, nextKey) => {
+          server = updatedServer;
+          apiKey = nextKey;
         }}
+        onReaderOpenChange={(open) => (readerOpen = open)}
         onServerDeleted={() => {
           readerOpen = false;
+          autoFocusOnboarding = true;
+          staleCredentialRefs = [];
+          pendingCleanupJournal = createEmptyPendingCleanupJournal();
+          credentialCleanupWarning = null;
+          verifyServerIdentity = false;
           server = null;
           apiKey = null;
         }}
+        initialStaleCredentialRefs={staleCredentialRefs}
+        initialPendingCleanupJournal={pendingCleanupJournal}
+        initialCleanupWarning={credentialCleanupWarning}
+        initialVerifyServerIdentity={verifyServerIdentity}
+        onServerIdentityVerified={() => (verifyServerIdentity = false)}
+        onStaleCredentialRefsChange={(refs) => (staleCredentialRefs = refs)}
+        onPendingCleanupJournalChange={(journal) => (pendingCleanupJournal = journal)}
+        {registerBackHandler}
         onOverlayActiveChange={(active) => (stageOverlayActive = active)}
         onCheckForUpdates={checkForReleaseManual}
       />
@@ -409,12 +554,25 @@
     {:else}
       <Onboarding
         savedServer={server}
-        editAddress={changingServerAddress}
-        onCancel={changingServerAddress ? () => (changingServerAddress = false) : undefined}
-        onConnected={(connected, key) => {
+        autoFocus={autoFocusOnboarding}
+        previousStaleCredentialRefs={staleCredentialRefs}
+        previousCleanupJournal={pendingCleanupJournal}
+        {registerBackHandler}
+        onConnected={(
+          connected,
+          key,
+          nextStaleRefs = [],
+          nextCleanupWarning = null,
+          nextVerifyIdentity = false,
+          nextCleanupJournal = createEmptyPendingCleanupJournal(),
+        ) => {
+          autoFocusOnboarding = false;
+          staleCredentialRefs = [...nextStaleRefs];
+          pendingCleanupJournal = nextCleanupJournal;
+          credentialCleanupWarning = nextCleanupWarning;
+          verifyServerIdentity = nextVerifyIdentity;
           apiKey = key;
           server = connected;
-          changingServerAddress = false;
         }}
       />
     {/if}
