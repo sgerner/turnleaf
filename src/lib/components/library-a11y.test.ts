@@ -3,7 +3,10 @@
 import { flushSync, mount, tick, unmount } from 'svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type * as CapacitorCoreModule from '@capacitor/core';
+import type * as DatabaseModule from '../database/database';
 import type { BookRecord, ServerConfig, StoredReadingState } from '../database/database';
+import type * as NativeDownloadModule from '../downloads/native-download';
+import type * as KavitaClientModule from '../kavita/client';
 import type { KavitaProgress } from '../kavita/types';
 import type * as ReleasesModule from '../github/releases';
 import type * as ThemesModule from '../themes/themes';
@@ -65,40 +68,52 @@ vi.mock('@capacitor/app', () => ({
   },
 }));
 
-vi.mock('../database/database', () => ({
-  getServer: vi.fn(async (): Promise<ServerConfig> => ({
-    id: 'srv-1',
-    displayName: 'Local Kavita',
-    baseUrl: 'https://kavita.example',
-    credentialRef: 'cred-1',
-    kavitaVersion: '0.8.0',
-    lastConnectedAt: '2026-01-01T00:00:00.000Z',
-  })),
-  getBooks: vi.fn(async () => mocks.books),
-  getBookById: vi.fn(async (id: string) => mocks.books.find((book) => book.id === id) ?? null),
-  getPreferences: vi.fn(async () => new Map(mocks.preferences)),
-  setPreference: vi.fn(async (key: string, value: string) => {
-    mocks.preferences.set(key, value);
-  }),
-  getSyncStatus: vi.fn(async () => ({
-    pendingCount: 0,
-    failedCount: 0,
-    lastError: null,
-    lastUpdatedAt: null,
-  })),
-  getReadingState: vi.fn(async () => mocks.localReadingState),
-  acceptRemoteProgress: vi.fn(async () => true),
-  isBookDownloadOutdated: vi.fn(() => false),
-  markDownloaded: vi.fn(async () => {}),
-  markBookCompleted: vi.fn(async () => {}),
-  removeDownload: vi.fn(async () => {}),
-  removeServer: vi.fn(async () => {}),
-  reconcileBooks: vi.fn(async () => {}),
-  saveLocalProgress: vi.fn(async () => {}),
-  saveRemoteProgress: vi.fn(async () => true),
-  saveServer: vi.fn(async () => {}),
-  resetLocalDatabase: vi.fn(async () => {}),
-}));
+vi.mock('../database/database', async (importOriginal) => {
+  const actual = await importOriginal<typeof DatabaseModule>();
+  return {
+    ...actual,
+    getServer: vi.fn(async (): Promise<ServerConfig> => ({
+      id: 'srv-1',
+      displayName: 'Local Kavita',
+      baseUrl: 'https://kavita.example',
+      credentialRef: 'cred-1',
+      kavitaVersion: '0.8.0',
+      lastConnectedAt: '2026-01-01T00:00:00.000Z',
+    })),
+    getBooks: vi.fn(async () => mocks.books),
+    getBookById: vi.fn(async (id: string) => mocks.books.find((book) => book.id === id) ?? null),
+    getPreferences: vi.fn(async () => new Map(mocks.preferences)),
+    setPreference: vi.fn(async (key: string, value: string) => {
+      mocks.preferences.set(key, value);
+    }),
+    setPreferences: vi.fn(async (entries: ReadonlyMap<string, string>) => {
+      for (const [key, value] of entries) {
+        mocks.preferences.set(key, value);
+      }
+    }),
+    removePreference: vi.fn(async (key: string) => {
+      mocks.preferences.delete(key);
+    }),
+    getSyncStatus: vi.fn(async () => ({
+      pendingCount: 0,
+      failedCount: 0,
+      lastError: null,
+      lastUpdatedAt: null,
+    })),
+    getReadingState: vi.fn(async () => mocks.localReadingState),
+    acceptRemoteProgress: vi.fn(async () => true),
+    isBookDownloadOutdated: vi.fn(() => false),
+    markDownloaded: vi.fn(async () => {}),
+    markBookCompleted: vi.fn(async () => {}),
+    removeDownload: vi.fn(async () => {}),
+    removeServer: vi.fn(async () => {}),
+    reconcileBooks: vi.fn(async () => {}),
+    saveLocalProgress: vi.fn(async () => {}),
+    saveRemoteProgress: vi.fn(async () => true),
+    saveServer: vi.fn(async () => {}),
+    resetLocalDatabase: vi.fn(async () => {}),
+  };
+});
 
 vi.mock('../native/credentials', () => ({
   getApiKey: vi.fn(async () => 'test-api-key'),
@@ -123,48 +138,55 @@ vi.mock('../github/releases', async (importOriginal) => {
   };
 });
 
-vi.mock('../downloads/native-download', () => ({
-  EPUB_DOWNLOAD_ENDPOINT: '/api/Download/chapter',
-  EpubTransferError: class EpubTransferError extends Error {},
-  bookDownloadPath: (bookId: string) => `books/${bookId.replaceAll(':', '-')}.epub`,
-  cacheCover: vi.fn(async () => ''),
-  clearCoverCache: vi.fn(async () => {}),
-  clearDownloadedBooks: vi.fn(async () => {}),
-  cleanupInterruptedEpubDownloads: vi.fn(async () => {}),
-  deleteDownloadedEpub: vi.fn(async () => {}),
-  downloadEpub: vi.fn(async () => ({ relativePath: 'books/book.epub', size: 1024 })),
-  listDownloadedEpubs: vi.fn(async () => null),
-  verifyDownloadedEpub: vi.fn(async () => {
-    if (mocks.verifyEpubImpl) return mocks.verifyEpubImpl();
-    return {
-      relativePath: 'books/book.epub',
-      size: 1024,
-      webViewUrl: 'blob:test-book',
-    };
-  }),
-}));
+vi.mock('../downloads/native-download', async (importOriginal) => {
+  const actual = await importOriginal<typeof NativeDownloadModule>();
+  return {
+    ...actual,
+    EPUB_DOWNLOAD_ENDPOINT: '/api/Download/chapter',
+    EpubTransferError: class EpubTransferError extends Error {},
+    bookDownloadPath: (bookId: string) => `books/${bookId.replaceAll(':', '-')}.epub`,
+    cacheCover: vi.fn(async () => ''),
+    clearCoverCache: vi.fn(async () => {}),
+    clearDownloadedBooks: vi.fn(async () => {}),
+    cleanupInterruptedEpubDownloads: vi.fn(async () => {}),
+    deleteDownloadedEpub: vi.fn(async () => {}),
+    downloadEpub: vi.fn(async () => ({ relativePath: 'books/srv-1-1-1.epub', size: 1024 })),
+    listDownloadedEpubs: vi.fn(async () => null),
+    verifyDownloadedEpub: vi.fn(async () => {
+      if (mocks.verifyEpubImpl) return mocks.verifyEpubImpl();
+      return {
+        relativePath: 'books/srv-1-1-1.epub',
+        size: 1024,
+        webViewUrl: 'blob:test-book',
+      };
+    }),
+  };
+});
 
-vi.mock('../kavita/client', () => ({
-  KavitaError: class KavitaError extends Error {
-    kind = 'network';
-    status = 0;
-  },
-  KavitaClient: class {
-    coverUrl(seriesId: number): string {
-      return `https://kavita.example/cover/${seriesId}`;
-    }
-    async getCover(): Promise<Blob> {
-      return new Blob();
-    }
-    async getBookSeries(): Promise<never[]> {
-      return [];
-    }
-    async getProgress(chapterId: number): Promise<KavitaProgress | null> {
-      if (mocks.getProgressImpl) return mocks.getProgressImpl(chapterId);
-      return mocks.remoteProgress;
-    }
-  },
-}));
+vi.mock('../kavita/client', async (importOriginal) => {
+  const actual = await importOriginal<typeof KavitaClientModule>();
+  return {
+    ...actual,
+    KavitaClient: class {
+      coverUrl(seriesId: number): string {
+        return `https://kavita.example/cover/${seriesId}`;
+      }
+      coverUrls(target: unknown): string[] {
+        return [`https://kavita.example/cover/${encodeURIComponent(String(target))}`];
+      }
+      async getCover(): Promise<Blob> {
+        return new Blob();
+      }
+      async getBookSeries(): Promise<never[]> {
+        return [];
+      }
+      async getProgress(chapterId: number): Promise<KavitaProgress | null> {
+        if (mocks.getProgressImpl) return mocks.getProgressImpl(chapterId);
+        return mocks.remoteProgress;
+      }
+    },
+  };
+});
 
 import AppShell from '../../App.svelte';
 import Library from './Library.svelte';
@@ -228,8 +250,8 @@ function mountLibrary(target: HTMLElement): Record<string, unknown> {
       onThemeChange: vi.fn(),
       onModeChange: vi.fn(),
       onApiKeyChange: vi.fn(),
+      onServerChange: vi.fn(),
       onServerDeleted: vi.fn(),
-      onChangeServerAddress: vi.fn(),
     },
   });
 }

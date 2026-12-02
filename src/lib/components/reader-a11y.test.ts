@@ -15,6 +15,14 @@ type LocationPayload = {
 
 const sessionBridge = vi.hoisted(() => {
   type SelectionPayload = { cfi: string; text: string } | null;
+  type IllustrationPayload = {
+    src: string;
+    alt: string;
+    caption: string;
+    naturalWidth: number;
+    naturalHeight: number;
+    revokeOnClose?: boolean;
+  };
   let onLocationHandler:
     | ((
         loc: LocationPayload,
@@ -23,23 +31,34 @@ const sessionBridge = vi.hoisted(() => {
       ) => void)
     | null = null;
   let onSelectionHandler: ((sel: SelectionPayload) => void) | null = null;
+  let onIllustrationHandler:
+    ((illustration: IllustrationPayload, opener: HTMLElement | null) => void) | null = null;
   let nextImpl: () => Promise<void> = async () => {};
 
   return {
     reset() {
       onLocationHandler = null;
       onSelectionHandler = null;
+      onIllustrationHandler = null;
       nextImpl = async () => {};
     },
-    setHandlers(onLocation: typeof onLocationHandler, onSelection?: typeof onSelectionHandler) {
+    setHandlers(
+      onLocation: typeof onLocationHandler,
+      onSelection?: typeof onSelectionHandler,
+      onIllustration?: typeof onIllustrationHandler,
+    ) {
       onLocationHandler = onLocation;
       onSelectionHandler = onSelection ?? null;
+      onIllustrationHandler = onIllustration ?? null;
     },
     emitLocation(loc: LocationPayload, origin: 'restore' | 'navigation' | 'link' = 'navigation') {
       onLocationHandler?.(loc, origin);
     },
     emitSelection(selection: SelectionPayload) {
       onSelectionHandler?.(selection);
+    },
+    emitIllustration(illustration: IllustrationPayload, opener: HTMLElement | null) {
+      onIllustrationHandler?.(illustration, opener);
     },
     setNextImpl(fn: () => Promise<void>) {
       nextImpl = fn;
@@ -76,8 +95,20 @@ vi.mock('../reader/session', async (importOriginal) => {
         onLocation: (loc: LocationPayload, origin: 'restore' | 'navigation' | 'link') => void,
         _onTap: (zone: 'previous' | 'center' | 'next') => void,
         onSelection?: (selection: { cfi: string; text: string } | null) => void,
+        _onKeydown?: (event: KeyboardEvent) => void,
+        onIllustration?: (
+          illustration: {
+            src: string;
+            alt: string;
+            caption: string;
+            naturalWidth: number;
+            naturalHeight: number;
+            revokeOnClose?: boolean;
+          },
+          opener: HTMLElement | null,
+        ) => void,
       ): Promise<void> {
-        sessionBridge.setHandlers(onLocation, onSelection ?? null);
+        sessionBridge.setHandlers(onLocation, onSelection ?? null, onIllustration ?? null);
         const container = document.createElement('div');
         container.className = 'epub-container';
         const iframe = document.createElement('iframe');
@@ -602,5 +633,37 @@ describe('Reader modal isolation and focus restoration across panels and selecti
       stage.querySelector('[role="alertdialog"][aria-labelledby="reader-sync-confirm-title"]'),
     ).toBeNull();
     expect(document.activeElement).toBe(syncBtn);
+
+    // 6. Full-screen illustration viewer (#426) isolates viewport + EPUB iframe and restores tabindex/inert/aria-hidden on close.
+    const stackedViewport = stage.querySelector<HTMLElement>('.reader-viewport')!;
+    const stackedFrame = stackedViewport.querySelector<HTMLIFrameElement>('iframe')!;
+    stackedFrame.focus();
+    sessionBridge.emitIllustration(
+      {
+        src: 'https://kavita.example/diagram.png',
+        alt: 'Diagram',
+        caption: 'Figure 1',
+        naturalWidth: 1200,
+        naturalHeight: 800,
+      },
+      stackedFrame,
+    );
+    await settle();
+
+    const imageViewer = stage.querySelector<HTMLElement>('#reader-image-viewer[role="dialog"]');
+    expect(imageViewer).not.toBeNull();
+    expect(imageViewer!.contains(document.activeElement)).toBe(true);
+    expect(stackedViewport.inert).toBe(true);
+    expect(stackedViewport.getAttribute('aria-hidden')).toBe('true');
+    expect(stackedFrame.getAttribute('tabindex')).toBe('-1');
+
+    stage.querySelector<HTMLButtonElement>('[aria-label="Close illustration viewer"]')!.click();
+    await settle();
+
+    expect(stage.querySelector('#reader-image-viewer')).toBeNull();
+    expect(stackedViewport.inert).toBe(false);
+    expect(stackedViewport.hasAttribute('aria-hidden')).toBe(false);
+    expect(stackedFrame.getAttribute('tabindex')).toBe('0');
+    expect(document.activeElement).toBe(stackedFrame);
   });
 });
