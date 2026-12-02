@@ -2,9 +2,9 @@
 
 ## Unreleased
 
-- chore(deps): override transitive @capacitor/cli tar to 8.0.5
 - Preload reader in parallel, trim bundles, and enable Android R8
 - fix: serialize native SQLite resets and guard clear/reset interleaving
+- chore(deps): update Capacitor CLI tar to 8.0.4
 - fix: keep diagnostics disclosure target mounted when collapsed
 - fix: expose diagnostics disclosure state and scope startup alerts
 - chore(release): v0.4.1
