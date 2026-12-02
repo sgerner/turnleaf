@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { flushSync, mount, tick, unmount } from 'svelte';
 import type * as CapacitorCoreModule from '@capacitor/core';
 import type { BookRecord, ServerConfig } from './lib/database/database';
+import type * as NativeDownloadModule from './lib/downloads/native-download';
 import type * as ReleasesModule from './lib/github/releases';
 import type * as ThemesModule from './lib/themes/themes';
 
@@ -20,6 +21,7 @@ const {
   prepareCredentialsMock,
   fetchLatestGithubReleaseMock,
   getServerMock,
+  saveServerMock,
   getPreferencesMock,
   setPreferenceMock,
   setPreferencesMock,
@@ -45,7 +47,9 @@ const {
       platform: 'web' as 'web' | 'ios' | 'android',
     },
     networkListeners: listeners,
-    networkGetStatusMock: vi.fn().mockResolvedValue({ connected: false, connectionType: 'none' }),
+    networkGetStatusMock: vi
+      .fn()
+      .mockResolvedValue({ connected: false, connectionType: 'none' as string }),
     networkAddListenerMock: vi.fn(
       async (
         _event: string,
@@ -74,6 +78,7 @@ const {
     prepareCredentialsMock: vi.fn().mockResolvedValue(undefined),
     fetchLatestGithubReleaseMock: vi.fn(),
     getServerMock: vi.fn(),
+    saveServerMock: vi.fn().mockResolvedValue(undefined),
     getPreferencesMock: vi.fn(),
     setPreferenceMock: vi.fn(),
     setPreferencesMock: vi.fn(),
@@ -147,7 +152,9 @@ vi.mock('./lib/native/credentials', () => ({
 }));
 
 vi.mock('./lib/database/database', () => ({
+  ServerCasMismatchError: class ServerCasMismatchError extends Error {},
   getServer: getServerMock,
+  saveServer: saveServerMock,
   getPreferences: getPreferencesMock,
   setPreference: setPreferenceMock,
   setPreferences: setPreferencesMock,
@@ -165,22 +172,27 @@ vi.mock('./lib/database/database', () => ({
   reconcileBooks: vi.fn(),
   saveLocalProgress: vi.fn(),
   saveRemoteProgress: vi.fn(),
-  saveServer: vi.fn(),
 }));
 
-vi.mock('./lib/downloads/native-download', () => ({
-  bookDownloadPath: (bookId: string) => `books/${bookId.replaceAll(':', '-')}.epub`,
-  cacheCover: vi.fn(),
-  clearCoverCache: clearCoverCacheMock,
-  clearDownloadedBooks: vi.fn().mockResolvedValue(undefined),
-  cleanupInterruptedEpubDownloads: cleanupInterruptedEpubDownloadsMock,
-  deleteDownloadedEpub: vi.fn().mockResolvedValue(undefined),
-  downloadEpub: vi.fn(),
-  EPUB_DOWNLOAD_ENDPOINT: '/api/Download/chapter',
-  EpubTransferError: class EpubTransferError extends Error {},
-  listDownloadedEpubs: listDownloadedEpubsMock,
-  verifyDownloadedEpub: verifyDownloadedEpubMock,
-}));
+vi.mock('./lib/downloads/native-download', async (importOriginal) => {
+  const actual = await importOriginal<typeof NativeDownloadModule>();
+  return {
+    ...actual,
+    bookDownloadPath: (bookId: string) => `books/${bookId.replaceAll(':', '-')}.epub`,
+    isServerBookDownloadPath: (path: string, serverId: string) =>
+      path.startsWith(`books/${serverId.replaceAll(':', '-')}-`),
+    cacheCover: vi.fn(),
+    clearCoverCache: clearCoverCacheMock,
+    clearDownloadedBooks: vi.fn().mockResolvedValue(undefined),
+    cleanupInterruptedEpubDownloads: cleanupInterruptedEpubDownloadsMock,
+    deleteDownloadedEpub: vi.fn().mockResolvedValue(undefined),
+    downloadEpub: vi.fn(),
+    EPUB_DOWNLOAD_ENDPOINT: '/api/Download/chapter',
+    EpubTransferError: class EpubTransferError extends Error {},
+    listDownloadedEpubs: listDownloadedEpubsMock,
+    verifyDownloadedEpub: verifyDownloadedEpubMock,
+  };
+});
 
 vi.mock('@capacitor/network', () => ({
   Network: {
@@ -251,6 +263,8 @@ describe('App shell releaseBanner layout', () => {
     });
     networkGetStatusMock.mockReset();
     networkGetStatusMock.mockResolvedValue({ connected: true, connectionType: 'wifi' });
+    networkAddListenerMock.mockReset();
+    networkAddListenerMock.mockResolvedValue({ remove: async () => {} });
     persistedPreferences = new Map();
     fetchLatestGithubReleaseMock.mockReset();
     fetchLatestGithubReleaseMock.mockResolvedValue({
@@ -261,7 +275,9 @@ describe('App shell releaseBanner layout', () => {
       downloadUrl:
         'https://github.com/sgerner/turnleaf/releases/download/v0.3.5%2B271/turnleaf.apk',
     });
+    getServerMock.mockReset();
     getServerMock.mockResolvedValue(null);
+    getPreferencesMock.mockReset();
     getPreferencesMock.mockImplementation(async (keys: readonly string[]) => {
       const result = new Map<string, string>();
       for (const key of keys) {
@@ -270,12 +286,23 @@ describe('App shell releaseBanner layout', () => {
       }
       return result;
     });
+    setPreferenceMock.mockReset();
     setPreferenceMock.mockImplementation(async (key: string, value: string) => {
       persistedPreferences.set(key, value);
     });
+    getBooksMock.mockReset();
+    getBooksMock.mockResolvedValue([]);
+    getSyncStatusMock.mockReset();
+    getSyncStatusMock.mockResolvedValue({ pendingCount: 0, failedCount: 0 });
+    cleanupInterruptedEpubDownloadsMock.mockReset();
+    cleanupInterruptedEpubDownloadsMock.mockResolvedValue(undefined);
+    resetLocalDatabaseMock.mockReset();
     resetLocalDatabaseMock.mockResolvedValue(undefined);
+    getApiKeyMock.mockReset();
     getApiKeyMock.mockResolvedValue(null);
+    removeApiKeyMock.mockReset();
     removeApiKeyMock.mockResolvedValue(undefined);
+    loadThemeMock.mockReset();
     loadThemeMock.mockResolvedValue(true);
     listDownloadedEpubsMock.mockReset().mockResolvedValue(null);
 
@@ -419,6 +446,7 @@ describe('App shell releaseBanner layout', () => {
   });
 
   it('marks .release-banner inert while Reader.svelte is open and restores it on close', async () => {
+    await import('./lib/components/Reader.svelte');
     getServerMock.mockResolvedValue(savedServer);
     getApiKeyMock.mockResolvedValue('secret-api-key');
     getBooksMock.mockResolvedValue([downloadedBook]);
@@ -457,9 +485,12 @@ describe('App shell releaseBanner layout', () => {
     )!;
     continueButton.click();
 
-    await vi.waitFor(() => {
-      expect(host.querySelector('.reader-shell')).not.toBeNull();
-    });
+    await vi.waitFor(
+      () => {
+        expect(host.querySelector('.reader-shell')).not.toBeNull();
+      },
+      { timeout: 3_000 },
+    );
     await tick();
     expect(banner.inert).toBe(true);
 
@@ -504,6 +535,161 @@ describe('App shell releaseBanner layout', () => {
     expect(host.querySelector('[role="dialog"]')).toBeNull();
     expect(banner.inert).toBe(false);
   });
+
+  it('hides dismissed versions across restarts, marks .release-banner inert during overlays, and supports manual Check for updates in Android Settings', async () => {
+    getServerMock.mockResolvedValue(savedServer);
+    getApiKeyMock.mockResolvedValue('secret-api-key');
+    networkGetStatusMock.mockResolvedValue({ connected: true, connectionType: 'wifi' });
+    persistedPreferences.set('dismissedReleaseVersion', '0.5.0');
+    fetchLatestGithubReleaseMock.mockResolvedValue({
+      version: '0.5.0+12',
+      title: 'Turnleaf 0.5.0',
+      releaseUrl: 'https://github.com/sgerner/turnleaf/releases/tag/v0.5.0%2B12',
+      downloadUrl:
+        'https://github.com/sgerner/turnleaf/releases/download/v0.5.0%2B12/app-release.apk',
+    });
+
+    // Capture networkStatusChange listener before mounting so we can toggle offline live
+    const activeListeners = new Set<
+      (status: { connected: boolean; connectionType: string }) => void
+    >();
+    networkAddListenerMock.mockImplementation(
+      async (
+        event: string,
+        cb: (status: { connected: boolean; connectionType: string }) => void,
+      ) => {
+        if (event === 'networkStatusChange') activeListeners.add(cb);
+        return {
+          remove: async () => {
+            activeListeners.delete(cb);
+          },
+        };
+      },
+    );
+
+    instance = mount(App, { target: host });
+    await vi.waitFor(() => {
+      expect(host.querySelector('button[aria-label="Open settings"]')).not.toBeNull();
+    });
+    await vi.waitFor(() => {
+      expect(fetchLatestGithubReleaseMock).toHaveBeenCalledTimes(1);
+    });
+    await tick();
+
+    // Dismissed 0.5.0 suppresses 0.5.0+12 at startup
+    expect(host.querySelector('.release-banner')).toBeNull();
+
+    // Open Android Settings and click Check for updates online
+    host.querySelector<HTMLButtonElement>('button[aria-label="Open settings"]')!.click();
+    flushSync();
+
+    const findCheckButton = () =>
+      Array.from(host.querySelectorAll<HTMLButtonElement>('button')).find((button) =>
+        button.textContent?.includes('Check for updates'),
+      ) ?? null;
+
+    const checkButton = findCheckButton();
+    expect(checkButton).not.toBeNull();
+    expect(checkButton?.disabled).toBe(false);
+
+    checkButton!.click();
+
+    await vi.waitFor(() => {
+      expect(setPreferenceMock).toHaveBeenCalledWith('dismissedReleaseVersion', '');
+      expect(fetchLatestGithubReleaseMock).toHaveBeenCalledTimes(2);
+      expect(host.querySelector('.release-banner')).not.toBeNull();
+    });
+    await tick();
+
+    const banner = host.querySelector<HTMLElement>('.release-banner')!;
+    expect(banner.textContent).toContain('Turnleaf 0.5.0');
+    expect(banner.textContent).not.toContain('Turnleaf 0.5.0 · Turnleaf 0.5.0');
+    expect(banner.textContent).toContain('A newer GitHub release is available.');
+    expect(banner.inert).toBe(false);
+
+    // Opening Settings overlay marks .release-banner inert; dropping offline or onto LAN-only Wi-Fi disables Check for updates
+    host.querySelector<HTMLButtonElement>('button[aria-label="Open settings"]')!.click();
+    flushSync();
+    await tick();
+    expect(banner.inert).toBe(true);
+
+    expect(activeListeners.size).toBeGreaterThan(0);
+    networkGetStatusMock.mockResolvedValue({ connected: false, connectionType: 'wifi' });
+    for (const cb of activeListeners) cb({ connected: false, connectionType: 'wifi' });
+    await vi.waitFor(() => {
+      expect(findCheckButton()?.disabled).toBe(true);
+    });
+
+    networkGetStatusMock.mockResolvedValue({ connected: false, connectionType: 'none' });
+    for (const cb of activeListeners) cb({ connected: false, connectionType: 'none' });
+    await vi.waitFor(() => {
+      expect(findCheckButton()?.disabled).toBe(true);
+    });
+
+    // Reconnect and verify focus stays inside Settings when no newer release is found
+    networkGetStatusMock.mockResolvedValue({ connected: true, connectionType: 'wifi' });
+    fetchLatestGithubReleaseMock.mockResolvedValueOnce(null);
+    flushSync(() => {
+      for (const cb of activeListeners) cb({ connected: true, connectionType: 'wifi' });
+    });
+    await vi.waitFor(() => {
+      expect(findCheckButton()?.disabled).toBe(false);
+    });
+    const reenabledButton = findCheckButton()!;
+    reenabledButton.focus();
+    reenabledButton.click();
+
+    await vi.waitFor(() => {
+      expect(host.querySelector('[role="dialog"]')?.textContent).toContain(
+        'No newer release was found',
+      );
+    });
+    await tick();
+    expect(host.querySelector('[role="dialog"]')?.contains(document.activeElement)).toBe(true);
+
+    // Non-Android Settings (web and iOS) omit Check for updates and never render Download APK
+    for (const nonAndroidPlatform of ['web', 'ios'] as const) {
+      await unmount(instance!);
+      instance = null;
+      runtimeState.platform = nonAndroidPlatform;
+      instance = mount(App, { target: host });
+      await vi.waitFor(() => {
+        expect(host.querySelector('button[aria-label="Open settings"]')).not.toBeNull();
+      });
+      expect(host.textContent).not.toContain('Download APK');
+      host.querySelector<HTMLButtonElement>('button[aria-label="Open settings"]')!.click();
+      flushSync();
+      expect(findCheckButton()).toBeNull();
+    }
+  });
+
+  it('drops an in-flight Android startup release check if connectivity is lost before resolution', async () => {
+    let resolveRelease!: (value: unknown) => void;
+    fetchLatestGithubReleaseMock.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveRelease = resolve;
+        }),
+    );
+
+    instance = mount(App, { target: host });
+    await vi.waitFor(() => {
+      expect(fetchLatestGithubReleaseMock).toHaveBeenCalledTimes(1);
+    });
+
+    networkGetStatusMock.mockResolvedValue({ connected: false, connectionType: 'none' });
+    resolveRelease({
+      version: '0.6.0',
+      title: null,
+      releaseUrl: 'https://github.com/sgerner/turnleaf/releases/tag/v0.6.0',
+      downloadUrl: 'https://github.com/sgerner/turnleaf/releases/download/v0.6.0/app-release.apk',
+    });
+    await tick();
+    await Promise.resolve();
+    await tick();
+
+    expect(host.querySelector('.release-banner')).toBeNull();
+  });
 });
 
 const savedServer: ServerConfig = {
@@ -547,6 +733,8 @@ describe('App.svelte static ambient glows and reader unmount behavior', () => {
     runtimeState.platform = 'web';
     networkGetStatusMock.mockReset();
     networkGetStatusMock.mockResolvedValue({ connected: false, connectionType: 'none' });
+    networkAddListenerMock.mockReset();
+    networkAddListenerMock.mockResolvedValue({ remove: async () => {} });
     window.localStorage.clear();
     document.documentElement.removeAttribute('data-theme');
     document.documentElement.removeAttribute('data-mode');
@@ -933,6 +1121,10 @@ describe('App cold-launch parallel hydration', () => {
       'uiMode',
       'uiLocale',
       'dismissedReleaseVersion',
+      'staleCredentialRefs',
+      'pendingCleanupJournal',
+      'pendingServerIdentityGate',
+      'serverIdentityBinding',
       'syncFurthest',
       'librarySort',
       'libraryAuthor',
@@ -1449,5 +1641,149 @@ describe('App cold-launch parallel hydration', () => {
         container.querySelector('[aria-label*="downloaded for offline reading"]'),
       ).not.toBeNull();
     });
+  });
+
+  it('keeps cached catalog, covers, and sync fail-closed during parallel startup when pendingServerIdentityGate is set', async () => {
+    const requestedUrls: string[] = [];
+    const persistedPrefs = new Map<string, string>([
+      [
+        'serverIdentityBinding',
+        JSON.stringify({
+          serverId: 'server-1',
+          accountKey: '1:reader',
+          libraryFingerprint: '1:2:books',
+          libraries: [{ id: 1, name: 'Books', type: 2 }],
+          verifiedAt: '2026-09-01T00:00:00.000Z',
+        }),
+      ],
+      [
+        'pendingServerIdentityGate',
+        JSON.stringify({
+          serverId: 'server-1',
+          expectedAccountKey: '1:reader',
+          libraryFingerprint: '1:2:books',
+          createdAt: '2026-09-02T00:00:00.000Z',
+          reason: 'verify-continuity',
+        }),
+      ],
+    ]);
+
+    getPreferencesMock.mockImplementation(async (keys: readonly string[]) => {
+      const result = new Map<string, string>();
+      for (const key of keys) {
+        const value = persistedPrefs.get(key);
+        if (value !== undefined) result.set(key, value);
+      }
+      return result;
+    });
+    setPreferenceMock.mockImplementation(async (key: string, value: string) => {
+      persistedPrefs.set(key, value);
+    });
+
+    const accountDeferred = deferred<{ id: number; username: string }>();
+    capacitorHttpRequestMock.mockImplementation(async (options?: { url?: string }) => {
+      const url = options?.url ?? '';
+      requestedUrls.push(url);
+      if (url.endsWith('/api/Library/libraries')) {
+        return { status: 200, headers: {}, url, data: [{ id: 1, name: 'Books', type: 2 }] };
+      }
+      if (url.endsWith('/api/Health')) {
+        return { status: 200, headers: {}, url, data: { version: '0.8.8' } };
+      }
+      if (url.endsWith('/api/Account/refresh-account')) {
+        return { status: 200, headers: {}, url, data: await accountDeferred.promise };
+      }
+      if (url.includes('/api/Series/series-detail')) {
+        return {
+          status: 200,
+          headers: {},
+          url,
+          data: {
+            chapters: [],
+            specials: [],
+            storylineChapters: [],
+            volumes: [
+              {
+                id: 100,
+                number: 1,
+                name: '1',
+                pages: 200,
+                pagesRead: 40,
+                chapters: [
+                  {
+                    id: 1000,
+                    range: '1',
+                    number: '1',
+                    titleName: 'Static Glows Handbook',
+                    pages: 200,
+                    pagesRead: 40,
+                    files: [{ id: 1, format: 3, bytes: 524_288 }],
+                    writers: [{ name: 'Ada Lovelace' }],
+                  },
+                ],
+              },
+            ],
+          },
+        };
+      }
+      if (url.includes('/api/Series/v2')) {
+        return {
+          status: 200,
+          headers: {},
+          url,
+          data: [
+            {
+              id: 10,
+              libraryId: 1,
+              name: 'Performance Notes',
+              format: 3,
+              pages: 200,
+              pagesRead: 40,
+            },
+          ],
+        };
+      }
+      if (url.includes('/api/Reader/get-progress')) {
+        return { status: 200, headers: {}, url, data: { pagesRead: 40, bookScrollId: null } };
+      }
+      return { status: 200, headers: {}, url, data: [] };
+    });
+
+    // Offline cold launch with pendingServerIdentityGate: cached book rows, download adoption,
+    // cover requests, and progress uploads stay fail-closed.
+    networkGetStatusMock.mockResolvedValue({ connected: false, connectionType: 'none' });
+    mounted = mount(App, { target: container });
+    await flushMicrotasks(8);
+
+    expect(container.textContent).not.toContain('Static Glows Handbook');
+    expect(listDownloadedEpubsMock).not.toHaveBeenCalled();
+    expect(requestedUrls).toEqual([]);
+
+    // Reconnect starts refresh + account probe; before /api/Account/refresh-account resolves,
+    // cached rows, covers, and progress uploads remain blocked.
+    networkGetStatusMock.mockResolvedValue({ connected: true, connectionType: 'wifi' });
+    for (const listener of networkListeners) {
+      listener({ connected: true, connectionType: 'wifi' });
+    }
+
+    await vi.waitFor(() => {
+      expect(requestedUrls.some((url) => url.endsWith('/api/Account/refresh-account'))).toBe(true);
+    });
+    expect(container.textContent).not.toContain('Static Glows Handbook');
+    expect(requestedUrls.some((url) => url.includes('/api/Image/'))).toBe(false);
+    expect(requestedUrls.some((url) => url.includes('/api/Reader/save-progress'))).toBe(false);
+
+    // Once account + catalog continuity verify, the gate clears and Library publishes the verified book.
+    accountDeferred.resolve({ id: 1, username: 'reader' });
+    await vi.waitFor(() => {
+      expect(container.textContent).toContain('Static Glows Handbook');
+    });
+    expect(saveServerMock).toHaveBeenCalledWith(
+      expect.objectContaining({ id: 'server-1' }),
+      expect.objectContaining({
+        pendingIdentityGate: null,
+        expectedCurrentServerId: 'server-1',
+      }),
+    );
   });
 });

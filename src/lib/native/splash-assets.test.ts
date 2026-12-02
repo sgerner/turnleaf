@@ -37,6 +37,9 @@ describe('native vector splash assets and launch configuration', () => {
     expect(stylesXml).toContain(
       '<item name="postSplashScreenTheme">@style/AppTheme.NoActionBar</item>',
     );
+    expect(stylesXml).toContain(
+      '<item name="android:windowBackground">@color/splash_background</item>',
+    );
     expect(stylesXml).not.toContain('@drawable/splash');
 
     const lightColorsXml = readFileSync(

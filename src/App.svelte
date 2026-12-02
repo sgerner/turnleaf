@@ -1,7 +1,8 @@
 <script lang="ts">
+  import { App } from '@capacitor/app';
   import { Capacitor } from '@capacitor/core';
-  import type { ConnectionStatus } from '@capacitor/network';
-  import { onMount, untrack } from 'svelte';
+  import { Network, type ConnectionStatus } from '@capacitor/network';
+  import { onDestroy, onMount, untrack } from 'svelte';
   import { fade } from 'svelte/transition';
   import Onboarding from './lib/components/Onboarding.svelte';
   import Library from './lib/components/Library.svelte';
@@ -29,11 +30,28 @@
     syncDocumentLang,
     t,
   } from './lib/i18n/index.svelte';
-  import { getApiKey, prepare as prepareCredentials } from './lib/native/credentials';
+  import {
+    cleanupPendingNamespaceFiles,
+    cleanupStaleCredentials,
+    createEmptyPendingCleanupJournal,
+    hasPendingCleanupWork,
+    hasPendingServerIdentityGate,
+    parsePendingCleanupJournal,
+    parseStaleCredentialRefs,
+    PENDING_CLEANUP_JOURNAL_PREFERENCE_KEY,
+    PENDING_SERVER_IDENTITY_GATE_PREFERENCE_KEY,
+    savePendingCleanupJournal,
+    saveStaleCredentialRefs,
+    SERVER_IDENTITY_BINDING_PREFERENCE_KEY,
+    STALE_CREDENTIAL_REFS_PREFERENCE_KEY,
+    type PendingCleanupJournal,
+  } from './lib/kavita/connection';
   import {
     createStartupNetworkHandoff,
     type StartupNetworkHandoff,
   } from './lib/kavita/reachability';
+  import { createBackButtonStack } from './lib/native/back-button';
+  import { getApiKey, prepare as prepareCredentials } from './lib/native/credentials';
   import {
     DEFAULT_MODE,
     DEFAULT_THEME,
@@ -55,6 +73,10 @@
     modePreferenceKey,
     LOCALE_PREFERENCE_KEY,
     dismissedReleasePreferenceKey,
+    STALE_CREDENTIAL_REFS_PREFERENCE_KEY,
+    PENDING_CLEANUP_JOURNAL_PREFERENCE_KEY,
+    PENDING_SERVER_IDENTITY_GATE_PREFERENCE_KEY,
+    SERVER_IDENTITY_BINDING_PREFERENCE_KEY,
     'syncFurthest',
     'librarySort',
     'libraryAuthor',
@@ -90,6 +112,7 @@
 
   type StartupLibraryHydration = {
     serverId: string;
+    credentialRef: string;
     books: BookRecord[];
     preferences: ReadonlyMap<string, string>;
     networkStatus: ConnectionStatus | null;
@@ -100,18 +123,33 @@
   let booting = $state(Capacitor.isNativePlatform());
   let startupError = $state('');
   let repairing = $state(false);
-  let changingServerAddress = $state(false);
+  let autoFocusOnboarding = $state(false);
   let apiKey = $state<string | null>(null);
+  let staleCredentialRefs = $state<string[]>([]);
+  let pendingCleanupJournal = $state<PendingCleanupJournal>(createEmptyPendingCleanupJournal());
+  let credentialCleanupWarning = $state<string | null>(null);
+  let verifyServerIdentity = $state(false);
   let uiTheme = $state<SkeletonTheme>(untrack(() => initialTheme ?? bootAppearance.theme));
   let uiMode = $state<UiMode>(untrack(() => initialMode ?? bootAppearance.mode));
   let readerOpen = $state(false);
   let releaseBanner = $state<ReleaseBanner | null>(null);
+  let releaseBannerManual = $state(false);
   let stageOverlayActive = $state(false);
   let startupLibrary = $state.raw<StartupLibraryHydration | null>(null);
   let activeNetworkHandoff: StartupNetworkHandoff | null = null;
+  let mounted = true;
   let destroyed = false;
   let loadGeneration = 0;
+  let releaseCheckRevision = 0;
   let dismissedReleaseVersion: string | null = null;
+  const backStack = createBackButtonStack({
+    exitApp: () => {
+      void Promise.resolve()
+        .then(() => App.exitApp())
+        .catch(() => {});
+    },
+  });
+  const registerBackHandler = backStack.register;
 
   function disposeActiveNetworkHandoff(): void {
     activeNetworkHandoff?.dispose();
@@ -125,8 +163,13 @@
     startupError = '';
     server = null;
     apiKey = null;
+    staleCredentialRefs = [];
+    pendingCleanupJournal = createEmptyPendingCleanupJournal();
+    credentialCleanupWarning = null;
+    verifyServerIdentity = false;
     readerOpen = false;
     startupLibrary = null;
+    const checkRevision = ++releaseCheckRevision;
 
     const credentialsReady = prepareCredentials();
     void credentialsReady.catch(() => {});
@@ -137,14 +180,18 @@
 
     const preferencesPromise = getPreferences(startupPreferenceKeys);
     void preferencesPromise.catch(() => {});
-    void checkForRelease(preferencesPromise, initialStatusPromise, generation);
+    void checkForRelease(preferencesPromise, initialStatusPromise, checkRevision);
 
     try {
       const [saved, preferences] = await Promise.all([getServer(), preferencesPromise]);
-      if (destroyed || generation !== loadGeneration) return;
+      if (destroyed || !mounted || generation !== loadGeneration) return;
 
       const savedDismissedRelease = preferences.get(dismissedReleasePreferenceKey);
-      if (savedDismissedRelease && !dismissedReleaseVersion) {
+      if (
+        checkRevision === releaseCheckRevision &&
+        savedDismissedRelease &&
+        !dismissedReleaseVersion
+      ) {
         dismissedReleaseVersion = savedDismissedRelease;
       }
       initLocale(preferences.get(LOCALE_PREFERENCE_KEY));
@@ -152,10 +199,97 @@
       const savedMode = preferences.get(modePreferenceKey);
       const requestedTheme = savedTheme && isSkeletonTheme(savedTheme) ? savedTheme : DEFAULT_THEME;
       const resolvedMode = normalizeUiMode(savedMode);
+      const themePromise = loadTheme(requestedTheme).catch(() => false);
+
+      const savedStaleRefs = parseStaleCredentialRefs(
+        preferences.get(STALE_CREDENTIAL_REFS_PREFERENCE_KEY),
+        saved?.credentialRef,
+      );
+      const loadedJournal = parsePendingCleanupJournal(
+        preferences.get(PENDING_CLEANUP_JOURNAL_PREFERENCE_KEY),
+        {
+          ...(saved?.id !== undefined ? { activeServerId: saved.id } : {}),
+          ...(saved?.credentialRef !== undefined
+            ? { activeCredentialRef: saved.credentialRef }
+            : {}),
+        },
+      );
+      const candidateRefs = [
+        ...new Set([...savedStaleRefs, ...loadedJournal.credentialRefs]),
+      ].filter((ref) => Boolean(ref) && ref !== saved?.credentialRef);
+
+      let nextStaleRefs = savedStaleRefs;
+      let nextJournal = loadedJournal;
+      let nextWarning: string | null = null;
+      const preferenceUpdates: Array<[string, string]> = [];
+
+      if (candidateRefs.length > 0) {
+        const remainingRefs = await cleanupStaleCredentials(candidateRefs, saved?.credentialRef);
+        const persistedRefs = await saveStaleCredentialRefs(remainingRefs, {
+          previousRefs: savedStaleRefs,
+          ...(saved?.credentialRef !== undefined
+            ? { activeCredentialRef: saved.credentialRef }
+            : {}),
+        });
+        if (destroyed || !mounted || generation !== loadGeneration) return;
+        nextStaleRefs = persistedRefs.refs;
+        if (persistedRefs.persisted) {
+          preferenceUpdates.push([
+            STALE_CREDENTIAL_REFS_PREFERENCE_KEY,
+            JSON.stringify(nextStaleRefs),
+          ]);
+        }
+        if (remainingRefs.length > 0) {
+          nextWarning = persistedRefs.persisted
+            ? t('settings.warning.staleCredentialCleanup')
+            : t('settings.warning.staleCredentialPersistFailed');
+        } else if (!persistedRefs.persisted) {
+          nextWarning = t('settings.warning.staleCredentialStatusPersistFailed');
+        }
+      }
+
+      if (hasPendingCleanupWork(loadedJournal)) {
+        const remainingNamespaces = await cleanupPendingNamespaceFiles(
+          loadedJournal.rotatedNamespaces,
+          saved?.id,
+        );
+        const persistedJournal = await savePendingCleanupJournal(
+          { credentialRefs: [], rotatedNamespaces: remainingNamespaces },
+          {
+            previousJournal: loadedJournal,
+            ...(saved?.id !== undefined ? { activeServerId: saved.id } : {}),
+            ...(saved?.credentialRef !== undefined
+              ? { activeCredentialRef: saved.credentialRef }
+              : {}),
+          },
+        );
+        if (destroyed || !mounted || generation !== loadGeneration) return;
+        nextJournal = persistedJournal.journal;
+        if (persistedJournal.persisted) {
+          preferenceUpdates.push([
+            PENDING_CLEANUP_JOURNAL_PREFERENCE_KEY,
+            JSON.stringify(nextJournal),
+          ]);
+        }
+        if (remainingNamespaces.length > 0) {
+          nextWarning =
+            nextWarning ??
+            (persistedJournal.persisted
+              ? t('settings.warning.staleCredentialCleanup')
+              : t('settings.warning.staleCredentialPersistFailed'));
+        } else if (!persistedJournal.persisted) {
+          nextWarning = nextWarning ?? t('settings.warning.staleCredentialStatusPersistFailed');
+        }
+      }
+
+      const hydratedPreferences: ReadonlyMap<string, string> =
+        preferenceUpdates.length > 0
+          ? new Map([...preferences, ...preferenceUpdates])
+          : preferences;
 
       let credentialFailed = false;
       const [themeLoaded, loadedKey, savedBooks, networkStatus] = await Promise.all([
-        loadTheme(requestedTheme).catch(() => false),
+        themePromise,
         saved
           ? credentialsReady
               .then(() => getApiKey(saved.credentialRef))
@@ -167,7 +301,7 @@
         saved ? getBooks(saved.id, { includeDescription: false }) : Promise.resolve([]),
         saved ? initialStatusPromise : Promise.resolve(null),
       ]);
-      if (destroyed || generation !== loadGeneration) return;
+      if (destroyed || !mounted || generation !== loadGeneration) return;
 
       const resolvedTheme: SkeletonTheme = themeLoaded ? requestedTheme : DEFAULT_THEME;
       uiTheme = resolvedTheme;
@@ -176,8 +310,17 @@
         writeBootThemeCache(resolvedTheme, resolvedMode);
       }
 
+      staleCredentialRefs = nextStaleRefs;
+      pendingCleanupJournal = nextJournal;
+      credentialCleanupWarning = nextWarning;
+
       if (saved) {
         server = saved;
+        verifyServerIdentity = hasPendingServerIdentityGate(
+          hydratedPreferences.get(PENDING_SERVER_IDENTITY_GATE_PREFERENCE_KEY),
+          saved.id,
+          hydratedPreferences.get(SERVER_IDENTITY_BINDING_PREFERENCE_KEY),
+        );
         apiKey = loadedKey;
         if (credentialFailed) {
           recordDiagnostic({
@@ -186,19 +329,20 @@
             detail: 'credential-read-failed',
           });
           startupError = t('app.error.credentialReadFailed');
-        } else if (loadedKey && !changingServerAddress) {
+        } else if (loadedKey) {
           handedOffToLibrary = true;
           startupLibrary = {
             serverId: saved.id,
+            credentialRef: saved.credentialRef,
             books: savedBooks,
-            preferences,
+            preferences: hydratedPreferences,
             networkStatus,
             networkHandoff,
           };
         }
       }
     } catch {
-      if (destroyed || generation !== loadGeneration) return;
+      if (destroyed || !mounted || generation !== loadGeneration) return;
       recordDiagnostic({
         category: 'startup',
         endpoint: 'local/database',
@@ -206,34 +350,58 @@
       });
       startupError = t('app.error.databaseOpenFailed');
     } finally {
-      if (!handedOffToLibrary || destroyed || generation !== loadGeneration) {
+      if (!handedOffToLibrary || destroyed || !mounted || generation !== loadGeneration) {
         networkHandoff.dispose();
         if (activeNetworkHandoff === networkHandoff) {
           activeNetworkHandoff = null;
         }
       }
-      if (!destroyed && generation === loadGeneration) {
+      if (!destroyed && mounted && generation === loadGeneration) {
         booting = false;
       }
     }
   }
 
+  let backListenerHandle: { remove: () => Promise<void> } | null = null;
+
   onMount(() => {
     destroyed = false;
+    mounted = true;
+    void App.addListener('backButton', () => {
+      if (destroyed || booting || repairing) return;
+      backStack.dispatch();
+    })
+      .then((handle) => {
+        if (destroyed) void handle.remove();
+        else backListenerHandle = handle;
+      })
+      .catch(() => {});
+
     void hydrateDiagnostics();
     void loadLocalData();
     return () => {
+      mounted = false;
       destroyed = true;
+      releaseCheckRevision += 1;
       disposeActiveNetworkHandoff();
     };
+  });
+
+  onDestroy(() => {
+    destroyed = true;
+    disposeActiveNetworkHandoff();
+    void backListenerHandle?.remove();
+    backListenerHandle = null;
   });
 
   async function repairLocalData(): Promise<void> {
     repairing = true;
     try {
       await resetLocalDatabase();
+      releaseCheckRevision += 1;
       dismissedReleaseVersion = null;
       releaseBanner = null;
+      releaseBannerManual = false;
       await clearDiagnostics();
       await loadLocalData();
     } catch {
@@ -249,42 +417,71 @@
     }
   }
 
+  async function canCheckForAndroidRelease(
+    statusPromise?: Promise<ConnectionStatus | null>,
+  ): Promise<boolean> {
+    if (Capacitor.getPlatform() !== 'android') return false;
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) return false;
+    const status = statusPromise
+      ? await statusPromise.catch(() => null)
+      : await Network.getStatus().catch(() => null);
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) return false;
+    return status?.connected === true;
+  }
+
   async function checkForRelease(
     preferencesPromise: Promise<ReadonlyMap<string, string>>,
     statusPromise: Promise<ConnectionStatus | null>,
-    generation: number,
+    checkRevision: number,
   ): Promise<void> {
-    if (Capacitor.getPlatform() !== 'android') return;
-    if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
-    const status = await statusPromise;
-    if (
-      destroyed ||
-      generation !== loadGeneration ||
-      status?.connected !== true ||
-      (typeof navigator !== 'undefined' && navigator.onLine === false)
-    ) {
-      return;
-    }
+    if (!(await canCheckForAndroidRelease(statusPromise))) return;
+    if (destroyed || !mounted || checkRevision !== releaseCheckRevision) return;
     const [latest, savedPreferences] = await Promise.all([
       fetchLatestGithubRelease(__APP_VERSION__),
       preferencesPromise.catch(() => null),
     ]);
-    if (destroyed || generation !== loadGeneration || !latest) return;
-    const savedDismissed = savedPreferences?.get(dismissedReleasePreferenceKey) ?? null;
+    if (destroyed || !mounted || checkRevision !== releaseCheckRevision) return;
+    if (!latest) {
+      releaseBanner = null;
+      releaseBannerManual = false;
+      return;
+    }
+    if (!(await canCheckForAndroidRelease())) return;
+    if (destroyed || !mounted || checkRevision !== releaseCheckRevision) return;
+    const savedDismissed = savedPreferences?.get(dismissedReleasePreferenceKey) || null;
     if (savedDismissed && !dismissedReleaseVersion) {
       dismissedReleaseVersion = savedDismissed;
     }
     if (isReleaseDismissed(latest.version, dismissedReleaseVersion ?? savedDismissed)) {
+      releaseBanner = null;
+      releaseBannerManual = false;
       return;
     }
+    releaseBannerManual = false;
     releaseBanner = latest;
+  }
+
+  async function checkForReleaseManual(): Promise<ReleaseBanner | null> {
+    const checkRevision = ++releaseCheckRevision;
+    if (!(await canCheckForAndroidRelease())) return null;
+    if (!mounted || checkRevision !== releaseCheckRevision) return null;
+    dismissedReleaseVersion = null;
+    const latest = await fetchLatestGithubRelease(__APP_VERSION__);
+    if (!mounted || checkRevision !== releaseCheckRevision) return null;
+    if (!(await canCheckForAndroidRelease())) return null;
+    if (!mounted || checkRevision !== releaseCheckRevision) return null;
+    releaseBannerManual = Boolean(latest);
+    releaseBanner = latest;
+    return latest;
   }
 
   function dismissReleaseBanner(): void {
     if (!releaseBanner) return;
     const version = releaseBanner.version;
+    releaseCheckRevision += 1;
     dismissedReleaseVersion = version;
     releaseBanner = null;
+    releaseBannerManual = false;
     void setPreference(dismissedReleasePreferenceKey, version).catch(() => undefined);
   }
 
@@ -345,7 +542,9 @@
                 ? ` · ${bannerTitle}`
                 : ''}
             </p>
-            <p class="text-sm text-surface-700-300">{t('app.updateFoundAtStartup')}</p>
+            <p class="text-sm text-surface-700-300">
+              {releaseBannerManual ? t('app.updateFoundManual') : t('app.updateFoundAtStartup')}
+            </p>
           </div>
           <div class="flex flex-wrap items-center gap-2">
             {#if releaseBanner.downloadUrl}
@@ -387,8 +586,12 @@
           <p class="text-sm tracking-wide text-surface-700-300">{t('app.openingLibrary')}</p>
         </div>
       </main>
-    {:else if server && apiKey && !changingServerAddress}
-      {@const preloaded = startupLibrary?.serverId === server.id ? startupLibrary : undefined}
+    {:else if server && apiKey}
+      {@const preloaded =
+        startupLibrary?.serverId === server.id &&
+        startupLibrary.credentialRef === server.credentialRef
+          ? startupLibrary
+          : undefined}
       <Library
         {server}
         {apiKey}
@@ -401,21 +604,34 @@
         onThemeChange={(value) => (uiTheme = value)}
         onModeChange={(value) => (uiMode = value)}
         onApiKeyChange={(value) => (apiKey = value)}
-        onReaderOpenChange={(open) => (readerOpen = open)}
-        onChangeServerAddress={() => {
-          readerOpen = false;
-          disposeActiveNetworkHandoff();
+        onServerChange={(updatedServer, nextKey) => {
           startupLibrary = null;
-          changingServerAddress = true;
+          server = updatedServer;
+          apiKey = nextKey;
         }}
+        onReaderOpenChange={(open) => (readerOpen = open)}
         onServerDeleted={() => {
           readerOpen = false;
           disposeActiveNetworkHandoff();
           startupLibrary = null;
+          autoFocusOnboarding = true;
+          staleCredentialRefs = [];
+          pendingCleanupJournal = createEmptyPendingCleanupJournal();
+          credentialCleanupWarning = null;
+          verifyServerIdentity = false;
           server = null;
           apiKey = null;
         }}
+        initialStaleCredentialRefs={staleCredentialRefs}
+        initialPendingCleanupJournal={pendingCleanupJournal}
+        initialCleanupWarning={credentialCleanupWarning}
+        initialVerifyServerIdentity={verifyServerIdentity}
+        onServerIdentityVerified={() => (verifyServerIdentity = false)}
+        onStaleCredentialRefsChange={(refs) => (staleCredentialRefs = refs)}
+        onPendingCleanupJournalChange={(journal) => (pendingCleanupJournal = journal)}
+        {registerBackHandler}
         onOverlayActiveChange={(active) => (stageOverlayActive = active)}
+        onCheckForUpdates={checkForReleaseManual}
       />
     {:else if startupError}
       <main class="px-4 pb-6 pt-[max(1.5rem,env(safe-area-inset-top))]">
@@ -460,14 +676,27 @@
     {:else}
       <Onboarding
         savedServer={server}
-        editAddress={changingServerAddress}
-        onCancel={changingServerAddress ? () => (changingServerAddress = false) : undefined}
-        onConnected={(connected, key) => {
+        autoFocus={autoFocusOnboarding}
+        previousStaleCredentialRefs={staleCredentialRefs}
+        previousCleanupJournal={pendingCleanupJournal}
+        {registerBackHandler}
+        onConnected={(
+          connected,
+          key,
+          nextStaleRefs = [],
+          nextCleanupWarning = null,
+          nextVerifyIdentity = false,
+          nextCleanupJournal = createEmptyPendingCleanupJournal(),
+        ) => {
           disposeActiveNetworkHandoff();
           startupLibrary = null;
+          autoFocusOnboarding = false;
+          staleCredentialRefs = [...nextStaleRefs];
+          pendingCleanupJournal = nextCleanupJournal;
+          credentialCleanupWarning = nextCleanupWarning;
+          verifyServerIdentity = nextVerifyIdentity;
           apiKey = key;
           server = connected;
-          changingServerAddress = false;
         }}
       />
     {/if}
@@ -485,52 +714,40 @@
     background:
       radial-gradient(
         circle at 18% 16%,
-        color-mix(in oklab, var(--color-primary-300-700) 42%, var(--color-surface-50-950) 58%),
+        color-mix(in oklab, var(--color-primary-300) 16%, var(--color-root-bg-light) 84%),
         transparent 44%
       ),
       radial-gradient(
         circle at 82% 18%,
-        color-mix(in oklab, var(--color-secondary-300-700) 34%, var(--color-surface-50-950) 66%),
+        color-mix(in oklab, var(--color-secondary-300) 14%, var(--color-root-bg-light) 86%),
         transparent 42%
       ),
       radial-gradient(
         circle at 52% 80%,
-        color-mix(in oklab, var(--color-tertiary-300-700) 38%, var(--color-surface-50-950) 62%),
+        color-mix(in oklab, var(--color-tertiary-300) 14%, var(--color-root-bg-light) 86%),
         transparent 46%
       ),
-      linear-gradient(
-        180deg,
-        color-mix(in oklab, var(--color-surface-100-900) 30%, transparent),
-        transparent 30%,
-        transparent 70%,
-        color-mix(in oklab, var(--color-surface-50-950) 20%, transparent)
-      );
+      var(--color-root-bg-light);
   }
 
   :global([data-mode='dark']) .app-shell {
     background:
       radial-gradient(
         circle at 18% 16%,
-        color-mix(in oklab, var(--color-primary-300-700) 74%, var(--color-surface-950) 26%),
+        color-mix(in oklab, var(--color-primary-700) 16%, var(--color-root-bg-dark) 84%),
         transparent 38%
       ),
       radial-gradient(
         circle at 82% 18%,
-        color-mix(in oklab, var(--color-secondary-300-700) 64%, var(--color-surface-950) 36%),
+        color-mix(in oklab, var(--color-secondary-700) 14%, var(--color-root-bg-dark) 86%),
         transparent 36%
       ),
       radial-gradient(
         circle at 52% 80%,
-        color-mix(in oklab, var(--color-tertiary-300-700) 70%, var(--color-surface-950) 30%),
+        color-mix(in oklab, var(--color-tertiary-700) 14%, var(--color-root-bg-dark) 86%),
         transparent 40%
       ),
-      linear-gradient(
-        180deg,
-        color-mix(in oklab, var(--color-surface-50-950) 72%, transparent),
-        transparent 28%,
-        transparent 66%,
-        color-mix(in oklab, var(--color-surface-50-950) 46%, transparent)
-      );
+      var(--color-root-bg-dark);
   }
 
   .app-ambient {
@@ -544,7 +761,7 @@
   .orb {
     position: absolute;
     border-radius: 9999px;
-    opacity: 0.66;
+    opacity: 0.45;
   }
 
   .orb-primary {
@@ -554,7 +771,7 @@
     top: 12vh;
     background: radial-gradient(
       circle at 32% 30%,
-      color-mix(in oklab, var(--color-primary-300-700) 58%, var(--color-surface-50-950) 42%),
+      color-mix(in oklab, var(--color-primary-300) 20%, var(--color-root-bg-light) 80%),
       transparent 66%
     );
   }
@@ -566,7 +783,7 @@
     top: 20vh;
     background: radial-gradient(
       circle at 38% 34%,
-      color-mix(in oklab, var(--color-secondary-300-700) 46%, var(--color-surface-50-950) 54%),
+      color-mix(in oklab, var(--color-secondary-300) 18%, var(--color-root-bg-light) 82%),
       transparent 68%
     );
   }
@@ -578,7 +795,7 @@
     bottom: 10vh;
     background: radial-gradient(
       circle at 36% 34%,
-      color-mix(in oklab, var(--color-tertiary-300-700) 52%, var(--color-surface-50-950) 48%),
+      color-mix(in oklab, var(--color-tertiary-300) 18%, var(--color-root-bg-light) 82%),
       transparent 68%
     );
   }
@@ -589,7 +806,7 @@
     background: radial-gradient(
       circle at center,
       transparent 42%,
-      color-mix(in oklab, var(--color-surface-50-950) 48%, transparent) 100%
+      color-mix(in oklab, var(--color-surface-50-950) 24%, transparent) 100%
     );
   }
 
@@ -617,13 +834,13 @@
   }
 
   :global([data-mode='dark']) .orb {
-    opacity: 0.84;
+    opacity: 0.45;
   }
 
   :global([data-mode='dark']) .orb-primary {
     background: radial-gradient(
       circle at 32% 30%,
-      color-mix(in oklab, var(--color-primary-300-700) 82%, var(--color-surface-950) 18%),
+      color-mix(in oklab, var(--color-primary-700) 20%, var(--color-root-bg-dark) 80%),
       transparent 62%
     );
   }
@@ -631,7 +848,7 @@
   :global([data-mode='dark']) .orb-secondary {
     background: radial-gradient(
       circle at 38% 34%,
-      color-mix(in oklab, var(--color-secondary-300-700) 74%, var(--color-surface-950) 26%),
+      color-mix(in oklab, var(--color-secondary-700) 18%, var(--color-root-bg-dark) 82%),
       transparent 60%
     );
   }
@@ -639,7 +856,7 @@
   :global([data-mode='dark']) .orb-tertiary {
     background: radial-gradient(
       circle at 36% 34%,
-      color-mix(in oklab, var(--color-tertiary-300-700) 78%, var(--color-surface-950) 22%),
+      color-mix(in oklab, var(--color-tertiary-700) 18%, var(--color-root-bg-dark) 82%),
       transparent 60%
     );
   }
