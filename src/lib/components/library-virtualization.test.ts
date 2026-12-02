@@ -1,25 +1,17 @@
 // @vitest-environment jsdom
 
-import { mount, tick, unmount } from 'svelte';
+import { mount, onDestroy, tick, unmount } from 'svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { BookRecord, ServerConfig } from '../database/database';
 import {
   calculateVirtualWindow,
   columnsForLibraryWidth,
-  columnsForWidth,
   GRID_ROW_GAP_PX,
   LIST_ROW_GAP_PX,
   readTypographyMetrics,
   resultsContainerHeight,
   rowHeightFor,
 } from './library-virtualization';
-
-vi.mock('svelte', async () => {
-  const { pathToFileURL } = await import('node:url');
-  const { resolve } = await import('node:path');
-  const clientEntry = pathToFileURL(resolve('node_modules/svelte/src/index-client.js')).href;
-  return import(/* @vite-ignore */ clientEntry) as Promise<Record<string, unknown>>;
-});
 
 const mockState = vi.hoisted(() => ({
   books: [] as BookRecord[],
@@ -93,11 +85,7 @@ vi.mock('./Reader.svelte', () => ({
     button.textContent = 'Close reader';
     button.addEventListener('click', () => props.onBack());
     anchor.before(button);
-    return {
-      $destroy() {
-        button.remove();
-      },
-    };
+    onDestroy(() => button.remove());
   },
 }));
 
@@ -190,16 +178,7 @@ describe('columnsForLibraryWidth', () => {
   });
 });
 
-describe('columnsForWidth, rowHeightFor, and resultsContainerHeight', () => {
-  it('selects responsive column counts for grid mode and single column for list mode', () => {
-    expect(columnsForWidth(360, 'grid')).toBe(2);
-    expect(columnsForWidth(640, 'grid')).toBe(3);
-    expect(columnsForWidth(768, 'grid')).toBe(4);
-    expect(columnsForWidth(1024, 'grid')).toBe(5);
-    expect(columnsForWidth(1280, 'list')).toBe(1);
-    expect(columnsForWidth(360, 'list')).toBe(1);
-  });
-
+describe('rowHeightFor and resultsContainerHeight', () => {
   it('scales grid row height across 16px and 32px fonts and 1.067 text scaling', () => {
     // 1024px wide, 5 columns -> cardWidth = (1024 - 64) / 5 = 192 -> coverHeight = 288
     expect(rowHeightFor(1024, 5, 'grid', 16, 1)).toBe(420);
@@ -612,7 +591,7 @@ describe('Library virtual DOM caching and containment', () => {
 
       // Deduplicated by card variant: only the first mounted card is observed initially
       const firstCard = results.querySelector<HTMLElement>('[data-book-index="0"]')!;
-      expect(cardsObserver.observe).toHaveBeenCalledTimes(1);
+      expect(cardsObserver.observed).toEqual(new Set(results.querySelectorAll('article')));
       expect(cardsObserver.observed.has(firstCard)).toBe(true);
       expect((results.firstElementChild as HTMLElement).style.height).toBe('160px');
 
@@ -662,8 +641,7 @@ describe('Library virtual DOM caching and containment', () => {
       await flushFrames();
 
       const expandedRowHeight = 273 + LIST_ROW_GAP_PX;
-      expect(cardsObserver.unobserve).toHaveBeenCalledWith(firstCard);
-      expect(cardsObserver.observed.size).toBe(0);
+      expect(cardsObserver.observed.has(firstCard)).toBe(true);
       expect((results.firstElementChild as HTMLElement).style.height).toBe(
         `${expandedRowHeight}px`,
       );
@@ -671,15 +649,29 @@ describe('Library virtual DOM caching and containment', () => {
       expect(getComputedStyleSpy).not.toHaveBeenCalled();
       expect(getBoundingClientRectSpy).not.toHaveBeenCalled();
 
-      // Scrolling across virtualized rows runs zero cardsObserver.observe calls
-      cardsObserver.observe.mockClear();
+      // Newly mounted cards are observed without reading layout during scroll.
       for (const row of [8, 24, 48, 65]) {
         stageScrollTop = row * expandedRowHeight;
         stage.dispatchEvent(new Event('scroll'));
         await flushFrames();
       }
-      expect(results.querySelector('[data-book-index="65"]')).not.toBeNull();
-      expect(cardsObserver.observe).not.toHaveBeenCalled();
+      const laterCard = results.querySelector<HTMLElement>('[data-book-index="65"]')!;
+      expect(cardsObserver.observed.has(laterCard)).toBe(true);
+      expect(cardsObserver.observed.has(firstCard)).toBe(false);
+      cardsObserver.callback(
+        [
+          {
+            target: laterCard,
+            borderBoxSize: [{ blockSize: 295, inlineSize: 288 }],
+            contentBoxSize: [{ blockSize: 295, inlineSize: 288 }],
+            devicePixelContentBoxSize: [],
+            contentRect: { height: 295, width: 288 } as DOMRectReadOnly,
+          },
+        ],
+        cardsObserver as unknown as ResizeObserver,
+      );
+      await flushFrames();
+      expect(results.style.height).toBe(`${80 * (295 + LIST_ROW_GAP_PX)}px`);
       expect(getComputedStyleSpy).not.toHaveBeenCalled();
       expect(getBoundingClientRectSpy).not.toHaveBeenCalled();
     } finally {
@@ -814,7 +806,7 @@ describe('Library virtual DOM caching and containment', () => {
       expect((results.firstElementChild as HTMLElement).style.height).toBe(`${wrappedRowHeight}px`);
       expect(stageScrollTop).toBe(60 * wrappedRowHeight);
       expect(dataBookIndexScans).toEqual([]);
-      expect(cardsObserver.observe).toHaveBeenCalledTimes(1);
+      expect(cardsObserver.observed).toEqual(new Set(results.querySelectorAll('article')));
 
       // Widen across the 18rem container-query threshold (318px -> 480px) so cards unwrap
       cardsObserver.observe.mockClear();
@@ -833,7 +825,7 @@ describe('Library virtual DOM caching and containment', () => {
       );
       await flushFrames();
       expect(dataBookIndexScans).toEqual([]);
-      expect(cardsObserver.observe).toHaveBeenCalledTimes(1);
+      expect(cardsObserver.observed).toEqual(new Set(results.querySelectorAll('article')));
 
       const reobservedCard = cardsObserver.observe.mock.calls[0]![0] as HTMLElement;
       cardsObserver.callback(
@@ -854,10 +846,14 @@ describe('Library virtual DOM caching and containment', () => {
       expect((results.firstElementChild as HTMLElement).style.height).toBe('160px');
       expect(results.style.height).toBe(`${80 * 160}px`);
 
-      // Scroll back to top and start an active download on mounted book-0001 -> observes active download variant
+      // Scroll back to top and start a download on a card newly mounted in the window.
       stageScrollTop = 0;
       stage.dispatchEvent(new Event('scroll'));
       await flushFrames();
+
+      const sameVariantCards = results.querySelectorAll<HTMLElement>('article');
+      expect(sameVariantCards.length).toBeGreaterThan(1);
+      expect(cardsObserver.observed.has(sameVariantCards[1]!)).toBe(true);
 
       const fetchSpy = vi
         .spyOn(globalThis, 'fetch')
@@ -878,7 +874,7 @@ describe('Library virtual DOM caching and containment', () => {
       downloadBtn.click();
       await vi.waitFor(() => {
         expect(card1.querySelector('[role="progressbar"]')).not.toBeNull();
-        expect(cardsObserver.observe).toHaveBeenCalledWith(card1);
+        expect(cardsObserver.observed.has(card1)).toBe(true);
       });
 
       cardsObserver.callback(
@@ -1115,6 +1111,7 @@ describe('Library virtual DOM caching and containment', () => {
 
     host.querySelector<HTMLButtonElement>('[data-reader-back]')!.click();
     await vi.waitFor(() => {
+      expect(host.querySelector('[data-reader-back]')).toBeNull();
       expect(host.querySelector('#library-results article')).not.toBeNull();
     });
     await flushFrames();

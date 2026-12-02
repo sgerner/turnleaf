@@ -595,14 +595,8 @@
   let batchLayoutKey = '';
   let observedLayoutKey = '';
   let measuredTypographyKey = '';
-  type MountedCardEntry = {
-    node: HTMLElement;
-    variantKey: string;
-    observed: boolean;
-  };
   let cardResizeObserver: ResizeObserver | null = null;
-  const mountedCards: MountedCardEntry[] = [];
-  let observedVariantsForLayout: Record<string, true> = Object.create(null) as Record<string, true>;
+  const mountedCards: HTMLElement[] = [];
   const renderedRows = $derived.by(() => {
     const { firstRow, lastRow, totalRows } = virtualWindow;
     const rows = Array.from({ length: lastRow - firstRow + 1 }, (_, offset) => firstRow + offset);
@@ -791,75 +785,21 @@
     };
   }
 
-  function cardTitleBucket(title: string): number {
-    const length = title.trim().length;
-    if (length > 48) return 2;
-    if (length > 20) return 1;
-    return 0;
-  }
-
-  function cardVariantKey(
-    book: BookRecord,
-    bookSeries: string | null,
-    isDownloading: boolean,
-  ): string {
-    const hasSeries = bookSeries ? 1 : 0;
-    const hasProgress = progressOf(book) > 0 ? 1 : 0;
-    const hasStatusNotice =
-      book.remoteAvailable === false || Boolean(book.downloadPath && book.downloadOutdated) ? 1 : 0;
-    const downloading = isDownloading ? 1 : 0;
-    return `${cardTitleBucket(book.title)}:${hasSeries}:${hasProgress}:${hasStatusNotice}:${downloading}`;
-  }
-
-  function maybeObserveVariantCard(cardEntry: MountedCardEntry): void {
-    if (!cardResizeObserver || observedVariantsForLayout[cardEntry.variantKey]) return;
-    observedVariantsForLayout[cardEntry.variantKey] = true;
-    cardEntry.observed = true;
-    cardResizeObserver.observe(cardEntry.node);
-  }
-
-  function observeMountedCardVariants(): void {
-    if (!cardResizeObserver) return;
-    for (const cardEntry of mountedCards) {
-      maybeObserveVariantCard(cardEntry);
+  function reobserveMountedCards(): void {
+    for (const card of mountedCards) {
+      cardResizeObserver?.unobserve(card);
+      cardResizeObserver?.observe(card);
     }
   }
 
-  function reobserveMountedCardVariants(): void {
-    for (const cardEntry of mountedCards) {
-      if (cardEntry.observed) {
-        cardEntry.observed = false;
-        cardResizeObserver?.unobserve(cardEntry.node);
-      }
-    }
-    observedVariantsForLayout = Object.create(null) as Record<string, true>;
-    observeMountedCardVariants();
-  }
-
-  function observeBookCard(
-    node: HTMLElement,
-    initialVariantKey: string,
-  ): { update: (nextVariantKey: string) => void; destroy: () => void } {
-    const cardEntry: MountedCardEntry = {
-      node,
-      variantKey: initialVariantKey,
-      observed: false,
-    };
-    mountedCards.push(cardEntry);
-    maybeObserveVariantCard(cardEntry);
+  function observeBookCard(node: HTMLElement): { destroy: () => void } {
+    mountedCards.push(node);
+    cardResizeObserver?.observe(node);
     return {
-      update(nextVariantKey: string) {
-        if (nextVariantKey === cardEntry.variantKey) return;
-        cardEntry.variantKey = nextVariantKey;
-        maybeObserveVariantCard(cardEntry);
-      },
       destroy() {
-        const index = mountedCards.indexOf(cardEntry);
+        const index = mountedCards.indexOf(node);
         if (index >= 0) mountedCards.splice(index, 1);
-        if (cardEntry.observed) {
-          cardEntry.observed = false;
-          cardResizeObserver?.unobserve(node);
-        }
+        cardResizeObserver?.unobserve(node);
       },
     };
   }
@@ -1007,7 +947,7 @@
     if (layoutKey !== observedLayoutKey) {
       observedLayoutKey = layoutKey;
       batchLayoutKey = '';
-      reobserveMountedCardVariants();
+      reobserveMountedCards();
     }
 
     const estimatedRowHeight = rowHeightFor(
@@ -1205,15 +1145,6 @@
                 const rawCardHeight = readEntryBorderBoxHeight(entry);
                 if (rawCardHeight <= 0) continue;
                 measuredAny = true;
-                if (entry.target instanceof HTMLElement) {
-                  for (const cardEntry of mountedCards) {
-                    if (cardEntry.node === entry.target) {
-                      cardEntry.observed = false;
-                      break;
-                    }
-                  }
-                  cardsObserver?.unobserve(entry.target);
-                }
                 if (viewMode === 'list') {
                   const cardHeight = Math.ceil(rawCardHeight);
                   if (cardHeight > batchListCardHeight) {
@@ -1254,7 +1185,7 @@
             })
           : null;
       cardResizeObserver = cardsObserver;
-      observeMountedCardVariants();
+      for (const card of mountedCards) cardsObserver?.observe(card);
 
       const mutationObserver =
         typeof MutationObserver !== 'undefined'
@@ -1279,10 +1210,6 @@
 
       return () => {
         if (cardResizeObserver === cardsObserver) cardResizeObserver = null;
-        for (const cardEntry of mountedCards) {
-          cardEntry.observed = false;
-        }
-        observedVariantsForLayout = Object.create(null) as Record<string, true>;
         cardsObserver?.disconnect();
         resizeObserver?.disconnect();
         mutationObserver?.disconnect();
@@ -6251,11 +6178,7 @@
               {@const bookCover = covers.get(bookCoverKey(book) ?? '')}
               {@const bookSeries = distinctBookSeries(book)}
               <article
-                use:observeBookCard={cardVariantKey(
-                  book,
-                  bookSeries,
-                  downloadingBookId === book.id,
-                )}
+                use:observeBookCard
                 class="relative min-w-0 text-left"
                 data-book-id={book.id}
                 data-book-index={bookIndex}
