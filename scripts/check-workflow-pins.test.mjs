@@ -41,7 +41,7 @@ describe('workflow SHA pin verification', () => {
     expect(releaseWorkflow).toContain('ANDROID_DIAGNOSTICS_DIR:');
     expect(releaseWorkflow).toContain('name: android-release-emulator-diagnostics');
     expect(releaseWorkflow).toContain(
-      "if: failure() && steps.release_preflight.outputs.already_released != 'true'",
+      "if: failure() && steps.confirm_current_master.outputs.is_current == 'true' && steps.release_preflight.outputs.already_released != 'true' && steps.release_check.outputs.should_release == 'true'",
     );
   });
 
