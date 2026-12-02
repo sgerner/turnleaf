@@ -1440,7 +1440,6 @@
       clearReconnectSyncRetryTimer();
       reconnectSyncRetryCount = 0;
       offlineMessage = '';
-      coverReloadRequest += 1;
       if (credentialReady && client.canSendRequests()) {
         reconnectBringUpActive = Capacitor.isNativePlatform() && recoveringFromOffline;
         reconnectRefreshNeeded = reconnectBringUpActive;
@@ -1576,7 +1575,7 @@
     const showFeedback = options.showFeedback ?? false;
     const manual = options.manual ?? showFeedback;
     const recoveryProbe = options.recoveryProbe ?? false;
-    const allowUnreachableProbe = manual || recoveryProbe;
+    const allowUnreachableProbe = manual || recoveryProbe || reconnectBringUpActive;
 
     const openBlocksSync =
       resolvingOpenProgress &&
@@ -1622,7 +1621,6 @@
           pendingReconnectSync = false;
           void syncProgress({
             showFeedback: false,
-            recoveryProbe: reconnectBringUpActive,
           });
         } else if (pendingReconnectSync) {
           pendingReconnectSync = false;
@@ -1638,7 +1636,7 @@
     const showFeedback = options.showFeedback ?? false;
     const manual = options.manual ?? showFeedback;
     const recoveryProbe = options.recoveryProbe ?? false;
-    const allowUnreachableProbe = manual || recoveryProbe;
+    const allowUnreachableProbe = manual || recoveryProbe || reconnectBringUpActive;
 
     if (syncAttempt) {
       const inFlightAttempt = syncAttempt;
@@ -1648,9 +1646,10 @@
       const outcome = await inFlightAttempt;
       if (inFlightWork) await inFlightWork;
       if (
-        outcome.status === 'unavailable' &&
-        !inFlightAllowedProbe &&
-        allowUnreachableProbe &&
+        ((outcome.status === 'unavailable' && !inFlightAllowedProbe && allowUnreachableProbe) ||
+          (recoveryProbe &&
+            (outcome.status === 'unavailable' ||
+              (outcome.status === 'failed' && !hasSyncAuthFailure(outcome.error))))) &&
         !destroyed &&
         !reachability.offline &&
         credentialReady &&
@@ -1941,8 +1940,8 @@
     const baselineRevision = activeSyncStartRevision ?? messageRevision;
     const baselineMessage = activeSyncStartRevision !== null ? '' : message;
     await Promise.all([
-      syncProgress({ showFeedback: false, recoveryProbe: recoveryProbe || reconnectBringUpActive }),
-      startRefresh(preserveMessage, baselineRevision, baselineMessage),
+      syncProgress({ showFeedback: false, recoveryProbe }),
+      startRefresh(preserveMessage, baselineRevision, baselineMessage, recoveryProbe),
     ]);
     if (
       destroyed ||
@@ -1969,6 +1968,7 @@
     preserveMessage: boolean,
     requestedRevision = messageRevision,
     requestedMessage = message,
+    recoveryProbe = false,
   ): Promise<void> {
     if (destroyed || offline || !credentialReady || !client.canSendRequests()) {
       initialRefreshPending = false;
@@ -1976,8 +1976,21 @@
     }
     if (refreshWork && refreshController?.signal.aborted) {
       return refreshWork.then(() =>
-        startRefresh(preserveMessage, requestedRevision, requestedMessage),
+        startRefresh(preserveMessage, requestedRevision, requestedMessage, recoveryProbe),
       );
+    }
+    if (refreshWork && recoveryProbe) {
+      return refreshWork.then(() => {
+        if (
+          !destroyed &&
+          !offline &&
+          reachability.kavitaUnreachable &&
+          credentialReady &&
+          client.canSendRequests()
+        ) {
+          return startRefresh(preserveMessage, requestedRevision, requestedMessage);
+        }
+      });
     }
     if (!refreshWork) {
       const work = refreshCatalog(preserveMessage, requestedRevision, requestedMessage).finally(
