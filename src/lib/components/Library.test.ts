@@ -991,6 +991,17 @@ describe('Library card snippets', () => {
     await tick();
   });
 
+  function confirmBulkRemoval(root: HTMLElement, title: string): void {
+    flushSync();
+    const dialog = root.querySelector<HTMLElement>('[role="alertdialog"]');
+    expect(dialog?.textContent).toContain(title);
+    const confirm = Array.from(dialog!.querySelectorAll<HTMLButtonElement>('button')).find(
+      (button) => button.textContent?.trim() === 'Remove downloads',
+    );
+    expect(confirm).toBeDefined();
+    confirm!.click();
+  }
+
   it('removes a single downloaded book via Settings and disables bulk removal when none remain', async () => {
     mocks.books = [
       makeSnippetBook({
@@ -1028,7 +1039,8 @@ describe('Library card snippets', () => {
         removeAllButton?.click();
       });
 
-      expect(confirmSpy).toHaveBeenCalledWith('Remove 1 downloaded book from this device?');
+      confirmBulkRemoval(root, 'Remove 1 downloaded book?');
+      expect(confirmSpy).not.toHaveBeenCalled();
       await vi.waitFor(() => {
         expect(root.querySelector('button[aria-label="Close settings"]')).toBeNull();
         expect(root.textContent).toContain('Removed 1 downloaded book. Kavita was not changed.');
@@ -1093,7 +1105,8 @@ describe('Library card snippets', () => {
         removeAllButton?.click();
       });
 
-      expect(confirmSpy).toHaveBeenCalledWith('Remove 2 downloaded books from this device?');
+      confirmBulkRemoval(root, 'Remove 2 downloaded books?');
+      expect(confirmSpy).not.toHaveBeenCalled();
       await vi.waitFor(() => {
         expect(root.querySelector('button[aria-label="Close settings"]')).toBeNull();
         expect(root.textContent).toContain('Removed 2 downloaded books. Kavita was not changed.');
@@ -1142,6 +1155,8 @@ describe('Library card snippets', () => {
         .find((button) => button.textContent?.trim() === 'Remove all downloaded books')
         ?.click();
 
+      confirmBulkRemoval(root, 'Remove 2 downloaded books?');
+      expect(confirmSpy).not.toHaveBeenCalled();
       await vi.waitFor(() => {
         expect(root.querySelector('button[aria-label="Close settings"]')).toBeNull();
         expect(root.textContent).toContain(
@@ -1212,7 +1227,8 @@ describe('Library card snippets', () => {
         .find((button) => button.textContent?.trim() === 'Remove all downloaded books')
         ?.click();
 
-      expect(confirmSpy).toHaveBeenCalledWith('Remove 5 downloaded books from this device?');
+      confirmBulkRemoval(root, 'Remove 5 downloaded books?');
+      expect(confirmSpy).not.toHaveBeenCalled();
       await vi.waitFor(() => {
         expect(root.querySelector('button[aria-label="Close settings"]')).toBeNull();
         expect(root.textContent).toContain(
@@ -1459,7 +1475,15 @@ describe('Library reading progress helpers and reconciliation flows', () => {
       btn.textContent?.includes('Mark as read'),
     );
     expect(markReadButton).toBeDefined();
-    markReadButton!.click();
+    flushSync(() => {
+      markReadButton!.click();
+    });
+
+    const confirmMarkReadButton = [
+      ...target.querySelectorAll<HTMLButtonElement>('[role="alertdialog"] button'),
+    ].find((btn) => btn.textContent?.trim() === 'Mark as read');
+    expect(confirmMarkReadButton).toBeDefined();
+    confirmMarkReadButton!.click();
 
     await vi.waitFor(() => {
       expect(snapshot).not.toBeNull();
