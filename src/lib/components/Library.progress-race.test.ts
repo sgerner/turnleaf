@@ -505,9 +505,8 @@ describe('Library local-progress persistence ordering', () => {
     await mountLibrary();
     await openReaderFromContinueCard();
 
-    const gated = armLocalWriteGate();
+    writeGateState.failNextCount = 2;
     sessionHooks.onLocation!(makeLocation(18), 'navigation');
-    await gated.started;
 
     target.querySelector<HTMLButtonElement>('button[aria-label="Show reading controls"]')?.click();
     flushSync();
@@ -518,6 +517,12 @@ describe('Library local-progress persistence ordering', () => {
       expect(btn).not.toBeNull();
       return btn!;
     });
+    expect(bufferHolder.current!.hasPending(book.id)).toBe(true);
+
+    const gated = armLocalWriteGate();
+    const retryFlush = bufferHolder.current!.flush().catch(() => undefined);
+    await gated.started;
+
     actionsButton.click();
     flushSync();
 
@@ -535,6 +540,7 @@ describe('Library local-progress persistence ordering', () => {
     confirmMarkReadButton!.click();
 
     gated.release();
+    await retryFlush;
 
     await vi.waitFor(async () => {
       expect(target.textContent).toContain(`${book.title} marked as read.`);
@@ -679,9 +685,8 @@ describe('Library local-progress persistence ordering', () => {
     await mountLibrary();
     await openReaderFromContinueCard();
 
-    const gated = armLocalWriteGate();
+    writeGateState.failNextCount = 2;
     sessionHooks.onLocation!(makeLocation(24), 'navigation');
-    await gated.started;
 
     target.querySelector<HTMLButtonElement>('button[aria-label="Show reading controls"]')?.click();
     flushSync();
@@ -692,6 +697,12 @@ describe('Library local-progress persistence ordering', () => {
       expect(btn).not.toBeNull();
       return btn!;
     });
+    expect(bufferHolder.current!.hasPending(book.id)).toBe(true);
+
+    const gated = armLocalWriteGate();
+    const retryFlush = bufferHolder.current!.flush().catch(() => undefined);
+    await gated.started;
+
     settingsButton.click();
     flushSync();
 
@@ -709,6 +720,7 @@ describe('Library local-progress persistence ordering', () => {
     confirmDeleteButton!.click();
 
     gated.release();
+    await retryFlush;
 
     await vi.waitFor(() => {
       expect(onServerDeleted).toHaveBeenCalledOnce();
