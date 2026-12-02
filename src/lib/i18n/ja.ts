@@ -86,6 +86,34 @@ export const ja: PartialMessages = {
   'onboarding.error.setupCleanupFailed':
     '接続は成功しましたが、ローカル設定の保存および認証キーの削除に失敗しました。設定を再試行するか、設定からサーバーを削除してください。',
   'onboarding.error.setupFailed': 'Turnleaf のセットアップを完了できませんでした。',
+  'onboarding.error.invalidServerUrl':
+    '有効な HTTP または HTTPS の Kavita サーバー URL を入力してください。',
+  'onboarding.error.credentialSaveFailed':
+    'Kavita の認証キーを安全なストレージに保存できませんでした。',
+  'kavita.error.authRejected': 'Kavita がこの認証キーを拒否しました。',
+  'kavita.error.network':
+    'Kavita サーバーに接続できませんでした。アドレスとネットワーク接続を確認してください。',
+  'kavita.error.serverStatus': 'Kavita が HTTP {status} を返しました。',
+  'kavita.error.server': 'Kavita がサーバーエラーを返しました。',
+  'kavita.error.invalidResponse': 'Kavita から予期しない応答が返されました。',
+  'kavita.error.redirectHttpsToHttp':
+    'Kavita が HTTPS から安全でない HTTP へリダイレクトしました。サーバーのプロキシ設定を確認してください。',
+  'kavita.error.redirectHttpToHttps':
+    'Kavita が HTTP から HTTPS へリダイレクトしました。保存済みアドレスを最終的な HTTPS アドレスに更新してください。',
+  'kavita.error.redirectDifferentServer':
+    'Kavita が別のサーバーへリダイレクトしました。保存済みアドレスを最終的なアドレスに更新してください。',
+  'kavita.error.redirectOpaque':
+    'Kavita がリダイレクトしましたが、ブラウザが転送先を安全に検証できませんでした。保存済みアドレスを Kavita の最終アドレスに更新してください。',
+  'kavita.error.redirectUnsupportedStatus':
+    'Kavita が Turnleaf で追跡できない種類のリダイレクトを返しました。保存済みアドレスを最終的な API アドレスに更新してください。',
+  'kavita.error.redirectMissingLocation': 'Kavita が転送先アドレスなしでリダイレクトしました。',
+  'kavita.error.redirectInvalidLocation': 'Kavita が無効なリダイレクト先アドレスを返しました。',
+  'kavita.error.redirectPostMethodChanged':
+    'Kavita がメソッドを変更するステータスで POST リクエストをリダイレクトしました。保存済みアドレスを最終的な API アドレスに更新してください。',
+  'kavita.error.redirectTooMany':
+    'Kavita のリダイレクト回数が上限を超えました。保存済みのサーバーアドレスを確認してください。',
+  'kavita.error.redirectLoop':
+    'Kavita がリダイレクトループしています。保存済みのサーバーアドレスを確認してください。',
 
   // Diagnostics panel
   'diagnostics.title': '診断情報',
@@ -183,6 +211,8 @@ export const ja: PartialMessages = {
   'library.syncPendingOne': '{count} 件の読書進捗が同期待ちです。',
   'library.syncPendingOther': '{count} 件の読書進捗が同期待ちです。',
   'library.lastError': '最新のエラー: {error}',
+  'library.syncErrorHint':
+    'Kavita への接続を確認するか、設定を開いて診断情報をコピーしてください。',
   'library.retrying': '再試行中…',
   'library.retrySync': '同期を再試行',
 
@@ -205,8 +235,12 @@ export const ja: PartialMessages = {
     'Kavita から一部不完全な詳細が返されました。利用可能な書籍を更新し、以前の項目は保持しました。書籍が不足している場合は設定から診断情報をコピーしてください。',
   'library.msg.refreshAuthRejected':
     'Kavita が保存済みの認証キーを拒否しました。設定で更新してください。{savedBooks}',
+  'library.msg.refreshInvalidUrl':
+    '保存された Kavita サーバー URL が無効です。設定で更新してください。{savedBooks}',
+  'library.msg.refreshNetworkFailed': 'Kavita サーバーに接続できませんでした。{savedBooks}',
+  'library.msg.refreshHttpStatus': '更新中に Kavita が HTTP {status} を返しました。{savedBooks}',
   'library.msg.refreshInvalidResponse':
-    '{message} 設定を開いて診断情報をコピーしてください。{savedBooks}',
+    'Kavita から予期しないカタログ応答が返されました。設定を開いて診断情報をコピーしてください。{savedBooks}',
   'library.msg.refreshFailed': 'Kavita ライブラリを更新できませんでした。{savedBooks}',
   'library.msg.downloadBusy':
     '別の書籍をダウンロードまたはクリーンアップ中です。完了してから再試行してください。',
@@ -217,9 +251,14 @@ export const ja: PartialMessages = {
     'このダウンロードの認証が Kavita に拒否されました。API キーを確認してください。',
   'library.msg.downloadDenied':
     'Kavita によりダウンロードが拒否されました。アカウントのダウンロード権限を確認してください。',
+  'library.msg.downloadInvalidUrl': 'Kavita のダウンロード URL が無効です。',
   'library.msg.downloadHttpStatus': 'ダウンロード中に Kavita が HTTP {status} を返しました。',
   'library.msg.downloadConnectionFailed':
     'この書籍をダウンロードするため Kavita に接続できませんでした。',
+  'library.msg.downloadInvalidResponse':
+    'ダウンロード中に Kavita から予期しない応答が返されました。',
+  'library.msg.downloadValidationFailed':
+    'ダウンロードされたファイルは有効な EPUB アーカイブではありません。',
   'library.msg.downloadTransferFailed': 'ファイル転送に失敗しました。',
   'library.msg.downloadSaveFailed': 'この端末に書籍を保存できませんでした。',
   'library.msg.downloadCleanupFailed':
@@ -384,6 +423,8 @@ export const ja: PartialMessages = {
     'ネットワーク接続がありません。API キーを更新するには Kavita に接続してください。',
   'settings.error.noBookLibraries':
     'このアカウントには書籍またはライトノベルのライブラリがありません。EPUB 書籍のみ対応しています。',
+  'settings.error.credentialSaveFailed':
+    '新しいキーの接続は成功しましたが、安全なストレージに保存できませんでした。',
   'settings.error.updateAddressFailed': 'サーバーアドレスを更新できませんでした。',
   'settings.error.updateApiKeyFailed': 'API キーを更新できませんでした。',
   'settings.warning.staleCredentialCleanup':
@@ -403,6 +444,7 @@ export const ja: PartialMessages = {
   'settings.clearCoverCache': '表紙キャッシュを消去',
   'settings.removeAllDownloads': 'ダウンロード済みの書籍をすべて削除',
   'settings.downloadedStorage': 'ダウンロード使用量',
+  'settings.megabytes': '{value} MB',
   'settings.updatesTitle': 'アプリのアップデート',
   'settings.updatesDescription':
     'インストール済みバージョン: {version}。GitHub Releases で新しい署名済み Android APK を確認します。',
@@ -417,6 +459,8 @@ export const ja: PartialMessages = {
   'settings.deleteNow': '今すぐ削除',
   'settings.error.deleteServerPartial':
     '認証キーは削除されましたが、ローカルのサーバー設定を消去できませんでした。もう一度「サーバーを削除」を実行してください。',
+  'settings.error.deleteServerCredentialFailed':
+    '保存された Kavita 認証キーを安全なストレージから削除できませんでした。接続は保持されています。もう一度「サーバーを削除」を実行してください。',
   'settings.error.deleteServerDetail':
     'サーバーを安全に削除できませんでした: {detail} 接続は保持されています。もう一度「サーバーを削除」を実行してください。',
   'settings.error.deleteServerGeneric':
@@ -424,6 +468,7 @@ export const ja: PartialMessages = {
 
   // Reader shell, toolbar & navigation
   'reader.openingBook': '書籍を開いています…',
+  'reader.sectionFallback': 'セクション {index}',
   'reader.documentTitlePage': '{page} ページ',
   'reader.selectedTextAriaLabel': '選択中のテキスト',
   'reader.highlight': 'ハイライト',
@@ -437,11 +482,10 @@ export const ja: PartialMessages = {
   'reader.nextPage': '次のページ',
   'reader.showControls': '読書コントロールを表示',
   'reader.hideControls': '読書コントロールを隠す',
-  'reader.returnToLinkAriaLabel': 'リンク前に戻る（元の位置）',
+  'reader.returnToLinkAriaLabel': 'リンク前に戻る、元の位置',
   'reader.returnToLink': 'リンク前に戻る',
-  'reader.untitledSection': 'セクション {number}',
   'reader.bookProgressAriaLabel': '書籍の読書進捗',
-  'reader.toolbar.backAriaLabel': '戻る（ライブラリへ）',
+  'reader.toolbar.backAriaLabel': 'ライブラリに戻る',
   'reader.toolbar.contents': '目次',
   'reader.toolbar.textAriaLabel': '文字と読書外観',
   'reader.toolbar.textTitle': '読書外観',
@@ -452,9 +496,9 @@ export const ja: PartialMessages = {
   'reader.toolbar.notesAriaLabel': 'メモ：ハイライトと注釈',
   'reader.toolbar.notesTitle': 'ハイライトとメモを開く',
   'reader.toolbar.notes': 'メモ',
-  'reader.toolbar.searchTitle': '検索：この本を検索',
+  'reader.toolbar.searchTitle': 'この本を検索',
   'reader.toolbar.search': '検索',
-  'reader.toolbar.syncTitle': '同期：最新の読書位置を同期',
+  'reader.toolbar.syncTitle': '最新の読書位置を同期',
   'reader.toolbar.sync': '同期',
   'reader.showReadingDetails': '読書詳細を表示',
   'reader.hideReadingDetails': '読書詳細を隠す',
@@ -577,8 +621,8 @@ export const ja: PartialMessages = {
   'reader.annotations.exportedMarkdown': '書き出された Markdown',
   'reader.annotations.empty': 'ハイライトはまだありません。',
   'reader.annotations.editNote': 'メモを編集',
-  'reader.annotations.editNoteAriaLabel': 'メモを編集：「{excerpt}」',
-  'reader.annotations.deleteHighlightAriaLabel': '削除：ハイライト「{excerpt}」',
+  'reader.annotations.editNoteAriaLabel': '「{excerpt}」のメモを編集',
+  'reader.annotations.deleteHighlightAriaLabel': 'ハイライト「{excerpt}」を削除',
   'reader.annotations.deleteHighlightTitle': 'ハイライトを削除しますか？',
   'reader.annotations.deleteHighlightAndNoteTitle': 'ハイライトとメモを削除しますか？',
   'reader.annotations.deleteHighlightBody': '保存済みのハイライトをこの端末から完全に削除します。',
@@ -598,6 +642,7 @@ export const ja: PartialMessages = {
   'reader.annotations.markdownCopied': 'Markdown をコピーしました。',
   'reader.annotations.savedToDocuments': 'ドキュメントに {filename} として保存しました。',
   'reader.annotations.copyFallback': '下の欄から Markdown をコピーしてください。',
+  'reader.annotations.markdownHeading': '{title} のメモ',
 
   // Reader sync & errors
   'reader.sync.confirmTitle': 'Kavita の最新位置へ移動しますか？',
@@ -648,57 +693,4 @@ export const ja: PartialMessages = {
   'bookLabels.downloadedForOffline': 'オフライン読書用にダウンロード済み',
   'bookLabels.percentComplete': '{percent}% 完了',
   'bookLabels.bookActionsFor': '{title} の書籍操作',
-
-  // Typed server URL, Kavita transport, redirect, sync & EPUB archive errors
-  'sync.error.failed': '同期に失敗しました',
-  'error.serverUrl.empty': 'Kavita サーバーのアドレスを入力してください。',
-  'error.serverUrl.invalidUrl':
-    'https://books.example.com のような有効なサーバーアドレスを入力してください。',
-  'error.serverUrl.invalidProtocol': 'サーバーアドレスには HTTPS または HTTP を使用してください。',
-  'error.serverUrl.forbiddenParts': 'アドレスから認証情報とクエリパラメータを削除してください。',
-  'error.kavita.timeout': 'Kavita が時間内に応答しませんでした。',
-  'error.kavita.offline': 'オフラインのため Kavita に接続できませんでした。',
-  'error.kavita.noNetwork': 'ネットワーク接続がありません。',
-  'error.kavita.unreachable':
-    'Kavita に接続できませんでした。アドレスとネットワークを確認してください。',
-  'error.kavita.authRejected': 'Kavita がこの認証キーを拒否しました。',
-  'error.kavita.httpStatus': 'Kavita がエラーを返しました（{status}）。',
-  'error.kavita.invalidPayload': '{target} の Kavita レスポンスを読み取れませんでした。',
-  'error.kavita.malformedJson': 'Kavita が {endpoint} で不正な JSON を返しました。',
-  'error.kavita.invalidProgress': 'Kavita が無効な読書進捗レスポンスを返しました。',
-  'error.kavita.incompleteSeriesPage': 'Kavita が不完全なシリーズページを返しました。',
-  'error.kavita.oversizedSeriesPage': 'Kavita が上限を超えるシリーズページを返しました。',
-  'error.kavita.repeatedSeriesPage': 'Kavita が重複したシリーズページを返しました。',
-  'error.kavita.tooManySeries': 'Kavita が返すシリーズ数が多すぎます。',
-  'error.kavita.tooManySeriesPages': 'Kavita が返すシリーズページ数が多すぎます。',
-  'error.kavita.redirectHttpsToHttp':
-    'Kavita が HTTPS から安全でない HTTP へリダイレクトしました。サーバーのプロキシ設定を確認してください。',
-  'error.kavita.redirectHttpToHttps':
-    'Kavita が HTTP から HTTPS へリダイレクトしました。保存済みアドレスを最終的な HTTPS アドレスに更新してください。',
-  'error.kavita.redirectDifferentServer':
-    'Kavita が別のサーバーへリダイレクトしました。保存済みアドレスを最終的なアドレスに更新してください。',
-  'error.kavita.redirectOpaque':
-    'Kavita がリダイレクトしましたが、ブラウザが接続先を安全に検証できませんでした。保存済みアドレスを Kavita の最終アドレスに更新してください。',
-  'error.kavita.redirectUnsupported':
-    'Kavita が Turnleaf で追跡できない形式のリダイレクトを返しました。保存済みアドレスを最終 API アドレスに更新してください。',
-  'error.kavita.redirectMissingLocation': 'Kavita が転送先アドレスなしでリダイレクトしました。',
-  'error.kavita.redirectInvalidLocation': 'Kavita が無効なリダイレクト先アドレスを返しました。',
-  'error.kavita.redirectMethodChange':
-    'Kavita がメソッドを変更するステータスで POST リクエストをリダイレクトしました。保存済みアドレスを最終 API アドレスに更新してください。',
-  'error.kavita.redirectTooMany':
-    'Kavita のリダイレクト回数が上限を超えました。保存済みのサーバーアドレスを確認してください。',
-  'error.kavita.redirectLoop':
-    'Kavita のリダイレクトがループしています。保存済みのサーバーアドレスを確認してください。',
-  'error.kavita.invalidDownloadAddress': 'Kavita のダウンロードアドレスが無効です。',
-  'error.kavita.invalidServerOrigin': 'Kavita のサーバーオリジンが無効です。',
-  'error.epub.emptyOrTooSmall': 'ダウンロードした EPUB が空であるか、小さすぎます。',
-  'error.epub.tooLarge': 'ダウンロードした EPUB が大きすぎます。',
-  'error.epub.expandedTooLarge': 'この EPUB は展開後のサイズが上限を超えています。',
-  'error.epub.truncated': 'ダウンロードした EPUB が不完全または途切れています。',
-  'error.epub.notEpub': 'ダウンロードしたファイルは EPUB コンテナではありません。',
-  'error.epub.unsupportedOrEncrypted':
-    'この EPUB には非対応または暗号化された ZIP エントリが含まれています。',
-  'error.epub.unsafePath': 'この EPUB には安全でないアーカイブパスが含まれています。',
-  'error.epub.missingContainer': 'この EPUB には必須のコンテナファイルがありません。',
-  'error.epub.corruptedArchive': 'ダウンロードした EPUB アーカイブが破損または不正です。',
 };

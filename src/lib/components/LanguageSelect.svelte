@@ -1,60 +1,23 @@
 <script lang="ts">
-  import {
-    getLocalePreference,
-    normalizeLocalePreference,
-    SUPPORTED_LOCALES,
-    t,
-    type LocalePreference,
-  } from '../i18n/index.svelte';
+  import { getLocalePreference, SUPPORTED_LOCALES, t } from '../i18n/index.svelte';
 
-  let {
-    id,
-    value,
-    variant = 'settings',
-    disabled = false,
-    onchange,
-  }: {
-    id: string;
-    value?: LocalePreference | undefined;
-    variant?: 'onboarding' | 'settings' | undefined;
-    disabled?: boolean | undefined;
-    onchange?: ((preference: LocalePreference, select: HTMLSelectElement) => void) | undefined;
-  } = $props();
-
-  const descriptionId = $derived(`${id}-description`);
-
-  function handleChange(event: Event): void {
-    const select = event.currentTarget as HTMLSelectElement;
-    const next = normalizeLocalePreference(select.value);
-    onchange?.(next, select);
-  }
+  let { id, onchange }: { id: string; onchange: (event: Event) => void } = $props();
 </script>
 
 <div class="label">
-  <label
-    for={id}
-    class={variant === 'settings'
-      ? 'text-xs uppercase tracking-wider text-surface-700-300'
-      : 'label-text'}
-  >
+  <label for={id} class="text-xs uppercase tracking-wider text-surface-700-300">
     {t('settings.languageTitle')}
   </label>
-  <p
-    id={descriptionId}
-    class={variant === 'settings'
-      ? 'mt-1 text-sm text-surface-700-300'
-      : 'label-text text-xs text-surface-800-200'}
-  >
+  <p id={`${id}-description`} class="mt-1 text-sm text-surface-700-300">
     {t('settings.languageDescription')}
   </p>
   <select
     {id}
     data-language-select
-    aria-describedby={descriptionId}
-    class={variant === 'settings' ? 'select preset-tonal-surface mt-2' : 'select mt-1'}
-    value={value ?? getLocalePreference()}
-    {disabled}
-    onchange={handleChange}
+    aria-describedby={`${id}-description`}
+    class="select preset-tonal-surface mt-2"
+    value={getLocalePreference()}
+    {onchange}
   >
     <option value="system">{t('settings.languageSystemDefault')}</option>
     {#each SUPPORTED_LOCALES as option (option.code)}

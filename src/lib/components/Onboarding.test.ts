@@ -3,7 +3,6 @@
 import { flushSync, mount, tick, unmount } from 'svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ServerConfig } from '../database/database';
-import { SUPPORTED_LOCALES } from '../i18n/index.svelte';
 import Onboarding from './Onboarding.svelte';
 
 const savedServer: ServerConfig = {
@@ -79,19 +78,6 @@ describe('Onboarding autocomplete attributes', () => {
 
   it('sets autocomplete attributes and defaults library name to Books during initial setup', () => {
     const doc = renderOnboarding();
-
-    const languageLabel = doc.querySelector('label[for="onboarding-language"]');
-    expect(languageLabel?.textContent?.trim()).toBe('Language');
-    const languageSelect = doc.getElementById('onboarding-language');
-    expect(languageSelect?.getAttribute('aria-describedby')).toBe(
-      'onboarding-language-description',
-    );
-    const options = [...(languageSelect?.querySelectorAll('option') ?? [])];
-    expect(options).toHaveLength(1 + SUPPORTED_LOCALES.length);
-    expect(options[0]?.hasAttribute('lang')).toBe(false);
-    for (const [index, locale] of SUPPORTED_LOCALES.entries()) {
-      expect(options[index + 1]?.getAttribute('lang')).toBe(locale.code);
-    }
 
     const serverAddressInput = findLabeledInput(doc, 'Kavita server address');
     expect(serverAddressInput).not.toBeNull();

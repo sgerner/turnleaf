@@ -87,6 +87,29 @@ export const hi: PartialMessages = {
   'onboarding.error.setupCleanupFailed':
     'कनेक्शन सफल रहा, लेकिन स्थानीय सेटअप सहेजा नहीं जा सका और ऑथ कुंजी साफ नहीं हो सकी। सेटअप पुनः करें या सेटिंग्स से सर्वर हटाएं।',
   'onboarding.error.setupFailed': 'Turnleaf सेटअप पूरा नहीं कर सका।',
+  'onboarding.error.invalidServerUrl': 'एक मान्य HTTP या HTTPS Kavita सर्वर URL दर्ज करें।',
+  'onboarding.error.credentialSaveFailed': 'Turnleaf सुरक्षित स्टोरेज में Kavita ऑथ कुंजी सहेज नहीं सका।',
+  'kavita.error.authRejected': 'Kavita ने इस ऑथ कुंजी को अस्वीकार कर दिया।',
+  'kavita.error.network': 'Kavita सर्वर से संपर्क नहीं हो सका। पता और अपना नेटवर्क कनेक्शन जांचें।',
+  'kavita.error.serverStatus': 'Kavita ने HTTP {status} लौटाया।',
+  'kavita.error.server': 'Kavita ने सर्वर त्रुटि लौटाई।',
+  'kavita.error.invalidResponse': 'Kavita ने अनपेक्षित प्रतिक्रिया लौटाई।',
+  'kavita.error.redirectHttpsToHttp':
+    'Kavita ने HTTPS से असुरक्षित HTTP पर रीडायरेक्ट किया। सर्वर की प्रॉक्सी कॉन्फ़िगरेशन जांचें।',
+  'kavita.error.redirectHttpToHttps':
+    'Kavita ने HTTP से HTTPS पर रीडायरेक्ट किया। सहेजे गए पते को उसके अंतिम HTTPS पते पर अपडेट करें।',
+  'kavita.error.redirectDifferentServer':
+    'Kavita ने किसी अन्य सर्वर पर रीडायरेक्ट किया। सहेजे गए पते को उसके अंतिम पते पर अपडेट करें।',
+  'kavita.error.redirectOpaque':
+    'Kavita ने रीडायरेक्ट किया, लेकिन ब्राउज़र गंतव्य को सुरक्षित रूप से सत्यापित नहीं कर सका। सहेजे गए पते को Kavita के अंतिम पते पर अपडेट करें।',
+  'kavita.error.redirectUnsupportedStatus':
+    'Kavita ने एक ऐसा रीडायरेक्ट प्रकार लौटाया जिसका Turnleaf अनुसरण नहीं कर सकता। सहेजे गए पते को अंतिम API पते पर अपडेट करें।',
+  'kavita.error.redirectMissingLocation': 'Kavita ने बिना गंतव्य पते के रीडायरेक्ट किया।',
+  'kavita.error.redirectInvalidLocation': 'Kavita ने अमान्य रीडायरेक्ट पता लौटाया।',
+  'kavita.error.redirectPostMethodChanged':
+    'Kavita ने POST अनुरोध को ऐसी स्थिति के साथ रीडायरेक्ट किया जो उसकी विधि बदल देती है। सहेजे गए पते को अंतिम API पते पर अपडेट करें।',
+  'kavita.error.redirectTooMany': 'Kavita ने बहुत अधिक बार रीडायरेक्ट किया। सहेजा गया सर्वर पता जांचें।',
+  'kavita.error.redirectLoop': 'Kavita ने लूप में रीडायरेक्ट किया। सहेजा गया सर्वर पता जांचें।',
 
   // Diagnostics panel
   'diagnostics.title': 'निदान (डायग्नोस्टिक्स)',
@@ -182,6 +205,7 @@ export const hi: PartialMessages = {
   'library.syncPendingOne': '{count} पठन प्रगति अपडेट सिंक की प्रतीक्षा में है।',
   'library.syncPendingOther': '{count} पठन प्रगति अपडेट सिंक की प्रतीक्षा में हैं।',
   'library.lastError': 'अंतिम त्रुटि: {error}',
+  'library.syncErrorHint': 'अपना Kavita कनेक्शन जांचें या निदान कॉपी करने के लिए सेटिंग्स खोलें।',
   'library.retrying': 'पुनः प्रयास हो रहा है…',
   'library.retrySync': 'सिंक पुनः प्रयास करें',
 
@@ -201,7 +225,12 @@ export const hi: PartialMessages = {
     'Kavita ने कुछ अधूरे विवरण लौटाए। उपलब्ध पुस्तकें अपडेट हो गईं और पहले सहेजी गई प्रविष्टियां सुरक्षित रखी गईं। यदि पुस्तकें गायब हैं तो निदान कॉपी करने के लिए सेटिंग्स खोलें।',
   'library.msg.refreshAuthRejected':
     'Kavita ने सहेजी गई ऑथ कुंजी अस्वीकार कर दी। सेटिंग्स में इसे अपडेट करें। {savedBooks}',
-  'library.msg.refreshInvalidResponse': '{message} निदान कॉपी करने के लिए सेटिंग्स खोलें। {savedBooks}',
+  'library.msg.refreshInvalidUrl':
+    'सहेजा गया Kavita सर्वर URL अमान्य है। सेटिंग्स में इसे अपडेट करें। {savedBooks}',
+  'library.msg.refreshNetworkFailed': 'Kavita सर्वर से संपर्क नहीं हो सका। {savedBooks}',
+  'library.msg.refreshHttpStatus': 'रीफ़्रेश करते समय Kavita ने HTTP {status} लौटाया। {savedBooks}',
+  'library.msg.refreshInvalidResponse':
+    'Kavita ने अनपेक्षित कैटलॉग प्रतिक्रिया लौटाई। निदान कॉपी करने के लिए सेटिंग्स खोलें। {savedBooks}',
   'library.msg.refreshFailed': 'Kavita लाइब्रेरी रीफ़्रेश नहीं हो सकी। {savedBooks}',
   'library.msg.downloadBusy': 'एक पुस्तक पहले से डाउनलोड या साफ हो रही है। इसके पूरा होने के बाद प्रयास करें।',
   'library.msg.downloadOffline': 'नेटवर्क कनेक्शन नहीं है। इस पुस्तक को डाउनलोड करने के लिए Kavita से जुड़ें।',
@@ -209,9 +238,12 @@ export const hi: PartialMessages = {
   'library.msg.downloadAuthRejected':
     'Kavita ने इस डाउनलोड के लिए प्रमाणीकरण अस्वीकार कर दिया। अपनी API कुंजी जांचें।',
   'library.msg.downloadDenied': 'Kavita ने डाउनलोड अस्वीकार कर दिया। अपने खाते की डाउनलोड अनुमतियां जांचें।',
+  'library.msg.downloadInvalidUrl': 'Kavita डाउनलोड URL अमान्य है।',
   'library.msg.downloadHttpStatus': 'डाउनलोड के दौरान Kavita ने HTTP {status} लौटाया।',
   'library.msg.downloadConnectionFailed':
     'Turnleaf इस पुस्तक को डाउनलोड करने के लिए Kavita से जुड़ नहीं सका।',
+  'library.msg.downloadInvalidResponse': 'डाउनलोड के दौरान Kavita ने अनपेक्षित प्रतिक्रिया लौटाई।',
+  'library.msg.downloadValidationFailed': 'डाउनलोड की गई फ़ाइल एक मान्य EPUB संग्रह नहीं है।',
   'library.msg.downloadTransferFailed': 'फ़ाइल स्थानांतरण विफल रहा।',
   'library.msg.downloadSaveFailed': 'Turnleaf इस डिवाइस पर पुस्तक सहेज नहीं सका।',
   'library.msg.downloadCleanupFailed':
@@ -361,6 +393,8 @@ export const hi: PartialMessages = {
   'settings.error.updateApiKeyOffline': 'नेटवर्क कनेक्शन नहीं है। API कुंजी अपडेट करने के लिए Kavita से जुड़ें।',
   'settings.error.noBookLibraries':
     'इस खाते में कोई पुस्तक या लाइट नॉवेल लाइब्रेरी नहीं है। केवल EPUB पुस्तकें समर्थित हैं।',
+  'settings.error.credentialSaveFailed':
+    'नई कुंजी सफल रही, लेकिन Turnleaf इसे सुरक्षित स्टोरेज में सहेज नहीं सका।',
   'settings.error.updateAddressFailed': 'Turnleaf सर्वर पता अपडेट नहीं कर सका।',
   'settings.error.updateApiKeyFailed': 'Turnleaf API कुंजी अपडेट नहीं कर सका।',
   'settings.warning.staleCredentialCleanup':
@@ -380,6 +414,7 @@ export const hi: PartialMessages = {
   'settings.clearCoverCache': 'कवर कैश साफ करें',
   'settings.removeAllDownloads': 'सभी डाउनलोड की गई पुस्तकें हटाएं',
   'settings.downloadedStorage': 'डाउनलोड स्टोरेज',
+  'settings.megabytes': '{value} MB',
   'settings.updatesTitle': 'ऐप अपडेट',
   'settings.updatesDescription':
     'इंस्टॉल किया गया संस्करण: {version}। नए साइन किए गए Android APK के लिए GitHub Releases जांचें।',
@@ -394,6 +429,8 @@ export const hi: PartialMessages = {
   'settings.deleteNow': 'अभी हटाएं',
   'settings.error.deleteServerPartial':
     'ऑथ कुंजी हटा दी गई, लेकिन स्थानीय सर्वर कॉन्फ़िगरेशन साफ नहीं हो सका। सफाई पूरी करने के लिए सर्वर हटाएं पुनः प्रयास करें।',
+  'settings.error.deleteServerCredentialFailed':
+    'सुरक्षित स्टोरेज से सहेजी गई Kavita ऑथ कुंजी हटाई नहीं जा सकी। कनेक्शन सुरक्षित रखा गया; सर्वर हटाएं पुनः प्रयास करें।',
   'settings.error.deleteServerDetail':
     'सर्वर को सुरक्षित रूप से हटाया नहीं जा सका: {detail} कनेक्शन सुरक्षित रखा गया; सर्वर हटाएं पुनः प्रयास करें।',
   'settings.error.deleteServerGeneric':
@@ -401,6 +438,7 @@ export const hi: PartialMessages = {
 
   // Reader shell, toolbar & navigation
   'reader.openingBook': 'पुस्तक खुल रही है…',
+  'reader.sectionFallback': 'अनुभाग {index}',
   'reader.documentTitlePage': 'पृष्ठ {page}',
   'reader.selectedTextAriaLabel': 'चयनित टेक्स्ट',
   'reader.highlight': 'हाइलाइट करें',
@@ -414,11 +452,10 @@ export const hi: PartialMessages = {
   'reader.nextPage': 'अगला पृष्ठ',
   'reader.showControls': 'पठन नियंत्रण दिखाएं',
   'reader.hideControls': 'पठन नियंत्रण छिपाएं',
-  'reader.returnToLinkAriaLabel': 'लिंक पर लौटें, पिछले स्थान पर',
+  'reader.returnToLinkAriaLabel': 'लिंक पर लौटें, मूल स्थान',
   'reader.returnToLink': 'लिंक पर लौटें',
-  'reader.untitledSection': 'खंड {number}',
   'reader.bookProgressAriaLabel': 'पुस्तक पठन प्रगति',
-  'reader.toolbar.backAriaLabel': 'वापस, लाइब्रेरी पर जाएं',
+  'reader.toolbar.backAriaLabel': 'लाइब्रेरी पर वापस जाएं',
   'reader.toolbar.contents': 'विषय-सूची',
   'reader.toolbar.textAriaLabel': 'टेक्स्ट, पठन रूप-रंग',
   'reader.toolbar.textTitle': 'पठन रूप-रंग',
@@ -429,9 +466,9 @@ export const hi: PartialMessages = {
   'reader.toolbar.notesAriaLabel': 'नोट्स: हाइलाइट और टिप्पणियां',
   'reader.toolbar.notesTitle': 'हाइलाइट और नोट्स खोलें',
   'reader.toolbar.notes': 'नोट्स',
-  'reader.toolbar.searchTitle': 'खोजें, इस पुस्तक में',
+  'reader.toolbar.searchTitle': 'इस पुस्तक में खोजें',
   'reader.toolbar.search': 'खोजें',
-  'reader.toolbar.syncTitle': 'सिंक: नवीनतम पठन स्थिति सिंक करें',
+  'reader.toolbar.syncTitle': 'नवीनतम पठन स्थिति सिंक करें',
   'reader.toolbar.sync': 'सिंक',
   'reader.showReadingDetails': 'पठन विवरण दिखाएं',
   'reader.hideReadingDetails': 'पठन विवरण छिपाएं',
@@ -554,8 +591,8 @@ export const hi: PartialMessages = {
   'reader.annotations.exportedMarkdown': 'निर्यातित Markdown',
   'reader.annotations.empty': 'अभी कोई हाइलाइट नहीं है।',
   'reader.annotations.editNote': 'नोट संपादित करें',
-  'reader.annotations.editNoteAriaLabel': 'नोट संपादित करें: {excerpt}',
-  'reader.annotations.deleteHighlightAriaLabel': 'हटाएं: हाइलाइट {excerpt}',
+  'reader.annotations.editNoteAriaLabel': '{excerpt} का नोट संपादित करें',
+  'reader.annotations.deleteHighlightAriaLabel': 'हाइलाइट {excerpt} हटाएं',
   'reader.annotations.deleteHighlightTitle': 'क्या हाइलाइट हटाएं?',
   'reader.annotations.deleteHighlightAndNoteTitle': 'क्या हाइलाइट और नोट हटाएं?',
   'reader.annotations.deleteHighlightBody':
@@ -576,6 +613,7 @@ export const hi: PartialMessages = {
   'reader.annotations.markdownCopied': 'Markdown कॉपी हो गया।',
   'reader.annotations.savedToDocuments': 'दस्तावेज़ में {filename} के रूप में सहेजा गया।',
   'reader.annotations.copyFallback': 'नीचे दिए गए फ़ील्ड से Markdown कॉपी करें।',
+  'reader.annotations.markdownHeading': '{title} के नोट्स',
 
   // Reader sync & errors
   'reader.sync.confirmTitle': 'Kavita की नवीनतम स्थिति पर जाएं?',
@@ -622,52 +660,4 @@ export const hi: PartialMessages = {
   'bookLabels.downloadedForOffline': 'ऑफ़लाइन पढ़ने के लिए डाउनलोड किया गया',
   'bookLabels.percentComplete': '{percent}% पूर्ण',
   'bookLabels.bookActionsFor': '{title} की पुस्तक क्रियाएं',
-
-  // Typed server URL, Kavita transport, redirect, sync & EPUB archive errors
-  'sync.error.failed': 'सिंक विफल रहा',
-  'error.serverUrl.empty': 'अपना Kavita सर्वर पता दर्ज करें।',
-  'error.serverUrl.invalidUrl': 'एक मान्य सर्वर पता दर्ज करें, जैसे https://books.example.com।',
-  'error.serverUrl.invalidProtocol': 'सर्वर पते में HTTPS या HTTP का उपयोग होना चाहिए।',
-  'error.serverUrl.forbiddenParts': 'पते से क्रेडेंशियल और क्वेरी पैरामीटर हटाएं।',
-  'error.kavita.timeout': 'Kavita ने समय पर प्रतिक्रिया नहीं दी।',
-  'error.kavita.offline': 'ऑफ़लाइन रहते हुए Kavita से संपर्क नहीं हो सका।',
-  'error.kavita.noNetwork': 'नेटवर्क कनेक्शन नहीं है।',
-  'error.kavita.unreachable': 'Kavita तक नहीं पहुंचा जा सका। पता और नेटवर्क जांचें।',
-  'error.kavita.authRejected': 'Kavita ने इस ऑथ कुंजी को अस्वीकार कर दिया।',
-  'error.kavita.httpStatus': 'Kavita ने त्रुटि लौटाई ({status})।',
-  'error.kavita.invalidPayload': '{target} पर Kavita प्रतिक्रिया पढ़ी नहीं जा सकी।',
-  'error.kavita.malformedJson': 'Kavita ने {endpoint} पर विकृत JSON लौटाया।',
-  'error.kavita.invalidProgress': 'Kavita ने अमान्य पठन प्रगति प्रतिक्रिया लौटाई।',
-  'error.kavita.incompleteSeriesPage': 'Kavita ने अधूरा सीरीज़ पृष्ठ लौटाया।',
-  'error.kavita.oversizedSeriesPage': 'Kavita ने अत्यधिक बड़ा सीरीज़ पृष्ठ लौटाया।',
-  'error.kavita.repeatedSeriesPage': 'Kavita ने दोहराया गया सीरीज़ पृष्ठ लौटाया।',
-  'error.kavita.tooManySeries': 'Kavita ने बहुत अधिक सीरीज़ लौटाईं।',
-  'error.kavita.tooManySeriesPages': 'Kavita ने बहुत अधिक सीरीज़ पृष्ठ लौटाए।',
-  'error.kavita.redirectHttpsToHttp':
-    'Kavita ने HTTPS से असुरक्षित HTTP पर रीडायरेक्ट किया। सर्वर की प्रॉक्सी कॉन्फ़िगरेशन जांचें।',
-  'error.kavita.redirectHttpToHttps':
-    'Kavita ने HTTP से HTTPS पर रीडायरेक्ट किया। सहेजे गए पते को अंतिम HTTPS पते से अपडेट करें।',
-  'error.kavita.redirectDifferentServer':
-    'Kavita ने किसी अन्य सर्वर पर रीडायरेक्ट किया। सहेजे गए पते को अंतिम पते से अपडेट करें।',
-  'error.kavita.redirectOpaque':
-    'Kavita ने रीडायरेक्ट किया, लेकिन ब्राउज़र गंतव्य को सुरक्षित रूप से सत्यापित नहीं कर सका। सहेजे गए पते को Kavita के अंतिम पते से अपडेट करें।',
-  'error.kavita.redirectUnsupported':
-    'Kavita ने ऐसा रीडायरेक्ट प्रकार लौटाया जिसका Turnleaf अनुसरण नहीं कर सकता। सहेजे गए पते को अंतिम API पते से अपडेट करें।',
-  'error.kavita.redirectMissingLocation': 'Kavita ने बिना गंतव्य पते के रीडायरेक्ट किया।',
-  'error.kavita.redirectInvalidLocation': 'Kavita ने अमान्य रीडायरेक्ट पता लौटाया।',
-  'error.kavita.redirectMethodChange':
-    'Kavita ने POST अनुरोध को ऐसी स्थिति से रीडायरेक्ट किया जो उसकी विधि बदल देती है। सहेजे गए पते को अंतिम API पते से अपडेट करें।',
-  'error.kavita.redirectTooMany': 'Kavita ने बहुत अधिक बार रीडायरेक्ट किया। सहेजा गया सर्वर पता जांचें।',
-  'error.kavita.redirectLoop': 'Kavita ने लूप में रीडायरेक्ट किया। सहेजा गया सर्वर पता जांचें।',
-  'error.kavita.invalidDownloadAddress': 'अमान्य Kavita डाउनलोड पता।',
-  'error.kavita.invalidServerOrigin': 'अमान्य Kavita सर्वर मूल पता।',
-  'error.epub.emptyOrTooSmall': 'डाउनलोड किया गया EPUB खाली या बहुत छोटा है।',
-  'error.epub.tooLarge': 'डाउनलोड किया गया EPUB बहुत बड़ा है।',
-  'error.epub.expandedTooLarge': 'यह EPUB समर्थित आकार से अधिक फैलता है।',
-  'error.epub.truncated': 'डाउनलोड किया गया EPUB अधूरा या कटा हुआ है।',
-  'error.epub.notEpub': 'डाउनलोड की गई फ़ाइल EPUB कंटेनर नहीं है।',
-  'error.epub.unsupportedOrEncrypted': 'यह EPUB असमर्थित या एन्क्रिप्टेड ZIP प्रविष्टि का उपयोग करता है।',
-  'error.epub.unsafePath': 'इस EPUB में असुरक्षित संग्रह पथ है।',
-  'error.epub.missingContainer': 'इस EPUB में आवश्यक कंटेनर फ़ाइलें अनुपस्थित हैं।',
-  'error.epub.corruptedArchive': 'डाउनलोड किया गया EPUB संग्रह क्षतिग्रस्त या विकृत है।',
 };

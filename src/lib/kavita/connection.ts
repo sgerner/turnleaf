@@ -9,7 +9,7 @@ import { recordDiagnostic } from '../diagnostics/log';
 import { isServerBookDownloadPath } from '../downloads/book-paths';
 import { clearCoverCache, clearDownloadedBooks } from '../downloads/native-download';
 import { en } from '../i18n/en';
-import { t, type MessageDescriptor, type MessageKey } from '../i18n/index.svelte';
+import { t } from '../i18n/index.svelte';
 import { removeApiKey, saveApiKey } from '../native/credentials';
 import { KavitaClient, KavitaError } from './client';
 import type { ConnectedServer, KavitaAccountIdentity, KavitaLibrary } from './types';
@@ -21,22 +21,16 @@ export type InvalidConnectionField = 'address' | 'key' | null;
 export interface SaveConnectionMessages {
   saveFailed: string;
   cleanupFailed: string;
-  saveFailedKey?: MessageKey | undefined;
-  cleanupFailedKey?: MessageKey | undefined;
 }
 
 export const ADDRESS_ROTATION_MESSAGES: SaveConnectionMessages = {
   saveFailed: en['onboarding.error.reconnectSaveFailed'],
   cleanupFailed: en['onboarding.error.reconnectCleanupFailed'],
-  saveFailedKey: 'onboarding.error.reconnectSaveFailed',
-  cleanupFailedKey: 'onboarding.error.reconnectCleanupFailed',
 };
 
 export const INITIAL_SETUP_MESSAGES: SaveConnectionMessages = {
   saveFailed: en['onboarding.error.setupSaveFailed'],
   cleanupFailed: en['onboarding.error.setupCleanupFailed'],
-  saveFailedKey: 'onboarding.error.setupSaveFailed',
-  cleanupFailedKey: 'onboarding.error.setupCleanupFailed',
 };
 
 export const STALE_CREDENTIAL_REFS_PREFERENCE_KEY = 'staleCredentialRefs';
@@ -815,24 +809,6 @@ export interface SaveConnectionJournalOptions {
   trackedPaths?: readonly string[] | undefined;
 }
 
-function attachDescriptor<T extends Error>(error: T, key: MessageKey | undefined): T {
-  if (!key) return error;
-  const descriptor: MessageDescriptor = { key };
-  return Object.assign(error, { descriptor });
-}
-
-function inferConnectionMessageKey(
-  message: string,
-  explicitKey: MessageKey | undefined,
-  candidates: readonly MessageKey[],
-): MessageKey | undefined {
-  if (explicitKey) return explicitKey;
-  for (const key of candidates) {
-    if (message === en[key] || message === t(key)) return key;
-  }
-  return undefined;
-}
-
 export async function saveConnection(
   server: ServerConfig,
   key: string,
@@ -840,15 +816,6 @@ export async function saveConnection(
   saveOptions?: SaveServerOptions,
   journalOptions?: SaveConnectionJournalOptions,
 ): Promise<PendingCleanupJournal> {
-  const saveFailedKey = inferConnectionMessageKey(messages.saveFailed, messages.saveFailedKey, [
-    'onboarding.error.reconnectSaveFailed',
-    'onboarding.error.setupSaveFailed',
-  ]);
-  const cleanupFailedKey = inferConnectionMessageKey(
-    messages.cleanupFailed,
-    messages.cleanupFailedKey,
-    ['onboarding.error.reconnectCleanupFailed', 'onboarding.error.setupCleanupFailed'],
-  );
   const baseJournal = normalizePendingCleanupJournal(journalOptions?.previousCleanupJournal);
   const preWriteJournal = normalizePendingCleanupJournal({
     credentialRefs: [...baseJournal.credentialRefs, server.credentialRef],
@@ -866,7 +833,7 @@ export async function saveConnection(
       endpoint: 'local/database',
       detail: 'server-save-failed',
     });
-    throw attachDescriptor(new Error(messages.saveFailed, { cause: journalError }), saveFailedKey);
+    throw new Error(messages.saveFailed, { cause: journalError });
   }
 
   try {
@@ -926,10 +893,7 @@ export async function saveConnection(
         endpoint: 'local/credentials',
         detail: 'credential-cleanup-failed',
       });
-      throw attachDescriptor(
-        new Error(messages.cleanupFailed, { cause: cleanupError }),
-        cleanupFailedKey,
-      );
+      throw new Error(messages.cleanupFailed, { cause: cleanupError });
     }
     await setPreference(
       PENDING_CLEANUP_JOURNAL_PREFERENCE_KEY,
@@ -940,7 +904,7 @@ export async function saveConnection(
       endpoint: 'local/database',
       detail: 'server-save-failed',
     });
-    throw attachDescriptor(new Error(messages.saveFailed, { cause: storageError }), saveFailedKey);
+    throw new Error(messages.saveFailed, { cause: storageError });
   }
 
   return postCommitJournal;
@@ -950,7 +914,7 @@ export async function verifyKavitaConnection(
   baseUrl: string,
   key: string,
   signal?: AbortSignal,
-  noBookLibrariesMessage?: string,
+  noBookLibrariesMessage = t('onboarding.error.noBookLibraries'),
   beforeNativeRequest?: ((signal?: AbortSignal) => Promise<boolean> | boolean) | undefined,
 ): Promise<ConnectedServer> {
   let result: ConnectedServer;
@@ -958,10 +922,9 @@ export async function verifyKavitaConnection(
     result = await new KavitaClient(baseUrl, key, beforeNativeRequest).testConnection(signal);
   } catch (cause) {
     if (cause instanceof KavitaError && cause.status === 404) {
-      throw attachDescriptor(
-        new KavitaError(t('onboarding.error.apiNotFound404'), 'server', 404),
-        'onboarding.error.apiNotFound404',
-      );
+      throw new KavitaError(t('onboarding.error.apiNotFound404'), 'server', 404, false, {
+        key: 'onboarding.error.apiNotFound404',
+      });
     }
     throw cause;
   }
@@ -972,15 +935,7 @@ export async function verifyKavitaConnection(
       endpoint: '/api/Library/libraries',
       detail: 'no-book-libraries',
     });
-    const resolvedMessage = noBookLibrariesMessage ?? t('onboarding.error.noBookLibraries');
-    const messageKey =
-      noBookLibrariesMessage === undefined
-        ? 'onboarding.error.noBookLibraries'
-        : inferConnectionMessageKey(noBookLibrariesMessage, undefined, [
-            'onboarding.error.noBookLibraries',
-            'settings.error.noBookLibraries',
-          ]);
-    throw attachDescriptor(new Error(resolvedMessage), messageKey);
+    throw new Error(noBookLibrariesMessage);
   }
   return result;
 }
@@ -1071,8 +1026,6 @@ export async function rotateServerConnection(
   messages: SaveConnectionMessages = {
     saveFailed: t('onboarding.error.reconnectSaveFailed'),
     cleanupFailed: t('onboarding.error.reconnectCleanupFailed'),
-    saveFailedKey: 'onboarding.error.reconnectSaveFailed',
-    cleanupFailedKey: 'onboarding.error.reconnectCleanupFailed',
   },
   previousStaleCredentialRefs: readonly string[] = [],
   options: {

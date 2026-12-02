@@ -407,7 +407,7 @@ export async function downloadEpub(
     },
     verify: async (stat, temporaryPath) => {
       if (stat.type !== 'file')
-        throw new EpubValidationError('Kavita did not return an EPUB file.', 'not-epub');
+        throw new EpubValidationError('Kavita did not return an EPUB file.');
       const readRange = (offset: number, length: number) =>
         readNativeRange(temporaryPath, offset, length);
       const repaired = await validateEpubArchive(stat.size, readRange, true);

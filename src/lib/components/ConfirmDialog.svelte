@@ -8,8 +8,7 @@
     restoreModalFocus,
     trapModalKeydown,
   } from '../a11y/modal-focus';
-  import { t, tWithLang, type TranslatedText } from '../i18n/index.svelte';
-  import LocalizedText from './LocalizedText.svelte';
+  import { t } from '../i18n/index.svelte';
 
   let {
     title,
@@ -22,7 +21,6 @@
     busyLabel,
     confirmDisabled = false,
     errorMessage = undefined,
-    errorSegments = undefined,
     opener = undefined,
     fallbackFocus = undefined,
     inert = false,
@@ -42,7 +40,6 @@
     busyLabel?: string | undefined;
     confirmDisabled?: boolean | undefined;
     errorMessage?: string | undefined;
-    errorSegments?: readonly TranslatedText[] | undefined;
     opener?: HTMLElement | null | undefined;
     fallbackFocus?: HTMLElement | null | (() => HTMLElement | null) | undefined;
     inert?: boolean | undefined;
@@ -64,16 +61,8 @@
 
   const isBusy = $derived(busy || submitting);
   const resolvedCancelLabel = $derived(cancelLabel ?? t('common.cancel'));
-  const visibleErrorSegments = $derived<readonly TranslatedText[]>(
-    isBusy
-      ? []
-      : errorSegments && errorSegments.length > 0
-        ? errorSegments
-        : errorMessage
-          ? [{ text: errorMessage }]
-          : confirmationFailed
-            ? [tWithLang('confirm.errorFailed')]
-            : [],
+  const visibleError = $derived(
+    isBusy ? '' : errorMessage || (confirmationFailed ? t('confirm.errorFailed') : ''),
   );
 
   onMount(() => {
@@ -161,10 +150,8 @@
     </h2>
     <div id={descriptionId} class="mt-3 grid gap-2 text-sm text-surface-700-300">
       <p>{description}</p>
-      {#if visibleErrorSegments.length > 0}
-        <p class="text-error-700-300" role="alert">
-          <LocalizedText segments={visibleErrorSegments} />
-        </p>
+      {#if visibleError}
+        <p class="text-error-700-300" role="alert">{visibleError}</p>
       {/if}
       {#if children}
         {@render children()}

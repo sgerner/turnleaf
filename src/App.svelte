@@ -1,4 +1,5 @@
 <script lang="ts">
+  import LanguageSelect from './lib/components/LanguageSelect.svelte';
   import { App } from '@capacitor/app';
   import { Capacitor } from '@capacitor/core';
   import { Network, type ConnectionStatus } from '@capacitor/network';
@@ -14,6 +15,7 @@
     isReleaseDismissed,
     type ReleaseBanner,
   } from './lib/github/releases';
+  import * as database from './lib/database/database';
   import {
     getBooks,
     getPreferences,
@@ -25,10 +27,13 @@
   } from './lib/database/database';
   import {
     clearBootLocaleCache,
+    getLocalePreference,
     getResolvedLocale,
     initLocale,
-    isLocaleCode,
     LOCALE_PREFERENCE_KEY,
+    normalizeLocalePreference,
+    refreshSystemLocale,
+    setLocalePreference,
     syncDocumentLang,
     t,
     type MessageKey,
@@ -61,7 +66,6 @@
     isSkeletonTheme,
     loadTheme,
     normalizeUiMode,
-    readBootLocaleCache,
     readBootThemeCache,
     syncShellAppearanceChrome,
     writeBootThemeCache,
@@ -125,8 +129,7 @@
 
   let server = $state<ServerConfig | null>(null);
   let booting = $state(Capacitor.isNativePlatform());
-  let startupErrorKey = $state<MessageKey | null>(null);
-  const startupError = $derived(startupErrorKey ? t(startupErrorKey) : '');
+  let startupError = $state<MessageKey | null>(null);
   let repairing = $state(false);
   let autoFocusOnboarding = $state(false);
   let apiKey = $state<string | null>(null);
@@ -165,7 +168,7 @@
     const generation = ++loadGeneration;
     disposeActiveNetworkHandoff();
     booting = true;
-    startupErrorKey = null;
+    startupError = null;
     server = null;
     apiKey = null;
     staleCredentialRefs = [];
@@ -199,8 +202,7 @@
       ) {
         dismissedReleaseVersion = savedDismissedRelease;
       }
-      const savedLocale = preferences.get(LOCALE_PREFERENCE_KEY);
-      const localePromise = initLocale(savedLocale);
+      const localePromise = initLocale(preferences.get(LOCALE_PREFERENCE_KEY));
       const savedTheme = preferences.get(themePreferenceKey);
       const savedMode = preferences.get(modePreferenceKey);
       const requestedTheme = savedTheme && isSkeletonTheme(savedTheme) ? savedTheme : DEFAULT_THEME;
@@ -226,7 +228,7 @@
 
       let nextStaleRefs = savedStaleRefs;
       let nextJournal = loadedJournal;
-      let nextWarningKey: MessageKey | null = null;
+      let nextWarning: string | null = null;
       const preferenceUpdates: Array<[string, string]> = [];
 
       if (candidateRefs.length > 0) {
@@ -246,11 +248,11 @@
           ]);
         }
         if (remainingRefs.length > 0) {
-          nextWarningKey = persistedRefs.persisted
-            ? 'settings.warning.staleCredentialCleanup'
-            : 'settings.warning.staleCredentialPersistFailed';
+          nextWarning = persistedRefs.persisted
+            ? t('settings.warning.staleCredentialCleanup')
+            : t('settings.warning.staleCredentialPersistFailed');
         } else if (!persistedRefs.persisted) {
-          nextWarningKey = 'settings.warning.staleCredentialStatusPersistFailed';
+          nextWarning = t('settings.warning.staleCredentialStatusPersistFailed');
         }
       }
 
@@ -278,13 +280,13 @@
           ]);
         }
         if (remainingNamespaces.length > 0) {
-          nextWarningKey =
-            nextWarningKey ??
+          nextWarning =
+            nextWarning ??
             (persistedJournal.persisted
-              ? 'settings.warning.staleCredentialCleanup'
-              : 'settings.warning.staleCredentialPersistFailed');
+              ? t('settings.warning.staleCredentialCleanup')
+              : t('settings.warning.staleCredentialPersistFailed'));
         } else if (!persistedJournal.persisted) {
-          nextWarningKey = nextWarningKey ?? 'settings.warning.staleCredentialStatusPersistFailed';
+          nextWarning = nextWarning ?? t('settings.warning.staleCredentialStatusPersistFailed');
         }
       }
 
@@ -313,22 +315,13 @@
       const resolvedTheme: SkeletonTheme = themeLoaded ? requestedTheme : DEFAULT_THEME;
       uiTheme = resolvedTheme;
       uiMode = resolvedMode;
-      const validSavedLocale =
-        savedLocale === 'system' || (savedLocale !== undefined && isLocaleCode(savedLocale))
-          ? savedLocale
-          : null;
-      if (
-        savedTheme !== undefined ||
-        savedMode !== undefined ||
-        savedLocale !== undefined ||
-        readBootLocaleCache() !== null
-      ) {
-        writeBootThemeCache(resolvedTheme, resolvedMode, validSavedLocale);
+      if (savedTheme !== undefined || savedMode !== undefined) {
+        writeBootThemeCache(resolvedTheme, resolvedMode);
       }
 
       staleCredentialRefs = nextStaleRefs;
       pendingCleanupJournal = nextJournal;
-      credentialCleanupWarning = nextWarningKey ? t(nextWarningKey) : null;
+      credentialCleanupWarning = nextWarning;
 
       if (saved) {
         server = saved;
@@ -344,7 +337,7 @@
             endpoint: 'local/credentials',
             detail: 'credential-read-failed',
           });
-          startupErrorKey = 'app.error.credentialReadFailed';
+          startupError = 'app.error.credentialReadFailed';
         } else if (loadedKey) {
           handedOffToLibrary = true;
           startupLibrary = {
@@ -364,7 +357,7 @@
         endpoint: 'local/database',
         detail: 'database-open-failed',
       });
-      startupErrorKey = 'app.error.databaseOpenFailed';
+      startupError = 'app.error.databaseOpenFailed';
     } finally {
       if (!handedOffToLibrary || destroyed || !mounted || generation !== loadGeneration) {
         networkHandoff.dispose();
@@ -393,9 +386,14 @@
       })
       .catch(() => {});
 
+    const onLanguageChange = (): void => {
+      if (!destroyed && !booting && !repairing) void refreshSystemLocale();
+    };
+    window.addEventListener('languagechange', onLanguageChange);
     void hydrateDiagnostics();
     void loadLocalData();
     return () => {
+      window.removeEventListener('languagechange', onLanguageChange);
       mounted = false;
       destroyed = true;
       releaseCheckRevision += 1;
@@ -427,7 +425,7 @@
         endpoint: 'local/database',
         detail: 'database-reset-failed',
       });
-      startupErrorKey = 'app.error.databaseResetFailed';
+      startupError = 'app.error.databaseResetFailed';
       return;
     } finally {
       repairing = false;
@@ -523,6 +521,23 @@
       `turnleaf v${rawVersion}`,
     ];
     return redundantTitles.includes(normalizedTitle) ? null : trimmed;
+  }
+
+  let startupLocaleSwitchSequence = 0;
+
+  async function updateStartupLocale(event: Event): Promise<void> {
+    const select = event.currentTarget as HTMLSelectElement;
+    const requestId = ++startupLocaleSwitchSequence;
+    const next = normalizeLocalePreference(select.value);
+    const applied = await setLocalePreference(next);
+    if (requestId !== startupLocaleSwitchSequence || destroyed || !mounted) return;
+    if (!applied) {
+      select.value = getLocalePreference();
+      return;
+    }
+    if (server && 'setPreference' in database && typeof database.setPreference === 'function') {
+      await database.setPreference(LOCALE_PREFERENCE_KEY, next).catch(() => {});
+    }
   }
 
   $effect(() => {
@@ -654,7 +669,13 @@
       <main class="px-4 pb-6 pt-[max(1.5rem,env(safe-area-inset-top))]">
         <div class="alert preset-tonal-error mx-auto flex max-w-lg flex-col gap-3">
           <h1 class="break-words font-serif text-xl">{t('app.startupErrorTitle')}</h1>
-          <p class="break-words" role="alert">{startupError}</p>
+          <div class="max-w-xs">
+            <LanguageSelect
+              id="startup-language"
+              onchange={(event) => void updateStartupLocale(event)}
+            />
+          </div>
+          <p class="break-words" role="alert">{t(startupError)}</p>
           <div class="flex flex-wrap gap-2">
             <button
               class="btn btn-sm btn-multiline min-h-11 preset-filled-error-500 !text-sm"
@@ -668,7 +689,7 @@
               <button
                 class="btn btn-sm btn-multiline min-h-11 preset-tonal-surface !text-sm"
                 type="button"
-                onclick={() => (startupErrorKey = null)}
+                onclick={() => (startupError = null)}
               >
                 {t('app.enterAuthKey')}
               </button>

@@ -1,4 +1,3 @@
-import { t } from '../i18n/index.svelte';
 import { parseStoredArray } from './preferences';
 
 export interface StoredReaderLocation {
@@ -145,47 +144,25 @@ function locationId(location: Pick<StoredReaderLocation, 'cfi' | 'href'>): strin
   return `${location.cfi}|${location.href}`;
 }
 
-function locationLabel(percentage: number, href: string): string {
+function locationLabel(
+  percentage: number,
+  href: string,
+  currentPageLabel = 'current page',
+): string {
   const percent = Math.round(Math.max(0, Math.min(1, percentage)) * 100);
-  const chapter = href.split('#', 1)[0]?.split('/').pop() || t('reader.bookmarks.currentPage');
+  const chapter = href.split('#', 1)[0]?.split('/').pop() || currentPageLabel;
   return `${percent}% · ${chapter}`;
-}
-
-const KNOWN_UNTITLED_PAGE_LABELS = new Set<string>([
-  'current page',
-  '当前页',
-  'página actual',
-  'page actuelle',
-  'वर्तमान पृष्ठ',
-  'página atual',
-  'aktuelle Seite',
-  '現在のページ',
-]);
-
-function isKnownDefaultUntitledLabel(percentage: number, label: string): boolean {
-  const percent = Math.round(Math.max(0, Math.min(1, percentage)) * 100);
-  const prefix = `${percent}% · `;
-  if (!label.startsWith(prefix)) return false;
-  const suffix = label.slice(prefix.length);
-  return suffix === t('reader.bookmarks.currentPage') || KNOWN_UNTITLED_PAGE_LABELS.has(suffix);
-}
-
-export function formatStoredLocationLabel(location: StoredReaderLocation): string {
-  const chapter = location.href.split('#', 1)[0]?.split('/').pop();
-  if (chapter) return location.label;
-  return isKnownDefaultUntitledLabel(location.percentage, location.label)
-    ? locationLabel(location.percentage, location.href)
-    : location.label;
 }
 
 function bookmarkLocation(
   current: Omit<StoredReaderLocation, 'id' | 'savedAt' | 'label'>,
   savedAt = new Date().toISOString(),
+  currentPageLabel = 'current page',
 ): StoredReaderLocation {
   return {
     ...current,
     id: locationId(current),
-    label: locationLabel(current.percentage, current.href),
+    label: locationLabel(current.percentage, current.href, currentPageLabel),
     savedAt,
   };
 }
@@ -202,18 +179,23 @@ export function toggleBookmark(
   bookmarks: readonly StoredReaderLocation[],
   current: Omit<StoredReaderLocation, 'id' | 'savedAt' | 'label'>,
   savedAt = new Date().toISOString(),
+  currentPageLabel = 'current page',
 ): StoredReaderLocation[] {
   const id = locationId(current);
   const existing = bookmarks.findIndex((bookmark) => bookmark.id === id);
   if (existing >= 0) return bookmarks.filter((_, index) => index !== existing);
   if (bookmarks.length >= MAX_BOOKMARKS) return [...bookmarks];
-  return [bookmarkLocation(current, savedAt), ...bookmarks];
+  return [bookmarkLocation(current, savedAt, currentPageLabel), ...bookmarks];
 }
 
-export function hasCustomBookmarkLabel(bookmark: StoredReaderLocation): boolean {
-  const chapter = bookmark.href.split('#', 1)[0]?.split('/').pop();
-  if (chapter) return bookmark.label !== locationLabel(bookmark.percentage, bookmark.href);
-  return !isKnownDefaultUntitledLabel(bookmark.percentage, bookmark.label);
+export function hasCustomBookmarkLabel(
+  bookmark: StoredReaderLocation,
+  currentPageLabel = 'current page',
+): boolean {
+  return (
+    bookmark.label !== locationLabel(bookmark.percentage, bookmark.href, currentPageLabel) &&
+    bookmark.label !== locationLabel(bookmark.percentage, bookmark.href)
+  );
 }
 
 export function renameBookmark(
@@ -239,7 +221,8 @@ export function recordLocation(
   history: readonly StoredReaderLocation[],
   current: Omit<StoredReaderLocation, 'id' | 'savedAt' | 'label'>,
   savedAt = new Date().toISOString(),
+  currentPageLabel = 'current page',
 ): StoredReaderLocation[] {
-  const entry = bookmarkLocation(current, savedAt);
+  const entry = bookmarkLocation(current, savedAt, currentPageLabel);
   return [entry, ...history.filter((item) => item.id !== entry.id)].slice(0, MAX_HISTORY);
 }

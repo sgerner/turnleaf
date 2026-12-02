@@ -88,6 +88,34 @@ export const de: PartialMessages = {
   'onboarding.error.setupCleanupFailed':
     'Die Verbindung hat funktioniert, aber die lokale Einrichtung konnte nicht gespeichert und der Schlüssel nicht bereinigt werden. Versuche es erneut oder entferne den Server in den Einstellungen.',
   'onboarding.error.setupFailed': 'Turnleaf konnte die Einrichtung nicht abschließen.',
+  'onboarding.error.invalidServerUrl': 'Gib eine gültige HTTP- oder HTTPS-Kavita-Server-URL ein.',
+  'onboarding.error.credentialSaveFailed':
+    'Turnleaf konnte den Kavita-Auth-Schlüssel nicht im sicheren Speicher ablegen.',
+  'kavita.error.authRejected': 'Kavita hat diesen Auth-Schlüssel abgelehnt.',
+  'kavita.error.network':
+    'Der Kavita-Server ist nicht erreichbar. Prüfe die Adresse und deine Netzwerkverbindung.',
+  'kavita.error.serverStatus': 'Kavita hat HTTP {status} zurückgegeben.',
+  'kavita.error.server': 'Kavita hat einen Serverfehler zurückgegeben.',
+  'kavita.error.invalidResponse': 'Kavita hat eine unerwartete Antwort zurückgegeben.',
+  'kavita.error.redirectHttpsToHttp':
+    'Kavita hat von HTTPS auf unsicheres HTTP weitergeleitet. Prüfe die Proxy-Konfiguration des Servers.',
+  'kavita.error.redirectHttpToHttps':
+    'Kavita hat von HTTP auf HTTPS weitergeleitet. Aktualisiere die gespeicherte Adresse auf die endgültige HTTPS-Adresse.',
+  'kavita.error.redirectDifferentServer':
+    'Kavita hat auf einen anderen Server weitergeleitet. Aktualisiere die gespeicherte Adresse auf die endgültige Adresse.',
+  'kavita.error.redirectOpaque':
+    'Kavita hat weitergeleitet, aber der Browser konnte das Ziel nicht sicher prüfen. Aktualisiere die gespeicherte Adresse auf die endgültige Adresse von Kavita.',
+  'kavita.error.redirectUnsupportedStatus':
+    'Kavita hat einen Weiterleitungstyp zurückgegeben, dem Turnleaf nicht folgen kann. Aktualisiere die gespeicherte Adresse auf die endgültige API-Adresse.',
+  'kavita.error.redirectMissingLocation': 'Kavita hat ohne Zieladresse weitergeleitet.',
+  'kavita.error.redirectInvalidLocation':
+    'Kavita hat eine ungültige Weiterleitungsadresse zurückgegeben.',
+  'kavita.error.redirectPostMethodChanged':
+    'Kavita hat eine POST-Anfrage mit einem Status weitergeleitet, der die Methode ändert. Aktualisiere die gespeicherte Adresse auf die endgültige API-Adresse.',
+  'kavita.error.redirectTooMany':
+    'Kavita hat zu oft weitergeleitet. Prüfe die gespeicherte Serveradresse.',
+  'kavita.error.redirectLoop':
+    'Kavita hat in einer Schleife weitergeleitet. Prüfe die gespeicherte Serveradresse.',
 
   // Diagnostics panel
   'diagnostics.title': 'Diagnose',
@@ -188,6 +216,8 @@ export const de: PartialMessages = {
   'library.syncPendingOther':
     '{count} Lesefortschritt-Aktualisierungen warten auf Synchronisierung.',
   'library.lastError': 'Letzter Fehler: {error}',
+  'library.syncErrorHint':
+    'Prüfe deine Kavita-Verbindung oder öffne die Einstellungen, um die Diagnose zu kopieren.',
   'library.retrying': 'Wird wiederholt…',
   'library.retrySync': 'Synchronisierung wiederholen',
 
@@ -212,8 +242,13 @@ export const de: PartialMessages = {
     'Kavita hat unvollständige Details zurückgegeben. Verfügbare Bücher wurden aktualisiert und gespeicherte Einträge behalten. Öffne die Einstellungen, um die Diagnose zu kopieren, falls Bücher fehlen.',
   'library.msg.refreshAuthRejected':
     'Kavita hat den gespeicherten Auth-Schlüssel abgelehnt. Aktualisiere ihn in den Einstellungen. {savedBooks}',
+  'library.msg.refreshInvalidUrl':
+    'Die gespeicherte Kavita-Server-URL ist ungültig. Aktualisiere sie in den Einstellungen. {savedBooks}',
+  'library.msg.refreshNetworkFailed': 'Der Kavita-Server ist nicht erreichbar. {savedBooks}',
+  'library.msg.refreshHttpStatus':
+    'Kavita hat beim Aktualisieren HTTP {status} zurückgegeben. {savedBooks}',
   'library.msg.refreshInvalidResponse':
-    '{message} Öffne die Einstellungen, um die Diagnose zu kopieren. {savedBooks}',
+    'Kavita hat eine unerwartete Katalogantwort zurückgegeben. Öffne die Einstellungen, um die Diagnose zu kopieren. {savedBooks}',
   'library.msg.refreshFailed':
     'Die Kavita-Bibliothek konnte nicht aktualisiert werden. {savedBooks}',
   'library.msg.downloadBusy':
@@ -225,9 +260,14 @@ export const de: PartialMessages = {
     'Kavita hat die Authentifizierung für diesen Download abgelehnt. Prüfe deinen API-Schlüssel.',
   'library.msg.downloadDenied':
     'Kavita hat den Download verweigert. Prüfe die Download-Berechtigungen deines Kontos.',
+  'library.msg.downloadInvalidUrl': 'Die Kavita-Download-URL ist ungültig.',
   'library.msg.downloadHttpStatus': 'Kavita hat während des Downloads HTTP {status} zurückgegeben.',
   'library.msg.downloadConnectionFailed':
     'Turnleaf konnte keine Verbindung zu Kavita herstellen, um dieses Buch herunterzuladen.',
+  'library.msg.downloadInvalidResponse':
+    'Kavita hat während des Downloads eine unerwartete Antwort zurückgegeben.',
+  'library.msg.downloadValidationFailed':
+    'Die heruntergeladene Datei ist kein gültiges EPUB-Archiv.',
   'library.msg.downloadTransferFailed': 'Die Dateiübertragung ist fehlgeschlagen.',
   'library.msg.downloadSaveFailed': 'Turnleaf konnte das Buch nicht auf diesem Gerät speichern.',
   'library.msg.downloadCleanupFailed':
@@ -394,6 +434,8 @@ export const de: PartialMessages = {
     'Keine Netzwerkverbindung. Verbinde dich mit Kavita, um den API-Schlüssel zu aktualisieren.',
   'settings.error.noBookLibraries':
     'Dieses Konto hat keine Buch- oder Light-Novel-Bibliotheken. Es werden nur EPUB-Bücher unterstützt.',
+  'settings.error.credentialSaveFailed':
+    'Der neue Schlüssel hat funktioniert, konnte aber nicht im sicheren Speicher abgelegt werden.',
   'settings.error.updateAddressFailed': 'Turnleaf konnte die Serveradresse nicht aktualisieren.',
   'settings.error.updateApiKeyFailed': 'Turnleaf konnte den API-Schlüssel nicht aktualisieren.',
   'settings.warning.staleCredentialCleanup':
@@ -413,6 +455,7 @@ export const de: PartialMessages = {
   'settings.clearCoverCache': 'Cover-Cache leeren',
   'settings.removeAllDownloads': 'Alle heruntergeladenen Bücher entfernen',
   'settings.downloadedStorage': 'Download-Speicher',
+  'settings.megabytes': '{value} MB',
   'settings.updatesTitle': 'App-Updates',
   'settings.updatesDescription':
     'Installierte Version: {version}. Auf GitHub Releases nach einer neueren signierten Android-APK suchen.',
@@ -427,6 +470,8 @@ export const de: PartialMessages = {
   'settings.deleteNow': 'Jetzt löschen',
   'settings.error.deleteServerPartial':
     'Der Auth-Schlüssel wurde entfernt, aber die lokale Serverkonfiguration konnte nicht gelöscht werden. Versuche Server löschen erneut.',
+  'settings.error.deleteServerCredentialFailed':
+    'Der gespeicherte Kavita-Auth-Schlüssel konnte nicht aus dem sicheren Speicher entfernt werden. Die Verbindung blieb bestehen; versuche Server löschen erneut.',
   'settings.error.deleteServerDetail':
     'Server konnte nicht sicher entfernt werden: {detail} Die Verbindung blieb bestehen; versuche Server löschen erneut.',
   'settings.error.deleteServerGeneric':
@@ -434,6 +479,7 @@ export const de: PartialMessages = {
 
   // Reader shell, toolbar & navigation
   'reader.openingBook': 'Buch wird geöffnet…',
+  'reader.sectionFallback': 'Abschnitt {index}',
   'reader.documentTitlePage': 'Seite {page}',
   'reader.selectedTextAriaLabel': 'Ausgewählter Text',
   'reader.highlight': 'Markieren',
@@ -447,24 +493,23 @@ export const de: PartialMessages = {
   'reader.nextPage': 'Nächste Seite',
   'reader.showControls': 'Lesesteuerung anzeigen',
   'reader.hideControls': 'Lesesteuerung ausblenden',
-  'reader.returnToLinkAriaLabel': 'Zurück zum Link, vorherige Position',
+  'reader.returnToLinkAriaLabel': 'Zurück zum Link, Ursprungsposition',
   'reader.returnToLink': 'Zurück zum Link',
-  'reader.untitledSection': 'Abschnitt {number}',
   'reader.bookProgressAriaLabel': 'Buch-Lesefortschritt',
   'reader.toolbar.backAriaLabel': 'Zurück zur Bibliothek',
   'reader.toolbar.contents': 'Inhalt',
   'reader.toolbar.textAriaLabel': 'Text, Leseansicht',
   'reader.toolbar.textTitle': 'Leseansicht',
   'reader.toolbar.text': 'Text',
-  'reader.toolbar.marksAriaLabel': 'Zeichen, Lesezeichen und Verlauf',
+  'reader.toolbar.marksAriaLabel': 'Lesezeichen und Verlauf',
   'reader.toolbar.marksTitle': 'Lesezeichen und Verlauf öffnen',
   'reader.toolbar.marks': 'Zeichen',
   'reader.toolbar.notesAriaLabel': 'Notizen: Markierungen und Kommentare',
   'reader.toolbar.notesTitle': 'Markierungen und Notizen öffnen',
   'reader.toolbar.notes': 'Notizen',
-  'reader.toolbar.searchTitle': 'Suche in diesem Buch',
+  'reader.toolbar.searchTitle': 'In diesem Buch suchen',
   'reader.toolbar.search': 'Suche',
-  'reader.toolbar.syncTitle': 'Sync, neueste Leseposition synchronisieren',
+  'reader.toolbar.syncTitle': 'Neueste Leseposition synchronisieren',
   'reader.toolbar.sync': 'Sync',
   'reader.showReadingDetails': 'Lesedetails anzeigen',
   'reader.hideReadingDetails': 'Lesedetails ausblenden',
@@ -589,8 +634,8 @@ export const de: PartialMessages = {
   'reader.annotations.exportedMarkdown': 'Exportiertes Markdown',
   'reader.annotations.empty': 'Noch keine Markierungen.',
   'reader.annotations.editNote': 'Notiz bearbeiten',
-  'reader.annotations.editNoteAriaLabel': 'Notiz bearbeiten: {excerpt}',
-  'reader.annotations.deleteHighlightAriaLabel': 'Löschen: Markierung {excerpt}',
+  'reader.annotations.editNoteAriaLabel': 'Notiz für {excerpt} bearbeiten',
+  'reader.annotations.deleteHighlightAriaLabel': 'Markierung {excerpt} löschen',
   'reader.annotations.deleteHighlightTitle': 'Markierung löschen?',
   'reader.annotations.deleteHighlightAndNoteTitle': 'Markierung und Notiz löschen?',
   'reader.annotations.deleteHighlightBody':
@@ -611,6 +656,7 @@ export const de: PartialMessages = {
   'reader.annotations.markdownCopied': 'Markdown kopiert.',
   'reader.annotations.savedToDocuments': 'In Dokumente als {filename} gespeichert.',
   'reader.annotations.copyFallback': 'Kopiere das Markdown aus dem Feld unten.',
+  'reader.annotations.markdownHeading': 'Notizen zu {title}',
 
   // Reader sync & errors
   'reader.sync.confirmTitle': 'Zur neuesten Kavita-Position wechseln?',
@@ -662,58 +708,4 @@ export const de: PartialMessages = {
   'bookLabels.downloadedForOffline': 'für Offline-Lesen heruntergeladen',
   'bookLabels.percentComplete': '{percent}% abgeschlossen',
   'bookLabels.bookActionsFor': 'Buchaktionen für {title}',
-
-  // Typed server URL, Kavita transport, redirect, sync & EPUB archive errors
-  'sync.error.failed': 'Synchronisierung fehlgeschlagen',
-  'error.serverUrl.empty': 'Gib deine Kavita-Serveradresse ein.',
-  'error.serverUrl.invalidUrl':
-    'Gib eine gültige Serveradresse ein, z. B. https://books.example.com.',
-  'error.serverUrl.invalidProtocol': 'Die Serveradresse muss HTTPS oder HTTP verwenden.',
-  'error.serverUrl.forbiddenParts': 'Entferne Zugangsdaten und Abfrageparameter aus der Adresse.',
-  'error.kavita.timeout': 'Kavita hat nicht rechtzeitig geantwortet.',
-  'error.kavita.offline': 'Kavita konnte offline nicht erreicht werden.',
-  'error.kavita.noNetwork': 'Keine Netzwerkverbindung.',
-  'error.kavita.unreachable': 'Kavita konnte nicht erreicht werden. Prüfe Adresse und Netzwerk.',
-  'error.kavita.authRejected': 'Kavita hat diesen Auth-Schlüssel abgelehnt.',
-  'error.kavita.httpStatus': 'Kavita hat einen Fehler zurückgegeben ({status}).',
-  'error.kavita.invalidPayload': 'Kavita-Antwort unter {target} konnte nicht gelesen werden.',
-  'error.kavita.malformedJson': 'Kavita hat unter {endpoint} ungültiges JSON zurückgegeben.',
-  'error.kavita.invalidProgress':
-    'Kavita hat eine ungültige Lesefortschritts-Antwort zurückgegeben.',
-  'error.kavita.incompleteSeriesPage': 'Kavita hat eine unvollständige Serienseite zurückgegeben.',
-  'error.kavita.oversizedSeriesPage': 'Kavita hat eine übergroße Serienseite zurückgegeben.',
-  'error.kavita.repeatedSeriesPage': 'Kavita hat eine doppelte Serienseite zurückgegeben.',
-  'error.kavita.tooManySeries': 'Kavita hat zu viele Serien zurückgegeben.',
-  'error.kavita.tooManySeriesPages': 'Kavita hat zu viele Serienseiten zurückgegeben.',
-  'error.kavita.redirectHttpsToHttp':
-    'Kavita hat von HTTPS auf unsicheres HTTP weitergeleitet. Prüfe die Proxy-Konfiguration des Servers.',
-  'error.kavita.redirectHttpToHttps':
-    'Kavita hat von HTTP auf HTTPS weitergeleitet. Aktualisiere die gespeicherte Adresse auf die endgültige HTTPS-Adresse.',
-  'error.kavita.redirectDifferentServer':
-    'Kavita hat auf einen anderen Server weitergeleitet. Aktualisiere die gespeicherte Adresse auf die endgültige Adresse.',
-  'error.kavita.redirectOpaque':
-    'Kavita hat weitergeleitet, aber der Browser konnte das Ziel nicht sicher prüfen. Aktualisiere die gespeicherte Adresse auf Kavitas endgültige Adresse.',
-  'error.kavita.redirectUnsupported':
-    'Kavita hat einen Weiterleitungstyp zurückgegeben, dem Turnleaf nicht folgen kann. Aktualisiere die gespeicherte Adresse auf die endgültige API-Adresse.',
-  'error.kavita.redirectMissingLocation': 'Kavita hat ohne Zieladresse weitergeleitet.',
-  'error.kavita.redirectInvalidLocation':
-    'Kavita hat eine ungültige Weiterleitungsadresse zurückgegeben.',
-  'error.kavita.redirectMethodChange':
-    'Kavita hat eine POST-Anfrage mit einem Status weitergeleitet, der die Methode ändert. Aktualisiere die gespeicherte Adresse auf die endgültige API-Adresse.',
-  'error.kavita.redirectTooMany':
-    'Kavita hat zu oft weitergeleitet. Prüfe die gespeicherte Serveradresse.',
-  'error.kavita.redirectLoop':
-    'Kavita hat in einer Schleife weitergeleitet. Prüfe die gespeicherte Serveradresse.',
-  'error.kavita.invalidDownloadAddress': 'Ungültige Kavita-Downloadadresse.',
-  'error.kavita.invalidServerOrigin': 'Ungültiger Kavita-Serverursprung.',
-  'error.epub.emptyOrTooSmall': 'Das heruntergeladene EPUB ist leer oder zu klein.',
-  'error.epub.tooLarge': 'Das heruntergeladene EPUB ist zu groß.',
-  'error.epub.expandedTooLarge': 'Das EPUB überschreitet entpackt die unterstützte Größe.',
-  'error.epub.truncated': 'Das heruntergeladene EPUB ist unvollständig oder abgeschnitten.',
-  'error.epub.notEpub': 'Die heruntergeladene Datei ist kein EPUB-Container.',
-  'error.epub.unsupportedOrEncrypted':
-    'Das EPUB verwendet einen nicht unterstützten oder verschlüsselten ZIP-Eintrag.',
-  'error.epub.unsafePath': 'Das EPUB enthält einen unsicheren Archivpfad.',
-  'error.epub.missingContainer': 'Dem EPUB fehlen erforderliche Container-Dateien.',
-  'error.epub.corruptedArchive': 'Das heruntergeladene EPUB-Archiv ist beschädigt oder fehlerhaft.',
 };

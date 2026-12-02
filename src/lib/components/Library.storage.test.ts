@@ -472,7 +472,6 @@ import {
   type BookRecord,
   type ServerConfig,
 } from '../database/database';
-import { setLocalePreference } from '../i18n/index.svelte';
 import {
   createLibraryFingerprint,
   parsePendingCleanupJournal,
@@ -683,7 +682,6 @@ function ensureElementAnimate(): void {
 }
 
 beforeEach(async () => {
-  await setLocalePreference('en');
   await resetLocalDatabase().catch(() => {});
   harness.resetAll();
   vi.mocked(FileTransfer.downloadFile).mockReset();
@@ -704,7 +702,6 @@ afterEach(async () => {
     containers.pop()?.remove();
   }
   vi.unstubAllGlobals();
-  await setLocalePreference('en');
 });
 
 describe('Library local EPUB reconciliation and server deletion gating', () => {
@@ -1251,7 +1248,7 @@ describe('Library local EPUB reconciliation and server deletion gating', () => {
     findButton(target, 'Delete now')?.click();
 
     await vi.waitFor(() => {
-      expect(target.textContent).toContain('Storage locked');
+      expect(target.textContent).toContain('Could not remove City of Illusions: storage error');
     });
     expect(harness.removeApiKeyMock).not.toHaveBeenCalled();
     expect(onServerDeleted).not.toHaveBeenCalled();
@@ -1266,7 +1263,7 @@ describe('Library local EPUB reconciliation and server deletion gating', () => {
     findButton(target, 'Delete now')?.click();
 
     await vi.waitFor(() => {
-      expect(target.textContent).toContain('Books directory busy');
+      expect(target.textContent).toContain('Could not clear all local book files: storage error');
     });
     expect(harness.removeApiKeyMock).not.toHaveBeenCalled();
     expect(onServerDeleted).not.toHaveBeenCalled();
@@ -1287,58 +1284,6 @@ describe('Library local EPUB reconciliation and server deletion gating', () => {
     expect(await getServer()).toBeNull();
     expect(await getBooks(server.id)).toEqual([]);
     expect(harness.files.size).toBe(0);
-  });
-
-  it('re-translates active offline banners and deleteServer() cleanup errors live when switching languages in Settings while wrapping unmapped details in lang="en"', async () => {
-    harness.networkConnected = false;
-    Object.defineProperty(window.navigator, 'onLine', { configurable: true, value: false });
-
-    const book = createCatalogBook(1, 'City of Illusions');
-    const localPath = `books/${book.id.replaceAll(':', '-')}.epub`;
-    harness.files.set(localPath, validEpubBytes);
-
-    await saveServer(server);
-    await reconcileBooks(server.id, [book]);
-    await markDownloaded(book.id, localPath, validEpubBytes.byteLength);
-
-    const { target } = await mountLibrary();
-
-    await vi.waitFor(() => {
-      expect(target.textContent).toContain('No network connection. Showing your saved library.');
-    });
-
-    openSettings(target);
-    harness.deleteFileError = new Error('Storage locked');
-    findButton(target, 'Delete server')?.click();
-    flushSync();
-    findButton(target, 'Delete now')?.click();
-
-    await vi.waitFor(() => {
-      expect(target.textContent).toContain(
-        'Could not remove the server safely: Could not remove City of Illusions: Storage locked The connection was left in place; retry Delete server.',
-      );
-    });
-    expect(target.querySelector('span[lang="en"]')).toBeNull();
-
-    const languageSelect = target.querySelector<HTMLSelectElement>('select[data-language-select]');
-    expect(languageSelect).not.toBeNull();
-    if (!languageSelect) throw new Error('Expected language selector');
-    languageSelect.value = 'es';
-    languageSelect.dispatchEvent(new Event('change', { bubbles: true }));
-    flushSync();
-
-    await vi.waitFor(() => {
-      expect(target.textContent).toContain(
-        'Sin conexión de red. Mostrando tu biblioteca guardada.',
-      );
-      expect(target.textContent).toContain(
-        'No se pudo eliminar el servidor de forma segura: No se pudo eliminar City of Illusions: Storage locked La conexión se mantuvo; reintenta Eliminar servidor.',
-      );
-    });
-    const fallbackSpans = [...target.querySelectorAll('span[lang="en"]')].map(
-      (node) => node.textContent,
-    );
-    expect(fallbackSpans).toContain('Storage locked');
   });
 
   it('prevents authenticated native requests across offline transition, pending progress syncs, and transient WebView online events', async () => {

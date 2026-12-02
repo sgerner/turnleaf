@@ -85,6 +85,31 @@ export const en = {
   'onboarding.error.setupCleanupFailed':
     'The connection worked, but local setup could not be saved and the auth key could not be cleaned up. Retry setup or remove the server from settings.',
   'onboarding.error.setupFailed': 'Turnleaf could not complete setup.',
+  'onboarding.error.invalidServerUrl': 'Enter a valid HTTP or HTTPS Kavita server URL.',
+  'onboarding.error.credentialSaveFailed':
+    'Turnleaf could not save the Kavita auth key in secure storage.',
+  'kavita.error.authRejected': 'Kavita rejected this auth key.',
+  'kavita.error.network': 'Kavita could not be reached. Check the address and network.',
+  'kavita.error.serverStatus': 'Kavita returned HTTP {status}.',
+  'kavita.error.server': 'Kavita returned a server error.',
+  'kavita.error.invalidResponse': 'Kavita returned an unexpected response.',
+  'kavita.error.redirectHttpsToHttp':
+    'Kavita redirected from HTTPS to insecure HTTP. Check the server’s proxy configuration.',
+  'kavita.error.redirectHttpToHttps':
+    'Kavita redirected from HTTP to HTTPS. Update the saved address to its final HTTPS address.',
+  'kavita.error.redirectDifferentServer':
+    'Kavita redirected to a different server. Update the saved address to its final address.',
+  'kavita.error.redirectOpaque':
+    'Kavita redirected, but the browser could not safely verify the destination. Update the saved address to Kavita’s final address.',
+  'kavita.error.redirectUnsupportedStatus':
+    'Kavita returned a redirect type Turnleaf cannot follow. Update the saved address to the final API address.',
+  'kavita.error.redirectMissingLocation': 'Kavita redirected without a destination address.',
+  'kavita.error.redirectInvalidLocation': 'Kavita returned an invalid redirect address.',
+  'kavita.error.redirectPostMethodChanged':
+    'Kavita redirected a POST request with a status that changes its method. Update the saved address to the final API address.',
+  'kavita.error.redirectTooMany':
+    'Kavita redirected too many times. Check the saved server address.',
+  'kavita.error.redirectLoop': 'Kavita redirected in a loop. Check the saved server address.',
 
   // Diagnostics panel
   'diagnostics.title': 'Diagnostics',
@@ -175,11 +200,12 @@ export const en = {
   'library.cleaningUp': 'Cleaning up…',
   'library.retryCleanup': 'Retry cleanup',
   'library.retryDownload': 'Retry download',
-  'library.syncFailedOne': '{count} reading progress update failed and remain queued.',
+  'library.syncFailedOne': '{count} reading progress update failed and remains queued.',
   'library.syncFailedOther': '{count} reading progress updates failed and remain queued.',
   'library.syncPendingOne': '{count} reading progress update waiting to sync.',
   'library.syncPendingOther': '{count} reading progress updates waiting to sync.',
   'library.lastError': 'Last error: {error}',
+  'library.syncErrorHint': 'Check your Kavita connection or open Settings to copy diagnostics.',
   'library.retrying': 'Retrying...',
   'library.retrySync': 'Retry sync',
 
@@ -201,7 +227,13 @@ export const en = {
     'Kavita returned some incomplete details. Available books were updated and previously saved entries were kept. Open Settings to copy diagnostics if books are missing.',
   'library.msg.refreshAuthRejected':
     'Kavita rejected the saved auth key. Update it in Settings. {savedBooks}',
-  'library.msg.refreshInvalidResponse': '{message} Open Settings to copy diagnostics. {savedBooks}',
+  'library.msg.refreshInvalidUrl':
+    'The saved Kavita server URL is invalid. Update it in Settings. {savedBooks}',
+  'library.msg.refreshNetworkFailed':
+    'Kavita could not be reached. Check the address and network. {savedBooks}',
+  'library.msg.refreshHttpStatus': 'Kavita returned HTTP {status} while refreshing. {savedBooks}',
+  'library.msg.refreshInvalidResponse':
+    'Kavita returned an unexpected catalog response. Open Settings to copy diagnostics. {savedBooks}',
   'library.msg.refreshFailed': 'The Kavita library could not be refreshed. {savedBooks}',
   'library.msg.downloadBusy':
     'A book is already downloading or being cleaned up. Try again when it finishes.',
@@ -211,9 +243,13 @@ export const en = {
     'Kavita rejected authentication for this download. Check your API key.',
   'library.msg.downloadDenied':
     'Kavita denied the download. Check your account’s download permissions.',
+  'library.msg.downloadInvalidUrl': 'The Kavita download URL is invalid.',
   'library.msg.downloadHttpStatus': 'Kavita returned HTTP {status} during the download.',
   'library.msg.downloadConnectionFailed':
     'Turnleaf could not connect to Kavita to download this book.',
+  'library.msg.downloadInvalidResponse':
+    'Kavita returned an unexpected response during the download.',
+  'library.msg.downloadValidationFailed': 'The downloaded file is not a valid EPUB archive.',
   'library.msg.downloadTransferFailed': 'The file transfer failed.',
   'library.msg.downloadSaveFailed': 'Turnleaf could not save the book on this device.',
   'library.msg.downloadCleanupFailed':
@@ -370,6 +406,8 @@ export const en = {
     'No network connection. Connect to Kavita to update the API key.',
   'settings.error.noBookLibraries':
     'This account has no book or light novel libraries. Only EPUB books are supported.',
+  'settings.error.credentialSaveFailed':
+    'The new key worked, but Turnleaf could not save it in secure storage.',
   'settings.error.updateAddressFailed': 'Turnleaf could not update the server address.',
   'settings.error.updateApiKeyFailed': 'Turnleaf could not update the API key.',
   'settings.warning.staleCredentialCleanup':
@@ -389,6 +427,7 @@ export const en = {
   'settings.clearCoverCache': 'Clear cover cache',
   'settings.removeAllDownloads': 'Remove all downloaded books',
   'settings.downloadedStorage': 'Downloaded storage',
+  'settings.megabytes': '{value} MB',
   'settings.updatesTitle': 'App updates',
   'settings.updatesDescription':
     'Installed version: {version}. Check GitHub Releases for a newer signed Android APK.',
@@ -403,6 +442,8 @@ export const en = {
   'settings.deleteNow': 'Delete now',
   'settings.error.deleteServerPartial':
     'The auth key was removed, but the local server configuration could not be cleared. Retry Delete server to finish cleanup.',
+  'settings.error.deleteServerCredentialFailed':
+    'Could not remove the saved Kavita auth key from secure storage. The connection was left in place; retry Delete server.',
   'settings.error.deleteServerDetail':
     'Could not remove the server safely: {detail} The connection was left in place; retry Delete server.',
   'settings.error.deleteServerGeneric':
@@ -410,6 +451,7 @@ export const en = {
 
   // Reader shell, toolbar & navigation
   'reader.openingBook': 'Opening book...',
+  'reader.sectionFallback': 'Section {index}',
   'reader.documentTitlePage': 'page {page}',
   'reader.selectedTextAriaLabel': 'Selected text',
   'reader.highlight': 'Highlight',
@@ -423,9 +465,8 @@ export const en = {
   'reader.nextPage': 'Next page',
   'reader.showControls': 'Show reading controls',
   'reader.hideControls': 'Hide reading controls',
-  'reader.returnToLinkAriaLabel': 'Return to link, previous location',
+  'reader.returnToLinkAriaLabel': 'Return to link origin',
   'reader.returnToLink': 'Return to link',
-  'reader.untitledSection': 'Section {number}',
   'reader.bookProgressAriaLabel': 'Book reading progress',
   'reader.toolbar.backAriaLabel': 'Back to library',
   'reader.toolbar.contents': 'Contents',
@@ -587,6 +628,7 @@ export const en = {
   'reader.annotations.markdownCopied': 'Markdown copied.',
   'reader.annotations.savedToDocuments': 'Saved to Documents as {filename}.',
   'reader.annotations.copyFallback': 'Copy the Markdown from the field below.',
+  'reader.annotations.markdownHeading': 'Notes for {title}',
 
   // Reader sync & errors
   'reader.sync.confirmTitle': 'Move to Kavita’s latest position?',
@@ -636,55 +678,6 @@ export const en = {
   'bookLabels.downloadedForOffline': 'downloaded for offline reading',
   'bookLabels.percentComplete': '{percent}% complete',
   'bookLabels.bookActionsFor': 'Book actions for {title}',
-
-  // Typed server URL, Kavita transport, redirect, sync & EPUB archive errors
-  'sync.error.failed': 'Sync failed',
-  'error.serverUrl.empty': 'Enter your Kavita server address.',
-  'error.serverUrl.invalidUrl': 'Enter a valid server address, such as https://books.example.com.',
-  'error.serverUrl.invalidProtocol': 'The server address must use HTTPS or HTTP.',
-  'error.serverUrl.forbiddenParts': 'Remove credentials and query parameters from the address.',
-  'error.kavita.timeout': 'Kavita did not respond in time.',
-  'error.kavita.offline': 'Kavita could not be reached while offline.',
-  'error.kavita.noNetwork': 'No network connection.',
-  'error.kavita.unreachable': 'Kavita could not be reached. Check the address and network.',
-  'error.kavita.authRejected': 'Kavita rejected this auth key.',
-  'error.kavita.httpStatus': 'Kavita returned an error ({status}).',
-  'error.kavita.invalidPayload': 'Kavita response at {target} could not be read.',
-  'error.kavita.malformedJson': 'Kavita returned malformed JSON at {endpoint}.',
-  'error.kavita.invalidProgress': 'Kavita returned an invalid reading progress response.',
-  'error.kavita.incompleteSeriesPage': 'Kavita returned an incomplete series page.',
-  'error.kavita.oversizedSeriesPage': 'Kavita returned an oversized series page.',
-  'error.kavita.repeatedSeriesPage': 'Kavita returned a repeated series page.',
-  'error.kavita.tooManySeries': 'Kavita returned too many series.',
-  'error.kavita.tooManySeriesPages': 'Kavita returned too many series pages.',
-  'error.kavita.redirectHttpsToHttp':
-    'Kavita redirected from HTTPS to insecure HTTP. Check the server’s proxy configuration.',
-  'error.kavita.redirectHttpToHttps':
-    'Kavita redirected from HTTP to HTTPS. Update the saved address to its final HTTPS address.',
-  'error.kavita.redirectDifferentServer':
-    'Kavita redirected to a different server. Update the saved address to its final address.',
-  'error.kavita.redirectOpaque':
-    'Kavita redirected, but the browser could not safely verify the destination. Update the saved address to Kavita’s final address.',
-  'error.kavita.redirectUnsupported':
-    'Kavita returned a redirect type Turnleaf cannot follow. Update the saved address to the final API address.',
-  'error.kavita.redirectMissingLocation': 'Kavita redirected without a destination address.',
-  'error.kavita.redirectInvalidLocation': 'Kavita returned an invalid redirect address.',
-  'error.kavita.redirectMethodChange':
-    'Kavita redirected a POST request with a status that changes its method. Update the saved address to the final API address.',
-  'error.kavita.redirectTooMany':
-    'Kavita redirected too many times. Check the saved server address.',
-  'error.kavita.redirectLoop': 'Kavita redirected in a loop. Check the saved server address.',
-  'error.kavita.invalidDownloadAddress': 'Invalid Kavita download address.',
-  'error.kavita.invalidServerOrigin': 'Invalid Kavita server origin.',
-  'error.epub.emptyOrTooSmall': 'The downloaded EPUB is empty or too small.',
-  'error.epub.tooLarge': 'The downloaded EPUB is too large.',
-  'error.epub.expandedTooLarge': 'The EPUB expands beyond the supported size.',
-  'error.epub.truncated': 'The downloaded EPUB is truncated.',
-  'error.epub.notEpub': 'The downloaded file is not an EPUB container.',
-  'error.epub.unsupportedOrEncrypted': 'The EPUB uses an unsupported or encrypted ZIP entry.',
-  'error.epub.unsafePath': 'The EPUB contains an unsafe archive path.',
-  'error.epub.missingContainer': 'The EPUB is missing its required container files.',
-  'error.epub.corruptedArchive': 'The downloaded EPUB archive is corrupted or malformed.',
 } as const satisfies Record<string, string>;
 
 export type MessageKey = keyof typeof en;

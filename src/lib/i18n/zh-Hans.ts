@@ -79,6 +79,29 @@ export const zhHans: PartialMessages = {
   'onboarding.error.setupCleanupFailed':
     '连接成功，但无法保存本地配置，且未能清理认证密钥。请重试设置或在设置中删除服务器。',
   'onboarding.error.setupFailed': 'Turnleaf 无法完成设置。',
+  'onboarding.error.invalidServerUrl': '请输入有效的 HTTP 或 HTTPS Kavita 服务器地址。',
+  'onboarding.error.credentialSaveFailed': 'Turnleaf 无法将 Kavita 认证密钥保存到安全存储。',
+  'kavita.error.authRejected': 'Kavita 拒绝了此认证密钥。',
+  'kavita.error.network': '无法连接到 Kavita 服务器。请检查服务器地址和网络连接。',
+  'kavita.error.serverStatus': 'Kavita 返回了 HTTP {status}。',
+  'kavita.error.server': 'Kavita 返回了服务器错误。',
+  'kavita.error.invalidResponse': 'Kavita 返回了意外的响应。',
+  'kavita.error.redirectHttpsToHttp':
+    'Kavita 从 HTTPS 重定向到了不安全的 HTTP。请检查服务器的代理配置。',
+  'kavita.error.redirectHttpToHttps':
+    'Kavita 从 HTTP 重定向到了 HTTPS。请将已保存的地址更新为最终的 HTTPS 地址。',
+  'kavita.error.redirectDifferentServer':
+    'Kavita 重定向到了另一台服务器。请将已保存的地址更新为最终地址。',
+  'kavita.error.redirectOpaque':
+    'Kavita 发生了重定向，但浏览器无法安全验证目标地址。请将已保存的地址更新为 Kavita 的最终地址。',
+  'kavita.error.redirectUnsupportedStatus':
+    'Kavita 返回了 Turnleaf 无法跟随的重定向类型。请将已保存的地址更新为最终的 API 地址。',
+  'kavita.error.redirectMissingLocation': 'Kavita 重定向时未提供目标地址。',
+  'kavita.error.redirectInvalidLocation': 'Kavita 返回了无效的重定向地址。',
+  'kavita.error.redirectPostMethodChanged':
+    'Kavita 对 POST 请求返回了会改变请求方法的重定向状态码。请将已保存的地址更新为最终的 API 地址。',
+  'kavita.error.redirectTooMany': 'Kavita 重定向次数过多。请检查已保存的服务器地址。',
+  'kavita.error.redirectLoop': 'Kavita 发生了循环重定向。请检查已保存的服务器地址。',
 
   // Diagnostics panel
   'diagnostics.title': '诊断信息',
@@ -170,6 +193,7 @@ export const zhHans: PartialMessages = {
   'library.syncPendingOne': '{count} 条阅读进度等待同步。',
   'library.syncPendingOther': '{count} 条阅读进度等待同步。',
   'library.lastError': '最近错误：{error}',
+  'library.syncErrorHint': '请检查 Kavita 连接，或打开设置复制诊断信息。',
   'library.retrying': '正在重试…',
   'library.retrySync': '重试同步',
 
@@ -187,15 +211,22 @@ export const zhHans: PartialMessages = {
   'library.msg.incompleteDetails':
     'Kavita 返回了部分不完整的详情。可用书籍已更新，先前保存的条目已保留。如有缺失书籍，请打开设置复制诊断信息。',
   'library.msg.refreshAuthRejected': 'Kavita 拒绝了已保存的认证密钥。请在设置中更新。{savedBooks}',
-  'library.msg.refreshInvalidResponse': '{message} 请打开设置复制诊断信息。{savedBooks}',
+  'library.msg.refreshInvalidUrl': '已保存的 Kavita 服务器地址无效。请在设置中更新。{savedBooks}',
+  'library.msg.refreshNetworkFailed': '无法连接到 Kavita 服务器。{savedBooks}',
+  'library.msg.refreshHttpStatus': '刷新时 Kavita 返回了 HTTP {status}。{savedBooks}',
+  'library.msg.refreshInvalidResponse':
+    'Kavita 返回了意外的书库响应。请打开设置复制诊断信息。{savedBooks}',
   'library.msg.refreshFailed': '无法刷新 Kavita 书库。{savedBooks}',
   'library.msg.downloadBusy': '已有书籍正在下载或清理中。请等待完成后重试。',
   'library.msg.downloadOffline': '无网络连接。请连接到 Kavita 以下载此书。',
   'library.msg.downloadingBook': '正在下载《{title}》…',
   'library.msg.downloadAuthRejected': 'Kavita 拒绝了此次下载的认证。请检查您的 API 密钥。',
   'library.msg.downloadDenied': 'Kavita 拒绝了下载请求。请检查账号的下载权限。',
+  'library.msg.downloadInvalidUrl': 'Kavita 下载地址无效。',
   'library.msg.downloadHttpStatus': '下载时 Kavita 返回了 HTTP {status}。',
   'library.msg.downloadConnectionFailed': 'Turnleaf 无法连接到 Kavita 以下载此书。',
+  'library.msg.downloadInvalidResponse': '下载期间 Kavita 返回了意外的响应。',
+  'library.msg.downloadValidationFailed': '下载的文件不是有效的 EPUB 归档文件。',
   'library.msg.downloadTransferFailed': '文件传输失败。',
   'library.msg.downloadSaveFailed': 'Turnleaf 无法将此书保存到本设备。',
   'library.msg.downloadCleanupFailed': 'Turnleaf 无法保存此书，也未能删除其本地文件。请重试清理。',
@@ -333,6 +364,7 @@ export const zhHans: PartialMessages = {
   'settings.error.enterNewKey': '请输入新的 Kavita 认证密钥。',
   'settings.error.updateApiKeyOffline': '无网络连接。请连接到 Kavita 以更新 API 密钥。',
   'settings.error.noBookLibraries': '此账号没有书籍或轻小说书库。仅支持 EPUB 书籍。',
+  'settings.error.credentialSaveFailed': '新密钥验证成功，但 Turnleaf 无法将其保存到安全存储。',
   'settings.error.updateAddressFailed': 'Turnleaf 无法更新服务器地址。',
   'settings.error.updateApiKeyFailed': 'Turnleaf 无法更新 API 密钥。',
   'settings.warning.staleCredentialCleanup':
@@ -352,6 +384,7 @@ export const zhHans: PartialMessages = {
   'settings.clearCoverCache': '清除封面缓存',
   'settings.removeAllDownloads': '移除全部已下载书籍',
   'settings.downloadedStorage': '已下载占用空间',
+  'settings.megabytes': '{value} MB',
   'settings.updatesTitle': '应用更新',
   'settings.updatesDescription':
     '当前版本：{version}。检查 GitHub Releases 是否有更新的已签名 Android APK。',
@@ -366,12 +399,15 @@ export const zhHans: PartialMessages = {
   'settings.deleteNow': '立即删除',
   'settings.error.deleteServerPartial':
     '认证密钥已移除，但无法清除本地服务器配置。请重试“删除服务器”以完成清理。',
+  'settings.error.deleteServerCredentialFailed':
+    '无法从安全存储中移除已保存的 Kavita 认证密钥。连接已保留；请重试“删除服务器”。',
   'settings.error.deleteServerDetail':
     '无法安全移除服务器：{detail} 连接已保留；请重试“删除服务器”。',
   'settings.error.deleteServerGeneric': '无法安全移除服务器。连接已保留；请重试“删除服务器”。',
 
   // Reader shell, toolbar & navigation
   'reader.openingBook': '正在打开书籍…',
+  'reader.sectionFallback': '第 {index} 节',
   'reader.documentTitlePage': '第 {page} 页',
   'reader.selectedTextAriaLabel': '已选文本',
   'reader.highlight': '高亮',
@@ -387,7 +423,6 @@ export const zhHans: PartialMessages = {
   'reader.hideControls': '隐藏阅读控件',
   'reader.returnToLinkAriaLabel': '返回链接前的位置',
   'reader.returnToLink': '返回链接前',
-  'reader.untitledSection': '第 {number} 节',
   'reader.bookProgressAriaLabel': '书籍阅读进度',
   'reader.toolbar.backAriaLabel': '返回书库',
   'reader.toolbar.contents': '目录',
@@ -522,7 +557,7 @@ export const zhHans: PartialMessages = {
   'reader.annotations.exportedMarkdown': '已导出的 Markdown',
   'reader.annotations.empty': '暂无高亮。',
   'reader.annotations.editNote': '编辑笔记',
-  'reader.annotations.editNoteAriaLabel': '编辑笔记：“{excerpt}”',
+  'reader.annotations.editNoteAriaLabel': '编辑“{excerpt}”的笔记',
   'reader.annotations.deleteHighlightAriaLabel': '删除高亮“{excerpt}”',
   'reader.annotations.deleteHighlightTitle': '删除高亮？',
   'reader.annotations.deleteHighlightAndNoteTitle': '删除高亮和笔记？',
@@ -541,6 +576,7 @@ export const zhHans: PartialMessages = {
   'reader.annotations.markdownCopied': '已复制 Markdown。',
   'reader.annotations.savedToDocuments': '已保存到文档目录：{filename}。',
   'reader.annotations.copyFallback': '请从下方文本框复制 Markdown。',
+  'reader.annotations.markdownHeading': '《{title}》的笔记',
 
   // Reader sync & errors
   'reader.sync.confirmTitle': '跳转到 Kavita 的最新位置？',
@@ -586,52 +622,4 @@ export const zhHans: PartialMessages = {
   'bookLabels.downloadedForOffline': '已下载供离线阅读',
   'bookLabels.percentComplete': '已完成 {percent}%',
   'bookLabels.bookActionsFor': '《{title}》的书籍操作',
-
-  // Typed server URL, Kavita transport, redirect, sync & EPUB archive errors
-  'sync.error.failed': '同步失败',
-  'error.serverUrl.empty': '请输入 Kavita 服务器地址。',
-  'error.serverUrl.invalidUrl': '请输入有效的服务器地址，例如 https://books.example.com。',
-  'error.serverUrl.invalidProtocol': '服务器地址必须使用 HTTPS 或 HTTP。',
-  'error.serverUrl.forbiddenParts': '请移除地址中的账号凭据和查询参数。',
-  'error.kavita.timeout': 'Kavita 未及时响应。',
-  'error.kavita.offline': '离线状态下无法连接到 Kavita。',
-  'error.kavita.noNetwork': '无网络连接。',
-  'error.kavita.unreachable': '无法连接到 Kavita。请检查服务器地址和网络连接。',
-  'error.kavita.authRejected': 'Kavita 拒绝了此认证密钥。',
-  'error.kavita.httpStatus': 'Kavita 返回了错误（{status}）。',
-  'error.kavita.invalidPayload': '无法读取 {target} 处的 Kavita 响应。',
-  'error.kavita.malformedJson': 'Kavita 在 {endpoint} 返回了格式错误的 JSON。',
-  'error.kavita.invalidProgress': 'Kavita 返回了无效的阅读进度响应。',
-  'error.kavita.incompleteSeriesPage': 'Kavita 返回了不完整的系列分页。',
-  'error.kavita.oversizedSeriesPage': 'Kavita 返回了超出大小限制的系列分页。',
-  'error.kavita.repeatedSeriesPage': 'Kavita 返回了重复的系列分页。',
-  'error.kavita.tooManySeries': 'Kavita 返回了过多系列。',
-  'error.kavita.tooManySeriesPages': 'Kavita 返回了过多系列分页。',
-  'error.kavita.redirectHttpsToHttp':
-    'Kavita 从 HTTPS 重定向到了不安全的 HTTP。请检查服务器的反向代理配置。',
-  'error.kavita.redirectHttpToHttps':
-    'Kavita 从 HTTP 重定向到了 HTTPS。请将已保存的地址更新为最终的 HTTPS 地址。',
-  'error.kavita.redirectDifferentServer':
-    'Kavita 重定向到了其他服务器。请将已保存的地址更新为最终服务器地址。',
-  'error.kavita.redirectOpaque':
-    'Kavita 发生了重定向，但浏览器无法安全验证目标地址。请将已保存的地址更新为 Kavita 的最终地址。',
-  'error.kavita.redirectUnsupported':
-    'Kavita 返回了 Turnleaf 无法跟随的重定向类型。请将已保存的地址更新为最终 API 地址。',
-  'error.kavita.redirectMissingLocation': 'Kavita 重定向时未提供目标地址。',
-  'error.kavita.redirectInvalidLocation': 'Kavita 返回了无效的重定向地址。',
-  'error.kavita.redirectMethodChange':
-    'Kavita 使用会更改请求方法的状态码重定向了 POST 请求。请将已保存的地址更新为最终 API 地址。',
-  'error.kavita.redirectTooMany': 'Kavita 重定向次数过多。请检查已保存的服务器地址。',
-  'error.kavita.redirectLoop': 'Kavita 发生了循环重定向。请检查已保存的服务器地址。',
-  'error.kavita.invalidDownloadAddress': '无效的 Kavita 下载地址。',
-  'error.kavita.invalidServerOrigin': '无效的 Kavita 服务器源地址。',
-  'error.epub.emptyOrTooSmall': '下载的 EPUB 文件为空或过小。',
-  'error.epub.tooLarge': '下载的 EPUB 文件过大。',
-  'error.epub.expandedTooLarge': '此 EPUB 解压后的大小超出支持上限。',
-  'error.epub.truncated': '下载的 EPUB 文件不完整或已截断。',
-  'error.epub.notEpub': '下载的文件不是有效的 EPUB 容器。',
-  'error.epub.unsupportedOrEncrypted': '此 EPUB 包含不受支持或已加密的压缩条目。',
-  'error.epub.unsafePath': '此 EPUB 包含不安全的归档文件路径。',
-  'error.epub.missingContainer': '此 EPUB 缺少必需的容器文件。',
-  'error.epub.corruptedArchive': '下载的 EPUB 归档已损坏或格式错误。',
 };

@@ -1,9 +1,7 @@
-import { afterEach, describe, expect, it } from 'vitest';
-import { setLocalePreference } from '../i18n/index.svelte';
+import { describe, expect, it } from 'vitest';
 import {
   MAX_BOOKMARKS,
   findBookmark,
-  formatStoredLocationLabel,
   hasCustomBookmarkLabel,
   parseBookmarks,
   parseLocationHistory,
@@ -127,30 +125,32 @@ describe('reader bookmarks and history', () => {
     expect(parseLocationHistory('')).toEqual([]);
   });
 
-  afterEach(async () => {
-    await setLocalePreference('system');
-  });
+  it('uses optional localized currentPageLabel when href has no chapter filename', () => {
+    const emptyHref = { cfi: 'epubcfi(/6/2!/4/8)', href: '', percentage: 0.25 };
+    const defaultAdded = toggleBookmark([], emptyHref, '2026-01-01T00:00:00.000Z');
+    expect(defaultAdded[0]?.label).toBe('25% · current page');
 
-  it('localizes untitled bookmark and history fallbacks while preserving custom names', async () => {
-    const untitled = { cfi: 'epubcfi(/6/2!/4/2)', href: '#frag', percentage: 0.42 };
+    const localizedAdded = toggleBookmark(
+      [],
+      emptyHref,
+      '2026-01-01T00:00:00.000Z',
+      'aktuelle Seite',
+    );
+    expect(localizedAdded[0]?.label).toBe('25% · aktuelle Seite');
+    expect(hasCustomBookmarkLabel(localizedAdded[0]!, 'aktuelle Seite')).toBe(false);
+    expect(
+      hasCustomBookmarkLabel(
+        renameBookmark(localizedAdded, localizedAdded[0]!.id, 'Lieblingsstelle')[0]!,
+        'aktuelle Seite',
+      ),
+    ).toBe(true);
 
-    await setLocalePreference('en');
-    const createdInEnglish = toggleBookmark([], untitled, '2026-01-01T00:00:00.000Z');
-    expect(createdInEnglish[0]?.label).toBe('42% · current page');
-
-    await setLocalePreference('es');
-    expect(formatStoredLocationLabel(createdInEnglish[0]!)).toBe('42% · página actual');
-    expect(hasCustomBookmarkLabel(createdInEnglish[0]!)).toBe(false);
-
-    const historyInSpanish = recordLocation([], untitled, '2026-01-01T00:00:00.000Z');
-    expect(historyInSpanish[0]?.label).toBe('42% · página actual');
-
-    await setLocalePreference('ja');
-    expect(formatStoredLocationLabel(historyInSpanish[0]!)).toBe('42% · 現在のページ');
-    expect(hasCustomBookmarkLabel(historyInSpanish[0]!)).toBe(false);
-
-    const customRenamed = renameBookmark(createdInEnglish, createdInEnglish[0]!.id, 'Key passage');
-    expect(formatStoredLocationLabel(customRenamed[0]!)).toBe('Key passage');
-    expect(hasCustomBookmarkLabel(customRenamed[0]!)).toBe(true);
+    const recorded = recordLocation(
+      [],
+      { cfi: 'epubcfi(/6/2!/4/10)', href: '#top', percentage: 0.5 },
+      '2026-01-01T00:00:00.000Z',
+      'page actuelle',
+    );
+    expect(recorded[0]?.label).toBe('50% · page actuelle');
   });
 });

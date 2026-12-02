@@ -2,8 +2,7 @@
 
 import { mount, tick, unmount } from 'svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { setLocalePreference, tSegments } from '../i18n/index.svelte';
-import { localizeError } from '../i18n/errors';
+import { setLocalePreference } from '../i18n/index.svelte';
 import ConfirmDialog from './ConfirmDialog.svelte';
 
 describe('ConfirmDialog', () => {
@@ -353,30 +352,5 @@ describe('ConfirmDialog', () => {
     (mounted as { requestCancel: () => void }).requestCancel();
     await vi.waitFor(() => expect(document.activeElement).toBe(trigger));
     expect(onCancel).toHaveBeenCalledOnce();
-  });
-
-  it('renders errorSegments with lang="en" tags on unmapped English error details', async () => {
-    await setLocalePreference('es');
-    const segments = tSegments('library.confirm.removeFailedRetry', {
-      title: 'Edición Agotada',
-      detail: localizeError(new Error('Storage locked'), 'library.msg.storageError'),
-    });
-    mounted = mount(ConfirmDialog, {
-      target: host,
-      props: {
-        title: '¿Eliminar Edición Agotada permanentemente?',
-        description: 'Este libro ya no está en Kavita.',
-        confirmLabel: 'Eliminar permanentemente',
-        errorSegments: segments,
-        onConfirm: vi.fn(),
-        onCancel: vi.fn(),
-      },
-    });
-    await tick();
-
-    const alert = host.querySelector<HTMLElement>('[role="alert"]');
-    expect(alert).not.toBeNull();
-    const taggedSpan = alert?.querySelector<HTMLElement>('span[lang="en"]');
-    expect(taggedSpan?.textContent).toBe('Storage locked');
   });
 });

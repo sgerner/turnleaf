@@ -62,7 +62,6 @@
   import {
     MAX_BOOKMARKS,
     findBookmark,
-    formatStoredLocationLabel,
     hasCustomBookmarkLabel,
     mergeReaderPreferenceValue,
     parseBookmarks,
@@ -100,15 +99,15 @@
     tocRowHeightFor,
     type IndexedTocNode,
   } from '../reader/toc';
+
   import {
     calculateVirtualWindow,
     readTypographyMetrics,
     type VirtualWindow,
   } from './library-virtualization';
-  import LocalizedText from './LocalizedText.svelte';
   import ReaderImageViewer from './ReaderImageViewer.svelte';
-  import { localizeError } from '../i18n/errors';
-  import { getResolvedLocale, t, tWithLang, type TranslatedText } from '../i18n/index.svelte';
+
+  import { getResolvedLocale, t } from '../i18n/index.svelte';
 
   type SyncedLocation = {
     xpath: string | null;
@@ -240,6 +239,7 @@
   let selectedTextGroup = $state<HTMLElement | null>(null);
   let visiblePassages = $state<ReaderSelection[]>([]);
   let selectedPassageIndex = $state(0);
+  let visiblePassagesStale = false;
   let selectedPassage = $state<ReaderSelection | null>(null);
   let annotationMessage = $state('');
   let editingAnnotationId = $state<string | null>(null);
@@ -301,21 +301,17 @@
   let activeSearchLocationCfi: string | null = null;
   let searchStatusAnnouncement = $state('');
   let searchReturnTarget = $state<ReaderLinkReturnTarget | null>(null);
-  let readerSyncMessageBuilder = $state<(() => TranslatedText) | null>(null);
-  let readerSyncSegments = $derived(readerSyncMessageBuilder ? [readerSyncMessageBuilder()] : []);
-  let readerSyncMessage = $derived(readerSyncSegments[0]?.text ?? '');
-  let searchErrorBuilder = $state<(() => TranslatedText) | null>(null);
-  let searchErrorSegments = $derived(searchErrorBuilder ? [searchErrorBuilder()] : []);
-  let searchError = $derived(searchErrorSegments[0]?.text ?? '');
+  let readerSyncMessage = $state('');
+  let searchError = $state('');
   let searchController: AbortController | null = null;
   let appearance = $state<Appearance>({ ...defaultAppearance });
   let location = $state<ReaderLocation | null>(null);
   let linkReturnTarget = $state<ReaderLinkReturnTarget | null>(null);
+  let linkReturnRevision = 0;
+  let activeReturnRevision = 0;
   let pendingSyncLocation = $state<SyncedLocation | null>(null);
   let readerConfirm = $state<ReaderConfirmation | null>(null);
-  let errorBuilder = $state<(() => TranslatedText) | null>(null);
-  let errorSegments = $derived(errorBuilder ? [errorBuilder()] : []);
-  let error = $derived(errorSegments[0]?.text ?? '');
+  let error = $state('');
   let startupOpenFailed = $state(false);
   let retryingReader = $state(false);
   let hideTimer: number | null = null;
@@ -397,7 +393,7 @@
       session?.destroy();
       session = null;
       sessionReady = false;
-      openReaderError(() => tWithLang('reader.error.epubOpenFailed'));
+      openReaderError(t('reader.error.epubOpenFailed'));
       await restoreNativeReaderChrome();
       return;
     }
@@ -469,12 +465,24 @@
         }
         location = next;
         readingDirection = nextSession.readingDirection?.() ?? 'ltr';
-        if (annotationsVisible) refreshVisiblePassages();
+        if (annotationsVisible) {
+          if (selectedText !== null) {
+            visiblePassages = [];
+            selectedPassageIndex = 0;
+            visiblePassagesStale = true;
+          } else {
+            refreshVisiblePassages();
+          }
+        }
         updateDocumentTitle();
         if (origin === 'link') {
+          linkReturnRevision += 1;
           navigationGeneration += 1;
           linkReturnTarget = returnTarget ?? null;
         } else if (origin === 'navigation') {
+          if (activeReturnRevision === 0) {
+            linkReturnRevision += 1;
+          }
           linkReturnTarget = null;
         }
         if (origin === 'navigation' || origin === 'link' || origin === 'search') {
@@ -482,7 +490,12 @@
         }
         if (origin === 'navigation' || origin === 'link') {
           onRelocated(next);
-          locationHistory = recordLocation(locationHistory, next);
+          locationHistory = recordLocation(
+            locationHistory,
+            next,
+            undefined,
+            t('reader.bookmarks.currentPage'),
+          );
           queuePreference(preferenceKeys.history, serializeLocations(locationHistory));
           if (origin === 'link') showControls();
         }
@@ -616,8 +629,9 @@
     retryingReader = true;
     try {
       await onRetryDownload();
+      await tick();
       if (destroyed) return;
-      errorBuilder = null;
+      error = '';
       await enableNativeReaderChrome();
       await openReaderSession();
       if (destroyed) return;
@@ -631,7 +645,7 @@
       sessionReady = false;
       await restoreNativeReaderChrome();
       startupOpenFailed = true;
-      errorBuilder = () => localizeError(cause, 'reader.error.epubRetryFailed');
+      error = cause instanceof Error ? cause.message : t('reader.error.epubRetryFailed');
     } finally {
       retryingReader = false;
       if (!destroyed && error) {
@@ -784,7 +798,7 @@
   }
 
   function openReaderError(
-    builder: () => TranslatedText,
+    message: string,
     opener: HTMLElement | null = null,
     restoreReturnLink = false,
   ): void {
@@ -797,13 +811,13 @@
     }
     errorOpener = opener;
     errorRestoreReturnLink = restoreReturnLink;
-    errorBuilder = builder;
+    error = message;
     focusModal(() => errorPanel);
   }
 
   function dismissError(): void {
     if (!canDismissError()) return;
-    errorBuilder = null;
+    error = '';
     const opener = errorOpener;
     errorOpener = null;
     void tick().then(() => {
@@ -955,6 +969,7 @@
   }
 
   function refreshVisiblePassages(): void {
+    visiblePassagesStale = false;
     const nextPassages = session?.getVisiblePassages() ?? [];
     visiblePassages = nextPassages;
     if (nextPassages.length === 0) {
@@ -997,7 +1012,10 @@
   }
 
   function restoreViewportFrameFocus(): void {
-    void tick().then(() => viewport?.querySelector<HTMLElement>('iframe')?.focus());
+    void tick().then(() => {
+      const frame = viewport?.querySelector<HTMLElement>('iframe') ?? null;
+      restoreFocus(frame, readerToolbar ?? topRevealButton);
+    });
   }
 
   function openAnnotations(focusAnnotationId?: string): void {
@@ -1005,7 +1023,13 @@
     controlsVisible = true;
     pauseChromeHide();
     annotationsOpener = activeElement();
-    refreshVisiblePassages();
+    if (selectedText !== null) {
+      visiblePassages = [];
+      selectedPassageIndex = 0;
+      visiblePassagesStale = true;
+    } else {
+      refreshVisiblePassages();
+    }
     annotationMessage = '';
     resetTocDialogState();
     annotationsPanelGeneration += 1;
@@ -1039,6 +1063,7 @@
     }
     visiblePassages = [];
     selectedPassageIndex = 0;
+    visiblePassagesStale = false;
     annotationMessage = '';
     annotationLimitMessage = '';
     exportFallback = '';
@@ -1072,7 +1097,7 @@
     settingsOpener = null;
     bookmarksOpener = null;
     annotationsOpener = null;
-    searchErrorBuilder = null;
+    searchError = '';
     focusModal(() => searchPanel);
   }
 
@@ -1109,6 +1134,7 @@
     }
     visiblePassages = [];
     selectedPassageIndex = 0;
+    visiblePassagesStale = false;
     annotationMessage = '';
     annotationLimitMessage = '';
     exportFallback = '';
@@ -1166,11 +1192,21 @@
     else showFooter();
   }
 
-  const tocIndex = $derived(indexToc(toc, spineHrefs));
+  function localizedSectionFallback(spineIndex: number): string {
+    return t('reader.sectionFallback', { index: spineIndex + 1 });
+  }
+
+  const tocIndex = $derived(indexToc(toc, spineHrefs, localizedSectionFallback));
   const tocRows = $derived(tocIndex.items);
   const tocVirtualized = $derived(tocRows.length > TOC_VIRTUALIZATION_THRESHOLD);
   const renderedTocIndices = $derived(
     tocVirtualized ? getRenderedTocIndices(tocRows.length, tocVirtualWindow, focusedTocIndex) : [],
+  );
+  const decimalFormatter = $derived(
+    new Intl.NumberFormat(getResolvedLocale(), {
+      minimumFractionDigits: 1,
+      maximumFractionDigits: 1,
+    }),
   );
   const activeTocIndex = $derived.by(() => {
     if (!location) return -1;
@@ -1195,7 +1231,13 @@
   const activeSectionLabel = $derived(
     location
       ? tocRows[activeTocIndex]?.label.trim() ||
-          sectionLabelForHref(tocIndex.labels, location.href, location.spineIndex, spineHrefs)
+          sectionLabelForHref(
+            tocIndex.labels,
+            location.href,
+            location.spineIndex,
+            spineHrefs,
+            localizedSectionFallback,
+          )
       : t('reader.openingBook'),
   );
 
@@ -1446,6 +1488,7 @@
   ): Promise<void> {
     const activeSession = session;
     if (!activeSession || !tocVisible || hasTopLevelAlert()) return;
+    linkReturnRevision += 1;
     flushPendingAppearance();
     const opener = triggerElement ?? activeElement();
     tocFocusRequestId += 1;
@@ -1499,7 +1542,9 @@
           ? opener
           : (liveRowButton ?? opener);
       openReaderError(
-        () => localizeError(cause, 'reader.error.pageDisplayFailed'),
+        cause instanceof Error && cause.message
+          ? cause.message
+          : t('reader.error.pageDisplayFailed'),
         errorReturnTarget,
       );
     } finally {
@@ -1566,7 +1611,13 @@
   }
 
   function searchResultSectionLabel(result: ReaderSearchResult): string {
-    return sectionLabelForHref(tocIndex.labels, result.href, result.spineIndex, spineHrefs);
+    return sectionLabelForHref(
+      tocIndex.labels,
+      result.href,
+      result.spineIndex,
+      spineHrefs,
+      localizedSectionFallback,
+    );
   }
 
   function updateDocumentTitle(): void {
@@ -1741,8 +1792,9 @@
   function toggleCurrentBookmark(): void {
     if (!location) return;
     const target = readerLocation(location);
+    const currentPageLabel = t('reader.bookmarks.currentPage');
     const existing = findBookmark(bookmarks, target);
-    if (existing && hasCustomBookmarkLabel(existing)) {
+    if (existing && hasCustomBookmarkLabel(existing, currentPageLabel)) {
       pauseChromeHide();
       selectionMessage = '';
       bookmarkMessage = '';
@@ -1755,7 +1807,7 @@
       return;
     }
     const wasBookmarked = existing !== null;
-    const next = toggleBookmark(bookmarks, target);
+    const next = toggleBookmark(bookmarks, target, undefined, currentPageLabel);
     if (!wasBookmarked && !findBookmark(next, target)) {
       bookmarkLimitMessage = bookmarkLimitText();
       showControls();
@@ -1770,7 +1822,7 @@
 
   function startBookmarkEdit(bookmark: StoredReaderLocation): void {
     editingBookmarkId = bookmark.id;
-    bookmarkDraft = formatStoredLocationLabel(bookmark);
+    bookmarkDraft = bookmark.label;
     focusReaderTarget(() => bookmarksPanel, 'bookmark-editor', bookmark.id);
   }
 
@@ -1800,9 +1852,7 @@
     if (bookmarks.length < MAX_BOOKMARKS) bookmarkLimitMessage = '';
     readerConfirm = null;
     queuePreference(preferenceKeys.bookmarks, serializeLocations(bookmarks));
-    const deletedMessage = t('reader.bookmarks.deleted', {
-      label: formatStoredLocationLabel(bookmark),
-    });
+    const deletedMessage = t('reader.bookmarks.deleted', { label: bookmark.label });
     if (bookmarksVisible) {
       bookmarkMessage = deletedMessage;
       selectionMessage = '';
@@ -1938,6 +1988,9 @@
     const unmountedSelection = annotationsVisible && selectedText !== null;
     annotationDraft = '';
     selectedText = null;
+    if (unmountedSelection && visiblePassagesStale) {
+      refreshVisiblePassages();
+    }
     selectedPassage = visiblePassages[selectedPassageIndex] ?? visiblePassages[0] ?? null;
     annotationMessage = hadNote
       ? t('reader.annotations.highlightAndNoteSaved')
@@ -2053,6 +2106,7 @@
   async function openAnnotationLocation(annotation: StoredAnnotation): Promise<void> {
     const reader = session;
     if (!reader) return;
+    linkReturnRevision += 1;
     awaitingPostDisplayRelocation = false;
     flushPendingAppearance();
     const opener = activeElement();
@@ -2079,20 +2133,14 @@
     if (!ownsAnnotationJump()) return;
     if (!restored) {
       if (!annotation.href) {
-        openReaderError(
-          () => tWithLang('reader.error.savedLocationUnavailable'),
-          resolveErrorOpener(),
-        );
+        openReaderError(t('reader.error.savedLocationUnavailable'), resolveErrorOpener());
         return;
       }
       try {
         await reader.display(annotation.href);
       } catch {
         if (!ownsAnnotationJump()) return;
-        openReaderError(
-          () => tWithLang('reader.error.savedLocationUnavailable'),
-          resolveErrorOpener(),
-        );
+        openReaderError(t('reader.error.savedLocationUnavailable'), resolveErrorOpener());
         return;
       }
       if (!ownsAnnotationJump()) return;
@@ -2124,9 +2172,11 @@
     exportMessage = '';
     exportFallback = '';
     exporting = true;
+    const cleanExportTitle = title.replace(/\s+/g, ' ').trim() || 'Book';
     const markdown = annotationsMarkdown(title, annotations, {
       locale: getResolvedLocale(),
       defaultChapter: t('reader.annotations.savedTitle'),
+      heading: t('reader.annotations.markdownHeading', { title: cleanExportTitle }),
     });
     const name = title.replace(/[^a-z0-9]+/gi, '-').replace(/^-|-$/g, '') || 'book';
     try {
@@ -2313,7 +2363,7 @@
       searched = false;
       searchResults = [];
       searchTruncated = false;
-      searchErrorBuilder = trimmed ? () => tWithLang('reader.search.stillOpening') : null;
+      searchError = trimmed ? t('reader.search.stillOpening') : '';
       return;
     }
     searchController?.abort();
@@ -2321,9 +2371,10 @@
     searchController = controller;
     searching = true;
     searchStepping = true;
-    searchErrorBuilder = null;
+    searchError = '';
 
     const reader = session;
+    linkReturnRevision += 1;
     const attempt = ++navigationGeneration;
     const normalized = normalizeReaderSearchQuery(trimmed);
     const stayedOnMatchPage =
@@ -2366,7 +2417,7 @@
       const displayed = await reader.displayCfi(outcome.match.cfi, 'search');
       if (searchController !== controller || !isCurrentNavigationAttempt(reader, attempt)) return;
       if (!displayed) {
-        searchErrorBuilder = () => tWithLang('reader.search.resultUnavailable');
+        searchError = t('reader.search.resultUnavailable');
         return;
       }
       if (!searchReturnTarget && candidateReturn) {
@@ -2390,7 +2441,7 @@
       void tick().then(() => nextMatchButton?.focus());
     } catch (cause) {
       if (!controller.signal.aborted && isCurrentNavigationAttempt(reader, attempt)) {
-        searchErrorBuilder = () => localizeError(cause, 'reader.search.failed');
+        searchError = cause instanceof Error ? cause.message : t('reader.search.failed');
       }
     } finally {
       if (searchController === controller) {
@@ -2422,7 +2473,7 @@
       searchTruncated = false;
       searchScannedChapters = 0;
       searchTotalChapters = 0;
-      searchErrorBuilder = trimmed ? () => tWithLang('reader.search.stillOpening') : null;
+      searchError = trimmed ? t('reader.search.stillOpening') : '';
       return;
     }
     searchController?.abort();
@@ -2435,7 +2486,7 @@
     searchTruncated = false;
     searchScannedChapters = 0;
     searchTotalChapters = spineHrefs.length;
-    searchErrorBuilder = null;
+    searchError = '';
     if (!activeSearchMatch) {
       activeSearchQuery = trimmed;
     }
@@ -2462,7 +2513,7 @@
       if (!controller.signal.aborted) {
         searchResults = [];
         searchTruncated = false;
-        searchErrorBuilder = () => localizeError(cause, 'reader.search.failed');
+        searchError = cause instanceof Error ? cause.message : t('reader.search.failed');
       }
     } finally {
       if (searchController === controller) {
@@ -2487,6 +2538,7 @@
     const query = (activeSearchQuery || searchQuery).trim();
     const reader = session;
     if (!reader || !query) return;
+    linkReturnRevision += 1;
     const attempt = ++navigationGeneration;
     awaitingPostDisplayRelocation = false;
     searchController?.abort();
@@ -2521,8 +2573,8 @@
       const displayed = await reader.displayCfi(outcome.match.cfi, 'search');
       if (searchController !== controller || !isCurrentNavigationAttempt(reader, attempt)) return;
       if (!displayed) {
-        searchErrorBuilder = () => tWithLang('reader.search.resultUnavailable');
-        searchStatusAnnouncement = t('reader.search.resultUnavailable');
+        searchError = t('reader.search.resultUnavailable');
+        searchStatusAnnouncement = searchError;
         return;
       }
       if (!searchReturnTarget && candidateReturn) {
@@ -2544,7 +2596,7 @@
       searchStatusAnnouncement = wrapNotice ? `${wrapNotice} ${summary}`.trim() : summary;
     } catch (cause) {
       if (!controller.signal.aborted && isCurrentNavigationAttempt(reader, attempt)) {
-        openReaderError(() => localizeError(cause, 'reader.search.failed'), opener);
+        openReaderError(cause instanceof Error ? cause.message : t('reader.search.failed'), opener);
       }
     } finally {
       if (searchController === controller) {
@@ -2576,14 +2628,15 @@
     searchStepping = false;
     flushPendingAppearance();
     const candidateReturn = captureSearchReturnTarget();
+    linkReturnRevision += 1;
     const attempt = ++navigationGeneration;
     awaitingPostDisplayRelocation = false;
-    searchErrorBuilder = null;
+    searchError = '';
     try {
       const displayed = await reader.displayCfi(result.cfi, 'search');
       if (!isCurrentNavigationAttempt(reader, attempt) || !searchVisible) return;
       if (!displayed) {
-        searchErrorBuilder = () => tWithLang('reader.search.resultUnavailable');
+        searchError = t('reader.search.resultUnavailable');
         return;
       }
       if (!searchReturnTarget && candidateReturn) {
@@ -2602,7 +2655,7 @@
       void tick().then(() => nextMatchButton?.focus());
     } catch {
       if (!isCurrentNavigationAttempt(reader, attempt)) return;
-      searchErrorBuilder = () => tWithLang('reader.search.resultUnavailable');
+      searchError = t('reader.search.resultUnavailable');
     }
   }
 
@@ -2633,6 +2686,7 @@
       closeSearchMatchBar();
       return;
     }
+    linkReturnRevision += 1;
     flushPendingAppearance();
     const opener = activeElement();
     const target = searchReturnTarget;
@@ -2659,13 +2713,14 @@
       showControls();
     } catch {
       if (!isCurrentNavigationAttempt(reader, attempt)) return;
-      openReaderError(() => tWithLang('reader.search.returnLocationUnavailable'), opener);
+      openReaderError(t('reader.search.returnLocationUnavailable'), opener);
     }
   }
 
   async function returnToLocation(saved: StoredReaderLocation): Promise<void> {
     const reader = session;
     if (!reader) return;
+    linkReturnRevision += 1;
     flushPendingAppearance();
     const opener = activeElement();
     const attempt = ++navigationGeneration;
@@ -2674,7 +2729,7 @@
       if (!isCurrentNavigationAttempt(reader, attempt)) return;
       if (!restored) {
         if (!saved.href) {
-          openReaderError(() => tWithLang('reader.error.savedLocationUnavailable'), opener);
+          openReaderError(t('reader.error.savedLocationUnavailable'), opener);
           return;
         }
         await reader.display(saved.href);
@@ -2684,7 +2739,7 @@
       showControls();
     } catch {
       if (!isCurrentNavigationAttempt(reader, attempt)) return;
-      openReaderError(() => tWithLang('reader.error.savedLocationUnavailable'), opener);
+      openReaderError(t('reader.error.savedLocationUnavailable'), opener);
     }
   }
 
@@ -2696,33 +2751,52 @@
     const opener = activeElement();
     const restoreLink = opener === returnToLinkButton;
     const target = linkReturnTarget;
+    const revision = ++linkReturnRevision;
+    activeReturnRevision = revision;
     const attempt = ++navigationGeneration;
     try {
       const restored = await reader.displayCfi(target.cfi);
-      if (!isCurrentNavigationAttempt(reader, attempt)) return;
+      if (!isCurrentNavigationAttempt(reader, attempt) || linkReturnRevision !== revision) return;
       if (!restored) {
         if (!target.href) {
-          openReaderError(
-            () => tWithLang('reader.error.linkLocationUnavailable'),
-            opener,
-            restoreLink,
-          );
+          openReaderError(t('reader.error.linkLocationUnavailable'), opener, restoreLink);
           return;
         }
         await reader.display(target.href);
-        if (!isCurrentNavigationAttempt(reader, attempt)) return;
+        if (!isCurrentNavigationAttempt(reader, attempt) || linkReturnRevision !== revision) return;
       }
       linkReturnTarget = null;
       showControls();
+      await tick();
+      const canFocusReturnTarget = () =>
+        isCurrentNavigationAttempt(reader, attempt) &&
+        !hasOpenReaderPanel() &&
+        linkReturnRevision === revision &&
+        linkReturnTarget === null;
+      if (!canFocusReturnTarget()) return;
+      const focusedOrigin =
+        (await reader.focusLinkReturnTarget?.(target, canFocusReturnTarget)) ?? false;
+      if (!canFocusReturnTarget()) return;
+      if (!focusedOrigin) {
+        const frame = viewport?.querySelector<HTMLElement>('iframe') ?? null;
+        if (!frame || document.activeElement !== frame) {
+          restoreFocus(frame, readerToolbar ?? topRevealButton);
+        }
+      }
     } catch {
-      if (!isCurrentNavigationAttempt(reader, attempt)) return;
-      openReaderError(() => tWithLang('reader.error.linkLocationUnavailable'), opener, restoreLink);
+      if (!isCurrentNavigationAttempt(reader, attempt) || linkReturnRevision !== revision) return;
+      openReaderError(t('reader.error.linkLocationUnavailable'), opener, restoreLink);
+    } finally {
+      if (activeReturnRevision === revision) {
+        activeReturnRevision = 0;
+      }
     }
   }
 
   async function turn(direction: 'next' | 'previous'): Promise<void> {
     const reader = session;
     if (!reader || Boolean(error)) return;
+    linkReturnRevision += 1;
     awaitingPostDisplayRelocation = false;
     const opener = activeElement();
     const attempt = ++navigationGeneration;
@@ -2732,7 +2806,10 @@
       else await reader.previous();
     } catch (cause) {
       if (!isCurrentNavigationAttempt(reader, attempt)) return;
-      openReaderError(() => localizeError(cause, 'reader.error.pageDisplayFailed'), opener);
+      openReaderError(
+        cause instanceof Error ? cause.message : t('reader.error.pageDisplayFailed'),
+        opener,
+      );
     }
   }
 
@@ -2778,6 +2855,7 @@
     progress: { xpath: string | null; percentage: number | null },
     attempt: number,
   ): Promise<void> {
+    linkReturnRevision += 1;
     awaitingPostDisplayRelocation = false;
     if (progress.xpath) {
       const restored = await reader.displayServerLocation(progress.xpath);
@@ -2812,7 +2890,10 @@
       restoreModalFocus(opener, () => readerToolbar ?? topRevealButton);
     } catch (cause) {
       if (!isCurrentNavigationAttempt(reader, attempt)) return;
-      openReaderError(() => localizeError(cause, 'reader.sync.latestOpenFailed'), opener);
+      openReaderError(
+        cause instanceof Error ? cause.message : t('reader.sync.latestOpenFailed'),
+        opener,
+      );
     }
   }
 
@@ -2823,7 +2904,7 @@
     const opener = showFeedback ? activeElement() : null;
     if (showFeedback) pauseChromeHide();
     syncingLatest = true;
-    readerSyncMessageBuilder = null;
+    readerSyncMessage = '';
     try {
       const progress = await onSyncLatest(showFeedback);
       if (destroyed || session !== reader || (!showFeedback && localNavigationDuringSession))
@@ -2840,12 +2921,12 @@
         if (!isCurrentNavigationAttempt(reader, attempt)) return;
       }
       if (showFeedback) {
-        readerSyncMessageBuilder = () => tWithLang('reader.sync.synced');
+        readerSyncMessage = t('reader.sync.synced');
         showControls();
       }
     } catch (cause) {
       if (showFeedback && !destroyed && session === reader) {
-        readerSyncMessageBuilder = () => localizeError(cause, 'reader.sync.failed');
+        readerSyncMessage = cause instanceof Error ? cause.message : t('reader.sync.failed');
         showControls();
       }
     } finally {
@@ -3554,7 +3635,7 @@
       role="status"
       inert={hasOpenReaderPanel()}
     >
-      <LocalizedText segments={readerSyncSegments} />
+      {readerSyncMessage}
     </p>
   {/if}
 
@@ -3853,13 +3934,13 @@
           <label class="label mt-4">
             <span class="label-text">
               {t('reader.appearance.lineHeight')}:
-              <span aria-hidden="true">{appearance.lineHeight.toFixed(1)}</span>
+              <span aria-hidden="true">{decimalFormatter.format(appearance.lineHeight)}</span>
             </span>
             <input
               class="range"
               type="range"
               aria-label={t('reader.appearance.lineHeight')}
-              aria-valuetext={appearance.lineHeight.toFixed(1)}
+              aria-valuetext={decimalFormatter.format(appearance.lineHeight)}
               min="1.2"
               max="2"
               step="0.1"
@@ -3916,14 +3997,14 @@
           <label class="label mt-4">
             <span class="label-text">
               {t('reader.appearance.paragraphSpacing')}:
-              <span aria-hidden="true">{appearance.paragraphSpacing.toFixed(1)}</span>
+              <span aria-hidden="true">{decimalFormatter.format(appearance.paragraphSpacing)}</span>
             </span>
             <input
               class="range"
               type="range"
               aria-label={t('reader.appearance.paragraphSpacing')}
               aria-valuetext={t('reader.appearance.em', {
-                value: appearance.paragraphSpacing.toFixed(1),
+                value: decimalFormatter.format(appearance.paragraphSpacing),
               })}
               min="0"
               max="1.5"
@@ -4175,7 +4256,7 @@
               class="mt-3 break-words rounded-md preset-tonal-surface preset-outlined-surface-300-700 px-3 py-2 text-sm font-medium"
               role="alert"
             >
-              <LocalizedText segments={searchErrorSegments} />
+              {searchError}
             </p>
           {/if}
           <p class="mt-3 text-sm" role="status" aria-live="polite">
@@ -4334,14 +4415,14 @@
                           data-reader-focus-id={bookmark.id}
                           onclick={() => void returnToLocation(bookmark)}
                         >
-                          {formatStoredLocationLabel(bookmark)}
+                          {bookmark.label}
                         </button>
                         <div class="ml-auto flex shrink-0 items-center gap-2">
                           <button
                             class="btn btn-sm preset-tonal-surface preset-outlined-surface-300-700 h-11 w-11 shrink-0 p-0"
                             type="button"
                             aria-label={t('reader.bookmarks.renameAriaLabel', {
-                              label: formatStoredLocationLabel(bookmark),
+                              label: bookmark.label,
                             })}
                             data-reader-focus="bookmark-rename"
                             data-reader-focus-id={bookmark.id}
@@ -4353,7 +4434,7 @@
                             class="btn btn-sm preset-tonal-surface preset-outlined-surface-300-700 h-11 w-11 shrink-0 p-0"
                             type="button"
                             aria-label={t('reader.bookmarks.deleteAriaLabel', {
-                              label: formatStoredLocationLabel(bookmark),
+                              label: bookmark.label,
                             })}
                             data-reader-focus="bookmark-delete"
                             data-reader-focus-id={bookmark.id}
@@ -4388,7 +4469,7 @@
                       type="button"
                       onclick={() => void returnToLocation(entry)}
                     >
-                      {formatStoredLocationLabel(entry)}
+                      {entry.label}
                     </button>
                   </li>
                 {/each}
@@ -4459,6 +4540,7 @@
                       visiblePassages[selectedPassageIndex] ?? visiblePassages[0] ?? null;
                     annotationDraft = '';
                     annotationLimitMessage = '';
+                    if (visiblePassagesStale) refreshVisiblePassages();
                     focusReaderTarget(() => annotationsPanel, 'passage-select');
                   }}
                 >
@@ -4891,7 +4973,7 @@
         bind:dialogElement={readerConfirmPanel}
         title={t('reader.bookmarks.deleteConfirmTitle')}
         description={t('reader.bookmarks.deleteConfirmBody', {
-          label: previewText(formatStoredLocationLabel(targetBookmark), 120),
+          label: previewText(targetBookmark.label, 120),
         })}
         confirmLabel={t('reader.bookmarks.deleteConfirmAction')}
         inert={Boolean(error)}
@@ -4933,7 +5015,7 @@
           aria-live="polite"
           aria-atomic="true"
         >
-          <LocalizedText segments={errorSegments} />
+          {error}
         </p>
         <div class="mt-5 flex flex-wrap justify-center gap-3">
           {#if canDismissError()}
@@ -5239,7 +5321,7 @@
     color: var(--reader-bar-text);
   }
 
-  @container (min-width: 44rem) {
+  @container (min-width: 64rem) {
     .reader-toolbar {
       display: flex;
       flex-wrap: wrap;

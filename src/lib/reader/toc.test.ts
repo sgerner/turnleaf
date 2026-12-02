@@ -1,6 +1,5 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import { calculateVirtualWindow } from '../components/library-virtualization';
-import { setLocalePreference } from '../i18n/index.svelte';
 import * as tocModule from './toc';
 import {
   MAX_TOC_VISUAL_DEPTH,
@@ -212,6 +211,22 @@ describe('TOC path resolution and indexing', () => {
     expect(sectionLabelForHref(indexed.labels, 'Text/unlisted.xhtml', 4)).toBe('Section 5');
     expect(sectionLabelForHref(indexed.labels, 'Text/blank.xhtml', 5)).toBe('Section 6');
     expect(sectionLabelForHref(indexed.labels, '', 0)).toBe('Section 1');
+    expect(
+      sectionLabelForHref(
+        indexed.labels,
+        'Text/unlisted.xhtml',
+        4,
+        (index) => `Abschnitt ${index + 1}`,
+      ),
+    ).toBe('Abschnitt 5');
+    expect(sectionLabelForHref(indexed.labels, '', 0, (index) => `第 ${index + 1} 节`)).toBe(
+      '第 1 节',
+    );
+    const localizedIndexed = indexToc(toc, spineHrefs, (index) => `Abschnitt ${index + 1}`);
+    expect(localizedIndexed.items[5]?.displayLabel).toBe('Abschnitt 6');
+    expect(localizedIndexed.items[6]?.displayLabel).toBe('Abschnitt 7');
+    expect(localizedIndexed.tree[2]?.displayLabel).toBe('Abschnitt 6');
+    expect(localizedIndexed.tree[3]?.displayLabel).toBe('Abschnitt 7');
   });
 
   it('renders only the visible window and focused row without off-screen sentinels across 1,500 chapters', () => {
@@ -574,22 +589,5 @@ describe('TOC path resolution and indexing', () => {
     expect(sectionLabelForHref(indexed.labels, 'Text/ch-2_split_001.xhtml', 6, spineHrefs)).toBe(
       'Chapter 2',
     );
-  });
-
-  afterEach(async () => {
-    await setLocalePreference('system');
-  });
-
-  it('localizes untitled section fallbacks in sectionLabelForHref across active UI locales', async () => {
-    const indexed = indexToc([]);
-
-    await setLocalePreference('es');
-    expect(sectionLabelForHref(indexed.labels, 'Text/unlisted.xhtml', 3)).toBe('Sección 4');
-
-    await setLocalePreference('ja');
-    expect(sectionLabelForHref(indexed.labels, '', 0)).toBe('セクション 1');
-
-    await setLocalePreference('en');
-    expect(sectionLabelForHref(indexed.labels, '', 0)).toBe('Section 1');
   });
 });
