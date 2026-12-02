@@ -283,6 +283,9 @@ class SyntheticView {
           frameWin.Range.prototype.getBoundingClientRect = function (this: Range): DOMRect {
             return Range.prototype.getBoundingClientRect.call(this);
           };
+          frameWin.Range.prototype.getClientRects = function (this: Range): DOMRectList {
+            return Range.prototype.getClientRects.call(this);
+          };
         }
       }
       if (frameDoc) {
@@ -604,6 +607,7 @@ function createRealRenditionBook(sectionSpecs: Array<{ href: string; paragraphs:
 
 describe('ReaderSession pagination hooks, binary-search CFI mapping, margins, and burst turns', () => {
   const originalRangeRect = Range.prototype.getBoundingClientRect;
+  const originalRangeClientRects = Range.prototype.getClientRects;
   const originalScrollTo = window.scrollTo;
   const originalResizeObserver = globalThis.ResizeObserver;
   let rafQueue: FrameRequestCallback[] = [];
@@ -680,6 +684,13 @@ describe('ReaderSession pagination hooks, binary-search CFI mapping, margins, an
     Range.prototype.getBoundingClientRect = function (this: Range): DOMRect {
       return computeRangeRect(this);
     };
+    Range.prototype.getClientRects = function (this: Range): DOMRectList {
+      const rect = computeRangeRect(this);
+      const list = rect.width > 0 && rect.height > 0 ? [rect] : [];
+      return Object.assign(list, {
+        item: (index: number) => list[index] ?? null,
+      }) as unknown as DOMRectList;
+    };
     viewport = document.createElement('div');
     viewport.getBoundingClientRect = () => new DOMRect(0, 0, VIEWPORT_WIDTH, VIEWPORT_HEIGHT);
     document.body.appendChild(viewport);
@@ -699,6 +710,11 @@ describe('ReaderSession pagination hooks, binary-search CFI mapping, margins, an
       Range.prototype.getBoundingClientRect = originalRangeRect;
     } else {
       Reflect.deleteProperty(Range.prototype, 'getBoundingClientRect');
+    }
+    if (originalRangeClientRects) {
+      Range.prototype.getClientRects = originalRangeClientRects;
+    } else {
+      Reflect.deleteProperty(Range.prototype, 'getClientRects');
     }
     activeBookRef.current = null;
   });
@@ -1124,15 +1140,38 @@ describe('ReaderSession pagination hooks, binary-search CFI mapping, margins, an
     expect(iframe?.getAttribute('sandbox')).toBe('allow-same-origin');
     expect(iframe?.getAttribute('sandbox')).not.toContain('allow-scripts');
 
-    // Verify highlight annotations integrate cleanly with untrimmed CFIs
+    // Verify post-theme SVG highlight underlays integrate cleanly with untrimmed CFIs
     const rendition = (
       session as unknown as {
         rendition: Rendition;
       }
     ).rendition;
+    const activeContents = (
+      rendition as unknown as { getContents: () => EpubContents[] }
+    ).getContents()[0]!;
     const highlightSpy = vi.spyOn(rendition.annotations, 'highlight');
-    session.updateHighlights([{ cfi: initialLocation.cfi }]);
-    expect(highlightSpy).toHaveBeenCalledTimes(1);
+    const para0Text = activeContents.document.getElementById('para-0')!.firstChild as Text;
+    const firstWordMatch = para0Text.data.match(/\S+/)!;
+    const highlightRange = activeContents.document.createRange();
+    highlightRange.setStart(para0Text, firstWordMatch.index!);
+    highlightRange.setEnd(para0Text, firstWordMatch.index! + firstWordMatch[0].length);
+    const highlightCfi = activeContents.cfiFromRange(highlightRange);
+    session.updateHighlights([{ cfi: highlightCfi }]);
+    expect(highlightSpy).not.toHaveBeenCalled();
+    const highlightGroup = viewport.querySelector<SVGGElement>(
+      'svg.turnleaf-highlight-layer g.turnleaf-highlight',
+    );
+    expect(highlightGroup?.dataset.epubcfi).toBe(highlightCfi);
+    expect(highlightGroup?.querySelectorAll('rect').length).toBeGreaterThan(0);
+    const para0Entry = layoutRegistry.get(para0Text)!;
+    para0Entry.words[0]!.rect = { left: 24, right: 96, top: 28, bottom: 56 };
+    session.applyAppearance({ ...defaultAppearance, fontSize: 28 });
+    await settleQueueAndFrames();
+    expect(
+      viewport
+        .querySelector('svg.turnleaf-highlight-layer g.turnleaf-highlight rect')
+        ?.getAttribute('y'),
+    ).toBe('28');
 
     // Click an internal link inside chapter 1 jumping to chapter 2 and verify 'link' origin + returnTarget
     const anchor = sections[0]!.doc.createElement('a');
@@ -1141,9 +1180,6 @@ describe('ReaderSession pagination hooks, binary-search CFI mapping, margins, an
     sections[0]!.doc.getElementById('para-0')!.appendChild(anchor);
 
     events.length = 0;
-    const activeContents = (
-      rendition as unknown as { getContents: () => EpubContents[] }
-    ).getContents()[0]!;
     const clickEvent = new sections[0]!.doc.defaultView!.MouseEvent('click', {
       bubbles: true,
       cancelable: true,

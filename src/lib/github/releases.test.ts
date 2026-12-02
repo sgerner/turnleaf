@@ -65,7 +65,10 @@ describe('compareVersions', () => {
 
   it('ignores build metadata when determining version precedence per SemVer Item 10', () => {
     expect(compareVersions('0.3.5+271', '0.3.5')).toBe(0);
+    expect(compareVersions('0.3.5', '0.3.5+271')).toBe(0);
     expect(compareVersions('0.3.5+271', '0.3.5+251')).toBe(0);
+    expect(compareVersions('0.1.3+124', '0.1.3+123')).toBe(0);
+    expect(compareVersions('1.0.0-beta.1+10', '1.0.0-beta.1+2')).toBe(0);
   });
 
   it('treats equal versions as equal', () => {
@@ -85,7 +88,9 @@ describe('isNewerReleaseVersion and isReleaseDismissed', () => {
 
   it('suppresses dismissed releases and older builds while allowing newer releases', () => {
     expect(isReleaseDismissed('0.3.5+271', null)).toBe(false);
+    expect(isReleaseDismissed('0.3.5+271', '')).toBe(false);
     expect(isReleaseDismissed('0.3.5+271', '0.3.5+271')).toBe(true);
+    expect(isReleaseDismissed('0.5.0+12', '0.5.0')).toBe(true);
     expect(isReleaseDismissed('0.3.5+251', '0.3.5+271')).toBe(true);
     expect(isReleaseDismissed('0.3.4+999', '0.3.5+271')).toBe(true);
     expect(isReleaseDismissed('0.3.5+280', '0.3.5+271')).toBe(false);
