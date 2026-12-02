@@ -29,16 +29,22 @@ import {
   V10_BOOK_COLUMNS,
 } from './schema';
 import {
+  ANNOTATION_CREATE_ATTEMPT_PREFIX,
+  annotationCreateAttemptBookPrefix,
+  annotationCreateAttemptPreferenceKey,
   cfiFallbackLocator,
   disambiguateBookmarkLabel,
   isLegacyStudyPreferenceKey,
+  isServerAnnotationCreateAttemptKey,
   mapAnnotationRow,
   mapBookmarkRow,
   migrateLegacyPreferenceEntries,
+  parseAmbiguousAnnotationCreateAttempt,
   reconcileAnnotationRecords,
   reconcileBookmarkRecords,
   toStoredAnnotation,
   toStoredBookmark,
+  type AmbiguousAnnotationCreateAttempt,
   type StoredAnnotationRecord,
   type StoredBookmarkRecord,
 } from './study-records';
@@ -601,7 +607,12 @@ function readBrowserState(): BrowserDatabaseState {
     const booksById = new Map(books.map((book) => [book.id, book]));
     const annotations: Record<string, StoredAnnotationRecord[]> = {};
     for (const [bookId, list] of Object.entries(parsed.annotations ?? {})) {
-      if (Array.isArray(list)) annotations[bookId] = list.map((item) => ({ ...item }));
+      if (Array.isArray(list)) {
+        annotations[bookId] = list.map((item) => ({
+          ...item,
+          ambiguousCreate: parseAmbiguousAnnotationCreateAttempt(item.ambiguousCreate),
+        }));
+      }
     }
     const bookmarks: Record<string, StoredBookmarkRecord[]> = {};
     for (const [bookId, list] of Object.entries(parsed.bookmarks ?? {})) {
@@ -1100,8 +1111,10 @@ export async function removeServer(serverId: string): Promise<void> {
         Object.keys(state.bookmarks).some((id) => id.startsWith(serverPrefix)) ||
         Object.keys(state.readingHistory).some((id) => id.startsWith(serverPrefix)) ||
         Object.keys(state.readingState).some((id) => id.startsWith(serverPrefix));
-      const hasServerLegacyPrefs = Object.keys(state.preferences).some((key) =>
-        isServerLegacyStudyPreferenceKey(key, serverId, removedBookIds),
+      const hasServerLegacyPrefs = Object.keys(state.preferences).some(
+        (key) =>
+          isServerLegacyStudyPreferenceKey(key, serverId, removedBookIds) ||
+          isServerAnnotationCreateAttemptKey(key, serverId, removedBookIds),
       );
       if (
         !matchedServer &&
@@ -1148,7 +1161,10 @@ export async function removeServer(serverId: string): Promise<void> {
         }
       }
       for (const key of Object.keys(state.preferences)) {
-        if (isServerLegacyStudyPreferenceKey(key, serverId, removedBookIds)) {
+        if (
+          isServerLegacyStudyPreferenceKey(key, serverId, removedBookIds) ||
+          isServerAnnotationCreateAttemptKey(key, serverId, removedBookIds)
+        ) {
           delete state.preferences[key];
         }
       }
@@ -1160,6 +1176,7 @@ export async function removeServer(serverId: string): Promise<void> {
   const annPrefix = `readerAnnotations:${serverId}:`;
   const bmPrefix = `readerBookmarks:${serverId}:`;
   const histPrefix = `readerHistory:${serverId}:`;
+  const attemptServerPrefix = `${ANNOTATION_CREATE_ATTEMPT_PREFIX}${serverId}:`;
   await executeNativeTransaction(db, [
     {
       statement: `DELETE FROM preferences
@@ -1170,6 +1187,12 @@ export async function removeServer(serverId: string): Promise<void> {
           UNION ALL
           SELECT 'readerHistory:' || id FROM books WHERE server_id=?
         )
+           OR EXISTS (
+             SELECT 1 FROM books
+             WHERE books.server_id=?
+               AND substr(preferences.key, 1, length(? || books.id || ?)) = (? || books.id || ?)
+           )
+           OR substr(key, 1, ?) = ?
            OR substr(key, 1, ?) = ?
            OR substr(key, 1, ?) = ?
            OR substr(key, 1, ?) = ?`,
@@ -1177,12 +1200,19 @@ export async function removeServer(serverId: string): Promise<void> {
         serverId,
         serverId,
         serverId,
+        serverId,
+        ANNOTATION_CREATE_ATTEMPT_PREFIX,
+        '\t',
+        ANNOTATION_CREATE_ATTEMPT_PREFIX,
+        '\t',
         annPrefix.length,
         annPrefix,
         bmPrefix.length,
         bmPrefix,
         histPrefix.length,
         histPrefix,
+        attemptServerPrefix.length,
+        attemptServerPrefix,
       ],
     },
     { statement: 'DELETE FROM books WHERE server_id=?', values: [serverId] },
@@ -1905,6 +1935,19 @@ export async function reconcileBooksInTransaction(
           ],
         });
       }
+      const oldAttemptPrefix = annotationCreateAttemptBookPrefix(oldId);
+      const newAttemptPrefix = annotationCreateAttemptBookPrefix(newId);
+      tasks.push({
+        statement: `UPDATE OR REPLACE preferences
+          SET key = (? || substr(key, ?))
+          WHERE substr(key, 1, ?) = ?`,
+        values: [
+          newAttemptPrefix,
+          oldAttemptPrefix.length + 1,
+          oldAttemptPrefix.length,
+          oldAttemptPrefix,
+        ],
+      });
       const oldAnnotations = annotationsByBookId.get(oldId) ?? [];
       if (oldAnnotations.length > 0) {
         const newAnnotations = annotationsByBookId.get(newId) ?? [];
@@ -1996,8 +2039,22 @@ export async function reconcileBooksInTransaction(
           UNION ALL
           SELECT 'readerHistory:' || id FROM books
             WHERE server_id=? AND remote_available=0 AND NOT ${retainedBookCondition}
-        )`,
-        values: [serverId, serverId, serverId],
+        )
+           OR EXISTS (
+             SELECT 1 FROM books
+             WHERE books.server_id=? AND books.remote_available=0 AND NOT ${retainedBookCondition}
+               AND substr(preferences.key, 1, length(? || books.id || ?)) = (? || books.id || ?)
+           )`,
+        values: [
+          serverId,
+          serverId,
+          serverId,
+          serverId,
+          ANNOTATION_CREATE_ATTEMPT_PREFIX,
+          '\t',
+          ANNOTATION_CREATE_ATTEMPT_PREFIX,
+          '\t',
+        ],
       });
       tasks.push({
         statement: `DELETE FROM books WHERE server_id=? AND remote_available=0
@@ -2149,6 +2206,25 @@ export async function getBookById(
   );
   const row = result.values?.[0] as Record<string, unknown> | undefined;
   return row ? parseBookRow(row) : null;
+}
+
+export async function isBookSyncEligible(bookId: string): Promise<boolean> {
+  if (!Capacitor.isNativePlatform()) {
+    const state = readBrowserState();
+    const targetId = resolveBrowserBookId(state, bookId);
+    const book = state.books.find((item) => item.id === targetId);
+    return !book || (book.remoteAvailable !== false && book.syncProgress !== false);
+  }
+  const db = await openDatabase();
+  const targetId = await resolveNativeRemappedBookId(db, bookId);
+  const result = await executeNativeQuery(
+    db,
+    'SELECT remote_available, sync_progress FROM books WHERE id = ? LIMIT 1',
+    [targetId],
+  );
+  const row = result.values?.[0] as Record<string, unknown> | undefined;
+  if (!row) return true;
+  return Number(row.remote_available ?? 1) !== 0 && Number(row.sync_progress ?? 1) !== 0;
 }
 
 export async function markDownloaded(
@@ -3267,6 +3343,7 @@ export interface PendingAnnotationSyncItem {
   attemptCount: number;
   lastAttemptAt: string | null;
   updatedAt: string;
+  ambiguousCreate?: AmbiguousAnnotationCreateAttempt | null;
 }
 
 export interface PendingBookmarkSyncItem {
@@ -3659,7 +3736,7 @@ export async function deleteBookAnnotation(bookId: string, annotationId: string)
       const index = list.findIndex((item) => item.id === annotationId);
       if (index < 0) return false;
       const current = list[index]!;
-      if (!shouldSync || current.remoteId === null) {
+      if (!shouldSync || (current.remoteId === null && !current.ambiguousCreate)) {
         list.splice(index, 1);
         if (list.length === 0) delete state.annotations[targetId];
       } else {
@@ -3679,17 +3756,29 @@ export async function deleteBookAnnotation(bookId: string, annotationId: string)
   const db = await openDatabase();
   await enqueueNativeWrite(async () => {
     const targetId = await resolveNativeRemappedBookId(db, bookId);
+    const attemptKey = annotationCreateAttemptPreferenceKey(targetId, annotationId);
     await runNativeStatementSet(db, [
       {
         statement:
-          'DELETE FROM annotations WHERE id=? AND book_id=? AND (remote_id IS NULL OR COALESCE((SELECT sync_progress FROM books WHERE id=?), 1)=0)',
-        values: [annotationId, targetId, targetId],
+          'DELETE FROM preferences WHERE key=? AND COALESCE((SELECT sync_progress FROM books WHERE id=?), 1)=0',
+        values: [attemptKey, targetId],
+      },
+      {
+        statement: `DELETE FROM annotations
+          WHERE id=? AND book_id=?
+            AND (
+              COALESCE((SELECT sync_progress FROM books WHERE id=?), 1)=0
+              OR (remote_id IS NULL AND NOT EXISTS (SELECT 1 FROM preferences WHERE key=?))
+            )`,
+        values: [annotationId, targetId, targetId, attemptKey],
       },
       {
         statement: `UPDATE annotations SET updated_at=?, sync_state='pending_delete',
           sync_revision=sync_revision+1, attempt_count=0, last_attempt_at=NULL, last_error=NULL
-          WHERE id=? AND book_id=? AND remote_id IS NOT NULL`,
-        values: [now, annotationId, targetId],
+          WHERE id=? AND book_id=?
+            AND COALESCE((SELECT sync_progress FROM books WHERE id=?), 1)!=0
+            AND (remote_id IS NOT NULL OR EXISTS (SELECT 1 FROM preferences WHERE key=?))`,
+        values: [now, annotationId, targetId, targetId, attemptKey],
       },
     ]);
   });
@@ -3774,8 +3863,12 @@ export async function reconcileBookAnnotations(
     const currentRows =
       (
         await db.query(
-          'SELECT * FROM annotations WHERE book_id=? ORDER BY created_at ASC, id ASC',
-          [targetId],
+          `SELECT annotations.*, preferences.value AS ambiguous_create_json
+           FROM annotations
+           LEFT JOIN preferences ON preferences.key = (? || annotations.book_id || ? || annotations.id)
+           WHERE annotations.book_id=?
+           ORDER BY annotations.created_at ASC, annotations.id ASC`,
+          [ANNOTATION_CREATE_ATTEMPT_PREFIX, '\t', targetId],
         )
       ).values ?? [];
     const current = currentRows.map((row) => mapAnnotationRow(row as Record<string, unknown>));
@@ -3785,9 +3878,26 @@ export async function reconcileBookAnnotations(
         .map(toStoredAnnotation);
     }
     const next = reconcileAnnotationRecords(targetId, current, remote, now);
+    const attemptPrefix = annotationCreateAttemptBookPrefix(targetId);
     await runNativeStatementSet(db, [
+      {
+        statement: 'DELETE FROM preferences WHERE substr(key, 1, ?) = ?',
+        values: [attemptPrefix.length, attemptPrefix],
+      },
       { statement: 'DELETE FROM annotations WHERE book_id=?', values: [targetId] },
       ...next.map((record) => insertAnnotationRecordTask(record)),
+      ...next
+        .filter((record) => record.ambiguousCreate != null)
+        .map((record) => ({
+          statement: `INSERT INTO preferences (key, value, updated_at)
+            VALUES (?, ?, ?)
+            ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at`,
+          values: [
+            annotationCreateAttemptPreferenceKey(targetId, record.id),
+            JSON.stringify(record.ambiguousCreate),
+            now,
+          ],
+        })),
     ]);
     return next.filter((record) => record.syncState !== 'pending_delete').map(toStoredAnnotation);
   });
@@ -3843,8 +3953,12 @@ export async function reconcileSeriesAnnotations(
     if (seriesBooks.length === 0) return;
     const placeholders = seriesBooks.map(() => '?').join(', ');
     const currentResult = await db.query(
-      `SELECT * FROM annotations WHERE book_id IN (${placeholders}) ORDER BY created_at ASC, id ASC`,
-      seriesBooks.map((book) => book.id),
+      `SELECT annotations.*, preferences.value AS ambiguous_create_json
+       FROM annotations
+       LEFT JOIN preferences ON preferences.key = (? || annotations.book_id || ? || annotations.id)
+       WHERE annotations.book_id IN (${placeholders})
+       ORDER BY annotations.created_at ASC, annotations.id ASC`,
+      [ANNOTATION_CREATE_ATTEMPT_PREFIX, '\t', ...seriesBooks.map((book) => book.id)],
     );
     const currentByBook = new Map<string, StoredAnnotationRecord[]>();
     for (const raw of currentResult.values ?? []) {
@@ -3858,10 +3972,27 @@ export async function reconcileSeriesAnnotations(
       const current = currentByBook.get(book.id) ?? [];
       const incoming = byChapter.get(book.chapterId) ?? [];
       if (current.length === 0 && incoming.length === 0) continue;
+      const attemptPrefix = annotationCreateAttemptBookPrefix(book.id);
+      tasks.push({
+        statement: 'DELETE FROM preferences WHERE substr(key, 1, ?) = ?',
+        values: [attemptPrefix.length, attemptPrefix],
+      });
       tasks.push({ statement: 'DELETE FROM annotations WHERE book_id=?', values: [book.id] });
       const next = reconcileAnnotationRecords(book.id, current, incoming, now);
       for (const record of next) {
         tasks.push(insertAnnotationRecordTask(record));
+        if (record.ambiguousCreate != null) {
+          tasks.push({
+            statement: `INSERT INTO preferences (key, value, updated_at)
+              VALUES (?, ?, ?)
+              ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at`,
+            values: [
+              annotationCreateAttemptPreferenceKey(book.id, record.id),
+              JSON.stringify(record.ambiguousCreate),
+              now,
+            ],
+          });
+        }
       }
     }
     if (tasks.length > 0) await runNativeStatementSet(db, tasks);
@@ -4376,6 +4507,7 @@ export async function getPendingAnnotationSync(
           attemptCount: record.attemptCount,
           lastAttemptAt: record.lastAttemptAt,
           updatedAt: record.updatedAt,
+          ambiguousCreate: record.ambiguousCreate ?? null,
         });
       }
     }
@@ -4385,11 +4517,14 @@ export async function getPendingAnnotationSync(
   const db = await openDatabase();
   const result = await executeNativeQuery(
     db,
-    `SELECT annotations.*, books.library_id, books.series_id, books.volume_id, books.chapter_id
-     FROM annotations CROSS JOIN books ON books.id = annotations.book_id
+    `SELECT annotations.*, books.library_id, books.series_id, books.volume_id, books.chapter_id,
+            preferences.value AS ambiguous_create_json
+     FROM annotations
+     CROSS JOIN books ON books.id = annotations.book_id
+     LEFT JOIN preferences ON preferences.key = (? || annotations.book_id || ? || annotations.id)
      WHERE books.server_id = ? AND books.remote_available = 1 AND books.sync_progress != 0 AND annotations.sync_state != 'synced'
      ORDER BY annotations.updated_at ASC, annotations.id ASC`,
-    [serverId],
+    [ANNOTATION_CREATE_ATTEMPT_PREFIX, '\t', serverId],
   );
   return (result.values ?? []).flatMap((raw) => {
     const row = raw as Record<string, unknown>;
@@ -4418,8 +4553,62 @@ export async function getPendingAnnotationSync(
         attemptCount: record.attemptCount,
         lastAttemptAt: record.lastAttemptAt,
         updatedAt: record.updatedAt,
+        ambiguousCreate: record.ambiguousCreate ?? null,
       },
     ];
+  });
+}
+
+export async function recordAnnotationCreateAttempt(
+  bookId: string,
+  annotationId: string,
+  attempt: AmbiguousAnnotationCreateAttempt,
+): Promise<void> {
+  const now = new Date().toISOString();
+  if (!Capacitor.isNativePlatform()) {
+    updateBrowserState((state) => {
+      const targetId = resolveBrowserBookId(state, bookId);
+      const item = state.annotations[targetId]?.find((entry) => entry.id === annotationId);
+      if (!item) return false;
+      item.ambiguousCreate = {
+        ...attempt,
+        preExistingRemoteIds: [...attempt.preExistingRemoteIds],
+      };
+    });
+    return;
+  }
+  const db = await openDatabase();
+  await enqueueNativeWrite(async () => {
+    const targetId = await resolveNativeRemappedBookId(db, bookId);
+    const key = annotationCreateAttemptPreferenceKey(targetId, annotationId);
+    await db.run(
+      `INSERT INTO preferences (key, value, updated_at)
+       VALUES (?, ?, ?)
+       ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at`,
+      [key, JSON.stringify(attempt), now],
+    );
+  });
+}
+
+export async function clearAnnotationCreateAttempt(
+  bookId: string,
+  annotationId: string,
+): Promise<void> {
+  if (!Capacitor.isNativePlatform()) {
+    updateBrowserState((state) => {
+      const targetId = resolveBrowserBookId(state, bookId);
+      const item = state.annotations[targetId]?.find((entry) => entry.id === annotationId);
+      if (!item || !item.ambiguousCreate) return false;
+      item.ambiguousCreate = null;
+    });
+    return;
+  }
+  const db = await openDatabase();
+  await enqueueNativeWrite(async () => {
+    const targetId = await resolveNativeRemappedBookId(db, bookId);
+    await db.run('DELETE FROM preferences WHERE key=?', [
+      annotationCreateAttemptPreferenceKey(targetId, annotationId),
+    ]);
   });
 }
 
@@ -4508,6 +4697,7 @@ export async function confirmAnnotationSync(params: {
           attemptCount: 0,
           lastAttemptAt: null,
           lastError: null,
+          ambiguousCreate: null,
         };
         return;
       }
@@ -4518,6 +4708,7 @@ export async function confirmAnnotationSync(params: {
           remoteId,
           remoteUpdatedAt,
           syncState: 'pending_update',
+          ambiguousCreate: null,
         };
         return;
       }
@@ -4528,6 +4719,7 @@ export async function confirmAnnotationSync(params: {
 
   const db = await openDatabase();
   return enqueueNativeWrite(async () => {
+    const attemptKey = annotationCreateAttemptPreferenceKey(params.bookId, params.id);
     const existing = (
       await db.query('SELECT * FROM annotations WHERE id=? AND book_id=?', [
         params.id,
@@ -4535,6 +4727,7 @@ export async function confirmAnnotationSync(params: {
       ])
     ).values?.[0];
     if (!existing) {
+      await db.run('DELETE FROM preferences WHERE key=?', [attemptKey]);
       return {
         deletedDuringCreate: Boolean(
           params.expectedState === 'pending_create' && params.remote?.id,
@@ -4547,9 +4740,12 @@ export async function confirmAnnotationSync(params: {
         current.syncState === 'pending_delete' &&
         current.syncRevision === params.expectedRevision
       ) {
-        await db.run('DELETE FROM annotations WHERE id=? AND book_id=?', [
-          params.id,
-          params.bookId,
+        await runNativeStatementSet(db, [
+          { statement: 'DELETE FROM preferences WHERE key=?', values: [attemptKey] },
+          {
+            statement: 'DELETE FROM annotations WHERE id=? AND book_id=?',
+            values: [params.id, params.bookId],
+          },
         ]);
       }
       return { deletedDuringCreate: false };
@@ -4557,9 +4753,12 @@ export async function confirmAnnotationSync(params: {
 
     if (current.syncState === 'pending_delete') {
       if (params.expectedState === 'pending_create' && params.remote?.id) {
-        await db.run('DELETE FROM annotations WHERE id=? AND book_id=?', [
-          params.id,
-          params.bookId,
+        await runNativeStatementSet(db, [
+          { statement: 'DELETE FROM preferences WHERE key=?', values: [attemptKey] },
+          {
+            statement: 'DELETE FROM annotations WHERE id=? AND book_id=?',
+            values: [params.id, params.bookId],
+          },
         ]);
         return { deletedDuringCreate: true };
       }
@@ -4569,18 +4768,24 @@ export async function confirmAnnotationSync(params: {
     const remoteId = params.remote?.id ?? current.remoteId;
     const remoteUpdatedAt = params.remote?.lastModifiedUtc ?? current.remoteUpdatedAt ?? now;
     if (current.syncRevision === params.expectedRevision) {
-      await db.run(
-        `UPDATE annotations SET remote_id=?, remote_updated_at=?, sync_state='synced',
-         attempt_count=0, last_attempt_at=NULL, last_error=NULL
-         WHERE id=? AND book_id=?`,
-        [remoteId, remoteUpdatedAt, params.id, params.bookId],
-      );
+      await runNativeStatementSet(db, [
+        { statement: 'DELETE FROM preferences WHERE key=?', values: [attemptKey] },
+        {
+          statement: `UPDATE annotations SET remote_id=?, remote_updated_at=?, sync_state='synced',
+           attempt_count=0, last_attempt_at=NULL, last_error=NULL
+           WHERE id=? AND book_id=?`,
+          values: [remoteId, remoteUpdatedAt, params.id, params.bookId],
+        },
+      ]);
     } else if (params.expectedState === 'pending_create' && remoteId !== null) {
-      await db.run(
-        `UPDATE annotations SET remote_id=?, remote_updated_at=?, sync_state='pending_update'
-         WHERE id=? AND book_id=?`,
-        [remoteId, remoteUpdatedAt, params.id, params.bookId],
-      );
+      await runNativeStatementSet(db, [
+        { statement: 'DELETE FROM preferences WHERE key=?', values: [attemptKey] },
+        {
+          statement: `UPDATE annotations SET remote_id=?, remote_updated_at=?, sync_state='pending_update'
+           WHERE id=? AND book_id=?`,
+          values: [remoteId, remoteUpdatedAt, params.id, params.bookId],
+        },
+      ]);
     }
     return { deletedDuringCreate: false };
   });

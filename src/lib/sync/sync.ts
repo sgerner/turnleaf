@@ -1,19 +1,21 @@
 import {
+  clearAnnotationCreateAttempt,
   confirmAnnotationSync,
   confirmBookmarkSync,
   confirmSync,
   getBookAnnotations,
   getBookBookmarks,
-  getBookById,
   getBookClaimedAnnotationRemoteIds,
   getBooks,
   getPendingAnnotationSync,
   getPendingBookmarkSync,
   getPendingSync,
   getServerAnnotations,
+  isBookSyncEligible,
   markAnnotationSyncFailure,
   markBookmarkSyncFailure,
   markSyncFailure,
+  recordAnnotationCreateAttempt,
   reconcileBookAnnotations,
   reconcileBookBookmarks,
   reconcileSeriesAnnotations,
@@ -23,7 +25,10 @@ import {
   type PendingBookmarkSyncItem,
   type PendingSyncItem,
 } from '../database/database';
-import { findMatchingRemoteAnnotation } from '../database/study-records';
+import {
+  matchAmbiguousRemoteAnnotation,
+  type AmbiguousAnnotationCreateAttempt,
+} from '../database/study-records';
 import { KavitaError, type KavitaClient } from '../kavita/client';
 import type { KavitaAnnotation, KavitaProgress } from '../kavita/types';
 import type { StoredAnnotation } from '../reader/annotations';
@@ -130,21 +135,36 @@ async function syncPendingAnnotation(
   context: AnnotationFlushContext,
 ): Promise<void> {
   if (item.syncState === 'pending_delete') {
-    if (item.remoteId !== null) {
+    let remoteIdToDelete = item.remoteId;
+    if (remoteIdToDelete === null && item.ambiguousCreate) {
+      const [existingRemote, claimedRemoteIds] = await Promise.all([
+        loadChapterAnnotationsForCreate(client, item.chapterId, context),
+        loadClaimedRemoteIdsForBook(item.bookId, context),
+      ]);
+      const matched = matchAmbiguousRemoteAnnotation(
+        item.ambiguousCreate,
+        existingRemote,
+        claimedRemoteIds,
+      );
+      if (matched) {
+        remoteIdToDelete = matched.id;
+      }
+    }
+    if (remoteIdToDelete !== null) {
       try {
-        await client.deleteAnnotation(item.remoteId);
+        await client.deleteAnnotation(remoteIdToDelete);
       } catch (error) {
         if (!isNotFoundOrAbsentError(error)) throw error;
         const remaining = await client.getAnnotations(item.chapterId);
         context.chapterAnnotations.set(item.chapterId, [...remaining]);
-        if (remaining.some((remote) => remote.id === item.remoteId)) throw error;
+        if (remaining.some((remote) => remote.id === remoteIdToDelete)) throw error;
       }
-      context.claimedRemoteIdsByBook.get(item.bookId)?.delete(item.remoteId);
+      context.claimedRemoteIdsByBook.get(item.bookId)?.delete(remoteIdToDelete);
       const cachedChapter = context.chapterAnnotations.get(item.chapterId);
       if (cachedChapter) {
         context.chapterAnnotations.set(
           item.chapterId,
-          cachedChapter.filter((entry) => entry.id !== item.remoteId),
+          cachedChapter.filter((entry) => entry.id !== remoteIdToDelete),
         );
       }
     }
@@ -158,6 +178,7 @@ async function syncPendingAnnotation(
   }
 
   let unclaimStaleRemoteId: number | null = null;
+  let adoptableAttempt: AmbiguousAnnotationCreateAttempt | null = item.ambiguousCreate ?? null;
   if (item.syncState === 'pending_update' && item.remoteId !== null) {
     try {
       const updated = await client.updateAnnotation({
@@ -190,6 +211,7 @@ async function syncPendingAnnotation(
       context.chapterAnnotations.set(item.chapterId, [...remoteList]);
       if (remoteList.some((remote) => remote.id === item.remoteId)) throw error;
       unclaimStaleRemoteId = item.remoteId;
+      adoptableAttempt = null;
       // Annotation was deleted remotely; fall through to re-create so local edits aren't lost.
     }
   }
@@ -201,7 +223,11 @@ async function syncPendingAnnotation(
   if (unclaimStaleRemoteId !== null) {
     claimedRemoteIds.delete(unclaimStaleRemoteId);
   }
-  const matched = findMatchingRemoteAnnotation(item, existingRemote, claimedRemoteIds);
+  const matched = matchAmbiguousRemoteAnnotation(
+    adoptableAttempt,
+    existingRemote,
+    claimedRemoteIds,
+  );
   if (matched) {
     claimedRemoteIds.add(matched.id);
     const remoteMatchesPayload =
@@ -239,6 +265,19 @@ async function syncPendingAnnotation(
     return;
   }
 
+  const createAttempt: AmbiguousAnnotationCreateAttempt = {
+    xpath: item.xpath,
+    endingXPath: item.endingXPath ?? item.xpath,
+    excerpt: item.excerpt,
+    pageNumber: item.pageNumber,
+    note: item.note,
+    slotIndex: item.slotIndex,
+    containsSpoiler: item.containsSpoiler,
+    preExistingRemoteIds: existingRemote.map((entry) => entry.id),
+    startedAt: new Date().toISOString(),
+  };
+  await recordAnnotationCreateAttempt(item.bookId, item.id, createAttempt);
+
   let created: KavitaAnnotation;
   try {
     created = await client.createAnnotation({
@@ -258,6 +297,17 @@ async function syncPendingAnnotation(
     });
   } catch (error) {
     context.chapterAnnotations.delete(item.chapterId);
+    const definitelyNotCommitted =
+      error instanceof KavitaError &&
+      (error.transportDenied ||
+        (error.status !== undefined &&
+          error.status >= 400 &&
+          error.status < 500 &&
+          error.status !== 408 &&
+          error.status !== 429));
+    if (definitelyNotCommitted) {
+      await clearAnnotationCreateAttempt(item.bookId, item.id).catch(() => {});
+    }
     throw error;
   }
   claimedRemoteIds.add(created.id);
@@ -535,8 +585,7 @@ export async function syncBookStudyData(
     return loadLocalStudyData();
   }
 
-  const storedBook = await getBookById(book.id, { includeDescription: false });
-  if (storedBook && (storedBook.remoteAvailable === false || storedBook.syncProgress === false)) {
+  if (!(await isBookSyncEligible(book.id))) {
     return loadLocalStudyData();
   }
 

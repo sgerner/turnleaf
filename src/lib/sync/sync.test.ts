@@ -934,3 +934,304 @@ it('reconciles a server-committed annotation POST whose response was lost withou
     expect.objectContaining({ remoteId: 502, note: 'Revised note', syncState: 'synced' }),
   ]);
 });
+
+it('never adopts or overwrites unrelated pre-existing same-selection remote annotations on first create or uncommitting failure', async () => {
+  await reconcileBooks('server', [book]);
+
+  // Three unclaimed remote marks already exist on Kavita before Turnleaf attempts any POST:
+  // 1) id=410: exact same selection + pageNumber=2 with a different note
+  // 2) id=411: exact same selection + pageNumber=2 + identical note/slot/spoiler
+  // 3) id=412: exact same selection on a different pageNumber=5 (cross-page mark)
+  const existingDifferentNote: KavitaAnnotation = {
+    id: 410,
+    chapterId: 1,
+    volumeId: 1,
+    seriesId: 1,
+    libraryId: 1,
+    ownerUserId: 1,
+    xPath: '//body/DocFragment[1]/body/p[2]',
+    endingXPath: '//body/DocFragment[1]/body/p[2]',
+    selectedText: 'Shared passage quote',
+    comment: '',
+    commentHtml: '<p>Pre-existing note from Kavita web</p>',
+    commentPlainText: 'Pre-existing note from Kavita web',
+    chapterTitle: 'Chapter 1',
+    context: 'Shared passage quote',
+    highlightCount: 20,
+    containsSpoiler: false,
+    pageNumber: 2,
+    selectedSlotIndex: 0,
+    createdUtc: '2026-09-07T00:00:00Z',
+    lastModifiedUtc: '2026-09-07T00:00:00Z',
+  };
+  const existingIdenticalPayload: KavitaAnnotation = {
+    ...existingDifferentNote,
+    id: 411,
+    commentHtml: '<p>Identical note text</p>',
+    commentPlainText: 'Identical note text',
+  };
+  const existingCrossPage: KavitaAnnotation = {
+    ...existingDifferentNote,
+    id: 412,
+    pageNumber: 5,
+    commentHtml: '<p>Cross-page note</p>',
+    commentPlainText: 'Cross-page note',
+  };
+
+  const remoteStore: KavitaAnnotation[] = [
+    existingDifferentNote,
+    existingIdenticalPayload,
+    existingCrossPage,
+  ];
+  let nextRemoteId = 600;
+  let failNextWithoutCommit = false;
+
+  const client = {
+    saveProgress: vi.fn().mockResolvedValue(undefined),
+    getAnnotations: vi.fn(async () => [...remoteStore]),
+    createAnnotation: vi.fn(
+      async (input: {
+        chapterId: number;
+        volumeId: number;
+        seriesId: number;
+        libraryId: number;
+        xPath: string;
+        endingXPath: string;
+        selectedText: string;
+        note: string;
+        chapterTitle: string | null;
+        context: string | null;
+        pageNumber: number;
+        selectedSlotIndex: number;
+        containsSpoiler: boolean;
+      }) => {
+        if (failNextWithoutCommit) {
+          failNextWithoutCommit = false;
+          throw new KavitaError('Connection reset before request reached Kavita', 'network');
+        }
+        const created: KavitaAnnotation = {
+          id: ++nextRemoteId,
+          chapterId: input.chapterId,
+          volumeId: input.volumeId,
+          seriesId: input.seriesId,
+          libraryId: input.libraryId,
+          ownerUserId: 1,
+          xPath: input.xPath,
+          endingXPath: input.endingXPath,
+          selectedText: input.selectedText,
+          comment: '',
+          commentHtml: `<p>${input.note}</p>`,
+          commentPlainText: input.note,
+          chapterTitle: input.chapterTitle,
+          context: input.context,
+          highlightCount: input.selectedText.length,
+          containsSpoiler: input.containsSpoiler,
+          pageNumber: input.pageNumber,
+          selectedSlotIndex: input.selectedSlotIndex,
+          createdUtc: '2026-09-07T04:00:00Z',
+          lastModifiedUtc: '2026-09-07T04:00:00Z',
+        };
+        remoteStore.push(created);
+        return created;
+      },
+    ),
+    updateAnnotation: vi.fn(),
+    deleteAnnotation: vi.fn(),
+    getPersonalToc: vi.fn().mockResolvedValue([]),
+  };
+
+  // Case 1: First create on the same selection with a distinct note must POST a new mark (id=601)
+  // rather than adopting or overwriting unclaimed remote mark id=410 or cross-page id=412.
+  const firstLocal = await saveBookAnnotation(book.id, {
+    cfi: 'epubcfi(/6/2!/4/4/1:0)',
+    xpath: '//body/DocFragment[1]/body/p[2]',
+    endingXPath: '//body/DocFragment[1]/body/p[2]',
+    pageNumber: 2,
+    excerpt: 'Shared passage quote',
+    note: 'Brand-new local note',
+  });
+  await expect(flushProgress(client as never, 'server')).resolves.toBeUndefined();
+
+  expect(client.createAnnotation).toHaveBeenCalledTimes(1);
+  expect(client.updateAnnotation).not.toHaveBeenCalled();
+  expect(remoteStore.find((entry) => entry.id === 410)?.commentPlainText).toBe(
+    'Pre-existing note from Kavita web',
+  );
+  expect(remoteStore.find((entry) => entry.id === 412)?.commentPlainText).toBe('Cross-page note');
+  expect(remoteStore.map((entry) => entry.id)).toEqual([410, 411, 412, 601]);
+
+  // Case 2: Ambiguous network failure where Kavita did NOT commit a new row — even though
+  // unclaimed pre-existing id=411 has the exact same selection, pageNumber, and note text,
+  // preExistingRemoteIds prevents adopting id=411, so retry creates a new remote id=602.
+  await saveBookAnnotation(book.id, {
+    cfi: 'epubcfi(/6/2!/4/4/1:2)',
+    xpath: '//body/DocFragment[1]/body/p[2]',
+    endingXPath: '//body/DocFragment[1]/body/p[2]',
+    pageNumber: 2,
+    excerpt: 'Shared passage quote',
+    note: 'Identical note text',
+  });
+  failNextWithoutCommit = true;
+  await expect(flushProgress(client as never, 'server')).rejects.toThrow(
+    '1 study item failed to sync.',
+  );
+  expect(client.createAnnotation).toHaveBeenCalledTimes(2);
+  expect(client.updateAnnotation).not.toHaveBeenCalled();
+
+  // Retry succeeds by creating id=602 rather than adopting pre-existing id=411 or cross-page id=412.
+  await expect(flushProgress(client as never, 'server')).resolves.toBeUndefined();
+  expect(client.createAnnotation).toHaveBeenCalledTimes(3);
+  expect(client.updateAnnotation).not.toHaveBeenCalled();
+  expect(remoteStore.map((entry) => entry.id)).toEqual([410, 411, 412, 601, 602]);
+
+  const synced = await syncBookStudyData(client as never, book);
+  expect(
+    synced.annotations
+      .map((item) => ({ remoteId: item.remoteId, note: item.note }))
+      .sort((a, b) => (a.remoteId ?? 0) - (b.remoteId ?? 0)),
+  ).toEqual([
+    { remoteId: 410, note: 'Pre-existing note from Kavita web' },
+    { remoteId: 411, note: 'Identical note text' },
+    { remoteId: 412, note: 'Cross-page note' },
+    { remoteId: 601, note: 'Brand-new local note' },
+    { remoteId: 602, note: 'Identical note text' },
+  ]);
+  expect(synced.annotations.find((item) => item.id === firstLocal!.id)?.remoteId).toBe(601);
+});
+
+it('adopts a real lost-response create alongside an existing same-selection mark and cleans up server copy if deleted before retry', async () => {
+  await reconcileBooks('server', [book]);
+
+  const preExistingSameSelection: KavitaAnnotation = {
+    id: 450,
+    chapterId: 1,
+    volumeId: 1,
+    seriesId: 1,
+    libraryId: 1,
+    ownerUserId: 1,
+    xPath: '//body/DocFragment[1]/body/p[5]',
+    endingXPath: '//body/DocFragment[1]/body/p[5]',
+    selectedText: 'Repeated selection passage',
+    comment: '',
+    commentHtml: '<p>Unrelated pre-existing note</p>',
+    commentPlainText: 'Unrelated pre-existing note',
+    chapterTitle: 'Chapter 1',
+    context: 'Repeated selection passage',
+    highlightCount: 26,
+    containsSpoiler: false,
+    pageNumber: 3,
+    selectedSlotIndex: 0,
+    createdUtc: '2026-09-07T00:00:00Z',
+    lastModifiedUtc: '2026-09-07T00:00:00Z',
+  };
+  const remoteStore: KavitaAnnotation[] = [preExistingSameSelection];
+  let nextRemoteId = 650;
+
+  const client = {
+    saveProgress: vi.fn().mockResolvedValue(undefined),
+    getAnnotations: vi.fn(async () => [...remoteStore]),
+    createAnnotation: vi.fn(
+      async (input: {
+        chapterId: number;
+        volumeId: number;
+        seriesId: number;
+        libraryId: number;
+        xPath: string;
+        endingXPath: string;
+        selectedText: string;
+        note: string;
+        chapterTitle: string | null;
+        context: string | null;
+        pageNumber: number;
+        selectedSlotIndex: number;
+        containsSpoiler: boolean;
+      }) => {
+        const committed: KavitaAnnotation = {
+          id: ++nextRemoteId,
+          chapterId: input.chapterId,
+          volumeId: input.volumeId,
+          seriesId: input.seriesId,
+          libraryId: input.libraryId,
+          ownerUserId: 1,
+          xPath: input.xPath,
+          endingXPath: input.endingXPath,
+          selectedText: input.selectedText,
+          comment: '',
+          commentHtml: `<p>${input.note}</p>`,
+          commentPlainText: input.note,
+          chapterTitle: input.chapterTitle,
+          context: input.context,
+          highlightCount: input.selectedText.length,
+          containsSpoiler: input.containsSpoiler,
+          pageNumber: input.pageNumber,
+          selectedSlotIndex: input.selectedSlotIndex,
+          createdUtc: '2026-09-07T05:00:00Z',
+          lastModifiedUtc: '2026-09-07T05:00:00Z',
+        };
+        remoteStore.push(committed);
+        throw new KavitaError('Socket dropped after server commit', 'network');
+      },
+    ),
+    updateAnnotation: vi.fn(),
+    deleteAnnotation: vi.fn(async (id: number) => {
+      const idx = remoteStore.findIndex((entry) => entry.id === id);
+      if (idx >= 0) remoteStore.splice(idx, 1);
+    }),
+    getPersonalToc: vi.fn().mockResolvedValue([]),
+  };
+
+  // 1. Real lost-response create on the exact same selection as pre-existing unclaimed id=450:
+  // adopts newly committed id=651 without touching id=450 or sending a second POST.
+  const sameSelectionLocal = await saveBookAnnotation(book.id, {
+    cfi: 'epubcfi(/6/2!/4/10/1:0)',
+    xpath: '//body/DocFragment[1]/body/p[5]',
+    endingXPath: '//body/DocFragment[1]/body/p[5]',
+    pageNumber: 3,
+    excerpt: 'Repeated selection passage',
+    note: 'Committed on first attempt',
+  });
+  await expect(flushProgress(client as never, 'server')).rejects.toThrow(
+    '1 study item failed to sync.',
+  );
+  expect(remoteStore.map((entry) => entry.id)).toEqual([450, 651]);
+
+  await expect(flushProgress(client as never, 'server')).resolves.toBeUndefined();
+  expect(client.createAnnotation).toHaveBeenCalledTimes(1);
+  expect(client.updateAnnotation).not.toHaveBeenCalled();
+  expect(remoteStore.find((entry) => entry.id === 450)?.commentPlainText).toBe(
+    'Unrelated pre-existing note',
+  );
+  await expect(getBookAnnotations(book.id)).resolves.toEqual([
+    expect.objectContaining({
+      id: sameSelectionLocal!.id,
+      remoteId: 651,
+      note: 'Committed on first attempt',
+      syncState: 'synced',
+    }),
+  ]);
+
+  // 2. Lost-response create followed by local delete before retry retains pending_delete tombstone
+  // and deletes the orphaned server mark id=652 on retry.
+  const deletedBeforeRetry = await saveBookAnnotation(book.id, {
+    cfi: 'epubcfi(/6/2!/4/12/1:0)',
+    xpath: '//body/DocFragment[1]/body/p[6]',
+    endingXPath: '//body/DocFragment[1]/body/p[6]',
+    pageNumber: 4,
+    excerpt: 'Delete after lost response',
+    note: 'Temporary note',
+  });
+  await expect(flushProgress(client as never, 'server')).rejects.toThrow(
+    '1 study item failed to sync.',
+  );
+  expect(remoteStore.map((entry) => entry.id)).toEqual([450, 651, 652]);
+
+  await deleteBookAnnotation(book.id, deletedBeforeRetry!.id);
+  await expect(getBookAnnotations(book.id)).resolves.toHaveLength(1);
+  await expect(getSyncStatus('server')).resolves.toMatchObject({
+    pendingCount: 1,
+  });
+
+  await expect(flushProgress(client as never, 'server')).resolves.toBeUndefined();
+  expect(client.deleteAnnotation).toHaveBeenCalledExactlyOnceWith(652);
+  expect(remoteStore.map((entry) => entry.id)).toEqual([450, 651]);
+});

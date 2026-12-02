@@ -57,6 +57,7 @@ const harness = vi.hoisted(() => {
     isOpen: false,
     createAdapter: null as (() => unknown) | null,
     beforeExecuteSet: null as ((tasks: capSQLiteSet[]) => Promise<void> | void) | null,
+    onReaderFlush: null as (() => Promise<void> | void) | null,
     readerProps: null as {
       bookId: string;
       title: string;
@@ -73,6 +74,7 @@ const harness = vi.hoisted(() => {
       onSyncLatest?: ((manual: boolean) => Promise<unknown>) | undefined;
       onStudyChanged?: (() => void) | undefined;
       onSyncStudy?: ((manual: boolean) => Promise<unknown>) | undefined;
+      registerFlushHandler?: ((handler: () => Promise<void> | void) => () => void) | undefined;
     } | null,
     emitNetworkChange(status: ConnectionStatus) {
       this.networkStatus = status;
@@ -389,12 +391,16 @@ vi.mock('./Reader.svelte', async () => {
     onSyncLatest?: ((manual: boolean) => Promise<unknown>) | undefined;
     onStudyChanged?: (() => void) | undefined;
     onSyncStudy?: ((manual: boolean) => Promise<unknown>) | undefined;
+    registerFlushHandler?: ((handler: () => Promise<void> | void) => () => void) | undefined;
   }
   const { createRawSnippet } = await import('svelte');
   const snippet = createRawSnippet((props: () => MockReaderProps) => ({
     render: () => `<section data-testid="mock-reader"><h1>${props().title}</h1></section>`,
     setup: (element) => {
       harness.readerProps = props();
+      const removeFlush = props().registerFlushHandler?.(async () => {
+        await harness.onReaderFlush?.();
+      });
       const backButton = document.createElement('button');
       backButton.type = 'button';
       backButton.setAttribute('aria-label', 'Back to library');
@@ -410,6 +416,7 @@ vi.mock('./Reader.svelte', async () => {
 
       element.append(backButton, syncButton);
       return () => {
+        removeFlush?.();
         if (harness.readerProps === props()) harness.readerProps = null;
       };
     },
@@ -829,6 +836,7 @@ beforeEach(async () => {
   harness.appStateListeners.clear();
   harness.transferProgressListeners.clear();
   harness.readerProps = null;
+  harness.onReaderFlush = null;
   harness.networkStatus = { connected: false, connectionType: 'wifi' };
   harness.databaseDir = mkdtempSync(join(tmpdir(), 'turnleaf-lan-test-'));
   harness.databasePath = join(harness.databaseDir, 'turnleaf.sqlite');
@@ -2701,6 +2709,60 @@ describe('LAN transport and Kavita reachability component journeys', { timeout: 
         initialXPath: '/body/DocFragment[4]/body/p[3]',
         initialPercentage: 0.7,
       });
+
+      // Now verify a navigation still buffered inside Reader (not yet emitted to onRelocated)
+      // is flushed via registerFlushHandler during closeReader before immediate reopen.
+      const bufferedFlushWriteEntered = createDeferred<void>();
+      const releaseBufferedFlushWrite = createDeferred<void>();
+      let interceptBufferedWrite = true;
+      harness.beforeExecuteSet = async (tasks) => {
+        if (
+          interceptBufferedWrite &&
+          tasks.some((task) => task.statement?.includes('INSERT INTO reading_state'))
+        ) {
+          interceptBufferedWrite = false;
+          bufferedFlushWriteEntered.resolve();
+          await releaseBufferedFlushWrite.promise;
+        }
+      };
+      harness.onReaderFlush = async () => {
+        await Promise.resolve();
+        harness.readerProps?.onRelocated({
+          cfi: 'epubcfi(/6/10!/4/8:0)',
+          xpath: '/body/DocFragment[5]/body/p[4]',
+          percentage: 0.85,
+          spineIndex: 4,
+        });
+      };
+
+      try {
+        container!
+          .querySelector<HTMLButtonElement>('button[aria-label="Back to library"]')!
+          .click();
+        flushSync();
+        await bufferedFlushWriteEntered.promise;
+        expect(harness.readerProps).not.toBeNull();
+
+        releaseBufferedFlushWrite.resolve();
+        await waitForCondition(
+          () =>
+            harness.readerProps === null &&
+            Boolean(container!.querySelector('[data-book-id="primary:1:101"] [data-book-open]')),
+        );
+
+        container!
+          .querySelector<HTMLButtonElement>('[data-book-id="primary:1:101"] [data-book-open]')!
+          .click();
+        await waitForCondition(() => harness.readerProps !== null);
+        expect(harness.readerProps).toMatchObject({
+          initialCfi: 'epubcfi(/6/10!/4/8:0)',
+          initialXPath: '/body/DocFragment[5]/body/p[4]',
+          initialPercentage: 0.85,
+        });
+      } finally {
+        releaseBufferedFlushWrite.resolve();
+        harness.onReaderFlush = null;
+      }
     } finally {
       releaseWrite.resolve();
       harness.beforeExecuteSet = null;

@@ -2051,4 +2051,178 @@ describe('ReaderSession styled iframe expansion before CFI positioning', () => {
 
     session.destroy();
   });
+
+  it('flushes a buffered navigation via waitForPendingNavigation and deduplicates a late relocated event', async () => {
+    const initialCfi = 'epubcfi(/6/2!/4/2/16:0)';
+    const bufferedNavCfi = 'epubcfi(/6/2!/4/2/32:0)';
+    const harness = createSimulatedEpubHarness([
+      {
+        href: 'chapter-1.xhtml',
+        index: 0,
+        html: '<html xmlns="http://www.w3.org/1999/xhtml"><head></head><body><p>Chapter one</p></body></html>',
+        pagesAt16: 3,
+        pagesAt18: 6,
+        pagesAt34: 12,
+        cfiTargets: {
+          [initialCfi]: { unthemedPage: 1, pageAt18: 2, pageAt34: 4 },
+          [bufferedNavCfi]: { unthemedPage: 3, pageAt18: 5, pageAt34: 10 },
+        },
+      },
+    ]);
+
+    const viewport = document.createElement('div');
+    vi.spyOn(viewport, 'getBoundingClientRect').mockImplementation(
+      () => new DOMRect(0, 0, 300, 600),
+    );
+
+    const onLocation = vi.fn();
+    const session = new ReaderSession('book.epub');
+    await session.open(viewport, initialCfi, null, null, defaultAppearance, onLocation, vi.fn());
+    onLocation.mockClear();
+
+    // Simulate epub.js resolving rendition.display() while its internal relocated event is still queued.
+    let releaseLateRelocated: (() => void) | undefined;
+    const baseDisplay = harness.rendition.display;
+    harness.rendition.display = vi.fn(async (target?: string) => {
+      if (target !== bufferedNavCfi) {
+        return baseDisplay(target);
+      }
+      const view = harness.activeViews[0]!;
+      const epubContainer = viewport.querySelector<HTMLDivElement>('.epub-container')!;
+      Object.defineProperty(epubContainer, 'clientWidth', { value: 300, configurable: true });
+      epubContainer.scrollLeft = view.locationOf(bufferedNavCfi).left;
+      releaseLateRelocated = () => {
+        const lateLocation = {
+          start: {
+            cfi: bufferedNavCfi,
+            href: 'chapter-1.xhtml',
+            index: 0,
+            percentage: 4 / 6,
+            displayed: { page: 5, total: 6 },
+          },
+          end: {
+            cfi: bufferedNavCfi,
+            href: 'chapter-1.xhtml',
+            index: 0,
+            percentage: 4 / 6,
+            displayed: { page: 5, total: 6 },
+          },
+        } as Location;
+        harness.rendition.location = lateLocation;
+        for (const [, handler] of harness.rendition.on.mock.calls) {
+          if (
+            harness.rendition.on.mock.calls.some(
+              ([evt, fn]) => evt === 'relocated' && fn === handler,
+            )
+          ) {
+            handler(lateLocation);
+          }
+        }
+      };
+    });
+
+    (
+      harness.rendition as unknown as {
+        located: (raw: unknown) => Location;
+        manager: { currentLocation: () => Promise<unknown> };
+      }
+    ).located = () =>
+      ({
+        start: {
+          cfi: bufferedNavCfi,
+          href: 'chapter-1.xhtml',
+          index: 0,
+          percentage: 4 / 6,
+          displayed: { page: 5, total: 6 },
+        },
+        end: {
+          cfi: bufferedNavCfi,
+          href: 'chapter-1.xhtml',
+          index: 0,
+          percentage: 4 / 6,
+          displayed: { page: 5, total: 6 },
+        },
+      }) as Location;
+    (
+      harness.manager as unknown as {
+        currentLocation: () => Promise<unknown>;
+      }
+    ).currentLocation = async () => [{ index: 0 }];
+
+    await expect(session.displayCfi(bufferedNavCfi)).resolves.toBe(true);
+    expect(onLocation).not.toHaveBeenCalled();
+
+    await session.waitForPendingNavigation();
+    expect(onLocation).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        cfi: bufferedNavCfi,
+        href: 'chapter-1.xhtml',
+        pageIndex: 4,
+        pageCount: 6,
+      }),
+      'navigation',
+    );
+
+    // Late relocated callback for the same synthesized location is deduplicated.
+    releaseLateRelocated?.();
+    expect(onLocation).toHaveBeenCalledTimes(1);
+
+    session.destroy();
+  });
+
+  it('flushes a buffered rendition navigation synchronously on destroy() before clearing session state', async () => {
+    const initialCfi = 'epubcfi(/6/2!/4/2/16:0)';
+    const finalCfi = 'epubcfi(/6/2!/4/2/40:0)';
+    const harness = createSimulatedEpubHarness([
+      {
+        href: 'chapter-1.xhtml',
+        index: 0,
+        html: '<html xmlns="http://www.w3.org/1999/xhtml"><head></head><body><p>Chapter one</p></body></html>',
+        pagesAt16: 3,
+        pagesAt18: 6,
+        pagesAt34: 12,
+        cfiTargets: {
+          [initialCfi]: { unthemedPage: 1, pageAt18: 2, pageAt34: 4 },
+          [finalCfi]: { unthemedPage: 3, pageAt18: 6, pageAt34: 12 },
+        },
+      },
+    ]);
+
+    const viewport = document.createElement('div');
+    vi.spyOn(viewport, 'getBoundingClientRect').mockImplementation(
+      () => new DOMRect(0, 0, 300, 600),
+    );
+
+    const onLocation = vi.fn();
+    const session = new ReaderSession('book.epub');
+    await session.open(viewport, initialCfi, null, null, defaultAppearance, onLocation, vi.fn());
+    onLocation.mockClear();
+
+    const baseDisplay = harness.rendition.display;
+    harness.rendition.display = vi.fn(async (target?: string) => {
+      if (target !== finalCfi) {
+        return baseDisplay(target);
+      }
+      const view = harness.activeViews[0]!;
+      const epubContainer = viewport.querySelector<HTMLDivElement>('.epub-container')!;
+      Object.defineProperty(epubContainer, 'clientWidth', { value: 300, configurable: true });
+      epubContainer.scrollLeft = view.locationOf(finalCfi).left;
+      // Leave relocated unfired when session.destroy() runs immediately on unmount.
+    });
+
+    await expect(session.displayCfi(finalCfi)).resolves.toBe(true);
+    expect(onLocation).not.toHaveBeenCalled();
+
+    session.destroy();
+
+    expect(onLocation).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        cfi: finalCfi,
+        href: 'chapter-1.xhtml',
+        pageIndex: 5,
+        pageCount: 6,
+      }),
+      'navigation',
+    );
+  });
 });

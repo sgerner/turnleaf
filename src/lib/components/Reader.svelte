@@ -97,6 +97,7 @@
     onRetryDownload,
     onMountChange,
     registerBackHandler,
+    registerFlushHandler,
   }: {
     bookUrl: string;
     bookId: string;
@@ -118,6 +119,7 @@
     onRetryDownload?: (() => Promise<void>) | undefined;
     onMountChange?: ((mounted: boolean) => void) | undefined;
     registerBackHandler?: (handler: () => boolean) => () => void;
+    registerFlushHandler?: ((handler: () => Promise<void> | void) => () => void) | undefined;
   } = $props();
 
   let viewport: HTMLDivElement;
@@ -203,6 +205,8 @@
   let saveTimer: number | null = null;
   let resumeHandle: PluginListenerHandle | null = null;
   let removeBackHandler: (() => void) | null = null;
+  let removeFlushHandler: (() => void) | null = null;
+  let pendingHistoryWork: Promise<void> = Promise.resolve();
   let syncingLatest = $state(false);
   let destroyed = false;
   let localNavigationDuringSession = false;
@@ -217,11 +221,23 @@
       })
     : null;
 
+  async function flushBeforeClose(): Promise<void> {
+    if (destroyed) return;
+    flushPendingAppearance();
+    await session?.waitForPendingNavigation?.();
+    if (!destroyed) {
+      session?.flushPendingNavigation?.();
+    }
+    flushPendingPreferences();
+    await pendingHistoryWork;
+  }
+
   onMount(async () => {
     onMountChange?.(true);
     previousDocumentTitle = document.title;
     document.title = `${title} · Turnleaf`;
     if (registerBackHandler) removeBackHandler = registerBackHandler(handleBackButton);
+    if (registerFlushHandler) removeFlushHandler = registerFlushHandler(flushBeforeClose);
     window.addEventListener('keydown', handleKeyboardNavigation);
     const requestedBookId = bookId;
     const [preferences, savedBookmarks, savedHistory, savedAnnotations] = await Promise.all([
@@ -287,9 +303,12 @@
           localNavigationDuringSession = true;
           onRelocated(next);
           locationHistory = recordLocation(locationHistory, readerLocation(next));
-          void recordBookHistory(bookId, next).then((persisted) => {
-            if (!destroyed && persisted.length > 0) locationHistory = persisted;
-          });
+          pendingHistoryWork = pendingHistoryWork
+            .then(() => recordBookHistory(bookId, next))
+            .then((persisted) => {
+              if (!destroyed && persisted.length > 0) locationHistory = persisted;
+            })
+            .catch(() => {});
           if (origin === 'link') showControls();
         }
       },
@@ -417,6 +436,7 @@
         if (isActive) void syncLatestLocation(false);
         else {
           flushPendingAppearance();
+          session?.flushPendingNavigation?.();
           flushPendingPreferences();
         }
       });
@@ -487,15 +507,18 @@
 
   onDestroy(() => {
     flushPendingAppearance();
+    session?.flushPendingNavigation?.();
+    flushPendingPreferences();
     destroyed = true;
     onMountChange?.(false);
     removeBackHandler?.();
     removeBackHandler = null;
+    removeFlushHandler?.();
+    removeFlushHandler = null;
     window.removeEventListener('keydown', handleKeyboardNavigation);
     document.title = previousDocumentTitle;
     if (hideTimer !== null) window.clearTimeout(hideTimer);
     if (tocVirtualizationFrame !== null) window.cancelAnimationFrame(tocVirtualizationFrame);
-    flushPendingPreferences();
     searchController?.abort();
     const handle = resumeHandle;
     resumeHandle = null;

@@ -65,6 +65,8 @@ const {
   displayServerLocationMock,
   displayServerPercentageMock,
   resizeSessionMock,
+  waitForPendingNavigationMock,
+  flushPendingNavigationMock,
   destroySessionMock,
 } = vi.hoisted(() => ({
   networkGetStatusMock: vi.fn(),
@@ -124,6 +126,8 @@ const {
   displayServerLocationMock: vi.fn(),
   displayServerPercentageMock: vi.fn(),
   resizeSessionMock: vi.fn(),
+  waitForPendingNavigationMock: vi.fn(),
+  flushPendingNavigationMock: vi.fn(),
   destroySessionMock: vi.fn(),
 }));
 
@@ -269,6 +273,8 @@ vi.mock('../reader/session', async (importOriginal) => {
       updateHighlights = vi.fn();
       resolveAnnotationLocations = vi.fn(async (items: unknown[]) => items);
       resolveBookmarkLocations = vi.fn(async (items: unknown[]) => items);
+      waitForPendingNavigation = waitForPendingNavigationMock;
+      flushPendingNavigation = flushPendingNavigationMock;
       destroy = destroySessionMock;
     },
   };
@@ -357,6 +363,8 @@ function resetAllMocks(): void {
     displayServerLocationMock,
     displayServerPercentageMock,
     resizeSessionMock,
+    waitForPendingNavigationMock,
+    flushPendingNavigationMock,
     destroySessionMock,
   ]) {
     mockFn.mockReset();
@@ -1218,6 +1226,8 @@ describe('Library reading progress helpers and reconciliation flows', () => {
     displayServerLocationMock.mockResolvedValue(true);
     displayServerPercentageMock.mockResolvedValue(undefined);
     resizeSessionMock.mockResolvedValue(undefined);
+    waitForPendingNavigationMock.mockResolvedValue(undefined);
+    flushPendingNavigationMock.mockReturnValue(false);
 
     target = document.createElement('div');
     target.className = 'app-stage';
@@ -1732,6 +1742,107 @@ describe('Library reading progress helpers and reconciliation flows', () => {
         pagesRead: 200,
         lastReadAt: '2026-04-20T08:00:00.000Z',
       });
+    });
+  });
+
+  describe('buffered close + immediate reopen', () => {
+    it('flushes a navigation still buffered inside ReaderSession on close and preserves the final CFI across an immediate reopen', async () => {
+      currentBooks = [makeBook({ pages: 200, pagesRead: 20 })];
+      let persistedState = makeLocalState({
+        cfi: 'epubcfi(/6/2!/4/2:0)',
+        xpath: '//body/DocFragment[1]/body/p[1]',
+        percentage: 0.1,
+        pendingSync: false,
+      });
+      getReadingStateMock.mockImplementation(async () => ({ ...persistedState }));
+      getProgressMock.mockResolvedValue(makeRemoteProgress({ pageNum: 0, bookScrollId: null }));
+
+      let capturedOnRelocated:
+        | ((
+            location: {
+              cfi: string;
+              xpath: string | null;
+              href: string;
+              percentage: number;
+              spineIndex: number;
+              pageIndex: number;
+              pageCount: number;
+            },
+            origin: 'restore' | 'navigation',
+          ) => void)
+        | null = null;
+      openSessionMock.mockImplementation(async (...args: unknown[]) => {
+        capturedOnRelocated = args[5] as typeof capturedOnRelocated;
+      });
+
+      await mountLibrary();
+      await openFirstVisibleBook();
+      expectLastReaderOpen('epubcfi(/6/2!/4/2:0)', '//body/DocFragment[1]/body/p[1]', 0.1);
+
+      let releaseProgressWrite!: () => void;
+      const progressWriteGate = new Promise<void>((resolve) => {
+        releaseProgressWrite = resolve;
+      });
+      let progressWriteStarted = false;
+      saveLocalProgressMock.mockImplementationOnce(
+        async (_book: BookRecord, cfi: string, xpath: string | null, percentage: number) => {
+          progressWriteStarted = true;
+          await progressWriteGate;
+          persistedState = makeLocalState({
+            cfi,
+            xpath,
+            percentage,
+            pendingSync: true,
+            syncRevision: 2,
+          });
+        },
+      );
+
+      // Buffer the final navigation inside ReaderSession so it only flushes when closeReader invokes Reader's flush handler.
+      waitForPendingNavigationMock.mockImplementationOnce(async () => {
+        capturedOnRelocated?.(
+          {
+            cfi: 'epubcfi(/6/8!/4/12:0)',
+            xpath: '//body/DocFragment[4]/body/p[6]',
+            href: 'chapter-4.xhtml',
+            percentage: 0.72,
+            spineIndex: 3,
+            pageIndex: 2,
+            pageCount: 5,
+          },
+          'navigation',
+        );
+      });
+
+      target
+        .querySelector<HTMLButtonElement>('button[aria-label="Show reading controls"]')
+        ?.click();
+      flushSync();
+      target.querySelector<HTMLButtonElement>('button[aria-label="Back to library"]')?.click();
+      flushSync();
+
+      await vi.waitFor(() => {
+        expect(waitForPendingNavigationMock).toHaveBeenCalledTimes(1);
+        expect(progressWriteStarted).toBe(true);
+      });
+      // Reader remains mounted while the flushed relocation's saveLocalProgress write is draining.
+      expect(target.querySelector('.reader-shell')).not.toBeNull();
+      expect(destroySessionMock).not.toHaveBeenCalled();
+
+      // Release the persistence write and immediately reopen as soon as the library card renders.
+      releaseProgressWrite();
+      await vi.waitFor(() => {
+        expect(target.querySelector('.reader-shell')).toBeNull();
+        expect(target.querySelector('[data-book-open]')).not.toBeNull();
+      });
+      flushSync();
+
+      openSessionMock.mockClear();
+      target.querySelector<HTMLButtonElement>('[data-book-open]')!.click();
+      await vi.waitFor(() => {
+        expect(openSessionMock).toHaveBeenCalledTimes(1);
+      });
+      expectLastReaderOpen('epubcfi(/6/8!/4/12:0)', '//body/DocFragment[4]/body/p[6]', 0.72);
     });
   });
 });

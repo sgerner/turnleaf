@@ -293,6 +293,7 @@
     percentage: number | null;
   } | null>(null);
   let readerBackHandler: (() => boolean) | null = null;
+  let readerFlushHandler: (() => Promise<void> | void) | null = null;
   let conflict = $state<{
     book: BookRecord;
     url: string;
@@ -2969,6 +2970,11 @@
     readerStudyController?.abort();
     readerStudyController = null;
     const bookId = reading?.book.id;
+    try {
+      await readerFlushHandler?.();
+    } catch {
+      // Closing the reader must remain resilient if session flush throws during teardown.
+    }
     while (pendingRelocationCount > 0) {
       await relocationWork;
     }
@@ -3400,6 +3406,13 @@
     };
   }
 
+  function registerReaderFlushHandler(handler: () => Promise<void> | void): () => void {
+    readerFlushHandler = handler;
+    return () => {
+      if (readerFlushHandler === handler) readerFlushHandler = null;
+    };
+  }
+
   async function updateApiKey(event: SubmitEvent): Promise<void> {
     event.preventDefault();
     settingsError = '';
@@ -3486,6 +3499,11 @@
       openProgressProbe?.abort();
       notesSyncController?.abort();
       readerStudyController?.abort();
+      try {
+        await readerFlushHandler?.();
+      } catch {
+        // Server deletion continues even if reader teardown flush fails.
+      }
       while (pendingRelocationCount > 0) {
         await relocationWork;
       }
@@ -3556,6 +3574,7 @@
         : retryReaderDownload}
       onMountChange={onReaderOpenChange}
       registerBackHandler={registerReaderBackHandler}
+      registerFlushHandler={registerReaderFlushHandler}
     />
   {:catch}
     <div class="m-8 grid justify-items-start gap-3">

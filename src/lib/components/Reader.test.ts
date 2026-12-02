@@ -44,6 +44,8 @@ const {
   resolveAnnotationLocationsMock,
   resolveBookmarkLocationsMock,
   updateHighlightsMock,
+  waitForPendingNavigationMock,
+  flushPendingNavigationMock,
   destroySessionMock,
   sessionState,
   visiblePassagesMock,
@@ -66,6 +68,8 @@ const {
   const visiblePassagesMock = vi.fn<() => ReaderSelection[]>(() => []);
   const resolveAnnotationLocationsMock = vi.fn(async (items: unknown[]) => items);
   const resolveBookmarkLocationsMock = vi.fn(async (items: unknown[]) => items);
+  const waitForPendingNavigationMock = vi.fn(async () => {});
+  const flushPendingNavigationMock = vi.fn(() => false);
   const destroySessionMock = vi.fn();
   const updateHighlightsMock = vi.fn();
   const sessionState = {
@@ -121,6 +125,8 @@ const {
     previous = vi.fn(() => Promise.resolve());
     applyAppearance = applyAppearanceMock;
     search = vi.fn(() => Promise.resolve([]));
+    waitForPendingNavigation = waitForPendingNavigationMock;
+    flushPendingNavigation = flushPendingNavigationMock;
     destroy = destroySessionMock;
   }
 
@@ -141,6 +147,8 @@ const {
     applyAppearanceMock,
     resolveAnnotationLocationsMock,
     resolveBookmarkLocationsMock,
+    waitForPendingNavigationMock,
+    flushPendingNavigationMock,
     destroySessionMock,
     updateHighlightsMock,
     sessionState,
@@ -1418,5 +1426,124 @@ describe('Reader mount lifecycle', () => {
     expect(target.querySelector('[aria-label="Sync latest reading position"]')).toBeNull();
     expect(target.querySelector('[aria-controls="reader-bookmarks"]')).not.toBeNull();
     expect(target.querySelector('[aria-controls="reader-annotations"]')).not.toBeNull();
+  });
+
+  it('flushes buffered session navigation via registerFlushHandler and awaits pending history writes before close', async () => {
+    let registeredFlush: (() => Promise<void> | void) | null = null;
+    const registerFlushHandler = vi.fn((handler: () => Promise<void> | void) => {
+      registeredFlush = handler;
+      return () => {
+        if (registeredFlush === handler) registeredFlush = null;
+      };
+    });
+    const onRelocated = vi.fn();
+
+    let resolveHistoryWrite!: (items: never[]) => void;
+    const historyPromise = new Promise<never[]>((resolve) => {
+      resolveHistoryWrite = resolve;
+    });
+
+    mounted = mount(Reader, {
+      target,
+      props: {
+        bookUrl: 'blob:flush-book',
+        bookId: 'book-flush',
+        title: 'Buffered Flush Book',
+        onBack: vi.fn(),
+        onRelocated,
+        registerFlushHandler,
+      },
+    });
+    await settle();
+
+    expect(registeredFlush).toBeTypeOf('function');
+    sessionState.callbacks!.onLocation(makeLocation({ cfi: 'epubcfi(/6/2!/4/2/1:0)' }), 'restore');
+    onRelocated.mockClear();
+
+    recordBookHistoryMock.mockReturnValueOnce(historyPromise);
+    waitForPendingNavigationMock.mockImplementationOnce(async () => {
+      sessionState.callbacks?.onLocation(
+        makeLocation({
+          cfi: 'epubcfi(/6/6!/4/8/1:0)',
+          xpath: '/body/DocFragment[3]/body/p[4]',
+          href: 'chapter-3.xhtml',
+          percentage: 0.65,
+          spineIndex: 2,
+        }),
+        'navigation',
+      );
+    });
+
+    let flushCompleted = false;
+    const flushPromise = Promise.resolve(registeredFlush!()).then(() => {
+      flushCompleted = true;
+    });
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(waitForPendingNavigationMock).toHaveBeenCalledTimes(1);
+    expect(flushPendingNavigationMock).toHaveBeenCalledTimes(1);
+    expect(onRelocated).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        cfi: 'epubcfi(/6/6!/4/8/1:0)',
+        xpath: '/body/DocFragment[3]/body/p[4]',
+        percentage: 0.65,
+      }),
+    );
+    expect(flushCompleted).toBe(false);
+
+    resolveHistoryWrite([]);
+    await flushPromise;
+    expect(flushCompleted).toBe(true);
+
+    await unmount(mounted);
+    mounted = null;
+    expect(registeredFlush).toBeNull();
+  });
+
+  it('flushes buffered session navigation in onDestroy before marking Reader destroyed', async () => {
+    const onRelocated = vi.fn();
+    const callOrder: string[] = [];
+
+    mounted = mount(Reader, {
+      target,
+      props: {
+        bookUrl: 'blob:destroy-flush-book',
+        bookId: 'book-destroy-flush',
+        title: 'Destroy Flush Book',
+        onBack: vi.fn(),
+        onRelocated,
+      },
+    });
+    await settle();
+
+    flushPendingNavigationMock.mockImplementationOnce(() => {
+      callOrder.push('flushPendingNavigation');
+      sessionState.callbacks?.onLocation(
+        makeLocation({
+          cfi: 'epubcfi(/6/8!/4/10/1:0)',
+          xpath: '/body/DocFragment[4]/body/p[5]',
+          percentage: 0.8,
+          spineIndex: 3,
+        }),
+        'navigation',
+      );
+      return true;
+    });
+    destroySessionMock.mockImplementationOnce(() => {
+      callOrder.push('destroy');
+    });
+
+    await unmount(mounted);
+    mounted = null;
+
+    expect(callOrder).toEqual(['flushPendingNavigation', 'destroy']);
+    expect(onRelocated).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        cfi: 'epubcfi(/6/8!/4/10/1:0)',
+        xpath: '/body/DocFragment[4]/body/p[5]',
+        percentage: 0.8,
+      }),
+    );
   });
 });

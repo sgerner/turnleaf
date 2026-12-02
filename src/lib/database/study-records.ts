@@ -10,6 +10,84 @@ import {
   type StoredReaderLocation,
 } from '../reader/bookmarks';
 
+export interface AmbiguousAnnotationCreateAttempt {
+  xpath: string;
+  endingXPath: string;
+  excerpt: string;
+  pageNumber: number;
+  note: string;
+  slotIndex: number;
+  containsSpoiler: boolean;
+  preExistingRemoteIds: number[];
+  startedAt: string;
+}
+
+export const ANNOTATION_CREATE_ATTEMPT_PREFIX = 'annotationCreateAttempt:';
+
+export function annotationCreateAttemptPreferenceKey(bookId: string, annotationId: string): string {
+  return `${ANNOTATION_CREATE_ATTEMPT_PREFIX}${bookId}\t${annotationId}`;
+}
+
+export function annotationCreateAttemptBookPrefix(bookId: string): string {
+  return `${ANNOTATION_CREATE_ATTEMPT_PREFIX}${bookId}\t`;
+}
+
+export function isServerAnnotationCreateAttemptKey(
+  key: string,
+  serverId: string,
+  removedBookIds?: ReadonlySet<string>,
+): boolean {
+  if (!key.startsWith(ANNOTATION_CREATE_ATTEMPT_PREFIX)) return false;
+  const rest = key.slice(ANNOTATION_CREATE_ATTEMPT_PREFIX.length);
+  const sep = rest.indexOf('\t');
+  if (sep <= 0) return false;
+  const bookId = rest.slice(0, sep);
+  return bookId.startsWith(`${serverId}:`) || Boolean(removedBookIds?.has(bookId));
+}
+
+export function parseAmbiguousAnnotationCreateAttempt(
+  raw: unknown,
+): AmbiguousAnnotationCreateAttempt | null {
+  let candidate: unknown = raw;
+  if (typeof raw === 'string') {
+    if (!raw.trim()) return null;
+    try {
+      candidate = JSON.parse(raw);
+    } catch {
+      return null;
+    }
+  }
+  if (!candidate || typeof candidate !== 'object') return null;
+  const obj = candidate as Record<string, unknown>;
+  if (
+    typeof obj.xpath !== 'string' ||
+    typeof obj.endingXPath !== 'string' ||
+    typeof obj.excerpt !== 'string' ||
+    typeof obj.pageNumber !== 'number' ||
+    !Number.isInteger(obj.pageNumber) ||
+    typeof obj.note !== 'string' ||
+    typeof obj.slotIndex !== 'number' ||
+    !Number.isInteger(obj.slotIndex) ||
+    typeof obj.containsSpoiler !== 'boolean' ||
+    !Array.isArray(obj.preExistingRemoteIds) ||
+    !obj.preExistingRemoteIds.every((id) => typeof id === 'number' && Number.isInteger(id)) ||
+    typeof obj.startedAt !== 'string'
+  ) {
+    return null;
+  }
+  return {
+    xpath: obj.xpath,
+    endingXPath: obj.endingXPath,
+    excerpt: obj.excerpt,
+    pageNumber: obj.pageNumber,
+    note: obj.note,
+    slotIndex: obj.slotIndex,
+    containsSpoiler: obj.containsSpoiler,
+    preExistingRemoteIds: [...obj.preExistingRemoteIds],
+    startedAt: obj.startedAt,
+  };
+}
+
 export interface StoredAnnotationRecord {
   id: string;
   bookId: string;
@@ -32,6 +110,7 @@ export interface StoredAnnotationRecord {
   attemptCount: number;
   lastAttemptAt: string | null;
   lastError: string | null;
+  ambiguousCreate?: AmbiguousAnnotationCreateAttempt | null | undefined;
 }
 
 export interface StoredBookmarkRecord {
@@ -313,6 +392,7 @@ export function mapAnnotationRow(row: Record<string, unknown>): StoredAnnotation
     attemptCount: Number(row.attempt_count ?? 0),
     lastAttemptAt: row.last_attempt_at == null ? null : String(row.last_attempt_at),
     lastError: row.last_error == null ? null : String(row.last_error),
+    ambiguousCreate: parseAmbiguousAnnotationCreateAttempt(row.ambiguous_create_json),
   };
 }
 
@@ -385,35 +465,29 @@ export function toStoredBookmark(record: StoredBookmarkRecord): StoredReaderLoca
   };
 }
 
-export function findMatchingRemoteAnnotation(
-  target: {
-    xpath: string;
-    endingXPath: string | null;
-    excerpt: string;
-    pageNumber: number;
-  },
+export function matchAmbiguousRemoteAnnotation(
+  attempt: AmbiguousAnnotationCreateAttempt | null | undefined,
   remote: readonly KavitaAnnotation[],
   claimedRemoteIds: ReadonlySet<number>,
 ): KavitaAnnotation | undefined {
-  const expectedEndingXPath = target.endingXPath || target.xpath;
-  const expectedText = target.excerpt.trim();
-  return (
-    remote.find(
-      (candidate) =>
-        !claimedRemoteIds.has(candidate.id) &&
-        candidate.xPath === target.xpath &&
-        (candidate.endingXPath || candidate.xPath) === expectedEndingXPath &&
-        candidate.selectedText.trim() === expectedText &&
-        candidate.pageNumber === target.pageNumber,
-    ) ??
-    remote.find(
-      (candidate) =>
-        !claimedRemoteIds.has(candidate.id) &&
-        candidate.xPath === target.xpath &&
-        (candidate.endingXPath || candidate.xPath) === expectedEndingXPath &&
-        candidate.selectedText.trim() === expectedText,
-    )
+  if (!attempt) return undefined;
+  const preExisting = new Set(attempt.preExistingRemoteIds);
+  const expectedEndingXPath = attempt.endingXPath || attempt.xpath;
+  const expectedText = attempt.excerpt.trim();
+  const expectedNote = attempt.note.trim();
+  const matches = remote.filter(
+    (candidate) =>
+      !claimedRemoteIds.has(candidate.id) &&
+      !preExisting.has(candidate.id) &&
+      candidate.xPath === attempt.xpath &&
+      (candidate.endingXPath || candidate.xPath) === expectedEndingXPath &&
+      candidate.selectedText.trim() === expectedText &&
+      candidate.pageNumber === attempt.pageNumber &&
+      candidate.commentPlainText.trim() === expectedNote &&
+      candidate.selectedSlotIndex === attempt.slotIndex &&
+      candidate.containsSpoiler === attempt.containsSpoiler,
   );
+  return matches.length === 1 ? matches[0] : undefined;
 }
 
 export function reconcileAnnotationRecords(
@@ -437,7 +511,26 @@ export function reconcileAnnotationRecords(
       if (record.remoteId !== null && remoteById.has(record.remoteId)) {
         matchedRemoteIds.add(record.remoteId);
         unavailableRemoteIds.add(record.remoteId);
-        next.push(record);
+        next.push({
+          ...record,
+          ambiguousCreate: null,
+        });
+      } else if (record.remoteId === null && record.ambiguousCreate) {
+        const match = matchAmbiguousRemoteAnnotation(
+          record.ambiguousCreate,
+          remote,
+          unavailableRemoteIds,
+        );
+        if (match) {
+          matchedRemoteIds.add(match.id);
+          unavailableRemoteIds.add(match.id);
+          next.push({
+            ...record,
+            remoteId: match.id,
+            remoteUpdatedAt: match.lastModifiedUtc || null,
+            ambiguousCreate: null,
+          });
+        }
       }
       continue;
     }
@@ -446,19 +539,27 @@ export function reconcileAnnotationRecords(
       if (record.remoteId !== null && remoteById.has(record.remoteId)) {
         matchedRemoteIds.add(record.remoteId);
         unavailableRemoteIds.add(record.remoteId);
-        next.push(record);
+        next.push({
+          ...record,
+          ambiguousCreate: null,
+        });
       } else {
         next.push({
           ...record,
           remoteId: null,
           syncState: 'pending_create',
+          ambiguousCreate: null,
         });
       }
       continue;
     }
 
     if (record.syncState === 'pending_create') {
-      const match = findMatchingRemoteAnnotation(record, remote, unavailableRemoteIds);
+      const match = matchAmbiguousRemoteAnnotation(
+        record.ambiguousCreate,
+        remote,
+        unavailableRemoteIds,
+      );
       if (match) {
         matchedRemoteIds.add(match.id);
         unavailableRemoteIds.add(match.id);
@@ -474,6 +575,7 @@ export function reconcileAnnotationRecords(
           attemptCount: remoteMatchesPayload ? 0 : record.attemptCount,
           lastAttemptAt: remoteMatchesPayload ? null : record.lastAttemptAt,
           lastError: remoteMatchesPayload ? null : record.lastError,
+          ambiguousCreate: null,
         });
       } else {
         next.push(record);

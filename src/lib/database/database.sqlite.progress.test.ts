@@ -1703,4 +1703,168 @@ describe('native progress transactions against SQLite', () => {
     expect(refreshedSibling?.pagesRead).toBe(90);
     expect(native.database?.prepare('PRAGMA foreign_key_check').all() ?? []).toEqual([]);
   });
+
+  it('persists durable annotationCreateAttempt evidence in SQLite across reopen without adopting unrelated pre-existing same-selection marks', async () => {
+    const database = await importDatabase();
+    const { KavitaError } = await import('../kavita/client');
+    await database.saveServer(server);
+    await database.reconcileBooks(server.id, [book]);
+
+    const preExistingSameSelection = {
+      id: 700,
+      chapterId: book.chapterId,
+      volumeId: book.volumeId,
+      seriesId: book.seriesId,
+      libraryId: book.libraryId,
+      ownerUserId: 1,
+      xPath: '//body/DocFragment[1]/body/p[2]',
+      endingXPath: '//body/DocFragment[1]/body/p[2]',
+      selectedText: 'SQLite shared selection',
+      comment: '',
+      commentHtml: '<p>Existing server note</p>',
+      commentPlainText: 'Existing server note',
+      chapterTitle: 'Chapter 1' as string | null,
+      context: 'SQLite shared selection' as string | null,
+      highlightCount: 23,
+      containsSpoiler: false,
+      pageNumber: 2,
+      selectedSlotIndex: 0,
+      createdUtc: '2026-09-10T00:00:00Z',
+      lastModifiedUtc: '2026-09-10T00:00:00Z',
+    };
+    const remoteStore = [preExistingSameSelection];
+    let nextRemoteId = 700;
+
+    const createdLocal = await database.saveBookAnnotation(book.id, {
+      cfi: 'epubcfi(/6/2!/4/4/1:0)',
+      xpath: '//body/DocFragment[1]/body/p[2]',
+      endingXPath: '//body/DocFragment[1]/body/p[2]',
+      pageNumber: 2,
+      excerpt: 'SQLite shared selection',
+      note: 'Committed before restart',
+    });
+    expect(createdLocal).not.toBeNull();
+
+    const makeClient = (dropAfterCommit: boolean) =>
+      ({
+        saveProgress: vi.fn().mockResolvedValue(undefined),
+        getAnnotations: vi.fn(async () => [...remoteStore]),
+        createAnnotation: vi.fn(
+          async (input: {
+            chapterId: number;
+            volumeId: number;
+            seriesId: number;
+            libraryId: number;
+            xPath: string;
+            endingXPath: string;
+            selectedText: string;
+            note: string;
+            chapterTitle: string | null;
+            context: string | null;
+            pageNumber: number;
+            selectedSlotIndex: number;
+            containsSpoiler: boolean;
+          }) => {
+            const committed = {
+              id: ++nextRemoteId,
+              chapterId: input.chapterId,
+              volumeId: input.volumeId,
+              seriesId: input.seriesId,
+              libraryId: input.libraryId,
+              ownerUserId: 1,
+              xPath: input.xPath,
+              endingXPath: input.endingXPath,
+              selectedText: input.selectedText,
+              comment: '',
+              commentHtml: `<p>${input.note}</p>`,
+              commentPlainText: input.note,
+              chapterTitle: input.chapterTitle,
+              context: input.context,
+              highlightCount: input.selectedText.length,
+              containsSpoiler: input.containsSpoiler,
+              pageNumber: input.pageNumber,
+              selectedSlotIndex: input.selectedSlotIndex,
+              createdUtc: '2026-09-10T01:00:00Z',
+              lastModifiedUtc: '2026-09-10T01:00:00Z',
+            };
+            remoteStore.push(committed);
+            if (dropAfterCommit) {
+              throw new KavitaError('Socket dropped after commit', 'network');
+            }
+            return committed;
+          },
+        ),
+        updateAnnotation: vi.fn(),
+        deleteAnnotation: vi.fn().mockResolvedValue(undefined),
+        getPersonalToc: vi.fn().mockResolvedValue([]),
+      }) as unknown as KavitaClient;
+
+    // Attempt 1 snapshots preExistingRemoteIds=[700], commits id=701, and loses response.
+    const firstClient = makeClient(true);
+    const { flushProgress: flushBeforeRestart } = await import('../sync/sync');
+    await expect(flushBeforeRestart(firstClient, server.id)).rejects.toThrow(
+      '1 study item failed to sync.',
+    );
+    expect(remoteStore.map((entry) => entry.id)).toEqual([700, 701]);
+
+    const attemptKey = `annotationCreateAttempt:${book.id}\t${createdLocal!.id}`;
+    const storedAttemptRow = native.database
+      ?.prepare('SELECT value FROM preferences WHERE key = ?')
+      .get(attemptKey) as { value?: string } | undefined;
+    expect(storedAttemptRow?.value).toBeDefined();
+    expect(JSON.parse(storedAttemptRow!.value!)).toMatchObject({
+      preExistingRemoteIds: [700],
+      pageNumber: 2,
+      note: 'Committed before restart',
+    });
+
+    // Reopen SQLite database (simulating app restart) and retry:
+    // adopts id=701 without touching pre-existing id=700, then clears the durable attempt row.
+    const reopened = await reopenDatabase(database);
+    const { flushProgress: flushAfterRestart } = await import('../sync/sync');
+    const secondClient = makeClient(false);
+    await expect(flushAfterRestart(secondClient, server.id)).resolves.toBeUndefined();
+
+    expect(secondClient.createAnnotation).not.toHaveBeenCalled();
+    expect(secondClient.updateAnnotation).not.toHaveBeenCalled();
+    expect(
+      native.database?.prepare('SELECT value FROM preferences WHERE key = ?').get(attemptKey),
+    ).toBeUndefined();
+    await expect(reopened.getBookAnnotations(book.id)).resolves.toEqual([
+      expect.objectContaining({
+        id: createdLocal!.id,
+        remoteId: 701,
+        note: 'Committed before restart',
+        syncState: 'synced',
+      }),
+    ]);
+
+    // Also verify removeServer purges any residual annotationCreateAttempt:* rows cleanly.
+    const secondLocal = await reopened.saveBookAnnotation(book.id, {
+      cfi: 'epubcfi(/6/2!/4/6/1:0)',
+      xpath: '//body/DocFragment[1]/body/p[3]',
+      endingXPath: '//body/DocFragment[1]/body/p[3]',
+      pageNumber: 3,
+      excerpt: 'Residual attempt cleanup',
+      note: '',
+    });
+    await reopened.recordAnnotationCreateAttempt(book.id, secondLocal!.id, {
+      xpath: '//body/DocFragment[1]/body/p[3]',
+      endingXPath: '//body/DocFragment[1]/body/p[3]',
+      excerpt: 'Residual attempt cleanup',
+      pageNumber: 3,
+      note: '',
+      slotIndex: 0,
+      containsSpoiler: false,
+      preExistingRemoteIds: [700, 701],
+      startedAt: '2026-09-10T02:00:00.000Z',
+    });
+    await reopened.removeServer(server.id);
+    expect(
+      native.database
+        ?.prepare("SELECT key FROM preferences WHERE key LIKE 'annotationCreateAttempt:%'")
+        .all(),
+    ).toEqual([]);
+    expect(native.database?.prepare('PRAGMA foreign_key_check').all() ?? []).toEqual([]);
+  });
 });
