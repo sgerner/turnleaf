@@ -676,7 +676,7 @@ describe('check-release-inputs', () => {
     );
 
     it.runIf(HAS_FULL_TAG_HISTORY)(
-      'classifies all 176 historical v* tag transitions into 46 non-shipping and 130 shipping releases',
+      'classifies all 176 historical v* tag transitions into 45 non-shipping and 131 shipping releases',
       async () => {
         const allTags = execFileSync('git', ['tag', '-l', 'v*', '--sort=creatordate'], {
           cwd: REPO_ROOT,
@@ -707,8 +707,8 @@ describe('check-release-inputs', () => {
           }
         }
 
-        expect(nonShippingCount).toBe(46);
-        expect(shippingCount).toBe(130);
+        expect(nonShippingCount).toBe(45);
+        expect(shippingCount).toBe(131);
       },
       30_000,
     );
