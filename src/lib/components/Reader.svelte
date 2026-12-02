@@ -231,6 +231,7 @@
   let syncingLatest = $state(false);
   let destroyed = false;
   let localNavigationDuringSession = false;
+  let navigationAttemptId = 0;
   let activeBookId = untrack(() => bookId);
   const nativeFeatures = Capacitor.isNativePlatform()
     ? createReaderNativeFeatures({
@@ -286,6 +287,7 @@
   });
 
   async function openReaderSession(): Promise<void> {
+    navigationAttemptId += 1;
     const nextSession = new ReaderSession(bookUrl);
     session = nextSession;
     nextSession.updateHighlights(annotations);
@@ -309,6 +311,7 @@
         if (annotationsVisible) refreshVisiblePassages();
         updateDocumentTitle();
         if (origin === 'link') {
+          navigationAttemptId += 1;
           linkReturnTarget = returnTarget ?? null;
         } else if (origin === 'navigation') {
           linkReturnTarget = null;
@@ -1607,56 +1610,135 @@
     }
   }
 
-  async function openSearchResult(result: ReaderSearchResult): Promise<void> {
-    if (!session) return;
+  function isCurrentNavigationAttempt(reader: ReaderSession, attempt: number): boolean {
+    return !destroyed && session === reader && attempt === navigationAttemptId;
+  }
+
+  async function openTocItem(href: string): Promise<void> {
+    const reader = session;
+    if (!reader) return;
     flushPendingAppearance();
+    const opener = activeElement();
+    const attempt = ++navigationAttemptId;
     try {
-      await session.displayCfi(result.cfi);
+      await reader.display(href);
+      if (!isCurrentNavigationAttempt(reader, attempt)) return;
+      closeToc();
+      showControls();
+    } catch (cause) {
+      if (!isCurrentNavigationAttempt(reader, attempt)) return;
+      openReaderError(
+        cause instanceof Error ? cause.message : t('reader.error.pageDisplayFailed'),
+        opener,
+      );
+    }
+  }
+
+  async function openAnnotationLocation(annotation: StoredAnnotation): Promise<void> {
+    const reader = session;
+    if (!reader) return;
+    flushPendingAppearance();
+    const opener = activeElement();
+    const attempt = ++navigationAttemptId;
+    try {
+      const restored = await reader.displayCfi(annotation.cfi);
+      if (!isCurrentNavigationAttempt(reader, attempt)) return;
+      if (!restored) {
+        openReaderError(t('reader.error.savedLocationUnavailable'), opener);
+        return;
+      }
+      closeAnnotations();
+      showControls();
+    } catch {
+      if (!isCurrentNavigationAttempt(reader, attempt)) return;
+      openReaderError(t('reader.error.savedLocationUnavailable'), opener);
+    }
+  }
+
+  async function openSearchResult(result: ReaderSearchResult): Promise<void> {
+    const reader = session;
+    if (!reader) return;
+    flushPendingAppearance();
+    const attempt = ++navigationAttemptId;
+    searchError = '';
+    try {
+      const restored = await reader.displayCfi(result.cfi);
+      if (!isCurrentNavigationAttempt(reader, attempt)) return;
+      if (!restored) {
+        searchError = t('reader.search.resultUnavailable');
+        return;
+      }
       closeSearch();
       showControls();
     } catch {
+      if (!isCurrentNavigationAttempt(reader, attempt)) return;
       searchError = t('reader.search.resultUnavailable');
     }
   }
 
   async function returnToLocation(saved: StoredReaderLocation): Promise<void> {
-    if (!session) return;
+    const reader = session;
+    if (!reader) return;
     flushPendingAppearance();
     const opener = activeElement();
+    const attempt = ++navigationAttemptId;
     try {
-      const restored = await session.displayCfi(saved.cfi);
-      if (!restored && saved.href) await session.display(saved.href);
+      const restored = await reader.displayCfi(saved.cfi);
+      if (!isCurrentNavigationAttempt(reader, attempt)) return;
+      if (!restored) {
+        if (!saved.href) {
+          openReaderError(t('reader.error.savedLocationUnavailable'), opener);
+          return;
+        }
+        await reader.display(saved.href);
+        if (!isCurrentNavigationAttempt(reader, attempt)) return;
+      }
       closeBookmarks();
       showControls();
     } catch {
+      if (!isCurrentNavigationAttempt(reader, attempt)) return;
       openReaderError(t('reader.error.savedLocationUnavailable'), opener);
     }
   }
 
   async function returnToLink(): Promise<void> {
-    if (!session || !linkReturnTarget) return;
+    const reader = session;
+    if (!reader || !linkReturnTarget) return;
     flushPendingAppearance();
     const opener = activeElement();
     const restoreLink = opener === returnToLinkButton;
     const target = linkReturnTarget;
+    const attempt = ++navigationAttemptId;
     try {
-      const restored = await session.displayCfi(target.cfi);
-      if (!restored && target.href) await session.display(target.href);
+      const restored = await reader.displayCfi(target.cfi);
+      if (!isCurrentNavigationAttempt(reader, attempt)) return;
+      if (!restored) {
+        if (!target.href) {
+          openReaderError(t('reader.error.linkLocationUnavailable'), opener, restoreLink);
+          return;
+        }
+        await reader.display(target.href);
+        if (!isCurrentNavigationAttempt(reader, attempt)) return;
+      }
       linkReturnTarget = null;
       showControls();
     } catch {
+      if (!isCurrentNavigationAttempt(reader, attempt)) return;
       openReaderError(t('reader.error.linkLocationUnavailable'), opener, restoreLink);
     }
   }
 
   async function turn(direction: 'next' | 'previous'): Promise<void> {
-    if (!session || Boolean(error)) return;
+    const reader = session;
+    if (!reader || Boolean(error)) return;
     const opener = activeElement();
+    const attempt = ++navigationAttemptId;
     try {
       flushPendingAppearance();
-      if (direction === 'next') await session.next();
-      else await session.previous();
+      if (direction === 'next') await reader.next();
+      else await reader.previous();
     } catch (cause) {
+      if (!isCurrentNavigationAttempt(reader, attempt)) return;
       openReaderError(
         cause instanceof Error ? cause.message : t('reader.error.pageDisplayFailed'),
         opener,
@@ -1704,9 +1786,11 @@
   async function displaySyncedLocation(
     reader: ReaderSession,
     progress: { xpath: string | null; percentage: number | null },
+    attempt: number,
   ): Promise<void> {
     if (progress.xpath) {
       const restored = await reader.displayServerLocation(progress.xpath);
+      if (!isCurrentNavigationAttempt(reader, attempt)) return;
       if (restored) return;
     }
     if (
@@ -1726,15 +1810,17 @@
       closeSyncConfirmation();
       return;
     }
+    const attempt = ++navigationAttemptId;
     closeSyncConfirmation(false);
     try {
       await progress.accept?.();
-      if (destroyed || session !== reader) return;
-      await displaySyncedLocation(reader, progress);
+      if (!isCurrentNavigationAttempt(reader, attempt)) return;
+      await displaySyncedLocation(reader, progress, attempt);
+      if (!isCurrentNavigationAttempt(reader, attempt)) return;
       showControls();
       restoreModalFocus(opener, () => readerToolbar ?? topRevealButton);
     } catch (cause) {
-      if (destroyed || session !== reader) return;
+      if (!isCurrentNavigationAttempt(reader, attempt)) return;
       openReaderError(
         cause instanceof Error ? cause.message : t('reader.sync.latestOpenFailed'),
         opener,
@@ -1761,7 +1847,9 @@
       if (progress && !showFeedback && hasDivergentSyncLocation(progress)) {
         await progress.accept?.();
         if (destroyed || session !== reader || localNavigationDuringSession) return;
-        await displaySyncedLocation(reader, progress);
+        const attempt = ++navigationAttemptId;
+        await displaySyncedLocation(reader, progress, attempt);
+        if (!isCurrentNavigationAttempt(reader, attempt)) return;
       }
       if (showFeedback) {
         readerSyncMessage = t('reader.sync.synced');
@@ -2781,10 +2869,7 @@
                     class="btn btn-multiline preset-tonal-surface min-w-0 w-full justify-start whitespace-normal text-left"
                     aria-current={isCurrent ? 'location' : undefined}
                     type="button"
-                    onclick={() => {
-                      void session?.display(item.href);
-                      closeToc();
-                    }}
+                    onclick={() => void openTocItem(item.href)}
                   >
                     {item.displayLabel}
                   </button>
@@ -2844,10 +2929,7 @@
                           data-toc-index={row.index}
                           type="button"
                           onkeydown={(event) => void handleTocItemKeydown(event, row.index)}
-                          onclick={() => {
-                            void session?.display(row.href);
-                            closeToc();
-                          }}
+                          onclick={() => void openTocItem(row.href)}
                         >
                           <span class="truncate">{row.displayLabel}</span>
                         </button>
@@ -3265,10 +3347,7 @@
                   <button
                     class="btn btn-multiline preset-tonal-surface min-h-11 min-w-0 w-full justify-start whitespace-normal break-words text-left text-sm italic"
                     type="button"
-                    onclick={() => {
-                      void session?.displayCfi(annotation.cfi);
-                      closeAnnotations();
-                    }}
+                    onclick={() => void openAnnotationLocation(annotation)}
                   >
                     “{annotation.excerpt}”
                   </button>
