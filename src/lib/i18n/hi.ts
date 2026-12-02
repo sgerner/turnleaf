@@ -545,12 +545,13 @@ export const hi: PartialMessages = {
   'reader.search.failed': 'खोज पूरी नहीं हो सकी।',
   'reader.search.resultUnavailable': 'यह खोज परिणाम वर्तमान EPUB में अब उपलब्ध नहीं है।',
   'reader.search.findAll': 'सभी परिणाम',
+  'reader.search.continueResults': 'और परिणाम देखें',
   'reader.search.allResultsAriaLabel': 'सभी खोज परिणाम दिखाएं',
   'reader.search.scanningProgress': 'अध्याय {current} / {total} में खोज जारी है…',
   'reader.search.scanningProgressWithMatches':
     'अध्याय {current} / {total} में खोज जारी है ({count} मिले)…',
   'reader.search.limitWarning':
-    'पहले {max} मिलान दिखाए जा रहे हैं। अपनी खोज को सीमित करें या प्रत्येक स्थान पर जाने के लिए अगला और पिछला का उपयोग करें।',
+    'एक बार में अधिकतम {max} मिलान दिखाए जाते हैं। और परिणाम लोड करें या अपनी खोज सीमित करें।',
   'reader.search.matchBarAriaLabel': 'खोज मिलान नेविगेशन',
   'reader.search.previousMatch': 'पिछला',
   'reader.search.previousMatchAriaLabel': 'पिछला खोज मिलान',
