@@ -134,7 +134,8 @@ const {
   };
 });
 
-vi.mock('epubjs', () => ({
+vi.mock('epubjs', async (importOriginal) => ({
+  ...(await importOriginal()),
   default: vi.fn(() => ({
     renderTo: vi.fn(() => epubHarness.rendition),
     destroy: vi.fn(),
