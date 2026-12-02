@@ -594,7 +594,7 @@ it('recovers idempotently when interrupted by error or app stop between page-1 b
   expect((await freshDb.getReadingState(book.id))?.chapterZeroBootstrap).toBeUndefined();
 });
 
-it('fences each bootstrap await and dispatch on generation across reset and concurrent fresh generation B', async () => {
+it('serializes delayed prior-generation probe, bootstrap POST, and final POST before replacement generation B dispatches', async () => {
   const seedFreshServer = () =>
     localStorage.setItem(
       STORAGE_KEY,
@@ -607,13 +607,16 @@ it('fences each bootstrap await and dispatch on generation across reset and conc
       }),
     );
 
-  // Case 1: Hold first probe (getProgress) across reset + concurrent B upload + queued B2.
+  // Case 1: Hold initial probe (getProgress) across reset while starting replacement generation B.
   seedFreshServer();
   await saveLocalProgress(book, 'cfi-stale-a', '//body/p[3]', 0.04, 0);
   let remote: KavitaProgress | null = null;
   const applyRemote = (payload: KavitaProgress) => {
     if (remote !== null || payload.pageNum > 0) {
-      remote = { ...payload };
+      remote = {
+        ...payload,
+        bookScrollId: payload.pageNum >= book.pages ? null : (payload.bookScrollId ?? null),
+      };
     }
   };
 
@@ -627,7 +630,7 @@ it('fences each bootstrap await and dispatch on generation across reset and conc
   const saveProgressA = vi.fn(async (payload: KavitaProgress) => {
     applyRemote(payload);
   });
-  const flushA = flushProgress(
+  const flushProbeA = flushProgress(
     { getProgress: getProgressA, saveProgress: saveProgressA } as never,
     'server',
   );
@@ -637,82 +640,138 @@ it('fences each bootstrap await and dispatch on generation across reset and conc
   await resetLocalDatabase();
   seedFreshServer();
   await saveLocalProgress(book, 'cfi-fresh-b', '//body/p[8]', 0.45, 4);
-  await flushProgress(
-    {
-      saveProgress: vi.fn(async (payload: KavitaProgress) => {
-        applyRemote(payload);
-      }),
-    } as never,
-    'server',
-  );
-  expect(remote).toMatchObject({ pageNum: 4, bookScrollId: '//body/p[8]' });
-
-  await saveLocalProgress(book, 'cfi-queued-b2', '//body/p[9]', 0.55, 5);
-  const [queuedBeforeReleaseProbe] = await getPendingSync('server');
-  expect(queuedBeforeReleaseProbe).toBeDefined();
+  const saveProbeB = vi.fn(async (payload: KavitaProgress) => {
+    applyRemote(payload);
+  });
+  const flushProbeB = flushProgress({ saveProgress: saveProbeB } as never, 'server');
+  await Promise.resolve();
+  expect(saveProbeB).not.toHaveBeenCalled();
 
   releaseProbeA({ ...book, pageNum: 0, bookScrollId: null });
-  await flushA;
+  await Promise.all([flushProbeA, flushProbeB]);
 
   expect(saveProgressA).not.toHaveBeenCalled();
   expect(remote).toMatchObject({ pageNum: 4, bookScrollId: '//body/p[8]' });
-  expect(await getPendingSync('server')).toEqual([queuedBeforeReleaseProbe]);
+  expect(await getPendingSync('server')).toEqual([]);
+  expect(await getReadingState(book.id)).toMatchObject({
+    cfi: 'cfi-fresh-b',
+    pageNum: 4,
+    xpath: '//body/p[8]',
+    pendingSync: false,
+  });
 
-  // Case 2: Hold first bootstrap POST (pageNum = 1) across reset + concurrent fresh chapter-0 B.
+  // Case 2: Hold delayed old bootstrap POST (pageNum = 1, before reaching remote) across reset + fresh B.
   localStorage.clear();
   await resetLocalDatabase();
   seedFreshServer();
   remote = null;
-  await saveLocalProgress(book, 'cfi-stale-post-a', '//body/p[3]', 0.04, 0);
+  await saveLocalProgress(book, 'cfi-stale-bootstrap-a', '//body/p[3]', 0.04, 0);
 
-  let releaseFirstPostA!: () => void;
-  const saveFirstPostA = vi.fn(async (payload: KavitaProgress) => {
-    applyRemote(payload);
+  let releaseOldBootstrapPost!: () => void;
+  const saveBootstrapA = vi.fn(async (payload: KavitaProgress) => {
     if (payload.pageNum === 1) {
       await new Promise<void>((resolve) => {
-        releaseFirstPostA = resolve;
+        releaseOldBootstrapPost = resolve;
       });
     }
+    applyRemote(payload);
   });
-  const flushPostA = flushProgress(
+  const flushBootstrapA = flushProgress(
     {
-      getProgress: vi.fn(async () => ({ ...book, pageNum: 0, bookScrollId: null })),
-      saveProgress: saveFirstPostA,
+      getProgress: vi.fn(async () => remote ?? { ...book, pageNum: 0, bookScrollId: null }),
+      saveProgress: saveBootstrapA,
     } as never,
     'server',
   );
-  await vi.waitFor(() => expect(saveFirstPostA).toHaveBeenCalledOnce());
-  expect(remote).toMatchObject({ pageNum: 1, bookScrollId: null });
+  await vi.waitFor(() => expect(saveBootstrapA).toHaveBeenCalledOnce());
+  expect(remote).toBeNull();
 
   localStorage.clear();
   await resetLocalDatabase();
   seedFreshServer();
   await saveLocalProgress(book, 'cfi-fresh-ch0-b', '//body/p[7]', 0.08, 0);
-  await flushProgress(
+  const saveAfterBootstrapB = vi.fn(async (payload: KavitaProgress) => {
+    applyRemote(payload);
+  });
+  const flushAfterBootstrapB = flushProgress(
     {
       getProgress: vi.fn(async () => remote ?? { ...book, pageNum: 0, bookScrollId: null }),
-      saveProgress: vi.fn(async (payload: KavitaProgress) => {
-        applyRemote(payload);
-      }),
+      saveProgress: saveAfterBootstrapB,
     } as never,
     'server',
   );
+  await Promise.resolve();
+  expect(saveAfterBootstrapB).not.toHaveBeenCalled();
+
+  releaseOldBootstrapPost();
+  await Promise.all([flushBootstrapA, flushAfterBootstrapB]);
+
+  expect(saveBootstrapA).toHaveBeenCalledOnce();
   expect(remote).toMatchObject({ pageNum: 0, bookScrollId: '//body/p[7]' });
-
-  await saveLocalProgress(book, 'cfi-fresh-queued-b', '//body/p[10]', 0.12, 1);
-  const [queuedBeforeReleasePost] = await getPendingSync('server');
-  expect(queuedBeforeReleasePost).toBeDefined();
-
-  releaseFirstPostA();
-  await flushPostA;
-
-  expect(saveFirstPostA).toHaveBeenCalledOnce();
-  expect(remote).toMatchObject({ pageNum: 0, bookScrollId: '//body/p[7]' });
-  expect(await getPendingSync('server')).toEqual([queuedBeforeReleasePost]);
+  expect(await getPendingSync('server')).toEqual([]);
   expect(await getReadingState(book.id)).toMatchObject({
-    cfi: 'cfi-fresh-queued-b',
-    pageNum: 1,
-    pendingSync: true,
-    syncRevision: 2,
+    cfi: 'cfi-fresh-ch0-b',
+    pageNum: 0,
+    xpath: '//body/p[7]',
+    pendingSync: false,
+  });
+
+  // Case 3: Hold delayed old final POST (pageNum = 0, before reaching remote) across reset + fresh B.
+  localStorage.clear();
+  await resetLocalDatabase();
+  seedFreshServer();
+  remote = null;
+  await saveLocalProgress(book, 'cfi-stale-final-a', '//body/p[3]', 0.04, 0);
+
+  let releaseOldFinalPost!: () => void;
+  const saveFinalA = vi.fn(async (payload: KavitaProgress) => {
+    if (payload.pageNum === 0) {
+      await new Promise<void>((resolve) => {
+        releaseOldFinalPost = resolve;
+      });
+    }
+    applyRemote(payload);
+  });
+  const flushFinalA = flushProgress(
+    {
+      getProgress: vi.fn(async () => remote ?? { ...book, pageNum: 0, bookScrollId: null }),
+      saveProgress: saveFinalA,
+    } as never,
+    'server',
+  );
+  await vi.waitFor(() => expect(saveFinalA).toHaveBeenCalledTimes(2));
+  expect(remote).toMatchObject({ pageNum: 1, bookScrollId: null });
+
+  localStorage.clear();
+  await resetLocalDatabase();
+  seedFreshServer();
+  await saveLocalProgress(book, 'cfi-fresh-final-b', '//body/p[9]', 0.45, 4);
+  const saveFinalB = vi.fn(async (payload: KavitaProgress) => {
+    applyRemote(payload);
+  });
+  const flushFinalB = flushProgress(
+    {
+      getProgress: vi.fn(async () => remote ?? { ...book, pageNum: 0, bookScrollId: null }),
+      saveProgress: saveFinalB,
+    } as never,
+    'server',
+  );
+  await Promise.resolve();
+  expect(saveFinalB).not.toHaveBeenCalled();
+
+  releaseOldFinalPost();
+  await Promise.all([flushFinalA, flushFinalB]);
+
+  expect(saveFinalA).toHaveBeenCalledTimes(2);
+  expect(saveFinalB).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({ pageNum: 4, bookScrollId: '//body/p[9]' }),
+  );
+  expect(remote).toMatchObject({ pageNum: 4, bookScrollId: '//body/p[9]' });
+  expect(await getPendingSync('server')).toEqual([]);
+  expect(await getReadingState(book.id)).toMatchObject({
+    cfi: 'cfi-fresh-final-b',
+    pageNum: 4,
+    xpath: '//body/p[9]',
+    pendingSync: false,
   });
 });

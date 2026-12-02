@@ -12,16 +12,40 @@ import { KavitaError, type KavitaClient } from '../kavita/client';
 import type { KavitaProgress } from '../kavita/types';
 import { bodyContentSteps, parseKavitaXPath } from '../reader/kavita-xpath';
 
-const flushing = new Map<string, { generation: number; promise: Promise<void> }>();
+interface ActiveFlush {
+  generation: number;
+  promise: Promise<void>;
+}
+
+const flushing = new Map<string, ActiveFlush>();
+const activeFlushes = new Set<ActiveFlush>();
 
 export function flushProgress(client: KavitaClient, serverId: string): Promise<void> {
   const generation = getSyncGeneration();
   const existing = flushing.get(serverId);
   if (existing && existing.generation === generation) return existing.promise;
-  const promise = run(client, serverId, generation).finally(() => {
-    if (flushing.get(serverId)?.promise === promise) flushing.delete(serverId);
+
+  const priorGenerationFlushes = [...activeFlushes]
+    .filter((entry) => entry.generation !== generation)
+    .map((entry) => entry.promise);
+
+  const entry: ActiveFlush = {
+    generation,
+    promise: Promise.resolve(),
+  };
+  const promise = (async () => {
+    if (priorGenerationFlushes.length > 0) {
+      await Promise.allSettled(priorGenerationFlushes);
+      if (getSyncGeneration() !== generation) return;
+    }
+    await run(client, serverId, generation);
+  })().finally(() => {
+    activeFlushes.delete(entry);
+    if (flushing.get(serverId) === entry) flushing.delete(serverId);
   });
-  flushing.set(serverId, { generation, promise });
+  entry.promise = promise;
+  activeFlushes.add(entry);
+  flushing.set(serverId, entry);
   return promise;
 }
 
