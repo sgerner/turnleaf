@@ -19,6 +19,7 @@ export const hi: PartialMessages = {
   'app.startupErrorTitle': 'Turnleaf नहीं खोला जा सका',
   'app.updateAvailable': 'अपडेट उपलब्ध है',
   'app.updateFoundAtStartup': 'शुरू होते समय एक नया GitHub रिलीज़ मिला।',
+  'app.updateFoundManual': 'एक नया GitHub रिलीज़ उपलब्ध है।',
   'app.downloadApk': 'APK डाउनलोड करें',
   'app.releaseNotes': 'रिलीज़ नोट्स',
   'app.enterAuthKey': 'ऑथ कुंजी दर्ज करें',
@@ -329,6 +330,13 @@ export const hi: PartialMessages = {
   'settings.clearCoverCache': 'कवर कैश साफ करें',
   'settings.removeAllDownloads': 'सभी डाउनलोड की गई पुस्तकें हटाएं',
   'settings.downloadedStorage': 'डाउनलोड स्टोरेज',
+  'settings.updatesTitle': 'ऐप अपडेट',
+  'settings.updatesDescription':
+    'इंस्टॉल किया गया संस्करण: {version}। नए साइन किए गए Android APK के लिए GitHub Releases जांचें।',
+  'settings.checkForUpdates': 'अपडेट की जांच करें',
+  'settings.checkingForUpdates': 'अपडेट की जांच हो रही है…',
+  'settings.noUpdatesFound': 'Turnleaf {version} के लिए कोई नया रिलीज़ नहीं मिला।',
+  'settings.updatesOffline': 'अपडेट की जांच करने के लिए इंटरनेट से जुड़ें।',
   'settings.deleteServerConfirmTitle': 'क्या यह सर्वर हटाएं?',
   'settings.deleteServerConfirmBody':
     'इससे इस डिवाइस से सर्वर कनेक्शन, डाउनलोड की गई पुस्तकें, कैश किए गए कवर और स्थानीय प्रगति हट जाएगी।',
@@ -582,5 +590,7 @@ export const hi: PartialMessages = {
   'epub.error.expandedTooLarge': 'EPUB समर्थित आकार से अधिक फैलता है।',
   'epub.error.missingRequiredContainerFiles': 'EPUB में आवश्यक कंटेनर फ़ाइलें गायब हैं।',
   'epub.error.containerXmlEntryInvalid': 'EPUB container.xml प्रविष्टि अमान्य है।',
+  'epub.error.zip64OutOfBounds': 'EPUB ZIP64 मान समर्थित सीमा से अधिक है।',
+  'epub.error.invalidPackagePath': 'EPUB पैकेज पथ अमान्य है।',
   'epub.error.notEpubFile': 'Kavita ने EPUB फ़ाइल नहीं लौटाई।',
 };

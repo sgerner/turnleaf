@@ -19,6 +19,7 @@ export const es: PartialMessages = {
   'app.startupErrorTitle': 'No se puede abrir Turnleaf',
   'app.updateAvailable': 'Actualización disponible',
   'app.updateFoundAtStartup': 'Se encontró una versión más reciente en GitHub al iniciar.',
+  'app.updateFoundManual': 'Hay una versión más reciente disponible en GitHub.',
   'app.downloadApk': 'Descargar APK',
   'app.releaseNotes': 'Notas de la versión',
   'app.enterAuthKey': 'Introducir clave de autenticación',
@@ -348,6 +349,13 @@ export const es: PartialMessages = {
   'settings.clearCoverCache': 'Borrar caché de portadas',
   'settings.removeAllDownloads': 'Eliminar todos los libros descargados',
   'settings.downloadedStorage': 'Espacio de descargas',
+  'settings.updatesTitle': 'Actualizaciones de la aplicación',
+  'settings.updatesDescription':
+    'Versión instalada: {version}. Comprueba GitHub Releases para buscar un APK de Android firmado más reciente.',
+  'settings.checkForUpdates': 'Buscar actualizaciones',
+  'settings.checkingForUpdates': 'Buscando actualizaciones…',
+  'settings.noUpdatesFound': 'No se encontró una versión más reciente para Turnleaf {version}.',
+  'settings.updatesOffline': 'Conéctate a internet para buscar actualizaciones.',
   'settings.deleteServerConfirmTitle': '¿Eliminar este servidor?',
   'settings.deleteServerConfirmBody':
     'Esto elimina la conexión del servidor, los libros descargados, las portadas en caché y el progreso local de este dispositivo.',
@@ -620,5 +628,7 @@ export const es: PartialMessages = {
   'epub.error.missingRequiredContainerFiles':
     'Al EPUB le faltan archivos obligatorios del contenedor.',
   'epub.error.containerXmlEntryInvalid': 'La entrada container.xml del EPUB no es válida.',
+  'epub.error.zip64OutOfBounds': 'El valor ZIP64 del EPUB supera los límites admitidos.',
+  'epub.error.invalidPackagePath': 'La ruta del paquete del EPUB no es válida.',
   'epub.error.notEpubFile': 'Kavita no devolvió un archivo EPUB.',
 };

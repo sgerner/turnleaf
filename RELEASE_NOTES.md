@@ -5,10 +5,15 @@
 - test(database): add populated v12->v13 migration replay and patch tar audit
 - feat(database): move sync_queue error columns to SQLite v13 and expand upgrade tests
 - feat(i18n): add typed error descriptors, SQLite v13 sync error columns, and live locale updates
+- fix: keep EPUB highlights aligned after reader appearance changes
+- fix: accept valid mimetype layouts and ZIP64 in EPUB validation
+- fix: bypass download queue for locally cached covers
+- fix: normalize Kavita UTC timestamps and filter sentinel dates
+- fix: gate Android release checks on connectivity and SemVer
+- fix: improve theme contrast and control boundaries
 - chore(deps): update Capacitor CLI tar to 8.0.4
 - fix: keep diagnostics disclosure target mounted when collapsed
 - fix: expose diagnostics disclosure state and scope startup alerts
-- chore(release): v0.4.1
 
 ## 0.4.1
 
@@ -32,7 +37,6 @@
 - refactor: prune dead code in Android SDK preflight
 - ci: restrict iOS simulator slices and scope Swift caches
 - refactor: consolidate reader preference and bookmark helpers
-- chore(release): v0.4.0
 
 ## 0.4.0
 
