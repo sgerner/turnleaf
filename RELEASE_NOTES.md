@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- chore(deps): override transitive tar to ^8.0.5
 - Centralize Android Back handling across screens and scope native reader plugin state to MainActivity.
 - fix: keep diagnostics disclosure target mounted when collapsed
 - fix: expose diagnostics disclosure state and scope startup alerts
