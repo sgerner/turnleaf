@@ -261,7 +261,6 @@ export const en = {
   'library.msg.removeAllConfirmOther': 'Remove {count} downloaded books from this device?',
   'library.msg.removedAllOne': 'Removed {count} downloaded book. Kavita was not changed.',
   'library.msg.removedAllOther': 'Removed {count} downloaded books. Kavita was not changed.',
-  'library.msg.noDownloadsToRemove': 'No downloaded books to remove.',
   'library.msg.removedPartialOne':
     '{succeeded} download removed; {failed} could not be removed ({names}). Try again.',
   'library.msg.removedPartialOther':
@@ -436,7 +435,6 @@ export const en = {
   'reader.toolbar.search': 'Search',
   'reader.toolbar.syncTitle': 'Sync latest reading position',
   'reader.toolbar.sync': 'Sync',
-  'reader.closePanelAriaLabel': 'Close reader panel',
   'reader.showReadingDetails': 'Show reading details',
   'reader.hideReadingDetails': 'Hide reading details',
   'reader.showReadingDetailsAriaLabel': 'Show reading details, {progress} complete',
