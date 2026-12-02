@@ -8,6 +8,8 @@
 - fix(reader): cancel and guard session.display and underlying rendition ops
 - fix(reader): guard rendition displays against late completion after abort
 - feat: validate CFIs and restore highlights by excerpt
+- fix: keep diagnostics disclosure target mounted when collapsed
+- fix: expose diagnostics disclosure state and scope startup alerts
 - chore(release): v0.4.1
 
 ## 0.4.1
