@@ -3282,6 +3282,7 @@ function clearSpineSectionState(section: unknown): void {
 interface SpineSanitizerRegistration {
   task: AnySpineHookFn;
   rawTask: AnySpineHookFn;
+  beforeSerialize?: ((document: Document) => void) | undefined;
   sanitizedDocuments: WeakSet<Document>;
   isAborted?: (() => boolean) | undefined;
   onError?: ((error: Error) => void) | undefined;
@@ -3419,6 +3420,15 @@ function guardSectionForSpineHook(
         const loadedContents = await this.load(request as (url: string) => Promise<Document>);
         assertSpineGuardReady(contentHook, guard.sanitizers);
         assertSpineDocumentCompleted(guard.sanitizers, this.document, this);
+        if (this.document) {
+          for (const entry of guard.sanitizers) {
+            if (!entry.beforeSerialize) continue;
+            entry.beforeSerialize(this.document);
+            assertSpineGuardReady(contentHook, guard.sanitizers);
+            assertSpineDocumentCompleted(guard.sanitizers, this.document, this);
+            assertSafeHtmlReparse(this.document);
+          }
+        }
         const rootElement = this.document?.documentElement;
         const serializeTarget = rootElement ?? (loadedContents as Element | undefined);
         if (!serializeTarget || (rootElement && loadedContents && loadedContents !== rootElement)) {
@@ -3517,6 +3527,7 @@ function guardBookSpineSections(
 }
 
 export interface EpubSpineSanitizerOptions {
+  beforeSerialize?: ((document: Document) => void) | undefined;
   isAborted?: (() => boolean) | undefined;
   onError?: ((error: Error) => void) | undefined;
   sanitizedDocuments?: WeakSet<Document> | undefined;
@@ -3753,6 +3764,7 @@ export function registerEpubSpineSanitizer(
   guard.sanitizers.add({
     task: wrappedSanitize,
     rawTask: sanitizeSpineContent as AnySpineHookFn,
+    beforeSerialize: options?.beforeSerialize,
     sanitizedDocuments,
     isAborted: options?.isAborted,
     onError: options?.onError,
@@ -4075,6 +4087,9 @@ export class ReaderSession {
 
     try {
       const installed = registerEpubSpineSanitizer(targetBook, this.stylesheetCache, {
+        beforeSerialize: (document) => {
+          if (this.themeCss) this.applyThemeCssToDocument(document, this.themeCss);
+        },
         isAborted: () => this.destroyed,
         sanitizedDocuments: this.sanitizedDocuments,
         onError: (error) => {
@@ -8193,16 +8208,18 @@ export class ReaderSession {
 
   private applyThemeCssToDocument(document: Document | null | undefined, css: string): void {
     if (!document) return;
-    let style = document.getElementById(TURNLEAF_STYLE_ID) as HTMLStyleElement | null;
+    const head =
+      document.head ??
+      document.documentElement?.insertBefore(
+        document.createElementNS(document.documentElement.namespaceURI, 'head'),
+        document.documentElement.firstChild,
+      );
+    if (!head) return;
+    let style = Array.from(head.children).find(
+      (element) => element.localName === 'style' && element.id === TURNLEAF_STYLE_ID,
+    );
     if (!style) {
-      const head =
-        document.head ??
-        document.documentElement?.insertBefore(
-          document.createElement('head'),
-          document.documentElement.firstChild,
-        );
-      if (!head) return;
-      style = document.createElement('style');
+      style = document.createElementNS(head.namespaceURI, 'style');
       style.id = TURNLEAF_STYLE_ID;
       head.appendChild(style);
     }

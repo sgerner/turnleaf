@@ -305,6 +305,55 @@ describe('ReaderSession', () => {
     }
   });
 
+  it('applies current reader CSS at serialization without changing passage anchors', async () => {
+    const chapter = new DOMParser().parseFromString(
+      '<html xmlns="http://www.w3.org/1999/xhtml"><head></head><body><p id="epubjs-inserted-css-turnleaf">Original passage</p></body></html>',
+      'application/xhtml+xml',
+    );
+    const section = {
+      href: 'first.xhtml',
+      index: 0,
+      document: chapter,
+      contents: chapter.documentElement,
+      hooks: mockBook.spine.hooks,
+      async load() {
+        await mockBook.spine.hooks.content.trigger(chapter, section);
+        return chapter.documentElement;
+      },
+      render: async () => '',
+    };
+    mockBook.spine.sections = [section];
+    Object.defineProperty(mockBook.spine, 'spineItems', { value: [section], configurable: true });
+    const session = new ReaderSession('book.epub');
+
+    try {
+      await session.open(
+        document.createElement('div'),
+        null,
+        null,
+        null,
+        defaultAppearance,
+        vi.fn(),
+        vi.fn(),
+      );
+      expect(session.spineHrefs()).toEqual(['first.xhtml']);
+      expect(chapter.querySelector('head style')).toBeNull();
+      const initial = await section.render();
+      expect(initial).toContain(`font-size: ${defaultAppearance.fontSize}px !important;`);
+      expect(chapter.querySelector('body p')?.textContent).toBe('Original passage');
+
+      const nextSize = defaultAppearance.fontSize + 6;
+      session.applyAppearance({ ...defaultAppearance, fontSize: nextSize });
+      const updated = await section.render();
+      expect(updated).toContain(`font-size: ${nextSize}px !important;`);
+      expect(chapter.querySelectorAll('head style#epubjs-inserted-css-turnleaf')).toHaveLength(1);
+      expect(chapter.querySelector('body p')?.textContent).toBe('Original passage');
+    } finally {
+      session.destroy();
+      Reflect.deleteProperty(mockBook.spine, 'spineItems');
+    }
+  });
+
   it('forwards EPUB iframe key events to the reader and removes the listener on destroy', async () => {
     const onKeyboardNavigation = vi.fn();
     const session = new ReaderSession('book.epub');
