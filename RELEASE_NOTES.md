@@ -6,6 +6,8 @@
 - fix: require durable sync upload intents and receipts before local confirmation
 - fix: route manual Reader sync through generation-bound syncWork
 - Abort stalled progress flushes, recover unconfirmed uploads, and replay deferred sync retries
+- fix: normalize light publisher surfaces and clamp contrast
+- fix: anchor virtualized library rows and synchronize window updates
 - Guard destructive reading actions with confirmation dialogs
 - perf(library): decouple virtualized resize observers and preserve card heights across width updates
 - test(reader): consolidate resize tests and share session mock harnesses
