@@ -3897,6 +3897,38 @@ describe('ReaderSession', () => {
       // 5. Destroying the session disconnects all remaining observers
       session.destroy();
       expect(disconnectSpies[1]).toHaveBeenCalledOnce();
+
+      // 6. Concurrent navigation superseding `open()` before `rendition.started` still patches `manager.mapping`
+      let resolveSupersededStarted!: () => void;
+      mockRendition.started = new Promise<void>((resolve) => {
+        resolveSupersededStarted = resolve;
+      });
+      const supersededInitial = createMockMapping('horizontal');
+      const supersededManager = {
+        rendered: true,
+        mapping: supersededInitial.mapping,
+      };
+      const supersededSession = new ReaderSession('book.epub');
+      const supersededOpen = supersededSession.open(
+        viewport,
+        null,
+        null,
+        null,
+        defaultAppearance,
+        vi.fn(),
+        vi.fn(),
+      );
+      const concurrentNav = supersededSession.displayCfi('epubcfi(/6/2!/4/360:0)');
+      (mockRendition as unknown as { manager?: typeof supersededManager }).manager =
+        supersededManager;
+      resolveSupersededStarted();
+      await Promise.all([supersededOpen, concurrentNav]);
+      expect(supersededManager.mapping.page(contents1, '/6/2', 90 * 300, 91 * 300)).toEqual({
+        start: 'epubcfi(/6/2!/4/360:0)',
+        end: 'epubcfi(/6/2!/4/363:1)',
+      });
+      expect(supersededInitial.linearPageSpy).not.toHaveBeenCalled();
+      supersededSession.destroy();
     } finally {
       mockRendition.started = Promise.resolve();
       delete (mockRendition as { manager?: unknown }).manager;

@@ -4871,8 +4871,8 @@ export class ReaderSession {
       this.renditionStarted = true;
       this.assertSpineSanitizerReady();
       this.bindEpubContainer();
-      if (!this.isCurrentLocationOperation(restoreGeneration)) return;
       this.installViewExpansion(this.rendition);
+      if (!this.isCurrentLocationOperation(restoreGeneration)) return;
       this.activeTargetOperations += 1;
       try {
         if (cfi) {
@@ -7924,6 +7924,7 @@ export class ReaderSession {
       const resizeRevisionBefore = this.resizeRevision;
       this.activeTargetOperations += 1;
       try {
+        this.installPageMapping(rendition);
         await this.runDisplayOperation(async () => {
           if (target === undefined) await rendition.display();
           else await rendition.display(target);
