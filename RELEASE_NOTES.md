@@ -4,6 +4,8 @@
 
 - fix: guard vertical post-display scroll against superseded views
 - feat: adapt RTL controls and vertical EPUB layout automatically
+- fix: keep diagnostics disclosure target mounted when collapsed
+- fix: expose diagnostics disclosure state and scope startup alerts
 - chore(release): v0.4.1
 
 ## 0.4.1
