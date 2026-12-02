@@ -211,6 +211,22 @@ describe('TOC path resolution and indexing', () => {
     expect(sectionLabelForHref(indexed.labels, 'Text/unlisted.xhtml', 4)).toBe('Section 5');
     expect(sectionLabelForHref(indexed.labels, 'Text/blank.xhtml', 5)).toBe('Section 6');
     expect(sectionLabelForHref(indexed.labels, '', 0)).toBe('Section 1');
+    expect(
+      sectionLabelForHref(
+        indexed.labels,
+        'Text/unlisted.xhtml',
+        4,
+        (index) => `Abschnitt ${index + 1}`,
+      ),
+    ).toBe('Abschnitt 5');
+    expect(sectionLabelForHref(indexed.labels, '', 0, (index) => `第 ${index + 1} 节`)).toBe(
+      '第 1 节',
+    );
+    const localizedIndexed = indexToc(toc, spineHrefs, (index) => `Abschnitt ${index + 1}`);
+    expect(localizedIndexed.items[5]?.displayLabel).toBe('Abschnitt 6');
+    expect(localizedIndexed.items[6]?.displayLabel).toBe('Abschnitt 7');
+    expect(localizedIndexed.tree[2]?.displayLabel).toBe('Abschnitt 6');
+    expect(localizedIndexed.tree[3]?.displayLabel).toBe('Abschnitt 7');
   });
 
   it('renders only the visible window and focused row without off-screen sentinels across 1,500 chapters', () => {
