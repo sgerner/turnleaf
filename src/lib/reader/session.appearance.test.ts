@@ -407,12 +407,13 @@ describe('ReaderSession theme CSS replacement, palette caching, and resize inter
     session.applyAppearance({ ...defaultAppearance, fontSize: 24 });
     expect(mockRendition.display).toHaveBeenCalledExactlyOnceWith(resizedAfterNavAbortCfi);
 
-    resizeObserver.trigger(520, 760);
+    Object.defineProperty(viewport, 'clientWidth', { value: 520 });
+    resizeObserver.trigger(519.7, 760);
 
     await vi.waitFor(() => {
       expect(onLocation).toHaveBeenCalledTimes(1);
     });
-    expect(mockRendition.resize).toHaveBeenCalledExactlyOnceWith(520, 760);
+    expect(mockRendition.resize).toHaveBeenCalledExactlyOnceWith(520, 760, resizedAfterNavAbortCfi);
     expect(onLocation.mock.calls.at(-1)).toEqual([
       expect.objectContaining({
         cfi: finalResizedCfi,
@@ -422,6 +423,129 @@ describe('ReaderSession theme CSS replacement, palette caching, and resize inter
       'restore',
     ]);
 
+    mockRendition.display.mockClear();
+    session.applyAppearance({ ...defaultAppearance, fontSize: 26 });
+    session.applyAppearance({ ...defaultAppearance, fontSize: 28 });
+    expect(mockRendition.display.mock.calls).toEqual([
+      [resizedAfterNavAbortCfi],
+      [resizedAfterNavAbortCfi],
+    ]);
+
+    const navigationCfi = 'epubcfi(/6/2!/4/2/1:10)';
+    await session.displayCfi(navigationCfi);
+    mockRendition.emit('relocated', makeLocation(navigationCfi, 4, 8));
+    mockRendition.display.mockClear();
+    session.applyAppearance({ ...defaultAppearance, fontSize: 30 });
+    expect(mockRendition.display).toHaveBeenCalledExactlyOnceWith(navigationCfi);
     session.destroy();
+  });
+
+  it('stops retrying a display that is interrupted by every viewport resize', async () => {
+    const resizeObserver = stubResizeObserver();
+    const initialCfi = 'epubcfi(/6/2!/4/2/4:0)';
+    const targetCfi = 'epubcfi(/6/4!/4/2/4:0)';
+    const session = new ReaderSession('book.epub');
+    const viewport = document.createElement('div');
+    await session.open(viewport, initialCfi, null, null, defaultAppearance, vi.fn(), vi.fn());
+    mockRendition.emit('relocated', makeLocation(initialCfi, 1, 10));
+    let attempts = 0;
+    mockRendition.display.mockImplementation(async (cfi) => {
+      if (cfi !== targetCfi) return;
+      attempts += 1;
+      resizeObserver.trigger(480 + attempts, 720);
+      throw Object.assign(new Error('Interrupted by resize'), {
+        name: 'TurnleafViewDisplayAborted',
+      });
+    });
+
+    try {
+      await expect(session.displayCfi(targetCfi)).resolves.toBe(false);
+      expect(attempts).toBe(4);
+    } finally {
+      session.destroy();
+    }
+  });
+
+  it('renders dark-safe active search match semantic marks, refreshes on mode switches, and preserves overlapping user highlights', async () => {
+    const doc = createChapterDocument();
+    const matchCfi = 'epubcfi(/6/2!/4/2,/1:0,/1:7)';
+
+    const viewContainer = document.createElement('div');
+    viewContainer.className = 'epub-view';
+    const iframe = doc.defaultView?.frameElement as HTMLIFrameElement;
+    viewContainer.appendChild(iframe);
+    const viewport = document.createElement('div');
+    const epubContainer = document.createElement('div');
+    epubContainer.className = 'epub-container';
+    epubContainer.appendChild(viewContainer);
+    viewport.appendChild(epubContainer);
+    document.body.appendChild(viewport);
+
+    const viewContents = {
+      document: doc,
+      window: doc.defaultView ?? window,
+      sectionIndex: 0,
+      range: vi.fn(() => null),
+      cfiFromRange: vi.fn(() => matchCfi),
+      resizeCheck: vi.fn(),
+    } as unknown as Contents;
+    mockRendition.setContents([viewContents as unknown as { document: Document }]);
+
+    const session = new ReaderSession('book.epub');
+    try {
+      await session.open(
+        viewport,
+        matchCfi,
+        null,
+        null,
+        { ...defaultAppearance, mode: 'light' },
+        vi.fn(),
+        vi.fn(),
+      );
+      await mockRendition.runContentHooks(viewContents);
+
+      // 1. Highlight active search match with 0 user annotations and verify mode switch refreshes styles
+      session.setSearchHighlight(matchCfi);
+      expect(session.getSearchHighlight()).toBe(matchCfi);
+      expect(viewContainer.querySelector('svg')).toBeNull();
+      const lightSearchMark = doc.querySelector<HTMLElement>(
+        'mark.turnleaf-dom-mark.turnleaf-search-highlight[data-search-match="true"]',
+      );
+      expect(lightSearchMark).not.toBeNull();
+      expect(lightSearchMark?.textContent).toBe('Opening');
+      expect(lightSearchMark?.getAttribute('data-epubcfi')).toBe(matchCfi);
+      const lightMarksCss = doc.getElementById('epubjs-inserted-css-turnleaf-marks')?.textContent;
+      expect(lightMarksCss).toContain('mark.turnleaf-dom-mark.turnleaf-search-highlight');
+
+      document.documentElement.dataset.mode = 'dark';
+      session.applyAppearance({ ...defaultAppearance, mode: 'dark' });
+      const darkMarksCss = doc.getElementById('epubjs-inserted-css-turnleaf-marks')?.textContent;
+      expect(darkMarksCss).not.toBe(lightMarksCss);
+      const darkSearchMark = doc.querySelector<HTMLElement>(
+        'mark.turnleaf-dom-mark.turnleaf-search-highlight[data-search-match="true"]',
+      );
+      expect(darkSearchMark).not.toBeNull();
+
+      // 2. Add an overlapping saved user annotation at the exact same CFI, then clear search highlight
+      session.updateHighlights([{ id: 'ann-overlap', cfi: matchCfi }]);
+      const combinedMark = doc.querySelector<HTMLElement>(
+        'mark.turnleaf-dom-mark.turnleaf-search-highlight[data-search-match="true"]',
+      );
+      expect(combinedMark).not.toBeNull();
+      expect(combinedMark?.getAttribute('data-annotation-cfi')).toBe(matchCfi);
+      expect(combinedMark?.getAttribute('data-annotation-id')).toBe('ann-overlap');
+
+      session.setSearchHighlight(null);
+      expect(session.getSearchHighlight()).toBeNull();
+      expect(doc.querySelector('.turnleaf-search-highlight')).toBeNull();
+      const preservedUserMark = doc.querySelectorAll<HTMLElement>('mark.turnleaf-dom-mark');
+      expect(preservedUserMark).toHaveLength(1);
+      expect(preservedUserMark[0]?.getAttribute('data-annotation-cfi')).toBe(matchCfi);
+      expect(preservedUserMark[0]?.getAttribute('data-annotation-id')).toBe('ann-overlap');
+      expect(preservedUserMark[0]?.textContent).toBe('Opening');
+    } finally {
+      session.destroy();
+      viewport.remove();
+    }
   });
 });
