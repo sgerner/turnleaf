@@ -224,7 +224,7 @@ describe('Library filter preference persistence', () => {
         onModeChange: vi.fn(),
         onApiKeyChange: vi.fn(),
         onServerDeleted: vi.fn(),
-        onChangeServerAddress: vi.fn(),
+        onServerChange: vi.fn(),
       },
     });
     await vi.waitFor(() => {
@@ -663,8 +663,29 @@ describe('Library filter preference persistence', () => {
           ),
         );
       }
-      if (url.includes('/api/Image/series-cover')) {
-        return Promise.resolve(new Response(new Blob(['cover']), { status: 200 }));
+      if (url.includes('/api/Image/')) {
+        return Promise.resolve(
+          new Response(new Blob(['cover'], { type: 'image/png' }), {
+            status: 200,
+            headers: { 'Content-Type': 'image/png' },
+          }),
+        );
+      }
+      if (url.includes('/api/Account')) {
+        return Promise.resolve(
+          new Response(JSON.stringify({ id: 1, username: 'reader' }), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          }),
+        );
+      }
+      if (url.includes('/api/Library') || url.includes('/api/Plugin/libraries')) {
+        return Promise.resolve(
+          new Response(JSON.stringify([{ id: 1, name: 'Books', type: 2 }]), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          }),
+        );
       }
       return Promise.reject(new Error(`Unexpected URL: ${url}`));
     });
@@ -686,7 +707,7 @@ describe('Library filter preference persistence', () => {
           onModeChange: vi.fn(),
           onApiKeyChange: vi.fn(),
           onServerDeleted: vi.fn(),
-          onChangeServerAddress: vi.fn(),
+          onServerChange: vi.fn(),
         },
       });
 

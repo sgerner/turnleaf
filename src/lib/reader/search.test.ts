@@ -262,7 +262,9 @@ describe('reader search helpers', () => {
     try {
       const internalBook = (session as unknown as { book: Record<string, unknown> }).book;
       internalBook.load = vi.fn(async () => firstDoc);
+      const existingSpineHooks = (internalBook.spine as { hooks?: unknown } | undefined)?.hooks;
       internalBook.spine = {
+        hooks: existingSpineHooks,
         each: (visit: (section: unknown) => void) => {
           visit(firstSection);
           visit(secondSection);
