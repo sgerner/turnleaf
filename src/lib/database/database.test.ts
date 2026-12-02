@@ -27,6 +27,8 @@ import {
   type BookRecord,
 } from './database';
 import { BOOT_THEME_STORAGE_KEY, themeTokens } from '../themes/themes';
+import { mapSeriesToBooks } from '../kavita/mapper';
+import { normalizeSeriesDetail, normalizeSeriesPage } from '../kavita/normalization';
 import { createTestBook, testServer } from './fixtures/test-records';
 
 const BROWSER_STORAGE_KEY = 'turnleaf_browser_database_v1';
@@ -1737,4 +1739,350 @@ it('disqualifies title fallback for conflicting chapter numbers, redirects stale
 
   await removeDownload('primary:99:900');
   expect((await getBooks('primary')).some((b) => b.id === 'primary:99:900')).toBe(false);
+});
+
+it.each(['America/Los_Angeles', 'Asia/Tokyo'])(
+  'reconciles browser snapshots and remote progress without timezone skew in %s',
+  async (timeZone) => {
+    const previousTz = process.env.TZ;
+    process.env.TZ = timeZone;
+    try {
+      const storage = new MemoryStorage();
+      Object.defineProperty(window, 'localStorage', {
+        configurable: true,
+        value: storage,
+      });
+
+      const legacyUnread: BookRecord = {
+        ...existingBook,
+        id: 'server:1:11',
+        chapterId: 11,
+        title: 'Unread Sibling',
+        pagesRead: 0,
+        lastReadAt: '0001-01-01T00:00:00',
+      };
+      storage.setItem(
+        BROWSER_STORAGE_KEY,
+        JSON.stringify({
+          serverConfig: { id: 'server' },
+          books: [
+            { ...existingBook, pagesRead: 25, lastReadAt: '2026-09-07T10:00:00.1234567' },
+            legacyUnread,
+          ],
+          readingState: {
+            [existingBook.id]: {
+              cfi: '',
+              xpath: '/old',
+              percentage: 0.25,
+              localUpdatedAt: '2026-09-07T09:59:00.000Z',
+              syncedLocalUpdatedAt: '2026-09-07T09:59:00.000Z',
+              serverUpdatedAt: '2026-09-07T10:00:00',
+              pendingSync: false,
+              syncRevision: 1,
+            },
+            [legacyUnread.id]: {
+              cfi: '',
+              xpath: null,
+              percentage: 0,
+              localUpdatedAt: '2026-09-07T09:00:00.000Z',
+              syncedLocalUpdatedAt: '2026-09-07T09:00:00.000Z',
+              serverUpdatedAt: '0001-01-01T00:00:00',
+              pendingSync: false,
+              syncRevision: 1,
+            },
+          },
+          syncQueue: {},
+          preferences: {},
+        }),
+      );
+
+      await expect(getBooks('server')).resolves.toMatchObject([
+        { id: existingBook.id, lastReadAt: '2026-09-07T10:00:00.123Z' },
+        { id: legacyUnread.id, lastReadAt: null },
+      ]);
+      await expect(getReadingState(existingBook.id)).resolves.toMatchObject({
+        serverUpdatedAt: '2026-09-07T10:00:00.000Z',
+      });
+      await expect(getReadingState(legacyUnread.id)).resolves.toMatchObject({
+        serverUpdatedAt: null,
+      });
+
+      // Snapshot started BEFORE serverUpdatedAt (10:00:00Z): in-flight progress must be preserved even in UTC+9.
+      await reconcileBooks(
+        'server',
+        [
+          {
+            ...existingBook,
+            pagesRead: 5,
+            lastReadAt: '2026-09-07T08:00:00',
+          },
+        ],
+        { preserveMissing: true, snapshotStartedAt: '2026-09-07T09:59:30.000Z' },
+      );
+      expect((await getBooks('server')).find((b) => b.id === existingBook.id)).toMatchObject({
+        pagesRead: 25,
+        lastReadAt: '2026-09-07T10:00:00.123Z',
+      });
+
+      // Snapshot started AFTER serverUpdatedAt (10:00:00Z): newer catalog progress must apply even in UTC-8.
+      await reconcileBooks(
+        'server',
+        [
+          {
+            ...existingBook,
+            pagesRead: 60,
+            lastReadAt: '2026-09-07T11:30:00.7654321',
+          },
+        ],
+        { preserveMissing: true, snapshotStartedAt: '2026-09-07T10:05:00.000Z' },
+      );
+      expect((await getBooks('server')).find((b) => b.id === existingBook.id)).toMatchObject({
+        pagesRead: 60,
+        lastReadAt: '2026-09-07T11:30:00.765Z',
+      });
+
+      const currentState = await getReadingState(existingBook.id);
+      await expect(
+        saveRemoteProgress(
+          existingBook,
+          {
+            libraryId: 1,
+            seriesId: 1,
+            volumeId: 10,
+            chapterId: 10,
+            pageNum: 72,
+            bookScrollId: '/remote/72',
+            lastModifiedUtc: '2026-09-07T12:15:00.6543210',
+          },
+          currentState,
+        ),
+      ).resolves.toBe(true);
+      await expect(getReadingState(existingBook.id)).resolves.toMatchObject({
+        serverUpdatedAt: '2026-09-07T12:15:00.654Z',
+      });
+      expect((await getBooks('server')).find((b) => b.id === existingBook.id)).toMatchObject({
+        pagesRead: 72,
+        lastReadAt: '2026-09-07T12:15:00.654Z',
+      });
+
+      // Unread remote progress with sentinel timestamp clears lastReadAt to null while setting serverUpdatedAt to now.
+      await saveLocalProgress(legacyUnread, 'local-cfi', '/local/10', 0.1);
+      const pendingState = await getReadingState(legacyUnread.id);
+      await expect(
+        acceptRemoteProgress(
+          legacyUnread,
+          {
+            libraryId: 1,
+            seriesId: 1,
+            volumeId: 10,
+            chapterId: 11,
+            pageNum: 0,
+            bookScrollId: null,
+            lastModifiedUtc: '0001-01-01T00:00:00',
+          },
+          pendingState!.syncRevision!,
+          pendingState!.localUpdatedAt,
+        ),
+      ).resolves.toBe(true);
+      const resetState = await getReadingState(legacyUnread.id);
+      expect(resetState?.serverUpdatedAt).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/);
+      expect((await getBooks('server')).find((b) => b.id === legacyUnread.id)).toMatchObject({
+        pagesRead: 0,
+        lastReadAt: null,
+      });
+
+      // Lineage remap with incoming 0001-01-01 sentinel preserves existing progress and normalized read date.
+      const remapped = await reconcileBooks('server', [
+        {
+          ...existingBook,
+          id: 'server:1:100',
+          chapterId: 100,
+          pagesRead: 0,
+          lastReadAt: '0001-01-01T00:00:00',
+        },
+        legacyUnread,
+      ]);
+      expect(remapped).toEqual(new Map([[existingBook.id, 'server:1:100']]));
+      expect((await getBooks('server')).find((b) => b.id === 'server:1:100')).toMatchObject({
+        pagesRead: 72,
+        lastReadAt: '2026-09-07T12:15:00.654Z',
+      });
+
+      // End-to-end API parsing + reconciliation: preserve leap dates and explicit offsets,
+      // reject February 30 without rolling forward or wiping prior read dates, and honor unread sentinels.
+      const [apiSeries] = normalizeSeriesPage([{ id: 42, libraryId: 1, format: 3, pages: 120 }]);
+      const initialMapped = mapSeriesToBooks(
+        'server',
+        apiSeries!,
+        normalizeSeriesDetail({
+          chapters: [
+            {
+              id: 201,
+              volumeId: 42,
+              pages: 120,
+              pagesRead: 30,
+              lastReadingProgressUtc: '2024-02-29T14:30:00.1234567',
+              files: [{ id: 201, format: 3, bytes: 2048 }],
+            },
+            {
+              id: 202,
+              volumeId: 42,
+              pages: 120,
+              pagesRead: 40,
+              lastReadingProgressUtc: '2024-03-01T01:45:00+02:00',
+              files: [{ id: 202, format: 3, bytes: 2048 }],
+            },
+            {
+              id: 203,
+              volumeId: 42,
+              pages: 120,
+              pagesRead: 12,
+              lastReadingProgressUtc: '2026-02-30T10:00:00Z',
+              files: [{ id: 203, format: 3, bytes: 2048 }],
+            },
+          ],
+        }),
+      );
+      await reconcileBooks('server', initialMapped);
+      await expect(getBookById('server:42:201')).resolves.toMatchObject({
+        pagesRead: 30,
+        lastReadAt: '2024-02-29T14:30:00.123Z',
+      });
+      await expect(getBookById('server:42:202')).resolves.toMatchObject({
+        pagesRead: 40,
+        lastReadAt: '2024-02-29T23:45:00.000Z',
+      });
+      await expect(getBookById('server:42:203')).resolves.toMatchObject({
+        pagesRead: 12,
+        lastReadAt: null,
+      });
+
+      // Follow-up refresh: chapter 201 gets malformed Feb 30 (preserves leap-day lastReadAt via remoteReadDateKnown=false),
+      // while chapter 202 gets Kavita unread sentinel 0001-01-01 (clears lastReadAt to null).
+      const followupMapped = mapSeriesToBooks(
+        'server',
+        apiSeries!,
+        normalizeSeriesDetail({
+          chapters: [
+            {
+              id: 201,
+              volumeId: 42,
+              pages: 120,
+              pagesRead: 35,
+              lastReadingProgressUtc: '2026-02-30T10:00:00',
+              files: [{ id: 201, format: 3, bytes: 2048 }],
+            },
+            {
+              id: 202,
+              volumeId: 42,
+              pages: 120,
+              pagesRead: 0,
+              lastReadingProgressUtc: '0001-01-01T00:00:00',
+              files: [{ id: 202, format: 3, bytes: 2048 }],
+            },
+          ],
+        }),
+      );
+      await reconcileBooks('server', followupMapped);
+      await expect(getBookById('server:42:201')).resolves.toMatchObject({
+        pagesRead: 35,
+        lastReadAt: '2024-02-29T14:30:00.123Z',
+      });
+      await expect(getBookById('server:42:202')).resolves.toMatchObject({
+        pagesRead: 0,
+        lastReadAt: null,
+      });
+    } finally {
+      if (previousTz === undefined) delete process.env.TZ;
+      else process.env.TZ = previousTz;
+    }
+  },
+);
+
+it('purges replaced-server books, reading state, queued progress, and reader preferences when rotating server id and removing the old server', async () => {
+  const storage = new MemoryStorage();
+  Object.defineProperty(window, 'localStorage', {
+    configurable: true,
+    value: storage,
+  });
+  const initialServer = {
+    ...testServer,
+    id: 'primary',
+    baseUrl: 'https://old.example.com',
+    credentialRef: 'server_primary_api_key',
+    kavitaVersion: '0.8.4',
+    lastConnectedAt: '2026-09-07T00:00:00.000Z',
+  };
+  const oldServerBook: BookRecord = {
+    ...existingBook,
+    id: 'primary:1:10',
+    serverId: 'primary',
+  };
+  await saveServer(initialServer);
+  await setPreferences(
+    new Map([
+      ['uiTheme', 'eink'],
+      ['readerBookmarks:primary:1:10', '[{"cfi":"epubcfi(/6/2)"}]'],
+      ['readerAnnotations:primary:1:10', '[{"id":"a1"}]'],
+      ['readerHistory:primary:1:10', '["epubcfi(/6/2)"]'],
+    ]),
+  );
+  await reconcileBooks('primary', [oldServerBook]);
+  await saveLocalProgress(oldServerBook, 'epubcfi(/6/4!/4/2)', '//body/p[4]', 0.5, 1);
+
+  expect((await getPendingSync('primary')).length).toBe(1);
+  expect(await getReadingState('primary:1:10')).not.toBeNull();
+
+  const setItemSpy = vi.spyOn(storage, 'setItem');
+  const rotatedServer = {
+    ...initialServer,
+    id: 'server_rotated',
+    baseUrl: 'https://new.example.com',
+    credentialRef: 'server_rotated_api_key',
+  };
+  await saveServer(rotatedServer, {
+    staleCredentialRefs: ['server_primary_api_key', 'server_rotated_api_key'],
+    replaceServerId: 'primary',
+  });
+
+  // Browser rotation commits serverConfig, durable staleCredentialRefs, and old-server purge in a single storage write
+  expect(setItemSpy).toHaveBeenCalledTimes(1);
+  await expect(getServer()).resolves.toEqual(rotatedServer);
+  await expect(getBooks('primary')).resolves.toEqual([]);
+  await expect(getBooks('server_rotated')).resolves.toEqual([]);
+  await expect(getPendingSync('primary')).resolves.toEqual([]);
+  await expect(getPendingSync('server_rotated')).resolves.toEqual([]);
+  await expect(getReadingState('primary:1:10')).resolves.toBeNull();
+  const prefs = await getPreferences([
+    'uiTheme',
+    'staleCredentialRefs',
+    'readerBookmarks:primary:1:10',
+    'readerAnnotations:primary:1:10',
+    'readerHistory:primary:1:10',
+  ]);
+  expect(prefs.get('uiTheme')).toBe('eink');
+  expect(prefs.get('staleCredentialRefs')).toBe(JSON.stringify(['server_primary_api_key']));
+  expect(prefs.has('readerBookmarks:primary:1:10')).toBe(false);
+  expect(prefs.has('readerAnnotations:primary:1:10')).toBe(false);
+  expect(prefs.has('readerHistory:primary:1:10')).toBe(false);
+
+  // Persist pendingServerIdentityGate atomically with server_config, then clear on removeServer
+  await saveServer(rotatedServer, {
+    serverIdentityBinding: '{"serverId":"server_rotated","accountKey":"1:reader"}',
+    pendingIdentityGate: '{"serverId":"server_rotated","expectedAccountKey":"1:reader"}',
+  });
+  const gatedPrefs = await getPreferences(['serverIdentityBinding', 'pendingServerIdentityGate']);
+  expect(gatedPrefs.get('serverIdentityBinding')).toBe(
+    '{"serverId":"server_rotated","accountKey":"1:reader"}',
+  );
+  expect(gatedPrefs.get('pendingServerIdentityGate')).toBe(
+    '{"serverId":"server_rotated","expectedAccountKey":"1:reader"}',
+  );
+
+  await removeServer('server_rotated');
+  const clearedIdentityPrefs = await getPreferences([
+    'serverIdentityBinding',
+    'pendingServerIdentityGate',
+  ]);
+  expect(clearedIdentityPrefs.size).toBe(0);
 });

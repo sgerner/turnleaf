@@ -473,6 +473,7 @@ describe('shared diagnostics across onboarding and startup', () => {
       ),
     ).toBe(false);
 
+    await waitForUi(() => expect(resolveFetch).toBeTypeOf('function'));
     resolveFetch({
       ok: true,
       status: 200,
@@ -666,7 +667,7 @@ describe('shared diagnostics across onboarding and startup', () => {
     });
 
     expect(compactRoot.firstElementChild?.className).toBe(
-      'min-w-0 rounded-xl border border-surface-500/25 p-3 text-left',
+      'min-w-0 rounded-xl border border-[var(--control-border)] p-3 text-left',
     );
 
     const compactButtonsClosed = Array.from(compactRoot.querySelectorAll('button')).map((b) =>

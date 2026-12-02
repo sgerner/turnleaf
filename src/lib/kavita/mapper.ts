@@ -1,4 +1,6 @@
 import type { BookRecord } from '../database/database';
+import { normalizeKavitaUtcTimestamp } from './normalization';
+import { EMPTY_DATE } from './validation';
 import type {
   KavitaChapter,
   KavitaFile,
@@ -6,10 +8,20 @@ import type {
   KavitaSeriesDetail,
   KavitaVolume,
 } from './types';
-import { EMPTY_DATE } from './validation';
 
+const COVER_KEY_PATTERN = /^s(\d+)-v(\d+)-c(\d+)\.([a-z]+)(?:--([a-z0-9]+))?$/;
 const LOOSE_LEAF_SENTINEL_PATTERN = /(?:^|[\s#])-100000(?=$|\s)/;
 const NUMERIC_VOLUME_PATTERN = /^\d+(?:\.\d+)?$/;
+
+export interface ParsedCoverKey {
+  seriesId: number;
+  volumeId: number;
+  chapterId: number;
+  chapterAllowed: boolean;
+  volumeAllowed: boolean;
+  seriesAllowed: boolean;
+  rev: string | null;
+}
 
 interface MappedBookCandidate {
   book: BookRecord;
@@ -50,7 +62,6 @@ export function mapSeriesToBooks(
       epubChaptersPerVolume.set(volume.id, epubCount);
     }
   }
-
   const seen = new Set<number>();
   const candidates: MappedBookCandidate[] = [];
   const appendChapters = (
@@ -72,9 +83,18 @@ export function mapSeriesToBooks(
         nestedVolumeTitle !== undefined ? { ...chapter, volumeTitle: nestedVolumeTitle } : chapter;
       const volume =
         parentVolume ?? (allowVolumeLookup ? volumeById.get(chapter.volumeId) : undefined);
+      const coverVolume = volumeById.get(chapter.volumeId) ?? parentVolume;
       const multiChapterVolume = volume ? (epubChaptersPerVolume.get(volume.id) ?? 0) > 1 : false;
       candidates.push(
-        mapChapterToBook(serverId, series, effectiveChapter, file, volume, multiChapterVolume),
+        mapChapterToBook(
+          serverId,
+          series,
+          effectiveChapter,
+          file,
+          volume,
+          multiChapterVolume,
+          coverVolume,
+        ),
       );
     }
   };
@@ -110,6 +130,7 @@ function mapChapterToBook(
   file: KavitaFile,
   volume?: KavitaVolume,
   multiChapterVolume = false,
+  coverVolume: KavitaVolume | undefined = volume,
 ): MappedBookCandidate {
   const chapterKey = extractChapterKey(chapter);
   const writers = chapter.writers;
@@ -140,6 +161,7 @@ function mapChapterToBook(
     author,
     series: bookSeries,
     descriptionHtml: chapter.summary || null,
+    coverKey: computeCoverKey(series, chapter, coverVolume),
     format: 'epub',
     pages: chapter.pages || series.pages,
     pagesRead: chapter.pagesRead ?? 0,
@@ -152,7 +174,14 @@ function mapChapterToBook(
     remoteAvailable: true,
   };
   if (chapterKey) book.chapterKey = chapterKey;
-  if (typeof series.hasCoverImage === 'boolean') book.hasCoverImage = series.hasCoverImage;
+  if (typeof series.hasCoverImage === 'boolean') {
+    const hasSubCover =
+      chapter.hasCoverImage === true ||
+      Boolean(chapter.coverImage?.trim()) ||
+      coverVolume?.hasCoverImage === true ||
+      Boolean(coverVolume?.coverImage?.trim());
+    book.hasCoverImage = series.hasCoverImage || hasSubCover;
+  }
   if (chapter.pagesRead === undefined) book.remoteProgressKnown = false;
   if (!chapter.lastReadingProgressUtc) book.remoteReadDateKnown = false;
   return {
@@ -213,6 +242,119 @@ function resolveVolumeLabel(
   return undefined;
 }
 
+export function computeCoverKey(
+  series: KavitaSeries,
+  chapter: KavitaChapter,
+  volume?: KavitaVolume,
+): string {
+  const chapterAllowed = chapter.id > 0 && chapter.hasCoverImage !== false;
+  const volumeAllowed = chapter.volumeId > 0 && volume?.hasCoverImage !== false;
+  const seriesAllowed = series.id > 0 && series.hasCoverImage !== false;
+  const scopes =
+    `${chapterAllowed ? 'c' : ''}${volumeAllowed ? 'v' : ''}${seriesAllowed ? 's' : ''}` || 'none';
+
+  const metadataParts = [
+    optionalFlagToken(chapter.hasCoverImage),
+    optionalFlagToken(chapter.coverImageLocked),
+    coverTextToken(chapter.coverImage),
+    coverDateToken(chapter.lastModifiedUtc),
+    coverDateToken(chapter.lastFolderScanned),
+    optionalFlagToken(volume?.hasCoverImage),
+    optionalFlagToken(volume?.coverImageLocked),
+    coverTextToken(volume?.coverImage),
+    coverDateToken(volume?.lastModifiedUtc),
+    coverDateToken(volume?.lastFolderScanned),
+    optionalFlagToken(series.hasCoverImage),
+    optionalFlagToken(series.coverImageLocked),
+    coverTextToken(series.coverImage),
+    coverDateToken(series.lastModifiedUtc),
+    coverDateToken(series.lastFolderScanned),
+  ];
+  const base = `s${series.id}-v${chapter.volumeId}-c${chapter.id}.${scopes}`;
+  if (!metadataParts.some((part) => part.length > 0)) return base;
+  return `${base}--${hashCoverRevision(metadataParts.join('\u001f'))}`;
+}
+
+export function parseCoverKey(coverKey: string): ParsedCoverKey | null {
+  const match = COVER_KEY_PATTERN.exec(coverKey);
+  if (!match) return null;
+  const seriesId = Number(match[1]);
+  const volumeId = Number(match[2]);
+  const chapterId = Number(match[3]);
+  if (
+    !Number.isSafeInteger(seriesId) ||
+    !Number.isSafeInteger(volumeId) ||
+    !Number.isSafeInteger(chapterId)
+  ) {
+    return null;
+  }
+  const scopes = match[4]!;
+  const none = scopes === 'none';
+  return {
+    seriesId,
+    volumeId,
+    chapterId,
+    chapterAllowed: !none && scopes.includes('c') && chapterId > 0,
+    volumeAllowed: !none && scopes.includes('v') && volumeId > 0,
+    seriesAllowed: !none && scopes.includes('s') && seriesId > 0,
+    rev: match[5] ?? null,
+  };
+}
+
+export function coverSlotKey(coverKey: string): string {
+  const trimmed = coverKey.trim();
+  if (!trimmed) return '';
+  const parsed = parseCoverKey(trimmed);
+  if (parsed) {
+    return `s${parsed.seriesId}-v${parsed.volumeId}-c${parsed.chapterId}`;
+  }
+  const separatorMatch = /^(.*?)(?:--|:|@)(.+)$/.exec(trimmed);
+  if (separatorMatch?.[1] && separatorMatch[2]) {
+    return separatorMatch[1].trim() || trimmed;
+  }
+  return trimmed;
+}
+
+export function bookCoverKey(
+  book: Pick<BookRecord, 'seriesId' | 'volumeId' | 'chapterId' | 'coverKey' | 'hasCoverImage'>,
+): string | null {
+  if (book.hasCoverImage === false) return null;
+  if (book.coverKey) {
+    const parsed = parseCoverKey(book.coverKey);
+    if (parsed && !parsed.chapterAllowed && !parsed.volumeAllowed && !parsed.seriesAllowed) {
+      return null;
+    }
+    return book.coverKey;
+  }
+  const chapterAllowed = book.chapterId > 0;
+  const volumeAllowed = book.volumeId > 0;
+  const seriesAllowed = book.seriesId > 0;
+  if (!chapterAllowed && !volumeAllowed && !seriesAllowed) return null;
+  const scopes = `${chapterAllowed ? 'c' : ''}${volumeAllowed ? 'v' : ''}${seriesAllowed ? 's' : ''}`;
+  return `s${book.seriesId}-v${book.volumeId}-c${book.chapterId}.${scopes}`;
+}
+
+function optionalFlagToken(value: boolean | null | undefined): string {
+  return typeof value === 'boolean' ? (value ? '1' : '0') : '';
+}
+
+function coverTextToken(value: string | null | undefined): string {
+  return typeof value === 'string' ? value.trim() : '';
+}
+
+function coverDateToken(value: string | null | undefined): string {
+  return !value || value.startsWith(EMPTY_DATE) ? '' : value;
+}
+
+function hashCoverRevision(input: string): string {
+  let hash = 0xcbf29ce484222325n;
+  for (let index = 0; index < input.length; index += 1) {
+    hash ^= BigInt(input.charCodeAt(index));
+    hash = (hash * 0x100000001b3n) & 0xffffffffffffffffn;
+  }
+  return hash.toString(36);
+}
+
 function extractChapterKey(chapter: KavitaChapter): string | null {
   const isbn = chapter.isbn?.replace(/[\s-]+/g, '').toLowerCase();
   if (isbn) return `isbn:${isbn}`;
@@ -233,8 +375,7 @@ function extractChapterKey(chapter: KavitaChapter): string | null {
 }
 
 function lastReadAt(chapter: KavitaChapter): string | null {
-  const value = chapter.lastReadingProgressUtc;
-  return !value || value.startsWith(EMPTY_DATE) ? null : value;
+  return normalizeKavitaUtcTimestamp(chapter.lastReadingProgressUtc);
 }
 
 function isEpubFile(file: KavitaFile): boolean {
