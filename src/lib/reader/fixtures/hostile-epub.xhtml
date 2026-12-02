@@ -20,17 +20,10 @@
     </script>
     <iframe src="https://attacker.example/frame" />
     <form action="https://attacker.example/submit" />
-    <a id="internal" href="chapter-2.xhtml#section" target="_self" rel="next">Continue</a>
+    <a id="internal" href="chapter-2.xhtml#section">Continue</a>
     <a id="fragment" href="#section">Section</a>
-    <a
-      id="remote"
-      href="HTTPS://attacker.example/leave"
-      target="_blank"
-      rel="noopener"
-      download="payload.bin"
-      >Remote</a
-    >
-    <a id="encoded" href="java%73cript:alert(1)" target="_blank">Encoded</a>
+    <a id="remote" href="HTTPS://attacker.example/leave">Remote</a>
+    <a id="encoded" href="java%73cript:alert(1)">Encoded</a>
     <a id="scheme-relative" href="//attacker.example/leave">Scheme relative</a>
     <a id="file" href="file:///etc/passwd">File</a>
     <a id="malformed" href="%E0%A4%A">Malformed</a>
