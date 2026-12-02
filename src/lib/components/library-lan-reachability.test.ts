@@ -548,6 +548,11 @@ async function startKavitaFixture(
           .writeHead(200, { 'Content-Type': 'application/json' })
           .end(JSON.stringify([{ id: 1, name: 'Home LAN Books', type: 2 }]));
         return;
+      case '/api/Account/refresh-account':
+        response
+          .writeHead(200, { 'Content-Type': 'application/json' })
+          .end(JSON.stringify({ id: 1, username: 'reader' }));
+        return;
       case '/api/Series/v2':
         response.writeHead(200, { 'Content-Type': 'application/json' }).end(
           JSON.stringify(
@@ -825,7 +830,7 @@ describe('LAN transport and Kavita reachability component journeys', () => {
           latestApiKey = next;
         },
         onServerDeleted: vi.fn(),
-        onChangeServerAddress: vi.fn(),
+        onServerChange: vi.fn(),
       },
     });
 
@@ -997,7 +1002,7 @@ describe('LAN transport and Kavita reachability component journeys', () => {
         onModeChange: vi.fn(),
         onApiKeyChange: vi.fn(),
         onServerDeleted: vi.fn(),
-        onChangeServerAddress: vi.fn(),
+        onServerChange: vi.fn(),
       },
     });
 
@@ -1129,7 +1134,7 @@ describe('LAN transport and Kavita reachability component journeys', () => {
         onModeChange: vi.fn(),
         onApiKeyChange: vi.fn(),
         onServerDeleted: vi.fn(),
-        onChangeServerAddress: vi.fn(),
+        onServerChange: vi.fn(),
       },
     });
 
@@ -1216,7 +1221,7 @@ describe('LAN transport and Kavita reachability component journeys', () => {
         onModeChange: vi.fn(),
         onApiKeyChange: vi.fn(),
         onServerDeleted: vi.fn(),
-        onChangeServerAddress: vi.fn(),
+        onServerChange: vi.fn(),
       },
     });
 
@@ -1282,7 +1287,7 @@ describe('LAN transport and Kavita reachability component journeys', () => {
         onModeChange: vi.fn(),
         onApiKeyChange: vi.fn(),
         onServerDeleted: vi.fn(),
-        onChangeServerAddress: vi.fn(),
+        onServerChange: vi.fn(),
       },
     });
 
@@ -1387,7 +1392,7 @@ describe('LAN transport and Kavita reachability component journeys', () => {
         onModeChange: vi.fn(),
         onApiKeyChange: vi.fn(),
         onServerDeleted: vi.fn(),
-        onChangeServerAddress: vi.fn(),
+        onServerChange: vi.fn(),
       },
     });
 
@@ -1611,7 +1616,7 @@ describe('LAN transport and Kavita reachability component journeys', () => {
         onModeChange: vi.fn(),
         onApiKeyChange: vi.fn(),
         onServerDeleted: vi.fn(),
-        onChangeServerAddress: vi.fn(),
+        onServerChange: vi.fn(),
       },
     });
 
@@ -1855,7 +1860,7 @@ describe('LAN transport and Kavita reachability component journeys', () => {
         onModeChange: vi.fn(),
         onApiKeyChange: vi.fn(),
         onServerDeleted: vi.fn(),
-        onChangeServerAddress: vi.fn(),
+        onServerChange: vi.fn(),
       },
     });
 
@@ -2045,7 +2050,7 @@ describe('LAN transport and Kavita reachability component journeys', () => {
         onModeChange: vi.fn(),
         onApiKeyChange: vi.fn(),
         onServerDeleted: vi.fn(),
-        onChangeServerAddress: vi.fn(),
+        onServerChange: vi.fn(),
       },
     });
 
@@ -2316,7 +2321,7 @@ describe('LAN transport and Kavita reachability component journeys', () => {
           onModeChange: vi.fn(),
           onApiKeyChange: vi.fn(),
           onServerDeleted: vi.fn(),
-          onChangeServerAddress: vi.fn(),
+          onServerChange: vi.fn(),
         },
       });
 

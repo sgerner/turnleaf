@@ -17,6 +17,7 @@ export const en = {
   'app.startupErrorTitle': 'Unable to open Turnleaf',
   'app.updateAvailable': 'Update available',
   'app.updateFoundAtStartup': 'A newer GitHub release was found at startup.',
+  'app.updateFoundManual': 'A newer GitHub release is available.',
   'app.downloadApk': 'Download APK',
   'app.releaseNotes': 'Release notes',
   'app.enterAuthKey': 'Enter auth key',
@@ -72,6 +73,8 @@ export const en = {
   'onboarding.error.missingAuthKey': 'Enter a Kavita auth key.',
   'onboarding.error.noBookLibraries':
     'This account has no book or light novel libraries. Other media types are not supported.',
+  'onboarding.error.apiNotFound404':
+    'Kavita API was not found at this address (404). Check the server address or reverse-proxy subpath, or paste your Kavita OPDS URL.',
   'onboarding.error.reconnectSaveFailed':
     'The new address tested successfully, but local setup could not be saved. The saved connection and auth key were left in place; retry reconnect.',
   'onboarding.error.reconnectCleanupFailed':
@@ -261,6 +264,8 @@ export const en = {
     'Could not clear all local book files: {detail}. Try again.',
   'library.msg.coverCacheCleared': 'Cover cache cleared.',
   'library.msg.apiKeyUpdated': 'API key updated.',
+  'library.msg.serverAddressUpdated': 'Server address updated.',
+  'library.msg.previousAuthKeyRemoved': 'Previous auth key removed from this device.',
   'library.msg.serverRemoved': 'Server removed. Add it again to browse the library.',
 
   // Book actions modal
@@ -319,6 +324,9 @@ export const en = {
   'settings.serverLabel': 'Server',
   'settings.addressLabel': 'Address',
   'settings.changeServerAddress': 'Change server address',
+  'settings.changeAddressHelp':
+    'Use this only when the new address reaches the same Kavita server and libraries. Leave Replace API key blank to keep your current key, or paste a Kavita OPDS URL.',
+  'settings.saveAddress': 'Save address',
   'settings.plainHttpWarning':
     'Plain HTTP is enabled. Anyone on this network may be able to observe your reading traffic and Kavita auth key. HTTPS is strongly recommended.',
   'settings.replaceApiKey': 'Replace API key',
@@ -330,7 +338,18 @@ export const en = {
     'No network connection. Connect to Kavita to update the API key.',
   'settings.error.noBookLibraries':
     'This account has no book or light novel libraries. Only EPUB books are supported.',
+  'settings.error.updateAddressFailed': 'Turnleaf could not update the server address.',
   'settings.error.updateApiKeyFailed': 'Turnleaf could not update the API key.',
+  'settings.warning.staleCredentialCleanup':
+    'Server address updated, but the previous auth key could not be removed from this device. Retry cleanup to remove it.',
+  'settings.warning.staleCredentialPersistFailed':
+    'Server address updated, but the previous auth key could not be removed or recorded for later cleanup. Retry cleanup before closing Turnleaf.',
+  'settings.warning.staleCredentialRetryFailed':
+    'Turnleaf still could not remove the previous auth key from this device. Retry cleanup again later.',
+  'settings.warning.staleCredentialRetryPersistFailed':
+    'Turnleaf still could not remove the previous auth key or save local cleanup status. Retry cleanup before closing Turnleaf.',
+  'settings.warning.staleCredentialStatusPersistFailed':
+    'Previous auth key was removed, but local cleanup status could not be saved. Retry cleanup to clear this warning.',
   'settings.deleteServer': 'Delete server',
   'settings.storageTitle': 'Storage and maintenance',
   'settings.storageDescription':
@@ -338,6 +357,13 @@ export const en = {
   'settings.clearCoverCache': 'Clear cover cache',
   'settings.removeAllDownloads': 'Remove all downloaded books',
   'settings.downloadedStorage': 'Downloaded storage',
+  'settings.updatesTitle': 'App updates',
+  'settings.updatesDescription':
+    'Installed version: {version}. Check GitHub Releases for a newer signed Android APK.',
+  'settings.checkForUpdates': 'Check for updates',
+  'settings.checkingForUpdates': 'Checking for updates…',
+  'settings.noUpdatesFound': 'No newer release was found for Turnleaf {version}.',
+  'settings.updatesOffline': 'Connect to the internet to check for updates.',
   'settings.deleteServerConfirmTitle': 'Delete this server?',
   'settings.deleteServerConfirmBody':
     'This removes the server connection, downloaded books, cached covers, and local progress from this device.',

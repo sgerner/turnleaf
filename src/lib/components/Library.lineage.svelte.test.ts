@@ -3,7 +3,6 @@
 import { flushSync, mount, unmount } from 'svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { BookRecord, ServerConfig } from '../database/database';
-import type * as NativeDownloadModule from '../downloads/native-download';
 import type * as ThemesModule from '../themes/themes';
 
 const events = vi.hoisted(() => [] as string[]);
@@ -96,26 +95,24 @@ vi.mock('../themes/themes', async (importOriginal) => {
   };
 });
 
-vi.mock('../downloads/native-download', async (importOriginal) => {
-  const actual = await importOriginal<typeof NativeDownloadModule>();
-  return {
-    EPUB_DOWNLOAD_ENDPOINT: '/api/Download/download-chapter',
-    EpubTransferError: class extends Error {
-      status?: number;
-      connectionFailed = false;
-    },
-    bookDownloadPath: (bookId: string) => `books/${bookId.replaceAll(':', '-')}.epub`,
-    cacheCover: vi.fn(async () => 'blob:cover'),
-    clearCoverCache: vi.fn(async () => undefined),
-    clearDownloadedBooks: vi.fn(async () => undefined),
-    cleanupInterruptedEpubDownloads: vi.fn(async () => undefined),
-    deleteDownloadedEpub: (...args: unknown[]) => mocks.deleteDownloadedEpub(...(args as [])),
-    downloadEpub: (...args: unknown[]) => mocks.downloadEpub(...(args as [])),
-    listDownloadedEpubs: vi.fn(async () => null),
-    resolveCoverCacheKey: actual.resolveCoverCacheKey,
-    verifyDownloadedEpub: vi.fn(async () => ({ webViewUrl: 'blob:epub', size: 153_600 })),
-  };
-});
+vi.mock('../downloads/native-download', () => ({
+  EPUB_DOWNLOAD_ENDPOINT: '/api/Download/download-chapter',
+  EpubTransferError: class extends Error {
+    status?: number;
+    connectionFailed = false;
+  },
+  bookDownloadPath: (bookId: string) => `books/${bookId.replaceAll(':', '-')}.epub`,
+  isServerBookDownloadPath: (path: string, serverId: string) =>
+    path.startsWith(`books/${serverId.replaceAll(':', '-')}-`),
+  cacheCover: vi.fn(async () => 'blob:cover'),
+  clearCoverCache: vi.fn(async () => undefined),
+  clearDownloadedBooks: vi.fn(async () => undefined),
+  cleanupInterruptedEpubDownloads: vi.fn(async () => undefined),
+  deleteDownloadedEpub: (...args: unknown[]) => mocks.deleteDownloadedEpub(...(args as [])),
+  downloadEpub: (...args: unknown[]) => mocks.downloadEpub(...(args as [])),
+  listDownloadedEpubs: vi.fn(async () => null),
+  verifyDownloadedEpub: vi.fn(async () => ({ webViewUrl: 'blob:epub', size: 153_600 })),
+}));
 
 vi.mock('../kavita/client', () => ({
   KavitaError: class extends Error {
@@ -333,8 +330,8 @@ describe('Library and Reader lineage UX', () => {
         onThemeChange: () => undefined,
         onModeChange: () => undefined,
         onApiKeyChange: () => undefined,
+        onServerChange: () => undefined,
         onServerDeleted: () => undefined,
-        onChangeServerAddress: () => undefined,
       },
     });
     await settle();
@@ -400,8 +397,8 @@ describe('Library and Reader lineage UX', () => {
         onThemeChange: () => undefined,
         onModeChange: () => undefined,
         onApiKeyChange: () => undefined,
+        onServerChange: () => undefined,
         onServerDeleted: () => undefined,
-        onChangeServerAddress: () => undefined,
       },
     });
     await settle();
@@ -498,8 +495,8 @@ describe('Library and Reader lineage UX', () => {
         onThemeChange: () => undefined,
         onModeChange: () => undefined,
         onApiKeyChange: () => undefined,
+        onServerChange: () => undefined,
         onServerDeleted: () => undefined,
-        onChangeServerAddress: () => undefined,
       },
     });
     await settle();
@@ -548,8 +545,8 @@ describe('Library and Reader lineage UX', () => {
         onThemeChange: () => undefined,
         onModeChange: () => undefined,
         onApiKeyChange: () => undefined,
+        onServerChange: () => undefined,
         onServerDeleted: () => undefined,
-        onChangeServerAddress: () => undefined,
       },
     });
     await settle();
@@ -594,8 +591,8 @@ describe('Library and Reader lineage UX', () => {
         onThemeChange: () => undefined,
         onModeChange: () => undefined,
         onApiKeyChange: () => undefined,
+        onServerChange: () => undefined,
         onServerDeleted: () => undefined,
-        onChangeServerAddress: () => undefined,
       },
     });
     await settle();
@@ -661,8 +658,8 @@ describe('Library and Reader lineage UX', () => {
         onThemeChange: () => undefined,
         onModeChange: () => undefined,
         onApiKeyChange: () => undefined,
+        onServerChange: () => undefined,
         onServerDeleted: () => undefined,
-        onChangeServerAddress: () => undefined,
       },
     });
     await settle();
@@ -721,8 +718,8 @@ describe('Library and Reader lineage UX', () => {
         onThemeChange: () => undefined,
         onModeChange: () => undefined,
         onApiKeyChange: () => undefined,
+        onServerChange: () => undefined,
         onServerDeleted: () => undefined,
-        onChangeServerAddress: () => undefined,
       },
     });
     await settle();

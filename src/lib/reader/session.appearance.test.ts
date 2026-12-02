@@ -17,6 +17,44 @@ function makeLocation(cfi: string, page = 3, total = 12): Location {
 }
 
 const { mockBook, mockRendition, resetMocks } = vi.hoisted(() => {
+  type HookTask = (...args: unknown[]) => unknown;
+  function createMockSpineContentHook() {
+    const tasks: HookTask[] = [];
+    return {
+      register(...entries: unknown[]) {
+        for (const entry of entries) {
+          if (typeof entry === 'function') tasks.push(entry as HookTask);
+          else if (Array.isArray(entry)) {
+            for (const nested of entry) {
+              if (typeof nested === 'function') tasks.push(nested as HookTask);
+            }
+          }
+        }
+      },
+      deregister(fn: HookTask) {
+        const index = tasks.indexOf(fn);
+        if (index >= 0) tasks.splice(index, 1);
+      },
+      list() {
+        return tasks;
+      },
+      async trigger(...args: unknown[]) {
+        const promises: Promise<unknown>[] = [];
+        for (const task of tasks) {
+          const result = task(...args);
+          if (result && typeof (result as PromiseLike<unknown>).then === 'function') {
+            promises.push(Promise.resolve(result));
+          }
+        }
+        return Promise.all(promises);
+      },
+      clear() {
+        tasks.length = 0;
+        return tasks;
+      },
+    };
+  }
+
   let contentHooks: Array<(contents: Contents) => Promise<void> | void> = [];
   const listeners = new Map<string, Array<(...args: unknown[]) => void>>();
   let loadedContents: Array<{ document: Document }> = [];
@@ -65,15 +103,18 @@ const { mockBook, mockRendition, resetMocks } = vi.hoisted(() => {
     destroy: vi.fn(),
   };
 
+  const spine = {
+    hooks: { content: createMockSpineContentHook() },
+    each: vi.fn((visit: (section: { href: string; index: number }) => void) => {
+      visit({ href: 'chapter-1.xhtml', index: 0 });
+      visit({ href: 'chapter-2.xhtml', index: 1 });
+    }),
+  };
+
   const book = {
     renderTo: vi.fn(() => rendition),
     destroy: vi.fn(),
-    spine: {
-      each: vi.fn((visit: (section: { href: string; index: number }) => void) => {
-        visit({ href: 'chapter-1.xhtml', index: 0 });
-        visit({ href: 'chapter-2.xhtml', index: 1 });
-      }),
-    },
+    spine,
     navigation: { toc: [] },
   };
 
@@ -84,6 +125,7 @@ const { mockBook, mockRendition, resetMocks } = vi.hoisted(() => {
       contentHooks = [];
       listeners.clear();
       loadedContents = [];
+      spine.hooks.content = createMockSpineContentHook();
       rendition.display.mockReset();
       rendition.display.mockImplementation(async () => {});
       rendition.resize.mockReset();

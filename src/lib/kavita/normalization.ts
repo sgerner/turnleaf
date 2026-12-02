@@ -9,7 +9,9 @@ import type {
   KavitaVolume,
 } from './types';
 
-import { EMPTY_DATE, isInteger, isRecord } from './validation';
+import { EMPTY_DATE, isInteger, isRecord, normalizeKavitaUtcTimestamp } from './validation';
+
+export { normalizeKavitaUtcTimestamp };
 
 type Row = Record<string, unknown>;
 type CollectionPath =
@@ -138,6 +140,25 @@ function optionalText(
   return undefined;
 }
 
+const ISO_DATE_PREFIX = /^\d{4}-\d{2}-\d{2}/;
+
+function optionalBoolean(value: unknown): boolean | undefined {
+  return typeof value === 'boolean' ? value : undefined;
+}
+
+function optionalCoverImage(value: unknown): string | undefined {
+  return typeof value === 'string' ? value : undefined;
+}
+
+function optionalDate(value: unknown): string | undefined {
+  return typeof value === 'string' &&
+    value.length > 0 &&
+    ISO_DATE_PREFIX.test(value) &&
+    isValidDateString(value)
+    ? value
+    : undefined;
+}
+
 function nonNegativeNumber(
   value: unknown,
   endpoint: string,
@@ -165,28 +186,16 @@ function nonNegativeNumber(
   return undefined;
 }
 
-const ISO_DATE_PREFIX = /^\d{4}-\d{2}-\d{2}/;
-
-function isValidDateString(value: string): boolean {
+function isSentinelDateString(value: string): boolean {
   return (
     value === EMPTY_DATE ||
     value === EMPTY_DATE_UTC ||
-    (ISO_DATE_PREFIX.test(value) && Number.isFinite(Date.parse(value)))
+    /^0001-01-01(?:[T ]00:00:00(?:\.0{1,9})?(?:Z|[+-]00:?00)?)?$/i.test(value)
   );
 }
 
-function optionalBoolean(value: unknown): boolean | undefined {
-  return typeof value === 'boolean' ? value : undefined;
-}
-
-function optionalCoverImage(value: unknown): string | undefined {
-  return typeof value === 'string' ? value : undefined;
-}
-
-function optionalDate(value: unknown): string | undefined {
-  return typeof value === 'string' && value.length > 0 && isValidDateString(value)
-    ? value
-    : undefined;
+function isValidDateString(value: string): boolean {
+  return isSentinelDateString(value) || normalizeKavitaUtcTimestamp(value) !== null;
 }
 
 function date(
