@@ -7,6 +7,10 @@
 - fix(reader): index visual page order for CFI mapping and drain queued progress writes
 - fix(reader): defer viewport resize across pending page turns
 - fix(reader): optimize pagination hooks, binary-search CFI mapping, and burst turns
+- Guard destructive reading actions with confirmation dialogs
+- perf(library): decouple virtualized resize observers and preserve card heights across width updates
+- test(reader): consolidate resize tests and share session mock harnesses
+- refactor: consolidate reader scroll locking and display helpers
 - refactor(ci): simplify iOS lockfile change detection
 - chore: remove shadowed color-scheme and vintage CSS rules
 - refactor: remove dead column helper and observer field
