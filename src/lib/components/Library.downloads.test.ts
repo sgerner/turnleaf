@@ -5,6 +5,7 @@ import type { DatabaseSync as DatabaseSyncType, SQLInputValue } from 'node:sqlit
 import type { capSQLiteChanges, capSQLiteSet, capTask } from '@capacitor-community/sqlite';
 import { mount, onDestroy, tick, unmount } from 'svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type * as KavitaClientModule from '../kavita/client';
 import type * as SyncModule from '../sync/sync';
 import type * as ThemesModule from '../themes/themes';
 
@@ -261,17 +262,8 @@ vi.mock('../downloads/native-download', () => {
   };
 });
 
-vi.mock('../kavita/client', () => {
-  class KavitaError extends Error {
-    constructor(
-      message: string,
-      readonly kind: 'network' | 'authentication' | 'server' | 'invalid-response',
-      readonly status?: number,
-      readonly transportDenied = false,
-    ) {
-      super(message);
-    }
-  }
+vi.mock('../kavita/client', async (importOriginal) => {
+  const actual = await importOriginal<typeof KavitaClientModule>();
   class KavitaClient {
     constructor(
       readonly baseUrl: string,
@@ -302,7 +294,7 @@ vi.mock('../kavita/client', () => {
       return mocks.saveProgress();
     }
   }
-  return { KavitaClient, KavitaError };
+  return { ...actual, KavitaClient };
 });
 
 vi.mock('../sync/sync', async (importOriginal) => {
