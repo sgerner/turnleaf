@@ -364,6 +364,7 @@ it('queries single books by id and skips redundant server-scoped title sorting',
     title: book.title,
     author: 'Ursula K. Le Guin',
     series: 'Hainish Cycle',
+    cover_path: 's1-v10-c10.cvs--rev1',
     format: book.format,
     pages: book.pages,
     pages_read: 12,
@@ -381,6 +382,8 @@ it('queries single books by id and skips redundant server-scoped title sorting',
   const missingBook = await getBookById('missing', { includeDescription: false });
 
   expect(mocks.db.query.mock.calls[0]?.[0]).not.toContain('ORDER BY title');
+  expect(mocks.db.query.mock.calls[0]?.[0]).toContain('cover_path');
+  expect(mocks.db.query.mock.calls[1]?.[0]).toContain('cover_path');
   expect(mocks.db.query.mock.calls[0]).toEqual([
     expect.stringContaining('FROM books WHERE server_id = ?'),
     [book.serverId],
@@ -392,6 +395,7 @@ it('queries single books by id and skips redundant server-scoped title sorting',
   expect(allBooks).toEqual([singleBook]);
   expect(singleBook).toMatchObject({
     id: book.id,
+    coverKey: 's1-v10-c10.cvs--rev1',
     downloadPath: 'books/server-1-10.epub',
     pagesRead: 12,
     descriptionHtml: null,
