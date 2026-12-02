@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { flushSync, mount, unmount } from 'svelte';
+import { flushSync, mount, tick, unmount } from 'svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ServerConfig } from '../database/database';
 import Onboarding from './Onboarding.svelte';
@@ -114,5 +114,30 @@ describe('Onboarding autocomplete attributes', () => {
       'url',
     );
     expect(doc.getElementById('kavita-auth-key')?.getAttribute('autocomplete')).toBe('off');
+  });
+
+  it('cancels a reconnect address edit with Escape and restores focus to its toggle', async () => {
+    const doc = renderOnboarding({ savedServer });
+    const changeAddressButton = Array.from(doc.querySelectorAll('button')).find(
+      (btn) => btn.textContent?.trim() === 'Change server address',
+    );
+    expect(changeAddressButton).toBeDefined();
+    changeAddressButton?.click();
+    flushSync();
+
+    expect(findLabeledInput(doc, 'New Kavita server address')).not.toBeNull();
+    const event = new KeyboardEvent('keydown', {
+      key: 'Escape',
+      bubbles: true,
+      cancelable: true,
+    });
+    window.dispatchEvent(event);
+    flushSync();
+    await tick();
+
+    expect(event.defaultPrevented).toBe(true);
+    expect(findLabeledInput(doc, 'New Kavita server address')).toBeNull();
+    expect(changeAddressButton?.textContent?.trim()).toBe('Change server address');
+    expect(doc.activeElement).toBe(changeAddressButton);
   });
 });

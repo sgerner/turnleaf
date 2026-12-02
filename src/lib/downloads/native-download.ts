@@ -196,6 +196,7 @@ async function stagePartialFile<T = void>(options: {
   clearExistingPartial?: boolean;
   transfer: (temporaryUri: string, temporaryPath: string) => Promise<void>;
   verify: (stat: StatResult, temporaryPath: string) => Promise<T> | T;
+  publish?: (temporaryPath: string, verified: T) => Promise<T>;
 }): Promise<T> {
   const temporaryPath = `${options.finalPath}${PARTIAL_SUFFIX}`;
   await ensureDataDirectory(options.directory);
@@ -207,6 +208,9 @@ async function stagePartialFile<T = void>(options: {
     await options.transfer(destination.uri, temporaryPath);
     const stat = await statDataPath(temporaryPath);
     const verified = await options.verify(stat, temporaryPath);
+    if (options.publish) {
+      return await options.publish(temporaryPath, verified);
+    }
     await renameDataPath(temporaryPath, options.finalPath);
     return verified;
   } catch (error) {
@@ -279,9 +283,12 @@ async function downloadFileWithRedirects(options: {
   connectTimeout?: number;
   readTimeout?: number;
   signal?: AbortSignal | undefined;
+  isAborted?: (() => boolean) | undefined;
   onHop?: ((url: string) => void) | undefined;
   beforeTransfer?: ((signal?: AbortSignal) => Promise<boolean> | boolean) | undefined;
 }): Promise<void> {
+  const aborted = () =>
+    options.isAborted ? options.isAborted() : Boolean(options.signal?.aborted);
   const redirects = createRedirectState(
     options.initialUrl,
     options.serverOrigin,
@@ -289,12 +296,12 @@ async function downloadFileWithRedirects(options: {
     options.normalizedInitialUrl,
   );
   while (true) {
-    if (options.signal?.aborted) throw new DOMException('Aborted', 'AbortError');
+    if (aborted()) throw new DOMException('Aborted', 'AbortError');
     if (options.beforeTransfer && !(await options.beforeTransfer(options.signal))) {
-      if (options.signal?.aborted) throw new DOMException('Aborted', 'AbortError');
+      if (aborted()) throw new DOMException('Aborted', 'AbortError');
       throw new EpubTransferError(undefined, true, true);
     }
-    if (options.signal?.aborted) throw new DOMException('Aborted', 'AbortError');
+    if (aborted()) throw new DOMException('Aborted', 'AbortError');
     options.onHop?.(redirects.currentUrl);
     try {
       await FileTransfer.downloadFile({
@@ -306,10 +313,10 @@ async function downloadFileWithRedirects(options: {
         ...(options.connectTimeout !== undefined ? { connectTimeout: options.connectTimeout } : {}),
         ...(options.readTimeout !== undefined ? { readTimeout: options.readTimeout } : {}),
       });
-      if (options.signal?.aborted) throw new DOMException('Aborted', 'AbortError');
+      if (aborted()) throw new DOMException('Aborted', 'AbortError');
       return;
     } catch (error) {
-      if (options.signal?.aborted) throw new DOMException('Aborted', 'AbortError');
+      if (aborted()) throw new DOMException('Aborted', 'AbortError');
       const { code, status, headers } = readTransferFailure(error);
       if (code === 'OS-PLUG-FLTR-0010' && status !== undefined && status >= 300 && status < 400) {
         const nextUrl = advanceRedirect(redirects, status, nativeHeader(headers, 'location'));
@@ -463,60 +470,752 @@ export async function deleteDownloadedEpub(relativePath: string): Promise<void> 
   await deleteDataFile(relativePath);
 }
 
+const COVER_SLOT_KEY_PATTERN = /^s(\d+)-v(\d+)-c(\d+)\.([a-z]+)(?:--([a-z0-9_-]+))?$/i;
+
+export interface ResolvedCoverCacheKey {
+  fileName: string;
+  slotPrefix: string | null;
+  seriesId: number | null;
+}
+
+export type BeforeTransferCallback = (signal?: AbortSignal) => Promise<boolean> | boolean;
+export type ResolveCurrentCoverKeyCallback = (
+  slotPrefix: string,
+) => number | string | null | undefined;
+
+export interface CacheCoverOptions {
+  offlineFallback?: boolean;
+  beforeTransfer?: BeforeTransferCallback | undefined;
+  resolveCurrentCoverKey?: ResolveCurrentCoverKeyCallback | undefined;
+}
+
+function safeCoverToken(value: string): string {
+  const normalized = value.replace(/[^a-z0-9_-]+/gi, '_').replace(/^\.+|\.+$/g, '');
+  if (!normalized) throw new Error('Invalid cover cache key.');
+  return normalized.slice(0, 96);
+}
+
+export function resolveCoverCacheKey(coverKey: number | string): ResolvedCoverCacheKey {
+  if (typeof coverKey === 'number') {
+    if (!Number.isSafeInteger(coverKey) || coverKey < 0) {
+      throw new Error('Invalid cover cache key.');
+    }
+    return {
+      fileName: `${coverKey}.img`,
+      slotPrefix: null,
+      seriesId: coverKey,
+    };
+  }
+  const trimmed = coverKey.trim();
+  if (!trimmed) throw new Error('Invalid cover cache key.');
+  const slotMatch = COVER_SLOT_KEY_PATTERN.exec(trimmed);
+  if (slotMatch) {
+    const seriesId = Number(slotMatch[1]);
+    const volumeId = Number(slotMatch[2]);
+    const chapterId = Number(slotMatch[3]);
+    const rawRev = slotMatch[5] ?? null;
+    if (
+      Number.isSafeInteger(seriesId) &&
+      Number.isSafeInteger(volumeId) &&
+      Number.isSafeInteger(chapterId)
+    ) {
+      const slotPrefix = `s${seriesId}-v${volumeId}-c${chapterId}`;
+      const rev = rawRev ? safeCoverToken(rawRev) : null;
+      const fileName = rev ? `${slotPrefix}--${rev}.img` : `${slotPrefix}.img`;
+      return {
+        fileName,
+        slotPrefix,
+        seriesId: seriesId > 0 ? seriesId : null,
+      };
+    }
+  }
+  if (/^\d+$/.test(trimmed)) {
+    const numeric = Number(trimmed);
+    if (Number.isSafeInteger(numeric) && numeric >= 0) {
+      return {
+        fileName: `${numeric}.img`,
+        slotPrefix: null,
+        seriesId: numeric,
+      };
+    }
+  }
+  const seriesMatch = /^s(\d+)-/i.exec(trimmed);
+  const seriesId =
+    seriesMatch && Number.isSafeInteger(Number(seriesMatch[1])) && Number(seriesMatch[1]) > 0
+      ? Number(seriesMatch[1])
+      : null;
+  const separatorMatch = /^(.*?)(?:--|:|@)(.+)$/.exec(trimmed);
+  if (separatorMatch && separatorMatch[1] && separatorMatch[2]) {
+    const slotPrefix = safeCoverToken(separatorMatch[1]);
+    const rev = safeCoverToken(separatorMatch[2]);
+    return {
+      fileName: `${slotPrefix}--${rev}.img`,
+      slotPrefix,
+      seriesId,
+    };
+  }
+  const slotPrefix = safeCoverToken(trimmed);
+  return {
+    fileName: `${slotPrefix}.img`,
+    slotPrefix,
+    seriesId,
+  };
+}
+
+function isSameCoverSlotFile(entryName: string, slotPrefix: string): boolean {
+  return (
+    entryName === `${slotPrefix}.img` ||
+    (entryName.startsWith(`${slotPrefix}--`) &&
+      entryName.endsWith('.img') &&
+      !entryName.endsWith(`.img${PARTIAL_SUFFIX}`))
+  );
+}
+
+const MAX_CONCURRENT_COVER_TRANSFERS = 6;
+
+interface CoverTransferSubscriber {
+  signal: AbortSignal | undefined;
+  resolve: (url: string) => void;
+  reject: (reason?: unknown) => void;
+  cleanup?: (() => void) | undefined;
+}
+
+interface CoverTransferEntry {
+  path: string;
+  slotRevision: number;
+  resolveCurrentCoverKey: ResolveCurrentCoverKeyCallback | undefined;
+  subscribers: Set<CoverTransferSubscriber>;
+  started: boolean;
+  closing: boolean;
+  aborted: boolean;
+  work?: Promise<void> | undefined;
+  execute: (isAborted: () => boolean) => Promise<string>;
+}
+
+interface CoverSlotState {
+  authoritativeFileName: string;
+  authoritativeRevision: number;
+  publishedFileName: string | null;
+  publishedRevision: number;
+  pendingCommits: number;
+  tail: Promise<void>;
+}
+
+const coverTransfers = new Map<string, CoverTransferEntry>();
+const pendingCoverTransfers: CoverTransferEntry[] = [];
+const activeCoverTransfers = new Set<Promise<void>>();
+const coverSlots = new Map<string, CoverSlotState>();
+
+function getOrCreateCoverSlot(slotKey: string, fileName: string): CoverSlotState {
+  let slot = coverSlots.get(slotKey);
+  if (!slot) {
+    slot = {
+      authoritativeFileName: fileName,
+      authoritativeRevision: 1,
+      publishedFileName: null,
+      publishedRevision: 0,
+      pendingCommits: 0,
+      tail: Promise.resolve(),
+    };
+    coverSlots.set(slotKey, slot);
+  }
+  return slot;
+}
+
+function syncCoverSlotAuthority(
+  slot: CoverSlotState,
+  slotPrefix: string,
+  resolveCurrentCoverKey?: ResolveCurrentCoverKeyCallback,
+): string {
+  if (resolveCurrentCoverKey) {
+    try {
+      const liveKey = resolveCurrentCoverKey(slotPrefix);
+      if (liveKey !== null && liveKey !== undefined && String(liveKey).trim() !== '') {
+        const resolved = resolveCoverCacheKey(liveKey);
+        if (resolved.fileName !== slot.authoritativeFileName) {
+          slot.authoritativeFileName = resolved.fileName;
+          slot.authoritativeRevision += 1;
+        }
+        return slot.authoritativeFileName;
+      }
+    } catch {
+      // Keep the latest slot revision recorded by cacheCover.
+    }
+  }
+  return slot.authoritativeFileName;
+}
+
+function claimCoverSlotRevision(
+  slotKey: string,
+  slotPrefix: string,
+  fileName: string,
+  resolveCurrentCoverKey?: ResolveCurrentCoverKeyCallback,
+): number {
+  const slot = getOrCreateCoverSlot(slotKey, fileName);
+  if (resolveCurrentCoverKey) {
+    try {
+      const liveKey = resolveCurrentCoverKey(slotPrefix);
+      if (liveKey !== null && liveKey !== undefined && String(liveKey).trim() !== '') {
+        const resolved = resolveCoverCacheKey(liveKey);
+        if (resolved.fileName !== slot.authoritativeFileName) {
+          slot.authoritativeFileName = resolved.fileName;
+          slot.authoritativeRevision += 1;
+        }
+        return resolved.fileName === fileName ? slot.authoritativeRevision : 0;
+      }
+    } catch {
+      // Fall back to monotonic call-order slot tracking.
+    }
+  }
+  if (slot.authoritativeFileName !== fileName) {
+    slot.authoritativeFileName = fileName;
+    slot.authoritativeRevision += 1;
+  }
+  return slot.authoritativeRevision;
+}
+
+function markCoverSlotPublished(slotKey: string, fileName: string, revision: number): void {
+  const slot = getOrCreateCoverSlot(slotKey, fileName);
+  if (revision >= slot.publishedRevision) {
+    slot.publishedRevision = revision;
+    slot.publishedFileName = fileName;
+  }
+}
+
+function withCoverSlotLock<T>(
+  slotKey: string,
+  fileName: string,
+  fn: (slot: CoverSlotState) => Promise<T>,
+): Promise<T> {
+  const slot = getOrCreateCoverSlot(slotKey, fileName);
+  slot.pendingCommits += 1;
+  const run = slot.tail.then(async () => {
+    try {
+      return await fn(slot);
+    } finally {
+      slot.pendingCommits = Math.max(0, slot.pendingCommits - 1);
+    }
+  });
+  slot.tail = run.then(
+    () => undefined,
+    () => undefined,
+  );
+  return run;
+}
+
+async function deleteSupersededCovers(
+  directory: string,
+  activeFileName: string,
+  slotPrefix: string,
+  getProtectedFileNames?: () => ReadonlySet<string>,
+): Promise<void> {
+  if (typeof Filesystem.readdir !== 'function') return;
+  const listing = await readdirDataDirectory(directory).catch(() => null);
+  if (!listing?.files) return;
+  for (const file of listing.files) {
+    const protectedNames = getProtectedFileNames?.();
+    if (
+      file.type !== 'file' ||
+      file.name === activeFileName ||
+      protectedNames?.has(file.name) ||
+      !isSameCoverSlotFile(file.name, slotPrefix)
+    ) {
+      continue;
+    }
+    await deleteDataFileQuietly(`${directory}/${file.name}`);
+  }
+}
+
+async function findOfflineCachedCover(
+  directory: string,
+  requestedFileName: string,
+  slotPrefix: string | null,
+  seriesId: number | null,
+): Promise<string | null> {
+  if (slotPrefix && typeof Filesystem.readdir === 'function') {
+    const listing = await readdirDataDirectory(directory).catch(() => null);
+    if (listing?.files) {
+      const matches = listing.files
+        .filter(
+          (file) =>
+            file.type === 'file' &&
+            file.size > 0 &&
+            file.name !== requestedFileName &&
+            isSameCoverSlotFile(file.name, slotPrefix),
+        )
+        .sort((a, b) => (b.mtime ?? 0) - (a.mtime ?? 0) || b.name.localeCompare(a.name));
+      const best = matches[0];
+      if (best) {
+        if (best.uri) return Capacitor.convertFileSrc(best.uri);
+        const fallbackUri = await getDataUri(`${directory}/${best.name}`).catch(() => null);
+        if (fallbackUri?.uri) return Capacitor.convertFileSrc(fallbackUri.uri);
+      }
+    }
+  }
+  if (seriesId !== null) {
+    const legacyName = `${seriesId}.img`;
+    if (legacyName !== requestedFileName) {
+      const legacyPath = `${directory}/${legacyName}`;
+      const legacy = await statDataPath(legacyPath).catch(() => null);
+      if (legacy?.type === 'file' && legacy.size > 0) {
+        if (legacy.uri) return Capacitor.convertFileSrc(legacy.uri);
+        const legacyUri = await getDataUri(legacyPath).catch(() => null);
+        if (legacyUri?.uri) return Capacitor.convertFileSrc(legacyUri.uri);
+      }
+    }
+  }
+  return null;
+}
+
+function pumpCoverTransfers(): void {
+  while (
+    activeCoverTransfers.size < MAX_CONCURRENT_COVER_TRANSFERS &&
+    pendingCoverTransfers.length > 0
+  ) {
+    const next = pendingCoverTransfers.shift();
+    if (!next) return;
+    const hasLiveSubscriber =
+      !next.aborted && [...next.subscribers].some((sub) => !sub.signal?.aborted);
+    if (!hasLiveSubscriber) {
+      next.closing = true;
+      if (coverTransfers.get(next.path) === next) coverTransfers.delete(next.path);
+      for (const sub of next.subscribers) {
+        sub.cleanup?.();
+        sub.reject(new DOMException('Aborted', 'AbortError'));
+      }
+      next.subscribers.clear();
+      continue;
+    }
+    next.started = true;
+    const isAborted = () =>
+      next.aborted || [...next.subscribers].every((sub) => Boolean(sub.signal?.aborted));
+    const work = Promise.resolve()
+      .then(() => next.execute(isAborted))
+      .then(
+        (url) => {
+          for (const sub of next.subscribers) {
+            sub.cleanup?.();
+            if (next.aborted || sub.signal?.aborted) {
+              sub.reject(new DOMException('Aborted', 'AbortError'));
+            } else {
+              sub.resolve(url);
+            }
+          }
+        },
+        (error: unknown) => {
+          for (const sub of next.subscribers) {
+            sub.cleanup?.();
+            if (next.aborted || sub.signal?.aborted) {
+              sub.reject(new DOMException('Aborted', 'AbortError'));
+            } else {
+              sub.reject(error);
+            }
+          }
+        },
+      )
+      .finally(() => {
+        next.subscribers.clear();
+        activeCoverTransfers.delete(work);
+        if (coverTransfers.get(next.path) === next) coverTransfers.delete(next.path);
+        pumpCoverTransfers();
+      });
+    next.work = work;
+    activeCoverTransfers.add(work);
+  }
+}
+
+async function readCachedCoverFile(path: string, signal?: AbortSignal): Promise<string | null> {
+  const valid = await statDataPath(path).catch(() => null);
+  if (!valid || valid.type !== 'file' || valid.size === 0) return null;
+  if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
+  if (valid.uri) return Capacitor.convertFileSrc(valid.uri);
+  const { webViewUrl } = await resolveDataFileUrls(path);
+  if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
+  return webViewUrl;
+}
+
+async function verifySerializedSlotCacheHit(options: {
+  slotKey: string;
+  slotPrefix: string;
+  directory: string;
+  fileName: string;
+  path: string;
+  slotRevision: number;
+  signal: AbortSignal | undefined;
+  cleanupSuperseded: boolean;
+  resolveCurrentCoverKey: ResolveCurrentCoverKeyCallback | undefined;
+}): Promise<string | null> {
+  return withCoverSlotLock(options.slotKey, options.fileName, async (slot) => {
+    if (options.signal?.aborted) throw new DOMException('Aborted', 'AbortError');
+    const authoritativeFileName = syncCoverSlotAuthority(
+      slot,
+      options.slotPrefix,
+      options.resolveCurrentCoverKey,
+    );
+    const effectiveRevision =
+      authoritativeFileName === options.fileName
+        ? Math.max(options.slotRevision, slot.authoritativeRevision)
+        : options.slotRevision;
+    if (
+      effectiveRevision < slot.authoritativeRevision &&
+      authoritativeFileName !== options.fileName
+    ) {
+      const existingAuthoritative = await readCachedCoverFile(
+        `${options.directory}/${authoritativeFileName}`,
+        options.signal,
+      );
+      if (existingAuthoritative !== null) {
+        markCoverSlotPublished(options.slotKey, authoritativeFileName, slot.authoritativeRevision);
+        return existingAuthoritative;
+      }
+    }
+    const cached = await readCachedCoverFile(options.path, options.signal);
+    if (cached === null) return null;
+    markCoverSlotPublished(options.slotKey, options.fileName, effectiveRevision);
+    if (options.cleanupSuperseded && authoritativeFileName === options.fileName) {
+      await deleteSupersededCovers(options.directory, options.fileName, options.slotPrefix, () => {
+        const latestAuthoritative = syncCoverSlotAuthority(
+          slot,
+          options.slotPrefix,
+          options.resolveCurrentCoverKey,
+        );
+        return new Set(
+          [options.fileName, latestAuthoritative, slot.publishedFileName].filter(
+            (value): value is string => Boolean(value),
+          ),
+        );
+      });
+    }
+    return cached;
+  });
+}
+
 export async function cacheCover(
-  downloadUrl: string,
+  downloadUrl: string | readonly string[],
   apiKey: string,
-  seriesId: number,
+  coverKey: number | string,
   signal?: AbortSignal,
   cacheNamespace = 'default',
   allowDownload: boolean | (() => boolean | Promise<boolean>) = true,
   serverOrigin?: string,
-  beforeTransfer?: ((signal?: AbortSignal) => Promise<boolean> | boolean) | undefined,
+  beforeTransferOrOptions?: BeforeTransferCallback | CacheCoverOptions | undefined,
+  resolveCurrentCoverKeyArg?: ResolveCurrentCoverKeyCallback | undefined,
 ): Promise<string> {
   if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
-  const target = assertSafeTransferTarget(
-    downloadUrl,
-    serverOrigin,
-    'Invalid Kavita cover address.',
+  const options: CacheCoverOptions | undefined =
+    typeof beforeTransferOrOptions === 'function'
+      ? { beforeTransfer: beforeTransferOrOptions }
+      : beforeTransferOrOptions;
+  const beforeTransfer = options?.beforeTransfer;
+  const resolveCurrentCoverKey = resolveCurrentCoverKeyArg ?? options?.resolveCurrentCoverKey;
+  const candidateUrls = typeof downloadUrl === 'string' ? [downloadUrl] : [...downloadUrl];
+  if (candidateUrls.length === 0) {
+    throw new Error('Invalid Kavita cover address.');
+  }
+  const targets = candidateUrls.map((url) =>
+    assertSafeTransferTarget(url, serverOrigin, 'Invalid Kavita cover address.'),
   );
+  const { fileName, slotPrefix, seriesId } = resolveCoverCacheKey(coverKey);
   const namespace = safeCoverNamespace(cacheNamespace);
   const directory = `covers/${namespace}`;
-  const path = `${directory}/${seriesId}.img`;
-  const valid = await statDataPath(path).catch(() => null);
-  if (!valid || valid.type !== 'file' || valid.size === 0) {
-    if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
-    const canDownload = typeof allowDownload === 'function' ? await allowDownload() : allowDownload;
-    if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
-    if (!canDownload) throw new Error('Offline');
-    await stagePartialFile({
+  const path = `${directory}/${fileName}`;
+  const slotKey = slotPrefix ? `${directory}/${slotPrefix}` : null;
+  const slotRevision =
+    slotKey && slotPrefix
+      ? claimCoverSlotRevision(slotKey, slotPrefix, fileName, resolveCurrentCoverKey)
+      : 0;
+
+  const existingSlot = slotKey ? coverSlots.get(slotKey) : undefined;
+  const needsSerializedCacheCheck =
+    Boolean(slotKey && slotPrefix) &&
+    Boolean(
+      (existingSlot && existingSlot.pendingCommits > 0) ||
+      (allowDownload !== false &&
+        existingSlot?.publishedFileName &&
+        existingSlot.publishedFileName !== fileName),
+    );
+
+  if (!needsSerializedCacheCheck) {
+    const cached = await readCachedCoverFile(path, signal);
+    if (cached !== null) {
+      if (slotKey && slotPrefix) {
+        const postStatSlot = getOrCreateCoverSlot(slotKey, fileName);
+        if (postStatSlot.pendingCommits > 0) {
+          const verifiedCached = await verifySerializedSlotCacheHit({
+            slotKey,
+            slotPrefix,
+            directory,
+            fileName,
+            path,
+            slotRevision,
+            signal,
+            cleanupSuperseded: allowDownload !== false,
+            resolveCurrentCoverKey,
+          });
+          if (verifiedCached !== null) return verifiedCached;
+        } else {
+          const authoritativeFileName = syncCoverSlotAuthority(
+            postStatSlot,
+            slotPrefix,
+            resolveCurrentCoverKey,
+          );
+          if (
+            slotRevision >= postStatSlot.authoritativeRevision &&
+            authoritativeFileName === fileName
+          ) {
+            markCoverSlotPublished(slotKey, fileName, slotRevision);
+          }
+          return cached;
+        }
+      } else {
+        return cached;
+      }
+    }
+  } else if (slotKey && slotPrefix) {
+    const verifiedCached = await verifySerializedSlotCacheHit({
+      slotKey,
+      slotPrefix,
       directory,
-      finalPath: path,
-      clearExistingPartial: true,
-      transfer: async (temporaryUri) => {
-        await downloadFileWithRedirects({
-          initialUrl: target.url,
-          normalizedInitialUrl: target.normalizedUrl,
-          serverOrigin: target.serverOrigin,
-          path: temporaryUri,
-          apiKey,
-          connectTimeout: 5_000,
-          readTimeout: 5_000,
-          signal,
-          beforeTransfer,
-        });
-      },
-      verify: (downloaded) => {
-        if (downloaded.type !== 'file' || downloaded.size === 0)
-          throw new Error('Kavita returned an empty cover.');
-      },
+      fileName,
+      path,
+      slotRevision,
+      signal,
+      cleanupSuperseded: allowDownload !== false,
+      resolveCurrentCoverKey,
     });
+    if (verifiedCached !== null) return verifiedCached;
   }
+
   if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
-  if (valid?.type === 'file' && valid.size > 0 && valid.uri) {
-    return Capacitor.convertFileSrc(valid.uri);
+  const canDownload = typeof allowDownload === 'function' ? await allowDownload() : allowDownload;
+  if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
+  if (!canDownload) {
+    if (options?.offlineFallback !== false) {
+      const fallback = await findOfflineCachedCover(directory, fileName, slotPrefix, seriesId);
+      if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
+      if (fallback) return fallback;
+    }
+    throw new Error('Offline');
   }
-  const { webViewUrl } = await resolveDataFileUrls(path);
-  return webViewUrl;
+
+  const closingEntry = coverTransfers.get(path);
+  if (closingEntry) {
+    closingEntry.slotRevision = Math.max(closingEntry.slotRevision, slotRevision);
+    if (resolveCurrentCoverKey) {
+      closingEntry.resolveCurrentCoverKey = resolveCurrentCoverKey;
+    }
+  }
+  if (closingEntry?.closing && closingEntry.work) {
+    await closingEntry.work;
+    if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
+    if (slotKey && slotPrefix) {
+      const settledVerified = await verifySerializedSlotCacheHit({
+        slotKey,
+        slotPrefix,
+        directory,
+        fileName,
+        path,
+        slotRevision,
+        signal,
+        cleanupSuperseded: true,
+        resolveCurrentCoverKey,
+      });
+      if (settledVerified !== null) return settledVerified;
+    } else {
+      const settledCached = await readCachedCoverFile(path, signal);
+      if (settledCached !== null) return settledCached;
+    }
+  }
+
+  let entry = coverTransfers.get(path);
+  if (entry && !entry.closing) {
+    entry.slotRevision = Math.max(entry.slotRevision, slotRevision);
+    if (resolveCurrentCoverKey) {
+      entry.resolveCurrentCoverKey = resolveCurrentCoverKey;
+    }
+  }
+  if (!entry || entry.closing) {
+    const created: CoverTransferEntry = {
+      path,
+      slotRevision,
+      resolveCurrentCoverKey,
+      subscribers: new Set(),
+      started: false,
+      closing: false,
+      aborted: false,
+      execute: async (isAborted) => {
+        if (isAborted()) throw new DOMException('Aborted', 'AbortError');
+        try {
+          return await stagePartialFile<string>({
+            directory,
+            finalPath: path,
+            clearExistingPartial: true,
+            transfer: async (temporaryUri, temporaryPath) => {
+              for (let index = 0; index < targets.length; index += 1) {
+                if (isAborted()) throw new DOMException('Aborted', 'AbortError');
+                const target = targets[index]!;
+                try {
+                  await downloadFileWithRedirects({
+                    initialUrl: target.url,
+                    normalizedInitialUrl: target.normalizedUrl,
+                    serverOrigin: target.serverOrigin,
+                    path: temporaryUri,
+                    apiKey,
+                    connectTimeout: 5_000,
+                    readTimeout: 5_000,
+                    isAborted,
+                    beforeTransfer: beforeTransfer
+                      ? (transferSignal) =>
+                          !isAborted() && !transferSignal?.aborted && beforeTransfer(transferSignal)
+                      : undefined,
+                  });
+                  created.closing = true;
+                  break;
+                } catch (error) {
+                  if (isAborted()) throw new DOMException('Aborted', 'AbortError');
+                  const { status } = readTransferFailure(error);
+                  if (status === 404 && index + 1 < targets.length) {
+                    await deleteDataFileQuietly(temporaryPath);
+                    continue;
+                  }
+                  throw error;
+                }
+              }
+            },
+            verify: (downloaded) => {
+              if (downloaded.type !== 'file' || downloaded.size === 0)
+                throw new Error('Kavita returned an empty cover.');
+              return '';
+            },
+            publish: async (temporaryPath) => {
+              if (isAborted()) throw new DOMException('Aborted', 'AbortError');
+              if (!slotKey || !slotPrefix) {
+                await renameDataPath(temporaryPath, path);
+                const { webViewUrl } = await resolveDataFileUrls(path);
+                return webViewUrl;
+              }
+              return withCoverSlotLock(slotKey, fileName, async (slot) => {
+                if (isAborted()) throw new DOMException('Aborted', 'AbortError');
+                const authoritativeFileName = syncCoverSlotAuthority(
+                  slot,
+                  slotPrefix,
+                  created.resolveCurrentCoverKey,
+                );
+                const effectiveRevision =
+                  authoritativeFileName === fileName
+                    ? Math.max(created.slotRevision, slot.authoritativeRevision)
+                    : created.slotRevision;
+                if (
+                  effectiveRevision < slot.publishedRevision &&
+                  slot.publishedFileName &&
+                  slot.publishedFileName !== fileName
+                ) {
+                  const existingPublished = await readCachedCoverFile(
+                    `${directory}/${slot.publishedFileName}`,
+                  );
+                  if (isAborted()) throw new DOMException('Aborted', 'AbortError');
+                  if (existingPublished !== null) {
+                    await deleteDataFileQuietly(temporaryPath);
+                    return existingPublished;
+                  }
+                }
+                if (
+                  effectiveRevision < slot.authoritativeRevision &&
+                  authoritativeFileName !== fileName
+                ) {
+                  const existingAuthoritative = await readCachedCoverFile(
+                    `${directory}/${authoritativeFileName}`,
+                  );
+                  if (isAborted()) throw new DOMException('Aborted', 'AbortError');
+                  if (existingAuthoritative !== null) {
+                    markCoverSlotPublished(
+                      slotKey,
+                      authoritativeFileName,
+                      slot.authoritativeRevision,
+                    );
+                    await deleteDataFileQuietly(temporaryPath);
+                    return existingAuthoritative;
+                  }
+                }
+                await renameDataPath(temporaryPath, path);
+                markCoverSlotPublished(slotKey, fileName, effectiveRevision);
+                await deleteSupersededCovers(directory, fileName, slotPrefix, () => {
+                  const latestAuthoritative = syncCoverSlotAuthority(
+                    slot,
+                    slotPrefix,
+                    created.resolveCurrentCoverKey,
+                  );
+                  return new Set(
+                    [fileName, latestAuthoritative, slot.publishedFileName].filter(
+                      (value): value is string => Boolean(value),
+                    ),
+                  );
+                });
+                const postCleanupAuthoritative = syncCoverSlotAuthority(
+                  slot,
+                  slotPrefix,
+                  created.resolveCurrentCoverKey,
+                );
+                if (
+                  effectiveRevision < slot.authoritativeRevision &&
+                  postCleanupAuthoritative !== fileName
+                ) {
+                  const existingAuthoritative = await readCachedCoverFile(
+                    `${directory}/${postCleanupAuthoritative}`,
+                  );
+                  if (existingAuthoritative !== null) {
+                    markCoverSlotPublished(
+                      slotKey,
+                      postCleanupAuthoritative,
+                      slot.authoritativeRevision,
+                    );
+                    return existingAuthoritative;
+                  }
+                }
+                const { webViewUrl } = await resolveDataFileUrls(path);
+                return webViewUrl;
+              });
+            },
+          });
+        } finally {
+          created.closing = true;
+        }
+      },
+    };
+    entry = created;
+    coverTransfers.set(path, entry);
+    pendingCoverTransfers.push(entry);
+  }
+
+  const transferEntry = entry;
+  let resolve!: (url: string) => void;
+  let reject!: (reason?: unknown) => void;
+  const promise = new Promise<string>((promiseResolve, promiseReject) => {
+    resolve = promiseResolve;
+    reject = promiseReject;
+  });
+  promise.catch(() => {});
+
+  const subscriber: CoverTransferSubscriber = { signal, resolve, reject };
+  if (signal) {
+    const onAbort = () => {
+      if (!transferEntry.started) {
+        transferEntry.subscribers.delete(subscriber);
+        subscriber.cleanup?.();
+        reject(new DOMException('Aborted', 'AbortError'));
+        if (transferEntry.subscribers.size === 0) {
+          const queuedIndex = pendingCoverTransfers.indexOf(transferEntry);
+          if (queuedIndex >= 0) pendingCoverTransfers.splice(queuedIndex, 1);
+          if (coverTransfers.get(path) === transferEntry) coverTransfers.delete(path);
+        }
+      }
+    };
+    subscriber.cleanup = () => signal.removeEventListener('abort', onAbort);
+    signal.addEventListener('abort', onAbort, { once: true });
+  }
+  transferEntry.subscribers.add(subscriber);
+  pumpCoverTransfers();
+  return promise;
 }
 
 export interface ClearDownloadedBooksOptions {
@@ -574,12 +1273,55 @@ export async function clearDownloadedBooks(options?: ClearDownloadedBooksOptions
 }
 
 export async function clearCoverCache(serverId?: string): Promise<void> {
-  if (!Capacitor.isNativePlatform()) return;
-  const targetDirectory = serverId ? `covers/${safeCoverNamespace(serverId)}` : 'covers';
+  const namespace = serverId === undefined ? null : safeCoverNamespace(serverId);
+  const directory = namespace ? `covers/${namespace}` : 'covers';
+  const isTarget = (path: string): boolean =>
+    path === directory || path.startsWith(`${directory}/`);
+  const isSlotTarget = (key: string): boolean => key.startsWith(`${directory}/`);
+
+  if (!Capacitor.isNativePlatform()) {
+    for (const key of coverSlots.keys()) {
+      if (!namespace || isSlotTarget(key)) coverSlots.delete(key);
+    }
+    return;
+  }
+
+  for (const queued of [...pendingCoverTransfers]) {
+    if (!isTarget(queued.path)) continue;
+    queued.aborted = true;
+    queued.closing = true;
+    const queuedIndex = pendingCoverTransfers.indexOf(queued);
+    if (queuedIndex >= 0) pendingCoverTransfers.splice(queuedIndex, 1);
+    if (coverTransfers.get(queued.path) === queued) coverTransfers.delete(queued.path);
+    for (const sub of queued.subscribers) {
+      sub.cleanup?.();
+      sub.reject(new DOMException('Aborted', 'AbortError'));
+    }
+    queued.subscribers.clear();
+  }
+
+  const activeEntries = (): CoverTransferEntry[] =>
+    [...coverTransfers.values()].filter((entry) => isTarget(entry.path));
+  for (const activeEntry of activeEntries()) activeEntry.aborted = true;
+
+  const pendingSlots = (): CoverSlotState[] =>
+    [...coverSlots.entries()]
+      .filter(([key, slot]) => isSlotTarget(key) && slot.pendingCommits > 0)
+      .map(([, slot]) => slot);
+  while (activeEntries().length > 0 || pendingSlots().length > 0) {
+    const work = activeEntries().flatMap((entry) => (entry.work ? [entry.work] : []));
+    const slots = pendingSlots().map((slot) => slot.tail);
+    if (work.length === 0 && slots.length === 0) break;
+    await Promise.allSettled([...work, ...slots]);
+  }
+
+  for (const key of coverSlots.keys()) {
+    if (!namespace || isSlotTarget(key)) coverSlots.delete(key);
+  }
   try {
-    await rmdirDataDirectory(targetDirectory);
+    await rmdirDataDirectory(directory);
   } catch (error) {
     if ((error as { code?: unknown } | null)?.code === 'OS-PLUG-FILE-0008') return;
-    if (serverId !== undefined) throw error;
+    if (namespace !== null) throw error;
   }
 }

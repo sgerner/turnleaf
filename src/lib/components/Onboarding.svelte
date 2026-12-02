@@ -123,6 +123,24 @@
     }
   }
 
+  function handleAddressEditEscape(event: KeyboardEvent): void {
+    if (
+      event.key !== 'Escape' ||
+      event.defaultPrevented ||
+      event.ctrlKey ||
+      event.metaKey ||
+      event.altKey ||
+      event.shiftKey ||
+      busy ||
+      !savedServer ||
+      !changeServerAddress
+    ) {
+      return;
+    }
+    event.preventDefault();
+    toggleChangeServerAddress(false);
+  }
+
   function handleServerUrlPaste(event: ClipboardEvent): void {
     const pasted =
       event.clipboardData?.getData('text/plain') || event.clipboardData?.getData('text') || '';
@@ -135,22 +153,19 @@
     invalidField = null;
   }
 
-  function ensureOnboardingTransport(signal?: AbortSignal): boolean | Promise<boolean> {
+  async function ensureOnboardingTransport(signal?: AbortSignal): Promise<boolean> {
     if (signal?.aborted) return false;
     const browserOnline = typeof navigator === 'undefined' || navigator.onLine !== false;
     if (!Capacitor.isNativePlatform()) {
       return browserOnline;
     }
     if (!browserOnline) return false;
-    return Network.getStatus()
-      .catch(() => null)
-      .then((status) => {
-        if (signal?.aborted) return false;
-        return hasActiveTransport(status, {
-          native: true,
-          browserOnline: typeof navigator === 'undefined' || navigator.onLine !== false,
-        });
-      });
+    const status = await Network.getStatus().catch(() => null);
+    if (signal?.aborted) return false;
+    return hasActiveTransport(status, {
+      native: true,
+      browserOnline: typeof navigator === 'undefined' || navigator.onLine !== false,
+    });
   }
 
   async function connect(event: SubmitEvent): Promise<void> {
@@ -193,10 +208,7 @@
         throw new Error(t('onboarding.error.missingAuthKey'));
       }
 
-      const transportCheck = ensureOnboardingTransport();
-      const transportActive =
-        transportCheck instanceof Promise ? await transportCheck : transportCheck;
-      if (!transportActive) {
+      if (!(await ensureOnboardingTransport())) {
         throw new KavitaError(t('library.msg.offlineConnectToLoad'), 'network', undefined, true);
       }
 
@@ -505,6 +517,8 @@
     }
   }
 </script>
+
+<svelte:window onkeydown={handleAddressEditEscape} />
 
 <main
   class="mx-auto flex min-h-full max-w-5xl flex-col px-4 pb-10 pt-[max(3rem,env(safe-area-inset-top))] sm:px-8 lg:grid lg:min-h-full lg:grid-cols-2 lg:items-center lg:gap-16 lg:py-16 xl:gap-24"
