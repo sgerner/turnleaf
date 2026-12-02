@@ -87,6 +87,33 @@ export const es: PartialMessages = {
   'onboarding.error.setupCleanupFailed':
     'La conexión funcionó, pero no se pudo guardar la configuración local ni limpiar la clave. Reintenta la configuración o elimina el servidor desde Ajustes.',
   'onboarding.error.setupFailed': 'Turnleaf no pudo completar la configuración.',
+  'onboarding.error.invalidServerUrl': 'Introduce una URL de servidor Kavita HTTP o HTTPS válida.',
+  'onboarding.error.credentialSaveFailed':
+    'Turnleaf no pudo guardar la clave de Kavita en el almacenamiento seguro.',
+  'kavita.error.authRejected': 'Kavita rechazó esta clave de autenticación.',
+  'kavita.error.network':
+    'No se pudo conectar con el servidor Kavita. Comprueba la dirección y tu conexión de red.',
+  'kavita.error.serverStatus': 'Kavita devolvió HTTP {status}.',
+  'kavita.error.server': 'Kavita devolvió un error del servidor.',
+  'kavita.error.invalidResponse': 'Kavita devolvió una respuesta inesperada.',
+  'kavita.error.redirectHttpsToHttp':
+    'Kavita redirigió de HTTPS a HTTP no seguro. Comprueba la configuración del proxy del servidor.',
+  'kavita.error.redirectHttpToHttps':
+    'Kavita redirigió de HTTP a HTTPS. Actualiza la dirección guardada a su dirección HTTPS final.',
+  'kavita.error.redirectDifferentServer':
+    'Kavita redirigió a un servidor diferente. Actualiza la dirección guardada a su dirección final.',
+  'kavita.error.redirectOpaque':
+    'Kavita redirigió, pero el navegador no pudo verificar el destino de forma segura. Actualiza la dirección guardada a la dirección final de Kavita.',
+  'kavita.error.redirectUnsupportedStatus':
+    'Kavita devolvió un tipo de redirección que Turnleaf no puede seguir. Actualiza la dirección guardada a la dirección final de la API.',
+  'kavita.error.redirectMissingLocation': 'Kavita redirigió sin una dirección de destino.',
+  'kavita.error.redirectInvalidLocation': 'Kavita devolvió una dirección de redirección no válida.',
+  'kavita.error.redirectPostMethodChanged':
+    'Kavita redirigió una solicitud POST con un estado que cambia su método. Actualiza la dirección guardada a la dirección final de la API.',
+  'kavita.error.redirectTooMany':
+    'Kavita redirigió demasiadas veces. Comprueba la dirección del servidor guardada.',
+  'kavita.error.redirectLoop':
+    'Kavita redirigió en bucle. Comprueba la dirección del servidor guardada.',
 
   // Diagnostics panel
   'diagnostics.title': 'Diagnóstico',
@@ -184,6 +211,8 @@ export const es: PartialMessages = {
   'library.syncPendingOne': '{count} actualización de progreso esperando sincronización.',
   'library.syncPendingOther': '{count} actualizaciones de progreso esperando sincronización.',
   'library.lastError': 'Último error: {error}',
+  'library.syncErrorHint':
+    'Comprueba tu conexión con Kavita o abre Ajustes para copiar el diagnóstico.',
   'library.retrying': 'Reintentando…',
   'library.retrySync': 'Reintentar sincronización',
 
@@ -207,8 +236,12 @@ export const es: PartialMessages = {
     'Kavita devolvió algunos detalles incompletos. Se actualizaron los libros disponibles y se conservaron los guardados. Abre Ajustes para copiar el diagnóstico si faltan libros.',
   'library.msg.refreshAuthRejected':
     'Kavita rechazó la clave guardada. Actualízala en Ajustes. {savedBooks}',
+  'library.msg.refreshInvalidUrl':
+    'La URL guardada del servidor Kavita no es válida. Actualízala en Ajustes. {savedBooks}',
+  'library.msg.refreshNetworkFailed': 'No se pudo conectar con el servidor Kavita. {savedBooks}',
+  'library.msg.refreshHttpStatus': 'Kavita devolvió HTTP {status} al actualizar. {savedBooks}',
   'library.msg.refreshInvalidResponse':
-    '{message} Abre Ajustes para copiar el diagnóstico. {savedBooks}',
+    'Kavita devolvió una respuesta de catálogo inesperada. Abre Ajustes para copiar el diagnóstico. {savedBooks}',
   'library.msg.refreshFailed': 'No se pudo actualizar la biblioteca de Kavita. {savedBooks}',
   'library.msg.downloadBusy':
     'Ya hay un libro descargándose o limpiándose. Inténtalo de nuevo cuando termine.',
@@ -219,9 +252,13 @@ export const es: PartialMessages = {
     'Kavita rechazó la autenticación para esta descarga. Comprueba tu clave de API.',
   'library.msg.downloadDenied':
     'Kavita denegó la descarga. Comprueba los permisos de descarga de tu cuenta.',
+  'library.msg.downloadInvalidUrl': 'La URL de descarga de Kavita no es válida.',
   'library.msg.downloadHttpStatus': 'Kavita devolvió HTTP {status} durante la descarga.',
   'library.msg.downloadConnectionFailed':
     'Turnleaf no pudo conectarse a Kavita para descargar este libro.',
+  'library.msg.downloadInvalidResponse':
+    'Kavita devolvió una respuesta inesperada durante la descarga.',
+  'library.msg.downloadValidationFailed': 'El archivo descargado no es un archivo EPUB válido.',
   'library.msg.downloadTransferFailed': 'Error en la transferencia del archivo.',
   'library.msg.downloadSaveFailed': 'Turnleaf no pudo guardar el libro en este dispositivo.',
   'library.msg.downloadCleanupFailed':
@@ -381,6 +418,8 @@ export const es: PartialMessages = {
     'Sin conexión de red. Conéctate a Kavita para actualizar la clave de API.',
   'settings.error.noBookLibraries':
     'Esta cuenta no tiene bibliotecas de libros ni novelas ligeras. Solo se admiten libros EPUB.',
+  'settings.error.credentialSaveFailed':
+    'La nueva clave funcionó, pero Turnleaf no pudo guardarla en el almacenamiento seguro.',
   'settings.error.updateAddressFailed': 'Turnleaf no pudo actualizar la dirección del servidor.',
   'settings.error.updateApiKeyFailed': 'Turnleaf no pudo actualizar la clave de API.',
   'settings.warning.staleCredentialCleanup':
@@ -400,6 +439,7 @@ export const es: PartialMessages = {
   'settings.clearCoverCache': 'Borrar caché de portadas',
   'settings.removeAllDownloads': 'Eliminar todos los libros descargados',
   'settings.downloadedStorage': 'Espacio de descargas',
+  'settings.megabytes': '{value} MB',
   'settings.updatesTitle': 'Actualizaciones de la aplicación',
   'settings.updatesDescription':
     'Versión instalada: {version}. Comprueba GitHub Releases para buscar un APK de Android firmado más reciente.',
@@ -414,6 +454,8 @@ export const es: PartialMessages = {
   'settings.deleteNow': 'Eliminar ahora',
   'settings.error.deleteServerPartial':
     'Se eliminó la clave de autenticación, pero no se pudo borrar la configuración local del servidor. Reintenta Eliminar servidor para terminar.',
+  'settings.error.deleteServerCredentialFailed':
+    'No se pudo eliminar la clave de Kavita del almacenamiento seguro. La conexión se mantuvo; reintenta Eliminar servidor.',
   'settings.error.deleteServerDetail':
     'No se pudo eliminar el servidor de forma segura: {detail} La conexión se mantuvo; reintenta Eliminar servidor.',
   'settings.error.deleteServerGeneric':
@@ -421,6 +463,7 @@ export const es: PartialMessages = {
 
   // Reader shell, toolbar & navigation
   'reader.openingBook': 'Abriendo libro…',
+  'reader.sectionFallback': 'Sección {index}',
   'reader.documentTitlePage': 'página {page}',
   'reader.selectedTextAriaLabel': 'Texto seleccionado',
   'reader.highlight': 'Resaltar',
@@ -441,6 +484,8 @@ export const es: PartialMessages = {
   'reader.excursionReturnCountAriaLabel': 'Volver ({count}) a la ubicación de lectura anterior',
   'reader.excursionStay': 'Quedarse',
   'reader.excursionStayAriaLabel': 'Quedarse en esta página y guardar la posición de lectura',
+  'reader.returnToLinkAriaLabel': 'Volver al enlace de origen',
+  'reader.returnToLink': 'Volver al enlace',
   'reader.bookProgressAriaLabel': 'Progreso de lectura del libro',
   'reader.toolbar.backAriaLabel': 'Volver a la biblioteca',
   'reader.toolbar.contents': 'Índice',
@@ -506,12 +551,13 @@ export const es: PartialMessages = {
   'reader.search.resultUnavailable':
     'Este resultado de búsqueda ya no está disponible en el EPUB actual.',
   'reader.search.findAll': 'Todos los resultados',
+  'reader.search.continueResults': 'Continuar resultados',
   'reader.search.allResultsAriaLabel': 'Mostrar todos los resultados de búsqueda',
   'reader.search.scanningProgress': 'Buscando en el capítulo {current} de {total}…',
   'reader.search.scanningProgressWithMatches':
     'Buscando en el capítulo {current} de {total} ({count} encontrados)…',
   'reader.search.limitWarning':
-    'Se muestran las primeras {max} coincidencias. Afina la búsqueda o usa Siguiente y Anterior para recorrer cada aparición.',
+    'Se muestran hasta {max} coincidencias por lote. Continúa para cargar más resultados o afina la búsqueda.',
   'reader.search.matchBarAriaLabel': 'Navegación de coincidencias de búsqueda',
   'reader.search.previousMatch': 'Anterior',
   'reader.search.previousMatchAriaLabel': 'Coincidencia de búsqueda anterior',
@@ -548,6 +594,7 @@ export const es: PartialMessages = {
     'Puedes guardar hasta {max} marcadores por libro. Elimina uno para añadir otro.',
   'reader.bookmarks.recentTitle': 'Ubicaciones recientes',
   'reader.bookmarks.recentEmpty': 'Los cambios de página recientes aparecerán aquí.',
+  'reader.bookmarks.currentPage': 'página actual',
 
   // Reader highlights & notes panel
   'reader.annotations.title': 'Resaltados y notas',
@@ -601,6 +648,7 @@ export const es: PartialMessages = {
   'reader.annotations.markdownCopied': 'Markdown copiado.',
   'reader.annotations.savedToDocuments': 'Guardado en Documentos como {filename}.',
   'reader.annotations.copyFallback': 'Copia el Markdown del campo de abajo.',
+  'reader.annotations.markdownHeading': 'Notas de {title}',
 
   // Reader sync & errors
   'reader.sync.confirmTitle': '¿Ir a la última posición de Kavita?',

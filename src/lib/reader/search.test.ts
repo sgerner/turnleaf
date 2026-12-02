@@ -9,6 +9,7 @@ import {
   compareSearchCfis,
   normalizeReaderSearchQuery,
   searchSectionDocument,
+  searchSectionMatches,
   selectChapterStepMatch,
   sortChapterSearchMatches,
 } from './search';
@@ -186,6 +187,32 @@ describe('reader search helpers', () => {
     cfiFromRange.mockClear();
     expect(searchSectionDocument(doc, 'marker', cfiFromRange, { limit: 0 })).toEqual([]);
     expect(cfiFromRange).not.toHaveBeenCalled();
+  });
+
+  it('resumes section batches without regenerating CFIs for earlier matches', () => {
+    const doc = parseXhtml(
+      `<html xmlns="http://www.w3.org/1999/xhtml"><body>${Array.from(
+        { length: 6 },
+        (_, index) => `<p>Beacon ${index + 1}</p>`,
+      ).join('')}</body></html>`,
+    );
+    const cfiFromRange = vi.fn(
+      (range: Range) => `cfi:${range.startContainer.parentElement?.textContent}`,
+    );
+
+    const firstBatch = searchSectionMatches(doc, 'beacon', cfiFromRange, { limit: 2 });
+    expect(firstBatch.matches.map((match) => match.excerpt)).toEqual(['Beacon 1', 'Beacon 2']);
+    expect(firstBatch.hasMore).toBe(true);
+    expect(firstBatch.nextCursor).not.toBeNull();
+    expect(cfiFromRange).toHaveBeenCalledTimes(2);
+
+    const secondBatch = searchSectionMatches(doc, 'beacon', cfiFromRange, {
+      limit: 2,
+      cursor: firstBatch.nextCursor,
+    });
+    expect(secondBatch.matches.map((match) => match.excerpt)).toEqual(['Beacon 3', 'Beacon 4']);
+    expect(secondBatch.hasMore).toBe(true);
+    expect(cfiFromRange).toHaveBeenCalledTimes(4);
   });
 
   it('stops scanning immediately when AbortSignal is aborted before or mid-chapter', () => {
@@ -637,6 +664,24 @@ describe('reader search helpers', () => {
       expect(capped.scannedChapters).toBe(2);
       expect(capped.totalChapters).toBe(3);
       expect(sC.load).not.toHaveBeenCalled();
+      expect(capped.nextCursor).not.toBeNull();
+
+      sA.load.mockClear();
+      sB.load.mockClear();
+      sC.load.mockClear();
+      const continued = await session.streamSearch('lantern', {
+        limit: 5,
+        cursor: capped.nextCursor,
+      });
+      expect(continued.results).toHaveLength(4);
+      expect(continued.truncated).toBe(false);
+      expect(continued.nextCursor).toBeNull();
+      expect(sA.load).not.toHaveBeenCalled();
+      expect(sB.load).toHaveBeenCalledOnce();
+      expect(sC.load).toHaveBeenCalledOnce();
+      expect(
+        new Set([...capped.results, ...continued.results].map((result) => result.cfi)).size,
+      ).toBe(9);
 
       // 3. Starting stepSearch while streamSearch is mid-load aborts streamSearch and waits for unload before stepping
       activeOps.length = 0;
