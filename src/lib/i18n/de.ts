@@ -16,6 +16,7 @@ export const de: PartialMessages = {
   // App shell, startup & release banner
   'app.openingAriaLabel': 'Turnleaf wird geöffnet',
   'app.openingLibrary': 'Bibliothek wird geöffnet…',
+  'app.startupErrorTitle': 'Turnleaf kann nicht geöffnet werden',
   'app.updateAvailable': 'Update verfügbar',
   'app.updateFoundAtStartup': 'Beim Start wurde eine neuere GitHub-Version gefunden.',
   'app.downloadApk': 'APK herunterladen',
@@ -213,6 +214,8 @@ export const de: PartialMessages = {
     'Die Kavita-Bibliothek konnte nicht aktualisiert werden. {savedBooks}',
   'library.msg.downloadBusy':
     'Ein Buch wird bereits heruntergeladen oder bereinigt. Versuche es danach erneut.',
+  'library.msg.downloadOffline':
+    'Keine Netzwerkverbindung. Verbinde dich mit Kavita, um dieses Buch herunterzuladen.',
   'library.msg.downloadingBook': '{title} wird heruntergeladen…',
   'library.msg.downloadAuthRejected':
     'Kavita hat die Authentifizierung für diesen Download abgelehnt. Prüfe deinen API-Schlüssel.',
@@ -345,6 +348,8 @@ export const de: PartialMessages = {
   'settings.testing': 'Wird getestet…',
   'settings.newKeyHelp': 'Der neue Schlüssel wird vor dem Speichern getestet.',
   'settings.error.enterNewKey': 'Gib einen neuen Kavita-Auth-Schlüssel ein.',
+  'settings.error.updateApiKeyOffline':
+    'Keine Netzwerkverbindung. Verbinde dich mit Kavita, um den API-Schlüssel zu aktualisieren.',
   'settings.error.noBookLibraries':
     'Dieses Konto hat keine Buch- oder Light-Novel-Bibliotheken. Es werden nur EPUB-Bücher unterstützt.',
   'settings.error.updateApiKeyFailed': 'Turnleaf konnte den API-Schlüssel nicht aktualisieren.',

@@ -14,6 +14,7 @@ export const en = {
   // App shell, startup & release banner
   'app.openingAriaLabel': 'Opening Turnleaf',
   'app.openingLibrary': 'Opening your library...',
+  'app.startupErrorTitle': 'Unable to open Turnleaf',
   'app.updateAvailable': 'Update available',
   'app.updateFoundAtStartup': 'A newer GitHub release was found at startup.',
   'app.downloadApk': 'Download APK',
@@ -200,6 +201,7 @@ export const en = {
   'library.msg.refreshFailed': 'The Kavita library could not be refreshed. {savedBooks}',
   'library.msg.downloadBusy':
     'A book is already downloading or being cleaned up. Try again when it finishes.',
+  'library.msg.downloadOffline': 'No network connection. Connect to Kavita to download this book.',
   'library.msg.downloadingBook': 'Downloading {title}...',
   'library.msg.downloadAuthRejected':
     'Kavita rejected authentication for this download. Check your API key.',
@@ -324,6 +326,8 @@ export const en = {
   'settings.testing': 'Testing...',
   'settings.newKeyHelp': 'The new key is tested before it is saved.',
   'settings.error.enterNewKey': 'Enter a new Kavita auth key.',
+  'settings.error.updateApiKeyOffline':
+    'No network connection. Connect to Kavita to update the API key.',
   'settings.error.noBookLibraries':
     'This account has no book or light novel libraries. Only EPUB books are supported.',
   'settings.error.updateApiKeyFailed': 'Turnleaf could not update the API key.',
