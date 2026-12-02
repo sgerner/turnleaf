@@ -47,6 +47,42 @@ export interface ReaderIllustration {
   revokeOnClose: boolean;
 }
 
+export interface ResolvedAnnotationLocation {
+  href: string;
+  spineIndex: number;
+  percentage: number;
+}
+
+const CFI_STEP_PATTERN = /^(\d+)(?:\[.*\])?$/;
+
+export function parseCfiSpineIndex(cfi: string): number | null {
+  const trimmed = cfi.trim();
+  if (!trimmed.startsWith('epubcfi(/') || !trimmed.endsWith(')')) return null;
+  const inner = trimmed.slice(8, -1);
+  const bangIndex = inner.indexOf('!');
+  if (bangIndex <= 0) return null;
+  const base = inner.slice(0, bangIndex);
+  if (!base.startsWith('/')) return null;
+  const steps = base.slice(1).split('/');
+  if (steps.length !== 2) return null;
+  const spineStepMatch = CFI_STEP_PATTERN.exec(steps[0] ?? '');
+  const itemStepMatch = CFI_STEP_PATTERN.exec(steps[1] ?? '');
+  if (!spineStepMatch?.[1] || !itemStepMatch?.[1]) return null;
+  const spineStep = Number(spineStepMatch[1]);
+  const itemStep = Number(itemStepMatch[1]);
+  if (
+    !Number.isSafeInteger(spineStep) ||
+    !Number.isSafeInteger(itemStep) ||
+    spineStep < 2 ||
+    spineStep % 2 !== 0 ||
+    itemStep < 2 ||
+    itemStep % 2 !== 0
+  ) {
+    return null;
+  }
+  return itemStep / 2 - 1;
+}
+
 export type ReaderKeyboardAction = 'next' | 'previous' | 'clear-selection' | null;
 export type ReaderReadingDirection = 'ltr' | 'rtl';
 export type ReaderTapZone = 'previous' | 'center' | 'next';
@@ -236,36 +272,6 @@ interface ActiveHighlightViewState {
   overlay: SVGSVGElement | null;
   contents: Contents | null;
   onResize: (() => void) | null;
-}
-
-const CFI_STEP_PATTERN = /^(\d+)(?:\[[^\]]*\])?$/;
-
-export function parseCfiSpineIndex(cfi: string): number | null {
-  const trimmed = cfi.trim();
-  if (!trimmed.startsWith('epubcfi(/') || !trimmed.endsWith(')')) return null;
-  const inner = trimmed.slice(8, -1);
-  const bangIndex = inner.indexOf('!');
-  if (bangIndex <= 0) return null;
-  const base = inner.slice(0, bangIndex);
-  if (!base.startsWith('/')) return null;
-  const steps = base.slice(1).split('/');
-  if (steps.length !== 2) return null;
-  const spineStepMatch = CFI_STEP_PATTERN.exec(steps[0] ?? '');
-  const itemStepMatch = CFI_STEP_PATTERN.exec(steps[1] ?? '');
-  if (!spineStepMatch?.[1] || !itemStepMatch?.[1]) return null;
-  const spineStep = Number(spineStepMatch[1]);
-  const itemStep = Number(itemStepMatch[1]);
-  if (
-    !Number.isSafeInteger(spineStep) ||
-    !Number.isSafeInteger(itemStep) ||
-    spineStep < 2 ||
-    spineStep % 2 !== 0 ||
-    itemStep < 2 ||
-    itemStep % 2 !== 0
-  ) {
-    return null;
-  }
-  return itemStep / 2 - 1;
 }
 
 function sameStringList(left: readonly string[], right: readonly string[]): boolean {
@@ -2239,6 +2245,17 @@ async function resolveLocalStylesheet(
       ) {
         throw new CssComplexityLimitError();
       }
+      if (safeTarget.toLowerCase().startsWith('blob:')) {
+        if (!isSameOriginBlobUrl(safeTarget, stylesheetUrl.href)) return null;
+        const importedBlobUrl = new URL(safeTarget);
+        if (visited.has(importedBlobUrl.href)) return null;
+        return resolveLocalStylesheet(
+          importedBlobUrl,
+          new Set([...visited, importedBlobUrl.href]),
+          nextDepth,
+          nextBudget,
+        );
+      }
       if (stylesheetUrl.protocol === 'blob:') return null;
       const importedUrl = resolveSameHostUrl(safeTarget, stylesheetUrl);
       if (!importedUrl || !isLocalUrlObject(importedUrl, stylesheetUrl.href)) return null;
@@ -3042,11 +3059,26 @@ export async function sanitizeEpubDocument(
           }
           return;
         }
+        let stylesheetText = currentStyle;
+        if (
+          currentStyle === '' &&
+          document.contentType === 'text/html' &&
+          style.localName === 'style'
+        ) {
+          try {
+            const cssRules = (style as HTMLStyleElement).sheet?.cssRules;
+            if (cssRules?.length) {
+              stylesheetText = Array.from(cssRules, (rule) => rule.cssText).join('\n');
+            }
+          } catch {
+            // An unreadable CSSOM stylesheet is dropped below rather than trusted.
+          }
+        }
         let safeStyle: string;
         try {
           safeStyle =
             (await sanitizeCssWithImports(
-              currentStyle,
+              stylesheetText,
               document.baseURI,
               (reference) => defaultCssResourceResolver(reference, document.baseURI),
               (safeTarget, nextDepth, nextBudget) =>
@@ -4722,6 +4754,42 @@ export class ReaderSession {
       }));
 
     return mapItems(this.book.navigation?.toc ?? []);
+  }
+
+  resolveAnnotationLocation(cfi: string, savedHref?: string): ResolvedAnnotationLocation | null {
+    const { sections, indexes, hrefs } = this.getSpine();
+    if (sections.length === 0) return null;
+    const sectionCount = Math.max(1, sections.length);
+
+    if (savedHref?.trim()) {
+      const resolvedHref = resolveDisplayHref(savedHref.trim(), this.navigationBasePath(), hrefs);
+      const candidatePath = resolvedHref.split('#', 1)[0]?.trim() ?? '';
+      const matched = indexes.has(candidatePath)
+        ? candidatePath
+        : (matchSpineHref(candidatePath, hrefs) ?? null);
+      if (matched !== null) {
+        const sectionPos = indexes.get(matched);
+        const section = sectionPos !== undefined ? sections[sectionPos] : undefined;
+        if (section && sectionPos !== undefined) {
+          return {
+            href: section.href,
+            spineIndex: section.index,
+            percentage: sectionPos / sectionCount,
+          };
+        }
+      }
+    }
+
+    const spinePos = parseCfiSpineIndex(cfi);
+    if (spinePos === null) return null;
+    const section = sections.find((item) => item.index === spinePos) ?? sections[spinePos];
+    if (!section) return null;
+    const sectionPos = indexes.get(section.href) ?? spinePos;
+    return {
+      href: section.href,
+      spineIndex: section.index,
+      percentage: Math.max(0, Math.min(1, sectionPos / sectionCount)),
+    };
   }
 
   spineHrefs(): string[] {
