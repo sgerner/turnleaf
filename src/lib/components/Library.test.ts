@@ -9,6 +9,7 @@ import type {
   SyncStatus,
 } from '../database/database';
 import type * as KavitaClientModule from '../kavita/client';
+import type * as NativeDownloadModule from '../downloads/native-download';
 import type { KavitaProgress } from '../kavita/types';
 import type * as SessionModule from '../reader/session';
 import type * as ThemesModule from '../themes/themes';
@@ -142,7 +143,8 @@ vi.mock('../database/database', () => ({
   setPreferences: setPreferencesMock,
 }));
 
-vi.mock('../downloads/native-download', () => {
+vi.mock('../downloads/native-download', async (importOriginal) => {
+  const actual = await importOriginal<typeof NativeDownloadModule>();
   class MockEpubTransferError extends Error {
     status: number | undefined;
     connectionFailed: boolean;
@@ -166,6 +168,7 @@ vi.mock('../downloads/native-download', () => {
     EPUB_DOWNLOAD_ENDPOINT: '/api/Download/chapter',
     EpubTransferError: MockEpubTransferError,
     listDownloadedEpubs: listDownloadedEpubsMock,
+    resolveCoverCacheKey: actual.resolveCoverCacheKey,
     verifyDownloadedEpub: verifyDownloadedEpubMock,
   };
 });
@@ -205,6 +208,11 @@ vi.mock('../kavita/client', async (importOriginal) => {
       testConnection = testConnectionMock;
       coverUrl(seriesId: number): string {
         return `${this.baseUrl}/api/Image/series-cover?seriesId=${seriesId}`;
+      }
+      coverUrls(target: unknown): string[] {
+        return [
+          `${this.baseUrl}/api/Image/series-cover?target=${encodeURIComponent(String(target))}`,
+        ];
       }
       downloadUrl(chapterId: number): string {
         return `${this.baseUrl}/api/Download/chapter?chapterId=${chapterId}`;

@@ -134,6 +134,9 @@ vi.mock('../kavita/client', () => ({
     coverUrl(seriesId: number): string {
       return `${this.baseUrl}/cover/${seriesId}`;
     }
+    coverUrls(target: unknown): string[] {
+      return [`${this.baseUrl}/cover/${String(target)}`];
+    }
     downloadUrl(chapterId: number): string {
       return `${this.baseUrl}/download/${chapterId}`;
     }
