@@ -341,6 +341,15 @@ describe('Library.svelte notes retention, backup/restore, and safe server remova
     removeBtn!.click();
     await settle();
 
+    const confirmDialog = document.querySelector<HTMLElement>('[role="alertdialog"]');
+    expect(confirmDialog).not.toBeNull();
+    const confirmPermanentBtn = [...confirmDialog!.querySelectorAll('button')].find((btn) =>
+      btn.textContent?.includes('Remove permanently'),
+    );
+    expect(confirmPermanentBtn).toBeTruthy();
+    confirmPermanentBtn!.click();
+    await settle();
+
     expect(mocks.deleteDownloadedEpub).toHaveBeenCalledWith('books/primary-1-10.epub');
     expect(document.body.textContent).toContain('Removed Remote Book');
 
