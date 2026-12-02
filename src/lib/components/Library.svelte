@@ -163,7 +163,7 @@
     restoreFocus,
     restoreModalFocus,
   } from '../a11y/modal-focus';
-  import { parseAnnotations } from '../reader/annotations';
+  import { parseAnnotations } from '../reader/annotation-storage';
   import { parseBookmarks } from '../reader/bookmarks';
   import {
     annotationsPreferenceKey,

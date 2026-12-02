@@ -1,7 +1,7 @@
 import { Capacitor } from '@capacitor/core';
 import { Directory, Encoding, Filesystem } from '@capacitor/filesystem';
 import { t } from '../i18n/index.svelte';
-import { parseAnnotations, type StoredAnnotation } from './annotations';
+import { parseAnnotations, type StoredAnnotation } from './annotation-storage';
 import { parseBookmarks, type StoredReaderLocation } from './bookmarks';
 
 export const BOOKMARKS_PREFERENCE_PREFIX = 'readerBookmarks:';
