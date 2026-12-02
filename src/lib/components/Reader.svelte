@@ -239,6 +239,7 @@
   let selectedTextGroup = $state<HTMLElement | null>(null);
   let visiblePassages = $state<ReaderSelection[]>([]);
   let selectedPassageIndex = $state(0);
+  let visiblePassagesStale = false;
   let selectedPassage = $state<ReaderSelection | null>(null);
   let annotationMessage = $state('');
   let editingAnnotationId = $state<string | null>(null);
@@ -306,6 +307,8 @@
   let appearance = $state<Appearance>({ ...defaultAppearance });
   let location = $state<ReaderLocation | null>(null);
   let linkReturnTarget = $state<ReaderLinkReturnTarget | null>(null);
+  let linkReturnRevision = 0;
+  let activeReturnRevision = 0;
   let pendingSyncLocation = $state<SyncedLocation | null>(null);
   let readerConfirm = $state<ReaderConfirmation | null>(null);
   let error = $state('');
@@ -462,12 +465,24 @@
         }
         location = next;
         readingDirection = nextSession.readingDirection?.() ?? 'ltr';
-        if (annotationsVisible) refreshVisiblePassages();
+        if (annotationsVisible) {
+          if (selectedText !== null) {
+            visiblePassages = [];
+            selectedPassageIndex = 0;
+            visiblePassagesStale = true;
+          } else {
+            refreshVisiblePassages();
+          }
+        }
         updateDocumentTitle();
         if (origin === 'link') {
+          linkReturnRevision += 1;
           navigationGeneration += 1;
           linkReturnTarget = returnTarget ?? null;
         } else if (origin === 'navigation') {
+          if (activeReturnRevision === 0) {
+            linkReturnRevision += 1;
+          }
           linkReturnTarget = null;
         }
         if (origin === 'navigation' || origin === 'link' || origin === 'search') {
@@ -609,6 +624,7 @@
     retryingReader = true;
     try {
       await onRetryDownload();
+      await tick();
       if (destroyed) return;
       error = '';
       await enableNativeReaderChrome();
@@ -948,6 +964,7 @@
   }
 
   function refreshVisiblePassages(): void {
+    visiblePassagesStale = false;
     const nextPassages = session?.getVisiblePassages() ?? [];
     visiblePassages = nextPassages;
     if (nextPassages.length === 0) {
@@ -990,7 +1007,10 @@
   }
 
   function restoreViewportFrameFocus(): void {
-    void tick().then(() => viewport?.querySelector<HTMLElement>('iframe')?.focus());
+    void tick().then(() => {
+      const frame = viewport?.querySelector<HTMLElement>('iframe') ?? null;
+      restoreFocus(frame, readerToolbar ?? topRevealButton);
+    });
   }
 
   function openAnnotations(focusAnnotationId?: string): void {
@@ -998,7 +1018,13 @@
     controlsVisible = true;
     pauseChromeHide();
     annotationsOpener = activeElement();
-    refreshVisiblePassages();
+    if (selectedText !== null) {
+      visiblePassages = [];
+      selectedPassageIndex = 0;
+      visiblePassagesStale = true;
+    } else {
+      refreshVisiblePassages();
+    }
     annotationMessage = '';
     resetTocDialogState();
     annotationsPanelGeneration += 1;
@@ -1032,6 +1058,7 @@
     }
     visiblePassages = [];
     selectedPassageIndex = 0;
+    visiblePassagesStale = false;
     annotationMessage = '';
     annotationLimitMessage = '';
     exportFallback = '';
@@ -1102,6 +1129,7 @@
     }
     visiblePassages = [];
     selectedPassageIndex = 0;
+    visiblePassagesStale = false;
     annotationMessage = '';
     annotationLimitMessage = '';
     exportFallback = '';
@@ -1439,6 +1467,7 @@
   ): Promise<void> {
     const activeSession = session;
     if (!activeSession || !tocVisible || hasTopLevelAlert()) return;
+    linkReturnRevision += 1;
     flushPendingAppearance();
     const opener = triggerElement ?? activeElement();
     tocFocusRequestId += 1;
@@ -1931,6 +1960,9 @@
     const unmountedSelection = annotationsVisible && selectedText !== null;
     annotationDraft = '';
     selectedText = null;
+    if (unmountedSelection && visiblePassagesStale) {
+      refreshVisiblePassages();
+    }
     selectedPassage = visiblePassages[selectedPassageIndex] ?? visiblePassages[0] ?? null;
     annotationMessage = hadNote
       ? t('reader.annotations.highlightAndNoteSaved')
@@ -2046,6 +2078,7 @@
   async function openAnnotationLocation(annotation: StoredAnnotation): Promise<void> {
     const reader = session;
     if (!reader) return;
+    linkReturnRevision += 1;
     awaitingPostDisplayRelocation = false;
     flushPendingAppearance();
     const opener = activeElement();
@@ -2311,6 +2344,7 @@
     searchError = '';
 
     const reader = session;
+    linkReturnRevision += 1;
     const attempt = ++navigationGeneration;
     const normalized = normalizeReaderSearchQuery(trimmed);
     const stayedOnMatchPage =
@@ -2474,6 +2508,7 @@
     const query = (activeSearchQuery || searchQuery).trim();
     const reader = session;
     if (!reader || !query) return;
+    linkReturnRevision += 1;
     const attempt = ++navigationGeneration;
     awaitingPostDisplayRelocation = false;
     searchController?.abort();
@@ -2563,6 +2598,7 @@
     searchStepping = false;
     flushPendingAppearance();
     const candidateReturn = captureSearchReturnTarget();
+    linkReturnRevision += 1;
     const attempt = ++navigationGeneration;
     awaitingPostDisplayRelocation = false;
     searchError = '';
@@ -2620,6 +2656,7 @@
       closeSearchMatchBar();
       return;
     }
+    linkReturnRevision += 1;
     flushPendingAppearance();
     const opener = activeElement();
     const target = searchReturnTarget;
@@ -2653,6 +2690,7 @@
   async function returnToLocation(saved: StoredReaderLocation): Promise<void> {
     const reader = session;
     if (!reader) return;
+    linkReturnRevision += 1;
     flushPendingAppearance();
     const opener = activeElement();
     const attempt = ++navigationGeneration;
@@ -2683,29 +2721,52 @@
     const opener = activeElement();
     const restoreLink = opener === returnToLinkButton;
     const target = linkReturnTarget;
+    const revision = ++linkReturnRevision;
+    activeReturnRevision = revision;
     const attempt = ++navigationGeneration;
     try {
       const restored = await reader.displayCfi(target.cfi);
-      if (!isCurrentNavigationAttempt(reader, attempt)) return;
+      if (!isCurrentNavigationAttempt(reader, attempt) || linkReturnRevision !== revision) return;
       if (!restored) {
         if (!target.href) {
           openReaderError(t('reader.error.linkLocationUnavailable'), opener, restoreLink);
           return;
         }
         await reader.display(target.href);
-        if (!isCurrentNavigationAttempt(reader, attempt)) return;
+        if (!isCurrentNavigationAttempt(reader, attempt) || linkReturnRevision !== revision) return;
       }
       linkReturnTarget = null;
       showControls();
+      await tick();
+      const canFocusReturnTarget = () =>
+        isCurrentNavigationAttempt(reader, attempt) &&
+        !hasOpenReaderPanel() &&
+        linkReturnRevision === revision &&
+        linkReturnTarget === null;
+      if (!canFocusReturnTarget()) return;
+      const focusedOrigin =
+        (await reader.focusLinkReturnTarget?.(target, canFocusReturnTarget)) ?? false;
+      if (!canFocusReturnTarget()) return;
+      if (!focusedOrigin) {
+        const frame = viewport?.querySelector<HTMLElement>('iframe') ?? null;
+        if (!frame || document.activeElement !== frame) {
+          restoreFocus(frame, readerToolbar ?? topRevealButton);
+        }
+      }
     } catch {
-      if (!isCurrentNavigationAttempt(reader, attempt)) return;
+      if (!isCurrentNavigationAttempt(reader, attempt) || linkReturnRevision !== revision) return;
       openReaderError(t('reader.error.linkLocationUnavailable'), opener, restoreLink);
+    } finally {
+      if (activeReturnRevision === revision) {
+        activeReturnRevision = 0;
+      }
     }
   }
 
   async function turn(direction: 'next' | 'previous'): Promise<void> {
     const reader = session;
     if (!reader || Boolean(error)) return;
+    linkReturnRevision += 1;
     awaitingPostDisplayRelocation = false;
     const opener = activeElement();
     const attempt = ++navigationGeneration;
@@ -2764,6 +2825,7 @@
     progress: { xpath: string | null; percentage: number | null },
     attempt: number,
   ): Promise<void> {
+    linkReturnRevision += 1;
     awaitingPostDisplayRelocation = false;
     if (progress.xpath) {
       const restored = await reader.displayServerLocation(progress.xpath);
@@ -4448,6 +4510,7 @@
                       visiblePassages[selectedPassageIndex] ?? visiblePassages[0] ?? null;
                     annotationDraft = '';
                     annotationLimitMessage = '';
+                    if (visiblePassagesStale) refreshVisiblePassages();
                     focusReaderTarget(() => annotationsPanel, 'passage-select');
                   }}
                 >
