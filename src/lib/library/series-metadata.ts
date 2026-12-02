@@ -15,10 +15,20 @@ export interface ContinueReadingSelection {
   reason: 'in-progress' | 'next-in-series';
 }
 
-const naturalCollator = new Intl.Collator(undefined, {
-  numeric: true,
-  sensitivity: 'base',
-});
+const collatorsByLocale = new Map<string, Intl.Collator>();
+
+function getNaturalCollator(locale?: string): Intl.Collator {
+  const key = locale ?? '';
+  let collator = collatorsByLocale.get(key);
+  if (!collator) {
+    collator = new Intl.Collator(locale, {
+      numeric: true,
+      sensitivity: 'base',
+    });
+    collatorsByLocale.set(key, collator);
+  }
+  return collator;
+}
 
 const STRIPPED_SYNOPSIS_SELECTOR = [
   'script',
@@ -89,8 +99,8 @@ export function usableSequenceNumber(value: number | null | undefined): number |
   return value;
 }
 
-export function compareNaturalText(a: string, b: string): number {
-  const primary = naturalCollator.compare(a, b);
+export function compareNaturalText(a: string, b: string, locale?: string): number {
+  const primary = getNaturalCollator(locale).compare(a, b);
   if (primary !== 0) return primary;
   return a < b ? -1 : a > b ? 1 : 0;
 }
@@ -121,6 +131,7 @@ export function compareBooksInSeries(
     Partial<Pick<BookRecord, 'chapterId' | 'chapterEpubIndex' | 'fileId'>>,
   b: Pick<BookRecord, 'id' | 'title' | 'volumeNumber' | 'sortOrder' | 'minNumber'> &
     Partial<Pick<BookRecord, 'chapterId' | 'chapterEpubIndex' | 'fileId'>>,
+  locale?: string,
 ): number {
   const aVolume = usableSequenceNumber(a.volumeNumber);
   const bVolume = usableSequenceNumber(b.volumeNumber);
@@ -155,10 +166,10 @@ export function compareBooksInSeries(
     }
   }
 
-  const titleDiff = compareNaturalText(a.title, b.title);
+  const titleDiff = compareNaturalText(a.title, b.title, locale);
   if (titleDiff !== 0) return titleDiff;
 
-  return compareNaturalText(a.id, b.id);
+  return compareNaturalText(a.id, b.id, locale);
 }
 
 function seriesGroupLabel(book: Pick<BookRecord, 'series' | 'title'>): string {
@@ -168,28 +179,30 @@ function seriesGroupLabel(book: Pick<BookRecord, 'series' | 'title'>): string {
 export function sortLibraryBooks(
   books: readonly BookRecord[],
   sortOrder: LibrarySortOrder,
+  locale?: string,
 ): BookRecord[] {
   return [...books].sort((a, b) => {
     if (sortOrder === 'recent') {
-      const readDiff = (b.lastReadAt ?? '').localeCompare(a.lastReadAt ?? '');
+      const readDiff = (b.lastReadAt ?? '').localeCompare(a.lastReadAt ?? '', locale);
       if (readDiff !== 0) return readDiff;
-      if (sameBookSeries(a, b)) return compareBooksInSeries(a, b);
+      if (sameBookSeries(a, b)) return compareBooksInSeries(a, b, locale);
       return (
-        compareNaturalText(seriesGroupLabel(a), seriesGroupLabel(b)) || compareBooksInSeries(a, b)
+        compareNaturalText(seriesGroupLabel(a), seriesGroupLabel(b), locale) ||
+        compareBooksInSeries(a, b, locale)
       );
     }
 
     if (sortOrder === 'author') {
-      const authorDiff = compareNaturalText(a.author ?? '', b.author ?? '');
+      const authorDiff = compareNaturalText(a.author ?? '', b.author ?? '', locale);
       if (authorDiff !== 0) return authorDiff;
     }
 
-    if (sameBookSeries(a, b)) return compareBooksInSeries(a, b);
+    if (sameBookSeries(a, b)) return compareBooksInSeries(a, b, locale);
 
-    const groupDiff = compareNaturalText(seriesGroupLabel(a), seriesGroupLabel(b));
+    const groupDiff = compareNaturalText(seriesGroupLabel(a), seriesGroupLabel(b), locale);
     if (groupDiff !== 0) return groupDiff;
 
-    return compareBooksInSeries(a, b);
+    return compareBooksInSeries(a, b, locale);
   });
 }
 
