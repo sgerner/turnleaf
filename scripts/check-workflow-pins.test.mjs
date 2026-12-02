@@ -21,11 +21,11 @@ const scriptPath = resolve(scriptDir, 'check-workflow-pins.mjs');
 const workflowsDir = resolve(scriptDir, '..', '.github', 'workflows');
 
 describe('workflow SHA pin verification', () => {
-  it('passes on all repository workflows with 45 pinned uses steps', async () => {
+  it('passes on all repository workflows with 46 pinned uses steps', async () => {
     const result = await checkWorkflowPins();
     expect(result.ok).toBe(true);
     expect(result.workflowCount).toBe(4);
-    expect(result.checkedCount).toBe(45);
+    expect(result.checkedCount).toBe(46);
     expect(result.violations).toEqual([]);
   });
 
@@ -783,6 +783,35 @@ describe('workflow SHA pin verification', () => {
     expect(ast.children).toHaveLength(1);
     expect(raw).toMatch(
       /package-ecosystem:\s*github-actions[\s\S]*?groups:\s*\n\s+github-actions:\s*\n\s+patterns:\s*\['\*'\]/,
+    );
+  });
+  it('keeps the Linux manifest preflight and grouped npm updates', async () => {
+    const codeqlWorkflow = await readFile(join(workflowsDir, 'codeql.yml'), 'utf8');
+    const dependabotPath = resolve(
+      dirname(fileURLToPath(import.meta.url)),
+      '..',
+      '.github',
+      'dependabot.yml',
+    );
+    const dependabot = await readFile(dependabotPath, 'utf8');
+    expect(codeqlWorkflow).toContain(
+      "if: github.event_name != 'pull_request' || steps.ios_changes.outputs.ios_changed == 'true'",
+    );
+    expect(codeqlWorkflow).toContain('node scripts/ios-sync.mjs --check --manifests-only');
+    expect(codeqlWorkflow).toContain('npm run ios:check');
+    for (const groupName of [
+      'capacitor',
+      'capacitor-plugins',
+      'svelte',
+      'eslint',
+      'tailwindcss',
+      'vite',
+      'skeleton',
+    ]) {
+      expect(dependabot).toMatch(new RegExp(`^\\s{6}${groupName}:$`, 'm'));
+    }
+    expect(dependabot).toMatch(
+      /capacitor-plugins:\s*\n\s+patterns:[\s\S]*?exclude-patterns:\s*\n\s+-\s*'@capacitor\/core'\s*\n\s+-\s*'@capacitor\/cli'\s*\n\s+-\s*'@capacitor\/android'\s*\n\s+-\s*'@capacitor\/ios'/,
     );
   });
 });
