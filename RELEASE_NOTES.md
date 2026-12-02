@@ -7,6 +7,8 @@
 - fix(reader): index visual page order for CFI mapping and drain queued progress writes
 - fix(reader): defer viewport resize across pending page turns
 - fix(reader): optimize pagination hooks, binary-search CFI mapping, and burst turns
+- fix: scale virtualized EPUB contents rows and preserve dialog focus
+- feat: add reader swipe turns, drag cancellation, and reachable tap zones
 - fix: keep EPUB highlights aligned after reader appearance changes
 - fix: accept valid mimetype layouts and ZIP64 in EPUB validation
 - fix: bypass download queue for locally cached covers
