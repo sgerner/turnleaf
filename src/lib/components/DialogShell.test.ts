@@ -45,6 +45,7 @@ describe('DialogShell', () => {
       ariaDescribedBy?: string;
       width?: 'sm' | 'md' | 'lg';
       variant?: 'center' | 'reader-sheet';
+      inert?: boolean;
       onClose?: () => void;
       onDialogKeydown?: (event: KeyboardEvent) => void;
       onBodyScroll?: () => void;
@@ -88,6 +89,7 @@ describe('DialogShell', () => {
         width: options.width,
         variant: options.variant,
         onClose,
+        ...(options.inert !== undefined ? { inert: options.inert } : {}),
         onDialogKeydown: options.onDialogKeydown,
         onBodyScroll,
         header,
@@ -281,5 +283,10 @@ describe('DialogShell', () => {
     expect(order).toEqual(['custom:false']);
     expect(tab.defaultPrevented).toBe(true);
     expect(document.activeElement).toBe(firstBody);
+  });
+
+  it('marks the backdrop subtree inert when inert is true', () => {
+    const { backdrop } = mountShell({ inert: true });
+    expect(backdrop.inert).toBe(true);
   });
 });

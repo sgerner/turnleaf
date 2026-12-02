@@ -1019,11 +1019,7 @@ describe('Unified DialogShell headers, scroll containers, and focus behavior', (
       )!
       .click();
     await settle();
-    const firstVisibleCardControl = feed.querySelector<HTMLButtonElement>(
-      '[data-book-open]:not(:disabled), [data-book-actions]',
-    );
-    expect(firstVisibleCardControl).not.toBeNull();
-    expect(document.activeElement).toBe(firstVisibleCardControl);
-    expect(feed.contains(document.activeElement)).toBe(true);
+    expect(document.activeElement).toBe(feed);
+    expect(document.activeElement?.id).toBe('library-results');
   });
 });

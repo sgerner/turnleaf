@@ -19,6 +19,7 @@
     width,
     variant = 'center',
     onClose,
+    inert = false,
     onDialogKeydown,
     onBodyScroll,
     dialogElement = $bindable<HTMLElement | null>(null),
@@ -32,6 +33,7 @@
     width?: DialogWidth | undefined;
     variant?: DialogVariant | undefined;
     onClose: () => void;
+    inert?: boolean | undefined;
     onDialogKeydown?: ((event: KeyboardEvent) => void) | undefined;
     onBodyScroll?:
       ((event: UIEvent & { currentTarget: EventTarget & HTMLDivElement }) => void) | undefined;
@@ -50,6 +52,7 @@
     ? 'dialog-backdrop dialog-backdrop-reader-sheet'
     : 'dialog-backdrop fixed inset-0 z-50 grid place-items-center bg-black/55 p-4'}
   role="presentation"
+  {inert}
   transition:fade={{ duration: isReaderSheet ? 120 : 150 }}
   onclick={(event) => event.target === event.currentTarget && onClose()}
 >
