@@ -422,7 +422,7 @@ describe('Library local-progress persistence ordering', () => {
         apiKey: 'api-key',
         theme: 'fennec',
         mode: 'light',
-        onChangeServerAddress: () => undefined,
+        onServerChange: () => undefined,
         onServerDeleted,
         onApiKeyChange: () => undefined,
         onThemeChange: () => undefined,
