@@ -4,6 +4,8 @@
 
 - fix(sync): guard sync acknowledgement against reconciled payload changes
 - fix(database): move local_synced_at migration to v15 after ordered v8-v14 predecessors
+- fix: normalize light publisher surfaces and clamp contrast
+- fix: anchor virtualized library rows and synchronize window updates
 - Guard destructive reading actions with confirmation dialogs
 - perf(library): decouple virtualized resize observers and preserve card heights across width updates
 - test(reader): consolidate resize tests and share session mock harnesses
