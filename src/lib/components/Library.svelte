@@ -95,6 +95,7 @@
     hasActiveTransport,
     isKavitaNetworkFailure,
     type ReachabilityState,
+    type StartupNetworkHandoff,
   } from '../kavita/reachability';
   import { bookCoverKey, coverSlotKey, mapSeriesToBooks } from '../kavita/mapper';
   import { normalizeKavitaUtcTimestamp } from '../kavita/normalization';
@@ -175,6 +176,10 @@
     apiKey,
     theme,
     mode,
+    initialBooks,
+    initialPreferences,
+    initialNetworkStatus,
+    initialNetworkHandoff,
     onThemeChange,
     onModeChange,
     onApiKeyChange,
@@ -196,6 +201,10 @@
     apiKey: string;
     theme: string;
     mode: 'light' | 'dark';
+    initialBooks?: BookRecord[] | undefined;
+    initialPreferences?: ReadonlyMap<string, string> | undefined;
+    initialNetworkStatus?: ConnectionStatus | null | undefined;
+    initialNetworkHandoff?: StartupNetworkHandoff | undefined;
     onThemeChange: (theme: SkeletonTheme) => void;
     onModeChange: (mode: 'light' | 'dark') => void;
     onApiKeyChange: (apiKey: string) => void;
@@ -215,6 +224,20 @@
   } = $props();
   type LibrarySortOrder = 'title' | 'author' | 'recent';
   let activeServer = $derived(server);
+  const preloadedStartup = untrack(
+    () =>
+      initialBooks !== undefined &&
+      initialPreferences !== undefined &&
+      (initialNetworkHandoff !== undefined || initialNetworkStatus !== undefined),
+  );
+  const initialReachability = untrack(() =>
+    preloadedStartup
+      ? createReachabilityState(initialNetworkStatus, transportOptions())
+      : createReachabilityState(
+          { connected: true, connectionType: 'unknown' },
+          { native: false, browserOnline: true },
+        ),
+  );
   let activeApiKey = $derived(apiKey);
   let connectionGeneration = $state(0);
   let transitioningConnection = $state(false);
@@ -320,7 +343,7 @@
       },
     },
   );
-  let books = $state<BookRecord[]>([]);
+  let books = $state.raw<BookRecord[]>([]);
   let seededBooks = $state.raw<BookRecord[]>([]);
   let displayableBooks = $derived(
     localAccessBlocked
@@ -470,12 +493,7 @@
   let downloadNeedsRefresh = $state(false);
   const RECONNECT_FAST_POLL_CHECKS = 30;
   const MAX_RECONNECT_SETTLE_CHECKS = 84;
-  let reachability = $state<ReachabilityState>(
-    createReachabilityState(
-      { connected: true, connectionType: 'unknown' },
-      { native: false, browserOnline: true },
-    ),
-  );
+  let reachability = $state<ReachabilityState>(initialReachability);
   const offline = $derived(reachability.offline);
   const internetOffline = $derived(offline || !reachability.validated);
   let initialRefreshPending = false;
@@ -528,6 +546,7 @@
   let openingBookStartedDownloaded = false;
   let openGeneration = $state(0);
   let localProgressWriteGeneration = 0;
+  let readingSessionSeq = 0;
   let acceptingRemoteProgress = $state(false);
   const DISMISSED_RELEASE_PREFERENCE_KEY = 'dismissedReleaseVersion';
   const isAndroid = Capacitor.getPlatform() === 'android';
@@ -544,6 +563,7 @@
   let appearanceError = $state('');
   let settingsError = $state('');
   let themeSwitchSequence = 0;
+  let localeSwitchSequence = 0;
   type RemoveAllDownloadsSnapshot = {
     count: number;
     unavailableCount: number;
@@ -663,6 +683,8 @@
   let batchGridMetaHeight = 0;
   let batchLayoutKey = '';
   let observedLayoutKey = '';
+  let hasMeasuredLayout = false;
+  let virtualizedBookCount = 0;
   let measuredTypographyKey = '';
   let cardResizeObserver: ResizeObserver | null = null;
   const mountedCards: HTMLElement[] = [];
@@ -765,7 +787,8 @@
         destroyed ||
         deletingServer ||
         pendingServerIdentityVerification ||
-        activeBook.serverId !== activeServer.id
+        activeBook.serverId !== activeServer.id ||
+        !context.isCurrent()
       ) {
         return;
       }
@@ -803,12 +826,12 @@
         resolvedBook.downloadPath ? resolvedBook.downloadedPages : null,
       );
       const lastReadAt = new Date().toISOString();
-      const savedBook = books.find((item) => item.id === resolvedBook.id);
-      if (savedBook) {
-        savedBook.pagesRead = pagesRead;
-        savedBook.lastReadAt = lastReadAt;
-        savedBook.hasLocalData = true;
-      }
+      replaceBookById(resolvedBook.id, (savedBook) => ({
+        ...savedBook,
+        pagesRead,
+        lastReadAt,
+        hasLocalData: true,
+      }));
       if (reading?.book.id === resolvedBook.id) {
         reading = {
           ...reading,
@@ -924,33 +947,48 @@
   function toggleDownloadedOnly(): void {
     downloadedOnly = !downloadedOnly;
     void setPreference('libraryDownloadedOnly', String(downloadedOnly));
+    syncVirtualWindow();
   }
 
   function toggleHideCompleted(): void {
     hideCompleted = !hideCompleted;
     void setPreference('libraryHideCompleted', String(hideCompleted));
+    syncVirtualWindow();
   }
 
   function handleSortChange(event: Event): void {
     const value = (event.currentTarget as HTMLSelectElement).value;
     sortOrder = parseSortOrder(value);
     void setPreference('librarySort', sortOrder);
+    syncVirtualWindow();
   }
 
   function handleAuthorChange(event: Event): void {
     authorFilter = (event.currentTarget as HTMLSelectElement).value;
     void setPreference('libraryAuthor', authorFilter);
+    syncVirtualWindow();
   }
 
   function handleSeriesChange(event: Event): void {
     seriesFilter = (event.currentTarget as HTMLSelectElement).value;
     void setPreference('librarySeries', seriesFilter);
+    syncVirtualWindow();
+  }
+
+  function handleSearchInput(event: Event): void {
+    query = (event.currentTarget as HTMLInputElement).value;
+    syncVirtualWindow();
+  }
+
+  function clearSearch(): void {
+    query = '';
+    syncVirtualWindow();
   }
 
   function handleViewModeChange(next: LibraryViewMode): void {
     viewMode = next;
     void setPreference('libraryView', next);
-    scheduleVirtualWindow();
+    syncVirtualWindow();
   }
 
   function clearFilters(): void {
@@ -965,6 +1003,7 @@
     void setPreference('librarySort', sortOrder);
     void setPreference('libraryAuthor', authorFilter);
     void setPreference('librarySeries', seriesFilter);
+    syncVirtualWindow();
   }
 
   function insecureServer(): boolean {
@@ -1101,6 +1140,7 @@
       cachedChromeWidth = chrome.clientWidth;
       cachedChromeHeight = chrome.clientHeight;
     }
+    hasMeasuredLayout = true;
     layoutMetricsDirty = false;
   }
 
@@ -1153,6 +1193,37 @@
     if (focusedRow !== nextFocused) focusedRow = nextFocused;
   }
 
+  function readRawScrollTop(): number | null {
+    if (scrollContainer) return scrollContainer.scrollTop;
+    if (typeof window !== 'undefined') return window.scrollY;
+    return null;
+  }
+
+  function writeRawScrollTop(nextScrollTop: number): void {
+    const target = Math.max(0, nextScrollTop);
+    if (scrollContainer) {
+      if (scrollContainer.scrollTop !== target) {
+        scrollContainer.scrollTop = target;
+      }
+    } else if (typeof window !== 'undefined') {
+      const delta = target - window.scrollY;
+      if (delta !== 0) {
+        window.scrollBy({ top: delta, behavior: 'instant' });
+      }
+    }
+  }
+
+  function cancelScheduledVirtualWindow(): void {
+    if (
+      virtualizationFrame !== null &&
+      typeof window !== 'undefined' &&
+      typeof window.cancelAnimationFrame === 'function'
+    ) {
+      window.cancelAnimationFrame(virtualizationFrame);
+    }
+    virtualizationFrame = null;
+  }
+
   function scheduleVirtualWindow(): void {
     if (
       destroyed ||
@@ -1168,13 +1239,40 @@
     });
   }
 
-  function updateVirtualWindow(): void {
-    if (destroyed || !virtualGrid) return;
+  function syncVirtualWindow(): void {
+    cancelScheduledVirtualWindow();
+    updateVirtualWindow(true);
+  }
+
+  function updateVirtualWindow(clampScroll = false): void {
+    if (destroyed) return;
+    if (!virtualGrid && !hasMeasuredLayout && visibleBooks.length === 0) return;
+
+    const rawScrollBefore = readRawScrollTop();
+    if (rawScrollBefore === null) return;
+
+    const prevListTop = cachedListTop;
+    const prevColumns = gridColumns;
+    const prevRowHeight = rowHeight;
+    const prevBookCount = virtualizedBookCount;
+    const hadMeasuredLayout = hasMeasuredLayout;
+
     if (typographyMetricsDirty) refreshTypographyMetrics();
-    if (layoutMetricsDirty) refreshLayoutMetrics();
+    if (layoutMetricsDirty && virtualGrid) refreshLayoutMetrics();
+
+    const effectiveWidth =
+      hasMeasuredLayout || virtualGrid
+        ? cachedGridWidth
+        : scrollContainer?.clientWidth ||
+          (typeof window !== 'undefined' ? window.innerWidth : cachedGridWidth) ||
+          cachedGridWidth;
+    const effectiveViewportHeight =
+      hasMeasuredLayout || virtualGrid
+        ? cachedViewportHeight
+        : scrollContainer?.clientHeight || (typeof window !== 'undefined' ? window.innerHeight : 0);
 
     const nextColumns = columnsForLibraryWidth(
-      cachedGridWidth,
+      effectiveWidth,
       viewMode,
       cachedRootFontPx,
       GRID_GAP_PX,
@@ -1190,42 +1288,100 @@
       batchGridMetaHeight = 0;
       batchLayoutKey = '';
     }
-    const layoutKey = `${viewMode}:${nextColumns}:${cachedGridWidth}:${typographyKey}`;
-    if (layoutKey !== observedLayoutKey) {
+    const layoutKey = `${viewMode}:${nextColumns}:${effectiveWidth}:${typographyKey}`;
+    const layoutKeyChanged = layoutKey !== observedLayoutKey;
+    if (layoutKeyChanged) {
       observedLayoutKey = layoutKey;
       batchLayoutKey = '';
       reobserveMountedCards();
     }
 
     const estimatedRowHeight = rowHeightFor(
-      cachedGridWidth,
+      effectiveWidth,
       nextColumns,
       viewMode,
       cachedRootFontPx,
       cachedTextScaling,
     );
-    const measuredRowHeight = measuredRowHeightFor(cachedGridWidth, nextColumns, viewMode);
+    const measuredRowHeight = measuredRowHeightFor(effectiveWidth, nextColumns, viewMode);
     const nextRowHeight = Math.max(estimatedRowHeight, measuredRowHeight);
-    const columnsChanged = gridColumns !== nextColumns;
+    const columnsChanged = prevColumns !== nextColumns;
+    const rowHeightChanged = prevRowHeight !== nextRowHeight;
     if (columnsChanged) gridColumns = nextColumns;
-    if (rowHeight !== nextRowHeight) rowHeight = nextRowHeight;
-    if (columnsChanged && focusedRow >= 0) syncFocusedRow(nextColumns);
+    if (rowHeightChanged) rowHeight = nextRowHeight;
 
-    let scrollOffset: number;
-    if (scrollContainer) {
-      scrollOffset = scrollContainer.scrollTop - cachedListTop;
-    } else if (typeof window !== 'undefined') {
-      scrollOffset = window.scrollY - cachedListTop;
-    } else {
-      return;
+    const nextBookCount = visibleBooks.length;
+    virtualizedBookCount = nextBookCount;
+    if ((columnsChanged || clampScroll) && focusedRow >= 0) {
+      syncFocusedRow(nextColumns);
     }
 
+    const nextTotalRows = Math.ceil(nextBookCount / nextColumns);
+    const nextTotalHeight = nextTotalRows * nextRowHeight;
+    const containerHeight = resultsContainerHeight(nextTotalHeight, viewMode);
+    const maxScrollTop =
+      nextBookCount === 0
+        ? effectiveViewportHeight > 0
+          ? Math.max(0, cachedListTop - effectiveViewportHeight)
+          : 0
+        : effectiveViewportHeight > 0
+          ? Math.max(0, cachedListTop + containerHeight - effectiveViewportHeight)
+          : cachedListTop + containerHeight;
+
+    let effectiveRawScrollTop = rawScrollBefore;
+    const prevScrollOffset = rawScrollBefore - prevListTop;
+    const shouldAnchor =
+      hadMeasuredLayout &&
+      prevBookCount > 0 &&
+      nextBookCount > 0 &&
+      prevScrollOffset > 0 &&
+      (columnsChanged || rowHeightChanged);
+
+    if (shouldAnchor) {
+      const prevTotalRows = Math.ceil(prevBookCount / prevColumns);
+      const prevRow = Math.min(prevTotalRows - 1, Math.floor(prevScrollOffset / prevRowHeight));
+      const withinRow = Math.max(0, prevScrollOffset - prevRow * prevRowHeight);
+      const anchorBookIndex = Math.min(nextBookCount - 1, prevRow * prevColumns);
+      const nextRow = Math.floor(anchorBookIndex / nextColumns);
+      let nextWithinRow = 0;
+      if (!columnsChanged) {
+        if (layoutKeyChanged) {
+          const fraction =
+            prevRowHeight > 0 ? Math.min(withinRow, prevRowHeight - 1) / prevRowHeight : 0;
+          nextWithinRow = Math.min(nextRowHeight - 1, Math.round(fraction * nextRowHeight));
+        } else {
+          nextWithinRow = Math.min(withinRow, nextRowHeight - 1);
+        }
+      }
+      effectiveRawScrollTop = Math.min(
+        maxScrollTop,
+        cachedListTop + nextRow * nextRowHeight + nextWithinRow,
+      );
+      if (virtualGrid) {
+        const nextHeightPx = `${containerHeight}px`;
+        if (virtualGrid.style.height !== nextHeightPx) {
+          virtualGrid.style.height = nextHeightPx;
+        }
+      }
+      writeRawScrollTop(effectiveRawScrollTop);
+    } else if (clampScroll && effectiveRawScrollTop > maxScrollTop) {
+      effectiveRawScrollTop = maxScrollTop;
+      if (virtualGrid) {
+        const nextHeightPx = `${containerHeight}px`;
+        if (virtualGrid.style.height !== nextHeightPx) {
+          virtualGrid.style.height = nextHeightPx;
+        }
+      }
+      writeRawScrollTop(effectiveRawScrollTop);
+    }
+
+    const scrollOffset = effectiveRawScrollTop - cachedListTop;
     const nextWindow = calculateVirtualWindow(
-      visibleBooks.length,
+      nextBookCount,
       nextColumns,
       nextRowHeight,
       scrollOffset,
-      cachedViewportHeight,
+      effectiveViewportHeight,
       VIRTUALIZATION_OVERSCAN_ROWS,
     );
     if (!isSameVirtualWindow(virtualWindow, nextWindow)) {
@@ -1279,13 +1435,17 @@
   }
 
   $effect(() => {
-    if (!reading && visibleBooks.length > 0) {
+    const currentBooks = visibleBooks;
+    if (!reading && currentBooks.length > 0) {
       untrack(() => {
         if (focusedRow >= 0) syncFocusedRow();
-        scheduleVirtualWindow();
+        syncVirtualWindow();
       });
-    } else if (untrack(() => focusedRow) !== -1) {
-      focusedRow = -1;
+    } else {
+      untrack(() => {
+        if (focusedRow !== -1) focusedRow = -1;
+        if (!reading) syncVirtualWindow();
+      });
     }
   });
 
@@ -1306,7 +1466,7 @@
 
   $effect(() => {
     if (viewMode === 'grid' || viewMode === 'list') {
-      untrack(() => scheduleVirtualWindow());
+      untrack(() => syncVirtualWindow());
     }
   });
 
@@ -1326,36 +1486,41 @@
     if (!grid) return;
 
     return untrack(() => {
-      refreshVirtualMetrics();
+      if (typographyMetricsDirty) refreshTypographyMetrics();
+      if (layoutMetricsDirty) refreshLayoutMetrics();
       updateVirtualWindow();
       const container = resolveScrollContainer();
 
       const resizeObserver =
         typeof ResizeObserver !== 'undefined'
           ? new ResizeObserver((entries) => {
-              let changed = false;
+              let geometryChanged = false;
+              let viewportHeightChanged = false;
               for (const entry of entries) {
                 const { width, height } = readEntryContentSize(entry);
                 if (entry.target === container) {
-                  if (width !== cachedStageWidth || height !== cachedStageHeight) {
-                    cachedStageWidth = width;
-                    cachedStageHeight = height;
-                    changed = true;
+                  if (width !== cachedStageWidth) geometryChanged = true;
+                  if (height !== cachedStageHeight && height > 0) {
+                    cachedViewportHeight = height;
+                    viewportHeightChanged = true;
                   }
+                  cachedStageWidth = width;
+                  cachedStageHeight = height;
                 } else if (entry.target === chrome) {
                   if (width !== cachedChromeWidth || height !== cachedChromeHeight) {
-                    cachedChromeWidth = width;
-                    cachedChromeHeight = height;
-                    changed = true;
+                    geometryChanged = true;
                   }
-                } else {
-                  changed = true;
+                  cachedChromeWidth = width;
+                  cachedChromeHeight = height;
                 }
               }
-              if (!changed) return;
-              typographyMetricsDirty = true;
-              layoutMetricsDirty = true;
-              scheduleVirtualWindow();
+              if (geometryChanged) {
+                typographyMetricsDirty = true;
+                layoutMetricsDirty = true;
+                scheduleVirtualWindow();
+              } else if (viewportHeightChanged) {
+                updateVirtualWindow();
+              }
             })
           : null;
       if (container) resizeObserver?.observe(container);
@@ -1429,7 +1594,7 @@
                 measuredRowHeightFor(cachedGridWidth, activeColumns, viewMode),
               );
               if (nextRowHeight !== rowHeight) {
-                scheduleVirtualWindow();
+                syncVirtualWindow();
               }
             })
           : null;
@@ -1458,6 +1623,9 @@
       if (container) mutationObserver?.observe(container, { childList: true });
 
       return () => {
+        typographyMetricsDirty = true;
+        layoutMetricsDirty = true;
+        if (reading) hasMeasuredLayout = false;
         if (cardResizeObserver === cardsObserver) cardResizeObserver = null;
         cardsObserver?.disconnect();
         resizeObserver?.disconnect();
@@ -1975,26 +2143,28 @@
     const mountServerId = activeServer.id;
     const mountCredentialRef = activeServer.credentialRef;
     const initialCleanupRevision = cleanupRevision;
-    let preferences = new Map<string, string>();
+    let preferences: ReadonlyMap<string, string> = new Map<string, string>();
     let savedBooks: BookRecord[] = [];
     let preferencesLoaded = false;
     try {
-      const [loadedPreferences, loadedBooks] = await Promise.all([
-        getPreferences([
-          'syncFurthest',
-          'librarySort',
-          'libraryAuthor',
-          'librarySeries',
-          'libraryView',
-          'libraryDownloadedOnly',
-          'libraryHideCompleted',
-          STALE_CREDENTIAL_REFS_PREFERENCE_KEY,
-          PENDING_CLEANUP_JOURNAL_PREFERENCE_KEY,
-          SERVER_IDENTITY_BINDING_PREFERENCE_KEY,
-          PENDING_SERVER_IDENTITY_GATE_PREFERENCE_KEY,
-        ]),
-        getBooks(mountServerId, { includeDescription: false }),
-      ]);
+      const [loadedPreferences, loadedBooks] = preloadedStartup
+        ? [initialPreferences!, initialBooks!]
+        : await Promise.all([
+            getPreferences([
+              'syncFurthest',
+              'librarySort',
+              'libraryAuthor',
+              'librarySeries',
+              'libraryView',
+              'libraryDownloadedOnly',
+              'libraryHideCompleted',
+              STALE_CREDENTIAL_REFS_PREFERENCE_KEY,
+              PENDING_CLEANUP_JOURNAL_PREFERENCE_KEY,
+              SERVER_IDENTITY_BINDING_PREFERENCE_KEY,
+              PENDING_SERVER_IDENTITY_GATE_PREFERENCE_KEY,
+            ]),
+            getBooks(mountServerId, { includeDescription: false }),
+          ]);
       if (!(loadedPreferences instanceof Map) || !Array.isArray(loadedBooks)) {
         throw new Error('Invalid local startup state response');
       }
@@ -2025,6 +2195,7 @@
       pendingServerIdentityVerification = true;
     }
     if (destroyed || !isCurrentConnection(mountGeneration, mountServerId, mountCredentialRef)) {
+      initialNetworkHandoff?.dispose();
       return;
     }
     if (preferencesLoaded) {
@@ -2115,13 +2286,17 @@
       }
     }
     if (destroyed || !isCurrentConnection(mountGeneration, mountServerId, mountCredentialRef)) {
+      initialNetworkHandoff?.dispose();
       return;
     }
     if (!localAccessBlocked) {
       seededBooks = savedBooks;
     }
     let reconciledBooks = await reconcileLocalDownloads(savedBooks);
-    if (destroyed) return;
+    if (destroyed) {
+      initialNetworkHandoff?.dispose();
+      return;
+    }
     pendingAutoSync = (preferences.get('syncFurthest') ?? 'true') === 'true';
     downloadedOnly = parseBooleanPreference(preferences.get('libraryDownloadedOnly'), false);
     hideCompleted = parseBooleanPreference(preferences.get('libraryHideCompleted'), true);
@@ -2129,55 +2304,51 @@
     authorFilter = preferences.get('libraryAuthor') ?? '';
     seriesFilter = preferences.get('librarySeries') ?? '';
     viewMode = parseViewMode(preferences.get('libraryView') ?? null);
-    const status = await Network.getStatus().catch(() => null);
-    if (destroyed) return;
+    const status = preloadedStartup
+      ? initialNetworkHandoff
+        ? await initialNetworkHandoff.consumeForLibrary(handleForwardedNetworkStatus)
+        : (initialNetworkStatus ?? null)
+      : await Network.getStatus().catch(() => null);
+    if (destroyed || !isCurrentConnection(mountGeneration, mountServerId, mountCredentialRef)) {
+      initialNetworkHandoff?.dispose();
+      return;
+    }
+    if (cleanupRevision !== initialCleanupRevision) {
+      await localReconcileWork;
+      if (destroyed || !isCurrentConnection(mountGeneration, mountServerId, mountCredentialRef)) {
+        initialNetworkHandoff?.dispose();
+        return;
+      }
+      reconciledBooks = await getBooks(mountServerId, { includeDescription: false });
+      if (destroyed || !isCurrentConnection(mountGeneration, mountServerId, mountCredentialRef)) {
+        initialNetworkHandoff?.dispose();
+        return;
+      }
+    }
+    books = mergeConcurrentDownloads(reconciledBooks);
+    seededBooks = [];
+    retainCoversFor(books);
     lastKnownNativeStatus = status;
     reachability = createReachabilityState(status, transportOptions());
     if (hasNativeOsTransport(status) && reachability.offline) {
       scheduleWebViewOnlineCheck();
     }
-    if (cleanupRevision !== initialCleanupRevision) {
-      await localReconcileWork;
-      if (destroyed) return;
-      reconciledBooks = await getBooks(activeServer.id, { includeDescription: false });
-      if (destroyed) return;
-    }
-    books = mergeConcurrentDownloads(reconciledBooks);
-    seededBooks = [];
-    retainCoversFor(books);
     initialRefreshPending = !reachability.offline;
     loading = false;
     void refreshSyncStatus();
     offlineMessage = reachability.offline ? disconnectedLibraryMessage() : '';
-    if (destroyed) return;
+    if (destroyed) {
+      initialNetworkHandoff?.dispose();
+      return;
+    }
     window.addEventListener('online', handleWindowConnectivityEvent);
     window.addEventListener('offline', handleWindowConnectivityEvent);
-    cleanups.push(
-      await registerListener(
-        await Network.addListener('networkStatusChange', (nextStatus) => {
-          if (destroyed) return;
-          const revision = ++networkStatusRevision;
-          clearNativeConnectivityRecheckTimer();
-          if (!Capacitor.isNativePlatform()) {
-            latestAppliedProbeId = ++statusProbeSequence;
-            applyAcceptedNetworkStatus(nextStatus);
-            return;
-          }
-          if (nextStatus.connectionType === 'none') {
-            lastKnownNativeStatus = nextStatus;
-            latestAppliedProbeId = ++statusProbeSequence;
-            applyAcceptedNetworkStatus(nextStatus);
-            scheduleNativeConnectivityRecheck(revision);
-            return;
-          }
-          const isPotentialLoss = !hasActiveTransport(nextStatus, {
-            native: true,
-            browserOnline: true,
-          });
-          void confirmNativeNetworkStatus(revision, isPotentialLoss);
-        }),
-      ),
+    const networkListenerHandle = await Network.addListener(
+      'networkStatusChange',
+      handleDirectNetworkStatus,
     );
+    initialNetworkHandoff?.dispose();
+    cleanups.push(await registerListener(networkListenerHandle));
     cleanups.push(
       await registerListener(
         await App.addListener('appStateChange', ({ isActive }) => {
@@ -2204,7 +2375,9 @@
       );
     }
     if (!destroyed && !reachability.offline) {
-      await syncAndRefresh();
+      if (!mountSyncTriggeredByListener) {
+        await syncAndRefresh();
+      }
     } else {
       initialRefreshPending = false;
     }
@@ -2278,6 +2451,49 @@
   let disconnectRevision = 0;
   let statusProbeSequence = 0;
   let latestAppliedProbeId = 0;
+  let mountSyncTriggeredByListener = false;
+  let forwardedStatusInTurn: ConnectionStatus | null = null;
+
+  function handleIncomingNetworkStatus(nextStatus: ConnectionStatus): void {
+    if (destroyed) return;
+    const revision = ++networkStatusRevision;
+    clearNativeConnectivityRecheckTimer();
+    if (!Capacitor.isNativePlatform()) {
+      latestAppliedProbeId = ++statusProbeSequence;
+      applyAcceptedNetworkStatus(nextStatus);
+      return;
+    }
+    if (nextStatus.connectionType === 'none') {
+      lastKnownNativeStatus = nextStatus;
+      latestAppliedProbeId = ++statusProbeSequence;
+      applyAcceptedNetworkStatus(nextStatus);
+      scheduleNativeConnectivityRecheck(revision);
+      return;
+    }
+    const isPotentialLoss = !hasActiveTransport(nextStatus, {
+      native: true,
+      browserOnline: true,
+    });
+    void confirmNativeNetworkStatus(revision, isPotentialLoss);
+  }
+
+  function handleForwardedNetworkStatus(nextStatus: ConnectionStatus): void {
+    forwardedStatusInTurn = nextStatus;
+    queueMicrotask(() => {
+      if (forwardedStatusInTurn === nextStatus) {
+        forwardedStatusInTurn = null;
+      }
+    });
+    handleIncomingNetworkStatus(nextStatus);
+  }
+
+  function handleDirectNetworkStatus(nextStatus: ConnectionStatus): void {
+    if (forwardedStatusInTurn === nextStatus) {
+      forwardedStatusInTurn = null;
+      return;
+    }
+    handleIncomingNetworkStatus(nextStatus);
+  }
 
   function scheduleWebViewOnlineCheck(): void {
     if (
@@ -2349,6 +2565,7 @@
   }
 
   function launchReconnectSyncAndRefresh(): void {
+    mountSyncTriggeredByListener = true;
     if (syncWork || coordinator.activeSync) {
       pendingReconnectSync = true;
     }
@@ -3009,6 +3226,7 @@
 
   onDestroy(() => {
     destroyed = true;
+    initialNetworkHandoff?.dispose();
     activeDownloadController?.abort();
     activeDownloadController = null;
     cancelActiveOpen();
@@ -4075,7 +4293,17 @@
         await cleanupCancelledPersistedDownload(file.relativePath, openingBookId ?? book.id);
         return null;
       }
-      const refreshed: BookRecord = {
+      const refreshed: BookRecord = replaceBookById(book.id, (savedBook) => ({
+        ...savedBook,
+        downloadPath: file.relativePath,
+        downloadStatus: 'available',
+        fileSize: file.size,
+        remoteFileSize: savedBook.remoteFileSize ?? downloadedBytes,
+        downloadedBytes,
+        downloadedPages,
+        downloadOutdated: false,
+        hasLocalData: true,
+      })) ?? {
         ...book,
         downloadPath: file.relativePath,
         downloadStatus: 'available',
@@ -4086,7 +4314,6 @@
         downloadOutdated: false,
         hasLocalData: true,
       };
-      books = books.map((item) => (item.id === book.id ? refreshed : item));
       if (actionMenuBook?.id === book.id) actionMenuBook = refreshed;
       if (reading?.book.id === book.id) reading = { ...reading, book: refreshed };
       message = t('library.msg.bookReadyOffline', { title: book.title });
@@ -4807,6 +5034,7 @@
       const preferFurthest = shouldPreferFurthest(pendingAutoSync, options.preferFurthest);
       const openProgress = chooseOpenProgress(local, remote, resolvedBook.pages, preferFurthest);
       if (openProgress === 'remote' && remote) {
+        let updatedBook: BookRecord;
         try {
           const adopted = await coordinator.enqueueAuthoritativeWrite(
             resolvedBook.id,
@@ -4826,7 +5054,7 @@
             return;
           }
           if (isOpenCancelled() || reading || conflict || deletingServer) return;
-          updateRemoteBookProgress(resolvedBook, remote);
+          updatedBook = updateRemoteBookProgress(resolvedBook, remote);
         } catch {
           if (!isOpenCancelled()) {
             message = t('library.msg.saveRemotePositionFailed');
@@ -4834,7 +5062,8 @@
           return;
         }
         if (isOpenCancelled() || reading || conflict || deletingServer) return;
-        reading = buildRemoteReading(resolvedBook, file.webViewUrl, remote);
+        readingSessionSeq += 1;
+        reading = buildRemoteReading(updatedBook, file.webViewUrl, remote);
         return;
       }
       if (openProgress === 'conflict' && local && remote) {
@@ -4843,6 +5072,7 @@
       }
       coordinator.clearBookSpine(resolvedBook.id);
       if (openProgress === 'local') {
+        readingSessionSeq += 1;
         reading = buildLocalReading(resolvedBook, file.webViewUrl, local);
         if (activeOpenController === openController) {
           activeOpenController = null;
@@ -4854,6 +5084,7 @@
         if (preferFurthest) void syncProgress(false);
         return;
       }
+      readingSessionSeq += 1;
       reading = {
         book: resolvedBook,
         url: file.webViewUrl,
@@ -4982,6 +5213,7 @@
     percentage: number | null;
     accept?: () => Promise<void>;
   } | null> {
+    const expectedReaderSession = readingSessionSeq;
     if (!manual && !pendingAutoSync) return null;
     if (
       localAccessBlocked ||
@@ -5148,7 +5380,13 @@
           );
           if (!accepted) throw new Error(t('library.msg.savedPositionChangedResync'));
           if (isCurrentConnection(expectedGeneration, expectedServerId, expectedCredentialRef)) {
-            updateRemoteBookProgress(targetBook, remote);
+            const updatedBook = updateRemoteBookProgress(targetBook, remote);
+            if (
+              readingSessionSeq === expectedReaderSession &&
+              reading?.book.id === updatedBook.id
+            ) {
+              reading = { ...reading, book: updatedBook };
+            }
             await refreshSyncStatus();
           }
         } finally {
@@ -5158,15 +5396,38 @@
     };
   }
 
-  function updateRemoteBookProgress(book: BookRecord, remote: KavitaProgress): void {
-    const savedBook = books.find((item) => item.id === book.id);
-    if (savedBook) {
-      const hasRemoteProgress = remote.pageNum > 0 || Boolean(remote.bookScrollId);
-      savedBook.pagesRead = Math.max(0, Math.min(book.pages, remote.pageNum));
-      savedBook.lastReadAt =
-        normalizeKavitaUtcTimestamp(remote.lastModifiedUtc) ??
-        (hasRemoteProgress ? new Date().toISOString() : null);
-    }
+  function replaceBookById(
+    bookId: string,
+    update: (savedBook: BookRecord) => BookRecord,
+  ): BookRecord | null {
+    if (!bookId) return null;
+    const index = books.findIndex((item) => item.id === bookId);
+    const savedBook = books[index];
+    if (!savedBook) return null;
+    const updatedBook = update(savedBook);
+    const updatedBooks = books.slice();
+    updatedBooks[index] = updatedBook;
+    books = updatedBooks;
+    return updatedBook;
+  }
+
+  function updateRemoteBookProgress(book: BookRecord, remote: KavitaProgress): BookRecord {
+    const hasRemoteProgress = remote.pageNum > 0 || Boolean(remote.bookScrollId);
+    const pagesRead = Math.max(0, Math.min(book.pages, remote.pageNum));
+    const lastReadAt =
+      normalizeKavitaUtcTimestamp(remote.lastModifiedUtc) ??
+      (hasRemoteProgress ? new Date().toISOString() : null);
+    return (
+      replaceBookById(book.id, (savedBook) => ({
+        ...savedBook,
+        pagesRead,
+        lastReadAt,
+      })) ?? {
+        ...book,
+        pagesRead,
+        lastReadAt,
+      }
+    );
   }
 
   function requestMarkDone(book: BookRecord): void {
@@ -5255,12 +5516,13 @@
       ) {
         return false;
       }
-      const savedBook = books.find((item) => item.id === targetBook.id);
-      if (savedBook) {
-        savedBook.pagesRead = targetBook.pages;
-        savedBook.lastReadAt = new Date().toISOString();
-        savedBook.hasLocalData = true;
-      }
+      const lastReadAt = new Date().toISOString();
+      replaceBookById(targetBook.id, (savedBook) => ({
+        ...savedBook,
+        pagesRead: targetBook.pages,
+        lastReadAt,
+        hasLocalData: true,
+      }));
       await refreshSyncStatus();
       if (
         destroyed ||
@@ -5298,21 +5560,39 @@
       await pendingReaderClose;
       return;
     }
+    const closingSession = readingSessionSeq;
     const bookId = reading.book.id;
+    const waitBeforeUnmount = coordinator.hasPendingWrites;
     const closeTask = (async () => {
       readerFlushHandler?.();
+      if (waitBeforeUnmount) {
+        await coordinator.flushOnExit(bookId);
+        if (destroyed || !reading || readingSessionSeq !== closingSession) return false;
+        readingSessionSeq += 1;
+        reading = null;
+        await tick();
+        await coordinator.drainWrites();
+        return true;
+      }
+      readingSessionSeq += 1;
       reading = null;
       await tick();
       await coordinator.flushOnExit(bookId);
+      return true;
     })();
-    const trackedClose = closeTask.finally(() => {
-      if (pendingReaderClose === trackedClose) {
-        pendingReaderClose = null;
-      }
-    });
+    const trackedClose = closeTask
+      .then(
+        () => undefined,
+        () => undefined,
+      )
+      .finally(() => {
+        if (pendingReaderClose === trackedClose) {
+          pendingReaderClose = null;
+        }
+      });
     pendingReaderClose = trackedClose;
-    await trackedClose;
-    if (destroyed || reading || resolvingOpenProgress || !libraryMain) return;
+    const closed = await closeTask;
+    if (!closed || destroyed || reading || resolvingOpenProgress || !libraryMain) return;
 
     const index = visibleBooks.findIndex((book) => book.id === bookId);
     if (index >= 0 && virtualGrid) {
@@ -5419,8 +5699,10 @@
         return;
       }
 
-      updateRemoteBookProgress(current.book, current.remote);
-      reading = buildRemoteReading(current.book, current.url, current.remote);
+      coordinator.clearBookSpine(current.book.id);
+      const updatedBook = updateRemoteBookProgress(current.book, current.remote);
+      readingSessionSeq += 1;
+      reading = buildRemoteReading(updatedBook, current.url, current.remote);
       dismissConflict();
       await refreshSyncStatus();
     } catch {
@@ -6173,9 +6455,15 @@
   }
 
   async function updateLocale(event: Event): Promise<void> {
-    const value = (event.currentTarget as HTMLSelectElement).value;
-    const next = normalizeLocalePreference(value);
-    setLocalePreference(next);
+    const select = event.currentTarget as HTMLSelectElement;
+    const requestId = ++localeSwitchSequence;
+    const next = normalizeLocalePreference(select.value);
+    const applied = await setLocalePreference(next);
+    if (requestId !== localeSwitchSequence || destroyed) return;
+    if (!applied) {
+      select.value = getLocalePreference();
+      return;
+    }
     await setPreference(LOCALE_PREFERENCE_KEY, next);
   }
 
@@ -6461,6 +6749,50 @@
       deletingServer = false;
     }
   }
+
+  function createReaderRelocatedHandler(
+    readerBook: BookRecord,
+    readerGeneration: number,
+    readerServerId: string,
+    readerCredentialRef: string,
+    readerOpenGeneration: number,
+  ): (location: ReaderLocation) => void {
+    return (location) =>
+      void relocated(
+        readerBook,
+        location,
+        readerGeneration,
+        readerServerId,
+        readerCredentialRef,
+        readerOpenGeneration,
+      );
+  }
+
+  function createReaderSyncLatestHandler(
+    readerBook: BookRecord,
+    readerGeneration: number,
+    readerServerId: string,
+    readerCredentialRef: string,
+  ): (manual: boolean) => ReturnType<typeof syncLatestForReader> {
+    return (manual) =>
+      syncLatestForReader(
+        readerBook,
+        manual,
+        readerGeneration,
+        readerServerId,
+        readerCredentialRef,
+      );
+  }
+
+  function createReaderRetryDownloadHandler(
+    readerBook: BookRecord,
+    readerGeneration: number,
+    readerServerId: string,
+    readerCredentialRef: string,
+  ): () => Promise<void> {
+    return () =>
+      retryReaderDownload(readerBook, readerGeneration, readerServerId, readerCredentialRef);
+  }
 </script>
 
 {#if reading && !localAccessBlocked && reading.book.serverId === activeServer.id}
@@ -6482,34 +6814,29 @@
         initialXPath={reading.xpath}
         initialPercentage={reading.percentage}
         onBack={() => void closeReader()}
-        onRelocated={(location) =>
-          void relocated(
-            readerBook,
-            location,
-            readerGeneration,
-            readerServerId,
-            readerCredentialRef,
-            readerOpenGeneration,
-          )}
+        onRelocated={createReaderRelocatedHandler(
+          readerBook,
+          readerGeneration,
+          readerServerId,
+          readerCredentialRef,
+          readerOpenGeneration,
+        )}
         onSyncLatest={offline || readerBook.remoteAvailable === false
           ? undefined
-          : (manual) =>
-              syncLatestForReader(
-                readerBook,
-                manual,
-                readerGeneration,
-                readerServerId,
-                readerCredentialRef,
-              )}
+          : createReaderSyncLatestHandler(
+              readerBook,
+              readerGeneration,
+              readerServerId,
+              readerCredentialRef,
+            )}
         onRetryDownload={offline || readerBook.remoteAvailable === false
           ? undefined
-          : () =>
-              retryReaderDownload(
-                readerBook,
-                readerGeneration,
-                readerServerId,
-                readerCredentialRef,
-              )}
+          : createReaderRetryDownloadHandler(
+              readerBook,
+              readerGeneration,
+              readerServerId,
+              readerCredentialRef,
+            )}
         onMountChange={onReaderOpenChange}
         registerBackHandler={effectiveRegisterBackHandler}
         registerFlushHandler={registerReaderFlushHandler}
@@ -6766,13 +7093,14 @@
             class="input preset-tonal-surface min-h-11 pl-10 pr-14 text-sm"
             type="search"
             placeholder={t('library.searchPlaceholder')}
-            bind:value={query}
+            value={query}
+            oninput={handleSearchInput}
           />
           {#if query}
             <button
               type="button"
               class="btn btn-sm absolute right-1 top-1/2 min-h-11 min-w-11 -translate-y-1/2 p-0 preset-filled-surface-200-800"
-              onclick={() => (query = '')}
+              onclick={clearSearch}
               aria-label={t('library.clearSearch')}
               title={t('library.clearSearch')}
             >
@@ -7097,9 +7425,11 @@
     {#if loading}
       <div
         id="library-results"
+        role="region"
+        aria-label={t('library.booksSectionAriaLabel')}
         tabindex="-1"
         class="mt-20 flex flex-col items-center gap-4 text-surface-700-300"
-        transition:fade
+        in:fade
       >
         <svg
           aria-hidden="true"
@@ -7113,9 +7443,11 @@
     {:else if displayableBooks.length === 0}
       <div
         id="library-results"
+        role="region"
+        aria-label={t('library.booksSectionAriaLabel')}
         tabindex="-1"
         class="mt-20 flex flex-col items-center gap-3 text-center text-surface-700-300"
-        transition:fade
+        in:fade
       >
         <svg aria-hidden="true" viewBox="0 0 24 24" class="h-12 w-12 text-surface-400-600">
           <path
@@ -7136,9 +7468,11 @@
     {:else if visibleBooks.length === 0}
       <div
         id="library-results"
+        role="region"
+        aria-label={t('library.booksSectionAriaLabel')}
         tabindex="-1"
         class="mt-20 flex flex-col items-center gap-3 text-center text-surface-700-300"
-        transition:fade
+        in:fade
       >
         <svg aria-hidden="true" viewBox="0 0 24 24" class="h-12 w-12 text-surface-400-600">
           <path
@@ -7168,7 +7502,7 @@
           {@const rowStart = rowIndex * gridColumns}
           {@const rowEnd = Math.min(visibleBooks.length, rowStart + gridColumns)}
           <div
-            class="absolute inset-x-0 grid items-start gap-x-4"
+            class="absolute inset-x-0 grid items-start gap-x-4 [overflow-anchor:none]"
             style={`height: ${rowHeight}px; top: ${rowIndex * rowHeight}px; grid-template-columns: repeat(${gridColumns}, minmax(0, 1fr)); contain: size layout style;`}
           >
             {#each visibleBooks.slice(rowStart, rowEnd) as book, bookOffset (book.id)}
@@ -7566,6 +7900,7 @@
         disabled={acceptingRemoteProgress}
         onclick={() => {
           coordinator.clearBookSpine(conflict!.book.id);
+          readingSessionSeq += 1;
           reading = buildLocalReading(conflict!.book, conflict!.url, conflict!.local);
           closeConflict();
           void syncProgress(false);
