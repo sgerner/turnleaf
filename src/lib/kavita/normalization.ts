@@ -11,7 +11,9 @@ import type {
   KavitaVolume,
 } from './types';
 
-import { EMPTY_DATE, isInteger, isRecord } from './validation';
+import { EMPTY_DATE, isInteger, isRecord, normalizeKavitaUtcTimestamp } from './validation';
+
+export { normalizeKavitaUtcTimestamp };
 
 type Row = Record<string, unknown>;
 type CollectionPath =
@@ -140,6 +142,25 @@ function optionalText(
   return undefined;
 }
 
+const ISO_DATE_PREFIX = /^\d{4}-\d{2}-\d{2}/;
+
+function optionalBoolean(value: unknown): boolean | undefined {
+  return typeof value === 'boolean' ? value : undefined;
+}
+
+function optionalCoverImage(value: unknown): string | undefined {
+  return typeof value === 'string' ? value : undefined;
+}
+
+function optionalDate(value: unknown): string | undefined {
+  return typeof value === 'string' &&
+    value.length > 0 &&
+    ISO_DATE_PREFIX.test(value) &&
+    isValidDateString(value)
+    ? value
+    : undefined;
+}
+
 function nonNegativeNumber(
   value: unknown,
   endpoint: string,
@@ -167,8 +188,16 @@ function nonNegativeNumber(
   return undefined;
 }
 
+function isSentinelDateString(value: string): boolean {
+  return (
+    value === EMPTY_DATE ||
+    value === EMPTY_DATE_UTC ||
+    /^0001-01-01(?:[T ]00:00:00(?:\.0{1,9})?(?:Z|[+-]00:?00)?)?$/i.test(value)
+  );
+}
+
 function isValidDateString(value: string): boolean {
-  return value === EMPTY_DATE || value === EMPTY_DATE_UTC || Number.isFinite(Date.parse(value));
+  return isSentinelDateString(value) || normalizeKavitaUtcTimestamp(value) !== null;
 }
 
 function date(
@@ -245,6 +274,10 @@ export function normalizeSeriesPage(payload: unknown): KavitaSeries[] {
     }
     const idValue = id(row.id, '$', index, 'id');
     const libraryId = id(row.libraryId, '$', index, 'libraryId');
+    const hasCoverImage = optionalBoolean(row.hasCoverImage);
+    const coverImageLocked = optionalBoolean(row.coverImageLocked);
+    const lastModifiedUtc = optionalDate(row.lastModifiedUtc);
+    const lastFolderScanned = optionalDate(row.lastFolderScanned);
     const pages = count(row.pages, SERIES_ENDPOINT, '$', index, 'pages');
     const pagesRead = progress(row.pagesRead, SERIES_ENDPOINT, '$', index, 'pagesRead');
     const series: KavitaSeries = {
@@ -258,6 +291,10 @@ export function normalizeSeriesPage(payload: unknown): KavitaSeries[] {
       latestReadDate: date(row.latestReadDate, SERIES_ENDPOINT, '$', index, 'latestReadDate', true),
     };
     if (pagesRead !== undefined) series.pagesRead = pagesRead;
+    if (hasCoverImage !== undefined) series.hasCoverImage = hasCoverImage;
+    if (coverImageLocked !== undefined) series.coverImageLocked = coverImageLocked;
+    if (lastModifiedUtc !== undefined) series.lastModifiedUtc = lastModifiedUtc;
+    if (lastFolderScanned !== undefined) series.lastFolderScanned = lastFolderScanned;
     result.push(series);
   }
   return result;
@@ -346,6 +383,14 @@ function matchesCachedChapter(row: Row, cached: KavitaChapter, parentVolumeId?: 
     cached.lastReadingProgressUtc === null
       ? row.lastReadingProgressUtc != null
       : row.lastReadingProgressUtc !== cached.lastReadingProgressUtc
+  )
+    return false;
+  if (
+    optionalCoverImage(row.coverImage) !== cached.coverImage ||
+    optionalBoolean(row.hasCoverImage) !== cached.hasCoverImage ||
+    optionalBoolean(row.coverImageLocked) !== cached.coverImageLocked ||
+    optionalDate(row.lastModifiedUtc) !== cached.lastModifiedUtc ||
+    optionalDate(row.lastFolderScanned) !== cached.lastFolderScanned
   )
     return false;
 
@@ -493,6 +538,11 @@ function chapters(
         true,
         onFallback,
       ) || null;
+    const coverImage = optionalCoverImage(row.coverImage);
+    const hasCoverImage = optionalBoolean(row.hasCoverImage);
+    const coverImageLocked = optionalBoolean(row.coverImageLocked);
+    const lastModifiedUtc = optionalDate(row.lastModifiedUtc);
+    const lastFolderScanned = optionalDate(row.lastFolderScanned);
     const range = trimmedMarker(row.range);
     const number = trimmedMarker(row.number);
     const sortOrder = finiteNumber(row.sortOrder);
@@ -513,6 +563,11 @@ function chapters(
     };
     if (volumeTitle !== undefined) normalized.volumeTitle = volumeTitle;
     if (pagesRead !== undefined) normalized.pagesRead = pagesRead;
+    if (coverImage !== undefined) normalized.coverImage = coverImage;
+    if (hasCoverImage !== undefined) normalized.hasCoverImage = hasCoverImage;
+    if (coverImageLocked !== undefined) normalized.coverImageLocked = coverImageLocked;
+    if (lastModifiedUtc !== undefined) normalized.lastModifiedUtc = lastModifiedUtc;
+    if (lastFolderScanned !== undefined) normalized.lastFolderScanned = lastFolderScanned;
     if (range !== undefined) normalized.range = range;
     if (number !== undefined) normalized.number = number;
     if (sortOrder !== undefined) normalized.sortOrder = sortOrder;
@@ -574,9 +629,19 @@ export function normalizeSeriesDetail(payload: unknown): KavitaSeriesDetail {
       index,
       'minNumber',
     );
+    const coverImage = optionalCoverImage(volume.coverImage);
+    const hasCoverImage = optionalBoolean(volume.hasCoverImage);
+    const coverImageLocked = optionalBoolean(volume.coverImageLocked);
+    const lastModifiedUtc = optionalDate(volume.lastModifiedUtc);
+    const lastFolderScanned = optionalDate(volume.lastFolderScanned);
     const normalizedVolume: KavitaVolume = { id: volumeIdValue, chapters: items };
     if (name !== undefined) normalizedVolume.name = name;
     if (minNumber !== undefined) normalizedVolume.minNumber = minNumber;
+    if (coverImage !== undefined) normalizedVolume.coverImage = coverImage;
+    if (hasCoverImage !== undefined) normalizedVolume.hasCoverImage = hasCoverImage;
+    if (coverImageLocked !== undefined) normalizedVolume.coverImageLocked = coverImageLocked;
+    if (lastModifiedUtc !== undefined) normalizedVolume.lastModifiedUtc = lastModifiedUtc;
+    if (lastFolderScanned !== undefined) normalizedVolume.lastFolderScanned = lastFolderScanned;
     volumes.push(normalizedVolume);
   }
 

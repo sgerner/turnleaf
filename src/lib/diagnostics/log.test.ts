@@ -147,13 +147,35 @@ describe('diagnostic log', () => {
         'https://host.invalid/api/Reader/ptoc?chapterId=987654&pageNum=3&title=Private+Bookmark+Title',
       detail: 'library-annotations-sync-failed',
     });
+    recordDiagnostic({
+      category: 'request',
+      endpoint: 'https://host.invalid/kavita/api/opds/secret-opds-token/libraries#clients',
+    });
+    recordDiagnostic({
+      category: 'request',
+      endpoint: 'https://İ.host.invalid/api-proxy/api/opds/secret-opds-token/api/v1?key=secret',
+    });
+    recordDiagnostic({
+      category: 'request',
+      endpoint: 'http://api/secret-non-api-segment',
+    });
+    recordDiagnostic({
+      category: 'request',
+      endpoint: 'http://api/api/opds/secret-opds-token',
+    });
     const exported = exportDiagnostics({ appVersion: 'test', platform: 'android' });
     expect(exported).toContain('endpoint=/api/Series/:id/cover');
     expect(exported).toContain('endpoint=/api/Reader/ptoc detail=library-annotations-sync-failed');
+    expect(exported).toContain('endpoint=/api/opds');
+    expect(exported).toContain('endpoint=[unknown endpoint]');
+    expect(exported).not.toContain('endpoint=/api/v1');
     expect(exported).not.toContain('Private');
     expect(exported).not.toContain('Bookmark');
     expect(exported).not.toContain('chapterId');
     expect(exported).not.toContain('987654');
+    expect(exported).not.toContain('secret-non-api-segment');
+    expect(exported).not.toContain('secret-opds-token');
+    expect(exported).not.toContain('host.invalid');
   });
 
   it('keeps a bounded in-memory ring and can clear it', () => {

@@ -100,6 +100,8 @@ export interface StoredAnnotationRecord {
   containsSpoiler: boolean;
   context: string | null;
   chapterTitle: string | null;
+  href?: string | null | undefined;
+  percentage?: number | null | undefined;
   excerpt: string;
   note: string;
   createdAt: string;
@@ -231,6 +233,17 @@ export function migrateLegacyPreferenceEntries(
           typeof item.slotIndex === 'number' && Number.isFinite(item.slotIndex)
             ? Math.max(0, Math.floor(item.slotIndex))
             : 0;
+        const chapterTitle =
+          typeof item.chapterTitle === 'string' && item.chapterTitle.trim()
+            ? item.chapterTitle.trim()
+            : typeof item.chapter === 'string' && item.chapter.trim()
+              ? item.chapter.trim()
+              : null;
+        const href = typeof item.href === 'string' && item.href.trim() ? item.href.trim() : null;
+        const percentage =
+          typeof item.percentage === 'number' && Number.isFinite(item.percentage)
+            ? Math.max(0, Math.min(1, item.percentage))
+            : null;
         annotations.push({
           id,
           bookId,
@@ -245,7 +258,9 @@ export function migrateLegacyPreferenceEntries(
           slotIndex,
           containsSpoiler: Boolean(item.containsSpoiler),
           context: typeof item.context === 'string' ? item.context : item.excerpt,
-          chapterTitle: typeof item.chapterTitle === 'string' ? item.chapterTitle : null,
+          chapterTitle,
+          href,
+          percentage,
           excerpt: item.excerpt,
           note: item.note,
           createdAt: item.createdAt,
@@ -377,6 +392,11 @@ export function mapAnnotationRow(row: Record<string, unknown>): StoredAnnotation
     containsSpoiler: Number(row.contains_spoiler ?? 0) !== 0,
     context: row.context == null ? null : String(row.context),
     chapterTitle: row.chapter_title == null ? null : String(row.chapter_title),
+    href: row.href == null ? null : String(row.href),
+    percentage:
+      row.percentage == null || !Number.isFinite(Number(row.percentage))
+        ? null
+        : Math.max(0, Math.min(1, Number(row.percentage))),
     excerpt: String(row.excerpt ?? ''),
     note: String(row.note ?? ''),
     createdAt: String(row.created_at ?? ''),
@@ -440,6 +460,11 @@ export function toStoredAnnotation(record: StoredAnnotationRecord): StoredAnnota
     pageNumber: record.pageNumber,
     context: record.context,
     chapterTitle: record.chapterTitle,
+    ...(record.chapterTitle ? { chapter: record.chapterTitle } : {}),
+    ...(record.href ? { href: record.href } : {}),
+    ...(typeof record.percentage === 'number' && Number.isFinite(record.percentage)
+      ? { percentage: record.percentage }
+      : {}),
     slotIndex: record.slotIndex,
     containsSpoiler: record.containsSpoiler,
     syncState: record.syncState,
@@ -601,7 +626,9 @@ export function reconcileAnnotationRecords(
         slotIndex: remoteItem.selectedSlotIndex,
         containsSpoiler: remoteItem.containsSpoiler,
         context: remoteItem.context,
-        chapterTitle: remoteItem.chapterTitle,
+        chapterTitle: remoteItem.chapterTitle ?? (sameAnchor ? record.chapterTitle : null),
+        href: sameAnchor ? (record.href ?? null) : null,
+        percentage: sameAnchor ? (record.percentage ?? null) : null,
         excerpt: remoteItem.selectedText.trim().slice(0, 500) || record.excerpt,
         note: remoteItem.commentPlainText.slice(0, 2000),
         updatedAt: remoteItem.lastModifiedUtc || remoteItem.createdUtc || record.updatedAt,
