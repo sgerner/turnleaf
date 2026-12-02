@@ -75,6 +75,9 @@ vi.mock('@capacitor-community/sqlite', () => ({
       if (!nativeHarness.adapter) throw new Error('nativeAdapter not configured');
       return nativeHarness.adapter;
     }
+    async closeConnection() {
+      return undefined;
+    }
   },
 }));
 
