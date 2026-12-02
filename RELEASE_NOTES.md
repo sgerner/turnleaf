@@ -6,6 +6,8 @@
 - fix: preserve final CFI across overlapping turns and direct resizes
 - fix: harden eager location settlement across resize, rapid turns, and flushes
 - fix: settle reader locations eagerly with sync coordinator
+- fix: keep diagnostics disclosure target mounted when collapsed
+- fix: expose diagnostics disclosure state and scope startup alerts
 - chore(release): v0.4.1
 
 ## 0.4.1
