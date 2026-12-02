@@ -162,6 +162,14 @@ function isNodeTestWithoutFilesystemMock(error: unknown): boolean {
   return /This browser doesn't support IndexedDB/i.test(message);
 }
 
+function hasNativeJournalFilesystem(): boolean {
+  return (
+    typeof Filesystem?.readFile === 'function' &&
+    typeof Filesystem?.writeFile === 'function' &&
+    typeof Filesystem?.deleteFile === 'function'
+  );
+}
+
 function enqueueNativeJournal<T>(task: () => Promise<T>): Promise<T> {
   const next = nativeJournalQueue.then(task);
   nativeJournalQueue = next.then(
@@ -173,6 +181,10 @@ function enqueueNativeJournal<T>(task: () => Promise<T>): Promise<T> {
 
 async function loadNativeJournalLocked(): Promise<Map<string, UnconfirmedUpload>> {
   if (nativeJournal) return nativeJournal;
+  if (!hasNativeJournalFilesystem()) {
+    nativeJournal = new Map<string, UnconfirmedUpload>();
+    return nativeJournal;
+  }
   let raw: string | null = null;
   try {
     const file = await Filesystem.readFile({
@@ -266,6 +278,10 @@ async function mutateNativeJournal(
     const draft = new Map(current);
     const changed = mutator(draft);
     if (!changed && !options?.resetWithoutRead) return;
+    if (!hasNativeJournalFilesystem()) {
+      nativeJournal = draft;
+      return;
+    }
 
     if (draft.size === 0) {
       await Filesystem.deleteFile({

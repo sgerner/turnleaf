@@ -110,6 +110,12 @@ vi.mock('@capacitor-community/sqlite', () => ({
       return { result: nativeEnv.isOpen };
     }
 
+    async closeConnection(): Promise<void> {
+      if (nativeEnv.database) nativeEnv.database.close();
+      nativeEnv.database = null;
+      nativeEnv.isOpen = false;
+    }
+
     async retrieveConnection(): Promise<unknown> {
       return nativeEnv.createAdapter?.();
     }
