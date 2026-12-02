@@ -1,4 +1,4 @@
-import type { KavitaProgress } from './types';
+import type { KavitaAccountIdentity, KavitaProgress } from './types';
 
 export const EMPTY_DATE = '0001-01-01T00:00:00';
 
@@ -132,4 +132,18 @@ export function normalizeKavitaProgress(value: unknown): KavitaProgress | null {
 export function readHealthVersion(value: unknown): string | null {
   if (!isRecord(value)) return null;
   return isString(value.version) ? value.version : null;
+}
+
+export function readAccountIdentity(value: unknown): KavitaAccountIdentity | null {
+  if (!isRecord(value) || !isString(value.username)) return null;
+  if (value.id !== undefined && value.id !== null && !isInteger(value.id, 1)) return null;
+  const username = value.username.trim();
+  if (!username) return null;
+  const userId = isInteger(value.id, 1) ? value.id : null;
+  const oidcId = isString(value.oidcId) && value.oidcId.trim() ? value.oidcId.trim() : null;
+  return {
+    userId,
+    username,
+    oidcId,
+  };
 }
