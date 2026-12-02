@@ -15,6 +15,9 @@ type StatementMatcher =
   string | RegExp | ((statement: string, values: unknown[], statementIndex: number) => boolean);
 
 type TransactionTaskHandler = (taskIndex: number) => void | Promise<void>;
+type AsyncLifecycleHook = () => void | Promise<void>;
+type BeforeQueryHook = (statement: string) => string | void | Promise<string | void>;
+type RunErrorHook = (statement: string, error: unknown) => void | Promise<void>;
 
 type DbOptions = { database: string; readonly?: boolean };
 type PendingFault =
@@ -51,12 +54,25 @@ function matchesStatement(
 export interface SQLiteTestBridge {
   readonly plugin: Record<string, (...args: never[]) => Promise<unknown>>;
   readonly directory: string;
+  platform: 'android' | 'ios';
+  enforceNativePluginContracts: boolean;
+  deletedIosSidecars: string[];
+  createConnectionCalls: number;
+  closeConnectionCalls: number;
+  beforeCreateConnection: AsyncLifecycleHook | null;
+  beforeOpenDatabase: AsyncLifecycleHook | null;
+  beforeDeleteDatabase: AsyncLifecycleHook | null;
+  beforeQuery: BeforeQueryHook | null;
+  beforeRun: ((statement: string) => void | Promise<void>) | null;
+  onRunError: RunErrorHook | null;
   useNewDirectory(prefix?: string): string;
   cleanup(): void;
   databasePath(database?: string): string;
   openDirect(database?: string): DatabaseSync;
+  activeHandle(database?: string, readonly?: boolean): DatabaseSync | null;
   hasNativeConnection(database?: string, readonly?: boolean): boolean;
   isNativeHandleOpen(database?: string, readonly?: boolean): boolean;
+  deleteIosSidecarFile(options: { path: string; directory?: string }): Promise<void>;
   failTransactionAt(taskIndex: number, rejection?: Error | string): void;
   failStatement(matcher: StatementMatcher, rejection?: Error | string): void;
   onTransactionTask(handler: TransactionTaskHandler | null): void;
@@ -67,6 +83,17 @@ export function createSQLiteTestBridge(prefix = 'turnleaf-sqlite-'): SQLiteTestB
   let currentDirectory = '';
   const createdDirectories = new Set<string>();
   const connections = new Map<string, NativeConnectionEntry>();
+  let platform: 'android' | 'ios' = 'android';
+  let enforceNativePluginContracts = false;
+  let deletedIosSidecars: string[] = [];
+  let createConnectionCalls = 0;
+  let closeConnectionCalls = 0;
+  let beforeCreateConnection: AsyncLifecycleHook | null = null;
+  let beforeOpenDatabase: AsyncLifecycleHook | null = null;
+  let beforeDeleteDatabase: AsyncLifecycleHook | null = null;
+  let beforeQuery: BeforeQueryHook | null = null;
+  let beforeRun: ((statement: string) => void | Promise<void>) | null = null;
+  let onRunError: RunErrorHook | null = null;
   let pendingFaults: PendingFault[] = [];
   let transactionTaskHandler: TransactionTaskHandler | null = null;
   let transactionTaskIndex = 0;
@@ -110,14 +137,35 @@ export function createSQLiteTestBridge(prefix = 'turnleaf-sqlite-'): SQLiteTestB
   function requireConnection(database: string, readonly = false): NativeConnectionEntry {
     const dbName = stripDbSuffix(database);
     const entry = connections.get(connectionKey(dbName, readonly));
-    if (!entry) throw new Error(`No available connection for database ${dbName}`);
+    if (!entry) {
+      throw new Error(
+        platform === 'ios'
+          ? `Connection to ${dbName} not available`
+          : `No available connection for database ${dbName}`,
+      );
+    }
     return entry;
+  }
+
+  function clearHooksAndFaults(): void {
+    pendingFaults = [];
+    transactionTaskHandler = null;
+    beforeCreateConnection = null;
+    beforeOpenDatabase = null;
+    beforeDeleteDatabase = null;
+    beforeQuery = null;
+    beforeRun = null;
+    onRunError = null;
   }
 
   function resetBridgeState(): void {
     closeAllNativeConnections();
-    pendingFaults = [];
-    transactionTaskHandler = null;
+    clearHooksAndFaults();
+    platform = 'android';
+    enforceNativePluginContracts = false;
+    deletedIosSidecars = [];
+    createConnectionCalls = 0;
+    closeConnectionCalls = 0;
     transactionTaskIndex = 0;
     totalStatementIndex = 0;
   }
@@ -171,6 +219,8 @@ export function createSQLiteTestBridge(prefix = 'turnleaf-sqlite-'): SQLiteTestB
 
   const plugin = {
     async createConnection(options: DbOptions): Promise<void> {
+      createConnectionCalls += 1;
+      await beforeCreateConnection?.();
       const dbName = stripDbSuffix(options.database);
       const readonly = Boolean(options.readonly);
       const key = connectionKey(dbName, readonly);
@@ -205,6 +255,7 @@ export function createSQLiteTestBridge(prefix = 'turnleaf-sqlite-'): SQLiteTestB
     },
 
     async closeConnection(options: DbOptions): Promise<void> {
+      closeConnectionCalls += 1;
       const dbName = stripDbSuffix(options.database);
       const readonly = Boolean(options.readonly);
       closeEntryHandle(requireConnection(dbName, readonly));
@@ -213,6 +264,7 @@ export function createSQLiteTestBridge(prefix = 'turnleaf-sqlite-'): SQLiteTestB
 
     async open(options: DbOptions): Promise<void> {
       const entry = requireConnection(options.database, options.readonly);
+      await beforeOpenDatabase?.();
       if (!entry.handle) {
         const handle = new DatabaseSync(databasePath(entry.database), { readOnly: entry.readonly });
         if (!entry.readonly) handle.exec('PRAGMA foreign_keys = ON;');
@@ -247,8 +299,13 @@ export function createSQLiteTestBridge(prefix = 'turnleaf-sqlite-'): SQLiteTestB
       if (options.readonly) throw new Error('not allowed in read-only mode');
       const entry = requireConnection(options.database, false);
       closeEntryHandle(entry);
+      await beforeDeleteDatabase?.();
       const filePath = databasePath(entry.database);
-      for (const suffix of ['', '-wal', '-shm', '-journal']) {
+      const suffixes =
+        enforceNativePluginContracts && platform === 'ios'
+          ? ['']
+          : ['', '-wal', '-shm', '-journal'];
+      for (const suffix of suffixes) {
         rmSync(`${filePath}${suffix}`, { force: true });
       }
     },
@@ -424,40 +481,51 @@ export function createSQLiteTestBridge(prefix = 'turnleaf-sqlite-'): SQLiteTestB
       if (options.readonly) throw new Error('not allowed in read-only mode');
       const { entry, handle } = requireOpenEntry(options.database, false);
       const rawValues = options.values ?? [];
-      const taskIndex = maybeInjectFault(options.statement, rawValues, entry.inTransaction);
-      const sqlValues = normalizeSqlValues(rawValues);
-      const useTransaction = options.transaction !== false && !entry.inTransaction;
-      const result = runWithOptionalTransaction(handle, useTransaction, () => {
-        const prepared = handle.prepare(options.statement);
-        if (options.returnMode === 'all') {
-          const rows = (prepared.all(...sqlValues) as Record<string, unknown>[]).map((row) => ({
-            ...row,
-          }));
-          return { changes: { changes: rows.length, values: rows } };
+      try {
+        if (beforeRun) await beforeRun(options.statement);
+        const taskIndex = maybeInjectFault(options.statement, rawValues, entry.inTransaction);
+        const sqlValues = normalizeSqlValues(rawValues);
+        const useTransaction = options.transaction !== false && !entry.inTransaction;
+        const result = runWithOptionalTransaction(handle, useTransaction, () => {
+          const prepared = handle.prepare(options.statement);
+          if (options.returnMode === 'all') {
+            const rows = (prepared.all(...sqlValues) as Record<string, unknown>[]).map((row) => ({
+              ...row,
+            }));
+            return { changes: { changes: rows.length, values: rows } };
+          }
+          const runResult = prepared.run(...sqlValues);
+          return {
+            changes: {
+              changes: Number(runResult.changes ?? 0),
+              lastId: Number(runResult.lastInsertRowid ?? -1),
+            },
+          };
+        });
+        if (!useTransaction && taskIndex >= 0 && transactionTaskHandler) {
+          await transactionTaskHandler(taskIndex);
         }
-        const runResult = prepared.run(...sqlValues);
-        return {
-          changes: {
-            changes: Number(runResult.changes ?? 0),
-            lastId: Number(runResult.lastInsertRowid ?? -1),
-          },
-        };
-      });
-      if (!useTransaction && taskIndex >= 0 && transactionTaskHandler) {
-        await transactionTaskHandler(taskIndex);
+        return result;
+      } catch (error) {
+        if (onRunError) {
+          await onRunError(options.statement, error);
+        }
+        throw error;
       }
-      return result;
     },
 
     async query(
       options: DbOptions & { statement: string; values?: unknown[] },
     ): Promise<{ values: Record<string, unknown>[] }> {
       const { entry, handle } = requireOpenEntry(options.database, options.readonly);
+      const overridden = beforeQuery ? await beforeQuery(options.statement) : undefined;
+      const statement = typeof overridden === 'string' ? overridden : options.statement;
       const rawValues = options.values ?? [];
-      maybeInjectFault(options.statement, rawValues, entry.inTransaction);
-      const rows = handle
-        .prepare(options.statement)
-        .all(...normalizeSqlValues(rawValues)) as Record<string, unknown>[];
+      maybeInjectFault(statement, rawValues, entry.inTransaction);
+      const rows = handle.prepare(statement).all(...normalizeSqlValues(rawValues)) as Record<
+        string,
+        unknown
+      >[];
       return { values: rows.map((row) => ({ ...row })) };
     },
   };
@@ -466,6 +534,72 @@ export function createSQLiteTestBridge(prefix = 'turnleaf-sqlite-'): SQLiteTestB
     plugin: plugin as unknown as Record<string, (...args: never[]) => Promise<unknown>>,
     get directory(): string {
       return ensureDirectory();
+    },
+    get platform(): 'android' | 'ios' {
+      return platform;
+    },
+    set platform(value: 'android' | 'ios') {
+      platform = value;
+    },
+    get enforceNativePluginContracts(): boolean {
+      return enforceNativePluginContracts;
+    },
+    set enforceNativePluginContracts(value: boolean) {
+      enforceNativePluginContracts = value;
+    },
+    get deletedIosSidecars(): string[] {
+      return deletedIosSidecars;
+    },
+    set deletedIosSidecars(value: string[]) {
+      deletedIosSidecars = value;
+    },
+    get createConnectionCalls(): number {
+      return createConnectionCalls;
+    },
+    set createConnectionCalls(value: number) {
+      createConnectionCalls = value;
+    },
+    get closeConnectionCalls(): number {
+      return closeConnectionCalls;
+    },
+    set closeConnectionCalls(value: number) {
+      closeConnectionCalls = value;
+    },
+    get beforeCreateConnection(): AsyncLifecycleHook | null {
+      return beforeCreateConnection;
+    },
+    set beforeCreateConnection(value: AsyncLifecycleHook | null) {
+      beforeCreateConnection = value;
+    },
+    get beforeOpenDatabase(): AsyncLifecycleHook | null {
+      return beforeOpenDatabase;
+    },
+    set beforeOpenDatabase(value: AsyncLifecycleHook | null) {
+      beforeOpenDatabase = value;
+    },
+    get beforeDeleteDatabase(): AsyncLifecycleHook | null {
+      return beforeDeleteDatabase;
+    },
+    set beforeDeleteDatabase(value: AsyncLifecycleHook | null) {
+      beforeDeleteDatabase = value;
+    },
+    get beforeQuery(): BeforeQueryHook | null {
+      return beforeQuery;
+    },
+    set beforeQuery(value: BeforeQueryHook | null) {
+      beforeQuery = value;
+    },
+    get beforeRun(): ((statement: string) => void | Promise<void>) | null {
+      return beforeRun;
+    },
+    set beforeRun(value: ((statement: string) => void | Promise<void>) | null) {
+      beforeRun = value;
+    },
+    get onRunError(): RunErrorHook | null {
+      return onRunError;
+    },
+    set onRunError(value: RunErrorHook | null) {
+      onRunError = value;
     },
     useNewDirectory(nextPrefix = prefix): string {
       resetBridgeState();
@@ -485,11 +619,34 @@ export function createSQLiteTestBridge(prefix = 'turnleaf-sqlite-'): SQLiteTestB
       db.exec('PRAGMA foreign_keys = ON;');
       return db;
     },
+    activeHandle(database = 'turnleaf', readonly = false): DatabaseSync | null {
+      return connections.get(connectionKey(database, readonly))?.handle ?? null;
+    },
     hasNativeConnection(database = 'turnleaf', readonly = false): boolean {
       return connections.has(connectionKey(database, readonly));
     },
     isNativeHandleOpen(database = 'turnleaf', readonly = false): boolean {
       return connections.get(connectionKey(database, readonly))?.handle != null;
+    },
+    async deleteIosSidecarFile({
+      path,
+      directory,
+    }: {
+      path: string;
+      directory?: string;
+    }): Promise<void> {
+      if (directory !== 'DOCUMENTS') {
+        throw new Error(`Unexpected directory ${String(directory)}`);
+      }
+      deletedIosSidecars.push(path);
+      const suffix = path.startsWith('turnleafSQLite.db')
+        ? path.slice('turnleafSQLite.db'.length)
+        : null;
+      const targetPath = suffix !== null ? `${databasePath('turnleaf')}${suffix}` : path;
+      if (!existsSync(targetPath)) {
+        throw Object.assign(new Error('File does not exist'), { code: 'OS-PLUG-FILE-0008' });
+      }
+      rmSync(targetPath, { force: true });
     },
     failTransactionAt(
       taskIndex: number,
@@ -505,14 +662,17 @@ export function createSQLiteTestBridge(prefix = 'turnleaf-sqlite-'): SQLiteTestB
       matcher: StatementMatcher,
       rejection: Error | string = new Error('injected statement failure'),
     ): void {
-      pendingFaults.push({ kind: 'statement', matcher, rejection });
+      pendingFaults.push({
+        kind: 'statement',
+        matcher,
+        rejection,
+      });
     },
     onTransactionTask(handler: TransactionTaskHandler | null): void {
       transactionTaskHandler = handler;
     },
     clearFaults(): void {
-      pendingFaults = [];
-      transactionTaskHandler = null;
+      clearHooksAndFaults();
     },
   };
 }
