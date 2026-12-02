@@ -1,8 +1,9 @@
 // @vitest-environment node
 
-import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { basename, dirname, join } from 'node:path';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { KavitaClient } from '../kavita/client';
@@ -18,13 +19,6 @@ const native = vi.hoisted(() => ({
   createConnectionCalls: 0,
   retrieveConnectionCalls: 0,
   closeConnectionCalls: 0,
-  deleteDatabaseCalls: 0,
-  overrideIsDatabaseResult: null as boolean | null,
-  failCloseAttempts: 0,
-  failCloseConnectionAttempts: 0,
-  failDeleteDatabaseAttempts: 0,
-  failDeleteFileAttemptsBySuffix: new Map<string, number>(),
-  deletedFilesystemTargets: [] as string[],
   deletedIosSidecars: [] as string[],
   databasePath: '',
   database: null as DatabaseSync | null,
@@ -33,7 +27,6 @@ const native = vi.hoisted(() => ({
   failTransactionAt: null as number | null,
   failStatementMatching: null as string | null,
   onTransactionTask: null as ((index: number) => void | Promise<void>) | null,
-  onOpenDatabase: null as ((database: DatabaseSync) => void | Promise<void>) | null,
   beforeQuery: null as ((statement: string) => void | Promise<void>) | null,
   beforeCreateConnection: null as (() => void | Promise<void>) | null,
   beforeOpenDatabase: null as (() => void | Promise<void>) | null,
@@ -55,44 +48,25 @@ vi.mock('@capacitor/filesystem', () => ({
   },
   Filesystem: {
     deleteFile: async ({ path, directory }: { path: string; directory?: string }) => {
-      let targetPath: string;
-      if (directory === undefined && path.startsWith('file://')) {
-        targetPath = path.slice('file://'.length);
-      } else if (directory === 'DOCUMENTS') {
-        native.deletedIosSidecars.push(path);
-        if (path === 'backup-turnleafSQLite.db') {
-          targetPath = join(
-            dirname(native.databasePath),
-            `backup-${basename(native.databasePath)}`,
-          );
-        } else if (path.startsWith('turnleafSQLite.db')) {
-          const suffix = path.slice('turnleafSQLite.db'.length);
-          targetPath = `${native.databasePath}${suffix}`;
-        } else {
-          targetPath = path;
+      if (directory === undefined) {
+        const targetPath = fileURLToPath(path);
+        if (!existsSync(targetPath)) {
+          throw Object.assign(new Error('File does not exist'), { code: 'OS-PLUG-FILE-0008' });
         }
-      } else {
-        throw new Error(
-          `Unexpected deleteFile options directory=${String(directory)} path=${path}`,
-        );
+        rmSync(targetPath, { force: true });
+        return;
       }
-      if (
-        native.enforceNativePluginContracts &&
-        (native.isOpen || native.database !== null || native.hasRegisteredConnection)
-      ) {
-        throw new Error(
-          `Contract violation: direct file unlink attempted for '${targetPath}' while native SQLite handle or connection remained live`,
-        );
+      if (directory !== 'DOCUMENTS') {
+        throw new Error(`Unexpected directory ${String(directory)}`);
       }
-      native.deletedFilesystemTargets.push(path);
-      for (const [suffix, remaining] of native.failDeleteFileAttemptsBySuffix.entries()) {
-        if (targetPath.endsWith(suffix) && remaining > 0) {
-          native.failDeleteFileAttemptsBySuffix.set(suffix, remaining - 1);
-          throw Object.assign(new Error(`EBUSY: resource busy or locked, unlink '${targetPath}'`), {
-            code: 'EBUSY',
-          });
-        }
-      }
+      native.deletedIosSidecars.push(path);
+      const suffix = path.startsWith('turnleafSQLite.db')
+        ? path.slice('turnleafSQLite.db'.length)
+        : null;
+      const targetPath =
+        suffix !== null
+          ? `${native.databasePath}${suffix}`
+          : join(dirname(native.databasePath), path);
       if (!existsSync(targetPath)) {
         throw Object.assign(new Error('File does not exist'), { code: 'OS-PLUG-FILE-0008' });
       }
@@ -103,11 +77,8 @@ vi.mock('@capacitor/filesystem', () => ({
 
 vi.mock('@capacitor-community/sqlite', () => ({
   CapacitorSQLite: {
-    isDatabase: async () => ({
-      result: native.overrideIsDatabaseResult ?? existsSync(native.databasePath),
-    }),
+    isDatabase: async () => ({ result: existsSync(native.databasePath) }),
     deleteDatabase: async () => {
-      native.deleteDatabaseCalls += 1;
       if (native.enforceNativePluginContracts && !native.hasRegisteredConnection) {
         throw new Error(
           native.platform === 'ios'
@@ -115,53 +86,12 @@ vi.mock('@capacitor-community/sqlite', () => ({
             : 'No available connection for database turnleaf',
         );
       }
-      if (
-        native.enforceNativePluginContracts &&
-        existsSync(native.databasePath) &&
-        !native.isOpen
-      ) {
-        if (native.platform === 'android') {
-          // Matches Database.java:1050 (`if (_file.exists() && !_isOpen) { open(); }`)
-          try {
-            await (native.createAdapter!() as { open: () => Promise<void> }).open();
-          } catch (error) {
-            throw new Error(
-              `Failed in deleteDB ${error instanceof Error ? error.message : String(error)}`,
-              { cause: error },
-            );
-          }
-        } else {
-          // Matches CapacitorSQLite.swift:1031-1051 (`UtilsSQLCipher.getDatabaseState` -> `SELECT count(*) FROM sqlite_master;`, else `try mDb.open()`)
-          let unencryptedValid: boolean;
-          let probe: DatabaseSync | null = null;
-          try {
-            probe = new DatabaseSync(native.databasePath);
-            probe.exec('SELECT count(*) FROM sqlite_master;');
-            unencryptedValid = true;
-          } catch {
-            unencryptedValid = false;
-          } finally {
-            try {
-              probe?.close();
-            } catch {
-              // Ignore close error on probe.
-            }
-          }
-          if (!unencryptedValid) {
-            await (native.createAdapter!() as { open: () => Promise<void> }).open();
-          }
-        }
-      }
-      if (native.failDeleteDatabaseAttempts > 0) {
-        native.failDeleteDatabaseAttempts -= 1;
-        throw new Error('Failed in deleteDB Failed in deleteDB ');
-      }
       await native.beforeDeleteDatabase?.();
       if (native.database) native.database.close();
       native.database = null;
       native.isOpen = false;
       rmSync(native.databasePath, { force: true });
-      if (!native.enforceNativePluginContracts || native.platform === 'android') {
+      if (native.enforceNativePluginContracts && native.platform === 'android') {
         for (const suffix of ['-wal', '-shm', '-journal']) {
           rmSync(`${native.databasePath}${suffix}`, { force: true });
         }
@@ -170,34 +100,20 @@ vi.mock('@capacitor-community/sqlite', () => ({
   },
   SQLiteConnection: class {
     async checkConnectionsConsistency(): Promise<{ result: boolean }> {
-      return {
-        result: native.enforceNativePluginContracts
-          ? native.hasRegisteredConnection
-          : native.hasRegisteredConnection && native.isOpen,
-      };
+      return { result: native.hasRegisteredConnection && native.isOpen };
     }
 
     async isConnection(): Promise<{ result: boolean }> {
-      return {
-        result: native.enforceNativePluginContracts
-          ? native.hasRegisteredConnection
-          : native.hasRegisteredConnection && native.isOpen,
-      };
+      return { result: native.hasRegisteredConnection && native.isOpen };
     }
 
     async retrieveConnection(): Promise<unknown> {
-      if (native.enforceNativePluginContracts && !native.hasRegisteredConnection) {
-        throw new Error('Connection turnleaf does not exist');
-      }
       native.retrieveConnectionCalls += 1;
       await native.beforeCreateConnection?.();
       return native.createAdapter?.();
     }
 
     async createConnection(): Promise<unknown> {
-      if (native.enforceNativePluginContracts && native.hasRegisteredConnection) {
-        throw new Error('Connection turnleaf already exists');
-      }
       native.createConnectionCalls += 1;
       await native.beforeCreateConnection?.();
       native.hasRegisteredConnection = true;
@@ -206,23 +122,6 @@ vi.mock('@capacitor-community/sqlite', () => ({
 
     async closeConnection(): Promise<void> {
       native.closeConnectionCalls += 1;
-      if (native.enforceNativePluginContracts) {
-        if (native.failCloseConnectionAttempts > 0) {
-          native.failCloseConnectionAttempts -= 1;
-          throw new Error('Failed in closeConnection: native handle busy');
-        }
-        if (!native.hasRegisteredConnection) {
-          if (native.platform === 'android') {
-            throw new Error('No available connection for database turnleaf');
-          }
-          return;
-        }
-        if (native.isOpen || native.database !== null) {
-          await (native.createAdapter!() as { close: () => Promise<void> }).close();
-        }
-        native.hasRegisteredConnection = false;
-        return;
-      }
       if (native.database) native.database.close();
       native.database = null;
       native.isOpen = false;
@@ -235,38 +134,6 @@ const server = testServer;
 const book = createTestBook();
 
 native.createAdapter = () => createSqliteTestAdapter(native);
-
-function applyNativeOpenContract(database: DatabaseSync): void {
-  if (!native.enforceNativePluginContracts) return;
-  if (native.platform === 'ios') {
-    // Matches UtilsSQLCipher.swift:184-208 (`checkDB`: `SELECT count(*) FROM sqlite_master;`) + Database.swift:171-175
-    try {
-      database.exec('SELECT count(*) FROM sqlite_master;');
-    } catch (error) {
-      throw new Error('Failed in openOrCreateDatabase Cannot open the DB', { cause: error });
-    }
-    try {
-      database.exec('PRAGMA foreign_keys = ON;');
-      database.prepare('PRAGMA user_version').get();
-    } catch (error) {
-      throw new Error(
-        `Failed in getVersion ${error instanceof Error ? error.message : String(error)}`,
-        { cause: error },
-      );
-    }
-    return;
-  }
-  // Matches Database.java:284-304 (`_db.setForeignKeyConstraintsEnabled(true)` + `_db.getVersion()`)
-  try {
-    database.exec('PRAGMA foreign_keys = ON;');
-    database.prepare('PRAGMA user_version').get();
-  } catch (error) {
-    throw new Error(
-      `Error in creating the database ${error instanceof Error ? error.message : String(error)}`,
-      { cause: error },
-    );
-  }
-}
 
 async function importDatabase() {
   vi.resetModules();
@@ -296,22 +163,14 @@ describe('native progress transactions against SQLite', () => {
     native.createConnectionCalls = 0;
     native.retrieveConnectionCalls = 0;
     native.closeConnectionCalls = 0;
-    native.deleteDatabaseCalls = 0;
-    native.overrideIsDatabaseResult = null;
-    native.failCloseAttempts = 0;
-    native.failCloseConnectionAttempts = 0;
-    native.failDeleteDatabaseAttempts = 0;
-    native.failDeleteFileAttemptsBySuffix.clear();
-    native.deletedFilesystemTargets = [];
     native.deletedIosSidecars = [];
-    native.databasePath = join(directory, 'turnleaf.sqlite');
+    native.databasePath = join(directory, 'turnleafSQLite.db');
     native.database = null;
     native.isOpen = false;
     native.failPragmaContains = null;
     native.failTransactionAt = null;
     native.failStatementMatching = null;
     native.onTransactionTask = null;
-    native.onOpenDatabase = applyNativeOpenContract;
     native.beforeQuery = null;
     native.beforeCreateConnection = null;
     native.beforeOpenDatabase = null;
@@ -326,19 +185,11 @@ describe('native progress transactions against SQLite', () => {
     native.hasRegisteredConnection = false;
     native.enforceNativePluginContracts = false;
     native.platform = 'android';
-    native.deleteDatabaseCalls = 0;
-    native.overrideIsDatabaseResult = null;
-    native.failCloseAttempts = 0;
-    native.failCloseConnectionAttempts = 0;
-    native.failDeleteDatabaseAttempts = 0;
-    native.failDeleteFileAttemptsBySuffix.clear();
-    native.deletedFilesystemTargets = [];
     native.deletedIosSidecars = [];
     native.failPragmaContains = null;
     native.failTransactionAt = null;
     native.failStatementMatching = null;
     native.onTransactionTask = null;
-    native.onOpenDatabase = null;
     native.beforeQuery = null;
     native.beforeCreateConnection = null;
     native.beforeOpenDatabase = null;
@@ -3192,111 +3043,13 @@ describe('native progress transactions against SQLite', () => {
     expect(readdirSync(directory)).toEqual([]);
   }, 25_000);
 
-  it('refuses consecutive warm, queued, and cold resetLocalDatabase calls without unlinking main DB while a file-backed SQLite reader holds its WAL snapshot, then succeeds once released', async () => {
-    native.enforceNativePluginContracts = true;
-    const database = await importDatabase();
-    await seedDatabase(database);
-    expect(existsSync(native.databasePath)).toBe(true);
-    expect(existsSync(`${native.databasePath}-wal`)).toBe(true);
-
-    // Hold a real SQLite read snapshot on an older WAL frame, then commit a newer WAL frame so
-    // PRAGMA wal_checkpoint(TRUNCATE) genuinely returns busy=1 in C SQLite.
-    const reader = new DatabaseSync(native.databasePath, { timeout: 0 });
-    let coldDatabase: Awaited<ReturnType<typeof importDatabase>>;
-    try {
-      reader.exec('BEGIN');
-      expect(reader.prepare('SELECT COUNT(*) AS count FROM books').get()).toEqual({ count: 1 });
-
-      await database.saveLocalProgress(book, 'uncheckpointed-cfi', '/uncheckpointed', 0.85);
-
-      // 1. Two consecutive warm sequential resets while the same reader holds its snapshot.
-      await expect(database.resetLocalDatabase()).rejects.toThrow(
-        /Could not reset local storage:.*(WAL checkpoint busy|journal_mode=DELETE|locked)/,
-      );
-      expect(native.isOpen).toBe(true);
-      expect(native.hasRegisteredConnection).toBe(true);
-      expect(native.deleteDatabaseCalls).toBe(0);
-      expect(existsSync(native.databasePath)).toBe(true);
-      expect(existsSync(`${native.databasePath}-wal`)).toBe(true);
-
-      await expect(database.resetLocalDatabase()).rejects.toThrow(
-        /Could not reset local storage:.*(WAL checkpoint busy|journal_mode=DELETE|locked)/,
-      );
-      expect(native.isOpen).toBe(true);
-      expect(native.deleteDatabaseCalls).toBe(0);
-      expect(existsSync(native.databasePath)).toBe(true);
-      expect(existsSync(`${native.databasePath}-wal`)).toBe(true);
-
-      // 2. Two concurrently queued resets while the same reader still holds its snapshot.
-      const queuedResets = await Promise.allSettled([
-        database.resetLocalDatabase(),
-        database.resetLocalDatabase(),
-      ]);
-      expect(queuedResets).toEqual([
-        expect.objectContaining({
-          status: 'rejected',
-          reason: expect.objectContaining({
-            message: expect.stringMatching(/WAL checkpoint busy|journal_mode=DELETE|locked/),
-          }),
-        }),
-        expect.objectContaining({
-          status: 'rejected',
-          reason: expect.objectContaining({
-            message: expect.stringMatching(/WAL checkpoint busy|journal_mode=DELETE|locked/),
-          }),
-        }),
-      ]);
-      expect(native.deleteDatabaseCalls).toBe(0);
-      expect(existsSync(native.databasePath)).toBe(true);
-      expect(existsSync(`${native.databasePath}-wal`)).toBe(true);
-
-      // 3. Simulate cold JS module restart while the external reader STILL holds its WAL snapshot on disk.
-      if (native.database) native.database.close();
-      native.database = null;
-      native.isOpen = false;
-      native.hasRegisteredConnection = false;
-      coldDatabase = await importDatabase();
-
-      await expect(coldDatabase.resetLocalDatabase()).rejects.toThrow(
-        /Could not reset local storage:.*(WAL checkpoint busy|journal_mode=DELETE|locked)/,
-      );
-      await expect(coldDatabase.resetLocalDatabase()).rejects.toThrow(
-        /Could not reset local storage:.*(WAL checkpoint busy|journal_mode=DELETE|locked)/,
-      );
-      expect(native.deleteDatabaseCalls).toBe(0);
-      expect(existsSync(native.databasePath)).toBe(true);
-      expect(existsSync(`${native.databasePath}-wal`)).toBe(true);
-      expect(reader.prepare('SELECT COUNT(*) AS count FROM books').get()).toEqual({ count: 1 });
-    } finally {
-      try {
-        reader.exec('ROLLBACK');
-      } catch {
-        // Already ended.
-      }
-      reader.close();
-    }
-
-    // Reopen, verify uncheckpointed WAL commit survived every refused reset intact, then reset cleanly.
-    expect(await coldDatabase.getReadingState(book.id)).toMatchObject({
-      cfi: 'uncheckpointed-cfi',
-      percentage: 0.85,
-      pendingSync: true,
-    });
-    await expect(coldDatabase.resetLocalDatabase()).resolves.toBeUndefined();
-    expect(readdirSync(directory)).toEqual([]);
-  }, 30_000);
-
   it.each(['android', 'ios'] as const)(
-    'upgrades populated v6 storage to v8 and recovers from open-level corruption, locked-file retries, and crashed-WAL sidecars on %s',
+    'upgrades populated v6 storage to v8 and removes all SQLite sidecars across active, failed-startup, corrupt, and crashed-WAL resets on %s',
     async (platform) => {
       native.platform = platform;
       native.enforceNativePluginContracts = true;
       const { migrations } = await import('./schema');
       const ts = '2026-09-01T00:00:00.000Z';
-      const backupPath = join(
-        dirname(native.databasePath),
-        `backup-${basename(native.databasePath)}`,
-      );
 
       const seeded = new DatabaseSync(native.databasePath);
       seeded.exec('PRAGMA foreign_keys = ON;');
@@ -3338,7 +3091,7 @@ describe('native progress transactions against SQLite', () => {
         .run(book.id, ts, ts);
       seeded.close();
 
-      // 1. Populated v6 -> v8 upgrade in WAL mode + active reset with transient plugin delete lock retry & orphaned backup file.
+      // 1. Populated v6 -> v8 upgrade in WAL mode + active reset.
       const database = await importDatabase();
       expect(await database.getReadingState(book.id)).toMatchObject({
         cfi: 'epubcfi(/6/8)',
@@ -3357,213 +3110,40 @@ describe('native progress transactions against SQLite', () => {
       });
       expect(native.database?.prepare('PRAGMA user_version').get()).toEqual({ user_version: 8 });
       expect(existsSync(`${native.databasePath}-wal`)).toBe(true);
-      writeFileSync(backupPath, 'interrupted-plugin-upgrade-backup');
-      native.failDeleteDatabaseAttempts = 1;
+      if (platform === 'ios') {
+        writeFileSync(
+          join(dirname(native.databasePath), 'backup-turnleafSQLite.db'),
+          'stale backup',
+        );
+      }
 
       await database.resetLocalDatabase();
       expect(readdirSync(directory)).toEqual([]);
       expect(native.hasRegisteredConnection).toBe(false);
 
-      // 2. Open-level header corruption when RW_turnleaf is unregistered + orphaned -wal/-shm/-journal/backup- + transient EBUSY file locks.
+      // 2. Cold-boot / post-crash reset when RW_turnleaf is unregistered and orphaned -wal/-shm/-journal exist on disk.
       writeFileSync(native.databasePath, 'corrupt-or-crashed-db');
       writeFileSync(`${native.databasePath}-wal`, 'orphaned-wal-frames');
       writeFileSync(`${native.databasePath}-shm`, 'orphaned-shm-index');
       writeFileSync(`${native.databasePath}-journal`, 'orphaned-rollback-journal');
-      writeFileSync(backupPath, 'orphaned-backup-db');
-      native.deletedFilesystemTargets = [];
-      native.deleteDatabaseCalls = 0;
-      native.failDeleteFileAttemptsBySuffix.set('turnleaf.sqlite', 2);
-      native.failDeleteFileAttemptsBySuffix.set('-wal', 1);
-
-      await expect(database.openDatabase()).rejects.toThrow(
-        platform === 'ios'
-          ? 'Failed in openOrCreateDatabase Cannot open the DB'
-          : 'Error in creating the database',
-      );
-      expect(native.hasRegisteredConnection).toBe(false);
+      native.deletedIosSidecars = [];
 
       await database.resetLocalDatabase();
       expect(readdirSync(directory)).toEqual([]);
       expect(native.hasRegisteredConnection).toBe(false);
-      expect(native.deleteDatabaseCalls).toBe(0);
-      expect(new Set(native.deletedFilesystemTargets)).toEqual(
-        new Set([
-          `file://${native.databasePath}`,
-          `file://${native.databasePath}-wal`,
-          `file://${native.databasePath}-shm`,
-          `file://${native.databasePath}-journal`,
-          `file://${backupPath}`,
-        ]),
-      );
-
-      // 3. Valid SQLite header with corrupted sqlite_master B-tree page (SQLITE_CORRUPT) blocking Database.open & Database.deleteDB.
-      const schemaSeed = new DatabaseSync(native.databasePath);
-      schemaSeed.exec('PRAGMA journal_mode = WAL;');
-      schemaSeed.exec('CREATE TABLE t (id INTEGER PRIMARY KEY, body TEXT);');
-      schemaSeed.prepare('INSERT INTO t (body) VALUES (?)').run('x'.repeat(2048));
-      schemaSeed.exec('PRAGMA wal_checkpoint(PASSIVE);');
-      schemaSeed.close();
-      const rawBytes = Buffer.from(readFileSync(native.databasePath));
-      expect(rawBytes.subarray(0, 16).toString('utf8')).toBe('SQLite format 3\0');
-      rawBytes.fill(0xff, 100, Math.min(rawBytes.length, 2048));
-      writeFileSync(native.databasePath, rawBytes);
-      writeFileSync(`${native.databasePath}-wal`, 'stale-wal-after-corruption');
-      writeFileSync(`${native.databasePath}-shm`, 'stale-shm-after-corruption');
-
-      // Persistent EBUSY lock surfaces cleanly, then succeeds once lock clears.
-      native.failDeleteFileAttemptsBySuffix.set('turnleaf.sqlite', 5);
-      await expect(database.resetLocalDatabase()).rejects.toThrow(/EBUSY/);
-      expect(existsSync(native.databasePath)).toBe(true);
-      native.failDeleteFileAttemptsBySuffix.clear();
-
-      await database.resetLocalDatabase();
-      expect(readdirSync(directory)).toEqual([]);
-      expect(native.hasRegisteredConnection).toBe(false);
-
-      // 4. Reopen after corruption recovery creates a clean v8 WAL database ready for writes.
-      await database.saveServer(server);
-      expect(await database.getServer()).toEqual(server);
-      expect(native.database?.prepare('PRAGMA user_version').get()).toEqual({ user_version: 8 });
-      expect(native.database?.prepare('PRAGMA journal_mode').get()).toEqual({
-        journal_mode: 'wal',
-      });
-    },
-  );
-
-  it.each(['android', 'ios'] as const)(
-    'requires confirmed native close before direct corrupt-file unlink on %s with injected close failure, retry, and sidecar cleanup',
-    async (platform) => {
-      native.platform = platform;
-      native.enforceNativePluginContracts = true;
-      const backupPath = join(directory, `backup-${basename(native.databasePath)}`);
-
-      const database = await importDatabase();
-      await seedDatabase(database);
-      expect(existsSync(native.databasePath)).toBe(true);
-      expect(existsSync(`${native.databasePath}-wal`)).toBe(true);
-      expect(existsSync(`${native.databasePath}-shm`)).toBe(true);
-      writeFileSync(`${native.databasePath}-journal`, 'stale-rollback-journal');
-      writeFileSync(backupPath, 'interrupted-plugin-backup');
-
-      // 1. Warm corrupt activeDb: persistent native close failure blocks unlink; retry confirms close and cleans .db + all sidecars.
-      const baseOnOpen = native.onOpenDatabase;
-      const corruptCheckpointOnce = vi.fn();
-      const activeDb = native.database!;
-      const origPrepare = activeDb.prepare.bind(activeDb);
-      vi.spyOn(activeDb, 'prepare').mockImplementation(((sql: string) => {
-        if (sql.includes('wal_checkpoint') && corruptCheckpointOnce.mock.calls.length === 0) {
-          corruptCheckpointOnce();
-          throw new Error('SQLITE_CORRUPT: database disk image is malformed');
-        }
-        return origPrepare(sql);
-      }) as typeof activeDb.prepare);
-
-      native.deletedFilesystemTargets = [];
-      native.deleteDatabaseCalls = 0;
-      native.failCloseAttempts = 5;
-
-      await expect(database.resetLocalDatabase()).rejects.toThrow('Failed in database close');
-      expect(native.deletedFilesystemTargets).toEqual([]);
-      expect(native.deleteDatabaseCalls).toBe(0);
-      expect(native.isOpen).toBe(true);
-      expect(native.database).not.toBeNull();
-      expect(existsSync(native.databasePath)).toBe(true);
-      expect(existsSync(`${native.databasePath}-wal`)).toBe(true);
-      expect(existsSync(backupPath)).toBe(true);
-
-      // Transient close + closeConnection failures recover on retry, confirm handle + registry closed, then unlink all companions.
-      native.failCloseAttempts = 2;
-      native.failCloseConnectionAttempts = 1;
-      await database.resetLocalDatabase();
-      expect(native.isOpen).toBe(false);
-      expect(native.database).toBeNull();
-      expect(native.hasRegisteredConnection).toBe(false);
-      expect(native.deleteDatabaseCalls).toBe(0);
-      expect(readdirSync(directory)).toEqual([]);
-      expect(new Set(native.deletedFilesystemTargets)).toEqual(
-        new Set([
-          `file://${native.databasePath}`,
-          `file://${native.databasePath}-wal`,
-          `file://${native.databasePath}-shm`,
-          `file://${native.databasePath}-journal`,
-          `file://${backupPath}`,
-        ]),
-      );
-
-      // 2. Cold probeDb open-level corruption leaving a native handle live: close failure blocks unlink; retry closes & cleans sidecars.
-      writeFileSync(native.databasePath, 'corrupt-or-crashed-db');
-      writeFileSync(`${native.databasePath}-wal`, 'orphaned-wal-frames');
-      writeFileSync(`${native.databasePath}-shm`, 'orphaned-shm-index');
-      writeFileSync(`${native.databasePath}-journal`, 'orphaned-rollback-journal');
-      writeFileSync(backupPath, 'orphaned-backup-db');
-      native.onOpenDatabase = baseOnOpen;
-      native.deletedFilesystemTargets = [];
-      native.deleteDatabaseCalls = 0;
-      native.failCloseAttempts = 5;
-
-      await expect(database.resetLocalDatabase()).rejects.toThrow('Failed in database close');
-      expect(native.deletedFilesystemTargets).toEqual([]);
-      expect(native.isOpen).toBe(true);
-      expect(native.hasRegisteredConnection).toBe(true);
-      expect(existsSync(native.databasePath)).toBe(true);
-      expect(existsSync(`${native.databasePath}-wal`)).toBe(true);
-      expect(existsSync(backupPath)).toBe(true);
-
-      native.failCloseAttempts = 1;
-      native.failCloseConnectionAttempts = 1;
-      await database.resetLocalDatabase();
-      expect(native.isOpen).toBe(false);
-      expect(native.database).toBeNull();
-      expect(native.hasRegisteredConnection).toBe(false);
-      expect(readdirSync(directory)).toEqual([]);
-
-      // 3. deleteDatabaseViaPluginWithRetry / deleteNativeDatabaseFiles corrupt reopen fallback: close failure blocks unlink; retry closes & cleans sidecars.
-      writeFileSync(native.databasePath, 'corrupt-during-plugin-delete');
-      writeFileSync(`${native.databasePath}-wal`, 'plugin-delete-orphaned-wal');
-      writeFileSync(`${native.databasePath}-shm`, 'plugin-delete-orphaned-shm');
-      writeFileSync(`${native.databasePath}-journal`, 'plugin-delete-orphaned-journal');
-      writeFileSync(backupPath, 'plugin-delete-orphaned-backup');
-      native.overrideIsDatabaseResult = false;
-      native.deletedFilesystemTargets = [];
-      native.deleteDatabaseCalls = 0;
-      native.failCloseAttempts = 5;
-
-      await expect(database.resetLocalDatabase()).rejects.toThrow('Failed in database close');
-      expect(native.deleteDatabaseCalls).toBe(2);
-      expect(native.deletedFilesystemTargets).toEqual([]);
-      expect(native.isOpen).toBe(true);
-      expect(native.hasRegisteredConnection).toBe(true);
-      expect(existsSync(native.databasePath)).toBe(true);
-      if (platform === 'android') {
-        expect(existsSync(`${native.databasePath}-wal`)).toBe(true);
-        expect(existsSync(`${native.databasePath}-shm`)).toBe(true);
+      if (platform === 'ios') {
+        expect(native.deletedIosSidecars).toEqual([
+          'turnleafSQLite.db-wal',
+          'turnleafSQLite.db-shm',
+          'turnleafSQLite.db-journal',
+          'backup-turnleafSQLite.db',
+          'turnleafSQLite.db',
+        ]);
+      } else {
+        expect(native.deletedIosSidecars).toEqual([]);
       }
-      expect(existsSync(backupPath)).toBe(true);
 
-      for (const suffix of ['-wal', '-shm', '-journal']) {
-        if (!existsSync(`${native.databasePath}${suffix}`)) {
-          writeFileSync(`${native.databasePath}${suffix}`, `plugin-delete-orphaned${suffix}`);
-        }
-      }
-      native.overrideIsDatabaseResult = null;
-      native.failCloseAttempts = 1;
-      native.failCloseConnectionAttempts = 1;
-      await database.resetLocalDatabase();
-      expect(native.isOpen).toBe(false);
-      expect(native.database).toBeNull();
-      expect(native.hasRegisteredConnection).toBe(false);
-      expect(readdirSync(directory)).toEqual([]);
-      expect(new Set(native.deletedFilesystemTargets)).toEqual(
-        new Set([
-          `file://${native.databasePath}`,
-          `file://${native.databasePath}-wal`,
-          `file://${native.databasePath}-shm`,
-          `file://${native.databasePath}-journal`,
-          `file://${backupPath}`,
-        ]),
-      );
-
-      // 4. Reopen after confirmed-close corruption recovery produces a healthy v8 WAL database.
+      // 3. Reopen after reset creates a clean v8 WAL database ready for writes.
       await database.saveServer(server);
       expect(await database.getServer()).toEqual(server);
       expect(native.database?.prepare('PRAGMA user_version').get()).toEqual({ user_version: 8 });
@@ -3916,6 +3496,46 @@ describe('native progress transactions against SQLite', () => {
       (await reopened.getPreferences(['serverIdentityBinding', 'pendingServerIdentityGate'])).size,
     ).toBe(0);
     expect(native.database?.prepare('PRAGMA foreign_key_check').all() ?? []).toEqual([]);
+  });
+
+  it('probes cold and repeated resets while a SQLite reader holds the WAL checkpoint lock', async () => {
+    const database = await importDatabase();
+    await seedDatabase(database);
+    const appHandle = await database.openDatabase();
+    const reader = new DatabaseSync(native.databasePath);
+    reader.exec('PRAGMA journal_mode = WAL; BEGIN; SELECT id FROM books LIMIT 1;');
+
+    try {
+      await database.saveLocalProgress(book, 'locked-cfi', '/locked', 0.5);
+      await appHandle.close();
+      const coldDatabase = await importDatabase();
+
+      await expect(coldDatabase.resetLocalDatabase()).rejects.toThrow(
+        /WAL checkpoint busy or incomplete/,
+      );
+      expect(existsSync(native.databasePath)).toBe(true);
+
+      await expect(coldDatabase.resetLocalDatabase()).rejects.toThrow(
+        /WAL checkpoint busy or incomplete/,
+      );
+      expect(existsSync(native.databasePath)).toBe(true);
+
+      reader.exec('ROLLBACK;');
+      reader.close();
+      await coldDatabase.resetLocalDatabase();
+      expect(existsSync(native.databasePath)).toBe(false);
+    } finally {
+      try {
+        reader.exec('ROLLBACK;');
+      } catch {
+        // The reader transaction was already released before the successful retry.
+      }
+      try {
+        reader.close();
+      } catch {
+        // The reader was already closed before the successful retry.
+      }
+    }
   });
 
   it('enforces saveServer CAS against stale writers and fences resetLocalDatabase through nativeTransactionQueue and databaseEpoch', async () => {

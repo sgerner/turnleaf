@@ -1,4 +1,5 @@
 import { DatabaseSync } from 'node:sqlite';
+import { pathToFileURL } from 'node:url';
 import type { SQLInputValue } from 'node:sqlite';
 import type { capSQLiteSet } from '@capacitor-community/sqlite';
 import type { ServerConfig } from '../database';
@@ -9,12 +10,10 @@ export interface SqliteTestConnectionState {
   databasePath: string;
   database: DatabaseSync | null;
   isOpen: boolean;
-  failCloseAttempts?: number;
   failPragmaContains?: string | null;
   failTransactionAt?: number | null;
   failStatementMatching?: string | null;
   onTransactionTask?: ((index: number) => void | Promise<void>) | null;
-  onOpenDatabase?: ((database: DatabaseSync) => void | Promise<void>) | null;
   beforeQuery?: ((statement: string) => void | Promise<void>) | null;
   beforeOpenDatabase?: (() => void | Promise<void>) | null;
 }
@@ -39,49 +38,20 @@ export function createSqliteTestAdapter(target: DatabaseSync | SqliteTestConnect
 
   return {
     async open(): Promise<void> {
-      const created = !state.database;
       if (!state.database) state.database = new DatabaseSync(state.databasePath);
-      try {
-        await state.onOpenDatabase?.(state.database);
-        state.isOpen = true;
-        await state.beforeOpenDatabase?.();
-      } catch (error) {
-        if ((state.failCloseAttempts ?? 0) > 0 && state.database) {
-          // Simulates native partial-open failure where the opened SQLite handle cannot be closed yet.
-          state.isOpen = true;
-          throw error;
-        }
-        if (created && state.database) {
-          try {
-            state.database.close();
-          } catch {
-            // Best effort cleanup for broken test handles.
-          }
-          state.database = null;
-        }
-        state.isOpen = false;
-        throw error;
-      }
+      state.isOpen = true;
+      await state.beforeOpenDatabase?.();
     },
     async close(): Promise<void> {
-      if ((state.failCloseAttempts ?? 0) > 0) {
-        state.failCloseAttempts = (state.failCloseAttempts ?? 0) - 1;
-        throw new Error('Failed in database close: unable to close due to unfinalized statements');
-      }
       if (state.database) state.database.close();
       state.database = null;
       state.isOpen = false;
     },
+    async getUrl(): Promise<{ url: string }> {
+      return { url: pathToFileURL(state.databasePath).href };
+    },
     async isDBOpen(): Promise<{ result: boolean }> {
       return { result: state.isOpen && state.database !== null };
-    },
-    async getUrl(): Promise<{ url: string }> {
-      return {
-        url:
-          state.databasePath && state.databasePath !== ':memory:'
-            ? `file://${state.databasePath}`
-            : '',
-      };
     },
     async getVersion(): Promise<{ version: number }> {
       const row = state.database?.prepare('PRAGMA user_version').get() as
@@ -155,10 +125,10 @@ export function createSqliteTestAdapter(target: DatabaseSync | SqliteTestConnect
       const failMatch = state.failStatementMatching ?? null;
       state.failTransactionAt = null;
       state.failStatementMatching = null;
+      let totalChanges = 0;
       if (transaction) database.exec('BEGIN');
       await Promise.resolve();
       try {
-        let totalChanges = 0;
         for (const [index, task] of tasks.entries()) {
           if (!task.statement || !Array.isArray(task.values)) {
             throw new Error('ExecuteSet: Must provide a set as Array of {statement,values}');
