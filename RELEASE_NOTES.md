@@ -4,6 +4,8 @@
 
 - Preload reader in parallel, trim bundles, and enable Android R8
 - fix: serialize native SQLite resets and guard clear/reset interleaving
+- fix: normalize light publisher surfaces and clamp contrast
+- fix: anchor virtualized library rows and synchronize window updates
 - Guard destructive reading actions with confirmation dialogs
 - perf(library): decouple virtualized resize observers and preserve card heights across width updates
 - test(reader): consolidate resize tests and share session mock harnesses
