@@ -4,6 +4,7 @@ import {
   MAX_BOOKMARKS,
   findBookmark,
   formatStoredLocationLabel,
+  hasCustomBookmarkLabel,
   parseBookmarks,
   parseLocationHistory,
   recordLocation,
@@ -19,8 +20,10 @@ describe('reader bookmarks and history', () => {
   it('toggles a CFI bookmark and preserves a custom name', () => {
     const added = toggleBookmark([], location, '2026-01-01T00:00:00.000Z');
     expect(added).toHaveLength(1);
+    expect(hasCustomBookmarkLabel(added[0]!)).toBe(false);
     const renamed = renameBookmark(added, added[0]!.id, 'Chapter one');
     expect(renamed[0]?.label).toBe('Chapter one');
+    expect(hasCustomBookmarkLabel(renamed[0]!)).toBe(true);
     expect(toggleBookmark(renamed, location)).toEqual([]);
   });
 
@@ -137,14 +140,17 @@ describe('reader bookmarks and history', () => {
 
     setLocalePreference('es');
     expect(formatStoredLocationLabel(createdInEnglish[0]!)).toBe('42% · página actual');
+    expect(hasCustomBookmarkLabel(createdInEnglish[0]!)).toBe(false);
 
     const historyInSpanish = recordLocation([], untitled, '2026-01-01T00:00:00.000Z');
     expect(historyInSpanish[0]?.label).toBe('42% · página actual');
 
     setLocalePreference('ja');
     expect(formatStoredLocationLabel(historyInSpanish[0]!)).toBe('42% · 現在のページ');
+    expect(hasCustomBookmarkLabel(historyInSpanish[0]!)).toBe(false);
 
     const customRenamed = renameBookmark(createdInEnglish, createdInEnglish[0]!.id, 'Key passage');
     expect(formatStoredLocationLabel(customRenamed[0]!)).toBe('Key passage');
+    expect(hasCustomBookmarkLabel(customRenamed[0]!)).toBe(true);
   });
 });

@@ -151,17 +151,20 @@ function locationLabel(percentage: number, href: string): string {
   return `${percent}% · ${chapter}`;
 }
 
+function isKnownDefaultUntitledLabel(percentage: number, label: string): boolean {
+  const percent = Math.round(Math.max(0, Math.min(1, percentage)) * 100);
+  if (label === `${percent}% · ${t('reader.bookmarks.currentPage')}`) return true;
+  return SUPPORTED_LOCALES.some(
+    (option) => label === `${percent}% · ${translate(option.code, 'reader.bookmarks.currentPage')}`,
+  );
+}
+
 export function formatStoredLocationLabel(location: StoredReaderLocation): string {
   const chapter = location.href.split('#', 1)[0]?.split('/').pop();
   if (chapter) return location.label;
-  const percent = Math.round(Math.max(0, Math.min(1, location.percentage)) * 100);
-  const currentFallback = `${percent}% · ${t('reader.bookmarks.currentPage')}`;
-  if (location.label === currentFallback) return currentFallback;
-  const matchesKnownDefault = SUPPORTED_LOCALES.some(
-    (option) =>
-      location.label === `${percent}% · ${translate(option.code, 'reader.bookmarks.currentPage')}`,
-  );
-  return matchesKnownDefault ? currentFallback : location.label;
+  return isKnownDefaultUntitledLabel(location.percentage, location.label)
+    ? locationLabel(location.percentage, location.href)
+    : location.label;
 }
 
 function bookmarkLocation(
@@ -194,6 +197,12 @@ export function toggleBookmark(
   if (existing >= 0) return bookmarks.filter((_, index) => index !== existing);
   if (bookmarks.length >= MAX_BOOKMARKS) return [...bookmarks];
   return [bookmarkLocation(current, savedAt), ...bookmarks];
+}
+
+export function hasCustomBookmarkLabel(bookmark: StoredReaderLocation): boolean {
+  const chapter = bookmark.href.split('#', 1)[0]?.split('/').pop();
+  if (chapter) return bookmark.label !== locationLabel(bookmark.percentage, bookmark.href);
+  return !isKnownDefaultUntitledLabel(bookmark.percentage, bookmark.label);
 }
 
 export function renameBookmark(
