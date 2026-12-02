@@ -4,6 +4,8 @@
 
 - fix(reader,android): invalidate late-layout links and verify offline Android transport
 - perf(reader): index chapter links and sync visible columns incrementally
+- feat: follow Android per-app languages and preserve scripts in library search
+- fix: verify SQLite locks and handle closure during cold reset
 - feat: continue EPUB search results in bounded batches
 - feat: share the language selector and follow system language changes
 - feat: translate startup and connection errors and reflow localized controls
