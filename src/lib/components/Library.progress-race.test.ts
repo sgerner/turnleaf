@@ -31,6 +31,7 @@ const {
   },
   writeGateState: {
     enabled: false,
+    failNextCount: 0,
     notifyStarted: null as (() => void) | null,
     gate: Promise.resolve(),
   },
@@ -220,6 +221,10 @@ vi.mock('../database/database', async (importOriginal) => {
         writeGateState.notifyStarted?.();
         await writeGateState.gate;
       }
+      if (writeGateState.failNextCount > 0) {
+        writeGateState.failNextCount -= 1;
+        throw new Error('SQLITE_BUSY: database is locked');
+      }
       return actual.saveLocalProgress(...args);
     }),
   };
@@ -337,8 +342,11 @@ describe('Library local-progress persistence ordering', () => {
 
   beforeEach(async () => {
     vi.clearAllMocks();
+    kavitaMocks.saveProgress.mockReset();
+    kavitaMocks.saveProgress.mockImplementation(async () => undefined);
     networkState.connected = false;
     writeGateState.enabled = false;
+    writeGateState.failNextCount = 0;
     writeGateState.notifyStarted = null;
     writeGateState.gate = Promise.resolve();
     sessionHooks.onLocation = null;
@@ -398,6 +406,7 @@ describe('Library local-progress persistence ordering', () => {
 
   afterEach(async () => {
     writeGateState.enabled = false;
+    writeGateState.failNextCount = 0;
     if (instance) {
       await unmount(instance);
       instance = null;
@@ -702,5 +711,288 @@ describe('Library local-progress persistence ordering', () => {
     expect(await getBooks(server.id)).toEqual([]);
     expect(await getReadingState(book.id)).toBeNull();
     expect(await getPendingSync(server.id)).toEqual([]);
+  });
+
+  it('preserves newer buffered local positions when open(), Reader remote CAS, or Continue from Kavita CAS returns false', async () => {
+    // 0. open() saveRemoteProgress CAS returns false when reading_state changed while getProgress was in flight.
+    networkState.connected = true;
+    let resolveOpenProbe!: (progress: KavitaProgress) => void;
+    const openProbeGate = new Promise<KavitaProgress>((resolve) => {
+      resolveOpenProbe = resolve;
+    });
+    let notifyOpenProbeStarted!: () => void;
+    const openProbeStarted = new Promise<void>((resolve) => {
+      notifyOpenProbeStarted = resolve;
+    });
+
+    await mountLibrary();
+    kavitaMocks.getProgress.mockImplementationOnce(async () => {
+      notifyOpenProbeStarted();
+      return openProbeGate;
+    });
+
+    const initialOpenCard = [...target.querySelectorAll<HTMLButtonElement>('button')].find((btn) =>
+      btn.textContent?.includes('Continue reading'),
+    )!;
+    initialOpenCard.click();
+    await openProbeStarted;
+
+    // Gate a newer buffered write (page 54) while getProgress is in flight so open() reads
+    // expectedLocal = null and queues saveRemoteProgress(..., null) behind the gated write.
+    const openGate = armLocalWriteGate();
+    const openBuffered = bufferHolder.current!.queue(book, { ...makeLocation(54), spineIndex: 53 });
+    await openGate.started;
+
+    resolveOpenProbe({
+      libraryId: book.libraryId,
+      seriesId: book.seriesId,
+      volumeId: book.volumeId,
+      chapterId: book.chapterId,
+      pageNum: 68,
+      bookScrollId: '//body/DocFragment[1]/body/p[68]',
+      lastModifiedUtc: '2026-04-03T09:00:00.000Z',
+    });
+
+    await vi.waitFor(() => {
+      expect(bufferHolder.current!.hasPending(book.id)).toBe(false);
+    });
+    // Mutate underlying reading_state before releasing the gate so saveRemoteProgress(..., null) returns false.
+    writeGateState.enabled = false;
+    await saveLocalProgress(
+      book,
+      'epubcfi(/6/2!/4/2/25:0)',
+      '//body/DocFragment[1]/body/p[25]',
+      0.25,
+    );
+    openGate.release();
+    await openBuffered;
+
+    await vi.waitFor(async () => {
+      expect(target.textContent).toContain(
+        'The saved reading position changed. Open the book again.',
+      );
+      expect(await getReadingState(book.id)).toMatchObject({
+        cfi: makeLocation(54).cfi,
+        xpath: makeLocation(54).xpath,
+        percentage: 0.54,
+        pendingSync: true,
+      });
+    });
+
+    await unmount(instance!);
+    instance = null;
+    target.innerHTML = '';
+    localStorage.clear();
+    await saveServer(server);
+    await reconcileBooks(server.id, [book]);
+    await setPreference('libraryHideCompleted', 'false');
+    networkState.connected = false;
+
+    // 1. Reader syncLatestForReader accept() CAS returns false when reading_state changed underneath.
+    await mountLibrary();
+    await openReaderFromContinueCard();
+
+    networkState.connected = true;
+    networkState.listener?.({ connected: true, connectionType: 'wifi' });
+    kavitaMocks.getProgress.mockResolvedValue({
+      libraryId: book.libraryId,
+      seriesId: book.seriesId,
+      volumeId: book.volumeId,
+      chapterId: book.chapterId,
+      pageNum: 76,
+      bookScrollId: '//body/DocFragment[1]/body/p[76]',
+      lastModifiedUtc: '2026-04-03T10:00:00.000Z',
+    });
+
+    target.querySelector<HTMLButtonElement>('button[aria-label="Show reading controls"]')?.click();
+    flushSync();
+    target
+      .querySelector<HTMLButtonElement>('button[aria-label="Sync latest reading position"]')
+      ?.click();
+
+    const confirmButton = await vi.waitFor(() => {
+      const btn = [...target.querySelectorAll<HTMLButtonElement>('button')].find(
+        (candidate) => candidate.textContent?.trim() === 'Go to latest position',
+      );
+      expect(btn).toBeDefined();
+      return btn!;
+    });
+
+    // Advance underlying storage so saveRemoteProgress(..., expectedLocal = null) returns false,
+    // and pause an even newer Reader navigation (page 63) in the buffer before clicking accept.
+    await saveLocalProgress(
+      book,
+      'epubcfi(/6/2!/4/2/30:0)',
+      '//body/DocFragment[1]/body/p[30]',
+      0.3,
+    );
+    const readerGate = armLocalWriteGate();
+    sessionHooks.onLocation!(makeLocation(63), 'navigation');
+    await readerGate.started;
+
+    confirmButton.click();
+    readerGate.release();
+
+    await vi.waitFor(async () => {
+      expect(await getReadingState(book.id)).toMatchObject({
+        cfi: makeLocation(63).cfi,
+        xpath: makeLocation(63).xpath,
+        percentage: 0.63,
+        pendingSync: true,
+      });
+    });
+    expect(sessionHooks.displayServerLocation).not.toHaveBeenCalled();
+
+    // 2. Continue from Kavita conflict CAS returns false when syncRevision changed underneath.
+    await unmount(instance!);
+    instance = null;
+    target.innerHTML = '';
+
+    await setPreference('syncFurthest', 'false');
+    await saveLocalProgress(
+      book,
+      'epubcfi(/6/2!/4/2/35:0)',
+      '//body/DocFragment[1]/body/p[35]',
+      0.35,
+    );
+    kavitaMocks.saveProgress
+      .mockRejectedValueOnce(new Error('temporary upload failure'))
+      .mockRejectedValueOnce(new Error('temporary upload failure'))
+      .mockRejectedValue(new Error('keep pending'));
+    kavitaMocks.getProgress.mockResolvedValue({
+      libraryId: book.libraryId,
+      seriesId: book.seriesId,
+      volumeId: book.volumeId,
+      chapterId: book.chapterId,
+      pageNum: 82,
+      bookScrollId: '//body/DocFragment[1]/body/p[82]',
+      lastModifiedUtc: '2026-04-03T12:00:00.000Z',
+    });
+
+    await mountLibrary();
+    await vi.waitFor(() => {
+      expect(kavitaMocks.saveProgress).toHaveBeenCalled();
+    });
+
+    const openCard = [...target.querySelectorAll<HTMLButtonElement>('button')].find((btn) =>
+      btn.textContent?.includes('Continue reading'),
+    )!;
+    openCard.click();
+
+    const continueFromKavitaButton = await vi.waitFor(() => {
+      const btn = [...target.querySelectorAll<HTMLButtonElement>('button')].find(
+        (candidate) => candidate.textContent?.trim() === 'Continue from Kavita',
+      );
+      expect(btn).toBeDefined();
+      return btn!;
+    });
+
+    // Advance underlying reading_state revision so acceptRemoteProgress returns false, and pause
+    // a newer buffered position (page 71) before clicking Continue from Kavita.
+    await saveLocalProgress(
+      book,
+      'epubcfi(/6/2!/4/2/40:0)',
+      '//body/DocFragment[1]/body/p[40]',
+      0.4,
+    );
+    const conflictGate = armLocalWriteGate();
+    const newerBuffered = bufferHolder.current!.queue(book, {
+      ...makeLocation(71),
+      spineIndex: 70,
+    });
+    await conflictGate.started;
+
+    continueFromKavitaButton.click();
+    conflictGate.release();
+    await newerBuffered;
+
+    await vi.waitFor(async () => {
+      expect(await getReadingState(book.id)).toMatchObject({
+        cfi: makeLocation(71).cfi,
+        xpath: makeLocation(71).xpath,
+        percentage: 0.71,
+        pendingSync: true,
+      });
+    });
+    const pending = await getPendingSync(server.id);
+    expect(pending).toHaveLength(1);
+    expect(JSON.parse(pending[0]!.payload)).toMatchObject({
+      chapterId: book.chapterId,
+      pageNum: 71,
+    });
+  });
+
+  it('withholds uploading an older sync_queue revision when a newer buffered local write fails until retry succeeds', async () => {
+    // Seed an older persisted sync_queue row at page 20 while offline.
+    await saveLocalProgress(
+      book,
+      'epubcfi(/6/2!/4/2/20:0)',
+      '//body/DocFragment[1]/body/p[20]',
+      0.2,
+    );
+    await mountLibrary();
+    await openReaderFromContinueCard();
+    kavitaMocks.saveProgress.mockClear();
+
+    // Fail both the initial buffered write for page 65 AND the flush attempt during reconnect sync.
+    writeGateState.failNextCount = 2;
+    sessionHooks.onLocation!({ ...makeLocation(65), spineIndex: 64 }, 'navigation');
+
+    await vi.waitFor(() => {
+      expect(bufferHolder.current!.hasPending(book.id)).toBe(true);
+    });
+    // Persisted storage still holds the older page 20 sync_queue entry.
+    expect(JSON.parse((await getPendingSync(server.id))[0]!.payload)).toMatchObject({
+      chapterId: book.chapterId,
+      pageNum: 20,
+    });
+
+    // Reconnect and trigger syncAndRefresh (which runs two syncProgress passes: fail both flushes
+    // if needed so page 65 stays unpersisted during the entire reconnect sync).
+    writeGateState.failNextCount = 2;
+    networkState.connected = true;
+    networkState.listener?.({ connected: true, connectionType: 'wifi' });
+
+    await vi.waitFor(() => {
+      expect(kavitaMocks.getBookSeries).toHaveBeenCalledTimes(1);
+    });
+    await new Promise((resolve) => setTimeout(resolve, 30));
+
+    // Stale page 20 MUST NOT have been uploaded while page 65 remained unpersisted in the buffer.
+    expect(kavitaMocks.saveProgress).not.toHaveBeenCalled();
+    expect(bufferHolder.current!.hasPending(book.id)).toBe(true);
+
+    // Allow retry to succeed and trigger manual sync from Reader.
+    writeGateState.failNextCount = 0;
+    kavitaMocks.getProgress.mockResolvedValue({
+      libraryId: book.libraryId,
+      seriesId: book.seriesId,
+      volumeId: book.volumeId,
+      chapterId: book.chapterId,
+      pageNum: 65,
+      bookScrollId: makeLocation(65).xpath,
+      lastModifiedUtc: '2026-04-04T12:00:00.000Z',
+    });
+
+    target.querySelector<HTMLButtonElement>('button[aria-label="Show reading controls"]')?.click();
+    flushSync();
+    target
+      .querySelector<HTMLButtonElement>('button[aria-label="Sync latest reading position"]')
+      ?.click();
+
+    await vi.waitFor(async () => {
+      expect(kavitaMocks.saveProgress).toHaveBeenCalledTimes(1);
+      expect(await getPendingSync(server.id)).toEqual([]);
+    });
+
+    expect(kavitaMocks.saveProgress).toHaveBeenCalledWith(
+      expect.objectContaining({
+        chapterId: book.chapterId,
+        pageNum: 65,
+        bookScrollId: makeLocation(65).xpath,
+      }),
+      expect.any(AbortSignal),
+    );
+    expect(bufferHolder.current!.hasPending(book.id)).toBe(false);
   });
 });

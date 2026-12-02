@@ -4,6 +4,8 @@ import { beforeEach, expect, it, vi } from 'vitest';
 import { CapacitorHttp } from '@capacitor/core';
 import { Network } from '@capacitor/network';
 import { KavitaClient } from './client';
+import { redirectTarget } from './redirects';
+import { readHealthVersion } from './validation';
 import { clearDiagnostics, exportDiagnostics } from '../diagnostics/log';
 
 const capacitorRuntime = vi.hoisted(() => ({ native: false, connected: true }));
@@ -682,6 +684,130 @@ it('falls back cleanly when /api/Health returns non-JSON on browser and native t
     version: null,
     bookLibraries: libraries,
   });
+  expect(exportDiagnostics({ appVersion: 'test', platform: 'android' })).toContain('Events: 0');
+});
+
+it('reads string health versions and returns null for nullish, array, or non-string /api/Health payloads', async () => {
+  expect(readHealthVersion({ version: '0.8.3' })).toBe('0.8.3');
+  for (const invalid of [
+    null,
+    undefined,
+    '0.8.3',
+    ['0.8.3'],
+    {},
+    { version: null },
+    { version: undefined },
+    { version: 8 },
+    { version: ['0.8.3'] },
+  ]) {
+    expect(readHealthVersion(invalid)).toBeNull();
+  }
+
+  const libraries = [{ id: 1, name: 'Books', type: 2 }];
+  const client = new KavitaClient('https://books.example.com', 'abc123');
+  for (const healthPayload of [null, ['0.8.3'], {}, { version: null }, { version: 42 }]) {
+    vi.mocked(fetch)
+      .mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        headers: { get: () => null },
+        json: async () => libraries,
+      } as unknown as Response)
+      .mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        headers: { get: () => null },
+        json: async () => healthPayload,
+      } as unknown as Response);
+
+    await expect(client.testConnection()).resolves.toEqual({
+      version: null,
+      bookLibraries: libraries,
+    });
+  }
+});
+
+it('rejects malformed redirect base or destination URLs and protocol changes in redirectTarget', () => {
+  expect(() =>
+    redirectTarget(302, '/api/Series/v2', 'not-a-valid-url', 'https://books.example.com', 'GET'),
+  ).toThrow(
+    expect.objectContaining({
+      kind: 'server',
+      status: 302,
+      message: 'Kavita returned an invalid redirect address.',
+    }),
+  );
+
+  expect(() =>
+    redirectTarget(
+      307,
+      'http://[::1',
+      'https://books.example.com/api/Series/v2',
+      'https://books.example.com',
+      'POST',
+    ),
+  ).toThrow(
+    expect.objectContaining({
+      kind: 'server',
+      status: 307,
+      message: 'Kavita returned an invalid redirect address.',
+    }),
+  );
+
+  expect(() =>
+    redirectTarget(
+      301,
+      'https://books.example.com/api/Series/v2',
+      'http://books.example.com/api/Series/v2',
+      'http://books.example.com',
+      'GET',
+    ),
+  ).toThrow(
+    expect.objectContaining({
+      kind: 'server',
+      status: 301,
+      message:
+        'Kavita redirected from HTTP to HTTPS. Update the saved address to its final HTTPS address.',
+    }),
+  );
+});
+
+it('aborts native requests before dispatch and across Network and CapacitorHttp awaits', async () => {
+  capacitorRuntime.native = true;
+  const client = new KavitaClient('https://books.example.com', 'abc123');
+
+  const preAborted = new AbortController();
+  preAborted.abort();
+  await expect(client.getSeriesDetail(4, preAborted.signal)).rejects.toMatchObject({
+    name: 'AbortError',
+  });
+  expect(Network.getStatus).not.toHaveBeenCalled();
+  expect(CapacitorHttp.request).not.toHaveBeenCalled();
+
+  const duringNetwork = new AbortController();
+  vi.mocked(Network.getStatus).mockImplementationOnce(async () => {
+    duringNetwork.abort();
+    return { connected: true, connectionType: 'wifi' };
+  });
+  await expect(client.getSeriesDetail(4, duringNetwork.signal)).rejects.toMatchObject({
+    name: 'AbortError',
+  });
+  expect(CapacitorHttp.request).not.toHaveBeenCalled();
+
+  const duringHttp = new AbortController();
+  vi.mocked(CapacitorHttp.request).mockImplementationOnce(async () => {
+    duringHttp.abort();
+    return {
+      status: 302,
+      headers: { Location: '/api/Series/series-detail/?seriesId=4' },
+      url: '',
+      data: '',
+    };
+  });
+  await expect(client.getSeriesDetail(4, duringHttp.signal)).rejects.toMatchObject({
+    name: 'AbortError',
+  });
+  expect(CapacitorHttp.request).toHaveBeenCalledTimes(1);
   expect(exportDiagnostics({ appVersion: 'test', platform: 'android' })).toContain('Events: 0');
 });
 
@@ -1435,4 +1561,86 @@ it('continues trailing sequential fetches past short pages until advertised tota
   expect(series).toHaveLength(330);
   expect(series[0]?.id).toBe(1);
   expect(series[329]?.id).toBe(1530);
+});
+
+it('blocks native /api/Series/v2 and /api/Reader/progress at dispatch with zero CapacitorHttp calls when disconnect fires right after beforeNativeRequest', async () => {
+  capacitorRuntime.native = true;
+  Object.defineProperty(navigator, 'onLine', { configurable: true, value: true });
+
+  // 1. Disconnect flips canDispatchNativeRequest false right as beforeNativeRequest resolves true
+  // (even while Android WebView navigator.onLine still lags true).
+  let transportStillActive = true;
+  const client = new KavitaClient(
+    'http://192.168.1.50:5000',
+    'secret-api-key',
+    async () => {
+      // Simulate disconnect arriving in the microtask between Network.getStatus() and bridge dispatch.
+      transportStillActive = false;
+      return true;
+    },
+    (signal) => transportStillActive && !signal?.aborted,
+  );
+
+  await expect(client.getBookSeries()).rejects.toMatchObject({
+    kind: 'network',
+    transportDenied: true,
+  });
+
+  transportStillActive = true;
+  await expect(
+    client.saveProgress({
+      libraryId: 1,
+      seriesId: 2,
+      volumeId: 3,
+      chapterId: 4,
+      pageNum: 15,
+      bookScrollId: '//body/p[15]',
+    }),
+  ).rejects.toMatchObject({
+    kind: 'network',
+    transportDenied: true,
+  });
+
+  // 2. AbortSignal firing on disconnect during beforeNativeRequest also prevents dispatch for both.
+  const seriesAbort = new AbortController();
+  const abortingClient = new KavitaClient(
+    'http://192.168.1.50:5000',
+    'secret-api-key',
+    async () => {
+      seriesAbort.abort();
+      return true;
+    },
+    (signal) => !signal?.aborted,
+  );
+  await expect(abortingClient.getBookSeries(seriesAbort.signal)).rejects.toMatchObject({
+    name: 'AbortError',
+  });
+
+  const saveAbort = new AbortController();
+  const abortingSaveClient = new KavitaClient(
+    'http://192.168.1.50:5000',
+    'secret-api-key',
+    async () => {
+      saveAbort.abort();
+      return true;
+    },
+    (signal) => !signal?.aborted,
+  );
+  await expect(
+    abortingSaveClient.saveProgress(
+      {
+        libraryId: 1,
+        seriesId: 2,
+        volumeId: 3,
+        chapterId: 4,
+        pageNum: 15,
+      },
+      saveAbort.signal,
+    ),
+  ).rejects.toMatchObject({
+    name: 'AbortError',
+  });
+
+  expect(CapacitorHttp.request).not.toHaveBeenCalled();
+  expect(fetch).not.toHaveBeenCalled();
 });

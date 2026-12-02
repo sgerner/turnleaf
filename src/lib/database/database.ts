@@ -16,7 +16,13 @@ import {
   type ReaderPreferencePrefix,
 } from '../reader/bookmarks';
 import { clearBootThemeCache, mirrorBootThemePreferences } from '../themes/themes';
+import {
+  advanceDatabaseResetGeneration,
+  getDatabaseResetGeneration,
+} from './reset-generation';
 import { migrations } from './schema';
+
+export { getDatabaseResetGeneration };
 
 export { mergeReaderPreferenceValue, READER_PREFERENCE_PREFIXES, type ReaderPreferencePrefix };
 
@@ -249,9 +255,12 @@ function withoutRemoteProgressMarkers(book: BookRecord): BookRecord {
 }
 
 let connection: SQLiteDBConnection | null = null;
+let pendingCloseConnection: SQLiteDBConnection | null = null;
 let opening: Promise<SQLiteDBConnection> | null = null;
 let nativeTransactionQueue: Promise<void> = Promise.resolve();
-let resetGeneration = 0;
+let resetting: Promise<void> | null = null;
+const closedConnections = new WeakSet<object>();
+const connectionGenerations = new WeakMap<object, number>();
 const recentLineageRemaps = new Map<string, string>();
 
 function recordLineageRemaps(
@@ -325,13 +334,27 @@ interface BrowserSyncQueueRow {
 
 const BROWSER_STORAGE_KEY = 'turnleaf_browser_database_v1';
 
-function enqueueNativeWrite<T>(operation: () => Promise<T>): Promise<T> {
+function enqueueRawNativeWrite<T>(operation: () => Promise<T>): Promise<T> {
   const next = nativeTransactionQueue.then(operation);
   nativeTransactionQueue = next.then(
     () => undefined,
     () => undefined,
   );
   return next;
+}
+
+function enqueueConnectionWrite<T>(db: object, operation: () => Promise<T>): Promise<T> {
+  return enqueueRawNativeWrite(async () => {
+    const dbGeneration = connectionGenerations.get(db);
+    if (
+      closedConnections.has(db) ||
+      (dbGeneration !== undefined &&
+        (resetting !== null || dbGeneration !== getDatabaseResetGeneration()))
+    ) {
+      throw new Error('SQLite connection is closed.');
+    }
+    return operation();
+  });
 }
 
 function toNativeStatementSet(tasks: readonly capTask[]): capSQLiteSet[] {
@@ -352,7 +375,7 @@ async function executeNativeTransaction(
   db: Pick<SQLiteDBConnection, 'executeSet'>,
   tasks: readonly capTask[],
 ): Promise<void> {
-  await enqueueNativeWrite(() => runNativeStatementSet(db, tasks));
+  await enqueueConnectionWrite(db, () => runNativeStatementSet(db, tasks));
 }
 
 async function executeNativeRun(
@@ -360,7 +383,7 @@ async function executeNativeRun(
   statement: string,
   values: unknown[] = [],
 ): Promise<void> {
-  await enqueueNativeWrite(() => db.run(statement, values).then(() => undefined));
+  await enqueueConnectionWrite(db, () => db.run(statement, values).then(() => undefined));
 }
 
 async function executeNativeStatement(
@@ -368,7 +391,7 @@ async function executeNativeStatement(
   statement: string,
   transaction = true,
 ): Promise<void> {
-  await enqueueNativeWrite(() => db.execute(statement, transaction).then(() => undefined));
+  await enqueueRawNativeWrite(() => db.execute(statement, transaction).then(() => undefined));
 }
 
 async function executeNativeQuery(
@@ -376,7 +399,7 @@ async function executeNativeQuery(
   statement: string,
   values?: unknown[],
 ): Promise<DBSQLiteValues> {
-  return enqueueNativeWrite(() =>
+  return enqueueConnectionWrite(db, () =>
     values === undefined ? db.query(statement) : db.query(statement, values),
   );
 }
@@ -469,19 +492,52 @@ export async function openDatabase(): Promise<SQLiteDBConnection> {
   if (!Capacitor.isNativePlatform()) {
     throw new Error('Browser preview uses localStorage-backed storage.');
   }
-  if (connection) return connection;
+  while (true) {
+    if (resetting) {
+      await resetting;
+      continue;
+    }
+    if (connection) return connection;
 
-  if (opening) return opening;
-  opening = openNativeDatabase();
-  try {
-    connection = await opening;
+    const openGeneration = getDatabaseResetGeneration();
+    if (!opening) {
+      const currentOpen = openNativeDatabase(openGeneration);
+      opening = currentOpen;
+      void currentOpen.then(
+        () => {
+          if (opening === currentOpen) opening = null;
+        },
+        () => {
+          if (opening === currentOpen) opening = null;
+        },
+      );
+    }
+    const db = await opening;
+    if (
+      resetting ||
+      openGeneration !== getDatabaseResetGeneration() ||
+      closedConnections.has(db)
+    ) {
+      continue;
+    }
+    connection = db;
     return connection;
-  } finally {
-    opening = null;
   }
 }
 
-async function openNativeDatabase(): Promise<SQLiteDBConnection> {
+async function openNativeDatabase(openGeneration: number): Promise<SQLiteDBConnection> {
+  if (pendingCloseConnection && !closedConnections.has(pendingCloseConnection)) {
+    const unclosed = pendingCloseConnection;
+    await enqueueRawNativeWrite(async () => {
+      if (!closedConnections.has(unclosed)) {
+        await unclosed.close();
+        closedConnections.add(unclosed);
+      }
+      if (pendingCloseConnection === unclosed) {
+        pendingCloseConnection = null;
+      }
+    });
+  }
   const sqlite = new SQLiteConnection(CapacitorSQLite);
   const consistency = await sqlite.checkConnectionsConsistency();
   const existing = (await sqlite.isConnection('turnleaf', false)).result;
@@ -490,14 +546,25 @@ async function openNativeDatabase(): Promise<SQLiteDBConnection> {
       ? await sqlite.retrieveConnection('turnleaf', false)
       : await sqlite.createConnection('turnleaf', false, 'no-encryption', 1, false);
   await db.open();
-  await executeNativeQuery(db, 'PRAGMA journal_mode = WAL;');
+  closedConnections.delete(db);
+  connectionGenerations.set(db, openGeneration);
+  if (resetting || openGeneration !== getDatabaseResetGeneration()) {
+    return db;
+  }
+  await enqueueRawNativeWrite(() => db.query('PRAGMA journal_mode = WAL;'));
+  if (resetting || openGeneration !== getDatabaseResetGeneration()) {
+    return db;
+  }
   await executeNativeStatement(db, 'PRAGMA synchronous = NORMAL;', false);
+  if (resetting || openGeneration !== getDatabaseResetGeneration()) {
+    return db;
+  }
   await migrateDatabase(db);
   return db;
 }
 
 export async function resetLocalDatabase(): Promise<void> {
-  resetGeneration += 1;
+  advanceDatabaseResetGeneration();
   if (!Capacitor.isNativePlatform()) {
     writeBrowserState(createBrowserState());
     clearServerLineageRemaps();
@@ -505,27 +572,61 @@ export async function resetLocalDatabase(): Promise<void> {
     return;
   }
 
-  if (opening) await opening.catch(() => undefined);
-  let pending: Promise<void>;
-  do {
-    pending = nativeTransactionQueue;
-    await pending;
-  } while (pending !== nativeTransactionQueue);
+  const previousReset = resetting;
+  let releaseReset!: () => void;
+  const currentReset = new Promise<void>((resolve) => {
+    releaseReset = resolve;
+  });
+  resetting = currentReset;
+
   try {
-    if (connection) {
-      try {
-        await connection.close();
-      } catch {
-        // Best effort only; a broken connection can still be removed.
+    if (previousReset) {
+      await previousReset;
+    }
+
+    let handleToClose: SQLiteDBConnection | null = connection ?? pendingCloseConnection;
+    while (true) {
+      const pendingOpen = opening;
+      if (pendingOpen) {
+        const opened = await pendingOpen.catch(() => null);
+        if (opened) handleToClose = opened;
+        continue;
+      }
+      const pendingQueue = nativeTransactionQueue;
+      await pendingQueue;
+      if (!opening && pendingQueue === nativeTransactionQueue) {
+        break;
       }
     }
-    connection = null;
-    opening = null;
-    await CapacitorSQLite.deleteDatabase({ database: 'turnleaf', readonly: false });
-    clearServerLineageRemaps();
-    clearBootThemeCache();
-  } catch (error) {
-    throw new Error(`Could not reset local storage: ${String(error)}`, { cause: error });
+    if (connection) {
+      handleToClose = connection;
+    }
+
+    await enqueueRawNativeWrite(async () => {
+      try {
+        if (handleToClose && !closedConnections.has(handleToClose)) {
+          pendingCloseConnection = handleToClose;
+          connection = null;
+          await handleToClose.close();
+          closedConnections.add(handleToClose);
+          if (pendingCloseConnection === handleToClose) {
+            pendingCloseConnection = null;
+          }
+        }
+        connection = null;
+        opening = null;
+        await CapacitorSQLite.deleteDatabase({ database: 'turnleaf', readonly: false });
+        clearServerLineageRemaps();
+        clearBootThemeCache();
+      } catch (error) {
+        throw new Error(`Could not reset local storage: ${String(error)}`, { cause: error });
+      }
+    });
+  } finally {
+    if (resetting === currentReset) {
+      resetting = null;
+    }
+    releaseReset();
   }
 }
 
@@ -563,10 +664,7 @@ async function queryExistingTableColumns(
   db: Pick<SQLiteDBConnection, 'query'>,
   table: string,
 ): Promise<Set<string>> {
-  const result = await executeNativeQuery(
-    { query: db.query.bind(db) },
-    `PRAGMA table_info('${table}');`,
-  );
+  const result = await enqueueRawNativeWrite(() => db.query(`PRAGMA table_info('${table}');`));
   const columns = new Set<string>();
   for (const row of result.values ?? []) {
     if (typeof row.name === 'string' && row.name) {
@@ -1063,7 +1161,7 @@ export async function reconcileBooksInTransaction(
   snapshotStartedAt: string | null = null,
 ): Promise<Map<string, string>> {
   if (preserveMissing && books.length === 0) return new Map();
-  return enqueueNativeWrite(async () => {
+  return enqueueConnectionWrite(db, async () => {
     let remapped = new Map<string, string>();
     const existingById = new Map<string, ExistingBookSnapshot>();
     const readingByBookId = new Map<
@@ -1508,7 +1606,7 @@ export async function markDownloaded(
     return;
   }
   const db = await openDatabase();
-  await enqueueNativeWrite(async () => {
+  await enqueueConnectionWrite(db, async () => {
     const effectiveId = await resolveNativeRemappedBookId(db, bookId);
     await db.run(
       `UPDATE books SET
@@ -1619,6 +1717,7 @@ function updateBrowserBookProgress(
 
 export interface SaveLocalProgressOptions {
   shouldCommit?: () => boolean;
+  resetGeneration?: number | undefined;
 }
 
 async function resolveNativeRemappedBookId(
@@ -1679,9 +1778,11 @@ export async function saveLocalProgress(
   spineIndex?: number,
   options?: SaveLocalProgressOptions,
 ): Promise<void> {
-  const generation = resetGeneration;
+  const generation = options?.resetGeneration ?? getDatabaseResetGeneration();
   const canCommit = () =>
-    generation === resetGeneration && (!options?.shouldCommit || options.shouldCommit());
+    resetting === null &&
+    generation === getDatabaseResetGeneration() &&
+    (!options?.shouldCommit || options.shouldCommit());
   if (!canCommit()) return;
   const now = new Date().toISOString();
   if (!Capacitor.isNativePlatform()) {
@@ -1743,8 +1844,8 @@ export async function saveLocalProgress(
   }
   const db = await openDatabase();
   if (!canCommit()) return;
-  await enqueueNativeWrite(async () => {
-    if (!canCommit() || connection !== db) return;
+  await enqueueRawNativeWrite(async () => {
+    if (!canCommit() || closedConnections.has(db) || connection !== db) return;
     const targetBook = await resolveNativeRemappedTargetBook(db, book);
     let totalPages = targetBook.pages;
     let hasDownload = Boolean(targetBook.downloadPath) || targetBook.downloadStatus === 'available';
@@ -1764,7 +1865,7 @@ export async function saveLocalProgress(
           hasDownload && row.downloaded_pages != null ? Number(row.downloaded_pages) : null;
       }
     }
-    if (!canCommit() || connection !== db) return;
+    if (!canCommit() || closedConnections.has(db) || connection !== db) return;
     const pagesRead = toKavitaPageNumber(percentage, totalPages, spineIndex, downloadedPages);
     const payload = {
       libraryId: targetBook.libraryId,
@@ -1835,7 +1936,7 @@ export async function markBookCompleted(book: BookRecord): Promise<void> {
     return;
   }
   const db = await openDatabase();
-  await enqueueNativeWrite(async () => {
+  await enqueueConnectionWrite(db, async () => {
     const targetBook = await resolveNativeRemappedTargetBook(db, book);
     const payload: PendingProgressPayload = {
       libraryId: targetBook.libraryId,
@@ -2069,7 +2170,7 @@ export async function saveRemoteProgress(
   }
 
   const db = await openDatabase();
-  return enqueueNativeWrite(async () => {
+  return enqueueConnectionWrite(db, async () => {
     if (!matches(await queryNativeReadingState(db, book.id))) return false;
     const queue = await db.query('SELECT 1 FROM sync_queue WHERE book_id=?', [book.id]);
     if (queue.values?.length) return false;
@@ -2137,7 +2238,7 @@ export async function acceptRemoteProgress(
   }
 
   const db = await openDatabase();
-  return enqueueNativeWrite(async () => {
+  return enqueueConnectionWrite(db, async () => {
     await runNativeStatementSet(db, [
       {
         statement: `UPDATE reading_state SET cfi='',kavita_xpath=?,percentage=?,local_updated_at=?,
@@ -2302,7 +2403,7 @@ export async function removeDownload(bookId: string): Promise<void> {
     return;
   }
   const db = await openDatabase();
-  await enqueueNativeWrite(async () => {
+  await enqueueConnectionWrite(db, async () => {
     const effectiveId = await resolveNativeRemappedBookId(db, bookId);
     await runNativeStatementSet(db, [
       {
@@ -2373,6 +2474,7 @@ export async function setPreferences(preferences: ReadonlyMap<string, string>): 
     });
     return;
   }
+  const generation = getDatabaseResetGeneration();
   const db = await openDatabase();
   const now = new Date().toISOString();
   await executeNativeRun(
@@ -2382,5 +2484,7 @@ export async function setPreferences(preferences: ReadonlyMap<string, string>): 
     ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at`,
     Array.from(preferences, ([key, value]) => [key, value, now]).flat(),
   );
-  mirrorBootThemePreferences(preferences);
+  if (generation === getDatabaseResetGeneration()) {
+    mirrorBootThemePreferences(preferences);
+  }
 }

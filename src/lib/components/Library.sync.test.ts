@@ -1,7 +1,10 @@
 // @vitest-environment jsdom
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { CapacitorHttp, type HttpOptions, type HttpResponse } from '@capacitor/core';
 import { flushSync, mount, unmount } from 'svelte';
+import type * as DatabaseModule from '../database/database';
+import type * as NativeDownloadModule from '../downloads/native-download';
 import type * as ThemesModule from '../themes/themes';
 import {
   getBooks,
@@ -12,6 +15,50 @@ import {
   type BookRecord,
   type ServerConfig,
 } from '../database/database';
+
+const nativeRuntime = vi.hoisted(() => ({
+  enabled: false,
+  inDatabase: false,
+  getSyncStatusGate: null as (() => Promise<void>) | null,
+}));
+
+vi.mock('@capacitor/core', () => ({
+  Capacitor: {
+    isNativePlatform: () => nativeRuntime.enabled && !nativeRuntime.inDatabase,
+  },
+  CapacitorHttp: {
+    get: vi.fn(),
+    request: vi.fn(),
+  },
+}));
+
+vi.mock('../database/database', async (importOriginal) => {
+  const actual = await importOriginal<typeof DatabaseModule>();
+  const wrap = <Args extends unknown[], Result>(
+    fn: (...args: Args) => Result,
+  ): ((...args: Args) => Result) => {
+    return (...args: Args): Result => {
+      const previous = nativeRuntime.inDatabase;
+      nativeRuntime.inDatabase = true;
+      try {
+        return fn(...args);
+      } finally {
+        nativeRuntime.inDatabase = previous;
+      }
+    };
+  };
+  const wrapped: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(actual)) {
+    wrapped[key] =
+      typeof value === 'function' ? wrap(value as (...args: unknown[]) => unknown) : value;
+  }
+  wrapped.getSyncStatus = async (serverId: string) => {
+    await nativeRuntime.getSyncStatusGate?.();
+    return (wrapped.getSyncStatusBase as typeof actual.getSyncStatus)(serverId);
+  };
+  wrapped.getSyncStatusBase = wrap(actual.getSyncStatus);
+  return wrapped;
+});
 
 const networkListeners = new Set<
   (status: { connected: boolean; connectionType: string }) => void
@@ -60,19 +107,20 @@ const verifyDownloadedEpubMock = vi.fn(async (path: string) => ({
   webViewUrl: `blob:${path}`,
 }));
 
-vi.mock('../downloads/native-download', () => ({
-  EPUB_DOWNLOAD_ENDPOINT: '/api/Download/chapter',
-  EpubTransferError: class EpubTransferError extends Error {},
-  bookDownloadPath: (bookId: string) => `books/${bookId.replaceAll(':', '-')}.epub`,
-  cacheCover: vi.fn(async () => 'cover'),
-  clearCoverCache: vi.fn(async () => {}),
-  clearDownloadedBooks: vi.fn(async () => {}),
-  cleanupInterruptedEpubDownloads: vi.fn(async () => {}),
-  deleteDownloadedEpub: vi.fn(async () => {}),
-  downloadEpub: vi.fn(async () => ({ relativePath: 'books/book-1.epub', size: 1024 })),
-  listDownloadedEpubs: vi.fn(async () => null),
-  verifyDownloadedEpub: (path: string) => verifyDownloadedEpubMock(path),
-}));
+vi.mock('../downloads/native-download', async (importOriginal) => {
+  const actual = await importOriginal<typeof NativeDownloadModule>();
+  return {
+    ...actual,
+    cacheCover: vi.fn(async () => 'cover'),
+    clearCoverCache: vi.fn(async () => {}),
+    clearDownloadedBooks: vi.fn(async () => {}),
+    cleanupInterruptedEpubDownloads: vi.fn(async () => {}),
+    deleteDownloadedEpub: vi.fn(async () => {}),
+    downloadEpub: vi.fn(async () => ({ relativePath: 'books/book-1.epub', size: 1024 })),
+    listDownloadedEpubs: vi.fn(async () => null),
+    verifyDownloadedEpub: (path: string) => verifyDownloadedEpubMock(path),
+  };
+});
 
 vi.mock('../native/credentials', () => ({
   saveApiKey: vi.fn(async () => {}),
@@ -238,6 +286,11 @@ async function mountLibrary(
 }
 
 beforeEach(async () => {
+  nativeRuntime.enabled = false;
+  nativeRuntime.getSyncStatusGate = null;
+  Object.defineProperty(navigator, 'onLine', { configurable: true, value: true });
+  vi.mocked(CapacitorHttp.request).mockReset();
+  vi.mocked(CapacitorHttp.get).mockReset();
   networkConnected = true;
   networkListeners.clear();
   appStateListeners.clear();
@@ -247,13 +300,16 @@ beforeEach(async () => {
     value: new MemoryStorage(),
   });
   if (!Element.prototype.animate) {
-    Element.prototype.animate = () =>
-      ({
-        cancel: () => {},
-        finish: () => {},
-        onfinish: null,
+    Element.prototype.animate = () => {
+      const animation = {
+        cancel: () => undefined,
+        finish: () => undefined,
+        onfinish: null as ((event: AnimationPlaybackEvent) => void) | null,
         finished: Promise.resolve(),
-      }) as unknown as Animation;
+      };
+      queueMicrotask(() => animation.onfinish?.(new Event('finish') as AnimationPlaybackEvent));
+      return animation as unknown as Animation;
+    };
   }
   await saveServer(server);
   await reconcileBooks(server.id, [seededBook]);
@@ -266,6 +322,10 @@ afterEach(async () => {
   for (const container of containers.splice(0)) {
     container.remove();
   }
+  nativeRuntime.getSyncStatusGate = null;
+  nativeRuntime.enabled = false;
+  nativeRuntime.inDatabase = false;
+  Object.defineProperty(navigator, 'onLine', { configurable: true, value: true });
   vi.restoreAllMocks();
   vi.useRealTimers();
 });
@@ -664,5 +724,248 @@ describe('Library concurrent progress uploads and catalog refreshes', () => {
     for (const listener of networkListeners) listener({ connected: true, connectionType: 'wifi' });
     await new Promise((resolve) => setTimeout(resolve, 20));
     expect(progressSaveCount).toBe(0);
+  });
+
+  it('waits for WebView online state when native Network reconnects before navigator.onLine flips', async () => {
+    nativeRuntime.enabled = true;
+    await saveLocalProgress(seededBook, 'epubcfi(/6/4!/4/8)', '//body/DocFragment[2]/p[1]', 0.5, 1);
+
+    networkConnected = false;
+    Object.defineProperty(navigator, 'onLine', { configurable: true, value: false });
+
+    const nativePaths: string[] = [];
+    vi.mocked(CapacitorHttp.request).mockImplementation(
+      async (options: HttpOptions): Promise<HttpResponse> => {
+        const url = new URL(options.url);
+        nativePaths.push(url.pathname);
+        if (url.pathname === '/api/Reader/progress') {
+          return { data: {}, status: 204, headers: {}, url: options.url };
+        }
+        if (url.pathname === '/api/Series/v2') {
+          return { data: [seriesListItem(50)], status: 200, headers: {}, url: options.url };
+        }
+        if (url.pathname === '/api/Series/series-detail') {
+          return { data: seriesDetailPayload(50), status: 200, headers: {}, url: options.url };
+        }
+        return { data: {}, status: 200, headers: {}, url: options.url };
+      },
+    );
+
+    await mountLibrary();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(nativePaths).toEqual([]);
+
+    // Native Network plugin reports connected before Chromium flips navigator.onLine to true
+    networkConnected = true;
+    for (const listener of networkListeners) {
+      listener({ connected: true, connectionType: 'wifi' });
+    }
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(nativePaths).toEqual([]);
+    expect((await getPendingSync(server.id)).length).toBe(1);
+
+    // Chromium updates navigator.onLine and dispatches window 'online'
+    Object.defineProperty(navigator, 'onLine', { configurable: true, value: true });
+    window.dispatchEvent(new Event('online'));
+
+    await waitForCondition(async () => (await getPendingSync(server.id)).length === 0);
+    await waitForCondition(() => nativePaths.includes('/api/Series/v2'));
+    expect(nativePaths).toContain('/api/Reader/progress');
+  });
+
+  it('recovers from transient native disconnect events when the recheck sees Network.getStatus still active', async () => {
+    nativeRuntime.enabled = true;
+
+    let seriesRequests = 0;
+    const seriesGate = deferred<HttpResponse>();
+    const seriesStarted = deferred<void>();
+    vi.mocked(CapacitorHttp.request).mockImplementation(
+      async (options: HttpOptions): Promise<HttpResponse> => {
+        const url = new URL(options.url);
+        if (url.pathname === '/api/Series/v2') {
+          seriesRequests += 1;
+          if (seriesRequests === 1) {
+            seriesStarted.resolve();
+            return seriesGate.promise;
+          }
+          return { data: [seriesListItem(0)], status: 200, headers: {}, url: options.url };
+        }
+        if (url.pathname === '/api/Series/series-detail') {
+          return { data: seriesDetailPayload(0), status: 200, headers: {}, url: options.url };
+        }
+        return { data: {}, status: 200, headers: {}, url: options.url };
+      },
+    );
+
+    const { target } = await mountLibrary();
+    await seriesStarted.promise;
+
+    // Lingering cellular onLost fires connectionType: 'none' while Wi-Fi remains active in getStatus():
+    // Library fail-closes immediately and recovers via the scheduled native connectivity recheck.
+    networkConnected = true;
+    for (const listener of networkListeners) {
+      listener({ connected: false, connectionType: 'none' });
+    }
+    seriesGate.resolve({
+      data: [seriesListItem(0)],
+      status: 200,
+      headers: {},
+      url: `${server.baseUrl}/api/Series/v2`,
+    });
+
+    await waitForCondition(
+      () =>
+        seriesRequests >= 2 &&
+        !target.textContent?.includes('No network connection. Showing your saved library.'),
+    );
+
+    // Real disconnect where getStatus() also reports connectionType: 'none' stays offline past recheck
+    networkConnected = false;
+    for (const listener of networkListeners) {
+      listener({ connected: false, connectionType: 'none' });
+    }
+    await waitForCondition(() =>
+      Boolean(target.textContent?.includes('No network connection. Showing your saved library.')),
+    );
+    await new Promise((resolve) => setTimeout(resolve, 350));
+    expect(target.textContent).toContain('No network connection. Showing your saved library.');
+  });
+
+  it('retries syncProgress when a reconnect arrives while an earlier syncWork is unwinding getSyncStatus', async () => {
+    let allowUpload = false;
+    let uploaded = false;
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = new URL(String(input));
+      if (url.pathname === '/api/Reader/progress') {
+        if (!allowUpload) {
+          throw new TypeError('Failed to fetch');
+        }
+        uploaded = true;
+        return new Response(null, { status: 204 });
+      }
+      if (url.pathname === '/api/Series/v2') {
+        return jsonResponse([seriesListItem(45)]);
+      }
+      if (url.pathname === '/api/Series/series-detail') {
+        return jsonResponse(seriesDetailPayload(45));
+      }
+      if (url.pathname === '/api/Image/series-cover') {
+        return new Response(new Blob(['cover']), { status: 200 });
+      }
+      return jsonResponse({});
+    });
+
+    const { target } = await mountLibrary();
+    await waitForCondition(() => Boolean(target.querySelector('[data-book-open]')));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+
+    await saveLocalProgress(seededBook, 'epubcfi(/6/4!/4/4)', '//body/p[4]', 0.45, 1);
+
+    // Hold getSyncStatus inside runProgressSync's finally block after an upload attempt drops offline
+    const unwindStarted = deferred<void>();
+    const releaseUnwind = deferred<void>();
+    nativeRuntime.getSyncStatusGate = async () => {
+      unwindStarted.resolve();
+      await releaseUnwind.promise;
+    };
+
+    for (const listener of appStateListeners) {
+      listener({ isActive: false });
+    }
+    await unwindStarted.promise;
+
+    // Network drops and reconnects while the failed syncWork is still unwinding getSyncStatus
+    networkConnected = false;
+    for (const listener of networkListeners) {
+      listener({ connected: false, connectionType: 'none' });
+    }
+    nativeRuntime.getSyncStatusGate = null;
+    allowUpload = true;
+    networkConnected = true;
+    for (const listener of networkListeners) {
+      listener({ connected: true, connectionType: 'wifi' });
+    }
+    expect(uploaded).toBe(false);
+
+    // Release the unwinding syncWork; queued reconnect retry immediately flushes progress
+    releaseUnwind.resolve();
+    await waitForCondition(() => uploaded);
+    await waitForCondition(async () => (await getPendingSync(server.id)).length === 0);
+  });
+
+  it('sends zero authenticated requests when native disconnect fires at dispatch right after Network.getStatus resolves online', async () => {
+    nativeRuntime.enabled = true;
+    Object.defineProperty(navigator, 'onLine', { configurable: true, value: true });
+    await saveLocalProgress(seededBook, 'epubcfi(/6/4!/4/8)', '//body/p[8]', 0.8, 7);
+
+    const { Network } = await import('@capacitor/network');
+    const fetchSpy = vi.spyOn(globalThis, 'fetch');
+    let getStatusCalls = 0;
+    vi.mocked(Network.getStatus).mockImplementation(async () => {
+      getStatusCalls += 1;
+      if (getStatusCalls === 1) {
+        // Initial mount status probe sees Wi-Fi active.
+        return { connected: true, connectionType: 'wifi' };
+      }
+      if (getStatusCalls === 2) {
+        // Right as syncAndRefresh probes Network.getStatus() before dispatching /api/Reader/progress
+        // and /api/Series/v2, the device drops offline while WebView navigator.onLine lags true.
+        networkConnected = false;
+        queueMicrotask(() => {
+          for (const listener of networkListeners) {
+            listener({ connected: false, connectionType: 'none' });
+          }
+        });
+        return { connected: true, connectionType: 'wifi' };
+      }
+      return {
+        connected: networkConnected,
+        connectionType: networkConnected ? 'wifi' : 'none',
+      };
+    });
+
+    const { target } = await mountLibrary({ apiKey: 'secret-live-key' });
+    await waitForCondition(() =>
+      Boolean(target.textContent?.includes('No network connection. Showing your saved library.')),
+    );
+    await new Promise((resolve) => setTimeout(resolve, 40));
+
+    expect(CapacitorHttp.request).not.toHaveBeenCalled();
+    expect(CapacitorHttp.get).not.toHaveBeenCalled();
+    expect(fetchSpy).not.toHaveBeenCalled();
+    expect((await getPendingSync(server.id)).length).toBe(1);
+  });
+
+  it('sends zero authenticated requests across an offline native restart, opening a saved book, and backgrounding while navigator.onLine lags true', async () => {
+    nativeRuntime.enabled = true;
+    networkConnected = false;
+    // Android WebView can still report navigator.onLine === true on cold offline restart.
+    Object.defineProperty(navigator, 'onLine', { configurable: true, value: true });
+    await saveLocalProgress(seededBook, 'epubcfi(/6/4!/4/6)', '//body/p[6]', 0.6, 5);
+
+    const fetchSpy = vi.spyOn(globalThis, 'fetch');
+    const { target } = await mountLibrary({ apiKey: 'secret-offline-key' });
+
+    await waitForCondition(() => Boolean(target.querySelector('[data-book-open]')));
+    expect(target.textContent).toContain('No network connection. Showing your saved library.');
+
+    // Trigger backgrounding and redundant offline transitions with pending sync work queued.
+    for (const listener of appStateListeners) {
+      listener({ isActive: false });
+    }
+    for (const listener of networkListeners) {
+      listener({ connected: false, connectionType: 'none' });
+    }
+    window.dispatchEvent(new Event('offline'));
+
+    // Open the downloaded book while offline.
+    target.querySelector<HTMLButtonElement>('[data-book-open]')?.click();
+    flushSync();
+    await new Promise((resolve) => setTimeout(resolve, 50));
+
+    expect(CapacitorHttp.request).not.toHaveBeenCalled();
+    expect(CapacitorHttp.get).not.toHaveBeenCalled();
+    expect(fetchSpy).not.toHaveBeenCalled();
+    expect((await getPendingSync(server.id)).length).toBe(1);
   });
 });

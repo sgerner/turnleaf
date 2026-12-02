@@ -1496,4 +1496,68 @@ describe('native progress transactions against SQLite', () => {
     expect(versionRow.user_version).toBe(8);
     expect(native.database?.prepare('PRAGMA foreign_key_check').all() ?? []).toEqual([]);
   });
+
+  it('invalidates deferred pre-reset localProgressBuffer retries via enqueue-time resetGeneration and fences concurrent opens without changing user_version', async () => {
+    const database = await importDatabase();
+    const { createLocalProgressBuffer } = await import('../sync/local-progress-buffer');
+    await database.saveServer(server);
+    await database.reconcileBooks(server.id, [book]);
+
+    const buffer = createLocalProgressBuffer();
+    native.failTransactionAt = 0;
+
+    await expect(
+      buffer.queue(book, {
+        cfi: 'epubcfi(/6/2!/4/2/61:0)',
+        xpath: '//body/DocFragment[1]/body/p[61]',
+        href: 'chapter-1.xhtml',
+        percentage: 0.61,
+        spineIndex: 60,
+        pageIndex: 60,
+        pageCount: 100,
+      }),
+    ).rejects.toThrow();
+    native.failTransactionAt = null;
+    expect(buffer.hasPending(book.id)).toBe(true);
+
+    const preResetDb = await database.openDatabase();
+    const resetPromise = database.resetLocalDatabase();
+    const concurrentOpenPromise = database.openDatabase();
+    const [, postResetDb] = await Promise.all([resetPromise, concurrentOpenPromise]);
+
+    expect(postResetDb).not.toBe(preResetDb);
+    expect(native.database?.prepare('PRAGMA user_version').get()).toEqual({ user_version: 8 });
+
+    // Re-seed the exact same server and book ID after reset.
+    await database.saveServer(server);
+    await database.reconcileBooks(server.id, [book]);
+
+    // The pre-reset failed retry was stamped with the old resetGeneration at enqueue time and must
+    // never acquire the post-reset generation or write stale progress after reset.
+    expect(buffer.hasPending(book.id)).toBe(false);
+    await expect(buffer.flush()).resolves.toBeUndefined();
+    expect(await database.getReadingState(book.id)).toBeNull();
+    expect(await database.getPendingSync(server.id)).toEqual([]);
+
+    // Fresh post-reset progress writes and persists normally with user_version remaining 8.
+    await expect(
+      buffer.queue(book, {
+        cfi: 'epubcfi(/6/2!/4/2/29:0)',
+        xpath: '//body/DocFragment[1]/body/p[29]',
+        href: 'chapter-1.xhtml',
+        percentage: 0.29,
+        spineIndex: 28,
+        pageIndex: 28,
+        pageCount: 100,
+      }),
+    ).resolves.toBeUndefined();
+
+    expect(await database.getReadingState(book.id)).toMatchObject({
+      cfi: 'epubcfi(/6/2!/4/2/29:0)',
+      xpath: '//body/DocFragment[1]/body/p[29]',
+      percentage: 0.29,
+      pendingSync: true,
+    });
+    expect(native.database?.prepare('PRAGMA user_version').get()).toEqual({ user_version: 8 });
+  });
 });

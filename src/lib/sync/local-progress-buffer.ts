@@ -1,8 +1,10 @@
 import { saveLocalProgress, type BookRecord } from '../database/database';
+import { getDatabaseResetGeneration } from '../database/reset-generation';
 import type { ReaderLocation } from '../reader/session';
 
 export interface LocalProgressWriteContext {
   readonly signal: AbortSignal;
+  readonly resetGeneration: number;
   isCurrent: () => boolean;
 }
 
@@ -12,11 +14,23 @@ export type LocalProgressWriter = (
   context: LocalProgressWriteContext,
 ) => Promise<void>;
 
+export interface RunAuthoritativeOptions<T> {
+  beforeAction?: (() => Promise<void>) | undefined;
+  committed?: ((result: T) => boolean) | undefined;
+}
+
 interface BufferedProgressEntry {
   book: BookRecord;
   location: ReaderLocation;
   version: number;
+  resetGeneration: number;
   lastError?: unknown;
+}
+
+interface ActiveAuthoritativeState {
+  targetId: string | undefined;
+  savedPending: BufferedProgressEntry | undefined;
+  clearBookAtStart: number;
 }
 
 export interface LocalProgressBuffer {
@@ -24,7 +38,11 @@ export interface LocalProgressBuffer {
   flush: () => Promise<void>;
   clear: (bookId?: string) => Promise<void>;
   remap: (remapped: ReadonlyMap<string, string>, updatedBooks?: readonly BookRecord[]) => void;
-  runAuthoritative: <T>(bookId: string | undefined, action: () => Promise<T>) => Promise<T>;
+  runAuthoritative: <T>(
+    bookId: string | undefined,
+    action: () => Promise<T>,
+    options?: RunAuthoritativeOptions<T>,
+  ) => Promise<T>;
   hasPending: (bookId?: string) => boolean;
 }
 
@@ -40,7 +58,10 @@ function defaultWriteLocalProgress(
     location.xpath,
     location.percentage,
     location.spineIndex,
-    { shouldCommit: context.isCurrent },
+    {
+      shouldCommit: context.isCurrent,
+      resetGeneration: context.resetGeneration,
+    },
   );
 }
 
@@ -49,14 +70,40 @@ export function createLocalProgressBuffer(
 ): LocalProgressBuffer {
   const pending = new Map<string, BufferedProgressEntry>();
   const clearedVersions = new Map<string, number>();
+  const latestPersistedVersion = new Map<string, number>();
+  const externalBookClearRevisions = new Map<string, number>();
+  const activeAuthoritativeRuns = new Set<ActiveAuthoritativeState>();
   let clearedAllVersion = 0;
+  let externalClearAllRevision = 0;
   let nextVersion = 0;
   let activeDrain: Promise<void> | null = null;
-  let inFlight: { bookId: string; version: number; controller: AbortController } | null = null;
+  let drainAcceptingNewWork = false;
+  let inFlight: {
+    bookId: string;
+    version: number;
+    resetGeneration: number;
+    controller: AbortController;
+  } | null = null;
   let exclusiveQueue: Promise<void> = Promise.resolve();
 
-  function isInvalidated(bookId: string, version: number): boolean {
-    return version <= clearedAllVersion || version <= (clearedVersions.get(bookId) ?? 0);
+  function isInvalidated(bookId: string, version: number, resetGeneration: number): boolean {
+    return (
+      resetGeneration !== getDatabaseResetGeneration() ||
+      version <= clearedAllVersion ||
+      version <= (clearedVersions.get(bookId) ?? 0)
+    );
+  }
+
+  function purgeStaleResetEntries(): void {
+    const currentGeneration = getDatabaseResetGeneration();
+    for (const [bookId, entry] of pending) {
+      if (entry.resetGeneration !== currentGeneration) {
+        pending.delete(bookId);
+      }
+    }
+    if (inFlight && inFlight.resetGeneration !== currentGeneration) {
+      inFlight.controller.abort();
+    }
   }
 
   function invalidateSync(bookId?: string): void {
@@ -89,51 +136,68 @@ export function createLocalProgressBuffer(
   async function drain(): Promise<void> {
     const attemptedVersions = new Set<number>();
     while (true) {
+      drainAcceptingNewWork = true;
+      purgeStaleResetEntries();
       const candidates = [...pending.values()].filter(
         (entry) =>
-          !isInvalidated(entry.book.id, entry.version) && !attemptedVersions.has(entry.version),
+          !isInvalidated(entry.book.id, entry.version, entry.resetGeneration) &&
+          !attemptedVersions.has(entry.version),
       );
-      if (candidates.length === 0) break;
+      if (candidates.length === 0) {
+        drainAcceptingNewWork = false;
+        break;
+      }
 
       for (const candidate of candidates) {
         const queued = pending.get(candidate.book.id);
         if (
           !queued ||
-          isInvalidated(queued.book.id, queued.version) ||
+          isInvalidated(queued.book.id, queued.version, queued.resetGeneration) ||
           attemptedVersions.has(queued.version)
         ) {
           continue;
         }
         await enqueueExclusive(async () => {
+          purgeStaleResetEntries();
           const current = pending.get(candidate.book.id);
           if (
             !current ||
-            isInvalidated(current.book.id, current.version) ||
+            isInvalidated(current.book.id, current.version, current.resetGeneration) ||
             attemptedVersions.has(current.version)
           ) {
             return;
           }
           attemptedVersions.add(current.version);
           const controller = new AbortController();
-          const { version } = current;
-          const flight = { bookId: current.book.id, version, controller };
+          const { version, resetGeneration } = current;
+          const flight = { bookId: current.book.id, version, resetGeneration, controller };
           const context: LocalProgressWriteContext = {
             signal: controller.signal,
-            isCurrent: () => !isInvalidated(flight.bookId, version) && !controller.signal.aborted,
+            resetGeneration,
+            isCurrent: () =>
+              !isInvalidated(flight.bookId, version, resetGeneration) && !controller.signal.aborted,
           };
           inFlight = flight;
           try {
             await write(current.book, current.location, context);
-            if (
-              !isInvalidated(flight.bookId, version) &&
-              pending.get(flight.bookId)?.version === version
-            ) {
-              pending.delete(flight.bookId);
+            if (!isInvalidated(flight.bookId, version, resetGeneration)) {
+              const prevPersisted = latestPersistedVersion.get(flight.bookId) ?? 0;
+              if (version > prevPersisted) {
+                latestPersistedVersion.set(flight.bookId, version);
+              }
+              if (pending.get(flight.bookId)?.version === version) {
+                pending.delete(flight.bookId);
+              }
             }
           } catch (error) {
             const latest = pending.get(flight.bookId);
-            if (!isInvalidated(flight.bookId, version) && latest?.version === version) {
+            if (
+              !isInvalidated(flight.bookId, version, resetGeneration) &&
+              latest?.version === version
+            ) {
               latest.lastError = error;
+            } else if (latest && latest.resetGeneration !== getDatabaseResetGeneration()) {
+              pending.delete(flight.bookId);
             }
           } finally {
             if (inFlight === flight) {
@@ -144,9 +208,13 @@ export function createLocalProgressBuffer(
       }
     }
 
+    purgeStaleResetEntries();
     const failures: unknown[] = [];
     for (const entry of pending.values()) {
-      if (!isInvalidated(entry.book.id, entry.version) && entry.lastError !== undefined) {
+      if (
+        !isInvalidated(entry.book.id, entry.version, entry.resetGeneration) &&
+        entry.lastError !== undefined
+      ) {
         failures.push(entry.lastError);
       }
     }
@@ -162,7 +230,25 @@ export function createLocalProgressBuffer(
   }
 
   function startDrain(): Promise<void> {
-    if (activeDrain) return activeDrain;
+    purgeStaleResetEntries();
+    if (activeDrain) {
+      if (drainAcceptingNewWork) return activeDrain;
+      const chained = activeDrain
+        .then(
+          () => undefined,
+          () => undefined,
+        )
+        .then(() => {
+          purgeStaleResetEntries();
+          if (pending.size === 0) return;
+          return drain();
+        })
+        .finally(() => {
+          if (activeDrain === chained) activeDrain = null;
+        });
+      activeDrain = chained;
+      return chained;
+    }
     if (pending.size === 0) return Promise.resolve();
     const current = drain().finally(() => {
       if (activeDrain === current) activeDrain = null;
@@ -173,10 +259,12 @@ export function createLocalProgressBuffer(
 
   return {
     queue(book: BookRecord, location: ReaderLocation): Promise<void> {
+      const resetGeneration = getDatabaseResetGeneration();
       pending.set(book.id, {
         book,
         location,
         version: ++nextVersion,
+        resetGeneration,
       });
       return startDrain();
     },
@@ -186,6 +274,12 @@ export function createLocalProgressBuffer(
     },
 
     clear(bookId?: string): Promise<void> {
+      if (bookId === undefined) {
+        externalClearAllRevision += 1;
+        externalBookClearRevisions.clear();
+      } else {
+        externalBookClearRevisions.set(bookId, (externalBookClearRevisions.get(bookId) ?? 0) + 1);
+      }
       invalidateSync(bookId);
       return enqueueExclusive(async () => {});
     },
@@ -215,8 +309,37 @@ export function createLocalProgressBuffer(
           }
         }
 
+        const oldPersisted = latestPersistedVersion.get(oldId);
+        if (oldPersisted !== undefined) {
+          latestPersistedVersion.delete(oldId);
+          if (oldPersisted > (latestPersistedVersion.get(newId) ?? 0)) {
+            latestPersistedVersion.set(newId, oldPersisted);
+          }
+        }
+
+        const oldExternalClear = externalBookClearRevisions.get(oldId);
+        if (oldExternalClear !== undefined) {
+          externalBookClearRevisions.delete(oldId);
+          if (oldExternalClear > (externalBookClearRevisions.get(newId) ?? 0)) {
+            externalBookClearRevisions.set(newId, oldExternalClear);
+          }
+        }
+
         if (inFlight && inFlight.bookId === oldId) {
           inFlight.bookId = newId;
+        }
+
+        for (const run of activeAuthoritativeRuns) {
+          if (run.targetId === oldId) {
+            run.targetId = newId;
+            if (run.savedPending) {
+              const updatedBook = booksById?.get(newId) ?? { ...run.savedPending.book, id: newId };
+              run.savedPending = {
+                ...run.savedPending,
+                book: updatedBook,
+              };
+            }
+          }
         }
 
         const oldEntry = pending.get(oldId);
@@ -234,28 +357,166 @@ export function createLocalProgressBuffer(
       }
     },
 
-    runAuthoritative<T>(bookId: string | undefined, action: () => Promise<T>): Promise<T> {
-      const savedPending = bookId !== undefined ? pending.get(bookId) : undefined;
-      invalidateSync(bookId);
-      return enqueueExclusive(async () => {
-        invalidateSync(bookId);
-        try {
-          return await action();
-        } catch (error) {
-          if (bookId !== undefined && savedPending && !pending.has(bookId)) {
-            pending.set(bookId, {
-              book: savedPending.book,
-              location: savedPending.location,
-              version: ++nextVersion,
-              lastError: savedPending.lastError ?? error,
-            });
-          }
-          throw error;
+    async runAuthoritative<T>(
+      bookId: string | undefined,
+      action: () => Promise<T>,
+      options?: RunAuthoritativeOptions<T>,
+    ): Promise<T> {
+      purgeStaleResetEntries();
+      const initialPending = bookId !== undefined ? pending.get(bookId) : undefined;
+      const clearAllAtStart = externalClearAllRevision;
+      const runState: ActiveAuthoritativeState = {
+        targetId: bookId,
+        savedPending:
+          initialPending &&
+          !isInvalidated(
+            initialPending.book.id,
+            initialPending.version,
+            initialPending.resetGeneration,
+          )
+            ? { ...initialPending }
+            : undefined,
+        clearBookAtStart: bookId !== undefined ? (externalBookClearRevisions.get(bookId) ?? 0) : 0,
+      };
+      activeAuthoritativeRuns.add(runState);
+
+      const canRestoreSavedPending = (): BufferedProgressEntry | undefined => {
+        const targetId = runState.targetId;
+        const saved = runState.savedPending;
+        if (targetId === undefined || !saved) return undefined;
+        if (saved.resetGeneration !== getDatabaseResetGeneration()) return undefined;
+        if (externalClearAllRevision !== clearAllAtStart) return undefined;
+        if ((externalBookClearRevisions.get(targetId) ?? 0) !== runState.clearBookAtStart) {
+          return undefined;
         }
-      });
+        if ((latestPersistedVersion.get(targetId) ?? 0) > saved.version) {
+          return undefined;
+        }
+        if (pending.has(targetId)) return undefined;
+        return saved;
+      };
+
+      const restoreIntoPending = (
+        saved: BufferedProgressEntry,
+        fallbackError?: unknown,
+      ): boolean => {
+        const targetId = runState.targetId;
+        if (targetId === undefined) return false;
+        const restoredEntry: BufferedProgressEntry = {
+          book: saved.book,
+          location: saved.location,
+          version: ++nextVersion,
+          resetGeneration: saved.resetGeneration,
+        };
+        const nextError = saved.lastError ?? fallbackError;
+        if (nextError !== undefined) {
+          restoredEntry.lastError = nextError;
+        }
+        pending.set(targetId, restoredEntry);
+        return true;
+      };
+
+      try {
+        invalidateSync(runState.targetId);
+        if (options?.beforeAction) {
+          try {
+            await options.beforeAction();
+          } catch (error) {
+            let shouldDrain = false;
+            await enqueueExclusive(async () => {
+              const targetId = runState.targetId;
+              if (targetId !== undefined) {
+                const newer = pending.get(targetId);
+                if (
+                  newer &&
+                  !isInvalidated(newer.book.id, newer.version, newer.resetGeneration) &&
+                  (!runState.savedPending || newer.version > runState.savedPending.version)
+                ) {
+                  runState.savedPending = { ...newer };
+                }
+              }
+              const saved = canRestoreSavedPending();
+              if (
+                saved &&
+                restoreIntoPending(saved, saved.lastError !== undefined ? error : undefined)
+              ) {
+                shouldDrain = saved.lastError === undefined;
+              }
+            });
+            if (shouldDrain) {
+              void startDrain().catch(() => {});
+            }
+            throw error;
+          }
+        }
+
+        let shouldAwaitDrain = false;
+        let shouldBackgroundDrain = false;
+        let actionResult!: T;
+        let actionError: unknown;
+        let actionThrew = false;
+
+        await enqueueExclusive(async () => {
+          const targetId = runState.targetId;
+          if (targetId !== undefined) {
+            const newer = pending.get(targetId);
+            if (
+              newer &&
+              !isInvalidated(newer.book.id, newer.version, newer.resetGeneration) &&
+              (!runState.savedPending || newer.version > runState.savedPending.version)
+            ) {
+              runState.savedPending = { ...newer };
+            }
+          }
+          invalidateSync(targetId);
+          try {
+            actionResult = await action();
+            const didCommit = options?.committed ? options.committed(actionResult) : true;
+            if (!didCommit) {
+              const saved = canRestoreSavedPending();
+              if (saved && restoreIntoPending(saved)) {
+                shouldAwaitDrain = saved.lastError === undefined;
+              } else if (targetId !== undefined) {
+                const existing = pending.get(targetId);
+                if (
+                  existing &&
+                  !isInvalidated(existing.book.id, existing.version, existing.resetGeneration) &&
+                  existing.lastError === undefined
+                ) {
+                  shouldAwaitDrain = true;
+                }
+              }
+            }
+          } catch (error) {
+            actionThrew = true;
+            actionError = error;
+            const saved = canRestoreSavedPending();
+            if (
+              saved &&
+              restoreIntoPending(saved, saved.lastError !== undefined ? error : undefined)
+            ) {
+              shouldBackgroundDrain = saved.lastError === undefined;
+            }
+          }
+        });
+
+        if (actionThrew) {
+          if (shouldBackgroundDrain) {
+            void startDrain().catch(() => {});
+          }
+          throw actionError;
+        }
+        if (shouldAwaitDrain) {
+          await startDrain().catch(() => {});
+        }
+        return actionResult;
+      } finally {
+        activeAuthoritativeRuns.delete(runState);
+      }
     },
 
     hasPending(bookId?: string): boolean {
+      purgeStaleResetEntries();
       if (bookId !== undefined) return pending.has(bookId);
       return pending.size > 0 || activeDrain !== null || inFlight !== null;
     },

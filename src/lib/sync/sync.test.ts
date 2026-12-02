@@ -284,3 +284,67 @@ it('stops flushing at a transport denial without counting skipped items as uploa
     lastError: null,
   });
 });
+
+it('withholds stale persisted sync_queue uploads when shouldSkipBook reports unpersisted newer buffered work', async () => {
+  type PendingFixture = ReturnType<typeof pendingState>;
+  type ExpandableFixture = Omit<PendingFixture, 'readingState' | 'syncQueue'> & {
+    readingState: Record<string, PendingFixture['readingState']['book-1']>;
+    syncQueue: Record<string, PendingFixture['syncQueue']['book-1']>;
+  };
+  const state = pendingState(
+    '2026-09-07T00:00:00.000Z',
+    '{"chapterId":1,"pageNum":20,"bookScrollId":"xpath-20"}',
+  ) as ExpandableFixture;
+  state.books.push({ ...book, id: 'book-2', chapterId: 2 });
+  state.readingState['book-2'] = {
+    ...state.readingState['book-1']!,
+    localUpdatedAt: '2026-09-07T00:00:01.000Z',
+  };
+  state.syncQueue['book-2'] = {
+    ...state.syncQueue['book-1']!,
+    bookId: 'book-2',
+    serverId: 'server',
+    payloadJson: '{"chapterId":2,"pageNum":45,"bookScrollId":"xpath-45"}',
+    createdAt: '2026-09-07T00:00:01.000Z',
+    updatedAt: '2026-09-07T00:00:01.000Z',
+    revision: 1,
+  };
+  localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+
+  const saveProgress = vi.fn().mockResolvedValue(undefined);
+
+  await expect(
+    flushProgress({ saveProgress } as never, 'server', {
+      shouldSkipBook: (bookId) => bookId === 'book-1',
+    }),
+  ).resolves.toBeUndefined();
+
+  expect(saveProgress).toHaveBeenCalledTimes(1);
+  expect(saveProgress).toHaveBeenCalledWith(
+    expect.objectContaining({ chapterId: 2, pageNum: 45, bookScrollId: 'xpath-45' }),
+  );
+
+  const afterWithheld = JSON.parse(localStorage.getItem(STORAGE_KEY) ?? '{}') as ExpandableFixture;
+  expect(afterWithheld.syncQueue['book-2']).toBeUndefined();
+  expect(afterWithheld.syncQueue['book-1']).toMatchObject({
+    payloadJson: '{"chapterId":1,"pageNum":20,"bookScrollId":"xpath-20"}',
+    attemptCount: 0,
+    lastError: null,
+  });
+
+  // Once the newer buffered local write succeeds (page 65), flushProgress uploads only page 65.
+  await saveLocalProgress(book, 'cfi-65', 'xpath-65', 0.65);
+  await expect(
+    flushProgress({ saveProgress } as never, 'server', {
+      shouldSkipBook: () => false,
+    }),
+  ).resolves.toBeUndefined();
+
+  expect(saveProgress).toHaveBeenCalledTimes(2);
+  expect(saveProgress).toHaveBeenNthCalledWith(
+    2,
+    expect.objectContaining({ chapterId: 1, pageNum: 65, bookScrollId: 'xpath-65' }),
+  );
+  const afterRetry = JSON.parse(localStorage.getItem(STORAGE_KEY) ?? '{}') as ExpandableFixture;
+  expect(afterRetry.syncQueue['book-1']).toBeUndefined();
+});

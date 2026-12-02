@@ -654,4 +654,198 @@ describe('createLocalProgressBuffer', () => {
       pageNum: 120,
     });
   });
+
+  it('preserves and requeues buffered and in-flight local positions when a compare-and-set returns false', async () => {
+    await saveServer(server);
+    const conflictBook: BookRecord = { ...book, id: 'book-cas-conflict', chapterId: 35 };
+    const failedBook: BookRecord = { ...book, id: 'book-cas-failed', chapterId: 36 };
+    await reconcileBooks(server.id, [book, conflictBook, failedBook]);
+
+    // Seed `book` at page 10 so saveRemoteProgress(..., expectedLocal = null) rejects its CAS (returns false).
+    await saveLocalProgress(book, 'epubcfi(/6/2!/4/2/10:0)', '//p[10]', 0.1);
+
+    let activeGate: ReturnType<typeof createGate> | null = null;
+    let failWritesForId: string | null = null;
+    const buffer = createLocalProgressBuffer(async (target, location, context) => {
+      if (activeGate && target.id === book.id) {
+        const gate = activeGate;
+        activeGate = null;
+        gate.notifyStarted();
+        await gate.gate;
+      }
+      if (failWritesForId === target.id) {
+        throw new Error('SQLITE_BUSY: database is locked');
+      }
+      await saveLocalProgress(
+        target,
+        location.cfi,
+        location.xpath,
+        location.percentage,
+        location.spineIndex,
+        {
+          shouldCommit: context.isCurrent,
+          resetGeneration: context.resetGeneration,
+        },
+      );
+    });
+
+    // 1. In-flight local write at page 58 paused before saveRemoteProgress CAS rejects (returns false):
+    // the newest local position (page 58) must be requeued and drained instead of dropped.
+    const casGate = createGate();
+    activeGate = casGate;
+    const location58 = { ...makeLocation(58), spineIndex: 57 };
+    const inFlightLocal = buffer.queue(book, location58);
+    await casGate.started;
+
+    const remoteAt70: KavitaProgress = {
+      libraryId: book.libraryId,
+      seriesId: book.seriesId,
+      volumeId: book.volumeId,
+      chapterId: book.chapterId,
+      pageNum: 70,
+      bookScrollId: '//body/DocFragment[1]/body/p[70]',
+      lastModifiedUtc: '2026-04-04T10:00:00.000Z',
+    };
+    const rejectedRemoteSave = buffer.runAuthoritative(
+      book.id,
+      () => saveRemoteProgress(book, remoteAt70, null),
+      { committed: Boolean },
+    );
+    casGate.release();
+
+    const [, acceptedSave] = await Promise.all([inFlightLocal, rejectedRemoteSave]);
+    expect(acceptedSave).toBe(false);
+    expect(buffer.hasPending(book.id)).toBe(false);
+    expect(await getReadingState(book.id)).toMatchObject({
+      cfi: makeLocation(58).cfi,
+      xpath: makeLocation(58).xpath,
+      percentage: 0.58,
+      pendingSync: true,
+    });
+    expect((await getBooks(server.id)).find((item) => item.id === book.id)?.pagesRead).toBe(58);
+
+    // 2. Newer local write queued during beforeAction while acceptRemoteProgress CAS rejects (returns false):
+    await saveLocalProgress(conflictBook, 'epubcfi(/6/2!/4/2/20:0)', '//p[20]', 0.2);
+    const staleSnapshot = await getReadingState(conflictBook.id);
+    await saveLocalProgress(conflictBook, 'epubcfi(/6/2!/4/2/30:0)', '//p[30]', 0.3);
+
+    let beforeActionWrite!: Promise<void>;
+    let conflictWriteGate!: ReturnType<typeof createGate>;
+    const gatedBuffer = createLocalProgressBuffer(async (target, location, context) => {
+      if (target.id === conflictBook.id && conflictWriteGate) {
+        const current = conflictWriteGate;
+        conflictWriteGate = null as unknown as ReturnType<typeof createGate>;
+        current.notifyStarted();
+        await current.gate;
+      }
+      await saveLocalProgress(
+        target,
+        location.cfi,
+        location.xpath,
+        location.percentage,
+        location.spineIndex,
+        {
+          shouldCommit: context.isCurrent,
+          resetGeneration: context.resetGeneration,
+        },
+      );
+    });
+
+    const remoteAt80: KavitaProgress = {
+      libraryId: conflictBook.libraryId,
+      seriesId: conflictBook.seriesId,
+      volumeId: conflictBook.volumeId,
+      chapterId: conflictBook.chapterId,
+      pageNum: 80,
+      bookScrollId: '//body/DocFragment[1]/body/p[80]',
+      lastModifiedUtc: '2026-04-04T11:00:00.000Z',
+    };
+    const rejectedConflictAccept = await gatedBuffer.runAuthoritative(
+      conflictBook.id,
+      () =>
+        acceptRemoteProgress(
+          conflictBook,
+          remoteAt80,
+          staleSnapshot!.syncRevision!,
+          staleSnapshot!.localUpdatedAt,
+        ),
+      {
+        beforeAction: async () => {
+          const gate = createGate();
+          conflictWriteGate = gate;
+          beforeActionWrite = gatedBuffer.queue(conflictBook, makeLocation(64));
+          await gate.started;
+          queueMicrotask(() => gate.release());
+        },
+        committed: Boolean,
+      },
+    );
+    await beforeActionWrite;
+
+    expect(rejectedConflictAccept).toBe(false);
+    expect(await getReadingState(conflictBook.id)).toMatchObject({
+      cfi: makeLocation(64).cfi,
+      xpath: makeLocation(64).xpath,
+      percentage: 0.64,
+      pendingSync: true,
+    });
+
+    // 3. Previously failed buffered write stays pending for retry when CAS returns false:
+    failWritesForId = failedBook.id;
+    await expect(buffer.queue(failedBook, makeLocation(42))).rejects.toThrow('SQLITE_BUSY');
+    expect(buffer.hasPending(failedBook.id)).toBe(true);
+
+    const rejectedWithPendingFailure = await buffer.runAuthoritative(
+      failedBook.id,
+      async () => false,
+      { committed: Boolean },
+    );
+    expect(rejectedWithPendingFailure).toBe(false);
+    expect(buffer.hasPending(failedBook.id)).toBe(true);
+
+    failWritesForId = null;
+    await expect(buffer.flush()).resolves.toBeUndefined();
+    expect(buffer.hasPending(failedBook.id)).toBe(false);
+    expect(await getReadingState(failedBook.id)).toMatchObject({
+      cfi: makeLocation(42).cfi,
+      percentage: 0.42,
+      pendingSync: true,
+    });
+  });
+
+  it('captures resetGeneration at enqueue time so a failed pre-reset write cannot persist after resetLocalDatabase()', async () => {
+    await saveServer(server);
+    await reconcileBooks(server.id, [book]);
+
+    const buffer = createLocalProgressBuffer();
+    const storage = window.localStorage;
+    const originalSetItem = storage.setItem.bind(storage);
+    let failNextSetItem = true;
+    vi.spyOn(storage, 'setItem').mockImplementation((key: string, value: string) => {
+      if (failNextSetItem) {
+        failNextSetItem = false;
+        throw new Error('SQLITE_BUSY: database is locked');
+      }
+      originalSetItem(key, value);
+    });
+
+    await expect(buffer.queue(book, makeLocation(66))).rejects.toThrow('SQLITE_BUSY');
+    expect(buffer.hasPending(book.id)).toBe(true);
+
+    await resetLocalDatabase();
+    await saveServer(server);
+    await reconcileBooks(server.id, [book]);
+
+    expect(buffer.hasPending(book.id)).toBe(false);
+    await expect(buffer.flush()).resolves.toBeUndefined();
+    expect(await getReadingState(book.id)).toBeNull();
+    expect(await getPendingSync(server.id)).toEqual([]);
+
+    await expect(buffer.queue(book, makeLocation(19))).resolves.toBeUndefined();
+    expect(await getReadingState(book.id)).toMatchObject({
+      cfi: makeLocation(19).cfi,
+      percentage: 0.19,
+      pendingSync: true,
+    });
+  });
 });

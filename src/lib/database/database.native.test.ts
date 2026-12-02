@@ -596,3 +596,64 @@ it('skips all ALTER TABLE ADD COLUMN statements and advances user_version when a
   expect(mocks.db.execute).toHaveBeenNthCalledWith(1, 'PRAGMA synchronous = NORMAL;', false);
   expect(mocks.db.execute).toHaveBeenNthCalledWith(2, 'PRAGMA user_version = 8;', true);
 });
+
+it('surfaces close() errors without unlinking the open SQLite file and fences concurrent opens and writes across reset', async () => {
+  const { CapacitorSQLite } = await import('@capacitor-community/sqlite');
+  const { getDatabaseResetGeneration, openDatabase, resetLocalDatabase, saveLocalProgress } =
+    await import('./database');
+
+  await openAndClearMocks();
+  const generationBeforeFailedClose = getDatabaseResetGeneration();
+
+  // 1. Failed close() must reject without calling CapacitorSQLite.deleteDatabase on an open handle.
+  mocks.db.close.mockRejectedValueOnce(new Error('SQLITE_BUSY: unfinalized statements'));
+  await expect(resetLocalDatabase()).rejects.toThrow('Could not reset local storage');
+  expect(mocks.db.close).toHaveBeenCalledTimes(1);
+  expect(CapacitorSQLite.deleteDatabase).not.toHaveBeenCalled();
+  expect(getDatabaseResetGeneration()).toBe(generationBeforeFailedClose + 1);
+
+  // 2. Subsequent reset retry closes the retained handle cleanly before unlinking, while fencing
+  // concurrent openDatabase() and saveLocalProgress() calls until reset finishes.
+  const callOrder: string[] = [];
+  let releaseClose!: () => void;
+  const closeGate = new Promise<void>((resolve) => {
+    releaseClose = resolve;
+  });
+  let notifyCloseStarted!: () => void;
+  const closeStarted = new Promise<void>((resolve) => {
+    notifyCloseStarted = resolve;
+  });
+
+  mocks.db.close.mockImplementationOnce(async () => {
+    callOrder.push('close:start');
+    notifyCloseStarted();
+    await closeGate;
+    callOrder.push('close:end');
+  });
+  vi.mocked(CapacitorSQLite.deleteDatabase).mockImplementationOnce(async () => {
+    callOrder.push('deleteDatabase');
+  });
+  mocks.db.open.mockImplementationOnce(async () => {
+    callOrder.push('reopen');
+  });
+
+  const retryReset = resetLocalDatabase();
+  await closeStarted;
+
+  let concurrentOpenSettled = false;
+  const concurrentOpen = openDatabase().then((db) => {
+    concurrentOpenSettled = true;
+    return db;
+  });
+  const midResetSave = saveLocalProgress(book, 'mid-reset-cfi', '/mid', 0.5);
+
+  await Promise.resolve();
+  expect(concurrentOpenSettled).toBe(false);
+  expect(mocks.executeSet).not.toHaveBeenCalled();
+
+  releaseClose();
+  await Promise.all([retryReset, concurrentOpen, midResetSave]);
+
+  expect(callOrder).toEqual(['close:start', 'close:end', 'deleteDatabase', 'reopen']);
+  expect(mocks.executeSet).not.toHaveBeenCalled();
+});
