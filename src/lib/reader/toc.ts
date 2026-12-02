@@ -279,7 +279,11 @@ function* labelLookupKeys(
   if (sectionHref) yield sectionHref;
 }
 
-export function indexToc(toc: readonly TocItem[], spineHrefs: Iterable<string> = []): IndexedToc {
+export function indexToc(
+  toc: readonly TocItem[],
+  spineHrefs: Iterable<string> = [],
+  fallbackLabel?: (spineIndex: number) => string,
+): IndexedToc {
   const items: FlatTocItem[] = [];
   const labels = new Map<string, string>();
   const firstRowBySectionHref = new Map<string, number>();
@@ -382,7 +386,7 @@ export function indexToc(toc: readonly TocItem[], spineHrefs: Iterable<string> =
       const matchedSpine = rawPath ? matchSpineHref(rawPath, spineLookup) : null;
       const spineIndex =
         matchedSpine !== null ? (spineIndexes.get(matchedSpine) ?? item.index) : item.index;
-      displayLabel = sectionLabelForHref(labels, item.href, spineIndex);
+      displayLabel = sectionLabelForHref(labels, item.href, spineIndex, fallbackLabel);
     }
     item.displayLabel = displayLabel;
     allTreeNodes[i]!.displayLabel = displayLabel;
@@ -528,12 +532,22 @@ function lookupSectionLabel(labels: ReadonlyMap<string, string>, href: string): 
   return null;
 }
 
+export type SectionFallbackLabel = (spineIndex: number) => string;
+
+const defaultSectionFallback: SectionFallbackLabel = (index) => `Section ${index + 1}`;
+
 export function sectionLabelForHref(
   labels: ReadonlyMap<string, string>,
   href: string,
   spineIndex: number,
-  spineHrefs?: readonly string[],
+  spineHrefsOrFallback?: readonly string[] | SectionFallbackLabel,
+  fallbackLabel?: SectionFallbackLabel,
 ): string {
+  const spineHrefs = typeof spineHrefsOrFallback === 'function' ? undefined : spineHrefsOrFallback;
+  const resolveFallback =
+    typeof spineHrefsOrFallback === 'function'
+      ? spineHrefsOrFallback
+      : (fallbackLabel ?? defaultSectionFallback);
   const direct = lookupSectionLabel(labels, href);
   if (direct !== null) return direct;
 
@@ -545,7 +559,7 @@ export function sectionLabelForHref(
     }
   }
 
-  return `Section ${spineIndex + 1}`;
+  return resolveFallback(spineIndex);
 }
 
 export function getRenderedTocIndices(
