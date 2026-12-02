@@ -633,7 +633,6 @@ export class KavitaClient {
         }
       }
       this.assertStatus(response.status, path);
-      if (init.signal?.aborted) throw new DOMException('Aborted', 'AbortError');
       const headers = response.headers ?? {};
       const getHeader = (name: string): string | null => nativeHeader(headers, name);
       if (!expectJson) return { data: undefined as T, getHeader };
