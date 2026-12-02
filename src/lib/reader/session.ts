@@ -2,7 +2,19 @@ import ePub, { type Book, type Contents, type Location, type Rendition } from 'e
 import type { RenditionOptions } from 'epubjs/types/rendition';
 import { activeElement } from '../a11y/modal-focus';
 import type { Appearance, ReadingMode } from './appearance';
-import { resolveReaderPalette, type ResolvedReaderPalette } from './color-contrast';
+import {
+  LIGHT_PUBLISHER_MAX_TINT_ALPHA,
+  blendRgb,
+  clampRgbContrastAgainstSurfaces,
+  contrastRatio,
+  formatHexColor,
+  parseCssColor,
+  parseCssColorWithAlpha,
+  resolveReaderPalette,
+  unmixTranslucentSurfaceTint,
+  type ResolvedReaderPalette,
+  type RgbColor,
+} from './color-contrast';
 import {
   normalizeReaderSearchQuery,
   searchSectionDocument,
@@ -392,7 +404,12 @@ const UNSAFE_CSS_CONTROL_CHARACTER = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u0
 const CSS_REQUIRES_TOKENIZATION = /[@(<>\\\u0000-\u0008\u000b-\u001f\u007f]|\/\*/;
 const EPUB_ARCHIVE_ORIGIN = 'https://epub.turnleaf.invalid';
 const EPUBJS_THEME_STYLE_PREFIX = 'epubjs-inserted-css-';
-const AUTHOR_COLOR_PROPERTIES = new Set(['color', 'background', 'background-color']);
+const AUTHOR_COLOR_PROPERTIES = new Set([
+  'color',
+  'background',
+  'background-color',
+  'background-image',
+]);
 const DESCENDANT_COLOR_RESET_SELECTOR =
   ':where(body *:not(a):not(a *):not(svg):not(svg *):not(img):not(video):not(canvas))';
 
@@ -429,6 +446,56 @@ export const EPUB_CONTENT_SECURITY_POLICY = [
 const PASSAGE_BLOCK_SELECTOR = 'p, li, blockquote, pre, h1, h2, h3, h4, h5, h6, dt, dd, figcaption';
 const FOCUSABLE_LINK_SELECTOR = 'a[href], area[href]';
 const SAVED_TABINDEX_ATTR = 'data-turnleaf-tabindex';
+const SAVED_LIGHT_STYLE_ATTR = 'data-turnleaf-style';
+const SAVED_LIGHT_STYLE_STATE_ATTR = 'data-turnleaf-style-state';
+const LIGHT_NON_SURFACE_TAGS = new Set([
+  'area',
+  'br',
+  'link',
+  'map',
+  'meta',
+  'param',
+  'script',
+  'source',
+  'style',
+  'track',
+  'wbr',
+]);
+const CSS_GRADIENT_PATTERN = /(?:linear|radial|conic)-gradient\s*\(/i;
+const GRADIENT_COLOR_TOKEN_PATTERN =
+  /#(?:[0-9a-f]{3,4}|[0-9a-f]{6}|[0-9a-f]{8})\b|(?:rgba?|hsla?|oklch|oklab|lab|lch|color)\([^()]+\)/gi;
+
+function extractGradientSurfaceColor(backgroundImage: string): {
+  rgb: RgbColor;
+  alpha: number;
+} | null {
+  if (!CSS_GRADIENT_PATTERN.test(backgroundImage)) return null;
+  const stops: Array<{ rgb: RgbColor; alpha: number }> = [];
+  for (const match of backgroundImage.matchAll(GRADIENT_COLOR_TOKEN_PATTERN)) {
+    const parsed = parseCssColorWithAlpha(match[0]);
+    if (parsed && parsed.alpha > 0) {
+      stops.push(parsed);
+    }
+  }
+  if (stops.length === 0) return null;
+  let weightSum = 0;
+  let rSum = 0;
+  let gSum = 0;
+  let bSum = 0;
+  let alphaSum = 0;
+  for (const stop of stops) {
+    weightSum += stop.alpha;
+    rSum += stop.rgb[0] * stop.alpha;
+    gSum += stop.rgb[1] * stop.alpha;
+    bSum += stop.rgb[2] * stop.alpha;
+    alphaSum += stop.alpha;
+  }
+  if (weightSum <= 0) return null;
+  return {
+    rgb: [Math.round(rSum / weightSum), Math.round(gSum / weightSum), Math.round(bSum / weightSum)],
+    alpha: Math.min(1, alphaSum / stops.length),
+  };
+}
 const VIEWPORT_RECT_EPSILON = 0.5;
 const POINTER_DRAG_THRESHOLD_PX = 8;
 const RECENT_SCROLL_GUARD_MS = 200;
@@ -2771,10 +2838,8 @@ function assertSafeHtmlReparse(document: Document): void {
       const name = attribute.name.toLowerCase();
       const localName = attribute.localName.toLowerCase();
       if (
-        name === SAVED_TABINDEX_ATTR ||
-        localName === SAVED_TABINDEX_ATTR ||
-        name === 'data-turnleaf-sanitized' ||
-        localName === 'data-turnleaf-sanitized' ||
+        name.startsWith('data-turnleaf-') ||
+        localName.startsWith('data-turnleaf-') ||
         name.startsWith('on') ||
         localName.startsWith('on') ||
         name === 'ping' ||
@@ -2929,10 +2994,8 @@ export async function sanitizeEpubDocument(
       const name = attribute.name.toLowerCase();
       const localName = attribute.localName.toLowerCase();
       if (
-        name === SAVED_TABINDEX_ATTR ||
-        localName === SAVED_TABINDEX_ATTR ||
-        name === 'data-turnleaf-sanitized' ||
-        localName === 'data-turnleaf-sanitized' ||
+        name.startsWith('data-turnleaf-') ||
+        localName.startsWith('data-turnleaf-') ||
         name.startsWith('on') ||
         localName.startsWith('on') ||
         name === 'ping' ||
@@ -3730,6 +3793,11 @@ export class ReaderSession {
   private readonly pendingSelectionCancels = new Set<() => void>();
   private readonly unloadedContents = new WeakSet<Contents>();
   private readonly contentsFrames = new WeakMap<Contents, Node>();
+  private readonly lightNormalizedDocuments = new Set<Document>();
+  private readonly savedLightInlineStyles = new WeakMap<
+    HTMLElement,
+    { hadStyle: boolean; value: string }
+  >();
   private pointerGesture: { startX: number; startY: number; moved: boolean } | null = null;
   private lastContentScrollAt = 0;
   private illustrationGeneration = 0;
@@ -5017,6 +5085,10 @@ export class ReaderSession {
     }
     this.trackedContents.clear();
     this.contentCleanups.clear();
+    for (const doc of [...this.lightNormalizedDocuments]) {
+      this.restoreLightPublisherSurfaces(doc);
+    }
+    this.lightNormalizedDocuments.clear();
     if (this.epubContainer) {
       this.epubContainer.removeEventListener('scroll', this.handleContainerScroll);
       this.epubContainer = null;
@@ -5286,6 +5358,15 @@ export class ReaderSession {
       }
     }
     if (!view || !this.isViewAlive(view)) return;
+    const doc = view.contents?.document;
+    if (
+      doc &&
+      !this.lightNormalizedDocuments.has(doc) &&
+      (this.appearance?.mode ?? 'light') === 'light' &&
+      this.appearance?.publisherStyles !== false
+    ) {
+      this.syncLightPublisherSurfaces(doc, this.resolvePalette('light'));
+    }
     const state = this.registerHighlightView(view, section);
     this.syncViewHighlights(view, state, true);
   }
@@ -5486,7 +5567,11 @@ export class ReaderSession {
       this.applyThemeCssToDocument(contents.document, this.themeCss);
     }
     const publisherStyles = this.appearance?.publisherStyles !== false;
+    this.restoreLightPublisherSurfaces(contents.document);
     this.syncPublisherStyles(contents.document, publisherStyles);
+    if ((this.appearance?.mode ?? 'light') === 'light' && publisherStyles) {
+      this.syncLightPublisherSurfaces(contents.document, this.resolvePalette('light'));
+    }
     if (!publisherStyles) {
       (contents as unknown as { expand?: () => void }).expand?.();
     }
@@ -5821,6 +5906,166 @@ export class ReaderSession {
         if (savedStyle !== undefined) element.setAttribute('style', savedStyle);
       }
     });
+  }
+
+  private restoreLightPublisherSurfaces(document: Document | null | undefined): void {
+    if (!document) return;
+    this.lightNormalizedDocuments.delete(document);
+    const root = document.body ?? document.documentElement;
+    if (!root?.querySelectorAll) return;
+    for (const element of root.querySelectorAll<HTMLElement>('*')) {
+      const stateAttr = element.getAttribute(SAVED_LIGHT_STYLE_STATE_ATTR);
+      if (stateAttr !== null) {
+        const savedStyle = element.getAttribute(SAVED_LIGHT_STYLE_ATTR) ?? '';
+        element.removeAttribute(SAVED_LIGHT_STYLE_STATE_ATTR);
+        element.removeAttribute(SAVED_LIGHT_STYLE_ATTR);
+        this.savedLightInlineStyles.delete(element);
+        if (stateAttr === 'none') {
+          element.removeAttribute('style');
+        } else {
+          element.setAttribute('style', savedStyle);
+        }
+        continue;
+      }
+      const fallback = this.savedLightInlineStyles.get(element);
+      if (!fallback) continue;
+      this.savedLightInlineStyles.delete(element);
+      if (!fallback.hadStyle) {
+        element.removeAttribute('style');
+      } else {
+        const cleaned = sanitizeCss(fallback.value, document.baseURI);
+        if (cleaned) element.setAttribute('style', cleaned);
+        else element.removeAttribute('style');
+      }
+    }
+  }
+
+  private syncLightPublisherSurfaces(document: Document, palette: ResolvedReaderPalette): void {
+    const win = document.defaultView;
+    const body = document.body;
+    if (!win || !body?.querySelectorAll) return;
+
+    const pageBg = parseCssColor(palette.background) ?? [255, 255, 255];
+    const highlightFill = parseCssColor(palette.highlight.fill) ?? pageBg;
+    const highlightOpacity = Number.parseFloat(palette.highlight['fill-opacity']) || 0.2;
+    const highlightPage = blendRgb(highlightFill, pageBg, highlightOpacity);
+
+    type SurfaceState = { bg: RgbColor; hl: RgbColor; alpha: number };
+    const rootState: SurfaceState = { bg: pageBg, hl: highlightPage, alpha: 0 };
+    const surfaceStates = new WeakMap<Element, SurfaceState>();
+    surfaceStates.set(body, rootState);
+
+    const ensureSavedInlineStyle = (element: HTMLElement): void => {
+      if (
+        element.hasAttribute(SAVED_LIGHT_STYLE_STATE_ATTR) ||
+        this.savedLightInlineStyles.has(element)
+      ) {
+        return;
+      }
+      const existing = element.getAttribute('style');
+      if (existing === null) {
+        element.setAttribute(SAVED_LIGHT_STYLE_STATE_ATTR, 'none');
+        this.savedLightInlineStyles.set(element, { hadStyle: false, value: '' });
+        return;
+      }
+      element.setAttribute(SAVED_LIGHT_STYLE_STATE_ATTR, 'present');
+      element.setAttribute(SAVED_LIGHT_STYLE_ATTR, existing);
+      this.savedLightInlineStyles.set(element, { hadStyle: true, value: existing });
+      if (!this.sanitizedDocuments.has(document)) {
+        const cleaned = sanitizeCss(existing, document.baseURI);
+        if (cleaned && cleaned !== existing) {
+          element.setAttribute('style', cleaned);
+        }
+      }
+    };
+
+    let mutatedAny = false;
+    for (const element of body.querySelectorAll<HTMLElement>('*')) {
+      const tag = element.localName.toLowerCase();
+      if (LIGHT_NON_SURFACE_TAGS.has(tag)) continue;
+      if (element.closest('svg, img, video, canvas, audio, a')) continue;
+
+      const parentState =
+        (element.parentElement && surfaceStates.get(element.parentElement)) ?? rootState;
+      const computed = win.getComputedStyle(element);
+      const rawBgColor = computed.backgroundColor?.trim() ?? '';
+      const rawBgImage = computed.backgroundImage?.trim() ?? '';
+      const parsedBg = rawBgColor ? parseCssColorWithAlpha(rawBgColor) : null;
+      const hasBgImage = Boolean(rawBgImage && rawBgImage.toLowerCase() !== 'none');
+      const hasGradient = hasBgImage && CSS_GRADIENT_PATTERN.test(rawBgImage);
+      const gradientColor = hasGradient ? extractGradientSurfaceColor(rawBgImage) : null;
+      const hasText = Boolean(element.textContent?.trim());
+      const remainingMaxAlpha = Math.max(
+        0,
+        (LIGHT_PUBLISHER_MAX_TINT_ALPHA - parentState.alpha) /
+          Math.max(1e-6, 1 - parentState.alpha),
+      );
+
+      const effectiveSource = parsedBg && parsedBg.alpha > 0 ? parsedBg : gradientColor;
+      let nextState = parentState;
+
+      if (effectiveSource && effectiveSource.alpha > 0) {
+        const needsTintRewrite =
+          effectiveSource.alpha > remainingMaxAlpha + 1e-4 ||
+          hasGradient ||
+          (hasBgImage && hasText);
+        if (needsTintRewrite) {
+          const tint = unmixTranslucentSurfaceTint(
+            effectiveSource.rgb,
+            parentState.bg,
+            remainingMaxAlpha,
+            effectiveSource.alpha,
+          );
+          ensureSavedInlineStyle(element);
+          element.style.setProperty('background-color', tint.css);
+          element.style.setProperty('background-image', 'none');
+          mutatedAny = true;
+          nextState = {
+            bg: blendRgb(tint.rgb, parentState.bg, tint.alpha),
+            hl: blendRgb(tint.rgb, parentState.hl, tint.alpha),
+            alpha: 1 - (1 - parentState.alpha) * (1 - tint.alpha),
+          };
+        } else {
+          nextState = {
+            bg: blendRgb(effectiveSource.rgb, parentState.bg, effectiveSource.alpha),
+            hl: blendRgb(effectiveSource.rgb, parentState.hl, effectiveSource.alpha),
+            alpha: 1 - (1 - parentState.alpha) * (1 - effectiveSource.alpha),
+          };
+        }
+      } else if (hasGradient || (hasBgImage && hasText)) {
+        ensureSavedInlineStyle(element);
+        element.style.setProperty('background-image', 'none');
+        mutatedAny = true;
+      }
+
+      surfaceStates.set(element, nextState);
+
+      const rawFgColor = computed.color?.trim() ?? '';
+      const parsedFg = rawFgColor ? parseCssColorWithAlpha(rawFgColor) : null;
+      if (parsedFg && parsedFg.alpha > 0) {
+        const fgOnBg =
+          parsedFg.alpha < 1 ? blendRgb(parsedFg.rgb, nextState.bg, parsedFg.alpha) : parsedFg.rgb;
+        const fgOnHl =
+          parsedFg.alpha < 1 ? blendRgb(parsedFg.rgb, nextState.hl, parsedFg.alpha) : parsedFg.rgb;
+        if (
+          contrastRatio(fgOnBg, nextState.bg) < 4.6 ||
+          contrastRatio(fgOnHl, nextState.hl) < 4.6
+        ) {
+          const clampedFg = clampRgbContrastAgainstSurfaces(
+            parsedFg.rgb,
+            [nextState.bg, nextState.hl],
+            4.6,
+          );
+          ensureSavedInlineStyle(element);
+          element.style.setProperty('color', formatHexColor(clampedFg));
+          mutatedAny = true;
+        }
+      }
+    }
+
+    if (mutatedAny) {
+      this.lightNormalizedDocuments.add(document);
+    }
   }
 
   private getContentReadiness(contents: Contents): ContentReadiness {
@@ -6327,6 +6572,7 @@ export class ReaderSession {
     this.unloadedContents.add(contents);
     this.contentReadiness.get(contents)?.resolve();
     this.contentReadiness.delete(contents);
+    this.restoreLightPublisherSurfaces(contents.document);
     const cleanups = this.contentCleanups.get(contents);
     if (cleanups) {
       this.contentCleanups.delete(contents);
@@ -6972,9 +7218,7 @@ export class ReaderSession {
     const paragraphRule = value.publisherStyles
       ? `p { margin-bottom: ${value.paragraphSpacing}em; hyphens: ${hyphens}; }`
       : `p { margin-bottom: ${value.paragraphSpacing}em !important; text-align: ${value.alignment} !important; hyphens: ${hyphens} !important; }`;
-    const linkSubtreeRule = shouldResetDescendantColors
-      ? `a, a * { color: ${palette.link} !important; background-color: transparent !important; }`
-      : `a, a * { color: ${palette.link} !important; }`;
+    const linkSubtreeRule = `a, a * { color: ${palette.link} !important; background-color: transparent !important; background-image: none !important; }`;
     const rules = [
       `html { background: transparent !important; background-color: transparent !important; color-scheme: ${value.mode}; box-sizing: border-box; touch-action: pan-y; }`,
       `body { color: ${palette.text} !important; background: transparent !important; background-color: transparent !important; font-family: ${family} !important; font-size: ${value.fontSize}px !important; line-height: ${value.lineHeight} !important; text-align: ${bodyTextAlign}; padding: 0.5rem 0 ${value.bottomMargin}px 0 !important; box-sizing: border-box; touch-action: pan-y; }`,
@@ -7015,11 +7259,18 @@ export class ReaderSession {
     const list = Array.isArray(rawContents) ? rawContents : rawContents ? [rawContents] : [];
     const documents = new Set<Document>();
     const expanded = new Set<object>();
+    const shouldNormalizeLightSurfaces =
+      (this.appearance?.mode ?? 'light') === 'light' && publisherStyles;
+    const lightPalette = shouldNormalizeLightSurfaces ? this.resolvePalette('light') : null;
     const apply = (item: unknown, doc: Document | null | undefined) => {
       if (doc && !documents.has(doc)) {
         documents.add(doc);
         this.applyThemeCssToDocument(doc, css);
+        this.restoreLightPublisherSurfaces(doc);
         this.syncPublisherStyles(doc, publisherStyles);
+        if (lightPalette) {
+          this.syncLightPublisherSurfaces(doc, lightPalette);
+        }
       }
       if (expandContents && item && typeof item === 'object' && !expanded.has(item)) {
         expanded.add(item);
