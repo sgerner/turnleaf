@@ -47,6 +47,49 @@ async function waitFor(label, check) {
   throw new Error(`Timed out waiting for ${label}.`, { cause: lastError });
 }
 
+export function isOutboundWebViewRequest(rawUrl, appOrigin = 'https://localhost') {
+  if (typeof rawUrl !== 'string' || !rawUrl) return false;
+  try {
+    const url = new URL(rawUrl);
+    if (url.protocol !== 'http:' && url.protocol !== 'https:') {
+      return false;
+    }
+    return url.origin !== appOrigin;
+  } catch {
+    return false;
+  }
+}
+
+export async function attachNetworkMonitor(cdp, { appOrigin = 'https://localhost' } = {}) {
+  const outboundRequests = [];
+  const unsubscribe = cdp.on('Network.requestWillBeSent', (params) => {
+    const url = params?.request?.url;
+    if (isOutboundWebViewRequest(url, appOrigin)) {
+      outboundRequests.push(url);
+    }
+  });
+  try {
+    await cdp.send('Network.enable');
+  } catch (error) {
+    unsubscribe();
+    throw error;
+  }
+  return {
+    outboundRequests,
+    clear() {
+      outboundRequests.length = 0;
+    },
+    assertNoOfflineRequests(context = 'offline reload') {
+      if (outboundRequests.length > 0) {
+        throw new Error(
+          `Turnleaf emitted outbound WebView requests during ${context}: ${outboundRequests.join(', ')}.`,
+        );
+      }
+    },
+    dispose: unsubscribe,
+  };
+}
+
 async function connectWebView() {
   const pid = await waitFor('app process', () => adb('shell', 'pidof', packageName));
   const port = await adb('forward', 'tcp:0', `localabstract:webview_devtools_remote_${pid}`);
@@ -61,13 +104,23 @@ async function connectWebView() {
     const socket = new WebSocket(endpoint);
     await once(socket, 'open', { signal: AbortSignal.timeout(5_000) });
     const cdp = createCdpClient(socket);
-    return {
-      evaluate: (expression) => cdp.evaluate(expression),
-      async close() {
-        cdp.close();
-        await adb('forward', '--remove', `tcp:${port}`);
-      },
-    };
+    try {
+      const network = await attachNetworkMonitor(cdp);
+      return {
+        evaluate: (expression) => cdp.evaluate(expression),
+        outboundRequests: network.outboundRequests,
+        clearOutboundRequests: () => network.clear(),
+        assertNoOfflineRequests: (context) => network.assertNoOfflineRequests(context),
+        async close() {
+          network.dispose();
+          cdp.close();
+          await adb('forward', '--remove', `tcp:${port}`);
+        },
+      };
+    } catch (error) {
+      cdp.close();
+      throw error;
+    }
   } catch (error) {
     await adb('forward', '--remove', `tcp:${port}`);
     throw error;
@@ -581,10 +634,23 @@ async function run() {
       'rendered offline covers after restart',
       async () => (await web.evaluate(renderedCoversCount)) === 2,
     );
+    web.assertNoOfflineRequests('offline restart');
+    web.clearOutboundRequests();
+    await web.evaluate(
+      'window.__turnleafOfflineReloadMarker = true; window.location.reload(); true',
+    );
+    await waitFor('offline reload navigation', () =>
+      web.evaluate('window.__turnleafOfflineReloadMarker !== true'),
+    );
+    await waitFor(
+      'rendered offline covers after reload',
+      async () => (await web.evaluate(renderedCoversCount)) === 2,
+    );
     await waitFor('offline catalog book', () =>
       web.evaluate(click('[data-book-index="0"] [data-book-open]')),
     );
     await waitFor('offline passage restored after restart', () => web.evaluate(chapter(2)));
+    web.assertNoOfflineRequests('offline reload');
     if (fixture.offlineRequests.length > 0) {
       throw new Error(
         `Turnleaf sent authenticated requests offline (${offlineRequestsBeforeRestart} before restart): ${fixture.offlineRequests.join(', ')}.`,

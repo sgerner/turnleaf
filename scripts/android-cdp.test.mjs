@@ -55,4 +55,32 @@ describe('Android WebView CDP client', () => {
 
     await expect(evaluation).rejects.toThrow('connection closed');
   });
+
+  it('sends CDP commands such as Network.enable and dispatches protocol events', async () => {
+    const socket = new FakeWebSocket();
+    const client = createCdpClient(socket);
+    const seenUrls = [];
+    const unsubscribe = client.on('Network.requestWillBeSent', (params) => {
+      seenUrls.push(params.request.url);
+    });
+
+    const enablePromise = client.send('Network.enable');
+    expect(socket.sent[0]).toEqual({ id: 1, method: 'Network.enable', params: {} });
+    socket.reply({ id: 1, result: {} });
+    await expect(enablePromise).resolves.toEqual({});
+
+    socket.reply({
+      method: 'Network.requestWillBeSent',
+      params: { request: { url: 'https://api.github.com/repos/sgerner/turnleaf/releases/latest' } },
+    });
+    expect(seenUrls).toEqual(['https://api.github.com/repos/sgerner/turnleaf/releases/latest']);
+
+    unsubscribe();
+    socket.reply({
+      method: 'Network.requestWillBeSent',
+      params: { request: { url: 'http://127.0.0.1:5000/api/Health' } },
+    });
+    expect(seenUrls).toHaveLength(1);
+    client.close();
+  });
 });
