@@ -122,6 +122,107 @@ type PaginatedRenditionOptions = RenditionOptions & {
   gap?: number;
 };
 
+const SVG_NS = 'http://www.w3.org/2000/svg';
+const SELECTION_DEBOUNCE_MS = 120;
+
+interface EpubRuntimeContents {
+  document: Document;
+  window: Window;
+  cfiBase?: string;
+  sectionIndex?: number;
+  range: (cfi: string, ignoreClass?: string) => Range | null;
+  cfiFromRange: (range: Range, ignoreClass?: string) => string;
+  resizeCheck?: () => void;
+  removeSelectionListeners?: () => void;
+  selectionEndTimeout?: ReturnType<typeof setTimeout> | undefined;
+}
+
+interface EpubHighlightView {
+  index?: number;
+  displayed?: boolean;
+  section?: { index?: number; href?: string; cfiBase?: string };
+  element?: HTMLElement;
+  iframe?: HTMLIFrameElement;
+  contents?: EpubRuntimeContents;
+  on?: (event: string, listener: () => void) => void;
+  off?: (event: string, listener: () => void) => void;
+}
+
+interface ActiveHighlightViewState {
+  sectionIndex: number | null;
+  sectionHref: string;
+  candidateSignature: string;
+  overlay: SVGSVGElement | null;
+  contents: Contents | null;
+  onResize: (() => void) | null;
+}
+
+interface ViewHighlightCandidate {
+  annotation: ReaderHighlightInput;
+  parsed: RuntimeParsedCfi | null;
+  authoritative: boolean;
+}
+
+function parseCfiSectionIndex(cfi: string): number | null {
+  const trimmed = cfi.trim();
+  if (!trimmed.startsWith('epubcfi(') || !trimmed.endsWith(')')) return null;
+  const inner = trimmed.slice(8, -1);
+  const chapterPart = inner.split('!')[0] ?? '';
+  const stepPart = chapterPart.split(':')[0] ?? '';
+  const steps = stepPart.split('/').filter(Boolean);
+  const spineStep = steps[1];
+  if (!spineStep) return null;
+  const stepNumber = Number.parseInt(spineStep, 10);
+  if (!Number.isFinite(stepNumber) || stepNumber <= 0) return null;
+  return stepNumber % 2 === 0 ? stepNumber / 2 - 1 : (stepNumber - 1) / 2;
+}
+
+function buildHighlightCandidateSignature(
+  candidates: ReadonlyArray<{ annotation: ReaderHighlightInput }>,
+): string {
+  if (candidates.length === 0) return '';
+  return candidates
+    .map(({ annotation }) =>
+      [
+        annotation.id ?? '',
+        annotation.cfi.trim(),
+        annotation.href ?? '',
+        annotation.excerpt ?? '',
+        annotation.prefix ?? '',
+        annotation.suffix ?? '',
+      ].join('\u001f'),
+    )
+    .join('\u001e');
+}
+
+function filterClientRects(rects: DOMRect[]): DOMRect[] {
+  const nonEmpty = rects.filter((rect) => rect.width > 0 && rect.height > 0);
+  return nonEmpty.filter(
+    (box, boxIndex) =>
+      !nonEmpty.some(
+        (other, otherIndex) =>
+          otherIndex !== boxIndex &&
+          box.left >= other.left &&
+          box.right <= other.right &&
+          box.top >= other.top &&
+          box.bottom <= other.bottom &&
+          (otherIndex < boxIndex ||
+            box.left > other.left ||
+            box.right < other.right ||
+            box.top > other.top ||
+            box.bottom < other.bottom),
+      ),
+  );
+}
+
+function disableEpubSelectionListeners(contents: EpubRuntimeContents): void {
+  if (contents.selectionEndTimeout !== undefined) {
+    clearTimeout(contents.selectionEndTimeout);
+    contents.selectionEndTimeout = undefined;
+  }
+  contents.removeSelectionListeners?.();
+}
+
 interface ContentReadiness {
   promise: Promise<void>;
   resolve: () => void;
@@ -819,16 +920,23 @@ export class ReaderSession {
   private readonly abortedDisplayGuards = new Set<AbortedDisplayGuard>();
   private destroying = false;
   private aligningFocusTarget: Element | null = null;
-  private renderedListener: (() => void) | null = null;
+  private renderedListener:
+    | ((section?: { index?: number; href?: string }, view?: EpubHighlightView) => void)
+    | null = null;
+  private removedListener: ((section?: unknown, view?: EpubHighlightView) => void) | null = null;
   private resizedListener: ((size?: { width?: number; height?: number }) => void) | null = null;
   private unloadedHookRegistered = false;
   private readonly trackedContents = new Set<Contents>();
   private readonly contentCleanups = new Map<Contents, Array<() => void>>();
-  private highlightCfis = new Set<string>();
   private storedHighlights: ReaderHighlightInput[] = [];
   private reportedMissingHighlightIds = new Set<string>();
   private onHighlightResolution: ((resolution: ReaderHighlightResolution) => void) | null = null;
   private appliedThemeKey: string | null = null;
+  private readonly activeViews = new Map<EpubHighlightView, ActiveHighlightViewState>();
+  private readonly resizingViews = new Set<EpubHighlightView>();
+  private readonly pendingSelectionCancels = new Set<() => void>();
+  private readonly unloadedContents = new WeakSet<Contents>();
+  private readonly contentsFrames = new WeakMap<Contents, Node>();
   private onLocation:
     | ((
         location: ReaderLocation,
@@ -890,63 +998,67 @@ export class ReaderSession {
     this.rendition.hooks.content.register((contents: Contents) => this.prepareContents(contents));
     if (!this.unloadedHookRegistered && this.rendition.hooks.unloaded?.register) {
       this.unloadedHookRegistered = true;
-      this.rendition.hooks.unloaded.register((view: { contents?: Contents } | undefined) => {
-        if (view?.contents) this.cleanupContents(view.contents);
-        this.syncRenderedHighlights();
+      this.rendition.hooks.unloaded.register((view: EpubHighlightView | undefined) => {
+        this.disposeHighlightView(view);
       });
     }
     if (onSelection) {
       this.rendition.hooks.content.register((contents: Contents) => {
+        if (!this.isContentsAlive(contents)) return;
+        const frame = contents.window?.frameElement as Node | null | undefined;
+        if (frame) this.contentsFrames.set(contents, frame);
+        disableEpubSelectionListeners(contents as unknown as EpubRuntimeContents);
         this.registerContentFocusAndLinks(contents);
+        let timer: ReturnType<typeof setTimeout> | null = null;
+        let disposed = false;
         let tabKeyActive = false;
         let blurredByTab = false;
         let tabResetTimer: ReturnType<typeof setTimeout> | null = null;
 
+        const cancelTimer = () => {
+          if (timer !== null) {
+            clearTimeout(timer);
+            timer = null;
+          }
+        };
         const clearTabTimer = () => {
           if (tabResetTimer !== null) {
             clearTimeout(tabResetTimer);
             tabResetTimer = null;
           }
         };
-        const handleKeydown = (event: KeyboardEvent) => {
-          if (event.key === 'Tab') {
-            tabKeyActive = true;
-            clearTabTimer();
-            tabResetTimer = setTimeout(() => {
-              tabResetTimer = null;
-              tabKeyActive = false;
-            }, 0);
-          } else {
-            clearTabTimer();
-            tabKeyActive = false;
-            blurredByTab = false;
-          }
-        };
-        const handleWindowBlur = () => {
-          if (tabKeyActive) blurredByTab = true;
-        };
-        const handleFocusOut = (event: FocusEvent) => {
-          if (tabKeyActive && !event.relatedTarget) blurredByTab = true;
-        };
         const clearBlurGuard = () => {
           clearTabTimer();
           tabKeyActive = false;
           blurredByTab = false;
         };
-        const handler = () => {
+        const cancelPending = () => {
+          cancelTimer();
+          clearBlurGuard();
+        };
+        const shouldPreserveOnTabBlur = () => {
+          const frameEl = contents.window.frameElement as HTMLElement | null | undefined;
+          const frameLostFocus = frameEl
+            ? frameEl.ownerDocument.activeElement !== frameEl
+            : typeof contents.document.hasFocus === 'function'
+              ? !contents.document.hasFocus()
+              : false;
+          return blurredByTab || (tabKeyActive && frameLostFocus);
+        };
+        const emitSelection = () => {
+          if (disposed || !this.isContentsAlive(contents)) return;
+          if (
+            typeof contents.sectionIndex === 'number' &&
+            typeof this.current?.start?.index === 'number' &&
+            contents.sectionIndex !== this.current.start.index
+          ) {
+            return;
+          }
           const selection = contents.window.getSelection();
           const hasRange = Boolean(selection && !selection.isCollapsed && selection.rangeCount);
           const text = hasRange ? normalizePassageText(selection!.toString()) : '';
           if (!hasRange || !text) {
-            const frame = contents.window.frameElement as HTMLElement | null | undefined;
-            const frameLostFocus = frame
-              ? frame.ownerDocument.activeElement !== frame
-              : typeof contents.document.hasFocus === 'function'
-                ? !contents.document.hasFocus()
-                : false;
-            if (blurredByTab || (tabKeyActive && frameLostFocus)) {
-              return;
-            }
+            if (shouldPreserveOnTabBlur()) return;
             onSelection(null);
             return;
           }
@@ -968,22 +1080,77 @@ export class ReaderSession {
             // Selection can change while a section is being replaced.
           }
         };
+        const flushPending = () => {
+          if (timer === null) return;
+          cancelTimer();
+          emitSelection();
+        };
+        const handleKeydown = (event: KeyboardEvent) => {
+          if (event.key === 'Tab') {
+            flushPending();
+            tabKeyActive = true;
+            clearTabTimer();
+            tabResetTimer = setTimeout(() => {
+              tabResetTimer = null;
+              tabKeyActive = false;
+            }, 0);
+          } else {
+            if (event.key === 'Escape') flushPending();
+            clearBlurGuard();
+          }
+        };
+        const handleWindowBlur = () => {
+          if (tabKeyActive) blurredByTab = true;
+        };
+        const handleFocusOut = (event: FocusEvent) => {
+          if (tabKeyActive && !event.relatedTarget) blurredByTab = true;
+        };
+        const handler = () => {
+          if (disposed || !this.isContentsAlive(contents)) {
+            cancelPending();
+            return;
+          }
+          const selection = contents.window.getSelection();
+          const hasRange = Boolean(selection && !selection.isCollapsed && selection.rangeCount);
+          const text = hasRange ? normalizePassageText(selection!.toString()) : '';
+          if (!hasRange || !text) {
+            cancelTimer();
+            if (shouldPreserveOnTabBlur()) return;
+            onSelection(null);
+            return;
+          }
+          blurredByTab = false;
+          cancelTimer();
+          timer = setTimeout(() => {
+            timer = null;
+            emitSelection();
+          }, SELECTION_DEBOUNCE_MS);
+        };
         contents.document.addEventListener('keydown', handleKeydown, true);
         contents.document.addEventListener('focusout', handleFocusOut);
         contents.document.addEventListener('focusin', clearBlurGuard);
         contents.document.addEventListener('pointerdown', clearBlurGuard);
         contents.document.addEventListener('mousedown', clearBlurGuard);
-        contents.document.addEventListener('selectionchange', handler);
+        contents.document.addEventListener('selectionchange', handler, { passive: true });
+        contents.document.addEventListener('pointerup', flushPending, { passive: true });
+        contents.document.addEventListener('mouseup', flushPending, { passive: true });
+        contents.document.addEventListener('touchend', flushPending, { passive: true });
         contents.window.addEventListener?.('blur', handleWindowBlur);
         contents.window.addEventListener?.('focus', clearBlurGuard);
+        this.pendingSelectionCancels.add(cancelPending);
         this.addContentCleanup(contents, () => {
-          clearTabTimer();
+          disposed = true;
+          cancelPending();
+          this.pendingSelectionCancels.delete(cancelPending);
           contents.document.removeEventListener('keydown', handleKeydown, true);
           contents.document.removeEventListener('focusout', handleFocusOut);
           contents.document.removeEventListener('focusin', clearBlurGuard);
           contents.document.removeEventListener('pointerdown', clearBlurGuard);
           contents.document.removeEventListener('mousedown', clearBlurGuard);
           contents.document.removeEventListener('selectionchange', handler);
+          contents.document.removeEventListener('pointerup', flushPending);
+          contents.document.removeEventListener('mouseup', flushPending);
+          contents.document.removeEventListener('touchend', flushPending);
           contents.window.removeEventListener?.('blur', handleWindowBlur);
           contents.window.removeEventListener?.('focus', clearBlurGuard);
         });
@@ -1021,7 +1188,10 @@ export class ReaderSession {
         (startCfi ? startCfi !== location.start.cfi : !this.reflowPending);
       const origin = isUserNavigation ? this.userNavigationOrigin : 'restore';
       const returnTarget = origin === 'link' ? this.pendingLinkReturnTarget : null;
-      if (startCfi !== location.start.cfi) onSelection?.(null);
+      if (startCfi !== location.start.cfi) {
+        this.cancelPendingSelections();
+        onSelection?.(null);
+      }
       this.current = location;
       this.pendingAbortRestoreCfi = null;
       this.initialDisplayTarget = null;
@@ -1041,12 +1211,15 @@ export class ReaderSession {
       }
     };
     this.rendition.on('relocated', this.relocated);
-    this.renderedListener = () => {
+    this.renderedListener = (section, view) => {
+      this.handleViewRendered(section, view);
       const container = this.bindEpubContainer();
       if (container) this.lockedScrollLeft = container.scrollLeft;
       this.syncHighlightUnderlayStacking();
       this.syncVisibleColumnLinks();
-      this.syncRenderedHighlights();
+    };
+    this.removedListener = (_section, view) => {
+      this.disposeHighlightView(view);
     };
     this.resizedListener = (size) => {
       if (size?.width && size?.height) {
@@ -1056,6 +1229,8 @@ export class ReaderSession {
         };
       }
       this.resizeRevision += 1;
+      this.cancelPendingSelections();
+      this.cleanupDetachedContents();
       if (this.inFlightDisplayCount > 0 && this.activeDisplayAbort !== null) {
         this.abortInFlightDisplay();
         if (
@@ -1066,6 +1241,7 @@ export class ReaderSession {
           (this.rendition as { location?: Location }).location = this.current;
         }
       }
+      this.syncActiveHighlights(true);
       const container = this.bindEpubContainer();
       if (container) this.lockedScrollLeft = container.scrollLeft;
       this.syncVisibleColumnLinks();
@@ -1086,6 +1262,7 @@ export class ReaderSession {
     };
     this.rendition.on('rendered', this.renderedListener);
     this.rendition.on('displayed', this.renderedListener);
+    this.rendition.on('removed', this.removedListener);
     this.rendition.on('resized', this.resizedListener);
     this.contentClick = (event, contents) => {
       const eventTarget = event.target as Element | null;
@@ -1206,7 +1383,38 @@ export class ReaderSession {
     for (const id of [...this.reportedMissingHighlightIds]) {
       if (!activeIds.has(id)) this.reportedMissingHighlightIds.delete(id);
     }
-    this.syncRenderedHighlights();
+    if (this.storedHighlights.length === 0) {
+      this.highlightStyleKey = null;
+    }
+    if (!this.rendition) return;
+
+    const highlightStyles =
+      this.storedHighlights.length > 0
+        ? this.resolvePalette(this.appearance?.mode ?? 'light').highlight
+        : null;
+    const styleKey = highlightStyles ? JSON.stringify(highlightStyles) : null;
+    const styleChanged =
+      styleKey !== null && this.highlightStyleKey !== null && this.highlightStyleKey !== styleKey;
+    if (styleKey !== null) {
+      this.highlightStyleKey = styleKey;
+    }
+
+    this.collectActiveViews();
+    for (const [view, state] of [...this.activeViews.entries()]) {
+      if (!this.isViewAlive(view)) {
+        this.disposeHighlightView(view);
+        continue;
+      }
+      if (state.sectionIndex === null) continue;
+      const candidates = this.getCandidateHighlightsForView(view, state);
+      const nextSignature = buildHighlightCandidateSignature(candidates);
+      if (nextSignature !== state.candidateSignature) {
+        this.syncViewHighlights(view, state, true);
+      } else if (styleChanged && candidates.length > 0) {
+        this.syncViewHighlights(view, state, false);
+      }
+    }
+    this.syncHighlightUnderlayStacking();
   }
 
   async displayAnnotation(
@@ -1345,6 +1553,7 @@ export class ReaderSession {
   }
 
   clearTextSelection(): void {
+    this.cancelPendingSelections();
     for (const contents of this.getActiveContents()) {
       try {
         contents.window.getSelection()?.removeAllRanges();
@@ -1583,9 +1792,12 @@ export class ReaderSession {
         previous.hyphenation !== value.hyphenation);
     const tokensChanged = this.appliedThemeKey !== null && this.appliedThemeKey !== nextThemeKey;
     const nextCss = this.buildThemeCss(value, palette);
+    const hasHighlights =
+      this.storedHighlights.length > 0 ||
+      [...this.activeViews.values()].some((state) => state.overlay !== null);
     const highlightsNeedUpdate =
       previous !== null &&
-      (this.highlightCfis.size > 0 || this.storedHighlights.length > 0) &&
+      hasHighlights &&
       (previous.mode !== value.mode ||
         tokensChanged ||
         this.highlightStyleKey !== JSON.stringify(palette.highlight));
@@ -1608,19 +1820,30 @@ export class ReaderSession {
     if (themeChanged) {
       this.syncThemeCss(nextCss);
     }
-    if (highlightsNeedUpdate) {
-      this.syncRenderedHighlights();
-    }
     this.syncHighlightUnderlayStacking();
-    if (!layoutChanged) return;
-    this.syncVisibleColumnLinks();
-    const cfi = this.current?.start.cfi ?? rendition.location?.start.cfi ?? null;
-    if (!cfi) return;
-    if (this.userNavigationPending) {
-      this.reflowPending = true;
+    if (!layoutChanged) {
+      if (highlightsNeedUpdate) {
+        this.syncActiveHighlights(false);
+      }
       return;
     }
+    const cfi = this.current?.start.cfi ?? rendition.location?.start.cfi ?? null;
+    if (!cfi || this.userNavigationPending) {
+      this.syncActiveHighlights(true);
+      this.syncVisibleColumnLinks();
+      if (cfi && this.userNavigationPending) {
+        this.reflowPending = true;
+      }
+      return;
+    }
+    const views = (rendition as unknown as ExpandableRendition).views?.();
+    if (!views || typeof views.forEach !== 'function') {
+      this.syncActiveHighlights(true);
+    } else if (highlightsNeedUpdate) {
+      this.syncActiveHighlights(false);
+    }
     this.preserveCfi(cfi, this.locationGeneration);
+    this.syncVisibleColumnLinks();
   }
 
   destroy(): void {
@@ -1644,10 +1867,16 @@ export class ReaderSession {
       this.rendition.off('rendered', this.renderedListener);
       this.rendition.off('displayed', this.renderedListener);
     }
+    if (this.rendition && this.removedListener) this.rendition.off('removed', this.removedListener);
     if (this.rendition && this.resizedListener) this.rendition.off('resized', this.resizedListener);
     if (this.rendition && this.contentClick) this.rendition.off('click', this.contentClick);
     if (this.rendition && this.keyboardNavigation)
       this.rendition.off('keydown', this.keyboardNavigation);
+    for (const view of [...this.activeViews.keys()]) {
+      this.disposeHighlightView(view);
+    }
+    this.resizingViews.clear();
+    this.pendingSelectionCancels.clear();
     this.rendition?.destroy();
     this.resizeObserver?.disconnect();
     this.resizeObserver = null;
@@ -1678,19 +1907,22 @@ export class ReaderSession {
     this.destroying = false;
     this.relocated = null;
     this.renderedListener = null;
+    this.removedListener = null;
     this.resizedListener = null;
     this.contentClick = null;
     this.keyboardNavigation = null;
     this.onLocation = null;
     this.onHighlightResolution = null;
     this.current = null;
+    this.userNavigationPending = false;
     this.userNavigationStartCfi = null;
+    this.userNavigationOrigin = 'navigation';
+    this.pendingLinkReturnTarget = null;
     this.appearance = null;
     this.themeCss = '';
     this.appliedThemeKey = null;
     this.paletteCache.clear();
     this.highlightStyleKey = null;
-    this.highlightCfis.clear();
     this.storedHighlights = [];
     this.reportedMissingHighlightIds.clear();
     this.reflowPending = false;
@@ -1711,20 +1943,333 @@ export class ReaderSession {
     this.book.destroy();
   }
 
-  private async prepareContents(contents: Contents): Promise<void> {
-    const readiness = this.getContentReadiness(contents);
-    try {
-      await this.harden(contents);
-      const frame = contents.window?.frameElement as HTMLElement | null | undefined;
-      if (
-        !this.rendition ||
-        (frame instanceof Node && this.viewportTarget?.isConnected && !frame.isConnected)
-      ) {
+  private cancelPendingSelections(): void {
+    for (const cancel of [...this.pendingSelectionCancels]) {
+      cancel();
+    }
+  }
+
+  private isContentsAlive(contents: Contents): boolean {
+    if (!this.rendition || this.unloadedContents.has(contents)) return false;
+    const frame =
+      (contents.window?.frameElement as Node | null | undefined) ??
+      this.contentsFrames.get(contents);
+    const container = this.bindEpubContainer(contents);
+    return !container || !frame || container.contains(frame);
+  }
+
+  private cleanupDetachedContents(): void {
+    for (const contents of [...this.trackedContents]) {
+      if (!this.isContentsAlive(contents)) {
+        this.cleanupContents(contents);
+      }
+    }
+  }
+
+  private isViewAlive(view: EpubHighlightView): boolean {
+    if (!this.rendition || !view.element || !view.contents || view.displayed === false) {
+      return false;
+    }
+    const container = this.bindEpubContainer(view.contents as unknown as Contents);
+    if (container && !container.contains(view.element)) return false;
+    const rendition = this.rendition as unknown as {
+      views?: () =>
+        | EpubHighlightView[]
+        | {
+            indexOf?: (item: EpubHighlightView) => number;
+            forEach?: (callback: (item: EpubHighlightView) => void) => void;
+          };
+    };
+    if (typeof rendition.views === 'function') {
+      const views = rendition.views();
+      if (Array.isArray(views)) return views.includes(view);
+      if (typeof views?.indexOf === 'function') return views.indexOf(view) !== -1;
+      if (typeof views?.forEach === 'function') {
+        let found = false;
+        views.forEach((item) => {
+          if (item === view) found = true;
+        });
+        return found;
+      }
+    }
+    return true;
+  }
+
+  private resolveViewSectionIndex(
+    view: EpubHighlightView,
+    section?: { index?: number },
+  ): number | null {
+    const index =
+      view.index ?? section?.index ?? view.section?.index ?? view.contents?.sectionIndex;
+    return typeof index === 'number' && Number.isFinite(index) ? index : null;
+  }
+
+  private registerHighlightView(
+    view: EpubHighlightView,
+    section?: { index?: number; href?: string },
+  ): ActiveHighlightViewState {
+    const sectionIndex = this.resolveViewSectionIndex(view, section);
+    const sectionHref = section?.href ?? view.section?.href ?? '';
+    const contents = (view.contents as unknown as Contents | undefined) ?? null;
+    if (contents) {
+      this.unloadedContents.delete(contents);
+      const frame = contents.window?.frameElement as Node | null | undefined;
+      if (frame) this.contentsFrames.set(contents, frame);
+    }
+    const existing = this.activeViews.get(view);
+    if (existing) {
+      if (sectionIndex !== null) existing.sectionIndex = sectionIndex;
+      if (sectionHref) existing.sectionHref = sectionHref;
+      if (contents) existing.contents = contents;
+      return existing;
+    }
+    const onResize =
+      typeof view.on === 'function'
+        ? () => {
+            if (this.resizingViews.has(view) || !this.isViewAlive(view)) return;
+            const currentState = this.activeViews.get(view);
+            if (currentState) this.syncViewHighlights(view, currentState, false);
+          }
+        : null;
+    const state: ActiveHighlightViewState = {
+      sectionIndex,
+      sectionHref,
+      candidateSignature: '',
+      overlay: null,
+      contents,
+      onResize,
+    };
+    this.activeViews.set(view, state);
+    if (onResize) view.on?.('resized', onResize);
+    return state;
+  }
+
+  private collectActiveViews(): void {
+    const rendition = this.rendition as unknown as {
+      views?: () =>
+        | EpubHighlightView[]
+        | { forEach?: (callback: (view: EpubHighlightView) => void) => void };
+    } | null;
+    const views = rendition?.views?.();
+    if (!views) return;
+    if (Array.isArray(views)) {
+      for (const view of views) {
+        if (view && this.isViewAlive(view)) this.registerHighlightView(view);
+      }
+      return;
+    }
+    views.forEach?.((view: EpubHighlightView) => {
+      if (view && this.isViewAlive(view)) this.registerHighlightView(view);
+    });
+  }
+
+  private handleViewRendered(
+    section: { index?: number; href?: string } | undefined,
+    view: EpubHighlightView | undefined,
+  ): void {
+    this.cleanupDetachedContents();
+    for (const existingView of [...this.activeViews.keys()]) {
+      if (existingView !== view && !this.isViewAlive(existingView)) {
+        this.disposeHighlightView(existingView);
+      }
+    }
+    if (!view || !this.isViewAlive(view)) return;
+    const state = this.registerHighlightView(view, section);
+    this.syncViewHighlights(view, state, true);
+  }
+
+  private syncActiveHighlights(checkResize: boolean): void {
+    this.collectActiveViews();
+    for (const [view, state] of [...this.activeViews.entries()]) {
+      if (!this.isViewAlive(view)) {
+        this.disposeHighlightView(view);
+        continue;
+      }
+      this.syncViewHighlights(view, state, checkResize);
+    }
+  }
+
+  private syncViewHighlights(
+    view: EpubHighlightView,
+    state: ActiveHighlightViewState,
+    checkResize: boolean,
+  ): void {
+    if (!view.element || !view.contents) {
+      state.overlay?.remove();
+      state.overlay = null;
+      state.candidateSignature = '';
+      return;
+    }
+    const candidates = this.getCandidateHighlightsForView(view, state);
+    if (candidates.length === 0) {
+      state.overlay?.remove();
+      state.overlay = null;
+      state.candidateSignature = '';
+      return;
+    }
+    if (checkResize && view.contents.resizeCheck) {
+      this.resizingViews.add(view);
+      try {
+        view.contents.resizeCheck();
+      } catch {
+        // Contents.resizeCheck can throw when a document is unloading or lacks Range layout metrics.
+      } finally {
+        this.resizingViews.delete(view);
+      }
+      if (!this.isViewAlive(view)) {
+        this.disposeHighlightView(view);
         return;
       }
+    }
+    const { resolvedCfis, repaired, newlyMissingIds } = this.resolveViewHighlightCfis(
+      view,
+      state,
+      candidates,
+    );
+    this.renderViewHighlights(view, state, resolvedCfis);
+    const appliedRepairs = repaired.filter((entry) => {
+      const current = this.storedHighlights.find((item) => item.id === entry.id);
+      return Boolean(
+        current && this.recordRepairedHighlight(entry.id, current.cfi, entry.cfi, entry.href),
+      );
+    });
+    state.candidateSignature = buildHighlightCandidateSignature(
+      this.getCandidateHighlightsForView(view, state),
+    );
+    if ((appliedRepairs.length > 0 || newlyMissingIds.length > 0) && this.onHighlightResolution) {
+      this.onHighlightResolution({ repaired: appliedRepairs, missingIds: newlyMissingIds });
+    }
+  }
+
+  private renderViewHighlights(
+    view: EpubHighlightView,
+    state: ActiveHighlightViewState,
+    cfis: readonly string[],
+  ): void {
+    const container = view.element;
+    const contents = view.contents;
+    if (!container || !contents) return;
+
+    const containerRect = container.getBoundingClientRect?.();
+    const iframeRect = view.iframe?.getBoundingClientRect?.();
+    const offsetLeft = iframeRect && containerRect ? iframeRect.left - containerRect.left : 0;
+    const offsetTop = iframeRect && containerRect ? iframeRect.top - containerRect.top : 0;
+    const overlayWidth = Math.max(
+      iframeRect?.width ?? 0,
+      view.iframe?.scrollWidth ?? 0,
+      container.scrollWidth ?? 0,
+      Number.parseFloat(view.iframe?.style.width ?? '') || 0,
+      Number.parseFloat(container.style.width ?? '') || 0,
+    );
+    const overlayHeight = Math.max(
+      iframeRect?.height ?? 0,
+      view.iframe?.scrollHeight ?? 0,
+      container.scrollHeight ?? 0,
+      Number.parseFloat(view.iframe?.style.height ?? '') || 0,
+      Number.parseFloat(container.style.height ?? '') || 0,
+    );
+    const scrollX = contents.window?.scrollX ?? 0;
+    const scrollY = contents.window?.scrollY ?? 0;
+
+    const marks: Array<{ cfi: string; rects: DOMRect[] }> = [];
+    for (const cfi of cfis) {
+      let range: Range | null | undefined;
+      try {
+        range = contents.range(cfi);
+      } catch {
+        continue;
+      }
+      if (!range) continue;
+      let rects: DOMRect[];
+      try {
+        rects = filterClientRects(Array.from(range.getClientRects()));
+      } catch {
+        continue;
+      }
+      if (rects.length > 0) {
+        marks.push({ cfi, rects });
+      }
+    }
+
+    if (marks.length === 0) {
+      state.overlay?.remove();
+      state.overlay = null;
+      return;
+    }
+
+    const doc = container.ownerDocument;
+    const overlay = state.overlay ?? doc.createElementNS(SVG_NS, 'svg');
+    overlay.classList.add('turnleaf-highlight-layer');
+    overlay.setAttribute('aria-hidden', 'true');
+    overlay.setAttribute('focusable', 'false');
+    overlay.setAttribute('pointer-events', 'none');
+    overlay.style.position = 'absolute';
+    overlay.style.top = `${offsetTop}px`;
+    overlay.style.left = `${offsetLeft}px`;
+    overlay.style.width = overlayWidth > 0 ? `${overlayWidth}px` : '100%';
+    overlay.style.height = overlayHeight > 0 ? `${overlayHeight}px` : '100%';
+    overlay.style.pointerEvents = 'none';
+    overlay.style.zIndex = '0';
+    if (view.iframe) {
+      view.iframe.style.position = 'relative';
+      view.iframe.style.zIndex = '1';
+      view.iframe.style.backgroundColor = 'transparent';
+    }
+
+    const highlightStyles = this.resolvePalette(this.appearance?.mode ?? 'light').highlight;
+    this.highlightStyleKey = JSON.stringify(highlightStyles);
+
+    const fragment = doc.createDocumentFragment();
+    for (const mark of marks) {
+      const group = doc.createElementNS(SVG_NS, 'g');
+      group.classList.add('turnleaf-highlight');
+      group.dataset.epubcfi = mark.cfi;
+      for (const [attr, attrValue] of Object.entries(highlightStyles)) {
+        group.setAttribute(attr, attrValue);
+      }
+      group.style.mixBlendMode = highlightStyles['mix-blend-mode'];
+      for (const rect of mark.rects) {
+        const node = doc.createElementNS(SVG_NS, 'rect');
+        node.setAttribute('x', String(rect.left + scrollX));
+        node.setAttribute('y', String(rect.top + scrollY));
+        node.setAttribute('width', String(rect.width));
+        node.setAttribute('height', String(rect.height));
+        group.appendChild(node);
+      }
+      fragment.appendChild(group);
+    }
+
+    overlay.replaceChildren(fragment);
+    if (overlay.parentNode !== container) {
+      container.appendChild(overlay);
+    }
+    state.overlay = overlay;
+  }
+
+  private disposeHighlightView(view: EpubHighlightView | undefined): void {
+    if (!view) return;
+    this.resizingViews.delete(view);
+    const state = this.activeViews.get(view);
+    if (state) {
+      if (state.onResize) view.off?.('resized', state.onResize);
+      state.overlay?.remove();
+      state.overlay = null;
+      this.activeViews.delete(view);
+      if (state.contents) this.cleanupContents(state.contents);
+    }
+    if (view.contents) this.cleanupContents(view.contents as unknown as Contents);
+  }
+
+  private async prepareContents(contents: Contents): Promise<void> {
+    const readiness = this.getContentReadiness(contents);
+    const frame = contents.window?.frameElement as Node | null | undefined;
+    if (frame) this.contentsFrames.set(contents, frame);
+    disableEpubSelectionListeners(contents as unknown as EpubRuntimeContents);
+    try {
+      await this.harden(contents);
+      if (!this.isContentsAlive(contents)) return;
       this.registerContentFocusAndLinks(contents);
       this.syncVisibleColumnLinks();
-      this.syncRenderedHighlights();
     } finally {
       readiness.resolve();
     }
@@ -2160,9 +2705,19 @@ export class ReaderSession {
 
   private expandStyledView(view: ExpandableView): void {
     if (!view.contents || view.displayed === false) return;
-    (view.contents as unknown as ExpandableContents).resizeCheck?.();
-    view.expand?.();
-    view.pane?.render?.();
+    const highlightView = view as unknown as EpubHighlightView;
+    this.resizingViews.add(highlightView);
+    try {
+      (view.contents as unknown as ExpandableContents).resizeCheck?.();
+      view.expand?.();
+      view.pane?.render?.();
+    } finally {
+      this.resizingViews.delete(highlightView);
+    }
+    const highlightState = this.activeViews.get(highlightView);
+    if (highlightState && this.isViewAlive(highlightView)) {
+      this.syncViewHighlights(highlightView, highlightState, false);
+    }
   }
 
   private expandActiveViews(rendition: Rendition): void {
@@ -2237,6 +2792,8 @@ export class ReaderSession {
   }
 
   private cleanupContents(contents: Contents): void {
+    this.unloadedContents.add(contents);
+    this.contentReadiness.get(contents)?.resolve();
     this.contentReadiness.delete(contents);
     const cleanups = this.contentCleanups.get(contents);
     if (cleanups) {
@@ -3532,6 +4089,7 @@ export class ReaderSession {
   }
 
   private beginLocationOperation(userNavigation: boolean): number {
+    this.cancelPendingSelections();
     this.locationGeneration += 1;
     this.standaloneAbortGeneration = null;
     this.cancelPendingInternalDisplays();
@@ -3551,6 +4109,7 @@ export class ReaderSession {
     if (!start) return;
     const previousAbort = this.activeDisplayAbort;
     this.activeDisplayAbort = null;
+    this.cancelPendingSelections();
     this.locationGeneration += 1;
     this.standaloneAbortGeneration = null;
     this.pendingAbortRestoreCfi = null;
@@ -3928,12 +4487,20 @@ export class ReaderSession {
     parsed: RuntimeParsedCfi | null,
     viewIndex: number,
     viewHref: string,
+    hasCfiClass = true,
   ): { matches: boolean; authoritative: boolean } {
     if (annotation.href) {
       const byHref = this.findSpineSectionByHref(annotation.href);
       if (!byHref) return { matches: false, authoritative: false };
-      const same = byHref.index === viewIndex || normalizeSpineHref(viewHref) === byHref.href;
+      const same =
+        byHref.index === viewIndex ||
+        (Boolean(viewHref) && normalizeSpineHref(viewHref) === byHref.href);
       return { matches: same, authoritative: same };
+    }
+    if (!hasCfiClass) {
+      const fallbackIndex = parseCfiSectionIndex(annotation.cfi);
+      const same = fallbackIndex !== null && fallbackIndex === viewIndex;
+      return { matches: same, authoritative: false };
     }
     if (!parsed) return { matches: false, authoritative: false };
     const targetSection = this.resolveSpineSectionForCfi(parsed);
@@ -4191,195 +4758,178 @@ export class ReaderSession {
     return true;
   }
 
-  private applyDesiredHighlightCfis(rendition: Rendition, desired: ReadonlySet<string>): void {
-    const palette = this.resolvePalette(this.appearance?.mode ?? 'light');
-    const highlightStyles = { ...palette.highlight };
-    const styleKey = JSON.stringify(highlightStyles);
-    const styleChanged = this.highlightStyleKey !== null && this.highlightStyleKey !== styleKey;
+  private getCandidateHighlightsForView(
+    view: EpubHighlightView,
+    state: ActiveHighlightViewState,
+  ): ViewHighlightCandidate[] {
+    if (state.sectionIndex === null || this.storedHighlights.length === 0) return [];
+    const CfiClass = getEpubCfiConstructor(this.rendition);
+    const hasCfiClass = CfiClass !== null;
+    const viewHref =
+      state.sectionHref ||
+      view.section?.href ||
+      (this.getSpine().sections[state.sectionIndex]?.href ?? '');
+    const candidates: ViewHighlightCandidate[] = [];
+    for (const annotation of this.storedHighlights) {
+      const parsed = CfiClass ? parseRuntimeCfi(annotation.cfi, CfiClass) : null;
+      const match = this.isHighlightCandidateForView(
+        annotation,
+        parsed,
+        state.sectionIndex,
+        viewHref,
+        hasCfiClass,
+      );
+      if (match.matches) {
+        candidates.push({ annotation, parsed, authoritative: match.authoritative });
+      }
+    }
+    return candidates;
+  }
 
-    for (const cfi of this.highlightCfis) {
-      if (!desired.has(cfi) || styleChanged) {
+  private resolveViewHighlightCfis(
+    view: EpubHighlightView,
+    state: ActiveHighlightViewState,
+    viewCandidates: readonly ViewHighlightCandidate[],
+  ): {
+    resolvedCfis: string[];
+    repaired: Array<{ id: string; cfi: string; href: string }>;
+    newlyMissingIds: string[];
+  } {
+    const contents = view.contents;
+    if (!contents?.document || state.sectionIndex === null || viewCandidates.length === 0) {
+      return { resolvedCfis: [], repaired: [], newlyMissingIds: [] };
+    }
+    const CfiClass = getEpubCfiConstructor(this.rendition);
+    if (!CfiClass) {
+      const seen = new Set<string>();
+      const resolvedCfis: string[] = [];
+      for (const { annotation } of viewCandidates) {
+        const cfi = annotation.cfi.trim();
+        if (!cfi || seen.has(cfi)) continue;
+        seen.add(cfi);
+        resolvedCfis.push(cfi);
+      }
+      return { resolvedCfis, repaired: [], newlyMissingIds: [] };
+    }
+
+    const viewIndex = state.sectionIndex;
+    const spineSection = this.getSpine().sections[viewIndex];
+    const viewHref = state.sectionHref || view.section?.href || (spineSection?.href ?? '');
+    const cfiBase = contents.cfiBase ?? view.section?.cfiBase ?? spineSection?.cfiBase;
+    const renderedView: RenderedEpubView = {
+      index: viewIndex,
+      ...(view.displayed !== undefined ? { displayed: view.displayed } : {}),
+      section:
+        cfiBase !== undefined
+          ? { index: viewIndex, href: viewHref, cfiBase }
+          : { index: viewIndex, href: viewHref },
+      contents,
+    };
+
+    const claimedSpans: ClaimedTextSpan[] = [];
+    let cachedMap: DocumentTextMap | null = null;
+    const getTextMap = (): DocumentTextMap => {
+      if (!cachedMap) cachedMap = buildDocumentTextMap(contents.document);
+      return cachedMap;
+    };
+
+    const directResolved = new Map<ReaderHighlightInput, { cfi: string; repaired: boolean }>();
+    for (const { annotation, parsed } of viewCandidates) {
+      if (!parsed) continue;
+      const targetSection = this.resolveSpineSectionForCfi(parsed, annotation.href);
+      if (!targetSection || targetSection.index !== viewIndex) continue;
+      const validated = validateHighlightRangeInDocument(
+        contents.document,
+        parsed,
+        annotation,
+        cfiBase,
+        viewIndex,
+        CfiClass,
+      );
+      if (!validated) continue;
+      if (this.isRangeUsableOnView(renderedView, validated.cfi)) {
+        directResolved.set(annotation, { cfi: validated.cfi, repaired: validated.repaired });
+        recordRangeInTextMap(getTextMap(), validated.range, claimedSpans);
+      } else if (typeof contents.cfiFromRange === 'function') {
         try {
-          this.removeHighlightAnnotation(rendition, cfi);
+          const regenerated = contents.cfiFromRange(validated.range);
+          if (this.isRangeUsableOnView(renderedView, regenerated)) {
+            directResolved.set(annotation, {
+              cfi: regenerated,
+              repaired: validated.repaired && regenerated !== annotation.cfi,
+            });
+            recordRangeInTextMap(getTextMap(), validated.range, claimedSpans);
+          }
         } catch {
-          // Ignore removal errors on destroyed views.
+          // Fall back to excerpt search below.
         }
       }
     }
 
-    const applied = new Set<string>();
-    for (const cfi of desired) {
-      if (!styleChanged && this.highlightCfis.has(cfi)) {
-        applied.add(cfi);
-        continue;
-      }
-      try {
-        rendition.annotations.highlight(cfi, {}, undefined, 'turnleaf-highlight', highlightStyles);
-        applied.add(cfi);
-      } catch {
-        // A saved CFI can stop matching after an EPUB is replaced or changed.
-      }
-    }
-    this.highlightCfis = applied;
-    this.highlightStyleKey = applied.size > 0 ? styleKey : null;
-    this.syncHighlightUnderlayStacking();
-  }
-
-  private syncRenderedHighlights(): void {
-    const rendition = this.rendition;
-    if (!rendition) return;
-
-    if (typeof (rendition as unknown as { views?: unknown }).views !== 'function') {
-      this.applyDesiredHighlightCfis(
-        rendition,
-        new Set(this.storedHighlights.map((annotation) => annotation.cfi)),
+    const brokenExcerptCounts = new Map<string, number>();
+    for (const { annotation } of viewCandidates) {
+      if (directResolved.has(annotation) || !annotation.excerpt) continue;
+      const normalizedExcerpt = normalizeWhitespace(annotation.excerpt);
+      if (!normalizedExcerpt) continue;
+      brokenExcerptCounts.set(
+        normalizedExcerpt,
+        (brokenExcerptCounts.get(normalizedExcerpt) ?? 0) + 1,
       );
-      return;
     }
 
-    const renderedViews = this.getRenderedViews();
-    if (renderedViews.length === 0) return;
-
-    const CfiClass = getEpubCfiConstructor(rendition);
     const desired = new Set<string>();
     const repaired: Array<{ id: string; cfi: string; href: string }> = [];
     const newlyMissingIds: string[] = [];
 
-    for (const view of renderedViews) {
-      const contents = view.contents;
-      if (!contents?.document) continue;
-      const viewHref = view.section?.href ?? this.getSpine().sections[view.index]?.href ?? '';
-      const cfiBase = contents.cfiBase ?? view.section?.cfiBase;
-      const claimedSpans: ClaimedTextSpan[] = [];
-      let cachedMap: DocumentTextMap | null = null;
-      const getTextMap = (): DocumentTextMap => {
-        if (!cachedMap) cachedMap = buildDocumentTextMap(contents.document);
-        return cachedMap;
-      };
-
-      const viewCandidates: Array<{
-        annotation: ReaderHighlightInput;
-        parsed: RuntimeParsedCfi | null;
-        authoritative: boolean;
-      }> = [];
-      for (const annotation of this.storedHighlights) {
-        const parsed = CfiClass ? parseRuntimeCfi(annotation.cfi, CfiClass) : null;
-        const candidate = this.isHighlightCandidateForView(
-          annotation,
-          parsed,
-          view.index,
-          viewHref,
-        );
-        if (candidate.matches) {
-          viewCandidates.push({ annotation, parsed, authoritative: candidate.authoritative });
-        }
-      }
-
-      const directResolved = new Map<ReaderHighlightInput, { cfi: string; repaired: boolean }>();
-      for (const { annotation, parsed } of viewCandidates) {
-        if (!parsed || !CfiClass) continue;
-        const targetSection = this.resolveSpineSectionForCfi(parsed, annotation.href);
-        if (!targetSection || targetSection.index !== view.index) continue;
-        const validated = validateHighlightRangeInDocument(
-          contents.document,
-          parsed,
-          annotation,
-          cfiBase,
-          view.index,
-          CfiClass,
-        );
-        if (!validated) continue;
-        if (this.isRangeUsableOnView(view, validated.cfi)) {
-          directResolved.set(annotation, { cfi: validated.cfi, repaired: validated.repaired });
-          recordRangeInTextMap(getTextMap(), validated.range, claimedSpans);
-        } else if (typeof contents.cfiFromRange === 'function') {
+    for (const { annotation, authoritative } of viewCandidates) {
+      let resolvedCfi: string | null = null;
+      let wasRepaired = false;
+      const direct = directResolved.get(annotation);
+      if (direct) {
+        resolvedCfi = direct.cfi;
+        wasRepaired = direct.repaired;
+      } else if (annotation.excerpt && typeof contents.cfiFromRange === 'function') {
+        const normalizedExcerpt = normalizeWhitespace(annotation.excerpt);
+        const matched = findExcerptMatchInDocument(contents.document, annotation.excerpt, {
+          prefix: annotation.prefix,
+          suffix: annotation.suffix,
+          textMap: getTextMap(),
+          claimedSpans,
+          competingBrokenCount: brokenExcerptCounts.get(normalizedExcerpt) ?? 1,
+          requireUnambiguous: true,
+        });
+        if (matched) {
           try {
-            const regenerated = contents.cfiFromRange(validated.range);
-            if (this.isRangeUsableOnView(view, regenerated)) {
-              directResolved.set(annotation, {
-                cfi: regenerated,
-                repaired: validated.repaired && regenerated !== annotation.cfi,
-              });
-              recordRangeInTextMap(getTextMap(), validated.range, claimedSpans);
+            const freshCfi = contents.cfiFromRange(matched.range);
+            if (!desired.has(freshCfi) && this.isRangeUsableOnView(renderedView, freshCfi)) {
+              resolvedCfi = freshCfi;
+              wasRepaired =
+                annotation.excerpt.length < MAX_STORED_EXCERPT_LENGTH &&
+                (freshCfi !== annotation.cfi || annotation.href !== viewHref);
             }
           } catch {
-            // Fall back to excerpt search below.
+            resolvedCfi = null;
           }
         }
       }
 
-      const brokenExcerptCounts = new Map<string, number>();
-      for (const { annotation } of viewCandidates) {
-        if (directResolved.has(annotation) || !annotation.excerpt) continue;
-        const normalizedExcerpt = normalizeWhitespace(annotation.excerpt);
-        if (!normalizedExcerpt) continue;
-        brokenExcerptCounts.set(
-          normalizedExcerpt,
-          (brokenExcerptCounts.get(normalizedExcerpt) ?? 0) + 1,
-        );
-      }
-
-      for (const { annotation, authoritative } of viewCandidates) {
-        let resolvedCfi: string | null = null;
-        let wasRepaired = false;
-        const direct = directResolved.get(annotation);
-        if (direct) {
-          resolvedCfi = direct.cfi;
-          wasRepaired = direct.repaired;
-        } else if (annotation.excerpt && typeof contents.cfiFromRange === 'function') {
-          const normalizedExcerpt = normalizeWhitespace(annotation.excerpt);
-          const matched = findExcerptMatchInDocument(contents.document, annotation.excerpt, {
-            prefix: annotation.prefix,
-            suffix: annotation.suffix,
-            textMap: getTextMap(),
-            claimedSpans,
-            competingBrokenCount: brokenExcerptCounts.get(normalizedExcerpt) ?? 1,
-            requireUnambiguous: true,
-          });
-          if (matched) {
-            try {
-              const freshCfi = contents.cfiFromRange(matched.range);
-              if (!desired.has(freshCfi) && this.isRangeUsableOnView(view, freshCfi)) {
-                resolvedCfi = freshCfi;
-                wasRepaired =
-                  annotation.excerpt.length < MAX_STORED_EXCERPT_LENGTH &&
-                  (freshCfi !== annotation.cfi || annotation.href !== viewHref);
-              }
-            } catch {
-              resolvedCfi = null;
-            }
-          }
+      if (resolvedCfi) {
+        desired.add(resolvedCfi);
+        if (annotation.id) this.reportedMissingHighlightIds.delete(annotation.id);
+        if (wasRepaired && annotation.id && viewHref) {
+          repaired.push({ id: annotation.id, cfi: resolvedCfi, href: viewHref });
         }
-
-        if (resolvedCfi) {
-          desired.add(resolvedCfi);
-          if (annotation.id) this.reportedMissingHighlightIds.delete(annotation.id);
-          if (wasRepaired && annotation.id && viewHref) {
-            repaired.push({ id: annotation.id, cfi: resolvedCfi, href: viewHref });
-          }
-        } else if (
-          authoritative &&
-          annotation.id &&
-          !this.reportedMissingHighlightIds.has(annotation.id)
-        ) {
-          this.reportedMissingHighlightIds.add(annotation.id);
-          newlyMissingIds.push(annotation.id);
-        }
+      } else if (
+        authoritative &&
+        annotation.id &&
+        !this.reportedMissingHighlightIds.has(annotation.id)
+      ) {
+        this.reportedMissingHighlightIds.add(annotation.id);
+        newlyMissingIds.push(annotation.id);
       }
     }
 
-    this.applyDesiredHighlightCfis(rendition, desired);
-
-    const appliedRepairs = repaired.filter((entry) => {
-      const current = this.storedHighlights.find((item) => item.id === entry.id);
-      return Boolean(
-        current && this.recordRepairedHighlight(entry.id, current.cfi, entry.cfi, entry.href),
-      );
-    });
-
-    if ((appliedRepairs.length > 0 || newlyMissingIds.length > 0) && this.onHighlightResolution) {
-      this.onHighlightResolution({ repaired: appliedRepairs, missingIds: newlyMissingIds });
-    }
+    return { resolvedCfis: [...desired], repaired, newlyMissingIds };
   }
 
   private buildThemeCss(value: Appearance, palette: ResolvedReaderPalette): string {
@@ -4534,21 +5084,6 @@ export class ReaderSession {
     });
     this.paletteCache.set(cacheKey, resolved);
     return resolved;
-  }
-
-  private removeHighlightAnnotation(rendition: Rendition, cfi: string): void {
-    rendition.annotations.remove(cfi, 'highlight');
-    const store = rendition.annotations as typeof rendition.annotations & {
-      _annotationsBySectionIndex?: Record<string, string[]>;
-    };
-    if (!store._annotationsBySectionIndex) return;
-    const hash = encodeURI(`${cfi}highlight`);
-    for (const key of Object.keys(store._annotationsBySectionIndex)) {
-      const existing = store._annotationsBySectionIndex[key];
-      if (existing) {
-        store._annotationsBySectionIndex[key] = existing.filter((entry) => entry !== hash);
-      }
-    }
   }
 
   private syncHighlightUnderlayStacking(): void {
