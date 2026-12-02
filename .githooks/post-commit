@@ -5,7 +5,7 @@ ROOT="$(git rev-parse --show-toplevel)"
 SUBJECT="$(git -C "$ROOT" log -1 --format=%s HEAD)"
 
 case "$SUBJECT" in
-  ""|Merge\ *)
+  ""|Merge\ *|"chore(release):"*)
     exit 0
     ;;
 esac
