@@ -1,4 +1,5 @@
 <script lang="ts">
+  import LanguageSelect from './lib/components/LanguageSelect.svelte';
   import { App } from '@capacitor/app';
   import { Capacitor } from '@capacitor/core';
   import { Network, type ConnectionStatus } from '@capacitor/network';
@@ -14,6 +15,7 @@
     isReleaseDismissed,
     type ReleaseBanner,
   } from './lib/github/releases';
+  import * as database from './lib/database/database';
   import {
     getBooks,
     getPreferences,
@@ -25,11 +27,16 @@
   } from './lib/database/database';
   import {
     clearBootLocaleCache,
+    getLocalePreference,
     getResolvedLocale,
     initLocale,
     LOCALE_PREFERENCE_KEY,
+    normalizeLocalePreference,
+    refreshSystemLocale,
+    setLocalePreference,
     syncDocumentLang,
     t,
+    type MessageKey,
   } from './lib/i18n/index.svelte';
   import {
     cleanupPendingNamespaceFiles,
@@ -123,7 +130,7 @@
 
   let server = $state<ServerConfig | null>(null);
   let booting = $state(Capacitor.isNativePlatform());
-  let startupError = $state('');
+  let startupError = $state<MessageKey | null>(null);
   let repairing = $state(false);
   let autoFocusOnboarding = $state(false);
   let apiKey = $state<string | null>(null);
@@ -163,7 +170,7 @@
     const generation = ++loadGeneration;
     disposeActiveNetworkHandoff();
     booting = true;
-    startupError = '';
+    startupError = null;
     server = null;
     apiKey = null;
     staleCredentialRefs = [];
@@ -333,7 +340,7 @@
             endpoint: 'local/credentials',
             detail: 'credential-read-failed',
           });
-          startupError = t('app.error.credentialReadFailed');
+          startupError = 'app.error.credentialReadFailed';
         } else if (loadedKey) {
           handedOffToLibrary = true;
           startupLibrary = {
@@ -353,7 +360,7 @@
         endpoint: 'local/database',
         detail: 'database-open-failed',
       });
-      startupError = t('app.error.databaseOpenFailed');
+      startupError = 'app.error.databaseOpenFailed';
     } finally {
       if (!handedOffToLibrary || destroyed || !mounted || generation !== loadGeneration) {
         networkHandoff.dispose();
@@ -382,9 +389,14 @@
       })
       .catch(() => {});
 
+    const onLanguageChange = (): void => {
+      if (!destroyed && !booting && !repairing) void refreshSystemLocale();
+    };
+    window.addEventListener('languagechange', onLanguageChange);
     void hydrateDiagnostics();
     void loadLocalData();
     return () => {
+      window.removeEventListener('languagechange', onLanguageChange);
       mounted = false;
       destroyed = true;
       releaseCheckRevision += 1;
@@ -416,7 +428,7 @@
         endpoint: 'local/database',
         detail: 'database-reset-failed',
       });
-      startupError = t('app.error.databaseResetFailed');
+      startupError = 'app.error.databaseResetFailed';
       return;
     } finally {
       repairing = false;
@@ -512,6 +524,23 @@
       `turnleaf v${rawVersion}`,
     ];
     return redundantTitles.includes(normalizedTitle) ? null : trimmed;
+  }
+
+  let startupLocaleSwitchSequence = 0;
+
+  async function updateStartupLocale(event: Event): Promise<void> {
+    const select = event.currentTarget as HTMLSelectElement;
+    const requestId = ++startupLocaleSwitchSequence;
+    const next = normalizeLocalePreference(select.value);
+    const applied = await setLocalePreference(next);
+    if (requestId !== startupLocaleSwitchSequence || destroyed || !mounted) return;
+    if (!applied) {
+      select.value = getLocalePreference();
+      return;
+    }
+    if (server && 'setPreference' in database && typeof database.setPreference === 'function') {
+      await database.setPreference(LOCALE_PREFERENCE_KEY, next).catch(() => {});
+    }
   }
 
   $effect(() => {
@@ -649,7 +678,13 @@
       <main class="px-4 pb-6 pt-[max(1.5rem,env(safe-area-inset-top))]">
         <div class="alert preset-tonal-error mx-auto flex max-w-lg flex-col gap-3">
           <h1 class="break-words font-serif text-xl">{t('app.startupErrorTitle')}</h1>
-          <p class="break-words" role="alert">{startupError}</p>
+          <div class="max-w-xs">
+            <LanguageSelect
+              id="startup-language"
+              onchange={(event) => void updateStartupLocale(event)}
+            />
+          </div>
+          <p class="break-words" role="alert">{t(startupError)}</p>
           <div class="flex flex-wrap gap-2">
             <button
               class="btn btn-sm btn-multiline min-h-11 preset-filled-error-500 !text-sm"
@@ -663,7 +698,7 @@
               <button
                 class="btn btn-sm btn-multiline min-h-11 preset-tonal-surface !text-sm"
                 type="button"
-                onclick={() => (startupError = '')}
+                onclick={() => (startupError = null)}
               >
                 {t('app.enterAuthKey')}
               </button>

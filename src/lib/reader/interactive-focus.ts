@@ -1,5 +1,6 @@
 export const INTERACTIVE_READER_TARGET_SELECTOR = [
   'a',
+  'area[href]',
   'button',
   'input',
   'select',

@@ -1,5 +1,6 @@
 const INTERACTIVE_STAGE_TARGET_SELECTOR = [
   'a',
+  'area[href]',
   'button',
   'input',
   'select',
