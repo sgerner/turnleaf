@@ -5,6 +5,7 @@
 - fix(reader): match mid-page CFI ranges and section hrefs in pending relocations
 - fix: bind reader relocations per operation and guard offline sync dispatch
 - feat: add one-tap reader corner bookmark toggle, visible CFI range matching across reflows, and jump-only location history
+- Guard destructive reading actions with confirmation dialogs
 - perf(library): decouple virtualized resize observers and preserve card heights across width updates
 - test(reader): consolidate resize tests and share session mock harnesses
 - refactor: consolidate reader scroll locking and display helpers

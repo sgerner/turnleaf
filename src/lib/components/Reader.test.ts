@@ -1234,6 +1234,13 @@ describe('Reader mount lifecycle and TOC accessibility', () => {
 
     toggleBookmarkButton!.click();
     flushSync();
+
+    const confirmDeleteButton = [
+      ...target.querySelectorAll<HTMLButtonElement>('[role="alertdialog"] button'),
+    ].find((button) => button.textContent?.trim() === 'Delete bookmark');
+    expect(confirmDeleteButton).toBeDefined();
+    confirmDeleteButton!.click();
+    flushSync();
     expect(toggleBookmarkButton?.textContent).toContain('Bookmark this page');
 
     await vi.waitFor(() => {
@@ -1414,8 +1421,15 @@ describe('Reader mount lifecycle and TOC accessibility', () => {
     );
     expect(setPreferencesMock).not.toHaveBeenCalled();
 
-    // Deleting a bookmark clears the limit message and frees a slot.
+    // Deleting a bookmark clears the limit message once confirmed and frees a slot.
     target.querySelector<HTMLButtonElement>('[aria-label="Delete Bookmark 1"]')?.click();
+    flushSync();
+    expect(target.querySelector('#reader-bookmarks [role="alert"]')).not.toBeNull();
+    const confirmDeleteBookmarkButton = [
+      ...target.querySelectorAll<HTMLButtonElement>('[role="alertdialog"] button'),
+    ].find((button) => button.textContent?.trim() === 'Delete bookmark');
+    expect(confirmDeleteBookmarkButton).toBeDefined();
+    confirmDeleteBookmarkButton!.click();
     flushSync();
     expect(target.querySelector('#reader-bookmarks [role="alert"]')).toBeNull();
 
@@ -1527,6 +1541,12 @@ describe('Reader mount lifecycle and TOC accessibility', () => {
     target
       .querySelector<HTMLButtonElement>('[aria-label="Delete highlight Saved quote 2"]')
       ?.click();
+    flushSync();
+    const confirmDeleteHighlightButton = [
+      ...target.querySelectorAll<HTMLButtonElement>('[role="alertdialog"] button'),
+    ].find((button) => button.textContent?.trim() === 'Delete highlight');
+    expect(confirmDeleteHighlightButton).toBeDefined();
+    confirmDeleteHighlightButton!.click();
     flushSync();
 
     sessionState.callbacks!.onSelection?.({
@@ -2185,23 +2205,23 @@ describe('Reader viewport bookmarks and jump history', () => {
           'readerBookmarks:book-reflow',
           JSON.stringify([
             {
-              id: 'epubcfi(/6/4!/4/4/1:10)',
+              id: 'epubcfi(/6/4!/4/4/1:10)|chapter-2.xhtml',
               cfi: 'epubcfi(/6/4!/4/4/1:10)',
               href: 'chapter-2.xhtml',
               percentage: 0.22,
-              label: 'First saved line',
+              label: '22% · chapter-2.xhtml',
               savedAt: '2026-04-01T10:00:00.000Z',
             },
             {
-              id: 'epubcfi(/6/4!/4/8/1:5)',
+              id: 'epubcfi(/6/4!/4/8/1:5)|chapter-2.xhtml',
               cfi: 'epubcfi(/6/4!/4/8/1:5)',
               href: 'chapter-2.xhtml',
               percentage: 0.24,
-              label: 'Second saved line',
+              label: '24% · chapter-2.xhtml',
               savedAt: '2026-04-01T10:01:00.000Z',
             },
             {
-              id: 'epubcfi(/6/6!/4/2/1:0)',
+              id: 'epubcfi(/6/6!/4/2/1:0)|chapter-3.xhtml',
               cfi: 'epubcfi(/6/6!/4/2/1:0)',
               href: 'chapter-3.xhtml',
               percentage: 0.55,
@@ -2256,6 +2276,45 @@ describe('Reader viewport bookmarks and jump history', () => {
           cfi: 'epubcfi(/6/6!/4/2/1:0)',
         }),
       ]);
+    });
+
+    // Navigating to chapter 3 where a custom-labeled bookmark falls inside the reflowed page range
+    // guards fullscreen corner removal with ConfirmDialog and restores focus to the corner button.
+    sessionHandlers.onLocation?.(
+      makeReaderLocation({
+        cfi: 'epubcfi(/6/6!/4/1/1:0)',
+        endCfi: 'epubcfi(/6/6!/4/6/1:20)',
+        href: 'chapter-3.xhtml',
+        percentage: 0.55,
+        spineIndex: 2,
+      }),
+      'jump',
+    );
+    flushSync();
+    expect(cornerButton?.getAttribute('aria-pressed')).toBe('true');
+
+    cornerButton?.focus();
+    cornerButton?.click();
+    flushSync();
+    await tick();
+
+    const dialog = target.querySelector<HTMLElement>('[role="alertdialog"]');
+    expect(dialog).not.toBeNull();
+    expect(dialog?.textContent).toContain('Later chapter');
+    const confirmButton = [
+      ...target.querySelectorAll<HTMLButtonElement>('[role="alertdialog"] button'),
+    ].find((button) => button.textContent?.trim() === 'Delete bookmark');
+    expect(confirmButton).toBeDefined();
+    confirmButton?.click();
+    flushSync();
+    await tick();
+
+    expect(target.querySelector('[role="alertdialog"]')).toBeNull();
+    expect(target.querySelector('.reader-overlay')).toBeNull();
+    expect(cornerButton?.getAttribute('aria-pressed')).toBe('false');
+    expect(document.activeElement).toBe(cornerButton);
+    await vi.waitFor(() => {
+      expect(latestSavedJson<unknown[]>('readerBookmarks:book-reflow')).toEqual([]);
     });
   });
 
