@@ -6,6 +6,14 @@
 - fix(sync): require readable book and fence chapter-zero bootstrap
 - Harden Kavita progress sync across clear/reset and cross-device edge cases
 - Align EPUB reading progress sync with Kavita's zero-based ProgressDto contract and guard queued progress across storage resets
+- refactor(ci): simplify iOS lockfile change detection
+- chore: remove shadowed color-scheme and vintage CSS rules
+- refactor: remove dead column helper and observer field
+- refactor(themes): extract shared color module and theme CSS test helper
+- test: remove obsolete Svelte shims in virtualization tests
+- refactor(i18n): remove dead locale keys and test bulk download removal
+- refactor: prune dead exports and state in iOS scripts
+- refactor(ios): migrate deprecated Swift and MediaPlayer APIs
 - feat: add sortable chapter notes and structured Markdown exports
 - fix: retain supported EPUB styles through sanitization
 - fix: use per-book Kavita covers and refresh their cached revisions
