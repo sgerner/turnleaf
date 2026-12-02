@@ -4,6 +4,8 @@
 
 - fix(ci): exclude raw screenshots from diagnostic uploads and gate attached-device capture
 - fix: queue sync retries and upload Android failure snapshots
+- feat: add incremental search match stepping, page highlights, and progressive result streaming
+- fix(reader): retry resize-aborted displays and guard sheet navigation
 - fix: normalize light publisher surfaces and clamp contrast
 - fix: anchor virtualized library rows and synchronize window updates
 - Guard destructive reading actions with confirmation dialogs
