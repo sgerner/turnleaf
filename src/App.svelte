@@ -81,6 +81,7 @@
   let uiMode = $state<UiMode>(untrack(() => initialMode ?? bootAppearance.mode));
   let readerOpen = $state(false);
   let releaseBanner = $state<ReleaseBanner | null>(null);
+  let releaseBannerManual = $state(false);
   let stageOverlayActive = $state(false);
   let mounted = true;
   let releaseCheckRevision = 0;
@@ -108,7 +109,11 @@
     try {
       const [saved, preferences] = await Promise.all([getServer(), preferencesPromise]);
       const savedDismissedRelease = preferences.get(dismissedReleasePreferenceKey);
-      if (savedDismissedRelease && !dismissedReleaseVersion) {
+      if (
+        checkRevision === releaseCheckRevision &&
+        savedDismissedRelease &&
+        !dismissedReleaseVersion
+      ) {
         dismissedReleaseVersion = savedDismissedRelease;
       }
       initLocale(preferences.get(LOCALE_PREFERENCE_KEY));
@@ -166,6 +171,7 @@
       .catch(() => {});
     return () => {
       mounted = false;
+      releaseCheckRevision += 1;
     };
   });
 
@@ -181,8 +187,10 @@
     repairing = true;
     try {
       await resetLocalDatabase();
+      releaseCheckRevision += 1;
       dismissedReleaseVersion = null;
       releaseBanner = null;
+      releaseBannerManual = false;
       await clearDiagnostics();
       await loadLocalData();
     } catch {
@@ -198,41 +206,66 @@
     }
   }
 
+  async function canCheckForAndroidRelease(): Promise<boolean> {
+    if (Capacitor.getPlatform() !== 'android') return false;
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) return false;
+    const status = await Network.getStatus().catch(() => null);
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) return false;
+    return status?.connected === true;
+  }
+
   async function checkForRelease(
     preferencesPromise: Promise<Map<string, string>>,
     checkRevision: number,
   ): Promise<void> {
-    if (Capacitor.getPlatform() !== 'android') return;
-    if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
-    const status = await Network.getStatus().catch(() => null);
-    if (
-      !mounted ||
-      checkRevision !== releaseCheckRevision ||
-      status?.connected !== true ||
-      (typeof navigator !== 'undefined' && navigator.onLine === false)
-    ) {
-      return;
-    }
+    if (!(await canCheckForAndroidRelease())) return;
+    if (!mounted || checkRevision !== releaseCheckRevision) return;
     const [latest, savedPreferences] = await Promise.all([
       fetchLatestGithubRelease(__APP_VERSION__),
       preferencesPromise.catch(() => null),
     ]);
-    if (!mounted || checkRevision !== releaseCheckRevision || !latest) return;
-    const savedDismissed = savedPreferences?.get(dismissedReleasePreferenceKey) ?? null;
+    if (!mounted || checkRevision !== releaseCheckRevision) return;
+    if (!latest) {
+      releaseBanner = null;
+      releaseBannerManual = false;
+      return;
+    }
+    if (!(await canCheckForAndroidRelease())) return;
+    if (!mounted || checkRevision !== releaseCheckRevision) return;
+    const savedDismissed = savedPreferences?.get(dismissedReleasePreferenceKey) || null;
     if (savedDismissed && !dismissedReleaseVersion) {
       dismissedReleaseVersion = savedDismissed;
     }
     if (isReleaseDismissed(latest.version, dismissedReleaseVersion ?? savedDismissed)) {
+      releaseBanner = null;
+      releaseBannerManual = false;
       return;
     }
+    releaseBannerManual = false;
     releaseBanner = latest;
+  }
+
+  async function checkForReleaseManual(): Promise<ReleaseBanner | null> {
+    const checkRevision = ++releaseCheckRevision;
+    if (!(await canCheckForAndroidRelease())) return null;
+    if (!mounted || checkRevision !== releaseCheckRevision) return null;
+    dismissedReleaseVersion = null;
+    const latest = await fetchLatestGithubRelease(__APP_VERSION__);
+    if (!mounted || checkRevision !== releaseCheckRevision) return null;
+    if (!(await canCheckForAndroidRelease())) return null;
+    if (!mounted || checkRevision !== releaseCheckRevision) return null;
+    releaseBannerManual = Boolean(latest);
+    releaseBanner = latest;
+    return latest;
   }
 
   function dismissReleaseBanner(): void {
     if (!releaseBanner) return;
     const version = releaseBanner.version;
+    releaseCheckRevision += 1;
     dismissedReleaseVersion = version;
     releaseBanner = null;
+    releaseBannerManual = false;
     void setPreference(dismissedReleasePreferenceKey, version).catch(() => undefined);
   }
 
@@ -293,7 +326,9 @@
                 ? ` · ${bannerTitle}`
                 : ''}
             </p>
-            <p class="text-sm text-surface-700-300">{t('app.updateFoundAtStartup')}</p>
+            <p class="text-sm text-surface-700-300">
+              {releaseBannerManual ? t('app.updateFoundManual') : t('app.updateFoundAtStartup')}
+            </p>
           </div>
           <div class="flex flex-wrap items-center gap-2">
             {#if releaseBanner.downloadUrl}
@@ -356,6 +391,7 @@
         }}
         onOverlayActiveChange={(active) => (stageOverlayActive = active)}
         registerBackHandler={backStack.register}
+        onCheckForUpdates={checkForReleaseManual}
       />
     {:else if startupError}
       <main class="px-4 pb-6 pt-[max(1.5rem,env(safe-area-inset-top))]">
@@ -424,52 +460,40 @@
     background:
       radial-gradient(
         circle at 18% 16%,
-        color-mix(in oklab, var(--color-primary-300-700) 42%, var(--color-surface-50-950) 58%),
+        color-mix(in oklab, var(--color-primary-300) 16%, var(--color-root-bg-light) 84%),
         transparent 44%
       ),
       radial-gradient(
         circle at 82% 18%,
-        color-mix(in oklab, var(--color-secondary-300-700) 34%, var(--color-surface-50-950) 66%),
+        color-mix(in oklab, var(--color-secondary-300) 14%, var(--color-root-bg-light) 86%),
         transparent 42%
       ),
       radial-gradient(
         circle at 52% 80%,
-        color-mix(in oklab, var(--color-tertiary-300-700) 38%, var(--color-surface-50-950) 62%),
+        color-mix(in oklab, var(--color-tertiary-300) 14%, var(--color-root-bg-light) 86%),
         transparent 46%
       ),
-      linear-gradient(
-        180deg,
-        color-mix(in oklab, var(--color-surface-100-900) 30%, transparent),
-        transparent 30%,
-        transparent 70%,
-        color-mix(in oklab, var(--color-surface-50-950) 20%, transparent)
-      );
+      var(--color-root-bg-light);
   }
 
   :global([data-mode='dark']) .app-shell {
     background:
       radial-gradient(
         circle at 18% 16%,
-        color-mix(in oklab, var(--color-primary-300-700) 74%, var(--color-surface-950) 26%),
+        color-mix(in oklab, var(--color-primary-700) 16%, var(--color-root-bg-dark) 84%),
         transparent 38%
       ),
       radial-gradient(
         circle at 82% 18%,
-        color-mix(in oklab, var(--color-secondary-300-700) 64%, var(--color-surface-950) 36%),
+        color-mix(in oklab, var(--color-secondary-700) 14%, var(--color-root-bg-dark) 86%),
         transparent 36%
       ),
       radial-gradient(
         circle at 52% 80%,
-        color-mix(in oklab, var(--color-tertiary-300-700) 70%, var(--color-surface-950) 30%),
+        color-mix(in oklab, var(--color-tertiary-700) 14%, var(--color-root-bg-dark) 86%),
         transparent 40%
       ),
-      linear-gradient(
-        180deg,
-        color-mix(in oklab, var(--color-surface-50-950) 72%, transparent),
-        transparent 28%,
-        transparent 66%,
-        color-mix(in oklab, var(--color-surface-50-950) 46%, transparent)
-      );
+      var(--color-root-bg-dark);
   }
 
   .app-ambient {
@@ -483,7 +507,7 @@
   .orb {
     position: absolute;
     border-radius: 9999px;
-    opacity: 0.66;
+    opacity: 0.45;
   }
 
   .orb-primary {
@@ -493,7 +517,7 @@
     top: 12vh;
     background: radial-gradient(
       circle at 32% 30%,
-      color-mix(in oklab, var(--color-primary-300-700) 58%, var(--color-surface-50-950) 42%),
+      color-mix(in oklab, var(--color-primary-300) 20%, var(--color-root-bg-light) 80%),
       transparent 66%
     );
   }
@@ -505,7 +529,7 @@
     top: 20vh;
     background: radial-gradient(
       circle at 38% 34%,
-      color-mix(in oklab, var(--color-secondary-300-700) 46%, var(--color-surface-50-950) 54%),
+      color-mix(in oklab, var(--color-secondary-300) 18%, var(--color-root-bg-light) 82%),
       transparent 68%
     );
   }
@@ -517,7 +541,7 @@
     bottom: 10vh;
     background: radial-gradient(
       circle at 36% 34%,
-      color-mix(in oklab, var(--color-tertiary-300-700) 52%, var(--color-surface-50-950) 48%),
+      color-mix(in oklab, var(--color-tertiary-300) 18%, var(--color-root-bg-light) 82%),
       transparent 68%
     );
   }
@@ -528,7 +552,7 @@
     background: radial-gradient(
       circle at center,
       transparent 42%,
-      color-mix(in oklab, var(--color-surface-50-950) 48%, transparent) 100%
+      color-mix(in oklab, var(--color-surface-50-950) 24%, transparent) 100%
     );
   }
 
@@ -556,13 +580,13 @@
   }
 
   :global([data-mode='dark']) .orb {
-    opacity: 0.84;
+    opacity: 0.45;
   }
 
   :global([data-mode='dark']) .orb-primary {
     background: radial-gradient(
       circle at 32% 30%,
-      color-mix(in oklab, var(--color-primary-300-700) 82%, var(--color-surface-950) 18%),
+      color-mix(in oklab, var(--color-primary-700) 20%, var(--color-root-bg-dark) 80%),
       transparent 62%
     );
   }
@@ -570,7 +594,7 @@
   :global([data-mode='dark']) .orb-secondary {
     background: radial-gradient(
       circle at 38% 34%,
-      color-mix(in oklab, var(--color-secondary-300-700) 74%, var(--color-surface-950) 26%),
+      color-mix(in oklab, var(--color-secondary-700) 18%, var(--color-root-bg-dark) 82%),
       transparent 60%
     );
   }
@@ -578,7 +602,7 @@
   :global([data-mode='dark']) .orb-tertiary {
     background: radial-gradient(
       circle at 36% 34%,
-      color-mix(in oklab, var(--color-tertiary-300-700) 78%, var(--color-surface-950) 22%),
+      color-mix(in oklab, var(--color-tertiary-700) 18%, var(--color-root-bg-dark) 82%),
       transparent 60%
     );
   }

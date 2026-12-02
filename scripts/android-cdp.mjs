@@ -4,6 +4,7 @@ export function createCdpClient(socket, { timeoutMs = 5_000 } = {}) {
   let nextId = 0;
   let closed = false;
   const pending = new Map();
+  const listeners = new Map();
 
   function rejectPending(error) {
     for (const request of pending.values()) {
@@ -20,6 +21,15 @@ export function createCdpClient(socket, { timeoutMs = 5_000 } = {}) {
     } catch {
       return;
     }
+    if (typeof reply?.method === 'string' && !Number.isInteger(reply?.id)) {
+      const handlers = listeners.get(reply.method);
+      if (handlers) {
+        for (const handler of [...handlers]) {
+          handler(reply.params);
+        }
+      }
+      return;
+    }
     if (!Number.isInteger(reply?.id)) return;
 
     const request = pending.get(reply.id);
@@ -34,6 +44,7 @@ export function createCdpClient(socket, { timeoutMs = 5_000 } = {}) {
     socket.removeEventListener('message', onMessage);
     socket.removeEventListener('close', onClose);
     socket.removeEventListener('error', onError);
+    listeners.clear();
     rejectPending(new Error('WebView debugger connection closed.'));
   }
 
@@ -42,7 +53,42 @@ export function createCdpClient(socket, { timeoutMs = 5_000 } = {}) {
     socket.removeEventListener('message', onMessage);
     socket.removeEventListener('close', onClose);
     socket.removeEventListener('error', onError);
+    listeners.clear();
     rejectPending(new Error('WebView debugger connection failed.'));
+  }
+
+  async function sendRequest(method, params = {}, { timeoutErrorMessage } = {}) {
+    if (closed) throw new Error('WebView debugger connection is closed.');
+    const requestId = ++nextId;
+    const response = new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        if (pending.delete(requestId)) {
+          reject(
+            new Error(timeoutErrorMessage ?? `Timed out waiting for WebView ${method} response.`),
+          );
+        }
+      }, timeoutMs);
+      pending.set(requestId, { resolve, reject, timer });
+    });
+
+    try {
+      socket.send(
+        JSON.stringify({
+          id: requestId,
+          method,
+          params,
+        }),
+      );
+    } catch (error) {
+      const request = pending.get(requestId);
+      if (request) {
+        pending.delete(requestId);
+        clearTimeout(request.timer);
+        request.reject(error);
+      }
+    }
+
+    return response;
   }
 
   socket.addEventListener('message', onMessage);
@@ -50,36 +96,36 @@ export function createCdpClient(socket, { timeoutMs = 5_000 } = {}) {
   socket.addEventListener('error', onError);
 
   return {
-    async evaluate(expression) {
-      if (closed) throw new Error('WebView debugger connection is closed.');
-      const requestId = ++nextId;
-      const response = new Promise((resolve, reject) => {
-        const timer = setTimeout(() => {
-          if (pending.delete(requestId)) {
-            reject(new Error('Timed out waiting for WebView evaluation response.'));
-          }
-        }, timeoutMs);
-        pending.set(requestId, { resolve, reject, timer });
-      });
-
-      try {
-        socket.send(
-          JSON.stringify({
-            id: requestId,
-            method: 'Runtime.evaluate',
-            params: { expression, returnByValue: true, awaitPromise: true },
-          }),
-        );
-      } catch (error) {
-        const request = pending.get(requestId);
-        if (request) {
-          pending.delete(requestId);
-          clearTimeout(request.timer);
-          request.reject(error);
-        }
+    async send(method, params = {}) {
+      const reply = await sendRequest(method, params);
+      if (reply.error) {
+        throw new Error(`WebView ${method} failed (${reply.error.code}): ${reply.error.message}`);
       }
+      return reply.result;
+    },
 
-      const reply = await response;
+    on(method, handler) {
+      if (closed) return () => {};
+      let handlers = listeners.get(method);
+      if (!handlers) {
+        handlers = new Set();
+        listeners.set(method, handlers);
+      }
+      handlers.add(handler);
+      return () => {
+        handlers.delete(handler);
+        if (handlers.size === 0) {
+          listeners.delete(method);
+        }
+      };
+    },
+
+    async evaluate(expression) {
+      const reply = await sendRequest(
+        'Runtime.evaluate',
+        { expression, returnByValue: true, awaitPromise: true },
+        { timeoutErrorMessage: 'Timed out waiting for WebView evaluation response.' },
+      );
       if (reply.error) {
         throw new Error(`WebView evaluation failed (${reply.error.code}): ${reply.error.message}`);
       }
@@ -98,6 +144,7 @@ export function createCdpClient(socket, { timeoutMs = 5_000 } = {}) {
       socket.removeEventListener('message', onMessage);
       socket.removeEventListener('close', onClose);
       socket.removeEventListener('error', onError);
+      listeners.clear();
       rejectPending(new Error('WebView debugger connection closed.'));
       socket.close();
     },
