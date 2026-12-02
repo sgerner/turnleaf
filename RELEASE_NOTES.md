@@ -3,6 +3,8 @@
 ## Unreleased
 
 - ci(release): gate Android releases on shipping input diffs
+- fix: keep diagnostics disclosure target mounted when collapsed
+- fix: expose diagnostics disclosure state and scope startup alerts
 - chore(release): v0.4.1
 
 ## 0.4.1
