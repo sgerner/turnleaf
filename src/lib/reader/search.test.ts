@@ -331,7 +331,9 @@ describe('reader search helpers', () => {
     try {
       const internalBook = (session as unknown as { book: Record<string, unknown> }).book;
       internalBook.load = vi.fn(async () => firstDoc);
+      const existingSpineHooks = (internalBook.spine as { hooks?: unknown } | undefined)?.hooks;
       internalBook.spine = {
+        hooks: existingSpineHooks,
         each: (visit: (section: unknown) => void) => {
           visit(firstSection);
           visit(secondSection);
@@ -465,11 +467,14 @@ describe('ReaderSession search, stale-CFI validation, and jump focus', () => {
       };
 
       const session = new ReaderSession('book.epub');
+      const existingSpineHooks = (session as unknown as { book: { spine?: { hooks?: unknown } } })
+        .book.spine?.hooks;
       (session as unknown as { book: unknown }).book = {
         renderTo: vi.fn(() => rendition),
         load: vi.fn(async () => frameDoc),
         destroy: vi.fn(),
         spine: {
+          hooks: existingSpineHooks,
           each: (visit: (item: typeof section) => void) => visit(section),
         },
         navigation: { toc: [] },
@@ -712,11 +717,14 @@ describe('ReaderSession search, stale-CFI validation, and jump focus', () => {
 
       const onLocation = vi.fn();
       const session = new ReaderSession('book.epub');
+      const existingSpineHooks = (session as unknown as { book: { spine?: { hooks?: unknown } } })
+        .book.spine?.hooks;
       (session as unknown as { book: unknown }).book = {
         renderTo: vi.fn(() => rendition),
         load: vi.fn(async () => ch1Doc),
         destroy: vi.fn(),
         spine: {
+          hooks: existingSpineHooks,
           sections: allSections,
           each: (visit: (item: typeof ch1Section) => void) => {
             for (const item of allSections) visit(item);
@@ -1133,11 +1141,14 @@ describe('ReaderSession search, stale-CFI validation, and jump focus', () => {
 
       const onLocation = vi.fn();
       const session = new ReaderSession('book.epub');
+      const existingSpineHooks = (session as unknown as { book: { spine?: { hooks?: unknown } } })
+        .book.spine?.hooks;
       (session as unknown as { book: unknown }).book = {
         renderTo: vi.fn(() => rendition),
         load: bookLoad,
         destroy: vi.fn(),
         spine: {
+          hooks: existingSpineHooks,
           sections: allSections,
           each: (visit: (item: typeof ch1Section) => void) => {
             for (const item of allSections) visit(item);

@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type * as DatabaseModule from '../database/database';
 import type * as SessionModule from '../reader/session';
 import type {
+  ReaderIllustration,
   ReaderLinkReturnTarget,
   ReaderLocation,
   ReaderLocationOrigin,
@@ -22,6 +23,7 @@ const mocks = vi.hoisted(() => {
     onZoneTap: (zone: 'previous' | 'center' | 'next') => void;
     onSelection: (selection: ReaderSelection | null) => void;
     onKeydown: (event: KeyboardEvent) => void;
+    onIllustration?: (illustration: ReaderIllustration, opener: HTMLElement | null) => void;
     onOpenAnnotation?: (annotationId: string) => void;
   };
 
@@ -63,6 +65,7 @@ const mocks = vi.hoisted(() => {
         onZoneTap: OpenHandlers['onZoneTap'],
         onSelection: OpenHandlers['onSelection'],
         onKeydown: OpenHandlers['onKeydown'],
+        onIllustration?: OpenHandlers['onIllustration'],
         onOpenAnnotation?: OpenHandlers['onOpenAnnotation'],
       ) => {
         latestHandlers = {
@@ -70,6 +73,7 @@ const mocks = vi.hoisted(() => {
           onZoneTap,
           onSelection,
           onKeydown,
+          ...(onIllustration ? { onIllustration } : {}),
           ...(onOpenAnnotation ? { onOpenAnnotation } : {}),
         };
         await openImpl();
@@ -655,9 +659,13 @@ describe('Reader alert modals and focus containment', () => {
     )!;
     syncBtn.focus();
     syncBtn.click();
-    await settle();
 
-    // Hide controls before confirming sync location
+    // Hide controls while sync is in flight before the confirmation dialog opens
+    mocks.getHandlers()?.onZoneTap('center');
+    await settle();
+    expect(target.querySelector('.reader-overlay')).toBeNull();
+
+    // Taps while the confirmation alertdialog is open are ignored
     mocks.getHandlers()?.onZoneTap('center');
     await settle();
     expect(target.querySelector('.reader-overlay')).toBeNull();
@@ -753,22 +761,32 @@ describe('Reader alert modals and focus containment', () => {
       }),
     ]);
 
-    // Stale highlight CFI (displayCfi -> false) keeps #reader-annotations open and renders role="alert"
-    const highlightJumpBtn = Array.from(
-      annotationsDialog!.querySelectorAll<HTMLButtonElement>('article > button'),
-    )[0]!;
+    // Stale highlight CFI (displayCfi -> false) keeps #reader-annotations mounted behind z-40 alertdialog
+    const highlightJumpBtn = annotationsDialog!.querySelector<HTMLButtonElement>(
+      '[data-reader-focus="annotation-jump"][data-reader-focus-id="ann-1"]',
+    )!;
     mocks.displayCfiImpl.mockResolvedValueOnce(false);
+    highlightJumpBtn.focus();
     highlightJumpBtn.click();
     await settle();
 
     expect(target.querySelector('#reader-annotations')).not.toBeNull();
-    const annotationAlert = target.querySelector<HTMLElement>('#reader-annotations [role="alert"]');
+    const annotationAlert = target.querySelector<HTMLElement>(
+      '[role="alertdialog"][aria-modal="true"]',
+    );
     expect(annotationAlert?.textContent).toContain(
       'This saved location is no longer available in the current EPUB.',
     );
     expect(mocks.focusJumpTargetImpl).not.toHaveBeenCalled();
 
-    // Close via Escape restores opener; reopen from toolbar button so annotationsOpener is the toolbar button
+    const dismissAlertBtn = Array.from(
+      annotationAlert!.querySelectorAll<HTMLButtonElement>('button'),
+    ).find((btn) => btn.textContent?.trim() === 'Dismiss')!;
+    dismissAlertBtn.click();
+    await settle();
+    expect(target.querySelector('[role="alertdialog"]')).toBeNull();
+
+    // Close via Close button restores opener; reopen from toolbar button so annotationsOpener is the toolbar button
     target.querySelector<HTMLButtonElement>('[aria-label="Close highlights and notes"]')!.click();
     await settle();
     const notesToolbarBtn = target.querySelector<HTMLButtonElement>(
@@ -779,9 +797,9 @@ describe('Reader alert modals and focus containment', () => {
     await settle();
 
     // Valid highlight jump closes #reader-annotations, skips toolbar restoreFocus, unmarks inert, and focuses jump target
-    const validHighlightJumpBtn = Array.from(
-      target.querySelectorAll<HTMLButtonElement>('#reader-annotations article > button'),
-    )[0]!;
+    const validHighlightJumpBtn = target.querySelector<HTMLButtonElement>(
+      '#reader-annotations [data-reader-focus="annotation-jump"][data-reader-focus-id="ann-1"]',
+    )!;
     mocks.displayCfiImpl.mockResolvedValueOnce(true);
     validHighlightJumpBtn.click();
     await settle();
@@ -837,5 +855,149 @@ describe('Reader alert modals and focus containment', () => {
     expect(isMarkedInert(target.querySelector('.reader-viewport'))).toBe(false);
     expect(document.activeElement).not.toBe(searchToolbarBtn);
     expect(mocks.focusJumpTargetImpl).toHaveBeenCalledOnce();
+  });
+
+  it('closes the full-screen illustration viewer on Escape and Android Back, revokes blob URLs, restores focus, and keeps CFI unchanged', async () => {
+    const revokeSpy = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {});
+    const onBack = vi.fn();
+    const onRelocated = vi.fn();
+    let backHandler = null as (() => boolean) | null;
+
+    mounted = mount(Reader, {
+      target,
+      props: {
+        bookUrl: 'blob:test-book',
+        bookId: 'book-illustrations',
+        title: 'Illustrated Atlas',
+        onBack,
+        onRelocated,
+        registerBackHandler: (handler) => {
+          backHandler = handler;
+          return () => {
+            backHandler = null;
+          };
+        },
+      },
+    });
+    await settle();
+
+    const viewport = target.querySelector<HTMLElement>('.reader-viewport')!;
+    const epubFrame = document.createElement('iframe');
+    epubFrame.tabIndex = 0;
+    viewport.appendChild(epubFrame);
+    epubFrame.focus();
+
+    mocks.getHandlers()?.onRelocated(
+      {
+        cfi: 'epubcfi(/6/2!/4/8)',
+        xpath: '/body/DocFragment[1]/body/figure[1]',
+        href: 'ch1.xhtml',
+        percentage: 0.32,
+        spineIndex: 0,
+        pageIndex: 1,
+        pageCount: 5,
+      },
+      'restore',
+    );
+    await settle();
+
+    mocks.getHandlers()?.onIllustration?.(
+      {
+        src: 'blob:svg-diagram-1',
+        alt: 'Cross-section diagram',
+        caption: 'Figure 1.1: Valve assembly.',
+        naturalWidth: 1600,
+        naturalHeight: 1200,
+        revokeOnClose: true,
+      },
+      epubFrame,
+    );
+    await settle();
+
+    const viewer = target.querySelector<HTMLElement>('#reader-image-viewer[role="dialog"]');
+    expect(viewer).not.toBeNull();
+    expect(isMarkedInert(viewport)).toBe(true);
+    expect(isMarkedInert(target.querySelector('.tap-zones'))).toBe(true);
+    expect(viewer!.contains(document.activeElement)).toBe(true);
+
+    // External Tab from document.body traps focus back into the illustration viewer
+    (document.activeElement as HTMLElement | null)?.blur();
+    expect(document.activeElement).toBe(document.body);
+    const forwardTab = new KeyboardEvent('keydown', {
+      key: 'Tab',
+      bubbles: true,
+      cancelable: true,
+    });
+    window.dispatchEvent(forwardTab);
+    expect(forwardTab.defaultPrevented).toBe(true);
+    expect(viewer!.contains(document.activeElement)).toBe(true);
+
+    // Arrow keys inside viewer do not turn book pages
+    viewer!.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true, cancelable: true }),
+    );
+    await settle();
+    expect(mocks.nextImpl).not.toHaveBeenCalled();
+
+    // Escape closes viewer, revokes blob URL, restores focus to iframe, and leaves CFI intact
+    viewer!.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }),
+    );
+    await settle();
+
+    expect(target.querySelector('#reader-image-viewer')).toBeNull();
+    expect(revokeSpy).toHaveBeenCalledWith('blob:svg-diagram-1');
+    expect(isMarkedInert(viewport)).toBe(false);
+    expect(document.activeElement).toBe(epubFrame);
+    expect(target.querySelector('.reader-overlay')).toBeNull();
+    expect(onRelocated).not.toHaveBeenCalled();
+    expect(mocks.displayCfiImpl).not.toHaveBeenCalled();
+    expect(target.querySelector('.reader-progress-reveal')?.textContent?.trim()).toBe('32%');
+
+    // Reopen and dismiss via Android Back button
+    mocks.getHandlers()?.onIllustration?.(
+      {
+        src: 'blob:svg-diagram-2',
+        alt: 'Electrical schematic',
+        caption: '',
+        naturalWidth: 1600,
+        naturalHeight: 1200,
+        revokeOnClose: true,
+      },
+      epubFrame,
+    );
+    await settle();
+    expect(target.querySelector('#reader-image-viewer')).not.toBeNull();
+
+    expect(backHandler?.()).toBe(true);
+    await settle();
+
+    expect(target.querySelector('#reader-image-viewer')).toBeNull();
+    expect(revokeSpy).toHaveBeenCalledWith('blob:svg-diagram-2');
+    expect(onBack).not.toHaveBeenCalled();
+    expect(document.activeElement).toBe(epubFrame);
+    expect(target.querySelector('.reader-progress-reveal')?.textContent?.trim()).toBe('32%');
+
+    // If an error alert opens, any late illustration callback keeps the viewer closed and revokes its blob URL
+    mocks.nextImpl.mockRejectedValueOnce(new Error('Navigation failed'));
+    mocks.getHandlers()?.onZoneTap('next');
+    await settle();
+    expect(target.querySelector('[role="alertdialog"]')).not.toBeNull();
+
+    mocks.getHandlers()?.onIllustration?.(
+      {
+        src: 'blob:svg-diagram-late',
+        alt: 'Late diagram',
+        caption: '',
+        naturalWidth: 800,
+        naturalHeight: 600,
+        revokeOnClose: true,
+      },
+      epubFrame,
+    );
+    await settle();
+    expect(target.querySelector('#reader-image-viewer')).toBeNull();
+    expect(revokeSpy).toHaveBeenCalledWith('blob:svg-diagram-late');
+    revokeSpy.mockRestore();
   });
 });
