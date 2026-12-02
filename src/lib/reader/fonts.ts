@@ -20,6 +20,7 @@ export interface ReaderFontLoaderOptions {
 export interface ReaderFontLoader {
   loadFontCss(preset: ReaderFontFamily): Promise<string>;
   getCachedFontCss(preset: ReaderFontFamily): string | null;
+  warmFontAssets(preset: ReaderFontFamily): Promise<void>;
 }
 
 const LATIN_UNICODE_RANGE =
@@ -255,11 +256,29 @@ export function getReaderFontStack(preset: ReaderFontFamily): string | null {
 
 export function createReaderFontLoader(options: ReaderFontLoaderOptions = {}): ReaderFontLoader {
   const assetMap = options.assets ?? defaultFontAssets;
+  const assetUrlCache = new Map<FontFaceAsset, Promise<string | null>>();
   const blobUrlCache = new Map<string, Promise<string | null>>();
   const resolvedCssCache = new Map<BundledReaderFont, string>();
   let lastFetchRef: unknown = undefined;
   let lastObjectUrlRef: unknown = undefined;
   let envGeneration = 0;
+
+  async function resolveAssetUrl(face: FontFaceAsset): Promise<string | null> {
+    const existing = assetUrlCache.get(face);
+    if (existing) return existing;
+
+    const request = face
+      .loadAssetUrl()
+      .then((mod) => (typeof mod?.default === 'string' && mod.default ? mod.default : null))
+      .catch(() => null);
+
+    assetUrlCache.set(face, request);
+    const resolved = await request;
+    if (resolved === null && assetUrlCache.get(face) === request) {
+      assetUrlCache.delete(face);
+    }
+    return resolved;
+  }
 
   function syncEnvironmentCache(): {
     doFetch: ((input: string) => Promise<Response>) | null;
@@ -334,6 +353,11 @@ export function createReaderFontLoader(options: ReaderFontLoaderOptions = {}): R
       return resolvedCssCache.get(preset) ?? null;
     },
 
+    async warmFontAssets(preset: ReaderFontFamily): Promise<void> {
+      if (preset === 'publisher') return;
+      await Promise.all(assetMap[preset].map((face) => resolveAssetUrl(face)));
+    },
+
     async loadFontCss(preset: ReaderFontFamily): Promise<string> {
       if (preset === 'publisher') return '';
       const { generation } = syncEnvironmentCache();
@@ -343,13 +367,10 @@ export function createReaderFontLoader(options: ReaderFontLoaderOptions = {}): R
       const faces = assetMap[preset];
       const rules = await Promise.all(
         faces.map(async (face) => {
-          try {
-            const mod = await face.loadAssetUrl();
-            const blobUrl = await resolveBlobUrl(mod.default, generation);
-            return blobUrl ? buildFontFaceRule(face, blobUrl) : null;
-          } catch {
-            return null;
-          }
+          const assetUrl = await resolveAssetUrl(face);
+          if (!assetUrl) return null;
+          const blobUrl = await resolveBlobUrl(assetUrl, generation);
+          return blobUrl ? buildFontFaceRule(face, blobUrl) : null;
         }),
       );
       if (syncEnvironmentCache().generation !== generation) return '';
@@ -367,6 +388,10 @@ const defaultReaderFontLoader = createReaderFontLoader();
 
 export function getCachedReaderFontCss(preset: ReaderFontFamily): string | null {
   return defaultReaderFontLoader.getCachedFontCss(preset);
+}
+
+export function warmReaderFontAssets(preset: ReaderFontFamily): Promise<void> {
+  return defaultReaderFontLoader.warmFontAssets(preset);
 }
 
 export function loadReaderFontCss(preset: ReaderFontFamily): Promise<string> {

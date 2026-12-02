@@ -3,6 +3,7 @@
 import type { Contents as EpubContents, Location } from 'epubjs';
 import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from 'vitest';
 import { defaultAppearance, parseAppearance } from './appearance';
+import { getCachedReaderFontCss, warmReaderFontAssets } from './fonts';
 import { parseKavitaXPath, resolveContentXPath, toKavitaXPath } from './kavita-xpath';
 
 const PAGE_WIDTH = 300;
@@ -2808,11 +2809,21 @@ describe('ReaderSession styled iframe expansion before CFI positioning', () => {
 
   it('injects uncached bundled @font-face CSS and awaits document.fonts.load before expanding initial views', async () => {
     const targetCfi = 'epubcfi(/6/2!/4/2/16:0)';
-    const fontDeferred = createDeferred<Response>();
+    await warmReaderFontAssets('accessible');
+    const fetchStarted = createDeferred<void>();
+    const fontDeferred = createDeferred<void>();
     vi.stubGlobal(
       'fetch',
-      vi.fn(() => fontDeferred.promise),
+      vi.fn(async () => {
+        fetchStarted.resolve();
+        await fontDeferred.promise;
+        return new Response(new Uint8Array([0x77, 0x4f, 0x46, 0x32]), {
+          status: 200,
+          headers: { 'content-type': 'font/woff2' },
+        });
+      }),
     );
+    expect(getCachedReaderFontCss('accessible')).toBeNull();
     let blobCount = 0;
     const createObjectUrlSpy = vi.spyOn(URL, 'createObjectURL').mockImplementation(() => {
       blobCount += 1;
@@ -2882,15 +2893,11 @@ describe('ReaderSession styled iframe expansion before CFI positioning', () => {
       vi.fn(),
     );
 
-    await vi.waitFor(() => expect(harness.activeViews).toHaveLength(1));
+    await fetchStarted.promise;
+    expect(harness.activeViews).toHaveLength(1);
     expect(harness.activeViews[0]?.expand).not.toHaveBeenCalled();
 
-    fontDeferred.resolve(
-      new Response(new Uint8Array([0x77, 0x4f, 0x46, 0x32]), {
-        status: 200,
-        headers: { 'content-type': 'font/woff2' },
-      }),
-    );
+    fontDeferred.resolve();
     await openPromise;
 
     expect(expandSawInjectedFont).toBe(true);

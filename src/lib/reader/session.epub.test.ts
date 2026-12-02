@@ -8,6 +8,7 @@ import { calculateVirtualWindow } from '../components/library-virtualization';
 import { cssColorToHex, skeletonThemes, themeTokens } from '../themes/themes';
 import { defaultAppearance, type Appearance } from './appearance';
 import { contrastRatio, parseCssColor } from './color-contrast';
+import { getCachedReaderFontCss, warmReaderFontAssets } from './fonts';
 import {
   TOC_OVERSCAN_ROWS,
   getRenderedTocIndices,
@@ -4369,10 +4370,12 @@ describe('ReaderSession', () => {
   });
 
   it('maps bundled font presets, omits body font-family for publisher, and awaits document.fonts.load before preserveCfi', async () => {
+    await warmReaderFontAssets('book');
     vi.stubGlobal(
       'fetch',
       vi.fn(async () => new Response(new Uint8Array([0x77, 0x4f, 0x46, 0x32]), { status: 200 })),
     );
+    expect(getCachedReaderFontCss('book')).toBeNull();
     let blobId = 0;
     const createObjectUrlSpy = vi.spyOn(URL, 'createObjectURL').mockImplementation(() => {
       blobId += 1;
@@ -4574,10 +4577,12 @@ describe('ReaderSession', () => {
   });
 
   it('bounds document.fonts.load within the initial readiness budget when a hidden iframe stalls decoding', async () => {
+    await warmReaderFontAssets('book');
     vi.stubGlobal(
       'fetch',
       vi.fn(async () => new Response(new Uint8Array([0x77, 0x4f, 0x46, 0x32]), { status: 200 })),
     );
+    expect(getCachedReaderFontCss('book')).toBeNull();
     const createObjectUrlSpy = vi
       .spyOn(URL, 'createObjectURL')
       .mockReturnValue('blob:http://localhost/stalled-font');

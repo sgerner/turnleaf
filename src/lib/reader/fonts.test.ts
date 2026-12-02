@@ -252,4 +252,59 @@ describe('reader bundled fonts', () => {
     expect(secondFetch).not.toHaveBeenCalled();
     expect(loader.getCachedFontCss('sans')).toBeNull();
   });
+
+  it('warms asset module URLs without fetching bytes and evicts rejected asset imports for retry', async () => {
+    let shouldFailImport = true;
+    const flakyImporter = vi.fn(async () => {
+      if (shouldFailImport) {
+        throw new Error('Transient module load error');
+      }
+      return { default: '/assets/atkinson-400.woff2' };
+    });
+    const { assets, importers } = makeFakeAssets();
+    const customAssets: Record<BundledReaderFont, readonly FontFaceAsset[]> = {
+      ...assets,
+      accessible: [
+        {
+          family: 'Atkinson Hyperlegible',
+          style: 'normal',
+          weight: '400',
+          format: 'woff2',
+          loadAssetUrl: flakyImporter,
+        },
+      ],
+    };
+    const fetchImpl = vi.fn(
+      async () =>
+        new Response(new Uint8Array([0x77, 0x4f, 0x46, 0x32]), {
+          status: 200,
+          headers: { 'content-type': 'font/woff2' },
+        }),
+    );
+    const createObjectUrl = vi.fn(() => 'blob:https://turnleaf.local/warm-font-1');
+    const loader = createReaderFontLoader({ assets: customAssets, fetchImpl, createObjectUrl });
+
+    await loader.warmFontAssets('publisher');
+    expect(importers.bookNormal).not.toHaveBeenCalled();
+    expect(flakyImporter).not.toHaveBeenCalled();
+
+    // Failed dynamic import is evicted so a subsequent warm/load retries cleanly.
+    await loader.warmFontAssets('accessible');
+    expect(flakyImporter).toHaveBeenCalledTimes(1);
+    expect(fetchImpl).not.toHaveBeenCalled();
+    expect(loader.getCachedFontCss('accessible')).toBeNull();
+
+    shouldFailImport = false;
+    await loader.warmFontAssets('accessible');
+    expect(flakyImporter).toHaveBeenCalledTimes(2);
+    expect(fetchImpl).not.toHaveBeenCalled();
+    expect(createObjectUrl).not.toHaveBeenCalled();
+    expect(loader.getCachedFontCss('accessible')).toBeNull();
+
+    const css = await loader.loadFontCss('accessible');
+    expect(css).toContain("font-family: 'Atkinson Hyperlegible';");
+    expect(flakyImporter).toHaveBeenCalledTimes(2);
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+    expect(createObjectUrl).toHaveBeenCalledTimes(1);
+  });
 });
