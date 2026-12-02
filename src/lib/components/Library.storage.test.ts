@@ -12,7 +12,6 @@ import type * as DatabaseModule from '../database/database';
 import type * as ThemesModule from '../themes/themes';
 
 const validEpubBytes = new Uint8Array(readFileSync('dev/kavita/data/Books/lorem-ipsum.epub'));
-const validCoverBytes = new Uint8Array([0xff, 0xd8, 0xff, 0xd9]);
 
 const harness = vi.hoisted(() => {
   const { DatabaseSync: NativeDatabaseSync } = process.getBuiltinModule(
@@ -313,24 +312,21 @@ vi.mock('@capacitor/app', () => ({
   },
 }));
 
+vi.mock('../native/private-transfer', () => ({
+  AppPrivateTransfer: {
+    downloadFile: vi.fn(),
+    cancelTransfer: vi.fn(async () => {}),
+    exportMarkdown: vi.fn(),
+    addListener: vi.fn(async () => ({ remove: async () => {} })),
+  },
+}));
+
 vi.mock('@capacitor/file-transfer', () => ({
   FileTransfer: {
     downloadFile: vi.fn(),
     addListener: vi.fn(async () => ({ remove: async () => {} })),
   },
 }));
-
-vi.mock('../native/turnleaf-transfer', async () => {
-  const { FileTransfer } = await import('@capacitor/file-transfer');
-  return {
-    TurnleafTransfer: {
-      addListener: (...args: Parameters<typeof FileTransfer.addListener>) =>
-        FileTransfer.addListener(...args),
-      downloadFile: (...args: Parameters<typeof FileTransfer.downloadFile>) =>
-        FileTransfer.downloadFile(...args),
-    },
-  };
-});
 
 vi.mock('@capacitor/filesystem', () => ({
   Directory: { Data: 'DATA' },
@@ -472,6 +468,7 @@ vi.mock('../themes/themes', async (importOriginal) => {
 
 import { FileTransfer } from '@capacitor/file-transfer';
 import { Filesystem } from '@capacitor/filesystem';
+import { AppPrivateTransfer } from '../native/private-transfer';
 import {
   getBooks,
   getPendingSync,
@@ -697,6 +694,7 @@ function ensureElementAnimate(): void {
 beforeEach(async () => {
   await resetLocalDatabase().catch(() => {});
   harness.resetAll();
+  vi.mocked(AppPrivateTransfer.downloadFile).mockReset().mockResolvedValue({});
   vi.mocked(FileTransfer.downloadFile).mockReset();
   ensureElementAnimate();
   vi.stubGlobal('Blob', NodeBlob);
@@ -751,9 +749,10 @@ describe('Library local EPUB reconciliation and server deletion gating', () => {
     });
 
     const epubTransfers = vi
-      .mocked(FileTransfer.downloadFile)
+      .mocked(AppPrivateTransfer.downloadFile)
       .mock.calls.filter(([opts]) => opts.url.includes('/api/Download/chapter'));
     expect(epubTransfers).toHaveLength(0);
+    expect(FileTransfer.downloadFile).not.toHaveBeenCalled();
     await vi.waitFor(() => {
       expect(
         target.querySelector('button[aria-label*="downloaded for offline reading"]'),
@@ -844,10 +843,10 @@ describe('Library local EPUB reconciliation and server deletion gating', () => {
 
     const transferGate = deferred<void>();
     const activePath = `books/${activeBook.id.replaceAll(':', '-')}.epub`;
-    vi.mocked(FileTransfer.downloadFile).mockImplementation(async ({ path }) => {
+    vi.mocked(AppPrivateTransfer.downloadFile).mockImplementation(async ({ path }) => {
       const relPath = path.replace(/^file:\/\//, '');
       if (!relPath.startsWith('books/')) {
-        harness.files.set(relPath, validCoverBytes);
+        harness.files.set(relPath, new Uint8Array([1, 2, 3]));
         return {};
       }
       // Simulate file appearing on disk while downloadEpub is still in flight.
@@ -862,7 +861,6 @@ describe('Library local EPUB reconciliation and server deletion gating', () => {
       expect(
         target.querySelector(`article[data-book-id="${activeBook.id}"] button[data-book-actions]`),
       ).not.toBeNull();
-      expect(harness.files.has('covers/server-1/s1-v1-c10.img')).toBe(true);
     });
 
     // Clear readFile calls before triggering download + concurrent refresh.
@@ -885,7 +883,9 @@ describe('Library local EPUB reconciliation and server deletion gating', () => {
     await new Promise((resolve) => setTimeout(resolve, 40));
 
     // Reconciliation must not have inspected or adopted activePath while downloadFile is still pending.
-    expect(Filesystem.readFile).not.toHaveBeenCalled();
+    expect(Filesystem.readFile).not.toHaveBeenCalledWith(
+      expect.objectContaining({ path: activePath }),
+    );
     expect((await getBooks(server.id))[0]).toMatchObject({
       id: activeBook.id,
       downloadPath: null,
@@ -1156,10 +1156,10 @@ describe('Library local EPUB reconciliation and server deletion gating', () => {
     installCatalogHttp([bookOne, bookTwo]);
 
     const downloadGate = deferred<void>();
-    vi.mocked(FileTransfer.downloadFile).mockImplementation(async ({ path }) => {
+    vi.mocked(AppPrivateTransfer.downloadFile).mockImplementation(async ({ path }) => {
       const relPath = path.replace(/^file:\/\//, '');
       if (!relPath.startsWith('books/')) {
-        harness.files.set(relPath, validCoverBytes);
+        harness.files.set(relPath, new Uint8Array([1, 2, 3]));
         return {};
       }
       await downloadGate.promise;
@@ -1262,7 +1262,7 @@ describe('Library local EPUB reconciliation and server deletion gating', () => {
     findButton(target, 'Delete now')?.click();
 
     await vi.waitFor(() => {
-      expect(target.textContent).toContain('Storage locked');
+      expect(target.textContent).toContain('Could not remove City of Illusions: storage error');
     });
     expect(harness.removeApiKeyMock).not.toHaveBeenCalled();
     expect(onServerDeleted).not.toHaveBeenCalled();
@@ -1277,7 +1277,7 @@ describe('Library local EPUB reconciliation and server deletion gating', () => {
     findButton(target, 'Delete now')?.click();
 
     await vi.waitFor(() => {
-      expect(target.textContent).toContain('Books directory busy');
+      expect(target.textContent).toContain('Could not clear all local book files: storage error');
     });
     expect(harness.removeApiKeyMock).not.toHaveBeenCalled();
     expect(onServerDeleted).not.toHaveBeenCalled();

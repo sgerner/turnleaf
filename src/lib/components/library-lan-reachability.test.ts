@@ -277,8 +277,8 @@ vi.mock('@capacitor/filesystem', () => ({
   },
 }));
 
-vi.mock('@capacitor/file-transfer', () => ({
-  FileTransfer: {
+vi.mock('../native/private-transfer', () => ({
+  AppPrivateTransfer: {
     addListener: vi.fn(
       async (
         eventName: string,
@@ -327,20 +327,17 @@ vi.mock('@capacitor/file-transfer', () => ({
         return { path };
       },
     ),
+    cancelTransfer: vi.fn(async () => undefined),
+    exportMarkdown: vi.fn(),
   },
 }));
 
-vi.mock('../native/turnleaf-transfer', async () => {
-  const { FileTransfer } = await import('@capacitor/file-transfer');
-  return {
-    TurnleafTransfer: {
-      addListener: (...args: Parameters<typeof FileTransfer.addListener>) =>
-        FileTransfer.addListener(...args),
-      downloadFile: (...args: Parameters<typeof FileTransfer.downloadFile>) =>
-        FileTransfer.downloadFile(...args),
-    },
-  };
-});
+vi.mock('@capacitor/file-transfer', () => ({
+  FileTransfer: {
+    addListener: vi.fn(async () => ({ remove: async () => undefined })),
+    downloadFile: vi.fn(),
+  },
+}));
 
 vi.mock('@capacitor-community/sqlite', () => ({
   CapacitorSQLite: {
@@ -1162,7 +1159,7 @@ describe('LAN transport and Kavita reachability component journeys', () => {
     await waitForCondition(
       () =>
         Boolean(container!.textContent?.includes('Kavita could not be reached')) &&
-        Boolean(container!.textContent?.includes('failed and remain queued')),
+        Boolean(container!.textContent?.includes('failed and remains queued')),
     );
 
     // Concurrent initial catalog probe (/api/Series/v2) and queued progress upload (/api/Reader/progress)
@@ -1376,7 +1373,7 @@ describe('LAN transport and Kavita reachability component journeys', () => {
 
     const database = await import('../database/database');
     const { Filesystem } = await import('@capacitor/filesystem');
-    const { FileTransfer } = await import('@capacitor/file-transfer');
+    const { AppPrivateTransfer } = await import('../native/private-transfer');
     const { Network } = await import('@capacitor/network');
     const { saveApiKey } = await import('../native/credentials');
     const { default: Library } = await import('./Library.svelte');
@@ -1451,7 +1448,7 @@ describe('LAN transport and Kavita reachability component journeys', () => {
     markDownloadedSpy.mockRestore();
 
     // Interleave a deferred-status open with Retry cleanup claiming ownership before the probe returns.
-    vi.mocked(FileTransfer.downloadFile).mockClear();
+    vi.mocked(AppPrivateTransfer.downloadFile).mockClear();
     const cleanupOpenProbe = createDeferred<ConnectionStatus>();
     vi.mocked(Network.getStatus).mockImplementationOnce(() => cleanupOpenProbe.promise);
 
@@ -1481,7 +1478,7 @@ describe('LAN transport and Kavita reachability component journeys', () => {
     cleanupOpenProbe.resolve({ connected: false, connectionType: 'wifi' });
     await new Promise((resolve) => setTimeout(resolve, 40));
 
-    expect(vi.mocked(FileTransfer.downloadFile)).not.toHaveBeenCalled();
+    expect(vi.mocked(AppPrivateTransfer.downloadFile)).not.toHaveBeenCalled();
     expect(retryCleanupButton.disabled).toBe(true);
     expect(retryCleanupButton.textContent).toContain('Cleaning up');
     expect(harness.files.has('books/primary-1-101.epub')).toBe(true);
@@ -1495,7 +1492,7 @@ describe('LAN transport and Kavita reachability component journeys', () => {
 
     // 2. Two concurrent opens with deferred Network.getStatus(): both pass the pre-await check,
     // first probe claims ownership and starts one transfer, second probe loses and leaves owner's state intact.
-    vi.mocked(FileTransfer.downloadFile).mockClear();
+    vi.mocked(AppPrivateTransfer.downloadFile).mockClear();
     const firstOpenProbe = createDeferred<ConnectionStatus>();
     const secondOpenProbe = createDeferred<ConnectionStatus>();
     let deferredProbeCalls = 0;
@@ -1506,10 +1503,10 @@ describe('LAN transport and Kavita reachability component journeys', () => {
       return { ...harness.networkStatus };
     });
 
-    const defaultDownloadFile = vi.mocked(FileTransfer.downloadFile).getMockImplementation()!;
+    const defaultDownloadFile = vi.mocked(AppPrivateTransfer.downloadFile).getMockImplementation()!;
     const transferStarted = createDeferred<string>();
     const transferGate = createDeferred<void>();
-    vi.mocked(FileTransfer.downloadFile).mockImplementationOnce(async (options) => {
+    vi.mocked(AppPrivateTransfer.downloadFile).mockImplementationOnce(async (options) => {
       transferStarted.resolve(options.url);
       await transferGate.promise;
       return defaultDownloadFile(options);
@@ -1539,7 +1536,7 @@ describe('LAN transport and Kavita reachability component journeys', () => {
     }
     flushSync();
 
-    expect(vi.mocked(FileTransfer.downloadFile)).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(AppPrivateTransfer.downloadFile)).toHaveBeenCalledTimes(1);
     expect(bookOneOpen.disabled).toBe(true);
     expect(
       container!
@@ -1551,7 +1548,7 @@ describe('LAN transport and Kavita reachability component journeys', () => {
     secondOpenProbe.resolve({ connected: false, connectionType: 'wifi' });
     await new Promise((resolve) => setTimeout(resolve, 40));
 
-    expect(vi.mocked(FileTransfer.downloadFile)).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(AppPrivateTransfer.downloadFile)).toHaveBeenCalledTimes(1);
     expect(bookOneOpen.disabled).toBe(true);
     expect(bookTwoOpen.disabled).toBe(false);
     expect(
@@ -1562,7 +1559,7 @@ describe('LAN transport and Kavita reachability component journeys', () => {
 
     transferGate.resolve();
     await waitForCondition(() => harness.readerProps?.bookId === 'primary:1:101');
-    expect(vi.mocked(FileTransfer.downloadFile)).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(AppPrivateTransfer.downloadFile)).toHaveBeenCalledTimes(1);
     vi.mocked(Network.getStatus).mockImplementation(async () => ({ ...harness.networkStatus }));
   });
 
@@ -1571,7 +1568,7 @@ describe('LAN transport and Kavita reachability component journeys', () => {
     harness.networkStatus = { connected: true, connectionType: 'wifi' };
 
     const database = await import('../database/database');
-    const { FileTransfer } = await import('@capacitor/file-transfer');
+    const { AppPrivateTransfer } = await import('../native/private-transfer');
     const { Network } = await import('@capacitor/network');
     const { saveApiKey } = await import('../native/credentials');
     const { default: Library } = await import('./Library.svelte');
@@ -1661,7 +1658,7 @@ describe('LAN transport and Kavita reachability component journeys', () => {
     fixture.setDropConnections(true);
     harness.emitAppState(false);
     await waitForCondition(() =>
-      Boolean(container!.textContent?.includes('failed and remain queued')),
+      Boolean(container!.textContent?.includes('failed and remains queued')),
     );
     fixture.setDropConnections(false);
     fixture.requests.length = 0;
@@ -1715,7 +1712,7 @@ describe('LAN transport and Kavita reachability component journeys', () => {
     fixture.setDropConnections(true);
     harness.emitAppState(false);
     await waitForCondition(() =>
-      Boolean(container!.textContent?.includes('failed and remain queued')),
+      Boolean(container!.textContent?.includes('failed and remains queued')),
     );
     fixture.setDropConnections(false);
     fixture.requests.length = 0;
@@ -1756,7 +1753,7 @@ describe('LAN transport and Kavita reachability component journeys', () => {
     container!.querySelector<HTMLButtonElement>('[aria-label="Back to library"]')!.click();
     await waitForCondition(() => harness.readerProps === null);
 
-    vi.mocked(FileTransfer.downloadFile).mockClear();
+    vi.mocked(AppPrivateTransfer.downloadFile).mockClear();
     const spanningProbe = createDeferred<ConnectionStatus>();
     vi.mocked(Network.getStatus).mockImplementation(async () => ({ ...harness.networkStatus }));
     vi.mocked(Network.getStatus).mockImplementationOnce(() => spanningProbe.promise);
@@ -1781,7 +1778,7 @@ describe('LAN transport and Kavita reachability component journeys', () => {
     spanningProbe.resolve({ connected: true, connectionType: 'wifi' });
     await new Promise((resolve) => setTimeout(resolve, 60));
 
-    expect(vi.mocked(FileTransfer.downloadFile)).not.toHaveBeenCalled();
+    expect(vi.mocked(AppPrivateTransfer.downloadFile)).not.toHaveBeenCalled();
     expect(fixture.requests.filter((item) => item.path === '/api/Download/chapter')).toHaveLength(
       0,
     );

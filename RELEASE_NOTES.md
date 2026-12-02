@@ -2,6 +2,26 @@
 
 ## Unreleased
 
+- fix: validate cover image formats and truncate overwritten note exports
+
+- fix(sync): keep saved progress until a remote XPath target is restored
+
+- feat: add searchable, bounded author and series filters
+
+- fix: stream Android transfers into private storage and export notes through the system picker
+
+- fix: settle canceled Kavita reads during native requests and transport checks
+
+- feat: follow Android per-app languages and preserve scripts in library search
+
+- fix: verify SQLite locks and handle closure during cold reset
+- feat: continue EPUB search results in bounded batches
+- feat: share the language selector and follow system language changes
+- feat: translate startup and connection errors and reflow localized controls
+- fix: restore focus when opening and returning from EPUB links
+- fix: report failed EPUB startup and reopen verified downloads on retry
+- perf: store library catalog books in raw state and update progress immutably
+- fix(reader): bound visible passage discovery to active viewport
 - feat: bound single-column EPUB reading width on wide screens
 - feat: track the active EPUB chapter and focus it when opening Contents
 - fix: round reader page margins and cover delayed cutout inset reflows

@@ -1,0 +1,352 @@
+<script lang="ts">
+  import { tick } from 'svelte';
+  import { t } from '../i18n/index.svelte';
+  import { MAX_FILTER_OPTIONS, normalizeLibrarySearch } from './library-search';
+
+  interface ComboboxOption {
+    value: string;
+    label: string;
+  }
+
+  let {
+    id,
+    label,
+    allLabel,
+    options,
+    value,
+    maxOptions = MAX_FILTER_OPTIONS,
+    onChange,
+  }: {
+    id: string;
+    label: string;
+    allLabel: string;
+    options: readonly string[];
+    value: string;
+    maxOptions?: number;
+    onChange: (next: string) => void;
+  } = $props();
+
+  let wrapperElement = $state<HTMLDivElement | null>(null);
+  let inputElement = $state<HTMLInputElement | null>(null);
+  let listboxElement = $state<HTMLDivElement | null>(null);
+  let isOpen = $state(false);
+  let hasTyped = $state(false);
+  let draftQuery = $state('');
+  let activeIndex = $state(-1);
+  let announcement = $state('');
+  let suppressNextFocusOpen = false;
+
+  const listboxId = $derived(`${id}-listbox`);
+  const optionCap = $derived(Math.max(1, Math.floor(maxOptions)));
+  const queryTerms = $derived(
+    hasTyped ? normalizeLibrarySearch(draftQuery).split(' ').filter(Boolean) : [],
+  );
+
+  const visibleOptions = $derived.by<ComboboxOption[]>(() => {
+    if (!isOpen) return [];
+
+    if (!hasTyped || queryTerms.length === 0) {
+      const bounded: ComboboxOption[] = [{ value: '', label: allLabel }];
+      if (bounded.length >= optionCap) return bounded;
+
+      const initialSliceEnd = optionCap - 1;
+      const valueInInitialSlice =
+        !value || options.slice(0, initialSliceEnd).some((item) => item === value);
+
+      if (!valueInInitialSlice) {
+        bounded.push({ value, label: value });
+      }
+      for (const option of options) {
+        if (bounded.length >= optionCap) break;
+        if (!valueInInitialSlice && option === value) continue;
+        bounded.push({ value: option, label: option });
+      }
+      return bounded;
+    }
+
+    const matches: ComboboxOption[] = [];
+    for (const option of options) {
+      const normalized = normalizeLibrarySearch(option);
+      if (queryTerms.every((term) => normalized.includes(term))) {
+        matches.push({ value: option, label: option });
+        if (matches.length >= optionCap) break;
+      }
+    }
+    return matches;
+  });
+
+  const displayValue = $derived(isOpen && hasTyped ? draftQuery : value);
+  const canClear = $derived(Boolean(value) || (isOpen && hasTyped && draftQuery.length > 0));
+  const activeOptionId = $derived(
+    isOpen && activeIndex >= 0 && activeIndex < visibleOptions.length
+      ? `${listboxId}-option-${activeIndex}`
+      : undefined,
+  );
+  const liveStatusText = $derived.by(() => {
+    if (isOpen && hasTyped && queryTerms.length > 0) {
+      return visibleOptions.length === 0
+        ? t('library.filterNoMatches')
+        : t('library.filterMatchesShown', { shown: visibleOptions.length });
+    }
+    return announcement;
+  });
+
+  $effect(() => {
+    void value;
+    hasTyped = false;
+    draftQuery = '';
+  });
+
+  function selectedOptionIndex(items: readonly ComboboxOption[]): number {
+    const idx = items.findIndex((item) => item.value === value);
+    return idx >= 0 ? idx : items.length > 0 ? 0 : -1;
+  }
+
+  function scrollActiveOptionIntoView(index: number): void {
+    void tick().then(() => {
+      const optionEl = listboxElement?.querySelector<HTMLElement>(`#${listboxId}-option-${index}`);
+      optionEl?.scrollIntoView?.({ block: 'nearest' });
+    });
+  }
+
+  function openListbox(preferredIndex?: number): void {
+    if (!isOpen) {
+      isOpen = true;
+      hasTyped = false;
+      draftQuery = '';
+    }
+    const items = visibleOptions;
+    const nextIndex =
+      preferredIndex !== undefined
+        ? Math.max(-1, Math.min(items.length - 1, preferredIndex))
+        : selectedOptionIndex(items);
+    activeIndex = nextIndex;
+    if (nextIndex >= 0) scrollActiveOptionIntoView(nextIndex);
+  }
+
+  function closeListbox(): void {
+    isOpen = false;
+    hasTyped = false;
+    draftQuery = '';
+    activeIndex = -1;
+  }
+
+  function selectOption(option: ComboboxOption): void {
+    const nextValue = option.value;
+    closeListbox();
+    announcement = t('library.filterSelectedAnnouncement', {
+      label,
+      value: option.label,
+    });
+    if (nextValue !== value) {
+      onChange(nextValue);
+    }
+    suppressNextFocusOpen = true;
+    inputElement?.focus({ preventScroll: true });
+    suppressNextFocusOpen = false;
+  }
+
+  function clearSelection(): void {
+    const hadValue = Boolean(value);
+    closeListbox();
+    announcement = t('library.filterSelectedAnnouncement', {
+      label,
+      value: allLabel,
+    });
+    if (hadValue) {
+      onChange('');
+    }
+    suppressNextFocusOpen = true;
+    inputElement?.focus({ preventScroll: true });
+    suppressNextFocusOpen = false;
+  }
+
+  function handleFocus(): void {
+    if (suppressNextFocusOpen) return;
+    openListbox();
+  }
+
+  function handleClick(): void {
+    if (!isOpen) openListbox();
+  }
+
+  function handleInput(event: Event): void {
+    const nextText = (event.currentTarget as HTMLInputElement).value;
+    draftQuery = nextText;
+    hasTyped = true;
+    if (!isOpen) isOpen = true;
+    activeIndex = visibleOptions.length > 0 ? 0 : -1;
+  }
+
+  function handleKeydown(event: KeyboardEvent): void {
+    if (event.key === 'ArrowDown') {
+      event.preventDefault();
+      if (!isOpen) {
+        openListbox();
+        return;
+      }
+      if (visibleOptions.length === 0) return;
+      const next = activeIndex < visibleOptions.length - 1 ? activeIndex + 1 : 0;
+      activeIndex = next;
+      scrollActiveOptionIntoView(next);
+      return;
+    }
+
+    if (event.key === 'ArrowUp') {
+      event.preventDefault();
+      if (!isOpen) {
+        openListbox(Math.max(0, options.length > 0 ? Math.min(optionCap - 1, options.length) : 0));
+        return;
+      }
+      if (visibleOptions.length === 0) return;
+      const next = activeIndex > 0 ? activeIndex - 1 : visibleOptions.length - 1;
+      activeIndex = next;
+      scrollActiveOptionIntoView(next);
+      return;
+    }
+
+    if (event.key === 'Enter' && isOpen) {
+      event.preventDefault();
+      const chosen =
+        (activeIndex >= 0 ? visibleOptions[activeIndex] : undefined) ?? visibleOptions[0];
+      if (chosen) {
+        selectOption(chosen);
+      } else {
+        closeListbox();
+      }
+      return;
+    }
+
+    if (event.key === 'Escape' && isOpen) {
+      event.preventDefault();
+      event.stopPropagation();
+      closeListbox();
+    }
+  }
+
+  function handleFocusOut(event: FocusEvent): void {
+    const nextTarget = event.relatedTarget;
+    if (nextTarget instanceof Node && wrapperElement?.contains(nextTarget)) return;
+    closeListbox();
+  }
+</script>
+
+<div
+  bind:this={wrapperElement}
+  class="label relative {isOpen ? 'z-40' : 'z-0'}"
+  data-total-options={options.length}
+  onfocusout={handleFocusOut}
+>
+  <label class="label-text" for={id}>{label}</label>
+  <div class="relative mt-1">
+    <input
+      bind:this={inputElement}
+      {id}
+      class="input preset-tonal-surface min-h-11 w-full pr-12 text-sm"
+      type="text"
+      role="combobox"
+      autocomplete="off"
+      spellcheck="false"
+      placeholder={allLabel}
+      value={displayValue}
+      aria-autocomplete="list"
+      aria-expanded={isOpen}
+      aria-controls={listboxId}
+      aria-activedescendant={activeOptionId}
+      onfocus={handleFocus}
+      onclick={handleClick}
+      oninput={handleInput}
+      onkeydown={handleKeydown}
+    />
+    {#if canClear}
+      <button
+        type="button"
+        class="btn btn-sm absolute right-0 top-1/2 h-11 w-11 -translate-y-1/2 rounded-l-none !p-0 text-surface-800-200 hover:preset-tonal-surface"
+        aria-label={t('library.clearFilterValue', { label })}
+        title={t('library.clearFilterValue', { label })}
+        onpointerdown={(event) => event.preventDefault()}
+        onclick={clearSelection}
+      >
+        <svg aria-hidden="true" viewBox="0 0 24 24" class="h-4 w-4">
+          <path
+            fill="currentColor"
+            d="M19 6.41 17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"
+          />
+        </svg>
+      </button>
+    {:else}
+      <button
+        type="button"
+        tabindex="-1"
+        aria-hidden="true"
+        class="btn btn-sm pointer-events-auto absolute right-0 top-1/2 h-11 w-11 -translate-y-1/2 rounded-l-none !p-0 text-surface-700-300"
+        onpointerdown={(event) => event.preventDefault()}
+        onclick={() => {
+          if (isOpen) {
+            closeListbox();
+          } else {
+            openListbox();
+            suppressNextFocusOpen = true;
+            inputElement?.focus({ preventScroll: true });
+            suppressNextFocusOpen = false;
+          }
+        }}
+      >
+        <svg aria-hidden="true" viewBox="0 0 24 24" class="h-4 w-4">
+          <path fill="currentColor" d="M7 10l5 5 5-5z" />
+        </svg>
+      </button>
+    {/if}
+  </div>
+
+  <div
+    bind:this={listboxElement}
+    id={listboxId}
+    role="listbox"
+    aria-label={label}
+    hidden={!isOpen}
+    class="preset-filled-surface-50-950 absolute inset-x-0 top-full z-30 mt-1 max-h-60 overflow-y-auto rounded-xl border border-surface-300-700 p-1 shadow-xl"
+  >
+    {#if isOpen}
+      {#if visibleOptions.length === 0}
+        <p class="px-3 py-2.5 text-sm text-surface-700-300">
+          {t('library.filterNoMatches')}
+        </p>
+      {:else}
+        {#each visibleOptions as option, optionIndex (option.value || '__all__')}
+          {@const isSelected = option.value === value}
+          {@const isActive = optionIndex === activeIndex}
+          <div
+            id="{listboxId}-option-{optionIndex}"
+            role="option"
+            tabindex="-1"
+            aria-selected={isSelected}
+            class="flex min-h-11 cursor-pointer items-center justify-between gap-2 rounded-lg px-3 py-2 text-sm {isActive
+              ? 'preset-filled-primary-700-300'
+              : isSelected
+                ? 'preset-tonal-primary font-medium'
+                : 'hover:preset-tonal-surface'}"
+            onpointerdown={(event) => event.preventDefault()}
+            onmouseenter={() => (activeIndex = optionIndex)}
+            onclick={() => selectOption(option)}
+            onkeydown={(event) => {
+              if (event.key === 'Enter' || event.key === ' ') {
+                event.preventDefault();
+                selectOption(option);
+              }
+            }}
+          >
+            <span class="min-w-0 flex-1 break-words">{option.label}</span>
+            {#if isSelected}
+              <svg aria-hidden="true" viewBox="0 0 24 24" class="h-4 w-4 shrink-0">
+                <path fill="currentColor" d="M9 16.17 4.83 12l-1.42 1.41L9 19 21 7l-1.41-1.41z" />
+              </svg>
+            {/if}
+          </div>
+        {/each}
+      {/if}
+    {/if}
+  </div>
+
+  <span class="sr-only" role="status" aria-live="polite">{liveStatusText}</span>
+</div>

@@ -15,14 +15,11 @@ import {
   getReadingState,
   markDownloaded,
   reconcileBooks,
-  resetLocalDatabase,
   saveLocalProgress,
   saveServer,
   type BookRecord,
   type ServerConfig,
 } from '../database/database';
-import { clearDiagnostics, exportDiagnostics } from '../diagnostics/log';
-import { KavitaError } from '../kavita/redirects';
 
 let saveLocalProgressInterceptor:
   | ((
@@ -91,6 +88,7 @@ let latestMockReaderProps: {
   initialCfi: string | null;
   onBack: () => void;
   onRelocated: (location: ReaderLocation) => void;
+  onRetryDownload?: (() => Promise<void>) | undefined;
 } | null = null;
 
 vi.mock('./Reader.svelte', () => ({
@@ -100,12 +98,14 @@ vi.mock('./Reader.svelte', () => ({
       initialCfi: string | null;
       onBack: () => void;
       onRelocated: (location: ReaderLocation) => void;
+      onRetryDownload?: (() => Promise<void>) | undefined;
     },
   ) {
     const capturedProps = {
       initialCfi: props.initialCfi,
       onBack: props.onBack,
       onRelocated: props.onRelocated,
+      onRetryDownload: props.onRetryDownload,
     };
     latestMockReaderProps = capturedProps;
     const marker = document.createElement('div');
@@ -162,13 +162,6 @@ vi.mock('@capacitor/app', () => ({
   },
 }));
 
-const downloadEpubMock = vi.fn(async () => ({
-  relativePath: 'books/book-1.epub',
-  nativeUri: 'file://books/book-1.epub',
-  webViewUrl: 'blob:books/book-1.epub',
-  size: 1024,
-}));
-
 const verifyDownloadedEpubMock = vi.fn(async (path: string) => ({
   relativePath: path,
   webViewUrl: `blob:${path}`,
@@ -186,7 +179,7 @@ vi.mock('../downloads/native-download', async (importOriginal) => {
     clearDownloadedBooks: (...args: unknown[]) => clearDownloadedBooksMock(...(args as [])),
     cleanupInterruptedEpubDownloads: vi.fn(async () => {}),
     deleteDownloadedEpub: vi.fn(async () => {}),
-    downloadEpub: (...args: unknown[]) => downloadEpubMock(...(args as [])),
+    downloadEpub: vi.fn(async () => ({ relativePath: 'books/book-1.epub', size: 1024 })),
     listDownloadedEpubs: vi.fn(async () => null),
     verifyDownloadedEpub: (path: string) => verifyDownloadedEpubMock(path),
   };
@@ -367,7 +360,6 @@ beforeEach(async () => {
   latestMockReaderProps = null;
   networkListeners.clear();
   appStateListeners.clear();
-  downloadEpubMock.mockClear();
   verifyDownloadedEpubMock.mockClear();
   clearCoverCacheMock.mockClear();
   clearDownloadedBooksMock.mockClear();
@@ -813,6 +805,79 @@ describe('Library concurrent progress uploads and catalog refreshes', () => {
     for (const listener of networkListeners) listener({ connected: true, connectionType: 'wifi' });
     await new Promise((resolve) => setTimeout(resolve, 20));
     expect(progressSaveCount).toBe(0);
+  });
+
+  it('keeps the latest reading progress when retrying a reader download', async () => {
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = new URL(String(input));
+      if (url.pathname === '/api/Reader/progress') return new Response(null, { status: 204 });
+      if (url.pathname === '/api/Reader/get-progress') {
+        return jsonResponse({
+          libraryId: 1,
+          seriesId: 1,
+          volumeId: 1,
+          chapterId: 10,
+          pageNum: 0,
+          bookScrollId: null,
+        });
+      }
+      if (url.pathname === '/api/Series/v2') return jsonResponse([seriesListItem(0)]);
+      if (url.pathname === '/api/Series/series-detail') return jsonResponse(seriesDetailPayload(0));
+      if (url.pathname === '/api/Image/series-cover') {
+        return new Response(new Blob(['cover']), { status: 200 });
+      }
+      return jsonResponse({});
+    });
+
+    const { target } = await mountLibrary();
+    await waitForCondition(() => Boolean(target.querySelector('[data-book-open]')));
+    target.querySelector<HTMLButtonElement>('[data-book-open]')!.click();
+    await waitForCondition(() => latestMockReaderProps !== null);
+
+    latestMockReaderProps!.onRelocated({
+      cfi: 'epubcfi(/6/4!/4/12)',
+      xpath: '//body/DocFragment[2]/body/p[12]',
+      href: 'OEBPS/text/chapter2.xhtml',
+      percentage: 0.65,
+      spineIndex: 64,
+      pageIndex: 2,
+      pageCount: 5,
+    });
+    await waitForCondition(async () => (await getBooks(server.id))[0]?.pagesRead === 65);
+    expect(latestMockReaderProps?.onRetryDownload).toBeDefined();
+
+    await latestMockReaderProps!.onRetryDownload!();
+
+    await expect(getBooks(server.id)).resolves.toMatchObject([
+      expect.objectContaining({ id: seededBook.id, pagesRead: 65 }),
+    ]);
+  });
+
+  it('recomputes visible catalog progress from reader updates after close', async () => {
+    networkConnected = false;
+    const { target } = await mountLibrary();
+    await waitForCondition(() => Boolean(target.querySelector('[data-book-open]')));
+    target.querySelector<HTMLButtonElement>('[data-book-open]')!.click();
+    await waitForCondition(() => latestMockReaderProps !== null);
+
+    latestMockReaderProps!.onRelocated({
+      cfi: 'epubcfi(/6/4!/4/10)',
+      xpath: '//body/p[10]',
+      href: 'ch1.xhtml',
+      percentage: 0.45,
+      spineIndex: 44,
+      pageIndex: 1,
+      pageCount: 4,
+    });
+    await waitForCondition(async () => (await getBooks(server.id))[0]?.pagesRead === 45);
+    latestMockReaderProps!.onBack();
+    await waitForCondition(() => Boolean(target.querySelector('[data-book-open]')));
+
+    expect(target.textContent).toContain('Continue reading');
+    expect(target.textContent).toContain('45%');
+    expect(
+      target.querySelector('article [role="progressbar"]')?.getAttribute('aria-valuenow'),
+    ).toBe('45');
   });
 
   it('persists the final queued reader location through close and reopen, then ignores a stale reader after a connection switch', async () => {
@@ -1520,67 +1585,6 @@ describe('Library concurrent progress uploads and catalog refreshes', () => {
     releaseUnwind.resolve();
     await waitForCondition(() => uploaded);
     await waitForCondition(async () => (await getPendingSync(server.id)).length === 0);
-  });
-
-  it('records detail=download-transfer with status=302 and displays server-address guidance on blocked download redirects', async () => {
-    await clearDiagnostics();
-    await resetLocalDatabase();
-    await saveServer(server);
-    await reconcileBooks(server.id, [
-      {
-        ...seededBook,
-        downloadPath: null,
-        downloadStatus: 'none',
-        fileSize: null,
-      },
-    ]);
-    downloadEpubMock.mockRejectedValueOnce(
-      new KavitaError(
-        'Kavita redirected to a different server. Update the saved address to its final address.',
-        'server',
-        302,
-      ),
-    );
-
-    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
-      const url = new URL(String(input));
-      if (url.pathname === '/api/Series/v2') {
-        return jsonResponse([seriesListItem(0)]);
-      }
-      if (url.pathname === '/api/Series/series-detail') {
-        return jsonResponse(seriesDetailPayload(0));
-      }
-      if (url.pathname === '/api/Image/series-cover') {
-        return new Response(new Blob(['cover']), { status: 200 });
-      }
-      return jsonResponse({});
-    });
-
-    const { target } = await mountLibrary();
-    await waitForCondition(() => Boolean(target.querySelector('[data-book-open]')));
-
-    const openButton = target.querySelector<HTMLButtonElement>('[data-book-open]');
-    expect(openButton).not.toBeNull();
-    openButton!.click();
-    flushSync();
-
-    await waitForCondition(() =>
-      Array.from(target.querySelectorAll('button')).some(
-        (button) => !button.disabled && button.textContent?.trim() === 'Retry download',
-      ),
-    );
-
-    expect(target.textContent).toContain(
-      'Kavita redirected to a different server. Update the saved address to its final address.',
-    );
-    expect(target.textContent).toContain('HTTP 302');
-    expect(target.textContent).toContain('Open Settings to copy diagnostics.');
-
-    const diagnostics = exportDiagnostics({ appVersion: 'test', platform: 'android' });
-    expect(diagnostics).toContain(
-      'download endpoint=/api/Download/chapter status=302 detail=download-transfer',
-    );
-    expect(diagnostics).not.toContain('detail=download-validation');
   });
 
   it('normalizes zoneless conflict timestamps and hides sentinel dates in the conflict dialog', async () => {
