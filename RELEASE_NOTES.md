@@ -5,6 +5,7 @@
 - fix(reader): bound step resize retries and recover moved origin
 - fix(reader): drain queued resize restores before page steps
 - feat: cap single-column reader viewport width on wide screens
+- chore(deps): update Capacitor CLI tar to 8.0.4
 - fix: keep diagnostics disclosure target mounted when collapsed
 - fix: expose diagnostics disclosure state and scope startup alerts
 - chore(release): v0.4.1
