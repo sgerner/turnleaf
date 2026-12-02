@@ -35,7 +35,7 @@ describe('ConfirmDialog', () => {
       await unmount(mounted);
       mounted = null;
     }
-    setLocalePreference('system');
+    await setLocalePreference('system');
     document.body.innerHTML = '';
   });
 
@@ -239,7 +239,7 @@ describe('ConfirmDialog', () => {
   });
 
   it('localizes default Cancel button and retry error message in zh-Hans', async () => {
-    setLocalePreference('zh-Hans');
+    await setLocalePreference('zh-Hans');
     const onConfirm = vi.fn(async () => {
       throw new Error('failed');
     });
@@ -356,7 +356,7 @@ describe('ConfirmDialog', () => {
   });
 
   it('renders errorSegments with lang="en" tags on unmapped English error details', async () => {
-    setLocalePreference('es');
+    await setLocalePreference('es');
     const segments = tSegments('library.confirm.removeFailedRetry', {
       title: 'Edición Agotada',
       detail: localizeError(new Error('Storage locked'), 'library.msg.storageError'),

@@ -1,4 +1,4 @@
-import { SUPPORTED_LOCALES, t, translate } from '../i18n/index.svelte';
+import { t } from '../i18n/index.svelte';
 import { parseStoredArray } from './preferences';
 
 export interface StoredReaderLocation {
@@ -151,12 +151,23 @@ function locationLabel(percentage: number, href: string): string {
   return `${percent}% · ${chapter}`;
 }
 
+const KNOWN_UNTITLED_PAGE_LABELS = new Set<string>([
+  'current page',
+  '当前页',
+  'página actual',
+  'page actuelle',
+  'वर्तमान पृष्ठ',
+  'página atual',
+  'aktuelle Seite',
+  '現在のページ',
+]);
+
 function isKnownDefaultUntitledLabel(percentage: number, label: string): boolean {
   const percent = Math.round(Math.max(0, Math.min(1, percentage)) * 100);
-  if (label === `${percent}% · ${t('reader.bookmarks.currentPage')}`) return true;
-  return SUPPORTED_LOCALES.some(
-    (option) => label === `${percent}% · ${translate(option.code, 'reader.bookmarks.currentPage')}`,
-  );
+  const prefix = `${percent}% · `;
+  if (!label.startsWith(prefix)) return false;
+  const suffix = label.slice(prefix.length);
+  return suffix === t('reader.bookmarks.currentPage') || KNOWN_UNTITLED_PAGE_LABELS.has(suffix);
 }
 
 export function formatStoredLocationLabel(location: StoredReaderLocation): string {

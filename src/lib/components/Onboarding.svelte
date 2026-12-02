@@ -16,7 +16,9 @@
   import { isServerBookDownloadPath, listDownloadedEpubs } from '../downloads/native-download';
   import { LocalizedUiError, localizeError } from '../i18n/errors';
   import {
+    getLocalePreference,
     LOCALE_PREFERENCE_KEY,
+    normalizeLocalePreference,
     setLocalePreference,
     t,
     type LocalePreference,
@@ -103,10 +105,22 @@
   );
   const hasError = $derived(errorSegments.length > 0);
 
-  function handleLocaleChange(next: LocalePreference): void {
-    setLocalePreference(next);
-    mirrorBootLocale(next);
-    void setPreference(LOCALE_PREFERENCE_KEY, next).catch(() => {});
+  let localeSwitchSequence = 0;
+
+  async function handleLocaleChange(
+    next: LocalePreference,
+    select?: HTMLSelectElement,
+  ): Promise<void> {
+    const requestId = ++localeSwitchSequence;
+    const normalized = normalizeLocalePreference(next);
+    const applied = await setLocalePreference(normalized);
+    if (requestId !== localeSwitchSequence) return;
+    if (!applied) {
+      if (select) select.value = getLocalePreference();
+      return;
+    }
+    mirrorBootLocale(normalized);
+    void setPreference(LOCALE_PREFERENCE_KEY, normalized).catch(() => {});
     if (!savedServer && !displayNameEdited) {
       displayName = t('onboarding.defaultLibraryName');
     }

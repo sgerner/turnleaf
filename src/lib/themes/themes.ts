@@ -1,6 +1,6 @@
 import { Capacitor } from '@capacitor/core';
 import { StatusBar, Style } from '@capacitor/status-bar';
-import { initLocale, isLocaleCode, type LocaleCode } from '../i18n/index.svelte';
+import { isLocaleCode, type LocaleCode } from '../i18n/index.svelte';
 import { enqueueNativeWindowAction } from '../native/reader-native-features';
 import { cssColorToHex } from './color';
 
@@ -390,7 +390,13 @@ export function writeBootThemeCache(theme: string, mode: UiMode, uiLocale?: stri
   try {
     storage.setItem(BOOT_THEME_STORAGE_KEY, JSON.stringify(payload));
     if (uiLocale !== undefined) {
-      storage.removeItem(BOOT_LOCALE_STORAGE_KEY);
+      if (resolvedLocale) {
+        storage.setItem(BOOT_LOCALE_STORAGE_KEY, resolvedLocale);
+      } else if (uiLocale === 'system') {
+        storage.setItem(BOOT_LOCALE_STORAGE_KEY, 'system');
+      } else {
+        storage.removeItem(BOOT_LOCALE_STORAGE_KEY);
+      }
     }
   } catch {
     // Boot cache is an optional startup optimization and must not block persistence.
@@ -443,12 +449,14 @@ export function clearBootThemeCache(): void {
 export function applyCachedBootTheme(): { theme: SkeletonTheme; mode: UiMode } {
   const cached = readBootThemeCache();
   const bootLocale = cached?.uiLocale ?? readBootLocaleCache();
-  initLocale(bootLocale ?? 'system');
   const theme = cached?.theme ?? DEFAULT_THEME;
   const mode = cached?.mode ?? DEFAULT_MODE;
 
   if (typeof document !== 'undefined') {
     const root = document.documentElement;
+    if (bootLocale) {
+      root.lang = bootLocale;
+    }
     root.dataset.theme = theme;
     root.dataset.mode = mode;
 

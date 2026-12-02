@@ -5,14 +5,23 @@ import { resolve } from 'node:path';
 import { flushSync, mount, unmount } from 'svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type * as DatabaseModule from './lib/database/database';
+import type * as I18nModule from './lib/i18n/index.svelte';
 import type * as ReleasesModule from './lib/github/releases';
-import { setLocalePreference } from './lib/i18n/index.svelte';
 import type * as ThemesModule from './lib/themes/themes';
 
 const mocks = vi.hoisted(() => ({
   isNative: true,
   loadTheme: vi.fn<(theme: string) => Promise<boolean>>(async () => true),
-  getServer: vi.fn(async () => null),
+  initLocale: vi.fn<(savedPreference?: string | null) => Promise<I18nModule.LocaleCode>>(
+    async () => 'en',
+  ),
+  actualInitLocale: null as
+    | ((
+        savedPreference?: string | null,
+        loader?: (locale: I18nModule.LocaleCode) => Promise<boolean>,
+      ) => Promise<I18nModule.LocaleCode>)
+    | null,
+  getServer: vi.fn<() => Promise<DatabaseModule.ServerConfig | null>>(async () => null),
   getPreferences: vi.fn(async () => new Map<string, string>()),
   setPreference: vi.fn<(key: string, value: string) => Promise<void>>(async () => undefined),
   resetLocalDatabase: vi.fn(async () => undefined),
@@ -55,6 +64,15 @@ vi.mock('./lib/themes/themes', async (importOriginal) => {
   };
 });
 
+vi.mock('./lib/i18n/index.svelte', async (importOriginal) => {
+  const actual = await importOriginal<typeof I18nModule>();
+  mocks.actualInitLocale = actual.initLocale;
+  return {
+    ...actual,
+    initLocale: mocks.initLocale,
+  };
+});
+
 vi.mock('./lib/database/database', async (importOriginal) => {
   const actual = await importOriginal<typeof DatabaseModule>();
   return {
@@ -67,6 +85,14 @@ vi.mock('./lib/database/database', async (importOriginal) => {
 });
 
 import App from './App.svelte';
+import {
+  BOOT_LOCALE_STORAGE_KEY,
+  bootstrapBootLocale,
+  clearBootLocaleCache,
+  LOCALE_PREFERENCE_KEY,
+  setLocalePreference,
+  writeBootLocaleCache,
+} from './lib/i18n/index.svelte';
 import { clearBootThemeCache, readBootLocaleCache, writeBootThemeCache } from './lib/themes/themes';
 
 let target: HTMLDivElement;
@@ -84,6 +110,10 @@ beforeEach(() => {
   mocks.isNative = true;
   mocks.loadTheme.mockReset();
   mocks.loadTheme.mockResolvedValue(true);
+  mocks.initLocale.mockReset();
+  mocks.initLocale.mockImplementation((savedPreference) =>
+    mocks.actualInitLocale ? mocks.actualInitLocale(savedPreference) : Promise.resolve('en'),
+  );
   mocks.getServer.mockReset();
   mocks.getServer.mockResolvedValue(null);
   mocks.getPreferences.mockReset();
@@ -103,12 +133,13 @@ beforeEach(() => {
   document.body.append(target);
 });
 
-afterEach(() => {
+afterEach(async () => {
   if (instance) {
     unmount(instance);
     instance = null;
   }
-  setLocalePreference('system');
+  await setLocalePreference('system');
+  clearBootLocaleCache();
 });
 
 describe('App cold boot appearance and reconciliation', () => {
@@ -169,6 +200,54 @@ describe('App cold boot appearance and reconciliation', () => {
       expect(document.documentElement.dataset.theme).toBe('fennec');
       expect(document.documentElement.dataset.mode).toBe('light');
     });
+  });
+
+  it('falls back to en without database-open-failed when boot locale chunk fails and clears boot locale cache on reset', async () => {
+    mocks.initLocale.mockImplementationOnce((savedPreference) =>
+      mocks.actualInitLocale!(savedPreference, async () => {
+        throw new Error('locale chunk failed');
+      }),
+    );
+    mocks.getPreferences.mockResolvedValueOnce(new Map([[LOCALE_PREFERENCE_KEY, 'zh-Hans']]));
+
+    instance = mount(App, { target });
+    flushSync();
+
+    await vi.waitFor(() => {
+      expect(target.querySelector('#kavita-auth-key')).not.toBeNull();
+    });
+    expect(target.textContent).not.toContain('Turnleaf could not open local storage');
+    expect(document.documentElement.lang).toBe('en');
+
+    unmount(instance);
+    instance = null;
+
+    writeBootLocaleCache('zh-Hans');
+    expect(window.localStorage.getItem(BOOT_LOCALE_STORAGE_KEY)).toBe('zh-Hans');
+    mocks.getServer.mockRejectedValueOnce(new Error('corrupt database'));
+    const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(true);
+
+    try {
+      instance = mount(App, { target });
+      await vi.waitFor(() => {
+        const resetBtn = [...target.querySelectorAll('button')].find(
+          (btn) => btn.textContent?.trim() === 'Reset local data',
+        );
+        expect(resetBtn).toBeTruthy();
+      });
+
+      const resetBtn = [...target.querySelectorAll<HTMLButtonElement>('button')].find(
+        (btn) => btn.textContent?.trim() === 'Reset local data',
+      )!;
+      resetBtn.click();
+
+      await vi.waitFor(() => {
+        expect(mocks.resetLocalDatabase).toHaveBeenCalledOnce();
+        expect(window.localStorage.getItem(BOOT_LOCALE_STORAGE_KEY)).toBeNull();
+      });
+    } finally {
+      confirmSpy.mockRestore();
+    }
   });
 
   it('validates cached uiLocale against the 8-locale allowlist in boot-theme.js', () => {
@@ -266,6 +345,7 @@ describe('App cold boot appearance and reconciliation', () => {
           }),
       );
 
+      await bootstrapBootLocale();
       instance = mount(App, { target });
       flushSync();
 
@@ -306,6 +386,7 @@ describe('App cold boot appearance and reconciliation', () => {
         }),
     );
 
+    await bootstrapBootLocale();
     instance = mount(App, { target });
     flushSync();
 
@@ -323,33 +404,26 @@ describe('App cold boot appearance and reconciliation', () => {
     expect(target.textContent).toContain('Reintentar');
     expect(target.textContent).toContain('Restablecer datos locales');
 
-    const storedPrefs = new Map<string, string>();
     mocks.resetLocalDatabase.mockImplementationOnce(async () => {
       window.localStorage.removeItem('turnleaf_boot_theme_v1');
-      storedPrefs.clear();
     });
-    mocks.setPreference.mockImplementationOnce(async (key: string, value: string) => {
-      storedPrefs.set(key, value);
-    });
-    mocks.getPreferences.mockImplementationOnce(async () => new Map(storedPrefs));
-    vi.spyOn(window, 'confirm').mockReturnValueOnce(true);
+    mocks.getPreferences.mockImplementationOnce(async () => new Map());
+    const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValueOnce(true);
 
-    const resetBtn = [...target.querySelectorAll('button')].find((btn) =>
-      btn.textContent?.includes('Restablecer datos locales'),
-    )!;
-    resetBtn.click();
+    try {
+      const resetBtn = [...target.querySelectorAll('button')].find((btn) =>
+        btn.textContent?.includes('Restablecer datos locales'),
+      )!;
+      resetBtn.click();
 
-    await vi.waitFor(() => {
-      expect(mocks.resetLocalDatabase).toHaveBeenCalledOnce();
-      expect(mocks.setPreference).toHaveBeenCalledWith('uiLocale', 'es');
-      expect(target.querySelector('#onboarding-language')).not.toBeNull();
-    });
-    expect(document.documentElement.lang).toBe('es');
-    expect(
-      target
-        .querySelector<HTMLLabelElement>('label[for="onboarding-language"]')
-        ?.textContent?.trim(),
-    ).toBe('Idioma');
+      await vi.waitFor(() => {
+        expect(mocks.resetLocalDatabase).toHaveBeenCalledOnce();
+        expect(window.localStorage.getItem(BOOT_LOCALE_STORAGE_KEY)).toBeNull();
+        expect(target.querySelector('#onboarding-language')).not.toBeNull();
+      });
+    } finally {
+      confirmSpy.mockRestore();
+    }
   });
 
   it('keeps LanguageSelect and Onboarding free of reader module imports so reader chunks remain lazy-loaded', () => {
@@ -375,7 +449,7 @@ describe('App cold boot appearance and reconciliation', () => {
       configurable: true,
       value: ['fr-FR', 'en-US'],
     });
-    setLocalePreference('system');
+    await setLocalePreference('system');
     Object.defineProperty(window, 'localStorage', {
       configurable: true,
       get() {
@@ -389,6 +463,7 @@ describe('App cold boot appearance and reconciliation', () => {
       expect(() => writeBootThemeCache('eink', 'light', 'ja')).not.toThrow();
       expect(() => clearBootThemeCache()).not.toThrow();
 
+      await bootstrapBootLocale();
       instance = mount(App, { target });
       flushSync();
 

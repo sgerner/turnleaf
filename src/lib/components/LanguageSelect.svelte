@@ -18,7 +18,7 @@
     value?: LocalePreference | undefined;
     variant?: 'onboarding' | 'settings' | undefined;
     disabled?: boolean | undefined;
-    onchange?: ((preference: LocalePreference) => void) | undefined;
+    onchange?: ((preference: LocalePreference, select: HTMLSelectElement) => void) | undefined;
   } = $props();
 
   const descriptionId = $derived(`${id}-description`);
@@ -26,7 +26,7 @@
   function handleChange(event: Event): void {
     const select = event.currentTarget as HTMLSelectElement;
     const next = normalizeLocalePreference(select.value);
-    onchange?.(next);
+    onchange?.(next, select);
   }
 </script>
 

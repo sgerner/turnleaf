@@ -683,7 +683,7 @@ function ensureElementAnimate(): void {
 }
 
 beforeEach(async () => {
-  setLocalePreference('en');
+  await setLocalePreference('en');
   await resetLocalDatabase().catch(() => {});
   harness.resetAll();
   vi.mocked(FileTransfer.downloadFile).mockReset();
@@ -704,7 +704,7 @@ afterEach(async () => {
     containers.pop()?.remove();
   }
   vi.unstubAllGlobals();
-  setLocalePreference('en');
+  await setLocalePreference('en');
 });
 
 describe('Library local EPUB reconciliation and server deletion gating', () => {

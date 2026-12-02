@@ -127,25 +127,25 @@ describe('reader bookmarks and history', () => {
     expect(parseLocationHistory('')).toEqual([]);
   });
 
-  afterEach(() => {
-    setLocalePreference('system');
+  afterEach(async () => {
+    await setLocalePreference('system');
   });
 
-  it('localizes untitled bookmark and history fallbacks while preserving custom names', () => {
+  it('localizes untitled bookmark and history fallbacks while preserving custom names', async () => {
     const untitled = { cfi: 'epubcfi(/6/2!/4/2)', href: '#frag', percentage: 0.42 };
 
-    setLocalePreference('en');
+    await setLocalePreference('en');
     const createdInEnglish = toggleBookmark([], untitled, '2026-01-01T00:00:00.000Z');
     expect(createdInEnglish[0]?.label).toBe('42% · current page');
 
-    setLocalePreference('es');
+    await setLocalePreference('es');
     expect(formatStoredLocationLabel(createdInEnglish[0]!)).toBe('42% · página actual');
     expect(hasCustomBookmarkLabel(createdInEnglish[0]!)).toBe(false);
 
     const historyInSpanish = recordLocation([], untitled, '2026-01-01T00:00:00.000Z');
     expect(historyInSpanish[0]?.label).toBe('42% · página actual');
 
-    setLocalePreference('ja');
+    await setLocalePreference('ja');
     expect(formatStoredLocationLabel(historyInSpanish[0]!)).toBe('42% · 現在のページ');
     expect(hasCustomBookmarkLabel(historyInSpanish[0]!)).toBe(false);
 

@@ -43,7 +43,7 @@ describe('Onboarding language selector and localized errors', () => {
     }
     target?.remove();
     target = null;
-    setLocalePreference('system');
+    await setLocalePreference('system');
     window.localStorage.clear();
     mocks.saveApiKey.mockReset();
     mocks.saveApiKey.mockResolvedValue(undefined);
@@ -109,7 +109,7 @@ describe('Onboarding language selector and localized errors', () => {
     }
   });
 
-  it('refreshes untouched default library name when switching languages while preserving user-edited names', () => {
+  it('refreshes untouched default library name when switching languages while preserving user-edited names', async () => {
     const container = mountOnboarding();
     const select = container.querySelector<HTMLSelectElement>('#onboarding-language')!;
     const inputs = [...container.querySelectorAll<HTMLInputElement>('input')];
@@ -118,9 +118,10 @@ describe('Onboarding language selector and localized errors', () => {
 
     select.value = 'es';
     select.dispatchEvent(new Event('change', { bubbles: true }));
-    flushSync();
 
-    expect(libraryNameInput.value).toBe('Libros');
+    await vi.waitFor(() => {
+      expect(libraryNameInput.value).toBe('Libros');
+    });
     expect(JSON.parse(window.localStorage.getItem(BOOT_THEME_STORAGE_KEY) ?? '{}')).toMatchObject({
       uiLocale: 'es',
     });
@@ -131,8 +132,10 @@ describe('Onboarding language selector and localized errors', () => {
 
     select.value = 'ja';
     select.dispatchEvent(new Event('change', { bubbles: true }));
-    flushSync();
 
+    await vi.waitFor(() => {
+      expect(document.documentElement.lang).toBe('ja');
+    });
     expect(libraryNameInput.value).toBe('Mi Estantería');
   });
 
@@ -141,7 +144,9 @@ describe('Onboarding language selector and localized errors', () => {
     const select = container.querySelector<HTMLSelectElement>('#onboarding-language')!;
     select.value = 'es';
     select.dispatchEvent(new Event('change', { bubbles: true }));
-    flushSync();
+    await vi.waitFor(() => {
+      expect(document.documentElement.lang).toBe('es');
+    });
 
     const form = container.querySelector('form')!;
     const urlInput = container.querySelector<HTMLInputElement>('input[type="url"]')!;
