@@ -220,7 +220,7 @@ describe('shared diagnostics across onboarding and startup', () => {
     for (const instance of mountedComponents.splice(0)) {
       await unmount(instance);
     }
-    setLocalePreference('system');
+    await setLocalePreference('system');
     document.body.innerHTML = '';
   });
 
@@ -619,13 +619,13 @@ describe('shared diagnostics across onboarding and startup', () => {
     });
 
     // Switch locale live while startupError heading/alert and diagnosticsMessage status are displayed
-    setLocalePreference('es');
+    await setLocalePreference('es');
     flushSync();
     expect(startupHeading.textContent?.trim()).toBe(translate('es', 'app.startupErrorTitle'));
     expect(startupAlert.textContent).toContain(translate('es', 'app.error.databaseOpenFailed'));
     expect(startupStatus.textContent).toContain(translate('es', 'diagnostics.copied'));
 
-    setLocalePreference('en');
+    await setLocalePreference('en');
     flushSync();
 
     // Verify Onboarding masks raw storage Error.message and updates URL/Kavita/setup errors live
@@ -646,7 +646,7 @@ describe('shared diagnostics across onboarding and startup', () => {
       );
     });
 
-    setLocalePreference('ja');
+    await setLocalePreference('ja');
     flushSync();
     expect(onboardingContainer.querySelector('#connection-error')?.textContent).toContain(
       translate('ja', 'url.error.protocol'),

@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- feat: bound single-column EPUB reading width on wide screens
+- feat: track the active EPUB chapter and focus it when opening Contents
+- fix: round reader page margins and cover delayed cutout inset reflows
+- perf(i18n): lazy-load non-English locale dictionaries at startup
+- fix: retain the reading anchor across appearance changes and bound resize retries
 - test(database): add populated v12->v13 migration replay and patch tar audit
 - feat(database): move sync_queue error columns to SQLite v13 and expand upgrade tests
 - feat(i18n): add typed error descriptors, SQLite v13 sync error columns, and live locale updates
@@ -28,6 +33,7 @@
 - refactor(ios): migrate deprecated Swift and MediaPlayer APIs
 - feat: add sortable chapter notes and structured Markdown exports
 - fix: retain supported EPUB styles through sanitization
+- ci(android): pin Gradle dependencies with lockfiles and wrapper checksums
 - fix: use per-book Kavita covers and refresh their cached revisions
 - ci(release): skip Android build and publication when shipping inputs do not change
 - fix: scale virtualized EPUB contents rows and preserve dialog focus

@@ -23,6 +23,7 @@ import {
 } from '../database/database';
 import {
   formatLocalizedDateTime,
+  getResolvedLocale,
   setLocalePreference,
   SUPPORTED_LOCALES,
   translate,
@@ -407,7 +408,7 @@ afterEach(async () => {
   for (const container of containers.splice(0)) {
     container.remove();
   }
-  setLocalePreference('system');
+  await setLocalePreference('system');
   nativeRuntime.getSyncStatusGate = null;
   nativeRuntime.enabled = false;
   nativeRuntime.inDatabase = false;
@@ -1560,7 +1561,7 @@ describe('Library concurrent progress uploads and catalog refreshes', () => {
       container.remove();
     }
     networkConnected = false;
-    setLocalePreference('es');
+    await setLocalePreference('es');
 
     const { target: restartedTarget } = await mountLibrary();
     await waitForCondition(
@@ -1592,6 +1593,7 @@ describe('Library concurrent progress uploads and catalog refreshes', () => {
     expect(languageSelect).not.toBeNull();
     languageSelect.value = 'ja';
     languageSelect.dispatchEvent(new Event('change', { bubbles: true }));
+    await waitForCondition(() => getResolvedLocale() === 'ja', 4_000);
     flushSync();
 
     expect(restartedTarget.textContent).toContain(
@@ -1631,6 +1633,7 @@ describe('Library concurrent progress uploads and catalog refreshes', () => {
     // Switch #library-settings-language to German while settingsError is displayed
     languageSelect.value = 'de';
     languageSelect.dispatchEvent(new Event('change', { bubbles: true }));
+    await waitForCondition(() => getResolvedLocale() === 'de', 4_000);
     flushSync();
     expect(restartedTarget.querySelector('#settings-key-error')?.textContent).toContain(
       translate('de', 'settings.error.deleteServerGeneric'),
@@ -1750,7 +1753,7 @@ describe('Library concurrent progress uploads and catalog refreshes', () => {
       return jsonResponse({});
     });
 
-    setLocalePreference('en');
+    await setLocalePreference('en');
     const { target } = await mountLibrary();
     await waitForCondition(() => target.querySelectorAll('[data-book-open]').length === 2, 4_000);
 
@@ -1769,7 +1772,7 @@ describe('Library concurrent progress uploads and catalog refreshes', () => {
     );
 
     // Switch locale live -> both EPUB validation message and diagnostics hint re-translate immediately
-    setLocalePreference('fr');
+    await setLocalePreference('fr');
     flushSync();
     expect(target.textContent).toContain(translate('fr', 'epub.error.emptyOrTooSmall'));
     expect(target.textContent).toContain(translate('fr', 'library.msg.openSettingsForDiagnostics'));
@@ -1788,7 +1791,7 @@ describe('Library concurrent progress uploads and catalog refreshes', () => {
 
     // Verify conflict dialog timestamps across all 8 supported locales
     for (const localeOption of SUPPORTED_LOCALES) {
-      setLocalePreference(localeOption.code);
+      await setLocalePreference(localeOption.code);
       flushSync();
       expect(conflictDialog.textContent).toContain(formatLocalizedDateTime(localUpdatedAt));
       expect(conflictDialog.textContent).toContain(formatLocalizedDateTime(remoteUpdatedAt));

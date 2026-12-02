@@ -21,12 +21,70 @@ const scriptPath = resolve(scriptDir, 'check-workflow-pins.mjs');
 const workflowsDir = resolve(scriptDir, '..', '.github', 'workflows');
 
 describe('workflow SHA pin verification', () => {
-  it('passes on all repository workflows with 46 pinned uses steps', async () => {
+  it('passes on all repository workflows with 51 pinned uses steps', async () => {
     const result = await checkWorkflowPins();
     expect(result.ok).toBe(true);
-    expect(result.workflowCount).toBe(4);
-    expect(result.checkedCount).toBe(46);
+    expect(result.workflowCount).toBe(5);
+    expect(result.checkedCount).toBe(51);
     expect(result.violations).toEqual([]);
+  });
+
+  it('validates Gradle Wrapper before Gradle execution and wires two-workflow Gradle dependency submission', async () => {
+    const [ciWorkflow, codeqlWorkflow, releaseWorkflow, submissionWorkflow, depReviewWorkflow] =
+      await Promise.all([
+        readFile(join(workflowsDir, 'ci.yml'), 'utf8'),
+        readFile(join(workflowsDir, 'codeql.yml'), 'utf8'),
+        readFile(join(workflowsDir, 'android-release.yml'), 'utf8'),
+        readFile(join(workflowsDir, 'gradle-dependency-submission.yml'), 'utf8'),
+        readFile(join(workflowsDir, 'dependency-review.yml'), 'utf8'),
+      ]);
+
+    const wrapperValidationPin =
+      'gradle/actions/wrapper-validation@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1';
+    const dependencySubmissionPin =
+      'gradle/actions/dependency-submission@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1';
+
+    expect(ciWorkflow).toContain(wrapperValidationPin);
+    expect(codeqlWorkflow).toContain(wrapperValidationPin);
+    expect(releaseWorkflow).toContain(wrapperValidationPin);
+
+    expect(ciWorkflow.indexOf(wrapperValidationPin)).toBeLessThan(
+      ciWorkflow.indexOf('run: npm run android:check'),
+    );
+    expect(ciWorkflow.indexOf('run: npm run android:check')).toBeLessThan(
+      ciWorkflow.indexOf('run: npm run android:debug'),
+    );
+    expect(codeqlWorkflow.indexOf(wrapperValidationPin)).toBeLessThan(
+      codeqlWorkflow.indexOf('run: ./gradlew :app:compileDebugJavaWithJavac --no-daemon'),
+    );
+    expect(releaseWorkflow.indexOf(wrapperValidationPin)).toBeLessThan(
+      releaseWorkflow.indexOf('run: npm run android:debug'),
+    );
+
+    expect(ciWorkflow).toContain('permissions:\n  actions: read\n  contents: read');
+    expect(ciWorkflow).toContain(dependencySubmissionPin);
+    expect(ciWorkflow).toContain('dependency-graph: generate-and-upload');
+    expect(ciWorkflow).toContain(
+      "if: github.event_name == 'push' && github.ref == 'refs/heads/master'",
+    );
+
+    expect(submissionWorkflow).toContain('workflow_run:');
+    expect(submissionWorkflow).toContain('- CI');
+    const submitJobGuard =
+      /submit-dependency-graph:\s*\n\s+if:\s*>-\s*\n([\s\S]*?)\n\s+runs-on:/.exec(
+        submissionWorkflow,
+      );
+    expect(submitJobGuard?.[1].replace(/\s+/g, ' ').trim()).toBe(
+      "github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push' && github.event.workflow_run.head_branch == 'master' && github.event.workflow_run.head_repository.full_name == github.repository && github.event.workflow_run.head_repository.id == github.repository_id",
+    );
+    expect(submissionWorkflow).toContain('actions: read');
+    expect(submissionWorkflow).toContain('contents: write');
+    expect(submissionWorkflow).toContain(dependencySubmissionPin);
+    expect(submissionWorkflow).toContain('dependency-graph: download-and-submit');
+    expect(submissionWorkflow).not.toContain('actions/checkout');
+
+    expect(depReviewWorkflow).toContain('fail-on-severity: high');
+    expect(depReviewWorkflow).toContain('retry-on-snapshot-warnings: true');
   });
 
   it('gates macos-latest jobs on iOS changes and skips closed pull_request runs without path filters', async () => {

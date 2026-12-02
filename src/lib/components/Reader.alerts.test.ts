@@ -228,12 +228,12 @@ describe('Reader alert modals and focus containment', () => {
     });
   });
 
-  afterEach(() => {
+  afterEach(async () => {
     if (mounted) {
       unmount(mounted);
       mounted = null;
     }
-    setLocalePreference('system');
+    await setLocalePreference('system');
     vi.useRealTimers();
   });
 
@@ -733,7 +733,7 @@ describe('Reader alert modals and focus containment', () => {
     expect(startupDialog?.textContent).not.toContain('Internal zip parser stack trace');
 
     // Switch locale live while startup error dialog is open
-    setLocalePreference('es');
+    await setLocalePreference('es');
     flushSync();
     expect(startupDialog?.textContent).toContain(translate('es', 'reader.error.epubOpenFailed'));
 
@@ -747,7 +747,7 @@ describe('Reader alert modals and focus containment', () => {
     unmount(mounted);
     mounted = null;
     target.innerHTML = '';
-    setLocalePreference('en');
+    await setLocalePreference('en');
 
     // Mount healthy reader and verify turn, search, and manual sync mask raw internal Error.message
     mocks.searchImpl.mockRejectedValueOnce(new Error('Reader is not open.'));
@@ -776,7 +776,7 @@ describe('Reader alert modals and focus containment', () => {
     );
     expect(turnErrorDialog?.textContent).not.toContain('Reader is not open.');
 
-    setLocalePreference('ja');
+    await setLocalePreference('ja');
     flushSync();
     expect(turnErrorDialog?.textContent).toContain(
       translate('ja', 'reader.error.pageDisplayFailed'),
@@ -787,7 +787,7 @@ describe('Reader alert modals and focus containment', () => {
     dismissBtn.click();
     await settle();
 
-    setLocalePreference('en');
+    await setLocalePreference('en');
     flushSync();
 
     // Reveal controls and test search failure fallback + live locale switch
@@ -811,12 +811,12 @@ describe('Reader alert modals and focus containment', () => {
     expect(searchAlert?.textContent).toContain(translate('en', 'reader.search.failed'));
     expect(searchAlert?.textContent).not.toContain('Reader is not open.');
 
-    setLocalePreference('de');
+    await setLocalePreference('de');
     flushSync();
     expect(searchAlert?.textContent).toContain(translate('de', 'reader.search.failed'));
 
     // Close search and trigger manual sync failure with raw Error
-    setLocalePreference('en');
+    await setLocalePreference('en');
     flushSync();
     target
       .querySelector<HTMLButtonElement>(
@@ -831,7 +831,7 @@ describe('Reader alert modals and focus containment', () => {
     expect(target.textContent).toContain(translate('en', 'reader.sync.failed'));
     expect(target.textContent).not.toContain('Unexpected runtime rejection');
 
-    setLocalePreference('fr');
+    await setLocalePreference('fr');
     flushSync();
     expect(target.textContent).toContain(translate('fr', 'reader.sync.failed'));
   });

@@ -275,15 +275,24 @@ describe('workflow concurrency, timeout-minutes, and CodeQL retarget guards', ()
   });
 
   it('sets PR concurrency and bounded timeout-minutes across all workflow jobs while keeping capacitor-open unbounded', async () => {
-    const [ciYaml, depReviewYaml, codeqlYaml, releaseYaml, capacitorOpenSource] = await Promise.all(
-      [
-        readFile(join(projectRoot, '.github', 'workflows', 'ci.yml'), 'utf8'),
-        readFile(join(projectRoot, '.github', 'workflows', 'dependency-review.yml'), 'utf8'),
-        readFile(join(projectRoot, '.github', 'workflows', 'codeql.yml'), 'utf8'),
-        readFile(join(projectRoot, '.github', 'workflows', 'android-release.yml'), 'utf8'),
-        readFile(join(projectRoot, 'scripts', 'capacitor-open.mjs'), 'utf8'),
-      ],
-    );
+    const [
+      ciYaml,
+      depReviewYaml,
+      gradleSubmissionYaml,
+      codeqlYaml,
+      releaseYaml,
+      capacitorOpenSource,
+    ] = await Promise.all([
+      readFile(join(projectRoot, '.github', 'workflows', 'ci.yml'), 'utf8'),
+      readFile(join(projectRoot, '.github', 'workflows', 'dependency-review.yml'), 'utf8'),
+      readFile(
+        join(projectRoot, '.github', 'workflows', 'gradle-dependency-submission.yml'),
+        'utf8',
+      ),
+      readFile(join(projectRoot, '.github', 'workflows', 'codeql.yml'), 'utf8'),
+      readFile(join(projectRoot, '.github', 'workflows', 'android-release.yml'), 'utf8'),
+      readFile(join(projectRoot, 'scripts', 'capacitor-open.mjs'), 'utf8'),
+    ]);
 
     expect(depReviewYaml).toContain(
       'group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}',
@@ -293,6 +302,10 @@ describe('workflow concurrency, timeout-minutes, and CodeQL retarget guards', ()
     );
     expect(depReviewYaml).toContain('timeout-minutes: 10');
 
+    expect(gradleSubmissionYaml).toContain(
+      'group: ${{ github.workflow }}-${{ github.event.workflow_run.id || github.run_id }}',
+    );
+
     expect(ciYaml).toMatch(
       /web-and-android-checks:\s*\n\s*if:\s*github\.event\.action\s*!=\s*'closed'\s*\n\s*runs-on:\s*ubuntu-latest\s*\n\s*timeout-minutes:\s*25/,
     );
@@ -300,6 +313,7 @@ describe('workflow concurrency, timeout-minutes, and CodeQL retarget guards', ()
     const expectedJobTimeouts = [
       [ciYaml, 4, [25, 25, 25, 5]],
       [depReviewYaml, 1, [10]],
+      [gradleSubmissionYaml, 1, [5]],
       [codeqlYaml, 4, [5, 45, 45, 5]],
       [releaseYaml, 2, [35, 10]],
     ];

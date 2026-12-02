@@ -27,10 +27,13 @@ import {
 } from './search';
 import { parseKavitaXPath, resolveContentXPath, toKavitaXPath } from './kavita-xpath';
 import {
+  canonicalSectionHref,
   createSpineHrefLookup,
+  indexToc,
   matchSpineHref,
   resolveDisplayHref,
   resolveTocHref,
+  safeDecodeEpubPath,
   type TocItem,
 } from './toc';
 
@@ -44,6 +47,7 @@ export interface ReaderLocation {
   spineIndex: number;
   pageIndex: number;
   pageCount: number;
+  passedAnchors?: string[];
 }
 
 export type ReaderLinkReturnTarget = Pick<ReaderLocation, 'cfi' | 'href'>;
@@ -271,6 +275,7 @@ interface EpubTocItem {
 }
 
 const TURNLEAF_STYLE_ID = 'epubjs-inserted-css-turnleaf';
+const MAX_RESIZE_DISPLAY_ATTEMPTS = 4;
 
 type PaginatedRenditionOptions = RenditionOptions & {
   gap?: number;
@@ -730,6 +735,69 @@ function isSameOriginBlobUrl(value: string, baseURI?: string): boolean {
 
 function normalizePassageText(value: string): string {
   return value.replace(/\s+/g, ' ').trim();
+}
+
+function findDocumentAnchor(doc: Document, id: string): Element | null {
+  if (!id) return null;
+  const byId = doc.getElementById?.(id) ?? null;
+  if (byId) return byId;
+  if (typeof doc.querySelectorAll === 'function') {
+    for (const anchor of doc.querySelectorAll('a[name]')) {
+      if (anchor.getAttribute('name') === id) return anchor;
+    }
+  }
+  return null;
+}
+
+function isElementAtOrBeforePoint(
+  element: Element,
+  container: Node,
+  offset: number,
+  inclusiveAtTarget: boolean,
+): boolean {
+  if (element === container) {
+    return inclusiveAtTarget || offset > 0;
+  }
+  if (
+    container.nodeType === Node.ELEMENT_NODE ||
+    container.nodeType === Node.DOCUMENT_NODE ||
+    container.nodeType === Node.DOCUMENT_FRAGMENT_NODE
+  ) {
+    const children = container.childNodes;
+    if (offset < children.length) {
+      const child = children[offset]!;
+      if (child === element) return inclusiveAtTarget;
+      const position = element.compareDocumentPosition(child);
+      if ((position & Node.DOCUMENT_POSITION_DISCONNECTED) !== 0) return false;
+      if ((position & Node.DOCUMENT_POSITION_CONTAINED_BY) !== 0) return true;
+      return (position & Node.DOCUMENT_POSITION_FOLLOWING) !== 0;
+    }
+    if (container.contains(element)) return true;
+  }
+  const position = element.compareDocumentPosition(container);
+  if ((position & Node.DOCUMENT_POSITION_DISCONNECTED) !== 0) return false;
+  if ((position & Node.DOCUMENT_POSITION_CONTAINS) !== 0) return false;
+  return (position & Node.DOCUMENT_POSITION_FOLLOWING) !== 0;
+}
+
+function extractCfiStepIds(cfi: string): string[] {
+  if (!cfi.startsWith('epubcfi(')) return [];
+  const inner = cfi.slice(8, cfi.endsWith(')') ? -1 : undefined);
+  const bangIndex = inner.indexOf('!');
+  const contentPath = bangIndex >= 0 ? inner.slice(bangIndex + 1) : inner;
+  const parts = contentPath.split(',');
+  const startPath = parts.length >= 3 ? `${parts[0]}${parts[1]}` : contentPath;
+  const ids: string[] = [];
+  const pattern = /\[([^[\]]+)\]/g;
+  for (let match = pattern.exec(startPath); match !== null; match = pattern.exec(startPath)) {
+    const rawId = match[1]?.trim();
+    if (!rawId) continue;
+    const cleanId = rawId.split(';', 1)[0]?.trim() ?? '';
+    if (!cleanId) continue;
+    const decoded = safeDecodeEpubPath(cleanId.replace(/\^(.)/g, '$1')).trim();
+    if (decoded && !ids.includes(decoded)) ids.push(decoded);
+  }
+  return ids;
 }
 
 function mergeCfiRange(startCfi: string, endCfi?: string | null): string {
@@ -3886,6 +3954,11 @@ export class ReaderSession {
     sections: SpineSection[];
     indexes: Map<string, number>;
     hrefs: Map<string, string>;
+    spineHrefs: string[];
+  } | null = null;
+  private tocAnchorsCache: {
+    source: readonly EpubTocItem[] | undefined;
+    bySection: Map<string, string[]>;
   } | null = null;
   private locationGeneration = 0;
   private userNavigationPending = false;
@@ -3896,6 +3969,7 @@ export class ReaderSession {
   private readonly paletteCache = new Map<string, ResolvedReaderPalette>();
   private themeCss = '';
   private reflowPending = false;
+  private reflowAnchorCfi: string | null = null;
   private appearance: Appearance | null = null;
   private highlightStyleKey: string | null = null;
   private resizeObserver: ResizeObserver | null = null;
@@ -4510,7 +4584,8 @@ export class ReaderSession {
       this.reportLocation(location, origin, returnTarget);
       if (this.reflowPending) {
         this.reflowPending = false;
-        this.preserveCfi(location.start.cfi, this.locationGeneration);
+        this.reflowAnchorCfi = location.start.cfi;
+        this.preserveCfi(this.reflowAnchorCfi, this.locationGeneration);
       }
     };
     this.rendition.on('relocated', this.relocated);
@@ -4848,6 +4923,7 @@ export class ReaderSession {
     const pageIndex = this.pageIndex(start.displayed.page, start.displayed.total);
     const sectionProgress = pageIndex / Math.max(1, start.displayed.total);
     const semanticPercentage = (sectionIndex + sectionProgress) / sectionCount;
+    const passedAnchors = this.resolvePassedAnchors(location, matchedHref);
     const reported: ReaderLocation = {
       ...start,
       percentage: semanticPercentage,
@@ -4855,6 +4931,7 @@ export class ReaderSession {
       pageIndex,
       pageCount: start.displayed.total,
       xpath: this.cfiToXPath(start.cfi, start.index),
+      ...(passedAnchors !== undefined ? { passedAnchors } : {}),
     };
     if (returnTarget) {
       this.onLocation(reported, origin, returnTarget);
@@ -4951,7 +5028,7 @@ export class ReaderSession {
   }
 
   spineHrefs(): string[] {
-    return this.getSpine().sections.map((section) => section.href);
+    return [...this.getSpine().spineHrefs];
   }
 
   updateHighlights(annotations: Array<{ cfi: string }>): void {
@@ -5628,7 +5705,8 @@ export class ReaderSession {
     if (!views || typeof views.forEach !== 'function') {
       this.syncActiveHighlights(true);
     }
-    this.preserveCfi(cfi, this.locationGeneration);
+    this.reflowAnchorCfi ??= cfi;
+    this.preserveCfi(this.reflowAnchorCfi, this.locationGeneration);
     this.syncVisibleColumnLinks();
   }
 
@@ -5739,6 +5817,7 @@ export class ReaderSession {
     this.highlightsBySection.clear();
     this.searchHighlight = null;
     this.reflowPending = false;
+    this.reflowAnchorCfi = null;
     const book = this.book as unknown as EpubBookLike;
     for (const section of [
       ...(this.spine?.sections ?? []),
@@ -5747,6 +5826,7 @@ export class ReaderSession {
       clearSpineSectionState(section);
     }
     this.spine = null;
+    this.tocAnchorsCache = null;
     this.stylesheetCache.clear();
     // EPUB.js 0.3 revokes its archive cache's keys, which are file paths.
     const replacementList = Array.isArray(book.resources?.replacementUrls)
@@ -7558,22 +7638,39 @@ export class ReaderSession {
     this.resizeRevision += 1;
     this.displayOperationCount += 1;
     try {
-      rendition.resize(width, height);
+      if (
+        this.reflowAnchorCfi &&
+        this.activeTargetOperations === 0 &&
+        !this.userNavigationPending
+      ) {
+        // epub.js forwards the optional anchor to the manager, but its type declaration omits it.
+        const anchoredRendition = rendition as Rendition & {
+          resize(width: number, height: number, epubcfi: string): void;
+        };
+        anchoredRendition.resize(width, height, this.reflowAnchorCfi);
+      } else {
+        rendition.resize(width, height);
+      }
     } finally {
       this.finishDisplayOperation();
     }
   }
 
   private observeViewport(target: HTMLElement): void {
+    const measure = (rectSize: number, clientSize: number): number =>
+      clientSize > 0 && Math.abs(clientSize - rectSize) < 1 ? clientSize : Math.floor(rectSize);
     const initial = target.getBoundingClientRect();
-    this.viewportSize = { width: Math.floor(initial.width), height: Math.floor(initial.height) };
+    this.viewportSize = {
+      width: measure(initial.width, target.clientWidth),
+      height: measure(initial.height, target.clientHeight),
+    };
     if (typeof ResizeObserver === 'undefined') return;
 
     this.resizeObserver = new ResizeObserver((entries) => {
       const entry = entries[0];
       if (!entry || !this.rendition) return;
-      const width = Math.floor(entry.contentRect.width);
-      const height = Math.floor(entry.contentRect.height);
+      const width = measure(entry.contentRect.width, target.clientWidth);
+      const height = measure(entry.contentRect.height, target.clientHeight);
       if (!width || !height) return;
       this.performViewportResize(width, height);
     });
@@ -7792,7 +7889,11 @@ export class ReaderSession {
     target: string | undefined,
     generation: number,
   ): Promise<boolean> {
-    while (this.isCurrentLocationOperation(generation)) {
+    for (
+      let attempt = 0;
+      attempt < MAX_RESIZE_DISPLAY_ATTEMPTS && this.isCurrentLocationOperation(generation);
+      attempt += 1
+    ) {
       const rendition = this.rendition;
       if (!rendition) return false;
       if (!this.current?.start?.cfi && !rendition.location?.start?.cfi) {
@@ -7836,7 +7937,11 @@ export class ReaderSession {
 
     this.activeTargetOperations += 1;
     try {
-      while (this.isCurrentLocationOperation(generation)) {
+      for (
+        let attempt = 0;
+        attempt < MAX_RESIZE_DISPLAY_ATTEMPTS && this.isCurrentLocationOperation(generation);
+        attempt += 1
+      ) {
         const rendition = this.rendition;
         if (!rendition) return false;
         const revisionAtAttemptStart = this.resizeRevision;
@@ -7988,7 +8093,11 @@ export class ReaderSession {
     this.enqueueNavigationDispatchMarker(generation);
     try {
       await this.runTargetOperation(generation, priorLocation, false, async () => {
-        while (this.isCurrentLocationOperation(generation)) {
+        for (
+          let attempt = 0;
+          attempt < MAX_RESIZE_DISPLAY_ATTEMPTS && this.isCurrentLocationOperation(generation);
+          attempt += 1
+        ) {
           const rendition = this.rendition;
           if (!rendition) return;
 
@@ -8065,6 +8174,7 @@ export class ReaderSession {
           this.finishImmediateUserNavigation(generation);
           return;
         }
+        if (this.isCurrentLocationOperation(generation)) this.clearUserNavigationState();
       });
     } catch (error) {
       if (this.isCurrentLocationOperation(generation)) {
@@ -8077,6 +8187,7 @@ export class ReaderSession {
   private beginLocationOperation(userNavigation: boolean): number {
     this.cancelPendingSelections();
     this.locationGeneration += 1;
+    this.reflowAnchorCfi = null;
     this.illustrationGeneration += 1;
     this.userNavigationPending = userNavigation;
     this.userNavigationDispatched = false;
@@ -8100,6 +8211,7 @@ export class ReaderSession {
     if (!start) return;
     this.cancelPendingSelections();
     this.locationGeneration += 1;
+    this.reflowAnchorCfi = null;
     this.userNavigationPending = true;
     this.userNavigationDispatched = false;
     this.userNavigationStartCfi = start.cfi;
@@ -8121,6 +8233,143 @@ export class ReaderSession {
     void this.runDisplayOperation(() => rendition.display(cfi)).catch(() => {
       // The current passage may disappear while a reflow is being applied.
     });
+  }
+
+  private resolvePassedAnchors(location: Location, matchedHref: string): string[] | undefined {
+    const anchorsBySection = this.getTocAnchorsBySection();
+    if (anchorsBySection.size === 0) return undefined;
+    const sectionKey = canonicalSectionHref(matchedHref);
+    const sectionAnchors = sectionKey ? (anchorsBySection.get(sectionKey) ?? []) : [];
+    const fragmentOnlyAnchors = anchorsBySection.get('') ?? [];
+    const candidateIds =
+      fragmentOnlyAnchors.length > 0
+        ? [...new Set([...sectionAnchors, ...fragmentOnlyAnchors])]
+        : sectionAnchors;
+    if (candidateIds.length === 0) return undefined;
+
+    const contentsList = this.getActiveContents();
+    const startIndex = location.start?.index;
+    const contents =
+      contentsList.find((item) => item.document && item.sectionIndex === startIndex) ??
+      contentsList.find((item) => item.document && item.sectionIndex === undefined);
+    const startCfi = location.start?.cfi ?? '';
+    const endCfi = location.end?.index === startIndex ? (location.end?.cfi ?? '') : '';
+    const startRange = this.resolveSingleCfiRange(startCfi, contents);
+    const endRange =
+      endCfi && endCfi !== startCfi ? this.resolveSingleCfiRange(endCfi, contents) : null;
+    const doc =
+      contents?.document ??
+      startRange?.startContainer?.ownerDocument ??
+      endRange?.startContainer?.ownerDocument ??
+      null;
+
+    const resolvedAnchors: Array<{ id: string; element: Element }> = [];
+    if (doc) {
+      for (const id of candidateIds) {
+        const element = findDocumentAnchor(doc, id);
+        if (element) resolvedAnchors.push({ id, element });
+      }
+    }
+
+    const passed: string[] = [];
+    const metrics = contents ? this.getViewportMetrics(contents) : null;
+    let hasStartAnchorOnPage = false;
+    if (startRange && resolvedAnchors.length > 0) {
+      for (const { id, element } of resolvedAnchors) {
+        if (
+          isElementAtOrBeforePoint(element, startRange.startContainer, startRange.startOffset, true)
+        ) {
+          passed.push(id);
+          if (contents && metrics !== null && this.getElementRects(element).length > 0) {
+            if (this.isElementVisibleInViewport(element, contents, metrics)) {
+              hasStartAnchorOnPage = true;
+            }
+          } else if (
+            element === startRange.startContainer ||
+            element.contains(startRange.startContainer) ||
+            (startRange.startContainer.nodeType === Node.ELEMENT_NODE &&
+              startRange.startContainer.childNodes[startRange.startOffset] === element)
+          ) {
+            hasStartAnchorOnPage = true;
+          }
+        }
+      }
+    }
+
+    if (!hasStartAnchorOnPage && endRange && resolvedAnchors.length > 0) {
+      for (const { id, element } of resolvedAnchors) {
+        if (passed.includes(id)) continue;
+        if (
+          !isElementAtOrBeforePoint(
+            element,
+            endRange.endContainer,
+            endRange.endOffset,
+            endRange.collapsed,
+          )
+        ) {
+          continue;
+        }
+        if (
+          contents &&
+          metrics !== null &&
+          this.getElementRects(element).length > 0 &&
+          !this.isElementVisibleInViewport(element, contents, metrics)
+        ) {
+          continue;
+        }
+        passed.push(id);
+      }
+    }
+
+    if (passed.length === 0) {
+      const candidateSet = new Set(candidateIds);
+      const stepIds = [...extractCfiStepIds(startCfi), ...extractCfiStepIds(endCfi)];
+      if (doc && resolvedAnchors.length > 0) {
+        for (const stepId of stepIds) {
+          const stepElement = findDocumentAnchor(doc, stepId);
+          if (!stepElement) continue;
+          for (const { id, element } of resolvedAnchors) {
+            if (!passed.includes(id) && isElementAtOrBeforePoint(element, stepElement, 0, true)) {
+              passed.push(id);
+            }
+          }
+          if (passed.length > 0) break;
+        }
+      }
+      if (passed.length === 0) {
+        for (const stepId of stepIds) {
+          if (candidateSet.has(stepId) && !passed.includes(stepId)) {
+            passed.push(stepId);
+          }
+        }
+      }
+    }
+
+    if (passed.length > 0) return passed;
+    if (resolvedAnchors.length > 0 && (startRange !== null || endRange !== null)) {
+      return [];
+    }
+    return undefined;
+  }
+
+  private getTocAnchorsBySection(): Map<string, string[]> {
+    const source = this.book.navigation?.toc;
+    if (this.tocAnchorsCache?.source === source) return this.tocAnchorsCache.bySection;
+    const bySection = new Map<string, string[]>();
+    if (source && source.length > 0) {
+      const indexed = indexToc(this.tableOfContents());
+      for (const item of indexed.items) {
+        if (!item.fragmentId) continue;
+        const existing = bySection.get(item.sectionHref);
+        if (existing) {
+          if (!existing.includes(item.fragmentId)) existing.push(item.fragmentId);
+        } else {
+          bySection.set(item.sectionHref, [item.fragmentId]);
+        }
+      }
+    }
+    this.tocAnchorsCache = { source, bySection };
+    return bySection;
   }
 
   private buildThemeCss(value: Appearance, palette: ResolvedReaderPalette): string {
@@ -8240,7 +8489,7 @@ export class ReaderSession {
     });
     this.guardSpineSections(this.book as unknown as EpubBookLike, sections);
     const hrefs = createSpineHrefLookup(spineHrefs);
-    this.spine = { sections, indexes, hrefs };
+    this.spine = { sections, indexes, hrefs, spineHrefs };
     return this.spine;
   }
 
