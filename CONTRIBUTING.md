@@ -83,7 +83,7 @@ GitHub Actions runs the web quality gates, iOS Capacitor sync and manifest check
 User-visible UI strings live in `src/lib/i18n/en.ts`, which is the single source of truth. Community translations are welcome as small, focused pull requests:
 
 1. Add a new locale file in `src/lib/i18n/<bcp47>.ts` typed as `PartialMessages` (see `src/lib/i18n/zh-Hans.ts` as a reference). Missing keys automatically fall back to English, so partial translations can land incrementally.
-2. Register the locale in `src/lib/i18n/index.svelte.ts` (`LocaleCode`, `SUPPORTED_LOCALES`, `LOCALE_MESSAGES`, `isLocaleCode`, and `resolveSystemLocale`).
+2. Register the non-English locale in `src/lib/i18n/index.svelte.ts` (`LocaleCode`, `SUPPORTED_LOCALES`, `LOCALE_LOADERS`, `isLocaleCode`, and `resolveSystemLocale`) so its dictionary loads on demand rather than bundling statically with `en`.
 3. Keep `{placeholder}` tokens identical to `src/lib/i18n/en.ts`, then run `npm run verify`.
 
 ## Release notes and versions

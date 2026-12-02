@@ -22,6 +22,7 @@
     type ServerConfig,
   } from './lib/database/database';
   import {
+    clearBootLocaleCache,
     getResolvedLocale,
     initLocale,
     LOCALE_PREFERENCE_KEY,
@@ -147,13 +148,14 @@
       ) {
         dismissedReleaseVersion = savedDismissedRelease;
       }
-      initLocale(preferences.get(LOCALE_PREFERENCE_KEY));
       const savedTheme = preferences.get(themePreferenceKey);
       const savedMode = preferences.get(modePreferenceKey);
       const requestedTheme = savedTheme && isSkeletonTheme(savedTheme) ? savedTheme : DEFAULT_THEME;
-      const resolvedTheme: SkeletonTheme = (await loadTheme(requestedTheme).catch(() => false))
-        ? requestedTheme
-        : DEFAULT_THEME;
+      const [, themeLoaded] = await Promise.all([
+        initLocale(preferences.get(LOCALE_PREFERENCE_KEY)),
+        loadTheme(requestedTheme).catch(() => false),
+      ]);
+      const resolvedTheme: SkeletonTheme = themeLoaded ? requestedTheme : DEFAULT_THEME;
       const resolvedMode = normalizeUiMode(savedMode);
       uiTheme = resolvedTheme;
       uiMode = resolvedMode;
@@ -293,6 +295,7 @@
     repairing = true;
     try {
       await resetLocalDatabase();
+      clearBootLocaleCache();
       releaseCheckRevision += 1;
       dismissedReleaseVersion = null;
       releaseBanner = null;
