@@ -16,10 +16,7 @@ import {
   type ReaderPreferencePrefix,
 } from '../reader/bookmarks';
 import { clearBootThemeCache, mirrorBootThemePreferences } from '../themes/themes';
-import {
-  advanceDatabaseResetGeneration,
-  getDatabaseResetGeneration,
-} from './reset-generation';
+import { advanceDatabaseResetGeneration, getDatabaseResetGeneration } from './reset-generation';
 import { migrations } from './schema';
 
 export { getDatabaseResetGeneration };
@@ -513,11 +510,7 @@ export async function openDatabase(): Promise<SQLiteDBConnection> {
       );
     }
     const db = await opening;
-    if (
-      resetting ||
-      openGeneration !== getDatabaseResetGeneration() ||
-      closedConnections.has(db)
-    ) {
+    if (resetting || openGeneration !== getDatabaseResetGeneration() || closedConnections.has(db)) {
       continue;
     }
     connection = db;
