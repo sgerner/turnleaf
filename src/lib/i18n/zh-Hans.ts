@@ -12,6 +12,7 @@ export const zhHans: PartialMessages = {
   'common.light': '浅色',
   'common.dark': '深色',
   'common.opensInNewTab': '（在新标签页中打开）',
+  'confirm.errorFailed': '无法完成该操作，请重试。',
 
   // App shell, startup & release banner
   'app.openingAriaLabel': '正在打开 Turnleaf',
@@ -222,11 +223,11 @@ export const zhHans: PartialMessages = {
   'library.msg.newerPositionSavedHere': '本设备已保存更新的阅读位置。请再次同步以上传。',
   'library.msg.savedPositionChangedResync': '已保存的阅读位置发生了变化。请再次同步重试。',
   'library.msg.markedAsRead': '已将《{title}》标记为已读。',
+  'library.msg.removedBook': '已从本设备移除《{title}》。',
   'library.msg.removeAllConfirmOne': '确定要从本设备移除 {count} 本已下载的书籍吗？',
   'library.msg.removeAllConfirmOther': '确定要从本设备移除 {count} 本已下载的书籍吗？',
   'library.msg.removedAllOne': '已移除 {count} 本已下载的书籍。Kavita 服务器未受影响。',
   'library.msg.removedAllOther': '已移除 {count} 本已下载的书籍。Kavita 服务器未受影响。',
-  'library.msg.noDownloadsToRemove': '没有可移除的已下载书籍。',
   'library.msg.removedPartialOne':
     '已移除 {succeeded} 个下载；{failed} 个无法移除（{names}）。请重试。',
   'library.msg.removedPartialOther':
@@ -254,6 +255,37 @@ export const zhHans: PartialMessages = {
   'bookActions.syncFurthestRead': '同步至最远阅读进度',
   'bookActions.markAsRead': '标记为已读',
   'bookActions.removeDownload': '移除下载',
+
+  // Library destructive action confirmations
+  'library.confirm.markDoneTitle': '将《{title}》标记为已读？',
+  'library.confirm.markDoneReplaceProgressHideOn':
+    '这将把已保存的阅读位置（已完成 {percent}%）替换为 100% 已读完，并将 100% 进度同步至 Kavita。当前已开启“隐藏已读完”，因此此书将从当前书库视图中隐藏。',
+  'library.confirm.markDoneReplaceProgressHideOff':
+    '这将把已保存的阅读位置（已完成 {percent}%）替换为 100% 已读完，并将 100% 进度同步至 Kavita。当前未开启“隐藏已读完”，因此此书仍会显示在书库中。',
+  'library.confirm.markDoneOverwriteProgressHideOn':
+    '这将把任何已保存的阅读位置覆盖为 100% 已读完，并将 100% 进度同步至 Kavita。当前已开启“隐藏已读完”，因此此书将从当前书库视图中隐藏。',
+  'library.confirm.markDoneOverwriteProgressHideOff':
+    '这将把任何已保存的阅读位置覆盖为 100% 已读完，并将 100% 进度同步至 Kavita。当前未开启“隐藏已读完”，因此此书仍会显示在书库中。',
+  'library.confirm.removePermanentTitle': '永久移除《{title}》？',
+  'library.confirm.removePermanentBody':
+    'Kavita 已不再提供此书，Turnleaf 无法重新下载该 EPUB。移除唯一的本地副本会将此书从您的书库中永久移除。',
+  'library.confirm.removePermanentAction': '永久移除',
+  'library.confirm.removeFailedRetry': '无法移除《{title}》：{detail}。请重试。',
+  'library.confirm.removeAllTitleOne': '移除 {count} 本已下载的书籍？',
+  'library.confirm.removeAllTitleOther': '移除 {count} 本已下载的书籍？',
+  'library.confirm.removeAllBodyOne':
+    '这将从本设备删除 {count} 个本地 EPUB 文件。您的阅读进度仍会保留，Kavita 服务器不受影响。',
+  'library.confirm.removeAllBodyOther':
+    '这将从本设备删除 {count} 个本地 EPUB 文件。您的阅读进度仍会保留，Kavita 服务器不受影响。',
+  'library.confirm.removeAllMissingOneOfOne':
+    '这将从本设备删除 {count} 个本地 EPUB 文件。其中 {missing} 本书在 Kavita 上已不可用，将从您的书库中永久移除。',
+  'library.confirm.removeAllMissingOneOfOther':
+    '这将从本设备删除 {count} 个本地 EPUB 文件。其中 {missing} 本书在 Kavita 上已不可用，将从您的书库中永久移除。',
+  'library.confirm.removeAllMissingOtherOfOther':
+    '这将从本设备删除 {count} 个本地 EPUB 文件。其中 {missing} 本书在 Kavita 上已不可用，将从您的书库中永久移除。',
+  'library.confirm.removeAllChanged':
+    '在此确认窗口打开期间，已下载的书籍发生了变化。请查看更新后的提示并再次确认。',
+  'library.confirm.removeAllAction': '移除下载',
 
   // Sync conflict modal
   'conflict.title': '选择续读位置',
@@ -371,7 +403,6 @@ export const zhHans: PartialMessages = {
   'reader.toolbar.search': '搜索',
   'reader.toolbar.syncTitle': '同步最新阅读位置',
   'reader.toolbar.sync': '同步',
-  'reader.closePanelAriaLabel': '关闭阅读器面板',
   'reader.showReadingDetails': '显示阅读详情',
   'reader.hideReadingDetails': '隐藏阅读详情',
   'reader.showReadingDetailsAriaLabel': '显示阅读详情，已完成 {progress}',
@@ -431,6 +462,10 @@ export const zhHans: PartialMessages = {
   'reader.bookmarks.nameAriaLabel': '书签名称',
   'reader.bookmarks.renameAriaLabel': '重命名 {label}',
   'reader.bookmarks.deleteAriaLabel': '删除 {label}',
+  'reader.bookmarks.deleteConfirmTitle': '删除书签？',
+  'reader.bookmarks.deleteConfirmBody': '从本设备删除书签“{label}”？此操作无法撤销。',
+  'reader.bookmarks.deleteConfirmAction': '删除书签',
+  'reader.bookmarks.deleted': '已删除书签“{label}”。',
   'reader.bookmarks.limitReached': '每本书最多保存 {max} 个书签。请先删除一个书签再添加。',
   'reader.bookmarks.recentTitle': '最近位置',
   'reader.bookmarks.recentEmpty': '最近的翻页位置会显示在这里。',
@@ -468,6 +503,15 @@ export const zhHans: PartialMessages = {
   'reader.annotations.editNote': '编辑笔记',
   'reader.annotations.editNoteAriaLabel': '编辑“{excerpt}”的笔记',
   'reader.annotations.deleteHighlightAriaLabel': '删除高亮“{excerpt}”',
+  'reader.annotations.deleteHighlightTitle': '删除高亮？',
+  'reader.annotations.deleteHighlightAndNoteTitle': '删除高亮和笔记？',
+  'reader.annotations.deleteHighlightBody': '这将从本设备永久删除已保存的高亮。',
+  'reader.annotations.deleteHighlightAndNoteBody': '这将从本设备永久删除已保存的高亮和笔记。',
+  'reader.annotations.deleteHighlightConfirm': '删除高亮',
+  'reader.annotations.previewExcerpt': '“{excerpt}”',
+  'reader.annotations.previewNote': '笔记：{note}',
+  'reader.annotations.highlightDeleted': '高亮已删除。',
+  'reader.annotations.highlightAndNoteDeleted': '高亮和笔记已删除。',
   'reader.annotations.highlightSaved': '高亮已保存。',
   'reader.annotations.highlightAndNoteSaved': '高亮和笔记已保存。',
   'reader.annotations.limitReached': '每本书最多保存 {max} 条高亮。请先删除一条再添加。',

@@ -130,7 +130,6 @@ final class TurnleafVolumeButtonsController {
         let volumeView = MPVolumeView(frame: CGRect(x: -1_000, y: -1_000, width: 1, height: 1))
         volumeView.alpha = 0.01
         volumeView.isUserInteractionEnabled = false
-        volumeView.showsRouteButton = false
         volumeView.showsVolumeSlider = true
         view.addSubview(volumeView)
         self.volumeView = volumeView
