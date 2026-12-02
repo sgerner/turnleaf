@@ -902,6 +902,25 @@ let package = Package(
       rmSync(tempRoot, { recursive: true, force: true });
     }
   });
+
+  it('keeps iOS Swift sources free of deprecated @UIApplicationMain and MPVolumeView.showsRouteButton APIs', () => {
+    const appDelegateSource = readFileSync(
+      join(projectRoot, 'ios', 'App', 'App', 'AppDelegate.swift'),
+      'utf8',
+    );
+    const bridgeViewControllerSource = readFileSync(
+      join(projectRoot, 'ios', 'App', 'App', 'TurnleafBridgeViewController.swift'),
+      'utf8',
+    );
+
+    expect(appDelegateSource).toMatch(/(?:^|\r?\n)@main\r?\nclass AppDelegate:/);
+    expect(appDelegateSource).not.toContain('@UIApplicationMain');
+    expect(appDelegateSource).not.toContain('showsRouteButton');
+
+    expect(bridgeViewControllerSource).toContain('showsVolumeSlider = true');
+    expect(bridgeViewControllerSource).not.toContain('@UIApplicationMain');
+    expect(bridgeViewControllerSource).not.toContain('showsRouteButton');
+  });
 });
 
 describe('iOS simulator build helpers', () => {
