@@ -4,6 +4,9 @@
 
 - fix: serialize reader stage resizes across initial open and EPUB queue
 - feat: enable automatic spreads, bounded measure, and live margins
+- feat: follow Android per-app languages and preserve scripts in library search
+
+- fix: verify SQLite locks and handle closure during cold reset
 - feat: continue EPUB search results in bounded batches
 - feat: share the language selector and follow system language changes
 - feat: translate startup and connection errors and reflow localized controls
