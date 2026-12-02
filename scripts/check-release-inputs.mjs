@@ -9,8 +9,10 @@ export const EXACT_SHIPPING_PATHS = new Set([
   'tsconfig.app.json',
   'capacitor.config.ts',
   'scripts/android-build.mjs',
+  'scripts/check-android-sdk.mjs',
   'scripts/dev-proxy.ts',
   'scripts/epubjs-bundle-stubs.ts',
+  'scripts/run-command.mjs',
 ]);
 
 export const EXACT_BUILD_DEV_DEPENDENCIES = new Set([
