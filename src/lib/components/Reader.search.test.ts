@@ -11,9 +11,54 @@ import type {
   TocItem,
 } from '../reader/session';
 
-const { sessionMock, getPreferencesMock, setPreferencesMock, epubHarness } = vi.hoisted(() => {
+const {
+  createMockSpineContentHook,
+  sessionMock,
+  getPreferencesMock,
+  setPreferencesMock,
+  epubHarness,
+} = vi.hoisted(() => {
+  type HookTask = (...args: unknown[]) => unknown;
+  function createMockSpineContentHook() {
+    const tasks: HookTask[] = [];
+    return {
+      register(...entries: unknown[]) {
+        for (const entry of entries) {
+          if (typeof entry === 'function') tasks.push(entry as HookTask);
+          else if (Array.isArray(entry)) {
+            for (const nested of entry) {
+              if (typeof nested === 'function') tasks.push(nested as HookTask);
+            }
+          }
+        }
+      },
+      deregister(fn: HookTask) {
+        const index = tasks.indexOf(fn);
+        if (index >= 0) tasks.splice(index, 1);
+      },
+      list() {
+        return tasks;
+      },
+      async trigger(...args: unknown[]) {
+        const promises: Promise<unknown>[] = [];
+        for (const task of tasks) {
+          const result = task(...args);
+          if (result && typeof (result as PromiseLike<unknown>).then === 'function') {
+            promises.push(Promise.resolve(result));
+          }
+        }
+        return Promise.all(promises);
+      },
+      clear() {
+        tasks.length = 0;
+        return tasks;
+      },
+    };
+  }
+
   const epubHarness = {
     useRealReaderSession: false,
+    spineContentHook: createMockSpineContentHook(),
     sections: [] as Array<{
       href: string;
       index: number;
@@ -81,6 +126,7 @@ const { sessionMock, getPreferencesMock, setPreferencesMock, epubHarness } = vi.
     destroy: vi.fn(),
   };
   return {
+    createMockSpineContentHook,
     sessionMock,
     getPreferencesMock: vi.fn(async () => new Map<string, string>()),
     setPreferencesMock: vi.fn<(_batch: Map<string, string>) => Promise<void>>(async () => {}),
@@ -101,6 +147,7 @@ vi.mock('epubjs', () => ({
       ],
     },
     spine: {
+      hooks: { content: epubHarness.spineContentHook },
       spineItems: epubHarness.sections,
       each: (callback: (section: (typeof epubHarness.sections)[number]) => void) => {
         epubHarness.sections.forEach(callback);
@@ -141,6 +188,7 @@ vi.mock('../reader/session', async (importOriginal) => {
       onTap: NonNullable<typeof sessionMock.onTap>,
       onSelection?: NonNullable<typeof sessionMock.onSelection>,
       onKeyboardNavigation?: NonNullable<typeof sessionMock.onKeyboardNavigation>,
+      _onIllustration?: unknown,
     ): Promise<void> {
       sessionMock.onLocation = onLocation;
       sessionMock.onTap = onTap;
@@ -224,6 +272,7 @@ describe('Reader search workflow and floating match bar', () => {
     }
     sessionMock.onLocation = null;
     epubHarness.useRealReaderSession = false;
+    epubHarness.spineContentHook = createMockSpineContentHook();
     epubHarness.sections.length = 0;
     epubHarness.rendition.location = undefined;
     epubHarness.rendition.currentLocation = undefined;
@@ -1432,6 +1481,7 @@ describe('Reader search workflow and floating match bar', () => {
       load: vi.fn(async () => {
         section0.document = doc0;
         section0.contents = doc0.documentElement;
+        await epubHarness.spineContentHook.trigger(doc0, section0);
         return doc0.documentElement;
       }),
       cfiFromRange: vi.fn(() => page0),
@@ -1448,6 +1498,7 @@ describe('Reader search workflow and floating match bar', () => {
       load: vi.fn(async () => {
         section1.document = doc1;
         section1.contents = doc1.documentElement;
+        await epubHarness.spineContentHook.trigger(doc1, section1);
         return doc1.documentElement;
       }),
       cfiFromRange: vi.fn(() => matchA),

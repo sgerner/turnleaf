@@ -31,7 +31,45 @@ type MockRenditionState = {
   currentLocation?: (() => unknown) | undefined;
 };
 
-const { mockBook, mockRendition, setSections } = vi.hoisted(() => {
+const { createMockSpineContentHook, mockBook, mockRendition, setSections } = vi.hoisted(() => {
+  type HookTask = (...args: unknown[]) => unknown;
+  function createMockSpineContentHook() {
+    const tasks: HookTask[] = [];
+    return {
+      register(...entries: unknown[]) {
+        for (const entry of entries) {
+          if (typeof entry === 'function') tasks.push(entry as HookTask);
+          else if (Array.isArray(entry)) {
+            for (const nested of entry) {
+              if (typeof nested === 'function') tasks.push(nested as HookTask);
+            }
+          }
+        }
+      },
+      deregister(fn: HookTask) {
+        const index = tasks.indexOf(fn);
+        if (index >= 0) tasks.splice(index, 1);
+      },
+      list() {
+        return tasks;
+      },
+      async trigger(...args: unknown[]) {
+        const promises: Promise<unknown>[] = [];
+        for (const task of tasks) {
+          const result = task(...args);
+          if (result && typeof (result as PromiseLike<unknown>).then === 'function') {
+            promises.push(Promise.resolve(result));
+          }
+        }
+        return Promise.all(promises);
+      },
+      clear() {
+        tasks.length = 0;
+        return tasks;
+      },
+    };
+  }
+
   let sections: MockSpineSection[] = [];
   const rendition: MockRenditionState = {
     hooks: { content: { register: vi.fn() } },
@@ -51,6 +89,7 @@ const { mockBook, mockRendition, setSections } = vi.hoisted(() => {
     renderTo: vi.fn(() => rendition),
     destroy: vi.fn(),
     spine: {
+      hooks: { content: createMockSpineContentHook() },
       each: vi.fn((visit: (section: MockSpineSection) => void) => {
         for (const section of sections) visit(section);
       }),
@@ -58,6 +97,7 @@ const { mockBook, mockRendition, setSections } = vi.hoisted(() => {
     navigation: { toc: [] },
   };
   return {
+    createMockSpineContentHook,
     mockBook: book,
     mockRendition: rendition,
     setSections: (next: MockSpineSection[]) => {
@@ -126,6 +166,7 @@ describe('ReaderSession search batches and transient highlights', () => {
     mockRendition.display.mockImplementation(async () => {});
     mockRendition.next.mockImplementation(async () => {});
     mockRendition.prev.mockImplementation(async () => {});
+    mockBook.spine.hooks.content = createMockSpineContentHook();
     setSections([]);
   });
 

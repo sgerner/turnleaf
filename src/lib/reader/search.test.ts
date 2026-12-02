@@ -319,7 +319,9 @@ describe('reader search helpers', () => {
     try {
       const internalBook = (session as unknown as { book: Record<string, unknown> }).book;
       internalBook.load = vi.fn(async () => firstDoc);
+      const existingSpineHooks = (internalBook.spine as { hooks?: unknown } | undefined)?.hooks;
       internalBook.spine = {
+        hooks: existingSpineHooks,
         each: (visit: (section: unknown) => void) => {
           visit(firstSection);
           visit(secondSection);
@@ -539,8 +541,10 @@ describe('reader search helpers', () => {
         sections: ReturnType<typeof createSections>,
       ) => {
         const internalBook = (targetSession as unknown as { book: Record<string, unknown> }).book;
+        const existingSpineHooks = (internalBook.spine as { hooks?: unknown } | undefined)?.hooks;
         internalBook.load = vi.fn(async () => document);
         internalBook.spine = {
+          hooks: existingSpineHooks,
           each: (visit: (section: unknown) => void) => {
             for (const section of sections) visit(section);
           },
