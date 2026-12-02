@@ -516,7 +516,7 @@ vi.mock('epubjs', async (importOriginal) => {
 import Reader from './Reader.svelte';
 
 async function flushReader(): Promise<void> {
-  for (let i = 0; i < 6; i += 1) {
+  for (let i = 0; i < 12; i += 1) {
     await Promise.resolve();
     await tick();
   }

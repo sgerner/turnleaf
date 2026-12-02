@@ -1,6 +1,8 @@
 // @vitest-environment jsdom
 
-import { afterEach, describe, expect, it } from 'vitest';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { de } from './de';
 import { en, type MessageKey, type PartialMessages } from './en';
 import { es } from './es';
@@ -10,23 +12,34 @@ import { ja } from './ja';
 import { pt } from './pt';
 import { zhHans } from './zh-Hans';
 import {
+  BOOT_LOCALE_STORAGE_KEY,
+  bootstrapBootLocale,
+  clearBootLocaleCache,
   formatMessage,
   getLocalePreference,
   getResolvedLocale,
   initLocale,
+  LOCALE_LOADERS,
+  loadLocale,
   normalizeLocalePreference,
+  readBootLocaleCache,
   resolveSystemLocale,
   setLocalePreference,
+  SUPPORTED_LOCALES,
   t,
   translate,
+  writeBootLocaleCache,
+  type LocaleCode,
 } from './index.svelte';
 
 function extractPlaceholders(value: string): string[] {
   return [...value.matchAll(/\{(\w+)\}/g)].map((match) => match[1]!).sort();
 }
 
-afterEach(() => {
-  setLocalePreference('system');
+afterEach(async () => {
+  vi.restoreAllMocks();
+  await setLocalePreference('system');
+  clearBootLocaleCache();
 });
 
 describe('i18n locale resolution and fallback', () => {
@@ -87,18 +100,153 @@ describe('i18n locale resolution and fallback', () => {
     ).toBe('2 of 5 books');
   });
 
-  it('updates reactive locale state and document lang attribute', () => {
-    initLocale('zh-Hans');
+  it('updates reactive locale state, boot cache, and document lang attribute', async () => {
+    await expect(initLocale('zh-Hans')).resolves.toBe('zh-Hans');
     expect(getLocalePreference()).toBe('zh-Hans');
     expect(getResolvedLocale()).toBe('zh-Hans');
+    expect(readBootLocaleCache()).toBe('zh-Hans');
     expect(document.documentElement.lang).toBe('zh-Hans');
     expect(t('settings.title')).toBe('设置');
 
-    setLocalePreference('en');
+    await expect(setLocalePreference('en')).resolves.toBe(true);
+    expect(getLocalePreference()).toBe('en');
+    expect(getResolvedLocale()).toBe('en');
+    expect(readBootLocaleCache()).toBe('en');
+    expect(document.documentElement.lang).toBe('en');
+    expect(t('settings.title')).toBe('Settings');
+  });
+
+  it('keeps only en statically imported and maps all 7 non-English locales in LOCALE_LOADERS', async () => {
+    const source = readFileSync(join(process.cwd(), 'src/lib/i18n/index.svelte.ts'), 'utf8');
+    expect(source).toMatch(/import\s+\{[^}]*\ben\b[^}]*\}\s+from\s+'\.\/en'/);
+    for (const code of ['zh-Hans', 'es', 'fr', 'hi', 'pt', 'de', 'ja']) {
+      expect(source).not.toMatch(new RegExp(`^import\\s+.*from\\s+'\\./${code}';`, 'm'));
+    }
+
+    const expectedNonEnglish = SUPPORTED_LOCALES.map((entry) => entry.code)
+      .filter((code) => code !== 'en')
+      .sort();
+    expect(Object.keys(LOCALE_LOADERS).sort()).toEqual(expectedNonEnglish);
+
+    for (const code of expectedNonEnglish) {
+      const loaded = await LOCALE_LOADERS[code]();
+      expect(loaded['settings.title']).toBeTruthy();
+    }
+  });
+
+  it('deduplicates concurrent in-flight loadLocale requests and retries cleanly after failure', async () => {
+    await expect(loadLocale('en')).resolves.toBe(true);
+    await expect(loadLocale('ko')).resolves.toBe(false);
+
+    let resolveEs!: (messages: PartialMessages) => void;
+    const esLoader = vi.fn(
+      () =>
+        new Promise<PartialMessages>((resolve) => {
+          resolveEs = resolve;
+        }),
+    );
+
+    const first = loadLocale('es', { es: esLoader });
+    const second = loadLocale('es', { es: esLoader });
+    expect(esLoader).toHaveBeenCalledTimes(1);
+
+    resolveEs(es);
+    await expect(Promise.all([first, second])).resolves.toEqual([true, true]);
+
+    let attempts = 0;
+    const flakyDeLoader = vi.fn(async () => {
+      attempts += 1;
+      if (attempts === 1) throw new Error('network error');
+      return de;
+    });
+
+    await expect(loadLocale('de', { de: flakyDeLoader })).rejects.toThrow('network error');
+    await expect(loadLocale('de', { de: flakyDeLoader })).resolves.toBe(true);
+    expect(flakyDeLoader).toHaveBeenCalledTimes(2);
+  });
+
+  it('guards concurrent async setLocalePreference calls and retains active locale on load failure', async () => {
+    await setLocalePreference('en');
+
+    let finishSlowDe!: (loaded: boolean) => void;
+    const slowDeLoader = vi.fn<(locale: LocaleCode) => Promise<boolean>>(
+      () =>
+        new Promise<boolean>((resolve) => {
+          finishSlowDe = resolve;
+        }),
+    );
+
+    const pendingDe = setLocalePreference('de', slowDeLoader);
+    expect(t('settings.title')).toBe('Settings');
+
+    const appliedEs = await setLocalePreference('es');
+    expect(appliedEs).toBe(true);
+    expect(getLocalePreference()).toBe('es');
+    expect(getResolvedLocale()).toBe('es');
+    expect(document.documentElement.lang).toBe('es');
+    expect(readBootLocaleCache()).toBe('es');
+    expect(t('settings.title')).toBe(es['settings.title']);
+
+    finishSlowDe(true);
+    await expect(pendingDe).resolves.toBe(false);
+    expect(getLocalePreference()).toBe('es');
+    expect(getResolvedLocale()).toBe('es');
+    expect(document.documentElement.lang).toBe('es');
+    expect(t('settings.title')).toBe(es['settings.title']);
+
+    const failedFr = await setLocalePreference('fr', async () => {
+      throw new Error('chunk error');
+    });
+    expect(failedFr).toBe(false);
+    expect(getLocalePreference()).toBe('es');
+    expect(getResolvedLocale()).toBe('es');
+    expect(document.documentElement.lang).toBe('es');
+    expect(readBootLocaleCache()).toBe('es');
+  });
+
+  it('preloads cached or system boot locales and falls back to en when boot chunks fail', async () => {
+    writeBootLocaleCache('ja');
+    expect(window.localStorage.getItem(BOOT_LOCALE_STORAGE_KEY)).toBe('ja');
+
+    await expect(bootstrapBootLocale()).resolves.toBe('ja');
+    expect(getLocalePreference()).toBe('ja');
+    expect(getResolvedLocale()).toBe('ja');
+    expect(document.documentElement.lang).toBe('ja');
+    expect(t('settings.title')).toBe(ja['settings.title']);
+
+    clearBootLocaleCache();
+    expect(readBootLocaleCache()).toBeNull();
+    vi.spyOn(window.navigator, 'languages', 'get').mockReturnValue(['fr-FR']);
+
+    await expect(bootstrapBootLocale()).resolves.toBe('fr');
+    expect(getLocalePreference()).toBe('system');
+    expect(getResolvedLocale()).toBe('fr');
+    expect(document.documentElement.lang).toBe('fr');
+    expect(t('settings.title')).toBe(fr['settings.title']);
+
+    writeBootLocaleCache('hi');
+    await expect(
+      bootstrapBootLocale(async () => {
+        throw new Error('offline chunk missing');
+      }),
+    ).resolves.toBe('en');
     expect(getLocalePreference()).toBe('en');
     expect(getResolvedLocale()).toBe('en');
     expect(document.documentElement.lang).toBe('en');
     expect(t('settings.title')).toBe('Settings');
+
+    await expect(
+      initLocale('pt', async () => {
+        throw new Error('boot locale failed');
+      }),
+    ).resolves.toBe('en');
+    expect(getLocalePreference()).toBe('en');
+    expect(getResolvedLocale()).toBe('en');
+    expect(document.documentElement.lang).toBe('en');
+    expect(readBootLocaleCache()).toBe('pt');
+
+    await expect(initLocale(undefined)).resolves.toBe('fr');
+    expect(readBootLocaleCache()).toBeNull();
   });
 
   it('translates all English keys in every bundled locale with matching placeholders', () => {
