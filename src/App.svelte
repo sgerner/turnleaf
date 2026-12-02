@@ -24,6 +24,7 @@
     type ServerConfig,
   } from './lib/database/database';
   import {
+    clearBootLocaleCache,
     getResolvedLocale,
     initLocale,
     LOCALE_PREFERENCE_KEY,
@@ -194,7 +195,7 @@
       ) {
         dismissedReleaseVersion = savedDismissedRelease;
       }
-      initLocale(preferences.get(LOCALE_PREFERENCE_KEY));
+      const localePromise = initLocale(preferences.get(LOCALE_PREFERENCE_KEY));
       const savedTheme = preferences.get(themePreferenceKey);
       const savedMode = preferences.get(modePreferenceKey);
       const requestedTheme = savedTheme && isSkeletonTheme(savedTheme) ? savedTheme : DEFAULT_THEME;
@@ -300,6 +301,7 @@
           : Promise.resolve(null),
         saved ? getBooks(saved.id, { includeDescription: false }) : Promise.resolve([]),
         saved ? initialStatusPromise : Promise.resolve(null),
+        localePromise,
       ]);
       if (destroyed || !mounted || generation !== loadGeneration) return;
 
@@ -398,6 +400,7 @@
     repairing = true;
     try {
       await resetLocalDatabase();
+      clearBootLocaleCache();
       releaseCheckRevision += 1;
       dismissedReleaseVersion = null;
       releaseBanner = null;

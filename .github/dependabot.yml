@@ -61,6 +61,11 @@ updates:
       github-actions:
         patterns: ['*']
 
+  # Dependabot refreshes gradle-wrapper.properties (distributionUrl + distributionSha256Sum)
+  # directly, while Gradle manifest bumps run in an isolated container without node_modules/
+  # and therefore cannot evaluate Capacitor subprojects to rewrite android/*.lockfile or
+  # android/gradle/dependency-locks/*.lockfile. CI (`npm run android:check`) fails closed on
+  # Gradle manifest PRs until `npm run android:lock` is run and committed.
   - package-ecosystem: gradle
     directory: /android
     schedule:
