@@ -6,6 +6,8 @@
 - fix(reader): preserve navigation origin across deferred font reflow and bound font decode waits
 - fix(reader): synchronize font readiness, resize recovery, and navigation origin
 - Bundle curated reading and accessible WOFF2 fonts
+- fix: keep diagnostics disclosure target mounted when collapsed
+- fix: expose diagnostics disclosure state and scope startup alerts
 - chore(release): v0.4.1
 
 ## 0.4.1
