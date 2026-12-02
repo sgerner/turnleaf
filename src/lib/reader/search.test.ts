@@ -1527,7 +1527,12 @@ describe('ReaderSession search, stale-CFI validation, and jump focus', () => {
       expect(onLocation).toHaveBeenLastCalledWith(
         expect.objectContaining({ href: 'ch2.xhtml' }),
         'link',
-        { cfi: 'epubcfi(/6/2[ch1]!/4/2[l1]/1:0)', href: 'ch1.xhtml' },
+        expect.objectContaining({
+          cfi: 'epubcfi(/6/2[ch1]!/4/2[l1]/1:0)',
+          href: 'ch1.xhtml',
+          linkId: 'to-ch2',
+          linkHref: 'ch2.xhtml',
+        }),
       );
 
       // Resolve the stalled precheck with a detached stale Document; guardedRequest must keep ch2Doc and not unload ch2.
@@ -1574,7 +1579,12 @@ describe('ReaderSession search, stale-CFI validation, and jump focus', () => {
       expect(onLocation).toHaveBeenLastCalledWith(
         expect.objectContaining({ href: 'ch2.xhtml' }),
         'link',
-        { cfi: 'epubcfi(/6/2[ch1]!/4/2[l1]/1:0)', href: 'ch1.xhtml' },
+        expect.objectContaining({
+          cfi: 'epubcfi(/6/2[ch1]!/4/2[l1]/1:0)',
+          href: 'ch1.xhtml',
+          linkId: 'to-ch2',
+          linkHref: 'ch2.xhtml',
+        }),
       );
 
       session.destroy();
