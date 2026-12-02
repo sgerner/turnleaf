@@ -2,8 +2,9 @@ import { spawnSync } from 'node:child_process';
 import { EventEmitter } from 'node:events';
 import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { PassThrough } from 'node:stream';
+import { fileURLToPath } from 'node:url';
 import { describe, expect, it, vi } from 'vitest';
 import {
   buildXcodeSimulatorArgs,
@@ -26,7 +27,6 @@ import {
   extractIosLockfileEntries,
   formatPackageResolved,
   parseGitLsRemoteTags,
-  projectRoot,
   readIosManifestState,
   resolvePackageResolvedPins,
   syncIosProject,
@@ -34,6 +34,8 @@ import {
   validateIosManifests,
   validatePackageResolved,
 } from './ios-sync.mjs';
+
+const projectRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 
 const samplePrivacyManifest = `<?xml version="1.0" encoding="UTF-8"?>
 <plist version="1.0">
@@ -151,8 +153,29 @@ describe('iOS sync and manifest validation', () => {
 
   it('validates the checked-in repository iOS manifests', () => {
     const state = readIosManifestState();
+    expect(Object.keys(state)).toEqual([
+      'packageVersion',
+      'capacitorIosVersion',
+      'expectedAppId',
+      'iosPlugins',
+      'pluginResolutionErrors',
+      'packageSwiftPath',
+      'packageSwiftContent',
+      'pbxprojPath',
+      'pbxprojContent',
+      'infoPlistContent',
+      'privacyManifestExists',
+      'privacyManifestContent',
+      'packageResolvedPath',
+      'packageResolvedExists',
+      'packageResolvedContent',
+      'localPackageManifests',
+    ]);
     expect(state.packageResolvedExists).toBe(true);
-    expect(state.localPackageManifests.length).toBe(7);
+    expect(state.localPackageManifests).toHaveLength(7);
+    for (const manifest of state.localPackageManifests) {
+      expect(Object.keys(manifest)).toEqual(['name', 'path', 'relativePath', 'exists', 'content']);
+    }
     const validation = validateIosManifests(state);
     expect(validation).toEqual({ ok: true, errors: [] });
   });
