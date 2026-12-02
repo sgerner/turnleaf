@@ -18,6 +18,7 @@ export const ja: PartialMessages = {
   'app.openingLibrary': 'ライブラリを開いています…',
   'app.openingSetupAriaLabel': 'セットアップを開いています',
   'app.openingSetup': 'セットアップを開いています…',
+  'app.startupErrorTitle': 'Turnleaf を開けません',
   'app.updateAvailable': 'アップデートがあります',
   'app.updateFoundAtStartup': '起動時に新しい GitHub リリースが見つかりました。',
   'app.downloadApk': 'APK をダウンロード',

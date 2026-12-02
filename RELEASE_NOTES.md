@@ -4,6 +4,8 @@
 
 - Preload reader in parallel, trim bundles, and enable Android R8
 - fix: serialize native SQLite resets and guard clear/reset interleaving
+- fix: keep diagnostics disclosure target mounted when collapsed
+- fix: expose diagnostics disclosure state and scope startup alerts
 - chore(release): v0.4.1
 
 ## 0.4.1

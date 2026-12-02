@@ -18,6 +18,7 @@ export const zhHans: PartialMessages = {
   'app.openingLibrary': '正在打开书库…',
   'app.openingSetupAriaLabel': '正在打开设置',
   'app.openingSetup': '正在打开设置…',
+  'app.startupErrorTitle': '无法打开 Turnleaf',
   'app.updateAvailable': '发现新版本',
   'app.updateFoundAtStartup': '启动时检测到更新的 GitHub 版本。',
   'app.downloadApk': '下载 APK',

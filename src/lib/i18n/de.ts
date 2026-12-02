@@ -18,6 +18,7 @@ export const de: PartialMessages = {
   'app.openingLibrary': 'Bibliothek wird geöffnet…',
   'app.openingSetupAriaLabel': 'Einrichtung wird geöffnet',
   'app.openingSetup': 'Einrichtung wird geöffnet…',
+  'app.startupErrorTitle': 'Turnleaf kann nicht geöffnet werden',
   'app.updateAvailable': 'Update verfügbar',
   'app.updateFoundAtStartup': 'Beim Start wurde eine neuere GitHub-Version gefunden.',
   'app.downloadApk': 'APK herunterladen',

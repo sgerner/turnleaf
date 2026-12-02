@@ -16,6 +16,7 @@ export const en = {
   'app.openingLibrary': 'Opening your library...',
   'app.openingSetupAriaLabel': 'Opening setup',
   'app.openingSetup': 'Opening setup...',
+  'app.startupErrorTitle': 'Unable to open Turnleaf',
   'app.updateAvailable': 'Update available',
   'app.updateFoundAtStartup': 'A newer GitHub release was found at startup.',
   'app.downloadApk': 'Download APK',

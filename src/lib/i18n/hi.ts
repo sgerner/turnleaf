@@ -18,6 +18,7 @@ export const hi: PartialMessages = {
   'app.openingLibrary': 'आपकी लाइब्रेरी खुल रही है…',
   'app.openingSetupAriaLabel': 'सेटअप खुल रहा है',
   'app.openingSetup': 'सेटअप खुल रहा है…',
+  'app.startupErrorTitle': 'Turnleaf नहीं खोला जा सका',
   'app.updateAvailable': 'अपडेट उपलब्ध है',
   'app.updateFoundAtStartup': 'शुरू होते समय एक नया GitHub रिलीज़ मिला।',
   'app.downloadApk': 'APK डाउनलोड करें',
