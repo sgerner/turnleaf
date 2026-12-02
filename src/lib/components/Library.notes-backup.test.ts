@@ -551,7 +551,9 @@ describe('Library.svelte notes retention, backup/restore, and safe server remova
     expect(mocks.preferences.get(`readerBookmarks:${sampleBook.id}`)).toContain(
       'Keep safe before server delete',
     );
-    expect(document.querySelector('#settings-key-error')?.textContent).toContain('EBUSY');
+    expect(document.querySelector('#settings-key-error')?.textContent).toContain(
+      'Could not remove Removed Remote Book: storage error',
+    );
 
     // 2. Per-book removal succeeds, clearDownloadedBooks fails -> credentials and server_config still preserved.
     mocks.clearDownloadedBooks.mockRejectedValueOnce(new Error('Books directory busy'));
@@ -567,7 +569,7 @@ describe('Library.svelte notes retention, backup/restore, and safe server remova
     expect(mocks.removeServer).not.toHaveBeenCalled();
     expect(onServerDeleted).not.toHaveBeenCalled();
     expect(document.querySelector('#settings-key-error')?.textContent).toContain(
-      'Books directory busy',
+      'Could not clear all local book files: storage error',
     );
 
     // 3. File cleanup and removeApiKey succeed, DB removeServer fails -> surfaces partial cleanup error.

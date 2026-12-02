@@ -28,6 +28,7 @@ export interface AnnotationFilterOptions {
 export interface AnnotationsMarkdownOptions {
   locale?: string;
   defaultChapter?: string;
+  heading?: string;
 }
 
 export const MAX_ANNOTATIONS = 200;
@@ -320,10 +321,13 @@ function resolveMarkdownChapterHeading(
 export function annotationsMarkdown(
   title: string,
   annotations: readonly StoredAnnotation[],
-  options: AnnotationsMarkdownOptions = {},
+  headingOrOptions: string | AnnotationsMarkdownOptions = {},
 ): string {
+  const options: AnnotationsMarkdownOptions =
+    typeof headingOrOptions === 'string' ? { heading: headingOrOptions } : headingOrOptions;
   const cleanTitle = title.replace(/\s+/g, ' ').trim() || 'Book';
-  const lines = [`# Notes for ${cleanTitle}`, ''];
+  const heading = options.heading?.replace(/\s+/g, ' ').trim() || `Notes for ${cleanTitle}`;
+  const lines = [`# ${heading}`, ''];
   const sorted = sortAnnotations(annotations, 'reading');
   const defaultChapter = options.defaultChapter ?? 'Highlights';
   let activeChapter: string | null = null;
