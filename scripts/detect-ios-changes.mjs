@@ -133,29 +133,6 @@ export function extractPackageJsonIosSnapshot(packageJson) {
   };
 }
 
-function collectLegacyLockDependencies(dependencies, prefix = '', target = {}) {
-  if (!dependencies || typeof dependencies !== 'object' || Array.isArray(dependencies)) {
-    return target;
-  }
-
-  for (const name of Object.keys(dependencies).sort()) {
-    const entry = dependencies[name];
-    const entryPath = prefix ? `${prefix}>${name}` : name;
-    if (isIosRelatedPackageName(name) && entry && typeof entry === 'object') {
-      target[entryPath] = {
-        version: entry.version ?? null,
-        resolved: entry.resolved ?? null,
-        integrity: entry.integrity ?? null,
-      };
-    }
-    if (entry && typeof entry === 'object' && entry.dependencies) {
-      collectLegacyLockDependencies(entry.dependencies, entryPath, target);
-    }
-  }
-
-  return target;
-}
-
 export function extractPackageLockIosSnapshot(packageLock) {
   if (!packageLock || typeof packageLock !== 'object' || Array.isArray(packageLock)) {
     throw new Error('Expected package-lock.json root to be a JSON object.');
@@ -203,16 +180,10 @@ export function extractPackageLockIosSnapshot(packageLock) {
     }
   }
 
-  const legacyDependencies =
-    Object.keys(resolvedPackages).length === 0
-      ? collectLegacyLockDependencies(packageLock.dependencies)
-      : {};
-
   return {
     version: typeof packageLock.version === 'string' ? packageLock.version : null,
     rootPackages,
     resolvedPackages,
-    legacyDependencies,
   };
 }
 

@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- refactor(ci): remove legacy lockfile shim in iOS change detection
 - fix: use per-book Kavita covers and refresh their cached revisions
 - ci(release): skip Android build and publication when shipping inputs do not change
 - fix: scale virtualized EPUB contents rows and preserve dialog focus
