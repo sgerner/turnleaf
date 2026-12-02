@@ -19,8 +19,8 @@ import {
 import { runCommand } from './run-command.mjs';
 
 const scriptDirectory = dirname(fileURLToPath(import.meta.url));
-export const projectRoot = dirname(scriptDirectory);
-export const PACKAGE_RESOLVED_RELATIVE_PATH =
+const projectRoot = dirname(scriptDirectory);
+const PACKAGE_RESOLVED_RELATIVE_PATH =
   'ios/App/App.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved';
 export const LOCKSTEP_CAPACITOR_PACKAGES = [
   '@capacitor/core',
@@ -37,7 +37,7 @@ export function canReuseWebBuild(environment = process.env) {
   return environment.TURNLEAF_REUSE_WEB_BUILD === 'true';
 }
 
-export function computeSwiftPackageIdentity(location) {
+function computeSwiftPackageIdentity(location) {
   const cleaned = String(location ?? '')
     .trim()
     .replace(/[?#].*$/, '')
@@ -47,7 +47,7 @@ export function computeSwiftPackageIdentity(location) {
   return lastSegment.replace(/\.git$/i, '').toLowerCase();
 }
 
-export function normalizeSwiftPackageUrl(location) {
+function normalizeSwiftPackageUrl(location) {
   return String(location ?? '')
     .trim()
     .replace(/[?#].*$/, '')
@@ -94,7 +94,7 @@ function comparePrereleaseIdentifiers(leftIds, rightIds) {
   return 0;
 }
 
-export function compareSemver(leftVersion, rightVersion) {
+function compareSemver(leftVersion, rightVersion) {
   const left = typeof leftVersion === 'string' ? parseSemver(leftVersion) : leftVersion;
   const right = typeof rightVersion === 'string' ? parseSemver(rightVersion) : rightVersion;
   if (!left || !right) {
@@ -111,7 +111,7 @@ export function compareSemver(leftVersion, rightVersion) {
   return comparePrereleaseIdentifiers(left.prerelease, right.prerelease);
 }
 
-export function versionSatisfiesRequirement(versionString, requirement) {
+function versionSatisfiesRequirement(versionString, requirement) {
   const version = parseSemver(versionString);
   if (!version || !requirement) {
     return false;
@@ -327,7 +327,7 @@ function parseRemoteRequirement(remainder, sourceLabel) {
   };
 }
 
-export function parseSwiftPackageManifest(manifestContent, sourceLabel = 'Package.swift') {
+function parseSwiftPackageManifest(manifestContent, sourceLabel = 'Package.swift') {
   const localPackages = [];
   const remotePackages = [];
 
@@ -362,7 +362,7 @@ export function parseSwiftPackageManifest(manifestContent, sourceLabel = 'Packag
   };
 }
 
-export function collectSwiftPackageRequirements(packageSwiftContent, localPackageManifests = []) {
+function collectSwiftPackageRequirements(packageSwiftContent, localPackageManifests = []) {
   const errors = [];
   const packages = new Map();
   const rootLabel = 'ios/App/CapApp-SPM/Package.swift';
@@ -754,7 +754,7 @@ export function resolvePackageResolvedPins({
   };
 }
 
-export function extractPbxprojSection(pbxprojContent, sectionName) {
+function extractPbxprojSection(pbxprojContent, sectionName) {
   const beginMarker = `/* Begin ${sectionName} section */`;
   const endMarker = `/* End ${sectionName} section */`;
   const start = pbxprojContent.indexOf(beginMarker);
@@ -1208,7 +1208,6 @@ function readLocalPackageManifests(rootDir, packageSwiftPath, packageSwiftConten
           ? localPkg.path
           : relative(dirname(packageSwiftPath), resolvedDir).replaceAll('\\', '/'),
         relativePath: relative(rootDir, childManifestPath).replaceAll('\\', '/'),
-        manifestPath: childManifestPath,
         exists,
         content: childContent,
       });
@@ -1317,9 +1316,7 @@ export function readIosManifestState(rootDir = projectRoot) {
     packageSwiftContent,
     pbxprojPath,
     pbxprojContent: readFileSync(pbxprojPath, 'utf8'),
-    infoPlistPath,
     infoPlistContent: readFileSync(infoPlistPath, 'utf8'),
-    privacyManifestPath,
     privacyManifestExists,
     privacyManifestContent: privacyManifestExists ? readFileSync(privacyManifestPath, 'utf8') : '',
     packageResolvedPath,
@@ -1329,7 +1326,7 @@ export function readIosManifestState(rootDir = projectRoot) {
   };
 }
 
-export function syncPackageResolved({
+function syncPackageResolved({
   rootDir = projectRoot,
   env = process.env,
   platform = process.platform,
@@ -1343,7 +1340,7 @@ export function syncPackageResolved({
     packageResolvedContent: state.packageResolvedContent,
   });
   if (currentValidation.ok) {
-    return { updated: false, method: 'kept' };
+    return;
   }
 
   if (platform === 'darwin') {
@@ -1375,10 +1372,7 @@ export function syncPackageResolved({
         packageResolvedContent: afterXcodeState.packageResolvedContent,
       });
       if (afterXcodeValidation.ok) {
-        return {
-          updated: afterXcodeState.packageResolvedContent !== state.packageResolvedContent,
-          method: 'xcodebuild',
-        };
+        return;
       }
     } catch {
       // Fall back to git ls-remote tag resolution when xcodebuild is unavailable or cannot resolve.
@@ -1393,10 +1387,6 @@ export function syncPackageResolved({
   });
   mkdirSync(dirname(state.packageResolvedPath), { recursive: true });
   writeFileSync(state.packageResolvedPath, resolved.content);
-  return {
-    updated: resolved.content !== state.packageResolvedContent,
-    method: 'git-ls-remote',
-  };
 }
 
 const IOS_NPM_PACKAGE_NAME_PATTERN =
@@ -1497,7 +1487,7 @@ export function computeIosSpmCacheKey({
   );
 }
 
-export function readIosSwiftFiles(appDir = join(projectRoot, 'ios', 'App', 'App')) {
+function readIosSwiftFiles(appDir = join(projectRoot, 'ios', 'App', 'App')) {
   const files = [];
 
   const visit = (currentDir, relativePrefix = '') => {
@@ -1527,7 +1517,7 @@ export function readIosSwiftFiles(appDir = join(projectRoot, 'ios', 'App', 'App'
   return files;
 }
 
-export function readXcodeVersion(execFileSyncImpl = execFileSync) {
+function readXcodeVersion(execFileSyncImpl = execFileSync) {
   return execFileSyncImpl('xcodebuild', ['-version'], { encoding: 'utf8' }).trim();
 }
 
@@ -1627,7 +1617,7 @@ export function computeIosCacheKeys({
   };
 }
 
-export function verifyGitCleanIos({ cwd = projectRoot, execFileSyncImpl = execFileSync } = {}) {
+function verifyGitCleanIos({ cwd = projectRoot, execFileSyncImpl = execFileSync } = {}) {
   const status = execFileSyncImpl('git', ['status', '--porcelain', '--', 'ios'], {
     cwd,
     encoding: 'utf8',
@@ -1710,7 +1700,7 @@ export async function syncIosProject({
   }
 }
 
-export async function main(args = process.argv.slice(2), { env = process.env } = {}) {
+async function main(args = process.argv.slice(2), { env = process.env } = {}) {
   const check = args.includes('--check');
   const manifestsOnly = args.includes('--manifests-only');
   const cacheKeys = args.includes('--cache-keys');

@@ -2,8 +2,9 @@ import { spawnSync } from 'node:child_process';
 import { EventEmitter } from 'node:events';
 import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { PassThrough } from 'node:stream';
+import { fileURLToPath } from 'node:url';
 import { describe, expect, it, vi } from 'vitest';
 import {
   buildXcodeSimulatorArgs,
@@ -19,6 +20,7 @@ import {
 import {
   IOS_CAP_SYNC_TIMEOUT_MS,
   IOS_WEB_BUILD_TIMEOUT_MS,
+  LOCKSTEP_CAPACITOR_PACKAGES,
   canReuseWebBuild,
   computeIosCacheKeys,
   computeIosIntermediatesCacheKeys,
@@ -26,7 +28,6 @@ import {
   extractIosLockfileEntries,
   formatPackageResolved,
   parseGitLsRemoteTags,
-  projectRoot,
   readIosManifestState,
   resolvePackageResolvedPins,
   syncIosProject,
@@ -34,6 +35,8 @@ import {
   validateIosManifests,
   validatePackageResolved,
 } from './ios-sync.mjs';
+
+const projectRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 
 const samplePrivacyManifest = `<?xml version="1.0" encoding="UTF-8"?>
 <plist version="1.0">
@@ -150,9 +153,38 @@ describe('iOS sync and manifest validation', () => {
   });
 
   it('validates the checked-in repository iOS manifests', () => {
+    expect(LOCKSTEP_CAPACITOR_PACKAGES).toEqual([
+      '@capacitor/core',
+      '@capacitor/cli',
+      '@capacitor/android',
+      '@capacitor/ios',
+    ]);
     const state = readIosManifestState();
+    expect(Object.keys(state)).toEqual([
+      'packageVersion',
+      'capacitorIosVersion',
+      'capacitorDeclaredVersions',
+      'capacitorInstalledVersions',
+      'expectedAppId',
+      'iosPlugins',
+      'pluginResolutionErrors',
+      'packageSwiftPath',
+      'packageSwiftContent',
+      'pbxprojPath',
+      'pbxprojContent',
+      'infoPlistContent',
+      'privacyManifestExists',
+      'privacyManifestContent',
+      'packageResolvedPath',
+      'packageResolvedExists',
+      'packageResolvedContent',
+      'localPackageManifests',
+    ]);
     expect(state.packageResolvedExists).toBe(true);
-    expect(state.localPackageManifests.length).toBe(7);
+    expect(state.localPackageManifests).toHaveLength(7);
+    for (const manifest of state.localPackageManifests) {
+      expect(Object.keys(manifest)).toEqual(['name', 'path', 'relativePath', 'exists', 'content']);
+    }
     expect(state.capacitorDeclaredVersions).toEqual({
       '@capacitor/core': '^8.6.3',
       '@capacitor/cli': '^8.6.3',
@@ -1040,6 +1072,25 @@ let package = Package(
     } finally {
       rmSync(tempRoot, { recursive: true, force: true });
     }
+  });
+
+  it('keeps iOS Swift sources free of deprecated @UIApplicationMain and MPVolumeView.showsRouteButton APIs', () => {
+    const appDelegateSource = readFileSync(
+      join(projectRoot, 'ios', 'App', 'App', 'AppDelegate.swift'),
+      'utf8',
+    );
+    const bridgeViewControllerSource = readFileSync(
+      join(projectRoot, 'ios', 'App', 'App', 'TurnleafBridgeViewController.swift'),
+      'utf8',
+    );
+
+    expect(appDelegateSource).toMatch(/(?:^|\r?\n)@main\r?\nclass AppDelegate:/);
+    expect(appDelegateSource).not.toContain('@UIApplicationMain');
+    expect(appDelegateSource).not.toContain('showsRouteButton');
+
+    expect(bridgeViewControllerSource).toContain('showsVolumeSlider = true');
+    expect(bridgeViewControllerSource).not.toContain('@UIApplicationMain');
+    expect(bridgeViewControllerSource).not.toContain('showsRouteButton');
   });
 });
 
