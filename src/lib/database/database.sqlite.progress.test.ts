@@ -1925,9 +1925,9 @@ describe('native progress transactions against SQLite', () => {
     const resetFlush = flushProgress({ saveProgress } as unknown as KavitaClient, server.id);
     await resetReadHeld;
 
-    await database.resetLocalDatabase();
+    const resetting = database.resetLocalDatabase();
     releaseResetRead();
-    await resetFlush;
+    await Promise.all([resetFlush, resetting]);
 
     expect(saveProgress).not.toHaveBeenCalled();
 
@@ -2212,4 +2212,173 @@ describe('native progress transactions against SQLite', () => {
       }
     },
   );
+
+  it('commits rotated server_config, durable staleCredentialRefs, and replaced-server cleanup atomically in SQLite and rolls back on failure', async () => {
+    const database = await importDatabase();
+    await seedDatabase(database);
+    await database.setPreferences(
+      new Map([
+        ['uiTheme', 'eink'],
+        [`readerBookmarks:${book.id}`, '[{"cfi":"epubcfi(/6/2)"}]'],
+      ]),
+    );
+
+    const rotatedServer = {
+      ...server,
+      id: 'server_rotated',
+      baseUrl: 'https://replacement.example',
+      credentialRef: 'cred-rotated',
+      lastConnectedAt: '2026-09-02T00:00:00.000Z',
+    };
+
+    // Inject mid-transaction failure while persisting staleCredentialRefs / deleting replaced server
+    native.failTransactionAt = 2;
+    await expect(
+      database.saveServer(rotatedServer, {
+        staleCredentialRefs: [server.credentialRef],
+        replaceServerId: server.id,
+      }),
+    ).rejects.toThrow('injected transaction failure at 2');
+
+    // Entire rotation rolled back: original server, queued progress, books, and preferences remain intact
+    expect(await database.getServer()).toEqual(server);
+    expect((await database.getBooks(server.id)).length).toBe(1);
+    expect((await database.getPendingSync(server.id)).length).toBe(1);
+    const rolledBackPrefs = await database.getPreferences([
+      'staleCredentialRefs',
+      `readerBookmarks:${book.id}`,
+    ]);
+    expect(rolledBackPrefs.has('staleCredentialRefs')).toBe(false);
+    expect(rolledBackPrefs.get(`readerBookmarks:${book.id}`)).toBe('[{"cfi":"epubcfi(/6/2)"}]');
+
+    // Commit succeeds atomically: old credentialRef is durably persisted at the exact saveServer commit
+    await database.saveServer(rotatedServer, {
+      staleCredentialRefs: [server.credentialRef, rotatedServer.credentialRef],
+      replaceServerId: server.id,
+    });
+
+    const reopened = await reopenDatabase(database);
+    expect(await reopened.getServer()).toEqual(rotatedServer);
+    expect(await reopened.getBooks(server.id)).toEqual([]);
+    expect(await reopened.getBooks(rotatedServer.id)).toEqual([]);
+    expect(await reopened.getPendingSync(server.id)).toEqual([]);
+    expect(await reopened.getReadingState(book.id)).toBeNull();
+    const committedPrefs = await reopened.getPreferences([
+      'uiTheme',
+      'staleCredentialRefs',
+      `readerBookmarks:${book.id}`,
+    ]);
+    expect(committedPrefs.get('uiTheme')).toBe('eink');
+    expect(committedPrefs.get('staleCredentialRefs')).toBe(JSON.stringify([server.credentialRef]));
+    expect(committedPrefs.has(`readerBookmarks:${book.id}`)).toBe(false);
+
+    // Persist pendingServerIdentityGate atomically in SQLite; rollback leaves gate unset on mid-transaction failure
+    native.failTransactionAt = 2;
+    await expect(
+      reopened.saveServer(
+        { ...rotatedServer, baseUrl: 'https://replacement.example/kavita' },
+        {
+          serverIdentityBinding: '{"serverId":"server_rotated","accountKey":"1:reader"}',
+          pendingIdentityGate: '{"serverId":"server_rotated","expectedAccountKey":"1:reader"}',
+        },
+      ),
+    ).rejects.toThrow('injected transaction failure at 2');
+    expect(await reopened.getServer()).toEqual(rotatedServer);
+    expect(
+      (await reopened.getPreferences(['pendingServerIdentityGate'])).has(
+        'pendingServerIdentityGate',
+      ),
+    ).toBe(false);
+
+    await reopened.saveServer(
+      { ...rotatedServer, baseUrl: 'https://replacement.example/kavita' },
+      {
+        serverIdentityBinding: '{"serverId":"server_rotated","accountKey":"1:reader"}',
+        pendingIdentityGate: '{"serverId":"server_rotated","expectedAccountKey":"1:reader"}',
+      },
+    );
+    const gatePrefs = await reopened.getPreferences([
+      'serverIdentityBinding',
+      'pendingServerIdentityGate',
+    ]);
+    expect(gatePrefs.get('serverIdentityBinding')).toBe(
+      '{"serverId":"server_rotated","accountKey":"1:reader"}',
+    );
+    expect(gatePrefs.get('pendingServerIdentityGate')).toBe(
+      '{"serverId":"server_rotated","expectedAccountKey":"1:reader"}',
+    );
+
+    await reopened.removeServer(rotatedServer.id);
+    expect(
+      (await reopened.getPreferences(['serverIdentityBinding', 'pendingServerIdentityGate'])).size,
+    ).toBe(0);
+    expect(native.database?.prepare('PRAGMA foreign_key_check').all() ?? []).toEqual([]);
+  });
+
+  it('enforces saveServer CAS against stale writers and fences resetLocalDatabase through nativeTransactionQueue and databaseEpoch', async () => {
+    const database = await importDatabase();
+    await seedDatabase(database);
+
+    const replacementServer = {
+      ...server,
+      id: 'server_next',
+      baseUrl: 'https://next.example.com',
+      credentialRef: 'cred-next',
+    };
+    await database.saveServer(replacementServer, {
+      replaceServerId: server.id,
+      expectedCurrentServerId: server.id,
+      expectedCurrentCredentialRef: server.credentialRef,
+    });
+    expect(await database.getServer()).toEqual(replacementServer);
+
+    // Stale refresh writer targeting the superseded server/credential must reject with ServerCasMismatchError
+    await expect(
+      database.saveServer(server, {
+        serverIdentityBinding: '{"serverId":"server","accountKey":"1:alice"}',
+        pendingIdentityGate: null,
+        expectedCurrentServerId: server.id,
+        expectedCurrentCredentialRef: server.credentialRef,
+      }),
+    ).rejects.toBeInstanceOf(database.ServerCasMismatchError);
+    expect(await database.getServer()).toEqual(replacementServer);
+
+    // Fence resetLocalDatabase against a queued native write holding an older connection epoch
+    let releaseBlockingTask!: () => void;
+    const enteredBlockingTask = new Promise<void>((resolve) => {
+      native.onTransactionTask = async (index) => {
+        if (index === 0) {
+          native.onTransactionTask = null;
+          resolve();
+          await new Promise<void>((done) => {
+            releaseBlockingTask = done;
+          });
+        }
+      };
+    });
+
+    const replacementBook = {
+      ...book,
+      id: `${replacementServer.id}:1:10`,
+      serverId: replacementServer.id,
+    };
+    const blockingReconcile = database.reconcileBooks(replacementServer.id, [replacementBook]);
+    await enteredBlockingTask;
+
+    // Queue a second write BEFORE resetLocalDatabase starts, plus resetLocalDatabase itself
+    const staleWriteAfterBlocking = database.setPreference('staleEpochPref', 'must-not-land');
+    const resetPromise = database.resetLocalDatabase();
+
+    releaseBlockingTask();
+    await blockingReconcile;
+    await resetPromise;
+
+    // Wait if staleWriteAfterBlocking ran before reset (in queue order) vs a write captured on old db handle after reset
+    await staleWriteAfterBlocking.catch(() => {});
+
+    // Fresh database opened after resetLocalDatabase is completely empty
+    expect(await database.getServer()).toBeNull();
+    expect(await database.getBooks(replacementServer.id)).toEqual([]);
+    expect((await database.getPreferences(['staleEpochPref'])).has('staleEpochPref')).toBe(false);
+  });
 });
