@@ -742,17 +742,19 @@ describe('native progress transactions against SQLite', () => {
 
     await database.reconcileBooks(server.id, []);
 
-    const saved = await database.getBooks(server.id);
-    expect(saved.map((item) => item.id)).toEqual(['server:9:91', 'server:9:90']);
+    const saved = [...(await database.getBooks(server.id))].sort((a, b) =>
+      a.id.localeCompare(b.id),
+    );
+    expect(saved.map((item) => item.id)).toEqual(['server:9:90', 'server:9:91']);
     expect(saved).toEqual([
       expect.objectContaining({
-        id: 'server:9:91',
+        id: 'server:9:90',
         remoteAvailable: false,
         downloadPath: null,
         hasLocalData: true,
       }),
       expect.objectContaining({
-        id: 'server:9:90',
+        id: 'server:9:91',
         remoteAvailable: false,
         downloadPath: null,
         hasLocalData: true,
@@ -833,7 +835,7 @@ describe('native progress transactions against SQLite', () => {
     });
   });
 
-  it('passes PRAGMA foreign_key_check with zero errors and user_version = 8 across Migration 8, failed writes, and confirmSync reopen', async () => {
+  it('passes PRAGMA foreign_key_check with zero errors and user_version = 16 across migrations, failed writes, and confirmSync reopen', async () => {
     const database = await importDatabase();
     await database.saveServer(server);
     const initial = {
@@ -875,7 +877,7 @@ describe('native progress transactions against SQLite', () => {
       { user_version: number } | undefined;
     const fkErrors = native.database?.prepare('PRAGMA foreign_key_check').all() ?? [];
 
-    expect(versionRow?.user_version).toBe(9);
+    expect(versionRow?.user_version).toBe(16);
     expect(fkErrors).toEqual([]);
     expect(await reopened.getPendingSync(server.id)).toEqual([]);
     expect(await reopened.getReadingState('server:43:102')).toMatchObject({
@@ -1212,7 +1214,7 @@ describe('native progress transactions against SQLite', () => {
     expect(native.database?.prepare('PRAGMA foreign_key_check').all() ?? []).toEqual([]);
   });
 
-  it('upgrades a populated v7 SQLite file (including pre-existing remote_file_size) idempotently to v8 during openDatabase and syncs remapped progress', async () => {
+  it('upgrades a populated v7 SQLite file (including pre-existing remote_file_size) idempotently to v16 during openDatabase and syncs remapped progress', async () => {
     const { migrations } = await import('./schema');
     const seeded = new DatabaseSync(native.databasePath);
     seeded.exec('PRAGMA foreign_keys = ON;');
@@ -1337,6 +1339,16 @@ describe('native progress transactions against SQLite', () => {
       'downloaded_bytes',
       'downloaded_pages',
       'chapter_key',
+      'file_id',
+      'file_name',
+      'chapter_epub_index',
+      'multi_file_chapter',
+      'sync_progress',
+      'sort_order',
+      'min_number',
+      'volume_number',
+      'writers_json',
+      'has_cover_image',
     ]);
 
     const rawRow = native.database
@@ -1354,7 +1366,7 @@ describe('native progress transactions against SQLite', () => {
     const versionRow = native.database?.prepare('PRAGMA user_version').get() as {
       user_version: number;
     };
-    expect(versionRow.user_version).toBe(9);
+    expect(versionRow.user_version).toBe(16);
     expect(native.database?.prepare('PRAGMA foreign_key_check').all() ?? []).toEqual([]);
   });
 });
