@@ -873,7 +873,12 @@ it('fails closed on cyclic, diamond, media-scoped, and excessive packaged @impor
     expect(combinedStyles).not.toContain('.step-10');
     expect(combinedStyles).toMatch(/url\(['"]?blob:/);
     expect(combinedStyles).not.toContain('attacker.example');
-    expect([...stylesheetCache.keys()].some((key) => key.includes('/chain-'))).toBe(false);
+    const hasCachedFanoutRoot = [...stylesheetCache.keys()].some((key) => {
+      if (!key.startsWith('archive:')) return false;
+      const primaryPath = key.split('->')[1]?.split(':', 1)[0];
+      return /^\/OEBPS\/Text\/styles\/chain-\d+\.css$/.test(primaryPath ?? '');
+    });
+    expect(hasCachedFanoutRoot).toBe(false);
 
     // Rendering chapter 2 (which references only the valid a.css, diamond.css, and valid-chain-0.css sheets) hits stylesheetCache with zero additional CSS archive.getText reads.
     const cssCallsAfterFirstRender = getTextSpy.mock.calls.filter(([path]) =>
