@@ -3,6 +3,11 @@
 ## Unreleased
 
 - fix: normalize light publisher surfaces and clamp contrast
+- fix: anchor virtualized library rows and synchronize window updates
+- Guard destructive reading actions with confirmation dialogs
+- perf(library): decouple virtualized resize observers and preserve card heights across width updates
+- test(reader): consolidate resize tests and share session mock harnesses
+- refactor: consolidate reader scroll locking and display helpers
 - refactor(ci): simplify iOS lockfile change detection
 - chore: remove shadowed color-scheme and vintage CSS rules
 - refactor: remove dead column helper and observer field
