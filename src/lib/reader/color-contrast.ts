@@ -74,6 +74,65 @@ function srgbByteToLinear(byte: number): number {
   return c <= 0.04045 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4);
 }
 
+const CSS_ALPHA_NUMBER_PATTERN = /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?$/i;
+
+function parseAlphaToken(raw: string | undefined): number | null {
+  if (raw === undefined) return 1;
+  const trimmed = raw.trim().toLowerCase();
+  if (!trimmed) return 1;
+  if (trimmed === 'none') return 0;
+  const isPercent = trimmed.endsWith('%');
+  const numericPart = isPercent ? trimmed.slice(0, -1) : trimmed;
+  if (!CSS_ALPHA_NUMBER_PATTERN.test(numericPart)) return null;
+  const numeric = Number(numericPart);
+  if (!Number.isFinite(numeric)) return null;
+  return clampUnit(isPercent ? numeric / 100 : numeric);
+}
+
+export function parseCssColorWithAlpha(value: string): { rgb: RgbColor; alpha: number } | null {
+  const trimmed = value.trim();
+  if (!trimmed) return null;
+  if (trimmed.toLowerCase() === 'transparent') {
+    return { rgb: [0, 0, 0], alpha: 0 };
+  }
+
+  const hexMatch = trimmed.match(/^#([0-9a-f]{3,4}|[0-9a-f]{6}|[0-9a-f]{8})$/i);
+  if (hexMatch?.[1]) {
+    const hex = hexMatch[1];
+    const rgb = parseCssColor(trimmed);
+    if (!rgb) return null;
+    if (hex.length === 4) {
+      return { rgb, alpha: clampUnit(Number.parseInt(`${hex[3]}${hex[3]}`, 16) / 255) };
+    }
+    if (hex.length === 8) {
+      return { rgb, alpha: clampUnit(Number.parseInt(hex.slice(6, 8), 16) / 255) };
+    }
+    return { rgb, alpha: 1 };
+  }
+
+  const rgb = parseCssColor(trimmed);
+  if (!rgb) return null;
+
+  const fnMatch = trimmed.match(/^([a-z]+)\((.+)\)$/i);
+  if (!fnMatch?.[1] || !fnMatch[2]) {
+    return { rgb, alpha: 1 };
+  }
+  const fn = fnMatch[1].toLowerCase();
+  const inner = fnMatch[2].trim();
+  const slashIndex = inner.indexOf('/');
+  if (slashIndex >= 0) {
+    const alpha = parseAlphaToken(inner.slice(slashIndex + 1));
+    return alpha === null ? null : { rgb, alpha };
+  }
+  const parts = inner.split(/[\s,]+/).filter(Boolean);
+  const expectedChannels = fn === 'color' ? 4 : 3;
+  if (parts.length > expectedChannels) {
+    const alpha = parseAlphaToken(parts[expectedChannels]);
+    return alpha === null ? null : { rgb, alpha };
+  }
+  return { rgb, alpha: 1 };
+}
+
 export function relativeLuminance([r, g, b]: RgbColor): number {
   return 0.2126 * srgbByteToLinear(r) + 0.7152 * srgbByteToLinear(g) + 0.0722 * srgbByteToLinear(b);
 }
@@ -130,6 +189,94 @@ function readTokenColor(
   return parseCssColor(raw) ?? fallback;
 }
 
+const LIGHT_TINT_CORNERS: readonly RgbColor[] = [
+  [0, 0, 0],
+  [255, 255, 255],
+  [255, 0, 0],
+  [0, 255, 0],
+  [0, 0, 255],
+  [255, 255, 0],
+  [255, 0, 255],
+  [0, 255, 255],
+];
+
+export const LIGHT_PUBLISHER_MAX_TINT_ALPHA = 0.14;
+
+function buildLightTintedSurfaces(
+  base: RgbColor,
+  alpha = LIGHT_PUBLISHER_MAX_TINT_ALPHA,
+): RgbColor[] {
+  return LIGHT_TINT_CORNERS.map((corner) => blendRgb(corner, base, alpha));
+}
+
+function clampLightHighlightFill(accent: RgbColor, background: RgbColor): RgbColor {
+  const tintBackgrounds = buildLightTintedSurfaces(background);
+  const satisfies = (candidate: RgbColor): boolean =>
+    contrastRatio(candidate, background) >= 3.5 &&
+    LIGHT_TINT_CORNERS.every(
+      (corner, index) =>
+        contrastRatio(candidate, tintBackgrounds[index]!) >= 3.2 &&
+        contrastRatio(
+          blendRgb(corner, candidate, LIGHT_PUBLISHER_MAX_TINT_ALPHA),
+          tintBackgrounds[index]!,
+        ) >= 3.05,
+    );
+  if (satisfies(accent)) return accent;
+  const target: RgbColor = [0, 0, 0];
+  let low = 0;
+  let high = 1;
+  let best: RgbColor = target;
+  for (let step = 0; step < 24; step += 1) {
+    const mid = (low + high) / 2;
+    const candidate = blendRgb(target, accent, mid);
+    if (satisfies(candidate)) {
+      best = candidate;
+      high = mid;
+    } else {
+      low = mid;
+    }
+  }
+  return best;
+}
+
+function clampLightHighlightStroke(
+  accent: RgbColor,
+  background: RgbColor,
+  compositedPage: RgbColor,
+  tintBackgrounds: readonly RgbColor[],
+  tintCompositedPages: readonly RgbColor[],
+  markOnTintPages: readonly RgbColor[],
+): RgbColor {
+  const satisfies = (candidate: RgbColor): boolean =>
+    contrastRatio(candidate, background) >= 4.6 &&
+    contrastRatio(candidate, compositedPage) >= 3.2 &&
+    LIGHT_TINT_CORNERS.every((corner, index) => {
+      const tintedStroke = blendRgb(corner, candidate, LIGHT_PUBLISHER_MAX_TINT_ALPHA);
+      return (
+        contrastRatio(candidate, tintBackgrounds[index]!) >= 3.08 &&
+        contrastRatio(candidate, markOnTintPages[index]!) >= 3.08 &&
+        contrastRatio(tintedStroke, tintBackgrounds[index]!) >= 3.08 &&
+        contrastRatio(tintedStroke, tintCompositedPages[index]!) >= 3.08
+      );
+    });
+  if (satisfies(accent)) return accent;
+  const target: RgbColor = [0, 0, 0];
+  let low = 0;
+  let high = 1;
+  let best: RgbColor = target;
+  for (let step = 0; step < 24; step += 1) {
+    const mid = (low + high) / 2;
+    const candidate = blendRgb(target, accent, mid);
+    if (satisfies(candidate)) {
+      best = candidate;
+      high = mid;
+    } else {
+      low = mid;
+    }
+  }
+  return best;
+}
+
 interface HighlightMetrics {
   fill: RgbColor;
   stroke: RgbColor;
@@ -141,22 +288,82 @@ function resolveHighlightMetrics(
   text: RgbColor,
   accent: RgbColor,
 ): HighlightMetrics {
-  const stroke = clampRgbContrast(accent, background, 4.6);
-  const fill = clampRgbContrast(accent, background, 3.5);
+  const isLight = relativeLuminance(background) > 0.179;
+  if (!isLight) {
+    const stroke = clampRgbContrast(accent, background, 4.6);
+    const fill = clampRgbContrast(accent, background, 3.5);
+    let chosenOpacity = 0.12;
+    for (
+      let candidate = 0.2;
+      candidate >= 0.1;
+      candidate = Math.round((candidate - 0.02) * 100) / 100
+    ) {
+      const compositedPage = blendRgb(fill, background, candidate);
+      const compositedText = blendRgb(fill, text, candidate);
+      if (
+        contrastRatio(compositedText, compositedPage) >= 4.6 &&
+        contrastRatio(text, compositedPage) >= 4.6 &&
+        contrastRatio(stroke, compositedPage) >= 3.2
+      ) {
+        chosenOpacity = candidate;
+        break;
+      }
+    }
+    return { fill, stroke, fillOpacity: chosenOpacity };
+  }
+
+  const tintBackgrounds = buildLightTintedSurfaces(background);
+  const fill = clampLightHighlightFill(accent, background);
+  const clampedText = clampRgbContrastAgainstSurfaces(text, [background, ...tintBackgrounds], 4.6);
   let chosenOpacity = 0.12;
+  let stroke = clampLightHighlightStroke(
+    accent,
+    background,
+    blendRgb(fill, background, chosenOpacity),
+    tintBackgrounds,
+    buildLightTintedSurfaces(blendRgb(fill, background, chosenOpacity)),
+    tintBackgrounds.map((surface) => blendRgb(fill, surface, chosenOpacity)),
+  );
   for (
     let candidate = 0.2;
     candidate >= 0.1;
     candidate = Math.round((candidate - 0.02) * 100) / 100
   ) {
     const compositedPage = blendRgb(fill, background, candidate);
+    const tintCompositedPages = buildLightTintedSurfaces(compositedPage);
+    const markOnTintPages = tintBackgrounds.map((surface) => blendRgb(fill, surface, candidate));
+    const candidateStroke = clampLightHighlightStroke(
+      accent,
+      background,
+      compositedPage,
+      tintBackgrounds,
+      tintCompositedPages,
+      markOnTintPages,
+    );
+    const effectiveText = clampRgbContrastAgainstSurfaces(
+      clampedText,
+      [background, compositedPage, ...tintBackgrounds, ...tintCompositedPages, ...markOnTintPages],
+      4.6,
+    );
     const compositedText = blendRgb(fill, text, candidate);
+    const compositedEffectiveText = blendRgb(fill, effectiveText, candidate);
     if (
       contrastRatio(compositedText, compositedPage) >= 4.6 &&
       contrastRatio(text, compositedPage) >= 4.6 &&
-      contrastRatio(stroke, compositedPage) >= 3.2
+      contrastRatio(compositedEffectiveText, compositedPage) >= 4.6 &&
+      contrastRatio(candidateStroke, compositedPage) >= 3.2 &&
+      LIGHT_TINT_CORNERS.every((corner, index) => {
+        const tintedStroke = blendRgb(corner, candidateStroke, LIGHT_PUBLISHER_MAX_TINT_ALPHA);
+        return (
+          contrastRatio(candidateStroke, tintBackgrounds[index]!) >= 3.05 &&
+          contrastRatio(candidateStroke, markOnTintPages[index]!) >= 3.05 &&
+          contrastRatio(tintedStroke, tintBackgrounds[index]!) >= 3.05 &&
+          contrastRatio(tintedStroke, tintCompositedPages[index]!) >= 3.05
+        );
+      })
     ) {
       chosenOpacity = candidate;
+      stroke = candidateStroke;
       break;
     }
   }
@@ -210,6 +417,71 @@ export function clampRgbContrastAgainstSurfaces(
   return best;
 }
 
+export function unmixTranslucentSurfaceTint(
+  authorBackground: RgbColor,
+  pageBackground: RgbColor,
+  maxAlpha = LIGHT_PUBLISHER_MAX_TINT_ALPHA,
+  authorAlpha = 1,
+): {
+  css: string;
+  rgb: RgbColor;
+  alpha: number;
+} {
+  const cappedMax = clampUnit(maxAlpha);
+  const inputAlpha = clampUnit(authorAlpha);
+  const sanitizedPage: RgbColor = [
+    clampByte(pageBackground[0]),
+    clampByte(pageBackground[1]),
+    clampByte(pageBackground[2]),
+  ];
+  if (cappedMax <= 0 || inputAlpha <= 0) {
+    return {
+      css: `rgba(${sanitizedPage[0]}, ${sanitizedPage[1]}, ${sanitizedPage[2]}, 0)`,
+      rgb: sanitizedPage,
+      alpha: 0,
+    };
+  }
+
+  const deltas: [number, number, number] = [
+    inputAlpha * (clampByte(authorBackground[0]) - sanitizedPage[0]),
+    inputAlpha * (clampByte(authorBackground[1]) - sanitizedPage[1]),
+    inputAlpha * (clampByte(authorBackground[2]) - sanitizedPage[2]),
+  ];
+
+  let requiredAlpha = 0;
+  for (let channel = 0; channel < 3; channel += 1) {
+    const delta = deltas[channel]!;
+    const base = sanitizedPage[channel]!;
+    if (delta > 0.5) {
+      const headroom = 255 - base;
+      requiredAlpha = Math.max(requiredAlpha, headroom > 0 ? delta / headroom : 1);
+    } else if (delta < -0.5) {
+      requiredAlpha = Math.max(requiredAlpha, base > 0 ? -delta / base : 1);
+    }
+  }
+
+  if (requiredAlpha <= 1e-6) {
+    return {
+      css: `rgba(${sanitizedPage[0]}, ${sanitizedPage[1]}, ${sanitizedPage[2]}, 0)`,
+      rgb: sanitizedPage,
+      alpha: 0,
+    };
+  }
+
+  const unmixedRgb: RgbColor = [
+    clampByte(sanitizedPage[0] + deltas[0] / requiredAlpha),
+    clampByte(sanitizedPage[1] + deltas[1] / requiredAlpha),
+    clampByte(sanitizedPage[2] + deltas[2] / requiredAlpha),
+  ];
+  const rawBoundedAlpha = Math.min(cappedMax, clampUnit(requiredAlpha));
+  const alpha = Math.min(cappedMax, Math.max(0.001, Math.round(rawBoundedAlpha * 1000) / 1000));
+  return {
+    css: `rgba(${unmixedRgb[0]}, ${unmixedRgb[1]}, ${unmixedRgb[2]}, ${Number(alpha.toFixed(3))})`,
+    rgb: unmixedRgb,
+    alpha: Number(alpha.toFixed(3)),
+  };
+}
+
 export function resolveDarkCalloutTint(background: RgbColor): {
   css: string;
   rgb: RgbColor;
@@ -237,7 +509,9 @@ export function resolveReaderPalette(
     mode === 'light' ? '--color-surface-950' : '--color-surface-50',
     defaults.text,
   );
-  const initialText = clampRgbContrast(rawText, background, 4.6);
+  const initialSurfaces =
+    mode === 'light' ? [background, ...buildLightTintedSurfaces(background)] : [background];
+  const initialText = clampRgbContrastAgainstSurfaces(rawText, initialSurfaces, 4.6);
   const rawLink = readTokenColor(
     getPropertyValue,
     mode === 'light' ? '--color-primary-700' : '--color-primary-300',
@@ -257,6 +531,11 @@ export function resolveReaderPalette(
     surfaces.push(
       blendRgb(darkCallout.rgb, background, darkCallout.alpha),
       blendRgb(darkCallout.rgb, highlightPage, darkCallout.alpha),
+    );
+  } else {
+    surfaces.push(
+      ...buildLightTintedSurfaces(background),
+      ...buildLightTintedSurfaces(highlightPage),
     );
   }
   const text = clampRgbContrastAgainstSurfaces(initialText, surfaces, 4.6);
