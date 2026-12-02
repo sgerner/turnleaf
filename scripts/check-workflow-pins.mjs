@@ -3,6 +3,10 @@ import { lstat, readdir, readFile, readlink, realpath, stat } from 'node:fs/prom
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parsers } from 'prettier/plugins/yaml';
+import {
+  auditAndroidReleaseWorkflow,
+  isAndroidReleaseWorkflowPath,
+} from './check-android-release-workflow.mjs';
 
 const projectRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const defaultWorkflowsDir = join(projectRoot, '.github', 'workflows');
@@ -959,6 +963,12 @@ export function auditWorkflowContent(content, filePath = '<workflow>', options =
         }
       }
     }
+  }
+
+  if (isAndroidReleaseWorkflowPath(filePath)) {
+    violations.push(
+      ...auditAndroidReleaseWorkflow(content, filePath, { ast, skipAliasDiagnostics: true }),
+    );
   }
 
   return { checkedCount, violations };
