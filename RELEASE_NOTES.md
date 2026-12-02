@@ -5,6 +5,14 @@
 - test(database): add populated v12->v13 migration replay and patch tar audit
 - feat(database): move sync_queue error columns to SQLite v13 and expand upgrade tests
 - feat(i18n): add typed error descriptors, SQLite v13 sync error columns, and live locale updates
+- refactor(ci): simplify iOS lockfile change detection
+- chore: remove shadowed color-scheme and vintage CSS rules
+- refactor: remove dead column helper and observer field
+- refactor(themes): extract shared color module and theme CSS test helper
+- test: remove obsolete Svelte shims in virtualization tests
+- refactor(i18n): remove dead locale keys and test bulk download removal
+- refactor: prune dead exports and state in iOS scripts
+- refactor(ios): migrate deprecated Swift and MediaPlayer APIs
 - feat: add sortable chapter notes and structured Markdown exports
 - fix: retain supported EPUB styles through sanitization
 - fix: use per-book Kavita covers and refresh their cached revisions
