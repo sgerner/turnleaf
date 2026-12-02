@@ -1407,6 +1407,12 @@ describe('Library concurrent progress uploads and catalog refreshes', () => {
     );
     expect(markReadButton).not.toBeUndefined();
     markReadButton!.click();
+    flushSync();
+    const confirmMarkReadButton = Array.from(
+      target.querySelectorAll<HTMLButtonElement>('[role="alertdialog"] button'),
+    ).find((btn) => btn.textContent?.trim() === 'Mark as read');
+    expect(confirmMarkReadButton).not.toBeUndefined();
+    confirmMarkReadButton!.click();
 
     await waitForCondition(() =>
       Boolean(target.textContent?.includes('2 reading progress updates waiting to sync.')),
@@ -2693,6 +2699,12 @@ describe('Library concurrent progress uploads and catalog refreshes', () => {
     );
     expect(markReadButton).not.toBeUndefined();
     markReadButton!.click();
+    flushSync();
+    const confirmMarkReadButton = Array.from(
+      target.querySelectorAll<HTMLButtonElement>('[role="alertdialog"] button'),
+    ).find((btn) => btn.textContent?.trim() === 'Mark as read');
+    expect(confirmMarkReadButton).not.toBeUndefined();
+    confirmMarkReadButton!.click();
 
     await waitForCondition(() =>
       Boolean(target.textContent?.includes('SQLITE_IOERR: disk I/O error')),
