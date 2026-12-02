@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- chore(deps): override @capacitor/cli tar to 8.0.5
 - fix: buffer relocation writes and flush teardown positions
 - fix: keep diagnostics disclosure target mounted when collapsed
 - fix: expose diagnostics disclosure state and scope startup alerts
