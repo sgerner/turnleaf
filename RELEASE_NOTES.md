@@ -6,6 +6,8 @@
 - fix: preserve final CFI across overlapping turns and direct resizes
 - fix: harden eager location settlement across resize, rapid turns, and flushes
 - fix: settle reader locations eagerly with sync coordinator
+- fix: scale virtualized EPUB contents rows and preserve dialog focus
+- feat: add reader swipe turns, drag cancellation, and reachable tap zones
 - fix: keep EPUB highlights aligned after reader appearance changes
 - fix: accept valid mimetype layouts and ZIP64 in EPUB validation
 - fix: bypass download queue for locally cached covers
