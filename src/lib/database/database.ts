@@ -1,4 +1,5 @@
 import { Capacitor } from '@capacitor/core';
+import { Directory, Filesystem } from '@capacitor/filesystem';
 import {
   CapacitorSQLite,
   SQLiteConnection,
@@ -252,13 +253,16 @@ function withoutRemoteProgressMarkers(book: BookRecord): BookRecord {
 }
 
 let connection: SQLiteDBConnection | null = null;
-let opening: Promise<SQLiteDBConnection> | null = null;
+let connectionGeneration = -1;
+let openConnection: SQLiteDBConnection | null = null;
+let opening: Promise<SQLiteDBConnection | null> | null = null;
+let activeDbOpen: Promise<void> | null = null;
 let resetting: Promise<void> | null = null;
 let syncGeneration = 0;
 let hasBrowserSnapshot = false;
 let nativeTransactionQueue: Promise<void> = Promise.resolve();
-let databaseEpoch = 0;
-const connectionEpochs = new WeakMap<object, number>();
+const retiredConnections = new WeakSet<object>();
+const pendingStartupCleanupHandles = new Set<SQLiteDBConnection>();
 const recentLineageRemaps = new Map<string, string>();
 
 function recordLineageRemaps(
@@ -310,6 +314,45 @@ function resolveRemappedBookId(bookId: string): string {
   return current;
 }
 
+interface PendingPreferenceEntry {
+  value: string;
+  minRevision: number;
+  revision: number;
+  retryCount: number;
+}
+
+interface PreferenceWaiter {
+  generation: number;
+  minRevision: number;
+  revision: number;
+  resolve: () => void;
+  reject: (reason: unknown) => void;
+}
+
+const PREFERENCE_RETRY_DELAYS_MS = [5, 15, 30, 60, 120] as const;
+
+let databaseResetGeneration = 0;
+let preferenceWriteRevision = 0;
+let preferenceFlushedRevision = 0;
+let scheduledPreferenceFlushGeneration: number | null = null;
+let preferenceRetryTimer: ReturnType<typeof setTimeout> | null = null;
+const pendingNativePreferences = new Map<string, PendingPreferenceEntry>();
+const preferenceWaiters: PreferenceWaiter[] = [];
+
+function clearPendingPreferenceState(): void {
+  databaseResetGeneration += 1;
+  pendingNativePreferences.clear();
+  scheduledPreferenceFlushGeneration = null;
+  if (preferenceRetryTimer !== null) {
+    clearTimeout(preferenceRetryTimer);
+    preferenceRetryTimer = null;
+  }
+  const superseded = preferenceWaiters.splice(0, preferenceWaiters.length);
+  for (const waiter of superseded) {
+    waiter.resolve();
+  }
+}
+
 interface BrowserDatabaseState {
   serverConfig: ServerConfig | null;
   books: BookRecord[];
@@ -332,14 +375,8 @@ interface BrowserSyncQueueRow {
 
 const BROWSER_STORAGE_KEY = 'turnleaf_browser_database_v1';
 
-function enqueueNativeWrite<T>(operation: () => Promise<T>, db?: object): Promise<T> {
-  const expectedEpoch = db ? connectionEpochs.get(db) : undefined;
-  const next = nativeTransactionQueue.then(() => {
-    if (expectedEpoch !== undefined && databaseEpoch !== expectedEpoch) {
-      throw new Error('Local database connection was reset.');
-    }
-    return operation();
-  });
+function enqueueNativeWrite<T>(operation: () => Promise<T>): Promise<T> {
+  const next = nativeTransactionQueue.then(operation);
   nativeTransactionQueue = next.then(
     () => undefined,
     () => undefined,
@@ -357,31 +394,19 @@ function toNativeStatementSet(tasks: readonly capTask[]): capSQLiteSet[] {
 async function runNativeStatementSet(
   db: Pick<SQLiteDBConnection, 'executeSet'>,
   tasks: readonly capTask[],
-): Promise<void> {
-  await db.executeSet(toNativeStatementSet(tasks));
+): Promise<number> {
+  const result = await db.executeSet(toNativeStatementSet(tasks));
+  return Number(result.changes?.changes ?? 0);
 }
 
 async function executeNativeTransaction(
   db: Pick<SQLiteDBConnection, 'executeSet'>,
   tasks: readonly capTask[],
 ): Promise<void> {
-  await enqueueNativeWrite(() => runNativeStatementSet(db, tasks), db);
-}
-
-async function executeNativeRun(
-  db: Pick<SQLiteDBConnection, 'run'>,
-  statement: string,
-  values: unknown[] = [],
-): Promise<void> {
-  await enqueueNativeWrite(() => db.run(statement, values).then(() => undefined), db);
-}
-
-async function executeNativeStatement(
-  db: Pick<SQLiteDBConnection, 'execute'>,
-  statement: string,
-  transaction = true,
-): Promise<void> {
-  await enqueueNativeWrite(() => db.execute(statement, transaction).then(() => undefined), db);
+  await enqueueNativeWrite(async () => {
+    if (retiredConnections.has(db)) return;
+    await runNativeStatementSet(db, tasks);
+  });
 }
 
 async function executeNativeQuery(
@@ -389,9 +414,8 @@ async function executeNativeQuery(
   statement: string,
   values?: unknown[],
 ): Promise<DBSQLiteValues> {
-  return enqueueNativeWrite(
-    () => (values === undefined ? db.query(statement) : db.query(statement, values)),
-    db,
+  return enqueueNativeWrite(() =>
+    values === undefined ? db.query(statement) : db.query(statement, values),
   );
 }
 
@@ -517,58 +541,429 @@ function updateBrowserState(mutate: (state: BrowserDatabaseState) => boolean | v
   return true;
 }
 
-export async function openDatabase(): Promise<SQLiteDBConnection> {
-  if (!Capacitor.isNativePlatform()) {
-    throw new Error('Browser preview uses localStorage-backed storage.');
-  }
-  while (resetting) {
-    await resetting.catch(() => undefined);
-  }
-  if (connection) return connection;
-
-  if (opening) return opening;
-  const epochAtOpen = databaseEpoch;
-  const currentOpening = openNativeDatabase(epochAtOpen);
-  opening = currentOpening;
-  try {
-    const db = await currentOpening;
-    if (databaseEpoch !== epochAtOpen) {
-      connectionEpochs.delete(db);
-      await db.close().catch(() => {});
-      throw new Error('Local database connection was reset.');
+async function openConnectionForEpoch(targetEpoch?: number): Promise<SQLiteDBConnection | null> {
+  while (true) {
+    if (targetEpoch !== undefined && databaseResetGeneration !== targetEpoch) {
+      return null;
     }
-    connection = db;
-    return db;
-  } finally {
-    if (opening === currentOpening) {
-      opening = null;
+    if (resetting) {
+      await resetting;
+      continue;
+    }
+    if (connection && connectionGeneration === databaseResetGeneration) {
+      return connection;
+    }
+    const db = await startOpeningDatabase();
+    if (targetEpoch !== undefined && databaseResetGeneration !== targetEpoch) {
+      return null;
+    }
+    if (!resetting && db && connection === db && connectionGeneration === databaseResetGeneration) {
+      return db;
     }
   }
 }
 
-async function openNativeDatabase(epochAtOpen: number): Promise<SQLiteDBConnection> {
-  const sqlite = new SQLiteConnection(CapacitorSQLite);
-  const consistency = await sqlite.checkConnectionsConsistency();
-  const existing = (await sqlite.isConnection('turnleaf', false)).result;
-  const db =
-    consistency.result && existing
-      ? await sqlite.retrieveConnection('turnleaf', false)
-      : await sqlite.createConnection('turnleaf', false, 'no-encryption', 1, false);
-  connectionEpochs.set(db, epochAtOpen);
+export function openDatabase(): Promise<SQLiteDBConnection> {
+  if (!Capacitor.isNativePlatform()) {
+    return Promise.reject(new Error('Browser preview uses localStorage-backed storage.'));
+  }
+  return openConnectionForEpoch() as Promise<SQLiteDBConnection>;
+}
+
+async function withNativeWrite<T>(
+  fallback: T,
+  operation: (db: SQLiteDBConnection, targetEpoch: number) => Promise<T>,
+): Promise<T> {
+  const targetEpoch = databaseResetGeneration;
+  const db = await openConnectionForEpoch(targetEpoch);
+  if (!db || resetting || databaseResetGeneration !== targetEpoch) {
+    return fallback;
+  }
+  return enqueueNativeWrite(async () =>
+    !resetting &&
+    !retiredConnections.has(db) &&
+    databaseResetGeneration === targetEpoch &&
+    connection === db &&
+    connectionGeneration === targetEpoch
+      ? operation(db, targetEpoch)
+      : fallback,
+  );
+}
+
+async function runNativeWriteStatement(statement: string, values: unknown[] = []): Promise<void> {
+  await withNativeWrite(undefined, (db) => db.run(statement, values).then(() => undefined));
+}
+
+const SQLITE_DB_NAME = 'turnleaf';
+const WAL_TEARDOWN_MAX_ATTEMPTS = 3;
+const WAL_TEARDOWN_RETRY_BASE_MS = 25;
+const WAL_TEARDOWN_RETRY_BUSY_TIMEOUT_MS = 100;
+const IOS_SQLITE_SIDECAR_FILES = [
+  'turnleafSQLite.db-wal',
+  'turnleafSQLite.db-shm',
+  'turnleafSQLite.db-journal',
+] as const;
+
+function isIosNativePlatform(): boolean {
+  return (
+    Capacitor.isNativePlatform() &&
+    typeof Capacitor.getPlatform === 'function' &&
+    Capacitor.getPlatform() === 'ios'
+  );
+}
+
+function isMissingFilesystemEntryError(error: unknown): boolean {
+  if ((error as { code?: unknown } | null)?.code === 'OS-PLUG-FILE-0008') return true;
+  const message = error instanceof Error ? error.message : String(error ?? '');
+  return /does not exist|no such file|not found|enoent/i.test(message);
+}
+
+function isCorruptOrClosedSqliteError(error: unknown): boolean {
+  const code = (error as { code?: unknown } | null)?.code;
+  if (code === 'SQLITE_CORRUPT' || code === 'SQLITE_NOTADB') return true;
+  const message = error instanceof Error ? error.message : String(error ?? '');
+  return /malformed|not a database|SQLITE_CORRUPT|SQLITE_NOTADB|not opened|is not open|closed/i.test(
+    message,
+  );
+}
+
+function isMissingSqliteConnectionError(error: unknown): boolean {
+  const message = error instanceof Error ? error.message : String(error ?? '');
+  return /No available connection|Connection to .+ not available|Connection .+ does not exist/i.test(
+    message,
+  );
+}
+
+async function closeSqliteConnectionRegistryQuietly(
+  sqlite: Partial<Pick<SQLiteConnection, 'closeConnection'>>,
+): Promise<void> {
   try {
-    await db.open();
-    await executeNativeQuery(db, 'PRAGMA journal_mode = WAL;');
-    await executeNativeStatement(db, 'PRAGMA synchronous = NORMAL;', false);
-    await migrateDatabase(db);
-    return db;
+    if (typeof sqlite.closeConnection === 'function') {
+      await sqlite.closeConnection(SQLITE_DB_NAME, false);
+    }
+  } catch {
+    // Best effort only; connection entry may already be absent in native dbDict.
+  }
+}
+
+async function closeDatabaseHandleQuietly(
+  db: Pick<SQLiteDBConnection, 'close'> | null,
+  wasOpened: boolean,
+): Promise<void> {
+  if (!db || !wasOpened) return;
+  try {
+    await db.close();
+  } catch {
+    // Best effort only; broken handles still have their registry entry cleared.
+  }
+}
+
+async function closeDatabaseHandleVerified(db: SQLiteDBConnection): Promise<void> {
+  let closeError: unknown;
+  try {
+    await db.close();
   } catch (error) {
-    connectionEpochs.delete(db);
+    closeError = error;
+  }
+
+  let isOpen: boolean | undefined;
+  try {
+    isOpen = (await db.isDBOpen()).result;
+  } catch (error) {
+    if (isMissingSqliteConnectionError(error)) return;
     throw error;
+  }
+
+  if (isOpen === false) return;
+  if (closeError) throw closeError;
+  throw new Error(
+    isOpen === true
+      ? 'Native SQLite handle remained open after close.'
+      : 'Could not verify that the native SQLite handle closed before cleanup.',
+  );
+}
+
+async function closeSqliteConnectionRegistryVerified(
+  sqlite: Pick<SQLiteConnection, 'closeConnection'>,
+): Promise<void> {
+  try {
+    await sqlite.closeConnection(SQLITE_DB_NAME, false);
+  } catch (error) {
+    if (!isMissingSqliteConnectionError(error)) throw error;
+  }
+}
+
+async function retryPendingStartupCleanupHandles(
+  sqlite: Pick<SQLiteConnection, 'closeConnection'>,
+  openGeneration: number,
+): Promise<void> {
+  if (pendingStartupCleanupHandles.size === 0) return;
+
+  for (const db of [...pendingStartupCleanupHandles]) {
+    if (resetting || openGeneration !== databaseResetGeneration) return;
+    retiredConnections.add(db);
+    if (connection === db) {
+      connection = null;
+      connectionGeneration = -1;
+    }
+    if (openConnection === db) openConnection = null;
+
+    await closeDatabaseHandleVerified(db);
+    await closeSqliteConnectionRegistryVerified(sqlite);
+    pendingStartupCleanupHandles.delete(db);
+  }
+}
+
+async function deleteIosSqliteSidecars(): Promise<void> {
+  if (!isIosNativePlatform()) return;
+  const directory = Directory?.Documents ?? ('DOCUMENTS' as Directory);
+  for (const path of IOS_SQLITE_SIDECAR_FILES) {
+    try {
+      await Filesystem.deleteFile({ path, directory });
+    } catch (error) {
+      if (!isMissingFilesystemEntryError(error)) {
+        throw error;
+      }
+    }
+  }
+}
+
+async function teardownOpenWalConnection(db: SQLiteDBConnection): Promise<void> {
+  let refusalError: unknown = null;
+  let loweredBusyTimeout = false;
+  for (let attempt = 0; attempt < WAL_TEARDOWN_MAX_ATTEMPTS; attempt += 1) {
+    if (attempt > 0) {
+      await new Promise((resolve) => setTimeout(resolve, WAL_TEARDOWN_RETRY_BASE_MS * attempt));
+    }
+    try {
+      if (attempt === 1) {
+        await db.query(`PRAGMA busy_timeout = ${WAL_TEARDOWN_RETRY_BUSY_TIMEOUT_MS};`);
+        loweredBusyTimeout = true;
+      }
+      const checkpoint = await db.query('PRAGMA wal_checkpoint(TRUNCATE);');
+      const checkpointRow = checkpoint.values?.[0];
+      if (!checkpointRow) {
+        // Android's Database.selectSQL returns [] when _db is already null/closed.
+        refusalError = null;
+        break;
+      }
+      const busy = Number(checkpointRow.busy ?? 1);
+      const logFrames = Number(checkpointRow.log ?? -1);
+      const checkpointedFrames = Number(checkpointRow.checkpointed ?? -1);
+      if (
+        !Number.isFinite(busy) ||
+        busy !== 0 ||
+        (logFrames > 0 && checkpointedFrames !== logFrames)
+      ) {
+        refusalError = new Error(
+          `WAL checkpoint busy or incomplete (busy=${String(checkpointRow.busy ?? 'unknown')}, log=${String(checkpointRow.log ?? 'unknown')}, checkpointed=${String(checkpointRow.checkpointed ?? 'unknown')}).`,
+        );
+        continue;
+      }
+      const modeResult = await db.query('PRAGMA journal_mode = DELETE;');
+      const journalMode = modeResult.values?.[0]?.journal_mode;
+      const normalizedMode = typeof journalMode === 'string' ? journalMode.toLowerCase() : '';
+      if (normalizedMode !== 'delete' && normalizedMode !== 'memory') {
+        refusalError = new Error(
+          `SQLite refused journal_mode=DELETE transition (journal_mode=${String(journalMode ?? 'unknown')}).`,
+        );
+        continue;
+      }
+      refusalError = null;
+      break;
+    } catch (error) {
+      if (isCorruptOrClosedSqliteError(error)) {
+        refusalError = null;
+        break;
+      }
+      refusalError = error;
+    }
+  }
+
+  if (refusalError !== null) {
+    if (loweredBusyTimeout) {
+      try {
+        await db.query('PRAGMA busy_timeout = 5000;');
+      } catch {
+        // Best effort only; openNativeDatabase re-applies busy_timeout = 5000 on reopen.
+      }
+    }
+    throw refusalError;
+  }
+
+  // Do not unlink the database until the native handle confirms it is closed.
+  await closeDatabaseHandleVerified(db);
+}
+
+async function deleteNativeDatabaseFiles(
+  sqlite: Pick<SQLiteConnection, 'createConnection'> &
+    Partial<Pick<SQLiteConnection, 'closeConnection'>>,
+): Promise<void> {
+  try {
+    await CapacitorSQLite.deleteDatabase({ database: SQLITE_DB_NAME, readonly: false });
+  } catch (error) {
+    if (!isMissingSqliteConnectionError(error)) {
+      throw error;
+    }
+    await sqlite.createConnection(SQLITE_DB_NAME, false, 'no-encryption', 1, false);
+    await CapacitorSQLite.deleteDatabase({ database: SQLITE_DB_NAME, readonly: false });
+  } finally {
+    await closeSqliteConnectionRegistryQuietly(sqlite);
+  }
+  await deleteIosSqliteSidecars();
+}
+
+function startOpeningDatabase(): Promise<SQLiteDBConnection | null> {
+  if (opening) return opening;
+  const openGeneration = databaseResetGeneration;
+  let finished = false;
+  let currentOpening: Promise<SQLiteDBConnection | null> | null = null;
+  const pending = (async (): Promise<SQLiteDBConnection | null> => {
+    try {
+      const db = await openNativeDatabase(openGeneration);
+      if (
+        !db ||
+        resetting ||
+        retiredConnections.has(db) ||
+        openGeneration !== databaseResetGeneration
+      ) {
+        if (db && !resetting && !retiredConnections.has(db)) {
+          retiredConnections.add(db);
+          if (openConnection === db) openConnection = null;
+          await closeDatabaseHandleQuietly(db, true);
+        }
+        return null;
+      }
+      connection = db;
+      connectionGeneration = openGeneration;
+      openConnection = db;
+      return db;
+    } finally {
+      finished = true;
+      if (opening !== null && opening === currentOpening) opening = null;
+    }
+  })();
+  currentOpening = pending;
+  if (!finished) opening = pending;
+  return pending;
+}
+
+/**
+ * Open and configure the native SQLite connection outside of any transaction.
+ *
+ * Durability assessment (`PRAGMA journal_mode = WAL` + `PRAGMA synchronous = NORMAL`):
+ * - Corruption safety: in WAL mode, `NORMAL` fsyncs WAL checkpoints before overwriting main-DB
+ *   pages, keeping database structure corruption-safe across app crashes and sudden power loss.
+ * - App crash / force-stop durability: committed WAL frames are written immediately to the OS
+ *   page cache, so process kills, WebView terminations, and `am force-stop` retain commits.
+ * - Power-loss trade-off: `NORMAL` skips per-commit `fsync`/`F_FULLFSYNC` so frequent debounced
+ *   page-turn writes do not stall on mobile or e-ink flash storage. A sudden device power loss
+ *   or kernel panic before OS writeback or the next WAL checkpoint can roll back the most recent
+ *   uncheckpointed local transactions (`reading_state` + `sync_queue` atomically, or recent
+ *   `preferences`/`server_config` updates), while server-synced state, Keychain/Keystore API
+ *   keys, and staged EPUB files on disk remain intact.
+ */
+async function openNativeDatabase(openGeneration: number): Promise<SQLiteDBConnection | null> {
+  let releaseDbOpen: () => void = () => undefined;
+  const currentDbOpen = new Promise<void>((resolve) => {
+    releaseDbOpen = resolve;
+  });
+  activeDbOpen = currentDbOpen;
+  try {
+    const sqlite = new SQLiteConnection(CapacitorSQLite);
+    await retryPendingStartupCleanupHandles(sqlite, openGeneration);
+    if (resetting || openGeneration !== databaseResetGeneration) return null;
+
+    let db: SQLiteDBConnection | null = null;
+    let reuseOpenConnection = false;
+    if (openConnection && !connection) {
+      const staleOpen = openConnection;
+      try {
+        if ((await staleOpen.isDBOpen()).result) {
+          db = staleOpen;
+          reuseOpenConnection = true;
+          retiredConnections.delete(staleOpen);
+        }
+      } catch (error) {
+        if (!isMissingSqliteConnectionError(error)) throw error;
+      }
+      if (resetting || openGeneration !== databaseResetGeneration) return null;
+      if (!db) {
+        pendingStartupCleanupHandles.add(staleOpen);
+        await retryPendingStartupCleanupHandles(sqlite, openGeneration);
+        if (resetting || openGeneration !== databaseResetGeneration) return null;
+      }
+    }
+
+    if (!db) {
+      const consistency = await sqlite.checkConnectionsConsistency();
+      if (resetting || openGeneration !== databaseResetGeneration) return null;
+      const existing = (await sqlite.isConnection(SQLITE_DB_NAME, false)).result;
+      if (resetting || openGeneration !== databaseResetGeneration) return null;
+      db =
+        consistency.result && existing
+          ? await sqlite.retrieveConnection(SQLITE_DB_NAME, false)
+          : await sqlite.createConnection(SQLITE_DB_NAME, false, 'no-encryption', 1, false);
+    }
+
+    const startupDb = db;
+    pendingStartupCleanupHandles.add(startupDb);
+    if (resetting || openGeneration !== databaseResetGeneration) return null;
+
+    try {
+      if (!reuseOpenConnection) await startupDb.open();
+      retiredConnections.delete(startupDb);
+      openConnection = startupDb;
+      if (resetting || openGeneration !== databaseResetGeneration) {
+        return null;
+      }
+      const walResult = await startupDb.query('PRAGMA journal_mode = WAL;');
+      const journalMode = walResult.values?.[0]?.journal_mode;
+      const normalizedMode = typeof journalMode === 'string' ? journalMode.toLowerCase() : '';
+      // File-backed native databases transition to 'wal'; ':memory:' SQLite test harnesses retain 'memory'.
+      if (normalizedMode !== 'wal' && normalizedMode !== 'memory') {
+        throw new Error(
+          `SQLite refused WAL journal mode (journal_mode=${String(journalMode ?? 'unknown')}).`,
+        );
+      }
+      if (resetting || openGeneration !== databaseResetGeneration) {
+        return null;
+      }
+      await startupDb.execute('PRAGMA synchronous = NORMAL;', false);
+      if (resetting || openGeneration !== databaseResetGeneration) {
+        return null;
+      }
+      await startupDb.query('PRAGMA busy_timeout = 5000;');
+      if (resetting || openGeneration !== databaseResetGeneration) {
+        return null;
+      }
+      await migrateDatabase(startupDb);
+      pendingStartupCleanupHandles.delete(startupDb);
+      return startupDb;
+    } catch (error) {
+      if (openConnection === startupDb) {
+        openConnection = null;
+      }
+      retiredConnections.add(startupDb);
+      try {
+        await closeDatabaseHandleVerified(startupDb);
+        await closeSqliteConnectionRegistryVerified(sqlite);
+        pendingStartupCleanupHandles.delete(startupDb);
+      } catch {
+        // Keep the handle reachable so reset can verify closure before deleting its files.
+      }
+      throw error;
+    }
+  } finally {
+    if (activeDbOpen === currentDbOpen) {
+      activeDbOpen = null;
+    }
+    releaseDbOpen();
   }
 }
 
 export async function resetLocalDatabase(): Promise<void> {
-  databaseEpoch += 1;
+  clearPendingPreferenceState();
   syncGeneration += 1;
   if (!Capacitor.isNativePlatform()) {
     hasBrowserSnapshot = false;
@@ -579,35 +974,51 @@ export async function resetLocalDatabase(): Promise<void> {
   }
 
   const previousReset = resetting;
-  const pendingOpen = opening;
-  opening = null;
-  const work = (async () => {
-    await previousReset?.catch(() => undefined);
-    const opened = pendingOpen ? await pendingOpen.catch(() => null) : null;
-    await enqueueNativeWrite(async () => {
-      const active = connection ?? opened ?? null;
-      connection = null;
-      opening = null;
-      if (active) {
-        try {
-          await active.close();
-        } catch {
-          // Best effort only; a broken connection can still be removed.
-        }
-      }
-      await CapacitorSQLite.deleteDatabase({ database: 'turnleaf', readonly: false });
-      clearServerLineageRemaps();
-      clearBootThemeCache();
-    });
-  })();
-  const currentReset = work.finally(() => {
-    if (resetting === currentReset) resetting = null;
+  let releaseReset: () => void = () => undefined;
+  const currentReset = new Promise<void>((resolve) => {
+    releaseReset = resolve;
   });
   resetting = currentReset;
+  opening = null;
+
   try {
-    await work;
+    if (previousReset) {
+      await previousReset;
+    }
+    const inFlightOpen = activeDbOpen;
+    if (inFlightOpen) {
+      await inFlightOpen;
+    }
+    let pending = nativeTransactionQueue;
+    await pending;
+    while (nativeTransactionQueue !== pending) {
+      pending = nativeTransactionQueue;
+      await pending;
+    }
+    const sqlite = new SQLiteConnection(CapacitorSQLite);
+    const handlesToClose = new Set(pendingStartupCleanupHandles);
+    if (connection) handlesToClose.add(connection);
+    if (openConnection) handlesToClose.add(openConnection);
+    connection = null;
+    connectionGeneration = -1;
+    opening = null;
+    for (const db of handlesToClose) {
+      openConnection = db;
+      retiredConnections.add(db);
+      await teardownOpenWalConnection(db);
+      pendingStartupCleanupHandles.delete(db);
+    }
+    openConnection = null;
+    await deleteNativeDatabaseFiles(sqlite);
+    clearServerLineageRemaps();
+    clearBootThemeCache();
   } catch (error) {
     throw new Error(`Could not reset local storage: ${String(error)}`, { cause: error });
+  } finally {
+    if (resetting === currentReset) {
+      resetting = null;
+    }
+    releaseReset();
   }
 }
 
@@ -645,10 +1056,7 @@ async function queryExistingTableColumns(
   db: Pick<SQLiteDBConnection, 'query'>,
   table: string,
 ): Promise<Set<string>> {
-  const result = await executeNativeQuery(
-    { query: db.query.bind(db) },
-    `PRAGMA table_info('${table}');`,
-  );
+  const result = await db.query(`PRAGMA table_info('${table}');`);
   const columns = new Set<string>();
   for (const row of result.values ?? []) {
     if (typeof row.name === 'string' && row.name) {
@@ -714,7 +1122,7 @@ export async function migrateDatabase(
     const fullSql = migrationSql
       ? `${migrationSql}\nPRAGMA user_version = ${migration.version};`
       : `PRAGMA user_version = ${migration.version};`;
-    await executeNativeStatement(db, fullSql, true);
+    await db.execute(fullSql, true);
   }
 }
 
@@ -864,9 +1272,7 @@ export async function saveServer(config: ServerConfig, options?: SaveServerOptio
     }
     return;
   }
-  const epoch = databaseEpoch;
-  const db = await openDatabase();
-  if (!hasCasExpectation && epoch !== databaseEpoch) return;
+
   const serverStatement = `INSERT INTO server_config
       (id, display_name, base_url, credential_ref, kavita_version, last_connected_at)
       VALUES (?, ?, ?, ?, ?, ?)
@@ -892,10 +1298,7 @@ export async function saveServer(config: ServerConfig, options?: SaveServerOptio
     pendingIdentityGate === undefined &&
     pendingCleanupJournal === undefined
   ) {
-    await enqueueNativeWrite(async () => {
-      if (epoch !== databaseEpoch) return;
-      await db.run(serverStatement, serverValues);
-    });
+    await runNativeWriteStatement(serverStatement, serverValues);
     return;
   }
   const tasks: capTask[] = [];
@@ -951,7 +1354,7 @@ export async function saveServer(config: ServerConfig, options?: SaveServerOptio
       });
     }
   }
-  await enqueueNativeWrite(async () => {
+  const committed = await withNativeWrite(false, async (db, targetEpoch) => {
     if (hasCasExpectation) {
       const currentResult = await db.query(
         `SELECT id, credential_ref
@@ -967,14 +1370,33 @@ export async function saveServer(config: ServerConfig, options?: SaveServerOptio
       ) {
         throw new ServerCasMismatchError();
       }
+      if (
+        resetting ||
+        retiredConnections.has(db) ||
+        databaseResetGeneration !== targetEpoch ||
+        connection !== db ||
+        connectionGeneration !== targetEpoch
+      ) {
+        return false;
+      }
     }
     await runNativeStatementSet(db, tasks);
     if (replacedServerId) {
       syncGeneration += 1;
     }
-  }, db);
-  if (replacedServerId) {
-    clearServerLineageRemaps(replacedServerId);
+    if (
+      replacedServerId &&
+      !resetting &&
+      databaseResetGeneration === targetEpoch &&
+      connection === db &&
+      connectionGeneration === targetEpoch
+    ) {
+      clearServerLineageRemaps(replacedServerId);
+    }
+    return true;
+  });
+  if (!committed && hasCasExpectation) {
+    throw new ServerCasMismatchError();
   }
 }
 
@@ -992,11 +1414,7 @@ export async function removeServer(serverId: string): Promise<void> {
     clearServerLineageRemaps(serverId);
     return;
   }
-  const epoch = databaseEpoch;
-  const db = await openDatabase();
-  if (epoch !== databaseEpoch) return;
-  await enqueueNativeWrite(async () => {
-    if (epoch !== databaseEpoch) return;
+  await withNativeWrite(undefined, async (db, targetEpoch) => {
     await runNativeStatementSet(db, [
       ...removeServerTasks(serverId),
       {
@@ -1005,7 +1423,14 @@ export async function removeServer(serverId: string): Promise<void> {
       },
     ]);
     syncGeneration += 1;
-    clearServerLineageRemaps(serverId);
+    if (
+      !resetting &&
+      databaseResetGeneration === targetEpoch &&
+      connection === db &&
+      connectionGeneration === targetEpoch
+    ) {
+      clearServerLineageRemaps(serverId);
+    }
   });
 }
 
@@ -1209,9 +1634,10 @@ export async function reconcileBooks(
     recordLineageRemaps(serverId, books, remapped);
     return remapped;
   }
-  const epoch = databaseEpoch;
-  const db = await openDatabase();
-  if (epoch !== databaseEpoch) return new Map();
+  if (preserveMissing && books.length === 0) return new Map();
+  const targetEpoch = databaseResetGeneration;
+  const db = await openConnectionForEpoch(targetEpoch);
+  if (!db || resetting || databaseResetGeneration !== targetEpoch) return new Map();
   return reconcileBooksInTransaction(
     db,
     serverId,
@@ -1219,7 +1645,7 @@ export async function reconcileBooks(
     undefined,
     preserveMissing,
     snapshotStartedAt,
-    epoch,
+    targetEpoch,
   );
 }
 
@@ -1386,12 +1812,22 @@ export async function reconcileBooksInTransaction(
   refreshedAt = new Date().toISOString(),
   preserveMissing = false,
   snapshotStartedAt: string | null = null,
-  expectedEpoch = databaseEpoch,
+  targetEpoch?: number,
 ): Promise<Map<string, string>> {
   if (preserveMissing && books.length === 0) return new Map();
+  const reconcileGeneration = targetEpoch ?? databaseResetGeneration;
   const normalizedSnapshotStartedAt = normalizeKavitaUtcTimestamp(snapshotStartedAt);
   return enqueueNativeWrite(async () => {
-    if (expectedEpoch !== databaseEpoch) return new Map();
+    if (
+      retiredConnections.has(db) ||
+      (targetEpoch !== undefined &&
+        (resetting ||
+          databaseResetGeneration !== targetEpoch ||
+          connection !== db ||
+          connectionGeneration !== targetEpoch))
+    ) {
+      return new Map();
+    }
     let remapped = new Map<string, string>();
     const existingById = new Map<string, ExistingBookSnapshot>();
     const readingByBookId = new Map<
@@ -1487,7 +1923,32 @@ export async function reconcileBooksInTransaction(
             readerPreferences.set(String(row.key), String(row.value));
           }
         }
+        if (!resetting && reconcileGeneration === databaseResetGeneration) {
+          for (const key of prefKeysToLoad) {
+            const pending = pendingNativePreferences.get(key);
+            if (pending === undefined) continue;
+            const parsed = matchReaderPreferenceKey(key);
+            const existing = readerPreferences.get(key);
+            readerPreferences.set(
+              key,
+              parsed && existing !== undefined
+                ? (mergeReaderPreferenceValue(parsed.prefix, existing, pending.value) ??
+                    pending.value)
+                : pending.value,
+            );
+          }
+        }
       }
+    }
+    if (
+      retiredConnections.has(db) ||
+      (targetEpoch !== undefined &&
+        (resetting ||
+          databaseResetGeneration !== targetEpoch ||
+          connection !== db ||
+          connectionGeneration !== targetEpoch))
+    ) {
+      return new Map();
     }
 
     const remappedFromNewId = new Map<string, string>();
@@ -1609,6 +2070,7 @@ export async function reconcileBooksInTransaction(
           readerPreferences.get(newKey),
         );
         if (mergedPref !== undefined && readerPreferences.has(oldKey)) {
+          readerPreferences.set(newKey, mergedPref);
           tasks.push({
             statement: `INSERT INTO preferences (key, value, updated_at)
               VALUES (?, ?, ?)
@@ -1657,7 +2119,43 @@ export async function reconcileBooksInTransaction(
     if (tasks.length > 0) {
       await runNativeStatementSet(db, tasks);
     }
-    recordLineageRemaps(serverId, books, remapped);
+    const epochStillActive =
+      !resetting &&
+      reconcileGeneration === databaseResetGeneration &&
+      (targetEpoch === undefined || (connection === db && connectionGeneration === targetEpoch));
+    if (epochStillActive && remapped.size > 0 && pendingNativePreferences.size > 0) {
+      for (const [oldId, newId] of remapped) {
+        for (const prefix of READER_PREFERENCE_PREFIXES) {
+          const oldKey = `${prefix}${oldId}`;
+          const pendingOld = pendingNativePreferences.get(oldKey);
+          if (!pendingOld) continue;
+          const newKey = `${prefix}${newId}`;
+          const pendingNew = pendingNativePreferences.get(newKey);
+          const merged =
+            mergeReaderPreferenceValue(
+              prefix,
+              pendingNew?.value ?? readerPreferences.get(newKey),
+              pendingOld.value,
+            ) ?? pendingOld.value;
+          pendingNativePreferences.delete(oldKey);
+          pendingNativePreferences.set(newKey, {
+            value: merged,
+            minRevision:
+              pendingNew !== undefined
+                ? Math.min(pendingOld.minRevision, pendingNew.minRevision)
+                : pendingOld.minRevision,
+            revision: Math.max(pendingOld.revision, pendingNew?.revision ?? 0),
+            retryCount:
+              pendingNew !== undefined
+                ? Math.min(pendingOld.retryCount, pendingNew.retryCount)
+                : pendingOld.retryCount,
+          });
+        }
+      }
+    }
+    if (epochStillActive) {
+      recordLineageRemaps(serverId, books, remapped);
+    }
     return remapped;
   });
 }
@@ -1845,11 +2343,7 @@ export async function markDownloaded(
     });
     return;
   }
-  const epoch = databaseEpoch;
-  const db = await openDatabase();
-  if (epoch !== databaseEpoch) return;
-  await enqueueNativeWrite(async () => {
-    if (epoch !== databaseEpoch) return;
+  await withNativeWrite(undefined, async (db) => {
     const effectiveId = await resolveNativeRemappedBookId(db, bookId);
     await db.run(
       `UPDATE books SET
@@ -2085,11 +2579,7 @@ export async function saveLocalProgress(
     });
     return;
   }
-  const epoch = databaseEpoch;
-  const db = await openDatabase();
-  if (epoch !== databaseEpoch) return;
-  await enqueueNativeWrite(async () => {
-    if (epoch !== databaseEpoch) return;
+  await withNativeWrite(undefined, async (db) => {
     const targetBook = await resolveNativeRemappedTargetBook(db, book);
     let totalPages = targetBook.pages;
     let hasDownload = Boolean(targetBook.downloadPath) || targetBook.downloadStatus === 'available';
@@ -2188,11 +2678,7 @@ export async function markBookCompleted(book: BookRecord): Promise<void> {
     });
     return;
   }
-  const epoch = databaseEpoch;
-  const db = await openDatabase();
-  if (epoch !== databaseEpoch) return;
-  await enqueueNativeWrite(async () => {
-    if (epoch !== databaseEpoch) return;
+  await withNativeWrite(undefined, async (db) => {
     const targetBook = await resolveNativeRemappedTargetBook(db, book);
     const completedPages = Math.max(book.pages, targetBook.pages);
     const payload: PendingProgressPayload = {
@@ -2263,13 +2749,10 @@ export async function recordChapterZeroBootstrap(
     });
     return;
   }
-  const epoch = databaseEpoch;
   if (expectedGeneration !== syncGeneration) return;
-  const db = await openDatabase();
-  if (epoch !== databaseEpoch || expectedGeneration !== syncGeneration) return;
   const marker = stage === 'sent' ? CHAPTER_ZERO_BOOTSTRAP_SENT : CHAPTER_ZERO_BOOTSTRAP_PENDING;
-  await enqueueNativeWrite(async () => {
-    if (epoch !== databaseEpoch || expectedGeneration !== syncGeneration) return;
+  await withNativeWrite(undefined, async (db) => {
+    if (expectedGeneration !== syncGeneration) return;
     await db.run(
       'UPDATE reading_state SET server_xpath=? WHERE book_id=? AND pending_sync=1 AND EXISTS (SELECT 1 FROM books WHERE id=?)',
       [marker, bookId, bookId],
@@ -2492,23 +2975,20 @@ export async function saveRemoteProgress(
     });
   }
 
-  const epoch = databaseEpoch;
-  const db = await openDatabase();
-  if (epoch !== databaseEpoch) return false;
-  return enqueueNativeWrite(async () => {
-    if (epoch !== databaseEpoch) return false;
+  return withNativeWrite(false, async (db) => {
     if (!matches(await queryNativeReadingState(db, book.id))) return false;
     const blocked = await db.query(
       'SELECT 1 FROM sync_queue WHERE book_id=? UNION ALL SELECT 1 WHERE NOT EXISTS (SELECT 1 FROM books WHERE id=?)',
       [book.id, book.id],
     );
     if (blocked.values?.length) return false;
-    await runNativeStatementSet(db, [
+    const changes = await runNativeStatementSet(db, [
       {
         statement: `INSERT INTO reading_state
           (book_id,cfi,kavita_xpath,percentage,local_updated_at,synced_local_updated_at,
           server_page_num,server_xpath,server_updated_at,pending_sync,sync_revision)
-          VALUES (?,'',?,?,?,?,?,?,?,0,?) ON CONFLICT(book_id) DO UPDATE SET cfi='',
+          SELECT ?,'',?,?,?,?,?,?,?,0,? WHERE EXISTS (SELECT 1 FROM books WHERE id=?)
+          ON CONFLICT(book_id) DO UPDATE SET cfi='',
           kavita_xpath=excluded.kavita_xpath,percentage=excluded.percentage,
           local_updated_at=excluded.local_updated_at,synced_local_updated_at=excluded.synced_local_updated_at,
           server_page_num=excluded.server_page_num,server_xpath=excluded.server_xpath,
@@ -2523,6 +3003,7 @@ export async function saveRemoteProgress(
           normalized.xpath,
           normalized.serverUpdatedAt,
           normalized.readingState.syncRevision,
+          book.id,
         ],
       },
       {
@@ -2530,7 +3011,7 @@ export async function saveRemoteProgress(
         values: [normalized.pagesRead, normalized.lastReadAt, book.id],
       },
     ]);
-    return true;
+    return changes > 0;
   });
 }
 
@@ -2567,11 +3048,7 @@ export async function acceptRemoteProgress(
     });
   }
 
-  const epoch = databaseEpoch;
-  const db = await openDatabase();
-  if (epoch !== databaseEpoch) return false;
-  return enqueueNativeWrite(async () => {
-    if (epoch !== databaseEpoch) return false;
+  return withNativeWrite(false, async (db) => {
     await runNativeStatementSet(db, [
       {
         statement: `UPDATE reading_state SET cfi='',kavita_xpath=?,percentage=?,local_updated_at=?,
@@ -2659,14 +3136,9 @@ export async function confirmSync(
     });
     return;
   }
-  const epoch = databaseEpoch;
-  const db = await openDatabase();
-  if (epoch !== databaseEpoch) return;
-  await enqueueNativeWrite(async () => {
-    if (
-      epoch !== databaseEpoch ||
-      (expectedGeneration !== undefined && expectedGeneration !== syncGeneration)
-    ) {
+  if (expectedGeneration !== undefined && expectedGeneration !== syncGeneration) return;
+  await withNativeWrite(undefined, async (db) => {
+    if (expectedGeneration !== undefined && expectedGeneration !== syncGeneration) {
       return;
     }
     await runNativeStatementSet(db, [
@@ -2715,14 +3187,9 @@ export async function markSyncFailure(
     });
     return;
   }
-  const epoch = databaseEpoch;
-  const db = await openDatabase();
-  if (epoch !== databaseEpoch) return;
-  await enqueueNativeWrite(async () => {
-    if (
-      epoch !== databaseEpoch ||
-      (expectedGeneration !== undefined && expectedGeneration !== syncGeneration)
-    ) {
+  if (expectedGeneration !== undefined && expectedGeneration !== syncGeneration) return;
+  await withNativeWrite(undefined, async (db) => {
+    if (expectedGeneration !== undefined && expectedGeneration !== syncGeneration) {
       return;
     }
     await db.run(
@@ -2761,11 +3228,7 @@ export async function removeDownload(bookId: string): Promise<void> {
     });
     return;
   }
-  const epoch = databaseEpoch;
-  const db = await openDatabase();
-  if (epoch !== databaseEpoch) return;
-  await enqueueNativeWrite(async () => {
-    if (epoch !== databaseEpoch) return;
+  await withNativeWrite(undefined, async (db) => {
     const effectiveId = await resolveNativeRemappedBookId(db, bookId);
     await runNativeStatementSet(db, [
       {
@@ -2796,6 +3259,287 @@ export async function removeDownload(bookId: string): Promise<void> {
   });
 }
 
+function isTransientSqliteLockError(error: unknown): boolean {
+  if (error && typeof error === 'object') {
+    const errcode = (error as { errcode?: unknown }).errcode;
+    if (errcode === 5 || errcode === 6 || errcode === 261 || errcode === 262) return true;
+  }
+  const text = error instanceof Error ? `${error.name} ${error.message}` : String(error);
+  return /sqlite_busy|sqlite_locked|sqlite\s+busy|database(?:\s+table)?\s+is\s+locked/i.test(text);
+}
+
+function resolvePreferenceWaitersThrough(generation: number, maxRevision: number): void {
+  for (let index = preferenceWaiters.length - 1; index >= 0; index -= 1) {
+    const waiter = preferenceWaiters[index]!;
+    if (waiter.generation === generation && waiter.revision <= maxRevision) {
+      preferenceWaiters.splice(index, 1);
+      waiter.resolve();
+    }
+  }
+}
+
+function rejectPreferenceWaitersForEntries(
+  generation: number,
+  failedEntries: readonly Pick<PendingPreferenceEntry, 'minRevision' | 'revision'>[],
+  error: unknown,
+): void {
+  if (failedEntries.length === 0) return;
+  for (let index = preferenceWaiters.length - 1; index >= 0; index -= 1) {
+    const waiter = preferenceWaiters[index]!;
+    if (waiter.generation !== generation) continue;
+    const overlapsFailedEntry = failedEntries.some(
+      (entry) => waiter.minRevision <= entry.revision && waiter.revision >= entry.minRevision,
+    );
+    if (overlapsFailedEntry) {
+      preferenceWaiters.splice(index, 1);
+      waiter.reject(error);
+    }
+  }
+}
+
+function failPreferenceBatch(
+  generation: number,
+  snapshot: ReadonlyMap<string, PendingPreferenceEntry>,
+  error: unknown,
+): void {
+  const failedEntries: Array<Pick<PendingPreferenceEntry, 'minRevision' | 'revision'>> = [];
+  for (const [key, entry] of snapshot) {
+    failedEntries.push({ minRevision: entry.minRevision, revision: entry.revision });
+    if (pendingNativePreferences.get(key)?.revision === entry.revision) {
+      pendingNativePreferences.delete(key);
+    }
+  }
+  rejectPreferenceWaitersForEntries(generation, failedEntries, error);
+  if (pendingNativePreferences.size > 0) {
+    scheduleNativePreferenceFlush(generation);
+  }
+}
+
+function handlePreferenceBatchFailure(
+  generation: number,
+  snapshot: ReadonlyMap<string, PendingPreferenceEntry>,
+  error: unknown,
+): void {
+  if (generation !== databaseResetGeneration) return;
+  if (!isTransientSqliteLockError(error)) {
+    failPreferenceBatch(generation, snapshot, error);
+    return;
+  }
+
+  let minRetryIndex = Infinity;
+  const exhaustedEntries: Array<Pick<PendingPreferenceEntry, 'minRevision' | 'revision'>> = [];
+  for (const [key, entry] of snapshot) {
+    const nextRetryIndex = entry.retryCount;
+    const current = pendingNativePreferences.get(key);
+    if (PREFERENCE_RETRY_DELAYS_MS[nextRetryIndex] === undefined) {
+      exhaustedEntries.push({ minRevision: entry.minRevision, revision: entry.revision });
+      if (current?.revision === entry.revision) {
+        pendingNativePreferences.delete(key);
+      }
+      continue;
+    }
+    if (current?.revision === entry.revision) {
+      current.retryCount = nextRetryIndex + 1;
+      if (nextRetryIndex < minRetryIndex) {
+        minRetryIndex = nextRetryIndex;
+      }
+    }
+  }
+
+  rejectPreferenceWaitersForEntries(generation, exhaustedEntries, error);
+
+  if (pendingNativePreferences.size === 0 || scheduledPreferenceFlushGeneration === generation) {
+    return;
+  }
+
+  for (const [key, entry] of pendingNativePreferences) {
+    if (snapshot.get(key)?.revision !== entry.revision) {
+      scheduleNativePreferenceFlush(generation);
+      return;
+    }
+  }
+
+  if (!Number.isFinite(minRetryIndex)) {
+    scheduleNativePreferenceFlush(generation);
+    return;
+  }
+
+  const delayMs = PREFERENCE_RETRY_DELAYS_MS[minRetryIndex]!;
+  if (preferenceRetryTimer !== null) {
+    clearTimeout(preferenceRetryTimer);
+  }
+  preferenceRetryTimer = setTimeout(() => {
+    preferenceRetryTimer = null;
+    if (generation !== databaseResetGeneration || pendingNativePreferences.size === 0) return;
+    scheduleNativePreferenceFlush(generation);
+  }, delayMs);
+}
+
+function matchReaderPreferenceKey(
+  key: string,
+): { prefix: ReaderPreferencePrefix; bookId: string } | null {
+  for (const prefix of READER_PREFERENCE_PREFIXES) {
+    if (key.startsWith(prefix)) {
+      const bookId = key.slice(prefix.length);
+      if (bookId) return { prefix, bookId };
+    }
+  }
+  return null;
+}
+
+function enqueuePreferenceFlushOnConnection(db: SQLiteDBConnection, generation: number): void {
+  void enqueueNativeWrite(async () => {
+    if (scheduledPreferenceFlushGeneration === generation) {
+      scheduledPreferenceFlushGeneration = null;
+    }
+    if (generation !== databaseResetGeneration || pendingNativePreferences.size === 0) {
+      return;
+    }
+    if (
+      resetting ||
+      retiredConnections.has(db) ||
+      connection !== db ||
+      connectionGeneration !== generation
+    ) {
+      scheduleNativePreferenceFlush(generation);
+      return;
+    }
+    const snapshot = new Map<string, PendingPreferenceEntry>();
+    for (const [key, entry] of pendingNativePreferences) {
+      snapshot.set(key, { ...entry });
+    }
+    let batchMaxRevision = preferenceFlushedRevision;
+    for (const entry of snapshot.values()) {
+      if (entry.revision > batchMaxRevision) batchMaxRevision = entry.revision;
+    }
+    const now = new Date().toISOString();
+    try {
+      const batchValues = new Map<string, string>();
+      for (const [key, entry] of snapshot) {
+        const parsed = recentLineageRemaps.size > 0 ? matchReaderPreferenceKey(key) : null;
+        if (parsed && resolveRemappedBookId(parsed.bookId) !== parsed.bookId) {
+          const effectiveId = await resolveNativeRemappedBookId(db, parsed.bookId);
+          if (effectiveId !== parsed.bookId) {
+            const targetKey = `${parsed.prefix}${effectiveId}`;
+            let existingTarget = batchValues.get(targetKey);
+            if (existingTarget === undefined) {
+              const targetRows = await db.query('SELECT value FROM preferences WHERE key=?', [
+                targetKey,
+              ]);
+              const storedValue = targetRows.values?.[0]?.value;
+              if (typeof storedValue === 'string') existingTarget = storedValue;
+            }
+            const merged =
+              mergeReaderPreferenceValue(parsed.prefix, existingTarget, entry.value) ?? entry.value;
+            batchValues.set(targetKey, merged);
+            continue;
+          }
+        }
+        const existing = batchValues.get(key);
+        if (existing !== undefined && parsed) {
+          batchValues.set(
+            key,
+            mergeReaderPreferenceValue(parsed.prefix, existing, entry.value) ?? entry.value,
+          );
+        } else {
+          batchValues.set(key, entry.value);
+        }
+      }
+      if (generation !== databaseResetGeneration) {
+        return;
+      }
+      if (
+        resetting ||
+        retiredConnections.has(db) ||
+        connection !== db ||
+        connectionGeneration !== generation
+      ) {
+        if (pendingNativePreferences.size > 0) {
+          scheduleNativePreferenceFlush(generation);
+        }
+        return;
+      }
+      await db.run(
+        `INSERT INTO preferences (key,value,updated_at)
+        VALUES ${Array.from(batchValues, () => '(?,?,?)').join(', ')}
+        ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at`,
+        Array.from(batchValues, ([key, value]) => [key, value, now]).flat(),
+      );
+      if (
+        resetting ||
+        retiredConnections.has(db) ||
+        connection !== db ||
+        connectionGeneration !== generation ||
+        generation !== databaseResetGeneration
+      ) {
+        return;
+      }
+      for (const [key, entry] of snapshot) {
+        if (pendingNativePreferences.get(key)?.revision === entry.revision) {
+          pendingNativePreferences.delete(key);
+        }
+      }
+      preferenceFlushedRevision = Math.max(preferenceFlushedRevision, batchMaxRevision);
+      mirrorBootThemePreferences(batchValues);
+      resolvePreferenceWaitersThrough(generation, preferenceFlushedRevision);
+    } catch (error) {
+      handlePreferenceBatchFailure(generation, snapshot, error);
+    }
+  });
+}
+
+function snapshotPendingPreferences(): Map<string, PendingPreferenceEntry> {
+  const snapshot = new Map<string, PendingPreferenceEntry>();
+  for (const [key, entry] of pendingNativePreferences) {
+    snapshot.set(key, { ...entry });
+  }
+  return snapshot;
+}
+
+function scheduleNativePreferenceFlush(generation: number): void {
+  if (
+    generation !== databaseResetGeneration ||
+    scheduledPreferenceFlushGeneration === generation ||
+    pendingNativePreferences.size === 0
+  ) {
+    return;
+  }
+  scheduledPreferenceFlushGeneration = generation;
+  if (!resetting && connection && connectionGeneration === generation) {
+    enqueuePreferenceFlushOnConnection(connection, generation);
+    return;
+  }
+  void (async () => {
+    let snapshot = snapshotPendingPreferences();
+    try {
+      while (true) {
+        if (generation !== databaseResetGeneration) return;
+        if (resetting) {
+          await resetting;
+          continue;
+        }
+        if (connection && connectionGeneration === generation) {
+          enqueuePreferenceFlushOnConnection(connection, generation);
+          return;
+        }
+        snapshot = snapshotPendingPreferences();
+        const db = await startOpeningDatabase();
+        if (generation !== databaseResetGeneration) return;
+        if (!resetting && db && connection === db && connectionGeneration === generation) {
+          enqueuePreferenceFlushOnConnection(db, generation);
+          return;
+        }
+      }
+    } catch (error: unknown) {
+      if (generation !== databaseResetGeneration) return;
+      if (scheduledPreferenceFlushGeneration === generation) {
+        scheduledPreferenceFlushGeneration = null;
+      }
+      handlePreferenceBatchFailure(generation, snapshot, error);
+    }
+  })();
+}
+
 export async function getPreferences(keys: readonly string[]): Promise<Map<string, string>> {
   if (keys.length === 0) return new Map();
   if (!Capacitor.isNativePlatform()) {
@@ -2808,12 +3552,27 @@ export async function getPreferences(keys: readonly string[]): Promise<Map<strin
     return values;
   }
   const db = await openDatabase();
+  const readGeneration = connectionGeneration;
   const result = await executeNativeQuery(
     db,
     `SELECT key, value FROM preferences WHERE key IN (${keys.map(() => '?').join(', ')})`,
     [...keys],
   );
-  return new Map((result.values ?? []).map((row) => [String(row.key), String(row.value)]));
+  const values = new Map((result.values ?? []).map((row) => [String(row.key), String(row.value)]));
+  if (
+    !resetting &&
+    connection === db &&
+    connectionGeneration === readGeneration &&
+    databaseResetGeneration === readGeneration
+  ) {
+    for (const key of keys) {
+      const pending = pendingNativePreferences.get(key);
+      if (pending !== undefined) {
+        values.set(key, pending.value);
+      }
+    }
+  }
+  return values;
 }
 
 export async function setPreference(key: string, value: string): Promise<void> {
@@ -2826,7 +3585,24 @@ export async function setPreferences(preferences: ReadonlyMap<string, string>): 
     let nextTheme: string | undefined;
     let nextMode: string | undefined;
     updateBrowserState((state) => {
-      for (const [key, value] of preferences) state.preferences[key] = value;
+      for (const [key, value] of preferences) {
+        const parsed = recentLineageRemaps.size > 0 ? matchReaderPreferenceKey(key) : null;
+        if (parsed && !state.books.some((item) => item.id === parsed.bookId)) {
+          const candidateId = resolveRemappedBookId(parsed.bookId);
+          if (
+            candidateId !== parsed.bookId &&
+            state.books.some((item) => item.id === candidateId)
+          ) {
+            const targetKey = `${parsed.prefix}${candidateId}`;
+            state.preferences[targetKey] =
+              mergeReaderPreferenceValue(parsed.prefix, state.preferences[targetKey], value) ??
+              value;
+            delete state.preferences[key];
+            continue;
+          }
+        }
+        state.preferences[key] = value;
+      }
       nextTheme = state.preferences.uiTheme;
       nextMode = state.preferences.uiMode;
     });
@@ -2836,16 +3612,26 @@ export async function setPreferences(preferences: ReadonlyMap<string, string>): 
     });
     return;
   }
-  const epoch = databaseEpoch;
-  const db = await openDatabase();
-  if (epoch !== databaseEpoch) return;
-  const now = new Date().toISOString();
-  await executeNativeRun(
-    db,
-    `INSERT INTO preferences (key,value,updated_at)
-    VALUES ${Array.from(preferences, () => '(?,?,?)').join(', ')}
-    ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at`,
-    Array.from(preferences, ([key, value]) => [key, value, now]).flat(),
-  );
-  if (epoch === databaseEpoch) mirrorBootThemePreferences(preferences);
+  const generation = databaseResetGeneration;
+  const minRevision = preferenceWriteRevision + 1;
+  let targetRevision = preferenceWriteRevision;
+  for (const [key, value] of preferences) {
+    targetRevision = ++preferenceWriteRevision;
+    const existing = pendingNativePreferences.get(key);
+    pendingNativePreferences.set(key, {
+      value,
+      minRevision: existing ? existing.minRevision : targetRevision,
+      revision: targetRevision,
+      retryCount: 0,
+    });
+  }
+  if (preferenceRetryTimer !== null) {
+    clearTimeout(preferenceRetryTimer);
+    preferenceRetryTimer = null;
+  }
+  const completion = new Promise<void>((resolve, reject) => {
+    preferenceWaiters.push({ generation, minRevision, revision: targetRevision, resolve, reject });
+  });
+  scheduleNativePreferenceFlush(generation);
+  await completion;
 }

@@ -94,6 +94,7 @@
     hasActiveTransport,
     isKavitaNetworkFailure,
     type ReachabilityState,
+    type StartupNetworkHandoff,
   } from '../kavita/reachability';
   import { bookCoverKey, coverSlotKey, mapSeriesToBooks } from '../kavita/mapper';
   import { normalizeKavitaUtcTimestamp } from '../kavita/normalization';
@@ -174,6 +175,10 @@
     apiKey,
     theme,
     mode,
+    initialBooks,
+    initialPreferences,
+    initialNetworkStatus,
+    initialNetworkHandoff,
     onThemeChange,
     onModeChange,
     onApiKeyChange,
@@ -195,6 +200,10 @@
     apiKey: string;
     theme: string;
     mode: 'light' | 'dark';
+    initialBooks?: BookRecord[] | undefined;
+    initialPreferences?: ReadonlyMap<string, string> | undefined;
+    initialNetworkStatus?: ConnectionStatus | null | undefined;
+    initialNetworkHandoff?: StartupNetworkHandoff | undefined;
     onThemeChange: (theme: SkeletonTheme) => void;
     onModeChange: (mode: 'light' | 'dark') => void;
     onApiKeyChange: (apiKey: string) => void;
@@ -214,12 +223,35 @@
   } = $props();
   type LibrarySortOrder = 'title' | 'author' | 'recent';
   let activeServer = $derived(server);
+  const preloadedStartup = untrack(
+    () =>
+      initialBooks !== undefined &&
+      initialPreferences !== undefined &&
+      (initialNetworkHandoff !== undefined || initialNetworkStatus !== undefined),
+  );
+  const initialReachability = untrack(() =>
+    preloadedStartup
+      ? createReachabilityState(initialNetworkStatus, transportOptions())
+      : createReachabilityState(
+          { connected: true, connectionType: 'unknown' },
+          { native: false, browserOnline: true },
+        ),
+  );
   let activeApiKey = $derived(apiKey);
   let connectionGeneration = $state(0);
   let transitioningConnection = $state(false);
   let startupStateReadFailed = false;
   let localProgressWriteWork: Promise<void> = Promise.resolve();
   let relocatedWork: Promise<void> | null = null;
+  type QueuedRelocation = {
+    book: BookRecord;
+    location: ReaderLocation;
+    expectedGeneration: number;
+    expectedServerId: string;
+    expectedCredentialRef: string;
+    expectedReaderGeneration: number;
+  };
+  const pendingRelocations: Record<string, QueuedRelocation> = {};
   let pendingServerIdentityVerification = $state(
     untrack(() => Boolean(initialVerifyServerIdentity)),
   );
@@ -470,12 +502,7 @@
   let downloadNeedsRefresh = $state(false);
   const RECONNECT_FAST_POLL_CHECKS = 30;
   const MAX_RECONNECT_SETTLE_CHECKS = 84;
-  let reachability = $state<ReachabilityState>(
-    createReachabilityState(
-      { connected: true, connectionType: 'unknown' },
-      { native: false, browserOnline: true },
-    ),
-  );
+  let reachability = $state<ReachabilityState>(initialReachability);
   const offline = $derived(reachability.offline);
   const internetOffline = $derived(offline || !reachability.validated);
   let initialRefreshPending = false;
@@ -525,6 +552,7 @@
   let openingBookStartedDownloaded = false;
   let openGeneration = $state(0);
   let localProgressWriteGeneration = 0;
+  let readingSessionSeq = 0;
   let acceptingRemoteProgress = $state(false);
   const DISMISSED_RELEASE_PREFERENCE_KEY = 'dismissedReleaseVersion';
   const isAndroid = Capacitor.getPlatform() === 'android';
@@ -541,6 +569,7 @@
   let appearanceError = $state('');
   let settingsError = $state('');
   let themeSwitchSequence = 0;
+  let localeSwitchSequence = 0;
   type RemoveAllDownloadsSnapshot = {
     count: number;
     unavailableCount: number;
@@ -1963,26 +1992,28 @@
     const mountServerId = activeServer.id;
     const mountCredentialRef = activeServer.credentialRef;
     const initialCleanupRevision = cleanupRevision;
-    let preferences = new Map<string, string>();
+    let preferences: ReadonlyMap<string, string> = new Map<string, string>();
     let savedBooks: BookRecord[] = [];
     let preferencesLoaded = false;
     try {
-      const [loadedPreferences, loadedBooks] = await Promise.all([
-        getPreferences([
-          'syncFurthest',
-          'librarySort',
-          'libraryAuthor',
-          'librarySeries',
-          'libraryView',
-          'libraryDownloadedOnly',
-          'libraryHideCompleted',
-          STALE_CREDENTIAL_REFS_PREFERENCE_KEY,
-          PENDING_CLEANUP_JOURNAL_PREFERENCE_KEY,
-          SERVER_IDENTITY_BINDING_PREFERENCE_KEY,
-          PENDING_SERVER_IDENTITY_GATE_PREFERENCE_KEY,
-        ]),
-        getBooks(mountServerId, { includeDescription: false }),
-      ]);
+      const [loadedPreferences, loadedBooks] = preloadedStartup
+        ? [initialPreferences!, initialBooks!]
+        : await Promise.all([
+            getPreferences([
+              'syncFurthest',
+              'librarySort',
+              'libraryAuthor',
+              'librarySeries',
+              'libraryView',
+              'libraryDownloadedOnly',
+              'libraryHideCompleted',
+              STALE_CREDENTIAL_REFS_PREFERENCE_KEY,
+              PENDING_CLEANUP_JOURNAL_PREFERENCE_KEY,
+              SERVER_IDENTITY_BINDING_PREFERENCE_KEY,
+              PENDING_SERVER_IDENTITY_GATE_PREFERENCE_KEY,
+            ]),
+            getBooks(mountServerId, { includeDescription: false }),
+          ]);
       if (!(loadedPreferences instanceof Map) || !Array.isArray(loadedBooks)) {
         throw new Error('Invalid local startup state response');
       }
@@ -2013,6 +2044,7 @@
       pendingServerIdentityVerification = true;
     }
     if (destroyed || !isCurrentConnection(mountGeneration, mountServerId, mountCredentialRef)) {
+      initialNetworkHandoff?.dispose();
       return;
     }
     if (preferencesLoaded) {
@@ -2103,13 +2135,17 @@
       }
     }
     if (destroyed || !isCurrentConnection(mountGeneration, mountServerId, mountCredentialRef)) {
+      initialNetworkHandoff?.dispose();
       return;
     }
     if (!localAccessBlocked) {
       seededBooks = savedBooks;
     }
     let reconciledBooks = await reconcileLocalDownloads(savedBooks);
-    if (destroyed) return;
+    if (destroyed) {
+      initialNetworkHandoff?.dispose();
+      return;
+    }
     pendingAutoSync = (preferences.get('syncFurthest') ?? 'true') === 'true';
     downloadedOnly = parseBooleanPreference(preferences.get('libraryDownloadedOnly'), false);
     hideCompleted = parseBooleanPreference(preferences.get('libraryHideCompleted'), true);
@@ -2117,55 +2153,51 @@
     authorFilter = preferences.get('libraryAuthor') ?? '';
     seriesFilter = preferences.get('librarySeries') ?? '';
     viewMode = parseViewMode(preferences.get('libraryView') ?? null);
-    const status = await Network.getStatus().catch(() => null);
-    if (destroyed) return;
+    const status = preloadedStartup
+      ? initialNetworkHandoff
+        ? await initialNetworkHandoff.consumeForLibrary(handleForwardedNetworkStatus)
+        : (initialNetworkStatus ?? null)
+      : await Network.getStatus().catch(() => null);
+    if (destroyed || !isCurrentConnection(mountGeneration, mountServerId, mountCredentialRef)) {
+      initialNetworkHandoff?.dispose();
+      return;
+    }
+    if (cleanupRevision !== initialCleanupRevision) {
+      await localReconcileWork;
+      if (destroyed || !isCurrentConnection(mountGeneration, mountServerId, mountCredentialRef)) {
+        initialNetworkHandoff?.dispose();
+        return;
+      }
+      reconciledBooks = await getBooks(mountServerId, { includeDescription: false });
+      if (destroyed || !isCurrentConnection(mountGeneration, mountServerId, mountCredentialRef)) {
+        initialNetworkHandoff?.dispose();
+        return;
+      }
+    }
+    books = mergeConcurrentDownloads(reconciledBooks);
+    seededBooks = [];
+    retainCoversFor(books);
     lastKnownNativeStatus = status;
     reachability = createReachabilityState(status, transportOptions());
     if (hasNativeOsTransport(status) && reachability.offline) {
       scheduleWebViewOnlineCheck();
     }
-    if (cleanupRevision !== initialCleanupRevision) {
-      await localReconcileWork;
-      if (destroyed) return;
-      reconciledBooks = await getBooks(activeServer.id, { includeDescription: false });
-      if (destroyed) return;
-    }
-    books = mergeConcurrentDownloads(reconciledBooks);
-    seededBooks = [];
-    retainCoversFor(books);
     initialRefreshPending = !reachability.offline;
     loading = false;
     void refreshSyncStatus();
     offlineMessage = reachability.offline ? disconnectedLibraryMessage() : '';
-    if (destroyed) return;
+    if (destroyed) {
+      initialNetworkHandoff?.dispose();
+      return;
+    }
     window.addEventListener('online', handleWindowConnectivityEvent);
     window.addEventListener('offline', handleWindowConnectivityEvent);
-    cleanups.push(
-      await registerListener(
-        await Network.addListener('networkStatusChange', (nextStatus) => {
-          if (destroyed) return;
-          const revision = ++networkStatusRevision;
-          clearNativeConnectivityRecheckTimer();
-          if (!Capacitor.isNativePlatform()) {
-            latestAppliedProbeId = ++statusProbeSequence;
-            applyAcceptedNetworkStatus(nextStatus);
-            return;
-          }
-          if (nextStatus.connectionType === 'none') {
-            lastKnownNativeStatus = nextStatus;
-            latestAppliedProbeId = ++statusProbeSequence;
-            applyAcceptedNetworkStatus(nextStatus);
-            scheduleNativeConnectivityRecheck(revision);
-            return;
-          }
-          const isPotentialLoss = !hasActiveTransport(nextStatus, {
-            native: true,
-            browserOnline: true,
-          });
-          void confirmNativeNetworkStatus(revision, isPotentialLoss);
-        }),
-      ),
+    const networkListenerHandle = await Network.addListener(
+      'networkStatusChange',
+      handleDirectNetworkStatus,
     );
+    initialNetworkHandoff?.dispose();
+    cleanups.push(await registerListener(networkListenerHandle));
     cleanups.push(
       await registerListener(
         await App.addListener('appStateChange', ({ isActive }) => {
@@ -2183,7 +2215,9 @@
       );
     }
     if (!destroyed && !reachability.offline) {
-      await syncAndRefresh();
+      if (!mountSyncTriggeredByListener) {
+        await syncAndRefresh();
+      }
     } else {
       initialRefreshPending = false;
     }
@@ -2264,6 +2298,49 @@
   let disconnectRevision = 0;
   let statusProbeSequence = 0;
   let latestAppliedProbeId = 0;
+  let mountSyncTriggeredByListener = false;
+  let forwardedStatusInTurn: ConnectionStatus | null = null;
+
+  function handleIncomingNetworkStatus(nextStatus: ConnectionStatus): void {
+    if (destroyed) return;
+    const revision = ++networkStatusRevision;
+    clearNativeConnectivityRecheckTimer();
+    if (!Capacitor.isNativePlatform()) {
+      latestAppliedProbeId = ++statusProbeSequence;
+      applyAcceptedNetworkStatus(nextStatus);
+      return;
+    }
+    if (nextStatus.connectionType === 'none') {
+      lastKnownNativeStatus = nextStatus;
+      latestAppliedProbeId = ++statusProbeSequence;
+      applyAcceptedNetworkStatus(nextStatus);
+      scheduleNativeConnectivityRecheck(revision);
+      return;
+    }
+    const isPotentialLoss = !hasActiveTransport(nextStatus, {
+      native: true,
+      browserOnline: true,
+    });
+    void confirmNativeNetworkStatus(revision, isPotentialLoss);
+  }
+
+  function handleForwardedNetworkStatus(nextStatus: ConnectionStatus): void {
+    forwardedStatusInTurn = nextStatus;
+    queueMicrotask(() => {
+      if (forwardedStatusInTurn === nextStatus) {
+        forwardedStatusInTurn = null;
+      }
+    });
+    handleIncomingNetworkStatus(nextStatus);
+  }
+
+  function handleDirectNetworkStatus(nextStatus: ConnectionStatus): void {
+    if (forwardedStatusInTurn === nextStatus) {
+      forwardedStatusInTurn = null;
+      return;
+    }
+    handleIncomingNetworkStatus(nextStatus);
+  }
 
   function scheduleWebViewOnlineCheck(): void {
     if (
@@ -2330,6 +2407,7 @@
   }
 
   function launchReconnectSyncAndRefresh(): void {
+    mountSyncTriggeredByListener = true;
     if (syncWork) {
       pendingReconnectSync = true;
     }
@@ -2871,6 +2949,7 @@
 
   onDestroy(() => {
     destroyed = true;
+    initialNetworkHandoff?.dispose();
     activeDownloadController?.abort();
     activeDownloadController = null;
     cancelActiveOpen();
@@ -4623,10 +4702,12 @@
           return;
         }
         if (isOpenCancelled() || reading || conflict || deletingServer) return;
+        readingSessionSeq += 1;
         reading = buildRemoteReading(resolvedBook, file.webViewUrl, remote);
         return;
       }
       if (openProgress === 'local') {
+        readingSessionSeq += 1;
         reading = buildLocalReading(resolvedBook, file.webViewUrl, local);
         if (activeOpenController === openController) {
           activeOpenController = null;
@@ -4644,6 +4725,7 @@
       const remoteCompleted = Boolean(
         remote && resolvedBook.pages > 0 && remote.pageNum >= resolvedBook.pages,
       );
+      readingSessionSeq += 1;
       reading = {
         book: resolvedBook,
         url: file.webViewUrl,
@@ -4838,6 +4920,31 @@
     }
   }
 
+  async function drainRelocated(): Promise<void> {
+    try {
+      while (true) {
+        const next = Object.entries(pendingRelocations)[0];
+        if (!next) break;
+        const [bookId, queued] = next;
+        delete pendingRelocations[bookId];
+        try {
+          await relocated(
+            queued.book,
+            queued.location,
+            queued.expectedGeneration,
+            queued.expectedServerId,
+            queued.expectedCredentialRef,
+            queued.expectedReaderGeneration,
+          );
+        } catch {
+          // Keep draining newer queued progress updates.
+        }
+      }
+    } finally {
+      relocatedWork = null;
+    }
+  }
+
   function enqueueRelocated(
     book: BookRecord,
     location: ReaderLocation,
@@ -4846,25 +4953,23 @@
     expectedCredentialRef: string,
     expectedReaderGeneration: number,
   ): void {
-    if (expectedReaderGeneration !== openGeneration) return;
-    const previous = relocatedWork;
-    const run = () =>
-      expectedReaderGeneration === openGeneration
-        ? relocated(
-            book,
-            location,
-            expectedGeneration,
-            expectedServerId,
-            expectedCredentialRef,
-            expectedReaderGeneration,
-          )
-        : Promise.resolve();
-    const next = (previous ? previous.then(run) : run())
-      .catch(() => {})
-      .finally(() => {
-        if (relocatedWork === next) relocatedWork = null;
-      });
-    relocatedWork = next;
+    if (
+      expectedReaderGeneration !== openGeneration ||
+      !isCurrentConnection(expectedGeneration, expectedServerId, expectedCredentialRef)
+    ) {
+      return;
+    }
+    localProgressWriteGeneration += 1;
+    pendingRelocations[book.id] = {
+      book,
+      location,
+      expectedGeneration,
+      expectedServerId,
+      expectedCredentialRef,
+      expectedReaderGeneration,
+    };
+    if (relocatedWork) return;
+    relocatedWork = Promise.resolve().then(drainRelocated);
   }
 
   async function syncLatestForReader(
@@ -5118,7 +5223,14 @@
   }
 
   async function closeReader(): Promise<void> {
-    const bookId = reading?.book.id;
+    if (!reading) return;
+    const closingSession = readingSessionSeq;
+    while (relocatedWork) {
+      await relocatedWork;
+      if (!reading || readingSessionSeq !== closingSession) return;
+    }
+    const bookId = reading.book.id;
+    readingSessionSeq += 1;
     reading = null;
     await tick();
     if (reading || !libraryMain) return;
@@ -5970,9 +6082,15 @@
   }
 
   async function updateLocale(event: Event): Promise<void> {
-    const value = (event.currentTarget as HTMLSelectElement).value;
-    const next = normalizeLocalePreference(value);
-    setLocalePreference(next);
+    const select = event.currentTarget as HTMLSelectElement;
+    const requestId = ++localeSwitchSequence;
+    const next = normalizeLocalePreference(select.value);
+    const applied = await setLocalePreference(next);
+    if (requestId !== localeSwitchSequence || destroyed) return;
+    if (!applied) {
+      select.value = getLocalePreference();
+      return;
+    }
     await setPreference(LOCALE_PREFERENCE_KEY, next);
   }
 
@@ -7370,6 +7488,7 @@
         type="button"
         disabled={acceptingRemoteProgress}
         onclick={() => {
+          readingSessionSeq += 1;
           reading = buildLocalReading(conflict!.book, conflict!.url, conflict!.local);
           closeConflict();
           void syncProgress(false);
