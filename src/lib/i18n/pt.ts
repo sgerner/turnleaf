@@ -540,17 +540,30 @@ export const pt: PartialMessages = {
   'reader.search.failed': 'Não foi possível concluir a pesquisa.',
   'reader.search.resultUnavailable':
     'Este resultado de pesquisa não está mais disponível no EPUB atual.',
+  'reader.search.findAll': 'Todos os resultados',
+  'reader.search.allResultsAriaLabel': 'Mostrar todos os resultados da pesquisa',
+  'reader.search.scanningProgress': 'Pesquisando capítulo {current} de {total}…',
+  'reader.search.scanningProgressWithMatches':
+    'Pesquisando capítulo {current} de {total} ({count} encontrados)…',
+  'reader.search.limitWarning':
+    'Mostrando os primeiros {max} resultados. Refine sua pesquisa ou use Próximo e Anterior para percorrer cada ocorrência.',
   'reader.search.matchBarAriaLabel': 'Navegação de resultados da pesquisa',
-  'reader.search.previousMatchAriaLabel': 'Resultado anterior da pesquisa',
-  'reader.search.previousMatchTitle': 'Resultado anterior',
-  'reader.search.nextMatchAriaLabel': 'Próximo resultado da pesquisa',
-  'reader.search.nextMatchTitle': 'Próximo resultado',
+  'reader.search.previousMatch': 'Anterior',
+  'reader.search.previousMatchAriaLabel': 'Resultado de pesquisa anterior',
   'reader.search.matchCounterAriaLabel':
-    'Resultado {index} de {total}, reabrir resultados da pesquisa',
-  'reader.search.reopenResults': 'Reabrir resultados da pesquisa',
-  'reader.search.returnAriaLabel': 'Voltar à posição de leitura anterior à pesquisa',
-  'reader.search.return': 'Voltar',
-  'reader.search.closeMatchBar': 'Fechar barra de resultados da pesquisa',
+    'Resultado {index} de {total}. Mostrar resultados da pesquisa',
+  'reader.search.reopenResults': 'Mostrar resultados da pesquisa',
+  'reader.search.nextMatch': 'Próximo',
+  'reader.search.nextMatchAriaLabel': 'Próximo resultado de pesquisa',
+  'reader.search.returnBeforeSearch': 'Voltar',
+  'reader.search.returnBeforeSearchAriaLabel': 'Voltar para a página anterior à pesquisa',
+  'reader.search.closeMatchBar': 'Fechar',
+  'reader.search.closeMatchBarAriaLabel': 'Fechar barra de resultados da pesquisa',
+  'reader.search.matchPositionInSection': '{section} · {index} de {total}',
+  'reader.search.matchWrappedStart': 'Continuou do início do livro.',
+  'reader.search.matchWrappedEnd': 'Continuou do final do livro.',
+  'reader.search.returnLocationUnavailable':
+    'A página anterior a esta pesquisa não está mais disponível no EPUB atual.',
 
   // Reader bookmarks & history panel
   'reader.bookmarks.title': 'Marcadores e histórico',
@@ -647,8 +660,6 @@ export const pt: PartialMessages = {
     'Este local salvo não está mais disponível no EPUB atual.',
   'reader.error.linkLocationUnavailable':
     'O local anterior a este link não está mais disponível no EPUB atual.',
-  'reader.error.searchLocationUnavailable':
-    'O local anterior a esta pesquisa não está mais disponível no EPUB atual.',
   'reader.error.pageDisplayFailed': 'Esta página não pôde ser exibida. Tente reabrir o livro.',
 
   // Reader illustration viewer

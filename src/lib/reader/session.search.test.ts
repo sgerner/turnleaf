@@ -189,7 +189,7 @@ describe('ReaderSession search batches and transient highlights', () => {
 
     const session = new ReaderSession('book.epub');
 
-    const first = await session.search('harbor', undefined, 3);
+    const first = await session.searchBatch('harbor', undefined, 3);
     expect(first.results.map((item) => item.cfi)).toEqual(['cfi-1', 'cfi-2', 'cfi-3']);
     expect(first.results[0]?.excerpt.toLowerCase()).toContain('harbor');
     expect(first.results[0]?.segments).toContainEqual({ text: 'Harbor', match: true });
@@ -204,7 +204,7 @@ describe('ReaderSession search batches and transient highlights', () => {
     expect(ch3.load).not.toHaveBeenCalled();
     expect(ch4.load).not.toHaveBeenCalled();
 
-    const second = await session.search('harbor', undefined, 3, first.nextCursor);
+    const second = await session.searchBatch('harbor', undefined, 3, first.nextCursor);
     expect(second.results.map((item) => item.cfi)).toEqual(['cfi-4', 'cfi-5']);
     expect(second.scannedChapters).toBe(3);
     expect(second.skippedChapters).toBe(0);
@@ -226,7 +226,7 @@ describe('ReaderSession search batches and transient highlights', () => {
     setSections([ch1, ch2]);
 
     const session = new ReaderSession('book.epub');
-    const batch = await session.search('harbor', undefined, 2);
+    const batch = await session.searchBatch('harbor', undefined, 2);
 
     expect(batch.results).toHaveLength(2);
     expect(batch.scannedChapters).toBe(2);
@@ -244,7 +244,7 @@ describe('ReaderSession search batches and transient highlights', () => {
 
     const session = new ReaderSession('book.epub');
 
-    const first = await session.search('absent-term');
+    const first = await session.searchBatch('absent-term');
     expect(first).toEqual({
       results: [],
       scannedChapters: DEFAULT_SEARCH_CHAPTER_LIMIT,
@@ -261,7 +261,7 @@ describe('ReaderSession search batches and transient highlights', () => {
       expect(sections[i]!.load).not.toHaveBeenCalled();
     }
 
-    const second = await session.search('absent-term', undefined, 100, first.nextCursor);
+    const second = await session.searchBatch('absent-term', undefined, 100, first.nextCursor);
     expect(second).toEqual({
       results: [],
       scannedChapters: DEFAULT_SEARCH_CHAPTER_LIMIT,
@@ -271,7 +271,7 @@ describe('ReaderSession search batches and transient highlights', () => {
     });
     expect(sections[DEFAULT_SEARCH_CHAPTER_LIMIT * 2]!.load).not.toHaveBeenCalled();
 
-    const third = await session.search('absent-term', undefined, 100, second.nextCursor);
+    const third = await session.searchBatch('absent-term', undefined, 100, second.nextCursor);
     expect(third).toEqual({
       results: [],
       scannedChapters: 60 - DEFAULT_SEARCH_CHAPTER_LIMIT * 2,
@@ -290,12 +290,17 @@ describe('ReaderSession search batches and transient highlights', () => {
     );
     setSections(exactMultiple);
     const exactSession = new ReaderSession('exact-book.epub');
-    const batchOne = await exactSession.search('absent-term');
+    const batchOne = await exactSession.searchBatch('absent-term');
     expect(batchOne.nextCursor).toEqual({
       sectionIndex: DEFAULT_SEARCH_CHAPTER_LIMIT,
       matchIndex: 0,
     });
-    const batchTwo = await exactSession.search('absent-term', undefined, 100, batchOne.nextCursor);
+    const batchTwo = await exactSession.searchBatch(
+      'absent-term',
+      undefined,
+      100,
+      batchOne.nextCursor,
+    );
     expect(batchTwo.scannedChapters).toBe(DEFAULT_SEARCH_CHAPTER_LIMIT);
     expect(batchTwo.skippedChapters).toBe(0);
     expect(batchTwo.nextCursor).toBeNull();
@@ -337,7 +342,7 @@ describe('ReaderSession search batches and transient highlights', () => {
     let cursor = null;
 
     do {
-      const batch = await session.search('harbor', undefined, 3, cursor, 8);
+      const batch = await session.searchBatch('harbor', undefined, 3, cursor, 8);
       expect(batch.results.length).toBeLessThanOrEqual(3);
       expect(batch.scannedChapters).toBeLessThanOrEqual(8);
       batchSizes.push({ matches: batch.results.length, chapters: batch.scannedChapters });
@@ -369,11 +374,11 @@ describe('ReaderSession search batches and transient highlights', () => {
     setSections([ch1, ch2, ch3]);
 
     const session = new ReaderSession('book.epub');
-    const first = await session.search('harbor', undefined, 1);
+    const first = await session.searchBatch('harbor', undefined, 1);
     expect(first.nextCursor).toEqual({ sectionIndex: 1, matchIndex: 0 });
 
     await expect(
-      session.search('harbor', controller.signal, 1, first.nextCursor),
+      session.searchBatch('harbor', controller.signal, 1, first.nextCursor),
     ).rejects.toMatchObject({ name: 'AbortError' });
 
     expect(ch2.unload).toHaveBeenCalledOnce();
@@ -460,38 +465,58 @@ describe('ReaderSession search batches and transient highlights', () => {
       }),
     );
 
-    // Activating search highlight on an existing user highlight replaces the rendered SVG group cleanly.
+    // Activating search highlight on an existing user highlight renders a distinct mode-adaptive search group while preserving user highlight state.
     session.setSearchHighlight(sharedCfi);
     expect(mockRendition.annotations.highlight).not.toHaveBeenCalled();
     expect(mockRendition.annotations.remove).not.toHaveBeenCalled();
-    expect(view0.element.querySelectorAll('g.turnleaf-highlight')).toHaveLength(0);
-    const searchGroupOnShared = view0.element.querySelector('g.turnleaf-search-highlight');
+    expect(
+      view0.element.querySelectorAll('g.turnleaf-highlight:not(.turnleaf-search-highlight)'),
+    ).toHaveLength(1);
+    const searchGroupOnShared = view0.element.querySelector(
+      'g.turnleaf-search-highlight[data-search-match="true"]',
+    );
     expect(searchGroupOnShared?.getAttribute('data-epubcfi')).toBe(sharedCfi);
-    expect(readGroupStyles(searchGroupOnShared)).toEqual(
-      expect.objectContaining({ fill: '#0ea5e9', 'mix-blend-mode': 'normal' }),
+    const lightSearchStyles = readGroupStyles(searchGroupOnShared);
+    expect(lightSearchStyles).toEqual(
+      expect.objectContaining({
+        fill: expect.stringMatching(/^#[0-9a-f]{6}$/),
+        'stroke-width': '2',
+        'mix-blend-mode': 'normal',
+      }),
     );
 
     // Switching reading mode and reflowing font size while search highlight overlaps sharedCfi
-    // keeps turnleaf-search-highlight active and aligned without clobbering it.
+    // keeps turnleaf-search-highlight active, mode-adapted, and aligned without clobbering it.
     firstRect = new DOMRect(28, 52, 164, 24);
     session.applyAppearance({ ...defaultAppearance, mode: 'dark', fontSize: 22 });
-    expect(view0.element.querySelectorAll('g.turnleaf-highlight')).toHaveLength(0);
+    const darkSearchStyles = readGroupStyles(
+      view0.element.querySelector('g.turnleaf-search-highlight[data-search-match="true"]'),
+    );
+    expect(darkSearchStyles.fill).not.toBe(lightSearchStyles.fill);
     const reflowedSearchRect = view0.element.querySelector('g.turnleaf-search-highlight rect');
     expect(reflowedSearchRect?.getAttribute('x')).toBe('28');
     expect(reflowedSearchRect?.getAttribute('y')).toBe('52');
 
-    // Stepping to another match restores the overlapping user highlight on sharedCfi using the active dark palette.
+    // Stepping to another match leaves the overlapping user highlight on sharedCfi using the active dark palette.
     session.setSearchHighlight(secondCfi);
-    const restoredUserGroupDark = view0.element.querySelector('g.turnleaf-highlight');
+    const restoredUserGroupDark = view0.element.querySelector(
+      'g.turnleaf-highlight:not(.turnleaf-search-highlight)',
+    );
     expect(restoredUserGroupDark?.getAttribute('data-epubcfi')).toBe(sharedCfi);
     expect(view0.element.querySelectorAll('g.turnleaf-search-highlight')).toHaveLength(0);
     const darkStyles = readGroupStyles(restoredUserGroupDark);
     expect(darkStyles.fill).not.toBe(lightStyles.fill);
 
-    const secondSearchGroup = view1.element.querySelector('g.turnleaf-search-highlight');
+    const secondSearchGroup = view1.element.querySelector(
+      'g.turnleaf-search-highlight[data-search-match="true"]',
+    );
     expect(secondSearchGroup?.getAttribute('data-epubcfi')).toBe(secondCfi);
     expect(readGroupStyles(secondSearchGroup)).toEqual(
-      expect.objectContaining({ fill: '#0ea5e9', 'mix-blend-mode': 'normal' }),
+      expect.objectContaining({
+        fill: darkSearchStyles.fill,
+        'stroke-width': '2',
+        'mix-blend-mode': 'normal',
+      }),
     );
     const overlay1 = view1.element.querySelector<SVGSVGElement>('svg.turnleaf-highlight-layer');
     expect(overlay1?.style.zIndex).toBe('0');
@@ -524,7 +549,7 @@ describe('ReaderSession search batches and transient highlights', () => {
     setSections([ch1, ch2]);
 
     const session = new ReaderSession('book.epub');
-    await expect(session.search('harbor', controller.signal)).rejects.toMatchObject({
+    await expect(session.searchBatch('harbor', controller.signal)).rejects.toMatchObject({
       name: 'AbortError',
     });
 

@@ -1250,7 +1250,7 @@ it('opens a zipped EPUB in ReaderSession with zero outbound requests, aligned se
     expect(chapterWin.getComputedStyle(callout).borderLeftWidth).toBe('4px');
     expect(chapterWin.getComputedStyle(callout).fontStyle).toBe('italic');
 
-    const { results } = await session.search('Continue');
+    const results = await session.search('Continue');
     expect(results).toHaveLength(1);
     expect(results[0]?.spineIndex).toBe(0);
     const rendition = (session as unknown as { rendition: { getContents: () => unknown } })

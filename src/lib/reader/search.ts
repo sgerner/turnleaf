@@ -1,5 +1,8 @@
+import EpubCFI from 'epubjs/src/epubcfi';
+
 export const DEFAULT_SEARCH_MATCH_LIMIT = 100;
 export const DEFAULT_SEARCH_CHAPTER_LIMIT = 25;
+export const MAX_READER_SEARCH_RESULTS = 1000;
 
 export interface ReaderSearchExcerptSegment {
   text: string;
@@ -30,6 +33,7 @@ export interface ReaderSearchBatch {
 export interface ReaderSectionSearchMatch {
   cfi: string;
   excerpt: string;
+  segments?: ReaderSearchExcerptSegment[];
 }
 
 export interface ReaderSectionSearchCursor {
@@ -44,6 +48,8 @@ export interface ReaderSectionSearchOptions {
   offset?: number | undefined;
   cursor?: ReaderSectionSearchCursor | null | undefined;
   signal?: AbortSignal | undefined;
+  includeSegments?: boolean | undefined;
+  onHasMore?: ((hasMore: boolean) => void) | undefined;
 }
 
 export interface ReaderSectionSearchBatch {
@@ -51,6 +57,8 @@ export interface ReaderSectionSearchBatch {
   hasMore: boolean;
   nextCursor: ReaderSectionSearchCursor | null;
 }
+
+export type ReaderSearchStepDirection = 'next' | 'prev';
 
 interface IndexedSectionDocument {
   segments: TextSegment[];
@@ -86,6 +94,7 @@ function escapeSearchPattern(value: string): string {
 const DEFAULT_EXCERPT_LIMIT = 180;
 const SHOW_TEXT_NODES = 4;
 const BLOCK_SEPARATOR = '\0';
+const epubCfiComparator = new EpubCFI();
 
 const IGNORED_TAGS = new Set(['head', 'script', 'style']);
 
@@ -215,51 +224,126 @@ function mapLowerOffsetToRaw(
   return raw.length;
 }
 
-function formatBlockExcerpt(
+function pushExcerptSegment(
+  target: ReaderSearchExcerptSegment[],
+  text: string,
+  match: boolean,
+): void {
+  if (!text) return;
+  const previous = target[target.length - 1];
+  if (previous && previous.match === match) {
+    previous.text += text;
+    return;
+  }
+  target.push({ text, match });
+}
+
+export function buildBlockExcerptSegments(
   blockText: string,
   matchStart: number,
   matchEnd: number,
   limit = DEFAULT_EXCERPT_LIMIT,
-): string {
-  if (blockText.length <= limit) {
-    return clipReaderSearchExcerpt(blockText, limit);
-  }
-  const sliceStart = Math.max(0, matchStart - limit);
-  const sliceEnd = Math.min(blockText.length, matchEnd + limit);
-  if (sliceStart === 0 && sliceEnd === blockText.length) {
-    const normalized = blockText.replace(/\s+/g, ' ').trim();
-    if (normalized.length <= limit) return normalized;
-  }
+): { excerpt: string; segments: ReaderSearchExcerptSegment[] } {
+  const safeStart = Math.max(0, Math.min(blockText.length, matchStart));
+  const safeEnd = Math.max(safeStart, Math.min(blockText.length, matchEnd));
+  const sliceStart = Math.max(0, safeStart - limit);
+  const sliceEnd = Math.min(blockText.length, safeEnd + limit);
 
-  const before = blockText.slice(sliceStart, matchStart).replace(/\s+/g, ' ');
-  const matched = blockText.slice(matchStart, matchEnd).replace(/\s+/g, ' ');
-  const after = blockText.slice(matchEnd, sliceEnd).replace(/\s+/g, ' ');
+  const before = blockText.slice(sliceStart, safeStart).replace(/\s+/g, ' ');
+  const matchedRaw = blockText.slice(safeStart, safeEnd).replace(/\s+/g, ' ');
+  const after = blockText.slice(safeEnd, sliceEnd).replace(/\s+/g, ' ');
   const trimmedBefore = sliceStart === 0 ? before.trimStart() : before;
   const trimmedAfter = sliceEnd === blockText.length ? after.trimEnd() : after;
+  const matchedLeading =
+    sliceStart === 0 && trimmedBefore.length === 0 ? matchedRaw.trimStart() : matchedRaw;
+  const matched =
+    sliceEnd === blockText.length && trimmedAfter.length === 0
+      ? matchedLeading.trimEnd()
+      : matchedLeading;
 
-  const fullWindow = `${trimmedBefore}${matched}${trimmedAfter}`;
-  if (sliceStart === 0 && sliceEnd === blockText.length && fullWindow.length <= limit) {
-    return fullWindow;
+  if (
+    sliceStart === 0 &&
+    sliceEnd === blockText.length &&
+    trimmedBefore.length + matched.length + trimmedAfter.length <= limit
+  ) {
+    const segments: ReaderSearchExcerptSegment[] = [];
+    pushExcerptSegment(segments, trimmedBefore, false);
+    pushExcerptSegment(segments, matched, true);
+    pushExcerptSegment(segments, trimmedAfter, false);
+    return {
+      excerpt: `${trimmedBefore}${matched}${trimmedAfter}`,
+      segments,
+    };
   }
+
   if (matched.length >= limit - 2) {
-    return clipReaderSearchExcerpt(matched, limit);
+    const normalizedMatch = matched.trim();
+    if (normalizedMatch.length <= limit) {
+      const segments: ReaderSearchExcerptSegment[] = [];
+      pushExcerptSegment(segments, normalizedMatch, true);
+      return { excerpt: normalizedMatch, segments };
+    }
+    const start = Math.max(0, Math.floor((normalizedMatch.length - limit) / 2));
+    const inner = normalizedMatch.slice(start, start + Math.max(0, limit - 2));
+    const segments: ReaderSearchExcerptSegment[] = [];
+    pushExcerptSegment(segments, '…', false);
+    pushExcerptSegment(segments, inner, true);
+    pushExcerptSegment(segments, '…', false);
+    return {
+      excerpt: `…${inner}…`,
+      segments,
+    };
   }
 
   const budget = Math.max(0, limit - 2 - matched.length);
   const halfBudget = Math.floor(budget / 2);
 
   if (sliceStart === 0 && trimmedBefore.length <= halfBudget) {
-    const body = fullWindow.slice(0, Math.max(0, limit - 1)).trimEnd();
-    return clipReaderSearchExcerpt(`${body}…`, limit);
-  }
-  if (sliceEnd === blockText.length && trimmedAfter.length <= halfBudget) {
-    const body = fullWindow.slice(-Math.max(0, limit - 1)).trimStart();
-    return clipReaderSearchExcerpt(`…${body}`, limit);
+    const maxBody = Math.max(0, limit - 1);
+    const afterAllowance = Math.max(0, maxBody - trimmedBefore.length - matched.length);
+    const clippedAfter = trimmedAfter.slice(0, afterAllowance).trimEnd();
+    const segments: ReaderSearchExcerptSegment[] = [];
+    pushExcerptSegment(segments, trimmedBefore, false);
+    pushExcerptSegment(segments, matched, true);
+    pushExcerptSegment(segments, `${clippedAfter}…`, false);
+    return {
+      excerpt: `${trimmedBefore}${matched}${clippedAfter}…`,
+      segments,
+    };
   }
 
-  const pad = halfBudget + 16;
-  const centered = `${trimmedBefore.slice(-pad)}${matched}${trimmedAfter.slice(0, pad)}`;
-  return clipReaderSearchExcerpt(centered, limit);
+  if (sliceEnd === blockText.length && trimmedAfter.length <= halfBudget) {
+    const maxBody = Math.max(0, limit - 1);
+    const beforeAllowance = Math.max(0, maxBody - matched.length - trimmedAfter.length);
+    const clippedBefore =
+      beforeAllowance > 0 ? trimmedBefore.slice(-beforeAllowance).trimStart() : '';
+    const segments: ReaderSearchExcerptSegment[] = [];
+    pushExcerptSegment(segments, `…${clippedBefore}`, false);
+    pushExcerptSegment(segments, matched, true);
+    pushExcerptSegment(segments, trimmedAfter, false);
+    return {
+      excerpt: `…${clippedBefore}${matched}${trimmedAfter}`,
+      segments,
+    };
+  }
+
+  const leftTake = Math.min(
+    trimmedBefore.length,
+    Math.max(halfBudget, budget - trimmedAfter.length),
+  );
+  const rightTake = Math.min(trimmedAfter.length, budget - leftTake);
+  const midLeft = leftTake > 0 ? trimmedBefore.slice(-leftTake).trimStart() : '';
+  const midRight = rightTake > 0 ? trimmedAfter.slice(0, rightTake).trimEnd() : '';
+  const prefix = sliceStart > 0 || leftTake < trimmedBefore.length ? '…' : '';
+  const suffix = sliceEnd < blockText.length || rightTake < trimmedAfter.length ? '…' : '';
+  const segments: ReaderSearchExcerptSegment[] = [];
+  pushExcerptSegment(segments, `${prefix}${midLeft}`, false);
+  pushExcerptSegment(segments, matched, true);
+  pushExcerptSegment(segments, `${midRight}${suffix}`, false);
+  return {
+    excerpt: `${prefix}${midLeft}${matched}${midRight}${suffix}`,
+    segments,
+  };
 }
 
 export function normalizeReaderSearchQuery(value: string): string {
@@ -274,7 +358,6 @@ export function clipReaderSearchExcerpt(
   const excerpt = value.replace(/\s+/g, ' ').trim();
   if (limit <= 0) return '';
   if (excerpt.length <= limit) return excerpt;
-
   const normalizedQuery = normalizeReaderSearchQuery(query);
   const match = normalizedQuery
     ? new RegExp(escapeSearchPattern(normalizedQuery), 'i').exec(excerpt)
@@ -310,6 +393,93 @@ export function clipReaderSearchExcerpt(
   }
 
   return `…${excerpt.slice(centeredStart, centeredStart + bodyLimit)}…`;
+}
+
+export function compareSearchCfis(cfiA: string, cfiB: string): number | null {
+  const first = cfiA.trim();
+  const second = cfiB.trim();
+  if (!first || !second) return null;
+  if (first === second) return 0;
+  if (!first.startsWith('epubcfi(') || !second.startsWith('epubcfi(')) {
+    return null;
+  }
+  try {
+    const result = epubCfiComparator.compare(first, second);
+    return typeof result === 'number' && Number.isFinite(result) ? Math.sign(result) : null;
+  } catch {
+    return null;
+  }
+}
+
+export function sortChapterSearchMatches<T extends { cfi: string }>(matches: readonly T[]): T[] {
+  if (matches.length <= 1) return [...matches];
+  return matches
+    .map((item, originalIndex) => ({ item, originalIndex }))
+    .sort((left, right) => {
+      const cmp = compareSearchCfis(left.item.cfi, right.item.cfi);
+      if (cmp !== null && cmp !== 0) return cmp;
+      return left.originalIndex - right.originalIndex;
+    })
+    .map((entry) => entry.item);
+}
+
+export function selectChapterStepMatch<T extends { cfi: string }>(
+  orderedMatches: readonly T[],
+  pivotCfi: string | null | undefined,
+  direction: ReaderSearchStepDirection,
+  inclusive: boolean,
+): { match: T; index: number } | null {
+  if (orderedMatches.length === 0) return null;
+  const normalizedPivot = pivotCfi?.trim() ?? '';
+  if (!normalizedPivot) {
+    const edgeIndex = direction === 'next' ? 0 : orderedMatches.length - 1;
+    const edgeMatch = orderedMatches[edgeIndex];
+    return edgeMatch ? { match: edgeMatch, index: edgeIndex } : null;
+  }
+
+  const exactIndex = orderedMatches.findIndex((candidate) => candidate.cfi === normalizedPivot);
+  if (exactIndex >= 0) {
+    const targetIndex = inclusive
+      ? exactIndex
+      : direction === 'next'
+        ? exactIndex + 1
+        : exactIndex - 1;
+    const target = orderedMatches[targetIndex];
+    return target ? { match: target, index: targetIndex } : null;
+  }
+
+  if (direction === 'next') {
+    let sawComparable = false;
+    for (let index = 0; index < orderedMatches.length; index += 1) {
+      const candidate = orderedMatches[index]!;
+      const cmp = compareSearchCfis(candidate.cfi, normalizedPivot);
+      if (cmp === null) continue;
+      sawComparable = true;
+      if (inclusive ? cmp >= 0 : cmp > 0) {
+        return { match: candidate, index };
+      }
+    }
+    if (!sawComparable) {
+      return { match: orderedMatches[0]!, index: 0 };
+    }
+    return null;
+  }
+
+  let sawComparable = false;
+  for (let index = orderedMatches.length - 1; index >= 0; index -= 1) {
+    const candidate = orderedMatches[index]!;
+    const cmp = compareSearchCfis(candidate.cfi, normalizedPivot);
+    if (cmp === null) continue;
+    sawComparable = true;
+    if (inclusive ? cmp <= 0 : cmp < 0) {
+      return { match: candidate, index };
+    }
+  }
+  if (!sawComparable) {
+    const lastIndex = orderedMatches.length - 1;
+    return { match: orderedMatches[lastIndex]!, index: lastIndex };
+  }
+  return null;
 }
 
 export function splitReaderSearchExcerpt(
@@ -425,6 +595,8 @@ export function searchSectionMatches(
     limit = Number.POSITIVE_INFINITY,
     offset: rawOffset = 0,
     cursor: resumeCursor = null,
+    includeSegments = false,
+    onHasMore,
   } = options;
   throwIfAborted(signal);
 
@@ -436,22 +608,30 @@ export function searchSectionMatches(
     rawOffset < 0 ||
     Number.isNaN(rawOffset)
   ) {
+    onHasMore?.(false);
     return { matches: [], hasMore: false, nextCursor: null };
   }
   const offset = Math.trunc(rawOffset);
 
   const root = document.body ?? document.querySelector?.('body') ?? document.documentElement;
   if (!root || root.localName?.toLowerCase() === 'head') {
+    onHasMore?.(false);
     return { matches: [], hasMore: false, nextCursor: null };
   }
 
   const queryLower = normalizedQuery.toLowerCase();
-  if (!queryLower) return { matches: [], hasMore: false, nextCursor: null };
+  if (!queryLower) {
+    onHasMore?.(false);
+    return { matches: [], hasMore: false, nextCursor: null };
+  }
 
   const cachedIndex = resumeCursor ? documentIndexCache.get(document) : undefined;
   const index = cachedIndex ?? indexSectionDocument(document, root, signal);
   const { segments, blocks, sectionLower } = index;
-  if (segments.length === 0) return { matches: [], hasMore: false, nextCursor: null };
+  if (segments.length === 0) {
+    onHasMore?.(false);
+    return { matches: [], hasMore: false, nextCursor: null };
+  }
 
   const canResumeFromCursor =
     resumeCursor !== null &&
@@ -529,17 +709,22 @@ export function searchSectionMatches(
     }
 
     const blockText = blocks[startSegment.blockIndex] ?? '';
-    const excerpt = formatBlockExcerpt(
+    const built = buildBlockExcerptSegments(
       blockText,
       startSegment.rawOffsetInBlock + rawStartOffset,
       endSegment.rawOffsetInBlock + rawEndOffset,
     );
 
-    matches.push({ cfi, excerpt });
+    if (includeSegments) {
+      matches.push({ cfi, excerpt: built.excerpt, segments: built.segments });
+    } else {
+      matches.push({ cfi, excerpt: built.excerpt });
+    }
     if (matches.length >= limit) {
       const hasMore =
         searchFrom <= sectionLower.length - queryLower.length &&
         sectionLower.indexOf(queryLower, searchFrom) !== -1;
+      onHasMore?.(hasMore);
       const nextCursor: ReaderSectionSearchCursor | null = hasMore
         ? {
             query: normalizedQuery,
@@ -555,6 +740,7 @@ export function searchSectionMatches(
     }
   }
 
+  onHasMore?.(false);
   return { matches, hasMore: false, nextCursor: null };
 }
 

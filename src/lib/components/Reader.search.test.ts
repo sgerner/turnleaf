@@ -116,10 +116,12 @@ const {
       return true;
     }),
     search: vi.fn(),
-    displayCfi: vi.fn<(_cfi: string, _userNavigation?: boolean) => Promise<boolean>>(
-      async () => true,
+    displayCfi: vi.fn<
+      (_cfi: string, _origin?: 'navigation' | 'search' | boolean) => Promise<boolean>
+    >(async () => true),
+    display: vi.fn<(_href: string, _origin?: 'navigation' | 'search' | boolean) => Promise<void>>(
+      async () => {},
     ),
-    display: vi.fn<(_href: string, _userNavigation?: boolean) => Promise<void>>(async () => {}),
     next: vi.fn(async () => {}),
     previous: vi.fn(async () => {}),
     applyAppearance: vi.fn(),
@@ -204,6 +206,7 @@ vi.mock('../reader/session', async (importOriginal) => {
     currentLocationGeneration = sessionMock.currentLocationGeneration;
     cancelLocationOperation = sessionMock.cancelLocationOperation;
     search = sessionMock.search;
+    searchBatch = sessionMock.search;
     displayCfi = sessionMock.displayCfi;
     display = sessionMock.display;
     next = sessionMock.next;
@@ -302,26 +305,28 @@ describe('Reader search workflow and floating match bar', () => {
       sessionMock.viewportCfi = sessionMock.settledCfi;
       return true;
     });
-    sessionMock.displayCfi.mockImplementation(async (cfi: string, userNavigation = true) => {
-      sessionMock.locationGeneration += 1;
-      sessionMock.settledCfi = cfi;
-      sessionMock.viewportCfi = cfi;
-      sessionMock.onLocation?.(
-        makeLocation(cfi, 'chapter-2.xhtml', 1),
-        userNavigation ? 'navigation' : 'restore',
-      );
-      return true;
-    });
-    sessionMock.display.mockImplementation(async (href: string, userNavigation = true) => {
-      sessionMock.locationGeneration += 1;
-      const nextCfi = `fallback-${href}`;
-      sessionMock.settledCfi = nextCfi;
-      sessionMock.viewportCfi = nextCfi;
-      sessionMock.onLocation?.(
-        makeLocation(nextCfi, href, 0),
-        userNavigation ? 'navigation' : 'restore',
-      );
-    });
+    sessionMock.displayCfi.mockImplementation(
+      async (cfi: string, origin: 'navigation' | 'search' | boolean = true) => {
+        sessionMock.locationGeneration += 1;
+        sessionMock.settledCfi = cfi;
+        sessionMock.viewportCfi = cfi;
+        const resolvedOrigin: ReaderLocationOrigin =
+          origin === 'search' ? 'search' : origin ? 'navigation' : 'restore';
+        sessionMock.onLocation?.(makeLocation(cfi, 'chapter-2.xhtml', 1), resolvedOrigin);
+        return true;
+      },
+    );
+    sessionMock.display.mockImplementation(
+      async (href: string, origin: 'navigation' | 'search' | boolean = true) => {
+        sessionMock.locationGeneration += 1;
+        const nextCfi = `fallback-${href}`;
+        sessionMock.settledCfi = nextCfi;
+        sessionMock.viewportCfi = nextCfi;
+        const resolvedOrigin: ReaderLocationOrigin =
+          origin === 'search' ? 'search' : origin ? 'navigation' : 'restore';
+        sessionMock.onLocation?.(makeLocation(nextCfi, href, 0), resolvedOrigin);
+      },
+    );
     sessionMock.next.mockImplementation(async () => {
       sessionMock.locationGeneration += 1;
     });
@@ -414,7 +419,7 @@ describe('Reader search workflow and floating match bar', () => {
     await flushAsync();
 
     expect(target.querySelector('#reader-search')).toBeNull();
-    expect(sessionMock.displayCfi).toHaveBeenCalledWith(results[0]!.cfi, false);
+    expect(sessionMock.displayCfi).toHaveBeenCalledWith(results[0]!.cfi, 'search');
     expect(sessionMock.setSearchHighlight).toHaveBeenLastCalledWith(results[0]!.cfi);
 
     const matchBar = target.querySelector<HTMLElement>('[data-reader-search-bar]');
@@ -431,7 +436,7 @@ describe('Reader search workflow and floating match bar', () => {
     const counterBtn = matchBar!.querySelector<HTMLButtonElement>('.reader-search-bar-counter')!;
     const nextBtn = matchBar!.querySelector<HTMLButtonElement>('[aria-label="Next search match"]')!;
     const returnBtn = matchBar!.querySelector<HTMLButtonElement>(
-      '[aria-label="Return to pre-search reading location"]',
+      '[aria-label="Return to page before search"]',
     )!;
     const closeBtn = matchBar!.querySelector<HTMLButtonElement>(
       '[aria-label="Close search match bar"]',
@@ -480,8 +485,8 @@ describe('Reader search workflow and floating match bar', () => {
     returnBtn.click();
     await flushAsync();
 
-    expect(sessionMock.displayCfi).toHaveBeenCalledWith('origin-cfi', false);
-    expect(sessionMock.display).toHaveBeenCalledWith('origin.xhtml', false);
+    expect(sessionMock.displayCfi).toHaveBeenCalledWith('origin-cfi', 'search');
+    expect(sessionMock.display).toHaveBeenCalledWith('origin.xhtml', 'search');
     expect(sessionMock.setSearchHighlight).toHaveBeenLastCalledWith(null);
     expect(target.querySelector('[data-reader-search-bar]')).toBeNull();
 
@@ -763,7 +768,7 @@ describe('Reader search workflow and floating match bar', () => {
     expect(backHandlers[0]?.()).toBe(true);
     await flushAsync();
 
-    expect(sessionMock.displayCfi).toHaveBeenCalledWith('second-origin-cfi', false);
+    expect(sessionMock.displayCfi).toHaveBeenCalledWith('second-origin-cfi', 'search');
     expect(sessionMock.setSearchHighlight).toHaveBeenLastCalledWith(null);
     expect(target.querySelector('[data-reader-search-bar]')).toBeNull();
     expect(onRelocated).not.toHaveBeenCalled();
@@ -893,7 +898,7 @@ describe('Reader search workflow and floating match bar', () => {
 
     // Clicking Return restores the pre-search location, reveals controls, and focuses the reader Search button.
     const returnBtn = target.querySelector<HTMLButtonElement>(
-      '[aria-label="Return to pre-search reading location"]',
+      '[aria-label="Return to page before search"]',
     )!;
     returnBtn.focus();
     returnBtn.click();
@@ -909,6 +914,10 @@ describe('Reader search workflow and floating match bar', () => {
     toolbarSearchBtn.click();
     await flushAsync();
     target.querySelectorAll<HTMLButtonElement>('[data-reader-focus="search-result"]')[1]?.click();
+    await flushAsync();
+    target
+      .querySelector<HTMLButtonElement>('.tap-zones button[aria-label="Hide reading controls"]')
+      ?.click();
     await flushAsync();
 
     const closeBarBtn = target.querySelector<HTMLButtonElement>(
@@ -1075,11 +1084,11 @@ describe('Reader search workflow and floating match bar', () => {
     await flushAsync();
 
     const matchBar = target.querySelector<HTMLElement>('[data-reader-search-bar]');
-    expect(matchBar?.getAttribute('aria-label')).toBe('搜索匹配项导航');
+    expect(matchBar?.getAttribute('aria-label')).toBe('搜索匹配导航');
     expect(
-      matchBar?.querySelector<HTMLButtonElement>('button[aria-label="返回搜索前的阅读位置"]')
+      matchBar?.querySelector<HTMLButtonElement>('button[aria-label="返回搜索前的页面"]')
         ?.textContent,
-    ).toContain('返回原处');
+    ).toContain('返回原页');
   });
 
   it('cancels pending search result navigation on close, query replacement, and match-bar dismiss across viewport, highlight, match bar, and focus', async () => {
@@ -1094,27 +1103,28 @@ describe('Reader search workflow and floating match bar', () => {
 
     const deferDisplayCfi = () => {
       let finish!: () => void;
-      sessionMock.displayCfi.mockImplementationOnce((cfi: string, userNavigation = true) => {
-        sessionMock.locationGeneration += 1;
-        const opGen = sessionMock.locationGeneration;
-        return new Promise<boolean>((resolve) => {
-          finish = () => {
-            // Simulate deferred physical scroll followed by ReaderSession's operation-bound check/repair.
-            sessionMock.viewportCfi = cfi;
-            if (sessionMock.locationGeneration !== opGen) {
-              sessionMock.viewportCfi = sessionMock.settledCfi;
-              resolve(false);
-              return;
-            }
-            sessionMock.settledCfi = cfi;
-            sessionMock.onLocation?.(
-              makeLocation(cfi, 'chapter-2.xhtml', 1),
-              userNavigation ? 'navigation' : 'restore',
-            );
-            resolve(true);
-          };
-        });
-      });
+      sessionMock.displayCfi.mockImplementationOnce(
+        (cfi: string, origin: 'navigation' | 'search' | boolean = true) => {
+          sessionMock.locationGeneration += 1;
+          const opGen = sessionMock.locationGeneration;
+          return new Promise<boolean>((resolve) => {
+            finish = () => {
+              // Simulate deferred physical scroll followed by ReaderSession's operation-bound check/repair.
+              sessionMock.viewportCfi = cfi;
+              if (sessionMock.locationGeneration !== opGen) {
+                sessionMock.viewportCfi = sessionMock.settledCfi;
+                resolve(false);
+                return;
+              }
+              sessionMock.settledCfi = cfi;
+              const resolvedOrigin: ReaderLocationOrigin =
+                origin === 'search' ? 'search' : origin ? 'navigation' : 'restore';
+              sessionMock.onLocation?.(makeLocation(cfi, 'chapter-2.xhtml', 1), resolvedOrigin);
+              resolve(true);
+            };
+          });
+        },
+      );
       return () => finish();
     };
 
@@ -1274,6 +1284,10 @@ describe('Reader search workflow and floating match bar', () => {
     expect(sessionMock.viewportCfi).toBe(harborResults[0]!.cfi);
     expect(sessionMock.activeHighlightCfi).toBe(harborResults[0]!.cfi);
     expect(target.querySelector('[data-reader-search-bar]')).not.toBeNull();
+    target
+      .querySelector<HTMLButtonElement>('.tap-zones button[aria-label="Hide reading controls"]')
+      ?.click();
+    await flushAsync();
 
     // Start a slow step to match #2, then dismiss the match bar via Close button before match #2 finishes.
     const finishPendingStep = deferDisplayCfi();
@@ -1437,10 +1451,13 @@ describe('Reader search workflow and floating match bar', () => {
 
     // #318 & #313: Top/bottom reveal gutters remain mounted while chrome is hidden and match bar is visible;
     // pressing Space or ArrowRight while a match-bar button is focused must not turn pages.
-    expect(target.querySelector('.reader-top-reveal')).not.toBeNull();
-    expect(target.querySelector('.reader-bottom-reveal')).not.toBeNull();
     const counterBtn = target.querySelector<HTMLButtonElement>('.reader-search-bar-counter')!;
     expect(document.activeElement).toBe(counterBtn);
+    target.querySelector<HTMLButtonElement>('.tap-zones button:nth-child(2)')?.click();
+    await flushAsync();
+    counterBtn.focus();
+    expect(target.querySelector('.reader-top-reveal')).not.toBeNull();
+    expect(target.querySelector('.reader-bottom-reveal')).not.toBeNull();
     sessionMock.next.mockClear();
     counterBtn.dispatchEvent(new KeyboardEvent('keydown', { key: ' ', bubbles: true }));
     counterBtn.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }));
@@ -1622,13 +1639,12 @@ describe('Reader search workflow and floating match bar', () => {
     expect(persistedRelocatedCfis).toEqual([]);
     setPreferencesMock.mockClear();
 
-    // Open Search and find matchA in chapter 2.
+    // Open Search and find matchA in chapter 2 via bounded batch search.
     await openSearchPanel();
     const input = target.querySelector<HTMLInputElement>('#reader-search-query')!;
-    const form = target.querySelector<HTMLFormElement>('#reader-search form')!;
     input.value = 'Harbor';
     input.dispatchEvent(new Event('input', { bubbles: true }));
-    form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    target.querySelector<HTMLButtonElement>('#reader-search [data-search-find-all]')!.click();
     await flushAsync();
 
     const resultButton = target.querySelector<HTMLButtonElement>(

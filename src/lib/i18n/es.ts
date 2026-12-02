@@ -534,17 +534,30 @@ export const es: PartialMessages = {
   'reader.search.failed': 'No se pudo completar la búsqueda.',
   'reader.search.resultUnavailable':
     'Este resultado de búsqueda ya no está disponible en el EPUB actual.',
+  'reader.search.findAll': 'Todos los resultados',
+  'reader.search.allResultsAriaLabel': 'Mostrar todos los resultados de búsqueda',
+  'reader.search.scanningProgress': 'Buscando en el capítulo {current} de {total}…',
+  'reader.search.scanningProgressWithMatches':
+    'Buscando en el capítulo {current} de {total} ({count} encontrados)…',
+  'reader.search.limitWarning':
+    'Se muestran las primeras {max} coincidencias. Afina la búsqueda o usa Siguiente y Anterior para recorrer cada aparición.',
   'reader.search.matchBarAriaLabel': 'Navegación de coincidencias de búsqueda',
+  'reader.search.previousMatch': 'Anterior',
   'reader.search.previousMatchAriaLabel': 'Coincidencia de búsqueda anterior',
-  'reader.search.previousMatchTitle': 'Coincidencia anterior',
-  'reader.search.nextMatchAriaLabel': 'Coincidencia de búsqueda siguiente',
-  'reader.search.nextMatchTitle': 'Coincidencia siguiente',
   'reader.search.matchCounterAriaLabel':
-    'Coincidencia {index} de {total}, reabrir resultados de búsqueda',
-  'reader.search.reopenResults': 'Reabrir resultados de búsqueda',
-  'reader.search.returnAriaLabel': 'Volver a la posición de lectura previa a la búsqueda',
-  'reader.search.return': 'Volver',
-  'reader.search.closeMatchBar': 'Cerrar barra de coincidencias de búsqueda',
+    'Coincidencia {index} de {total}. Mostrar resultados de búsqueda',
+  'reader.search.reopenResults': 'Mostrar resultados de búsqueda',
+  'reader.search.nextMatch': 'Siguiente',
+  'reader.search.nextMatchAriaLabel': 'Siguiente coincidencia de búsqueda',
+  'reader.search.returnBeforeSearch': 'Volver',
+  'reader.search.returnBeforeSearchAriaLabel': 'Volver a la página anterior a la búsqueda',
+  'reader.search.closeMatchBar': 'Cerrar',
+  'reader.search.closeMatchBarAriaLabel': 'Cerrar barra de coincidencias de búsqueda',
+  'reader.search.matchPositionInSection': '{section} · {index} de {total}',
+  'reader.search.matchWrappedStart': 'Se continuó desde el inicio del libro.',
+  'reader.search.matchWrappedEnd': 'Se continuó desde el final del libro.',
+  'reader.search.returnLocationUnavailable':
+    'La página anterior a esta búsqueda ya no está disponible en el EPUB actual.',
 
   // Reader bookmarks & history panel
   'reader.bookmarks.title': 'Marcadores e historial',
@@ -641,8 +654,6 @@ export const es: PartialMessages = {
     'Esta ubicación guardada ya no está disponible en el EPUB actual.',
   'reader.error.linkLocationUnavailable':
     'La ubicación anterior a este enlace ya no está disponible en el EPUB actual.',
-  'reader.error.searchLocationUnavailable':
-    'La ubicación anterior a esta búsqueda ya no está disponible en el EPUB actual.',
   'reader.error.pageDisplayFailed':
     'No se pudo mostrar esta página. Intenta volver a abrir el libro.',
 

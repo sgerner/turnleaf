@@ -509,16 +509,28 @@ export const hi: PartialMessages = {
   'reader.search.stillOpening': 'रीडर अभी खुल रहा है।',
   'reader.search.failed': 'खोज पूरी नहीं हो सकी।',
   'reader.search.resultUnavailable': 'यह खोज परिणाम वर्तमान EPUB में अब उपलब्ध नहीं है।',
+  'reader.search.findAll': 'सभी परिणाम',
+  'reader.search.allResultsAriaLabel': 'सभी खोज परिणाम दिखाएं',
+  'reader.search.scanningProgress': 'अध्याय {current} / {total} में खोज जारी है…',
+  'reader.search.scanningProgressWithMatches':
+    'अध्याय {current} / {total} में खोज जारी है ({count} मिले)…',
+  'reader.search.limitWarning':
+    'पहले {max} मिलान दिखाए जा रहे हैं। अपनी खोज को सीमित करें या प्रत्येक स्थान पर जाने के लिए अगला और पिछला का उपयोग करें।',
   'reader.search.matchBarAriaLabel': 'खोज मिलान नेविगेशन',
+  'reader.search.previousMatch': 'पिछला',
   'reader.search.previousMatchAriaLabel': 'पिछला खोज मिलान',
-  'reader.search.previousMatchTitle': 'पिछला मिलान',
+  'reader.search.matchCounterAriaLabel': 'मिलान {index} / {total}। खोज परिणाम दिखाएं',
+  'reader.search.reopenResults': 'खोज परिणाम दिखाएं',
+  'reader.search.nextMatch': 'अगला',
   'reader.search.nextMatchAriaLabel': 'अगला खोज मिलान',
-  'reader.search.nextMatchTitle': 'अगला मिलान',
-  'reader.search.matchCounterAriaLabel': 'मिलान {index} / {total}, खोज परिणाम फिर से खोलें',
-  'reader.search.reopenResults': 'खोज परिणाम फिर से खोलें',
-  'reader.search.returnAriaLabel': 'खोज से पहले के पठन स्थान पर लौटें',
-  'reader.search.return': 'लौटें',
-  'reader.search.closeMatchBar': 'खोज मिलान पट्टी बंद करें',
+  'reader.search.returnBeforeSearch': 'वापस जाएं',
+  'reader.search.returnBeforeSearchAriaLabel': 'खोज से पहले वाले पृष्ठ पर वापस जाएं',
+  'reader.search.closeMatchBar': 'बंद करें',
+  'reader.search.closeMatchBarAriaLabel': 'खोज मिलान पट्टी बंद करें',
+  'reader.search.matchPositionInSection': '{section} · {total} में से {index}',
+  'reader.search.matchWrappedStart': 'पुस्तक के आरंभ से फिर शुरू किया गया।',
+  'reader.search.matchWrappedEnd': 'पुस्तक के अंत से फिर शुरू किया गया।',
+  'reader.search.returnLocationUnavailable': 'इस खोज से पहले वाला पृष्ठ वर्तमान EPUB में अब उपलब्ध नहीं है।',
 
   // Reader bookmarks & history panel
   'reader.bookmarks.title': 'बुकमार्क और इतिहास',
@@ -612,7 +624,6 @@ export const hi: PartialMessages = {
   'reader.error.retryDownload': 'डाउनलोड पुनः प्रयास करें',
   'reader.error.savedLocationUnavailable': 'यह सहेजा गया स्थान वर्तमान EPUB में अब उपलब्ध नहीं है।',
   'reader.error.linkLocationUnavailable': 'इस लिंक से पहले का स्थान वर्तमान EPUB में अब उपलब्ध नहीं है।',
-  'reader.error.searchLocationUnavailable': 'इस खोज से पहले का स्थान वर्तमान EPUB में अब उपलब्ध नहीं है।',
   'reader.error.pageDisplayFailed': 'यह पृष्ठ प्रदर्शित नहीं किया जा सका। पुस्तक फिर से खोलने का प्रयास करें।',
 
   // Reader illustration viewer

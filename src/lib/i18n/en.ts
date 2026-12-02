@@ -522,16 +522,29 @@ export const en = {
   'reader.search.failed': 'Search could not be completed.',
   'reader.search.resultUnavailable':
     'This search result is no longer available in the current EPUB.',
+  'reader.search.findAll': 'All results',
+  'reader.search.allResultsAriaLabel': 'Show all search results',
+  'reader.search.scanningProgress': 'Searching chapter {current} of {total}…',
+  'reader.search.scanningProgressWithMatches':
+    'Searching chapter {current} of {total} ({count} found)…',
+  'reader.search.limitWarning':
+    'Showing the first {max} matches. Refine your search or use Next and Previous to step through every occurrence.',
   'reader.search.matchBarAriaLabel': 'Search match navigation',
+  'reader.search.previousMatch': 'Previous',
   'reader.search.previousMatchAriaLabel': 'Previous search match',
-  'reader.search.previousMatchTitle': 'Previous match',
+  'reader.search.matchCounterAriaLabel': 'Match {index} of {total}. Show search results',
+  'reader.search.reopenResults': 'Show search results',
+  'reader.search.nextMatch': 'Next',
   'reader.search.nextMatchAriaLabel': 'Next search match',
-  'reader.search.nextMatchTitle': 'Next match',
-  'reader.search.matchCounterAriaLabel': 'Match {index} of {total}, reopen search results',
-  'reader.search.reopenResults': 'Reopen search results',
-  'reader.search.returnAriaLabel': 'Return to pre-search reading location',
-  'reader.search.return': 'Return',
-  'reader.search.closeMatchBar': 'Close search match bar',
+  'reader.search.returnBeforeSearch': 'Return',
+  'reader.search.returnBeforeSearchAriaLabel': 'Return to page before search',
+  'reader.search.closeMatchBar': 'Close',
+  'reader.search.closeMatchBarAriaLabel': 'Close search match bar',
+  'reader.search.matchPositionInSection': '{section} · {index} of {total}',
+  'reader.search.matchWrappedStart': 'Wrapped to the start of the book.',
+  'reader.search.matchWrappedEnd': 'Wrapped to the end of the book.',
+  'reader.search.returnLocationUnavailable':
+    'The page before this search is no longer available in the current EPUB.',
 
   // Reader bookmarks & history panel
   'reader.bookmarks.title': 'Bookmarks and history',
@@ -628,8 +641,6 @@ export const en = {
     'This saved location is no longer available in the current EPUB.',
   'reader.error.linkLocationUnavailable':
     'The location before this link is no longer available in the current EPUB.',
-  'reader.error.searchLocationUnavailable':
-    'The location before this search is no longer available in the current EPUB.',
   'reader.error.pageDisplayFailed': 'This page could not be displayed. Try reopening the book.',
 
   // Reader illustration viewer

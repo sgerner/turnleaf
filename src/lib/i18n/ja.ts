@@ -534,16 +534,28 @@ export const ja: PartialMessages = {
   'reader.search.stillOpening': 'リーダーをまだ開いています。',
   'reader.search.failed': '検索を完了できませんでした。',
   'reader.search.resultUnavailable': 'この検索結果は現在の EPUB では利用できません。',
+  'reader.search.findAll': 'すべての結果',
+  'reader.search.allResultsAriaLabel': 'すべての検索結果を表示',
+  'reader.search.scanningProgress': '全 {total} 章中 {current} 章を検索中…',
+  'reader.search.scanningProgressWithMatches':
+    '全 {total} 章中 {current} 章を検索中（{count} 件一致）…',
+  'reader.search.limitWarning':
+    '最初の {max} 件を表示しています。検索語を絞り込むか、「次へ」「前へ」ですべての一致箇所を移動してください。',
   'reader.search.matchBarAriaLabel': '検索一致ナビゲーション',
+  'reader.search.previousMatch': '前へ',
   'reader.search.previousMatchAriaLabel': '前の検索一致',
-  'reader.search.previousMatchTitle': '前の一致',
+  'reader.search.matchCounterAriaLabel': '{total} 件中 {index} 件目の一致。検索結果を表示',
+  'reader.search.reopenResults': '検索結果を表示',
+  'reader.search.nextMatch': '次へ',
   'reader.search.nextMatchAriaLabel': '次の検索一致',
-  'reader.search.nextMatchTitle': '次の一致',
-  'reader.search.matchCounterAriaLabel': '一致 {index} / {total}、検索結果を再び開く',
-  'reader.search.reopenResults': '検索結果を再び開く',
-  'reader.search.returnAriaLabel': '検索前の読書位置に戻る',
-  'reader.search.return': '戻る',
-  'reader.search.closeMatchBar': '検索一致バーを閉じる',
+  'reader.search.returnBeforeSearch': '元のページ',
+  'reader.search.returnBeforeSearchAriaLabel': '検索前のページに戻る',
+  'reader.search.closeMatchBar': '閉じる',
+  'reader.search.closeMatchBarAriaLabel': '検索バーを閉じる',
+  'reader.search.matchPositionInSection': '{section} · {index} / {total}',
+  'reader.search.matchWrappedStart': '本の先頭に戻りました。',
+  'reader.search.matchWrappedEnd': '本の末尾に移動しました。',
+  'reader.search.returnLocationUnavailable': '検索前のページは現在の EPUB では利用できません。',
 
   // Reader bookmarks & history panel
   'reader.bookmarks.title': 'しおりと履歴',
@@ -639,8 +651,6 @@ export const ja: PartialMessages = {
     'この保存位置は現在の EPUB では利用できなくなっています。',
   'reader.error.linkLocationUnavailable':
     'リンク前の位置は現在の EPUB では利用できなくなっています。',
-  'reader.error.searchLocationUnavailable':
-    '検索前の位置は現在の EPUB では利用できなくなっています。',
   'reader.error.pageDisplayFailed':
     'このページを表示できませんでした。書籍を開き直してみてください。',
 
