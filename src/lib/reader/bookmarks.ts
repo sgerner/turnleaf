@@ -152,17 +152,23 @@ function locationId(location: Pick<StoredReaderLocation, 'cfi' | 'href'>): strin
   return `${location.cfi}|${location.href}`;
 }
 
-function locationLabel(percentage: number, href: string): string {
+function locationLabel(
+  percentage: number,
+  href: string,
+  currentPageLabel = 'current page',
+): string {
   const percent = Math.round(Math.max(0, Math.min(1, percentage)) * 100);
-  const chapter = href.split('#', 1)[0]?.split('/').pop() || 'current page';
+  const chapter = href.split('#', 1)[0]?.split('/').pop() || currentPageLabel;
   return `${percent}% · ${chapter}`;
 }
 
 function bookmarkLocation(
   current: Omit<StoredReaderLocation, 'id' | 'savedAt' | 'label'> & { label?: string },
   savedAt = new Date().toISOString(),
+  currentPageLabel = 'current page',
 ): StoredReaderLocation {
-  const label = current.label?.trim() || locationLabel(current.percentage, current.href);
+  const label =
+    current.label?.trim() || locationLabel(current.percentage, current.href, currentPageLabel);
   return {
     ...current,
     id: locationId(current),
@@ -194,15 +200,22 @@ export function toggleBookmark(
   bookmarks: readonly StoredReaderLocation[],
   current: Omit<StoredReaderLocation, 'id' | 'savedAt' | 'label'> & { label?: string },
   savedAt = new Date().toISOString(),
+  currentPageLabel = 'current page',
 ): StoredReaderLocation[] {
   const match = findBookmark(bookmarks, current);
   if (match) return bookmarks.filter((bookmark) => bookmark.id !== match.id);
   if (bookmarks.length >= MAX_BOOKMARKS) return [...bookmarks];
-  return [bookmarkLocation(current, savedAt), ...bookmarks];
+  return [bookmarkLocation(current, savedAt, currentPageLabel), ...bookmarks];
 }
 
-export function hasCustomBookmarkLabel(bookmark: StoredReaderLocation): boolean {
-  return bookmark.label !== locationLabel(bookmark.percentage, bookmark.href);
+export function hasCustomBookmarkLabel(
+  bookmark: StoredReaderLocation,
+  currentPageLabel = 'current page',
+): boolean {
+  return (
+    bookmark.label !== locationLabel(bookmark.percentage, bookmark.href, currentPageLabel) &&
+    bookmark.label !== locationLabel(bookmark.percentage, bookmark.href)
+  );
 }
 
 export function renameBookmark(
@@ -226,9 +239,10 @@ export function removeBookmark(
 
 export function recordLocation(
   history: readonly StoredReaderLocation[],
-  current: Omit<StoredReaderLocation, 'id' | 'savedAt' | 'label'>,
+  current: Omit<StoredReaderLocation, 'id' | 'savedAt' | 'label'> & { label?: string },
   savedAt = new Date().toISOString(),
+  currentPageLabel = 'current page',
 ): StoredReaderLocation[] {
-  const entry = bookmarkLocation(current, savedAt);
+  const entry = bookmarkLocation(current, savedAt, currentPageLabel);
   return [entry, ...history.filter((item) => item.id !== entry.id)].slice(0, MAX_HISTORY);
 }

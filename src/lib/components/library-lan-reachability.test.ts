@@ -1274,7 +1274,7 @@ describe('LAN transport and Kavita reachability component journeys', { timeout: 
     await waitForCondition(
       () =>
         Boolean(container!.textContent?.includes('Kavita could not be reached')) &&
-        Boolean(container!.textContent?.includes('failed and remain queued')),
+        Boolean(container!.textContent?.includes('failed and remains queued')),
     );
 
     // Concurrent initial catalog probe (/api/Series/v2) and queued progress upload (/api/Reader/progress)
@@ -1773,7 +1773,7 @@ describe('LAN transport and Kavita reachability component journeys', { timeout: 
     fixture.setDropConnections(true);
     harness.emitAppState(false);
     await waitForCondition(() =>
-      Boolean(container!.textContent?.includes('failed and remain queued')),
+      Boolean(container!.textContent?.includes('failed and remains queued')),
     );
     fixture.setDropConnections(false);
     fixture.requests.length = 0;
@@ -1827,7 +1827,7 @@ describe('LAN transport and Kavita reachability component journeys', { timeout: 
     fixture.setDropConnections(true);
     harness.emitAppState(false);
     await waitForCondition(() =>
-      Boolean(container!.textContent?.includes('failed and remain queued')),
+      Boolean(container!.textContent?.includes('failed and remains queued')),
     );
     fixture.setDropConnections(false);
     fixture.requests.length = 0;
