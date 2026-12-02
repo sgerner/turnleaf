@@ -90,6 +90,10 @@ jobs:
           cache: gradle
           cache-read-only: ${{ github.event_name == 'pull_request' }}
 
+      - name: Validate Gradle Wrapper
+        if: matrix.language == 'java-kotlin'
+        uses: gradle/actions/wrapper-validation@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+
       - name: Set up Android SDK
         if: matrix.language == 'java-kotlin'
         uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4.0.4

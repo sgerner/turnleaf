@@ -34,11 +34,30 @@ printf 'sdk.dir=%s\n' "/absolute/path/to/Android/Sdk" > android/local.properties
 export ANDROID_HOME="$HOME/Android/Sdk"
 export PATH="$ANDROID_HOME/platform-tools:$ANDROID_HOME/cmdline-tools/latest/bin:$PATH"
 npm ci
+npm run android:check
 npm run android:debug
 npm run android:lint
 ```
 
 Debug APK: `android/app/build/outputs/apk/debug/app-debug.apk`.
+
+## Gradle Wrapper and dependency lockfiles
+
+Android builds pin the Gradle Wrapper distribution in `android/gradle/wrapper/gradle-wrapper.properties` to the official binary-only `gradle-<version>-bin.zip` archive with `distributionSha256Sum` and `validateDistributionUrl=true`, and `scripts/android-build.mjs` verifies both `distributionSha256Sum` and the `android/gradle/wrapper/gradle-wrapper.jar` SHA-256 (`621008afc4f5d59357fcf06ffa644dd5aade5e091bdc363742710445f73cdaf8`) before invoking `./gradlew` (paired with `gradle/actions/wrapper-validation` in CI, CodeQL, and release workflows).
+
+Gradle dependency locking (`lockAllConfigurations()`) is enabled across:
+
+- `android/settings-gradle.lockfile` (`settings.gradle` plugin classpath)
+- `android/buildscript-gradle.lockfile` (root `build.gradle` `buildscript` classpath)
+- `android/app/gradle.lockfile` (`:app` configurations)
+- `android/gradle/dependency-locks/<subproject>.lockfile` (all Capacitor Android plugin subprojects resolved from `node_modules/`, redirected into tracked repository files so `node_modules/` stays clean)
+
+Use `npm run android:check` to verify wrapper checksums, tracked lockfiles, clean `git status --porcelain -- android` state after `cap sync android`, and locked Gradle resolution. Whenever Android Gradle dependencies, `android/variables.gradle`, or Capacitor Android plugins change (including Dependabot Gradle manifest PRs, since Dependabot runs without `node_modules/`), refresh and commit the lockfiles:
+
+```bash
+npm run android:lock -- --no-daemon
+npm run android:check -- --no-daemon
+```
 
 For release readiness (setting explicit release version metadata so Gradle and Vite do not fall back to `versionCode = 1` or an unannotated `package.json` version, and overriding the pinned production certificate when using a local test keystore):
 
