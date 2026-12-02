@@ -9,7 +9,7 @@ import {
   type StoredAnnotation,
 } from '../reader/annotations';
 import type * as DatabaseModule from '../database/database';
-import { defaultAppearance } from '../reader/appearance';
+import { defaultAppearance, serializeAppearance } from '../reader/appearance';
 import {
   MAX_BOOKMARKS,
   parseBookmarks,
@@ -57,6 +57,9 @@ const {
   openSessionMock,
   applyAppearanceMock,
   destroySessionMock,
+  nextSessionMock,
+  previousSessionMock,
+  readingDirectionMock,
   displayMock,
   tocMock,
   sessionConfig,
@@ -69,6 +72,9 @@ const {
   let latestHandlers: OpenHandlers | null = null;
   const openSessionMock = vi.fn();
   const applyAppearanceMock = vi.fn();
+  const nextSessionMock = vi.fn(() => Promise.resolve());
+  const previousSessionMock = vi.fn(() => Promise.resolve());
+  const readingDirectionMock = vi.fn<() => 'ltr' | 'rtl'>(() => 'ltr');
   const displayMock = vi.fn(() => Promise.resolve());
   const tocMock = vi.fn<() => TocItem[]>(() => [
     { label: 'Chapter 1', href: 'ch1.xhtml', children: [] },
@@ -104,6 +110,9 @@ const {
       sessionConfig.onRelocated = onRelocated;
       await openSessionMock(...args);
     };
+    next = nextSessionMock;
+    previous = previousSessionMock;
+    readingDirection = readingDirectionMock;
     tableOfContents = () => tocMock();
     spineHrefs: (() => string[]) | undefined =
       sessionConfig.spineHrefs === null ? undefined : () => sessionConfig.spineHrefs ?? [];
@@ -116,8 +125,6 @@ const {
     displayServerPercentage = vi.fn(() => Promise.resolve());
     applyAppearance = applyAppearanceMock;
     search = vi.fn(() => Promise.resolve([]));
-    next = vi.fn(() => Promise.resolve());
-    previous = vi.fn(() => Promise.resolve());
     destroy = destroySessionMock;
   }
 
@@ -128,6 +135,9 @@ const {
     openSessionMock,
     applyAppearanceMock,
     destroySessionMock,
+    nextSessionMock,
+    previousSessionMock,
+    readingDirectionMock,
     displayMock,
     tocMock,
     sessionConfig,
@@ -238,6 +248,9 @@ describe('Reader mount lifecycle and TOC accessibility', () => {
     getPreferencesMock.mockResolvedValue(new Map());
     setPreferencesMock.mockResolvedValue(undefined);
     openSessionMock.mockResolvedValue(undefined);
+    nextSessionMock.mockResolvedValue(undefined);
+    previousSessionMock.mockResolvedValue(undefined);
+    readingDirectionMock.mockReturnValue('ltr');
     displayMock.mockResolvedValue(undefined);
     target = document.createElement('div');
     document.body.append(target);
@@ -255,8 +268,8 @@ describe('Reader mount lifecycle and TOC accessibility', () => {
   async function openContentsDialog(): Promise<HTMLElement> {
     const revealBtn = target.querySelector<HTMLButtonElement>(
       '.reader-top-reveal[aria-label="Show reading controls"]',
-    )!;
-    revealBtn.click();
+    );
+    revealBtn?.click();
     await settle();
 
     const contentsBtn = target.querySelector<HTMLButtonElement>(
@@ -711,6 +724,20 @@ describe('Reader mount lifecycle and TOC accessibility', () => {
     expect(document.activeElement).toBe(
       panel.querySelector<HTMLButtonElement>('[data-toc-index="0"]'),
     );
+
+    const focusedRow = document.activeElement as HTMLButtonElement;
+    focusedRow.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'End', bubbles: true, cancelable: true }),
+    );
+    focusedRow.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }),
+    );
+    await settle();
+    expect(panel.isConnected).toBe(false);
+    expect(document.activeElement?.hasAttribute('data-toc-index')).toBe(false);
+
+    const reopenedPanel = await openContentsDialog();
+    expect(document.activeElement).toBe(reopenedPanel.querySelector('button'));
   });
 
   it('falls back to Section N for blank labels across nested and virtualized TOCs including partial mocks', async () => {
@@ -772,6 +799,157 @@ describe('Reader mount lifecycle and TOC accessibility', () => {
     expect(panel.querySelector('[data-toc-index="0"]')?.textContent?.trim()).toBe('Section 1');
     expect(panel.querySelector('[data-toc-index="1"]')?.textContent?.trim()).toBe('Chapter 2');
     expect(panel.querySelector('[data-toc-index="2"]')?.textContent?.trim()).toBe('Section 3');
+  });
+
+  it('forwards horizontal swipes on top and bottom reveal strips without opening chrome, preserves upward footer swipes, and guards open panels', async () => {
+    let capturedOnTap: ((zone: 'previous' | 'center' | 'next') => void) | undefined;
+    openSessionMock.mockImplementationOnce(
+      async (
+        _viewport: HTMLElement,
+        _cfi: string | null,
+        _xpath: string | null,
+        _pct: number | null,
+        _appearance: unknown,
+        _onLocation: unknown,
+        onTap: (zone: 'previous' | 'center' | 'next') => void,
+      ) => {
+        capturedOnTap = onTap;
+      },
+    );
+
+    mounted = mount(Reader, {
+      target,
+      props: {
+        bookUrl: 'blob:swipe-book',
+        bookId: 'book-4',
+        title: 'Swipe Book',
+        onBack: vi.fn(),
+        onRelocated: vi.fn(),
+      },
+    });
+    flushSync();
+
+    await vi.waitFor(() => {
+      expect(openSessionMock).toHaveBeenCalledOnce();
+    });
+
+    const dispatchPointer = (
+      element: Element,
+      type: string,
+      props: { pointerId: number; pointerType: string; clientX: number; clientY: number },
+    ) => {
+      const event = new MouseEvent(type, {
+        bubbles: true,
+        clientX: props.clientX,
+        clientY: props.clientY,
+      });
+      Object.assign(event, { pointerId: props.pointerId, pointerType: props.pointerType });
+      element.dispatchEvent(event);
+    };
+
+    // Horizontal touch swipe on .reader-top-reveal turns page and suppresses trailing click
+    const topReveal = target.querySelector<HTMLButtonElement>('.reader-top-reveal')!;
+    expect(topReveal).not.toBeNull();
+    dispatchPointer(topReveal, 'pointerdown', {
+      pointerId: 1,
+      pointerType: 'touch',
+      clientX: 240,
+      clientY: 20,
+    });
+    dispatchPointer(topReveal, 'pointermove', {
+      pointerId: 1,
+      pointerType: 'touch',
+      clientX: 180,
+      clientY: 24,
+    });
+    dispatchPointer(topReveal, 'pointerup', {
+      pointerId: 1,
+      pointerType: 'touch',
+      clientX: 180,
+      clientY: 24,
+    });
+    topReveal.click();
+    flushSync();
+
+    expect(nextSessionMock).toHaveBeenCalledOnce();
+    expect(target.querySelector('[data-controls]')).toBeNull();
+
+    // Horizontal touch swipe on .reader-bottom-reveal turns page, and upward swipe reveals footer
+    const bottomReveal = target.querySelector<HTMLElement>('.reader-bottom-reveal')!;
+    dispatchPointer(bottomReveal, 'pointerdown', {
+      pointerId: 2,
+      pointerType: 'touch',
+      clientX: 80,
+      clientY: 820,
+    });
+    dispatchPointer(bottomReveal, 'pointerup', {
+      pointerId: 2,
+      pointerType: 'touch',
+      clientX: 140,
+      clientY: 818,
+    });
+    expect(previousSessionMock).toHaveBeenCalledOnce();
+
+    expect(target.querySelector('footer.reader-bottom')).toBeNull();
+    dispatchPointer(bottomReveal, 'pointerdown', {
+      pointerId: 3,
+      pointerType: 'touch',
+      clientX: 180,
+      clientY: 830,
+    });
+    dispatchPointer(bottomReveal, 'pointermove', {
+      pointerId: 3,
+      pointerType: 'touch',
+      clientX: 182,
+      clientY: 790,
+    });
+    dispatchPointer(bottomReveal, 'pointerup', {
+      pointerId: 3,
+      pointerType: 'touch',
+      clientX: 182,
+      clientY: 790,
+    });
+    flushSync();
+    expect(target.querySelector('footer.reader-bottom')).not.toBeNull();
+
+    //RTL inversion on reveal strip and .tap-zones dir attribute
+    readingDirectionMock.mockReturnValue('rtl');
+    nextSessionMock.mockClear();
+    dispatchPointer(bottomReveal, 'pointerdown', {
+      pointerId: 4,
+      pointerType: 'touch',
+      clientX: 80,
+      clientY: 820,
+    });
+    dispatchPointer(bottomReveal, 'pointerup', {
+      pointerId: 4,
+      pointerType: 'touch',
+      clientX: 140,
+      clientY: 820,
+    });
+    expect(nextSessionMock).toHaveBeenCalledOnce();
+
+    // Ordinary click on .reader-top-reveal opens controls; opening a modal panel blocks onTap
+    topReveal.click();
+    flushSync();
+    expect(target.querySelector('[data-controls]')).not.toBeNull();
+
+    const textSettingsBtn = target.querySelector<HTMLButtonElement>(
+      '[aria-controls="reader-appearance"]',
+    )!;
+    textSettingsBtn.click();
+    flushSync();
+    expect(target.querySelector('#reader-appearance')).not.toBeNull();
+
+    nextSessionMock.mockClear();
+    previousSessionMock.mockClear();
+    capturedOnTap?.('next');
+    capturedOnTap?.('previous');
+    capturedOnTap?.('center');
+    flushSync();
+    expect(nextSessionMock).not.toHaveBeenCalled();
+    expect(previousSessionMock).not.toHaveBeenCalled();
+    expect(target.querySelector('[data-controls]')).not.toBeNull();
   });
 
   it('batches slider input via requestAnimationFrame and flushes combined state when toggling publisher formatting', async () => {
@@ -1658,5 +1836,140 @@ describe('Reader mount lifecycle and TOC accessibility', () => {
     expect(document.activeElement).toBe(
       emptyPassagesDialog.querySelector('[aria-label="Close highlights and notes"]'),
     );
+  });
+
+  it('applies reader color-scheme on .reader-shell independently of app mode across mixed-mode combinations', async () => {
+    document.documentElement.dataset.theme = 'fennec';
+    document.documentElement.dataset.mode = 'light';
+    document.documentElement.style.colorScheme = 'light';
+    getPreferencesMock.mockResolvedValue(
+      new Map([['appearance', serializeAppearance({ ...defaultAppearance, mode: 'dark' })]]),
+    );
+
+    try {
+      mounted = mount(Reader, {
+        target,
+        props: {
+          bookUrl: 'blob:test-book',
+          bookId: 'book-mixed',
+          title: 'Mixed Mode Book',
+          onBack: vi.fn(),
+          onRelocated: vi.fn(),
+        },
+      });
+      await settle();
+
+      getHandlers()?.onRelocated(
+        {
+          cfi: 'epubcfi(/6/2!/4/2/1:0)',
+          xpath: null,
+          href: 'ch1.xhtml',
+          percentage: 0.42,
+          spineIndex: 0,
+          pageIndex: 1,
+          pageCount: 5,
+        },
+        'restore',
+      );
+      await settle();
+
+      const shell = target.querySelector<HTMLElement>('main.reader-shell')!;
+      expect(document.documentElement.dataset.mode).toBe('light');
+      expect(shell.dataset.mode).toBe('dark');
+      expect(getComputedStyle(shell).colorScheme).toBe('dark');
+
+      const progressBar = shell.querySelector<HTMLElement>('.reader-progress[role="progressbar"]')!;
+      expect(getComputedStyle(progressBar).colorScheme).toBe('dark');
+      expect(progressBar.getAttribute('aria-valuenow')).toBe('42');
+      expect(progressBar.querySelector<HTMLElement>('.reader-progress-fill')?.style.width).toBe(
+        '42%',
+      );
+
+      // Reveal toolbar, move keyboard focus to Text button, and open Appearance panel
+      shell.querySelector<HTMLButtonElement>('.reader-top-reveal')!.click();
+      await settle();
+
+      const textBtn = shell.querySelector<HTMLButtonElement>(
+        '[aria-controls="reader-appearance"]',
+      )!;
+      expect(getComputedStyle(textBtn).colorScheme).toBe('dark');
+      textBtn.focus();
+      expect(document.activeElement).toBe(textBtn);
+
+      textBtn.click();
+      await settle();
+
+      const appearanceDialog = shell.querySelector<HTMLElement>('#reader-appearance')!;
+      expect(getComputedStyle(appearanceDialog).colorScheme).toBe('dark');
+      const darkBtn = Array.from(
+        appearanceDialog.querySelectorAll<HTMLButtonElement>('button'),
+      ).find((btn) => btn.textContent?.trim().toLowerCase() === 'dark')!;
+      const lightBtn = Array.from(
+        appearanceDialog.querySelectorAll<HTMLButtonElement>('button'),
+      ).find((btn) => btn.textContent?.trim().toLowerCase() === 'light')!;
+      expect(darkBtn.getAttribute('aria-pressed')).toBe('true');
+      expect(lightBtn.getAttribute('aria-pressed')).toBe('false');
+
+      // Inverse mixed-mode combination: dark app + light reader
+      document.documentElement.dataset.mode = 'dark';
+      document.documentElement.style.colorScheme = 'dark';
+      lightBtn.focus();
+      expect(document.activeElement).toBe(lightBtn);
+      lightBtn.click();
+      await settle();
+
+      expect(document.documentElement.dataset.mode).toBe('dark');
+      expect(shell.dataset.mode).toBe('light');
+      expect(getComputedStyle(shell).colorScheme).toBe('light');
+      expect(getComputedStyle(progressBar).colorScheme).toBe('light');
+      expect(getComputedStyle(textBtn).colorScheme).toBe('light');
+      expect(getComputedStyle(appearanceDialog).colorScheme).toBe('light');
+      expect(lightBtn.getAttribute('aria-pressed')).toBe('true');
+      expect(darkBtn.getAttribute('aria-pressed')).toBe('false');
+
+      // Toggle progress bar off and back on inside the mixed-mode appearance panel
+      const progressCheckbox = Array.from(
+        appearanceDialog.querySelectorAll<HTMLInputElement>('input.checkbox[type="checkbox"]'),
+      ).find((input) => input.closest('label')?.textContent?.toLowerCase().includes('progress'))!;
+      expect(getComputedStyle(progressCheckbox).colorScheme).toBe('light');
+      progressCheckbox.focus();
+      expect(document.activeElement).toBe(progressCheckbox);
+      progressCheckbox.checked = false;
+      progressCheckbox.dispatchEvent(new Event('change', { bubbles: true }));
+      await settle();
+      expect(shell.querySelector('.reader-progress[role="progressbar"]')).toBeNull();
+
+      progressCheckbox.checked = true;
+      progressCheckbox.dispatchEvent(new Event('change', { bubbles: true }));
+      await settle();
+      const restoredProgress = shell.querySelector<HTMLElement>(
+        '.reader-progress[role="progressbar"]',
+      )!;
+      expect(getComputedStyle(restoredProgress).colorScheme).toBe('light');
+      expect(
+        restoredProgress.querySelector<HTMLElement>('.reader-progress-fill')?.style.width,
+      ).toBe('42%');
+
+      // Keyboard Escape closes the panel and restores focus to the toolbar Text button
+      appearanceDialog.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }),
+      );
+      await settle();
+      expect(shell.querySelector('#reader-appearance')).toBeNull();
+      expect(document.activeElement).toBe(textBtn);
+
+      const progressRevealBtn = shell.querySelector<HTMLButtonElement>('.reader-progress-reveal')!;
+      expect(getComputedStyle(progressRevealBtn).colorScheme).toBe('light');
+      progressRevealBtn.focus();
+      progressRevealBtn.click();
+      await settle();
+      const bottomBar = shell.querySelector<HTMLElement>('footer.reader-bottom')!;
+      expect(getComputedStyle(bottomBar).colorScheme).toBe('light');
+      expect(progressRevealBtn.getAttribute('aria-pressed')).toBe('true');
+    } finally {
+      delete document.documentElement.dataset.theme;
+      delete document.documentElement.dataset.mode;
+      document.documentElement.style.removeProperty('color-scheme');
+    }
   });
 });
