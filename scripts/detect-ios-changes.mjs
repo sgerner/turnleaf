@@ -133,86 +133,59 @@ export function extractPackageJsonIosSnapshot(packageJson) {
   };
 }
 
-function collectLegacyLockDependencies(dependencies, prefix = '', target = {}) {
-  if (!dependencies || typeof dependencies !== 'object' || Array.isArray(dependencies)) {
-    return target;
-  }
-
-  for (const name of Object.keys(dependencies).sort()) {
-    const entry = dependencies[name];
-    const entryPath = prefix ? `${prefix}>${name}` : name;
-    if (isIosRelatedPackageName(name) && entry && typeof entry === 'object') {
-      target[entryPath] = {
-        version: entry.version ?? null,
-        resolved: entry.resolved ?? null,
-        integrity: entry.integrity ?? null,
-      };
-    }
-    if (entry && typeof entry === 'object' && entry.dependencies) {
-      collectLegacyLockDependencies(entry.dependencies, entryPath, target);
-    }
-  }
-
-  return target;
-}
-
 export function extractPackageLockIosSnapshot(packageLock) {
   if (!packageLock || typeof packageLock !== 'object' || Array.isArray(packageLock)) {
     throw new Error('Expected package-lock.json root to be a JSON object.');
   }
 
+  if (
+    !packageLock.packages ||
+    typeof packageLock.packages !== 'object' ||
+    Array.isArray(packageLock.packages)
+  ) {
+    throw new Error('Expected a modern package-lock.json packages map.');
+  }
+
   const rootPackages = {};
   const resolvedPackages = {};
 
-  if (
-    packageLock.packages &&
-    typeof packageLock.packages === 'object' &&
-    !Array.isArray(packageLock.packages)
-  ) {
-    const rootEntry = packageLock.packages[''];
-    if (rootEntry && typeof rootEntry === 'object' && !Array.isArray(rootEntry)) {
-      for (const section of DEPENDENCY_SECTIONS) {
-        const entries = rootEntry[section];
-        if (!entries || typeof entries !== 'object' || Array.isArray(entries)) {
-          continue;
-        }
-        for (const name of Object.keys(entries).sort()) {
-          if (isIosRelatedPackageName(name)) {
-            rootPackages[`${section}:${name}`] = entries[name];
-          }
-        }
-      }
-    }
-
-    for (const key of Object.keys(packageLock.packages).sort()) {
-      if (!key) continue;
-      const packageName = extractNodeModulesPackageName(key);
-      if (!isIosRelatedPackageName(packageName)) {
+  const rootEntry = packageLock.packages[''];
+  if (rootEntry && typeof rootEntry === 'object' && !Array.isArray(rootEntry)) {
+    for (const section of DEPENDENCY_SECTIONS) {
+      const entries = rootEntry[section];
+      if (!entries || typeof entries !== 'object' || Array.isArray(entries)) {
         continue;
       }
-      const info = packageLock.packages[key];
-      if (!info || typeof info !== 'object' || Array.isArray(info)) {
-        continue;
+      for (const name of Object.keys(entries).sort()) {
+        if (isIosRelatedPackageName(name)) {
+          rootPackages[`${section}:${name}`] = entries[name];
+        }
       }
-      resolvedPackages[key] = {
-        version: info.version ?? null,
-        resolved: info.resolved ?? null,
-        integrity: info.integrity ?? null,
-        link: info.link ?? false,
-      };
     }
   }
 
-  const legacyDependencies =
-    Object.keys(resolvedPackages).length === 0
-      ? collectLegacyLockDependencies(packageLock.dependencies)
-      : {};
+  for (const key of Object.keys(packageLock.packages).sort()) {
+    if (!key) continue;
+    const packageName = extractNodeModulesPackageName(key);
+    if (!isIosRelatedPackageName(packageName)) {
+      continue;
+    }
+    const info = packageLock.packages[key];
+    if (!info || typeof info !== 'object' || Array.isArray(info)) {
+      continue;
+    }
+    resolvedPackages[key] = {
+      version: info.version ?? null,
+      resolved: info.resolved ?? null,
+      integrity: info.integrity ?? null,
+      link: info.link ?? false,
+    };
+  }
 
   return {
     version: typeof packageLock.version === 'string' ? packageLock.version : null,
     rootPackages,
     resolvedPackages,
-    legacyDependencies,
   };
 }
 
