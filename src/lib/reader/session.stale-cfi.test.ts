@@ -256,6 +256,7 @@ describe('ReaderSession stale CFI and highlight recovery (real epubjs + marks-pa
       () => {},
       undefined,
       undefined,
+      undefined,
       (resolution) => resolutions.push(resolution),
     );
 
@@ -337,6 +338,7 @@ describe('ReaderSession stale CFI and highlight recovery (real epubjs + marks-pa
       defaultAppearance,
       () => {},
       () => {},
+      undefined,
       undefined,
       undefined,
       (resolution) => resolutions.push(resolution),
@@ -492,6 +494,7 @@ describe('ReaderSession stale CFI and highlight recovery (real epubjs + marks-pa
       () => {},
       undefined,
       undefined,
+      undefined,
       (resolution) => resolutions.push(resolution),
     );
     await flushEpubLocationReport();
@@ -563,6 +566,7 @@ describe('ReaderSession stale CFI and highlight recovery (real epubjs + marks-pa
       defaultAppearance,
       () => {},
       () => {},
+      undefined,
       undefined,
       undefined,
       (resolution) => resolutions.push(resolution),
@@ -643,6 +647,7 @@ describe('ReaderSession stale CFI and highlight recovery (real epubjs + marks-pa
       () => {},
       undefined,
       undefined,
+      undefined,
       (res) => resolutions.push(res),
     );
     await flushEpubLocationReport();
@@ -694,6 +699,7 @@ describe('ReaderSession stale CFI and highlight recovery (real epubjs + marks-pa
       defaultAppearance,
       () => {},
       () => {},
+      undefined,
       undefined,
       undefined,
       (res) => resolutions.push(res),
@@ -783,6 +789,7 @@ describe('ReaderSession stale CFI and highlight recovery (real epubjs + marks-pa
       () => {},
       undefined,
       undefined,
+      undefined,
       (res) => resolutions.push(res),
     );
     await session.display('chapter-1.xhtml');
@@ -843,6 +850,7 @@ describe('ReaderSession stale CFI and highlight recovery (real epubjs + marks-pa
       defaultAppearance,
       () => {},
       () => {},
+      undefined,
       undefined,
       undefined,
       (res) => resolutions.push(res),

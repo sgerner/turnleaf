@@ -2,12 +2,18 @@ import { describe, expect, it } from 'vitest';
 import {
   MAX_ANNOTATIONS,
   addAnnotation,
+  annotationChapters,
   annotationsMarkdown,
+  filterAnnotations,
+  formatAnnotationDate,
+  formatAnnotationPercentage,
   parseAnnotations,
   removeAnnotation,
   repairAnnotations,
   serializeAnnotations,
+  sortAnnotations,
   updateAnnotation,
+  type StoredAnnotation,
 } from './annotations';
 
 describe('reader annotations', () => {
@@ -292,5 +298,254 @@ describe('reader annotations', () => {
     const annotations = addAnnotation([], 'epubcfi(/6/2)', 'A quote', 'A note', '2026');
     expect(annotationsMarkdown('Book', annotations)).toContain('# Notes for Book');
     expect(annotationsMarkdown('Book', annotations)).toContain('> A quote');
+  });
+
+  it('preserves backward compatibility in parseAnnotations and stores location metadata in addAnnotation', () => {
+    const raw = JSON.stringify([
+      {
+        id: 'legacy-1',
+        cfi: 'epubcfi(/6/2!/4/2/1:0)',
+        excerpt: 'Legacy quote',
+        note: '',
+        createdAt: '2026-03-01T10:00:00.000Z',
+      },
+      {
+        id: 'meta-1',
+        cfi: 'epubcfi(/6/4!/4/2/1:0)',
+        excerpt: 'Chapter quote',
+        note: 'Margin note',
+        createdAt: '2026-03-02T10:00:00.000Z',
+        href: ' Text/ch2.xhtml ',
+        chapter: '  Chapter   2  ',
+        percentage: 1.4,
+      },
+      {
+        id: 'meta-invalid-optionals',
+        cfi: 'epubcfi(/6/6!/4/2/1:0)',
+        excerpt: 'Bad optionals still parse',
+        note: '',
+        createdAt: '2026-03-03T10:00:00.000Z',
+        href: 42,
+        chapter: '   ',
+        percentage: Number.NaN,
+      },
+    ]);
+
+    const parsed = parseAnnotations(raw);
+    expect(parsed).toEqual([
+      {
+        id: 'legacy-1',
+        cfi: 'epubcfi(/6/2!/4/2/1:0)',
+        excerpt: 'Legacy quote',
+        note: '',
+        createdAt: '2026-03-01T10:00:00.000Z',
+      },
+      {
+        id: 'meta-1',
+        cfi: 'epubcfi(/6/4!/4/2/1:0)',
+        excerpt: 'Chapter quote',
+        note: 'Margin note',
+        createdAt: '2026-03-02T10:00:00.000Z',
+        href: 'Text/ch2.xhtml',
+        chapter: 'Chapter 2',
+        percentage: 1,
+      },
+      {
+        id: 'meta-invalid-optionals',
+        cfi: 'epubcfi(/6/6!/4/2/1:0)',
+        excerpt: 'Bad optionals still parse',
+        note: '',
+        createdAt: '2026-03-03T10:00:00.000Z',
+      },
+    ]);
+
+    const withMetaOverload = addAnnotation(
+      [],
+      'epubcfi(/6/4!/4/2,/1:0,/1:12)',
+      'Saved passage',
+      'Initial note',
+      {
+        href: 'ch2.xhtml',
+        chapter: 'Chapter 2',
+        percentage: 0.376,
+        createdAt: '2026-03-10T08:30:00.000Z',
+      },
+    );
+    expect(withMetaOverload).toEqual([
+      {
+        id: '2026-03-10T08:30:00.000Z:epubcfi(/6/4!/4/2,/1:0,/1:12)',
+        cfi: 'epubcfi(/6/4!/4/2,/1:0,/1:12)',
+        excerpt: 'Saved passage',
+        note: 'Initial note',
+        createdAt: '2026-03-10T08:30:00.000Z',
+        href: 'ch2.xhtml',
+        chapter: 'Chapter 2',
+        percentage: 0.376,
+      },
+    ]);
+    expect(formatAnnotationPercentage(withMetaOverload[0]?.percentage)).toBe('38%');
+    expect(formatAnnotationPercentage(undefined)).toBe('');
+  });
+
+  it('sorts single and range CFIs in ascending reading order, toggles newest-first, and falls back safely on malformed CFIs', () => {
+    const unsorted: StoredAnnotation[] = [
+      {
+        id: 'ch3-late',
+        cfi: 'epubcfi(/6/6!/4/8/1:14)',
+        excerpt: 'Chapter 3 late',
+        note: '',
+        createdAt: '2026-04-01T08:00:00.000Z',
+      },
+      {
+        id: 'malformed-later',
+        cfi: 'epubcfi(/6/2!/abc/def)',
+        excerpt: 'Corrupted step CFI',
+        note: '',
+        createdAt: '2026-04-04T08:00:00.000Z',
+      },
+      {
+        id: 'ch1-range-late',
+        cfi: 'epubcfi(/6/2!/4/2,/1:20,/1:35)',
+        excerpt: 'Chapter 1 second offset',
+        note: '',
+        createdAt: '2026-04-05T08:00:00.000Z',
+      },
+      {
+        id: 'malformed-earlier',
+        cfi: 'not-a-valid-cfi',
+        excerpt: 'Non-CFI fallback',
+        note: '',
+        createdAt: '2026-04-02T08:00:00.000Z',
+      },
+      {
+        id: 'ch1-range-early',
+        cfi: 'epubcfi(/6/2!/4/2,/1:0,/1:15)',
+        excerpt: 'Chapter 1 opening range',
+        note: '',
+        createdAt: '2026-04-06T08:00:00.000Z',
+      },
+      {
+        id: 'ch2-mid',
+        cfi: 'epubcfi(/6/4[sec-2]!/4/2/1:0)',
+        excerpt: 'Chapter 2 start',
+        note: '',
+        createdAt: '2026-04-03T08:00:00.000Z',
+      },
+    ];
+
+    expect(sortAnnotations(unsorted, 'reading').map((item) => item.id)).toEqual([
+      'ch1-range-early',
+      'ch1-range-late',
+      'ch2-mid',
+      'ch3-late',
+      'malformed-earlier',
+      'malformed-later',
+    ]);
+
+    expect(sortAnnotations(unsorted, 'newest').map((item) => item.id)).toEqual([
+      'ch1-range-early',
+      'ch1-range-late',
+      'malformed-later',
+      'ch2-mid',
+      'malformed-earlier',
+      'ch3-late',
+    ]);
+  });
+
+  it('filters 200 annotations across query, chapter, and note presence and lists chapters in reading order', () => {
+    const items: StoredAnnotation[] = Array.from({ length: MAX_ANNOTATIONS }, (_, index) => {
+      const spineStep = ((MAX_ANNOTATIONS - index) % 4) * 2 + 2;
+      const chapter = `Chapter ${spineStep / 2}`;
+      return {
+        id: `id-${index}`,
+        cfi: `epubcfi(/6/${spineStep}!/4/${(index + 1) * 2}/1:0)`,
+        excerpt: index === 199 ? 'Unique aurora borealis passage' : `Excerpt ${index}`,
+        note: index % 3 === 0 ? `Thoughtful note ${index}` : '',
+        createdAt: new Date(Date.UTC(2026, 0, 1, 0, index)).toISOString(),
+        chapter,
+        href: `ch${spineStep / 2}.xhtml`,
+        percentage: index / MAX_ANNOTATIONS,
+      };
+    });
+
+    expect(annotationChapters(items)).toEqual(['Chapter 1', 'Chapter 2', 'Chapter 3', 'Chapter 4']);
+
+    expect(filterAnnotations(items, { query: 'AURORA BOREALIS' }).map((item) => item.id)).toEqual([
+      'id-199',
+    ]);
+
+    const ch2WithNotes = filterAnnotations(items, {
+      chapter: 'Chapter 2',
+      noteFilter: 'with-notes',
+    });
+    expect(ch2WithNotes.length).toBeGreaterThan(0);
+    expect(
+      ch2WithNotes.every((item) => item.chapter === 'Chapter 2' && item.note.trim().length > 0),
+    ).toBe(true);
+
+    const ch3WithoutNotes = filterAnnotations(items, {
+      chapter: 'Chapter 3',
+      noteFilter: 'without-notes',
+    });
+    expect(ch3WithoutNotes.length).toBeGreaterThan(0);
+    expect(
+      ch3WithoutNotes.every(
+        (item) => item.chapter === 'Chapter 3' && item.note.trim().length === 0,
+      ),
+    ).toBe(true);
+  });
+
+  it('groups Markdown exports by chapter in ascending reading order with readable progress and local date labels', () => {
+    const items: StoredAnnotation[] = [
+      {
+        id: 'late',
+        cfi: 'epubcfi(/6/6!/4/4/1:0)',
+        excerpt: 'Closing line\nacross two lines',
+        note: 'Final reflection',
+        createdAt: '2026-05-14T16:30:00.000Z',
+        chapter: 'Chapter 2: Dusk',
+        percentage: 0.824,
+      },
+      {
+        id: 'early-b',
+        cfi: 'epubcfi(/6/2!/4/6/1:0)',
+        excerpt: 'Second passage in chapter one',
+        note: '',
+        createdAt: '2026-05-12T09:15:00.000Z',
+        chapter: 'Chapter 1: Dawn',
+        percentage: 0.18,
+      },
+      {
+        id: 'early-a',
+        cfi: 'epubcfi(/6/2!/4/2/1:0)',
+        excerpt: 'First passage in chapter one',
+        note: 'Opening observation',
+        createdAt: '2026-05-15T11:00:00.000Z',
+        chapter: 'Chapter 1: Dawn',
+        percentage: 0.05,
+      },
+    ];
+
+    const expectedDateEarlyA = formatAnnotationDate('2026-05-15T11:00:00.000Z', 'en-US');
+    const markdown = annotationsMarkdown('The Lighthouse', items, {
+      locale: 'en-US',
+      defaultChapter: 'Highlights',
+    });
+
+    expect(markdown).toContain('# Notes for The Lighthouse');
+    expect(markdown).not.toMatch(/^## \d{4}-\d{2}-\d{2}/m);
+
+    const ch1Headings = markdown.match(/^## Chapter 1: Dawn$/gm) ?? [];
+    expect(ch1Headings).toHaveLength(1);
+    expect(markdown.indexOf('## Chapter 1: Dawn')).toBeLessThan(
+      markdown.indexOf('## Chapter 2: Dusk'),
+    );
+    expect(markdown.indexOf('> First passage in chapter one')).toBeLessThan(
+      markdown.indexOf('> Second passage in chapter one'),
+    );
+    expect(markdown).toContain(`*5% · ${expectedDateEarlyA}*`);
+    expect(markdown).toContain('*82% · ');
+    expect(markdown).toContain('> Closing line across two lines');
+    expect(markdown).toContain('Final reflection');
   });
 });
