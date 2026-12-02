@@ -13,6 +13,7 @@ import {
   columnsForWidth,
   GRID_ROW_GAP_PX,
   LIST_ROW_GAP_PX,
+  readTypographyMetrics,
   resultsContainerHeight,
   rowHeightFor,
 } from './library-virtualization';
@@ -28,6 +29,9 @@ const mockState = vi.hoisted(() => ({
   books: [] as BookRecord[],
   preferences: new Map<string, string>(),
   readerProps: null as {
+    initialCfi?: string | null;
+    initialXPath?: string | null;
+    initialPercentage?: number | null;
     onBack: () => void;
     onRelocated?: (location: ReaderLocation) => void;
     onSyncLatest?: (manual: boolean) => Promise<{
@@ -101,6 +105,9 @@ vi.mock('./Reader.svelte', () => ({
   default: function MockReader(
     anchor: Comment,
     props: {
+      initialCfi?: string | null;
+      initialXPath?: string | null;
+      initialPercentage?: number | null;
       onBack: () => void;
       onRelocated?: (location: ReaderLocation) => void;
       onSyncLatest?: (manual: boolean) => Promise<{
@@ -257,6 +264,16 @@ describe('columnsForWidth, rowHeightFor, and resultsContainerHeight', () => {
   it('normalizes non-finite or non-positive font sizes and text scaling', () => {
     expect(rowHeightFor(1024, 5, 'grid', 0, Number.NaN)).toBe(420);
     expect(rowHeightFor(1024, 1, 'list', -16, 0)).toBe(152);
+  });
+
+  it('reads root font size and --text-scaling from documentElement with safe defaults', () => {
+    document.documentElement.style.fontSize = '32px';
+    document.documentElement.style.setProperty('--text-scaling', '1.067');
+    expect(readTypographyMetrics()).toEqual({ rootFontPx: 32, textScaling: 1.067 });
+
+    document.documentElement.style.fontSize = '0px';
+    document.documentElement.style.setProperty('--text-scaling', '-2');
+    expect(readTypographyMetrics()).toEqual({ rootFontPx: 16, textScaling: 1 });
   });
 
   it('subtracts GRID_ROW_GAP_PX only in grid mode for resultsContainerHeight', () => {
@@ -438,7 +455,7 @@ describe('Library virtual DOM caching and containment', () => {
         onModeChange: vi.fn(),
         onApiKeyChange: vi.fn(),
         onServerDeleted: vi.fn(),
-        onChangeServerAddress: vi.fn(),
+        onServerChange: vi.fn(),
       },
     });
 
@@ -589,7 +606,7 @@ describe('Library virtual DOM caching and containment', () => {
           onModeChange: vi.fn(),
           onApiKeyChange: vi.fn(),
           onServerDeleted: vi.fn(),
-          onChangeServerAddress: vi.fn(),
+          onServerChange: vi.fn(),
         },
       });
 
@@ -682,7 +699,7 @@ describe('Library virtual DOM caching and containment', () => {
         onModeChange: vi.fn(),
         onApiKeyChange: vi.fn(),
         onServerDeleted: vi.fn(),
-        onChangeServerAddress: vi.fn(),
+        onServerChange: vi.fn(),
       },
     });
 
@@ -773,9 +790,17 @@ describe('Library virtual DOM caching and containment', () => {
     };
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
       const url = parseFetchUrl(input);
-      if (url.pathname === '/api/Image/series-cover') {
-        const seriesId = Number(url.searchParams.get('seriesId'));
-        requestedCoverSeries.push(seriesId);
+      if (
+        url.pathname === '/api/Image/chapter-cover' ||
+        url.pathname === '/api/Image/volume-cover' ||
+        url.pathname === '/api/Image/series-cover'
+      ) {
+        const coverId = Number(
+          url.searchParams.get('chapterId') ??
+            url.searchParams.get('volumeId') ??
+            url.searchParams.get('seriesId'),
+        );
+        requestedCoverSeries.push(coverId);
         if (stallQueuedCovers) {
           await new Promise<void>((resolve) => {
             stalledResolvers.push(resolve);
@@ -786,7 +811,7 @@ describe('Library virtual DOM caching and containment', () => {
           status: 200,
           type: 'basic',
           headers: new Headers({ 'Content-Type': 'image/png' }),
-          blob: async () => new Blob([`cover-${seriesId}`], { type: 'image/png' }),
+          blob: async () => new Blob([`cover-${coverId}`], { type: 'image/png' }),
           json: async () => ({}),
         } as unknown as Response;
       }
@@ -892,7 +917,7 @@ describe('Library virtual DOM caching and containment', () => {
         onModeChange: vi.fn(),
         onApiKeyChange: vi.fn(),
         onServerDeleted: vi.fn(),
-        onChangeServerAddress: vi.fn(),
+        onServerChange: vi.fn(),
       },
     });
 
@@ -1119,7 +1144,7 @@ describe('Library virtual DOM caching and containment', () => {
         onModeChange: vi.fn(),
         onApiKeyChange: vi.fn(),
         onServerDeleted: vi.fn(),
-        onChangeServerAddress: vi.fn(),
+        onServerChange: vi.fn(),
       },
     });
 
@@ -1244,5 +1269,204 @@ describe('Library virtual DOM caching and containment', () => {
     )!;
     expect(document.activeElement).toBe(neighborBtn);
     expect(focusSpy).toHaveBeenCalledWith({ preventScroll: true });
+  });
+
+  it('preserves newer relocation progress after an older save failure and drains held writes across immediate close/reopen', async () => {
+    const catalog = buildBooks(4).map((book, i) => ({
+      ...book,
+      pages: 100,
+      pagesRead: 20,
+      downloadStatus: 'available' as const,
+      downloadPath: `books/book-${String(i).padStart(4, '0')}.epub`,
+      fileSize: 2048,
+    }));
+    mockState.books = catalog;
+
+    const savedStates = new Map<string, DatabaseModule.StoredReadingState>();
+    vi.mocked(DatabaseModule.getReadingState).mockImplementation(
+      async (bookId: string) => savedStates.get(bookId) ?? null,
+    );
+
+    let rejectOlder60: ((reason?: unknown) => void) | null = null;
+    let resolveHeld75: (() => void) | null = null;
+    let held75Entered = false;
+
+    vi.mocked(DatabaseModule.saveLocalProgress).mockImplementation(
+      async (book, cfi, xpath, percentage) => {
+        if (book.id === 'book-0000' && percentage === 0.6) {
+          await new Promise<void>((_, reject) => {
+            rejectOlder60 = reject;
+          });
+          return;
+        }
+        if (book.id === 'book-0000' && percentage === 0.9) {
+          throw new Error('transient disk write error');
+        }
+        if (book.id === 'book-0001' && percentage === 0.75) {
+          held75Entered = true;
+          await new Promise<void>((resolve) => {
+            resolveHeld75 = resolve;
+          });
+        }
+        savedStates.set(book.id, {
+          cfi,
+          xpath,
+          percentage,
+          localUpdatedAt: '2026-06-01T00:00:00.000Z',
+          syncedLocalUpdatedAt: null,
+          serverUpdatedAt: null,
+          pendingSync: true,
+          syncRevision: 1,
+        });
+      },
+    );
+
+    const stage = document.createElement('div');
+    stage.className = 'app-stage';
+    Object.defineProperty(stage, 'clientWidth', { configurable: true, get: () => 800 });
+    Object.defineProperty(stage, 'clientHeight', { configurable: true, get: () => 600 });
+    document.body.append(stage);
+
+    mountedInstance = mount(Library, {
+      target: stage,
+      props: {
+        server,
+        apiKey: 'test-key',
+        theme: 'fennec',
+        mode: 'dark',
+        onThemeChange: vi.fn(),
+        onModeChange: vi.fn(),
+        onApiKeyChange: vi.fn(),
+        onServerDeleted: vi.fn(),
+        onServerChange: vi.fn(),
+      },
+    });
+
+    await vi.waitFor(() => {
+      expect(stage.querySelector('#library-results article')).not.toBeNull();
+    });
+    await flushFrames();
+
+    // Part 1: Older relocation failure after a newer relocation was emitted
+    stage.querySelector<HTMLButtonElement>('[data-book-index="0"] [data-book-open]')!.click();
+    await vi.waitFor(() => {
+      expect(stage.querySelector('[data-reader-back]')).not.toBeNull();
+    });
+
+    // Establish initial in-session progress at 40%
+    mockState.readerProps!.onRelocated!({
+      cfi: 'epubcfi(/6/2!/4/40)',
+      xpath: '//body/p[40]',
+      href: 'chapter-1.xhtml',
+      percentage: 0.4,
+      spineIndex: 39,
+      pageIndex: 39,
+      pageCount: 100,
+    });
+    await vi.waitFor(() => {
+      expect(savedStates.get('book-0000')?.percentage).toBe(0.4);
+    });
+
+    // Emit older relocation (60%, held in saveLocalProgress) followed immediately by newer relocation (85%)
+    mockState.readerProps!.onRelocated!({
+      cfi: 'epubcfi(/6/4!/4/60)',
+      xpath: '//body/p[60]',
+      href: 'chapter-2.xhtml',
+      percentage: 0.6,
+      spineIndex: 59,
+      pageIndex: 59,
+      pageCount: 100,
+    });
+    await vi.waitFor(() => {
+      expect(rejectOlder60).not.toBeNull();
+    });
+    mockState.readerProps!.onRelocated!({
+      cfi: 'epubcfi(/6/6!/4/85)',
+      xpath: '//body/p[85]',
+      href: 'chapter-3.xhtml',
+      percentage: 0.85,
+      spineIndex: 84,
+      pageIndex: 84,
+      pageCount: 100,
+    });
+
+    // Reject the older 60% write after 85% has already been queued; 85% must still persist and win
+    rejectOlder60!(new Error('older write rejected'));
+    await vi.waitFor(() => {
+      expect(savedStates.get('book-0000')?.percentage).toBe(0.85);
+    });
+
+    // Also verify a failing save (90%) does not roll back the previously committed 85% deferred entry
+    mockState.readerProps!.onRelocated!({
+      cfi: 'epubcfi(/6/8!/4/90)',
+      xpath: '//body/p[90]',
+      href: 'chapter-4.xhtml',
+      percentage: 0.9,
+      spineIndex: 89,
+      pageIndex: 89,
+      pageCount: 100,
+    });
+    await vi.waitFor(() => {
+      expect(DatabaseModule.saveLocalProgress).toHaveBeenCalledTimes(4);
+    });
+
+    stage.querySelector<HTMLButtonElement>('[data-reader-back]')!.click();
+    await vi.waitFor(() => {
+      expect(stage.querySelector('#library-results article')).not.toBeNull();
+    });
+    await flushFrames();
+
+    const book0Progress = stage.querySelector<HTMLElement>(
+      '[data-book-index="0"] [role="progressbar"]',
+    );
+    expect(book0Progress?.getAttribute('aria-valuenow')).toBe('85');
+
+    // Part 2: Immediate close/reopen with a held write
+    stage.querySelector<HTMLButtonElement>('[data-book-index="1"] [data-book-open]')!.click();
+    await vi.waitFor(() => {
+      expect(stage.querySelector('[data-reader-back]')).not.toBeNull();
+    });
+
+    mockState.readerProps!.onRelocated!({
+      cfi: 'epubcfi(/6/4!/4/75)',
+      xpath: '//body/p[75]',
+      href: 'chapter-4.xhtml',
+      percentage: 0.75,
+      spineIndex: 74,
+      pageIndex: 74,
+      pageCount: 100,
+    });
+    await vi.waitFor(() => {
+      expect(held75Entered).toBe(true);
+      expect(resolveHeld75).not.toBeNull();
+    });
+
+    // Trigger close while saveLocalProgress(75%) is still held
+    stage.querySelector<HTMLButtonElement>('[data-reader-back]')!.click();
+    await tick();
+    await Promise.resolve();
+
+    // Reader stays open waiting for the held save rather than clearing and exposing stale progress
+    expect(stage.querySelector('[data-reader-back]')).not.toBeNull();
+    expect(stage.querySelector('#library-results')).toBeNull();
+
+    // Release the held write, then immediately reopen as soon as the library card mounts
+    resolveHeld75!();
+    await vi.waitFor(() => {
+      expect(stage.querySelector('#library-results article')).not.toBeNull();
+    });
+    await flushFrames();
+
+    const book1Progress = stage.querySelector<HTMLElement>(
+      '[data-book-index="1"] [role="progressbar"]',
+    );
+    expect(book1Progress?.getAttribute('aria-valuenow')).toBe('75');
+
+    stage.querySelector<HTMLButtonElement>('[data-book-index="1"] [data-book-open]')!.click();
+    await vi.waitFor(() => {
+      expect(stage.querySelector('[data-reader-back]')).not.toBeNull();
+    });
+    expect(mockState.readerProps?.initialCfi).toBe('epubcfi(/6/4!/4/75)');
+    expect(mockState.readerProps?.initialPercentage).toBe(0.75);
   });
 });
