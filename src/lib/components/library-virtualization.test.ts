@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { mount, tick, unmount } from 'svelte';
+import { mount, onDestroy, tick, unmount } from 'svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { BookRecord, ServerConfig } from '../database/database';
 import {
@@ -13,13 +13,6 @@ import {
   resultsContainerHeight,
   rowHeightFor,
 } from './library-virtualization';
-
-vi.mock('svelte', async () => {
-  const { pathToFileURL } = await import('node:url');
-  const { resolve } = await import('node:path');
-  const clientEntry = pathToFileURL(resolve('node_modules/svelte/src/index-client.js')).href;
-  return import(/* @vite-ignore */ clientEntry) as Promise<Record<string, unknown>>;
-});
 
 const mockState = vi.hoisted(() => ({
   books: [] as BookRecord[],
@@ -74,11 +67,7 @@ vi.mock('./Reader.svelte', () => ({
     button.textContent = 'Close reader';
     button.addEventListener('click', () => props.onBack());
     anchor.before(button);
-    return {
-      $destroy() {
-        button.remove();
-      },
-    };
+    onDestroy(() => button.remove());
   },
 }));
 
@@ -696,6 +685,7 @@ describe('Library virtual DOM caching and containment', () => {
 
     host.querySelector<HTMLButtonElement>('[data-reader-back]')!.click();
     await vi.waitFor(() => {
+      expect(host.querySelector('[data-reader-back]')).toBeNull();
       expect(host.querySelector('#library-results article')).not.toBeNull();
     });
     await flushFrames();
