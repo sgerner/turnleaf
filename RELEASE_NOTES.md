@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- chore(deps): override transitive tar to 8.0.5 for npm audit
 - test(reader): mock jsdom-compatible Response for held SVG extraction
 - fix(reader): cancel in-flight SVG extraction on page turn and chapter unload
 - feat: contain inline tables and add reader image viewer
