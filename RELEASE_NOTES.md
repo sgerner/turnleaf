@@ -2,7 +2,6 @@
 
 ## Unreleased
 
-- chore(deps-dev): override @capacitor/cli tar to 8.0.5 for security audit
 - fix(reader): guard cross-instance native teardown state and startup ordering
 - fix(reader): track failed native feature teardown across reader instances
 - fix(reader): settle Queue.clear/stop promises and preserve pre-relocated targets
@@ -10,6 +9,7 @@
 - fix(reader): reconcile viewport/CFI reflow, wide-column prose sizing, resource caching, and reader lifecycle teardown
 - fix(reader): merge master and guard concurrent ReaderChrome resize races
 - fix: run reader chrome concurrently and reflow EPUB columns in place
+- chore(deps): update Capacitor CLI tar to 8.0.4
 - fix: keep diagnostics disclosure target mounted when collapsed
 - fix: expose diagnostics disclosure state and scope startup alerts
 - chore(release): v0.4.1
