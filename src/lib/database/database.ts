@@ -1206,16 +1206,18 @@ async function openNativeDatabase(openGeneration: number): Promise<SQLiteDBConne
 
     let db: SQLiteDBConnection | null = null;
     let reuseOpenConnection = false;
-    if (openConnection && !connection) {
+    if (openConnection && !connection && !corruptResetPending) {
       const staleOpen = openConnection;
       try {
-        if ((await staleOpen.isDBOpen()).result) {
+        const isStillOpen =
+          typeof staleOpen.isDBOpen === 'function' ? (await staleOpen.isDBOpen()).result : true;
+        if (isStillOpen) {
           db = staleOpen;
           reuseOpenConnection = true;
           retiredConnections.delete(staleOpen);
         }
       } catch (error) {
-        if (!isMissingSqliteConnectionError(error)) throw error;
+        if (!isMissingSqliteConnectionError(error) && !isClosedSqliteError(error)) throw error;
       }
       if (resetting || openGeneration !== databaseResetGeneration) return null;
       if (!db) {
@@ -1223,6 +1225,10 @@ async function openNativeDatabase(openGeneration: number): Promise<SQLiteDBConne
         await retryPendingStartupCleanupHandles(sqlite, openGeneration);
         if (resetting || openGeneration !== databaseResetGeneration) return null;
       }
+    } else if (openConnection && !connection && corruptResetPending) {
+      pendingStartupCleanupHandles.add(openConnection);
+      await retryPendingStartupCleanupHandles(sqlite, openGeneration);
+      if (resetting || openGeneration !== databaseResetGeneration) return null;
     }
 
     if (!db) {
@@ -1370,6 +1376,7 @@ export async function resetLocalDatabase(): Promise<void> {
         }
       }
 
+      pendingStartupCleanupHandles.add(db);
       const closeAttempts = forceDirectFileUnlink ? FILE_DELETE_MAX_ATTEMPTS : 1;
       await closeDatabaseHandleVerified(db, closeAttempts);
       if (forceDirectFileUnlink || status === 'closed') {

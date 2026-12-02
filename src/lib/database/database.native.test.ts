@@ -2771,7 +2771,7 @@ it('requires confirmed native close before direct corrupt-database unlink across
     let handleOpen = false;
     let registered = false;
     let inTransaction = platform === 'android';
-    let remainingCloseFailures = 5;
+    let remainingCloseFailures = 6;
     let remainingCloseConnFailures = 0;
 
     mocks.sqlite.createConnection.mockImplementation(async () => {
@@ -2830,6 +2830,10 @@ it('requires confirmed native close before direct corrupt-database unlink across
     if (platform === 'android') {
       expect(mocks.db.rollbackTransaction).toHaveBeenCalledOnce();
     }
+
+    // Calling openDatabase() while the corrupt handle remains unclosed must retry close verification rather than reusing it.
+    await expect(openDatabase()).rejects.toThrow('Failed in close');
+    expect(mocks.deleteFile).not.toHaveBeenCalled();
 
     // Even if close() resolves without throwing, isDBOpen() remaining true still blocks direct unlink.
     mocks.db.close.mockImplementationOnce(async () => undefined);
