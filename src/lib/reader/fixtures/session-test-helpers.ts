@@ -10,7 +10,9 @@ export interface MockSpineSection {
   href: string;
   index: number;
   document?: Document;
-  load?: () => Promise<void>;
+  contents?: Element;
+  load?: () => Promise<unknown>;
+  render?: () => Promise<string>;
   unload?: () => void;
   cfiFromRange?: (range: Range) => string;
 }

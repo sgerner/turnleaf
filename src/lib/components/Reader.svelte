@@ -12,7 +12,10 @@
   import { VolumeButtons } from '../native/volume-buttons';
   import { createReaderNativeFeatures } from '../native/reader-native-features';
   import {
+    clampPageMargin,
     defaultAppearance,
+    MAX_PAGE_MARGIN,
+    MIN_PAGE_MARGIN,
     parseAppearance,
     serializeAppearance,
     type Appearance,
@@ -21,6 +24,7 @@
   import {
     ReaderSession,
     resolveReaderKeyboardAction,
+    resolveReaderTapZone,
     resolveReaderSwipeAction,
     type ReaderIllustration,
     type ReaderLinkReturnTarget,
@@ -30,6 +34,7 @@
     type ReaderSearchProgress,
     type ReaderSearchStepOutcome,
     type ReaderSelection,
+    type ReaderTapZone,
     type TocItem,
   } from '../reader/session';
   import {
@@ -92,8 +97,10 @@
     TOC_ROW_HEIGHT_PX,
     TOC_VIRTUALIZATION_THRESHOLD,
     canonicalSectionHref,
+    decodeHrefFragment,
     getRenderedTocIndices,
     indexToc,
+    resolveActiveTocIndex,
     sectionLabelForHref,
     tocRowHeightFor,
     type IndexedTocNode,
@@ -112,6 +119,17 @@
     xpath: string | null;
     percentage: number | null;
     accept?: () => Promise<void>;
+  };
+
+  type TocSelectionOperation = {
+    session: ReaderSession;
+    dialogId: number;
+    requestId: number;
+    navigationAttempt: number;
+    href: string;
+    rowIndex: number;
+    hasFragment: boolean;
+    settled: boolean;
   };
 
   type ReaderConfirmation =
@@ -157,7 +175,9 @@
     registerBackHandler?: (handler: () => boolean) => () => void;
   } = $props();
 
+  let readerShell: HTMLElement;
   let viewport: HTMLDivElement;
+  let marginPointer: { id: number; x: number; y: number; dragged: boolean } | null = null;
   let readerToolbar = $state<HTMLElement | null>(null);
   let topRevealButton = $state<HTMLButtonElement | null>(null);
   let returnExcursionButton = $state<HTMLButtonElement | null>(null);
@@ -193,6 +213,14 @@
   let errorRestoreReturnControl = false;
   let toc = $state<TocItem[]>([]);
   let spineHrefs = $state<string[]>([]);
+  let selectedTocHref = $state<string | null>(null);
+  let selectedTocRowIndex = $state(-1);
+  let selectedTocCfi = $state<string | null>(null);
+  let tocDialogId = 0;
+  let tocFocusRequestId = 0;
+  let tocSelectionRequestId = 0;
+  let pendingTocSelection: TocSelectionOperation | null = null;
+  let awaitingPostDisplayRelocation = false;
   let tocRowHeight = $state(TOC_ROW_HEIGHT_PX);
   let tocTypographyDirty = true;
   let tocVirtualWindow = $state<VirtualWindow>(
@@ -217,6 +245,7 @@
   let selectedTextGroup = $state<HTMLElement | null>(null);
   let visiblePassages = $state<ReaderSelection[]>([]);
   let selectedPassageIndex = $state(0);
+  let selectedPassage = $state<ReaderSelection | null>(null);
   let annotationMessage = $state('');
   let editingAnnotationId = $state<string | null>(null);
   let annotationDraft = $state('');
@@ -260,7 +289,7 @@
   const annotationLimitText = () => t('reader.annotations.limitReached', { max: MAX_ANNOTATIONS });
 
   function hasSelectionDraft(): boolean {
-    return Boolean(selectedText && annotationDraft.trim());
+    return Boolean((selectedText ?? selectedPassage) && annotationDraft.trim());
   }
   let searchQuery = $state('');
   let searched = $state(false);
@@ -348,6 +377,10 @@
     document.title = `${title} · Turnleaf`;
     if (registerBackHandler) removeBackHandler = registerBackHandler(handleBackButton);
     window.addEventListener('keydown', handleKeyboardNavigation);
+    readerShell.addEventListener('pointerdown', trackMarginPointer);
+    readerShell.addEventListener('pointermove', trackMarginDrag);
+    readerShell.addEventListener('pointercancel', trackMarginDrag);
+    readerShell.addEventListener('click', handleMarginClick);
     const requestedBookId = bookId;
     const requestedKeys = readerPreferenceKeys(requestedBookId);
     const requestedReturnStackKey = returnStackPreferenceKey(requestedBookId);
@@ -390,6 +423,13 @@
     navigationGeneration += 1;
     const nextSession = new ReaderSession(bookUrl);
     session = nextSession;
+    spineHrefs = [];
+    selectedTocHref = null;
+    selectedTocRowIndex = -1;
+    selectedTocCfi = null;
+    tocSelectionRequestId += 1;
+    pendingTocSelection = null;
+    awaitingPostDisplayRelocation = false;
     nextSession.updateHighlights(annotations);
     pendingReturn = null;
     staySupersededReturn = false;
@@ -406,12 +446,48 @@
       (next, origin, returnTarget) => {
         if (destroyed || session !== nextSession) return;
         const previous = location;
-        if (
-          previous?.cfi !== next.cfi &&
-          !hasSelectionDraft() &&
-          !(origin === 'restore' && annotationsVisible)
+        if (previous?.cfi !== next.cfi && !(origin === 'restore' && annotationsVisible)) {
+          if (!hasSelectionDraft()) {
+            selectedText = null;
+            selectedPassage = null;
+          } else if (!selectedText && selectedPassage) {
+            selectedText = selectedPassage;
+            selectedPassage = null;
+          }
+        }
+        const isDirectNavigation = origin === 'page' || origin === 'jump' || origin === 'return';
+        const activePendingToc =
+          isDirectNavigation &&
+          pendingTocSelection &&
+          ownsTocSelection(pendingTocSelection) &&
+          matchesPendingTocSection(pendingTocSelection.href, next.href)
+            ? pendingTocSelection
+            : null;
+        if (activePendingToc) {
+          if (activePendingToc.hasFragment) {
+            selectedTocHref = activePendingToc.href;
+            selectedTocRowIndex = activePendingToc.rowIndex;
+            selectedTocCfi = next.cfi;
+          } else {
+            selectedTocHref = null;
+            selectedTocRowIndex = -1;
+            selectedTocCfi = null;
+          }
+          activePendingToc.settled = true;
+          awaitingPostDisplayRelocation = false;
+        } else if (
+          isDirectNavigation &&
+          awaitingPostDisplayRelocation &&
+          selectedTocHref !== null &&
+          canonicalSectionHref(next.href) === canonicalSectionHref(selectedTocHref)
         ) {
-          selectedText = null;
+          selectedTocCfi = next.cfi;
+          awaitingPostDisplayRelocation = false;
+        } else if (selectedTocHref !== null && next.cfi !== selectedTocCfi) {
+          selectedTocHref = null;
+          selectedTocRowIndex = -1;
+          selectedTocCfi = null;
+          awaitingPostDisplayRelocation = false;
         }
         location = next;
         readingDirection = nextSession.readingDirection?.() ?? 'ltr';
@@ -517,13 +593,7 @@
           recordHistoryLocation(next);
         }
       },
-      (zone) => {
-        if (destroyed || hasOpenReaderPanel()) return;
-        if (zone === 'center') {
-          if (controlsVisible) controlsVisible = false;
-          else showControls();
-        } else void turn(zone);
-      },
+      handleReaderTap,
       (selection) => {
         if (destroyed) return;
         if (selection) {
@@ -611,9 +681,7 @@
   $effect(() => {
     const nextBookId = bookId;
     if (nextBookId === activeBookId) return;
-    const previousBookId = activeBookId;
     activeBookId = nextBookId;
-    rekeyPendingReaderPreferences(previousBookId, nextBookId);
     void syncReaderPreferencesForBook(nextBookId);
   });
 
@@ -701,9 +769,14 @@
     removeBackHandler?.();
     removeBackHandler = null;
     window.removeEventListener('keydown', handleKeyboardNavigation);
+    readerShell?.removeEventListener('pointerdown', trackMarginPointer);
+    readerShell?.removeEventListener('pointermove', trackMarginDrag);
+    readerShell?.removeEventListener('pointercancel', trackMarginDrag);
+    readerShell?.removeEventListener('click', handleMarginClick);
     document.title = previousDocumentTitle;
     if (hideTimer !== null) window.clearTimeout(hideTimer);
     if (tocVirtualizationFrame !== null) window.cancelAnimationFrame(tocVirtualizationFrame);
+    pendingTocSelection = null;
     flushPendingPreferences();
     searchController?.abort();
     revokeIllustrationUrl(activeIllustration);
@@ -880,16 +953,57 @@
     if (controlsVisible && !hasOpenReaderPanel()) scheduleChromeHide();
   }
 
+  function resetTocDialogState(): void {
+    tocDialogId += 1;
+    tocFocusRequestId += 1;
+    tocSelectionRequestId += 1;
+    pendingTocSelection = null;
+    tocVisible = false;
+    tocOpener = null;
+    focusedTocIndex = -1;
+    if (tocVirtualizationFrame !== null) {
+      window.cancelAnimationFrame(tocVirtualizationFrame);
+      tocVirtualizationFrame = null;
+    }
+  }
+
+  function isActiveTocDialog(dialogId: number): boolean {
+    return !destroyed && tocVisible && tocDialogId === dialogId;
+  }
+
+  function isTopTocDialog(dialogId: number): boolean {
+    return isActiveTocDialog(dialogId) && !hasTopLevelAlert();
+  }
+
+  function ownsTocSelection(operation: TocSelectionOperation): boolean {
+    return (
+      isTopTocDialog(operation.dialogId) &&
+      isCurrentNavigationAttempt(operation.session, operation.navigationAttempt) &&
+      tocSelectionRequestId === operation.requestId &&
+      pendingTocSelection === operation
+    );
+  }
+
+  function matchesPendingTocSection(pendingHref: string, relocatedHref: string): boolean {
+    const pendingSection = canonicalSectionHref(pendingHref);
+    const relocatedSection = canonicalSectionHref(relocatedHref);
+    if (!pendingSection || !relocatedSection) return true;
+    return (
+      pendingSection === relocatedSection ||
+      relocatedSection.endsWith(`/${pendingSection}`) ||
+      pendingSection.endsWith(`/${relocatedSection}`)
+    );
+  }
+
   function openSettings(): void {
     pauseChromeHide();
     settingsOpener = activeElement();
+    resetTocDialogState();
     settingsVisible = true;
-    tocVisible = false;
     bookmarksVisible = false;
     if (annotationsVisible) annotationsPanelGeneration += 1;
     annotationsVisible = false;
     searchVisible = false;
-    tocOpener = null;
     bookmarksOpener = null;
     annotationsOpener = null;
     searchOpener = null;
@@ -908,8 +1022,9 @@
   function openToc(): void {
     flushPendingAppearance();
     pauseChromeHide();
-    tocOpener = activeElement();
-    tocFocusRequest += 1;
+    const opener = activeElement();
+    resetTocDialogState();
+    tocOpener = opener;
     tocVisible = true;
     settingsVisible = false;
     bookmarksVisible = false;
@@ -920,20 +1035,13 @@
     bookmarksOpener = null;
     annotationsOpener = null;
     searchOpener = null;
-    focusedTocIndex = -1;
     tocTypographyDirty = true;
-    void initializeTocDialog();
+    void initializeTocDialog(tocDialogId, tocFocusRequestId);
   }
 
   function closeToc(): void {
-    tocVisible = false;
-    focusedTocIndex = -1;
-    if (tocVirtualizationFrame !== null) {
-      window.cancelAnimationFrame(tocVirtualizationFrame);
-      tocVirtualizationFrame = null;
-    }
     const opener = tocOpener;
-    tocOpener = null;
+    resetTocDialogState();
     restoreModalFocus(opener);
     resumeChromeHide();
   }
@@ -942,15 +1050,14 @@
     flushPendingAppearance();
     pauseChromeHide();
     bookmarksOpener = activeElement();
+    resetTocDialogState();
     bookmarkMessage = '';
     bookmarksVisible = true;
     settingsVisible = false;
-    tocVisible = false;
     if (annotationsVisible) annotationsPanelGeneration += 1;
     annotationsVisible = false;
     searchVisible = false;
     settingsOpener = null;
-    tocOpener = null;
     annotationsOpener = null;
     searchOpener = null;
     focusModal(() => bookmarksPanel);
@@ -968,8 +1075,40 @@
   }
 
   function refreshVisiblePassages(): void {
-    visiblePassages = session?.getVisiblePassages() ?? [];
-    selectedPassageIndex = 0;
+    const nextPassages = session?.getVisiblePassages() ?? [];
+    visiblePassages = nextPassages;
+    if (nextPassages.length === 0) {
+      selectedPassageIndex = 0;
+      if (!hasSelectionDraft()) {
+        selectedPassage = null;
+      } else if (!selectedText && selectedPassage) {
+        selectedText = selectedPassage;
+        selectedPassage = null;
+      }
+      return;
+    }
+    const target = selectedPassage;
+    const exactIndex = target
+      ? nextPassages.findIndex(
+          (passage) => passage.cfi === target.cfi && passage.text === target.text,
+        )
+      : -1;
+    const resolvedIndex =
+      exactIndex >= 0
+        ? exactIndex
+        : target
+          ? nextPassages.findIndex((passage) => passage.cfi === target.cfi)
+          : -1;
+    if (resolvedIndex >= 0) {
+      selectedPassageIndex = resolvedIndex;
+      selectedPassage = nextPassages[resolvedIndex] ?? null;
+    } else {
+      if (!selectedText && target && annotationDraft.trim()) {
+        selectedText = target;
+      }
+      selectedPassageIndex = 0;
+      selectedPassage = nextPassages[0] ?? null;
+    }
   }
 
   function clipPassageOptionLabel(text: string, index: number): string {
@@ -988,14 +1127,13 @@
     annotationsOpener = activeElement();
     refreshVisiblePassages();
     annotationMessage = '';
+    resetTocDialogState();
     annotationsPanelGeneration += 1;
     annotationsVisible = true;
     settingsVisible = false;
-    tocVisible = false;
     bookmarksVisible = false;
     searchVisible = false;
     settingsOpener = null;
-    tocOpener = null;
     bookmarksOpener = null;
     searchOpener = null;
     searchController?.abort();
@@ -1016,6 +1154,7 @@
     annotationsVisible = false;
     if (!hasSelectionDraft()) {
       selectedText = null;
+      selectedPassage = null;
       annotationDraft = '';
     }
     visiblePassages = [];
@@ -1044,14 +1183,13 @@
     if (!searchQuery.trim() && activeSearchQuery) {
       searchQuery = activeSearchQuery;
     }
+    resetTocDialogState();
     searchVisible = true;
     settingsVisible = false;
-    tocVisible = false;
     bookmarksVisible = false;
     if (annotationsVisible) annotationsPanelGeneration += 1;
     annotationsVisible = false;
     settingsOpener = null;
-    tocOpener = null;
     bookmarksOpener = null;
     annotationsOpener = null;
     searchError = '';
@@ -1073,18 +1211,12 @@
   function closeOpenSubpanels(): void {
     flushPendingAppearance();
     settingsVisible = false;
-    tocVisible = false;
-    focusedTocIndex = -1;
-    if (tocVirtualizationFrame !== null) {
-      window.cancelAnimationFrame(tocVirtualizationFrame);
-      tocVirtualizationFrame = null;
-    }
+    resetTocDialogState();
     bookmarksVisible = false;
     if (annotationsVisible) annotationsPanelGeneration += 1;
     annotationsVisible = false;
     searchVisible = false;
     settingsOpener = null;
-    tocOpener = null;
     bookmarksOpener = null;
     annotationsOpener = null;
     searchOpener = null;
@@ -1160,10 +1292,30 @@
   const renderedTocIndices = $derived(
     tocVirtualized ? getRenderedTocIndices(tocRows.length, tocVirtualWindow, focusedTocIndex) : [],
   );
-  const activeSectionHref = $derived(location ? canonicalSectionHref(location.href) : '');
+  const activeTocIndex = $derived.by(() => {
+    if (!location) return -1;
+    if (
+      selectedTocRowIndex >= 0 &&
+      selectedTocRowIndex < tocRows.length &&
+      selectedTocCfi !== null &&
+      location.cfi === selectedTocCfi
+    ) {
+      return selectedTocRowIndex;
+    }
+    return resolveActiveTocIndex(tocIndex, {
+      href:
+        selectedTocHref !== null && location.cfi === selectedTocCfi
+          ? selectedTocHref
+          : location.href,
+      spineIndex: location.spineIndex,
+      passedAnchors: location.passedAnchors,
+      spineHrefs,
+    });
+  });
   const activeSectionLabel = $derived(
     location
-      ? sectionLabelForHref(tocIndex.labels, location.href, location.spineIndex)
+      ? tocRows[activeTocIndex]?.label.trim() ||
+          sectionLabelForHref(tocIndex.labels, location.href, location.spineIndex, spineHrefs)
       : t('reader.openingBook'),
   );
 
@@ -1202,13 +1354,24 @@
     }
   }
 
-  function updateTocVirtualWindow(): void {
+  function updateTocVirtualWindow(explicitFocusedIndex?: number): void {
     if (destroyed || !tocVirtualized || !tocScrollContainer) return;
     if (tocTypographyDirty) refreshTocRowHeight(true);
-    const activeControl = document.activeElement?.closest<HTMLElement>('[data-toc-index]');
-    const activeIdx = activeControl ? Number(activeControl.dataset.tocIndex) : -1;
-    focusedTocIndex =
-      Number.isInteger(activeIdx) && activeIdx >= 0 && activeIdx < tocRows.length ? activeIdx : -1;
+    if (explicitFocusedIndex !== undefined) {
+      focusedTocIndex =
+        Number.isInteger(explicitFocusedIndex) &&
+        explicitFocusedIndex >= 0 &&
+        explicitFocusedIndex < tocRows.length
+          ? explicitFocusedIndex
+          : -1;
+    } else {
+      const activeControl = document.activeElement?.closest<HTMLElement>('[data-toc-index]');
+      const activeIdx = activeControl ? Number(activeControl.dataset.tocIndex) : -1;
+      focusedTocIndex =
+        Number.isInteger(activeIdx) && activeIdx >= 0 && activeIdx < tocRows.length
+          ? activeIdx
+          : -1;
+    }
     tocVirtualWindow = calculateVirtualWindow(
       tocRows.length,
       1,
@@ -1235,44 +1398,67 @@
     });
   }
 
-  async function initializeTocDialog(): Promise<void> {
-    const request = tocFocusRequest;
+  async function initializeTocDialog(
+    dialogId = tocDialogId,
+    focusRequestId = tocFocusRequestId,
+  ): Promise<void> {
     await tick();
     if (
-      destroyed ||
-      request !== tocFocusRequest ||
+      !isActiveTocDialog(dialogId) ||
+      tocFocusRequestId !== focusRequestId ||
       !tocPanel ||
       activeReaderModal()?.panel !== tocPanel
-    )
+    ) {
       return;
+    }
     const container = tocScrollContainer;
     if (container) {
       if (tocVirtualized) {
         refreshTocRowHeight(false);
-        const activeIndex = activeSectionHref
-          ? (tocIndex.firstRowBySectionHref.get(activeSectionHref) ?? -1)
-          : -1;
         const viewportHeight = tocViewportHeight(container);
         const centerOffset = Math.max(0, Math.floor((viewportHeight - tocRowHeight) / 2));
         container.scrollTop =
-          activeIndex >= 0
-            ? clampTocScrollTop(activeIndex * tocRowHeight - centerOffset, viewportHeight)
+          activeTocIndex >= 0
+            ? clampTocScrollTop(activeTocIndex * tocRowHeight - centerOffset, viewportHeight)
             : 0;
-        updateTocVirtualWindow();
+        updateTocVirtualWindow(activeTocIndex);
         await tick();
-      } else if (activeSectionHref) {
+      } else if (activeTocIndex >= 0) {
+        const viewportHeight = tocViewportHeight(container, TOC_ROW_HEIGHT_PX);
         const currentItem = container.querySelector<HTMLElement>('[aria-current="location"]');
-        currentItem?.scrollIntoView?.({ block: 'nearest' });
+        const itemHeight =
+          currentItem && currentItem.offsetHeight > 0
+            ? currentItem.offsetHeight
+            : TOC_ROW_HEIGHT_PX;
+        const itemTop =
+          currentItem && currentItem.offsetTop > 0
+            ? currentItem.offsetTop
+            : activeTocIndex * TOC_ROW_HEIGHT_PX;
+        const centerOffset = Math.max(0, Math.floor((viewportHeight - itemHeight) / 2));
+        const maxScrollTop =
+          container.scrollHeight > viewportHeight
+            ? container.scrollHeight - viewportHeight
+            : Math.max(0, tocRows.length * TOC_ROW_HEIGHT_PX - viewportHeight);
+        container.scrollTop = Math.min(maxScrollTop, Math.max(0, itemTop - centerOffset));
+        currentItem?.scrollIntoView?.({ block: 'center' });
+      } else {
+        container.scrollTop = 0;
       }
     }
     if (
-      destroyed ||
-      request !== tocFocusRequest ||
+      !isTopTocDialog(dialogId) ||
+      tocFocusRequestId !== focusRequestId ||
       !tocPanel ||
       activeReaderModal()?.panel !== tocPanel
-    )
+    ) {
       return;
-    focusFirstElement(tocPanel);
+    }
+    const currentItem = container?.querySelector<HTMLElement>('[aria-current="location"]') ?? null;
+    if (currentItem) {
+      currentItem.focus({ preventScroll: true });
+    } else {
+      focusFirstElement(tocPanel);
+    }
   }
 
   function handleTocFocusIn(event: FocusEvent): void {
@@ -1280,7 +1466,6 @@
     const control = (event.target as Element | null)?.closest<HTMLElement>('[data-toc-index]');
     const index = control ? Number(control.dataset.tocIndex) : -1;
     if (!Number.isInteger(index) || index < 0 || index >= tocRows.length) return;
-    focusedTocIndex = index;
     const viewportHeight = tocViewportHeight(tocScrollContainer);
     const rowTop = index * tocRowHeight;
     const rowBottom = rowTop + tocRowHeight;
@@ -1289,16 +1474,17 @@
     } else if (rowBottom > tocScrollContainer.scrollTop + viewportHeight) {
       tocScrollContainer.scrollTop = clampTocScrollTop(rowBottom - viewportHeight, viewportHeight);
     }
-    updateTocVirtualWindow();
+    updateTocVirtualWindow(index);
   }
 
-  let tocFocusRequest = 0;
-
-  async function scrollToTocRow(index: number): Promise<void> {
+  async function focusTocRow(index: number): Promise<void> {
+    const dialogId = tocDialogId;
     const container = tocScrollContainer;
     const panel = tocPanel;
-    if (!container || !panel || activeReaderModal()?.panel !== panel) return;
-    const request = ++tocFocusRequest;
+    if (!container || !panel || !isTopTocDialog(dialogId) || activeReaderModal()?.panel !== panel) {
+      return;
+    }
+    const requestId = ++tocFocusRequestId;
     const viewportHeight = tocViewportHeight(container);
     const rowTop = index * tocRowHeight;
     const rowBottom = rowTop + tocRowHeight;
@@ -1307,16 +1493,16 @@
     } else if (rowBottom > container.scrollTop + viewportHeight) {
       container.scrollTop = clampTocScrollTop(rowBottom - viewportHeight, viewportHeight);
     }
-    focusedTocIndex = index;
-    updateTocVirtualWindow();
+    updateTocVirtualWindow(index);
     await tick();
     if (
-      destroyed ||
-      request !== tocFocusRequest ||
+      !isTopTocDialog(dialogId) ||
+      tocFocusRequestId !== requestId ||
       tocScrollContainer !== container ||
       activeReaderModal()?.panel !== panel
-    )
+    ) {
       return;
+    }
     container.querySelector<HTMLButtonElement>(`[data-toc-index="${index}"]`)?.focus();
   }
 
@@ -1324,11 +1510,8 @@
     if (tocRows.length === 0) return -1;
     const viewportHeight = tocViewportHeight(container);
     const scrollTop = container.scrollTop;
-    const activeIndex = activeSectionHref
-      ? (tocIndex.firstRowBySectionHref.get(activeSectionHref) ?? -1)
-      : -1;
-    if (activeIndex >= 0) {
-      const activeTop = activeIndex * tocRowHeight;
+    if (activeTocIndex >= 0) {
+      const activeTop = activeTocIndex * tocRowHeight;
       const activeBottom = activeTop + tocRowHeight;
       const fullyVisible = activeTop >= scrollTop && activeBottom <= scrollTop + viewportHeight;
       const intersectsCompactViewport =
@@ -1336,7 +1519,7 @@
         activeBottom > scrollTop &&
         activeTop < scrollTop + viewportHeight;
       if (fullyVisible || intersectsCompactViewport) {
-        return activeIndex;
+        return activeTocIndex;
       }
     }
     const firstFullyVisible = Math.min(
@@ -1356,7 +1539,8 @@
       !tocVirtualized ||
       tocRows.length === 0 ||
       !tocPanel ||
-      !tocScrollContainer
+      !tocScrollContainer ||
+      !isTopTocDialog(tocDialogId)
     ) {
       return;
     }
@@ -1372,11 +1556,99 @@
       ? tocRows.length - 1
       : firstTargetTocIndex(tocScrollContainer);
     if (targetIndex < 0) return;
-    void scrollToTocRow(targetIndex);
+    void focusTocRow(targetIndex);
+  }
+
+  async function selectTocItem(
+    href: string,
+    rowIndex: number,
+    triggerElement: HTMLElement | null = null,
+  ): Promise<void> {
+    const activeSession = session;
+    if (!activeSession || !tocVisible || hasTopLevelAlert()) return;
+    flushPendingAppearance();
+    const opener = triggerElement ?? activeElement();
+    tocFocusRequestId += 1;
+    tocSelectionRequestId += 1;
+    const operation: TocSelectionOperation = {
+      session: activeSession,
+      dialogId: tocDialogId,
+      requestId: tocSelectionRequestId,
+      navigationAttempt: ++navigationGeneration,
+      href,
+      rowIndex,
+      hasFragment: Boolean(decodeHrefFragment(href)),
+      settled: false,
+    };
+    pendingTocSelection = operation;
+    awaitingPostDisplayRelocation = false;
+    try {
+      await activeSession.display(href);
+      if (activeSession.wasLastDisplayAborted?.()) return;
+      if (ownsTocSelection(operation)) {
+        if (operation.hasFragment) {
+          if (!operation.settled) {
+            selectedTocHref = href;
+            selectedTocRowIndex = rowIndex;
+            selectedTocCfi = location?.cfi ?? null;
+            awaitingPostDisplayRelocation = true;
+          }
+        } else {
+          selectedTocHref = null;
+          selectedTocRowIndex = -1;
+          selectedTocCfi = null;
+          awaitingPostDisplayRelocation = false;
+        }
+        closeToc();
+        showControls();
+      } else if (
+        session === activeSession &&
+        isTopTocDialog(operation.dialogId) &&
+        tocSelectionRequestId === operation.requestId &&
+        pendingTocSelection === operation
+      ) {
+        closeToc();
+      }
+    } catch (cause) {
+      if (!ownsTocSelection(operation) || activeSession.wasLastDisplayAborted?.()) return;
+      if (operation.settled) {
+        selectedTocHref = null;
+        selectedTocRowIndex = -1;
+        selectedTocCfi = null;
+      }
+      awaitingPostDisplayRelocation = false;
+      tocSelectionRequestId += 1;
+      pendingTocSelection = null;
+      const liveRowButton =
+        rowIndex >= 0
+          ? (tocScrollContainer?.querySelector<HTMLElement>(`[data-toc-index="${rowIndex}"]`) ??
+            null)
+          : null;
+      const errorReturnTarget =
+        opener && opener.isConnected && tocPanel?.contains(opener)
+          ? opener
+          : (liveRowButton ?? opener);
+      openReaderError(
+        cause instanceof Error && cause.message
+          ? cause.message
+          : t('reader.error.pageDisplayFailed'),
+        errorReturnTarget,
+      );
+    } finally {
+      if (pendingTocSelection === operation) {
+        pendingTocSelection = null;
+      }
+    }
   }
 
   async function continueTocTabbing(event: KeyboardEvent, index: number): Promise<void> {
-    if (event.key !== 'Tab' || event.defaultPrevented || !tocVirtualized || !tocScrollContainer) {
+    if (
+      event.key !== 'Tab' ||
+      event.defaultPrevented ||
+      !tocVirtualized ||
+      !tocScrollContainer ||
+      !isTopTocDialog(tocDialogId)
+    ) {
       return;
     }
     const nextIndex = index + (event.shiftKey ? -1 : 1);
@@ -1389,7 +1661,7 @@
     if (tocScrollContainer.querySelector(`[data-toc-index="${nextIndex}"]`)) return;
 
     event.preventDefault();
-    await scrollToTocRow(nextIndex);
+    await focusTocRow(nextIndex);
   }
 
   async function handleTocItemKeydown(event: KeyboardEvent, index: number): Promise<void> {
@@ -1398,7 +1670,14 @@
       await continueTocTabbing(event, index);
       return;
     }
-    if (!tocVirtualized || !tocScrollContainer || event.altKey || event.ctrlKey || event.metaKey) {
+    if (
+      !tocVirtualized ||
+      !tocScrollContainer ||
+      !isTopTocDialog(tocDialogId) ||
+      event.altKey ||
+      event.ctrlKey ||
+      event.metaKey
+    ) {
       return;
     }
     let targetIndex: number;
@@ -1415,11 +1694,11 @@
     }
     event.preventDefault();
     if (targetIndex === index) return;
-    await scrollToTocRow(targetIndex);
+    await focusTocRow(targetIndex);
   }
 
   function searchResultSectionLabel(result: ReaderSearchResult): string {
-    return sectionLabelForHref(tocIndex.labels, result.href, result.spineIndex);
+    return sectionLabelForHref(tocIndex.labels, result.href, result.spineIndex, spineHrefs);
   }
 
   function updateDocumentTitle(): void {
@@ -1455,8 +1734,12 @@
   }
 
   function updateAppearance(patch: Partial<Appearance>, deferSessionUpdate = false): void {
-    appearance = { ...appearance, ...patch };
-    if (deferSessionUpdate) {
+    appearance = {
+      ...appearance,
+      ...patch,
+      margin: patch.margin === undefined ? appearance.margin : clampPageMargin(patch.margin),
+    };
+    if (deferSessionUpdate && typeof window.requestAnimationFrame === 'function') {
       if (appearanceFrame === null) {
         appearanceFrame = window.requestAnimationFrame(() => {
           appearanceFrame = null;
@@ -1494,34 +1777,6 @@
       href: next.href,
       percentage: next.percentage,
     };
-  }
-
-  const pendingPreferences = new SvelteMap<string, string>();
-  let preferenceWrite = Promise.resolve();
-
-  function rekeyPendingReaderPreferences(fromBookId: string, toBookId: string): void {
-    if (fromBookId === toBookId) return;
-    let moved = false;
-    for (const prefix of READER_PREFERENCE_PREFIXES) {
-      const fromKey = `${prefix}${fromBookId}`;
-      const toKey = `${prefix}${toBookId}`;
-      const pendingFrom = pendingPreferences.get(fromKey);
-      if (pendingFrom === undefined) continue;
-      const merged =
-        mergeReaderPreferenceValue(prefix, pendingFrom, pendingPreferences.get(toKey)) ??
-        pendingFrom;
-      pendingPreferences.delete(fromKey);
-      pendingPreferences.set(toKey, merged);
-      moved = true;
-    }
-    const fromReturnStackKey = returnStackPreferenceKey(fromBookId);
-    const pendingReturnStack = pendingPreferences.get(fromReturnStackKey);
-    if (pendingReturnStack !== undefined) {
-      pendingPreferences.delete(fromReturnStackKey);
-      pendingPreferences.set(returnStackPreferenceKey(toBookId), pendingReturnStack);
-      moved = true;
-    }
-    if (moved) flushPreferences();
   }
 
   async function syncReaderPreferencesForBook(targetBookId: string): Promise<void> {
@@ -1609,57 +1864,21 @@
   }
 
   function queuePreference(key: string, value: string): void {
-    pendingPreferences.set(key, value);
-    flushPreferences();
-  }
-
-  function flushPreferences(): void {
-    preferenceWrite = preferenceWrite.then(async () => {
-      const currentId = activeBookId;
-      const snapshot = new Map(pendingPreferences);
-      const mergedEntries: Record<string, string> = {};
-      for (const [key, value] of snapshot) {
-        if (key.startsWith('readerReturnStack:') && key !== returnStackPreferenceKey(currentId)) {
-          const targetReturnKey = returnStackPreferenceKey(currentId);
-          if (!snapshot.has(targetReturnKey) && mergedEntries[targetReturnKey] === undefined) {
-            mergedEntries[targetReturnKey] = value;
-          }
-          continue;
-        }
-        const matchedPrefix = READER_PREFERENCE_PREFIXES.find((prefix) => key.startsWith(prefix));
-        if (matchedPrefix && key !== `${matchedPrefix}${currentId}`) {
-          const targetKey = `${matchedPrefix}${currentId}`;
-          mergedEntries[targetKey] =
-            mergeReaderPreferenceValue(matchedPrefix, value, mergedEntries[targetKey]) ?? value;
-          continue;
-        }
-        const existing = mergedEntries[key];
-        if (existing !== undefined && matchedPrefix) {
-          mergedEntries[key] = mergeReaderPreferenceValue(matchedPrefix, existing, value) ?? value;
-        } else {
-          mergedEntries[key] = value;
-        }
-      }
-      const batch = new Map(Object.entries(mergedEntries));
-      if (batch.size === 0) return;
-      try {
-        await setPreferences(batch);
-        for (const [key, value] of snapshot) {
-          if (pendingPreferences.get(key) === value) pendingPreferences.delete(key);
-        }
-      } catch {
-        // Keep pending preferences for the next save or lifecycle flush.
-      }
-    });
+    const matchedPrefix = READER_PREFERENCE_PREFIXES.find((prefix) => key.startsWith(prefix));
+    const targetKey = key.startsWith('readerReturnStack:')
+      ? returnStackPreferenceKey(bookId)
+      : matchedPrefix
+        ? `${matchedPrefix}${bookId}`
+        : key;
+    void setPreferences(new Map([[targetKey, value]])).catch(() => undefined);
   }
 
   function flushPendingPreferences(): void {
-    if (saveTimer !== null) {
-      window.clearTimeout(saveTimer);
-      saveTimer = null;
-      pendingPreferences.set('appearance', serializeAppearance(appearance));
-    }
-    flushPreferences();
+    if (saveTimer === null) return;
+    window.clearTimeout(saveTimer);
+    saveTimer = null;
+    flushPendingAppearance();
+    queuePreference('appearance', serializeAppearance(appearance));
   }
 
   function setReturnStack(next: StoredReturnLocation[]): void {
@@ -1798,7 +2017,12 @@
       let chapter = annotation.chapter?.trim() || '';
       if (!chapter) {
         if (resolved) {
-          chapter = sectionLabelForHref(indexed.labels, href || resolved.href, resolved.spineIndex);
+          chapter = sectionLabelForHref(
+            indexed.labels,
+            href || resolved.href,
+            resolved.spineIndex,
+            nextSpineHrefs,
+          );
         } else if (href) {
           chapter =
             indexed.labels.get(href) ?? indexed.labels.get(canonicalSectionHref(href)) ?? '';
@@ -1827,21 +2051,26 @@
   }
 
   function currentAnnotationMetadata(cfi: string): AnnotationLocationMetadata {
-    if (location) {
-      return {
-        ...(location.href ? { href: location.href } : {}),
-        chapter: sectionLabelForHref(tocIndex.labels, location.href, location.spineIndex),
-        percentage: location.percentage,
-      };
-    }
     const resolved =
       session && typeof session.resolveAnnotationLocation === 'function'
         ? session.resolveAnnotationLocation(cfi)
         : null;
+    if (
+      location &&
+      (!resolved ||
+        resolved.spineIndex === location.spineIndex ||
+        canonicalSectionHref(resolved.href) === canonicalSectionHref(location.href))
+    ) {
+      return {
+        ...(location.href ? { href: location.href } : {}),
+        chapter: activeSectionLabel,
+        percentage: location.percentage,
+      };
+    }
     if (!resolved) return {};
     return {
       href: resolved.href,
-      chapter: sectionLabelForHref(tocIndex.labels, resolved.href, resolved.spineIndex),
+      chapter: sectionLabelForHref(tocIndex.labels, resolved.href, resolved.spineIndex, spineHrefs),
       percentage: resolved.percentage,
     };
   }
@@ -1878,6 +2107,7 @@
     const unmountedSelection = annotationsVisible && selectedText !== null;
     annotationDraft = '';
     selectedText = null;
+    selectedPassage = visiblePassages[selectedPassageIndex] ?? visiblePassages[0] ?? null;
     annotationMessage = hadNote
       ? t('reader.annotations.highlightAndNoteSaved')
       : t('reader.annotations.highlightSaved');
@@ -1992,6 +2222,7 @@
   async function openAnnotationLocation(annotation: StoredAnnotation): Promise<void> {
     const reader = session;
     if (!reader) return;
+    awaitingPostDisplayRelocation = false;
     flushPendingAppearance();
     const opener = activeElement();
     const navGeneration = ++navigationGeneration;
@@ -2346,30 +2577,6 @@
     return !destroyed && session === reader && attempt === navigationGeneration;
   }
 
-  async function openTocItem(href: string): Promise<void> {
-    const reader = session;
-    if (!reader) return;
-    flushPendingAppearance();
-    const opener = activeElement();
-    const attempt = ++navigationGeneration;
-    try {
-      await reader.display(href);
-      if (destroyed || session !== reader || reader.wasLastDisplayAborted?.()) return;
-      closeToc();
-      if (isCurrentNavigationAttempt(reader, attempt)) {
-        showControls();
-      }
-    } catch (cause) {
-      if (!isCurrentNavigationAttempt(reader, attempt) || reader.wasLastDisplayAborted?.()) {
-        return;
-      }
-      openReaderError(
-        cause instanceof Error ? cause.message : t('reader.error.pageDisplayFailed'),
-        opener,
-      );
-    }
-  }
-
   async function runFullBookSearch(): Promise<void> {
     const trimmed = searchQuery.trim();
     if (!session || !trimmed) {
@@ -2444,6 +2651,7 @@
     const reader = session;
     if (!reader || !query) return;
     const attempt = ++navigationGeneration;
+    awaitingPostDisplayRelocation = false;
     searchController?.abort();
     const controller = new AbortController();
     searchController = controller;
@@ -2532,6 +2740,7 @@
     flushPendingAppearance();
     const candidateReturn = captureSearchReturnTarget();
     const attempt = ++navigationGeneration;
+    awaitingPostDisplayRelocation = false;
     searchError = '';
     try {
       const displayed = await reader.displayCfi(result.cfi, 'search');
@@ -2597,6 +2806,7 @@
     searching = false;
     searchStepping = false;
     const attempt = ++navigationGeneration;
+    awaitingPostDisplayRelocation = false;
     try {
       const restored = await reader.displayCfi(target.cfi, 'search');
       if (!isCurrentNavigationAttempt(reader, attempt)) return;
@@ -2623,6 +2833,7 @@
   async function returnToLocation(saved: StoredReaderLocation): Promise<void> {
     const reader = session;
     if (!reader) return;
+    awaitingPostDisplayRelocation = false;
     flushPendingAppearance();
     const opener = activeElement();
     const attempt = ++navigationGeneration;
@@ -2654,6 +2865,7 @@
     const stackBeforeReturn = returnStack;
     const { target, remaining } = popReturnLocation(stackBeforeReturn);
     if (!target) return;
+    awaitingPostDisplayRelocation = false;
     flushPendingAppearance();
     const opener = activeElement();
     const restoreReturnControl = opener === returnExcursionButton;
@@ -2759,6 +2971,7 @@
   async function turn(direction: 'next' | 'previous'): Promise<void> {
     const reader = session;
     if (!reader || Boolean(error)) return;
+    awaitingPostDisplayRelocation = false;
     const opener = activeElement();
     const attempt = ++navigationGeneration;
     try {
@@ -2817,6 +3030,7 @@
     canContinue: () => boolean,
   ): Promise<boolean> {
     if (!canContinue()) return false;
+    awaitingPostDisplayRelocation = false;
     if (progress.xpath) {
       const restored = await reader.displayServerLocation(progress.xpath);
       if (!canContinue()) return false;
@@ -3023,7 +3237,7 @@
       if (modal?.panel && !modal.panel.contains(document.activeElement)) {
         if (modal.panel === tocPanel && event.shiftKey && tocVirtualized && tocRows.length > 0) {
           event.preventDefault();
-          void scrollToTocRow(tocRows.length - 1);
+          void focusTocRow(tocRows.length - 1);
           return;
         }
         trapModalKeydown(event, modal.panel, modal.close);
@@ -3104,6 +3318,76 @@
     }
     showControls();
     return true;
+  }
+
+  function handleReaderTap(zone: ReaderTapZone): void {
+    if (destroyed || hasOpenReaderPanel()) return;
+    if (zone === 'center') {
+      if (controlsVisible) controlsVisible = false;
+      else showControls();
+    } else {
+      void turn(zone);
+    }
+  }
+
+  function trackMarginPointer(event: PointerEvent): void {
+    if (!event.isPrimary) {
+      if (marginPointer) marginPointer.dragged = true;
+      return;
+    }
+    if (event.target === readerShell) {
+      marginPointer = { id: event.pointerId, x: event.clientX, y: event.clientY, dragged: false };
+    } else {
+      marginPointer = null;
+    }
+  }
+
+  function trackMarginDrag(event: PointerEvent): void {
+    if (
+      marginPointer?.id === event.pointerId &&
+      (event.type === 'pointercancel' ||
+        Math.hypot(event.clientX - marginPointer.x, event.clientY - marginPointer.y) > 10)
+    ) {
+      marginPointer.dragged = true;
+    }
+  }
+
+  function handleMarginClick(event: MouseEvent): void {
+    const dragged = marginPointer?.dragged;
+    marginPointer = null;
+    if (
+      dragged ||
+      event.target !== readerShell ||
+      event.defaultPrevented ||
+      event.button !== 0 ||
+      hasOpenReaderPanel()
+    )
+      return;
+
+    const shell = readerShell.getBoundingClientRect();
+    const page = viewport.getBoundingClientRect();
+    if (
+      !shell.width ||
+      !shell.height ||
+      !page.width ||
+      event.clientY < page.top ||
+      event.clientY >= page.bottom ||
+      (event.clientX >= page.left && event.clientX < page.right)
+    )
+      return;
+
+    if (selectedText && !hasSelectionDraft()) {
+      session?.clearTextSelection();
+      selectedText = null;
+      return;
+    }
+    handleReaderTap(
+      resolveReaderTapZone(
+        (event.clientX - shell.left) / shell.width,
+        (event.clientY - shell.top) / shell.height,
+        currentReadingDirection(),
+      ),
+    );
   }
 
   function currentReadingDirection(): ReaderReadingDirection {
@@ -3392,9 +3676,11 @@
 </script>
 
 <main
+  bind:this={readerShell}
   class="reader-shell"
   data-mode={appearance.mode}
   style:color-scheme={appearance.mode}
+  style:--reader-font-size={`${appearance.fontSize}px`}
   style:--reader-margin={`${appearance.margin}px`}
   aria-describedby={hasOpenReaderPanel() ? undefined : 'reader-keyboard-help'}
 >
@@ -3920,8 +4206,8 @@
               type="range"
               aria-label={t('reader.appearance.pageMargins')}
               aria-valuetext={t('reader.appearance.pixels', { value: appearance.margin })}
-              min="8"
-              max="56"
+              min={MIN_PAGE_MARGIN}
+              max={MAX_PAGE_MARGIN}
               value={appearance.margin}
               oninput={(event) =>
                 updateAppearance({ margin: Number(event.currentTarget.value) }, true)}
@@ -4063,15 +4349,16 @@
           {#snippet contentsList(items: readonly IndexedTocNode[])}
             <ul class="mt-2 grid min-w-0 list-none gap-1 p-0">
               {#each items as item (item.index)}
-                {@const isCurrent =
-                  activeSectionHref !== '' && item.sectionHref === activeSectionHref}
+                {@const isCurrent = item.index === activeTocIndex}
                 <li class="min-w-0">
                   <button
                     class:active-mode={isCurrent}
                     class="btn btn-multiline preset-tonal-surface min-w-0 w-full justify-start whitespace-normal text-left"
                     aria-current={isCurrent ? 'location' : undefined}
+                    data-toc-index={item.index}
                     type="button"
-                    onclick={() => void openTocItem(item.href)}
+                    onclick={(event) =>
+                      void selectTocItem(item.href, item.index, event.currentTarget)}
                   >
                     {item.displayLabel}
                   </button>
@@ -4101,8 +4388,7 @@
                 >
                   {#each renderedTocIndices as rowIndex (rowIndex)}
                     {@const row = tocRows[rowIndex]!}
-                    {@const isCurrent =
-                      activeSectionHref !== '' && row.sectionHref === activeSectionHref}
+                    {@const isCurrent = row.index === activeTocIndex}
                     {@const visualDepth = Math.min(row.depth, MAX_TOC_VISUAL_DEPTH)}
                     <li
                       class="absolute inset-x-0 flex items-center"
@@ -4131,7 +4417,8 @@
                           data-toc-index={row.index}
                           type="button"
                           onkeydown={(event) => void handleTocItemKeydown(event, row.index)}
-                          onclick={() => void openTocItem(row.href)}
+                          onclick={(event) =>
+                            void selectTocItem(row.href, row.index, event.currentTarget)}
                         >
                           <span class="truncate">{row.displayLabel}</span>
                         </button>
@@ -4492,6 +4779,8 @@
                   type="button"
                   onclick={() => {
                     selectedText = null;
+                    selectedPassage =
+                      visiblePassages[selectedPassageIndex] ?? visiblePassages[0] ?? null;
                     annotationDraft = '';
                     annotationLimitMessage = '';
                     focusReaderTarget(() => annotationsPanel, 'passage-select');
@@ -4519,7 +4808,9 @@
                   data-reader-focus="passage-select"
                   value={String(selectedPassageIndex)}
                   onchange={(event) => {
-                    selectedPassageIndex = Number(event.currentTarget.value);
+                    const nextIndex = Number(event.currentTarget.value);
+                    selectedPassageIndex = nextIndex;
+                    selectedPassage = visiblePassages[nextIndex] ?? visiblePassages[0] ?? null;
                     annotationMessage = '';
                     annotationLimitMessage = '';
                   }}
@@ -4536,7 +4827,12 @@
               {/if}
               <label class="label mt-3">
                 <span class="label-text">{t('reader.annotations.noteOptional')}</span>
-                <textarea class="textarea min-h-20" bind:value={annotationDraft}></textarea>
+                <textarea
+                  class="textarea min-h-20"
+                  bind:value={annotationDraft}
+                  oninput={() => {
+                    selectedPassage = activePassage;
+                  }}></textarea>
               </label>
               <div class="mt-3 flex flex-wrap gap-2">
                 <button
@@ -5054,7 +5350,8 @@
     width: auto;
     height: auto;
     min-width: 0;
-    max-width: none;
+    max-width: calc(28 * var(--reader-font-size, 18px));
+    margin-inline: auto;
     contain: layout paint;
     background: var(--reader-background);
   }
