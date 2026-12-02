@@ -3143,7 +3143,10 @@ export async function getPendingSync(serverId: string): Promise<PendingSyncItem[
   if (!Capacitor.isNativePlatform()) {
     const state = readBrowserState();
     return getBrowserSyncRows(state, serverId)
-      .sort((a, b) => a.row.updatedAt.localeCompare(b.row.updatedAt))
+      .sort(
+        (a, b) =>
+          a.row.updatedAt.localeCompare(b.row.updatedAt) || a.bookId.localeCompare(b.bookId),
+      )
       .map(({ bookId, row, book }) => ({
         bookId,
         payload: updatePendingProgressRouting(row.payloadJson, book),
@@ -3157,7 +3160,7 @@ export async function getPendingSync(serverId: string): Promise<PendingSyncItem[
     `SELECT sync_queue.book_id,sync_queue.payload_json,sync_queue.updated_at,sync_queue.revision,
       books.library_id,books.series_id,books.volume_id,books.chapter_id
     FROM sync_queue CROSS JOIN books ON books.id=sync_queue.book_id
-    WHERE books.server_id=? AND books.remote_available=1 ORDER BY sync_queue.updated_at`,
+    WHERE books.server_id=? AND books.remote_available=1 ORDER BY sync_queue.updated_at, sync_queue.book_id`,
     [serverId],
   );
   return (result.values ?? []).map((row) => {
