@@ -12,6 +12,18 @@ const SERVER_URL_ERROR_KEYS: Record<ServerUrlErrorCode, MessageKey> = {
 };
 
 const EPUB_VALIDATION_ERROR_KEYS: Record<EpubValidationErrorCode, MessageKey> = {
+  'empty-or-too-small': 'errors.epub.emptyOrTooSmall',
+  'too-large': 'errors.epub.tooLarge',
+  'expanded-too-large': 'errors.epub.expandedSizeExceeded',
+  truncated: 'errors.epub.epubTruncated',
+  'not-epub': 'errors.epub.notEpubContainer',
+  'unsupported-or-encrypted': 'errors.epub.unsupportedOrEncryptedEntry',
+  'unsafe-path': 'errors.epub.unsafeArchivePath',
+  'missing-container': 'errors.epub.missingContainerFiles',
+  'corrupted-archive': 'errors.epub.centralDirectoryMalformed',
+};
+
+const LEGACY_EPUB_VALIDATION_ERROR_KEYS: Record<string, MessageKey> = {
   invalid_filename_encoding: 'errors.epub.invalidFilenameEncoding',
   unsafe_archive_path: 'errors.epub.unsafeArchivePath',
   malformed_archive_path: 'errors.epub.malformedArchivePath',
@@ -52,6 +64,12 @@ const EPUB_VALIDATION_ERROR_KEYS: Record<EpubValidationErrorCode, MessageKey> = 
   container_entry_invalid: 'errors.epub.containerEntryInvalid',
   not_epub_file: 'errors.epub.notEpubFile',
 };
+
+const EPUB_VALIDATION_MESSAGE_KEYS: Record<string, MessageKey> = Object.fromEntries(
+  (Object.keys(en) as MessageKey[])
+    .filter((key) => key.startsWith('errors.epub.'))
+    .map((key) => [en[key], key]),
+);
 
 export class LocalizedError extends Error {
   constructor(
@@ -139,11 +157,16 @@ export function formatKavitaError(error: KavitaError): string {
 export function formatEpubValidationErrorCode(code: string): string {
   const key = Object.hasOwn(EPUB_VALIDATION_ERROR_KEYS, code)
     ? EPUB_VALIDATION_ERROR_KEYS[code as EpubValidationErrorCode]
-    : 'errors.epub.notEpubContainer';
+    : Object.hasOwn(LEGACY_EPUB_VALIDATION_ERROR_KEYS, code)
+      ? LEGACY_EPUB_VALIDATION_ERROR_KEYS[code]!
+      : 'errors.epub.notEpubContainer';
   return t(key);
 }
 
 export function formatEpubValidationError(error: EpubValidationError): string {
+  if (Object.hasOwn(EPUB_VALIDATION_MESSAGE_KEYS, error.message)) {
+    return t(EPUB_VALIDATION_MESSAGE_KEYS[error.message]!);
+  }
   return formatEpubValidationErrorCode(error.code);
 }
 

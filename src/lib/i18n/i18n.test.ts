@@ -317,7 +317,7 @@ describe('i18n locale resolution and fallback', () => {
     );
     const epubError = new EpubValidationError(
       'The downloaded file is not an EPUB container.',
-      'not_epub_container',
+      'not-epub',
     );
     const localizedError = new LocalizedError('library.booksCount', { visible: 2, total: 5 });
 
