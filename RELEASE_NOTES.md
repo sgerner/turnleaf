@@ -4,6 +4,7 @@
 
 - fix: guard vertical post-display scroll against superseded views
 - feat: adapt RTL controls and vertical EPUB layout automatically
+- feat: follow Android per-app languages and preserve scripts in library search
 - fix: verify SQLite locks and handle closure during cold reset
 - feat: continue EPUB search results in bounded batches
 - feat: share the language selector and follow system language changes
