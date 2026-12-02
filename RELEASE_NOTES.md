@@ -6,6 +6,8 @@
 - fix: require durable sync upload intents and receipts before local confirmation
 - fix: route manual Reader sync through generation-bound syncWork
 - Abort stalled progress flushes, recover unconfirmed uploads, and replay deferred sync retries
+- fix: use per-book Kavita covers and refresh their cached revisions
+- ci(release): skip Android build and publication when shipping inputs do not change
 - fix: scale virtualized EPUB contents rows and preserve dialog focus
 - feat: add reader swipe turns, drag cancellation, and reachable tap zones
 - fix: keep EPUB highlights aligned after reader appearance changes
@@ -14,9 +16,14 @@
 - fix: normalize Kavita UTC timestamps and filter sentinel dates
 - fix: gate Android release checks on connectivity and SemVer
 - fix: improve theme contrast and control boundaries
+- test(reader): mock jsdom-compatible Response for held SVG extraction
+- fix(reader): cancel in-flight SVG extraction on page turn and chapter unload
+- feat: contain inline tables and add reader image viewer
 - chore(deps): update Capacitor CLI tar to 8.0.4
 - fix: keep diagnostics disclosure target mounted when collapsed
 - fix: expose diagnostics disclosure state and scope startup alerts
+- fix(kavita): fence connection switches, preserve indeterminate gates, and journal cleanup
+- Edit Kavita server addresses inline from Settings with OPDS URL paste support, retryable credential cleanup, and server-identity isolation.
 
 ## 0.4.1
 
