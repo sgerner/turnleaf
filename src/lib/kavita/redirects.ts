@@ -22,9 +22,11 @@ export type KavitaErrorCode =
   | 'progress_invalid'
   | 'timeout'
   | 'offline'
+  | 'offline_connect_to_load'
   | 'unreachable'
   | 'malformed_json'
   | 'auth_rejected'
+  | 'api_not_found_404'
   | 'http_status';
 
 export interface KavitaErrorParams {

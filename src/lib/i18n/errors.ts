@@ -133,6 +133,8 @@ export function formatKavitaErrorCode(code: string, params?: KavitaErrorParams):
       return t('errors.kavita.timeout');
     case 'offline':
       return t('errors.kavita.offline');
+    case 'offline_connect_to_load':
+      return t('library.msg.offlineConnectToLoad');
     case 'unreachable':
       return t('errors.kavita.unreachable');
     case 'malformed_json':
@@ -141,6 +143,8 @@ export function formatKavitaErrorCode(code: string, params?: KavitaErrorParams):
         : t('errors.kavita.invalidResponseGeneric');
     case 'auth_rejected':
       return t('errors.kavita.authRejected');
+    case 'api_not_found_404':
+      return t('onboarding.error.apiNotFound404');
     case 'http_status':
       return params?.status !== undefined
         ? t('errors.kavita.httpStatus', { status: params.status })

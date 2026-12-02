@@ -2,8 +2,8 @@
 
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { flushSync, mount, unmount } from 'svelte';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { flushSync, mount, tick, unmount } from 'svelte';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ServerConfig } from '../database/database';
 import Onboarding from './Onboarding.svelte';
 
@@ -21,7 +21,6 @@ let mounted: Record<string, unknown> | null = null;
 function renderOnboarding(
   props: {
     savedServer?: ServerConfig | null;
-    editAddress?: boolean;
   } = {},
 ): Document {
   if (mounted) {
@@ -60,6 +59,17 @@ function findLabeledInput(doc: Document, labelPrefix: string): HTMLInputElement 
 }
 
 describe('Onboarding autocomplete attributes', () => {
+  beforeEach(() => {
+    if (typeof Element.prototype.animate !== 'function') {
+      Element.prototype.animate = () =>
+        ({
+          finished: Promise.resolve(),
+          cancel: () => {},
+          onfinish: null,
+        }) as unknown as Animation;
+    }
+  });
+
   afterEach(async () => {
     if (mounted) {
       await unmount(mounted);
@@ -81,32 +91,56 @@ describe('Onboarding autocomplete attributes', () => {
 
     const libraryNameInput = findLabeledInput(doc, 'Library name Optional');
     expect(libraryNameInput).not.toBeNull();
-    expect(libraryNameInput?.getAttribute('class')).toBe('input');
+    expect(libraryNameInput?.getAttribute('class')).toBe('input min-h-11');
     expect(libraryNameInput?.getAttribute('autocomplete')).toBe('off');
     expect(libraryNameInput?.value).toBe('Books');
     expect(doc.querySelector('[autocomplete="organization"]')).toBeNull();
   });
 
   it('hides the library name input during reconnect while preserving autocomplete attributes', () => {
-    const reconnectDoc = renderOnboarding({
+    const doc = renderOnboarding({
       savedServer,
     });
-    expect(findLabeledInput(reconnectDoc, 'Library name')).toBeNull();
-    expect(reconnectDoc.getElementById('kavita-auth-key')?.getAttribute('autocomplete')).toBe(
-      'off',
-    );
+    expect(findLabeledInput(doc, 'Library name')).toBeNull();
+    expect(doc.getElementById('kavita-auth-key')?.getAttribute('autocomplete')).toBe('off');
 
-    const editAddressDoc = renderOnboarding({
-      savedServer,
-      editAddress: true,
-    });
-    expect(findLabeledInput(editAddressDoc, 'Library name')).toBeNull();
-    expect(
-      findLabeledInput(editAddressDoc, 'New Kavita server address')?.getAttribute('autocomplete'),
-    ).toBe('url');
-    expect(editAddressDoc.getElementById('kavita-auth-key')?.getAttribute('autocomplete')).toBe(
-      'off',
+    const changeAddressButton = Array.from(doc.querySelectorAll('button')).find(
+      (btn) => btn.textContent?.trim() === 'Change server address',
     );
+    expect(changeAddressButton).toBeDefined();
+    changeAddressButton?.click();
+    flushSync();
+
+    expect(findLabeledInput(doc, 'Library name')).toBeNull();
+    expect(findLabeledInput(doc, 'New Kavita server address')?.getAttribute('autocomplete')).toBe(
+      'url',
+    );
+    expect(doc.getElementById('kavita-auth-key')?.getAttribute('autocomplete')).toBe('off');
+  });
+
+  it('cancels a reconnect address edit with Escape and restores focus to its toggle', async () => {
+    const doc = renderOnboarding({ savedServer });
+    const changeAddressButton = Array.from(doc.querySelectorAll('button')).find(
+      (btn) => btn.textContent?.trim() === 'Change server address',
+    );
+    expect(changeAddressButton).toBeDefined();
+    changeAddressButton?.click();
+    flushSync();
+
+    expect(findLabeledInput(doc, 'New Kavita server address')).not.toBeNull();
+    const event = new KeyboardEvent('keydown', {
+      key: 'Escape',
+      bubbles: true,
+      cancelable: true,
+    });
+    window.dispatchEvent(event);
+    flushSync();
+    await tick();
+
+    expect(event.defaultPrevented).toBe(true);
+    expect(findLabeledInput(doc, 'New Kavita server address')).toBeNull();
+    expect(changeAddressButton?.textContent?.trim()).toBe('Change server address');
+    expect(doc.activeElement).toBe(changeAddressButton);
   });
 
   it('renders the shared language selector without importing Reader.svelte or themes.ts into Onboarding.svelte', () => {

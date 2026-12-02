@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type * as DatabaseModule from '../database/database';
 import type * as SessionModule from '../reader/session';
 import type {
+  ReaderIllustration,
   ReaderLinkReturnTarget,
   ReaderLocation,
   ReaderLocationOrigin,
@@ -22,6 +23,7 @@ const mocks = vi.hoisted(() => {
     onZoneTap: (zone: 'previous' | 'center' | 'next') => void;
     onSelection: (selection: ReaderSelection | null) => void;
     onKeydown: (event: KeyboardEvent) => void;
+    onIllustration?: (illustration: ReaderIllustration, opener: HTMLElement | null) => void;
   };
 
   let latestHandlers: OpenHandlers | null = null;
@@ -55,8 +57,15 @@ const mocks = vi.hoisted(() => {
         onZoneTap: OpenHandlers['onZoneTap'],
         onSelection: OpenHandlers['onSelection'],
         onKeydown: OpenHandlers['onKeydown'],
+        onIllustration?: OpenHandlers['onIllustration'],
       ) => {
-        latestHandlers = { onRelocated, onZoneTap, onSelection, onKeydown };
+        latestHandlers = {
+          onRelocated,
+          onZoneTap,
+          onSelection,
+          onKeydown,
+          ...(onIllustration ? { onIllustration } : {}),
+        };
         await openImpl();
       },
     );
@@ -744,5 +753,149 @@ describe('Reader alert modals and focus containment', () => {
     setLocalePreference('en');
     await settle();
     expect(dialog?.textContent).toContain('Kavita could not be reached while offline.');
+  });
+
+  it('closes the full-screen illustration viewer on Escape and Android Back, revokes blob URLs, restores focus, and keeps CFI unchanged', async () => {
+    const revokeSpy = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {});
+    const onBack = vi.fn();
+    const onRelocated = vi.fn();
+    let backHandler = null as (() => boolean) | null;
+
+    mounted = mount(Reader, {
+      target,
+      props: {
+        bookUrl: 'blob:test-book',
+        bookId: 'book-illustrations',
+        title: 'Illustrated Atlas',
+        onBack,
+        onRelocated,
+        registerBackHandler: (handler) => {
+          backHandler = handler;
+          return () => {
+            backHandler = null;
+          };
+        },
+      },
+    });
+    await settle();
+
+    const viewport = target.querySelector<HTMLElement>('.reader-viewport')!;
+    const epubFrame = document.createElement('iframe');
+    epubFrame.tabIndex = 0;
+    viewport.appendChild(epubFrame);
+    epubFrame.focus();
+
+    mocks.getHandlers()?.onRelocated(
+      {
+        cfi: 'epubcfi(/6/2!/4/8)',
+        xpath: '/body/DocFragment[1]/body/figure[1]',
+        href: 'ch1.xhtml',
+        percentage: 0.32,
+        spineIndex: 0,
+        pageIndex: 1,
+        pageCount: 5,
+      },
+      'restore',
+    );
+    await settle();
+
+    mocks.getHandlers()?.onIllustration?.(
+      {
+        src: 'blob:svg-diagram-1',
+        alt: 'Cross-section diagram',
+        caption: 'Figure 1.1: Valve assembly.',
+        naturalWidth: 1600,
+        naturalHeight: 1200,
+        revokeOnClose: true,
+      },
+      epubFrame,
+    );
+    await settle();
+
+    const viewer = target.querySelector<HTMLElement>('#reader-image-viewer[role="dialog"]');
+    expect(viewer).not.toBeNull();
+    expect(isMarkedInert(viewport)).toBe(true);
+    expect(isMarkedInert(target.querySelector('.tap-zones'))).toBe(true);
+    expect(viewer!.contains(document.activeElement)).toBe(true);
+
+    // External Tab from document.body traps focus back into the illustration viewer
+    (document.activeElement as HTMLElement | null)?.blur();
+    expect(document.activeElement).toBe(document.body);
+    const forwardTab = new KeyboardEvent('keydown', {
+      key: 'Tab',
+      bubbles: true,
+      cancelable: true,
+    });
+    window.dispatchEvent(forwardTab);
+    expect(forwardTab.defaultPrevented).toBe(true);
+    expect(viewer!.contains(document.activeElement)).toBe(true);
+
+    // Arrow keys inside viewer do not turn book pages
+    viewer!.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true, cancelable: true }),
+    );
+    await settle();
+    expect(mocks.nextImpl).not.toHaveBeenCalled();
+
+    // Escape closes viewer, revokes blob URL, restores focus to iframe, and leaves CFI intact
+    viewer!.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }),
+    );
+    await settle();
+
+    expect(target.querySelector('#reader-image-viewer')).toBeNull();
+    expect(revokeSpy).toHaveBeenCalledWith('blob:svg-diagram-1');
+    expect(isMarkedInert(viewport)).toBe(false);
+    expect(document.activeElement).toBe(epubFrame);
+    expect(target.querySelector('.reader-overlay')).toBeNull();
+    expect(onRelocated).not.toHaveBeenCalled();
+    expect(mocks.displayCfiImpl).not.toHaveBeenCalled();
+    expect(target.querySelector('.reader-progress-reveal')?.textContent?.trim()).toBe('32%');
+
+    // Reopen and dismiss via Android Back button
+    mocks.getHandlers()?.onIllustration?.(
+      {
+        src: 'blob:svg-diagram-2',
+        alt: 'Electrical schematic',
+        caption: '',
+        naturalWidth: 1600,
+        naturalHeight: 1200,
+        revokeOnClose: true,
+      },
+      epubFrame,
+    );
+    await settle();
+    expect(target.querySelector('#reader-image-viewer')).not.toBeNull();
+
+    expect(backHandler?.()).toBe(true);
+    await settle();
+
+    expect(target.querySelector('#reader-image-viewer')).toBeNull();
+    expect(revokeSpy).toHaveBeenCalledWith('blob:svg-diagram-2');
+    expect(onBack).not.toHaveBeenCalled();
+    expect(document.activeElement).toBe(epubFrame);
+    expect(target.querySelector('.reader-progress-reveal')?.textContent?.trim()).toBe('32%');
+
+    // If an error alert opens, any late illustration callback keeps the viewer closed and revokes its blob URL
+    mocks.nextImpl.mockRejectedValueOnce(new Error('Navigation failed'));
+    mocks.getHandlers()?.onZoneTap('next');
+    await settle();
+    expect(target.querySelector('[role="alertdialog"]')).not.toBeNull();
+
+    mocks.getHandlers()?.onIllustration?.(
+      {
+        src: 'blob:svg-diagram-late',
+        alt: 'Late diagram',
+        caption: '',
+        naturalWidth: 800,
+        naturalHeight: 600,
+        revokeOnClose: true,
+      },
+      epubFrame,
+    );
+    await settle();
+    expect(target.querySelector('#reader-image-viewer')).toBeNull();
+    expect(revokeSpy).toHaveBeenCalledWith('blob:svg-diagram-late');
+    revokeSpy.mockRestore();
   });
 });
