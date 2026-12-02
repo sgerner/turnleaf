@@ -17,11 +17,11 @@ const networkListeners = new Set<
 >();
 let networkConnected = true;
 let isNativePlatform = false;
-let inDatabaseCall = false;
+let inDatabaseCallDepth = 0;
 
 vi.mock('@capacitor/core', () => ({
   Capacitor: {
-    isNativePlatform: () => isNativePlatform && !inDatabaseCall,
+    isNativePlatform: () => isNativePlatform && inDatabaseCallDepth === 0,
     getPlatform: () => (isNativePlatform ? 'android' : 'web'),
     convertFileSrc: (value: string) => value,
   },
@@ -38,34 +38,22 @@ vi.mock('@capacitor/core', () => ({
 
 vi.mock('../database/database', async (importOriginal) => {
   const actual = await importOriginal<typeof DatabaseModule>();
-  const wrap = <Args extends unknown[], Return>(
-    fn: (...args: Args) => Promise<Return>,
-  ): ((...args: Args) => Promise<Return>) => {
-    return async (...args: Args) => {
-      inDatabaseCall = true;
+  const wrap = <T extends (...args: never[]) => unknown>(fn: T): T =>
+    ((...args: Parameters<T>) => {
+      inDatabaseCallDepth += 1;
       try {
-        return await fn(...args);
+        return fn(...args);
       } finally {
-        inDatabaseCall = false;
+        inDatabaseCallDepth -= 1;
       }
-    };
-  };
-  return {
-    ...actual,
-    openDatabase: wrap(actual.openDatabase),
-    getServer: wrap(actual.getServer),
-    saveServer: wrap(actual.saveServer),
-    removeServer: wrap(actual.removeServer),
-    getBooks: wrap(actual.getBooks),
-    getBookById: wrap(actual.getBookById),
-    getReadingState: wrap(actual.getReadingState),
-    reconcileBooks: wrap(actual.reconcileBooks),
-    getPreferences: wrap(actual.getPreferences),
-    setPreference: wrap(actual.setPreference),
-    setPreferences: wrap(actual.setPreferences),
-    getSyncStatus: wrap(actual.getSyncStatus),
-    getPendingSync: wrap(actual.getPendingSync),
-  };
+    }) as T;
+  const mocked: Record<string, unknown> = { ...actual };
+  for (const [key, value] of Object.entries(actual)) {
+    if (typeof value === 'function' && !/^[A-Z]/.test(key)) {
+      mocked[key] = wrap(value as (...args: never[]) => unknown);
+    }
+  }
+  return mocked;
 });
 
 vi.mock('@capacitor/network', () => ({
@@ -556,14 +544,14 @@ describe('Library cover presence persistence and HTTP 404 negative caching', () 
       },
     );
 
-    const { target } = await mountLibrary();
+    const { target } = await mountLibrary(vi.fn(), true);
     await waitForCondition(() => bridgeCalls.size > 0);
     await new Promise((resolve) => setTimeout(resolve, 30));
 
     // Scroll down and back up across the virtualized library grid.
     for (const scrollY of [900, 1800, 2700, 0, 900, 1800]) {
-      Object.defineProperty(window, 'scrollY', { configurable: true, value: scrollY });
-      window.dispatchEvent(new Event('scroll'));
+      target.scrollTop = scrollY;
+      target.dispatchEvent(new Event('scroll'));
       flushSync();
       await new Promise((resolve) => setTimeout(resolve, 25));
     }
