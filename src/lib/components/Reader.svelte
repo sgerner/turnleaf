@@ -25,10 +25,18 @@
     type ReaderLocation,
     type ReaderLinkReturnTarget,
     type ReaderReadingDirection,
+    type ReaderSearchDirection,
+    type ReaderSearchProgress,
+    type ReaderSearchStepOutcome,
     type ReaderSelection,
     type TocItem,
   } from '../reader/session';
-  import type { ReaderSearchResult } from '../reader/search';
+  import {
+    MAX_READER_SEARCH_RESULTS,
+    normalizeReaderSearchQuery,
+    type ReaderSearchExcerptSegment,
+    type ReaderSearchResult,
+  } from '../reader/search';
   import {
     MAX_ANNOTATIONS,
     addAnnotation,
@@ -148,6 +156,8 @@
   let nextPageButton = $state<HTMLButtonElement | null>(null);
   let selectionToolbar = $state<HTMLElement | null>(null);
   let returnToLinkButton = $state<HTMLButtonElement | null>(null);
+  let searchMatchBar = $state<HTMLElement | null>(null);
+  let nextMatchButton = $state<HTMLButtonElement | null>(null);
   let session: ReaderSession | null = null;
   let sessionReady = $state(false);
   let controlsVisible = $state(false);
@@ -250,6 +260,17 @@
   let searched = $state(false);
   let searchResults = $state<ReaderSearchResult[]>([]);
   let searching = $state(false);
+  let searchStepping = $state(false);
+  let searchScannedChapters = $state(0);
+  let searchTotalChapters = $state(0);
+  let searchTruncated = $state(false);
+  let searchMatchBarVisible = $state(false);
+  let activeSearchQuery = $state('');
+  let activeSearchMatch = $state<ReaderSearchResult | null>(null);
+  let activeSearchStep = $state<ReaderSearchStepOutcome | null>(null);
+  let activeSearchLocationCfi: string | null = null;
+  let searchStatusAnnouncement = $state('');
+  let searchReturnTarget = $state<ReaderLinkReturnTarget | null>(null);
   let readerSyncMessage = $state('');
   let searchError = $state('');
   let searchController: AbortController | null = null;
@@ -371,11 +392,18 @@
         if (origin === 'link') {
           navigationGeneration += 1;
           linkReturnTarget = returnTarget ?? null;
-        } else if (origin === 'jump') {
+        } else if (origin === 'jump' || origin === 'search') {
           linkReturnTarget = null;
         }
-        if (origin === 'navigation' || origin === 'jump' || origin === 'link') {
+        if (
+          origin === 'navigation' ||
+          origin === 'jump' ||
+          origin === 'link' ||
+          origin === 'search'
+        ) {
           localNavigationDuringSession = true;
+        }
+        if (origin === 'navigation' || origin === 'jump' || origin === 'link') {
           onRelocated(next);
           locationHistory = recordLocation(locationHistory, next);
           queuePreference(preferenceKeys.history, serializeLocations(locationHistory));
@@ -967,8 +995,12 @@
 
   function openSearch(): void {
     flushPendingAppearance();
+    controlsVisible = true;
     pauseChromeHide();
     searchOpener = activeElement();
+    if (!searchQuery.trim() && activeSearchQuery) {
+      searchQuery = activeSearchQuery;
+    }
     searchVisible = true;
     settingsVisible = false;
     tocVisible = false;
@@ -988,6 +1020,7 @@
     searchController?.abort();
     searchController = null;
     searching = false;
+    searchStepping = false;
     const opener = searchOpener;
     searchOpener = null;
     restoreModalFocus(opener);
@@ -1031,6 +1064,7 @@
     searchController?.abort();
     searchController = null;
     searching = false;
+    searchStepping = false;
   }
 
   function openSyncConfirmation(
@@ -1967,32 +2001,242 @@
     }
   }
 
-  async function runSearch(): Promise<void> {
-    if (!session || !searchQuery.trim()) {
+  function resultExcerptSegments(result: ReaderSearchResult): ReaderSearchExcerptSegment[] {
+    if (result.segments && result.segments.length > 0) {
+      return result.segments;
+    }
+    return result.excerpt ? [{ text: result.excerpt, match: false }] : [];
+  }
+
+  function captureSearchReturnTarget(): ReaderLinkReturnTarget | null {
+    if (searchReturnTarget) return searchReturnTarget;
+    if (!location) return null;
+    return { cfi: location.cfi, href: location.href };
+  }
+
+  function formatActiveSearchSummary(
+    match: ReaderSearchResult | null,
+    step: ReaderSearchStepOutcome | null,
+  ): string {
+    if (!match) return '';
+    const section = searchResultSectionLabel(match);
+    if (step && step.chapterMatchCount > 0 && step.chapterMatchIndex >= 0) {
+      return t('reader.search.matchPositionInSection', {
+        section,
+        index: step.chapterMatchIndex + 1,
+        total: step.chapterMatchCount,
+      });
+    }
+    return section;
+  }
+
+  async function performSessionStepSearch(
+    query: string,
+    options: {
+      pivotCfi: string | null;
+      direction: ReaderSearchDirection;
+      inclusive: boolean;
+      signal: AbortSignal;
+    },
+  ): Promise<ReaderSearchStepOutcome> {
+    const activeSession = session as
+      | (ReaderSession & {
+          stepSearch?: ReaderSession['stepSearch'];
+        })
+      | null;
+    if (!activeSession) {
+      return {
+        match: null,
+        wrapped: false,
+        chapterMatchIndex: -1,
+        chapterMatchCount: 0,
+        scannedChapters: 0,
+        totalChapters: 0,
+      };
+    }
+    if (typeof activeSession.stepSearch === 'function') {
+      return activeSession.stepSearch(query, options);
+    }
+    const fallbackResults = await activeSession.search(query, options.signal);
+    if (fallbackResults.length === 0) {
+      return {
+        match: null,
+        wrapped: false,
+        chapterMatchIndex: -1,
+        chapterMatchCount: 0,
+        scannedChapters: 0,
+        totalChapters: 0,
+      };
+    }
+    const exactIdx = options.pivotCfi
+      ? fallbackResults.findIndex((item) => item.cfi === options.pivotCfi)
+      : -1;
+    let chosenIdx = options.direction === 'next' ? 0 : fallbackResults.length - 1;
+    let wrapped = false;
+    if (exactIdx >= 0) {
+      if (options.inclusive) {
+        chosenIdx = exactIdx;
+      } else if (options.direction === 'next') {
+        chosenIdx = (exactIdx + 1) % fallbackResults.length;
+        wrapped = exactIdx + 1 >= fallbackResults.length;
+      } else {
+        chosenIdx = (exactIdx - 1 + fallbackResults.length) % fallbackResults.length;
+        wrapped = exactIdx - 1 < 0;
+      }
+    }
+    const chosen = fallbackResults[chosenIdx] ?? null;
+    return {
+      match: chosen,
+      wrapped,
+      chapterMatchIndex: chosen ? 0 : -1,
+      chapterMatchCount: chosen ? 1 : 0,
+      scannedChapters: 1,
+      totalChapters: 1,
+    };
+  }
+
+  async function performSessionStreamSearch(
+    query: string,
+    signal: AbortSignal,
+    onProgress: (progress: ReaderSearchProgress) => void,
+  ): Promise<ReaderSearchProgress> {
+    const activeSession = session as
+      | (ReaderSession & {
+          streamSearch?: ReaderSession['streamSearch'];
+        })
+      | null;
+    if (!activeSession) {
+      return {
+        results: [],
+        scannedChapters: 0,
+        totalChapters: 0,
+        truncated: false,
+        limit: MAX_READER_SEARCH_RESULTS,
+      };
+    }
+    if (typeof activeSession.streamSearch === 'function') {
+      return activeSession.streamSearch(query, {
+        signal,
+        limit: MAX_READER_SEARCH_RESULTS,
+        onProgress,
+      });
+    }
+    const fallbackResults = await activeSession.search(query, signal);
+    const normalizedResults = fallbackResults.slice(0, MAX_READER_SEARCH_RESULTS).map((item) => ({
+      ...item,
+      segments: resultExcerptSegments(item),
+    }));
+    const progress: ReaderSearchProgress = {
+      results: normalizedResults,
+      scannedChapters: spineHrefs.length,
+      totalChapters: spineHrefs.length,
+      truncated: fallbackResults.length > MAX_READER_SEARCH_RESULTS,
+      limit: MAX_READER_SEARCH_RESULTS,
+    };
+    onProgress(progress);
+    return progress;
+  }
+
+  function applySearchHighlight(cfi: string | null): void {
+    (
+      session as
+        | (ReaderSession & {
+            setSearchHighlight?: ReaderSession['setSearchHighlight'];
+          })
+        | null
+    )?.setSearchHighlight?.(cfi);
+  }
+
+  async function runIncrementalSearch(): Promise<void> {
+    const trimmed = searchQuery.trim();
+    if (!session || !trimmed) {
       searched = false;
       searchResults = [];
-      searchError = searchQuery.trim() ? t('reader.search.stillOpening') : '';
+      searchTruncated = false;
+      searchError = trimmed ? t('reader.search.stillOpening') : '';
       return;
     }
     searchController?.abort();
     const controller = new AbortController();
     searchController = controller;
     searching = true;
+    searchStepping = true;
     searchError = '';
+
+    const reader = session;
+    const attempt = ++navigationGeneration;
+    const normalized = normalizeReaderSearchQuery(trimmed);
+    const stayedOnMatchPage =
+      activeSearchMatch !== null &&
+      (location === null ||
+        activeSearchLocationCfi === null ||
+        location.cfi === activeSearchLocationCfi);
+    const sameActiveQuery =
+      stayedOnMatchPage && normalizeReaderSearchQuery(activeSearchQuery) === normalized;
+    const pivotCfi = sameActiveQuery ? activeSearchMatch!.cfi : (location?.cfi ?? null);
+    const inclusive = !sameActiveQuery;
+    const candidateReturn = captureSearchReturnTarget();
+
     try {
-      const results = await session.search(searchQuery, controller.signal);
-      if (searchController === controller) {
-        searchResults = results;
+      const outcome = await performSessionStepSearch(trimmed, {
+        pivotCfi,
+        direction: 'next',
+        inclusive,
+        signal: controller.signal,
+      });
+      if (searchController !== controller || !isCurrentNavigationAttempt(reader, attempt)) return;
+
+      if (!outcome.match) {
         searched = true;
-      }
-    } catch (cause) {
-      if (!controller.signal.aborted) {
         searchResults = [];
+        searchTruncated = false;
+        searchScannedChapters = outcome.scannedChapters;
+        searchTotalChapters = outcome.totalChapters;
+        if (!sameActiveQuery) {
+          searchMatchBarVisible = false;
+          activeSearchMatch = null;
+          activeSearchStep = null;
+          activeSearchLocationCfi = null;
+          applySearchHighlight(null);
+        }
+        return;
+      }
+
+      flushPendingAppearance();
+      const displayed = await reader.displayCfi(outcome.match.cfi, 'search');
+      if (searchController !== controller || !isCurrentNavigationAttempt(reader, attempt)) return;
+      if (!displayed) {
+        searchError = t('reader.search.resultUnavailable');
+        return;
+      }
+      if (!searchReturnTarget && candidateReturn) {
+        searchReturnTarget = candidateReturn;
+      }
+      linkReturnTarget = null;
+
+      applySearchHighlight(outcome.match.cfi);
+      activeSearchQuery = trimmed;
+      activeSearchMatch = outcome.match;
+      activeSearchStep = outcome;
+      activeSearchLocationCfi = location?.cfi ?? outcome.match.cfi;
+      searchMatchBarVisible = true;
+      const summary = formatActiveSearchSummary(outcome.match, outcome);
+      searchStatusAnnouncement = outcome.wrapped
+        ? `${t('reader.search.matchWrappedStart')} ${summary}`.trim()
+        : summary;
+
+      searchVisible = false;
+      searchOpener = null;
+      resumeChromeHide();
+      void tick().then(() => nextMatchButton?.focus());
+    } catch (cause) {
+      if (!controller.signal.aborted && isCurrentNavigationAttempt(reader, attempt)) {
         searchError = cause instanceof Error ? cause.message : t('reader.search.failed');
       }
     } finally {
       if (searchController === controller) {
         searching = false;
+        searchStepping = false;
         searchController = null;
         if (searchVisible && searchPanel && !searchPanel.contains(document.activeElement)) {
           void tick().then(() => {
@@ -2007,65 +2251,345 @@
     }
   }
 
-  async function openSearchResult(result: ReaderSearchResult): Promise<void> {
-    if (!session) return;
+  function isCurrentNavigationAttempt(reader: ReaderSession, attempt: number): boolean {
+    return !destroyed && session === reader && attempt === navigationGeneration;
+  }
+
+  async function openTocItem(href: string): Promise<void> {
+    const reader = session;
+    if (!reader) return;
     flushPendingAppearance();
-    navigationGeneration += 1;
+    const opener = activeElement();
+    const attempt = ++navigationGeneration;
     try {
-      await session.displayCfi(result.cfi);
+      await reader.display(href);
+      if (!isCurrentNavigationAttempt(reader, attempt)) return;
       linkReturnTarget = null;
-      closeSearch();
+      closeToc();
       showControls();
+    } catch (cause) {
+      if (!isCurrentNavigationAttempt(reader, attempt)) return;
+      openReaderError(
+        cause instanceof Error ? cause.message : t('reader.error.pageDisplayFailed'),
+        opener,
+      );
+    }
+  }
+
+  async function runFullBookSearch(): Promise<void> {
+    const trimmed = searchQuery.trim();
+    if (!session || !trimmed) {
+      searched = false;
+      searchResults = [];
+      searchTruncated = false;
+      searchScannedChapters = 0;
+      searchTotalChapters = 0;
+      searchError = trimmed ? t('reader.search.stillOpening') : '';
+      return;
+    }
+    searchController?.abort();
+    const controller = new AbortController();
+    searchController = controller;
+    searching = true;
+    searchStepping = false;
+    searched = false;
+    searchResults = [];
+    searchTruncated = false;
+    searchScannedChapters = 0;
+    searchTotalChapters = spineHrefs.length;
+    searchError = '';
+    if (!activeSearchMatch) {
+      activeSearchQuery = trimmed;
+    }
+    try {
+      const finalProgress = await performSessionStreamSearch(
+        trimmed,
+        controller.signal,
+        (progress) => {
+          if (searchController !== controller) return;
+          searchResults = progress.results;
+          searchScannedChapters = progress.scannedChapters;
+          searchTotalChapters = progress.totalChapters;
+          searchTruncated = progress.truncated;
+        },
+      );
+      if (searchController === controller) {
+        searchResults = finalProgress.results;
+        searchScannedChapters = finalProgress.scannedChapters;
+        searchTotalChapters = finalProgress.totalChapters;
+        searchTruncated = finalProgress.truncated;
+        searched = true;
+      }
+    } catch (cause) {
+      if (!controller.signal.aborted) {
+        searchResults = [];
+        searchTruncated = false;
+        searchError = cause instanceof Error ? cause.message : t('reader.search.failed');
+      }
+    } finally {
+      if (searchController === controller) {
+        searching = false;
+        searchController = null;
+        if (searchVisible && searchPanel && !searchPanel.contains(document.activeElement)) {
+          void tick().then(() => {
+            if (searchVisible && searchPanel && !searchPanel.contains(document.activeElement)) {
+              (
+                searchPanel.querySelector<HTMLElement>('[data-search-find-all]') ??
+                searchPanel.querySelector<HTMLElement>('button[type="submit"]') ??
+                searchPanel
+              ).focus();
+            }
+          });
+        }
+      }
+    }
+  }
+
+  async function stepActiveSearch(direction: ReaderSearchDirection): Promise<void> {
+    const query = (activeSearchQuery || searchQuery).trim();
+    const reader = session;
+    if (!reader || !query) return;
+    const attempt = ++navigationGeneration;
+    searchController?.abort();
+    const controller = new AbortController();
+    searchController = controller;
+    searchStepping = true;
+
+    const stayedOnMatchPage =
+      activeSearchMatch !== null &&
+      (location === null ||
+        activeSearchLocationCfi === null ||
+        location.cfi === activeSearchLocationCfi);
+    const pivotCfi = stayedOnMatchPage ? activeSearchMatch!.cfi : (location?.cfi ?? null);
+    const inclusive = !stayedOnMatchPage && direction === 'next';
+    const candidateReturn = captureSearchReturnTarget();
+    const opener = activeElement();
+
+    try {
+      const outcome = await performSessionStepSearch(query, {
+        pivotCfi,
+        direction,
+        inclusive,
+        signal: controller.signal,
+      });
+      if (searchController !== controller || !isCurrentNavigationAttempt(reader, attempt)) return;
+      if (!outcome.match) {
+        searchStatusAnnouncement = t('reader.search.noMatches');
+        return;
+      }
+
+      flushPendingAppearance();
+      const displayed = await reader.displayCfi(outcome.match.cfi, 'search');
+      if (searchController !== controller || !isCurrentNavigationAttempt(reader, attempt)) return;
+      if (!displayed) {
+        searchError = t('reader.search.resultUnavailable');
+        searchStatusAnnouncement = searchError;
+        return;
+      }
+      if (!searchReturnTarget && candidateReturn) {
+        searchReturnTarget = candidateReturn;
+      }
+      linkReturnTarget = null;
+
+      applySearchHighlight(outcome.match.cfi);
+      activeSearchQuery = query;
+      activeSearchMatch = outcome.match;
+      activeSearchStep = outcome;
+      activeSearchLocationCfi = location?.cfi ?? outcome.match.cfi;
+      searchMatchBarVisible = true;
+      const summary = formatActiveSearchSummary(outcome.match, outcome);
+      const wrapNotice = outcome.wrapped
+        ? direction === 'next'
+          ? t('reader.search.matchWrappedStart')
+          : t('reader.search.matchWrappedEnd')
+        : '';
+      searchStatusAnnouncement = wrapNotice ? `${wrapNotice} ${summary}`.trim() : summary;
+    } catch (cause) {
+      if (!controller.signal.aborted && isCurrentNavigationAttempt(reader, attempt)) {
+        openReaderError(cause instanceof Error ? cause.message : t('reader.search.failed'), opener);
+      }
+    } finally {
+      if (searchController === controller) {
+        searchStepping = false;
+        searchController = null;
+      }
+    }
+  }
+
+  function openAllSearchResults(): void {
+    if (activeSearchQuery && !searchQuery.trim()) {
+      searchQuery = activeSearchQuery;
+    } else if (
+      activeSearchQuery &&
+      normalizeReaderSearchQuery(searchQuery) !== normalizeReaderSearchQuery(activeSearchQuery)
+    ) {
+      searchQuery = activeSearchQuery;
+    }
+    openSearch();
+    void runFullBookSearch();
+  }
+
+  async function openSearchResult(result: ReaderSearchResult): Promise<void> {
+    const reader = session;
+    if (!reader) return;
+    searchController?.abort();
+    searchController = null;
+    searching = false;
+    searchStepping = false;
+    flushPendingAppearance();
+    const candidateReturn = captureSearchReturnTarget();
+    const attempt = ++navigationGeneration;
+    searchError = '';
+    try {
+      const displayed = await reader.displayCfi(result.cfi, 'search');
+      if (!isCurrentNavigationAttempt(reader, attempt) || !searchVisible) return;
+      if (!displayed) {
+        searchError = t('reader.search.resultUnavailable');
+        return;
+      }
+      if (!searchReturnTarget && candidateReturn) {
+        searchReturnTarget = candidateReturn;
+      }
+      linkReturnTarget = null;
+      applySearchHighlight(result.cfi);
+      activeSearchQuery = searchQuery.trim() || activeSearchQuery;
+      activeSearchMatch = result;
+      activeSearchStep = null;
+      activeSearchLocationCfi = location?.cfi ?? result.cfi;
+      searchMatchBarVisible = true;
+      searchStatusAnnouncement = formatActiveSearchSummary(result, null);
+      searchVisible = false;
+      searchOpener = null;
+      resumeChromeHide();
+      void tick().then(() => nextMatchButton?.focus());
     } catch {
+      if (!isCurrentNavigationAttempt(reader, attempt)) return;
       searchError = t('reader.search.resultUnavailable');
     }
   }
 
-  async function returnToLocation(saved: StoredReaderLocation): Promise<void> {
-    if (!session) return;
+  function closeSearchMatchBar(): void {
+    const active = activeElement();
+    const restoreFallback =
+      !active || active === document.body || Boolean(searchMatchBar?.contains(active));
+    searchController?.abort();
+    searchController = null;
+    searching = false;
+    searchStepping = false;
+    searchMatchBarVisible = false;
+    activeSearchMatch = null;
+    activeSearchStep = null;
+    activeSearchLocationCfi = null;
+    searchReturnTarget = null;
+    searchStatusAnnouncement = '';
+    applySearchHighlight(null);
+    if (restoreFallback) {
+      focusReaderFallback();
+    }
+  }
+
+  async function returnBeforeSearch(): Promise<void> {
+    const reader = session;
+    if (!reader) return;
+    if (!searchReturnTarget) {
+      closeSearchMatchBar();
+      return;
+    }
     flushPendingAppearance();
     const opener = activeElement();
-    navigationGeneration += 1;
+    const target = searchReturnTarget;
+    searchController?.abort();
+    searchController = null;
+    searching = false;
+    searchStepping = false;
+    const attempt = ++navigationGeneration;
     try {
-      const restored = await session.displayCfi(saved.cfi);
-      if (!restored && saved.href) await session.display(saved.href);
+      const restored = await reader.displayCfi(target.cfi, 'search');
+      if (!isCurrentNavigationAttempt(reader, attempt)) return;
+      if (!restored) {
+        if (!target.href) throw new Error(t('reader.search.returnLocationUnavailable'));
+        await reader.display(target.href, 'search');
+        if (!isCurrentNavigationAttempt(reader, attempt)) return;
+      }
+      linkReturnTarget = null;
+      searchReturnTarget = null;
+      searchMatchBarVisible = false;
+      activeSearchMatch = null;
+      activeSearchStep = null;
+      activeSearchLocationCfi = null;
+      searchStatusAnnouncement = '';
+      applySearchHighlight(null);
+      showControls();
+    } catch {
+      if (!isCurrentNavigationAttempt(reader, attempt)) return;
+      openReaderError(t('reader.search.returnLocationUnavailable'), opener);
+    }
+  }
+
+  async function returnToLocation(saved: StoredReaderLocation): Promise<void> {
+    const reader = session;
+    if (!reader) return;
+    flushPendingAppearance();
+    const opener = activeElement();
+    const attempt = ++navigationGeneration;
+    try {
+      const restored = await reader.displayCfi(saved.cfi);
+      if (!isCurrentNavigationAttempt(reader, attempt)) return;
+      if (!restored) {
+        if (!saved.href) {
+          openReaderError(t('reader.error.savedLocationUnavailable'), opener);
+          return;
+        }
+        await reader.display(saved.href);
+        if (!isCurrentNavigationAttempt(reader, attempt)) return;
+      }
       linkReturnTarget = null;
       closeBookmarks();
       showControls();
     } catch {
+      if (!isCurrentNavigationAttempt(reader, attempt)) return;
       openReaderError(t('reader.error.savedLocationUnavailable'), opener);
     }
   }
 
   async function returnToLink(): Promise<void> {
-    if (!session || !linkReturnTarget) return;
+    const reader = session;
+    if (!reader || !linkReturnTarget) return;
     flushPendingAppearance();
     const opener = activeElement();
     const restoreLink = opener === returnToLinkButton;
     const target = linkReturnTarget;
-    navigationGeneration += 1;
+    const attempt = ++navigationGeneration;
     try {
-      const restored = await session.displayCfi(target.cfi);
+      const restored = await reader.displayCfi(target.cfi);
+      if (!isCurrentNavigationAttempt(reader, attempt)) return;
       if (!restored) {
-        if (!target.href) throw new Error('Unavailable');
-        await session.display(target.href);
+        if (!target.href) {
+          openReaderError(t('reader.error.linkLocationUnavailable'), opener, restoreLink);
+          return;
+        }
+        await reader.display(target.href);
+        if (!isCurrentNavigationAttempt(reader, attempt)) return;
       }
       linkReturnTarget = null;
       focusReaderFallback();
     } catch {
+      if (!isCurrentNavigationAttempt(reader, attempt)) return;
       openReaderError(t('reader.error.linkLocationUnavailable'), opener, restoreLink);
     }
   }
 
   async function turn(direction: 'next' | 'previous'): Promise<void> {
-    if (!session || Boolean(error)) return;
+    const reader = session;
+    if (!reader || Boolean(error)) return;
     const opener = activeElement();
+    const attempt = ++navigationGeneration;
     try {
       flushPendingAppearance();
-      navigationGeneration += 1;
-      if (direction === 'next') await session.next();
-      else await session.previous();
+      if (direction === 'next') await reader.next();
+      else await reader.previous();
     } catch (cause) {
+      if (!isCurrentNavigationAttempt(reader, attempt)) return;
       openReaderError(
         cause instanceof Error ? cause.message : t('reader.error.pageDisplayFailed'),
         opener,
@@ -2113,9 +2637,11 @@
   async function displaySyncedLocation(
     reader: ReaderSession,
     progress: { xpath: string | null; percentage: number | null },
+    attempt: number,
   ): Promise<void> {
     if (progress.xpath) {
       const restored = await reader.displayServerLocation(progress.xpath);
+      if (!isCurrentNavigationAttempt(reader, attempt)) return;
       if (restored) {
         linkReturnTarget = null;
         return;
@@ -2126,7 +2652,9 @@
       Number.isFinite(progress.percentage) &&
       progress.percentage > 0
     ) {
-      if (await reader.displayServerPercentage(progress.percentage)) {
+      const restoredPercentage = await reader.displayServerPercentage(progress.percentage);
+      if (!isCurrentNavigationAttempt(reader, attempt)) return;
+      if (restoredPercentage) {
         linkReturnTarget = null;
       }
     }
@@ -2140,16 +2668,17 @@
       closeSyncConfirmation();
       return;
     }
+    const attempt = ++navigationGeneration;
     closeSyncConfirmation(false);
     try {
       await progress.accept?.();
-      if (destroyed || session !== reader) return;
-      navigationGeneration += 1;
-      await displaySyncedLocation(reader, progress);
+      if (!isCurrentNavigationAttempt(reader, attempt)) return;
+      await displaySyncedLocation(reader, progress, attempt);
+      if (!isCurrentNavigationAttempt(reader, attempt)) return;
       showControls();
       restoreModalFocus(opener, () => readerToolbar ?? topRevealButton);
     } catch (cause) {
-      if (destroyed || session !== reader) return;
+      if (!isCurrentNavigationAttempt(reader, attempt)) return;
       openReaderError(
         cause instanceof Error ? cause.message : t('reader.sync.latestOpenFailed'),
         opener,
@@ -2176,8 +2705,9 @@
       if (progress && !showFeedback && hasDivergentSyncLocation(progress)) {
         await progress.accept?.();
         if (destroyed || session !== reader || localNavigationDuringSession) return;
-        navigationGeneration += 1;
-        await displaySyncedLocation(reader, progress);
+        const attempt = ++navigationGeneration;
+        await displaySyncedLocation(reader, progress, attempt);
+        if (!isCurrentNavigationAttempt(reader, attempt)) return;
       }
       if (showFeedback) {
         readerSyncMessage = t('reader.sync.synced');
@@ -2256,6 +2786,11 @@
         event.preventDefault();
         clearSessionSelection();
       }
+      if (searchMatchBarVisible) {
+        event.preventDefault();
+        closeSearchMatchBar();
+        return;
+      }
       if (controlsVisible || footerVisible) {
         event.preventDefault();
         dismissReaderChrome(true);
@@ -2288,6 +2823,10 @@
     if (closeActiveReaderPanel()) return true;
     if (selectedText && !hasSelectionDraft()) {
       dismissSelectedText();
+      return true;
+    }
+    if (searchMatchBarVisible) {
+      closeSearchMatchBar();
       return true;
     }
     if (controlsVisible || footerVisible) {
@@ -2598,7 +3137,7 @@
   <div class="reader-viewport" bind:this={viewport} inert={hasOpenReaderPanel()}></div>
 
   <p class="sr-only" role="status" inert={hasOpenReaderPanel()}>{selectionMessage}</p>
-  {#if (readerSyncMessage && controlsVisible) || ((selectedText || linkReturnTarget) && !hasOpenReaderPanel())}
+  {#if (readerSyncMessage && controlsVisible) || searchMatchBarVisible || ((selectedText || linkReturnTarget) && !hasOpenReaderPanel())}
     <div
       class="reader-bottom-overlays"
       class:reader-bottom-overlays-lifted={footerVisible}
@@ -2655,6 +3194,79 @@
         >
           {t('reader.returnToLink')}
         </button>
+      {/if}
+      {#if searchMatchBarVisible}
+        <div
+          bind:this={searchMatchBar}
+          id="reader-search-match-bar"
+          class="reader-search-bar card preset-filled-surface-50-950 preset-outlined-surface-300-700 shadow-lg"
+          role="region"
+          aria-label={t('reader.search.matchBarAriaLabel')}
+        >
+          <div class="reader-search-bar-status">
+            <span class="reader-search-bar-query">{activeSearchQuery}</span>
+            {#if activeSearchMatch}
+              <span class="reader-search-bar-meta">
+                {formatActiveSearchSummary(activeSearchMatch, activeSearchStep)}
+              </span>
+            {/if}
+          </div>
+          <p class="sr-only" role="status" aria-live="polite" aria-atomic="true">
+            {searchStatusAnnouncement}
+          </p>
+          <div class="reader-search-bar-actions">
+            <button
+              class="btn btn-sm preset-tonal-surface preset-outlined-surface-300-700 min-h-11 min-w-11"
+              type="button"
+              disabled={searchStepping}
+              aria-label={t('reader.search.previousMatchAriaLabel')}
+              title={t('reader.search.previousMatchAriaLabel')}
+              onclick={() => void stepActiveSearch('prev')}
+            >
+              {t('reader.search.previousMatch')}
+            </button>
+            <button
+              class="btn btn-sm preset-tonal-surface preset-outlined-surface-300-700 min-h-11 min-w-11"
+              type="button"
+              aria-label={t('reader.search.allResultsAriaLabel')}
+              title={t('reader.search.allResultsAriaLabel')}
+              aria-controls="reader-search"
+              onclick={openAllSearchResults}
+            >
+              {t('reader.search.findAll')}
+            </button>
+            <button
+              bind:this={nextMatchButton}
+              class="btn btn-sm preset-tonal-surface active-mode min-h-11 min-w-11"
+              type="button"
+              disabled={searchStepping}
+              aria-label={t('reader.search.nextMatchAriaLabel')}
+              title={t('reader.search.nextMatchAriaLabel')}
+              onclick={() => void stepActiveSearch('next')}
+            >
+              {t('reader.search.nextMatch')}
+            </button>
+            <button
+              class="btn btn-sm preset-tonal-surface preset-outlined-surface-300-700 min-h-11 min-w-11"
+              type="button"
+              disabled={!searchReturnTarget}
+              aria-label={t('reader.search.returnBeforeSearchAriaLabel')}
+              title={t('reader.search.returnBeforeSearchAriaLabel')}
+              onclick={() => void returnBeforeSearch()}
+            >
+              {t('reader.search.returnBeforeSearch')}
+            </button>
+            <button
+              class="btn btn-sm preset-tonal-surface preset-outlined-surface-300-700 min-h-11 min-w-11"
+              type="button"
+              aria-label={t('reader.search.closeMatchBarAriaLabel')}
+              title={t('reader.search.closeMatchBarAriaLabel')}
+              onclick={closeSearchMatchBar}
+            >
+              {t('reader.search.closeMatchBar')}
+            </button>
+          </div>
+        </div>
       {/if}
     </div>
   {/if}
@@ -3169,12 +3781,7 @@
                     class="btn btn-multiline preset-tonal-surface min-w-0 w-full justify-start whitespace-normal text-left"
                     aria-current={isCurrent ? 'location' : undefined}
                     type="button"
-                    onclick={() => {
-                      linkReturnTarget = null;
-                      navigationGeneration += 1;
-                      void session?.display(item.href);
-                      closeToc();
-                    }}
+                    onclick={() => void openTocItem(item.href)}
                   >
                     {item.displayLabel}
                   </button>
@@ -3234,12 +3841,7 @@
                           data-toc-index={row.index}
                           type="button"
                           onkeydown={(event) => void handleTocItemKeydown(event, row.index)}
-                          onclick={() => {
-                            linkReturnTarget = null;
-                            navigationGeneration += 1;
-                            void session?.display(row.href);
-                            closeToc();
-                          }}
+                          onclick={() => void openTocItem(row.href)}
                         >
                           <span class="truncate">{row.displayLabel}</span>
                         </button>
@@ -3281,7 +3883,7 @@
             class="responsive-input-row mt-4"
             onsubmit={(event) => {
               event.preventDefault();
-              void runSearch();
+              void runIncrementalSearch();
             }}
           >
             <label class="sr-only" for="reader-search-query">{t('reader.search.title')}</label>
@@ -3298,7 +3900,21 @@
               type="submit"
               disabled={searching}
             >
-              {searching ? t('reader.search.searching') : t('reader.search.submit')}
+              {searching && searchStepping
+                ? t('reader.search.searching')
+                : t('reader.search.submit')}
+            </button>
+            <button
+              class="btn btn-multiline preset-tonal-surface preset-outlined-surface-300-700"
+              type="button"
+              data-search-find-all
+              disabled={searching}
+              aria-label={t('reader.search.allResultsAriaLabel')}
+              onclick={() => void runFullBookSearch()}
+            >
+              {searching && !searchStepping
+                ? t('reader.search.searching')
+                : t('reader.search.findAll')}
             </button>
           </form>
           {#if searchError}
@@ -3309,8 +3925,23 @@
               {searchError}
             </p>
           {/if}
-          <p class="mt-3 text-sm" role="status">
-            {#if searched && !searching && !searchError}
+          <p class="mt-3 text-sm" role="status" aria-live="polite">
+            {#if searching && !searchStepping && !searchError}
+              {#if searchTotalChapters > 0}
+                {searchResults.length > 0
+                  ? t('reader.search.scanningProgressWithMatches', {
+                      current: Math.max(1, searchScannedChapters),
+                      total: searchTotalChapters,
+                      count: searchResults.length,
+                    })
+                  : t('reader.search.scanningProgress', {
+                      current: Math.max(1, searchScannedChapters),
+                      total: searchTotalChapters,
+                    })}
+              {:else}
+                {t('reader.search.searching')}
+              {/if}
+            {:else if searched && !searching && !searchError}
               {searchResults.length === 0
                 ? t('reader.search.noMatches')
                 : t(
@@ -3321,6 +3952,16 @@
                   )}
             {/if}
           </p>
+          {#if searchTruncated && !searchError}
+            <p
+              class="reader-search-limit-warning mt-3 break-words rounded-md preset-tonal-warning preset-outlined-warning-300-700 px-3 py-2 text-sm font-medium"
+              role="status"
+            >
+              {t('reader.search.limitWarning', {
+                max: new Intl.NumberFormat(getResolvedLocale()).format(MAX_READER_SEARCH_RESULTS),
+              })}
+            </p>
+          {/if}
           {#if searchResults.length > 0}
             <ol class="mt-4 grid min-w-0 gap-2" aria-label={t('reader.search.resultsAriaLabel')}>
               {#each searchResults as result, index (result.cfi)}
@@ -3336,7 +3977,11 @@
                         {searchResultSectionLabel(result)}
                       </span>
                       <span class="line-clamp-3 whitespace-normal break-words">
-                        {result.excerpt}
+                        {#each resultExcerptSegments(result) as segment, segIndex (segIndex)}{#if segment.match}<mark
+                              class="reader-search-mark"
+                            >
+                              {segment.text}
+                            </mark>{:else}{segment.text}{/if}{/each}
                       </span>
                     </span>
                   </button>
@@ -4403,6 +5048,78 @@
 
   .reader-bottom-overlays > * {
     pointer-events: auto;
+  }
+
+  .reader-bottom-overlays[inert] {
+    z-index: 12;
+    opacity: 0;
+    pointer-events: none;
+  }
+
+  .reader-bottom-overlays[inert] > * {
+    pointer-events: none;
+  }
+
+  .reader-search-bar {
+    margin-inline: auto;
+    width: min(38rem, 100%);
+    max-width: 100%;
+    padding: 0.5rem 0.625rem;
+  }
+
+  .reader-search-bar-status {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 0.25rem 0.75rem;
+    margin-bottom: 0.375rem;
+    padding-inline: 0.25rem;
+    font-size: 0.75rem;
+    line-height: 1.25;
+  }
+
+  .reader-search-bar-query {
+    min-width: 0;
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-weight: 700;
+  }
+
+  .reader-search-bar-meta {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    opacity: 0.85;
+  }
+
+  .reader-search-bar-actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: center;
+    gap: 0.375rem;
+  }
+
+  .reader-search-bar-actions > button {
+    flex: 1 1 auto;
+    min-width: 44px;
+    min-width: max(44px, 2.75rem);
+    min-height: 44px;
+    min-height: max(44px, 2.75rem);
+    padding-inline: 0.625rem;
+  }
+
+  .reader-search-mark {
+    border-radius: 0.1875rem;
+    padding-inline: 0.125rem;
+    font-weight: 700;
+    background: color-mix(in oklab, var(--color-warning-500) 28%, transparent);
+    color: inherit;
+    box-shadow: inset 0 -2px 0 0 var(--color-warning-600-400, currentColor);
   }
 
   .reader-alert-backdrop {
