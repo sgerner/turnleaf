@@ -357,6 +357,7 @@ vi.mock('@capacitor-community/sqlite', () => {
       closeConnection: async () => undefined,
       open: () => adapter().open(),
       close: () => adapter().close(),
+      isDBOpen: async () => ({ result: harness.isOpen }),
       deleteDatabase: async () => {
         if (harness.database) harness.database.close();
         harness.database = null;
@@ -437,6 +438,9 @@ vi.mock('./Reader.svelte', async () => {
 });
 
 harness.createAdapter = () => ({
+  async isDBOpen(): Promise<{ result: boolean }> {
+    return { result: harness.isOpen };
+  },
   async open(): Promise<void> {
     if (!harness.database) harness.database = new DatabaseSync(harness.databasePath);
     harness.isOpen = true;

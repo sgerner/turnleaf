@@ -39,13 +39,16 @@ describe('App cold-launch lazy Onboarding loading', () => {
     hooks.apiKey = null;
 
     vi.doMock('./lib/database/database', () => ({
+      getBooks: vi.fn(async () => []),
       getServer: vi.fn(async () => hooks.savedServer),
       getPreferences: vi.fn(async () => new Map<string, string>()),
       resetLocalDatabase: vi.fn(async () => undefined),
+      setPreference: vi.fn(async () => undefined),
     }));
 
     vi.doMock('./lib/native/credentials', () => ({
       getApiKey: vi.fn(async () => hooks.apiKey),
+      prepare: vi.fn(async () => undefined),
     }));
 
     vi.doMock('./lib/themes/themes', async (importOriginal) => ({

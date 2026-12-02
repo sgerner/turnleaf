@@ -130,6 +130,7 @@
 
   let appearanceError = $state('');
   let themeSwitchSequence = 0;
+  let localeSwitchSequence = 0;
   let checkingForUpdates = $state(false);
   let updateCheckStatus = $state('');
   let checkForUpdatesButton = $state<HTMLButtonElement | null>(null);
@@ -174,9 +175,15 @@
   }
 
   async function updateLocale(event: Event): Promise<void> {
-    const value = (event.currentTarget as HTMLSelectElement).value;
-    const next = normalizeLocalePreference(value);
-    setLocalePreference(next);
+    const select = event.currentTarget as HTMLSelectElement;
+    const requestId = ++localeSwitchSequence;
+    const next = normalizeLocalePreference(select.value);
+    const applied = await setLocalePreference(next);
+    if (requestId !== localeSwitchSequence || destroyed) return;
+    if (!applied) {
+      select.value = getLocalePreference();
+      return;
+    }
     await setPreference(LOCALE_PREFERENCE_KEY, next);
   }
 

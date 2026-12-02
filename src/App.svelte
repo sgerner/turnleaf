@@ -1,7 +1,7 @@
 <script lang="ts">
   import { App } from '@capacitor/app';
   import { Capacitor } from '@capacitor/core';
-  import { Network } from '@capacitor/network';
+  import { Network, type ConnectionStatus } from '@capacitor/network';
   import { onDestroy, onMount, untrack } from 'svelte';
   import { fade } from 'svelte/transition';
   import Library from './lib/components/Library.svelte';
@@ -11,13 +11,16 @@
   import { clearDiagnostics, hydrateDiagnostics, recordDiagnostic } from './lib/diagnostics/log';
   import type { ReleaseBanner } from './lib/github/releases';
   import {
+    getBooks,
     getPreferences,
     getServer,
     resetLocalDatabase,
     setPreference,
+    type BookRecord,
     type ServerConfig,
   } from './lib/database/database';
   import {
+    clearBootLocaleCache,
     getResolvedLocale,
     initLocale,
     LOCALE_PREFERENCE_KEY,
@@ -40,8 +43,12 @@
     STALE_CREDENTIAL_REFS_PREFERENCE_KEY,
     type PendingCleanupJournal,
   } from './lib/kavita/connection';
+  import {
+    createStartupNetworkHandoff,
+    type StartupNetworkHandoff,
+  } from './lib/kavita/reachability';
   import { createBackButtonStack } from './lib/native/back-button';
-  import { getApiKey } from './lib/native/credentials';
+  import { getApiKey, prepare as prepareCredentials } from './lib/native/credentials';
   import {
     DEFAULT_MODE,
     DEFAULT_THEME,
@@ -58,6 +65,23 @@
   const themePreferenceKey = 'uiTheme';
   const modePreferenceKey = 'uiMode';
   const dismissedReleasePreferenceKey = 'dismissedReleaseVersion';
+  const startupPreferenceKeys = [
+    themePreferenceKey,
+    modePreferenceKey,
+    LOCALE_PREFERENCE_KEY,
+    dismissedReleasePreferenceKey,
+    STALE_CREDENTIAL_REFS_PREFERENCE_KEY,
+    PENDING_CLEANUP_JOURNAL_PREFERENCE_KEY,
+    PENDING_SERVER_IDENTITY_GATE_PREFERENCE_KEY,
+    SERVER_IDENTITY_BINDING_PREFERENCE_KEY,
+    'syncFurthest',
+    'librarySort',
+    'libraryAuthor',
+    'librarySeries',
+    'libraryView',
+    'libraryDownloadedOnly',
+    'libraryHideCompleted',
+  ] as const;
 
   let {
     initialTheme,
@@ -83,6 +107,15 @@
 
   const bootAppearance = resolveInitialAppearance();
 
+  type StartupLibraryHydration = {
+    serverId: string;
+    credentialRef: string;
+    books: BookRecord[];
+    preferences: ReadonlyMap<string, string>;
+    networkStatus: ConnectionStatus | null;
+    networkHandoff: StartupNetworkHandoff;
+  };
+
   let server = $state<ServerConfig | null>(null);
   let booting = $state(true);
   let startupError = $state('');
@@ -103,7 +136,11 @@
   let StartupDiagnosticsPanel = $state<typeof DiagnosticsPanelComponent | null>(null);
   type OnboardingModule = { default: typeof OnboardingComponent };
   let onboardingPromise: Promise<OnboardingModule> | null = null;
+  let startupLibrary = $state.raw<StartupLibraryHydration | null>(null);
+  let activeNetworkHandoff: StartupNetworkHandoff | null = null;
   let mounted = true;
+  let destroyed = false;
+  let loadGeneration = 0;
   let releaseCheckRevision = 0;
   let dismissedReleaseVersion: string | null = null;
   const backStack = createBackButtonStack({
@@ -135,7 +172,14 @@
     return onboardingPromise;
   }
 
+  function disposeActiveNetworkHandoff(): void {
+    activeNetworkHandoff?.dispose();
+    activeNetworkHandoff = null;
+  }
+
   async function loadLocalData(): Promise<void> {
+    const generation = ++loadGeneration;
+    disposeActiveNetworkHandoff();
     booting = true;
     startupError = '';
     server = null;
@@ -145,20 +189,24 @@
     credentialCleanupWarning = null;
     verifyServerIdentity = false;
     readerOpen = false;
+    startupLibrary = null;
     const checkRevision = ++releaseCheckRevision;
-    const preferencesPromise = getPreferences([
-      themePreferenceKey,
-      modePreferenceKey,
-      LOCALE_PREFERENCE_KEY,
-      dismissedReleasePreferenceKey,
-      STALE_CREDENTIAL_REFS_PREFERENCE_KEY,
-      PENDING_CLEANUP_JOURNAL_PREFERENCE_KEY,
-      PENDING_SERVER_IDENTITY_GATE_PREFERENCE_KEY,
-      SERVER_IDENTITY_BINDING_PREFERENCE_KEY,
-    ]);
-    void checkForRelease(preferencesPromise, checkRevision);
+
+    const credentialsReady = prepareCredentials();
+    void credentialsReady.catch(() => {});
+    const networkHandoff = createStartupNetworkHandoff();
+    activeNetworkHandoff = networkHandoff;
+    const initialStatusPromise = networkHandoff.readInitialStatus();
+    let handedOffToLibrary = false;
+
+    const preferencesPromise = getPreferences(startupPreferenceKeys);
+    void preferencesPromise.catch(() => {});
+    void checkForRelease(preferencesPromise, initialStatusPromise, checkRevision);
+
     try {
       const [saved, preferences] = await Promise.all([getServer(), preferencesPromise]);
+      if (destroyed || !mounted || generation !== loadGeneration) return;
+
       const savedDismissedRelease = preferences.get(dismissedReleasePreferenceKey);
       if (
         checkRevision === releaseCheckRevision &&
@@ -167,19 +215,13 @@
       ) {
         dismissedReleaseVersion = savedDismissedRelease;
       }
-      initLocale(preferences.get(LOCALE_PREFERENCE_KEY));
+      const localePromise = initLocale(preferences.get(LOCALE_PREFERENCE_KEY));
       const savedTheme = preferences.get(themePreferenceKey);
       const savedMode = preferences.get(modePreferenceKey);
       const requestedTheme = savedTheme && isSkeletonTheme(savedTheme) ? savedTheme : DEFAULT_THEME;
-      const resolvedTheme: SkeletonTheme = (await loadTheme(requestedTheme).catch(() => false))
-        ? requestedTheme
-        : DEFAULT_THEME;
       const resolvedMode = normalizeUiMode(savedMode);
-      uiTheme = resolvedTheme;
-      uiMode = resolvedMode;
-      if (savedTheme !== undefined || savedMode !== undefined) {
-        writeBootThemeCache(resolvedTheme, resolvedMode);
-      }
+      const themePromise = loadTheme(requestedTheme).catch(() => false);
+
       const savedStaleRefs = parseStaleCredentialRefs(
         preferences.get(STALE_CREDENTIAL_REFS_PREFERENCE_KEY),
         saved?.credentialRef,
@@ -200,6 +242,7 @@
       let nextStaleRefs = savedStaleRefs;
       let nextJournal = loadedJournal;
       let nextWarning: string | null = null;
+      const preferenceUpdates: Array<[string, string]> = [];
 
       if (candidateRefs.length > 0) {
         const remainingRefs = await cleanupStaleCredentials(candidateRefs, saved?.credentialRef);
@@ -209,7 +252,14 @@
             ? { activeCredentialRef: saved.credentialRef }
             : {}),
         });
+        if (destroyed || !mounted || generation !== loadGeneration) return;
         nextStaleRefs = persistedRefs.refs;
+        if (persistedRefs.persisted) {
+          preferenceUpdates.push([
+            STALE_CREDENTIAL_REFS_PREFERENCE_KEY,
+            JSON.stringify(nextStaleRefs),
+          ]);
+        }
         if (remainingRefs.length > 0) {
           nextWarning = persistedRefs.persisted
             ? t('settings.warning.staleCredentialCleanup')
@@ -234,7 +284,14 @@
               : {}),
           },
         );
+        if (destroyed || !mounted || generation !== loadGeneration) return;
         nextJournal = persistedJournal.journal;
+        if (persistedJournal.persisted) {
+          preferenceUpdates.push([
+            PENDING_CLEANUP_JOURNAL_PREFERENCE_KEY,
+            JSON.stringify(nextJournal),
+          ]);
+        }
         if (remainingNamespaces.length > 0) {
           nextWarning =
             nextWarning ??
@@ -246,6 +303,35 @@
         }
       }
 
+      const hydratedPreferences: ReadonlyMap<string, string> =
+        preferenceUpdates.length > 0
+          ? new Map([...preferences, ...preferenceUpdates])
+          : preferences;
+
+      let credentialFailed = false;
+      const [themeLoaded, loadedKey, savedBooks, networkStatus] = await Promise.all([
+        themePromise,
+        saved
+          ? credentialsReady
+              .then(() => getApiKey(saved.credentialRef))
+              .catch(() => {
+                credentialFailed = true;
+                return null;
+              })
+          : Promise.resolve(null),
+        saved ? getBooks(saved.id, { includeDescription: false }) : Promise.resolve([]),
+        saved ? initialStatusPromise : Promise.resolve(null),
+        localePromise,
+      ]);
+      if (destroyed || !mounted || generation !== loadGeneration) return;
+
+      const resolvedTheme: SkeletonTheme = themeLoaded ? requestedTheme : DEFAULT_THEME;
+      uiTheme = resolvedTheme;
+      uiMode = resolvedMode;
+      if (savedTheme !== undefined || savedMode !== undefined) {
+        writeBootThemeCache(resolvedTheme, resolvedMode);
+      }
+
       staleCredentialRefs = nextStaleRefs;
       pendingCleanupJournal = nextJournal;
       credentialCleanupWarning = nextWarning;
@@ -253,13 +339,12 @@
       if (saved) {
         server = saved;
         verifyServerIdentity = hasPendingServerIdentityGate(
-          preferences.get(PENDING_SERVER_IDENTITY_GATE_PREFERENCE_KEY),
+          hydratedPreferences.get(PENDING_SERVER_IDENTITY_GATE_PREFERENCE_KEY),
           saved.id,
-          preferences.get(SERVER_IDENTITY_BINDING_PREFERENCE_KEY),
+          hydratedPreferences.get(SERVER_IDENTITY_BINDING_PREFERENCE_KEY),
         );
-        try {
-          apiKey = await getApiKey(saved.credentialRef);
-        } catch {
+        apiKey = loadedKey;
+        if (credentialFailed) {
           recordDiagnostic({
             category: 'startup',
             endpoint: 'local/credentials',
@@ -267,9 +352,20 @@
           });
           await ensureDiagnosticsPanel();
           startupError = t('app.error.credentialReadFailed');
+        } else if (loadedKey) {
+          handedOffToLibrary = true;
+          startupLibrary = {
+            serverId: saved.id,
+            credentialRef: saved.credentialRef,
+            books: savedBooks,
+            preferences: hydratedPreferences,
+            networkStatus,
+            networkHandoff,
+          };
         }
       }
     } catch {
+      if (destroyed || !mounted || generation !== loadGeneration) return;
       recordDiagnostic({
         category: 'startup',
         endpoint: 'local/database',
@@ -278,14 +374,22 @@
       await ensureDiagnosticsPanel();
       startupError = t('app.error.databaseOpenFailed');
     } finally {
-      booting = false;
+      if (!handedOffToLibrary || destroyed || !mounted || generation !== loadGeneration) {
+        networkHandoff.dispose();
+        if (activeNetworkHandoff === networkHandoff) {
+          activeNetworkHandoff = null;
+        }
+      }
+      if (!destroyed && mounted && generation === loadGeneration) {
+        booting = false;
+      }
     }
   }
 
-  let destroyed = false;
   let backListenerHandle: { remove: () => Promise<void> } | null = null;
 
   onMount(() => {
+    destroyed = false;
     mounted = true;
     void App.addListener('backButton', () => {
       if (destroyed || booting || repairing) return;
@@ -301,12 +405,15 @@
     void loadLocalData();
     return () => {
       mounted = false;
+      destroyed = true;
       releaseCheckRevision += 1;
+      disposeActiveNetworkHandoff();
     };
   });
 
   onDestroy(() => {
     destroyed = true;
+    disposeActiveNetworkHandoff();
     void backListenerHandle?.remove();
     backListenerHandle = null;
   });
@@ -315,6 +422,7 @@
     repairing = true;
     try {
       await resetLocalDatabase();
+      clearBootLocaleCache();
       releaseCheckRevision += 1;
       dismissedReleaseVersion = null;
       releaseBanner = null;
@@ -335,36 +443,41 @@
     }
   }
 
-  async function canCheckForAndroidRelease(): Promise<boolean> {
+  async function canCheckForAndroidRelease(
+    statusPromise?: Promise<ConnectionStatus | null>,
+  ): Promise<boolean> {
     if (Capacitor.getPlatform() !== 'android') return false;
     if (typeof navigator !== 'undefined' && navigator.onLine === false) return false;
-    const status = await Network.getStatus().catch(() => null);
+    const status = statusPromise
+      ? await statusPromise.catch(() => null)
+      : await Network.getStatus().catch(() => null);
     if (typeof navigator !== 'undefined' && navigator.onLine === false) return false;
     return status?.connected === true;
   }
 
   async function checkForRelease(
-    preferencesPromise: Promise<Map<string, string>>,
+    preferencesPromise: Promise<ReadonlyMap<string, string>>,
+    statusPromise: Promise<ConnectionStatus | null>,
     checkRevision: number,
   ): Promise<void> {
-    if (!(await canCheckForAndroidRelease())) return;
-    if (!mounted || checkRevision !== releaseCheckRevision) return;
+    if (!(await canCheckForAndroidRelease(statusPromise))) return;
+    if (destroyed || !mounted || checkRevision !== releaseCheckRevision) return;
     try {
       const { fetchLatestGithubRelease, isReleaseDismissed } =
         await import('./lib/github/releases');
-      if (!mounted || checkRevision !== releaseCheckRevision) return;
+      if (destroyed || !mounted || checkRevision !== releaseCheckRevision) return;
       const [latest, savedPreferences] = await Promise.all([
         fetchLatestGithubRelease(__APP_VERSION__),
         preferencesPromise.catch(() => null),
       ]);
-      if (!mounted || checkRevision !== releaseCheckRevision) return;
+      if (destroyed || !mounted || checkRevision !== releaseCheckRevision) return;
       if (!latest) {
         releaseBanner = null;
         releaseBannerManual = false;
         return;
       }
       if (!(await canCheckForAndroidRelease())) return;
-      if (!mounted || checkRevision !== releaseCheckRevision) return;
+      if (destroyed || !mounted || checkRevision !== releaseCheckRevision) return;
       const savedDismissed = savedPreferences?.get(dismissedReleasePreferenceKey) || null;
       if (savedDismissed && !dismissedReleaseVersion) {
         dismissedReleaseVersion = savedDismissed;
@@ -384,14 +497,14 @@
   async function checkForReleaseManual(): Promise<ReleaseBanner | null> {
     const checkRevision = ++releaseCheckRevision;
     if (!(await canCheckForAndroidRelease())) return null;
-    if (!mounted || checkRevision !== releaseCheckRevision) return null;
+    if (destroyed || !mounted || checkRevision !== releaseCheckRevision) return null;
     dismissedReleaseVersion = null;
     const { fetchLatestGithubRelease } = await import('./lib/github/releases');
-    if (!mounted || checkRevision !== releaseCheckRevision) return null;
+    if (destroyed || !mounted || checkRevision !== releaseCheckRevision) return null;
     const latest = await fetchLatestGithubRelease(__APP_VERSION__);
-    if (!mounted || checkRevision !== releaseCheckRevision) return null;
+    if (destroyed || !mounted || checkRevision !== releaseCheckRevision) return null;
     if (!(await canCheckForAndroidRelease())) return null;
-    if (!mounted || checkRevision !== releaseCheckRevision) return null;
+    if (destroyed || !mounted || checkRevision !== releaseCheckRevision) return null;
     releaseBannerManual = Boolean(latest);
     releaseBanner = latest;
     return latest;
@@ -509,21 +622,33 @@
         </div>
       </main>
     {:else if server && apiKey}
+      {@const preloaded =
+        startupLibrary?.serverId === server.id &&
+        startupLibrary.credentialRef === server.credentialRef
+          ? startupLibrary
+          : undefined}
       <Library
         {server}
         {apiKey}
         theme={uiTheme}
         mode={uiMode}
+        initialBooks={preloaded?.books}
+        initialPreferences={preloaded?.preferences}
+        initialNetworkStatus={preloaded?.networkStatus}
+        initialNetworkHandoff={preloaded?.networkHandoff}
         onThemeChange={(value) => (uiTheme = value)}
         onModeChange={(value) => (uiMode = value)}
         onApiKeyChange={(value) => (apiKey = value)}
         onServerChange={(updatedServer, nextKey) => {
+          startupLibrary = null;
           server = updatedServer;
           apiKey = nextKey;
         }}
         onReaderOpenChange={(open) => (readerOpen = open)}
         onServerDeleted={() => {
           readerOpen = false;
+          disposeActiveNetworkHandoff();
+          startupLibrary = null;
           autoFocusOnboarding = true;
           staleCredentialRefs = [];
           pendingCleanupJournal = createEmptyPendingCleanupJournal();
@@ -614,6 +739,8 @@
               nextVerifyIdentity = false,
               nextCleanupJournal = createEmptyPendingCleanupJournal(),
             ) => {
+              disposeActiveNetworkHandoff();
+              startupLibrary = null;
               autoFocusOnboarding = false;
               staleCredentialRefs = [...nextStaleRefs];
               pendingCleanupJournal = nextCleanupJournal;
