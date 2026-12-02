@@ -6,6 +6,10 @@
 - fix(reader): preserve navigation origin across deferred font reflow and bound font decode waits
 - fix(reader): synchronize font readiness, resize recovery, and navigation origin
 - Bundle curated reading and accessible WOFF2 fonts
+- Guard destructive reading actions with confirmation dialogs
+- perf(library): decouple virtualized resize observers and preserve card heights across width updates
+- test(reader): consolidate resize tests and share session mock harnesses
+- refactor: consolidate reader scroll locking and display helpers
 - refactor(ci): simplify iOS lockfile change detection
 - chore: remove shadowed color-scheme and vintage CSS rules
 - refactor: remove dead column helper and observer field
