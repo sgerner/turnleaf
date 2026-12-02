@@ -512,7 +512,7 @@ describe('Library card snippets', () => {
     getProgressMock.mockResolvedValue(null);
   });
 
-  afterEach(() => {
+  afterEach(async () => {
     if (mountedComponent) {
       unmount(mountedComponent);
       mountedComponent = null;
@@ -520,7 +520,7 @@ describe('Library card snippets', () => {
     stage?.remove();
     stage = null;
     document.body.innerHTML = '';
-    setLocalePreference('system');
+    await setLocalePreference('system');
   });
 
   it('preserves distinct [data-book-open] aria-labels, .sr-only text, and 44px [data-book-actions] buttons across grid and list views', async () => {
@@ -960,9 +960,8 @@ describe('Library card snippets', () => {
     });
     await tick();
 
-    flushSync(() => {
-      setLocalePreference('zh-Hans');
-    });
+    await setLocalePreference('zh-Hans');
+    flushSync();
 
     const listOrphaned = getCard(root, 'book-1');
     expect(
@@ -1996,16 +1995,38 @@ describe('Library reading progress helpers and reconciliation flows', () => {
       });
       expect(saveLocalProgressMock).not.toHaveBeenCalled();
 
-      // Close Reader while the relocation is still pending and saveLocalProgress is held open.
-      await closeReaderView();
-      expect(flushPendingNavigationSessionMock).toHaveBeenCalled();
-      expect(saveLocalProgressMock).toHaveBeenCalledExactlyOnceWith(
-        expect.objectContaining({ id: 'book-1' }),
-        'epubcfi(/6/4!/4/2)',
-        '//body/DocFragment[2]/body/p[1]',
-        0.55,
-        1,
+      // Close Reader while the relocation is still pending and saveLocalProgress is held open:
+      // readerFlushHandler flushes immediately and closeReader keeps the reader mounted until the save drains.
+      const showControls = target.querySelector<HTMLButtonElement>(
+        'button[aria-label="Show reading controls"]',
       );
+      if (showControls) {
+        showControls.click();
+        flushSync();
+      }
+      const backButton = target.querySelector<HTMLButtonElement>(
+        'button[aria-label="Back to library"]',
+      );
+      expect(backButton).not.toBeNull();
+      backButton!.click();
+
+      await vi.waitFor(() => {
+        expect(flushPendingNavigationSessionMock).toHaveBeenCalled();
+        expect(saveLocalProgressMock).toHaveBeenCalledExactlyOnceWith(
+          expect.objectContaining({ id: 'book-1' }),
+          'epubcfi(/6/4!/4/2)',
+          '//body/DocFragment[2]/body/p[1]',
+          0.55,
+          1,
+        );
+      });
+      expect(target.querySelector('.reader-shell')).not.toBeNull();
+
+      resolveSaveLocalProgress();
+      await vi.waitFor(() => {
+        expect(target.querySelector('.reader-shell')).toBeNull();
+      });
+      flushSync();
 
       // Any late callback emitted by the closed session after teardown must be ignored.
       sessionCallbacks.firstOnLocation?.(
@@ -2020,16 +2041,13 @@ describe('Library reading progress helpers and reconciliation flows', () => {
         },
         'navigation',
       );
+      await tick();
       expect(saveLocalProgressMock).toHaveBeenCalledTimes(1);
 
-      // Immediately reopen the book before saveLocalProgress resolves: reopen must wait behind the save.
+      // Reopen the book and verify it restores the flushed Chapter 2 position.
       const reopenButton = target.querySelector<HTMLButtonElement>('[data-book-open]');
       expect(reopenButton).not.toBeNull();
       reopenButton!.click();
-      await tick();
-      expect(openSessionMock).toHaveBeenCalledTimes(1);
-
-      resolveSaveLocalProgress();
       await vi.waitFor(() => {
         expect(openSessionMock).toHaveBeenCalledTimes(2);
       });
