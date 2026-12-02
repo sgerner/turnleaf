@@ -1598,3 +1598,131 @@ it('continues trailing sequential fetches past short pages until advertised tota
   expect(series[0]?.id).toBe(1);
   expect(series[329]?.id).toBe(1530);
 });
+
+it('normalizes zoneless 7-tick progress timestamps and strips unread 0001-01-01 sentinels', async () => {
+  const fetchMock = vi
+    .fn()
+    .mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      headers: { get: () => null },
+      json: async () => ({
+        libraryId: 1,
+        seriesId: 2,
+        volumeId: 3,
+        chapterId: 7,
+        pageNum: 14,
+        bookScrollId: '//body/p[14]',
+        lastModifiedUtc: '2026-09-04T10:00:00.1234567',
+      }),
+    })
+    .mockResolvedValueOnce({
+      ok: false,
+      status: 502,
+      headers: { get: () => null },
+    })
+    .mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      headers: { get: () => null },
+      json: async () => ({
+        libraryId: 1,
+        seriesId: 2,
+        volumeId: 3,
+        chapterId: 8,
+        pageNum: 0,
+        bookScrollId: null,
+        lastModifiedUtc: '0001-01-01T00:00:00',
+      }),
+    })
+    .mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      headers: { get: () => null },
+      json: async () => ({
+        libraryId: 1,
+        seriesId: 2,
+        volumeId: 3,
+        chapterId: 10,
+        pageNum: 19,
+        bookScrollId: '//body/p[19]',
+        lastModifiedUtc: '2024-02-29T16:30:00+02:00',
+      }),
+    })
+    .mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      headers: { get: () => null },
+      json: async () => ({
+        libraryId: 1,
+        seriesId: 2,
+        volumeId: 3,
+        chapterId: 11,
+        pageNum: 22,
+        bookScrollId: '//body/p[22]',
+        lastModifiedUtc: '2026-02-30T10:00:00Z',
+      }),
+    })
+    .mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      headers: { get: () => null },
+      json: async () => ({
+        libraryId: 1,
+        seriesId: 2,
+        volumeId: 3,
+        chapterId: 9,
+        pageNum: 3,
+        lastModifiedUtc: 12345,
+      }),
+    });
+  vi.stubGlobal('fetch', fetchMock as unknown as typeof fetch);
+
+  const client = new KavitaClient('https://books.example.com', 'abc123');
+
+  await expect(client.getProgress(7)).resolves.toEqual({
+    libraryId: 1,
+    seriesId: 2,
+    volumeId: 3,
+    chapterId: 7,
+    pageNum: 14,
+    bookScrollId: '//body/p[14]',
+    lastModifiedUtc: '2026-09-04T10:00:00.123Z',
+  });
+
+  const unread = await client.getProgress(8);
+  expect(unread).toEqual({
+    libraryId: 1,
+    seriesId: 2,
+    volumeId: 3,
+    chapterId: 8,
+    pageNum: 0,
+    bookScrollId: null,
+  });
+  expect(unread.lastModifiedUtc).toBeUndefined();
+
+  await expect(client.getProgress(10)).resolves.toEqual({
+    libraryId: 1,
+    seriesId: 2,
+    volumeId: 3,
+    chapterId: 10,
+    pageNum: 19,
+    bookScrollId: '//body/p[19]',
+    lastModifiedUtc: '2024-02-29T14:30:00.000Z',
+  });
+
+  const invalidCalendar = await client.getProgress(11);
+  expect(invalidCalendar).toEqual({
+    libraryId: 1,
+    seriesId: 2,
+    volumeId: 3,
+    chapterId: 11,
+    pageNum: 22,
+    bookScrollId: '//body/p[22]',
+  });
+  expect(invalidCalendar.lastModifiedUtc).toBeUndefined();
+
+  await expect(client.getProgress(9)).rejects.toMatchObject({
+    kind: 'invalid-response',
+  });
+});

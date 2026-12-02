@@ -50,6 +50,7 @@ vi.mock('../database/database', () => ({
 vi.mock('@capacitor/core', () => ({
   Capacitor: {
     isNativePlatform: () => runtime.native,
+    getPlatform: () => (runtime.native ? 'android' : 'web'),
     convertFileSrc: (value: string) => value,
   },
   CapacitorHttp: {
