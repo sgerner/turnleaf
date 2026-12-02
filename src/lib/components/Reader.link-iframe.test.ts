@@ -12,6 +12,44 @@ function frameGlobals(frame: HTMLIFrameElement): Window & typeof globalThis {
 const harness = vi.hoisted(() => {
   type ContentHook = (contents: Contents) => Promise<void> | void;
   type UnloadedHook = (view: { contents?: Contents }) => void;
+  type SpineHookTask = (...args: unknown[]) => unknown;
+
+  function createMockSpineContentHook() {
+    const tasks: SpineHookTask[] = [];
+    return {
+      register(...entries: unknown[]) {
+        for (const entry of entries) {
+          if (typeof entry === 'function') tasks.push(entry as SpineHookTask);
+          else if (Array.isArray(entry)) {
+            for (const nested of entry) {
+              if (typeof nested === 'function') tasks.push(nested as SpineHookTask);
+            }
+          }
+        }
+      },
+      deregister(fn: SpineHookTask) {
+        const index = tasks.indexOf(fn);
+        if (index >= 0) tasks.splice(index, 1);
+      },
+      list() {
+        return tasks;
+      },
+      async trigger(...args: unknown[]) {
+        const promises: Promise<unknown>[] = [];
+        for (const task of tasks) {
+          const result = task(...args);
+          if (result && typeof (result as PromiseLike<unknown>).then === 'function') {
+            promises.push(Promise.resolve(result));
+          }
+        }
+        return Promise.all(promises);
+      },
+      clear() {
+        tasks.length = 0;
+        return tasks;
+      },
+    };
+  }
 
   const sections = [
     { href: 'OEBPS/Text/chapter-1.xhtml', cfiBase: '/6/2', index: 0 },
@@ -391,6 +429,7 @@ const harness = vi.hoisted(() => {
     destroy: vi.fn(),
     packaging: { navPath: 'OEBPS/nav.xhtml', ncxPath: '' },
     spine: {
+      hooks: { content: createMockSpineContentHook() },
       each: vi.fn((visit: (section: (typeof sections)[number]) => void) => {
         for (const section of sections) {
           visit(section);
@@ -445,6 +484,7 @@ const harness = vi.hoisted(() => {
       pendingNextGate = null;
       autoEmitRelocated = true;
       resizeObservers = [];
+      book.spine.hooks.content = createMockSpineContentHook();
       rendition.display.mockClear();
       rendition.next.mockClear();
       rendition.prev.mockClear();
