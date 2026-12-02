@@ -982,6 +982,240 @@ describe('Library card snippets', () => {
     finishDownload?.({ relativePath: 'books/book-2.epub', size: 1024 });
     await tick();
   });
+
+  it('removes a single downloaded book via Settings and disables bulk removal when none remain', async () => {
+    mocks.books = [
+      makeSnippetBook({
+        id: 'book-1',
+        title: 'A Wizard of Earthsea',
+        downloadPath: 'books/book-1.epub',
+        downloadStatus: 'available',
+        fileSize: 1_048_576,
+      }),
+      makeSnippetBook({
+        id: 'book-2',
+        title: 'The Tombs of Atuan',
+        downloadPath: null,
+      }),
+    ];
+    removeDownloadMock.mockImplementation(async (bookId: string) => {
+      mocks.books = mocks.books.map((book) =>
+        book.id === bookId ? { ...book, downloadPath: null, downloadStatus: 'none' } : book,
+      );
+    });
+
+    const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(true);
+    try {
+      const root = await mountLibrary();
+      flushSync(() => {
+        root.querySelector<HTMLButtonElement>('button[aria-label="Open settings"]')?.click();
+      });
+
+      const removeAllButton = Array.from(root.querySelectorAll<HTMLButtonElement>('button')).find(
+        (button) => button.textContent?.trim() === 'Remove all downloaded books',
+      );
+      expect(removeAllButton?.disabled).toBe(false);
+
+      flushSync(() => {
+        removeAllButton?.click();
+      });
+
+      expect(confirmSpy).toHaveBeenCalledWith('Remove 1 downloaded book from this device?');
+      await vi.waitFor(() => {
+        expect(root.querySelector('button[aria-label="Close settings"]')).toBeNull();
+        expect(root.textContent).toContain('Removed 1 downloaded book. Kavita was not changed.');
+      });
+      expect(deleteDownloadedEpubMock).toHaveBeenCalledExactlyOnceWith('books/book-1.epub');
+      expect(removeDownloadMock).toHaveBeenCalledExactlyOnceWith('book-1');
+      expect(clearDownloadedBooksMock).toHaveBeenCalledOnce();
+
+      flushSync(() => {
+        root.querySelector<HTMLButtonElement>('button[aria-label="Open settings"]')?.click();
+      });
+      const disabledRemoveAllButton = Array.from(
+        root.querySelectorAll<HTMLButtonElement>('button'),
+      ).find((button) => button.textContent?.trim() === 'Remove all downloaded books');
+      expect(disabledRemoveAllButton?.disabled).toBe(true);
+    } finally {
+      confirmSpy.mockRestore();
+    }
+  });
+
+  it('removes multiple downloaded books via Settings with plural confirmation and status message', async () => {
+    mocks.books = [
+      makeSnippetBook({
+        id: 'book-1',
+        title: 'A Wizard of Earthsea',
+        downloadPath: 'books/book-1.epub',
+        downloadStatus: 'available',
+        fileSize: 1_048_576,
+      }),
+      makeSnippetBook({
+        id: 'book-2',
+        title: 'The Tombs of Atuan',
+        downloadPath: 'books/book-2.epub',
+        downloadStatus: 'available',
+        fileSize: 1_048_576,
+      }),
+      makeSnippetBook({
+        id: 'book-3',
+        title: 'The Farthest Shore',
+        downloadPath: null,
+      }),
+    ];
+    removeDownloadMock.mockImplementation(async (bookId: string) => {
+      mocks.books = mocks.books.map((book) =>
+        book.id === bookId ? { ...book, downloadPath: null, downloadStatus: 'none' } : book,
+      );
+    });
+
+    const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(true);
+    try {
+      const root = await mountLibrary();
+      flushSync(() => {
+        root.querySelector<HTMLButtonElement>('button[aria-label="Open settings"]')?.click();
+      });
+
+      const removeAllButton = Array.from(root.querySelectorAll<HTMLButtonElement>('button')).find(
+        (button) => button.textContent?.trim() === 'Remove all downloaded books',
+      );
+      expect(removeAllButton?.disabled).toBe(false);
+
+      flushSync(() => {
+        removeAllButton?.click();
+      });
+
+      expect(confirmSpy).toHaveBeenCalledWith('Remove 2 downloaded books from this device?');
+      await vi.waitFor(() => {
+        expect(root.querySelector('button[aria-label="Close settings"]')).toBeNull();
+        expect(root.textContent).toContain('Removed 2 downloaded books. Kavita was not changed.');
+      });
+      expect(deleteDownloadedEpubMock).toHaveBeenCalledTimes(2);
+      expect(deleteDownloadedEpubMock).toHaveBeenNthCalledWith(1, 'books/book-1.epub');
+      expect(deleteDownloadedEpubMock).toHaveBeenNthCalledWith(2, 'books/book-2.epub');
+      expect(removeDownloadMock).toHaveBeenCalledTimes(2);
+      expect(clearDownloadedBooksMock).toHaveBeenCalledOnce();
+    } finally {
+      confirmSpy.mockRestore();
+    }
+  });
+
+  it('reports singular partial-failure summary without wiping books directory', async () => {
+    mocks.books = [
+      makeSnippetBook({
+        id: 'book-1',
+        title: 'A Wizard of Earthsea',
+        downloadPath: 'books/book-1.epub',
+        downloadStatus: 'available',
+      }),
+      makeSnippetBook({
+        id: 'book-2',
+        title: 'The Tombs of Atuan',
+        downloadPath: 'books/book-2.epub',
+        downloadStatus: 'available',
+      }),
+    ];
+    removeDownloadMock.mockImplementation(async (bookId: string) => {
+      mocks.books = mocks.books.map((book) =>
+        book.id === bookId ? { ...book, downloadPath: null, downloadStatus: 'none' } : book,
+      );
+    });
+    deleteDownloadedEpubMock.mockImplementation(async (path: string) => {
+      if (path === 'books/book-2.epub') throw new Error('Storage locked');
+    });
+
+    const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(true);
+    try {
+      const root = await mountLibrary();
+      flushSync(() => {
+        root.querySelector<HTMLButtonElement>('button[aria-label="Open settings"]')?.click();
+      });
+      Array.from(root.querySelectorAll<HTMLButtonElement>('button'))
+        .find((button) => button.textContent?.trim() === 'Remove all downloaded books')
+        ?.click();
+
+      await vi.waitFor(() => {
+        expect(root.querySelector('button[aria-label="Close settings"]')).toBeNull();
+        expect(root.textContent).toContain(
+          '1 download removed; 1 could not be removed (The Tombs of Atuan). Try again.',
+        );
+      });
+      expect(clearDownloadedBooksMock).not.toHaveBeenCalled();
+    } finally {
+      confirmSpy.mockRestore();
+    }
+  });
+
+  it('reports plural partial-failure summary with truncated failed titles without wiping books directory', async () => {
+    mocks.books = [
+      makeSnippetBook({
+        id: 'book-1',
+        title: 'A Wizard of Earthsea',
+        downloadPath: 'books/book-1.epub',
+        downloadStatus: 'available',
+      }),
+      makeSnippetBook({
+        id: 'book-2',
+        title: 'The Tombs of Atuan',
+        downloadPath: 'books/book-2.epub',
+        downloadStatus: 'available',
+      }),
+      makeSnippetBook({
+        id: 'book-3',
+        title: 'The Farthest Shore',
+        downloadPath: 'books/book-3.epub',
+        downloadStatus: 'available',
+      }),
+      makeSnippetBook({
+        id: 'book-4',
+        title: 'Tehanu',
+        downloadPath: 'books/book-4.epub',
+        downloadStatus: 'available',
+      }),
+      makeSnippetBook({
+        id: 'book-5',
+        title: 'The Other Wind',
+        downloadPath: 'books/book-5.epub',
+        downloadStatus: 'available',
+      }),
+    ];
+    removeDownloadMock.mockImplementation(async (bookId: string) => {
+      mocks.books = mocks.books.map((book) =>
+        book.id === bookId ? { ...book, downloadPath: null, downloadStatus: 'none' } : book,
+      );
+    });
+    deleteDownloadedEpubMock.mockImplementation(async (path: string) => {
+      if (
+        path === 'books/book-3.epub' ||
+        path === 'books/book-4.epub' ||
+        path === 'books/book-5.epub'
+      ) {
+        throw new Error('Storage locked');
+      }
+    });
+
+    const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(true);
+    try {
+      const root = await mountLibrary();
+      flushSync(() => {
+        root.querySelector<HTMLButtonElement>('button[aria-label="Open settings"]')?.click();
+      });
+      Array.from(root.querySelectorAll<HTMLButtonElement>('button'))
+        .find((button) => button.textContent?.trim() === 'Remove all downloaded books')
+        ?.click();
+
+      expect(confirmSpy).toHaveBeenCalledWith('Remove 5 downloaded books from this device?');
+      await vi.waitFor(() => {
+        expect(root.querySelector('button[aria-label="Close settings"]')).toBeNull();
+        expect(root.textContent).toContain(
+          '2 downloads removed; 3 could not be removed (The Farthest Shore, Tehanu, …). Try again.',
+        );
+      });
+      expect(clearDownloadedBooksMock).not.toHaveBeenCalled();
+    } finally {
+      confirmSpy.mockRestore();
+    }
+  });
 });
 
 describe('Library reading progress helpers and reconciliation flows', () => {
