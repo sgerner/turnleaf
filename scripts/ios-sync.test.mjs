@@ -20,6 +20,7 @@ import {
 import {
   IOS_CAP_SYNC_TIMEOUT_MS,
   IOS_WEB_BUILD_TIMEOUT_MS,
+  LOCKSTEP_CAPACITOR_PACKAGES,
   canReuseWebBuild,
   computeIosCacheKeys,
   computeIosIntermediatesCacheKeys,
@@ -152,10 +153,18 @@ describe('iOS sync and manifest validation', () => {
   });
 
   it('validates the checked-in repository iOS manifests', () => {
+    expect(LOCKSTEP_CAPACITOR_PACKAGES).toEqual([
+      '@capacitor/core',
+      '@capacitor/cli',
+      '@capacitor/android',
+      '@capacitor/ios',
+    ]);
     const state = readIosManifestState();
     expect(Object.keys(state)).toEqual([
       'packageVersion',
       'capacitorIosVersion',
+      'capacitorDeclaredVersions',
+      'capacitorInstalledVersions',
       'expectedAppId',
       'iosPlugins',
       'pluginResolutionErrors',
@@ -176,8 +185,147 @@ describe('iOS sync and manifest validation', () => {
     for (const manifest of state.localPackageManifests) {
       expect(Object.keys(manifest)).toEqual(['name', 'path', 'relativePath', 'exists', 'content']);
     }
+    expect(state.capacitorDeclaredVersions).toEqual({
+      '@capacitor/core': '^8.6.3',
+      '@capacitor/cli': '^8.6.3',
+      '@capacitor/android': '^8.6.3',
+      '@capacitor/ios': '^8.6.3',
+    });
+    expect(state.capacitorInstalledVersions).toEqual({
+      '@capacitor/core': '8.6.3',
+      '@capacitor/cli': '8.6.3',
+      '@capacitor/android': '8.6.3',
+      '@capacitor/ios': '8.6.3',
+    });
     const validation = validateIosManifests(state);
     expect(validation).toEqual({ ok: true, errors: [] });
+  });
+
+  it('rejects Capacitor declared range skew, installed version skew, and stale node_modules versions', () => {
+    const state = readIosManifestState();
+
+    const declaredSkew = validateIosManifests({
+      ...state,
+      capacitorDeclaredVersions: {
+        '@capacitor/core': '^8.6.2',
+        '@capacitor/cli': '^8.6.3',
+        '@capacitor/android': '^8.6.3',
+        '@capacitor/ios': '^8.6.2',
+      },
+    });
+    expect(declaredSkew.ok).toBe(false);
+    expect(declaredSkew.errors).toEqual([
+      'package.json must declare matching version ranges across @capacitor/core, @capacitor/cli, @capacitor/android, @capacitor/ios (found @capacitor/core@^8.6.2, @capacitor/cli@^8.6.3, @capacitor/android@^8.6.3, @capacitor/ios@^8.6.2).',
+    ]);
+
+    const installedSkew = validateIosManifests({
+      ...state,
+      capacitorIosVersion: '8.6.2',
+      capacitorInstalledVersions: {
+        '@capacitor/core': '8.6.2',
+        '@capacitor/cli': '8.6.3',
+        '@capacitor/android': '8.6.3',
+        '@capacitor/ios': '8.6.2',
+      },
+    });
+    expect(installedSkew.ok).toBe(false);
+    expect(installedSkew.errors).toEqual([
+      'Installed Capacitor packages must resolve to the same version across @capacitor/core, @capacitor/cli, @capacitor/android, @capacitor/ios (found @capacitor/core@8.6.2, @capacitor/cli@8.6.3, @capacitor/android@8.6.3, @capacitor/ios@8.6.2).',
+      'ios/App/CapApp-SPM/Package.swift pins capacitor-swift-pm to 8.6.3, expected 8.6.2 from @capacitor/ios.',
+    ]);
+
+    const staleInstalled = validateIosManifests({
+      ...state,
+      packageSwiftContent: state.packageSwiftContent.replace('8.6.3', '8.6.2'),
+      packageResolvedExists: undefined,
+      packageResolvedContent: undefined,
+      capacitorIosVersion: '8.6.2',
+      capacitorDeclaredVersions: {
+        '@capacitor/core': '^8.6.3',
+        '@capacitor/cli': '^8.6.3',
+        '@capacitor/android': '^8.6.3',
+        '@capacitor/ios': '^8.6.3',
+      },
+      capacitorInstalledVersions: {
+        '@capacitor/core': '8.6.2',
+        '@capacitor/cli': '8.6.2',
+        '@capacitor/android': '8.6.2',
+        '@capacitor/ios': '8.6.2',
+      },
+    });
+    expect(staleInstalled.ok).toBe(false);
+    expect(staleInstalled.errors).toEqual([
+      'Installed @capacitor/core@8.6.2 in node_modules does not satisfy declared range ^8.6.3 in package.json. Run `npm ci`.',
+      'Installed @capacitor/cli@8.6.2 in node_modules does not satisfy declared range ^8.6.3 in package.json. Run `npm ci`.',
+      'Installed @capacitor/android@8.6.2 in node_modules does not satisfy declared range ^8.6.3 in package.json. Run `npm ci`.',
+      'Installed @capacitor/ios@8.6.2 in node_modules does not satisfy declared range ^8.6.3 in package.json. Run `npm ci`.',
+    ]);
+
+    const tempRepo = mkdtempSync(join(tmpdir(), 'turnleaf-cap-skew-'));
+    try {
+      for (const pkg of ['core', 'cli', 'android', 'ios']) {
+        mkdirSync(join(tempRepo, 'node_modules', '@capacitor', pkg), { recursive: true });
+      }
+      mkdirSync(join(tempRepo, 'ios', 'App', 'CapApp-SPM'), { recursive: true });
+      mkdirSync(join(tempRepo, 'ios', 'App', 'App.xcodeproj'), { recursive: true });
+      mkdirSync(join(tempRepo, 'ios', 'App', 'App'), { recursive: true });
+
+      writeFileSync(
+        join(tempRepo, 'package.json'),
+        JSON.stringify({
+          version: '0.4.1',
+          dependencies: { '@capacitor/core': '^8.6.2' },
+          devDependencies: {
+            '@capacitor/android': '^8.6.3',
+            '@capacitor/cli': '^8.6.3',
+            '@capacitor/ios': '^8.6.3',
+          },
+        }),
+      );
+      writeFileSync(
+        join(tempRepo, 'capacitor.config.ts'),
+        "export default { appId: 'app.turnleaf.reader' };\n",
+      );
+      for (const [pkg, ver] of [
+        ['core', '8.6.2'],
+        ['cli', '8.6.3'],
+        ['android', '8.6.3'],
+        ['ios', '8.6.3'],
+      ]) {
+        writeFileSync(
+          join(tempRepo, 'node_modules', '@capacitor', pkg, 'package.json'),
+          JSON.stringify({ version: ver }),
+        );
+      }
+      writeFileSync(
+        join(tempRepo, 'ios', 'App', 'CapApp-SPM', 'Package.swift'),
+        samplePackageSwift.replace('8.6.2', '8.6.3'),
+      );
+      writeFileSync(
+        join(tempRepo, 'ios', 'App', 'App.xcodeproj', 'project.pbxproj'),
+        samplePbxproj.replaceAll('0.3.5', '0.4.1'),
+      );
+      writeFileSync(join(tempRepo, 'ios', 'App', 'App', 'Info.plist'), state.infoPlistContent);
+      writeFileSync(
+        join(tempRepo, 'ios', 'App', 'App', 'PrivacyInfo.xcprivacy'),
+        state.privacyManifestContent,
+      );
+
+      const diskValidation = validateIosManifests({
+        ...readIosManifestState(tempRepo),
+        iosPlugins: undefined,
+        packageResolvedExists: undefined,
+        packageResolvedContent: undefined,
+        expectedAppId: undefined,
+      });
+      expect(diskValidation.ok).toBe(false);
+      expect(diskValidation.errors).toEqual([
+        'package.json must declare matching version ranges across @capacitor/core, @capacitor/cli, @capacitor/android, @capacitor/ios (found @capacitor/core@^8.6.2, @capacitor/cli@^8.6.3, @capacitor/android@^8.6.3, @capacitor/ios@^8.6.3).',
+        'Installed Capacitor packages must resolve to the same version across @capacitor/core, @capacitor/cli, @capacitor/android, @capacitor/ios (found @capacitor/core@8.6.2, @capacitor/cli@8.6.3, @capacitor/android@8.6.3, @capacitor/ios@8.6.3).',
+      ]);
+    } finally {
+      rmSync(tempRepo, { recursive: true, force: true });
+    }
   });
 
   it('fails when any resolved plugin package or product is removed from Package.swift', () => {
