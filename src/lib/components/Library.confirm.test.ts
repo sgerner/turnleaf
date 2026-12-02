@@ -1,8 +1,10 @@
 // @vitest-environment jsdom
 
+import { types } from 'node:util';
 import { mount, tick, unmount } from 'svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ConnectionStatus } from '@capacitor/network';
+import type * as BookLabelsModule from '../a11y/book-labels';
 import type * as DatabaseModule from '../database/database';
 import type * as NativeDownloadModule from '../downloads/native-download';
 import type * as ThemesModule from '../themes/themes';
@@ -18,6 +20,7 @@ const {
   mockClearCoverCache,
   mockRemoveApiKey,
   mockMarkBookCompleted,
+  mockOpenBookLabel,
   mockRemoveDownload,
 } = vi.hoisted(() => ({
   backListeners: [] as Array<() => void>,
@@ -33,6 +36,7 @@ const {
   mockClearCoverCache: vi.fn(async () => {}),
   mockRemoveApiKey: vi.fn(async () => {}),
   mockMarkBookCompleted: vi.fn<typeof DatabaseModule.markBookCompleted>(),
+  mockOpenBookLabel: vi.fn<typeof BookLabelsModule.openBookLabel>(),
   mockRemoveDownload: vi.fn<typeof DatabaseModule.removeDownload>(),
 }));
 
@@ -57,6 +61,15 @@ vi.mock('@capacitor/app', () => ({
     exitApp: mockExitApp,
   },
 }));
+
+vi.mock('../a11y/book-labels', async (importOriginal) => {
+  const actual = await importOriginal<typeof BookLabelsModule>();
+  mockOpenBookLabel.mockImplementation(actual.openBookLabel);
+  return {
+    ...actual,
+    openBookLabel: mockOpenBookLabel,
+  };
+});
 
 vi.mock('../database/database', async (importOriginal) => {
   const actual = await importOriginal<typeof DatabaseModule>();
@@ -249,6 +262,12 @@ describe('Library destructive action confirmations', () => {
     await flushUi();
     expect(onOverlayActiveChange).toHaveBeenLastCalledWith(false);
 
+    const initialCatalogBook = mockOpenBookLabel.mock.calls
+      .map(([book]) => book)
+      .find((book) => book.id === activeBook.id);
+    expect(initialCatalogBook).toBeDefined();
+    expect(types.isProxy(initialCatalogBook)).toBe(false);
+
     const actionsTrigger = host.querySelector<HTMLButtonElement>(
       '[aria-label^="Book actions for The Left Hand of Darkness"]',
     )!;
@@ -323,6 +342,23 @@ describe('Library destructive action confirmations', () => {
     expect(document.activeElement).toBe(
       host.querySelector<HTMLButtonElement>('[data-book-open][aria-label*="Out of Print Edition"]'),
     );
+
+    const hideCompletedButton = [...host.querySelectorAll<HTMLButtonElement>('button')].find(
+      (button) => button.textContent?.includes('Hide completed'),
+    );
+    expect(hideCompletedButton).toBeDefined();
+    hideCompletedButton!.click();
+    await flushUi();
+
+    const updatedCatalogBook = mockOpenBookLabel.mock.calls
+      .map(([book]) => book)
+      .filter((book) => book.id === activeBook.id)
+      .at(-1);
+    expect(updatedCatalogBook).toBeDefined();
+    expect(types.isProxy(updatedCatalogBook)).toBe(false);
+    expect(updatedCatalogBook).not.toBe(initialCatalogBook);
+    expect(updatedCatalogBook?.pagesRead).toBe(activeBook.pages);
+    expect(initialCatalogBook?.pagesRead).toBe(activeBook.pagesRead);
   });
 
   it('gates Remove download only when remoteAvailable is false and removes immediately when remoteAvailable is true', async () => {
