@@ -3,6 +3,7 @@
 ## Unreleased
 
 - perf: cache reader link bounds, scope passages, and free views
+- chore(deps): update Capacitor CLI tar to 8.0.4
 - fix: keep diagnostics disclosure target mounted when collapsed
 - fix: expose diagnostics disclosure state and scope startup alerts
 - chore(release): v0.4.1
