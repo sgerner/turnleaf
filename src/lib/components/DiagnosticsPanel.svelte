@@ -11,13 +11,19 @@
 
   const UTF8 = 'utf8' as Encoding;
 
+  const uid = $props.id();
+
   let {
     kavitaVersion = null,
     compact = false,
+    panelId,
   }: {
     kavitaVersion?: string | null | undefined;
     compact?: boolean | undefined;
+    panelId?: string | undefined;
   } = $props();
+
+  const resolvedPanelId = $derived(panelId || `diagnostics-panel-${uid}`);
 
   let diagnosticCount = $state(getDiagnosticCount());
   let diagnosticsVisible = $state(false);
@@ -123,6 +129,7 @@
   }
 
   async function clearDiagnosticLog(): Promise<void> {
+    diagnosticsMessage = null;
     await clearDiagnostics();
     if (!diagnosticsVisible) {
       diagnosticsOutput = '';
@@ -141,9 +148,25 @@
   </button>
 {/snippet}
 
+{#snippet disclosureButton(className: string)}
+  <button
+    class={className}
+    type="button"
+    aria-expanded={diagnosticsVisible}
+    aria-controls={resolvedPanelId}
+    onclick={showDiagnostics}
+  >
+    {diagnosticsVisible ? t('diagnostics.hide') : t('diagnostics.view')}
+  </button>
+{/snippet}
+
 {#snippet fallbackViewer()}
-  {#if diagnosticsVisible}
-    <div class="mt-3 grid gap-2">
+  <div
+    id={resolvedPanelId}
+    class={diagnosticsVisible ? 'mt-3 grid gap-2' : 'hidden'}
+    hidden={!diagnosticsVisible}
+  >
+    {#if diagnosticsVisible}
       <p class={compact ? 'text-xs text-surface-700-300' : 'text-sm text-surface-700-300'}>
         {t('diagnostics.manualCopyHint')}
       </p>
@@ -164,21 +187,23 @@
           : settingsButtonClass,
         selectDiagnostics,
       )}
-    </div>
-  {/if}
+    {/if}
+  </div>
 {/snippet}
 
 {#snippet statusNotice()}
-  {#if diagnosticsMessage}
-    <p
-      class={compact
+  <p
+    class={compact
+      ? diagnosticsMessage
         ? 'mt-2 break-words text-xs text-surface-800-200'
-        : 'mt-2 break-words text-sm text-surface-700-300'}
-      role="status"
-    >
-      {translateDescriptor(diagnosticsMessage)}
-    </p>
-  {/if}
+        : 'break-words text-xs text-surface-800-200'
+      : diagnosticsMessage
+        ? 'mt-2 break-words text-sm text-surface-700-300'
+        : 'break-words text-sm text-surface-700-300'}
+    role="status"
+  >
+    {diagnosticsMessage ? translateDescriptor(diagnosticsMessage) : ''}
+  </p>
 {/snippet}
 
 {#if compact}
@@ -203,11 +228,7 @@
         () => void downloadDiagnostics(),
         exporting,
       )}
-      {@render actionButton(
-        diagnosticsVisible ? t('diagnostics.hide') : t('diagnostics.view'),
-        compactButtonClass,
-        showDiagnostics,
-      )}
+      {@render disclosureButton(compactButtonClass)}
       {@render actionButton(
         t('diagnostics.clear'),
         compactButtonClass,
@@ -238,11 +259,7 @@
         exporting,
       )}
     </div>
-    {@render actionButton(
-      diagnosticsVisible ? t('diagnostics.hide') : t('diagnostics.view'),
-      settingsWideButtonClass,
-      showDiagnostics,
-    )}
+    {@render disclosureButton(settingsWideButtonClass)}
     {@render fallbackViewer()}
     {@render actionButton(
       t('diagnostics.clear'),
