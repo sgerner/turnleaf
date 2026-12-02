@@ -389,11 +389,18 @@
     const onLanguageChange = (): void => {
       if (!destroyed && !booting && !repairing) void refreshSystemLocale();
     };
+    const onVisibilityChange = (): void => {
+      if (document.visibilityState === 'visible') onLanguageChange();
+    };
     window.addEventListener('languagechange', onLanguageChange);
+    window.addEventListener('focus', onLanguageChange);
+    document.addEventListener('visibilitychange', onVisibilityChange);
     void hydrateDiagnostics();
     void loadLocalData();
     return () => {
       window.removeEventListener('languagechange', onLanguageChange);
+      window.removeEventListener('focus', onLanguageChange);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
       mounted = false;
       destroyed = true;
       releaseCheckRevision += 1;
