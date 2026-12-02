@@ -13,29 +13,33 @@ const state = vi.hoisted(() => {
   let pageWidth = 400;
   const listeners = new Map<string, Set<(...args: unknown[]) => void>>();
 
-  function locationObject(): Location {
-    const section = sections[sectionIndex] ?? sections[0]!;
-    const cfi = `epubcfi(/6/${(section.index + 1) * 2}!/4/2:${page})`;
+  function locationAt(targetSectionIndex: number, targetPage: number): Location {
+    const section = sections[targetSectionIndex] ?? sections[0]!;
+    const cfi = `epubcfi(/6/${(section.index + 1) * 2}!/4/2:${targetPage})`;
     return {
       start: {
         cfi,
         href: section.href,
         index: section.index,
-        location: page,
-        percentage: (page - 1) / Math.max(1, section.pageCount),
-        displayed: { page, total: section.pageCount },
+        location: targetPage,
+        percentage: (targetPage - 1) / Math.max(1, section.pageCount),
+        displayed: { page: targetPage, total: section.pageCount },
       },
       end: {
         cfi,
         href: section.href,
         index: section.index,
-        location: page,
-        percentage: page / Math.max(1, section.pageCount),
-        displayed: { page, total: section.pageCount },
+        location: targetPage,
+        percentage: targetPage / Math.max(1, section.pageCount),
+        displayed: { page: targetPage, total: section.pageCount },
       },
-      atStart: sectionIndex === 0 && page === 1,
-      atEnd: sectionIndex === sections.length - 1 && page >= section.pageCount,
+      atStart: targetSectionIndex === 0 && targetPage === 1,
+      atEnd: targetSectionIndex === sections.length - 1 && targetPage >= section.pageCount,
     } as Location;
+  }
+
+  function locationObject(): Location {
+    return locationAt(sectionIndex, page);
   }
 
   function emit(event: string, ...args: unknown[]): void {
@@ -122,10 +126,52 @@ const state = vi.hoisted(() => {
     destroy: vi.fn(),
   };
 
+  type HookTask = (...args: unknown[]) => unknown;
+  function createMockSpineContentHook() {
+    const tasks: HookTask[] = [];
+    return {
+      register(...entries: unknown[]) {
+        for (const entry of entries) {
+          if (typeof entry === 'function') tasks.push(entry as HookTask);
+          else if (Array.isArray(entry)) {
+            for (const nested of entry) {
+              if (typeof nested === 'function') tasks.push(nested as HookTask);
+            }
+          }
+        }
+      },
+      deregister(fn: HookTask) {
+        const index = tasks.indexOf(fn);
+        if (index >= 0) tasks.splice(index, 1);
+      },
+      list() {
+        return tasks;
+      },
+      async trigger(...args: unknown[]) {
+        const promises: Promise<unknown>[] = [];
+        for (const task of tasks) {
+          const result = task(...args);
+          if (result && typeof (result as PromiseLike<unknown>).then === 'function') {
+            promises.push(Promise.resolve(result));
+          }
+        }
+        return Promise.all(promises);
+      },
+      clear() {
+        tasks.length = 0;
+        return tasks;
+      },
+    };
+  }
+
+  const spineContentHook = createMockSpineContentHook();
+
   const book = {
     renderTo: vi.fn(() => rendition),
     destroy: vi.fn(),
+    packaging: { navPath: '', ncxPath: '' },
     spine: {
+      hooks: { content: spineContentHook },
       each: vi.fn((visit: (section: { href: string; index: number }) => void) => {
         for (const section of sections) visit({ href: section.href, index: section.index });
       }),
@@ -138,11 +184,20 @@ const state = vi.hoisted(() => {
     rendition,
     manager,
     emit,
+    locationAt,
     setPosition(nextSectionIndex: number, nextPage: number, nextWidth = pageWidth) {
       sectionIndex = nextSectionIndex;
       page = nextPage;
       pageWidth = nextWidth;
       return syncLocation();
+    },
+    setSilentPosition(nextSectionIndex: number, nextPage: number, nextWidth = pageWidth) {
+      sectionIndex = nextSectionIndex;
+      page = nextPage;
+      pageWidth = nextWidth;
+      const loc = locationObject();
+      rendition.location = loc;
+      return loc;
     },
     reset(nextSections?: MockSection[]) {
       sections = nextSections ?? [
@@ -153,6 +208,7 @@ const state = vi.hoisted(() => {
       page = 1;
       pageWidth = 400;
       listeners.clear();
+      spineContentHook.clear();
       rendition.location = undefined;
     },
   };
@@ -184,20 +240,29 @@ function touchGesture(
   const [startX, startY] = points[0]!;
   state.emit(
     'touchstart',
-    { target, touches: [{ identifier: id, clientX: startX, clientY: startY }] },
+    { target, timeStamp: 10, touches: [{ identifier: id, clientX: startX, clientY: startY }] },
     contents,
   );
-  for (const [x, y] of points.slice(1)) {
+  for (const [index, [x, y]] of points.slice(1).entries()) {
     state.emit(
       'touchmove',
-      { target, touches: [{ identifier: id, clientX: x, clientY: y }] },
+      {
+        target,
+        timeStamp: 10 + (index + 1) * 40,
+        touches: [{ identifier: id, clientX: x, clientY: y }],
+      },
       contents,
     );
   }
   const [endX, endY] = points.at(-1)!;
   state.emit(
     'touchend',
-    { target, touches: [], changedTouches: [{ identifier: id, clientX: endX, clientY: endY }] },
+    {
+      target,
+      timeStamp: 120,
+      touches: [],
+      changedTouches: [{ identifier: id, clientX: endX, clientY: endY }],
+    },
     contents,
   );
 }
@@ -225,9 +290,8 @@ describe('ReaderSession swipe navigation and intra-chapter percentage targeting'
       [280, 300],
       [100, 310],
     ]);
-    await Promise.resolve();
-    expect(state.rendition.next).toHaveBeenCalledOnce();
-    expect(onLocation.mock.calls.at(-1)?.[0]).toMatchObject({ pageIndex: 1, pageCount: 40 });
+    expect(onTap).toHaveBeenCalledExactlyOnceWith('next');
+    onTap.mockClear();
 
     state.emit('click', new MouseEvent('click', { clientX: 100, clientY: 310 }), contents);
     expect(onTap).not.toHaveBeenCalled();
@@ -238,96 +302,25 @@ describe('ReaderSession swipe navigation and intra-chapter percentage targeting'
     ]);
     state.emit('click', new MouseEvent('click', { clientX: 302, clientY: 301 }), contents);
     expect(onTap).toHaveBeenCalledExactlyOnceWith('next');
+    onTap.mockClear();
 
     touchGesture(paragraph, contents, 3, [
       [80, 300],
       [240, 292],
     ]);
-    await Promise.resolve();
-    expect(state.rendition.prev).toHaveBeenCalledOnce();
+    expect(onTap).toHaveBeenCalledExactlyOnceWith('previous');
     session.destroy();
   });
 
-  it('supports outer viewport and .reader-shell margin swipes and ignores multi-touch, vertical drift, links, dialogs, and active selection', async () => {
-    const shell = document.createElement('main');
-    shell.className = 'reader-shell';
+  it('ignores multi-touch, vertical drift, interactive controls, and active selection during swipes', async () => {
     const viewport = document.createElement('div');
-    const dialog = document.createElement('div');
-    dialog.setAttribute('role', 'dialog');
-    const revealBtn = document.createElement('button');
-    const onRevealClick = vi.fn();
-    revealBtn.addEventListener('click', onRevealClick);
-    shell.append(viewport, dialog, revealBtn);
-    const onSwipe = vi.fn();
+    vi.spyOn(viewport, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 360, 640));
+    const onTap = vi.fn();
     const session = new ReaderSession('book.epub');
-    await session.open(
-      viewport,
-      null,
-      null,
-      null,
-      defaultAppearance,
-      vi.fn(),
-      vi.fn(),
-      undefined,
-      undefined,
-      onSwipe,
-    );
-
-    for (const [type, x, y] of [
-      ['pointerdown', 12, 200],
-      ['pointermove', 160, 205],
-      ['pointerup', 160, 205],
-    ] as const) {
-      shell.dispatchEvent(
-        Object.assign(new Event(type, { bubbles: true }), {
-          pointerId: 6,
-          pointerType: 'touch',
-          clientX: x,
-          clientY: y,
-        }),
-      );
-    }
-    expect(onSwipe).toHaveBeenCalledExactlyOnceWith('previous');
-    onSwipe.mockClear();
-
-    for (const [type, x, y] of [
-      ['pointerdown', 260, 200],
-      ['pointermove', 120, 205],
-      ['pointerup', 120, 205],
-    ] as const) {
-      dialog.dispatchEvent(
-        Object.assign(new Event(type, { bubbles: true }), {
-          pointerId: 8,
-          pointerType: 'touch',
-          clientX: x,
-          clientY: y,
-        }),
-      );
-    }
-    expect(onSwipe).not.toHaveBeenCalled();
-
-    for (const [type, x, y] of [
-      ['pointerdown', 260, 200],
-      ['pointermove', 120, 205],
-      ['pointerup', 120, 205],
-    ] as const) {
-      viewport.dispatchEvent(
-        Object.assign(new Event(type, { bubbles: true }), {
-          pointerId: 7,
-          pointerType: 'touch',
-          clientX: x,
-          clientY: y,
-        }),
-      );
-    }
-    expect(onSwipe).toHaveBeenCalledExactlyOnceWith('next');
-    onSwipe.mockClear();
-    revealBtn.click();
-    expect(onRevealClick).toHaveBeenCalledOnce();
+    await session.open(viewport, null, null, null, defaultAppearance, vi.fn(), onTap);
 
     const paragraph = document.createElement('p');
-    const link = document.createElement('a');
-    link.setAttribute('href', '#note');
+    const input = document.createElement('input');
     const cleanContents = makeContents(true);
 
     // Multi-touch gesture (second finger joins mid-swipe, lifts before first)
@@ -366,12 +359,12 @@ describe('ReaderSession swipe navigation and intra-chapter percentage targeting'
       cleanContents,
     );
 
-    // Excessive vertical drift, interactive link target, and non-collapsed selection
+    // Excessive vertical drift, interactive control target, and non-collapsed selection
     touchGesture(paragraph, cleanContents, 3, [
       [240, 200],
       [140, 290],
     ]);
-    touchGesture(link, cleanContents, 4, [
+    touchGesture(input, cleanContents, 4, [
       [260, 200],
       [100, 200],
     ]);
@@ -380,7 +373,7 @@ describe('ReaderSession swipe navigation and intra-chapter percentage targeting'
       [220, 200],
     ]);
 
-    expect(onSwipe).not.toHaveBeenCalled();
+    expect(onTap).not.toHaveBeenCalled();
     session.destroy();
   });
 
@@ -441,6 +434,154 @@ describe('ReaderSession swipe navigation and intra-chapter percentage targeting'
     expect(onLocation).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({ href: 'chapter-1.xhtml', pageIndex: 16, pageCount: 40 }),
       'restore',
+    );
+
+    session.destroy();
+  });
+
+  it('binds relocation and return targets to the active jump when earlier page turns, resizes, or overlapping jumps emit delayed relocations', async () => {
+    const resizeCallbacks: ResizeObserverCallback[] = [];
+    vi.stubGlobal(
+      'ResizeObserver',
+      class {
+        constructor(callback: ResizeObserverCallback) {
+          resizeCallbacks.push(callback);
+        }
+        observe(): void {}
+        disconnect(): void {}
+      },
+    );
+
+    const viewport = document.createElement('div');
+    vi.spyOn(viewport, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 400, 640));
+    const onLocation = vi.fn();
+    const session = new ReaderSession('book.epub');
+    await session.open(viewport, null, null, null, defaultAppearance, onLocation, vi.fn());
+    expect(onLocation.mock.calls.at(-1)?.[0].cfi).toBe('epubcfi(/6/2!/4/2:1)');
+
+    // 1. Delayed relocation from an earlier page turn arrives while jumpToPercentage is reporting its scrub target.
+    const delayedPageTurnLoc = state.locationAt(0, 2);
+    let resolveTurn!: () => void;
+    state.rendition.next.mockImplementationOnce(
+      () =>
+        new Promise<void>((resolve) => {
+          resolveTurn = resolve;
+        }),
+    );
+    let finishScrubReport!: () => void;
+    let notifyScrubReporting!: () => void;
+    const scrubReporting = new Promise<void>((resolve) => {
+      notifyScrubReporting = resolve;
+    });
+    state.rendition.reportLocation.mockImplementationOnce(async () => {
+      notifyScrubReporting();
+      await new Promise<void>((resolve) => {
+        finishScrubReport = resolve;
+      });
+      state.emit('relocated', state.rendition.location);
+    });
+
+    onLocation.mockClear();
+    const inFlightTurn = session.next();
+    const scrubPromise = session.jumpToPercentage(0.25);
+    await scrubReporting;
+
+    // Earlier page turn resolves and emits its delayed page-2 relocation mid-scrub.
+    resolveTurn();
+    state.emit('relocated', delayedPageTurnLoc);
+    await inFlightTurn;
+    expect(onLocation).not.toHaveBeenCalled();
+
+    // Scrub destination finishes reporting -> classified as 'jump' (never degraded to 'restore').
+    finishScrubReport();
+    expect(await scrubPromise).toBe(true);
+    expect(onLocation).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        cfi: 'epubcfi(/6/2!/4/2:21)',
+        href: 'chapter-1.xhtml',
+        pageIndex: 20,
+      }),
+      'jump',
+      { cfi: 'epubcfi(/6/2!/4/2:1)', href: 'chapter-1.xhtml' },
+    );
+    expect(state.rendition.location?.start.cfi).toBe('epubcfi(/6/2!/4/2:21)');
+
+    // Late duplicate or stale relocation after settlement cannot overwrite current CFI.
+    state.emit('relocated', delayedPageTurnLoc);
+    state.emit('relocated', state.locationAt(0, 21));
+    expect(onLocation).toHaveBeenCalledOnce();
+
+    // 2. Delayed relocation from an earlier ResizeObserver resize arrives during jumpToPage.
+    state.rendition.resize.mockImplementationOnce((width: number) => {
+      state.emit('resized', { width, height: 640 });
+      state.setSilentPosition(0, 9, width);
+    });
+    resizeCallbacks[0]?.(
+      [{ contentRect: { width: 800, height: 640 } } as ResizeObserverEntry],
+      {} as ResizeObserver,
+    );
+    const delayedResizeLoc = state.locationAt(0, 9);
+
+    let finishPageReport!: () => void;
+    let notifyPageReporting!: () => void;
+    const pageReporting = new Promise<void>((resolve) => {
+      notifyPageReporting = resolve;
+    });
+    state.rendition.reportLocation.mockImplementationOnce(async () => {
+      notifyPageReporting();
+      await new Promise<void>((resolve) => {
+        finishPageReport = resolve;
+      });
+      state.emit('relocated', state.rendition.location);
+    });
+
+    onLocation.mockClear();
+    const pageJumpPromise = session.jumpToPage(30);
+    await pageReporting;
+    state.emit('relocated', delayedResizeLoc);
+    expect(onLocation).not.toHaveBeenCalled();
+
+    finishPageReport();
+    expect(await pageJumpPromise).toBe(true);
+    expect(onLocation).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        cfi: 'epubcfi(/6/2!/4/2:30)',
+        href: 'chapter-1.xhtml',
+        pageIndex: 29,
+      }),
+      'jump',
+      { cfi: 'epubcfi(/6/2!/4/2:9)', href: 'chapter-1.xhtml' },
+    );
+
+    // 3. Overlapping unsettled jumps preserve the original pre-jump returnTarget.
+    let releaseFirstOverlap!: () => void;
+    let notifyFirstOverlap!: () => void;
+    const firstOverlapReady = new Promise<void>((resolve) => {
+      notifyFirstOverlap = resolve;
+    });
+    state.rendition.reportLocation.mockImplementationOnce(async () => {
+      notifyFirstOverlap();
+      await new Promise<void>((resolve) => {
+        releaseFirstOverlap = resolve;
+      });
+    });
+
+    onLocation.mockClear();
+    const firstOverlap = session.jumpToPercentage(0.1);
+    await firstOverlapReady;
+    const secondOverlap = session.jumpToPage(15);
+    releaseFirstOverlap();
+
+    expect(await firstOverlap).toBe(false);
+    expect(await secondOverlap).toBe(true);
+    expect(onLocation).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        cfi: 'epubcfi(/6/2!/4/2:15)',
+        href: 'chapter-1.xhtml',
+        pageIndex: 14,
+      }),
+      'jump',
+      { cfi: 'epubcfi(/6/2!/4/2:30)', href: 'chapter-1.xhtml' },
     );
 
     session.destroy();

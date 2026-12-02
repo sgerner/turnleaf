@@ -8,7 +8,7 @@ import type {
   ReaderLocation,
   ReaderLocationOrigin,
   ReaderSelection,
-  ReaderSwipeDirection,
+  ReaderTapZone,
   TocItem,
 } from '../reader/session';
 
@@ -31,8 +31,9 @@ const mockState = vi.hoisted(() => {
         returnTarget?: ReaderLinkReturnTarget,
       ) => void)
     | null = null;
+  let onTapCallback: ((zone: ReaderTapZone) => void) | null = null;
   let onSelectionCallback: ((selection: ReaderSelection | null) => void) | null = null;
-  let onSwipeCallback: ((direction: ReaderSwipeDirection) => void) | null = null;
+  let onKeyboardCallback: ((event: KeyboardEvent) => void) | null = null;
 
   const sessionInstance = {
     open: vi.fn(
@@ -43,20 +44,23 @@ const mockState = vi.hoisted(() => {
         _percentage: number | null,
         _appearance: unknown,
         onLocation: typeof onLocationCallback,
-        _onTap: (zone: 'previous' | 'center' | 'next') => void,
+        onTap: (zone: ReaderTapZone) => void,
         onSelection?: (selection: ReaderSelection | null) => void,
-        _onKeyboard?: (event: KeyboardEvent) => void,
-        onSwipe?: (direction: ReaderSwipeDirection) => void,
+        onKeyboard?: (event: KeyboardEvent) => void,
       ) => {
         onLocationCallback = onLocation;
+        onTapCallback = onTap;
         onSelectionCallback = onSelection ?? null;
-        onSwipeCallback = onSwipe ?? null;
+        onKeyboardCallback = onKeyboard ?? null;
         onLocation?.(currentLocation, 'restore');
       },
     ),
     tableOfContents: vi.fn(() => toc),
+    spineHrefs: vi.fn(() => ['ch1.xhtml']),
+    readingDirection: vi.fn(() => 'ltr' as const),
     updateHighlights: vi.fn(),
     applyAppearance: vi.fn(),
+    clearTextSelection: vi.fn(),
     next: vi.fn(async () => {
       currentLocation = {
         ...currentLocation,
@@ -112,14 +116,31 @@ const mockState = vi.hoisted(() => {
   return {
     preferences,
     sessionInstance,
+    getCurrentLocation() {
+      return currentLocation;
+    },
+    setCurrentLocation(next: ReaderLocation) {
+      currentLocation = next;
+    },
+    emitLocation(
+      location: ReaderLocation,
+      origin: ReaderLocationOrigin,
+      returnTarget?: ReaderLinkReturnTarget,
+    ) {
+      currentLocation = location;
+      onLocationCallback?.(location, origin, returnTarget);
+    },
     setToc(next: TocItem[]) {
       toc = next;
     },
     emitSelection(selection: ReaderSelection | null) {
       onSelectionCallback?.(selection);
     },
-    emitSwipe(direction: ReaderSwipeDirection) {
-      onSwipeCallback?.(direction);
+    emitTap(zone: ReaderTapZone) {
+      onTapCallback?.(zone);
+    },
+    emitKeydown(event: KeyboardEvent) {
+      onKeyboardCallback?.(event);
     },
     reset() {
       preferences.clear();
@@ -134,8 +155,9 @@ const mockState = vi.hoisted(() => {
         pageCount: 20,
       };
       onLocationCallback = null;
+      onTapCallback = null;
       onSelectionCallback = null;
-      onSwipeCallback = null;
+      onKeyboardCallback = null;
     },
   };
 });
@@ -168,13 +190,27 @@ import Reader from './Reader.svelte';
 
 const flushAsync = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
 
+function createDeferred<T>() {
+  let resolve!: (value: T | PromiseLike<T>) => void;
+  let reject!: (reason?: unknown) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
 describe('Reader.svelte scrubbing, page jumps, empty TOC controls, and one-tap return', () => {
   let host: HTMLDivElement;
   let component: Record<string, unknown> | null = null;
+  let onBackMock = vi.fn<() => void>();
+  let onRelocatedMock = vi.fn<(location: ReaderLocation) => void>();
 
   beforeEach(() => {
     vi.clearAllMocks();
     mockState.reset();
+    onBackMock = vi.fn<() => void>();
+    onRelocatedMock = vi.fn<(location: ReaderLocation) => void>();
     Element.prototype.animate = vi.fn(() => {
       const animation = {
         finished: Promise.resolve(),
@@ -203,8 +239,8 @@ describe('Reader.svelte scrubbing, page jumps, empty TOC controls, and one-tap r
         bookUrl: 'blob:book',
         bookId,
         title: 'Novel',
-        onBack: vi.fn(),
-        onRelocated: vi.fn(),
+        onBack: onBackMock,
+        onRelocated: onRelocatedMock,
       },
     });
     await flushAsync();
@@ -239,9 +275,17 @@ describe('Reader.svelte scrubbing, page jumps, empty TOC controls, and one-tap r
 
     expect(mockState.sessionInstance.jumpToPercentage).toHaveBeenCalledWith(0.6);
     expect(pageIndicator.textContent).toContain('Page 13 of 20 · 60%');
+    expect(onRelocatedMock.mock.calls.at(-1)?.[0]).toMatchObject({
+      cfi: 'epubcfi(/6/2!/4/2:13)',
+      pageIndex: 12,
+      percentage: 0.6,
+    });
 
     const savedHistory = JSON.parse(mockState.preferences.get('readerHistory:book-1') ?? '[]');
-    expect(savedHistory.map((item: { cfi: string }) => item.cfi)).toContain('epubcfi(/6/2!/4/2:2)');
+    expect(savedHistory.map((item: { cfi: string }) => item.cfi)).toEqual([
+      'epubcfi(/6/2!/4/2:13)',
+      'epubcfi(/6/2!/4/2:2)',
+    ]);
 
     const returnBtn = host.querySelector<HTMLButtonElement>(
       '[aria-label="Return to previous reading position"]',
@@ -273,7 +317,7 @@ describe('Reader.svelte scrubbing, page jumps, empty TOC controls, and one-tap r
       bubbles: true,
       cancelable: true,
     });
-    window.dispatchEvent(externalTab);
+    mockState.emitKeydown(externalTab);
     expect(externalTab.defaultPrevented).toBe(true);
     expect(jumpDialog.contains(document.activeElement)).toBe(true);
 
@@ -333,17 +377,176 @@ describe('Reader.svelte scrubbing, page jumps, empty TOC controls, and one-tap r
     expect(host.querySelector('[aria-label="Return to previous reading position"]')).not.toBeNull();
   });
 
-  it('turns pages on session swipe unless text is selected or a dialog panel is open', async () => {
+  it('guards jump UI completion across overlapping keyboard scrubs/page jumps, panel dismissal/reopening, and Back navigation', async () => {
+    await mountReader('book-races');
+    showControls();
+
+    const pageIndicator = host.querySelector<HTMLButtonElement>('[aria-controls="reader-jump"]')!;
+    flushSync(() => pageIndicator.click());
+
+    // 1. Overlapping keyboard scrub jumps in #reader-jump: stale failure cannot surface error or close panel.
+    const firstScrub = createDeferred<boolean>();
+    const secondScrub = createDeferred<boolean>();
+    mockState.sessionInstance.jumpToPercentage
+      .mockImplementationOnce(() => firstScrub.promise)
+      .mockImplementationOnce(async (pct: number) => {
+        const ok = await secondScrub.promise;
+        if (ok) {
+          mockState.emitLocation(
+            {
+              ...mockState.getCurrentLocation(),
+              cfi: 'epubcfi(/6/2!/4/2:14)',
+              pageIndex: 13,
+              percentage: pct,
+            },
+            'jump',
+            { cfi: 'epubcfi(/6/2!/4/2:2)', href: 'ch1.xhtml' },
+          );
+        }
+        return ok;
+      });
+
+    const jumpScrubber = host.querySelector<HTMLInputElement>('#reader-jump-scrub')!;
+    jumpScrubber.value = '40';
+    flushSync(() => {
+      jumpScrubber.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    jumpScrubber.value = '65';
+    flushSync(() => {
+      jumpScrubber.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+
+    firstScrub.resolve(false);
+    await flushAsync();
+    expect(host.querySelector('#reader-jump')).not.toBeNull();
+    expect(host.querySelector('#reader-jump [role="alert"]')).toBeNull();
+
+    secondScrub.resolve(true);
+    await flushAsync();
+    expect(host.querySelector('#reader-jump')).toBeNull();
+    expect(onRelocatedMock.mock.calls.at(-1)?.[0].cfi).toBe('epubcfi(/6/2!/4/2:14)');
+
+    // 2. Pending page jump superseded by newer validation error: stale completion cannot clear error or close #reader-jump.
+    flushSync(() => {
+      host.querySelector<HTMLButtonElement>('[aria-controls="reader-jump"]')!.click();
+    });
+    const stalePageJump = createDeferred<boolean>();
+    mockState.sessionInstance.jumpToPage.mockImplementationOnce(() => stalePageJump.promise);
+
+    const pageInput = host.querySelector<HTMLInputElement>('#reader-jump-page-input')!;
+    pageInput.value = '10';
+    flushSync(() => {
+      pageInput.dispatchEvent(new Event('input', { bubbles: true }));
+      pageInput
+        .closest('form')!
+        .dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    });
+
+    pageInput.value = '99';
+    flushSync(() => {
+      pageInput.dispatchEvent(new Event('input', { bubbles: true }));
+      pageInput
+        .closest('form')!
+        .dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    });
+    expect(host.querySelector('#reader-jump')?.textContent).toContain(
+      'Enter a page between 1 and 20.',
+    );
+
+    stalePageJump.resolve(true);
+    await flushAsync();
+    expect(host.querySelector('#reader-jump')).not.toBeNull();
+    expect(host.querySelector('#reader-jump')?.textContent).toContain(
+      'Enter a page between 1 and 20.',
+    );
+
+    // 3. Dismissing and reopening #reader-jump while a jump is pending prevents stale result from closing the reopened panel.
+    const reopenedStaleJump = createDeferred<boolean>();
+    mockState.sessionInstance.jumpToPage.mockImplementationOnce(() => reopenedStaleJump.promise);
+    pageInput.value = '8';
+    flushSync(() => {
+      pageInput.dispatchEvent(new Event('input', { bubbles: true }));
+      pageInput
+        .closest('form')!
+        .dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    });
+
+    // Dismiss via Escape, then reopen #reader-jump before the pending jump finishes.
+    flushSync(() => {
+      mockState.emitKeydown(new KeyboardEvent('keydown', { key: 'Escape', cancelable: true }));
+    });
+    await flushAsync();
+    expect(host.querySelector('#reader-jump')).toBeNull();
+    flushSync(() => {
+      host.querySelector<HTMLButtonElement>('[aria-controls="reader-jump"]')!.click();
+    });
+    expect(host.querySelector('#reader-jump')).not.toBeNull();
+
+    reopenedStaleJump.resolve(true);
+    await flushAsync();
+    expect(host.querySelector('#reader-jump')).not.toBeNull();
+
+    // 4. Dismissing chrome while a bottom-bar scrub is pending prevents stale completion from restoring chrome.
+    flushSync(() => {
+      mockState.emitKeydown(new KeyboardEvent('keydown', { key: 'Escape', cancelable: true }));
+    });
+    await flushAsync();
+    const pendingChromeScrub = createDeferred<boolean>();
+    mockState.sessionInstance.jumpToPercentage.mockImplementationOnce(
+      () => pendingChromeScrub.promise,
+    );
+    const bottomScrubber = host.querySelector<HTMLInputElement>(
+      '[aria-label="Scrub book reading progress"]',
+    )!;
+    bottomScrubber.value = '80';
+    flushSync(() => {
+      bottomScrubber.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    // Hide controls via center tap zone while scrub is still pending.
+    flushSync(() => {
+      mockState.emitTap('center');
+    });
+    await flushAsync();
+    expect(host.querySelector('[data-controls]')).toBeNull();
+
+    pendingChromeScrub.resolve(true);
+    await flushAsync();
+    expect(host.querySelector('[data-controls]')).toBeNull();
+  });
+
+  it('turns pages on swipe/tap actions unless a dialog panel is open or text is selected on reveal strips', async () => {
     await mountReader('book-swipe');
 
-    mockState.emitSwipe('next');
+    mockState.emitTap('next');
     await flushAsync();
     expect(mockState.sessionInstance.next).toHaveBeenCalledOnce();
 
     flushSync(() => {
       mockState.emitSelection({ cfi: 'epubcfi(/6/2!/4/2/1:0,/1:0,/1:5)', text: 'Words' });
     });
-    mockState.emitSwipe('next');
+    const topReveal = host.querySelector<HTMLButtonElement>('.reader-top-reveal')!;
+    topReveal.dispatchEvent(
+      Object.assign(new Event('touchstart', { bubbles: true }), {
+        touches: [{ identifier: 1, clientX: 280, clientY: 16 }],
+      }),
+    );
+    topReveal.dispatchEvent(
+      Object.assign(new Event('touchend', { bubbles: true }), {
+        touches: [],
+        changedTouches: [{ identifier: 1, clientX: 100, clientY: 18 }],
+      }),
+    );
+    await flushAsync();
+    expect(mockState.sessionInstance.next).toHaveBeenCalledOnce();
+
+    flushSync(() => {
+      mockState.emitSelection(null);
+      mockState.emitTap('center');
+    });
+    flushSync(() => {
+      host.querySelector<HTMLButtonElement>('[aria-controls="reader-jump"]')!.click();
+    });
+    mockState.emitTap('next');
     await flushAsync();
     expect(mockState.sessionInstance.next).toHaveBeenCalledOnce();
   });
