@@ -13,6 +13,7 @@ export interface SqliteTestConnectionState {
   failTransactionAt?: number | null;
   failStatementMatching?: string | null;
   onTransactionTask?: ((index: number) => void | Promise<void>) | null;
+  beforeQuery?: ((statement: string) => void | Promise<void>) | null;
   beforeOpenDatabase?: (() => void | Promise<void>) | null;
 }
 
@@ -44,6 +45,9 @@ export function createSqliteTestAdapter(target: DatabaseSync | SqliteTestConnect
       if (state.database) state.database.close();
       state.database = null;
       state.isOpen = false;
+    },
+    async isDBOpen(): Promise<{ result: boolean }> {
+      return { result: state.isOpen && state.database !== null };
     },
     async getVersion(): Promise<{ version: number }> {
       const row = state.database?.prepare('PRAGMA user_version').get() as
@@ -97,6 +101,7 @@ export function createSqliteTestAdapter(target: DatabaseSync | SqliteTestConnect
       statement: string,
       values: unknown[] = [],
     ): Promise<{ values: Record<string, unknown>[] }> {
+      await state.beforeQuery?.(statement);
       if (state.failPragmaContains && statement.includes(state.failPragmaContains)) {
         const match = state.failPragmaContains;
         state.failPragmaContains = null;

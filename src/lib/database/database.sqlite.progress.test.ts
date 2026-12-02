@@ -26,6 +26,7 @@ const native = vi.hoisted(() => ({
   failTransactionAt: null as number | null,
   failStatementMatching: null as string | null,
   onTransactionTask: null as ((index: number) => void | Promise<void>) | null,
+  beforeQuery: null as ((statement: string) => void | Promise<void>) | null,
   beforeCreateConnection: null as (() => void | Promise<void>) | null,
   beforeOpenDatabase: null as (() => void | Promise<void>) | null,
   beforeDeleteDatabase: null as (() => void | Promise<void>) | null,
@@ -157,6 +158,7 @@ describe('native progress transactions against SQLite', () => {
     native.failTransactionAt = null;
     native.failStatementMatching = null;
     native.onTransactionTask = null;
+    native.beforeQuery = null;
     native.beforeCreateConnection = null;
     native.beforeOpenDatabase = null;
     native.beforeDeleteDatabase = null;
@@ -175,6 +177,7 @@ describe('native progress transactions against SQLite', () => {
     native.failTransactionAt = null;
     native.failStatementMatching = null;
     native.onTransactionTask = null;
+    native.beforeQuery = null;
     native.beforeCreateConnection = null;
     native.beforeOpenDatabase = null;
     native.beforeDeleteDatabase = null;
@@ -1909,13 +1912,25 @@ describe('native progress transactions against SQLite', () => {
     ]);
     await preResetConnect.entered;
 
-    // 2. Begin reset and deletion while the pre-reset writes are STILL held awaiting the old DB.
+    // 2. Reset waits for connection acquisition to settle before it deletes the old database.
     const resetting = database.resetLocalDatabase();
+    let resettingSettled = false;
+    void resetting.then(
+      () => {
+        resettingSettled = true;
+      },
+      () => {
+        resettingSettled = true;
+      },
+    );
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(resettingSettled).toBe(false);
+    expect(native.isOpen).toBe(false);
+    preResetConnect.release();
     await deletePause.entered;
     expect(native.isOpen).toBe(false);
 
-    // 3. Issue new-generation writes, finish deletion, and commit the new generation on a fresh
-    //    SQLite connection while the pre-reset writes remain held.
+    // 3. Issue new-generation writes, finish deletion, and commit on a fresh SQLite connection.
     const newGenWrites = Promise.all([
       database.saveServer(freshServer),
       database.reconcileBooks(freshServer.id, [freshBook]),
@@ -1933,9 +1948,7 @@ describe('native progress transactions against SQLite', () => {
     const closeCallsBeforeRelease = native.closeConnectionCalls;
     const createCallsBeforeRelease = native.createConnectionCalls;
 
-    // 4. Release the held pre-reset writes and prove they cannot restore stale state or
-    //    close/replace/affect the live new SQLite connection.
-    preResetConnect.release();
+    // 4. Prove the pre-reset writes cannot restore stale state or affect the live connection.
     const [, , staleRemap, , , staleRemoteSaved] = await staleWrites;
     expect(staleRemap).toEqual(new Map());
     expect(staleRemoteSaved).toBe(false);
@@ -2930,7 +2943,7 @@ describe('native progress transactions against SQLite', () => {
     // Hold a real SQLite read snapshot on an older WAL frame, then commit a newer WAL frame so
     // PRAGMA wal_checkpoint(TRUNCATE) genuinely returns busy=1 in C SQLite across repeated resets.
     const reader = new DatabaseSync(native.databasePath, { timeout: 0 });
-    let releaseHeldOpen: () => void = () => undefined;
+    let releaseHeldQuery: () => void = () => undefined;
     let staleProgressAcrossRefusedResets: Promise<void> | undefined;
     try {
       reader.exec('BEGIN');
@@ -2949,20 +2962,21 @@ describe('native progress transactions against SQLite', () => {
       expect(existsSync(native.databasePath)).toBe(true);
       expect(existsSync(`${native.databasePath}-wal`)).toBe(true);
 
-      // Hold a write awaiting reopen between the first and second refused resets to verify
-      // reset-generation gating still drops pre-second-reset writes across repeated resets.
+      // Hold startup configuration after reusing the open wrapper to verify reset waits for the
+      // active open and still drops pre-second-reset writes across repeated resets.
       let markHeldEntered!: () => void;
       const heldEntered = new Promise<void>((resolve) => {
         markHeldEntered = resolve;
       });
-      native.beforeCreateConnection = () =>
-        new Promise<void>((resolve) => {
-          releaseHeldOpen = () => {
-            native.beforeCreateConnection = null;
-            resolve();
-          };
-          markHeldEntered();
-        });
+      native.beforeQuery = (statement) => {
+        if (statement === 'PRAGMA journal_mode = WAL;') {
+          native.beforeQuery = null;
+          return new Promise<void>((resolve) => {
+            releaseHeldQuery = resolve;
+            markHeldEntered();
+          });
+        }
+      };
       staleProgressAcrossRefusedResets = database.saveLocalProgress(
         book,
         'stale-between-refused-resets',
@@ -2971,16 +2985,28 @@ describe('native progress transactions against SQLite', () => {
       );
       await heldEntered;
 
-      // Second reset BEFORE releasing that reader: still runs WAL checkpoint verification instead of
-      // skipping straight to deleteDatabase, and advances reset generation against held writes.
-      await expect(database.resetLocalDatabase()).rejects.toThrow(
-        /Could not reset local storage:.*(WAL checkpoint busy|journal_mode=DELETE|locked)/,
+      // Reset waits for the in-flight open before checking the still-held WAL reader.
+      const repeatedReset = database.resetLocalDatabase();
+      let repeatedResetSettled = false;
+      void repeatedReset.then(
+        () => {
+          repeatedResetSettled = true;
+        },
+        () => {
+          repeatedResetSettled = true;
+        },
       );
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      expect(repeatedResetSettled).toBe(false);
       expect(native.isOpen).toBe(true);
       expect(native.closeConnectionCalls).toBe(0);
       expect(native.database?.prepare('PRAGMA busy_timeout').get()).toEqual({ timeout: 5000 });
       expect(existsSync(native.databasePath)).toBe(true);
       expect(existsSync(`${native.databasePath}-wal`)).toBe(true);
+      releaseHeldQuery();
+      await expect(repeatedReset).rejects.toThrow(
+        /Could not reset local storage:.*(WAL checkpoint busy|journal_mode=DELETE|locked)/,
+      );
     } finally {
       try {
         reader.exec('ROLLBACK');
@@ -2990,7 +3016,7 @@ describe('native progress transactions against SQLite', () => {
       reader.close();
     }
 
-    releaseHeldOpen();
+    releaseHeldQuery();
     await staleProgressAcrossRefusedResets;
 
     expect(await database.getReadingState(book.id)).toMatchObject({

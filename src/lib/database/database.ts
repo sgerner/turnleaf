@@ -259,6 +259,7 @@ let activeDbOpen: Promise<void> | null = null;
 let resetting: Promise<void> | null = null;
 let nativeTransactionQueue: Promise<void> = Promise.resolve();
 const retiredConnections = new WeakSet<object>();
+const pendingStartupCleanupHandles = new Set<SQLiteDBConnection>();
 const recentLineageRemaps = new Map<string, string>();
 
 function recordLineageRemaps(
@@ -638,6 +639,62 @@ async function closeDatabaseHandleQuietly(
   }
 }
 
+async function closeDatabaseHandleVerified(db: SQLiteDBConnection): Promise<void> {
+  let closeError: unknown;
+  try {
+    await db.close();
+  } catch (error) {
+    closeError = error;
+  }
+
+  let isOpen: boolean | undefined;
+  try {
+    isOpen = (await db.isDBOpen()).result;
+  } catch (error) {
+    if (isMissingSqliteConnectionError(error)) return;
+    throw error;
+  }
+
+  if (isOpen === false) return;
+  if (closeError) throw closeError;
+  throw new Error(
+    isOpen === true
+      ? 'Native SQLite handle remained open after close.'
+      : 'Could not verify that the native SQLite handle closed before cleanup.',
+  );
+}
+
+async function closeSqliteConnectionRegistryVerified(
+  sqlite: Pick<SQLiteConnection, 'closeConnection'>,
+): Promise<void> {
+  try {
+    await sqlite.closeConnection(SQLITE_DB_NAME, false);
+  } catch (error) {
+    if (!isMissingSqliteConnectionError(error)) throw error;
+  }
+}
+
+async function retryPendingStartupCleanupHandles(
+  sqlite: Pick<SQLiteConnection, 'closeConnection'>,
+  openGeneration: number,
+): Promise<void> {
+  if (pendingStartupCleanupHandles.size === 0) return;
+
+  for (const db of [...pendingStartupCleanupHandles]) {
+    if (resetting || openGeneration !== databaseResetGeneration) return;
+    retiredConnections.add(db);
+    if (connection === db) {
+      connection = null;
+      connectionGeneration = -1;
+    }
+    if (openConnection === db) openConnection = null;
+
+    await closeDatabaseHandleVerified(db);
+    await closeSqliteConnectionRegistryVerified(sqlite);
+    pendingStartupCleanupHandles.delete(db);
+  }
+}
+
 async function deleteIosSqliteSidecars(): Promise<void> {
   if (!isIosNativePlatform()) return;
   const directory = Directory?.Documents ?? ('DOCUMENTS' as Directory);
@@ -715,7 +772,8 @@ async function teardownOpenWalConnection(db: SQLiteDBConnection): Promise<void> 
     throw refusalError;
   }
 
-  await closeDatabaseHandleQuietly(db, true);
+  // Do not unlink the database until the native handle confirms it is closed.
+  await closeDatabaseHandleVerified(db);
 }
 
 async function deleteNativeDatabaseFiles(
@@ -787,78 +845,96 @@ function startOpeningDatabase(): Promise<SQLiteDBConnection | null> {
  *   keys, and staged EPUB files on disk remain intact.
  */
 async function openNativeDatabase(openGeneration: number): Promise<SQLiteDBConnection | null> {
-  const sqlite = new SQLiteConnection(CapacitorSQLite);
-  const consistency = await sqlite.checkConnectionsConsistency();
-  if (resetting || openGeneration !== databaseResetGeneration) return null;
-  const existing = (await sqlite.isConnection(SQLITE_DB_NAME, false)).result;
-  if (resetting || openGeneration !== databaseResetGeneration) return null;
-  const db =
-    consistency.result && existing
-      ? await sqlite.retrieveConnection(SQLITE_DB_NAME, false)
-      : await sqlite.createConnection(SQLITE_DB_NAME, false, 'no-encryption', 1, false);
-  if (resetting || openGeneration !== databaseResetGeneration) {
-    return null;
-  }
-
-  let opened = false;
   let releaseDbOpen: () => void = () => undefined;
   const currentDbOpen = new Promise<void>((resolve) => {
     releaseDbOpen = resolve;
   });
   activeDbOpen = currentDbOpen;
   try {
-    if (openConnection === db && !connection) {
-      opened = true;
-      retiredConnections.delete(db);
-    } else {
-      if (openConnection && !connection) {
-        const staleOpen = openConnection;
-        openConnection = null;
-        retiredConnections.add(staleOpen);
-        await closeDatabaseHandleQuietly(staleOpen, true);
+    const sqlite = new SQLiteConnection(CapacitorSQLite);
+    await retryPendingStartupCleanupHandles(sqlite, openGeneration);
+    if (resetting || openGeneration !== databaseResetGeneration) return null;
+
+    let db: SQLiteDBConnection | null = null;
+    let reuseOpenConnection = false;
+    if (openConnection && !connection) {
+      const staleOpen = openConnection;
+      try {
+        if ((await staleOpen.isDBOpen()).result) {
+          db = staleOpen;
+          reuseOpenConnection = true;
+          retiredConnections.delete(staleOpen);
+        }
+      } catch (error) {
+        if (!isMissingSqliteConnectionError(error)) throw error;
       }
-      await db.open();
-      opened = true;
-      retiredConnections.delete(db);
-      openConnection = db;
+      if (resetting || openGeneration !== databaseResetGeneration) return null;
+      if (!db) {
+        pendingStartupCleanupHandles.add(staleOpen);
+        await retryPendingStartupCleanupHandles(sqlite, openGeneration);
+        if (resetting || openGeneration !== databaseResetGeneration) return null;
+      }
     }
-    if (resetting || openGeneration !== databaseResetGeneration) {
-      return null;
+
+    if (!db) {
+      const consistency = await sqlite.checkConnectionsConsistency();
+      if (resetting || openGeneration !== databaseResetGeneration) return null;
+      const existing = (await sqlite.isConnection(SQLITE_DB_NAME, false)).result;
+      if (resetting || openGeneration !== databaseResetGeneration) return null;
+      db =
+        consistency.result && existing
+          ? await sqlite.retrieveConnection(SQLITE_DB_NAME, false)
+          : await sqlite.createConnection(SQLITE_DB_NAME, false, 'no-encryption', 1, false);
     }
-    const walResult = await db.query('PRAGMA journal_mode = WAL;');
-    const journalMode = walResult.values?.[0]?.journal_mode;
-    const normalizedMode = typeof journalMode === 'string' ? journalMode.toLowerCase() : '';
-    // File-backed native databases transition to 'wal'; ':memory:' SQLite test harnesses retain 'memory'.
-    if (normalizedMode !== 'wal' && normalizedMode !== 'memory') {
-      throw new Error(
-        `SQLite refused WAL journal mode (journal_mode=${String(journalMode ?? 'unknown')}).`,
-      );
+
+    const startupDb = db;
+    pendingStartupCleanupHandles.add(startupDb);
+    if (resetting || openGeneration !== databaseResetGeneration) return null;
+
+    try {
+      if (!reuseOpenConnection) await startupDb.open();
+      retiredConnections.delete(startupDb);
+      openConnection = startupDb;
+      if (resetting || openGeneration !== databaseResetGeneration) {
+        return null;
+      }
+      const walResult = await startupDb.query('PRAGMA journal_mode = WAL;');
+      const journalMode = walResult.values?.[0]?.journal_mode;
+      const normalizedMode = typeof journalMode === 'string' ? journalMode.toLowerCase() : '';
+      // File-backed native databases transition to 'wal'; ':memory:' SQLite test harnesses retain 'memory'.
+      if (normalizedMode !== 'wal' && normalizedMode !== 'memory') {
+        throw new Error(
+          `SQLite refused WAL journal mode (journal_mode=${String(journalMode ?? 'unknown')}).`,
+        );
+      }
+      if (resetting || openGeneration !== databaseResetGeneration) {
+        return null;
+      }
+      await startupDb.execute('PRAGMA synchronous = NORMAL;', false);
+      if (resetting || openGeneration !== databaseResetGeneration) {
+        return null;
+      }
+      await startupDb.query('PRAGMA busy_timeout = 5000;');
+      if (resetting || openGeneration !== databaseResetGeneration) {
+        return null;
+      }
+      await migrateDatabase(startupDb);
+      pendingStartupCleanupHandles.delete(startupDb);
+      return startupDb;
+    } catch (error) {
+      if (openConnection === startupDb) {
+        openConnection = null;
+      }
+      retiredConnections.add(startupDb);
+      try {
+        await closeDatabaseHandleVerified(startupDb);
+        await closeSqliteConnectionRegistryVerified(sqlite);
+        pendingStartupCleanupHandles.delete(startupDb);
+      } catch {
+        // Keep the handle reachable so reset can verify closure before deleting its files.
+      }
+      throw error;
     }
-    if (resetting || openGeneration !== databaseResetGeneration) {
-      return null;
-    }
-    await db.execute('PRAGMA synchronous = NORMAL;', false);
-    if (resetting || openGeneration !== databaseResetGeneration) {
-      return null;
-    }
-    await db.query('PRAGMA busy_timeout = 5000;');
-    if (resetting || openGeneration !== databaseResetGeneration) {
-      return null;
-    }
-    await migrateDatabase(db);
-    return db;
-  } catch (error) {
-    if (openConnection === db) {
-      openConnection = null;
-    }
-    if (opened) {
-      retiredConnections.add(db);
-    }
-    await closeDatabaseHandleQuietly(db, opened);
-    if (opened || (!resetting && openGeneration === databaseResetGeneration)) {
-      await closeSqliteConnectionRegistryQuietly(sqlite);
-    }
-    throw error;
   } finally {
     if (activeDbOpen === currentDbOpen) {
       activeDbOpen = null;
@@ -899,16 +975,19 @@ export async function resetLocalDatabase(): Promise<void> {
       await pending;
     }
     const sqlite = new SQLiteConnection(CapacitorSQLite);
-    const db = connection ?? openConnection;
+    const handlesToClose = new Set(pendingStartupCleanupHandles);
+    if (connection) handlesToClose.add(connection);
+    if (openConnection) handlesToClose.add(openConnection);
     connection = null;
     connectionGeneration = -1;
     opening = null;
-    if (db) {
+    for (const db of handlesToClose) {
       openConnection = db;
       retiredConnections.add(db);
       await teardownOpenWalConnection(db);
-      openConnection = null;
+      pendingStartupCleanupHandles.delete(db);
     }
+    openConnection = null;
     await deleteNativeDatabaseFiles(sqlite);
     clearServerLineageRemaps();
     clearBootThemeCache();
