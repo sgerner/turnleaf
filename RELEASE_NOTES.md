@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- fix(library): retain failed final relocations for retry across close and reopen
 - fix(library): synchronize reconnect retry wave and relocation waits
 - fix(library): serialize reader close progress writes and guard native settling
 - feat(library): replay v10 series metadata atop v9 per-file EPUB mapping

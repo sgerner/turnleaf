@@ -2670,4 +2670,181 @@ describe('LAN transport and Kavita reachability component journeys', () => {
       vi.mocked(Network.getStatus).mockImplementation(defaultGetStatus);
     }
   }, 15_000);
+
+  it('retains a rejected final SQLite write on Reader close, refuses stale progress while SQLite fails, and persists + uploads recovered progress', async () => {
+    fixture = await startKavitaFixture('lan-key-1', { seriesCount: 1 });
+    harness.networkStatus = { connected: false, connectionType: 'none' };
+
+    const database = await import('../database/database');
+    const { saveApiKey } = await import('../native/credentials');
+    const { default: Library } = await import('./Library.svelte');
+
+    const baseCreateAdapter = harness.createAdapter!;
+    let failProgressExecuteSetCount = 0;
+    harness.createAdapter = () => {
+      const adapter = baseCreateAdapter() as {
+        executeSet: (tasks: capSQLiteSet[], transaction?: boolean) => Promise<unknown>;
+      };
+      const origExecuteSet = adapter.executeSet.bind(adapter);
+      return {
+        ...adapter,
+        async executeSet(tasks: capSQLiteSet[], transaction = true) {
+          if (
+            failProgressExecuteSetCount > 0 &&
+            tasks.some((task) => task.statement?.includes('INSERT INTO reading_state'))
+          ) {
+            failProgressExecuteSetCount -= 1;
+            throw new Error('SQLITE_BUSY: database is locked');
+          }
+          return origExecuteSet(tasks, transaction);
+        },
+      };
+    };
+
+    try {
+      const server: ServerConfig = {
+        id: 'primary',
+        displayName: 'Books',
+        baseUrl: fixture.baseUrl,
+        credentialRef: 'server_primary_api_key',
+        kavitaVersion: '0.8.4',
+        lastConnectedAt: '2026-01-01T00:00:00.000Z',
+      };
+      await saveApiKey(server.credentialRef, 'lan-key-1');
+      await database.saveServer(server);
+
+      const bookOne: BookRecord = {
+        id: 'primary:1:101',
+        serverId: 'primary',
+        libraryId: 1,
+        seriesId: 1,
+        volumeId: 10,
+        chapterId: 101,
+        title: 'LAN Odyssey',
+        author: 'Author',
+        series: 'LAN Odyssey',
+        descriptionHtml: null,
+        format: 'epub',
+        pages: 10,
+        pagesRead: 2,
+        createdAt: '2026-01-01T00:00:00.000Z',
+        lastReadAt: '2026-01-02T00:00:00.000Z',
+        downloadPath: 'books/primary-1-101.epub',
+        downloadStatus: 'available',
+        fileSize: epubBytes.byteLength,
+      };
+      harness.files.set(bookOne.downloadPath!, epubBytes);
+      await database.reconcileBooks('primary', [bookOne], {
+        snapshotStartedAt: '2026-01-01T00:00:00.000Z',
+      });
+      await database.markDownloaded(bookOne.id, bookOne.downloadPath!, epubBytes.byteLength);
+      await database.saveLocalProgress(
+        bookOne,
+        'epubcfi(/6/4!/4/2:0)',
+        '/body/DocFragment[2]/body/p[1]',
+        0.2,
+        1,
+      );
+
+      mountedComponent = mount(Library, {
+        target: container!,
+        props: {
+          server,
+          apiKey: 'lan-key-1',
+          theme: 'vintage',
+          mode: 'dark',
+          onThemeChange: vi.fn(),
+          onModeChange: vi.fn(),
+          onApiKeyChange: vi.fn(),
+          onServerDeleted: vi.fn(),
+          onChangeServerAddress: vi.fn(),
+        },
+      });
+
+      await waitForCondition(() =>
+        Boolean(container!.querySelector('[data-book-id="primary:1:101"] [data-book-open]')),
+      );
+
+      // 1. Open book at initial 20%
+      container!
+        .querySelector<HTMLButtonElement>('[data-book-id="primary:1:101"] [data-book-open]')!
+        .click();
+      await waitForCondition(() => harness.readerProps !== null);
+      expect(harness.readerProps?.initialCfi).toBe('epubcfi(/6/4!/4/2:0)');
+      expect(harness.readerProps?.initialPercentage).toBe(0.2);
+
+      // 2. Fail the final SQLite write during Reader close AND fail the first reopen retry
+      failProgressExecuteSetCount = 2;
+      const unregisterFlush = harness.readerProps!.registerFlushHandler?.(() => {
+        harness.readerProps?.onRelocated({
+          cfi: 'epubcfi(/6/8!/4/8:0)',
+          xpath: '/body/DocFragment[6]/body/p[3]',
+          percentage: 0.8,
+          spineIndex: 5,
+        });
+      });
+
+      container!.querySelector<HTMLButtonElement>('[aria-label="Back to library"]')!.click();
+      await waitForCondition(
+        () =>
+          harness.readerProps === null &&
+          Boolean(container!.querySelector('[data-book-id="primary:1:101"] [data-book-open]')),
+      );
+      unregisterFlush?.();
+
+      // SQLite on disk still holds the old 20% row because the close write rolled back
+      const stateAfterFailedClose = harness
+        .database!.prepare('SELECT cfi, percentage FROM reading_state WHERE book_id = ?')
+        .get(bookOne.id) as { cfi: string; percentage: number };
+      expect(stateAfterFailedClose).toEqual({
+        cfi: 'epubcfi(/6/4!/4/2:0)',
+        percentage: 0.2,
+      });
+
+      // 3. Immediate reopen while SQLite still fails refuses to open the stale 20% position
+      container!
+        .querySelector<HTMLButtonElement>('[data-book-id="primary:1:101"] [data-book-open]')!
+        .click();
+      await waitForCondition(() =>
+        Boolean(
+          container!.textContent?.includes(
+            'Turnleaf could not load the saved reading position. Try opening the book again.',
+          ),
+        ),
+      );
+      expect(harness.readerProps).toBeNull();
+      expect(failProgressExecuteSetCount).toBe(0);
+
+      // 4. SQLite recovers: reopening persists the retained 80% relocation and opens at 80%
+      container!
+        .querySelector<HTMLButtonElement>('[data-book-id="primary:1:101"] [data-book-open]')!
+        .click();
+      await waitForCondition(() => harness.readerProps !== null);
+      expect(harness.readerProps?.initialCfi).toBe('epubcfi(/6/8!/4/8:0)');
+      expect(harness.readerProps?.initialPercentage).toBe(0.8);
+
+      const stateAfterRecovery = harness
+        .database!.prepare('SELECT cfi, percentage FROM reading_state WHERE book_id = ?')
+        .get(bookOne.id) as { cfi: string; percentage: number };
+      expect(stateAfterRecovery).toEqual({
+        cfi: 'epubcfi(/6/8!/4/8:0)',
+        percentage: 0.8,
+      });
+
+      // 5. Close Reader and reconnect: recovered 80% position uploads to Kavita
+      container!.querySelector<HTMLButtonElement>('[aria-label="Back to library"]')!.click();
+      await waitForCondition(() => harness.readerProps === null);
+
+      harness.emitNetworkChange({ connected: true, connectionType: 'wifi' });
+      await waitForCondition(() => fixture!.uploads.length === 1);
+      expect(fixture.uploads[0]).toMatchObject({
+        chapterId: 101,
+        bookScrollId: '/body/DocFragment[6]/body/p[3]',
+      });
+      expect(fixture.uploads[0]!.pageNum).toBeGreaterThan(2);
+    } finally {
+      failProgressExecuteSetCount = 0;
+      harness.createAdapter = baseCreateAdapter;
+    }
+  }, 15_000);
 });

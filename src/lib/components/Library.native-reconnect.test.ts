@@ -319,14 +319,30 @@ vi.mock('../database/database', () => ({
   isBookDownloadOutdated: vi.fn(() => false),
   saveLocalProgress: vi.fn(
     async (_book: BookRecord, cfi: string, xpath: string | null, percentage: number) => {
+      const localUpdatedAt = new Date().toISOString();
       state.storedState = {
         cfi,
         xpath,
         percentage,
-        localUpdatedAt: new Date().toISOString(),
+        localUpdatedAt,
         syncedLocalUpdatedAt: null,
         serverUpdatedAt: null,
       };
+      state.pendingItems = [
+        {
+          bookId: _book.id,
+          payload: JSON.stringify({
+            libraryId: _book.libraryId,
+            seriesId: _book.seriesId,
+            volumeId: _book.volumeId,
+            chapterId: _book.chapterId,
+            pageNum: Math.max(0, Math.round(percentage * _book.pages)),
+            bookScrollId: xpath,
+          }),
+          revision: (state.pendingItems[0]?.revision ?? 0) + 1,
+          updatedAt: localUpdatedAt,
+        },
+      ];
     },
   ),
   saveRemoteProgress: vi.fn(async () => true),
@@ -730,5 +746,129 @@ describe('Library native reconnect and Reader close/reopen serialization', () =>
       pageNum: 4,
     });
     expect(state.pendingItems).toHaveLength(0);
+  });
+
+  it('retains a rejected final saveLocalProgress on Reader close, refuses stale progress while SQLite still fails, and recovers on reopen and reconnect', async () => {
+    const database = await import('../database/database');
+    const Library = (await import('./Library.svelte')).default;
+
+    mounted = mount(Library, {
+      target,
+      props: {
+        server,
+        apiKey: 'test-key',
+        theme: 'fennec',
+        mode: 'dark',
+        onThemeChange: vi.fn(),
+        onModeChange: vi.fn(),
+        onApiKeyChange: vi.fn(),
+        onServerDeleted: vi.fn(),
+        onChangeServerAddress: vi.fn(),
+      },
+    });
+
+    await waitForCondition(() => Boolean(target.querySelector('[data-book-open]')));
+
+    // 1. Open book at initial 50% (epubcfi(/6/4!/4/2))
+    target.querySelector<HTMLButtonElement>('[data-book-open]')!.click();
+    flushSync();
+    await waitForCondition(() => state.openedInitialLocations.length === 1);
+    expect(state.openedInitialLocations[0]?.cfi).toBe('epubcfi(/6/4!/4/2)');
+
+    target.querySelector<HTMLButtonElement>('[aria-label="Show reading controls"]')?.click();
+    flushSync();
+    await waitForCondition(() => Boolean(target.querySelector('[aria-label="Back to library"]')));
+
+    // 2. Stage a final pending relocation on close whose SQLite write rejects (e.g. SQLITE_BUSY)
+    state.latestSession!.pendingFlushLocation = {
+      cfi: 'epubcfi(/6/12!/4/2)',
+      xpath: '//body/DocFragment[6]/body/p[1]',
+      percentage: 0.85,
+      spineIndex: 5,
+      href: 'chapter-6.xhtml',
+      pageIndex: 4,
+      pageCount: 5,
+    };
+
+    vi.mocked(database.saveLocalProgress)
+      .mockRejectedValueOnce(new Error('SQLITE_BUSY: database is locked'))
+      .mockRejectedValueOnce(new Error('SQLITE_IOERR: disk I/O error'));
+
+    target.querySelector<HTMLButtonElement>('[aria-label="Back to library"]')!.click();
+    flushSync();
+    await waitForCondition(() => Boolean(target.querySelector('[data-book-open]')));
+
+    // Stored SQLite state still holds the old 50% location because the close write rejected
+    expect(state.storedState.cfi).toBe('epubcfi(/6/4!/4/2)');
+
+    // 3. Immediate reopen while SQLite still rejects must fail open rather than loading stale 50%
+    target.querySelector<HTMLButtonElement>('[data-book-open]')!.click();
+    flushSync();
+    await waitForCondition(() =>
+      Boolean(
+        target.textContent?.includes(
+          'Turnleaf could not load the saved reading position. Try opening the book again.',
+        ),
+      ),
+    );
+    expect(state.openedInitialLocations).toHaveLength(1);
+    expect(target.querySelector('[aria-label="Back to library"]')).toBeNull();
+
+    // 4. SQLite recovers: next reopen retries the retained 85% relocation, persists it, and opens at 85%
+    target.querySelector<HTMLButtonElement>('[data-book-open]')!.click();
+    flushSync();
+    await waitForCondition(() => state.openedInitialLocations.length === 2);
+    expect(state.storedState.cfi).toBe('epubcfi(/6/12!/4/2)');
+    expect(state.openedInitialLocations[1]).toEqual({
+      cfi: 'epubcfi(/6/12!/4/2)',
+      xpath: '//body/DocFragment[6]/body/p[1]',
+      percentage: 0.85,
+    });
+
+    // 5. Also verify single-transient close rejection recovers transparently on immediate reopen + reconnect
+    target.querySelector<HTMLButtonElement>('[aria-label="Show reading controls"]')?.click();
+    flushSync();
+    await waitForCondition(() => Boolean(target.querySelector('[aria-label="Back to library"]')));
+
+    state.latestSession!.pendingFlushLocation = {
+      cfi: 'epubcfi(/6/14!/4/4)',
+      xpath: '//body/DocFragment[7]/body/p[2]',
+      percentage: 0.9,
+      spineIndex: 6,
+      href: 'chapter-7.xhtml',
+      pageIndex: 4,
+      pageCount: 5,
+    };
+    vi.mocked(database.saveLocalProgress).mockRejectedValueOnce(
+      new Error('SQLITE_BUSY: transient lock on close'),
+    );
+
+    target.querySelector<HTMLButtonElement>('[aria-label="Back to library"]')!.click();
+    flushSync();
+    await waitForCondition(() => Boolean(target.querySelector('[data-book-open]')));
+    expect(state.storedState.cfi).toBe('epubcfi(/6/12!/4/2)');
+
+    target.querySelector<HTMLButtonElement>('[data-book-open]')!.click();
+    flushSync();
+    await waitForCondition(() => state.openedInitialLocations.length === 3);
+    expect(state.openedInitialLocations[2]).toEqual({
+      cfi: 'epubcfi(/6/14!/4/4)',
+      xpath: '//body/DocFragment[7]/body/p[2]',
+      percentage: 0.9,
+    });
+
+    // Reconnect while Reader is open and confirm the recovered 90% location uploads to Kavita
+    state.connected = true;
+    state.onLine = true;
+    for (const listener of state.networkListeners) {
+      listener({ connected: true, connectionType: 'wifi' });
+    }
+    window.dispatchEvent(new Event('online'));
+    await waitForCondition(() => state.uploadedPayloads.length >= 1);
+    expect(state.uploadedPayloads.at(-1)).toMatchObject({
+      chapterId: 1,
+      pageNum: 9,
+      bookScrollId: '//body/DocFragment[7]/body/p[2]',
+    });
   });
 });

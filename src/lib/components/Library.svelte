@@ -281,10 +281,17 @@
   let nextReaderBook = $derived(
     reading ? findNextSeriesBook(displayableBooks, reading.book, { offline: false }) : null,
   );
+  type FailedRelocation = {
+    book: BookRecord;
+    location: ReaderLocation | null;
+    completed: boolean;
+  };
   let readerBackHandler: (() => boolean) | null = null;
   let readerFlushHandler: (() => void) | null = null;
   let relocationWork: Promise<void> = Promise.resolve();
   let pendingRelocationCount = 0;
+  let relocationAttemptCount = 0;
+  const failedRelocations = new SvelteMap<string, FailedRelocation>();
   let closingReader = $state(false);
   let closingReaderWork: Promise<void> | null = null;
   let conflict = $state<{
@@ -1171,16 +1178,26 @@
       await registerListener(
         await App.addListener('appStateChange', ({ isActive }) => {
           if (!destroyed && !isActive) {
+            const attemptsBeforeBackground = relocationAttemptCount;
             readerFlushHandler?.();
-            const triggerBackgroundSync = () => {
+            const triggerBackgroundSync = async () => {
+              if (destroyed) return;
+              if (
+                relocationAttemptCount === attemptsBeforeBackground &&
+                failedRelocations.size > 0
+              ) {
+                await retryAllFailedRelocations({ scheduleSync: false });
+              }
               if (!destroyed && !(Capacitor.isNativePlatform() && nativeSettling)) {
                 void syncProgress(false);
               }
             };
             if (pendingRelocationCount > 0) {
-              void relocationWork.finally(triggerBackgroundSync);
+              void relocationWork.finally(() => {
+                void triggerBackgroundSync();
+              });
             } else {
-              triggerBackgroundSync();
+              void triggerBackgroundSync();
             }
           }
         }),
@@ -1723,6 +1740,7 @@
     let stoppedByTransport = false;
     try {
       if (pendingRelocationCount > 0) await relocationWork;
+      await retryAllFailedRelocations({ scheduleSync: false });
       const available = Capacitor.isNativePlatform()
         ? await networkAvailable({ manual: allowUnreachableProbe })
         : webNetworkAvailable({ manual: allowUnreachableProbe });
@@ -1955,6 +1973,8 @@
           ).flat(),
         );
       }
+      if (pendingRelocationCount > 0) await relocationWork;
+      await retryAllFailedRelocations({ scheduleSync: false });
       if (!(await networkAvailable({ manual: true })) || controller.signal.aborted) return;
       // Reconcile only after every series page and detail batch completed.
       // Errors and lifecycle cancellation leave the last known local library intact.
@@ -1998,6 +2018,17 @@
       }
       if (remapped && remapped.size > 0) {
         for (const [oldId, newId] of remapped) {
+          const failedEntry = failedRelocations.get(oldId);
+          if (failedEntry && oldId !== newId) {
+            const refreshedBook = books.find((item) => item.id === newId);
+            failedRelocations.delete(oldId);
+            if (!failedRelocations.has(newId)) {
+              failedRelocations.set(newId, {
+                ...failedEntry,
+                book: refreshedBook ?? { ...failedEntry.book, id: newId },
+              });
+            }
+          }
           const oldCoverKey = previousCoverKeysById.get(oldId);
           const refreshedBook = books.find((item) => item.id === newId);
           const newCoverKey = refreshedBook ? bookCoverKey(refreshedBook) : null;
@@ -2575,6 +2606,7 @@
     }
     try {
       if (pendingRelocationCount > 0) await relocationWork;
+      await retryFailedRelocation(book);
       let remote: KavitaProgress | null = null;
       if (
         !probe.signal.aborted &&
@@ -2633,6 +2665,7 @@
         return { ok: true as const, local: null, remote: null };
       }
       if (pendingRelocationCount > 0) await relocationWork;
+      await retryFailedRelocation(book);
       if (isCancelled()) {
         return { ok: true as const, local: null, remote: null };
       }
@@ -2690,11 +2723,19 @@
     }
     const prepareReaderTransition = async (): Promise<boolean> => {
       if (canReplaceReading && reading) {
+        const previousBook = reading.book;
+        const attemptsBeforeFlush = relocationAttemptCount;
         readerFlushHandler?.();
         if (pendingRelocationCount > 0) await relocationWork;
         reading = null;
         await tick();
         if (pendingRelocationCount > 0) await relocationWork;
+        if (
+          relocationAttemptCount === attemptsBeforeFlush &&
+          findFailedRelocationKey(previousBook) !== null
+        ) {
+          await retryFailedRelocation(previousBook).catch(() => {});
+        }
       }
       return !destroyed;
     };
@@ -2779,10 +2820,14 @@
       const latestInLibrary = books.find((item) => item.id === targetBookId) ?? null;
       const resolvedBook = latestInLibrary?.downloadPath ? latestInLibrary : prepared.book;
       openingBookId = resolvedBook.id;
-      const local =
-        resolvedBook.id !== book.id || localProgressWriteGeneration !== openLocalProgressGeneration
-          ? await getReadingState(resolvedBook.id)
-          : prepared.local;
+      const needsFreshLocalRead =
+        resolvedBook.id !== book.id ||
+        localProgressWriteGeneration !== openLocalProgressGeneration ||
+        findFailedRelocationKey(resolvedBook) !== null;
+      if (needsFreshLocalRead) {
+        await retryFailedRelocation(resolvedBook);
+      }
+      const local = needsFreshLocalRead ? await getReadingState(resolvedBook.id) : prepared.local;
       if (isOpenCancelled() || hasBlockingReader() || conflict || deletingServer) return;
       const preferFurthest = shouldPreferFurthest(pendingAutoSync, options.preferFurthest);
       const openProgress = chooseOpenProgress(local, remote, resolvedBook.pages, preferFurthest);
@@ -2794,6 +2839,7 @@
             }
             return;
           }
+          clearFailedRelocation(resolvedBook);
           if (isOpenCancelled() || hasBlockingReader() || conflict || deletingServer) return;
           updateRemoteBookProgress(resolvedBook, remote);
         } catch (cause) {
@@ -2908,13 +2954,61 @@
     };
   }
 
-  async function relocated(book: BookRecord, location: ReaderLocation): Promise<void> {
-    const activeBook =
+  function resolveActiveRelocationBook(book: BookRecord): BookRecord {
+    return (
       books.find((item) => item.id === book.id) ??
-      (reading
+      (reading &&
+      (reading.book.id === book.id ||
+        (reading.book.seriesId === book.seriesId &&
+          reading.book.chapterId === book.chapterId &&
+          (book.fileId == null ||
+            reading.book.fileId == null ||
+            reading.book.fileId === book.fileId)))
         ? (books.find((item) => item.id === reading?.book.id) ?? reading.book)
         : undefined) ??
-      book;
+      books.find(
+        (item) =>
+          item.seriesId === book.seriesId &&
+          item.chapterId === book.chapterId &&
+          (book.fileId == null || item.fileId == null || item.fileId === book.fileId),
+      ) ??
+      book
+    );
+  }
+
+  function findFailedRelocationKey(
+    book: Pick<BookRecord, 'id' | 'seriesId' | 'chapterId' | 'fileId'>,
+  ): string | null {
+    if (failedRelocations.has(book.id)) return book.id;
+    for (const [key, entry] of failedRelocations) {
+      if (
+        entry.book.seriesId === book.seriesId &&
+        entry.book.chapterId === book.chapterId &&
+        (book.fileId == null || entry.book.fileId == null || entry.book.fileId === book.fileId)
+      ) {
+        return key;
+      }
+    }
+    return null;
+  }
+
+  function clearFailedRelocation(
+    book: Pick<BookRecord, 'id' | 'seriesId' | 'chapterId' | 'fileId'>,
+  ): void {
+    failedRelocations.delete(book.id);
+    const matchedKey = findFailedRelocationKey(book);
+    if (matchedKey) failedRelocations.delete(matchedKey);
+  }
+
+  async function relocated(
+    book: BookRecord,
+    location: ReaderLocation,
+    options: { scheduleSync?: boolean } = {},
+  ): Promise<void> {
+    const scheduleSync = options.scheduleSync ?? true;
+    relocationAttemptCount += 1;
+    const activeBook = resolveActiveRelocationBook(book);
+    localProgressWriteGeneration += 1;
     await saveLocalProgress(
       activeBook,
       location.cfi,
@@ -2922,6 +3016,8 @@
       location.percentage,
       location.spineIndex,
     );
+    clearFailedRelocation(book);
+    clearFailedRelocation(activeBook);
     void refreshSyncStatus();
     const pagesRead = toKavitaPageNumber(
       location.percentage,
@@ -2942,7 +3038,7 @@
         book: { ...reading.book, pagesRead, lastReadAt, hasLocalData: true },
       };
     }
-    if (activeBook.syncProgress !== false) {
+    if (scheduleSync && activeBook.syncProgress !== false) {
       if (syncTimer !== null) window.clearTimeout(syncTimer);
       syncTimer = window.setTimeout(() => void syncProgress(false), 2_500);
     }
@@ -2985,6 +3081,8 @@
         throw new Error(t('library.msg.progressWaitingToUpload'));
       }
     }
+    if (pendingRelocationCount > 0) await relocationWork;
+    await retryFailedRelocation(book);
     const local = await getReadingState(book.id);
     if (local?.pendingSync) {
       if (manual) throw new Error(t('library.msg.newerPositionSavedHere'));
@@ -3009,6 +3107,7 @@
           await syncWork;
           const accepted = await saveRemoteProgress(book, remote, local);
           if (!accepted) throw new Error(t('library.msg.savedPositionChangedResync'));
+          clearFailedRelocation(book);
           updateRemoteBookProgress(book, remote);
           void refreshSyncStatus();
         } finally {
@@ -3026,43 +3125,120 @@
     }
   }
 
-  function enqueueRelocationWork(task: () => Promise<void>): Promise<void> {
+  function enqueueRelocationWork<T>(task: () => Promise<T>): Promise<T> {
     pendingRelocationCount += 1;
-    const next = relocationWork
-      .then(task, task)
-      .catch(() => {})
+    const run = relocationWork.then(task, task);
+    relocationWork = run
+      .then(
+        () => undefined,
+        () => undefined,
+      )
       .finally(() => {
         pendingRelocationCount = Math.max(0, pendingRelocationCount - 1);
       });
-    relocationWork = next;
-    return next;
+    return run;
+  }
+
+  async function persistReaderBookCompleted(
+    book: BookRecord,
+    options: { scheduleSync?: boolean } = {},
+  ): Promise<void> {
+    const scheduleSync = options.scheduleSync ?? true;
+    if (deletingServer || book.pages <= 0) return;
+    relocationAttemptCount += 1;
+    if (syncTimer !== null) {
+      window.clearTimeout(syncTimer);
+      syncTimer = null;
+    }
+    const activeBook = resolveActiveRelocationBook(book);
+    const existingBook = books.find((item) => item.id === activeBook.id);
+    const existingState = await getReadingState(activeBook.id);
+    if (isBookCompleted(existingBook ?? activeBook) && existingState?.percentage === 1) {
+      clearFailedRelocation(activeBook);
+      if (scheduleSync && existingState.pendingSync && activeBook.syncProgress !== false) {
+        void syncProgress(false);
+      }
+      return;
+    }
+    localProgressWriteGeneration += 1;
+    await markBookCompleted(activeBook);
+    clearFailedRelocation(activeBook);
+    const savedBook = books.find((item) => item.id === activeBook.id);
+    const completedAt = new Date().toISOString();
+    if (savedBook) {
+      savedBook.pagesRead = activeBook.pages;
+      savedBook.lastReadAt = completedAt;
+    }
+    if (reading?.book.id === activeBook.id) {
+      reading.book = { ...reading.book, pagesRead: activeBook.pages, lastReadAt: completedAt };
+    }
+    if (scheduleSync && activeBook.syncProgress !== false) void syncProgress(false);
   }
 
   async function markReaderBookCompleted(book: BookRecord): Promise<void> {
     await enqueueRelocationWork(async () => {
       if (deletingServer || book.pages <= 0) return;
-      if (syncTimer !== null) {
-        window.clearTimeout(syncTimer);
-        syncTimer = null;
+      const pendingKey = findFailedRelocationKey(book);
+      const pending = pendingKey ? (failedRelocations.get(pendingKey) ?? null) : null;
+      let unpersistedLocation = pending?.location ?? null;
+      try {
+        if (unpersistedLocation) {
+          await relocated(book, unpersistedLocation);
+          unpersistedLocation = null;
+        }
+        await persistReaderBookCompleted(book);
+      } catch {
+        const activeBook = resolveActiveRelocationBook(book);
+        clearFailedRelocation(book);
+        clearFailedRelocation(activeBook);
+        failedRelocations.set(activeBook.id, {
+          book: activeBook,
+          location: unpersistedLocation,
+          completed: true,
+        });
       }
-      const existingBook = books.find((item) => item.id === book.id);
-      const existingState = await getReadingState(book.id);
-      if (isBookCompleted(existingBook ?? book) && existingState?.percentage === 1) {
-        if (existingState.pendingSync && book.syncProgress !== false) void syncProgress(false);
-        return;
-      }
-      await markBookCompleted(book);
-      const savedBook = books.find((item) => item.id === book.id);
-      const completedAt = new Date().toISOString();
-      if (savedBook) {
-        savedBook.pagesRead = book.pages;
-        savedBook.lastReadAt = completedAt;
-      }
-      if (reading?.book.id === book.id) {
-        reading.book = { ...reading.book, pagesRead: book.pages, lastReadAt: completedAt };
-      }
-      if (book.syncProgress !== false) void syncProgress(false);
     });
+  }
+
+  async function retryFailedRelocation(
+    book: BookRecord,
+    options: { scheduleSync?: boolean } = {},
+  ): Promise<void> {
+    if (findFailedRelocationKey(book) === null) return;
+    await enqueueRelocationWork(async () => {
+      if (deletingServer || destroyed) return;
+      const key = findFailedRelocationKey(book);
+      if (key === null) return;
+      const failed = failedRelocations.get(key);
+      if (!failed) return;
+      const targetBook = resolveActiveRelocationBook(book);
+      if (failed.location) {
+        await relocated(targetBook, failed.location, options);
+        if (failed.completed) {
+          failedRelocations.delete(key);
+          failedRelocations.set(targetBook.id, {
+            book: targetBook,
+            location: null,
+            completed: true,
+          });
+        }
+      }
+      if (failed.completed) {
+        await persistReaderBookCompleted(targetBook, options);
+      }
+      failedRelocations.delete(key);
+      clearFailedRelocation(targetBook);
+    });
+  }
+
+  async function retryAllFailedRelocations(
+    options: { scheduleSync?: boolean } = {},
+  ): Promise<void> {
+    if (failedRelocations.size === 0) return;
+    for (const entry of [...failedRelocations.values()]) {
+      if (deletingServer || destroyed) return;
+      await retryFailedRelocation(entry.book, options).catch(() => {});
+    }
   }
 
   async function openNextFromReader(nextBook: BookRecord): Promise<void> {
@@ -3129,6 +3305,7 @@
     }
     localProgressWriteGeneration += 1;
     await markBookCompleted(book);
+    clearFailedRelocation(book);
     void refreshSyncStatus();
     const savedBook = books.find((item) => item.id === book.id);
     if (savedBook) {
@@ -3155,6 +3332,7 @@
     work = (async () => {
       closingReader = true;
       try {
+        const attemptsBeforeClose = relocationAttemptCount;
         readerFlushHandler?.();
         if (pendingRelocationCount > 0) await relocationWork;
         if (reading?.book.id === closingBook.id) {
@@ -3162,6 +3340,12 @@
         }
         await tick();
         if (pendingRelocationCount > 0) await relocationWork;
+        if (
+          relocationAttemptCount === attemptsBeforeClose &&
+          findFailedRelocationKey(closingBook) !== null
+        ) {
+          await retryFailedRelocation(closingBook).catch(() => {});
+        }
         const targetBook = books.find((book) => book.id === closingBook.id) ?? closingBook;
         await restoreLibraryBookFocus(targetBook);
       } finally {
@@ -3265,6 +3449,7 @@
         return;
       }
 
+      clearFailedRelocation(current.book);
       updateRemoteBookProgress(current.book, current.remote);
       reading = buildRemoteReading(current.book, current.url, current.remote);
       dismissConflict();
@@ -3419,7 +3604,18 @@
     if (deletingServer) return;
     void enqueueRelocationWork(async () => {
       if (deletingServer) return;
-      await relocated(book, location);
+      try {
+        await relocated(book, location);
+      } catch {
+        const activeBook = resolveActiveRelocationBook(book);
+        clearFailedRelocation(book);
+        clearFailedRelocation(activeBook);
+        failedRelocations.set(activeBook.id, {
+          book: activeBook,
+          location,
+          completed: false,
+        });
+      }
     });
   }
 
@@ -3525,6 +3721,7 @@
         credentialCleanupComplete = true;
       }
       await removeServer(server.id);
+      failedRelocations.clear();
       await clearDiagnostics();
       onServerDeleted();
       message = t('library.msg.serverRemoved');
