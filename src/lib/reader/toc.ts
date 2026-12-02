@@ -9,13 +9,27 @@ export interface TocItem {
 export interface FlatTocItem {
   index: number;
   label: string;
+  displayLabel: string;
   href: string;
   sectionHref: string;
   depth: number;
+  level: number;
+  posInSet: number;
+  setSize: number;
+}
+
+export interface IndexedTocNode {
+  index: number;
+  label: string;
+  displayLabel: string;
+  href: string;
+  sectionHref: string;
+  children: IndexedTocNode[];
 }
 
 export interface IndexedToc {
   items: FlatTocItem[];
+  tree: IndexedTocNode[];
   labels: Map<string, string>;
   firstRowBySectionHref: Map<string, number>;
 }
@@ -24,6 +38,17 @@ export const TOC_VIRTUALIZATION_THRESHOLD = 100;
 export const TOC_ROW_HEIGHT_PX = 48;
 export const TOC_OVERSCAN_ROWS = 4;
 export const TOC_FALLBACK_VIEWPORT_HEIGHT_PX = TOC_ROW_HEIGHT_PX * 8;
+export const MAX_TOC_VISUAL_DEPTH = 4;
+
+// .reader-settings buttons enforce 2.75rem min-height plus 0.25rem row spacing (3rem = 48px at 16px),
+// and Skeleton scales button typography and block padding with --text-scaling.
+const TOC_BASE_ROW_REM = 3;
+
+export function tocRowHeightFor(rootFontPx = 16, textScaling = 1): number {
+  const rem = Number.isFinite(rootFontPx) && rootFontPx > 0 ? rootFontPx : 16;
+  const scale = Number.isFinite(textScaling) && textScaling > 0 ? textScaling : 1;
+  return Math.max(1, Math.ceil(rem * TOC_BASE_ROW_REM * Math.max(1, scale)));
+}
 
 const SCHEME_PATTERN = /^[a-z][a-z\d+.-]*:/i;
 
@@ -234,23 +259,59 @@ function* labelLookupKeys(
   if (sectionHref) yield sectionHref;
 }
 
-export function indexToc(toc: readonly TocItem[]): IndexedToc {
+export function indexToc(
+  toc: readonly TocItem[],
+  spineHrefs: Iterable<string> = [],
+  fallbackLabel?: (spineIndex: number) => string,
+): IndexedToc {
   const items: FlatTocItem[] = [];
   const labels = new Map<string, string>();
   const firstRowBySectionHref = new Map<string, number>();
 
-  const visit = (nodes: readonly TocItem[], depth: number) => {
-    for (const node of nodes) {
+  const spineList: string[] = [];
+  const spineIndexes = new Map<string, number>();
+  let rawSpineIndex = 0;
+  for (const rawHref of spineHrefs) {
+    const trimmed = rawHref.trim();
+    if (trimmed) {
+      if (!spineIndexes.has(trimmed)) spineIndexes.set(trimmed, rawSpineIndex);
+      spineList.push(trimmed);
+    }
+    rawSpineIndex += 1;
+  }
+  const spineLookup = createSpineHrefLookup(spineList);
+
+  const allTreeNodes: IndexedTocNode[] = [];
+
+  const visit = (nodes: readonly TocItem[], depth: number): IndexedTocNode[] => {
+    const branch: IndexedTocNode[] = [];
+    const setSize = nodes.length;
+    for (let siblingIndex = 0; siblingIndex < setSize; siblingIndex += 1) {
+      const node = nodes[siblingIndex]!;
       const rawSectionHref = stripHrefFragment(node.href);
       const sectionHref = canonicalizeEpubPath(rawSectionHref);
       const index = items.length;
       items.push({
         index,
         label: node.label,
+        displayLabel: '',
         href: node.href,
         sectionHref,
         depth,
+        level: depth + 1,
+        posInSet: siblingIndex + 1,
+        setSize,
       });
+
+      const treeNode: IndexedTocNode = {
+        index,
+        label: node.label,
+        displayLabel: '',
+        href: node.href,
+        sectionHref,
+        children: [],
+      };
+      allTreeNodes.push(treeNode);
 
       if (sectionHref && !firstRowBySectionHref.has(sectionHref)) {
         firstRowBySectionHref.set(sectionHref, index);
@@ -266,13 +327,33 @@ export function indexToc(toc: readonly TocItem[]): IndexedToc {
       }
 
       if (node.children.length > 0) {
-        visit(node.children, depth + 1);
+        treeNode.children = visit(node.children, depth + 1);
       }
+      branch.push(treeNode);
     }
+    return branch;
   };
 
-  visit(toc, 0);
-  return { items, labels, firstRowBySectionHref };
+  const tree = visit(toc, 0);
+
+  for (let i = 0; i < items.length; i += 1) {
+    const item = items[i]!;
+    const trimmedLabel = item.label.trim();
+    let displayLabel: string;
+    if (trimmedLabel) {
+      displayLabel = trimmedLabel;
+    } else {
+      const rawPath = stripHrefFragment(item.href);
+      const matchedSpine = rawPath ? matchSpineHref(rawPath, spineLookup) : null;
+      const spineIndex =
+        matchedSpine !== null ? (spineIndexes.get(matchedSpine) ?? item.index) : item.index;
+      displayLabel = sectionLabelForHref(labels, item.href, spineIndex, fallbackLabel);
+    }
+    item.displayLabel = displayLabel;
+    allTreeNodes[i]!.displayLabel = displayLabel;
+  }
+
+  return { items, tree, labels, firstRowBySectionHref };
 }
 
 export function sectionLabelForHref(
@@ -304,7 +385,6 @@ export function getRenderedTocIndices(
     }
   };
 
-  push(0);
   if (focusedIndex < window.startIndex) push(focusedIndex);
   const start = Math.max(0, window.startIndex);
   const end = Math.min(count, window.endIndex);
@@ -312,7 +392,6 @@ export function getRenderedTocIndices(
     push(index);
   }
   if (focusedIndex >= window.endIndex) push(focusedIndex);
-  push(count - 1);
 
   return indices;
 }
