@@ -2005,7 +2005,15 @@ describe('Library concurrent progress uploads and catalog refreshes', () => {
       (button) => button.textContent?.trim() === 'Mark as read',
     );
     expect(markReadButton).toBeDefined();
-    markReadButton!.click();
+    flushSync(() => {
+      markReadButton!.click();
+    });
+
+    const confirmMarkReadButton = Array.from(
+      target.querySelectorAll<HTMLButtonElement>('[role="alertdialog"] button'),
+    ).find((button) => button.textContent?.trim() === 'Mark as read');
+    expect(confirmMarkReadButton).toBeDefined();
+    confirmMarkReadButton!.click();
 
     await waitForCondition(() =>
       Boolean(target.textContent?.includes('1 reading progress update waiting to sync.')),
