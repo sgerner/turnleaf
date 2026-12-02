@@ -1220,6 +1220,15 @@ describe('Library concurrent progress uploads and catalog refreshes', () => {
     );
     expect(markAsReadButton).not.toBeUndefined();
     markAsReadButton!.click();
+    flushSync();
+    const confirmDialog = target.querySelector<HTMLElement>('[role="alertdialog"]');
+    expect(confirmDialog).not.toBeNull();
+    expect(confirmDialog?.textContent).toContain('Live Conflict & Menu Title');
+    const confirmMarkAsReadButton = [
+      ...confirmDialog!.querySelectorAll<HTMLButtonElement>('button'),
+    ].find((btn) => btn.textContent?.trim() === 'Mark as read');
+    expect(confirmMarkAsReadButton).not.toBeUndefined();
+    confirmMarkAsReadButton!.click();
     await waitForCondition(async () => (await getBooks(server.id))[0]?.pagesRead === 200);
     expect(uploadedBodies).toContainEqual(
       expect.objectContaining({ libraryId: 2, volumeId: 22, pageNum: 200 }),
