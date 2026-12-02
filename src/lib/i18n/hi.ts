@@ -452,7 +452,7 @@ export const hi: PartialMessages = {
   'reader.nextPage': 'अगला पृष्ठ',
   'reader.showControls': 'पठन नियंत्रण दिखाएं',
   'reader.hideControls': 'पठन नियंत्रण छिपाएं',
-  'reader.returnToLinkAriaLabel': 'इस लिंक से पहले के स्थान पर लौटें',
+  'reader.returnToLinkAriaLabel': 'लिंक पर लौटें, मूल स्थान',
   'reader.returnToLink': 'लिंक पर लौटें',
   'reader.bookProgressAriaLabel': 'पुस्तक पठन प्रगति',
   'reader.toolbar.backAriaLabel': 'लाइब्रेरी पर वापस जाएं',

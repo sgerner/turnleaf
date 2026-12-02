@@ -465,7 +465,7 @@ export const en = {
   'reader.nextPage': 'Next page',
   'reader.showControls': 'Show reading controls',
   'reader.hideControls': 'Hide reading controls',
-  'reader.returnToLinkAriaLabel': 'Return to the location before this link',
+  'reader.returnToLinkAriaLabel': 'Return to link origin',
   'reader.returnToLink': 'Return to link',
   'reader.bookProgressAriaLabel': 'Book reading progress',
   'reader.toolbar.backAriaLabel': 'Back to library',

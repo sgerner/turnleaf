@@ -35,7 +35,6 @@
     SUPPORTED_LOCALES,
     syncDocumentLang,
     t,
-    translate,
     type MessageKey,
   } from './lib/i18n/index.svelte';
   import {
@@ -129,7 +128,7 @@
 
   let server = $state<ServerConfig | null>(null);
   let booting = $state(Capacitor.isNativePlatform());
-  let startupError = $state('');
+  let startupError = $state<MessageKey | null>(null);
   let repairing = $state(false);
   let autoFocusOnboarding = $state(false);
   let apiKey = $state<string | null>(null);
@@ -168,7 +167,7 @@
     const generation = ++loadGeneration;
     disposeActiveNetworkHandoff();
     booting = true;
-    startupError = '';
+    startupError = null;
     server = null;
     apiKey = null;
     staleCredentialRefs = [];
@@ -337,7 +336,7 @@
             endpoint: 'local/credentials',
             detail: 'credential-read-failed',
           });
-          startupError = t('app.error.credentialReadFailed');
+          startupError = 'app.error.credentialReadFailed';
         } else if (loadedKey) {
           handedOffToLibrary = true;
           startupLibrary = {
@@ -357,7 +356,7 @@
         endpoint: 'local/database',
         detail: 'database-open-failed',
       });
-      startupError = t('app.error.databaseOpenFailed');
+      startupError = 'app.error.databaseOpenFailed';
     } finally {
       if (!handedOffToLibrary || destroyed || !mounted || generation !== loadGeneration) {
         networkHandoff.dispose();
@@ -420,7 +419,7 @@
         endpoint: 'local/database',
         detail: 'database-reset-failed',
       });
-      startupError = t('app.error.databaseResetFailed');
+      startupError = 'app.error.databaseResetFailed';
       return;
     } finally {
       repairing = false;
@@ -518,30 +517,17 @@
     return redundantTitles.includes(normalizedTitle) ? null : trimmed;
   }
 
-  const STARTUP_ERROR_KEYS = [
-    'app.error.credentialReadFailed',
-    'app.error.databaseOpenFailed',
-    'app.error.databaseResetFailed',
-  ] as const satisfies readonly MessageKey[];
-
   let startupLocaleSwitchSequence = 0;
 
   async function updateStartupLocale(event: Event): Promise<void> {
     const select = event.currentTarget as HTMLSelectElement;
     const requestId = ++startupLocaleSwitchSequence;
     const next = normalizeLocalePreference(select.value);
-    const previousLocale = getResolvedLocale();
-    const matchedErrorKey = STARTUP_ERROR_KEYS.find(
-      (key) => startupError === translate(previousLocale, key),
-    );
     const applied = await setLocalePreference(next);
     if (requestId !== startupLocaleSwitchSequence || destroyed || !mounted) return;
     if (!applied) {
       select.value = getLocalePreference();
       return;
-    }
-    if (matchedErrorKey) {
-      startupError = t(matchedErrorKey);
     }
     if (server && 'setPreference' in database && typeof database.setPreference === 'function') {
       await database.setPreference(LOCALE_PREFERENCE_KEY, next).catch(() => {});
@@ -693,7 +679,7 @@
               {/each}
             </select>
           </label>
-          <p class="break-words" role="alert">{startupError}</p>
+          <p class="break-words" role="alert">{t(startupError)}</p>
           <div class="flex flex-wrap gap-2">
             <button
               class="btn btn-sm btn-multiline min-h-11 preset-filled-error-500 !text-sm"
@@ -707,7 +693,7 @@
               <button
                 class="btn btn-sm btn-multiline min-h-11 preset-tonal-surface !text-sm"
                 type="button"
-                onclick={() => (startupError = '')}
+                onclick={() => (startupError = null)}
               >
                 {t('app.enterAuthKey')}
               </button>

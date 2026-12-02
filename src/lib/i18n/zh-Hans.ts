@@ -421,7 +421,7 @@ export const zhHans: PartialMessages = {
   'reader.nextPage': '下一页',
   'reader.showControls': '显示阅读控件',
   'reader.hideControls': '隐藏阅读控件',
-  'reader.returnToLinkAriaLabel': '返回跳转链接前的位置',
+  'reader.returnToLinkAriaLabel': '返回链接前的位置',
   'reader.returnToLink': '返回链接前',
   'reader.bookProgressAriaLabel': '书籍阅读进度',
   'reader.toolbar.backAriaLabel': '返回书库',

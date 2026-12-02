@@ -484,7 +484,7 @@ export const pt: PartialMessages = {
   'reader.nextPage': 'Próxima página',
   'reader.showControls': 'Mostrar controles de leitura',
   'reader.hideControls': 'Ocultar controles de leitura',
-  'reader.returnToLinkAriaLabel': 'Voltar à posição anterior a este link',
+  'reader.returnToLinkAriaLabel': 'Voltar ao link de origem',
   'reader.returnToLink': 'Voltar ao link',
   'reader.bookProgressAriaLabel': 'Progresso de leitura do livro',
   'reader.toolbar.backAriaLabel': 'Voltar à biblioteca',
