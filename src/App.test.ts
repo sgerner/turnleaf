@@ -380,6 +380,7 @@ describe('App shell releaseBanner layout', () => {
   });
 
   it('marks .release-banner inert while Reader.svelte is open and restores it on close', async () => {
+    await import('./lib/components/Reader.svelte');
     getServerMock.mockResolvedValue(savedServer);
     getApiKeyMock.mockResolvedValue('secret-api-key');
     getBooksMock.mockResolvedValue([downloadedBook]);

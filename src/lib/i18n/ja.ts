@@ -16,6 +16,7 @@ export const ja: PartialMessages = {
   // App shell, startup & release banner
   'app.openingAriaLabel': 'Turnleaf を開いています',
   'app.openingLibrary': 'ライブラリを開いています…',
+  'app.startupErrorTitle': 'Turnleaf を開けません',
   'app.updateAvailable': 'アップデートがあります',
   'app.updateFoundAtStartup': '起動時に新しい GitHub リリースが見つかりました。',
   'app.updateFoundManual': '新しい GitHub リリースが利用可能です。',

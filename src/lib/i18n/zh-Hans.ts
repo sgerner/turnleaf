@@ -16,6 +16,7 @@ export const zhHans: PartialMessages = {
   // App shell, startup & release banner
   'app.openingAriaLabel': '正在打开 Turnleaf',
   'app.openingLibrary': '正在打开书库…',
+  'app.startupErrorTitle': '无法打开 Turnleaf',
   'app.updateAvailable': '发现新版本',
   'app.updateFoundAtStartup': '启动时检测到更新的 GitHub 版本。',
   'app.updateFoundManual': '有更新的 GitHub 版本可用。',
