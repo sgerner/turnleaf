@@ -45,7 +45,7 @@ it.each([
     pagesRead: null,
     lastReadingProgressUtc: '2026-09-04T10:00:00Z',
     expectedPagesRead: 0,
-    expectedLastReadAt: '2026-09-04T10:00:00Z',
+    expectedLastReadAt: '2026-09-04T10:00:00.000Z',
     hasProgressFlag: true,
     hasReadDateFlag: false,
   },
@@ -410,7 +410,7 @@ it('retains nested chapter volumeTitle when a preferred flat row omits it while 
     descriptionHtml: '<p>Flat summary wins</p>',
     pages: 240,
     pagesRead: 45,
-    lastReadAt: '2026-09-10T12:00:00Z',
+    lastReadAt: '2026-09-10T12:00:00.000Z',
     fileSize: 4096,
   });
   expect(books[1]).toMatchObject({
@@ -429,7 +429,7 @@ it('retains nested chapter volumeTitle when a preferred flat row omits it while 
     series: 'Legend of the Galactic Heroes',
     descriptionHtml: '<p>Storyline flat summary</p>',
     pagesRead: 10,
-    lastReadAt: '2026-09-11T12:00:00Z',
+    lastReadAt: '2026-09-11T12:00:00.000Z',
     fileSize: 6144,
   });
 });
@@ -782,7 +782,7 @@ it('keeps chapter progress and dates separate from series aggregates', () => {
   } satisfies KavitaSeriesDetail;
 
   expect(mapSeriesToBooks('primary', series, detail)).toMatchObject([
-    { chapterId: 120, pagesRead: 12, lastReadAt: '2026-09-04T10:00:00' },
+    { chapterId: 120, pagesRead: 12, lastReadAt: '2026-09-04T10:00:00.000Z' },
     { chapterId: 121, pagesRead: 0, lastReadAt: null },
   ]);
 });
@@ -954,7 +954,7 @@ it('maps mixed EPUB-plus-PDF chapters using per-file pages and keeps sibling EPU
     title: 'Volume Two (File 1)',
     pages: 10,
     pagesRead: 9,
-    lastReadAt: '2026-09-06T12:00:00Z',
+    lastReadAt: '2026-09-06T12:00:00.000Z',
     syncProgress: true,
   });
   expect(books[2]).toMatchObject({
@@ -988,7 +988,7 @@ it('maps mixed EPUB-plus-PDF chapters using per-file pages and keeps sibling EPU
     title: 'Volume Two (File 1)',
     pages: 10,
     pagesRead: 9,
-    lastReadAt: '2026-09-06T12:00:00Z',
+    lastReadAt: '2026-09-06T12:00:00.000Z',
     chapterEpubIndex: 0,
     syncProgress: true,
   });
@@ -1303,4 +1303,72 @@ it('derives stable chapterKey markers while keeping composite server:series:chap
       remoteFileSize: 160000,
     },
   ]);
+});
+
+it('normalizes 7-tick zoneless, leap-day, and offset chapter dates to canonical UTC while rejecting February 30 and preserving unread sentinels', () => {
+  const series = normalizeSeriesPage([{ id: 15, libraryId: 1, format: 3, pages: 40 }])[0]!;
+  const detail = normalizeSeriesDetail({
+    chapters: [
+      {
+        id: 150,
+        volumeId: 15,
+        pages: 40,
+        pagesRead: 10,
+        lastReadingProgressUtc: '2026-09-04T10:00:00.9876543',
+        files: [{ id: 150, format: 3, bytes: 1000 }],
+      },
+      {
+        id: 151,
+        volumeId: 15,
+        pages: 40,
+        pagesRead: 0,
+        lastReadingProgressUtc: '0001-01-01T00:00:00.0000000',
+        files: [{ id: 151, format: 3, bytes: 1000 }],
+      },
+      {
+        id: 152,
+        volumeId: 15,
+        pages: 40,
+        pagesRead: 14,
+        lastReadingProgressUtc: '2024-02-29T16:30:00+02:00',
+        files: [{ id: 152, format: 3, bytes: 1000 }],
+      },
+      {
+        id: 153,
+        volumeId: 15,
+        pages: 40,
+        pagesRead: 20,
+        lastReadingProgressUtc: '2026-02-30T10:00:00Z',
+        files: [{ id: 153, format: 3, bytes: 1000 }],
+      },
+    ],
+  });
+
+  const books = mapSeriesToBooks('primary', series, detail);
+  expect(books).toMatchObject([
+    {
+      chapterId: 150,
+      pagesRead: 10,
+      lastReadAt: '2026-09-04T10:00:00.987Z',
+    },
+    {
+      chapterId: 151,
+      pagesRead: 0,
+      lastReadAt: null,
+    },
+    {
+      chapterId: 152,
+      pagesRead: 14,
+      lastReadAt: '2024-02-29T14:30:00.000Z',
+    },
+    {
+      chapterId: 153,
+      pagesRead: 20,
+      lastReadAt: null,
+      remoteReadDateKnown: false,
+    },
+  ]);
+  expect(books[0]?.remoteReadDateKnown).toBeUndefined();
+  expect(books[1]?.remoteReadDateKnown).toBeUndefined();
+  expect(books[2]?.remoteReadDateKnown).toBeUndefined();
 });
