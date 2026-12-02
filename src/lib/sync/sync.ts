@@ -7,6 +7,8 @@ import {
 import { KavitaError, type KavitaClient } from '../kavita/client';
 import type { KavitaProgress } from '../kavita/types';
 
+const FLUSH_SIGNAL = Symbol.for('turnleaf.flushSignal');
+
 interface ActiveFlush {
   promise: Promise<void>;
   signal: AbortSignal | undefined;
@@ -14,19 +16,26 @@ interface ActiveFlush {
 
 const flushing = new Map<string, ActiveFlush>();
 
+function resolveFlushSignal(client: KavitaClient, signal?: AbortSignal): AbortSignal | undefined {
+  if (signal) return signal;
+  const attached = (client as unknown as Record<symbol, unknown> | null)?.[FLUSH_SIGNAL];
+  return attached instanceof AbortSignal ? attached : undefined;
+}
+
 export function flushProgress(
   client: KavitaClient,
   serverId: string,
   signal?: AbortSignal,
   onUploaded?: () => void,
 ): Promise<void> {
+  const effectiveSignal = resolveFlushSignal(client, signal);
   const existing = flushing.get(serverId);
   if (existing && !existing.signal?.aborted) return existing.promise;
 
-  const start = () => run(client, serverId, signal, onUploaded);
+  const start = () => run(client, serverId, effectiveSignal, onUploaded);
   const entry: ActiveFlush = {
     promise: Promise.resolve(),
-    signal,
+    signal: effectiveSignal,
   };
   const promise = (existing ? existing.promise.catch(() => {}).then(start) : start()).finally(
     () => {

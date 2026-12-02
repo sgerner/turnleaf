@@ -46,6 +46,8 @@ vi.mock('../downloads/native-download', () => ({
   EPUB_DOWNLOAD_ENDPOINT: '/api/Download/chapter',
   EpubTransferError: class EpubTransferError extends Error {},
   bookDownloadPath: (bookId: string) => `books/${bookId.replaceAll(':', '-')}.epub`,
+  isServerBookDownloadPath: (path: string, serverId: string) =>
+    path.startsWith(`books/${serverId.replaceAll(':', '-')}-`),
   cacheCover: vi.fn(async () => 'cover'),
   clearCoverCache: vi.fn(async () => {}),
   clearDownloadedBooks: vi.fn(async () => {}),
@@ -198,6 +200,7 @@ async function mountLibrary() {
   target.className = 'app-stage';
   document.body.appendChild(target);
   containers.push(target);
+  let backHandler: (() => boolean) | null = null;
   const instance = mount(Library, {
     target,
     props: {
@@ -209,11 +212,24 @@ async function mountLibrary() {
       onModeChange: vi.fn(),
       onApiKeyChange: vi.fn(),
       onServerDeleted: vi.fn(),
-      onChangeServerAddress: vi.fn(),
+      onServerChange: vi.fn(),
+      registerBackHandler: (handler) => {
+        backHandler = handler;
+        return () => {
+          if (backHandler === handler) backHandler = null;
+        };
+      },
     },
   });
   mountedInstances.push(instance);
-  return { target, instance };
+  return {
+    target,
+    instance,
+    triggerHardwareBack: () => {
+      expect(backHandler).not.toBeNull();
+      return backHandler!();
+    },
+  };
 }
 
 beforeEach(async () => {
@@ -403,14 +419,13 @@ describe('Library single-book getBookById recovery paths', () => {
   });
 
   it('moves focus off body during async Retry download disabled state and restores focus across disabled openers, Escape, and hardware Back', async () => {
-    const { App } = await import('@capacitor/app');
     const actualDb = await vi.importActual<typeof DatabaseModule>('../database/database');
     await actualDb.reconcileBooks(server.id, [
       { ...bookAlpha, downloadPath: null, downloadStatus: 'none', fileSize: null },
       bookBeta,
     ]);
 
-    const { target } = await mountLibrary();
+    const { target, triggerHardwareBack } = await mountLibrary();
     await waitForCondition(
       () => target.querySelectorAll<HTMLButtonElement>('[data-book-open]').length === 2,
     );
@@ -461,12 +476,6 @@ describe('Library single-book getBookById recovery paths', () => {
     expect(document.activeElement).not.toBe(document.body);
 
     // 2. Hardware Back from inside #library-filter-panel restores focus to the filter toggle button.
-    const backListenerCall = vi
-      .mocked(App.addListener)
-      .mock.calls.find(([eventName]) => (eventName as string) === 'backButton');
-    expect(backListenerCall).toBeDefined();
-    const triggerHardwareBack = backListenerCall![1] as () => void;
-
     const filterToggle = target.querySelector<HTMLButtonElement>(
       'button[aria-controls="library-filter-panel"]',
     )!;
