@@ -9,6 +9,9 @@
 - fix: settle native WebView connectivity before uploading queued progress on reconnect
 - Move series metadata migration to SQLite v10 with idempotent column checks
 - Persist series metadata, chapter covers, book details, and continuation
+- chore(deps): update Capacitor CLI tar to 8.0.4
+- fix: keep diagnostics disclosure target mounted when collapsed
+- fix: expose diagnostics disclosure state and scope startup alerts
 - chore(release): v0.4.1
 
 ## 0.4.1
