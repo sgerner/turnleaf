@@ -2,7 +2,8 @@
 
 import { existsSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { KavitaClient } from '../kavita/client';
@@ -49,6 +50,14 @@ vi.mock('@capacitor/filesystem', () => ({
   },
   Filesystem: {
     deleteFile: async ({ path, directory }: { path: string; directory?: string }) => {
+      if (directory === undefined) {
+        const targetPath = fileURLToPath(path);
+        if (!existsSync(targetPath)) {
+          throw Object.assign(new Error('File does not exist'), { code: 'OS-PLUG-FILE-0008' });
+        }
+        rmSync(targetPath, { force: true });
+        return;
+      }
       if (directory !== 'DOCUMENTS') {
         throw new Error(`Unexpected directory ${String(directory)}`);
       }
@@ -56,7 +65,10 @@ vi.mock('@capacitor/filesystem', () => ({
       const suffix = path.startsWith('turnleafSQLite.db')
         ? path.slice('turnleafSQLite.db'.length)
         : null;
-      const targetPath = suffix !== null ? `${native.databasePath}${suffix}` : path;
+      const targetPath =
+        suffix !== null
+          ? `${native.databasePath}${suffix}`
+          : join(dirname(native.databasePath), path);
       if (!existsSync(targetPath)) {
         throw Object.assign(new Error('File does not exist'), { code: 'OS-PLUG-FILE-0008' });
       }
@@ -67,6 +79,7 @@ vi.mock('@capacitor/filesystem', () => ({
 
 vi.mock('@capacitor-community/sqlite', () => ({
   CapacitorSQLite: {
+    isDatabase: async () => ({ result: existsSync(native.databasePath) }),
     deleteDatabase: async () => {
       if (native.enforceNativePluginContracts && !native.hasRegisteredConnection) {
         throw new Error(
@@ -165,7 +178,7 @@ describe('native progress transactions against SQLite', () => {
     native.retrieveConnectionCalls = 0;
     native.closeConnectionCalls = 0;
     native.deletedIosSidecars = [];
-    native.databasePath = join(directory, 'turnleaf.sqlite');
+    native.databasePath = join(directory, 'turnleafSQLite.db');
     native.database = null;
     native.isOpen = false;
     native.failPragmaContains = null;
@@ -3709,6 +3722,12 @@ describe('native progress transactions against SQLite', () => {
       });
       expect(native.database?.prepare('PRAGMA user_version').get()).toEqual({ user_version: 15 });
       expect(existsSync(`${native.databasePath}-wal`)).toBe(true);
+      if (platform === 'ios') {
+        writeFileSync(
+          join(dirname(native.databasePath), 'backup-turnleafSQLite.db'),
+          'stale backup',
+        );
+      }
 
       await database.resetLocalDatabase();
       expect(readdirSync(directory)).toEqual([]);
@@ -3729,6 +3748,8 @@ describe('native progress transactions against SQLite', () => {
           'turnleafSQLite.db-wal',
           'turnleafSQLite.db-shm',
           'turnleafSQLite.db-journal',
+          'backup-turnleafSQLite.db',
+          'turnleafSQLite.db',
         ]);
       } else {
         expect(native.deletedIosSidecars).toEqual([]);
@@ -4088,6 +4109,46 @@ describe('native progress transactions against SQLite', () => {
       (await reopened.getPreferences(['serverIdentityBinding', 'pendingServerIdentityGate'])).size,
     ).toBe(0);
     expect(native.database?.prepare('PRAGMA foreign_key_check').all() ?? []).toEqual([]);
+  });
+
+  it('probes cold and repeated resets while a SQLite reader holds the WAL checkpoint lock', async () => {
+    const database = await importDatabase();
+    await seedDatabase(database);
+    const appHandle = await database.openDatabase();
+    const reader = new DatabaseSync(native.databasePath);
+    reader.exec('PRAGMA journal_mode = WAL; BEGIN; SELECT id FROM books LIMIT 1;');
+
+    try {
+      await database.saveLocalProgress(book, 'locked-cfi', '/locked', 0.5);
+      await appHandle.close();
+      const coldDatabase = await importDatabase();
+
+      await expect(coldDatabase.resetLocalDatabase()).rejects.toThrow(
+        /WAL checkpoint busy or incomplete/,
+      );
+      expect(existsSync(native.databasePath)).toBe(true);
+
+      await expect(coldDatabase.resetLocalDatabase()).rejects.toThrow(
+        /WAL checkpoint busy or incomplete/,
+      );
+      expect(existsSync(native.databasePath)).toBe(true);
+
+      reader.exec('ROLLBACK;');
+      reader.close();
+      await coldDatabase.resetLocalDatabase();
+      expect(existsSync(native.databasePath)).toBe(false);
+    } finally {
+      try {
+        reader.exec('ROLLBACK;');
+      } catch {
+        // The reader transaction was already released before the successful retry.
+      }
+      try {
+        reader.close();
+      } catch {
+        // The reader was already closed before the successful retry.
+      }
+    }
   });
 
   it('enforces saveServer CAS against stale writers and fences resetLocalDatabase through nativeTransactionQueue and databaseEpoch', async () => {
