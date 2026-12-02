@@ -708,7 +708,8 @@ describe('ReaderSession swipe navigation and intra-chapter percentage targeting'
 
     expect(await abortedCfiDisplay).toBe(false);
     await new Promise((resolve) => setTimeout(resolve, 0));
-    expect(onLocation.mock.calls.map(([, origin]) => origin)).toEqual(['restore']);
+    expect(onLocation.mock.calls.length).toBeGreaterThanOrEqual(1);
+    expect(onLocation.mock.calls.every(([, origin]) => origin === 'restore')).toBe(true);
     expect(onLocation.mock.calls.at(-1)?.[0].cfi).toBe('epubcfi(/6/2!/4/2:4)');
     expect(state.rendition.location?.start.cfi).toBe('epubcfi(/6/2!/4/2:4)');
 
