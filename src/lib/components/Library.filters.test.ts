@@ -880,4 +880,61 @@ describe('Library filter preference persistence', () => {
       'Computing',
     );
   });
+
+  it('hydrates discrete co-author filters and clears stale preferences via preloadedStartup props', async () => {
+    const coAuthoredPreloaded: BookRecord = {
+      ...downloadedInProgress,
+      id: 'server:1:50',
+      seriesId: 50,
+      volumeId: 50,
+      chapterId: 50,
+      title: 'The Talisman',
+      author: 'Stephen King, Peter Straub',
+      authors: ['Stephen King', 'Peter Straub'],
+      series: 'Territories',
+    };
+    await reconcileBooks(server.id, [coAuthoredPreloaded, remoteUnread]);
+
+    if (instance) {
+      await unmount(instance);
+      instance = null;
+    }
+    target.innerHTML = '';
+    instance = mount(Library, {
+      target,
+      props: {
+        server,
+        apiKey: 'test-key',
+        theme: 'fennec',
+        mode: 'dark',
+        initialBooks: [coAuthoredPreloaded, remoteUnread],
+        initialPreferences: new Map([
+          ['libraryAuthor', 'Peter Straub'],
+          ['librarySeries', 'Missing Preloaded Series'],
+        ]),
+        initialNetworkStatus: { connected: false, connectionType: 'none' },
+        onThemeChange: vi.fn(),
+        onModeChange: vi.fn(),
+        onApiKeyChange: vi.fn(),
+        onServerDeleted: vi.fn(),
+        onServerChange: vi.fn(),
+      },
+    });
+    await vi.waitFor(() => {
+      expect(target.textContent).not.toContain('Opening your saved library...');
+    });
+    flushSync();
+
+    expect(networkStatusMock).not.toHaveBeenCalled();
+    expect(target.textContent).toContain('1 of 2 books');
+    expect(target.textContent).toContain('The Talisman');
+
+    const selects = openAdvancedFilters();
+    expect(selects.authorSelect.value).toBe('Peter Straub');
+    expect(selects.seriesSelect.value).toBe('');
+    expect(selects.seriesSelect.selectedIndex).toBe(0);
+
+    const stored = await getPreferences(['librarySeries']);
+    expect(stored.get('librarySeries')).toBe('');
+  });
 });

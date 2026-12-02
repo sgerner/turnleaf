@@ -6362,6 +6362,9 @@
         );
         if (latestBooks && !destroyed) {
           books = mergeConcurrentDownloads(latestBooks);
+          if (books.some(isDisplayableBook) || reachability.offline) {
+            reconcileFilterPreferences();
+          }
         }
       }
       await refreshDownloadedStorage();
