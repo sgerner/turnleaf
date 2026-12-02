@@ -413,7 +413,9 @@ describe('Library + Reader burst turn local progress persistence', () => {
     // Storage still holds the old CFI while the deferred write is in flight
     expect((await getReadingState(seededBook.id))?.cfi).toBe('epubcfi(/6/2!/4/4/1:11)');
 
-    // Close the reader and immediately click Open while the queued local progress writes are still pending
+    // Request back while local progress persistence is still blocked: requestBack() flushes
+    // pendingFlushLocation immediately, and closeReader() keeps Reader mounted until the queued
+    // final CFI write finishes so an immediate reopen cannot read stale progress.
     sessionHarness.onTap!('center');
     flushSync();
     await vi.waitFor(() => {
@@ -422,21 +424,22 @@ describe('Library + Reader burst turn local progress persistence', () => {
     target.querySelector<HTMLButtonElement>('.reader-toolbar button')!.click();
     flushSync();
 
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(target.querySelector<HTMLButtonElement>('[data-book-open]')).toBeNull();
+    expect((await getReadingState(seededBook.id))?.cfi).toBe('epubcfi(/6/2!/4/4/1:11)');
+
+    // Release the deferred writes, then immediately reopen once the library card returns
+    persistenceHarness.beforeSaveLocalProgress = null;
+    releaseDeferredWrites();
+
     await vi.waitFor(() => {
       expect(target.querySelector<HTMLButtonElement>('[data-book-open]')).not.toBeNull();
     });
+    expect((await getReadingState(seededBook.id))?.cfi).toBe('epubcfi(/6/2!/4/36/1:11)');
+
     target.querySelector<HTMLButtonElement>('[data-book-open]')!.click();
     flushSync();
-
-    // Give microtasks a chance to run; reopen must NOT proceed with the stale CFI while writes are pending
-    await Promise.resolve();
-    await Promise.resolve();
-    expect(sessionHarness.openedTargets).toHaveLength(1);
-    expect((await getReadingState(seededBook.id))?.cfi).toBe('epubcfi(/6/2!/4/4/1:11)');
-
-    // Release the deferred writes and assert reopen restores the exact final flushed CFI
-    persistenceHarness.beforeSaveLocalProgress = null;
-    releaseDeferredWrites();
 
     await vi.waitFor(() => {
       expect(sessionHarness.openedTargets).toHaveLength(2);
