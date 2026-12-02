@@ -7,6 +7,10 @@
 - fix(reader): index visual page order for CFI mapping and drain queued progress writes
 - fix(reader): defer viewport resize across pending page turns
 - fix(reader): optimize pagination hooks, binary-search CFI mapping, and burst turns
+- feat: follow Android per-app languages and preserve scripts in library search
+
+- fix: verify SQLite locks and handle closure during cold reset
+- feat: continue EPUB search results in bounded batches
 - feat: share the language selector and follow system language changes
 - feat: translate startup and connection errors and reflow localized controls
 - fix: restore focus when opening and returning from EPUB links
