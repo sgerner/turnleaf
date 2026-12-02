@@ -14,6 +14,7 @@ import {
   getSyncStatus,
   markBookCompleted,
   markDownloaded,
+  markSyncFailure,
   reconcileBooks,
   removeDownload,
   removeServer,
@@ -32,6 +33,8 @@ import { normalizeSeriesDetail, normalizeSeriesPage } from '../kavita/normalizat
 import { createTestBook, testServer } from './fixtures/test-records';
 
 const BROWSER_STORAGE_KEY = 'turnleaf_browser_database_v1';
+const BROWSER_BOOKS_STORAGE_KEY = 'turnleaf_browser_books_v1';
+const BROWSER_DESCRIPTIONS_STORAGE_KEY = 'turnleaf_browser_descriptions_v1';
 
 class MemoryStorage implements Storage {
   private readonly values = new Map<string, string>();
@@ -253,13 +256,14 @@ it('preserves browser progress when a remote snapshot omits it and applies a kno
     },
   ]);
 
-  let savedBooks = JSON.parse(storage.getItem(BROWSER_STORAGE_KEY) ?? '{}').books as BookRecord[];
+  let savedBooks = JSON.parse(storage.getItem(BROWSER_BOOKS_STORAGE_KEY) ?? '[]') as BookRecord[];
   expect(savedBooks[0]).toMatchObject({
     title: 'Updated with incomplete progress',
     pagesRead: existingBook.pagesRead,
     lastReadAt: existingBook.lastReadAt,
   });
   expect(savedBooks[0]).not.toHaveProperty('remoteProgressKnown');
+  expect(savedBooks[0]).not.toHaveProperty('descriptionHtml');
 
   await reconcileBooks('server', [
     {
@@ -270,7 +274,7 @@ it('preserves browser progress when a remote snapshot omits it and applies a kno
     },
   ]);
 
-  savedBooks = JSON.parse(storage.getItem(BROWSER_STORAGE_KEY) ?? '{}').books as BookRecord[];
+  savedBooks = JSON.parse(storage.getItem(BROWSER_BOOKS_STORAGE_KEY) ?? '[]') as BookRecord[];
   expect(savedBooks[0]).toMatchObject({
     pagesRead: 0,
     lastReadAt: '2026-02-02T00:00:00.000Z',
@@ -287,12 +291,20 @@ it('preserves browser progress when a remote snapshot omits it and applies a kno
     },
   ]);
 
-  savedBooks = JSON.parse(storage.getItem(BROWSER_STORAGE_KEY) ?? '{}').books as BookRecord[];
+  savedBooks = JSON.parse(storage.getItem(BROWSER_BOOKS_STORAGE_KEY) ?? '[]') as BookRecord[];
   expect(savedBooks[0]).toMatchObject({
     pagesRead: 7,
     lastReadAt: '2026-02-02T00:00:00.000Z',
   });
   expect(savedBooks[0]).not.toHaveProperty('remoteReadDateKnown');
+  await expect(getBooks('server')).resolves.toMatchObject([
+    {
+      id: existingBook.id,
+      pagesRead: 7,
+      lastReadAt: '2026-02-02T00:00:00.000Z',
+      descriptionHtml: refreshedBook.descriptionHtml,
+    },
+  ]);
 });
 
 it('keeps pending browser progress ahead of a remote metadata refresh', async () => {
@@ -348,11 +360,14 @@ it('keeps pending browser progress ahead of a remote metadata refresh', async ()
     },
   ]);
 
+  const savedBooks = JSON.parse(storage.getItem(BROWSER_BOOKS_STORAGE_KEY) ?? '[]') as BookRecord[];
   const savedState = JSON.parse(storage.getItem(BROWSER_STORAGE_KEY) ?? '{}') as {
-    books: BookRecord[];
     syncQueue: Record<string, unknown>;
   };
-  expect(savedState.books[0]).toMatchObject({ pagesRead: 45, lastReadAt: updatedAt });
+  expect(savedBooks[0]).toMatchObject({ pagesRead: 45, lastReadAt: updatedAt });
+  await expect(getBooks('server')).resolves.toMatchObject([
+    { pagesRead: 45, lastReadAt: updatedAt },
+  ]);
   expect(savedState.syncQueue[existingBook.id]).toBeDefined();
 });
 
@@ -435,13 +450,18 @@ it('updates incoming browser books while preserving unmatched rows from a partia
     preserveMissing: true,
   });
 
-  const savedBooks = JSON.parse(storage.getItem(BROWSER_STORAGE_KEY) ?? '{}').books as BookRecord[];
+  const rawBooks = JSON.parse(storage.getItem(BROWSER_BOOKS_STORAGE_KEY) ?? '[]') as BookRecord[];
+  expect(rawBooks).toHaveLength(2);
+  expect(rawBooks.every((book) => !('descriptionHtml' in book))).toBe(true);
+
+  const savedBooks = await getBooks('server');
   expect(savedBooks).toHaveLength(2);
   expect(savedBooks.find((book) => book.id === existingBook.id)).toMatchObject({
     title: 'Updated from partial snapshot',
+    descriptionHtml: refreshedBook.descriptionHtml,
     remoteAvailable: true,
   });
-  expect(savedBooks.find((book) => book.id === unmatched.id)).toEqual(unmatched);
+  expect(savedBooks.find((book) => book.id === unmatched.id)).toMatchObject(unmatched);
 });
 
 it('preserves every browser row when a partial snapshot contains no books', async () => {
@@ -1005,8 +1025,8 @@ it('accepts the selected browser server progress and drops only the displayed lo
       },
     },
     syncQueue: {},
-    books: [{ id: existingBook.id, pagesRead: 80 }],
   });
+  await expect(getBooks('server')).resolves.toMatchObject([{ id: existingBook.id, pagesRead: 80 }]);
 
   await saveLocalProgress(existingBook, 'newer-cfi', '/newer', 0.9);
   const newer = await getPendingSync('server');
@@ -1990,4 +2010,425 @@ it('purges replaced-server books, reading state, queued progress, and reader pre
     'pendingServerIdentityGate',
   ]);
   expect(clearedIdentityPrefs.size).toBe(0);
+});
+
+it('hydrates inline legacy browser snapshots on read and migrates partitioned keys on first write', async () => {
+  const storage = new MemoryStorage();
+  Object.defineProperty(window, 'localStorage', {
+    configurable: true,
+    value: storage,
+  });
+  const noSynopsisBook: BookRecord = {
+    ...existingBook,
+    id: 'server:1:11',
+    chapterId: 11,
+    title: 'No Synopsis',
+    descriptionHtml: null,
+  };
+  storage.setItem(
+    BROWSER_STORAGE_KEY,
+    JSON.stringify({
+      serverConfig: {
+        ...testServer,
+        kavitaVersion: '0.8.4',
+        lastConnectedAt: '2026-09-07T00:00:00.000Z',
+      },
+      books: [existingBook, noSynopsisBook],
+      readingState: {},
+      syncQueue: {},
+      preferences: {},
+    }),
+  );
+
+  // Pure reads hydrate inline legacy books and synopses without writing partitioned keys yet
+  await expect(getBookById(existingBook.id, { includeDescription: false })).resolves.toMatchObject({
+    id: existingBook.id,
+    descriptionHtml: null,
+  });
+  await expect(getBookById(existingBook.id)).resolves.toMatchObject({
+    id: existingBook.id,
+    descriptionHtml: existingBook.descriptionHtml,
+  });
+  await expect(getBooks('server')).resolves.toMatchObject([
+    { id: existingBook.id, descriptionHtml: existingBook.descriptionHtml },
+    { id: noSynopsisBook.id, descriptionHtml: null },
+  ]);
+  expect(storage.getItem(BROWSER_BOOKS_STORAGE_KEY)).toBeNull();
+  expect(storage.getItem(BROWSER_DESCRIPTIONS_STORAGE_KEY)).toBeNull();
+
+  // First committed write migrates catalog and synopses out of turnleaf_browser_database_v1
+  await setPreference('librarySort', 'recent');
+
+  const migratedMutable = JSON.parse(storage.getItem(BROWSER_STORAGE_KEY) ?? '{}') as Record<
+    string,
+    unknown
+  >;
+  expect(migratedMutable).not.toHaveProperty('books');
+  expect(migratedMutable.preferences).toMatchObject({ librarySort: 'recent' });
+
+  const migratedBooks = JSON.parse(storage.getItem(BROWSER_BOOKS_STORAGE_KEY) ?? '[]') as Array<
+    Record<string, unknown>
+  >;
+  expect(migratedBooks).toHaveLength(2);
+  expect(migratedBooks.every((book) => !('descriptionHtml' in book))).toBe(true);
+
+  const migratedDescriptions = JSON.parse(
+    storage.getItem(BROWSER_DESCRIPTIONS_STORAGE_KEY) ?? '{}',
+  ) as Record<string, string>;
+  expect(migratedDescriptions).toEqual({
+    [existingBook.id]: existingBook.descriptionHtml,
+  });
+
+  // Cold reload from the migrated keys returns identical books and synopses
+  const coldCopy = new MemoryStorage();
+  for (let i = 0; i < storage.length; i += 1) {
+    const key = storage.key(i)!;
+    coldCopy.setItem(key, storage.getItem(key)!);
+  }
+  Object.defineProperty(window, 'localStorage', { configurable: true, value: coldCopy });
+  await expect(getBooks('server')).resolves.toMatchObject([
+    { id: existingBook.id, descriptionHtml: existingBook.descriptionHtml },
+    { id: noSynopsisBook.id, descriptionHtml: null },
+  ]);
+});
+
+it('rolls back all partitioned keys and discards uncommitted cache state on QuotaExceededError or corrupt JSON', async () => {
+  const storage = new MemoryStorage();
+  Object.defineProperty(window, 'localStorage', {
+    configurable: true,
+    value: storage,
+  });
+  const serverConfig = {
+    ...testServer,
+    kavitaVersion: '0.8.4',
+    lastConnectedAt: '2026-09-07T00:00:00.000Z',
+  };
+  await saveServer(serverConfig);
+  await reconcileBooks('server', [existingBook]);
+
+  const beforeMutable = storage.getItem(BROWSER_STORAGE_KEY);
+  const beforeBooks = storage.getItem(BROWSER_BOOKS_STORAGE_KEY);
+  const beforeDescriptions = storage.getItem(BROWSER_DESCRIPTIONS_STORAGE_KEY);
+
+  // Fail on the second setItem call during reconcileBooks (after turnleaf_browser_books_v1 wrote)
+  const originalSetItem = storage.setItem.bind(storage);
+  let writeCount = 0;
+  vi.spyOn(storage, 'setItem').mockImplementation((key: string, value: string) => {
+    writeCount += 1;
+    if (writeCount === 2) {
+      throw new DOMException('Quota exceeded', 'QuotaExceededError');
+    }
+    originalSetItem(key, value);
+  });
+
+  await expect(
+    reconcileBooks('server', [{ ...refreshedBook, title: 'Uncommitted refresh' }]),
+  ).rejects.toThrow('Quota exceeded');
+
+  vi.restoreAllMocks();
+  expect(storage.getItem(BROWSER_STORAGE_KEY)).toBe(beforeMutable);
+  expect(storage.getItem(BROWSER_BOOKS_STORAGE_KEY)).toBe(beforeBooks);
+  expect(storage.getItem(BROWSER_DESCRIPTIONS_STORAGE_KEY)).toBe(beforeDescriptions);
+  await expect(getBookById(existingBook.id)).resolves.toMatchObject({
+    title: existingBook.title,
+    descriptionHtml: existingBook.descriptionHtml,
+  });
+
+  // Corrupt JSON and missing window fall back safely to empty state
+  storage.setItem(BROWSER_STORAGE_KEY, '{corrupt-json');
+  await expect(getServer()).resolves.toBeNull();
+  await expect(getBooks('server')).resolves.toEqual([]);
+  await expect(getPreferences(['uiTheme'])).resolves.toEqual(new Map());
+
+  storage.setItem(BROWSER_STORAGE_KEY, beforeMutable!);
+  storage.setItem(BROWSER_BOOKS_STORAGE_KEY, '{corrupt-books');
+  storage.setItem(BROWSER_DESCRIPTIONS_STORAGE_KEY, '{corrupt-descriptions');
+  await expect(getServer()).resolves.toEqual(serverConfig);
+  await expect(getBooks('server')).resolves.toEqual([]);
+
+  const savedWindow = globalThis.window;
+  vi.stubGlobal('window', undefined);
+  try {
+    await expect(getServer()).resolves.toBeNull();
+    await expect(getBooks('server')).resolves.toEqual([]);
+  } finally {
+    vi.stubGlobal('window', savedWindow);
+  }
+});
+
+it('returns shallow clones of BookRecord, StoredReadingState, and ServerConfig so caller mutations stay isolated', async () => {
+  const storage = new MemoryStorage();
+  Object.defineProperty(window, 'localStorage', {
+    configurable: true,
+    value: storage,
+  });
+  const inputServer = {
+    ...testServer,
+    kavitaVersion: '0.8.4',
+    lastConnectedAt: '2026-09-07T00:00:00.000Z',
+  };
+  await saveServer(inputServer);
+  inputServer.baseUrl = 'https://mutated-input.example.com';
+
+  await reconcileBooks('server', [existingBook]);
+  await saveLocalProgress(existingBook, 'epubcfi(/6/4)', '/body/p[1]', 0.35);
+
+  const loadedServer = (await getServer())!;
+  loadedServer.displayName = 'Mutated Display Name';
+  loadedServer.baseUrl = 'https://mutated-output.example.com';
+  await expect(getServer()).resolves.toMatchObject({
+    displayName: testServer.displayName,
+    baseUrl: testServer.baseUrl,
+  });
+
+  const [fromList] = await getBooks('server');
+  fromList!.pagesRead = 999;
+  fromList!.title = 'Mutated List Title';
+  fromList!.hasLocalData = false;
+
+  const fromById = (await getBookById(existingBook.id))!;
+  expect(fromById.pagesRead).toBe(35);
+  expect(fromById.title).toBe(existingBook.title);
+  expect(fromById.hasLocalData).toBe(true);
+  fromById.pagesRead = 0;
+  fromById.descriptionHtml = '<p>Tampered</p>';
+
+  await expect(getBookById(existingBook.id)).resolves.toMatchObject({
+    pagesRead: 35,
+    title: existingBook.title,
+    descriptionHtml: existingBook.descriptionHtml,
+  });
+
+  const reading = (await getReadingState(existingBook.id))!;
+  reading.cfi = 'mutated-cfi';
+  reading.pendingSync = false;
+  await expect(getReadingState(existingBook.id)).resolves.toMatchObject({
+    cfi: 'epubcfi(/6/4)',
+    pendingSync: true,
+  });
+});
+
+it('loads HTML synopses lazily only when includeDescription is true and invalidates on direct edits', async () => {
+  const seedStorage = new MemoryStorage();
+  Object.defineProperty(window, 'localStorage', {
+    configurable: true,
+    value: seedStorage,
+  });
+  await saveServer({
+    ...testServer,
+    kavitaVersion: '0.8.4',
+    lastConnectedAt: '2026-09-07T00:00:00.000Z',
+  });
+  await reconcileBooks('server', [existingBook]);
+
+  // Swap to a cold storage copy to observe cold-start getItem calls
+  const coldStorage = new MemoryStorage();
+  for (let i = 0; i < seedStorage.length; i += 1) {
+    const key = seedStorage.key(i)!;
+    coldStorage.setItem(key, seedStorage.getItem(key)!);
+  }
+  Object.defineProperty(window, 'localStorage', {
+    configurable: true,
+    value: coldStorage,
+  });
+  const getItemSpy = vi.spyOn(coldStorage, 'getItem');
+
+  await expect(getBooks('server', { includeDescription: false })).resolves.toMatchObject([
+    { id: existingBook.id, descriptionHtml: null },
+  ]);
+  await expect(getBookById(existingBook.id, { includeDescription: false })).resolves.toMatchObject({
+    id: existingBook.id,
+    descriptionHtml: null,
+  });
+  expect(getItemSpy.mock.calls.some(([key]) => key === BROWSER_DESCRIPTIONS_STORAGE_KEY)).toBe(
+    false,
+  );
+
+  // Requesting descriptions loads turnleaf_browser_descriptions_v1 on demand
+  await expect(getBookById(existingBook.id)).resolves.toMatchObject({
+    id: existingBook.id,
+    descriptionHtml: existingBook.descriptionHtml,
+  });
+  expect(
+    getItemSpy.mock.calls.filter(([key]) => key === BROWSER_DESCRIPTIONS_STORAGE_KEY),
+  ).toHaveLength(1);
+
+  // Direct edits to turnleaf_browser_descriptions_v1 invalidate cached synopses
+  coldStorage.setItem(
+    BROWSER_DESCRIPTIONS_STORAGE_KEY,
+    JSON.stringify({ [existingBook.id]: '<p>Directly edited synopsis</p>' }),
+  );
+  await expect(getBookById(existingBook.id)).resolves.toMatchObject({
+    id: existingBook.id,
+    descriptionHtml: '<p>Directly edited synopsis</p>',
+  });
+});
+
+it('clears all three partitioned browser storage keys in resetLocalDatabase and removeServer', async () => {
+  const storage = new MemoryStorage();
+  Object.defineProperty(window, 'localStorage', {
+    configurable: true,
+    value: storage,
+  });
+  const serverConfig = {
+    ...testServer,
+    kavitaVersion: '0.8.4',
+    lastConnectedAt: '2026-09-07T00:00:00.000Z',
+  };
+
+  await saveServer(serverConfig);
+  await reconcileBooks('server', [existingBook]);
+  await saveLocalProgress(existingBook, 'epubcfi(/6/4)', '/body/p[1]', 0.2);
+
+  expect(storage.getItem(BROWSER_STORAGE_KEY)).not.toBeNull();
+  expect(storage.getItem(BROWSER_BOOKS_STORAGE_KEY)).not.toBeNull();
+  expect(storage.getItem(BROWSER_DESCRIPTIONS_STORAGE_KEY)).not.toBeNull();
+
+  // removeServer with no remaining global preferences removes all three keys
+  await removeServer('server');
+  expect(storage.getItem(BROWSER_STORAGE_KEY)).toBeNull();
+  expect(storage.getItem(BROWSER_BOOKS_STORAGE_KEY)).toBeNull();
+  expect(storage.getItem(BROWSER_DESCRIPTIONS_STORAGE_KEY)).toBeNull();
+  await expect(getServer()).resolves.toBeNull();
+  await expect(getBooks('server')).resolves.toEqual([]);
+  await expect(getBookById(existingBook.id)).resolves.toBeNull();
+
+  // Re-seed with global preferences and verify resetLocalDatabase removes all three keys
+  await saveServer(serverConfig);
+  await setPreference('uiTheme', 'eink');
+  await reconcileBooks('server', [existingBook]);
+  expect(storage.getItem(BROWSER_STORAGE_KEY)).not.toBeNull();
+  expect(storage.getItem(BROWSER_BOOKS_STORAGE_KEY)).not.toBeNull();
+  expect(storage.getItem(BROWSER_DESCRIPTIONS_STORAGE_KEY)).not.toBeNull();
+
+  await resetLocalDatabase();
+  expect(storage.getItem(BROWSER_STORAGE_KEY)).toBeNull();
+  expect(storage.getItem(BROWSER_BOOKS_STORAGE_KEY)).toBeNull();
+  expect(storage.getItem(BROWSER_DESCRIPTIONS_STORAGE_KEY)).toBeNull();
+  await expect(getServer()).resolves.toBeNull();
+  await expect(getBooks('server')).resolves.toEqual([]);
+  await expect(getPreferences(['uiTheme'])).resolves.toEqual(new Map());
+});
+
+it('performs zero catalog or synopsis rewrites across preference, progress, sync, and download updates', async () => {
+  const storage = new MemoryStorage();
+  Object.defineProperty(window, 'localStorage', {
+    configurable: true,
+    value: storage,
+  });
+  await saveServer({
+    ...testServer,
+    kavitaVersion: '0.8.4',
+    lastConnectedAt: '2026-09-07T00:00:00.000Z',
+  });
+  const catalog: BookRecord[] = Array.from({ length: 25 }, (_, index) =>
+    createTestBook({
+      id: `server:1:${index + 1}`,
+      chapterId: index + 1,
+      volumeId: index + 1,
+      title: `Catalog Book ${index + 1}`,
+      descriptionHtml: `<p>Synopsis ${index + 1}</p>`,
+      downloadPath: null,
+      downloadStatus: 'none',
+      fileSize: 2048,
+    }),
+  );
+  await reconcileBooks('server', catalog);
+
+  const targetBook = catalog[12]!;
+  const completionBook = catalog[18]!;
+  const setItemSpy = vi.spyOn(storage, 'setItem');
+
+  // Filter reset (5 preference writes), progress save, sync failure/ack, remote progress, completion, and download lifecycle
+  await setPreference('libraryDownloadedOnly', 'false');
+  await setPreference('libraryHideCompleted', 'false');
+  await setPreference('librarySort', 'title');
+  await setPreference('libraryAuthor', '');
+  await setPreference('librarySeries', '');
+
+  await saveLocalProgress(targetBook, 'epubcfi(/6/4!/4/2)', '/body/p[2]', 0.4);
+  const [pending] = await getPendingSync('server');
+  expect(pending?.bookId).toBe(targetBook.id);
+  await markSyncFailure(targetBook.id, 'temporary timeout', pending!.revision, pending!.updatedAt);
+  await expect(getSyncStatus('server')).resolves.toMatchObject({
+    pendingCount: 1,
+    failedCount: 1,
+    lastError: 'temporary timeout',
+  });
+  await confirmSync(
+    targetBook.id,
+    '2026-09-07T00:00:10.000Z',
+    pending!.revision,
+    pending!.updatedAt,
+  );
+
+  const confirmedState = await getReadingState(targetBook.id);
+  await expect(
+    saveRemoteProgress(
+      targetBook,
+      {
+        libraryId: targetBook.libraryId,
+        seriesId: targetBook.seriesId,
+        volumeId: targetBook.volumeId,
+        chapterId: targetBook.chapterId,
+        pageNum: 65,
+        bookScrollId: '/body/p[65]',
+        lastModifiedUtc: '2026-09-07T00:00:20.000Z',
+      },
+      confirmedState,
+    ),
+  ).resolves.toBe(true);
+
+  await markBookCompleted(completionBook);
+  const [completionPending] = await getPendingSync('server');
+  await expect(
+    acceptRemoteProgress(
+      completionBook,
+      {
+        libraryId: completionBook.libraryId,
+        seriesId: completionBook.seriesId,
+        volumeId: completionBook.volumeId,
+        chapterId: completionBook.chapterId,
+        pageNum: 90,
+        bookScrollId: '/body/p[90]',
+        lastModifiedUtc: '2026-09-07T00:00:30.000Z',
+      },
+      completionPending!.revision,
+      completionPending!.updatedAt,
+    ),
+  ).resolves.toBe(true);
+
+  await markDownloaded(targetBook.id, 'books/book-13.epub', 4096);
+  await removeDownload(targetBook.id);
+  await markDownloaded(targetBook.id, 'books/book-13-v2.epub', 4096);
+
+  const writtenKeys = setItemSpy.mock.calls.map(([key]) => key);
+  expect(writtenKeys).not.toContain(BROWSER_BOOKS_STORAGE_KEY);
+  expect(writtenKeys).not.toContain(BROWSER_DESCRIPTIONS_STORAGE_KEY);
+  expect(writtenKeys.every((key) => key === BROWSER_STORAGE_KEY)).toBe(true);
+
+  const warmTarget = await getBookById(targetBook.id);
+  const warmCompleted = await getBookById(completionBook.id);
+  expect(warmTarget).toMatchObject({
+    id: targetBook.id,
+    pagesRead: 65,
+    downloadPath: 'books/book-13-v2.epub',
+    downloadStatus: 'available',
+    descriptionHtml: `<p>Synopsis 13</p>`,
+  });
+  expect(warmCompleted).toMatchObject({
+    id: completionBook.id,
+    pagesRead: 90,
+    descriptionHtml: `<p>Synopsis 19</p>`,
+  });
+
+  // Cold reload produces identical state from turnleaf_browser_books_v1 + bookOverrides
+  const coldStorage = new MemoryStorage();
+  for (let i = 0; i < storage.length; i += 1) {
+    const key = storage.key(i)!;
+    coldStorage.setItem(key, storage.getItem(key)!);
+  }
+  Object.defineProperty(window, 'localStorage', { configurable: true, value: coldStorage });
+  await expect(getBookById(targetBook.id)).resolves.toEqual(warmTarget);
+  await expect(getBookById(completionBook.id)).resolves.toEqual(warmCompleted);
 });

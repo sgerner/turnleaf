@@ -224,6 +224,21 @@ function matchBookLineage(
   return remapped;
 }
 
+function collectBrowserReaderPreferenceBookIds(
+  preferences: Readonly<Record<string, string>>,
+): Set<string> {
+  const bookIds = new Set<string>();
+  for (const [key, value] of Object.entries(preferences)) {
+    for (const prefix of READER_PREFERENCE_PREFIXES) {
+      if (key.startsWith(prefix) && hasNonEmptyReaderPreferenceValue(value)) {
+        bookIds.add(key.slice(prefix.length));
+        break;
+      }
+    }
+  }
+  return bookIds;
+}
+
 function hasBrowserReaderPreferences(
   preferences: Readonly<Record<string, string>>,
   bookId: string,
@@ -233,13 +248,19 @@ function hasBrowserReaderPreferences(
   );
 }
 
-function hasBrowserLocalData(state: BrowserDatabaseState, book: BookRecord): boolean {
+function hasBrowserLocalData(
+  state: Pick<BrowserMutableState, 'syncQueue' | 'readingState' | 'preferences'>,
+  book: BookRecord,
+  readerPreferenceBookIds?: ReadonlySet<string>,
+): boolean {
   return (
     Boolean(book.downloadPath) ||
     book.downloadStatus === 'available' ||
     Boolean(state.syncQueue[book.id]) ||
     Boolean(state.readingState[book.id]) ||
-    hasBrowserReaderPreferences(state.preferences, book.id)
+    (readerPreferenceBookIds
+      ? readerPreferenceBookIds.size > 0 && readerPreferenceBookIds.has(book.id)
+      : hasBrowserReaderPreferences(state.preferences, book.id))
   );
 }
 
@@ -306,12 +327,54 @@ function resolveRemappedBookId(bookId: string): string {
   return current;
 }
 
-interface BrowserDatabaseState {
+interface BrowserBookOverride {
+  deleted?: boolean;
+  pagesRead?: number;
+  lastReadAt?: string | null;
+  downloadPath?: string | null;
+  downloadStatus?: string;
+  fileSize?: number | null;
+  remoteFileSize?: number | null;
+  downloadedBytes?: number | null;
+  downloadedPages?: number | null;
+}
+
+interface BrowserMutableState {
   serverConfig: ServerConfig | null;
-  books: BookRecord[];
   readingState: Record<string, StoredReadingState>;
   syncQueue: Record<string, BrowserSyncQueueRow>;
   preferences: Record<string, string>;
+  bookOverrides: Record<string, BrowserBookOverride>;
+}
+
+type BrowserStoredBookRecord = Omit<
+  BookRecord,
+  'descriptionHtml' | 'remoteProgressKnown' | 'remoteReadDateKnown'
+>;
+
+interface BrowserDatabaseCache {
+  storage: Storage | null;
+  rawState: string | null;
+  rawBooks: string | null;
+  hasLegacyInlineBooks: boolean;
+  legacyDescriptions: Record<string, string>;
+  baseBooks: BookRecord[];
+  baseBooksById: Map<string, number>;
+  books: BookRecord[];
+  booksById: Map<string, number>;
+  state: BrowserMutableState;
+  descriptionsLoaded: boolean;
+  rawDescriptions: string | null;
+  descriptions: Record<string, string>;
+}
+
+interface BrowserMutationContext {
+  state: BrowserMutableState;
+  cache: BrowserDatabaseCache;
+  touchedBookIds: Set<string>;
+  rebuildCatalog: boolean;
+  clearCatalogKeys: boolean;
+  allowRemoveEmptyState: boolean;
 }
 
 interface BrowserSyncQueueRow {
@@ -327,6 +390,10 @@ interface BrowserSyncQueueRow {
 }
 
 const BROWSER_STORAGE_KEY = 'turnleaf_browser_database_v1';
+const BROWSER_BOOKS_STORAGE_KEY = 'turnleaf_browser_books_v1';
+const BROWSER_DESCRIPTIONS_STORAGE_KEY = 'turnleaf_browser_descriptions_v1';
+
+let browserCache: BrowserDatabaseCache | null = null;
 
 function enqueueNativeWrite<T>(operation: () => Promise<T>, db?: object): Promise<T> {
   const expectedEpoch = db ? connectionEpochs.get(db) : undefined;
@@ -415,81 +482,498 @@ async function queryNativeReadingState(
   return parseReadingStateRow(result.values?.[0] as Record<string, unknown> | undefined);
 }
 
-function createBrowserState(): BrowserDatabaseState {
-  return {
-    serverConfig: null,
-    books: [],
-    readingState: {},
-    syncQueue: {},
-    preferences: {},
-  };
-}
-
-function readBrowserState(): BrowserDatabaseState {
-  if (typeof window === 'undefined') return createBrowserState();
-  const raw = window.localStorage.getItem(BROWSER_STORAGE_KEY);
-  if (!raw) return createBrowserState();
+function getBrowserStorage(): Storage | null {
+  if (typeof window === 'undefined') return null;
   try {
-    const parsed = JSON.parse(raw) as Partial<BrowserDatabaseState>;
-    const books = Array.isArray(parsed.books)
-      ? (parsed.books as BookRecord[]).map((book) => ({
-          ...book,
-          lastReadAt: normalizeKavitaUtcTimestamp(book.lastReadAt),
-          remoteAvailable: book.remoteAvailable !== false,
-        }))
-      : [];
-    const booksById = new Map(books.map((book) => [book.id, book]));
-    const readingState = Object.fromEntries(
-      Object.entries(parsed.readingState ?? {}).flatMap(([bookId, row]) =>
-        row
-          ? [
-              [
-                bookId,
-                {
-                  ...row,
-                  serverUpdatedAt: normalizeKavitaUtcTimestamp(row.serverUpdatedAt),
-                },
-              ] as const,
-            ]
-          : [],
-      ),
-    );
-    return {
-      serverConfig: parsed.serverConfig ?? null,
-      books,
-      readingState,
-      syncQueue: Object.fromEntries(
-        Object.entries(parsed.syncQueue ?? {}).map(([bookId, row]) => [
-          bookId,
-          {
-            ...row,
-            serverId: row.serverId ?? booksById.get(bookId)?.serverId ?? '',
-            revision: Number(row.revision ?? 0),
-          },
-        ]),
-      ),
-      preferences: parsed.preferences ?? {},
-    };
+    return window.localStorage ?? null;
   } catch {
-    return createBrowserState();
+    return null;
   }
 }
 
-function writeBrowserState(state: BrowserDatabaseState): void {
-  if (typeof window === 'undefined') return;
-  window.localStorage.setItem(BROWSER_STORAGE_KEY, JSON.stringify(state));
+function createBrowserMutableState(): BrowserMutableState {
+  return {
+    serverConfig: null,
+    readingState: {},
+    syncQueue: {},
+    preferences: {},
+    bookOverrides: {},
+  };
+}
+
+function cloneBrowserMutableState(state: BrowserMutableState): BrowserMutableState {
+  return {
+    serverConfig: state.serverConfig ? { ...state.serverConfig } : null,
+    readingState: { ...state.readingState },
+    syncQueue: { ...state.syncQueue },
+    preferences: { ...state.preferences },
+    bookOverrides: { ...state.bookOverrides },
+  };
+}
+
+function isEmptyBrowserMutableState(state: BrowserMutableState): boolean {
+  return (
+    state.serverConfig === null &&
+    Object.keys(state.readingState).length === 0 &&
+    Object.keys(state.syncQueue).length === 0 &&
+    Object.keys(state.preferences).length === 0 &&
+    Object.keys(state.bookOverrides).length === 0
+  );
+}
+
+function toStoredCatalogBook(book: BookRecord): BrowserStoredBookRecord {
+  const copy: Partial<BookRecord> = { ...book };
+  delete copy.descriptionHtml;
+  delete copy.remoteProgressKnown;
+  delete copy.remoteReadDateKnown;
+  return copy as BrowserStoredBookRecord;
+}
+
+function normalizeBrowserCatalogBook(
+  raw: BrowserStoredBookRecord & { descriptionHtml?: string | null },
+): BookRecord {
+  const copy: BookRecord = {
+    ...raw,
+    descriptionHtml: null,
+    lastReadAt: normalizeKavitaUtcTimestamp(raw.lastReadAt),
+    remoteAvailable: raw.remoteAvailable !== false,
+  };
+  delete copy.remoteProgressKnown;
+  delete copy.remoteReadDateKnown;
+  return copy;
+}
+
+function applyBrowserBookOverride(
+  baseBook: BookRecord,
+  override: BrowserBookOverride | undefined,
+): BookRecord | null {
+  if (!override) return baseBook;
+  if (override.deleted === true) return null;
+  return {
+    ...baseBook,
+    ...(override.pagesRead !== undefined ? { pagesRead: override.pagesRead } : {}),
+    ...(override.lastReadAt !== undefined
+      ? { lastReadAt: normalizeKavitaUtcTimestamp(override.lastReadAt) }
+      : {}),
+    ...(override.downloadPath !== undefined ? { downloadPath: override.downloadPath } : {}),
+    ...(override.downloadStatus !== undefined ? { downloadStatus: override.downloadStatus } : {}),
+    ...(override.fileSize !== undefined ? { fileSize: override.fileSize } : {}),
+    ...(override.remoteFileSize !== undefined ? { remoteFileSize: override.remoteFileSize } : {}),
+    ...(override.downloadedBytes !== undefined
+      ? { downloadedBytes: override.downloadedBytes }
+      : {}),
+    ...(override.downloadedPages !== undefined
+      ? { downloadedPages: override.downloadedPages }
+      : {}),
+  };
+}
+
+function buildBookIndex(books: readonly BookRecord[]): Map<string, number> {
+  const index = new Map<string, number>();
+  for (let i = 0; i < books.length; i += 1) {
+    const book = books[i];
+    if (book) index.set(book.id, i);
+  }
+  return index;
+}
+
+function buildEffectiveCatalog(
+  baseBooks: readonly BookRecord[],
+  bookOverrides: Readonly<Record<string, BrowserBookOverride>>,
+): { books: BookRecord[]; booksById: Map<string, number> } {
+  if (Object.keys(bookOverrides).length === 0) {
+    const books = baseBooks.slice();
+    return { books, booksById: buildBookIndex(books) };
+  }
+  const books: BookRecord[] = [];
+  const booksById = new Map<string, number>();
+  for (let i = 0; i < baseBooks.length; i += 1) {
+    const baseBook = baseBooks[i];
+    if (!baseBook) continue;
+    const effective = applyBrowserBookOverride(baseBook, bookOverrides[baseBook.id]);
+    if (!effective) continue;
+    booksById.set(effective.id, books.length);
+    books.push(effective);
+  }
+  return { books, booksById };
+}
+
+function parseBrowserBooksJson(rawBooks: string | null): BookRecord[] {
+  if (!rawBooks) return [];
+  try {
+    const parsed: unknown = JSON.parse(rawBooks);
+    if (!Array.isArray(parsed)) return [];
+    const books: BookRecord[] = [];
+    for (let i = 0; i < parsed.length; i += 1) {
+      const entry: unknown = parsed[i];
+      if (entry && typeof entry === 'object' && !Array.isArray(entry)) {
+        books.push(normalizeBrowserCatalogBook(entry as BrowserStoredBookRecord));
+      }
+    }
+    return books;
+  } catch {
+    return [];
+  }
+}
+
+function parseBrowserDescriptionsJson(rawDescriptions: string | null): Record<string, string> {
+  if (!rawDescriptions) return {};
+  try {
+    const parsed: unknown = JSON.parse(rawDescriptions);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
+    const descriptions: Record<string, string> = {};
+    for (const [bookId, html] of Object.entries(parsed as Record<string, unknown>)) {
+      if (typeof html === 'string') {
+        descriptions[bookId] = html;
+      }
+    }
+    return descriptions;
+  } catch {
+    return {};
+  }
+}
+
+function createEmptyBrowserCache(storage: Storage | null = null): BrowserDatabaseCache {
+  return {
+    storage,
+    rawState: null,
+    rawBooks: null,
+    hasLegacyInlineBooks: false,
+    legacyDescriptions: {},
+    baseBooks: [],
+    baseBooksById: new Map(),
+    books: [],
+    booksById: new Map(),
+    state: createBrowserMutableState(),
+    descriptionsLoaded: true,
+    rawDescriptions: null,
+    descriptions: {},
+  };
+}
+
+function readBrowserCache(): BrowserDatabaseCache {
+  const storage = getBrowserStorage();
+  if (!storage) {
+    browserCache = null;
+    return createEmptyBrowserCache(null);
+  }
+
+  const rawState = storage.getItem(BROWSER_STORAGE_KEY);
+  if (
+    browserCache &&
+    browserCache.storage === storage &&
+    browserCache.rawState === rawState &&
+    (rawState !== null || browserCache.rawBooks === storage.getItem(BROWSER_BOOKS_STORAGE_KEY))
+  ) {
+    return browserCache;
+  }
+
+  let parsedState: (Partial<BrowserMutableState> & { books?: unknown }) | null = null;
+  if (rawState !== null) {
+    try {
+      const candidate: unknown = JSON.parse(rawState);
+      if (candidate && typeof candidate === 'object' && !Array.isArray(candidate)) {
+        parsedState = candidate as Partial<BrowserMutableState> & { books?: unknown };
+      }
+    } catch {
+      parsedState = null;
+    }
+    if (!parsedState) {
+      const fallback = createEmptyBrowserCache(storage);
+      fallback.rawState = rawState;
+      browserCache = fallback;
+      return fallback;
+    }
+  }
+
+  const rawBooks = storage.getItem(BROWSER_BOOKS_STORAGE_KEY);
+  let hasLegacyInlineBooks = false;
+  const legacyDescriptions: Record<string, string> = {};
+  let baseBooks: BookRecord[];
+  let baseBooksById: Map<string, number>;
+
+  if (rawBooks !== null) {
+    if (browserCache && browserCache.storage === storage && browserCache.rawBooks === rawBooks) {
+      baseBooks = browserCache.baseBooks;
+      baseBooksById = browserCache.baseBooksById;
+    } else {
+      baseBooks = parseBrowserBooksJson(rawBooks);
+      baseBooksById = buildBookIndex(baseBooks);
+    }
+  } else if (parsedState && Array.isArray(parsedState.books)) {
+    hasLegacyInlineBooks = true;
+    baseBooks = [];
+    for (const entry of parsedState.books) {
+      if (!entry || typeof entry !== 'object' || Array.isArray(entry)) continue;
+      const record = entry as BookRecord;
+      if (typeof record.descriptionHtml === 'string') {
+        legacyDescriptions[record.id] = record.descriptionHtml;
+      }
+      baseBooks.push(normalizeBrowserCatalogBook(record));
+    }
+    baseBooksById = buildBookIndex(baseBooks);
+  } else {
+    baseBooks = [];
+    baseBooksById = new Map();
+  }
+
+  const bookOverrides: Record<string, BrowserBookOverride> = {};
+  if (
+    parsedState?.bookOverrides &&
+    typeof parsedState.bookOverrides === 'object' &&
+    !Array.isArray(parsedState.bookOverrides)
+  ) {
+    for (const [bookId, override] of Object.entries(parsedState.bookOverrides)) {
+      if (override && typeof override === 'object' && !Array.isArray(override)) {
+        bookOverrides[bookId] = { ...override };
+      }
+    }
+  }
+
+  const { books, booksById } = buildEffectiveCatalog(baseBooks, bookOverrides);
+
+  const readingState = Object.fromEntries(
+    Object.entries(parsedState?.readingState ?? {}).flatMap(([bookId, row]) =>
+      row
+        ? [
+            [
+              bookId,
+              {
+                ...row,
+                serverUpdatedAt: normalizeKavitaUtcTimestamp(row.serverUpdatedAt),
+              },
+            ] as const,
+          ]
+        : [],
+    ),
+  );
+
+  const syncQueue = Object.fromEntries(
+    Object.entries(parsedState?.syncQueue ?? {}).flatMap(([bookId, row]) => {
+      if (!row) return [];
+      const bookIndex = booksById.get(bookId);
+      const matchedServerId = bookIndex !== undefined ? books[bookIndex]?.serverId : undefined;
+      return [
+        [
+          bookId,
+          {
+            ...row,
+            serverId: row.serverId ?? matchedServerId ?? '',
+            revision: Number(row.revision ?? 0),
+          },
+        ] as const,
+      ];
+    }),
+  );
+
+  const preferences: Record<string, string> = {};
+  if (
+    parsedState?.preferences &&
+    typeof parsedState.preferences === 'object' &&
+    !Array.isArray(parsedState.preferences)
+  ) {
+    for (const [key, value] of Object.entries(parsedState.preferences)) {
+      if (typeof value === 'string') preferences[key] = value;
+    }
+  }
+
+  const serverConfig =
+    parsedState?.serverConfig &&
+    typeof parsedState.serverConfig === 'object' &&
+    !Array.isArray(parsedState.serverConfig)
+      ? { ...parsedState.serverConfig }
+      : null;
+
+  browserCache = {
+    storage,
+    rawState,
+    rawBooks,
+    hasLegacyInlineBooks,
+    legacyDescriptions,
+    baseBooks,
+    baseBooksById,
+    books,
+    booksById,
+    state: {
+      serverConfig,
+      readingState,
+      syncQueue,
+      preferences,
+      bookOverrides,
+    },
+    descriptionsLoaded: hasLegacyInlineBooks,
+    rawDescriptions: null,
+    descriptions: hasLegacyInlineBooks ? { ...legacyDescriptions } : {},
+  };
+  return browserCache;
+}
+
+function readBrowserDescriptions(cache: BrowserDatabaseCache): Record<string, string> {
+  if (!cache.storage) return {};
+  if (cache.hasLegacyInlineBooks) return cache.legacyDescriptions;
+  const rawDescriptions = cache.storage.getItem(BROWSER_DESCRIPTIONS_STORAGE_KEY);
+  if (cache.descriptionsLoaded && cache.rawDescriptions === rawDescriptions) {
+    return cache.descriptions;
+  }
+  const descriptions = parseBrowserDescriptionsJson(rawDescriptions);
+  cache.descriptionsLoaded = true;
+  cache.rawDescriptions = rawDescriptions;
+  cache.descriptions = descriptions;
+  return descriptions;
+}
+
+function getCachedBrowserBook(cache: BrowserDatabaseCache, bookId: string): BookRecord | undefined {
+  const index = cache.booksById.get(bookId);
+  return index !== undefined ? cache.books[index] : undefined;
+}
+
+function commitBrowserStorageUpdates(
+  storage: Storage,
+  updates: ReadonlyArray<readonly [string, string | null]>,
+): void {
+  if (updates.length === 0) return;
+  const previous = updates.map(([key]) => [key, storage.getItem(key)] as const);
+  const setUpdates = updates.filter(
+    (entry): entry is readonly [string, string] => entry[1] !== null,
+  );
+  const removeUpdates = updates.filter(
+    (entry): entry is readonly [string, null] => entry[1] === null,
+  );
+  try {
+    for (const [key, value] of setUpdates) {
+      storage.setItem(key, value);
+    }
+    for (const [key] of removeUpdates) {
+      storage.removeItem(key);
+    }
+  } catch (error) {
+    browserCache = null;
+    for (const [key, prevValue] of previous) {
+      try {
+        if (storage.getItem(key) !== prevValue) {
+          if (prevValue === null) {
+            storage.removeItem(key);
+          } else {
+            storage.setItem(key, prevValue);
+          }
+        }
+      } catch {
+        // Best-effort rollback if storage remains unwritable.
+      }
+    }
+    throw error;
+  }
 }
 
 /**
- * Browser preview commits the complete local snapshot in one storage write.
- * Keeping the read/modify/write boundary here mirrors a native transaction:
- * if setItem fails, the previous serialized snapshot remains available for a
- * retry instead of leaving progress and its queue row out of sync.
+ * Browser preview commits mutable state to `turnleaf_browser_database_v1`
+ * without rewriting partitioned catalog keys unless migrating an inline legacy
+ * snapshot or clearing removed server data. If any `setItem` call throws,
+ * prior key values are restored and uncommitted cache state is discarded.
  */
-function updateBrowserState(mutate: (state: BrowserDatabaseState) => boolean | void): boolean {
-  const state = readBrowserState();
-  if (mutate(state) === false) return false;
-  writeBrowserState(state);
+function updateBrowserState(mutate: (ctx: BrowserMutationContext) => boolean | void): boolean {
+  const cache = readBrowserCache();
+  const draftState = cloneBrowserMutableState(cache.state);
+  const ctx: BrowserMutationContext = {
+    state: draftState,
+    cache,
+    touchedBookIds: new Set<string>(),
+    rebuildCatalog: false,
+    clearCatalogKeys: false,
+    allowRemoveEmptyState: false,
+  };
+  if (mutate(ctx) === false) return false;
+  if (!cache.storage) return true;
+
+  const removeMutableKey = ctx.allowRemoveEmptyState && isEmptyBrowserMutableState(draftState);
+  const nextRawState = removeMutableKey ? null : JSON.stringify(draftState);
+  const updates: Array<readonly [string, string | null]> = [];
+  let migratedRawBooks = cache.rawBooks;
+  let migratedRawDescriptions = cache.rawDescriptions;
+  let migratedDescriptionsLoaded = cache.descriptionsLoaded;
+  let migratedDescriptions = cache.descriptions;
+
+  if (ctx.clearCatalogKeys) {
+    updates.push([BROWSER_STORAGE_KEY, nextRawState]);
+    updates.push([BROWSER_BOOKS_STORAGE_KEY, null]);
+    updates.push([BROWSER_DESCRIPTIONS_STORAGE_KEY, null]);
+  } else if (cache.hasLegacyInlineBooks) {
+    if (cache.baseBooks.length > 0) {
+      migratedRawBooks = JSON.stringify(cache.baseBooks.map((book) => toStoredCatalogBook(book)));
+      const hasLegacyDescriptions = Object.keys(cache.legacyDescriptions).length > 0;
+      migratedRawDescriptions = hasLegacyDescriptions
+        ? JSON.stringify(cache.legacyDescriptions)
+        : null;
+      migratedDescriptionsLoaded = true;
+      migratedDescriptions = { ...cache.legacyDescriptions };
+      updates.push([BROWSER_BOOKS_STORAGE_KEY, migratedRawBooks]);
+      if (
+        migratedRawDescriptions !== null ||
+        cache.storage.getItem(BROWSER_DESCRIPTIONS_STORAGE_KEY) !== null
+      ) {
+        updates.push([BROWSER_DESCRIPTIONS_STORAGE_KEY, migratedRawDescriptions]);
+      }
+    } else {
+      migratedRawBooks = null;
+      migratedRawDescriptions = null;
+      migratedDescriptionsLoaded = true;
+      migratedDescriptions = {};
+    }
+    updates.push([BROWSER_STORAGE_KEY, nextRawState]);
+  } else {
+    updates.push([BROWSER_STORAGE_KEY, nextRawState]);
+  }
+
+  commitBrowserStorageUpdates(cache.storage, updates);
+
+  if (ctx.clearCatalogKeys) {
+    browserCache = {
+      storage: cache.storage,
+      rawState: nextRawState,
+      rawBooks: null,
+      hasLegacyInlineBooks: false,
+      legacyDescriptions: {},
+      baseBooks: [],
+      baseBooksById: new Map(),
+      books: [],
+      booksById: new Map(),
+      state: draftState,
+      descriptionsLoaded: true,
+      rawDescriptions: null,
+      descriptions: {},
+    };
+    return true;
+  }
+
+  if (ctx.rebuildCatalog) {
+    const rebuilt = buildEffectiveCatalog(cache.baseBooks, draftState.bookOverrides);
+    cache.books = rebuilt.books;
+    cache.booksById = rebuilt.booksById;
+  } else if (ctx.touchedBookIds.size > 0) {
+    for (const bookId of ctx.touchedBookIds) {
+      const baseIndex = cache.baseBooksById.get(bookId);
+      const activeIndex = cache.booksById.get(bookId);
+      if (baseIndex === undefined || activeIndex === undefined) continue;
+      const baseBook = cache.baseBooks[baseIndex];
+      if (!baseBook) continue;
+      const updatedBook = applyBrowserBookOverride(baseBook, draftState.bookOverrides[bookId]);
+      if (updatedBook) {
+        cache.books[activeIndex] = updatedBook;
+      }
+    }
+  }
+
+  cache.rawState = nextRawState;
+  cache.state = draftState;
+  if (cache.hasLegacyInlineBooks) {
+    cache.hasLegacyInlineBooks = false;
+    cache.legacyDescriptions = {};
+    cache.rawBooks = migratedRawBooks;
+    cache.descriptionsLoaded = migratedDescriptionsLoaded;
+    cache.rawDescriptions = migratedRawDescriptions;
+    cache.descriptions = migratedDescriptions;
+  }
+  browserCache = cache;
   return true;
 }
 
@@ -543,7 +1027,13 @@ async function openNativeDatabase(epochAtOpen: number): Promise<SQLiteDBConnecti
 export async function resetLocalDatabase(): Promise<void> {
   databaseEpoch += 1;
   if (!Capacitor.isNativePlatform()) {
-    writeBrowserState(createBrowserState());
+    const storage = getBrowserStorage();
+    browserCache = null;
+    if (storage) {
+      storage.removeItem(BROWSER_STORAGE_KEY);
+      storage.removeItem(BROWSER_BOOKS_STORAGE_KEY);
+      storage.removeItem(BROWSER_DESCRIPTIONS_STORAGE_KEY);
+    }
     clearServerLineageRemaps();
     clearBootThemeCache();
     return;
@@ -697,18 +1187,35 @@ export interface SaveServerOptions {
 }
 
 function purgeBrowserServerData(
-  state: BrowserDatabaseState,
+  ctx: BrowserMutationContext,
   serverId: string,
   clearActiveServer: boolean,
 ): boolean {
+  const { state, cache } = ctx;
   const matchesActiveServer = clearActiveServer && state.serverConfig?.id === serverId;
-  const matchingBookIds = new Set(
-    state.books.filter((book) => book.serverId === serverId).map((book) => book.id),
-  );
+  const matchingBookIds = new Set<string>();
+  let nonMatchingBookCount = 0;
+  for (const book of cache.books) {
+    if (book.serverId === serverId) {
+      matchingBookIds.add(book.id);
+    } else {
+      nonMatchingBookCount += 1;
+    }
+  }
   const hasMatchingQueue = Object.values(state.syncQueue).some(
     (row) => row.serverId === serverId || matchingBookIds.has(row.bookId),
   );
-  if (!matchesActiveServer && matchingBookIds.size === 0 && !hasMatchingQueue) {
+  const hasCatalogKeysToClear =
+    matchesActiveServer &&
+    (cache.rawBooks !== null ||
+      cache.hasLegacyInlineBooks ||
+      cache.storage?.getItem(BROWSER_DESCRIPTIONS_STORAGE_KEY) !== null);
+  if (
+    !matchesActiveServer &&
+    matchingBookIds.size === 0 &&
+    !hasMatchingQueue &&
+    !hasCatalogKeysToClear
+  ) {
     return false;
   }
   for (const bookId of matchingBookIds) {
@@ -725,13 +1232,22 @@ function purgeBrowserServerData(
   }
   if (matchesActiveServer) {
     state.serverConfig = null;
-    state.books = [];
     state.readingState = {};
     state.syncQueue = {};
+    state.bookOverrides = {};
     delete state.preferences.serverIdentityBinding;
     delete state.preferences.pendingServerIdentityGate;
-  } else {
-    state.books = state.books.filter((book) => book.serverId !== serverId);
+    ctx.clearCatalogKeys = true;
+  } else if (matchingBookIds.size > 0) {
+    if (nonMatchingBookCount === 0) {
+      state.bookOverrides = {};
+      ctx.clearCatalogKeys = true;
+    } else {
+      for (const bookId of matchingBookIds) {
+        state.bookOverrides[bookId] = { deleted: true };
+      }
+      ctx.rebuildCatalog = true;
+    }
   }
   return true;
 }
@@ -775,7 +1291,8 @@ export async function saveServer(config: ServerConfig, options?: SaveServerOptio
     expectedCurrentServerId !== undefined || expectedCurrentCredentialRef !== undefined;
 
   if (!Capacitor.isNativePlatform()) {
-    const committed = updateBrowserState((state) => {
+    const committed = updateBrowserState((ctx) => {
+      const { state } = ctx;
       if (hasCasExpectation) {
         const current = state.serverConfig;
         if (
@@ -788,9 +1305,9 @@ export async function saveServer(config: ServerConfig, options?: SaveServerOptio
         }
       }
       if (replacedServerId) {
-        purgeBrowserServerData(state, replacedServerId, false);
+        purgeBrowserServerData(ctx, replacedServerId, false);
       }
-      state.serverConfig = config;
+      state.serverConfig = { ...config };
       if (normalizedStaleRefs !== undefined) {
         state.preferences.staleCredentialRefs = JSON.stringify(normalizedStaleRefs);
       }
@@ -932,13 +1449,15 @@ export async function saveServer(config: ServerConfig, options?: SaveServerOptio
 
 export async function removeServer(serverId: string): Promise<void> {
   if (!Capacitor.isNativePlatform()) {
-    updateBrowserState((state) => {
-      const changed = purgeBrowserServerData(state, serverId, true);
+    updateBrowserState((ctx) => {
+      const { state } = ctx;
+      const changed = purgeBrowserServerData(ctx, serverId, true);
       const hadIdentityState =
         'serverIdentityBinding' in state.preferences ||
         'pendingServerIdentityGate' in state.preferences;
       delete state.preferences.serverIdentityBinding;
       delete state.preferences.pendingServerIdentityGate;
+      ctx.allowRemoveEmptyState = true;
       return changed || hadIdentityState;
     });
     clearServerLineageRemaps(serverId);
@@ -957,7 +1476,8 @@ export async function removeServer(serverId: string): Promise<void> {
 
 export async function getServer(): Promise<ServerConfig | null> {
   if (!Capacitor.isNativePlatform()) {
-    return readBrowserState().serverConfig;
+    const { serverConfig } = readBrowserCache().state;
+    return serverConfig ? { ...serverConfig } : null;
   }
   const db = await openDatabase();
   const result = await executeNativeQuery(
@@ -990,168 +1510,219 @@ export async function reconcileBooks(
   const preserveMissing = options.preserveMissing === true;
   const snapshotStartedAt = normalizeKavitaUtcTimestamp(options.snapshotStartedAt);
   if (!Capacitor.isNativePlatform()) {
-    let remapped = new Map<string, string>();
-    updateBrowserState((state) => {
-      const unknownProgress = new Set(
-        books.filter((book) => book.remoteProgressKnown === false).map((book) => book.id),
-      );
-      const unknownReadDate = new Set(
-        books.filter((book) => book.remoteReadDateKnown === false).map((book) => book.id),
-      );
-      const incoming = new Map(
-        books.map((book) => [
-          book.id,
-          {
-            ...withoutRemoteProgressMarkers(book),
-            lastReadAt: normalizeKavitaUtcTimestamp(book.lastReadAt),
-            serverId,
-          },
-        ]),
-      );
-      const existing = state.books.filter((book) => book.serverId === serverId);
-      const existingById = new Map(existing.map((book) => [book.id, book]));
-      remapped = preserveMissing
-        ? new Map<string, string>()
-        : matchBookLineage(existing, [...incoming.values()]);
-      const remappedFromNewId = new Map<string, string>();
-      for (const [oldId, newId] of remapped) remappedFromNewId.set(newId, oldId);
+    const cache = readBrowserCache();
+    const existingDescriptions = readBrowserDescriptions(cache);
+    const state = cloneBrowserMutableState(cache.state);
+    state.bookOverrides = {};
 
-      for (const [oldId, newId] of remapped) {
-        const newBook = incoming.get(newId);
-        const oldBook = existingById.get(oldId);
-        if (!newBook || !oldBook) continue;
-        if (state.readingState[oldId]) {
-          state.readingState[newId] = state.readingState[oldId];
-          delete state.readingState[oldId];
-        }
-        const oldQueue = state.syncQueue[oldId];
-        if (oldQueue) {
-          const oldCompleted = oldBook.pages > 0 && oldBook.pagesRead >= oldBook.pages;
-          const nextPagesRead =
-            oldCompleted && newBook.pages > oldBook.pages ? newBook.pages : oldBook.pagesRead;
-          state.syncQueue[newId] = {
-            ...oldQueue,
-            bookId: newId,
-            serverId,
-            payloadJson: updatePendingProgressRouting(oldQueue.payloadJson, {
-              libraryId: newBook.libraryId,
-              seriesId: newBook.seriesId,
-              volumeId: newBook.volumeId,
-              chapterId: newBook.chapterId,
-              pages: newBook.pages,
-              pagesRead: nextPagesRead,
-            }),
-            attemptCount: 0,
-            lastAttemptAt: null,
-            lastError: null,
-          };
-          delete state.syncQueue[oldId];
-        }
-        for (const prefix of READER_PREFERENCE_PREFIXES) {
-          const oldKey = `${prefix}${oldId}`;
-          const newKey = `${prefix}${newId}`;
-          const mergedPref = mergeReaderPreferenceValue(
-            prefix,
-            state.preferences[oldKey],
-            state.preferences[newKey],
-          );
-          if (mergedPref !== undefined) state.preferences[newKey] = mergedPref;
-          delete state.preferences[oldKey];
-        }
-      }
-
-      const unmatched = existing.filter((book) => !incoming.has(book.id) && !remapped.has(book.id));
-      const retained = preserveMissing
-        ? unmatched
-        : unmatched
-            .filter((book) => hasBrowserLocalData(state, book))
-            .map((book) => ({ ...withoutRemoteProgressMarkers(book), remoteAvailable: false }));
-      if (!preserveMissing) {
-        const retainedIds = new Set(retained.map((book) => book.id));
-        for (const book of unmatched) {
-          if (retainedIds.has(book.id)) continue;
-          for (const prefix of READER_PREFERENCE_PREFIXES) {
-            delete state.preferences[`${prefix}${book.id}`];
-          }
-        }
-      }
-
-      const began = snapshotStartedAt ? Date.parse(snapshotStartedAt) : Infinity;
-      const merged = [...incoming.values()].map((book) => {
-        const sourceOldId = remappedFromNewId.get(book.id);
-        const previous = existingById.get(sourceOldId ?? book.id);
-        const incomingRemoteSize = book.remoteFileSize ?? book.fileSize;
-        if (!previous) {
-          const hasDownload = Boolean(book.downloadPath) || book.downloadStatus === 'available';
-          return {
-            ...book,
-            remoteAvailable: true,
-            remoteFileSize: incomingRemoteSize,
-            ...(hasDownload
-              ? {
-                  downloadedBytes: book.downloadedBytes ?? book.fileSize,
-                  downloadedPages: book.downloadedPages ?? (book.pages > 0 ? book.pages : null),
-                }
-              : {}),
-          };
-        }
-        const reading = state.readingState[book.id];
-        const pending = Boolean(state.syncQueue[book.id]) || reading?.pendingSync === true;
-        const localUpdatedAt = normalizeKavitaUtcTimestamp(reading?.localUpdatedAt);
-        const serverUpdatedAt = normalizeKavitaUtcTimestamp(reading?.serverUpdatedAt);
-        const changedDuringRefresh =
-          Boolean(reading) &&
-          ((localUpdatedAt !== null && Date.parse(localUpdatedAt) >= began) ||
-            (serverUpdatedAt !== null && Date.parse(serverUpdatedAt) >= began));
-        const remappedWithLocalProgress =
-          Boolean(sourceOldId) &&
-          book.pagesRead === 0 &&
-          !book.lastReadAt &&
-          (previous.pagesRead > 0 || Boolean(reading));
-        const preserveProgress =
-          pending ||
-          changedDuringRefresh ||
-          unknownProgress.has(book.id) ||
-          remappedWithLocalProgress;
-        const preserveReadDate = preserveProgress || unknownReadDate.has(book.id);
-        const previousHasDownload =
-          Boolean(previous.downloadPath) || previous.downloadStatus === 'available';
-        const downloadedBytes = previousHasDownload
-          ? (previous.downloadedBytes ?? previous.fileSize)
-          : null;
-        const downloadedPages = previousHasDownload
-          ? (previous.downloadedPages ?? (previous.pages > 0 ? previous.pages : null))
-          : null;
-        const remoteFileSize = incomingRemoteSize ?? previous.remoteFileSize ?? null;
-        const preservedPagesRead =
-          previous.pages > 0 && previous.pagesRead >= previous.pages && book.pages > previous.pages
-            ? book.pages
-            : previous.pagesRead;
-        return {
-          ...withoutRemoteProgressMarkers(previous),
-          ...book,
+    const unknownProgress = new Set(
+      books.filter((book) => book.remoteProgressKnown === false).map((book) => book.id),
+    );
+    const unknownReadDate = new Set(
+      books.filter((book) => book.remoteReadDateKnown === false).map((book) => book.id),
+    );
+    const incoming = new Map(
+      books.map((book) => [
+        book.id,
+        {
+          ...withoutRemoteProgressMarkers(book),
+          lastReadAt: normalizeKavitaUtcTimestamp(book.lastReadAt),
           serverId,
-          remoteAvailable: true,
-          downloadPath: previous.downloadPath,
-          downloadStatus: previous.downloadStatus,
-          fileSize: previousHasDownload ? (downloadedBytes ?? previous.fileSize) : remoteFileSize,
-          remoteFileSize,
-          downloadedBytes,
-          downloadedPages,
-          chapterKey: book.chapterKey ?? previous.chapterKey ?? null,
-          ...(sourceOldId && sourceOldId !== book.id && book.coverKey === undefined
-            ? { coverKey: null }
-            : {}),
-          pagesRead: preserveProgress ? preservedPagesRead : book.pagesRead,
-          lastReadAt: preserveReadDate ? previous.lastReadAt : book.lastReadAt,
+        },
+      ]),
+    );
+    const existing = cache.books.filter((book) => book.serverId === serverId);
+    const existingById = new Map(existing.map((book) => [book.id, book]));
+    const remapped = preserveMissing
+      ? new Map<string, string>()
+      : matchBookLineage(existing, [...incoming.values()]);
+    const remappedFromNewId = new Map<string, string>();
+    for (const [oldId, newId] of remapped) remappedFromNewId.set(newId, oldId);
+
+    for (const [oldId, newId] of remapped) {
+      const newBook = incoming.get(newId);
+      const oldBook = existingById.get(oldId);
+      if (!newBook || !oldBook) continue;
+      if (state.readingState[oldId]) {
+        state.readingState[newId] = state.readingState[oldId];
+        delete state.readingState[oldId];
+      }
+      const oldQueue = state.syncQueue[oldId];
+      if (oldQueue) {
+        const oldCompleted = oldBook.pages > 0 && oldBook.pagesRead >= oldBook.pages;
+        const nextPagesRead =
+          oldCompleted && newBook.pages > oldBook.pages ? newBook.pages : oldBook.pagesRead;
+        state.syncQueue[newId] = {
+          ...oldQueue,
+          bookId: newId,
+          serverId,
+          payloadJson: updatePendingProgressRouting(oldQueue.payloadJson, {
+            libraryId: newBook.libraryId,
+            seriesId: newBook.seriesId,
+            volumeId: newBook.volumeId,
+            chapterId: newBook.chapterId,
+            pages: newBook.pages,
+            pagesRead: nextPagesRead,
+          }),
+          attemptCount: 0,
+          lastAttemptAt: null,
+          lastError: null,
         };
+        delete state.syncQueue[oldId];
+      }
+      for (const prefix of READER_PREFERENCE_PREFIXES) {
+        const oldKey = `${prefix}${oldId}`;
+        const newKey = `${prefix}${newId}`;
+        const mergedPref = mergeReaderPreferenceValue(
+          prefix,
+          state.preferences[oldKey],
+          state.preferences[newKey],
+        );
+        if (mergedPref !== undefined) state.preferences[newKey] = mergedPref;
+        delete state.preferences[oldKey];
+      }
+    }
+
+    const unmatched = existing.filter((book) => !incoming.has(book.id) && !remapped.has(book.id));
+    const readerPreferenceBookIds = preserveMissing
+      ? undefined
+      : collectBrowserReaderPreferenceBookIds(state.preferences);
+    const retained = preserveMissing
+      ? unmatched.map((book) => normalizeBrowserCatalogBook(book))
+      : unmatched
+          .filter((book) => hasBrowserLocalData(state, book, readerPreferenceBookIds))
+          .map((book) => normalizeBrowserCatalogBook({ ...book, remoteAvailable: false }));
+    if (!preserveMissing) {
+      const retainedIds = new Set(retained.map((book) => book.id));
+      for (const book of unmatched) {
+        if (retainedIds.has(book.id)) continue;
+        for (const prefix of READER_PREFERENCE_PREFIXES) {
+          delete state.preferences[`${prefix}${book.id}`];
+        }
+      }
+    }
+
+    const nextDescriptions: Record<string, string> = {};
+    const otherServerBooks = cache.books
+      .filter((book) => book.serverId !== serverId)
+      .map((book) => normalizeBrowserCatalogBook(book));
+    for (const book of otherServerBooks) {
+      const desc = existingDescriptions[book.id];
+      if (typeof desc === 'string') nextDescriptions[book.id] = desc;
+    }
+    for (const book of retained) {
+      const desc = existingDescriptions[book.id];
+      if (typeof desc === 'string') nextDescriptions[book.id] = desc;
+    }
+
+    const began = snapshotStartedAt ? Date.parse(snapshotStartedAt) : Infinity;
+    const merged = [...incoming.values()].map((book) => {
+      const sourceOldId = remappedFromNewId.get(book.id);
+      const previous = existingById.get(sourceOldId ?? book.id);
+      const resolvedDescription =
+        book.descriptionHtml !== undefined
+          ? book.descriptionHtml
+          : previous
+            ? (existingDescriptions[previous.id] ?? null)
+            : null;
+      if (typeof resolvedDescription === 'string') {
+        nextDescriptions[book.id] = resolvedDescription;
+      }
+      const incomingRemoteSize = book.remoteFileSize ?? book.fileSize;
+      if (!previous) {
+        const hasDownload = Boolean(book.downloadPath) || book.downloadStatus === 'available';
+        return normalizeBrowserCatalogBook({
+          ...book,
+          remoteAvailable: true,
+          remoteFileSize: incomingRemoteSize,
+          ...(hasDownload
+            ? {
+                downloadedBytes: book.downloadedBytes ?? book.fileSize,
+                downloadedPages: book.downloadedPages ?? (book.pages > 0 ? book.pages : null),
+              }
+            : {}),
+        });
+      }
+      const reading = state.readingState[book.id];
+      const pending = Boolean(state.syncQueue[book.id]) || reading?.pendingSync === true;
+      const localUpdatedAt = normalizeKavitaUtcTimestamp(reading?.localUpdatedAt);
+      const serverUpdatedAt = normalizeKavitaUtcTimestamp(reading?.serverUpdatedAt);
+      const changedDuringRefresh =
+        Boolean(reading) &&
+        ((localUpdatedAt !== null && Date.parse(localUpdatedAt) >= began) ||
+          (serverUpdatedAt !== null && Date.parse(serverUpdatedAt) >= began));
+      const remappedWithLocalProgress =
+        Boolean(sourceOldId) &&
+        book.pagesRead === 0 &&
+        !book.lastReadAt &&
+        (previous.pagesRead > 0 || Boolean(reading));
+      const preserveProgress =
+        pending ||
+        changedDuringRefresh ||
+        unknownProgress.has(book.id) ||
+        remappedWithLocalProgress;
+      const preserveReadDate = preserveProgress || unknownReadDate.has(book.id);
+      const previousHasDownload =
+        Boolean(previous.downloadPath) || previous.downloadStatus === 'available';
+      const downloadedBytes = previousHasDownload
+        ? (previous.downloadedBytes ?? previous.fileSize)
+        : null;
+      const downloadedPages = previousHasDownload
+        ? (previous.downloadedPages ?? (previous.pages > 0 ? previous.pages : null))
+        : null;
+      const remoteFileSize = incomingRemoteSize ?? previous.remoteFileSize ?? null;
+      const preservedPagesRead =
+        previous.pages > 0 && previous.pagesRead >= previous.pages && book.pages > previous.pages
+          ? book.pages
+          : previous.pagesRead;
+      return normalizeBrowserCatalogBook({
+        ...withoutRemoteProgressMarkers(previous),
+        ...book,
+        serverId,
+        remoteAvailable: true,
+        downloadPath: previous.downloadPath,
+        downloadStatus: previous.downloadStatus,
+        fileSize: previousHasDownload ? (downloadedBytes ?? previous.fileSize) : remoteFileSize,
+        remoteFileSize,
+        downloadedBytes,
+        downloadedPages,
+        chapterKey: book.chapterKey ?? previous.chapterKey ?? null,
+        ...(sourceOldId && sourceOldId !== book.id && book.coverKey === undefined
+          ? { coverKey: null }
+          : {}),
+        pagesRead: preserveProgress ? preservedPagesRead : book.pagesRead,
+        lastReadAt: preserveReadDate ? previous.lastReadAt : book.lastReadAt,
       });
-      state.books = [
-        ...state.books.filter((book) => book.serverId !== serverId),
-        ...merged,
-        ...retained,
-      ];
     });
+
+    const nextBaseBooks = [...otherServerBooks, ...merged, ...retained];
+    if (cache.storage) {
+      const nextRawBooks = JSON.stringify(nextBaseBooks.map((book) => toStoredCatalogBook(book)));
+      const nextRawDescriptions = JSON.stringify(nextDescriptions);
+      const nextRawState = JSON.stringify(state);
+      commitBrowserStorageUpdates(cache.storage, [
+        [BROWSER_BOOKS_STORAGE_KEY, nextRawBooks],
+        [BROWSER_DESCRIPTIONS_STORAGE_KEY, nextRawDescriptions],
+        [BROWSER_STORAGE_KEY, nextRawState],
+      ]);
+      const baseBooksById = buildBookIndex(nextBaseBooks);
+      const nextBooks = nextBaseBooks.slice();
+      browserCache = {
+        storage: cache.storage,
+        rawState: nextRawState,
+        rawBooks: nextRawBooks,
+        hasLegacyInlineBooks: false,
+        legacyDescriptions: {},
+        baseBooks: nextBaseBooks,
+        baseBooksById,
+        books: nextBooks,
+        booksById: new Map(baseBooksById),
+        state,
+        descriptionsLoaded: true,
+        rawDescriptions: nextRawDescriptions,
+        descriptions: nextDescriptions,
+      };
+    }
     recordLineageRemaps(serverId, books, remapped);
     return remapped;
   }
@@ -1603,9 +2174,11 @@ export async function reconcileBooksInTransaction(
 }
 
 function formatBrowserBook(
-  state: BrowserDatabaseState,
+  state: BrowserMutableState,
   book: BookRecord,
+  descriptionHtml: string | null,
   includeDescription: boolean,
+  readerPreferenceBookIds?: ReadonlySet<string>,
 ): BookRecord {
   const hasDownload = Boolean(book.downloadPath) || book.downloadStatus === 'available';
   const remoteFileSize =
@@ -1616,7 +2189,7 @@ function formatBrowserBook(
     : null;
   return {
     ...book,
-    descriptionHtml: includeDescription ? book.descriptionHtml : null,
+    descriptionHtml: includeDescription ? descriptionHtml : null,
     remoteFileSize,
     downloadedBytes,
     downloadedPages,
@@ -1628,7 +2201,7 @@ function formatBrowserBook(
       downloadedBytes,
       downloadedPages,
     }),
-    hasLocalData: hasBrowserLocalData(state, book),
+    hasLocalData: hasBrowserLocalData(state, book, readerPreferenceBookIds),
   };
 }
 
@@ -1702,10 +2275,24 @@ export async function getBooks(
   { includeDescription = true } = {},
 ): Promise<BookRecord[]> {
   if (!Capacitor.isNativePlatform()) {
-    const state = readBrowserState();
-    return state.books
-      .filter((book) => book.serverId === serverId)
-      .map((book) => formatBrowserBook(state, book, includeDescription));
+    const cache = readBrowserCache();
+    const descriptions = includeDescription ? readBrowserDescriptions(cache) : null;
+    const readerPreferenceBookIds = collectBrowserReaderPreferenceBookIds(cache.state.preferences);
+    const result: BookRecord[] = [];
+    for (let i = 0; i < cache.books.length; i += 1) {
+      const book = cache.books[i];
+      if (!book || book.serverId !== serverId) continue;
+      result.push(
+        formatBrowserBook(
+          cache.state,
+          book,
+          descriptions ? (descriptions[book.id] ?? null) : null,
+          includeDescription,
+          readerPreferenceBookIds,
+        ),
+      );
+    }
+    return result;
   }
   const db = await openDatabase();
   const result = await executeNativeQuery(
@@ -1722,9 +2309,13 @@ export async function getBookById(
   { includeDescription = true } = {},
 ): Promise<BookRecord | null> {
   if (!Capacitor.isNativePlatform()) {
-    const state = readBrowserState();
-    const book = state.books.find((item) => item.id === bookId) ?? null;
-    return book ? formatBrowserBook(state, book, includeDescription) : null;
+    const cache = readBrowserCache();
+    const book = getCachedBrowserBook(cache, bookId);
+    if (!book) return null;
+    const descriptionHtml = includeDescription
+      ? (readBrowserDescriptions(cache)[book.id] ?? null)
+      : null;
+    return formatBrowserBook(cache.state, book, descriptionHtml, includeDescription);
   }
   const db = await openDatabase();
   const result = await executeNativeQuery(
@@ -1745,43 +2336,34 @@ export async function markDownloaded(
 ): Promise<void> {
   const baselineBytes = baseline?.downloadedBytes ?? size;
   if (!Capacitor.isNativePlatform()) {
-    updateBrowserState((state) => {
-      const targetId = state.books.some((item) => item.id === bookId)
-        ? bookId
-        : resolveRemappedBookId(bookId);
-      state.books = state.books.map((book) => {
-        if (book.id !== targetId) return book;
-        const previouslyUndownloaded = !book.downloadPath && book.downloadStatus === 'none';
-        const remoteFileSize =
-          book.remoteFileSize !== undefined
-            ? book.remoteFileSize
-            : previouslyUndownloaded
-              ? (book.fileSize ?? null)
-              : null;
-        const downloadedPages =
-          baseline?.downloadedPages !== undefined
-            ? baseline.downloadedPages
-            : book.pages > 0
-              ? book.pages
-              : null;
-        return {
-          ...book,
-          downloadPath: path,
-          downloadStatus: 'available',
-          fileSize: size,
-          remoteFileSize,
-          downloadedBytes: baselineBytes,
-          downloadedPages,
-          downloadOutdated: isBookDownloadOutdated({
-            downloadPath: path,
-            downloadStatus: 'available',
-            pages: book.pages,
-            remoteFileSize,
-            downloadedBytes: baselineBytes,
-            downloadedPages,
-          }),
-        };
-      });
+    updateBrowserState((ctx) => {
+      const { state, cache } = ctx;
+      const targetId = cache.booksById.has(bookId) ? bookId : resolveRemappedBookId(bookId);
+      const book = getCachedBrowserBook(cache, targetId);
+      if (!book) return;
+      const previouslyUndownloaded = !book.downloadPath && book.downloadStatus === 'none';
+      const remoteFileSize =
+        book.remoteFileSize !== undefined
+          ? book.remoteFileSize
+          : previouslyUndownloaded
+            ? (book.fileSize ?? null)
+            : null;
+      const downloadedPages =
+        baseline?.downloadedPages !== undefined
+          ? baseline.downloadedPages
+          : book.pages > 0
+            ? book.pages
+            : null;
+      state.bookOverrides[targetId] = {
+        ...state.bookOverrides[targetId],
+        downloadPath: path,
+        downloadStatus: 'available',
+        fileSize: size,
+        remoteFileSize,
+        downloadedBytes: baselineBytes,
+        downloadedPages,
+      };
+      ctx.touchedBookIds.add(targetId);
     });
     return;
   }
@@ -1866,7 +2448,7 @@ function createSyncQueueTask(
 
 export async function getReadingState(bookId: string): Promise<StoredReadingState | null> {
   if (!Capacitor.isNativePlatform()) {
-    const state = readBrowserState();
+    const { state } = readBrowserCache();
     const readingState = state.readingState[bookId];
     if (!readingState) return null;
     return {
@@ -1886,14 +2468,18 @@ export async function getReadingState(bookId: string): Promise<StoredReadingStat
 }
 
 function updateBrowserBookProgress(
-  state: BrowserDatabaseState,
+  ctx: BrowserMutationContext,
   bookId: string,
   pagesRead: number,
   lastReadAt: string | null,
 ): void {
-  state.books = state.books.map((item) =>
-    item.id === bookId ? { ...item, pagesRead, lastReadAt } : item,
-  );
+  if (!ctx.cache.booksById.has(bookId)) return;
+  ctx.state.bookOverrides[bookId] = {
+    ...ctx.state.bookOverrides[bookId],
+    pagesRead,
+    lastReadAt,
+  };
+  ctx.touchedBookIds.add(bookId);
 }
 
 async function resolveNativeRemappedBookId(
@@ -1955,11 +2541,10 @@ export async function saveLocalProgress(
 ): Promise<void> {
   const now = new Date().toISOString();
   if (!Capacitor.isNativePlatform()) {
-    updateBrowserState((state) => {
-      const candidateId = state.books.some((item) => item.id === book.id)
-        ? book.id
-        : resolveRemappedBookId(book.id);
-      const stored = state.books.find((item) => item.id === candidateId);
+    updateBrowserState((ctx) => {
+      const { state, cache } = ctx;
+      const candidateId = cache.booksById.has(book.id) ? book.id : resolveRemappedBookId(book.id);
+      const stored = getCachedBrowserBook(cache, candidateId);
       if (!stored && state.serverConfig !== null && state.serverConfig.id !== book.serverId) {
         return false;
       }
@@ -2008,7 +2593,7 @@ export async function saveLocalProgress(
         updatedAt: now,
         revision: syncRevision,
       };
-      updateBrowserBookProgress(state, effectiveId, pagesRead, now);
+      updateBrowserBookProgress(ctx, effectiveId, pagesRead, now);
     });
     return;
   }
@@ -2056,11 +2641,10 @@ export async function saveLocalProgress(
 export async function markBookCompleted(book: BookRecord): Promise<void> {
   const now = new Date().toISOString();
   if (!Capacitor.isNativePlatform()) {
-    updateBrowserState((state) => {
-      const candidateId = state.books.some((item) => item.id === book.id)
-        ? book.id
-        : resolveRemappedBookId(book.id);
-      const stored = state.books.find((item) => item.id === candidateId);
+    updateBrowserState((ctx) => {
+      const { state, cache } = ctx;
+      const candidateId = cache.booksById.has(book.id) ? book.id : resolveRemappedBookId(book.id);
+      const stored = getCachedBrowserBook(cache, candidateId);
       if (!stored && state.serverConfig !== null && state.serverConfig.id !== book.serverId) {
         return false;
       }
@@ -2080,7 +2664,7 @@ export async function markBookCompleted(book: BookRecord): Promise<void> {
           Number(state.readingState[effectiveId]?.syncRevision ?? 0),
           Number(state.syncQueue[effectiveId]?.revision ?? 0),
         ) + 1;
-      updateBrowserBookProgress(state, effectiveId, completedPages, now);
+      updateBrowserBookProgress(ctx, effectiveId, completedPages, now);
       state.readingState[effectiveId] = {
         cfi: '',
         xpath: null,
@@ -2166,12 +2750,11 @@ function updatePendingProgressRouting(payloadJson: string, book: BookProgressRou
 }
 
 function getBrowserSyncRows(
-  state: BrowserDatabaseState,
+  cache: BrowserDatabaseCache,
   serverId: string,
 ): Array<{ bookId: string; row: BrowserSyncQueueRow; book: BookRecord }> {
-  const booksById = new Map(state.books.map((book) => [book.id, book]));
-  return Object.entries(state.syncQueue).flatMap(([bookId, row]) => {
-    const book = booksById.get(bookId);
+  return Object.entries(cache.state.syncQueue).flatMap(([bookId, row]) => {
+    const book = getCachedBrowserBook(cache, bookId);
     if (
       !book ||
       book.serverId !== serverId ||
@@ -2193,8 +2776,8 @@ export interface SyncStatus {
 
 export async function getPendingSync(serverId: string): Promise<PendingSyncItem[]> {
   if (!Capacitor.isNativePlatform()) {
-    const state = readBrowserState();
-    return getBrowserSyncRows(state, serverId)
+    const cache = readBrowserCache();
+    return getBrowserSyncRows(cache, serverId)
       .sort((a, b) => a.row.updatedAt.localeCompare(b.row.updatedAt))
       .map(({ bookId, row, book }) => ({
         bookId,
@@ -2242,9 +2825,9 @@ function summarizeSyncRows(
 
 export async function getSyncStatus(serverId: string): Promise<SyncStatus> {
   if (!Capacitor.isNativePlatform()) {
-    const state = readBrowserState();
+    const cache = readBrowserCache();
     return summarizeSyncRows(
-      getBrowserSyncRows(state, serverId)
+      getBrowserSyncRows(cache, serverId)
         .sort((a, b) => b.row.updatedAt.localeCompare(a.row.updatedAt))
         .map(({ row }) => ({
           updatedAt: row.updatedAt,
@@ -2312,12 +2895,12 @@ function normalizeRemoteProgress(
 }
 
 function applyBrowserRemoteProgress(
-  state: BrowserDatabaseState,
+  ctx: BrowserMutationContext,
   bookId: string,
   normalized: NormalizedRemoteProgress,
 ): void {
-  state.readingState[bookId] = normalized.readingState;
-  updateBrowserBookProgress(state, bookId, normalized.pagesRead, normalized.lastReadAt);
+  ctx.state.readingState[bookId] = normalized.readingState;
+  updateBrowserBookProgress(ctx, bookId, normalized.pagesRead, normalized.lastReadAt);
 }
 
 export async function saveRemoteProgress(
@@ -2333,14 +2916,15 @@ export async function saveRemoteProgress(
     (current?.syncRevision ?? 0) === (expected?.syncRevision ?? 0);
 
   if (!Capacitor.isNativePlatform()) {
-    return updateBrowserState((state) => {
+    return updateBrowserState((ctx) => {
+      const { state, cache } = ctx;
       if (
         state.syncQueue[book.id] ||
-        !state.books.some((item) => item.id === book.id) ||
+        !cache.booksById.has(book.id) ||
         !matches(state.readingState[book.id] ?? null)
       )
         return false;
-      applyBrowserRemoteProgress(state, book.id, normalized);
+      applyBrowserRemoteProgress(ctx, book.id, normalized);
     });
   }
 
@@ -2393,7 +2977,8 @@ export async function acceptRemoteProgress(
   const normalized = normalizeRemoteProgress(book, remote, expectedRevision);
 
   if (!Capacitor.isNativePlatform()) {
-    return updateBrowserState((state) => {
+    return updateBrowserState((ctx) => {
+      const { state } = ctx;
       const queue = state.syncQueue[book.id];
       const reading = state.readingState[book.id];
       if (
@@ -2408,7 +2993,7 @@ export async function acceptRemoteProgress(
         return false;
       }
       delete state.syncQueue[book.id];
-      applyBrowserRemoteProgress(state, book.id, normalized);
+      applyBrowserRemoteProgress(ctx, book.id, normalized);
     });
   }
 
@@ -2477,7 +3062,7 @@ export async function confirmSync(
   const normalizedServerUpdatedAt =
     normalizeKavitaUtcTimestamp(serverUpdatedAt) ?? new Date().toISOString();
   if (!Capacitor.isNativePlatform()) {
-    updateBrowserState((state) => {
+    updateBrowserState(({ state }) => {
       if (
         state.syncQueue[bookId]?.revision !== expectedRevision ||
         state.syncQueue[bookId]?.updatedAt !== expectedUpdatedAt
@@ -2527,12 +3112,15 @@ export async function markSyncFailure(
   expectedUpdatedAt: string,
 ): Promise<void> {
   if (!Capacitor.isNativePlatform()) {
-    updateBrowserState((state) => {
+    updateBrowserState(({ state }) => {
       const row = state.syncQueue[bookId];
       if (row?.revision !== expectedRevision || row.updatedAt !== expectedUpdatedAt) return false;
-      row.attemptCount += 1;
-      row.lastAttemptAt = new Date().toISOString();
-      row.lastError = error.slice(0, 240);
+      state.syncQueue[bookId] = {
+        ...row,
+        attemptCount: row.attemptCount + 1,
+        lastAttemptAt: new Date().toISOString(),
+        lastError: error.slice(0, 240),
+      };
     });
     return;
   }
@@ -2547,29 +3135,37 @@ export async function markSyncFailure(
 
 export async function removeDownload(bookId: string): Promise<void> {
   if (!Capacitor.isNativePlatform()) {
-    updateBrowserState((state) => {
-      const targetId = state.books.some((item) => item.id === bookId)
-        ? bookId
-        : resolveRemappedBookId(bookId);
-      state.books = state.books.flatMap((book) => {
-        if (book.id !== targetId) return [book];
-        const updated: BookRecord = {
-          ...book,
-          downloadPath: null,
-          downloadStatus: 'none',
-          fileSize: book.remoteFileSize ?? null,
-          downloadedBytes: null,
-          downloadedPages: null,
-          downloadOutdated: false,
-        };
-        if (updated.remoteAvailable === false && !hasBrowserLocalData(state, updated)) {
-          for (const prefix of READER_PREFERENCE_PREFIXES) {
-            delete state.preferences[`${prefix}${updated.id}`];
-          }
-          return [];
+    updateBrowserState((ctx) => {
+      const { state, cache } = ctx;
+      const targetId = cache.booksById.has(bookId) ? bookId : resolveRemappedBookId(bookId);
+      const book = getCachedBrowserBook(cache, targetId);
+      if (!book) return;
+      const updated: BookRecord = {
+        ...book,
+        downloadPath: null,
+        downloadStatus: 'none',
+        fileSize: book.remoteFileSize ?? null,
+        downloadedBytes: null,
+        downloadedPages: null,
+        downloadOutdated: false,
+      };
+      if (updated.remoteAvailable === false && !hasBrowserLocalData(state, updated)) {
+        for (const prefix of READER_PREFERENCE_PREFIXES) {
+          delete state.preferences[`${prefix}${updated.id}`];
         }
-        return [{ ...updated, hasLocalData: hasBrowserLocalData(state, updated) }];
-      });
+        state.bookOverrides[targetId] = { deleted: true };
+        ctx.rebuildCatalog = true;
+        return;
+      }
+      state.bookOverrides[targetId] = {
+        ...state.bookOverrides[targetId],
+        downloadPath: null,
+        downloadStatus: 'none',
+        fileSize: book.remoteFileSize ?? null,
+        downloadedBytes: null,
+        downloadedPages: null,
+      };
+      ctx.touchedBookIds.add(targetId);
     });
     return;
   }
@@ -2608,7 +3204,7 @@ export async function removeDownload(bookId: string): Promise<void> {
 export async function getPreferences(keys: readonly string[]): Promise<Map<string, string>> {
   if (keys.length === 0) return new Map();
   if (!Capacitor.isNativePlatform()) {
-    const { preferences } = readBrowserState();
+    const { preferences } = readBrowserCache().state;
     const values = new Map<string, string>();
     for (const key of keys) {
       const value = preferences[key];
@@ -2634,7 +3230,7 @@ export async function setPreferences(preferences: ReadonlyMap<string, string>): 
   if (!Capacitor.isNativePlatform()) {
     let nextTheme: string | undefined;
     let nextMode: string | undefined;
-    updateBrowserState((state) => {
+    updateBrowserState(({ state }) => {
       for (const [key, value] of preferences) state.preferences[key] = value;
       nextTheme = state.preferences.uiTheme;
       nextMode = state.preferences.uiMode;
