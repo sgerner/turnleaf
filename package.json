@@ -79,6 +79,9 @@
     "vitest": "^5.1.2"
   },
   "overrides": {
+    "@capacitor/cli": {
+      "tar": "^8.0.5"
+    },
     "epubjs": {
       "@xmldom/xmldom": "0.9.12"
     }

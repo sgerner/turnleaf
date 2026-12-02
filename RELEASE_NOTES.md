@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- chore(deps): override @capacitor/cli tar to ^8.0.5
 - fix(reader): capture CFI before font reflow and discard when superseded
 - fix(reader): preserve navigation origin across deferred font reflow and bound font decode waits
 - fix(reader): synchronize font readiness, resize recovery, and navigation origin
