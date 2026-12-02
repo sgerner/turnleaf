@@ -414,6 +414,14 @@ describe('Library filter preference persistence', () => {
       markReadButton!.click();
     });
 
+    const confirmMarkReadButton = [
+      ...document.querySelectorAll<HTMLButtonElement>('[role="alertdialog"] button'),
+    ].find((button) => button.textContent?.trim() === 'Mark as read');
+    expect(confirmMarkReadButton).toBeDefined();
+    flushSync(() => {
+      confirmMarkReadButton!.click();
+    });
+
     await vi.waitFor(() => {
       expect(target.textContent).toContain('Alpha Downloaded Reading marked as read.');
     });
@@ -538,6 +546,14 @@ describe('Library filter preference persistence', () => {
     expect(markReadButton).toBeDefined();
     flushSync(() => {
       markReadButton!.click();
+    });
+
+    const confirmMarkReadButton = [
+      ...document.querySelectorAll<HTMLButtonElement>('[role="alertdialog"] button'),
+    ].find((button) => button.textContent?.trim() === 'Mark as read');
+    expect(confirmMarkReadButton).toBeDefined();
+    flushSync(() => {
+      confirmMarkReadButton!.click();
     });
 
     await vi.waitFor(() => {
