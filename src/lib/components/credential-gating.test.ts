@@ -263,23 +263,33 @@ vi.mock('../downloads/native-download', async (importOriginal) => {
     ),
     cacheCover: vi.fn(
       async (
-        _url: string,
+        _url: string | readonly string[],
         apiKey: string,
-        seriesId: number,
+        coverKey: number | string,
         signal?: AbortSignal,
         _serverId?: string,
-        allowDownload = true,
+        allowDownload: boolean | (() => boolean | Promise<boolean>) = true,
         _serverOrigin?: string,
-        beforeTransfer?: (signal?: AbortSignal) => Promise<boolean> | boolean,
-        credentialEpoch?: number,
+        beforeTransferOrOptions?:
+          NativeDownloadModule.BeforeTransferCallback | NativeDownloadModule.CacheCoverOptions,
+        credentialEpochArg?: NativeDownloadModule.ResolveCurrentCoverKeyCallback | number,
       ) => {
+        const options =
+          typeof beforeTransferOrOptions === 'function'
+            ? { beforeTransfer: beforeTransferOrOptions }
+            : beforeTransferOrOptions;
+        const credentialEpoch =
+          typeof credentialEpochArg === 'number' ? credentialEpochArg : options?.credentialEpoch;
+        const seriesId = typeof coverKey === 'number' ? coverKey : Number(coverKey);
+        const canDownload =
+          typeof allowDownload === 'function' ? await allowDownload() : allowDownload;
         if (nativeDownloadMock.coverResult) {
-          return nativeDownloadMock.coverResult(seriesId, allowDownload, credentialEpoch);
+          return nativeDownloadMock.coverResult(seriesId, canDownload, credentialEpoch);
         }
-        if (!allowDownload || !canSendCredential(apiKey, credentialEpoch)) {
+        if (!canDownload || !canSendCredential(apiKey, credentialEpoch)) {
           throw new Error('Cover not cached');
         }
-        if (beforeTransfer && !(await beforeTransfer(signal))) {
+        if (options?.beforeTransfer && !(await options.beforeTransfer(signal))) {
           throw new Error('Offline');
         }
         throw new Error('Uncached cover network call attempted');

@@ -19,6 +19,7 @@ export const ja: PartialMessages = {
   'app.startupErrorTitle': 'Turnleaf を開けません',
   'app.updateAvailable': 'アップデートがあります',
   'app.updateFoundAtStartup': '起動時に新しい GitHub リリースが見つかりました。',
+  'app.updateFoundManual': '新しい GitHub リリースが利用可能です。',
   'app.downloadApk': 'APK をダウンロード',
   'app.releaseNotes': 'リリースノート',
   'app.enterAuthKey': '認証キーを入力',
@@ -374,6 +375,13 @@ export const ja: PartialMessages = {
   'settings.clearCoverCache': '表紙キャッシュを消去',
   'settings.removeAllDownloads': 'ダウンロード済みの書籍をすべて削除',
   'settings.downloadedStorage': 'ダウンロード使用量',
+  'settings.updatesTitle': 'アプリのアップデート',
+  'settings.updatesDescription':
+    'インストール済みバージョン: {version}。GitHub Releases で新しい署名済み Android APK を確認します。',
+  'settings.checkForUpdates': 'アップデートを確認',
+  'settings.checkingForUpdates': 'アップデートを確認中…',
+  'settings.noUpdatesFound': 'Turnleaf {version} より新しいリリースは見つかりませんでした。',
+  'settings.updatesOffline': 'アップデートを確認するにはインターネットに接続してください。',
   'settings.deleteServerConfirmTitle': 'このサーバーを削除しますか？',
   'settings.deleteServerConfirmBody':
     'サーバー接続、ダウンロード済みの書籍、表紙キャッシュ、ローカル進捗がこの端末から削除されます。',
