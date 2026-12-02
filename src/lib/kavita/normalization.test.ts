@@ -1155,3 +1155,105 @@ describe('normalizeKavitaUtcTimestamp', () => {
     expect(normalizeKavitaUtcTimestamp(value)).toBeNull();
   });
 });
+
+it('normalizes optional cover metadata and rechecks nested chapter cache entries', () => {
+  const parseSpy = vi.spyOn(Date, 'parse');
+  const [normalizedSeries] = normalizeSeriesPage([
+    series({
+      created: '0001-01-01T00:00:00',
+      latestReadDate: '0001-01-01T00:00:00Z',
+      hasCoverImage: false,
+      coverImageLocked: true,
+      lastModifiedUtc: '0001-01-01T00:00:00Z',
+      lastFolderScanned: '0001-01-01T00:00:00',
+    }),
+  ]);
+  expect(parseSpy).not.toHaveBeenCalled();
+  parseSpy.mockRestore();
+
+  const normalizedDetail = normalizeSeriesDetail(
+    detail({
+      chapters: [chapter({ coverImage: 'flat-cover.webp', hasCoverImage: true })],
+      volumes: [
+        {
+          id: 10,
+          hasCoverImage: true,
+          coverImageLocked: false,
+          coverImage: 'volume-cover.webp',
+          lastModifiedUtc: '2026-09-10T12:00:00Z',
+          lastFolderScanned: '2026-09-10T11:30:00Z',
+          chapters: [
+            chapter({
+              coverImage: 'chapter-cover.webp',
+              hasCoverImage: false,
+              coverImageLocked: true,
+              lastModifiedUtc: '2026-09-11T08:15:00Z',
+              lastFolderScanned: '2026-09-11T08:00:00Z',
+            }),
+          ],
+        },
+      ],
+    }),
+  );
+
+  expect(normalizedSeries).toMatchObject({
+    hasCoverImage: false,
+    coverImageLocked: true,
+    lastModifiedUtc: '0001-01-01T00:00:00Z',
+    lastFolderScanned: '0001-01-01T00:00:00',
+  });
+  expect(normalizedDetail.volumes![0]).toMatchObject({
+    hasCoverImage: true,
+    coverImageLocked: false,
+    coverImage: 'volume-cover.webp',
+    lastModifiedUtc: '2026-09-10T12:00:00Z',
+    lastFolderScanned: '2026-09-10T11:30:00Z',
+  });
+  expect(normalizedDetail.chapters[0]!.coverImage).toBe('flat-cover.webp');
+  expect(normalizedDetail.volumes![0]!.chapters[0]).toMatchObject({
+    coverImage: 'chapter-cover.webp',
+    hasCoverImage: false,
+    coverImageLocked: true,
+    lastModifiedUtc: '2026-09-11T08:15:00Z',
+    lastFolderScanned: '2026-09-11T08:00:00Z',
+  });
+});
+
+it('drops malformed cover metadata without copying raw values into diagnostics', () => {
+  const secret = 'PRIVATE-COVER-SECRET-991';
+  const [normalizedSeries] = normalizeSeriesPage([
+    series({
+      hasCoverImage: 'yes',
+      coverImageLocked: { secret },
+      lastModifiedUtc: `not-a-date-${secret}`,
+      lastFolderScanned: 42,
+    }),
+  ]);
+  const normalizedDetail = normalizeSeriesDetail({
+    chapters: [chapter({ coverImage: 'flat-cover.webp', hasCoverImage: true })],
+    specials: [],
+    storylineChapters: [],
+    volumes: [
+      {
+        id: 10,
+        hasCoverImage: 'invalid',
+        coverImage: { secret },
+        lastModifiedUtc: `bad-${secret}`,
+        chapters: [chapter({ coverImage: 'chapter-cover.webp', hasCoverImage: false })],
+      },
+    ],
+  });
+
+  expect(normalizedSeries!.hasCoverImage).toBeUndefined();
+  expect(normalizedSeries!.coverImageLocked).toBeUndefined();
+  expect(normalizedSeries!.lastModifiedUtc).toBeUndefined();
+  expect(normalizedSeries!.lastFolderScanned).toBeUndefined();
+  expect(normalizedDetail.volumes![0]!.hasCoverImage).toBeUndefined();
+  expect(normalizedDetail.volumes![0]!.coverImage).toBeUndefined();
+  expect(normalizedDetail.volumes![0]!.lastModifiedUtc).toBeUndefined();
+  expect(normalizedDetail.chapters[0]!.coverImage).toBe('flat-cover.webp');
+  expect(normalizedDetail.volumes![0]!.chapters[0]!.coverImage).toBe('chapter-cover.webp');
+  expect(normalizedDetail.volumes![0]!.chapters[0]!.hasCoverImage).toBe(false);
+  expect(JSON.stringify({ normalizedSeries, normalizedDetail })).not.toContain(secret);
+  expect(exportDiagnostics({ appVersion: 'test', platform: 'web' })).not.toContain(secret);
+});
