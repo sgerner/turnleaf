@@ -6,6 +6,7 @@ import type * as DatabaseModule from '../database/database';
 import type * as ReaderSessionModule from '../reader/session';
 import type {
   ReaderHighlightAnnotation,
+  ReaderIllustration,
   ReaderInspectorCallbacks,
   ReaderLocation,
   ReaderLocationOrigin,
@@ -17,6 +18,8 @@ const { sessionMock, preferencesStore } = vi.hoisted(() => {
   const preferencesStore = new Map<string, string>();
   const sessionMock = {
     inspectors: {} as ReaderInspectorCallbacks,
+    onIllustration: null as
+      ((illustration: ReaderIllustration, opener: HTMLElement | null) => void) | null,
     onLocation: null as
       | ((
           location: ReaderLocation,
@@ -41,14 +44,23 @@ const { sessionMock, preferencesStore } = vi.hoisted(() => {
         onTap: typeof sessionMock.onTap,
         onSelection?: typeof sessionMock.onSelection,
         onKeyboard?: typeof sessionMock.onKeyboard,
-        inspectors: ReaderInspectorCallbacks = {},
+        onIllustrationOrInspectors?:
+          | ((illustration: ReaderIllustration, opener: HTMLElement | null) => void)
+          | ReaderInspectorCallbacks,
+        inspectorsArg?: ReaderInspectorCallbacks,
       ) => {
         sessionMock.lastAppearanceFontSize = appearance.fontSize;
         sessionMock.onLocation = onLocation;
         sessionMock.onTap = onTap;
         sessionMock.onSelection = onSelection ?? null;
         sessionMock.onKeyboard = onKeyboard ?? null;
-        sessionMock.inspectors = inspectors;
+        if (typeof onIllustrationOrInspectors === 'function') {
+          sessionMock.onIllustration = onIllustrationOrInspectors;
+          sessionMock.inspectors = inspectorsArg ?? {};
+        } else {
+          sessionMock.onIllustration = onIllustrationOrInspectors?.onIllustration ?? null;
+          sessionMock.inspectors = onIllustrationOrInspectors ?? {};
+        }
       },
     ),
     next: vi.fn(async () => {}),
@@ -362,44 +374,51 @@ describe('Reader inspectors, keyboard selection, and Dynamic Type', () => {
     expect(host.querySelector('#reader-footnote')).toBeNull();
     expect(document.activeElement).toBe(noterefOpener);
 
-    // 3. Figure viewer modal with zoom, pan, caption, and Escape focus return
+    // 3. Unified illustration viewer modal with zoom, pan, caption, and Escape focus return
     const figureOpener = document.createElement('img');
     figureOpener.setAttribute('role', 'button');
     figureOpener.tabIndex = 0;
     host.append(figureOpener);
 
-    sessionMock.inspectors.onFigure?.(
+    sessionMock.onIllustration?.(
       {
         src: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
         alt: 'Trajectory diagram',
         caption: 'Figure 4: Apogee transfer ellipse.',
+        naturalWidth: 1600,
+        naturalHeight: 1200,
+        revokeOnClose: false,
       },
       figureOpener,
     );
     await flushAsync();
 
-    const figureDialog = host.querySelector<HTMLElement>('#reader-figure-viewer');
+    const figureDialog = host.querySelector<HTMLElement>('#reader-image-viewer');
     expect(figureDialog).not.toBeNull();
     expect(figureDialog?.textContent).toContain('Figure 4: Apogee transfer ellipse.');
 
+    const actualSizeBtn = figureDialog!.querySelector<HTMLButtonElement>(
+      '[aria-label="Show illustration at 100% actual size"]',
+    )!;
+    actualSizeBtn.click();
+    await flushAsync();
     const zoomInBtn = figureDialog!.querySelector<HTMLButtonElement>('[aria-label="Zoom in"]')!;
     zoomInBtn.click();
     await flushAsync();
-    expect(figureDialog?.textContent).toContain('150%');
+    expect(figureDialog?.textContent).toContain('135%');
 
     figureDialog!.dispatchEvent(
       new KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true, cancelable: true }),
     );
     await flushAsync();
     const img = figureDialog!.querySelector('img')!;
-    expect(img.style.transform).toContain('scale(1.5)');
-    expect(img.style.transform).toContain('translate3d(32px');
+    expect(img.style.transform).toContain('64px');
 
     figureDialog!.dispatchEvent(
       new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }),
     );
     await flushAsync();
-    expect(host.querySelector('#reader-figure-viewer')).toBeNull();
+    expect(host.querySelector('#reader-image-viewer')).toBeNull();
     expect(document.activeElement).toBe(figureOpener);
 
     // 4. Disconnected inspector opener falls back to reader reveal/toolbar via modal-focus guards

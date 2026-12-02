@@ -41,6 +41,7 @@ let nativeOfflineGeneration = 0;
 let nativeOfflineLatched = false;
 let transportProbeSequence = 0;
 let latestActiveProbeSeq = 0;
+let hostDisconnectSourceCount = 0;
 
 export function getNativeOfflineGeneration(): number {
   return nativeOfflineGeneration;
@@ -52,12 +53,23 @@ export function recordNativeOffline(): number {
   return nativeOfflineGeneration;
 }
 
+export function registerNativeDisconnectSource(): () => void {
+  hostDisconnectSourceCount += 1;
+  let registered = true;
+  return () => {
+    if (!registered) return;
+    registered = false;
+    hostDisconnectSourceCount = Math.max(0, hostDisconnectSourceCount - 1);
+  };
+}
+
 export interface NativeDisconnectMonitor {
   readonly disconnected: boolean;
   stop: () => void;
 }
 
 export function monitorNativeDisconnect(): NativeDisconnectMonitor {
+  const generationAtStart = nativeOfflineGeneration;
   let disconnected = false;
   let stopped = false;
 
@@ -82,13 +94,13 @@ export function monitorNativeDisconnect(): NativeDisconnectMonitor {
     window.addEventListener('offline', onWindowOffline);
   }
   const listenerPromise =
-    typeof Network.addListener === 'function'
+    hostDisconnectSourceCount === 0 && typeof Network.addListener === 'function'
       ? Network.addListener('networkStatusChange', onNetworkChange)?.catch(() => null)
       : null;
 
   return {
     get disconnected(): boolean {
-      return disconnected;
+      return disconnected || nativeOfflineGeneration !== generationAtStart;
     },
     stop(): void {
       if (stopped) return;

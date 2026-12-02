@@ -75,6 +75,8 @@ export const fr: PartialMessages = {
   'onboarding.error.missingAuthKey': 'Saisissez une clé d’authentification Kavita.',
   'onboarding.error.noBookLibraries':
     'Ce compte ne possède aucune bibliothèque de livres ou de light novels. Les autres types de médias ne sont pas pris en charge.',
+  'onboarding.error.apiNotFound404':
+    'L’API Kavita est introuvable à cette adresse (404). Vérifiez l’adresse du serveur ou le sous-chemin du proxy inverse, ou collez votre URL OPDS Kavita.',
   'onboarding.error.reconnectSaveFailed':
     'La nouvelle adresse a fonctionné, mais la configuration locale n’a pas pu être enregistrée. La connexion et la clé enregistrées ont été conservées ; réessayez.',
   'onboarding.error.reconnectCleanupFailed':
@@ -276,6 +278,9 @@ export const fr: PartialMessages = {
     'Impossible de supprimer tous les fichiers locaux de livres : {detail}. Réessayez.',
   'library.msg.coverCacheCleared': 'Cache des couvertures effacé.',
   'library.msg.apiKeyUpdated': 'Clé API mise à jour.',
+  'library.msg.serverAddressUpdated': 'Adresse du serveur mise à jour.',
+  'library.msg.previousAuthKeyRemoved':
+    'L’ancienne clé d’authentification a été supprimée de cet appareil.',
   'library.msg.serverRemoved':
     'Serveur supprimé. Ajoutez-le à nouveau pour parcourir la bibliothèque.',
 
@@ -335,6 +340,9 @@ export const fr: PartialMessages = {
   'settings.serverLabel': 'Serveur',
   'settings.addressLabel': 'Adresse',
   'settings.changeServerAddress': 'Modifier l’adresse du serveur',
+  'settings.changeAddressHelp':
+    'Utilisez cette option uniquement si la nouvelle adresse pointe vers le même serveur et les mêmes bibliothèques Kavita. Laissez « Remplacer la clé API » vide pour conserver votre clé actuelle, ou collez une URL OPDS Kavita.',
+  'settings.saveAddress': 'Enregistrer l’adresse',
   'settings.plainHttpWarning':
     'Le HTTP en clair est activé. Toute personne sur ce réseau pourrait observer votre trafic de lecture et votre clé Kavita. HTTPS est vivement recommandé.',
   'settings.replaceApiKey': 'Remplacer la clé API',
@@ -346,7 +354,18 @@ export const fr: PartialMessages = {
     'Aucune connexion réseau. Connectez-vous à Kavita pour mettre à jour la clé API.',
   'settings.error.noBookLibraries':
     'Ce compte ne possède aucune bibliothèque de livres ou de light novels. Seuls les livres EPUB sont pris en charge.',
+  'settings.error.updateAddressFailed': 'Turnleaf n’a pas pu mettre à jour l’adresse du serveur.',
   'settings.error.updateApiKeyFailed': 'Turnleaf n’a pas pu mettre à jour la clé API.',
+  'settings.warning.staleCredentialCleanup':
+    'L’adresse du serveur a été mise à jour, mais l’ancienne clé d’authentification n’a pas pu être supprimée de cet appareil. Réessayez le nettoyage pour la supprimer.',
+  'settings.warning.staleCredentialPersistFailed':
+    'L’adresse du serveur a été mise à jour, mais l’ancienne clé d’authentification n’a pu être ni supprimée ni enregistrée pour un nettoyage ultérieur. Réessayez le nettoyage avant de fermer Turnleaf.',
+  'settings.warning.staleCredentialRetryFailed':
+    'Turnleaf n’a toujours pas pu supprimer l’ancienne clé d’authentification de cet appareil. Réessayez le nettoyage plus tard.',
+  'settings.warning.staleCredentialRetryPersistFailed':
+    'Turnleaf n’a toujours pas pu supprimer l’ancienne clé d’authentification ni enregistrer l’état local du nettoyage. Réessayez le nettoyage avant de fermer Turnleaf.',
+  'settings.warning.staleCredentialStatusPersistFailed':
+    'L’ancienne clé d’authentification a été supprimée, mais l’état local du nettoyage n’a pas pu être enregistré. Réessayez le nettoyage pour effacer cet avertissement.',
   'settings.deleteServer': 'Supprimer le serveur',
   'settings.storageTitle': 'Stockage et maintenance',
   'settings.storageDescription':
@@ -484,6 +503,20 @@ export const fr: PartialMessages = {
   'reader.annotations.passageOnPage': 'Passage sur cette page',
   'reader.annotations.passageOption': 'Passage {index} : {preview}',
   'reader.annotations.savedTitle': 'Surlignages enregistrés',
+  'reader.annotations.searchLabel': 'Rechercher des surlignages et notes',
+  'reader.annotations.searchPlaceholder': 'Rechercher des passages, notes ou chapitres',
+  'reader.annotations.sortLabel': 'Ordre de tri',
+  'reader.annotations.sortReadingOrder': 'Ordre de lecture',
+  'reader.annotations.sortNewest': 'Plus récents d’abord',
+  'reader.annotations.chapterFilterLabel': 'Chapitre',
+  'reader.annotations.allChapters': 'Tous les chapitres',
+  'reader.annotations.noteFilterLabel': 'Filtre',
+  'reader.annotations.filterAll': 'Tous les surlignages',
+  'reader.annotations.filterWithNotes': 'Avec notes',
+  'reader.annotations.filterWithoutNotes': 'Surlignages seuls',
+  'reader.annotations.filteredCount': '{visible} sur {total} affichés',
+  'reader.annotations.noMatches': 'Aucun surlignage ne correspond à vos filtres.',
+  'reader.annotations.clearFilters': 'Effacer les filtres',
   'reader.annotations.exportMarkdown': 'Exporter en Markdown',
   'reader.annotations.copyMarkdown': 'Copier le Markdown',
   'reader.annotations.exportedMarkdown': 'Markdown exporté',
@@ -501,7 +534,7 @@ export const fr: PartialMessages = {
   'reader.annotations.savedToDocuments': 'Enregistré dans Documents sous {filename}.',
   'reader.annotations.copyFallback': 'Copiez le Markdown depuis le champ ci-dessous.',
 
-  // Reader external link, footnote & figure inspectors
+  // Reader external link & footnote inspectors
   'reader.externalLink.title': 'Lien externe',
   'reader.externalLink.emailTitle': 'Lien e-mail externe',
   'reader.externalLink.copy': 'Copier le lien',
@@ -511,13 +544,6 @@ export const fr: PartialMessages = {
   'reader.externalLink.openBrowser': 'Ouvrir dans le navigateur',
   'reader.externalLink.openEmail': 'Ouvrir l’e-mail',
   'reader.footnote.closeAriaLabel': 'Fermer la note de bas de page',
-  'reader.figure.title': 'Visionneuse de figures',
-  'reader.figure.closeAriaLabel': 'Fermer la visionneuse de figures',
-  'reader.figure.zoomAriaLabel': 'Zoom de la figure',
-  'reader.figure.zoomOutAriaLabel': 'Dézoomer',
-  'reader.figure.resetZoomAriaLabel': 'Réinitialiser le zoom, actuellement {percent}%',
-  'reader.figure.zoomInAriaLabel': 'Zoomer',
-  'reader.figure.canvasAriaLabel': 'Zone de figure zoomable',
 
   // Reader sync & errors
   'reader.sync.confirmTitle': 'Aller à la dernière position de Kavita ?',
@@ -542,6 +568,21 @@ export const fr: PartialMessages = {
     'L’emplacement avant ce lien n’est plus disponible dans l’EPUB actuel.',
   'reader.error.pageDisplayFailed':
     'Impossible d’afficher cette page. Essayez de rouvrir le livre.',
+
+  // Reader illustration viewer
+  'reader.imageViewer.title': 'Visionneuse d’illustrations',
+  'reader.imageViewer.closeAriaLabel': 'Fermer la visionneuse d’illustrations',
+  'reader.imageViewer.zoomOut': 'Zoom arrière',
+  'reader.imageViewer.zoomIn': 'Zoom avant',
+  'reader.imageViewer.fit': 'Ajuster',
+  'reader.imageViewer.fitAriaLabel': 'Ajuster l’illustration à l’écran',
+  'reader.imageViewer.actualSize': '100%',
+  'reader.imageViewer.actualSizeAriaLabel': 'Afficher l’illustration à 100 % de sa taille réelle',
+  'reader.imageViewer.zoomLevel': '{percent}%',
+  'reader.imageViewer.canvasAriaLabel': 'Zone d’illustration interactive',
+  'reader.imageViewer.keyboardHelp':
+    'Utilisez plus et moins ou les boutons pour zoomer, les flèches ou le glissement pour déplacer l’image agrandie et Échap pour fermer.',
+  'reader.imageViewer.illustrationAlt': 'Illustration du livre',
 
   // Book accessibility labels
   'bookLabels.byAuthor': 'par {author}',

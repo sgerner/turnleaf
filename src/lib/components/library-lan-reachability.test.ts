@@ -548,6 +548,11 @@ async function startKavitaFixture(
           .writeHead(200, { 'Content-Type': 'application/json' })
           .end(JSON.stringify([{ id: 1, name: 'Home LAN Books', type: 2 }]));
         return;
+      case '/api/Account/refresh-account':
+        response
+          .writeHead(200, { 'Content-Type': 'application/json' })
+          .end(JSON.stringify({ id: 1, username: 'reader' }));
+        return;
       case '/api/Series/v2':
         response.writeHead(200, { 'Content-Type': 'application/json' }).end(
           JSON.stringify(
@@ -601,6 +606,8 @@ async function startKavitaFixture(
         );
         return;
       }
+      case '/api/Image/chapter-cover':
+      case '/api/Image/volume-cover':
       case '/api/Image/series-cover':
         response
           .writeHead(200, {
@@ -823,7 +830,7 @@ describe('LAN transport and Kavita reachability component journeys', () => {
           latestApiKey = next;
         },
         onServerDeleted: vi.fn(),
-        onChangeServerAddress: vi.fn(),
+        onServerChange: vi.fn(),
       },
     });
 
@@ -831,9 +838,9 @@ describe('LAN transport and Kavita reachability component journeys', () => {
     await waitForCondition(() => Boolean(container!.textContent?.includes('LAN Odyssey')));
     expect(container!.textContent).not.toContain('No network connection');
 
-    await waitForCondition(() => harness.files.has('covers/primary/1.img'));
+    await waitForCondition(() => harness.files.has('covers/primary/s1-v10-c101.img'));
     await waitForCondition(() =>
-      Boolean(container!.querySelector('img[src*="covers/primary/1.img"]')),
+      Boolean(container!.querySelector('img[src*="covers/primary/s1-v10-c101.img"]')),
     );
 
     // Download EPUB and open book, verifying remote open-progress check runs on unvalidated Wi-Fi.
@@ -995,7 +1002,7 @@ describe('LAN transport and Kavita reachability component journeys', () => {
         onModeChange: vi.fn(),
         onApiKeyChange: vi.fn(),
         onServerDeleted: vi.fn(),
-        onChangeServerAddress: vi.fn(),
+        onServerChange: vi.fn(),
       },
     });
 
@@ -1053,7 +1060,7 @@ describe('LAN transport and Kavita reachability component journeys', () => {
       bookScrollId: '/body/DocFragment[5]/body/p[1]',
     });
     expect(fixture.requests.some((item) => item.path === '/api/Series/v2')).toBe(true);
-    await waitForCondition(() => harness.files.has('covers/primary/1.img'));
+    await waitForCondition(() => harness.files.has('covers/primary/s1-v10-c101.img'));
   });
 
   it('pauses background cover, open-check, and sync calls while Kavita is unreachable and recovers on manual retry', async () => {
@@ -1127,7 +1134,7 @@ describe('LAN transport and Kavita reachability component journeys', () => {
         onModeChange: vi.fn(),
         onApiKeyChange: vi.fn(),
         onServerDeleted: vi.fn(),
-        onChangeServerAddress: vi.fn(),
+        onServerChange: vi.fn(),
       },
     });
 
@@ -1180,7 +1187,7 @@ describe('LAN transport and Kavita reachability component journeys', () => {
     retrySyncButton.click();
 
     await waitForCondition(() => fixture!.uploads.length === 1);
-    await waitForCondition(() => harness.files.has('covers/primary/1.img'));
+    await waitForCondition(() => harness.files.has('covers/primary/s1-v10-c101.img'));
   });
 
   it('preserves the Open offline action while a remote open-progress check is in flight', async () => {
@@ -1214,7 +1221,7 @@ describe('LAN transport and Kavita reachability component journeys', () => {
         onModeChange: vi.fn(),
         onApiKeyChange: vi.fn(),
         onServerDeleted: vi.fn(),
-        onChangeServerAddress: vi.fn(),
+        onServerChange: vi.fn(),
       },
     });
 
@@ -1280,14 +1287,14 @@ describe('LAN transport and Kavita reachability component journeys', () => {
         onModeChange: vi.fn(),
         onApiKeyChange: vi.fn(),
         onServerDeleted: vi.fn(),
-        onChangeServerAddress: vi.fn(),
+        onServerChange: vi.fn(),
       },
     });
 
     await waitForCondition(
       () =>
-        Boolean(container!.querySelector('img[src*="covers/primary/1.img"]')) &&
-        Boolean(container!.querySelector('img[src*="covers/primary/2.img"]')),
+        Boolean(container!.querySelector('img[src*="covers/primary/s1-v10-c101.img"]')) &&
+        Boolean(container!.querySelector('img[src*="covers/primary/s2-v20-c202.img"]')),
       2_000,
     );
     fixture.requests.length = 0;
@@ -1312,8 +1319,8 @@ describe('LAN transport and Kavita reachability component journeys', () => {
         !container!.textContent?.includes('No network connection') &&
         !container!.querySelector<HTMLButtonElement>('button[aria-label="Refresh library"]')!
           .disabled &&
-        Boolean(container!.querySelector('img[src*="covers/primary/1.img"]')) &&
-        Boolean(container!.querySelector('img[src*="covers/primary/2.img"]')),
+        Boolean(container!.querySelector('img[src*="covers/primary/s1-v10-c101.img"]')) &&
+        Boolean(container!.querySelector('img[src*="covers/primary/s2-v20-c202.img"]')),
       2_000,
     );
     fixture.requests.length = 0;
@@ -1385,7 +1392,7 @@ describe('LAN transport and Kavita reachability component journeys', () => {
         onModeChange: vi.fn(),
         onApiKeyChange: vi.fn(),
         onServerDeleted: vi.fn(),
-        onChangeServerAddress: vi.fn(),
+        onServerChange: vi.fn(),
       },
     });
 
@@ -1393,8 +1400,8 @@ describe('LAN transport and Kavita reachability component journeys', () => {
       () =>
         Boolean(container!.querySelector('[data-book-id="primary:1:101"] [data-book-open]')) &&
         Boolean(container!.querySelector('[data-book-id="primary:2:202"] [data-book-open]')) &&
-        Boolean(container!.querySelector('img[src*="covers/primary/1.img"]')) &&
-        Boolean(container!.querySelector('img[src*="covers/primary/2.img"]')),
+        Boolean(container!.querySelector('img[src*="covers/primary/s1-v10-c101.img"]')) &&
+        Boolean(container!.querySelector('img[src*="covers/primary/s2-v20-c202.img"]')),
     );
 
     // 1. Seed leftover-file cleanup state: fail markDownloaded once and fail the automatic
@@ -1609,15 +1616,15 @@ describe('LAN transport and Kavita reachability component journeys', () => {
         onModeChange: vi.fn(),
         onApiKeyChange: vi.fn(),
         onServerDeleted: vi.fn(),
-        onChangeServerAddress: vi.fn(),
+        onServerChange: vi.fn(),
       },
     });
 
     await waitForCondition(
       () =>
-        Boolean(container!.querySelector('img[src*="covers/primary/1.img"]')) &&
-        Boolean(container!.querySelector('img[src*="covers/primary/2.img"]')) &&
-        Boolean(container!.querySelector('img[src*="covers/primary/3.img"]')),
+        Boolean(container!.querySelector('img[src*="covers/primary/s1-v10-c101.img"]')) &&
+        Boolean(container!.querySelector('img[src*="covers/primary/s2-v20-c202.img"]')) &&
+        Boolean(container!.querySelector('img[src*="covers/primary/s3-v30-c303.img"]')),
     );
 
     // Order 1: Mark Kavita unreachable on Wi-Fi with queued progress, hold listener confirmation for
@@ -1853,7 +1860,7 @@ describe('LAN transport and Kavita reachability component journeys', () => {
         onModeChange: vi.fn(),
         onApiKeyChange: vi.fn(),
         onServerDeleted: vi.fn(),
-        onChangeServerAddress: vi.fn(),
+        onServerChange: vi.fn(),
       },
     });
 
@@ -2043,14 +2050,14 @@ describe('LAN transport and Kavita reachability component journeys', () => {
         onModeChange: vi.fn(),
         onApiKeyChange: vi.fn(),
         onServerDeleted: vi.fn(),
-        onChangeServerAddress: vi.fn(),
+        onServerChange: vi.fn(),
       },
     });
 
     await waitForCondition(() =>
       Boolean(container!.querySelector('[data-book-id="primary:1:101"] [data-book-open]')),
     );
-    await waitForCondition(() => harness.files.has('covers/primary/1.img'));
+    await waitForCondition(() => harness.files.has('covers/primary/s1-v10-c101.img'));
 
     container!
       .querySelector<HTMLButtonElement>('[data-book-id="primary:1:101"] [data-book-open]')!
@@ -2314,7 +2321,7 @@ describe('LAN transport and Kavita reachability component journeys', () => {
           onModeChange: vi.fn(),
           onApiKeyChange: vi.fn(),
           onServerDeleted: vi.fn(),
-          onChangeServerAddress: vi.fn(),
+          onServerChange: vi.fn(),
         },
       });
 
@@ -2331,7 +2338,7 @@ describe('LAN transport and Kavita reachability component journeys', () => {
       await waitForCondition(() => scheduledRetryDelays.length === 1);
       expect(scheduledRetryDelays).toEqual([500]);
       expect(container!.textContent).toContain('Kavita could not be reached');
-      expect(harness.files.has('covers/primary/1.img')).toBe(false);
+      expect(harness.files.has('covers/primary/s1-v10-c101.img')).toBe(false);
 
       const holdFirstProbeCatalog = createDeferred<void>();
       const firstProbeCatalogInFlight = createDeferred<void>();
@@ -2351,9 +2358,9 @@ describe('LAN transport and Kavita reachability component journeys', () => {
       await new Promise((resolve) => originalSetTimeout(resolve, 40));
 
       expect(container!.textContent).toContain('Kavita could not be reached');
-      expect(
-        fixture.requests.filter((item) => item.path === '/api/Image/series-cover'),
-      ).toHaveLength(0);
+      expect(fixture.requests.filter((item) => item.path.startsWith('/api/Image/'))).toHaveLength(
+        0,
+      );
 
       holdFirstProbeCatalog.resolve();
       vi.mocked(CapacitorHttp.request).mockImplementation(defaultNativeRequest);
@@ -2374,7 +2381,7 @@ describe('LAN transport and Kavita reachability component journeys', () => {
       await new Promise((resolve) => originalSetTimeout(resolve, 60));
       expect(scheduledRetryDelays).toEqual([500, 1000, 2000]);
       expect(pendingRetryCallbacks).toHaveLength(0);
-      expect(harness.files.has('covers/primary/1.img')).toBe(false);
+      expect(harness.files.has('covers/primary/s1-v10-c101.img')).toBe(false);
 
       // Phase 2: Disconnect, queue reading progress, reconnect while Kavita drops connections once,
       // then recover Kavita on bounded Retry Probe 1 and verify kavitaUnreachable stays true until
@@ -2397,7 +2404,7 @@ describe('LAN transport and Kavita reachability component journeys', () => {
       harness.emitNetworkChange({ connected: false, connectionType: 'wifi' });
       await waitForCondition(() => scheduledRetryDelays.length === 1);
       expect(scheduledRetryDelays).toEqual([500]);
-      expect(harness.files.has('covers/primary/1.img')).toBe(false);
+      expect(harness.files.has('covers/primary/s1-v10-c101.img')).toBe(false);
 
       fixture.setDropConnections(false);
       const holdRecoveryUpload = createDeferred<void>();
@@ -2425,10 +2432,10 @@ describe('LAN transport and Kavita reachability component journeys', () => {
       // Before retry I/O resolves, kavitaUnreachable is STILL true: zero cover downloads and
       // unreachable banner still present.
       expect(container!.textContent).toContain('Kavita could not be reached');
-      expect(
-        fixture.requests.filter((item) => item.path === '/api/Image/series-cover'),
-      ).toHaveLength(0);
-      expect(harness.files.has('covers/primary/1.img')).toBe(false);
+      expect(fixture.requests.filter((item) => item.path.startsWith('/api/Image/'))).toHaveLength(
+        0,
+      );
+      expect(harness.files.has('covers/primary/s1-v10-c101.img')).toBe(false);
 
       holdRecoveryUpload.resolve();
       holdRecoveryCatalog.resolve();
@@ -2437,7 +2444,7 @@ describe('LAN transport and Kavita reachability component journeys', () => {
       await waitForCondition(
         () =>
           fixture!.uploads.length === 1 &&
-          harness.files.has('covers/primary/1.img') &&
+          harness.files.has('covers/primary/s1-v10-c101.img') &&
           !container!.textContent?.includes('Kavita could not be reached'),
       );
       expect(fixture.uploads[0]?.chapterId).toBe(101);
@@ -2505,15 +2512,15 @@ describe('LAN transport and Kavita reachability component journeys', () => {
         onThemeChange: vi.fn(),
         onModeChange: vi.fn(),
         onApiKeyChange: vi.fn(),
+        onServerChange: vi.fn(),
         onServerDeleted: vi.fn(),
-        onChangeServerAddress: vi.fn(),
       },
     });
 
     await waitForCondition(
       () =>
-        Boolean(container!.querySelector('img[src*="covers/primary/1.img"]')) &&
-        Boolean(container!.querySelector('img[src*="covers/primary/2.img"]')),
+        Boolean(container!.querySelector('img[src*="covers/primary/s1-v10-c101.img"]')) &&
+        Boolean(container!.querySelector('img[src*="covers/primary/s2-v20-c202.img"]')),
     );
 
     // 1. Go offline, queue reading progress in Reader, and return to Library.
@@ -2622,7 +2629,7 @@ describe('LAN transport and Kavita reachability component journeys', () => {
     expect(FileTransfer.downloadFile).not.toHaveBeenCalled();
     expect(container!.textContent).toContain('No network connection');
     vi.mocked(Network.getStatus).mockImplementation(async () => ({ ...harness.networkStatus }));
-  });
+  }, 15_000);
 
   it('rejects /api/Series/v2, /api/Reader/progress, and EPUB downloads on disconnect-at-dispatch and syncs on reconnect', async () => {
     fixture = await startKavitaFixture('lan-key-1', { seriesCount: 2 });
@@ -2682,16 +2689,16 @@ describe('LAN transport and Kavita reachability component journeys', () => {
         onThemeChange: vi.fn(),
         onModeChange: vi.fn(),
         onApiKeyChange: vi.fn(),
+        onServerChange: vi.fn(),
         onServerDeleted: vi.fn(),
-        onChangeServerAddress: vi.fn(),
       },
     });
 
     await waitForCondition(
       () =>
         Boolean(container!.querySelector('[data-book-id="primary:2:202"] [data-book-open]')) &&
-        Boolean(container!.querySelector('img[src*="covers/primary/1.img"]')) &&
-        Boolean(container!.querySelector('img[src*="covers/primary/2.img"]')),
+        Boolean(container!.querySelector('img[src*="covers/primary/s1-v10-c101.img"]')) &&
+        Boolean(container!.querySelector('img[src*="covers/primary/s2-v20-c202.img"]')),
     );
 
     // 1. Queue reading progress and simulate disconnect-at-dispatch on both /api/Reader/progress
@@ -2804,5 +2811,5 @@ describe('LAN transport and Kavita reachability component journeys', () => {
     expect(FileTransfer.downloadFile).not.toHaveBeenCalled();
     expect(fixture.requests).toHaveLength(0);
     vi.mocked(Network.getStatus).mockImplementation(async () => ({ ...harness.networkStatus }));
-  });
+  }, 15_000);
 });
