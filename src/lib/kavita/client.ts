@@ -1,7 +1,7 @@
 import { Capacitor, CapacitorHttp, type HttpOptions, type HttpResponse } from '@capacitor/core';
 import { Network } from '@capacitor/network';
 import type { ConnectedServer, KavitaProgress, KavitaSeries, KavitaSeriesDetail } from './types';
-import { isInteger, isKavitaProgress, isRecord, readHealthVersion } from './validation';
+import { isInteger, isRecord, normalizeKavitaProgress, readHealthVersion } from './validation';
 import {
   KavitaPayloadError,
   normalizeLibraries,
@@ -276,24 +276,51 @@ export class KavitaClient {
     if (Capacitor.isNativePlatform()) {
       throw new Error('Covers on native platforms must use cacheCover.');
     }
-    const url = this.coverUrl(seriesId);
+    if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
+    return this.fetchCoverUrls([this.coverUrl(seriesId)], signal);
+  }
+
+  private async fetchCoverUrls(urls: readonly string[], signal?: AbortSignal): Promise<Blob> {
+    if (urls.length === 0) {
+      throw new KavitaError('Kavita returned an error (404).', 'server', 404);
+    }
     return this.withBrowserTimeout(signal, async (combined) => {
+      if (combined.aborted) throw new DOMException('Aborted', 'AbortError');
+      let onAbort: (() => void) | undefined;
+      const aborted = new Promise<never>((_, reject) => {
+        onAbort = () => reject(new DOMException('Aborted', 'AbortError'));
+        combined.addEventListener('abort', onAbort, { once: true });
+      });
+      aborted.catch(() => {});
       try {
-        const response = await this.browserFetchWithRedirects(
-          url,
-          {
-            signal: combined,
-            headers: { 'x-api-key': this.apiKey },
-          },
-          signal,
-        );
-        this.assertStatus(response.status);
-        return await response.blob();
+        for (let index = 0; index < urls.length; index += 1) {
+          if (combined.aborted) throw new DOMException('Aborted', 'AbortError');
+          const fetchPromise = this.browserFetchWithRedirects(
+            urls[index]!,
+            {
+              signal: combined,
+              headers: { 'x-api-key': this.apiKey },
+            },
+            signal,
+          );
+          fetchPromise.catch(() => {});
+          const response = await Promise.race([fetchPromise, aborted]);
+          if (response.status === 404 && index + 1 < urls.length) {
+            continue;
+          }
+          this.assertStatus(response.status);
+          const blobPromise = response.blob();
+          blobPromise.catch(() => {});
+          return await Promise.race([blobPromise, aborted]);
+        }
+        throw new KavitaError('Kavita returned an error (404).', 'server', 404);
       } catch (error) {
         if (error instanceof PreDispatchAbortError) {
           throw new DOMException('Aborted', 'AbortError');
         }
         throw error;
+      } finally {
+        if (onAbort) combined.removeEventListener('abort', onAbort);
       }
     });
   }
@@ -301,15 +328,18 @@ export class KavitaClient {
   async getProgress(chapterId: number, signal?: AbortSignal): Promise<KavitaProgress> {
     const path = `/api/Reader/get-progress?chapterId=${chapterId}`;
     const options = signal ? { signal } : {};
-    try {
-      const progress = await this.request<unknown>(path, options);
-      if (!isKavitaProgress(progress)) {
+    const readProgress = async (): Promise<KavitaProgress> => {
+      const progress = normalizeKavitaProgress(await this.request<unknown>(path, options));
+      if (!progress) {
         throw new KavitaError(
           'Kavita returned an invalid reading progress response.',
           'invalid-response',
         );
       }
       return progress;
+    };
+    try {
+      return await readProgress();
     } catch (error) {
       const retryable =
         error instanceof KavitaError &&
@@ -320,14 +350,7 @@ export class KavitaClient {
             error.status >= 500 &&
             error.status < 600));
       if (signal?.aborted || !retryable) throw error;
-      const progress = await this.request<unknown>(path, options);
-      if (!isKavitaProgress(progress)) {
-        throw new KavitaError(
-          'Kavita returned an invalid reading progress response.',
-          'invalid-response',
-        );
-      }
-      return progress;
+      return await readProgress();
     }
   }
 
