@@ -16,46 +16,92 @@ import {
 type TestTocItem = { label: string; href: string; subitems?: TestTocItem[] };
 type TestSpineSection = { href: string; index: number };
 
-const { defaultSpineSections, mockBook, mockRendition } = vi.hoisted(() => {
-  const defaultSpineSections: TestSpineSection[] = [
-    { href: 'first.xhtml', index: 0 },
-    { href: 'second.xhtml', index: 1 },
-  ];
-  let loadedContents: unknown[] = [];
-  const rendition = {
-    hooks: { content: { register: vi.fn() } },
-    on: vi.fn(),
-    off: vi.fn(),
-    started: Promise.resolve(),
-    location: undefined as { start: { cfi: string } } | undefined,
-    themes: { register: vi.fn(), select: vi.fn() },
-    annotations: { highlight: vi.fn(), remove: vi.fn() },
-    getContents: vi.fn((): unknown[] => loadedContents),
-    setContents(next: unknown[]) {
-      loadedContents = next;
-      rendition.getContents.mockImplementation(() => loadedContents);
-    },
-    display: vi.fn(async () => {}),
-    resize: vi.fn(),
-    destroy: vi.fn(),
-  };
-  const spine = {
-    sections: [...defaultSpineSections],
-    each: vi.fn((visit: (section: TestSpineSection) => void) => {
-      for (const section of spine.sections) {
-        visit(section);
-      }
-    }),
-  };
-  const book = {
-    renderTo: vi.fn(() => rendition),
-    destroy: vi.fn(),
-    packaging: { navPath: '' as string | false, ncxPath: '' as string | false },
-    spine,
-    navigation: { toc: [] as TestTocItem[] },
-  };
-  return { defaultSpineSections, mockBook: book, mockRendition: rendition };
-});
+const { createMockSpineContentHook, defaultSpineSections, mockBook, mockRendition } = vi.hoisted(
+  () => {
+    type HookTask = (...args: unknown[]) => unknown;
+    function createMockSpineContentHook() {
+      const tasks: HookTask[] = [];
+      return {
+        register(...entries: unknown[]) {
+          for (const entry of entries) {
+            if (typeof entry === 'function') tasks.push(entry as HookTask);
+            else if (Array.isArray(entry)) {
+              for (const nested of entry) {
+                if (typeof nested === 'function') tasks.push(nested as HookTask);
+              }
+            }
+          }
+        },
+        deregister(fn: HookTask) {
+          const index = tasks.indexOf(fn);
+          if (index >= 0) tasks.splice(index, 1);
+        },
+        list() {
+          return tasks;
+        },
+        async trigger(...args: unknown[]) {
+          const promises: Promise<unknown>[] = [];
+          for (const task of tasks) {
+            const result = task(...args);
+            if (result && typeof (result as PromiseLike<unknown>).then === 'function') {
+              promises.push(Promise.resolve(result));
+            }
+          }
+          return Promise.all(promises);
+        },
+        clear() {
+          tasks.length = 0;
+          return tasks;
+        },
+      };
+    }
+
+    const defaultSpineSections: TestSpineSection[] = [
+      { href: 'first.xhtml', index: 0 },
+      { href: 'second.xhtml', index: 1 },
+    ];
+    let loadedContents: unknown[] = [];
+    const rendition = {
+      hooks: { content: { register: vi.fn() } },
+      on: vi.fn(),
+      off: vi.fn(),
+      started: Promise.resolve(),
+      location: undefined as { start: { cfi: string } } | undefined,
+      themes: { register: vi.fn(), select: vi.fn() },
+      annotations: { highlight: vi.fn(), remove: vi.fn() },
+      getContents: vi.fn((): unknown[] => loadedContents),
+      setContents(next: unknown[]) {
+        loadedContents = next;
+        rendition.getContents.mockImplementation(() => loadedContents);
+      },
+      display: vi.fn(async () => {}),
+      resize: vi.fn(),
+      destroy: vi.fn(),
+    };
+    const spine = {
+      hooks: { content: createMockSpineContentHook() },
+      sections: [...defaultSpineSections],
+      each: vi.fn((visit: (section: TestSpineSection) => void) => {
+        for (const section of spine.sections) {
+          visit(section);
+        }
+      }),
+    };
+    const book = {
+      renderTo: vi.fn(() => rendition),
+      destroy: vi.fn(),
+      packaging: { navPath: '' as string | false, ncxPath: '' as string | false },
+      spine,
+      navigation: { toc: [] as TestTocItem[] },
+    };
+    return {
+      createMockSpineContentHook,
+      defaultSpineSections,
+      mockBook: book,
+      mockRendition: rendition,
+    };
+  },
+);
 
 vi.mock('epubjs', () => ({ default: vi.fn(() => mockBook) }));
 
@@ -88,6 +134,7 @@ describe('ReaderSession', () => {
     vi.clearAllMocks();
     mockBook.packaging = { navPath: '', ncxPath: '' };
     mockBook.navigation.toc = [];
+    mockBook.spine.hooks.content = createMockSpineContentHook();
     mockBook.spine.sections = [...defaultSpineSections];
     mockRendition.location = undefined;
     mockRendition.setContents([]);
@@ -163,9 +210,19 @@ describe('ReaderSession', () => {
     );
     expect(resolveReaderKeyboardAction(escapeOnButton, { hasSelection: false })).toBeNull();
     actionButton.remove();
+
+    for (const mediaTag of ['audio', 'video'] as const) {
+      const mediaElement = document.createElement(mediaTag);
+      const spaceOnMedia = new KeyboardEvent('keydown', { key: ' ', bubbles: true });
+      Object.defineProperty(spaceOnMedia, 'target', { value: mediaElement });
+      expect(resolveReaderKeyboardAction(spaceOnMedia)).toBeNull();
+      const arrowOnMedia = new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true });
+      Object.defineProperty(arrowOnMedia, 'target', { value: mediaElement });
+      expect(resolveReaderKeyboardAction(arrowOnMedia)).toBeNull();
+    }
   });
 
-  it('turns pages on ordinary content clicks while leaving links and text selection available', async () => {
+  it('turns pages on ordinary content clicks while leaving links, media controls, and text selection available', async () => {
     const onTap = vi.fn();
     const session = new ReaderSession('book.epub');
     const viewport = document.createElement('div');
@@ -182,6 +239,8 @@ describe('ReaderSession', () => {
       },
     };
     click({ target: document.createElement('a'), clientX: 250 }, contents);
+    click({ target: document.createElement('audio'), clientX: 40 }, contents);
+    click({ target: document.createElement('video'), clientX: 250 }, contents);
     click(
       { target: document.createElement('p'), clientX: 250 },
       {
@@ -1226,6 +1285,8 @@ describe('ReaderSession', () => {
       { fontFamily: 'sans' },
       { fontSize: 22 },
       { lineHeight: 1.8 },
+      { letterSpacing: 0.08 },
+      { wordSpacing: 0.12 },
       { bottomMargin: 16 },
       { paragraphSpacing: 1.0 },
       { alignment: 'justify' },
@@ -1336,6 +1397,175 @@ describe('ReaderSession', () => {
     );
     expect(mockRendition.display).toHaveBeenCalledExactlyOnceWith('epubcfi(/6/4!/4/2/1:0)');
     session.destroy();
+  });
+
+  it('does not let a delayed initial rAF relocation steal user navigation origin from next()', async () => {
+    const queuedTasks: Array<() => Promise<unknown> | unknown> = [];
+    const renditionWithQueue = mockRendition as typeof mockRendition & {
+      next?: () => Promise<void>;
+      currentLocation?: () => Location | undefined;
+      q?: { enqueue: (task: () => Promise<unknown> | unknown) => Promise<unknown> };
+    };
+    let activeLocation: Location | undefined;
+    renditionWithQueue.currentLocation = () => activeLocation;
+    renditionWithQueue.q = {
+      enqueue: vi.fn(async (task: () => Promise<unknown> | unknown) => {
+        queuedTasks.push(task);
+      }),
+    };
+    let resolveNext!: () => void;
+    renditionWithQueue.next = vi.fn(
+      () =>
+        new Promise<void>((resolve) => {
+          resolveNext = resolve;
+        }),
+    );
+
+    try {
+      const onLocation = vi.fn();
+      const session = new ReaderSession('book.epub');
+      await session.open(
+        document.createElement('div'),
+        null,
+        null,
+        null,
+        defaultAppearance,
+        onLocation,
+        vi.fn(),
+      );
+      const relocated = getRenditionListener('relocated');
+
+      // User taps Next page before epub.js's 2-rAF initial reportLocation() has fired.
+      const nextPromise = session.next();
+      expect(queuedTasks).toHaveLength(1);
+
+      // Stale rAF relocation for Chapter 1 fires BEFORE rendition.q dispatches next().
+      const chapterOneLocation = {
+        start: {
+          href: 'first.xhtml',
+          index: 0,
+          cfi: 'epubcfi(/6/2!/4/2/1:0)',
+          percentage: 0,
+          displayed: { page: 1, total: 1 },
+        },
+      } as Location;
+      relocated(chapterOneLocation);
+      expect(onLocation).toHaveBeenLastCalledWith(
+        expect.objectContaining({ cfi: 'epubcfi(/6/2!/4/2/1:0)', percentage: 0 }),
+        'restore',
+      );
+
+      // Now rendition.q dispatches our marker and next() renders Chapter 2.
+      activeLocation = chapterOneLocation;
+      await queuedTasks.shift()?.();
+      const chapterTwoLocation = {
+        start: {
+          href: 'second.xhtml',
+          index: 1,
+          cfi: 'epubcfi(/6/4!/4/2/1:0)',
+          percentage: 0.5,
+          displayed: { page: 1, total: 1 },
+        },
+      } as Location;
+      activeLocation = chapterTwoLocation;
+      resolveNext();
+      await nextPromise;
+
+      expect(onLocation).toHaveBeenLastCalledWith(
+        expect.objectContaining({ cfi: 'epubcfi(/6/4!/4/2/1:0)', percentage: 0.5 }),
+        'navigation',
+      );
+
+      // Subsequent 2-rAF reportLocation() for Chapter 2 reports idempotent 'restore'.
+      relocated(chapterTwoLocation);
+      expect(onLocation).toHaveBeenLastCalledWith(
+        expect.objectContaining({ cfi: 'epubcfi(/6/4!/4/2/1:0)', percentage: 0.5 }),
+        'restore',
+      );
+
+      session.destroy();
+    } finally {
+      delete renditionWithQueue.next;
+      delete renditionWithQueue.currentLocation;
+      delete renditionWithQueue.q;
+    }
+  });
+
+  it('queues premature ResizeObserver callbacks until rendition manager and initial display are ready', async () => {
+    const resizeCallbacks: ResizeObserverCallback[] = [];
+    class TestResizeObserver {
+      constructor(callback: ResizeObserverCallback) {
+        resizeCallbacks.push(callback);
+      }
+      observe(): void {}
+      disconnect(): void {}
+    }
+    vi.stubGlobal('ResizeObserver', TestResizeObserver);
+
+    let resolveStarted!: () => void;
+    const originalStarted = mockRendition.started;
+    const renditionWithManager = mockRendition as typeof mockRendition & {
+      manager?: { stage?: object; rendered?: boolean } | undefined;
+      currentLocation?: () => Location | undefined;
+    };
+    mockRendition.started = new Promise<void>((resolve) => {
+      resolveStarted = resolve;
+    });
+    renditionWithManager.manager = undefined;
+    const chapterOneLocation = {
+      start: {
+        href: 'first.xhtml',
+        index: 0,
+        cfi: 'epubcfi(/6/2!/4/2/1:0)',
+        percentage: 0,
+        displayed: { page: 1, total: 1 },
+      },
+    } as Location;
+    renditionWithManager.currentLocation = () =>
+      renditionWithManager.manager?.rendered ? chapterOneLocation : undefined;
+    mockRendition.display.mockImplementationOnce(async () => {
+      renditionWithManager.manager = { rendered: false };
+      // Resize firing while manager.rendered === false (before attachTo) defers until rendered.
+      resizeCallbacks[0]?.(
+        [{ contentRect: { width: 412, height: 915 } } as ResizeObserverEntry],
+        {} as ResizeObserver,
+      );
+      expect(mockRendition.resize).not.toHaveBeenCalled();
+      renditionWithManager.manager = { stage: {}, rendered: true };
+    });
+
+    try {
+      const viewport = document.createElement('div');
+      vi.spyOn(viewport, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 412, 843));
+      const session = new ReaderSession('book.epub');
+      const openPromise = session.open(
+        viewport,
+        null,
+        null,
+        null,
+        defaultAppearance,
+        vi.fn(),
+        vi.fn(),
+      );
+
+      // Resize firing before rendition.started / manager initialization must not throw or call resize().
+      resizeCallbacks[0]?.(
+        [{ contentRect: { width: 412, height: 900 } } as ResizeObserverEntry],
+        {} as ResizeObserver,
+      );
+      expect(mockRendition.resize).not.toHaveBeenCalled();
+
+      resolveStarted();
+      await openPromise;
+
+      expect(mockRendition.location).toEqual(chapterOneLocation);
+      expect(mockRendition.resize).toHaveBeenCalledExactlyOnceWith(412, 915);
+      session.destroy();
+    } finally {
+      mockRendition.started = originalStarted;
+      delete renditionWithManager.manager;
+      delete renditionWithManager.currentLocation;
+    }
   });
 
   it('clamps low-contrast theme links to >= 4.5:1 and updates highlight SVG styles across reading modes', async () => {

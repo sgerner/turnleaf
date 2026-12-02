@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- fix(reader): sanitize EPUB stylesheets pre-serialization and fail closed
 - chore(release): v0.4.1
 
 ## 0.4.1
