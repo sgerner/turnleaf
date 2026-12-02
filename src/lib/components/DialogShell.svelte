@@ -96,6 +96,7 @@
   .dialog-card {
     max-height: 88vh;
     max-height: 88dvh;
+    border: 1px solid var(--control-border);
   }
 
   .dialog-backdrop-reader-sheet {
