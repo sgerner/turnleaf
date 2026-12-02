@@ -5,6 +5,8 @@
 - fix(i18n): validate locale and message keys with own-key membership
 - fix(i18n): guard boot storage access against restricted-storage SecurityError
 - feat(i18n): add reactive locales, script search, localized errors, and data selectors
+- fix: scale virtualized EPUB contents rows and preserve dialog focus
+- feat: add reader swipe turns, drag cancellation, and reachable tap zones
 - fix: keep EPUB highlights aligned after reader appearance changes
 - fix: accept valid mimetype layouts and ZIP64 in EPUB validation
 - fix: bypass download queue for locally cached covers
