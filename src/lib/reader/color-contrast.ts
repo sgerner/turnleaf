@@ -1,7 +1,7 @@
-import { cssColorToHex } from '../themes/themes';
+import { clampByte, formatHexColor, parseCssColor, type RgbColor } from '../themes/color';
 import type { ReadingMode } from './appearance';
 
-export type RgbColor = readonly [number, number, number];
+export { formatHexColor, parseCssColor, type RgbColor };
 
 export interface HighlightSvgStyles {
   fill: string;
@@ -69,110 +69,24 @@ function clampUnit(value: number): number {
   return Math.max(0, Math.min(1, value));
 }
 
-function clampByte(value: number): number {
-  return Math.max(0, Math.min(255, Math.round(value)));
-}
-
 function srgbByteToLinear(byte: number): number {
   const c = clampUnit(byte / 255);
   return c <= 0.04045 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4);
 }
 
-function hexToRgb(hex: string): RgbColor {
-  return [
-    Number.parseInt(hex.slice(1, 3), 16),
-    Number.parseInt(hex.slice(3, 5), 16),
-    Number.parseInt(hex.slice(5, 7), 16),
-  ];
-}
-
-function parseAngleDegrees(raw: string): number {
-  const token = raw.trim().toLowerCase();
-  if (token === 'none') return 0;
-  const value = Number.parseFloat(token);
-  if (!Number.isFinite(value)) return 0;
-  if (token.endsWith('rad')) return (value * 180) / Math.PI;
-  if (token.endsWith('grad')) return value * 0.9;
-  if (token.endsWith('turn')) return value * 360;
-  return value;
-}
-
-function parseChannel(token: string, percentScale: number): number | null {
-  const trimmed = token.trim().toLowerCase();
-  if (trimmed === 'none') return 0;
-  const numeric = Number.parseFloat(trimmed);
-  if (!Number.isFinite(numeric)) return null;
-  return trimmed.endsWith('%') ? (numeric / 100) * percentScale : numeric;
-}
+const CSS_ALPHA_NUMBER_PATTERN = /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?$/i;
 
 function parseAlphaToken(raw: string | undefined): number | null {
   if (raw === undefined) return 1;
   const trimmed = raw.trim().toLowerCase();
   if (!trimmed) return 1;
   if (trimmed === 'none') return 0;
-  const numeric = Number.parseFloat(trimmed);
+  const isPercent = trimmed.endsWith('%');
+  const numericPart = isPercent ? trimmed.slice(0, -1) : trimmed;
+  if (!CSS_ALPHA_NUMBER_PATTERN.test(numericPart)) return null;
+  const numeric = Number(numericPart);
   if (!Number.isFinite(numeric)) return null;
-  return clampUnit(trimmed.endsWith('%') ? numeric / 100 : numeric);
-}
-
-export function parseCssColor(value: string): RgbColor | null {
-  const trimmed = value.trim();
-  if (!trimmed) return null;
-
-  const directHex = cssColorToHex(trimmed);
-  if (directHex) return hexToRgb(directHex);
-
-  const fnMatch = trimmed.match(/^([a-z]+)\((.+)\)$/i);
-  if (!fnMatch?.[1] || !fnMatch[2]) return null;
-  const fn = fnMatch[1].toLowerCase();
-  const args = (fnMatch[2].split('/')[0] ?? fnMatch[2])
-    .trim()
-    .split(/[\s,]+/)
-    .filter(Boolean);
-
-  if (fn === 'color' && args.length >= 4 && args[0]?.toLowerCase() === 'srgb') {
-    const r = parseChannel(args[1]!, 1);
-    const g = parseChannel(args[2]!, 1);
-    const b = parseChannel(args[3]!, 1);
-    if (r === null || g === null || b === null) return null;
-    return [clampByte(r * 255), clampByte(g * 255), clampByte(b * 255)];
-  }
-
-  if ((fn === 'hsl' || fn === 'hsla') && args.length >= 3) {
-    const h = (((parseAngleDegrees(args[0]!) % 360) + 360) % 360) / 60;
-    const s = parseChannel(args[1]!, 1);
-    const l = parseChannel(args[2]!, 1);
-    if (s === null || l === null) return null;
-    const sat = clampUnit(args[1]!.endsWith('%') ? s : s / 100);
-    const light = clampUnit(args[2]!.endsWith('%') ? l : l / 100);
-    const chroma = (1 - Math.abs(2 * light - 1)) * sat;
-    const x = chroma * (1 - Math.abs((h % 2) - 1));
-    const m = light - chroma / 2;
-    const [r1, g1, b1] =
-      h < 1
-        ? [chroma, x, 0]
-        : h < 2
-          ? [x, chroma, 0]
-          : h < 3
-            ? [0, chroma, x]
-            : h < 4
-              ? [0, x, chroma]
-              : h < 5
-                ? [x, 0, chroma]
-                : [chroma, 0, x];
-    return [clampByte((r1 + m) * 255), clampByte((g1 + m) * 255), clampByte((b1 + m) * 255)];
-  }
-
-  if (fn === 'lch' && args.length >= 3) {
-    const L = parseChannel(args[0]!, 100);
-    const C = parseChannel(args[1]!, 150);
-    if (L === null || C === null) return null;
-    const hRad = (parseAngleDegrees(args[2]!) * Math.PI) / 180;
-    const labHex = cssColorToHex(`lab(${L} ${C * Math.cos(hRad)} ${C * Math.sin(hRad)})`);
-    return labHex ? hexToRgb(labHex) : null;
-  }
-
-  return null;
+  return clampUnit(isPercent ? numeric / 100 : numeric);
 }
 
 export function parseCssColorWithAlpha(value: string): { rgb: RgbColor; alpha: number } | null {
@@ -217,10 +131,6 @@ export function parseCssColorWithAlpha(value: string): { rgb: RgbColor; alpha: n
     return alpha === null ? null : { rgb, alpha };
   }
   return { rgb, alpha: 1 };
-}
-
-export function formatHexColor([r, g, b]: RgbColor): string {
-  return `#${[r, g, b].map((channel) => clampByte(channel).toString(16).padStart(2, '0')).join('')}`;
 }
 
 export function relativeLuminance([r, g, b]: RgbColor): number {
@@ -364,11 +274,17 @@ function clampLightHighlightStroke(
   return best;
 }
 
-export function computeHighlightSvgStyles(
+interface HighlightMetrics {
+  fill: RgbColor;
+  stroke: RgbColor;
+  fillOpacity: number;
+}
+
+function resolveHighlightMetrics(
   background: RgbColor,
   text: RgbColor,
   accent: RgbColor,
-): HighlightSvgStyles {
+): HighlightMetrics {
   const isLight = relativeLuminance(background) > 0.179;
   if (!isLight) {
     const stroke = clampRgbContrast(accent, background, 4.6);
@@ -390,14 +306,7 @@ export function computeHighlightSvgStyles(
         break;
       }
     }
-    return {
-      fill: formatHexColor(fill),
-      'fill-opacity': chosenOpacity.toFixed(2),
-      stroke: formatHexColor(stroke),
-      'stroke-opacity': '1',
-      'stroke-width': '1.5',
-      'mix-blend-mode': 'normal',
-    };
+    return { fill, stroke, fillOpacity: chosenOpacity };
   }
 
   const tintBackgrounds = buildLightTintedSurfaces(background);
@@ -450,14 +359,30 @@ export function computeHighlightSvgStyles(
       break;
     }
   }
+  return { fill, stroke, fillOpacity: chosenOpacity };
+}
+
+function formatHighlightSvgStyles({
+  fill,
+  stroke,
+  fillOpacity,
+}: HighlightMetrics): HighlightSvgStyles {
   return {
     fill: formatHexColor(fill),
-    'fill-opacity': chosenOpacity.toFixed(2),
+    'fill-opacity': fillOpacity.toFixed(2),
     stroke: formatHexColor(stroke),
     'stroke-opacity': '1',
     'stroke-width': '1.5',
     'mix-blend-mode': 'normal',
   };
+}
+
+export function computeHighlightSvgStyles(
+  background: RgbColor,
+  text: RgbColor,
+  accent: RgbColor,
+): HighlightSvgStyles {
+  return formatHighlightSvgStyles(resolveHighlightMetrics(background, text, accent));
 }
 
 export function clampRgbContrastAgainstSurfaces(
@@ -589,13 +514,9 @@ export function resolveReaderPalette(
     mode === 'light' ? '--color-primary-600' : '--color-primary-400',
     defaults.accent,
   );
-  const highlight = computeHighlightSvgStyles(background, initialText, rawAccent);
-  const highlightFill = parseCssColor(highlight.fill) ?? rawAccent;
-  const highlightPage = blendRgb(
-    highlightFill,
-    background,
-    Number.parseFloat(highlight['fill-opacity']),
-  );
+  const highlightMetrics = resolveHighlightMetrics(background, initialText, rawAccent);
+  const highlight = formatHighlightSvgStyles(highlightMetrics);
+  const highlightPage = blendRgb(highlightMetrics.fill, background, highlightMetrics.fillOpacity);
   const surfaces: RgbColor[] = [background, highlightPage];
   const darkCallout = mode === 'dark' ? resolveDarkCalloutTint(background) : null;
   if (darkCallout) {
