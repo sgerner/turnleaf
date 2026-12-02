@@ -9,8 +9,10 @@ export interface SqliteTestConnectionState {
   databasePath: string;
   database: DatabaseSync | null;
   isOpen: boolean;
+  failCloseWith?: Error | null;
   failTransactionAt?: number | null;
   failStatementMatching?: string | null;
+  onOpen?: (() => void | Promise<void>) | null;
   onTransactionTask?: ((index: number) => void | Promise<void>) | null;
 }
 
@@ -34,13 +36,22 @@ export function createSqliteTestAdapter(target: DatabaseSync | SqliteTestConnect
 
   return {
     async open(): Promise<void> {
+      await state.onOpen?.();
       if (!state.database) state.database = new DatabaseSync(state.databasePath);
       state.isOpen = true;
     },
     async close(): Promise<void> {
+      if (state.failCloseWith) {
+        const error = state.failCloseWith;
+        state.failCloseWith = null;
+        throw error;
+      }
       if (state.database) state.database.close();
       state.database = null;
       state.isOpen = false;
+    },
+    async isDBOpen(): Promise<{ result: boolean }> {
+      return { result: state.isOpen };
     },
     async getVersion(): Promise<{ version: number }> {
       const row = state.database?.prepare('PRAGMA user_version').get() as

@@ -1,6 +1,6 @@
 // @vitest-environment node
 
-import { mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -15,8 +15,13 @@ const native = vi.hoisted(() => ({
   databasePath: '',
   database: null as DatabaseSync | null,
   isOpen: false,
+  platform: undefined as 'ios' | 'android' | undefined,
+  failCloseWith: null as Error | null,
+  failDeleteDatabaseWith: null as Error | null,
+  failUnlinkSuffix: null as string | null,
   failTransactionAt: null as number | null,
   failStatementMatching: null as string | null,
+  onOpen: null as (() => void | Promise<void>) | null,
   onTransactionTask: null as ((index: number) => void | Promise<void>) | null,
   createAdapter: null as (() => unknown) | null,
 }));
@@ -24,18 +29,66 @@ const native = vi.hoisted(() => ({
 vi.mock('@capacitor/core', () => ({
   Capacitor: {
     isNativePlatform: () => true,
+    getPlatform: () => native.platform,
+  },
+  registerPlugin: () => ({
+    deleteDatabaseFiles: async () => {
+      for (const suffix of ['', '-wal', '-shm', '-journal']) {
+        if (native.failUnlinkSuffix === suffix) {
+          throw new Error(`ANDROID_UNLINK_ERR:${suffix}`);
+        }
+        rmSync(`${native.databasePath}${suffix}`, { force: true });
+      }
+    },
+  }),
+}));
+
+vi.mock('@capacitor/filesystem', () => ({
+  Directory: { Data: 'DATA' },
+  Filesystem: {
+    deleteFile: async ({ path }: { path: string }) => {
+      const match = /^turnleafSQLite\.db(.*)$/.exec(path);
+      const suffix = match?.[1] ?? '';
+      if (native.failUnlinkSuffix === suffix) {
+        throw new Error(`IOS_UNLINK_ERR:${suffix}`);
+      }
+      const target = `${native.databasePath}${suffix}`;
+      if (!existsSync(target)) {
+        throw { code: 'OS-PLUG-FILE-0008' };
+      }
+      rmSync(target, { force: true });
+    },
   },
 }));
 
 vi.mock('@capacitor-community/sqlite', () => ({
   CapacitorSQLite: {
-    deleteDatabase: async () => {
+    closeConnection: async () => {
+      if (native.failCloseWith) {
+        const error = native.failCloseWith;
+        native.failCloseWith = null;
+        throw error;
+      }
       if (native.database) native.database.close();
       native.database = null;
       native.isOpen = false;
+    },
+    isDBOpen: async () => ({ result: native.isOpen }),
+    isConnection: async () => ({ result: native.isOpen }),
+    deleteDatabase: async () => {
+      if (native.failDeleteDatabaseWith) {
+        const error = native.failDeleteDatabaseWith;
+        native.failDeleteDatabaseWith = null;
+        throw error;
+      }
+      if (native.isOpen) {
+        throw new Error('deleteDatabase called before handle was closed');
+      }
       rmSync(native.databasePath, { force: true });
-      rmSync(`${native.databasePath}-wal`, { force: true });
-      rmSync(`${native.databasePath}-shm`, { force: true });
+      if (native.platform !== 'ios') {
+        rmSync(`${native.databasePath}-wal`, { force: true });
+        rmSync(`${native.databasePath}-shm`, { force: true });
+      }
     },
   },
   SQLiteConnection: class {
@@ -87,8 +140,13 @@ describe('native progress transactions against SQLite', () => {
     native.databasePath = join(directory, 'turnleaf.sqlite');
     native.database = null;
     native.isOpen = false;
+    native.platform = undefined;
+    native.failCloseWith = null;
+    native.failDeleteDatabaseWith = null;
+    native.failUnlinkSuffix = null;
     native.failTransactionAt = null;
     native.failStatementMatching = null;
+    native.onOpen = null;
     native.onTransactionTask = null;
   });
 
@@ -96,9 +154,15 @@ describe('native progress transactions against SQLite', () => {
     if (native.database) native.database.close();
     native.database = null;
     native.isOpen = false;
+    native.platform = undefined;
+    native.failCloseWith = null;
+    native.failDeleteDatabaseWith = null;
+    native.failUnlinkSuffix = null;
     native.failTransactionAt = null;
     native.failStatementMatching = null;
+    native.onOpen = null;
     native.onTransactionTask = null;
+    vi.unstubAllGlobals();
     rmSync(directory, { recursive: true, force: true });
   });
 
@@ -1602,4 +1666,254 @@ describe('native progress transactions against SQLite', () => {
       }
     },
   );
+
+  it('commits rotated server_config, durable staleCredentialRefs, and replaced-server cleanup atomically in SQLite and rolls back on failure', async () => {
+    const database = await importDatabase();
+    await seedDatabase(database);
+    await database.setPreferences(
+      new Map([
+        ['uiTheme', 'eink'],
+        [`readerBookmarks:${book.id}`, '[{"cfi":"epubcfi(/6/2)"}]'],
+      ]),
+    );
+
+    const rotatedServer = {
+      ...server,
+      id: 'server_rotated',
+      baseUrl: 'https://replacement.example',
+      credentialRef: 'cred-rotated',
+      lastConnectedAt: '2026-09-02T00:00:00.000Z',
+    };
+
+    // Inject mid-transaction failure while persisting staleCredentialRefs / deleting replaced server
+    native.failTransactionAt = 2;
+    await expect(
+      database.saveServer(rotatedServer, {
+        staleCredentialRefs: [server.credentialRef],
+        replaceServerId: server.id,
+      }),
+    ).rejects.toThrow('injected transaction failure at 2');
+
+    // Entire rotation rolled back: original server, queued progress, books, and preferences remain intact
+    expect(await database.getServer()).toEqual(server);
+    expect((await database.getBooks(server.id)).length).toBe(1);
+    expect((await database.getPendingSync(server.id)).length).toBe(1);
+    const rolledBackPrefs = await database.getPreferences([
+      'staleCredentialRefs',
+      `readerBookmarks:${book.id}`,
+    ]);
+    expect(rolledBackPrefs.has('staleCredentialRefs')).toBe(false);
+    expect(rolledBackPrefs.get(`readerBookmarks:${book.id}`)).toBe('[{"cfi":"epubcfi(/6/2)"}]');
+
+    // Commit succeeds atomically: old credentialRef is durably persisted at the exact saveServer commit
+    await database.saveServer(rotatedServer, {
+      staleCredentialRefs: [server.credentialRef, rotatedServer.credentialRef],
+      replaceServerId: server.id,
+    });
+
+    const reopened = await reopenDatabase(database);
+    expect(await reopened.getServer()).toEqual(rotatedServer);
+    expect(await reopened.getBooks(server.id)).toEqual([]);
+    expect(await reopened.getBooks(rotatedServer.id)).toEqual([]);
+    expect(await reopened.getPendingSync(server.id)).toEqual([]);
+    expect(await reopened.getReadingState(book.id)).toBeNull();
+    const committedPrefs = await reopened.getPreferences([
+      'uiTheme',
+      'staleCredentialRefs',
+      `readerBookmarks:${book.id}`,
+    ]);
+    expect(committedPrefs.get('uiTheme')).toBe('eink');
+    expect(committedPrefs.get('staleCredentialRefs')).toBe(JSON.stringify([server.credentialRef]));
+    expect(committedPrefs.has(`readerBookmarks:${book.id}`)).toBe(false);
+
+    // Persist pendingServerIdentityGate atomically in SQLite; rollback leaves gate unset on mid-transaction failure
+    native.failTransactionAt = 2;
+    await expect(
+      reopened.saveServer(
+        { ...rotatedServer, baseUrl: 'https://replacement.example/kavita' },
+        {
+          serverIdentityBinding: '{"serverId":"server_rotated","accountKey":"1:reader"}',
+          pendingIdentityGate: '{"serverId":"server_rotated","expectedAccountKey":"1:reader"}',
+        },
+      ),
+    ).rejects.toThrow('injected transaction failure at 2');
+    expect(await reopened.getServer()).toEqual(rotatedServer);
+    expect(
+      (await reopened.getPreferences(['pendingServerIdentityGate'])).has(
+        'pendingServerIdentityGate',
+      ),
+    ).toBe(false);
+
+    await reopened.saveServer(
+      { ...rotatedServer, baseUrl: 'https://replacement.example/kavita' },
+      {
+        serverIdentityBinding: '{"serverId":"server_rotated","accountKey":"1:reader"}',
+        pendingIdentityGate: '{"serverId":"server_rotated","expectedAccountKey":"1:reader"}',
+      },
+    );
+    const gatePrefs = await reopened.getPreferences([
+      'serverIdentityBinding',
+      'pendingServerIdentityGate',
+    ]);
+    expect(gatePrefs.get('serverIdentityBinding')).toBe(
+      '{"serverId":"server_rotated","accountKey":"1:reader"}',
+    );
+    expect(gatePrefs.get('pendingServerIdentityGate')).toBe(
+      '{"serverId":"server_rotated","expectedAccountKey":"1:reader"}',
+    );
+
+    await reopened.removeServer(rotatedServer.id);
+    expect(
+      (await reopened.getPreferences(['serverIdentityBinding', 'pendingServerIdentityGate'])).size,
+    ).toBe(0);
+    expect(native.database?.prepare('PRAGMA foreign_key_check').all() ?? []).toEqual([]);
+  });
+
+  it('enforces saveServer CAS against stale writers and fences resetLocalDatabase through nativeTransactionQueue and databaseEpoch', async () => {
+    const database = await importDatabase();
+    await seedDatabase(database);
+
+    const replacementServer = {
+      ...server,
+      id: 'server_next',
+      baseUrl: 'https://next.example.com',
+      credentialRef: 'cred-next',
+    };
+    await database.saveServer(replacementServer, {
+      replaceServerId: server.id,
+      expectedCurrentServerId: server.id,
+      expectedCurrentCredentialRef: server.credentialRef,
+    });
+    expect(await database.getServer()).toEqual(replacementServer);
+
+    // Stale refresh writer targeting the superseded server/credential must reject with ServerCasMismatchError
+    await expect(
+      database.saveServer(server, {
+        serverIdentityBinding: '{"serverId":"server","accountKey":"1:alice"}',
+        pendingIdentityGate: null,
+        expectedCurrentServerId: server.id,
+        expectedCurrentCredentialRef: server.credentialRef,
+      }),
+    ).rejects.toBeInstanceOf(database.ServerCasMismatchError);
+    expect(await database.getServer()).toEqual(replacementServer);
+
+    // Fence resetLocalDatabase against a queued native write holding an older connection epoch
+    let releaseBlockingTask!: () => void;
+    const enteredBlockingTask = new Promise<void>((resolve) => {
+      native.onTransactionTask = async (index) => {
+        if (index === 0) {
+          native.onTransactionTask = null;
+          resolve();
+          await new Promise<void>((done) => {
+            releaseBlockingTask = done;
+          });
+        }
+      };
+    });
+
+    const replacementBook = {
+      ...book,
+      id: `${replacementServer.id}:1:10`,
+      serverId: replacementServer.id,
+    };
+    const blockingReconcile = database.reconcileBooks(replacementServer.id, [replacementBook]);
+    await enteredBlockingTask;
+
+    // Queue a second write BEFORE resetLocalDatabase starts, plus resetLocalDatabase itself
+    const staleWriteAfterBlocking = database.setPreference('staleEpochPref', 'must-not-land');
+    const resetPromise = database.resetLocalDatabase();
+
+    releaseBlockingTask();
+    await blockingReconcile;
+    await resetPromise;
+
+    // Wait if staleWriteAfterBlocking ran before reset (in queue order) vs a write captured on old db handle after reset
+    await staleWriteAfterBlocking.catch(() => {});
+
+    // Fresh database opened after resetLocalDatabase is completely empty
+    expect(await database.getServer()).toBeNull();
+    expect(await database.getBooks(replacementServer.id)).toEqual([]);
+    expect((await database.getPreferences(['staleEpochPref'])).has('staleEpochPref')).toBe(false);
+  });
+
+  it('closes real SQLite handles before unlinking, preserves data on failed close, and purges orphaned WAL files after partial deletion on iOS and Android restarts', async () => {
+    const storage = new Map<string, string>();
+    vi.stubGlobal('window', {
+      localStorage: {
+        getItem: (key: string) => storage.get(key) ?? null,
+        setItem: (key: string, value: string) => void storage.set(key, value),
+        removeItem: (key: string) => void storage.delete(key),
+      },
+    });
+
+    // 1. Failed close preserves the live SQLite database and rows without unlinking files
+    native.platform = 'ios';
+    const database = await importDatabase();
+    await seedDatabase(database);
+    expect(existsSync(native.databasePath)).toBe(true);
+
+    native.failCloseWith = new Error('SQLITE_BUSY: active statement');
+    await expect(database.resetLocalDatabase()).rejects.toThrow('SQLITE_BUSY: active statement');
+    expect(native.isOpen).toBe(true);
+    expect(existsSync(native.databasePath)).toBe(true);
+
+    // Retry succeeds: closes handle first, deletes main DB, and unlinks iOS WAL/SHM sidecars
+    await database.resetLocalDatabase();
+    expect(existsSync(native.databasePath)).toBe(false);
+    expect(existsSync(`${native.databasePath}-wal`)).toBe(false);
+    expect(existsSync(`${native.databasePath}-shm`)).toBe(false);
+
+    // 2. Held open serialized with resetLocalDatabase and mid-reset write on real SQLite
+    let releaseHeldOpen!: () => void;
+    const enteredHeldOpen = new Promise<void>((resolve) => {
+      native.onOpen = async () => {
+        native.onOpen = null;
+        resolve();
+        await new Promise<void>((done) => {
+          releaseHeldOpen = done;
+        });
+      };
+    });
+    const preResetSeed = database.saveServer(server);
+    await enteredHeldOpen;
+    const concurrentReset = database.resetLocalDatabase();
+    const postResetPref = database.setPreference('survivedReset', 'yes');
+
+    releaseHeldOpen();
+    await expect(preResetSeed).rejects.toThrow('Local database connection was reset.');
+    await concurrentReset;
+    await postResetPref;
+
+    expect(await database.getServer()).toBeNull();
+    expect((await database.getPreferences(['survivedReset'])).get('survivedReset')).toBe('yes');
+
+    // 3. Partial deletion on iOS (main .sqlite unlinked, -wal unlink fails) followed by cold restart
+    await seedDatabase(database);
+    native.failDeleteDatabaseWith = new Error('No available connection');
+    native.failUnlinkSuffix = '-wal';
+    await expect(database.resetLocalDatabase()).rejects.toThrow('IOS_UNLINK_ERR:-wal');
+    expect(existsSync(native.databasePath)).toBe(false);
+    expect(storage.get('turnleaf_pending_db_reset_v1')).toBe('turnleaf');
+
+    native.failUnlinkSuffix = null;
+    const restartedIos = await importDatabase();
+    expect(await restartedIos.getServer()).toBeNull();
+    expect(await restartedIos.getBooks(server.id)).toEqual([]);
+    expect(storage.has('turnleaf_pending_db_reset_v1')).toBe(false);
+
+    // 4. Partial deletion on Android followed by cold restart
+    native.platform = 'android';
+    await seedDatabase(restartedIos);
+    native.failDeleteDatabaseWith = new Error('SQLiteDatabaseCorruptException');
+    native.failUnlinkSuffix = '-wal';
+    await expect(restartedIos.resetLocalDatabase()).rejects.toThrow('ANDROID_UNLINK_ERR:-wal');
+    expect(existsSync(native.databasePath)).toBe(false);
+    expect(storage.get('turnleaf_pending_db_reset_v1')).toBe('turnleaf');
+
+    native.failUnlinkSuffix = null;
+    const restartedAndroid = await importDatabase();
+    expect(await restartedAndroid.getServer()).toBeNull();
+    expect(await restartedAndroid.getBooks(server.id)).toEqual([]);
+    expect(storage.has('turnleaf_pending_db_reset_v1')).toBe(false);
+  });
 });

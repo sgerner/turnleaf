@@ -275,6 +275,42 @@ describe('native metadata transactions against SQLite', () => {
     expect([readBook(db, baseBook.id), readBook(db, unmatched.id)]).toEqual(before);
   });
 
+  it('persists and updates per-book coverKey in cover_path while preserving local download state', async () => {
+    const { db, adapter } = await setupDatabase();
+    const initial = {
+      ...baseBook,
+      coverKey: 's1-v10-c10.cvs--rev1',
+    };
+    await replaceBooksInTransaction(adapter, 'server', [initial], '2026-09-08T00:00:00.000Z');
+    expect(readBook(db, baseBook.id)).toMatchObject({
+      cover_path: 's1-v10-c10.cvs--rev1',
+      download_path: baseBook.downloadPath,
+      download_status: baseBook.downloadStatus,
+    });
+
+    await reconcileBooksInTransaction(
+      adapter,
+      'server',
+      [
+        {
+          ...initial,
+          coverKey: 's1-v10-c10.vs--rev2',
+          downloadPath: null,
+          downloadStatus: 'none',
+          fileSize: null,
+        },
+      ],
+      '2026-09-09T00:00:00.000Z',
+    );
+
+    expect(readBook(db, baseBook.id)).toMatchObject({
+      cover_path: 's1-v10-c10.vs--rev2',
+      download_path: baseBook.downloadPath,
+      download_status: baseBook.downloadStatus,
+      file_size: baseBook.fileSize,
+    });
+  });
+
   it('migrates local state atomically across chapter and series remaps (primary:42:100 -> primary:42:101 -> primary:43:102)', async () => {
     const { db, adapter } = await setupPrimaryDatabase();
     const updatedAt = '2026-09-08T12:00:00.000Z';

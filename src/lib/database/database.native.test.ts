@@ -15,6 +15,12 @@ const mocks = vi.hoisted(() => {
   const closeConnection = vi.fn<
     (options: { database: string; readonly: boolean }) => Promise<void>
   >(async () => undefined);
+  const pluginIsDBOpen = vi.fn<
+    (options: { database: string; readonly: boolean }) => Promise<{ result: boolean }>
+  >(async () => ({ result: false }));
+  const pluginIsConnection = vi.fn<
+    (options: { database: string; readonly: boolean }) => Promise<{ result: boolean }>
+  >(async () => ({ result: false }));
   const executeSet = vi.fn<(tasks: capSQLiteSet[]) => Promise<capSQLiteChanges>>(async () => ({
     changes: { changes: 0 },
   }));
@@ -25,10 +31,12 @@ const mocks = vi.hoisted(() => {
     ),
     executeSet,
     getVersion: vi.fn(async () => ({ version: databaseVersion })),
+    isDBOpen: vi.fn(async () => ({ result: false })),
     open: vi.fn(async () => undefined),
     query: vi.fn<
       (statement: string, values?: unknown[]) => Promise<{ values: Record<string, unknown>[] }>
     >(async () => ({ values: [] })),
+    rollbackTransaction: vi.fn(async () => undefined),
     run: vi.fn<
       (statement: string, values?: unknown[]) => Promise<{ changes: { changes: number } }>
     >(async () => ({ changes: { changes: 1 } })),
@@ -46,6 +54,8 @@ const mocks = vi.hoisted(() => {
     deleteFilesystemFile,
     executeSet,
     getPlatform: () => platform,
+    pluginIsConnection,
+    pluginIsDBOpen,
     reset() {
       databaseVersion = 8;
       platform = 'ios';
@@ -82,6 +92,8 @@ vi.mock('@capacitor-community/sqlite', () => ({
   CapacitorSQLite: {
     closeConnection: mocks.closeConnection,
     deleteDatabase: vi.fn(async () => undefined),
+    isConnection: mocks.pluginIsConnection,
+    isDBOpen: mocks.pluginIsDBOpen,
   },
   SQLiteConnection: class {
     constructor() {
@@ -393,6 +405,7 @@ it('queries single books by id and skips redundant server-scoped title sorting',
     title: book.title,
     author: 'Ursula K. Le Guin',
     series: 'Hainish Cycle',
+    cover_path: 's1-v10-c10.cvs--rev1',
     format: book.format,
     pages: book.pages,
     pages_read: 12,
@@ -410,6 +423,8 @@ it('queries single books by id and skips redundant server-scoped title sorting',
   const missingBook = await getBookById('missing', { includeDescription: false });
 
   expect(mocks.db.query.mock.calls[0]?.[0]).not.toContain('ORDER BY title');
+  expect(mocks.db.query.mock.calls[0]?.[0]).toContain('cover_path');
+  expect(mocks.db.query.mock.calls[1]?.[0]).toContain('cover_path');
   expect(mocks.db.query.mock.calls[0]).toEqual([
     expect.stringContaining('FROM books WHERE server_id = ?'),
     [book.serverId],
@@ -421,6 +436,7 @@ it('queries single books by id and skips redundant server-scoped title sorting',
   expect(allBooks).toEqual([singleBook]);
   expect(singleBook).toMatchObject({
     id: book.id,
+    coverKey: 's1-v10-c10.cvs--rev1',
     downloadPath: 'books/server-1-10.epub',
     pagesRead: 12,
     descriptionHtml: null,
@@ -655,7 +671,7 @@ it('purges server-scoped preferences and server_config atomically on native remo
 
   expect(mocks.executeSet).toHaveBeenCalledOnce();
   const [tasks] = mocks.executeSet.mock.calls[0] ?? [];
-  expect(tasks).toHaveLength(2);
+  expect(tasks).toHaveLength(3);
   expect(tasks?.[0]?.statement).toContain('DELETE FROM preferences');
   expect(tasks?.[0]?.values).toEqual([
     'libraryAuthor',
@@ -675,6 +691,313 @@ it('purges server-scoped preferences and server_config atomically on native remo
     statement: 'DELETE FROM server_config WHERE id=?',
     values: ['primary'],
   });
+  expect(tasks?.[2]).toEqual({
+    statement: 'DELETE FROM preferences WHERE key IN (?, ?)',
+    values: ['serverIdentityBinding', 'pendingServerIdentityGate'],
+  });
+});
+
+it('unlinks iOS WAL, SHM, and journal sidecars even when CapacitorSQLite.deleteDatabase succeeds', async () => {
+  const { resetLocalDatabase } = await import('./database');
+  mocks.setPlatform('ios');
+  mocks.deleteFilesystemFile.mockClear();
+
+  await resetLocalDatabase();
+
+  expect(mocks.deleteFilesystemFile.mock.calls.map(([arg]) => arg)).toEqual([
+    { path: 'turnleafSQLite.db-wal', directory: 'DATA' },
+    { path: 'turnleafSQLite.db-shm', directory: 'DATA' },
+    { path: 'turnleafSQLite.db-journal', directory: 'DATA' },
+  ]);
+});
+
+it('fences pre-reset held opens and writes and serializes mid-reset opens and writes behind resetLocalDatabase', async () => {
+  const store = new Map<string, string>();
+  vi.stubGlobal('window', {
+    localStorage: {
+      getItem: (key: string) => store.get(key) ?? null,
+      setItem: (key: string, value: string) => void store.set(key, value),
+      removeItem: (key: string) => void store.delete(key),
+    },
+  });
+  try {
+    const { CapacitorSQLite } = await import('@capacitor-community/sqlite');
+    const { BOOT_THEME_STORAGE_KEY } = await import('../themes/themes');
+    const { openDatabase, resetLocalDatabase, setPreference } = await import('./database');
+
+    await resetLocalDatabase();
+    mocks.reset();
+
+    // 1. Hold openDatabase after db.open() (during WAL pragma) while reset and mid-reset write arrive
+    const events: string[] = [];
+    let releaseWalPragma!: () => void;
+    const enteredWalPragma = new Promise<void>((resolve) => {
+      mocks.db.query.mockImplementationOnce(async (sql: string) => {
+        events.push(`stale:${sql}`);
+        resolve();
+        await new Promise<void>((done) => {
+          releaseWalPragma = done;
+        });
+        return { values: [{ journal_mode: 'wal' }] };
+      });
+    });
+    mocks.db.open.mockImplementation(async () => {
+      events.push('db.open');
+    });
+    mocks.db.close.mockImplementation(async () => {
+      events.push('db.close');
+    });
+    vi.mocked(CapacitorSQLite.deleteDatabase).mockImplementationOnce(async () => {
+      events.push('plugin.deleteDatabase');
+    });
+    mocks.db.run.mockImplementation(async (_sql: string, values?: unknown[]) => {
+      events.push(`db.run:${String(values?.[0])}=${String(values?.[1])}`);
+      return { changes: { changes: 1 } };
+    });
+
+    const preResetThemeWrite = setPreference('uiTheme', 'eink');
+    await enteredWalPragma;
+
+    const resetDuringOpen = resetLocalDatabase();
+    const midResetWrite = setPreference('afterReset', 'ok');
+    await Promise.resolve();
+    expect(events).toEqual(['db.open', 'stale:PRAGMA journal_mode = WAL;']);
+
+    releaseWalPragma();
+    await expect(preResetThemeWrite).rejects.toThrow('Local database connection was reset.');
+    await resetDuringOpen;
+    await midResetWrite;
+
+    expect(store.has(BOOT_THEME_STORAGE_KEY)).toBe(false);
+    expect(events).toEqual([
+      'db.open',
+      'stale:PRAGMA journal_mode = WAL;',
+      'db.close',
+      'plugin.deleteDatabase',
+      'db.open',
+      'db.run:afterReset=ok',
+    ]);
+
+    // 2. Hold an active native write on an established connection while reset and mid-reset open arrive
+    events.length = 0;
+    let releaseHeldWrite!: () => void;
+    const enteredHeldWrite = new Promise<void>((resolve) => {
+      mocks.db.run.mockImplementationOnce(async (_sql: string, values?: unknown[]) => {
+        events.push(`held-write:start:${String(values?.[0])}`);
+        resolve();
+        await new Promise<void>((done) => {
+          releaseHeldWrite = done;
+        });
+        events.push(`held-write:end:${String(values?.[0])}`);
+        return { changes: { changes: 1 } };
+      });
+    });
+    vi.mocked(CapacitorSQLite.deleteDatabase).mockImplementationOnce(async () => {
+      events.push('plugin.deleteDatabase');
+    });
+
+    const heldWrite = setPreference('uiTheme', 'sepia');
+    await enteredHeldWrite;
+    const queuedPreResetWrite = setPreference('staleQueued', 'drop');
+    const resetDuringWrite = resetLocalDatabase();
+    const midResetOpen = openDatabase();
+
+    await Promise.resolve();
+    expect(events).toEqual(['held-write:start:uiTheme']);
+
+    releaseHeldWrite();
+    await heldWrite;
+    await expect(queuedPreResetWrite).rejects.toThrow('Local database connection was reset.');
+    await resetDuringWrite;
+    await expect(midResetOpen).resolves.toBe(mocks.db);
+
+    expect(store.has(BOOT_THEME_STORAGE_KEY)).toBe(false);
+    expect(events).toEqual([
+      'held-write:start:uiTheme',
+      'held-write:end:uiTheme',
+      'db.close',
+      'plugin.deleteDatabase',
+      'db.open',
+    ]);
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
+it('requires verified native closure before unlinking, blocks overlapping opens, and retries after rollback or close recovery', async () => {
+  const { CapacitorSQLite } = await import('@capacitor-community/sqlite');
+  const { openDatabase, resetLocalDatabase } = await import('./database');
+
+  await resetLocalDatabase();
+  mocks.reset();
+  mocks.setPlatform('android');
+  await openDatabase();
+  vi.clearAllMocks();
+
+  // 1. Handle close failure prevents plugin deletion and file unlinking, and blocks overlapping openDatabase()
+  mocks.db.close
+    .mockRejectedValueOnce(new Error('SQLITE_BUSY: unfinalized statements'))
+    .mockRejectedValueOnce(new Error('SQLITE_BUSY: still held'));
+  await expect(resetLocalDatabase()).rejects.toThrow('SQLITE_BUSY: unfinalized statements');
+  expect(CapacitorSQLite.deleteDatabase).not.toHaveBeenCalled();
+  expect(mocks.deleteAndroidFiles).not.toHaveBeenCalled();
+
+  await expect(openDatabase()).rejects.toThrow('SQLITE_BUSY: still held');
+  expect(mocks.sqlite.createConnection).not.toHaveBeenCalled();
+  expect(mocks.db.open).not.toHaveBeenCalled();
+
+  // 2. Handle reporting still open after close() also blocks deletion
+  mocks.db.isDBOpen.mockResolvedValueOnce({ result: true });
+  await expect(resetLocalDatabase()).rejects.toThrow(
+    'Native SQLite handle remained open after close.',
+  );
+  expect(CapacitorSQLite.deleteDatabase).not.toHaveBeenCalled();
+  expect(mocks.deleteAndroidFiles).not.toHaveBeenCalled();
+
+  // 3. Android "still in transaction" rolls back and retries close(), but unverified plugin registry/open state still blocks fallback unlink
+  mocks.db.close
+    .mockRejectedValueOnce(new Error('Close: database turnleaf failed to close still in transaction'))
+    .mockResolvedValueOnce(undefined);
+  vi.mocked(CapacitorSQLite.deleteDatabase).mockRejectedValueOnce(
+    new Error('DeleteDB: SQLiteDatabaseCorruptException'),
+  );
+  mocks.pluginIsDBOpen.mockResolvedValueOnce({ result: true });
+
+  await expect(resetLocalDatabase()).rejects.toThrow('Native SQLite database turnleaf remained open.');
+  expect(mocks.db.rollbackTransaction).toHaveBeenCalledOnce();
+  expect(mocks.deleteAndroidFiles).not.toHaveBeenCalled();
+
+  // 4. Registered connection remaining in plugin dictionary also blocks fallback unlink
+  vi.mocked(CapacitorSQLite.deleteDatabase).mockRejectedValueOnce(
+    new Error('DeleteDB: SQLiteDatabaseCorruptException'),
+  );
+  mocks.pluginIsConnection.mockResolvedValueOnce({ result: true });
+  await expect(resetLocalDatabase()).rejects.toThrow(
+    'Native SQLite connection turnleaf remained registered.',
+  );
+  expect(mocks.deleteAndroidFiles).not.toHaveBeenCalled();
+
+  // 5. Once native closure is verified, fallback unlink and subsequent open succeed cleanly
+  vi.mocked(CapacitorSQLite.deleteDatabase).mockRejectedValueOnce(
+    new Error('No available connection for database turnleaf'),
+  );
+  await expect(resetLocalDatabase()).resolves.toBeUndefined();
+  expect(mocks.deleteAndroidFiles).toHaveBeenCalledExactlyOnceWith({ database: 'turnleaf' });
+  await expect(openDatabase()).resolves.toBe(mocks.db);
+});
+
+it('completes interrupted partial deletion on cold restart before opening SQLite on iOS and Android', async () => {
+  const store = new Map<string, string>();
+  vi.stubGlobal('window', {
+    localStorage: {
+      getItem: (key: string) => store.get(key) ?? null,
+      setItem: (key: string, value: string) => void store.set(key, value),
+      removeItem: (key: string) => void store.delete(key),
+    },
+  });
+  try {
+    // --- iOS partial deletion & cold restart ---
+    mocks.reset();
+    mocks.setPlatform('ios');
+    const { CapacitorSQLite } = await import('@capacitor-community/sqlite');
+    const iosDb = await import('./database');
+    await iosDb.openDatabase();
+    vi.clearAllMocks();
+
+    vi.mocked(CapacitorSQLite.deleteDatabase).mockRejectedValueOnce(
+      new Error('No available connection for database turnleaf'),
+    );
+    mocks.deleteFilesystemFile.mockImplementation(async ({ path }) => {
+      if (path === 'turnleafSQLite.db-wal') {
+        throw new Error('IOS_IO_ERR: could not unlink WAL');
+      }
+    });
+
+    await expect(iosDb.resetLocalDatabase()).rejects.toThrow('IOS_IO_ERR: could not unlink WAL');
+    expect(store.get('turnleaf_pending_db_reset_v1')).toBe('turnleaf');
+
+    // Simulate cold restart (fresh module state with durable localStorage marker intact)
+    vi.resetModules();
+    const restartedIosDb = await import('./database');
+
+    // While WAL unlink still fails, openDatabase() refuses to open the half-deleted DB
+    await expect(restartedIosDb.openDatabase()).rejects.toThrow('IOS_IO_ERR: could not unlink WAL');
+    expect(mocks.sqlite.createConnection).not.toHaveBeenCalled();
+    expect(mocks.db.open).not.toHaveBeenCalled();
+    expect(store.get('turnleaf_pending_db_reset_v1')).toBe('turnleaf');
+
+    // Once WAL unlink succeeds, openDatabase() purges all sidecars BEFORE createConnection/db.open
+    const iosRestartEvents: string[] = [];
+    mocks.closeConnection.mockImplementationOnce(async () => {
+      iosRestartEvents.push('plugin.closeConnection');
+    });
+    mocks.deleteFilesystemFile.mockImplementation(async ({ path }) => {
+      iosRestartEvents.push(`unlink:${path}`);
+    });
+    mocks.sqlite.createConnection.mockImplementationOnce(async () => {
+      iosRestartEvents.push('sqlite.createConnection');
+      return mocks.db;
+    });
+    mocks.db.open.mockImplementationOnce(async () => {
+      iosRestartEvents.push('db.open');
+    });
+
+    await expect(restartedIosDb.openDatabase()).resolves.toBe(mocks.db);
+    expect(store.has('turnleaf_pending_db_reset_v1')).toBe(false);
+    expect(iosRestartEvents).toEqual([
+      'plugin.closeConnection',
+      'unlink:turnleafSQLite.db',
+      'unlink:turnleafSQLite.db-wal',
+      'unlink:turnleafSQLite.db-shm',
+      'unlink:turnleafSQLite.db-journal',
+      'sqlite.createConnection',
+      'db.open',
+    ]);
+
+    // --- Android partial deletion & cold restart ---
+    vi.clearAllMocks();
+    mocks.setPlatform('android');
+    vi.mocked(CapacitorSQLite.deleteDatabase).mockRejectedValueOnce(
+      new Error('No available connection for database turnleaf'),
+    );
+    mocks.deleteAndroidFiles.mockRejectedValueOnce(
+      new Error('ANDROID_IO_ERR: could not unlink turnleafSQLite.db-wal'),
+    );
+
+    await expect(restartedIosDb.resetLocalDatabase()).rejects.toThrow(
+      'ANDROID_IO_ERR: could not unlink turnleafSQLite.db-wal',
+    );
+    expect(store.get('turnleaf_pending_db_reset_v1')).toBe('turnleaf');
+
+    vi.resetModules();
+    const restartedAndroidDb = await import('./database');
+    const androidRestartEvents: string[] = [];
+    mocks.closeConnection.mockImplementationOnce(async () => {
+      androidRestartEvents.push('plugin.closeConnection');
+    });
+    mocks.deleteAndroidFiles.mockImplementationOnce(async ({ database }) => {
+      androidRestartEvents.push(`android.unlink:${database}`);
+    });
+    mocks.sqlite.createConnection.mockImplementationOnce(async () => {
+      androidRestartEvents.push('sqlite.createConnection');
+      return mocks.db;
+    });
+    mocks.db.open.mockImplementationOnce(async () => {
+      androidRestartEvents.push('db.open');
+    });
+
+    await expect(restartedAndroidDb.openDatabase()).resolves.toBe(mocks.db);
+    expect(store.has('turnleaf_pending_db_reset_v1')).toBe(false);
+    expect(mocks.deleteFilesystemFile).not.toHaveBeenCalled();
+    expect(androidRestartEvents).toEqual([
+      'plugin.closeConnection',
+      'android.unlink:turnleaf',
+      'sqlite.createConnection',
+      'db.open',
+    ]);
+  } finally {
+    vi.unstubAllGlobals();
+  }
 });
 
 it('checks PRAGMA table_info before ALTER TABLE ADD COLUMN and skips pre-existing v8 columns when upgrading from v7', async () => {

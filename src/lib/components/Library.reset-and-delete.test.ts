@@ -2,6 +2,7 @@
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { flushSync, mount, unmount } from 'svelte';
+import type * as NativeDownloadModule from '../downloads/native-download';
 import type { LocalBookFile } from '../downloads/native-download';
 import type * as SessionModule from '../reader/session';
 import type * as ThemesModule from '../themes/themes';
@@ -77,19 +78,20 @@ const {
   verifyDownloadedEpubMock: vi.fn(),
 }));
 
-vi.mock('../downloads/native-download', () => ({
-  EPUB_DOWNLOAD_ENDPOINT: '/api/Download/chapter',
-  EpubTransferError: class EpubTransferError extends Error {},
-  bookDownloadPath: (bookId: string) => `books/${bookId.replaceAll(':', '-')}.epub`,
-  cacheCover: vi.fn(async () => 'cover'),
-  clearCoverCache: clearCoverCacheMock,
-  clearDownloadedBooks: clearDownloadedBooksMock,
-  cleanupInterruptedEpubDownloads: vi.fn(async () => {}),
-  deleteDownloadedEpub: deleteDownloadedEpubMock,
-  downloadEpub: downloadEpubMock,
-  listDownloadedEpubs: listDownloadedEpubsMock,
-  verifyDownloadedEpub: verifyDownloadedEpubMock,
-}));
+vi.mock('../downloads/native-download', async (importOriginal) => {
+  const actual = await importOriginal<typeof NativeDownloadModule>();
+  return {
+    ...actual,
+    cacheCover: vi.fn(async () => 'cover'),
+    clearCoverCache: clearCoverCacheMock,
+    clearDownloadedBooks: clearDownloadedBooksMock,
+    cleanupInterruptedEpubDownloads: vi.fn(async () => {}),
+    deleteDownloadedEpub: deleteDownloadedEpubMock,
+    downloadEpub: downloadEpubMock,
+    listDownloadedEpubs: listDownloadedEpubsMock,
+    verifyDownloadedEpub: verifyDownloadedEpubMock,
+  };
+});
 
 vi.mock('../native/credentials', () => ({
   saveApiKey: saveApiKeyMock,
@@ -210,7 +212,7 @@ async function mountLibrary(
       onModeChange: vi.fn(),
       onApiKeyChange: vi.fn(),
       onServerDeleted: options.onServerDeleted ?? vi.fn(),
-      onChangeServerAddress: vi.fn(),
+      onServerChange: vi.fn(),
     },
   });
   mountedInstances.push(instance);
