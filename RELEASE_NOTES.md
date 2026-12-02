@@ -3,6 +3,9 @@
 ## Unreleased
 
 - perf(library): suspend reader catalog state, restore scroll offset, and bound filter comboboxes
+- fix: preserve passage drafts and recover SQLite connections safely
+- feat: add incremental search match stepping, page highlights, and progressive result streaming
+- fix(reader): retry resize-aborted displays and guard sheet navigation
 - fix: normalize light publisher surfaces and clamp contrast
 - fix: anchor virtualized library rows and synchronize window updates
 - Guard destructive reading actions with confirmation dialogs
