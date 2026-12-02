@@ -16,84 +16,61 @@ function makeLocation(cfi: string, page = 3, total = 12): Location {
   } as Location;
 }
 
-const { mockBook, mockRendition, resetMocks } = vi.hoisted(() => {
-  let contentHooks: Array<(contents: Contents) => Promise<void> | void> = [];
-  const listeners = new Map<string, Array<(...args: unknown[]) => void>>();
-  let loadedContents: Array<{ document: Document }> = [];
+const createBookMock = vi.hoisted(() => vi.fn<(...args: unknown[]) => unknown>());
+vi.mock('epubjs', () => ({ default: (...args: unknown[]) => createBookMock(...args) }));
 
-  const rendition = {
-    hooks: {
-      content: {
-        register: vi.fn((hook: (contents: Contents) => Promise<void> | void) => {
-          contentHooks.push(hook);
-        }),
-      },
-    },
-    on: vi.fn((event: string, callback: (...args: unknown[]) => void) => {
-      const group = listeners.get(event) ?? [];
-      group.push(callback);
-      listeners.set(event, group);
-    }),
-    off: vi.fn((event: string, callback: (...args: unknown[]) => void) => {
-      const group = listeners.get(event) ?? [];
-      listeners.set(
-        event,
-        group.filter((entry) => entry !== callback),
-      );
-    }),
-    emit(event: string, ...args: unknown[]) {
-      for (const callback of listeners.get(event) ?? []) {
-        callback(...args);
-      }
-    },
-    async runContentHooks(contents: Contents) {
-      for (const hook of contentHooks) {
-        await hook(contents);
-      }
-    },
-    setContents(next: Array<{ document: Document }>) {
-      loadedContents = next;
-    },
-    started: Promise.resolve(),
-    themes: { register: vi.fn(), select: vi.fn() },
-    annotations: { highlight: vi.fn(), remove: vi.fn() },
-    getContents: vi.fn(() => loadedContents),
-    display: vi.fn(async (_target?: string) => {}),
-    next: vi.fn(async () => {}),
-    prev: vi.fn(async () => {}),
-    resize: vi.fn(),
-    destroy: vi.fn(),
-  };
+import { createMockEpubHarness, stubResizeObserver } from './fixtures/session-test-helpers';
+import { ReaderSession } from './session';
 
-  const book = {
-    renderTo: vi.fn(() => rendition),
-    destroy: vi.fn(),
-    spine: {
-      each: vi.fn((visit: (section: { href: string; index: number }) => void) => {
-        visit({ href: 'chapter-1.xhtml', index: 0 });
-        visit({ href: 'chapter-2.xhtml', index: 1 });
-      }),
-    },
-    navigation: { toc: [] },
-  };
+let contentHooks: Array<(contents: Contents) => Promise<void> | void> = [];
+const listeners = new Map<string, Array<(...args: unknown[]) => void>>();
 
-  return {
-    mockBook: book,
-    mockRendition: rendition,
-    resetMocks() {
-      contentHooks = [];
-      listeners.clear();
-      loadedContents = [];
-      rendition.display.mockReset();
-      rendition.display.mockImplementation(async () => {});
-      rendition.resize.mockReset();
-    },
-  };
+const { rendition: baseMockRendition, reset: resetBaseHarness } = createMockEpubHarness({
+  createBook: createBookMock,
+  spine: {
+    sections: [
+      { href: 'chapter-1.xhtml', index: 0 },
+      { href: 'chapter-2.xhtml', index: 1 },
+    ],
+  },
 });
 
-vi.mock('epubjs', () => ({ default: vi.fn(() => mockBook) }));
+const mockRendition = Object.assign(baseMockRendition, {
+  emit(event: string, ...args: unknown[]) {
+    for (const callback of listeners.get(event) ?? []) {
+      callback(...args);
+    }
+  },
+  async runContentHooks(contents: Contents) {
+    for (const hook of contentHooks) {
+      await hook(contents);
+    }
+  },
+});
 
-import { ReaderSession } from './session';
+function resetMocks(): void {
+  resetBaseHarness();
+  contentHooks = [];
+  listeners.clear();
+  mockRendition.hooks.content.register.mockImplementation(
+    (hook: (contents: Contents) => Promise<void> | void) => {
+      contentHooks.push(hook);
+    },
+  );
+  mockRendition.on.mockImplementation((event: string, callback: (...args: unknown[]) => void) => {
+    const group = listeners.get(event) ?? [];
+    group.push(callback);
+    listeners.set(event, group);
+  });
+  mockRendition.off.mockImplementation((event: string, callback: (...args: unknown[]) => void) => {
+    const group = listeners.get(event) ?? [];
+    listeners.set(
+      event,
+      group.filter((entry) => entry !== callback),
+    );
+  });
+}
+resetMocks();
 
 const mountedFrames: HTMLIFrameElement[] = [];
 
@@ -131,7 +108,7 @@ describe('ReaderSession theme CSS replacement, palette caching, and resize inter
     vi.restoreAllMocks();
   });
 
-  it('keeps #epubjs-inserted-css-turnleaf at 10 rules in place and caches getComputedStyle across 30 appearance updates', async () => {
+  it('keeps #epubjs-inserted-css-turnleaf at 16 rules in place and caches getComputedStyle across 30 appearance updates', async () => {
     const chapterDoc = createChapterDocument();
     mockRendition.setContents([{ document: chapterDoc }]);
     const onLocation = vi.fn();
@@ -163,7 +140,7 @@ describe('ReaderSession theme CSS replacement, palette caching, and resize inter
     const styles = chapterDoc.querySelectorAll<HTMLStyleElement>('#epubjs-inserted-css-turnleaf');
     expect(styles).toHaveLength(1);
     const styleEl = styles[0]!;
-    expect(styleEl.sheet?.cssRules).toHaveLength(10);
+    expect(styleEl.sheet?.cssRules).toHaveLength(16);
     expect(styleEl.textContent).toContain('font-size: 24px !important;');
     expect(styleEl.textContent).toContain('background: transparent !important;');
     expect(styleEl.textContent).toContain('0 0 0 2px #faf8f5 !important');
@@ -205,7 +182,7 @@ describe('ReaderSession theme CSS replacement, palette caching, and resize inter
     const darkStyle = firstChapter.getElementById(
       'epubjs-inserted-css-turnleaf',
     ) as HTMLStyleElement | null;
-    expect(darkStyle?.sheet?.cssRules).toHaveLength(12);
+    expect(darkStyle?.sheet?.cssRules).toHaveLength(18);
     expect(darkStyle?.textContent).toContain('0 0 0 2px #18181b !important');
 
     // Switching back to light mode reuses the cached light palette
@@ -222,7 +199,7 @@ describe('ReaderSession theme CSS replacement, palette caching, and resize inter
       '0 0 0 2px #eff1f5 !important',
     );
 
-    // Newly opened chapters receive the current 10 light-mode rules in harden
+    // Newly opened chapters receive the current 16 light-mode rules in harden
     const secondChapter = createChapterDocument();
     await mockRendition.runContentHooks({
       document: secondChapter,
@@ -231,7 +208,7 @@ describe('ReaderSession theme CSS replacement, palette caching, and resize inter
     const secondStyle = secondChapter.getElementById(
       'epubjs-inserted-css-turnleaf',
     ) as HTMLStyleElement | null;
-    expect(secondStyle?.sheet?.cssRules).toHaveLength(10);
+    expect(secondStyle?.sheet?.cssRules).toHaveLength(16);
     expect(secondStyle?.textContent).toContain('0 0 0 2px #eff1f5 !important');
 
     session.destroy();
@@ -291,7 +268,7 @@ describe('ReaderSession theme CSS replacement, palette caching, and resize inter
     const styleEl = chapterDoc.getElementById(
       'epubjs-inserted-css-turnleaf',
     ) as HTMLStyleElement | null;
-    expect(styleEl?.sheet?.cssRules).toHaveLength(10);
+    expect(styleEl?.sheet?.cssRules).toHaveLength(16);
     expect(styleOf('body-copy').fontSize).toBe('24px');
     expect(styleOf('body-copy').textAlign).toBe('justify');
     expect(styleOf('body-copy').marginBottom).toBe('24px');
@@ -311,7 +288,7 @@ describe('ReaderSession theme CSS replacement, palette caching, and resize inter
     });
 
     expect(mockRendition.display).toHaveBeenCalledExactlyOnceWith(savedCfi);
-    expect(styleEl?.sheet?.cssRules).toHaveLength(11);
+    expect(styleEl?.sheet?.cssRules).toHaveLength(17);
     expect(styleOf('body-copy').textAlign).toBe('justify');
     expect(styleOf('body-copy').marginBottom).toBe('24px');
     expect(styleOf('scene-break').textAlign).toBe('justify');
@@ -330,7 +307,7 @@ describe('ReaderSession theme CSS replacement, palette caching, and resize inter
     });
 
     expect(mockRendition.display).toHaveBeenCalledExactlyOnceWith(savedCfi);
-    expect(styleEl?.sheet?.cssRules).toHaveLength(10);
+    expect(styleEl?.sheet?.cssRules).toHaveLength(16);
     expect(styleOf('body-copy').fontSize).toBe('20px');
     expect(styleOf('body-copy').textAlign).toBe('justify');
     expect(styleOf('body-copy').marginBottom).toBe('10px');
@@ -354,15 +331,7 @@ describe('ReaderSession theme CSS replacement, palette caching, and resize inter
   });
 
   it('aborts a display that is in flight during a resize and checks the final CFI', async () => {
-    const resizeCallbacks: ResizeObserverCallback[] = [];
-    class TestResizeObserver {
-      constructor(callback: ResizeObserverCallback) {
-        resizeCallbacks.push(callback);
-      }
-      observe(): void {}
-      disconnect(): void {}
-    }
-    vi.stubGlobal('ResizeObserver', TestResizeObserver);
+    const resizeObserver = stubResizeObserver();
 
     const chapterDoc = createChapterDocument();
     mockRendition.setContents([{ document: chapterDoc }]);
@@ -398,10 +367,7 @@ describe('ReaderSession theme CSS replacement, palette caching, and resize inter
     const navigationResultPromise = session.displayCfi('epubcfi(/6/4!/4/2/12:0)');
     expect(mockRendition.display).toHaveBeenCalledExactlyOnceWith('epubcfi(/6/4!/4/2/12:0)');
 
-    resizeCallbacks[0]?.(
-      [{ contentRect: { width: 480, height: 720 } } as ResizeObserverEntry],
-      {} as ResizeObserver,
-    );
+    resizeObserver.trigger(480, 720);
 
     await expect(navigationResultPromise).resolves.toBe(false);
     await vi.waitFor(() => {
@@ -441,10 +407,7 @@ describe('ReaderSession theme CSS replacement, palette caching, and resize inter
     session.applyAppearance({ ...defaultAppearance, fontSize: 24 });
     expect(mockRendition.display).toHaveBeenCalledExactlyOnceWith(resizedAfterNavAbortCfi);
 
-    resizeCallbacks[0]?.(
-      [{ contentRect: { width: 520, height: 760 } } as ResizeObserverEntry],
-      {} as ResizeObserver,
-    );
+    resizeObserver.trigger(520, 760);
 
     await vi.waitFor(() => {
       expect(onLocation).toHaveBeenCalledTimes(1);
