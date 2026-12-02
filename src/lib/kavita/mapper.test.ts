@@ -5,6 +5,7 @@ import {
   bookCoverKey,
   computeCoverKey,
   coverSlotKey,
+  hasCompleteSeriesSummary,
   mapSeriesToBooks,
   matchesSeriesFingerprint,
   mergeBooksBatch,
@@ -889,6 +890,28 @@ it('detects series summary changes across pages, pagesRead, latestReadDate, last
   expect(withLocalBooks.seriesToFetch).toEqual([]);
   expect(withLocalBooks.unchangedSeriesIds).toEqual(new Set([baseline.id]));
   expect(withLocalBooks.allLocalSeriesUnchanged).toBe(true);
+
+  expect(hasCompleteSeriesSummary(baseline)).toBe(true);
+  const missingCreated: KavitaSeries = { ...baseline, created: '' };
+  expect(hasCompleteSeriesSummary(missingCreated)).toBe(false);
+  expect(
+    matchesSeriesFingerprint(
+      toSeriesFingerprint(missingCreated),
+      toSeriesFingerprint(missingCreated),
+    ),
+  ).toBe(false);
+  const missingPagesRead: KavitaSeries = {
+    id: baseline.id,
+    name: 'Foundation',
+    libraryId: baseline.libraryId,
+    format: 3,
+    pages: baseline.pages,
+    created: baseline.created,
+    latestReadDate: baseline.latestReadDate,
+    coverImage: 'cover.png',
+  };
+  expect(hasCompleteSeriesSummary(missingPagesRead)).toBe(false);
+  expect(hasCompleteSeriesSummary({ ...baseline, format: -1 })).toBe(false);
 });
 
 it('merges progressive book batches by book ID without duplicating entries', () => {

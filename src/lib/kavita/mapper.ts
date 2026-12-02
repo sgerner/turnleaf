@@ -41,6 +41,10 @@ function seriesCoverToken(series: KavitaSeries): string {
   return hashCoverRevision(parts.join('\u001f'));
 }
 
+export function hasCompleteSeriesSummary(series: KavitaSeries): boolean {
+  return series.format === 3 && series.pagesRead !== undefined && series.created !== '';
+}
+
 export function toSeriesFingerprint(series: KavitaSeries): SeriesFingerprint {
   const coverToken = seriesCoverToken(series);
   return {
@@ -59,6 +63,9 @@ export function toSeriesFingerprint(series: KavitaSeries): SeriesFingerprint {
 
 export function matchesSeriesFingerprint(a: SeriesFingerprint, b: SeriesFingerprint): boolean {
   return (
+    a.format === 3 &&
+    a.pagesRead !== null &&
+    a.created !== '' &&
     a.seriesId === b.seriesId &&
     a.libraryId === b.libraryId &&
     a.name === b.name &&
