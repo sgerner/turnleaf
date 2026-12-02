@@ -239,6 +239,13 @@ vi.mock('../downloads/native-download', () => {
     EPUB_DOWNLOAD_ENDPOINT: '/api/Download/chapter',
     EpubTransferError,
     bookDownloadPath: (bookId: string) => `books/${bookId.replaceAll(':', '-')}.epub`,
+    isServerBookDownloadPath: (path: string, serverId: string) =>
+      path.startsWith(`books/${serverId.replaceAll(':', '-')}-`),
+    resolveCoverCacheKey: (target: unknown) => ({
+      fileName: `${String(target)}.img`,
+      slotPrefix: null,
+      seriesId: 0,
+    }),
     listDownloadedEpubs: vi.fn(async () => null),
     clearDownloadedBooks: vi.fn(async () => {}),
     downloadEpub: mocks.downloadEpub,
@@ -271,6 +278,9 @@ vi.mock('../kavita/client', () => {
     }
     coverUrl(seriesId: number): string {
       return `${this.baseUrl}/api/Series/cover-image?seriesId=${seriesId}`;
+    }
+    coverUrls(target: unknown): string[] {
+      return [`${this.baseUrl}/api/Image/chapter-cover?chapterId=${String(target)}`];
     }
     getBookSeries(signal?: AbortSignal) {
       return mocks.getBookSeries(signal);
@@ -442,7 +452,9 @@ function buttonByText(label: string, root: ParentNode = document): HTMLButtonEle
   return (buttons.find((btn) => btn.textContent?.trim() === label) as HTMLButtonElement) ?? null;
 }
 
-async function mountLibrary(props: { onChangeServerAddress?: () => void } = {}) {
+async function mountLibrary(
+  props: { onServerChange?: (server: ServerConfig, apiKey: string) => void } = {},
+) {
   host = document.createElement('div');
   host.className = 'app-stage';
   document.body.appendChild(host);
@@ -456,8 +468,8 @@ async function mountLibrary(props: { onChangeServerAddress?: () => void } = {}) 
       onThemeChange: vi.fn(),
       onModeChange: vi.fn(),
       onApiKeyChange: vi.fn(),
+      onServerChange: props.onServerChange ?? vi.fn(),
       onServerDeleted: vi.fn(),
-      onChangeServerAddress: props.onChangeServerAddress ?? vi.fn(),
     },
   });
   await vi.waitFor(() => {
@@ -548,8 +560,8 @@ describe('Library download banners, cancellation, and offline guards', () => {
         }),
     );
 
-    const onChangeServerAddress = vi.fn();
-    await mountLibrary({ onChangeServerAddress });
+    const onServerChange = vi.fn();
+    await mountLibrary({ onServerChange });
 
     // Start stalled download of Alpha Book.
     const alphaOpen = document.querySelector<HTMLButtonElement>(

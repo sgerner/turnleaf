@@ -103,6 +103,8 @@ vi.mock('../downloads/native-download', () => ({
     connectionFailed = false;
   },
   bookDownloadPath: (bookId: string) => `books/${bookId.replaceAll(':', '-')}.epub`,
+  isServerBookDownloadPath: (path: string, serverId: string) =>
+    path.startsWith(`books/${serverId.replaceAll(':', '-')}-`),
   cacheCover: (...args: unknown[]) => mocks.cacheCover(...(args as [])),
   clearCoverCache: vi.fn(async () => undefined),
   clearDownloadedBooks: vi.fn(async () => undefined),
@@ -110,6 +112,11 @@ vi.mock('../downloads/native-download', () => ({
   deleteDownloadedEpub: (...args: unknown[]) => mocks.deleteDownloadedEpub(...(args as [])),
   downloadEpub: (...args: unknown[]) => mocks.downloadEpub(...(args as [])),
   listDownloadedEpubs: vi.fn(async () => null),
+  resolveCoverCacheKey: (target: unknown) => ({
+    fileName: `${String(target)}.img`,
+    slotPrefix: null,
+    seriesId: 0,
+  }),
   verifyDownloadedEpub: vi.fn(async () => ({ webViewUrl: 'blob:epub', size: 153_600 })),
 }));
 
@@ -132,6 +139,9 @@ vi.mock('../kavita/client', () => ({
     }
     coverUrl(seriesId: number): string {
       return `${this.baseUrl}/cover/${seriesId}`;
+    }
+    coverUrls(target: unknown): string[] {
+      return [`${this.baseUrl}/cover/${String(target)}`];
     }
     downloadUrl(chapterId: number): string {
       return `${this.baseUrl}/download/${chapterId}`;
@@ -327,8 +337,8 @@ describe('Library and Reader lineage UX', () => {
         onThemeChange: () => undefined,
         onModeChange: () => undefined,
         onApiKeyChange: () => undefined,
+        onServerChange: () => undefined,
         onServerDeleted: () => undefined,
-        onChangeServerAddress: () => undefined,
       },
     });
     await settle();
@@ -394,8 +404,8 @@ describe('Library and Reader lineage UX', () => {
         onThemeChange: () => undefined,
         onModeChange: () => undefined,
         onApiKeyChange: () => undefined,
+        onServerChange: () => undefined,
         onServerDeleted: () => undefined,
-        onChangeServerAddress: () => undefined,
       },
     });
     await settle();
@@ -492,8 +502,8 @@ describe('Library and Reader lineage UX', () => {
         onThemeChange: () => undefined,
         onModeChange: () => undefined,
         onApiKeyChange: () => undefined,
+        onServerChange: () => undefined,
         onServerDeleted: () => undefined,
-        onChangeServerAddress: () => undefined,
       },
     });
     await settle();
@@ -542,8 +552,8 @@ describe('Library and Reader lineage UX', () => {
         onThemeChange: () => undefined,
         onModeChange: () => undefined,
         onApiKeyChange: () => undefined,
+        onServerChange: () => undefined,
         onServerDeleted: () => undefined,
-        onChangeServerAddress: () => undefined,
       },
     });
     await settle();
@@ -588,8 +598,8 @@ describe('Library and Reader lineage UX', () => {
         onThemeChange: () => undefined,
         onModeChange: () => undefined,
         onApiKeyChange: () => undefined,
+        onServerChange: () => undefined,
         onServerDeleted: () => undefined,
-        onChangeServerAddress: () => undefined,
       },
     });
     await settle();
@@ -655,8 +665,8 @@ describe('Library and Reader lineage UX', () => {
         onThemeChange: () => undefined,
         onModeChange: () => undefined,
         onApiKeyChange: () => undefined,
+        onServerChange: () => undefined,
         onServerDeleted: () => undefined,
-        onChangeServerAddress: () => undefined,
       },
     });
     await settle();
@@ -715,8 +725,8 @@ describe('Library and Reader lineage UX', () => {
         onThemeChange: () => undefined,
         onModeChange: () => undefined,
         onApiKeyChange: () => undefined,
+        onServerChange: () => undefined,
         onServerDeleted: () => undefined,
-        onChangeServerAddress: () => undefined,
       },
     });
     await settle();
@@ -782,8 +792,8 @@ describe('Library and Reader lineage UX', () => {
         onThemeChange: () => undefined,
         onModeChange: () => undefined,
         onApiKeyChange: () => undefined,
+        onServerChange: () => undefined,
         onServerDeleted: () => undefined,
-        onChangeServerAddress: () => undefined,
       },
     });
     await vi.waitFor(() => expect(mocks.cacheCover).toHaveBeenCalledTimes(1));
@@ -841,8 +851,8 @@ describe('Library and Reader lineage UX', () => {
         onThemeChange: () => undefined,
         onModeChange: () => undefined,
         onApiKeyChange: () => undefined,
+        onServerChange: () => undefined,
         onServerDeleted: () => undefined,
-        onChangeServerAddress: () => undefined,
       },
     });
     await vi.waitFor(() => expect(mocks.cacheCover).toHaveBeenCalledTimes(1));

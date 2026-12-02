@@ -18,6 +18,9 @@ import {
   nativeHeader,
 } from '../kavita/redirects';
 import { EpubValidationError, validateEpubArchive } from './epub-validation';
+import { assertSafeBookFileId, isServerBookDownloadPath, isServerBookFileName } from './book-paths';
+
+export { isServerBookDownloadPath, isServerBookFileName };
 
 const BOOK_DIRECTORY = 'books';
 const PARTIAL_SUFFIX = '.partial';
@@ -29,6 +32,7 @@ let interruptedDownloadCleanup: Promise<void> | undefined;
 let transferAttemptCounter = 0;
 let pathOwnerCounter = 0;
 let clearedIntentWatermark = 0;
+const clearedServerWatermarks = new Map<string, number>();
 const latestIntentByPath = new Map<string, number>();
 const committedOwnerByPath = new Map<string, number>();
 const bookFileLocks = new Map<string, Promise<void>>();
@@ -234,9 +238,7 @@ async function readNativeRange(path: string, offset: number, length: number): Pr
 }
 
 function assertSafeBookId(bookId: string): void {
-  if (!bookId || bookId === '.' || bookId === '..' || /[\\/\0]/.test(bookId)) {
-    throw new Error('Invalid EPUB file name.');
-  }
+  assertSafeBookFileId(bookId);
 }
 
 function assertSafeBookPath(path: string): void {
@@ -495,7 +497,15 @@ export async function downloadEpub(
   pathOwnerCounter += 1;
   const ownerToken = pathOwnerCounter;
   latestIntentByPath.set(finalPath, ownerToken);
-  const isClearedIntent = () => ownerToken < clearedIntentWatermark;
+  const isClearedIntent = (): boolean => {
+    if (ownerToken < clearedIntentWatermark) return true;
+    for (const [clearedServerId, watermark] of clearedServerWatermarks) {
+      if (ownerToken < watermark && isServerBookDownloadPath(finalPath, clearedServerId)) {
+        return true;
+      }
+    }
+    return false;
+  };
   const isCurrentIntent = () =>
     !isClearedIntent() && latestIntentByPath.get(finalPath) === ownerToken;
   const throwIfCancelled = () => {
@@ -1570,26 +1580,94 @@ export async function cacheCover(
   return promise;
 }
 
-export async function clearDownloadedBooks(): Promise<void> {
+export interface ClearDownloadedBooksOptions {
+  serverId?: string;
+  trackedPaths?: readonly string[];
+}
+
+export async function clearDownloadedBooks(options?: ClearDownloadedBooksOptions): Promise<void> {
   if (!Capacitor.isNativePlatform()) return;
   while (activeBulkClear) {
     await activeBulkClear.catch(() => {});
   }
+  if (!options?.serverId) {
+    pathOwnerCounter += 1;
+    clearedIntentWatermark = pathOwnerCounter;
+    for (const path of new Set([...committedOwnerByPath.keys(), ...latestIntentByPath.keys()])) {
+      pathOwnerCounter += 1;
+      latestIntentByPath.set(path, pathOwnerCounter);
+    }
+    const clearOp = (async () => {
+      await waitForBookFileLocks();
+      committedOwnerByPath.clear();
+      try {
+        await rmdirDataDirectory(BOOK_DIRECTORY);
+      } catch (error) {
+        if ((error as { code?: unknown } | null)?.code === 'OS-PLUG-FILE-0008') return;
+        throw error;
+      }
+    })();
+    activeBulkClear = clearOp;
+    try {
+      await clearOp;
+    } finally {
+      if (activeBulkClear === clearOp) {
+        activeBulkClear = null;
+      }
+    }
+    return;
+  }
+
+  const targetServerId = options.serverId;
+  const namespacePrefix = targetServerId.replaceAll(':', '-');
+  assertSafeBookId(namespacePrefix);
   pathOwnerCounter += 1;
-  clearedIntentWatermark = pathOwnerCounter;
+  clearedServerWatermarks.set(targetServerId, pathOwnerCounter);
   for (const path of new Set([...committedOwnerByPath.keys(), ...latestIntentByPath.keys()])) {
+    if (!isServerBookDownloadPath(path, targetServerId)) continue;
     pathOwnerCounter += 1;
     latestIntentByPath.set(path, pathOwnerCounter);
   }
   const clearOp = (async () => {
     await waitForBookFileLocks();
-    committedOwnerByPath.clear();
-    try {
-      await rmdirDataDirectory(BOOK_DIRECTORY);
-    } catch (error) {
-      if ((error as { code?: unknown } | null)?.code === 'OS-PLUG-FILE-0008') return;
-      throw error;
+    for (const path of committedOwnerByPath.keys()) {
+      if (isServerBookDownloadPath(path, targetServerId)) {
+        committedOwnerByPath.delete(path);
+      }
     }
+    const targets = new Set<string>();
+    for (const trackedPath of options.trackedPaths ?? []) {
+      if (!isServerBookDownloadPath(trackedPath, targetServerId)) continue;
+      try {
+        assertSafeBookPath(trackedPath);
+        targets.add(trackedPath);
+      } catch {
+        // Ignore invalid or empty paths; directory scan still catches namespace files.
+      }
+    }
+
+    try {
+      const { files } = await readdirDataDirectory(BOOK_DIRECTORY);
+      for (const file of files) {
+        if (file.type !== 'file' || !isServerBookFileName(file.name, targetServerId)) continue;
+        targets.add(`${BOOK_DIRECTORY}/${file.name}`);
+      }
+    } catch (error) {
+      if ((error as { code?: unknown } | null)?.code !== 'OS-PLUG-FILE-0008') {
+        throw error;
+      }
+    }
+
+    let firstError: unknown = null;
+    for (const path of targets) {
+      try {
+        await deleteDataFile(path);
+      } catch (error) {
+        if ((error as { code?: unknown } | null)?.code === 'OS-PLUG-FILE-0008') continue;
+        firstError ??= error;
+      }
+    }
+    if (firstError !== null) throw firstError;
   })();
   activeBulkClear = clearOp;
   try {
@@ -1601,14 +1679,26 @@ export async function clearDownloadedBooks(): Promise<void> {
   }
 }
 
-export async function clearCoverCache(): Promise<void> {
+export async function clearCoverCache(serverId?: string): Promise<void> {
+  const namespace = serverId === undefined ? null : safeCoverNamespace(serverId);
+  const directory = namespace ? `covers/${namespace}` : 'covers';
+  const isTarget = (path: string): boolean =>
+    path === directory || path.startsWith(`${directory}/`);
+  const isSlotTarget = (key: string): boolean => key.startsWith(`${directory}/`);
+
   if (!Capacitor.isNativePlatform()) {
-    coverSlots.clear();
+    for (const key of coverSlots.keys()) {
+      if (!namespace || isSlotTarget(key)) coverSlots.delete(key);
+    }
     return;
   }
-  for (const queued of pendingCoverTransfers) {
+
+  for (const queued of [...pendingCoverTransfers]) {
+    if (!isTarget(queued.path)) continue;
     queued.aborted = true;
     queued.closing = true;
+    const queuedIndex = pendingCoverTransfers.indexOf(queued);
+    if (queuedIndex >= 0) pendingCoverTransfers.splice(queuedIndex, 1);
     if (coverTransfers.get(queued.path) === queued) coverTransfers.delete(queued.path);
     for (const sub of queued.subscribers) {
       sub.cleanup?.();
@@ -1616,19 +1706,29 @@ export async function clearCoverCache(): Promise<void> {
     }
     queued.subscribers.clear();
   }
-  pendingCoverTransfers.length = 0;
-  for (const activeEntry of coverTransfers.values()) {
-    activeEntry.aborted = true;
+
+  const activeEntries = (): CoverTransferEntry[] =>
+    [...coverTransfers.values()].filter((entry) => isTarget(entry.path));
+  for (const activeEntry of activeEntries()) activeEntry.aborted = true;
+
+  const pendingSlots = (): CoverSlotState[] =>
+    [...coverSlots.entries()]
+      .filter(([key, slot]) => isSlotTarget(key) && slot.pendingCommits > 0)
+      .map(([, slot]) => slot);
+  while (activeEntries().length > 0 || pendingSlots().length > 0) {
+    const work = activeEntries().flatMap((entry) => (entry.work ? [entry.work] : []));
+    const slots = pendingSlots().map((slot) => slot.tail);
+    if (work.length === 0 && slots.length === 0) break;
+    await Promise.allSettled([...work, ...slots]);
   }
-  while (
-    activeCoverTransfers.size > 0 ||
-    [...coverSlots.values()].some((slot) => slot.pendingCommits > 0)
-  ) {
-    await Promise.allSettled([
-      ...activeCoverTransfers,
-      ...[...coverSlots.values()].map((slot) => slot.tail),
-    ]);
+
+  for (const key of coverSlots.keys()) {
+    if (!namespace || isSlotTarget(key)) coverSlots.delete(key);
   }
-  coverSlots.clear();
-  await rmdirDataDirectory('covers').catch(() => {});
+  try {
+    await rmdirDataDirectory(directory);
+  } catch (error) {
+    if ((error as { code?: unknown } | null)?.code === 'OS-PLUG-FILE-0008') return;
+    if (namespace !== null) throw error;
+  }
 }
