@@ -7,7 +7,7 @@ import {
 } from '../database/database';
 import { KavitaError, type KavitaClient } from '../kavita/client';
 import type { KavitaProgress } from '../kavita/types';
-import { EMPTY_DATE } from '../kavita/validation';
+import { EMPTY_DATE, normalizeKavitaUtcTimestamp } from '../kavita/validation';
 import {
   clearUnconfirmedUploads,
   deleteUnconfirmedUpload,
@@ -50,8 +50,7 @@ function isEmptyRemoteDate(value: string | undefined): boolean {
 }
 
 function validRemoteTimestamp(value: string | undefined): string | null {
-  if (!value || isEmptyRemoteDate(value)) return null;
-  return Number.isNaN(Date.parse(value)) ? null : value;
+  return normalizeKavitaUtcTimestamp(value);
 }
 
 function resolveReconciledServerTimestamp(
