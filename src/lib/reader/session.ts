@@ -9,6 +9,7 @@ import {
   type ReaderSearchResult,
 } from './search';
 import { parseKavitaXPath, resolveContentXPath, toKavitaXPath } from './kavita-xpath';
+import { createPageMappingController, type EpubMappingManagerLike } from './page-mapping';
 import {
   createSpineHrefLookup,
   matchSpineHref,
@@ -226,6 +227,7 @@ interface EpubHighlightView {
   section?: { index?: number };
   element?: HTMLElement;
   iframe?: HTMLIFrameElement;
+  document?: Document | null;
   contents?: EpubRuntimeContents;
   on?: (event: string, listener: () => void) => void;
   off?: (event: string, listener: () => void) => void;
@@ -321,11 +323,11 @@ interface ExpandableRendition {
       }
     | undefined;
   manager?:
-    | {
+    | (EpubMappingManagerLike & {
         rendered?: boolean | undefined;
         clear?: ((...args: unknown[]) => unknown) | undefined;
         createView?: ((...args: unknown[]) => ExpandableView) | undefined;
-      }
+      })
     | undefined;
   views?: (() => RenditionViewCollection | null | undefined) | undefined;
 }
@@ -3654,6 +3656,7 @@ export class ReaderSession {
   });
   private readonly contentReadiness = new WeakMap<Contents, ContentReadiness>();
   private readonly expandedManagers = new WeakSet<object>();
+  private readonly pageMapping = createPageMappingController();
   private readonly pendingViewWaits = new Set<() => void>();
   private resizeRevision = 0;
   private activeInitialDisplay = false;
@@ -4329,6 +4332,7 @@ export class ReaderSession {
       this.disposeHighlightView(view);
     };
     this.resizedListener = () => {
+      this.installPageMapping(this.rendition);
       this.resizeRevision += 1;
       this.cancelPendingSelections();
       this.cleanupDetachedContents();
@@ -4978,6 +4982,7 @@ export class ReaderSession {
       }
       return;
     }
+    this.installPageMapping(rendition);
     this.syncVisibleColumnLinks();
     const cfi = this.current?.start.cfi ?? rendition.location?.start.cfi ?? null;
     if (!cfi || this.userNavigationPending) {
@@ -5047,6 +5052,7 @@ export class ReaderSession {
     }
     this.resizingViews.clear();
     this.pendingSelectionCancels.clear();
+    this.pageMapping.dispose();
     this.rendition?.destroy();
     this.resizeObserver?.disconnect();
     this.resizeObserver = null;
@@ -5446,6 +5452,10 @@ export class ReaderSession {
       this.activeViews.delete(view);
       if (state.contents) this.cleanupContents(state.contents);
     }
+    if (view.document) this.pageMapping.disconnectDocument(view.document);
+    if (view.iframe?.contentDocument) {
+      this.pageMapping.disconnectDocument(view.iframe.contentDocument);
+    }
     if (view.contents) this.cleanupContents(view.contents as unknown as Contents);
   }
 
@@ -5835,7 +5845,16 @@ export class ReaderSession {
     return created;
   }
 
+  private installPageMapping(rendition: Rendition | null): void {
+    if (!rendition || this.destroyed) return;
+    const manager = (rendition as unknown as ExpandableRendition).manager;
+    if (manager && typeof manager === 'object') {
+      this.pageMapping.installOnManager(manager);
+    }
+  }
+
   private installViewExpansion(rendition: Rendition): void {
+    this.installPageMapping(rendition);
     const manager = (rendition as unknown as ExpandableRendition).manager;
     if (!manager || typeof manager.createView !== 'function') return;
     if (this.expandedManagers.has(manager)) return;
@@ -6325,6 +6344,7 @@ export class ReaderSession {
 
   private cleanupContents(contents: Contents): void {
     this.unloadedContents.add(contents);
+    this.pageMapping.disconnectDocument(contents.document);
     this.contentReadiness.get(contents)?.resolve();
     this.contentReadiness.delete(contents);
     const cleanups = this.contentCleanups.get(contents);
@@ -6712,7 +6732,9 @@ export class ReaderSession {
     this.resizeRevision += 1;
     this.displayOperationCount += 1;
     try {
+      this.installPageMapping(rendition);
       rendition.resize(width, height);
+      this.installPageMapping(rendition);
     } finally {
       const container = this.bindEpubContainer();
       if (container) this.lockedScrollLeft = container.scrollLeft;

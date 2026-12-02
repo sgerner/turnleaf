@@ -3290,4 +3290,226 @@ describe('ReaderSession', () => {
       host.remove();
     }
   });
+
+  it('patches manager.mapping across started, resize, axis, and appearance updates and disconnects observers on unload and destroy', async () => {
+    const disconnectSpies: Array<ReturnType<typeof vi.fn<() => void>>> = [];
+    const NativeMutationObserver = window.MutationObserver;
+    class TrackedMutationObserver {
+      private readonly inner: MutationObserver;
+      readonly disconnectSpy = vi.fn<() => void>();
+
+      constructor(callback: MutationCallback) {
+        this.inner = new NativeMutationObserver(callback);
+        disconnectSpies.push(this.disconnectSpy);
+      }
+
+      observe(target: Node, options?: MutationObserverInit): void {
+        this.inner.observe(target, options);
+      }
+
+      disconnect(): void {
+        this.disconnectSpy();
+        this.inner.disconnect();
+      }
+
+      takeRecords(): MutationRecord[] {
+        return this.inner.takeRecords();
+      }
+    }
+    vi.stubGlobal('MutationObserver', TrackedMutationObserver);
+
+    const originalRectDescriptor = Object.getOwnPropertyDescriptor(
+      Range.prototype,
+      'getBoundingClientRect',
+    );
+    let rangeRectCalls = 0;
+    Object.defineProperty(Range.prototype, 'getBoundingClientRect', {
+      configurable: true,
+      writable: true,
+      value: function mockRangeRect(this: Range): DOMRect {
+        rangeRectCalls += 1;
+        const parent =
+          this.startContainer.nodeType === Node.TEXT_NODE
+            ? (this.startContainer as Text).parentElement
+            : (this.startContainer as Element);
+        const col = Math.floor(Number(parent?.getAttribute('data-idx') ?? '0') / 4);
+        const fullLen = Math.max(1, this.startContainer.textContent?.length ?? 1);
+        const startRatio = this.startOffset / fullLen;
+        const endRatio = Math.max(startRatio, this.endOffset / fullLen);
+        const left = col * 300 + 16 + 260 * startRatio;
+        const right = col * 300 + 16 + 260 * endRatio;
+        return new DOMRect(left, 20, Math.max(1, right - left), 20);
+      },
+    });
+
+    const createMockMapping = (axis: 'horizontal' | 'vertical' = 'horizontal') => {
+      const linearPageSpy = vi.fn(
+        (_contents: unknown, cfiBase: string, _start: number, _end: number) => ({
+          start: `linear:${cfiBase}:start`,
+          end: `linear:${cfiBase}:end`,
+        }),
+      );
+      const findTextStartRange = vi.fn((node: Node) => {
+        const doc = node.ownerDocument ?? document;
+        const r = doc.createRange();
+        r.selectNodeContents(node);
+        r.collapse(true);
+        return r;
+      });
+      const findTextEndRange = vi.fn((node: Node) => {
+        const doc = node.ownerDocument ?? document;
+        const r = doc.createRange();
+        r.selectNodeContents(node);
+        r.collapse(false);
+        return r;
+      });
+      const rangePairToCfiPair = vi.fn((cfiBase: string, pair: { start: Range; end: Range }) => {
+        const startIdx =
+          pair.start.startContainer.parentElement?.getAttribute('data-idx') ?? 'body';
+        const endIdx = pair.end.endContainer.parentElement?.getAttribute('data-idx') ?? 'body';
+        return {
+          start: `epubcfi(${cfiBase}!/4/${startIdx}:0)`,
+          end: `epubcfi(${cfiBase}!/4/${endIdx}:1)`,
+        };
+      });
+      return {
+        mapping: {
+          layout: { columnWidth: 300, pageWidth: 300, width: 300, height: 400 },
+          horizontal: axis === 'horizontal',
+          direction: 'ltr',
+          page: linearPageSpy,
+          findTextStartRange,
+          findTextEndRange,
+          rangePairToCfiPair,
+        },
+        linearPageSpy,
+      };
+    };
+
+    const buildChapterDoc = (title: string, count: number): Document => {
+      const doc = document.implementation.createHTMLDocument(title);
+      for (let i = 0; i < count; i += 1) {
+        const p = doc.createElement('p');
+        p.setAttribute('data-idx', String(i));
+        p.textContent = `Paragraph ${i} text`;
+        doc.body.append(p);
+      }
+      return doc;
+    };
+
+    try {
+      let resolveStarted!: () => void;
+      mockRendition.started = new Promise<void>((resolve) => {
+        resolveStarted = resolve;
+      });
+
+      const initial = createMockMapping('horizontal');
+      const manager: {
+        rendered: boolean;
+        mapping: ReturnType<typeof createMockMapping>['mapping'];
+        setLayout: () => ReturnType<typeof createMockMapping>;
+        updateAxis: () => ReturnType<typeof createMockMapping>;
+      } = {
+        rendered: true,
+        mapping: initial.mapping,
+        setLayout() {
+          const replacement = createMockMapping('horizontal');
+          this.mapping = replacement.mapping;
+          return replacement;
+        },
+        updateAxis() {
+          const replacement = createMockMapping('vertical');
+          this.mapping = replacement.mapping;
+          return replacement;
+        },
+      };
+
+      const viewport = document.createElement('div');
+      vi.spyOn(viewport, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 300, 400));
+
+      // Simulate Rendition.start() attaching manager before resolving `rendition.started`
+      const session = new ReaderSession('book.epub');
+      const openPromise = session.open(
+        viewport,
+        null,
+        null,
+        null,
+        defaultAppearance,
+        vi.fn(),
+        vi.fn(),
+      );
+      (mockRendition as unknown as { manager?: typeof manager }).manager = manager;
+      resolveStarted();
+      await openPromise;
+
+      const doc1 = buildChapterDoc('chapter-1', 400);
+      const doc2 = buildChapterDoc('chapter-2', 400);
+      const contents1 = { document: doc1, window } as unknown as Contents;
+      const contents2 = { document: doc2, window } as unknown as Contents;
+
+      // 1. Initial mapping after `rendition.started` uses patched binary-search `page`
+      rangeRectCalls = 0;
+      const firstResult = manager.mapping.page(contents1, '/6/2', 90 * 300, 91 * 300);
+      expect(initial.linearPageSpy).not.toHaveBeenCalled();
+      expect(firstResult).toEqual({
+        start: 'epubcfi(/6/2!/4/360:0)',
+        end: 'epubcfi(/6/2!/4/363:1)',
+      });
+      expect(rangeRectCalls).toBeLessThan(35);
+      expect(disconnectSpies).toHaveLength(1);
+      expect(disconnectSpies[0]).not.toHaveBeenCalled();
+
+      // 2. Resize replacing `manager.mapping` via `setLayout()` re-patches automatically
+      let resizedReplacement!: ReturnType<typeof createMockMapping>;
+      mockRendition.resize.mockImplementationOnce(() => {
+        resizedReplacement = manager.setLayout();
+      });
+      (
+        session as unknown as { performViewportResize: (width: number, height: number) => void }
+      ).performViewportResize(360, 480);
+      expect(resizedReplacement.mapping).toBe(manager.mapping);
+      const afterResize = manager.mapping.page(contents2, '/6/4', 80 * 300, 81 * 300);
+      expect(resizedReplacement.linearPageSpy).not.toHaveBeenCalled();
+      expect(afterResize).toEqual({
+        start: 'epubcfi(/6/4!/4/320:0)',
+        end: 'epubcfi(/6/4!/4/323:1)',
+      });
+      expect(disconnectSpies).toHaveLength(2);
+
+      // 3. Axis update + appearance reflow replacing `manager.mapping` stay patched
+      const axisReplacement = manager.updateAxis();
+      expect(axisReplacement.mapping.page).not.toBe(axisReplacement.linearPageSpy);
+      mockRendition.display.mockImplementationOnce(async () => {
+        manager.setLayout();
+      });
+      const relocated = getRenditionListener('relocated');
+      relocated(location('epubcfi(/6/4!/4/320:0)'));
+      session.applyAppearance({ ...defaultAppearance, fontSize: 22 });
+      const afterAppearance = manager.mapping.page(contents2, '/6/4', 80 * 300, 81 * 300);
+      expect(afterAppearance).toEqual({
+        start: 'epubcfi(/6/4!/4/320:0)',
+        end: 'epubcfi(/6/4!/4/323:1)',
+      });
+
+      // 4. Unloading section 1 disconnects its MutationObserver while keeping section 2 active
+      const unloadedHook = mockRendition.hooks.unloaded.register.mock.calls[0]?.[0] as
+        ((view: { contents?: Contents }) => void) | undefined;
+      expect(unloadedHook).toBeTypeOf('function');
+      unloadedHook?.({ contents: contents1 });
+      expect(disconnectSpies[0]).toHaveBeenCalledOnce();
+      expect(disconnectSpies[1]).not.toHaveBeenCalled();
+
+      // 5. Destroying the session disconnects all remaining observers
+      session.destroy();
+      expect(disconnectSpies[1]).toHaveBeenCalledOnce();
+    } finally {
+      mockRendition.started = Promise.resolve();
+      delete (mockRendition as { manager?: unknown }).manager;
+      if (originalRectDescriptor) {
+        Object.defineProperty(Range.prototype, 'getBoundingClientRect', originalRectDescriptor);
+      } else {
+        Reflect.deleteProperty(Range.prototype, 'getBoundingClientRect');
+      }
+    }
+  });
 });
