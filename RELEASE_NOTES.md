@@ -6,6 +6,9 @@
 - fix: require durable sync upload intents and receipts before local confirmation
 - fix: route manual Reader sync through generation-bound syncWork
 - Abort stalled progress flushes, recover unconfirmed uploads, and replay deferred sync retries
+- fix: report failed EPUB startup and reopen verified downloads on retry
+- perf: store library catalog books in raw state and update progress immutably
+- fix(reader): bound visible passage discovery to active viewport
 - feat: bound single-column EPUB reading width on wide screens
 - feat: track the active EPUB chapter and focus it when opening Contents
 - fix: round reader page margins and cover delayed cutout inset reflows
