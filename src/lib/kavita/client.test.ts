@@ -4,6 +4,8 @@ import { beforeEach, expect, it, vi } from 'vitest';
 import { CapacitorHttp } from '@capacitor/core';
 import { Network } from '@capacitor/network';
 import { KavitaClient } from './client';
+import { redirectTarget } from './redirects';
+import { readHealthVersion } from './validation';
 import { clearDiagnostics, exportDiagnostics } from '../diagnostics/log';
 
 const capacitorRuntime = vi.hoisted(() => ({ native: false, connected: true }));
@@ -685,6 +687,130 @@ it('falls back cleanly when /api/Health returns non-JSON on browser and native t
   expect(exportDiagnostics({ appVersion: 'test', platform: 'android' })).toContain('Events: 0');
 });
 
+it('reads string health versions and returns null for nullish, array, or non-string /api/Health payloads', async () => {
+  expect(readHealthVersion({ version: '0.8.3' })).toBe('0.8.3');
+  for (const invalid of [
+    null,
+    undefined,
+    '0.8.3',
+    ['0.8.3'],
+    {},
+    { version: null },
+    { version: undefined },
+    { version: 8 },
+    { version: ['0.8.3'] },
+  ]) {
+    expect(readHealthVersion(invalid)).toBeNull();
+  }
+
+  const libraries = [{ id: 1, name: 'Books', type: 2 }];
+  const client = new KavitaClient('https://books.example.com', 'abc123');
+  for (const healthPayload of [null, ['0.8.3'], {}, { version: null }, { version: 42 }]) {
+    vi.mocked(fetch)
+      .mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        headers: { get: () => null },
+        json: async () => libraries,
+      } as unknown as Response)
+      .mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        headers: { get: () => null },
+        json: async () => healthPayload,
+      } as unknown as Response);
+
+    await expect(client.testConnection()).resolves.toEqual({
+      version: null,
+      bookLibraries: libraries,
+    });
+  }
+});
+
+it('rejects malformed redirect base or destination URLs and protocol changes in redirectTarget', () => {
+  expect(() =>
+    redirectTarget(302, '/api/Series/v2', 'not-a-valid-url', 'https://books.example.com', 'GET'),
+  ).toThrow(
+    expect.objectContaining({
+      kind: 'server',
+      status: 302,
+      message: 'Kavita returned an invalid redirect address.',
+    }),
+  );
+
+  expect(() =>
+    redirectTarget(
+      307,
+      'http://[::1',
+      'https://books.example.com/api/Series/v2',
+      'https://books.example.com',
+      'POST',
+    ),
+  ).toThrow(
+    expect.objectContaining({
+      kind: 'server',
+      status: 307,
+      message: 'Kavita returned an invalid redirect address.',
+    }),
+  );
+
+  expect(() =>
+    redirectTarget(
+      301,
+      'https://books.example.com/api/Series/v2',
+      'http://books.example.com/api/Series/v2',
+      'http://books.example.com',
+      'GET',
+    ),
+  ).toThrow(
+    expect.objectContaining({
+      kind: 'server',
+      status: 301,
+      message:
+        'Kavita redirected from HTTP to HTTPS. Update the saved address to its final HTTPS address.',
+    }),
+  );
+});
+
+it('aborts native requests before dispatch and across Network and CapacitorHttp awaits', async () => {
+  capacitorRuntime.native = true;
+  const client = new KavitaClient('https://books.example.com', 'abc123');
+
+  const preAborted = new AbortController();
+  preAborted.abort();
+  await expect(client.getSeriesDetail(4, preAborted.signal)).rejects.toMatchObject({
+    name: 'AbortError',
+  });
+  expect(Network.getStatus).not.toHaveBeenCalled();
+  expect(CapacitorHttp.request).not.toHaveBeenCalled();
+
+  const duringNetwork = new AbortController();
+  vi.mocked(Network.getStatus).mockImplementationOnce(async () => {
+    duringNetwork.abort();
+    return { connected: true, connectionType: 'wifi' };
+  });
+  await expect(client.getSeriesDetail(4, duringNetwork.signal)).rejects.toMatchObject({
+    name: 'AbortError',
+  });
+  expect(CapacitorHttp.request).not.toHaveBeenCalled();
+
+  const duringHttp = new AbortController();
+  vi.mocked(CapacitorHttp.request).mockImplementationOnce(async () => {
+    duringHttp.abort();
+    return {
+      status: 302,
+      headers: { Location: '/api/Series/series-detail/?seriesId=4' },
+      url: '',
+      data: '',
+    };
+  });
+  await expect(client.getSeriesDetail(4, duringHttp.signal)).rejects.toMatchObject({
+    name: 'AbortError',
+  });
+  expect(CapacitorHttp.request).toHaveBeenCalledTimes(1);
+  expect(exportDiagnostics({ appVersion: 'test', platform: 'android' })).toContain('Events: 0');
+});
+
 it('distinguishes browser request timeouts from caller aborts and clears timers', async () => {
   vi.useFakeTimers();
   try {
@@ -921,6 +1047,42 @@ it('rejects duplicate EPUB IDs within a single page before reconciliation', asyn
   await expect(new KavitaClient('http://books.example', 'key').getBookSeries()).rejects.toThrow(
     'repeated series page',
   );
+});
+
+it('aborts active browser getCover requests immediately during fetch or body download', async () => {
+  const client = new KavitaClient('https://books.example.com', 'abc123');
+  const fetchSignals: AbortSignal[] = [];
+
+  vi.mocked(fetch).mockImplementationOnce(((_url, init) => {
+    if (init?.signal) fetchSignals.push(init.signal);
+    return new Promise<Response>(() => {});
+  }) as typeof fetch);
+
+  const fetchController = new AbortController();
+  const pendingFetch = client.getCover(10, fetchController.signal);
+  await vi.waitFor(() => {
+    expect(fetchSignals).toHaveLength(1);
+  });
+
+  fetchController.abort();
+  expect(fetchSignals[0]?.aborted).toBe(true);
+  await expect(pendingFetch).rejects.toMatchObject({ name: 'AbortError' });
+
+  vi.mocked(fetch).mockResolvedValueOnce({
+    ok: true,
+    status: 200,
+    headers: { get: () => null },
+    blob: () => new Promise<Blob>(() => {}),
+  } as unknown as Response);
+
+  const bodyController = new AbortController();
+  const pendingBody = client.getCover(11, bodyController.signal);
+  await vi.waitFor(() => {
+    expect(fetch).toHaveBeenCalledTimes(2);
+  });
+
+  bodyController.abort();
+  await expect(pendingBody).rejects.toMatchObject({ name: 'AbortError' });
 });
 
 function makeSeriesPage(pageNumber: number, count = 500): Record<string, unknown>[] {
@@ -1435,4 +1597,132 @@ it('continues trailing sequential fetches past short pages until advertised tota
   expect(series).toHaveLength(330);
   expect(series[0]?.id).toBe(1);
   expect(series[329]?.id).toBe(1530);
+});
+
+it('normalizes zoneless 7-tick progress timestamps and strips unread 0001-01-01 sentinels', async () => {
+  const fetchMock = vi
+    .fn()
+    .mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      headers: { get: () => null },
+      json: async () => ({
+        libraryId: 1,
+        seriesId: 2,
+        volumeId: 3,
+        chapterId: 7,
+        pageNum: 14,
+        bookScrollId: '//body/p[14]',
+        lastModifiedUtc: '2026-09-04T10:00:00.1234567',
+      }),
+    })
+    .mockResolvedValueOnce({
+      ok: false,
+      status: 502,
+      headers: { get: () => null },
+    })
+    .mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      headers: { get: () => null },
+      json: async () => ({
+        libraryId: 1,
+        seriesId: 2,
+        volumeId: 3,
+        chapterId: 8,
+        pageNum: 0,
+        bookScrollId: null,
+        lastModifiedUtc: '0001-01-01T00:00:00',
+      }),
+    })
+    .mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      headers: { get: () => null },
+      json: async () => ({
+        libraryId: 1,
+        seriesId: 2,
+        volumeId: 3,
+        chapterId: 10,
+        pageNum: 19,
+        bookScrollId: '//body/p[19]',
+        lastModifiedUtc: '2024-02-29T16:30:00+02:00',
+      }),
+    })
+    .mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      headers: { get: () => null },
+      json: async () => ({
+        libraryId: 1,
+        seriesId: 2,
+        volumeId: 3,
+        chapterId: 11,
+        pageNum: 22,
+        bookScrollId: '//body/p[22]',
+        lastModifiedUtc: '2026-02-30T10:00:00Z',
+      }),
+    })
+    .mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      headers: { get: () => null },
+      json: async () => ({
+        libraryId: 1,
+        seriesId: 2,
+        volumeId: 3,
+        chapterId: 9,
+        pageNum: 3,
+        lastModifiedUtc: 12345,
+      }),
+    });
+  vi.stubGlobal('fetch', fetchMock as unknown as typeof fetch);
+
+  const client = new KavitaClient('https://books.example.com', 'abc123');
+
+  await expect(client.getProgress(7)).resolves.toEqual({
+    libraryId: 1,
+    seriesId: 2,
+    volumeId: 3,
+    chapterId: 7,
+    pageNum: 14,
+    bookScrollId: '//body/p[14]',
+    lastModifiedUtc: '2026-09-04T10:00:00.123Z',
+  });
+
+  const unread = await client.getProgress(8);
+  expect(unread).toEqual({
+    libraryId: 1,
+    seriesId: 2,
+    volumeId: 3,
+    chapterId: 8,
+    pageNum: 0,
+    bookScrollId: null,
+  });
+  expect(unread.lastModifiedUtc).toBeUndefined();
+
+  await expect(client.getProgress(10)).resolves.toEqual({
+    libraryId: 1,
+    seriesId: 2,
+    volumeId: 3,
+    chapterId: 10,
+    pageNum: 19,
+    bookScrollId: '//body/p[19]',
+    lastModifiedUtc: '2024-02-29T14:30:00.000Z',
+  });
+
+  const invalidCalendar = await client.getProgress(11);
+  expect(invalidCalendar).toEqual({
+    libraryId: 1,
+    seriesId: 2,
+    volumeId: 3,
+    chapterId: 11,
+    pageNum: 22,
+    bookScrollId: '//body/p[22]',
+  });
+  expect(invalidCalendar.lastModifiedUtc).toBeUndefined();
+
+  await expect(client.getProgress(9)).rejects.toMatchObject({
+    kind: 'invalid-response',
+  });
 });

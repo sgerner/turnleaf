@@ -45,6 +45,49 @@ async function waitFor(label, check) {
   throw new Error(`Timed out waiting for ${label}.`, { cause: lastError });
 }
 
+export function isOutboundWebViewRequest(rawUrl, appOrigin = 'https://localhost') {
+  if (typeof rawUrl !== 'string' || !rawUrl) return false;
+  try {
+    const url = new URL(rawUrl);
+    if (url.protocol !== 'http:' && url.protocol !== 'https:') {
+      return false;
+    }
+    return url.origin !== appOrigin;
+  } catch {
+    return false;
+  }
+}
+
+export async function attachNetworkMonitor(cdp, { appOrigin = 'https://localhost' } = {}) {
+  const outboundRequests = [];
+  const unsubscribe = cdp.on('Network.requestWillBeSent', (params) => {
+    const url = params?.request?.url;
+    if (isOutboundWebViewRequest(url, appOrigin)) {
+      outboundRequests.push(url);
+    }
+  });
+  try {
+    await cdp.send('Network.enable');
+  } catch (error) {
+    unsubscribe();
+    throw error;
+  }
+  return {
+    outboundRequests,
+    clear() {
+      outboundRequests.length = 0;
+    },
+    assertNoOfflineRequests(context = 'offline reload') {
+      if (outboundRequests.length > 0) {
+        throw new Error(
+          `Turnleaf emitted outbound WebView requests during ${context}: ${outboundRequests.join(', ')}.`,
+        );
+      }
+    },
+    dispose: unsubscribe,
+  };
+}
+
 async function connectWebView() {
   const pid = await waitFor('app process', () => adb('shell', 'pidof', packageName));
   const port = await adb('forward', 'tcp:0', `localabstract:webview_devtools_remote_${pid}`);
@@ -59,13 +102,23 @@ async function connectWebView() {
     const socket = new WebSocket(endpoint);
     await once(socket, 'open', { signal: AbortSignal.timeout(5_000) });
     const cdp = createCdpClient(socket);
-    return {
-      evaluate: (expression) => cdp.evaluate(expression),
-      async close() {
-        cdp.close();
-        await adb('forward', '--remove', `tcp:${port}`);
-      },
-    };
+    try {
+      const network = await attachNetworkMonitor(cdp);
+      return {
+        evaluate: (expression) => cdp.evaluate(expression),
+        outboundRequests: network.outboundRequests,
+        clearOutboundRequests: () => network.clear(),
+        assertNoOfflineRequests: (context) => network.assertNoOfflineRequests(context),
+        async close() {
+          network.dispose();
+          cdp.close();
+          await adb('forward', '--remove', `tcp:${port}`);
+        },
+      };
+    } catch (error) {
+      cdp.close();
+      throw error;
+    }
   } catch (error) {
     await adb('forward', '--remove', `tcp:${port}`);
     throw error;
@@ -82,6 +135,8 @@ export async function startFixture({ crossOriginRedirects = false } = {}) {
   let coverRedirects = 0;
   let downloadRedirects = 0;
   let foreignAuthHeaders = 0;
+  let requestCount = 0;
+  let inFlightRequests = 0;
   let offline = false;
   let redirectCrossOrigin = crossOriginRedirects;
   const offlineRequests = [];
@@ -108,6 +163,16 @@ export async function startFixture({ crossOriginRedirects = false } = {}) {
       response.writeHead(503).end();
       return;
     }
+    requestCount += 1;
+    inFlightRequests += 1;
+    let settled = false;
+    const onDone = () => {
+      if (settled) return;
+      settled = true;
+      inFlightRequests -= 1;
+    };
+    response.once('finish', onDone);
+    response.once('close', onDone);
     if (request.headers['x-api-key'] !== key) {
       response.writeHead(401).end();
       return;
@@ -230,6 +295,12 @@ export async function startFixture({ crossOriginRedirects = false } = {}) {
     get foreignAuthHeaders() {
       return foreignAuthHeaders;
     },
+    get requestCount() {
+      return requestCount;
+    },
+    get inFlightRequests() {
+      return inFlightRequests;
+    },
     offlineRequests,
     notFoundPaths,
     foreignRequests,
@@ -349,7 +420,7 @@ async function run() {
       fill('#kavita-auth-key', ${JSON.stringify(key)});
     })()`);
     await waitFor('HTTP consent control', () => web.evaluate(click('input[type=checkbox]')));
-    await web.evaluate(click('button[type=submit]'));
+    await waitFor('submit onboarding', () => web.evaluate(click('button[type=submit]')));
 
     await waitFor('catalog book card', () =>
       web.evaluate("Boolean(document.querySelector('[data-book-open]'))"),
@@ -378,11 +449,23 @@ async function run() {
     if (fixture.downloads !== 1) throw new Error('Expected one EPUB transfer.');
 
     disabledNetwork = true;
-    await adb('shell', 'svc', 'wifi', 'disable');
     await adb('shell', 'svc', 'data', 'disable');
+    await adb('shell', 'svc', 'wifi', 'disable');
+    let previousRequestCount = -1;
     await waitFor('disconnected state', async () => {
       const status = await web.evaluate('Capacitor.Plugins.Network.getStatus()');
-      return status?.connected === false && status?.connectionType === 'none';
+      if (
+        status?.connected !== false ||
+        status?.connectionType !== 'none' ||
+        fixture.inFlightRequests > 0
+      ) {
+        previousRequestCount = -1;
+        return false;
+      }
+      const currentRequestCount = fixture.requestCount;
+      const settled = currentRequestCount === previousRequestCount;
+      previousRequestCount = currentRequestCount;
+      return settled;
     });
     fixture.setOffline(true);
     const uploadCount = fixture.uploads.length;
@@ -419,8 +502,18 @@ async function run() {
     );
     web = await connectWebView();
     await waitFor('rendered offline cover after restart', () => web.evaluate(renderedCover));
+    web.assertNoOfflineRequests('offline restart');
+    web.clearOutboundRequests();
+    await web.evaluate(
+      'window.__turnleafOfflineReloadMarker = true; window.location.reload(); true',
+    );
+    await waitFor('offline reload navigation', () =>
+      web.evaluate('window.__turnleafOfflineReloadMarker !== true'),
+    );
+    await waitFor('rendered offline cover after reload', () => web.evaluate(renderedCover));
     await waitFor('offline catalog book', () => web.evaluate(click('[data-book-open]')));
     await waitFor('offline passage restored after restart', () => web.evaluate(chapter(2)));
+    web.assertNoOfflineRequests('offline reload');
     if (fixture.offlineRequests.length > 0) {
       throw new Error(
         `Turnleaf sent authenticated requests offline (${offlineRequestsBeforeRestart} before restart): ${fixture.offlineRequests.join(', ')}.`,

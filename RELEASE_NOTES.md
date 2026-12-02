@@ -2,6 +2,27 @@
 
 ## Unreleased
 
+- fix: keep EPUB highlights aligned after reader appearance changes
+- fix: accept valid mimetype layouts and ZIP64 in EPUB validation
+- fix: bypass download queue for locally cached covers
+- fix: normalize Kavita UTC timestamps and filter sentinel dates
+- fix: gate Android release checks on connectivity and SemVer
+- fix: improve theme contrast and control boundaries
+- chore(deps): update Capacitor CLI tar to 8.0.4
+- fix: keep diagnostics disclosure target mounted when collapsed
+- fix: expose diagnostics disclosure state and scope startup alerts
+
+## 0.4.1
+
+- fix: gate APK update banner to online Android and persist dismissals
+- refactor: remove unreachable guards in Kavita module
+- test(android): cover CLI cert pin override precedence and CI step flags
+- ci(android): enforce release cert pin and upfront master check on tags
+- ci(android): support Build-Tools 37+ apksigner certificate output formats
+- ci(android): pin release signing certificate and verify APK manifest
+- ci: validate Capacitor manifests statically in verify and enforce clean Android sync
+- ci: add retarget-aware master CodeQL triggers and execution guards
+- ci: include manifest validator helpers in release provenance checkout
 - chore(deps): patch transitive npm audit advisories
 - fix: share generation-bound reader sync and gate recovery reachability on I/O
 - fix: serialize download ownership, handover probes, and offline sync retries
@@ -13,7 +34,6 @@
 - refactor: prune dead code in Android SDK preflight
 - ci: restrict iOS simulator slices and scope Swift caches
 - refactor: consolidate reader preference and bookmark helpers
-- chore(release): v0.4.0
 
 ## 0.4.0
 
