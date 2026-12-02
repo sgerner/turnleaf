@@ -2,8 +2,10 @@
 
 ## Unreleased
 
-- fix(kavita): fence connection switches, preserve indeterminate gates, and journal cleanup
 - Edit Kavita server addresses inline from Settings with OPDS URL paste support, retryable credential cleanup, and server-identity isolation.
+- fix: keep diagnostics disclosure target mounted when collapsed
+- fix: expose diagnostics disclosure state and scope startup alerts
+- chore(release): v0.4.1
 
 ## 0.4.1
 

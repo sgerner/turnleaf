@@ -84,10 +84,14 @@
   let invalidField = $state<InvalidConnectionField>(null);
   let showKey = $state(false);
   let diagnosticCount = $state(getDiagnosticCount());
+  let diagnosticsShown = $state(getDiagnosticCount() > 0);
 
   $effect(() =>
     subscribeDiagnostics((count) => {
       diagnosticCount = count;
+      if (count > 0) {
+        diagnosticsShown = true;
+      }
     }),
   );
 
@@ -131,25 +135,29 @@
     invalidField = null;
   }
 
-  async function ensureOnboardingTransport(signal?: AbortSignal): Promise<boolean> {
+  function ensureOnboardingTransport(signal?: AbortSignal): boolean | Promise<boolean> {
     if (signal?.aborted) return false;
     const browserOnline = typeof navigator === 'undefined' || navigator.onLine !== false;
     if (!Capacitor.isNativePlatform()) {
       return browserOnline;
     }
     if (!browserOnline) return false;
-    const status = await Network.getStatus().catch(() => null);
-    if (signal?.aborted) return false;
-    return hasActiveTransport(status, {
-      native: true,
-      browserOnline: typeof navigator === 'undefined' || navigator.onLine !== false,
-    });
+    return Network.getStatus()
+      .catch(() => null)
+      .then((status) => {
+        if (signal?.aborted) return false;
+        return hasActiveTransport(status, {
+          native: true,
+          browserOnline: typeof navigator === 'undefined' || navigator.onLine !== false,
+        });
+      });
   }
 
   async function connect(event: SubmitEvent): Promise<void> {
     event.preventDefault();
     error = '';
     invalidField = null;
+    diagnosticsShown = false;
     busy = true;
     const changingServerAddress = Boolean(savedServer && changeServerAddress);
     let eventsRecorded = -1;
@@ -185,7 +193,10 @@
         throw new Error(t('onboarding.error.missingAuthKey'));
       }
 
-      if (!(await ensureOnboardingTransport())) {
+      const transportCheck = ensureOnboardingTransport();
+      const transportActive =
+        transportCheck instanceof Promise ? await transportCheck : transportCheck;
+      if (!transportActive) {
         throw new KavitaError(t('library.msg.offlineConnectToLoad'), 'network', undefined, true);
       }
 
@@ -645,7 +656,7 @@
         {error}
       </div>
 
-      {#if error || diagnosticCount > 0}
+      {#if error || diagnosticCount > 0 || diagnosticsShown}
         <DiagnosticsPanel compact kavitaVersion={savedServer?.kavitaVersion} />
       {/if}
 
