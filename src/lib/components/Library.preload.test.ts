@@ -106,6 +106,7 @@ describe('Library parallel reader preload', () => {
       },
       KavitaClient: class MockKavitaClient {
         coverUrl = (seriesId: number) => `https://kavita.example.com/cover/${seriesId}`;
+        coverUrls = (coverKey: string) => [`https://kavita.example.com/cover/${coverKey}`];
         getCover = async () => new Blob(['cover']);
         getBookLibraries = async () => [{ id: 1, name: 'Books', type: 2 }];
         getAllSeriesForLibrary = async () => [
@@ -239,8 +240,8 @@ describe('Library parallel reader preload', () => {
         onThemeChange: () => {},
         onModeChange: () => {},
         onApiKeyChange: () => {},
+        onServerChange: () => {},
         onServerDeleted: () => {},
-        onChangeServerAddress: () => {},
       },
     });
     cleanupMount = () => svelte.unmount(instance);

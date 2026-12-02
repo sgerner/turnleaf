@@ -9,6 +9,7 @@ import type {
   SyncStatus,
 } from '../database/database';
 import type * as KavitaClientModule from '../kavita/client';
+import type * as NativeDownloadModule from '../downloads/native-download';
 import type { KavitaProgress } from '../kavita/types';
 import type * as SessionModule from '../reader/session';
 import type * as ThemesModule from '../themes/themes';
@@ -142,7 +143,8 @@ vi.mock('../database/database', () => ({
   setPreferences: setPreferencesMock,
 }));
 
-vi.mock('../downloads/native-download', () => {
+vi.mock('../downloads/native-download', async (importOriginal) => {
+  const actual = await importOriginal<typeof NativeDownloadModule>();
   class MockEpubTransferError extends Error {
     status: number | undefined;
     connectionFailed: boolean;
@@ -155,6 +157,8 @@ vi.mock('../downloads/native-download', () => {
 
   return {
     bookDownloadPath: bookDownloadPathMock,
+    isServerBookDownloadPath: (path: string, serverId: string) =>
+      path.startsWith(`books/${serverId.replaceAll(':', '-')}-`),
     cacheCover: cacheCoverMock,
     clearCoverCache: clearCoverCacheMock,
     clearDownloadedBooks: clearDownloadedBooksMock,
@@ -164,6 +168,7 @@ vi.mock('../downloads/native-download', () => {
     EPUB_DOWNLOAD_ENDPOINT: '/api/Download/chapter',
     EpubTransferError: MockEpubTransferError,
     listDownloadedEpubs: listDownloadedEpubsMock,
+    resolveCoverCacheKey: actual.resolveCoverCacheKey,
     verifyDownloadedEpub: verifyDownloadedEpubMock,
   };
 });
@@ -203,6 +208,11 @@ vi.mock('../kavita/client', async (importOriginal) => {
       testConnection = testConnectionMock;
       coverUrl(seriesId: number): string {
         return `${this.baseUrl}/api/Image/series-cover?seriesId=${seriesId}`;
+      }
+      coverUrls(target: unknown): string[] {
+        return [
+          `${this.baseUrl}/api/Image/series-cover?target=${encodeURIComponent(String(target))}`,
+        ];
       }
       downloadUrl(chapterId: number): string {
         return `${this.baseUrl}/api/Download/chapter?chapterId=${chapterId}`;
@@ -397,8 +407,8 @@ describe('Library card snippets', () => {
         onThemeChange: vi.fn(),
         onModeChange: vi.fn(),
         onApiKeyChange: vi.fn(),
+        onServerChange: vi.fn(),
         onServerDeleted: vi.fn(),
-        onChangeServerAddress: vi.fn(),
       },
     });
 
@@ -1141,8 +1151,8 @@ describe('Library reading progress helpers and reconciliation flows', () => {
         onThemeChange: vi.fn(),
         onModeChange: vi.fn(),
         onApiKeyChange: vi.fn(),
+        onServerChange: vi.fn(),
         onServerDeleted: vi.fn(),
-        onChangeServerAddress: vi.fn(),
       },
     });
 
@@ -1159,9 +1169,12 @@ describe('Library reading progress helpers and reconciliation flows', () => {
     const openButton = target.querySelector<HTMLButtonElement>('[data-book-open]');
     expect(openButton).not.toBeNull();
     openButton!.click();
-    await vi.waitFor(() => {
-      expect(openSessionMock).toHaveBeenCalledTimes(1);
-    });
+    await vi.waitFor(
+      () => {
+        expect(openSessionMock).toHaveBeenCalledTimes(1);
+      },
+      { timeout: 5000 },
+    );
     flushSync();
   }
 

@@ -5,7 +5,7 @@
   import { focusModal } from '../a11y/modal-focus';
   import DiagnosticsPanel from './DiagnosticsPanel.svelte';
   import DialogShell from './DialogShell.svelte';
-  import { saveServer, setPreference, type ServerConfig } from '../database/database';
+  import { setPreference, type ServerConfig } from '../database/database';
   import type { ReleaseBanner } from '../github/releases';
   import {
     getLocalePreference,
@@ -15,18 +15,36 @@
     SUPPORTED_LOCALES,
     t,
   } from '../i18n/index.svelte';
-  import { KavitaClient } from '../kavita/client';
-  import { saveApiKey } from '../native/credentials';
+  import type { InvalidConnectionField } from '../kavita/connection';
   import { loadTheme, skeletonThemes, themeSwatches, type SkeletonTheme } from '../themes/themes';
 
   let {
     server,
+    settingsDialog = $bindable<HTMLElement | null>(null),
+    serverAddressEditor = $bindable<HTMLElement | null>(null),
+    changeServerAddressButton = $bindable<HTMLButtonElement | null>(null),
+    deleteServerButton = $bindable<HTMLButtonElement | null>(null),
+    nextServerUrl = $bindable(''),
+    allowInsecureServerUrl = $bindable(false),
+    replacementApiKey = $bindable(''),
+    showReplacementKey = $bindable(false),
     downloadActive,
     offline,
     internetOffline,
     cleanupInProgress,
     deletingServer,
     confirmDeleteServer,
+    editingServerAddress,
+    savingServerAddress,
+    replacingApiKey,
+    retryingCredentialCleanup,
+    transitioningConnection,
+    hasPendingCleanup,
+    credentialCleanupWarning,
+    addressError,
+    addressInvalidField,
+    addressStatusMessage,
+    settingsError,
     downloadedStorageBytes,
     removableDownloadCount,
     pendingTheme,
@@ -36,25 +54,46 @@
     onThemeSelected,
     onModeSelected,
     onAutoSyncSelected,
-    onChangeServerAddress,
-    checkManualNetworkAvailable,
-    checkInternetAvailable,
-    ensureClientTransport,
-    onKavitaNetworkFailure,
-    onApiKeySaved,
+    onOpenServerAddressEdit,
+    onCancelServerAddressEdit,
+    onServerUrlPaste,
+    onUpdateServerAddress,
+    onRetryCredentialCleanup,
+    onUpdateApiKey,
+    onStartDeleteServer,
+    onCancelDeleteServer,
+    onDeleteServer,
     onClearCache,
     onRemoveAllDownloads,
-    onConfirmDeleteServerChange,
-    onDeleteServer,
+    checkInternetAvailable,
     onCheckForUpdates,
   }: {
     server: ServerConfig;
+    settingsDialog?: HTMLElement | null;
+    serverAddressEditor?: HTMLElement | null;
+    changeServerAddressButton?: HTMLButtonElement | null;
+    deleteServerButton?: HTMLButtonElement | null;
+    nextServerUrl?: string;
+    allowInsecureServerUrl?: boolean;
+    replacementApiKey?: string;
+    showReplacementKey?: boolean;
     downloadActive: boolean;
     offline: boolean;
     internetOffline: boolean;
     cleanupInProgress: boolean;
     deletingServer: boolean;
     confirmDeleteServer: boolean;
+    editingServerAddress: boolean;
+    savingServerAddress: boolean;
+    replacingApiKey: boolean;
+    retryingCredentialCleanup: boolean;
+    transitioningConnection: boolean;
+    hasPendingCleanup: boolean;
+    credentialCleanupWarning: string;
+    addressError: string;
+    addressInvalidField: InvalidConnectionField;
+    addressStatusMessage: string;
+    settingsError: string;
     downloadedStorageBytes: number;
     removableDownloadCount: number;
     pendingTheme: SkeletonTheme;
@@ -64,16 +103,18 @@
     onThemeSelected: (theme: SkeletonTheme) => void;
     onModeSelected: (mode: 'light' | 'dark') => void;
     onAutoSyncSelected: (autoSync: boolean) => void;
-    onChangeServerAddress: () => void;
-    checkManualNetworkAvailable: () => Promise<boolean>;
-    checkInternetAvailable: () => Promise<boolean>;
-    ensureClientTransport: (signal?: AbortSignal) => Promise<boolean>;
-    onKavitaNetworkFailure: (cause: unknown) => void;
-    onApiKeySaved: (nextKey: string) => Promise<void>;
+    onOpenServerAddressEdit: () => void;
+    onCancelServerAddressEdit: () => void;
+    onServerUrlPaste: (event: ClipboardEvent) => void;
+    onUpdateServerAddress: (event: SubmitEvent) => Promise<void>;
+    onRetryCredentialCleanup: () => Promise<void>;
+    onUpdateApiKey: (event: SubmitEvent) => Promise<void>;
+    onStartDeleteServer: () => void;
+    onCancelDeleteServer: () => void;
+    onDeleteServer: () => Promise<void>;
     onClearCache: () => Promise<void>;
     onRemoveAllDownloads: () => Promise<void>;
-    onConfirmDeleteServerChange: (confirm: boolean) => void;
-    onDeleteServer: () => Promise<string>;
+    checkInternetAvailable: () => Promise<boolean>;
     onCheckForUpdates?: (() => Promise<ReleaseBanner | null>) | undefined;
   } = $props();
 
@@ -81,13 +122,8 @@
   const isAndroid = Capacitor.getPlatform() === 'android';
   const displayAppVersion = __APP_VERSION__.split('+', 1)[0] ?? __APP_VERSION__;
 
-  let settingsDialog = $state<HTMLElement | null>(null);
-  let replacementApiKey = $state('');
-  let showReplacementKey = $state(false);
   let appearanceError = $state('');
-  let settingsError = $state('');
   let themeSwitchSequence = 0;
-  let replacingApiKey = $state(false);
   let checkingForUpdates = $state(false);
   let updateCheckStatus = $state('');
   let checkForUpdatesButton = $state<HTMLButtonElement | null>(null);
@@ -99,6 +135,10 @@
 
   onDestroy(() => {
     destroyed = true;
+    if (settingsDialog) settingsDialog = null;
+    if (serverAddressEditor) serverAddressEditor = null;
+    if (changeServerAddressButton) changeServerAddressButton = null;
+    if (deleteServerButton) deleteServerButton = null;
   });
 
   function insecureServer(): boolean {
@@ -137,52 +177,6 @@
   async function updateAutoSync(next: boolean): Promise<void> {
     onAutoSyncSelected(next);
     await setPreference('syncFurthest', String(next));
-  }
-
-  async function updateApiKey(event: SubmitEvent): Promise<void> {
-    event.preventDefault();
-    settingsError = '';
-    replacingApiKey = true;
-    try {
-      const nextKey = replacementApiKey.trim();
-      if (!nextKey) throw new Error(t('settings.error.enterNewKey'));
-      if (!(await checkManualNetworkAvailable())) {
-        throw new Error(t('settings.error.updateApiKeyOffline'));
-      }
-
-      const result = await new KavitaClient(
-        server.baseUrl,
-        nextKey,
-        ensureClientTransport,
-      ).testConnection();
-      if (result.bookLibraries.length === 0) {
-        throw new Error(t('settings.error.noBookLibraries'));
-      }
-
-      const updatedServer: ServerConfig = {
-        ...server,
-        kavitaVersion: result.version,
-        lastConnectedAt: new Date().toISOString(),
-      };
-      await saveApiKey(server.credentialRef, nextKey);
-      await saveServer(updatedServer);
-      replacementApiKey = '';
-      await onApiKeySaved(nextKey);
-    } catch (cause) {
-      onKavitaNetworkFailure(cause);
-      if (!destroyed) {
-        settingsError =
-          cause instanceof Error ? cause.message : t('settings.error.updateApiKeyFailed');
-      }
-    } finally {
-      if (!destroyed) replacingApiKey = false;
-    }
-  }
-
-  async function handleDeleteServer(): Promise<void> {
-    settingsError = '';
-    const error = await onDeleteServer();
-    if (!destroyed) settingsError = error;
   }
 
   async function checkForUpdates(): Promise<void> {
@@ -228,7 +222,24 @@
   }
 </script>
 
-<DialogShell bind:dialogElement={settingsDialog} labelledBy="library-settings-title" {onClose}>
+<DialogShell
+  bind:dialogElement={settingsDialog}
+  labelledBy="library-settings-title"
+  onClose={() => {
+    if (editingServerAddress) {
+      onCancelServerAddressEdit();
+    } else if (confirmDeleteServer) {
+      onCancelDeleteServer();
+    } else if (
+      !savingServerAddress &&
+      !replacingApiKey &&
+      !deletingServer &&
+      !retryingCredentialCleanup
+    ) {
+      onClose();
+    }
+  }}
+>
   {#snippet header()}
     <div class="flex items-center justify-between gap-3">
       <h2 id="library-settings-title" class="min-w-0 break-words font-serif text-2xl sm:text-3xl">
@@ -238,6 +249,10 @@
         class="btn btn-sm preset-tonal-surface h-11 w-11 shrink-0 p-0"
         type="button"
         onclick={onClose}
+        disabled={savingServerAddress ||
+          replacingApiKey ||
+          deletingServer ||
+          retryingCredentialCleanup}
         aria-label={t('settings.closeAriaLabel')}
       >
         <svg aria-hidden="true" viewBox="0 0 24 24" class="h-5 w-5">
@@ -405,39 +420,153 @@
         <dd class="break-url sm:text-right">{server.baseUrl}</dd>
       </div>
     </dl>
-    <button
-      class="btn btn-multiline min-h-11 preset-tonal-surface mt-3"
-      type="button"
-      disabled={downloadActive || cleanupInProgress || replacingApiKey || deletingServer}
-      onclick={onChangeServerAddress}
-    >
-      {t('settings.changeServerAddress')}
-    </button>
+    {#if editingServerAddress}
+      <form
+        bind:this={serverAddressEditor}
+        class="mt-3 grid gap-3 rounded-xl preset-tonal-surface p-4"
+        novalidate
+        onsubmit={onUpdateServerAddress}
+      >
+        <label class="label">
+          <span class="label-text">{t('onboarding.newServerAddressLabel')}</span>
+          <input
+            id="settings-server-url"
+            class="input min-h-11"
+            type="url"
+            inputmode="url"
+            autocomplete="url"
+            autocapitalize="none"
+            autocorrect="off"
+            spellcheck="false"
+            placeholder="https://books.example.com"
+            bind:value={nextServerUrl}
+            onpaste={onServerUrlPaste}
+            aria-invalid={addressInvalidField === 'address' || undefined}
+            aria-describedby={addressError ? 'settings-address-error' : undefined}
+            disabled={savingServerAddress}
+            required
+          />
+        </label>
+        <p class="text-xs text-surface-700-300">
+          {t('settings.changeAddressHelp')}
+        </p>
+        {#if nextServerUrl.trim().toLowerCase().startsWith('http://')}
+          <label
+            class="card preset-tonal-warning flex min-h-12 items-start gap-3 p-3 text-sm"
+            transition:fade
+          >
+            <input
+              class="checkbox mt-0.5"
+              type="checkbox"
+              bind:checked={allowInsecureServerUrl}
+              disabled={savingServerAddress}
+            />
+            <span>{t('onboarding.allowHttp')}</span>
+          </label>
+        {/if}
+        <div
+          id="settings-address-error"
+          role="alert"
+          class="break-words"
+          class:alert={addressError}
+          class:preset-tonal-error={addressError}
+        >
+          {addressError}
+        </div>
+        <div class="flex flex-wrap gap-2">
+          <button
+            class="btn btn-multiline preset-filled-primary-700-300 min-h-11"
+            type="submit"
+            disabled={savingServerAddress || replacingApiKey || transitioningConnection || offline}
+          >
+            {savingServerAddress ? t('settings.testing') : t('settings.saveAddress')}
+          </button>
+          <button
+            class="btn btn-multiline preset-tonal-surface min-h-11"
+            type="button"
+            onclick={onCancelServerAddressEdit}
+            disabled={savingServerAddress || replacingApiKey || transitioningConnection}
+          >
+            {t('common.cancel')}
+          </button>
+        </div>
+      </form>
+    {:else}
+      <button
+        bind:this={changeServerAddressButton}
+        class="btn btn-multiline min-h-11 preset-tonal-surface mt-3"
+        type="button"
+        disabled={downloadActive ||
+          cleanupInProgress ||
+          retryingCredentialCleanup ||
+          savingServerAddress ||
+          replacingApiKey ||
+          transitioningConnection ||
+          deletingServer}
+        onclick={onOpenServerAddressEdit}
+      >
+        {t('settings.changeServerAddress')}
+      </button>
+    {/if}
+    {#if hasPendingCleanup}
+      <div
+        id="settings-credential-cleanup-warning"
+        class="alert preset-tonal-warning mt-3 flex flex-wrap items-center justify-between gap-3"
+        role="alert"
+      >
+        <p class="min-w-0 flex-1 break-words text-sm">
+          {credentialCleanupWarning || t('settings.warning.staleCredentialCleanup')}
+        </p>
+        <button
+          class="btn btn-sm btn-multiline preset-tonal-warning min-h-11"
+          type="button"
+          onclick={() => void onRetryCredentialCleanup()}
+          disabled={retryingCredentialCleanup ||
+            savingServerAddress ||
+            replacingApiKey ||
+            transitioningConnection ||
+            deletingServer}
+        >
+          {retryingCredentialCleanup ? t('library.cleaningUp') : t('library.retryCleanup')}
+        </button>
+      </div>
+    {/if}
+    {#if addressStatusMessage}
+      <p class="mt-2 text-sm text-surface-700-300" role="status">{addressStatusMessage}</p>
+    {/if}
     {#if insecureServer()}
       <div class="alert preset-tonal-warning mt-4" role="alert">
         {t('settings.plainHttpWarning')}
       </div>
     {/if}
 
-    <form class="mt-4 grid gap-3" onsubmit={updateApiKey}>
+    <form class="mt-4 grid gap-3" novalidate onsubmit={onUpdateApiKey}>
       <div class="label">
         <label for="replacement-api-key" class="label-text">{t('settings.replaceApiKey')}</label>
         <div class="responsive-input-row">
           <input
             id="replacement-api-key"
-            class="input min-w-0 flex-1"
+            class="input min-h-11 min-w-0 flex-1"
             type={showReplacementKey ? 'text' : 'password'}
+            autocapitalize="none"
+            autocorrect="off"
             spellcheck="false"
             autocomplete="off"
             bind:value={replacementApiKey}
             placeholder={t('settings.replaceApiKeyPlaceholder')}
-            aria-invalid={settingsError ? true : undefined}
-            aria-describedby={settingsError ? 'settings-key-error' : undefined}
+            disabled={replacingApiKey || savingServerAddress || deletingServer}
+            aria-invalid={Boolean(settingsError) || addressInvalidField === 'key' || undefined}
+            aria-describedby={settingsError
+              ? 'settings-key-error'
+              : addressInvalidField === 'key' && addressError
+                ? 'settings-address-error'
+                : undefined}
             required
           />
           <button
             class="btn btn-multiline min-h-11 preset-tonal-surface"
             type="button"
+            disabled={replacingApiKey || savingServerAddress || deletingServer}
             onclick={() => (showReplacementKey = !showReplacementKey)}
           >
             {showReplacementKey ? t('onboarding.hideKey') : t('onboarding.showKey')}
@@ -445,7 +574,7 @@
           <button
             class="btn btn-multiline min-h-11 preset-filled-primary-700-300"
             type="submit"
-            disabled={replacingApiKey || offline}
+            disabled={replacingApiKey || savingServerAddress || deletingServer || offline}
           >
             {replacingApiKey ? t('settings.testing') : t('common.save')}
           </button>
@@ -464,10 +593,15 @@
         {settingsError}
       </div>
       <button
+        bind:this={deleteServerButton}
         class="btn btn-multiline min-h-11 preset-tonal-error"
         type="button"
-        onclick={() => onConfirmDeleteServerChange(true)}
-        disabled={downloadActive || cleanupInProgress || deletingServer}
+        onclick={onStartDeleteServer}
+        disabled={downloadActive ||
+          cleanupInProgress ||
+          deletingServer ||
+          savingServerAddress ||
+          retryingCredentialCleanup}
       >
         {t('settings.deleteServer')}
       </button>
@@ -549,7 +683,7 @@
         <button
           class="btn btn-multiline min-h-11 preset-outlined-error-500"
           type="button"
-          onclick={() => void handleDeleteServer()}
+          onclick={() => void onDeleteServer()}
           disabled={downloadActive || cleanupInProgress || deletingServer}
         >
           {deletingServer ? t('settings.deleting') : t('settings.deleteNow')}
@@ -557,7 +691,7 @@
         <button
           class="btn btn-multiline min-h-11 preset-tonal-surface"
           type="button"
-          onclick={() => onConfirmDeleteServerChange(false)}
+          onclick={onCancelDeleteServer}
           disabled={deletingServer}
         >
           {t('common.cancel')}
