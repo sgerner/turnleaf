@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- chore(deps): patch transitive tar audit advisory
 - fix(reader,android): invalidate late-layout links and verify offline Android transport
 - perf(reader): index chapter links and sync visible columns incrementally
 - fix: keep diagnostics disclosure target mounted when collapsed
