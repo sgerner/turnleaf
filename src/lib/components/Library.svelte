@@ -212,6 +212,7 @@
   let transitioningConnection = $state(false);
   let startupStateReadFailed = false;
   let localProgressWriteWork: Promise<void> = Promise.resolve();
+  let relocatedWork: Promise<void> | null = null;
   let pendingServerIdentityVerification = $state(
     untrack(() => Boolean(initialVerifyServerIdentity)),
   );
@@ -502,7 +503,7 @@
   let downloadWork: Promise<void> | null = null;
   let openingBookId: string | null = null;
   let openingBookStartedDownloaded = false;
-  let openGeneration = 0;
+  let openGeneration = $state(0);
   let localProgressWriteGeneration = 0;
   let acceptingRemoteProgress = $state(false);
   const DISMISSED_RELEASE_PREFERENCE_KEY = 'dismissedReleaseVersion';
@@ -2239,6 +2240,13 @@
         return { status: 'skipped' };
       }
       disconnectAtFlushStart = disconnectRevision;
+      if (relocatedWork) await relocatedWork;
+      if (
+        localAccessBlocked ||
+        !isCurrentConnection(syncGeneration, flushServerId, flushCredentialRef)
+      ) {
+        return { status: 'skipped' };
+      }
       const baseFlushClient = new KavitaClient(
         flushBaseUrl,
         flushApiKey,
@@ -3716,6 +3724,10 @@
       if (isCancelled()) {
         return { ok: true as const, local: null, remote: null };
       }
+      if (relocatedWork) await relocatedWork;
+      if (isCancelled()) {
+        return { ok: true as const, local: null, remote: null };
+      }
       const local = await getReadingState(book.id);
       if (isCancelled()) {
         return { ok: true as const, local: null, remote: null };
@@ -3999,25 +4011,26 @@
     expectedGeneration = connectionGeneration,
     expectedServerId = activeServer.id,
     expectedCredentialRef = activeServer.credentialRef,
+    expectedReaderGeneration = openGeneration,
   ): Promise<void> {
     if (
       localAccessBlocked ||
       book.serverId !== expectedServerId ||
+      expectedReaderGeneration !== openGeneration ||
       !isCurrentConnection(expectedGeneration, expectedServerId, expectedCredentialRef)
     ) {
       return;
     }
     const activeBook =
       books.find((item) => item.id === book.id) ??
-      (reading
-        ? (books.find((item) => item.id === reading?.book.id) ?? reading.book)
-        : undefined) ??
+      (reading?.book.id === book.id ? reading.book : undefined) ??
       book;
     if (activeBook.serverId !== expectedServerId) return;
     localProgressWriteGeneration += 1;
     const saved = await trackLocalProgressWrite(async () => {
       if (
         localAccessBlocked ||
+        expectedReaderGeneration !== openGeneration ||
         !isCurrentConnection(expectedGeneration, expectedServerId, expectedCredentialRef) ||
         activeBook.serverId !== activeServer.id
       ) {
@@ -4035,6 +4048,7 @@
     if (
       !saved ||
       localAccessBlocked ||
+      expectedReaderGeneration !== openGeneration ||
       !isCurrentConnection(expectedGeneration, expectedServerId, expectedCredentialRef)
     ) {
       return;
@@ -4075,6 +4089,35 @@
     }
   }
 
+  function enqueueRelocated(
+    book: BookRecord,
+    location: ReaderLocation,
+    expectedGeneration: number,
+    expectedServerId: string,
+    expectedCredentialRef: string,
+    expectedReaderGeneration: number,
+  ): void {
+    if (expectedReaderGeneration !== openGeneration) return;
+    const previous = relocatedWork;
+    const run = () =>
+      expectedReaderGeneration === openGeneration
+        ? relocated(
+            book,
+            location,
+            expectedGeneration,
+            expectedServerId,
+            expectedCredentialRef,
+            expectedReaderGeneration,
+          )
+        : Promise.resolve();
+    const next = (previous ? previous.then(run) : run())
+      .catch(() => {})
+      .finally(() => {
+        if (relocatedWork === next) relocatedWork = null;
+      });
+    relocatedWork = next;
+  }
+
   async function syncLatestForReader(
     book: BookRecord,
     manual: boolean,
@@ -4109,6 +4152,13 @@
       return null;
     }
     if (manual) {
+      if (relocatedWork) await relocatedWork;
+      if (
+        localAccessBlocked ||
+        !isCurrentConnection(expectedGeneration, expectedServerId, expectedCredentialRef)
+      ) {
+        throw new Error(t('library.msg.progressWaitingToUpload'));
+      }
       const syncOutcome = await runSharedProgressSync({
         manual: true,
         showFeedback: false,
@@ -4133,6 +4183,14 @@
         }
         throw new Error(t('library.msg.progressWaitingToUpload'));
       }
+    }
+    if (relocatedWork) await relocatedWork;
+    if (
+      localAccessBlocked ||
+      !isCurrentConnection(expectedGeneration, expectedServerId, expectedCredentialRef)
+    ) {
+      if (manual) throw new Error(t('library.msg.kavitaUnavailableSavedHere'));
+      return null;
     }
     const local = await getReadingState(book.id);
     if (
@@ -5234,6 +5292,7 @@
     {@const readerGeneration = connectionGeneration}
     {@const readerServerId = activeServer.id}
     {@const readerCredentialRef = activeServer.credentialRef}
+    {@const readerOpenGeneration = openGeneration}
     {#key `${readerGeneration}:${readerBook.id}`}
       <Reader
         bookUrl={reading.url}
@@ -5245,12 +5304,13 @@
         initialPercentage={reading.percentage}
         onBack={() => void closeReader()}
         onRelocated={(location) =>
-          void relocated(
+          enqueueRelocated(
             readerBook,
             location,
             readerGeneration,
             readerServerId,
             readerCredentialRef,
+            readerOpenGeneration,
           )}
         onSyncLatest={offline || readerBook.remoteAvailable === false
           ? undefined
