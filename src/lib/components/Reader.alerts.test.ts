@@ -638,9 +638,13 @@ describe('Reader alert modals and focus containment', () => {
     )!;
     syncBtn.focus();
     syncBtn.click();
-    await settle();
 
-    // Hide controls before confirming sync location
+    // Hide controls while sync is in flight before the confirmation dialog opens
+    mocks.getHandlers()?.onZoneTap('center');
+    await settle();
+    expect(target.querySelector('.reader-overlay')).toBeNull();
+
+    // Taps while the confirmation alertdialog is open are ignored
     mocks.getHandlers()?.onZoneTap('center');
     await settle();
     expect(target.querySelector('.reader-overlay')).toBeNull();
