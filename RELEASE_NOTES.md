@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- chore: remove shadowed color-scheme and vintage CSS rules
 - refactor: remove dead column helper and observer field
 - refactor(themes): extract shared color module and theme CSS test helper
 - test: remove obsolete Svelte shims in virtualization tests
