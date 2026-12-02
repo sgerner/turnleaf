@@ -228,6 +228,7 @@
   let selectedTextGroup = $state<HTMLElement | null>(null);
   let visiblePassages = $state<ReaderSelection[]>([]);
   let selectedPassageIndex = $state(0);
+  let selectedPassage = $state<ReaderSelection | null>(null);
   let annotationMessage = $state('');
   let editingAnnotationId = $state<string | null>(null);
   let annotationDraft = $state('');
@@ -271,7 +272,7 @@
   const annotationLimitText = () => t('reader.annotations.limitReached', { max: MAX_ANNOTATIONS });
 
   function hasSelectionDraft(): boolean {
-    return Boolean(selectedText && annotationDraft.trim());
+    return Boolean((selectedText ?? selectedPassage) && annotationDraft.trim());
   }
   let searchQuery = $state('');
   let searched = $state(false);
@@ -395,12 +396,14 @@
       appearance,
       (next, origin, returnTarget) => {
         if (destroyed) return;
-        if (
-          location?.cfi !== next.cfi &&
-          !hasSelectionDraft() &&
-          !(origin === 'restore' && annotationsVisible)
-        ) {
-          selectedText = null;
+        if (location?.cfi !== next.cfi && !(origin === 'restore' && annotationsVisible)) {
+          if (!hasSelectionDraft()) {
+            selectedText = null;
+            selectedPassage = null;
+          } else if (!selectedText && selectedPassage) {
+            selectedText = selectedPassage;
+            selectedPassage = null;
+          }
         }
         location = next;
         readingDirection = nextSession.readingDirection?.() ?? 'ltr';
@@ -502,9 +505,7 @@
   $effect(() => {
     const nextBookId = bookId;
     if (nextBookId === activeBookId) return;
-    const previousBookId = activeBookId;
     activeBookId = nextBookId;
-    rekeyPendingReaderPreferences(previousBookId, nextBookId);
     void syncReaderPreferencesForBook(nextBookId);
   });
 
@@ -865,8 +866,40 @@
   }
 
   function refreshVisiblePassages(): void {
-    visiblePassages = session?.getVisiblePassages() ?? [];
-    selectedPassageIndex = 0;
+    const nextPassages = session?.getVisiblePassages() ?? [];
+    visiblePassages = nextPassages;
+    if (nextPassages.length === 0) {
+      selectedPassageIndex = 0;
+      if (!hasSelectionDraft()) {
+        selectedPassage = null;
+      } else if (!selectedText && selectedPassage) {
+        selectedText = selectedPassage;
+        selectedPassage = null;
+      }
+      return;
+    }
+    const target = selectedPassage;
+    const exactIndex = target
+      ? nextPassages.findIndex(
+          (passage) => passage.cfi === target.cfi && passage.text === target.text,
+        )
+      : -1;
+    const resolvedIndex =
+      exactIndex >= 0
+        ? exactIndex
+        : target
+          ? nextPassages.findIndex((passage) => passage.cfi === target.cfi)
+          : -1;
+    if (resolvedIndex >= 0) {
+      selectedPassageIndex = resolvedIndex;
+      selectedPassage = nextPassages[resolvedIndex] ?? null;
+    } else {
+      if (!selectedText && target && annotationDraft.trim()) {
+        selectedText = target;
+      }
+      selectedPassageIndex = 0;
+      selectedPassage = nextPassages[0] ?? null;
+    }
   }
 
   function clipPassageOptionLabel(text: string, index: number): string {
@@ -913,6 +946,7 @@
     annotationsVisible = false;
     if (!hasSelectionDraft()) {
       selectedText = null;
+      selectedPassage = null;
       annotationDraft = '';
     }
     visiblePassages = [];
@@ -1395,27 +1429,6 @@
     };
   }
 
-  const pendingPreferences = new SvelteMap<string, string>();
-  let preferenceWrite = Promise.resolve();
-
-  function rekeyPendingReaderPreferences(fromBookId: string, toBookId: string): void {
-    if (fromBookId === toBookId) return;
-    let moved = false;
-    for (const prefix of READER_PREFERENCE_PREFIXES) {
-      const fromKey = `${prefix}${fromBookId}`;
-      const toKey = `${prefix}${toBookId}`;
-      const pendingFrom = pendingPreferences.get(fromKey);
-      if (pendingFrom === undefined) continue;
-      const merged =
-        mergeReaderPreferenceValue(prefix, pendingFrom, pendingPreferences.get(toKey)) ??
-        pendingFrom;
-      pendingPreferences.delete(fromKey);
-      pendingPreferences.set(toKey, merged);
-      moved = true;
-    }
-    if (moved) flushPreferences();
-  }
-
   async function syncReaderPreferencesForBook(targetBookId: string): Promise<void> {
     try {
       const targetKeys = readerPreferenceKeys(targetBookId);
@@ -1490,50 +1503,16 @@
   }
 
   function queuePreference(key: string, value: string): void {
-    pendingPreferences.set(key, value);
-    flushPreferences();
-  }
-
-  function flushPreferences(): void {
-    preferenceWrite = preferenceWrite.then(async () => {
-      const currentId = activeBookId;
-      const snapshot = new Map(pendingPreferences);
-      const mergedEntries: Record<string, string> = {};
-      for (const [key, value] of snapshot) {
-        const matchedPrefix = READER_PREFERENCE_PREFIXES.find((prefix) => key.startsWith(prefix));
-        if (matchedPrefix && key !== `${matchedPrefix}${currentId}`) {
-          const targetKey = `${matchedPrefix}${currentId}`;
-          mergedEntries[targetKey] =
-            mergeReaderPreferenceValue(matchedPrefix, value, mergedEntries[targetKey]) ?? value;
-          continue;
-        }
-        const existing = mergedEntries[key];
-        if (existing !== undefined && matchedPrefix) {
-          mergedEntries[key] = mergeReaderPreferenceValue(matchedPrefix, existing, value) ?? value;
-        } else {
-          mergedEntries[key] = value;
-        }
-      }
-      const batch = new Map(Object.entries(mergedEntries));
-      if (batch.size === 0) return;
-      try {
-        await setPreferences(batch);
-        for (const [key, value] of snapshot) {
-          if (pendingPreferences.get(key) === value) pendingPreferences.delete(key);
-        }
-      } catch {
-        // Keep pending preferences for the next save or lifecycle flush.
-      }
-    });
+    const matchedPrefix = READER_PREFERENCE_PREFIXES.find((prefix) => key.startsWith(prefix));
+    const targetKey = matchedPrefix ? `${matchedPrefix}${bookId}` : key;
+    void setPreferences(new Map([[targetKey, value]])).catch(() => undefined);
   }
 
   function flushPendingPreferences(): void {
-    if (saveTimer !== null) {
-      window.clearTimeout(saveTimer);
-      saveTimer = null;
-      pendingPreferences.set('appearance', serializeAppearance(appearance));
-    }
-    flushPreferences();
+    if (saveTimer === null) return;
+    window.clearTimeout(saveTimer);
+    saveTimer = null;
+    queuePreference('appearance', serializeAppearance(appearance));
   }
 
   function currentBookmark(): StoredReaderLocation | null {
@@ -1684,17 +1663,22 @@
   }
 
   function currentAnnotationMetadata(cfi: string): AnnotationLocationMetadata {
-    if (location) {
+    const resolved =
+      session && typeof session.resolveAnnotationLocation === 'function'
+        ? session.resolveAnnotationLocation(cfi)
+        : null;
+    if (
+      location &&
+      (!resolved ||
+        resolved.spineIndex === location.spineIndex ||
+        canonicalSectionHref(resolved.href) === canonicalSectionHref(location.href))
+    ) {
       return {
         ...(location.href ? { href: location.href } : {}),
         chapter: sectionLabelForHref(tocIndex.labels, location.href, location.spineIndex),
         percentage: location.percentage,
       };
     }
-    const resolved =
-      session && typeof session.resolveAnnotationLocation === 'function'
-        ? session.resolveAnnotationLocation(cfi)
-        : null;
     if (!resolved) return {};
     return {
       href: resolved.href,
@@ -1735,6 +1719,7 @@
     const unmountedSelection = annotationsVisible && selectedText !== null;
     annotationDraft = '';
     selectedText = null;
+    selectedPassage = visiblePassages[selectedPassageIndex] ?? visiblePassages[0] ?? null;
     annotationMessage = hadNote
       ? t('reader.annotations.highlightAndNoteSaved')
       : t('reader.annotations.highlightSaved');
@@ -4269,6 +4254,8 @@
                   type="button"
                   onclick={() => {
                     selectedText = null;
+                    selectedPassage =
+                      visiblePassages[selectedPassageIndex] ?? visiblePassages[0] ?? null;
                     annotationDraft = '';
                     annotationLimitMessage = '';
                     focusReaderTarget(() => annotationsPanel, 'passage-select');
@@ -4296,7 +4283,9 @@
                   data-reader-focus="passage-select"
                   value={String(selectedPassageIndex)}
                   onchange={(event) => {
-                    selectedPassageIndex = Number(event.currentTarget.value);
+                    const nextIndex = Number(event.currentTarget.value);
+                    selectedPassageIndex = nextIndex;
+                    selectedPassage = visiblePassages[nextIndex] ?? visiblePassages[0] ?? null;
                     annotationMessage = '';
                     annotationLimitMessage = '';
                   }}
@@ -4313,7 +4302,12 @@
               {/if}
               <label class="label mt-3">
                 <span class="label-text">{t('reader.annotations.noteOptional')}</span>
-                <textarea class="textarea min-h-20" bind:value={annotationDraft}></textarea>
+                <textarea
+                  class="textarea min-h-20"
+                  bind:value={annotationDraft}
+                  oninput={() => {
+                    selectedPassage = activePassage;
+                  }}></textarea>
               </label>
               <div class="mt-3 flex flex-wrap gap-2">
                 <button

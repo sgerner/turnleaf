@@ -11,6 +11,23 @@ const mocks = vi.hoisted(() => {
   ]);
   let corrupt = true;
 
+  function defaultPragmaRows(sql: string): Record<string, unknown>[] {
+    const normalized = sql.trim().toLowerCase();
+    if (normalized.startsWith('pragma journal_mode = wal')) {
+      return [{ journal_mode: 'wal' }];
+    }
+    if (normalized.startsWith('pragma journal_mode = delete')) {
+      return [{ journal_mode: 'delete' }];
+    }
+    if (normalized.startsWith('pragma wal_checkpoint')) {
+      return [{ busy: 0, log: 0, checkpointed: 0 }];
+    }
+    if (normalized.startsWith('pragma busy_timeout')) {
+      return [{ timeout: 5000 }];
+    }
+    return [];
+  }
+
   const db = {
     close: vi.fn(async () => undefined),
     execute: vi.fn(async () => ({ changes: { changes: 0 } })),
@@ -22,8 +39,8 @@ const mocks = vi.hoisted(() => {
       }
     }),
     query: vi.fn(
-      async (_sql = '', _values?: unknown[]): Promise<{ values: Record<string, unknown>[] }> => ({
-        values: [],
+      async (sql = '', _values?: unknown[]): Promise<{ values: Record<string, unknown>[] }> => ({
+        values: defaultPragmaRows(sql),
       }),
     ),
     run: vi.fn(async (_sql = '', _values?: unknown[]) => ({ changes: { changes: 1 } })),
@@ -71,6 +88,7 @@ const mocks = vi.hoisted(() => {
     closeConnection,
     dataFiles,
     db,
+    defaultPragmaRows,
     deleteDataFile,
     getResetStatus,
     legacyDeleteDatabase,
@@ -85,7 +103,7 @@ const mocks = vi.hoisted(() => {
       vi.clearAllMocks();
       db.execute.mockImplementation(async () => ({ changes: { changes: 0 } }));
       db.getVersion.mockImplementation(async () => ({ version: 8 }));
-      db.query.mockImplementation(async () => ({ values: [] }));
+      db.query.mockImplementation(async (sql = '') => ({ values: defaultPragmaRows(sql) }));
       db.run.mockImplementation(async () => ({ changes: { changes: 1 } }));
       writeDataFile.mockImplementation(async ({ path, data }: { path: string; data: string }) => {
         dataFiles.set(path, data);
@@ -287,7 +305,7 @@ describe('App.svelte repairLocalData on corrupt native SQLite', () => {
           ],
         };
       }
-      return { values: [] };
+      return { values: mocks.defaultPragmaRows(sql) };
     });
     mocks.db.run.mockImplementation(async (sql: string) => {
       if (failPreferencesWrite && sql.includes('INSERT INTO preferences')) {
@@ -354,7 +372,9 @@ describe('App.svelte repairLocalData on corrupt native SQLite', () => {
 
     // 3. Once storage write succeeds, Retry persists the salvaged notes without re-deleting the DB.
     failPreferencesWrite = false;
-    mocks.db.query.mockImplementation(async () => ({ values: [] }));
+    mocks.db.query.mockImplementation(async (sql = '') => ({
+      values: mocks.defaultPragmaRows(sql),
+    }));
     const retryButton = [...document.querySelectorAll('button')].find(
       (btn) => btn.textContent?.trim() === 'Retry',
     );
@@ -440,7 +460,7 @@ describe('App.svelte repairLocalData on corrupt native SQLite', () => {
           ],
         };
       }
-      return { values: [] };
+      return { values: mocks.defaultPragmaRows(sql) };
     });
 
     mounted = mount(App, { target: document.body });
@@ -475,7 +495,9 @@ describe('App.svelte repairLocalData on corrupt native SQLite', () => {
       mocks.dataFiles.delete('turnleafSQLite.db');
       mocks.dataFiles.delete('turnleafSQLite.reset-pending');
       failMigration = false;
-      mocks.db.query.mockImplementation(async () => ({ values: [] }));
+      mocks.db.query.mockImplementation(async (sql = '') => ({
+        values: mocks.defaultPragmaRows(sql),
+      }));
       return { deletedCount: 1 };
     });
 
@@ -554,7 +576,7 @@ describe('App.svelte repairLocalData on corrupt native SQLite', () => {
           ],
         };
       }
-      return { values: [] };
+      return { values: mocks.defaultPragmaRows(sql) };
     });
     mocks.db.run.mockImplementation(async (sql = '', values: unknown[] = []) => {
       if (sql.includes('INSERT INTO preferences')) {

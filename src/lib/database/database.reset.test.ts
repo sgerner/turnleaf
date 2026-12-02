@@ -20,6 +20,23 @@ const mocks = vi.hoisted(() => {
   ]);
   let openShouldFail = true;
 
+  function defaultPragmaRows(sql: string): Record<string, unknown>[] {
+    const normalized = sql.trim().toLowerCase();
+    if (normalized.startsWith('pragma journal_mode = wal')) {
+      return [{ journal_mode: 'wal' }];
+    }
+    if (normalized.startsWith('pragma journal_mode = delete')) {
+      return [{ journal_mode: 'delete' }];
+    }
+    if (normalized.startsWith('pragma wal_checkpoint')) {
+      return [{ busy: 0, log: 0, checkpointed: 0 }];
+    }
+    if (normalized.startsWith('pragma busy_timeout')) {
+      return [{ timeout: 5000 }];
+    }
+    return [];
+  }
+
   const db = {
     close: vi.fn(async () => {
       events.push('db.close');
@@ -35,8 +52,8 @@ const mocks = vi.hoisted(() => {
         throw new Error('SQLiteDiskIOException: file is not a database (code 26)');
       }
     }),
-    query: vi.fn(async (_sql = '', _values?: unknown[]) => ({
-      values: [] as Record<string, unknown>[],
+    query: vi.fn(async (sql = '', _values?: unknown[]) => ({
+      values: defaultPragmaRows(sql),
     })),
     run: vi.fn(async (_sql = '', _values?: unknown[]) => ({ changes: { changes: 1 } })),
   };
@@ -108,7 +125,7 @@ const mocks = vi.hoisted(() => {
           throw new Error('SQLiteDiskIOException: file is not a database (code 26)');
         }
       });
-      db.query.mockImplementation(async () => ({ values: [] }));
+      db.query.mockImplementation(async (sql = '') => ({ values: defaultPragmaRows(sql) }));
       db.run.mockImplementation(async () => ({ changes: { changes: 1 } }));
       closeConnection.mockImplementation(async () => {
         events.push('CapacitorSQLite.closeConnection');
@@ -208,9 +225,13 @@ describe('native SQLite reset without opening corrupt database files', () => {
       mocks.events.push('queuedWrite:done');
       return { changes: { changes: 1 } };
     });
-    mocks.db.execute.mockImplementation(async (sql: string) => {
-      mocks.events.push(`db.execute:${sql}`);
-      return { changes: { changes: 0 } };
+    mocks.db.query.mockImplementation(async (sql: string) => {
+      if (sql === 'PRAGMA wal_checkpoint(TRUNCATE);' || sql === 'PRAGMA journal_mode = DELETE;') {
+        mocks.events.push(`db.query:${sql}`);
+      }
+      return {
+        values: [{ busy: 0, log: 0, checkpointed: 0, journal_mode: 'delete' }],
+      };
     });
 
     const writePromise = setPreference('uiTheme', 'vintage');
@@ -228,8 +249,8 @@ describe('native SQLite reset without opening corrupt database files', () => {
     expect(mocks.events).toEqual([
       'queuedWrite:start',
       'queuedWrite:done',
-      'db.execute:PRAGMA wal_checkpoint(TRUNCATE);',
-      'db.execute:PRAGMA journal_mode = DELETE;',
+      'db.query:PRAGMA wal_checkpoint(TRUNCATE);',
+      'db.query:PRAGMA journal_mode = DELETE;',
       'db.close',
       'CapacitorSQLite.closeConnection',
       'SqliteReset.deleteDatabase:turnleaf',
@@ -839,12 +860,13 @@ describe('native SQLite reset without opening corrupt database files', () => {
       expect(existsSync(sqlitePath)).toBe(true);
       expect(mocks.nativeUnlinkDatabase).not.toHaveBeenCalled();
 
+      // Startup failure cleanup closed the handle after capturing salvaged notes.
+      expect(mocks.events).toContain('sqlite.close');
       mocks.events.length = 0;
       failV8Migration = false;
       await resetLocalDatabase();
 
       expect(mocks.events).toEqual([
-        'sqlite.close',
         'CapacitorSQLite.closeConnection',
         'SqliteReset.deleteDatabase:turnleaf',
       ]);
