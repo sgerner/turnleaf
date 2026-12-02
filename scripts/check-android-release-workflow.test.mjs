@@ -25,7 +25,7 @@ describe('android-release.yml branch guard, OIDC pin, and bundle staging audit',
   it('rejects regressions in master/tag/workflow_run guards, bundle staging, or OIDC pins', async () => {
     const validRelease = await readFile(releaseWorkflowPath, 'utf8');
     expect(auditWorkflowContent(validRelease, '.github/workflows/android-release.yml')).toEqual({
-      checkedCount: 12,
+      checkedCount: 13,
       violations: [],
     });
 
@@ -353,7 +353,7 @@ describe('android-release.yml branch guard, OIDC pin, and bundle staging audit',
     expect(validRelease).toContain('until gh attestation verify "release-payload/app-release.apk"');
     expect(validRelease).toContain('--bundle "release-payload/app-release.apk.intoto.jsonl"');
     expect(auditWorkflowContent(validRelease, '.github/workflows/android-release.yml')).toEqual({
-      checkedCount: 12,
+      checkedCount: 13,
       violations: [],
     });
   });
