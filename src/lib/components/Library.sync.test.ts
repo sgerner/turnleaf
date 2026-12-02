@@ -2,6 +2,7 @@
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { CapacitorHttp, type HttpOptions, type HttpResponse } from '@capacitor/core';
+import type * as CapacitorCoreModule from '@capacitor/core';
 import { flushSync, mount, unmount } from 'svelte';
 import type * as DatabaseModule from '../database/database';
 import type * as NativeDownloadModule from '../downloads/native-download';
@@ -22,15 +23,22 @@ const nativeRuntime = vi.hoisted(() => ({
   getSyncStatusGate: null as (() => Promise<void>) | null,
 }));
 
-vi.mock('@capacitor/core', () => ({
-  Capacitor: {
-    isNativePlatform: () => nativeRuntime.enabled && !nativeRuntime.inDatabase,
-  },
-  CapacitorHttp: {
-    get: vi.fn(),
-    request: vi.fn(),
-  },
-}));
+vi.mock('@capacitor/core', async (importOriginal) => {
+  const actual = await importOriginal<typeof CapacitorCoreModule>();
+  return {
+    ...actual,
+    Capacitor: {
+      ...actual.Capacitor,
+      isNativePlatform: () => nativeRuntime.enabled && !nativeRuntime.inDatabase,
+      getPlatform: () => (nativeRuntime.enabled ? 'android' : 'web'),
+    },
+    CapacitorHttp: {
+      ...actual.CapacitorHttp,
+      get: vi.fn(),
+      request: vi.fn(),
+    },
+  };
+});
 
 vi.mock('../database/database', async (importOriginal) => {
   const actual = await importOriginal<typeof DatabaseModule>();
