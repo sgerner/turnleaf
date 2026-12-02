@@ -3445,4 +3445,198 @@ describe('ReaderSession', () => {
       host.remove();
     }
   });
+
+  it('normalizes single-item getContents() in applyAppearance and displayServerLocation and guards missing getContents', async () => {
+    const chapterDoc = document.implementation.createHTMLDocument('single-contents-chapter');
+    const authorStyle = chapterDoc.createElement('style');
+    authorStyle.textContent = 'p { text-align: center; }';
+    chapterDoc.head.append(authorStyle);
+    const secondChapterDoc = document.implementation.createHTMLDocument('second-chapter');
+    const targetParagraph = secondChapterDoc.createElement('p');
+    targetParagraph.textContent = 'Restored paragraph';
+    secondChapterDoc.body.append(targetParagraph);
+
+    const expandSingleContents = vi.fn();
+    const singleContents = {
+      document: chapterDoc,
+      sectionIndex: 0,
+      expand: expandSingleContents,
+    };
+    (mockRendition.getContents as unknown as ReturnType<typeof vi.fn>).mockImplementation(
+      () => singleContents,
+    );
+
+    const session = new ReaderSession('book.epub');
+    await session.open(
+      document.createElement('div'),
+      null,
+      null,
+      null,
+      defaultAppearance,
+      vi.fn(),
+      vi.fn(),
+    );
+
+    const styleEl = chapterDoc.getElementById('epubjs-inserted-css-turnleaf');
+    expect(styleEl?.textContent).toContain(
+      'a { color: #1d4ed8 !important; text-decoration: underline !important; text-decoration-line: underline !important; text-underline-offset: 0.15em; }',
+    );
+    expect(styleEl?.textContent).toContain(
+      'a:link, a:visited, a:hover, a:active { color: #1d4ed8 !important; text-decoration: underline !important; text-decoration-line: underline !important; }',
+    );
+    expect(styleEl?.textContent).not.toMatch(
+      /a:link, a:visited, a:hover, a:active \{[^}]*text-underline-offset/,
+    );
+    expect(expandSingleContents).not.toHaveBeenCalled();
+
+    session.applyAppearance({
+      ...defaultAppearance,
+      mode: 'dark',
+      fontSize: 22,
+      publisherStyles: false,
+    });
+    expect(styleEl?.textContent).toContain(
+      'a { color: #93c5fd !important; text-decoration: underline !important; text-decoration-line: underline !important; text-underline-offset: 0.15em; }',
+    );
+    expect(styleEl?.textContent).toContain(
+      'a:link, a:visited, a:hover, a:active { color: #93c5fd !important; text-decoration: underline !important; text-decoration-line: underline !important; }',
+    );
+    expect(authorStyle.getAttribute('media')).toBe('not all');
+    expect(expandSingleContents).toHaveBeenCalledOnce();
+
+    const secondContents = {
+      document: secondChapterDoc,
+      sectionIndex: 1,
+      cfiFromRange: () => 'epubcfi(/6/4!/4/2/1:0)',
+      cfiFromNode: () => 'epubcfi(/6/4!/4/2)',
+      range: () => secondChapterDoc.createRange(),
+    };
+    (mockRendition.getContents as unknown as ReturnType<typeof vi.fn>).mockImplementation(
+      () => secondContents,
+    );
+    mockRendition.display.mockClear();
+
+    await expect(session.displayServerLocation('//body/DocFragment[2]/body/p[1]')).resolves.toBe(
+      true,
+    );
+    expect(mockRendition.display.mock.calls).toEqual([
+      ['second.xhtml'],
+      ['epubcfi(/6/4!/4/2/1:0)'],
+    ]);
+
+    const originalGetContents = mockRendition.getContents;
+    (mockRendition as { getContents?: unknown }).getContents = undefined;
+    try {
+      await expect(session.displayServerLocation('//body/DocFragment[2]/body/p[1]')).resolves.toBe(
+        false,
+      );
+    } finally {
+      mockRendition.getContents = originalGetContents;
+    }
+
+    session.destroy();
+  });
+
+  it('finishes viewport resize display cleanup synchronously to lock scrollLeft and re-enable scroll snapback', async () => {
+    const resizeCallbacks: ResizeObserverCallback[] = [];
+    class TestResizeObserver {
+      constructor(callback: ResizeObserverCallback) {
+        resizeCallbacks.push(callback);
+      }
+      observe(): void {}
+      disconnect(): void {}
+    }
+    vi.stubGlobal('ResizeObserver', TestResizeObserver);
+
+    const viewport = document.createElement('div');
+    const container = document.createElement('div');
+    container.className = 'epub-container';
+    const frame = document.createElement('iframe');
+    container.append(frame);
+    viewport.append(container);
+    vi.spyOn(viewport, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 360, 640));
+    let containerWidth = 360;
+    vi.spyOn(container, 'getBoundingClientRect').mockImplementation(
+      () => new DOMRect(0, 0, containerWidth, 640),
+    );
+    let frameLeft = 0;
+    vi.spyOn(frame, 'getBoundingClientRect').mockImplementation(
+      () => new DOMRect(frameLeft, 0, 1440, 640),
+    );
+
+    const session = new ReaderSession('book.epub');
+    await session.open(viewport, null, null, null, defaultAppearance, vi.fn(), vi.fn());
+    const prepareContents = mockRendition.hooks.content.register.mock.calls[0]?.[0];
+
+    const doc = document.implementation.createHTMLDocument('resize-sync-chapter');
+    const pageOneLink = doc.createElement('a');
+    pageOneLink.setAttribute('href', '#p1');
+    pageOneLink.textContent = 'Page 1 link';
+    vi.spyOn(pageOneLink, 'getClientRects').mockReturnValue([
+      new DOMRect(40, 40, 80, 18),
+    ] as unknown as DOMRectList);
+    const pageTwoLink = doc.createElement('a');
+    pageTwoLink.setAttribute('href', '#p2');
+    pageTwoLink.textContent = 'Page 2 link';
+    vi.spyOn(pageTwoLink, 'getClientRects').mockReturnValue([
+      new DOMRect(520, 40, 80, 18),
+    ] as unknown as DOMRectList);
+    doc.body.append(pageOneLink, pageTwoLink);
+
+    await prepareContents({
+      window: { frameElement: frame },
+      document: doc,
+      sectionIndex: 0,
+      cfiFromRange: () => 'epubcfi(/6/2!/4/2/1:0)',
+    });
+
+    expect(pageOneLink.getAttribute('tabindex')).toBeNull();
+    expect(pageTwoLink.getAttribute('tabindex')).toBe('-1');
+
+    mockRendition.resize.mockImplementationOnce((width: number) => {
+      containerWidth = width;
+      container.scrollLeft = 480;
+      frameLeft = -480;
+      // Programmatic scroll during synchronous resize must be accepted, not snapped back to 0.
+      container.dispatchEvent(new Event('scroll'));
+      expect(container.scrollLeft).toBe(480);
+    });
+
+    resizeCallbacks[0]?.(
+      [{ contentRect: { width: 480, height: 640 } } as ResizeObserverEntry],
+      {} as ResizeObserver,
+    );
+
+    // Without awaiting any microtasks, displayOperationCount is back to 0, scrollLeft is locked at 480, and column links are synced.
+    expect(container.scrollLeft).toBe(480);
+    expect(pageOneLink.getAttribute('tabindex')).toBe('-1');
+    expect(pageTwoLink.getAttribute('tabindex')).toBeNull();
+
+    container.scrollLeft = 612;
+    container.dispatchEvent(new Event('scroll'));
+    expect(container.scrollLeft).toBe(480);
+
+    container.scrollLeft = 540;
+    pageTwoLink.dispatchEvent(new FocusEvent('focusin', { bubbles: true }));
+    expect(container.scrollLeft).toBe(480);
+
+    // Even if rendition.resize throws synchronously, finally cleanup restores scroll lock enforcement.
+    mockRendition.resize.mockImplementationOnce(() => {
+      container.scrollLeft = 960;
+      throw new Error('Resize failed');
+    });
+    expect(() =>
+      resizeCallbacks[0]?.(
+        [{ contentRect: { width: 500, height: 640 } } as ResizeObserverEntry],
+        {} as ResizeObserver,
+      ),
+    ).toThrow('Resize failed');
+
+    expect(container.scrollLeft).toBe(960);
+    container.scrollLeft = 100;
+    container.dispatchEvent(new Event('scroll'));
+    expect(container.scrollLeft).toBe(960);
+
+    session.destroy();
+  });
 });

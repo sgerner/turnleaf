@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- refactor: consolidate reader scroll locking and display helpers
 - refactor(ci): simplify iOS lockfile change detection
 - chore: remove shadowed color-scheme and vintage CSS rules
 - refactor: remove dead column helper and observer field
