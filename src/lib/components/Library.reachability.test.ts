@@ -150,29 +150,33 @@ vi.mock('@capacitor/status-bar', () => ({
   },
 }));
 
-vi.mock('../downloads/native-download', () => ({
-  EPUB_DOWNLOAD_ENDPOINT: '/api/Download/chapter',
-  EpubTransferError: class EpubTransferError extends Error {
-    constructor(
-      readonly status: number | undefined,
-      readonly connectionFailed: boolean,
-      readonly transportDenied = false,
-    ) {
-      super('The EPUB transfer failed.');
-    }
-  },
-  bookDownloadPath: (bookId: string) => `books/${bookId.replaceAll(':', '-')}.epub`,
-  cacheCover: (...args: Parameters<typeof NativeDownloadModule.cacheCover>) =>
-    cacheCoverMock(...args),
-  clearCoverCache: vi.fn(async () => {}),
-  clearDownloadedBooks: vi.fn(async () => {}),
-  cleanupInterruptedEpubDownloads: vi.fn(async () => {}),
-  deleteDownloadedEpub: vi.fn(async () => {}),
-  downloadEpub: (...args: Parameters<typeof NativeDownloadModule.downloadEpub>) =>
-    downloadEpubMock(...args),
-  listDownloadedEpubs: vi.fn(async () => null),
-  verifyDownloadedEpub: (path: string) => verifyDownloadedEpubMock(path),
-}));
+vi.mock('../downloads/native-download', async (importOriginal) => {
+  const actual = await importOriginal<typeof NativeDownloadModule>();
+  return {
+    ...actual,
+    EPUB_DOWNLOAD_ENDPOINT: '/api/Download/chapter',
+    EpubTransferError: class EpubTransferError extends Error {
+      constructor(
+        readonly status: number | undefined,
+        readonly connectionFailed: boolean,
+        readonly transportDenied = false,
+      ) {
+        super('The EPUB transfer failed.');
+      }
+    },
+    bookDownloadPath: (bookId: string) => `books/${bookId.replaceAll(':', '-')}.epub`,
+    cacheCover: (...args: Parameters<typeof NativeDownloadModule.cacheCover>) =>
+      cacheCoverMock(...args),
+    clearCoverCache: vi.fn(async () => {}),
+    clearDownloadedBooks: vi.fn(async () => {}),
+    cleanupInterruptedEpubDownloads: vi.fn(async () => {}),
+    deleteDownloadedEpub: vi.fn(async () => {}),
+    downloadEpub: (...args: Parameters<typeof NativeDownloadModule.downloadEpub>) =>
+      downloadEpubMock(...args),
+    listDownloadedEpubs: vi.fn(async () => null),
+    verifyDownloadedEpub: (path: string) => verifyDownloadedEpubMock(path),
+  };
+});
 
 vi.mock('../native/credentials', () => ({
   saveApiKey: saveApiKeyMock,
@@ -216,6 +220,7 @@ import {
   type BookRecord,
   type ServerConfig,
 } from '../database/database';
+import { createLibraryFingerprint, serializeServerIdentityBinding } from '../kavita/connection';
 
 class MemoryStorage implements Storage {
   private readonly values = new Map<string, string>();
@@ -354,8 +359,8 @@ async function mountLibrary(
       onThemeChange: vi.fn(),
       onModeChange: vi.fn(),
       onApiKeyChange: options.onApiKeyChange ?? vi.fn(),
+      onServerChange: vi.fn(),
       onServerDeleted: vi.fn(),
-      onChangeServerAddress: vi.fn(),
     },
   });
   mountedInstances.push(instance);
@@ -457,7 +462,16 @@ beforeEach(async () => {
   }) as typeof Element.prototype.animate;
 
   await resetLocalDatabase();
-  await saveServer(server);
+  const initialLibraries = [{ id: 1, name: 'Books', type: 2 }];
+  await saveServer(server, {
+    serverIdentityBinding: serializeServerIdentityBinding({
+      serverId: server.id,
+      accountKey: 'id:1',
+      libraryFingerprint: createLibraryFingerprint(initialLibraries),
+      libraries: initialLibraries,
+      verifiedAt: '2026-09-01T00:00:00.000Z',
+    }),
+  });
   await setPreference('libraryHideCompleted', 'false');
   await reconcileBooks(server.id, [downloadedBook]);
 });
@@ -514,6 +528,14 @@ describe('Library and Reader transport and server reachability coordination', ()
           url: options.url,
         };
       }
+      if (options.url.endsWith('/api/Account/refresh-account')) {
+        return {
+          status: 200,
+          headers: {},
+          data: JSON.stringify({ id: 1, username: 'reader' }),
+          url: options.url,
+        };
+      }
       return {
         status: 200,
         headers: {},
@@ -544,7 +566,10 @@ describe('Library and Reader transport and server reachability coordination', ()
     await waitForCondition(() => onApiKeyChange.mock.calls.length === 1);
     await waitForCondition(async () => (await getPendingSync(server.id)).length === 0);
 
-    expect(saveApiKeyMock).toHaveBeenCalledWith(server.credentialRef, 'rotated-lan-key');
+    expect(saveApiKeyMock).toHaveBeenCalledWith(
+      expect.stringMatching(/^server_.*_api_key_/),
+      'rotated-lan-key',
+    );
     expect(onApiKeyChange).toHaveBeenCalledWith('rotated-lan-key');
     await waitForCondition(() => !target.textContent?.includes('Kavita rejected this auth key'));
     expect(target.textContent).toContain('API key updated.');
@@ -565,7 +590,7 @@ describe('Library and Reader transport and server reachability coordination', ()
       if (url.pathname === '/api/Reader/progress') {
         return new Response(null, { status: 204 });
       }
-      if (url.pathname === '/api/Image/series-cover') {
+      if (url.pathname.startsWith('/api/Image/')) {
         coverCalls += 1;
         return new Response(new Uint8Array([0xff, 0xd8, 0xff]), { status: 200 });
       }
@@ -582,6 +607,9 @@ describe('Library and Reader transport and server reachability coordination', ()
       }
       if (url.pathname === '/api/Library/libraries') {
         return jsonResponse([{ id: 1, name: 'Books', type: 2 }]);
+      }
+      if (url.pathname === '/api/Account/refresh-account') {
+        return jsonResponse({ id: 1, username: 'reader' });
       }
       if (url.pathname === '/api/Health') {
         return jsonResponse({ version: '0.8.8' });

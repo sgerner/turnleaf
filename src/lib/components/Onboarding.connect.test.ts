@@ -202,6 +202,13 @@ describe('Onboarding native unvalidated Wi-Fi connection setup', () => {
         kavitaVersion: '0.8.8',
       }),
       'local-wifi-api-key',
+      [],
+      null,
+      false,
+      {
+        credentialRefs: [],
+        rotatedNamespaces: [],
+      },
     );
     expect(await getServer()).toMatchObject({
       id: 'primary',
@@ -235,7 +242,9 @@ describe('Onboarding native unvalidated Wi-Fi connection setup', () => {
       .dispatchEvent(new SubmitEvent('submit', { bubbles: true, cancelable: true }));
 
     await vi.waitFor(() => {
-      expect(target!.querySelector('#connection-error')?.textContent).toContain('offline');
+      expect(target!.querySelector('#connection-error')?.textContent).toContain(
+        'No network connection',
+      );
     });
 
     expect(CapacitorHttp.request).not.toHaveBeenCalled();
