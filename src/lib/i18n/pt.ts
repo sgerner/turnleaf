@@ -267,7 +267,6 @@ export const pt: PartialMessages = {
   'library.msg.removeAllConfirmOther': 'Remover {count} livros baixados deste dispositivo?',
   'library.msg.removedAllOne': '{count} livro baixado removido. O Kavita não foi alterado.',
   'library.msg.removedAllOther': '{count} livros baixados removidos. O Kavita não foi alterado.',
-  'library.msg.noDownloadsToRemove': 'Nenhum livro baixado para remover.',
   'library.msg.removedPartialOne':
     '{succeeded} download removido; {failed} não puderam ser removidos ({names}). Tente novamente.',
   'library.msg.removedPartialOther':
@@ -426,7 +425,6 @@ export const pt: PartialMessages = {
   'reader.toolbar.search': 'Pesquisar',
   'reader.toolbar.syncTitle': 'Sincronizar última posição de leitura',
   'reader.toolbar.sync': 'Sincronizar',
-  'reader.closePanelAriaLabel': 'Fechar painel do leitor',
   'reader.showReadingDetails': 'Mostrar detalhes de leitura',
   'reader.hideReadingDetails': 'Ocultar detalhes de leitura',
   'reader.showReadingDetailsAriaLabel': 'Mostrar detalhes de leitura, {progress} concluído',
