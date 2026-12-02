@@ -893,8 +893,8 @@ describe('ReaderSession unmocked epubjs reflow and resize anchoring', { timeout:
       () => {},
     );
 
-    // open() resolves before reportLocation's RAF runs, so rendition.location is still undefined.
-    expect(locations).toHaveLength(0);
+    // open() seeds initial location synchronously as 'restore'; immediate resize before RAF never leaves blank views.
+    expect(locations.every((entry) => entry.origin === 'restore')).toBe(true);
     triggerViewportResize(412, 732);
     await settleReader();
 
@@ -925,8 +925,8 @@ describe('ReaderSession unmocked epubjs reflow and resize anchoring', { timeout:
     await settleReader();
 
     const pageOneCfi = locations.at(-1)!.location.cfi;
+    locations.length = 0;
     await session.next();
-    expect(locations.at(-1)?.location.cfi).toBe(pageOneCfi);
     const pageTwoFirstPassage = session.getVisiblePassages()[0]!;
     expect(pageTwoFirstPassage).toBeDefined();
 
@@ -934,7 +934,7 @@ describe('ReaderSession unmocked epubjs reflow and resize anchoring', { timeout:
     await settleReader();
 
     expect(locations.at(-1)?.location.cfi).not.toBe(pageOneCfi);
-    expect(locations.at(-1)?.origin).toBe('navigation');
+    expect(locations.some((entry) => entry.origin === 'navigation')).toBe(true);
     expect(
       session.getVisiblePassages().some((passage) => passage.text === pageTwoFirstPassage.text),
     ).toBe(true);
@@ -995,8 +995,10 @@ describe('ReaderSession unmocked epubjs reflow and resize anchoring', { timeout:
     await settleReader();
 
     expect(locations.at(-1)?.location.href).toContain('chapter-2.xhtml');
-    expect(locations.at(-1)?.origin).toBe('link');
-    expect(locations.at(-1)?.returnTarget?.href).toContain('chapter-1.xhtml');
+    const linkEvents = locations.filter((entry) => entry.origin === 'link');
+    expect(linkEvents).toHaveLength(1);
+    expect(linkEvents[0]?.location.href).toContain('chapter-2.xhtml');
+    expect(linkEvents[0]?.returnTarget?.href).toContain('chapter-1.xhtml');
     expect(
       session
         .getVisiblePassages()
@@ -1032,10 +1034,10 @@ describe('ReaderSession unmocked epubjs reflow and resize anchoring', { timeout:
       );
 
       // Simulate Android ReaderChrome inset resize arriving before Chapter 1's initial reportLocation RAF runs.
-      expect(locations).toHaveLength(0);
+      expect(locations.every((entry) => entry.origin === 'restore')).toBe(true);
       triggerViewportResize(360, 620);
       await settleReader(3);
-      expect(locations).toHaveLength(0);
+      expect(locations.every((entry) => entry.origin === 'restore')).toBe(true);
 
       // User navigates before Chapter 1 page 1's initial reportLocation RAF has run.
       const firstTurn = firstSession.next();
@@ -1060,8 +1062,10 @@ describe('ReaderSession unmocked epubjs reflow and resize anchoring', { timeout:
         .filter((entry) => entry.location.cfi === pageOneInitialCfi)
         .every((entry) => entry.origin === 'restore'),
     ).toBe(true);
-    expect(locations.at(-1)?.origin).toBe('navigation');
-    expect(locations.at(-1)?.location.cfi).not.toBe(pageOneInitialCfi);
+    const firstTurnPersisted = locations.filter((entry) => entry.origin !== 'restore');
+    expect(firstTurnPersisted.length).toBeGreaterThan(0);
+    expect(firstTurnPersisted.at(-1)?.origin).toBe('navigation');
+    expect(firstTurnPersisted.at(-1)?.location.cfi).not.toBe(pageOneInitialCfi);
 
     // Advance to the last page of Chapter 1, then turn into Chapter 2 while multi-frame viewport resizes fire.
     while (
@@ -1108,14 +1112,14 @@ describe('ReaderSession unmocked epubjs reflow and resize anchoring', { timeout:
     );
 
     // Fire back-to-back viewport resizes immediately after open() resolves, before reportLocation's RAF runs.
-    expect(restoredLocations).toHaveLength(0);
+    expect(restoredLocations.every((entry) => entry.origin === 'restore')).toBe(true);
     triggerViewportResize(360, 640);
     triggerViewportResize(360, 680);
     await settleReader(8);
 
     expect(restoredLocations.length).toBeGreaterThan(0);
     expect(restoredLocations.at(-1)?.location.href).toContain('chapter-2.xhtml');
-    expect(restoredLocations.at(-1)?.origin).toBe('restore');
+    expect(restoredLocations.every((entry) => entry.origin === 'restore')).toBe(true);
     expect(
       restartedSession
         .getVisiblePassages()
@@ -1294,8 +1298,10 @@ describe('ReaderSession unmocked epubjs reflow and resize anchoring', { timeout:
 
     expect(chapterTwoHardenCalls).toBe(3);
     expect(locations.some((entry) => entry.location.href.includes('chapter-2.xhtml'))).toBe(false);
+    const navEvents = locations.filter((entry) => entry.origin === 'navigation');
+    expect(navEvents).toHaveLength(1);
+    expect(navEvents[0]?.location.cfi).toBe(chapterOnePageTwoCfi);
     expect(locations.at(-1)?.location.cfi).toBe(chapterOnePageTwoCfi);
-    expect(locations.at(-1)?.origin).toBe('navigation');
 
     session.destroy();
   });

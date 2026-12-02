@@ -4,20 +4,72 @@ import type { Contents, Location } from 'epubjs';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { defaultAppearance } from './appearance';
 
-const { mockBook, mockRendition } = vi.hoisted(() => {
+const { createMockSpineContentHook, mockBook, mockRendition } = vi.hoisted(() => {
+  type HookTask = (...args: unknown[]) => unknown;
+  function createMockSpineContentHook() {
+    const tasks: HookTask[] = [];
+    return {
+      register(...entries: unknown[]) {
+        for (const entry of entries) {
+          if (typeof entry === 'function') tasks.push(entry as HookTask);
+          else if (Array.isArray(entry)) {
+            for (const nested of entry) {
+              if (typeof nested === 'function') tasks.push(nested as HookTask);
+            }
+          }
+        }
+      },
+      deregister(fn: HookTask) {
+        const index = tasks.indexOf(fn);
+        if (index >= 0) tasks.splice(index, 1);
+      },
+      list() {
+        return tasks;
+      },
+      async trigger(...args: unknown[]) {
+        const promises: Promise<unknown>[] = [];
+        for (const task of tasks) {
+          const result = task(...args);
+          if (result && typeof (result as PromiseLike<unknown>).then === 'function') {
+            promises.push(Promise.resolve(result));
+          }
+        }
+        return Promise.all(promises);
+      },
+      clear() {
+        tasks.length = 0;
+        return tasks;
+      },
+    };
+  }
+
   const defaultSections = [
     { href: 'first.xhtml', index: 0 },
     { href: 'second.xhtml', index: 1 },
     { href: 'third.xhtml', index: 2 },
   ];
-  const rendition = {
+  const rendition: {
+    hooks: { content: { register: ReturnType<typeof vi.fn> } };
+    on: ReturnType<typeof vi.fn>;
+    off: ReturnType<typeof vi.fn>;
+    started: Promise<void>;
+    location: { start: { cfi: string; href?: string } } | undefined;
+    manager?: unknown;
+    views?: (() => unknown[]) | undefined;
+    themes: { register: ReturnType<typeof vi.fn>; select: ReturnType<typeof vi.fn> };
+    annotations: { highlight: ReturnType<typeof vi.fn>; remove: ReturnType<typeof vi.fn> };
+    display: ReturnType<typeof vi.fn<(target?: unknown) => Promise<void>>>;
+    next: ReturnType<typeof vi.fn<() => Promise<void>>>;
+    prev: ReturnType<typeof vi.fn<() => Promise<void>>>;
+    getContents: ReturnType<typeof vi.fn<() => unknown[]>>;
+    resize: ReturnType<typeof vi.fn>;
+    destroy: ReturnType<typeof vi.fn>;
+  } = {
     hooks: { content: { register: vi.fn() } },
     on: vi.fn(),
     off: vi.fn(),
     started: Promise.resolve(),
-    location: undefined as { start: { cfi: string; href?: string } } | undefined,
-    manager: undefined as unknown,
-    views: undefined as (() => unknown[]) | undefined,
+    location: undefined,
     themes: { register: vi.fn(), select: vi.fn() },
     annotations: { highlight: vi.fn(), remove: vi.fn() },
     display: vi.fn(async () => {}),
@@ -32,6 +84,7 @@ const { mockBook, mockRendition } = vi.hoisted(() => {
     destroy: vi.fn(),
     packaging: { navPath: '', ncxPath: '' },
     spine: {
+      hooks: { content: createMockSpineContentHook() },
       sections: [...defaultSections],
       each: vi.fn((visit: (section: { href: string; index: number }) => void) => {
         for (const section of book.spine.sections) {
@@ -41,7 +94,7 @@ const { mockBook, mockRendition } = vi.hoisted(() => {
     },
     navigation: { toc: [] },
   };
-  return { mockBook: book, mockRendition: rendition };
+  return { createMockSpineContentHook, mockBook: book, mockRendition: rendition };
 });
 
 vi.mock('epubjs', () => ({ default: vi.fn(() => mockBook) }));
@@ -83,8 +136,9 @@ describe('ReaderSession in-flight display abort during viewport resize', () => {
     mockRendition.prev.mockImplementation(async () => {});
     mockRendition.getContents.mockReturnValue([]);
     mockRendition.location = undefined;
-    mockRendition.manager = undefined;
-    mockRendition.views = undefined;
+    Reflect.deleteProperty(mockRendition as Record<string, unknown>, 'manager');
+    Reflect.deleteProperty(mockRendition as Record<string, unknown>, 'views');
+    mockBook.spine.hooks.content = createMockSpineContentHook();
 
     class TestResizeObserver {
       constructor(callback: ResizeObserverCallback) {
