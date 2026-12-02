@@ -43,6 +43,7 @@ function createState(overrides: Partial<ReaderBackState> = {}): ReaderBackState 
   return {
     hasError: false,
     pendingSyncLocation: false,
+    hasReaderConfirm: false,
     hasActiveIllustration: false,
     settingsVisible: false,
     tocVisible: false,
@@ -60,6 +61,7 @@ function createActions(overrides: Partial<ReaderBackActions> = {}): ReaderBackAc
   return {
     closeError: vi.fn(),
     closeSyncConfirmation: vi.fn(),
+    cancelReaderConfirm: vi.fn(),
     closeImageViewer: vi.fn(),
     closeSettings: vi.fn(),
     closeToc: vi.fn(),
@@ -152,6 +154,7 @@ describe('reader back controller', () => {
     const layers: Array<[keyof ReaderBackState, keyof ReaderBackActions, boolean]> = [
       ['hasError', 'closeError', false],
       ['pendingSyncLocation', 'closeSyncConfirmation', false],
+      ['hasReaderConfirm', 'cancelReaderConfirm', false],
       ['hasActiveIllustration', 'closeImageViewer', false],
       ['settingsVisible', 'closeSettings', true],
       ['tocVisible', 'closeToc', true],
