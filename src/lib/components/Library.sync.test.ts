@@ -925,7 +925,7 @@ describe('Library concurrent progress uploads and catalog refreshes', () => {
     await saveLocalProgress(seededBook, 'epubcfi(/6/4!/4/6)', '//body/DocFragment[2]/p[3]', 0.6, 1);
 
     const confirmationGate = deferred<ConnectionStatus>();
-    vi.mocked(Network.getStatus).mockImplementationOnce(() => confirmationGate.promise);
+    vi.mocked(Network.getStatus).mockImplementation(() => confirmationGate.promise);
 
     // Start a native Wi-Fi -> cellular handoff whose live Network.getStatus() confirmation is delayed.
     for (const listener of networkListeners) {
@@ -943,6 +943,10 @@ describe('Library concurrent progress uploads and catalog refreshes', () => {
     expect(nativePaths).toEqual([]);
     expect((await getPendingSync(server.id)).length).toBe(1);
 
+    vi.mocked(Network.getStatus).mockImplementation(async () => ({
+      connected: true,
+      connectionType: 'cellular',
+    }));
     confirmationGate.resolve({ connected: true, connectionType: 'cellular' });
     await waitForCondition(async () => (await getPendingSync(server.id)).length === 0);
     expect(nativePaths).toContain('/api/Reader/progress');
@@ -1011,7 +1015,7 @@ describe('Library concurrent progress uploads and catalog refreshes', () => {
       Boolean(target.textContent?.includes('No network connection. Showing your saved library.')),
     );
 
-    // Window event and background sync during the pending recheck window must confirm live status rather than cached status.
+    // Window event and background sync during the pending recheck window must stay fenced until the 300ms recheck runs.
     window.dispatchEvent(new Event('online'));
     for (const listener of appStateListeners) {
       listener({ isActive: false });
@@ -1020,7 +1024,8 @@ describe('Library concurrent progress uploads and catalog refreshes', () => {
     expect(nativePaths).toEqual([]);
     expect(target.textContent).toContain('No network connection. Showing your saved library.');
 
-    // Settle the live confirmation as offline; deferred sync is cleared without network traffic.
+    // Wait for the 300ms recheck to invoke Network.getStatus(), then settle it as offline; deferred sync is cleared without network traffic.
+    await waitForCondition(() => vi.mocked(Network.getStatus).mock.calls.length >= 3);
     recheckConfirmGate.resolve({ connected: false, connectionType: 'none' });
     await new Promise((resolve) => setTimeout(resolve, 40));
 

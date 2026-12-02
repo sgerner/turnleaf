@@ -42,6 +42,7 @@ const {
   setPreferencesMock,
   openSessionMock,
   applyAppearanceMock,
+  flushPendingNavigationMock,
   destroySessionMock,
   updateHighlightsMock,
   sessionState,
@@ -63,6 +64,7 @@ const {
   const openSessionMock = vi.fn();
   const applyAppearanceMock = vi.fn();
   const visiblePassagesMock = vi.fn<() => ReaderSelection[]>(() => []);
+  const flushPendingNavigationMock = vi.fn();
   const destroySessionMock = vi.fn();
   const updateHighlightsMock = vi.fn();
   const sessionState = {
@@ -114,6 +116,7 @@ const {
     search = vi.fn(() => Promise.resolve([]));
     next = vi.fn(() => Promise.resolve());
     previous = vi.fn(() => Promise.resolve());
+    flushPendingNavigation = flushPendingNavigationMock;
     destroy = destroySessionMock;
   }
 
@@ -123,6 +126,7 @@ const {
     setPreferencesMock: vi.fn(),
     openSessionMock,
     applyAppearanceMock,
+    flushPendingNavigationMock,
     destroySessionMock,
     updateHighlightsMock,
     sessionState,
@@ -1205,5 +1209,60 @@ describe('Reader mount lifecycle', () => {
     expect(document.activeElement).toBe(
       emptyPassagesDialog.querySelector('[aria-label="Close highlights and notes"]'),
     );
+  });
+
+  it('flushes pending user navigation before destroying the session on unmount while onRelocated is still active', async () => {
+    const relocated: ReaderLocation[] = [];
+    const callOrder: string[] = [];
+    flushPendingNavigationMock.mockImplementationOnce(() => {
+      callOrder.push('flushPendingNavigation');
+      currentHandlers()?.onRelocated(
+        makeLocation({
+          cfi: 'epubcfi(/6/4!/4/2/1:0)',
+          xpath: '//body/DocFragment[2]/body/p[1]',
+          href: 'ch2.xhtml',
+          spineIndex: 1,
+          percentage: 0.5,
+        }),
+        'navigation',
+      );
+    });
+    destroySessionMock.mockImplementationOnce(() => {
+      callOrder.push('destroy');
+    });
+
+    mounted = mount(Reader, {
+      target,
+      props: {
+        bookUrl: 'blob:test-book',
+        bookId: 'book-1',
+        title: 'Test Book',
+        onBack: vi.fn(),
+        onRelocated: (location) => {
+          callOrder.push(`onRelocated:${location.cfi}`);
+          relocated.push(location);
+        },
+      },
+    });
+    flushSync();
+    await vi.waitFor(() => {
+      expect(openSessionMock).toHaveBeenCalledOnce();
+    });
+    await settle();
+
+    await unmount(mounted!);
+    mounted = null;
+
+    expect(callOrder).toEqual([
+      'flushPendingNavigation',
+      'onRelocated:epubcfi(/6/4!/4/2/1:0)',
+      'destroy',
+    ]);
+    expect(relocated).toHaveLength(1);
+    expect(relocated[0]).toMatchObject({
+      cfi: 'epubcfi(/6/4!/4/2/1:0)',
+      xpath: '//body/DocFragment[2]/body/p[1]',
+      percentage: 0.5,
+    });
   });
 });

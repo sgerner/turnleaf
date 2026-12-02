@@ -275,6 +275,7 @@
   } | null>(null);
   let readerBackHandler: (() => boolean) | null = null;
   let readerFlushHandler: (() => void) | null = null;
+  let closingReaderSession: { sessionId: number; book: BookRecord } | null = null;
   let readerTeardownWork: Promise<void> | null = null;
   let readerProgressWork: Promise<void> | null = null;
   let conflict = $state<{
@@ -327,6 +328,7 @@
   let initialRefreshPending = false;
   let lastKnownNativeStatus: ConnectionStatus | null = null;
   let activeNativeConfirmationRevision: number | null = null;
+  let activeNativeConfirmationNeedsRecheck = false;
   let activeNativeConfirmationPromise: Promise<void> | null = null;
   let nativeConnectivityRecheckTimer: number | null = null;
   let reconnectSettleTimer: number | null = null;
@@ -1132,6 +1134,7 @@
           if (destroyed) return;
           const revision = ++networkStatusRevision;
           clearNativeConnectivityRecheckTimer();
+          activeNativeConfirmationNeedsRecheck = false;
           if (!Capacitor.isNativePlatform()) {
             latestAppliedProbeId = ++statusProbeSequence;
             applyAcceptedNetworkStatus(nextStatus);
@@ -1146,10 +1149,12 @@
             scheduleNativeConnectivityRecheck(revision);
             return;
           }
-          const isPotentialLoss = !hasActiveTransport(nextStatus, {
-            native: true,
-            browserOnline: true,
-          });
+          const isPotentialLoss =
+            !hasActiveTransport(nextStatus, {
+              native: true,
+              browserOnline: true,
+            }) ||
+            (nextStatus.connected === false && nextStatus.connectionType !== 'wifi');
           void startNativeNetworkConfirmation(revision, isPotentialLoss);
         }),
       ),
@@ -1252,18 +1257,40 @@
   let statusProbeSequence = 0;
   let latestAppliedProbeId = 0;
 
+  function isNativeDelayedDisconnectPending(): boolean {
+    return (
+      Capacitor.isNativePlatform() &&
+      (activeNativeConfirmationNeedsRecheck || nativeConnectivityRecheckTimer !== null)
+    );
+  }
+
   function isNativeHandoffConfirmationPending(): boolean {
-    return Capacitor.isNativePlatform() && activeNativeConfirmationRevision !== null;
+    return (
+      Capacitor.isNativePlatform() &&
+      (activeNativeConfirmationRevision !== null || nativeConnectivityRecheckTimer !== null)
+    );
+  }
+
+  function flushDeferredHandoffSync(status: ConnectionStatus | null | undefined): void {
+    if (!pendingHandoffSync || isNativeHandoffConfirmationPending()) return;
+    if (!reachability.offline) {
+      pendingHandoffSync = false;
+      void syncProgress(false);
+    } else if (!hasNativeOsTransport(status)) {
+      pendingHandoffSync = false;
+    }
   }
 
   function startNativeNetworkConfirmation(revision: number, recheckAfter = false): Promise<void> {
     activeNativeConfirmationRevision = revision;
+    activeNativeConfirmationNeedsRecheck = recheckAfter;
     const work = confirmNativeNetworkStatus(revision, recheckAfter).finally(() => {
       if (activeNativeConfirmationPromise === work) {
         activeNativeConfirmationPromise = null;
       }
       if (activeNativeConfirmationRevision === revision) {
         activeNativeConfirmationRevision = null;
+        activeNativeConfirmationNeedsRecheck = false;
       }
     });
     activeNativeConfirmationPromise = work;
@@ -1287,17 +1314,9 @@
       if (destroyed || !hasNativeOsTransport(lastKnownNativeStatus)) return;
       if (!isNativeWebViewOffline()) {
         if (isNativeHandoffConfirmationPending()) return;
-        if (nativeConnectivityRecheckTimer !== null) {
-          clearNativeConnectivityRecheckTimer();
-          void startNativeNetworkConfirmation(++networkStatusRevision, false);
-          return;
-        }
         latestAppliedProbeId = ++statusProbeSequence;
         applyAcceptedNetworkStatus(lastKnownNativeStatus);
-        if (pendingHandoffSync && !reachability.offline) {
-          pendingHandoffSync = false;
-          void syncProgress(false);
-        }
+        flushDeferredHandoffSync(lastKnownNativeStatus);
       } else {
         scheduleWebViewOnlineCheck();
       }
@@ -1308,8 +1327,13 @@
     if (!Capacitor.isNativePlatform() || destroyed) return;
     clearNativeConnectivityRecheckTimer();
     nativeConnectivityRecheckTimer = window.setTimeout(() => {
+      if (destroyed || revision !== networkStatusRevision) {
+        nativeConnectivityRecheckTimer = null;
+        return;
+      }
+      activeNativeConfirmationRevision = revision;
+      activeNativeConfirmationNeedsRecheck = false;
       nativeConnectivityRecheckTimer = null;
-      if (destroyed || revision !== networkStatusRevision) return;
       void startNativeNetworkConfirmation(revision, false);
     }, delayMs);
   }
@@ -1322,20 +1346,13 @@
       }
       return;
     }
-    if (
-      !isNativeWebViewOffline() &&
-      (!hasNativeOsTransport(lastKnownNativeStatus) || nativeConnectivityRecheckTimer !== null)
-    ) {
-      clearNativeConnectivityRecheckTimer();
+    if (!isNativeWebViewOffline() && !hasNativeOsTransport(lastKnownNativeStatus)) {
       void startNativeNetworkConfirmation(++networkStatusRevision, false);
       return;
     }
     latestAppliedProbeId = ++statusProbeSequence;
     applyAcceptedNetworkStatus(lastKnownNativeStatus);
-    if (pendingHandoffSync && !reachability.offline) {
-      pendingHandoffSync = false;
-      void syncProgress(false);
-    }
+    flushDeferredHandoffSync(lastKnownNativeStatus);
   }
 
   function applyDisconnectedState(state: ReachabilityState): void {
@@ -1390,39 +1407,26 @@
   }
 
   async function confirmNativeNetworkStatus(revision: number, recheckAfter = false): Promise<void> {
-    const disconnectAtStart = disconnectRevision;
     const probeId = ++statusProbeSequence;
     const liveStatus = await Network.getStatus().catch(() => null);
     if (destroyed || revision !== networkStatusRevision) {
       return;
     }
+    if (recheckAfter) {
+      scheduleNativeConnectivityRecheck(revision);
+    }
     if (activeNativeConfirmationRevision === revision) {
       activeNativeConfirmationRevision = null;
-    }
-    if (disconnectRevision !== disconnectAtStart) {
-      if (recheckAfter) {
-        scheduleNativeConnectivityRecheck(revision);
-      } else {
-        pendingHandoffSync = false;
-      }
-      return;
+      activeNativeConfirmationNeedsRecheck = false;
     }
     lastKnownNativeStatus = liveStatus;
     if (probeId > latestAppliedProbeId) {
       latestAppliedProbeId = probeId;
-      applyAcceptedNetworkStatus(liveStatus);
-    }
-    if (recheckAfter) {
-      scheduleNativeConnectivityRecheck(revision);
-    }
-    if (pendingHandoffSync) {
-      if (!reachability.offline) {
-        pendingHandoffSync = false;
-        void syncProgress(false);
-      } else if (!hasNativeOsTransport(liveStatus)) {
-        pendingHandoffSync = false;
+      if (!recheckAfter || !hasActiveTransport(liveStatus, transportOptions())) {
+        applyAcceptedNetworkStatus(liveStatus);
       }
     }
+    flushDeferredHandoffSync(liveStatus);
   }
 
   function markKavitaUnreachable(): void {
@@ -1456,6 +1460,9 @@
   async function networkAvailable(options: { manual?: boolean } = {}): Promise<boolean> {
     if (!Capacitor.isNativePlatform()) return webNetworkAvailable(options);
     if (destroyed || !canAttemptKavitaRequest(reachability, options)) return false;
+    if (isNativeDelayedDisconnectPending()) {
+      return false;
+    }
     if (!options.manual && isNativeHandoffConfirmationPending()) {
       return false;
     }
@@ -1463,26 +1470,32 @@
     const revisionAtStart = networkStatusRevision;
     const probeId = ++statusProbeSequence;
     const status = await Network.getStatus().catch(() => null);
-    if (destroyed || disconnectRevision !== disconnectAtStart) {
+    if (
+      destroyed ||
+      disconnectRevision !== disconnectAtStart ||
+      isNativeDelayedDisconnectPending()
+    ) {
       return false;
     }
     if (revisionAtStart !== networkStatusRevision) {
       if (activeNativeConfirmationPromise) {
         await activeNativeConfirmationPromise;
       }
-      if (destroyed || disconnectRevision !== disconnectAtStart) {
+      if (
+        destroyed ||
+        disconnectRevision !== disconnectAtStart ||
+        isNativeHandoffConfirmationPending()
+      ) {
         return false;
       }
-      return canAttemptKavitaRequest(reachability, options);
-    }
-    if (activeNativeConfirmationRevision === revisionAtStart) {
-      activeNativeConfirmationRevision = null;
+      return !destroyed && canAttemptKavitaRequest(reachability, options);
     }
     if (probeId > latestAppliedProbeId) {
       latestAppliedProbeId = probeId;
       lastKnownNativeStatus = status;
       applyAcceptedNetworkStatus(status);
     }
+    flushDeferredHandoffSync(status);
     if (!hasActiveTransport(status, transportOptions())) {
       return false;
     }
@@ -1711,7 +1724,9 @@
         },
       }) as KavitaClient;
       pendingReconnectSync = false;
-      if (readerProgressWork) await readerProgressWork;
+      if (readerTeardownWork || readerProgressWork) {
+        await awaitPendingReaderProgress();
+      }
       await flushProgress(flushClient, server.id);
       const remaining = await getSyncStatus(server.id).catch(() => null);
       if (!destroyed && remaining) syncStatus = remaining;
@@ -1790,7 +1805,9 @@
       readerFlushHandler = null;
     }
     destroyed = true;
+    closingReaderSession = null;
     activeNativeConfirmationRevision = null;
+    activeNativeConfirmationNeedsRecheck = false;
     pendingHandoffSync = false;
     cancelActiveOpen();
     onReaderOpenChange?.(false);
@@ -2542,6 +2559,13 @@
     }
   }
 
+  async function awaitPendingReaderProgress(): Promise<void> {
+    while (readerTeardownWork || readerProgressWork) {
+      if (readerTeardownWork) await readerTeardownWork;
+      if (readerProgressWork) await readerProgressWork;
+    }
+  }
+
   async function open(book: BookRecord, options: { preferFurthest?: boolean } = {}): Promise<void> {
     if (destroyed || reading || conflict || resolvingOpenProgress || deletingServer) return;
     if (!book.downloadPath) {
@@ -2565,8 +2589,9 @@
     const isOpenCancelled = () =>
       destroyed || openController.signal.aborted || currentOpenGeneration !== openGeneration;
     try {
-      if (readerTeardownWork) await readerTeardownWork;
-      if (readerProgressWork) await readerProgressWork;
+      if (readerTeardownWork || readerProgressWork) {
+        await awaitPendingReaderProgress();
+      }
       if (isOpenCancelled() || reading || conflict || deletingServer) return;
       const latestBeforeOpen = books.find((item) => item.id === (openingBookId ?? book.id)) ?? null;
       const openTargetBook =
@@ -2851,6 +2876,9 @@
         throw new Error(t('library.msg.progressWaitingToUpload'));
       }
     }
+    if (readerTeardownWork || readerProgressWork) {
+      await awaitPendingReaderProgress();
+    }
     const local = await getReadingState(book.id);
     if (local?.pendingSync) {
       if (manual) throw new Error(t('library.msg.newerPositionSavedHere'));
@@ -2918,6 +2946,7 @@
     const current = reading;
     if (!current) return;
     const bookId = current.book.id;
+    closingReaderSession = { sessionId: current.sessionId, book: current.book };
     try {
       readerFlushHandler?.();
     } finally {
@@ -2925,6 +2954,9 @@
     }
     reading = null;
     const teardown = tick().finally(() => {
+      if (closingReaderSession?.sessionId === current.sessionId) {
+        closingReaderSession = null;
+      }
       if (readerTeardownWork === teardown) {
         readerTeardownWork = null;
       }
@@ -3155,9 +3187,15 @@
     fallbackBook: BookRecord,
     location: ReaderLocation,
   ): void {
-    if (!reading || reading.sessionId !== sessionId || destroyed || deletingServer) return;
+    const ownerBook =
+      reading?.sessionId === sessionId
+        ? reading.book
+        : closingReaderSession?.sessionId === sessionId
+          ? closingReaderSession.book
+          : null;
+    if (!ownerBook || destroyed || deletingServer) return;
     localProgressWriteGeneration += 1;
-    const activeBook = reading.book ?? fallbackBook;
+    const activeBook = ownerBook ?? fallbackBook;
     const previousWork = readerProgressWork;
     const run = (
       previousWork

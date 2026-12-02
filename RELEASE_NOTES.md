@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- fix(library): retain closing reader progress ownership and tighten native recheck fence
 - Map each EPUB file in multi-file Kavita chapters and unwrap outer chapter archives during download
 - chore(release): v0.4.1
 
