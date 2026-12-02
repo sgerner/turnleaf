@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- fix: bind initial EPUB display recovery to owning generation
 - fix: guard EPUB open against async safe-area viewport resizes
 - fix: sync EPUB column gap and landscape cutout insets
 - chore(deps): update Capacitor CLI tar to 8.0.4

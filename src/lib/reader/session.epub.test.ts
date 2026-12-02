@@ -41,6 +41,8 @@ const { defaultSpineSections, mockBook, mockRendition } = vi.hoisted(() => {
       rendition.getContents.mockImplementation(() => loadedContents);
     },
     display: vi.fn(async () => {}),
+    next: vi.fn(async () => {}),
+    prev: vi.fn(async () => {}),
     resize: vi.fn(),
     destroy: vi.fn(),
   };
@@ -71,7 +73,7 @@ vi.mock('epubjs', () => ({ default: vi.fn(() => mockBook) }));
 import { ReaderSession, resolveReaderKeyboardAction } from './session';
 
 function getRenditionListener(
-  event: 'click' | 'keydown' | 'relocated',
+  event: 'click' | 'keydown' | 'relocated' | 'resized',
 ): (...args: unknown[]) => void {
   const listener = mockRendition.on.mock.calls.find(([name]) => name === event)?.[1];
   if (typeof listener !== 'function') {
@@ -1572,6 +1574,166 @@ describe('ReaderSession', () => {
 
       session.destroy();
     } finally {
+      mockRendition.display.mockImplementation(async () => {});
+      mockRendition.resize.mockImplementation(() => {});
+      delete managerWithState.isRendered;
+      delete managerWithState.views;
+    }
+  });
+
+  it('supersedes deferred initial-display recovery when explicit navigation or close happens first', async () => {
+    const resizeCallbacks: ResizeObserverCallback[] = [];
+    class TestResizeObserver {
+      constructor(callback: ResizeObserverCallback) {
+        resizeCallbacks.push(callback);
+      }
+      observe(): void {}
+      disconnect(): void {}
+    }
+    vi.stubGlobal('ResizeObserver', TestResizeObserver);
+
+    const startupCfi = 'epubcfi(/6/2!/4/2/1:0)';
+    const newerCfi = 'epubcfi(/6/4!/4/6/1:0)';
+    const simulatedViews: unknown[] = [];
+    const managerWithState = mockRendition.manager as typeof mockRendition.manager & {
+      isRendered?: () => boolean;
+      views?: unknown[];
+    };
+    managerWithState.isRendered = () => true;
+    managerWithState.views = simulatedViews;
+    mockRendition.display.mockImplementation(async (target?: string) => {
+      simulatedViews.splice(0, simulatedViews.length, { target: target ?? 'default' });
+    });
+    mockRendition.resize.mockImplementation(() => {
+      simulatedViews.length = 0;
+    });
+
+    try {
+      // 1. Explicit navigation before deferred recovery microtask runs supersedes startup target.
+      const viewport = document.createElement('div');
+      vi.spyOn(viewport, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 411, 914));
+      const onLocation = vi.fn();
+      const session = new ReaderSession('book.epub');
+      await session.open(viewport, startupCfi, null, null, defaultAppearance, onLocation, vi.fn());
+      const relocated = getRenditionListener('relocated');
+      const resized = getRenditionListener('resized');
+      expect(mockRendition.location).toBeUndefined();
+
+      vi.clearAllMocks();
+      mockRendition.display.mockImplementation(async (target?: string) => {
+        simulatedViews.splice(0, simulatedViews.length, { target: target ?? 'default' });
+        if (target === newerCfi) {
+          mockRendition.location = { start: { cfi: newerCfi } };
+          relocated({
+            start: {
+              href: 'second.xhtml',
+              index: 1,
+              cfi: newerCfi,
+              displayed: { page: 2, total: 5 },
+            },
+          });
+        }
+      });
+
+      // Queue deferred recovery via resized before relocated has populated rendition.location,
+      // then start an explicit navigation before the recovery microtask runs.
+      resized();
+      const navPromise = session.displayCfi(newerCfi);
+      await Promise.resolve();
+      await expect(navPromise).resolves.toBe(true);
+      await new Promise((resolve) => setTimeout(resolve, 0));
+
+      expect(mockRendition.display.mock.calls).toEqual([[newerCfi]]);
+      expect(simulatedViews).toEqual([{ target: newerCfi }]);
+      expect(onLocation).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ cfi: newerCfi, href: 'second.xhtml' }),
+        'navigation',
+      );
+      session.destroy();
+
+      // 2. Close (destroy) before deferred recovery microtask runs suppresses the queued display.
+      mockRendition.location = undefined;
+      vi.clearAllMocks();
+      const closingViewport = document.createElement('div');
+      vi.spyOn(closingViewport, 'getBoundingClientRect').mockReturnValue(
+        new DOMRect(0, 0, 411, 914),
+      );
+      const closingOnLocation = vi.fn();
+      const closingSession = new ReaderSession('book.epub');
+      await closingSession.open(
+        closingViewport,
+        startupCfi,
+        null,
+        null,
+        defaultAppearance,
+        closingOnLocation,
+        vi.fn(),
+      );
+      const closingResized = getRenditionListener('resized');
+
+      vi.clearAllMocks();
+      closingResized();
+      closingSession.destroy();
+      await Promise.resolve();
+      await new Promise((resolve) => setTimeout(resolve, 0));
+
+      expect(mockRendition.display).not.toHaveBeenCalled();
+      expect(closingOnLocation).not.toHaveBeenCalled();
+
+      // 3. Page turn (next) while views were cleared by resize restores base view, advances, and supersedes stale recovery.
+      mockRendition.location = undefined;
+      simulatedViews.length = 0;
+      vi.clearAllMocks();
+      const turnViewport = document.createElement('div');
+      vi.spyOn(turnViewport, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 411, 914));
+      const turnOnLocation = vi.fn();
+      const turnSession = new ReaderSession('book.epub');
+      await turnSession.open(
+        turnViewport,
+        startupCfi,
+        null,
+        null,
+        defaultAppearance,
+        turnOnLocation,
+        vi.fn(),
+      );
+      const turnRelocated = getRenditionListener('relocated');
+
+      vi.clearAllMocks();
+      mockRendition.next.mockImplementationOnce(async () => {
+        expect(simulatedViews).toEqual([{ target: startupCfi }]);
+        simulatedViews.splice(0, simulatedViews.length, { target: newerCfi });
+        mockRendition.location = { start: { cfi: newerCfi } };
+        turnRelocated({
+          start: {
+            href: 'first.xhtml',
+            index: 0,
+            cfi: newerCfi,
+            displayed: { page: 2, total: 5 },
+          },
+        });
+      });
+
+      // Trigger resizeobserver directly so views are cleared and deferred recovery is queued,
+      // then immediately start next() before the deferred recovery microtask runs:
+      resizeCallbacks.at(-1)!(
+        [{ contentRect: { width: 380, height: 914 } } as unknown as ResizeObserverEntry],
+        {} as ResizeObserver,
+      );
+      expect(simulatedViews).toEqual([]);
+      await turnSession.next();
+      await new Promise((resolve) => setTimeout(resolve, 0));
+
+      expect(mockRendition.display.mock.calls).toEqual([[startupCfi]]);
+      expect(mockRendition.next).toHaveBeenCalledTimes(1);
+      expect(simulatedViews).toEqual([{ target: newerCfi }]);
+      expect(turnOnLocation).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ cfi: newerCfi, pageIndex: 1 }),
+        'navigation',
+      );
+      turnSession.destroy();
+    } finally {
+      mockRendition.location = undefined;
       mockRendition.display.mockImplementation(async () => {});
       mockRendition.resize.mockImplementation(() => {});
       delete managerWithState.isRendered;
