@@ -44,6 +44,7 @@
   let invalidField = $state<'address' | 'key' | null>(null);
   let showKey = $state(false);
   let diagnosticCount = $state(getDiagnosticCount());
+  let diagnosticsShown = $state(getDiagnosticCount() > 0);
 
   const errorSegments = $derived<TranslatedText[]>(
     errorCause !== null ? [localizeError(errorCause, 'onboarding.error.setupFailed')] : [],
@@ -62,6 +63,9 @@
   $effect(() =>
     subscribeDiagnostics((count) => {
       diagnosticCount = count;
+      if (count > 0) {
+        diagnosticsShown = true;
+      }
     }),
   );
 
@@ -110,6 +114,7 @@
     event.preventDefault();
     errorCause = null;
     invalidField = null;
+    diagnosticsShown = false;
     busy = true;
     const changingServerAddress = Boolean(savedServer && changeServerAddress);
     let eventsRecorded = -1;
@@ -391,7 +396,7 @@
         <LocalizedText segments={errorSegments} />
       </div>
 
-      {#if hasError || diagnosticCount > 0}
+      {#if hasError || diagnosticCount > 0 || diagnosticsShown}
         <DiagnosticsPanel compact kavitaVersion={savedServer?.kavitaVersion} />
       {/if}
 
