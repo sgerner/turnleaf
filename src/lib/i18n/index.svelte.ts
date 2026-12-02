@@ -9,6 +9,11 @@ export type LocalePreference = 'system' | LocaleCode;
 export type MessageParams = Record<string, string | number>;
 export type LocaleLoader = () => Promise<PartialMessages>;
 
+export interface MessageDescriptor {
+  readonly key: MessageKey;
+  readonly params?: MessageParams | undefined;
+}
+
 export interface LocaleOption {
   code: LocaleCode;
   nativeName: string;
@@ -46,6 +51,19 @@ function isNonEnglishLocaleCode(value: string): value is NonEnglishLocaleCode {
 
 export function isLocaleCode(value: string): value is LocaleCode {
   return value === 'en' || isNonEnglishLocaleCode(value);
+}
+
+export function isMessageKey(value: unknown): value is MessageKey {
+  return typeof value === 'string' && Object.hasOwn(en, value);
+}
+
+export function hasMessageDescriptor(
+  value: unknown,
+): value is { readonly descriptor: MessageDescriptor } {
+  if (!value || typeof value !== 'object' || !('descriptor' in value)) return false;
+  const candidate = (value as { descriptor?: unknown }).descriptor;
+  if (!candidate || typeof candidate !== 'object') return false;
+  return isMessageKey((candidate as { key?: unknown }).key);
 }
 
 export function normalizeLocalePreference(value: string | null | undefined): LocalePreference {
@@ -284,6 +302,10 @@ export async function bootstrapBootLocale(
 
 export function t(key: MessageKey, params?: MessageParams): string {
   return translate(activeLocale, key, params);
+}
+
+export function translateDescriptor(descriptor: MessageDescriptor): string {
+  return t(descriptor.key, descriptor.params);
 }
 
 export type { MessageKey, Messages, PartialMessages } from './en';
