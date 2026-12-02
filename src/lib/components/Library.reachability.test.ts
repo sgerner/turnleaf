@@ -1076,9 +1076,9 @@ describe('Library and Reader transport and server reachability coordination', ()
     let networkCoverAttempts = 0;
     cacheCoverMock.mockImplementation(
       async (
-        _url: string,
+        _url: string | readonly string[],
         _key: string,
-        _seriesId: number,
+        _seriesId: number | string,
         _signal?: AbortSignal,
         _serverId?: string,
         allowDownload: boolean | (() => boolean | Promise<boolean>) = true,
