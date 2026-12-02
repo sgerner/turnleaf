@@ -6,6 +6,8 @@
 - fix(sync): require readable book and fence chapter-zero bootstrap
 - Harden Kavita progress sync across clear/reset and cross-device edge cases
 - Align EPUB reading progress sync with Kavita's zero-based ProgressDto contract and guard queued progress across storage resets
+- feat: translate startup and connection errors and reflow localized controls
+- fix: restore focus when opening and returning from EPUB links
 - fix: report failed EPUB startup and reopen verified downloads on retry
 - perf: store library catalog books in raw state and update progress immutably
 - fix(reader): bound visible passage discovery to active viewport

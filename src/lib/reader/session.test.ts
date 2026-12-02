@@ -1076,6 +1076,9 @@ describe('ReaderSession publisher formatting cascade', () => {
     const frame = document.createElement('iframe');
     document.body.appendChild(frame);
     const originalThemes = mockRendition.themes;
+    document.documentElement.style.setProperty('--color-surface-50', 'rgb(248, 250, 252)');
+    document.documentElement.style.setProperty('--color-surface-950', 'rgb(15, 23, 42)');
+    document.documentElement.style.setProperty('--color-primary-700', 'rgb(29, 78, 216)');
     try {
       const chapterDoc = frame.contentDocument!;
       chapterDoc.open();
@@ -1083,8 +1086,9 @@ describe('ReaderSession publisher formatting cascade', () => {
         .scene-break { text-align: center; margin: 1.5em 0; }
         .epigraph { text-align: right; margin: 1.5em 2em; }
         .epigraph p { margin-bottom: 0.25em; }
+        a { color: rgb(255, 0, 0); text-decoration: underline; }
       </style></head><body>
-        <p id="body-copy">Ordinary paragraph</p>
+        <p id="body-copy">Ordinary paragraph <a id="active-link" href="#epigraph-line"><span id="active-link-span" style="color: rgb(255, 0, 0);">Active</span></a> <a id="stripped-link"><span id="stripped-link-span" style="color: rgb(255, 0, 0);">Stripped</span></a></p>
         <p id="scene-break" class="scene-break">* * *</p>
         <blockquote class="epigraph"><p id="epigraph-line">Epigraph quote</p></blockquote>
       </body></html>`);
@@ -1124,6 +1128,10 @@ describe('ReaderSession publisher formatting cascade', () => {
 
       expect(styleOf('body-copy').textAlign).toBe('start');
       expect(styleOf('body-copy').marginBottom).toBe('10.8px');
+      expect(styleOf('active-link').color).toBe('rgb(24, 65, 181)');
+      expect(styleOf('active-link-span').color).toBe('rgb(24, 65, 181)');
+      expect(styleOf('stripped-link').color).toBe(styleOf('body-copy').color);
+      expect(styleOf('stripped-link').textDecoration).toBe('none');
       expect(styleOf('scene-break').textAlign).toBe('center');
       expect(styleOf('scene-break').marginBottom).toBe('27px');
       expect(styleOf('epigraph-line').textAlign).toBe('right');
@@ -1136,6 +1144,9 @@ describe('ReaderSession publisher formatting cascade', () => {
       });
 
       expect(styleOf('body-copy').textAlign).toBe('justify');
+      expect(styleOf('active-link-span').color).toBe('rgb(24, 65, 181)');
+      expect(styleOf('stripped-link').color).toBe(styleOf('body-copy').color);
+      expect(styleOf('stripped-link-span').color).toBe(styleOf('body-copy').color);
       expect(styleOf('scene-break').textAlign).toBe('justify');
       expect(styleOf('scene-break').marginBottom).toBe('10.8px');
       expect(styleOf('epigraph-line').textAlign).toBe('justify');
@@ -1159,6 +1170,9 @@ describe('ReaderSession publisher formatting cascade', () => {
 
       session.destroy();
     } finally {
+      document.documentElement.style.removeProperty('--color-surface-50');
+      document.documentElement.style.removeProperty('--color-surface-950');
+      document.documentElement.style.removeProperty('--color-primary-700');
       mockRendition.themes = originalThemes;
       mockRendition.location = undefined;
       testState.sections = [];
