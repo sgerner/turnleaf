@@ -2,13 +2,13 @@
 
 ## Unreleased
 
-- chore(deps): override transitive tar to 8.0.5
 - fix(reader): guard unowned rendition displays and add UI page-turn CFI regression
 - fix(reader): guard reportedLocation rAF callbacks, page turns, and fragment aborts
 - fix(reader): cancel and guard preserveCfi corrections at dequeue
 - fix(reader): cancel and guard session.display and underlying rendition ops
 - fix(reader): guard rendition displays against late completion after abort
 - feat: validate CFIs and restore highlights by excerpt
+- chore(deps): update Capacitor CLI tar to 8.0.4
 - fix: keep diagnostics disclosure target mounted when collapsed
 - fix: expose diagnostics disclosure state and scope startup alerts
 - chore(release): v0.4.1
