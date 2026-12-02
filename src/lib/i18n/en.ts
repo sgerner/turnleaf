@@ -14,8 +14,10 @@ export const en = {
   // App shell, startup & release banner
   'app.openingAriaLabel': 'Opening Turnleaf',
   'app.openingLibrary': 'Opening your library...',
+  'app.startupErrorTitle': 'Unable to open Turnleaf',
   'app.updateAvailable': 'Update available',
   'app.updateFoundAtStartup': 'A newer GitHub release was found at startup.',
+  'app.updateFoundManual': 'A newer GitHub release is available.',
   'app.downloadApk': 'Download APK',
   'app.releaseNotes': 'Release notes',
   'app.enterAuthKey': 'Enter auth key',
@@ -337,6 +339,13 @@ export const en = {
   'settings.clearCoverCache': 'Clear cover cache',
   'settings.removeAllDownloads': 'Remove all downloaded books',
   'settings.downloadedStorage': 'Downloaded storage',
+  'settings.updatesTitle': 'App updates',
+  'settings.updatesDescription':
+    'Installed version: {version}. Check GitHub Releases for a newer signed Android APK.',
+  'settings.checkForUpdates': 'Check for updates',
+  'settings.checkingForUpdates': 'Checking for updates…',
+  'settings.noUpdatesFound': 'No newer release was found for Turnleaf {version}.',
+  'settings.updatesOffline': 'Connect to the internet to check for updates.',
   'settings.deleteServerConfirmTitle': 'Delete this server?',
   'settings.deleteServerConfirmBody':
     'This removes the server connection, downloaded books, cached covers, and local progress from this device.',
