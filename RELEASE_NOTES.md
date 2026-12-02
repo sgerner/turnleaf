@@ -5,6 +5,8 @@
 - test(reader): mock jsdom-compatible Response for held SVG extraction
 - fix(reader): cancel in-flight SVG extraction on page turn and chapter unload
 - feat: contain inline tables and add reader image viewer
+- fix: keep diagnostics disclosure target mounted when collapsed
+- fix: expose diagnostics disclosure state and scope startup alerts
 - chore(release): v0.4.1
 
 ## 0.4.1
