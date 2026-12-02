@@ -801,7 +801,8 @@ export function auditAndroidReleaseWorkflow(content, filePath = '<workflow>', op
         if (
           !stageBundleStep.ifCondition ||
           stageBundleStep.ifCondition !== attestStep.ifCondition ||
-          (uploadStep?.ifCondition && stageBundleStep.ifCondition !== uploadStep.ifCondition)
+          !uploadStep?.ifCondition ||
+          stageBundleStep.ifCondition !== uploadStep.ifCondition
         ) {
           violations.push({
             filePath,
@@ -922,6 +923,28 @@ export function auditAndroidReleaseWorkflow(content, filePath = '<workflow>', op
     return violations;
   }
 
+  if (hasPushTrigger) {
+    const verifyRun = verifySteps[0].run ?? '';
+    const tagBranch =
+      /\belif\s+\[\s*"\$GITHUB_EVENT_NAME"\s*=\s*"push"\s*\]\s*&&\s*\[\s*"\$GITHUB_REF_TYPE"\s*=\s*"tag"\s*\];\s*then([\s\S]*?)\n\s*else\b/.exec(
+        verifyRun,
+      )?.[1] ?? '';
+    const hasTagSourceAndSigner =
+      /SOURCE_REF="refs\/tags\/\$\{RELEASE_TAG\}"/.test(tagBranch) &&
+      /SIGNER_WORKFLOW="\$\{GITHUB_REPOSITORY\}\/\.github\/workflows\/android-release\.yml@\$\{SOURCE_REF\}"/.test(
+        tagBranch,
+      );
+
+    if (!hasTagSourceAndSigner) {
+      violations.push({
+        filePath,
+        line: verifySteps[0].line,
+        reason:
+          'Tag attestation verification must bind SOURCE_REF to refs/tags/${RELEASE_TAG} and pin SIGNER_WORKFLOW to the release workflow at that same ref',
+      });
+    }
+  }
+
   const firstVerifyIndex = publishSteps.indexOf(verifySteps[0]);
   const verifiesBundleDigest = publishSteps.slice(0, firstVerifyIndex).some((step) => {
     const expectedBundleEnv = step.env.get('EXPECTED_BUNDLE_SHA256') ?? '';
@@ -977,7 +1000,7 @@ export function auditAndroidReleaseWorkflow(content, filePath = '<workflow>', op
             filePath,
             line,
             reason:
-              'offline gh attestation verify --bundle call must target release-payload/app-release.apk.intoto.jsonl',
+              'local-bundle gh attestation verify --bundle call must target release-payload/app-release.apk.intoto.jsonl',
           });
         }
       } else {
@@ -1062,7 +1085,7 @@ export function auditAndroidReleaseWorkflow(content, filePath = '<workflow>', op
       filePath,
       line: verifySteps[0].line,
       reason:
-        'publish-github-release must run offline gh attestation verify --bundle against release-payload/app-release.apk.intoto.jsonl',
+        'publish-github-release must run local-bundle gh attestation verify --bundle against release-payload/app-release.apk.intoto.jsonl',
     });
   }
 

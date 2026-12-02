@@ -118,8 +118,12 @@ jobs:
           echo "tested_revision=${TESTED_REVISION}" >> "$GITHUB_OUTPUT"
 
       - name: Finalize release notes
-        if: steps.release_preflight.outputs.already_released != 'true'
+        if: steps.release_preflight.outputs.already_released != 'true' && github.event_name == 'workflow_dispatch'
         run: npm run release:finalize
+
+      - name: Validate release notes
+        if: steps.release_preflight.outputs.already_released != 'true'
+        run: npm run --silent release:notes > /dev/null
 
       - name: Run release quality gates
         if: steps.release_preflight.outputs.already_released != 'true'

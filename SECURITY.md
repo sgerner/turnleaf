@@ -37,7 +37,7 @@ gh attestation verify app-release.apk \
   --source-digest "$TESTED_REVISION" \
   --deny-self-hosted-runners
 
-# Offline / air-gapped check using the attached Sigstore bundle:
+# Local-bundle check using the attached Sigstore bundle instead of fetching the attestation from GitHub:
 gh attestation verify app-release.apk \
   --bundle app-release.apk.intoto.jsonl \
   --repo sgerner/turnleaf \
@@ -48,6 +48,8 @@ gh attestation verify app-release.apk \
 
 apksigner verify --min-sdk-version 24 --print-certs app-release.apk
 ```
+
+For air-gapped verification, export the trust roots on a connected machine with `gh attestation trusted-root > trusted_root.jsonl`, transfer that file alongside the APK and bundle, and add `--custom-trusted-root trusted_root.jsonl` to the local-bundle command above. Refresh the trusted-root file when importing new signed material, as described in [GitHub's offline verification guide](https://docs.github.com/en/actions/how-tos/secure-your-work/use-artifact-attestations/verify-attestations-offline).
 
 Pinning `--signer-workflow` (`@refs/heads/master` or `@refs/tags/<tag>`), `--source-ref`, and `--source-digest` rejects feature-branch OIDC certificates and mismatched commit digests. Per the `gh attestation verify` manual, `--bundle` validates `--repo` only against the repository and owner names recorded at signing time and cannot detect later renames or name reuse; run the online check (without `--bundle`) when network access is available to confirm current ownership. Releases through `v0.3.5+271` predate provenance attestations (`sha256sum` and `apksigner` only), and `v0.3.5+282` through `v0.4.0` support online attestation verification only because `app-release.apk.intoto.jsonl` was not attached to those releases.
 

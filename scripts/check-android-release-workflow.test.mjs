@@ -219,17 +219,55 @@ describe('android-release.yml branch guard, OIDC pin, and bundle staging audit',
       ]),
     );
 
-    // Omitting offline --bundle check
-    const missingOfflineBundleCheck = validRelease.replace(
+    // Omitting local-bundle --bundle check
+    const missingLocalBundleCheck = validRelease.replace(
       / {10}gh attestation verify "release-payload\/app-release\.apk" \\\n {12}--bundle "release-payload\/app-release\.apk\.intoto\.jsonl"[\s\S]*?--deny-self-hosted-runners\n/,
       '',
     );
     expect(
-      auditWorkflowContent(missingOfflineBundleCheck, '.github/workflows/android-release.yml')
+      auditWorkflowContent(missingLocalBundleCheck, '.github/workflows/android-release.yml')
         .violations,
     ).toEqual([
       expect.objectContaining({
-        reason: expect.stringContaining('offline gh attestation verify --bundle'),
+        reason: expect.stringContaining('local-bundle gh attestation verify --bundle'),
+      }),
+    ]);
+
+    // The upload step must keep the same nonempty guard as attestation generation and staging.
+    const missingUploadGuard = validRelease.replace(
+      "      - name: Upload release artifacts\n        if: steps.release_preflight.outputs.already_released != 'true'\n",
+      '      - name: Upload release artifacts\n',
+    );
+    expect(
+      auditWorkflowContent(missingUploadGuard, '.github/workflows/android-release.yml').violations,
+    ).toEqual([
+      expect.objectContaining({
+        reason: expect.stringContaining('exact same step if guard'),
+      }),
+    ]);
+
+    // Tag verification must use the same tag ref for the source and signer workflow.
+    const wrongTagSigner = validRelease.replace(
+      'SIGNER_WORKFLOW="${GITHUB_REPOSITORY}/.github/workflows/android-release.yml@${SOURCE_REF}"',
+      'SIGNER_WORKFLOW="${GITHUB_REPOSITORY}/.github/workflows/other.yml@${SOURCE_REF}"',
+    );
+    expect(
+      auditWorkflowContent(wrongTagSigner, '.github/workflows/android-release.yml').violations,
+    ).toEqual([
+      expect.objectContaining({
+        reason: expect.stringContaining('Tag attestation verification must bind SOURCE_REF'),
+      }),
+    ]);
+
+    const wrongTagSource = validRelease.replace(
+      'SOURCE_REF="refs/tags/${RELEASE_TAG}"',
+      'SOURCE_REF="refs/heads/master"',
+    );
+    expect(
+      auditWorkflowContent(wrongTagSource, '.github/workflows/android-release.yml').violations,
+    ).toEqual([
+      expect.objectContaining({
+        reason: expect.stringContaining('Tag attestation verification must bind SOURCE_REF'),
       }),
     ]);
   });
