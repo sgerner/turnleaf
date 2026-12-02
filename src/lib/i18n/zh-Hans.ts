@@ -229,7 +229,6 @@ export const zhHans: PartialMessages = {
   'library.msg.removeAllConfirmOther': '确定要从本设备移除 {count} 本已下载的书籍吗？',
   'library.msg.removedAllOne': '已移除 {count} 本已下载的书籍。Kavita 服务器未受影响。',
   'library.msg.removedAllOther': '已移除 {count} 本已下载的书籍。Kavita 服务器未受影响。',
-  'library.msg.noDownloadsToRemove': '没有可移除的已下载书籍。',
   'library.msg.removedPartialOne':
     '已移除 {succeeded} 个下载；{failed} 个无法移除（{names}）。请重试。',
   'library.msg.removedPartialOther':
@@ -374,7 +373,6 @@ export const zhHans: PartialMessages = {
   'reader.toolbar.search': '搜索',
   'reader.toolbar.syncTitle': '同步最新阅读位置',
   'reader.toolbar.sync': '同步',
-  'reader.closePanelAriaLabel': '关闭阅读器面板',
   'reader.showReadingDetails': '显示阅读详情',
   'reader.hideReadingDetails': '隐藏阅读详情',
   'reader.showReadingDetailsAriaLabel': '显示阅读详情，已完成 {progress}',
