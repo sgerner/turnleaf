@@ -9,6 +9,9 @@
 - fix(reader): reconcile viewport/CFI reflow, wide-column prose sizing, resource caching, and reader lifecycle teardown
 - fix(reader): merge master and guard concurrent ReaderChrome resize races
 - fix: run reader chrome concurrently and reflow EPUB columns in place
+- feat: follow Android per-app languages and preserve scripts in library search
+- fix: verify SQLite locks and handle closure during cold reset
+- feat: continue EPUB search results in bounded batches
 - feat: share the language selector and follow system language changes
 - feat: translate startup and connection errors and reflow localized controls
 - fix: restore focus when opening and returning from EPUB links
