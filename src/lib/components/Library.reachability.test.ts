@@ -1108,4 +1108,122 @@ describe('Library and Reader transport and server reachability coordination', ()
     expect(networkCoverAttempts).toBe(0);
     expect((await getPendingSync(server.id)).length).toBe(1);
   });
+
+  it('waits for both catalog refresh and progress upload to settle before arming bounded reconnect retry probes', async () => {
+    capacitorRuntime.native = true;
+    capacitorRuntime.status = { connected: false, connectionType: 'none' };
+    await saveLocalProgress(downloadedBook, 'epubcfi(/6/4!/4/2)', '//body/p[2]', 0.3, 1);
+
+    const originalSetTimeout = window.setTimeout.bind(window);
+    const originalClearTimeout = window.clearTimeout.bind(window);
+    const scheduledDelays: number[] = [];
+    const settlingCallbacks: Array<() => void> = [];
+    const retryCallbacks: Array<() => void> = [];
+    let nextTimerId = 80_000;
+    const activeTimers = new Set<number>();
+
+    vi.spyOn(window, 'setTimeout').mockImplementation(((
+      handler: TimerHandler,
+      timeout?: number,
+      ...args: unknown[]
+    ) => {
+      if (typeof handler === 'function' && (timeout === 300 || timeout === 500)) {
+        const timerId = ++nextTimerId;
+        activeTimers.add(timerId);
+        scheduledDelays.push(timeout);
+        const run = () => {
+          if (!activeTimers.has(timerId)) return;
+          activeTimers.delete(timerId);
+          handler(...args);
+        };
+        if (timeout === 300) settlingCallbacks.push(run);
+        else retryCallbacks.push(run);
+        return timerId as unknown as ReturnType<typeof setTimeout>;
+      }
+      return originalSetTimeout(handler, timeout, ...args);
+    }) as typeof window.setTimeout);
+    vi.spyOn(window, 'clearTimeout').mockImplementation(((id?: number) => {
+      if (id !== undefined && activeTimers.delete(id)) return;
+      originalClearTimeout(id);
+    }) as typeof window.clearTimeout);
+
+    let wave: 'failing-reconnect' | 'recovering-retry' = 'failing-reconnect';
+    let releaseSlowFailingUpload!: () => void;
+    const slowFailingUploadHeld = new Promise<void>((resolve) => {
+      releaseSlowFailingUpload = resolve;
+    });
+    let markUploadEntered!: () => void;
+    const uploadEntered = new Promise<void>((resolve) => {
+      markUploadEntered = resolve;
+    });
+
+    let retrySeriesCalls = 0;
+    let retryProgressCalls = 0;
+
+    vi.mocked(CapacitorHttp.request).mockImplementation(async (options) => {
+      if (wave === 'failing-reconnect') {
+        if (options.url.includes('/api/Series/v2')) {
+          throw new Error('ECONNRESET');
+        }
+        if (options.url.includes('/api/Reader/progress')) {
+          markUploadEntered();
+          await slowFailingUploadHeld;
+          throw new Error('ECONNRESET');
+        }
+      }
+      if (options.url.includes('/api/Series/v2')) {
+        retrySeriesCalls += 1;
+        return {
+          status: 200,
+          headers: {},
+          data: JSON.stringify([seriesListItem(1, downloadedBook.title, 30)]),
+          url: options.url,
+        };
+      }
+      if (options.url.includes('/api/Series/series-detail')) {
+        return {
+          status: 200,
+          headers: {},
+          data: JSON.stringify(seriesDetailPayload(10, downloadedBook.title, 30)),
+          url: options.url,
+        };
+      }
+      if (options.url.includes('/api/Reader/progress')) {
+        retryProgressCalls += 1;
+        return { status: 204, headers: {}, data: '', url: options.url };
+      }
+      return { status: 200, headers: {}, data: '{}', url: options.url };
+    });
+
+    const { target } = await mountLibrary();
+    await waitForCondition(() => Boolean(target.textContent?.includes('No network connection')));
+
+    // Reconnect while /api/Series/v2 fails fast and /api/Reader/progress remains in flight:
+    // the 500ms retry timer must NOT arm until /api/Reader/progress also settles.
+    capacitorRuntime.status = { connected: false, connectionType: 'wifi' };
+    for (const listener of networkListeners) {
+      listener({ connected: false, connectionType: 'wifi' });
+    }
+    await uploadEntered;
+    await new Promise((resolve) => originalSetTimeout(resolve, 40));
+
+    expect(target.textContent).toContain('Kavita could not be reached');
+    expect(retryCallbacks).toHaveLength(0);
+
+    // Once the slow failing upload finishes settling, the 500ms bounded retry timer arms cleanly,
+    // and firing it dispatches both /api/Reader/progress and /api/Series/v2.
+    releaseSlowFailingUpload();
+    await waitForCondition(() => retryCallbacks.length === 1);
+    expect(scheduledDelays.filter((delay) => delay === 500)).toEqual([500]);
+
+    wave = 'recovering-retry';
+    retryCallbacks.shift()!();
+    await waitForCondition(
+      async () =>
+        retryProgressCalls === 1 &&
+        retrySeriesCalls === 1 &&
+        (await getPendingSync(server.id)).length === 0 &&
+        !target.textContent?.includes('Kavita could not be reached'),
+    );
+  });
 });

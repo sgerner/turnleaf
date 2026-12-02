@@ -349,6 +349,7 @@
 
   let reconnectBringUpActive = false;
   let reconnectRefreshNeeded = false;
+  let pendingReconnectSyncRetry = false;
   let reconnectSyncRetryTimer: number | null = null;
   let reconnectSyncRetryCount = 0;
   let message = $state('');
@@ -1223,6 +1224,7 @@
   }
 
   function clearReconnectSyncRetryTimer(): void {
+    pendingReconnectSyncRetry = false;
     if (reconnectSyncRetryTimer !== null) {
       window.clearTimeout(reconnectSyncRetryTimer);
       reconnectSyncRetryTimer = null;
@@ -1562,6 +1564,9 @@
             showFeedback: false,
             recoveryProbe: reconnectBringUpActive,
           });
+        } else if (pendingReconnectSyncRetry && !syncWork && !refreshWork) {
+          pendingReconnectSyncRetry = false;
+          armReconnectSyncRetryTimer();
         }
       });
     syncWork = work;
@@ -1635,6 +1640,7 @@
       destroyed ||
       reconnectSyncRetryCount >= 3
     ) {
+      pendingReconnectSyncRetry = false;
       if (reconnectSyncRetryCount >= 3) {
         reconnectBringUpActive = false;
         reconnectRefreshNeeded = false;
@@ -1642,11 +1648,38 @@
       return;
     }
     if (reconnectSyncRetryTimer !== null) return;
+    if (syncWork || refreshWork) {
+      pendingReconnectSyncRetry = true;
+      return;
+    }
+    armReconnectSyncRetryTimer();
+  }
+
+  function armReconnectSyncRetryTimer(): void {
+    if (
+      !reconnectBringUpActive ||
+      !Capacitor.isNativePlatform() ||
+      offline ||
+      destroyed ||
+      reconnectSyncRetryTimer !== null ||
+      reconnectSyncRetryCount >= 3
+    ) {
+      if (reconnectSyncRetryCount >= 3) {
+        reconnectBringUpActive = false;
+        reconnectRefreshNeeded = false;
+      }
+      return;
+    }
     const delayMs = 500 * 2 ** reconnectSyncRetryCount;
     reconnectSyncRetryCount += 1;
-    reconnectSyncRetryTimer = window.setTimeout(() => {
+    reconnectSyncRetryTimer = window.setTimeout(async () => {
       reconnectSyncRetryTimer = null;
       if (destroyed || offline || !reconnectBringUpActive) return;
+      if (syncWork) await syncWork;
+      if (refreshWork) await refreshWork;
+      if (destroyed || offline || !reconnectBringUpActive || reconnectSyncRetryTimer !== null) {
+        return;
+      }
       if (reconnectRefreshNeeded) {
         void syncAndRefresh(false, { recoveryProbe: true }).catch(() => {});
       } else {
@@ -1823,7 +1856,12 @@
     ]);
     if (destroyed || offline || reachability.kavitaUnreachable) return;
     await syncProgress(false);
-    if (reconnectSyncRetryTimer === null && !offline && !reachability.kavitaUnreachable) {
+    if (
+      !pendingReconnectSyncRetry &&
+      reconnectSyncRetryTimer === null &&
+      !offline &&
+      !reachability.kavitaUnreachable
+    ) {
       reconnectBringUpActive = false;
       reconnectRefreshNeeded = false;
       reconnectSyncRetryCount = 0;
@@ -1853,6 +1891,10 @@
             refreshController = null;
             refreshWork = null;
             refreshing = false;
+          }
+          if (pendingReconnectSyncRetry && !syncWork && !refreshWork) {
+            pendingReconnectSyncRetry = false;
+            armReconnectSyncRetryTimer();
           }
         },
       );
@@ -1944,7 +1986,7 @@
       offlineMessage = '';
       coverReloadRequest += 1;
       reachabilityCoordinator.recordRefreshSuccess();
-      if (!syncWork && reconnectSyncRetryTimer === null) {
+      if (!syncWork && !pendingReconnectSyncRetry && reconnectSyncRetryTimer === null) {
         reconnectBringUpActive = false;
         reconnectSyncRetryCount = 0;
       }
@@ -2007,7 +2049,7 @@
             reachabilityCoordinator.recordRefreshFailure('network');
             markKavitaUnreachable();
             offlineMessage = `${cause.message} ${savedBooks}`;
-            if (reconnectBringUpActive && reconnectSyncRetryTimer === null) {
+            if (reconnectBringUpActive) {
               scheduleReconnectSyncRetry(true);
             }
             break;

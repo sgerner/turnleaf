@@ -2498,143 +2498,194 @@ describe('LAN transport and Kavita reachability component journeys', () => {
       epubBytes.byteLength,
     );
 
-    mountedComponent = mount(Library, {
-      target: container!,
-      props: {
-        server,
-        apiKey: 'lan-key-1',
-        theme: 'vintage',
-        mode: 'dark',
-        onThemeChange: vi.fn(),
-        onModeChange: vi.fn(),
-        onApiKeyChange: vi.fn(),
-        onServerDeleted: vi.fn(),
-        onChangeServerAddress: vi.fn(),
-      },
-    });
-
-    await waitForCondition(() => harness.files.has('covers/primary/1.img'));
-    await waitForCondition(
-      () =>
-        !container!.querySelector<HTMLButtonElement>('button[aria-label="Refresh library"]')!
-          .disabled,
-    );
-
-    // Queue reading progress via Reader relocation (before the 2.5s debounce fires) and simulate
-    // radio teardown where Network.getStatus() transiently reports connected while app-background,
-    // window-online, and an active networkAvailable() probe occur before the 300ms native check completes.
-    container!.querySelector<HTMLButtonElement>('[data-book-open]')!.click();
-    await waitForCondition(() => harness.readerProps !== null);
-    harness.readerProps!.onRelocated({
-      cfi: 'epubcfi(/6/4!/4/2:0)',
-      xpath: '/body/DocFragment[2]/body/p[1]',
-      percentage: 0.5,
-      spineIndex: 1,
-    });
-    container!.querySelector<HTMLButtonElement>('[aria-label="Back to library"]')!.click();
-    await waitForCondition(() =>
-      Boolean(
-        Array.from(container!.querySelectorAll('button')).find((button) =>
-          button.textContent?.includes('Retry sync'),
-        ),
-      ),
-    );
-    expect(fixture.uploads).toHaveLength(0);
-    fixture.requests.length = 0;
-
-    let teardownInProgress = true;
-    let statusCallsDuringTeardown = 0;
-    vi.mocked(Network.getStatus).mockImplementation(async () => {
-      if (teardownInProgress) {
-        statusCallsDuringTeardown += 1;
-        return { connected: true, connectionType: 'cellular' };
+    const originalSetTimeout = window.setTimeout.bind(window);
+    const originalClearTimeout = window.clearTimeout.bind(window);
+    const scheduledSettlingDelays: number[] = [];
+    const pendingSettlingCallbacks: Array<() => void> = [];
+    let nextTimerId = 95_000;
+    const activeSettlingTimers = new Set<number>();
+    const setTimeoutSpy = vi.spyOn(window, 'setTimeout').mockImplementation(((
+      handler: TimerHandler,
+      timeout?: number,
+      ...args: unknown[]
+    ) => {
+      if (typeof handler === 'function' && timeout === 300) {
+        const timerId = ++nextTimerId;
+        activeSettlingTimers.add(timerId);
+        scheduledSettlingDelays.push(timeout);
+        pendingSettlingCallbacks.push(() => {
+          if (!activeSettlingTimers.has(timerId)) return;
+          activeSettlingTimers.delete(timerId);
+          handler(...args);
+        });
+        return timerId as unknown as ReturnType<typeof setTimeout>;
       }
-      return { ...harness.networkStatus };
-    });
+      return originalSetTimeout(handler, timeout, ...args);
+    }) as typeof window.setTimeout);
+    const clearTimeoutSpy = vi.spyOn(window, 'clearTimeout').mockImplementation(((id?: number) => {
+      if (id !== undefined && activeSettlingTimers.delete(id)) return;
+      originalClearTimeout(id);
+    }) as typeof window.clearTimeout);
 
-    for (const listener of harness.networkListeners) {
-      listener({ connected: false, connectionType: 'none' });
-    }
-    flushSync();
+    try {
+      mountedComponent = mount(Library, {
+        target: container!,
+        props: {
+          server,
+          apiKey: 'lan-key-1',
+          theme: 'vintage',
+          mode: 'dark',
+          onThemeChange: vi.fn(),
+          onModeChange: vi.fn(),
+          onApiKeyChange: vi.fn(),
+          onServerDeleted: vi.fn(),
+          onChangeServerAddress: vi.fn(),
+        },
+      });
 
-    // Emit a transient active native event during the 300ms settling delay while OS status still
-    // transiently reports departing cellular: the generation-owned settling check must keep the
-    // handoff blocked without starting immediate confirmation or releasing the unconfirmed gate.
-    await new Promise((resolve) => setTimeout(resolve, 40));
-    for (const listener of harness.networkListeners) {
-      listener({ connected: true, connectionType: 'cellular' });
-    }
-    flushSync();
+      await waitForCondition(() => harness.files.has('covers/primary/1.img'));
+      await waitForCondition(
+        () =>
+          !container!.querySelector<HTMLButtonElement>('button[aria-label="Refresh library"]')!
+            .disabled,
+      );
 
-    // While OS status is still transiently reporting connected during radio teardown, fire
-    // app-background, window-online, and an active Settings API key probe (networkAvailable({ manual: true })):
-    // none may clear or override the pending generation-owned settling check or send authenticated requests.
-    harness.emitAppState(false);
-    window.dispatchEvent(new Event('online'));
-    container!.querySelector<HTMLButtonElement>('[aria-label="Open settings"]')!.click();
-    await waitForCondition(() =>
-      Boolean(container!.querySelector<HTMLInputElement>('#replacement-api-key')),
-    );
-    const replacementInput = container!.querySelector<HTMLInputElement>('#replacement-api-key')!;
-    setInputValue(replacementInput, 'lan-key-1');
-    flushSync();
-    replacementInput.closest('form')!.requestSubmit();
-    await waitForCondition(() =>
-      Boolean(
-        container!.textContent?.includes(
-          'No network connection. Connect to Kavita to update the API key.',
+      // Queue reading progress via Reader relocation (before the 2.5s debounce fires) and simulate
+      // radio teardown where Network.getStatus() transiently reports connected while app-background,
+      // window-online, and an active networkAvailable() probe occur before the 300ms native check completes.
+      container!.querySelector<HTMLButtonElement>('[data-book-open]')!.click();
+      await waitForCondition(() => harness.readerProps !== null);
+      harness.readerProps!.onRelocated({
+        cfi: 'epubcfi(/6/4!/4/2:0)',
+        xpath: '/body/DocFragment[2]/body/p[1]',
+        percentage: 0.5,
+        spineIndex: 1,
+      });
+      container!.querySelector<HTMLButtonElement>('[aria-label="Back to library"]')!.click();
+      await waitForCondition(() =>
+        Boolean(
+          Array.from(container!.querySelectorAll('button')).find((button) =>
+            button.textContent?.includes('Retry sync'),
+          ),
         ),
-      ),
-    );
-    container!.querySelector<HTMLButtonElement>('[aria-label="Close settings"]')!.click();
-    flushSync();
+      );
+      expect(fixture.uploads).toHaveLength(0);
+      fixture.requests.length = 0;
 
-    await new Promise((resolve) => setTimeout(resolve, 60));
-    expect(statusCallsDuringTeardown).toBe(0);
-    expect(fixture.requests).toHaveLength(0);
-    expect(fixture.uploads).toHaveLength(0);
+      let teardownInProgress = true;
+      let statusCallsDuringTeardown = 0;
+      vi.mocked(Network.getStatus).mockImplementation(async () => {
+        if (teardownInProgress) {
+          statusCallsDuringTeardown += 1;
+          return { connected: true, connectionType: 'cellular' };
+        }
+        return { ...harness.networkStatus };
+      });
 
-    // Android finishes tearing down cellular before the generation-owned 300ms settling check fires,
-    // without needing another onLost notification.
-    teardownInProgress = false;
-    harness.networkStatus = { connected: false, connectionType: 'none' };
+      for (const listener of harness.networkListeners) {
+        listener({ connected: false, connectionType: 'none' });
+      }
+      flushSync();
+      expect(scheduledSettlingDelays).toEqual([300]);
+      expect(activeSettlingTimers.size).toBe(1);
 
-    // Wait past the generation-owned 300ms native settling window: zero authenticated requests
-    // may have been sent, queued sync remains pending, and Library stays offline.
-    await new Promise((resolve) => setTimeout(resolve, 320));
-    expect(
-      container!.querySelector<HTMLButtonElement>('button[aria-label="Refresh library"]')!.disabled,
-    ).toBe(true);
-    expect(container!.textContent).toContain('No network connection');
-    expect(fixture.requests).toHaveLength(0);
-    expect(fixture.uploads).toHaveLength(0);
-    expect(await database.getPendingSync('primary')).toHaveLength(1);
+      // Emit a transient active native event during the 300ms settling delay while OS status still
+      // transiently reports departing cellular: the generation-owned settling check must cancel the
+      // earlier timer, reschedule a new 300ms generation, and keep the handoff blocked.
+      for (const listener of harness.networkListeners) {
+        listener({ connected: true, connectionType: 'cellular' });
+      }
+      flushSync();
+      expect(scheduledSettlingDelays).toEqual([300, 300]);
+      expect(activeSettlingTimers.size).toBe(1);
 
-    // Also verify a transient active event during a new unconfirmed handoff keeps zero requests
-    // until stable confirmation completes, then drains queued sync cleanly.
-    vi.mocked(Network.getStatus).mockImplementation(async () => ({ ...harness.networkStatus }));
-    harness.emitNetworkChange({ connected: false, connectionType: 'none' });
-    await new Promise((resolve) => setTimeout(resolve, 30));
-    harness.emitNetworkChange({ connected: true, connectionType: 'wifi' });
-    await new Promise((resolve) => setTimeout(resolve, 100));
-    expect(fixture.requests).toHaveLength(0);
-    expect(fixture.uploads).toHaveLength(0);
+      // While OS status is still transiently reporting connected during radio teardown, fire
+      // app-background, window-online, and an active Settings API key probe (networkAvailable({ manual: true })):
+      // none may clear or override the pending generation-owned settling check or send authenticated requests.
+      harness.emitAppState(false);
+      window.dispatchEvent(new Event('online'));
+      container!.querySelector<HTMLButtonElement>('[aria-label="Open settings"]')!.click();
+      await waitForCondition(() =>
+        Boolean(container!.querySelector<HTMLInputElement>('#replacement-api-key')),
+      );
+      const replacementInput = container!.querySelector<HTMLInputElement>('#replacement-api-key')!;
+      setInputValue(replacementInput, 'lan-key-1');
+      flushSync();
+      replacementInput.closest('form')!.requestSubmit();
+      await waitForCondition(() =>
+        Boolean(
+          container!.textContent?.includes(
+            'No network connection. Connect to Kavita to update the API key.',
+          ),
+        ),
+      );
+      container!.querySelector<HTMLButtonElement>('[aria-label="Close settings"]')!.click();
+      flushSync();
 
-    await waitForCondition(
-      async () =>
-        fixture!.uploads.length === 1 &&
-        (await database.getPendingSync('primary')).length === 0 &&
-        !container!.textContent?.includes('No network connection') &&
-        !container!.querySelector<HTMLButtonElement>('button[aria-label="Refresh library"]')!
+      await new Promise((resolve) => originalSetTimeout(resolve, 40));
+      expect(activeSettlingTimers.size).toBe(1);
+      expect(statusCallsDuringTeardown).toBe(0);
+      expect(fixture.requests).toHaveLength(0);
+      expect(fixture.uploads).toHaveLength(0);
+
+      // Android finishes tearing down cellular before the generation-owned 300ms settling check fires,
+      // without needing another onLost notification.
+      teardownInProgress = false;
+      harness.networkStatus = { connected: false, connectionType: 'none' };
+
+      // Fire the active generation-owned 300ms native settling callback (and verify the superseded first
+      // callback is a no-op): zero authenticated requests are sent, queued sync remains pending, and Library stays offline.
+      while (pendingSettlingCallbacks.length > 0) {
+        pendingSettlingCallbacks.shift()!();
+      }
+      await new Promise((resolve) => originalSetTimeout(resolve, 40));
+      expect(
+        container!.querySelector<HTMLButtonElement>('button[aria-label="Refresh library"]')!
           .disabled,
-      2_000,
-    );
-    expect(fixture.uploads).toEqual([
-      expect.objectContaining({
-        chapterId: 101,
-        pageNum: 2,
-        bookScrollId: '/body/DocFragment[2]/body/p[1]',
-      }),
-    ]);
+      ).toBe(true);
+      expect(container!.textContent).toContain('No network connection');
+      expect(fixture.requests).toHaveLength(0);
+      expect(fixture.uploads).toHaveLength(0);
+      expect(await database.getPendingSync('primary')).toHaveLength(1);
+
+      // Also verify a transient active event during a new unconfirmed handoff keeps zero requests
+      // until stable confirmation completes, then drains queued sync cleanly.
+      scheduledSettlingDelays.length = 0;
+      pendingSettlingCallbacks.length = 0;
+      vi.mocked(Network.getStatus).mockImplementation(async () => ({ ...harness.networkStatus }));
+      harness.emitNetworkChange({ connected: false, connectionType: 'none' });
+      expect(scheduledSettlingDelays).toEqual([300]);
+      harness.emitNetworkChange({ connected: true, connectionType: 'wifi' });
+      expect(scheduledSettlingDelays).toEqual([300, 300]);
+      expect(activeSettlingTimers.size).toBe(1);
+      await new Promise((resolve) => originalSetTimeout(resolve, 40));
+      expect(fixture.requests).toHaveLength(0);
+      expect(fixture.uploads).toHaveLength(0);
+
+      while (pendingSettlingCallbacks.length > 0) {
+        pendingSettlingCallbacks.shift()!();
+      }
+
+      await waitForCondition(
+        async () =>
+          fixture!.uploads.length === 1 &&
+          (await database.getPendingSync('primary')).length === 0 &&
+          !container!.textContent?.includes('No network connection') &&
+          !container!.querySelector<HTMLButtonElement>('button[aria-label="Refresh library"]')!
+            .disabled,
+        2_000,
+      );
+      expect(fixture.uploads).toEqual([
+        expect.objectContaining({
+          chapterId: 101,
+          pageNum: 2,
+          bookScrollId: '/body/DocFragment[2]/body/p[1]',
+        }),
+      ]);
+    } finally {
+      setTimeoutSpy.mockRestore();
+      clearTimeoutSpy.mockRestore();
+      vi.mocked(Network.getStatus).mockImplementation(async () => ({ ...harness.networkStatus }));
+    }
   });
 });

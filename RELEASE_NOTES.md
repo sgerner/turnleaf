@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- fix: wait for reconnect sync and refresh legs to settle before retry
 - fix: gate native handoffs through generation-owned settling checks
 - fix: keep native connectivity unconfirmed during delayed recheck
 - fix: avoid unsolicited requests and preserve recheck on native onLost
