@@ -47,6 +47,27 @@ export interface ReaderIllustration {
   revokeOnClose: boolean;
 }
 
+export interface ResolvedAnnotationLocation {
+  href: string;
+  spineIndex: number;
+  percentage: number;
+}
+
+export function parseCfiSpineIndex(cfi: string): number | null {
+  const trimmed = cfi.trim();
+  if (!trimmed.startsWith('epubcfi(') || !trimmed.endsWith(')')) return null;
+  const inner = trimmed.slice(8, -1);
+  const base = inner.split('!', 1)[0] ?? '';
+  const steps = base.split('/').filter(Boolean);
+  const spineStep = steps[1];
+  if (!spineStep) return null;
+  const match = spineStep.match(/^(\d+)(?:\[.*\])?$/);
+  if (!match?.[1]) return null;
+  const stepNumber = Number(match[1]);
+  if (!Number.isInteger(stepNumber) || stepNumber < 2 || stepNumber % 2 !== 0) return null;
+  return stepNumber / 2 - 1;
+}
+
 export type ReaderKeyboardAction = 'next' | 'previous' | 'clear-selection' | null;
 export type ReaderReadingDirection = 'ltr' | 'rtl';
 export type ReaderTapZone = 'previous' | 'center' | 'next';
@@ -2254,6 +2275,17 @@ async function resolveLocalStylesheet(
       ) {
         throw new CssComplexityLimitError();
       }
+      if (safeTarget.toLowerCase().startsWith('blob:')) {
+        if (!isSameOriginBlobUrl(safeTarget, stylesheetUrl.href)) return null;
+        const importedBlobUrl = new URL(safeTarget);
+        if (visited.has(importedBlobUrl.href)) return null;
+        return resolveLocalStylesheet(
+          importedBlobUrl,
+          new Set([...visited, importedBlobUrl.href]),
+          nextDepth,
+          nextBudget,
+        );
+      }
       if (stylesheetUrl.protocol === 'blob:') return null;
       const importedUrl = resolveSameHostUrl(safeTarget, stylesheetUrl);
       if (!importedUrl || !isLocalUrlObject(importedUrl, stylesheetUrl.href)) return null;
@@ -3057,11 +3089,26 @@ export async function sanitizeEpubDocument(
           }
           return;
         }
+        let stylesheetText = currentStyle;
+        if (
+          currentStyle === '' &&
+          document.contentType === 'text/html' &&
+          style.localName === 'style'
+        ) {
+          try {
+            const cssRules = (style as HTMLStyleElement).sheet?.cssRules;
+            if (cssRules?.length) {
+              stylesheetText = Array.from(cssRules, (rule) => rule.cssText).join('\n');
+            }
+          } catch {
+            // An unreadable CSSOM stylesheet is dropped below rather than trusted.
+          }
+        }
         let safeStyle: string;
         try {
           safeStyle =
             (await sanitizeCssWithImports(
-              currentStyle,
+              stylesheetText,
               document.baseURI,
               (reference) => defaultCssResourceResolver(reference, document.baseURI),
               (safeTarget, nextDepth, nextBudget) =>
@@ -4779,6 +4826,42 @@ export class ReaderSession {
       }));
 
     return mapItems(this.book.navigation?.toc ?? []);
+  }
+
+  resolveAnnotationLocation(cfi: string, savedHref?: string): ResolvedAnnotationLocation | null {
+    const { sections, indexes, hrefs } = this.getSpine();
+    if (sections.length === 0) return null;
+    const sectionCount = Math.max(1, sections.length);
+
+    if (savedHref?.trim()) {
+      const resolvedHref = resolveDisplayHref(savedHref.trim(), this.navigationBasePath(), hrefs);
+      const candidatePath = resolvedHref.split('#', 1)[0]?.trim() ?? '';
+      const matched = indexes.has(candidatePath)
+        ? candidatePath
+        : (matchSpineHref(candidatePath, hrefs) ?? null);
+      if (matched !== null) {
+        const sectionPos = indexes.get(matched);
+        const section = sectionPos !== undefined ? sections[sectionPos] : undefined;
+        if (section && sectionPos !== undefined) {
+          return {
+            href: section.href,
+            spineIndex: section.index,
+            percentage: sectionPos / sectionCount,
+          };
+        }
+      }
+    }
+
+    const spinePos = parseCfiSpineIndex(cfi);
+    if (spinePos === null) return null;
+    const section = sections.find((item) => item.index === spinePos) ?? sections[spinePos];
+    if (!section) return null;
+    const sectionPos = indexes.get(section.href) ?? spinePos;
+    return {
+      href: section.href,
+      spineIndex: section.index,
+      percentage: Math.max(0, Math.min(1, sectionPos / sectionCount)),
+    };
   }
 
   spineHrefs(): string[] {
