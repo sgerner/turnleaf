@@ -19,6 +19,12 @@ export interface ConnectedServer {
   bookLibraries: KavitaLibrary[];
 }
 
+export interface KavitaAccountIdentity {
+  userId: number | null;
+  username: string;
+  oidcId?: string | null;
+}
+
 export interface KavitaSeries {
   id: number;
   name?: string | null;
