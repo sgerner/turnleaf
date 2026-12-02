@@ -6,6 +6,44 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { defaultAppearance } from './appearance';
 
 const mocks = vi.hoisted(() => {
+  type HookTask = (...args: unknown[]) => unknown;
+  function createMockSpineContentHook() {
+    const tasks: HookTask[] = [];
+    return {
+      register(...entries: unknown[]) {
+        for (const entry of entries) {
+          if (typeof entry === 'function') tasks.push(entry as HookTask);
+          else if (Array.isArray(entry)) {
+            for (const nested of entry) {
+              if (typeof nested === 'function') tasks.push(nested as HookTask);
+            }
+          }
+        }
+      },
+      deregister(fn: HookTask) {
+        const index = tasks.indexOf(fn);
+        if (index >= 0) tasks.splice(index, 1);
+      },
+      list() {
+        return tasks;
+      },
+      async trigger(...args: unknown[]) {
+        const promises: Promise<unknown>[] = [];
+        for (const task of tasks) {
+          const result = task(...args);
+          if (result && typeof (result as PromiseLike<unknown>).then === 'function') {
+            promises.push(Promise.resolve(result));
+          }
+        }
+        return Promise.all(promises);
+      },
+      clear() {
+        tasks.length = 0;
+        return tasks;
+      },
+    };
+  }
+
   const rendition = {
     hooks: { content: { register: vi.fn() } },
     on: vi.fn(),
@@ -28,6 +66,7 @@ const mocks = vi.hoisted(() => {
     destroy: vi.fn(),
     packaging: { navPath: '' as string | false, ncxPath: '' as string | false },
     spine: {
+      hooks: { content: createMockSpineContentHook() },
       each: vi.fn(),
     },
     navigation: { toc: [] },
@@ -37,10 +76,19 @@ const mocks = vi.hoisted(() => {
   );
   const setPreferencesMock = vi.fn<() => Promise<void>>(() => Promise.resolve());
 
-  return { rendition, book, getPreferencesMock, setPreferencesMock };
+  return {
+    createMockSpineContentHook,
+    rendition,
+    book,
+    getPreferencesMock,
+    setPreferencesMock,
+  };
 });
 
-vi.mock('epubjs', () => ({ default: vi.fn(() => mocks.book) }));
+vi.mock('epubjs', async (importOriginal) => ({
+  ...(await importOriginal()),
+  default: vi.fn(() => mocks.book),
+}));
 
 vi.mock('../database/database', () => ({
   getPreferences: mocks.getPreferencesMock,
@@ -48,7 +96,12 @@ vi.mock('../database/database', () => ({
 }));
 
 import Reader from '../components/Reader.svelte';
-import { ReaderSession, getReaderColumnCapPx, resolveReaderTapZone } from './session';
+import {
+  ReaderSession,
+  getReaderColumnCapPx,
+  resolveReaderSurfaceTapZone,
+  resolveReaderTapZone,
+} from './session';
 
 if (typeof Element.prototype.animate !== 'function') {
   Element.prototype.animate = function animateStub() {
@@ -104,6 +157,7 @@ describe('Reader shell and centered viewport tap zones', () => {
     vi.clearAllMocks();
     mocks.rendition.settings = {};
     mocks.rendition.manager.settings = {};
+    mocks.book.spine.hooks.content = mocks.createMockSpineContentHook();
     mocks.getPreferencesMock.mockResolvedValue(new Map());
     mocks.setPreferencesMock.mockResolvedValue(undefined);
     host = document.createElement('div');
@@ -120,10 +174,15 @@ describe('Reader shell and centered viewport tap zones', () => {
 
   it('resolves 10%, 50%, and 90% shell positions to previous, center, and next', () => {
     const shellRect = new DOMRect(0, 0, 1280, 800);
-    expect(resolveReaderTapZone(1280 * 0.1, shellRect)).toBe('previous');
-    expect(resolveReaderTapZone(1280 * 0.5, shellRect)).toBe('center');
-    expect(resolveReaderTapZone(1280 * 0.9, shellRect)).toBe('next');
-    expect(resolveReaderTapZone(100, new DOMRect(0, 0, 0, 800))).toBeNull();
+    expect(resolveReaderSurfaceTapZone(1280 * 0.1, 400, shellRect)).toBe('previous');
+    expect(resolveReaderSurfaceTapZone(1280 * 0.5, 400, shellRect)).toBe('center');
+    expect(resolveReaderSurfaceTapZone(1280 * 0.9, 400, shellRect)).toBe('next');
+    expect(resolveReaderSurfaceTapZone(1280 * 0.1, 400, shellRect, 'rtl')).toBe('next');
+    expect(resolveReaderSurfaceTapZone(1280 * 0.9, 400, shellRect, 'rtl')).toBe('previous');
+    expect(resolveReaderSurfaceTapZone(100, 400, new DOMRect(0, 0, 0, 800))).toBeNull();
+    expect(resolveReaderTapZone(0.1, 0.5)).toBe('previous');
+    expect(resolveReaderTapZone(0.5, 0.5)).toBe('center');
+    expect(resolveReaderTapZone(0.9, 0.5)).toBe('next');
   });
 
   it('resolves EPUB iframe clicks against full .reader-shell width when .reader-viewport is centered', async () => {

@@ -8,7 +8,51 @@ import { defaultAppearance } from './appearance';
 import { parseLocationHistory } from './bookmarks';
 import { readerPreferenceKeys } from './preferences';
 
-const { mockBook, mockRendition, getPreferencesMock, setPreferencesMock } = vi.hoisted(() => {
+const {
+  createMockSpineContentHook,
+  mockBook,
+  mockRendition,
+  getPreferencesMock,
+  setPreferencesMock,
+} = vi.hoisted(() => {
+  type HookTask = (...args: unknown[]) => unknown;
+  function createMockSpineContentHook() {
+    const tasks: HookTask[] = [];
+    return {
+      register(...entries: unknown[]) {
+        for (const entry of entries) {
+          if (typeof entry === 'function') tasks.push(entry as HookTask);
+          else if (Array.isArray(entry)) {
+            for (const nested of entry) {
+              if (typeof nested === 'function') tasks.push(nested as HookTask);
+            }
+          }
+        }
+      },
+      deregister(fn: HookTask) {
+        const index = tasks.indexOf(fn);
+        if (index >= 0) tasks.splice(index, 1);
+      },
+      list() {
+        return tasks;
+      },
+      async trigger(...args: unknown[]) {
+        const promises: Promise<unknown>[] = [];
+        for (const task of tasks) {
+          const result = task(...args);
+          if (result && typeof (result as PromiseLike<unknown>).then === 'function') {
+            promises.push(Promise.resolve(result));
+          }
+        }
+        return Promise.all(promises);
+      },
+      clear() {
+        tasks.length = 0;
+        return tasks;
+      },
+    };
+  }
+
   const sections = [
     { href: 'first.xhtml', index: 0 },
     { href: 'second.xhtml', index: 1 },
@@ -35,6 +79,7 @@ const { mockBook, mockRendition, getPreferencesMock, setPreferencesMock } = vi.h
     destroy: vi.fn(),
     packaging: { navPath: '', ncxPath: '' },
     spine: {
+      hooks: { content: createMockSpineContentHook() },
       each: vi.fn((visit: (section: { href: string; index: number }) => void) => {
         for (const section of sections) {
           visit(section);
@@ -47,10 +92,19 @@ const { mockBook, mockRendition, getPreferencesMock, setPreferencesMock } = vi.h
     Promise.resolve(new Map()),
   );
   const setPreferencesMock = vi.fn<typeof DatabaseModule.setPreferences>(() => Promise.resolve());
-  return { mockBook: book, mockRendition: rendition, getPreferencesMock, setPreferencesMock };
+  return {
+    createMockSpineContentHook,
+    mockBook: book,
+    mockRendition: rendition,
+    getPreferencesMock,
+    setPreferencesMock,
+  };
 });
 
-vi.mock('epubjs', () => ({ default: vi.fn(() => mockBook) }));
+vi.mock('epubjs', async (importOriginal) => ({
+  ...(await importOriginal()),
+  default: vi.fn(() => mockBook),
+}));
 
 vi.mock('../database/database', async (importOriginal) => {
   const actual = await importOriginal<typeof DatabaseModule>();
@@ -103,6 +157,7 @@ describe('ReaderSession in-flight display abort during viewport resize', () => {
     mockRendition.started = Promise.resolve();
     delete (mockRendition as { q?: unknown; manager?: unknown }).q;
     delete (mockRendition as { q?: unknown; manager?: unknown }).manager;
+    mockBook.spine.hooks.content = createMockSpineContentHook();
 
     class TestResizeObserver {
       constructor(callback: ResizeObserverCallback) {
