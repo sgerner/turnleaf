@@ -4,6 +4,8 @@
 
 - fix(sync): guard sync acknowledgement against reconciled payload changes
 - fix(database): move local_synced_at migration to v15 after ordered v8-v14 predecessors
+- fix: scale virtualized EPUB contents rows and preserve dialog focus
+- feat: add reader swipe turns, drag cancellation, and reachable tap zones
 - fix: keep EPUB highlights aligned after reader appearance changes
 - fix: accept valid mimetype layouts and ZIP64 in EPUB validation
 - fix: bypass download queue for locally cached covers
