@@ -926,7 +926,16 @@ describe('Library local EPUB reconciliation and server deletion gating', () => {
       expect(confirmSpy).not.toHaveBeenCalled();
       const confirmRemoveAllBtn = findButton(target, 'Remove downloads');
       expect(confirmRemoveAllBtn).not.toBeNull();
+      harness.readdirError = new Error('Storage scan failed');
       confirmRemoveAllBtn?.click();
+      await vi.waitFor(() => {
+        expect(target.textContent).toContain('Could not clear all local book files');
+      });
+      expect(Filesystem.rmdir).not.toHaveBeenCalled();
+      expect(harness.files.has('books/orphan-server-99-990.epub')).toBe(true);
+
+      harness.readdirError = null;
+      findButton(target, 'Remove downloads')?.click();
       flushSync();
       await vi.waitFor(() => {
         expect(Filesystem.rmdir).toHaveBeenCalledWith({
