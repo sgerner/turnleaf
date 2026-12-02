@@ -4,6 +4,7 @@ import { flushSync, mount, tick, unmount } from 'svelte';
 import { compile, parse, type AST } from 'svelte/compiler';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type * as DatabaseModule from '../database/database';
+import type * as NativeDownloadModule from '../downloads/native-download';
 import type * as SessionModule from '../reader/session';
 import type {
   ReaderLocation,
@@ -136,19 +137,21 @@ vi.mock('../database/database', async (importOriginal) => {
   };
 });
 
-vi.mock('../downloads/native-download', () => ({
-  EPUB_DOWNLOAD_ENDPOINT: '/api/Download/chapter',
-  EpubTransferError: class EpubTransferError extends Error {},
-  bookDownloadPath: (bookId: string) => `books/${bookId.replaceAll(':', '-')}.epub`,
-  cacheCover: vi.fn(async () => 'cover'),
-  clearCoverCache: vi.fn(async () => undefined),
-  clearDownloadedBooks: vi.fn(async () => undefined),
-  cleanupInterruptedEpubDownloads: vi.fn(async () => undefined),
-  deleteDownloadedEpub: vi.fn(async () => undefined),
-  downloadEpub: vi.fn(async () => ({ relativePath: 'books/book-1.epub', size: 1024 })),
-  listDownloadedEpubs: vi.fn(async () => null),
-  verifyDownloadedEpub: (path: string) => mocks.verifyDownloadedEpubMock(path),
-}));
+vi.mock('../downloads/native-download', async (importOriginal) => {
+  const actual = await importOriginal<typeof NativeDownloadModule>();
+  return {
+    ...actual,
+    bookDownloadPath: (bookId: string) => `books/${bookId.replaceAll(':', '-')}.epub`,
+    cacheCover: vi.fn(async () => 'cover'),
+    clearCoverCache: vi.fn(async () => undefined),
+    clearDownloadedBooks: vi.fn(async () => undefined),
+    cleanupInterruptedEpubDownloads: vi.fn(async () => undefined),
+    deleteDownloadedEpub: vi.fn(async () => undefined),
+    downloadEpub: vi.fn(async () => ({ relativePath: 'books/book-1.epub', size: 1024 })),
+    listDownloadedEpubs: vi.fn(async () => null),
+    verifyDownloadedEpub: (path: string) => mocks.verifyDownloadedEpubMock(path),
+  };
+});
 
 import Library from './Library.svelte';
 import Reader from './Reader.svelte';
@@ -680,8 +683,8 @@ describe('Unified DialogShell headers, scroll containers, and focus behavior', (
         onThemeChange: vi.fn(),
         onModeChange: vi.fn(),
         onApiKeyChange: vi.fn(),
+        onServerChange: vi.fn(),
         onServerDeleted: vi.fn(),
-        onChangeServerAddress: vi.fn(),
       },
     });
     await vi.waitFor(() => {
@@ -861,8 +864,8 @@ describe('Unified DialogShell headers, scroll containers, and focus behavior', (
         onThemeChange: vi.fn(),
         onModeChange: vi.fn(),
         onApiKeyChange: vi.fn(),
+        onServerChange: vi.fn(),
         onServerDeleted: vi.fn(),
-        onChangeServerAddress: vi.fn(),
       },
     });
     await vi.waitFor(() => {

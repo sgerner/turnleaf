@@ -257,4 +257,29 @@ describe('DialogShell', () => {
     backdrop.dispatchEvent(new MouseEvent('click', { bubbles: true }));
     expect(onClose).toHaveBeenCalledTimes(2);
   });
+
+  it('invokes onDialogKeydown before trapModalKeydown so custom Tab routing can claim focus', () => {
+    const order: string[] = [];
+    const { closeButton, firstBody } = mountShell({
+      onDialogKeydown: (event) => {
+        if (event.key === 'Tab' && !event.shiftKey) {
+          order.push(`custom:${event.defaultPrevented}`);
+          event.preventDefault();
+          firstBody.focus();
+        }
+      },
+    });
+
+    closeButton.focus();
+    const tab = new KeyboardEvent('keydown', {
+      key: 'Tab',
+      bubbles: true,
+      cancelable: true,
+    });
+    closeButton.dispatchEvent(tab);
+
+    expect(order).toEqual(['custom:false']);
+    expect(tab.defaultPrevented).toBe(true);
+    expect(document.activeElement).toBe(firstBody);
+  });
 });
