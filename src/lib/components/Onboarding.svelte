@@ -1,36 +1,88 @@
 <script lang="ts">
-  import { untrack } from 'svelte';
+  import { Capacitor } from '@capacitor/core';
+  import { Network } from '@capacitor/network';
+  import { onMount, tick } from 'svelte';
   import { fade, fly } from 'svelte/transition';
-  import { saveServer, type ServerConfig } from '../database/database';
-  import { KavitaClient, KavitaError } from '../kavita/client';
-  import { normalizeServerUrl, ServerUrlError } from '../kavita/url';
-  import { removeApiKey, saveApiKey } from '../native/credentials';
-  import { cancelSyncEpoch, rotateCredentialRef } from '../sync/sync';
+  import { focusFirstElement, restoreFocus } from '../a11y/modal-focus';
+  import {
+    getBooks,
+    getPreferences,
+    getSyncStatus,
+    type BookRecord,
+    type ServerConfig,
+  } from '../database/database';
+  import { cancelSyncEpoch } from '../sync/sync';
   import { getDiagnosticCount, recordDiagnostic, subscribeDiagnostics } from '../diagnostics/log';
+  import { isServerBookDownloadPath, listDownloadedEpubs } from '../downloads/native-download';
   import { t } from '../i18n/index.svelte';
+  import { KavitaError } from '../kavita/client';
+  import {
+    classifyConnectionError,
+    cleanupPendingNamespaceFiles,
+    cleanupStaleCredentials,
+    createEmptyPendingCleanupJournal,
+    createLibraryFingerprint,
+    evaluateServerContinuity,
+    formatAccountIdentityKey,
+    hasPendingCleanupWork,
+    parsePendingCleanupJournal,
+    parsePendingServerIdentityGate,
+    parseServerIdentityBinding,
+    PENDING_CLEANUP_JOURNAL_PREFERENCE_KEY,
+    PENDING_SERVER_IDENTITY_GATE_PREFERENCE_KEY,
+    probeKavitaAccountIdentity,
+    rotateServerConnection,
+    saveConnection,
+    savePendingCleanupJournal,
+    saveStaleCredentialRefs,
+    serializeServerIdentityBinding,
+    SERVER_IDENTITY_BINDING_PREFERENCE_KEY,
+    verifyKavitaConnection,
+    type InvalidConnectionField,
+    type PendingCleanupJournal,
+    type PendingServerIdentityGate,
+    type ServerIdentityBinding,
+  } from '../kavita/connection';
+  import { hasActiveTransport } from '../kavita/reachability';
+  import { extractPastedOpdsUrl, normalizeServerUrl, ServerUrlError } from '../kavita/url';
+  import { handleOnboardingBack, type RegisterBackHandler } from '../native/back-button';
   import DiagnosticsPanel from './DiagnosticsPanel.svelte';
   import TurnleafLogo from './TurnleafLogo.svelte';
 
   let {
     savedServer = null,
-    editAddress = false,
-    onCancel,
+    autoFocus = false,
+    previousStaleCredentialRefs = [],
+    previousCleanupJournal = createEmptyPendingCleanupJournal(),
+    registerBackHandler,
     onConnected,
   }: {
     savedServer?: ServerConfig | null;
-    editAddress?: boolean;
-    onCancel?: (() => void) | undefined;
-    onConnected: (server: ServerConfig, key: string) => void;
+    autoFocus?: boolean;
+    previousStaleCredentialRefs?: readonly string[];
+    previousCleanupJournal?: PendingCleanupJournal;
+    registerBackHandler?: RegisterBackHandler | undefined;
+    onConnected: (
+      server: ServerConfig,
+      key: string,
+      staleCredentialRefs?: string[],
+      cleanupWarning?: string | null,
+      verifyServerIdentity?: boolean,
+      pendingCleanupJournal?: PendingCleanupJournal,
+    ) => void;
   } = $props();
 
-  let serverUrl = $state(untrack(() => (editAddress ? (savedServer?.baseUrl ?? '') : '')));
-  let changeServerAddress = $state(untrack(() => editAddress));
+  let formElement = $state<HTMLFormElement | null>(null);
+  let serverUrlInput = $state<HTMLInputElement | null>(null);
+  let changeAddressButton = $state<HTMLButtonElement | null>(null);
+  let serverUrl = $state('');
+  let changeServerAddress = $state(false);
   let displayName = $state(t('onboarding.defaultLibraryName'));
   let apiKey = $state('');
   let allowHttp = $state(false);
   let busy = $state(false);
   let error = $state('');
-  let invalidField = $state<'address' | 'key' | null>(null);
+  let invalidField = $state<InvalidConnectionField>(null);
   let showKey = $state(false);
   let diagnosticCount = $state(getDiagnosticCount());
   let diagnosticsShown = $state(getDiagnosticCount() > 0);
@@ -44,41 +96,77 @@
     }),
   );
 
-  async function saveConnection(
-    server: ServerConfig,
-    key: string,
-    messages: { saveFailed: string; cleanupFailed: string },
-  ): Promise<void> {
-    try {
-      await saveApiKey(server.credentialRef, key);
-    } catch (credentialError) {
-      recordDiagnostic({
-        category: 'startup',
-        endpoint: 'local/credentials',
-        detail: 'credential-save-failed',
-      });
-      throw credentialError;
+  $effect(() => {
+    if (!autoFocus) return;
+    void tick().then(() => focusFirstElement(formElement));
+  });
+
+  onMount(() =>
+    registerBackHandler?.(() =>
+      handleOnboardingBack({
+        busy,
+        onCancel:
+          savedServer && changeServerAddress ? () => toggleChangeServerAddress(false) : undefined,
+      }),
+    ),
+  );
+
+  function toggleChangeServerAddress(next = !changeServerAddress): void {
+    changeServerAddress = next;
+    serverUrl = next && savedServer ? savedServer.baseUrl : '';
+    allowHttp = false;
+    error = '';
+    invalidField = null;
+    if (next) {
+      void tick().then(() => restoreFocus(serverUrlInput));
+    } else {
+      void tick().then(() => restoreFocus(changeAddressButton));
     }
-    try {
-      await saveServer(server);
-    } catch (storageError) {
-      try {
-        await removeApiKey(server.credentialRef);
-      } catch (cleanupError) {
-        recordDiagnostic({
-          category: 'startup',
-          endpoint: 'local/credentials',
-          detail: 'credential-cleanup-failed',
-        });
-        throw new Error(messages.cleanupFailed, { cause: cleanupError });
-      }
-      recordDiagnostic({
-        category: 'startup',
-        endpoint: 'local/database',
-        detail: 'server-save-failed',
-      });
-      throw new Error(messages.saveFailed, { cause: storageError });
+  }
+
+  function handleAddressEditEscape(event: KeyboardEvent): void {
+    if (
+      event.key !== 'Escape' ||
+      event.defaultPrevented ||
+      event.ctrlKey ||
+      event.metaKey ||
+      event.altKey ||
+      event.shiftKey ||
+      busy ||
+      !savedServer ||
+      !changeServerAddress
+    ) {
+      return;
     }
+    event.preventDefault();
+    toggleChangeServerAddress(false);
+  }
+
+  function handleServerUrlPaste(event: ClipboardEvent): void {
+    const pasted =
+      event.clipboardData?.getData('text/plain') || event.clipboardData?.getData('text') || '';
+    const extracted = extractPastedOpdsUrl(pasted);
+    if (!extracted) return;
+    event.preventDefault();
+    serverUrl = extracted.baseUrl;
+    if (!apiKey.trim()) apiKey = extracted.apiKey;
+    error = '';
+    invalidField = null;
+  }
+
+  async function ensureOnboardingTransport(signal?: AbortSignal): Promise<boolean> {
+    if (signal?.aborted) return false;
+    const browserOnline = typeof navigator === 'undefined' || navigator.onLine !== false;
+    if (!Capacitor.isNativePlatform()) {
+      return browserOnline;
+    }
+    if (!browserOnline) return false;
+    const status = await Network.getStatus().catch(() => null);
+    if (signal?.aborted) return false;
+    return hasActiveTransport(status, {
+      native: true,
+      browserOnline: typeof navigator === 'undefined' || navigator.onLine !== false,
+    });
   }
 
   async function connect(event: SubmitEvent): Promise<void> {
@@ -97,7 +185,12 @@
       const normalized = normalizeServerUrl(
         savedServer && !changingServerAddress ? savedServer.baseUrl : serverUrl,
       );
+      if ((!savedServer || changingServerAddress) && normalized.apiKey) {
+        serverUrl = normalized.baseUrl;
+        if (!apiKey.trim()) apiKey = normalized.apiKey;
+      }
       if ((!savedServer || changingServerAddress) && normalized.insecure && !allowHttp) {
+        invalidField = 'address';
         recordDiagnostic({
           category: 'validation',
           endpoint: 'local/setup',
@@ -105,7 +198,7 @@
         });
         throw new Error(t('onboarding.error.acceptHttp'));
       }
-      const key = apiKey.trim();
+      const key = apiKey.trim() || normalized.apiKey || '';
       if (!key) {
         invalidField = 'key';
         recordDiagnostic({
@@ -116,63 +209,296 @@
         throw new Error(t('onboarding.error.missingAuthKey'));
       }
 
-      const result = await new KavitaClient(normalized.baseUrl, key).testConnection();
-      if (result.bookLibraries.length === 0) {
-        recordDiagnostic({
-          category: 'validation',
-          endpoint: '/api/Library/libraries',
-          detail: 'no-book-libraries',
-        });
-        throw new Error(t('onboarding.error.noBookLibraries'));
+      if (!(await ensureOnboardingTransport())) {
+        throw new KavitaError(t('library.msg.offlineConnectToLoad'), 'network', undefined, true);
       }
 
+      const result = await verifyKavitaConnection(
+        normalized.baseUrl,
+        key,
+        undefined,
+        undefined,
+        ensureOnboardingTransport,
+      );
+      const nextAccountIdentity = await probeKavitaAccountIdentity(
+        normalized.baseUrl,
+        key,
+        undefined,
+        ensureOnboardingTransport,
+      );
+
       if (savedServer) {
-        const credentialRef = rotateCredentialRef(savedServer.credentialRef);
-        const connectedServer: ServerConfig = {
-          ...savedServer,
-          baseUrl: changingServerAddress ? normalized.baseUrl : savedServer.baseUrl,
-          credentialRef,
-          kavitaVersion: result.version,
-          lastConnectedAt: new Date().toISOString(),
-        };
-        await saveConnection(connectedServer, key, {
-          saveFailed: t('onboarding.error.reconnectSaveFailed'),
-          cleanupFailed: t('onboarding.error.reconnectCleanupFailed'),
+        let existingBooks: BookRecord[] = [];
+        let trackedPaths: string[] = [];
+        let pendingSyncCount = 0;
+        let hasLocalDownloads = false;
+        let previousBinding: ServerIdentityBinding | null = null;
+        let previousPendingGate: PendingServerIdentityGate | null = null;
+        let loadedCleanupJournal: PendingCleanupJournal = previousCleanupJournal;
+        let localStateReadFailed = false;
+        let preferencesReadFailed = false;
+
+        const [booksResult, prefsResult, statusResult, filesResult] = await Promise.allSettled([
+          getBooks(savedServer.id, { includeDescription: false }),
+          getPreferences([
+            SERVER_IDENTITY_BINDING_PREFERENCE_KEY,
+            PENDING_SERVER_IDENTITY_GATE_PREFERENCE_KEY,
+            PENDING_CLEANUP_JOURNAL_PREFERENCE_KEY,
+          ]),
+          getSyncStatus(savedServer.id),
+          listDownloadedEpubs(),
+        ]);
+
+        if (booksResult.status === 'fulfilled' && Array.isArray(booksResult.value)) {
+          existingBooks = booksResult.value;
+          trackedPaths = [
+            ...new Set(
+              booksResult.value
+                .map((book) => book.downloadPath)
+                .filter(
+                  (path): path is string =>
+                    typeof path === 'string' &&
+                    Boolean(path) &&
+                    isServerBookDownloadPath(path, savedServer.id),
+                ),
+            ),
+          ];
+        } else {
+          localStateReadFailed = true;
+        }
+
+        if (
+          statusResult.status === 'fulfilled' &&
+          statusResult.value &&
+          typeof statusResult.value.pendingCount === 'number'
+        ) {
+          pendingSyncCount =
+            statusResult.value.pendingCount + (statusResult.value.failedCount ?? 0);
+        } else {
+          localStateReadFailed = true;
+        }
+
+        if (filesResult.status === 'fulfilled') {
+          hasLocalDownloads =
+            trackedPaths.length > 0 ||
+            Boolean(
+              filesResult.value?.some((file) =>
+                isServerBookDownloadPath(file.relativePath, savedServer.id),
+              ),
+            );
+        } else {
+          hasLocalDownloads = trackedPaths.length > 0;
+          localStateReadFailed = true;
+        }
+
+        if (prefsResult.status === 'fulfilled' && prefsResult.value instanceof Map) {
+          const preferences = prefsResult.value;
+          previousBinding = parseServerIdentityBinding(
+            preferences.get(SERVER_IDENTITY_BINDING_PREFERENCE_KEY),
+            savedServer.id,
+          );
+          previousPendingGate = parsePendingServerIdentityGate(
+            preferences.get(PENDING_SERVER_IDENTITY_GATE_PREFERENCE_KEY),
+            savedServer.id,
+          );
+          const storedJournal = parsePendingCleanupJournal(
+            preferences.get(PENDING_CLEANUP_JOURNAL_PREFERENCE_KEY),
+          );
+          loadedCleanupJournal = {
+            credentialRefs: [
+              ...new Set([
+                ...previousCleanupJournal.credentialRefs,
+                ...storedJournal.credentialRefs,
+              ]),
+            ],
+            rotatedNamespaces: [
+              ...previousCleanupJournal.rotatedNamespaces,
+              ...storedJournal.rotatedNamespaces,
+            ],
+          };
+        } else {
+          preferencesReadFailed = true;
+          localStateReadFailed = true;
+        }
+
+        const continuity = evaluateServerContinuity({
+          savedServerId: savedServer.id,
+          previousBaseUrl: savedServer.baseUrl,
+          nextBaseUrl: normalized.baseUrl,
+          keyChanged: true,
+          localStateReadFailed,
+          preferencesReadFailed,
+          existingBooks,
+          pendingSyncCount,
+          hasLocalDownloads,
+          bookLibraries: result.bookLibraries,
+          previousBinding,
+          previousPendingGate,
+          nextAccountIdentity,
         });
-        cancelSyncEpoch(connectedServer.id);
-        await removeApiKey(savedServer.credentialRef).catch(() => {});
+
+        cancelSyncEpoch(savedServer.id);
+        const rotation = await rotateServerConnection(
+          savedServer,
+          normalized.baseUrl,
+          key,
+          result.version,
+          {
+            saveFailed: t('onboarding.error.reconnectSaveFailed'),
+            cleanupFailed: t('onboarding.error.reconnectCleanupFailed'),
+          },
+          previousStaleCredentialRefs,
+          {
+            rotateIdentity: continuity.rotateIdentity,
+            identitySaveOptions: continuity.buildSaveOptions,
+            previousCleanupJournal: loadedCleanupJournal,
+            trackedPaths,
+          },
+        );
+        if (rotation.server.id !== savedServer.id) {
+          cancelSyncEpoch(rotation.server.id);
+        }
+        let nextJournal = rotation.pendingCleanupJournal;
+        let nextWarning = rotation.cleanupWarning;
+        if (hasPendingCleanupWork(nextJournal)) {
+          const remainingNamespaces = await cleanupPendingNamespaceFiles(
+            nextJournal.rotatedNamespaces,
+            rotation.server.id,
+          );
+          const persistedJournal = await savePendingCleanupJournal(
+            { credentialRefs: [], rotatedNamespaces: remainingNamespaces },
+            {
+              previousJournal: nextJournal,
+              activeServerId: rotation.server.id,
+              activeCredentialRef: rotation.server.credentialRef,
+            },
+          );
+          nextJournal = persistedJournal.journal;
+          if (remainingNamespaces.length > 0) {
+            nextWarning =
+              nextWarning ??
+              (persistedJournal.persisted
+                ? t('settings.warning.staleCredentialCleanup')
+                : t('settings.warning.staleCredentialPersistFailed'));
+          } else if (!persistedJournal.persisted) {
+            nextWarning = nextWarning ?? t('settings.warning.staleCredentialStatusPersistFailed');
+          }
+        }
+        if (changingServerAddress) {
+          serverUrl = normalized.baseUrl;
+        }
         apiKey = '';
-        onConnected(connectedServer, key);
+        unsubscribe();
+        onConnected(
+          rotation.server,
+          key,
+          rotation.staleCredentialRefs,
+          nextWarning,
+          continuity.requiresCatalogGate,
+          nextJournal,
+        );
         return;
       }
 
       const id = 'primary';
       const credentialRef = `server_${id}_api_key`;
+      const connectedAt = new Date().toISOString();
       const server: ServerConfig = {
         id,
         displayName: displayName.trim() || t('onboarding.defaultLibraryName'),
         baseUrl: normalized.baseUrl,
         credentialRef,
         kavitaVersion: result.version,
-        lastConnectedAt: new Date().toISOString(),
+        lastConnectedAt: connectedAt,
       };
-
-      await saveConnection(server, key, {
-        saveFailed: t('onboarding.error.setupSaveFailed'),
-        cleanupFailed: t('onboarding.error.setupCleanupFailed'),
+      const initialBinding = serializeServerIdentityBinding({
+        serverId: id,
+        accountKey: formatAccountIdentityKey(nextAccountIdentity),
+        libraryFingerprint: createLibraryFingerprint(result.bookLibraries),
+        libraries: [...result.bookLibraries],
+        verifiedAt: connectedAt,
       });
+
+      const staleCandidates = [
+        ...new Set([...previousStaleCredentialRefs, ...previousCleanupJournal.credentialRefs]),
+      ].filter((ref) => Boolean(ref) && ref !== credentialRef);
+      const postJournal = await saveConnection(
+        server,
+        key,
+        {
+          saveFailed: t('onboarding.error.setupSaveFailed'),
+          cleanupFailed: t('onboarding.error.setupCleanupFailed'),
+        },
+        {
+          ...(staleCandidates.length > 0 ? { staleCredentialRefs: staleCandidates } : {}),
+          serverIdentityBinding: initialBinding,
+          pendingIdentityGate: null,
+        },
+        {
+          previousCleanupJournal: {
+            credentialRefs: [],
+            rotatedNamespaces: previousCleanupJournal.rotatedNamespaces,
+          },
+        },
+      );
+      let nextStaleRefs: string[] = [];
+      let nextCleanupWarning: string | null = null;
+      let nextJournal = postJournal;
+      if (staleCandidates.length > 0) {
+        const remaining = await cleanupStaleCredentials(staleCandidates, credentialRef);
+        const persistedState = await saveStaleCredentialRefs(remaining, {
+          previousRefs: staleCandidates,
+          activeCredentialRef: credentialRef,
+        });
+        nextStaleRefs = persistedState.refs;
+        if (remaining.length > 0) {
+          nextCleanupWarning = persistedState.persisted
+            ? t('settings.warning.staleCredentialCleanup')
+            : t('settings.warning.staleCredentialPersistFailed');
+        } else if (!persistedState.persisted) {
+          nextCleanupWarning = t('settings.warning.staleCredentialStatusPersistFailed');
+        }
+      }
+      if (hasPendingCleanupWork(nextJournal)) {
+        const remainingNamespaces = await cleanupPendingNamespaceFiles(
+          nextJournal.rotatedNamespaces,
+          server.id,
+        );
+        const persistedJournal = await savePendingCleanupJournal(
+          { credentialRefs: [], rotatedNamespaces: remainingNamespaces },
+          {
+            previousJournal: nextJournal,
+            activeServerId: server.id,
+            activeCredentialRef: server.credentialRef,
+          },
+        );
+        nextJournal = persistedJournal.journal;
+        if (remainingNamespaces.length > 0) {
+          nextCleanupWarning =
+            nextCleanupWarning ??
+            (persistedJournal.persisted
+              ? t('settings.warning.staleCredentialCleanup')
+              : t('settings.warning.staleCredentialPersistFailed'));
+        } else if (!persistedJournal.persisted) {
+          nextCleanupWarning =
+            nextCleanupWarning ?? t('settings.warning.staleCredentialStatusPersistFailed');
+        }
+      }
+      serverUrl = normalized.baseUrl;
       apiKey = '';
-      onConnected(server, key);
+      unsubscribe();
+      onConnected(server, key, nextStaleRefs, nextCleanupWarning, false, nextJournal);
     } catch (cause) {
       if (cause instanceof ServerUrlError) {
-        invalidField = 'address';
         recordDiagnostic({
           category: 'validation',
           endpoint: 'local/setup',
           detail: 'invalid-server-url',
         });
       } else if (eventsRecorded === 0) {
-        if (cause instanceof KavitaError) {
+        if (cause instanceof KavitaError && cause.transportDenied) {
+          // Offline transport check denied the connection attempt before sending credentials.
+        } else if (cause instanceof KavitaError) {
           recordDiagnostic({
             category: cause.kind === 'invalid-response' ? 'response' : 'request',
             endpoint: '/api/Library/libraries',
@@ -187,22 +513,17 @@
           });
         }
       }
-      if (cause instanceof KavitaError && cause.kind === 'authentication') invalidField = 'key';
-      if (
-        cause instanceof KavitaError ||
-        cause instanceof ServerUrlError ||
-        cause instanceof Error
-      ) {
-        error = cause.message;
-      } else {
-        error = t('onboarding.error.setupFailed');
-      }
+      const classified = classifyConnectionError(cause, t('onboarding.error.setupFailed'));
+      if (!invalidField) invalidField = classified.invalidField;
+      error = classified.message;
     } finally {
       unsubscribe();
       busy = false;
     }
   }
 </script>
+
+<svelte:window onkeydown={handleAddressEditEscape} />
 
 <main
   class="mx-auto flex min-h-full max-w-5xl flex-col px-4 pb-10 pt-[max(3rem,env(safe-area-inset-top))] sm:px-8 lg:grid lg:min-h-full lg:grid-cols-2 lg:items-center lg:gap-16 lg:py-16 xl:gap-24"
@@ -238,7 +559,9 @@
     in:fly={{ y: 12, duration: 280, delay: 80 }}
   >
     <form
+      bind:this={formElement}
       class="card preset-filled-surface-50-950 space-y-5 p-4 shadow-2xl sm:p-8"
+      novalidate
       onsubmit={connect}
     >
       {#if !savedServer || changeServerAddress}
@@ -249,12 +572,17 @@
               : t('onboarding.serverAddressLabel')}
           </span>
           <input
-            class="input"
+            bind:this={serverUrlInput}
+            class="input min-h-11"
             type="url"
             inputmode="url"
             autocomplete="url"
+            autocapitalize="none"
+            autocorrect="off"
+            spellcheck="false"
             placeholder="https://books.example.com"
             bind:value={serverUrl}
+            onpaste={handleServerUrlPaste}
             aria-invalid={invalidField === 'address' || undefined}
             aria-describedby={error ? 'connection-error' : undefined}
             required
@@ -277,17 +605,13 @@
         </div>
       {/if}
 
-      {#if savedServer && !editAddress}
+      {#if savedServer}
         <button
+          bind:this={changeAddressButton}
           class="btn btn-sm btn-multiline preset-tonal-surface min-h-11 self-start"
           type="button"
           disabled={busy}
-          onclick={() => {
-            changeServerAddress = !changeServerAddress;
-            serverUrl = changeServerAddress ? savedServer.baseUrl : '';
-            error = '';
-            invalidField = null;
-          }}
+          onclick={() => toggleChangeServerAddress()}
         >
           {changeServerAddress
             ? t('onboarding.useSavedAddress')
@@ -306,9 +630,11 @@
         <div class="responsive-input-row">
           <input
             id="kavita-auth-key"
-            class="input min-w-0 flex-1"
+            class="input min-h-11 min-w-0 flex-1"
             type={showKey ? 'text' : 'password'}
             autocomplete="off"
+            autocapitalize="none"
+            autocorrect="off"
             spellcheck="false"
             bind:value={apiKey}
             aria-invalid={invalidField === 'key' || undefined}
@@ -334,7 +660,7 @@
             {t('onboarding.libraryNameLabel')}
             <span class="text-surface-600-400">{t('onboarding.optional')}</span>
           </span>
-          <input class="input" autocomplete="off" bind:value={displayName} />
+          <input class="input min-h-11" autocomplete="off" bind:value={displayName} />
         </label>
       {/if}
 
@@ -375,16 +701,6 @@
           </svg>
         {/if}
       </button>
-      {#if onCancel}
-        <button
-          class="btn btn-multiline min-h-11 preset-tonal-surface w-full"
-          type="button"
-          onclick={onCancel}
-          disabled={busy}
-        >
-          {t('common.cancel')}
-        </button>
-      {/if}
     </form>
 
     <aside class="card preset-tonal-surface p-5" aria-labelledby="getting-started-title">

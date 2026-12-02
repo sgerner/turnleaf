@@ -3,6 +3,22 @@
 ## Unreleased
 
 - fix: coordinate reading progress sync flushes with client epochs
+- Guard destructive reading actions with confirmation dialogs
+- perf(library): decouple virtualized resize observers and preserve card heights across width updates
+- test(reader): consolidate resize tests and share session mock harnesses
+- refactor: consolidate reader scroll locking and display helpers
+- refactor(ci): simplify iOS lockfile change detection
+- chore: remove shadowed color-scheme and vintage CSS rules
+- refactor: remove dead column helper and observer field
+- refactor(themes): extract shared color module and theme CSS test helper
+- test: remove obsolete Svelte shims in virtualization tests
+- refactor(i18n): remove dead locale keys and test bulk download removal
+- refactor: prune dead exports and state in iOS scripts
+- refactor(ios): migrate deprecated Swift and MediaPlayer APIs
+- feat: add sortable chapter notes and structured Markdown exports
+- fix: retain supported EPUB styles through sanitization
+- fix: use per-book Kavita covers and refresh their cached revisions
+- ci(release): skip Android build and publication when shipping inputs do not change
 - fix: scale virtualized EPUB contents rows and preserve dialog focus
 - feat: add reader swipe turns, drag cancellation, and reachable tap zones
 - fix: keep EPUB highlights aligned after reader appearance changes
@@ -11,9 +27,14 @@
 - fix: normalize Kavita UTC timestamps and filter sentinel dates
 - fix: gate Android release checks on connectivity and SemVer
 - fix: improve theme contrast and control boundaries
+- test(reader): mock jsdom-compatible Response for held SVG extraction
+- fix(reader): cancel in-flight SVG extraction on page turn and chapter unload
+- feat: contain inline tables and add reader image viewer
 - chore(deps): update Capacitor CLI tar to 8.0.4
 - fix: keep diagnostics disclosure target mounted when collapsed
 - fix: expose diagnostics disclosure state and scope startup alerts
+- fix(kavita): fence connection switches, preserve indeterminate gates, and journal cleanup
+- Edit Kavita server addresses inline from Settings with OPDS URL paste support, retryable credential cleanup, and server-identity isolation.
 
 ## 0.4.1
 
