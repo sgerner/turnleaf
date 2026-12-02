@@ -599,14 +599,23 @@
   let settingsTriggerButton = $state<HTMLButtonElement | null>(null);
   let settingsOpener: HTMLElement | null = null;
   let libraryMain = $state<HTMLElement | null>(null);
+  let libraryChrome = $state<HTMLElement | null>(null);
   let virtualGrid = $state<HTMLElement | null>(null);
   let gridColumns = $state(2);
   let rowHeight = $state(400);
   let virtualWindow = $state<VirtualWindow>(calculateVirtualWindow(0, 2, 400, 0, 0));
   let focusedRow = $state(-1);
-  let measuredCardHeight = 0;
-  let measuredLayoutKey = '';
+  let measuredListCardHeight = 0;
+  let measuredGridMetaHeight = 0;
+  let measuredListCardWidth = 0;
+  let measuredGridCardWidth = 0;
+  let batchListCardHeight = 0;
+  let batchGridMetaHeight = 0;
+  let batchLayoutKey = '';
+  let observedLayoutKey = '';
+  let measuredTypographyKey = '';
   let cardResizeObserver: ResizeObserver | null = null;
+  const mountedCards: HTMLElement[] = [];
   const renderedRows = $derived.by(() => {
     const { firstRow, lastRow, totalRows } = virtualWindow;
     const rows = Array.from({ length: lastRow - firstRow + 1 }, (_, offset) => firstRow + offset);
@@ -636,6 +645,10 @@
   let cachedGridWidth = 400;
   let cachedListTop = 0;
   let cachedViewportHeight = 0;
+  let cachedStageWidth = 0;
+  let cachedStageHeight = 0;
+  let cachedChromeWidth = 0;
+  let cachedChromeHeight = 0;
   let cachedRootFontPx = 16;
   let cachedTextScaling = 1;
   let typographyMetricsDirty = true;
@@ -735,8 +748,21 @@
     return (error as { code?: unknown } | null)?.code === 'OS-PLUG-FILE-0008';
   }
 
-  function rowGapPx(): number {
-    return viewMode === 'list' ? LIST_ROW_GAP_PX : GRID_ROW_GAP_PX;
+  function gridCoverHeight(width: number, columns: number): number {
+    const safeWidth = Number.isFinite(width) ? Math.max(0, width) : 0;
+    const safeColumns = Math.max(1, Math.floor(Number.isFinite(columns) ? columns : 1));
+    const cardWidth = Math.max(0, (safeWidth - (safeColumns - 1) * GRID_GAP_PX) / safeColumns);
+    return cardWidth * 1.5;
+  }
+
+  function measuredRowHeightFor(width: number, columns: number, mode: LibraryViewMode): number {
+    if (mode === 'list') {
+      return measuredListCardHeight > 0 ? Math.ceil(measuredListCardHeight) + LIST_ROW_GAP_PX : 0;
+    }
+    if (measuredGridMetaHeight <= 0) return 0;
+    return (
+      Math.ceil(gridCoverHeight(width, columns) + measuredGridMetaHeight - 1e-9) + GRID_ROW_GAP_PX
+    );
   }
 
   function readEntryBorderBoxHeight(entry: ResizeObserverEntry): number {
@@ -750,10 +776,49 @@
     return entry.contentRect.height;
   }
 
+  function readEntryContentSize(entry: ResizeObserverEntry): { width: number; height: number } {
+    const contentBox = entry.contentBoxSize?.[0];
+    if (
+      contentBox &&
+      typeof contentBox.inlineSize === 'number' &&
+      typeof contentBox.blockSize === 'number'
+    ) {
+      return {
+        width: Math.round(contentBox.inlineSize),
+        height: Math.round(contentBox.blockSize),
+      };
+    }
+    const borderBox = entry.borderBoxSize?.[0];
+    if (
+      borderBox &&
+      typeof borderBox.inlineSize === 'number' &&
+      typeof borderBox.blockSize === 'number'
+    ) {
+      return {
+        width: Math.round(borderBox.inlineSize),
+        height: Math.round(borderBox.blockSize),
+      };
+    }
+    return {
+      width: Math.round(entry.contentRect.width),
+      height: Math.round(entry.contentRect.height),
+    };
+  }
+
+  function reobserveMountedCards(): void {
+    for (const card of mountedCards) {
+      cardResizeObserver?.unobserve(card);
+      cardResizeObserver?.observe(card);
+    }
+  }
+
   function observeBookCard(node: HTMLElement): { destroy: () => void } {
+    mountedCards.push(node);
     cardResizeObserver?.observe(node);
     return {
       destroy() {
+        const index = mountedCards.indexOf(node);
+        if (index >= 0) mountedCards.splice(index, 1);
         cardResizeObserver?.unobserve(node);
       },
     };
@@ -794,11 +859,20 @@
       const containerRect = container.getBoundingClientRect();
       cachedListTop = gridRect.top - containerRect.top + container.scrollTop;
       cachedViewportHeight = container.clientHeight;
+      if (container.clientWidth > 0 || container.clientHeight > 0) {
+        cachedStageWidth = container.clientWidth;
+        cachedStageHeight = container.clientHeight;
+      }
     } else if (typeof window !== 'undefined') {
       const width = grid.clientWidth || window.innerWidth;
       if (width > 0) cachedGridWidth = width;
       cachedListTop = gridRect.top + window.scrollY;
       cachedViewportHeight = window.innerHeight;
+    }
+    const chrome = libraryChrome;
+    if (chrome && (chrome.clientWidth > 0 || chrome.clientHeight > 0)) {
+      cachedChromeWidth = chrome.clientWidth;
+      cachedChromeHeight = chrome.clientHeight;
     }
     layoutMetricsDirty = false;
   }
@@ -878,16 +952,22 @@
       cachedRootFontPx,
       GRID_GAP_PX,
     );
-    const layoutKey = `${viewMode}:${nextColumns}:${cachedGridWidth}:${cachedRootFontPx}:${cachedTextScaling}`;
-    if (layoutKey !== measuredLayoutKey) {
-      measuredLayoutKey = layoutKey;
-      measuredCardHeight = 0;
-      if (cardResizeObserver) {
-        for (const card of virtualGrid.querySelectorAll<HTMLElement>('[data-book-index]')) {
-          cardResizeObserver.unobserve(card);
-          cardResizeObserver.observe(card);
-        }
-      }
+    const typographyKey = `${cachedRootFontPx}:${cachedTextScaling}`;
+    if (typographyKey !== measuredTypographyKey) {
+      measuredTypographyKey = typographyKey;
+      measuredListCardHeight = 0;
+      measuredGridMetaHeight = 0;
+      measuredListCardWidth = 0;
+      measuredGridCardWidth = 0;
+      batchListCardHeight = 0;
+      batchGridMetaHeight = 0;
+      batchLayoutKey = '';
+    }
+    const layoutKey = `${viewMode}:${nextColumns}:${cachedGridWidth}:${typographyKey}`;
+    if (layoutKey !== observedLayoutKey) {
+      observedLayoutKey = layoutKey;
+      batchLayoutKey = '';
+      reobserveMountedCards();
     }
 
     const estimatedRowHeight = rowHeightFor(
@@ -897,7 +977,7 @@
       cachedRootFontPx,
       cachedTextScaling,
     );
-    const measuredRowHeight = measuredCardHeight > 0 ? measuredCardHeight + rowGapPx() : 0;
+    const measuredRowHeight = measuredRowHeightFor(cachedGridWidth, nextColumns, viewMode);
     const nextRowHeight = Math.max(estimatedRowHeight, measuredRowHeight);
     const columnsChanged = gridColumns !== nextColumns;
     if (columnsChanged) gridColumns = nextColumns;
@@ -1013,52 +1093,119 @@
 
   $effect(() => {
     const grid = virtualGrid;
-    const main = libraryMain;
+    const chrome = libraryChrome;
     if (!grid) return;
 
     return untrack(() => {
       refreshVirtualMetrics();
       updateVirtualWindow();
+      const container = resolveScrollContainer();
 
       const resizeObserver =
         typeof ResizeObserver !== 'undefined'
-          ? new ResizeObserver(() => {
+          ? new ResizeObserver((entries) => {
+              let changed = false;
+              for (const entry of entries) {
+                const { width, height } = readEntryContentSize(entry);
+                if (entry.target === container) {
+                  if (width !== cachedStageWidth || height !== cachedStageHeight) {
+                    cachedStageWidth = width;
+                    cachedStageHeight = height;
+                    changed = true;
+                  }
+                } else if (entry.target === chrome) {
+                  if (width !== cachedChromeWidth || height !== cachedChromeHeight) {
+                    cachedChromeWidth = width;
+                    cachedChromeHeight = height;
+                    changed = true;
+                  }
+                } else {
+                  changed = true;
+                }
+              }
+              if (!changed) return;
               typographyMetricsDirty = true;
               layoutMetricsDirty = true;
               scheduleVirtualWindow();
             })
           : null;
-      resizeObserver?.observe(grid);
-      if (main) resizeObserver?.observe(main);
-      if (scrollContainer) resizeObserver?.observe(scrollContainer);
+      if (container) resizeObserver?.observe(container);
+      if (chrome) resizeObserver?.observe(chrome);
 
       const cardsObserver =
         typeof ResizeObserver !== 'undefined'
           ? new ResizeObserver((entries) => {
-              const currentKey = `${viewMode}:${gridColumns}:${cachedGridWidth}:${cachedRootFontPx}:${cachedTextScaling}`;
-              if (currentKey !== measuredLayoutKey) {
-                measuredLayoutKey = currentKey;
-                measuredCardHeight = 0;
+              const activeColumns = columnsForLibraryWidth(
+                cachedGridWidth,
+                viewMode,
+                cachedRootFontPx,
+                GRID_GAP_PX,
+              );
+              const currentCardWidth =
+                viewMode === 'list'
+                  ? cachedGridWidth
+                  : Math.max(
+                      0,
+                      (cachedGridWidth - (activeColumns - 1) * GRID_GAP_PX) / activeColumns,
+                    );
+              const currentKey = `${viewMode}:${activeColumns}:${cachedGridWidth}:${cachedRootFontPx}:${cachedTextScaling}`;
+              if (currentKey !== batchLayoutKey) {
+                batchLayoutKey = currentKey;
+                batchListCardHeight =
+                  measuredListCardWidth > 0 && currentCardWidth <= measuredListCardWidth
+                    ? measuredListCardHeight
+                    : 0;
+                batchGridMetaHeight =
+                  measuredGridCardWidth > 0 && currentCardWidth <= measuredGridCardWidth
+                    ? measuredGridMetaHeight
+                    : 0;
               }
-              let updated = false;
+              let measuredAny = false;
               for (const entry of entries) {
-                const cardHeight = Math.ceil(readEntryBorderBoxHeight(entry));
-                if (cardHeight > measuredCardHeight) {
-                  measuredCardHeight = cardHeight;
-                  updated = true;
+                const rawCardHeight = readEntryBorderBoxHeight(entry);
+                if (rawCardHeight <= 0) continue;
+                measuredAny = true;
+                if (viewMode === 'list') {
+                  const cardHeight = Math.ceil(rawCardHeight);
+                  if (cardHeight > batchListCardHeight) {
+                    batchListCardHeight = cardHeight;
+                  }
+                } else {
+                  const metaHeight = Math.max(
+                    0,
+                    rawCardHeight - gridCoverHeight(cachedGridWidth, activeColumns),
+                  );
+                  if (metaHeight > batchGridMetaHeight) {
+                    batchGridMetaHeight = metaHeight;
+                  }
                 }
               }
-              if (updated && measuredCardHeight + rowGapPx() > rowHeight) {
+              if (!measuredAny) return;
+              if (viewMode === 'list') {
+                measuredListCardHeight = batchListCardHeight;
+                measuredListCardWidth = currentCardWidth;
+              } else {
+                measuredGridMetaHeight = batchGridMetaHeight;
+                measuredGridCardWidth = currentCardWidth;
+              }
+              const estimatedRowHeight = rowHeightFor(
+                cachedGridWidth,
+                activeColumns,
+                viewMode,
+                cachedRootFontPx,
+                cachedTextScaling,
+              );
+              const nextRowHeight = Math.max(
+                estimatedRowHeight,
+                measuredRowHeightFor(cachedGridWidth, activeColumns, viewMode),
+              );
+              if (nextRowHeight !== rowHeight) {
                 scheduleVirtualWindow();
               }
             })
           : null;
       cardResizeObserver = cardsObserver;
-      if (cardsObserver) {
-        for (const card of grid.querySelectorAll<HTMLElement>('[data-book-index]')) {
-          cardsObserver.observe(card);
-        }
-      }
+      for (const card of mountedCards) cardsObserver?.observe(card);
 
       const mutationObserver =
         typeof MutationObserver !== 'undefined'
@@ -1078,8 +1225,8 @@
           attributeFilter: ['style', 'class', 'data-theme'],
         });
       }
-      if (main) mutationObserver?.observe(main, { childList: true });
-      if (scrollContainer) mutationObserver?.observe(scrollContainer, { childList: true });
+      if (chrome) mutationObserver?.observe(chrome, { childList: true });
+      if (container) mutationObserver?.observe(container, { childList: true });
 
       return () => {
         if (cardResizeObserver === cardsObserver) cardResizeObserver = null;
@@ -5896,355 +6043,6 @@
     class="mx-auto min-h-full max-w-6xl px-4 pb-16 pt-[max(1.5rem,env(safe-area-inset-top))] sm:px-6"
     inert={Boolean(actionMenuBook || conflict || settingsVisible)}
   >
-    <a
-      href="#library-results"
-      class="sr-only focus:not-sr-only focus:fixed focus:left-4 focus:top-4 focus:z-50 focus:rounded-md focus:p-3 preset-filled-surface-50-950"
-    >
-      {t('library.skipToBooks')}
-    </a>
-    <p class="sr-only" role="status">
-      {offlineMessage || message || (refreshing ? t('library.refreshing') : '')}
-      {#if !loading && !refreshing}
-        {t('library.booksCountSentence', {
-          visible: visibleBooks.length,
-          total: displayableBooks.length,
-        })}
-      {/if}
-    </p>
-    <header class="flex items-center justify-between gap-4">
-      <div class="flex min-w-0 items-center gap-3">
-        <TurnleafLogo size={36} wordmark={false} />
-        <div class="min-w-0 leading-tight">
-          <h1 class="truncate font-serif text-3xl text-primary-950-50">Turnleaf</h1>
-        </div>
-      </div>
-      <div class="card preset-tonal-surface flex shrink-0 gap-1 p-1">
-        <button
-          bind:this={settingsTriggerButton}
-          class="btn btn-sm preset-tonal-surface h-11 w-11 !p-0"
-          type="button"
-          onclick={openSettings}
-          aria-label={t('library.openSettingsAriaLabel')}
-          title={t('library.settingsTitle')}
-        >
-          <svg aria-hidden="true" viewBox="0 0 24 24" class="h-5 w-5">
-            <path
-              fill="currentColor"
-              d="M19.14 12.94c.04-.31.06-.63.06-.94s-.02-.63-.06-.94l2.03-1.58a.5.5 0 0 0 .12-.63l-1.92-3.32a.5.5 0 0 0-.6-.22l-2.39.96a7.4 7.4 0 0 0-1.63-.94l-.36-2.54a.5.5 0 0 0-.5-.43h-3.84a.5.5 0 0 0-.5.43l-.36 2.54c-.57.23-1.11.54-1.63.94l-2.39-.96a.5.5 0 0 0-.6.22L2.77 8.85a.5.5 0 0 0 .12.63l2.03 1.58c-.04.31-.06.63-.06.94s.02.63.06.94L2.89 14.52a.5.5 0 0 0-.12.63l1.92 3.32c.12.21.37.3.6.22l2.39-.96c.51.4 1.06.72 1.63.94l.36 2.54c.04.24.25.43.5.43h3.84c.25 0 .46-.19.5-.43l.36-2.54c.57-.23 1.11-.54 1.63-.94l2.39.96c.23.08.48-.01.6-.22l1.92-3.32a.5.5 0 0 0-.12-.63l-2.03-1.58ZM12 15.2a3.2 3.2 0 1 1 0-6.4 3.2 3.2 0 0 1 0 6.4Z"
-            />
-          </svg>
-        </button>
-        <button
-          class="btn btn-sm preset-tonal-surface h-11 w-11 !p-0"
-          type="button"
-          onclick={refresh}
-          disabled={refreshing || offline}
-          aria-label={t('library.refreshLibraryAriaLabel')}
-          title={t('library.refreshTitle')}
-        >
-          <svg
-            aria-hidden="true"
-            viewBox="0 0 24 24"
-            class="h-5 w-5"
-            class:animate-spin={refreshing}
-          >
-            <path
-              fill="currentColor"
-              d="M17.65 6.35A7.95 7.95 0 0 0 12 4c-4.41 0-8 3.59-8 8H2l3.89 3.89.07.14L10 12H7a5 5 0 1 1 1.46 3.54l-1.42 1.42A7 7 0 1 0 17.65 6.35Z"
-            />
-          </svg>
-        </button>
-      </div>
-    </header>
-
-    {#if continueBook}
-      {@const continueCover = covers.get(bookCoverKey(continueBook) ?? '')}
-      {@const continueSeries = distinctBookSeries(continueBook)}
-      <button
-        class="card preset-tonal-surface mt-6 flex w-full cursor-pointer flex-wrap items-center gap-4 p-3 text-left sm:gap-5 sm:p-4"
-        type="button"
-        onclick={() => void open(continueBook!)}
-        transition:fade
-      >
-        {#if continueCover}
-          <img
-            class="h-24 w-16 shrink-0 rounded-lg object-cover shadow-md sm:h-28 sm:w-20"
-            src={continueCover}
-            loading="lazy"
-            decoding="async"
-            alt=""
-          />
-        {:else}
-          <div
-            class="h-24 w-16 shrink-0 rounded-lg shadow-md preset-filled-surface-200-800 sm:h-28 sm:w-20"
-            aria-hidden="true"
-          ></div>
-        {/if}
-        <div class="min-w-[min(100%,10rem)] flex-1">
-          <p class="text-xs uppercase tracking-wider text-surface-700-300">
-            {t('library.continueReading')}
-          </p>
-          <h2
-            class="mt-0.5 line-clamp-2 break-words font-serif text-xl leading-tight text-surface-950-50"
-          >
-            {continueBook.title}
-          </h2>
-          <p class="mt-0.5 truncate text-sm text-surface-700-300">
-            {continueBook.author ?? t('library.unknownAuthor')}
-          </p>
-          {#if continueSeries}
-            <p class="mt-0.5 truncate text-xs text-surface-700-300">{continueSeries}</p>
-          {/if}
-          <div class="mt-2 flex items-center gap-2">
-            <div class="progress-track h-2 flex-1 overflow-hidden rounded-full" aria-hidden="true">
-              <div class="progress-fill h-full" style:width={`${progressOf(continueBook)}%`}></div>
-            </div>
-            <span class="text-xs tabular-nums text-surface-700-300">
-              {Math.round(progressOf(continueBook))}%
-              <span class="sr-only">
-                {continueBook.remoteAvailable === false
-                  ? t('library.completeRemovedFromServer')
-                  : t('library.complete')}
-              </span>
-            </span>
-          </div>
-        </div>
-      </button>
-    {/if}
-
-    <div class="mt-5 flex flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-center">
-      <div class="relative min-w-[min(100%,14rem)] flex-1">
-        <label class="sr-only" for="library-search">{t('library.searchLabel')}</label>
-        <svg
-          aria-hidden="true"
-          viewBox="0 0 24 24"
-          class="pointer-events-none absolute left-3 top-1/2 h-5 w-5 -translate-y-1/2 text-surface-700-300"
-        >
-          <path
-            fill="currentColor"
-            d="M15.5 14h-.79l-.28-.27a6.5 6.5 0 1 0-.7.7l.27.28v.79l5 4.99L20.49 19zm-6 0A4.5 4.5 0 1 1 14 9.5 4.5 4.5 0 0 1 9.5 14Z"
-          />
-        </svg>
-        <input
-          id="library-search"
-          class="input preset-tonal-surface min-h-11 pl-10 pr-14 text-sm"
-          type="search"
-          placeholder={t('library.searchPlaceholder')}
-          bind:value={query}
-        />
-        {#if query}
-          <button
-            type="button"
-            class="btn btn-sm absolute right-1 top-1/2 min-h-11 min-w-11 -translate-y-1/2 p-0 preset-filled-surface-200-800"
-            onclick={() => (query = '')}
-            aria-label={t('library.clearSearch')}
-            title={t('library.clearSearch')}
-          >
-            <svg aria-hidden="true" viewBox="0 0 24 24" class="h-4 w-4">
-              <path
-                fill="currentColor"
-                d="M19 6.41 17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"
-              />
-            </svg>
-          </button>
-        {/if}
-      </div>
-      <div
-        class="flex flex-wrap items-stretch gap-1.5"
-        role="group"
-        aria-label={t('library.filtersAriaLabel')}
-      >
-        <button
-          class="btn btn-sm btn-multiline min-h-11 flex-1 basis-auto px-3 py-1.5 !text-xs sm:flex-initial sm:!text-sm {downloadedOnly
-            ? 'preset-filled-primary-700-300'
-            : 'preset-filled-tertiary-100-900'}"
-          type="button"
-          data-pressed-indicator
-          aria-pressed={downloadedOnly}
-          onclick={toggleDownloadedOnly}
-        >
-          <svg aria-hidden="true" viewBox="0 0 24 24" class="h-4 w-4 shrink-0">
-            {#if downloadedOnly}
-              <path fill="currentColor" d="M9 16.17 4.83 12l-1.42 1.41L9 19 21 7l-1.41-1.41z" />
-            {:else}
-              <path fill="currentColor" d="M5 20h14v-2H5v2zM19 9h-4V3H9v6H5l7 7 7-7z" />
-            {/if}
-          </svg>
-          <span class="sm:hidden">{t('library.downloadedShort')}</span>
-          <span class="hidden sm:inline">{t('library.downloadedOnly')}</span>
-        </button>
-        <button
-          class="btn btn-sm btn-multiline min-h-11 flex-1 basis-auto px-3 py-1.5 !text-xs sm:flex-initial sm:!text-sm {hideCompleted
-            ? 'preset-filled-primary-700-300'
-            : 'preset-filled-tertiary-100-900'}"
-          type="button"
-          data-pressed-indicator
-          aria-pressed={hideCompleted}
-          onclick={toggleHideCompleted}
-        >
-          <svg aria-hidden="true" viewBox="0 0 24 24" class="h-4 w-4 shrink-0">
-            {#if hideCompleted}
-              <path fill="currentColor" d="M9 16.17 4.83 12l-1.42 1.41L9 19 21 7l-1.41-1.41z" />
-            {:else}
-              <path
-                fill="currentColor"
-                d="M12 4.5C7 4.5 2.73 7.61 1 12c1.73 4.39 6 7.5 11 7.5s9.27-3.11 11-7.5c-1.73-4.39-6-7.5-11-7.5zM12 17a5 5 0 1 1 0-10 5 5 0 0 1 0 10zm0-8a3 3 0 1 0 0 6 3 3 0 0 0 0-6z"
-              />
-            {/if}
-          </svg>
-          <span class="sm:hidden">{t('library.hideDoneShort')}</span>
-          <span class="hidden sm:inline">{t('library.hideCompleted')}</span>
-        </button>
-        <button
-          class="btn btn-sm min-h-11 min-w-11 shrink-0 !p-0 {filtersVisible || advancedFiltersActive
-            ? 'preset-filled-primary-700-300'
-            : 'preset-filled-tertiary-100-900'}"
-          type="button"
-          aria-expanded={filtersVisible}
-          aria-controls="library-filter-panel"
-          aria-label={filtersVisible ? t('library.hideFilters') : t('library.showFilters')}
-          title={t('library.moreFiltersTooltip')}
-          onclick={() => (filtersVisible = !filtersVisible)}
-        >
-          <svg aria-hidden="true" viewBox="0 0 24 24" class="h-5 w-5">
-            <path fill="currentColor" d="M3 5h18v2H3V5zm3 6h12v2H6v-2zm3 6h6v2H9v-2z" />
-          </svg>
-        </button>
-        {#if libraryFiltersActive}
-          <button
-            class="btn btn-sm min-h-11 min-w-11 shrink-0 !p-0 preset-tonal-surface"
-            type="button"
-            onclick={clearFilters}
-            aria-label={t('library.clearFiltersAriaLabel')}
-            title={t('library.clearFiltersTooltip')}
-          >
-            <svg aria-hidden="true" viewBox="0 0 24 24" class="h-5 w-5">
-              <path
-                fill="currentColor"
-                d="M19 6.41 17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"
-              />
-            </svg>
-          </button>
-        {/if}
-      </div>
-    </div>
-    {#if filtersVisible}
-      <div
-        id="library-filter-panel"
-        class="preset-tonal-surface mt-3 rounded-xl p-4"
-        role="region"
-        aria-labelledby="library-filter-panel-title"
-        transition:fly={{ y: -8, duration: 160 }}
-      >
-        <div class="flex items-center justify-between gap-3">
-          <h2 id="library-filter-panel-title" class="text-sm font-medium">
-            {t('library.moreFiltersTitle')}
-          </h2>
-          {#if advancedFiltersActive}
-            <span class="text-xs text-surface-700-300">{t('library.filtersActive')}</span>
-          {/if}
-        </div>
-        <div class="mt-3 grid gap-3 sm:grid-cols-3">
-          <label class="label">
-            <span class="label-text">{t('library.sortOrder')}</span>
-            <select
-              class="select preset-tonal-surface"
-              value={sortOrder}
-              onchange={handleSortChange}
-            >
-              <option value="title">{t('library.sortTitle')}</option>
-              <option value="author">{t('library.sortAuthor')}</option>
-              <option value="recent">{t('library.sortRecent')}</option>
-            </select>
-          </label>
-          <label class="label">
-            <span class="label-text">{t('library.author')}</span>
-            <select
-              class="select preset-tonal-surface"
-              value={authorFilter}
-              onchange={handleAuthorChange}
-            >
-              <option value="">{t('library.allAuthors')}</option>
-              {#each authors as author (author)}
-                <option value={author}>{author}</option>
-              {/each}
-            </select>
-          </label>
-          <label class="label">
-            <span class="label-text">{t('library.series')}</span>
-            <select
-              class="select preset-tonal-surface"
-              value={seriesFilter}
-              onchange={handleSeriesChange}
-            >
-              <option value="">{t('library.allSeries')}</option>
-              {#each seriesNames as series (series)}
-                <option value={series}>{series}</option>
-              {/each}
-            </select>
-          </label>
-        </div>
-      </div>
-    {/if}
-
-    {#if !loading && displayableBooks.length > 0}
-      <div
-        class="mt-4 flex flex-wrap items-center justify-between gap-3 text-sm text-surface-700-300"
-      >
-        <p>
-          {t('library.booksCount', {
-            visible: visibleBooks.length,
-            total: displayableBooks.length,
-          })}
-        </p>
-        <div
-          class="flex flex-wrap items-center gap-1"
-          role="group"
-          aria-label={t('library.viewAriaLabel')}
-        >
-          <button
-            class="btn btn-sm btn-multiline min-h-11 {viewMode === 'grid'
-              ? 'preset-filled-primary-700-300'
-              : 'preset-tonal-surface'}"
-            type="button"
-            aria-pressed={viewMode === 'grid'}
-            onclick={() => handleViewModeChange('grid')}
-          >
-            {t('library.viewGrid')}
-          </button>
-          <button
-            class="btn btn-sm btn-multiline min-h-11 {viewMode === 'list'
-              ? 'preset-filled-primary-700-300'
-              : 'preset-tonal-surface'}"
-            type="button"
-            aria-pressed={viewMode === 'list'}
-            onclick={() => handleViewModeChange('list')}
-          >
-            {t('library.viewList')}
-          </button>
-        </div>
-      </div>
-    {/if}
-
-    {#if offlineMessage}
-      <div class="alert preset-tonal-warning mt-5" transition:fade>
-        {offlineMessage}
-      </div>
-    {/if}
-    {#if resolvingOpenProgress && !downloadActive}
-      <div class="alert preset-tonal-surface mt-4 flex flex-wrap items-center gap-3">
-        <p role="status">{t('library.openingDownloadedBook')}</p>
-        {#if openProgressProbe}
-          <button
-            type="button"
-            class="btn preset-tonal-primary"
-            onclick={() => openProgressProbe?.abort()}
-          >
-            {t('library.openOffline')}
-          </button>
-        {/if}
-      </div>
-    {/if}
     {#snippet downloadProgressBar(book: BookRecord | undefined, trackClass: string)}
       <div
         class="progress-track {trackClass}"
@@ -6341,116 +6139,474 @@
       </button>
     {/snippet}
 
-    {#if message}
-      <div
-        class="alert preset-tonal-surface mt-4 flex flex-wrap items-center justify-between gap-3"
-        role={downloadFailureBook ? 'alert' : 'status'}
-        transition:fade
+    <div bind:this={libraryChrome}>
+      <a
+        href="#library-results"
+        class="sr-only focus:not-sr-only focus:fixed focus:left-4 focus:top-4 focus:z-50 focus:rounded-md focus:p-3 preset-filled-surface-50-950"
       >
-        <p class="min-w-0 flex-1">{message}</p>
-        {#if downloadingBookId}
-          {@const downloadingBook = books.find((book) => book.id === downloadingBookId)}
-          <div class="flex shrink-0 items-center gap-2">
-            {@render downloadProgressBar(
-              downloadingBook,
-              'h-2 w-24 overflow-hidden rounded-full bg-surface-300-700',
-            )}
-            <span class="min-w-8 text-right text-xs tabular-nums">
-              {downloadPercent === null ? '…' : `${downloadPercent}%`}
-            </span>
+        {t('library.skipToBooks')}
+      </a>
+      <p class="sr-only" role="status">
+        {offlineMessage || message || (refreshing ? t('library.refreshing') : '')}
+        {#if !loading && !refreshing}
+          {t('library.booksCountSentence', {
+            visible: visibleBooks.length,
+            total: displayableBooks.length,
+          })}
+        {/if}
+      </p>
+      <header class="flex items-center justify-between gap-4">
+        <div class="flex min-w-0 items-center gap-3">
+          <TurnleafLogo size={36} wordmark={false} />
+          <div class="min-w-0 leading-tight">
+            <h1 class="truncate font-serif text-3xl text-primary-950-50">Turnleaf</h1>
           </div>
-        {/if}
-        {#if downloadFailureBook}
-          {#if failedDownloadCleanupPath}
-            <button
-              class="btn btn-sm preset-tonal-surface h-11 shrink-0"
-              type="button"
-              onclick={() => void retryDownloadCleanup()}
-              disabled={cleanupInProgress}
+        </div>
+        <div class="card preset-tonal-surface flex shrink-0 gap-1 p-1">
+          <button
+            bind:this={settingsTriggerButton}
+            class="btn btn-sm preset-tonal-surface h-11 w-11 !p-0"
+            type="button"
+            onclick={openSettings}
+            aria-label={t('library.openSettingsAriaLabel')}
+            title={t('library.settingsTitle')}
+          >
+            <svg aria-hidden="true" viewBox="0 0 24 24" class="h-5 w-5">
+              <path
+                fill="currentColor"
+                d="M19.14 12.94c.04-.31.06-.63.06-.94s-.02-.63-.06-.94l2.03-1.58a.5.5 0 0 0 .12-.63l-1.92-3.32a.5.5 0 0 0-.6-.22l-2.39.96a7.4 7.4 0 0 0-1.63-.94l-.36-2.54a.5.5 0 0 0-.5-.43h-3.84a.5.5 0 0 0-.5.43l-.36 2.54c-.57.23-1.11.54-1.63.94l-2.39-.96a.5.5 0 0 0-.6.22L2.77 8.85a.5.5 0 0 0 .12.63l2.03 1.58c-.04.31-.06.63-.06.94s.02.63.06.94L2.89 14.52a.5.5 0 0 0-.12.63l1.92 3.32c.12.21.37.3.6.22l2.39-.96c.51.4 1.06.72 1.63.94l.36 2.54c.04.24.25.43.5.43h3.84c.25 0 .46-.19.5-.43l.36-2.54c.57-.23 1.11-.54 1.63-.94l2.39.96c.23.08.48-.01.6-.22l1.92-3.32a.5.5 0 0 0-.12-.63l-2.03-1.58ZM12 15.2a3.2 3.2 0 1 1 0-6.4 3.2 3.2 0 0 1 0 6.4Z"
+              />
+            </svg>
+          </button>
+          <button
+            class="btn btn-sm preset-tonal-surface h-11 w-11 !p-0"
+            type="button"
+            onclick={refresh}
+            disabled={refreshing || offline}
+            aria-label={t('library.refreshLibraryAriaLabel')}
+            title={t('library.refreshTitle')}
+          >
+            <svg
+              aria-hidden="true"
+              viewBox="0 0 24 24"
+              class="h-5 w-5"
+              class:animate-spin={refreshing}
             >
-              {cleanupInProgress ? t('library.cleaningUp') : t('library.retryCleanup')}
-            </button>
-          {:else if downloadNeedsRefresh}
-            <button
-              class="btn btn-sm preset-tonal-surface h-11 shrink-0"
-              type="button"
-              onclick={() => void refresh()}
-              disabled={refreshing || offline}
-            >
-              {t('library.refreshLibraryButton')}
-            </button>
-          {:else}
-            <button
-              class="btn btn-sm preset-tonal-surface h-11 shrink-0"
-              type="button"
-              onclick={() => void download(downloadFailureBook!)}
-              disabled={Boolean(downloadingBookId) ||
-                offline ||
-                downloadFailureBook.remoteAvailable === false}
-            >
-              {t('library.retryDownload')}
-            </button>
-          {/if}
-        {/if}
-      </div>
-    {/if}
-    {#if hasPendingCleanup && !settingsVisible}
-      <div
-        class="alert preset-tonal-warning mt-4 flex flex-wrap items-center justify-between gap-3"
-        role="status"
-      >
-        <p class="min-w-0 flex-1 break-words">
-          {credentialCleanupWarning || t('settings.warning.staleCredentialCleanup')}
-        </p>
+              <path
+                fill="currentColor"
+                d="M17.65 6.35A7.95 7.95 0 0 0 12 4c-4.41 0-8 3.59-8 8H2l3.89 3.89.07.14L10 12H7a5 5 0 1 1 1.46 3.54l-1.42 1.42A7 7 0 1 0 17.65 6.35Z"
+              />
+            </svg>
+          </button>
+        </div>
+      </header>
+
+      {#if continueBook}
+        {@const continueCover = covers.get(bookCoverKey(continueBook) ?? '')}
+        {@const continueSeries = distinctBookSeries(continueBook)}
         <button
-          class="btn btn-sm btn-multiline preset-tonal-warning min-h-11"
+          class="card preset-tonal-surface mt-6 flex w-full cursor-pointer flex-wrap items-center gap-4 p-3 text-left sm:gap-5 sm:p-4"
           type="button"
-          onclick={() => void retryCredentialCleanup()}
-          disabled={retryingCredentialCleanup || savingServerAddress || replacingApiKey}
+          onclick={() => void open(continueBook!)}
+          transition:fade
         >
-          {retryingCredentialCleanup ? t('library.cleaningUp') : t('library.retryCleanup')}
-        </button>
-      </div>
-    {/if}
-    {#if syncStatus.pendingCount > 0 && !localAccessBlocked}
-      <div
-        class="alert preset-tonal-warning mt-4 flex flex-wrap items-center justify-between gap-3"
-        role="status"
-      >
-        <div class="min-w-0">
-          <p>
-            {syncStatus.failedCount > 0
-              ? t(
-                  syncStatus.failedCount === 1
-                    ? 'library.syncFailedOne'
-                    : 'library.syncFailedOther',
-                  {
-                    count: syncStatus.failedCount,
-                  },
-                )
-              : t(
-                  syncStatus.pendingCount === 1
-                    ? 'library.syncPendingOne'
-                    : 'library.syncPendingOther',
-                  { count: syncStatus.pendingCount },
-                )}
-          </p>
-          {#if syncStatus.lastError}
-            <p class="mt-1 truncate text-xs">
-              {t('library.lastError', { error: syncStatus.lastError })}
+          {#if continueCover}
+            <img
+              class="h-24 w-16 shrink-0 rounded-lg object-cover shadow-md sm:h-28 sm:w-20"
+              src={continueCover}
+              loading="lazy"
+              decoding="async"
+              alt=""
+            />
+          {:else}
+            <div
+              class="h-24 w-16 shrink-0 rounded-lg shadow-md preset-filled-surface-200-800 sm:h-28 sm:w-20"
+              aria-hidden="true"
+            ></div>
+          {/if}
+          <div class="min-w-[min(100%,10rem)] flex-1">
+            <p class="text-xs uppercase tracking-wider text-surface-700-300">
+              {t('library.continueReading')}
             </p>
+            <h2
+              class="mt-0.5 line-clamp-2 break-words font-serif text-xl leading-tight text-surface-950-50"
+            >
+              {continueBook.title}
+            </h2>
+            <p class="mt-0.5 truncate text-sm text-surface-700-300">
+              {continueBook.author ?? t('library.unknownAuthor')}
+            </p>
+            {#if continueSeries}
+              <p class="mt-0.5 truncate text-xs text-surface-700-300">{continueSeries}</p>
+            {/if}
+            <div class="mt-2 flex items-center gap-2">
+              <div
+                class="progress-track h-2 flex-1 overflow-hidden rounded-full"
+                aria-hidden="true"
+              >
+                <div
+                  class="progress-fill h-full"
+                  style:width={`${progressOf(continueBook)}%`}
+                ></div>
+              </div>
+              <span class="text-xs tabular-nums text-surface-700-300">
+                {Math.round(progressOf(continueBook))}%
+                <span class="sr-only">
+                  {continueBook.remoteAvailable === false
+                    ? t('library.completeRemovedFromServer')
+                    : t('library.complete')}
+                </span>
+              </span>
+            </div>
+          </div>
+        </button>
+      {/if}
+
+      <div class="mt-5 flex flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-center">
+        <div class="relative min-w-[min(100%,14rem)] flex-1">
+          <label class="sr-only" for="library-search">{t('library.searchLabel')}</label>
+          <svg
+            aria-hidden="true"
+            viewBox="0 0 24 24"
+            class="pointer-events-none absolute left-3 top-1/2 h-5 w-5 -translate-y-1/2 text-surface-700-300"
+          >
+            <path
+              fill="currentColor"
+              d="M15.5 14h-.79l-.28-.27a6.5 6.5 0 1 0-.7.7l.27.28v.79l5 4.99L20.49 19zm-6 0A4.5 4.5 0 1 1 14 9.5 4.5 4.5 0 0 1 9.5 14Z"
+            />
+          </svg>
+          <input
+            id="library-search"
+            class="input preset-tonal-surface min-h-11 pl-10 pr-14 text-sm"
+            type="search"
+            placeholder={t('library.searchPlaceholder')}
+            bind:value={query}
+          />
+          {#if query}
+            <button
+              type="button"
+              class="btn btn-sm absolute right-1 top-1/2 min-h-11 min-w-11 -translate-y-1/2 p-0 preset-filled-surface-200-800"
+              onclick={() => (query = '')}
+              aria-label={t('library.clearSearch')}
+              title={t('library.clearSearch')}
+            >
+              <svg aria-hidden="true" viewBox="0 0 24 24" class="h-4 w-4">
+                <path
+                  fill="currentColor"
+                  d="M19 6.41 17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"
+                />
+              </svg>
+            </button>
           {/if}
         </div>
-        <button
-          class="btn btn-sm btn-multiline preset-tonal-warning min-h-11 shrink-0"
-          type="button"
-          onclick={() => void syncProgress()}
-          disabled={syncing || offline}
+        <div
+          class="flex flex-wrap items-stretch gap-1.5"
+          role="group"
+          aria-label={t('library.filtersAriaLabel')}
         >
-          {syncing ? t('library.retrying') : t('library.retrySync')}
-        </button>
+          <button
+            class="btn btn-sm btn-multiline min-h-11 flex-1 basis-auto px-3 py-1.5 !text-xs sm:flex-initial sm:!text-sm {downloadedOnly
+              ? 'preset-filled-primary-700-300'
+              : 'preset-filled-tertiary-100-900'}"
+            type="button"
+            data-pressed-indicator
+            aria-pressed={downloadedOnly}
+            onclick={toggleDownloadedOnly}
+          >
+            <svg aria-hidden="true" viewBox="0 0 24 24" class="h-4 w-4 shrink-0">
+              {#if downloadedOnly}
+                <path fill="currentColor" d="M9 16.17 4.83 12l-1.42 1.41L9 19 21 7l-1.41-1.41z" />
+              {:else}
+                <path fill="currentColor" d="M5 20h14v-2H5v2zM19 9h-4V3H9v6H5l7 7 7-7z" />
+              {/if}
+            </svg>
+            <span class="sm:hidden">{t('library.downloadedShort')}</span>
+            <span class="hidden sm:inline">{t('library.downloadedOnly')}</span>
+          </button>
+          <button
+            class="btn btn-sm btn-multiline min-h-11 flex-1 basis-auto px-3 py-1.5 !text-xs sm:flex-initial sm:!text-sm {hideCompleted
+              ? 'preset-filled-primary-700-300'
+              : 'preset-filled-tertiary-100-900'}"
+            type="button"
+            data-pressed-indicator
+            aria-pressed={hideCompleted}
+            onclick={toggleHideCompleted}
+          >
+            <svg aria-hidden="true" viewBox="0 0 24 24" class="h-4 w-4 shrink-0">
+              {#if hideCompleted}
+                <path fill="currentColor" d="M9 16.17 4.83 12l-1.42 1.41L9 19 21 7l-1.41-1.41z" />
+              {:else}
+                <path
+                  fill="currentColor"
+                  d="M12 4.5C7 4.5 2.73 7.61 1 12c1.73 4.39 6 7.5 11 7.5s9.27-3.11 11-7.5c-1.73-4.39-6-7.5-11-7.5zM12 17a5 5 0 1 1 0-10 5 5 0 0 1 0 10zm0-8a3 3 0 1 0 0 6 3 3 0 0 0 0-6z"
+                />
+              {/if}
+            </svg>
+            <span class="sm:hidden">{t('library.hideDoneShort')}</span>
+            <span class="hidden sm:inline">{t('library.hideCompleted')}</span>
+          </button>
+          <button
+            class="btn btn-sm min-h-11 min-w-11 shrink-0 !p-0 {filtersVisible ||
+            advancedFiltersActive
+              ? 'preset-filled-primary-700-300'
+              : 'preset-filled-tertiary-100-900'}"
+            type="button"
+            aria-expanded={filtersVisible}
+            aria-controls="library-filter-panel"
+            aria-label={filtersVisible ? t('library.hideFilters') : t('library.showFilters')}
+            title={t('library.moreFiltersTooltip')}
+            onclick={() => (filtersVisible = !filtersVisible)}
+          >
+            <svg aria-hidden="true" viewBox="0 0 24 24" class="h-5 w-5">
+              <path fill="currentColor" d="M3 5h18v2H3V5zm3 6h12v2H6v-2zm3 6h6v2H9v-2z" />
+            </svg>
+          </button>
+          {#if libraryFiltersActive}
+            <button
+              class="btn btn-sm min-h-11 min-w-11 shrink-0 !p-0 preset-tonal-surface"
+              type="button"
+              onclick={clearFilters}
+              aria-label={t('library.clearFiltersAriaLabel')}
+              title={t('library.clearFiltersTooltip')}
+            >
+              <svg aria-hidden="true" viewBox="0 0 24 24" class="h-5 w-5">
+                <path
+                  fill="currentColor"
+                  d="M19 6.41 17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"
+                />
+              </svg>
+            </button>
+          {/if}
+        </div>
       </div>
-    {/if}
+      {#if filtersVisible}
+        <div
+          id="library-filter-panel"
+          class="preset-tonal-surface mt-3 rounded-xl p-4"
+          role="region"
+          aria-labelledby="library-filter-panel-title"
+          transition:fly={{ y: -8, duration: 160 }}
+        >
+          <div class="flex items-center justify-between gap-3">
+            <h2 id="library-filter-panel-title" class="text-sm font-medium">
+              {t('library.moreFiltersTitle')}
+            </h2>
+            {#if advancedFiltersActive}
+              <span class="text-xs text-surface-700-300">{t('library.filtersActive')}</span>
+            {/if}
+          </div>
+          <div class="mt-3 grid gap-3 sm:grid-cols-3">
+            <label class="label">
+              <span class="label-text">{t('library.sortOrder')}</span>
+              <select
+                class="select preset-tonal-surface"
+                value={sortOrder}
+                onchange={handleSortChange}
+              >
+                <option value="title">{t('library.sortTitle')}</option>
+                <option value="author">{t('library.sortAuthor')}</option>
+                <option value="recent">{t('library.sortRecent')}</option>
+              </select>
+            </label>
+            <label class="label">
+              <span class="label-text">{t('library.author')}</span>
+              <select
+                class="select preset-tonal-surface"
+                value={authorFilter}
+                onchange={handleAuthorChange}
+              >
+                <option value="">{t('library.allAuthors')}</option>
+                {#each authors as author (author)}
+                  <option value={author}>{author}</option>
+                {/each}
+              </select>
+            </label>
+            <label class="label">
+              <span class="label-text">{t('library.series')}</span>
+              <select
+                class="select preset-tonal-surface"
+                value={seriesFilter}
+                onchange={handleSeriesChange}
+              >
+                <option value="">{t('library.allSeries')}</option>
+                {#each seriesNames as series (series)}
+                  <option value={series}>{series}</option>
+                {/each}
+              </select>
+            </label>
+          </div>
+        </div>
+      {/if}
+
+      {#if !loading && displayableBooks.length > 0}
+        <div
+          class="mt-4 flex flex-wrap items-center justify-between gap-3 text-sm text-surface-700-300"
+        >
+          <p>
+            {t('library.booksCount', {
+              visible: visibleBooks.length,
+              total: displayableBooks.length,
+            })}
+          </p>
+          <div
+            class="flex flex-wrap items-center gap-1"
+            role="group"
+            aria-label={t('library.viewAriaLabel')}
+          >
+            <button
+              class="btn btn-sm btn-multiline min-h-11 {viewMode === 'grid'
+                ? 'preset-filled-primary-700-300'
+                : 'preset-tonal-surface'}"
+              type="button"
+              aria-pressed={viewMode === 'grid'}
+              onclick={() => handleViewModeChange('grid')}
+            >
+              {t('library.viewGrid')}
+            </button>
+            <button
+              class="btn btn-sm btn-multiline min-h-11 {viewMode === 'list'
+                ? 'preset-filled-primary-700-300'
+                : 'preset-tonal-surface'}"
+              type="button"
+              aria-pressed={viewMode === 'list'}
+              onclick={() => handleViewModeChange('list')}
+            >
+              {t('library.viewList')}
+            </button>
+          </div>
+        </div>
+      {/if}
+
+      {#if offlineMessage}
+        <div class="alert preset-tonal-warning mt-5" transition:fade>
+          {offlineMessage}
+        </div>
+      {/if}
+      {#if resolvingOpenProgress && !downloadActive}
+        <div class="alert preset-tonal-surface mt-4 flex flex-wrap items-center gap-3">
+          <p role="status">{t('library.openingDownloadedBook')}</p>
+          {#if openProgressProbe}
+            <button
+              type="button"
+              class="btn preset-tonal-primary"
+              onclick={() => openProgressProbe?.abort()}
+            >
+              {t('library.openOffline')}
+            </button>
+          {/if}
+        </div>
+      {/if}
+      {#if message}
+        <div
+          class="alert preset-tonal-surface mt-4 flex flex-wrap items-center justify-between gap-3"
+          role={downloadFailureBook ? 'alert' : 'status'}
+          transition:fade
+        >
+          <p class="min-w-0 flex-1">{message}</p>
+          {#if downloadingBookId}
+            {@const downloadingBook = books.find((book) => book.id === downloadingBookId)}
+            <div class="flex shrink-0 items-center gap-2">
+              {@render downloadProgressBar(
+                downloadingBook,
+                'h-2 w-24 overflow-hidden rounded-full bg-surface-300-700',
+              )}
+              <span class="min-w-8 text-right text-xs tabular-nums">
+                {downloadPercent === null ? '…' : `${downloadPercent}%`}
+              </span>
+            </div>
+          {/if}
+          {#if downloadFailureBook}
+            {#if failedDownloadCleanupPath}
+              <button
+                class="btn btn-sm preset-tonal-surface h-11 shrink-0"
+                type="button"
+                onclick={() => void retryDownloadCleanup()}
+                disabled={cleanupInProgress}
+              >
+                {cleanupInProgress ? t('library.cleaningUp') : t('library.retryCleanup')}
+              </button>
+            {:else if downloadNeedsRefresh}
+              <button
+                class="btn btn-sm preset-tonal-surface h-11 shrink-0"
+                type="button"
+                onclick={() => void refresh()}
+                disabled={refreshing || offline}
+              >
+                {t('library.refreshLibraryButton')}
+              </button>
+            {:else}
+              <button
+                class="btn btn-sm preset-tonal-surface h-11 shrink-0"
+                type="button"
+                onclick={() => void download(downloadFailureBook!)}
+                disabled={Boolean(downloadingBookId) ||
+                  offline ||
+                  downloadFailureBook.remoteAvailable === false}
+              >
+                {t('library.retryDownload')}
+              </button>
+            {/if}
+          {/if}
+        </div>
+      {/if}
+      {#if hasPendingCleanup && !settingsVisible}
+        <div
+          class="alert preset-tonal-warning mt-4 flex flex-wrap items-center justify-between gap-3"
+          role="status"
+        >
+          <p class="min-w-0 flex-1 break-words">
+            {credentialCleanupWarning || t('settings.warning.staleCredentialCleanup')}
+          </p>
+          <button
+            class="btn btn-sm btn-multiline preset-tonal-warning min-h-11"
+            type="button"
+            onclick={() => void retryCredentialCleanup()}
+            disabled={retryingCredentialCleanup || savingServerAddress || replacingApiKey}
+          >
+            {retryingCredentialCleanup ? t('library.cleaningUp') : t('library.retryCleanup')}
+          </button>
+        </div>
+      {/if}
+      {#if syncStatus.pendingCount > 0 && !localAccessBlocked}
+        <div
+          class="alert preset-tonal-warning mt-4 flex flex-wrap items-center justify-between gap-3"
+          role="status"
+        >
+          <div class="min-w-0">
+            <p>
+              {syncStatus.failedCount > 0
+                ? t(
+                    syncStatus.failedCount === 1
+                      ? 'library.syncFailedOne'
+                      : 'library.syncFailedOther',
+                    {
+                      count: syncStatus.failedCount,
+                    },
+                  )
+                : t(
+                    syncStatus.pendingCount === 1
+                      ? 'library.syncPendingOne'
+                      : 'library.syncPendingOther',
+                    { count: syncStatus.pendingCount },
+                  )}
+            </p>
+            {#if syncStatus.lastError}
+              <p class="mt-1 truncate text-xs">
+                {t('library.lastError', { error: syncStatus.lastError })}
+              </p>
+            {/if}
+          </div>
+          <button
+            class="btn btn-sm btn-multiline preset-tonal-warning min-h-11 shrink-0"
+            type="button"
+            onclick={() => void syncProgress()}
+            disabled={syncing || offline}
+          >
+            {syncing ? t('library.retrying') : t('library.retrySync')}
+          </button>
+        </div>
+      {/if}
+    </div>
 
     {#if loading}
       <div
