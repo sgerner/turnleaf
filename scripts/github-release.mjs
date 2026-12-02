@@ -3,7 +3,11 @@ import { appendFileSync, readFileSync, statSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-export const REQUIRED_RELEASE_ASSETS = ['app-release.apk', 'app-release.apk.sha256'];
+export const REQUIRED_RELEASE_ASSETS = [
+  'app-release.apk',
+  'app-release.apk.sha256',
+  'app-release.apk.intoto.jsonl',
+];
 
 export function normalizeReleaseNotes(body) {
   return String(body ?? '').replace(/\r\n?/g, '\n');
