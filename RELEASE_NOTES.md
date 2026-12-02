@@ -3,6 +3,8 @@
 ## Unreleased
 
 - Centralize Kavita credential state, gate 401/403 requests, and stop queued syncs on disconnect.
+- feat: add sortable chapter notes and structured Markdown exports
+- fix: retain supported EPUB styles through sanitization
 - fix: use per-book Kavita covers and refresh their cached revisions
 - ci(release): skip Android build and publication when shipping inputs do not change
 - fix: scale virtualized EPUB contents rows and preserve dialog focus
