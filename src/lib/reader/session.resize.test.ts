@@ -4,7 +4,45 @@ import type { Location } from 'epubjs';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { defaultAppearance } from './appearance';
 
-const { mockBook, mockRendition } = vi.hoisted(() => {
+const { createMockSpineContentHook, mockBook, mockRendition } = vi.hoisted(() => {
+  type HookTask = (...args: unknown[]) => unknown;
+  function createMockSpineContentHook() {
+    const tasks: HookTask[] = [];
+    return {
+      register(...entries: unknown[]) {
+        for (const entry of entries) {
+          if (typeof entry === 'function') tasks.push(entry as HookTask);
+          else if (Array.isArray(entry)) {
+            for (const nested of entry) {
+              if (typeof nested === 'function') tasks.push(nested as HookTask);
+            }
+          }
+        }
+      },
+      deregister(fn: HookTask) {
+        const index = tasks.indexOf(fn);
+        if (index >= 0) tasks.splice(index, 1);
+      },
+      list() {
+        return tasks;
+      },
+      async trigger(...args: unknown[]) {
+        const promises: Promise<unknown>[] = [];
+        for (const task of tasks) {
+          const result = task(...args);
+          if (result && typeof (result as PromiseLike<unknown>).then === 'function') {
+            promises.push(Promise.resolve(result));
+          }
+        }
+        return Promise.all(promises);
+      },
+      clear() {
+        tasks.length = 0;
+        return tasks;
+      },
+    };
+  }
+
   const sections = [
     { href: 'first.xhtml', index: 0 },
     { href: 'second.xhtml', index: 1 },
@@ -29,6 +67,7 @@ const { mockBook, mockRendition } = vi.hoisted(() => {
     destroy: vi.fn(),
     packaging: { navPath: '', ncxPath: '' },
     spine: {
+      hooks: { content: createMockSpineContentHook() },
       each: vi.fn((visit: (section: { href: string; index: number }) => void) => {
         for (const section of sections) {
           visit(section);
@@ -37,7 +76,7 @@ const { mockBook, mockRendition } = vi.hoisted(() => {
     },
     navigation: { toc: [] },
   };
-  return { mockBook: book, mockRendition: rendition };
+  return { createMockSpineContentHook, mockBook: book, mockRendition: rendition };
 });
 
 vi.mock('epubjs', () => ({ default: vi.fn(() => mockBook) }));
@@ -83,6 +122,7 @@ describe('ReaderSession in-flight display abort during viewport resize', () => {
     mockRendition.prev.mockImplementation(async () => {});
     mockRendition.getContents.mockReturnValue([]);
     mockRendition.location = undefined;
+    mockBook.spine.hooks.content = createMockSpineContentHook();
 
     class TestResizeObserver {
       constructor(callback: ResizeObserverCallback) {
