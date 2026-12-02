@@ -40,6 +40,7 @@
     EPUB_DOWNLOAD_ENDPOINT,
     EpubTransferError,
     listDownloadedEpubs,
+    resolveCoverCacheKey,
     verifyDownloadedEpub,
     type DownloadedBookFile,
     type LocalBookFile,
@@ -48,7 +49,7 @@
   import {
     createSharedCoverLoader,
     loadCoversWithConcurrency,
-    type CoverLoadItem,
+    type KeyedCoverLoadItem,
   } from '../downloads/cover-loader';
   import { KavitaClient, KavitaError } from '../kavita/client';
   import {
@@ -94,7 +95,7 @@
     isKavitaNetworkFailure,
     type ReachabilityState,
   } from '../kavita/reachability';
-  import { mapSeriesToBooks } from '../kavita/mapper';
+  import { bookCoverKey, coverSlotKey, mapSeriesToBooks } from '../kavita/mapper';
   import { normalizeKavitaUtcTimestamp } from '../kavita/normalization';
   import type { KavitaLibrary, KavitaProgress } from '../kavita/types';
   import {
@@ -222,8 +223,15 @@
   );
   const serverOrigin = $derived(new URL(activeServer.baseUrl).origin);
   const COVER_LOAD_CONCURRENCY = 6;
-  const sharedCoverLoader = createSharedCoverLoader<string | Blob>(
-    async (seriesId, signal) => {
+  function currentCoverKeyForSlot(slotPrefix: string): string | null {
+    for (const item of untrack(() => books)) {
+      const key = bookCoverKey(item);
+      if (key && coverSlotKey(key) === slotPrefix) return key;
+    }
+    return null;
+  }
+  const sharedCoverLoader = createSharedCoverLoader<string | Blob, string>(
+    async (coverKey, signal) => {
       const coverGeneration = connectionGeneration;
       const coverServerId = activeServer.id;
       const coverCredentialRef = activeServer.credentialRef;
@@ -240,9 +248,9 @@
       if (Capacitor.isNativePlatform()) {
         try {
           return await cacheCover(
-            client.coverUrl(seriesId),
+            client.coverUrls(coverKey),
             activeApiKey,
-            seriesId,
+            coverKey,
             signal,
             coverServerId,
             allowCoverDownload,
@@ -255,6 +263,7 @@
                 isCurrent() &&
                 networkAvailable({ manual: false }),
             },
+            currentCoverKeyForSlot,
           );
         } catch (error) {
           if (!signal.aborted && isCurrent() && isKavitaNetworkFailure(error)) {
@@ -265,7 +274,7 @@
       }
       if (!(await allowCoverDownload())) throw new Error('Offline');
       try {
-        const blob = await client.getCover(seriesId, signal);
+        const blob = await client.getCover(coverKey, signal);
         if (signal.aborted || !isCurrent()) throw new DOMException('Aborted', 'AbortError');
         return blob;
       } catch (error) {
@@ -277,7 +286,7 @@
     },
     {
       concurrency: COVER_LOAD_CONCURRENCY,
-      readCached: (seriesId, signal) => {
+      readCached: (coverKey, signal) => {
         if (!Capacitor.isNativePlatform() || localAccessBlocked) return null;
         const coverGeneration = connectionGeneration;
         const coverServerId = activeServer.id;
@@ -286,14 +295,15 @@
         return (async () => {
           try {
             return await cacheCover(
-              client.coverUrl(seriesId),
+              client.coverUrls(coverKey),
               activeApiKey,
-              seriesId,
+              coverKey,
               signal,
               coverServerId,
               false,
               serverOrigin,
               { offlineFallback: !canAttemptKavitaRequest(reachability, { manual: false }) },
+              currentCoverKeyForSlot,
             );
           } catch (error) {
             if (signal.aborted || (error instanceof DOMException && error.name === 'AbortError')) {
@@ -414,7 +424,7 @@
     conflict ? normalizeKavitaUtcTimestamp(conflict.remote.lastModifiedUtc) : null,
   );
   let conflictError = $state('');
-  const covers = new SvelteMap<number, string>();
+  const covers = new SvelteMap<string, string>();
   let coverReloadRequest = $state(0);
   let loading = $state(true);
   let refreshing = $state(false);
@@ -595,7 +605,12 @@
         ? visibleBooks.slice(firstIndex, endIndex)
         : visibleBooks.slice(0, Math.min(visibleBooks.length, gridColumns * 3));
     const booksToCover = continueBook ? [continueBook, ...viewportBooks] : viewportBooks;
-    return `${coverReloadRequest}:${[...new Set(booksToCover.map((book) => book.seriesId))].join(',')}`;
+    const keys = [
+      ...new Set(
+        booksToCover.map((book) => bookCoverKey(book)).filter((key): key is string => Boolean(key)),
+      ),
+    ];
+    return `${coverReloadRequest}:${keys.join(',')}`;
   });
   let scrollContainer: HTMLElement | null = null;
   let scrollTarget: HTMLElement | Window | null = null;
@@ -956,7 +971,7 @@
   $effect(() => {
     const [, ids] = visibleCoverKey.split(':');
     if (loading || pendingServerIdentityVerification) return;
-    const items = ids ? ids.split(',').map((id) => ({ seriesId: Number(id) })) : [];
+    const items = ids ? ids.split(',').map((coverKey) => ({ coverKey })) : [];
     untrack(() => void loadCovers(items));
   });
 
@@ -1910,6 +1925,9 @@
     reachability = applyKavitaSuccess(reachability);
     if (wasUnreachable) {
       offlineMessage = '';
+      if (!initialRefreshPending) {
+        evictFallbackCovers();
+      }
       coverReloadRequest += 1;
     }
   }
@@ -3005,6 +3023,7 @@
       reconnectRefreshNeeded = false;
       reachability = applyKavitaSuccess(reachability);
       offlineMessage = '';
+      evictFallbackCovers();
       coverReloadRequest += 1;
       if (!syncWork && reconnectSyncRetryTimer === null) {
         reconnectBringUpActive = false;
@@ -3061,6 +3080,7 @@
               message: cause.message,
               savedBooks,
             });
+            evictFallbackCovers();
             coverReloadRequest += 1;
             break;
           case 'network':
@@ -3072,6 +3092,7 @@
             break;
           case 'server':
             offlineMessage = `${cause.message} ${savedBooks}`;
+            evictFallbackCovers();
             coverReloadRequest += 1;
             break;
         }
@@ -3096,30 +3117,44 @@
     covers.clear();
   }
 
-  function retainCoversFor(items: BookRecord[]): void {
-    const seriesIds = new Set(items.map((item) => item.seriesId));
-    for (const [seriesId, cover] of covers) {
-      if (seriesIds.has(seriesId)) continue;
-      revokeBrowserCover(cover);
-      covers.delete(seriesId);
+  function evictFallbackCovers(): void {
+    if (!Capacitor.isNativePlatform()) return;
+    for (const [key, cover] of covers) {
+      try {
+        const expectedFile = resolveCoverCacheKey(key).fileName;
+        if (!cover.endsWith(`/${expectedFile}`)) covers.delete(key);
+      } catch {
+        covers.delete(key);
+      }
     }
   }
 
-  async function loadCovers(items: CoverLoadItem[]): Promise<void> {
+  function retainCoversFor(items: BookRecord[]): void {
+    const activeKeys = new Set(
+      items.map((item) => bookCoverKey(item)).filter((key): key is string => Boolean(key)),
+    );
+    for (const [coverKey, cover] of covers) {
+      if (activeKeys.has(coverKey)) continue;
+      revokeBrowserCover(cover);
+      covers.delete(coverKey);
+    }
+  }
+
+  async function loadCovers(items: KeyedCoverLoadItem<string>[]): Promise<void> {
     if (destroyed || localAccessBlocked) return;
     const loadServerGeneration = connectionGeneration;
-    const visibleSeriesIds = new Set(items.map((item) => item.seriesId));
-    const offscreen = [...covers.keys()].filter((seriesId) => !visibleSeriesIds.has(seriesId));
-    for (const seriesId of offscreen.slice(
+    const visibleCoverKeys = new Set(items.map((item) => item.coverKey));
+    const offscreen = [...covers.keys()].filter((coverKey) => !visibleCoverKeys.has(coverKey));
+    for (const coverKey of offscreen.slice(
       0,
       Math.max(0, offscreen.length - OFFSCREEN_COVER_LIMIT),
     )) {
-      const cover = covers.get(seriesId);
+      const cover = covers.get(coverKey);
       if (cover) revokeBrowserCover(cover);
-      covers.delete(seriesId);
+      covers.delete(coverKey);
     }
     cancelCoverLoading();
-    sharedCoverLoader.retain(visibleSeriesIds);
+    sharedCoverLoader.retain(visibleCoverKeys);
     const controller = new AbortController();
     const generation = coverLoadGeneration;
     coverLoadController = controller;
@@ -3127,9 +3162,9 @@
       await loadCoversWithConcurrency(items, {
         signal: controller.signal,
         concurrency: Math.max(COVER_LOAD_CONCURRENCY, items.length),
-        hasCover: (seriesId) => Boolean(covers.get(seriesId)),
-        load: (seriesId) => sharedCoverLoader.load(seriesId),
-        onLoaded: (seriesId, cover) => {
+        hasCover: (coverKey) => Boolean(covers.get(coverKey)),
+        load: (coverKey) => sharedCoverLoader.load(coverKey),
+        onLoaded: (coverKey, cover) => {
           if (
             destroyed ||
             localAccessBlocked ||
@@ -3140,9 +3175,9 @@
             return;
           }
           const displayCover = typeof cover === 'string' ? cover : URL.createObjectURL(cover);
-          const previous = covers.get(seriesId);
+          const previous = covers.get(coverKey);
           if (previous && previous !== displayCover) revokeBrowserCover(previous);
-          covers.set(seriesId, displayCover);
+          covers.set(coverKey, displayCover);
         },
       });
     } finally {
@@ -5411,6 +5446,7 @@
     </header>
 
     {#if continueBook}
+      {@const continueCover = covers.get(bookCoverKey(continueBook) ?? '')}
       {@const continueSeries = distinctBookSeries(continueBook)}
       <button
         class="card preset-tonal-surface mt-6 flex w-full cursor-pointer flex-wrap items-center gap-4 p-3 text-left sm:gap-5 sm:p-4"
@@ -5418,10 +5454,10 @@
         onclick={() => void open(continueBook!)}
         transition:fade
       >
-        {#if covers.get(continueBook.seriesId)}
+        {#if continueCover}
           <img
             class="h-24 w-16 shrink-0 rounded-lg object-cover shadow-md sm:h-28 sm:w-20"
-            src={covers.get(continueBook.seriesId)}
+            src={continueCover}
             loading="lazy"
             decoding="async"
             alt=""
@@ -5983,6 +6019,7 @@
           >
             {#each visibleBooks.slice(rowStart, rowEnd) as book, bookOffset (book.id)}
               {@const bookIndex = rowStart + bookOffset}
+              {@const bookCover = covers.get(bookCoverKey(book) ?? '')}
               {@const bookSeries = distinctBookSeries(book)}
               <article
                 use:observeBookCard
@@ -6000,10 +6037,10 @@
                       class="library-list-card-inner preset-tonal-surface relative flex min-h-24 items-center gap-4 rounded-lg p-3 pr-16 text-left shadow-md transition-shadow duration-300 group-hover:shadow-xl"
                     >
                       <div class="relative h-20 w-14 shrink-0 overflow-hidden rounded-md">
-                        {#if covers.get(book.seriesId)}
+                        {#if bookCover}
                           <img
                             class="h-full w-full object-cover"
-                            src={covers.get(book.seriesId)}
+                            src={bookCover}
                             loading="lazy"
                             decoding="async"
                             alt=""
@@ -6053,10 +6090,10 @@
                     <div
                       class="preset-tonal-surface relative aspect-[2/3] overflow-hidden rounded-lg shadow-md transition-shadow duration-300 group-hover:shadow-xl"
                     >
-                      {#if covers.get(book.seriesId)}
+                      {#if bookCover}
                         <img
                           class="h-full w-full object-cover transition-transform duration-300 group-hover:scale-[1.04]"
-                          src={covers.get(book.seriesId)}
+                          src={bookCover}
                           loading="lazy"
                           decoding="async"
                           alt=""

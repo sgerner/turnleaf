@@ -21,9 +21,26 @@ import {
   normalizeSeriesDetail,
 } from './normalization';
 import { recordDiagnostic } from '../diagnostics/log';
+import { parseCoverKey } from './mapper';
 import { advanceRedirect, createRedirectState, KavitaError, nativeHeader } from './redirects';
 
 export { KavitaError };
+
+export interface CoverTarget {
+  seriesId: number;
+  volumeId?: number | null;
+  chapterId?: number | null;
+  coverKey?: string | null;
+  chapterHasCoverImage?: boolean | null;
+  volumeHasCoverImage?: boolean | null;
+  seriesHasCoverImage?: boolean | null;
+  rev?: string | null;
+}
+
+function appendCoverRev(path: string, rev?: string | null): string {
+  const token = typeof rev === 'string' ? rev.trim() : '';
+  return token ? `${path}&rev=${encodeURIComponent(token)}` : path;
+}
 
 const REQUEST_TIMEOUT_MS = 12_000;
 const BOOK_LIBRARY_TYPE = 2;
@@ -295,16 +312,69 @@ export class KavitaClient {
     return this.resolveUrl(`/api/Download/chapter?chapterId=${chapterId}`);
   }
 
-  coverUrl(seriesId: number): string {
-    return this.resolveUrl(`/api/Image/series-cover?seriesId=${seriesId}`);
+  coverUrl(seriesId: number, rev?: string | null): string {
+    return this.resolveUrl(appendCoverRev(`/api/Image/series-cover?seriesId=${seriesId}`, rev));
   }
 
-  async getCover(seriesId: number, signal?: AbortSignal): Promise<Blob> {
+  volumeCoverUrl(volumeId: number, rev?: string | null): string {
+    return this.resolveUrl(appendCoverRev(`/api/Image/volume-cover?volumeId=${volumeId}`, rev));
+  }
+
+  chapterCoverUrl(chapterId: number, rev?: string | null): string {
+    return this.resolveUrl(appendCoverRev(`/api/Image/chapter-cover?chapterId=${chapterId}`, rev));
+  }
+
+  coverUrls(target: number | string | CoverTarget): string[] {
+    if (typeof target === 'number') {
+      return target > 0 ? [this.coverUrl(target)] : [];
+    }
+    if (typeof target === 'string') {
+      const parsed = parseCoverKey(target);
+      if (!parsed) {
+        if (/^\d+$/.test(target)) {
+          const seriesId = Number(target);
+          if (Number.isSafeInteger(seriesId) && seriesId > 0) return [this.coverUrl(seriesId)];
+        }
+        return [];
+      }
+      const urls: string[] = [];
+      if (parsed.chapterAllowed) urls.push(this.chapterCoverUrl(parsed.chapterId, parsed.rev));
+      if (parsed.volumeAllowed) urls.push(this.volumeCoverUrl(parsed.volumeId, parsed.rev));
+      if (parsed.seriesAllowed) urls.push(this.coverUrl(parsed.seriesId, parsed.rev));
+      return urls;
+    }
+
+    const parsed = target.coverKey ? parseCoverKey(target.coverKey) : null;
+    const rev = target.rev !== undefined ? target.rev : (parsed?.rev ?? null);
+    const chapterId = target.chapterId ?? parsed?.chapterId ?? 0;
+    const volumeId = target.volumeId ?? parsed?.volumeId ?? 0;
+    const seriesId = target.seriesId || parsed?.seriesId || 0;
+    const chapterAllowed =
+      chapterId > 0 &&
+      target.chapterHasCoverImage !== false &&
+      (parsed ? parsed.chapterAllowed : true);
+    const volumeAllowed =
+      volumeId > 0 &&
+      target.volumeHasCoverImage !== false &&
+      (parsed ? parsed.volumeAllowed : true);
+    const seriesAllowed =
+      seriesId > 0 &&
+      target.seriesHasCoverImage !== false &&
+      (parsed ? parsed.seriesAllowed : true);
+
+    const urls: string[] = [];
+    if (chapterAllowed) urls.push(this.chapterCoverUrl(chapterId, rev));
+    if (volumeAllowed) urls.push(this.volumeCoverUrl(volumeId, rev));
+    if (seriesAllowed) urls.push(this.coverUrl(seriesId, rev));
+    return urls;
+  }
+
+  async getCover(target: number | string | CoverTarget, signal?: AbortSignal): Promise<Blob> {
     if (Capacitor.isNativePlatform()) {
       throw new Error('Covers on native platforms must use cacheCover.');
     }
     if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
-    return this.fetchCoverUrls([this.coverUrl(seriesId)], signal);
+    return this.fetchCoverUrls(this.coverUrls(target), signal);
   }
 
   private async fetchCoverUrls(urls: readonly string[], signal?: AbortSignal): Promise<Blob> {

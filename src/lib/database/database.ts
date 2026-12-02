@@ -41,6 +41,7 @@ export interface BookRecord {
   author: string | null;
   series: string | null;
   descriptionHtml: string | null;
+  coverKey?: string | null;
   format: string;
   pages: number;
   pagesRead: number;
@@ -1138,6 +1139,9 @@ export async function reconcileBooks(
           downloadedBytes,
           downloadedPages,
           chapterKey: book.chapterKey ?? previous.chapterKey ?? null,
+          ...(sourceOldId && sourceOldId !== book.id && book.coverKey === undefined
+            ? { coverKey: null }
+            : {}),
           pagesRead: preserveProgress ? preservedPagesRead : book.pagesRead,
           lastReadAt: preserveReadDate ? previous.lastReadAt : book.lastReadAt,
         };
@@ -1173,8 +1177,8 @@ const replaceBookStatement = `INSERT INTO books
   (id, server_id, library_id, series_id, volume_id, chapter_id, title, author, series,
    description_html, format, metadata_refreshed_at, download_path, download_status, file_size,
    pages, pages_read, created_at, last_read_at, remote_available,
-   remote_file_size, downloaded_bytes, downloaded_pages, chapter_key)
-  VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+   remote_file_size, downloaded_bytes, downloaded_pages, chapter_key, cover_path)
+  VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   ON CONFLICT(id) DO UPDATE SET
    library_id=excluded.library_id, series_id=excluded.series_id,
    volume_id=excluded.volume_id, chapter_id=excluded.chapter_id,
@@ -1207,7 +1211,8 @@ const replaceBookStatement = `INSERT INTO books
    END,
    created_at=excluded.created_at,
    last_read_at=CASE WHEN ?=0 OR ?=0 OR ${preserveReadingProgress} THEN books.last_read_at ELSE excluded.last_read_at END,
-   remote_available=excluded.remote_available`;
+   remote_available=excluded.remote_available,
+   cover_path=excluded.cover_path`;
 
 function replaceBookTask(
   serverId: string,
@@ -1257,6 +1262,7 @@ function replaceBookTask(
       downloadedBytes,
       downloadedPages,
       book.chapterKey ?? null,
+      book.coverKey ?? null,
       book.remoteProgressKnown === false ? 0 : 1,
       normalizedSnapshotStartedAt,
       normalizedSnapshotStartedAt,
@@ -1628,9 +1634,9 @@ function formatBrowserBook(
 
 function bookSelectColumns(includeDescription: boolean): string {
   return `id, server_id, library_id, series_id, volume_id, chapter_id, title, author, series,
-      format, pages, pages_read, created_at, last_read_at, download_path, download_status,
-      file_size, remote_file_size, downloaded_bytes, downloaded_pages, chapter_key,
-      remote_available,
+      cover_path, format, pages, pages_read, created_at, last_read_at, download_path,
+      download_status, file_size, remote_file_size, downloaded_bytes, downloaded_pages,
+      chapter_key, remote_available,
       CASE WHEN ${retainedBookCondition} THEN 1 ELSE 0 END AS has_local_data${includeDescription ? ', description_html' : ''}`;
 }
 
@@ -1665,6 +1671,7 @@ function parseBookRow(row: Record<string, unknown>): BookRecord {
     author: row.author ? String(row.author) : null,
     series: row.series ? String(row.series) : null,
     descriptionHtml: row.description_html ? String(row.description_html) : null,
+    coverKey: row.cover_path ? String(row.cover_path) : null,
     format: String(row.format),
     pages,
     pagesRead: Number(row.pages_read ?? 0),

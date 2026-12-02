@@ -105,7 +105,19 @@ describe('Android reading journey fixture', () => {
     expect(response.headers.get('content-type')).toBe('image/png');
     const bytes = new Uint8Array(await response.arrayBuffer());
     expect(Array.from(bytes.slice(0, 8))).toEqual([137, 80, 78, 71, 13, 10, 26, 10]);
-    expect(fixture.covers).toBe(1);
+
+    for (const coverPath of [
+      '/api/Image/chapter-cover?chapterId=1&rev=abc',
+      '/api/Image/volume-cover?volumeId=1&rev=abc',
+    ]) {
+      const perBookResponse = await fetch(`http://127.0.0.1:${fixture.port}${coverPath}`, {
+        headers: { 'x-api-key': 'turnleaf-ci-only' },
+      });
+      expect(perBookResponse.status).toBe(200);
+      expect(perBookResponse.headers.get('content-type')).toBe('image/png');
+    }
+
+    expect(fixture.covers).toBe(3);
     expect(fixture.notFoundPaths).toEqual([]);
   });
 
