@@ -8,6 +8,7 @@ import {
   serializeAnnotations,
   type StoredAnnotation,
 } from '../reader/annotations';
+import type * as DatabaseModule from '../database/database';
 import { defaultAppearance, serializeAppearance } from '../reader/appearance';
 import {
   MAX_BOOKMARKS,
@@ -25,6 +26,18 @@ import type {
   ReaderSelection,
   TocItem,
 } from '../reader/session';
+import { tocRowHeightFor } from '../reader/toc';
+
+type OpenHandlers = {
+  onRelocated: (
+    location: ReaderLocation,
+    origin: ReaderLocationOrigin,
+    returnTarget?: ReaderLinkReturnTarget,
+  ) => void;
+  onZoneTap: (zone: 'previous' | 'center' | 'next') => void;
+  onSelection: (selection: ReaderSelection | null) => void;
+  onKeydown: (event: KeyboardEvent) => void;
+};
 
 type CapturedSessionCallbacks = {
   onLocation: (
@@ -37,192 +50,246 @@ type CapturedSessionCallbacks = {
   onKeyboardNavigation: ((event: KeyboardEvent) => void) | undefined;
 };
 
-const { getPreferencesMock, setPreferencesMock, applyAppearanceMock, sessionState } = vi.hoisted(
-  () => {
-    const getPreferencesMock = vi.fn(async (_keys: readonly string[]) => new Map<string, string>());
-    const setPreferencesMock = vi.fn(async (_entries: ReadonlyMap<string, string>) => {});
-    const applyAppearanceMock = vi.fn();
+const {
+  getPreferencesMock,
+  setPreferencesMock,
+  openSessionMock,
+  applyAppearanceMock,
+  destroySessionMock,
+  nextSessionMock,
+  previousSessionMock,
+  readingDirectionMock,
+  displayMock,
+  tocMock,
+  sessionConfig,
+  updateHighlightsMock,
+  sessionState,
+  visiblePassagesMock,
+  resetHandlers,
+} = vi.hoisted(() => {
+  const getPreferencesMock = vi.fn(async (_keys: readonly string[]) => new Map<string, string>());
+  const setPreferencesMock = vi.fn(async (_entries: ReadonlyMap<string, string>) => {});
+  const applyAppearanceMock = vi.fn();
+  const nextSessionMock = vi.fn(async () => {});
+  const previousSessionMock = vi.fn(async () => {});
+  const readingDirectionMock = vi.fn<() => 'ltr' | 'rtl'>(() => 'ltr');
+  const visiblePassagesMock = vi.fn<() => ReaderSelection[]>(() => []);
+  const destroySessionMock = vi.fn();
+  const updateHighlightsMock = vi.fn();
 
-    type OpenHandlers = {
-      onRelocated: (
-        location: ReaderLocation,
-        origin: ReaderLocationOrigin,
-        returnTarget?: ReaderLinkReturnTarget,
-      ) => void;
-      onZoneTap: (zone: 'previous' | 'center' | 'next') => void;
-      onSelection: (selection: ReaderSelection | null) => void;
-      onKeydown: (event: KeyboardEvent) => void;
-    };
+  let onLocation: OpenHandlers['onRelocated'] | null = null;
+  let onTap: OpenHandlers['onZoneTap'] | null = null;
+  let onSelection: OpenHandlers['onSelection'] | null = null;
+  let onKeyboardNavigation: OpenHandlers['onKeydown'] | null = null;
+  let latestHandlers: OpenHandlers | null = null;
+  let toc: TocItem[] = [{ label: 'Chapter 1', href: 'ch1.xhtml', children: [] }];
 
-    let onLocation: OpenHandlers['onRelocated'] | null = null;
-    let onTap: OpenHandlers['onZoneTap'] | null = null;
-    let onSelection: OpenHandlers['onSelection'] | null = null;
-    let onKeyboardNavigation: OpenHandlers['onKeydown'] | null = null;
-    let latestHandlers: OpenHandlers | null = null;
-    let toc: TocItem[] = [{ label: 'Chapter 1', href: 'ch1.xhtml', children: [] }];
+  const tocMock = vi.fn<() => TocItem[]>(() => toc);
+  const sessionConfig = {
+    spineHrefs: [] as string[] | null,
+    onRelocated: null as OpenHandlers['onRelocated'] | null,
+  };
 
-    const defaultOpenHook = async (
-      _target: HTMLElement,
-      _cfi: string | null,
-      _xpath: string | null,
-      _percentage: number | null,
-      _appearance: unknown,
-      locationCb: OpenHandlers['onRelocated'],
-      _tapCb: OpenHandlers['onZoneTap'],
-      _selectionCb?: OpenHandlers['onSelection'],
-      _keyCb?: OpenHandlers['onKeydown'],
-    ) => {
-      locationCb(
-        {
-          cfi: 'epubcfi(/6/2!/4/2/1:0)',
-          xpath: '//body/DocFragment[1]/body/p[1]',
-          href: 'ch1.xhtml',
-          percentage: 0.25,
-          spineIndex: 0,
-          pageIndex: 0,
-          pageCount: 4,
+  const defaultOpenHook = async (
+    _target: HTMLElement,
+    _cfi: string | null,
+    _xpath: string | null,
+    _percentage: number | null,
+    _appearance: unknown,
+    locationCb: OpenHandlers['onRelocated'],
+    _tapCb: OpenHandlers['onZoneTap'],
+    _selectionCb?: OpenHandlers['onSelection'],
+    _keyCb?: OpenHandlers['onKeydown'],
+  ) => {
+    locationCb(
+      {
+        cfi: 'epubcfi(/6/2!/4/2/1:0)',
+        xpath: '//body/DocFragment[1]/body/p[1]',
+        href: 'ch1.xhtml',
+        percentage: 0.25,
+        spineIndex: 0,
+        pageIndex: 0,
+        pageCount: 4,
+      },
+      'restore',
+    );
+  };
+
+  const defaultDisplayHook = async (href: string) => {
+    onLocation?.(
+      {
+        cfi: `epubcfi(${href})`,
+        xpath: '//body/DocFragment[1]/body/p[2]',
+        href,
+        percentage: 0.5,
+        spineIndex: 0,
+        pageIndex: 1,
+        pageCount: 4,
+      },
+      'jump',
+    );
+  };
+
+  const defaultDisplayCfiHook = async (cfi: string) => {
+    onLocation?.(
+      {
+        cfi,
+        xpath: '//body/DocFragment[1]/body/p[2]',
+        href: 'ch1.xhtml',
+        percentage: 0.5,
+        spineIndex: 0,
+        pageIndex: 1,
+        pageCount: 4,
+      },
+      'jump',
+    );
+    return true;
+  };
+
+  const openSessionMock = vi.fn(defaultOpenHook);
+  const displayMock = vi.fn(defaultDisplayHook);
+  const displayCfiMock = vi.fn(defaultDisplayCfiHook);
+
+  const resetHandlersFn = () => {
+    latestHandlers = null;
+    state.callbacks = null;
+    sessionConfig.onRelocated = null;
+  };
+
+  const state = {
+    callbacks: null as CapturedSessionCallbacks | null,
+    mockSession: {
+      open: vi.fn(
+        async (
+          target: HTMLElement,
+          cfi: string | null,
+          xpath: string | null,
+          percentage: number | null,
+          appearance: unknown,
+          locationCb: OpenHandlers['onRelocated'],
+          tapCb: OpenHandlers['onZoneTap'],
+          selectionCb?: OpenHandlers['onSelection'],
+          keyCb?: OpenHandlers['onKeydown'],
+          illustrationCb?: Parameters<SessionModule.ReaderSession['open']>[9],
+        ) => {
+          const frame = document.createElement('iframe');
+          target.replaceChildren(frame);
+          onLocation = locationCb;
+          onTap = tapCb;
+          onSelection = selectionCb ?? null;
+          onKeyboardNavigation = keyCb ?? null;
+          latestHandlers = {
+            onRelocated: locationCb,
+            onZoneTap: tapCb,
+            onSelection: selectionCb ?? (() => {}),
+            onKeydown: keyCb ?? (() => {}),
+          };
+          state.callbacks = {
+            onLocation: locationCb,
+            onTap: tapCb,
+            onSelection: selectionCb,
+            onKeyboardNavigation: keyCb,
+          };
+          sessionConfig.onRelocated = locationCb;
+          void illustrationCb;
+          await openSessionMock(
+            target,
+            cfi,
+            xpath,
+            percentage,
+            appearance,
+            locationCb,
+            tapCb,
+            selectionCb,
+            keyCb,
+          );
         },
-        'restore',
-      );
-    };
+      ),
+      next: nextSessionMock,
+      previous: previousSessionMock,
+      readingDirection: readingDirectionMock,
+      display: displayMock,
+      displayCfi: displayCfiMock,
+      displayServerLocation: vi.fn(async () => true),
+      displayServerPercentage: vi.fn(async () => true),
+      tableOfContents: tocMock,
+      get spineHrefs(): (() => string[]) | undefined {
+        return sessionConfig.spineHrefs === null ? undefined : () => sessionConfig.spineHrefs ?? [];
+      },
+      updateHighlights: updateHighlightsMock,
+      getVisiblePassages: visiblePassagesMock,
+      clearSelection: vi.fn(),
+      clearTextSelection: vi.fn(),
+      search: vi.fn(async () => [
+        {
+          cfi: 'epubcfi(/6/2!/4/2/8:0)',
+          excerpt: 'Matching excerpt',
+          href: 'ch1.xhtml',
+          spineIndex: 0,
+        },
+      ]),
+      applyAppearance: applyAppearanceMock,
+      destroy: destroySessionMock,
+    },
+    openSessionMock,
+    getHandlers: () => latestHandlers,
+    resetHandlers: resetHandlersFn,
+    resetOpenImplementation: () => {
+      toc = [{ label: 'Chapter 1', href: 'ch1.xhtml', children: [] }];
+      tocMock.mockImplementation(() => toc);
+      visiblePassagesMock.mockImplementation(() => []);
+      readingDirectionMock.mockReturnValue('ltr');
+      sessionConfig.spineHrefs = [];
+      openSessionMock.mockImplementation(defaultOpenHook);
+      displayMock.mockImplementation(defaultDisplayHook);
+      displayCfiMock.mockImplementation(defaultDisplayCfiHook);
+    },
+    emitLocation: (
+      location: ReaderLocation,
+      origin: ReaderLocationOrigin,
+      returnTarget?: ReaderLinkReturnTarget,
+    ) => onLocation?.(location, origin, returnTarget),
+    emitTap: (zone: 'previous' | 'center' | 'next') => onTap?.(zone),
+    emitSelection: (selection: ReaderSelection | null) => onSelection?.(selection),
+    emitIframeKeydown: (event: KeyboardEvent) => onKeyboardNavigation?.(event),
+    setToc: (items: TocItem[]) => {
+      toc = items;
+      tocMock.mockImplementation(() => toc);
+    },
+  };
 
-    const openSessionMock = vi.fn(defaultOpenHook);
-
-    const state = {
-      callbacks: null as CapturedSessionCallbacks | null,
-      mockSession: {
-        open: vi.fn(
-          async (
-            target: HTMLElement,
-            cfi: string | null,
-            xpath: string | null,
-            percentage: number | null,
-            appearance: unknown,
-            locationCb: OpenHandlers['onRelocated'],
-            tapCb: OpenHandlers['onZoneTap'],
-            selectionCb?: OpenHandlers['onSelection'],
-            keyCb?: OpenHandlers['onKeydown'],
-          ) => {
-            const frame = document.createElement('iframe');
-            target.replaceChildren(frame);
-            onLocation = locationCb;
-            onTap = tapCb;
-            onSelection = selectionCb ?? null;
-            onKeyboardNavigation = keyCb ?? null;
-            latestHandlers = {
-              onRelocated: locationCb,
-              onZoneTap: tapCb,
-              onSelection: selectionCb ?? (() => {}),
-              onKeydown: keyCb ?? (() => {}),
-            };
-            state.callbacks = {
-              onLocation: locationCb,
-              onTap: tapCb,
-              onSelection: selectionCb,
-              onKeyboardNavigation: keyCb,
-            };
-            await openSessionMock(
-              target,
-              cfi,
-              xpath,
-              percentage,
-              appearance,
-              locationCb,
-              tapCb,
-              selectionCb,
-              keyCb,
-            );
-          },
-        ),
-        next: vi.fn(async () => {}),
-        previous: vi.fn(async () => {}),
-        display: vi.fn(async (href: string) => {
-          onLocation?.(
-            {
-              cfi: `epubcfi(${href})`,
-              xpath: '//body/DocFragment[1]/body/p[2]',
-              href,
-              percentage: 0.5,
-              spineIndex: 0,
-              pageIndex: 1,
-              pageCount: 4,
-            },
-            'jump',
-          );
-        }),
-        displayCfi: vi.fn(async (cfi: string) => {
-          onLocation?.(
-            {
-              cfi,
-              xpath: '//body/DocFragment[1]/body/p[2]',
-              href: 'ch1.xhtml',
-              percentage: 0.5,
-              spineIndex: 0,
-              pageIndex: 1,
-              pageCount: 4,
-            },
-            'jump',
-          );
-          return true;
-        }),
-        displayServerLocation: vi.fn(async () => true),
-        displayServerPercentage: vi.fn(async () => true),
-        tableOfContents: vi.fn(() => toc),
-        updateHighlights: vi.fn(),
-        getVisiblePassages: vi.fn((): ReaderSelection[] => []),
-        clearSelection: vi.fn(),
-        clearTextSelection: vi.fn(),
-        search: vi.fn(async () => [
-          {
-            cfi: 'epubcfi(/6/2!/4/2/8:0)',
-            excerpt: 'Matching excerpt',
-            href: 'ch1.xhtml',
-            spineIndex: 0,
-          },
-        ]),
-        applyAppearance: applyAppearanceMock,
-        destroy: vi.fn(),
-      },
-      openSessionMock,
-      getHandlers: () => latestHandlers,
-      resetHandlers: () => {
-        latestHandlers = null;
-        state.callbacks = null;
-      },
-      resetOpenImplementation: () => {
-        openSessionMock.mockImplementation(defaultOpenHook);
-      },
-      emitLocation: (
-        location: ReaderLocation,
-        origin: ReaderLocationOrigin,
-        returnTarget?: ReaderLinkReturnTarget,
-      ) => onLocation?.(location, origin, returnTarget),
-      emitTap: (zone: 'previous' | 'center' | 'next') => onTap?.(zone),
-      emitSelection: (selection: ReaderSelection | null) => onSelection?.(selection),
-      emitIframeKeydown: (event: KeyboardEvent) => onKeyboardNavigation?.(event),
-      setToc: (items: TocItem[]) => {
-        toc = items;
-      },
-    };
-
-    return {
-      getPreferencesMock,
-      setPreferencesMock,
-      applyAppearanceMock,
-      sessionState: state,
-    };
-  },
-);
+  return {
+    getPreferencesMock,
+    setPreferencesMock,
+    openSessionMock,
+    applyAppearanceMock,
+    destroySessionMock,
+    nextSessionMock,
+    previousSessionMock,
+    readingDirectionMock,
+    displayMock,
+    tocMock,
+    sessionConfig,
+    updateHighlightsMock,
+    sessionState: state,
+    visiblePassagesMock,
+    resetHandlers: resetHandlersFn,
+  };
+});
 
 vi.mock('svelte/transition', () => ({
   fade: () => ({ duration: 0 }),
   fly: () => ({ duration: 0 }),
 }));
 
-vi.mock('../database/database', () => ({
-  getPreferences: getPreferencesMock,
-  setPreferences: setPreferencesMock,
-}));
+vi.mock('../database/database', async (importOriginal) => {
+  const actual = await importOriginal<typeof DatabaseModule>();
+  return {
+    ...actual,
+    getPreferences: getPreferencesMock,
+    setPreferences: setPreferencesMock,
+  };
+});
 
 vi.mock('../reader/session', async (importOriginal) => {
   const actual = await importOriginal<typeof SessionModule>();
@@ -753,17 +820,14 @@ async function settle(): Promise<void> {
   flushSync();
 }
 
-describe('Reader mount lifecycle', () => {
+describe('Reader mount lifecycle and TOC accessibility', () => {
   let target: HTMLDivElement;
   let mounted: Record<string, unknown> | null = null;
-  const openSessionMock = sessionState.openSessionMock;
-  const destroySessionMock = sessionState.mockSession.destroy;
-  const updateHighlightsMock = sessionState.mockSession.updateHighlights;
-  const visiblePassagesMock = sessionState.mockSession.getVisiblePassages;
 
   beforeEach(() => {
     vi.clearAllMocks();
-    sessionState.resetHandlers();
+    document.documentElement.removeAttribute('style');
+    resetHandlers();
     visiblePassagesMock.mockReturnValue([]);
     if (typeof Element.prototype.animate !== 'function') {
       Element.prototype.animate = (() => {
@@ -788,10 +852,18 @@ describe('Reader mount lifecycle', () => {
         return anim as unknown as Animation;
       }) as typeof Element.prototype.animate;
     }
+    tocMock.mockReturnValue([{ label: 'Chapter 1', href: 'ch1.xhtml', children: [] }]);
+    sessionConfig.spineHrefs = [];
+    sessionConfig.onRelocated = null;
     sessionState.callbacks = null;
     getPreferencesMock.mockResolvedValue(new Map());
     setPreferencesMock.mockResolvedValue(undefined);
     openSessionMock.mockResolvedValue(undefined);
+    nextSessionMock.mockResolvedValue(undefined);
+    previousSessionMock.mockResolvedValue(undefined);
+    readingDirectionMock.mockReturnValue('ltr');
+    displayMock.mockResolvedValue(undefined);
+    sessionState.mockSession.displayCfi.mockResolvedValue(true);
     target = document.createElement('div');
     document.body.append(target);
   });
@@ -801,11 +873,30 @@ describe('Reader mount lifecycle', () => {
       await unmount(mounted);
       mounted = null;
     }
+    document.documentElement.removeAttribute('style');
     target.remove();
     sessionState.resetOpenImplementation();
     getPreferencesMock.mockResolvedValue(new Map());
     setPreferencesMock.mockResolvedValue(undefined);
   });
+
+  async function openContentsDialog(): Promise<HTMLElement> {
+    const revealBtn = target.querySelector<HTMLButtonElement>(
+      '.reader-top-reveal[aria-label="Show reading controls"]',
+    );
+    revealBtn?.click();
+    await settle();
+
+    const contentsBtn = target.querySelector<HTMLButtonElement>(
+      '[aria-controls="reader-contents"]',
+    )!;
+    contentsBtn.click();
+    await settle();
+
+    const panel = target.querySelector<HTMLElement>('#reader-contents');
+    expect(panel).not.toBeNull();
+    return panel!;
+  }
 
   it('reports true on mount and false on destroy through onMountChange', async () => {
     const onMountChange = vi.fn<(isMounted: boolean) => void>();
@@ -891,6 +982,589 @@ describe('Reader mount lifecycle', () => {
     await unmount(mounted);
     mounted = null;
     expect(destroySessionMock).toHaveBeenCalledOnce();
+  });
+
+  it('scales virtualized TOC row height at 32px root font and --text-scaling and updates live', async () => {
+    document.documentElement.style.fontSize = '32px';
+    document.documentElement.style.setProperty('--text-scaling', '1.067');
+
+    const chapterCount = 150;
+    tocMock.mockReturnValue(
+      Array.from({ length: chapterCount }, (_, index) => ({
+        label: `Chapter ${index + 1}`,
+        href: `Text/ch-${index + 1}.xhtml`,
+        children: [],
+      })),
+    );
+    sessionConfig.spineHrefs = Array.from(
+      { length: chapterCount },
+      (_, index) => `Text/ch-${index + 1}.xhtml`,
+    );
+
+    mounted = mount(Reader, {
+      target,
+      props: {
+        bookUrl: 'blob:scaled-book',
+        bookId: 'book-scaled',
+        title: 'Scaled Book',
+        onBack: vi.fn(),
+        onRelocated: vi.fn(),
+      },
+    });
+    await settle();
+
+    sessionConfig.onRelocated?.(
+      {
+        cfi: 'epubcfi(/6/80!/4/2)',
+        xpath: '/body/DocFragment[40]/body/p[1]',
+        href: 'Text/ch-40.xhtml',
+        percentage: 0.25,
+        spineIndex: 39,
+        pageIndex: 0,
+        pageCount: 2,
+      },
+      'restore',
+    );
+    await settle();
+
+    const panel = await openContentsDialog();
+    const expectedStride = tocRowHeightFor(32, 1.067);
+    expect(expectedStride).toBe(103);
+
+    const tree = panel.querySelector<HTMLElement>('[role="tree"]')!;
+    expect(tree.style.height).toBe(`${chapterCount * expectedStride}px`);
+
+    const activeButton = panel.querySelector<HTMLButtonElement>('[data-toc-index="39"]')!;
+    const activeRowWrapper = activeButton.closest('li') as HTMLElement;
+    expect(activeRowWrapper.style.height).toBe(`${expectedStride}px`);
+    expect(activeRowWrapper.style.top).toBe(`${39 * expectedStride}px`);
+
+    // Live root font change updates stride and scales scrollTop proportionally
+    document.documentElement.style.fontSize = '16px';
+    document.documentElement.style.setProperty('--text-scaling', '1');
+    await settle();
+
+    expect(tree.style.height).toBe(`${chapterCount * 48}px`);
+    const updatedActiveWrapper = panel
+      .querySelector<HTMLButtonElement>('[data-toc-index="39"]')!
+      .closest('li') as HTMLElement;
+    expect(updatedActiveWrapper.style.height).toBe('48px');
+    expect(updatedActiveWrapper.style.top).toBe(`${39 * 48}px`);
+  });
+
+  it('preserves active scroll on Tab from Close button and wraps Shift+Tab and end-of-list Tab', async () => {
+    document.documentElement.style.fontSize = '16px';
+    document.documentElement.style.setProperty('--text-scaling', '1');
+
+    const chapterCount = 150;
+    tocMock.mockReturnValue(
+      Array.from({ length: chapterCount }, (_, index) => ({
+        label: `Chapter ${index + 1}`,
+        href: `Text/ch-${index + 1}.xhtml`,
+        children: [],
+      })),
+    );
+    sessionConfig.spineHrefs = Array.from(
+      { length: chapterCount },
+      (_, index) => `Text/ch-${index + 1}.xhtml`,
+    );
+
+    mounted = mount(Reader, {
+      target,
+      props: {
+        bookUrl: 'blob:focus-book',
+        bookId: 'book-focus',
+        title: 'Focus Book',
+        onBack: vi.fn(),
+        onRelocated: vi.fn(),
+      },
+    });
+    await settle();
+
+    sessionConfig.onRelocated?.(
+      {
+        cfi: 'epubcfi(/6/160!/4/2)',
+        xpath: '/body/DocFragment[80]/body/p[1]',
+        href: 'Text/ch-80.xhtml',
+        percentage: 0.53,
+        spineIndex: 79,
+        pageIndex: 0,
+        pageCount: 3,
+      },
+      'restore',
+    );
+    await settle();
+
+    const panel = await openContentsDialog();
+    const closeBtn = panel.querySelector<HTMLButtonElement>(
+      '[aria-label="Close table of contents"]',
+    )!;
+    const scrollContainer = panel.querySelector<HTMLElement>('.overflow-auto')!;
+
+    expect(document.activeElement).toBe(closeBtn);
+    expect(panel.querySelector('[data-toc-index="0"]')).toBeNull();
+    expect(panel.querySelector('[data-toc-index="149"]')).toBeNull();
+
+    const initialScrollTop = scrollContainer.scrollTop;
+    expect(initialScrollTop).toBeGreaterThan(3_000);
+
+    // Forward Tab from Close moves to active row 79 without resetting scrollTop
+    const tabFromClose = new KeyboardEvent('keydown', {
+      key: 'Tab',
+      bubbles: true,
+      cancelable: true,
+    });
+    closeBtn.dispatchEvent(tabFromClose);
+    expect(tabFromClose.defaultPrevented).toBe(true);
+    await settle();
+
+    expect(scrollContainer.scrollTop).toBe(initialScrollTop);
+    expect(document.activeElement).toBe(
+      panel.querySelector<HTMLButtonElement>('[data-toc-index="79"]'),
+    );
+
+    // Manual scroll away from active row routes forward Tab from Close to the top visible row
+    scrollContainer.scrollTop = 20 * 48;
+    scrollContainer.dispatchEvent(new Event('scroll'));
+    await settle();
+    closeBtn.focus();
+    closeBtn.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true }),
+    );
+    await settle();
+    expect(scrollContainer.scrollTop).toBe(20 * 48);
+    expect(document.activeElement).toBe(
+      panel.querySelector<HTMLButtonElement>('[data-toc-index="20"]'),
+    );
+
+    // continueTocTabbing advances past the last rendered row of the current window without wrapping
+    const renderedButtons = Array.from(
+      panel.querySelectorAll<HTMLButtonElement>('[data-toc-index]'),
+    );
+    const windowTailBtn = renderedButtons.at(-1)!;
+    const windowTailIndex = Number(windowTailBtn.dataset.tocIndex);
+    expect(windowTailIndex).toBeLessThan(149);
+    windowTailBtn.focus();
+    const tabAcrossWindow = new KeyboardEvent('keydown', {
+      key: 'Tab',
+      bubbles: true,
+      cancelable: true,
+    });
+    windowTailBtn.dispatchEvent(tabAcrossWindow);
+    expect(tabAcrossWindow.defaultPrevented).toBe(true);
+    await settle();
+    expect(document.activeElement).toBe(
+      panel.querySelector<HTMLButtonElement>(`[data-toc-index="${windowTailIndex + 1}"]`),
+    );
+
+    // Shift+Tab from row 0 returns focus to Close table of contents
+    scrollContainer.scrollTop = 0;
+    scrollContainer.dispatchEvent(new Event('scroll'));
+    await settle();
+    closeBtn.focus();
+    closeBtn.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true }),
+    );
+    await settle();
+    const firstBtn = panel.querySelector<HTMLButtonElement>('[data-toc-index="0"]')!;
+    expect(document.activeElement).toBe(firstBtn);
+    const shiftTabFromFirst = new KeyboardEvent('keydown', {
+      key: 'Tab',
+      shiftKey: true,
+      bubbles: true,
+      cancelable: true,
+    });
+    firstBtn.dispatchEvent(shiftTabFromFirst);
+    expect(shiftTabFromFirst.defaultPrevented).toBe(true);
+    expect(document.activeElement).toBe(closeBtn);
+
+    // Shift+Tab from Close scrolls to and focuses the final row (149)
+    closeBtn.focus();
+    const shiftTabFromClose = new KeyboardEvent('keydown', {
+      key: 'Tab',
+      shiftKey: true,
+      bubbles: true,
+      cancelable: true,
+    });
+    closeBtn.dispatchEvent(shiftTabFromClose);
+    expect(shiftTabFromClose.defaultPrevented).toBe(true);
+    await settle();
+
+    const lastBtn = panel.querySelector<HTMLButtonElement>('[data-toc-index="149"]')!;
+    expect(document.activeElement).toBe(lastBtn);
+
+    // Forward Tab from the final row wraps back to Close
+    const tabFromLast = new KeyboardEvent('keydown', {
+      key: 'Tab',
+      bubbles: true,
+      cancelable: true,
+    });
+    lastBtn.dispatchEvent(tabFromLast);
+    expect(tabFromLast.defaultPrevented).toBe(true);
+    expect(document.activeElement).toBe(closeBtn);
+
+    // External Shift+Tab when blurred to document.body routes to the final virtualized row
+    scrollContainer.scrollTop = 20 * 48;
+    scrollContainer.dispatchEvent(new Event('scroll'));
+    await settle();
+    (document.activeElement as HTMLElement | null)?.blur();
+    const externalShiftTab = new KeyboardEvent('keydown', {
+      key: 'Tab',
+      shiftKey: true,
+      bubbles: true,
+      cancelable: true,
+    });
+    window.dispatchEvent(externalShiftTab);
+    expect(externalShiftTab.defaultPrevented).toBe(true);
+    await settle();
+    expect(document.activeElement).toBe(
+      panel.querySelector<HTMLButtonElement>('[data-toc-index="149"]'),
+    );
+  });
+
+  it('exposes ARIA treeitem hierarchy, clamps deep indentation, and supports Arrow/Home/End keys', async () => {
+    const deepLeaf: TocItem = {
+      label: 'Level 6 Leaf',
+      href: 'Text/leaf-6.xhtml',
+      children: [],
+    };
+    let nested: TocItem = deepLeaf;
+    for (let depth = 5; depth >= 1; depth -= 1) {
+      nested = {
+        label: `Level ${depth}`,
+        href: `Text/level-${depth}.xhtml`,
+        children: [nested],
+      };
+    }
+
+    const items: TocItem[] = [
+      {
+        label: 'Part I',
+        href: 'Text/part-1.xhtml',
+        children: [nested, { label: 'Sibling Chapter', href: 'Text/sibling.xhtml', children: [] }],
+      },
+      ...Array.from({ length: 110 }, (_, idx) => ({
+        label: `Chapter ${idx + 2}`,
+        href: `Text/ch-${idx + 2}.xhtml`,
+        children: [],
+      })),
+    ];
+    tocMock.mockReturnValue(items);
+
+    mounted = mount(Reader, {
+      target,
+      props: {
+        bookUrl: 'blob:tree-book',
+        bookId: 'book-tree',
+        title: 'Tree Book',
+        onBack: vi.fn(),
+        onRelocated: vi.fn(),
+      },
+    });
+    await settle();
+
+    sessionConfig.onRelocated?.(
+      {
+        cfi: 'epubcfi(/6/2!/4/2)',
+        xpath: '/body/DocFragment[1]/body/p[1]',
+        href: 'Text/part-1.xhtml',
+        percentage: 0.01,
+        spineIndex: 0,
+        pageIndex: 0,
+        pageCount: 1,
+      },
+      'restore',
+    );
+    await settle();
+
+    const panel = await openContentsDialog();
+    const tree = panel.querySelector<HTMLElement>('[role="tree"]');
+    expect(tree).not.toBeNull();
+    expect(tree!.getAttribute('aria-labelledby')).toBe('reader-contents-title');
+
+    const rootItem = panel.querySelector<HTMLButtonElement>('[data-toc-index="0"]')!;
+    expect(rootItem.getAttribute('role')).toBe('treeitem');
+    expect(rootItem.getAttribute('aria-level')).toBe('1');
+    expect(rootItem.getAttribute('aria-posinset')).toBe('1');
+    expect(rootItem.getAttribute('aria-setsize')).toBe('111');
+    expect(rootItem.getAttribute('aria-selected')).toBe('true');
+    expect(rootItem.hasAttribute('aria-expanded')).toBe(false);
+    expect(rootItem.parentElement?.getAttribute('role')).toBe('none');
+    expect(rootItem.closest('li')?.getAttribute('role')).toBe('none');
+    expect((rootItem.parentElement as HTMLElement).style.marginLeft).toBe('');
+
+    const deepItem = panel.querySelector<HTMLButtonElement>('[data-toc-index="6"]')!;
+    expect(deepItem.getAttribute('aria-level')).toBe('7');
+    expect(deepItem.getAttribute('aria-posinset')).toBe('1');
+    expect(deepItem.getAttribute('aria-setsize')).toBe('1');
+    expect(deepItem.getAttribute('aria-selected')).toBe('false');
+    expect((deepItem.parentElement as HTMLElement).style.marginLeft).toBe('min(4rem, 30%)');
+
+    const siblingItem = panel.querySelector<HTMLButtonElement>('[data-toc-index="7"]')!;
+    expect(siblingItem.getAttribute('aria-level')).toBe('2');
+    expect(siblingItem.getAttribute('aria-posinset')).toBe('2');
+    expect(siblingItem.getAttribute('aria-setsize')).toBe('2');
+
+    // Keyboard navigation: ArrowDown, End, ArrowUp, Home
+    rootItem.focus();
+    rootItem.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true }),
+    );
+    await settle();
+    expect(document.activeElement).toBe(
+      panel.querySelector<HTMLButtonElement>('[data-toc-index="1"]'),
+    );
+
+    (document.activeElement as HTMLElement).dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'End', bubbles: true, cancelable: true }),
+    );
+    await settle();
+    const totalRows = 118;
+    expect(document.activeElement).toBe(
+      panel.querySelector<HTMLButtonElement>(`[data-toc-index="${totalRows - 1}"]`),
+    );
+
+    (document.activeElement as HTMLElement).dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'ArrowUp', bubbles: true, cancelable: true }),
+    );
+    await settle();
+    expect(document.activeElement).toBe(
+      panel.querySelector<HTMLButtonElement>(`[data-toc-index="${totalRows - 2}"]`),
+    );
+
+    (document.activeElement as HTMLElement).dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'Home', bubbles: true, cancelable: true }),
+    );
+    await settle();
+    expect(document.activeElement).toBe(
+      panel.querySelector<HTMLButtonElement>('[data-toc-index="0"]'),
+    );
+
+    const focusedRow = document.activeElement as HTMLButtonElement;
+    focusedRow.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'End', bubbles: true, cancelable: true }),
+    );
+    focusedRow.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }),
+    );
+    await settle();
+    expect(panel.isConnected).toBe(false);
+    expect(document.activeElement?.hasAttribute('data-toc-index')).toBe(false);
+
+    const reopenedPanel = await openContentsDialog();
+    expect(document.activeElement).toBe(reopenedPanel.querySelector('button'));
+  });
+
+  it('falls back to Section N for blank labels across nested and virtualized TOCs including partial mocks', async () => {
+    // 1. Nested TOC with spineHrefs and missing-spine fallback
+    sessionConfig.spineHrefs = ['Text/cover.xhtml', 'Text/frontmatter.xhtml', 'Text/ch-1.xhtml'];
+    tocMock.mockReturnValue([
+      {
+        label: '   ',
+        href: 'Text/frontmatter.xhtml',
+        children: [{ label: '', href: 'Text/unlisted.xhtml', children: [] }],
+      },
+      { label: 'Chapter 1', href: 'Text/ch-1.xhtml', children: [] },
+    ]);
+
+    mounted = mount(Reader, {
+      target,
+      props: {
+        bookUrl: 'blob:nested-blank',
+        bookId: 'book-nested-blank',
+        title: 'Nested Blank Book',
+        onBack: vi.fn(),
+        onRelocated: vi.fn(),
+      },
+    });
+    await settle();
+
+    let panel = await openContentsDialog();
+    const nestedButtons = Array.from(panel.querySelectorAll('.overflow-auto button')).map((btn) =>
+      btn.textContent?.trim(),
+    );
+    expect(nestedButtons).toEqual(['Section 2', 'Section 2', 'Chapter 1']);
+
+    await unmount(mounted);
+    mounted = null;
+
+    // 2. Virtualized TOC with partial session mock (spineHrefs undefined)
+    sessionConfig.spineHrefs = null;
+    tocMock.mockReturnValue(
+      Array.from({ length: 110 }, (_, idx) => ({
+        label: idx === 0 || idx === 2 ? '   ' : `Chapter ${idx + 1}`,
+        href: `Text/ch-${idx + 1}.xhtml`,
+        children: [],
+      })),
+    );
+
+    mounted = mount(Reader, {
+      target,
+      props: {
+        bookUrl: 'blob:virtual-blank',
+        bookId: 'book-virtual-blank',
+        title: 'Virtual Blank Book',
+        onBack: vi.fn(),
+        onRelocated: vi.fn(),
+      },
+    });
+    await settle();
+
+    panel = await openContentsDialog();
+    expect(panel.querySelector('[data-toc-index="0"]')?.textContent?.trim()).toBe('Section 1');
+    expect(panel.querySelector('[data-toc-index="1"]')?.textContent?.trim()).toBe('Chapter 2');
+    expect(panel.querySelector('[data-toc-index="2"]')?.textContent?.trim()).toBe('Section 3');
+  });
+
+  it('forwards horizontal swipes on top and bottom reveal strips without opening chrome, preserves upward footer swipes, and guards open panels', async () => {
+    let capturedOnTap: ((zone: 'previous' | 'center' | 'next') => void) | undefined;
+    openSessionMock.mockImplementationOnce(
+      async (
+        _viewport: HTMLElement,
+        _cfi: string | null,
+        _xpath: string | null,
+        _pct: number | null,
+        _appearance: unknown,
+        _onLocation: unknown,
+        onTap: (zone: 'previous' | 'center' | 'next') => void,
+      ) => {
+        capturedOnTap = onTap;
+      },
+    );
+
+    mounted = mount(Reader, {
+      target,
+      props: {
+        bookUrl: 'blob:swipe-book',
+        bookId: 'book-4',
+        title: 'Swipe Book',
+        onBack: vi.fn(),
+        onRelocated: vi.fn(),
+      },
+    });
+    flushSync();
+
+    await vi.waitFor(() => {
+      expect(openSessionMock).toHaveBeenCalledOnce();
+    });
+
+    const dispatchPointer = (
+      element: Element,
+      type: string,
+      props: { pointerId: number; pointerType: string; clientX: number; clientY: number },
+    ) => {
+      const event = new MouseEvent(type, {
+        bubbles: true,
+        clientX: props.clientX,
+        clientY: props.clientY,
+      });
+      Object.assign(event, { pointerId: props.pointerId, pointerType: props.pointerType });
+      element.dispatchEvent(event);
+    };
+
+    // Horizontal touch swipe on .reader-top-reveal turns page and suppresses trailing click
+    const topReveal = target.querySelector<HTMLButtonElement>('.reader-top-reveal')!;
+    expect(topReveal).not.toBeNull();
+    dispatchPointer(topReveal, 'pointerdown', {
+      pointerId: 1,
+      pointerType: 'touch',
+      clientX: 240,
+      clientY: 20,
+    });
+    dispatchPointer(topReveal, 'pointermove', {
+      pointerId: 1,
+      pointerType: 'touch',
+      clientX: 180,
+      clientY: 24,
+    });
+    dispatchPointer(topReveal, 'pointerup', {
+      pointerId: 1,
+      pointerType: 'touch',
+      clientX: 180,
+      clientY: 24,
+    });
+    topReveal.click();
+    flushSync();
+
+    expect(nextSessionMock).toHaveBeenCalledOnce();
+    expect(target.querySelector('[data-controls]')).toBeNull();
+
+    // Horizontal touch swipe on .reader-bottom-reveal turns page, and upward swipe reveals footer
+    const bottomReveal = target.querySelector<HTMLElement>('.reader-bottom-reveal')!;
+    dispatchPointer(bottomReveal, 'pointerdown', {
+      pointerId: 2,
+      pointerType: 'touch',
+      clientX: 80,
+      clientY: 820,
+    });
+    dispatchPointer(bottomReveal, 'pointerup', {
+      pointerId: 2,
+      pointerType: 'touch',
+      clientX: 140,
+      clientY: 818,
+    });
+    expect(previousSessionMock).toHaveBeenCalledOnce();
+
+    expect(target.querySelector('footer.reader-bottom')).toBeNull();
+    dispatchPointer(bottomReveal, 'pointerdown', {
+      pointerId: 3,
+      pointerType: 'touch',
+      clientX: 180,
+      clientY: 830,
+    });
+    dispatchPointer(bottomReveal, 'pointermove', {
+      pointerId: 3,
+      pointerType: 'touch',
+      clientX: 182,
+      clientY: 790,
+    });
+    dispatchPointer(bottomReveal, 'pointerup', {
+      pointerId: 3,
+      pointerType: 'touch',
+      clientX: 182,
+      clientY: 790,
+    });
+    flushSync();
+    expect(target.querySelector('footer.reader-bottom')).not.toBeNull();
+
+    //RTL inversion on reveal strip and .tap-zones dir attribute
+    readingDirectionMock.mockReturnValue('rtl');
+    nextSessionMock.mockClear();
+    dispatchPointer(bottomReveal, 'pointerdown', {
+      pointerId: 4,
+      pointerType: 'touch',
+      clientX: 80,
+      clientY: 820,
+    });
+    dispatchPointer(bottomReveal, 'pointerup', {
+      pointerId: 4,
+      pointerType: 'touch',
+      clientX: 140,
+      clientY: 820,
+    });
+    expect(nextSessionMock).toHaveBeenCalledOnce();
+
+    // Ordinary click on .reader-top-reveal opens controls; opening a modal panel blocks onTap
+    topReveal.click();
+    flushSync();
+    expect(target.querySelector('[data-controls]')).not.toBeNull();
+
+    const textSettingsBtn = target.querySelector<HTMLButtonElement>(
+      '[aria-controls="reader-appearance"]',
+    )!;
+    textSettingsBtn.click();
+    flushSync();
+    expect(target.querySelector('#reader-appearance')).not.toBeNull();
+
+    nextSessionMock.mockClear();
+    previousSessionMock.mockClear();
+    capturedOnTap?.('next');
+    capturedOnTap?.('previous');
+    capturedOnTap?.('center');
+    flushSync();
+    expect(nextSessionMock).not.toHaveBeenCalled();
+    expect(previousSessionMock).not.toHaveBeenCalled();
+    expect(target.querySelector('[data-controls]')).not.toBeNull();
   });
 
   it('batches slider input via requestAnimationFrame and flushes combined state when toggling publisher formatting', async () => {
