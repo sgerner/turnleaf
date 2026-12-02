@@ -13,31 +13,7 @@ import { resolveDeviceSerial } from './android-device.mjs';
 import { main as smoke } from './android-smoke.mjs';
 
 const packageName = process.env.ANDROID_PACKAGE_NAME || 'app.turnleaf.reader.debug';
-export const JOURNEY_BOOK_TITLE = 'Café किताब ぎんこう';
-export const JOURNEY_BOOK_AUTHOR = 'Émile प्रेमचंद 紫式部';
-export const JOURNEY_BOOK_ID = 'primary:1:1';
-export const JOURNEY_CHAPTER_HEADINGS = {
-  1: 'अध्याय १ · 第1章 · Café',
-  2: 'अध्याय २ · 第2章 · Résumé',
-};
-export const JOURNEY_LOCALE_PASSES = [
-  {
-    appLocales: 'en-US',
-    lang: 'en',
-    expectedOpenLabel: `Open ${JOURNEY_BOOK_TITLE}, by ${JOURNEY_BOOK_AUTHOR}, downloaded for offline reading, 50% complete`,
-  },
-  {
-    appLocales: 'hi-IN',
-    lang: 'hi',
-    expectedOpenLabel: `${JOURNEY_BOOK_TITLE} खोलें, लेखक ${JOURNEY_BOOK_AUTHOR}, ऑफ़लाइन पढ़ने के लिए डाउनलोड किया गया, 50% पूर्ण`,
-  },
-  {
-    appLocales: 'ja-JP',
-    lang: 'ja',
-    expectedOpenLabel: `${JOURNEY_BOOK_TITLE} を開く, 著者 ${JOURNEY_BOOK_AUTHOR}, オフライン読書用にダウンロード済み, 50% 完了`,
-  },
-];
-
+const title = 'Turnleaf CI EPUB';
 const key = 'turnleaf-ci-only';
 const ONE_PIXEL_PNG = Buffer.from(
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg==',
@@ -265,7 +241,7 @@ p.lead {
     <script>fetch('${hostileBaseUrl}/script');</script>
     <iframe src="${hostileBaseUrl}/frame"></iframe>
     <form action="${hostileBaseUrl}/form"></form>
-    <h1>${JOURNEY_CHAPTER_HEADINGS[1]}</h1>
+    <h1>Chapter 1</h1>
     <p class="lead inline-hostile-bg packaged-hostile-bg escaped-hostile-bg packaged-local" style="font-style: italic">
       Lorem ipsum dolor sit amet, consectetur adipiscing elit.
       <a id="internal-link" href="chapter2.xhtml">Next chapter</a>
@@ -280,7 +256,7 @@ p.lead {
       <audio id="hostile-audio" src="${hostileBaseUrl}/audio-src.mp3"></audio>
       <video id="hostile-video" src="${hostileBaseUrl}/video-src.mp4" poster="${hostileBaseUrl}/video-poster.png" width="1" height="1"></video>
     </p>
-    <p>अध्याय १ · ぎんこう · Duis aute irure dolor in reprehenderit in voluptate velit esse cillum dolore eu fugiat nulla pariatur.</p>
+    <p>Duis aute irure dolor in reprehenderit in voluptate velit esse cillum dolore eu fugiat nulla pariatur.</p>
   </body>
 </html>
 `;
@@ -292,7 +268,7 @@ p.lead {
     <link rel="stylesheet" href="../styles/book.css" />
   </head>
   <body>
-    <h1>${JOURNEY_CHAPTER_HEADINGS[2]}</h1>
+    <h1>Chapter 2</h1>
     <p class="lead">At vero eos et accusamus et iusto odio dignissimos ducimus qui blanditiis praesentium voluptatum deleniti atque corrupti quos dolores et quas molestias excepturi sint occaecati cupiditate non provident.</p>
     <p>Ut aut reiciendis voluptatibus maiores alias consequatur aut perferendis doloribus asperiores repellat. The end.</p>
   </body>
@@ -487,16 +463,7 @@ export async function startFixture({ crossOriginRedirects = false } = {}) {
         body = [{ id: 1, name: 'Books', type: 2 }];
         break;
       case '/api/Series/v2':
-        body = [
-          {
-            id: 1,
-            libraryId: 1,
-            name: JOURNEY_BOOK_TITLE,
-            format: 3,
-            pages: 2,
-            pagesRead,
-          },
-        ];
+        body = [{ id: 1, libraryId: 1, name: title, format: 3, pages: 2, pagesRead }];
         break;
       case '/api/Series/series-detail':
         body = {
@@ -507,12 +474,11 @@ export async function startFixture({ crossOriginRedirects = false } = {}) {
                 {
                   id: 1,
                   volumeId: 1,
-                  title: JOURNEY_BOOK_TITLE,
-                  titleName: JOURNEY_BOOK_TITLE,
+                  title,
+                  titleName,
                   pages: 2,
                   pagesRead,
                   format: 3,
-                  writers: [{ name: JOURNEY_BOOK_AUTHOR }],
                   files: [{ id: 1, format: 3, extension: '.epub', bytes: epub.length }],
                 },
               ],
@@ -578,10 +544,9 @@ export async function startFixture({ crossOriginRedirects = false } = {}) {
         response.writeHead(404).end();
         return;
     }
-    response
-      .writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' })
-      .end(JSON.stringify(body));
+    response.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(body));
   });
+  const titleName = title;
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
   const port = server.address().port;
@@ -621,21 +586,6 @@ export async function startFixture({ crossOriginRedirects = false } = {}) {
     setCrossOriginRedirects(value) {
       redirectCrossOrigin = value;
     },
-    resetForLocalePass({ crossOriginRedirects: nextRedirects = false } = {}) {
-      uploads.length = 0;
-      downloads = 0;
-      covers = 0;
-      coverRedirects = 0;
-      downloadRedirects = 0;
-      foreignAuthHeaders = 0;
-      requestCount = 0;
-      offline = false;
-      offlineRequests.length = 0;
-      hostileRequests.length = 0;
-      notFoundPaths.length = 0;
-      foreignRequests.length = 0;
-      redirectCrossOrigin = nextRedirects;
-    },
     close() {
       server.close();
       foreignServer.close();
@@ -643,27 +593,21 @@ export async function startFixture({ crossOriginRedirects = false } = {}) {
   };
 }
 
-export const click = (selector) => `(() => {
+const click = (selector) => `(() => {
   const button = document.querySelector(${JSON.stringify(selector)});
   if (!button || button.disabled) return false;
   button.click();
   return true;
 })()`;
 
-export const chapter = (number) => `Array.from(document.querySelectorAll('iframe')).some(
-  frame => frame.contentDocument?.querySelector('h1')?.textContent?.trim() === ${JSON.stringify(
-    JOURNEY_CHAPTER_HEADINGS[number],
-  )}
+const chapter = (number) => `Array.from(document.querySelectorAll('iframe')).some(
+  frame => frame.contentDocument?.querySelector('h1')?.textContent === 'Chapter ${number}'
 )`;
 
 export const chapterPosition = (number) => `(() => {
-  const frame = Array.from(document.querySelectorAll('iframe')).find(candidate => {
-    const headingText = candidate.contentDocument?.querySelector('h1')?.textContent?.trim();
-    return (
-      headingText === ${JSON.stringify(JOURNEY_CHAPTER_HEADINGS[number])} ||
-      headingText === 'Chapter ${number}'
-    );
-  });
+  const frame = Array.from(document.querySelectorAll('iframe')).find(
+    candidate => candidate.contentDocument?.querySelector('h1')?.textContent === 'Chapter ${number}'
+  );
   const doc = frame?.contentDocument;
   const win = frame?.contentWindow;
   if (!doc || !win) return null;
@@ -698,9 +642,7 @@ export const chapterPosition = (number) => `(() => {
       frameRect.top + rect.top < viewportBottom
     )
   ) + 1;
-  const progress = Number(
-    document.querySelector('[data-reader-progress], .reader-progress')?.getAttribute('aria-valuenow'),
-  );
+  const progress = Number(document.querySelector('.reader-progress')?.getAttribute('aria-valuenow'));
   return {
     chapter: ${number},
     pageIndex: Math.max(0, Math.round(contentOffset / width)),
@@ -787,9 +729,7 @@ export async function waitForStablePassageUpload(uploads, startIndex, expectedPa
 
 export const chapterIsolated = (number) => `(() => {
   const frame = Array.from(document.querySelectorAll('iframe')).find(
-    candidate => candidate.contentDocument?.querySelector('h1')?.textContent?.trim() === ${JSON.stringify(
-      JOURNEY_CHAPTER_HEADINGS[number],
-    )}
+    candidate => candidate.contentDocument?.querySelector('h1')?.textContent === 'Chapter ${number}'
   );
   if (!frame || frame.getAttribute('sandbox') !== 'allow-same-origin') return false;
   const doc = frame.contentDocument;
@@ -852,14 +792,7 @@ export const styledChapter = (number) => `(async () => {
     const win = frame.contentWindow;
     const heading = doc?.querySelector('h1');
     const lead = doc?.querySelector('p.lead');
-    if (
-      !doc ||
-      !win ||
-      heading?.textContent?.trim() !== ${JSON.stringify(JOURNEY_CHAPTER_HEADINGS[number])} ||
-      !lead
-    ) {
-      continue;
-    }
+    if (!doc || !win || heading?.textContent !== 'Chapter ${number}' || !lead) continue;
     const headingStyle = win.getComputedStyle(heading);
     const leadStyle = win.getComputedStyle(lead);
     if (
@@ -904,15 +837,15 @@ export async function turnUntilChapter(web, number) {
   for (let turn = 0; turn < 20; turn += 1) {
     if (await web.evaluate(targetChapter)) return;
     const previousProgress = await web.evaluate(
-      "Number(document.querySelector('[data-reader-progress]')?.getAttribute('aria-valuenow'))",
+      "Number(document.querySelector('.reader-progress')?.getAttribute('aria-valuenow'))",
     );
-    if (!(await web.evaluate(click('[data-reader-next]')))) {
+    if (!(await web.evaluate(click('[aria-label="Next page"]')))) {
       throw new Error('The next-page control is unavailable.');
     }
     await waitFor(`chapter ${number} page turn`, async () => {
       if (await web.evaluate(targetChapter)) return true;
       const nextProgress = await web.evaluate(
-        "Number(document.querySelector('[data-reader-progress]')?.getAttribute('aria-valuenow'))",
+        "Number(document.querySelector('.reader-progress')?.getAttribute('aria-valuenow'))",
       );
       return Number.isFinite(previousProgress) && nextProgress > previousProgress;
     });
@@ -928,7 +861,7 @@ export async function turnUntilMidChapter(web, number, initialPosition = null) {
     if (!previous || previous.paragraphIndex < 1) {
       throw new Error(`Could not inspect the visible passage in chapter ${number}.`);
     }
-    if (!(await web.evaluate(click('[data-reader-next]')))) {
+    if (!(await web.evaluate(click('[aria-label="Next page"]')))) {
       throw new Error('The next-page control is unavailable.');
     }
     const next = await waitFor(`a later page in chapter ${number}`, async () => {
@@ -941,31 +874,14 @@ export async function turnUntilMidChapter(web, number, initialPosition = null) {
   throw new Error(`Could not reach a later page in chapter ${number} after 20 page turns.`);
 }
 
-export const renderedCover = `(() => {
-  const image = document.querySelector(${JSON.stringify(
-    `article[data-book-id="${JOURNEY_BOOK_ID}"] img`,
-  )});
+const renderedCover = `(() => {
+  const image = document.querySelector('[data-book-open]')?.parentElement?.querySelector('img');
   return Boolean(image && image.complete && image.naturalWidth > 0);
 })()`;
 
-export const retryDownloadReady = `(() => {
-  const button = document.querySelector('[data-download-retry]');
-  const alertText = document.querySelector('[role="alert"]')?.textContent?.trim() ?? '';
-  return Boolean(button && !button.disabled && alertText.length > 0);
-})()`;
-
-export const savedBookProgress = (expectedOpenLabel) => `(() => {
-  const card = document.querySelector(${JSON.stringify(
-    `article[data-book-id="${JOURNEY_BOOK_ID}"]`,
-  )});
-  if (!card) return false;
-  const progress = card.querySelector('[role="progressbar"]');
-  const openButton = card.querySelector('[data-book-open]');
-  return (
-    progress?.getAttribute('aria-valuenow') === '50' &&
-    openButton?.getAttribute('aria-label') === ${JSON.stringify(expectedOpenLabel)}
-  );
-})()`;
+const retryDownloadReady = `Array.from(document.querySelectorAll('button')).some(
+  button => !button.disabled && button.textContent?.trim() === 'Retry download'
+)`;
 
 let receivedSignal;
 
@@ -979,16 +895,6 @@ function assertRedirectIsolation(fixture) {
       `Cross-origin redirect received ${fixture.foreignRequests.length} request(s) and ${fixture.foreignAuthHeaders} x-api-key header(s).`,
     );
   }
-}
-
-async function returnToLibrary(web, label) {
-  await waitFor(label, async () => {
-    if (await web.evaluate(click('[data-reader-back]'))) return true;
-    await web.evaluate(
-      `${click('[data-reader-top-reveal]')} || ${click('[data-reader-toggle-controls]')}`,
-    );
-    return false;
-  });
 }
 
 async function run() {
@@ -1006,7 +912,6 @@ async function run() {
   let foreignTunnel;
   let web;
   let disabledNetwork = false;
-  let configuredAppLocales = false;
   let previousCaptivePortalSettings;
   let journeyError;
   let cleanupError;
@@ -1021,6 +926,167 @@ async function run() {
     foreignTunnel = `tcp:${fixture.foreignPort}`;
     await adb('reverse', foreignTunnel, foreignTunnel);
     throwIfInterrupted();
+    await smoke({
+      packageName,
+      apkPath: process.env.ANDROID_APK_PATH,
+      resetData: true,
+      serial: deviceSerial,
+    });
+    throwIfInterrupted();
+    web = await connectWebView();
+    await web.evaluate(installCspMonitor);
+    await waitFor('onboarding', () => web.evaluate("!!document.querySelector('input[type=url]')"));
+    const launchMode = await web.evaluate('document.documentElement.dataset.mode');
+    if (launchMode !== 'dark') {
+      throw new Error(`Expected dark launch mode, received ${String(launchMode)}.`);
+    }
+    await web.evaluate(`(() => {
+      const fill = (selector, value) => {
+        const input = document.querySelector(selector);
+        input.value = value;
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+      };
+      fill('input[type=url]', 'http://127.0.0.1:${fixture.port}');
+      fill('#kavita-auth-key', ${JSON.stringify(key)});
+    })()`);
+    await waitFor('HTTP consent control', () => web.evaluate(click('input[type=checkbox]')));
+    await waitFor('submit onboarding', () => web.evaluate(click('button[type=submit]')));
+
+    await waitFor('catalog book card', () =>
+      web.evaluate("Boolean(document.querySelector('[data-book-open]'))"),
+    );
+    await waitFor('blocked cross-origin cover redirect', () => fixture.coverRedirects >= 1);
+    await waitFor('attempt redirected EPUB download', () =>
+      web.evaluate(click('[data-book-open]')),
+    );
+    await waitFor('blocked cross-origin EPUB redirect', () => web.evaluate(retryDownloadReady));
+    if (fixture.downloadRedirects !== 1) {
+      throw new Error('Expected one cross-origin EPUB redirect check.');
+    }
+    if (await web.evaluate(renderedCover)) {
+      throw new Error('Expected cross-origin cover redirect to not render.');
+    }
+    assertRedirectIsolation(fixture);
+
+    fixture.setCrossOriginRedirects(false);
+    await waitFor('refresh library for online cover', () =>
+      web.evaluate(click('[aria-label="Refresh library"]')),
+    );
+    await waitFor('rendered online cover', () => web.evaluate(renderedCover));
+    if (fixture.covers !== 1) throw new Error('Expected one cached cover transfer.');
+    await waitFor('catalog book', () => web.evaluate(click('[data-book-open]')));
+    await waitFor('downloaded first chapter', () => web.evaluate(chapter(1)));
+    await waitFor('isolated first chapter markup', () => web.evaluate(chapterIsolated(1)));
+    await waitFor('manifest stylesheet and embedded font', () => web.evaluate(styledChapter(1)));
+    if (fixture.downloads !== 1) throw new Error('Expected one EPUB transfer.');
+    assertNoHostileRequests(fixture, 'opening Chapter 1');
+
+    disabledNetwork = true;
+    await adb('shell', 'svc', 'data', 'disable');
+    await adb('shell', 'svc', 'wifi', 'disable');
+    let previousRequestCount = -1;
+    await waitFor('disconnected state', async () => {
+      const status = await web.evaluate('Capacitor.Plugins.Network.getStatus()');
+      if (
+        status?.connected !== false ||
+        status?.connectionType !== 'none' ||
+        fixture.inFlightRequests > 0
+      ) {
+        previousRequestCount = -1;
+        return false;
+      }
+      const currentRequestCount = fixture.requestCount;
+      const settled = currentRequestCount === previousRequestCount;
+      previousRequestCount = currentRequestCount;
+      return settled;
+    });
+    fixture.setOffline(true);
+    const uploadCount = fixture.uploads.length;
+    // The outer reader margins change how many pages a chapter needs on each device.
+    await turnUntilChapter(web, 2);
+    await waitFor('isolated second chapter markup', () => web.evaluate(chapterIsolated(2)));
+    await waitFor('styled second chapter offline', () => web.evaluate(styledChapter(2)));
+    assertNoHostileRequests(fixture, 'turning to Chapter 2');
+    const appearanceButton = '[aria-label="Text, reading appearance"]';
+    await web.evaluate(click('[aria-label="Show reading controls"]'));
+    await waitFor('reading appearance control', () => web.evaluate(click(appearanceButton)));
+    await waitFor('text size slider', () =>
+      web.evaluate(
+        `Boolean(document.querySelector('#reader-appearance [aria-label="Text size"]'))`,
+      ),
+    );
+    await web.evaluate(`(() => {
+      const slider = document.querySelector('#reader-appearance [aria-label="Text size"]');
+      if (!slider) return false;
+      slider.value = '34';
+      slider.dispatchEvent(new Event('input', { bubbles: true }));
+      slider.dispatchEvent(new Event('change', { bubbles: true }));
+      return slider.value === '34';
+    })()`);
+    await waitFor('34px appearance applied before the mid-chapter turn', () =>
+      web.evaluate(`Array.from(document.querySelectorAll('iframe')).some(frame => {
+        if (frame.contentDocument?.querySelector('h1')?.textContent !== 'Chapter 2') return false;
+        const paragraph = frame.contentDocument.querySelector('p');
+        return paragraph && frame.contentWindow.getComputedStyle(paragraph).fontSize === '34px';
+      })`),
+    );
+    await waitFor('close reading appearance panel', () =>
+      web.evaluate(click('[aria-label="Close reading appearance"]')),
+    );
+    const firstChapterPosition = await waitFor('visible first position in Chapter 2', async () => {
+      const position = await web.evaluate(chapterPosition(2));
+      return position?.paragraphIndex > 0 ? position : false;
+    });
+    await turnUntilMidChapter(web, 2, firstChapterPosition);
+    const savedPosition = await waitForStableMidChapterPosition(web, 2, firstChapterPosition);
+    await waitFor('return to library control', async () => {
+      if (await web.evaluate(click('[aria-label="Back to library"]'))) return true;
+      await web.evaluate(click('[aria-label="Show reading controls"]'));
+      return false;
+    });
+    await waitFor('saved offline progress', () =>
+      web.evaluate(
+        `Boolean(document.querySelector('[aria-label^="Open ${title}, downloaded for offline reading, "]'))`,
+      ),
+    );
+    await waitFor('rendered offline cover before restart', () => web.evaluate(renderedCover));
+
+    const offlineRequestsBeforeRestart = fixture.offlineRequests.length;
+    await web.close();
+    web = undefined;
+    await adb('shell', 'am', 'force-stop', packageName);
+    await adb(
+      'shell',
+      'am',
+      'start',
+      '-W',
+      '-n',
+      `${packageName}/app.turnleaf.reader.MainActivity`,
+    );
+    web = await connectWebView();
+    await web.evaluate(installCspMonitor);
+    await waitFor('rendered offline cover after restart', () => web.evaluate(renderedCover));
+    web.assertNoOfflineRequests('offline restart');
+    web.clearOutboundRequests();
+    await web.evaluate(
+      'window.__turnleafOfflineReloadMarker = true; window.location.reload(); true',
+    );
+    await waitFor('offline reload navigation', () =>
+      web.evaluate('window.__turnleafOfflineReloadMarker !== true'),
+    );
+    await waitFor('rendered offline cover after reload', () => web.evaluate(renderedCover));
+    await waitFor('offline catalog book', () => web.evaluate(click('[data-book-open]')));
+    await waitFor('offline passage restored after restart', () => web.evaluate(chapter(2)));
+    await waitFor('isolated offline chapter after restart', () => web.evaluate(chapterIsolated(2)));
+    await waitFor('offline styles restored after restart', () => web.evaluate(styledChapter(2)));
+    const restoredPosition = await waitForStableChapterPosition(web, 2, savedPosition);
+    web.assertNoOfflineRequests('offline reload');
+    assertNoHostileRequests(fixture, 'reopening offline after restart');
+    if (fixture.offlineRequests.length > 0) {
+      throw new Error(
+        `Turnleaf sent authenticated requests offline (${offlineRequestsBeforeRestart} before restart): ${fixture.offlineRequests.join(', ')}.`,
+      );
+    }
 
     const captivePortalSettingKeys = [
       'captive_portal_mode',
@@ -1031,318 +1097,65 @@ async function run() {
       'test_captive_portal_http_url',
       'test_captive_portal_https_url',
     ];
-    const restoreCaptivePortalSettings = async () => {
-      if (!previousCaptivePortalSettings) return;
-      for (const [settingKey, previousValue] of previousCaptivePortalSettings) {
-        if (!previousValue || previousValue === 'null') {
-          await adb('shell', 'settings', 'delete', 'global', settingKey);
-        } else {
-          await adb('shell', 'settings', 'put', 'global', settingKey, previousValue);
-        }
-      }
-      previousCaptivePortalSettings = undefined;
-    };
-
-    for (const [passIndex, pass] of JOURNEY_LOCALE_PASSES.entries()) {
-      const checkRedirects = passIndex === 0;
-      fixture.resetForLocalePass({ crossOriginRedirects: checkRedirects });
-      configuredAppLocales = true;
-      await smoke({
-        packageName,
-        apkPath: process.env.ANDROID_APK_PATH,
-        installApk: passIndex === 0,
-        resetData: true,
-        appLocales: pass.appLocales,
-        serial: deviceSerial,
-      });
-      throwIfInterrupted();
-      web = await connectWebView();
-      await web.evaluate(installCspMonitor);
-      await waitFor(`onboarding (${pass.appLocales})`, () =>
-        web.evaluate("!!document.querySelector('input[type=url]')"),
-      );
-      await waitFor(`document lang ${pass.lang} (${pass.appLocales})`, async () => {
-        const lang = await web.evaluate('document.documentElement.lang');
-        return lang === pass.lang;
-      });
-      const launchMode = await web.evaluate('document.documentElement.dataset.mode');
-      if (launchMode !== 'dark') {
-        throw new Error(
-          `Expected dark launch mode (${pass.appLocales}), received ${String(launchMode)}.`,
-        );
-      }
-      await web.evaluate(`(() => {
-        const fill = (selector, value) => {
-          const input = document.querySelector(selector);
-          input.value = value;
-          input.dispatchEvent(new Event('input', { bubbles: true }));
-        };
-        fill('input[type=url]', 'http://127.0.0.1:${fixture.port}');
-        fill('#kavita-auth-key', ${JSON.stringify(key)});
-      })()`);
-      await waitFor(`HTTP consent control (${pass.appLocales})`, () =>
-        web.evaluate(click('input[type=checkbox]')),
-      );
-      await waitFor(`submit onboarding (${pass.appLocales})`, () =>
-        web.evaluate(click('button[type=submit]')),
-      );
-
-      const bookOpenSelector = `article[data-book-id="${JOURNEY_BOOK_ID}"] [data-book-open]`;
-      await waitFor(`catalog book card (${pass.appLocales})`, () =>
-        web.evaluate(`Boolean(document.querySelector(${JSON.stringify(bookOpenSelector)}))`),
-      );
-
-      if (checkRedirects) {
-        await waitFor('blocked cross-origin cover redirect', () => fixture.coverRedirects >= 1);
-        await waitFor('attempt redirected EPUB download', () =>
-          web.evaluate(click(bookOpenSelector)),
-        );
-        await waitFor('blocked cross-origin EPUB redirect', () => web.evaluate(retryDownloadReady));
-        if (fixture.downloadRedirects !== 1) {
-          throw new Error('Expected one cross-origin EPUB redirect check.');
-        }
-        if (await web.evaluate(renderedCover)) {
-          throw new Error('Expected cross-origin cover redirect to not render.');
-        }
-        assertRedirectIsolation(fixture);
-
-        fixture.setCrossOriginRedirects(false);
-        await waitFor('refresh library for online cover', () =>
-          web.evaluate(click('[data-library-refresh]')),
-        );
-      }
-
-      await waitFor(`rendered online cover (${pass.appLocales})`, () =>
-        web.evaluate(renderedCover),
-      );
-      if (fixture.covers !== 1) {
-        throw new Error(`Expected one cached cover transfer in ${pass.appLocales}.`);
-      }
-      await waitFor(`catalog book (${pass.appLocales})`, () =>
-        web.evaluate(click(bookOpenSelector)),
-      );
-      await waitFor(`downloaded UTF-8 first chapter (${pass.appLocales})`, () =>
-        web.evaluate(chapter(1)),
-      );
-      await waitFor(`isolated first chapter markup (${pass.appLocales})`, () =>
-        web.evaluate(chapterIsolated(1)),
-      );
-      await waitFor(`manifest stylesheet and embedded font (${pass.appLocales})`, () =>
-        web.evaluate(styledChapter(1)),
-      );
-      if (fixture.downloads !== 1) {
-        throw new Error(`Expected one EPUB transfer in ${pass.appLocales}.`);
-      }
-      assertNoHostileRequests(fixture, `opening Chapter 1 (${pass.appLocales})`);
-
-      disabledNetwork = true;
-      await adb('shell', 'svc', 'data', 'disable');
-      await adb('shell', 'svc', 'wifi', 'disable');
-      let previousRequestCount = -1;
-      await waitFor(`disconnected state (${pass.appLocales})`, async () => {
-        const status = await web.evaluate('Capacitor.Plugins.Network.getStatus()');
-        if (
-          status?.connected !== false ||
-          status?.connectionType !== 'none' ||
-          fixture.inFlightRequests > 0
-        ) {
-          previousRequestCount = -1;
-          return false;
-        }
-        const currentRequestCount = fixture.requestCount;
-        const settled = currentRequestCount === previousRequestCount;
-        previousRequestCount = currentRequestCount;
-        return settled;
-      });
-      fixture.setOffline(true);
-      const uploadCount = fixture.uploads.length;
-      await waitFor(`next-page control (${pass.appLocales})`, () =>
-        web.evaluate("Boolean(document.querySelector('[data-reader-next]:not(:disabled)'))"),
-      );
-      // The outer reader margins change how many pages a chapter needs on each device.
-      await turnUntilChapter(web, 2);
-      await waitFor(`isolated second chapter markup (${pass.appLocales})`, () =>
-        web.evaluate(chapterIsolated(2)),
-      );
-      await waitFor(`styled second chapter offline (${pass.appLocales})`, () =>
-        web.evaluate(styledChapter(2)),
-      );
-      assertNoHostileRequests(fixture, `turning to Chapter 2 (${pass.appLocales})`);
-      await waitFor(`reader position in the second chapter (${pass.appLocales})`, () =>
-        web.evaluate(
-          'Number(document.querySelector("[data-reader-progress]")?.getAttribute("aria-valuenow")) >= 50',
-        ),
-      );
-      await web.evaluate(
-        `${click('[data-reader-top-reveal]')} || ${click('[data-reader-toggle-controls]')}`,
-      );
-      await waitFor(`reading appearance control (${pass.appLocales})`, () =>
-        web.evaluate(click('[data-reader-appearance]')),
-      );
-      await waitFor(`text size slider (${pass.appLocales})`, () =>
-        web.evaluate(
-          `Boolean(document.querySelector('#reader-appearance input[type="range"][min="14"][max="34"]'))`,
-        ),
-      );
-      await web.evaluate(`(() => {
-        const slider = document.querySelector('#reader-appearance input[type="range"][min="14"][max="34"]');
-        if (!slider) return false;
-        slider.value = '34';
-        slider.dispatchEvent(new Event('input', { bubbles: true }));
-        slider.dispatchEvent(new Event('change', { bubbles: true }));
-        return slider.value === '34';
-      })()`);
-      await waitFor(
-        `34px appearance applied before the mid-chapter turn (${pass.appLocales})`,
-        () =>
-          web.evaluate(`Array.from(document.querySelectorAll('iframe')).some(frame => {
-            if (frame.contentDocument?.querySelector('h1')?.textContent?.trim() !== ${JSON.stringify(
-              JOURNEY_CHAPTER_HEADINGS[2],
-            )}) return false;
-            const paragraph = frame.contentDocument.querySelector('p');
-            return paragraph && frame.contentWindow.getComputedStyle(paragraph).fontSize === '34px';
-          })`),
-      );
-      await waitFor(`close reading appearance panel (${pass.appLocales})`, () =>
-        web.evaluate(click('#reader-appearance > button')),
-      );
-      const firstChapterPosition = await waitFor(
-        `visible first position in Chapter 2 (${pass.appLocales})`,
-        async () => {
-          const position = await web.evaluate(chapterPosition(2));
-          return position?.paragraphIndex > 0 ? position : false;
-        },
-      );
-      await turnUntilMidChapter(web, 2, firstChapterPosition);
-      const savedPosition = await waitForStableMidChapterPosition(web, 2, firstChapterPosition);
-      await returnToLibrary(web, `return to library control (${pass.appLocales})`);
-      await waitFor(`saved offline progress and localized label (${pass.appLocales})`, () =>
-        web.evaluate(savedBookProgress(pass.expectedOpenLabel)),
-      );
-      await waitFor(`rendered offline cover before restart (${pass.appLocales})`, () =>
-        web.evaluate(renderedCover),
-      );
-
-      const offlineRequestsBeforeRestart = fixture.offlineRequests.length;
-      await web.close();
-      web = undefined;
-      await adb('shell', 'am', 'force-stop', packageName);
-      await adb(
-        'shell',
-        'am',
-        'start',
-        '-W',
-        '-n',
-        `${packageName}/app.turnleaf.reader.MainActivity`,
-      );
-      web = await connectWebView();
-      await web.evaluate(installCspMonitor);
-      await waitFor(`document lang after restart (${pass.appLocales})`, async () => {
-        const lang = await web.evaluate('document.documentElement.lang');
-        return lang === pass.lang;
-      });
-      await waitFor(`rendered offline cover after restart (${pass.appLocales})`, () =>
-        web.evaluate(renderedCover),
-      );
-      web.assertNoOfflineRequests(`offline restart (${pass.appLocales})`);
-      web.clearOutboundRequests();
-      await web.evaluate(
-        'window.__turnleafOfflineReloadMarker = true; window.location.reload(); true',
-      );
-      await waitFor(`offline reload navigation (${pass.appLocales})`, () =>
-        web.evaluate('window.__turnleafOfflineReloadMarker !== true'),
-      );
-      await web.evaluate(installCspMonitor);
-      await waitFor(`document lang after offline reload (${pass.appLocales})`, async () => {
-        const lang = await web.evaluate('document.documentElement.lang');
-        return lang === pass.lang;
-      });
-      await waitFor(`rendered offline cover after reload (${pass.appLocales})`, () =>
-        web.evaluate(renderedCover),
-      );
-      await waitFor(`offline catalog book (${pass.appLocales})`, () =>
-        web.evaluate(click(bookOpenSelector)),
-      );
-      await waitFor(`offline UTF-8 passage restored after restart (${pass.appLocales})`, () =>
-        web.evaluate(chapter(2)),
-      );
-      await waitFor(`isolated offline chapter after restart (${pass.appLocales})`, () =>
-        web.evaluate(chapterIsolated(2)),
-      );
-      await waitFor(`offline styles restored after restart (${pass.appLocales})`, () =>
-        web.evaluate(styledChapter(2)),
-      );
-      const restoredPosition = await waitForStableChapterPosition(web, 2, savedPosition);
-      web.assertNoOfflineRequests(`offline reload (${pass.appLocales})`);
-      assertNoHostileRequests(fixture, `reopening offline after restart (${pass.appLocales})`);
-      if (fixture.offlineRequests.length > 0) {
-        throw new Error(
-          `Turnleaf sent authenticated requests offline in ${pass.appLocales} (${offlineRequestsBeforeRestart} before restart): ${fixture.offlineRequests.join(', ')}.`,
-        );
-      }
-
-      previousCaptivePortalSettings = await Promise.all(
-        captivePortalSettingKeys.map(async (settingKey) => [
-          settingKey,
-          await adb('shell', 'settings', 'get', 'global', settingKey),
-        ]),
-      );
-      const deviceEpochSeconds = Number.parseInt(await adb('shell', 'date', '+%s'), 10);
-      const expirationMs = String(
-        (Number.isFinite(deviceEpochSeconds) ? deviceEpochSeconds : Math.floor(Date.now() / 1000)) *
-          1000 +
-          300_000,
-      );
-      const portalHttpUrl = `http://localhost:${fixture.port}/connectivity-check`;
-      const portalHttpsUrl = `https://localhost:${fixture.port}/connectivity-check`;
-      for (const [settingKey, value] of [
-        ['captive_portal_mode', '1'],
-        ['captive_portal_use_https', '0'],
-        ['test_url_expiration_time', expirationMs],
-        ['test_captive_portal_http_url', portalHttpUrl],
-        ['test_captive_portal_https_url', portalHttpsUrl],
-        ['captive_portal_http_url', portalHttpUrl],
-        ['captive_portal_https_url', portalHttpsUrl],
-      ]) {
-        await adb('shell', 'settings', 'put', 'global', settingKey, value);
-      }
-
-      fixture.setOffline(false);
-      await adb('shell', 'svc', 'wifi', 'enable');
-      await waitFor(`unvalidated Wi-Fi state (${pass.appLocales})`, async () => {
-        const status = await web.evaluate('Capacitor.Plugins.Network.getStatus()');
-        return status?.connectionType === 'wifi' && status?.connected === false;
-      });
-      const expectedPassagePath = `/DocFragment[${restoredPosition.chapter}]/body/p[${restoredPosition.paragraphIndex}]`;
-      await waitForStablePassageUpload(fixture.uploads, uploadCount, expectedPassagePath);
-      const syncNetworkStatus = await web.evaluate('Capacitor.Plugins.Network.getStatus()');
-      if (syncNetworkStatus?.connectionType !== 'wifi' || syncNetworkStatus?.connected !== false) {
-        throw new Error(
-          `Expected unvalidated Wi-Fi during reconnect sync (${pass.appLocales}), got ${JSON.stringify(syncNetworkStatus)}.`,
-        );
-      }
-      await returnToLibrary(web, `return to library after reconnect (${pass.appLocales})`);
-      await waitFor(`saved passage and localized label after reconnect (${pass.appLocales})`, () =>
-        web.evaluate(savedBookProgress(pass.expectedOpenLabel)),
-      );
-      await waitFor(`rendered cover after reconnect (${pass.appLocales})`, () =>
-        web.evaluate(renderedCover),
-      );
-      assertNoHostileRequests(fixture, `completing reconnect sync (${pass.appLocales})`);
-      assertRedirectIsolation(fixture);
-      if (fixture.notFoundPaths.length > 0) {
-        throw new Error(
-          `Fixture returned unexpected 404 responses: ${fixture.notFoundPaths.join(', ')}.`,
-        );
-      }
-      await restoreCaptivePortalSettings();
-      await adb('shell', 'svc', 'data', 'enable');
-      disabledNetwork = false;
-      await web.close();
-      web = undefined;
-      throwIfInterrupted();
+    previousCaptivePortalSettings = await Promise.all(
+      captivePortalSettingKeys.map(async (settingKey) => [
+        settingKey,
+        await adb('shell', 'settings', 'get', 'global', settingKey),
+      ]),
+    );
+    const deviceEpochSeconds = Number.parseInt(await adb('shell', 'date', '+%s'), 10);
+    const expirationMs = String(
+      (Number.isFinite(deviceEpochSeconds) ? deviceEpochSeconds : Math.floor(Date.now() / 1000)) *
+        1000 +
+        300_000,
+    );
+    const portalHttpUrl = `http://localhost:${fixture.port}/connectivity-check`;
+    const portalHttpsUrl = `https://localhost:${fixture.port}/connectivity-check`;
+    for (const [settingKey, value] of [
+      ['captive_portal_mode', '1'],
+      ['captive_portal_use_https', '0'],
+      ['test_url_expiration_time', expirationMs],
+      ['test_captive_portal_http_url', portalHttpUrl],
+      ['test_captive_portal_https_url', portalHttpsUrl],
+      ['captive_portal_http_url', portalHttpUrl],
+      ['captive_portal_https_url', portalHttpsUrl],
+    ]) {
+      await adb('shell', 'settings', 'put', 'global', settingKey, value);
     }
 
+    fixture.setOffline(false);
+    await adb('shell', 'svc', 'wifi', 'enable');
+    await waitFor('unvalidated Wi-Fi state', async () => {
+      const status = await web.evaluate('Capacitor.Plugins.Network.getStatus()');
+      return status?.connectionType === 'wifi' && status?.connected === false;
+    });
+    const expectedPassagePath = `/DocFragment[${restoredPosition.chapter}]/body/p[${restoredPosition.paragraphIndex}]`;
+    await waitForStablePassageUpload(fixture.uploads, uploadCount, expectedPassagePath);
+    const syncNetworkStatus = await web.evaluate('Capacitor.Plugins.Network.getStatus()');
+    if (syncNetworkStatus?.connectionType !== 'wifi' || syncNetworkStatus?.connected !== false) {
+      throw new Error(
+        `Expected unvalidated Wi-Fi during reconnect sync, got ${JSON.stringify(syncNetworkStatus)}.`,
+      );
+    }
+    await waitFor('return to library after reconnect', async () => {
+      if (await web.evaluate(click('[aria-label="Back to library"]'))) return true;
+      await web.evaluate(click('[aria-label="Show reading controls"]'));
+      return false;
+    });
+    await waitFor('saved passage after reconnect', () =>
+      web.evaluate(
+        `Boolean(document.querySelector('[aria-label="Open ${title}, downloaded for offline reading, 50% complete"]'))`,
+      ),
+    );
+    await waitFor('rendered cover after reconnect', () => web.evaluate(renderedCover));
+    assertNoHostileRequests(fixture, 'completing reconnect sync');
+    assertRedirectIsolation(fixture);
+    if (fixture.notFoundPaths.length > 0) {
+      throw new Error(
+        `Fixture returned unexpected 404 responses: ${fixture.notFoundPaths.join(', ')}.`,
+      );
+    }
+    throwIfInterrupted();
     journeyPassed = true;
   } catch (error) {
     journeyError = error;
@@ -1371,12 +1184,6 @@ async function run() {
       cleanup.push(['restore mobile data', () => adb('shell', 'svc', 'data', 'enable')]);
     }
     if (web) cleanup.push(['close WebView debugger', () => web.close()]);
-    if (configuredAppLocales) {
-      cleanup.push([
-        'reset per-app locales',
-        () => adb('shell', 'cmd', 'locale', 'set-app-locales', packageName, '--locales', ''),
-      ]);
-    }
     if (foreignTunnel) {
       cleanup.push([
         'remove foreign ADB reverse tunnel',
@@ -1402,9 +1209,7 @@ async function run() {
     throw journeyError;
   }
   if (cleanupError) throw cleanupError;
-  console.log(
-    `Android reading journey passed across locales (${JOURNEY_LOCALE_PASSES.map((pass) => pass.appLocales).join(', ')}): connect, download, read UTF-8, restart offline, sync.`,
-  );
+  console.log('Android reading journey passed: connect, download, read, restart offline, sync.');
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

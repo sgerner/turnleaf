@@ -1,14 +1,4 @@
-export type ServerUrlErrorCode = 'empty' | 'invalid' | 'protocol' | 'extras';
-
-export class ServerUrlError extends Error {
-  constructor(
-    message: string,
-    readonly code: ServerUrlErrorCode = 'invalid',
-  ) {
-    super(message);
-    this.name = 'ServerUrlError';
-  }
-}
+export class ServerUrlError extends Error {}
 
 export interface NormalizedServerUrl {
   baseUrl: string;
@@ -23,29 +13,23 @@ const KAVITA_UI_SUFFIX =
 
 export function normalizeServerUrl(input: string): NormalizedServerUrl {
   const value = input.trim();
-  if (!value) throw new ServerUrlError('Enter your Kavita server address.', 'empty');
+  if (!value) throw new ServerUrlError('Enter your Kavita server address.');
 
   let url: URL;
   try {
     url = new URL(value.includes('://') ? value : `https://${value}`);
   } catch {
-    throw new ServerUrlError(
-      'Enter a valid server address, such as https://books.example.com.',
-      'invalid',
-    );
+    throw new ServerUrlError('Enter a valid server address, such as https://books.example.com.');
   }
 
   if (!url.hostname) {
-    throw new ServerUrlError(
-      'Enter a valid server address, such as https://books.example.com.',
-      'invalid',
-    );
+    throw new ServerUrlError('Enter a valid server address, such as https://books.example.com.');
   }
   if (url.protocol !== 'https:' && url.protocol !== 'http:') {
-    throw new ServerUrlError('The server address must use HTTPS or HTTP.', 'protocol');
+    throw new ServerUrlError('The server address must use HTTPS or HTTP.');
   }
   if (url.username || url.password || url.search) {
-    throw new ServerUrlError('Remove credentials and query parameters from the address.', 'extras');
+    throw new ServerUrlError('Remove credentials and query parameters from the address.');
   }
 
   url.hash = '';
@@ -62,7 +46,6 @@ export function normalizeServerUrl(input: string): NormalizedServerUrl {
       } catch {
         throw new ServerUrlError(
           'Enter a valid server address, such as https://books.example.com.',
-          'invalid',
         );
       }
     }

@@ -1,7 +1,5 @@
 // @vitest-environment jsdom
 
-import { readFileSync } from 'node:fs';
-import { join } from 'node:path';
 import { flushSync, mount, tick, unmount } from 'svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ServerConfig } from '../database/database';
@@ -141,18 +139,5 @@ describe('Onboarding autocomplete attributes', () => {
     expect(findLabeledInput(doc, 'New Kavita server address')).toBeNull();
     expect(changeAddressButton?.textContent?.trim()).toBe('Change server address');
     expect(doc.activeElement).toBe(changeAddressButton);
-  });
-
-  it('renders the shared language selector without importing Reader.svelte or themes.ts into Onboarding.svelte', () => {
-    const onboardingSource = readFileSync(
-      join(process.cwd(), 'src/lib/components/Onboarding.svelte'),
-      'utf8',
-    );
-    expect(onboardingSource).not.toMatch(/Reader\.svelte/);
-    expect(onboardingSource).not.toMatch(/themes/);
-
-    const doc = renderOnboarding();
-    const languageSelect = doc.querySelector('[data-language-select]');
-    expect(languageSelect).not.toBeNull();
   });
 });

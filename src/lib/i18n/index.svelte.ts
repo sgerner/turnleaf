@@ -1,5 +1,3 @@
-import { App } from '@capacitor/app';
-import { Capacitor } from '@capacitor/core';
 import { en, type MessageKey, type PartialMessages } from './en';
 
 export const LOCALE_PREFERENCE_KEY = 'uiLocale';
@@ -10,6 +8,11 @@ export type NonEnglishLocaleCode = Exclude<LocaleCode, 'en'>;
 export type LocalePreference = 'system' | LocaleCode;
 export type MessageParams = Record<string, string | number>;
 export type LocaleLoader = () => Promise<PartialMessages>;
+
+export interface MessageDescriptor {
+  readonly key: MessageKey;
+  readonly params?: MessageParams | undefined;
+}
 
 export interface LocaleOption {
   code: LocaleCode;
@@ -50,19 +53,34 @@ export function isLocaleCode(value: string): value is LocaleCode {
   return value === 'en' || isNonEnglishLocaleCode(value);
 }
 
+export function isMessageKey(value: unknown): value is MessageKey {
+  return typeof value === 'string' && Object.hasOwn(en, value);
+}
+
+export function hasMessageDescriptor(
+  value: unknown,
+): value is { readonly descriptor: MessageDescriptor } {
+  if (!value || typeof value !== 'object' || !('descriptor' in value)) return false;
+  const candidate = (value as { descriptor?: unknown }).descriptor;
+  if (!candidate || typeof candidate !== 'object') return false;
+  return isMessageKey((candidate as { key?: unknown }).key);
+}
+
 export function normalizeLocalePreference(value: string | null | undefined): LocalePreference {
   if (!value || value === 'system') return 'system';
   return isLocaleCode(value) ? value : 'system';
 }
 
-function readNavigatorLanguages(): readonly string[] {
-  if (typeof navigator === 'undefined') return [];
-  if (navigator.languages?.length) return [...navigator.languages];
-  return navigator.language ? [navigator.language] : [];
-}
-
 export function resolveSystemLocale(languages?: readonly string[] | null): LocaleCode {
-  const candidates = languages ?? readNavigatorLanguages();
+  const candidates =
+    languages ??
+    (typeof navigator !== 'undefined'
+      ? navigator.languages?.length
+        ? navigator.languages
+        : navigator.language
+          ? [navigator.language]
+          : []
+      : []);
 
   for (const raw of candidates) {
     const tag = raw.trim().toLowerCase().replaceAll('_', '-');
@@ -97,57 +115,10 @@ export function resolveLocale(
   return preference === 'system' ? resolveSystemLocale(languages) : preference;
 }
 
-function getBootLocaleStorage(): Storage | null {
-  if (typeof window === 'undefined') return null;
-  try {
-    return window.localStorage ?? null;
-  } catch {
-    return null;
-  }
-}
-
-export function readBootLocaleCache(): LocalePreference | null {
-  try {
-    const storage = getBootLocaleStorage();
-    if (!storage) return null;
-    const raw = storage.getItem(BOOT_LOCALE_STORAGE_KEY);
-    if (!raw) return null;
-    if (raw === 'system' || isLocaleCode(raw)) return raw;
-    return null;
-  } catch {
-    return null;
-  }
-}
-
-export function writeBootLocaleCache(preference: string | null | undefined): void {
-  try {
-    const storage = getBootLocaleStorage();
-    if (!storage) return;
-    storage.setItem(BOOT_LOCALE_STORAGE_KEY, normalizeLocalePreference(preference));
-  } catch {
-    // Boot cache is an optional startup optimization and must not block persistence.
-  }
-}
-
-export function clearBootLocaleCache(): void {
-  try {
-    const storage = getBootLocaleStorage();
-    if (!storage) return;
-    storage.removeItem(BOOT_LOCALE_STORAGE_KEY);
-  } catch {
-    // Ignore storage cleanup failures in restricted environments.
-  }
-}
-
-export function mirrorBootLocalePreferences(preferences: ReadonlyMap<string, string>): void {
-  if (!preferences.has(LOCALE_PREFERENCE_KEY)) return;
-  writeBootLocaleCache(preferences.get(LOCALE_PREFERENCE_KEY));
-}
-
 export function formatMessage(template: string, params?: MessageParams): string {
   if (!params) return template;
   return template.replace(/\{(\w+)\}/g, (match, name: string) => {
-    const value = Object.hasOwn(params, name) ? params[name] : undefined;
+    const value = params[name];
     return value === undefined ? match : String(value);
   });
 }
@@ -158,13 +129,8 @@ export function translate(
   params?: MessageParams,
   overrides?: Partial<Record<LocaleCode, PartialMessages>>,
 ): string {
-  const table =
-    overrides && Object.hasOwn(overrides, locale)
-      ? overrides[locale]
-      : Object.hasOwn(LOCALE_MESSAGES, locale)
-        ? LOCALE_MESSAGES[locale]
-        : undefined;
-  const template = table && Object.hasOwn(table, key) ? (table[key] ?? en[key]) : en[key];
+  const table = overrides?.[locale] ?? LOCALE_MESSAGES[locale];
+  const template = table?.[key] ?? en[key];
   return formatMessage(template, params);
 }
 
@@ -174,17 +140,11 @@ export async function loadLocale(
 ): Promise<boolean> {
   if (locale === 'en') return true;
   if (!isNonEnglishLocaleCode(locale)) return false;
-  if (
-    loaders === LOCALE_LOADERS &&
-    Object.hasOwn(LOCALE_MESSAGES, locale) &&
-    LOCALE_MESSAGES[locale]
-  ) {
-    return true;
-  }
+  if (loaders === LOCALE_LOADERS && LOCALE_MESSAGES[locale]) return true;
 
   let pending = inflightLocaleLoads[locale];
   if (!pending) {
-    const load = Object.hasOwn(loaders, locale) ? loaders[locale] : undefined;
+    const load = loaders[locale];
     if (!load) return false;
     pending = load()
       .then((messages) => {
@@ -203,41 +163,45 @@ export async function loadLocale(
   return true;
 }
 
+export function readBootLocaleCache(): LocalePreference | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const raw = window.localStorage.getItem(BOOT_LOCALE_STORAGE_KEY);
+    if (!raw) return null;
+    return raw === 'system' || isLocaleCode(raw) ? raw : null;
+  } catch {
+    return null;
+  }
+}
+
+export function writeBootLocaleCache(preference: string | null | undefined): void {
+  if (typeof window === 'undefined') return;
+  const normalized = normalizeLocalePreference(preference);
+  try {
+    window.localStorage.setItem(BOOT_LOCALE_STORAGE_KEY, normalized);
+  } catch {
+    // Boot cache is an optional startup optimization and must not block persistence.
+  }
+}
+
+export function clearBootLocaleCache(): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.removeItem(BOOT_LOCALE_STORAGE_KEY);
+  } catch {
+    // Ignore storage cleanup failures in restricted environments.
+  }
+}
+
 let localePreference = $state<LocalePreference>('system');
 let activeLocale = $state<LocaleCode>('en');
 let localeSwitchSequence = 0;
+let localeSwitchPending = false;
 
 export function syncDocumentLang(locale: LocaleCode = activeLocale): void {
   if (typeof document !== 'undefined') {
     document.documentElement.lang = locale;
   }
-}
-
-export async function refreshSystemLocale(
-  loader: (locale: LocaleCode) => Promise<boolean> = loadLocale,
-): Promise<LocaleCode> {
-  if (localePreference !== 'system') {
-    return activeLocale;
-  }
-
-  const requestedLocale = resolveLocale('system');
-  const requestId = ++localeSwitchSequence;
-  let resolvedLocale: LocaleCode = 'en';
-  try {
-    if (await loader(requestedLocale)) {
-      resolvedLocale = requestedLocale;
-    }
-  } catch {
-    // Fall back to statically bundled English when a system locale chunk fails.
-  }
-
-  if (requestId !== localeSwitchSequence || localePreference !== 'system') {
-    return activeLocale;
-  }
-
-  activeLocale = resolvedLocale;
-  syncDocumentLang(resolvedLocale);
-  return resolvedLocale;
 }
 
 export function getLocalePreference(): LocalePreference {
@@ -255,6 +219,7 @@ export async function setLocalePreference(
   const normalized = normalizeLocalePreference(next);
   const requestedLocale = resolveLocale(normalized);
   const requestId = ++localeSwitchSequence;
+  localeSwitchPending = true;
 
   let loaded: boolean;
   try {
@@ -263,15 +228,26 @@ export async function setLocalePreference(
     loaded = false;
   }
 
-  if (!loaded || requestId !== localeSwitchSequence) {
-    return false;
-  }
+  if (requestId !== localeSwitchSequence) return false;
+  localeSwitchPending = false;
+  if (!loaded) return false;
 
   localePreference = normalized;
   activeLocale = requestedLocale;
   writeBootLocaleCache(normalized);
   syncDocumentLang(requestedLocale);
   return true;
+}
+
+export async function refreshSystemLocale(): Promise<void> {
+  if (localePreference !== 'system' || localeSwitchPending) return;
+  const requestId = ++localeSwitchSequence;
+  const requestedLocale = resolveSystemLocale();
+  if (requestedLocale === activeLocale) return;
+  const loaded = await loadLocale(requestedLocale).catch(() => false);
+  if (!loaded || requestId !== localeSwitchSequence) return;
+  activeLocale = requestedLocale;
+  syncDocumentLang(requestedLocale);
 }
 
 export async function initLocale(
@@ -281,6 +257,7 @@ export async function initLocale(
   const normalized = normalizeLocalePreference(savedPreference);
   const requestedLocale = resolveLocale(normalized);
   const requestId = ++localeSwitchSequence;
+  localeSwitchPending = false;
 
   let nextPreference: LocalePreference = 'en';
   let resolvedLocale: LocaleCode = 'en';
@@ -337,41 +314,12 @@ export async function bootstrapBootLocale(
   return resolvedLocale;
 }
 
-export const applyCachedBootLocale = bootstrapBootLocale;
-
 export function t(key: MessageKey, params?: MessageParams): string {
   return translate(activeLocale, key, params);
 }
 
-let nativeAppResumeBound = false;
-
-export async function bindNativeAppResumeLocaleListener(): Promise<void> {
-  if (nativeAppResumeBound || typeof window === 'undefined') return;
-  try {
-    if (!Capacitor.isNativePlatform?.()) return;
-    nativeAppResumeBound = true;
-    await App.addListener('appStateChange', ({ isActive }) => {
-      if (isActive) void refreshSystemLocale();
-    });
-  } catch {
-    nativeAppResumeBound = false;
-  }
-}
-
-if (typeof window !== 'undefined') {
-  if (typeof window.addEventListener === 'function') {
-    const onSystemLocaleSignal = () => {
-      void refreshSystemLocale();
-    };
-    window.addEventListener('languagechange', onSystemLocaleSignal);
-    window.addEventListener('focus', onSystemLocaleSignal);
-  }
-  if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
-    document.addEventListener('visibilitychange', () => {
-      if (document.visibilityState === 'visible') void refreshSystemLocale();
-    });
-  }
-  void bindNativeAppResumeLocaleListener();
+export function translateDescriptor(descriptor: MessageDescriptor): string {
+  return t(descriptor.key, descriptor.params);
 }
 
 export type { MessageKey, Messages, PartialMessages } from './en';

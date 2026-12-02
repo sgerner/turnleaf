@@ -11,12 +11,6 @@ import {
 import { toKavitaPageNumber } from '../sync/conflict';
 import { normalizeKavitaUtcTimestamp } from '../kavita/normalization';
 import type { KavitaProgress } from '../kavita/types';
-import { formatSyncError } from '../i18n/errors';
-import {
-  clearBootLocaleCache,
-  mirrorBootLocalePreferences,
-  setLocalePreference,
-} from '../i18n/index.svelte';
 import {
   hasNonEmptyReaderPreferenceValue,
   mergeReaderPreferenceValue,
@@ -582,14 +576,17 @@ async function runNativeWriteStatement(statement: string, values: unknown[] = []
 }
 
 const SQLITE_DB_NAME = 'turnleaf';
+const SQLITE_DB_FILENAME = 'turnleafSQLite.db';
+const SQLITE_SIDECAR_SUFFIXES = ['-wal', '-shm', '-journal'] as const;
 const WAL_TEARDOWN_MAX_ATTEMPTS = 3;
 const WAL_TEARDOWN_RETRY_BASE_MS = 25;
 const WAL_TEARDOWN_RETRY_BUSY_TIMEOUT_MS = 100;
-const IOS_SQLITE_SIDECAR_FILES = [
-  'turnleafSQLite.db-wal',
-  'turnleafSQLite.db-shm',
-  'turnleafSQLite.db-journal',
-] as const;
+const IOS_SQLITE_SIDECAR_FILES = SQLITE_SIDECAR_SUFFIXES.map(
+  (suffix) => `${SQLITE_DB_FILENAME}${suffix}`,
+).concat(`backup-${SQLITE_DB_FILENAME}`);
+let walResetRefused = false;
+let corruptResetPending = false;
+let pendingCleanupDbUrl: string | null = null;
 
 function isIosNativePlatform(): boolean {
   return (
@@ -605,12 +602,35 @@ function isMissingFilesystemEntryError(error: unknown): boolean {
   return /does not exist|no such file|not found|enoent/i.test(message);
 }
 
-function isCorruptOrClosedSqliteError(error: unknown): boolean {
+function errorCodeOf(error: unknown): string {
   const code = (error as { code?: unknown } | null)?.code;
+  return typeof code === 'string' ? code : '';
+}
+
+function errorMessageOf(error: unknown): string {
+  return error instanceof Error ? error.message : String(error ?? '');
+}
+
+function isLockedSqliteError(error: unknown): boolean {
+  const code = errorCodeOf(error);
+  if (code === 'SQLITE_BUSY' || code === 'SQLITE_LOCKED') return true;
+  return /database is locked|table is locked|SQLITE_BUSY|SQLITE_LOCKED|checkpoint busy/i.test(
+    errorMessageOf(error),
+  );
+}
+
+function isClosedSqliteError(error: unknown): boolean {
+  return /not opened|is not open|database is closed|already closed/i.test(errorMessageOf(error));
+}
+
+function isCorruptSqliteError(error: unknown): boolean {
+  if (isLockedSqliteError(error) || isClosedSqliteError(error)) return false;
+  const code = errorCodeOf(error);
   if (code === 'SQLITE_CORRUPT' || code === 'SQLITE_NOTADB') return true;
-  const message = error instanceof Error ? error.message : String(error ?? '');
-  return /malformed|not a database|SQLITE_CORRUPT|SQLITE_NOTADB|not opened|is not open|closed/i.test(
-    message,
+  const errcode = (error as { errcode?: unknown } | null)?.errcode;
+  if (errcode === 11 || errcode === 26) return true;
+  return /malformed|not a database|SQLITE_CORRUPT|SQLITE_NOTADB|corrupt|Cannot open the DB|open_v2 failed|Database unknown/i.test(
+    errorMessageOf(error),
   );
 }
 
@@ -619,18 +639,6 @@ function isMissingSqliteConnectionError(error: unknown): boolean {
   return /No available connection|Connection to .+ not available|Connection .+ does not exist/i.test(
     message,
   );
-}
-
-async function closeSqliteConnectionRegistryQuietly(
-  sqlite: Partial<Pick<SQLiteConnection, 'closeConnection'>>,
-): Promise<void> {
-  try {
-    if (typeof sqlite.closeConnection === 'function') {
-      await sqlite.closeConnection(SQLITE_DB_NAME, false);
-    }
-  } catch {
-    // Best effort only; connection entry may already be absent in native dbDict.
-  }
 }
 
 async function closeDatabaseHandleQuietly(
@@ -671,17 +679,20 @@ async function closeDatabaseHandleVerified(db: SQLiteDBConnection): Promise<void
 }
 
 async function closeSqliteConnectionRegistryVerified(
-  sqlite: Pick<SQLiteConnection, 'closeConnection'>,
+  sqlite: Pick<SQLiteConnection, 'closeConnection' | 'isConnection'>,
 ): Promise<void> {
   try {
     await sqlite.closeConnection(SQLITE_DB_NAME, false);
   } catch (error) {
     if (!isMissingSqliteConnectionError(error)) throw error;
   }
+  if ((await sqlite.isConnection(SQLITE_DB_NAME, false)).result) {
+    throw new Error('Native SQLite connection remained registered after closeConnection().');
+  }
 }
 
 async function retryPendingStartupCleanupHandles(
-  sqlite: Pick<SQLiteConnection, 'closeConnection'>,
+  sqlite: Pick<SQLiteConnection, 'closeConnection' | 'isConnection'>,
   openGeneration: number,
 ): Promise<void> {
   if (pendingStartupCleanupHandles.size === 0) return;
@@ -715,23 +726,25 @@ async function deleteIosSqliteSidecars(): Promise<void> {
   }
 }
 
-async function teardownOpenWalConnection(db: SQLiteDBConnection): Promise<void> {
+async function teardownOpenWalConnection(
+  db: SQLiteDBConnection,
+): Promise<'verified' | 'corrupt' | 'closed'> {
   let refusalError: unknown = null;
   let loweredBusyTimeout = false;
+  let status: 'verified' | 'corrupt' | 'closed' = 'verified';
   for (let attempt = 0; attempt < WAL_TEARDOWN_MAX_ATTEMPTS; attempt += 1) {
     if (attempt > 0) {
       await new Promise((resolve) => setTimeout(resolve, WAL_TEARDOWN_RETRY_BASE_MS * attempt));
     }
     try {
-      if (attempt === 1) {
-        await db.query(`PRAGMA busy_timeout = ${WAL_TEARDOWN_RETRY_BUSY_TIMEOUT_MS};`);
+      if (attempt === 0) {
         loweredBusyTimeout = true;
+        await db.query(`PRAGMA busy_timeout = ${WAL_TEARDOWN_RETRY_BUSY_TIMEOUT_MS};`);
       }
       const checkpoint = await db.query('PRAGMA wal_checkpoint(TRUNCATE);');
       const checkpointRow = checkpoint.values?.[0];
       if (!checkpointRow) {
-        // Android's Database.selectSQL returns [] when _db is already null/closed.
-        refusalError = null;
+        status = 'closed';
         break;
       }
       const busy = Number(checkpointRow.busy ?? 1);
@@ -759,8 +772,12 @@ async function teardownOpenWalConnection(db: SQLiteDBConnection): Promise<void> 
       refusalError = null;
       break;
     } catch (error) {
-      if (isCorruptOrClosedSqliteError(error)) {
-        refusalError = null;
+      if (isClosedSqliteError(error)) {
+        status = 'closed';
+        break;
+      }
+      if (isCorruptSqliteError(error)) {
+        status = 'corrupt';
         break;
       }
       refusalError = error;
@@ -768,36 +785,163 @@ async function teardownOpenWalConnection(db: SQLiteDBConnection): Promise<void> 
   }
 
   if (refusalError !== null) {
+    walResetRefused = true;
     if (loweredBusyTimeout) {
-      try {
-        await db.query('PRAGMA busy_timeout = 5000;');
-      } catch {
-        // Best effort only; openNativeDatabase re-applies busy_timeout = 5000 on reopen.
-      }
+      await db.query('PRAGMA busy_timeout = 5000;').catch(() => undefined);
     }
     throw refusalError;
   }
 
-  // Do not unlink the database until the native handle confirms it is closed.
+  pendingStartupCleanupHandles.add(db);
   await closeDatabaseHandleVerified(db);
+  pendingStartupCleanupHandles.delete(db);
+  return status;
 }
 
-async function deleteNativeDatabaseFiles(
-  sqlite: Pick<SQLiteConnection, 'createConnection'> &
-    Partial<Pick<SQLiteConnection, 'closeConnection'>>,
-): Promise<void> {
-  try {
-    await CapacitorSQLite.deleteDatabase({ database: SQLITE_DB_NAME, readonly: false });
-  } catch (error) {
-    if (!isMissingSqliteConnectionError(error)) {
-      throw error;
+async function openProbeConnectionWithRetry(db: SQLiteDBConnection): Promise<void> {
+  for (let attempt = 0; attempt < WAL_TEARDOWN_MAX_ATTEMPTS; attempt += 1) {
+    if (attempt > 0) {
+      await new Promise((resolve) => setTimeout(resolve, WAL_TEARDOWN_RETRY_BASE_MS * attempt));
     }
-    await sqlite.createConnection(SQLITE_DB_NAME, false, 'no-encryption', 1, false);
-    await CapacitorSQLite.deleteDatabase({ database: SQLITE_DB_NAME, readonly: false });
-  } finally {
-    await closeSqliteConnectionRegistryQuietly(sqlite);
+    try {
+      await db.open();
+      return;
+    } catch (error) {
+      if (!isLockedSqliteError(error) || attempt + 1 >= WAL_TEARDOWN_MAX_ATTEMPTS) {
+        throw error;
+      }
+    }
   }
-  await deleteIosSqliteSidecars();
+}
+
+async function getOrCreateRawConnection(
+  sqlite: Pick<
+    SQLiteConnection,
+    'checkConnectionsConsistency' | 'isConnection' | 'retrieveConnection' | 'createConnection'
+  >,
+): Promise<SQLiteDBConnection> {
+  const consistency = await sqlite.checkConnectionsConsistency();
+  const existing = (await sqlite.isConnection(SQLITE_DB_NAME, false)).result;
+  if (consistency.result && existing) {
+    return sqlite.retrieveConnection(SQLITE_DB_NAME, false);
+  }
+  try {
+    return await sqlite.createConnection(SQLITE_DB_NAME, false, 'no-encryption', 1, false);
+  } catch (error) {
+    if (/already exists/i.test(errorMessageOf(error))) {
+      return sqlite.retrieveConnection(SQLITE_DB_NAME, false);
+    }
+    throw error;
+  }
+}
+
+async function readConnectionFileUrlQuietly(
+  db: Pick<SQLiteDBConnection, 'getUrl'> | null,
+): Promise<string | null> {
+  if (!db || typeof db.getUrl !== 'function') return null;
+  try {
+    const result = await db.getUrl();
+    const url = typeof result?.url === 'string' ? result.url.trim() : '';
+    return url.startsWith('file://') && url.length > 'file://'.length ? url : null;
+  } catch {
+    return null;
+  }
+}
+
+function buildSqliteCompanionUrls(dbUrl: string): string[] {
+  const slashIndex = dbUrl.lastIndexOf('/');
+  const fileName = dbUrl.slice(slashIndex + 1);
+  if (slashIndex < 'file://'.length || fileName !== SQLITE_DB_FILENAME) {
+    throw new Error('Native SQLite returned an unexpected database file URL.');
+  }
+  const parentUrl = dbUrl.slice(0, slashIndex);
+  return [
+    ...SQLITE_SIDECAR_SUFFIXES.map((suffix) => `${dbUrl}${suffix}`),
+    `${parentUrl}/backup-${fileName}`,
+    dbUrl,
+  ];
+}
+
+async function deleteFilesystemTarget(path: string, directory?: Directory): Promise<void> {
+  try {
+    if (directory === undefined) {
+      await Filesystem.deleteFile({ path });
+    } else {
+      await Filesystem.deleteFile({ path, directory });
+    }
+  } catch (error) {
+    if (!isMissingFilesystemEntryError(error)) throw error;
+  }
+}
+
+async function unlinkDatabaseAndSidecars(dbUrl: string | null): Promise<void> {
+  if (isIosNativePlatform()) {
+    const directory = Directory?.Documents ?? ('DOCUMENTS' as Directory);
+    for (const path of [...IOS_SQLITE_SIDECAR_FILES, SQLITE_DB_FILENAME]) {
+      await deleteFilesystemTarget(path, directory);
+    }
+    return;
+  }
+  if (!dbUrl) {
+    throw new Error('Could not resolve the native SQLite file URL for corrupt database cleanup.');
+  }
+  for (const path of buildSqliteCompanionUrls(dbUrl)) {
+    await deleteFilesystemTarget(path);
+  }
+}
+async function deleteNativeDatabaseFiles(
+  sqlite: Pick<
+    SQLiteConnection,
+    'checkConnectionsConsistency' | 'isConnection' | 'retrieveConnection' | 'createConnection'
+  > &
+    Pick<SQLiteConnection, 'closeConnection'>,
+  initialDbUrl: string | null,
+  forceDirectFileUnlink: boolean,
+): Promise<void> {
+  if (forceDirectFileUnlink) {
+    await closeSqliteConnectionRegistryVerified(sqlite);
+    await unlinkDatabaseAndSidecars(initialDbUrl);
+    return;
+  }
+
+  let dbUrl = initialDbUrl;
+  let registryClosed = false;
+  const closeRegistry = async (): Promise<void> => {
+    if (registryClosed) return;
+    await closeSqliteConnectionRegistryVerified(sqlite);
+    registryClosed = true;
+  };
+  try {
+    try {
+      await CapacitorSQLite.deleteDatabase({ database: SQLITE_DB_NAME, readonly: false });
+    } catch (error) {
+      if (isMissingSqliteConnectionError(error)) {
+        const rawConn = await getOrCreateRawConnection(sqlite);
+        dbUrl ??= await readConnectionFileUrlQuietly(rawConn);
+        try {
+          await CapacitorSQLite.deleteDatabase({ database: SQLITE_DB_NAME, readonly: false });
+        } catch (deleteError) {
+          if (!isCorruptSqliteError(deleteError)) throw deleteError;
+          corruptResetPending = true;
+          await closeRegistry();
+          await unlinkDatabaseAndSidecars(dbUrl);
+          return;
+        }
+      } else if (isCorruptSqliteError(error)) {
+        corruptResetPending = true;
+        await closeRegistry();
+        await unlinkDatabaseAndSidecars(dbUrl);
+        return;
+      } else {
+        throw error;
+      }
+    }
+
+    await closeRegistry();
+    await deleteIosSqliteSidecars();
+  } finally {
+    await closeRegistry();
+  }
 }
 
 function startOpeningDatabase(): Promise<SQLiteDBConnection | null> {
@@ -866,13 +1010,13 @@ async function openNativeDatabase(openGeneration: number): Promise<SQLiteDBConne
     if (openConnection && !connection) {
       const staleOpen = openConnection;
       try {
-        if ((await staleOpen.isDBOpen()).result) {
+        if (!corruptResetPending && (await staleOpen.isDBOpen()).result) {
           db = staleOpen;
           reuseOpenConnection = true;
           retiredConnections.delete(staleOpen);
         }
       } catch (error) {
-        if (!isMissingSqliteConnectionError(error)) throw error;
+        if (!isMissingSqliteConnectionError(error) && !isClosedSqliteError(error)) throw error;
       }
       if (resetting || openGeneration !== databaseResetGeneration) return null;
       if (!db) {
@@ -955,8 +1099,6 @@ export async function resetLocalDatabase(): Promise<void> {
     writeBrowserState(createBrowserState());
     clearServerLineageRemaps();
     clearBootThemeCache();
-    await setLocalePreference('system');
-    clearBootLocaleCache();
     return;
   }
 
@@ -982,25 +1124,90 @@ export async function resetLocalDatabase(): Promise<void> {
       pending = nativeTransactionQueue;
       await pending;
     }
+
     const sqlite = new SQLiteConnection(CapacitorSQLite);
     const handlesToClose = new Set(pendingStartupCleanupHandles);
     if (connection) handlesToClose.add(connection);
     if (openConnection) handlesToClose.add(openConnection);
+    let dbUrl = pendingCleanupDbUrl;
+    let verifiedOnDiskTeardown = false;
+    let forceDirectFileUnlink = corruptResetPending;
+
     connection = null;
     connectionGeneration = -1;
     opening = null;
     for (const db of handlesToClose) {
       openConnection = db;
       retiredConnections.add(db);
-      await teardownOpenWalConnection(db);
+      dbUrl ??= await readConnectionFileUrlQuietly(db);
+      if (dbUrl) pendingCleanupDbUrl = dbUrl;
+      // Leave the known handle reachable when a reader blocks the checkpoint.
+      const status = await teardownOpenWalConnection(db);
+      if (status === 'verified') verifiedOnDiskTeardown = true;
+      if (status === 'corrupt') {
+        corruptResetPending = true;
+        forceDirectFileUnlink = true;
+      }
       pendingStartupCleanupHandles.delete(db);
+      if (openConnection === db) openConnection = null;
     }
-    openConnection = null;
-    await deleteNativeDatabaseFiles(sqlite);
+    if (!verifiedOnDiskTeardown && !forceDirectFileUnlink) {
+      const hasIsDatabaseCheck = typeof CapacitorSQLite.isDatabase === 'function';
+      const dbExistsOnDisk = hasIsDatabaseCheck
+        ? Boolean((await CapacitorSQLite.isDatabase({ database: SQLITE_DB_NAME })).result)
+        : true;
+      if (dbExistsOnDisk || walResetRefused) {
+        const probeDb = await getOrCreateRawConnection(sqlite);
+        dbUrl ??= await readConnectionFileUrlQuietly(probeDb);
+        if (dbUrl) pendingCleanupDbUrl = dbUrl;
+        openConnection = probeDb;
+        try {
+          await openProbeConnectionWithRetry(probeDb);
+        } catch (error) {
+          const probeOpenCorrupt = isCorruptSqliteError(error);
+          if (isLockedSqliteError(error)) walResetRefused = true;
+          if (probeOpenCorrupt) {
+            corruptResetPending = true;
+            forceDirectFileUnlink = true;
+          }
+          await closeDatabaseHandleVerified(probeDb);
+          if (!probeOpenCorrupt) await closeSqliteConnectionRegistryVerified(sqlite);
+          if (openConnection === probeDb) openConnection = null;
+          if (!probeOpenCorrupt) throw error;
+        }
+
+        if (!forceDirectFileUnlink) {
+          let probeStatus: 'verified' | 'corrupt' | 'closed';
+          try {
+            probeStatus = await teardownOpenWalConnection(probeDb);
+          } catch (error) {
+            await closeDatabaseHandleVerified(probeDb);
+            await closeSqliteConnectionRegistryVerified(sqlite);
+            if (openConnection === probeDb) openConnection = null;
+            throw error;
+          }
+          if (openConnection === probeDb) openConnection = null;
+          if (probeStatus === 'verified') {
+            verifiedOnDiskTeardown = true;
+          } else if (probeStatus === 'corrupt') {
+            corruptResetPending = true;
+            forceDirectFileUnlink = true;
+          } else {
+            walResetRefused = true;
+            throw new Error(
+              'WAL checkpoint verification failed because probe connection closed unexpectedly.',
+            );
+          }
+        }
+      }
+    }
+
+    await deleteNativeDatabaseFiles(sqlite, dbUrl, forceDirectFileUnlink);
+    walResetRefused = false;
+    corruptResetPending = false;
+    pendingCleanupDbUrl = null;
     clearServerLineageRemaps();
     clearBootThemeCache();
-    await setLocalePreference('system');
-    clearBootLocaleCache();
   } catch (error) {
     throw new Error(`Could not reset local storage: ${String(error)}`, { cause: error });
   } finally {
@@ -2772,7 +2979,7 @@ function summarizeSyncRows(
   return {
     pendingCount: rows.length,
     failedCount: rows.filter((row) => Boolean(row.lastError)).length,
-    lastError: formatSyncError(firstFailed?.lastError) ?? null,
+    lastError: firstFailed?.lastError ?? null,
     lastUpdatedAt: rows[0]?.updatedAt ?? null,
   };
 }
@@ -3360,7 +3567,6 @@ function enqueuePreferenceFlushOnConnection(db: SQLiteDBConnection, generation: 
       }
       preferenceFlushedRevision = Math.max(preferenceFlushedRevision, batchMaxRevision);
       mirrorBootThemePreferences(batchValues);
-      mirrorBootLocalePreferences(batchValues);
       resolvePreferenceWaitersThrough(generation, preferenceFlushedRevision);
     } catch (error) {
       handlePreferenceBatchFailure(generation, snapshot, error);
@@ -3490,7 +3696,6 @@ export async function setPreferences(preferences: ReadonlyMap<string, string>): 
       theme: nextTheme,
       mode: nextMode,
     });
-    mirrorBootLocalePreferences(preferences);
     return;
   }
   const generation = databaseResetGeneration;

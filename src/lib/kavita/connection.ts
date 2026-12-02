@@ -8,8 +8,7 @@ import {
 import { recordDiagnostic } from '../diagnostics/log';
 import { isServerBookDownloadPath } from '../downloads/book-paths';
 import { clearCoverCache, clearDownloadedBooks } from '../downloads/native-download';
-import { en, type MessageKey } from '../i18n/en';
-import { LocalizedError } from '../i18n/errors';
+import { en } from '../i18n/en';
 import { t } from '../i18n/index.svelte';
 import { removeApiKey, saveApiKey } from '../native/credentials';
 import { KavitaClient, KavitaError } from './client';
@@ -915,7 +914,7 @@ export async function verifyKavitaConnection(
   baseUrl: string,
   key: string,
   signal?: AbortSignal,
-  noBookLibrariesMessage?: string,
+  noBookLibrariesMessage = t('onboarding.error.noBookLibraries'),
   beforeNativeRequest?: ((signal?: AbortSignal) => Promise<boolean> | boolean) | undefined,
 ): Promise<ConnectedServer> {
   let result: ConnectedServer;
@@ -923,12 +922,9 @@ export async function verifyKavitaConnection(
     result = await new KavitaClient(baseUrl, key, beforeNativeRequest).testConnection(signal);
   } catch (cause) {
     if (cause instanceof KavitaError && cause.status === 404) {
-      throw new KavitaError(
-        t('onboarding.error.apiNotFound404'),
-        'server',
-        404,
-        'api_not_found_404',
-      );
+      throw new KavitaError(t('onboarding.error.apiNotFound404'), 'server', 404, false, {
+        key: 'onboarding.error.apiNotFound404',
+      });
     }
     throw cause;
   }
@@ -939,12 +935,6 @@ export async function verifyKavitaConnection(
       endpoint: '/api/Library/libraries',
       detail: 'no-book-libraries',
     });
-    if (noBookLibrariesMessage === undefined) {
-      throw new LocalizedError('onboarding.error.noBookLibraries');
-    }
-    if (Object.hasOwn(en, noBookLibrariesMessage)) {
-      throw new LocalizedError(noBookLibrariesMessage as MessageKey);
-    }
     throw new Error(noBookLibrariesMessage);
   }
   return result;

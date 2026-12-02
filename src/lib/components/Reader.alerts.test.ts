@@ -38,6 +38,9 @@ const mocks = vi.hoisted(() => {
   const displayServerPercentageImpl = vi.fn<(pct: number) => Promise<void>>(() =>
     Promise.resolve(),
   );
+  const focusLinkReturnTargetImpl = vi.fn<
+    (target: ReaderLinkReturnTarget, canFocus?: () => boolean) => Promise<boolean>
+  >(() => Promise.resolve(true));
   const getPreferencesMock = vi.fn<(keys: string[]) => Promise<Map<string, string>>>(() =>
     Promise.resolve(new Map()),
   );
@@ -81,6 +84,8 @@ const mocks = vi.hoisted(() => {
     displayCfi = (cfi: string) => displayCfiImpl(cfi);
     displayServerLocation = (xpath: string) => displayServerLocationImpl(xpath);
     displayServerPercentage = (pct: number) => displayServerPercentageImpl(pct);
+    focusLinkReturnTarget = (target: ReaderLinkReturnTarget, canFocus?: () => boolean) =>
+      focusLinkReturnTargetImpl(target, canFocus);
     applyAppearance = vi.fn();
     updateHighlights = vi.fn();
     clearTextSelection = vi.fn();
@@ -118,6 +123,7 @@ const mocks = vi.hoisted(() => {
     displayCfiImpl,
     displayServerLocationImpl,
     displayServerPercentageImpl,
+    focusLinkReturnTargetImpl,
     getPreferencesMock,
     setPreferencesMock,
     tableOfContentsMock,
@@ -147,8 +153,6 @@ vi.mock('../database/database', async (importOriginal) => {
 });
 
 import Reader from './Reader.svelte';
-import { setLocalePreference } from '../i18n/index.svelte';
-import { KavitaError } from '../kavita/redirects';
 
 if (typeof Element.prototype.animate !== 'function') {
   Element.prototype.animate = function animateStub() {
@@ -207,6 +211,7 @@ describe('Reader alert modals and focus containment', () => {
     mocks.displayCfiImpl.mockReset().mockResolvedValue(true);
     mocks.displayServerLocationImpl.mockReset().mockResolvedValue(true);
     mocks.displayServerPercentageImpl.mockReset().mockResolvedValue(undefined);
+    mocks.focusLinkReturnTargetImpl.mockReset().mockResolvedValue(true);
     mocks.getPreferencesMock.mockReset().mockResolvedValue(new Map());
     mocks.setPreferencesMock.mockReset().mockResolvedValue(undefined);
     mocks.getVisiblePassagesMock.mockReset().mockReturnValue([]);
@@ -225,12 +230,11 @@ describe('Reader alert modals and focus containment', () => {
     });
   });
 
-  afterEach(async () => {
+  afterEach(() => {
     if (mounted) {
       unmount(mounted);
       mounted = null;
     }
-    await setLocalePreference('system');
     vi.useRealTimers();
   });
 
@@ -637,14 +641,22 @@ describe('Reader alert modals and focus containment', () => {
         pageCount: 2,
       },
       'link',
-      { cfi: 'epubcfi(/6/2!/4/2)', href: 'ch1.xhtml' },
+      {
+        cfi: 'epubcfi(/6/2!/4/2)',
+        href: 'ch1.xhtml',
+        linkId: 'fn-ref-1',
+        linkCfi: 'epubcfi(/6/2!/4/2/2/1:0)',
+        linkHref: 'ch2.xhtml#fn-1',
+      },
     );
     await settle();
 
     const returnLinkBtn = target.querySelector<HTMLButtonElement>(
-      '[aria-label="Return to the location before this link"]',
+      '[aria-label="Return to link origin"]',
     );
     expect(returnLinkBtn).not.toBeNull();
+    expect(returnLinkBtn!.textContent?.trim()).toBe('Return to link');
+    expect(returnLinkBtn!.getAttribute('aria-label')?.startsWith('Return to link')).toBe(true);
     mocks.displayCfiImpl.mockRejectedValueOnce(new Error('Link target gone'));
     returnLinkBtn!.focus();
     returnLinkBtn!.click();
@@ -653,9 +665,7 @@ describe('Reader alert modals and focus containment', () => {
     expect(target.querySelector('[role="alertdialog"]')?.textContent).toContain(
       'The location before this link is no longer available in the current EPUB.',
     );
-    expect(
-      target.querySelector('[aria-label="Return to the location before this link"]'),
-    ).toBeNull();
+    expect(target.querySelector('[aria-label="Return to link origin"]')).toBeNull();
 
     backHandler?.();
     await settle();
@@ -663,10 +673,76 @@ describe('Reader alert modals and focus containment', () => {
     expect(target.querySelector('[role="alertdialog"]')).toBeNull();
     expect(onBack).not.toHaveBeenCalled();
     const remountedReturnLinkBtn = target.querySelector<HTMLButtonElement>(
-      '[aria-label="Return to the location before this link"]',
+      '[aria-label="Return to link origin"]',
     );
     expect(remountedReturnLinkBtn).not.toBeNull();
     expect(document.activeElement).toBe(remountedReturnLinkBtn);
+
+    // Successful Return to link restores focus via focusLinkReturnTarget or falls back to toolbar when missing
+    mocks.focusLinkReturnTargetImpl.mockResolvedValueOnce(false);
+    remountedReturnLinkBtn!.click();
+    await settle();
+
+    expect(mocks.focusLinkReturnTargetImpl).toHaveBeenCalledWith(
+      {
+        cfi: 'epubcfi(/6/2!/4/2)',
+        href: 'ch1.xhtml',
+        linkId: 'fn-ref-1',
+        linkCfi: 'epubcfi(/6/2!/4/2/2/1:0)',
+        linkHref: 'ch2.xhtml#fn-1',
+      },
+      expect.any(Function),
+    );
+    expect(target.querySelector('[aria-label="Return to link origin"]')).toBeNull();
+    expect(document.activeElement).toBe(target.querySelector('[aria-label="Back to library"]'));
+
+    // Deferred returnToLink suppresses focus side effects when a sync conflict modal opens before display resolves
+    const readerFrame = document.createElement('iframe');
+    readerFrame.tabIndex = -1;
+    target.querySelector('.reader-viewport')!.append(readerFrame);
+    const frameFocusSpy = vi.spyOn(readerFrame, 'focus');
+    let resolveDelayedDisplay!: () => void;
+    mocks.focusLinkReturnTargetImpl.mockImplementationOnce(async (_target, canFocus) => {
+      await new Promise<void>((resolve) => {
+        resolveDelayedDisplay = resolve;
+      });
+      if (canFocus && !canFocus()) return false;
+      readerFrame.focus();
+      return true;
+    });
+    mocks.getHandlers()?.onRelocated(
+      {
+        cfi: 'epubcfi(/6/4!/4/2)',
+        xpath: '/body/DocFragment[2]/body/p[1]',
+        href: 'ch2.xhtml',
+        percentage: 0.4,
+        spineIndex: 1,
+        pageIndex: 0,
+        pageCount: 2,
+      },
+      'link',
+      { cfi: 'epubcfi(/6/2!/4/2)', href: 'ch1.xhtml', linkHref: 'ch2.xhtml#fn-1' },
+    );
+    await settle();
+    target.querySelector<HTMLButtonElement>('[aria-label="Return to link origin"]')!.click();
+    await settle();
+
+    // Open sync conflict alertdialog before display inside focusLinkReturnTarget resolves
+    target.querySelector<HTMLButtonElement>('[aria-label="Sync latest reading position"]')!.click();
+    await settle();
+    const conflictStayBtn = Array.from(
+      target.querySelectorAll<HTMLButtonElement>('[role="alertdialog"] button'),
+    ).find((btn) => btn.textContent?.includes('Stay here'))!;
+    expect(document.activeElement).toBe(conflictStayBtn);
+
+    resolveDelayedDisplay();
+    await settle();
+    expect(frameFocusSpy).not.toHaveBeenCalled();
+    expect(document.activeElement).toBe(conflictStayBtn);
+    frameFocusSpy.mockRestore();
+    readerFrame.remove();
+    conflictStayBtn.click();
+    await settle();
 
     // Verify failed confirmSyncLocation skips showControls() when controls were hidden
     const syncBtn = target.querySelector<HTMLButtonElement>(
@@ -703,85 +779,6 @@ describe('Reader alert modals and focus containment', () => {
     expect(target.querySelector('[role="alertdialog"]')).toBeNull();
     expect(target.querySelector('.reader-overlay')).toBeNull();
     expect(document.activeElement).toBe(target.querySelector('.reader-top-reveal'));
-  });
-
-  it('exposes stable data-reader-* selectors and re-translates active Reader error dialogs when uiLocale changes', async () => {
-    await setLocalePreference('en');
-    const onRetryDownload = vi.fn(() =>
-      Promise.reject(
-        new KavitaError(
-          'Kavita could not be reached while offline.',
-          'network',
-          undefined,
-          'offline',
-        ),
-      ),
-    );
-
-    mounted = mount(Reader, {
-      target,
-      props: {
-        bookUrl: 'blob:test-book',
-        bookId: 'book-selectors',
-        title: 'Selector Book',
-        onBack: vi.fn(),
-        onRelocated: vi.fn(),
-        onSyncLatest: vi.fn(() => Promise.resolve(null)),
-        onRetryDownload,
-      },
-    });
-    await settle();
-
-    expect(target.querySelector('[data-reader-prev]')).not.toBeNull();
-    expect(target.querySelector('[data-reader-toggle-controls]')).not.toBeNull();
-    expect(target.querySelector('[data-reader-next]')).not.toBeNull();
-    expect(target.querySelector('[data-reader-progress]')).not.toBeNull();
-    expect(target.querySelector('[data-reader-top-reveal]')).not.toBeNull();
-
-    target.querySelector<HTMLButtonElement>('[data-reader-top-reveal]')!.click();
-    await settle();
-
-    expect(target.querySelector('[data-reader-back]')).not.toBeNull();
-    expect(target.querySelector('[data-reader-toc]')).not.toBeNull();
-    expect(target.querySelector('[data-reader-appearance]')).not.toBeNull();
-    expect(target.querySelector('[data-reader-bookmarks]')).not.toBeNull();
-    expect(target.querySelector('[data-reader-annotations]')).not.toBeNull();
-    expect(target.querySelector('[data-reader-search]')).not.toBeNull();
-    expect(target.querySelector('[data-reader-sync]')).not.toBeNull();
-
-    unmount(mounted);
-    mounted = null;
-    mocks.openImpl.mockRejectedValueOnce(new Error('corrupt epub'));
-    mounted = mount(Reader, {
-      target,
-      props: {
-        bookUrl: 'blob:corrupt-book',
-        bookId: 'book-corrupt-locale',
-        title: 'Corrupt Book',
-        onBack: vi.fn(),
-        onRelocated: vi.fn(),
-        onRetryDownload,
-      },
-    });
-    await settle();
-
-    const dialog = target.querySelector<HTMLElement>('[role="alertdialog"]');
-    expect(dialog?.textContent).toContain(
-      'This EPUB could not be opened. The download may be incomplete or corrupted.',
-    );
-
-    await setLocalePreference('ja');
-    await settle();
-    expect(dialog?.textContent).toContain('この EPUB を開けませんでした');
-
-    const retryBtn = dialog!.querySelector<HTMLButtonElement>('button')!;
-    retryBtn.click();
-    await settle();
-
-    expect(dialog?.textContent).toContain('オフラインのため Kavita に接続できませんでした。');
-    await setLocalePreference('en');
-    await settle();
-    expect(dialog?.textContent).toContain('Kavita could not be reached while offline.');
   });
 
   it('closes the full-screen illustration viewer on Escape and Android Back, revokes blob URLs, restores focus, and keeps CFI unchanged', async () => {

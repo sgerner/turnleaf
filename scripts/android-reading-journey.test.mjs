@@ -1,10 +1,7 @@
-import { inflateRawSync } from 'node:zlib';
 import { JSDOM } from 'jsdom';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { openBookLabel } from '../src/lib/a11y/book-labels.ts';
-import { validateEpubArchive } from '../src/lib/downloads/epub-validation.ts';
-import { setLocalePreference } from '../src/lib/i18n/index.svelte.ts';
 import { createCdpClient } from './android-cdp.mjs';
+import { validateEpubArchive } from '../src/lib/downloads/epub-validation';
 import {
   attachNetworkMonitor,
   chapterIsolated,
@@ -14,10 +11,6 @@ import {
   isLaterChapterPosition,
   isSameChapterPosition,
   isOutboundWebViewRequest,
-  JOURNEY_BOOK_AUTHOR,
-  JOURNEY_BOOK_TITLE,
-  JOURNEY_CHAPTER_HEADINGS,
-  JOURNEY_LOCALE_PASSES,
   startFixture,
   styledChapter,
   turnUntilChapter,
@@ -28,8 +21,7 @@ import {
 
 const fixtures = [];
 
-afterEach(async () => {
-  await setLocalePreference('system');
+afterEach(() => {
   while (fixtures.length > 0) {
     fixtures.pop()?.close();
   }
@@ -53,8 +45,7 @@ function createJourneyWindow({
     runScripts: 'outside-only',
   });
   const { window } = dom;
-  const headingText = JOURNEY_CHAPTER_HEADINGS[chapter] ?? `Chapter ${chapter}`;
-  const heading = { textContent: headingText };
+  const heading = { textContent: `Chapter ${chapter}` };
   const lead = {};
   const metaCsp = { getAttribute: (name) => (name === 'content' ? csp : null) };
   const load = vi.fn().mockResolvedValue([]);
@@ -65,7 +56,7 @@ function createJourneyWindow({
   const contentDocument = {
     fonts,
     documentElement: {
-      outerHTML: `<html><head></head><body><h1>${headingText}</h1>${bodyHtml}</body></html>`,
+      outerHTML: `<html><head></head><body><h1>Chapter ${chapter}</h1>${bodyHtml}</body></html>`,
     },
     querySelector: (selector) => {
       if (selector === 'h1') return heading;
@@ -285,88 +276,6 @@ describe('Android reading journey fixture', () => {
     expect(fixture.foreignAuthHeaders).toBe(1);
   });
 
-  it('serves the valid UTF-8 multilingual EPUB, preserves UTF-8 metadata, and matches openBookLabel across en/hi/ja passes', async () => {
-    const fixture = await startFixture();
-    fixtures.push(fixture);
-
-    const headers = { 'x-api-key': 'turnleaf-ci-only', 'content-type': 'application/json' };
-    const seriesResponse = await fetch(
-      `http://127.0.0.1:${fixture.port}/api/Series/v2?libraryId=1&pageNumber=1&pageSize=100`,
-      { method: 'POST', headers, body: '{}' },
-    );
-    expect(seriesResponse.status).toBe(200);
-    const seriesList = await seriesResponse.json();
-    expect(seriesList[0]?.name).toBe(JOURNEY_BOOK_TITLE);
-
-    const detailResponse = await fetch(
-      `http://127.0.0.1:${fixture.port}/api/Series/series-detail?seriesId=1`,
-      { headers: { 'x-api-key': 'turnleaf-ci-only' } },
-    );
-    expect(detailResponse.status).toBe(200);
-    const detail = await detailResponse.json();
-    expect(detail.volumes[0]?.chapters[0]?.title).toBe(JOURNEY_BOOK_TITLE);
-    expect(detail.volumes[0]?.chapters[0]?.writers[0]?.name).toBe(JOURNEY_BOOK_AUTHOR);
-
-    const downloadResponse = await fetch(
-      `http://127.0.0.1:${fixture.port}/api/Download/chapter?chapterId=1`,
-      { headers: { 'x-api-key': 'turnleaf-ci-only' } },
-    );
-    expect(downloadResponse.status).toBe(200);
-    const epubBytes = new Uint8Array(await downloadResponse.arrayBuffer());
-    await expect(
-      validateEpubArchive(epubBytes.length, async (offset, length) =>
-        epubBytes.slice(offset, offset + length),
-      ),
-    ).resolves.toBeUndefined();
-
-    const view = new DataView(epubBytes.buffer, epubBytes.byteOffset, epubBytes.byteLength);
-    let offset = 0;
-    let chapter1 = '';
-    while (offset + 30 <= epubBytes.length && view.getUint32(offset, true) === 0x04034b50) {
-      const method = view.getUint16(offset + 8, true);
-      const compressedSize = view.getUint32(offset + 18, true);
-      const nameLength = view.getUint16(offset + 26, true);
-      const extraLength = view.getUint16(offset + 28, true);
-      const name = new TextDecoder().decode(epubBytes.slice(offset + 30, offset + 30 + nameLength));
-      const dataStart = offset + 30 + nameLength + extraLength;
-      if (name === 'OEBPS/text/chapter1.xhtml') {
-        const rawData = epubBytes.slice(dataStart, dataStart + compressedSize);
-        const inflated = method === 8 ? new Uint8Array(inflateRawSync(rawData)) : rawData;
-        chapter1 = new TextDecoder().decode(inflated);
-        break;
-      }
-      offset = dataStart + compressedSize;
-    }
-    expect(chapter1).toContain('अध्याय १');
-    expect(chapter1).toContain('ぎんこう');
-
-    await fetch(`http://127.0.0.1:${fixture.port}/api/Reader/progress`, {
-      method: 'POST',
-      headers,
-      body: JSON.stringify({ pageNum: 1, bookScrollId: '/body/div/p[1]' }),
-    });
-    expect(fixture.uploads).toHaveLength(1);
-    fixture.resetForLocalePass();
-    expect(fixture.uploads).toHaveLength(0);
-    expect(fixture.downloads).toBe(0);
-    expect(fixture.requestCount).toBe(0);
-
-    for (const pass of JOURNEY_LOCALE_PASSES) {
-      await setLocalePreference(pass.lang);
-      expect(
-        openBookLabel({
-          id: 'primary:1:1',
-          title: JOURNEY_BOOK_TITLE,
-          author: JOURNEY_BOOK_AUTHOR,
-          series: JOURNEY_BOOK_TITLE,
-          downloadPath: 'books/primary-1-1.epub',
-          pages: 2,
-          pagesRead: 1,
-        }),
-      ).toBe(pass.expectedOpenLabel);
-    }
-  });
-
   it('builds a valid styled EPUB containing hostile subresource and escaped CSS vectors and records leaks', async () => {
     const fixture = await startFixture();
     fixtures.push(fixture);
@@ -518,13 +427,13 @@ describe('Android reading journey fixture', () => {
   it('turns across multiple pages in chapter 1 until chapter 2 is visible', async () => {
     let page = 0;
     const evaluate = vi.fn(async (expression) => {
-      if (expression.includes(JOURNEY_CHAPTER_HEADINGS[2])) {
+      if (expression.includes("textContent === 'Chapter 2'")) {
         return page >= 2;
       }
-      if (expression.includes('[data-reader-progress]')) {
+      if (expression.includes('.reader-progress')) {
         return page * 25;
       }
-      if (expression.includes('[data-reader-next]')) {
+      if (expression.includes('Next page')) {
         page += 1;
         return true;
       }

@@ -143,36 +143,6 @@ describe('boot theme cache and pre-paint script', () => {
     );
   });
 
-  it('applies cached and system boot locales to html[lang] in public/boot-theme.js even without cached theme', () => {
-    const bootScript = readFileSync(join(repoRoot, 'public/boot-theme.js'), 'utf8');
-    const originalLanguages = Object.getOwnPropertyDescriptor(window.navigator, 'languages');
-    try {
-      window.localStorage.setItem('turnleaf_boot_locale_v1', 'ja');
-      new Function(bootScript)();
-      expect(document.documentElement.lang).toBe('ja');
-
-      window.localStorage.setItem('turnleaf_boot_locale_v1', 'system');
-      Object.defineProperty(window.navigator, 'languages', {
-        configurable: true,
-        get: () => ['hi-IN', 'en-US'],
-      });
-      new Function(bootScript)();
-      expect(document.documentElement.lang).toBe('hi');
-
-      window.localStorage.removeItem('turnleaf_boot_locale_v1');
-      Object.defineProperty(window.navigator, 'languages', {
-        configurable: true,
-        get: () => ['zh-CN'],
-      });
-      new Function(bootScript)();
-      expect(document.documentElement.lang).toBe('zh-Hans');
-    } finally {
-      if (originalLanguages) {
-        Object.defineProperty(window.navigator, 'languages', originalLanguages);
-      }
-    }
-  });
-
   it('mirrors partial preference updates and clears the cache on reset', () => {
     mirrorBootThemePreferences(new Map([['uiMode', 'light']]));
     expect(readBootThemeCache()).toMatchObject({

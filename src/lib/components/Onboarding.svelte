@@ -1,9 +1,11 @@
 <script lang="ts">
+  import LanguageSelect from './LanguageSelect.svelte';
   import { Capacitor } from '@capacitor/core';
   import { Network } from '@capacitor/network';
   import { onMount, tick } from 'svelte';
   import { fade, fly } from 'svelte/transition';
   import { focusFirstElement, restoreFocus } from '../a11y/modal-focus';
+  import * as database from '../database/database';
   import {
     getBooks,
     getPreferences,
@@ -13,8 +15,17 @@
   } from '../database/database';
   import { getDiagnosticCount, recordDiagnostic, subscribeDiagnostics } from '../diagnostics/log';
   import { isServerBookDownloadPath, listDownloadedEpubs } from '../downloads/native-download';
-  import { formatTurnleafError, LocalizedError } from '../i18n/errors';
-  import { t } from '../i18n/index.svelte';
+  import {
+    getLocalePreference,
+    hasMessageDescriptor,
+    isMessageKey,
+    LOCALE_PREFERENCE_KEY,
+    normalizeLocalePreference,
+    setLocalePreference,
+    t,
+    translateDescriptor,
+    type MessageKey,
+  } from '../i18n/index.svelte';
   import { KavitaError } from '../kavita/client';
   import {
     classifyConnectionError,
@@ -47,8 +58,24 @@
   import { extractPastedOpdsUrl, normalizeServerUrl, ServerUrlError } from '../kavita/url';
   import { handleOnboardingBack, type RegisterBackHandler } from '../native/back-button';
   import DiagnosticsPanel from './DiagnosticsPanel.svelte';
-  import LanguageSelect from './LanguageSelect.svelte';
   import TurnleafLogo from './TurnleafLogo.svelte';
+
+  class OnboardingMessageError extends Error {
+    readonly key: MessageKey;
+
+    constructor(key: MessageKey, options?: ErrorOptions) {
+      super(key, options);
+      this.name = 'OnboardingMessageError';
+      this.key = key;
+    }
+  }
+
+  class CredentialSaveError extends Error {
+    constructor(cause: unknown) {
+      super('Credential save failed', { cause });
+      this.name = 'CredentialSaveError';
+    }
+  }
 
   let {
     savedServer = null,
@@ -78,22 +105,69 @@
   let changeAddressButton = $state<HTMLButtonElement | null>(null);
   let serverUrl = $state('');
   let changeServerAddress = $state(false);
-  let customDisplayName = $state('');
-  let displayNameEdited = $state(false);
-  const displayName = $derived(
-    displayNameEdited ? customDisplayName : t('onboarding.defaultLibraryName'),
-  );
+  let customDisplayName = $state<string | null>(null);
+  let displayName = $derived(customDisplayName ?? t('onboarding.defaultLibraryName'));
   let apiKey = $state('');
   let allowHttp = $state(false);
   let busy = $state(false);
   let errorCause = $state<unknown>(null);
-  const error = $derived(
-    errorCause !== null ? formatTurnleafError(errorCause, 'onboarding.error.setupFailed') : '',
-  );
+  let error = $derived(errorCause ? formatOnboardingError(errorCause) : '');
   let invalidField = $state<InvalidConnectionField>(null);
   let showKey = $state(false);
   let diagnosticCount = $state(getDiagnosticCount());
   let diagnosticsShown = $state(getDiagnosticCount() > 0);
+
+  function formatOnboardingError(cause: unknown): string {
+    if (cause instanceof OnboardingMessageError) {
+      return t(cause.key);
+    }
+    if (cause instanceof CredentialSaveError) {
+      return t('onboarding.error.credentialSaveFailed');
+    }
+    if (hasMessageDescriptor(cause)) {
+      return translateDescriptor(cause.descriptor);
+    }
+    if (cause instanceof Error && isMessageKey(cause.message)) {
+      return t(cause.message);
+    }
+    if (cause instanceof ServerUrlError) {
+      return t('onboarding.error.invalidServerUrl');
+    }
+    if (cause instanceof KavitaError) {
+      switch (cause.kind) {
+        case 'authentication':
+          return t('kavita.error.authRejected');
+        case 'network':
+          return cause.transportDenied
+            ? t('library.msg.offlineConnectToLoad')
+            : t('kavita.error.network');
+        case 'server':
+          return cause.status !== undefined
+            ? t('kavita.error.serverStatus', { status: cause.status })
+            : t('kavita.error.server');
+        case 'invalid-response':
+          return t('kavita.error.invalidResponse');
+      }
+    }
+    return t('onboarding.error.setupFailed');
+  }
+
+  let localeSwitchSequence = 0;
+
+  async function updateLocale(event: Event): Promise<void> {
+    const select = event.currentTarget as HTMLSelectElement;
+    const requestId = ++localeSwitchSequence;
+    const next = normalizeLocalePreference(select.value);
+    const applied = await setLocalePreference(next);
+    if (requestId !== localeSwitchSequence || !select.isConnected) return;
+    if (!applied) {
+      select.value = getLocalePreference();
+      return;
+    }
+    if ('setPreference' in database && typeof database.setPreference === 'function') {
+      await database.setPreference(LOCALE_PREFERENCE_KEY, next).catch(() => {});
+    }
+  }
 
   $effect(() =>
     subscribeDiagnostics((count) => {
@@ -204,7 +278,7 @@
           endpoint: 'local/setup',
           detail: 'insecure-http-blocked',
         });
-        throw new LocalizedError('onboarding.error.acceptHttp');
+        throw new OnboardingMessageError('onboarding.error.acceptHttp');
       }
       const key = apiKey.trim() || normalized.apiKey || '';
       if (!key) {
@@ -214,15 +288,13 @@
           endpoint: 'local/setup',
           detail: 'missing-auth-key',
         });
-        throw new LocalizedError('onboarding.error.missingAuthKey');
+        throw new OnboardingMessageError('onboarding.error.missingAuthKey');
       }
 
       if (!(await ensureOnboardingTransport())) {
         throw new KavitaError(
-          t('library.msg.offlineConnectToLoad'),
+          { key: 'library.msg.offlineConnectToLoad' },
           'network',
-          undefined,
-          'offline_connect_to_load',
           undefined,
           true,
         );
@@ -232,7 +304,7 @@
         normalized.baseUrl,
         key,
         undefined,
-        undefined,
+        'onboarding.error.noBookLibraries',
         ensureOnboardingTransport,
       );
       const nextAccountIdentity = await probeKavitaAccountIdentity(
@@ -352,23 +424,31 @@
           nextAccountIdentity,
         });
 
-        const rotation = await rotateServerConnection(
-          savedServer,
-          normalized.baseUrl,
-          key,
-          result.version,
-          {
-            saveFailed: t('onboarding.error.reconnectSaveFailed'),
-            cleanupFailed: t('onboarding.error.reconnectCleanupFailed'),
-          },
-          previousStaleCredentialRefs,
-          {
-            rotateIdentity: continuity.rotateIdentity,
-            identitySaveOptions: continuity.buildSaveOptions,
-            previousCleanupJournal: loadedCleanupJournal,
-            trackedPaths,
-          },
-        );
+        let rotation: Awaited<ReturnType<typeof rotateServerConnection>>;
+        try {
+          rotation = await rotateServerConnection(
+            savedServer,
+            normalized.baseUrl,
+            key,
+            result.version,
+            {
+              saveFailed: 'onboarding.error.reconnectSaveFailed',
+              cleanupFailed: 'onboarding.error.reconnectCleanupFailed',
+            },
+            previousStaleCredentialRefs,
+            {
+              rotateIdentity: continuity.rotateIdentity,
+              identitySaveOptions: continuity.buildSaveOptions,
+              previousCleanupJournal: loadedCleanupJournal,
+              trackedPaths,
+            },
+          );
+        } catch (saveErr) {
+          if (saveErr instanceof Error && isMessageKey(saveErr.message)) {
+            throw new OnboardingMessageError(saveErr.message, { cause: saveErr });
+          }
+          throw new CredentialSaveError(saveErr);
+        }
         let nextJournal = rotation.pendingCleanupJournal;
         let nextWarning = rotation.cleanupWarning;
         if (hasPendingCleanupWork(nextJournal)) {
@@ -433,25 +513,33 @@
       const staleCandidates = [
         ...new Set([...previousStaleCredentialRefs, ...previousCleanupJournal.credentialRefs]),
       ].filter((ref) => Boolean(ref) && ref !== credentialRef);
-      const postJournal = await saveConnection(
-        server,
-        key,
-        {
-          saveFailed: t('onboarding.error.setupSaveFailed'),
-          cleanupFailed: t('onboarding.error.setupCleanupFailed'),
-        },
-        {
-          ...(staleCandidates.length > 0 ? { staleCredentialRefs: staleCandidates } : {}),
-          serverIdentityBinding: initialBinding,
-          pendingIdentityGate: null,
-        },
-        {
-          previousCleanupJournal: {
-            credentialRefs: [],
-            rotatedNamespaces: previousCleanupJournal.rotatedNamespaces,
+      let postJournal: PendingCleanupJournal;
+      try {
+        postJournal = await saveConnection(
+          server,
+          key,
+          {
+            saveFailed: 'onboarding.error.setupSaveFailed',
+            cleanupFailed: 'onboarding.error.setupCleanupFailed',
           },
-        },
-      );
+          {
+            ...(staleCandidates.length > 0 ? { staleCredentialRefs: staleCandidates } : {}),
+            serverIdentityBinding: initialBinding,
+            pendingIdentityGate: null,
+          },
+          {
+            previousCleanupJournal: {
+              credentialRefs: [],
+              rotatedNamespaces: previousCleanupJournal.rotatedNamespaces,
+            },
+          },
+        );
+      } catch (saveErr) {
+        if (saveErr instanceof Error && isMessageKey(saveErr.message)) {
+          throw new OnboardingMessageError(saveErr.message, { cause: saveErr });
+        }
+        throw new CredentialSaveError(saveErr);
+      }
       let nextStaleRefs: string[] = [];
       let nextCleanupWarning: string | null = null;
       let nextJournal = postJournal;
@@ -540,7 +628,12 @@
   class="mx-auto flex min-h-full max-w-5xl flex-col px-4 pb-10 pt-[max(3rem,env(safe-area-inset-top))] sm:px-8 lg:grid lg:min-h-full lg:grid-cols-2 lg:items-center lg:gap-16 lg:py-16 xl:gap-24"
 >
   <header class="flex min-w-0 flex-col lg:pr-4" in:fly={{ y: 12, duration: 280 }}>
-    <TurnleafLogo size={80} />
+    <div class="flex flex-wrap items-start justify-between gap-4">
+      <TurnleafLogo size={80} />
+      <div class="max-w-full sm:w-52">
+        <LanguageSelect id="onboarding-language" onchange={(event) => void updateLocale(event)} />
+      </div>
+    </div>
     <h1
       class="mt-6 break-words font-serif text-[clamp(1.75rem,8vw,2.25rem)] leading-[1.08] tracking-tight text-surface-950-50 sm:text-5xl lg:mt-10 lg:text-6xl"
     >
@@ -569,10 +662,6 @@
     class="mt-10 flex min-w-0 flex-col gap-5 lg:mt-0"
     in:fly={{ y: 12, duration: 280, delay: 80 }}
   >
-    <div class="card preset-tonal-surface p-4">
-      <LanguageSelect id="onboarding-language" disabled={busy} />
-    </div>
-
     <form
       bind:this={formElement}
       class="card preset-filled-surface-50-950 space-y-5 p-4 shadow-2xl sm:p-8"
@@ -623,7 +712,7 @@
       {#if savedServer}
         <button
           bind:this={changeAddressButton}
-          class="btn btn-sm btn-multiline preset-tonal-surface min-h-11 self-start"
+          class="btn btn-sm btn-multiline preset-tonal-surface min-h-11 self-start text-left"
           type="button"
           disabled={busy}
           onclick={() => toggleChangeServerAddress()}
@@ -680,7 +769,6 @@
             autocomplete="off"
             value={displayName}
             oninput={(event) => {
-              displayNameEdited = true;
               customDisplayName = event.currentTarget.value;
             }}
           />
@@ -703,12 +791,12 @@
       {/if}
 
       <button
-        class="btn btn-lg btn-multiline min-h-11 preset-filled-primary-700-300 w-full"
+        class="btn btn-lg btn-multiline min-h-12 preset-filled-primary-700-300 w-full"
         type="submit"
         disabled={busy}
       >
         {#if busy}
-          <svg aria-hidden="true" viewBox="0 0 24 24" class="h-5 w-5 animate-spin">
+          <svg aria-hidden="true" viewBox="0 0 24 24" class="h-5 w-5 shrink-0 animate-spin">
             <path
               fill="currentColor"
               d="M12 4V2a10 10 0 0 0-7.07 17.07l1.42-1.42A8 8 0 1 1 12 4Z"
@@ -719,7 +807,7 @@
           <span>
             {savedServer ? t('onboarding.reconnectButton') : t('onboarding.connectButton')}
           </span>
-          <svg aria-hidden="true" viewBox="0 0 24 24" class="h-5 w-5">
+          <svg aria-hidden="true" viewBox="0 0 24 24" class="h-5 w-5 shrink-0">
             <path fill="currentColor" d="M10 6 8.59 7.41 13.17 12l-4.58 4.59L10 18l6-6z" />
           </svg>
         {/if}

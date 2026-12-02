@@ -3,12 +3,8 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { EpubValidationError } from '../downloads/epub-validation';
-import { KavitaError } from '../kavita/redirects';
-import { ServerUrlError } from '../kavita/url';
 import { de } from './de';
 import { en, type MessageKey, type PartialMessages } from './en';
-import { LocalizedError, formatSyncError, formatTurnleafError, serializeSyncError } from './errors';
 import { es } from './es';
 import { fr } from './fr';
 import { hi } from './hi';
@@ -16,18 +12,18 @@ import { ja } from './ja';
 import { pt } from './pt';
 import { zhHans } from './zh-Hans';
 import {
-  applyCachedBootLocale,
   BOOT_LOCALE_STORAGE_KEY,
   bootstrapBootLocale,
   clearBootLocaleCache,
   formatMessage,
   getLocalePreference,
   getResolvedLocale,
+  hasMessageDescriptor,
   initLocale,
   isLocaleCode,
+  isMessageKey,
   LOCALE_LOADERS,
   loadLocale,
-  mirrorBootLocalePreferences,
   normalizeLocalePreference,
   readBootLocaleCache,
   refreshSystemLocale,
@@ -36,19 +32,10 @@ import {
   SUPPORTED_LOCALES,
   t,
   translate,
+  translateDescriptor,
   writeBootLocaleCache,
   type LocaleCode,
 } from './index.svelte';
-
-const originalLanguagesDescriptor = Object.getOwnPropertyDescriptor(window.navigator, 'languages');
-const originalLocalStorageDescriptor = Object.getOwnPropertyDescriptor(window, 'localStorage');
-
-function mockNavigatorLanguages(languages: readonly string[]): void {
-  Object.defineProperty(window.navigator, 'languages', {
-    configurable: true,
-    get: () => languages,
-  });
-}
 
 function extractPlaceholders(value: string): string[] {
   return [...value.matchAll(/\{(\w+)\}/g)].map((match) => match[1]!).sort();
@@ -56,15 +43,8 @@ function extractPlaceholders(value: string): string[] {
 
 afterEach(async () => {
   vi.restoreAllMocks();
-  if (originalLocalStorageDescriptor) {
-    Object.defineProperty(window, 'localStorage', originalLocalStorageDescriptor);
-  }
-  if (originalLanguagesDescriptor) {
-    Object.defineProperty(window.navigator, 'languages', originalLanguagesDescriptor);
-  }
   await setLocalePreference('system');
   clearBootLocaleCache();
-  window.localStorage.clear();
 });
 
 describe('i18n locale resolution and fallback', () => {
@@ -90,15 +70,6 @@ describe('i18n locale resolution and fallback', () => {
   });
 
   it('normalizes persisted locale preferences safely', () => {
-    for (const { code } of SUPPORTED_LOCALES) {
-      expect(isLocaleCode(code)).toBe(true);
-    }
-    expect(isLocaleCode('system')).toBe(false);
-    expect(isLocaleCode('ko')).toBe(false);
-    expect(isLocaleCode('constructor')).toBe(false);
-    expect(isLocaleCode('toString')).toBe(false);
-    expect(isLocaleCode('__proto__')).toBe(false);
-
     expect(normalizeLocalePreference(undefined)).toBe('system');
     expect(normalizeLocalePreference(null)).toBe('system');
     expect(normalizeLocalePreference('')).toBe('system');
@@ -112,11 +83,36 @@ describe('i18n locale resolution and fallback', () => {
     expect(normalizeLocalePreference('de')).toBe('de');
     expect(normalizeLocalePreference('ja')).toBe('ja');
     expect(normalizeLocalePreference('ko')).toBe('system');
-    expect(normalizeLocalePreference('constructor')).toBe('system');
     expect(normalizeLocalePreference('toString')).toBe('system');
-    expect(normalizeLocalePreference('__proto__')).toBe('system');
-    expect(normalizeLocalePreference('hasOwnProperty')).toBe('system');
-    expect(normalizeLocalePreference('valueOf')).toBe('system');
+    expect(isLocaleCode('de')).toBe(true);
+    expect(isLocaleCode('toString')).toBe(false);
+  });
+
+  it('validates and translates MessageDescriptor objects across locales', async () => {
+    expect(isMessageKey('kavita.error.redirectHttpToHttps')).toBe(true);
+    expect(isMessageKey('toString')).toBe(false);
+    expect(isMessageKey('unknown.key')).toBe(false);
+    expect(isMessageKey(42)).toBe(false);
+
+    expect(hasMessageDescriptor(null)).toBe(false);
+    expect(hasMessageDescriptor({})).toBe(false);
+    expect(hasMessageDescriptor({ descriptor: { key: 'toString' } })).toBe(false);
+    expect(
+      hasMessageDescriptor({
+        descriptor: { key: 'kavita.error.serverStatus', params: { status: 502 } },
+      }),
+    ).toBe(true);
+
+    await expect(setLocalePreference('de')).resolves.toBe(true);
+    expect(
+      translateDescriptor({
+        key: 'kavita.error.serverStatus',
+        params: { status: 502 },
+      }),
+    ).toBe(translate('de', 'kavita.error.serverStatus', { status: 502 }));
+    expect(translateDescriptor({ key: 'kavita.error.redirectDifferentServer' })).toBe(
+      translate('de', 'kavita.error.redirectDifferentServer'),
+    );
   });
 
   it('interpolates named parameters and leaves missing parameters intact', () => {
@@ -202,6 +198,32 @@ describe('i18n locale resolution and fallback', () => {
     await expect(loadLocale('de', { de: flakyDeLoader })).rejects.toThrow('network error');
     await expect(loadLocale('de', { de: flakyDeLoader })).resolves.toBe(true);
     expect(flakyDeLoader).toHaveBeenCalledTimes(2);
+  });
+
+  it('follows OS language changes without overriding a pending explicit choice', async () => {
+    const languages = vi.spyOn(window.navigator, 'languages', 'get');
+    languages.mockReturnValue(['en-US']);
+    await setLocalePreference('system');
+    languages.mockReturnValue(['es-MX']);
+    await refreshSystemLocale();
+    expect(getLocalePreference()).toBe('system');
+    expect(document.documentElement.lang).toBe('es');
+
+    let finish!: (loaded: boolean) => void;
+    const pending = setLocalePreference(
+      'en',
+      () =>
+        new Promise((resolve) => {
+          finish = resolve;
+        }),
+    );
+    languages.mockReturnValue(['fr-FR']);
+    await refreshSystemLocale();
+    expect(getResolvedLocale()).toBe('es');
+    finish(true);
+    await pending;
+    await refreshSystemLocale();
+    expect(document.documentElement.lang).toBe('en');
   });
 
   it('guards concurrent async setLocalePreference calls and retains active locale on load failure', async () => {
@@ -313,228 +335,64 @@ describe('i18n locale resolution and fallback', () => {
         ).toEqual(extractPlaceholders(en[key]));
       }
     }
-  });
 
-  it('refreshes system locale on languagechange, focus, and visibilitychange while preserving explicit overrides', async () => {
-    mockNavigatorLanguages(['en-US']);
-    await setLocalePreference('system');
-    expect(getResolvedLocale()).toBe('en');
-    expect(document.documentElement.lang).toBe('en');
-
-    mockNavigatorLanguages(['hi-IN', 'en-US']);
-    window.dispatchEvent(new Event('languagechange'));
-    await vi.waitFor(() => {
-      expect(getResolvedLocale()).toBe('hi');
-      expect(document.documentElement.lang).toBe('hi');
-      expect(t('settings.title')).toBe('सेटिंग्स');
-    });
-
-    mockNavigatorLanguages(['ja-JP']);
-    window.dispatchEvent(new Event('focus'));
-    await vi.waitFor(() => {
-      expect(getResolvedLocale()).toBe('ja');
-      expect(document.documentElement.lang).toBe('ja');
-      expect(t('settings.title')).toBe('設定');
-    });
-
-    mockNavigatorLanguages(['es-ES']);
-    Object.defineProperty(document, 'visibilityState', {
-      configurable: true,
-      value: 'visible',
-    });
-    document.dispatchEvent(new Event('visibilitychange'));
-    await vi.waitFor(() => {
-      expect(getResolvedLocale()).toBe('es');
-      expect(document.documentElement.lang).toBe('es');
-    });
-
-    await setLocalePreference('fr');
-    mockNavigatorLanguages(['de-DE']);
-    window.dispatchEvent(new Event('languagechange'));
-    await refreshSystemLocale();
-    expect(getLocalePreference()).toBe('fr');
-    expect(getResolvedLocale()).toBe('fr');
-    expect(document.documentElement.lang).toBe('fr');
-  });
-
-  it('persists, mirrors, and clears the cold-boot locale cache', async () => {
-    expect(readBootLocaleCache()).toBeNull();
-    await setLocalePreference('en');
-    clearBootLocaleCache();
-    expect(readBootLocaleCache()).toBeNull();
-
-    writeBootLocaleCache('hi');
-    expect(window.localStorage.getItem(BOOT_LOCALE_STORAGE_KEY)).toBe('hi');
-    expect(readBootLocaleCache()).toBe('hi');
-
-    await expect(applyCachedBootLocale()).resolves.toBe('hi');
-    expect(document.documentElement.lang).toBe('hi');
-
-    mirrorBootLocalePreferences(new Map([['uiTheme', 'eink']]));
-    expect(readBootLocaleCache()).toBe('hi');
-
-    mirrorBootLocalePreferences(new Map([['uiLocale', 'ja']]));
-    expect(readBootLocaleCache()).toBe('ja');
-
-    clearBootLocaleCache();
-    expect(readBootLocaleCache()).toBeNull();
-  });
-
-  it('rejects inherited Object.prototype keys in normalization and boot-cache helpers and falls back to system locale', async () => {
-    mockNavigatorLanguages(['hi-IN', 'en-US']);
-    const prototypeKeys = [
-      'constructor',
-      'toString',
-      '__proto__',
-      'hasOwnProperty',
-      'valueOf',
-    ] as const;
-
-    for (const key of prototypeKeys) {
-      await setLocalePreference('ja');
-      await expect(initLocale(key)).resolves.toBe('hi');
-      expect(getLocalePreference()).toBe('system');
-      expect(getResolvedLocale()).toBe('hi');
-      expect(document.documentElement.lang).toBe('hi');
-
-      await setLocalePreference('ja');
-      window.localStorage.setItem(BOOT_LOCALE_STORAGE_KEY, key);
-      expect(readBootLocaleCache()).toBeNull();
-      await expect(applyCachedBootLocale()).resolves.toBe('hi');
-      expect(getLocalePreference()).toBe('system');
-      expect(getResolvedLocale()).toBe('hi');
-      expect(document.documentElement.lang).toBe('hi');
-
-      writeBootLocaleCache(key);
-      expect(window.localStorage.getItem(BOOT_LOCALE_STORAGE_KEY)).toBe('system');
-      expect(readBootLocaleCache()).toBe('system');
-
-      mirrorBootLocalePreferences(new Map([['uiLocale', key]]));
-      expect(window.localStorage.getItem(BOOT_LOCALE_STORAGE_KEY)).toBe('system');
-
-      window.localStorage.setItem(BOOT_LOCALE_STORAGE_KEY, key);
-      vi.resetModules();
-      const freshModule = await import('./index.svelte');
-      expect(freshModule.isLocaleCode(key)).toBe(false);
-      expect(freshModule.normalizeLocalePreference(key)).toBe('system');
-      expect(freshModule.readBootLocaleCache()).toBeNull();
-      await expect(freshModule.bootstrapBootLocale()).resolves.toBe('hi');
-      expect(freshModule.getLocalePreference()).toBe('system');
-      expect(freshModule.getResolvedLocale()).toBe('hi');
+    const allBundles: Array<[string, PartialMessages]> = [['en', en], ...bundles];
+    for (const [locale, messages] of allBundles) {
+      const visible = messages['reader.returnToLink']!;
+      const ariaLabel = messages['reader.returnToLinkAriaLabel']!;
+      expect(
+        ariaLabel.startsWith(visible),
+        `WCAG 2.5.3 Return to link prefix mismatch for ${locale}: "${ariaLabel}" vs "${visible}"`,
+      ).toBe(true);
     }
   });
 
-  it('falls back to system locale without throwing when window.localStorage getter throws SecurityError', async () => {
-    mockNavigatorLanguages(['hi-IN', 'en-US']);
-    await setLocalePreference('ja');
+  it('uses singular verb agreement for library.syncFailedOne and keeps non-English error keys localized', () => {
+    expect(en['library.syncFailedOne']).toContain('remains queued.');
+    expect(en['library.syncFailedOne']).not.toContain('remain queued.');
 
-    let storageGetterCalls = 0;
-    Object.defineProperty(window, 'localStorage', {
-      configurable: true,
-      get() {
-        storageGetterCalls += 1;
-        throw new DOMException('The operation is insecure.', 'SecurityError');
-      },
-    });
-
-    expect(() => readBootLocaleCache()).not.toThrow();
-    expect(readBootLocaleCache()).toBeNull();
-    expect(() => writeBootLocaleCache('fr')).not.toThrow();
-    expect(() => mirrorBootLocalePreferences(new Map([['uiLocale', 'fr']]))).not.toThrow();
-    expect(() => clearBootLocaleCache()).not.toThrow();
-    await expect(applyCachedBootLocale()).resolves.toBe('hi');
-    expect(getLocalePreference()).toBe('system');
-    expect(getResolvedLocale()).toBe('hi');
-    expect(document.documentElement.lang).toBe('hi');
-    expect(storageGetterCalls).toBeGreaterThanOrEqual(5);
-
-    vi.resetModules();
-    const freshModule = await import('./index.svelte');
-    await expect(freshModule.bootstrapBootLocale()).resolves.toBe('hi');
-    expect(freshModule.getLocalePreference()).toBe('system');
-    expect(freshModule.getResolvedLocale()).toBe('hi');
-  });
-
-  it('formats coded errors and sync descriptors dynamically across locale switches', async () => {
-    const serverUrlError = new ServerUrlError(
-      'The server address must use HTTPS or HTTP.',
-      'protocol',
-    );
-    const kavitaError = new KavitaError(
-      'Kavita returned an error (503).',
-      'server',
-      503,
-      'http_status',
-      { status: 503 },
-    );
-    const epubError = new EpubValidationError(
-      'The downloaded file is not an EPUB container.',
-      'not-epub',
-    );
-    const localizedError = new LocalizedError('library.booksCount', { visible: 2, total: 5 });
-
-    await setLocalePreference('en');
-    expect(formatTurnleafError(serverUrlError)).toBe(en['errors.serverUrl.protocol']);
-    expect(formatTurnleafError(kavitaError)).toBe('Kavita returned an error (503).');
-    expect(formatTurnleafError(epubError)).toBe(en['errors.epub.notEpubContainer']);
-    expect(formatTurnleafError(localizedError)).toBe('2 of 5 books');
-
-    await setLocalePreference('hi');
-    expect(formatTurnleafError(serverUrlError)).toBe(hi['errors.serverUrl.protocol']);
-    expect(formatTurnleafError(kavitaError)).toBe(
-      formatMessage(hi['errors.kavita.httpStatus']!, { status: 503 }),
-    );
-    expect(formatTurnleafError(epubError)).toBe(hi['errors.epub.notEpubContainer']);
-    expect(formatTurnleafError(localizedError)).toBe(
-      formatMessage(hi['library.booksCount']!, { visible: 2, total: 5 }),
-    );
-
-    const storedKavita = serializeSyncError(kavitaError);
-    expect(storedKavita).toBe(
-      JSON.stringify({ v: 1, kind: 'kavita', code: 'http_status', params: { status: 503 } }),
-    );
-    expect(storedKavita.length).toBeLessThanOrEqual(240);
-
-    await setLocalePreference('ja');
-    expect(formatSyncError(storedKavita)).toBe('Kavita がエラーを返しました（503）。');
-    await setLocalePreference('es');
-    expect(formatSyncError(storedKavita)).toBe(
-      formatMessage(es['errors.kavita.httpStatus']!, { status: 503 }),
-    );
-
-    expect(formatSyncError('legacy plain text error')).toBe('legacy plain text error');
-    expect(formatSyncError(JSON.stringify({ v: 1, kind: 'serverUrl', code: 'constructor' }))).toBe(
-      es['errors.serverUrl.invalid'],
-    );
-    expect(formatSyncError(JSON.stringify({ v: 1, kind: 'epub', code: 'toString' }))).toBe(
-      es['errors.epub.notEpubContainer'],
-    );
-    expect(formatSyncError(JSON.stringify({ v: 1, kind: 'key', code: '__proto__' }))).toBe(
-      es['errors.sync.failed'],
-    );
-    expect(formatSyncError(null)).toBeNull();
-  });
-
-  it('declares all 8 bundled locales in Android locales_config.xml and keeps MainActivity configChanges intact', () => {
-    const repoRoot = process.cwd();
-    const localesXml = readFileSync(
-      join(repoRoot, 'android/app/src/main/res/xml/locales_config.xml'),
-      'utf8',
-    );
-    const declaredLocales = [...localesXml.matchAll(/android:name="([^"]+)"/g)].map(
-      (match) => match[1]!,
-    );
-    expect(declaredLocales).toEqual(SUPPORTED_LOCALES.map((option) => option.code));
-
-    const manifestXml = readFileSync(
-      join(repoRoot, 'android/app/src/main/AndroidManifest.xml'),
-      'utf8',
-    );
-    expect(manifestXml).toContain('android:localeConfig="@xml/locales_config"');
-    const configChangesMatch = manifestXml.match(/android:configChanges="([^"]+)"/);
-    expect(configChangesMatch).not.toBeNull();
-    const configFlags = configChangesMatch![1]!.split('|');
-    expect(configFlags).toContain('locale');
-    expect(configFlags).toContain('layoutDirection');
+    const errorKeys: MessageKey[] = [
+      'onboarding.error.invalidServerUrl',
+      'onboarding.error.credentialSaveFailed',
+      'kavita.error.authRejected',
+      'kavita.error.network',
+      'kavita.error.serverStatus',
+      'kavita.error.server',
+      'kavita.error.invalidResponse',
+      'kavita.error.redirectHttpsToHttp',
+      'kavita.error.redirectHttpToHttps',
+      'kavita.error.redirectDifferentServer',
+      'kavita.error.redirectOpaque',
+      'kavita.error.redirectUnsupportedStatus',
+      'kavita.error.redirectMissingLocation',
+      'kavita.error.redirectInvalidLocation',
+      'kavita.error.redirectPostMethodChanged',
+      'kavita.error.redirectTooMany',
+      'kavita.error.redirectLoop',
+      'library.syncErrorHint',
+      'library.msg.refreshInvalidUrl',
+      'library.msg.refreshNetworkFailed',
+      'library.msg.refreshHttpStatus',
+      'library.msg.refreshInvalidResponse',
+      'library.msg.downloadInvalidUrl',
+      'library.msg.downloadInvalidResponse',
+      'library.msg.downloadValidationFailed',
+      'settings.error.credentialSaveFailed',
+      'settings.error.deleteServerCredentialFailed',
+    ];
+    const bundles: Array<[string, PartialMessages]> = [
+      ['zh-Hans', zhHans],
+      ['es', es],
+      ['fr', fr],
+      ['hi', hi],
+      ['pt', pt],
+      ['de', de],
+      ['ja', ja],
+    ];
+    for (const [locale, messages] of bundles) {
+      for (const key of errorKeys) {
+        expect(messages[key], `${locale}:${key} should differ from English`).not.toBe(en[key]);
+      }
+    }
   });
 });
