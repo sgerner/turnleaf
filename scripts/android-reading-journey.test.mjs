@@ -5,16 +5,18 @@ import { validateEpubArchive } from '../src/lib/downloads/epub-validation';
 import {
   attachNetworkMonitor,
   chapterIsolated,
+  chapterPosition,
   createJourneyEpub,
   installCspMonitor,
+  isLaterChapterPosition,
+  isSameChapterPosition,
   isOutboundWebViewRequest,
-  matchesAdvancedMidChapter,
-  matchesRestoredMidChapter,
-  readerChapterSnapshot,
   startFixture,
   styledChapter,
   turnUntilChapter,
-  waitForOfflineState,
+  turnUntilMidChapter,
+  waitForStableChapterPosition,
+  waitForStablePassageUpload,
 } from './android-reading-journey.mjs';
 
 const fixtures = [];
@@ -90,6 +92,112 @@ function createJourneyWindow({
 }
 
 describe('Android reading journey fixture', () => {
+  it('captures a chapter page, visible paragraph, and persisted progress', () => {
+    const window = new JSDOM('<div class="reader-progress" aria-valuenow="62"></div>', {
+      runScripts: 'outside-only',
+    }).window;
+    const frame = window.document.createElement('iframe');
+    window.document.body.append(frame);
+    const doc = frame.contentDocument;
+    doc.body.innerHTML = '<h1>Chapter 2</h1><p>First passage</p><p>Saved passage text</p>';
+    Object.defineProperty(doc.documentElement, 'clientWidth', { configurable: true, value: 100 });
+    Object.defineProperty(doc.documentElement, 'clientHeight', { configurable: true, value: 400 });
+    doc.documentElement.scrollLeft = 140;
+    doc.body.scrollLeft = 140;
+    const paragraphs = doc.body.querySelectorAll('p');
+    paragraphs[0].getClientRects = () => [];
+    paragraphs[1].getClientRects = () => [{ left: 0, right: 80, top: 40, bottom: 80 }];
+
+    expect(window.eval(chapterPosition(2))).toEqual({
+      chapter: 2,
+      pageIndex: 1,
+      paragraphIndex: 2,
+      passage: 'Saved passage text',
+      progress: 62,
+    });
+    window.close();
+  });
+
+  it('requires a later page or paragraph and matches the same restored checkpoint', () => {
+    const firstPage = {
+      chapter: 2,
+      pageIndex: 0,
+      paragraphIndex: 1,
+      passage: 'First passage',
+      progress: 50,
+    };
+    const laterPage = {
+      chapter: 2,
+      pageIndex: 1,
+      paragraphIndex: 2,
+      passage: 'Saved passage',
+      progress: 58,
+    };
+
+    expect(isLaterChapterPosition(firstPage, firstPage)).toBe(false);
+    expect(isLaterChapterPosition(firstPage, laterPage)).toBe(true);
+    expect(isSameChapterPosition(laterPage, { ...laterPage })).toBe(true);
+    expect(isSameChapterPosition(laterPage, { ...laterPage, paragraphIndex: 1 })).toBe(false);
+  });
+
+  it('turns until the Android journey reaches a mid-chapter checkpoint', async () => {
+    const firstPage = {
+      chapter: 2,
+      pageIndex: 0,
+      paragraphIndex: 1,
+      passage: 'First passage',
+      progress: 50,
+    };
+    const laterPage = {
+      chapter: 2,
+      pageIndex: 1,
+      paragraphIndex: 2,
+      passage: 'Saved passage',
+      progress: 58,
+    };
+    const positions = [firstPage, laterPage];
+    const web = {
+      evaluate: async (expression) => {
+        if (expression === chapterPosition(2)) return positions.shift() ?? laterPage;
+        return true;
+      },
+    };
+
+    await expect(turnUntilMidChapter(web, 2)).resolves.toEqual(laterPage);
+  });
+
+  it('waits through a transient restore checkpoint before accepting the stable position', async () => {
+    const expected = {
+      chapter: 2,
+      pageIndex: 1,
+      paragraphIndex: 2,
+      passage: 'Saved passage',
+      progress: 58,
+    };
+    const positions = [
+      expected,
+      { ...expected, progress: 50 },
+      expected,
+      expected,
+      expected,
+      expected,
+    ];
+    let sampleCount = 0;
+    const web = {
+      evaluate: async () => positions[sampleCount++] ?? expected,
+    };
+
+    await expect(waitForStableChapterPosition(web, 2, expected)).resolves.toEqual(expected);
+    expect(sampleCount).toBe(6);
+  });
+
+  it('waits for the restored passage to remain the latest progress upload', async () => {
+    const path = '/DocFragment[2]/body/p[2]';
+    const uploads = [{ chapterId: 1, pageNum: 1, bookScrollId: `//body${path}` }];
+
+    await expect(waitForStablePassageUpload(uploads, 0, path)).resolves.toEqual(uploads[0]);
+  });
+
   it('serves series covers as PNG with zero 404 responses and enforces the API key', async () => {
     const fixture = await startFixture();
     fixtures.push(fixture);
@@ -192,8 +300,6 @@ describe('Android reading journey fixture', () => {
     expect(archiveText).toContain('/hostile/packaged-import.css');
     expect(archiveText).toContain('/hostile/escaped-packaged-import.css');
     expect(archiveText).toContain('/hostile/escaped-bg.png');
-    expect(archiveText).toContain('id="ch1-p10"');
-    expect(archiveText).toContain('id="ch2-p28"');
     expect(fixture.hostileRequests).toEqual([]);
 
     const simulatedLeak = await fetch(`http://127.0.0.1:${fixture.port}/hostile/img-src.png`);
@@ -336,78 +442,6 @@ describe('Android reading journey fixture', () => {
 
     await turnUntilChapter({ evaluate }, 2);
     expect(page).toBe(2);
-  });
-
-  it('waits for Capacitor Network disconnect to settle without requiring navigator.onLine to flip false', async () => {
-    const evaluations = [];
-    const sequence = [false, true, false, true, true, true];
-    let index = 0;
-    let clock = 1_000;
-    const evaluate = vi.fn(async (expression) => {
-      evaluations.push(expression);
-      const disconnected = sequence[Math.min(index, sequence.length - 1)];
-      index += 1;
-      clock += 200;
-      return disconnected;
-    });
-
-    await waitForOfflineState({ evaluate }, { settleMs: 350, now: () => clock });
-    expect(evaluations[0]).not.toContain('navigator.onLine');
-    expect(evaluations[0]).toContain("connectionType === 'none'");
-    expect(evaluate).toHaveBeenCalledTimes(6);
-  });
-
-  it('matches mid-chapter restore and next-column advance across 1px fractional-DPR viewport rounding while rejecting rewinds', () => {
-    const saved = {
-      scrollLeft: 726,
-      viewportWidth: 363,
-      scrollWidth: 2904,
-      progressValue: 63,
-      headingVisible: false,
-      visibleParagraphIds: ['ch2-p6', 'ch2-p7'],
-    };
-
-    const restoredSubpixel = {
-      scrollLeft: 728,
-      viewportWidth: 364,
-      scrollWidth: 2912,
-      progressValue: 63,
-      headingVisible: false,
-      visibleParagraphIds: ['ch2-p6', 'ch2-p7'],
-    };
-    expect(matchesRestoredMidChapter(saved, restoredSubpixel)).toBe(true);
-
-    const rewound = {
-      ...restoredSubpixel,
-      scrollLeft: 364,
-      progressValue: 56,
-      visibleParagraphIds: ['ch2-p3', 'ch2-p4'],
-    };
-    expect(matchesRestoredMidChapter(saved, rewound)).toBe(false);
-
-    const advancedSubpixel = {
-      scrollLeft: 1089,
-      viewportWidth: 363,
-      scrollWidth: 2904,
-      progressValue: 69,
-      headingVisible: false,
-      visibleParagraphIds: ['ch2-p8', 'ch2-p9'],
-    };
-    expect(matchesAdvancedMidChapter(restoredSubpixel, advancedSubpixel)).toBe(true);
-    expect(matchesAdvancedMidChapter(restoredSubpixel, restoredSubpixel)).toBe(false);
-  });
-
-  it('extracts epub.js body and iframe column dimensions in readerChapterSnapshot and avoids global mobile_data polling', async () => {
-    const snapshotExpr = readerChapterSnapshot(2);
-    expect(snapshotExpr).toContain('frame.contentDocument.body?.style?.width');
-    expect(snapshotExpr).toContain('frame.style.width');
-
-    const { readFile } = await import('node:fs/promises');
-    const source = await readFile(
-      new URL('./android-reading-journey.mjs', import.meta.url),
-      'utf8',
-    );
-    expect(source).not.toContain('mobile_data');
   });
 });
 

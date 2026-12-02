@@ -8,6 +8,7 @@ import android.view.View;
 import android.view.Window;
 import android.view.WindowManager;
 import androidx.annotation.RequiresApi;
+import androidx.core.splashscreen.SplashScreen;
 import androidx.core.view.ViewCompat;
 import androidx.core.view.WindowCompat;
 import androidx.core.view.WindowInsetsCompat;
@@ -26,6 +27,7 @@ public class MainActivity extends BridgeActivity {
 
     @Override
     public void onCreate(Bundle savedInstanceState) {
+        SplashScreen.installSplashScreen(this);
         registerPlugin(ReaderChromePlugin.class);
         registerPlugin(VolumeButtonsPlugin.class);
         registerPlugin(KeepAwakePlugin.class);
@@ -44,6 +46,13 @@ public class MainActivity extends BridgeActivity {
         if (hasFocus) {
             applyReaderChrome(ReaderChromePlugin.enabled);
         }
+    }
+
+    @Override
+    public void onDestroy() {
+        chromeTransitionId++;
+        flushPendingChromeCallbacks();
+        super.onDestroy();
     }
 
     void applyReaderChrome(boolean enabled) {
@@ -93,20 +102,14 @@ public class MainActivity extends BridgeActivity {
                     return;
                 }
 
-                if (hasPendingChromeTarget && pendingChromeEnabled != enabled) {
-                    chromeTransitionId++;
-                    flushPendingChromeCallbacks();
+                if (onComplete != null) {
+                    pendingChromeCallbacks.add(onComplete);
                 }
-
-                if (onComplete == null) {
-                    chromeTransitionId++;
-                    return;
-                }
+                if (pendingChromeCallbacks.isEmpty()) return;
 
                 final int transitionId = ++chromeTransitionId;
                 hasPendingChromeTarget = true;
                 pendingChromeEnabled = enabled;
-                pendingChromeCallbacks.add(onComplete);
 
                 View targetView = getBridge() != null && getBridge().getWebView() != null
                     ? getBridge().getWebView()
@@ -161,7 +164,7 @@ public class MainActivity extends BridgeActivity {
                 && !insets.isVisible(WindowInsetsCompat.Type.statusBars())
                 && !insets.isVisible(WindowInsetsCompat.Type.navigationBars()))
             : (insets == null || insets.isVisible(WindowInsetsCompat.Type.statusBars()));
-        if (settled || attempt >= MAX_CHROME_LAYOUT_ATTEMPTS) {
+        if ((settled && !targetView.isLayoutRequested()) || attempt >= MAX_CHROME_LAYOUT_ATTEMPTS) {
             if (
                 !targetView.post(
                     () -> {
