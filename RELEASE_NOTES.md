@@ -2,8 +2,11 @@
 
 ## Unreleased
 
-- fix(library): retain closing reader progress ownership and tighten native recheck fence
 - Map each EPUB file in multi-file Kavita chapters and unwrap outer chapter archives during download
+- fix(library): retain closing reader progress ownership and tighten native recheck fence
+- chore(deps): update Capacitor CLI tar to 8.0.4
+- fix: keep diagnostics disclosure target mounted when collapsed
+- fix: expose diagnostics disclosure state and scope startup alerts
 - chore(release): v0.4.1
 
 ## 0.4.1
