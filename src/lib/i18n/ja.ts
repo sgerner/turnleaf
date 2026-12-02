@@ -269,7 +269,6 @@ export const ja: PartialMessages = {
     'ダウンロード済みの書籍 {count} 冊を削除しました。Kavita は変更されていません。',
   'library.msg.removedAllOther':
     'ダウンロード済みの書籍 {count} 冊を削除しました。Kavita は変更されていません。',
-  'library.msg.noDownloadsToRemove': '削除するダウンロード済み書籍はありません。',
   'library.msg.removedPartialOne':
     '{succeeded} 件削除しました。{failed} 件は削除できませんでした（{names}）。再試行してください。',
   'library.msg.removedPartialOther':
@@ -423,7 +422,6 @@ export const ja: PartialMessages = {
   'reader.toolbar.search': '検索',
   'reader.toolbar.syncTitle': '最新の読書位置を同期',
   'reader.toolbar.sync': '同期',
-  'reader.closePanelAriaLabel': 'リーダーパネルを閉じる',
   'reader.showReadingDetails': '読書詳細を表示',
   'reader.hideReadingDetails': '読書詳細を隠す',
   'reader.showReadingDetailsAriaLabel': '読書詳細を表示、{progress} 完了',

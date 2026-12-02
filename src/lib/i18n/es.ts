@@ -266,7 +266,6 @@ export const es: PartialMessages = {
   'library.msg.removeAllConfirmOther': '¿Eliminar {count} libros descargados de este dispositivo?',
   'library.msg.removedAllOne': 'Se eliminó {count} libro descargado. Kavita no se modificó.',
   'library.msg.removedAllOther': 'Se eliminaron {count} libros descargados. Kavita no se modificó.',
-  'library.msg.noDownloadsToRemove': 'No hay libros descargados para eliminar.',
   'library.msg.removedPartialOne':
     'Se eliminó {succeeded} descarga; {failed} no se pudieron eliminar ({names}). Inténtalo de nuevo.',
   'library.msg.removedPartialOther':
@@ -421,7 +420,6 @@ export const es: PartialMessages = {
   'reader.toolbar.search': 'Buscar',
   'reader.toolbar.syncTitle': 'Sincronizar última posición de lectura',
   'reader.toolbar.sync': 'Sincronizar',
-  'reader.closePanelAriaLabel': 'Cerrar panel del lector',
   'reader.showReadingDetails': 'Mostrar detalles de lectura',
   'reader.hideReadingDetails': 'Ocultar detalles de lectura',
   'reader.showReadingDetailsAriaLabel': 'Mostrar detalles de lectura, {progress} completado',
