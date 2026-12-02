@@ -585,6 +585,57 @@ describe('Kavita EPUB locations', () => {
   });
 });
 
+describe('ReaderSession startup failures', () => {
+  const open = (session: ReaderSession): Promise<void> =>
+    session.open(
+      document.createElement('div'),
+      null,
+      null,
+      null,
+      defaultAppearance,
+      vi.fn(),
+      vi.fn(),
+    );
+
+  it('reports a book open failure while the rendition is waiting and removes the listener', async () => {
+    const on = vi.fn<(event: string, listener: (error: Error) => void) => void>();
+    const off = vi.fn();
+    createBookMock.mockReturnValueOnce({ ...mockBook, on, off });
+    const originalStarted = mockRendition.started;
+    mockRendition.started = new Promise<void>(() => {});
+    const session = new ReaderSession('book.epub');
+    try {
+      const pending = open(session);
+      const listener = on.mock.calls.find(([event]) => event === 'openFailed')?.[1];
+      expect(listener).toBeDefined();
+      listener!(new Error('The book could not be read.'));
+      await expect(pending).rejects.toThrow('The book could not be read.');
+      expect(off).toHaveBeenCalledExactlyOnceWith('openFailed', listener);
+      expect(mockRendition.destroy).toHaveBeenCalled();
+    } finally {
+      mockRendition.started = originalStarted;
+      session.destroy();
+    }
+  });
+
+  it('times out when EPUB.js never settles its startup queue', async () => {
+    vi.useFakeTimers();
+    const originalStarted = mockRendition.started;
+    mockRendition.started = new Promise<void>(() => {});
+    const session = new ReaderSession('book.epub');
+    try {
+      const rejected = expect(open(session)).rejects.toThrow('Opening this EPUB timed out.');
+      await vi.advanceTimersByTimeAsync(15_000);
+      await rejected;
+      expect(mockRendition.destroy).toHaveBeenCalled();
+    } finally {
+      mockRendition.started = originalStarted;
+      session.destroy();
+      vi.useRealTimers();
+    }
+  });
+});
+
 describe('ReaderSession XPath restoration', () => {
   const originalRangeRect = Range.prototype.getBoundingClientRect;
   let createdContents: EpubContents[] = [];

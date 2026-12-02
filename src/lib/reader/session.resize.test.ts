@@ -278,4 +278,66 @@ describe('ReaderSession in-flight display retry and recovery during viewport res
 
     session.destroy();
   });
+
+  it('ignores TurnleafViewDisplayAborted on rendition displayError and retries resized next() turns', async () => {
+    const initialCfi = 'epubcfi(/6/2!/4/2/1:0)';
+    const nextCfi = 'epubcfi(/6/4!/4/2/1:0)';
+    const onLocation = vi.fn();
+    const session = new ReaderSession('book.epub');
+
+    await session.open(
+      createViewport(360, 640),
+      initialCfi,
+      null,
+      null,
+      defaultAppearance,
+      onLocation,
+      vi.fn(),
+    );
+    const relocated = getRelocatedListener();
+    const resized = getEventListener('resized');
+    mockRendition.location = { start: { cfi: initialCfi } };
+    relocated(makeLocation(initialCfi, 'first.xhtml', 0));
+    onLocation.mockClear();
+
+    let abortFirstNext!: (reason?: unknown) => void;
+    mockRendition.next
+      .mockImplementationOnce(
+        () =>
+          new Promise<void>((_resolve, reject) => {
+            abortFirstNext = reject;
+          }),
+      )
+      .mockImplementationOnce(async () => {
+        const displayErrorListeners = mockRendition.on.mock.calls
+          .filter(([name]) => name === 'displayError')
+          .map(([, fn]) => fn as (error: unknown) => void);
+        for (const listener of displayErrorListeners) {
+          listener(createViewAbortError());
+        }
+        mockRendition.location = { start: { cfi: nextCfi } };
+        relocated(makeLocation(nextCfi, 'second.xhtml', 1));
+      });
+    mockRendition.resize.mockImplementationOnce(() => {
+      resized({ width: 360, height: 700 });
+      const displayErrorListeners = mockRendition.on.mock.calls
+        .filter(([name]) => name === 'displayError')
+        .map(([, fn]) => fn as (error: unknown) => void);
+      for (const listener of displayErrorListeners) {
+        listener(createViewAbortError());
+      }
+      abortFirstNext(createViewAbortError());
+    });
+
+    const pendingTurn = session.next();
+    triggerResize(360, 700);
+    await expect(pendingTurn).resolves.toBeUndefined();
+    expect(mockRendition.next).toHaveBeenCalledTimes(2);
+    expect(onLocation).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ cfi: nextCfi, href: 'second.xhtml' }),
+      'navigation',
+    );
+
+    session.destroy();
+  });
 });
