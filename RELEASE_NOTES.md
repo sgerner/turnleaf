@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- refactor(themes): extract shared color module and theme CSS test helper
 - feat: add sortable chapter notes and structured Markdown exports
 - fix: retain supported EPUB styles through sanitization
 - fix: use per-book Kavita covers and refresh their cached revisions
