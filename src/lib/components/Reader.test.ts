@@ -3457,9 +3457,7 @@ describe('Reader mount lifecycle and TOC accessibility', () => {
     );
     displayMock.mockClear();
 
-    target
-      .querySelector<HTMLButtonElement>('[aria-label="Return to the location before this link"]')!
-      .click();
+    target.querySelector<HTMLButtonElement>('[aria-label="Return to link origin"]')!.click();
     await settle();
 
     // User turns to next page while Return-to-link CFI jump is in flight.
