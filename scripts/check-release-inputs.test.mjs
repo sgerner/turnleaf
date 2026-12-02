@@ -1,0 +1,716 @@
+import { execFileSync } from 'node:child_process';
+import { EventEmitter } from 'node:events';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { afterEach, describe, expect, it } from 'vitest';
+import {
+  diffShippingPackages,
+  evaluateReleaseInputs,
+  extractTestedRevision,
+  formatReleaseCheckOutput,
+  isBuildDevDependency,
+  isShippingPath,
+  parseCliArgs,
+  parseGithubRepositoryFromRemote,
+  runReleaseCheck,
+} from './check-release-inputs.mjs';
+
+const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+const HISTORICAL_BASE_SHA = 'a85cc1b152a4723eaa10e14c593b24b79d936def';
+const HISTORICAL_NOOP_SHA = '75df3f338d4a2476b3d71c870cdc9aff30110836';
+
+function hasGitCommit(rev) {
+  try {
+    execFileSync('git', ['rev-parse', '--verify', '--quiet', `${rev}^{commit}`], {
+      cwd: REPO_ROOT,
+      stdio: ['ignore', 'pipe', 'ignore'],
+    });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+const HAS_FULL_TAG_HISTORY =
+  hasGitCommit(HISTORICAL_BASE_SHA) &&
+  hasGitCommit(HISTORICAL_NOOP_SHA) &&
+  hasGitCommit('refs/tags/v0.1.3+6') &&
+  hasGitCommit('refs/tags/v0.3.5+225');
+
+function createFakeSpawn(handler) {
+  const calls = [];
+  const spawnImpl = (command, args, options) => {
+    calls.push({ command, args, options });
+    const child = new EventEmitter();
+    child.stdout = new EventEmitter();
+    child.stderr = new EventEmitter();
+
+    queueMicrotask(async () => {
+      try {
+        const response = (await handler(command, args, options, calls.length - 1)) ?? {};
+        if (response.delegateToGit && command === 'git') {
+          try {
+            const stdout = execFileSync(command, args, {
+              cwd: options?.cwd,
+              env: options?.env,
+              encoding: 'utf8',
+              stdio: ['ignore', 'pipe', 'pipe'],
+            });
+            if (stdout) {
+              child.stdout.emit('data', Buffer.from(stdout, 'utf8'));
+            }
+            child.emit('close', 0, null);
+          } catch (gitError) {
+            if (gitError.stderr) {
+              child.stderr.emit('data', Buffer.from(String(gitError.stderr), 'utf8'));
+            }
+            child.emit('close', gitError.status ?? 1, null);
+          }
+          return;
+        }
+
+        if (response.stdout) {
+          child.stdout.emit('data', Buffer.from(response.stdout, 'utf8'));
+        }
+        if (response.stderr) {
+          child.stderr.emit('data', Buffer.from(response.stderr, 'utf8'));
+        }
+        child.emit('close', response.exitCode ?? 0, response.signal ?? null);
+      } catch (error) {
+        child.emit('error', error);
+      }
+    });
+
+    return child;
+  };
+
+  return { calls, spawnImpl };
+}
+
+function gitInDir(cwd, args) {
+  return execFileSync('git', args, {
+    cwd,
+    encoding: 'utf8',
+    env: {
+      ...process.env,
+      GIT_AUTHOR_NAME: 'Test Bot',
+      GIT_AUTHOR_EMAIL: 'test@example.com',
+      GIT_COMMITTER_NAME: 'Test Bot',
+      GIT_COMMITTER_EMAIL: 'test@example.com',
+    },
+    stdio: ['ignore', 'pipe', 'pipe'],
+  }).trim();
+}
+
+function writeRepoFile(cwd, relativePath, content) {
+  const fullPath = join(cwd, relativePath);
+  mkdirSync(dirname(fullPath), { recursive: true });
+  writeFileSync(fullPath, content, 'utf8');
+}
+
+describe('check-release-inputs', () => {
+  const tempDirs = [];
+
+  function createTempRepo() {
+    const dir = mkdtempSync(join(tmpdir(), 'turnleaf-release-inputs-test-'));
+    tempDirs.push(dir);
+    gitInDir(dir, ['init', '-b', 'master']);
+    gitInDir(dir, ['remote', 'add', 'origin', 'https://github.com/sgerner/turnleaf.git']);
+    return dir;
+  }
+
+  afterEach(() => {
+    while (tempDirs.length > 0) {
+      rmSync(tempDirs.pop(), { recursive: true, force: true });
+    }
+  });
+
+  describe('shipping path classification', () => {
+    it('marks app code, assets, Android files, and bundler/build configs as shipping', () => {
+      const shippingExamples = [
+        'index.html',
+        'public/logo.png',
+        'public/assets/sql-wasm.wasm',
+        'android/app/build.gradle',
+        'android/app/src/main/java/app/turnleaf/reader/MainActivity.java',
+        'android/gradle/wrapper/gradle-wrapper.properties',
+        'vite.config.ts',
+        'tsconfig.app.json',
+        'capacitor.config.ts',
+        'scripts/android-build.mjs',
+        'scripts/check-android-sdk.mjs',
+        'scripts/dev-proxy.ts',
+        'scripts/epubjs-bundle-stubs.ts',
+        'scripts/run-command.mjs',
+        'src/App.svelte',
+        'src/main.ts',
+        'src/app.css',
+        'src/lib/github/releases.ts',
+        'src/lib/i18n/en.ts',
+        'src/lib/i18n/index.svelte.ts',
+      ];
+
+      for (const path of shippingExamples) {
+        expect(isShippingPath(path), `expected ${path} to be shipping`).toBe(true);
+      }
+    });
+
+    it('ignores src test/spec/bench/fixture files, CI workflows, docs, iOS files, and helper scripts', () => {
+      const nonShippingExamples = [
+        '.stitch.json',
+        'RELEASE_NOTES.md',
+        'README.md',
+        'AGENTS.md',
+        'CONTRIBUTING.md',
+        '.github/workflows/ci.yml',
+        '.github/workflows/android-release.yml',
+        'eslint.config.js',
+        'tsconfig.node.json',
+        'ios/App/App.xcodeproj/project.pbxproj',
+        'scripts/android-build.test.mjs',
+        'scripts/dev-proxy.test.ts',
+        'scripts/epubjs-bundle-stubs.test.ts',
+        'scripts/github-release.mjs',
+        'scripts/check-release-inputs.mjs',
+        'scripts/check-release-inputs.test.mjs',
+        'src/App.test.ts',
+        'src/App.boot-theme.test.ts',
+        'src/lib/reader/session.spec.ts',
+        'src/lib/components/library-virtualization.bench.ts',
+        'src/fixtures/sample.epub',
+        'src/lib/kavita/fixtures/series-response.json',
+      ];
+
+      for (const path of nonShippingExamples) {
+        expect(isShippingPath(path), `expected ${path} to be non-shipping`).toBe(false);
+      }
+    });
+  });
+
+  describe('package.json and package-lock.json diffing', () => {
+    const basePkg = {
+      name: 'turnleaf',
+      version: '0.4.0',
+      scripts: {
+        verify: 'vitest run',
+      },
+      dependencies: {
+        '@capacitor/core': '^8.6.2',
+        '@capacitor-community/sqlite': '^8.1.1',
+        epubjs: '^0.3.93',
+        svelte: '^5.59.2',
+      },
+      devDependencies: {
+        '@capacitor/android': '^8.6.2',
+        '@capacitor/cli': '^8.6.0',
+        '@capacitor/ios': '^8.6.2',
+        '@skeletonlabs/skeleton': '^5.0.6',
+        '@sveltejs/vite-plugin-svelte': '^7.3.2',
+        '@tailwindcss/vite': '^4.3.5',
+        '@types/node': '^26.6.6',
+        eslint: '^10.15.0',
+        jsdom: '^31.0.1',
+        prettier: '^3.10.1',
+        'svelte-check': '^4.7.8',
+        tailwindcss: '^4.3.4',
+        typescript: '^6.0.3',
+        'typescript-eslint': '^8.74.0',
+        vite: '^8.3.8',
+        vitest: '^5.1.1',
+      },
+      overrides: {
+        epubjs: {
+          '@xmldom/xmldom': '0.9.12',
+        },
+      },
+    };
+
+    function makeLock(overrides = {}) {
+      return {
+        name: 'turnleaf',
+        version: '0.4.0',
+        lockfileVersion: 3,
+        packages: {
+          '': {
+            name: 'turnleaf',
+            version: '0.4.0',
+            dependencies: { ...basePkg.dependencies },
+            devDependencies: { ...basePkg.devDependencies },
+          },
+          'node_modules/@capacitor/core': { version: '8.6.2', integrity: 'sha512-core-1' },
+          'node_modules/@capacitor-community/sqlite': {
+            version: '8.1.1',
+            integrity: 'sha512-sqlite-1',
+            dependencies: { 'jeep-sqlite': '^2.7.2' },
+          },
+          'node_modules/jeep-sqlite': { version: '2.7.2', integrity: 'sha512-jeep-1' },
+          'node_modules/epubjs': {
+            version: '0.3.93',
+            integrity: 'sha512-epub-1',
+            dependencies: { '@xmldom/xmldom': '0.9.12' },
+          },
+          'node_modules/@xmldom/xmldom': { version: '0.9.12', integrity: 'sha512-xml-1' },
+          'node_modules/svelte': { version: '5.59.2', integrity: 'sha512-svelte-1' },
+          'node_modules/@capacitor/android': {
+            version: '8.6.2',
+            dev: true,
+            integrity: 'sha512-cap-android-1',
+          },
+          'node_modules/@capacitor/cli': {
+            version: '8.6.0',
+            dev: true,
+            integrity: 'sha512-cap-cli-1',
+          },
+          'node_modules/@capacitor/ios': {
+            version: '8.6.2',
+            dev: true,
+            integrity: 'sha512-cap-ios-1',
+          },
+          'node_modules/@skeletonlabs/skeleton': {
+            version: '5.0.6',
+            dev: true,
+            integrity: 'sha512-skel-1',
+          },
+          'node_modules/@sveltejs/vite-plugin-svelte': {
+            version: '7.3.2',
+            dev: true,
+            integrity: 'sha512-vps-1',
+          },
+          'node_modules/@tailwindcss/vite': {
+            version: '4.3.5',
+            dev: true,
+            integrity: 'sha512-twv-1',
+            dependencies: { '@tailwindcss/oxide': '4.3.5' },
+          },
+          'node_modules/@tailwindcss/oxide': {
+            version: '4.3.5',
+            dev: true,
+            integrity: 'sha512-two-1',
+          },
+          'node_modules/tailwindcss': { version: '4.3.4', dev: true, integrity: 'sha512-tw-1' },
+          'node_modules/typescript': { version: '6.0.3', dev: true, integrity: 'sha512-ts-1' },
+          'node_modules/vite': { version: '8.3.8', dev: true, integrity: 'sha512-vite-1' },
+          'node_modules/eslint': { version: '10.15.0', dev: true, integrity: 'sha512-eslint-1' },
+          'node_modules/vitest': { version: '5.1.1', dev: true, integrity: 'sha512-vitest-1' },
+          ...overrides,
+        },
+      };
+    }
+
+    it('matches only build devDependencies and excludes iOS, lint, and test packages', () => {
+      expect(isBuildDevDependency('vite')).toBe(true);
+      expect(isBuildDevDependency('svelte')).toBe(true);
+      expect(isBuildDevDependency('tailwindcss')).toBe(true);
+      expect(isBuildDevDependency('typescript')).toBe(true);
+      expect(isBuildDevDependency('@capacitor/android')).toBe(true);
+      expect(isBuildDevDependency('@capacitor/cli')).toBe(true);
+      expect(isBuildDevDependency('@sveltejs/vite-plugin-svelte')).toBe(true);
+      expect(isBuildDevDependency('@tailwindcss/vite')).toBe(true);
+      expect(isBuildDevDependency('@skeletonlabs/skeleton')).toBe(true);
+
+      expect(isBuildDevDependency('@capacitor/ios')).toBe(false);
+      expect(isBuildDevDependency('eslint')).toBe(false);
+      expect(isBuildDevDependency('vitest')).toBe(false);
+      expect(isBuildDevDependency('svelte-check')).toBe(false);
+      expect(isBuildDevDependency('typescript-eslint')).toBe(false);
+      expect(isBuildDevDependency('@types/node')).toBe(false);
+      expect(isBuildDevDependency('prettier')).toBe(false);
+    });
+
+    it('ignores @capacitor/ios, scripts, and lint/test bumps when resolved runtime/build versions stay unchanged', () => {
+      const headPkg = structuredClone(basePkg);
+      headPkg.scripts.lint = 'eslint --max-warnings=0 .';
+      headPkg.devDependencies['@capacitor/ios'] = '^8.7.0';
+      headPkg.devDependencies.eslint = '^10.16.0';
+      headPkg.devDependencies.vitest = '^5.2.0';
+
+      const baseLock = makeLock();
+      const headLock = makeLock({
+        '': {
+          name: 'turnleaf',
+          version: '0.4.0',
+          dependencies: { ...headPkg.dependencies },
+          devDependencies: { ...headPkg.devDependencies },
+        },
+        'node_modules/@capacitor/ios': {
+          version: '8.7.0',
+          dev: true,
+          integrity: 'sha512-cap-ios-2',
+        },
+        'node_modules/eslint': { version: '10.16.0', dev: true, integrity: 'sha512-eslint-2' },
+        'node_modules/vitest': { version: '5.2.0', dev: true, integrity: 'sha512-vitest-2' },
+      });
+
+      const diff = diffShippingPackages({
+        basePackageJson: basePkg,
+        headPackageJson: headPkg,
+        basePackageLock: baseLock,
+        headPackageLock: headLock,
+      });
+
+      expect(diff).toEqual({ changed: false, reasons: [] });
+    });
+
+    it('flags version, runtime dependencies, overrides, and build devDependencies changes in package.json', () => {
+      const bumpedVersion = structuredClone(basePkg);
+      bumpedVersion.version = '0.4.1';
+      expect(
+        diffShippingPackages({ basePackageJson: basePkg, headPackageJson: bumpedVersion }).changed,
+      ).toBe(true);
+
+      const bumpedRuntime = structuredClone(basePkg);
+      bumpedRuntime.dependencies.epubjs = '^0.3.94';
+      expect(
+        diffShippingPackages({ basePackageJson: basePkg, headPackageJson: bumpedRuntime }).changed,
+      ).toBe(true);
+
+      const bumpedOverride = structuredClone(basePkg);
+      bumpedOverride.overrides.epubjs['@xmldom/xmldom'] = '0.9.13';
+      expect(
+        diffShippingPackages({ basePackageJson: basePkg, headPackageJson: bumpedOverride }).changed,
+      ).toBe(true);
+
+      const bumpedBuildDev = structuredClone(basePkg);
+      bumpedBuildDev.devDependencies['@tailwindcss/vite'] = '^4.3.6';
+      expect(
+        diffShippingPackages({ basePackageJson: basePkg, headPackageJson: bumpedBuildDev }).changed,
+      ).toBe(true);
+    });
+
+    it('flags resolved runtime, transitive runtime, override, and build package changes in package-lock.json', () => {
+      const headPkgEslintOnly = structuredClone(basePkg);
+      headPkgEslintOnly.devDependencies.eslint = '^10.16.0';
+
+      // Transitive runtime version changed during a lockfile refresh alongside eslint
+      const runtimeLockBump = diffShippingPackages({
+        basePackageJson: basePkg,
+        headPackageJson: headPkgEslintOnly,
+        basePackageLock: makeLock(),
+        headPackageLock: makeLock({
+          'node_modules/jeep-sqlite': { version: '2.7.3', integrity: 'sha512-jeep-2' },
+        }),
+      });
+      expect(runtimeLockBump.changed).toBe(true);
+      expect(runtimeLockBump.reasons[0]).toContain('jeep-sqlite');
+
+      // Transitive build @tailwindcss/oxide version changed in lockfile
+      const buildLockBump = diffShippingPackages({
+        basePackageJson: basePkg,
+        headPackageJson: basePkg,
+        basePackageLock: makeLock(),
+        headPackageLock: makeLock({
+          'node_modules/@tailwindcss/oxide': {
+            version: '4.3.6',
+            dev: true,
+            integrity: 'sha512-two-2',
+          },
+        }),
+      });
+      expect(buildLockBump.changed).toBe(true);
+      expect(buildLockBump.reasons[0]).toContain('@tailwindcss/oxide');
+    });
+  });
+
+  describe('baseline resolution, overrides, and CLI outputs', () => {
+    it('parses Tested revision markers and GitHub remote URLs cleanly', () => {
+      expect(
+        extractTestedRevision(
+          '## Changes\r\n\r\n- Fix reader\r\n\r\nTested revision: `AbCdEf1234567`\r\n',
+        ),
+      ).toBe('abcdef1234567');
+      expect(extractTestedRevision('No revision marker here')).toBeNull();
+
+      expect(parseGithubRepositoryFromRemote('https://github.com/sgerner/turnleaf.git')).toBe(
+        'sgerner/turnleaf',
+      );
+      expect(parseGithubRepositoryFromRemote('git@github.com:sgerner/turnleaf.git')).toBe(
+        'sgerner/turnleaf',
+      );
+      expect(parseGithubRepositoryFromRemote('https://gitlab.com/example/repo.git')).toBeNull();
+    });
+
+    it('rejects unknown CLI flags or missing flag values', () => {
+      expect(() => parseCliArgs(['--unknown'])).toThrow(/Unknown argument/);
+      expect(() => parseCliArgs(['--base'])).toThrow(/Missing value for --base/);
+    });
+
+    it('resolves baseline from latest release Tested revision, falls back to tag_name, then v* ancestor, then should_release=true', async () => {
+      const repoDir = createTempRepo();
+
+      // First commit: no release or tag exists -> should_release=true
+      writeRepoFile(repoDir, 'README.md', '# Turnleaf\n');
+      writeRepoFile(
+        repoDir,
+        'package.json',
+        JSON.stringify({ name: 'turnleaf', version: '0.1.0', dependencies: {} }, null, 2),
+      );
+      gitInDir(repoDir, ['add', '.']);
+      gitInDir(repoDir, ['commit', '-m', 'Initial commit']);
+      const firstSha = gitInDir(repoDir, ['rev-parse', 'HEAD']);
+
+      const noReleaseSpawn = createFakeSpawn((command) => {
+        if (command === 'gh') {
+          return { exitCode: 1, stderr: 'HTTP 404: Not Found' };
+        }
+        return { delegateToGit: true };
+      });
+
+      const initialDecision = await evaluateReleaseInputs({
+        cwd: repoDir,
+        env: { GITHUB_REPOSITORY: 'sgerner/turnleaf', TESTED_REVISION: firstSha },
+        spawnImpl: noReleaseSpawn.spawnImpl,
+      });
+      expect(initialDecision.shouldRelease).toBe(true);
+      expect(initialDecision.baseRevision).toBe('');
+      expect(initialDecision.reason).toContain('No previous release baseline');
+
+      // Tag v0.1.0 on firstSha, then commit a non-shipping doc update
+      gitInDir(repoDir, ['tag', 'v0.1.0']);
+      writeRepoFile(repoDir, 'README.md', '# Turnleaf\n\nUpdated docs.\n');
+      gitInDir(repoDir, ['add', 'README.md']);
+      gitInDir(repoDir, ['commit', '-m', 'docs: update readme']);
+      const docsSha = gitInDir(repoDir, ['rev-parse', 'HEAD']);
+
+      // 1. Latest release body contains Tested revision -> uses firstSha
+      const testedRevSpawn = createFakeSpawn((command) => {
+        if (command === 'gh') {
+          return {
+            stdout: JSON.stringify({
+              tag_name: 'v0.1.0+99',
+              draft: false,
+              prerelease: false,
+              body: `- Initial release\n\nTested revision: \`${firstSha}\`\n`,
+            }),
+          };
+        }
+        return { delegateToGit: true };
+      });
+
+      const fromTestedRevision = await evaluateReleaseInputs({
+        cwd: repoDir,
+        env: { GITHUB_REPOSITORY: 'sgerner/turnleaf', TESTED_REVISION: docsSha },
+        spawnImpl: testedRevSpawn.spawnImpl,
+      });
+      expect(fromTestedRevision.shouldRelease).toBe(false);
+      expect(fromTestedRevision.baseRevision).toBe(firstSha);
+
+      // 2. Latest release body has no Tested revision -> falls back to latest release tag v0.1.0
+      const releaseTagSpawn = createFakeSpawn((command) => {
+        if (command === 'gh') {
+          return {
+            stdout: JSON.stringify({
+              tag_name: 'v0.1.0',
+              draft: false,
+              prerelease: false,
+              body: 'Manual release notes without marker',
+            }),
+          };
+        }
+        return { delegateToGit: true };
+      });
+
+      const fromReleaseTag = await evaluateReleaseInputs({
+        cwd: repoDir,
+        env: { GITHUB_REPOSITORY: 'sgerner/turnleaf', TESTED_REVISION: docsSha },
+        spawnImpl: releaseTagSpawn.spawnImpl,
+      });
+      expect(fromReleaseTag.shouldRelease).toBe(false);
+      expect(fromReleaseTag.baseRevision).toBe(firstSha);
+
+      // 3. GitHub API unavailable -> falls back to nearest refs/tags/v* ancestor (v0.1.0)
+      const fromAncestorTag = await evaluateReleaseInputs({
+        cwd: repoDir,
+        env: { GITHUB_REPOSITORY: 'sgerner/turnleaf', TESTED_REVISION: docsSha },
+        spawnImpl: noReleaseSpawn.spawnImpl,
+      });
+      expect(fromAncestorTag.shouldRelease).toBe(false);
+      expect(fromAncestorTag.baseRevision).toBe(firstSha);
+
+      // 4. TESTED_REVISION equals base_revision -> should_release=false
+      const sameRevision = await evaluateReleaseInputs({
+        cwd: repoDir,
+        env: { GITHUB_REPOSITORY: 'sgerner/turnleaf', TESTED_REVISION: firstSha },
+        spawnImpl: testedRevSpawn.spawnImpl,
+      });
+      expect(sameRevision.shouldRelease).toBe(false);
+      expect(sameRevision.baseRevision).toBe(firstSha);
+      expect(sameRevision.reason).toContain('matches baseline revision');
+
+      // 5. GITHUB_EVENT_NAME=workflow_dispatch and --force override non-shipping & same-revision checks
+      const outputDir = mkdtempSync(join(tmpdir(), 'turnleaf-gh-out-'));
+      tempDirs.push(outputDir);
+      const githubOutputFile = join(outputDir, 'output.txt');
+      const loggedLines = [];
+
+      const dispatchDecision = await runReleaseCheck({
+        cwd: repoDir,
+        env: {
+          GITHUB_REPOSITORY: 'sgerner/turnleaf',
+          GITHUB_EVENT_NAME: 'workflow_dispatch',
+          TESTED_REVISION: docsSha,
+          GITHUB_OUTPUT: githubOutputFile,
+        },
+        spawnImpl: testedRevSpawn.spawnImpl,
+        log: (text) => loggedLines.push(text),
+      });
+
+      expect(dispatchDecision.shouldRelease).toBe(true);
+      expect(dispatchDecision.baseRevision).toBe(firstSha);
+      expect(loggedLines[0]).toBe(formatReleaseCheckOutput(dispatchDecision));
+      expect(readFileSync(githubOutputFile, 'utf8')).toBe(
+        `${formatReleaseCheckOutput(dispatchDecision)}\n`,
+      );
+
+      const forcedDecision = await evaluateReleaseInputs({
+        argv: ['--force', '--base', firstSha, '--head', firstSha],
+        cwd: repoDir,
+        env: {},
+        spawnImpl: noReleaseSpawn.spawnImpl,
+      });
+      expect(forcedDecision.shouldRelease).toBe(true);
+      expect(forcedDecision.baseRevision).toBe(firstSha);
+
+      // 6. Shipping file edit triggers should_release=true
+      writeRepoFile(repoDir, 'src/App.svelte', '<main>Updated</main>\n');
+      gitInDir(repoDir, ['add', 'src/App.svelte']);
+      gitInDir(repoDir, ['commit', '-m', 'feat: update app shell']);
+      const shippingSha = gitInDir(repoDir, ['rev-parse', 'HEAD']);
+
+      const shippingDecision = await evaluateReleaseInputs({
+        cwd: repoDir,
+        env: { GITHUB_REPOSITORY: 'sgerner/turnleaf', TESTED_REVISION: shippingSha },
+        spawnImpl: testedRevSpawn.spawnImpl,
+      });
+      expect(shippingDecision.shouldRelease).toBe(true);
+      expect(shippingDecision.baseRevision).toBe(firstSha);
+      expect(shippingDecision.reason).toContain('src/App.svelte');
+    });
+  });
+
+  describe('workflow guardrails in .github/workflows/android-release.yml', () => {
+    it('gates build, keystore decoding, smoke test, and publish on release_check while preserving permissions and workflow_dispatch', () => {
+      const workflowPath = join(REPO_ROOT, '.github', 'workflows', 'android-release.yml');
+      const workflow = readFileSync(workflowPath, 'utf8');
+
+      expect(workflow).toMatch(/^permissions:\n {2}contents: read$/m);
+      expect(workflow).toContain('fetch-depth: 0');
+      expect(workflow).toContain(
+        'should_release: ${{ steps.release_check.outputs.should_release }}',
+      );
+
+      const setupNodeIndex = workflow.indexOf('- name: Set up Node.js');
+      const releaseCheckIndex = workflow.indexOf('- name: Check shipping release inputs');
+      const setupJavaIndex = workflow.indexOf('- name: Set up Java');
+      const restoreKeyIndex = workflow.indexOf('- name: Restore signing key');
+
+      expect(setupNodeIndex).toBeGreaterThan(0);
+      expect(releaseCheckIndex).toBeGreaterThan(setupNodeIndex);
+      expect(setupJavaIndex).toBeGreaterThan(releaseCheckIndex);
+      expect(restoreKeyIndex).toBeGreaterThan(setupJavaIndex);
+
+      const releaseCheckBlock = workflow.slice(releaseCheckIndex, setupJavaIndex);
+      expect(releaseCheckBlock).toContain('id: release_check');
+      expect(releaseCheckBlock).toContain('GH_TOKEN: ${{ github.token }}');
+      expect(releaseCheckBlock).toContain('GITHUB_REPOSITORY: ${{ github.repository }}');
+      expect(releaseCheckBlock).toContain('GITHUB_EVENT_NAME: ${{ github.event_name }}');
+      expect(releaseCheckBlock).toContain('TESTED_REVISION: ${{ env.TESTED_REVISION }}');
+      expect(releaseCheckBlock).toContain('run: npm run release:check');
+
+      const publishJobIndex = workflow.indexOf('  publish-github-release:');
+      const buildSection = workflow.slice(0, publishJobIndex);
+      const buildSteps = buildSection
+        .split(/\n {6}- name: /)
+        .slice(1)
+        .map((chunk) => {
+          const newlineIdx = chunk.indexOf('\n');
+          return {
+            name: chunk.slice(0, newlineIdx).trim(),
+            body: chunk.slice(newlineIdx + 1),
+          };
+        });
+
+      const releaseCheckStepIndex = buildSteps.findIndex(
+        (step) => step.name === 'Check shipping release inputs',
+      );
+      expect(releaseCheckStepIndex).toBeGreaterThan(0);
+
+      for (const step of buildSteps.slice(releaseCheckStepIndex + 1)) {
+        if (step.name === 'Clean up signing files') {
+          expect(step.body).toContain('if: always()');
+          continue;
+        }
+        expect(step.body, `Expected step "${step.name}" to gate on should_release`).toContain(
+          "steps.release_check.outputs.should_release == 'true'",
+        );
+      }
+
+      for (const manualStepName of [
+        'Build debug APK for manual release journey',
+        'Run Android lint for manual release',
+        'Verify manually dispatched revision with reading journey',
+      ]) {
+        const step = buildSteps.find((entry) => entry.name === manualStepName);
+        expect(step?.body).toContain("github.event_name == 'workflow_dispatch'");
+      }
+
+      const publishSection = workflow.slice(publishJobIndex);
+      expect(publishSection).toContain("needs.build-release-apk.outputs.should_release == 'true'");
+      expect(publishSection).toContain('contents: write');
+    });
+  });
+
+  describe('historical repository tag transitions', () => {
+    it.runIf(HAS_FULL_TAG_HISTORY)(
+      'marks non-shipping commit 75df3f3 as should_release=false against baseline a85cc1b',
+      async () => {
+        const result = await evaluateReleaseInputs({
+          argv: ['--base', HISTORICAL_BASE_SHA, '--head', HISTORICAL_NOOP_SHA],
+          cwd: REPO_ROOT,
+          env: {},
+        });
+        expect(result.shouldRelease).toBe(false);
+        expect(result.baseRevision).toBe(HISTORICAL_BASE_SHA);
+      },
+    );
+
+    it.runIf(HAS_FULL_TAG_HISTORY)(
+      'classifies all 176 historical v* tag transitions into 45 non-shipping and 131 shipping releases',
+      async () => {
+        const allTags = execFileSync('git', ['tag', '-l', 'v*', '--sort=creatordate'], {
+          cwd: REPO_ROOT,
+          encoding: 'utf8',
+        })
+          .trim()
+          .split('\n')
+          .filter(Boolean);
+
+        const startIdx = allTags.indexOf('v0.1.3+6');
+        const endIdx = allTags.indexOf('v0.3.5+225');
+        const historicalSlice = allTags.slice(startIdx, endIdx + 1);
+        expect(historicalSlice.length - 1).toBe(176);
+
+        let shippingCount = 0;
+        let nonShippingCount = 0;
+
+        for (let i = 0; i < historicalSlice.length - 1; i += 1) {
+          const decision = await evaluateReleaseInputs({
+            argv: ['--base', historicalSlice[i], '--head', historicalSlice[i + 1]],
+            cwd: REPO_ROOT,
+            env: {},
+          });
+          if (decision.shouldRelease) {
+            shippingCount += 1;
+          } else {
+            nonShippingCount += 1;
+          }
+        }
+
+        expect(nonShippingCount).toBe(45);
+        expect(shippingCount).toBe(131);
+      },
+      30_000,
+    );
+  });
+});

@@ -19,8 +19,14 @@ type RegisteredSqliteResetPlugin = {
 let cachedPlugin: RegisteredSqliteResetPlugin | null = null;
 
 function resolveSqliteResetPlugin(): RegisteredSqliteResetPlugin | null {
-  if (cachedPlugin) return cachedPlugin;
   try {
+    if (
+      typeof CapacitorCore.Capacitor?.isPluginAvailable === 'function' &&
+      !CapacitorCore.Capacitor.isPluginAvailable('SqliteReset')
+    ) {
+      return null;
+    }
+    if (cachedPlugin) return cachedPlugin;
     if ('registerPlugin' in CapacitorCore && typeof CapacitorCore.registerPlugin === 'function') {
       cachedPlugin = CapacitorCore.registerPlugin<RegisteredSqliteResetPlugin>('SqliteReset');
       return cachedPlugin;

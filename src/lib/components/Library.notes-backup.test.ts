@@ -125,6 +125,7 @@ vi.mock('../downloads/native-download', () => ({
   deleteDownloadedEpub: mocks.deleteDownloadedEpub,
   downloadEpub: vi.fn(async () => ({ relativePath: 'books/test.epub', size: 1024 })),
   listDownloadedEpubs: mocks.listDownloadedEpubs,
+  resolveCoverCacheKey: vi.fn(async (key: string) => key),
   verifyDownloadedEpub: vi.fn(async () => null),
 }));
 
@@ -143,6 +144,12 @@ vi.mock('../themes/themes', async (importOriginal) => {
 });
 
 vi.mock('../database/database', () => ({
+  ServerCasMismatchError: class ServerCasMismatchError extends Error {
+    constructor(message = 'Concurrent server update superseded saveServer.') {
+      super(message);
+      this.name = 'ServerCasMismatchError';
+    }
+  },
   acceptRemoteProgress: vi.fn(async () => true),
   getAllBookNoteMetadata: vi.fn(async () =>
     mocks.getBooks().map((b) => ({
@@ -267,8 +274,8 @@ function mountLibrary(onServerDeleted = vi.fn()) {
       onThemeChange: vi.fn(),
       onModeChange: vi.fn(),
       onApiKeyChange: vi.fn(),
+      onServerChange: vi.fn(),
       onServerDeleted,
-      onChangeServerAddress: vi.fn(),
     },
   });
 }

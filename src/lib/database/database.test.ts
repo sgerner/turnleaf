@@ -2139,3 +2139,91 @@ it.each(['America/Los_Angeles', 'Asia/Tokyo'])(
     }
   },
 );
+
+it('purges replaced-server books, reading state, queued progress, and reader preferences when rotating server id and removing the old server', async () => {
+  const storage = new MemoryStorage();
+  Object.defineProperty(window, 'localStorage', {
+    configurable: true,
+    value: storage,
+  });
+  const initialServer = {
+    ...testServer,
+    id: 'primary',
+    baseUrl: 'https://old.example.com',
+    credentialRef: 'server_primary_api_key',
+    kavitaVersion: '0.8.4',
+    lastConnectedAt: '2026-09-07T00:00:00.000Z',
+  };
+  const oldServerBook: BookRecord = {
+    ...existingBook,
+    id: 'primary:1:10',
+    serverId: 'primary',
+  };
+  await saveServer(initialServer);
+  await setPreferences(
+    new Map([
+      ['uiTheme', 'eink'],
+      ['readerBookmarks:primary:1:10', '[{"cfi":"epubcfi(/6/2)"}]'],
+      ['readerAnnotations:primary:1:10', '[{"id":"a1"}]'],
+      ['readerHistory:primary:1:10', '["epubcfi(/6/2)"]'],
+    ]),
+  );
+  await reconcileBooks('primary', [oldServerBook]);
+  await saveLocalProgress(oldServerBook, 'epubcfi(/6/4!/4/2)', '//body/p[4]', 0.5, 1);
+
+  expect((await getPendingSync('primary')).length).toBe(1);
+  expect(await getReadingState('primary:1:10')).not.toBeNull();
+
+  const setItemSpy = vi.spyOn(storage, 'setItem');
+  const rotatedServer = {
+    ...initialServer,
+    id: 'server_rotated',
+    baseUrl: 'https://new.example.com',
+    credentialRef: 'server_rotated_api_key',
+  };
+  await saveServer(rotatedServer, {
+    staleCredentialRefs: ['server_primary_api_key', 'server_rotated_api_key'],
+    replaceServerId: 'primary',
+  });
+
+  // Browser rotation commits serverConfig, durable staleCredentialRefs, and old-server purge in a single storage write
+  expect(setItemSpy).toHaveBeenCalledTimes(1);
+  await expect(getServer()).resolves.toEqual(rotatedServer);
+  await expect(getBooks('primary')).resolves.toEqual([]);
+  await expect(getBooks('server_rotated')).resolves.toEqual([]);
+  await expect(getPendingSync('primary')).resolves.toEqual([]);
+  await expect(getPendingSync('server_rotated')).resolves.toEqual([]);
+  await expect(getReadingState('primary:1:10')).resolves.toBeNull();
+  const prefs = await getPreferences([
+    'uiTheme',
+    'staleCredentialRefs',
+    'readerBookmarks:primary:1:10',
+    'readerAnnotations:primary:1:10',
+    'readerHistory:primary:1:10',
+  ]);
+  expect(prefs.get('uiTheme')).toBe('eink');
+  expect(prefs.get('staleCredentialRefs')).toBe(JSON.stringify(['server_primary_api_key']));
+  expect(prefs.has('readerBookmarks:primary:1:10')).toBe(false);
+  expect(prefs.has('readerAnnotations:primary:1:10')).toBe(false);
+  expect(prefs.has('readerHistory:primary:1:10')).toBe(false);
+
+  // Persist pendingServerIdentityGate atomically with server_config, then clear on removeServer
+  await saveServer(rotatedServer, {
+    serverIdentityBinding: '{"serverId":"server_rotated","accountKey":"1:reader"}',
+    pendingIdentityGate: '{"serverId":"server_rotated","expectedAccountKey":"1:reader"}',
+  });
+  const gatedPrefs = await getPreferences(['serverIdentityBinding', 'pendingServerIdentityGate']);
+  expect(gatedPrefs.get('serverIdentityBinding')).toBe(
+    '{"serverId":"server_rotated","accountKey":"1:reader"}',
+  );
+  expect(gatedPrefs.get('pendingServerIdentityGate')).toBe(
+    '{"serverId":"server_rotated","expectedAccountKey":"1:reader"}',
+  );
+
+  await removeServer('server_rotated');
+  const clearedIdentityPrefs = await getPreferences([
+    'serverIdentityBinding',
+    'pendingServerIdentityGate',
+  ]);
+  expect(clearedIdentityPrefs.size).toBe(0);
+});

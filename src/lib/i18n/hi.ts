@@ -81,6 +81,8 @@ export const hi: PartialMessages = {
   'onboarding.error.missingAuthKey': 'Kavita ऑथ कुंजी दर्ज करें।',
   'onboarding.error.noBookLibraries':
     'इस खाते में कोई पुस्तक या लाइट नॉवेल लाइब्रेरी नहीं है। अन्य मीडिया प्रकार समर्थित नहीं हैं।',
+  'onboarding.error.apiNotFound404':
+    'इस पते पर Kavita API नहीं मिला (404)। सर्वर पता या रिवर्स-प्रॉक्सी सबपाथ जांचें, या अपना Kavita OPDS URL पेस्ट करें।',
   'onboarding.error.reconnectSaveFailed':
     'नया पता सफलतापूर्वक जांच लिया गया, लेकिन स्थानीय सेटअप सहेजा नहीं जा सका। सहेजा गया कनेक्शन और कुंजी सुरक्षित हैं; पुनः जुड़ने का प्रयास करें।',
   'onboarding.error.reconnectCleanupFailed':
@@ -263,6 +265,8 @@ export const hi: PartialMessages = {
     'सभी स्थानीय पुस्तक फ़ाइलें साफ नहीं की जा सकीं: {detail}। पुनः प्रयास करें।',
   'library.msg.coverCacheCleared': 'कवर कैश साफ किया गया।',
   'library.msg.apiKeyUpdated': 'API कुंजी अपडेट हो गई।',
+  'library.msg.serverAddressUpdated': 'सर्वर पता अपडेट हो गया।',
+  'library.msg.previousAuthKeyRemoved': 'इस डिवाइस से पुरानी ऑथ कुंजी हटा दी गई।',
   'library.msg.serverRemoved': 'सर्वर हटा दिया गया। लाइब्रेरी ब्राउज़ करने के लिए इसे फिर से जोड़ें।',
   'library.msg.serverRemovedLeftoverFiles':
     'सर्वर हटा दिया गया। कुछ डाउनलोड की गई EPUB फ़ाइलें डिवाइस स्टोरेज पर रह गईं।',
@@ -328,6 +332,9 @@ export const hi: PartialMessages = {
   'settings.serverLabel': 'सर्वर',
   'settings.addressLabel': 'पता',
   'settings.changeServerAddress': 'सर्वर पता बदलें',
+  'settings.changeAddressHelp':
+    'इसका उपयोग तभी करें जब नया पता उसी Kavita सर्वर और लाइब्रेरी तक जाता हो। अपनी वर्तमान कुंजी रखने के लिए "API कुंजी बदलें" खाली छोड़ें, या Kavita OPDS URL पेस्ट करें।',
+  'settings.saveAddress': 'पता सहेजें',
   'settings.plainHttpWarning':
     'सादा HTTP सक्षम है। इस नेटवर्क पर कोई भी आपका पठन ट्रैफ़िक और Kavita ऑथ कुंजी देख सकता है। HTTPS की दृढ़ता से अनुशंसा की जाती है।',
   'settings.replaceApiKey': 'API कुंजी बदलें',
@@ -338,7 +345,18 @@ export const hi: PartialMessages = {
   'settings.error.updateApiKeyOffline': 'नेटवर्क कनेक्शन नहीं है। API कुंजी अपडेट करने के लिए Kavita से जुड़ें।',
   'settings.error.noBookLibraries':
     'इस खाते में कोई पुस्तक या लाइट नॉवेल लाइब्रेरी नहीं है। केवल EPUB पुस्तकें समर्थित हैं।',
+  'settings.error.updateAddressFailed': 'Turnleaf सर्वर पता अपडेट नहीं कर सका।',
   'settings.error.updateApiKeyFailed': 'Turnleaf API कुंजी अपडेट नहीं कर सका।',
+  'settings.warning.staleCredentialCleanup':
+    'सर्वर पता अपडेट हो गया, लेकिन इस डिवाइस से पुरानी ऑथ कुंजी हटाई नहीं जा सकी। इसे हटाने के लिए सफाई पुनः प्रयास करें।',
+  'settings.warning.staleCredentialPersistFailed':
+    'सर्वर पता अपडेट हो गया, लेकिन पुरानी ऑथ कुंजी न तो हटाई जा सकी और न ही बाद की सफाई के लिए दर्ज की जा सकी। Turnleaf बंद करने से पहले सफाई पुनः प्रयास करें।',
+  'settings.warning.staleCredentialRetryFailed':
+    'Turnleaf अभी भी इस डिवाइस से पुरानी ऑथ कुंजी नहीं हटा सका। बाद में फिर से सफाई का प्रयास करें।',
+  'settings.warning.staleCredentialRetryPersistFailed':
+    'Turnleaf अभी भी पुरानी ऑथ कुंजी नहीं हटा सका और न ही स्थानीय सफाई स्थिति सहेज सका। Turnleaf बंद करने से पहले सफाई पुनः प्रयास करें।',
+  'settings.warning.staleCredentialStatusPersistFailed':
+    'पुरानी ऑथ कुंजी हटा दी गई, लेकिन स्थानीय सफाई स्थिति सहेजी नहीं जा सकी। इस चेतावनी को हटाने के लिए सफाई पुनः प्रयास करें।',
   'settings.deleteServer': 'सर्वर हटाएं',
   'settings.storageTitle': 'स्टोरेज और रखरखाव',
   'settings.storageDescription':
@@ -563,6 +581,21 @@ export const hi: PartialMessages = {
   'notesBackup.error.invalidBookId': 'बैकअप फ़ाइल में अमान्य पुस्तक पहचानकर्ता है।',
   'notesBackup.error.bookmarksNotArray': '"{bookId}" के बुकमार्क JSON सरणी होने चाहिए।',
   'notesBackup.error.annotationsNotArray': '"{bookId}" की टिप्पणियां JSON सरणी होनी चाहिए।',
+
+  // Reader illustration viewer
+  'reader.imageViewer.title': 'चित्र दर्शक',
+  'reader.imageViewer.closeAriaLabel': 'चित्र दर्शक बंद करें',
+  'reader.imageViewer.zoomOut': 'ज़ूम आउट करें',
+  'reader.imageViewer.zoomIn': 'ज़ूम इन करें',
+  'reader.imageViewer.fit': 'फ़िट',
+  'reader.imageViewer.fitAriaLabel': 'चित्र को स्क्रीन के अनुसार फ़िट करें',
+  'reader.imageViewer.actualSize': '100%',
+  'reader.imageViewer.actualSizeAriaLabel': 'चित्र को 100% वास्तविक आकार में दिखाएं',
+  'reader.imageViewer.zoomLevel': '{percent}%',
+  'reader.imageViewer.canvasAriaLabel': 'इंटरैक्टिव चित्र क्षेत्र',
+  'reader.imageViewer.keyboardHelp':
+    'ज़ूम करने के लिए प्लस और माइनस या टूलबार बटन का उपयोग करें, ज़ूम होने पर खिसकाने के लिए तीर कुंजियों या ड्रैग का उपयोग करें, और बंद करने के लिए Escape दबाएं।',
+  'reader.imageViewer.illustrationAlt': 'पुस्तक चित्र',
 
   // Book accessibility labels
   'bookLabels.byAuthor': 'लेखक {author}',
