@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- fix: anchor virtualized library rows and synchronize window updates
 - fix: use per-book Kavita covers and refresh their cached revisions
 - ci(release): skip Android build and publication when shipping inputs do not change
 - fix: scale virtualized EPUB contents rows and preserve dialog focus
