@@ -54,6 +54,19 @@ jobs:
           HEAD_SHA: ${{ github.sha }}
         run: node scripts/detect-ios-changes.mjs
 
+      - name: Set up Node.js
+        if: steps.ios_changes.outputs.ios_changed == 'true'
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Validate iOS Capacitor manifests
+        if: steps.ios_changes.outputs.ios_changed == 'true'
+        run: |
+          npm ci
+          node scripts/ios-sync.mjs --check --manifests-only
+
   analyze:
     if: >-
       github.event.action != 'closed' &&
@@ -163,7 +176,7 @@ jobs:
       - name: Prepare iOS Capacitor project
         run: |
           npm ci
-          npm run ios:sync
+          npm run ios:check
 
       - name: Initialize CodeQL
         uses: github/codeql-action/init@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
