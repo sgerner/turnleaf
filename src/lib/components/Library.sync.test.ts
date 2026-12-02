@@ -1698,7 +1698,7 @@ describe('Library concurrent progress uploads and catalog refreshes', () => {
         Boolean(
           restartedTarget
             .querySelector('#settings-key-error')
-            ?.textContent?.includes(translate('ja', 'settings.error.deleteServerGeneric')),
+            ?.textContent?.includes(translate('ja', 'settings.error.deleteServerCredentialFailed')),
         ),
       4_000,
     );
@@ -1712,7 +1712,7 @@ describe('Library concurrent progress uploads and catalog refreshes', () => {
     await waitForCondition(() => getResolvedLocale() === 'de', 4_000);
     flushSync();
     expect(restartedTarget.querySelector('#settings-key-error')?.textContent).toContain(
-      translate('de', 'settings.error.deleteServerGeneric'),
+      translate('de', 'settings.error.deleteServerCredentialFailed'),
     );
 
     // Verify legacy lastError-only row renders localized syncFailedFallback instead of raw English prose

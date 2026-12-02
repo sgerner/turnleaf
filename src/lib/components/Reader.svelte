@@ -105,11 +105,10 @@
     readTypographyMetrics,
     type VirtualWindow,
   } from './library-virtualization';
-  import { KavitaError } from '../kavita/redirects';
   import ReaderImageViewer from './ReaderImageViewer.svelte';
   import {
     getResolvedLocale,
-    LocalizedUiError,
+    hasMessageDescriptor,
     t,
     translateDescriptor,
     type MessageDescriptor,
@@ -319,6 +318,8 @@
   let appearance = $state<Appearance>({ ...defaultAppearance });
   let location = $state<ReaderLocation | null>(null);
   let linkReturnTarget = $state<ReaderLinkReturnTarget | null>(null);
+  let linkReturnRevision = 0;
+  let activeReturnRevision = 0;
   let pendingSyncLocation = $state<SyncedLocation | null>(null);
   let readerConfirm = $state<ReaderConfirmation | null>(null);
   let error = $state<MessageDescriptor | null>(null);
@@ -486,9 +487,13 @@
         }
         updateDocumentTitle();
         if (origin === 'link') {
+          linkReturnRevision += 1;
           navigationGeneration += 1;
           linkReturnTarget = returnTarget ?? null;
         } else if (origin === 'navigation') {
+          if (activeReturnRevision === 0) {
+            linkReturnRevision += 1;
+          }
           linkReturnTarget = null;
         }
         if (origin === 'navigation' || origin === 'link' || origin === 'search') {
@@ -496,7 +501,12 @@
         }
         if (origin === 'navigation' || origin === 'link') {
           onRelocated(next);
-          locationHistory = recordLocation(locationHistory, next);
+          locationHistory = recordLocation(
+            locationHistory,
+            next,
+            undefined,
+            t('reader.bookmarks.currentPage'),
+          );
           queuePreference(preferenceKeys.history, serializeLocations(locationHistory));
           if (origin === 'link') showControls();
         }
@@ -646,10 +656,9 @@
       sessionReady = false;
       await restoreNativeReaderChrome();
       startupOpenFailed = true;
-      error =
-        cause instanceof LocalizedUiError || cause instanceof KavitaError
-          ? cause.descriptor
-          : { key: 'reader.error.epubRetryFailed' };
+      error = hasMessageDescriptor(cause)
+        ? cause.descriptor
+        : { key: 'reader.error.epubRetryFailed' };
     } finally {
       retryingReader = false;
       if (!destroyed && error) {
@@ -1016,7 +1025,10 @@
   }
 
   function restoreViewportFrameFocus(): void {
-    void tick().then(() => viewport?.querySelector<HTMLElement>('iframe')?.focus());
+    void tick().then(() => {
+      const frame = viewport?.querySelector<HTMLElement>('iframe') ?? null;
+      restoreFocus(frame, readerToolbar ?? topRevealButton);
+    });
   }
 
   function openAnnotations(focusAnnotationId?: string): void {
@@ -1193,11 +1205,21 @@
     else showFooter();
   }
 
-  const tocIndex = $derived(indexToc(toc, spineHrefs));
+  function localizedSectionFallback(spineIndex: number): string {
+    return t('reader.sectionFallback', { index: spineIndex + 1 });
+  }
+
+  const tocIndex = $derived(indexToc(toc, spineHrefs, localizedSectionFallback));
   const tocRows = $derived(tocIndex.items);
   const tocVirtualized = $derived(tocRows.length > TOC_VIRTUALIZATION_THRESHOLD);
   const renderedTocIndices = $derived(
     tocVirtualized ? getRenderedTocIndices(tocRows.length, tocVirtualWindow, focusedTocIndex) : [],
+  );
+  const decimalFormatter = $derived(
+    new Intl.NumberFormat(getResolvedLocale(), {
+      minimumFractionDigits: 1,
+      maximumFractionDigits: 1,
+    }),
   );
   const activeTocIndex = $derived.by(() => {
     if (!location) return -1;
@@ -1222,7 +1244,13 @@
   const activeSectionLabel = $derived(
     location
       ? tocRows[activeTocIndex]?.label.trim() ||
-          sectionLabelForHref(tocIndex.labels, location.href, location.spineIndex, spineHrefs)
+          sectionLabelForHref(
+            tocIndex.labels,
+            location.href,
+            location.spineIndex,
+            spineHrefs,
+            localizedSectionFallback,
+          )
       : t('reader.openingBook'),
   );
 
@@ -1473,6 +1501,7 @@
   ): Promise<void> {
     const activeSession = session;
     if (!activeSession || !tocVisible || hasTopLevelAlert()) return;
+    linkReturnRevision += 1;
     flushPendingAppearance();
     const opener = triggerElement ?? activeElement();
     tocFocusRequestId += 1;
@@ -1526,9 +1555,7 @@
           ? opener
           : (liveRowButton ?? opener);
       openReaderError(
-        cause instanceof LocalizedUiError || cause instanceof KavitaError
-          ? cause.descriptor
-          : { key: 'reader.error.pageDisplayFailed' },
+        hasMessageDescriptor(cause) ? cause.descriptor : { key: 'reader.error.pageDisplayFailed' },
         errorReturnTarget,
       );
     } finally {
@@ -1595,7 +1622,13 @@
   }
 
   function searchResultSectionLabel(result: ReaderSearchResult): string {
-    return sectionLabelForHref(tocIndex.labels, result.href, result.spineIndex, spineHrefs);
+    return sectionLabelForHref(
+      tocIndex.labels,
+      result.href,
+      result.spineIndex,
+      spineHrefs,
+      localizedSectionFallback,
+    );
   }
 
   function updateDocumentTitle(): void {
@@ -1770,8 +1803,9 @@
   function toggleCurrentBookmark(): void {
     if (!location) return;
     const target = readerLocation(location);
+    const currentPageLabel = t('reader.bookmarks.currentPage');
     const existing = findBookmark(bookmarks, target);
-    if (existing && hasCustomBookmarkLabel(existing)) {
+    if (existing && hasCustomBookmarkLabel(existing, currentPageLabel)) {
       pauseChromeHide();
       selectionMessage = null;
       bookmarkMessage = null;
@@ -1784,7 +1818,7 @@
       return;
     }
     const wasBookmarked = existing !== null;
-    const next = toggleBookmark(bookmarks, target);
+    const next = toggleBookmark(bookmarks, target, undefined, currentPageLabel);
     if (!wasBookmarked && !findBookmark(next, target)) {
       bookmarkLimitMessage = bookmarkLimitDescriptor();
       showControls();
@@ -2090,6 +2124,7 @@
   async function openAnnotationLocation(annotation: StoredAnnotation): Promise<void> {
     const reader = session;
     if (!reader) return;
+    linkReturnRevision += 1;
     awaitingPostDisplayRelocation = false;
     flushPendingAppearance();
     const opener = activeElement();
@@ -2155,9 +2190,11 @@
     exportMessage = null;
     exportFallback = '';
     exporting = true;
+    const cleanExportTitle = title.replace(/\s+/g, ' ').trim() || 'Book';
     const markdown = annotationsMarkdown(title, annotations, {
       locale: getResolvedLocale(),
       defaultChapter: t('reader.annotations.savedTitle'),
+      heading: t('reader.annotations.markdownHeading', { title: cleanExportTitle }),
     });
     const name = title.replace(/[^a-z0-9]+/gi, '-').replace(/^-|-$/g, '') || 'book';
     try {
@@ -2355,6 +2392,7 @@
     searchError = null;
 
     const reader = session;
+    linkReturnRevision += 1;
     const attempt = ++navigationGeneration;
     const normalized = normalizeReaderSearchQuery(trimmed);
     const stayedOnMatchPage =
@@ -2421,10 +2459,9 @@
       void tick().then(() => nextMatchButton?.focus());
     } catch (cause) {
       if (!controller.signal.aborted && isCurrentNavigationAttempt(reader, attempt)) {
-        searchError =
-          cause instanceof LocalizedUiError || cause instanceof KavitaError
-            ? cause.descriptor
-            : { key: 'reader.search.failed' };
+        searchError = hasMessageDescriptor(cause)
+          ? cause.descriptor
+          : { key: 'reader.search.failed' };
       }
     } finally {
       if (searchController === controller) {
@@ -2496,10 +2533,9 @@
       if (!controller.signal.aborted) {
         searchResults = [];
         searchTruncated = false;
-        searchError =
-          cause instanceof LocalizedUiError || cause instanceof KavitaError
-            ? cause.descriptor
-            : { key: 'reader.search.failed' };
+        searchError = hasMessageDescriptor(cause)
+          ? cause.descriptor
+          : { key: 'reader.search.failed' };
       }
     } finally {
       if (searchController === controller) {
@@ -2524,6 +2560,7 @@
     const query = (activeSearchQuery || searchQuery).trim();
     const reader = session;
     if (!reader || !query) return;
+    linkReturnRevision += 1;
     const attempt = ++navigationGeneration;
     awaitingPostDisplayRelocation = false;
     searchController?.abort();
@@ -2582,9 +2619,7 @@
     } catch (cause) {
       if (!controller.signal.aborted && isCurrentNavigationAttempt(reader, attempt)) {
         openReaderError(
-          cause instanceof LocalizedUiError || cause instanceof KavitaError
-            ? cause.descriptor
-            : { key: 'reader.search.failed' },
+          hasMessageDescriptor(cause) ? cause.descriptor : { key: 'reader.search.failed' },
           opener,
         );
       }
@@ -2618,6 +2653,7 @@
     searchStepping = false;
     flushPendingAppearance();
     const candidateReturn = captureSearchReturnTarget();
+    linkReturnRevision += 1;
     const attempt = ++navigationGeneration;
     awaitingPostDisplayRelocation = false;
     searchError = null;
@@ -2675,6 +2711,7 @@
       closeSearchMatchBar();
       return;
     }
+    linkReturnRevision += 1;
     flushPendingAppearance();
     const opener = activeElement();
     const target = searchReturnTarget;
@@ -2708,6 +2745,7 @@
   async function returnToLocation(saved: StoredReaderLocation): Promise<void> {
     const reader = session;
     if (!reader) return;
+    linkReturnRevision += 1;
     flushPendingAppearance();
     const opener = activeElement();
     const attempt = ++navigationGeneration;
@@ -2738,29 +2776,52 @@
     const opener = activeElement();
     const restoreLink = opener === returnToLinkButton;
     const target = linkReturnTarget;
+    const revision = ++linkReturnRevision;
+    activeReturnRevision = revision;
     const attempt = ++navigationGeneration;
     try {
       const restored = await reader.displayCfi(target.cfi);
-      if (!isCurrentNavigationAttempt(reader, attempt)) return;
+      if (!isCurrentNavigationAttempt(reader, attempt) || linkReturnRevision !== revision) return;
       if (!restored) {
         if (!target.href) {
           openReaderError({ key: 'reader.error.linkLocationUnavailable' }, opener, restoreLink);
           return;
         }
         await reader.display(target.href);
-        if (!isCurrentNavigationAttempt(reader, attempt)) return;
+        if (!isCurrentNavigationAttempt(reader, attempt) || linkReturnRevision !== revision) return;
       }
       linkReturnTarget = null;
       showControls();
+      await tick();
+      const canFocusReturnTarget = () =>
+        isCurrentNavigationAttempt(reader, attempt) &&
+        !hasOpenReaderPanel() &&
+        linkReturnRevision === revision &&
+        linkReturnTarget === null;
+      if (!canFocusReturnTarget()) return;
+      const focusedOrigin =
+        (await reader.focusLinkReturnTarget?.(target, canFocusReturnTarget)) ?? false;
+      if (!canFocusReturnTarget()) return;
+      if (!focusedOrigin) {
+        const frame = viewport?.querySelector<HTMLElement>('iframe') ?? null;
+        if (!frame || document.activeElement !== frame) {
+          restoreFocus(frame, readerToolbar ?? topRevealButton);
+        }
+      }
     } catch {
-      if (!isCurrentNavigationAttempt(reader, attempt)) return;
+      if (!isCurrentNavigationAttempt(reader, attempt) || linkReturnRevision !== revision) return;
       openReaderError({ key: 'reader.error.linkLocationUnavailable' }, opener, restoreLink);
+    } finally {
+      if (activeReturnRevision === revision) {
+        activeReturnRevision = 0;
+      }
     }
   }
 
   async function turn(direction: 'next' | 'previous'): Promise<void> {
     const reader = session;
     if (!reader || Boolean(error)) return;
+    linkReturnRevision += 1;
     awaitingPostDisplayRelocation = false;
     const opener = activeElement();
     const attempt = ++navigationGeneration;
@@ -2771,9 +2832,7 @@
     } catch (cause) {
       if (!isCurrentNavigationAttempt(reader, attempt)) return;
       openReaderError(
-        cause instanceof LocalizedUiError || cause instanceof KavitaError
-          ? cause.descriptor
-          : { key: 'reader.error.pageDisplayFailed' },
+        hasMessageDescriptor(cause) ? cause.descriptor : { key: 'reader.error.pageDisplayFailed' },
         opener,
       );
     }
@@ -2821,6 +2880,7 @@
     progress: { xpath: string | null; percentage: number | null },
     attempt: number,
   ): Promise<void> {
+    linkReturnRevision += 1;
     awaitingPostDisplayRelocation = false;
     if (progress.xpath) {
       const restored = await reader.displayServerLocation(progress.xpath);
@@ -2856,9 +2916,7 @@
     } catch (cause) {
       if (!isCurrentNavigationAttempt(reader, attempt)) return;
       openReaderError(
-        cause instanceof LocalizedUiError || cause instanceof KavitaError
-          ? cause.descriptor
-          : { key: 'reader.sync.latestOpenFailed' },
+        hasMessageDescriptor(cause) ? cause.descriptor : { key: 'reader.sync.latestOpenFailed' },
         opener,
       );
     }
@@ -2893,10 +2951,9 @@
       }
     } catch (cause) {
       if (showFeedback && !destroyed && session === reader) {
-        readerSyncMessage =
-          cause instanceof LocalizedUiError || cause instanceof KavitaError
-            ? cause.descriptor
-            : { key: 'reader.sync.failed' };
+        readerSyncMessage = hasMessageDescriptor(cause)
+          ? cause.descriptor
+          : { key: 'reader.sync.failed' };
         showControls();
       }
     } finally {
@@ -3906,13 +3963,13 @@
           <label class="label mt-4">
             <span class="label-text">
               {t('reader.appearance.lineHeight')}:
-              <span aria-hidden="true">{appearance.lineHeight.toFixed(1)}</span>
+              <span aria-hidden="true">{decimalFormatter.format(appearance.lineHeight)}</span>
             </span>
             <input
               class="range"
               type="range"
               aria-label={t('reader.appearance.lineHeight')}
-              aria-valuetext={appearance.lineHeight.toFixed(1)}
+              aria-valuetext={decimalFormatter.format(appearance.lineHeight)}
               min="1.2"
               max="2"
               step="0.1"
@@ -3969,14 +4026,14 @@
           <label class="label mt-4">
             <span class="label-text">
               {t('reader.appearance.paragraphSpacing')}:
-              <span aria-hidden="true">{appearance.paragraphSpacing.toFixed(1)}</span>
+              <span aria-hidden="true">{decimalFormatter.format(appearance.paragraphSpacing)}</span>
             </span>
             <input
               class="range"
               type="range"
               aria-label={t('reader.appearance.paragraphSpacing')}
               aria-valuetext={t('reader.appearance.em', {
-                value: appearance.paragraphSpacing.toFixed(1),
+                value: decimalFormatter.format(appearance.paragraphSpacing),
               })}
               min="0"
               max="1.5"
@@ -5299,7 +5356,7 @@
     color: var(--reader-bar-text);
   }
 
-  @container (min-width: 44rem) {
+  @container (min-width: 64rem) {
     .reader-toolbar {
       display: flex;
       flex-wrap: wrap;

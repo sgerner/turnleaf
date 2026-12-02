@@ -642,14 +642,14 @@ describe('shared diagnostics across onboarding and startup', () => {
 
     await waitForUi(() => {
       expect(onboardingContainer.querySelector('#connection-error')?.textContent).toContain(
-        translate('en', 'url.error.protocol'),
+        translate('en', 'onboarding.error.invalidServerUrl'),
       );
     });
 
     await setLocalePreference('ja');
     flushSync();
     expect(onboardingContainer.querySelector('#connection-error')?.textContent).toContain(
-      translate('ja', 'url.error.protocol'),
+      translate('ja', 'onboarding.error.invalidServerUrl'),
     );
 
     // Trigger SQLite saveServer failure with raw English Error('SQLite write error')
@@ -840,7 +840,7 @@ describe('shared diagnostics across onboarding and startup', () => {
       'Diagnostics',
     );
     expect(buttonByText(settingsRoot, 'Copy diagnostics').parentElement?.className).toBe(
-      'mt-3 grid grid-cols-[repeat(auto-fit,minmax(min(100%,8rem),1fr))] gap-2',
+      'mt-3 grid grid-cols-1 gap-2 sm:grid-cols-2',
     );
 
     const settingsButtonsClosed = Array.from(settingsRoot.querySelectorAll('button')).map((b) =>

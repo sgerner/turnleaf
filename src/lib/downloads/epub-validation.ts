@@ -1,4 +1,9 @@
-import { translate, type MessageDescriptor, type MessageKey } from '../i18n/index.svelte';
+import {
+  isMessageKey,
+  translate,
+  type MessageDescriptor,
+  type MessageKey,
+} from '../i18n/index.svelte';
 
 const ZIP_END_OF_CENTRAL_DIRECTORY = 0x06054b50;
 const ZIP_ZIP64_END_OF_CENTRAL_DIRECTORY = 0x06064b50;
@@ -53,16 +58,25 @@ export type EpubValidationErrorCode =
   | 'corrupted-archive';
 
 export class EpubValidationError extends Error {
-  readonly descriptor: MessageDescriptor;
+  readonly descriptor?: MessageDescriptor | undefined;
 
   constructor(
-    descriptor: MessageDescriptor | MessageKey,
+    messageOrDescriptor: string | MessageDescriptor,
     readonly code: EpubValidationErrorCode = 'corrupted-archive',
   ) {
-    const resolved = typeof descriptor === 'string' ? { key: descriptor } : descriptor;
-    super(translate('en', resolved.key, resolved.params));
+    const resolvedDescriptor =
+      typeof messageOrDescriptor === 'object'
+        ? messageOrDescriptor
+        : isMessageKey(messageOrDescriptor)
+          ? { key: messageOrDescriptor }
+          : undefined;
+    super(
+      resolvedDescriptor
+        ? translate('en', resolvedDescriptor.key, resolvedDescriptor.params)
+        : (messageOrDescriptor as string),
+    );
     this.name = 'EpubValidationError';
-    this.descriptor = resolved;
+    this.descriptor = resolvedDescriptor;
   }
 }
 

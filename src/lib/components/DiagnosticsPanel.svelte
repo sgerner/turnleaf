@@ -246,7 +246,7 @@
     <p class="mt-1 text-sm text-surface-700-300">
       {t('diagnostics.description')}
     </p>
-    <div class="mt-3 grid grid-cols-[repeat(auto-fit,minmax(min(100%,8rem),1fr))] gap-2">
+    <div class="mt-3 grid grid-cols-1 gap-2 sm:grid-cols-2">
       {@render actionButton(
         t('diagnostics.copy'),
         settingsButtonClass,

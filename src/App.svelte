@@ -14,6 +14,7 @@
     isReleaseDismissed,
     type ReleaseBanner,
   } from './lib/github/releases';
+  import * as database from './lib/database/database';
   import {
     getBooks,
     getPreferences,
@@ -25,9 +26,13 @@
   } from './lib/database/database';
   import {
     clearBootLocaleCache,
+    getLocalePreference,
     getResolvedLocale,
     initLocale,
     LOCALE_PREFERENCE_KEY,
+    normalizeLocalePreference,
+    setLocalePreference,
+    SUPPORTED_LOCALES,
     syncDocumentLang,
     t,
     translateDescriptor,
@@ -513,6 +518,23 @@
     return redundantTitles.includes(normalizedTitle) ? null : trimmed;
   }
 
+  let startupLocaleSwitchSequence = 0;
+
+  async function updateStartupLocale(event: Event): Promise<void> {
+    const select = event.currentTarget as HTMLSelectElement;
+    const requestId = ++startupLocaleSwitchSequence;
+    const next = normalizeLocalePreference(select.value);
+    const applied = await setLocalePreference(next);
+    if (requestId !== startupLocaleSwitchSequence || destroyed || !mounted) return;
+    if (!applied) {
+      select.value = getLocalePreference();
+      return;
+    }
+    if (server && 'setPreference' in database && typeof database.setPreference === 'function') {
+      await database.setPreference(LOCALE_PREFERENCE_KEY, next).catch(() => {});
+    }
+  }
+
   $effect(() => {
     document.documentElement.dataset.theme = uiTheme;
     document.documentElement.dataset.mode = uiMode;
@@ -642,6 +664,22 @@
       <main class="px-4 pb-6 pt-[max(1.5rem,env(safe-area-inset-top))]">
         <div class="alert preset-tonal-error mx-auto flex max-w-lg flex-col gap-3">
           <h1 class="break-words font-serif text-xl">{t('app.startupErrorTitle')}</h1>
+          <label class="label max-w-xs" for="startup-language">
+            <span class="text-xs uppercase tracking-wider text-surface-800-200">
+              {t('settings.languageTitle')}
+            </span>
+            <select
+              id="startup-language"
+              class="select preset-tonal-surface mt-1"
+              value={getLocalePreference()}
+              onchange={(event) => void updateStartupLocale(event)}
+            >
+              <option value="system">{t('settings.languageSystemDefault')}</option>
+              {#each SUPPORTED_LOCALES as option (option.code)}
+                <option value={option.code}>{option.nativeName}</option>
+              {/each}
+            </select>
+          </label>
           <p class="break-words" role="alert">{translateDescriptor(startupError)}</p>
           <div class="flex flex-wrap gap-2">
             <button

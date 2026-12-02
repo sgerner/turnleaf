@@ -1,13 +1,22 @@
-import { translate, type MessageDescriptor, type MessageKey } from '../i18n/index.svelte';
+import { isMessageKey, translate, type MessageDescriptor } from '../i18n/index.svelte';
 
 export class ServerUrlError extends Error {
-  readonly descriptor: MessageDescriptor;
+  readonly descriptor?: MessageDescriptor | undefined;
 
-  constructor(descriptor: MessageDescriptor | MessageKey) {
-    const resolved = typeof descriptor === 'string' ? { key: descriptor } : descriptor;
-    super(translate('en', resolved.key, resolved.params));
+  constructor(messageOrDescriptor: string | MessageDescriptor) {
+    const resolvedDescriptor =
+      typeof messageOrDescriptor === 'object'
+        ? messageOrDescriptor
+        : isMessageKey(messageOrDescriptor)
+          ? { key: messageOrDescriptor }
+          : undefined;
+    super(
+      resolvedDescriptor
+        ? translate('en', resolvedDescriptor.key, resolvedDescriptor.params)
+        : (messageOrDescriptor as string),
+    );
     this.name = 'ServerUrlError';
-    this.descriptor = resolved;
+    this.descriptor = resolvedDescriptor;
   }
 }
 

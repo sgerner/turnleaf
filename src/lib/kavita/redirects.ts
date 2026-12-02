@@ -1,23 +1,55 @@
-import { translate, type MessageDescriptor, type MessageKey } from '../i18n/index.svelte';
+import {
+  isMessageKey,
+  translate,
+  type MessageDescriptor,
+  type MessageKey,
+} from '../i18n/index.svelte';
 
 export const MAX_REDIRECTS = 5;
 const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
 const SENSITIVE_AUTH_QUERY =
   /^(?:api[_-]?key|x-api-key|authorization|auth|(?:access|refresh)[_-]?token|token|password|secret)$/i;
 
+const REDIRECT_KEYS = [
+  'kavita.error.redirectHttpsToHttp',
+  'kavita.error.redirectHttpToHttps',
+  'kavita.error.redirectDifferentServer',
+  'kavita.error.redirectOpaque',
+  'kavita.error.redirectUnsupportedStatus',
+  'kavita.error.redirectMissingLocation',
+  'kavita.error.redirectInvalidLocation',
+  'kavita.error.redirectPostMethodChanged',
+  'kavita.error.redirectTooMany',
+  'kavita.error.redirectLoop',
+] as const satisfies readonly MessageKey[];
+
+const CANONICAL_REDIRECT_DESCRIPTORS: ReadonlyMap<string, MessageDescriptor> = new Map(
+  REDIRECT_KEYS.map((key) => [translate('en', key), { key }]),
+);
+
 export class KavitaError extends Error {
-  readonly descriptor: MessageDescriptor;
+  readonly descriptor?: MessageDescriptor | undefined;
 
   constructor(
-    descriptor: MessageDescriptor | MessageKey,
+    messageOrDescriptor: string | MessageDescriptor,
     readonly kind: 'network' | 'authentication' | 'server' | 'invalid-response',
     readonly status?: number | undefined,
     readonly transportDenied = false,
+    descriptor?: MessageDescriptor | undefined,
   ) {
-    const resolved = typeof descriptor === 'string' ? { key: descriptor } : descriptor;
-    super(translate('en', resolved.key, resolved.params));
+    const resolvedDescriptor =
+      typeof messageOrDescriptor === 'object'
+        ? messageOrDescriptor
+        : isMessageKey(messageOrDescriptor)
+          ? { key: messageOrDescriptor }
+          : (descriptor ?? CANONICAL_REDIRECT_DESCRIPTORS.get(messageOrDescriptor));
+    const resolvedMessage =
+      typeof messageOrDescriptor === 'string' && !isMessageKey(messageOrDescriptor)
+        ? messageOrDescriptor
+        : translate('en', resolvedDescriptor!.key, resolvedDescriptor!.params);
+    super(resolvedMessage);
     this.name = 'KavitaError';
-    this.descriptor = resolved;
+    this.descriptor = resolvedDescriptor;
   }
 }
 
