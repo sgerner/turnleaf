@@ -12,6 +12,7 @@ export const de: PartialMessages = {
   'common.light': 'Hell',
   'common.dark': 'Dunkel',
   'common.opensInNewTab': '(öffnet in einem neuen Tab)',
+  'confirm.errorFailed': 'Die Aktion konnte nicht abgeschlossen werden. Versuche es erneut.',
 
   // App shell, startup & release banner
   'app.openingAriaLabel': 'Turnleaf wird geöffnet',
@@ -289,6 +290,7 @@ export const de: PartialMessages = {
   'library.msg.savedPositionChangedResync':
     'Die gespeicherte Leseposition hat sich geändert. Synchronisiere erneut.',
   'library.msg.markedAsRead': '{title} als gelesen markiert.',
+  'library.msg.removedBook': '{title} von diesem Gerät entfernt.',
   'library.msg.removeAllConfirmOne': '{count} heruntergeladenes Buch von diesem Gerät entfernen?',
   'library.msg.removeAllConfirmOther':
     '{count} heruntergeladene Bücher von diesem Gerät entfernen?',
@@ -296,7 +298,6 @@ export const de: PartialMessages = {
     '{count} heruntergeladenes Buch entfernt. Kavita wurde nicht verändert.',
   'library.msg.removedAllOther':
     '{count} heruntergeladene Bücher entfernt. Kavita wurde nicht verändert.',
-  'library.msg.noDownloadsToRemove': 'Keine heruntergeladenen Bücher zum Entfernen vorhanden.',
   'library.msg.removedPartialOne':
     '{succeeded} Download entfernt; {failed} konnten nicht entfernt werden ({names}). Erneut versuchen.',
   'library.msg.removedPartialOther':
@@ -327,6 +328,38 @@ export const de: PartialMessages = {
   'bookActions.syncFurthestRead': 'Weitesten Lesestand synchronisieren',
   'bookActions.markAsRead': 'Als gelesen markieren',
   'bookActions.removeDownload': 'Download entfernen',
+
+  // Library destructive action confirmations
+  'library.confirm.markDoneTitle': '„{title}“ als gelesen markieren?',
+  'library.confirm.markDoneReplaceProgressHideOn':
+    'Dadurch wird deine gespeicherte Leseposition ({percent}% abgeschlossen) durch 100% ersetzt und mit Kavita synchronisiert. „Abgeschlossene ausblenden“ ist aktiv, daher wird dieses Buch in der aktuellen Bibliotheksansicht ausgeblendet.',
+  'library.confirm.markDoneReplaceProgressHideOff':
+    'Dadurch wird deine gespeicherte Leseposition ({percent}% abgeschlossen) durch 100% ersetzt und mit Kavita synchronisiert. „Abgeschlossene ausblenden“ ist deaktiviert, daher bleibt dieses Buch in deiner Bibliothek sichtbar.',
+  'library.confirm.markDoneOverwriteProgressHideOn':
+    'Dadurch wird jede gespeicherte Leseposition mit 100% überschrieben und mit Kavita synchronisiert. „Abgeschlossene ausblenden“ ist aktiv, daher wird dieses Buch in der aktuellen Bibliotheksansicht ausgeblendet.',
+  'library.confirm.markDoneOverwriteProgressHideOff':
+    'Dadurch wird jede gespeicherte Leseposition mit 100% überschrieben und mit Kavita synchronisiert. „Abgeschlossene ausblenden“ ist deaktiviert, daher bleibt dieses Buch in deiner Bibliothek sichtbar.',
+  'library.confirm.removePermanentTitle': '„{title}“ dauerhaft entfernen?',
+  'library.confirm.removePermanentBody':
+    'Kavita stellt dieses Buch nicht mehr bereit, sodass Turnleaf dieses EPUB nicht erneut herunterladen kann. Das Entfernen der einzigen lokalen Kopie entfernt dieses Buch dauerhaft aus deiner Bibliothek.',
+  'library.confirm.removePermanentAction': 'Dauerhaft entfernen',
+  'library.confirm.removeFailedRetry':
+    '{title} konnte nicht entfernt werden: {detail}. Versuche es erneut.',
+  'library.confirm.removeAllTitleOne': '{count} heruntergeladenes Buch entfernen?',
+  'library.confirm.removeAllTitleOther': '{count} heruntergeladene Bücher entfernen?',
+  'library.confirm.removeAllBodyOne':
+    'Dadurch wird {count} lokale EPUB-Datei von diesem Gerät gelöscht. Dein Lesefortschritt bleibt gespeichert und Kavita wird nicht verändert.',
+  'library.confirm.removeAllBodyOther':
+    'Dadurch werden {count} lokale EPUB-Dateien von diesem Gerät gelöscht. Dein Lesefortschritt bleibt gespeichert und Kavita wird nicht verändert.',
+  'library.confirm.removeAllMissingOneOfOne':
+    'Dadurch wird {count} lokale EPUB-Datei von diesem Gerät gelöscht. {missing} Buch ist bei Kavita nicht mehr verfügbar und wird dauerhaft aus deiner Bibliothek entfernt.',
+  'library.confirm.removeAllMissingOneOfOther':
+    'Dadurch werden {count} lokale EPUB-Dateien von diesem Gerät gelöscht. {missing} Buch ist bei Kavita nicht mehr verfügbar und wird dauerhaft aus deiner Bibliothek entfernt.',
+  'library.confirm.removeAllMissingOtherOfOther':
+    'Dadurch werden {count} lokale EPUB-Dateien von diesem Gerät gelöscht. {missing} Bücher sind bei Kavita nicht mehr verfügbar und werden dauerhaft aus deiner Bibliothek entfernt.',
+  'library.confirm.removeAllChanged':
+    'Die heruntergeladenen Bücher haben sich geändert, während diese Bestätigung geöffnet war. Prüfe den aktualisierten Hinweis und bestätige erneut.',
+  'library.confirm.removeAllAction': 'Downloads entfernen',
 
   // Sync conflict modal
   'conflict.title': 'Weiterleseposition wählen',
@@ -455,7 +488,6 @@ export const de: PartialMessages = {
   'reader.toolbar.search': 'Suche',
   'reader.toolbar.syncTitle': 'Neueste Leseposition synchronisieren',
   'reader.toolbar.sync': 'Sync',
-  'reader.closePanelAriaLabel': 'Reader-Panel schließen',
   'reader.showReadingDetails': 'Lesedetails anzeigen',
   'reader.hideReadingDetails': 'Lesedetails ausblenden',
   'reader.showReadingDetailsAriaLabel': 'Lesedetails anzeigen, {progress} abgeschlossen',
@@ -517,6 +549,11 @@ export const de: PartialMessages = {
   'reader.bookmarks.nameAriaLabel': 'Lesezeichenname',
   'reader.bookmarks.renameAriaLabel': '{label} umbenennen',
   'reader.bookmarks.deleteAriaLabel': '{label} löschen',
+  'reader.bookmarks.deleteConfirmTitle': 'Lesezeichen löschen?',
+  'reader.bookmarks.deleteConfirmBody':
+    'Lesezeichen „{label}“ von diesem Gerät löschen? Dies kann nicht rückgängig gemacht werden.',
+  'reader.bookmarks.deleteConfirmAction': 'Lesezeichen löschen',
+  'reader.bookmarks.deleted': 'Lesezeichen „{label}“ gelöscht.',
   'reader.bookmarks.limitReached':
     'Du kannst bis zu {max} Lesezeichen pro Buch speichern. Lösche eines, um ein weiteres hinzuzufügen.',
   'reader.bookmarks.recentTitle': 'Letzte Positionen',
@@ -554,6 +591,17 @@ export const de: PartialMessages = {
   'reader.annotations.editNote': 'Notiz bearbeiten',
   'reader.annotations.editNoteAriaLabel': 'Notiz für {excerpt} bearbeiten',
   'reader.annotations.deleteHighlightAriaLabel': 'Markierung {excerpt} löschen',
+  'reader.annotations.deleteHighlightTitle': 'Markierung löschen?',
+  'reader.annotations.deleteHighlightAndNoteTitle': 'Markierung und Notiz löschen?',
+  'reader.annotations.deleteHighlightBody':
+    'Dadurch wird deine gespeicherte Markierung dauerhaft von diesem Gerät gelöscht.',
+  'reader.annotations.deleteHighlightAndNoteBody':
+    'Dadurch werden deine gespeicherte Markierung und Notiz dauerhaft von diesem Gerät gelöscht.',
+  'reader.annotations.deleteHighlightConfirm': 'Markierung löschen',
+  'reader.annotations.previewExcerpt': '„{excerpt}“',
+  'reader.annotations.previewNote': 'Notiz: {note}',
+  'reader.annotations.highlightDeleted': 'Markierung gelöscht.',
+  'reader.annotations.highlightAndNoteDeleted': 'Markierung und Notiz gelöscht.',
   'reader.annotations.highlightSaved': 'Markierung gespeichert.',
   'reader.annotations.highlightAndNoteSaved': 'Markierung und Notiz gespeichert.',
   'reader.annotations.limitReached':

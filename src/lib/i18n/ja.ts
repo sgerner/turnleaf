@@ -12,6 +12,7 @@ export const ja: PartialMessages = {
   'common.light': 'ライト',
   'common.dark': 'ダーク',
   'common.opensInNewTab': '（新しいタブで開きます）',
+  'confirm.errorFailed': '操作を完了できませんでした。もう一度お試しください。',
 
   // App shell, startup & release banner
   'app.openingAriaLabel': 'Turnleaf を開いています',
@@ -281,6 +282,7 @@ export const ja: PartialMessages = {
   'library.msg.savedPositionChangedResync':
     '保存された読書位置が変更されました。再同期してやり直してください。',
   'library.msg.markedAsRead': '{title} を既読にしました。',
+  'library.msg.removedBook': '{title} をこの端末から削除しました。',
   'library.msg.removeAllConfirmOne':
     'ダウンロード済みの書籍 {count} 冊をこの端末から削除しますか？',
   'library.msg.removeAllConfirmOther':
@@ -289,7 +291,6 @@ export const ja: PartialMessages = {
     'ダウンロード済みの書籍 {count} 冊を削除しました。Kavita は変更されていません。',
   'library.msg.removedAllOther':
     'ダウンロード済みの書籍 {count} 冊を削除しました。Kavita は変更されていません。',
-  'library.msg.noDownloadsToRemove': '削除するダウンロード済み書籍はありません。',
   'library.msg.removedPartialOne':
     '{succeeded} 件削除しました。{failed} 件は削除できませんでした（{names}）。再試行してください。',
   'library.msg.removedPartialOther':
@@ -318,6 +319,38 @@ export const ja: PartialMessages = {
   'bookActions.syncFurthestRead': '最も進んだ位置に同期',
   'bookActions.markAsRead': '既読にする',
   'bookActions.removeDownload': 'ダウンロードを削除',
+
+  // Library destructive action confirmations
+  'library.confirm.markDoneTitle': '「{title}」を既読にしますか？',
+  'library.confirm.markDoneReplaceProgressHideOn':
+    '保存された読書位置（{percent}% 完了）を 100% 完了に置き換え、Kavita に 100% を同期します。「読了を隠す」が有効なため、この書籍は現在のライブラリ表示から非表示になります。',
+  'library.confirm.markDoneReplaceProgressHideOff':
+    '保存された読書位置（{percent}% 完了）を 100% 完了に置き換え、Kavita に 100% を同期します。「読了を隠す」が無効なため、この書籍はライブラリに表示されたままになります。',
+  'library.confirm.markDoneOverwriteProgressHideOn':
+    '保存された読書位置を 100% 完了で上書きし、Kavita に 100% を同期します。「読了を隠す」が有効なため、この書籍は現在のライブラリ表示から非表示になります。',
+  'library.confirm.markDoneOverwriteProgressHideOff':
+    '保存された読書位置を 100% 完了で上書きし、Kavita に 100% を同期します。「読了を隠す」が無効なため、この書籍はライブラリに表示されたままになります。',
+  'library.confirm.removePermanentTitle': '「{title}」を完全に削除しますか？',
+  'library.confirm.removePermanentBody':
+    'Kavita でこの書籍が配信されなくなったため、Turnleaf はこの EPUB を再ダウンロードできません。唯一のローカルコピーを削除すると、ライブラリから完全に削除されます。',
+  'library.confirm.removePermanentAction': '完全に削除',
+  'library.confirm.removeFailedRetry':
+    '{title} を削除できませんでした: {detail}。もう一度お試しください。',
+  'library.confirm.removeAllTitleOne': 'ダウンロード済みの書籍 {count} 冊を削除しますか？',
+  'library.confirm.removeAllTitleOther': 'ダウンロード済みの書籍 {count} 冊を削除しますか？',
+  'library.confirm.removeAllBodyOne':
+    'この端末からローカルの EPUB ファイル {count} 件を削除します。読書進捗は保持され、Kavita は変更されません。',
+  'library.confirm.removeAllBodyOther':
+    'この端末からローカルの EPUB ファイル {count} 件を削除します。読書進捗は保持され、Kavita は変更されません。',
+  'library.confirm.removeAllMissingOneOfOne':
+    'この端末からローカルの EPUB ファイル {count} 件を削除します。{missing} 冊は Kavita で利用できなくなっており、ライブラリから完全に削除されます。',
+  'library.confirm.removeAllMissingOneOfOther':
+    'この端末からローカルの EPUB ファイル {count} 件を削除します。{missing} 冊は Kavita で利用できなくなっており、ライブラリから完全に削除されます。',
+  'library.confirm.removeAllMissingOtherOfOther':
+    'この端末からローカルの EPUB ファイル {count} 件を削除します。{missing} 冊は Kavita で利用できなくなっており、ライブラリから完全に削除されます。',
+  'library.confirm.removeAllChanged':
+    'この確認を開いている間にダウンロード済みの書籍が変更されました。更新された警告を確認して、もう一度確定してください。',
+  'library.confirm.removeAllAction': 'ダウンロードを削除',
 
   // Sync conflict modal
   'conflict.title': '再開する位置を選択',
@@ -445,7 +478,6 @@ export const ja: PartialMessages = {
   'reader.toolbar.search': '検索',
   'reader.toolbar.syncTitle': '最新の読書位置を同期',
   'reader.toolbar.sync': '同期',
-  'reader.closePanelAriaLabel': 'リーダーパネルを閉じる',
   'reader.showReadingDetails': '読書詳細を表示',
   'reader.hideReadingDetails': '読書詳細を隠す',
   'reader.showReadingDetailsAriaLabel': '読書詳細を表示、{progress} 完了',
@@ -506,6 +538,11 @@ export const ja: PartialMessages = {
   'reader.bookmarks.nameAriaLabel': 'しおり名',
   'reader.bookmarks.renameAriaLabel': '{label} の名前を変更',
   'reader.bookmarks.deleteAriaLabel': '{label} を削除',
+  'reader.bookmarks.deleteConfirmTitle': 'しおりを削除しますか？',
+  'reader.bookmarks.deleteConfirmBody':
+    'この端末からしおり「{label}」を削除しますか？この操作は元に戻せません。',
+  'reader.bookmarks.deleteConfirmAction': 'しおりを削除',
+  'reader.bookmarks.deleted': 'しおり「{label}」を削除しました。',
   'reader.bookmarks.limitReached':
     '1 冊につき最大 {max} 件のしおりを保存できます。追加するには既存のしおりを削除してください。',
   'reader.bookmarks.recentTitle': '最近の履歴',
@@ -543,6 +580,16 @@ export const ja: PartialMessages = {
   'reader.annotations.editNote': 'メモを編集',
   'reader.annotations.editNoteAriaLabel': '「{excerpt}」のメモを編集',
   'reader.annotations.deleteHighlightAriaLabel': 'ハイライト「{excerpt}」を削除',
+  'reader.annotations.deleteHighlightTitle': 'ハイライトを削除しますか？',
+  'reader.annotations.deleteHighlightAndNoteTitle': 'ハイライトとメモを削除しますか？',
+  'reader.annotations.deleteHighlightBody': '保存済みのハイライトをこの端末から完全に削除します。',
+  'reader.annotations.deleteHighlightAndNoteBody':
+    '保存済みのハイライトとメモをこの端末から完全に削除します。',
+  'reader.annotations.deleteHighlightConfirm': 'ハイライトを削除',
+  'reader.annotations.previewExcerpt': '「{excerpt}」',
+  'reader.annotations.previewNote': 'メモ: {note}',
+  'reader.annotations.highlightDeleted': 'ハイライトを削除しました。',
+  'reader.annotations.highlightAndNoteDeleted': 'ハイライトとメモを削除しました。',
   'reader.annotations.highlightSaved': 'ハイライトを保存しました。',
   'reader.annotations.highlightAndNoteSaved': 'ハイライトとメモを保存しました。',
   'reader.annotations.limitReached':
