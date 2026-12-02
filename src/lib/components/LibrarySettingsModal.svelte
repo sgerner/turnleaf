@@ -5,14 +5,15 @@
   import { focusModal } from '../a11y/modal-focus';
   import DiagnosticsPanel from './DiagnosticsPanel.svelte';
   import DialogShell from './DialogShell.svelte';
+  import LanguageSelect from './LanguageSelect.svelte';
   import { setPreference, type ServerConfig } from '../database/database';
   import type { ReleaseBanner } from '../github/releases';
   import {
     getLocalePreference,
+    getResolvedLocale,
     LOCALE_PREFERENCE_KEY,
     normalizeLocalePreference,
     setLocalePreference,
-    SUPPORTED_LOCALES,
     t,
   } from '../i18n/index.svelte';
   import type { InvalidConnectionField } from '../kavita/connection';
@@ -128,11 +129,25 @@
   const isAndroid = Capacitor.getPlatform() === 'android';
   const displayAppVersion = __APP_VERSION__.split('+', 1)[0] ?? __APP_VERSION__;
 
-  let appearanceError = $state('');
+  let appearanceErrorFailed = $state(false);
+  let appearanceError = $derived(appearanceErrorFailed ? t('settings.themeLoadError') : '');
+  const downloadedMegabytesFormatter = $derived(
+    new Intl.NumberFormat(getResolvedLocale(), {
+      minimumFractionDigits: 1,
+      maximumFractionDigits: 1,
+    }),
+  );
   let themeSwitchSequence = 0;
   let localeSwitchSequence = 0;
   let checkingForUpdates = $state(false);
-  let updateCheckStatus = $state('');
+  let updateCheckOutcome = $state<'offline' | 'none' | null>(null);
+  let updateCheckStatus = $derived(
+    updateCheckOutcome === 'offline'
+      ? t('settings.updatesOffline')
+      : updateCheckOutcome === 'none'
+        ? t('settings.noUpdatesFound', { version: displayAppVersion })
+        : '',
+  );
   let checkForUpdatesButton = $state<HTMLButtonElement | null>(null);
   let destroyed = false;
 
@@ -159,12 +174,12 @@
       if (!loaded) throw new Error('Theme unavailable');
     } catch {
       if (requestId === themeSwitchSequence && !destroyed) {
-        appearanceError = t('settings.themeLoadError');
+        appearanceErrorFailed = true;
       }
       return;
     }
     if (requestId !== themeSwitchSequence || destroyed) return;
-    appearanceError = '';
+    appearanceErrorFailed = false;
     onThemeSelected(next);
     await setPreference('uiTheme', next);
   }
@@ -197,12 +212,12 @@
     const hadButtonFocus =
       typeof document !== 'undefined' && document.activeElement === checkForUpdatesButton;
     checkingForUpdates = true;
-    updateCheckStatus = '';
+    updateCheckOutcome = null;
     if (hadButtonFocus) settingsDialog?.focus();
     try {
       const online = await checkInternetAvailable();
       if (!online) {
-        if (!destroyed) updateCheckStatus = t('settings.updatesOffline');
+        if (!destroyed) updateCheckOutcome = 'offline';
         return;
       }
       await setPreference(DISMISSED_RELEASE_PREFERENCE_KEY, '');
@@ -215,10 +230,10 @@
         onClose();
         return;
       }
-      updateCheckStatus = t('settings.noUpdatesFound', { version: displayAppVersion });
+      updateCheckOutcome = 'none';
     } catch {
       if (!destroyed) {
-        updateCheckStatus = t('settings.noUpdatesFound', { version: displayAppVersion });
+        updateCheckOutcome = 'none';
       }
     } finally {
       if (!destroyed) {
@@ -288,7 +303,7 @@
     <p class="mt-1 text-sm text-surface-700-300">
       {t('settings.appearanceDescription')}
     </p>
-    <div class="mt-3 grid grid-cols-[repeat(auto-fit,minmax(min(100%,6.5rem),1fr))] gap-2">
+    <div class="mt-3 grid grid-cols-1 gap-2 sm:grid-cols-2">
       <button
         class="btn btn-multiline min-h-11 {pendingMode === 'light'
           ? 'preset-filled-primary-700-300'
@@ -297,7 +312,7 @@
         aria-pressed={pendingMode === 'light'}
         onclick={() => void updateMode('light')}
       >
-        <svg aria-hidden="true" viewBox="0 0 24 24" class="h-5 w-5">
+        <svg aria-hidden="true" viewBox="0 0 24 24" class="h-5 w-5 shrink-0">
           <path
             fill="currentColor"
             d="M6.76 4.84l-1.8-1.79-1.41 1.41 1.79 1.79 1.42-1.41zM4 10.5H1v2h3v-2zm9-9.95h-2V3.5h2V.55zm7.45 3.91l-1.41-1.41-1.79 1.79 1.41 1.41 1.79-1.79zm-3.21 13.7l1.79 1.8 1.41-1.41-1.8-1.79-1.4 1.4zM20 10.5v2h3v-2h-3zm-8-5c-3.31 0-6 2.69-6 6s2.69 6 6 6 6-2.69 6-6-2.69-6-6-6zm-1 16.95h2V19.5h-2v2.95zm-7.45-3.91l1.41 1.41 1.79-1.8-1.41-1.41-1.79 1.8z"
@@ -313,7 +328,7 @@
         aria-pressed={pendingMode === 'dark'}
         onclick={() => void updateMode('dark')}
       >
-        <svg aria-hidden="true" viewBox="0 0 24 24" class="h-5 w-5">
+        <svg aria-hidden="true" viewBox="0 0 24 24" class="h-5 w-5 shrink-0">
           <path
             fill="currentColor"
             d="M12 3a9 9 0 1 0 9 9c0-.46-.04-.92-.1-1.36a5.39 5.39 0 0 1-4.4 2.26 5.4 5.4 0 0 1-3.14-9.8c-.44-.06-.9-.1-1.36-.1z"
@@ -371,25 +386,10 @@
     {/if}
 
     <div class="mt-6">
-      <label class="label" for="library-settings-language">
-        <span class="text-xs uppercase tracking-wider text-surface-700-300">
-          {t('settings.languageTitle')}
-        </span>
-        <p class="mt-1 text-sm text-surface-700-300">
-          {t('settings.languageDescription')}
-        </p>
-        <select
-          id="library-settings-language"
-          class="select preset-tonal-surface mt-2"
-          value={getLocalePreference()}
-          onchange={(event) => void updateLocale(event)}
-        >
-          <option value="system">{t('settings.languageSystemDefault')}</option>
-          {#each SUPPORTED_LOCALES as option (option.code)}
-            <option value={option.code}>{option.nativeName}</option>
-          {/each}
-        </select>
-      </label>
+      <LanguageSelect
+        id="library-settings-language"
+        onchange={(event) => void updateLocale(event)}
+      />
     </div>
 
     <p class="mt-6 text-xs uppercase tracking-wider text-surface-700-300">
@@ -635,16 +635,16 @@
     <p class="mt-1 text-sm text-surface-700-300">
       {t('settings.storageDescription')}
     </p>
-    <div class="mt-3 grid gap-2">
+    <div class="mt-3 grid grid-cols-1 gap-2">
       <button
-        class="btn btn-multiline min-h-11 preset-outlined-error-500"
+        class="btn btn-multiline min-h-11 preset-outlined-error-500 w-full"
         type="button"
         onclick={() => void onClearCache()}
       >
         {t('settings.clearCoverCache')}
       </button>
       <button
-        class="btn btn-multiline min-h-11 preset-tonal-error"
+        class="btn btn-multiline min-h-11 preset-tonal-error w-full"
         type="button"
         disabled={downloadActive ||
           cleanupInProgress ||
@@ -665,7 +665,9 @@
       <div class="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
         <dt class="text-surface-700-300">{t('settings.downloadedStorage')}</dt>
         <dd class="tabular-nums">
-          {(downloadedStorageBytes / 1_048_576).toFixed(1)} MB
+          {t('settings.megabytes', {
+            value: downloadedMegabytesFormatter.format(downloadedStorageBytes / 1_048_576),
+          })}
         </dd>
       </div>
     </dl>
