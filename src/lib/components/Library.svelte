@@ -673,6 +673,8 @@
   let batchGridMetaHeight = 0;
   let batchLayoutKey = '';
   let observedLayoutKey = '';
+  let hasMeasuredLayout = false;
+  let virtualizedBookCount = 0;
   let measuredTypographyKey = '';
   let cardResizeObserver: ResizeObserver | null = null;
   const mountedCards: HTMLElement[] = [];
@@ -770,33 +772,48 @@
   function toggleDownloadedOnly(): void {
     downloadedOnly = !downloadedOnly;
     void setPreference('libraryDownloadedOnly', String(downloadedOnly));
+    syncVirtualWindow();
   }
 
   function toggleHideCompleted(): void {
     hideCompleted = !hideCompleted;
     void setPreference('libraryHideCompleted', String(hideCompleted));
+    syncVirtualWindow();
   }
 
   function handleSortChange(event: Event): void {
     const value = (event.currentTarget as HTMLSelectElement).value;
     sortOrder = parseSortOrder(value);
     void setPreference('librarySort', sortOrder);
+    syncVirtualWindow();
   }
 
   function handleAuthorChange(event: Event): void {
     authorFilter = (event.currentTarget as HTMLSelectElement).value;
     void setPreference('libraryAuthor', authorFilter);
+    syncVirtualWindow();
   }
 
   function handleSeriesChange(event: Event): void {
     seriesFilter = (event.currentTarget as HTMLSelectElement).value;
     void setPreference('librarySeries', seriesFilter);
+    syncVirtualWindow();
+  }
+
+  function handleSearchInput(event: Event): void {
+    query = (event.currentTarget as HTMLInputElement).value;
+    syncVirtualWindow();
+  }
+
+  function clearSearch(): void {
+    query = '';
+    syncVirtualWindow();
   }
 
   function handleViewModeChange(next: LibraryViewMode): void {
     viewMode = next;
     void setPreference('libraryView', next);
-    scheduleVirtualWindow();
+    syncVirtualWindow();
   }
 
   function clearFilters(): void {
@@ -811,6 +828,7 @@
     void setPreference('librarySort', sortOrder);
     void setPreference('libraryAuthor', authorFilter);
     void setPreference('librarySeries', seriesFilter);
+    syncVirtualWindow();
   }
 
   function focusSettingsModal(snapshot?: ModalStateSnapshot | null): void {
@@ -992,6 +1010,7 @@
       cachedChromeWidth = chrome.clientWidth;
       cachedChromeHeight = chrome.clientHeight;
     }
+    hasMeasuredLayout = true;
     layoutMetricsDirty = false;
   }
 
@@ -1038,6 +1057,41 @@
     if (focusedRow !== nextFocused) focusedRow = nextFocused;
   }
 
+  function readRawScrollTop(): number | null {
+    if (scrollContainer) return scrollContainer.scrollTop;
+    if (typeof window !== 'undefined') return window.scrollY;
+    return null;
+  }
+
+  function writeRawScrollTop(nextScrollTop: number): void {
+    const target = Math.max(0, nextScrollTop);
+    if (scrollContainer) {
+      if (scrollContainer.scrollTop !== target) {
+        scrollContainer.scrollTop = target;
+      }
+    } else if (typeof window !== 'undefined' && typeof window.scrollBy === 'function') {
+      const delta = target - window.scrollY;
+      if (delta !== 0) {
+        try {
+          window.scrollBy({ top: delta, behavior: 'instant' });
+        } catch {
+          // Non-scrolling test environments may not implement window.scrollBy.
+        }
+      }
+    }
+  }
+
+  function cancelScheduledVirtualWindow(): void {
+    if (
+      virtualizationFrame !== null &&
+      typeof window !== 'undefined' &&
+      typeof window.cancelAnimationFrame === 'function'
+    ) {
+      window.cancelAnimationFrame(virtualizationFrame);
+    }
+    virtualizationFrame = null;
+  }
+
   function scheduleVirtualWindow(): void {
     if (
       destroyed ||
@@ -1053,31 +1107,40 @@
     });
   }
 
-  function setScrollPosition(container: HTMLElement | null, nextScrollTop: number): void {
-    const clamped = Math.max(0, nextScrollTop);
-    if (container) {
-      if (container.scrollTop !== clamped) container.scrollTop = clamped;
-      return;
-    }
-    if (typeof window !== 'undefined' && typeof window.scrollBy === 'function') {
-      const delta = clamped - window.scrollY;
-      if (delta !== 0) {
-        try {
-          window.scrollBy({ top: delta, behavior: 'instant' });
-        } catch {
-          // Non-scrolling test environments may not implement window.scrollBy.
-        }
-      }
-    }
+  function syncVirtualWindow(): void {
+    cancelScheduledVirtualWindow();
+    updateVirtualWindow(true);
   }
 
-  function updateVirtualWindow(): void {
-    if (destroyed || !virtualGrid) return;
+  function updateVirtualWindow(clampScroll = false): void {
+    if (destroyed) return;
+    if (!virtualGrid && !hasMeasuredLayout && visibleBooks.length === 0) return;
+
+    const rawScrollBefore = readRawScrollTop();
+    if (rawScrollBefore === null) return;
+
+    const prevListTop = cachedListTop;
+    const prevColumns = gridColumns;
+    const prevRowHeight = rowHeight;
+    const prevBookCount = virtualizedBookCount;
+    const hadMeasuredLayout = hasMeasuredLayout;
+
     if (typographyMetricsDirty) refreshTypographyMetrics();
-    if (layoutMetricsDirty) refreshLayoutMetrics();
+    if (layoutMetricsDirty && virtualGrid) refreshLayoutMetrics();
+
+    const effectiveWidth =
+      hasMeasuredLayout || virtualGrid
+        ? cachedGridWidth
+        : scrollContainer?.clientWidth ||
+          (typeof window !== 'undefined' ? window.innerWidth : cachedGridWidth) ||
+          cachedGridWidth;
+    const effectiveViewportHeight =
+      hasMeasuredLayout || virtualGrid
+        ? cachedViewportHeight
+        : scrollContainer?.clientHeight || (typeof window !== 'undefined' ? window.innerHeight : 0);
 
     const nextColumns = columnsForLibraryWidth(
-      cachedGridWidth,
+      effectiveWidth,
       viewMode,
       cachedRootFontPx,
       GRID_GAP_PX,
@@ -1093,42 +1156,100 @@
       batchGridMetaHeight = 0;
       batchLayoutKey = '';
     }
-    const layoutKey = `${viewMode}:${nextColumns}:${cachedGridWidth}:${typographyKey}`;
-    if (layoutKey !== observedLayoutKey) {
+    const layoutKey = `${viewMode}:${nextColumns}:${effectiveWidth}:${typographyKey}`;
+    const layoutKeyChanged = layoutKey !== observedLayoutKey;
+    if (layoutKeyChanged) {
       observedLayoutKey = layoutKey;
       batchLayoutKey = '';
       reobserveMountedCards();
     }
 
     const estimatedRowHeight = rowHeightFor(
-      cachedGridWidth,
+      effectiveWidth,
       nextColumns,
       viewMode,
       cachedRootFontPx,
       cachedTextScaling,
     );
-    const measuredRowHeight = measuredRowHeightFor(cachedGridWidth, nextColumns, viewMode);
+    const measuredRowHeight = measuredRowHeightFor(effectiveWidth, nextColumns, viewMode);
     const nextRowHeight = Math.max(estimatedRowHeight, measuredRowHeight);
-    const columnsChanged = gridColumns !== nextColumns;
+    const columnsChanged = prevColumns !== nextColumns;
+    const rowHeightChanged = prevRowHeight !== nextRowHeight;
     if (columnsChanged) gridColumns = nextColumns;
-    if (rowHeight !== nextRowHeight) rowHeight = nextRowHeight;
-    if (columnsChanged && focusedRow >= 0) syncFocusedRow(nextColumns);
+    if (rowHeightChanged) rowHeight = nextRowHeight;
 
-    let scrollOffset: number;
-    if (scrollContainer) {
-      scrollOffset = scrollContainer.scrollTop - cachedListTop;
-    } else if (typeof window !== 'undefined') {
-      scrollOffset = window.scrollY - cachedListTop;
-    } else {
-      return;
+    const nextBookCount = visibleBooks.length;
+    virtualizedBookCount = nextBookCount;
+    if ((columnsChanged || clampScroll) && focusedRow >= 0) {
+      syncFocusedRow(nextColumns);
     }
 
+    const nextTotalRows = Math.ceil(nextBookCount / nextColumns);
+    const nextTotalHeight = nextTotalRows * nextRowHeight;
+    const containerHeight = resultsContainerHeight(nextTotalHeight, viewMode);
+    const maxScrollTop =
+      nextBookCount === 0
+        ? effectiveViewportHeight > 0
+          ? Math.max(0, cachedListTop - effectiveViewportHeight)
+          : 0
+        : effectiveViewportHeight > 0
+          ? Math.max(0, cachedListTop + containerHeight - effectiveViewportHeight)
+          : cachedListTop + containerHeight;
+
+    let effectiveRawScrollTop = rawScrollBefore;
+    const prevScrollOffset = rawScrollBefore - prevListTop;
+    const shouldAnchor =
+      hadMeasuredLayout &&
+      prevBookCount > 0 &&
+      nextBookCount > 0 &&
+      prevScrollOffset > 0 &&
+      (columnsChanged || rowHeightChanged);
+
+    if (shouldAnchor) {
+      const prevTotalRows = Math.ceil(prevBookCount / prevColumns);
+      const prevRow = Math.min(prevTotalRows - 1, Math.floor(prevScrollOffset / prevRowHeight));
+      const withinRow = Math.max(0, prevScrollOffset - prevRow * prevRowHeight);
+      const anchorBookIndex = Math.min(nextBookCount - 1, prevRow * prevColumns);
+      const nextRow = Math.floor(anchorBookIndex / nextColumns);
+      let nextWithinRow = 0;
+      if (!columnsChanged) {
+        if (layoutKeyChanged) {
+          const fraction =
+            prevRowHeight > 0 ? Math.min(withinRow, prevRowHeight - 1) / prevRowHeight : 0;
+          nextWithinRow = Math.min(nextRowHeight - 1, Math.round(fraction * nextRowHeight));
+        } else {
+          nextWithinRow = Math.min(withinRow, nextRowHeight - 1);
+        }
+      }
+      effectiveRawScrollTop = Math.min(
+        maxScrollTop,
+        cachedListTop + nextRow * nextRowHeight + nextWithinRow,
+      );
+      if (virtualGrid) {
+        const nextHeightPx = `${containerHeight}px`;
+        if (virtualGrid.style.height !== nextHeightPx) {
+          virtualGrid.style.height = nextHeightPx;
+        }
+      }
+      writeRawScrollTop(effectiveRawScrollTop);
+    } else if (clampScroll && effectiveRawScrollTop > maxScrollTop) {
+      effectiveRawScrollTop = maxScrollTop;
+      if (virtualGrid) {
+        const nextHeightPx = `${containerHeight}px`;
+        if (virtualGrid.style.height !== nextHeightPx) {
+          virtualGrid.style.height = nextHeightPx;
+        }
+      }
+      writeRawScrollTop(effectiveRawScrollTop);
+    }
+
+    const scrollOffset = effectiveRawScrollTop - cachedListTop;
     const nextWindow = calculateVirtualWindow(
-      visibleBooks.length,
+      nextBookCount,
       nextColumns,
       nextRowHeight,
       scrollOffset,
-      cachedViewportHeight,
+      effectiveViewportHeight,
       VIRTUALIZATION_OVERSCAN_ROWS,
     );
     if (!isSameVirtualWindow(virtualWindow, nextWindow)) {
@@ -1143,7 +1264,7 @@
     updateVirtualWindow();
     const rowTop = Math.floor(index / gridColumns) * rowHeight;
     const targetScrollTop = cachedListTop + rowTop - cachedStickyOffset;
-    setScrollPosition(scrollContainer, targetScrollTop);
+    writeRawScrollTop(targetScrollTop);
     updateVirtualWindow();
     await tick();
     return grid.querySelector(`[data-book-index="${index}"]`);
@@ -1170,35 +1291,19 @@
       return;
     }
 
-    if (typographyMetricsDirty) refreshTypographyMetrics();
-    if (layoutMetricsDirty) refreshLayoutMetrics();
+    if (typographyMetricsDirty || layoutMetricsDirty) {
+      updateVirtualWindow();
+    }
 
-    const columns = columnsForLibraryWidth(
-      cachedGridWidth,
-      viewMode,
-      cachedRootFontPx,
-      GRID_GAP_PX,
-    );
-    const estimatedHeight = rowHeightFor(
-      cachedGridWidth,
-      columns,
-      viewMode,
-      cachedRootFontPx,
-      cachedTextScaling,
-    );
-    const measuredHeight = measuredRowHeightFor(cachedGridWidth, columns, viewMode);
-    const height = Math.max(estimatedHeight, measuredHeight);
+    const columns = gridColumns;
+    const height = rowHeight;
     const targetRow = Math.floor(bookIndex / columns);
     if (focusedRow !== targetRow) focusedRow = targetRow;
 
     if (pointerPressActive) return;
 
-    if (!scrollContainer && typeof window === 'undefined') return;
-    const scrollTop = scrollContainer
-      ? scrollContainer.scrollTop
-      : typeof window !== 'undefined'
-        ? window.scrollY
-        : 0;
+    const scrollTop = readRawScrollTop();
+    if (scrollTop === null) return;
 
     const rowScrollTop = cachedListTop + targetRow * height;
     const rowScrollBottom = rowScrollTop + height;
@@ -1216,7 +1321,7 @@
     }
 
     if (nextScrollTop !== scrollTop) {
-      setScrollPosition(scrollContainer, nextScrollTop);
+      writeRawScrollTop(nextScrollTop);
       flushSync(() => updateVirtualWindow());
     }
   }
@@ -1359,13 +1464,17 @@
   }
 
   $effect(() => {
-    if (!reading && visibleBooks.length > 0) {
+    const currentBooks = visibleBooks;
+    if (!reading && currentBooks.length > 0) {
       untrack(() => {
         if (focusedRow >= 0) syncFocusedRow();
-        scheduleVirtualWindow();
+        syncVirtualWindow();
       });
-    } else if (untrack(() => focusedRow) !== -1) {
-      focusedRow = -1;
+    } else {
+      untrack(() => {
+        if (focusedRow !== -1) focusedRow = -1;
+        if (!reading) syncVirtualWindow();
+      });
     }
   });
 
@@ -1386,7 +1495,7 @@
 
   $effect(() => {
     if (viewMode === 'grid' || viewMode === 'list') {
-      untrack(() => scheduleVirtualWindow());
+      untrack(() => syncVirtualWindow());
     }
   });
 
@@ -1406,7 +1515,8 @@
     if (!grid) return;
 
     return untrack(() => {
-      refreshVirtualMetrics();
+      if (typographyMetricsDirty) refreshTypographyMetrics();
+      if (layoutMetricsDirty) refreshLayoutMetrics();
       updateVirtualWindow();
       const container = resolveScrollContainer();
 
@@ -1417,29 +1527,33 @@
       const resizeObserver =
         typeof ResizeObserver !== 'undefined'
           ? new ResizeObserver((entries) => {
-              let changed = false;
+              let geometryChanged = false;
+              let viewportHeightChanged = false;
               for (const entry of entries) {
                 const { width, height } = readEntryContentSize(entry);
                 if (entry.target === container) {
-                  if (width !== cachedStageWidth || height !== cachedStageHeight) {
-                    cachedStageWidth = width;
-                    cachedStageHeight = height;
-                    changed = true;
+                  if (width !== cachedStageWidth) geometryChanged = true;
+                  if (height !== cachedStageHeight && height > 0) {
+                    cachedViewportHeight = height;
+                    viewportHeightChanged = true;
                   }
+                  cachedStageWidth = width;
+                  cachedStageHeight = height;
                 } else if (entry.target === chrome) {
                   if (width !== cachedChromeWidth || height !== cachedChromeHeight) {
-                    cachedChromeWidth = width;
-                    cachedChromeHeight = height;
-                    changed = true;
+                    geometryChanged = true;
                   }
-                } else {
-                  changed = true;
+                  cachedChromeWidth = width;
+                  cachedChromeHeight = height;
                 }
               }
-              if (!changed) return;
-              typographyMetricsDirty = true;
-              layoutMetricsDirty = true;
-              scheduleVirtualWindow();
+              if (geometryChanged) {
+                typographyMetricsDirty = true;
+                layoutMetricsDirty = true;
+                scheduleVirtualWindow();
+              } else if (viewportHeightChanged) {
+                updateVirtualWindow();
+              }
             })
           : null;
       if (container) resizeObserver?.observe(container);
@@ -1513,7 +1627,7 @@
                 measuredRowHeightFor(cachedGridWidth, activeColumns, viewMode),
               );
               if (nextRowHeight !== rowHeight) {
-                scheduleVirtualWindow();
+                syncVirtualWindow();
               }
             })
           : null;
@@ -1550,6 +1664,9 @@
       return () => {
         grid.removeEventListener('pointerdown', handleResultsPointerDown);
         grid.removeEventListener('keydown', onKeyDown);
+        typographyMetricsDirty = true;
+        layoutMetricsDirty = true;
+        if (reading) hasMeasuredLayout = false;
         if (cardResizeObserver === cardsObserver) cardResizeObserver = null;
         cardsObserver?.disconnect();
         resizeObserver?.disconnect();
@@ -6821,13 +6938,14 @@
             class="input preset-tonal-surface min-h-11 pl-10 pr-14 text-sm"
             type="search"
             placeholder={t('library.searchPlaceholder')}
-            bind:value={query}
+            value={query}
+            oninput={handleSearchInput}
           />
           {#if query}
             <button
               type="button"
               class="btn btn-sm absolute right-1 top-1/2 min-h-11 min-w-11 -translate-y-1/2 p-0 preset-filled-surface-200-800"
-              onclick={() => (query = '')}
+              onclick={clearSearch}
               aria-label={t('library.clearSearch')}
               title={t('library.clearSearch')}
             >
@@ -7152,9 +7270,11 @@
     {#if loading}
       <div
         id="library-results"
+        role="region"
+        aria-label={t('library.booksSectionAriaLabel')}
         tabindex="-1"
         class="mt-20 flex flex-col items-center gap-4 text-surface-700-300"
-        transition:fade
+        in:fade
       >
         <svg
           aria-hidden="true"
@@ -7168,9 +7288,11 @@
     {:else if displayableBooks.length === 0}
       <div
         id="library-results"
+        role="region"
+        aria-label={t('library.booksSectionAriaLabel')}
         tabindex="-1"
         class="mt-20 flex flex-col items-center gap-3 text-center text-surface-700-300"
-        transition:fade
+        in:fade
       >
         <svg aria-hidden="true" viewBox="0 0 24 24" class="h-12 w-12 text-surface-400-600">
           <path
@@ -7191,9 +7313,11 @@
     {:else if visibleBooks.length === 0}
       <div
         id="library-results"
+        role="region"
+        aria-label={t('library.booksSectionAriaLabel')}
         tabindex="-1"
         class="mt-20 flex flex-col items-center gap-3 text-center text-surface-700-300"
-        transition:fade
+        in:fade
       >
         <svg aria-hidden="true" viewBox="0 0 24 24" class="h-12 w-12 text-surface-400-600">
           <path
@@ -7226,7 +7350,7 @@
           {@const rowEnd = Math.min(visibleBooks.length, rowStart + gridColumns)}
           <div
             role="presentation"
-            class="absolute inset-x-0 grid items-start gap-x-4"
+            class="absolute inset-x-0 grid items-start gap-x-4 [overflow-anchor:none]"
             style={`height: ${rowHeight}px; top: ${rowIndex * rowHeight}px; grid-template-columns: repeat(${gridColumns}, minmax(0, 1fr)); contain: size layout style;`}
           >
             {#each visibleBooks.slice(rowStart, rowEnd) as book, bookOffset (book.id)}
