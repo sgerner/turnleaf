@@ -67,19 +67,11 @@ export function activeElement(): HTMLElement | null {
     : null;
 }
 
-function applyFocus(element: HTMLElement, options?: FocusOptions): void {
-  if (options) {
-    element.focus(options);
-  } else {
-    element.focus();
-  }
-}
-
-export function focusFirstElement(container: HTMLElement | null, options?: FocusOptions): void {
+export function focusFirstElement(container: HTMLElement | null): void {
   if (!container) return;
   const candidates = container.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR);
   const first = findFirstFocusableElement(candidates)?.element;
-  applyFocus(first ?? container, options);
+  (first ?? container).focus();
 }
 
 function canFocusModalTarget(
@@ -90,58 +82,41 @@ function canFocusModalTarget(
   return isFocusableElement(target) || target.getAttribute('tabindex')?.trim() === '-1';
 }
 
-export function focusModal(getContainer: () => HTMLElement | null, options?: FocusOptions): void;
 export function focusModal(
   getContainer: () => HTMLElement | null,
   resolveTarget?: (container: HTMLElement) => HTMLElement | null | undefined,
-  options?: FocusOptions,
-): void;
-export function focusModal(
-  getContainer: () => HTMLElement | null,
-  resolveTargetOrOptions?:
-    ((container: HTMLElement) => HTMLElement | null | undefined) | FocusOptions,
-  options?: FocusOptions,
 ): void {
-  const resolveTarget =
-    typeof resolveTargetOrOptions === 'function' ? resolveTargetOrOptions : undefined;
-  const focusOptions =
-    typeof resolveTargetOrOptions === 'function' ? options : (resolveTargetOrOptions ?? options);
   void tick().then(() => {
     const container = getContainer();
     if (!container || isHiddenOrInert(container)) return;
     const target = resolveTarget?.(container);
     if (canFocusModalTarget(container, target)) {
-      applyFocus(target, focusOptions);
+      target.focus();
       return;
     }
-    focusFirstElement(container, focusOptions);
+    focusFirstElement(container);
   });
 }
 
-export function restoreFocus(
-  element: HTMLElement | null,
-  fallback?: HTMLElement | null,
-  options?: FocusOptions,
-): void {
+export function restoreFocus(element: HTMLElement | null, fallback?: HTMLElement | null): void {
   if (canRestoreFocusTarget(element)) {
-    applyFocus(element, options);
+    element.focus();
     return;
   }
   if (!canRestoreFocusTarget(fallback)) return;
   if (fallback.matches(FOCUSABLE_SELECTOR) && fallback.tabIndex >= 0) {
-    applyFocus(fallback, options);
+    fallback.focus();
     return;
   }
-  focusFirstElement(fallback, options);
+  focusFirstElement(fallback);
 }
 
 export function restoreModalFocus(
   element: HTMLElement | null,
   fallback?: HTMLElement | null | (() => HTMLElement | null),
-  options?: FocusOptions,
 ): void {
   void tick().then(() =>
-    restoreFocus(element, typeof fallback === 'function' ? fallback() : fallback, options),
+    restoreFocus(element, typeof fallback === 'function' ? fallback() : fallback),
   );
 }
 
