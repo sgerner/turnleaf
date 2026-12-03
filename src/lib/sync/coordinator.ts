@@ -480,17 +480,23 @@ export class ProgressSyncCoordinator<TBook extends { id: string; syncProgress?: 
     this.cancelIdleTimer();
     const preExistingHeld = this.snapshotHeldSeqs(bookId);
     if (bookId !== undefined) this.clearBookSpine(bookId);
-    await this.drainWrites();
-    if (this.destroyed) return;
+    if (this.pendingWriteCount > 0) {
+      await this.drainWrites();
+      if (this.destroyed) return;
+    }
     if (preExistingHeld.size > 0) {
       await this.retrySnapshotHeldWrites(preExistingHeld);
       if (this.destroyed) return;
     }
-    const shouldSync =
-      hadIdleTimer ||
-      this.pendingUploadBooks.size > 0 ||
-      this.deferredSync ||
-      (await this.hasUnheldPendingUploads());
+    this.pruneInvalidatedHeldBooks();
+    let hasUnheldCoordinatorUpload = false;
+    for (const pendingId of this.pendingUploadBooks) {
+      if (!this.heldBooks.has(pendingId)) {
+        hasUnheldCoordinatorUpload = true;
+        break;
+      }
+    }
+    const shouldSync = hadIdleTimer || hasUnheldCoordinatorUpload || this.deferredSync;
     await this.options.onStatusChanged?.();
     if (this.destroyed || !shouldSync) return;
     void this.sync(false);

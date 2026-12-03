@@ -86,14 +86,14 @@ export function normalizeNativeNetworkStatus(
   };
 }
 
-function didSettledTransportChange(
+export function didSettledTransportChange(
   previous: NativeNetworkSnapshot | null,
   next: NativeNetworkSnapshot,
 ): boolean {
   if (previous === null || !previous.active) {
     return true;
   }
-  return previous.connectionType !== next.connectionType || (!previous.connected && next.connected);
+  return previous.connectionType !== next.connectionType || previous.connected !== next.connected;
 }
 
 function commitSnapshot(
