@@ -2263,6 +2263,9 @@ describe('ReaderSession', () => {
 
     // Also verify an in-flight multi-step server display superseded during a resize settles on the final CFI.
     mockRendition.display.mockClear();
+    const secondChapter = document.implementation.createHTMLDocument('second-chapter');
+    secondChapter.body.append(secondChapter.createElement('p'));
+    mockRendition.setContents([{ document: secondChapter, sectionIndex: 1 }]);
     let resolveInFlightSection: (() => void) | undefined;
     mockRendition.display.mockImplementationOnce(
       () =>
@@ -5167,6 +5170,10 @@ describe('ReaderSession', () => {
     );
     mockRendition.display.mockClear();
 
+    const resolvedCfi = 'epubcfi(/6/4!/4/2/1:0)';
+    Object.assign(mockRendition, {
+      currentLocation: () => location(resolvedCfi, 'second.xhtml', 1),
+    });
     await expect(session.displayServerLocation('//body/DocFragment[2]/body/p[1]')).resolves.toBe(
       true,
     );
@@ -5182,6 +5189,7 @@ describe('ReaderSession', () => {
         false,
       );
     } finally {
+      Reflect.deleteProperty(mockRendition, 'currentLocation');
       mockRendition.getContents = originalGetContents;
     }
 
