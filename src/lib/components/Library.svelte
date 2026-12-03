@@ -1,4 +1,5 @@
 <script lang="ts">
+  import FilterCombobox from './FilterCombobox.svelte';
   import { normalizeLibrarySearch } from './library-search';
   import LanguageSelect from './LanguageSelect.svelte';
   import { App } from '@capacitor/app';
@@ -133,7 +134,6 @@
   import { flushProgress } from '../sync/sync';
   import DiagnosticsPanel from './DiagnosticsPanel.svelte';
   import DialogShell from './DialogShell.svelte';
-  import FilterCombobox from './FilterCombobox.svelte';
   import TurnleafLogo from './TurnleafLogo.svelte';
   import ConfirmDialog from './ConfirmDialog.svelte';
   import ModalDialog from './ModalDialog.svelte';
@@ -5550,7 +5550,7 @@
   ): Promise<{
     xpath: string | null;
     percentage: number | null;
-    accept?: () => Promise<void>;
+    accept?: (resolvedCfi?: string) => Promise<void>;
   } | null> {
     const expectedReaderSession = readingSessionSeq;
     if (!manual && !pendingAutoSync) return null;
@@ -5671,7 +5671,7 @@
     return {
       xpath: remote.bookScrollId ?? null,
       percentage: pageRatio(book, remote.pageNum),
-      accept: async () => {
+      accept: async (resolvedCfi) => {
         acceptingRemoteProgress = true;
         try {
           // An upload cannot race with deletion of the exact revision it is sending.
@@ -5683,7 +5683,7 @@
             ) {
               return false;
             }
-            return await saveRemoteProgress(book, remote, local);
+            return await saveRemoteProgress(book, remote, local, resolvedCfi);
           });
           if (!accepted) throw new Error(t('library.msg.savedPositionChangedResync'));
           if (isCurrentConnection(expectedGeneration, expectedServerId, expectedCredentialRef)) {
@@ -7576,13 +7576,11 @@
               </select>
             </label>
             <FilterCombobox
-              id="library-author-combobox"
+              id="library-author-filter"
               label={t('library.author')}
-              value={authorFilter}
               allLabel={t('library.allAuthors')}
-              placeholder={t('library.authorSearchPlaceholder')}
-              clearLabel={t('library.clearAuthorFilter')}
               options={authors}
+              value={authorFilter}
               open={openCombobox === 'author'}
               onOpenChange={(nextOpen) => {
                 openCombobox = nextOpen
@@ -7591,16 +7589,14 @@
                     ? null
                     : openCombobox;
               }}
-              onSelect={selectAuthorFilter}
+              onChange={selectAuthorFilter}
             />
             <FilterCombobox
-              id="library-series-combobox"
+              id="library-series-filter"
               label={t('library.series')}
-              value={seriesFilter}
               allLabel={t('library.allSeries')}
-              placeholder={t('library.seriesSearchPlaceholder')}
-              clearLabel={t('library.clearSeriesFilter')}
               options={seriesNames}
+              value={seriesFilter}
               open={openCombobox === 'series'}
               onOpenChange={(nextOpen) => {
                 openCombobox = nextOpen
@@ -7609,7 +7605,7 @@
                     ? null
                     : openCombobox;
               }}
-              onSelect={selectSeriesFilter}
+              onChange={selectSeriesFilter}
             />
           </div>
         </div>

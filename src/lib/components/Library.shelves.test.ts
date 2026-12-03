@@ -574,18 +574,22 @@ describe('Library offline shelves, filter chips, comboboxes, co-authors, and scr
     ).toBeLessThanOrEqual(50);
 
     // Focus/open the Author combobox
-    const authorInput = target.querySelector<HTMLInputElement>('#library-author-combobox')!;
+    const authorInput = target.querySelector<HTMLInputElement>('#library-author-filter')!;
     expect(authorInput.getAttribute('role')).toBe('combobox');
     authorInput.focus();
     authorInput.click();
     flushSync();
 
     expect(authorInput.getAttribute('aria-expanded')).toBe('true');
+    const mountedAuthorOptions = target.querySelectorAll(
+      '#library-author-filter-listbox [role="option"]',
+    ).length;
+    expect(mountedAuthorOptions).toBe(50);
     const totalMountedOptions = target.querySelectorAll(
       '#library-filter-panel option, #library-filter-panel [role="option"]',
     ).length;
     expect(totalMountedOptions).toBeGreaterThan(5);
-    expect(totalMountedOptions).toBeLessThanOrEqual(50);
+    expect(totalMountedOptions).toBeLessThanOrEqual(55);
 
     // Type to search for Writer 09999 and select via keyboard ArrowDown / Enter
     authorInput.value = 'Writer 09999';
@@ -593,7 +597,7 @@ describe('Library offline shelves, filter chips, comboboxes, co-authors, and scr
     flushSync();
 
     expect(authorInput.getAttribute('aria-activedescendant')).toBe(
-      'library-author-combobox-option-0',
+      'library-author-filter-listbox-option-0',
     );
     authorInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
     flushSync();
@@ -602,7 +606,7 @@ describe('Library offline shelves, filter chips, comboboxes, co-authors, and scr
     expect(renderedTitles()).toEqual(['Book 09999']);
 
     // Re-open the Series combobox and verify Android Back closes combobox first without exiting app or closing panel
-    const seriesInput = target.querySelector<HTMLInputElement>('#library-series-combobox')!;
+    const seriesInput = target.querySelector<HTMLInputElement>('#library-series-filter')!;
     seriesInput.focus();
     seriesInput.click();
     flushSync();
@@ -753,7 +757,7 @@ describe('Library offline shelves, filter chips, comboboxes, co-authors, and scr
     sortSelect.dispatchEvent(new Event('change', { bubbles: true }));
     flushSync();
 
-    const authorInput = target.querySelector<HTMLInputElement>('#library-author-combobox')!;
+    const authorInput = target.querySelector<HTMLInputElement>('#library-author-filter')!;
     authorInput.focus();
     authorInput.value = 'Octavia E. Butler';
     authorInput.dispatchEvent(new Event('input', { bubbles: true }));
@@ -761,7 +765,7 @@ describe('Library offline shelves, filter chips, comboboxes, co-authors, and scr
     authorInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
     flushSync();
 
-    const seriesInput = target.querySelector<HTMLInputElement>('#library-series-combobox')!;
+    const seriesInput = target.querySelector<HTMLInputElement>('#library-series-filter')!;
     seriesInput.focus();
     seriesInput.value = 'Earthseed';
     seriesInput.dispatchEvent(new Event('input', { bubbles: true }));
