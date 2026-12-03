@@ -486,6 +486,10 @@ export const hi: PartialMessages = {
   'reader.hideControls': 'पठन नियंत्रण छिपाएं',
   'reader.returnToLinkAriaLabel': 'लिंक पर लौटें, मूल स्थान',
   'reader.returnToLink': 'लिंक पर लौटें',
+  'reader.returnToPreviousAriaLabel': 'पिछली पठन स्थिति पर लौटें',
+  'reader.returnToPreviousPage': 'पिछले पृष्ठ पर लौटें',
+  'reader.pageOfProgress': 'पृष्ठ {page} / {total} · {progress}',
+  'reader.scrubBookProgressAriaLabel': 'पुस्तक पठन प्रगति स्क्रब करें',
   'reader.bookProgressAriaLabel': 'पुस्तक पठन प्रगति',
   'reader.toolbar.backAriaLabel': 'लाइब्रेरी पर वापस जाएं',
   'reader.toolbar.contents': 'विषय-सूची',
@@ -516,6 +520,8 @@ export const hi: PartialMessages = {
   'reader.appearance.fontBook': 'बुक सेरिफ़',
   'reader.appearance.fontSans': 'आधुनिक सैंस',
   'reader.appearance.fontAccessible': 'सुगम्य',
+  'reader.appearance.fontDyslexic': 'OpenDyslexic',
+  'reader.appearance.fontPublisher': 'प्रकाशक डिफ़ॉल्ट',
   'reader.appearance.textSize': 'टेक्स्ट आकार',
   'reader.appearance.pixels': '{value} पिक्सेल',
   'reader.appearance.lineHeight': 'पंक्ति ऊंचाई',
@@ -538,6 +544,23 @@ export const hi: PartialMessages = {
   'reader.toc.title': 'विषय-सूची',
   'reader.toc.closeAriaLabel': 'विषय-सूची बंद करें',
   'reader.toc.empty': 'इस EPUB में विषय-सूची शामिल नहीं है।',
+
+  // Reader jump panel
+  'reader.jump.title': 'पृष्ठ या प्रतिशत पर जाएं',
+  'reader.jump.closeAriaLabel': 'पृष्ठ या प्रतिशत पर जाएं बंद करें',
+  'reader.jump.openWithLocationAriaLabel':
+    'पृष्ठ या प्रतिशत पर जाएं, पृष्ठ {page} / {total}, {percent}% पूर्ण',
+  'reader.jump.locationSummary': '{section} · पृष्ठ {page} / {total} · {percent}%',
+  'reader.jump.bookProgressLabel': 'पुस्तक प्रगति:',
+  'reader.jump.bookProgressAriaLabel': 'पुस्तक प्रगति प्रतिशत',
+  'reader.jump.chapterPageLabel': 'अध्याय पृष्ठ (1–{max})',
+  'reader.jump.goToPage': 'पृष्ठ पर जाएं',
+  'reader.jump.bookPercentLabel': 'पुस्तक प्रतिशत (0–100%)',
+  'reader.jump.goToPercent': '% पर जाएं',
+  'reader.jump.error.positionUnavailable': 'पुस्तक की वह स्थिति खोली नहीं जा सकी।',
+  'reader.jump.error.pageRange': '1 और {max} के बीच का पृष्ठ दर्ज करें।',
+  'reader.jump.error.pageUnavailable': 'वह पृष्ठ खोला नहीं जा सका।',
+  'reader.jump.error.percentRange': '0 और 100 के बीच का प्रतिशत दर्ज करें।',
 
   // Reader search panel
   'reader.search.title': 'इस पुस्तक में खोजें',
@@ -669,6 +692,7 @@ export const hi: PartialMessages = {
   'reader.error.retryDownload': 'डाउनलोड पुनः प्रयास करें',
   'reader.error.savedLocationUnavailable': 'यह सहेजा गया स्थान वर्तमान EPUB में अब उपलब्ध नहीं है।',
   'reader.error.linkLocationUnavailable': 'इस लिंक से पहले का स्थान वर्तमान EPUB में अब उपलब्ध नहीं है।',
+  'reader.error.previousLocationUnavailable': 'पिछली पठन स्थिति वर्तमान EPUB में अब उपलब्ध नहीं है।',
   'reader.error.pageDisplayFailed': 'यह पृष्ठ प्रदर्शित नहीं किया जा सका। पुस्तक फिर से खोलने का प्रयास करें।',
 
   // Reader illustration viewer
