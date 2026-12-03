@@ -131,6 +131,53 @@ export function applyNetworkStatusChange(
   };
 }
 
+const NON_NETWORK_GENERIC_TRANSFER_PATTERNS = [
+  /file transfer was cancelled/i,
+  /exceeds maximum allowed size/i,
+  /application context is unavailable/i,
+  /could not resolve app-private storage/i,
+  /could not resolve target file/i,
+  /could not create target directory/i,
+  /cannot create directory/i,
+  /document picker failed/i,
+  /could not open selected document/i,
+  /could not write markdown document/i,
+  /\bkavita (?:redirected|returned (?:a|an invalid) redirect)\b/i,
+];
+
+function isPluginTransferNetworkFailure(error: unknown): boolean {
+  const failure = error as {
+    code?: unknown;
+    message?: unknown;
+    status?: unknown;
+    httpStatus?: unknown;
+    data?: { code?: unknown; message?: unknown; httpStatus?: unknown };
+  } | null;
+  const code =
+    typeof failure?.code === 'string'
+      ? failure.code
+      : typeof failure?.data?.code === 'string'
+        ? failure.data.code
+        : undefined;
+  const rawStatus = failure?.data?.httpStatus ?? failure?.httpStatus ?? failure?.status;
+  if (
+    typeof rawStatus === 'number' &&
+    Number.isInteger(rawStatus) &&
+    rawStatus >= 100 &&
+    rawStatus <= 599
+  ) {
+    return false;
+  }
+  if (code === 'OS-PLUG-FLTR-0008') return true;
+  if (code !== 'OS-PLUG-FLTR-0011') return false;
+  const messages = [failure?.message, failure?.data?.message].filter(
+    (value): value is string => typeof value === 'string' && value.length > 0,
+  );
+  return !messages.some((message) =>
+    NON_NETWORK_GENERIC_TRANSFER_PATTERNS.some((pattern) => pattern.test(message)),
+  );
+}
+
 export function isKavitaNetworkFailure(error: unknown): boolean {
   if (error instanceof KavitaError) {
     return error.kind === 'network' && !error.transportDenied;
@@ -141,7 +188,7 @@ export function isKavitaNetworkFailure(error: unknown): boolean {
   if (error instanceof AggregateError) {
     return error.errors.some((cause) => isKavitaNetworkFailure(cause));
   }
-  return (error as { code?: unknown } | null)?.code === 'OS-PLUG-FLTR-0008';
+  return isPluginTransferNetworkFailure(error);
 }
 
 export function applyKavitaFailure(state: ReachabilityState, error: unknown): ReachabilityState {

@@ -2471,4 +2471,208 @@ describe('LAN transport and Kavita reachability component journeys', () => {
       vi.mocked(CapacitorHttp.request).mockImplementation(defaultNativeRequest);
     }
   });
+
+  it('marks Kavita unreachable on OS-PLUG-FLTR-0011 EPUB and cover failures to skip the 1,500ms getProgress open probe, and surfaces 401/403 banners from probed OS-PLUG-FLTR-0007 responses', async () => {
+    fixture = await startKavitaFixture('lan-key-1', { seriesCount: 2 });
+    harness.networkStatus = { connected: false, connectionType: 'wifi' };
+
+    const { CapacitorHttp } = await import('@capacitor/core');
+    const database = await import('../database/database');
+    const { saveApiKey } = await import('../native/credentials');
+    const { AppPrivateTransfer } = await import('../native/private-transfer');
+    const { default: Library } = await import('./Library.svelte');
+
+    const defaultNativeRequest = vi.mocked(CapacitorHttp.request).getMockImplementation()!;
+    const defaultPrivateDownload = vi
+      .mocked(AppPrivateTransfer.downloadFile)
+      .getMockImplementation()!;
+
+    const server: ServerConfig = {
+      id: 'primary',
+      displayName: 'Books',
+      baseUrl: fixture.baseUrl,
+      credentialRef: 'server_primary_api_key',
+      kavitaVersion: '0.8.4',
+      lastConnectedAt: '2026-01-01T00:00:00.000Z',
+    };
+    await saveApiKey(server.credentialRef, 'lan-key-1');
+    await database.saveServer(server);
+
+    const downloadedBook: BookRecord = {
+      id: 'primary:1:101',
+      serverId: 'primary',
+      libraryId: 1,
+      seriesId: 1,
+      volumeId: 10,
+      chapterId: 101,
+      title: 'LAN Odyssey',
+      author: 'Author One',
+      series: 'LAN Odyssey',
+      descriptionHtml: null,
+      format: 'epub',
+      pages: 10,
+      pagesRead: 2,
+      createdAt: '2026-01-01T00:00:00.000Z',
+      lastReadAt: '2026-01-02T00:00:00.000Z',
+      downloadPath: 'books/primary-1-101.epub',
+      downloadStatus: 'available',
+      fileSize: epubBytes.byteLength,
+    };
+    harness.files.set(downloadedBook.downloadPath!, epubBytes);
+    await database.reconcileBooks('primary', [downloadedBook], {
+      snapshotStartedAt: '2026-01-01T00:00:00.000Z',
+    });
+    await database.markDownloaded(
+      downloadedBook.id,
+      downloadedBook.downloadPath!,
+      epubBytes.byteLength,
+    );
+
+    try {
+      fixture.setStallGetProgressMs(2_000);
+      let coverTransferFailed = false;
+      vi.mocked(AppPrivateTransfer.downloadFile).mockImplementation(async (options) => {
+        if (options.url.includes('/api/Image/') && options.url.includes('202')) {
+          fixture!.setDropConnections(true);
+          coverTransferFailed = true;
+          throw {
+            code: 'OS-PLUG-FLTR-0011',
+            message: 'The operation failed with an error - Connection reset',
+            data: {
+              code: 'OS-PLUG-FLTR-0011',
+              message: 'The operation failed with an error - Connection reset',
+              exception: 'java.net.SocketException: Connection reset',
+            },
+          };
+        }
+        return defaultPrivateDownload(options);
+      });
+
+      mountedComponent = mount(Library, {
+        target: container!,
+        props: {
+          server,
+          apiKey: 'lan-key-1',
+          theme: 'vintage',
+          mode: 'dark',
+          onThemeChange: vi.fn(),
+          onModeChange: vi.fn(),
+          onApiKeyChange: vi.fn(),
+          onServerDeleted: vi.fn(),
+          onServerChange: vi.fn(),
+        },
+      });
+
+      await waitForCondition(
+        () =>
+          Boolean(container!.textContent?.includes('LAN Odyssey')) &&
+          Boolean(container!.textContent?.includes('Second Shelf')) &&
+          coverTransferFailed,
+      );
+      await new Promise((resolve) => setTimeout(resolve, 50));
+
+      const findBookOpenButton = (title: string): HTMLButtonElement => {
+        const buttons = Array.from(
+          container!.querySelectorAll<HTMLButtonElement>('[data-book-open]'),
+        );
+        const match = buttons.find((button) => button.textContent?.includes(title));
+        if (!match) throw new Error(`Missing open button for ${title}`);
+        return match;
+      };
+
+      // 1. OS-PLUG-FLTR-0011 cover failure marks Kavita unreachable and skips the 1,500ms getProgress open probe
+      fixture.requests.length = 0;
+      const coverOfflineOpenStartMs = Date.now();
+      findBookOpenButton('LAN Odyssey').click();
+      await waitForCondition(() => harness.readerProps?.title === 'LAN Odyssey');
+      expect(Date.now() - coverOfflineOpenStartMs).toBeLessThan(1_000);
+      expect(
+        fixture.requests.filter((item) => item.path === '/api/Reader/get-progress'),
+      ).toHaveLength(0);
+
+      // Return to library and recover reachability via manual refresh
+      harness.readerProps!.onBack();
+      await waitForCondition(() => harness.readerProps === null);
+      fixture.setDropConnections(false);
+      vi.mocked(AppPrivateTransfer.downloadFile).mockImplementation(defaultPrivateDownload);
+      const refreshButton = container!.querySelector<HTMLButtonElement>(
+        'button[aria-label="Refresh library"]',
+      )!;
+      refreshButton.click();
+      await waitForCondition(
+        () =>
+          harness.files.has('covers/primary/s1-v10-c101.img') &&
+          harness.files.has('covers/primary/s2-v20-c202.img'),
+      );
+
+      // 2. Empty-body 401 and 403 Android download responses (OS-PLUG-FLTR-0007 + probe) preserve HTTP status for auth banners
+      for (const [status, expectedMessage] of [
+        [401, 'Kavita rejected authentication for this download. Check your API key.'],
+        [403, 'Kavita denied the download.'],
+      ] as const) {
+        vi.mocked(AppPrivateTransfer.downloadFile).mockImplementation(async (options) => {
+          if (options.url.includes('/api/Download/chapter')) {
+            throw {
+              code: 'OS-PLUG-FLTR-0007',
+              message: 'File does not exist.',
+            };
+          }
+          return defaultPrivateDownload(options);
+        });
+        vi.mocked(CapacitorHttp.request).mockImplementation(async (options) => {
+          if (options.url.includes('/api/Download/chapter')) {
+            return {
+              status,
+              headers: {},
+              url: options.url,
+              data: '',
+            };
+          }
+          return defaultNativeRequest(options);
+        });
+
+        findBookOpenButton('Second Shelf').click();
+        await waitForCondition(() => container!.textContent?.includes(expectedMessage) === true);
+        expect(container!.textContent).not.toContain('Kavita could not be reached');
+      }
+      vi.mocked(CapacitorHttp.request).mockImplementation(defaultNativeRequest);
+
+      // 3. OS-PLUG-FLTR-0011 EPUB download failure retries once, marks Kavita unreachable, and skips the 1,500ms getProgress open probe
+      fixture.setDropConnections(true);
+      let epubTransferAttempts = 0;
+      vi.mocked(AppPrivateTransfer.downloadFile).mockImplementation(async () => {
+        epubTransferAttempts += 1;
+        throw {
+          code: 'OS-PLUG-FLTR-0011',
+          message: 'The operation failed with an error - Software caused connection abort',
+          data: {
+            code: 'OS-PLUG-FLTR-0011',
+            message: 'The operation failed with an error - Software caused connection abort',
+            exception: 'java.net.SocketException: Software caused connection abort',
+          },
+        };
+      });
+
+      findBookOpenButton('Second Shelf').click();
+      await waitForCondition(
+        () =>
+          epubTransferAttempts === 2 &&
+          container!.textContent?.includes(
+            'Turnleaf could not connect to Kavita to download this book.',
+          ) === true,
+      );
+
+      fixture.requests.length = 0;
+      const openStartMs = Date.now();
+      findBookOpenButton('LAN Odyssey').click();
+      await waitForCondition(() => harness.readerProps?.title === 'LAN Odyssey');
+      expect(Date.now() - openStartMs).toBeLessThan(1_000);
+      expect(
+        fixture.requests.filter((item) => item.path === '/api/Reader/get-progress'),
+      ).toHaveLength(0);
+    } finally {
+      vi.mocked(AppPrivateTransfer.downloadFile).mockImplementation(defaultPrivateDownload);
+      vi.mocked(CapacitorHttp.request).mockImplementation(defaultNativeRequest);
+    }
+  }, 15_000);
 });

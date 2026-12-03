@@ -172,6 +172,125 @@ describe('active transport detection and reachability transitions', () => {
         new AggregateError([new KavitaError('Auth error', 'authentication', 401)], 'Sync failed'),
       ),
     ).toBe(false);
+
+    const active = createReachabilityState(
+      { connected: true, connectionType: 'wifi' },
+      { native: true },
+    );
+    const genericNetworkPayloads = [
+      {
+        code: 'OS-PLUG-FLTR-0011',
+        message: 'The operation failed with an error.',
+        data: {
+          code: 'OS-PLUG-FLTR-0011',
+          message: 'The operation failed with an error.',
+          exception: 'The Internet connection appears to be offline.',
+        },
+      },
+      {
+        code: 'OS-PLUG-FLTR-0011',
+        message: 'The operation failed with an error.',
+        data: {
+          code: 'OS-PLUG-FLTR-0011',
+          message: 'The operation failed with an error.',
+          exception: 'The request timed out.',
+        },
+      },
+      {
+        code: 'OS-PLUG-FLTR-0011',
+        message: 'The operation failed with an error.',
+        data: {
+          code: 'OS-PLUG-FLTR-0011',
+          message: 'The operation failed with an error.',
+          exception: 'The network connection was lost.',
+        },
+      },
+      {
+        code: 'OS-PLUG-FLTR-0011',
+        message: 'The operation failed with an error.',
+        data: {
+          code: 'OS-PLUG-FLTR-0011',
+          message: 'The operation failed with an error.',
+          exception: 'A server with the specified hostname could not be found.',
+        },
+      },
+      {
+        code: 'OS-PLUG-FLTR-0011',
+        message: 'The operation failed with an error.',
+        data: {
+          code: 'OS-PLUG-FLTR-0011',
+          message: 'The operation failed with an error.',
+          exception: 'Could not connect to the server.',
+        },
+      },
+      {
+        code: 'OS-PLUG-FLTR-0011',
+        message: 'The operation failed with an error - Software caused connection abort',
+        data: {
+          code: 'OS-PLUG-FLTR-0011',
+          message: 'The operation failed with an error - Software caused connection abort',
+          exception: 'java.net.SocketException: Software caused connection abort',
+        },
+      },
+      {
+        code: 'OS-PLUG-FLTR-0011',
+        message: 'The operation failed with an error - Connection reset',
+        data: {
+          code: 'OS-PLUG-FLTR-0011',
+          message: 'The operation failed with an error - Connection reset',
+          exception: 'java.net.SocketException: Connection reset',
+        },
+      },
+      {
+        code: 'OS-PLUG-FLTR-0011',
+        message: 'The operation failed with an error - \\n not found: limit=0 content=…',
+        data: {
+          code: 'OS-PLUG-FLTR-0011',
+          message: 'The operation failed with an error - \\n not found: limit=0 content=…',
+          exception: 'java.io.EOFException: \\n not found: limit=0 content=…',
+        },
+      },
+      {
+        code: 'OS-PLUG-FLTR-0011',
+        message:
+          'The operation failed with an error - Read error: ssl=0x0: I/O error during system call, Connection reset by peer',
+        data: {
+          code: 'OS-PLUG-FLTR-0011',
+          message:
+            'The operation failed with an error - Read error: ssl=0x0: I/O error during system call, Connection reset by peer',
+          exception:
+            'javax.net.ssl.SSLException: Read error: ssl=0x0: I/O error during system call, Connection reset by peer',
+        },
+      },
+      {
+        code: 'OS-PLUG-FLTR-0011',
+        message: 'The operation failed with an error - unexpected end of stream',
+        data: {
+          code: 'OS-PLUG-FLTR-0011',
+          message: 'The operation failed with an error - unexpected end of stream',
+          exception: 'java.net.ProtocolException: unexpected end of stream',
+        },
+      },
+    ];
+    for (const payload of genericNetworkPayloads) {
+      expect(isKavitaNetworkFailure(payload)).toBe(true);
+      expect(applyKavitaFailure(active, payload).kavitaUnreachable).toBe(true);
+      expect(isKavitaNetworkFailure(new AggregateError([payload], 'Transfer failed'))).toBe(true);
+    }
+
+    expect(
+      isKavitaNetworkFailure({
+        code: 'OS-PLUG-FLTR-0011',
+        message: 'The file transfer was cancelled.',
+      }),
+    ).toBe(false);
+    expect(
+      isKavitaNetworkFailure({
+        code: 'OS-PLUG-FLTR-0011',
+        data: { code: 'OS-PLUG-FLTR-0011', httpStatus: 403 },
+      }),
+    ).toBe(false);
+    expect(isKavitaNetworkFailure({ code: 'OS-PLUG-FLTR-0007' })).toBe(false);
   });
 
   it('preserves unreachable state on duplicate status events, clears it on transport change or reconnect, and disconnects cleanly', () => {

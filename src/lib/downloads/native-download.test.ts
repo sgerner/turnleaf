@@ -17,6 +17,7 @@ const native = vi.hoisted(() => ({
   renamed: false,
   connected: true,
   platform: 'ios' as 'ios' | 'android',
+  httpRequest: vi.fn(),
   privateDownloadFile: vi.fn(),
   privateCancelTransfer: vi.fn(),
   privateAddListener: vi.fn(),
@@ -27,6 +28,9 @@ vi.mock('@capacitor/core', () => ({
     isNativePlatform: () => true,
     getPlatform: () => native.platform,
     convertFileSrc: (value: string) => `web://${value}`,
+  },
+  CapacitorHttp: {
+    request: native.httpRequest,
   },
 }));
 
@@ -74,7 +78,10 @@ import { FileTransfer } from '@capacitor/file-transfer';
 import { Filesystem } from '@capacitor/filesystem';
 import { Network } from '@capacitor/network';
 import { clearDiagnostics, exportDiagnostics } from '../diagnostics/log';
+import { isKavitaNetworkFailure } from '../kavita/reachability';
+import { KavitaError } from '../kavita/redirects';
 import { beginEpubDownloadSession } from './download-session';
+import { EpubValidationError } from './epub-validation';
 import {
   bookDownloadPath,
   cacheCover,
@@ -85,6 +92,8 @@ import {
   downloadEpub,
   EpubTransferError,
   hasRasterCoverSignature,
+  hasZipArchiveSignature,
+  isNativeTransferNetworkFailure,
   isServerBookDownloadPath,
   isServerBookFileName,
   listDownloadedEpubs,
@@ -104,6 +113,7 @@ beforeEach(() => {
   native.renamed = false;
   native.connected = true;
   native.platform = 'ios';
+  native.httpRequest.mockReset().mockRejectedValue(new Error('Network unreachable'));
   native.privateDownloadFile.mockReset().mockResolvedValue({});
   native.privateCancelTransfer.mockReset().mockResolvedValue(undefined);
   native.privateAddListener.mockReset().mockResolvedValue({ remove: vi.fn(async () => {}) });
@@ -2328,5 +2338,683 @@ describe('local EPUB directory listing and bulk cleanup', () => {
 
     vi.mocked(Filesystem.rmdir).mockRejectedValueOnce(new Error('EACCES: cover dir busy'));
     await expect(clearCoverCache('server-1')).rejects.toThrow('EACCES: cover dir busy');
+  });
+});
+
+const REALISTIC_OS_PLUG_FLTR_0011_NETWORK_FAILURES: Array<{
+  label: string;
+  platform: 'ios' | 'android';
+  payload: Record<string, unknown>;
+}> = [
+  {
+    label: 'iOS NSURLErrorNotConnectedToInternet (-1009)',
+    platform: 'ios',
+    payload: {
+      code: 'OS-PLUG-FLTR-0011',
+      message: 'The operation failed with an error.',
+      data: {
+        code: 'OS-PLUG-FLTR-0011',
+        message: 'The operation failed with an error.',
+        exception: 'The Internet connection appears to be offline.',
+      },
+    },
+  },
+  {
+    label: 'iOS NSURLErrorTimedOut (-1001)',
+    platform: 'ios',
+    payload: {
+      code: 'OS-PLUG-FLTR-0011',
+      message: 'The operation failed with an error.',
+      data: {
+        code: 'OS-PLUG-FLTR-0011',
+        message: 'The operation failed with an error.',
+        exception: 'The request timed out.',
+      },
+    },
+  },
+  {
+    label: 'iOS NSURLErrorNetworkConnectionLost (-1005)',
+    platform: 'ios',
+    payload: {
+      code: 'OS-PLUG-FLTR-0011',
+      message: 'The operation failed with an error.',
+      data: {
+        code: 'OS-PLUG-FLTR-0011',
+        message: 'The operation failed with an error.',
+        exception: 'The network connection was lost.',
+      },
+    },
+  },
+  {
+    label: 'iOS NSURLErrorCannotFindHost (-1003)',
+    platform: 'ios',
+    payload: {
+      code: 'OS-PLUG-FLTR-0011',
+      message: 'The operation failed with an error.',
+      data: {
+        code: 'OS-PLUG-FLTR-0011',
+        message: 'The operation failed with an error.',
+        exception: 'A server with the specified hostname could not be found.',
+      },
+    },
+  },
+  {
+    label: 'iOS NSURLErrorCannotConnectToHost (-1004)',
+    platform: 'ios',
+    payload: {
+      code: 'OS-PLUG-FLTR-0011',
+      message: 'The operation failed with an error.',
+      data: {
+        code: 'OS-PLUG-FLTR-0011',
+        message: 'The operation failed with an error.',
+        exception: 'Could not connect to the server.',
+      },
+    },
+  },
+  {
+    label: 'Android SocketException (Software caused connection abort)',
+    platform: 'android',
+    payload: {
+      code: 'OS-PLUG-FLTR-0011',
+      message: 'The operation failed with an error - Software caused connection abort',
+      data: {
+        code: 'OS-PLUG-FLTR-0011',
+        message: 'The operation failed with an error - Software caused connection abort',
+        source: 'https://private.example/api/Download/chapter?chapterId=9',
+        target: 'file://books/private-book.epub.partial',
+        exception: 'java.net.SocketException: Software caused connection abort',
+      },
+    },
+  },
+  {
+    label: 'Android SocketException (Connection reset)',
+    platform: 'android',
+    payload: {
+      code: 'OS-PLUG-FLTR-0011',
+      message: 'The operation failed with an error - Connection reset',
+      data: {
+        code: 'OS-PLUG-FLTR-0011',
+        message: 'The operation failed with an error - Connection reset',
+        exception: 'java.net.SocketException: Connection reset',
+      },
+    },
+  },
+  {
+    label: 'Android EOFException (unexpected end of stream)',
+    platform: 'android',
+    payload: {
+      code: 'OS-PLUG-FLTR-0011',
+      message: 'The operation failed with an error - \\n not found: limit=0 content=…',
+      data: {
+        code: 'OS-PLUG-FLTR-0011',
+        message: 'The operation failed with an error - \\n not found: limit=0 content=…',
+        exception: 'java.io.EOFException: \\n not found: limit=0 content=…',
+      },
+    },
+  },
+  {
+    label: 'Android SSLException (Connection reset by peer)',
+    platform: 'android',
+    payload: {
+      code: 'OS-PLUG-FLTR-0011',
+      message:
+        'The operation failed with an error - Read error: ssl=0x0: I/O error during system call, Connection reset by peer',
+      data: {
+        code: 'OS-PLUG-FLTR-0011',
+        message:
+          'The operation failed with an error - Read error: ssl=0x0: I/O error during system call, Connection reset by peer',
+        exception:
+          'javax.net.ssl.SSLException: Read error: ssl=0x0: I/O error during system call, Connection reset by peer',
+      },
+    },
+  },
+  {
+    label: 'Android ProtocolException (unexpected end of stream)',
+    platform: 'android',
+    payload: {
+      code: 'OS-PLUG-FLTR-0011',
+      message: 'The operation failed with an error - unexpected end of stream',
+      data: {
+        code: 'OS-PLUG-FLTR-0011',
+        message: 'The operation failed with an error - unexpected end of stream',
+        exception: 'java.net.ProtocolException: unexpected end of stream',
+      },
+    },
+  },
+];
+
+describe('OS-PLUG-FLTR-0011 normalization, header validation, and Android status probing', () => {
+  it.each(REALISTIC_OS_PLUG_FLTR_0011_NETWORK_FAILURES)(
+    'retries downloadEpub once after 750ms and marks connectionFailed=true for $label',
+    async ({ platform, payload }) => {
+      vi.useFakeTimers();
+      native.platform = platform;
+      const transferSpy =
+        platform === 'android' ? native.privateDownloadFile : vi.mocked(FileTransfer.downloadFile);
+      transferSpy.mockRejectedValue(payload as never);
+
+      expect(isNativeTransferNetworkFailure(payload)).toBe(true);
+      expect(isKavitaNetworkFailure(payload)).toBe(true);
+
+      const pending = downloadEpub(
+        'https://private.example/api/Download/chapter?chapterId=9',
+        'example-key',
+        'private-book',
+        undefined,
+        'https://private.example',
+      );
+      const rejection = pending.then(
+        () => null,
+        (error: unknown) => error,
+      );
+
+      await vi.advanceTimersByTimeAsync(749);
+      expect(transferSpy).toHaveBeenCalledTimes(1);
+
+      await vi.advanceTimersByTimeAsync(1);
+      await vi.runAllTimersAsync();
+
+      const error = await rejection;
+      expect(error).toBeInstanceOf(EpubTransferError);
+      expect(error).toMatchObject({
+        status: undefined,
+        connectionFailed: true,
+        transportDenied: false,
+      });
+      expect(isKavitaNetworkFailure(error)).toBe(true);
+      expect(transferSpy).toHaveBeenCalledTimes(2);
+      expect(native.deleted).toHaveLength(2);
+      expect(native.renamed).toBe(false);
+
+      const log = exportDiagnostics({ appVersion: 'test', platform });
+      expect(log).toContain('endpoint=/api/Download/chapter');
+      expect(log).toContain('detail=download-retry');
+      expect(log).not.toMatch(/private\.example|example-key|private-book/);
+
+      // Interrupted cover transfers with the same OS-PLUG-FLTR-0011 payload also report network failure
+      vi.useRealTimers();
+      vi.mocked(Filesystem.stat).mockRejectedValue(new Error('uncached'));
+      let coverFailure: unknown;
+      try {
+        await cacheCover(
+          'https://private.example/api/Image/series-cover?seriesId=44',
+          'example-key',
+          44,
+          undefined,
+          `ns-${platform}`,
+          true,
+          'https://private.example',
+        );
+      } catch (coverError) {
+        coverFailure = coverError;
+      }
+      expect(isKavitaNetworkFailure(coverFailure)).toBe(true);
+      expect(native.renamed).toBe(false);
+    },
+  );
+
+  it('validates ZIP local file headers and excludes non-network OS-PLUG-FLTR-0011 messages', () => {
+    expect(hasZipArchiveSignature(new Uint8Array([0x50, 0x4b, 0x03, 0x04, 0x14]))).toBe(true);
+    expect(hasZipArchiveSignature(new Uint8Array([0x50, 0x4b, 0x05, 0x06]))).toBe(false);
+    expect(hasZipArchiveSignature(new TextEncoder().encode('<html>redirect</html>'))).toBe(false);
+    expect(hasZipArchiveSignature(new Uint8Array([0x50, 0x4b, 0x03]))).toBe(false);
+
+    for (const nonNetwork of [
+      { code: 'OS-PLUG-FLTR-0011', message: 'The file transfer was cancelled.' },
+      { code: 'OS-PLUG-FLTR-0011', message: 'Downloaded file exceeds maximum allowed size.' },
+      { code: 'OS-PLUG-FLTR-0011', message: 'Cannot create directory.' },
+      { code: 'OS-PLUG-FLTR-0011', message: 'Could not resolve app-private storage.' },
+      {
+        code: 'OS-PLUG-FLTR-0011',
+        message:
+          'Kavita redirected to a different server. Update the saved address to its final address.',
+      },
+      {
+        code: 'OS-PLUG-FLTR-0011',
+        message: 'The operation failed with an error.',
+        data: { code: 'OS-PLUG-FLTR-0011', httpStatus: 500 },
+      },
+      { code: 'OS-PLUG-FLTR-0007', message: 'File does not exist.' },
+    ]) {
+      expect(isNativeTransferNetworkFailure(nonNetwork)).toBe(false);
+      expect(isKavitaNetworkFailure(nonNetwork)).toBe(false);
+    }
+  });
+
+  it('skips CapacitorHttp probes on valid 200 Android EPUB and cover transfers', async () => {
+    native.platform = 'android';
+    native.body = readFileSync('dev/kavita/data/Books/lorem-ipsum.epub');
+    native.privateDownloadFile.mockResolvedValueOnce({
+      path: 'file://books/valid-android.epub.partial',
+    });
+
+    await expect(
+      downloadEpub(
+        'https://books.example.com/api/Download/chapter?chapterId=1',
+        'example-key',
+        'valid-android',
+        undefined,
+        'https://books.example.com',
+      ),
+    ).resolves.toMatchObject({ relativePath: 'books/valid-android.epub' });
+    expect(native.httpRequest).not.toHaveBeenCalled();
+
+    let coverSaved = false;
+    native.body = PNG_COVER;
+    vi.mocked(Filesystem.stat).mockImplementation(async ({ path }) => {
+      if (path === 'covers/valid-ns') throw new Error('missing dir');
+      if (path === 'covers/valid-ns/21.img' && !coverSaved) throw new Error('uncached');
+      return {
+        type: 'file',
+        size: PNG_COVER.length,
+        name: path,
+        mtime: 0,
+        uri: `file://${path}`,
+      };
+    });
+    native.privateDownloadFile.mockImplementationOnce(async () => {
+      coverSaved = true;
+      return { path: 'file://covers/valid-ns/21.img.partial' };
+    });
+
+    await expect(
+      cacheCover(
+        'https://books.example.com/api/Image/series-cover?seriesId=21',
+        'example-key',
+        21,
+        undefined,
+        'valid-ns',
+        true,
+        'https://books.example.com',
+      ),
+    ).resolves.toBe('web://file://covers/valid-ns/21.img');
+    expect(native.httpRequest).not.toHaveBeenCalled();
+  });
+
+  it('probes Android 302 HTML redirect bodies with CapacitorHttp, validates same-origin Location, and downloads EPUB and cover assets without saving HTML', async () => {
+    native.platform = 'android';
+    const epubArchive = readFileSync('dev/kavita/data/Books/lorem-ipsum.epub');
+    const redirectHtml = new TextEncoder().encode('<html><body>302 Found</body></html>');
+
+    native.privateDownloadFile
+      .mockImplementationOnce(async () => {
+        native.body = redirectHtml;
+        return { path: 'file://books/redirect-epub.epub.partial' };
+      })
+      .mockImplementationOnce(async () => {
+        expect(native.deleted).toContain('books/redirect-epub.epub.partial');
+        native.body = epubArchive;
+        return { path: 'file://books/redirect-epub.epub.partial' };
+      });
+    native.httpRequest.mockResolvedValueOnce({
+      status: 302,
+      headers: { Location: '/kavita/api/Download/chapter?chapterId=77' },
+      url: 'https://books.example.com/api/Download/chapter?chapterId=77',
+      data: '',
+    });
+
+    await expect(
+      downloadEpub(
+        'https://books.example.com/api/Download/chapter?chapterId=77',
+        'example-key',
+        'redirect-epub',
+        undefined,
+        'https://books.example.com',
+      ),
+    ).resolves.toMatchObject({ relativePath: 'books/redirect-epub.epub' });
+
+    expect(native.httpRequest).toHaveBeenCalledExactlyOnceWith({
+      url: 'https://books.example.com/api/Download/chapter?chapterId=77',
+      method: 'GET',
+      headers: { 'x-api-key': 'example-key' },
+      disableRedirects: true,
+      connectTimeout: 10_000,
+      readTimeout: 10_000,
+    });
+    expect(native.privateDownloadFile).toHaveBeenCalledTimes(2);
+    expect(native.privateDownloadFile.mock.calls[1]?.[0]).toMatchObject({
+      url: 'https://books.example.com/kavita/api/Download/chapter?chapterId=77',
+      headers: { 'x-api-key': 'example-key' },
+      disableRedirects: true,
+    });
+
+    // Cover caching on Android: staged HTML redirect body -> deleted -> probed -> redirected PNG saved
+    native.deleted = [];
+    native.renamed = false;
+    native.httpRequest.mockClear();
+    native.privateDownloadFile.mockClear();
+
+    let coverSaved = false;
+    vi.mocked(Filesystem.stat).mockImplementation(async ({ path }) => {
+      if (path === 'covers/redirect-ns') throw new Error('missing dir');
+      if (path === 'covers/redirect-ns/88.img' && !coverSaved) throw new Error('uncached');
+      return {
+        type: 'file',
+        size: native.body.length,
+        name: path,
+        mtime: 0,
+        uri: `file://${path}`,
+      };
+    });
+    native.privateDownloadFile
+      .mockImplementationOnce(async () => {
+        native.body = redirectHtml;
+        return { path: 'file://covers/redirect-ns/88.img.partial' };
+      })
+      .mockImplementationOnce(async () => {
+        expect(native.deleted).toContain('covers/redirect-ns/88.img.partial');
+        native.body = PNG_COVER;
+        coverSaved = true;
+        return { path: 'file://covers/redirect-ns/88.img.partial' };
+      });
+    native.httpRequest.mockResolvedValueOnce({
+      status: 302,
+      headers: { location: '/kavita/api/Image/series-cover?seriesId=88' },
+      url: 'https://books.example.com/api/Image/series-cover?seriesId=88',
+      data: '',
+    });
+
+    await expect(
+      cacheCover(
+        'https://books.example.com/api/Image/series-cover?seriesId=88',
+        'example-key',
+        88,
+        undefined,
+        'redirect-ns',
+        true,
+        'https://books.example.com',
+      ),
+    ).resolves.toBe('web://file://covers/redirect-ns/88.img');
+
+    expect(native.httpRequest).toHaveBeenCalledExactlyOnceWith({
+      url: 'https://books.example.com/api/Image/series-cover?seriesId=88',
+      method: 'GET',
+      headers: { 'x-api-key': 'example-key' },
+      disableRedirects: true,
+      connectTimeout: 5_000,
+      readTimeout: 5_000,
+    });
+    expect(native.privateDownloadFile).toHaveBeenCalledTimes(2);
+    expect(native.privateDownloadFile.mock.calls[1]?.[0]).toMatchObject({
+      url: 'https://books.example.com/kavita/api/Image/series-cover?seriesId=88',
+      headers: { 'x-api-key': 'example-key' },
+      disableRedirects: true,
+    });
+    expect(native.renamed).toBe(true);
+    expect(native.body).toBe(PNG_COVER);
+  });
+
+  it.each([
+    {
+      label: 'cross-origin 302',
+      location: 'https://cdn.attacker.example/asset',
+      expectedMessage: 'redirected to a different server',
+    },
+    {
+      label: 'HTTPS-to-HTTP 302 downgrade',
+      location: 'http://books.example.com/asset',
+      expectedMessage: 'redirected from HTTPS to insecure HTTP',
+    },
+  ])(
+    'rejects Android $label reported by CapacitorHttp probe with KavitaError without sending x-api-key to the redirected origin',
+    async ({ location, expectedMessage }) => {
+      native.platform = 'android';
+      native.body = new TextEncoder().encode('<html>Found</html>');
+
+      native.privateDownloadFile.mockResolvedValueOnce({
+        path: 'file://books/unsafe-redirect.epub.partial',
+      });
+      native.httpRequest.mockResolvedValueOnce({
+        status: 302,
+        headers: { Location: location },
+        url: 'https://books.example.com/api/Download/chapter?chapterId=5',
+        data: '',
+      });
+
+      const epubAttempt = downloadEpub(
+        'https://books.example.com/api/Download/chapter?chapterId=5',
+        'example-key',
+        'unsafe-redirect',
+        undefined,
+        'https://books.example.com',
+      );
+      await expect(epubAttempt).rejects.toBeInstanceOf(KavitaError);
+      await expect(epubAttempt).rejects.toThrow(expectedMessage);
+
+      expect(native.privateDownloadFile).toHaveBeenCalledOnce();
+      expect(native.httpRequest).toHaveBeenCalledOnce();
+      expect(new URL(native.privateDownloadFile.mock.calls[0]?.[0].url).origin).toBe(
+        'https://books.example.com',
+      );
+      expect(new URL(native.httpRequest.mock.calls[0]?.[0].url).origin).toBe(
+        'https://books.example.com',
+      );
+      expect(native.renamed).toBe(false);
+      expect(native.deleted).toContain('books/unsafe-redirect.epub.partial');
+
+      // Also verify cover caching blocks unsafe redirect and never persists HTML as .img
+      native.deleted = [];
+      native.privateDownloadFile.mockClear();
+      native.httpRequest.mockClear();
+      vi.mocked(Filesystem.stat).mockImplementation(async ({ path }) => {
+        if (path === 'covers/unsafe-ns' || path === 'covers/unsafe-ns/5.img') {
+          throw new Error('uncached');
+        }
+        return {
+          type: 'file',
+          size: native.body.length,
+          name: path,
+          mtime: 0,
+          uri: `file://${path}`,
+        };
+      });
+      native.privateDownloadFile.mockResolvedValueOnce({
+        path: 'file://covers/unsafe-ns/5.img.partial',
+      });
+      native.httpRequest.mockResolvedValueOnce({
+        status: 302,
+        headers: { Location: location },
+        url: 'https://books.example.com/api/Image/series-cover?seriesId=5',
+        data: '',
+      });
+
+      const coverAttempt = cacheCover(
+        'https://books.example.com/api/Image/series-cover?seriesId=5',
+        'example-key',
+        5,
+        undefined,
+        'unsafe-ns',
+        true,
+        'https://books.example.com',
+      );
+      await expect(coverAttempt).rejects.toBeInstanceOf(KavitaError);
+      await expect(coverAttempt).rejects.toThrow(expectedMessage);
+      expect(native.privateDownloadFile).toHaveBeenCalledOnce();
+      expect(native.httpRequest).toHaveBeenCalledOnce();
+      expect(native.renamed).toBe(false);
+      expect(native.deleted).toContain('covers/unsafe-ns/5.img.partial');
+    },
+  );
+
+  it.each([
+    { status: 401, attempts: 1 },
+    { status: 403, attempts: 1 },
+    { status: 404, attempts: 1 },
+    { status: 503, attempts: 2 },
+  ])(
+    'recovers empty-body Android HTTP $status via CapacitorHttp probe for downloadEpub ($attempts attempt(s))',
+    async ({ status, attempts }) => {
+      vi.useFakeTimers();
+      native.platform = 'android';
+      native.privateDownloadFile.mockRejectedValue({
+        code: 'OS-PLUG-FLTR-0007',
+        message: 'File does not exist.',
+        data: { code: 'OS-PLUG-FLTR-0007', message: 'File does not exist.' },
+      });
+      native.httpRequest.mockResolvedValue({
+        status,
+        headers: {},
+        url: 'https://books.example.com/api/Download/chapter?chapterId=31',
+        data: '',
+      });
+
+      const pending = expect(
+        downloadEpub(
+          'https://books.example.com/api/Download/chapter?chapterId=31',
+          'example-key',
+          `status-${status}`,
+          undefined,
+          'https://books.example.com',
+        ),
+      ).rejects.toEqual(new EpubTransferError(status, false, false));
+
+      await Promise.all([pending, vi.runAllTimersAsync()]);
+
+      expect(native.privateDownloadFile).toHaveBeenCalledTimes(attempts);
+      expect(native.httpRequest).toHaveBeenCalledTimes(attempts);
+      expect(native.deleted).toHaveLength(attempts);
+      expect(native.renamed).toBe(false);
+      if (status === 503) {
+        const log = exportDiagnostics({ appVersion: 'test', platform: 'android' });
+        expect(log).toContain('status=503');
+        expect(log).toContain('detail=download-retry');
+      }
+    },
+  );
+
+  it('recovers empty-body Android 404 for cacheCover fallback and preserves 401, 403, and 503 statuses without saving HTML covers', async () => {
+    native.platform = 'android';
+    let fallbackSaved = false;
+    vi.mocked(Filesystem.stat).mockImplementation(async ({ path }) => {
+      if (path === 'covers/probe-ns') throw new Error('missing dir');
+      if (path.endsWith('.img') && !fallbackSaved) throw new Error('uncached');
+      return {
+        type: 'file',
+        size: native.body.length,
+        name: path,
+        mtime: 0,
+        uri: `file://${path}`,
+      };
+    });
+
+    // Candidate 1 fails with empty-body 404 (OS-PLUG-FLTR-0007 -> probed 404), Candidate 2 succeeds with PNG
+    native.privateDownloadFile
+      .mockRejectedValueOnce({
+        code: 'OS-PLUG-FLTR-0007',
+        message: 'File does not exist.',
+        data: { code: 'OS-PLUG-FLTR-0007', message: 'File does not exist.' },
+      })
+      .mockImplementationOnce(async () => {
+        native.body = PNG_COVER;
+        fallbackSaved = true;
+        return { path: 'file://covers/probe-ns/s1-v2-c3.img.partial' };
+      });
+    native.httpRequest.mockResolvedValueOnce({
+      status: 404,
+      headers: {},
+      url: 'https://books.example.com/api/Image/chapter-cover?chapterId=3',
+      data: '',
+    });
+
+    await expect(
+      cacheCover(
+        [
+          'https://books.example.com/api/Image/chapter-cover?chapterId=3',
+          'https://books.example.com/api/Image/series-cover?seriesId=1',
+        ],
+        'example-key',
+        's1-v2-c3.epub',
+        undefined,
+        'probe-ns',
+        true,
+        'https://books.example.com',
+      ),
+    ).resolves.toBe('web://file://covers/probe-ns/s1-v2-c3.img');
+    expect(native.privateDownloadFile).toHaveBeenCalledTimes(2);
+    expect(native.httpRequest).toHaveBeenCalledOnce();
+
+    // Empty-body 401, 403, and 503 preserve KavitaError status and kind without marking network failure
+    fallbackSaved = false;
+    for (const [status, expectedKind] of [
+      [401, 'authentication'],
+      [403, 'authentication'],
+      [503, 'server'],
+    ] as const) {
+      native.privateDownloadFile.mockRejectedValueOnce({
+        code: 'OS-PLUG-FLTR-0007',
+        message: 'File does not exist.',
+      });
+      native.httpRequest.mockResolvedValueOnce({
+        status,
+        headers: {},
+        url: `https://books.example.com/api/Image/series-cover?seriesId=${status}`,
+        data: '',
+      });
+      let caught: unknown;
+      try {
+        await cacheCover(
+          `https://books.example.com/api/Image/series-cover?seriesId=${status}`,
+          'example-key',
+          status,
+          undefined,
+          'probe-ns',
+          true,
+          'https://books.example.com',
+        );
+      } catch (error) {
+        caught = error;
+      }
+      expect(caught).toBeInstanceOf(KavitaError);
+      expect(caught).toMatchObject({ status, kind: expectedKind });
+      expect(isKavitaNetworkFailure(caught)).toBe(false);
+    }
+
+    // Genuine 200 HTML response never persists as .img or .epub
+    native.renamed = false;
+    native.deleted = [];
+    native.body = new TextEncoder().encode('<!doctype html><html>Sign in</html>');
+    native.privateDownloadFile.mockResolvedValueOnce({
+      path: 'file://covers/probe-ns/999.img.partial',
+    });
+    native.httpRequest.mockResolvedValueOnce({
+      status: 200,
+      headers: { 'Content-Type': 'text/html' },
+      url: 'https://books.example.com/api/Image/series-cover?seriesId=999',
+      data: '<!doctype html><html>Sign in</html>',
+    });
+    await expect(
+      cacheCover(
+        'https://books.example.com/api/Image/series-cover?seriesId=999',
+        'example-key',
+        999,
+        undefined,
+        'probe-ns',
+        true,
+        'https://books.example.com',
+      ),
+    ).rejects.toThrow('Kavita did not return a supported cover image.');
+    expect(native.renamed).toBe(false);
+    expect(native.deleted).toContain('covers/probe-ns/999.img.partial');
+
+    native.privateDownloadFile.mockResolvedValueOnce({
+      path: 'file://books/html-200.epub.partial',
+    });
+    native.httpRequest.mockResolvedValueOnce({
+      status: 200,
+      headers: { 'Content-Type': 'text/html' },
+      url: 'https://books.example.com/api/Download/chapter?chapterId=999',
+      data: '<!doctype html><html>Sign in</html>',
+    });
+    await expect(
+      downloadEpub(
+        'https://books.example.com/api/Download/chapter?chapterId=999',
+        'example-key',
+        'html-200',
+        undefined,
+        'https://books.example.com',
+      ),
+    ).rejects.toBeInstanceOf(EpubValidationError);
+    expect(native.renamed).toBe(false);
+    expect(native.deleted).toContain('books/html-200.epub.partial');
   });
 });

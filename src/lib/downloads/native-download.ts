@@ -1,4 +1,4 @@
-import { Capacitor } from '@capacitor/core';
+import { Capacitor, CapacitorHttp } from '@capacitor/core';
 import { FileTransfer } from '@capacitor/file-transfer';
 import {
   Directory,
@@ -40,6 +40,8 @@ function isAndroidNative(): boolean {
 
 const BOOK_DIRECTORY = 'books';
 const PARTIAL_SUFFIX = '.partial';
+const ARCHIVE_HEADER_BYTES = 4;
+const MIN_ZIP_ARCHIVE_BYTES = 22;
 const COVER_HEADER_BYTES = 16;
 const EPUB_WRITE_CHUNK_BYTES = 3 * 1024 * 1024;
 const EPUB_TRANSFER_TIMEOUT_MS = 10_000;
@@ -222,6 +224,22 @@ function matchesAscii(bytes: Uint8Array, offset: number, expected: string): bool
     if (bytes[offset + index] !== expected.charCodeAt(index)) return false;
   }
   return true;
+}
+
+export function hasZipArchiveSignature(bytes: Uint8Array): boolean {
+  return (
+    bytes.length >= ARCHIVE_HEADER_BYTES &&
+    bytes[0] === 0x50 &&
+    bytes[1] === 0x4b &&
+    bytes[2] === 0x03 &&
+    bytes[3] === 0x04
+  );
+}
+
+async function hasValidArchiveHeader(path: string, fileSize: number): Promise<boolean> {
+  if (!Number.isSafeInteger(fileSize) || fileSize < MIN_ZIP_ARCHIVE_BYTES) return false;
+  const header = await readNativeRange(path, 0, ARCHIVE_HEADER_BYTES);
+  return hasZipArchiveSignature(header);
 }
 
 export function hasRasterCoverSignature(bytes: Uint8Array): boolean {
@@ -539,17 +557,52 @@ export function cleanupInterruptedEpubDownloads(): Promise<void> {
 
 interface NativeTransferFailure {
   code?: unknown;
+  message?: unknown;
+  status?: unknown;
+  httpStatus?: unknown;
+  headers?: unknown;
   data?: {
     code?: unknown;
+    message?: unknown;
     httpStatus?: unknown;
     headers?: unknown;
   };
+}
+
+const NON_NETWORK_GENERIC_TRANSFER_PATTERNS = [
+  /file transfer was cancelled/i,
+  /exceeds maximum allowed size/i,
+  /application context is unavailable/i,
+  /could not resolve app-private storage/i,
+  /could not resolve target file/i,
+  /could not create target directory/i,
+  /cannot create directory/i,
+  /document picker failed/i,
+  /could not open selected document/i,
+  /could not write markdown document/i,
+  /\bkavita (?:redirected|returned (?:a|an invalid) redirect)\b/i,
+];
+
+function parseHttpStatus(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isInteger(value) && value >= 100 && value <= 599
+    ? value
+    : undefined;
+}
+
+function isNonNetworkGenericTransferFailure(failure: NativeTransferFailure | null): boolean {
+  const messages = [failure?.message, failure?.data?.message].filter(
+    (value): value is string => typeof value === 'string' && value.length > 0,
+  );
+  return messages.some((message) =>
+    NON_NETWORK_GENERIC_TRANSFER_PATTERNS.some((pattern) => pattern.test(message)),
+  );
 }
 
 function readTransferFailure(error: unknown): {
   code: string | undefined;
   status: number | undefined;
   headers: Record<string, unknown> | null;
+  connectionFailed: boolean;
 } {
   const failure = error as NativeTransferFailure | null;
   const code =
@@ -558,19 +611,120 @@ function readTransferFailure(error: unknown): {
       : typeof failure?.data?.code === 'string'
         ? failure.data.code
         : undefined;
-  const httpStatus = failure?.data?.httpStatus;
-  const status =
-    typeof httpStatus === 'number' &&
-    Number.isInteger(httpStatus) &&
-    httpStatus >= 100 &&
-    httpStatus <= 599
-      ? httpStatus
-      : undefined;
+  const parsedStatus =
+    parseHttpStatus(failure?.data?.httpStatus) ??
+    parseHttpStatus(failure?.httpStatus) ??
+    parseHttpStatus(failure?.status);
+  const status = parsedStatus ?? (code === 'OS-PLUG-FLTR-0009' ? 304 : undefined);
+  const rawHeaders = failure?.data?.headers ?? failure?.headers;
   const headers =
-    failure?.data?.headers && typeof failure.data.headers === 'object'
-      ? (failure.data.headers as Record<string, unknown>)
-      : null;
-  return { code, status, headers };
+    rawHeaders && typeof rawHeaders === 'object' ? (rawHeaders as Record<string, unknown>) : null;
+  const connectionFailed =
+    status === undefined &&
+    (code === 'OS-PLUG-FLTR-0008' ||
+      (code === 'OS-PLUG-FLTR-0011' && !isNonNetworkGenericTransferFailure(failure)));
+  return { code, status, headers, connectionFailed };
+}
+
+export function isNativeTransferNetworkFailure(error: unknown): boolean {
+  if (error instanceof EpubTransferError) {
+    return error.connectionFailed && !error.transportDenied;
+  }
+  return readTransferFailure(error).connectionFailed;
+}
+
+function createHttpTransferFailure(
+  status: number,
+  headers: Record<string, unknown> | null,
+): {
+  code: string;
+  data: {
+    code: string;
+    httpStatus: number;
+    headers?: Record<string, unknown>;
+  };
+} {
+  const code = status === 304 ? 'OS-PLUG-FLTR-0009' : 'OS-PLUG-FLTR-0010';
+  return {
+    code,
+    data: {
+      code,
+      httpStatus: status,
+      ...(headers ? { headers } : {}),
+    },
+  };
+}
+
+function createCoverHttpError(status: number): KavitaError {
+  return status === 401 || status === 403
+    ? new KavitaError('Kavita rejected this auth key.', 'authentication', status)
+    : new KavitaError(`Kavita returned an error (${status}).`, 'server', status);
+}
+
+async function awaitWithAbort<T>(
+  promise: Promise<T>,
+  signal: AbortSignal | undefined,
+  isAborted: () => boolean,
+): Promise<T> {
+  if (isAborted()) throw new DOMException('Aborted', 'AbortError');
+  if (!signal) {
+    const result = await promise;
+    if (isAborted()) throw new DOMException('Aborted', 'AbortError');
+    return result;
+  }
+  let onAbort: (() => void) | undefined;
+  const abortedPromise = new Promise<never>((_resolve, reject) => {
+    onAbort = () => reject(new DOMException('Aborted', 'AbortError'));
+    signal.addEventListener('abort', onAbort, { once: true });
+  });
+  try {
+    const result = await Promise.race([promise, abortedPromise]);
+    if (isAborted()) throw new DOMException('Aborted', 'AbortError');
+    return result;
+  } finally {
+    if (onAbort) signal.removeEventListener('abort', onAbort);
+  }
+}
+
+async function probeAndroidTransferStatus(options: {
+  url: string;
+  apiKey: string;
+  connectTimeout?: number | undefined;
+  readTimeout?: number | undefined;
+  signal?: AbortSignal | undefined;
+  isAborted: () => boolean;
+}): Promise<{ status: number; headers: Record<string, unknown> | null } | null> {
+  if (!(await hasLiveTransferTransport(options.signal, undefined, options.isAborted))) {
+    throw new EpubTransferError(undefined, true, true);
+  }
+  if (typeof CapacitorHttp?.request !== 'function') return null;
+  try {
+    const response = await awaitWithAbort(
+      CapacitorHttp.request({
+        url: options.url,
+        method: 'GET',
+        headers: { 'x-api-key': options.apiKey },
+        disableRedirects: true,
+        ...(options.connectTimeout !== undefined ? { connectTimeout: options.connectTimeout } : {}),
+        ...(options.readTimeout !== undefined ? { readTimeout: options.readTimeout } : {}),
+      }),
+      options.signal,
+      options.isAborted,
+    );
+    const status = parseHttpStatus(response?.status);
+    if (status === undefined) return null;
+    const headers =
+      response?.headers && typeof response.headers === 'object'
+        ? (response.headers as Record<string, unknown>)
+        : null;
+    return { status, headers };
+  } catch (error) {
+    if (options.isAborted() || (error instanceof DOMException && error.name === 'AbortError')) {
+      throw new DOMException('Aborted', 'AbortError');
+    }
+    if (error instanceof EpubTransferError) throw error;
+    return null;
+  }
 }
 
 async function downloadFileWithRedirects(options: {
@@ -578,6 +732,8 @@ async function downloadFileWithRedirects(options: {
   normalizedInitialUrl: string;
   serverOrigin: string;
   path: string;
+  temporaryPath: string;
+  expectedKind: 'archive' | 'cover';
   apiKey: string;
   progress?: boolean;
   connectTimeout?: number;
@@ -650,14 +806,104 @@ async function downloadFileWithRedirects(options: {
         await awaitNativeTransfer(transfer, options.signal);
       }
       if (aborted()) throw new DOMException('Aborted', 'AbortError');
+      if (isAndroidNative()) {
+        const staged = await statDataPath(options.temporaryPath).catch(() => null);
+        if (aborted()) throw new DOMException('Aborted', 'AbortError');
+        const headerValid =
+          staged?.type === 'file' &&
+          (options.expectedKind === 'archive'
+            ? await hasValidArchiveHeader(options.temporaryPath, staged.size).catch(() => false)
+            : await hasValidCoverHeader(options.temporaryPath, staged.size).catch(() => false));
+        if (aborted()) throw new DOMException('Aborted', 'AbortError');
+        if (!headerValid) {
+          await deleteDataFileQuietly(options.temporaryPath);
+          const probe = await probeAndroidTransferStatus({
+            url: redirects.currentUrl,
+            apiKey: options.apiKey,
+            connectTimeout: options.connectTimeout,
+            readTimeout: options.readTimeout,
+            signal: options.signal,
+            isAborted: aborted,
+          });
+          if (probe === null) {
+            throw { code: 'OS-PLUG-FLTR-0008' };
+          }
+          if (probe.status >= 300 && probe.status < 400) {
+            const nextUrl = advanceRedirect(
+              redirects,
+              probe.status,
+              nativeHeader(probe.headers, 'location'),
+            );
+            if (nextUrl) continue;
+            throw createHttpTransferFailure(probe.status, probe.headers);
+          }
+          if (probe.status < 200 || probe.status >= 400) {
+            throw createHttpTransferFailure(probe.status, probe.headers);
+          }
+          if (options.expectedKind === 'archive') {
+            throw new EpubValidationError('Kavita did not return an EPUB archive.');
+          }
+          throw new Error(
+            staged?.type === 'file' && staged.size === 0
+              ? 'Kavita returned an empty cover.'
+              : 'Kavita did not return a supported cover image.',
+          );
+        }
+      }
       return;
     } catch (error) {
-      if (aborted()) throw new DOMException('Aborted', 'AbortError');
-      if (error instanceof EpubTransferError) throw error;
-      const { code, status, headers } = readTransferFailure(error);
-      if (code === 'OS-PLUG-FLTR-0010' && status !== undefined && status >= 300 && status < 400) {
-        const nextUrl = advanceRedirect(redirects, status, nativeHeader(headers, 'location'));
-        if (nextUrl) continue;
+      if (aborted() || (error instanceof DOMException && error.name === 'AbortError')) {
+        throw new DOMException('Aborted', 'AbortError');
+      }
+      if (
+        error instanceof EpubTransferError ||
+        error instanceof KavitaError ||
+        error instanceof EpubValidationError
+      ) {
+        throw error;
+      }
+      const { code, status, headers, connectionFailed } = readTransferFailure(error);
+      if (status !== undefined && status >= 300 && status < 400) {
+        if (code === 'OS-PLUG-FLTR-0010') {
+          const nextUrl = advanceRedirect(redirects, status, nativeHeader(headers, 'location'));
+          if (nextUrl) continue;
+        }
+        throw error;
+      }
+      if (
+        isAndroidNative() &&
+        status === undefined &&
+        (code === 'OS-PLUG-FLTR-0007' ||
+          code === 'OS-PLUG-FLTR-0010' ||
+          (code === 'OS-PLUG-FLTR-0011' && connectionFailed))
+      ) {
+        const probe = await probeAndroidTransferStatus({
+          url: redirects.currentUrl,
+          apiKey: options.apiKey,
+          connectTimeout: options.connectTimeout,
+          readTimeout: options.readTimeout,
+          signal: options.signal,
+          isAborted: aborted,
+        });
+        if (probe === null) {
+          if (connectionFailed) throw error;
+          throw { code: 'OS-PLUG-FLTR-0008' };
+        }
+        if (probe.status >= 300 && probe.status < 400) {
+          const nextUrl = advanceRedirect(
+            redirects,
+            probe.status,
+            nativeHeader(probe.headers, 'location'),
+          );
+          if (nextUrl) {
+            await deleteDataFileQuietly(options.temporaryPath);
+            continue;
+          }
+          throw createHttpTransferFailure(probe.status, probe.headers);
+        }
+        if (probe.status < 200 || probe.status >= 400) {
+          throw createHttpTransferFailure(probe.status, probe.headers);
+        }
       }
       throw error;
     }
@@ -729,14 +975,18 @@ export async function downloadEpub(
           finalPath,
           temporaryPath,
           signal,
-          transfer: async (temporaryUri) => {
+          transfer: async (temporaryUri, stagedPath) => {
             activeHopUrl = target.url;
+            let transferOutcome: { status: number | undefined; connectionFailed: boolean } | null =
+              null;
             try {
               await downloadFileWithRedirects({
                 initialUrl: target.url,
                 normalizedInitialUrl: target.normalizedUrl,
                 serverOrigin: target.serverOrigin,
                 path: temporaryUri,
+                temporaryPath: stagedPath,
+                expectedKind: 'archive',
                 apiKey,
                 progress: Boolean(listener),
                 connectTimeout: EPUB_TRANSFER_TIMEOUT_MS,
@@ -751,9 +1001,18 @@ export async function downloadEpub(
             } catch (error) {
               throwIfAborted(signal);
               if (error instanceof DOMException && error.name === 'AbortError') throw error;
-              if (error instanceof KavitaError || error instanceof EpubTransferError) throw error;
-              const { code, status } = readTransferFailure(error);
-              const connectionFailed = code === 'OS-PLUG-FLTR-0008';
+              if (
+                error instanceof KavitaError ||
+                error instanceof EpubTransferError ||
+                error instanceof EpubValidationError
+              ) {
+                throw error;
+              }
+              const { status, connectionFailed } = readTransferFailure(error);
+              transferOutcome = { status, connectionFailed };
+            }
+            if (transferOutcome !== null) {
+              const { status, connectionFailed } = transferOutcome;
               const retryable =
                 status === undefined ? connectionFailed : RETRYABLE_HTTP_STATUSES.has(status);
               if (attempt > 0 || !retryable) {
@@ -765,6 +1024,9 @@ export async function downloadEpub(
           verify: async (stat, path) => {
             if (stat.type !== 'file') {
               throw new EpubValidationError('Kavita did not return an EPUB file.');
+            }
+            if (!(await hasValidArchiveHeader(path, stat.size))) {
+              throw new EpubValidationError('Kavita did not return an EPUB archive.');
             }
             const readRange = (offset: number, length: number) =>
               readNativeRange(path, offset, length);
@@ -1501,12 +1763,16 @@ export async function cacheCover(
               for (let index = 0; index < targets.length; index += 1) {
                 if (isAborted()) throw new DOMException('Aborted', 'AbortError');
                 const target = targets[index]!;
+                let recoveredCoverStatus: number | undefined;
+                let abortedCoverTransfer = false;
                 try {
                   await downloadFileWithRedirects({
                     initialUrl: target.url,
                     normalizedInitialUrl: target.normalizedUrl,
                     serverOrigin: target.serverOrigin,
                     path: temporaryUri,
+                    temporaryPath,
+                    expectedKind: 'cover',
                     apiKey,
                     connectTimeout: 5_000,
                     readTimeout: 5_000,
@@ -1519,13 +1785,29 @@ export async function cacheCover(
                   created.closing = true;
                   break;
                 } catch (error) {
-                  if (isAborted()) throw new DOMException('Aborted', 'AbortError');
-                  const { status } = readTransferFailure(error);
-                  if (status === 404 && index + 1 < targets.length) {
-                    await deleteDataFileQuietly(temporaryPath);
-                    continue;
+                  if (
+                    isAborted() ||
+                    (error instanceof DOMException && error.name === 'AbortError')
+                  ) {
+                    abortedCoverTransfer = true;
+                  } else {
+                    if (error instanceof KavitaError || error instanceof EpubTransferError) {
+                      throw error;
+                    }
+                    const { status } = readTransferFailure(error);
+                    if (status === undefined) throw error;
+                    recoveredCoverStatus = status;
                   }
-                  throw error;
+                }
+                if (abortedCoverTransfer) {
+                  throw new DOMException('Aborted', 'AbortError');
+                }
+                if (recoveredCoverStatus === 404 && index + 1 < targets.length) {
+                  await deleteDataFileQuietly(temporaryPath);
+                  continue;
+                }
+                if (recoveredCoverStatus !== undefined) {
+                  throw createCoverHttpError(recoveredCoverStatus);
                 }
               }
             },
