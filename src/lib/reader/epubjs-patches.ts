@@ -61,6 +61,7 @@ interface PatchedRendition extends InternalRendition {
   _reportLocationHasNavigation?: boolean | undefined;
   _emittingResizeRelocation?: boolean | undefined;
   _nextDisplayIsResizeRestore?: boolean | undefined;
+  _nextReportLocationSource?: 'navigation' | 'resize' | undefined;
   _resizeDisplayEpoch?: number | undefined;
   _lastStepMoved?: boolean | undefined;
   _abortedInFlightDisplayOnResize?: boolean | undefined;
@@ -84,7 +85,7 @@ function cfiMatchesSection(cfi: string, cfiBase: string | undefined): boolean {
   return inner.startsWith(`${cfiBase}!`) || inner.startsWith(`${cfiBase})`);
 }
 
-function targetMatchesSection(
+export function targetMatchesSection(
   target: string,
   section: { href?: string; cfiBase?: string } | undefined,
 ): boolean {
@@ -201,6 +202,20 @@ export function isRenditionResizeRelocation(
   return Boolean(internal?._emittingResizeRelocation);
 }
 
+export function isRenditionResizeReportPending(
+  rendition: Rendition | InternalRendition | null | undefined,
+): boolean {
+  const internal = rendition as unknown as PatchedRendition | null | undefined;
+  if (!internal) return false;
+  if (internal._nextReportLocationSource) {
+    return internal._nextReportLocationSource === 'resize';
+  }
+  return (
+    internal._resizeDisplayEpoch !== undefined &&
+    internal._resizeDisplayEpoch === internal._locationEpoch
+  );
+}
+
 export function didRenditionDirectionalStepMove(
   rendition: Rendition | InternalRendition | null | undefined,
 ): boolean | null {
@@ -272,6 +287,7 @@ export function cleanupEpubjsRendition(
     internal._reportLocationHasNavigation = false;
     internal._emittingResizeRelocation = false;
     internal._nextDisplayIsResizeRestore = false;
+    internal._nextReportLocationSource = undefined;
     internal._resizeDisplayEpoch = undefined;
     internal._lastStepMoved = undefined;
     internal._abortedInFlightDisplayOnResize = false;
@@ -658,104 +674,104 @@ export function installEpubjsPatches(): void {
       }
     };
 
-    const promise = rendition.q
-      .enqueue(() => {
+    const promise = rendition.q.enqueue(() => {
+      if (
+        rendition._destroyed ||
+        !rendition.manager ||
+        !rendition.book ||
+        (rendition._locationEpoch ?? 0) !== epoch ||
+        Boolean(rendition.displaying) ||
+        (rendition._navigationCount ?? 0) > 0
+      ) {
+        rendition._reportLocationHasNavigation = false;
+        clearPending();
+        clearFrame();
+        return;
+      }
+      const scheduleFrame =
+        typeof window !== 'undefined' && typeof window.requestAnimationFrame === 'function'
+          ? window.requestAnimationFrame.bind(window)
+          : (cb: FrameRequestCallback) => setTimeout(() => cb(Date.now()), 0);
+      frameScheduled = true;
+      scheduleFrame(() => {
+        const fromNavigation = Boolean(rendition._reportLocationHasNavigation);
+        rendition._reportLocationHasNavigation = false;
+        clearPending();
+        const manager = rendition.manager as DefaultViewManager | undefined;
         if (
           rendition._destroyed ||
-          !rendition.manager ||
+          !manager ||
           !rendition.book ||
+          !manager.rendered ||
           (rendition._locationEpoch ?? 0) !== epoch ||
           Boolean(rendition.displaying) ||
           (rendition._navigationCount ?? 0) > 0
         ) {
-          rendition._reportLocationHasNavigation = false;
-          clearPending();
           clearFrame();
           return;
         }
-        const scheduleFrame =
-          typeof window !== 'undefined' && typeof window.requestAnimationFrame === 'function'
-            ? window.requestAnimationFrame.bind(window)
-            : (cb: FrameRequestCallback) => setTimeout(() => cb(Date.now()), 0);
-        frameScheduled = true;
-        scheduleFrame(() => {
-          const fromNavigation = Boolean(rendition._reportLocationHasNavigation);
-          rendition._reportLocationHasNavigation = false;
-          clearPending();
-          const manager = rendition.manager as DefaultViewManager | undefined;
-          if (
-            rendition._destroyed ||
-            !manager ||
-            !rendition.book ||
-            !manager.rendered ||
-            (rendition._locationEpoch ?? 0) !== epoch ||
-            Boolean(rendition.displaying) ||
-            (rendition._navigationCount ?? 0) > 0
-          ) {
-            clearFrame();
-            return;
-          }
-          const emitLocated = (raw: unknown): void => {
-            try {
-              if (
-                rendition._destroyed ||
-                !rendition.book ||
-                !raw ||
-                (rendition._locationEpoch ?? 0) !== epoch ||
-                Boolean(rendition.displaying) ||
-                (rendition._navigationCount ?? 0) > 0
-              ) {
-                return;
-              }
-              const located = (
-                rendition as unknown as {
-                  located: (loc: unknown) => {
-                    start?: { index: number; href: string; cfi: string; percentage?: number };
-                    end?: { index: number; href: string; cfi: string; percentage?: number };
-                  };
-                }
-              ).located(raw);
-              if (!located?.start || !located.end) return;
-              rendition.location = located;
-              rendition._reportedLocationEpoch = epoch;
-              rendition._emittingResizeRelocation = !fromNavigation;
-              try {
-                rendition.emit(EVENTS.RENDITION.LOCATION_CHANGED, {
-                  index: located.start.index,
-                  href: located.start.href,
-                  start: located.start.cfi,
-                  end: located.end.cfi,
-                  percentage: located.start.percentage,
-                });
-                rendition.emit(EVENTS.RENDITION.RELOCATED, rendition.location);
-              } finally {
-                rendition._emittingResizeRelocation = false;
-              }
-            } finally {
-              clearFrame();
+        const emitLocated = (raw: unknown): void => {
+          try {
+            if (
+              rendition._destroyed ||
+              !rendition.book ||
+              !raw ||
+              (rendition._locationEpoch ?? 0) !== epoch ||
+              Boolean(rendition.displaying) ||
+              (rendition._navigationCount ?? 0) > 0
+            ) {
+              return;
             }
-          };
-
-          const location = manager.currentLocation() as unknown;
-          if (location && typeof (location as { then?: unknown }).then === 'function') {
-            void (location as Promise<unknown>).then(
-              (result) => emitLocated(result),
-              () => clearFrame(),
-            );
-          } else if (location) {
-            emitLocated(location);
-          } else {
+            const located = (
+              rendition as unknown as {
+                located: (loc: unknown) => {
+                  start?: { index: number; href: string; cfi: string; percentage?: number };
+                  end?: { index: number; href: string; cfi: string; percentage?: number };
+                };
+              }
+            ).located(raw);
+            if (!located?.start || !located.end) return;
+            rendition.location = located;
+            rendition._reportedLocationEpoch = epoch;
+            rendition._emittingResizeRelocation = !fromNavigation;
+            try {
+              rendition.emit(EVENTS.RENDITION.LOCATION_CHANGED, {
+                index: located.start.index,
+                href: located.start.href,
+                start: located.start.cfi,
+                end: located.end.cfi,
+                percentage: located.start.percentage,
+              });
+              rendition.emit(EVENTS.RENDITION.RELOCATED, rendition.location);
+            } finally {
+              rendition._emittingResizeRelocation = false;
+            }
+          } finally {
             clearFrame();
           }
-        });
-      })
-      .finally(() => {
-        if (!frameScheduled) {
-          rendition._reportLocationHasNavigation = false;
-          clearPending();
+        };
+
+        const location = manager.currentLocation() as unknown;
+        if (location && typeof (location as { then?: unknown }).then === 'function') {
+          void (location as Promise<unknown>).then(
+            (result) => emitLocated(result),
+            () => clearFrame(),
+          );
+        } else if (location) {
+          emitLocated(location);
+        } else {
           clearFrame();
         }
       });
+    });
+    const cleanupUnscheduled = (): void => {
+      if (!frameScheduled) {
+        rendition._reportLocationHasNavigation = false;
+        clearPending();
+        clearFrame();
+      }
+    };
+    void promise.then(cleanupUnscheduled, cleanupUnscheduled);
 
     rendition._reportLocationPromise = promise;
     return promise;
@@ -804,7 +820,8 @@ export function installEpubjsPatches(): void {
         return;
       }
 
-      void requestReportLocation(this, 'resize');
+      this._nextReportLocationSource = 'resize';
+      void this.reportLocation();
       return;
     }
 
@@ -830,6 +847,7 @@ export function installEpubjsPatches(): void {
   ): Promise<unknown> {
     const isResizeRestore = Boolean(this._nextDisplayIsResizeRestore);
     this._nextDisplayIsResizeRestore = false;
+    this._nextReportLocationSource = undefined;
     const nextEpoch = (this._locationEpoch ?? 0) + 1;
     this._locationEpoch = nextEpoch;
     this._resizeDisplayEpoch = isResizeRestore ? nextEpoch : undefined;
@@ -845,6 +863,7 @@ export function installEpubjsPatches(): void {
       return Promise.resolve();
     }
     rendition._nextDisplayIsResizeRestore = false;
+    rendition._nextReportLocationSource = undefined;
     rendition._resizeDisplayEpoch = undefined;
     rendition._locationEpoch = (rendition._locationEpoch ?? 0) + 1;
     resetPendingReportLocation(rendition);
@@ -885,10 +904,17 @@ export function installEpubjsPatches(): void {
         recordMovement();
         return result;
       })
-      .finally(() => {
-        rendition._navigationCount = Math.max(0, (rendition._navigationCount ?? 1) - 1);
-      })
-      .then(() => requestReportLocation(rendition, moved ? 'navigation' : 'resize'));
+      .then(
+        () => {
+          rendition._navigationCount = Math.max(0, (rendition._navigationCount ?? 1) - 1);
+          rendition._nextReportLocationSource = moved ? 'navigation' : 'resize';
+          return rendition.reportLocation();
+        },
+        (error: unknown) => {
+          rendition._navigationCount = Math.max(0, (rendition._navigationCount ?? 1) - 1);
+          throw error;
+        },
+      );
   };
 
   InternalRendition.prototype.next = function patchedRenditionNext(
@@ -906,10 +932,13 @@ export function installEpubjsPatches(): void {
   InternalRendition.prototype.reportLocation = function patchedReportLocation(
     this: PatchedRendition,
   ): Promise<unknown> {
+    const explicitSource = this._nextReportLocationSource;
+    this._nextReportLocationSource = undefined;
     const source =
-      this._resizeDisplayEpoch !== undefined && this._resizeDisplayEpoch === this._locationEpoch
+      explicitSource ??
+      (this._resizeDisplayEpoch !== undefined && this._resizeDisplayEpoch === this._locationEpoch
         ? 'resize'
-        : 'navigation';
+        : 'navigation');
     return requestReportLocation(this, source);
   };
 

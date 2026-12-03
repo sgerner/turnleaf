@@ -60,8 +60,6 @@ const {
   getPreferencesMock,
   setPreferencesMock,
   openSessionMock,
-  applyAppearanceMock,
-  destroySessionMock,
   nativeState,
   setReaderChromeMock,
   setVolumeButtonsMock,
@@ -73,6 +71,9 @@ const {
   sessionHooks,
   nextSessionMock,
   previousSessionMock,
+  flushPendingNavigationMock,
+  applyAppearanceMock,
+  destroySessionMock,
   readingDirectionMock,
   displayMock,
   displayCfiMock,
@@ -92,6 +93,7 @@ const {
 } = vi.hoisted(() => {
   let latestHandlers: OpenHandlers | null = null;
   const openSessionMock = vi.fn();
+  const flushPendingNavigationMock = vi.fn();
   const applyAppearanceMock = vi.fn();
   const nextSessionMock = vi.fn(() => Promise.resolve());
   const previousSessionMock = vi.fn(() => Promise.resolve());
@@ -174,6 +176,7 @@ const {
     };
     next = nextSessionMock;
     previous = previousSessionMock;
+    flushPendingNavigation = flushPendingNavigationMock;
     readingDirection = readingDirectionMock;
     tableOfContents = () => tocMock();
     spineHrefs: (() => string[]) | undefined =
@@ -198,8 +201,6 @@ const {
     getPreferencesMock: vi.fn(),
     setPreferencesMock: vi.fn(),
     openSessionMock,
-    applyAppearanceMock,
-    destroySessionMock,
     nativeState: { isNative: false, platform: 'web' },
     setReaderChromeMock: vi.fn<(_options: { enabled: boolean }) => Promise<void>>(
       async () => undefined,
@@ -217,6 +218,9 @@ const {
     sessionHooks,
     nextSessionMock,
     previousSessionMock,
+    flushPendingNavigationMock,
+    applyAppearanceMock,
+    destroySessionMock,
     readingDirectionMock,
     displayMock,
     displayCfiMock,
@@ -405,6 +409,7 @@ describe('Reader mount lifecycle and TOC accessibility', () => {
     openSessionMock.mockResolvedValue(undefined);
     nextSessionMock.mockResolvedValue(undefined);
     previousSessionMock.mockResolvedValue(undefined);
+    flushPendingNavigationMock.mockReset();
     readingDirectionMock.mockReturnValue('ltr');
     displayMock.mockResolvedValue(undefined);
     displayCfiMock.mockResolvedValue(true);
@@ -456,6 +461,168 @@ describe('Reader mount lifecycle and TOC accessibility', () => {
     expect(panel).not.toBeNull();
     return panel!;
   }
+
+  it('drops KeyboardEvent.repeat page-turn events for ArrowRight, ArrowLeft, PageDown, PageUp, and Space without stalling post-release turns', async () => {
+    mounted = mount(Reader, {
+      target,
+      props: {
+        bookUrl: 'blob:repeat-book',
+        bookId: 'book-repeat',
+        title: 'Repeat Test Book',
+        onBack: vi.fn(),
+        onRelocated: vi.fn(),
+      },
+    });
+    flushSync();
+
+    await vi.waitFor(() => {
+      expect(openSessionMock).toHaveBeenCalledOnce();
+    });
+
+    const iframeKeyboardHandler = openSessionMock.mock.calls[0]?.[8] as
+      ((event: KeyboardEvent) => void) | undefined;
+    expect(typeof iframeKeyboardHandler).toBe('function');
+
+    for (const key of ['ArrowRight', 'PageDown', ' ']) {
+      nextSessionMock.mockClear();
+      const initialDown = new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true });
+      window.dispatchEvent(initialDown);
+      expect(initialDown.defaultPrevented).toBe(true);
+      await vi.waitFor(() => {
+        expect(nextSessionMock).toHaveBeenCalledTimes(1);
+      });
+
+      for (let i = 0; i < 6; i += 1) {
+        const repeated = new KeyboardEvent('keydown', {
+          key,
+          repeat: true,
+          bubbles: true,
+          cancelable: true,
+        });
+        window.dispatchEvent(repeated);
+        expect(repeated.defaultPrevented).toBe(true);
+
+        const iframeRepeated = new KeyboardEvent('keydown', {
+          key,
+          repeat: true,
+          bubbles: true,
+          cancelable: true,
+        });
+        iframeKeyboardHandler!(iframeRepeated);
+        expect(iframeRepeated.defaultPrevented).toBe(true);
+      }
+
+      expect(nextSessionMock).toHaveBeenCalledTimes(1);
+    }
+
+    for (const key of ['ArrowLeft', 'PageUp']) {
+      previousSessionMock.mockClear();
+      const initialDown = new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true });
+      window.dispatchEvent(initialDown);
+      expect(initialDown.defaultPrevented).toBe(true);
+      await vi.waitFor(() => {
+        expect(previousSessionMock).toHaveBeenCalledTimes(1);
+      });
+
+      for (let i = 0; i < 5; i += 1) {
+        const repeated = new KeyboardEvent('keydown', {
+          key,
+          repeat: true,
+          bubbles: true,
+          cancelable: true,
+        });
+        window.dispatchEvent(repeated);
+        expect(repeated.defaultPrevented).toBe(true);
+      }
+
+      expect(previousSessionMock).toHaveBeenCalledTimes(1);
+    }
+
+    // Immediate fresh press after key release executes without any queued stall
+    nextSessionMock.mockClear();
+    window.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true, cancelable: true }),
+    );
+    await vi.waitFor(() => {
+      expect(nextSessionMock).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  it('coalesces overlapping turn inputs to a single latest pending direction while a turn is in flight and flushes pending navigation on hide or unmount', async () => {
+    let resolveFirstTurn!: () => void;
+    const callLog: Array<'next' | 'previous'> = [];
+    nextSessionMock.mockImplementation(async () => {
+      callLog.push('next');
+    });
+    previousSessionMock.mockImplementation(async () => {
+      callLog.push('previous');
+    });
+
+    nextSessionMock.mockImplementationOnce(
+      () =>
+        new Promise<void>((resolve) => {
+          callLog.push('next');
+          resolveFirstTurn = resolve;
+        }),
+    );
+
+    mounted = mount(Reader, {
+      target,
+      props: {
+        bookUrl: 'blob:coalesce-book',
+        bookId: 'book-coalesce',
+        title: 'Coalesce Book',
+        onBack: vi.fn(),
+        onRelocated: vi.fn(),
+      },
+    });
+    flushSync();
+
+    await vi.waitFor(() => {
+      expect(openSessionMock).toHaveBeenCalledOnce();
+    });
+
+    const tapHandler = openSessionMock.mock.calls[0]?.[6] as
+      ((zone: 'previous' | 'center' | 'next') => void) | undefined;
+    expect(typeof tapHandler).toBe('function');
+
+    // Start first turn (in-flight), then fire 5 overlapping inputs ending with 'previous'
+    tapHandler!('next');
+    tapHandler!('next');
+    tapHandler!('next');
+    tapHandler!('previous');
+    tapHandler!('next');
+    tapHandler!('previous');
+
+    expect(callLog).toEqual(['next']);
+
+    // Resolving the active turn drains only the single latest coalesced direction ('previous')
+    resolveFirstTurn();
+    await vi.waitFor(() => {
+      expect(callLog).toEqual(['next', 'previous']);
+    });
+    await Promise.resolve();
+    expect(nextSessionMock).toHaveBeenCalledTimes(1);
+    expect(previousSessionMock).toHaveBeenCalledTimes(1);
+
+    // Visibility hidden flushes pending navigation
+    Object.defineProperty(document, 'visibilityState', {
+      configurable: true,
+      value: 'hidden',
+    });
+    document.dispatchEvent(new Event('visibilitychange'));
+    expect(flushPendingNavigationMock).toHaveBeenCalledTimes(1);
+    Object.defineProperty(document, 'visibilityState', {
+      configurable: true,
+      value: 'visible',
+    });
+
+    // Unmounting Reader also flushes pending navigation before session.destroy()
+    await unmount(mounted);
+    mounted = null;
+    expect(flushPendingNavigationMock).toHaveBeenCalledTimes(2);
+    expect(destroySessionMock).toHaveBeenCalledTimes(1);
+  });
 
   it('reports true on mount and false on destroy through onMountChange', async () => {
     const onMountChange = vi.fn<(isMounted: boolean) => void>();
@@ -1189,6 +1356,7 @@ describe('Reader mount lifecycle and TOC accessibility', () => {
     };
     click(shell, 70);
     click(shell, 930);
+    await settle();
     expect(previousSessionMock).toHaveBeenCalledTimes(1);
     expect(nextSessionMock).toHaveBeenCalledTimes(1);
 
@@ -1211,6 +1379,7 @@ describe('Reader mount lifecycle and TOC accessibility', () => {
     readingDirectionMock.mockReturnValue('rtl');
     click(shell, 70);
     expect(nextSessionMock).toHaveBeenCalledTimes(2);
+    await settle();
     await openContentsDialog();
     click(shell, 70);
     expect(nextSessionMock).toHaveBeenCalledTimes(2);
@@ -1288,6 +1457,7 @@ describe('Reader mount lifecycle and TOC accessibility', () => {
 
     expect(nextSessionMock).toHaveBeenCalledOnce();
     expect(target.querySelector('[data-controls]')).toBeNull();
+    await settle();
 
     // Horizontal touch swipe on .reader-bottom-reveal turns page, and upward swipe reveals footer
     const bottomReveal = target.querySelector<HTMLElement>('.reader-bottom-reveal')!;
@@ -1304,6 +1474,7 @@ describe('Reader mount lifecycle and TOC accessibility', () => {
       clientY: 818,
     });
     expect(previousSessionMock).toHaveBeenCalledOnce();
+    await settle();
 
     expect(target.querySelector('footer.reader-bottom')).toBeNull();
     dispatchPointer(bottomReveal, 'pointerdown', {
@@ -1343,6 +1514,7 @@ describe('Reader mount lifecycle and TOC accessibility', () => {
       clientY: 820,
     });
     expect(nextSessionMock).toHaveBeenCalledOnce();
+    await settle();
 
     // Ordinary click on .reader-top-reveal opens controls; opening a modal panel blocks onTap
     topReveal.click();
@@ -1431,13 +1603,21 @@ describe('Reader mount lifecycle and TOC accessibility', () => {
       const paragraphSpacingInput = target.querySelector<HTMLInputElement>(
         '#reader-appearance input[aria-label="Paragraph spacing"]',
       );
+      const letterSpacingInput = target.querySelector<HTMLInputElement>(
+        '#reader-appearance input[aria-label="Letter spacing"]',
+      );
+      const wordSpacingInput = target.querySelector<HTMLInputElement>(
+        '#reader-appearance input[aria-label="Word spacing"]',
+      );
       expect(fontSizeInput).not.toBeNull();
       expect(lineHeightInput).not.toBeNull();
       expect(marginInput).not.toBeNull();
       expect(bottomMarginInput).not.toBeNull();
       expect(paragraphSpacingInput).not.toBeNull();
+      expect(letterSpacingInput).not.toBeNull();
+      expect(wordSpacingInput).not.toBeNull();
 
-      // 1. 30-step slider burst across all 5 range sliders coalesces into a single rAF applyAppearance call
+      // 1. 30-step slider burst across all 7 range sliders coalesces into a single rAF applyAppearance call
       for (let step = 1; step <= 30; step += 1) {
         fontSizeInput!.value = String(16 + (step % 9));
         fontSizeInput!.dispatchEvent(new Event('input', { bubbles: true }));
@@ -1450,6 +1630,10 @@ describe('Reader mount lifecycle and TOC accessibility', () => {
           bottomMarginInput!.dispatchEvent(new Event('input', { bubbles: true }));
           paragraphSpacingInput!.value = ((step % 11) * 0.1).toFixed(1);
           paragraphSpacingInput!.dispatchEvent(new Event('input', { bubbles: true }));
+          letterSpacingInput!.value = ((step % 20) * 0.01).toFixed(2);
+          letterSpacingInput!.dispatchEvent(new Event('input', { bubbles: true }));
+          wordSpacingInput!.value = ((step % 26) * 0.01).toFixed(2);
+          wordSpacingInput!.dispatchEvent(new Event('input', { bubbles: true }));
         }
       }
       flushSync();
@@ -1463,6 +1647,8 @@ describe('Reader mount lifecycle and TOC accessibility', () => {
       expect(marginInput!.getAttribute('aria-valuetext')).toBe('46 pixels');
       expect(bottomMarginInput!.getAttribute('aria-valuetext')).toBe('24 pixels');
       expect(paragraphSpacingInput!.getAttribute('aria-valuetext')).toBe('0.8 em');
+      expect(letterSpacingInput!.getAttribute('aria-valuetext')).toBe('0.10 em');
+      expect(wordSpacingInput!.getAttribute('aria-valuetext')).toBe('0.04 em');
       expect(applyAppearanceMock).not.toHaveBeenCalled();
       expect(rafCallbacks).toHaveLength(1);
 
@@ -1475,6 +1661,8 @@ describe('Reader mount lifecycle and TOC accessibility', () => {
         margin: 46,
         bottomMargin: 24,
         paragraphSpacing: 0.8,
+        letterSpacing: 0.1,
+        wordSpacing: 0.04,
       });
 
       // 2. Subsequent slider input followed immediately by toggling "Respect publisher formatting"
@@ -1482,6 +1670,10 @@ describe('Reader mount lifecycle and TOC accessibility', () => {
       applyAppearanceMock.mockClear();
       fontSizeInput!.value = '24';
       fontSizeInput!.dispatchEvent(new Event('input', { bubbles: true }));
+      letterSpacingInput!.value = '0.18';
+      letterSpacingInput!.dispatchEvent(new Event('input', { bubbles: true }));
+      wordSpacingInput!.value = '0.22';
+      wordSpacingInput!.dispatchEvent(new Event('input', { bubbles: true }));
       paragraphSpacingInput!.value = '1';
       paragraphSpacingInput!.dispatchEvent(new Event('input', { bubbles: true }));
       flushSync();
@@ -1508,6 +1700,8 @@ describe('Reader mount lifecycle and TOC accessibility', () => {
         margin: 46,
         bottomMargin: 24,
         paragraphSpacing: 1,
+        letterSpacing: 0.18,
+        wordSpacing: 0.22,
         publisherStyles: false,
       });
     } finally {
