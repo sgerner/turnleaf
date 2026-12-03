@@ -156,6 +156,8 @@ export const de: PartialMessages = {
   'library.settingsTitle': 'Einstellungen',
   'library.refreshLibraryAriaLabel': 'Bibliothek aktualisieren',
   'library.refreshTitle': 'Aktualisieren',
+  'library.continueReadingNextVolume': 'Weiterlesen · Nächster Band',
+  'library.downloadToResumeSuffix': '· Zum Weiterlesen herunterladen',
   'library.continueReading': 'Weiterlesen',
   'library.unknownAuthor': 'Unbekannter Autor',
   'library.complete': 'abgeschlossen',
@@ -295,6 +297,8 @@ export const de: PartialMessages = {
     'Turnleaf konnte das heruntergeladene Buch nicht lesen. Die Datei wurde behalten. Versuche es erneut zu öffnen.',
   'library.msg.openProgressFailed':
     'Turnleaf konnte die gespeicherte Leseposition nicht laden. Versuche das Buch erneut zu öffnen.',
+  'library.msg.downloadedFileMissingOffline':
+    'Die heruntergeladene Datei fehlt. Verbinde dich mit Kavita, um sie erneut herunterzuladen.',
   'library.msg.downloadedFileMissing':
     'Die heruntergeladene Datei fehlt. Lade sie erneut herunter.',
   'library.msg.savedPositionChangedReopen':
@@ -544,6 +548,8 @@ export const de: PartialMessages = {
   'reader.appearance.pageMargins': 'Seitenränder',
   'reader.appearance.bottomMargin': 'Unterer Rand',
   'reader.appearance.paragraphSpacing': 'Absatzabstand',
+  'reader.appearance.letterSpacing': 'Zeichenabstand',
+  'reader.appearance.wordSpacing': 'Wortabstand',
   'reader.appearance.em': '{value} em',
   'reader.appearance.alignment': 'Ausrichtung',
   'reader.appearance.alignmentNatural': 'Natürlich',
