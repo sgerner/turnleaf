@@ -141,7 +141,7 @@
   import { clearDiagnostics, recordDiagnostic, subscribeDiagnostics } from '../diagnostics/log';
   import { fetchLatestGithubRelease, type ReleaseBanner } from '../github/releases';
   import { chooseOpenProgress, shouldPreferFurthest, toKavitaPageNumber } from '../sync/conflict';
-  import { flushProgress } from '../sync/sync';
+  import { cancelProgressFlush, flushProgress } from '../sync/sync';
   import DiagnosticsPanel from './DiagnosticsPanel.svelte';
   import DialogShell from './DialogShell.svelte';
   import TurnleafLogo from './TurnleafLogo.svelte';
@@ -697,6 +697,7 @@
     manual?: boolean;
     showFeedback?: boolean;
     recoveryProbe?: boolean;
+    retryTimerProbe?: boolean;
   };
 
   type ProgressSyncOutcome =
@@ -725,6 +726,8 @@
   let syncAttemptAllowedProbe = false;
   let syncAttemptShowFeedback = false;
   let pendingReconnectSync = false;
+  let activeSyncDisconnectRevision: number | null = null;
+  let deferredSync: { showFeedback: boolean } | null = null;
   let activeSyncStartRevision: number | null = null;
   let resolvingOpenProgress = $state(false);
   let openProgressProbe = $state.raw<AbortController | null>(null);
@@ -2516,17 +2519,19 @@
     return handle.remove;
   }
 
+  function isBrowserOnline(): boolean {
+    return typeof navigator === 'undefined' || navigator.onLine !== false;
+  }
+
   function transportOptions() {
     return {
       native: Capacitor.isNativePlatform(),
-      browserOnline: typeof navigator === 'undefined' || navigator.onLine !== false,
+      browserOnline: isBrowserOnline(),
     };
   }
 
   function isNativeWebViewOffline(): boolean {
-    return (
-      Capacitor.isNativePlatform() && typeof navigator !== 'undefined' && navigator.onLine === false
-    );
+    return Capacitor.isNativePlatform() && !isBrowserOnline();
   }
 
   function isNativeTransportUnsettled(): boolean {
@@ -2728,6 +2733,13 @@
     mountSyncTriggeredByListener = true;
     if (syncWork) {
       pendingReconnectSync = true;
+      if (
+        !Capacitor.isNativePlatform() &&
+        activeSyncDisconnectRevision !== null &&
+        activeSyncDisconnectRevision !== disconnectRevision
+      ) {
+        cancelProgressFlush(activeServer.id);
+      }
     }
     void syncAndRefresh().catch(() => {});
   }
@@ -2915,6 +2927,33 @@
     }
   }
 
+  function isOpenBlockingSync(): boolean {
+    return (
+      resolvingOpenProgress &&
+      (openingBookStartedDownloaded ||
+        downloadProbeBookIds.length === 0 ||
+        openProgressProbe !== null ||
+        downloadingBookId !== null)
+    );
+  }
+
+  function replayDeferredSync(): void {
+    if (
+      !deferredSync ||
+      destroyed ||
+      localAccessBlocked ||
+      syncWork ||
+      conflict ||
+      isOpenBlockingSync() ||
+      acceptingRemoteProgress
+    ) {
+      return;
+    }
+    const { showFeedback } = deferredSync;
+    deferredSync = null;
+    void syncProgress(showFeedback);
+  }
+
   async function executeJournaledNamespaceCleanup(
     journalToRun: PendingCleanupJournal,
     currentServerId: string,
@@ -2962,6 +3001,8 @@
       isServerBookDownloadPath(path, previousServerId),
     );
     const trackedSet = new Set(scopedPaths);
+    deferredSync = null;
+    cancelProgressFlush(previousServerId);
     books = [];
     seededBooks = [];
     reading = null;
@@ -3009,7 +3050,6 @@
       activeServer.credentialRef,
     );
   }
-
   function hasSyncAuthFailure(error: unknown): boolean {
     return (
       error instanceof AggregateError &&
@@ -3024,22 +3064,24 @@
     const recoveryProbe = options.recoveryProbe ?? false;
     const allowUnreachableProbe = manual || recoveryProbe;
 
+    if (destroyed) {
+      return Promise.resolve({ status: 'skipped' });
+    }
     if (
       (!showFeedback && isNativeTransportUnsettled()) ||
       (!allowUnreachableProbe && !canAttemptKavitaRequest(reachability, { manual: false }))
     ) {
       return Promise.resolve({ status: 'unavailable' });
     }
-    const openBlocksSync =
-      resolvingOpenProgress &&
-      (openingBookStartedDownloaded ||
-        downloadProbeBookIds.length === 0 ||
-        openProgressProbe !== null ||
-        downloadingBookId !== null);
-    if (destroyed || localAccessBlocked || conflict || openBlocksSync || acceptingRemoteProgress) {
+    if (localAccessBlocked) {
+      return Promise.resolve({ status: 'skipped' });
+    }
+    if (conflict || isOpenBlockingSync() || acceptingRemoteProgress) {
+      deferredSync = { showFeedback: Boolean(deferredSync?.showFeedback || showFeedback) };
       return Promise.resolve({ status: 'skipped' });
     }
 
+    deferredSync = null;
     syncAttemptAllowedProbe = allowUnreachableProbe;
     syncAttemptShowFeedback = showFeedback;
     const attempt = runProgressSync({ showFeedback, allowUnreachableProbe });
@@ -3061,6 +3103,8 @@
             showFeedback: false,
             recoveryProbe: reconnectBringUpActive,
           });
+        } else {
+          replayDeferredSync();
         }
       });
     syncWork = work;
@@ -3073,6 +3117,7 @@
     const showFeedback = options.showFeedback ?? false;
     const manual = options.manual ?? showFeedback;
     const recoveryProbe = options.recoveryProbe ?? false;
+    const retryTimerProbe = options.retryTimerProbe ?? false;
     const allowUnreachableProbe = manual || recoveryProbe;
 
     if (syncAttempt) {
@@ -3083,12 +3128,12 @@
       const outcome = await inFlightAttempt;
       if (inFlightWork) await inFlightWork;
       if (
-        outcome.status === 'unavailable' &&
-        !inFlightAllowedProbe &&
-        allowUnreachableProbe &&
         !destroyed &&
         !reachability.offline &&
-        !isNativeTransportUnsettled()
+        !isNativeTransportUnsettled() &&
+        ((outcome.status === 'unavailable' && !inFlightAllowedProbe && allowUnreachableProbe) ||
+          (retryTimerProbe &&
+            (outcome.status === 'failed' || outcome.status === 'abortedByDisconnect')))
       ) {
         return startSingleProgressSync({ manual, showFeedback, recoveryProbe });
       }
@@ -3156,7 +3201,7 @@
         if (reconnectRefreshNeeded) {
           await syncAndRefresh(false, { recoveryProbe: true });
         } else {
-          await syncProgress({ showFeedback: false, recoveryProbe: true });
+          await syncProgress({ showFeedback: false, recoveryProbe: true, retryTimerProbe: true });
         }
       };
       void retry().catch(() => {});
@@ -3177,6 +3222,7 @@
     syncing = true;
     activeSyncStartRevision = messageRevision;
     let disconnectAtFlushStart = disconnectRevision;
+    activeSyncDisconnectRevision = disconnectAtFlushStart;
     let uploadedCount = 0;
     let stoppedByTransport = false;
     try {
@@ -3189,6 +3235,9 @@
       const available = Capacitor.isNativePlatform()
         ? await networkAvailable({ manual: allowUnreachableProbe })
         : webNetworkAvailable({ manual: allowUnreachableProbe });
+      if (destroyed || deletingServer) {
+        return { status: 'skipped' };
+      }
       if (!available) {
         if (!isCurrentConnection(syncGeneration, flushServerId, flushCredentialRef)) {
           return { status: 'skipped' };
@@ -3207,8 +3256,11 @@
         return { status: 'skipped' };
       }
       disconnectAtFlushStart = disconnectRevision;
+      activeSyncDisconnectRevision = disconnectAtFlushStart;
       if (relocatedWork) await relocatedWork;
       if (
+        destroyed ||
+        deletingServer ||
         localAccessBlocked ||
         !isCurrentConnection(syncGeneration, flushServerId, flushCredentialRef)
       ) {
@@ -3225,8 +3277,8 @@
           (await flushTransportGuard(signal)),
       );
       const flushClient = Object.create(baseFlushClient, {
-        saveProgress: {
-          value: async (progress: KavitaProgress) => {
+        getProgress: {
+          value: async (chapterId: number, signal?: AbortSignal) => {
             if (
               localAccessBlocked ||
               !isCurrentConnection(syncGeneration, flushServerId, flushCredentialRef)
@@ -3243,7 +3295,36 @@
               throw new KavitaError('No network connection.', 'network', undefined, true);
             }
             try {
-              await baseFlushClient.saveProgress(progress);
+              const progress = await baseFlushClient.getProgress(chapterId, signal);
+              uploadedCount += 1;
+              return progress;
+            } catch (cause) {
+              if (cause instanceof KavitaError && cause.transportDenied) {
+                stoppedByTransport = true;
+              }
+              throw cause;
+            }
+          },
+        },
+        saveProgress: {
+          value: async (progress: KavitaProgress, signal?: AbortSignal) => {
+            if (
+              localAccessBlocked ||
+              !isCurrentConnection(syncGeneration, flushServerId, flushCredentialRef)
+            ) {
+              stoppedByTransport = true;
+              throw new KavitaError('No network connection.', 'network', undefined, true);
+            }
+            if (
+              !Capacitor.isNativePlatform() &&
+              (disconnectRevision !== disconnectAtFlushStart ||
+                !webNetworkAvailable({ manual: true }))
+            ) {
+              stoppedByTransport = true;
+              throw new KavitaError('No network connection.', 'network', undefined, true);
+            }
+            try {
+              await baseFlushClient.saveProgress(progress, signal);
               uploadedCount += 1;
             } catch (cause) {
               if (cause instanceof KavitaError && cause.transportDenied) {
@@ -3256,7 +3337,11 @@
       }) as KavitaClient;
       pendingReconnectSync = false;
       await flushProgress(flushClient, flushServerId);
-      if (!isCurrentConnection(syncGeneration, flushServerId, flushCredentialRef)) {
+      if (
+        destroyed ||
+        deletingServer ||
+        !isCurrentConnection(syncGeneration, flushServerId, flushCredentialRef)
+      ) {
         return { status: 'skipped' };
       }
       const remaining = await getSyncStatus(flushServerId).catch(() => null);
@@ -3276,6 +3361,19 @@
         !stoppedByTransport &&
         !reachability.offline
       ) {
+        if ((remaining?.pendingCount ?? 0) > 0) {
+          if (showFeedback) setMessage(t('library.msg.syncOffline'));
+          if (
+            reconnectBringUpActive &&
+            Capacitor.isNativePlatform() &&
+            !pendingReconnectSync &&
+            !destroyed
+          ) {
+            requestNativeNetworkSettle();
+            scheduleReconnectSyncRetry(true);
+          }
+          return { status: 'abortedByDisconnect', uploadedCount };
+        }
         if (uploadedCount > 0) {
           markKavitaReachable();
         }
@@ -3307,7 +3405,11 @@
       }
       return { status: 'abortedByDisconnect', uploadedCount };
     } catch (error) {
-      if (!isCurrentConnection(syncGeneration, flushServerId, flushCredentialRef)) {
+      if (
+        destroyed ||
+        deletingServer ||
+        !isCurrentConnection(syncGeneration, flushServerId, flushCredentialRef)
+      ) {
         return { status: 'skipped' };
       }
       lastSyncError =
@@ -3331,6 +3433,7 @@
       }
       return { status: 'failed', error, uploadedCount };
     } finally {
+      activeSyncDisconnectRevision = null;
       if (isCurrentConnection(syncGeneration, flushServerId, flushCredentialRef)) {
         await refreshSyncStatus();
       }
@@ -3352,6 +3455,8 @@
 
   onDestroy(() => {
     destroyed = true;
+    deferredSync = null;
+    pendingReconnectSync = false;
     mountDestroyController.abort();
     initialNetworkHandoff?.dispose();
     activeDownloadController?.abort();
@@ -3369,6 +3474,7 @@
     window.removeEventListener('online', handleWindowConnectivityEvent);
     window.removeEventListener('offline', handleWindowConnectivityEvent);
     refreshController?.abort();
+    cancelProgressFlush(activeServer.id);
     cancelCoverLoading();
     clearCovers();
     sharedCoverLoader.cancel();
@@ -3384,7 +3490,11 @@
     const baselineRevision = activeSyncStartRevision ?? messageRevision;
     const baselineMessage = activeSyncStartRevision !== null ? '' : message;
     await Promise.all([
-      syncProgress({ showFeedback: false, recoveryProbe: recoveryProbe || reconnectBringUpActive }),
+      syncProgress({
+        showFeedback: false,
+        recoveryProbe: recoveryProbe || reconnectBringUpActive,
+        retryTimerProbe: recoveryProbe,
+      }),
       startRefresh(preserveMessage, baselineRevision, baselineMessage),
     ]);
     if (
@@ -3392,7 +3502,8 @@
       transitioningConnection ||
       connectionGeneration !== startGeneration ||
       offline ||
-      reachability.kavitaUnreachable
+      reachability.kavitaUnreachable ||
+      (reconnectRefreshNeeded && reconnectSyncRetryTimer !== null)
     ) {
       return;
     }
@@ -4055,9 +4166,21 @@
     } catch (cause) {
       if (
         controller.signal.aborted ||
-        !isCurrentConnection(refreshGeneration, targetServerId, refreshCredentialRef) ||
-        (cause instanceof KavitaError && cause.transportDenied)
+        destroyed ||
+        !isCurrentConnection(refreshGeneration, targetServerId, refreshCredentialRef)
       ) {
+        return;
+      }
+      if (cause instanceof KavitaError && cause.transportDenied) {
+        if (
+          reconnectBringUpActive &&
+          Capacitor.isNativePlatform() &&
+          !offline &&
+          reconnectSyncRetryTimer === null
+        ) {
+          requestNativeNetworkSettle();
+          scheduleReconnectSyncRetry(true);
+        }
         return;
       }
       initialRefreshPending = false;
@@ -5308,6 +5431,7 @@
       if (currentOpenGeneration === openGeneration) {
         resolvingOpenProgress = false;
       }
+      replayDeferredSync();
     }
   }
 
@@ -5464,6 +5588,7 @@
         book: { ...reading.book, pagesRead, lastReadAt, hasLocalData: true },
       };
     }
+    if (destroyed) return;
     clearProgressSyncTimer();
     if (!offline) {
       syncTimer = window.setTimeout(() => {
@@ -5622,7 +5747,15 @@
       return null;
     }
     if (local?.pendingSync) {
-      if (manual) throw new Error(t('library.msg.newerPositionSavedHere'));
+      if (manual) {
+        throw new Error(
+          t(
+            offline
+              ? 'library.msg.kavitaUnavailableSavedHere'
+              : 'library.msg.newerPositionSavedHere',
+          ),
+        );
+      }
       return null;
     }
     const readerClientGuard = createTransportGenerationGuard({ manual });
@@ -5699,6 +5832,7 @@
           }
         } finally {
           acceptingRemoteProgress = false;
+          replayDeferredSync();
         }
       },
     };
@@ -5888,6 +6022,7 @@
   function dismissConflict(): void {
     conflict = null;
     conflictError = '';
+    replayDeferredSync();
   }
 
   async function continueFromKavita(): Promise<void> {
@@ -5949,6 +6084,7 @@
       }
     } finally {
       acceptingRemoteProgress = false;
+      replayDeferredSync();
     }
   }
 
@@ -6103,6 +6239,7 @@
     clearProgressSyncTimer();
     reconnectBringUpActive = false;
     reconnectRefreshNeeded = false;
+    deferredSync = null;
     pendingReconnectSync = false;
     clearReconnectSyncRetryTimer();
     reconnectSyncRetryCount = 0;
@@ -6926,6 +7063,8 @@
     cleanupRevision += 1;
     cancelActiveOpen();
     try {
+      clearReconnectSettleTimer();
+      cancelProgressFlush(activeServer.id);
       await fenceAndDrainActiveConnection();
       await enqueueLocalReconcileWork(async () => {
         try {

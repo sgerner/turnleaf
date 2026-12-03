@@ -10,6 +10,13 @@ import {
 } from '@capacitor-community/sqlite';
 import { toKavitaPageNumber } from '../sync/conflict';
 import { normalizeKavitaUtcTimestamp, sanitizeEpubFileName } from '../kavita/normalization';
+import {
+  advanceSyncStorageEpoch,
+  clearUnconfirmedUploads,
+  deleteUnconfirmedUpload,
+  isSyncStorageEpochCurrent,
+  type SyncStorageEpoch,
+} from '../sync/unconfirmed-uploads';
 import type { KavitaProgress } from '../kavita/types';
 import {
   hasNonEmptyReaderPreferenceValue,
@@ -682,12 +689,25 @@ async function withNativeWrite<T>(
   );
 }
 
-async function runNativeWriteTransaction(tasks: readonly capTask[]): Promise<void> {
-  await withNativeWrite(undefined, (db) => runNativeStatementSet(db, tasks).then(() => undefined));
+async function runNativeWriteTransaction(
+  tasks: readonly capTask[],
+  shouldRun?: () => boolean,
+): Promise<void> {
+  await withNativeWrite(undefined, async (db) => {
+    if (shouldRun && !shouldRun()) return;
+    await runNativeStatementSet(db, tasks);
+  });
 }
 
-async function runNativeWriteStatement(statement: string, values: unknown[] = []): Promise<void> {
-  await withNativeWrite(undefined, (db) => db.run(statement, values).then(() => undefined));
+async function runNativeWriteStatement(
+  statement: string,
+  values: unknown[] = [],
+  shouldRun?: () => boolean,
+): Promise<void> {
+  await withNativeWrite(undefined, async (db) => {
+    if (shouldRun && !shouldRun()) return;
+    await db.run(statement, values);
+  });
 }
 
 const SQLITE_DB_NAME = 'turnleaf';
@@ -1210,8 +1230,10 @@ async function openNativeDatabase(openGeneration: number): Promise<SQLiteDBConne
 }
 
 export async function resetLocalDatabase(): Promise<void> {
+  advanceSyncStorageEpoch();
   clearPendingPreferenceState();
   if (!Capacitor.isNativePlatform()) {
+    await clearUnconfirmedUploads();
     writeBrowserState(createBrowserState());
     clearServerLineageRemaps();
     clearBootThemeCache();
@@ -1322,6 +1344,7 @@ export async function resetLocalDatabase(): Promise<void> {
     walResetRefused = false;
     corruptResetPending = false;
     pendingCleanupDbUrl = null;
+    await clearUnconfirmedUploads();
     clearServerLineageRemaps();
     clearBootThemeCache();
   } catch (error) {
@@ -1792,6 +1815,8 @@ export async function saveServer(config: ServerConfig, options?: SaveServerOptio
       throw new ServerCasMismatchError();
     }
     if (replacedServerId) {
+      advanceSyncStorageEpoch(replacedServerId);
+      await clearUnconfirmedUploads(replacedServerId);
       clearServerLineageRemaps(replacedServerId);
     }
     return;
@@ -1911,6 +1936,9 @@ export async function saveServer(config: ServerConfig, options?: SaveServerOptio
         }
       }
     }
+    if (replacedServerId) {
+      advanceSyncStorageEpoch(replacedServerId);
+    }
     await runNativeStatementSet(db, tasks);
     if (
       replacedServerId &&
@@ -1927,9 +1955,13 @@ export async function saveServer(config: ServerConfig, options?: SaveServerOptio
   if (!committed && hasCasExpectation) {
     throw new ServerCasMismatchError();
   }
+  if (committed && replacedServerId) {
+    await clearUnconfirmedUploads(replacedServerId);
+  }
 }
 
 export async function removeServer(serverId: string): Promise<void> {
+  advanceSyncStorageEpoch(serverId);
   if (!Capacitor.isNativePlatform()) {
     updateBrowserState((state) => {
       const changed = purgeBrowserServerData(state, serverId, true);
@@ -1940,6 +1972,7 @@ export async function removeServer(serverId: string): Promise<void> {
       delete state.preferences.pendingServerIdentityGate;
       return changed || hadIdentityState;
     });
+    await clearUnconfirmedUploads(serverId);
     clearServerLineageRemaps(serverId);
     return;
   }
@@ -1966,6 +1999,7 @@ export async function removeServer(serverId: string): Promise<void> {
       clearServerLineageRemaps(serverId);
     }
   });
+  await clearUnconfirmedUploads(serverId);
 }
 
 export async function getServer(): Promise<ServerConfig | null> {
@@ -2220,6 +2254,9 @@ export async function reconcileBooks(
       ];
     });
     recordLineageRemaps(serverId, books, remapped);
+    for (const oldId of remapped.keys()) {
+      await deleteUnconfirmedUpload(serverId, oldId);
+    }
     return remapped;
   }
   if (preserveMissing && books.length === 0) return new Map();
@@ -3153,6 +3190,9 @@ export async function reconcileBooksInTransaction(
     }
     if (epochStillActive) {
       recordLineageRemaps(serverId, books, remapped);
+      for (const oldId of remapped.keys()) {
+        await deleteUnconfirmedUpload(serverId, oldId);
+      }
     }
     return remapped;
   });
@@ -3999,7 +4039,7 @@ export async function acceptRemoteProgress(
   const normalized = normalizeRemoteProgress(book, remote, expectedRevision);
 
   if (!Capacitor.isNativePlatform()) {
-    return updateBrowserState((state) => {
+    const adopted = updateBrowserState((state) => {
       const queue = state.syncQueue[book.id];
       const reading = state.readingState[book.id];
       if (
@@ -4016,9 +4056,11 @@ export async function acceptRemoteProgress(
       delete state.syncQueue[book.id];
       applyBrowserRemoteProgress(state, book.id, normalized);
     });
+    if (adopted) await deleteUnconfirmedUpload(book.serverId, book.id);
+    return adopted;
   }
 
-  return withNativeWrite(false, async (db) => {
+  const adoptedNative = await withNativeWrite(false, async (db) => {
     await runNativeStatementSet(db, [
       {
         statement: `UPDATE reading_state SET cfi='',kavita_xpath=?,percentage=?,local_updated_at=?,
@@ -4071,6 +4113,8 @@ export async function acceptRemoteProgress(
       String(adopted.server_updated_at) === normalized.serverUpdatedAt,
     );
   });
+  if (adoptedNative) await deleteUnconfirmedUpload(book.serverId, book.id);
+  return adoptedNative;
 }
 
 export async function confirmSync(
@@ -4078,7 +4122,11 @@ export async function confirmSync(
   serverUpdatedAt: string,
   expectedRevision: number,
   expectedUpdatedAt: string,
+  expectedEpoch?: { serverId: string; epoch: SyncStorageEpoch },
 ): Promise<void> {
+  if (expectedEpoch && !isSyncStorageEpochCurrent(expectedEpoch.serverId, expectedEpoch.epoch)) {
+    return;
+  }
   const normalizedServerUpdatedAt =
     normalizeKavitaUtcTimestamp(serverUpdatedAt) ?? new Date().toISOString();
   if (!Capacitor.isNativePlatform()) {
@@ -4102,26 +4150,29 @@ export async function confirmSync(
     });
     return;
   }
-  await runNativeWriteTransaction([
-    {
-      statement: `UPDATE reading_state SET pending_sync=0,synced_local_updated_at=?,
-        server_updated_at=? WHERE book_id=? AND local_updated_at=?
-        AND EXISTS (SELECT 1 FROM sync_queue WHERE book_id=? AND updated_at=? AND revision=?)`,
-      values: [
-        expectedUpdatedAt,
-        normalizedServerUpdatedAt,
-        bookId,
-        expectedUpdatedAt,
-        bookId,
-        expectedUpdatedAt,
-        expectedRevision,
-      ],
-    },
-    {
-      statement: 'DELETE FROM sync_queue WHERE book_id=? AND updated_at=? AND revision=?',
-      values: [bookId, expectedUpdatedAt, expectedRevision],
-    },
-  ]);
+  await runNativeWriteTransaction(
+    [
+      {
+        statement: `UPDATE reading_state SET pending_sync=0,synced_local_updated_at=?,
+          server_updated_at=? WHERE book_id=? AND local_updated_at=?
+          AND EXISTS (SELECT 1 FROM sync_queue WHERE book_id=? AND updated_at=? AND revision=?)`,
+        values: [
+          expectedUpdatedAt,
+          normalizedServerUpdatedAt,
+          bookId,
+          expectedUpdatedAt,
+          bookId,
+          expectedUpdatedAt,
+          expectedRevision,
+        ],
+      },
+      {
+        statement: 'DELETE FROM sync_queue WHERE book_id=? AND updated_at=? AND revision=?',
+        values: [bookId, expectedUpdatedAt, expectedRevision],
+      },
+    ],
+    () => !expectedEpoch || isSyncStorageEpochCurrent(expectedEpoch.serverId, expectedEpoch.epoch),
+  );
 }
 
 export async function markSyncFailure(
@@ -4129,7 +4180,11 @@ export async function markSyncFailure(
   error: string,
   expectedRevision: number,
   expectedUpdatedAt: string,
+  expectedEpoch?: { serverId: string; epoch: SyncStorageEpoch },
 ): Promise<void> {
+  if (expectedEpoch && !isSyncStorageEpochCurrent(expectedEpoch.serverId, expectedEpoch.epoch)) {
+    return;
+  }
   if (!Capacitor.isNativePlatform()) {
     updateBrowserState((state) => {
       const row = state.syncQueue[bookId];
@@ -4144,6 +4199,7 @@ export async function markSyncFailure(
     `UPDATE sync_queue SET attempt_count=attempt_count+1,last_attempt_at=?,last_error=?
     WHERE book_id=? AND updated_at=? AND revision=?`,
     [new Date().toISOString(), error.slice(0, 240), bookId, expectedUpdatedAt, expectedRevision],
+    () => !expectedEpoch || isSyncStorageEpochCurrent(expectedEpoch.serverId, expectedEpoch.epoch),
   );
 }
 

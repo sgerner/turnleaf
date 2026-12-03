@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- fix: retain durable queued progress receipts and retry stalled syncs
+
 - fix: bound EPUB transfer attempts and keep offline download retries visible
 
 - feat: map and download EPUB files individually in multi-file Kavita chapters

@@ -386,6 +386,15 @@ vi.mock('@capacitor/filesystem', () => ({
         return { data: btoa(binary) };
       },
     ),
+    writeFile: vi.fn(async ({ path, data }: { path: string; data: string }) => {
+      const binary = atob(data);
+      const bytes = new Uint8Array(binary.length);
+      for (let index = 0; index < binary.length; index += 1) {
+        bytes[index] = binary.charCodeAt(index);
+      }
+      harness.files.set(path, bytes);
+      return { uri: `file://${path}` };
+    }),
     readdir: vi.fn(async ({ path }: { path: string }) => {
       if (harness.readdirError) throw harness.readdirError;
       const prefix = `${path}/`;
