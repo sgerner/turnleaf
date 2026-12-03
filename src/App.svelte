@@ -3,8 +3,9 @@
   import { App } from '@capacitor/app';
   import { Capacitor } from '@capacitor/core';
   import { Network, type ConnectionStatus } from '@capacitor/network';
-  import { onDestroy, onMount, untrack } from 'svelte';
+  import { onDestroy, onMount, tick, untrack } from 'svelte';
   import { fade } from 'svelte/transition';
+  import { focusViewEntry } from './lib/a11y/modal-focus';
   import Onboarding from './lib/components/Onboarding.svelte';
   import Library from './lib/components/Library.svelte';
   import DiagnosticsPanel from './lib/components/DiagnosticsPanel.svelte';
@@ -501,13 +502,20 @@
     return latest;
   }
 
-  function dismissReleaseBanner(): void {
+  function dismissReleaseBanner(event: MouseEvent): void {
     if (!releaseBanner) return;
+    const restoreStageFocus = document.activeElement === event.currentTarget;
     const version = releaseBanner.version;
     releaseCheckRevision += 1;
     dismissedReleaseVersion = version;
     releaseBanner = null;
     releaseBannerManual = false;
+    if (restoreStageFocus) {
+      void tick().then(() => {
+        const entry = appStage?.querySelector<HTMLElement>('[data-view-focus]');
+        if (entry) focusViewEntry(entry);
+      });
+    }
     void setPreference(dismissedReleasePreferenceKey, version).catch(() => undefined);
   }
 
@@ -629,7 +637,13 @@
 
   <div class="app-stage" bind:this={appStage}>
     {#if booting}
-      <main class="grid min-h-full place-items-center" aria-label={t('app.openingAriaLabel')}>
+      <main
+        class="grid min-h-full place-items-center"
+        aria-label={t('app.openingAriaLabel')}
+        tabindex="-1"
+        data-view-focus
+        use:focusViewEntry
+      >
         <div class="grid justify-items-center gap-4">
           <TurnleafLogo size={104} />
           <p class="text-sm tracking-wide text-surface-700-300">{t('app.openingLibrary')}</p>
@@ -685,7 +699,14 @@
     {:else if startupError}
       <main class="px-4 pb-6 pt-[max(1.5rem,env(safe-area-inset-top))]">
         <div class="alert preset-tonal-error mx-auto flex max-w-lg flex-col gap-3">
-          <h1 class="break-words font-serif text-xl">{t('app.startupErrorTitle')}</h1>
+          <h1
+            class="break-words font-serif text-xl"
+            tabindex="-1"
+            data-view-focus
+            use:focusViewEntry
+          >
+            {t('app.startupErrorTitle')}
+          </h1>
           <div class="max-w-xs">
             <LanguageSelect
               id="startup-language"

@@ -529,6 +529,23 @@ describe('Library card snippets', () => {
     await setLocalePreference('system');
   });
 
+  it('keeps keyboard focus on the search field after clearing the search', async () => {
+    mocks.books = [makeSnippetBook({ id: 'book-1', title: 'Dune' })];
+    const root = await mountLibrary();
+    const search = root.querySelector<HTMLInputElement>('#library-search')!;
+    search.value = 'Dune';
+    search.dispatchEvent(new Event('input', { bubbles: true }));
+    await tick();
+
+    const clear = root.querySelector<HTMLButtonElement>('button[aria-label="Clear search"]')!;
+    clear.focus();
+    clear.click();
+    await tick();
+
+    expect(search.value).toBe('');
+    expect(document.activeElement).toBe(search);
+  });
+
   it('preserves distinct [data-book-open] aria-labels, .sr-only text, and 44px [data-book-actions] buttons across grid and list views', async () => {
     mocks.books = [
       makeSnippetBook({
