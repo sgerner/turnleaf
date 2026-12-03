@@ -915,7 +915,7 @@ describe('Library local EPUB reconciliation and server deletion gating', () => {
     await vi.waitFor(async () => {
       expect((await getBooks(server.id))[0]).toMatchObject({
         id: activeBook.id,
-        downloadPath: activePath,
+        downloadPath: expect.stringMatching(/^books\/server-1-1-10\.dl-[a-z0-9-]+\.epub$/i),
         downloadStatus: 'available',
       });
     });
@@ -2284,7 +2284,7 @@ describe('Library local EPUB reconciliation and server deletion gating', () => {
     });
   });
 
-  it('prompts Keep-or-Reset when refresh-account returns 403, keeps downloaded storage accurate while pending, and flushes progress before reconciling when kept', async () => {
+  it('prompts Keep-or-Reset when refresh-account returns 403, keeps downloaded storage accurate while pending, and reconciles before uploading when kept', async () => {
     const book = createCatalogBook(1, 'Planet of Exile');
     const secondBook = createCatalogBook(2, 'City of Illusions');
     const epubBytes = padBytes(validEpubBytes, 1_572_864); // 1.5 MB
@@ -2403,7 +2403,7 @@ describe('Library local EPUB reconciliation and server deletion gating', () => {
     expect(callOrder.filter((entry) => entry === 'progress')).toEqual([]);
     expect(harness.files.has(epubPath)).toBe(true);
 
-    // Choose Keep saved library -> writes binding, clears gate, uploads progress FIRST, then reconciles catalog
+    // Choose Keep saved library -> writes binding, clears the gate, and reconciles before uploading
     callOrder.length = 0;
     findButton(target, 'Keep saved library')!.click();
     flushSync();
@@ -2418,8 +2418,8 @@ describe('Library local EPUB reconciliation and server deletion gating', () => {
       'proxy-restricted-key',
     );
     expect((await getServer())?.id).toBe(server.id);
-    expect(callOrder[0]).toBe('progress');
-    expect(callOrder).toContain('series-v2');
+    expect(callOrder[0]).toBe('series-v2');
+    expect(callOrder).toContain('progress');
     const prefsAfterKeep = await getPreferences([
       'serverIdentityBinding',
       'pendingServerIdentityGate',

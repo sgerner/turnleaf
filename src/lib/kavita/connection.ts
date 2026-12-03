@@ -13,7 +13,7 @@ import { t } from '../i18n/index.svelte';
 import { removeApiKey, saveApiKey } from '../native/credentials';
 import { KavitaClient, KavitaError } from './client';
 import type { ConnectedServer, KavitaAccountIdentity, KavitaLibrary } from './types';
-import { ServerUrlError } from './url';
+import { hasSameServerOrigin, ServerUrlError } from './url';
 import { isInteger, isRecord } from './validation';
 
 export type InvalidConnectionField = 'address' | 'key' | null;
@@ -91,16 +91,18 @@ export interface PendingServerIdentityGate {
   corrupted?: boolean;
 }
 
-export type CatalogIdentityBook = Pick<
-  BookRecord,
-  'libraryId' | 'seriesId' | 'chapterId' | 'title' | 'author' | 'series' | 'chapterKey'
-> & {
-  remoteAvailable?: boolean | undefined;
-};
+import {
+  hasSameChapterWorkIdentity,
+  hasSameWorkIdentity,
+  normalizeWorkIdentityText,
+  type CatalogWorkIdentityBook,
+} from './work-identity';
 
-function normalizeIdentityText(value: string | null | undefined): string {
-  return (value ?? '').normalize('NFKC').trim().toLowerCase().replace(/\s+/g, ' ');
-}
+export { hasSameChapterWorkIdentity, hasSameWorkIdentity };
+
+export type CatalogIdentityBook = CatalogWorkIdentityBook;
+
+const normalizeIdentityText = normalizeWorkIdentityText;
 
 export function formatAccountIdentityKey(
   identity: KavitaAccountIdentity | null | undefined,
@@ -356,39 +358,6 @@ export function hasIncompatibleLibraries(
   return false;
 }
 
-function hasSameChapterWorkIdentity(
-  first: CatalogIdentityBook,
-  second: CatalogIdentityBook,
-): boolean {
-  if (
-    first.libraryId !== second.libraryId ||
-    first.seriesId !== second.seriesId ||
-    first.chapterId !== second.chapterId
-  ) {
-    return false;
-  }
-  if (
-    first.chapterKey &&
-    second.chapterKey &&
-    normalizeIdentityText(first.chapterKey) !== normalizeIdentityText(second.chapterKey)
-  ) {
-    return false;
-  }
-  const firstAuthor = normalizeIdentityText(first.author);
-  const secondAuthor = normalizeIdentityText(second.author);
-  if (firstAuthor && secondAuthor && firstAuthor !== secondAuthor) {
-    return false;
-  }
-  const firstTitle = normalizeIdentityText(first.title);
-  const secondTitle = normalizeIdentityText(second.title);
-  const firstSeries = normalizeIdentityText(first.series);
-  const secondSeries = normalizeIdentityText(second.series);
-  if (firstTitle && firstTitle === secondTitle) {
-    return !firstSeries || !secondSeries || firstSeries === secondSeries;
-  }
-  return Boolean(firstSeries && firstSeries === secondSeries && firstTitle === secondTitle);
-}
-
 export function hasConflictingSavedChapters(
   existingBooks: readonly CatalogIdentityBook[],
   incomingBooks: readonly CatalogIdentityBook[],
@@ -540,6 +509,7 @@ export function evaluateServerContinuity(input: ContinuityDecisionInput): Contin
     expectedAccountKey !== nextAccountKey;
 
   const verifiedSameAccount =
+    hasSameServerOrigin(input.previousBaseUrl, input.nextBaseUrl) &&
     !localReadFailed &&
     !corruptedState &&
     !librariesIncompatible &&

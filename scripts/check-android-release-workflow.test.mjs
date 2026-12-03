@@ -25,7 +25,7 @@ describe('android-release.yml branch guard, OIDC pin, and bundle staging audit',
   it('rejects regressions in master/tag/workflow_run guards, bundle staging, or OIDC pins', async () => {
     const validRelease = await readFile(releaseWorkflowPath, 'utf8');
     expect(auditWorkflowContent(validRelease, '.github/workflows/android-release.yml')).toEqual({
-      checkedCount: 13,
+      checkedCount: 15,
       violations: [],
     });
 
@@ -204,7 +204,7 @@ describe('android-release.yml branch guard, OIDC pin, and bundle staging audit',
 
     // The upload step must keep the same nonempty guard as attestation generation and staging.
     const missingUploadGuard = validRelease.replace(
-      "      - name: Upload release artifacts\n        if: steps.confirm_current_master.outputs.is_current == 'true' && steps.release_preflight.outputs.already_released != 'true' && steps.release_check.outputs.should_release == 'true' && steps.confirm_current_before_signing.outputs.is_current == 'true'\n",
+      "      - name: Upload release artifacts\n        if: steps.confirm_current_before_attestation.outputs.is_current == 'true'\n",
       '      - name: Upload release artifacts\n',
     );
     expect(
@@ -243,81 +243,16 @@ describe('android-release.yml branch guard, OIDC pin, and bundle staging audit',
 
   it('reconciles cleanly with per-job concurrency and superseded-revision step guards (#385)', async () => {
     const validRelease = await readFile(releaseWorkflowPath, 'utf8');
-    const postSignGuard =
-      "steps.confirm_current_master.outputs.is_current == 'true' && steps.release_preflight.outputs.already_released != 'true' && steps.release_check.outputs.should_release == 'true' && steps.confirm_current_before_signing.outputs.is_current == 'true'";
-
-    const reconciledWith385 = validRelease
-      .replace('concurrency:\n  group: android-apk-release\n  cancel-in-progress: false\n\n', '')
-      .replace(
-        '    runs-on: ubuntu-latest\n    timeout-minutes: 35',
-        '    concurrency:\n      group: android-apk-release\n      cancel-in-progress: false\n    runs-on: ubuntu-latest\n    timeout-minutes: 35',
-      )
-      .replace(
-        '      already_released: ${{ steps.release_preflight.outputs.already_released }}',
-        "      already_released: ${{ steps.release_preflight.outputs.already_released }}\n      should_publish: ${{ steps.confirm_current_master.outputs.is_current == 'true' && steps.release_preflight.outputs.already_released != 'true' && steps.confirm_current_before_signing.outputs.is_current == 'true' }}",
-      )
-      .replace(
-        [
-          '      - name: Confirm release revision is current master',
-          '        env:',
-          '          GH_TOKEN: ${{ github.token }}',
-          '          TESTED_REVISION: ${{ env.TESTED_REVISION }}',
-          '        run: |',
-          '          set -eu',
-          '          CURRENT_MASTER="$(gh api "repos/${GITHUB_REPOSITORY}/git/ref/heads/master" --jq \'.object.sha\')"',
-          '          if [ "$CURRENT_MASTER" != "$TESTED_REVISION" ]; then',
-          '            echo "The tested revision is no longer current on master; refusing to build a release." >&2',
-          '            exit 1',
-          '          fi',
-          '',
-          '      - name: Check for existing release',
-          '        id: release_preflight',
-        ].join('\n'),
-        [
-          '      - name: Confirm release revision is current master',
-          '        id: confirm_current_master',
-          '        env:',
-          '          GH_TOKEN: ${{ github.token }}',
-          '          TESTED_REVISION: ${{ env.TESTED_REVISION }}',
-          '        run: |',
-          '          set -eu',
-          '          CURRENT_MASTER="$(gh api "repos/${GITHUB_REPOSITORY}/git/ref/heads/master" --jq \'.object.sha\')"',
-          '          if [ "$CURRENT_MASTER" != "$TESTED_REVISION" ]; then',
-          '            echo "is_current=false" >> "$GITHUB_OUTPUT"',
-          '            exit 0',
-          '          fi',
-          '          echo "is_current=true" >> "$GITHUB_OUTPUT"',
-          '',
-          '      - name: Check for existing release',
-          "        if: steps.confirm_current_master.outputs.is_current == 'true'",
-          '        id: release_preflight',
-        ].join('\n'),
-      )
-      .replace(
-        "      - name: Attest release APK build provenance\n        if: steps.release_preflight.outputs.already_released != 'true' && steps.release_check.outputs.should_release == 'true'",
-        `      - name: Attest release APK build provenance\n        if: ${postSignGuard}`,
-      )
-      .replace(
-        "      - name: Stage provenance attestation bundle\n        if: steps.release_preflight.outputs.already_released != 'true' && steps.release_check.outputs.should_release == 'true'",
-        `      - name: Stage provenance attestation bundle\n        if: ${postSignGuard}`,
-      )
-      .replace(
-        "      - name: Upload release artifacts\n        if: steps.release_preflight.outputs.already_released != 'true' && steps.release_check.outputs.should_release == 'true'",
-        `      - name: Upload release artifacts\n        if: ${postSignGuard}`,
-      )
-      .replace(
-        "  publish-github-release:\n    needs: build-release-apk\n    if: needs.build-release-apk.outputs.already_released != 'true' && needs.build-release-apk.outputs.should_release == 'true'\n    runs-on: ubuntu-latest",
-        "  publish-github-release:\n    needs: build-release-apk\n    if: needs.build-release-apk.outputs.already_released != 'true' && needs.build-release-apk.result == 'success' && needs.build-release-apk.outputs.should_publish == 'true' && ((github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/master') || (github.event_name == 'push' && github.ref_type == 'tag' && startsWith(github.ref, 'refs/tags/v')))\n    concurrency:\n      group: android-apk-release-publish\n      cancel-in-progress: false\n    runs-on: ubuntu-latest",
-      );
+    const postAttestGuard = "steps.confirm_current_before_attestation.outputs.is_current == 'true'";
 
     expect(
-      auditWorkflowContent(reconciledWith385, '.github/workflows/android-release.yml').violations,
+      auditWorkflowContent(validRelease, '.github/workflows/android-release.yml').violations,
     ).toEqual([]);
 
     // Mismatched if guard on Stage provenance attestation bundle is caught
-    const driftedStageBundleIf = reconciledWith385.replace(
-      `      - name: Stage provenance attestation bundle\n        if: ${postSignGuard}`,
-      "      - name: Stage provenance attestation bundle\n        if: steps.release_preflight.outputs.already_released != 'true' && steps.release_check.outputs.should_release == 'true'",
+    const driftedStageBundleIf = validRelease.replace(
+      `      - name: Stage provenance attestation bundle\n        if: ${postAttestGuard}`,
+      '      - name: Stage provenance attestation bundle\n        if: always()',
     );
     expect(
       auditWorkflowContent(driftedStageBundleIf, '.github/workflows/android-release.yml')
@@ -328,8 +263,21 @@ describe('android-release.yml branch guard, OIDC pin, and bundle staging audit',
       }),
     ]);
 
-    // Omitting both root concurrency and job-level concurrency is caught
-    const missingPublishConcurrency = reconciledWith385.replace(
+    // Omitting both root concurrency and job-level concurrency on attest-release-apk or publish-github-release is caught
+    const missingAttestConcurrency = validRelease.replace(
+      '    concurrency:\n      group: android-apk-release-attest\n      cancel-in-progress: false\n',
+      '',
+    );
+    expect(
+      auditWorkflowContent(missingAttestConcurrency, '.github/workflows/android-release.yml')
+        .violations,
+    ).toEqual([
+      expect.objectContaining({
+        reason: expect.stringContaining('job-level concurrency with cancel-in-progress: false'),
+      }),
+    ]);
+
+    const missingPublishConcurrency = validRelease.replace(
       '    concurrency:\n      group: android-apk-release-publish\n      cancel-in-progress: false\n',
       '',
     );
@@ -339,6 +287,105 @@ describe('android-release.yml branch guard, OIDC pin, and bundle staging audit',
     ).toEqual([
       expect.objectContaining({
         reason: expect.stringContaining('job-level concurrency with cancel-in-progress: false'),
+      }),
+    ]);
+  });
+
+  it('enforces read-only build-release-apk permissions and isolated checkout-free attest-release-apk invariants', async () => {
+    const validRelease = await readFile(releaseWorkflowPath, 'utf8');
+
+    const buildWithOidc = validRelease.replace(
+      '    timeout-minutes: 35\n    permissions:\n      contents: read\n',
+      '    timeout-minutes: 35\n    permissions:\n      contents: read\n      id-token: write\n      attestations: write\n',
+    );
+    expect(
+      auditWorkflowContent(buildWithOidc, '.github/workflows/android-release.yml').violations,
+    ).toEqual([
+      expect.objectContaining({
+        reason: expect.stringContaining('contents: read only'),
+      }),
+    ]);
+
+    const attestWithCheckout = validRelease.replace(
+      '      - name: Download staged release artifacts\n',
+      '      - name: Check out in attest\n        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1\n        with:\n          persist-credentials: false\n\n      - name: Download staged release artifacts\n',
+    );
+    expect(
+      auditWorkflowContent(attestWithCheckout, '.github/workflows/android-release.yml').violations,
+    ).toEqual([
+      expect.objectContaining({
+        reason: expect.stringContaining('checkout-free'),
+      }),
+    ]);
+
+    const attestWithNpm = validRelease
+      .replace(
+        '      - name: Verify staged release artifacts\n        env:\n',
+        '      - name: Verify staged release artifacts\n        env:\n          NPM_CHECK: 1\n' +
+          '',
+      )
+      .replace(
+        '          if [ "$ACTUAL_NOTES_SHA256" != "$EXPECTED_NOTES_SHA256" ]; then\n',
+        '          npm --version\n          if [ "$ACTUAL_NOTES_SHA256" != "$EXPECTED_NOTES_SHA256" ]; then\n',
+      );
+    expect(
+      auditWorkflowContent(attestWithNpm, '.github/workflows/android-release.yml').violations,
+    ).toEqual([
+      expect.objectContaining({
+        reason: expect.stringContaining('must not execute'),
+      }),
+    ]);
+
+    const attestMissingApkVerify = validRelease.replace(
+      '          EXPECTED_APK_SHA256: ${{ needs.build-release-apk.outputs.apk_sha256 }}\n',
+      '          EXPECTED_APK_SHA256: deadbeef\n',
+    );
+    expect(
+      auditWorkflowContent(attestMissingApkVerify, '.github/workflows/android-release.yml')
+        .violations,
+    ).toEqual([
+      expect.objectContaining({
+        reason: expect.stringContaining(
+          'verify apk_sha256, notes_sha256, and release-payload/tested-revision.txt',
+        ),
+      }),
+    ]);
+
+    const attestWrongTimeout = validRelease.replace(
+      "  attest-release-apk:\n    needs: build-release-apk\n    if: needs.build-release-apk.outputs.already_released != 'true' && needs.build-release-apk.result == 'success' && needs.build-release-apk.outputs.should_publish == 'true' && needs.build-release-apk.outputs.should_release == 'true' && ((github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/master') || (github.event_name == 'push' && github.ref_type == 'tag' && startsWith(github.ref, 'refs/tags/v')))\n    concurrency:\n      group: android-apk-release-attest\n      cancel-in-progress: false\n    runs-on: ubuntu-latest\n    timeout-minutes: 10\n",
+      "  attest-release-apk:\n    needs: build-release-apk\n    if: needs.build-release-apk.outputs.already_released != 'true' && needs.build-release-apk.result == 'success' && needs.build-release-apk.outputs.should_publish == 'true' && needs.build-release-apk.outputs.should_release == 'true' && ((github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/master') || (github.event_name == 'push' && github.ref_type == 'tag' && startsWith(github.ref, 'refs/tags/v')))\n    concurrency:\n      group: android-apk-release-attest\n      cancel-in-progress: false\n    runs-on: ubuntu-latest\n    timeout-minutes: 20\n",
+    );
+    expect(
+      auditWorkflowContent(attestWrongTimeout, '.github/workflows/android-release.yml').violations,
+    ).toEqual([
+      expect.objectContaining({
+        reason: expect.stringContaining('timeout-minutes: 10'),
+      }),
+    ]);
+
+    const publishWrongBundleSource = validRelease.replace(
+      'EXPECTED_BUNDLE_SHA256: ${{ needs.attest-release-apk.outputs.bundle_sha256 }}',
+      'EXPECTED_BUNDLE_SHA256: ${{ needs.build-release-apk.outputs.bundle_sha256 }}',
+    );
+    expect(
+      auditWorkflowContent(publishWrongBundleSource, '.github/workflows/android-release.yml')
+        .violations,
+    ).toEqual([
+      expect.objectContaining({
+        reason: expect.stringContaining('needs.attest-release-apk.outputs.bundle_sha256'),
+      }),
+    ]);
+
+    const publishMissingAttestNeed = validRelease.replace(
+      '  publish-github-release:\n    needs:\n      - build-release-apk\n      - attest-release-apk\n',
+      '  publish-github-release:\n    needs: build-release-apk\n',
+    );
+    expect(
+      auditWorkflowContent(publishMissingAttestNeed, '.github/workflows/android-release.yml')
+        .violations,
+    ).toEqual([
+      expect.objectContaining({
+        reason: expect.stringContaining('needs: [build-release-apk, attest-release-apk]'),
       }),
     ]);
   });
@@ -353,7 +400,7 @@ describe('android-release.yml branch guard, OIDC pin, and bundle staging audit',
     expect(validRelease).toContain('until gh attestation verify "release-payload/app-release.apk"');
     expect(validRelease).toContain('--bundle "release-payload/app-release.apk.intoto.jsonl"');
     expect(auditWorkflowContent(validRelease, '.github/workflows/android-release.yml')).toEqual({
-      checkedCount: 13,
+      checkedCount: 15,
       violations: [],
     });
   });
@@ -370,13 +417,19 @@ describe('android-release.yml branch guard, OIDC pin, and bundle staging audit',
       'x-guards:',
       '  post-sign: &post_sign',
       "    'if': steps.release_preflight.outputs.already_released != 'true'",
+      '  post-attest: &post_attest',
+      "    'if': steps.confirm_current_before_attestation.outputs.is_current == 'true'",
       'concurrency: { group: android-apk-release, cancel-in-progress: false }',
       'jobs:',
       '  "build-release-apk":',
       "    'if': github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/master'",
       '    runs-on: ubuntu-latest',
+      '    permissions: { contents: read }',
       '    outputs:',
-      '      bundle_sha256: ${{ steps.stage_bundle.outputs.bundle_sha256 }}',
+      '      already_released: ${{ steps.release_preflight.outputs.already_released }}',
+      '      tested_revision: ${{ github.sha }}',
+      '      apk_sha256: ${{ steps.stage_release.outputs.apk_sha256 }}',
+      '      notes_sha256: ${{ steps.stage_release.outputs.notes_sha256 }}',
       '    steps:',
       '      - name: Confirm release revision is current master',
       '        env: { GH_TOKEN: "${{ github.token }}", TESTED_REVISION: "${{ github.sha }}" }',
@@ -384,24 +437,53 @@ describe('android-release.yml branch guard, OIDC pin, and bundle staging audit',
       '          CURRENT_MASTER="$(gh api "repos/${GITHUB_REPOSITORY}/git/ref/heads/master" --jq \'.object.sha\')"',
       '          if [ "$CURRENT_MASTER" != "$TESTED_REVISION" ]; then exit 1; fi',
       '      - <<: *post_sign',
+      '        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2',
+      '        with: { name: turnleaf-release-staged, path: release-payload, retention-days: 1 }',
+      '  "attest-release-apk":',
+      '    needs: [build-release-apk]',
+      "    'if': needs.build-release-apk.outputs.already_released != 'true'",
+      '    runs-on: ubuntu-latest',
+      '    timeout-minutes: 10',
+      "    permissions: { contents: read, 'id-token': write, attestations: write }",
+      '    outputs:',
+      '      bundle_sha256: ${{ steps.stage_bundle.outputs.bundle_sha256 }}',
+      '    steps:',
+      '      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2',
+      '        with: { name: turnleaf-release-staged, path: release-payload }',
+      '      - name: Verify staged release artifacts',
+      '        env:',
+      '          TESTED_REVISION: ${{ needs.build-release-apk.outputs.tested_revision }}',
+      '          EXPECTED_APK_SHA256: ${{ needs.build-release-apk.outputs.apk_sha256 }}',
+      '          EXPECTED_NOTES_SHA256: ${{ needs.build-release-apk.outputs.notes_sha256 }}',
+      '        run: |',
+      '          test "$(cat release-payload/tested-revision.txt)" = "$TESTED_REVISION"',
+      '          sha256sum release-payload/app-release.apk release-payload/turnleaf-release-notes.md',
+      '      - id: confirm_current_before_attestation',
+      '        env: { GH_TOKEN: "${{ github.token }}", TESTED_REVISION: "${{ needs.build-release-apk.outputs.tested_revision }}" }',
+      '        run: |',
+      '          CURRENT_MASTER="$(gh api "repos/${GITHUB_REPOSITORY}/git/ref/heads/master" --jq \'.object.sha\')"',
+      '          if [ "$CURRENT_MASTER" != "$TESTED_REVISION" ]; then echo "is_current=false" >> "$GITHUB_OUTPUT"; exit 0; fi',
+      '          echo "is_current=true" >> "$GITHUB_OUTPUT"',
+      '      - <<: *post_attest',
       '        id: attest_apk',
       '        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2',
       '        with: { subject-path: release-payload/app-release.apk }',
-      '      - <<: *post_sign',
+      '      - <<: *post_attest',
       '        id: stage_bundle',
       '        env: { BUNDLE_PATH: "${{ steps.attest_apk.outputs.bundle-path }}" }',
       '        run: cp "$BUNDLE_PATH" release-payload/app-release.apk.intoto.jsonl',
-      '      - <<: *post_sign',
+      '      - <<: *post_attest',
       '        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2',
-      '        with: { name: turnleaf-release, path: release-payload }',
+      '        with: { name: turnleaf-release, path: release-payload, retention-days: 1 }',
       '  publish-github-release:',
-      '    needs: build-release-apk',
+      '    needs: [build-release-apk, attest-release-apk]',
       "    if: needs.build-release-apk.outputs.already_released != 'true'",
       '    runs-on: ubuntu-latest',
+      '    permissions: { contents: write, attestations: read }',
       '    steps:',
       '      - name: Verify release provenance',
       '        env:',
-      '          EXPECTED_BUNDLE_SHA256: ${{ needs.build-release-apk.outputs.bundle_sha256 }}',
+      '          EXPECTED_BUNDLE_SHA256: ${{ needs.attest-release-apk.outputs.bundle_sha256 }}',
       '        run: test -s release-payload/app-release.apk.intoto.jsonl',
       '      - name: Verify APK provenance attestation',
       '        env:',

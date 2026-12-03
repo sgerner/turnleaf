@@ -734,17 +734,24 @@ describe('Onboarding, inline Settings address editing, OPDS paste, and Android B
     submitBtn.click();
     await settle();
 
+    const keepSavedLibrary = () =>
+      Array.from(target.querySelectorAll<HTMLButtonElement>('[role="alertdialog"] button')).find(
+        (button) => button.textContent?.trim() === 'Keep saved library',
+      )!;
+    keepSavedLibrary().click();
+    await settle();
+
     const rotatedRef = mocks.saveApiKey.mock.calls[0]?.[0];
     expect(rotatedRef).toBeTruthy();
     expect(rotatedRef).not.toBe('server_primary_api_key');
     expect(mocks.removeApiKey).toHaveBeenCalledWith(rotatedRef);
-    expect(target.querySelector('#settings-address-error')?.textContent).toContain(
+    expect(target.querySelector('[role="alertdialog"]')?.textContent).toContain(
       'saved connection and auth key were left in place',
     );
     expect(target.textContent).toContain('https://old.example.com');
 
     // Retry succeeds and never stores OPDS token in baseUrl
-    submitBtn.click();
+    keepSavedLibrary().click();
     await settle();
 
     expect(mocks.saveServer).toHaveBeenLastCalledWith(
@@ -865,6 +872,11 @@ describe('Onboarding, inline Settings address editing, OPDS paste, and Android B
     inlineUrlInput
       .closest('form')!
       .querySelector<HTMLButtonElement>('button[type="submit"]')!
+      .click();
+    await settle();
+
+    Array.from(target.querySelectorAll<HTMLButtonElement>('[role="alertdialog"] button'))
+      .find((button) => button.textContent?.trim() === 'Keep saved library')!
       .click();
     await settle();
 

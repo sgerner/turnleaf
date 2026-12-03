@@ -347,7 +347,16 @@ describe('i18n pre-login selectors, UI error boundaries, and formatters', () => 
   });
 
   it('switches pre-login language in Onboarding across fallback OS tags, updates <html lang>, persists to SQLite, and derives displayName until edited', async () => {
-    for (const fallbackLanguages of [['zh-TW'], ['zh-Hant-HK'], ['ko-KR'], []]) {
+    for (const traditionalChinese of [['zh-TW'], ['zh-HK'], ['zh-Hant'], ['zh-Hant-HK']]) {
+      Object.defineProperty(navigator, 'languages', {
+        value: traditionalChinese,
+        configurable: true,
+      });
+      await setLocalePreference('system');
+      expect(document.documentElement.lang).toBe('zh-Hans');
+    }
+
+    for (const fallbackLanguages of [['ko-KR'], []]) {
       Object.defineProperty(navigator, 'languages', {
         value: fallbackLanguages,
         configurable: true,

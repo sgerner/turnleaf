@@ -497,7 +497,7 @@ describe('connection helpers', () => {
     expect(differentAccountDecision.rotateIdentity).toBe(true);
     expect(differentAccountDecision.requiresCatalogGate).toBe(false);
 
-    // 2. Same-address key replacement and cross-origin migration for the SAME verified account bypass catalog gates
+    // 2. Same-origin key replacement can preserve a bound account. Across origins, account IDs can coincide.
     const sameAddressSameAccount = evaluateServerContinuity({
       savedServerId: 'primary',
       previousBaseUrl: 'https://books.example.com',
@@ -539,10 +539,10 @@ describe('connection helpers', () => {
       previousPendingGate: null,
       nextAccountIdentity: { userId: 1, username: 'alice', oidcId: null },
     });
-    expect(crossOriginSameAccount.confirmation).toBeNull();
-    expect(crossOriginSameAccount.reason).toBe('verified');
+    expect(crossOriginSameAccount.confirmation).toBe('keep-or-reset');
+    expect(crossOriginSameAccount.reason).toBe('unverified-account');
     expect(crossOriginSameAccount.rotateIdentity).toBe(false);
-    expect(crossOriginSameAccount.requiresCatalogGate).toBe(false);
+    expect(crossOriginSameAccount.requiresCatalogGate).toBe(true);
 
     // 3. Failed local read keeps old namespace durably gated and retryable without rotating or destroying data
     const failedLocalRead = evaluateServerContinuity({
