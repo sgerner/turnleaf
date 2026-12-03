@@ -11,11 +11,13 @@ export const fr: PartialMessages = {
   'common.back': 'Retour',
   'common.light': 'Clair',
   'common.dark': 'Sombre',
+  'common.eink': 'Encre électronique',
   'common.opensInNewTab': '(s’ouvre dans un nouvel onglet)',
   'confirm.errorFailed': 'L’action n’a pas pu être effectuée. Réessayez.',
 
   // App shell, startup & release banner
   'app.openingAriaLabel': 'Ouverture de Turnleaf',
+  'app.setupToolbarAriaLabel': 'Apparence et langue de configuration',
   'app.openingLibrary': 'Ouverture de votre bibliothèque…',
   'app.startupErrorTitle': 'Impossible d’ouvrir Turnleaf',
   'app.updateAvailable': 'Mise à jour disponible',
@@ -23,6 +25,8 @@ export const fr: PartialMessages = {
   'app.updateFoundManual': 'Une nouvelle version GitHub est disponible.',
   'app.downloadApk': 'Télécharger l’APK',
   'app.releaseNotes': 'Notes de version',
+  'app.releasePublishedOn': 'Publié le {date}',
+  'app.releaseApkSize': 'APK {size} Mo',
   'app.enterAuthKey': 'Saisir la clé d’authentification',
   'app.resetLocalData': 'Réinitialiser les données locales',
   'app.resetting': 'Réinitialisation…',
@@ -183,6 +187,10 @@ export const fr: PartialMessages = {
   'library.allAuthors': 'Tous les auteurs',
   'library.series': 'Série',
   'library.allSeries': 'Toutes les séries',
+  'library.activeAuthorChip': 'Auteur : {author}',
+  'library.clearAuthorChipAriaLabel': 'Auteur : {author}, effacer le filtre',
+  'library.activeSeriesChip': 'Série : {series}',
+  'library.clearSeriesChipAriaLabel': 'Série : {series}, effacer le filtre',
   'library.clearFilterValue': 'Effacer le filtre {label}',
   'library.filterSelectedAnnouncement': '{label} : {value}',
   'library.filterMatchesShown': '{shown} options disponibles.',
@@ -348,6 +356,8 @@ export const fr: PartialMessages = {
   'bookActions.downloadForOffline': 'Télécharger pour lecture hors ligne',
   'bookActions.savedOnThisDevice': 'Enregistré sur cet appareil',
   'bookActions.syncFurthestRead': 'Synchroniser la lecture la plus avancée',
+  'bookActions.filterBySeries': 'Filtrer par série : {series}',
+  'bookActions.filterByAuthor': 'Filtrer par auteur : {author}',
   'bookActions.markAsRead': 'Marquer comme lu',
   'bookActions.removeDownload': 'Supprimer le téléchargement',
 
@@ -388,8 +398,11 @@ export const fr: PartialMessages = {
   'conflict.descriptionSuffix': '.',
   'conflict.thisDevice': 'Cet appareil',
   'conflict.kavita': 'Kavita',
-  'conflict.pageOf': 'Page {page} sur {total}',
-  'conflict.page': 'Page {page}',
+  'conflict.percentWithChapter': '{percent}% ({chapter})',
+  'conflict.percentSectionOf': '{percent}% (Section {section} sur {total})',
+  'conflict.percentSection': '{percent}% (Section {section})',
+  'conflict.percentOnly': '{percent}%',
+  'conflict.section': 'Section {section}',
   'conflict.continueLocal': 'Continuer depuis cet appareil',
   'conflict.continueKavita': 'Continuer depuis Kavita',
   'conflict.savingChoice': 'Enregistrement du choix…',
@@ -464,6 +477,17 @@ export const fr: PartialMessages = {
   'settings.checkingForUpdates': 'Recherche de mises à jour…',
   'settings.noUpdatesFound': 'Aucune version plus récente n’a été trouvée pour Turnleaf {version}.',
   'settings.updatesOffline': 'Connectez-vous à Internet pour rechercher des mises à jour.',
+  'settings.openGithubReleases': 'Ouvrir GitHub Releases',
+  'settings.updatesErrorRateLimited':
+    'Limite de requêtes GitHub atteinte. Réessayez plus tard ou ouvrez GitHub Releases.',
+  'settings.updatesErrorTimeout':
+    'Délai d’attente dépassé lors de la vérification de GitHub Releases. Vérifiez votre connexion ou ouvrez GitHub Releases.',
+  'settings.updatesErrorHttpStatus':
+    'GitHub Releases a renvoyé HTTP {status}. Réessayez plus tard ou ouvrez GitHub Releases.',
+  'settings.updatesErrorHttp':
+    'GitHub Releases a renvoyé une réponse inattendue. Réessayez plus tard ou ouvrez GitHub Releases.',
+  'settings.updatesErrorNetwork':
+    'Impossible de joindre GitHub Releases. Vérifiez votre connexion Internet ou ouvrez GitHub Releases.',
   'settings.deleteServerConfirmTitle': 'Supprimer ce serveur ?',
   'settings.deleteServerConfirmBody':
     'Cela supprime la connexion au serveur, les livres téléchargés, les couvertures en cache et la progression locale de cet appareil.',
@@ -489,6 +513,8 @@ export const fr: PartialMessages = {
   'reader.liveLocation': '{section}, page {page} sur {total}, {progress} terminé.',
   'reader.keyboardHelp':
     'Utilisez Gauche, Haut, Page préc. ou Maj+Espace pour la page précédente. Utilisez Droite, Bas, Page suiv. ou Espace pour la page suivante. Appuyez sur Échap pour fermer un panneau ou effacer la sélection.',
+  'reader.keyboardHelpRtl':
+    'Utilisez Droite, Haut, Page préc. ou Maj+Espace pour la page précédente. Utilisez Gauche, Bas, Page suiv. ou Espace pour la page suivante. Appuyez sur Échap pour fermer un panneau ou effacer la sélection.',
   'reader.pageNavigationAriaLabel': 'Navigation de page',
   'reader.previousPage': 'Page précédente',
   'reader.nextPage': 'Page suivante',

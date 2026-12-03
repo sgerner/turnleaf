@@ -363,7 +363,12 @@ export function readAndroidManifestState(rootDir = projectRoot) {
 }
 
 export function validateCapacitorManifests(rootDir = projectRoot) {
-  const iosResult = validateIosManifests(readIosManifestState(rootDir));
+  const iosState = readIosManifestState(rootDir);
+  const iosResult = validateIosManifests({
+    ...iosState,
+    packageLockExists: Boolean(iosState.packageLockExists),
+    packageLockContent: iosState.packageLockContent ?? '',
+  });
   const androidResult = validateAndroidManifests(readAndroidManifestState(rootDir));
 
   // Deduplicate any shared config/plugin resolution error messages across platforms.
@@ -378,10 +383,14 @@ export function validateCapacitorManifests(rootDir = projectRoot) {
 }
 
 export function formatCapacitorManifestFailure(errors) {
+  const hasPackageLockError = errors.some((error) => error.includes('package-lock.json'));
+  const remediation = hasPackageLockError
+    ? 'Synchronize `package-lock.json` with `package.json` (for example `npm install --package-lock-only`), run `npm run cap:sync` (or `npm run ios:sync` for iOS-only version/manifest sync), and commit the updated manifests.'
+    : 'Run `npm run cap:sync` (or `npm run ios:sync` for iOS-only version/manifest sync) and commit the updated native manifests.';
   return [
     'Capacitor native manifest validation failed:',
     ...errors.map((error) => `  - ${error}`),
-    'Run `npm run cap:sync` (or `npm run ios:sync` for iOS-only version/manifest sync) and commit the updated native manifests.',
+    remediation,
   ].join('\n');
 }
 

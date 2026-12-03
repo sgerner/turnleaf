@@ -513,6 +513,148 @@ describe('detect-ios-changes path and package rules', () => {
       'Expected package-lock.json root to be a JSON object.',
     );
   });
+
+  it('ignores redundant package-lock.json root versions when package.json is present while preserving fallback and fail-closed checks', () => {
+    const makeLock = (version) => ({
+      name: 'turnleaf',
+      version,
+      lockfileVersion: 3,
+      packages: {
+        '': {
+          name: 'turnleaf',
+          version,
+          dependencies: {
+            '@capacitor/core': '^8.6.3',
+          },
+          devDependencies: {
+            '@capacitor/ios': '^8.6.3',
+          },
+        },
+        'node_modules/@capacitor/core': {
+          version: '8.6.3',
+          resolved: 'https://registry.npmjs.org/@capacitor/core/-/core-8.6.3.tgz',
+          integrity: 'sha512-core',
+        },
+        'node_modules/@capacitor/ios': {
+          version: '8.6.3',
+          resolved: 'https://registry.npmjs.org/@capacitor/ios/-/ios-8.6.3.tgz',
+          integrity: 'sha512-ios',
+        },
+      },
+    });
+
+    const skewedLockRaw = JSON.stringify(makeLock('0.4.0'));
+    const normalizedLockRaw = JSON.stringify(makeLock('0.4.1'));
+    const pkg041Obj = {
+      name: 'turnleaf',
+      version: '0.4.1',
+      dependencies: { '@capacitor/core': '^8.6.3' },
+      devDependencies: { '@capacitor/ios': '^8.6.3' },
+    };
+    const pkg040Raw = JSON.stringify({ ...pkg041Obj, version: '0.4.0' });
+    const pkg041Raw = JSON.stringify(pkg041Obj);
+
+    expect(
+      extractPackageLockIosSnapshot(makeLock('0.4.1'), { packageJson: pkg041Obj }).version,
+    ).toBe(null);
+    expect(extractPackageLockIosSnapshot(makeLock('0.4.1')).version).toBe('0.4.1');
+
+    // When packageJson is provided, normalizing skewed package-lock.json version is not an iOS change
+    expect(
+      compareManifestIosSnapshots(skewedLockRaw, normalizedLockRaw, 'package-lock.json', {
+        basePackageJson: pkg041Obj,
+        headPackageJson: pkg041Obj,
+      }),
+    ).toEqual({
+      changed: false,
+      reason: 'no Capacitor or iOS version changes in package-lock.json',
+    });
+
+    // Standalone compareManifestIosSnapshots without packageJson keeps fallback tracking of packageLock.version
+    expect(
+      compareManifestIosSnapshots(skewedLockRaw, normalizedLockRaw, 'package-lock.json').changed,
+    ).toBe(true);
+
+    // evaluateChangedFiles on lockfile-only normalization (PR #363 / commit 40f5299d) returns iosChanged=false
+    expect(
+      evaluateChangedFiles(['package-lock.json'], {
+        baseCommit: 'base',
+        headCommit: 'head',
+        readRevisionFile: (rev, path) => {
+          if (path === 'package.json') return pkg041Raw;
+          if (path === 'package-lock.json')
+            return rev === 'base' ? skewedLockRaw : normalizedLockRaw;
+          return '';
+        },
+      }),
+    ).toEqual({
+      iosChanged: false,
+      reason: 'no iOS, Capacitor, script, or workflow changes across 1 changed file(s)',
+    });
+
+    // Real version bumps touching package.json + package-lock.json still trigger iosChanged=true via package.json
+    expect(
+      evaluateChangedFiles(['package.json', 'package-lock.json'], {
+        baseCommit: 'base',
+        headCommit: 'head',
+        readRevisionFile: (rev, path) => {
+          if (path === 'package.json') return rev === 'base' ? pkg040Raw : pkg041Raw;
+          if (path === 'package-lock.json')
+            return rev === 'base' ? skewedLockRaw : normalizedLockRaw;
+          return '';
+        },
+      }),
+    ).toEqual({
+      iosChanged: true,
+      reason: 'Capacitor or iOS manifest version changed in package.json',
+    });
+
+    // Fallback when package.json is absent at both endpoints tracks packageLock.version
+    expect(
+      evaluateChangedFiles(['package-lock.json'], {
+        baseCommit: 'base',
+        headCommit: 'head',
+        readRevisionFile: (rev, path) => {
+          if (path === 'package.json') return null;
+          if (path === 'package-lock.json')
+            return rev === 'base' ? skewedLockRaw : normalizedLockRaw;
+          return '';
+        },
+      }).iosChanged,
+    ).toBe(true);
+
+    // Fail closed when package.json is missing at one endpoint or malformed
+    expect(
+      evaluateChangedFiles(['package-lock.json'], {
+        baseCommit: 'base',
+        headCommit: 'head',
+        readRevisionFile: (rev, path) => {
+          if (path === 'package.json') return rev === 'base' ? pkg041Raw : null;
+          if (path === 'package-lock.json')
+            return rev === 'base' ? skewedLockRaw : normalizedLockRaw;
+          return '';
+        },
+      }),
+    ).toEqual({
+      iosChanged: true,
+      reason: 'package.json missing at diff endpoint',
+    });
+    expect(
+      evaluateChangedFiles(['package-lock.json'], {
+        baseCommit: 'base',
+        headCommit: 'head',
+        readRevisionFile: (rev, path) => {
+          if (path === 'package.json') return rev === 'base' ? pkg041Raw : '{invalid';
+          if (path === 'package-lock.json')
+            return rev === 'base' ? skewedLockRaw : normalizedLockRaw;
+          return '';
+        },
+      }),
+    ).toEqual({
+      iosChanged: true,
+      reason: 'unable to parse package.json JSON across diff',
+    });
+  });
 });
 
 describe('detectIosChanges git event, API push recovery, and diff integration', () => {
@@ -799,6 +941,33 @@ describe('detectIosChanges git event, API push recovery, and diff integration', 
           })
         ).iosChanged,
       ).toBe(true);
+
+      // Normalizing skewed package-lock.json root/packages[""] version without changing package.json stays false
+      const skewedRepoLock = JSON.parse(await readFile(join(repoDir, 'package-lock.json'), 'utf8'));
+      skewedRepoLock.version = '0.3.4';
+      skewedRepoLock.packages[''].version = '0.3.4';
+      await writeRepoFile(repoDir, 'package-lock.json', JSON.stringify(skewedRepoLock, null, 2));
+      git(repoDir, ['add', 'package-lock.json']);
+      git(repoDir, ['commit', '-m', 'seed skewed lockfile version']);
+      const skewedSha = git(repoDir, ['rev-parse', 'HEAD']);
+
+      skewedRepoLock.version = '0.3.5';
+      skewedRepoLock.packages[''].version = '0.3.5';
+      await writeRepoFile(repoDir, 'package-lock.json', JSON.stringify(skewedRepoLock, null, 2));
+      git(repoDir, ['add', 'package-lock.json']);
+      git(repoDir, ['commit', '-m', 'chore: sync package-lock version']);
+      const normalizedSha = git(repoDir, ['rev-parse', 'HEAD']);
+
+      expect(
+        await detectIosChanges({
+          cwd: repoDir,
+          argv: ['--base', skewedSha, '--head', normalizedSha],
+          allowFetch: false,
+        }),
+      ).toEqual({
+        iosChanged: false,
+        reason: 'no iOS, Capacitor, script, or workflow changes across 1 changed file(s)',
+      });
     } finally {
       await rm(repoDir, { recursive: true, force: true });
     }
