@@ -4218,7 +4218,7 @@
 
   async function syncLatestLocation(showFeedback = true): Promise<void> {
     if (!session || !onSyncLatest || syncingLatest) return;
-    if (!showFeedback && (initialCfi || localNavigationDuringSession)) return;
+    if (!showFeedback && localNavigationDuringSession) return;
     if (showFeedback) {
       session.flushPendingNavigation?.();
       commitPendingSearchLocation();
