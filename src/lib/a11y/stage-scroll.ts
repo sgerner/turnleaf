@@ -33,10 +33,15 @@ function prefersReducedMotion(): boolean {
   );
 }
 
-function isBodyFocus(): boolean {
+function hasStageScrollFocus(stage: HTMLElement): boolean {
   if (typeof document === 'undefined') return false;
   const active = document.activeElement;
-  return !active || active === document.body || active === document.documentElement;
+  return (
+    !active ||
+    active === document.body ||
+    active === document.documentElement ||
+    (stage.contains(active) && active.matches('[data-view-focus], #library-results'))
+  );
 }
 
 function hasBlockingOverlay(): boolean {
@@ -86,7 +91,7 @@ export function forwardStageScrollKey(event: KeyboardEvent, stage: HTMLElement |
   if (event.shiftKey && event.key !== ' ') {
     return false;
   }
-  if (!isBodyFocus() || hasBlockingOverlay()) {
+  if (!hasStageScrollFocus(stage) || hasBlockingOverlay()) {
     return false;
   }
 
