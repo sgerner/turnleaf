@@ -11,11 +11,13 @@ export const ja: PartialMessages = {
   'common.back': '戻る',
   'common.light': 'ライト',
   'common.dark': 'ダーク',
+  'common.eink': '電子ペーパー',
   'common.opensInNewTab': '（新しいタブで開きます）',
   'confirm.errorFailed': '操作を完了できませんでした。もう一度お試しください。',
 
   // App shell, startup & release banner
   'app.openingAriaLabel': 'Turnleaf を開いています',
+  'app.setupToolbarAriaLabel': 'セットアップの外観と言語',
   'app.openingLibrary': 'ライブラリを開いています…',
   'app.startupErrorTitle': 'Turnleaf を開けません',
   'app.updateAvailable': 'アップデートがあります',
@@ -23,6 +25,8 @@ export const ja: PartialMessages = {
   'app.updateFoundManual': '新しい GitHub リリースが利用可能です。',
   'app.downloadApk': 'APK をダウンロード',
   'app.releaseNotes': 'リリースノート',
+  'app.releasePublishedOn': '{date} 公開',
+  'app.releaseApkSize': 'APK サイズ {size} MB',
   'app.enterAuthKey': '認証キーを入力',
   'app.resetLocalData': 'ローカルデータをリセット',
   'app.resetting': 'リセット中…',
@@ -183,6 +187,10 @@ export const ja: PartialMessages = {
   'library.allAuthors': 'すべての著者',
   'library.series': 'シリーズ',
   'library.allSeries': 'すべてのシリーズ',
+  'library.activeAuthorChip': '著者: {author}',
+  'library.clearAuthorChipAriaLabel': '著者: {author}、フィルターをクリア',
+  'library.activeSeriesChip': 'シリーズ: {series}',
+  'library.clearSeriesChipAriaLabel': 'シリーズ: {series}、フィルターをクリア',
   'library.clearFilterValue': '{label}フィルターをクリア',
   'library.filterSelectedAnnouncement': '{label}: {value}',
   'library.filterMatchesShown': '{shown} 件の候補があります。',
@@ -345,6 +353,8 @@ export const ja: PartialMessages = {
   'bookActions.downloadForOffline': 'オフライン用にダウンロード',
   'bookActions.savedOnThisDevice': 'この端末に保存済み',
   'bookActions.syncFurthestRead': '最も進んだ位置に同期',
+  'bookActions.filterBySeries': 'シリーズで絞り込む: {series}',
+  'bookActions.filterByAuthor': '著者で絞り込む: {author}',
   'bookActions.markAsRead': '既読にする',
   'bookActions.removeDownload': 'ダウンロードを削除',
 
@@ -386,8 +396,11 @@ export const ja: PartialMessages = {
   'conflict.descriptionSuffix': '」の読書位置が異なります。',
   'conflict.thisDevice': 'この端末',
   'conflict.kavita': 'Kavita',
-  'conflict.pageOf': '{page} / {total} ページ',
-  'conflict.page': '{page} ページ',
+  'conflict.percentWithChapter': '{percent}%（{chapter}）',
+  'conflict.percentSectionOf': '{percent}%（セクション {section} / {total}）',
+  'conflict.percentSection': '{percent}%（セクション {section}）',
+  'conflict.percentOnly': '{percent}%',
+  'conflict.section': 'セクション {section}',
   'conflict.continueLocal': 'この端末の位置から続ける',
   'conflict.continueKavita': 'Kavita の位置から続ける',
   'conflict.savingChoice': '選択を保存中…',
@@ -462,6 +475,17 @@ export const ja: PartialMessages = {
   'settings.checkingForUpdates': 'アップデートを確認中…',
   'settings.noUpdatesFound': 'Turnleaf {version} より新しいリリースは見つかりませんでした。',
   'settings.updatesOffline': 'アップデートを確認するにはインターネットに接続してください。',
+  'settings.openGithubReleases': 'GitHub Releases を開く',
+  'settings.updatesErrorRateLimited':
+    'GitHub のレート制限に達しました。しばらくしてから再試行するか、GitHub Releases を開いてください。',
+  'settings.updatesErrorTimeout':
+    'GitHub Releases の確認がタイムアウトしました。接続を確認するか、GitHub Releases を開いてください。',
+  'settings.updatesErrorHttpStatus':
+    'GitHub Releases が HTTP {status} を返しました。しばらくしてから再試行するか、GitHub Releases を開いてください。',
+  'settings.updatesErrorHttp':
+    'GitHub Releases から予期しない応答が返されました。しばらくしてから再試行するか、GitHub Releases を開いてください。',
+  'settings.updatesErrorNetwork':
+    'GitHub Releases に接続できませんでした。インターネット接続を確認するか、GitHub Releases を開いてください。',
   'settings.deleteServerConfirmTitle': 'このサーバーを削除しますか？',
   'settings.deleteServerConfirmBody':
     'サーバー接続、ダウンロード済みの書籍、表紙キャッシュ、ローカル進捗がこの端末から削除されます。',
@@ -487,6 +511,8 @@ export const ja: PartialMessages = {
   'reader.liveLocation': '{section}、{page} / {total} ページ、{progress} 完了。',
   'reader.keyboardHelp':
     '左矢印・上矢印・Page Up・Shift+スペースで前のページへ、右矢印・下矢印・Page Down・スペースで次のページへ移動します。Escape で開いているパネルを閉じるかテキスト選択を解除します。',
+  'reader.keyboardHelpRtl':
+    '右矢印・上矢印・Page Up・Shift+スペースで前のページへ、左矢印・下矢印・Page Down・スペースで次のページへ移動します。Escape で開いているパネルを閉じるかテキスト選択を解除します。',
   'reader.pageNavigationAriaLabel': 'ページナビゲーション',
   'reader.previousPage': '前のページ',
   'reader.nextPage': '次のページ',
@@ -494,6 +520,10 @@ export const ja: PartialMessages = {
   'reader.hideControls': '読書コントロールを隠す',
   'reader.returnToLinkAriaLabel': 'リンク前に戻る、元の位置',
   'reader.returnToLink': 'リンク前に戻る',
+  'reader.returnToPreviousAriaLabel': '前の読書位置に戻る',
+  'reader.returnToPreviousPage': '前のページに戻る',
+  'reader.pageOfProgress': '{page} / {total} ページ · {progress}',
+  'reader.scrubBookProgressAriaLabel': '書籍の読書進捗をスクラブ',
   'reader.bookProgressAriaLabel': '書籍の読書進捗',
   'reader.toolbar.backAriaLabel': 'ライブラリに戻る',
   'reader.toolbar.contents': '目次',
@@ -524,6 +554,8 @@ export const ja: PartialMessages = {
   'reader.appearance.fontBook': '書籍明朝・セリフ',
   'reader.appearance.fontSans': 'モダンゴシック・サンセリフ',
   'reader.appearance.fontAccessible': 'ユニバーサルデザイン',
+  'reader.appearance.fontDyslexic': 'OpenDyslexic',
+  'reader.appearance.fontPublisher': '出版社の標準',
   'reader.appearance.textSize': '文字サイズ',
   'reader.appearance.pixels': '{value} ピクセル',
   'reader.appearance.lineHeight': '行間',
@@ -532,6 +564,7 @@ export const ja: PartialMessages = {
   'reader.appearance.paragraphSpacing': '段落間隔',
   'reader.appearance.letterSpacing': '文字間隔',
   'reader.appearance.wordSpacing': '単語間隔',
+  'reader.appearance.textIndent': '字下げ',
   'reader.appearance.em': '{value} em',
   'reader.appearance.alignment': '文字揃え',
   'reader.appearance.alignmentNatural': '標準',
@@ -546,6 +579,23 @@ export const ja: PartialMessages = {
   'reader.toc.title': '目次',
   'reader.toc.closeAriaLabel': '目次を閉じる',
   'reader.toc.empty': 'この EPUB には目次がありません。',
+
+  // Reader jump panel
+  'reader.jump.title': 'ページまたはパーセントへ移動',
+  'reader.jump.closeAriaLabel': 'ページまたはパーセントへ移動を閉じる',
+  'reader.jump.openWithLocationAriaLabel':
+    'ページまたはパーセントへ移動、{page} / {total} ページ、{percent}% 完了',
+  'reader.jump.locationSummary': '{section} · {page} / {total} ページ · {percent}%',
+  'reader.jump.bookProgressLabel': '書籍の進捗:',
+  'reader.jump.bookProgressAriaLabel': '書籍の進捗パーセント',
+  'reader.jump.chapterPageLabel': '章内ページ（1–{max}）',
+  'reader.jump.goToPage': 'ページへ移動',
+  'reader.jump.bookPercentLabel': '書籍パーセント（0–100%）',
+  'reader.jump.goToPercent': '%へ移動',
+  'reader.jump.error.positionUnavailable': 'その書籍位置を開けませんでした。',
+  'reader.jump.error.pageRange': '1 から {max} の間のページを入力してください。',
+  'reader.jump.error.pageUnavailable': 'そのページを開けませんでした。',
+  'reader.jump.error.percentRange': '0 から 100 の間のパーセントを入力してください。',
 
   // Reader search panel
   'reader.search.title': 'この本を検索',
@@ -679,6 +729,8 @@ export const ja: PartialMessages = {
     'この保存位置は現在の EPUB では利用できなくなっています。',
   'reader.error.linkLocationUnavailable':
     'リンク前の位置は現在の EPUB では利用できなくなっています。',
+  'reader.error.previousLocationUnavailable':
+    '前の読書位置は現在の EPUB では利用できなくなっています。',
   'reader.error.pageDisplayFailed':
     'このページを表示できませんでした。書籍を開き直してみてください。',
 

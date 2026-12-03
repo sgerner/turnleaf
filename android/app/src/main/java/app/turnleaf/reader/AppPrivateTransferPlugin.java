@@ -405,10 +405,12 @@ public class AppPrivateTransferPlugin extends Plugin {
     }
 
     static final class TransferException extends Exception {
+        private static final long serialVersionUID = 1L;
+
         final TransferFailure failure;
         final String code;
         final Integer httpStatus;
-        final Map<String, String> headers;
+        transient final Map<String, String> headers;
 
         TransferException(TransferFailure failure) {
             this(failure, null, null);
@@ -1133,14 +1135,6 @@ public class AppPrivateTransferPlugin extends Plugin {
 
     static URI validateTransferUri(String rawUrl, String expectedServerOrigin)
         throws TransferException {
-        return validateTransferUri(rawUrl, expectedServerOrigin, null);
-    }
-
-    static URI validateTransferUri(
-        String rawUrl,
-        String expectedServerOrigin,
-        Map<String, String> validatedHeaders
-    ) throws TransferException {
         if (rawUrl == null || rawUrl.trim().isEmpty()) {
             throw new TransferException(TransferFailure.URL_REQUIRED);
         }
@@ -1158,13 +1152,10 @@ public class AppPrivateTransferPlugin extends Plugin {
 
         String resolvedOriginKey = expectedOriginKey != null ? expectedOriginKey : originKey(uri);
         String scheme = uri.getScheme().toLowerCase(Locale.ROOT);
-        boolean sensitiveQueryDisallowed =
-            hasSensitiveAuthQuery(uri) &&
-            !isAllowedEphemeralCoverApiKeyQuery(uri, expectedOriginKey, validatedHeaders);
         if (
             !originKey(uri).equals(resolvedOriginKey) ||
             uri.getRawUserInfo() != null ||
-            sensitiveQueryDisallowed
+            hasSensitiveAuthQuery(uri)
         ) {
             TransferFailure failure = "https".equals(expectedScheme) && "http".equals(scheme)
                 ? TransferFailure.REDIRECT_HTTPS_DOWNGRADE
@@ -1272,85 +1263,6 @@ public class AppPrivateTransferPlugin extends Plugin {
             }
         }
         return false;
-    }
-
-    private static boolean isKavitaCoverImagePath(String rawPath) {
-        if (rawPath == null || rawPath.isEmpty() || rawPath.contains("..")) {
-            return false;
-        }
-        String normalized = rawPath.endsWith("/") && rawPath.length() > 1
-            ? rawPath.substring(0, rawPath.length() - 1)
-            : rawPath;
-        return (
-            normalized.endsWith("/api/Image/chapter-cover") ||
-            normalized.endsWith("/api/Image/volume-cover") ||
-            normalized.endsWith("/api/Image/series-cover")
-        );
-    }
-
-    private static boolean isAllowedEphemeralCoverApiKeyQuery(
-        URI uri,
-        String expectedOriginKey,
-        Map<String, String> validatedHeaders
-    ) {
-        if (
-            expectedOriginKey == null ||
-            validatedHeaders == null ||
-            !originKey(uri).equals(expectedOriginKey) ||
-            uri.getRawUserInfo() != null ||
-            !isKavitaCoverImagePath(uri.getRawPath())
-        ) {
-            return false;
-        }
-        String activeApiKey = findHeaderCaseInsensitive(validatedHeaders, "x-api-key");
-        if (activeApiKey == null || activeApiKey.isEmpty()) {
-            return false;
-        }
-        String rawQuery = uri.getRawQuery();
-        if (rawQuery == null || rawQuery.isEmpty()) {
-            return false;
-        }
-        boolean foundMatchingApiKey = false;
-        String[] pairs = rawQuery.split("&");
-        for (String pair : pairs) {
-            if (pair.isEmpty()) {
-                continue;
-            }
-            int eqIndex = pair.indexOf('=');
-            String rawKey = eqIndex >= 0 ? pair.substring(0, eqIndex) : pair;
-            String decodedKey;
-            try {
-                decodedKey = URLDecoder.decode(rawKey, "UTF-8");
-            } catch (UnsupportedEncodingException | IllegalArgumentException error) {
-                return false;
-            }
-            if (!SENSITIVE_AUTH_QUERY.matcher(decodedKey).matches()) {
-                continue;
-            }
-            if (eqIndex < 0 || !"apiKey".equals(decodedKey)) {
-                return false;
-            }
-            String rawValue = pair.substring(eqIndex + 1);
-            String decodedValue;
-            try {
-                decodedValue = URLDecoder.decode(rawValue, "UTF-8");
-            } catch (UnsupportedEncodingException | IllegalArgumentException error) {
-                return false;
-            }
-            if (!activeApiKey.equals(decodedValue)) {
-                return false;
-            }
-            foundMatchingApiKey = true;
-        }
-        return foundMatchingApiKey;
-    }
-
-    private static String stripSensitiveQueryForProgress(URI uri, String fallbackUrl) {
-        if (!hasSensitiveAuthQuery(uri)) {
-            return fallbackUrl;
-        }
-        String path = uri.getRawPath() != null ? uri.getRawPath() : "";
-        return uri.getScheme() + "://" + uri.getRawAuthority() + path;
     }
 
     private static String normalizeVisitedKey(URI uri) {
@@ -1482,9 +1394,9 @@ public class AppPrivateTransferPlugin extends Plugin {
         assertReadyForDispatch(transportCheck, cancellationCheck);
         File targetFile = resolvePrivateTargetFile(filesDir, rawPath, posixOps);
         Map<String, String> headers = validateHeaders(rawHeaders);
-        URI currentUri = validateTransferUri(rawUrl, serverOrigin, headers);
+        URI currentUri = validateTransferUri(rawUrl, serverOrigin);
         String expectedOrigin = originKey(currentUri);
-        String currentUrlString = stripSensitiveQueryForProgress(currentUri, rawUrl.trim());
+        String currentUrlString = rawUrl.trim();
 
         Set<String> visited = new HashSet<>();
         visited.add(normalizeVisitedKey(currentUri));

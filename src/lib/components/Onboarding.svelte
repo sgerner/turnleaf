@@ -4,7 +4,7 @@
   import { Network } from '@capacitor/network';
   import { onMount, tick } from 'svelte';
   import { fade, fly } from 'svelte/transition';
-  import { focusFirstElement, restoreFocus } from '../a11y/modal-focus';
+  import { focusFirstElement, focusViewEntry, restoreFocus } from '../a11y/modal-focus';
   import * as database from '../database/database';
   import {
     getBooks,
@@ -80,6 +80,8 @@
   let {
     savedServer = null,
     autoFocus = false,
+    eink = false,
+    showLanguageSelect = true,
     previousStaleCredentialRefs = [],
     previousCleanupJournal = createEmptyPendingCleanupJournal(),
     registerBackHandler,
@@ -87,6 +89,8 @@
   }: {
     savedServer?: ServerConfig | null;
     autoFocus?: boolean;
+    eink?: boolean;
+    showLanguageSelect?: boolean;
     previousStaleCredentialRefs?: readonly string[];
     previousCleanupJournal?: PendingCleanupJournal;
     registerBackHandler?: RegisterBackHandler | undefined;
@@ -113,7 +117,6 @@
   let errorCause = $state<unknown>(null);
   let error = $derived(errorCause ? formatOnboardingError(errorCause) : '');
   let invalidField = $state<InvalidConnectionField>(null);
-  let probedKavitaVersion = $state<string | null>(null);
   let showKey = $state(false);
   let diagnosticCount = $state(getDiagnosticCount());
   let diagnosticsShown = $state(getDiagnosticCount() > 0);
@@ -259,7 +262,6 @@
     diagnosticsShown = false;
     busy = true;
     const changingServerAddress = Boolean(savedServer && changeServerAddress);
-    probedKavitaVersion = null;
     let eventsRecorded = -1;
     const unsubscribe = subscribeDiagnostics(() => {
       eventsRecorded += 1;
@@ -315,8 +317,6 @@
         undefined,
         ensureOnboardingTransport,
       );
-      const resolvedVersion = nextAccountIdentity?.kavitaVersion ?? result.version;
-      probedKavitaVersion = resolvedVersion;
 
       if (savedServer) {
         let existingBooks: BookRecord[] = [];
@@ -434,7 +434,7 @@
             savedServer,
             normalized.baseUrl,
             key,
-            resolvedVersion,
+            result.version,
             {
               saveFailed: 'onboarding.error.reconnectSaveFailed',
               cleanupFailed: 'onboarding.error.reconnectCleanupFailed',
@@ -503,7 +503,7 @@
         displayName: displayName.trim() || t('onboarding.defaultLibraryName'),
         baseUrl: normalized.baseUrl,
         credentialRef,
-        kavitaVersion: resolvedVersion,
+        kavitaVersion: result.version,
         lastConnectedAt: connectedAt,
       };
       const initialBinding = serializeServerIdentityBinding({
@@ -592,14 +592,6 @@
       unsubscribe();
       onConnected(server, key, nextStaleRefs, nextCleanupWarning, false, nextJournal);
     } catch (cause) {
-      if (
-        probedKavitaVersion === null &&
-        typeof cause === 'object' &&
-        cause !== null &&
-        typeof (cause as { kavitaVersion?: unknown }).kavitaVersion === 'string'
-      ) {
-        probedKavitaVersion = (cause as { kavitaVersion: string }).kavitaVersion;
-      }
       if (cause instanceof ServerUrlError) {
         recordDiagnostic({
           category: 'validation',
@@ -637,16 +629,26 @@
 <svelte:window onkeydown={handleAddressEditEscape} />
 
 <main
-  class="mx-auto flex min-h-full max-w-5xl flex-col px-4 pb-10 pt-[max(3rem,env(safe-area-inset-top))] sm:px-8 lg:grid lg:min-h-full lg:grid-cols-2 lg:items-center lg:gap-16 lg:py-16 xl:gap-24"
+  class="mx-auto flex max-w-5xl flex-col px-4 pb-10 sm:px-8 lg:grid lg:grid-cols-2 lg:items-center lg:gap-16 xl:gap-24 {showLanguageSelect
+    ? 'min-h-full pt-[max(3rem,env(safe-area-inset-top))] lg:min-h-full lg:py-16'
+    : 'w-full flex-1 pt-4 lg:py-10'}"
 >
-  <header class="flex min-w-0 flex-col lg:pr-4" in:fly={{ y: 12, duration: 280 }}>
+  <header
+    class="flex min-w-0 flex-col lg:pr-4"
+    in:fly={{ y: eink ? 0 : 12, duration: eink ? 0 : 280 }}
+  >
     <div class="flex flex-wrap items-start justify-between gap-4">
       <TurnleafLogo size={80} />
-      <div class="max-w-full sm:w-52">
-        <LanguageSelect id="onboarding-language" onchange={(event) => void updateLocale(event)} />
-      </div>
+      {#if showLanguageSelect}
+        <div class="max-w-full sm:w-52">
+          <LanguageSelect id="onboarding-language" onchange={(event) => void updateLocale(event)} />
+        </div>
+      {/if}
     </div>
     <h1
+      tabindex="-1"
+      data-view-focus
+      use:focusViewEntry
       class="mt-6 break-words font-serif text-[clamp(1.75rem,8vw,2.25rem)] leading-[1.08] tracking-tight text-surface-950-50 sm:text-5xl lg:mt-10 lg:text-6xl"
     >
       {#if savedServer}
@@ -672,7 +674,7 @@
 
   <div
     class="mt-10 flex min-w-0 flex-col gap-5 lg:mt-0"
-    in:fly={{ y: 12, duration: 280, delay: 80 }}
+    in:fly={{ y: eink ? 0 : 12, duration: eink ? 0 : 280, delay: eink ? 0 : 80 }}
   >
     <form
       bind:this={formElement}
@@ -708,7 +710,7 @@
         {#if serverUrl.trim().toLowerCase().startsWith('http://')}
           <label
             class="card preset-tonal-warning flex min-h-12 items-start gap-3 p-3 text-sm"
-            transition:fade
+            transition:fade={{ duration: eink ? 0 : 150 }}
           >
             <input class="checkbox mt-0.5" type="checkbox" bind:checked={allowHttp} />
             <span>{t('onboarding.allowHttp')}</span>
@@ -799,10 +801,7 @@
       </div>
 
       {#if error || diagnosticCount > 0 || diagnosticsShown}
-        <DiagnosticsPanel
-          compact
-          kavitaVersion={probedKavitaVersion ?? savedServer?.kavitaVersion}
-        />
+        <DiagnosticsPanel compact kavitaVersion={savedServer?.kavitaVersion} />
       {/if}
 
       <button

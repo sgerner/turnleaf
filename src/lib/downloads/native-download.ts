@@ -14,13 +14,9 @@ import { recordDiagnostic } from '../diagnostics/log';
 import {
   advanceRedirect,
   assertSafeTransferTarget,
-  buildCoverTransferHopUrl,
   createRedirectState,
-  hasLegacyCoverAuthMode,
   KavitaError,
-  markLegacyCoverAuthMode,
   nativeHeader,
-  sanitizeLegacyCoverRedirectLocation,
 } from '../kavita/redirects';
 import { AppPrivateTransfer } from '../native/private-transfer';
 import {
@@ -294,6 +290,7 @@ export interface DownloadedBookFile {
   webViewUrl: string;
   size: number;
   transferredSize?: number;
+  spineCount?: number | null;
 }
 
 export interface EpubDownloadOptions {
@@ -583,7 +580,6 @@ async function downloadFileWithRedirects(options: {
   serverOrigin: string;
   path: string;
   apiKey: string;
-  coverLegacyAuth?: boolean | undefined;
   progress?: boolean;
   connectTimeout?: number;
   readTimeout?: number;
@@ -607,17 +603,8 @@ async function downloadFileWithRedirects(options: {
     }
     options.onHop?.(redirects.currentUrl);
     try {
-      const hopUrl =
-        options.coverLegacyAuth !== undefined
-          ? buildCoverTransferHopUrl(
-              redirects.currentUrl,
-              options.serverOrigin,
-              options.apiKey,
-              options.coverLegacyAuth,
-            )
-          : redirects.currentUrl;
       const transferRequest = {
-        url: hopUrl,
+        url: redirects.currentUrl,
         path: options.path,
         headers: { 'x-api-key': options.apiKey },
         disableRedirects: true,
@@ -670,17 +657,7 @@ async function downloadFileWithRedirects(options: {
       if (error instanceof EpubTransferError) throw error;
       const { code, status, headers } = readTransferFailure(error);
       if (code === 'OS-PLUG-FLTR-0010' && status !== undefined && status >= 300 && status < 400) {
-        const rawLocation = nativeHeader(headers, 'location');
-        const location = options.coverLegacyAuth
-          ? sanitizeLegacyCoverRedirectLocation(
-              status,
-              rawLocation,
-              redirects.currentUrl,
-              options.serverOrigin,
-              options.apiKey,
-            )
-          : rawLocation;
-        const nextUrl = advanceRedirect(redirects, status, location);
+        const nextUrl = advanceRedirect(redirects, status, nativeHeader(headers, 'location'));
         if (nextUrl) continue;
       }
       throw error;
@@ -796,24 +773,30 @@ export async function downloadEpub(
               stat.size,
               readRange,
               options?.archiveTarget,
+              { includeMetadata: true },
             );
             throwIfAborted(signal);
-            if (prepared) {
-              await writePreparedEpub(path, prepared, signal);
+            let { spineCount } = prepared;
+            if (prepared.bytes) {
+              await writePreparedEpub(path, prepared.bytes, signal);
               throwIfAborted(signal);
               const written = await statDataPath(path);
-              if (written.type !== 'file' || written.size !== prepared.length) {
+              if (written.type !== 'file' || written.size !== prepared.bytes.length) {
                 throw new Error('The extracted EPUB could not be saved.');
               }
-              await validateEpubArchive(written.size, readRange);
+              const verified = await validateEpubArchive(written.size, readRange, {
+                includeMetadata: true,
+              });
+              spineCount = verified.spineCount ?? spineCount;
             }
             const { nativeUri, webViewUrl } = await resolveDataFileUrls(finalPath);
             return {
               relativePath: finalPath,
               nativeUri,
               webViewUrl,
-              size: prepared?.length ?? stat.size,
-              transferredSize: stat.size,
+              size: prepared.bytes?.length ?? stat.size,
+              transferredSize: prepared.transferredSize,
+              spineCount,
             };
           },
           publish: async (path, verified) => {
@@ -855,8 +838,10 @@ export async function verifyDownloadedEpub(
   try {
     const stat = await statDataPath(relativePath);
     if (stat.type !== 'file') return null;
-    await validateEpubArchive(stat.size, (offset, length) =>
-      readNativeRange(relativePath, offset, length),
+    const validated = await validateEpubArchive(
+      stat.size,
+      (offset, length) => readNativeRange(relativePath, offset, length),
+      { includeMetadata: true },
     );
     const { nativeUri, webViewUrl } = await resolveDataFileUrls(relativePath);
     return {
@@ -864,6 +849,7 @@ export async function verifyDownloadedEpub(
       nativeUri,
       webViewUrl,
       size: stat.size,
+      spineCount: validated.spineCount,
     };
   } catch (error) {
     if ((error as { code?: unknown } | null)?.code === 'OS-PLUG-FILE-0008') return null;
@@ -1525,14 +1511,13 @@ export async function cacheCover(
               for (let index = 0; index < targets.length; index += 1) {
                 if (isAborted()) throw new DOMException('Aborted', 'AbortError');
                 const target = targets[index]!;
-                const runCoverAttempt = async (coverLegacyAuth: boolean): Promise<void> => {
+                try {
                   await downloadFileWithRedirects({
                     initialUrl: target.url,
                     normalizedInitialUrl: target.normalizedUrl,
                     serverOrigin: target.serverOrigin,
                     path: temporaryUri,
                     apiKey,
-                    coverLegacyAuth,
                     connectTimeout: 5_000,
                     readTimeout: 5_000,
                     isAborted,
@@ -1541,23 +1526,6 @@ export async function cacheCover(
                           !isAborted() && !transferSignal?.aborted && beforeTransfer(transferSignal)
                       : undefined,
                   });
-                };
-                const legacyCoverAuth = hasLegacyCoverAuthMode(target.serverOrigin);
-                try {
-                  try {
-                    await runCoverAttempt(legacyCoverAuth);
-                  } catch (firstError) {
-                    if (isAborted()) throw new DOMException('Aborted', 'AbortError');
-                    const { status: firstStatus } = readTransferFailure(firstError);
-                    if (!legacyCoverAuth && firstStatus === 400) {
-                      markLegacyCoverAuthMode(target.serverOrigin);
-                      await deleteDataFileQuietly(temporaryPath);
-                      if (isAborted()) throw new DOMException('Aborted', 'AbortError');
-                      await runCoverAttempt(true);
-                    } else {
-                      throw firstError;
-                    }
-                  }
                   created.closing = true;
                   break;
                 } catch (error) {

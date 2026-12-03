@@ -20,10 +20,10 @@ export interface ConnectedServer {
 }
 
 export interface KavitaAccountIdentity {
+  kavitaVersion?: string;
   userId: number | null;
   username: string;
-  oidcId?: string | null | undefined;
-  kavitaVersion?: string | null | undefined;
+  oidcId?: string | null;
 }
 
 export interface KavitaSeries {
@@ -35,11 +35,11 @@ export interface KavitaSeries {
   pagesRead?: number;
   created: string;
   latestReadDate: string;
-  coverImage?: string | null | undefined;
-  hasCoverImage?: boolean | null | undefined;
-  coverImageLocked?: boolean | null | undefined;
-  lastModifiedUtc?: string | null | undefined;
-  lastFolderScanned?: string | null | undefined;
+  coverImage?: string | null;
+  hasCoverImage?: boolean | null;
+  coverImageLocked?: boolean | null;
+  lastModifiedUtc?: string | null;
+  lastFolderScanned?: string | null;
 }
 
 export interface KavitaPerson {
@@ -69,11 +69,11 @@ export interface KavitaChapter {
   files: KavitaFile[];
   writers: KavitaPerson[];
   lastReadingProgressUtc?: string | null;
-  coverImage?: string | null | undefined;
-  hasCoverImage?: boolean | null | undefined;
-  coverImageLocked?: boolean | null | undefined;
-  lastModifiedUtc?: string | null | undefined;
-  lastFolderScanned?: string | null | undefined;
+  coverImage?: string | null;
+  hasCoverImage?: boolean | null;
+  coverImageLocked?: boolean | null;
+  lastModifiedUtc?: string | null;
+  lastFolderScanned?: string | null;
   range?: string | null;
   number?: string | null;
   sortOrder?: number | null;
@@ -91,11 +91,11 @@ export interface KavitaVolume {
   maxNumber?: number | null;
   number?: number | null;
   chapters: KavitaChapter[];
-  coverImage?: string | null | undefined;
-  hasCoverImage?: boolean | null | undefined;
-  coverImageLocked?: boolean | null | undefined;
-  lastModifiedUtc?: string | null | undefined;
-  lastFolderScanned?: string | null | undefined;
+  coverImage?: string | null;
+  hasCoverImage?: boolean | null;
+  coverImageLocked?: boolean | null;
+  lastModifiedUtc?: string | null;
+  lastFolderScanned?: string | null;
 }
 
 export interface KavitaSeriesDetail {

@@ -5,8 +5,8 @@ import { CapacitorHttp } from '@capacitor/core';
 import { Network } from '@capacitor/network';
 import { KavitaClient, settleOnAbort } from './client';
 import { mapSeriesToBooks } from './mapper';
-import { clearLegacyCoverAuthModes, redirectTarget } from './redirects';
-import { readAccountIdentity, readHealthVersion } from './validation';
+import { redirectTarget } from './redirects';
+import { readHealthVersion } from './validation';
 import {
   getBooks,
   getPendingSync,
@@ -76,7 +76,6 @@ vi.mock('@capacitor/network', () => ({
 
 beforeEach(() => {
   clearDiagnostics();
-  clearLegacyCoverAuthModes();
   resetNativeNetworkTracker();
   networkListeners.clear();
   Object.defineProperty(navigator, 'onLine', { configurable: true, value: true });
@@ -148,29 +147,6 @@ it('builds ordered per-book cover candidates and skips zero volumeId or hasCover
       volumeId: 0,
       chapterId: 1406,
       chapterHasCoverImage: false,
-      seriesCoverImage: 'series-82.webp',
-      rev: 'rev2',
-    }),
-  ).toEqual(['https://books.example.com/kavita/api/Image/series-cover?seriesId=82&rev=rev2']);
-  expect(
-    client.coverUrls({
-      seriesId: 82,
-      volumeId: 188,
-      chapterId: 1406,
-      chapterCoverImage: null,
-      volumeCoverImage: '   ',
-      seriesCoverImage: '',
-      rev: 'rev2',
-    }),
-  ).toEqual([]);
-  expect(
-    client.coverUrls({
-      seriesId: 82,
-      volumeId: 0,
-      chapterId: 1406,
-      chapterHasCoverImage: false,
-      seriesHasCoverImage: true,
-      seriesCoverImage: null,
       rev: 'rev2',
     }),
   ).toEqual(['https://books.example.com/kavita/api/Image/series-cover?seriesId=82&rev=rev2']);
@@ -351,6 +327,64 @@ it('does not start a series request after the caller has already aborted', async
     name: 'AbortError',
   });
   expect(fetch).not.toHaveBeenCalled();
+});
+
+it('does not record a network diagnostic when a caller aborts an in-flight read', async () => {
+  let requestSignal: AbortSignal | undefined;
+  const fetchMock = vi.fn((_input: string | URL | Request, init?: RequestInit) => {
+    requestSignal = init?.signal ?? undefined;
+    return new Promise<Response>((_resolve, reject) => {
+      requestSignal?.addEventListener(
+        'abort',
+        () => reject(new DOMException('Aborted', 'AbortError')),
+        { once: true },
+      );
+    });
+  });
+  vi.stubGlobal('fetch', fetchMock as unknown as typeof fetch);
+
+  const controller = new AbortController();
+  const pending = new KavitaClient('https://books.example.com', 'abc123').getSeriesDetail(
+    4,
+    controller.signal,
+  );
+  await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledOnce());
+
+  controller.abort();
+
+  await expect(pending).rejects.toMatchObject({ kind: 'network' });
+  expect(requestSignal?.aborted).toBe(true);
+  expect(getDiagnosticCount()).toBe(0);
+});
+
+it('does not record a native network diagnostic when a caller aborts a paginated series request', async () => {
+  capacitorRuntime.native = true;
+  const controller = new AbortController();
+  let rejectPage!: (cause: unknown) => void;
+  vi.mocked(CapacitorHttp.request).mockImplementation(async (options) => {
+    if (options.url.includes('/api/Library/libraries')) {
+      return {
+        status: 200,
+        headers: {},
+        url: options.url,
+        data: JSON.stringify([{ id: 1, name: 'Books', type: 2 }]),
+      };
+    }
+    return new Promise((_resolve, reject) => {
+      rejectPage = reject;
+    });
+  });
+
+  const pending = new KavitaClient('https://books.example.com', 'abc123').getBookSeries(
+    controller.signal,
+  );
+  await vi.waitFor(() => expect(CapacitorHttp.request).toHaveBeenCalledTimes(2));
+
+  controller.abort();
+  rejectPage(new Error('socket closed'));
+
+  await expect(pending).rejects.toMatchObject({ name: 'AbortError' });
+  expect(getDiagnosticCount()).toBe(0);
 });
 
 it('follows same-origin GET redirects', async () => {
@@ -3467,251 +3501,20 @@ it('resolves an already-dispatched native saveProgress write when it finishes wi
   expect(firstSettled).toBe(true);
 });
 
-it('adapts to Kavita 0.8.9–0.9.0.2 cover ImageController HTTP 400, caches legacy mode per origin, and keeps Kavita 0.9.1.4 header-only', async () => {
-  const legacyCoverBlob = new Blob(['legacy-series-cover'], { type: 'image/webp' });
-  const modernCoverBlob = new Blob(['modern-series-cover'], { type: 'image/webp' });
-  const outboundUrls: string[] = [];
-
-  const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-    const rawUrl = String(input);
-    outboundUrls.push(rawUrl);
-    const parsed = new URL(rawUrl);
-    const headers = init?.headers as Record<string, string> | undefined;
-    expect(headers?.['x-api-key']).toBe('example-key');
-
-    if (parsed.origin === 'https://legacy.example.com') {
-      // Simulate Kavita v0.8.9–v0.9.0.2 ImageController requiring non-empty query apiKey
-      if (parsed.searchParams.get('apiKey') !== 'example-key') {
-        return {
-          ok: false,
-          status: 400,
-          headers: { get: () => null },
-        };
-      }
-      if (parsed.pathname.endsWith('/chapter-cover') || parsed.pathname.endsWith('/volume-cover')) {
-        return {
-          ok: false,
-          status: 404,
-          headers: { get: () => null },
-        };
-      }
-      return {
-        ok: true,
-        status: 200,
-        headers: { get: () => null },
-        blob: async () => legacyCoverBlob,
-      };
-    }
-
-    // Simulate Kavita v0.9.1.4 ImageController accepting x-api-key header without query apiKey
-    expect(parsed.searchParams.has('apiKey')).toBe(false);
-    if (parsed.pathname.endsWith('/chapter-cover')) {
-      return {
-        ok: false,
-        status: 404,
-        headers: { get: () => null },
-      };
-    }
-    return {
-      ok: true,
-      status: 200,
-      headers: { get: () => null },
-      blob: async () => modernCoverBlob,
-    };
+it('reads Kavita version from the authenticated account when health reports Ok', async () => {
+  vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+    const url = new URL(String(input));
+    if (url.pathname === '/api/Health') return new Response('Ok');
+    const body =
+      url.pathname === '/api/Library/libraries'
+        ? [{ id: 1, name: 'Books', type: 2 }]
+        : { id: 1, username: 'reader', kavitaVersion: ' 0.9.1.4 ' };
+    return Response.json(body);
   });
-  vi.stubGlobal('fetch', fetchMock as unknown as typeof fetch);
-
-  const legacyClient = new KavitaClient('https://legacy.example.com', 'example-key');
-  await expect(legacyClient.getCover('s82-v188-c1406.cvs--r1')).resolves.toBe(legacyCoverBlob);
-  expect(outboundUrls).toEqual([
-    'https://legacy.example.com/api/Image/chapter-cover?chapterId=1406&rev=r1',
-    'https://legacy.example.com/api/Image/chapter-cover?chapterId=1406&rev=r1&apiKey=example-key',
-    'https://legacy.example.com/api/Image/volume-cover?volumeId=188&rev=r1&apiKey=example-key',
-    'https://legacy.example.com/api/Image/series-cover?seriesId=82&rev=r1&apiKey=example-key',
-  ]);
-
-  // Subsequent cover request on the same legacy origin uses cached legacy mode directly (no extra 400 probe).
-  outboundUrls.length = 0;
-  await expect(legacyClient.getCover('s82-v188-c1406.s--r2')).resolves.toBe(legacyCoverBlob);
-  expect(outboundUrls).toEqual([
-    'https://legacy.example.com/api/Image/series-cover?seriesId=82&rev=r2&apiKey=example-key',
-  ]);
-
-  // Modern Kavita 0.9.1.4 origin stays header-only and never appends apiKey to any outbound URL.
-  outboundUrls.length = 0;
-  const modernClient = new KavitaClient('https://modern.example.com', 'example-key');
-  await expect(modernClient.getCover('s82-v188-c1406.cs--r3')).resolves.toBe(modernCoverBlob);
-  expect(outboundUrls).toEqual([
-    'https://modern.example.com/api/Image/chapter-cover?chapterId=1406&rev=r3',
-    'https://modern.example.com/api/Image/series-cover?seriesId=82&rev=r3',
-  ]);
-  expect(outboundUrls.every((url) => !url.includes('apiKey='))).toBe(true);
-
-  const diagnostics = exportDiagnostics({ appVersion: '0.3.5', platform: 'web' });
-  expect(diagnostics).not.toContain('example-key');
-  expect(diagnostics).not.toContain('legacy.example.com');
-  expect(diagnostics).not.toContain('modern.example.com');
-});
-
-it('sanitizes echoed matching apiKey on same-origin legacy cover redirects while rejecting cross-origin, downgrade, and mismatched-key redirects', async () => {
-  const expectedBlob = new Blob(['redirected-cover'], { type: 'image/png' });
-  const seenUrls: string[] = [];
-
-  const fetchMock = vi
-    .fn()
-    .mockImplementationOnce(async (input: RequestInfo | URL) => {
-      seenUrls.push(String(input));
-      return { ok: false, status: 400, headers: { get: () => null } };
-    })
-    .mockImplementationOnce(async (input: RequestInfo | URL) => {
-      seenUrls.push(String(input));
-      return {
-        ok: false,
-        status: 302,
-        type: 'basic',
-        headers: {
-          get: (name: string) =>
-            name.toLowerCase() === 'location'
-              ? '/api/Image/series-cover/?seriesId=82&rev=r1&apiKey=example-key'
-              : null,
-        },
-      };
-    })
-    .mockImplementationOnce(async (input: RequestInfo | URL) => {
-      seenUrls.push(String(input));
-      return {
-        ok: true,
-        status: 200,
-        type: 'basic',
-        headers: { get: () => null },
-        blob: async () => expectedBlob,
-      };
-    });
-  vi.stubGlobal('fetch', fetchMock as unknown as typeof fetch);
-
-  const client = new KavitaClient('https://books.example.com', 'example-key');
-  await expect(client.getCover('s82-v0-c1.s--r1')).resolves.toBe(expectedBlob);
-  expect(seenUrls).toEqual([
-    'https://books.example.com/api/Image/series-cover?seriesId=82&rev=r1',
-    'https://books.example.com/api/Image/series-cover?seriesId=82&rev=r1&apiKey=example-key',
-    'https://books.example.com/api/Image/series-cover/?seriesId=82&rev=r1&apiKey=example-key',
-  ]);
-
-  // Cross-origin 302 in legacy mode sends zero requests to foreign origin.
-  const foreignUrls: string[] = [];
-  vi.stubGlobal(
-    'fetch',
-    vi.fn(async (input: RequestInfo | URL) => {
-      const url = String(input);
-      if (url.startsWith('https://foreign.example.net')) {
-        foreignUrls.push(url);
-      }
-      return {
-        ok: false,
-        status: 302,
-        type: 'basic',
-        headers: {
-          get: (name: string) =>
-            name.toLowerCase() === 'location'
-              ? 'https://foreign.example.net/cover?apiKey=example-key'
-              : null,
-        },
-      };
-    }) as unknown as typeof fetch,
-  );
-  await expect(client.getCover('s82-v0-c1.s--r2')).rejects.toThrow();
-  expect(foreignUrls).toEqual([]);
-
-  // Mismatched echoed apiKey on same-origin 302 is rejected.
-  vi.stubGlobal(
-    'fetch',
-    vi.fn(async () => ({
-      ok: false,
-      status: 302,
-      type: 'basic',
-      headers: {
-        get: (name: string) =>
-          name.toLowerCase() === 'location'
-            ? '/api/Image/series-cover/?seriesId=82&apiKey=different-key'
-            : null,
-      },
-    })) as unknown as typeof fetch,
-  );
-  await expect(client.getCover('s82-v0-c1.s--r3')).rejects.toThrow();
-});
-
-it('resolves ConnectedServer.version from UserDto.kavitaVersion when /api/Health returns plain text Ok', async () => {
-  expect(readHealthVersion('Ok')).toBeNull();
-  expect(
-    readAccountIdentity({
-      id: 7,
-      username: 'reader',
-      kavitaVersion: ' 0.9.1.4 ',
-    }),
-  ).toEqual({
-    userId: 7,
-    username: 'reader',
-    oidcId: null,
-    kavitaVersion: '0.9.1.4',
-  });
-  expect(readAccountIdentity({ id: 7, username: 'reader', kavitaVersion: '   ' })).toEqual({
-    userId: 7,
-    username: 'reader',
-    oidcId: null,
-  });
-
-  vi.stubGlobal(
-    'fetch',
-    vi.fn(async (input: RequestInfo | URL) => {
-      const url = String(input);
-      if (url.includes('/api/Library/libraries')) {
-        return {
-          ok: true,
-          status: 200,
-          headers: { get: (): string | null => 'application/json' },
-          json: async () => [{ id: 1, name: 'Books', type: 2 }],
-        };
-      }
-      if (url.includes('/api/Health')) {
-        return {
-          ok: true,
-          status: 200,
-          headers: { get: (): string | null => 'text/plain' },
-          text: async () => 'Ok',
-          json: async () => {
-            throw new SyntaxError('Unexpected token O');
-          },
-        };
-      }
-      if (url.includes('/api/Account/refresh-account')) {
-        return {
-          ok: true,
-          status: 200,
-          headers: { get: (): string | null => 'application/json' },
-          json: async () => ({
-            id: 1,
-            username: 'reader',
-            kavitaVersion: '0.9.1.4',
-          }),
-        };
-      }
-      throw new Error(`Unexpected URL: ${url}`);
-    }) as unknown as typeof fetch,
-  );
-
-  const client = new KavitaClient('https://books.example.com', 'example-key');
-  const connected = await client.testConnection();
-  expect(connected).toEqual({
+  await expect(
+    new KavitaClient('https://books.example.com', 'abc123').testConnection(),
+  ).resolves.toEqual({
     version: '0.9.1.4',
     bookLibraries: [{ id: 1, name: 'Books', type: 2 }],
   });
-
-  const diagnostics = exportDiagnostics({
-    appVersion: '0.3.5',
-    platform: 'web',
-    kavitaVersion: connected.version,
-  });
-  expect(diagnostics).toContain('Kavita version: 0.9.1.4');
-  expect(diagnostics).not.toContain('books.example.com');
-  expect(diagnostics).not.toContain('example-key');
 });

@@ -53,6 +53,99 @@ function parseAndroidApplicationIds(buildGradleContent) {
   );
 }
 
+function extractBalancedBraces(source, openBraceIndex) {
+  if (source[openBraceIndex] !== '{') {
+    return null;
+  }
+  let depth = 0;
+  let quote = null;
+  for (let index = openBraceIndex; index < source.length; index += 1) {
+    const ch = source[index];
+    if (quote !== null) {
+      if (ch === '\\' && index + 1 < source.length) {
+        index += 1;
+        continue;
+      }
+      if (ch === quote) {
+        quote = null;
+      }
+      continue;
+    }
+    if (ch === "'" || ch === '"') {
+      quote = ch;
+      continue;
+    }
+    if (ch === '{') {
+      depth += 1;
+    } else if (ch === '}') {
+      depth -= 1;
+      if (depth === 0) {
+        return {
+          body: source.slice(openBraceIndex + 1, index),
+          endIndex: index,
+        };
+      }
+    }
+  }
+  return null;
+}
+
+function extractQuotedTokens(segment) {
+  return Array.from(segment.matchAll(/(['"])([^'"]+)\1/g), (match) => match[2].trim());
+}
+
+function parseAndroidJavaCompileInfo(buildGradleContent) {
+  const stripped = stripCodeComments(buildGradleContent);
+  const blockPattern =
+    /\btasks\s*\.\s*withType\s*\(\s*JavaCompile(?:\s*\.\s*class)?\s*\)(?:\s*\.\s*(?:configureEach|all))?\s*\{/g;
+
+  let hasBlock = false;
+  let warningsDisabled = false;
+  let compilerArgs = [];
+
+  for (const match of stripped.matchAll(blockPattern)) {
+    const openBraceIndex = match.index + match[0].length - 1;
+    const extracted = extractBalancedBraces(stripped, openBraceIndex);
+    if (!extracted) {
+      continue;
+    }
+    hasBlock = true;
+    if (/\b(?:options\s*\.\s*)?warnings\s*=\s*false\b/.test(extracted.body)) {
+      warningsDisabled = true;
+    }
+
+    const statementPattern =
+      /\b(?:options\s*\.\s*)?compilerArgs\s*(?:(=(?!=))\s*\[([^\]]*)\]|\.\s*(?:addAll|add)\s*\(([^)]*)\)|\+=\s*\[([^\]]*)\]|<<\s*([^\r\n;]+))/g;
+    for (const stmt of extracted.body.matchAll(statementPattern)) {
+      const isResetAssignment = stmt[1] === '=';
+      const rawTokens = stmt[2] ?? stmt[3] ?? stmt[4] ?? stmt[5] ?? '';
+      const tokens = extractQuotedTokens(rawTokens);
+      if (isResetAssignment) {
+        compilerArgs = tokens;
+      } else {
+        compilerArgs.push(...tokens);
+      }
+    }
+  }
+
+  const lintWarningsDisabled = /\bwarningsAsErrors\s*=\s*false\b/.test(stripped);
+  const disabledCompilerFlags = Array.from(
+    new Set(
+      compilerArgs.filter(
+        (arg) => arg === '-nowarn' || arg === '-Xlint:none' || /^-Xlint:-/.test(arg),
+      ),
+    ),
+  );
+
+  return {
+    hasBlock,
+    compilerArgs,
+    warningsDisabled,
+    lintWarningsDisabled,
+    disabledCompilerFlags,
+  };
+}
+
 export function validateAndroidManifests({
   expectedAppId,
   androidDir,
@@ -71,6 +164,31 @@ export function validateAndroidManifests({
     errors.push(
       `android/app/build.gradle applicationId (${applicationIds.join(', ') || 'missing'}) does not match capacitor.config.ts appId ${expectedAppId || 'missing'}.`,
     );
+  }
+
+  const javaCompile = parseAndroidJavaCompileInfo(appBuildGradleContent);
+  if (!javaCompile.hasBlock || !javaCompile.compilerArgs.includes('-Xlint:all')) {
+    errors.push(
+      'android/app/build.gradle must configure JavaCompile tasks with "-Xlint:all" in options.compilerArgs.',
+    );
+  }
+  if (!javaCompile.hasBlock || !javaCompile.compilerArgs.includes('-Werror')) {
+    errors.push(
+      'android/app/build.gradle must configure JavaCompile tasks with "-Werror" in options.compilerArgs.',
+    );
+  }
+  if (javaCompile.warningsDisabled) {
+    errors.push(
+      'android/app/build.gradle must not set options.warnings = false in JavaCompile tasks.',
+    );
+  }
+  if (javaCompile.disabledCompilerFlags.length > 0) {
+    errors.push(
+      `android/app/build.gradle must not disable javac warnings in JavaCompile tasks (found ${javaCompile.disabledCompilerFlags.join(', ')}).`,
+    );
+  }
+  if (javaCompile.lintWarningsDisabled) {
+    errors.push('android/app/build.gradle must not set lint warningsAsErrors = false.');
   }
 
   const capacitorCorePlugins = androidPlugins.filter((plugin) => plugin.type === 'capacitor');
@@ -245,7 +363,12 @@ export function readAndroidManifestState(rootDir = projectRoot) {
 }
 
 export function validateCapacitorManifests(rootDir = projectRoot) {
-  const iosResult = validateIosManifests(readIosManifestState(rootDir));
+  const iosState = readIosManifestState(rootDir);
+  const iosResult = validateIosManifests({
+    ...iosState,
+    packageLockExists: Boolean(iosState.packageLockExists),
+    packageLockContent: iosState.packageLockContent ?? '',
+  });
   const androidResult = validateAndroidManifests(readAndroidManifestState(rootDir));
 
   // Deduplicate any shared config/plugin resolution error messages across platforms.
@@ -260,10 +383,14 @@ export function validateCapacitorManifests(rootDir = projectRoot) {
 }
 
 export function formatCapacitorManifestFailure(errors) {
+  const hasPackageLockError = errors.some((error) => error.includes('package-lock.json'));
+  const remediation = hasPackageLockError
+    ? 'Synchronize `package-lock.json` with `package.json` (for example `npm install --package-lock-only`), run `npm run cap:sync` (or `npm run ios:sync` for iOS-only version/manifest sync), and commit the updated manifests.'
+    : 'Run `npm run cap:sync` (or `npm run ios:sync` for iOS-only version/manifest sync) and commit the updated native manifests.';
   return [
     'Capacitor native manifest validation failed:',
     ...errors.map((error) => `  - ${error}`),
-    'Run `npm run cap:sync` (or `npm run ios:sync` for iOS-only version/manifest sync) and commit the updated native manifests.',
+    remediation,
   ].join('\n');
 }
 

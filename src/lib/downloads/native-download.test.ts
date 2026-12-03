@@ -74,7 +74,6 @@ import { FileTransfer } from '@capacitor/file-transfer';
 import { Filesystem } from '@capacitor/filesystem';
 import { Network } from '@capacitor/network';
 import { clearDiagnostics, exportDiagnostics } from '../diagnostics/log';
-import { clearLegacyCoverAuthModes } from '../kavita/redirects';
 import { beginEpubDownloadSession } from './download-session';
 import {
   bookDownloadPath,
@@ -99,7 +98,6 @@ function encoded(bytes: Uint8Array): string {
 
 beforeEach(() => {
   clearDiagnostics();
-  clearLegacyCoverAuthModes();
   Object.defineProperty(navigator, 'onLine', { configurable: true, value: true });
   native.body = new TextEncoder().encode(`<html>${'server error '.repeat(20)}</html>`);
   native.deleted = [];
@@ -2332,262 +2330,33 @@ describe('local EPUB directory listing and bulk cleanup', () => {
     await expect(clearCoverCache('server-1')).rejects.toThrow('EACCES: cover dir busy');
   });
 
-  it.each(['ios', 'android'] as const)(
-    'loads chapter, volume, and series covers via cacheCover across Kavita 0.8.9–0.9.0.2 and 0.9.1.4 on %s',
-    async (platform) => {
-      native.platform = platform;
-      native.body = PNG_COVER;
-      const storedFiles = new Map<string, { size: number; mtime: number }>();
-      const outboundUrls: string[] = [];
-
-      vi.mocked(Filesystem.stat).mockImplementation(async ({ path }) => {
-        if (path === 'covers/legacy-srv' || path === 'covers/modern-srv') {
-          return {
-            type: 'directory',
-            size: 0,
-            name: path,
-            mtime: 0,
-            uri: `file://${path}`,
-          };
-        }
-        const entry = storedFiles.get(path);
-        if (!entry) throw new Error('missing');
-        return {
-          type: 'file',
-          size: entry.size,
-          name: path.split('/').at(-1) ?? path,
-          mtime: entry.mtime,
-          uri: `file://${path}`,
-        };
-      });
-      vi.mocked(Filesystem.rename).mockImplementation(async ({ from, to }) => {
-        const existing = storedFiles.get(from) ?? { size: PNG_COVER.length, mtime: 10 };
-        storedFiles.delete(from);
-        storedFiles.set(to, existing);
-      });
-      vi.mocked(Filesystem.deleteFile).mockImplementation(async ({ path }) => {
-        native.deleted.push(path);
-        storedFiles.delete(path);
-      });
-
-      const handleTransfer = async ({
-        url,
-        path,
-        headers,
-      }: {
-        url: string;
-        path: string;
-        headers?: Record<string, string>;
-      }) => {
-        outboundUrls.push(url);
-        expect(headers?.['x-api-key']).toBe('example-key');
-        const parsed = new URL(url);
-        const localPath = path.replace(/^file:\/\//, '');
-
-        if (parsed.origin === 'https://legacy.example.com') {
-          if (parsed.searchParams.get('apiKey') !== 'example-key') {
-            throw {
-              code: 'OS-PLUG-FLTR-0010',
-              data: { httpStatus: 400 },
-            };
-          }
-          if (
-            parsed.pathname.endsWith('/chapter-cover') ||
-            parsed.pathname.endsWith('/volume-cover')
-          ) {
-            throw {
-              code: 'OS-PLUG-FLTR-0010',
-              data: { httpStatus: 404 },
-            };
-          }
-          storedFiles.set(localPath, { size: PNG_COVER.length, mtime: 20 });
-          return {};
-        }
-
-        // Modern Kavita 0.9.1.4: header-only succeeds without apiKey in URL
-        expect(parsed.searchParams.has('apiKey')).toBe(false);
-        if (parsed.pathname.endsWith('/chapter-cover')) {
-          throw {
-            code: 'OS-PLUG-FLTR-0010',
-            data: { httpStatus: 404 },
-          };
-        }
-        storedFiles.set(localPath, { size: PNG_COVER.length, mtime: 30 });
-        return {};
-      };
-
-      if (platform === 'ios') {
-        vi.mocked(FileTransfer.downloadFile).mockImplementation(
-          (options) => handleTransfer(options) as never,
-        );
-      } else {
-        native.privateDownloadFile.mockImplementation((options) => handleTransfer(options));
-      }
-
-      const legacyCandidates = [
-        'https://legacy.example.com/api/Image/chapter-cover?chapterId=1406&rev=r1',
-        'https://legacy.example.com/api/Image/volume-cover?volumeId=188&rev=r1',
-        'https://legacy.example.com/api/Image/series-cover?seriesId=82&rev=r1',
-      ];
-      await expect(
-        cacheCover(
-          legacyCandidates,
-          'example-key',
-          's82-v188-c1406.cvs--r1',
-          undefined,
-          'legacy-srv',
-          true,
-          'https://legacy.example.com',
-        ),
-      ).resolves.toBe('web://file://covers/legacy-srv/s82-v188-c1406--r1.img');
-
-      expect(outboundUrls).toEqual([
-        'https://legacy.example.com/api/Image/chapter-cover?chapterId=1406&rev=r1',
-        'https://legacy.example.com/api/Image/chapter-cover?chapterId=1406&rev=r1&apiKey=example-key',
-        'https://legacy.example.com/api/Image/volume-cover?volumeId=188&rev=r1&apiKey=example-key',
-        'https://legacy.example.com/api/Image/series-cover?seriesId=82&rev=r1&apiKey=example-key',
-      ]);
-
-      // Cached legacy mode skips the 400 probe on subsequent cover loads for the same origin.
-      outboundUrls.length = 0;
-      await expect(
-        cacheCover(
-          ['https://legacy.example.com/api/Image/series-cover?seriesId=99&rev=r2'],
-          'example-key',
-          's99-v0-c99.s--r2',
-          undefined,
-          'legacy-srv',
-          true,
-          'https://legacy.example.com',
-        ),
-      ).resolves.toBe('web://file://covers/legacy-srv/s99-v0-c99--r2.img');
-      expect(outboundUrls).toEqual([
-        'https://legacy.example.com/api/Image/series-cover?seriesId=99&rev=r2&apiKey=example-key',
-      ]);
-
-      // Kavita 0.9.1.4 origin succeeds header-only with zero apiKey query parameters.
-      outboundUrls.length = 0;
-      await expect(
-        cacheCover(
-          [
-            'https://modern.example.com/api/Image/chapter-cover?chapterId=501&rev=r3',
-            'https://modern.example.com/api/Image/series-cover?seriesId=50&rev=r3',
-          ],
-          'example-key',
-          's50-v0-c501.cs--r3',
-          undefined,
-          'modern-srv',
-          true,
-          'https://modern.example.com',
-        ),
-      ).resolves.toBe('web://file://covers/modern-srv/s50-v0-c501--r3.img');
-      expect(outboundUrls).toEqual([
-        'https://modern.example.com/api/Image/chapter-cover?chapterId=501&rev=r3',
-        'https://modern.example.com/api/Image/series-cover?seriesId=50&rev=r3',
-      ]);
-      expect(outboundUrls.every((url) => !url.includes('apiKey='))).toBe(true);
-
-      const diagnostics = exportDiagnostics({ appVersion: '0.3.5', platform });
-      expect(diagnostics).not.toContain('example-key');
-      expect(diagnostics).not.toContain('legacy.example.com');
-      expect(diagnostics).not.toContain('modern.example.com');
-    },
-  );
-
-  it('strips echoed matching apiKey on same-origin legacy cover redirects and blocks cross-origin redirects in cacheCover', async () => {
-    native.body = PNG_COVER;
-    const storedFiles = new Map<string, { size: number; mtime: number }>();
-    const seenUrls: string[] = [];
-    const foreignHits: string[] = [];
-
-    vi.mocked(Filesystem.stat).mockImplementation(async ({ path }) => {
-      if (path === 'covers/server-1') {
-        return { type: 'directory', size: 0, name: path, mtime: 0, uri: `file://${path}` };
-      }
-      const entry = storedFiles.get(path);
-      if (!entry) throw new Error('missing');
-      return {
-        type: 'file',
-        size: entry.size,
-        name: path.split('/').at(-1) ?? path,
-        mtime: entry.mtime,
-        uri: `file://${path}`,
-      };
-    });
-    vi.mocked(Filesystem.rename).mockImplementation(async ({ from, to }) => {
-      const existing = storedFiles.get(from) ?? { size: PNG_COVER.length, mtime: 10 };
-      storedFiles.delete(from);
-      storedFiles.set(to, existing);
+  it('returns verified OPF spineCount from downloadEpub and verifyDownloadedEpub', async () => {
+    const sampleEpub = readFileSync('dev/kavita/data/Books/lorem-ipsum.epub');
+    vi.mocked(FileTransfer.downloadFile).mockImplementationOnce(async () => {
+      native.body = sampleEpub;
+      return {} as never;
     });
 
-    vi.mocked(FileTransfer.downloadFile)
-      .mockImplementationOnce(async ({ url }) => {
-        seenUrls.push(url);
-        throw { code: 'OS-PLUG-FLTR-0010', data: { httpStatus: 400 } };
-      })
-      .mockImplementationOnce(async ({ url }) => {
-        seenUrls.push(url);
-        throw {
-          code: 'OS-PLUG-FLTR-0010',
-          data: {
-            httpStatus: 302,
-            headers: {
-              Location: '/api/Image/series-cover/?seriesId=82&rev=r1&apiKey=example-key',
-            },
-          },
-        };
-      })
-      .mockImplementationOnce(async ({ url, path }) => {
-        seenUrls.push(url);
-        storedFiles.set(path.replace(/^file:\/\//, ''), { size: PNG_COVER.length, mtime: 20 });
-        return {} as never;
-      });
-
-    await expect(
-      cacheCover(
-        'https://books.example.com/api/Image/series-cover?seriesId=82&rev=r1',
-        'example-key',
-        's82-v0-c1.s--r1',
-        undefined,
-        'server-1',
-        true,
-        'https://books.example.com',
-      ),
-    ).resolves.toBe('web://file://covers/server-1/s82-v0-c1--r1.img');
-
-    expect(seenUrls).toEqual([
-      'https://books.example.com/api/Image/series-cover?seriesId=82&rev=r1',
-      'https://books.example.com/api/Image/series-cover?seriesId=82&rev=r1&apiKey=example-key',
-      'https://books.example.com/api/Image/series-cover/?seriesId=82&rev=r1&apiKey=example-key',
-    ]);
-
-    // Cross-origin 302 during legacy mode sends zero requests to foreign origin.
-    vi.mocked(FileTransfer.downloadFile).mockImplementation(async ({ url }) => {
-      if (url.startsWith('https://foreign.example.net')) {
-        foreignHits.push(url);
-      }
-      throw {
-        code: 'OS-PLUG-FLTR-0010',
-        data: {
-          httpStatus: 302,
-          headers: {
-            Location: 'https://foreign.example.net/steal?apiKey=example-key',
-          },
-        },
-      };
+    const downloaded = await downloadEpub(
+      'https://books.example.com/api/Download/chapter?chapterId=42',
+      'secret',
+      'spine-check',
+      undefined,
+      'https://books.example.com',
+    );
+    expect(downloaded).toMatchObject({
+      relativePath: 'books/spine-check.epub',
+      size: sampleEpub.byteLength,
+      transferredSize: sampleEpub.byteLength,
+      spineCount: 2,
     });
 
-    await expect(
-      cacheCover(
-        'https://books.example.com/api/Image/series-cover?seriesId=83&rev=r2',
-        'example-key',
-        's83-v0-c2.s--r2',
-        undefined,
-        'server-1',
-        true,
-        'https://books.example.com',
-      ),
-    ).rejects.toThrow();
-    expect(foreignHits).toEqual([]);
+    native.body = sampleEpub;
+    const verified = await verifyDownloadedEpub('books/spine-check.epub');
+    expect(verified).toMatchObject({
+      relativePath: 'books/spine-check.epub',
+      size: sampleEpub.byteLength,
+      spineCount: 2,
+    });
   });
 });

@@ -16,8 +16,6 @@ export interface SharedCoverLoader<T, K extends CoverLoadKey = number> {
   waitForIdle: () => Promise<void>;
   cancel: () => void;
   retain: (keys: ReadonlySet<K>) => void;
-  hasMissed: (key: K) => boolean;
-  clearMisses: () => void;
 }
 
 export interface SharedCoverLoaderOptions<T, K extends CoverLoadKey = number> {
@@ -32,51 +30,9 @@ export interface CoverLoaderOptions<T, K extends CoverLoadKey = number> {
   signal: AbortSignal;
   concurrency?: number;
   hasCover?: (key: K) => boolean;
-  missedKeys?: Set<K>;
   load: (key: K, signal: AbortSignal) => Promise<T>;
   onLoaded: (key: K, cover: T) => void;
   dispose?: (cover: T) => void;
-}
-
-export function isConfirmedCoverNotFoundError(error: unknown): boolean {
-  if (typeof error !== 'object' || error === null) return false;
-  const candidate = error as {
-    name?: unknown;
-    kind?: unknown;
-    status?: unknown;
-    code?: unknown;
-    connectionFailed?: unknown;
-    transportDenied?: unknown;
-    data?: { httpStatus?: unknown } | null;
-  };
-  if (candidate.name === 'AbortError') return false;
-  if (candidate.connectionFailed === true || candidate.transportDenied === true) return false;
-  if (candidate.kind !== undefined && candidate.kind !== 'server') {
-    return false;
-  }
-  if (candidate.status === 404) {
-    return true;
-  }
-  const nestedData =
-    candidate.data !== null && typeof candidate.data === 'object'
-      ? (candidate.data as { code?: unknown; httpStatus?: unknown })
-      : null;
-  const resolvedCode =
-    typeof candidate.code === 'string'
-      ? candidate.code
-      : typeof nestedData?.code === 'string'
-        ? nestedData.code
-        : undefined;
-  if (resolvedCode === 'OS-PLUG-FLTR-0010' && nestedData?.httpStatus === 404) {
-    return true;
-  }
-  return false;
-}
-
-function createConfirmedCoverMissError(): Error & { status: number } {
-  const error = new Error('Cover not found (404).') as Error & { status: number };
-  error.status = 404;
-  return error;
 }
 
 function isPromiseLike<T>(value: unknown): value is PromiseLike<T> {
@@ -120,7 +76,6 @@ export function createSharedCoverLoader<T, K extends CoverLoadKey = number>(
   const requestedConcurrency = options.concurrency ?? 6;
   const readCached = options.readCached;
   const requests = new Map<K, Request>();
-  const missingKeys = new Set<K>();
   const pending: Request[] = [];
   const inFlight = new Set<Promise<void>>();
   const maxConcurrency = Math.max(
@@ -161,18 +116,7 @@ export function createSharedCoverLoader<T, K extends CoverLoadKey = number>(
           if (request.controller.signal.aborted) throw new DOMException('Aborted', 'AbortError');
           return load(request.key, request.controller.signal);
         })
-        .then(
-          (value) => {
-            missingKeys.delete(request.key);
-            request.resolve(value);
-          },
-          (error: unknown) => {
-            if (!request.controller.signal.aborted && isConfirmedCoverNotFoundError(error)) {
-              missingKeys.add(request.key);
-            }
-            request.reject(error);
-          },
-        )
+        .then(request.resolve, request.reject)
         .finally(() => finish(request, remoteWork));
       inFlight.add(remoteWork);
     }
@@ -180,11 +124,6 @@ export function createSharedCoverLoader<T, K extends CoverLoadKey = number>(
 
   return {
     load(key) {
-      if (missingKeys.has(key)) {
-        const missed = Promise.reject<T>(createConfirmedCoverMissError());
-        missed.catch(() => {});
-        return missed;
-      }
       const existing = requests.get(key);
       if (existing && !existing.controller.signal.aborted) return existing.promise;
       const controller = new AbortController();
@@ -274,12 +213,6 @@ export function createSharedCoverLoader<T, K extends CoverLoadKey = number>(
         requests.delete(key);
       }
     },
-    hasMissed(key) {
-      return missingKeys.has(key);
-    },
-    clearMisses() {
-      missingKeys.clear();
-    },
   };
 }
 
@@ -304,21 +237,13 @@ export function loadCoversWithConcurrency<T, K extends CoverLoadKey = CoverLoadK
 ): Promise<void>;
 export async function loadCoversWithConcurrency<T, K extends CoverLoadKey = CoverLoadKey>(
   items: readonly AnyCoverLoadItem<K>[],
-  {
-    signal,
-    concurrency = 6,
-    hasCover,
-    missedKeys,
-    load,
-    onLoaded,
-    dispose,
-  }: CoverLoaderOptions<T, K>,
+  { signal, concurrency = 6, hasCover, load, onLoaded, dispose }: CoverLoaderOptions<T, K>,
 ): Promise<void> {
   const keys = [
     ...new Set(
       items
         .map((item) => extractCoverLoadKey(item))
-        .filter((key): key is K => key !== null && !hasCover?.(key) && !missedKeys?.has(key)),
+        .filter((key): key is K => key !== null && !hasCover?.(key)),
     ),
   ];
   if (signal.aborted || keys.length === 0) return;
@@ -334,14 +259,10 @@ export async function loadCoversWithConcurrency<T, K extends CoverLoadKey = Cove
 
       try {
         const cover = await load(key, signal);
-        missedKeys?.delete(key);
         if (!signal.aborted) onLoaded(key, cover);
         else dispose?.(cover);
-      } catch (error) {
+      } catch {
         if (signal.aborted) return;
-        if (isConfirmedCoverNotFoundError(error)) {
-          missedKeys?.add(key);
-        }
       }
     }
   }

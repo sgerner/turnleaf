@@ -27,48 +27,20 @@ import {
 } from './normalization';
 import { recordDiagnostic } from '../diagnostics/log';
 import { abortError, settleOnAbort } from './abort';
-import { isCoverScopeEnabled, parseCoverKey } from './mapper';
-import {
-  advanceRedirect,
-  buildCoverTransferHopUrl,
-  createRedirectState,
-  hasLegacyCoverAuthMode,
-  KavitaError,
-  markLegacyCoverAuthMode,
-  nativeHeader,
-  sanitizeLegacyCoverRedirectLocation,
-} from './redirects';
+import { parseCoverKey } from './mapper';
+import { advanceRedirect, createRedirectState, KavitaError, nativeHeader } from './redirects';
 
 export { KavitaError, settleOnAbort };
 
 export interface CoverTarget {
   seriesId: number;
-  volumeId?: number | null | undefined;
-  chapterId?: number | null | undefined;
-  coverKey?: string | null | undefined;
-  chapterCoverImage?: string | null | undefined;
-  volumeCoverImage?: string | null | undefined;
-  seriesCoverImage?: string | null | undefined;
-  chapterHasCoverImage?: boolean | null | undefined;
-  volumeHasCoverImage?: boolean | null | undefined;
-  seriesHasCoverImage?: boolean | null | undefined;
-  rev?: string | null | undefined;
-}
-
-function resolveCoverTargetScope(
-  id: number,
-  hasCoverImage: boolean | null | undefined,
-  coverImage: string | null | undefined,
-  parsedAllowed: boolean | undefined,
-): boolean {
-  if (id <= 0) return false;
-  if (typeof hasCoverImage === 'boolean') {
-    return hasCoverImage;
-  }
-  if (coverImage !== undefined) {
-    return isCoverScopeEnabled(undefined, coverImage);
-  }
-  return parsedAllowed === true;
+  volumeId?: number | null;
+  chapterId?: number | null;
+  coverKey?: string | null;
+  chapterHasCoverImage?: boolean | null;
+  volumeHasCoverImage?: boolean | null;
+  seriesHasCoverImage?: boolean | null;
+  rev?: string | null;
 }
 
 function appendCoverRev(path: string, rev?: string | null): string {
@@ -169,11 +141,11 @@ export class KavitaClient {
       this.request<unknown>('/api/Health', options).catch(() => null),
     ]);
     if (signal?.aborted) throw abortError();
-    let version = readHealthVersion(health);
-    if (version === null) {
-      const identity = await this.getAccountIdentity(signal);
-      version = identity?.kavitaVersion ?? null;
-    }
+    const version =
+      typeof health === 'string' && health.trim().toLowerCase() === 'ok'
+        ? ((await this.getAccountIdentity(signal))?.kavitaVersion ?? null)
+        : readHealthVersion(health);
+    if (signal?.aborted) throw abortError();
     return {
       version,
       bookLibraries: libraries.filter(
@@ -358,6 +330,7 @@ export class KavitaClient {
     allowedLibraryIds: ReadonlySet<number>,
     signal?: AbortSignal,
   ): Promise<SeriesPageResult> {
+    if (signal?.aborted) throw abortError();
     // /api/Series/v2 uses POST for its filter payload, not a server mutation.
     const options: ClientRequestInit = {
       method: 'POST',
@@ -433,24 +406,18 @@ export class KavitaClient {
     const chapterId = target.chapterId ?? parsed?.chapterId ?? 0;
     const volumeId = target.volumeId ?? parsed?.volumeId ?? 0;
     const seriesId = target.seriesId || parsed?.seriesId || 0;
-    const chapterAllowed = resolveCoverTargetScope(
-      chapterId,
-      target.chapterHasCoverImage,
-      target.chapterCoverImage,
-      parsed?.chapterAllowed,
-    );
-    const volumeAllowed = resolveCoverTargetScope(
-      volumeId,
-      target.volumeHasCoverImage,
-      target.volumeCoverImage,
-      parsed?.volumeAllowed,
-    );
-    const seriesAllowed = resolveCoverTargetScope(
-      seriesId,
-      target.seriesHasCoverImage,
-      target.seriesCoverImage,
-      parsed?.seriesAllowed,
-    );
+    const chapterAllowed =
+      chapterId > 0 &&
+      target.chapterHasCoverImage !== false &&
+      (parsed ? parsed.chapterAllowed : true);
+    const volumeAllowed =
+      volumeId > 0 &&
+      target.volumeHasCoverImage !== false &&
+      (parsed ? parsed.volumeAllowed : true);
+    const seriesAllowed =
+      seriesId > 0 &&
+      target.seriesHasCoverImage !== false &&
+      (parsed ? parsed.seriesAllowed : true);
 
     const urls: string[] = [];
     if (chapterAllowed) urls.push(this.chapterCoverUrl(chapterId, rev));
@@ -471,29 +438,20 @@ export class KavitaClient {
     if (urls.length === 0) {
       throw new KavitaError('Kavita returned an error (404).', 'server', 404);
     }
-    const serverOrigin = new URL(this.baseUrl).origin;
     return this.withBrowserTimeout(signal, async (combined) => {
       if (combined.aborted) throw abortError();
       for (let index = 0; index < urls.length; index += 1) {
         if (combined.aborted) throw abortError();
-        const candidateUrl = urls[index]!;
-        const legacyCoverAuth = hasLegacyCoverAuthMode(serverOrigin);
-        let response = await settleOnAbort(
-          this.browserFetchWithRedirects(candidateUrl, { signal: combined }, signal, undefined, {
-            legacyCoverAuth,
-          }),
+        const response = await settleOnAbort(
+          this.browserFetchWithRedirects(
+            urls[index]!,
+            {
+              signal: combined,
+            },
+            signal,
+          ),
           combined,
         );
-        if (!legacyCoverAuth && response.status === 400) {
-          markLegacyCoverAuthMode(serverOrigin);
-          if (combined.aborted) throw abortError();
-          response = await settleOnAbort(
-            this.browserFetchWithRedirects(candidateUrl, { signal: combined }, signal, undefined, {
-              legacyCoverAuth: true,
-            }),
-            combined,
-          );
-        }
         if (response.status === 404 && index + 1 < urls.length) {
           continue;
         }
@@ -593,11 +551,21 @@ export class KavitaClient {
           if (response.status === 204 || getHeader('content-length') === '0') {
             return { data: undefined as T, getHeader };
           }
-          const data = await this.parseJsonPayload<T>(path, () => response.json() as Promise<T>, {
-            recordErrors,
-            callerSignal: canSettleInFlight ? callerSignal : undefined,
-            timeoutSignal,
-          });
+          const data = await this.parseJsonPayload<T>(
+            path,
+            async () => {
+              if (path === '/api/Health' && getHeader('content-type')?.startsWith('text/plain')) {
+                const body = await response.text();
+                return (body.trim().toLowerCase() === 'ok' ? body : JSON.parse(body)) as T;
+              }
+              return (await response.json()) as T;
+            },
+            {
+              recordErrors,
+              callerSignal: canSettleInFlight ? callerSignal : undefined,
+              timeoutSignal,
+            },
+          );
           return { data, getHeader };
         } catch (error) {
           if (error instanceof KavitaError) throw error;
@@ -606,7 +574,7 @@ export class KavitaClient {
               ? error
               : abortError();
           }
-          if (recordErrors) {
+          if (recordErrors && !callerSignal?.aborted) {
             recordDiagnostic({ category: 'request', endpoint: path, detail: 'network-error' });
           }
           const message = timeoutSignal.aborted
@@ -750,6 +718,9 @@ export class KavitaClient {
       const getHeader = (name: string): string | null => nativeHeader(headers, name);
       if (typeof response.data === 'string') {
         if (!response.data.trim()) return { data: undefined as T, getHeader };
+        if (path === '/api/Health' && response.data.trim().toLowerCase() === 'ok') {
+          return { data: response.data as T, getHeader };
+        }
         const data = await this.parseJsonPayload<T>(path, () => JSON.parse(response.data) as T, {
           recordErrors,
           callerSignal: canSettleInFlight ? init.signal : undefined,
@@ -765,7 +736,7 @@ export class KavitaClient {
         throw error instanceof DOMException && error.name === 'AbortError' ? error : abortError();
       }
       if (error instanceof KavitaError || error instanceof DOMException) throw error;
-      if (recordErrors) {
+      if (recordErrors && !init.signal?.aborted) {
         recordDiagnostic({ category: 'request', endpoint: path, detail: 'network-error' });
       }
       throw new KavitaError(
@@ -809,10 +780,8 @@ export class KavitaClient {
     init: RequestInit,
     callerSignal: AbortSignal | null | undefined = init.signal,
     onHopStateChange?: (inFlight: boolean) => void,
-    coverOptions?: { legacyCoverAuth: boolean },
   ): Promise<Response> {
-    const serverOrigin = new URL(this.baseUrl).origin;
-    const redirects = createRedirectState(url, serverOrigin, init.method ?? 'GET');
+    const redirects = createRedirectState(url, new URL(this.baseUrl).origin, init.method ?? 'GET');
     while (true) {
       onHopStateChange?.(false);
       this.assertBrowserTransportActive(callerSignal);
@@ -833,17 +802,8 @@ export class KavitaClient {
       }
       this.assertBrowserTransportActive(callerSignal);
       this.assertBrowserTransportActive(init.signal);
-      const hopUrl =
-        coverOptions !== undefined
-          ? buildCoverTransferHopUrl(
-              redirects.currentUrl,
-              serverOrigin,
-              this.apiKey,
-              coverOptions.legacyCoverAuth,
-            )
-          : redirects.currentUrl;
       onHopStateChange?.(true);
-      const response = await fetch(hopUrl, {
+      const response = await fetch(redirects.currentUrl, {
         ...init,
         headers: this.attachBrowserAuthHeaders(init.headers),
         redirect: 'manual',
@@ -855,18 +815,13 @@ export class KavitaClient {
       ) {
         throw abortError();
       }
-      const rawLocation = response.headers.get('location');
-      const location = coverOptions?.legacyCoverAuth
-        ? sanitizeLegacyCoverRedirectLocation(
-            response.status,
-            rawLocation,
-            redirects.currentUrl,
-            serverOrigin,
-            this.apiKey,
-          )
-        : rawLocation;
       if (
-        !advanceRedirect(redirects, response.status, location, response.type === 'opaqueredirect')
+        !advanceRedirect(
+          redirects,
+          response.status,
+          response.headers.get('location'),
+          response.type === 'opaqueredirect',
+        )
       ) {
         return response;
       }

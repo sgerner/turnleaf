@@ -146,8 +146,7 @@ function optionalBoolean(value: unknown): boolean | undefined {
   return typeof value === 'boolean' ? value : undefined;
 }
 
-function optionalCoverImage(value: unknown): string | null | undefined {
-  if (value === null) return null;
+function optionalCoverImage(value: unknown): string | undefined {
   return typeof value === 'string' ? value : undefined;
 }
 
@@ -344,22 +343,16 @@ export function normalizeSeriesPage(
     const lastFolderScanned = optionalDate(row.lastFolderScanned);
     const pages = count(row.pages, SERIES_ENDPOINT, '$', index, 'pages');
     const pagesRead = progress(row.pagesRead, SERIES_ENDPOINT, '$', index, 'pagesRead');
-    const coverImage =
-      row.coverImage === undefined
-        ? undefined
-        : typeof row.coverImage === 'string'
-          ? row.coverImage
-          : null;
     const series: KavitaSeries = {
       id: idValue,
       libraryId,
       format: format === 3 ? 3 : -1,
       name: typeof row.name === 'string' ? row.name : null,
+      coverImage: typeof row.coverImage === 'string' ? row.coverImage : null,
       pages,
       created: date(row.created, SERIES_ENDPOINT, '$', index, 'created'),
       latestReadDate: date(row.latestReadDate, SERIES_ENDPOINT, '$', index, 'latestReadDate', true),
     };
-    if (coverImage !== undefined) series.coverImage = coverImage;
     if (pagesRead !== undefined) series.pagesRead = pagesRead;
     if (hasCoverImage !== undefined) series.hasCoverImage = hasCoverImage;
     if (coverImageLocked !== undefined) series.coverImageLocked = coverImageLocked;

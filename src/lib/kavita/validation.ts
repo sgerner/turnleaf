@@ -131,7 +131,7 @@ export function normalizeKavitaProgress(value: unknown): KavitaProgress | null {
 
 export function readHealthVersion(value: unknown): string | null {
   if (!isRecord(value)) return null;
-  return isString(value.version) && value.version.trim() ? value.version.trim() : null;
+  return isString(value.version) ? value.version.trim() || null : null;
 }
 
 export function readAccountIdentity(value: unknown): KavitaAccountIdentity | null {
@@ -141,12 +141,11 @@ export function readAccountIdentity(value: unknown): KavitaAccountIdentity | nul
   if (!username) return null;
   const userId = isInteger(value.id, 1) ? value.id : null;
   const oidcId = isString(value.oidcId) && value.oidcId.trim() ? value.oidcId.trim() : null;
-  const kavitaVersion =
-    isString(value.kavitaVersion) && value.kavitaVersion.trim() ? value.kavitaVersion.trim() : null;
+  const kavitaVersion = isString(value.kavitaVersion) ? value.kavitaVersion.trim() : '';
   return {
+    ...(kavitaVersion ? { kavitaVersion } : {}),
     userId,
     username,
     oidcId,
-    ...(kavitaVersion !== null ? { kavitaVersion } : {}),
   };
 }

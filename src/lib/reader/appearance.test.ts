@@ -13,6 +13,21 @@ describe('appearance serialization', () => {
     expect(parseAppearance(serializeAppearance(dark))).toEqual(dark);
   });
 
+  it('round trips dyslexic and publisher fontFamily presets and falls back on unknown values', () => {
+    for (const fontFamily of ['book', 'sans', 'accessible', 'dyslexic', 'publisher'] as const) {
+      const next = { ...defaultAppearance, fontFamily };
+      expect(parseAppearance(serializeAppearance(next)).fontFamily).toBe(fontFamily);
+    }
+
+    expect(parseAppearance('{}').fontFamily).toBe(defaultAppearance.fontFamily);
+    expect(parseAppearance('{"fontFamily":"comic-sans"}').fontFamily).toBe(
+      defaultAppearance.fontFamily,
+    );
+    expect(parseAppearance('{"fontFamily":""}').fontFamily).toBe(defaultAppearance.fontFamily);
+    expect(parseAppearance('{"fontFamily":null}').fontFamily).toBe(defaultAppearance.fontFamily);
+    expect(parseAppearance('{"fontFamily":42}').fontFamily).toBe(defaultAppearance.fontFamily);
+  });
+
   it('bounds unsafe numeric values', () => {
     expect(
       parseAppearance(
@@ -21,7 +36,7 @@ describe('appearance serialization', () => {
     ).toMatchObject({
       fontSize: 34,
       lineHeight: 1.2,
-      paragraphSpacing: 1.5,
+      paragraphSpacing: 2,
       letterSpacing: 0.2,
       wordSpacing: 0.25,
       margin: 56,
@@ -141,4 +156,9 @@ describe('appearance serialization', () => {
     expect(parseAppearance('{"volumeButtons":true}').volumeButtons).toBe(true);
     expect(parseAppearance('{"volumeButtons":false}').volumeButtons).toBe(false);
   });
+});
+
+it('preserves paragraph indent and clamps it at two em', () => {
+  expect(parseAppearance('{"textIndent":1.25}').textIndent).toBe(1.25);
+  expect(parseAppearance('{"textIndent":8}').textIndent).toBe(2);
 });

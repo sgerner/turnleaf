@@ -1,5 +1,4 @@
 import { describe, expect, it } from 'vitest';
-import { KavitaError } from '../kavita/redirects';
 import { createSharedCoverLoader, loadCoversWithConcurrency } from './cover-loader';
 
 describe('loadCoversWithConcurrency', () => {
@@ -361,81 +360,5 @@ describe('createSharedCoverLoader', () => {
     releases.get('s1-v3-c3.cvs--r1')?.();
     await expect(offscreenB).resolves.toBe('remote:s1-v3-c3.cvs--r1');
     await shared.waitForIdle();
-  });
-
-  it('caches confirmed HTTP 404 misses by coverKey until clearMisses while never caching offline, timeout, redirect, auth, or 5xx errors', async () => {
-    const attempts = new Map<string, number>();
-    let nextFailure: unknown = new KavitaError('Cover missing', 'server', 404);
-
-    const shared = createSharedCoverLoader<string, string>(async (coverKey) => {
-      attempts.set(coverKey, (attempts.get(coverKey) ?? 0) + 1);
-      if (nextFailure !== null) {
-        throw nextFailure;
-      }
-      return `cover:${coverKey}`;
-    }, 2);
-
-    // Web KavitaError 404 is negatively cached.
-    await expect(shared.load('s1-v1-c1.s--r1')).rejects.toMatchObject({ status: 404 });
-    expect(shared.hasMissed('s1-v1-c1.s--r1')).toBe(true);
-    expect(attempts.get('s1-v1-c1.s--r1')).toBe(1);
-
-    nextFailure = null;
-    await expect(shared.load('s1-v1-c1.s--r1')).rejects.toThrow('Cover not found');
-    expect(attempts.get('s1-v1-c1.s--r1')).toBe(1);
-
-    // Native OS-PLUG-FLTR-0010 404 is also negatively cached.
-    nextFailure = { code: 'OS-PLUG-FLTR-0010', data: { httpStatus: 404 } };
-    await expect(shared.load('s2-v2-c2.s--r1')).rejects.toMatchObject({
-      code: 'OS-PLUG-FLTR-0010',
-    });
-    expect(shared.hasMissed('s2-v2-c2.s--r1')).toBe(true);
-    expect(attempts.get('s2-v2-c2.s--r1')).toBe(1);
-
-    // loadCoversWithConcurrency skips negatively cached keys when wired via hasCover.
-    nextFailure = null;
-    const batchLoaded: string[] = [];
-    await loadCoversWithConcurrency(
-      [{ coverKey: 's1-v1-c1.s--r1' }, { coverKey: 's3-v3-c3.s--r1' }],
-      {
-        signal: new AbortController().signal,
-        hasCover: (key) => shared.hasMissed(key),
-        load: (key) => shared.load(key),
-        onLoaded: (key) => batchLoaded.push(key),
-      },
-    );
-    expect(batchLoaded).toEqual(['s3-v3-c3.s--r1']);
-    expect(attempts.get('s1-v1-c1.s--r1')).toBe(1);
-
-    // Non-404 errors must NEVER be negatively cached.
-    const transientAndNon404Errors: unknown[] = [
-      new DOMException('Aborted', 'AbortError'),
-      new Error('Offline'),
-      new KavitaError('Kavita did not respond in time.', 'network'),
-      new KavitaError('kavita.error.redirectDifferentServer', 'server', 302),
-      new KavitaError('Unauthorized', 'authentication', 401),
-      new KavitaError('Forbidden', 'authentication', 403),
-      new KavitaError('Bad request', 'server', 400),
-      new KavitaError('Unavailable', 'server', 503),
-      { code: 'OS-PLUG-FLTR-0008' },
-      { code: 'OS-PLUG-FLTR-0010', data: { httpStatus: 502 } },
-    ];
-    for (const [index, error] of transientAndNon404Errors.entries()) {
-      const key = `s10-v10-c${index}.s--r1`;
-      nextFailure = error;
-      await expect(shared.load(key)).rejects.toBeDefined();
-      expect(shared.hasMissed(key)).toBe(false);
-
-      nextFailure = null;
-      await expect(shared.load(key)).resolves.toBe(`cover:${key}`);
-      expect(attempts.get(key)).toBe(2);
-    }
-
-    // clearMisses resets recorded 404 misses on catalog refresh.
-    shared.clearMisses();
-    expect(shared.hasMissed('s1-v1-c1.s--r1')).toBe(false);
-    expect(shared.hasMissed('s2-v2-c2.s--r1')).toBe(false);
-    await expect(shared.load('s1-v1-c1.s--r1')).resolves.toBe('cover:s1-v1-c1.s--r1');
-    expect(attempts.get('s1-v1-c1.s--r1')).toBe(2);
   });
 });
