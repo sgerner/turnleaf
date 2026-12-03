@@ -11,11 +11,13 @@ export const fr: PartialMessages = {
   'common.back': 'Retour',
   'common.light': 'Clair',
   'common.dark': 'Sombre',
+  'common.eink': 'Encre électronique',
   'common.opensInNewTab': '(s’ouvre dans un nouvel onglet)',
   'confirm.errorFailed': 'L’action n’a pas pu être effectuée. Réessayez.',
 
   // App shell, startup & release banner
   'app.openingAriaLabel': 'Ouverture de Turnleaf',
+  'app.setupToolbarAriaLabel': 'Apparence et langue de configuration',
   'app.openingLibrary': 'Ouverture de votre bibliothèque…',
   'app.startupErrorTitle': 'Impossible d’ouvrir Turnleaf',
   'app.updateAvailable': 'Mise à jour disponible',
@@ -60,7 +62,7 @@ export const fr: PartialMessages = {
   'onboarding.showKey': 'Afficher la clé',
   'onboarding.hideKey': 'Masquer la clé',
   'onboarding.authKeyHelp':
-    'Créez cette clé dans Kavita pour un compte non-administrateur dédié ayant accès uniquement aux bibliothèques de livres ou de light novels souhaitées sur cet appareil.',
+    'Créez cette clé dans Kavita pour un compte non-administrateur dédié afin de limiter les risques en cas de fuite. Vous pouvez basculer entre vos bibliothèques de livres et de light novels dans la vue bibliothèque.',
   'onboarding.libraryNameLabel': 'Nom de la bibliothèque',
   'onboarding.optional': 'Facultatif',
   'onboarding.testingConnection': 'Test de la connexion…',
@@ -181,14 +183,38 @@ export const fr: PartialMessages = {
   'library.sortTitle': 'Titre',
   'library.sortAuthor': 'Auteur',
   'library.sortRecent': 'Lus récemment',
+  'library.sortAdded': 'Ajoutés récemment',
+  'library.sortSequence': 'Ordre de la liste de lecture',
+  'library.shelvesAriaLabel': 'Étagères de la bibliothèque',
+  'library.shelfAll': 'Tous les livres',
+  'library.shelfWantToRead': 'À lire',
+  'library.shelfReadingListLabel': 'Liste : {title}',
+  'library.shelfCollectionLabel': 'Collection : {title}',
+  'library.fallbackLibraryName': 'Bibliothèque {id}',
   'library.author': 'Auteur',
   'library.allAuthors': 'Tous les auteurs',
   'library.series': 'Série',
   'library.allSeries': 'Toutes les séries',
+  'library.activeAuthorChip': 'Auteur : {author}',
+  'library.clearAuthorChipAriaLabel': 'Auteur : {author}, effacer le filtre',
+  'library.activeSeriesChip': 'Série : {series}',
+  'library.clearSeriesChipAriaLabel': 'Série : {series}, effacer le filtre',
   'library.clearFilterValue': 'Effacer le filtre {label}',
   'library.filterSelectedAnnouncement': '{label} : {value}',
   'library.filterMatchesShown': '{shown} options disponibles.',
   'library.filterNoMatches': 'Aucune option correspondante.',
+  'library.activeFiltersAriaLabel': 'Filtres actifs',
+  'library.activeFiltersCountNone': 'Aucun filtre actif.',
+  'library.activeFiltersCountOne': '{count} filtre actif.',
+  'library.activeFiltersCountOther': '{count} filtres actifs.',
+  'library.chipShelf': 'Étagère : {shelf}',
+  'library.removeShelfFilter': 'Retirer le filtre d’étagère : {shelf}',
+  'library.chipSort': 'Tri : {sort}',
+  'library.removeSortFilter': 'Retirer l’ordre de tri : {sort}',
+  'library.chipAuthor': 'Auteur : {author}',
+  'library.removeAuthorFilter': 'Retirer le filtre d’auteur : {author}',
+  'library.chipSeries': 'Série : {series}',
+  'library.removeSeriesFilter': 'Retirer le filtre de série : {series}',
   'library.viewAriaLabel': 'Vue de la bibliothèque',
   'library.viewGrid': 'Grille',
   'library.viewList': 'Liste',
@@ -207,6 +233,10 @@ export const fr: PartialMessages = {
   'library.refreshingButton': 'Actualisation…',
   'library.refreshLibraryButton': 'Actualiser la bibliothèque',
   'library.noBooksMatch': 'Aucun livre ne correspond à votre recherche.',
+  'library.noBooksInShelf': 'Aucun livre dans {shelf}.',
+  'library.noBooksMatchFilters': 'Aucun livre ne correspond aux filtres actifs : {filters}.',
+  'library.showAllBooks': 'Afficher tous les livres',
+  'library.clearActiveFilters': 'Effacer les filtres',
   'library.clearSearchAndFilters': 'Effacer la recherche et les filtres',
   'library.openingDownloadedBook': 'Ouverture du livre téléchargé…',
   'library.openOffline': 'Ouvrir hors ligne',
@@ -350,6 +380,8 @@ export const fr: PartialMessages = {
   'bookActions.downloadForOffline': 'Télécharger pour lecture hors ligne',
   'bookActions.savedOnThisDevice': 'Enregistré sur cet appareil',
   'bookActions.syncFurthestRead': 'Synchroniser la lecture la plus avancée',
+  'bookActions.filterBySeries': 'Filtrer par série : {series}',
+  'bookActions.filterByAuthor': 'Filtrer par auteur : {author}',
   'bookActions.markAsRead': 'Marquer comme lu',
   'bookActions.removeDownload': 'Supprimer le téléchargement',
 
@@ -390,8 +422,11 @@ export const fr: PartialMessages = {
   'conflict.descriptionSuffix': '.',
   'conflict.thisDevice': 'Cet appareil',
   'conflict.kavita': 'Kavita',
-  'conflict.pageOf': 'Page {page} sur {total}',
-  'conflict.page': 'Page {page}',
+  'conflict.percentWithChapter': '{percent}% ({chapter})',
+  'conflict.percentSectionOf': '{percent}% (Section {section} sur {total})',
+  'conflict.percentSection': '{percent}% (Section {section})',
+  'conflict.percentOnly': '{percent}%',
+  'conflict.section': 'Section {section}',
   'conflict.continueLocal': 'Continuer depuis cet appareil',
   'conflict.continueKavita': 'Continuer depuis Kavita',
   'conflict.savingChoice': 'Enregistrement du choix…',
@@ -431,7 +466,8 @@ export const fr: PartialMessages = {
   'settings.replaceApiKey': 'Remplacer la clé API',
   'settings.replaceApiKeyPlaceholder': 'Saisir une nouvelle clé Kavita',
   'settings.testing': 'Test…',
-  'settings.newKeyHelp': 'La nouvelle clé est testée avant d’être enregistrée.',
+  'settings.newKeyHelp':
+    'Utilisez un compte Kavita non-administrateur dédié pour limiter les risques en cas de fuite. La nouvelle clé est testée avant d’être enregistrée.',
   'settings.error.enterNewKey': 'Saisissez une nouvelle clé d’authentification Kavita.',
   'settings.error.updateApiKeyOffline':
     'Aucune connexion réseau. Connectez-vous à Kavita pour mettre à jour la clé API.',
@@ -502,6 +538,8 @@ export const fr: PartialMessages = {
   'reader.liveLocation': '{section}, page {page} sur {total}, {progress} terminé.',
   'reader.keyboardHelp':
     'Utilisez Gauche, Haut, Page préc. ou Maj+Espace pour la page précédente. Utilisez Droite, Bas, Page suiv. ou Espace pour la page suivante. Appuyez sur Échap pour fermer un panneau ou effacer la sélection.',
+  'reader.keyboardHelpRtl':
+    'Utilisez Droite, Haut, Page préc. ou Maj+Espace pour la page précédente. Utilisez Gauche, Bas, Page suiv. ou Espace pour la page suivante. Appuyez sur Échap pour fermer un panneau ou effacer la sélection.',
   'reader.pageNavigationAriaLabel': 'Navigation de page',
   'reader.previousPage': 'Page précédente',
   'reader.nextPage': 'Page suivante',
@@ -553,6 +591,7 @@ export const fr: PartialMessages = {
   'reader.appearance.paragraphSpacing': 'Espacement des paragraphes',
   'reader.appearance.letterSpacing': 'Espacement des lettres',
   'reader.appearance.wordSpacing': 'Espacement des mots',
+  'reader.appearance.textIndent': 'Retrait de paragraphe',
   'reader.appearance.em': '{value} em',
   'reader.appearance.alignment': 'Alignement',
   'reader.appearance.alignmentNatural': 'Naturel',
@@ -754,110 +793,20 @@ export const fr: PartialMessages = {
   'bookLabels.percentComplete': '{percent}% terminé',
   'bookLabels.bookActionsFor': 'Actions du livre {title}',
 
-  // Server URL validation errors
-  'url.error.empty': 'Saisissez l’adresse de votre serveur Kavita.',
-  'url.error.invalid':
-    'Saisissez une adresse de serveur valide, telle que https://books.example.com.',
-  'url.error.protocol': 'L’adresse du serveur doit utiliser HTTPS ou HTTP.',
-  'url.error.unsafeParts': 'Supprimez les identifiants et les paramètres de requête de l’adresse.',
-
-  // Kavita transport, redirect & payload errors
-  'kavita.error.unreadableResponse':
-    'La réponse Kavita sur {endpoint} n’a pas pu être lue : {path} : attendu {expected}, reçu {actualType}.',
-  'kavita.error.unreadableResponseWithContext':
-    'La réponse Kavita sur {endpoint} ({context}) n’a pas pu être lue : {path} : attendu {expected}, reçu {actualType}.',
-  'kavita.error.oversizedSeriesPage': 'Kavita a renvoyé une page de séries surdimensionnée.',
-  'kavita.error.incompleteSeriesPage': 'Kavita a renvoyé une page de séries incomplète.',
-  'kavita.error.repeatedSeriesPage': 'Kavita a renvoyé une page de séries répétée.',
-  'kavita.error.tooManySeries': 'Kavita a renvoyé trop de séries.',
-  'kavita.error.tooManySeriesPages': 'Kavita a renvoyé trop de pages de séries.',
-  'kavita.error.invalidProgressResponse':
-    'Kavita a renvoyé une réponse de progression de lecture invalide.',
-  'kavita.error.timeout': 'Kavita n’a pas répondu à temps.',
-  'kavita.error.unreachable': 'Impossible de joindre Kavita. Vérifiez l’adresse et le réseau.',
-  'kavita.error.offline': 'Impossible de joindre Kavita hors ligne.',
-  'kavita.error.noNetworkConnection': 'Aucune connexion réseau.',
-  'kavita.error.malformedJson': 'Kavita a renvoyé du JSON mal formé sur {endpoint}.',
-  'kavita.error.httpStatus': 'Kavita a renvoyé une erreur ({status}).',
-  'kavita.error.syncFailedFallback':
-    'La progression de lecture n’a pas pu être synchronisée avec Kavita.',
-
-  // EPUB archive validation errors
-  'epub.error.invalidFilenameEncoding': 'L’EPUB contient un encodage de nom de fichier invalide.',
-  'epub.error.unsafeArchivePath': 'L’EPUB contient un chemin d’archive non sécurisé.',
-  'epub.error.malformedArchivePath': 'L’EPUB contient un chemin d’archive mal formé.',
-  'epub.error.pathTraversal': 'L’EPUB contient une entrée de traversée de chemin.',
-  'epub.error.invalidArchivePath': 'L’EPUB contient un chemin d’archive invalide.',
-  'epub.error.centralDirectoryMalformed': 'Le répertoire central de l’EPUB est mal formé.',
-  'epub.error.centralDirectoryTruncated': 'Le répertoire central de l’EPUB est tronqué.',
-  'epub.error.centralDirectoryEntryTruncated':
-    'Une entrée du répertoire central de l’EPUB est tronquée.',
-  'epub.error.unsupportedZipLayout': 'L’EPUB utilise une structure ZIP non prise en charge.',
-  'epub.error.unsupportedOrEncryptedEntry':
-    'L’EPUB utilise une entrée ZIP non prise en charge ou chiffrée.',
-  'epub.error.duplicateArchivePaths': 'L’EPUB contient des chemins d’archive en double.',
-  'epub.error.overlappingLocalHeaders':
-    'L’EPUB contient des en-têtes de fichiers locaux qui se chevauchent.',
-  'epub.error.outOfBoundsLocalHeader': 'L’EPUB contient un en-tête de fichier local hors limites.',
-  'epub.error.truncatedFileEntry': 'L’EPUB contient une entrée de fichier tronquée.',
-  'epub.error.centralDirectoryTrailingData':
-    'Le répertoire central de l’EPUB contient des données résiduelles.',
-  'epub.error.missingUncompressedMimetype':
-    'L’EPUB doit commencer par une entrée mimetype non compressée.',
-  'epub.error.localHeaderMalformed': 'L’en-tête de fichier local de l’EPUB est mal formé.',
-  'epub.error.mimetypeHeaderMalformed': 'L’en-tête local mimetype de l’EPUB est mal formé.',
-  'epub.error.mimetypeTruncated': 'L’entrée mimetype de l’EPUB est tronquée.',
-  'epub.error.notEpubContainer': 'Le fichier téléchargé n’est pas un conteneur EPUB.',
-  'epub.error.containerXmlInvalidEncoding': 'L’encodage de container.xml de l’EPUB est invalide.',
-  'epub.error.containerXmlMalformed': 'Le document container.xml de l’EPUB est mal formé.',
-  'epub.error.containerXmlMissingRootfile':
-    'Le document container.xml de l’EPUB ne contient pas de rootfile.',
-  'epub.error.containerEntryTooLarge': 'L’entrée de conteneur de l’EPUB est trop volumineuse.',
-  'epub.error.containerHeaderTruncated': 'L’en-tête local du conteneur de l’EPUB est tronqué.',
-  'epub.error.containerHeaderMalformed': 'L’en-tête local du conteneur de l’EPUB est mal formé.',
-  'epub.error.containerEntryTruncated': 'L’entrée de conteneur de l’EPUB est tronquée.',
-  'epub.error.containerEntryEncrypted': 'L’entrée de conteneur de l’EPUB est chiffrée.',
-  'epub.error.containerEntryMalformed': 'L’entrée de conteneur de l’EPUB est mal formée.',
-  'epub.error.emptyOrTooSmall': 'L’EPUB téléchargé est vide ou trop petit.',
-  'epub.error.tooLarge': 'L’EPUB téléchargé est trop volumineux.',
-  'epub.error.truncated': 'L’EPUB téléchargé est tronqué.',
-  'epub.error.zipEndRecordTruncated': 'L’enregistrement de fin ZIP de l’EPUB est tronqué.',
-  'epub.error.zipEndRecordMissing': 'L’enregistrement de fin ZIP de l’EPUB est manquant.',
-  'epub.error.zipCentralDirectoryInvalid': 'Le répertoire central ZIP de l’EPUB est invalide.',
-  'epub.error.expandedTooLarge': 'L’EPUB dépasse la taille décompressée prise en charge.',
-  'epub.error.missingRequiredContainerFiles':
-    'Il manque les fichiers de conteneur requis dans l’EPUB.',
-  'epub.error.containerXmlEntryInvalid': 'L’entrée container.xml de l’EPUB est invalide.',
-  'epub.error.zip64OutOfBounds': 'La valeur ZIP64 de l’EPUB dépasse les limites prises en charge.',
-  'epub.error.invalidPackagePath': 'Le chemin du paquet de l’EPUB est invalide.',
-  'epub.error.notEpubFile': 'Kavita n’a pas renvoyé de fichier EPUB.',
-  'epub.error.chapterArchiveAmbiguous':
-    'L’archive du chapitre téléchargée n’a pas pu être associée sans ambiguïté au fichier EPUB demandé.',
-  'epub.error.chapterArchiveMissingTarget':
-    'L’archive du chapitre téléchargée ne contenait pas le fichier EPUB demandé.',
-  'epub.error.chapterArchiveTruncated': 'L’archive du chapitre téléchargée est tronquée.',
-  'epub.error.extractedEpubExpandedTooLarge': 'L’EPUB extrait dépasse sa taille déclarée.',
-  'epub.error.chapterArchiveExtractFailed':
-    'L’entrée de l’archive du chapitre n’a pas pu être extraite.',
-  'epub.error.extractedEpubSizeMismatch':
-    'La taille de l’EPUB extrait ne correspondait pas à l’archive du chapitre.',
-  'epub.error.extractedEpubEmptyOrTooSmall': 'L’EPUB extrait est vide ou trop petit.',
-  'epub.error.extractedEpubTooLarge': 'L’EPUB extrait est trop volumineux.',
-  'epub.error.chapterArchiveHeaderTruncated':
-    'L’en-tête local de l’archive du chapitre est tronqué.',
-  'epub.error.chapterArchiveHeaderMalformed':
-    'L’en-tête local de l’archive du chapitre est mal formé.',
-  'epub.error.chapterArchiveEncrypted': 'L’archive du chapitre contient une entrée chiffrée.',
-  'epub.error.chapterArchiveEntryHeaderInvalid':
-    'L’en-tête d’entrée de l’archive du chapitre est invalide.',
-  'epub.error.chapterArchiveEntryNameTruncated':
-    'Le nom de l’entrée de l’archive du chapitre est tronqué.',
-  'epub.error.chapterArchiveStoredSizeInvalid':
-    'La taille stockée de l’entrée de l’archive du chapitre est invalide.',
-  'epub.error.extractedEpubIntegrityFailed':
-    'L’EPUB extrait a échoué à la vérification d’intégrité.',
-  'epub.error.downloadedEpubAmbiguous':
-    'L’EPUB téléchargé n’a pas pu être associé sans ambiguïté au fichier du chapitre demandé.',
-  'epub.error.chapterArchiveNoEpub':
-    'L’archive du chapitre téléchargée ne contient aucun fichier EPUB.',
+  // Server continuity confirmation dialogs
+  'continuity.differentAccount.title': 'Réinitialiser la bibliothèque locale pour ce compte ?',
+  'continuity.differentAccount.body':
+    'Ces identifiants appartiennent à un autre compte Kavita. La réinitialisation effacera vos livres enregistrés, téléchargements, marque-pages, surlignages, notes et progressions non synchronisées de cet appareil.',
+  'continuity.incompatibleLibraries.title':
+    'Réinitialiser la bibliothèque locale pour ce serveur ?',
+  'continuity.incompatibleLibraries.body':
+    'Les bibliothèques de livres de ce serveur ne correspondent pas à votre bibliothèque enregistrée. La réinitialisation effacera vos livres enregistrés, téléchargements, marque-pages, surlignages, notes et progressions non synchronisées de cet appareil.',
+  'continuity.unverified.title':
+    'Conserver votre bibliothèque enregistrée ou réinitialiser les données locales ?',
+  'continuity.unverified.body':
+    'Turnleaf n’a pas pu vérifier automatiquement que cette connexion utilise le même compte Kavita. Conservez votre bibliothèque enregistrée s’il s’agit du même compte, ou réinitialisez les données locales si vous changez de compte.',
+  'continuity.keepAction': 'Conserver la bibliothèque',
+  'continuity.keepingAction': 'Conservation…',
+  'continuity.resetAction': 'Réinitialiser les données locales',
+  'continuity.resettingAction': 'Réinitialisation…',
 };

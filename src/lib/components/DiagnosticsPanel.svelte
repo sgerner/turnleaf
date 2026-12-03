@@ -7,7 +7,7 @@
     getDiagnosticCount,
     subscribeDiagnostics,
   } from '../diagnostics/log';
-  import { t, translateDescriptor, type MessageDescriptor } from '../i18n/index.svelte';
+  import { t } from '../i18n/index.svelte';
 
   const UTF8 = 'utf8' as Encoding;
 
@@ -28,7 +28,7 @@
   let diagnosticCount = $state(getDiagnosticCount());
   let diagnosticsVisible = $state(false);
   let diagnosticsOutput = $state('');
-  let diagnosticsMessage = $state<MessageDescriptor | null>(null);
+  let diagnosticsMessage = $state('');
   let exporting = $state(false);
   let diagnosticsField = $state<HTMLTextAreaElement | null>(null);
 
@@ -54,7 +54,7 @@
   );
 
   async function copyDiagnostics(): Promise<void> {
-    diagnosticsMessage = null;
+    diagnosticsMessage = '';
     diagnosticsOutput = diagnosticsText();
     try {
       const text = diagnosticsOutput;
@@ -76,16 +76,16 @@
         }
         if (!copied) throw new Error('Clipboard unavailable');
       }
-      diagnosticsMessage = { key: 'diagnostics.copied' };
+      diagnosticsMessage = t('diagnostics.copied');
     } catch {
       diagnosticsVisible = true;
-      diagnosticsMessage = { key: 'diagnostics.copyUnavailable' };
+      diagnosticsMessage = t('diagnostics.copyUnavailable');
     }
   }
 
   async function downloadDiagnostics(): Promise<void> {
     if (exporting) return;
-    diagnosticsMessage = null;
+    diagnosticsMessage = '';
     diagnosticsOutput = diagnosticsText();
     exporting = true;
     try {
@@ -97,7 +97,7 @@
           directory: Directory.Documents,
           encoding: UTF8,
         });
-        diagnosticsMessage = { key: 'diagnostics.savedToDocuments', params: { filename } };
+        diagnosticsMessage = t('diagnostics.savedToDocuments', { filename });
       } else {
         const file = new Blob([diagnosticsOutput], { type: 'text/plain;charset=utf-8' });
         const url = URL.createObjectURL(file);
@@ -109,11 +109,11 @@
         link.remove();
         window.setTimeout(() => URL.revokeObjectURL(url), 30_000);
         diagnosticsVisible = true;
-        diagnosticsMessage = { key: 'diagnostics.downloadReviewHint' };
+        diagnosticsMessage = t('diagnostics.downloadReviewHint');
       }
     } catch {
       diagnosticsVisible = true;
-      diagnosticsMessage = { key: 'diagnostics.downloadUnavailable' };
+      diagnosticsMessage = t('diagnostics.downloadUnavailable');
     } finally {
       exporting = false;
     }
@@ -129,12 +129,12 @@
   }
 
   async function clearDiagnosticLog(): Promise<void> {
-    diagnosticsMessage = null;
+    diagnosticsMessage = '';
     await clearDiagnostics();
     if (!diagnosticsVisible) {
       diagnosticsOutput = '';
     }
-    diagnosticsMessage = { key: 'diagnostics.cleared' };
+    diagnosticsMessage = t('diagnostics.cleared');
   }
 
   const compactButtonClass = 'btn btn-sm btn-multiline min-h-11 preset-tonal-surface !text-sm';
@@ -202,7 +202,7 @@
         : 'break-words text-sm text-surface-700-300'}
     role="status"
   >
-    {diagnosticsMessage ? translateDescriptor(diagnosticsMessage) : ''}
+    {diagnosticsMessage}
   </p>
 {/snippet}
 

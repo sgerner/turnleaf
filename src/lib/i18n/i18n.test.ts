@@ -15,7 +15,6 @@ import {
   BOOT_LOCALE_STORAGE_KEY,
   bootstrapBootLocale,
   clearBootLocaleCache,
-  formatLocalizedDateTime,
   formatMessage,
   getLocalePreference,
   getResolvedLocale,
@@ -25,7 +24,6 @@ import {
   isMessageKey,
   LOCALE_LOADERS,
   loadLocale,
-  LocalizedUiError,
   normalizeLocalePreference,
   readBootLocaleCache,
   refreshSystemLocale,
@@ -50,75 +48,6 @@ afterEach(async () => {
 });
 
 describe('i18n locale resolution and fallback', () => {
-  it('reacts to window languagechange events when preference is system without overriding explicit locales', async () => {
-    const originalLanguages = navigator.languages;
-    try {
-      Object.defineProperty(navigator, 'languages', {
-        configurable: true,
-        value: ['en-US'],
-      });
-      await initLocale('system');
-      expect(getResolvedLocale()).toBe('en');
-      expect(document.documentElement.lang).toBe('en');
-
-      Object.defineProperty(navigator, 'languages', {
-        configurable: true,
-        value: ['es-MX', 'en-US'],
-      });
-      window.dispatchEvent(new Event('languagechange'));
-      await vi.waitFor(() => {
-        expect(getResolvedLocale()).toBe('es');
-      });
-      expect(document.documentElement.lang).toBe('es');
-      expect(t('settings.title')).toBe(es['settings.title']);
-
-      // Explicit locale preference ignores system languagechange until switched back to system
-      await setLocalePreference('fr');
-      Object.defineProperty(navigator, 'languages', {
-        configurable: true,
-        value: ['ja-JP'],
-      });
-      window.dispatchEvent(new Event('languagechange'));
-      expect(getResolvedLocale()).toBe('fr');
-      expect(document.documentElement.lang).toBe('fr');
-
-      await setLocalePreference('system');
-      expect(getResolvedLocale()).toBe('ja');
-      expect(document.documentElement.lang).toBe('ja');
-      expect(t('settings.title')).toBe(ja['settings.title']);
-    } finally {
-      Object.defineProperty(navigator, 'languages', {
-        configurable: true,
-        value: originalLanguages,
-      });
-      window.dispatchEvent(new Event('languagechange'));
-    }
-  });
-
-  it('preserves English Error.message on LocalizedUiError while translating descriptors dynamically', async () => {
-    await setLocalePreference('de');
-    const error = new LocalizedUiError('kavita.error.httpStatus', {
-      status: 503,
-    });
-    expect(error.message).toBe('Kavita returned an error (503).');
-    expect(hasMessageDescriptor(error)).toBe(true);
-    expect(isMessageKey('kavita.error.httpStatus')).toBe(true);
-    expect(isMessageKey('nonexistent.key')).toBe(false);
-    expect(translateDescriptor(error.descriptor)).toBe(
-      translate('de', 'kavita.error.httpStatus', {
-        status: 503,
-      }),
-    );
-  });
-
-  it('formats ISO timestamps in the resolved locale across all eight supported locales', async () => {
-    const iso = '2026-09-08T14:30:00.000Z';
-    for (const option of SUPPORTED_LOCALES) {
-      await setLocalePreference(option.code);
-      expect(formatLocalizedDateTime(iso)).toBe(new Date(iso).toLocaleString(option.code));
-    }
-    expect(formatLocalizedDateTime('not-a-valid-date')).toBe('not-a-valid-date');
-  });
   it('resolves supported language tags and falls back to en otherwise', () => {
     expect(resolveSystemLocale(['zh-CN'])).toBe('zh-Hans');
     expect(resolveSystemLocale(['zh_CN'])).toBe('zh-Hans');
@@ -134,8 +63,10 @@ describe('i18n locale resolution and fallback', () => {
     expect(resolveSystemLocale(['ja-JP'])).toBe('ja');
     expect(resolveSystemLocale(['en-US', 'zh-CN'])).toBe('en');
     expect(resolveSystemLocale(['ko-KR', 'zh-CN'])).toBe('zh-Hans');
-    expect(resolveSystemLocale(['zh-TW'])).toBe('en');
-    expect(resolveSystemLocale(['zh-Hant-HK'])).toBe('en');
+    expect(resolveSystemLocale(['zh-TW'])).toBe('zh-Hans');
+    expect(resolveSystemLocale(['zh-HK'])).toBe('zh-Hans');
+    expect(resolveSystemLocale(['zh-Hant'])).toBe('zh-Hans');
+    expect(resolveSystemLocale(['zh-Hant-HK'])).toBe('zh-Hans');
     expect(resolveSystemLocale(['ko-KR'])).toBe('en');
     expect(resolveSystemLocale([])).toBe('en');
   });
@@ -414,6 +345,20 @@ describe('i18n locale resolution and fallback', () => {
       expect(
         ariaLabel.startsWith(visible),
         `WCAG 2.5.3 Return to link prefix mismatch for ${locale}: "${ariaLabel}" vs "${visible}"`,
+      ).toBe(true);
+
+      const authorChip = messages['library.activeAuthorChip']!;
+      const authorChipAria = messages['library.clearAuthorChipAriaLabel']!;
+      expect(
+        authorChipAria.startsWith(authorChip),
+        `WCAG 2.5.3 Author chip prefix mismatch for ${locale}: "${authorChipAria}" vs "${authorChip}"`,
+      ).toBe(true);
+
+      const seriesChip = messages['library.activeSeriesChip']!;
+      const seriesChipAria = messages['library.clearSeriesChipAriaLabel']!;
+      expect(
+        seriesChipAria.startsWith(seriesChip),
+        `WCAG 2.5.3 Series chip prefix mismatch for ${locale}: "${seriesChipAria}" vs "${seriesChip}"`,
       ).toBe(true);
     }
   });

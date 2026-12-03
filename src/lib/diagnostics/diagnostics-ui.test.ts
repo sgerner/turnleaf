@@ -128,7 +128,6 @@ import { Filesystem } from '@capacitor/filesystem';
 import App from '../../App.svelte';
 import DiagnosticsPanel from '../components/DiagnosticsPanel.svelte';
 import Onboarding from '../components/Onboarding.svelte';
-import { setLocalePreference, translate } from '../i18n/index.svelte';
 import { clearDiagnostics, exportDiagnostics, getDiagnosticCount, recordDiagnostic } from './log';
 
 const mountedComponents: Array<Record<string, unknown>> = [];
@@ -220,7 +219,6 @@ describe('shared diagnostics across onboarding and startup', () => {
     for (const instance of mountedComponents.splice(0)) {
       await unmount(instance);
     }
-    await setLocalePreference('system');
     document.body.innerHTML = '';
   });
 
@@ -588,95 +586,6 @@ describe('shared diagnostics across onboarding and startup', () => {
     await waitForUi(() => {
       expect(getDiagnosticCount()).toBe(0);
       expect(env.files.has('DATA:diagnostics.json')).toBe(false);
-    });
-  });
-
-  it('re-renders App startup errors, DiagnosticsPanel status notices, and Onboarding errors live on locale change without leaking raw Error.message', async () => {
-    env.failGetServer = true;
-    const writeText = vi.fn().mockResolvedValue(undefined);
-    Object.defineProperty(navigator, 'clipboard', {
-      configurable: true,
-      value: { writeText },
-    });
-
-    const { container: startupContainer } = renderComponent(App);
-    const startupMain = await waitForUi(() => {
-      const el = startupContainer.querySelector('main');
-      expect(el?.querySelector('[role="alert"]')?.textContent).toContain(
-        translate('en', 'app.error.databaseOpenFailed'),
-      );
-      return el!;
-    });
-    const startupHeading = startupMain.querySelector('h1')!;
-    const startupAlert = startupMain.querySelector('[role="alert"]')!;
-    const startupStatus = startupMain.querySelector('[role="status"]')!;
-    expect(startupHeading.textContent?.trim()).toBe(translate('en', 'app.startupErrorTitle'));
-    expect(startupAlert.textContent).not.toContain('SQLite open error');
-
-    buttonByText(startupMain, 'Copy diagnostics').click();
-    await waitForUi(() => {
-      expect(startupStatus.textContent).toContain(translate('en', 'diagnostics.copied'));
-    });
-
-    // Switch locale live while startupError heading/alert and diagnosticsMessage status are displayed
-    await setLocalePreference('es');
-    flushSync();
-    expect(startupHeading.textContent?.trim()).toBe(translate('es', 'app.startupErrorTitle'));
-    expect(startupAlert.textContent).toContain(translate('es', 'app.error.databaseOpenFailed'));
-    expect(startupStatus.textContent).toContain(translate('es', 'diagnostics.copied'));
-
-    await setLocalePreference('en');
-    flushSync();
-
-    // Verify Onboarding masks raw storage Error.message and updates URL/Kavita/setup errors live
-    const { container: onboardingContainer } = renderComponent(Onboarding, {
-      onConnected: vi.fn(),
-    });
-    const urlInput = onboardingContainer.querySelector<HTMLInputElement>('input[type="url"]')!;
-    urlInput.value = 'ftp://invalid.example.com';
-    urlInput.dispatchEvent(new Event('input', { bubbles: true }));
-    flushSync();
-    onboardingContainer
-      .querySelector('form')!
-      .dispatchEvent(new SubmitEvent('submit', { bubbles: true, cancelable: true }));
-
-    await waitForUi(() => {
-      expect(onboardingContainer.querySelector('#connection-error')?.textContent).toContain(
-        translate('en', 'onboarding.error.invalidServerUrl'),
-      );
-    });
-
-    await setLocalePreference('ja');
-    flushSync();
-    expect(onboardingContainer.querySelector('#connection-error')?.textContent).toContain(
-      translate('ja', 'onboarding.error.invalidServerUrl'),
-    );
-
-    // Trigger SQLite saveServer failure with raw English Error('SQLite write error')
-    vi.stubGlobal(
-      'fetch',
-      vi.fn(async () => ({
-        ok: true,
-        status: 200,
-        headers: { get: () => null },
-        json: async () => [{ id: 1, name: 'Shelf', type: 2 }],
-      })) as unknown as typeof fetch,
-    );
-    env.failSaveServer = true;
-    urlInput.value = 'https://books.example.com';
-    urlInput.dispatchEvent(new Event('input', { bubbles: true }));
-    const keyInput = onboardingContainer.querySelector<HTMLInputElement>('#kavita-auth-key')!;
-    keyInput.value = 'valid-key';
-    keyInput.dispatchEvent(new Event('input', { bubbles: true }));
-    flushSync();
-    onboardingContainer
-      .querySelector('form')!
-      .dispatchEvent(new SubmitEvent('submit', { bubbles: true, cancelable: true }));
-
-    await waitForUi(() => {
-      const errorText = onboardingContainer.querySelector('#connection-error')?.textContent ?? '';
-      expect(errorText).toContain(translate('ja', 'onboarding.error.setupSaveFailed'));
-      expect(errorText).not.toContain('SQLite write error');
     });
   });
 

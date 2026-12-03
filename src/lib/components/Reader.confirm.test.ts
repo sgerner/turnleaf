@@ -43,7 +43,6 @@ vi.mock('../reader/session', async (importOriginal) => {
 });
 
 import { getPreferences, resetLocalDatabase, setPreferences } from '../database/database';
-import { LocalizedUiError } from '../i18n/index.svelte';
 import { MAX_ANNOTATIONS, addAnnotation } from '../reader/annotations';
 import { MAX_BOOKMARKS, renameBookmark, toggleBookmark } from '../reader/bookmarks';
 import Reader from './Reader.svelte';
@@ -379,13 +378,13 @@ describe('Reader destructive action confirmations', () => {
 
   it('preserves z-40 sync confirmation alertdialog when manual sync finds a divergent Kavita reading position, awaiting async acceptance and surfacing rejection errors', async () => {
     let resolveAccept: (() => void) | null = null;
-    let rejectReason: unknown = null;
+    let shouldRejectAccept = false;
     const accept = vi.fn(
       () =>
         new Promise<void>((resolve, reject) => {
           resolveAccept = () => {
-            if (rejectReason) {
-              reject(rejectReason);
+            if (shouldRejectAccept) {
+              reject(new Error('Kavita sync write failed.'));
             } else {
               resolve();
             }
@@ -460,7 +459,7 @@ describe('Reader destructive action confirmations', () => {
 
     // Async rejection during accept() opens decoupled z-40 reader error alertdialog and restores focus on dismiss
     mockDisplayServerLocation.mockClear();
-    rejectReason = new LocalizedUiError('library.msg.savedPositionChangedResync');
+    shouldRejectAccept = true;
     syncButton.click();
     await flushUi();
     Array.from(host.querySelectorAll<HTMLButtonElement>('[role="alertdialog"] button'))[1]!.click();
@@ -472,31 +471,7 @@ describe('Reader destructive action confirmations', () => {
     const errorDialog = host.querySelector<HTMLElement>('[aria-labelledby="reader-error-title"]');
     expect(errorDialog).not.toBeNull();
     expect(errorDialog?.parentElement?.classList.contains('z-40')).toBe(true);
-    expect(errorDialog?.textContent).toContain(
-      'The saved reading position changed. Sync again to retry.',
-    );
-
-    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
-    await flushUi();
-    expect(host.querySelector('[aria-labelledby="reader-error-title"]')).toBeNull();
-    expect(document.activeElement).toBe(syncButton);
-
-    // Untyped internal errors fall back to localized reader.sync.latestOpenFailed without leaking raw Error.message
-    rejectReason = new Error('Kavita sync write failed.');
-    syncButton.click();
-    await flushUi();
-    Array.from(host.querySelectorAll<HTMLButtonElement>('[role="alertdialog"] button'))[1]!.click();
-    await flushUi();
-    resolveAccept!();
-    await flushUi();
-
-    const fallbackDialog = host.querySelector<HTMLElement>(
-      '[aria-labelledby="reader-error-title"]',
-    );
-    expect(fallbackDialog?.textContent).toContain(
-      'Kavita’s latest reading position could not be opened.',
-    );
-    expect(fallbackDialog?.textContent).not.toContain('Kavita sync write failed.');
+    expect(errorDialog?.textContent).toContain('Kavita sync write failed.');
 
     window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
     await flushUi();
@@ -557,11 +532,14 @@ describe('Reader destructive action confirmations', () => {
 
     const panel = host.querySelector<HTMLElement>('#reader-annotations')!;
     expect(panel).not.toBeNull();
-    const closeHeaderButton = panel.firstElementChild as HTMLButtonElement | null;
-    expect(closeHeaderButton?.tagName).toBe('BUTTON');
+    const headerContainer = panel.firstElementChild as HTMLElement | null;
+    expect(headerContainer?.classList.contains('dialog-header')).toBe(true);
+    const heading = headerContainer?.querySelector<HTMLElement>('#reader-annotations-title');
+    const closeHeaderButton = headerContainer?.querySelector<HTMLButtonElement>('button');
+    expect(heading).not.toBeNull();
     expect(closeHeaderButton?.getAttribute('title')).toBe('Close');
     expect(closeHeaderButton?.getAttribute('aria-label')).toBe('Close highlights and notes');
-    expect(closeHeaderButton?.nextElementSibling?.id).toBe('reader-annotations-title');
+    expect(heading?.nextElementSibling).toBe(closeHeaderButton);
 
     const passageSelect = panel.querySelector<HTMLSelectElement>(
       'select[aria-label="Passage on this page"]',

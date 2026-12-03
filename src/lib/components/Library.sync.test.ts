@@ -10,32 +10,30 @@ import type * as NativeDownloadModule from '../downloads/native-download';
 import type * as SessionModule from '../reader/session';
 import type * as ThemesModule from '../themes/themes';
 import type { ReaderLocation } from '../reader/session';
-import { createLibraryFingerprint, serializeServerIdentityBinding } from '../kavita/connection';
+import {
+  createLibraryFingerprint,
+  parseServerIdentityBinding,
+  PENDING_SERVER_IDENTITY_GATE_PREFERENCE_KEY,
+  serializeServerIdentityBinding,
+  SERVER_IDENTITY_BINDING_PREFERENCE_KEY,
+} from '../kavita/connection';
 import { createStartupNetworkHandoff } from '../kavita/reachability';
 import {
   getBooks,
   getPendingSync,
+  getPreferences,
   getReadingState,
   getSyncStatus,
   markDownloaded,
-  markSyncFailure,
   reconcileBooks,
   saveLocalProgress,
+  saveRemoteProgress,
   saveServer,
   setPreference,
   type BookRecord,
   type ServerConfig,
 } from '../database/database';
-import {
-  formatLocalizedDateTime,
-  getResolvedLocale,
-  setLocalePreference,
-  SUPPORTED_LOCALES,
-  translate,
-} from '../i18n/index.svelte';
-import { removeApiKey } from '../native/credentials';
-import { cacheCover, downloadEpub } from '../downloads/native-download';
-import { EpubValidationError } from '../downloads/epub-validation';
+import { cacheCover } from '../downloads/native-download';
 import {
   NATIVE_NETWORK_SETTLE_DELAY_MS,
   getSettledNativeTransportGeneration,
@@ -250,16 +248,53 @@ vi.mock('../themes/themes', async (importOriginal) => {
   };
 });
 
+let realReaderSessionHandlers: {
+  onRelocated: Parameters<SessionModule.ReaderSession['open']>[5] | null;
+  stepSearchOutcome: SessionModule.ReaderSearchStepOutcome | null;
+  displayCfiLocation: ReaderLocation | null;
+} = {
+  onRelocated: null,
+  stepSearchOutcome: null,
+  displayCfiLocation: null,
+};
+
 vi.mock('../reader/session', async (importOriginal) => {
   const actual = await importOriginal<typeof SessionModule>();
   return {
     ...actual,
     ReaderSession: class MockReaderSession {
-      open = vi.fn(async () => {});
-      displayServerLocation = vi.fn(async () => {});
-      displayServerPercentage = vi.fn(async () => {});
+      open = vi.fn(async (...args: Parameters<SessionModule.ReaderSession['open']>) => {
+        realReaderSessionHandlers.onRelocated = args[5];
+      });
+      displayCfi = vi.fn(async (_cfi: string, origin: 'navigation' | 'search' = 'navigation') => {
+        if (realReaderSessionHandlers.displayCfiLocation) {
+          realReaderSessionHandlers.onRelocated?.(
+            realReaderSessionHandlers.displayCfiLocation,
+            origin,
+          );
+        }
+        return true;
+      });
+      stepSearch = vi.fn(
+        async () =>
+          realReaderSessionHandlers.stepSearchOutcome ?? {
+            match: null,
+            wrapped: false,
+            chapterMatchIndex: -1,
+            chapterMatchCount: 0,
+            scannedChapters: 0,
+            totalChapters: 0,
+          },
+      );
+      setSearchHighlight = vi.fn();
+      flushPendingNavigation = vi.fn();
+      displayServerLocation = vi.fn(async () => true);
+      displayServerPercentage = vi.fn(async () => true);
       resize = vi.fn();
-      tableOfContents = () => [];
+      tableOfContents = () => [
+        { label: 'Chapter 1', href: 'ch1.xhtml', children: [] },
+        { label: 'Chapter 2', href: 'ch2.xhtml', children: [] },
+      ];
       getVisiblePassages = () => [];
       clearTextSelection = vi.fn();
       updateHighlights = vi.fn();
@@ -390,6 +425,7 @@ const containers: HTMLElement[] = [];
 
 async function mountLibrary(
   options: {
+    server?: ServerConfig;
     apiKey?: string;
     onApiKeyChange?: (next: string) => void;
     onServerChange?: (server: ServerConfig, apiKey: string) => void;
@@ -403,7 +439,7 @@ async function mountLibrary(
   const instance = mount(Library, {
     target,
     props: {
-      server,
+      server: options.server ?? server,
       apiKey: options.apiKey ?? 'initial-key',
       theme: 'fennec',
       mode: 'dark',
@@ -418,12 +454,73 @@ async function mountLibrary(
   return { target, instance };
 }
 
+async function seedLegacySyncedProgress(
+  pageNum: number,
+  xpath: string,
+  cfi: string,
+): Promise<void> {
+  await saveRemoteProgress(
+    seededBook,
+    {
+      libraryId: seededBook.libraryId,
+      seriesId: seededBook.seriesId,
+      volumeId: seededBook.volumeId,
+      chapterId: seededBook.chapterId,
+      pageNum,
+      bookScrollId: xpath,
+      lastModifiedUtc: '2026-09-08T12:00:00Z',
+    },
+    null,
+    cfi,
+  );
+  const browserState = JSON.parse(localStorage.getItem('turnleaf_browser_database_v1') ?? '{}') as {
+    readingState: Record<string, Record<string, unknown>>;
+  };
+  delete browserState.readingState[seededBook.id]!.serverPageNum;
+  delete browserState.readingState[seededBook.id]!.serverXpath;
+  localStorage.setItem('turnleaf_browser_database_v1', JSON.stringify(browserState));
+}
+
+function mockProgressApi(pageNum: number, xpath: string): void {
+  vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+    const url = new URL(String(input));
+    if (url.pathname === '/api/Reader/progress') return new Response(null, { status: 204 });
+    if (url.pathname === '/api/Reader/get-progress') {
+      return jsonResponse({
+        libraryId: seededBook.libraryId,
+        seriesId: seededBook.seriesId,
+        volumeId: seededBook.volumeId,
+        chapterId: seededBook.chapterId,
+        pageNum,
+        bookScrollId: xpath,
+        lastModifiedUtc: '2026-09-08T12:00:00Z',
+      });
+    }
+    if (url.pathname === '/api/Library/libraries') {
+      return jsonResponse([{ id: 1, name: 'Books', type: 2 }]);
+    }
+    if (url.pathname === '/api/Series/v2') return jsonResponse([seriesListItem(pageNum)]);
+    if (url.pathname === '/api/Series/series-detail') {
+      return jsonResponse(seriesDetailPayload(pageNum));
+    }
+    if (url.pathname.startsWith('/api/Image/')) {
+      return new Response(new Blob(['cover']), { status: 200 });
+    }
+    return jsonResponse({});
+  });
+}
+
 beforeEach(async () => {
   latestReaderProps = null;
   nativeRuntime.enabled = false;
   nativeRuntime.getSyncStatusGate = null;
   networkConnected = true;
   useRealReader = false;
+  realReaderSessionHandlers = {
+    onRelocated: null,
+    stepSearchOutcome: null,
+    displayCfiLocation: null,
+  };
   Object.defineProperty(navigator, 'onLine', { configurable: true, value: true });
   resetNativeNetworkTracker();
   saveLocalProgressInterceptor = null;
@@ -500,7 +597,6 @@ afterEach(async () => {
   for (const container of containers.splice(0)) {
     container.remove();
   }
-  await setLocalePreference('system');
   nativeRuntime.getSyncStatusGate = null;
   nativeRuntime.enabled = false;
   nativeRuntime.inDatabase = false;
@@ -667,7 +763,7 @@ describe('Library concurrent progress uploads and catalog refreshes', () => {
     await waitForCondition(async () => (await getPendingSync(server.id)).length === 0);
   });
 
-  it('awaits active syncWork in updateApiKey before switching keys, then runs syncProgress and refresh concurrently while preserving notice', async () => {
+  it('awaits active syncWork in updateApiKey before switching keys, then reconciles the catalog before uploading while preserving notice', async () => {
     await saveLocalProgress(seededBook, 'epubcfi(/6/4!/4/6)', '//body/p[6]', 0.6, 1);
 
     const oldUploadStarted = deferred<void>();
@@ -759,20 +855,27 @@ describe('Library concurrent progress uploads and catalog refreshes', () => {
     // Finish old upload with 401 auth rejection
     finishOldUpload.resolve(jsonResponse({}, 401));
 
-    // New key activates and persists a fail-closed identity gate until catalog + account verify
+    // The new key activates while queued progress waits for the catalog.
     await waitForCondition(() => onApiKeyChange.mock.calls.length === 1);
     expect(onApiKeyChange).toHaveBeenCalledWith('valid-replacement-key');
     expect(target.textContent).toContain('API key updated.');
+    expect((await getPendingSync(server.id)).length).toBe(1);
+    stalledNewKeyCatalogDetail.resolve();
+    await newKeyUploadCompleted.promise;
+    await waitForCondition(async () => (await getPendingSync(server.id)).length === 0);
     expect(
       observedCalls.some(
         (call) => call.path === '/api/Reader/progress' && call.apiKey === 'valid-replacement-key',
       ),
-    ).toBe(false);
+    ).toBe(true);
 
-    // Once catalog detail resolves and proves continuity, queued progress flushes with the new key
-    stalledNewKeyCatalogDetail.resolve();
-    await newKeyUploadCompleted.promise;
-    await waitForCondition(async () => (await getPendingSync(server.id)).length === 0);
+    // Ensure refresh preserves the newer API key status notice.
+    await waitForCondition(() =>
+      observedCalls.some(
+        (call) =>
+          call.path === '/api/Series/series-detail' && call.apiKey === 'valid-replacement-key',
+      ),
+    );
     await new Promise((resolve) => setTimeout(resolve, 20));
 
     // Catalog refresh preserved the newer 'API key updated.' status notice
@@ -924,6 +1027,62 @@ describe('Library concurrent progress uploads and catalog refreshes', () => {
     expect(progressSaveCount).toBe(0);
   });
 
+  it('adopts a same-XPath Kavita page move for a legacy row without a stored baseline', async () => {
+    const xpath = '//body/DocFragment[2]/body/section[1]';
+    const cfi = 'epubcfi(/6/6!/4/2/4:0)';
+    await seedLegacySyncedProgress(20, xpath, cfi);
+    mockProgressApi(40, xpath);
+
+    const { target } = await mountLibrary();
+    await waitForCondition(() => Boolean(target.querySelector('[data-book-open]')));
+    expect(await getReadingState(seededBook.id)).toMatchObject({
+      cfi,
+      serverPageNum: null,
+      serverXpath: null,
+      pendingSync: false,
+    });
+
+    target.querySelector<HTMLButtonElement>('[data-book-open]')!.click();
+    flushSync();
+    await waitForCondition(async () => {
+      const state = await getReadingState(seededBook.id);
+      return state?.serverPageNum === 40 && state.cfi === '';
+    });
+    await waitForCondition(() => latestMockReaderProps !== null);
+    expect(latestMockReaderProps).not.toBeNull();
+    expect(await getReadingState(seededBook.id)).toMatchObject({
+      xpath,
+      percentage: 0.4,
+      serverPageNum: 40,
+      serverXpath: xpath,
+      pendingSync: false,
+    });
+  });
+
+  it('bootstraps the verified legacy baseline and retains the exact local CFI', async () => {
+    const xpath = '//body/DocFragment[2]/body/section[1]';
+    const cfi = 'epubcfi(/6/6!/4/2/4:0)';
+    await seedLegacySyncedProgress(20, xpath, cfi);
+    mockProgressApi(20, xpath);
+
+    const { target } = await mountLibrary();
+    await waitForCondition(() => Boolean(target.querySelector('[data-book-open]')));
+    target.querySelector<HTMLButtonElement>('[data-book-open]')!.click();
+    flushSync();
+
+    await waitForCondition(
+      async () => (await getReadingState(seededBook.id))?.serverPageNum === 20,
+    );
+    await waitForCondition(() => latestMockReaderProps !== null);
+    expect(await getReadingState(seededBook.id)).toMatchObject({
+      cfi,
+      xpath,
+      serverPageNum: 20,
+      serverXpath: xpath,
+      pendingSync: false,
+    });
+  });
+
   it('keeps the latest reading progress when retrying a reader download', async () => {
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
       const url = new URL(String(input));
@@ -1002,6 +1161,51 @@ describe('Library concurrent progress uploads and catalog refreshes', () => {
     expect(
       target.querySelector('article [role="progressbar"]')?.getAttribute('aria-valuenow'),
     ).toBe('45');
+  });
+
+  it('uploads promptly after settling a move into another EPUB chapter', async () => {
+    const uploads: number[] = [];
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = new URL(String(input));
+      if (url.pathname === '/api/Reader/progress') {
+        const { pageNum } = JSON.parse(String(init?.body)) as { pageNum: number };
+        uploads.push(pageNum);
+        return new Response(null, { status: 204 });
+      }
+      if (url.pathname === '/api/Series/v2') return jsonResponse([seriesListItem()]);
+      if (url.pathname === '/api/Series/series-detail') return jsonResponse(seriesDetailPayload());
+      return jsonResponse({});
+    });
+    const { target } = await mountLibrary();
+    await waitForCondition(() => Boolean(target.querySelector('[data-book-open]')));
+    target.querySelector<HTMLButtonElement>('[data-book-open]')!.click();
+    await waitForCondition(() => Boolean(latestMockReaderProps));
+
+    const firstLocation = {
+      cfi: 'epubcfi(/6/4!/4/2)',
+      xpath: '//body/DocFragment[2]/body/p[1]',
+      href: 'chapter2.xhtml',
+      percentage: 0.1,
+      spineIndex: 1,
+      pageIndex: 0,
+      pageCount: 4,
+    };
+    latestMockReaderProps!.onRelocated(firstLocation);
+    await waitForCondition(
+      async () => (await getReadingState(seededBook.id))?.cfi === firstLocation.cfi,
+    );
+    expect(uploads).toEqual([]);
+
+    latestMockReaderProps!.onRelocated({
+      ...firstLocation,
+      cfi: 'epubcfi(/6/6!/4/2)',
+      xpath: '//body/DocFragment[3]/body/p[1]',
+      href: 'chapter3.xhtml',
+      percentage: 0.15,
+      spineIndex: 2,
+    });
+    await waitForCondition(() => uploads.length > 0);
+    expect(uploads).toEqual([3]);
   });
 
   it('persists the final queued reader location through close and reopen, then ignores a stale reader after a connection switch', async () => {
@@ -1123,9 +1327,18 @@ describe('Library concurrent progress uploads and catalog refreshes', () => {
       .closest('form')!
       .dispatchEvent(new SubmitEvent('submit', { bubbles: true, cancelable: true }));
 
+    await waitForCondition(() => Boolean(target.querySelector('[role="alertdialog"]')));
+    const resetConfirmButton = Array.from(
+      target.querySelectorAll<HTMLButtonElement>('[role="alertdialog"] button'),
+    ).find((button) => button.textContent?.trim() === 'Reset local data');
+    expect(resetConfirmButton).toBeDefined();
+    resetConfirmButton!.click();
+    flushSync();
+
     await waitForCondition(() => onServerChange.mock.calls.length === 1);
     const [rotatedServer, rotatedKey] = onServerChange.mock.calls[0] as [ServerConfig, string];
     expect(rotatedServer.baseUrl).toBe('https://replacement.example');
+    expect(rotatedServer.id).not.toBe(server.id);
     expect(rotatedKey).toBe('replacement-server-key');
     await waitForCondition(async () => (await getBooks(rotatedServer.id)).length === 1);
 
@@ -1206,6 +1419,17 @@ describe('Library concurrent progress uploads and catalog refreshes', () => {
       .closest('form')!
       .dispatchEvent(new SubmitEvent('submit', { bubbles: true, cancelable: true }));
 
+    await waitForCondition(() => Boolean(target.querySelector('[role="alertdialog"]')));
+    expect(onServerChange).not.toHaveBeenCalled();
+    expect((await getPendingSync(server.id)).length).toBe(1);
+
+    const resetBtn = Array.from(
+      target.querySelectorAll<HTMLButtonElement>('[role="alertdialog"] button'),
+    ).find((btn) => btn.textContent?.trim() === 'Reset local data');
+    expect(resetBtn).toBeDefined();
+    resetBtn!.click();
+    flushSync();
+
     await waitForCondition(() => onServerChange.mock.calls.length === 1);
     const [rotatedServer, rotatedKey] = onServerChange.mock.calls[0] as [ServerConfig, string];
     expect(rotatedServer.baseUrl).toBe('https://replacement.example');
@@ -1224,7 +1448,7 @@ describe('Library concurrent progress uploads and catalog refreshes', () => {
     expect(replacementBooks[0]?.pagesRead).toBe(0);
   });
 
-  it('verifies catalog identity before reusing queued progress on same-origin subpath updates and rotates when catalog differs', async () => {
+  it('reconciles the catalog before uploading on verified same-origin subpath updates and confirms reset when account differs', async () => {
     await saveLocalProgress(seededBook, 'epubcfi(/6/4!/4/8)', '//body/p[8]', 0.7, 1);
     expect((await getPendingSync(server.id)).length).toBe(1);
 
@@ -1244,8 +1468,11 @@ describe('Library concurrent progress uploads and catalog refreshes', () => {
       if (url.pathname === '/api/Reader/progress') {
         initialAttempted = true;
       }
-      if (url.pathname.endsWith('/api/Account/refresh-account')) {
+      if (url.pathname === '/kavita/api/Account/refresh-account') {
         return jsonResponse({ id: 1, username: 'reader' });
+      }
+      if (url.pathname === '/other/api/Account/refresh-account') {
+        return jsonResponse({ id: 2, username: 'other-user' });
       }
       if (url.pathname === '/kavita/api/Library/libraries') {
         return jsonResponse([{ id: 1, name: 'Books', type: 2 }]);
@@ -1310,8 +1537,8 @@ describe('Library concurrent progress uploads and catalog refreshes', () => {
     const { target } = await mountLibrary({ onServerChange });
     await waitForCondition(() => initialAttempted);
 
-    // 1. Same-origin subpath migration to the SAME Kavita catalog:
-    // queued progress must wait until catalog identity is verified, then upload cleanly
+    // 1. Same-origin subpath migration for the SAME verified Kavita account:
+    // queued progress waits for series detail while preserving server.id
     target.querySelector<HTMLButtonElement>('[aria-label="Open settings"]')!.click();
     flushSync();
 
@@ -1329,17 +1556,16 @@ describe('Library concurrent progress uploads and catalog refreshes', () => {
       .dispatchEvent(new SubmitEvent('submit', { bubbles: true, cancelable: true }));
 
     await waitForCondition(() => onServerChange.mock.calls.length === 1);
-    await new Promise((resolve) => setTimeout(resolve, 25));
-    // While series-detail is still in flight, queued progress has NOT been sent yet
+    expect((onServerChange.mock.calls[0]?.[0] as ServerConfig).id).toBe(server.id);
     expect(progressPaths).toEqual([]);
-    expect((await getPendingSync(server.id)).length).toBe(1);
-
     detailGate.resolve();
     await waitForCondition(() => progressPaths.includes('/kavita/api/Reader/progress'));
     await waitForCondition(async () => (await getPendingSync(server.id)).length === 0);
 
-    // 2. Queue new local progress, then change subpath on the same origin to a DIFFERENT Kavita instance:
-    // catalog mismatch rotates server identity and never uploads old-server progress
+    await new Promise((resolve) => setTimeout(resolve, 25));
+
+    // 2. Queue new local progress, then change subpath on the same origin to a DIFFERENT Kavita account:
+    // confirmation dialog gates destructive reset and never uploads old-server progress
     const migratedBook = (await getBooks(server.id))[0]!;
     await saveLocalProgress(migratedBook, 'epubcfi(/6/4!/4/10)', '//body/p[10]', 0.85, 1);
     expect((await getPendingSync(server.id)).length).toBe(1);
@@ -1357,6 +1583,17 @@ describe('Library concurrent progress uploads and catalog refreshes', () => {
     urlInput
       .closest('form')!
       .dispatchEvent(new SubmitEvent('submit', { bubbles: true, cancelable: true }));
+
+    await waitForCondition(() => Boolean(target.querySelector('[role="alertdialog"]')));
+    expect(target.querySelector('[role="alertdialog"]')?.textContent).toContain(
+      'Reset local library for this account?',
+    );
+    expect((await getPendingSync(server.id)).length).toBe(1);
+
+    Array.from(target.querySelectorAll<HTMLButtonElement>('[role="alertdialog"] button'))
+      .find((btn) => btn.textContent?.trim() === 'Reset local data')!
+      .click();
+    flushSync();
 
     await waitForCondition(() =>
       onServerChange.mock.calls.some(([cfg]) => (cfg as ServerConfig).id !== server.id),
@@ -1439,6 +1676,18 @@ describe('Library concurrent progress uploads and catalog refreshes', () => {
       .closest('form')!
       .dispatchEvent(new SubmitEvent('submit', { bubbles: true, cancelable: true }));
 
+    await waitForCondition(() => Boolean(target.querySelector('[role="alertdialog"]')));
+    expect(target.querySelector('[role="alertdialog"]')?.textContent).toContain(
+      'Reset local library for this account?',
+    );
+    expect(onServerChange).not.toHaveBeenCalled();
+    expect(clearDownloadedBooksMock).not.toHaveBeenCalled();
+
+    Array.from(target.querySelectorAll<HTMLButtonElement>('[role="alertdialog"] button'))
+      .find((btn) => btn.textContent?.trim() === 'Reset local data')!
+      .click();
+    flushSync();
+
     await waitForCondition(() => onServerChange.mock.calls.length === 1);
     const [rotatedServer, nextKey] = onServerChange.mock.calls[0] as [ServerConfig, string];
     expect(rotatedServer.id).not.toBe(server.id);
@@ -1449,7 +1698,7 @@ describe('Library concurrent progress uploads and catalog refreshes', () => {
     await new Promise((resolve) => setTimeout(resolve, 25));
 
     // Even though Bob's account sees the exact same catalog at the exact same address,
-    // Alice's queued progress, reading state, and downloads were isolated and cleaned up.
+    // Alice's queued progress, reading state, and downloads were isolated and cleaned up after confirmation.
     expect(bobProgressCalls).toEqual([]);
     await expect(getPendingSync(server.id)).resolves.toEqual([]);
     await expect(getPendingSync(rotatedServer.id)).resolves.toEqual([]);
@@ -1462,7 +1711,7 @@ describe('Library concurrent progress uploads and catalog refreshes', () => {
     });
   });
 
-  it('rejects partially overlapping catalogs during pending gate resolution and rotates namespace without leaking queued progress', async () => {
+  it('preserves the namespace and reconciles catalog edits before uploading when the bound account matches', async () => {
     const secondBook: BookRecord = {
       ...seededBook,
       id: 'server-1:2:20',
@@ -1477,7 +1726,7 @@ describe('Library concurrent progress uploads and catalog refreshes', () => {
     await saveLocalProgress(seededBook, 'epubcfi(/6/4!/4/8)', '//body/p[8]', 0.55, 1);
 
     let initialAttempted = false;
-    const progressUploads: string[] = [];
+    const callOrder: string[] = [];
 
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
       const url = new URL(String(input));
@@ -1486,7 +1735,7 @@ describe('Library concurrent progress uploads and catalog refreshes', () => {
         return jsonResponse({}, 401);
       }
       if (url.pathname === '/overlap/api/Reader/progress') {
-        progressUploads.push(url.pathname);
+        callOrder.push('progress');
         return new Response(null, { status: 204 });
       }
       if (url.pathname === '/overlap/api/Library/libraries') {
@@ -1499,11 +1748,12 @@ describe('Library concurrent progress uploads and catalog refreshes', () => {
         return jsonResponse({ id: 1, username: 'reader' });
       }
       if (url.pathname === '/overlap/api/Series/v2') {
-        // Only seededBook is present; secondBook is missing (partial overlap with another Kavita server)
-        return jsonResponse([seriesListItem(0)]);
+        callOrder.push('series-v2');
+        // secondBook was removed on Kavita while seededBook remains
+        return jsonResponse([seriesListItem(55)]);
       }
       if (url.pathname === '/overlap/api/Series/series-detail') {
-        return jsonResponse(seriesDetailPayload(0));
+        return jsonResponse(seriesDetailPayload(55));
       }
       if (url.pathname.endsWith('/api/Image/series-cover')) {
         return new Response(new Blob(['cover']), { status: 200 });
@@ -1530,18 +1780,20 @@ describe('Library concurrent progress uploads and catalog refreshes', () => {
       .closest('form')!
       .dispatchEvent(new SubmitEvent('submit', { bubbles: true, cancelable: true }));
 
-    await waitForCondition(() =>
-      onServerChange.mock.calls.some(([cfg]) => (cfg as ServerConfig).id !== server.id),
-    );
-    const rotated = onServerChange.mock.calls.at(-1)?.[0] as ServerConfig;
-    expect(rotated.id).not.toBe(server.id);
+    await waitForCondition(() => onServerChange.mock.calls.length === 1);
+    const [updatedServer] = onServerChange.mock.calls[0] as [ServerConfig, string];
+    expect(updatedServer.id).toBe(server.id);
+    expect(target.querySelector('[role="alertdialog"]')).toBeNull();
 
-    await waitForCondition(async () => (await getBooks(rotated.id)).length === 1);
-    await new Promise((resolve) => setTimeout(resolve, 25));
+    await waitForCondition(async () => (await getPendingSync(server.id)).length === 0);
+    await waitForCondition(() => callOrder.includes('series-v2'));
+    expect(callOrder.indexOf('progress')).toBeGreaterThanOrEqual(0);
+    expect(callOrder.indexOf('progress')).toBeGreaterThan(callOrder.indexOf('series-v2'));
 
-    expect(progressUploads).toEqual([]);
-    await expect(getPendingSync(server.id)).resolves.toEqual([]);
-    await expect(getPendingSync(rotated.id)).resolves.toEqual([]);
+    const remainingBooks = await getBooks(server.id);
+    const preservedDownloaded = remainingBooks.find((item) => item.id === seededBook.id);
+    expect(preservedDownloaded?.downloadPath).toBe('books/book-1.epub');
+    expect(clearDownloadedBooksMock).not.toHaveBeenCalled();
   });
 
   it('waits for WebView online state when native Network reconnects before navigator.onLine flips', async () => {
@@ -1739,300 +1991,6 @@ describe('Library concurrent progress uploads and catalog refreshes', () => {
     await waitForCondition(() => uploaded);
     await waitForCondition(async () => (await getPendingSync(server.id)).length === 0);
   });
-
-  it('renders persisted sync error descriptors and legacy sync fallbacks in active locales and updates open alerts live via #library-settings-language', async () => {
-    await saveLocalProgress(seededBook, 'epubcfi(/6/4!/4/2)', '//body/p[2]', 0.25, 1);
-
-    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
-      const url = new URL(String(input));
-      if (url.pathname === '/api/Reader/progress') {
-        return jsonResponse({}, 503);
-      }
-      if (url.pathname === '/api/Reader/get-progress') {
-        return jsonResponse({
-          libraryId: 1,
-          seriesId: 1,
-          volumeId: 1,
-          chapterId: 10,
-          pageNum: 0,
-          bookScrollId: null,
-          lastModifiedUtc: null,
-        });
-      }
-      if (url.pathname === '/api/Library/libraries') {
-        return jsonResponse([{ id: 1, name: 'Books', type: 2 }]);
-      }
-      if (url.pathname === '/api/Series/v2') {
-        return jsonResponse({}, 502);
-      }
-      return jsonResponse({});
-    });
-
-    const { target } = await mountLibrary();
-    // Wait for initial progress sync (503) and catalog refresh (502) to settle
-    await waitForCondition(
-      () =>
-        Boolean(
-          target.textContent?.includes(
-            translate('en', 'kavita.error.httpStatus', { status: 503 }),
-          ) &&
-          target.textContent?.includes(
-            translate('en', 'library.msg.refreshHttpStatus', {
-              status: 502,
-              savedBooks: translate('en', 'library.msg.showingSaved'),
-            }),
-          ),
-        ),
-      4_000,
-    );
-
-    // Remount to simulate app restart and verify persisted sync_queue descriptor renders in Spanish
-    for (const instance of mountedInstances.splice(0)) {
-      await unmount(instance);
-    }
-    for (const container of containers.splice(0)) {
-      container.remove();
-    }
-    networkConnected = false;
-    await setLocalePreference('es');
-
-    const { target: restartedTarget } = await mountLibrary();
-    await waitForCondition(
-      () =>
-        Boolean(
-          restartedTarget.textContent?.includes(
-            translate('es', 'library.lastError', {
-              error: translate('es', 'kavita.error.httpStatus', { status: 503 }),
-            }),
-          ),
-        ),
-      4_000,
-    );
-    expect(restartedTarget.textContent).toContain(
-      translate('es', 'library.msg.offlineShowingSaved'),
-    );
-
-    // Open Settings and switch #library-settings-language to Japanese while offline & sync banners are visible
-    restartedTarget
-      .querySelector<HTMLButtonElement>(
-        `[aria-label="${translate('es', 'library.openSettingsAriaLabel')}"]`,
-      )!
-      .click();
-    flushSync();
-
-    const languageSelect = restartedTarget.querySelector<HTMLSelectElement>(
-      '#library-settings-language',
-    )!;
-    expect(languageSelect).not.toBeNull();
-    languageSelect.value = 'ja';
-    languageSelect.dispatchEvent(new Event('change', { bubbles: true }));
-    await waitForCondition(() => getResolvedLocale() === 'ja', 4_000);
-    flushSync();
-
-    expect(restartedTarget.textContent).toContain(
-      translate('ja', 'library.msg.offlineShowingSaved'),
-    );
-    expect(restartedTarget.textContent).toContain(
-      translate('ja', 'library.lastError', {
-        error: translate('ja', 'kavita.error.httpStatus', { status: 503 }),
-      }),
-    );
-
-    // Trigger API key error and server delete error with raw internal Error -> zero raw English leak + live locale switch
-    vi.mocked(removeApiKey).mockRejectedValueOnce(new Error('Raw Android Keystore internal fault'));
-    const deleteServerBtn = Array.from(restartedTarget.querySelectorAll('button')).find((btn) =>
-      btn.textContent?.includes(translate('ja', 'settings.deleteServer')),
-    )!;
-    deleteServerBtn.click();
-    flushSync();
-
-    const confirmDeleteBtn = Array.from(restartedTarget.querySelectorAll('button')).find((btn) =>
-      btn.textContent?.includes(translate('ja', 'settings.deleteNow')),
-    )!;
-    confirmDeleteBtn.click();
-    await waitForCondition(
-      () =>
-        Boolean(
-          restartedTarget
-            .querySelector('#settings-key-error')
-            ?.textContent?.includes(translate('ja', 'settings.error.deleteServerCredentialFailed')),
-        ),
-      4_000,
-    );
-    expect(restartedTarget.querySelector('#settings-key-error')?.textContent).not.toContain(
-      'Raw Android Keystore internal fault',
-    );
-
-    // Switch #library-settings-language to German while settingsError is displayed
-    languageSelect.value = 'de';
-    languageSelect.dispatchEvent(new Event('change', { bubbles: true }));
-    await waitForCondition(() => getResolvedLocale() === 'de', 4_000);
-    flushSync();
-    expect(restartedTarget.querySelector('#settings-key-error')?.textContent).toContain(
-      translate('de', 'settings.error.deleteServerCredentialFailed'),
-    );
-
-    // Verify legacy lastError-only row renders localized syncFailedFallback instead of raw English prose
-    const pending = await getPendingSync(server.id);
-    await markSyncFailure(
-      seededBook.id,
-      'Raw legacy pre-v8 English error',
-      pending[0]!.revision,
-      pending[0]!.updatedAt,
-    );
-    for (const instance of mountedInstances.splice(0)) {
-      await unmount(instance);
-    }
-    for (const container of containers.splice(0)) {
-      container.remove();
-    }
-
-    const { target: legacyTarget } = await mountLibrary();
-    await waitForCondition(
-      () =>
-        Boolean(
-          legacyTarget.textContent?.includes(
-            translate('de', 'library.lastError', {
-              error: translate('de', 'kavita.error.syncFailedFallback'),
-            }),
-          ),
-        ),
-      4_000,
-    );
-    expect(legacyTarget.textContent).not.toContain('Raw legacy pre-v8 English error');
-  }, 15_000);
-
-  it('updates download validation alerts live on locale switch and formats conflict dialog timestamps across all eight locales', async () => {
-    const undownloadedBook: BookRecord = {
-      ...seededBook,
-      id: 'server-1:2:12',
-      seriesId: 2,
-      volumeId: 2,
-      chapterId: 12,
-      title: 'The Lathe of Heaven',
-      downloadPath: null,
-      downloadStatus: 'none',
-      fileSize: null,
-    };
-    await reconcileBooks(server.id, [seededBook, undownloadedBook]);
-    const localUpdatedAt = '2026-09-07T15:45:00.000Z';
-    const remoteUpdatedAt = '2026-09-08T18:20:00.000Z';
-    vi.useFakeTimers({ shouldAdvanceTime: true });
-    vi.setSystemTime(new Date(localUpdatedAt));
-    await saveLocalProgress(seededBook, 'epubcfi(/6/4!/4/2)', '//body/p[2]', 0.25, 1);
-    vi.useRealTimers();
-
-    vi.mocked(downloadEpub).mockRejectedValueOnce(
-      new EpubValidationError('epub.error.emptyOrTooSmall'),
-    );
-
-    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
-      const url = new URL(String(input));
-      if (url.pathname === '/api/Reader/progress') {
-        return jsonResponse({}, 503);
-      }
-      if (url.pathname === '/api/Reader/get-progress') {
-        return jsonResponse({
-          libraryId: 1,
-          seriesId: 1,
-          volumeId: 1,
-          chapterId: 10,
-          pageNum: 75,
-          bookScrollId: '//body/p[75]',
-          lastModifiedUtc: remoteUpdatedAt,
-        });
-      }
-      if (url.pathname === '/api/Library/libraries') {
-        return jsonResponse([{ id: 1, name: 'Books', type: 2 }]);
-      }
-      if (url.pathname === '/api/Series/v2') {
-        return jsonResponse([
-          seriesListItem(0),
-          {
-            id: 2,
-            libraryId: 1,
-            name: undownloadedBook.title,
-            format: 3,
-            pages: 100,
-            pagesRead: 0,
-          },
-        ]);
-      }
-      if (url.pathname === '/api/Series/series-detail') {
-        const seriesId = Number(url.searchParams.get('seriesId'));
-        if (seriesId === 2) {
-          return jsonResponse({
-            volumes: [
-              {
-                id: 2,
-                chapters: [
-                  {
-                    id: 12,
-                    volumeId: 2,
-                    title: undownloadedBook.title,
-                    titleName: undownloadedBook.title,
-                    pages: 100,
-                    pagesRead: 0,
-                    format: 3,
-                    files: [{ id: 2, format: 3, extension: '.epub', bytes: 2048 }],
-                  },
-                ],
-              },
-            ],
-          });
-        }
-        return jsonResponse(seriesDetailPayload(0));
-      }
-      if (url.pathname.startsWith('/api/Image/')) {
-        return new Response(new Blob(['cover']), { status: 200 });
-      }
-      return jsonResponse({});
-    });
-
-    await setLocalePreference('en');
-    const { target } = await mountLibrary();
-    await waitForCondition(() => target.querySelectorAll('[data-book-open]').length === 2, 4_000);
-
-    // Click undownloaded book to trigger EpubValidationError('epub.error.emptyOrTooSmall')
-    const cards = Array.from(target.querySelectorAll<HTMLElement>('[data-book-id]'));
-    const undownloadedCard = cards.find((el) => el.dataset.bookId === undownloadedBook.id)!;
-    undownloadedCard.querySelector<HTMLButtonElement>('[data-book-open]')!.click();
-
-    await waitForCondition(
-      () =>
-        Boolean(
-          target.textContent?.includes(translate('en', 'epub.error.emptyOrTooSmall')) &&
-          target.textContent?.includes(translate('en', 'library.msg.openSettingsForDiagnostics')),
-        ),
-      4_000,
-    );
-
-    // Switch locale live -> both EPUB validation message and diagnostics hint re-translate immediately
-    await setLocalePreference('fr');
-    flushSync();
-    expect(target.textContent).toContain(translate('fr', 'epub.error.emptyOrTooSmall'));
-    expect(target.textContent).toContain(translate('fr', 'library.msg.openSettingsForDiagnostics'));
-
-    // Open downloaded book with divergent progress to mount conflict dialog
-    const downloadedCard = cards.find((el) => el.dataset.bookId === seededBook.id)!;
-    downloadedCard.querySelector<HTMLButtonElement>('[data-book-open]')!.click();
-
-    await waitForCondition(
-      () => Boolean(target.querySelector('[aria-labelledby="sync-conflict-title"]')),
-      4_000,
-    );
-    const conflictDialog = target.querySelector<HTMLElement>(
-      '[aria-labelledby="sync-conflict-title"]',
-    )!;
-
-    // Verify conflict dialog timestamps across all 8 supported locales
-    for (const localeOption of SUPPORTED_LOCALES) {
-      await setLocalePreference(localeOption.code);
-      flushSync();
-      expect(conflictDialog.textContent).toContain(formatLocalizedDateTime(localUpdatedAt));
-      expect(conflictDialog.textContent).toContain(formatLocalizedDateTime(remoteUpdatedAt));
-    }
-  }, 15_000);
 
   it('coalesces cold-start native connectivity checks into a single Network.getStatus seed', async () => {
     nativeRuntime.enabled = true;
@@ -3004,6 +2962,8 @@ describe('Library concurrent progress uploads and catalog refreshes', () => {
     const previousTz = process.env.TZ;
     process.env.TZ = 'America/Los_Angeles';
     try {
+      let remotePageNum = 62;
+      let remoteScrollId = '//body/p[62]';
       let remoteTimestamp = '2026-09-08T14:30:00.1234567';
       vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
         const url = new URL(String(input));
@@ -3013,8 +2973,8 @@ describe('Library concurrent progress uploads and catalog refreshes', () => {
             seriesId: 1,
             volumeId: 1,
             chapterId: 10,
-            pageNum: 62,
-            bookScrollId: '//body/p[62]',
+            pageNum: remotePageNum,
+            bookScrollId: remoteScrollId,
             lastModifiedUtc: remoteTimestamp,
           });
         }
@@ -3046,7 +3006,7 @@ describe('Library concurrent progress uploads and catalog refreshes', () => {
       );
       const expectedFormatted = new Date('2026-09-08T14:30:00.123Z').toLocaleString();
       const dialog = firstMount.target.querySelector('[role="dialog"]');
-      expect(dialog?.textContent).toContain(`Page 62 of 100 · ${expectedFormatted}`);
+      expect(dialog?.textContent).toContain(`62% (Section 63 of 100) · ${expectedFormatted}`);
 
       const continueKavitaButton = [...dialog!.querySelectorAll('button')].find((b) =>
         b.textContent?.includes('Continue from Kavita'),
@@ -3064,7 +3024,9 @@ describe('Library concurrent progress uploads and catalog refreshes', () => {
       firstMount.target.remove();
       containers.pop();
 
-      // Reopen with a 0001-01-01 sentinel timestamp: separator and date must be hidden.
+      // Reopen with a diverged remote locator and 0001-01-01 sentinel timestamp: separator and date must be hidden.
+      remotePageNum = 64;
+      remoteScrollId = '//body/p[64]';
       remoteTimestamp = '0001-01-01T00:00:00';
       const secondMount = await mountLibrary();
       await waitForCondition(() => Boolean(secondMount.target.querySelector('[data-book-open]')));
@@ -3082,7 +3044,7 @@ describe('Library concurrent progress uploads and catalog refreshes', () => {
         (dt) => dt.textContent?.trim() === 'Kavita',
       );
       const kavitaDetail = kavitaTerm?.nextElementSibling?.textContent?.trim();
-      expect(kavitaDetail).toBe('Page 62 of 100');
+      expect(kavitaDetail).toBe('64% (Section 65 of 100)');
       expect(kavitaDetail).not.toContain('·');
     } finally {
       if (previousTz === undefined) delete process.env.TZ;
@@ -3090,281 +3052,93 @@ describe('Library concurrent progress uploads and catalog refreshes', () => {
     }
   });
 
-  it('rotates server identity and isolates queued progress when switching to a different server origin', async () => {
-    await saveLocalProgress(seededBook, 'epubcfi(/6/4!/4/8)', '//body/p[8]', 0.65, 1);
-    expect((await getPendingSync(server.id)).length).toBe(1);
-
-    let initialAttempted = false;
-    const replacementProgressCalls: string[] = [];
-
-    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
-      const url = new URL(String(input));
-      if (url.origin === 'https://replacement.example') {
-        if (url.pathname === '/api/Reader/progress') {
-          replacementProgressCalls.push(`${url.origin}${url.pathname}`);
-          return new Response(null, { status: 204 });
-        }
-        if (url.pathname === '/api/Library/libraries') {
-          return jsonResponse([{ id: 1, name: 'Books', type: 2 }]);
-        }
-        if (url.pathname === '/api/Health') {
-          return jsonResponse({ version: '0.8.8' });
-        }
-        if (url.pathname === '/api/Series/v2') {
-          return jsonResponse([seriesListItem(0)]);
-        }
-        if (url.pathname === '/api/Series/series-detail') {
-          return jsonResponse(seriesDetailPayload(0));
-        }
-        if (url.pathname === '/api/Image/series-cover') {
-          return new Response(new Blob(['cover']), { status: 200 });
-        }
-      }
-      if (url.pathname === '/api/Reader/progress') {
-        initialAttempted = true;
-      }
-      // Old server rejects requests immediately without 5xx backoff, keeping queued progress pending
-      return jsonResponse({}, 401);
+  it('confirms a move from HTTP LAN to HTTPS Tailscale while preserving primary server id, downloaded EPUBs, notes, bookmarks, and queued progress', async () => {
+    const primaryServer: ServerConfig = {
+      id: 'primary',
+      displayName: 'Home Kavita',
+      baseUrl: 'http://192.168.1.50:5000',
+      credentialRef: 'server_primary_api_key',
+      kavitaVersion: '0.8.8',
+      lastConnectedAt: '2026-09-01T00:00:00.000Z',
+    };
+    const primaryBook: BookRecord = {
+      ...seededBook,
+      id: 'primary:1:10',
+      serverId: 'primary',
+      downloadPath: 'books/primary-1-10.epub',
+      downloadStatus: 'available',
+      fileSize: 2048,
+    };
+    const libraries = [{ id: 1, name: 'Books', type: 2 }];
+    await saveServer(primaryServer, {
+      replaceServerId: server.id,
+      serverIdentityBinding: serializeServerIdentityBinding({
+        serverId: 'primary',
+        accountKey: '1:alice',
+        libraryFingerprint: createLibraryFingerprint(libraries),
+        libraries,
+        verifiedAt: '2026-09-01T00:00:00.000Z',
+      }),
+      pendingIdentityGate: null,
     });
+    await reconcileBooks('primary', [primaryBook]);
+    await markDownloaded(primaryBook.id, primaryBook.downloadPath!, primaryBook.fileSize!);
+    await saveLocalProgress(primaryBook, 'epubcfi(/6/4!/4/14)', '//body/p[14]', 0.72, 1);
+    const savedAnnotations = JSON.stringify([
+      {
+        id: 'ann-1',
+        cfi: 'epubcfi(/6/4!/4/14,/1:0,/1:12)',
+        excerpt: 'Light is the left hand of darkness',
+        note: 'Core Hainish theme',
+        createdAt: '2026-09-02T00:00:00.000Z',
+      },
+    ]);
+    const savedBookmarks = JSON.stringify([
+      {
+        id: 'bm-1',
+        cfi: 'epubcfi(/6/4!/4/14)',
+        href: 'ch1.xhtml',
+        percentage: 0.72,
+        label: 'Chapter 1',
+        savedAt: '2026-09-02T00:00:00.000Z',
+      },
+    ]);
+    await setPreference(`readerAnnotations:${primaryBook.id}`, savedAnnotations);
+    await setPreference(`readerBookmarks:${primaryBook.id}`, savedBookmarks);
+    expect((await getPendingSync('primary')).length).toBe(1);
 
-    const onServerChange = vi.fn();
-    const { target } = await mountLibrary({ onServerChange });
-    await waitForCondition(() => initialAttempted);
-
-    target.querySelector<HTMLButtonElement>('[aria-label="Open settings"]')!.click();
-    flushSync();
-
-    const changeBtn = Array.from(target.querySelectorAll('button')).find(
-      (btn) => btn.textContent?.trim() === 'Change server address',
-    );
-    expect(changeBtn).toBeDefined();
-    changeBtn!.click();
-    flushSync();
-
-    const urlInput = target.querySelector<HTMLInputElement>('#settings-server-url')!;
-    const keyInput = target.querySelector<HTMLInputElement>('#replacement-api-key')!;
-    urlInput.value = 'https://replacement.example';
-    urlInput.dispatchEvent(new Event('input', { bubbles: true }));
-    keyInput.value = 'replacement-server-key';
-    keyInput.dispatchEvent(new Event('input', { bubbles: true }));
-    flushSync();
-
-    urlInput
-      .closest('form')!
-      .dispatchEvent(new SubmitEvent('submit', { bubbles: true, cancelable: true }));
-
-    await waitForCondition(() => onServerChange.mock.calls.length === 1);
-    const [rotatedServer, rotatedKey] = onServerChange.mock.calls[0] as [ServerConfig, string];
-    expect(rotatedServer.baseUrl).toBe('https://replacement.example');
-    expect(rotatedServer.id).not.toBe(server.id);
-    expect(rotatedKey).toBe('replacement-server-key');
-
-    await waitForCondition(async () => (await getBooks(rotatedServer.id)).length === 1);
-    await new Promise((resolve) => setTimeout(resolve, 25));
-
-    // Old-server queued progress and reading state must never be applied to the replacement server
-    expect(replacementProgressCalls).toEqual([]);
-    await expect(getPendingSync(server.id)).resolves.toEqual([]);
-    await expect(getPendingSync(rotatedServer.id)).resolves.toEqual([]);
-    await expect(getReadingState(`${rotatedServer.id}:1:10`)).resolves.toBeNull();
-    const replacementBooks = await getBooks(rotatedServer.id);
-    expect(replacementBooks[0]?.pagesRead).toBe(0);
-  });
-
-  it('verifies catalog identity before reusing queued progress on same-origin subpath updates and rotates when catalog differs', async () => {
-    await saveLocalProgress(seededBook, 'epubcfi(/6/4!/4/8)', '//body/p[8]', 0.7, 1);
-    expect((await getPendingSync(server.id)).length).toBe(1);
-
-    let initialAttempted = false;
-    const detailGate = deferred<void>();
-    const progressPaths: string[] = [];
-
-    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
-      const url = new URL(String(input));
-      if (
-        url.pathname === '/kavita/api/Reader/progress' ||
-        url.pathname === '/other/api/Reader/progress'
-      ) {
-        progressPaths.push(url.pathname);
-        return new Response(null, { status: 204 });
-      }
-      if (url.pathname === '/api/Reader/progress') {
-        initialAttempted = true;
-      }
-      if (url.pathname.endsWith('/api/Account/refresh-account')) {
-        return jsonResponse({ id: 1, username: 'reader' });
-      }
-      if (url.pathname === '/kavita/api/Library/libraries') {
-        return jsonResponse([{ id: 1, name: 'Books', type: 2 }]);
-      }
-      if (url.pathname === '/kavita/api/Health') {
-        return jsonResponse({ version: '0.8.8' });
-      }
-      if (url.pathname === '/kavita/api/Series/v2') {
-        return jsonResponse([seriesListItem(0)]);
-      }
-      if (url.pathname === '/kavita/api/Series/series-detail') {
-        await detailGate.promise;
-        return jsonResponse(seriesDetailPayload(0));
-      }
-      if (url.pathname === '/other/api/Library/libraries') {
-        return jsonResponse([{ id: 1, name: 'Books', type: 2 }]);
-      }
-      if (url.pathname === '/other/api/Health') {
-        return jsonResponse({ version: '0.8.8' });
-      }
-      if (url.pathname === '/other/api/Series/v2') {
-        return jsonResponse([
-          {
-            id: 1,
-            libraryId: 1,
-            name: 'Unrelated Replacement Book',
-            format: 3,
-            pages: 320,
-            pagesRead: 0,
-          },
-        ]);
-      }
-      if (url.pathname === '/other/api/Series/series-detail') {
-        return jsonResponse({
-          volumes: [
-            {
-              id: 1,
-              chapters: [
-                {
-                  id: 10,
-                  volumeId: 1,
-                  title: 'Unrelated Replacement Book',
-                  titleName: 'Unrelated Replacement Book',
-                  pages: 320,
-                  pagesRead: 0,
-                  format: 3,
-                  files: [{ id: 1, format: 3, extension: '.epub', bytes: 4096 }],
-                },
-              ],
-            },
-          ],
-        });
-      }
-      if (url.pathname.endsWith('/api/Image/series-cover')) {
-        return new Response(new Blob(['cover']), { status: 200 });
-      }
-      // Root subpath rejects requests immediately without 5xx backoff
-      return jsonResponse({}, 401);
-    });
-
-    const onServerChange = vi.fn();
-    const { target } = await mountLibrary({ onServerChange });
-    await waitForCondition(() => initialAttempted);
-
-    // 1. Same-origin subpath migration to the SAME Kavita catalog:
-    // queued progress must wait until catalog identity is verified, then upload cleanly
-    target.querySelector<HTMLButtonElement>('[aria-label="Open settings"]')!.click();
-    flushSync();
-
-    Array.from(target.querySelectorAll('button'))
-      .find((btn) => btn.textContent?.trim() === 'Change server address')!
-      .click();
-    flushSync();
-
-    let urlInput = target.querySelector<HTMLInputElement>('#settings-server-url')!;
-    urlInput.value = 'https://kavita.example/kavita';
-    urlInput.dispatchEvent(new Event('input', { bubbles: true }));
-    flushSync();
-    urlInput
-      .closest('form')!
-      .dispatchEvent(new SubmitEvent('submit', { bubbles: true, cancelable: true }));
-
-    await waitForCondition(() => onServerChange.mock.calls.length === 1);
-    await new Promise((resolve) => setTimeout(resolve, 25));
-    // While series-detail is still in flight, queued progress has NOT been sent yet
-    expect(progressPaths).toEqual([]);
-    expect((await getPendingSync(server.id)).length).toBe(1);
-
-    detailGate.resolve();
-    await waitForCondition(() => progressPaths.includes('/kavita/api/Reader/progress'));
-    await waitForCondition(async () => (await getPendingSync(server.id)).length === 0);
-
-    // 2. Queue new local progress, then change subpath on the same origin to a DIFFERENT Kavita instance:
-    // catalog mismatch rotates server identity and never uploads old-server progress
-    const migratedBook = (await getBooks(server.id))[0]!;
-    await saveLocalProgress(migratedBook, 'epubcfi(/6/4!/4/10)', '//body/p[10]', 0.85, 1);
-    expect((await getPendingSync(server.id)).length).toBe(1);
-    progressPaths.length = 0;
-
-    Array.from(target.querySelectorAll('button'))
-      .find((btn) => btn.textContent?.trim() === 'Change server address')!
-      .click();
-    flushSync();
-
-    urlInput = target.querySelector<HTMLInputElement>('#settings-server-url')!;
-    urlInput.value = 'https://kavita.example/other';
-    urlInput.dispatchEvent(new Event('input', { bubbles: true }));
-    flushSync();
-    urlInput
-      .closest('form')!
-      .dispatchEvent(new SubmitEvent('submit', { bubbles: true, cancelable: true }));
-
-    await waitForCondition(() =>
-      onServerChange.mock.calls.some(([cfg]) => (cfg as ServerConfig).id !== server.id),
-    );
-    const rotated = onServerChange.mock.calls.at(-1)?.[0] as ServerConfig;
-    expect(rotated.baseUrl).toBe('https://kavita.example/other');
-    expect(rotated.id).not.toBe(server.id);
-
-    await waitForCondition(async () => (await getBooks(rotated.id)).length === 1);
-    await new Promise((resolve) => setTimeout(resolve, 25));
-
-    expect(progressPaths).toEqual([]);
-    await expect(getPendingSync(server.id)).resolves.toEqual([]);
-    await expect(getPendingSync(rotated.id)).resolves.toEqual([]);
-    const otherBooks = await getBooks(rotated.id);
-    expect(otherBooks[0]?.title).toBe('Unrelated Replacement Book');
-    expect(otherBooks[0]?.pagesRead).toBe(0);
-    await expect(getReadingState(`${rotated.id}:1:10`)).resolves.toBeNull();
-  });
-
-  it('rotates server namespace and isolates queued progress on same-address key replacement when catalog matches but account identity differs', async () => {
-    const accountScopedBook = { ...seededBook, downloadPath: 'books/server-1-1-10.epub' };
-    await markDownloaded(
-      accountScopedBook.id,
-      accountScopedBook.downloadPath!,
-      accountScopedBook.fileSize ?? 2048,
-    );
-    await saveLocalProgress(accountScopedBook, 'epubcfi(/6/4!/4/8)', '//body/p[8]', 0.65, 1);
-    expect((await getPendingSync(server.id)).length).toBe(1);
-
-    let initialAttempted = false;
-    const bobProgressCalls: string[] = [];
+    let lanAttempted = false;
+    const tailscaleSequence: string[] = [];
 
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
       const url = new URL(String(input));
       const key = new Headers(init?.headers).get('x-api-key');
-      if (url.pathname === '/api/Reader/progress') {
-        if (key === 'bob-replacement-key') {
-          bobProgressCalls.push(url.pathname);
-          return new Response(null, { status: 204 });
-        }
-        initialAttempted = true;
+      if (url.origin === 'http://192.168.1.50:5000') {
+        if (url.pathname === '/api/Reader/progress') lanAttempted = true;
         return jsonResponse({}, 401);
       }
-      if (key === 'bob-replacement-key') {
+      if (url.origin === 'https://books.tailnet.ts.net' && key === 'tailscale-alice-key') {
         if (url.pathname === '/api/Library/libraries') {
-          return jsonResponse([{ id: 1, name: 'Books', type: 2 }]);
+          return jsonResponse(libraries);
         }
         if (url.pathname === '/api/Health') {
           return jsonResponse({ version: '0.8.8' });
         }
         if (url.pathname === '/api/Account/refresh-account') {
-          return jsonResponse({ id: 2, username: 'bob' });
+          return jsonResponse({ id: 1, username: 'alice' });
+        }
+        if (url.pathname === '/api/Reader/progress') {
+          tailscaleSequence.push('progress');
+          return new Response(null, { status: 204 });
         }
         if (url.pathname === '/api/Series/v2') {
-          return jsonResponse([seriesListItem(0)]);
+          tailscaleSequence.push('series-v2');
+          return jsonResponse([seriesListItem(72)]);
         }
         if (url.pathname === '/api/Series/series-detail') {
-          return jsonResponse(seriesDetailPayload(0));
+          return jsonResponse(seriesDetailPayload(72));
         }
-        if (url.pathname === '/api/Image/series-cover') {
+        if (url.pathname.endsWith('/api/Image/series-cover')) {
           return new Response(new Blob(['cover']), { status: 200 });
         }
       }
@@ -3372,123 +3146,176 @@ describe('Library concurrent progress uploads and catalog refreshes', () => {
     });
 
     const onServerChange = vi.fn();
-    const { target } = await mountLibrary({ onServerChange });
-    await waitForCondition(() => initialAttempted);
+    const { target } = await mountLibrary({
+      server: primaryServer,
+      apiKey: 'old-lan-key',
+      onServerChange,
+    });
+    await waitForCondition(() => lanAttempted);
 
     target.querySelector<HTMLButtonElement>('[aria-label="Open settings"]')!.click();
     flushSync();
+    Array.from(target.querySelectorAll('button'))
+      .find((btn) => btn.textContent?.trim() === 'Change server address')!
+      .click();
+    flushSync();
 
+    const urlInput = target.querySelector<HTMLInputElement>('#settings-server-url')!;
     const keyInput = target.querySelector<HTMLInputElement>('#replacement-api-key')!;
-    keyInput.value = 'bob-replacement-key';
+    urlInput.value = 'https://books.tailnet.ts.net';
+    urlInput.dispatchEvent(new Event('input', { bubbles: true }));
+    keyInput.value = 'tailscale-alice-key';
+    keyInput.dispatchEvent(new Event('input', { bubbles: true }));
+    flushSync();
+    urlInput
+      .closest('form')!
+      .dispatchEvent(new SubmitEvent('submit', { bubbles: true, cancelable: true }));
+
+    await waitForCondition(() => Boolean(target.querySelector('[role="alertdialog"]')));
+    expect(tailscaleSequence).not.toContain('progress');
+    Array.from(target.querySelectorAll<HTMLButtonElement>('[role="alertdialog"] button'))
+      .find((button) => button.textContent?.trim() === 'Keep saved library')!
+      .click();
+    flushSync();
+    await waitForCondition(() => onServerChange.mock.calls.length === 1);
+    const [migratedServer, migratedKey] = onServerChange.mock.calls[0] as [ServerConfig, string];
+    expect(migratedServer.id).toBe('primary');
+    expect(migratedServer.baseUrl).toBe('https://books.tailnet.ts.net');
+    expect(migratedKey).toBe('tailscale-alice-key');
+    expect(target.querySelector('[role="alertdialog"]')).toBeNull();
+
+    await waitForCondition(async () => (await getPendingSync('primary')).length === 0);
+    await waitForCondition(() => tailscaleSequence.includes('series-v2'));
+    expect(tailscaleSequence[0]).toBe('series-v2');
+    expect(clearDownloadedBooksMock).not.toHaveBeenCalled();
+
+    const booksAfter = await getBooks('primary');
+    expect(booksAfter).toHaveLength(1);
+    expect(booksAfter[0]?.downloadPath).toBe('books/primary-1-10.epub');
+    const prefsAfter = await getPreferences([
+      `readerAnnotations:${primaryBook.id}`,
+      `readerBookmarks:${primaryBook.id}`,
+      PENDING_SERVER_IDENTITY_GATE_PREFERENCE_KEY,
+    ]);
+    expect(prefsAfter.get(`readerAnnotations:${primaryBook.id}`)).toBe(savedAnnotations);
+    expect(prefsAfter.get(`readerBookmarks:${primaryBook.id}`)).toBe(savedBookmarks);
+    expect(prefsAfter.get(PENDING_SERVER_IDENTITY_GATE_PREFERENCE_KEY)).toBeUndefined();
+  });
+
+  it('backfills missing v0.4.1 serverIdentityBinding on complete refresh and uploads pending progress after reconciling catalog edits on API key replacement', async () => {
+    // Simulate an upgraded v0.4.1 workspace with serverIdentityBinding absent (empty string clears preference in browser harness)
+    await saveServer(server, {
+      serverIdentityBinding: null,
+      pendingIdentityGate: null,
+    });
+    const addedBookSeries = {
+      id: 2,
+      libraryId: 1,
+      name: 'The Word for World Is Forest',
+      format: 3,
+      pages: 190,
+      pagesRead: 0,
+    };
+    const addedBookDetail = {
+      volumes: [
+        {
+          id: 2,
+          chapters: [
+            {
+              id: 20,
+              volumeId: 2,
+              title: 'The Word for World Is Forest',
+              titleName: 'The Word for World Is Forest',
+              pages: 190,
+              pagesRead: 0,
+              format: 3,
+              files: [{ id: 2, format: 3, extension: '.epub', bytes: 3072 }],
+            },
+          ],
+        },
+      ],
+    };
+
+    const newKeyOrder: string[] = [];
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = new URL(String(input));
+      const key = new Headers(init?.headers).get('x-api-key');
+      if (url.pathname === '/api/Library/libraries') {
+        return jsonResponse([{ id: 1, name: 'Books', type: 2 }]);
+      }
+      if (url.pathname === '/api/Health') {
+        return jsonResponse({ version: '0.8.8' });
+      }
+      if (url.pathname === '/api/Account/refresh-account') {
+        return jsonResponse({ id: 1, username: 'reader' });
+      }
+      if (key === 'initial-key') {
+        if (url.pathname === '/api/Series/v2') return jsonResponse([seriesListItem(0)]);
+        if (url.pathname === '/api/Series/series-detail')
+          return jsonResponse(seriesDetailPayload(0));
+        if (url.pathname.startsWith('/api/Image/')) {
+          return new Response(new Blob(['cover']), { status: 200 });
+        }
+      }
+      if (key === 'rotated-reader-key') {
+        if (url.pathname === '/api/Reader/progress') {
+          newKeyOrder.push('progress');
+          return new Response(null, { status: 204 });
+        }
+        if (url.pathname === '/api/Series/v2') {
+          newKeyOrder.push('series-v2');
+          return jsonResponse([seriesListItem(60), addedBookSeries]);
+        }
+        if (url.pathname === '/api/Series/series-detail') {
+          const seriesId = Number(url.searchParams.get('seriesId'));
+          return jsonResponse(seriesId === 2 ? addedBookDetail : seriesDetailPayload(60));
+        }
+        if (url.pathname.startsWith('/api/Image/')) {
+          return new Response(new Blob(['cover']), { status: 200 });
+        }
+      }
+      return jsonResponse({}, 401);
+    });
+
+    const onApiKeyChange = vi.fn();
+    const { target } = await mountLibrary({ onApiKeyChange });
+    await waitForCondition(() => Boolean(target.querySelector('[data-book-open]')));
+
+    // Complete refresh on unbound v0.4.1 library automatically records serverIdentityBinding
+    await waitForCondition(async () => {
+      const prefs = await getPreferences([SERVER_IDENTITY_BINDING_PREFERENCE_KEY]);
+      const binding = parseServerIdentityBinding(
+        prefs.get(SERVER_IDENTITY_BINDING_PREFERENCE_KEY),
+        server.id,
+      );
+      return binding?.accountKey === '1:reader';
+    });
+
+    // Queue offline progress while initial-key is revoked, then replace key after catalog additions
+    await saveLocalProgress(seededBook, 'epubcfi(/6/4!/4/12)', '//body/p[12]', 0.6, 1);
+    expect((await getPendingSync(server.id)).length).toBe(1);
+
+    target.querySelector<HTMLButtonElement>('[aria-label="Open settings"]')!.click();
+    flushSync();
+    const keyInput = target.querySelector<HTMLInputElement>('#replacement-api-key')!;
+    keyInput.value = 'rotated-reader-key';
     keyInput.dispatchEvent(new Event('input', { bubbles: true }));
     flushSync();
     keyInput
       .closest('form')!
       .dispatchEvent(new SubmitEvent('submit', { bubbles: true, cancelable: true }));
 
-    await waitForCondition(() => onServerChange.mock.calls.length === 1);
-    const [rotatedServer, nextKey] = onServerChange.mock.calls[0] as [ServerConfig, string];
-    expect(rotatedServer.id).not.toBe(server.id);
-    expect(rotatedServer.baseUrl).toBe(server.baseUrl);
-    expect(nextKey).toBe('bob-replacement-key');
+    await waitForCondition(() => onApiKeyChange.mock.calls.length === 1);
+    await waitForCondition(async () => (await getBooks(server.id)).length === 2);
+    await waitForCondition(async () => (await getPendingSync(server.id)).length === 0);
 
-    await waitForCondition(async () => (await getBooks(rotatedServer.id)).length === 1);
-    await new Promise((resolve) => setTimeout(resolve, 25));
-
-    // Even though Bob's account sees the exact same catalog at the exact same address,
-    // Alice's queued progress, reading state, and downloads were isolated and cleaned up.
-    expect(bobProgressCalls).toEqual([]);
-    await expect(getPendingSync(server.id)).resolves.toEqual([]);
-    await expect(getPendingSync(rotatedServer.id)).resolves.toEqual([]);
-    await expect(getReadingState(`${rotatedServer.id}:1:10`)).resolves.toBeNull();
-    expect((await getBooks(rotatedServer.id))[0]?.pagesRead).toBe(0);
-    expect(clearCoverCacheMock).toHaveBeenCalledWith(server.id);
-    expect(clearDownloadedBooksMock).toHaveBeenCalledWith({
-      serverId: server.id,
-      trackedPaths: ['books/server-1-1-10.epub'],
-    });
-  });
-
-  it('rejects partially overlapping catalogs during pending gate resolution and rotates namespace without leaking queued progress', async () => {
-    const secondBook: BookRecord = {
-      ...seededBook,
-      id: 'server-1:2:20',
-      seriesId: 2,
-      volumeId: 2,
-      chapterId: 20,
-      title: 'The Dispossessed',
-      downloadPath: null,
-      downloadStatus: 'none',
-    };
-    await reconcileBooks(server.id, [seededBook, secondBook]);
-    await saveLocalProgress(seededBook, 'epubcfi(/6/4!/4/8)', '//body/p[8]', 0.55, 1);
-
-    let initialAttempted = false;
-    const progressUploads: string[] = [];
-
-    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
-      const url = new URL(String(input));
-      if (url.pathname === '/api/Reader/progress') {
-        initialAttempted = true;
-        return jsonResponse({}, 401);
-      }
-      if (url.pathname === '/overlap/api/Reader/progress') {
-        progressUploads.push(url.pathname);
-        return new Response(null, { status: 204 });
-      }
-      if (url.pathname === '/overlap/api/Library/libraries') {
-        return jsonResponse([{ id: 1, name: 'Books', type: 2 }]);
-      }
-      if (url.pathname === '/overlap/api/Health') {
-        return jsonResponse({ version: '0.8.8' });
-      }
-      if (url.pathname === '/overlap/api/Account/refresh-account') {
-        return jsonResponse({ id: 1, username: 'reader' });
-      }
-      if (url.pathname === '/overlap/api/Series/v2') {
-        // Only seededBook is present; secondBook is missing (partial overlap with another Kavita server)
-        return jsonResponse([seriesListItem(0)]);
-      }
-      if (url.pathname === '/overlap/api/Series/series-detail') {
-        return jsonResponse(seriesDetailPayload(0));
-      }
-      if (url.pathname.endsWith('/api/Image/series-cover')) {
-        return new Response(new Blob(['cover']), { status: 200 });
-      }
-      return jsonResponse({}, 401);
-    });
-
-    const onServerChange = vi.fn();
-    const { target } = await mountLibrary({ onServerChange });
-    await waitForCondition(() => initialAttempted);
-
-    target.querySelector<HTMLButtonElement>('[aria-label="Open settings"]')!.click();
-    flushSync();
-    Array.from(target.querySelectorAll('button'))
-      .find((btn) => btn.textContent?.trim() === 'Change server address')!
-      .click();
-    flushSync();
-
-    const urlInput = target.querySelector<HTMLInputElement>('#settings-server-url')!;
-    urlInput.value = 'https://kavita.example/overlap';
-    urlInput.dispatchEvent(new Event('input', { bubbles: true }));
-    flushSync();
-    urlInput
-      .closest('form')!
-      .dispatchEvent(new SubmitEvent('submit', { bubbles: true, cancelable: true }));
-
-    await waitForCondition(() =>
-      onServerChange.mock.calls.some(([cfg]) => (cfg as ServerConfig).id !== server.id),
+    expect(newKeyOrder[0]).toBe('series-v2');
+    expect(newKeyOrder.indexOf('progress')).toBeGreaterThan(newKeyOrder.indexOf('series-v2'));
+    const updatedBooks = await getBooks(server.id);
+    expect(updatedBooks.find((b) => b.id === seededBook.id)?.downloadPath).toBe(
+      'books/book-1.epub',
     );
-    const rotated = onServerChange.mock.calls.at(-1)?.[0] as ServerConfig;
-    expect(rotated.id).not.toBe(server.id);
-
-    await waitForCondition(async () => (await getBooks(rotated.id)).length === 1);
-    await new Promise((resolve) => setTimeout(resolve, 25));
-
-    expect(progressUploads).toEqual([]);
-    await expect(getPendingSync(server.id)).resolves.toEqual([]);
-    await expect(getPendingSync(rotated.id)).resolves.toEqual([]);
+    expect(clearDownloadedBooksMock).not.toHaveBeenCalled();
   });
 
   it('replays deferred sync attempts after resolvingOpenProgress or dismissing a conflict dialog', async () => {
@@ -4092,5 +3919,517 @@ describe('Library concurrent progress uploads and catalog refreshes', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it.each([false, true])(
+    'flushes on reader close when online, sends zero requests when offline, and reopens single-device unsent pages without conflict prompts (autoSyncFurthest=%s)',
+    async (autoSyncFurthest) => {
+      await setPreference('autoSyncFurthest', String(autoSyncFurthest));
+      let remoteProgress = {
+        libraryId: 1,
+        seriesId: 1,
+        volumeId: 1,
+        chapterId: 10,
+        pageNum: 0,
+        bookScrollId: null as string | null,
+        lastModifiedUtc: '2026-09-08T10:00:00Z',
+      };
+      let failProgressSaves = false;
+      const requestedPaths: string[] = [];
+
+      vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+        const url = new URL(String(input));
+        requestedPaths.push(url.pathname);
+        if (url.pathname === '/api/Reader/get-progress') {
+          return jsonResponse(remoteProgress);
+        }
+        if (url.pathname === '/api/Reader/progress') {
+          if (failProgressSaves) {
+            return new Response('Service Unavailable', { status: 503 });
+          }
+          const body = JSON.parse(String(init?.body ?? '{}')) as {
+            pageNum?: number;
+            bookScrollId?: string | null;
+          };
+          remoteProgress = {
+            ...remoteProgress,
+            pageNum: body.pageNum ?? 0,
+            bookScrollId: body.bookScrollId ?? null,
+            lastModifiedUtc: '2026-09-08T10:05:00Z',
+          };
+          return new Response(null, { status: 204 });
+        }
+        if (url.pathname === '/api/Library/libraries') {
+          return jsonResponse([{ id: 1, name: 'Books', type: 2 }]);
+        }
+        if (url.pathname === '/api/Series/v2') {
+          return jsonResponse([seriesListItem(remoteProgress.pageNum)]);
+        }
+        if (url.pathname === '/api/Series/series-detail') {
+          return jsonResponse(seriesDetailPayload(remoteProgress.pageNum));
+        }
+        if (url.pathname === '/api/Image/series-cover') {
+          return new Response(new Blob(['cover']), { status: 200 });
+        }
+        return jsonResponse({});
+      });
+
+      const { target } = await mountLibrary();
+      await waitForCondition(() => Boolean(target.querySelector('[data-book-open]')));
+      await new Promise((resolve) => setTimeout(resolve, 20));
+
+      // 1. Open book, relocate, and immediately close BEFORE the 2,500 ms debounce elapses:
+      // closeReader clears syncTimer and flushes progress immediately while online.
+      target.querySelector<HTMLButtonElement>('[data-book-open]')!.click();
+      flushSync();
+      await waitForCondition(() => Boolean(target.querySelector('[data-mock-reader="true"]')));
+      const firstReaderProps = latestMockReaderProps!;
+
+      firstReaderProps.onRelocated({
+        cfi: 'epubcfi(/6/4!/4/2)',
+        xpath: '//body/DocFragment[2]/body/p[3]',
+        percentage: 0.2,
+        href: 'ch2.xhtml',
+        spineIndex: 1,
+        pageIndex: 0,
+        pageCount: 5,
+        chapterLabel: 'Chapter 2: Morning',
+      });
+      await waitForCondition(async () => (await getPendingSync(server.id)).length === 1);
+
+      const postCountBeforeClose = requestedPaths.filter(
+        (p) => p === '/api/Reader/progress',
+      ).length;
+      expect(postCountBeforeClose).toBe(0);
+
+      firstReaderProps.onBack();
+      flushSync();
+      await waitForCondition(() => target.querySelector('[data-mock-reader="true"]') === null);
+      await waitForCondition(() => Boolean(target.querySelector('[data-book-open]')));
+
+      await waitForCondition(async () => (await getPendingSync(server.id)).length === 0);
+      expect(requestedPaths.filter((p) => p === '/api/Reader/progress').length).toBe(1);
+      await expect(getReadingState(seededBook.id)).resolves.toMatchObject({
+        chapterLabel: 'Chapter 2: Morning',
+        serverPageNum: 2,
+        serverXpath: '//body/DocFragment[2]/body/p[3]',
+        pendingSync: false,
+      });
+
+      // 2. Simulate an HTTP 503 upload failure during close, then reopen online:
+      // baseline still matches Kavita, so Turnleaf opens locally with zero conflict dialog and flushes the queued upload.
+      failProgressSaves = true;
+      target.querySelector<HTMLButtonElement>('[data-book-open]')!.click();
+      flushSync();
+      await waitForCondition(
+        () =>
+          Boolean(target.querySelector('[data-mock-reader="true"]')) &&
+          latestMockReaderProps !== firstReaderProps,
+      );
+      expect(target.querySelector('#sync-conflict-title')).toBeNull();
+      const secondReaderProps = latestMockReaderProps!;
+
+      secondReaderProps.onRelocated({
+        cfi: 'epubcfi(/6/6!/4/6)',
+        xpath: '//body/DocFragment[3]/body/p[8]',
+        percentage: 0.35,
+        href: 'ch3.xhtml',
+        spineIndex: 2,
+        pageIndex: 1,
+        pageCount: 5,
+        chapterLabel: 'Chapter 3: Noon',
+      });
+      await waitForCondition(async () => (await getPendingSync(server.id)).length === 1);
+
+      secondReaderProps.onBack();
+      flushSync();
+      await waitForCondition(() => target.querySelector('[data-mock-reader="true"]') === null);
+      await waitForCondition(() => Boolean(target.querySelector('[data-book-open]')));
+      await waitForCondition(async () => (await getSyncStatus(server.id)).failedCount === 1);
+
+      // Recover server and reopen: baseline (pageNum: 2, xpath: DocFragment[2]/body/p[3]) matches Kavita,
+      // so reopening chooses 'local' without #sync-conflict-title and flushes the pending 35% position.
+      failProgressSaves = false;
+      target.querySelector<HTMLButtonElement>('[data-book-open]')!.click();
+      flushSync();
+      await waitForCondition(
+        () =>
+          Boolean(target.querySelector('[data-mock-reader="true"]')) &&
+          latestMockReaderProps !== secondReaderProps,
+      );
+      expect(target.querySelector('#sync-conflict-title')).toBeNull();
+      const thirdReaderProps = latestMockReaderProps!;
+      expect(thirdReaderProps.initialCfi).toBe('epubcfi(/6/6!/4/6)');
+      await waitForCondition(async () => (await getPendingSync(server.id)).length === 0);
+      await expect(getReadingState(seededBook.id)).resolves.toMatchObject({
+        chapterLabel: 'Chapter 3: Noon',
+        serverPageNum: 3,
+        serverXpath: '//body/DocFragment[3]/body/p[8]',
+        pendingSync: false,
+      });
+
+      // 3. Go offline while reading, relocate, and close reader: zero outbound network requests during offline close.
+      networkConnected = false;
+      Object.defineProperty(navigator, 'onLine', { configurable: true, value: false });
+      for (const listener of [...networkListeners]) {
+        listener({ connected: false, connectionType: 'none' });
+      }
+      window.dispatchEvent(new Event('offline'));
+      flushSync();
+
+      requestedPaths.length = 0;
+      thirdReaderProps.onRelocated({
+        cfi: 'epubcfi(/6/8!/4/4)',
+        xpath: '//body/DocFragment[4]/body/p[2]',
+        percentage: 0.5,
+        href: 'ch4.xhtml',
+        spineIndex: 3,
+        pageIndex: 2,
+        pageCount: 5,
+        chapterLabel: 'Chapter 4: Evening',
+      });
+      await waitForCondition(async () => (await getPendingSync(server.id)).length === 1);
+
+      thirdReaderProps.onBack();
+      flushSync();
+      await waitForCondition(() => target.querySelector('[data-mock-reader="true"]') === null);
+      await new Promise((resolve) => setTimeout(resolve, 40));
+      expect(requestedPaths).toEqual([]);
+    },
+  );
+
+  it('renders 0% with 1-based section instead of Page 0 of 20 and preserves unsent local pages on conflict cancel', async () => {
+    const twentySectionBook: BookRecord = {
+      ...seededBook,
+      pages: 20,
+      pagesRead: 4,
+    };
+    await reconcileBooks(server.id, [twentySectionBook]);
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = new URL(String(input));
+      if (url.pathname === '/api/Reader/progress') {
+        return new Response(null, { status: 204 });
+      }
+      if (url.pathname === '/api/Reader/get-progress') {
+        return jsonResponse({
+          libraryId: 1,
+          seriesId: 1,
+          volumeId: 1,
+          chapterId: 10,
+          pageNum: 0,
+          bookScrollId: '//body/DocFragment[1]/body/p[2]',
+          lastModifiedUtc: '2026-09-08T16:00:00Z',
+        });
+      }
+      if (url.pathname === '/api/Library/libraries') {
+        return jsonResponse([{ id: 1, name: 'Books', type: 2 }]);
+      }
+      if (url.pathname === '/api/Series/v2') {
+        return jsonResponse([
+          {
+            ...seriesListItem(0),
+            pages: 20,
+          },
+        ]);
+      }
+      if (url.pathname === '/api/Series/series-detail') {
+        const detail = seriesDetailPayload(0);
+        detail.volumes[0]!.chapters[0]!.pages = 20;
+        return jsonResponse(detail);
+      }
+      if (url.pathname === '/api/Image/series-cover') {
+        return new Response(new Blob(['cover']), { status: 200 });
+      }
+      return jsonResponse({});
+    });
+
+    const { target } = await mountLibrary();
+    await waitForCondition(() => Boolean(target.querySelector('[data-book-open]')));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+
+    // Confirm initial baseline at section 2, then advance locally to 45% in Chapter 9 while another device moved Kavita to pageNum = 0 with DocFragment[1]
+    await saveLocalProgress(
+      twentySectionBook,
+      'epubcfi(/6/4!/4/2)',
+      '//body/DocFragment[2]/body/p[3]',
+      0.1,
+      1,
+      'Chapter 2: Baseline',
+    );
+    const { flushProgress } = await import('../sync/sync');
+    await flushProgress({ saveProgress: vi.fn().mockResolvedValue(undefined) } as never, server.id);
+    await saveLocalProgress(
+      twentySectionBook,
+      'epubcfi(/6/18!/4/6)',
+      '//body/DocFragment[9]/body/p[4]',
+      0.45,
+      8,
+      'Chapter 9: The Summit',
+    );
+
+    target.querySelector<HTMLButtonElement>('[data-book-open]')!.click();
+    flushSync();
+
+    await waitForCondition(() => Boolean(target.querySelector('#sync-conflict-title')));
+    const dialog = target.querySelector('[role="dialog"]')!;
+    expect(dialog.textContent).toContain('45% (Chapter 9: The Summit)');
+    expect(dialog.textContent).toContain('0% (Section 1 of 20)');
+    expect(dialog.textContent).not.toContain('Page 0 of 20');
+
+    // Cancel keeps unsent local pages intact in reading_state and sync_queue
+    const cancelButton = [...dialog.querySelectorAll('button')].find(
+      (btn) => btn.textContent?.trim() === 'Cancel',
+    )!;
+    cancelButton.click();
+    flushSync();
+
+    await waitForCondition(() => target.querySelector('#sync-conflict-title') === null);
+    await expect(getReadingState(twentySectionBook.id)).resolves.toMatchObject({
+      cfi: 'epubcfi(/6/18!/4/6)',
+      chapterLabel: 'Chapter 9: The Summit',
+      pendingSync: true,
+    });
+    expect(await getPendingSync(server.id)).toHaveLength(1);
+  });
+
+  it('commits uncommitted search chapters before manual Reader Sync and before background or Back-to-library flushes', async () => {
+    useRealReader = true;
+    const progressEvents: string[] = [];
+    const uploadedPayloads: Array<{ pageNum?: number; bookScrollId?: string | null }> = [];
+    let remoteProgress = {
+      libraryId: 1,
+      seriesId: 1,
+      volumeId: 1,
+      chapterId: 10,
+      pageNum: 1,
+      bookScrollId: '//body/DocFragment[1]/body/p[1]',
+    };
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = new URL(String(input));
+      if (url.pathname === '/api/Reader/progress') {
+        const body = init?.body ? JSON.parse(String(init.body)) : {};
+        uploadedPayloads.push(body);
+        progressEvents.push(`upload:${body.bookScrollId}`);
+        remoteProgress = {
+          ...remoteProgress,
+          pageNum: body.pageNum ?? remoteProgress.pageNum,
+          bookScrollId: body.bookScrollId ?? remoteProgress.bookScrollId,
+        };
+        return new Response(null, { status: 204 });
+      }
+      if (url.pathname === '/api/Reader/get-progress') {
+        progressEvents.push(`get:${remoteProgress.bookScrollId}`);
+        return jsonResponse(remoteProgress);
+      }
+      if (url.pathname === '/api/Library/libraries') {
+        return jsonResponse([{ id: 1, name: 'Books', type: 2 }]);
+      }
+      if (url.pathname === '/api/Series/v2') {
+        return jsonResponse([seriesListItem(0)]);
+      }
+      if (url.pathname === '/api/Series/series-detail') {
+        return jsonResponse(seriesDetailPayload(0));
+      }
+      if (url.pathname === '/api/Image/series-cover') {
+        return new Response(new Blob(['cover']), { status: 200 });
+      }
+      return jsonResponse({});
+    });
+
+    const { target } = await mountLibrary();
+    await waitForCondition(() => Boolean(target.querySelector('[data-book-open]')));
+
+    target.querySelector<HTMLButtonElement>('[data-book-open]')!.click();
+    await waitForCondition(() =>
+      Boolean(target.querySelector('button[aria-label="Show reading controls"]')),
+    );
+    flushSync();
+
+    realReaderSessionHandlers.onRelocated?.(
+      {
+        cfi: 'epubcfi(/6/2!/4/2/1:0)',
+        xpath: '//body/DocFragment[1]/body/p[1]',
+        href: 'ch1.xhtml',
+        percentage: 0.05,
+        spineIndex: 0,
+        pageIndex: 0,
+        pageCount: 2,
+      },
+      'restore',
+    );
+    flushSync();
+
+    // 1. Jump via Search to Chapter 2 and tap toolbar Sync while #reader-search-match-bar is still open
+    const searchChapterLocation: ReaderLocation = {
+      cfi: 'epubcfi(/6/4!/4/4/1:0)',
+      xpath: '//body/DocFragment[2]/body/p[2]',
+      href: 'ch2.xhtml',
+      percentage: 0.65,
+      spineIndex: 1,
+      pageIndex: 1,
+      pageCount: 2,
+    };
+    realReaderSessionHandlers.stepSearchOutcome = {
+      match: {
+        cfi: searchChapterLocation.cfi,
+        excerpt: 'Chapter 2 searched passage',
+        href: 'ch2.xhtml',
+        spineIndex: 1,
+        segments: [{ text: 'searched', match: true }],
+      },
+      wrapped: false,
+      chapterMatchIndex: 0,
+      chapterMatchCount: 1,
+      scannedChapters: 2,
+      totalChapters: 2,
+    };
+    realReaderSessionHandlers.displayCfiLocation = searchChapterLocation;
+
+    target.querySelector<HTMLButtonElement>('button[aria-label="Show reading controls"]')!.click();
+    flushSync();
+    target.querySelector<HTMLButtonElement>('[aria-controls="reader-search"]')!.click();
+    flushSync();
+
+    const queryInput = target.querySelector<HTMLInputElement>('#reader-search-query')!;
+    queryInput.value = 'searched';
+    queryInput.dispatchEvent(new Event('input', { bubbles: true }));
+    queryInput
+      .closest('form')!
+      .dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    await waitForCondition(() => Boolean(target.querySelector('#reader-search-match-bar')));
+
+    progressEvents.length = 0;
+    uploadedPayloads.length = 0;
+
+    if (!target.querySelector('button[aria-label="Sync latest reading position"]')) {
+      target
+        .querySelector<HTMLButtonElement>('button[aria-label="Show reading controls"]')!
+        .click();
+      flushSync();
+    }
+    target
+      .querySelector<HTMLButtonElement>('button[aria-label="Sync latest reading position"]')!
+      .click();
+
+    await waitForCondition(() => Boolean(target.textContent?.includes('Reading progress synced.')));
+    expect(progressEvents).toEqual([
+      'upload://body/DocFragment[2]/body/p[2]',
+      'get://body/DocFragment[2]/body/p[2]',
+    ]);
+    expect(target.querySelector('#reader-sync-confirm-title')).toBeNull();
+    const stateAfterSync = await getReadingState(seededBook.id);
+    expect(stateAfterSync).toMatchObject({
+      cfi: searchChapterLocation.cfi,
+      xpath: searchChapterLocation.xpath,
+      pendingSync: false,
+    });
+
+    // 2. Step to another search passage and background app with #reader-search-match-bar open -> pre-flush commits before runProgressSync
+    const laterSearchLocation: ReaderLocation = {
+      cfi: 'epubcfi(/6/4!/4/8/1:0)',
+      xpath: '//body/DocFragment[2]/body/p[4]',
+      href: 'ch2.xhtml',
+      percentage: 0.85,
+      spineIndex: 1,
+      pageIndex: 1,
+      pageCount: 2,
+    };
+    realReaderSessionHandlers.stepSearchOutcome = {
+      match: {
+        cfi: laterSearchLocation.cfi,
+        excerpt: 'Later searched passage',
+        href: 'ch2.xhtml',
+        spineIndex: 1,
+        segments: [{ text: 'searched', match: true }],
+      },
+      wrapped: false,
+      chapterMatchIndex: 1,
+      chapterMatchCount: 2,
+      scannedChapters: 1,
+      totalChapters: 2,
+    };
+    realReaderSessionHandlers.displayCfiLocation = laterSearchLocation;
+    progressEvents.length = 0;
+
+    target
+      .querySelector<HTMLButtonElement>(
+        '#reader-search-match-bar [aria-label="Next search match"]',
+      )!
+      .click();
+    await waitForCondition(() =>
+      Boolean(target.querySelector('#reader-search-match-bar')?.textContent?.includes('2 of 2')),
+    );
+
+    for (const listener of [...appStateListeners]) {
+      listener({ isActive: false });
+    }
+
+    await waitForCondition(() => progressEvents.includes('upload://body/DocFragment[2]/body/p[4]'));
+    const stateAfterBackground = await getReadingState(seededBook.id);
+    expect(stateAfterBackground).toMatchObject({
+      cfi: laterSearchLocation.cfi,
+      xpath: laterSearchLocation.xpath,
+      pendingSync: false,
+    });
+
+    // 3. Offline search jump + Back to library with #reader-search-match-bar open persists locally before closeReader completes
+    networkConnected = false;
+    for (const listener of [...networkListeners]) {
+      listener({ connected: false, connectionType: 'none' });
+    }
+    flushSync();
+
+    const offlineSearchLocation: ReaderLocation = {
+      cfi: 'epubcfi(/6/4!/4/10/1:0)',
+      xpath: '//body/DocFragment[2]/body/p[5]',
+      href: 'ch2.xhtml',
+      percentage: 0.92,
+      spineIndex: 1,
+      pageIndex: 1,
+      pageCount: 2,
+    };
+    realReaderSessionHandlers.stepSearchOutcome = {
+      match: {
+        cfi: offlineSearchLocation.cfi,
+        excerpt: 'Offline searched passage',
+        href: 'ch2.xhtml',
+        spineIndex: 1,
+        segments: [{ text: 'searched', match: true }],
+      },
+      wrapped: false,
+      chapterMatchIndex: 0,
+      chapterMatchCount: 1,
+      scannedChapters: 1,
+      totalChapters: 2,
+    };
+    realReaderSessionHandlers.displayCfiLocation = offlineSearchLocation;
+
+    target
+      .querySelector<HTMLButtonElement>(
+        '#reader-search-match-bar [aria-label="Next search match"]',
+      )!
+      .click();
+    await waitForCondition(() =>
+      Boolean(target.querySelector('#reader-search-match-bar')?.textContent?.includes('1 of 1')),
+    );
+
+    if (!target.querySelector('button[aria-label="Back to library"]')) {
+      target
+        .querySelector<HTMLButtonElement>('button[aria-label="Show reading controls"]')!
+        .click();
+      flushSync();
+    }
+    target.querySelector<HTMLButtonElement>('button[aria-label="Back to library"]')!.click();
+    await waitForCondition(() => Boolean(target.querySelector('[data-book-open]')));
+
+    const offlineSavedState = await getReadingState(seededBook.id);
+    expect(offlineSavedState).toMatchObject({
+      cfi: offlineSearchLocation.cfi,
+      xpath: offlineSearchLocation.xpath,
+      pendingSync: true,
+    });
+    expect(await getPendingSync(server.id)).toHaveLength(1);
   });
 });

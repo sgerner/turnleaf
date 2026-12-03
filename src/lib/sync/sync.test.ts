@@ -2,9 +2,10 @@
 
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import * as database from '../database/database';
-import { getSyncStatus, saveLocalProgress } from '../database/database';
+import { saveLocalProgress } from '../database/database';
 import { KavitaError } from '../kavita/client';
 import { cancelProgressFlush, flushProgress } from './sync';
+import * as unconfirmedUploads from './unconfirmed-uploads';
 
 const STORAGE_KEY = 'turnleaf_browser_database_v1';
 
@@ -230,57 +231,6 @@ it('allows a manual retry after an authorization failure', async () => {
   await expect(flushProgress(client, 'server')).resolves.toBeUndefined();
 
   expect(saveProgress).toHaveBeenCalledTimes(2);
-});
-
-it('persists structured KavitaError descriptors in browser syncQueue and falls back safely for legacy lastError rows', async () => {
-  localStorage.setItem(
-    STORAGE_KEY,
-    JSON.stringify(pendingState('2026-09-07T00:00:00.000Z', '{"pageNum":1}')),
-  );
-  const saveProgress = vi
-    .fn()
-    .mockRejectedValueOnce(
-      new KavitaError({ key: 'kavita.error.httpStatus', params: { status: 503 } }, 'server', 503),
-    );
-
-  await expect(flushProgress({ saveProgress } as never, 'server')).rejects.toThrow(
-    '1 reading progress item failed',
-  );
-
-  const raw = JSON.parse(localStorage.getItem(STORAGE_KEY) ?? '{}') as {
-    syncQueue: Record<
-      string,
-      { lastError: string | null; lastErrorKey?: string | null; lastErrorParams?: string | null }
-    >;
-  };
-  expect(raw.syncQueue['book-1']).toMatchObject({
-    lastError: 'Kavita returned an error (503).',
-    lastErrorKey: 'kavita.error.httpStatus',
-    lastErrorParams: JSON.stringify({ status: 503 }),
-  });
-
-  expect(await getSyncStatus('server')).toMatchObject({
-    pendingCount: 1,
-    failedCount: 1,
-    lastError: 'Kavita returned an error (503).',
-    lastErrorDescriptor: {
-      key: 'kavita.error.httpStatus',
-      params: { status: 503 },
-    },
-  });
-
-  // Simulate a pre-upgrade row that only has raw English lastError without lastErrorKey
-  delete raw.syncQueue['book-1']!.lastErrorKey;
-  delete raw.syncQueue['book-1']!.lastErrorParams;
-  raw.syncQueue['book-1']!.lastError = 'Legacy raw English error';
-  localStorage.setItem(STORAGE_KEY, JSON.stringify(raw));
-
-  expect(await getSyncStatus('server')).toMatchObject({
-    pendingCount: 1,
-    failedCount: 1,
-    lastError: 'Legacy raw English error',
-    lastErrorDescriptor: { key: 'kavita.error.syncFailedFallback' },
-  });
 });
 
 it('aborts a stalled upload and syncs via the new client when the client instance changes', async () => {
@@ -755,9 +705,7 @@ it('stops flushing at a transport denial without counting skipped items as uploa
   const saveProgress = vi
     .fn()
     .mockResolvedValueOnce(undefined)
-    .mockRejectedValueOnce(
-      new KavitaError('kavita.error.noNetworkConnection', 'network', undefined, true),
-    );
+    .mockRejectedValueOnce(new KavitaError('No network connection.', 'network', undefined, true));
 
   await expect(flushProgress({ saveProgress } as never, 'server')).resolves.toBeUndefined();
   expect(saveProgress).toHaveBeenCalledTimes(2);
@@ -905,3 +853,89 @@ it.each(['reset', 'removeServer'] as const)(
     });
   },
 );
+
+it('records serverPageNum and serverXpath on readingState after flushProgress succeeds', async () => {
+  await database.saveServer({
+    id: 'server',
+    displayName: 'Test Server',
+    baseUrl: 'https://books.example.com',
+    credentialRef: 'server_api_key',
+    kavitaVersion: '0.8.4',
+    lastConnectedAt: '2026-09-07T00:00:00.000Z',
+  });
+  await database.reconcileBooks('server', [book]);
+  await database.saveLocalProgress(
+    book,
+    'epubcfi(/6/2!/4/2)',
+    '//body/DocFragment[1]/body/p[2]',
+    0,
+    0,
+    'Prologue',
+  );
+
+  const saveProgress = vi.fn().mockResolvedValue(undefined);
+  await flushProgress({ saveProgress } as never, 'server');
+
+  expect(saveProgress).toHaveBeenCalledOnce();
+  await expect(database.getReadingState(book.id)).resolves.toMatchObject({
+    chapterLabel: 'Prologue',
+    serverPageNum: 1,
+    serverXpath: '//body/DocFragment[1]/body/p[2]',
+    pendingSync: false,
+  });
+});
+
+it('re-verifies the active sync_queue revision before client.saveProgress and skips superseded queue rows', async () => {
+  await database.saveServer({
+    id: 'server',
+    displayName: 'Test Server',
+    baseUrl: 'https://books.example.com',
+    credentialRef: 'server_api_key',
+    kavitaVersion: '0.8.4',
+    lastConnectedAt: '2026-09-07T00:00:00.000Z',
+  });
+  await database.reconcileBooks('server', [book]);
+  await database.saveLocalProgress(
+    book,
+    'epubcfi(/6/2!/4/2)',
+    '//body/DocFragment[1]/body/p[2]',
+    0.1,
+    0,
+  );
+
+  const originalRecordUpload = unconfirmedUploads.recordUnconfirmedUpload;
+  let superseded = false;
+  vi.spyOn(unconfirmedUploads, 'recordUnconfirmedUpload').mockImplementation(
+    async (...args: Parameters<typeof unconfirmedUploads.recordUnconfirmedUpload>) => {
+      await originalRecordUpload(...args);
+      if (!superseded) {
+        superseded = true;
+        await database.saveLocalProgress(
+          book,
+          'epubcfi(/6/8!/4/6)',
+          '//body/DocFragment[4]/body/p[9]',
+          0.42,
+          3,
+        );
+      }
+    },
+  );
+
+  const saveProgress = vi.fn().mockResolvedValue(undefined);
+  await flushProgress({ saveProgress } as never, 'server');
+
+  // Revision 1 was superseded before client.saveProgress, so only revision 2 was POSTed.
+  expect(saveProgress).toHaveBeenCalledTimes(1);
+  expect(saveProgress).toHaveBeenCalledWith(
+    expect.objectContaining({
+      pageNum: 4,
+      bookScrollId: '//body/DocFragment[4]/body/p[9]',
+    }),
+    expect.any(AbortSignal),
+  );
+  await expect(database.getReadingState(book.id)).resolves.toMatchObject({
+    serverPageNum: 4,
+    serverXpath: '//body/DocFragment[4]/body/p[9]',
+    pendingSync: false,
+  });
+});

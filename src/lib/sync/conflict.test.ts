@@ -114,10 +114,192 @@ describe('reader open progress selection', () => {
     expect(chooseOpenProgress(local, { ...remote, pageNum: 100 }, 100, true)).toBe('remote');
   });
 
-  it('does not silently discard pending local progress', () => {
+  it('does not silently discard pending local progress when baseline columns are null', () => {
     expect(chooseOpenProgress({ ...local, pendingSync: true }, remote, 100, false)).toBe(
       'conflict',
     );
+    expect(
+      chooseOpenProgress(
+        { ...local, pendingSync: true, serverPageNum: null, serverXpath: null },
+        { pageNum: 0, bookScrollId: '//body/DocFragment[1]/body/p[2]' },
+        20,
+        true,
+      ),
+    ).toBe('conflict');
+  });
+
+  it('returns local when pendingSync is true and Kavita still matches the saved server baseline', () => {
+    const localAdvancedFromBaseline = {
+      cfi: 'epubcfi(/6/8!/4/10)',
+      percentage: 0.45,
+      pendingSync: true,
+      xpath: '//body/DocFragment[4]/body/p[5]',
+      serverPageNum: 20,
+      serverXpath: '//body/DocFragment[2]/body/p[4]',
+    };
+    const unchangedRemote = {
+      pageNum: 20,
+      bookScrollId: '//body/DocFragment[2]/body/p[4]/',
+    };
+    expect(chooseOpenProgress(localAdvancedFromBaseline, unchangedRemote, 100, false)).toBe(
+      'local',
+    );
+    expect(chooseOpenProgress(localAdvancedFromBaseline, unchangedRemote, 100, true)).toBe('local');
+
+    // Also supports pageNum = 0 with a non-root bookScrollId baseline
+    expect(
+      chooseOpenProgress(
+        {
+          ...localAdvancedFromBaseline,
+          serverPageNum: 0,
+          serverXpath: '//body/DocFragment[1]/body/p[2]',
+        },
+        { pageNum: 0, bookScrollId: '//body/DocFragment[1]/body/p[2]' },
+        20,
+        true,
+      ),
+    ).toBe('local');
+  });
+
+  it('returns conflict when pendingSync is true and Kavita diverged from the saved baseline', () => {
+    const localAdvancedFromBaseline = {
+      cfi: 'epubcfi(/6/8!/4/10)',
+      percentage: 0.45,
+      pendingSync: true,
+      xpath: '//body/DocFragment[4]/body/p[5]',
+      serverPageNum: 20,
+      serverXpath: '//body/DocFragment[2]/body/p[4]',
+    };
+    expect(
+      chooseOpenProgress(
+        localAdvancedFromBaseline,
+        { pageNum: 20, bookScrollId: '//body/DocFragment[2]/body/p[9]' },
+        100,
+        false,
+      ),
+    ).toBe('conflict');
+    expect(
+      chooseOpenProgress(
+        localAdvancedFromBaseline,
+        { pageNum: 35, bookScrollId: '//body/DocFragment[2]/body/p[4]' },
+        100,
+        true,
+      ),
+    ).toBe('conflict');
+  });
+
+  it('detects forward and backward page moves when Kavita keeps the same XPath', () => {
+    const chapterXPath = '//body/DocFragment[2]/body/section[1]';
+    const pendingLocal = {
+      ...local,
+      percentage: 0.35,
+      pendingSync: true,
+      xpath: chapterXPath,
+      serverPageNum: 25,
+      serverXpath: chapterXPath,
+    };
+    expect(
+      chooseOpenProgress(pendingLocal, { pageNum: 42, bookScrollId: chapterXPath }, 100, false),
+    ).toBe('conflict');
+    expect(
+      chooseOpenProgress(pendingLocal, { pageNum: 12, bookScrollId: chapterXPath }, 100, true),
+    ).toBe('conflict');
+
+    const syncedLocal = {
+      ...local,
+      percentage: 0.4,
+      xpath: chapterXPath,
+      serverPageNum: 40,
+      serverXpath: chapterXPath,
+    };
+    expect(
+      chooseOpenProgress(syncedLocal, { pageNum: 40, bookScrollId: chapterXPath }, 100, false),
+    ).toBe('local');
+    expect(
+      chooseOpenProgress(syncedLocal, { pageNum: 55, bookScrollId: chapterXPath }, 100, false),
+    ).toBe('remote');
+    expect(
+      chooseOpenProgress(syncedLocal, { pageNum: 15, bookScrollId: chapterXPath }, 100, true),
+    ).toBe('remote');
+  });
+
+  it('compares equal-XPath legacy progress by page when its baseline is unknown', () => {
+    const chapterXPath = '//body/DocFragment[2]/body/section[1]';
+    const legacyLocal = {
+      ...local,
+      percentage: 0.2,
+      xpath: chapterXPath,
+      serverPageNum: null,
+      serverXpath: null,
+    };
+    expect(
+      chooseOpenProgress(legacyLocal, { pageNum: 20, bookScrollId: chapterXPath }, 100, true),
+    ).toBe('local');
+    expect(
+      chooseOpenProgress(legacyLocal, { pageNum: 40, bookScrollId: chapterXPath }, 100, true),
+    ).toBe('remote');
+  });
+
+  it('compares normalized progress ratios instead of incompatible XPaths when downloadedPages differs from bookPages', () => {
+    const outdatedLocalAt80 = {
+      cfi: 'epubcfi(/6/16!/4/2/1:0)',
+      percentage: 0.8,
+      pendingSync: false,
+      xpath: '//body/DocFragment[8]/body/p[1]',
+    };
+    // Remote DocFragment[10] (40% of 25) and DocFragment[12] (48% of 25) have larger raw fragment
+    // numbers than DocFragment[8], but are earlier in the book than local 80% on a 10-chapter copy.
+    expect(
+      chooseOpenProgress(
+        outdatedLocalAt80,
+        { pageNum: 10, bookScrollId: '//body/DocFragment[10]/body/p[1]' },
+        25,
+        true,
+        10,
+      ),
+    ).toBe('local');
+    expect(
+      chooseOpenProgress(
+        outdatedLocalAt80,
+        { pageNum: 12, bookScrollId: '//body/DocFragment[12]/body/p[1]' },
+        25,
+        true,
+        10,
+      ),
+    ).toBe('local');
+
+    // Genuinely further remote position (22 / 25 = 88% > 80%) wins when preferFurthest is enabled.
+    expect(
+      chooseOpenProgress(
+        outdatedLocalAt80,
+        { pageNum: 22, bookScrollId: '//body/DocFragment[22]/body/p[1]' },
+        25,
+        true,
+        10,
+      ),
+    ).toBe('remote');
+
+    // Pending local progress with an identical raw XPath string still conflicts when spines differ.
+    expect(
+      chooseOpenProgress(
+        { ...outdatedLocalAt80, pendingSync: true },
+        { pageNum: 8, bookScrollId: '//body/DocFragment[8]/body/p[1]' },
+        25,
+        false,
+        10,
+      ),
+    ).toBe('conflict');
+
+    // Compatible spine counts preserve exact XPath ordering.
+    expect(
+      chooseOpenProgress(
+        outdatedLocalAt80,
+        { pageNum: 10, bookScrollId: '//body/DocFragment[10]/body/p[1]' },
+        10,
+        true,
+        10,
+      ),
+    ).toBe('remote');
   });
 });
 

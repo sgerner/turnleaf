@@ -1,4 +1,3 @@
-import { SvelteDate } from 'svelte/reactivity';
 import { en, type MessageKey, type PartialMessages } from './en';
 
 export const LOCALE_PREFERENCE_KEY = 'uiLocale';
@@ -58,19 +57,30 @@ export function isMessageKey(value: unknown): value is MessageKey {
   return typeof value === 'string' && Object.hasOwn(en, value);
 }
 
+export function hasMessageDescriptor(
+  value: unknown,
+): value is { readonly descriptor: MessageDescriptor } {
+  if (!value || typeof value !== 'object' || !('descriptor' in value)) return false;
+  const candidate = (value as { descriptor?: unknown }).descriptor;
+  if (!candidate || typeof candidate !== 'object') return false;
+  return isMessageKey((candidate as { key?: unknown }).key);
+}
+
 export function normalizeLocalePreference(value: string | null | undefined): LocalePreference {
   if (!value || value === 'system') return 'system';
   return isLocaleCode(value) ? value : 'system';
 }
 
-function readNavigatorLanguages(): readonly string[] {
-  if (typeof navigator === 'undefined') return [];
-  if (navigator.languages?.length) return [...navigator.languages];
-  return navigator.language ? [navigator.language] : [];
-}
-
 export function resolveSystemLocale(languages?: readonly string[] | null): LocaleCode {
-  const candidates = languages ?? readNavigatorLanguages();
+  const candidates =
+    languages ??
+    (typeof navigator !== 'undefined'
+      ? navigator.languages?.length
+        ? navigator.languages
+        : navigator.language
+          ? [navigator.language]
+          : []
+      : []);
 
   for (const raw of candidates) {
     const tag = raw.trim().toLowerCase().replaceAll('_', '-');
@@ -79,10 +89,18 @@ export function resolveSystemLocale(languages?: readonly string[] | null): Local
       tag === 'zh' ||
       tag === 'zh-hans' ||
       tag.startsWith('zh-hans-') ||
+      tag === 'zh-hant' ||
+      tag.startsWith('zh-hant-') ||
       tag === 'zh-cn' ||
       tag.startsWith('zh-cn-') ||
       tag === 'zh-sg' ||
-      tag.startsWith('zh-sg-')
+      tag.startsWith('zh-sg-') ||
+      tag === 'zh-tw' ||
+      tag.startsWith('zh-tw-') ||
+      tag === 'zh-hk' ||
+      tag.startsWith('zh-hk-') ||
+      tag === 'zh-mo' ||
+      tag.startsWith('zh-mo-')
     ) {
       return 'zh-Hans';
     }
@@ -122,25 +140,6 @@ export function translate(
   const table = overrides?.[locale] ?? LOCALE_MESSAGES[locale];
   const template = table?.[key] ?? en[key];
   return formatMessage(template, params);
-}
-
-export class LocalizedUiError extends Error {
-  readonly descriptor: MessageDescriptor;
-
-  constructor(key: MessageKey, params?: MessageParams, options?: ErrorOptions) {
-    super(translate('en', key, params), options);
-    this.name = 'LocalizedUiError';
-    this.descriptor = params ? { key, params } : { key };
-  }
-}
-
-export function hasMessageDescriptor(
-  value: unknown,
-): value is { readonly descriptor: MessageDescriptor } {
-  if (!value || typeof value !== 'object' || !('descriptor' in value)) return false;
-  const candidate = (value as { descriptor?: unknown }).descriptor;
-  if (!candidate || typeof candidate !== 'object') return false;
-  return isMessageKey((candidate as { key?: unknown }).key);
 }
 
 export async function loadLocale(
@@ -211,12 +210,6 @@ export function syncDocumentLang(locale: LocaleCode = activeLocale): void {
   if (typeof document !== 'undefined') {
     document.documentElement.lang = locale;
   }
-}
-
-if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
-  window.addEventListener('languagechange', () => {
-    void refreshSystemLocale();
-  });
 }
 
 export function getLocalePreference(): LocalePreference {
@@ -335,14 +328,6 @@ export function t(key: MessageKey, params?: MessageParams): string {
 
 export function translateDescriptor(descriptor: MessageDescriptor): string {
   return t(descriptor.key, descriptor.params);
-}
-
-export function formatLocalizedDateTime(value: string | number | Date): string {
-  const date = value instanceof Date ? value : new SvelteDate(value);
-  if (Number.isNaN(date.getTime())) {
-    return typeof value === 'string' ? value : String(value);
-  }
-  return date.toLocaleString(getResolvedLocale());
 }
 
 export type { MessageKey, Messages, PartialMessages } from './en';

@@ -4,7 +4,12 @@
   import { Network } from '@capacitor/network';
   import { onMount, tick } from 'svelte';
   import { fade, fly } from 'svelte/transition';
-  import { focusFirstElement, focusViewEntry, restoreFocus } from '../a11y/modal-focus';
+  import {
+    activeElement,
+    focusFirstElement,
+    focusViewEntry,
+    restoreFocus,
+  } from '../a11y/modal-focus';
   import * as database from '../database/database';
   import {
     getBooks,
@@ -13,6 +18,8 @@
     type BookRecord,
     type ServerConfig,
   } from '../database/database';
+  import { saveServerLibraries } from '../database/shelves';
+  import type { KavitaLibrary } from '../kavita/types';
   import { getDiagnosticCount, recordDiagnostic, subscribeDiagnostics } from '../diagnostics/log';
   import { isServerBookDownloadPath, listDownloadedEpubs } from '../downloads/native-download';
   import {
@@ -28,7 +35,7 @@
   } from '../i18n/index.svelte';
   import { KavitaError } from '../kavita/client';
   import {
-    classifyConnectionErrorDescriptor,
+    classifyConnectionError,
     cleanupPendingNamespaceFiles,
     cleanupStaleCredentials,
     createEmptyPendingCleanupJournal,
@@ -49,6 +56,7 @@
     serializeServerIdentityBinding,
     SERVER_IDENTITY_BINDING_PREFERENCE_KEY,
     verifyKavitaConnection,
+    type ContinuityDecision,
     type InvalidConnectionField,
     type PendingCleanupJournal,
     type PendingServerIdentityGate,
@@ -57,6 +65,7 @@
   import { hasActiveTransport } from '../kavita/reachability';
   import { extractPastedOpdsUrl, normalizeServerUrl, ServerUrlError } from '../kavita/url';
   import { handleOnboardingBack, type RegisterBackHandler } from '../native/back-button';
+  import ConfirmDialog from './ConfirmDialog.svelte';
   import DiagnosticsPanel from './DiagnosticsPanel.svelte';
   import TurnleafLogo from './TurnleafLogo.svelte';
 
@@ -80,6 +89,8 @@
   let {
     savedServer = null,
     autoFocus = false,
+    eink = false,
+    showLanguageSelect = true,
     previousStaleCredentialRefs = [],
     previousCleanupJournal = createEmptyPendingCleanupJournal(),
     registerBackHandler,
@@ -87,6 +98,8 @@
   }: {
     savedServer?: ServerConfig | null;
     autoFocus?: boolean;
+    eink?: boolean;
+    showLanguageSelect?: boolean;
     previousStaleCredentialRefs?: readonly string[];
     previousCleanupJournal?: PendingCleanupJournal;
     registerBackHandler?: RegisterBackHandler | undefined;
@@ -114,8 +127,26 @@
   let error = $derived(errorCause ? formatOnboardingError(errorCause) : '');
   let invalidField = $state<InvalidConnectionField>(null);
   let showKey = $state(false);
+  type PendingReconnectConfirmation = {
+    savedServer: ServerConfig;
+    baseUrl: string;
+    key: string;
+    version: string | null;
+    changingServerAddress: boolean;
+    continuity: ContinuityDecision;
+    bookLibraries: KavitaLibrary[];
+    loadedCleanupJournal: PendingCleanupJournal;
+    trackedPaths: string[];
+    opener: HTMLElement | null;
+    error?: string | undefined;
+  };
+
   let diagnosticCount = $state(getDiagnosticCount());
   let diagnosticsShown = $state(getDiagnosticCount() > 0);
+  let pendingContinuityConfirm = $state<PendingReconnectConfirmation | null>(null);
+  let confirmSubmitting = $state(false);
+  let onboardingConfirmRef = $state<{ requestCancel: () => void } | null>(null);
+  let submitButton = $state<HTMLButtonElement | null>(null);
 
   function formatOnboardingError(cause: unknown): string {
     if (cause instanceof OnboardingMessageError) {
@@ -124,14 +155,14 @@
     if (cause instanceof CredentialSaveError) {
       return t('onboarding.error.credentialSaveFailed');
     }
-    if (cause instanceof ServerUrlError) {
-      return t('onboarding.error.invalidServerUrl');
-    }
     if (hasMessageDescriptor(cause)) {
       return translateDescriptor(cause.descriptor);
     }
     if (cause instanceof Error && isMessageKey(cause.message)) {
       return t(cause.message);
+    }
+    if (cause instanceof ServerUrlError) {
+      return t('onboarding.error.invalidServerUrl');
     }
     if (cause instanceof KavitaError) {
       switch (cause.kind) {
@@ -184,14 +215,132 @@
   });
 
   onMount(() =>
-    registerBackHandler?.(() =>
-      handleOnboardingBack({
+    registerBackHandler?.(() => {
+      if (pendingContinuityConfirm) {
+        if (!confirmSubmitting) {
+          onboardingConfirmRef?.requestCancel();
+        }
+        return true;
+      }
+      return handleOnboardingBack({
         busy,
         onCancel:
           savedServer && changeServerAddress ? () => toggleChangeServerAddress(false) : undefined,
-      }),
-    ),
+      });
+    }),
   );
+
+  function cancelContinuityConfirm(): void {
+    if (confirmSubmitting) return;
+    pendingContinuityConfirm = null;
+  }
+
+  async function executeReconnectRotation(
+    pending: PendingReconnectConfirmation,
+    choice: 'default' | 'keep' | 'reset',
+  ): Promise<void> {
+    const rotateIdentity =
+      choice === 'reset' ? true : choice === 'keep' ? false : pending.continuity.rotateIdentity;
+    const identitySaveOptions =
+      choice === 'reset'
+        ? pending.continuity.buildResetSaveOptions
+        : choice === 'keep'
+          ? pending.continuity.buildKeepSaveOptions
+          : pending.continuity.buildSaveOptions;
+    const verifyServerIdentity =
+      choice === 'default' ? pending.continuity.requiresCatalogGate : false;
+
+    let rotation: Awaited<ReturnType<typeof rotateServerConnection>>;
+    try {
+      rotation = await rotateServerConnection(
+        pending.savedServer,
+        pending.baseUrl,
+        pending.key,
+        pending.version,
+        {
+          saveFailed: 'onboarding.error.reconnectSaveFailed',
+          cleanupFailed: 'onboarding.error.reconnectCleanupFailed',
+        },
+        previousStaleCredentialRefs,
+        {
+          rotateIdentity,
+          identitySaveOptions,
+          previousCleanupJournal: pending.loadedCleanupJournal,
+          trackedPaths: pending.trackedPaths,
+        },
+      );
+    } catch (saveErr) {
+      if (saveErr instanceof Error && isMessageKey(saveErr.message)) {
+        throw new OnboardingMessageError(saveErr.message, { cause: saveErr });
+      }
+      throw new CredentialSaveError(saveErr);
+    }
+    let nextJournal = rotation.pendingCleanupJournal;
+    let nextWarning = rotation.cleanupWarning;
+    if (hasPendingCleanupWork(nextJournal)) {
+      const remainingNamespaces = await cleanupPendingNamespaceFiles(
+        nextJournal.rotatedNamespaces,
+        rotation.server.id,
+      );
+      const persistedJournal = await savePendingCleanupJournal(
+        { credentialRefs: [], rotatedNamespaces: remainingNamespaces },
+        {
+          previousJournal: nextJournal,
+          activeServerId: rotation.server.id,
+          activeCredentialRef: rotation.server.credentialRef,
+        },
+      );
+      nextJournal = persistedJournal.journal;
+      if (remainingNamespaces.length > 0) {
+        nextWarning =
+          nextWarning ??
+          (persistedJournal.persisted
+            ? t('settings.warning.staleCredentialCleanup')
+            : t('settings.warning.staleCredentialPersistFailed'));
+      } else if (!persistedJournal.persisted) {
+        nextWarning = nextWarning ?? t('settings.warning.staleCredentialStatusPersistFailed');
+      }
+    }
+    if (pending.changingServerAddress) {
+      serverUrl = pending.baseUrl;
+    }
+    apiKey = '';
+    pendingContinuityConfirm = null;
+    if (!(choice === 'default' && pending.continuity.requiresCatalogGate)) {
+      await saveServerLibraries(rotation.server.id, pending.bookLibraries).catch(() => {});
+    }
+    onConnected(
+      rotation.server,
+      pending.key,
+      rotation.staleCredentialRefs,
+      nextWarning,
+      verifyServerIdentity,
+      nextJournal,
+    );
+  }
+
+  async function confirmReconnectChoice(
+    pending: PendingReconnectConfirmation,
+    choice: 'keep' | 'reset',
+  ): Promise<boolean> {
+    if (pendingContinuityConfirm?.error) {
+      pendingContinuityConfirm = { ...pendingContinuityConfirm, error: undefined };
+    }
+    try {
+      await executeReconnectRotation(pending, choice);
+      return true;
+    } catch (cause) {
+      if (pendingContinuityConfirm) {
+        pendingContinuityConfirm = {
+          ...pendingContinuityConfirm,
+          error: formatOnboardingError(cause),
+        };
+      } else {
+        errorCause = cause;
+      }
+      return false;
+    }
+  }
 
   function toggleChangeServerAddress(next = !changeServerAddress): void {
     changeServerAddress = next;
@@ -215,6 +364,7 @@
       event.altKey ||
       event.shiftKey ||
       busy ||
+      pendingContinuityConfirm ||
       !savedServer ||
       !changeServerAddress
     ) {
@@ -424,73 +574,27 @@
           nextAccountIdentity,
         });
 
-        let rotation: Awaited<ReturnType<typeof rotateServerConnection>>;
-        try {
-          rotation = await rotateServerConnection(
-            savedServer,
-            normalized.baseUrl,
-            key,
-            result.version,
-            {
-              saveFailed: 'onboarding.error.reconnectSaveFailed',
-              cleanupFailed: 'onboarding.error.reconnectCleanupFailed',
-            },
-            previousStaleCredentialRefs,
-            {
-              rotateIdentity: continuity.rotateIdentity,
-              identitySaveOptions: continuity.buildSaveOptions,
-              previousCleanupJournal: loadedCleanupJournal,
-              trackedPaths,
-            },
-          );
-        } catch (saveErr) {
-          if (hasMessageDescriptor(saveErr)) {
-            throw saveErr;
-          }
-          if (saveErr instanceof Error && isMessageKey(saveErr.message)) {
-            throw new OnboardingMessageError(saveErr.message, { cause: saveErr });
-          }
-          throw new CredentialSaveError(saveErr);
-        }
-        let nextJournal = rotation.pendingCleanupJournal;
-        let nextWarning = rotation.cleanupWarning;
-        if (hasPendingCleanupWork(nextJournal)) {
-          const remainingNamespaces = await cleanupPendingNamespaceFiles(
-            nextJournal.rotatedNamespaces,
-            rotation.server.id,
-          );
-          const persistedJournal = await savePendingCleanupJournal(
-            { credentialRefs: [], rotatedNamespaces: remainingNamespaces },
-            {
-              previousJournal: nextJournal,
-              activeServerId: rotation.server.id,
-              activeCredentialRef: rotation.server.credentialRef,
-            },
-          );
-          nextJournal = persistedJournal.journal;
-          if (remainingNamespaces.length > 0) {
-            nextWarning =
-              nextWarning ??
-              (persistedJournal.persisted
-                ? t('settings.warning.staleCredentialCleanup')
-                : t('settings.warning.staleCredentialPersistFailed'));
-          } else if (!persistedJournal.persisted) {
-            nextWarning = nextWarning ?? t('settings.warning.staleCredentialStatusPersistFailed');
-          }
-        }
-        if (changingServerAddress) {
-          serverUrl = normalized.baseUrl;
-        }
-        apiKey = '';
-        unsubscribe();
-        onConnected(
-          rotation.server,
+        const pendingReconnect: PendingReconnectConfirmation = {
+          savedServer,
+          baseUrl: normalized.baseUrl,
           key,
-          rotation.staleCredentialRefs,
-          nextWarning,
-          continuity.requiresCatalogGate,
-          nextJournal,
-        );
+          version: result.version,
+          changingServerAddress,
+          continuity,
+          bookLibraries: result.bookLibraries,
+          loadedCleanupJournal,
+          trackedPaths,
+          opener: activeElement() ?? submitButton,
+        };
+
+        if (continuity.confirmation !== null) {
+          unsubscribe();
+          pendingContinuityConfirm = pendingReconnect;
+          return;
+        }
+
+        unsubscribe();
+        await executeReconnectRotation(pendingReconnect, 'default');
         return;
       }
 
@@ -512,7 +616,6 @@
         libraries: [...result.bookLibraries],
         verifiedAt: connectedAt,
       });
-
       const staleCandidates = [
         ...new Set([...previousStaleCredentialRefs, ...previousCleanupJournal.credentialRefs]),
       ].filter((ref) => Boolean(ref) && ref !== credentialRef);
@@ -538,14 +641,12 @@
           },
         );
       } catch (saveErr) {
-        if (hasMessageDescriptor(saveErr)) {
-          throw saveErr;
-        }
         if (saveErr instanceof Error && isMessageKey(saveErr.message)) {
           throw new OnboardingMessageError(saveErr.message, { cause: saveErr });
         }
         throw new CredentialSaveError(saveErr);
       }
+      await saveServerLibraries(server.id, result.bookLibraries).catch(() => {});
       let nextStaleRefs: string[] = [];
       let nextCleanupWarning: string | null = null;
       let nextJournal = postJournal;
@@ -618,7 +719,7 @@
           });
         }
       }
-      const classified = classifyConnectionErrorDescriptor(cause, 'onboarding.error.setupFailed');
+      const classified = classifyConnectionError(cause, t('onboarding.error.setupFailed'));
       if (!invalidField) invalidField = classified.invalidField;
       errorCause = cause;
     } finally {
@@ -631,14 +732,22 @@
 <svelte:window onkeydown={handleAddressEditEscape} />
 
 <main
-  class="mx-auto flex min-h-full max-w-5xl flex-col px-4 pb-10 pt-[max(3rem,env(safe-area-inset-top))] sm:px-8 lg:grid lg:min-h-full lg:grid-cols-2 lg:items-center lg:gap-16 lg:py-16 xl:gap-24"
+  class="mx-auto flex max-w-5xl flex-col px-4 pb-10 sm:px-8 lg:grid lg:grid-cols-2 lg:items-center lg:gap-16 xl:gap-24 {showLanguageSelect
+    ? 'min-h-full pt-[max(3rem,env(safe-area-inset-top))] lg:min-h-full lg:py-16'
+    : 'w-full flex-1 pt-4 lg:py-10'}"
+  inert={Boolean(pendingContinuityConfirm)}
 >
-  <header class="flex min-w-0 flex-col lg:pr-4" in:fly={{ y: 12, duration: 280 }}>
+  <header
+    class="flex min-w-0 flex-col lg:pr-4"
+    in:fly={{ y: eink ? 0 : 12, duration: eink ? 0 : 280 }}
+  >
     <div class="flex flex-wrap items-start justify-between gap-4">
       <TurnleafLogo size={80} />
-      <div class="max-w-full sm:w-52">
-        <LanguageSelect id="onboarding-language" onchange={(event) => void updateLocale(event)} />
-      </div>
+      {#if showLanguageSelect}
+        <div class="max-w-full sm:w-52">
+          <LanguageSelect id="onboarding-language" onchange={(event) => void updateLocale(event)} />
+        </div>
+      {/if}
     </div>
     <h1
       tabindex="-1"
@@ -669,7 +778,7 @@
 
   <div
     class="mt-10 flex min-w-0 flex-col gap-5 lg:mt-0"
-    in:fly={{ y: 12, duration: 280, delay: 80 }}
+    in:fly={{ y: eink ? 0 : 12, duration: eink ? 0 : 280, delay: eink ? 0 : 80 }}
   >
     <form
       bind:this={formElement}
@@ -705,7 +814,7 @@
         {#if serverUrl.trim().toLowerCase().startsWith('http://')}
           <label
             class="card preset-tonal-warning flex min-h-12 items-start gap-3 p-3 text-sm"
-            transition:fade
+            transition:fade={{ duration: eink ? 0 : 150 }}
           >
             <input class="checkbox mt-0.5" type="checkbox" bind:checked={allowHttp} />
             <span>{t('onboarding.allowHttp')}</span>
@@ -788,9 +897,9 @@
         id="connection-error"
         role="alert"
         class="break-words"
-        class:card={Boolean(error)}
-        class:p-4={Boolean(error)}
-        class:preset-tonal-error={Boolean(error)}
+        class:card={error}
+        class:p-4={error}
+        class:preset-tonal-error={error}
       >
         {error}
       </div>
@@ -800,9 +909,10 @@
       {/if}
 
       <button
+        bind:this={submitButton}
         class="btn btn-lg btn-multiline min-h-12 preset-filled-primary-700-300 w-full"
         type="submit"
-        disabled={busy}
+        disabled={busy || Boolean(pendingContinuityConfirm)}
       >
         {#if busy}
           <svg aria-hidden="true" viewBox="0 0 24 24" class="h-5 w-5 shrink-0 animate-spin">
@@ -844,3 +954,50 @@
     </aside>
   </div>
 </main>
+
+{#if pendingContinuityConfirm}
+  {@const activePending = pendingContinuityConfirm}
+  {#if activePending.continuity.confirmation === 'keep-or-reset'}
+    <ConfirmDialog
+      bind:this={onboardingConfirmRef}
+      bind:submitting={confirmSubmitting}
+      title={t('continuity.unverified.title')}
+      description={t('continuity.unverified.body')}
+      tone="primary"
+      confirmLabel={t('continuity.keepAction')}
+      busyLabel={t('continuity.keepingAction')}
+      secondaryLabel={t('continuity.resetAction')}
+      secondaryBusyLabel={t('continuity.resettingAction')}
+      secondaryTone="danger"
+      errorMessage={activePending.error}
+      opener={activePending.opener}
+      fallbackFocus={() => submitButton}
+      onCancel={cancelContinuityConfirm}
+      onConfirm={() => confirmReconnectChoice(activePending, 'keep')}
+      onSecondary={() => confirmReconnectChoice(activePending, 'reset')}
+    />
+  {:else}
+    <ConfirmDialog
+      bind:this={onboardingConfirmRef}
+      bind:submitting={confirmSubmitting}
+      title={t(
+        activePending.continuity.reason === 'incompatible-libraries'
+          ? 'continuity.incompatibleLibraries.title'
+          : 'continuity.differentAccount.title',
+      )}
+      description={t(
+        activePending.continuity.reason === 'incompatible-libraries'
+          ? 'continuity.incompatibleLibraries.body'
+          : 'continuity.differentAccount.body',
+      )}
+      tone="danger"
+      confirmLabel={t('continuity.resetAction')}
+      busyLabel={t('continuity.resettingAction')}
+      errorMessage={activePending.error}
+      opener={activePending.opener}
+      fallbackFocus={() => submitButton}
+      onCancel={cancelContinuityConfirm}
+      onConfirm={() => confirmReconnectChoice(activePending, 'reset')}
+    />
+  {/if}
+{/if}

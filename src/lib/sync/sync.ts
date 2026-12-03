@@ -1,10 +1,11 @@
+import { type MessageDescriptor } from '../i18n/index.svelte';
 import {
   confirmSync,
+  getActivePendingSyncItem,
   getPendingSync,
   markSyncFailure,
   type PendingSyncItem,
 } from '../database/database';
-import { hasMessageDescriptor } from '../i18n/index.svelte';
 import { KavitaError, type KavitaClient } from '../kavita/client';
 import type { KavitaProgress } from '../kavita/types';
 import { EMPTY_DATE, normalizeKavitaUtcTimestamp } from '../kavita/validation';
@@ -70,6 +71,22 @@ function resolveReconciledServerTimestamp(
     return null;
   }
   return remoteTimestamp ?? new Date().toISOString();
+}
+
+function describeSyncFailure(error: unknown): MessageDescriptor | undefined {
+  if (!(error instanceof KavitaError)) return undefined;
+  switch (error.kind) {
+    case 'network':
+      return { key: 'kavita.error.network' };
+    case 'authentication':
+      return { key: 'kavita.error.authRejected' };
+    case 'invalid-response':
+      return { key: 'kavita.error.invalidResponse' };
+    case 'server':
+      return error.status === undefined
+        ? { key: 'kavita.error.server' }
+        : { key: 'kavita.error.serverStatus', params: { status: error.status } };
+  }
 }
 
 function isDefiniteUploadRejection(error: unknown): boolean {
@@ -333,8 +350,8 @@ async function run(
                 reconcileError instanceof Error ? reconcileError.message : 'Sync failed',
                 item.revision,
                 item.updatedAt,
-                hasMessageDescriptor(reconcileError) ? reconcileError.descriptor : undefined,
                 { serverId, epoch },
+                describeSyncFailure(reconcileError),
               );
             } catch {
               // Keep syncing remaining books even if SQLite cannot record this failure yet.
@@ -348,8 +365,40 @@ async function run(
 
       if (!serverUpdatedAt) {
         if (signal.aborted || !isSyncStorageEpochCurrent(serverId, epoch)) break;
-        attempted.set(item.bookId, item);
-        const hadExistingIntent = matchingUpload?.status === 'intent';
+
+        let activeItem: PendingSyncItem | null;
+        try {
+          activeItem = await getActivePendingSyncItem(
+            serverId,
+            item.bookId,
+            item.revision,
+            item.updatedAt,
+          );
+        } catch (verifyError) {
+          if (!isSyncStorageEpochCurrent(serverId, epoch)) return;
+          if (signal.aborted) break;
+          attempted.set(item.bookId, item);
+          failures.set(item.bookId, verifyError);
+          continue;
+        }
+        if (!isSyncStorageEpochCurrent(serverId, epoch)) return;
+        if (signal.aborted) break;
+        if (!activeItem) {
+          await deleteUnconfirmedUpload(serverId, item.bookId, epoch).catch(() => {});
+          continue;
+        }
+
+        let activePayloadJson = activeItem.payload;
+        try {
+          payload = JSON.parse(activePayloadJson) as KavitaProgress;
+        } catch (parseError) {
+          attempted.set(item.bookId, item);
+          failures.set(item.bookId, parseError);
+          continue;
+        }
+
+        const hadExistingIntent =
+          matchingUpload?.status === 'intent' && matchingUpload.payload === activePayloadJson;
         if (!hadExistingIntent) {
           try {
             await recordUnconfirmedUpload(
@@ -359,7 +408,7 @@ async function run(
                 status: 'intent',
                 revision: item.revision,
                 updatedAt: item.updatedAt,
-                payload: item.payload,
+                payload: activePayloadJson,
                 intentRecordedAt: new Date().toISOString(),
               },
               epoch,
@@ -367,6 +416,7 @@ async function run(
           } catch (intentError) {
             if (!isSyncStorageEpochCurrent(serverId, epoch)) return;
             if (signal.aborted) break;
+            attempted.set(item.bookId, item);
             failures.set(item.bookId, intentError);
             continue;
           }
@@ -375,9 +425,49 @@ async function run(
             await deleteUnconfirmedUpload(serverId, item.bookId, epoch).catch(() => {});
             break;
           }
+
+          try {
+            activeItem = await getActivePendingSyncItem(
+              serverId,
+              item.bookId,
+              item.revision,
+              item.updatedAt,
+            );
+          } catch (verifyError) {
+            if (!isSyncStorageEpochCurrent(serverId, epoch)) return;
+            if (signal.aborted) {
+              await deleteUnconfirmedUpload(serverId, item.bookId, epoch).catch(() => {});
+              break;
+            }
+            attempted.set(item.bookId, item);
+            failures.set(item.bookId, verifyError);
+            continue;
+          }
+          if (!isSyncStorageEpochCurrent(serverId, epoch)) return;
+          if (signal.aborted) {
+            await deleteUnconfirmedUpload(serverId, item.bookId, epoch).catch(() => {});
+            break;
+          }
+          if (!activeItem) {
+            await deleteUnconfirmedUpload(serverId, item.bookId, epoch).catch(() => {});
+            continue;
+          }
+          if (activeItem.payload !== activePayloadJson) {
+            activePayloadJson = activeItem.payload;
+            try {
+              payload = JSON.parse(activePayloadJson) as KavitaProgress;
+            } catch (parseError) {
+              await deleteUnconfirmedUpload(serverId, item.bookId, epoch).catch(() => {});
+              attempted.set(item.bookId, item);
+              failures.set(item.bookId, parseError);
+              continue;
+            }
+          }
         } else if (signal.aborted) {
           break;
         }
+        attempted.set(item.bookId, item);
+
         try {
           await client.saveProgress(payload, signal);
         } catch (uploadError) {
@@ -397,8 +487,8 @@ async function run(
               uploadError instanceof Error ? uploadError.message : 'Sync failed',
               item.revision,
               item.updatedAt,
-              hasMessageDescriptor(uploadError) ? uploadError.descriptor : undefined,
               { serverId, epoch },
+              describeSyncFailure(uploadError),
             );
           } catch {
             // Keep syncing remaining books even if SQLite cannot record this failure yet.
@@ -425,7 +515,7 @@ async function run(
               status: 'accepted',
               revision: item.revision,
               updatedAt: item.updatedAt,
-              payload: item.payload,
+              payload: activePayloadJson,
               serverUpdatedAt: acceptedAt,
             },
             epoch,
@@ -446,10 +536,20 @@ async function run(
         return;
       }
       try {
-        await confirmSync(item.bookId, serverUpdatedAt, item.revision, item.updatedAt, {
-          serverId,
-          epoch,
-        });
+        await confirmSync(
+          item.bookId,
+          serverUpdatedAt,
+          item.revision,
+          item.updatedAt,
+          {
+            serverId,
+            epoch,
+          },
+          {
+            pageNum: typeof payload.pageNum === 'number' ? payload.pageNum : null,
+            bookScrollId: normalizeScrollId(payload.bookScrollId),
+          },
+        );
         if (!isSyncStorageEpochCurrent(serverId, epoch)) return;
         await deleteUnconfirmedUpload(serverId, item.bookId, epoch).catch(() => {});
         failures.delete(item.bookId);

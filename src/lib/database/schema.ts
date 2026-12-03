@@ -1,16 +1,4 @@
 export const V8_MIGRATION_VERSION = 8;
-export const V9_MIGRATION_VERSION = 9;
-export const V10_MIGRATION_VERSION = 10;
-export const STUDY_STORAGE_MIGRATION_VERSION = 11;
-export const V11_MIGRATION_VERSION = STUDY_STORAGE_MIGRATION_VERSION;
-export const V12_MIGRATION_VERSION = 12;
-export const SHELVES_MIGRATION_VERSION = V12_MIGRATION_VERSION;
-export const V13_MIGRATION_VERSION = 13;
-
-export const BOOKS_SERVER_FILE_INDEX_NAME = 'books_server_file_idx';
-export const BOOKS_SERVER_FILE_INDEX_SQL = `CREATE INDEX IF NOT EXISTS ${BOOKS_SERVER_FILE_INDEX_NAME} ON books(server_id, file_id);`;
-export const SHELVES_SERVER_KIND_INDEX_SQL =
-  'CREATE INDEX IF NOT EXISTS shelves_server_kind_idx ON shelves(server_id, kind, sort_order);';
 
 export const V8_BOOK_COLUMNS = [
   { name: 'remote_file_size', definition: 'INTEGER' },
@@ -18,6 +6,8 @@ export const V8_BOOK_COLUMNS = [
   { name: 'downloaded_pages', definition: 'INTEGER' },
   { name: 'chapter_key', definition: 'TEXT' },
 ] as const;
+
+export const V9_MIGRATION_VERSION = 9;
 
 export const V9_BOOK_COLUMNS = [
   { name: 'file_id', definition: 'INTEGER' },
@@ -27,18 +17,27 @@ export const V9_BOOK_COLUMNS = [
   { name: 'sync_progress', definition: 'INTEGER NOT NULL DEFAULT 1' },
 ] as const;
 
+export const V10_MIGRATION_VERSION = 10;
+
 export const V10_BOOK_COLUMNS = [
   { name: 'sort_order', definition: 'REAL' },
   { name: 'min_number', definition: 'REAL' },
   { name: 'volume_number', definition: 'REAL' },
 ] as const;
 
+export const STUDY_STORAGE_MIGRATION_VERSION = 11;
+
+export const V12_MIGRATION_VERSION = 12;
+export const V13_MIGRATION_VERSION = 13;
+
 export const V12_BOOK_COLUMNS = [{ name: 'writers_json', definition: 'TEXT' }] as const;
 
-export const V13_SYNC_QUEUE_COLUMNS = [
-  { name: 'last_error_key', definition: 'TEXT' },
-  { name: 'last_error_params', definition: 'TEXT' },
-] as const;
+export const SHELVES_SERVER_KIND_INDEX_SQL =
+  'CREATE INDEX IF NOT EXISTS shelves_server_kind_idx ON shelves(server_id, kind, sort_order);';
+
+export const BOOKS_SERVER_FILE_INDEX_NAME = 'books_server_file_idx';
+
+export const BOOKS_SERVER_FILE_INDEX_SQL = `CREATE INDEX IF NOT EXISTS ${BOOKS_SERVER_FILE_INDEX_NAME} ON books(server_id, file_id);`;
 
 export const migrations = [
   {
@@ -164,7 +163,7 @@ export const migrations = [
       ALTER TABLE books ADD COLUMN chapter_epub_index INTEGER NOT NULL DEFAULT 0;
       ALTER TABLE books ADD COLUMN multi_file_chapter INTEGER NOT NULL DEFAULT 0;
       ALTER TABLE books ADD COLUMN sync_progress INTEGER NOT NULL DEFAULT 1;
-      ${BOOKS_SERVER_FILE_INDEX_SQL}
+      CREATE INDEX IF NOT EXISTS books_server_file_idx ON books(server_id, file_id);
     `,
   },
   {
@@ -190,6 +189,8 @@ export const migrations = [
         contains_spoiler INTEGER NOT NULL DEFAULT 0,
         context TEXT,
         chapter_title TEXT,
+        href TEXT,
+        percentage REAL,
         excerpt TEXT NOT NULL,
         note TEXT NOT NULL DEFAULT '',
         created_at TEXT NOT NULL,
@@ -250,12 +251,6 @@ export const migrations = [
 
       CREATE INDEX IF NOT EXISTS reading_history_book_saved_idx
         ON reading_history(book_id, saved_at DESC);
-
-      CREATE TABLE IF NOT EXISTS preferences (
-        key TEXT PRIMARY KEY NOT NULL,
-        value TEXT NOT NULL,
-        updated_at TEXT NOT NULL
-      );
     `,
   },
   {

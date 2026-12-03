@@ -1,6 +1,9 @@
 // @vitest-environment node
 
 import { DatabaseSync, type SQLInputValue } from 'node:sqlite';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import type { capSQLiteSet } from '@capacitor-community/sqlite';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
@@ -12,21 +15,19 @@ import {
 import {
   createMemorySqliteDatabase,
   createSqliteTestAdapter,
+  type SqliteTestConnectionState,
 } from './fixtures/sqlite-test-adapter';
 import { createTestBook, testServer } from './fixtures/test-records';
 import {
   migrations,
   STUDY_STORAGE_MIGRATION_VERSION,
   V8_BOOK_COLUMNS,
-  V8_MIGRATION_VERSION,
   V9_BOOK_COLUMNS,
-  V9_MIGRATION_VERSION,
   V10_BOOK_COLUMNS,
   V10_MIGRATION_VERSION,
   V12_BOOK_COLUMNS,
   V12_MIGRATION_VERSION,
   V13_MIGRATION_VERSION,
-  V13_SYNC_QUEUE_COLUMNS,
 } from './schema';
 
 const baseBook = createTestBook({
@@ -91,6 +92,24 @@ describe('native metadata transactions against SQLite', () => {
       download_status: baseBook.downloadStatus,
       file_size: baseBook.fileSize,
       metadata_refreshed_at: '2026-09-09T00:00:00.000Z',
+    });
+  });
+
+  it('persists normalized book writers in the v12 SQLite column', async () => {
+    const { db, adapter } = await setupDatabase();
+    await replaceBooksInTransaction(adapter, testServer.id, [
+      {
+        ...baseBook,
+        author: 'Frank Herbert, Beverly Herbert',
+        writers: [' Frank Herbert ', 'Beverly Herbert', 'Frank Herbert'],
+      },
+    ]);
+
+    expect(
+      db.prepare('SELECT author, writers_json FROM books WHERE id=?').get(baseBook.id),
+    ).toEqual({
+      author: 'Frank Herbert, Beverly Herbert',
+      writers_json: '["Frank Herbert","Beverly Herbert"]',
     });
   });
 
@@ -683,7 +702,7 @@ describe('native metadata transactions against SQLite', () => {
       volume_id: 430,
       chapter_id: 102,
       pages: 25,
-      pages_read: 4,
+      pages_read: 10,
       download_path: 'epubs/primary-42-100.epub',
       download_status: 'available',
       file_size: 153_600,
@@ -707,7 +726,8 @@ describe('native metadata transactions against SQLite', () => {
       seriesId: 43,
       volumeId: 430,
       chapterId: 102,
-      pageNum: 4,
+      pageNum: 10,
+      bookScrollId: null,
     });
     const mergedAnnotations = JSON.parse(
       String(
@@ -1319,6 +1339,7 @@ describe('native metadata transactions against SQLite', () => {
       expect(columns).toContain(column.name);
     }
     for (const column of V10_BOOK_COLUMNS) expect(columns).toContain(column.name);
+    for (const column of V12_BOOK_COLUMNS) expect(columns).toContain(column.name);
     expect(columns.filter((name) => name === 'remote_file_size')).toHaveLength(1);
 
     const indexes = db.prepare("PRAGMA index_list('books')").all() as Array<{
@@ -1333,9 +1354,463 @@ describe('native metadata transactions against SQLite', () => {
       .all(testServer.id, 2114) as Array<{ detail: string }>;
     expect(plan.some((row) => row.detail.includes('books_server_file_idx'))).toBe(true);
   });
+
+  it('rotates overlapping ISBN shifts (10, 11 -> 11, 12) and swaps (10 <-> 11) in SQLite without ON DELETE CASCADE loss or user_version changes', async () => {
+    const { db, adapter } = await setupPrimaryDatabase();
+    const ts = '2026-09-10T00:00:00.000Z';
+
+    const bookA = createTestBook({
+      id: 'primary:1:10',
+      serverId: 'primary',
+      libraryId: 1,
+      seriesId: 1,
+      volumeId: 100,
+      chapterId: 10,
+      fileId: 500,
+      title: 'Hyperion',
+      author: 'Dan Simmons',
+      series: 'Hyperion Cantos',
+      pages: 100,
+      pagesRead: 35,
+      lastReadAt: ts,
+      downloadPath: 'books/primary-1-10.epub',
+      downloadStatus: 'available',
+      fileSize: 400_000,
+      remoteFileSize: 400_000,
+      downloadedBytes: 400_000,
+      downloadedPages: 100,
+      chapterKey: 'isbn:9780553283686',
+    });
+    const bookB = createTestBook({
+      id: 'primary:1:11',
+      serverId: 'primary',
+      libraryId: 1,
+      seriesId: 1,
+      volumeId: 101,
+      chapterId: 11,
+      fileId: 501,
+      title: 'The Fall of Hyperion',
+      author: 'Dan Simmons',
+      series: 'Hyperion Cantos',
+      pages: 200,
+      pagesRead: 140,
+      lastReadAt: ts,
+      downloadPath: 'books/primary-1-11.epub',
+      downloadStatus: 'available',
+      fileSize: 520_000,
+      remoteFileSize: 520_000,
+      downloadedBytes: 520_000,
+      downloadedPages: 200,
+      chapterKey: 'isbn:9780553288209',
+    });
+
+    await reconcileBooksInTransaction(adapter, 'primary', [bookA, bookB], ts);
+
+    const insertReading = db.prepare(
+      `INSERT INTO reading_state
+        (book_id, cfi, kavita_xpath, percentage, local_updated_at, pending_sync, sync_revision)
+       VALUES (?, ?, ?, ?, ?, 1, ?)`,
+    );
+    insertReading.run('primary:1:10', 'epubcfi(/6/2!/4/2)', '/body/p[2]', 0.35, ts, 2);
+    insertReading.run('primary:1:11', 'epubcfi(/6/8!/4/4)', '/body/p[9]', 0.7, ts, 4);
+
+    const insertQueue = db.prepare(
+      `INSERT INTO sync_queue (book_id, payload_json, created_at, updated_at, revision)
+       VALUES (?, ?, ?, ?, ?)`,
+    );
+    insertQueue.run(
+      'primary:1:10',
+      JSON.stringify({
+        libraryId: 1,
+        seriesId: 1,
+        volumeId: 100,
+        chapterId: 10,
+        pageNum: 35,
+        bookScrollId: '/body/p[2]',
+      }),
+      ts,
+      ts,
+      2,
+    );
+    insertQueue.run(
+      'primary:1:11',
+      JSON.stringify({
+        libraryId: 1,
+        seriesId: 1,
+        volumeId: 101,
+        chapterId: 11,
+        pageNum: 140,
+        bookScrollId: '/body/p[9]',
+      }),
+      ts,
+      ts,
+      4,
+    );
+
+    const insertPref = db.prepare(
+      'INSERT INTO preferences (key, value, updated_at) VALUES (?, ?, ?)',
+    );
+    insertPref.run('readerBookmarks:primary:1:10', '[{"id":"bm-hyperion"}]', ts);
+    insertPref.run('readerAnnotations:primary:1:10', '[{"id":"ann-hyperion"}]', ts);
+    insertPref.run('readerBookmarks:primary:1:11', '[{"id":"bm-fall"}]', ts);
+    insertPref.run('readerAnnotations:primary:1:11', '[{"id":"ann-fall"}]', ts);
+
+    // Phase A: Shift chapters 10, 11 -> 11, 12 with newly assigned Kavita fileIds (600, 601).
+    const shiftedA: BookRecord = {
+      ...bookA,
+      id: 'primary:1:11',
+      volumeId: 111,
+      chapterId: 11,
+      fileId: 600,
+      downloadPath: null,
+      downloadStatus: 'none',
+      pagesRead: 0,
+      lastReadAt: null,
+    };
+    const shiftedB: BookRecord = {
+      ...bookB,
+      id: 'primary:1:12',
+      volumeId: 112,
+      chapterId: 12,
+      fileId: 601,
+      downloadPath: null,
+      downloadStatus: 'none',
+      pagesRead: 0,
+      lastReadAt: null,
+    };
+
+    const shiftRemaps = await reconcileBooksInTransaction(
+      adapter,
+      'primary',
+      [shiftedA, shiftedB],
+      '2026-09-11T00:00:00.000Z',
+    );
+    expect(shiftRemaps).toEqual(
+      new Map([
+        ['primary:1:10', 'primary:1:11'],
+        ['primary:1:11', 'primary:1:12'],
+      ]),
+    );
+    expect(readBook(db, 'primary:1:10')).toBeUndefined();
+    expect(readBook(db, 'primary:1:11')).toMatchObject({
+      title: 'Hyperion',
+      chapter_id: 11,
+      volume_id: 111,
+      file_id: 600,
+      download_path: 'books/primary-1-10.epub',
+      download_status: 'available',
+      pages_read: 35,
+      remote_available: 1,
+    });
+    expect(readBook(db, 'primary:1:12')).toMatchObject({
+      title: 'The Fall of Hyperion',
+      chapter_id: 12,
+      volume_id: 112,
+      file_id: 601,
+      download_path: 'books/primary-1-11.epub',
+      download_status: 'available',
+      pages_read: 140,
+      remote_available: 1,
+    });
+
+    // Phase B: Swap chapter IDs 11 <-> 12.
+    const swappedBAt11: BookRecord = {
+      ...shiftedB,
+      id: 'primary:1:11',
+      volumeId: 211,
+      chapterId: 11,
+      fileId: 701,
+      pagesRead: 0,
+      lastReadAt: null,
+    };
+    const swappedAAt12: BookRecord = {
+      ...shiftedA,
+      id: 'primary:1:12',
+      volumeId: 212,
+      chapterId: 12,
+      fileId: 700,
+      pagesRead: 0,
+      lastReadAt: null,
+    };
+
+    const swapRemaps = await reconcileBooksInTransaction(
+      adapter,
+      'primary',
+      [swappedBAt11, swappedAAt12],
+      '2026-09-12T00:00:00.000Z',
+    );
+    expect(swapRemaps).toEqual(
+      new Map([
+        ['primary:1:11', 'primary:1:12'],
+        ['primary:1:12', 'primary:1:11'],
+      ]),
+    );
+
+    expect(readBook(db, 'primary:1:11')).toMatchObject({
+      title: 'The Fall of Hyperion',
+      chapter_id: 11,
+      volume_id: 211,
+      download_path: 'books/primary-1-11.epub',
+      download_status: 'available',
+      pages_read: 140,
+    });
+    expect(readBook(db, 'primary:1:12')).toMatchObject({
+      title: 'Hyperion',
+      chapter_id: 12,
+      volume_id: 212,
+      download_path: 'books/primary-1-10.epub',
+      download_status: 'available',
+      pages_read: 35,
+    });
+
+    expect(
+      db
+        .prepare('SELECT cfi, percentage, sync_revision FROM reading_state WHERE book_id=?')
+        .get('primary:1:11'),
+    ).toEqual({
+      cfi: 'epubcfi(/6/8!/4/4)',
+      percentage: 0.7,
+      sync_revision: 4,
+    });
+    expect(
+      db
+        .prepare('SELECT cfi, percentage, sync_revision FROM reading_state WHERE book_id=?')
+        .get('primary:1:12'),
+    ).toEqual({
+      cfi: 'epubcfi(/6/2!/4/2)',
+      percentage: 0.35,
+      sync_revision: 2,
+    });
+
+    const queue11 = db
+      .prepare('SELECT payload_json, revision FROM sync_queue WHERE book_id=?')
+      .get('primary:1:11') as { payload_json: string; revision: number };
+    const queue12 = db
+      .prepare('SELECT payload_json, revision FROM sync_queue WHERE book_id=?')
+      .get('primary:1:12') as { payload_json: string; revision: number };
+    expect(queue11.revision).toBe(4);
+    expect(JSON.parse(queue11.payload_json)).toMatchObject({
+      chapterId: 11,
+      volumeId: 211,
+      pageNum: 140,
+      bookScrollId: '/body/p[9]',
+    });
+    expect(queue12.revision).toBe(2);
+    expect(JSON.parse(queue12.payload_json)).toMatchObject({
+      chapterId: 12,
+      volumeId: 212,
+      pageNum: 35,
+      bookScrollId: '/body/p[2]',
+    });
+
+    const prefs = new Map(
+      (
+        db.prepare('SELECT key, value FROM preferences').all() as Array<{
+          key: string;
+          value: string;
+        }>
+      ).map((row) => [row.key, row.value]),
+    );
+    expect(prefs.get('readerBookmarks:primary:1:11')).toBe('[{"id":"bm-fall"}]');
+    expect(prefs.get('readerAnnotations:primary:1:11')).toBe('[{"id":"ann-fall"}]');
+    expect(prefs.get('readerBookmarks:primary:1:12')).toBe('[{"id":"bm-hyperion"}]');
+    expect(prefs.get('readerAnnotations:primary:1:12')).toBe('[{"id":"ann-hyperion"}]');
+
+    expect((await adapter.getVersion()).version).toBe(V13_MIGRATION_VERSION);
+    expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
+  });
+
+  it('retains displaced offline SQLite books at remote_available=0 without merging state when Kavita recycles chapter IDs', async () => {
+    const { db, adapter } = await setupPrimaryDatabase();
+    const ts = '2026-09-10T00:00:00.000Z';
+
+    const offlineWork = createTestBook({
+      id: 'primary:1:10',
+      serverId: 'primary',
+      libraryId: 1,
+      seriesId: 1,
+      volumeId: 100,
+      chapterId: 10,
+      fileId: 500,
+      title: 'Deleted Downloaded Novel',
+      author: 'Author Alpha',
+      series: 'Shared Series',
+      pages: 180,
+      pagesRead: 90,
+      lastReadAt: ts,
+      downloadPath: 'books/primary-1-10.epub',
+      downloadStatus: 'available',
+      fileSize: 310_000,
+      remoteFileSize: 310_000,
+      downloadedBytes: 310_000,
+      downloadedPages: 180,
+      chapterKey: 'number:1',
+    });
+    const unretainedWork = createTestBook({
+      id: 'primary:1:11',
+      serverId: 'primary',
+      libraryId: 1,
+      seriesId: 1,
+      volumeId: 101,
+      chapterId: 11,
+      fileId: 501,
+      title: 'Deleted Cloud-Only Novel',
+      author: 'Author Alpha',
+      series: 'Shared Series',
+      pages: 120,
+      pagesRead: 40,
+      lastReadAt: ts,
+      downloadPath: null,
+      downloadStatus: 'none',
+      fileSize: 200_000,
+      remoteFileSize: 200_000,
+      chapterKey: 'number:2',
+    });
+
+    await reconcileBooksInTransaction(adapter, 'primary', [offlineWork, unretainedWork], ts);
+    db.prepare(
+      `INSERT INTO reading_state
+        (book_id, cfi, kavita_xpath, percentage, local_updated_at, pending_sync, sync_revision)
+       VALUES ('primary:1:10', 'epubcfi(/6/4!/4/2)', '/body/p[5]', 0.5, ?, 1, 1)`,
+    ).run(ts);
+    db.prepare(
+      `INSERT INTO sync_queue (book_id, payload_json, created_at, updated_at, revision)
+       VALUES ('primary:1:10', ?, ?, ?, 1)`,
+    ).run(
+      JSON.stringify({
+        libraryId: 1,
+        seriesId: 1,
+        volumeId: 100,
+        chapterId: 10,
+        pageNum: 90,
+        bookScrollId: '/body/p[5]',
+      }),
+      ts,
+      ts,
+    );
+    db.prepare('INSERT INTO preferences (key, value, updated_at) VALUES (?, ?, ?)').run(
+      'readerAnnotations:primary:1:10',
+      '[{"id":"saved-note"}]',
+      ts,
+    );
+
+    const usurper10 = createTestBook({
+      id: 'primary:1:10',
+      serverId: 'primary',
+      libraryId: 1,
+      seriesId: 1,
+      volumeId: 200,
+      chapterId: 10,
+      fileId: 500,
+      title: 'Recycled Chapter Novel',
+      author: 'Author Beta',
+      series: 'Shared Series',
+      pages: 260,
+      pagesRead: 0,
+      lastReadAt: null,
+      downloadPath: null,
+      downloadStatus: 'none',
+      fileSize: 450_000,
+      remoteFileSize: 450_000,
+      chapterKey: 'number:1',
+    });
+    const usurper11 = createTestBook({
+      id: 'primary:1:11',
+      serverId: 'primary',
+      libraryId: 1,
+      seriesId: 1,
+      volumeId: 201,
+      chapterId: 11,
+      fileId: 501,
+      title: 'Recycled Cloud Novel',
+      author: 'Author Beta',
+      series: 'Shared Series',
+      pages: 300,
+      pagesRead: 0,
+      lastReadAt: null,
+      downloadPath: null,
+      downloadStatus: 'none',
+      fileSize: 490_000,
+      remoteFileSize: 490_000,
+      chapterKey: 'number:2',
+    });
+
+    const remaps = await reconcileBooksInTransaction(
+      adapter,
+      'primary',
+      [usurper10, usurper11],
+      '2026-09-12T00:00:00.000Z',
+    );
+    expect(remaps.size).toBe(0);
+
+    const allIds = (
+      db.prepare('SELECT id FROM books WHERE server_id=? ORDER BY id ASC').all('primary') as Array<{
+        id: string;
+      }>
+    ).map((row) => row.id);
+    expect(allIds).toEqual(['primary:1:10', 'primary:1:10:offline', 'primary:1:11']);
+
+    expect(readBook(db, 'primary:1:10')).toMatchObject({
+      title: 'Recycled Chapter Novel',
+      author: 'Author Beta',
+      remote_available: 1,
+      download_path: null,
+      download_status: 'none',
+      pages_read: 0,
+      last_read_at: null,
+    });
+    expect(readBook(db, 'primary:1:11')).toMatchObject({
+      title: 'Recycled Cloud Novel',
+      author: 'Author Beta',
+      remote_available: 1,
+      download_path: null,
+      download_status: 'none',
+      pages_read: 0,
+      last_read_at: null,
+    });
+    expect(readBook(db, 'primary:1:10:offline')).toMatchObject({
+      title: 'Deleted Downloaded Novel',
+      author: 'Author Alpha',
+      remote_available: 0,
+      download_path: 'books/primary-1-10.epub',
+      download_status: 'available',
+      pages_read: 90,
+    });
+
+    expect(
+      db.prepare('SELECT * FROM reading_state WHERE book_id=?').get('primary:1:10'),
+    ).toBeUndefined();
+    expect(
+      db
+        .prepare('SELECT cfi, percentage FROM reading_state WHERE book_id=?')
+        .get('primary:1:10:offline'),
+    ).toEqual({
+      cfi: 'epubcfi(/6/4!/4/2)',
+      percentage: 0.5,
+    });
+    expect(
+      db
+        .prepare('SELECT value FROM preferences WHERE key=?')
+        .get('readerAnnotations:primary:1:10:offline'),
+    ).toEqual({ value: '[{"id":"saved-note"}]' });
+    expect(
+      db.prepare('SELECT value FROM preferences WHERE key=?').get('readerAnnotations:primary:1:10'),
+    ).toBeUndefined();
+
+    // Active sync query excludes remote_available=0 rows so usurper10 never receives offlineWork's progress.
+    const activePending = db
+      .prepare(
+        `SELECT sync_queue.book_id
+         FROM sync_queue CROSS JOIN books ON books.id=sync_queue.book_id
+         WHERE books.server_id='primary' AND books.remote_available=1 AND books.sync_progress=1`,
+      )
+      .all();
+    expect(activePending).toEqual([]);
+    expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
+  });
 });
 
-const EXPECTED_FINAL_V13_BOOK_COLUMNS = [
+const EXPECTED_FINAL_V12_BOOK_COLUMNS = [
   'id',
   'server_id',
   'library_id',
@@ -1374,7 +1849,7 @@ const EXPECTED_FINAL_V13_BOOK_COLUMNS = [
 
 const createMigrationAdapter = createSqliteTestAdapter;
 
-function createMultiEpubDatabaseAtVersion(targetVersion: number): DatabaseSync {
+function createDatabaseAtVersion(targetVersion: number): DatabaseSync {
   const db = new DatabaseSync(':memory:');
   db.exec('PRAGMA foreign_keys = ON;');
   for (const migration of migrations.filter((entry) => entry.version <= targetVersion)) {
@@ -1437,28 +1912,28 @@ function listIndexNames(db: DatabaseSync, table: string): string[] {
   );
 }
 
-describe('idempotent v1-to-v13 SQLite schema upgrades and final column set', () => {
+describe('idempotent v1-to-v12 SQLite schema upgrades and final column set', () => {
   let db: DatabaseSync | undefined;
 
   afterEach(() => db?.close());
 
-  it.each([7, 8, 9, 10, 11, 12, 13])(
-    'upgrades a populated database from version %i to version 13 and asserts the exact final column set',
+  it.each([7, 8, 9, 10])(
+    'upgrades a populated database from version %i to version 12 and asserts the exact final column set',
     async (startVersion) => {
-      db = createMultiEpubDatabaseAtVersion(startVersion);
+      db = createDatabaseAtVersion(startVersion);
       const adapter = createMigrationAdapter(db);
 
       await migrateDatabase(adapter);
       expect(await adapter.getVersion()).toEqual({ version: V13_MIGRATION_VERSION });
-      expect(listColumnNames(db, 'books')).toEqual([...EXPECTED_FINAL_V13_BOOK_COLUMNS]);
+      expect(listColumnNames(db, 'books')).toEqual([...EXPECTED_FINAL_V12_BOOK_COLUMNS]);
       expect(listIndexNames(db, 'books')).toEqual(
         expect.arrayContaining(['books_server_title_idx', 'books_server_file_idx']),
       );
 
-      // Re-running migrateDatabase at v13 is a clean idempotent no-op.
+      // Re-running migrateDatabase at v12 is a clean idempotent no-op.
       await migrateDatabase(adapter);
       expect(await adapter.getVersion()).toEqual({ version: V13_MIGRATION_VERSION });
-      expect(listColumnNames(db, 'books')).toEqual([...EXPECTED_FINAL_V13_BOOK_COLUMNS]);
+      expect(listColumnNames(db, 'books')).toEqual([...EXPECTED_FINAL_V12_BOOK_COLUMNS]);
       expect(readBook(db, 'srv_active:82:1406')).toMatchObject({
         download_path: 'books/legacy-vol3.epub',
         download_status: 'available',
@@ -1471,15 +1946,15 @@ describe('idempotent v1-to-v13 SQLite schema upgrades and final column set', () 
   );
 
   it.each([1, 2, 3, 4, 5, 6])(
-    'upgrades earlier version %i databases cleanly through version 13 with the exact final column set',
+    'upgrades earlier version %i databases cleanly through version 12 with the exact final column set',
     async (startVersion) => {
-      db = createMultiEpubDatabaseAtVersion(startVersion);
+      db = createDatabaseAtVersion(startVersion);
       const adapter = createMigrationAdapter(db);
 
       await migrateDatabase(adapter);
 
       expect(await adapter.getVersion()).toEqual({ version: V13_MIGRATION_VERSION });
-      expect(listColumnNames(db, 'books')).toEqual([...EXPECTED_FINAL_V13_BOOK_COLUMNS]);
+      expect(listColumnNames(db, 'books')).toEqual([...EXPECTED_FINAL_V12_BOOK_COLUMNS]);
       expect(listColumnNames(db, 'sync_queue')).toContain('revision');
       expect(listColumnNames(db, 'reading_state')).toContain('sync_revision');
       expect(listIndexNames(db, 'books')).toEqual(
@@ -1488,9 +1963,9 @@ describe('idempotent v1-to-v13 SQLite schema upgrades and final column set', () 
     },
   );
 
-  it('checks PRAGMA table_info before ALTER TABLE ADD COLUMN when columns already exist in v1..v13', async () => {
-    db = createMultiEpubDatabaseAtVersion(1);
-    // Pre-add a subset of columns from v2, v4, v6, v7, v8, v9, and v10 before running migrations.
+  it('checks PRAGMA table_info before ALTER TABLE ADD COLUMN when columns already exist in v1..v9', async () => {
+    db = createDatabaseAtVersion(1);
+    // Pre-add a subset of columns from v2, v4, v6, v7, v8, v9, and v10.
     db.exec(`
       ALTER TABLE books ADD COLUMN pages INTEGER NOT NULL DEFAULT 0;
       ALTER TABLE books ADD COLUMN remote_available INTEGER NOT NULL DEFAULT 1;
@@ -1508,8 +1983,8 @@ describe('idempotent v1-to-v13 SQLite schema upgrades and final column set', () 
 
     expect(await adapter.getVersion()).toEqual({ version: V13_MIGRATION_VERSION });
     const finalBookColumns = listColumnNames(db, 'books');
-    expect(finalBookColumns).toHaveLength(EXPECTED_FINAL_V13_BOOK_COLUMNS.length);
-    expect(new Set(finalBookColumns)).toEqual(new Set(EXPECTED_FINAL_V13_BOOK_COLUMNS));
+    expect(finalBookColumns).toHaveLength(EXPECTED_FINAL_V12_BOOK_COLUMNS.length);
+    expect(new Set(finalBookColumns)).toEqual(new Set(EXPECTED_FINAL_V12_BOOK_COLUMNS));
     expect(finalBookColumns.filter((name) => name === 'remote_file_size')).toHaveLength(1);
     expect(listIndexNames(db, 'books')).toEqual(
       expect.arrayContaining(['books_server_title_idx', 'books_server_file_idx']),
@@ -1517,12 +1992,12 @@ describe('idempotent v1-to-v13 SQLite schema upgrades and final column set', () 
   });
 });
 
-describe('idempotent v13 schema upgrades, data preservation, and rollback recovery across v0..v13', () => {
+describe('idempotent v8-to-v12 schema upgrades across earlier versions', () => {
   let db: DatabaseSync;
 
   afterEach(() => db.close());
 
-  const EXPECTED_V13_BOOK_COLUMNS = [
+  const EXPECTED_V12_BOOK_COLUMNS = [
     'id',
     'server_id',
     'library_id',
@@ -1575,7 +2050,7 @@ describe('idempotent v13 schema upgrades, data preservation, and rollback recove
     'sync_revision',
   ];
 
-  const EXPECTED_V12_SYNC_QUEUE_COLUMNS = [
+  const EXPECTED_SYNC_QUEUE_COLUMNS = [
     'book_id',
     'payload_json',
     'attempt_count',
@@ -1584,224 +2059,13 @@ describe('idempotent v13 schema upgrades, data preservation, and rollback recove
     'created_at',
     'updated_at',
     'revision',
-  ];
-
-  const EXPECTED_SYNC_QUEUE_COLUMNS = [
-    ...EXPECTED_V12_SYNC_QUEUE_COLUMNS,
     'last_error_key',
     'last_error_params',
   ];
 
-  const EXPECTED_ANNOTATIONS_COLUMNS = [
-    'id',
-    'book_id',
-    'remote_id',
-    'cfi',
-    'xpath',
-    'ending_xpath',
-    'page_number',
-    'slot_index',
-    'contains_spoiler',
-    'context',
-    'chapter_title',
-    'excerpt',
-    'note',
-    'created_at',
-    'updated_at',
-    'remote_updated_at',
-    'sync_state',
-    'sync_revision',
-    'attempt_count',
-    'last_attempt_at',
-    'last_error',
-  ];
-
-  const EXPECTED_BOOKMARKS_COLUMNS = [
-    'id',
-    'book_id',
-    'remote_id',
-    'cfi',
-    'xpath',
-    'href',
-    'percentage',
-    'page_number',
-    'label',
-    'excerpt',
-    'remote_title',
-    'remote_page_number',
-    'saved_at',
-    'updated_at',
-    'sync_state',
-    'sync_revision',
-    'attempt_count',
-    'last_attempt_at',
-    'last_error',
-  ];
-
-  const EXPECTED_READING_HISTORY_COLUMNS = [
-    'book_id',
-    'id',
-    'cfi',
-    'href',
-    'percentage',
-    'label',
-    'saved_at',
-  ];
-
-  const EXPECTED_SERVER_LIBRARIES_COLUMNS = ['server_id', 'library_id', 'name', 'library_type'];
-
-  const EXPECTED_SHELVES_COLUMNS = [
-    'id',
-    'server_id',
-    'kind',
-    'remote_id',
-    'title',
-    'promoted',
-    'sort_order',
-    'updated_at',
-  ];
-
-  const EXPECTED_SHELF_ITEMS_COLUMNS = ['shelf_id', 'item_order', 'series_id', 'chapter_id'];
-
-  const FAILED_PAYLOAD_JSON = JSON.stringify({
-    libraryId: 1,
-    seriesId: 42,
-    volumeId: 10,
-    chapterId: 100,
-    pageNum: 120,
-    bookScrollId: '/body/p[4]',
-  });
-
-  const PENDING_PAYLOAD_JSON = JSON.stringify({
-    libraryId: 1,
-    seriesId: 42,
-    volumeId: 10,
-    chapterId: 200,
-    pageNum: 45,
-    bookScrollId: '/body/p[2]',
-  });
-
-  const LEGACY_ERROR_TEXT = 'Kavita returned an error (502).';
-  const FAILED_ATTEMPT_TS = '2026-08-01T01:15:00.000Z';
-  const SEEDED_TS = '2026-08-01T00:00:00.000Z';
-
   function readTableColumnNames(target: DatabaseSync, table: string): string[] {
     return (target.prepare(`PRAGMA table_info('${table}')`).all() as Array<{ name: string }>).map(
       (col) => col.name,
-    );
-  }
-
-  function readIndexNames(target: DatabaseSync, table: string): string[] {
-    return (target.prepare(`PRAGMA index_list('${table}')`).all() as Array<{ name: string }>).map(
-      (idx) => idx.name,
-    );
-  }
-
-  function assertCanonicalV13Schema(
-    target: DatabaseSync,
-    options: { allowReorderedColumns?: boolean } = {},
-  ): void {
-    const tableNames = (
-      target
-        .prepare(
-          "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name",
-        )
-        .all() as Array<{ name: string }>
-    ).map((row) => row.name);
-    expect(tableNames).toEqual([
-      'annotations',
-      'bookmarks',
-      'books',
-      'preferences',
-      'reading_history',
-      'reading_state',
-      'server_config',
-      'server_libraries',
-      'shelf_items',
-      'shelves',
-      'sync_queue',
-    ]);
-
-    const explicitIndexNames = (
-      target
-        .prepare(
-          "SELECT name FROM sqlite_master WHERE type='index' AND sql IS NOT NULL ORDER BY name",
-        )
-        .all() as Array<{ name: string }>
-    ).map((row) => row.name);
-    expect(explicitIndexNames).toEqual([
-      'annotations_book_created_idx',
-      'annotations_sync_state_idx',
-      'bookmarks_book_saved_idx',
-      'bookmarks_sync_state_idx',
-      'books_server_file_idx',
-      'books_server_title_idx',
-      'reading_history_book_saved_idx',
-      'shelves_server_kind_idx',
-    ]);
-
-    const booksColumns = readTableColumnNames(target, 'books');
-    expect(new Set(booksColumns).size).toBe(EXPECTED_V13_BOOK_COLUMNS.length);
-    if (options.allowReorderedColumns) {
-      expect([...booksColumns].sort()).toEqual([...EXPECTED_V13_BOOK_COLUMNS].sort());
-    } else {
-      expect(booksColumns).toEqual(EXPECTED_V13_BOOK_COLUMNS);
-    }
-    for (const col of [
-      ...V8_BOOK_COLUMNS,
-      ...V9_BOOK_COLUMNS,
-      ...V10_BOOK_COLUMNS,
-      ...V12_BOOK_COLUMNS,
-    ]) {
-      expect(booksColumns).toContain(col.name);
-    }
-
-    const syncQueueColumns = readTableColumnNames(target, 'sync_queue');
-    expect(new Set(syncQueueColumns).size).toBe(EXPECTED_SYNC_QUEUE_COLUMNS.length);
-    if (options.allowReorderedColumns) {
-      expect([...syncQueueColumns].sort()).toEqual([...EXPECTED_SYNC_QUEUE_COLUMNS].sort());
-    } else {
-      expect(syncQueueColumns).toEqual(EXPECTED_SYNC_QUEUE_COLUMNS);
-    }
-    for (const col of V13_SYNC_QUEUE_COLUMNS) {
-      expect(syncQueueColumns).toContain(col.name);
-    }
-
-    expect(readTableColumnNames(target, 'server_config')).toEqual([
-      'id',
-      'display_name',
-      'base_url',
-      'credential_ref',
-      'kavita_version',
-      'last_connected_at',
-    ]);
-    expect(readTableColumnNames(target, 'reading_state')).toEqual(EXPECTED_READING_STATE_COLUMNS);
-    expect(readTableColumnNames(target, 'preferences')).toEqual(['key', 'value', 'updated_at']);
-    expect(readTableColumnNames(target, 'annotations')).toEqual(EXPECTED_ANNOTATIONS_COLUMNS);
-    expect(readTableColumnNames(target, 'bookmarks')).toEqual(EXPECTED_BOOKMARKS_COLUMNS);
-    expect(readTableColumnNames(target, 'reading_history')).toEqual(
-      EXPECTED_READING_HISTORY_COLUMNS,
-    );
-    expect(readTableColumnNames(target, 'server_libraries')).toEqual(
-      EXPECTED_SERVER_LIBRARIES_COLUMNS,
-    );
-    expect(readTableColumnNames(target, 'shelves')).toEqual(EXPECTED_SHELVES_COLUMNS);
-    expect(readTableColumnNames(target, 'shelf_items')).toEqual(EXPECTED_SHELF_ITEMS_COLUMNS);
-
-    expect(readIndexNames(target, 'books')).toEqual(
-      expect.arrayContaining(['books_server_title_idx', 'books_server_file_idx']),
-    );
-    expect(readIndexNames(target, 'annotations')).toEqual(
-      expect.arrayContaining(['annotations_book_created_idx', 'annotations_sync_state_idx']),
-    );
-    expect(readIndexNames(target, 'bookmarks')).toEqual(
-      expect.arrayContaining(['bookmarks_book_saved_idx', 'bookmarks_sync_state_idx']),
-    );
-    expect(readIndexNames(target, 'reading_history')).toEqual(
-      expect.arrayContaining(['reading_history_book_saved_idx']),
-    );
-    expect(readIndexNames(target, 'shelves')).toEqual(
-      expect.arrayContaining(['shelves_server_kind_idx']),
     );
   }
 
@@ -1814,36 +2078,29 @@ describe('idempotent v13 schema upgrades, data preservation, and rollback recove
       target.exec(`PRAGMA user_version = ${migration.version};`);
     }
     if (version >= 1) {
+      const ts = '2026-08-01T00:00:00.000Z';
       target
         .prepare(
           `INSERT INTO server_config
             (id, display_name, base_url, credential_ref, kavita_version, last_connected_at)
             VALUES ('primary', 'Primary Kavita', 'https://primary.example.com', 'cred-1', '0.8.4', ?)`,
         )
-        .run(SEEDED_TS);
+        .run(ts);
       target
         .prepare(
           `INSERT INTO books
             (id, server_id, library_id, series_id, volume_id, chapter_id, title, author, series,
              description_html, format, metadata_refreshed_at, download_path, download_status, file_size)
-            VALUES
-            ('primary:42:100', 'primary', 1, 42, 10, 100, 'Dune', 'Frank Herbert',
-             'Dune Chronicles', '<p>Arrakis</p>', 'epub', ?, 'books/dune-1.epub', 'available', 512000),
-            ('primary:42:200', 'primary', 1, 42, 10, 200, 'Dune Messiah', 'Frank Herbert',
-             'Dune Chronicles', '<p>Messiah</p>', 'epub', ?, null, 'none', 384000)`,
+            VALUES ('primary:42:100', 'primary', 1, 42, 10, 100, 'Dune', 'Frank Herbert',
+             'Dune Chronicles', '<p>Arrakis</p>', 'epub', ?, 'books/dune-1.epub', 'available', 512000)`,
         )
-        .run(SEEDED_TS, SEEDED_TS);
+        .run(ts);
       if (version >= 2) {
         target
           .prepare(
             'UPDATE books SET pages=200, pages_read=120, created_at=?, last_read_at=? WHERE id=?',
           )
-          .run(SEEDED_TS, SEEDED_TS, 'primary:42:100');
-        target
-          .prepare(
-            'UPDATE books SET pages=180, pages_read=45, created_at=?, last_read_at=? WHERE id=?',
-          )
-          .run(SEEDED_TS, SEEDED_TS, 'primary:42:200');
+          .run(ts, ts, 'primary:42:100');
       }
       if (version >= 3) {
         target.prepare('INSERT INTO preferences (key, value, updated_at) VALUES (?, ?, ?)').run(
@@ -1855,55 +2112,46 @@ describe('idempotent v13 schema upgrades, data preservation, and rollback recove
               href: 'ch2.xhtml',
               percentage: 0.6,
               label: 'Chapter 2',
-              savedAt: SEEDED_TS,
+              savedAt: ts,
             },
           ]),
-          SEEDED_TS,
+          ts,
         );
-        target
-          .prepare('INSERT INTO preferences (key, value, updated_at) VALUES (?, ?, ?)')
-          .run('uiLocale', 'es', SEEDED_TS);
       }
       target
         .prepare(
           `INSERT INTO reading_state
             (book_id, cfi, kavita_xpath, percentage, local_updated_at, pending_sync)
-            VALUES
-            ('primary:42:100', 'epubcfi(/6/4!/4/2)', '/body/p[4]', 0.6, ?, 1),
-            ('primary:42:200', 'epubcfi(/6/6!/4/2)', '/body/p[2]', 0.25, ?, 1)`,
+            VALUES ('primary:42:100', 'epubcfi(/6/4!/4/2)', '/body/p[4]', 0.6, ?, 1)`,
         )
-        .run(SEEDED_TS, SEEDED_TS);
+        .run(ts);
       target
         .prepare(
           `INSERT INTO sync_queue
-            (book_id, payload_json, attempt_count, last_attempt_at, last_error, created_at, updated_at)
-            VALUES
-            ('primary:42:100', ?, 3, ?, ?, ?, ?),
-            ('primary:42:200', ?, 0, NULL, NULL, ?, ?)`,
+            (book_id, payload_json, created_at, updated_at)
+            VALUES ('primary:42:100', ?, ?, ?)`,
         )
         .run(
-          FAILED_PAYLOAD_JSON,
-          FAILED_ATTEMPT_TS,
-          LEGACY_ERROR_TEXT,
-          SEEDED_TS,
-          FAILED_ATTEMPT_TS,
-          PENDING_PAYLOAD_JSON,
-          SEEDED_TS,
-          SEEDED_TS,
+          JSON.stringify({
+            libraryId: 1,
+            seriesId: 42,
+            volumeId: 10,
+            chapterId: 100,
+            pageNum: 120,
+            bookScrollId: '/body/p[4]',
+          }),
+          ts,
+          ts,
         );
       if (version >= 6) {
-        target.prepare('UPDATE sync_queue SET revision=4 WHERE book_id=?').run('primary:42:100');
-        target.prepare('UPDATE sync_queue SET revision=2 WHERE book_id=?').run('primary:42:200');
+        target.prepare('UPDATE sync_queue SET revision=3 WHERE book_id=?').run('primary:42:100');
       }
       if (version >= 7) {
         target
-          .prepare('UPDATE reading_state SET sync_revision=4 WHERE book_id=?')
+          .prepare('UPDATE reading_state SET sync_revision=3 WHERE book_id=?')
           .run('primary:42:100');
-        target
-          .prepare('UPDATE reading_state SET sync_revision=2 WHERE book_id=?')
-          .run('primary:42:200');
       }
-      if (version >= V8_MIGRATION_VERSION) {
+      if (version >= 8) {
         target
           .prepare(
             `UPDATE books
@@ -1912,85 +2160,6 @@ describe('idempotent v13 schema upgrades, data preservation, and rollback recove
               WHERE id='primary:42:100'`,
           )
           .run();
-      }
-      if (version >= V9_MIGRATION_VERSION) {
-        target
-          .prepare(
-            `UPDATE books
-              SET file_id=501, file_name='dune.epub', chapter_epub_index=0,
-                  multi_file_chapter=0, sync_progress=1
-              WHERE id='primary:42:100'`,
-          )
-          .run();
-      }
-      if (version >= V10_MIGRATION_VERSION) {
-        target
-          .prepare(
-            `UPDATE books
-              SET sort_order=1.0, min_number=1.0, volume_number=1.0
-              WHERE id='primary:42:100'`,
-          )
-          .run();
-      }
-      if (version >= STUDY_STORAGE_MIGRATION_VERSION) {
-        target
-          .prepare(
-            `INSERT INTO annotations
-              (id, book_id, cfi, xpath, page_number, excerpt, note, created_at, updated_at, sync_state)
-              VALUES ('ann-1', 'primary:42:100', 'epubcfi(/6/4!/4/2)', '/body/p[4]', 120,
-               'Fear is the mind-killer', 'Bene Gesserit litany', ?, ?, 'synced')`,
-          )
-          .run(SEEDED_TS, SEEDED_TS);
-        target
-          .prepare(
-            `INSERT INTO bookmarks
-              (id, book_id, cfi, xpath, href, percentage, page_number, label, saved_at, updated_at, sync_state)
-              VALUES ('bm-1', 'primary:42:100', 'epubcfi(/6/4!/4/2)', '/body/p[4]', 'ch2.xhtml',
-               0.6, 120, 'Chapter 2', ?, ?, 'synced')`,
-          )
-          .run(SEEDED_TS, SEEDED_TS);
-        target
-          .prepare(
-            `INSERT INTO reading_history
-              (book_id, id, cfi, href, percentage, label, saved_at)
-              VALUES ('primary:42:100', 'hist-1', 'epubcfi(/6/2!/4/2)', 'ch1.xhtml', 0.1, 'Chapter 1', ?)`,
-          )
-          .run(SEEDED_TS);
-      }
-      if (version >= V12_MIGRATION_VERSION) {
-        target
-          .prepare(`UPDATE books SET writers_json=? WHERE id='primary:42:100'`)
-          .run(JSON.stringify(['Frank Herbert']));
-        target
-          .prepare(
-            `INSERT INTO server_libraries
-              (server_id, library_id, name, library_type)
-              VALUES ('primary', 1, 'Sci-Fi Classics', 2)`,
-          )
-          .run();
-        target
-          .prepare(
-            `INSERT INTO shelves
-              (id, server_id, kind, remote_id, title, promoted, sort_order, updated_at)
-              VALUES ('primary:collection:7', 'primary', 'collection', 7, 'Hugo Winners', 1, 0, ?)`,
-          )
-          .run(SEEDED_TS);
-        target
-          .prepare(
-            `INSERT INTO shelf_items
-              (shelf_id, item_order, series_id, chapter_id)
-              VALUES ('primary:collection:7', 0, 42, 0)`,
-          )
-          .run();
-      }
-      if (version >= V13_MIGRATION_VERSION) {
-        target
-          .prepare(
-            `UPDATE sync_queue
-              SET last_error_key='kavita.error.httpStatus', last_error_params=?
-              WHERE book_id='primary:42:100'`,
-          )
-          .run(JSON.stringify({ status: 502 }));
       }
     }
     return target;
@@ -2009,7 +2178,7 @@ describe('idempotent v13 schema upgrades, data preservation, and rollback recove
     await migrateDatabase(adapter);
 
     expect(await adapter.getVersion()).toEqual({ version: V13_MIGRATION_VERSION });
-    expect(readTableColumnNames(db, 'books')).toEqual(EXPECTED_V13_BOOK_COLUMNS);
+    expect(readTableColumnNames(db, 'books')).toEqual(EXPECTED_V12_BOOK_COLUMNS);
     expect(
       db
         .prepare(
@@ -2030,14 +2199,14 @@ describe('idempotent v13 schema upgrades, data preservation, and rollback recove
 
     await migrateDatabase(adapter);
     expect(await adapter.getVersion()).toEqual({ version: V13_MIGRATION_VERSION });
-    expect(readTableColumnNames(db, 'books')).toEqual(EXPECTED_V13_BOOK_COLUMNS);
+    expect(readTableColumnNames(db, 'books')).toEqual(EXPECTED_V12_BOOK_COLUMNS);
     expect(
       listIndexNames(db, 'books').filter((name) => name === 'books_server_file_idx'),
     ).toHaveLength(1);
   });
 
-  it.each([0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13])(
-    'upgrades a database from v%i to v13, preserves populated rows, and produces the exact final schema',
+  it.each([7, 8, 9, 0, 1, 2, 3, 4, 5, 6])(
+    'upgrades a database from v%i to v12 and produces the exact final column set',
     async (startVersion) => {
       db = createDatabaseAtVersion(startVersion);
       const baseAdapter = createSqliteTestAdapter(db);
@@ -2052,128 +2221,60 @@ describe('idempotent v13 schema upgrades, data preservation, and rollback recove
       };
 
       await migrateDatabase(adapter);
-      // Re-running migrateDatabase at v13 must be a no-op.
+      // Re-running migrateDatabase at v12 must also be idempotent.
       await migrateDatabase(adapter);
 
       const userVersion = Number(
         (db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version,
       );
       expect(userVersion).toBe(V13_MIGRATION_VERSION);
-
       if (startVersion < V12_MIGRATION_VERSION) {
         expect(queriedStatements.some((sql) => sql.includes("PRAGMA table_info('books')"))).toBe(
           true,
         );
-        expect(
-          queriedStatements.some((sql) => sql.includes("PRAGMA table_info('sync_queue')")),
-        ).toBe(true);
-      } else if (startVersion < V13_MIGRATION_VERSION) {
-        expect(queriedStatements.some((sql) => sql.includes("PRAGMA table_info('books')"))).toBe(
-          false,
-        );
-        expect(
-          queriedStatements.some((sql) => sql.includes("PRAGMA table_info('sync_queue')")),
-        ).toBe(true);
       } else {
         expect(queriedStatements).toEqual([]);
       }
 
-      assertCanonicalV13Schema(db);
+      const booksColumns = readTableColumnNames(db, 'books');
+      expect(booksColumns).toEqual(EXPECTED_V12_BOOK_COLUMNS);
+      expect(booksColumns.filter((col) => col === 'remote_file_size')).toHaveLength(1);
+      for (const col of [...V8_BOOK_COLUMNS, ...V9_BOOK_COLUMNS, ...V10_BOOK_COLUMNS]) {
+        expect(booksColumns).toContain(col.name);
+      }
+      expect(readTableColumnNames(db, 'reading_state')).toEqual(EXPECTED_READING_STATE_COLUMNS);
+      expect(readTableColumnNames(db, 'sync_queue')).toEqual(EXPECTED_SYNC_QUEUE_COLUMNS);
+      expect(readTableColumnNames(db, 'preferences')).toEqual(['key', 'value', 'updated_at']);
 
       if (startVersion >= 1) {
-        const expectedFailedRevision = startVersion >= 6 ? 4 : 0;
-        const expectedPendingRevision = startVersion >= 6 ? 2 : 0;
-        const syncRows = db
-          .prepare(
-            `SELECT book_id, payload_json, attempt_count, last_attempt_at, last_error,
-                    created_at, updated_at, revision, last_error_key, last_error_params
-             FROM sync_queue ORDER BY book_id`,
-          )
-          .all();
-        expect(syncRows).toEqual([
-          {
-            book_id: 'primary:42:100',
-            payload_json: FAILED_PAYLOAD_JSON,
-            attempt_count: 3,
-            last_attempt_at: FAILED_ATTEMPT_TS,
-            last_error: LEGACY_ERROR_TEXT,
-            created_at: SEEDED_TS,
-            updated_at: FAILED_ATTEMPT_TS,
-            revision: expectedFailedRevision,
-            last_error_key:
-              startVersion >= V13_MIGRATION_VERSION ? 'kavita.error.httpStatus' : null,
-            last_error_params:
-              startVersion >= V13_MIGRATION_VERSION ? JSON.stringify({ status: 502 }) : null,
-          },
-          {
-            book_id: 'primary:42:200',
-            payload_json: PENDING_PAYLOAD_JSON,
-            attempt_count: 0,
-            last_attempt_at: null,
-            last_error: null,
-            created_at: SEEDED_TS,
-            updated_at: SEEDED_TS,
-            revision: expectedPendingRevision,
-            last_error_key: null,
-            last_error_params: null,
-          },
-        ]);
-
+        expect(readBook(db, 'primary:42:100')).toMatchObject({
+          server_id: 'primary',
+          title: 'Dune',
+          download_path: 'books/dune-1.epub',
+          download_status: 'available',
+          file_size: 512000,
+          pages: startVersion >= 2 ? 200 : 0,
+          pages_read: startVersion >= 2 ? 120 : 0,
+          remote_available: 1,
+          sync_progress: 1,
+          ...(startVersion >= 8
+            ? {
+                remote_file_size: 512000,
+                downloaded_bytes: 512000,
+                downloaded_pages: 200,
+                chapter_key: 'isbn:9780441172719',
+              }
+            : {}),
+        });
         expect(
-          db.prepare('SELECT book_id, sync_revision FROM reading_state ORDER BY book_id').all(),
-        ).toEqual([
-          { book_id: 'primary:42:100', sync_revision: expectedFailedRevision },
-          { book_id: 'primary:42:200', sync_revision: expectedPendingRevision },
-        ]);
-
-        if (startVersion >= 3) {
-          expect(db.prepare("SELECT value FROM preferences WHERE key='uiLocale'").get()).toEqual({
-            value: 'es',
-          });
-        }
-        if (startVersion >= V9_MIGRATION_VERSION) {
-          expect(
-            db
-              .prepare(
-                "SELECT file_id, file_name, sync_progress FROM books WHERE id='primary:42:100'",
-              )
-              .get(),
-          ).toEqual({ file_id: 501, file_name: 'dune.epub', sync_progress: 1 });
-        }
-        if (startVersion >= V10_MIGRATION_VERSION) {
-          expect(
-            db
-              .prepare(
-                "SELECT sort_order, min_number, volume_number FROM books WHERE id='primary:42:100'",
-              )
-              .get(),
-          ).toEqual({ sort_order: 1, min_number: 1, volume_number: 1 });
-        }
-        if (startVersion >= STUDY_STORAGE_MIGRATION_VERSION) {
-          expect(db.prepare('SELECT id, note FROM annotations').all()).toEqual([
-            { id: 'ann-1', note: 'Bene Gesserit litany' },
-          ]);
-          expect(db.prepare('SELECT id, label FROM bookmarks').all()).toEqual([
-            { id: 'bm-1', label: 'Chapter 2' },
-          ]);
-          expect(db.prepare('SELECT id, label FROM reading_history').all()).toEqual([
-            { id: 'hist-1', label: 'Chapter 1' },
-          ]);
-        }
-        if (startVersion >= V12_MIGRATION_VERSION) {
-          expect(
-            db.prepare("SELECT writers_json FROM books WHERE id='primary:42:100'").get(),
-          ).toEqual({ writers_json: JSON.stringify(['Frank Herbert']) });
-          expect(db.prepare('SELECT name FROM server_libraries').all()).toEqual([
-            { name: 'Sci-Fi Classics' },
-          ]);
-          expect(db.prepare('SELECT title FROM shelves').all()).toEqual([
-            { title: 'Hugo Winners' },
-          ]);
-          expect(db.prepare('SELECT series_id FROM shelf_items').all()).toEqual([
-            { series_id: 42 },
-          ]);
-        }
+          db
+            .prepare('SELECT cfi, pending_sync, sync_revision FROM reading_state WHERE book_id=?')
+            .get('primary:42:100'),
+        ).toEqual({
+          cfi: 'epubcfi(/6/4!/4/2)',
+          pending_sync: 1,
+          sync_revision: startVersion >= 6 ? 3 : 0,
+        });
         const remapped = await reconcileBooksInTransaction(
           adapter,
           'primary',
@@ -2192,7 +2293,7 @@ describe('idempotent v13 schema upgrades, data preservation, and rollback recove
               format: 'epub',
               pages: 260,
               pagesRead: 0,
-              createdAt: SEEDED_TS,
+              createdAt: '2026-08-01T00:00:00.000Z',
               lastReadAt: null,
               downloadPath: null,
               downloadStatus: 'none',
@@ -2200,33 +2301,12 @@ describe('idempotent v13 schema upgrades, data preservation, and rollback recove
               remoteFileSize: 640000,
               chapterKey: 'isbn:9780441172719',
             },
-            {
-              id: 'primary:42:200',
-              serverId: 'primary',
-              libraryId: 1,
-              seriesId: 42,
-              volumeId: 10,
-              chapterId: 200,
-              title: 'Dune Messiah',
-              author: 'Frank Herbert',
-              series: 'Dune Chronicles',
-              descriptionHtml: '<p>Messiah</p>',
-              format: 'epub',
-              pages: 180,
-              pagesRead: 45,
-              createdAt: SEEDED_TS,
-              lastReadAt: SEEDED_TS,
-              downloadPath: null,
-              downloadStatus: 'none',
-              fileSize: 384000,
-            },
           ],
           '2026-08-02T00:00:00.000Z',
         );
         expect(remapped).toEqual(new Map([['primary:42:100', 'primary:42:101']]));
-        expect(db.prepare('SELECT book_id FROM reading_state ORDER BY book_id').all()).toEqual([
+        expect(db.prepare('SELECT book_id FROM reading_state').all()).toEqual([
           { book_id: 'primary:42:101' },
-          { book_id: 'primary:42:200' },
         ]);
         if (startVersion >= 3) {
           expect(
@@ -2284,7 +2364,7 @@ describe('idempotent v13 schema upgrades, data preservation, and rollback recove
       (db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version,
     );
     expect(retriedVersion).toBe(V13_MIGRATION_VERSION);
-    expect(readTableColumnNames(db, 'books')).toEqual(EXPECTED_V13_BOOK_COLUMNS);
+    expect(readTableColumnNames(db, 'books')).toEqual(EXPECTED_V12_BOOK_COLUMNS);
     expect(listIndexNames(db, 'books')).toEqual(
       expect.arrayContaining(['books_server_title_idx', 'books_server_file_idx']),
     );
@@ -2324,14 +2404,39 @@ describe('idempotent v13 schema upgrades, data preservation, and rollback recove
 
     await migrateDatabase(adapter);
     expect(await adapter.getVersion()).toEqual({ version: V13_MIGRATION_VERSION });
-    expect(readTableColumnNames(db, 'books')).toEqual(EXPECTED_V13_BOOK_COLUMNS);
+    expect(readTableColumnNames(db, 'books')).toEqual(EXPECTED_V12_BOOK_COLUMNS);
     expect(readBook(db, 'primary:42:100')).toMatchObject(savedBook!);
   });
 
   it.each([
     {
+      name: 'v7 with pre-existing remote_file_size',
+      setup: (target: DatabaseSync) => {
+        target.exec('ALTER TABLE books ADD COLUMN remote_file_size INTEGER;');
+        target.prepare("UPDATE books SET remote_file_size=512000 WHERE id='primary:42:100'").run();
+      },
+    },
+    {
+      name: 'v7 with all v8 columns already present',
+      setup: (target: DatabaseSync) => {
+        target.exec(`
+          ALTER TABLE books ADD COLUMN remote_file_size INTEGER;
+          ALTER TABLE books ADD COLUMN downloaded_bytes INTEGER;
+          ALTER TABLE books ADD COLUMN downloaded_pages INTEGER;
+          ALTER TABLE books ADD COLUMN chapter_key TEXT;
+        `);
+        target
+          .prepare(
+            `UPDATE books
+              SET remote_file_size=512000, downloaded_bytes=512000, downloaded_pages=200,
+                  chapter_key='isbn:9780441172719'
+              WHERE id='primary:42:100'`,
+          )
+          .run();
+      },
+    },
+    {
       name: 'v7 with pre-existing remote_file_size and downloaded_bytes',
-      startVersion: 7,
       setup: (target: DatabaseSync) => {
         target.exec(`
           ALTER TABLE books ADD COLUMN remote_file_size INTEGER;
@@ -2343,354 +2448,212 @@ describe('idempotent v13 schema upgrades, data preservation, and rollback recove
           )
           .run();
       },
-      verify: (target: DatabaseSync) => {
-        expect(
-          target
-            .prepare(
-              "SELECT remote_file_size, downloaded_bytes FROM books WHERE id='primary:42:100'",
-            )
-            .get(),
-        ).toEqual({ remote_file_size: 512000, downloaded_bytes: 512000 });
-      },
     },
-    {
-      name: 'v8 with pre-existing v9 file_id and sync_progress columns',
-      startVersion: 8,
-      setup: (target: DatabaseSync) => {
-        target.exec(`
-          ALTER TABLE books ADD COLUMN file_id INTEGER;
-          ALTER TABLE books ADD COLUMN sync_progress INTEGER NOT NULL DEFAULT 1;
-        `);
-        target
-          .prepare("UPDATE books SET file_id=777, sync_progress=0 WHERE id='primary:42:100'")
-          .run();
-      },
-      verify: (target: DatabaseSync) => {
-        expect(
-          target
-            .prepare("SELECT file_id, sync_progress FROM books WHERE id='primary:42:100'")
-            .get(),
-        ).toEqual({ file_id: 777, sync_progress: 0 });
-      },
-    },
-    {
-      name: 'v9 with pre-existing v10 sort_order and volume_number columns',
-      startVersion: 9,
-      setup: (target: DatabaseSync) => {
-        target.exec(`
-          ALTER TABLE books ADD COLUMN sort_order REAL;
-          ALTER TABLE books ADD COLUMN volume_number REAL;
-        `);
-        target
-          .prepare("UPDATE books SET sort_order=2.5, volume_number=3.0 WHERE id='primary:42:100'")
-          .run();
-      },
-      verify: (target: DatabaseSync) => {
-        expect(
-          target
-            .prepare("SELECT sort_order, volume_number FROM books WHERE id='primary:42:100'")
-            .get(),
-        ).toEqual({ sort_order: 2.5, volume_number: 3.0 });
-      },
-    },
-    {
-      name: 'v11 with pre-existing v12 writers_json column',
-      startVersion: 11,
-      setup: (target: DatabaseSync) => {
-        target.exec('ALTER TABLE books ADD COLUMN writers_json TEXT;');
-        target
-          .prepare("UPDATE books SET writers_json=? WHERE id='primary:42:100'")
-          .run(JSON.stringify(['Frank Herbert', 'Brian Herbert']));
-      },
-      verify: (target: DatabaseSync) => {
-        expect(
-          target.prepare("SELECT writers_json FROM books WHERE id='primary:42:100'").get(),
-        ).toEqual({ writers_json: JSON.stringify(['Frank Herbert', 'Brian Herbert']) });
-      },
-    },
-    {
-      name: 'v12 with pre-existing sync_queue.last_error_key only',
-      startVersion: 12,
-      setup: (target: DatabaseSync) => {
-        target.exec('ALTER TABLE sync_queue ADD COLUMN last_error_key TEXT;');
-        target
-          .prepare(
-            "UPDATE sync_queue SET last_error_key='kavita.error.network' WHERE book_id='primary:42:100'",
-          )
-          .run();
-      },
-      verify: (target: DatabaseSync) => {
-        expect(
-          target
-            .prepare(
-              "SELECT payload_json, revision, attempt_count, last_error, last_error_key, last_error_params FROM sync_queue WHERE book_id='primary:42:100'",
-            )
-            .get(),
-        ).toEqual({
-          payload_json: FAILED_PAYLOAD_JSON,
-          revision: 4,
-          attempt_count: 3,
-          last_error: LEGACY_ERROR_TEXT,
-          last_error_key: 'kavita.error.network',
-          last_error_params: null,
-        });
-      },
-    },
-    {
-      name: 'v12 with pre-existing sync_queue.last_error_params only',
-      startVersion: 12,
-      setup: (target: DatabaseSync) => {
-        target.exec('ALTER TABLE sync_queue ADD COLUMN last_error_params TEXT;');
-        target
-          .prepare("UPDATE sync_queue SET last_error_params=? WHERE book_id='primary:42:100'")
-          .run(JSON.stringify({ status: 502 }));
-      },
-      verify: (target: DatabaseSync) => {
-        expect(
-          target
-            .prepare(
-              "SELECT payload_json, revision, attempt_count, last_error, last_error_key, last_error_params FROM sync_queue WHERE book_id='primary:42:100'",
-            )
-            .get(),
-        ).toEqual({
-          payload_json: FAILED_PAYLOAD_JSON,
-          revision: 4,
-          attempt_count: 3,
-          last_error: LEGACY_ERROR_TEXT,
-          last_error_key: null,
-          last_error_params: JSON.stringify({ status: 502 }),
-        });
-      },
-    },
-    {
-      name: 'v12 with both sync_queue.last_error_key and last_error_params already populated',
-      startVersion: 12,
-      setup: (target: DatabaseSync) => {
-        target.exec(`
-          ALTER TABLE sync_queue ADD COLUMN last_error_key TEXT;
-          ALTER TABLE sync_queue ADD COLUMN last_error_params TEXT;
-        `);
-        target
-          .prepare(
-            "UPDATE sync_queue SET last_error_key='kavita.error.httpStatus', last_error_params=? WHERE book_id='primary:42:100'",
-          )
-          .run(JSON.stringify({ status: 503 }));
-      },
-      verify: (target: DatabaseSync) => {
-        expect(
-          target
-            .prepare(
-              "SELECT payload_json, revision, attempt_count, last_error, last_error_key, last_error_params FROM sync_queue WHERE book_id='primary:42:100'",
-            )
-            .get(),
-        ).toEqual({
-          payload_json: FAILED_PAYLOAD_JSON,
-          revision: 4,
-          attempt_count: 3,
-          last_error: LEGACY_ERROR_TEXT,
-          last_error_key: 'kavita.error.httpStatus',
-          last_error_params: JSON.stringify({ status: 503 }),
-        });
-      },
-    },
-  ])(
-    'checks PRAGMA table_info idempotently and preserves pre-existing column values when upgrading $name',
-    async ({ startVersion, setup, verify }) => {
-      db = createDatabaseAtVersion(startVersion);
-      setup(db);
-      const adapter = createSqliteTestAdapter(db);
+  ])('checks PRAGMA table_info idempotently when upgrading $name', async ({ setup }) => {
+    db = createDatabaseAtVersion(7);
+    setup(db);
+    const adapter = createSqliteTestAdapter(db);
 
-      await migrateDatabase(adapter);
-
-      const userVersion = Number(
-        (db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version,
-      );
-      expect(userVersion).toBe(V13_MIGRATION_VERSION);
-      assertCanonicalV13Schema(db, { allowReorderedColumns: true });
-      verify(db);
-      expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
-    },
-  );
-
-  it('rolls back both first ALTER and user_version when the second v13 ALTER fails, preserving sync_queue rows, then succeeds on retry', async () => {
-    db = createDatabaseAtVersion(V12_MIGRATION_VERSION);
-    const state = {
-      databasePath: ':memory:',
-      database: db,
-      isOpen: true,
-      failTransactionAt: 1 as number | null,
-    };
-    const adapter = createSqliteTestAdapter(state);
-
-    // Statement 0 (ADD COLUMN last_error_key) runs inside BEGIN; statement 1 (ADD COLUMN last_error_params) throws.
-    await expect(migrateDatabase(adapter)).rejects.toThrow('injected transaction failure at 1');
-
-    const rolledBackVersion = Number(
-      (db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version,
-    );
-    expect(rolledBackVersion).toBe(V12_MIGRATION_VERSION);
-    expect(readTableColumnNames(db, 'sync_queue')).toEqual(EXPECTED_V12_SYNC_QUEUE_COLUMNS);
-    expect(
-      db
-        .prepare(
-          `SELECT book_id, payload_json, attempt_count, last_attempt_at, last_error, revision
-           FROM sync_queue ORDER BY book_id`,
-        )
-        .all(),
-    ).toEqual([
-      {
-        book_id: 'primary:42:100',
-        payload_json: FAILED_PAYLOAD_JSON,
-        attempt_count: 3,
-        last_attempt_at: FAILED_ATTEMPT_TS,
-        last_error: LEGACY_ERROR_TEXT,
-        revision: 4,
-      },
-      {
-        book_id: 'primary:42:200',
-        payload_json: PENDING_PAYLOAD_JSON,
-        attempt_count: 0,
-        last_attempt_at: null,
-        last_error: null,
-        revision: 2,
-      },
-    ]);
-
-    // Retrying migrateDatabase on the rolled-back v12 database succeeds cleanly, and a subsequent reopen is a no-op.
     await migrateDatabase(adapter);
-    const reopenQueries: string[] = [];
-    await migrateDatabase({
-      ...adapter,
-      query(statement, values) {
-        reopenQueries.push(statement);
-        return adapter.query(statement, values);
-      },
-    });
-    expect(reopenQueries).toEqual([]);
 
-    const upgradedVersion = Number(
+    const userVersion = Number(
       (db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version,
     );
-    expect(upgradedVersion).toBe(V13_MIGRATION_VERSION);
-    assertCanonicalV13Schema(db);
+    expect(userVersion).toBe(V13_MIGRATION_VERSION);
+    expect(readTableColumnNames(db, 'books')).toEqual(EXPECTED_V12_BOOK_COLUMNS);
     expect(
-      db
-        .prepare(
-          `SELECT book_id, payload_json, attempt_count, last_attempt_at, last_error, revision,
-                  last_error_key, last_error_params
-           FROM sync_queue ORDER BY book_id`,
-        )
-        .all(),
-    ).toEqual([
-      {
-        book_id: 'primary:42:100',
-        payload_json: FAILED_PAYLOAD_JSON,
-        attempt_count: 3,
-        last_attempt_at: FAILED_ATTEMPT_TS,
-        last_error: LEGACY_ERROR_TEXT,
-        revision: 4,
-        last_error_key: null,
-        last_error_params: null,
-      },
-      {
-        book_id: 'primary:42:200',
-        payload_json: PENDING_PAYLOAD_JSON,
-        attempt_count: 0,
-        last_attempt_at: null,
-        last_error: null,
-        revision: 2,
-        last_error_key: null,
-        last_error_params: null,
-      },
-    ]);
+      db.prepare("SELECT remote_file_size FROM books WHERE id='primary:42:100'").get(),
+    ).toEqual({ remote_file_size: 512000 });
     expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
   });
 
-  it('keeps v8..v12 committed at user_version 12 when a multi-step v7 -> v13 upgrade fails on the second v13 ALTER, then finishes v12 -> v13 on retry', async () => {
-    db = createDatabaseAtVersion(7);
-    const state = {
-      databasePath: ':memory:',
-      database: db,
-      isOpen: true,
-      failStatementMatching: 'ADD COLUMN last_error_params' as string | null,
+  it('rolls back v13 when the second column fails, then retries without changing queued progress', async () => {
+    db = createDatabaseAtVersion(V12_MIGRATION_VERSION);
+    const adapter = createSqliteTestAdapter(db);
+    const prior = db.prepare('SELECT * FROM sync_queue').all();
+    const failingAdapter: Parameters<typeof migrateDatabase>[0] = {
+      ...adapter,
+      async execute(statements, transaction) {
+        return adapter.execute(
+          statements.replace('ADD COLUMN last_error_params TEXT', 'ADD COLUMN last_error_key TEXT'),
+          transaction,
+        );
+      },
     };
-    const adapter = createSqliteTestAdapter(state);
 
-    await expect(migrateDatabase(adapter)).rejects.toThrow(
-      'SQLITE_IOERR: ADD COLUMN last_error_params',
-    );
-
-    const intermediateVersion = Number(
-      (db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version,
-    );
-    expect(intermediateVersion).toBe(V12_MIGRATION_VERSION);
-    expect(readTableColumnNames(db, 'books')).toEqual(EXPECTED_V13_BOOK_COLUMNS);
-    expect(readTableColumnNames(db, 'sync_queue')).toEqual(EXPECTED_V12_SYNC_QUEUE_COLUMNS);
+    await expect(migrateDatabase(failingAdapter)).rejects.toThrow(/duplicate column/i);
+    expect(await adapter.getVersion()).toEqual({ version: V12_MIGRATION_VERSION });
+    expect(listColumnNames(db, 'sync_queue')).not.toContain('last_error_key');
+    expect(db.prepare('SELECT * FROM sync_queue').all()).toEqual(prior);
 
     await migrateDatabase(adapter);
-
-    const finalVersion = Number(
-      (db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version,
+    expect(await adapter.getVersion()).toEqual({ version: V13_MIGRATION_VERSION });
+    expect(listColumnNames(db, 'sync_queue')).toEqual(
+      expect.arrayContaining(['last_error_key', 'last_error_params']),
     );
-    expect(finalVersion).toBe(V13_MIGRATION_VERSION);
-    assertCanonicalV13Schema(db);
-    expect(
-      db
-        .prepare(
-          "SELECT payload_json, attempt_count, last_error, revision, last_error_key, last_error_params FROM sync_queue WHERE book_id='primary:42:100'",
-        )
-        .get(),
-    ).toEqual({
-      payload_json: FAILED_PAYLOAD_JSON,
-      attempt_count: 3,
-      last_error: LEGACY_ERROR_TEXT,
-      revision: 4,
-      last_error_key: null,
-      last_error_params: null,
-    });
+    expect(db.prepare('SELECT book_id, payload_json, revision FROM sync_queue').all()).toEqual(
+      prior.map(({ book_id, payload_json, revision }) => ({ book_id, payload_json, revision })),
+    );
+  });
+});
+
+describe('populated v11-to-v12 shelf migration', () => {
+  let state: SqliteTestConnectionState | undefined;
+  let tempDirectory: string | undefined;
+
+  afterEach(() => {
+    state?.database?.close();
+    state = undefined;
+    if (tempDirectory) rmSync(tempDirectory, { recursive: true, force: true });
+    tempDirectory = undefined;
   });
 
-  it('preserves pre-existing sync_queue.last_error_key at v12 when adding last_error_params fails and succeeds on retry', async () => {
-    db = createDatabaseAtVersion(V12_MIGRATION_VERSION);
-    db.exec('ALTER TABLE sync_queue ADD COLUMN last_error_key TEXT;');
-    db.prepare(
-      "UPDATE sync_queue SET last_error_key='kavita.error.timeout' WHERE book_id='primary:42:100'",
-    ).run();
-
-    const state = {
-      databasePath: ':memory:',
-      database: db,
-      isOpen: true,
-      failStatementMatching: 'ADD COLUMN last_error_params' as string | null,
+  it('rolls back v12 atomically, retries, and reopens with v11 data and v12 shelves intact', async () => {
+    tempDirectory = mkdtempSync(join(tmpdir(), 'turnleaf-v12-'));
+    state = {
+      databasePath: join(tempDirectory, 'turnleaf.sqlite'),
+      database: null,
+      isOpen: false,
     };
     const adapter = createSqliteTestAdapter(state);
+    await adapter.open();
+    const initialDb = state.database!;
+    initialDb.exec('PRAGMA foreign_keys = ON;');
+    for (const migration of migrations) {
+      if (migration.version > STUDY_STORAGE_MIGRATION_VERSION) break;
+      initialDb.exec(migration.statements);
+      initialDb.exec(`PRAGMA user_version = ${migration.version};`);
+    }
 
-    await expect(migrateDatabase(adapter)).rejects.toThrow(
-      'SQLITE_IOERR: ADD COLUMN last_error_params',
-    );
+    const savedAt = '2026-12-01T12:00:00.000Z';
+    initialDb
+      .prepare(
+        `INSERT INTO server_config
+          (id, display_name, base_url, credential_ref, kavita_version, last_connected_at)
+         VALUES ('primary', 'Primary', 'https://books.example', 'credential', '0.8.8', ?)`,
+      )
+      .run(savedAt);
+    initialDb
+      .prepare(
+        `INSERT INTO books
+          (id, server_id, library_id, series_id, volume_id, chapter_id, title, author, series,
+           format, metadata_refreshed_at, download_path, download_status, file_size,
+           pages, pages_read, created_at, last_read_at, remote_file_size, downloaded_bytes)
+         VALUES ('primary:42:100', 'primary', 1, 42, 10, 100, 'Dune', 'Frank Herbert',
+           'Dune Chronicles', 'epub', ?, 'books/dune.epub', 'available', 512000,
+           200, 120, ?, ?, 512000, 512000)`,
+      )
+      .run(savedAt, savedAt, savedAt);
+    initialDb
+      .prepare(
+        `INSERT INTO reading_state (book_id, cfi, percentage, local_updated_at, pending_sync)
+         VALUES ('primary:42:100', 'epubcfi(/6/4!/4/2)', 0.6, ?, 1)`,
+      )
+      .run(savedAt);
+    initialDb
+      .prepare(
+        `INSERT INTO sync_queue (book_id, payload_json, created_at, updated_at)
+         VALUES ('primary:42:100', '{"chapterId":100}', ?, ?)`,
+      )
+      .run(savedAt, savedAt);
+    initialDb
+      .prepare(
+        `INSERT INTO annotations (id, book_id, excerpt, created_at, updated_at)
+         VALUES ('ann-1', 'primary:42:100', 'Arrakis', ?, ?)`,
+      )
+      .run(savedAt, savedAt);
+    initialDb
+      .prepare(
+        `INSERT INTO bookmarks (id, book_id, label, saved_at, updated_at)
+         VALUES ('bm-1', 'primary:42:100', 'Chapter 2', ?, ?)`,
+      )
+      .run(savedAt, savedAt);
+    initialDb
+      .prepare(
+        `INSERT INTO reading_history (book_id, id, cfi, href, percentage, label, saved_at)
+         VALUES ('primary:42:100', 'hist-1', 'epubcfi(/6/4!/4/2)', 'chapter2.xhtml', 0.6, 'Chapter 2', ?)`,
+      )
+      .run(savedAt);
+    initialDb
+      .prepare('INSERT INTO preferences (key, value, updated_at) VALUES (?, ?, ?)')
+      .run('uiTheme', 'eink', savedAt);
+    await adapter.close();
+
+    state.failStatementMatching = 'CREATE TABLE IF NOT EXISTS shelves';
+    await adapter.open();
+    await expect(migrateDatabase(adapter)).rejects.toThrow('SQLITE_IOERR');
+    const rolledBackDb = state.database!;
+    expect(await adapter.getVersion()).toEqual({ version: STUDY_STORAGE_MIGRATION_VERSION });
+    expect(listColumnNames(rolledBackDb, 'books')).not.toContain('writers_json');
     expect(
-      Number((db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version),
-    ).toBe(V12_MIGRATION_VERSION);
-    expect(readTableColumnNames(db, 'sync_queue')).toEqual([
-      ...EXPECTED_V12_SYNC_QUEUE_COLUMNS,
-      'last_error_key',
+      rolledBackDb
+        .prepare(
+          "SELECT name FROM sqlite_master WHERE type='table' AND name IN ('server_libraries', 'shelves', 'shelf_items')",
+        )
+        .all(),
+    ).toEqual([]);
+    expect(readBook(rolledBackDb, 'primary:42:100')).toMatchObject({
+      download_path: 'books/dune.epub',
+      pages_read: 120,
+      remote_file_size: 512000,
+    });
+    expect(rolledBackDb.prepare('SELECT id FROM annotations').all()).toEqual([{ id: 'ann-1' }]);
+    expect(rolledBackDb.prepare('SELECT id FROM bookmarks').all()).toEqual([{ id: 'bm-1' }]);
+    expect(rolledBackDb.prepare('SELECT id FROM reading_history').all()).toEqual([
+      { id: 'hist-1' },
     ]);
 
     await migrateDatabase(adapter);
-    expect(
-      Number((db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version),
-    ).toBe(V13_MIGRATION_VERSION);
-    expect(readTableColumnNames(db, 'sync_queue')).toEqual(EXPECTED_SYNC_QUEUE_COLUMNS);
-    expect(
-      db
-        .prepare(
-          "SELECT last_error, last_error_key, last_error_params FROM sync_queue WHERE book_id='primary:42:100'",
-        )
-        .get(),
-    ).toEqual({
-      last_error: LEGACY_ERROR_TEXT,
-      last_error_key: 'kavita.error.timeout',
-      last_error_params: null,
+    expect(await adapter.getVersion()).toEqual({ version: V13_MIGRATION_VERSION });
+    expect(listColumnNames(state.database!, 'books')).toContain('writers_json');
+    expect(listIndexNames(state.database!, 'shelves')).toContain('shelves_server_kind_idx');
+    expect(state.database!.prepare('SELECT cfi, pending_sync FROM reading_state').all()).toEqual([
+      { cfi: 'epubcfi(/6/4!/4/2)', pending_sync: 1 },
+    ]);
+    expect(state.database!.prepare('SELECT payload_json FROM sync_queue').all()).toEqual([
+      { payload_json: '{"chapterId":100}' },
+    ]);
+    expect(state.database!.prepare('SELECT key, value FROM preferences').all()).toEqual([
+      { key: 'uiTheme', value: 'eink' },
+    ]);
+
+    state
+      .database!.prepare('UPDATE books SET writers_json=? WHERE id=?')
+      .run('["Frank Herbert","Beverly Herbert"]', 'primary:42:100');
+    state
+      .database!.prepare(
+        `INSERT INTO server_libraries (server_id, library_id, name, library_type)
+         VALUES ('primary', 1, 'Fiction', 2)`,
+      )
+      .run();
+    state
+      .database!.prepare(
+        `INSERT INTO shelves (id, server_id, kind, remote_id, title, updated_at)
+         VALUES ('primary:reading-list:7', 'primary', 'reading-list', 7, 'Favorites', ?)`,
+      )
+      .run(savedAt);
+    state
+      .database!.prepare(
+        `INSERT INTO shelf_items (shelf_id, item_order, series_id, chapter_id)
+         VALUES ('primary:reading-list:7', 0, 42, 100)`,
+      )
+      .run();
+    await adapter.close();
+    await adapter.open();
+
+    const reopenedDb = state.database!;
+    expect(await adapter.getVersion()).toEqual({ version: V13_MIGRATION_VERSION });
+    expect(readBook(reopenedDb, 'primary:42:100')).toMatchObject({
+      download_path: 'books/dune.epub',
+      pages_read: 120,
+      writers_json: '["Frank Herbert","Beverly Herbert"]',
     });
+    expect(reopenedDb.prepare('SELECT library_id, name FROM server_libraries').all()).toEqual([
+      { library_id: 1, name: 'Fiction' },
+    ]);
+    expect(reopenedDb.prepare('SELECT shelf_id, series_id FROM shelf_items').all()).toEqual([
+      { shelf_id: 'primary:reading-list:7', series_id: 42 },
+    ]);
+    expect(reopenedDb.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
   });
 });

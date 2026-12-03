@@ -48,7 +48,6 @@ export class KavitaError extends Error {
         ? messageOrDescriptor
         : translate('en', resolvedDescriptor!.key, resolvedDescriptor!.params);
     super(resolvedMessage);
-    this.name = 'KavitaError';
     this.descriptor = resolvedDescriptor;
   }
 }

@@ -11,11 +11,13 @@ export const ja: PartialMessages = {
   'common.back': '戻る',
   'common.light': 'ライト',
   'common.dark': 'ダーク',
+  'common.eink': '電子ペーパー',
   'common.opensInNewTab': '（新しいタブで開きます）',
   'confirm.errorFailed': '操作を完了できませんでした。もう一度お試しください。',
 
   // App shell, startup & release banner
   'app.openingAriaLabel': 'Turnleaf を開いています',
+  'app.setupToolbarAriaLabel': 'セットアップの外観と言語',
   'app.openingLibrary': 'ライブラリを開いています…',
   'app.startupErrorTitle': 'Turnleaf を開けません',
   'app.updateAvailable': 'アップデートがあります',
@@ -60,7 +62,7 @@ export const ja: PartialMessages = {
   'onboarding.showKey': 'キーを表示',
   'onboarding.hideKey': 'キーを隠す',
   'onboarding.authKeyHelp':
-    'この端末で必要な書籍またはライトノベルのライブラリのみにアクセスできる、専用の非管理者アカウント用に Kavita で作成してください。',
+    'キー漏洩時のサーバーリスクを抑えるため、Kavita で専用の非管理者アカウント用に作成してください。書籍やライトノベルのライブラリはライブラリ画面内で切り替えられます。',
   'onboarding.libraryNameLabel': 'ライブラリ名',
   'onboarding.optional': '任意',
   'onboarding.testingConnection': '接続テスト中…',
@@ -181,14 +183,38 @@ export const ja: PartialMessages = {
   'library.sortTitle': 'タイトル',
   'library.sortAuthor': '著者',
   'library.sortRecent': '最近読んだ順',
+  'library.sortAdded': '最近追加された順',
+  'library.sortSequence': '読書リスト順',
+  'library.shelvesAriaLabel': 'ライブラリ棚',
+  'library.shelfAll': 'すべての書籍',
+  'library.shelfWantToRead': '読みたい',
+  'library.shelfReadingListLabel': 'リスト: {title}',
+  'library.shelfCollectionLabel': 'コレクション: {title}',
+  'library.fallbackLibraryName': 'ライブラリ {id}',
   'library.author': '著者',
   'library.allAuthors': 'すべての著者',
   'library.series': 'シリーズ',
   'library.allSeries': 'すべてのシリーズ',
+  'library.activeAuthorChip': '著者: {author}',
+  'library.clearAuthorChipAriaLabel': '著者: {author}、フィルターをクリア',
+  'library.activeSeriesChip': 'シリーズ: {series}',
+  'library.clearSeriesChipAriaLabel': 'シリーズ: {series}、フィルターをクリア',
   'library.clearFilterValue': '{label}フィルターをクリア',
   'library.filterSelectedAnnouncement': '{label}: {value}',
   'library.filterMatchesShown': '{shown} 件の候補があります。',
   'library.filterNoMatches': '一致する候補がありません。',
+  'library.activeFiltersAriaLabel': '適用中のフィルター',
+  'library.activeFiltersCountNone': '適用中のフィルターはありません。',
+  'library.activeFiltersCountOne': '{count} 件のフィルターを適用中。',
+  'library.activeFiltersCountOther': '{count} 件のフィルターを適用中。',
+  'library.chipShelf': '棚: {shelf}',
+  'library.removeShelfFilter': '棚フィルターを解除: {shelf}',
+  'library.chipSort': '並び順: {sort}',
+  'library.removeSortFilter': '並び順を解除: {sort}',
+  'library.chipAuthor': '著者: {author}',
+  'library.removeAuthorFilter': '著者フィルターを解除: {author}',
+  'library.chipSeries': 'シリーズ: {series}',
+  'library.removeSeriesFilter': 'シリーズフィルターを解除: {series}',
   'library.viewAriaLabel': 'ライブラリ表示',
   'library.viewGrid': 'グリッド',
   'library.viewList': 'リスト',
@@ -207,6 +233,10 @@ export const ja: PartialMessages = {
   'library.refreshingButton': '更新中…',
   'library.refreshLibraryButton': 'ライブラリを更新',
   'library.noBooksMatch': '検索条件に一致する書籍がありません。',
+  'library.noBooksInShelf': '{shelf} に書籍がありません。',
+  'library.noBooksMatchFilters': '適用中のフィルターに一致する書籍がありません: {filters}。',
+  'library.showAllBooks': 'すべての書籍を表示',
+  'library.clearActiveFilters': 'フィルターをクリア',
   'library.clearSearchAndFilters': '検索とフィルターをクリア',
   'library.openingDownloadedBook': 'ダウンロード済みの書籍を開いています…',
   'library.openOffline': 'オフラインで開く',
@@ -347,6 +377,8 @@ export const ja: PartialMessages = {
   'bookActions.downloadForOffline': 'オフライン用にダウンロード',
   'bookActions.savedOnThisDevice': 'この端末に保存済み',
   'bookActions.syncFurthestRead': '最も進んだ位置に同期',
+  'bookActions.filterBySeries': 'シリーズで絞り込む: {series}',
+  'bookActions.filterByAuthor': '著者で絞り込む: {author}',
   'bookActions.markAsRead': '既読にする',
   'bookActions.removeDownload': 'ダウンロードを削除',
 
@@ -388,8 +420,11 @@ export const ja: PartialMessages = {
   'conflict.descriptionSuffix': '」の読書位置が異なります。',
   'conflict.thisDevice': 'この端末',
   'conflict.kavita': 'Kavita',
-  'conflict.pageOf': '{page} / {total} ページ',
-  'conflict.page': '{page} ページ',
+  'conflict.percentWithChapter': '{percent}%（{chapter}）',
+  'conflict.percentSectionOf': '{percent}%（セクション {section} / {total}）',
+  'conflict.percentSection': '{percent}%（セクション {section}）',
+  'conflict.percentOnly': '{percent}%',
+  'conflict.section': 'セクション {section}',
   'conflict.continueLocal': 'この端末の位置から続ける',
   'conflict.continueKavita': 'Kavita の位置から続ける',
   'conflict.savingChoice': '選択を保存中…',
@@ -429,7 +464,8 @@ export const ja: PartialMessages = {
   'settings.replaceApiKey': 'API キーを置き換え',
   'settings.replaceApiKeyPlaceholder': '新しい Kavita キーを入力',
   'settings.testing': 'テスト中…',
-  'settings.newKeyHelp': '新しいキーは保存前に接続テストされます。',
+  'settings.newKeyHelp':
+    'キー漏洩時のリスクを抑えるため、Kavita の専用非管理者アカウントを使用してください。新しいキーは保存前に接続テストされます。',
   'settings.error.enterNewKey': '新しい Kavita 認証キーを入力してください。',
   'settings.error.updateApiKeyOffline':
     'ネットワーク接続がありません。API キーを更新するには Kavita に接続してください。',
@@ -500,6 +536,8 @@ export const ja: PartialMessages = {
   'reader.liveLocation': '{section}、{page} / {total} ページ、{progress} 完了。',
   'reader.keyboardHelp':
     '左矢印・上矢印・Page Up・Shift+スペースで前のページへ、右矢印・下矢印・Page Down・スペースで次のページへ移動します。Escape で開いているパネルを閉じるかテキスト選択を解除します。',
+  'reader.keyboardHelpRtl':
+    '右矢印・上矢印・Page Up・Shift+スペースで前のページへ、左矢印・下矢印・Page Down・スペースで次のページへ移動します。Escape で開いているパネルを閉じるかテキスト選択を解除します。',
   'reader.pageNavigationAriaLabel': 'ページナビゲーション',
   'reader.previousPage': '前のページ',
   'reader.nextPage': '次のページ',
@@ -551,6 +589,7 @@ export const ja: PartialMessages = {
   'reader.appearance.paragraphSpacing': '段落間隔',
   'reader.appearance.letterSpacing': '文字間隔',
   'reader.appearance.wordSpacing': '単語間隔',
+  'reader.appearance.textIndent': '字下げ',
   'reader.appearance.em': '{value} em',
   'reader.appearance.alignment': '文字揃え',
   'reader.appearance.alignmentNatural': '標準',
@@ -748,104 +787,20 @@ export const ja: PartialMessages = {
   'bookLabels.percentComplete': '{percent}% 完了',
   'bookLabels.bookActionsFor': '{title} の書籍操作',
 
-  // Server URL validation errors
-  'url.error.empty': 'Kavita サーバーのアドレスを入力してください。',
-  'url.error.invalid':
-    'https://books.example.com のような有効なサーバーアドレスを入力してください。',
-  'url.error.protocol': 'サーバーアドレスには HTTPS または HTTP を使用してください。',
-  'url.error.unsafeParts': 'アドレスから認証情報とクエリパラメータを削除してください。',
-
-  // Kavita transport, redirect & payload errors
-  'kavita.error.unreadableResponse':
-    '{endpoint} での Kavita レスポンスを読み取れませんでした: {path}: {expected} が必要ですが、{actualType} を受信しました。',
-  'kavita.error.unreadableResponseWithContext':
-    '{endpoint} ({context}) での Kavita レスポンスを読み取れませんでした: {path}: {expected} が必要ですが、{actualType} を受信しました。',
-  'kavita.error.oversizedSeriesPage': 'Kavita が上限を超えるサイズのシリーズページを返しました。',
-  'kavita.error.incompleteSeriesPage': 'Kavita が不完全なシリーズページを返しました。',
-  'kavita.error.repeatedSeriesPage': 'Kavita が重複したシリーズページを返しました。',
-  'kavita.error.tooManySeries': 'Kavita が多すぎるシリーズを返しました。',
-  'kavita.error.tooManySeriesPages': 'Kavita が多すぎるシリーズページを返しました。',
-  'kavita.error.invalidProgressResponse': 'Kavita が無効な読書進捗レスポンスを返しました。',
-  'kavita.error.timeout': 'Kavita が時間内に応答しませんでした。',
-  'kavita.error.unreachable':
-    'Kavita に接続できませんでした。アドレスとネットワークを確認してください。',
-  'kavita.error.offline': 'オフラインのため Kavita に接続できませんでした。',
-  'kavita.error.noNetworkConnection': 'ネットワーク接続がありません。',
-  'kavita.error.malformedJson': 'Kavita が {endpoint} で不正な形式の JSON を返しました。',
-  'kavita.error.httpStatus': 'Kavita がエラー ({status}) を返しました。',
-  'kavita.error.syncFailedFallback': '読書進捗を Kavita と同期できませんでした。',
-
-  // EPUB archive validation errors
-  'epub.error.invalidFilenameEncoding': 'EPUB に無効なファイル名エンコーディングが含まれています。',
-  'epub.error.unsafeArchivePath': 'EPUB に安全でないアーカイブパスが含まれています。',
-  'epub.error.malformedArchivePath': 'EPUB に不正な形式のアーカイブパスが含まれています。',
-  'epub.error.pathTraversal': 'EPUB にパストラバーサル項目が含まれています。',
-  'epub.error.invalidArchivePath': 'EPUB に無効なアーカイブパスが含まれています。',
-  'epub.error.centralDirectoryMalformed': 'EPUB のセントラルディレクトリが不正な形式です。',
-  'epub.error.centralDirectoryTruncated': 'EPUB のセントラルディレクトリが途中で切れています。',
-  'epub.error.centralDirectoryEntryTruncated':
-    'EPUB のセントラルディレクトリ項目が途中で切れています。',
-  'epub.error.unsupportedZipLayout': 'EPUB が未対応の ZIP 構造を使用しています。',
-  'epub.error.unsupportedOrEncryptedEntry':
-    'EPUB に未対応または暗号化された ZIP 項目が含まれています。',
-  'epub.error.duplicateArchivePaths': 'EPUB に重複したアーカイブパスが含まれています。',
-  'epub.error.overlappingLocalHeaders': 'EPUB に重複するローカルファイルヘッダーが含まれています。',
-  'epub.error.outOfBoundsLocalHeader': 'EPUB に範囲外のローカルファイルヘッダーが含まれています。',
-  'epub.error.truncatedFileEntry': 'EPUB に途中で切れたファイル項目が含まれています。',
-  'epub.error.centralDirectoryTrailingData':
-    'EPUB のセントラルディレクトリに余分な末尾データが含まれています。',
-  'epub.error.missingUncompressedMimetype': 'EPUB は非圧縮の mimetype 項目で始まる必要があります。',
-  'epub.error.localHeaderMalformed': 'EPUB のローカルファイルヘッダーが不正な形式です。',
-  'epub.error.mimetypeHeaderMalformed': 'EPUB の mimetype ローカルヘッダーが不正な形式です。',
-  'epub.error.mimetypeTruncated': 'EPUB の mimetype 項目が途中で切れています。',
-  'epub.error.notEpubContainer': 'ダウンロードされたファイルは EPUB コンテナではありません。',
-  'epub.error.containerXmlInvalidEncoding': 'EPUB の container.xml のエンコーディングが無効です。',
-  'epub.error.containerXmlMalformed': 'EPUB の container.xml ドキュメントが不正な形式です。',
-  'epub.error.containerXmlMissingRootfile':
-    'EPUB の container.xml ドキュメントに rootfile がありません。',
-  'epub.error.containerEntryTooLarge': 'EPUB のコンテナ項目が大きすぎます。',
-  'epub.error.containerHeaderTruncated': 'EPUB のコンテナローカルヘッダーが途中で切れています。',
-  'epub.error.containerHeaderMalformed': 'EPUB のコンテナローカルヘッダーが不正な形式です。',
-  'epub.error.containerEntryTruncated': 'EPUB のコンテナ項目が途中で切れています。',
-  'epub.error.containerEntryEncrypted': 'EPUB のコンテナ項目が暗号化されています。',
-  'epub.error.containerEntryMalformed': 'EPUB のコンテナ項目が不正な形式です。',
-  'epub.error.emptyOrTooSmall': 'ダウンロードされた EPUB が空か小さすぎます。',
-  'epub.error.tooLarge': 'ダウンロードされた EPUB が大きすぎます。',
-  'epub.error.truncated': 'ダウンロードされた EPUB が途中で切れています。',
-  'epub.error.zipEndRecordTruncated': 'EPUB の ZIP 終端レコードが途中で切れています。',
-  'epub.error.zipEndRecordMissing': 'EPUB の ZIP 終端レコードが見つかりません。',
-  'epub.error.zipCentralDirectoryInvalid': 'EPUB の ZIP セントラルディレクトリが無効です。',
-  'epub.error.expandedTooLarge': 'EPUB の展開後サイズが対応上限を超えています。',
-  'epub.error.missingRequiredContainerFiles': 'EPUB に必須のコンテナファイルがありません。',
-  'epub.error.containerXmlEntryInvalid': 'EPUB の container.xml 項目が無効です。',
-  'epub.error.zip64OutOfBounds': 'EPUB の ZIP64 値が対応上限を超えています。',
-  'epub.error.invalidPackagePath': 'EPUB のパッケージパスが無効です。',
-  'epub.error.notEpubFile': 'Kavita から EPUB ファイルが返されませんでした。',
-  'epub.error.chapterArchiveAmbiguous':
-    'ダウンロードされたチャプターアーカイブを要求された EPUB ファイルに一意に対応付けられませんでした。',
-  'epub.error.chapterArchiveMissingTarget':
-    'ダウンロードされたチャプターアーカイブに要求された EPUB ファイルが含まれていませんでした。',
-  'epub.error.chapterArchiveTruncated':
-    'ダウンロードされたチャプターアーカイブが途中で切れています。',
-  'epub.error.extractedEpubExpandedTooLarge': '展開された EPUB が宣言サイズを超えています。',
-  'epub.error.chapterArchiveExtractFailed': 'チャプターアーカイブ項目を展開できませんでした。',
-  'epub.error.extractedEpubSizeMismatch':
-    '展開された EPUB のサイズがチャプターアーカイブと一致しませんでした。',
-  'epub.error.extractedEpubEmptyOrTooSmall': '展開された EPUB が空か小さすぎます。',
-  'epub.error.extractedEpubTooLarge': '展開された EPUB が大きすぎます。',
-  'epub.error.chapterArchiveHeaderTruncated':
-    'チャプターアーカイブのローカルヘッダーが途中で切れています。',
-  'epub.error.chapterArchiveHeaderMalformed':
-    'チャプターアーカイブのローカルヘッダーが不正な形式です。',
-  'epub.error.chapterArchiveEncrypted': 'チャプターアーカイブに暗号化された項目が含まれています。',
-  'epub.error.chapterArchiveEntryHeaderInvalid': 'チャプターアーカイブの項目ヘッダーが無効です。',
-  'epub.error.chapterArchiveEntryNameTruncated':
-    'チャプターアーカイブの項目名が途中で切れています。',
-  'epub.error.chapterArchiveStoredSizeInvalid':
-    '無圧縮チャプターアーカイブ項目のサイズが無効です。',
-  'epub.error.extractedEpubIntegrityFailed': '展開された EPUB の整合性検証に失敗しました。',
-  'epub.error.downloadedEpubAmbiguous':
-    'ダウンロードされた EPUB を要求されたチャプターファイルに一意に対応付けられませんでした。',
-  'epub.error.chapterArchiveNoEpub':
-    'ダウンロードされたチャプターアーカイブに EPUB ファイルが含まれていません。',
+  // Server continuity confirmation dialogs
+  'continuity.differentAccount.title': 'このアカウント用にローカルライブラリをリセットしますか？',
+  'continuity.differentAccount.body':
+    'この認証情報は別の Kavita アカウントのものです。リセットすると、保存済みの書籍、ダウンロード、しおり、ハイライト、メモ、未同期の読書進捗がこの端末から消去されます。',
+  'continuity.incompatibleLibraries.title':
+    'このサーバー用にローカルライブラリをリセットしますか？',
+  'continuity.incompatibleLibraries.body':
+    'このサーバーの書籍ライブラリは保存済みのライブラリと一致しません。リセットすると、保存済みの書籍、ダウンロード、しおり、ハイライト、メモ、未同期の読書進捗がこの端末から消去されます。',
+  'continuity.unverified.title':
+    '保存済みのライブラリを保持しますか、ローカルデータをリセットしますか？',
+  'continuity.unverified.body':
+    'この接続が同じ Kavita アカウントを使用しているか自動で確認できませんでした。同じアカウントの場合は保存済みのライブラリを保持し、アカウントを切り替える場合はローカルデータをリセットしてください。',
+  'continuity.keepAction': '保存済みのライブラリを保持',
+  'continuity.keepingAction': '保持しています…',
+  'continuity.resetAction': 'ローカルデータをリセット',
+  'continuity.resettingAction': 'リセット中…',
 };

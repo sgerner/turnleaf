@@ -39,7 +39,6 @@ const mocks = vi.hoisted(() => {
   const displayServerPercentageImpl = vi.fn<(pct: number) => Promise<boolean>>(() =>
     Promise.resolve(true),
   );
-  const searchImpl = vi.fn<() => Promise<unknown[]>>(() => Promise.resolve([]));
   const focusLinkReturnTargetImpl = vi.fn<
     (target: ReaderLinkReturnTarget, canFocus?: () => boolean) => Promise<boolean>
   >(() => Promise.resolve(true));
@@ -94,28 +93,26 @@ const mocks = vi.hoisted(() => {
     clearTextSelection = vi.fn();
     getVisiblePassages = getVisiblePassagesMock;
     tableOfContents = tableOfContentsMock;
-    search = () => searchImpl();
-    stepSearch = async () => {
-      await searchImpl();
-      return {
+    search = vi.fn(() => Promise.resolve([]));
+    stepSearch = vi.fn(() =>
+      Promise.resolve({
         match: null,
         wrapped: false,
         chapterMatchIndex: -1,
         chapterMatchCount: 0,
         scannedChapters: 0,
         totalChapters: 0,
-      };
-    };
-    streamSearch = async () => {
-      await searchImpl();
-      return {
+      }),
+    );
+    streamSearch = vi.fn(() =>
+      Promise.resolve({
         results: [],
         scannedChapters: 0,
         totalChapters: 0,
         truncated: false,
         limit: 1000,
-      };
-    };
+      }),
+    );
     setSearchHighlight = vi.fn();
   }
 
@@ -129,7 +126,6 @@ const mocks = vi.hoisted(() => {
     displayServerLocationImpl,
     displayServerPercentageImpl,
     hasPendingUserNavigationImpl,
-    searchImpl,
     focusLinkReturnTargetImpl,
     getPreferencesMock,
     setPreferencesMock,
@@ -160,7 +156,6 @@ vi.mock('../database/database', async (importOriginal) => {
 });
 
 import Reader from './Reader.svelte';
-import { LocalizedUiError, setLocalePreference, translate } from '../i18n/index.svelte';
 
 if (typeof Element.prototype.animate !== 'function') {
   Element.prototype.animate = function animateStub() {
@@ -239,12 +234,11 @@ describe('Reader alert modals and focus containment', () => {
     });
   });
 
-  afterEach(async () => {
+  afterEach(() => {
     if (mounted) {
       unmount(mounted);
       mounted = null;
     }
-    await setLocalePreference('system');
     vi.useRealTimers();
   });
 
@@ -700,10 +694,10 @@ describe('Reader alert modals and focus containment', () => {
     expect(onBack).not.toHaveBeenCalled();
 
     // Retry fails again -> updates error text and restores focus to Retry download
-    rejectRetry(new LocalizedUiError('library.msg.bookUnavailableFromKavita'));
+    rejectRetry(new Error('Kavita offline during retry.'));
     await settle();
 
-    expect(dialog!.textContent).toContain('This book is not available from Kavita right now.');
+    expect(dialog!.textContent).toContain('Kavita offline during retry.');
     expect(buttons[0]!.disabled).toBe(false);
     expect(document.activeElement).toBe(buttons[0]);
 
@@ -742,8 +736,7 @@ describe('Reader alert modals and focus containment', () => {
       Promise.resolve({
         xpath: '/body/DocFragment[3]/body/p[1]',
         percentage: 0.75,
-        accept: () =>
-          Promise.reject(new LocalizedUiError('library.msg.savedPositionChangedResync')),
+        accept: () => Promise.reject(new Error('Sync position could not load.')),
       }),
     );
 
@@ -795,11 +788,17 @@ describe('Reader alert modals and focus containment', () => {
       'This saved location is no longer available in the current EPUB.',
     );
 
-    // .reader-overlay and #reader-bookmarks stay mounted behind the z-40 alertdialog and become inert
+    // .reader-overlay and #reader-bookmarks (DialogShell reader-sheet) stay mounted behind the z-40 alertdialog and become inert
     const overlay = target.querySelector('.reader-overlay');
+    const bookmarksDialog = target.querySelector<HTMLElement>('#reader-bookmarks');
     expect(overlay).not.toBeNull();
     expect(isMarkedInert(overlay)).toBe(true);
-    expect(target.querySelector('#reader-bookmarks')).not.toBeNull();
+    expect(bookmarksDialog).not.toBeNull();
+    expect(overlay!.contains(bookmarksDialog)).toBe(true);
+    expect(bookmarksDialog!.classList.contains('dialog-card-reader-sheet')).toBe(true);
+    expect(bookmarksDialog!.querySelector(':scope > .dialog-header')).not.toBeNull();
+    expect(bookmarksDialog!.querySelector(':scope > .dialog-body')).not.toBeNull();
+    expect(bookmarksDialog!.closest('[inert]') ?? (overlay as HTMLElement).inert).toBeTruthy();
 
     const dismissBtn = Array.from(errorDialog!.querySelectorAll<HTMLButtonElement>('button')).find(
       (btn) => btn.textContent?.trim() === 'Dismiss',
@@ -960,9 +959,7 @@ describe('Reader alert modals and focus containment', () => {
 
     expect(target.querySelector('.reader-overlay')).toBeNull();
     const syncErrorDialog = target.querySelector<HTMLElement>('[role="alertdialog"]');
-    expect(syncErrorDialog?.textContent).toContain(
-      'The saved reading position changed. Sync again to retry.',
-    );
+    expect(syncErrorDialog?.textContent).toContain('Sync position could not load.');
 
     syncErrorDialog!.dispatchEvent(
       new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }),
@@ -972,131 +969,6 @@ describe('Reader alert modals and focus containment', () => {
     expect(target.querySelector('[role="alertdialog"]')).toBeNull();
     expect(target.querySelector('.reader-overlay')).toBeNull();
     expect(document.activeElement).toBe(target.querySelector('.reader-top-reveal'));
-  });
-
-  it('masks unrecognized internal Error messages with localized reader fallbacks and updates live on locale change', async () => {
-    mocks.openImpl.mockRejectedValueOnce(new Error('Internal zip parser stack trace'));
-    const onRetryDownload = vi.fn(() => Promise.reject(new Error('Raw filesystem exception')));
-
-    mounted = mount(Reader, {
-      target,
-      props: {
-        bookUrl: 'blob:corrupt-book',
-        bookId: 'book-i18n-fallback',
-        title: 'Fallback Book',
-        onBack: vi.fn(),
-        onRelocated: vi.fn(),
-        onRetryDownload,
-      },
-    });
-    await settle();
-
-    const startupDialog = target.querySelector<HTMLElement>('[role="alertdialog"]');
-    expect(startupDialog?.textContent).toContain(translate('en', 'reader.error.epubOpenFailed'));
-    expect(startupDialog?.textContent).not.toContain('Internal zip parser stack trace');
-
-    // Switch locale live while startup error dialog is open
-    await setLocalePreference('es');
-    flushSync();
-    expect(startupDialog?.textContent).toContain(translate('es', 'reader.error.epubOpenFailed'));
-
-    // Retry fails with unrecognized internal Error -> renders localized epubRetryFailed in Spanish
-    const retryBtn = startupDialog!.querySelector<HTMLButtonElement>('button')!;
-    retryBtn.click();
-    await settle();
-    expect(startupDialog?.textContent).toContain(translate('es', 'reader.error.epubRetryFailed'));
-    expect(startupDialog?.textContent).not.toContain('Raw filesystem exception');
-
-    unmount(mounted);
-    mounted = null;
-    target.innerHTML = '';
-    await setLocalePreference('en');
-
-    // Mount healthy reader and verify turn, search, and manual sync mask raw internal Error.message
-    mocks.searchImpl.mockRejectedValueOnce(new Error('Reader is not open.'));
-    mocks.nextImpl.mockRejectedValueOnce(new Error('Reader is not open.'));
-    const onSyncLatest = vi.fn(() => Promise.reject(new Error('Unexpected runtime rejection')));
-
-    mounted = mount(Reader, {
-      target,
-      props: {
-        bookUrl: 'blob:healthy-book',
-        bookId: 'book-runtime-fallback',
-        title: 'Healthy Book',
-        onBack: vi.fn(),
-        onRelocated: vi.fn(),
-        onSyncLatest,
-      },
-    });
-    await settle();
-
-    // Page turn failure with raw Error -> localized pageDisplayFailed, reactive to locale change
-    target.querySelector<HTMLButtonElement>('[aria-label="Next page"]')!.click();
-    await settle();
-    const turnErrorDialog = target.querySelector<HTMLElement>('[role="alertdialog"]');
-    expect(turnErrorDialog?.textContent).toContain(
-      translate('en', 'reader.error.pageDisplayFailed'),
-    );
-    expect(turnErrorDialog?.textContent).not.toContain('Reader is not open.');
-
-    await setLocalePreference('ja');
-    flushSync();
-    expect(turnErrorDialog?.textContent).toContain(
-      translate('ja', 'reader.error.pageDisplayFailed'),
-    );
-
-    // Dismiss turn error
-    const dismissBtn = turnErrorDialog!.querySelector<HTMLButtonElement>('button')!;
-    dismissBtn.click();
-    await settle();
-
-    await setLocalePreference('en');
-    flushSync();
-
-    // Reveal controls and test search failure fallback + live locale switch
-    target
-      .querySelector<HTMLButtonElement>('.reader-top-reveal[aria-label="Show reading controls"]')!
-      .click();
-    await settle();
-    target.querySelector<HTMLButtonElement>('[aria-controls="reader-search"]')!.click();
-    await settle();
-
-    const searchInput = target.querySelector<HTMLInputElement>('#reader-search-query')!;
-    searchInput.value = 'chapter';
-    searchInput.dispatchEvent(new Event('input', { bubbles: true }));
-    flushSync();
-    searchInput
-      .closest('form')!
-      .dispatchEvent(new SubmitEvent('submit', { bubbles: true, cancelable: true }));
-    await settle();
-
-    const searchAlert = target.querySelector<HTMLElement>('#reader-search [role="alert"]');
-    expect(searchAlert?.textContent).toContain(translate('en', 'reader.search.failed'));
-    expect(searchAlert?.textContent).not.toContain('Reader is not open.');
-
-    await setLocalePreference('de');
-    flushSync();
-    expect(searchAlert?.textContent).toContain(translate('de', 'reader.search.failed'));
-
-    // Close search and trigger manual sync failure with raw Error
-    await setLocalePreference('en');
-    flushSync();
-    target
-      .querySelector<HTMLButtonElement>(
-        `[aria-label="${translate('en', 'reader.search.closeAriaLabel')}"]`,
-      )!
-      .click();
-    await settle();
-
-    target.querySelector<HTMLButtonElement>('[aria-label="Sync latest reading position"]')!.click();
-    await settle();
-
-    expect(target.textContent).toContain(translate('en', 'reader.sync.failed'));
-    expect(target.textContent).not.toContain('Unexpected runtime rejection');
-
-    await setLocalePreference('fr');
-    flushSync();
-    expect(target.textContent).toContain(translate('fr', 'reader.sync.failed'));
   });
 
   it('closes the full-screen illustration viewer on Escape and Android Back, revokes blob URLs, restores focus, and keeps CFI unchanged', async () => {
@@ -1287,8 +1159,7 @@ describe('Reader alert modals and focus containment', () => {
 
     let errorDialog = target.querySelector<HTMLElement>('[role="alertdialog"][aria-modal="true"]');
     expect(errorDialog).not.toBeNull();
-    expect(errorDialog!.textContent).toContain(translate('en', 'reader.error.pageDisplayFailed'));
-    expect(errorDialog!.textContent).not.toContain('Chapter 1 missing from archive.');
+    expect(errorDialog!.textContent).toContain('Chapter 1 missing from archive.');
     expect(target.querySelector('#reader-contents')).not.toBeNull();
     expect(isMarkedInert(target.querySelector('.reader-overlay'))).toBe(true);
 
@@ -1371,8 +1242,7 @@ describe('Reader alert modals and focus containment', () => {
 
     errorDialog = target.querySelector<HTMLElement>('[role="alertdialog"][aria-modal="true"]');
     expect(errorDialog).not.toBeNull();
-    expect(errorDialog!.textContent).toContain(translate('en', 'reader.error.pageDisplayFailed'));
-    expect(errorDialog!.textContent).not.toContain('Virtualized section failed to render.');
+    expect(errorDialog!.textContent).toContain('Virtualized section failed to render.');
     expect(target.querySelector('#reader-contents')).not.toBeNull();
 
     Array.from(errorDialog!.querySelectorAll<HTMLButtonElement>('button'))

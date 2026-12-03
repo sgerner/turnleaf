@@ -325,7 +325,6 @@ describe('i18n pre-login selectors, UI error boundaries, and formatters', () => 
     });
     getBookSeriesMock.mockResolvedValue([]);
     clearDownloadedBooksMock.mockResolvedValue(undefined);
-    downloadEpubMock.mockReset();
     downloadEpubMock.mockResolvedValue({ relativePath: 'books/new.epub', size: 1024 });
     flushProgressMock.mockResolvedValue(undefined);
     openSessionMock.mockResolvedValue(undefined);
@@ -348,7 +347,16 @@ describe('i18n pre-login selectors, UI error boundaries, and formatters', () => 
   });
 
   it('switches pre-login language in Onboarding across fallback OS tags, updates <html lang>, persists to SQLite, and derives displayName until edited', async () => {
-    for (const fallbackLanguages of [['zh-TW'], ['zh-Hant-HK'], ['ko-KR'], []]) {
+    for (const traditionalChinese of [['zh-TW'], ['zh-HK'], ['zh-Hant'], ['zh-Hant-HK']]) {
+      Object.defineProperty(navigator, 'languages', {
+        value: traditionalChinese,
+        configurable: true,
+      });
+      await setLocalePreference('system');
+      expect(document.documentElement.lang).toBe('zh-Hans');
+    }
+
+    for (const fallbackLanguages of [['ko-KR'], []]) {
       Object.defineProperty(navigator, 'languages', {
         value: fallbackLanguages,
         configurable: true,
@@ -390,7 +398,7 @@ describe('i18n pre-login selectors, UI error boundaries, and formatters', () => 
     expect(displayNameInput.value).toBe('My Custom Shelf');
   });
 
-  it('re-translates App startup errors via the startup language selector and only writes SQLite when open', async () => {
+  it('re-translates startup and offline credential errors and only writes preferences when SQLite is open', async () => {
     // Case 1: Database open failed (server === null -> SQLite unavailable)
     getServerMock.mockRejectedValueOnce(new Error('sqlite corrupt'));
     mounted = mount(App, { target });
@@ -421,15 +429,19 @@ describe('i18n pre-login selectors, UI error boundaries, and formatters', () => 
     flushSync();
 
     await vi.waitFor(() => {
-      expect(target.querySelector('#startup-language')).not.toBeNull();
+      expect(target.querySelector('[data-credential-alert]')).not.toBeNull();
     });
 
-    const credentialStartupSelect = target.querySelector<HTMLSelectElement>('#startup-language')!;
+    target.querySelector<HTMLButtonElement>('[aria-label="Open settings"]')!.click();
+    await tick();
+    const credentialStartupSelect = target.querySelector<HTMLSelectElement>(
+      '#library-settings-language',
+    )!;
     await selectLanguage(credentialStartupSelect, 'fr');
     await vi.waitFor(() => {
       expect(setPreferenceMock).toHaveBeenCalledWith(LOCALE_PREFERENCE_KEY, 'fr');
     });
-    expect(target.querySelector('[role="alert"]')?.textContent).toContain(
+    expect(target.querySelector('[data-credential-alert]')?.textContent).toContain(
       translate('fr', 'app.error.credentialReadFailed'),
     );
   });
@@ -544,6 +556,20 @@ describe('i18n pre-login selectors, UI error boundaries, and formatters', () => 
       fileSize: null,
     };
     getBooksMock.mockResolvedValue([sampleBook, remoteBook]);
+    getPreferencesMock.mockResolvedValue(
+      new Map([
+        [
+          'serverIdentityBinding',
+          JSON.stringify({
+            serverId: 'server-1',
+            accountKey: '1:reader',
+            libraryFingerprint: '1:2:books',
+            libraries: [{ id: 1, name: 'Books', type: 2 }],
+            verifiedAt: '2026-01-01T00:00:00.000Z',
+          }),
+        ],
+      ]),
+    );
     getSyncStatusMock.mockResolvedValue({
       pendingCount: 1,
       failedCount: 1,
@@ -665,12 +691,9 @@ describe('i18n pre-login selectors, UI error boundaries, and formatters', () => 
           btn.textContent?.includes(translate(locale, 'bookActions.downloadAndOpen')),
         );
         expect(downloadBtn).toBeDefined();
-        expect(downloadBtn!.disabled).toBe(false);
         downloadBtn!.click();
-        flushSync();
 
         await vi.waitFor(() => {
-          expect(target.querySelector('[data-banner="active-download"]')).toBeNull();
           const alertText = target.querySelector('[role="alert"]')?.textContent ?? '';
           expect(alertText).toContain(
             translate(
@@ -1099,12 +1122,9 @@ describe('i18n pre-login selectors, UI error boundaries, and formatters', () => 
           const downloadBtn = dialogButtons.find((btn) =>
             btn.textContent?.includes(translate(locale, 'bookActions.downloadAndOpen')),
           )!;
-          expect(downloadBtn.disabled).toBe(false);
           downloadBtn.click();
-          flushSync();
 
           await vi.waitFor(() => {
-            expect(target.querySelector('[data-banner="active-download"]')).toBeNull();
             const alertText = target.querySelector('[role="alert"]')?.textContent ?? '';
             expect(alertText, `Library download ${redirectCase.name} in ${locale}`).toContain(
               translate(locale, redirectCase.key),

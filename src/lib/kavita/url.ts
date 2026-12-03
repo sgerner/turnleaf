@@ -1,24 +1,4 @@
-import { isMessageKey, translate, type MessageDescriptor } from '../i18n/index.svelte';
-
-export class ServerUrlError extends Error {
-  readonly descriptor?: MessageDescriptor | undefined;
-
-  constructor(messageOrDescriptor: string | MessageDescriptor) {
-    const resolvedDescriptor =
-      typeof messageOrDescriptor === 'object'
-        ? messageOrDescriptor
-        : isMessageKey(messageOrDescriptor)
-          ? { key: messageOrDescriptor }
-          : undefined;
-    super(
-      resolvedDescriptor
-        ? translate('en', resolvedDescriptor.key, resolvedDescriptor.params)
-        : (messageOrDescriptor as string),
-    );
-    this.name = 'ServerUrlError';
-    this.descriptor = resolvedDescriptor;
-  }
-}
+export class ServerUrlError extends Error {}
 
 export interface NormalizedServerUrl {
   baseUrl: string;
@@ -33,23 +13,23 @@ const KAVITA_UI_SUFFIX =
 
 export function normalizeServerUrl(input: string): NormalizedServerUrl {
   const value = input.trim();
-  if (!value) throw new ServerUrlError('url.error.empty');
+  if (!value) throw new ServerUrlError('Enter your Kavita server address.');
 
   let url: URL;
   try {
     url = new URL(value.includes('://') ? value : `https://${value}`);
   } catch {
-    throw new ServerUrlError('url.error.invalid');
+    throw new ServerUrlError('Enter a valid server address, such as https://books.example.com.');
   }
 
   if (!url.hostname) {
-    throw new ServerUrlError('url.error.invalid');
+    throw new ServerUrlError('Enter a valid server address, such as https://books.example.com.');
   }
   if (url.protocol !== 'https:' && url.protocol !== 'http:') {
-    throw new ServerUrlError('url.error.protocol');
+    throw new ServerUrlError('The server address must use HTTPS or HTTP.');
   }
   if (url.username || url.password || url.search) {
-    throw new ServerUrlError('url.error.unsafeParts');
+    throw new ServerUrlError('Remove credentials and query parameters from the address.');
   }
 
   url.hash = '';
@@ -64,7 +44,9 @@ export function normalizeServerUrl(input: string): NormalizedServerUrl {
         const decoded = decodeURIComponent(opdsMatch[2]).trim();
         if (decoded) extractedApiKey = decoded;
       } catch {
-        throw new ServerUrlError('url.error.invalid');
+        throw new ServerUrlError(
+          'Enter a valid server address, such as https://books.example.com.',
+        );
       }
     }
   } else {

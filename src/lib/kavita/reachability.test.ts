@@ -140,19 +140,19 @@ describe('active transport detection and reachability transitions', () => {
 
     const authFailed = applyKavitaFailure(
       active,
-      new KavitaError('kavita.error.authRejected', 'authentication', 401),
+      new KavitaError('Kavita rejected this auth key.', 'authentication', 401),
     );
     expect(authFailed.kavitaUnreachable).toBe(false);
 
     const serverFailed = applyKavitaFailure(
       active,
-      new KavitaError({ key: 'kavita.error.httpStatus', params: { status: 500 } }, 'server', 500),
+      new KavitaError('Kavita returned an error (500).', 'server', 500),
     );
     expect(serverFailed.kavitaUnreachable).toBe(false);
 
     const invalidPayload = applyKavitaFailure(
       active,
-      new KavitaError('kavita.error.invalidProgressResponse', 'invalid-response'),
+      new KavitaError('Kavita response could not be read.', 'invalid-response'),
     );
     expect(invalidPayload.kavitaUnreachable).toBe(false);
 
@@ -161,7 +161,7 @@ describe('active transport detection and reachability transitions', () => {
 
     const networkFailed = applyKavitaFailure(
       active,
-      new KavitaError('kavita.error.unreachable', 'network'),
+      new KavitaError('Kavita could not be reached.', 'network'),
     );
     expect(networkFailed.kavitaUnreachable).toBe(true);
     expect(canAttemptKavitaRequest(networkFailed, { manual: false })).toBe(false);
@@ -176,17 +176,15 @@ describe('active transport detection and reachability transitions', () => {
     expect(isKavitaNetworkFailure(new EpubTransferError(undefined, true))).toBe(true);
     expect(isKavitaNetworkFailure(new EpubTransferError(undefined, true, true))).toBe(false);
     expect(
-      isKavitaNetworkFailure(
-        new KavitaError('kavita.error.noNetworkConnection', 'network', undefined, true),
-      ),
+      isKavitaNetworkFailure(new KavitaError('No network connection.', 'network', undefined, true)),
     ).toBe(false);
     expect(isKavitaNetworkFailure({ code: 'OS-PLUG-FLTR-0008' })).toBe(true);
     expect(
       isKavitaNetworkFailure(
         new AggregateError(
           [
-            new KavitaError('kavita.error.authRejected', 'authentication', 401),
-            new KavitaError('kavita.error.unreachable', 'network'),
+            new KavitaError('Auth error', 'authentication', 401),
+            new KavitaError('Network down', 'network'),
           ],
           'Sync failed',
         ),
@@ -195,17 +193,14 @@ describe('active transport detection and reachability transitions', () => {
     expect(
       isKavitaNetworkFailure(
         new AggregateError(
-          [new KavitaError('kavita.error.noNetworkConnection', 'network', undefined, true)],
+          [new KavitaError('No network connection.', 'network', undefined, true)],
           'Sync skipped',
         ),
       ),
     ).toBe(false);
     expect(
       isKavitaNetworkFailure(
-        new AggregateError(
-          [new KavitaError('kavita.error.authRejected', 'authentication', 401)],
-          'Sync failed',
-        ),
+        new AggregateError([new KavitaError('Auth error', 'authentication', 401)], 'Sync failed'),
       ),
     ).toBe(false);
   });
@@ -233,7 +228,7 @@ describe('active transport detection and reachability transitions', () => {
 
     const unreachableOnCellular = applyKavitaFailure(
       cellular,
-      new KavitaError('kavita.error.unreachable', 'network'),
+      new KavitaError('Kavita could not be reached.', 'network'),
     );
     expect(unreachableOnCellular.kavitaUnreachable).toBe(true);
 
@@ -262,7 +257,7 @@ describe('active transport detection and reachability transitions', () => {
 
     const unreachableOnPortalWifi = applyKavitaFailure(
       switchedToLanWifi.state,
-      new KavitaError('kavita.error.unreachable', 'network'),
+      new KavitaError('Kavita could not be reached.', 'network'),
     );
     const portalValidated = applyNetworkStatusChange(
       unreachableOnPortalWifi,

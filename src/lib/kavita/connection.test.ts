@@ -1,7 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ServerConfig } from '../database/database';
 import { clearDiagnostics, exportDiagnostics } from '../diagnostics/log';
-import type * as ClientModule from './client';
 import { KavitaError } from './client';
 import {
   classifyConnectionError,
@@ -51,10 +50,18 @@ vi.mock('../native/credentials', () => ({
   removeApiKey: mocks.removeApiKey,
 }));
 
-vi.mock('./client', async (importOriginal) => {
-  const actual = await importOriginal<typeof ClientModule>();
+vi.mock('./client', () => {
+  class MockKavitaError extends Error {
+    constructor(
+      message: string,
+      readonly kind: 'network' | 'authentication' | 'server' | 'invalid-response',
+      readonly status?: number,
+    ) {
+      super(message);
+    }
+  }
   return {
-    KavitaError: actual.KavitaError,
+    KavitaError: MockKavitaError,
     KavitaClient: class {
       constructor(
         readonly baseUrl: string,
@@ -92,7 +99,7 @@ describe('connection helpers', () => {
 
   it('marks 404 route errors as address errors with route guidance', async () => {
     mocks.testConnection.mockRejectedValueOnce(
-      new KavitaError({ key: 'kavita.error.httpStatus', params: { status: 404 } }, 'server', 404),
+      new KavitaError('Kavita returned an error (404).', 'server', 404),
     );
 
     let caught: unknown;
@@ -109,13 +116,13 @@ describe('connection helpers', () => {
   });
 
   it('classifies URL and authentication errors to their respective fields', () => {
-    expect(classifyConnectionError(new ServerUrlError('url.error.invalid'), 'Fallback')).toEqual({
-      message: 'Enter a valid server address, such as https://books.example.com.',
+    expect(classifyConnectionError(new ServerUrlError('Bad URL'), 'Fallback')).toEqual({
+      message: 'Bad URL',
       invalidField: 'address',
     });
     expect(
       classifyConnectionError(
-        new KavitaError('kavita.error.authRejected', 'authentication', 401),
+        new KavitaError('Kavita rejected this auth key.', 'authentication', 401),
         'Fallback',
       ),
     ).toEqual({
@@ -151,11 +158,7 @@ describe('connection helpers', () => {
     expect(mocks.saveApiKey).toHaveBeenCalledWith(rotation.server.credentialRef, 'active-key');
     expect(mocks.saveServer).toHaveBeenCalledWith(rotation.server, {
       staleCredentialRefs: [existingServer.credentialRef],
-      replaceServerId: existingServer.id,
-      pendingCleanupJournal: JSON.stringify({
-        credentialRefs: [],
-        rotatedNamespaces: [{ serverId: existingServer.id, trackedPaths: [] }],
-      }),
+      pendingCleanupJournal: null,
     });
     expect(mocks.removeApiKey).toHaveBeenCalledWith(existingServer.credentialRef);
   });
@@ -308,11 +311,7 @@ describe('connection helpers', () => {
     expect(committedServer.baseUrl).toBe('https://books.example.com/kavita');
     expect(committedOptions).toEqual({
       staleCredentialRefs: ['server_older_api_key', existingServer.credentialRef],
-      replaceServerId: existingServer.id,
-      pendingCleanupJournal: JSON.stringify({
-        credentialRefs: [],
-        rotatedNamespaces: [{ serverId: existingServer.id, trackedPaths: [] }],
-      }),
+      pendingCleanupJournal: null,
     });
     expect(mocks.setPreference).toHaveBeenCalledExactlyOnceWith(
       PENDING_CLEANUP_JOURNAL_PREFERENCE_KEY,
@@ -325,21 +324,17 @@ describe('connection helpers', () => {
     expect(mocks.setPreference).toHaveBeenCalledWith(STALE_CREDENTIAL_REFS_PREFERENCE_KEY, '[]');
   });
 
-  it('rotates server id on cross-origin updates and preserves server id on same-origin subpath updates unless forced', async () => {
+  it('preserves server id across cross-origin and same-origin updates unless rotateIdentity is true', async () => {
     const crossOrigin = await rotateServerConnection(
       existingServer,
       'https://books.example.com/kavita',
       'new-key',
       '0.8.5',
     );
-    expect(crossOrigin.server.id).not.toBe(existingServer.id);
+    expect(crossOrigin.server.id).toBe(existingServer.id);
     expect(mocks.saveServer).toHaveBeenLastCalledWith(crossOrigin.server, {
       staleCredentialRefs: [existingServer.credentialRef],
-      replaceServerId: existingServer.id,
-      pendingCleanupJournal: JSON.stringify({
-        credentialRefs: [],
-        rotatedNamespaces: [{ serverId: existingServer.id, trackedPaths: [] }],
-      }),
+      pendingCleanupJournal: null,
     });
 
     const sameOrigin = await rotateServerConnection(
@@ -439,6 +434,16 @@ describe('connection helpers', () => {
     expect(doesCatalogMatchSavedServer([savedBook, secondBook], [savedBook])).toBe(false);
     expect(doesCatalogMatchSavedServer([savedBook], [savedBook, secondBook])).toBe(false);
     expect(
+      doesCatalogMatchSavedServer([savedBook, secondBook], [savedBook], {
+        verifiedSameAccount: true,
+      }),
+    ).toBe(true);
+    expect(
+      doesCatalogMatchSavedServer([savedBook], [savedBook, secondBook], {
+        verifiedSameAccount: true,
+      }),
+    ).toBe(true);
+    expect(
       doesCatalogMatchSavedServer([savedBook], [{ ...savedBook, seriesId: 99, chapterId: 990 }]),
     ).toBe(false);
     expect(doesCatalogMatchSavedServer([savedBook], [])).toBe(false);
@@ -487,10 +492,12 @@ describe('connection helpers', () => {
       previousPendingGate: null,
       nextAccountIdentity: { userId: 2, username: 'bob', oidcId: null },
     });
+    expect(differentAccountDecision.confirmation).toBe('reset');
+    expect(differentAccountDecision.reason).toBe('different-account');
     expect(differentAccountDecision.rotateIdentity).toBe(true);
     expect(differentAccountDecision.requiresCatalogGate).toBe(false);
 
-    // 2. Same-address key replacement for the SAME account with local state persists a durable catalog gate
+    // 2. Same-origin key replacement can preserve a bound account. Across origins, account IDs can coincide.
     const sameAddressSameAccount = evaluateServerContinuity({
       savedServerId: 'primary',
       previousBaseUrl: 'https://books.example.com',
@@ -505,15 +512,37 @@ describe('connection helpers', () => {
       previousPendingGate: null,
       nextAccountIdentity: { userId: 1, username: 'alice', oidcId: null },
     });
+    expect(sameAddressSameAccount.confirmation).toBeNull();
+    expect(sameAddressSameAccount.reason).toBe('verified');
     expect(sameAddressSameAccount.rotateIdentity).toBe(false);
-    expect(sameAddressSameAccount.requiresCatalogGate).toBe(true);
-    const gateOptions = sameAddressSameAccount.buildSaveOptions('primary');
+    expect(sameAddressSameAccount.requiresCatalogGate).toBe(false);
+    const verifiedOptions = sameAddressSameAccount.buildSaveOptions('primary');
+    expect(verifiedOptions.pendingIdentityGate).toBeNull();
     expect(
-      parsePendingServerIdentityGate(gateOptions.pendingIdentityGate ?? undefined, 'primary'),
+      parseServerIdentityBinding(verifiedOptions.serverIdentityBinding ?? undefined, 'primary'),
     ).toMatchObject({
       serverId: 'primary',
-      expectedAccountKey: '1:alice',
+      accountKey: '1:alice',
     });
+
+    const crossOriginSameAccount = evaluateServerContinuity({
+      savedServerId: 'primary',
+      previousBaseUrl: 'http://192.168.1.50:5000',
+      nextBaseUrl: 'https://books.tailnet.ts.net',
+      keyChanged: true,
+      localStateReadFailed: false,
+      existingBooks: [{ libraryId: 1, downloadPath: 'books/primary-1-10.epub' }],
+      pendingSyncCount: 2,
+      hasLocalDownloads: true,
+      bookLibraries: libraries,
+      previousBinding: verifiedBinding,
+      previousPendingGate: null,
+      nextAccountIdentity: { userId: 1, username: 'alice', oidcId: null },
+    });
+    expect(crossOriginSameAccount.confirmation).toBe('keep-or-reset');
+    expect(crossOriginSameAccount.reason).toBe('unverified-account');
+    expect(crossOriginSameAccount.rotateIdentity).toBe(false);
+    expect(crossOriginSameAccount.requiresCatalogGate).toBe(true);
 
     // 3. Failed local read keeps old namespace durably gated and retryable without rotating or destroying data
     const failedLocalRead = evaluateServerContinuity({
@@ -546,10 +575,12 @@ describe('connection helpers', () => {
       previousPendingGate: null,
       nextAccountIdentity: null,
     });
+    expect(unprovableEndpointAccount.confirmation).toBe('keep-or-reset');
+    expect(unprovableEndpointAccount.reason).toBe('unverified-account');
     expect(unprovableEndpointAccount.rotateIdentity).toBe(false);
     expect(unprovableEndpointAccount.requiresCatalogGate).toBe(true);
 
-    // 5. Confirmed different account on same-origin reconnect rotates and purges old namespace
+    // 5. Confirmed different account on same-origin reconnect requires reset confirmation before rotating
     const confirmedDifferentAccount = evaluateServerContinuity({
       savedServerId: 'primary',
       previousBaseUrl: 'https://books.example.com',
@@ -563,9 +594,10 @@ describe('connection helpers', () => {
       previousPendingGate: null,
       nextAccountIdentity: { userId: 2, username: 'bob', oidcId: null },
     });
+    expect(confirmedDifferentAccount.confirmation).toBe('reset');
     expect(confirmedDifferentAccount.rotateIdentity).toBe(true);
 
-    // 6. Unbound legacy namespace with existing books/progress stays durably gated (unbound-legacy) and does not overwrite binding
+    // 6. Unbound legacy namespace with existing books/progress offers keep-or-reset choice
     const unboundLegacy = evaluateServerContinuity({
       savedServerId: 'primary',
       previousBaseUrl: 'https://books.example.com',
@@ -580,8 +612,18 @@ describe('connection helpers', () => {
       previousPendingGate: null,
       nextAccountIdentity: { userId: 1, username: 'alice', oidcId: null },
     });
+    expect(unboundLegacy.confirmation).toBe('keep-or-reset');
+    expect(unboundLegacy.reason).toBe('unbound-legacy');
     expect(unboundLegacy.rotateIdentity).toBe(false);
     expect(unboundLegacy.requiresCatalogGate).toBe(true);
+    const keepLegacy = unboundLegacy.buildKeepSaveOptions('primary');
+    expect(keepLegacy.pendingIdentityGate).toBeNull();
+    expect(
+      parseServerIdentityBinding(keepLegacy.serverIdentityBinding ?? undefined, 'primary'),
+    ).toMatchObject({
+      serverId: 'primary',
+      accountKey: '1:alice',
+    });
     const unboundSave = unboundLegacy.buildSaveOptions('primary');
     expect(unboundSave.serverIdentityBinding).toBeUndefined();
     expect(
@@ -747,7 +789,10 @@ describe('connection helpers', () => {
       '0.8.5',
       undefined,
       [],
-      { trackedPaths: ['books/primary-1-10.epub', 'books/foreign-2-99.epub'] },
+      {
+        rotateIdentity: true,
+        trackedPaths: ['books/primary-1-10.epub', 'books/foreign-2-99.epub'],
+      },
     );
     await pausedAtSaveServer;
     const newRef = mocks.saveApiKey.mock.calls[0]?.[0] as string;
