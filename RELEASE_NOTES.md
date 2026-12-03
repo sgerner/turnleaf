@@ -3,6 +3,12 @@
 ## Unreleased
 
 - Centralize Kavita credential state, gate 401/403 requests, and stop queued syncs on disconnect.
+- fix: remove saved reader preferences with deleted servers
+- fix: validate cover image formats and truncate overwritten note exports
+- fix(sync): keep saved progress until a remote XPath target is restored
+- feat: add searchable, bounded author and series filters
+- fix: stream Android transfers into private storage and export notes through the system picker
+- fix: settle canceled Kavita reads during native requests and transport checks
 - feat: follow Android per-app languages and preserve scripts in library search
 - fix: verify SQLite locks and handle closure during cold reset
 - feat: continue EPUB search results in bounded batches
