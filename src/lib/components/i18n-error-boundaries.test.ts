@@ -167,6 +167,7 @@ vi.mock('../downloads/native-download', async (importOriginal) => {
 });
 
 vi.mock('../sync/sync', () => ({
+  cancelProgressFlush: vi.fn(),
   flushProgress: flushProgressMock,
 }));
 

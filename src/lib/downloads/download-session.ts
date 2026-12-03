@@ -24,6 +24,7 @@ export function beginEpubDownloadSession(options: {
   beforeTransfer?: ((signal?: AbortSignal) => Promise<boolean> | boolean) | undefined;
   signal?: AbortSignal | undefined;
   onCommit?: () => void;
+  archiveTarget?: EpubDownloadOptions['archiveTarget'];
 }): EpubDownloadSession {
   const runId = `${Date.now().toString(36)}-${++sessionSequence}`;
   const temporaryPath = `books/${options.bookId}.${runId}.epub.partial`;
@@ -58,6 +59,7 @@ export function beginEpubDownloadSession(options: {
 
   const downloadOptions: EpubDownloadOptions = {
     runId,
+    archiveTarget: options.archiveTarget,
     onIrreversibleCommit: () => {
       committed = true;
       detachAbortRace?.();

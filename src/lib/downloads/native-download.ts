@@ -19,8 +19,18 @@ import {
   nativeHeader,
 } from '../kavita/redirects';
 import { AppPrivateTransfer } from '../native/private-transfer';
-import { EpubValidationError, validateEpubArchive } from './epub-validation';
-import { assertSafeBookFileId, isServerBookDownloadPath, isServerBookFileName } from './book-paths';
+import {
+  EpubValidationError,
+  prepareDownloadedEpub,
+  validateEpubArchive,
+  type EpubArchiveTarget,
+} from './epub-validation';
+import {
+  assertSafeBookFileId,
+  bookFileId,
+  isServerBookDownloadPath,
+  isServerBookFileName,
+} from './book-paths';
 
 export { isServerBookDownloadPath, isServerBookFileName };
 
@@ -31,6 +41,8 @@ function isAndroidNative(): boolean {
 const BOOK_DIRECTORY = 'books';
 const PARTIAL_SUFFIX = '.partial';
 const COVER_HEADER_BYTES = 16;
+const EPUB_WRITE_CHUNK_BYTES = 3 * 1024 * 1024;
+const EPUB_TRANSFER_TIMEOUT_MS = 10_000;
 export const EPUB_DOWNLOAD_ENDPOINT = '/api/Download/chapter';
 const RETRYABLE_HTTP_STATUSES = new Set([408, 500, 502, 503, 504]);
 const AVIF_HEIF_BRANDS = new Set([
@@ -47,8 +59,6 @@ const AVIF_HEIF_BRANDS = new Set([
   'mif1',
   'msf1',
 ]);
-const inFlightDataDirectories = new Map<string, Promise<void>>();
-let dataDirectoryCreationQueue: Promise<void> = Promise.resolve();
 let interruptedDownloadCleanup: Promise<void> | undefined;
 let nextTransferSequence = 0;
 let nextDownloadRunSequence = 0;
@@ -181,6 +191,24 @@ function decodeNativeBytes(data: string | Blob): Uint8Array {
   return bytes;
 }
 
+async function writePreparedEpub(
+  path: string,
+  bytes: Uint8Array,
+  signal?: AbortSignal,
+): Promise<void> {
+  for (let offset = 0; offset < bytes.length; offset += EPUB_WRITE_CHUNK_BYTES) {
+    throwIfAborted(signal);
+    const chunk = bytes.subarray(offset, offset + EPUB_WRITE_CHUNK_BYTES);
+    let binary = '';
+    for (let start = 0; start < chunk.length; start += 8192) {
+      binary += String.fromCharCode(...chunk.subarray(start, start + 8192));
+    }
+    const data = btoa(binary);
+    if (offset === 0) await writeDataFile(path, data);
+    else await Filesystem.appendFile({ path, directory: Directory.Data, data });
+  }
+}
+
 async function readNativeRange(path: string, offset: number, length: number): Promise<Uint8Array> {
   const result = await readDataFile(path, offset, length);
   const bytes = decodeNativeBytes(result.data);
@@ -265,6 +293,7 @@ export interface DownloadedBookFile {
 }
 
 export interface EpubDownloadOptions {
+  archiveTarget?: EpubArchiveTarget | undefined;
   runId?: string | undefined;
   onIrreversibleCommit?: (() => void) | undefined;
 }
@@ -350,7 +379,7 @@ export interface LocalBookFile {
 }
 
 export function bookDownloadPath(bookId: string): string | null {
-  const fileId = bookId.replaceAll(':', '-');
+  const fileId = bookFileId(bookId);
   try {
     assertSafeBookId(fileId);
   } catch {
@@ -390,36 +419,61 @@ export async function listDownloadedEpubs(): Promise<LocalBookFile[] | null> {
   }
 }
 
-function enqueueDataDirectoryCreation(task: () => Promise<void>): Promise<void> {
-  const run = dataDirectoryCreationQueue.then(task);
-  dataDirectoryCreationQueue = run.catch(() => {});
-  return run;
+export interface DeleteDownloadedEpubsResult {
+  removedPaths: string[];
+  failedPaths: string[];
 }
 
-async function createDataDirectoryIfNeeded(path: string): Promise<void> {
+export async function deleteDownloadedEpubs(
+  trackedPaths: readonly string[],
+): Promise<DeleteDownloadedEpubsResult> {
+  const targets = new Set<string>();
+  const failedPaths = new Set<string>();
+  for (const path of trackedPaths) {
+    try {
+      assertSafeBookPath(path);
+      targets.add(path);
+    } catch {
+      failedPaths.add(path);
+    }
+  }
+
+  const paths = [...targets];
+  const removedPaths: string[] = [];
+  if (!Capacitor.isNativePlatform()) {
+    removedPaths.push(...paths);
+  } else {
+    let nextIndex = 0;
+    const worker = async () => {
+      while (nextIndex < paths.length) {
+        const path = paths[nextIndex++];
+        if (!path) continue;
+        try {
+          await deleteDataFile(path);
+          removedPaths.push(path);
+        } catch (error) {
+          if ((error as { code?: unknown } | null)?.code === 'OS-PLUG-FILE-0008') {
+            removedPaths.push(path);
+          } else {
+            failedPaths.add(path);
+          }
+        }
+      }
+    };
+    await Promise.all(Array.from({ length: Math.min(8, paths.length) }, () => worker()));
+  }
+
+  return { removedPaths, failedPaths: [...failedPaths] };
+}
+
+async function ensureDataDirectory(path: string): Promise<void> {
   const existing = await statDataPath(path).catch(() => null);
   if (existing?.type === 'directory') return;
   try {
-    await enqueueDataDirectoryCreation(() => mkdirDataDirectory(path));
+    await mkdirDataDirectory(path);
   } catch (error) {
-    if ((error as { code?: unknown } | null)?.code === 'OS-PLUG-FILE-0010') return;
-    const created = await statDataPath(path).catch(() => null);
-    if (created?.type === 'directory') return;
-    throw error;
+    if ((error as { code?: unknown } | null)?.code !== 'OS-PLUG-FILE-0010') throw error;
   }
-}
-
-function ensureDataDirectory(path: string): Promise<void> {
-  let pending = inFlightDataDirectories.get(path);
-  if (!pending) {
-    pending = createDataDirectoryIfNeeded(path).finally(() => {
-      if (inFlightDataDirectories.get(path) === pending) {
-        inFlightDataDirectories.delete(path);
-      }
-    });
-    inFlightDataDirectories.set(path, pending);
-  }
-  return pending;
 }
 
 async function stagePartialFile<T = void>(options: {
@@ -685,6 +739,8 @@ export async function downloadEpub(
                 path: temporaryUri,
                 apiKey,
                 progress: Boolean(listener),
+                connectTimeout: EPUB_TRANSFER_TIMEOUT_MS,
+                readTimeout: EPUB_TRANSFER_TIMEOUT_MS,
                 signal,
                 onHop: (url) => {
                   activeHopUrl = url;
@@ -712,18 +768,18 @@ export async function downloadEpub(
             }
             const readRange = (offset: number, length: number) =>
               readNativeRange(path, offset, length);
-            const repaired = await validateEpubArchive(stat.size, readRange, true);
+            const prepared = await prepareDownloadedEpub(
+              stat.size,
+              readRange,
+              options?.archiveTarget,
+            );
             throwIfAborted(signal);
-            if (repaired) {
-              let binary = '';
-              for (let offset = 0; offset < repaired.length; offset += 8192) {
-                binary += String.fromCharCode(...repaired.subarray(offset, offset + 8192));
-              }
-              await writeDataFile(path, btoa(binary));
+            if (prepared) {
+              await writePreparedEpub(path, prepared, signal);
               throwIfAborted(signal);
               const written = await statDataPath(path);
-              if (written.type !== 'file' || written.size !== repaired.length) {
-                throw new Error('The repaired EPUB could not be saved.');
+              if (written.type !== 'file' || written.size !== prepared.length) {
+                throw new Error('The extracted EPUB could not be saved.');
               }
               await validateEpubArchive(written.size, readRange);
             }
@@ -732,7 +788,7 @@ export async function downloadEpub(
               relativePath: finalPath,
               nativeUri,
               webViewUrl,
-              size: repaired?.length ?? stat.size,
+              size: prepared?.length ?? stat.size,
               transferredSize: stat.size,
             };
           },

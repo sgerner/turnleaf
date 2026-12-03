@@ -8,6 +8,7 @@ import {
   normalizeLibraries,
   normalizeSeriesDetail,
   normalizeSeriesPage,
+  sanitizeEpubFileName,
 } from './normalization';
 
 afterEach(() => {
@@ -189,27 +190,6 @@ describe('normalizeSeriesPage', () => {
       'number',
     );
     expectPayloadError(() => normalizeSeriesPage([series({ id: 1.5 })]), '$[0].id', 'number');
-  });
-
-  it('filters series against allowedLibraryIds without emitting diagnostics while still rejecting invalid libraryId types', () => {
-    clearDiagnostics();
-    const normalized = normalizeSeriesPage(
-      [
-        series({ id: 1, libraryId: 2 }),
-        series({ id: 2, libraryId: 9, name: { ignoredInDisallowedLibrary: true } }),
-        series({ id: 3, libraryId: '4' }),
-      ],
-      new Set([2, 4]),
-    );
-
-    expect(normalized.map((item) => item.id)).toEqual([1, 3]);
-    expect(getDiagnosticCount()).toBe(0);
-
-    expectPayloadError(
-      () => normalizeSeriesPage([series({ libraryId: 'bad-id' })], new Set([2])),
-      '$[0].libraryId',
-      'string',
-    );
   });
 });
 
@@ -629,6 +609,147 @@ describe('normalizeSeriesDetail', () => {
     );
   });
 
+  it('retains per-file page counts, strips server directories from filePath, and flags multi-file chapters', () => {
+    clearDiagnostics();
+    const posixSecretDir = '/var/lib/kavita/private-library/Rawlinson';
+    const windowsSecretDir = 'C:\\Users\\PrivateReader\\Kavita\\Books';
+    const normalized = normalizeSeriesDetail(
+      detail({
+        volumes: [
+          {
+            id: 188,
+            chapters: [
+              chapter({
+                id: 1406,
+                volumeId: 188,
+                pages: 9,
+                files: [
+                  {
+                    id: 2114,
+                    format: 3,
+                    bytes: 1955734,
+                    pages: 5,
+                    extension: '.epub',
+                    filePath: `${posixSecretDir}/pg16163-images-3.epub`,
+                  },
+                  {
+                    id: 2115,
+                    format: 3,
+                    bytes: 2169759,
+                    pages: '4',
+                    extension: '.epub',
+                    filePath: `${windowsSecretDir}\\Vol-3-Media.epub`,
+                  },
+                ],
+              }),
+              chapter({
+                id: 1407,
+                volumeId: 188,
+                pages: 310,
+                files: [
+                  {
+                    id: 2116,
+                    format: 3,
+                    bytes: 820000,
+                    pages: 10,
+                    extension: '.epub',
+                    filePath: '/srv/books/mixed/book-edition.epub',
+                  },
+                  {
+                    id: 2117,
+                    format: 4,
+                    bytes: 9500000,
+                    pages: 300,
+                    extension: '.pdf',
+                    filePath: '/srv/books/mixed/scan-edition.pdf',
+                  },
+                ],
+              }),
+            ],
+          },
+        ],
+      }),
+    );
+
+    const [multiEpub, mixedChapter] = normalized.volumes![0]!.chapters;
+    expect(multiEpub).toMatchObject({
+      id: 1406,
+      pages: 9,
+      hasMultipleFiles: true,
+      files: [
+        {
+          id: 2114,
+          bytes: 1955734,
+          pages: 5,
+          fileName: 'pg16163-images-3.epub',
+        },
+        {
+          id: 2115,
+          bytes: 2169759,
+          pages: 4,
+          fileName: 'Vol-3-Media.epub',
+        },
+      ],
+    });
+    expect(mixedChapter).toMatchObject({
+      id: 1407,
+      hasMultipleFiles: true,
+      files: [
+        {
+          id: 2116,
+          bytes: 820000,
+          pages: 10,
+          fileName: 'book-edition.epub',
+        },
+      ],
+    });
+    expect(mixedChapter!.files).toHaveLength(1);
+    const serialized = JSON.stringify(normalized);
+    expect(serialized).not.toContain('private-library');
+    expect(serialized).not.toContain('PrivateReader');
+    expect(serialized).not.toContain('/srv/books');
+  });
+
+  it('sanitizes edge-case filePath values and never leaks invalid filePath payloads into diagnostics', () => {
+    clearDiagnostics();
+    const secretPath = '/srv/secret-folder/do-not-log';
+    expect(sanitizeEpubFileName('D:portable-edition.epub')).toBe('portable-edition.epub');
+    expect(sanitizeEpubFileName('/srv/books/trailing-slash/')).toBeNull();
+    expect(sanitizeEpubFileName('/srv/books/..')).toBeNull();
+    expect(sanitizeEpubFileName('C:')).toBeNull();
+
+    const normalized = normalizeSeriesDetail(
+      detail({
+        chapters: [
+          chapter({
+            files: [
+              {
+                id: 30,
+                format: 3,
+                bytes: 1024,
+                pages: 'invalid-pages',
+                extension: '.epub',
+                filePath: { leaked: secretPath },
+              },
+            ],
+          }),
+        ],
+      }),
+    );
+
+    expect(normalized.chapters[0]!.files[0]).toEqual({
+      id: 30,
+      format: 3,
+      bytes: 1024,
+      extension: '.epub',
+    });
+    const diagnostics = exportDiagnostics({ appVersion: '0.1.0', platform: 'web' });
+    expect(diagnostics).toContain('path=$.chapters[0].files[0].pages');
+    expect(diagnostics).toContain('path=$.chapters[0].files[0].filePath');
+    expect(diagnostics).not.toContain('secret-folder');
+    expect(diagnostics).not.toContain('invalid-pages');
+  });
+
   it('preserves optional chapter lineage markers when valid and ignores malformed markers quietly', () => {
     const valid = normalizeSeriesDetail(
       detail({
@@ -819,6 +940,88 @@ describe('normalizeSeriesDetail', () => {
     );
   });
 
+  it('reuses clean multi-EPUB chapters across collections and invalidates cache when file metadata differs', () => {
+    const multiFiles = [
+      {
+        id: 2114,
+        format: 3,
+        bytes: 1955734,
+        pages: 5,
+        extension: '.epub',
+        filePath: '/srv/a/pg16163-images-3.epub',
+      },
+      {
+        id: 2115,
+        format: 3,
+        bytes: 2169759,
+        pages: 4,
+        extension: '.epub',
+        filePath: '/srv/a/Vol-3-Media.epub',
+      },
+    ];
+    const reused = normalizeSeriesDetail({
+      chapters: [chapter({ id: 1406, volumeId: 188, files: multiFiles })],
+      volumes: [
+        {
+          id: 188,
+          chapters: [
+            chapter({
+              id: 1406,
+              volumeId: undefined,
+              files: [
+                { ...multiFiles[0], pages: '5', filePath: 'C:\\Books\\pg16163-images-3.epub' },
+                { ...multiFiles[1], pages: '4', fileName: 'Vol-3-Media.epub', filePath: undefined },
+              ],
+            }),
+          ],
+        },
+      ],
+    });
+    expect(reused.volumes![0]!.chapters[0]).toBe(reused.chapters[0]);
+
+    const differing = normalizeSeriesDetail({
+      chapters: [
+        chapter({
+          id: 1407,
+          volumeId: 188,
+          files: [
+            { id: 2116, format: 3, bytes: 820000, pages: 10, extension: '.epub' },
+            { id: 2117, format: 4, bytes: 9500000, pages: 300, extension: '.pdf' },
+          ],
+        }),
+      ],
+      specials: [
+        chapter({
+          id: 1407,
+          volumeId: 188,
+          files: [{ id: 2116, format: 3, bytes: 820000, pages: 10, extension: '.epub' }],
+        }),
+      ],
+      storylineChapters: [
+        chapter({
+          id: 1407,
+          volumeId: 188,
+          files: [
+            {
+              id: 2116,
+              format: 3,
+              bytes: 820000,
+              pages: 12,
+              extension: '.epub',
+              filePath: '/srv/other.epub',
+            },
+          ],
+        }),
+      ],
+    });
+    expect(differing.chapters[0]!.hasMultipleFiles).toBe(true);
+    expect(differing.specials[0]!.hasMultipleFiles).toBeUndefined();
+    expect(differing.storylineChapters[0]!.files[0]).toMatchObject({
+      pages: 12,
+      fileName: 'other.epub',
+    });
+  });
+
   it('short-circuits Kavita unread sentinel timestamps without calling Date.parse', () => {
     const parseSpy = vi.spyOn(Date, 'parse');
 
@@ -841,66 +1044,7 @@ describe('normalizeSeriesDetail', () => {
     expect(normalizedSeries[0]!.latestReadDate).toBe('0001-01-01T00:00:00Z');
   });
 
-  it('retains volumes referenced by flat chapters and invalidates cached chapter reuse when volumeTitle or sortOrder differ', () => {
-    clearDiagnostics();
-    const normalized = normalizeSeriesDetail({
-      chapters: [
-        chapter({ id: 20, volumeId: 10, volumeTitle: 'Volume 1', sortOrder: 1 }),
-        chapter({ id: 22, volumeId: 12, sortOrder: 3 }),
-      ],
-      volumes: [
-        {
-          id: 10,
-          name: 'The Fellowship of the Ring',
-          minNumber: '1.5',
-          chapters: [
-            chapter({ id: 20, volumeId: 10, volumeTitle: 'Volume 1.5', sortOrder: '2.5' }),
-          ],
-        },
-        {
-          id: 11,
-          name: '-100000',
-          minNumber: -100000,
-          chapters: [chapter({ id: 21, volumeId: 11 })],
-        },
-        {
-          id: 12,
-          name: 'The Return of the King',
-          minNumber: 3,
-          chapters: [],
-        },
-      ],
-    });
-
-    expect(normalized.chapters[0]).toMatchObject({
-      volumeTitle: 'Volume 1',
-      sortOrder: 1,
-    });
-    expect(normalized.volumes![0]).toMatchObject({
-      id: 10,
-      name: 'The Fellowship of the Ring',
-      minNumber: 1.5,
-    });
-    expect(normalized.volumes![0]!.chapters[0]).toMatchObject({
-      volumeTitle: 'Volume 1.5',
-      sortOrder: 2.5,
-    });
-    expect(normalized.volumes![1]).toEqual({
-      id: 11,
-      name: '-100000',
-      chapters: [expect.objectContaining({ id: 21, volumeId: 11 })],
-    });
-    expect(normalized.volumes![2]).toEqual({
-      id: 12,
-      name: 'The Return of the King',
-      minNumber: 3,
-      chapters: [],
-    });
-    expect(getDiagnosticCount()).toBe(0);
-  });
-
   it('preserves 7-tick unread sentinels and accepts 7-tick zoneless UTC dates on chapters', () => {
-    clearDiagnostics();
     const parseSpy = vi.spyOn(Date, 'parse');
     const sentinelDetail = normalizeSeriesDetail(
       detail({
