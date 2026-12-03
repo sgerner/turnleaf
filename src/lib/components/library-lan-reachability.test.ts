@@ -1162,11 +1162,11 @@ describe('LAN transport and Kavita reachability component journeys', () => {
         Boolean(container!.textContent?.includes('failed and remains queued')),
     );
 
-    // Concurrent initial catalog probe (/api/Series/v2) and queued progress upload (/api/Reader/progress)
+    // Concurrent initial catalog probe (/api/Library/libraries) and queued progress upload (/api/Reader/progress)
     // run once on mount (#314), with 0 cover requests while initialRefreshPending / kavitaUnreachable hold.
     expect([...fixture.requests.map((item) => item.path)].sort()).toEqual([
+      '/api/Library/libraries',
       '/api/Reader/progress',
-      '/api/Series/v2',
     ]);
     const startupRequestCount = fixture.requests.length;
 
@@ -2143,7 +2143,11 @@ describe('LAN transport and Kavita reachability component journeys', () => {
       expect(manualWaveProgressCalls).toBe(2);
 
       releaseReconnectRetry.resolve();
-      await waitForCondition(() => fixture!.uploads.length === 3);
+      await waitForCondition(
+        () =>
+          fixture!.uploads.length === 3 &&
+          harness.database!.prepare('SELECT * FROM sync_queue').all().length === 0,
+      );
       expect(fixture.uploads.map((item) => item.chapterId)).toEqual([101, 202, 303]);
       expect(harness.database!.prepare('SELECT * FROM sync_queue').all()).toEqual([]);
 
@@ -2355,14 +2359,14 @@ describe('LAN transport and Kavita reachability component journeys', () => {
       const holdFirstProbeCatalog = createDeferred<void>();
       const firstProbeCatalogInFlight = createDeferred<void>();
       vi.mocked(CapacitorHttp.request).mockImplementation(async (options) => {
-        if (options.url.includes('/api/Series/v2')) {
+        if (options.url.includes('/api/Library/libraries')) {
           firstProbeCatalogInFlight.resolve();
           await holdFirstProbeCatalog.promise;
         }
         return defaultNativeRequest(options);
       });
 
-      // Fire Retry Probe 1 (500ms) and hold its /api/Series/v2 request in flight:
+      // Fire Retry Probe 1 (500ms) and hold its /api/Library/libraries request in flight:
       // even after the empty void flush finishes, kavitaUnreachable must still be true!
       fixture.requests.length = 0;
       pendingRetryCallbacks.shift()!();
@@ -2388,7 +2392,8 @@ describe('LAN transport and Kavita reachability component journeys', () => {
       fixture.requests.length = 0;
       pendingRetryCallbacks.shift()!();
       await waitForCondition(
-        () => fixture!.requests.filter((item) => item.path === '/api/Series/v2').length === 1,
+        () =>
+          fixture!.requests.filter((item) => item.path === '/api/Library/libraries').length === 1,
       );
       await new Promise((resolve) => originalSetTimeout(resolve, 60));
       expect(scheduledRetryDelays).toEqual([500, 1000, 2000]);
