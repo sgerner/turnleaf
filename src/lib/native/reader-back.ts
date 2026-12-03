@@ -8,10 +8,11 @@ export interface ReaderBackState {
   bookmarksVisible: boolean;
   annotationsVisible: boolean;
   searchVisible: boolean;
-  hasLinkReturnTarget: boolean;
+  hasSelectedText: boolean;
   searchMatchBarVisible: boolean;
   controlsVisible: boolean;
   footerVisible: boolean;
+  hasLinkReturnTarget: boolean;
 }
 
 export interface ReaderBackActions {
@@ -24,12 +25,12 @@ export interface ReaderBackActions {
   closeBookmarks: () => void;
   closeAnnotations: () => void;
   closeSearch: () => void;
-  returnToLink: () => void;
+  clearSelectedText: () => void;
   closeSearchMatchBar: () => void;
   hideChrome: () => void;
   pauseChromeHide: () => void;
   focusTopReveal: () => void;
-  showControls: () => void;
+  returnToLink: () => void;
   onBack: () => void;
 }
 
@@ -52,31 +53,26 @@ export function handleReaderBack(state: ReaderBackState, actions: ReaderBackActi
   }
   if (state.settingsVisible) {
     actions.closeSettings();
-    actions.showControls();
     return true;
   }
   if (state.tocVisible) {
     actions.closeToc();
-    actions.showControls();
     return true;
   }
   if (state.bookmarksVisible) {
     actions.closeBookmarks();
-    actions.showControls();
     return true;
   }
   if (state.annotationsVisible) {
     actions.closeAnnotations();
-    actions.showControls();
     return true;
   }
   if (state.searchVisible) {
     actions.closeSearch();
-    actions.showControls();
     return true;
   }
-  if (state.hasLinkReturnTarget) {
-    actions.returnToLink();
+  if (state.hasSelectedText) {
+    actions.clearSelectedText();
     return true;
   }
   if (state.searchMatchBarVisible) {
@@ -87,6 +83,10 @@ export function handleReaderBack(state: ReaderBackState, actions: ReaderBackActi
     actions.hideChrome();
     actions.pauseChromeHide();
     actions.focusTopReveal();
+    return true;
+  }
+  if (state.hasLinkReturnTarget) {
+    actions.returnToLink();
     return true;
   }
   actions.onBack();

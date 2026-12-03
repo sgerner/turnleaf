@@ -51,10 +51,11 @@ function createState(overrides: Partial<ReaderBackState> = {}): ReaderBackState 
     bookmarksVisible: false,
     annotationsVisible: false,
     searchVisible: false,
-    hasLinkReturnTarget: false,
+    hasSelectedText: false,
     searchMatchBarVisible: false,
     controlsVisible: false,
     footerVisible: false,
+    hasLinkReturnTarget: false,
     ...overrides,
   };
 }
@@ -70,28 +71,25 @@ function createActions(overrides: Partial<ReaderBackActions> = {}): ReaderBackAc
     closeBookmarks: vi.fn(),
     closeAnnotations: vi.fn(),
     closeSearch: vi.fn(),
-    returnToLink: vi.fn(),
+    clearSelectedText: vi.fn(),
     closeSearchMatchBar: vi.fn(),
     hideChrome: vi.fn(),
     pauseChromeHide: vi.fn(),
     focusTopReveal: vi.fn(),
-    showControls: vi.fn(),
+    returnToLink: vi.fn(),
     onBack: vi.fn(),
     ...overrides,
   };
 }
 
 describe('reader back controller', () => {
-  it('hides visible controls, pauses the hide timer, focuses topRevealButton, and skips showControls', () => {
+  it('hides visible controls, pauses the hide timer, and focuses topRevealButton', () => {
     let controlsVisible = true;
     let footerVisible = true;
     const actions = createActions({
       hideChrome: vi.fn(() => {
         controlsVisible = false;
         footerVisible = false;
-      }),
-      showControls: vi.fn(() => {
-        controlsVisible = true;
       }),
     });
 
@@ -103,11 +101,10 @@ describe('reader back controller', () => {
     expect(actions.hideChrome).toHaveBeenCalledOnce();
     expect(actions.pauseChromeHide).toHaveBeenCalledOnce();
     expect(actions.focusTopReveal).toHaveBeenCalledOnce();
-    expect(actions.showControls).not.toHaveBeenCalled();
     expect(actions.onBack).not.toHaveBeenCalled();
   });
 
-  it('hides a standalone footer without re-showing controls', () => {
+  it('hides a standalone footer without exiting the reader', () => {
     const actions = createActions();
 
     const consumed = handleReaderBack(
@@ -119,7 +116,6 @@ describe('reader back controller', () => {
     expect(actions.hideChrome).toHaveBeenCalledOnce();
     expect(actions.pauseChromeHide).toHaveBeenCalledOnce();
     expect(actions.focusTopReveal).toHaveBeenCalledOnce();
-    expect(actions.showControls).not.toHaveBeenCalled();
     expect(actions.onBack).not.toHaveBeenCalled();
   });
 
@@ -131,9 +127,6 @@ describe('reader back controller', () => {
         controlsVisible = false;
         footerVisible = false;
       }),
-      showControls: vi.fn(() => {
-        controlsVisible = true;
-      }),
     });
 
     expect(handleReaderBack(createState({ controlsVisible, footerVisible }), actions)).toBe(true);
@@ -142,7 +135,6 @@ describe('reader back controller', () => {
 
     expect(handleReaderBack(createState({ controlsVisible, footerVisible }), actions)).toBe(true);
     expect(actions.onBack).toHaveBeenCalledOnce();
-    expect(actions.showControls).not.toHaveBeenCalled();
   });
 
   it('exits immediately on one Back press when controls and panels start hidden', () => {
@@ -150,25 +142,24 @@ describe('reader back controller', () => {
 
     expect(handleReaderBack(createState(), actions)).toBe(true);
     expect(actions.onBack).toHaveBeenCalledOnce();
-    expect(actions.showControls).not.toHaveBeenCalled();
   });
 
-  it('dismisses error alerts, sync confirmations, subpanels, and link jumps in priority order', () => {
-    const layers: Array<[keyof ReaderBackState, keyof ReaderBackActions, boolean]> = [
-      ['hasError', 'closeError', false],
-      ['pendingSyncLocation', 'closeSyncConfirmation', false],
-      ['hasReaderConfirm', 'cancelReaderConfirm', false],
-      ['hasActiveIllustration', 'closeImageViewer', false],
-      ['settingsVisible', 'closeSettings', true],
-      ['tocVisible', 'closeToc', true],
-      ['bookmarksVisible', 'closeBookmarks', true],
-      ['annotationsVisible', 'closeAnnotations', true],
-      ['searchVisible', 'closeSearch', true],
-      ['hasLinkReturnTarget', 'returnToLink', false],
-      ['searchMatchBarVisible', 'closeSearchMatchBar', false],
+  it('dismisses error alerts, sync confirmations, subpanels, selections, match bar, chrome, and link jumps in priority order', () => {
+    const layersAboveChrome: Array<[keyof ReaderBackState, keyof ReaderBackActions]> = [
+      ['hasError', 'closeError'],
+      ['pendingSyncLocation', 'closeSyncConfirmation'],
+      ['hasReaderConfirm', 'cancelReaderConfirm'],
+      ['hasActiveIllustration', 'closeImageViewer'],
+      ['settingsVisible', 'closeSettings'],
+      ['tocVisible', 'closeToc'],
+      ['bookmarksVisible', 'closeBookmarks'],
+      ['annotationsVisible', 'closeAnnotations'],
+      ['searchVisible', 'closeSearch'],
+      ['hasSelectedText', 'clearSelectedText'],
+      ['searchMatchBarVisible', 'closeSearchMatchBar'],
     ];
 
-    for (const [stateKey, actionKey, expectsShowControls] of layers) {
+    for (const [stateKey, actionKey] of layersAboveChrome) {
       const actions = createActions();
       const consumed = handleReaderBack(
         createState({ [stateKey]: true, controlsVisible: true }),
@@ -177,14 +168,29 @@ describe('reader back controller', () => {
 
       expect(consumed).toBe(true);
       expect(actions[actionKey]).toHaveBeenCalledOnce();
-      if (expectsShowControls) {
-        expect(actions.showControls).toHaveBeenCalledOnce();
-      } else {
-        expect(actions.showControls).not.toHaveBeenCalled();
-      }
       expect(actions.hideChrome).not.toHaveBeenCalled();
       expect(actions.onBack).not.toHaveBeenCalled();
     }
+
+    const hideFirstActions = createActions();
+    expect(
+      handleReaderBack(
+        createState({ hasLinkReturnTarget: true, controlsVisible: true }),
+        hideFirstActions,
+      ),
+    ).toBe(true);
+    expect(hideFirstActions.hideChrome).toHaveBeenCalledOnce();
+    expect(hideFirstActions.returnToLink).not.toHaveBeenCalled();
+
+    const returnLinkActions = createActions();
+    expect(
+      handleReaderBack(
+        createState({ hasLinkReturnTarget: true, controlsVisible: false }),
+        returnLinkActions,
+      ),
+    ).toBe(true);
+    expect(returnLinkActions.returnToLink).toHaveBeenCalledOnce();
+    expect(returnLinkActions.onBack).not.toHaveBeenCalled();
   });
 
   it('mounts Reader.svelte, focuses topRevealButton on first Back with visible controls, and exits on second Back', async () => {

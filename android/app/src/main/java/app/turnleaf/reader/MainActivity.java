@@ -37,6 +37,7 @@ public class MainActivity extends BridgeActivity implements ReaderWindowControll
         registerPlugin(ReaderChromePlugin.class);
         registerPlugin(VolumeButtonsPlugin.class);
         registerPlugin(KeepAwakePlugin.class);
+        registerPlugin(AppPrivateTransferPlugin.class);
         super.onCreate(savedInstanceState);
     }
 
@@ -229,6 +230,10 @@ public class MainActivity extends BridgeActivity implements ReaderWindowControll
         }
     }
 
+    interface WindowJsEventSink {
+        void trigger(String eventName, String data);
+    }
+
     @Override
     public void applyKeepAwake(boolean enabled) {
         runOnUiThread(
@@ -248,30 +253,64 @@ public class MainActivity extends BridgeActivity implements ReaderWindowControll
 
     @Override
     public boolean dispatchKeyEvent(KeyEvent event) {
-        if (handleVolumeKey(event.getKeyCode(), event, event.getAction() == KeyEvent.ACTION_DOWN)) {
+        ReaderWindowState.ChromeSnapshot chromeState = windowState.snapshotReaderChrome();
+        if (
+            getBridge() != null &&
+            dispatchReaderKey(
+                event.getKeyCode(),
+                event.getAction(),
+                event.getRepeatCount(),
+                event.hasNoModifiers(),
+                windowState.isVolumeButtonsEnabled(),
+                chromeState.enabled,
+                chromeState.pageButtonsEnabled,
+                (eventName, data) -> getBridge().triggerWindowJSEvent(eventName, data)
+            )
+        ) {
             return true;
         }
 
         return super.dispatchKeyEvent(event);
     }
 
-    private boolean handleVolumeKey(int keyCode, KeyEvent event, boolean down) {
-        ReaderWindowState.VolumeKeyResult result = windowState.onVolumeKey(
-            keyCode,
-            down,
-            event.getRepeatCount(),
-            getBridge() != null
-        );
-        if (!result.consumed) {
-            return false;
+    static boolean dispatchReaderKey(
+        int keyCode,
+        int action,
+        int repeatCount,
+        boolean hasNoModifiers,
+        boolean volumeButtonsEnabled,
+        boolean readerChromeEnabled,
+        boolean pageButtonsEnabled,
+        WindowJsEventSink sink
+    ) {
+        if (keyCode == KeyEvent.KEYCODE_VOLUME_UP || keyCode == KeyEvent.KEYCODE_VOLUME_DOWN) {
+            if (!volumeButtonsEnabled) {
+                return false;
+            }
+            if (action == KeyEvent.ACTION_DOWN && repeatCount == 0) {
+                String direction = keyCode == KeyEvent.KEYCODE_VOLUME_UP ? "previous" : "next";
+                sink.trigger(
+                    "turnleafVolumeButton",
+                    "{\"direction\":\"" + direction + "\"}"
+                );
+            }
+            return true;
         }
 
-        if (result.direction != null) {
-            getBridge().triggerWindowJSEvent(
-                "turnleafVolumeButton",
-                "{\"direction\":\"" + result.direction + "\"}"
-            );
+        if (keyCode == KeyEvent.KEYCODE_PAGE_UP || keyCode == KeyEvent.KEYCODE_PAGE_DOWN) {
+            if (!readerChromeEnabled || !pageButtonsEnabled || !hasNoModifiers) {
+                return false;
+            }
+            if (action == KeyEvent.ACTION_DOWN && repeatCount == 0) {
+                String direction = keyCode == KeyEvent.KEYCODE_PAGE_UP ? "previous" : "next";
+                sink.trigger(
+                    "turnleafPageButton",
+                    "{\"direction\":\"" + direction + "\"}"
+                );
+            }
+            return true;
         }
-        return true;
+
+        return false;
     }
 }

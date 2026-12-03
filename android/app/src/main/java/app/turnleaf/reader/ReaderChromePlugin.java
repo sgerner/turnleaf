@@ -21,20 +21,36 @@ public class ReaderChromePlugin extends Plugin {
     @PluginMethod
     public void setEnabled(PluginCall call) {
         Boolean value = call.getBoolean("enabled", false);
-        setEnabled(value != null && value, call::resolve);
+        Boolean pageButtons = call.getBoolean("pageButtons");
+        setEnabled(value != null && value, pageButtons, call::resolve);
+    }
+
+    @PluginMethod
+    public void setPageButtons(PluginCall call) {
+        Boolean value = call.getBoolean("enabled", false);
+        setPageButtons(value != null && value);
+        call.resolve();
     }
 
     @Override
     protected void handleOnDestroy() {
         super.handleOnDestroy();
-        setEnabled(false, null);
+        setEnabled(false, null, null);
     }
 
     void setEnabled(boolean enabled) {
-        setEnabled(enabled, null);
+        setEnabled(enabled, null, null);
     }
 
     void setEnabled(boolean enabled, Runnable onComplete) {
+        setEnabled(enabled, null, onComplete);
+    }
+
+    void setEnabled(boolean enabled, Boolean pageButtons) {
+        setEnabled(enabled, pageButtons, null);
+    }
+
+    void setEnabled(boolean enabled, Boolean pageButtons, Runnable onComplete) {
         ReaderWindowController controller = resolveController();
         if (controller == null) {
             if (onComplete != null) {
@@ -42,8 +58,15 @@ public class ReaderChromePlugin extends Plugin {
             }
             return;
         }
-        controller.getReaderWindowState().setReaderChromeEnabled(enabled);
+        controller.getReaderWindowState().updateReaderChromeEnabled(enabled, pageButtons);
         controller.applyReaderChrome(enabled, onComplete);
+    }
+
+    void setPageButtons(boolean enabled) {
+        ReaderWindowController controller = resolveController();
+        if (controller != null) {
+            controller.getReaderWindowState().setPageButtonsEnabled(enabled);
+        }
     }
 
     static void applyTo(Activity activity, boolean enabled) {
@@ -53,7 +76,7 @@ public class ReaderChromePlugin extends Plugin {
     static void applyTo(Activity activity, boolean enabled, Runnable onComplete) {
         if (activity instanceof ReaderWindowController) {
             ReaderWindowController controller = (ReaderWindowController) activity;
-            controller.getReaderWindowState().setReaderChromeEnabled(enabled);
+            controller.getReaderWindowState().updateReaderChromeEnabled(enabled, null);
             controller.applyReaderChrome(enabled, onComplete);
         } else if (onComplete != null) {
             onComplete.run();

@@ -18,16 +18,48 @@ final class ReaderWindowState {
         }
     }
 
+    static final class ChromeSnapshot {
+        final boolean enabled;
+        final boolean pageButtonsEnabled;
+
+        ChromeSnapshot(boolean enabled, boolean pageButtonsEnabled) {
+            this.enabled = enabled;
+            this.pageButtonsEnabled = pageButtonsEnabled;
+        }
+    }
+
     private volatile boolean readerChromeEnabled = false;
+    private volatile boolean pageButtonsEnabled = false;
     private volatile boolean volumeButtonsEnabled = false;
     private volatile boolean keepAwakeEnabled = false;
 
-    boolean isReaderChromeEnabled() {
+    synchronized boolean isReaderChromeEnabled() {
         return readerChromeEnabled;
     }
 
-    void setReaderChromeEnabled(boolean enabled) {
-        this.readerChromeEnabled = enabled;
+    synchronized boolean isPageButtonsEnabled() {
+        return pageButtonsEnabled;
+    }
+
+    synchronized void setReaderChromeEnabled(boolean enabled) {
+        updateReaderChromeEnabled(enabled, null);
+    }
+
+    synchronized void updateReaderChromeEnabled(boolean nextEnabled, Boolean nextPageButtons) {
+        readerChromeEnabled = nextEnabled;
+        if (!nextEnabled) {
+            pageButtonsEnabled = false;
+        } else if (nextPageButtons != null) {
+            pageButtonsEnabled = nextPageButtons;
+        }
+    }
+
+    synchronized void setPageButtonsEnabled(boolean enabled) {
+        this.pageButtonsEnabled = enabled;
+    }
+
+    synchronized ChromeSnapshot snapshotReaderChrome() {
+        return new ChromeSnapshot(readerChromeEnabled, pageButtonsEnabled);
     }
 
     boolean isVolumeButtonsEnabled() {
@@ -46,8 +78,9 @@ final class ReaderWindowState {
         this.keepAwakeEnabled = enabled;
     }
 
-    void reset() {
+    synchronized void reset() {
         readerChromeEnabled = false;
+        pageButtonsEnabled = false;
         volumeButtonsEnabled = false;
         keepAwakeEnabled = false;
     }

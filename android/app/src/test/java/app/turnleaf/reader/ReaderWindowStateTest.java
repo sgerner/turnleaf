@@ -39,15 +39,18 @@ public class ReaderWindowStateTest {
         RecordingWindowController firstActivity = new RecordingWindowController();
         RecordingWindowController recreatedActivity = new RecordingWindowController();
 
-        new ReaderChromePlugin(firstActivity).setEnabled(true);
+        ReaderChromePlugin firstChrome = new ReaderChromePlugin(firstActivity);
+        firstChrome.setEnabled(true, true);
         new VolumeButtonsPlugin(firstActivity).setEnabled(true);
         new KeepAwakePlugin(firstActivity).setEnabled(true);
 
         assertTrue(firstActivity.getReaderWindowState().isReaderChromeEnabled());
+        assertTrue(firstActivity.getReaderWindowState().isPageButtonsEnabled());
         assertTrue(firstActivity.getReaderWindowState().isVolumeButtonsEnabled());
         assertTrue(firstActivity.getReaderWindowState().isKeepAwakeEnabled());
 
         assertFalse(recreatedActivity.getReaderWindowState().isReaderChromeEnabled());
+        assertFalse(recreatedActivity.getReaderWindowState().isPageButtonsEnabled());
         assertFalse(recreatedActivity.getReaderWindowState().isVolumeButtonsEnabled());
         assertFalse(recreatedActivity.getReaderWindowState().isKeepAwakeEnabled());
     }
@@ -59,7 +62,7 @@ public class ReaderWindowStateTest {
         VolumeButtonsPlugin volumePlugin = new VolumeButtonsPlugin(activity);
         KeepAwakePlugin keepAwakePlugin = new KeepAwakePlugin(activity);
 
-        chromePlugin.setEnabled(true);
+        chromePlugin.setEnabled(true, true);
         volumePlugin.setEnabled(true);
         keepAwakePlugin.setEnabled(true);
 
@@ -68,6 +71,7 @@ public class ReaderWindowStateTest {
         keepAwakePlugin.handleOnDestroy();
 
         assertFalse(activity.getReaderWindowState().isReaderChromeEnabled());
+        assertFalse(activity.getReaderWindowState().isPageButtonsEnabled());
         assertFalse(activity.getReaderWindowState().isVolumeButtonsEnabled());
         assertFalse(activity.getReaderWindowState().isKeepAwakeEnabled());
         assertEquals(List.of(true, false), activity.chromeTransitions);
