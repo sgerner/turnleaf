@@ -4281,6 +4281,7 @@
 <main
   bind:this={readerShell}
   class="reader-shell"
+  data-reader-shell-tap="managed"
   data-mode={appearance.mode}
   style:color-scheme={appearance.mode}
   style:--reader-font-size={`${appearance.fontSize}px`}
@@ -5952,37 +5953,24 @@
   .reader-viewport {
     position: absolute;
     top: var(--reader-safe-top);
+    right: var(--reader-inset-right);
     bottom: calc(var(--reader-safe-bottom) + var(--reader-bottom-gutter));
-    left: max(
-      var(--reader-inset-left),
-      min(
-        var(--reader-margin, 24px),
-        max(0px, calc((100% - 120px) / 2)),
-        max(0px, calc(100% - 120px - var(--reader-inset-right)))
-      )
-    );
-    right: max(
-      var(--reader-inset-right),
-      min(
-        var(--reader-margin, 24px),
-        max(0px, calc((100% - 120px) / 2)),
-        max(0px, calc(100% - 120px - var(--reader-inset-left)))
-      )
-    );
+    left: var(--reader-inset-left);
+    display: flex;
+    justify-content: center;
     overflow: hidden;
     width: auto;
     height: auto;
     min-width: 0;
-    max-width: calc(28 * var(--reader-font-size, 18px));
-    margin-inline: auto;
+    max-width: none;
     contain: layout paint;
     background: var(--reader-background);
   }
 
   .reader-viewport :global(.epub-container) {
-    position: absolute !important;
-    inset: 0 !important;
-    width: 100% !important;
+    position: relative !important;
+    flex: 0 0 auto;
+    margin-inline: auto;
     height: 100% !important;
     max-width: 100% !important;
     overflow: hidden !important;
