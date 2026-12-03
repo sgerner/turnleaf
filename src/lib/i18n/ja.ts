@@ -480,7 +480,7 @@ export const ja: PartialMessages = {
   'reader.copyText': 'テキストをコピー',
   'reader.liveLocation': '{section}、{page} / {total} ページ、{progress} 完了。',
   'reader.keyboardHelp':
-    '左矢印または Page Up で前のページへ、右矢印・Page Down・スペースで次のページへ移動します。Escape で開いているパネルを閉じるかテキスト選択を解除します。',
+    '左矢印・上矢印・Page Up・Shift+スペースで前のページへ、右矢印・下矢印・Page Down・スペースで次のページへ移動します。Escape で開いているパネルを閉じるかテキスト選択を解除します。',
   'reader.pageNavigationAriaLabel': 'ページナビゲーション',
   'reader.previousPage': '前のページ',
   'reader.nextPage': '次のページ',

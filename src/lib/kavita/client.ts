@@ -1,5 +1,10 @@
 import { Capacitor, CapacitorHttp, type HttpOptions, type HttpResponse } from '@capacitor/core';
-import { Network } from '@capacitor/network';
+import {
+  getSettledNativeTransportGeneration,
+  isNativeNetworkConnected,
+  isNativeNetworkTrackingActive,
+  notifyNativeWebViewOffline,
+} from '../native/network';
 import type {
   ConnectedServer,
   KavitaAccountIdentity,
@@ -587,10 +592,14 @@ export class KavitaClient {
     try {
       const redirects = createRedirectState(options.url, new URL(this.baseUrl).origin, method);
       let response: HttpResponse;
+      let lockedTransportGeneration: number | null = null;
+      let lockTransportGeneration = false;
+      let isInitialHop = true;
       while (true) {
         hopInFlight = false;
         if (init.signal?.aborted) throw abortError();
         if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+          notifyNativeWebViewOffline();
           throw new KavitaError('kavita.error.offline', 'network', undefined, true);
         }
         if (this.beforeNativeRequest) {
@@ -603,22 +612,43 @@ export class KavitaClient {
             throw new KavitaError('kavita.error.noNetworkConnection', 'network', undefined, true);
           }
         } else {
-          const networkStatus = await settleOnAbort(
-            Network.getStatus().catch(() => null),
-            init.signal,
-          );
+          const connected = await settleOnAbort(isNativeNetworkConnected(), init.signal);
           if (init.signal?.aborted) throw abortError();
-          if (
-            networkStatus == null ||
-            networkStatus.connectionType === 'none' ||
-            (typeof navigator !== 'undefined' && navigator.onLine === false)
-          ) {
+          if (!connected) {
             throw new KavitaError('kavita.error.offline', 'network', undefined, true);
           }
         }
         if (init.signal?.aborted) throw abortError();
         if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+          notifyNativeWebViewOffline();
           throw new KavitaError('kavita.error.offline', 'network', undefined, true);
+        }
+        if (isInitialHop) {
+          isInitialHop = false;
+          lockTransportGeneration = isNativeNetworkTrackingActive();
+          if (lockTransportGeneration) {
+            lockedTransportGeneration = getSettledNativeTransportGeneration();
+            if (lockedTransportGeneration === null) {
+              throw new KavitaError(
+                this.beforeNativeRequest
+                  ? 'kavita.error.noNetworkConnection'
+                  : 'kavita.error.offline',
+                'network',
+                undefined,
+                true,
+              );
+            }
+          }
+        } else if (
+          lockTransportGeneration &&
+          getSettledNativeTransportGeneration() !== lockedTransportGeneration
+        ) {
+          throw new KavitaError(
+            this.beforeNativeRequest ? 'kavita.error.noNetworkConnection' : 'kavita.error.offline',
+            'network',
+            undefined,
+            true,
+          );
         }
         hopInFlight = true;
         const pendingHop = CapacitorHttp.request({

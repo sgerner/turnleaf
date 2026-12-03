@@ -1586,6 +1586,141 @@ describe('Reader mount lifecycle and TOC accessibility', () => {
     });
   });
 
+  it('flushes final teardown relocations synchronously before clearing reader ownership while preserving selection note drafts', async () => {
+    const keys = readerPreferenceKeys('book-teardown');
+    const lifecycleOrder: string[] = [];
+    let onLocationCallback:
+      | ((
+          location: SessionModule.ReaderLocation,
+          origin: SessionModule.ReaderLocationOrigin,
+        ) => void)
+      | null = null;
+    let onSelectionCallback: ((selection: SessionModule.ReaderSelection | null) => void) | null =
+      null;
+
+    openSessionMock.mockImplementationOnce(
+      async (
+        _viewport: HTMLElement,
+        _cfi: string | null,
+        _xpath: string | null,
+        _percentage: number | null,
+        _appearance: unknown,
+        onLocation: typeof onLocationCallback,
+        _onTapZone: unknown,
+        onSelection: typeof onSelectionCallback,
+      ) => {
+        onLocationCallback = onLocation;
+        onSelectionCallback = onSelection;
+      },
+    );
+    destroySessionMock.mockImplementationOnce(() => {
+      lifecycleOrder.push('session.destroy');
+      onLocationCallback?.(
+        {
+          cfi: 'epubcfi(/6/2!/4/2/99:0)',
+          xpath: '//body/p[99]',
+          href: 'chapter-1.xhtml',
+          percentage: 0.99,
+          spineIndex: 0,
+          pageIndex: 98,
+          pageCount: 100,
+        },
+        'navigation',
+      );
+    });
+
+    const savedPreferences = new Map<string, string>();
+    setPreferencesMock.mockImplementation(async (entries: ReadonlyMap<string, string>) => {
+      for (const [key, value] of entries) {
+        savedPreferences.set(key, value);
+      }
+    });
+
+    const onRelocated = vi.fn((loc: SessionModule.ReaderLocation) => {
+      lifecycleOrder.push(`relocated:${loc.cfi}`);
+    });
+    const onMountChange = vi.fn((isMounted: boolean) => {
+      lifecycleOrder.push(`mount:${isMounted}`);
+    });
+
+    mounted = mount(Reader, {
+      target,
+      props: {
+        bookUrl: 'blob:teardown-book',
+        bookId: 'book-teardown',
+        title: 'Teardown Book',
+        onBack: vi.fn(),
+        onRelocated,
+        onMountChange,
+      },
+    });
+    flushSync();
+
+    await vi.waitFor(() => {
+      expect(onLocationCallback).not.toBeNull();
+      expect(onSelectionCallback).not.toBeNull();
+    });
+
+    onLocationCallback!(
+      {
+        cfi: 'epubcfi(/6/2!/4/2/1:0)',
+        xpath: '//body/p[1]',
+        href: 'chapter-1.xhtml',
+        percentage: 0.01,
+        spineIndex: 0,
+        pageIndex: 0,
+        pageCount: 100,
+      },
+      'restore',
+    );
+    onSelectionCallback!({
+      cfi: 'epubcfi(/6/2!/4/2/1:0,/1:0,/1:12)',
+      text: 'Important passage',
+    });
+    flushSync();
+
+    target.querySelector<HTMLButtonElement>('button[aria-label="Show reading controls"]')?.click();
+    flushSync();
+    target.querySelector<HTMLButtonElement>('button[aria-controls="reader-annotations"]')?.click();
+    flushSync();
+
+    const noteTextarea = target.querySelector<HTMLTextAreaElement>('form textarea');
+    expect(noteTextarea).not.toBeNull();
+    noteTextarea!.value = 'Draft note in progress';
+    noteTextarea!.dispatchEvent(new Event('input', { bubbles: true }));
+    flushSync();
+
+    onLocationCallback!(
+      {
+        cfi: 'epubcfi(/6/2!/4/2/2:0)',
+        xpath: '//body/p[2]',
+        href: 'chapter-1.xhtml',
+        percentage: 0.02,
+        spineIndex: 0,
+        pageIndex: 1,
+        pageCount: 100,
+      },
+      'navigation',
+    );
+    flushSync();
+    expect(target.textContent).toContain('Important passage');
+    expect(onRelocated).toHaveBeenCalledTimes(1);
+
+    lifecycleOrder.length = 0;
+    await unmount(mounted);
+    mounted = null;
+
+    expect(lifecycleOrder).toEqual([
+      'session.destroy',
+      'relocated:epubcfi(/6/2!/4/2/99:0)',
+      'mount:false',
+    ]);
+    expect(onRelocated).toHaveBeenCalledTimes(2);
+    expect(parseLocationHistory(savedPreferences.get(keys.history) ?? null)[0]?.cfi).toBe(
+      'epubcfi(/6/2!/4/2/99:0)',
+    );
+  });
+
   it('preserves selection and note drafts across close, navigation, and resize/reflow while clearing unedited selections on navigation', async () => {
     mounted = mount(Reader, {
       target,
@@ -1613,7 +1748,7 @@ describe('Reader mount lifecycle and TOC accessibility', () => {
     });
     flushSync();
 
-    expect(target.querySelector('.reader-selection-banner')).not.toBeNull();
+    expect(target.querySelector('.reader-bottom-overlays .reader-selection-banner')).not.toBeNull();
 
     // Without a draft, navigation clears selectedText.
     sessionState.callbacks!.onLocation(
