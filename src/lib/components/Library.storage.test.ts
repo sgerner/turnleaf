@@ -38,7 +38,11 @@ const harness = vi.hoisted(() => {
         baseline?: { downloadedBytes?: number | null; downloadedPages?: number | null },
       ) => Promise<void>)
     | null = null;
-  let httpHandler: (options: { url: string; method?: string }) => Promise<{
+  let httpHandler: (options: {
+    url: string;
+    method?: string;
+    headers?: Record<string, string>;
+  }) => Promise<{
     status: number;
     headers: Record<string, string>;
     data: unknown;
@@ -258,7 +262,10 @@ vi.mock('@capacitor/core', async (importOriginal) => {
     },
     CapacitorHttp: {
       ...actual.CapacitorHttp,
-      request: vi.fn((options: { url: string; method?: string }) => harness.httpHandler(options)),
+      request: vi.fn(
+        (options: { url: string; method?: string; headers?: Record<string, string> }) =>
+          harness.httpHandler(options),
+      ),
     },
   };
 });
@@ -495,6 +502,7 @@ import {
   createLibraryFingerprint,
   parsePendingCleanupJournal,
   parsePendingServerIdentityGate,
+  parseServerIdentityBinding,
   serializePendingServerIdentityGate,
   serializeServerIdentityBinding,
 } from '../kavita/connection';
@@ -1628,8 +1636,18 @@ describe('Library local EPUB reconciliation and server deletion gating', () => {
       .closest('form')!
       .dispatchEvent(new SubmitEvent('submit', { bubbles: true, cancelable: true }));
 
+    await vi.waitFor(() => {
+      const dialog = target.querySelector('[role="alertdialog"]');
+      expect(dialog?.textContent).toContain('Reset local library for this account?');
+    });
+    expect(onServerChange).not.toHaveBeenCalled();
+    expect(harness.files.has(oldEpubPath)).toBe(true);
+
+    findButton(target, 'Reset local data')!.click();
+    flushSync();
+
     await enteredOldDelete.promise;
-    // Cleanup is awaited via enqueueLocalReconcileWork BEFORE updateApiKey activates onServerChange / syncAndRefresh
+    // Cleanup is awaited via enqueueLocalReconcileWork BEFORE confirmSettingsContinuity activates onServerChange / syncAndRefresh
     expect(onServerChange).not.toHaveBeenCalled();
 
     const committedRotatedServer = (await getServer())!;
@@ -1939,7 +1957,7 @@ describe('Library local EPUB reconciliation and server deletion gating', () => {
     expect(harness.files.has(oldEpubPath)).toBe(true);
     expect((await getPendingSync(server.id)).length).toBe(1);
     expect(progressRequests).toEqual([]);
-    expect(target.textContent).not.toContain('A Wizard of Earthsea');
+    expect(target.textContent).toContain('A Wizard of Earthsea');
 
     harness.setNetworkStatusSilent(true);
     for (const listener of harness.networkListeners) {
@@ -2051,12 +2069,14 @@ describe('Library local EPUB reconciliation and server deletion gating', () => {
       return { status: 200, headers: {}, data: {} };
     };
 
-    // 1. Unavailable /api/Account/refresh-account (returns null): retains data & keeps gate closed
+    // 1. Unavailable /api/Account/refresh-account (HTTP 501 -> null): retains data, keeps book readable, and offers Keep-or-Reset confirmation
     const onServerChange = vi.fn();
     const first = await mountLibrary({ onServerChange });
     await vi.waitFor(() => {
-      expect(first.target.textContent).toContain('The Kavita library could not be refreshed.');
+      const dialog = first.target.querySelector('[role="alertdialog"]');
+      expect(dialog?.textContent).toContain('Keep your saved library or reset local data?');
     });
+    expect(first.target.textContent).toContain('The Tombs of Atuan');
     expect(onServerChange).not.toHaveBeenCalled();
     expect(harness.files.has(oldEpubPath)).toBe(true);
     expect((await getPendingSync(server.id)).length).toBe(1);
@@ -2075,9 +2095,19 @@ describe('Library local EPUB reconciliation and server deletion gating', () => {
     expect(progressRequests).toEqual([]);
     await unmount(mountedInstances.pop()!);
 
-    // 3. Restart when confirmed different account (2:bob vs 1:alice) responds: rotates & purges old namespace only
+    // 3. Restart when confirmed different account (2:bob vs 1:alice) responds: requires confirmation before rotating & purging old namespace only
     accountMode = 'bob';
-    await mountLibrary({ onServerChange });
+    const third = await mountLibrary({ onServerChange });
+    await vi.waitFor(() => {
+      const dialog = third.target.querySelector('[role="alertdialog"]');
+      expect(dialog?.textContent).toContain('Reset local library for this account?');
+    });
+    expect(onServerChange).not.toHaveBeenCalled();
+    expect(harness.files.has(oldEpubPath)).toBe(true);
+
+    findButton(third.target, 'Reset local data')!.click();
+    flushSync();
+
     await vi.waitFor(() => {
       expect(onServerChange).toHaveBeenCalledOnce();
     });
@@ -2091,11 +2121,11 @@ describe('Library local EPUB reconciliation and server deletion gating', () => {
     expect(progressRequests).toEqual([]);
   });
 
-  it('fails closed on corrupt gates/bindings without purging and never backfills serverIdentityBinding onto an unbound legacy namespace', async () => {
+  it('automatically backfills serverIdentityBinding on upgraded v0.4.1 libraries when account probe succeeds and fails closed on corrupt gates or failed preference reads', async () => {
     const book = createCatalogBook(1, 'Tehanu');
     installCatalogHttp([book]);
 
-    // 1. Unbound legacy namespace with existing books & progress: normal refresh must NOT backfill serverIdentityBinding
+    // 1a. Unbound legacy namespace when /api/Account/refresh-account lacks identity: skips backfill without blocking
     await saveServer(server);
     await reconcileBooks(server.id, [book]);
     await saveLocalProgress(book, 'epubcfi(/6/4!/4/2)', '//body/p[2]', 0.35, 1);
@@ -2112,19 +2142,37 @@ describe('Library local EPUB reconciliation and server deletion gating', () => {
     expect(legacyPrefs.has('pendingServerIdentityGate')).toBe(false);
     await unmount(mountedInstances.pop()!);
 
-    // 2. Persisted corrupt gate ('null' or wrong serverId) blocks access without rotating or destroying saved books
+    // 1b. Upgraded v0.4.1 library (serverIdentityBinding === null) with valid /api/Account/refresh-account and matching libraries/chapters: automatically backfills binding
+    const prevHandler = harness.httpHandler;
+    harness.httpHandler = async (req) => {
+      const parsed = new URL(req.url);
+      if (parsed.pathname === '/api/Account/refresh-account') {
+        return { status: 200, headers: {}, data: { id: 1, username: 'alice' } };
+      }
+      return prevHandler(req);
+    };
+    const backfillMount = await mountLibrary();
+    await vi.waitFor(async () => {
+      const prefs = await getPreferences(['serverIdentityBinding']);
+      const binding = parseServerIdentityBinding(prefs.get('serverIdentityBinding'), server.id);
+      expect(binding?.accountKey).toBe('1:alice');
+      expect(binding?.libraries).toEqual([{ id: 1, name: 'Books', type: 2 }]);
+    });
+    expect(backfillMount.target.textContent).toContain('Tehanu');
+    await unmount(mountedInstances.pop()!);
+
+    // 2. Persisted corrupt gate ('null' or wrong serverId) keeps local books visible and prompts Keep-or-Reset without rotating or destroying saved books
     await saveServer(server, {
       pendingIdentityGate: 'null',
     });
     const onServerChange = vi.fn();
     const corruptMount = await mountLibrary({ onServerChange });
     await vi.waitFor(() => {
-      expect(corruptMount.target.textContent).toContain(
-        'The Kavita library could not be refreshed.',
-      );
+      const dialog = corruptMount.target.querySelector('[role="alertdialog"]');
+      expect(dialog?.textContent).toContain('Keep your saved library or reset local data?');
     });
     expect(onServerChange).not.toHaveBeenCalled();
-    expect(corruptMount.target.textContent).not.toContain('Tehanu');
+    expect(corruptMount.target.textContent).toContain('Tehanu');
     expect((await getBooks(server.id)).length).toBe(1);
     const afterCorruptPrefs = await getPreferences(['pendingServerIdentityGate']);
     expect(
@@ -2150,7 +2198,6 @@ describe('Library local EPUB reconciliation and server deletion gating', () => {
       );
     });
     expect(onServerChange).not.toHaveBeenCalled();
-    expect(failedPrefMount.target.textContent).not.toContain('Tehanu');
     failPrefRead = false;
     expect((await getBooks(server.id)).length).toBe(1);
   });
@@ -2201,6 +2248,13 @@ describe('Library local EPUB reconciliation and server deletion gating', () => {
     const onServerChange = vi.fn();
     const { target } = await mountLibrary({ onServerChange });
     await vi.waitFor(() => {
+      const dialog = target.querySelector('[role="alertdialog"]');
+      expect(dialog?.textContent).toContain('Reset local library for this account?');
+    });
+    findButton(target, 'Reset local data')!.click();
+    flushSync();
+
+    await vi.waitFor(() => {
       expect(onServerChange).toHaveBeenCalledOnce();
     });
     await vi.waitFor(() => {
@@ -2228,5 +2282,152 @@ describe('Library local EPUB reconciliation and server deletion gating', () => {
         rotatedNamespaces: [],
       });
     });
+  });
+
+  it('prompts Keep-or-Reset when refresh-account returns 403, keeps downloaded storage accurate while pending, and reconciles before uploading when kept', async () => {
+    const book = createCatalogBook(1, 'Planet of Exile');
+    const secondBook = createCatalogBook(2, 'City of Illusions');
+    const epubBytes = padBytes(validEpubBytes, 1_572_864); // 1.5 MB
+    const epubPath = `books/${book.id.replaceAll(':', '-')}.epub`;
+    harness.files.set(epubPath, epubBytes);
+
+    const libraries = [{ id: 1, name: 'Books', type: 2 }];
+    await saveServer(server, {
+      serverIdentityBinding: serializeServerIdentityBinding({
+        serverId: server.id,
+        accountKey: '1:alice',
+        libraryFingerprint: createLibraryFingerprint(libraries),
+        libraries,
+        verifiedAt: '2026-09-01T00:00:00.000Z',
+      }),
+      pendingIdentityGate: null,
+    });
+    await reconcileBooks(server.id, [book]);
+    await markDownloaded(book.id, epubPath, epubBytes.byteLength);
+    await saveLocalProgress(book, 'epubcfi(/6/4!/4/8)', '//body/p[8]', 0.5, 1);
+
+    const callOrder: string[] = [];
+    harness.httpHandler = async ({ url, headers }) => {
+      const parsed = new URL(url);
+      const requestKey = headers?.['x-api-key'] ?? headers?.['X-Api-Key'] ?? '';
+      if (parsed.pathname === '/api/Reader/progress') {
+        if (requestKey !== 'proxy-restricted-key') {
+          return { status: 401, headers: {}, data: {} };
+        }
+        callOrder.push('progress');
+        return { status: 204, headers: {}, data: '' };
+      }
+      if (parsed.pathname === '/api/Library/libraries') {
+        if (requestKey !== 'proxy-restricted-key') {
+          return { status: 401, headers: {}, data: {} };
+        }
+        return { status: 200, headers: {}, data: libraries };
+      }
+      if (parsed.pathname === '/api/Health') {
+        return { status: 200, headers: {}, data: { version: '0.8.8' } };
+      }
+      if (parsed.pathname === '/api/Account/refresh-account') {
+        return { status: 403, headers: {}, data: {} };
+      }
+      if (parsed.pathname === '/api/Series/v2') {
+        callOrder.push('series-v2');
+        return {
+          status: 200,
+          headers: {},
+          data: [book, secondBook].map((entry) => ({
+            id: entry.seriesId,
+            libraryId: entry.libraryId,
+            name: entry.title,
+            format: 3,
+            pages: entry.pages,
+            pagesRead: entry.pagesRead,
+          })),
+        };
+      }
+      if (parsed.pathname === '/api/Series/series-detail') {
+        const seriesId = Number(parsed.searchParams.get('seriesId'));
+        const entry = [book, secondBook].find((candidate) => candidate.seriesId === seriesId)!;
+        return {
+          status: 200,
+          headers: {},
+          data: {
+            volumes: [
+              {
+                id: entry.volumeId,
+                chapters: [
+                  {
+                    id: entry.chapterId,
+                    volumeId: entry.volumeId,
+                    title: entry.title,
+                    titleName: entry.title,
+                    pages: entry.pages,
+                    pagesRead: entry.pagesRead,
+                    format: 3,
+                    files: [{ id: 1, format: 3, extension: '.epub', bytes: 4096 }],
+                  },
+                ],
+              },
+            ],
+          },
+        };
+      }
+      return { status: 200, headers: {}, data: {} };
+    };
+
+    const onServerChange = vi.fn();
+    const { target } = await mountLibrary({ onServerChange });
+    await vi.waitFor(() => {
+      expect(target.textContent).toContain('Planet of Exile');
+    });
+
+    openSettings(target);
+    expect(target.textContent).toContain('Downloaded storage');
+    expect(target.textContent).toContain('1.5 MB');
+    expect(findButton(target, 'Remove all downloaded books')?.disabled).toBe(false);
+
+    const keyInput = target.querySelector<HTMLInputElement>('#replacement-api-key')!;
+    keyInput.value = 'proxy-restricted-key';
+    keyInput.dispatchEvent(new Event('input', { bubbles: true }));
+    flushSync();
+    keyInput
+      .closest('form')!
+      .dispatchEvent(new SubmitEvent('submit', { bubbles: true, cancelable: true }));
+
+    // Keep-or-Reset confirmation appears; downloaded book and storage count remain intact and no progress uploaded yet
+    await vi.waitFor(() => {
+      const dialog = target.querySelector('[role="alertdialog"]');
+      expect(dialog?.textContent).toContain('Keep your saved library or reset local data?');
+    });
+    expect(target.textContent).toContain('Downloaded storage');
+    expect(target.textContent).toContain('1.5 MB');
+    expect(callOrder.filter((entry) => entry === 'progress')).toEqual([]);
+    expect(harness.files.has(epubPath)).toBe(true);
+
+    // Choose Keep saved library -> writes binding, clears the gate, and reconciles before uploading
+    callOrder.length = 0;
+    findButton(target, 'Keep saved library')!.click();
+    flushSync();
+
+    await vi.waitFor(async () => {
+      expect(await getPendingSync(server.id)).toEqual([]);
+      expect((await getBooks(server.id)).length).toBe(2);
+    });
+    expect(onServerChange).toHaveBeenCalledTimes(1);
+    expect(onServerChange).toHaveBeenCalledWith(
+      expect.objectContaining({ id: server.id }),
+      'proxy-restricted-key',
+    );
+    expect((await getServer())?.id).toBe(server.id);
+    expect(callOrder[0]).toBe('series-v2');
+    expect(callOrder).toContain('progress');
+    const prefsAfterKeep = await getPreferences([
+      'serverIdentityBinding',
+      'pendingServerIdentityGate',
+    ]);
+    expect(prefsAfterKeep.has('pendingServerIdentityGate')).toBe(false);
+    expect(
+      parseServerIdentityBinding(prefsAfterKeep.get('serverIdentityBinding'), server.id)?.libraries,
+    ).toEqual(libraries);
+    expect(harness.files.has(epubPath)).toBe(true);
   });
 });

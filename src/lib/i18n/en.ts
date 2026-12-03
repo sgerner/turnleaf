@@ -60,7 +60,7 @@ export const en = {
   'onboarding.showKey': 'Show key',
   'onboarding.hideKey': 'Hide key',
   'onboarding.authKeyHelp':
-    'Create this in Kavita for a dedicated non-administrator account with access only to the book or light novel libraries you want on this device.',
+    'Create this in Kavita for a dedicated non-administrator account to limit server risk if a key leaks. You can switch between book and light novel libraries inside the library view.',
   'onboarding.libraryNameLabel': 'Library name',
   'onboarding.optional': 'Optional',
   'onboarding.testingConnection': 'Testing connection…',
@@ -177,6 +177,14 @@ export const en = {
   'library.sortTitle': 'Title',
   'library.sortAuthor': 'Author',
   'library.sortRecent': 'Recently read',
+  'library.sortAdded': 'Recently added',
+  'library.sortSequence': 'Reading list order',
+  'library.shelvesAriaLabel': 'Library shelves',
+  'library.shelfAll': 'All books',
+  'library.shelfWantToRead': 'Want to Read',
+  'library.shelfReadingListLabel': 'List: {title}',
+  'library.shelfCollectionLabel': 'Collection: {title}',
+  'library.fallbackLibraryName': 'Library {id}',
   'library.author': 'Author',
   'library.allAuthors': 'All authors',
   'library.series': 'Series',
@@ -189,6 +197,18 @@ export const en = {
   'library.filterSelectedAnnouncement': '{label}: {value}',
   'library.filterMatchesShown': '{shown} options available.',
   'library.filterNoMatches': 'No matching options.',
+  'library.activeFiltersAriaLabel': 'Active filters',
+  'library.activeFiltersCountNone': 'No active filters.',
+  'library.activeFiltersCountOne': '{count} active filter.',
+  'library.activeFiltersCountOther': '{count} active filters.',
+  'library.chipShelf': 'Shelf: {shelf}',
+  'library.removeShelfFilter': 'Remove shelf filter: {shelf}',
+  'library.chipSort': 'Sort: {sort}',
+  'library.removeSortFilter': 'Remove sort order: {sort}',
+  'library.chipAuthor': 'Author: {author}',
+  'library.removeAuthorFilter': 'Remove author filter: {author}',
+  'library.chipSeries': 'Series: {series}',
+  'library.removeSeriesFilter': 'Remove series filter: {series}',
   'library.viewAriaLabel': 'Library view',
   'library.viewGrid': 'Grid',
   'library.viewList': 'List',
@@ -207,6 +227,10 @@ export const en = {
   'library.refreshingButton': 'Refreshing…',
   'library.refreshLibraryButton': 'Refresh library',
   'library.noBooksMatch': 'No books match your search.',
+  'library.noBooksInShelf': 'No books in {shelf}.',
+  'library.noBooksMatchFilters': 'No books match active filters: {filters}.',
+  'library.showAllBooks': 'Show all books',
+  'library.clearActiveFilters': 'Clear filters',
   'library.clearSearchAndFilters': 'Clear search and filters',
   'library.openingDownloadedBook': 'Opening downloaded book…',
   'library.openOffline': 'Open offline',
@@ -423,7 +447,8 @@ export const en = {
   'settings.replaceApiKey': 'Replace API key',
   'settings.replaceApiKeyPlaceholder': 'Enter a new Kavita key',
   'settings.testing': 'Testing...',
-  'settings.newKeyHelp': 'The new key is tested before it is saved.',
+  'settings.newKeyHelp':
+    'Use a dedicated non-administrator Kavita account to limit server risk if a key leaks. The new key is tested before it is saved.',
   'settings.error.enterNewKey': 'Enter a new Kavita auth key.',
   'settings.error.updateApiKeyOffline':
     'No network connection. Connect to Kavita to update the API key.',
@@ -746,6 +771,21 @@ export const en = {
   'bookLabels.downloadedForOffline': 'downloaded for offline reading',
   'bookLabels.percentComplete': '{percent}% complete',
   'bookLabels.bookActionsFor': 'Book actions for {title}',
+
+  // Server continuity confirmation dialogs
+  'continuity.differentAccount.title': 'Reset local library for this account?',
+  'continuity.differentAccount.body':
+    'These credentials belong to a different Kavita account. Resetting clears your saved books, downloads, bookmarks, highlights, notes, and unsynced reading progress from this device.',
+  'continuity.incompatibleLibraries.title': 'Reset local library for this server?',
+  'continuity.incompatibleLibraries.body':
+    'This server’s book libraries do not match your saved library. Resetting clears your saved books, downloads, bookmarks, highlights, notes, and unsynced reading progress from this device.',
+  'continuity.unverified.title': 'Keep your saved library or reset local data?',
+  'continuity.unverified.body':
+    'Turnleaf could not verify automatically that this connection uses the same Kavita account. Keep your saved library if this is the same account, or reset local data if you are switching accounts.',
+  'continuity.keepAction': 'Keep saved library',
+  'continuity.keepingAction': 'Keeping library…',
+  'continuity.resetAction': 'Reset local data',
+  'continuity.resettingAction': 'Resetting…',
 } as const satisfies Record<string, string>;
 
 export type MessageKey = keyof typeof en;
