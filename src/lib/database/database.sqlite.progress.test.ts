@@ -797,7 +797,7 @@ describe('native progress transactions against SQLite', () => {
     ).toBe(4);
   });
 
-  it('upgrades a version-7 SQLite database to version 9 and preserves per-file downloads and progress across reversed file order', async () => {
+  it('upgrades a version-7 SQLite database to version 10 and preserves per-file downloads and progress across reversed file order', async () => {
     const updatedAt = '2026-09-05T12:00:00.000Z';
     native.database = new DatabaseSync(native.databasePath);
     native.database.exec('PRAGMA foreign_keys = ON;');
@@ -1187,14 +1187,17 @@ describe('native progress transactions against SQLite', () => {
     const saveProgress = vi.fn(async () => undefined);
     await flushProgress({ saveProgress } as unknown as KavitaClient, 'primary');
 
-    expect(saveProgress).toHaveBeenCalledExactlyOnceWith({
-      libraryId: 4,
-      seriesId: 43,
-      volumeId: 430,
-      chapterId: 102,
-      pageNum: 35,
-      bookScrollId: '//body/DocFragment[3]/body/p[4]',
-    });
+    expect(saveProgress).toHaveBeenCalledExactlyOnceWith(
+      {
+        libraryId: 4,
+        seriesId: 43,
+        volumeId: 430,
+        chapterId: 102,
+        pageNum: 35,
+        bookScrollId: '//body/DocFragment[3]/body/p[4]',
+      },
+      expect.any(AbortSignal),
+    );
     expect(await database.getPendingSync('primary')).toEqual([]);
     expect(await database.getReadingState('primary:43:102')).toMatchObject({
       cfi: 'epubcfi(/6/6!/4/2)',
@@ -1558,7 +1561,8 @@ describe('native progress transactions against SQLite', () => {
 
   it('reconciles on-disk SQLite databases through openDatabase() across #330 v8, #328 v9, #339 v10, and #345 v11 without downgrading user_version', async () => {
     const updatedAt = '2026-09-05T12:00:00.000Z';
-    const { migrations, V8_BOOK_COLUMNS, V9_BOOK_COLUMNS } = await import('./schema');
+    const { migrations, V8_BOOK_COLUMNS, V9_BOOK_COLUMNS, V10_BOOK_COLUMNS } =
+      await import('./schema');
 
     for (const mode of [
       'pr330-v8-then-open-then-v10',
@@ -1700,7 +1704,7 @@ describe('native progress transactions against SQLite', () => {
       const columns = (
         native.database!.prepare("PRAGMA table_info('books')").all() as Array<{ name: string }>
       ).map((row) => row.name);
-      for (const column of [...V8_BOOK_COLUMNS, ...V9_BOOK_COLUMNS]) {
+      for (const column of [...V8_BOOK_COLUMNS, ...V9_BOOK_COLUMNS, ...V10_BOOK_COLUMNS]) {
         expect(columns).toContain(column.name);
       }
       expect(columns.filter((name) => name === 'remote_file_size')).toHaveLength(1);
@@ -1711,6 +1715,7 @@ describe('native progress transactions against SQLite', () => {
           {
             ...book,
             id: 'server:82:1406:2114',
+            sortOrder: 3,
             seriesId: 82,
             volumeId: 188,
             chapterId: 1406,
@@ -3390,6 +3395,7 @@ describe('native progress transactions against SQLite', () => {
             range: '3',
             title: 'Vol 3',
             titleName: 'Vol 3',
+            sortOrder: 3,
             pages: 9,
             pagesRead: 3,
             lastReadingProgressUtc: ts,

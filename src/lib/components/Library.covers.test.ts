@@ -376,6 +376,14 @@ describe('Library scroll cover loading and cache clearing', () => {
       vi.fn(((input: string | URL | Request, init?: RequestInit) => {
         const url = String(input);
         if (!url.includes('/api/Image/')) {
+          if (url.includes('/api/Library/libraries')) {
+            return Promise.resolve({
+              ok: true,
+              status: 200,
+              headers: { get: () => null },
+              json: async () => [{ id: 1, name: 'Books', type: 2 }],
+            } as unknown as Response);
+          }
           if (url.includes('/api/Series/v2')) {
             return Promise.resolve({
               ok: false,

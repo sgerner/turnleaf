@@ -77,6 +77,9 @@ export interface KavitaChapter {
   range?: string | null;
   number?: string | null;
   sortOrder?: number | null;
+  minNumber?: number | null;
+  maxNumber?: number | null;
+  volumeNumber?: number | null;
   isSpecial?: boolean | null;
   isbn?: string | null;
 }
@@ -84,7 +87,9 @@ export interface KavitaChapter {
 export interface KavitaVolume {
   id: number;
   name?: string;
-  minNumber?: number;
+  minNumber?: number | null;
+  maxNumber?: number | null;
+  number?: number | null;
   chapters: KavitaChapter[];
   coverImage?: string | null;
   hasCoverImage?: boolean | null;
