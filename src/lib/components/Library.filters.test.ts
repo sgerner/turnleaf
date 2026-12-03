@@ -912,6 +912,157 @@ describe('Library filter preference persistence', () => {
         expect(prefs.get('libraryAuthor')).toBe('');
         expect(prefs.get('librarySeries')).toBe('');
       });
+
+      // 4. An incomplete multi-series refresh preserves saved filter preferences even when another series loaded.
+      await setPreference('libraryAuthor', 'Ursula K. Le Guin');
+      await setPreference('librarySeries', 'Hainish Cycle');
+      seriesPayload = [
+        {
+          id: 1,
+          libraryId: 1,
+          name: 'Hainish Cycle',
+          format: 3,
+          pages: 100,
+          pagesRead: 0,
+        },
+        {
+          id: 2,
+          libraryId: 1,
+          name: 'Computing',
+          format: 3,
+          pages: 100,
+          pagesRead: 0,
+        },
+      ];
+      let failHainishDetail = true;
+      fetchSpy.mockImplementation((input) => {
+        const url = String(input);
+        if (url.includes('/api/Series/v2')) {
+          return Promise.resolve(
+            new Response(JSON.stringify(seriesPayload), {
+              status: 200,
+              headers: {
+                'Content-Type': 'application/json',
+                Pagination: JSON.stringify({
+                  currentPage: 1,
+                  itemsPerPage: 50,
+                  totalItems: seriesPayload.length,
+                  totalPages: 1,
+                }),
+              },
+            }),
+          );
+        }
+        if (url.includes('/api/Series/series-detail')) {
+          if (url.includes('seriesId=1')) {
+            if (failHainishDetail) {
+              return Promise.resolve(
+                new Response(JSON.stringify({ volumes: [], chapters: null }), {
+                  status: 200,
+                  headers: { 'Content-Type': 'application/json' },
+                }),
+              );
+            }
+            return Promise.resolve(
+              new Response(
+                JSON.stringify({
+                  volumes: [
+                    {
+                      id: 1,
+                      chapters: [
+                        {
+                          id: 10,
+                          volumeId: 1,
+                          title: 'Left Hand',
+                          titleName: 'The Left Hand of Darkness',
+                          pages: 100,
+                          pagesRead: 0,
+                          format: 3,
+                          writers: [{ name: 'Ursula K. Le Guin' }],
+                          files: [{ id: 10, format: 3, extension: '.epub', bytes: 2048 }],
+                        },
+                      ],
+                    },
+                  ],
+                }),
+                { status: 200, headers: { 'Content-Type': 'application/json' } },
+              ),
+            );
+          }
+          return Promise.resolve(
+            new Response(
+              JSON.stringify({
+                volumes: [
+                  {
+                    id: 2,
+                    chapters: [
+                      {
+                        id: 20,
+                        volumeId: 2,
+                        title: 'Analytical Notes',
+                        titleName: 'Analytical Notes',
+                        pages: 100,
+                        pagesRead: 0,
+                        format: 3,
+                        writers: [{ name: 'Ada Lovelace' }],
+                        files: [{ id: 20, format: 3, extension: '.epub', bytes: 2048 }],
+                      },
+                    ],
+                  },
+                ],
+              }),
+              { status: 200, headers: { 'Content-Type': 'application/json' } },
+            ),
+          );
+        }
+        if (url.includes('/api/Image/')) {
+          return Promise.resolve(
+            new Response(new Blob(['cover'], { type: 'image/png' }), {
+              status: 200,
+              headers: { 'Content-Type': 'image/png' },
+            }),
+          );
+        }
+        if (url.includes('/api/Account')) {
+          return Promise.resolve(
+            new Response(JSON.stringify({ id: 1, username: 'reader' }), {
+              status: 200,
+              headers: { 'Content-Type': 'application/json' },
+            }),
+          );
+        }
+        if (url.includes('/api/Library') || url.includes('/api/Plugin/libraries')) {
+          return Promise.resolve(
+            new Response(JSON.stringify([{ id: 1, name: 'Books', type: 2 }]), {
+              status: 200,
+              headers: { 'Content-Type': 'application/json' },
+            }),
+          );
+        }
+        return Promise.reject(new Error(`Unexpected URL: ${url}`));
+      });
+
+      await mountLibrary();
+      await vi.waitFor(() => {
+        expect(target.textContent).toContain('Kavita returned some incomplete details.');
+      });
+      stored = await getPreferences(['libraryAuthor', 'librarySeries']);
+      expect(stored.get('libraryAuthor')).toBe('Ursula K. Le Guin');
+      expect(stored.get('librarySeries')).toBe('Hainish Cycle');
+
+      failHainishDetail = false;
+      const retryRefresh = target.querySelector<HTMLButtonElement>(
+        'button[aria-label="Refresh library"]',
+      )!;
+      flushSync(() => {
+        retryRefresh.click();
+      });
+      await vi.waitFor(() => {
+        expect(target.textContent).toContain('The Left Hand of Darkness');
+      });
+      stored = await getPreferences(['libraryAuthor', 'librarySeries']);
+      expect(stored.get('libraryAuthor')).toBe('Ursula K. Le Guin');
+      expect(stored.get('librarySeries')).toBe('Hainish Cycle');
     } finally {
       fetchSpy.mockRestore();
     }

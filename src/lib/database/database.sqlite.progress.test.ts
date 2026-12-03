@@ -1800,6 +1800,49 @@ describe('native progress transactions against SQLite', () => {
       native.database = null;
       native.isOpen = false;
     }
+
+    // Also verify an out-of-order v10 database stamped with user_version = 17 reconciles
+    // missing authors_json and v13 sync_queue columns so both reconcileBooks and saveLocalProgress work.
+    const futurePath = join(directory, 'v10-stamped-v17.sqlite');
+    native.databasePath = futurePath;
+    native.database = new DatabaseSync(futurePath);
+    native.isOpen = false;
+    native.database.exec('PRAGMA foreign_keys = ON;');
+    for (const migration of migrations.slice(0, 10)) {
+      native.database.exec(migration.statements);
+    }
+    native.database.exec('PRAGMA user_version = 17;');
+    native.database
+      .prepare(
+        `INSERT INTO server_config
+          (id, display_name, base_url, credential_ref, kavita_version, last_connected_at)
+          VALUES (?, ?, ?, ?, '0.8.8', ?)`,
+      )
+      .run(server.id, server.displayName, server.baseUrl, server.credentialRef, updatedAt);
+    native.database.close();
+    native.database = null;
+
+    const futureDb = await importDatabase();
+    await futureDb.openDatabase();
+    expect(native.database!.prepare('PRAGMA user_version').get()).toEqual({ user_version: 17 });
+    const futureBook = {
+      ...book,
+      authors: ['Neil Gaiman', 'Terry Pratchett'],
+      author: 'Neil Gaiman, Terry Pratchett',
+    };
+    await futureDb.reconcileBooks(server.id, [futureBook]);
+    await futureDb.saveLocalProgress(futureBook, 'epubcfi(/6/2!/4/4)', '/body/p[2]', 0.5);
+    await futureDb.saveLocalProgress(futureBook, 'epubcfi(/6/2!/4/6)', '/body/p[3]', 0.6);
+    expect(await futureDb.getBooks(server.id)).toMatchObject([
+      {
+        id: book.id,
+        authors: ['Neil Gaiman', 'Terry Pratchett'],
+        pagesRead: 60,
+      },
+    ]);
+    native.database!.close();
+    native.database = null;
+    native.isOpen = false;
   });
 
   it('coalesces unawaited preference writes ahead of reopen getPreferences across SQLite', async () => {

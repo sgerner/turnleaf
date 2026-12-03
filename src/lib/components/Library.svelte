@@ -4139,7 +4139,7 @@
       books = cleanedDuringRefresh
         ? reconciledBooks
         : mergeConcurrentDownloads(reconciledBooks, remapped);
-      if (!localAccessBlocked && (!incomplete || books.some(isDisplayableBook))) {
+      if (!localAccessBlocked && !incomplete) {
         reconcileFilterPreferences();
       }
       const resolveRefreshedBook = (id: string) => {

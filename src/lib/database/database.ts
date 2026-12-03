@@ -32,6 +32,7 @@ import {
   V8_BOOK_COLUMNS,
   V9_BOOK_COLUMNS,
   V10_BOOK_COLUMNS,
+  V13_SYNC_QUEUE_COLUMNS,
   V16_BOOK_COLUMNS,
   V16_MIGRATION_VERSION,
 } from './schema';
@@ -1582,18 +1583,26 @@ async function buildIdempotentMigrationSql(
   };
 }
 
-function buildBookSchemaReconciliationStatements(
-  existingColumns: ReadonlySet<string>,
+function buildSchemaReconciliationStatements(
+  existingBookColumns: ReadonlySet<string> | null,
+  existingSyncQueueColumns: ReadonlySet<string> | null,
   targetVersion: number,
 ): string {
-  const missingColumns = REQUIRED_BOOK_COLUMNS.filter(
-    (column) => !existingColumns.has(column.name),
-  );
+  const missingBookColumns = existingBookColumns
+    ? REQUIRED_BOOK_COLUMNS.filter((column) => !existingBookColumns.has(column.name))
+    : [];
+  const missingSyncQueueColumns =
+    existingSyncQueueColumns && existingSyncQueueColumns.size > 0
+      ? V13_SYNC_QUEUE_COLUMNS.filter((column) => !existingSyncQueueColumns.has(column.name))
+      : [];
   return [
-    ...missingColumns.map(
+    ...missingBookColumns.map(
       (column) => `ALTER TABLE books ADD COLUMN ${column.name} ${column.definition};`,
     ),
-    BOOKS_SERVER_FILE_INDEX_SQL,
+    ...missingSyncQueueColumns.map(
+      (column) => `ALTER TABLE sync_queue ADD COLUMN ${column.name} ${column.definition};`,
+    ),
+    ...(existingBookColumns ? [BOOKS_SERVER_FILE_INDEX_SQL] : []),
     `PRAGMA user_version = ${targetVersion};`,
   ].join('\n');
 }
@@ -1618,33 +1627,56 @@ export async function migrateDatabase(db: MigrationConnection): Promise<void> {
   }
 
   if (currentVersion > LATEST_SCHEMA_VERSION) {
-    const probeAssignments = REQUIRED_BOOK_COLUMNS.map(
+    const bookProbeAssignments = REQUIRED_BOOK_COLUMNS.map(
+      (column) => `${column.name} = ${column.name}`,
+    ).join(', ');
+    const syncQueueProbeAssignments = V13_SYNC_QUEUE_COLUMNS.map(
       (column) => `${column.name} = ${column.name}`,
     ).join(', ');
     try {
       await db.execute(
-        `UPDATE books SET ${probeAssignments} WHERE 0;\n${BOOKS_SERVER_FILE_INDEX_SQL}`,
+        [
+          `UPDATE books SET ${bookProbeAssignments} WHERE 0;`,
+          `UPDATE sync_queue SET ${syncQueueProbeAssignments} WHERE 0;`,
+          BOOKS_SERVER_FILE_INDEX_SQL,
+        ].join('\n'),
         true,
       );
       return;
     } catch (error) {
-      if (!isMissingColumnError(error)) {
-        if (isMissingTableError(error, 'books')) return;
+      if (
+        !isMissingColumnError(error) &&
+        !isMissingTableError(error, 'books') &&
+        !isMissingTableError(error, 'sync_queue')
+      ) {
         throw error;
       }
     }
 
     if (typeof db.query !== 'function') return;
     const queryDb = { query: db.query.bind(db) };
-    const existingColumns = await queryExistingBookColumns(queryDb);
-    if (!existingColumns) return;
-    const missingColumns = REQUIRED_BOOK_COLUMNS.filter(
-      (column) => !existingColumns.has(column.name),
-    );
-    const hasIndex = await hasBooksServerFileIndex(queryDb);
-    if (missingColumns.length === 0 && hasIndex) return;
+    const [existingBookColumns, existingSyncQueueColumns] = await Promise.all([
+      queryExistingBookColumns(queryDb),
+      queryExistingTableColumns(queryDb, 'sync_queue'),
+    ]);
+    if (!existingBookColumns && existingSyncQueueColumns.size === 0) return;
+    const missingBookColumns = existingBookColumns
+      ? REQUIRED_BOOK_COLUMNS.filter((column) => !existingBookColumns.has(column.name))
+      : [];
+    const missingSyncQueueColumns =
+      existingSyncQueueColumns.size > 0
+        ? V13_SYNC_QUEUE_COLUMNS.filter((column) => !existingSyncQueueColumns.has(column.name))
+        : [];
+    const hasIndex = existingBookColumns ? await hasBooksServerFileIndex(queryDb) : true;
+    if (missingBookColumns.length === 0 && missingSyncQueueColumns.length === 0 && hasIndex) {
+      return;
+    }
     await db.execute(
-      buildBookSchemaReconciliationStatements(existingColumns, currentVersion),
+      buildSchemaReconciliationStatements(
+        existingBookColumns,
+        existingSyncQueueColumns,
+        currentVersion,
+      ),
       true,
     );
   }
