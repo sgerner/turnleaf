@@ -2,41 +2,100 @@
 
 ## Unreleased
 
-- Centralize Kavita credential state, gate 401/403 requests, and stop queued syncs on disconnect.
+- fix: keep downloaded books available when the saved Kavita key is missing or unreadable
+
+- fix: preserve reader bookmarks, annotations, and history during SQLite upgrades
+
+- feat: confirm server changes before keeping or resetting the saved library
+
+- fix: save accepted search locations before reader sync and exit
+
+- test: align Android journey cold-boot launch mode check with system preference
+- fix: preserve offline reading progress when a downloaded EPUB changes on Kavita
+
+- feat: adjust paragraph indent and spacing in the EPUB reader
+
+- feat: adapt EPUB reading controls to right-to-left and vertical books
+
+- feat: filter the library by series or author from book actions
+
+- feat: choose theme and language during setup
+
+- fix: scroll virtualized library cards into view when they receive keyboard focus
+
+- fix: keep reader and library dialog actions reachable while scrolling
+
+- fix: reconcile Kavita progress against its last confirmed position
+- fix: verify work identity across overlapping chapter IDs and isolate downloaded EPUB filenames
+
 - fix: recover Kavita connectivity after returning to Turnleaf or switching networks
+
 - fix: cancel stale Kavita probes when the reader or connection closes
+
 - fix: retry failed local reading progress writes and show persistent save failures
+
 - fix: report Android update check errors and release details
+
 - fix: preserve progress checks while recovering missing EPUB downloads
+
 - feat: turn EPUB pages with swipes and jump within chapters
+
 - feat: bundle reading and accessible font presets with a publisher font option
+
 - fix: preserve keyboard focus when switching views or clearing library filters
+
 - fix: keep Kavita EPUB catalogs scoped to book and light novel libraries
+
 - feat: retain Kavita volume order and show book synopses and continuation
+
 - feat: adjust EPUB letter spacing and word spacing
+
 - perf: preload the Reader while preparing a book to open
+
 - perf: cache EPUB pagination geometry and preserve rapid page turns
+
 - fix: retain durable queued progress receipts and retry stalled syncs
+
 - fix: bound EPUB transfer attempts and keep offline download retries visible
+
 - feat: map and download EPUB files individually in multi-file Kavita chapters
+
 - feat: show a bookmark toggle for the visible EPUB page
+
 - perf: batch confirmed EPUB cleanup and reconcile the affected Library rows
+
 - feat: cancel EPUB downloads and retry failed downloads from the Library
+
 - feat: enable automatic EPUB spreads and keep a comfortable text width
+
 - perf: virtualize long Reader notes and bookmarks panels
+
 - fix: release detached EPUB contents and preserve selection during clipboard writes
+
 - perf: index chapter links and refresh them after late layout changes
+
 - fix: keep a single reconnect retry queued while sync and refresh finish
+
 - fix: route Page Up and Page Down to the active reading surface
+
 - fix: wait for Android network handoffs before sending Kavita requests
+
 - fix: stack reader controls and unify Back and Escape dismissal
+
 - fix: remove saved reader preferences with deleted servers
+
 - fix: validate cover image formats and truncate overwritten note exports
+
 - fix(sync): keep saved progress until a remote XPath target is restored
+
 - feat: add searchable, bounded author and series filters
+
 - fix: stream Android transfers into private storage and export notes through the system picker
+
 - fix: settle canceled Kavita reads during native requests and transport checks
+
 - feat: follow Android per-app languages and preserve scripts in library search
+
 - fix: verify SQLite locks and handle closure during cold reset
 - feat: continue EPUB search results in bounded batches
 - feat: share the language selector and follow system language changes
@@ -49,6 +108,7 @@
 - feat: track the active EPUB chapter and focus it when opening Contents
 - fix: round reader page margins and cover delayed cutout inset reflows
 - perf(i18n): lazy-load non-English locale dictionaries at startup
+
 - fix: retain the reading anchor across appearance changes and bound resize retries
 - fix: apply EPUB appearance before layout and preserve final queued reading progress
 - fix: speed up startup and use dark-aware native splash screens

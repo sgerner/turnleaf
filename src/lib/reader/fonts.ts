@@ -38,10 +38,12 @@ const READER_FONT_FAMILIES: Readonly<Record<ReaderFontFamily, string | null>> = 
 };
 
 const READER_FONT_STACKS: Readonly<Record<ReaderFontFamily, string | null>> = {
-  book: "'Literata Variable', 'Iowan Old Style', Georgia, serif",
-  sans: "'Inter Variable', 'Avenir Next', 'Segoe UI', sans-serif",
-  accessible: "'Atkinson Hyperlegible', Verdana, sans-serif",
-  dyslexic: "'OpenDyslexic', Verdana, sans-serif",
+  book: "'Literata Variable', 'Iowan Old Style', Georgia, 'Hiragino Mincho ProN', 'Yu Mincho', 'Noto Serif CJK JP', 'Songti SC', 'Noto Serif CJK SC', 'Noto Naskh Arabic', 'Geeza Pro', serif",
+  sans: "'Inter Variable', 'Avenir Next', 'Segoe UI', 'Hiragino Kaku Gothic ProN', 'Yu Gothic', 'Noto Sans CJK JP', 'PingFang SC', 'Noto Sans CJK SC', 'Noto Sans Arabic', Tahoma, sans-serif",
+  accessible:
+    "'Atkinson Hyperlegible', Verdana, 'BIZ UDPGothic', 'Hiragino Kaku Gothic ProN', 'Noto Sans CJK JP', 'PingFang SC', 'Noto Sans CJK SC', 'Noto Sans Arabic', Tahoma, sans-serif",
+  dyslexic:
+    "'OpenDyslexic', Verdana, 'BIZ UDPGothic', 'Hiragino Kaku Gothic ProN', 'Noto Sans CJK JP', 'PingFang SC', 'Noto Sans CJK SC', 'Noto Sans Arabic', Tahoma, sans-serif",
   publisher: null,
 };
 

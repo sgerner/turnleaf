@@ -11,11 +11,13 @@ export const de: PartialMessages = {
   'common.back': 'Zurück',
   'common.light': 'Hell',
   'common.dark': 'Dunkel',
+  'common.eink': 'E-Ink',
   'common.opensInNewTab': '(öffnet in einem neuen Tab)',
   'confirm.errorFailed': 'Die Aktion konnte nicht abgeschlossen werden. Versuche es erneut.',
 
   // App shell, startup & release banner
   'app.openingAriaLabel': 'Turnleaf wird geöffnet',
+  'app.setupToolbarAriaLabel': 'Erscheinungsbild und Sprache einrichten',
   'app.openingLibrary': 'Bibliothek wird geöffnet…',
   'app.startupErrorTitle': 'Turnleaf kann nicht geöffnet werden',
   'app.updateAvailable': 'Update verfügbar',
@@ -85,8 +87,6 @@ export const de: PartialMessages = {
     'Die neue Adresse wurde erfolgreich getestet, aber die lokale Einrichtung konnte nicht gespeichert werden. Verbindung und Schlüssel blieben erhalten; versuche es erneut.',
   'onboarding.error.reconnectCleanupFailed':
     'Die neue Adresse wurde erfolgreich getestet, aber die lokale Einrichtung konnte nicht gespeichert und der neue Schlüssel nicht bereinigt werden. Die gespeicherte Verbindung blieb erhalten; versuche es erneut.',
-  'onboarding.error.reconnectMetadataSaveFailed':
-    'Der Auth-Schlüssel hat funktioniert, aber die lokalen Serverdetails konnten nicht aktualisiert werden. Versuche erneut zu verbinden.',
   'onboarding.error.setupSaveFailed':
     'Die Verbindung hat funktioniert, aber die lokale Einrichtung konnte nicht gespeichert werden. Kein Schlüssel wurde gespeichert; versuche es erneut.',
   'onboarding.error.setupCleanupFailed':
@@ -189,6 +189,10 @@ export const de: PartialMessages = {
   'library.allAuthors': 'Alle Autoren',
   'library.series': 'Reihe',
   'library.allSeries': 'Alle Reihen',
+  'library.activeAuthorChip': 'Autor: {author}',
+  'library.clearAuthorChipAriaLabel': 'Autor: {author}, Filter zurücksetzen',
+  'library.activeSeriesChip': 'Reihe: {series}',
+  'library.clearSeriesChipAriaLabel': 'Reihe: {series}, Filter zurücksetzen',
   'library.clearFilterValue': 'Filter {label} zurücksetzen',
   'library.filterSelectedAnnouncement': '{label}: {value}',
   'library.filterMatchesShown': '{shown} Optionen verfügbar.',
@@ -230,23 +234,6 @@ export const de: PartialMessages = {
     'Prüfe deine Kavita-Verbindung oder öffne die Einstellungen, um die Diagnose zu kopieren.',
   'library.retrying': 'Wird wiederholt…',
   'library.retrySync': 'Synchronisierung wiederholen',
-  'library.credential.downloadedAvailable': 'Heruntergeladene Bücher bleiben offline verfügbar.',
-  'library.credential.noSavedBooks':
-    'Auf diesem Gerät sind noch keine gespeicherten Bücher verfügbar.',
-  'library.credential.pendingOne':
-    ' {count} Lesefortschritt-Aktualisierung ist auf diesem Gerät gespeichert und wird nach dem Aktualisieren des Schlüssels synchronisiert.',
-  'library.credential.pendingOther':
-    ' {count} Lesefortschritt-Aktualisierungen sind auf diesem Gerät gespeichert und werden nach dem Aktualisieren des Schlüssels synchronisiert.',
-  'library.credential.missing':
-    'Turnleaf konnte den gespeicherten Kavita-Auth-Schlüssel nicht finden. {libraryNote} Gib in den Einstellungen einen Schlüssel ein, um mit Kavita zu synchronisieren.{pendingNote}',
-  'library.credential.unreadable':
-    'Turnleaf konnte den gespeicherten Kavita-Auth-Schlüssel nicht lesen. {libraryNote} Versuche den Schlüssel erneut zu lesen oder gib in den Einstellungen einen neuen Schlüssel ein.{pendingNote}',
-  'library.credential.rejected':
-    'Kavita hat den gespeicherten Auth-Schlüssel abgelehnt. {libraryNote} Aktualisiere ihn in den Einstellungen, um mit Kavita zu synchronisieren.{pendingNote}',
-  'library.credential.retryingKey': 'Wird wiederholt…',
-  'library.credential.retryKey': 'Schlüssel erneut lesen',
-  'library.credential.reconnect': 'Neu verbinden',
-  'library.credential.updateInSettings': 'Schlüssel in Einstellungen aktualisieren',
 
   // Library status & error messages
   'library.msg.offlineShowingSaved':
@@ -332,8 +319,6 @@ export const de: PartialMessages = {
   'library.msg.couldNotDownloadBook': 'Turnleaf konnte dieses Buch nicht herunterladen.',
   'library.msg.kavitaUnavailableSavedHere':
     'Kavita ist nicht erreichbar. Deine Leseposition wurde hier gespeichert.',
-  'library.msg.readerSyncAuthRequired':
-    'Aktualisiere deinen Kavita-Auth-Schlüssel in den Einstellungen, um den Lesefortschritt zu synchronisieren. Deine Position wurde hier gespeichert.',
   'library.msg.progressWaitingToUpload':
     'Der Lesefortschritt ist hier gespeichert und wartet noch auf den Upload.',
   'library.msg.newerPositionSavedHere':
@@ -378,6 +363,8 @@ export const de: PartialMessages = {
   'bookActions.downloadForOffline': 'Für Offline-Lesen herunterladen',
   'bookActions.savedOnThisDevice': 'Auf diesem Gerät gespeichert',
   'bookActions.syncFurthestRead': 'Weitesten Lesestand synchronisieren',
+  'bookActions.filterBySeries': 'Nach Reihe filtern: {series}',
+  'bookActions.filterByAuthor': 'Nach Autor filtern: {author}',
   'bookActions.markAsRead': 'Als gelesen markieren',
   'bookActions.removeDownload': 'Download entfernen',
 
@@ -420,8 +407,11 @@ export const de: PartialMessages = {
   'conflict.descriptionSuffix': '.',
   'conflict.thisDevice': 'Dieses Gerät',
   'conflict.kavita': 'Kavita',
-  'conflict.pageOf': 'Seite {page} von {total}',
-  'conflict.page': 'Seite {page}',
+  'conflict.percentWithChapter': '{percent}% ({chapter})',
+  'conflict.percentSectionOf': '{percent}% (Abschnitt {section} von {total})',
+  'conflict.percentSection': '{percent}% (Abschnitt {section})',
+  'conflict.percentOnly': '{percent}%',
+  'conflict.section': 'Abschnitt {section}',
   'conflict.continueLocal': 'Von diesem Gerät fortsetzen',
   'conflict.continueKavita': 'Von Kavita fortsetzen',
   'conflict.savingChoice': 'Auswahl wird gespeichert…',
@@ -467,8 +457,6 @@ export const de: PartialMessages = {
     'Keine Netzwerkverbindung. Verbinde dich mit Kavita, um den API-Schlüssel zu aktualisieren.',
   'settings.error.noBookLibraries':
     'Dieses Konto hat keine Buch- oder Light-Novel-Bibliotheken. Es werden nur EPUB-Bücher unterstützt.',
-  'settings.error.saveServerDetailsFailed':
-    'Der Auth-Schlüssel wurde aktualisiert, aber die lokalen Serverdetails konnten nicht gespeichert werden. Versuche es in den Einstellungen erneut.',
   'settings.error.credentialSaveFailed':
     'Der neue Schlüssel hat funktioniert, konnte aber nicht im sicheren Speicher abgelegt werden.',
   'settings.error.updateAddressFailed': 'Turnleaf konnte die Serveradresse nicht aktualisieren.',
@@ -534,6 +522,8 @@ export const de: PartialMessages = {
   'reader.liveLocation': '{section}, Seite {page} von {total}, {progress} abgeschlossen.',
   'reader.keyboardHelp':
     'Links, Oben, Bild auf oder Umschalt+Leertaste für die vorherige Seite. Rechts, Unten, Bild ab oder Leertaste für die nächste Seite. Escape schließt ein offenes Panel oder hebt die Textauswahl auf.',
+  'reader.keyboardHelpRtl':
+    'Rechts, Oben, Bild auf oder Umschalt+Leertaste für die vorherige Seite. Links, Unten, Bild ab oder Leertaste für die nächste Seite. Escape schließt ein offenes Panel oder hebt die Textauswahl auf.',
   'reader.pageNavigationAriaLabel': 'Seitennavigation',
   'reader.previousPage': 'Vorherige Seite',
   'reader.nextPage': 'Nächste Seite',
@@ -585,6 +575,7 @@ export const de: PartialMessages = {
   'reader.appearance.paragraphSpacing': 'Absatzabstand',
   'reader.appearance.letterSpacing': 'Zeichenabstand',
   'reader.appearance.wordSpacing': 'Wortabstand',
+  'reader.appearance.textIndent': 'Absatzeinzug',
   'reader.appearance.em': '{value} em',
   'reader.appearance.alignment': 'Ausrichtung',
   'reader.appearance.alignmentNatural': 'Natürlich',
@@ -785,4 +776,19 @@ export const de: PartialMessages = {
   'bookLabels.downloadedForOffline': 'für Offline-Lesen heruntergeladen',
   'bookLabels.percentComplete': '{percent}% abgeschlossen',
   'bookLabels.bookActionsFor': 'Buchaktionen für {title}',
+
+  // Server continuity confirmation dialogs
+  'continuity.differentAccount.title': 'Lokale Bibliothek für dieses Konto zurücksetzen?',
+  'continuity.differentAccount.body':
+    'Diese Zugangsdaten gehören zu einem anderen Kavita-Konto. Durch das Zurücksetzen werden gespeicherte Bücher, Downloads, Lesezeichen, Markierungen, Notizen und nicht synchronisierter Lesefortschritt auf diesem Gerät gelöscht.',
+  'continuity.incompatibleLibraries.title': 'Lokale Bibliothek für diesen Server zurücksetzen?',
+  'continuity.incompatibleLibraries.body':
+    'Die Buchbibliotheken dieses Servers stimmen nicht mit deiner gespeicherten Bibliothek überein. Durch das Zurücksetzen werden gespeicherte Bücher, Downloads, Lesezeichen, Markierungen, Notizen und nicht synchronisierter Lesefortschritt auf diesem Gerät gelöscht.',
+  'continuity.unverified.title': 'Gespeicherte Bibliothek behalten oder lokale Daten zurücksetzen?',
+  'continuity.unverified.body':
+    'Turnleaf konnte nicht automatisch prüfen, ob diese Verbindung dasselbe Kavita-Konto verwendet. Behalte deine gespeicherte Bibliothek, wenn es dasselbe Konto ist, oder setze die lokalen Daten zurück, wenn du das Konto wechselst.',
+  'continuity.keepAction': 'Gespeicherte Bibliothek behalten',
+  'continuity.keepingAction': 'Bibliothek wird behalten…',
+  'continuity.resetAction': 'Lokale Daten zurücksetzen',
+  'continuity.resettingAction': 'Wird zurückgesetzt…',
 };

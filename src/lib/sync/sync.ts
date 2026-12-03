@@ -1,5 +1,6 @@
 import {
   confirmSync,
+  getActivePendingSyncItem,
   getPendingSync,
   markSyncFailure,
   type PendingSyncItem,
@@ -39,32 +40,6 @@ interface ActiveFlush {
 }
 
 const flushing = new Map<string, ActiveFlush>();
-
-function canClientSend(client: KavitaClient): boolean {
-  return typeof client.canSendRequests !== 'function' || client.canSendRequests();
-}
-
-function isPreDispatchStopError(
-  error: unknown,
-  signal: AbortSignal,
-  client: KavitaClient,
-): boolean {
-  return (
-    signal.aborted ||
-    (error instanceof DOMException && error.name === 'AbortError') ||
-    (error instanceof KavitaError && error.transportDenied) ||
-    (error instanceof KavitaError &&
-      error.kind === 'authentication' &&
-      error.status === undefined &&
-      !canClientSend(client))
-  );
-}
-
-function shouldStopFlushAfterFailure(error: unknown): boolean {
-  return (
-    error instanceof KavitaError && (error.kind === 'authentication' || error.kind === 'network')
-  );
-}
 
 function normalizeScrollId(value: string | null | undefined): string | null {
   return value ? value : null;
@@ -196,13 +171,8 @@ export function flushProgress(
   signal?: AbortSignal,
 ): Promise<void> {
   if (signal?.aborted) return Promise.resolve();
-  const existing = flushing.get(serverId);
-  if (!canClientSend(client)) {
-    if (!existing) return Promise.resolve();
-    existing.controller.abort();
-    return existing.settlement;
-  }
   const epoch = getSyncStorageEpoch(serverId);
+  const existing = flushing.get(serverId);
   if (
     existing &&
     existing.client === client &&
@@ -227,13 +197,7 @@ export function flushProgress(
     if (existing) {
       await existing.settlement;
     }
-    if (
-      controller.signal.aborted ||
-      !canClientSend(client) ||
-      !isSyncStorageEpochCurrent(serverId, epoch)
-    ) {
-      return;
-    }
+    if (controller.signal.aborted || !isSyncStorageEpochCurrent(serverId, epoch)) return;
     await run(client, serverId, controller.signal, epoch);
   })();
   const settlement = outcome.then(
@@ -258,14 +222,7 @@ async function run(
   const failures = new Map<string, unknown>();
   const attempted = new Map<string, PendingSyncItem>();
   let stoppedByTransport = false;
-  let stopFlush = false;
-  while (
-    !signal.aborted &&
-    !stoppedByTransport &&
-    !stopFlush &&
-    canClientSend(client) &&
-    isSyncStorageEpochCurrent(serverId, epoch)
-  ) {
+  while (!signal.aborted && !stoppedByTransport && isSyncStorageEpochCurrent(serverId, epoch)) {
     let pendingRows: PendingSyncItem[];
     try {
       pendingRows = await getPendingSync(serverId);
@@ -277,19 +234,11 @@ async function run(
       const previous = attempted.get(item.bookId);
       return previous?.revision !== item.revision || previous.updatedAt !== item.updatedAt;
     });
-    if (
-      signal.aborted ||
-      !canClientSend(client) ||
-      !isSyncStorageEpochCurrent(serverId, epoch) ||
-      pending.length === 0
-    ) {
+    if (signal.aborted || !isSyncStorageEpochCurrent(serverId, epoch) || pending.length === 0) {
       break;
     }
     for (const item of pending) {
-      if (signal.aborted || !canClientSend(client) || !isSyncStorageEpochCurrent(serverId, epoch)) {
-        stopFlush = true;
-        break;
-      }
+      if (signal.aborted || !isSyncStorageEpochCurrent(serverId, epoch)) break;
 
       let payload: KavitaProgress;
       try {
@@ -339,14 +288,7 @@ async function run(
           : undefined;
 
       if (!serverUpdatedAt && matchingUpload?.status === 'intent') {
-        if (
-          signal.aborted ||
-          !canClientSend(client) ||
-          !isSyncStorageEpochCurrent(serverId, epoch)
-        ) {
-          stopFlush = true;
-          break;
-        }
+        if (signal.aborted || !isSyncStorageEpochCurrent(serverId, epoch)) break;
         if (typeof client.getProgress === 'function' && typeof payload.chapterId === 'number') {
           try {
             const remote = await client.getProgress(payload.chapterId, signal);
@@ -379,7 +321,8 @@ async function run(
             }
           } catch (reconcileError) {
             if (!isSyncStorageEpochCurrent(serverId, epoch)) return;
-            if (isPreDispatchStopError(reconcileError, signal, client)) {
+            if (signal.aborted) break;
+            if (reconcileError instanceof KavitaError && reconcileError.transportDenied) {
               stoppedByTransport = true;
               break;
             }
@@ -397,26 +340,47 @@ async function run(
             }
             if (!isSyncStorageEpochCurrent(serverId, epoch)) return;
             failures.set(item.bookId, reconcileError);
-            if (shouldStopFlushAfterFailure(reconcileError)) {
-              stopFlush = true;
-              break;
-            }
             continue;
           }
         }
       }
 
       if (!serverUpdatedAt) {
-        if (
-          signal.aborted ||
-          !canClientSend(client) ||
-          !isSyncStorageEpochCurrent(serverId, epoch)
-        ) {
-          stopFlush = true;
-          break;
+        if (signal.aborted || !isSyncStorageEpochCurrent(serverId, epoch)) break;
+
+        let activeItem: PendingSyncItem | null;
+        try {
+          activeItem = await getActivePendingSyncItem(
+            serverId,
+            item.bookId,
+            item.revision,
+            item.updatedAt,
+          );
+        } catch (verifyError) {
+          if (!isSyncStorageEpochCurrent(serverId, epoch)) return;
+          if (signal.aborted) break;
+          attempted.set(item.bookId, item);
+          failures.set(item.bookId, verifyError);
+          continue;
         }
-        attempted.set(item.bookId, item);
-        const hadExistingIntent = matchingUpload?.status === 'intent';
+        if (!isSyncStorageEpochCurrent(serverId, epoch)) return;
+        if (signal.aborted) break;
+        if (!activeItem) {
+          await deleteUnconfirmedUpload(serverId, item.bookId, epoch).catch(() => {});
+          continue;
+        }
+
+        let activePayloadJson = activeItem.payload;
+        try {
+          payload = JSON.parse(activePayloadJson) as KavitaProgress;
+        } catch (parseError) {
+          attempted.set(item.bookId, item);
+          failures.set(item.bookId, parseError);
+          continue;
+        }
+
+        const hadExistingIntent =
+          matchingUpload?.status === 'intent' && matchingUpload.payload === activePayloadJson;
         if (!hadExistingIntent) {
           try {
             await recordUnconfirmedUpload(
@@ -426,7 +390,7 @@ async function run(
                 status: 'intent',
                 revision: item.revision,
                 updatedAt: item.updatedAt,
-                payload: item.payload,
+                payload: activePayloadJson,
                 intentRecordedAt: new Date().toISOString(),
               },
               epoch,
@@ -434,19 +398,57 @@ async function run(
           } catch (intentError) {
             if (!isSyncStorageEpochCurrent(serverId, epoch)) return;
             if (signal.aborted) break;
+            attempted.set(item.bookId, item);
             failures.set(item.bookId, intentError);
             continue;
           }
           if (!isSyncStorageEpochCurrent(serverId, epoch)) return;
-          if (signal.aborted || !canClientSend(client)) {
+          if (signal.aborted) {
             await deleteUnconfirmedUpload(serverId, item.bookId, epoch).catch(() => {});
-            stopFlush = true;
             break;
           }
-        } else if (signal.aborted || !canClientSend(client)) {
-          stopFlush = true;
+
+          try {
+            activeItem = await getActivePendingSyncItem(
+              serverId,
+              item.bookId,
+              item.revision,
+              item.updatedAt,
+            );
+          } catch (verifyError) {
+            if (!isSyncStorageEpochCurrent(serverId, epoch)) return;
+            if (signal.aborted) {
+              await deleteUnconfirmedUpload(serverId, item.bookId, epoch).catch(() => {});
+              break;
+            }
+            attempted.set(item.bookId, item);
+            failures.set(item.bookId, verifyError);
+            continue;
+          }
+          if (!isSyncStorageEpochCurrent(serverId, epoch)) return;
+          if (signal.aborted) {
+            await deleteUnconfirmedUpload(serverId, item.bookId, epoch).catch(() => {});
+            break;
+          }
+          if (!activeItem) {
+            await deleteUnconfirmedUpload(serverId, item.bookId, epoch).catch(() => {});
+            continue;
+          }
+          if (activeItem.payload !== activePayloadJson) {
+            activePayloadJson = activeItem.payload;
+            try {
+              payload = JSON.parse(activePayloadJson) as KavitaProgress;
+            } catch (parseError) {
+              await deleteUnconfirmedUpload(serverId, item.bookId, epoch).catch(() => {});
+              attempted.set(item.bookId, item);
+              failures.set(item.bookId, parseError);
+              continue;
+            }
+          }
+        } else if (signal.aborted) {
           break;
         }
+        attempted.set(item.bookId, item);
 
         try {
           await client.saveProgress(payload, signal);
@@ -456,7 +458,8 @@ async function run(
             await deleteUnconfirmedUpload(serverId, item.bookId, epoch).catch(() => {});
           }
           if (!isSyncStorageEpochCurrent(serverId, epoch)) return;
-          if (isPreDispatchStopError(uploadError, signal, client)) {
+          if (signal.aborted) break;
+          if (uploadError instanceof KavitaError && uploadError.transportDenied) {
             stoppedByTransport = true;
             break;
           }
@@ -473,10 +476,6 @@ async function run(
           }
           if (!isSyncStorageEpochCurrent(serverId, epoch)) return;
           failures.set(item.bookId, uploadError);
-          if (shouldStopFlushAfterFailure(uploadError)) {
-            stopFlush = true;
-            break;
-          }
           continue;
         }
 
@@ -497,7 +496,7 @@ async function run(
               status: 'accepted',
               revision: item.revision,
               updatedAt: item.updatedAt,
-              payload: item.payload,
+              payload: activePayloadJson,
               serverUpdatedAt: acceptedAt,
             },
             epoch,
@@ -518,10 +517,20 @@ async function run(
         return;
       }
       try {
-        await confirmSync(item.bookId, serverUpdatedAt, item.revision, item.updatedAt, {
-          serverId,
-          epoch,
-        });
+        await confirmSync(
+          item.bookId,
+          serverUpdatedAt,
+          item.revision,
+          item.updatedAt,
+          {
+            serverId,
+            epoch,
+          },
+          {
+            pageNum: typeof payload.pageNum === 'number' ? payload.pageNum : null,
+            bookScrollId: normalizeScrollId(payload.bookScrollId),
+          },
+        );
         if (!isSyncStorageEpochCurrent(serverId, epoch)) return;
         await deleteUnconfirmedUpload(serverId, item.bookId, epoch).catch(() => {});
         failures.delete(item.bookId);
@@ -531,7 +540,6 @@ async function run(
       }
       if (signal.aborted || !isSyncStorageEpochCurrent(serverId, epoch)) break;
     }
-    if (stopFlush) break;
   }
   if (signal.aborted || !isSyncStorageEpochCurrent(serverId, epoch)) return;
   if (failures.size > 0) {

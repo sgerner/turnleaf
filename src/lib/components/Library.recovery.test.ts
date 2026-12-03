@@ -2,11 +2,9 @@
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { flushSync, mount, unmount } from 'svelte';
-import type * as CredentialsModule from '../native/credentials';
 import type * as DatabaseModule from '../database/database';
 import type * as ThemesModule from '../themes/themes';
 import type { BookRecord, ServerConfig } from '../database/database';
-import { resetCredentialState } from '../native/credentials';
 
 const {
   verifyDownloadedEpubMock,
@@ -60,14 +58,10 @@ vi.mock('../downloads/native-download', () => ({
   verifyDownloadedEpub: (...args: unknown[]) => verifyDownloadedEpubMock(...args),
 }));
 
-vi.mock('../native/credentials', async (importOriginal) => {
-  const actual = await importOriginal<typeof CredentialsModule>();
-  return {
-    ...actual,
-    saveApiKey: vi.fn(async () => {}),
-    removeApiKey: vi.fn(async () => {}),
-  };
-});
+vi.mock('../native/credentials', () => ({
+  saveApiKey: vi.fn(async () => {}),
+  removeApiKey: vi.fn(async () => {}),
+}));
 
 vi.mock('../themes/themes', async (importOriginal) => {
   const actual = await importOriginal<typeof ThemesModule>();
@@ -235,7 +229,6 @@ beforeEach(async () => {
     value: true,
   });
   vi.spyOn(globalThis, 'fetch').mockRejectedValue(new TypeError('Failed to fetch'));
-  resetCredentialState();
   if (!Element.prototype.animate) {
     Element.prototype.animate = () =>
       ({
@@ -398,5 +391,61 @@ describe('Library single-book getBookById recovery paths', () => {
     expect(getBookByIdSpy).toHaveBeenCalledWith(bookAlpha.id, { includeDescription: false });
     expect(getBooksSpy).not.toHaveBeenCalled();
     expect(deleteDownloadedEpubMock).not.toHaveBeenCalled();
+  });
+
+  it('adopts recovered local EPUBs using verified.spineCount while keeping catalog remoteFileSize and pages unchanged', async () => {
+    const nativeDownload = await import('../downloads/native-download');
+    vi.mocked(nativeDownload.listDownloadedEpubs).mockResolvedValueOnce([
+      { relativePath: 'books/server-1-1-10.epub', size: 150_000 },
+    ]);
+    verifyDownloadedEpubMock.mockReset();
+    verifyDownloadedEpubMock.mockResolvedValueOnce({
+      relativePath: 'books/server-1-1-10.epub',
+      nativeUri: 'file:///books/server-1-1-10.epub',
+      webViewUrl: 'blob:server-1-1-10',
+      size: 150_000,
+      spineCount: 10,
+    });
+
+    const actualDb = await vi.importActual<typeof DatabaseModule>('../database/database');
+    await actualDb.reconcileBooks(server.id, [
+      {
+        ...bookAlpha,
+        pages: 25,
+        fileSize: 220_000,
+        remoteFileSize: 220_000,
+        downloadPath: null,
+        downloadStatus: 'none',
+      },
+    ]);
+    Object.defineProperty(window.navigator, 'onLine', { configurable: true, value: false });
+    const fetchSpy = vi.mocked(globalThis.fetch);
+    fetchSpy.mockClear();
+
+    const { target } = await mountLibrary();
+    await waitForCondition(() => markDownloadedSpy.mock.calls.length === 1);
+
+    expect(markDownloadedSpy).toHaveBeenCalledWith(
+      bookAlpha.id,
+      'books/server-1-1-10.epub',
+      150_000,
+      {
+        downloadedBytes: 150_000,
+        downloadedPages: 10,
+        preserveCatalogBaseline: true,
+      },
+    );
+    expect(fetchSpy).not.toHaveBeenCalled();
+    expect(target.textContent).toContain('Update available');
+
+    const [persisted] = await actualDb.getBooks(server.id);
+    expect(persisted).toMatchObject({
+      pages: 25,
+      fileSize: 150_000,
+      remoteFileSize: 220_000,
+      downloadedBytes: 150_000,
+      downloadedPages: 10,
+      downloadOutdated: true,
+    });
   });
 });

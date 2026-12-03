@@ -2,10 +2,9 @@
 
 import { beforeEach, expect, it, vi } from 'vitest';
 import { CapacitorHttp } from '@capacitor/core';
-import { Network, type ConnectionStatus } from '@capacitor/network';
-import { KavitaClient, KavitaError, settleOnAbort } from './client';
+import { Network } from '@capacitor/network';
+import { KavitaClient, settleOnAbort } from './client';
 import { mapSeriesToBooks } from './mapper';
-import { recordTransportDisconnect } from './reachability';
 import { redirectTarget } from './redirects';
 import { readHealthVersion } from './validation';
 import {
@@ -16,14 +15,6 @@ import {
   saveServer,
 } from '../database/database';
 import { clearDiagnostics, exportDiagnostics, getDiagnosticCount } from '../diagnostics/log';
-import {
-  getCredentialState,
-  markCredentialMissing,
-  markCredentialUnreadable,
-  resetCredentialState,
-  saveApiKey,
-  syncLoadedCredential,
-} from '../native/credentials';
 import {
   NATIVE_NETWORK_SETTLE_DELAY_MS,
   getSettledNativeTransportGeneration,
@@ -85,7 +76,6 @@ vi.mock('@capacitor/network', () => ({
 
 beforeEach(() => {
   clearDiagnostics();
-  resetCredentialState();
   resetNativeNetworkTracker();
   networkListeners.clear();
   Object.defineProperty(navigator, 'onLine', { configurable: true, value: true });
@@ -1262,14 +1252,13 @@ it('omits response diagnostics when getCover receives an error status while requ
   });
 
   capacitorRuntime.native = true;
-  const nativeClient = new KavitaClient('https://books.example.com', 'native-key');
   vi.mocked(CapacitorHttp.request).mockResolvedValueOnce({
     status: 503,
     headers: {},
     url: '',
     data: '',
   });
-  await expect(nativeClient.getSeriesDetail(4)).rejects.toMatchObject({
+  await expect(client.getSeriesDetail(4)).rejects.toMatchObject({
     kind: 'server',
     status: 503,
   });
@@ -1485,298 +1474,6 @@ it('excludes Manga EPUBs even when a server ignores the Libraries filter stateme
       }),
     }),
   );
-});
-
-it('never sends empty or whitespace x-api-key headers on browser or native requests', async () => {
-  const browserClient = new KavitaClient('https://books.example.com', '   ');
-  expect(browserClient.canSendRequests()).toBe(false);
-  await expect(browserClient.getBookSeries()).rejects.toThrow(KavitaError);
-  await expect(browserClient.getCover(4)).rejects.toThrow('Enter a Kavita auth key.');
-  expect(fetch).not.toHaveBeenCalled();
-
-  capacitorRuntime.native = true;
-  const nativeClient = new KavitaClient('https://books.example.com', '');
-  await expect(nativeClient.getProgress(1)).rejects.toThrow('Enter a Kavita auth key.');
-  expect(CapacitorHttp.request).not.toHaveBeenCalled();
-});
-
-it('trips the central credential breaker on 401 and 403 and blocks follow-up requests', async () => {
-  const loaded = syncLoadedCredential('stale-key', 'server_primary_api_key');
-  vi.mocked(fetch).mockResolvedValueOnce({
-    ok: false,
-    status: 401,
-    headers: { get: () => null },
-  } as unknown as Response);
-
-  const client = new KavitaClient('https://books.example.com', 'stale-key', {
-    credentialEpoch: loaded.epoch,
-  });
-  await expect(client.getBookSeries()).rejects.toMatchObject({
-    kind: 'authentication',
-    status: 401,
-  });
-  expect(getCredentialState()).toEqual({
-    status: 'rejected',
-    epoch: loaded.epoch,
-    statusCode: 401,
-  });
-
-  const secondClient = new KavitaClient('https://books.example.com', 'stale-key', {
-    credentialEpoch: loaded.epoch,
-  });
-  expect(secondClient.canSendRequests()).toBe(false);
-  await expect(secondClient.getCover(4)).rejects.toMatchObject({
-    kind: 'authentication',
-    status: 401,
-  });
-  await expect(secondClient.getProgress(1)).rejects.toMatchObject({
-    kind: 'authentication',
-    status: 401,
-  });
-  expect(fetch).toHaveBeenCalledTimes(1);
-});
-
-it('ignores a late 401 from an older client epoch after a replacement key is saved', async () => {
-  const stale = syncLoadedCredential('stale-key', 'server_primary_api_key');
-  let rejectInFlight!: (response: Response) => void;
-  vi.mocked(fetch)
-    .mockImplementationOnce(
-      () =>
-        new Promise<Response>((resolve) => {
-          rejectInFlight = resolve;
-        }),
-    )
-    .mockResolvedValueOnce({
-      ok: true,
-      status: 200,
-      headers: { get: () => null },
-      json: async () => [],
-    } as unknown as Response);
-
-  const staleClient = new KavitaClient('https://books.example.com', 'stale-key', {
-    credentialEpoch: stale.epoch,
-  });
-  const pending = staleClient.getBookSeries();
-
-  await saveApiKey('server_primary_api_key', 'fresh-key');
-  const freshEpoch = getCredentialState().epoch;
-  const freshClient = new KavitaClient('https://books.example.com', 'fresh-key', {
-    credentialEpoch: freshEpoch,
-  });
-
-  rejectInFlight({
-    ok: false,
-    status: 401,
-    headers: { get: () => null },
-  } as unknown as Response);
-  await expect(pending).rejects.toMatchObject({ kind: 'authentication', status: 401 });
-
-  expect(getCredentialState()).toEqual({ status: 'ready', epoch: freshEpoch });
-  expect(freshClient.canSendRequests()).toBe(true);
-  await expect(freshClient.getBookSeries()).resolves.toEqual([]);
-});
-
-it('allows testConnection probes for a replacement key while saved credentials are rejected', async () => {
-  const stale = syncLoadedCredential('stale-key', 'server_primary_api_key');
-  vi.mocked(fetch).mockResolvedValueOnce({
-    ok: false,
-    status: 401,
-    headers: { get: () => null },
-  } as unknown as Response);
-  await expect(
-    new KavitaClient('https://books.example.com', 'stale-key', {
-      credentialEpoch: stale.epoch,
-    }).getBookSeries(),
-  ).rejects.toThrow('Kavita rejected this auth key.');
-  expect(getCredentialState().status).toBe('rejected');
-
-  vi.mocked(fetch)
-    .mockResolvedValueOnce({
-      ok: true,
-      status: 200,
-      headers: { get: () => null },
-      json: async () => [{ id: 1, name: 'Books', type: 2 }],
-    } as unknown as Response)
-    .mockResolvedValueOnce({
-      ok: true,
-      status: 200,
-      headers: { get: () => null },
-      json: async () => ({ version: '0.8.8' }),
-    } as unknown as Response);
-
-  const probeResult = await new KavitaClient(
-    'https://books.example.com',
-    'replacement-key',
-  ).testConnection();
-  expect(probeResult).toEqual({
-    version: '0.8.8',
-    bookLibraries: [{ id: 1, name: 'Books', type: 2 }],
-  });
-});
-
-it('trips the credential breaker when an in-flight native request returns 401 after abort', async () => {
-  capacitorRuntime.native = true;
-  const loaded = syncLoadedCredential('stale-key', 'server_primary_api_key');
-  const controller = new AbortController();
-  vi.mocked(CapacitorHttp.request).mockImplementationOnce(async () => {
-    controller.abort();
-    return {
-      status: 401,
-      headers: {},
-      url: 'https://books.example.com/api/Series/v2',
-      data: '',
-    };
-  });
-
-  const client = new KavitaClient('https://books.example.com', 'stale-key', {
-    credentialEpoch: loaded.epoch,
-  });
-  await expect(client.getBookSeries(controller.signal)).rejects.toMatchObject({
-    name: 'AbortError',
-  });
-  expect(getCredentialState()).toEqual({
-    status: 'rejected',
-    epoch: loaded.epoch,
-    statusCode: 401,
-  });
-  expect(client.canSendRequests()).toBe(false);
-});
-
-it('blocks non-probe requests and getProgress retries when credentials become missing or unreadable', async () => {
-  capacitorRuntime.native = true;
-  markCredentialMissing(null);
-
-  const staleClient = new KavitaClient('https://books.example.com', 'leftover-key');
-  expect(staleClient.canSendRequests()).toBe(false);
-  await expect(staleClient.getBookSeries()).rejects.toMatchObject({
-    kind: 'authentication',
-  });
-  expect(CapacitorHttp.request).not.toHaveBeenCalled();
-
-  markCredentialUnreadable('server_primary_api_key');
-  const unreadableClient = new KavitaClient('https://books.example.com', 'leftover-key');
-  expect(unreadableClient.canSendRequests()).toBe(false);
-  await expect(unreadableClient.getBookSeries()).rejects.toMatchObject({
-    kind: 'authentication',
-  });
-  expect(CapacitorHttp.request).not.toHaveBeenCalled();
-
-  // Probe requests for a candidate replacement key remain allowed while saved credentials are missing/unreadable
-  vi.mocked(CapacitorHttp.request)
-    .mockResolvedValueOnce({
-      status: 200,
-      headers: {},
-      url: '',
-      data: JSON.stringify([{ id: 1, name: 'Books', type: 2 }]),
-    })
-    .mockResolvedValueOnce({
-      status: 200,
-      headers: {},
-      url: '',
-      data: JSON.stringify({ version: '0.8.9' }),
-    });
-  await expect(
-    new KavitaClient('https://books.example.com', 'candidate-key').testConnection(),
-  ).resolves.toEqual({
-    version: '0.8.9',
-    bookLibraries: [{ id: 1, name: 'Books', type: 2 }],
-  });
-
-  // getProgress does not retry a transient error if credentials become missing mid-request
-  capacitorRuntime.native = false;
-  const active = syncLoadedCredential('active-key', 'server_primary_api_key');
-  const activeClient = new KavitaClient('https://books.example.com', 'active-key', {
-    credentialEpoch: active.epoch,
-  });
-  const fetchMock = vi.fn().mockImplementationOnce(async () => {
-    markCredentialMissing('server_primary_api_key');
-    return {
-      ok: false,
-      status: 500,
-      headers: { get: () => null },
-    };
-  });
-  vi.stubGlobal('fetch', fetchMock as unknown as typeof fetch);
-
-  await expect(activeClient.getProgress(7)).rejects.toMatchObject({
-    kind: 'server',
-    status: 500,
-  });
-  expect(fetchMock).toHaveBeenCalledTimes(1);
-});
-
-it('rejects tampered baseUrl values before sending x-api-key over browser or native requests', async () => {
-  for (const unsafeBaseUrl of [
-    'ftp://books.example.com',
-    'file:///etc/passwd',
-    'https://user:pass@books.example.com',
-    'https://books.example.com?api_key=leak',
-    'https://books.example.com#fragment',
-  ]) {
-    await expect(new KavitaClient(unsafeBaseUrl, 'secret-key').getBookSeries()).rejects.toThrow(
-      'Invalid Kavita server address.',
-    );
-    await expect(new KavitaClient(unsafeBaseUrl, 'secret-key').testConnection()).rejects.toThrow(
-      'Invalid Kavita server address.',
-    );
-  }
-  expect(fetch).not.toHaveBeenCalled();
-  expect(CapacitorHttp.request).not.toHaveBeenCalled();
-});
-
-it('gates initial, retry, and redirect native requests via beforeNativeRequest and credentials', async () => {
-  capacitorRuntime.native = true;
-  const loaded = syncLoadedCredential('live-key', 'server_primary_api_key');
-  let allowTransport = false;
-  const beforeNativeRequest = vi.fn(
-    async (signal?: AbortSignal) => !signal?.aborted && allowTransport,
-  );
-  const client = new KavitaClient('https://books.example.com', 'live-key', {
-    credentialEpoch: loaded.epoch,
-    beforeNativeRequest,
-  });
-
-  await expect(client.getBookSeries()).rejects.toMatchObject({
-    kind: 'network',
-    message: 'No network connection.',
-    transportDenied: true,
-  });
-  expect(CapacitorHttp.request).not.toHaveBeenCalled();
-
-  allowTransport = true;
-  vi.mocked(CapacitorHttp.request).mockImplementationOnce(async () => {
-    allowTransport = false;
-    return {
-      status: 503,
-      headers: {},
-      url: 'https://books.example.com/api/Reader/get-progress?chapterId=7',
-      data: '',
-    };
-  });
-  await expect(client.getProgress(7)).rejects.toMatchObject({
-    kind: 'network',
-    message: 'No network connection.',
-    transportDenied: true,
-  });
-  expect(CapacitorHttp.request).toHaveBeenCalledTimes(1);
-
-  allowTransport = true;
-  vi.mocked(CapacitorHttp.request).mockReset();
-  vi.mocked(CapacitorHttp.request).mockImplementationOnce(async () => {
-    allowTransport = false;
-    return {
-      status: 307,
-      headers: { location: '/next/api/Series/v2?PageNumber=1&PageSize=500' },
-      url: 'https://books.example.com/api/Series/v2?PageNumber=1&PageSize=500',
-      data: '',
-    };
-  });
-  await expect(client.getBookSeries()).rejects.toMatchObject({
-    kind: 'network',
-    message: 'No network connection.',
-    transportDenied: true,
-  });
-  expect(CapacitorHttp.request).toHaveBeenCalledTimes(1);
 });
 
 it('keeps downloaded sequels available and retains pending progress sync when CollapseSeriesRelationships is enabled in Kavita user preferences', async () => {
@@ -2492,176 +2189,6 @@ it('continues trailing sequential fetches past short pages until advertised tota
   expect(series).toHaveLength(330);
   expect(series[0]?.id).toBe(1);
   expect(series[329]?.id).toBe(1530);
-});
-
-it('trips the credential breaker and aborts sibling concurrent series pages on 401', async () => {
-  const loaded = syncLoadedCredential('rotating-key', 'server_primary_api_key');
-  const totalPages = 8;
-  const siblingSignals: AbortSignal[] = [];
-  let rejectPage3: (() => void) | undefined;
-
-  const fetchMock = vi.fn((input: string | URL | Request, init?: RequestInit) => {
-    const url = new URL(String(input));
-    if (url.pathname === '/api/Library/libraries') {
-      return Promise.resolve({
-        ok: true,
-        status: 200,
-        headers: { get: () => null },
-        json: async () => [{ id: 1, name: 'Books', type: 2 }],
-      });
-    }
-    const pageNumber = Number(url.searchParams.get('PageNumber'));
-    if (pageNumber === 1) {
-      return Promise.resolve({
-        ok: true,
-        status: 200,
-        headers: paginationHeaders(totalPages, 1),
-        json: async () => makeSeriesPage(1, 500),
-      });
-    }
-    const signal = init?.signal;
-    if (pageNumber === 3) {
-      return new Promise((resolve) => {
-        rejectPage3 = () =>
-          resolve({
-            ok: false,
-            status: 401,
-            headers: { get: () => null },
-          });
-      });
-    }
-    if (signal) siblingSignals.push(signal);
-    return new Promise((_resolve, reject) => {
-      signal?.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')), {
-        once: true,
-      });
-    });
-  });
-  vi.stubGlobal('fetch', fetchMock as unknown as typeof fetch);
-
-  const client = new KavitaClient('https://books.example.com', 'rotating-key', {
-    credentialEpoch: loaded.epoch,
-  });
-  const promise = client.getBookSeries();
-  await vi.waitFor(() => {
-    expect(siblingSignals).toHaveLength(3);
-    expect(rejectPage3).toBeDefined();
-  });
-
-  rejectPage3?.();
-
-  await expect(promise).rejects.toMatchObject({
-    kind: 'authentication',
-    status: 401,
-  });
-  expect(siblingSignals.every((sig) => sig.aborted)).toBe(true);
-  expect(fetchMock).toHaveBeenCalledTimes(6);
-  expect(getCredentialState()).toEqual({
-    status: 'rejected',
-    epoch: loaded.epoch,
-    statusCode: 401,
-  });
-  expect(client.canSendRequests()).toBe(false);
-});
-
-it('blocks native requests and redirect hops on disconnect-during-probe', async () => {
-  capacitorRuntime.native = true;
-  vi.mocked(Network.getStatus).mockResolvedValue({
-    connected: true,
-    connectionType: 'wifi',
-  });
-  const loaded = syncLoadedCredential('native-key');
-  let hopCount = 0;
-
-  vi.mocked(CapacitorHttp.request).mockResolvedValue({
-    status: 302,
-    headers: { Location: '/api/Series/series-detail?seriesId=1&hop=1' },
-    data: '',
-    url: 'http://192.168.1.20:5000/api/Series/series-detail?seriesId=1',
-  });
-
-  const initialClient = new KavitaClient('http://192.168.1.20:5000', 'native-key', {
-    credentialEpoch: loaded.epoch,
-    beforeNativeRequest: async () => {
-      recordTransportDisconnect();
-      return true;
-    },
-  });
-
-  await expect(initialClient.getSeriesDetail(1)).rejects.toMatchObject({
-    kind: 'network',
-    transportDenied: true,
-  });
-  expect(CapacitorHttp.request).not.toHaveBeenCalled();
-
-  const redirectClient = new KavitaClient('http://192.168.1.20:5000', 'native-key', {
-    credentialEpoch: loaded.epoch,
-    beforeNativeRequest: async () => {
-      hopCount += 1;
-      if (hopCount === 2) {
-        recordTransportDisconnect();
-      }
-      return true;
-    },
-  });
-
-  await expect(redirectClient.getSeriesDetail(1)).rejects.toMatchObject({
-    kind: 'network',
-    transportDenied: true,
-  });
-  expect(CapacitorHttp.request).toHaveBeenCalledTimes(1);
-});
-
-it('revalidates live native reachability on disconnect-at-dispatch across initial requests and redirect hops', async () => {
-  capacitorRuntime.native = true;
-  const loaded = syncLoadedCredential('native-key');
-  const deniedStatuses: Array<ConnectionStatus | null> = [];
-
-  vi.mocked(Network.getStatus).mockResolvedValueOnce({
-    connected: false,
-    connectionType: 'none',
-  });
-
-  const initialClient = new KavitaClient('http://192.168.1.20:5000', 'native-key', {
-    credentialEpoch: loaded.epoch,
-    beforeNativeRequest: async () => true,
-    onNativeTransportDenied: (status) => {
-      deniedStatuses.push(status);
-    },
-  });
-
-  await expect(initialClient.getSeriesDetail(1)).rejects.toMatchObject({
-    kind: 'network',
-    transportDenied: true,
-  });
-  expect(CapacitorHttp.request).not.toHaveBeenCalled();
-  expect(deniedStatuses).toEqual([{ connected: false, connectionType: 'none' }]);
-
-  vi.mocked(Network.getStatus)
-    .mockResolvedValueOnce({ connected: true, connectionType: 'wifi' })
-    .mockResolvedValueOnce({ connected: false, connectionType: 'none' });
-  vi.mocked(CapacitorHttp.request).mockResolvedValueOnce({
-    status: 302,
-    headers: { Location: '/api/Series/series-detail?seriesId=1&hop=1' },
-    data: '',
-    url: 'http://192.168.1.20:5000/api/Series/series-detail?seriesId=1',
-  });
-
-  const redirectClient = new KavitaClient('http://192.168.1.20:5000', 'native-key', {
-    credentialEpoch: loaded.epoch,
-    beforeNativeRequest: async () => true,
-    onNativeTransportDenied: (status) => {
-      deniedStatuses.push(status);
-    },
-  });
-
-  await expect(redirectClient.getSeriesDetail(1)).rejects.toMatchObject({
-    kind: 'network',
-    transportDenied: true,
-  });
-  expect(CapacitorHttp.request).toHaveBeenCalledTimes(1);
-  expect(deniedStatuses).toHaveLength(2);
-  expect(deniedStatuses[1]).toEqual({ connected: false, connectionType: 'none' });
 });
 
 it('filters non-book libraries across out-of-order concurrent Pagination pages', async () => {
@@ -3972,4 +3499,22 @@ it('resolves an already-dispatched native saveProgress write when it finishes wi
   resolvePost({ status: 200, headers: {}, url: '', data: '' });
   await expect(firstUpload).resolves.toBeUndefined();
   expect(firstSettled).toBe(true);
+});
+
+it('reads Kavita version from the authenticated account when health reports Ok', async () => {
+  vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+    const url = new URL(String(input));
+    if (url.pathname === '/api/Health') return new Response('Ok');
+    const body =
+      url.pathname === '/api/Library/libraries'
+        ? [{ id: 1, name: 'Books', type: 2 }]
+        : { id: 1, username: 'reader', kavitaVersion: ' 0.9.1.4 ' };
+    return Response.json(body);
+  });
+  await expect(
+    new KavitaClient('https://books.example.com', 'abc123').testConnection(),
+  ).resolves.toEqual({
+    version: '0.9.1.4',
+    bookLibraries: [{ id: 1, name: 'Books', type: 2 }],
+  });
 });

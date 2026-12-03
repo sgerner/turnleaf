@@ -104,8 +104,6 @@ describe('Library parallel reader preload', () => {
         status?: number;
       },
       KavitaClient: class MockKavitaClient {
-        credentialEpoch = 0;
-        canSendRequests = () => true;
         coverUrl = (seriesId: number) => `https://kavita.example.com/cover/${seriesId}`;
         coverUrls = (coverKey: string) => [`https://kavita.example.com/cover/${coverKey}`];
         getCover = async () => new Blob(['cover']);
@@ -122,7 +120,6 @@ describe('Library parallel reader preload', () => {
             latestReadDate: downloadedBook.lastReadAt,
           },
         ];
-        getBookSeries = async () => this.getAllSeriesForLibrary();
         getSeriesDetail = async () => ({
           volumes: [
             {

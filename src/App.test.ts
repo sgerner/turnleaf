@@ -8,7 +8,6 @@ import type * as CapacitorCoreModule from '@capacitor/core';
 import type { BookRecord, ServerConfig } from './lib/database/database';
 import type * as NativeDownloadModule from './lib/downloads/native-download';
 import type * as ReleasesModule from './lib/github/releases';
-import type * as CredentialsModule from './lib/native/credentials';
 import type * as ThemesModule from './lib/themes/themes';
 
 import { clearDiagnostics, exportDiagnostics } from './lib/diagnostics/log';
@@ -148,16 +147,12 @@ vi.mock('@capacitor/filesystem', () => ({
   },
 }));
 
-vi.mock('./lib/native/credentials', async (importOriginal) => {
-  const actual = await importOriginal<typeof CredentialsModule>();
-  return {
-    ...actual,
-    prepare: prepareCredentialsMock,
-    getApiKey: getApiKeyMock,
-    removeApiKey: removeApiKeyMock,
-    saveApiKey: vi.fn().mockResolvedValue(undefined),
-  };
-});
+vi.mock('./lib/native/credentials', () => ({
+  prepare: prepareCredentialsMock,
+  getApiKey: getApiKeyMock,
+  removeApiKey: removeApiKeyMock,
+  saveApiKey: vi.fn().mockResolvedValue(undefined),
+}));
 
 vi.mock('./lib/database/database', () => ({
   ServerCasMismatchError: class ServerCasMismatchError extends Error {},
@@ -229,7 +224,6 @@ vi.mock('./lib/reader/session', () => ({
 }));
 
 import App from './App.svelte';
-import { resetCredentialState } from './lib/native/credentials';
 
 function ensureElementAnimate(): void {
   if (typeof Element.prototype.animate !== 'function') {
@@ -264,7 +258,6 @@ describe('App shell releaseBanner layout', () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
-    resetCredentialState();
     ensureElementAnimate();
     runtimeState.platform = 'android';
     Object.defineProperty(window.navigator, 'onLine', {
@@ -855,7 +848,6 @@ describe('App.svelte static ambient glows and reader unmount behavior', () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
-    resetCredentialState();
     ensureElementAnimate();
     runtimeState.platform = 'web';
     networkGetStatusMock.mockReset();
@@ -1089,15 +1081,16 @@ describe('App.svelte static ambient glows and reader unmount behavior', () => {
       resolveSlowBooks = res;
     });
 
-    getBooksMock
-      .mockRejectedValueOnce(new Error('sqlite read failed'))
-      .mockReturnValueOnce(slowBooksPromise);
+    getApiKeyMock
+      .mockRejectedValueOnce(new Error('keystore locked'))
+      .mockResolvedValueOnce('secret-api-key');
+    getBooksMock.mockResolvedValueOnce([downloadedBook]).mockReturnValueOnce(slowBooksPromise);
 
     mounted = mount(App, { target });
 
     await vi.waitFor(() => {
-      expect(target.querySelector('[role="alert"]')?.textContent).toContain(
-        'Turnleaf could not open its local data.',
+      expect(target.querySelector('[data-credential-alert]')?.textContent).toContain(
+        'Turnleaf could not read the saved Kavita key.',
       );
     });
     expect(getPreferencesMock).toHaveBeenCalledTimes(1);
@@ -1151,7 +1144,6 @@ describe('App cold-launch parallel hydration', () => {
 
   beforeEach(async () => {
     vi.clearAllMocks();
-    resetCredentialState();
     await clearDiagnostics();
     ensureElementAnimate();
     runtimeState.platform = 'android';
@@ -1336,31 +1328,25 @@ describe('App cold-launch parallel hydration', () => {
     });
   });
 
-  it('preserves degraded unreadable-key recovery, Reset local data, and post-unmount diagnostic guards', async () => {
-    networkGetStatusMock.mockResolvedValue({ connected: true, connectionType: 'wifi' });
+  it('preserves Retry, Enter auth key, Reset local data, and post-unmount diagnostic guards', async () => {
     getApiKeyMock.mockRejectedValueOnce(new Error('keystore locked'));
     mounted = mount(App, { target: container });
     await vi.waitFor(() => {
-      expect(
-        container.querySelector('[data-credential-alert="unreadable"]')?.textContent,
-      ).toContain(
-        'Turnleaf could not read the saved Kavita auth key. Downloaded books remain available offline.',
+      expect(container.querySelector('[data-credential-alert]')?.textContent).toContain(
+        'Turnleaf could not read the saved Kavita key. Retry or enter the key again.',
       );
     });
-    expect(container.textContent).toContain('Static Glows Handbook');
-    expect(capacitorHttpRequestMock).not.toHaveBeenCalled();
     expect(exportDiagnostics({ appVersion: '0.3.5', platform: 'android' })).toContain(
       'startup endpoint=local/credentials detail=credential-read-failed',
     );
-    const reconnectBtn = container.querySelector<HTMLButtonElement>('[data-credential-reconnect]');
-    reconnectBtn?.click();
+    const enterKeyBtn = [...container.querySelectorAll<HTMLButtonElement>('.alert button')].find(
+      (btn) => btn.textContent?.trim() === 'Enter auth key',
+    );
+    enterKeyBtn?.click();
     flushSync();
     expect(container.textContent).toContain('Reconnect to Kavita');
 
     await unmount(mounted);
-    networkGetStatusMock
-      .mockReset()
-      .mockResolvedValue({ connected: false, connectionType: 'none' });
     container.innerHTML = '';
     await clearDiagnostics();
 
@@ -1707,41 +1693,33 @@ describe('App cold-launch parallel hydration', () => {
     expect(pendingHandleRemove).toHaveBeenCalledOnce();
     expect(networkListeners.size).toBe(0);
 
-    // 2. Database failure disposes startup listener, Retry hands off cleanly to degraded Library on missing key,
-    // and Reconnect to Onboarding disposes Library's listener without leaking.
-    networkGetStatusMock.mockResolvedValue({ connected: true, connectionType: 'wifi' });
-    getBooksMock
-      .mockRejectedValueOnce(new Error('sqlite read error'))
-      .mockResolvedValue([downloadedBook]);
+    // 2. Credential errors leave local books available and retain one Library listener.
     getApiKeyMock
-      .mockResolvedValueOnce('secret-api-key')
+      .mockRejectedValueOnce(new Error('keystore locked'))
       .mockResolvedValueOnce(null)
       .mockResolvedValueOnce('secret-api-key');
 
     mounted = mount(App, { target: container });
     await vi.waitFor(() => {
-      expect(container.querySelector('[role="alert"]')?.textContent).toContain(
-        'Turnleaf could not open its local data.',
+      expect(container.querySelector('[data-credential-alert]')?.textContent).toContain(
+        'Turnleaf could not read the saved Kavita key.',
       );
     });
-    expect(networkListeners.size).toBe(0);
+    expect(container.textContent).toContain('Static Glows Handbook');
+    expect(networkListeners.size).toBe(1);
+    expect(capacitorHttpRequestMock).not.toHaveBeenCalled();
 
-    // Retry #1 succeeds in SQLite with missing key -> mounts degraded Library with single handed-off listener.
+    // Retry returns no key and keeps the same offline library available.
     const retryBtn = [...container.querySelectorAll<HTMLButtonElement>('.alert button')].find(
       (btn) => btn.textContent?.trim() === 'Retry',
     );
     retryBtn?.click();
     await vi.waitFor(() => {
-      expect(container.querySelector('[data-credential-alert="missing"]')).not.toBeNull();
+      expect(container.querySelector('[data-credential-alert]')?.textContent).toContain(
+        'Enter a Kavita auth key.',
+      );
     });
     expect(networkListeners.size).toBe(1);
-
-    // Reconnect from degraded Library transitions to Onboarding and removes Library's listener.
-    container.querySelector<HTMLButtonElement>('[data-credential-reconnect]')?.click();
-    await vi.waitFor(() => {
-      expect(container.textContent).toContain('Reconnect to Kavita');
-      expect(networkListeners.size).toBe(0);
-    });
 
     await unmount(mounted);
     mounted = null;
@@ -1781,7 +1759,11 @@ describe('App cold-launch parallel hydration', () => {
     epubScanDeferred.resolve([{ relativePath: 'books/book-1.epub', size: 524_288 }]);
 
     await vi.waitFor(() => {
-      expect(markDownloadedMock).toHaveBeenCalledWith('book-1', 'books/book-1.epub', 524_288);
+      expect(markDownloadedMock).toHaveBeenCalledWith('book-1', 'books/book-1.epub', 524_288, {
+        downloadedBytes: 524_288,
+        downloadedPages: undefined,
+        preserveCatalogBaseline: true,
+      });
       expect(
         container.querySelector('[aria-label*="downloaded for offline reading"]'),
       ).not.toBeNull();
@@ -1894,18 +1876,18 @@ describe('App cold-launch parallel hydration', () => {
       return { status: 200, headers: {}, url, data: [] };
     });
 
-    // Offline cold launch with pendingServerIdentityGate: cached book rows, download adoption,
-    // cover requests, and progress uploads stay fail-closed.
+    // Offline cold launch with pendingServerIdentityGate: downloaded books remain visible and readable
+    // offline while cover requests and progress uploads stay paused until verification completes.
     networkGetStatusMock.mockResolvedValue({ connected: false, connectionType: 'none' });
     mounted = mount(App, { target: container });
-    await flushMicrotasks(8);
-
-    expect(container.textContent).not.toContain('Static Glows Handbook');
-    expect(listDownloadedEpubsMock).not.toHaveBeenCalled();
+    await vi.waitFor(() => {
+      expect(container.textContent).toContain('Static Glows Handbook');
+    });
+    expect(listDownloadedEpubsMock).toHaveBeenCalledTimes(1);
     expect(requestedUrls).toEqual([]);
 
     // Reconnect starts refresh + account probe; before /api/Account/refresh-account resolves,
-    // cached rows, covers, and progress uploads remain blocked.
+    // local books remain accessible while remote cover downloads and progress uploads stay blocked.
     networkGetStatusMock.mockResolvedValue({ connected: true, connectionType: 'wifi' });
     for (const listener of networkListeners) {
       listener({ connected: true, connectionType: 'wifi' });
@@ -1914,21 +1896,21 @@ describe('App cold-launch parallel hydration', () => {
     await vi.waitFor(() => {
       expect(requestedUrls.some((url) => url.endsWith('/api/Account/refresh-account'))).toBe(true);
     });
-    expect(container.textContent).not.toContain('Static Glows Handbook');
+    expect(container.textContent).toContain('Static Glows Handbook');
     expect(requestedUrls.some((url) => url.includes('/api/Image/'))).toBe(false);
     expect(requestedUrls.some((url) => url.includes('/api/Reader/save-progress'))).toBe(false);
 
     // Once account + catalog continuity verify, the gate clears and Library publishes the verified book.
     accountDeferred.resolve({ id: 1, username: 'reader' });
     await vi.waitFor(() => {
-      expect(container.textContent).toContain('Static Glows Handbook');
+      expect(saveServerMock).toHaveBeenCalledWith(
+        expect.objectContaining({ id: 'server-1' }),
+        expect.objectContaining({
+          pendingIdentityGate: null,
+          expectedCurrentServerId: 'server-1',
+        }),
+      );
     });
-    expect(saveServerMock).toHaveBeenCalledWith(
-      expect.objectContaining({ id: 'server-1' }),
-      expect.objectContaining({
-        pendingIdentityGate: null,
-        expectedCurrentServerId: 'server-1',
-      }),
-    );
+    expect(container.textContent).toContain('Static Glows Handbook');
   });
 });

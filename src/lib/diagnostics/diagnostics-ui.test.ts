@@ -3,7 +3,6 @@
 import { flushSync, mount, unmount, type Component } from 'svelte';
 import { SvelteMap } from 'svelte/reactivity';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type * as CredentialsModule from '../native/credentials';
 import type * as ReleasesModule from '../github/releases';
 import type * as ThemesModule from '../themes/themes';
 import type * as DiagnosticsLogModule from './log';
@@ -86,25 +85,19 @@ vi.mock('../database/database', () => ({
   }),
 }));
 
-vi.mock('../native/credentials', async (importOriginal) => {
-  const actual = await importOriginal<typeof CredentialsModule>();
-  return {
-    ...actual,
-    prepare: vi.fn(async () => undefined),
-    getApiKey: vi.fn(async () => {
-      if (env.failGetApiKey) throw new Error('Keystore locked');
-      return env.savedApiKey;
-    }),
-    saveApiKey: vi.fn(async (ref: string, key: string) => {
-      env.savedApiKey = key;
-      actual.syncLoadedCredential(key, ref);
-    }),
-    removeApiKey: vi.fn(async () => {
-      env.savedApiKey = null;
-      actual.resetCredentialState();
-    }),
-  };
-});
+vi.mock('../native/credentials', () => ({
+  prepare: vi.fn(async () => undefined),
+  getApiKey: vi.fn(async () => {
+    if (env.failGetApiKey) throw new Error('Keystore locked');
+    return env.savedApiKey;
+  }),
+  saveApiKey: vi.fn(async (_ref: string, key: string) => {
+    env.savedApiKey = key;
+  }),
+  removeApiKey: vi.fn(async () => {
+    env.savedApiKey = null;
+  }),
+}));
 
 vi.mock('../github/releases', async (importOriginal) => {
   const actual = await importOriginal<typeof ReleasesModule>();
@@ -135,7 +128,6 @@ import { Filesystem } from '@capacitor/filesystem';
 import App from '../../App.svelte';
 import DiagnosticsPanel from '../components/DiagnosticsPanel.svelte';
 import Onboarding from '../components/Onboarding.svelte';
-import { resetCredentialState } from '../native/credentials';
 import { clearDiagnostics, exportDiagnostics, getDiagnosticCount, recordDiagnostic } from './log';
 
 const mountedComponents: Array<Record<string, unknown>> = [];
@@ -210,7 +202,6 @@ describe('shared diagnostics across onboarding and startup', () => {
     env.savedServer = null;
     env.savedApiKey = null;
     window.localStorage.clear();
-    resetCredentialState();
     vi.clearAllMocks();
     await clearDiagnostics();
   });

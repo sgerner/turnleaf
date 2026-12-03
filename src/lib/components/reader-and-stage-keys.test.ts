@@ -3,7 +3,6 @@
 import type { Contents, Location } from 'epubjs';
 import { flushSync, mount, tick, unmount } from 'svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type * as CredentialsModule from '../native/credentials';
 import type * as DatabaseModule from '../database/database';
 import type * as ReleasesModule from '../github/releases';
 import type * as NativeDownloadModule from '../downloads/native-download';
@@ -208,16 +207,12 @@ vi.mock('../database/database', async (importOriginal) => {
   };
 });
 
-vi.mock('../native/credentials', async (importOriginal) => {
-  const actual = await importOriginal<typeof CredentialsModule>();
-  return {
-    ...actual,
-    prepare: vi.fn(async () => undefined),
-    getApiKey: vi.fn(async () => 'test-api-key'),
-    saveApiKey: vi.fn(async () => undefined),
-    removeApiKey: vi.fn(async () => undefined),
-  };
-});
+vi.mock('../native/credentials', () => ({
+  prepare: vi.fn(async () => undefined),
+  getApiKey: vi.fn(async () => 'test-api-key'),
+  saveApiKey: vi.fn(async () => undefined),
+  removeApiKey: vi.fn(async () => undefined),
+}));
 
 vi.mock('../github/releases', async (importOriginal) => {
   const actual = await importOriginal<typeof ReleasesModule>();
@@ -483,7 +478,6 @@ vi.mock('../reader/session', async (importOriginal) => {
 });
 
 import App from '../../App.svelte';
-import { resetCredentialState } from '../native/credentials';
 import Reader from './Reader.svelte';
 
 async function flushAll(): Promise<void> {
@@ -498,7 +492,6 @@ describe('Reader and .app-stage keyboard and hardware button behavior', () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
-    resetCredentialState();
     dbMocks.server = null;
     dbMocks.preferences.clear();
     dbMocks.books = [];
@@ -1307,7 +1300,7 @@ describe('Reader and .app-stage keyboard and hardware button behavior', () => {
       expect(mocks.setPageButtonsSpy).toHaveBeenLastCalledWith({ enabled: false });
 
       const tocDialog = host.querySelector<HTMLElement>('#reader-contents')!;
-      const tocScroll = tocDialog.querySelector<HTMLElement>('.overflow-auto')!;
+      const tocScroll = tocDialog.querySelector<HTMLElement>('.dialog-body')!;
       Object.defineProperty(tocScroll, 'clientHeight', { value: 240, configurable: true });
       Object.defineProperty(tocScroll, 'scrollHeight', { value: 1200, configurable: true });
       tocScroll.scrollTop = 0;

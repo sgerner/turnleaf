@@ -11,11 +11,13 @@ export const es: PartialMessages = {
   'common.back': 'Volver',
   'common.light': 'Claro',
   'common.dark': 'Oscuro',
+  'common.eink': 'Tinta electrónica',
   'common.opensInNewTab': '(se abre en una nueva pestaña)',
   'confirm.errorFailed': 'No se pudo completar la acción. Inténtalo de nuevo.',
 
   // App shell, startup & release banner
   'app.openingAriaLabel': 'Abriendo Turnleaf',
+  'app.setupToolbarAriaLabel': 'Apariencia e idioma de configuración',
   'app.openingLibrary': 'Abriendo tu biblioteca…',
   'app.startupErrorTitle': 'No se puede abrir Turnleaf',
   'app.updateAvailable': 'Actualización disponible',
@@ -84,8 +86,6 @@ export const es: PartialMessages = {
     'La nueva dirección funcionó, pero no se pudo guardar la configuración local. Se conservaron la conexión y la clave guardadas; reintenta reconectar.',
   'onboarding.error.reconnectCleanupFailed':
     'La nueva dirección funcionó, pero no se pudo guardar la configuración local ni limpiar la nueva clave. Se conservó la conexión guardada; reintenta reconectar.',
-  'onboarding.error.reconnectMetadataSaveFailed':
-    'La clave de autenticación funcionó, pero no se pudieron actualizar los datos locales del servidor. Reintenta reconectar.',
   'onboarding.error.setupSaveFailed':
     'La conexión funcionó, pero no se pudo guardar la configuración local. No se conservó ninguna clave; inténtalo de nuevo.',
   'onboarding.error.setupCleanupFailed':
@@ -187,6 +187,10 @@ export const es: PartialMessages = {
   'library.allAuthors': 'Todos los autores',
   'library.series': 'Serie',
   'library.allSeries': 'Todas las series',
+  'library.activeAuthorChip': 'Autor: {author}',
+  'library.clearAuthorChipAriaLabel': 'Autor: {author}, borrar filtro',
+  'library.activeSeriesChip': 'Serie: {series}',
+  'library.clearSeriesChipAriaLabel': 'Serie: {series}, borrar filtro',
   'library.clearFilterValue': 'Borrar filtro de {label}',
   'library.filterSelectedAnnouncement': '{label}: {value}',
   'library.filterMatchesShown': '{shown} opciones disponibles.',
@@ -225,23 +229,6 @@ export const es: PartialMessages = {
     'Comprueba tu conexión con Kavita o abre Ajustes para copiar el diagnóstico.',
   'library.retrying': 'Reintentando…',
   'library.retrySync': 'Reintentar sincronización',
-  'library.credential.downloadedAvailable':
-    'Los libros descargados siguen disponibles sin conexión.',
-  'library.credential.noSavedBooks': 'Todavía no hay libros guardados en este dispositivo.',
-  'library.credential.pendingOne':
-    ' {count} actualización de progreso de lectura está guardada en este dispositivo y se sincronizará cuando actualices la clave.',
-  'library.credential.pendingOther':
-    ' {count} actualizaciones de progreso de lectura están guardadas en este dispositivo y se sincronizarán cuando actualices la clave.',
-  'library.credential.missing':
-    'Turnleaf no pudo encontrar la clave de autenticación de Kavita guardada. {libraryNote} Introduce una clave en Ajustes para sincronizar con Kavita.{pendingNote}',
-  'library.credential.unreadable':
-    'Turnleaf no pudo leer la clave de autenticación de Kavita guardada. {libraryNote} Reintenta leer la clave o introduce una nueva en Ajustes.{pendingNote}',
-  'library.credential.rejected':
-    'Kavita rechazó la clave de autenticación guardada. {libraryNote} Actualízala en Ajustes para sincronizar con Kavita.{pendingNote}',
-  'library.credential.retryingKey': 'Reintentando…',
-  'library.credential.retryKey': 'Reintentar clave',
-  'library.credential.reconnect': 'Reconectar',
-  'library.credential.updateInSettings': 'Actualizar clave en Ajustes',
 
   // Library status & error messages
   'library.msg.offlineShowingSaved': 'Sin conexión de red. Mostrando tu biblioteca guardada.',
@@ -322,8 +309,6 @@ export const es: PartialMessages = {
   'library.msg.couldNotDownloadBook': 'Turnleaf no pudo descargar este libro.',
   'library.msg.kavitaUnavailableSavedHere':
     'Kavita no está disponible. Tu posición de lectura se guardó aquí.',
-  'library.msg.readerSyncAuthRequired':
-    'Actualiza tu clave de autenticación de Kavita en Ajustes para sincronizar el progreso de lectura. Tu posición se guardó aquí.',
   'library.msg.progressWaitingToUpload':
     'El progreso de lectura está guardado aquí y sigue pendiente de subir.',
   'library.msg.newerPositionSavedHere':
@@ -364,6 +349,8 @@ export const es: PartialMessages = {
   'bookActions.downloadForOffline': 'Descargar para leer sin conexión',
   'bookActions.savedOnThisDevice': 'Guardado en este dispositivo',
   'bookActions.syncFurthestRead': 'Sincronizar lectura más avanzada',
+  'bookActions.filterBySeries': 'Filtrar por serie: {series}',
+  'bookActions.filterByAuthor': 'Filtrar por autor: {author}',
   'bookActions.markAsRead': 'Marcar como leído',
   'bookActions.removeDownload': 'Eliminar descarga',
 
@@ -404,8 +391,11 @@ export const es: PartialMessages = {
   'conflict.descriptionSuffix': '.',
   'conflict.thisDevice': 'Este dispositivo',
   'conflict.kavita': 'Kavita',
-  'conflict.pageOf': 'Página {page} de {total}',
-  'conflict.page': 'Página {page}',
+  'conflict.percentWithChapter': '{percent}% ({chapter})',
+  'conflict.percentSectionOf': '{percent}% (Sección {section} de {total})',
+  'conflict.percentSection': '{percent}% (Sección {section})',
+  'conflict.percentOnly': '{percent}%',
+  'conflict.section': 'Sección {section}',
   'conflict.continueLocal': 'Continuar desde este dispositivo',
   'conflict.continueKavita': 'Continuar desde Kavita',
   'conflict.savingChoice': 'Guardando elección…',
@@ -451,8 +441,6 @@ export const es: PartialMessages = {
     'Sin conexión de red. Conéctate a Kavita para actualizar la clave de API.',
   'settings.error.noBookLibraries':
     'Esta cuenta no tiene bibliotecas de libros ni novelas ligeras. Solo se admiten libros EPUB.',
-  'settings.error.saveServerDetailsFailed':
-    'La clave de autenticación se actualizó, pero no se pudieron guardar los datos locales del servidor. Reintenta en Ajustes.',
   'settings.error.credentialSaveFailed':
     'La nueva clave funcionó, pero Turnleaf no pudo guardarla en el almacenamiento seguro.',
   'settings.error.updateAddressFailed': 'Turnleaf no pudo actualizar la dirección del servidor.',
@@ -518,6 +506,8 @@ export const es: PartialMessages = {
   'reader.liveLocation': '{section}, página {page} de {total}, {progress} completado.',
   'reader.keyboardHelp':
     'Usa Izquierda, Arriba, Re Pág o Mayús+Espacio para la página anterior. Usa Derecha, Abajo, Av Pág o Espacio para la página siguiente. Pulsa Escape para cerrar un panel del lector o quitar la selección.',
+  'reader.keyboardHelpRtl':
+    'Usa Derecha, Arriba, Re Pág o Mayús+Espacio para la página anterior. Usa Izquierda, Abajo, Av Pág o Espacio para la página siguiente. Pulsa Escape para cerrar un panel del lector o quitar la selección.',
   'reader.pageNavigationAriaLabel': 'Navegación de páginas',
   'reader.previousPage': 'Página anterior',
   'reader.nextPage': 'Página siguiente',
@@ -569,6 +559,7 @@ export const es: PartialMessages = {
   'reader.appearance.paragraphSpacing': 'Espaciado de párrafos',
   'reader.appearance.letterSpacing': 'Espaciado entre letras',
   'reader.appearance.wordSpacing': 'Espaciado entre palabras',
+  'reader.appearance.textIndent': 'Sangría de párrafo',
   'reader.appearance.em': '{value} em',
   'reader.appearance.alignment': 'Alineación',
   'reader.appearance.alignmentNatural': 'Natural',
@@ -768,4 +759,20 @@ export const es: PartialMessages = {
   'bookLabels.downloadedForOffline': 'descargado para leer sin conexión',
   'bookLabels.percentComplete': '{percent}% completado',
   'bookLabels.bookActionsFor': 'Acciones del libro {title}',
+
+  // Server continuity confirmation dialogs
+  'continuity.differentAccount.title': '¿Restablecer la biblioteca local para esta cuenta?',
+  'continuity.differentAccount.body':
+    'Estas credenciales pertenecen a otra cuenta de Kavita. Restablecer borrará tus libros guardados, descargas, marcadores, resaltados, notas y el progreso de lectura sin sincronizar de este dispositivo.',
+  'continuity.incompatibleLibraries.title': '¿Restablecer la biblioteca local para este servidor?',
+  'continuity.incompatibleLibraries.body':
+    'Las bibliotecas de libros de este servidor no coinciden con tu biblioteca guardada. Restablecer borrará tus libros guardados, descargas, marcadores, resaltados, notas y el progreso de lectura sin sincronizar de este dispositivo.',
+  'continuity.unverified.title':
+    '¿Conservar tu biblioteca guardada o restablecer los datos locales?',
+  'continuity.unverified.body':
+    'Turnleaf no pudo verificar automáticamente si esta conexión usa la misma cuenta de Kavita. Conserva tu biblioteca guardada si es la misma cuenta o restablece los datos locales si estás cambiando de cuenta.',
+  'continuity.keepAction': 'Conservar biblioteca guardada',
+  'continuity.keepingAction': 'Conservando biblioteca…',
+  'continuity.resetAction': 'Restablecer datos locales',
+  'continuity.resettingAction': 'Restableciendo…',
 };

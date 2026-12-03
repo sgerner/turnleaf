@@ -8,7 +8,6 @@ import type * as DatabaseModule from '../database/database';
 import type * as NativeDownloadModule from '../downloads/native-download';
 import type * as ReleasesModule from '../github/releases';
 import type * as KavitaClientModule from '../kavita/client';
-import type * as CredentialsModule from '../native/credentials';
 import type * as SessionModule from '../reader/session';
 import type * as ThemesModule from '../themes/themes';
 
@@ -109,16 +108,12 @@ vi.mock('../database/database', async (importOriginal) => {
   };
 });
 
-vi.mock('../native/credentials', async (importOriginal) => {
-  const actual = await importOriginal<typeof CredentialsModule>();
-  return {
-    ...actual,
-    prepare: vi.fn(async () => undefined),
-    getApiKey: getApiKeyMock,
-    saveApiKey: saveApiKeyMock,
-    removeApiKey: removeApiKeyMock,
-  };
-});
+vi.mock('../native/credentials', () => ({
+  prepare: vi.fn(async () => undefined),
+  getApiKey: getApiKeyMock,
+  saveApiKey: saveApiKeyMock,
+  removeApiKey: removeApiKeyMock,
+}));
 
 vi.mock('../kavita/client', async (importOriginal) => {
   const actual = await importOriginal<typeof KavitaClientModule>();
@@ -131,7 +126,6 @@ vi.mock('../kavita/client', async (importOriginal) => {
         this.baseUrl = baseUrl;
         this.apiKey = apiKey;
       }
-      canSendRequests = () => true;
       testConnection = testConnectionMock;
       getBookSeries = getBookSeriesMock;
       getSeriesDetail = vi.fn(async () => ({ volumes: [], chapters: [], incomplete: false }));
@@ -202,7 +196,6 @@ import { assertSafeTransferTarget, redirectTarget } from '../kavita/redirects';
 import { EpubValidationError } from '../downloads/epub-validation';
 import { EpubTransferError } from '../downloads/native-download';
 import { ServerUrlError } from '../kavita/url';
-import { resetCredentialState } from '../native/credentials';
 import {
   clearBootLocaleCache,
   LOCALE_PREFERENCE_KEY,
@@ -304,7 +297,6 @@ describe('i18n pre-login selectors, UI error boundaries, and formatters', () => 
 
   beforeEach(async () => {
     vi.clearAllMocks();
-    resetCredentialState();
     ensureAnimations();
     await setLocalePreference('en');
     getServerMock.mockResolvedValue(null);
@@ -352,11 +344,19 @@ describe('i18n pre-login selectors, UI error boundaries, and formatters', () => 
     });
     await setLocalePreference('system');
     clearBootLocaleCache();
-    resetCredentialState();
   });
 
   it('switches pre-login language in Onboarding across fallback OS tags, updates <html lang>, persists to SQLite, and derives displayName until edited', async () => {
-    for (const fallbackLanguages of [['zh-TW'], ['zh-Hant-HK'], ['ko-KR'], []]) {
+    for (const traditionalChinese of [['zh-TW'], ['zh-HK'], ['zh-Hant'], ['zh-Hant-HK']]) {
+      Object.defineProperty(navigator, 'languages', {
+        value: traditionalChinese,
+        configurable: true,
+      });
+      await setLocalePreference('system');
+      expect(document.documentElement.lang).toBe('zh-Hans');
+    }
+
+    for (const fallbackLanguages of [['ko-KR'], []]) {
       Object.defineProperty(navigator, 'languages', {
         value: fallbackLanguages,
         configurable: true,
@@ -398,7 +398,7 @@ describe('i18n pre-login selectors, UI error boundaries, and formatters', () => 
     expect(displayNameInput.value).toBe('My Custom Shelf');
   });
 
-  it('re-translates App startup errors via the startup language selector and only writes SQLite when open', async () => {
+  it('re-translates startup and offline credential errors and only writes preferences when SQLite is open', async () => {
     // Case 1: Database open failed (server === null -> SQLite unavailable)
     getServerMock.mockRejectedValueOnce(new Error('sqlite corrupt'));
     mounted = mount(App, { target });
@@ -421,7 +421,7 @@ describe('i18n pre-login selectors, UI error boundaries, and formatters', () => 
     await unmount(mounted);
     mounted = null;
 
-    // Case 2: Credential read failed (server !== null -> degraded Library with SQLite open)
+    // Case 2: Credential read failed (server !== null -> SQLite open)
     await setLocalePreference('en');
     getServerMock.mockResolvedValueOnce(server);
     getApiKeyMock.mockRejectedValueOnce(new Error('Keystore locked'));
@@ -429,33 +429,21 @@ describe('i18n pre-login selectors, UI error boundaries, and formatters', () => 
     flushSync();
 
     await vi.waitFor(() => {
-      expect(target.querySelector('[data-credential-alert="unreadable"]')).not.toBeNull();
+      expect(target.querySelector('[data-credential-alert]')).not.toBeNull();
     });
-    expect(target.querySelector('#startup-language')).toBeNull();
 
-    const settingsBtn = target.querySelector<HTMLButtonElement>(
-      `button[aria-label="${translate('en', 'library.openSettingsAriaLabel')}"]`,
-    )!;
-    settingsBtn.click();
-    flushSync();
-
-    const libraryLanguageSelect = target.querySelector<HTMLSelectElement>(
+    target.querySelector<HTMLButtonElement>('[aria-label="Open settings"]')!.click();
+    await tick();
+    const credentialStartupSelect = target.querySelector<HTMLSelectElement>(
       '#library-settings-language',
     )!;
-    expect(libraryLanguageSelect).not.toBeNull();
-    await selectLanguage(libraryLanguageSelect, 'fr');
+    await selectLanguage(credentialStartupSelect, 'fr');
     await vi.waitFor(() => {
       expect(setPreferenceMock).toHaveBeenCalledWith(LOCALE_PREFERENCE_KEY, 'fr');
     });
-    const alertText =
-      target.querySelector('[data-credential-alert="unreadable"]')?.textContent ?? '';
-    expect(alertText).toContain(
-      translate('fr', 'library.credential.unreadable', {
-        libraryNote: translate('fr', 'library.credential.downloadedAvailable'),
-        pendingNote: '',
-      }),
+    expect(target.querySelector('[data-credential-alert]')?.textContent).toContain(
+      translate('fr', 'app.error.credentialReadFailed'),
     );
-    expect(alertText).not.toContain('Keystore locked');
   });
 
   it('maps Onboarding domain errors without English fragments across all 7 non-English locales', async () => {
@@ -568,6 +556,20 @@ describe('i18n pre-login selectors, UI error boundaries, and formatters', () => 
       fileSize: null,
     };
     getBooksMock.mockResolvedValue([sampleBook, remoteBook]);
+    getPreferencesMock.mockResolvedValue(
+      new Map([
+        [
+          'serverIdentityBinding',
+          JSON.stringify({
+            serverId: 'server-1',
+            accountKey: '1:reader',
+            libraryFingerprint: '1:2:books',
+            libraries: [{ id: 1, name: 'Books', type: 2 }],
+            verifiedAt: '2026-01-01T00:00:00.000Z',
+          }),
+        ],
+      ]),
+    );
     getSyncStatusMock.mockResolvedValue({
       pendingCount: 1,
       failedCount: 1,

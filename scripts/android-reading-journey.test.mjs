@@ -1,9 +1,10 @@
+import { readFileSync } from 'node:fs';
 import { JSDOM } from 'jsdom';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createCdpClient } from './android-cdp.mjs';
 import { validateEpubArchive } from '../src/lib/downloads/epub-validation';
 import {
-  assertInitialCircuitBreaker401s,
+  assertLaunchMode,
   attachNetworkMonitor,
   chapterIsolated,
   chapterPosition,
@@ -93,93 +94,6 @@ function createJourneyWindow({
 }
 
 describe('Android reading journey fixture', () => {
-  it('tracks offline requests even when no API key header is sent', async () => {
-    const fixture = await startFixture();
-    fixtures.push(fixture);
-    fixture.setOffline(true);
-
-    const response = await fetch(`http://127.0.0.1:${fixture.port}/api/Series/v2`, {
-      method: 'POST',
-    });
-
-    expect(response.status).toBe(503);
-    expect(fixture.offlineRequests).toEqual(['/api/Series/v2']);
-    expect(fixture.unauthorizedRequests).toEqual([]);
-  });
-
-  it('tracks 401 requests across key rotation and accepts uploads with the rotated key', async () => {
-    const fixture = await startFixture();
-    fixtures.push(fixture);
-
-    const initialHealth = await fetch(`http://127.0.0.1:${fixture.port}/api/Health`, {
-      headers: { 'x-api-key': 'turnleaf-ci-only' },
-    });
-    expect(initialHealth.status).toBe(200);
-    await expect(initialHealth.json()).resolves.toEqual({ version: '0.0.0-ci' });
-
-    fixture.setApiKey('turnleaf-ci-rotated', '0.0.1-rotated');
-
-    const staleLibraries = await fetch(`http://127.0.0.1:${fixture.port}/api/Library/libraries`, {
-      headers: { 'x-api-key': 'turnleaf-ci-only' },
-    });
-    expect(staleLibraries.status).toBe(401);
-    expect(fixture.unauthorizedRequests).toEqual(['/api/Library/libraries']);
-    expect(() => assertInitialCircuitBreaker401s(fixture.unauthorizedRequests)).not.toThrow();
-
-    const rotatedHealth = await fetch(`http://127.0.0.1:${fixture.port}/api/Health`, {
-      headers: { 'x-api-key': 'turnleaf-ci-rotated' },
-    });
-    expect(rotatedHealth.status).toBe(200);
-    await expect(rotatedHealth.json()).resolves.toEqual({ version: '0.0.1-rotated' });
-
-    const upload = await fetch(`http://127.0.0.1:${fixture.port}/api/Reader/progress`, {
-      method: 'POST',
-      headers: {
-        'content-type': 'application/json',
-        'x-api-key': 'turnleaf-ci-rotated',
-      },
-      body: JSON.stringify({
-        libraryId: 1,
-        seriesId: 1,
-        volumeId: 1,
-        chapterId: 1,
-        pageNum: 1,
-        bookScrollId: '//body/DocFragment[2]/body/h1[1]',
-      }),
-    });
-    expect(upload.status).toBe(200);
-    expect(fixture.uploads).toHaveLength(1);
-    expect(fixture.uploads[0]).toMatchObject({
-      chapterId: 1,
-      pageNum: 1,
-      bookScrollId: '//body/DocFragment[2]/body/h1[1]',
-    });
-  });
-
-  it('validates initial 401 circuit-breaker paths against /api/Library/libraries and /api/Reader/progress', () => {
-    expect(() => assertInitialCircuitBreaker401s(['/api/Library/libraries'])).not.toThrow();
-    expect(() => assertInitialCircuitBreaker401s(['/api/Reader/progress'])).not.toThrow();
-    expect(() =>
-      assertInitialCircuitBreaker401s(['/api/Library/libraries', '/api/Reader/progress']),
-    ).not.toThrow();
-    expect(() =>
-      assertInitialCircuitBreaker401s(['/api/Reader/progress', '/api/Library/libraries']),
-    ).not.toThrow();
-
-    expect(() => assertInitialCircuitBreaker401s([])).toThrow(
-      /Expected at most one initial \/api\/Library\/libraries and\/or \/api\/Reader\/progress 401/,
-    );
-    expect(() =>
-      assertInitialCircuitBreaker401s(['/api/Library/libraries', '/api/Library/libraries']),
-    ).toThrow(/saw: \/api\/Library\/libraries, \/api\/Library\/libraries/);
-    expect(() =>
-      assertInitialCircuitBreaker401s(['/api/Library/libraries', '/api/Series/v2']),
-    ).toThrow(/saw: \/api\/Library\/libraries, \/api\/Series\/v2/);
-    expect(() => assertInitialCircuitBreaker401s(['/api/Series/v2'])).toThrow(
-      /saw: \/api\/Series\/v2/,
-    );
-  });
-
   it('captures a chapter page, visible paragraph, and persisted progress', () => {
     const window = new JSDOM('<div class="reader-progress" aria-valuenow="62"></div>', {
       runScripts: 'outside-only',
@@ -532,26 +446,6 @@ describe('Android reading journey fixture', () => {
     expect(page).toBe(2);
   });
 
-  it('turns backward across pages until chapter 1 is visible', async () => {
-    let page = 2;
-    const evaluate = vi.fn(async (expression) => {
-      if (expression.includes("textContent === 'Chapter 1'")) {
-        return page <= 0;
-      }
-      if (expression.includes('.reader-progress')) {
-        return page * 25;
-      }
-      if (expression.includes('Previous page')) {
-        page -= 1;
-        return true;
-      }
-      return false;
-    });
-
-    await turnUntilChapter({ evaluate }, 1, 'previous');
-    expect(page).toBe(0);
-  });
-
   it('serves unauthenticated 503 connectivity checks without recording offline or 404 requests', async () => {
     const fixture = await startFixture();
     fixtures.push(fixture);
@@ -674,5 +568,47 @@ describe('Android reading journey styledChapter and chapterIsolated probes', () 
     await expect(window.eval(styledChapter(1))).rejects.toThrow(
       'CSP violations: style-src-elem:blob',
     );
+  });
+
+  it('verifies cold-boot launch mode matches system prefers-color-scheme from boot-theme.js', async () => {
+    const indexHtml = readFileSync(new URL('../index.html', import.meta.url), 'utf8');
+    const bootThemeScript = readFileSync(
+      new URL('../public/boot-theme.js', import.meta.url),
+      'utf8',
+    );
+
+    for (const prefersLight of [true, false]) {
+      const dom = new JSDOM(indexHtml, {
+        url: 'https://localhost/',
+        runScripts: 'outside-only',
+      });
+      dom.window.matchMedia = (query) => ({
+        matches: query === '(prefers-color-scheme: light)' ? prefersLight : !prefersLight,
+        media: query,
+        onchange: null,
+        addListener() {},
+        removeListener() {},
+        addEventListener() {},
+        removeEventListener() {},
+        dispatchEvent() {
+          return false;
+        },
+      });
+      dom.window.eval(bootThemeScript);
+
+      const web = {
+        evaluate: async (expression) => dom.window.eval(expression),
+      };
+      await expect(assertLaunchMode(web)).resolves.toBeUndefined();
+      expect(dom.window.document.documentElement.dataset.mode).toBe(
+        prefersLight ? 'light' : 'dark',
+      );
+
+      dom.window.document.documentElement.dataset.mode = prefersLight ? 'dark' : 'light';
+      await expect(assertLaunchMode(web)).rejects.toThrow(
+        `Expected ${prefersLight ? 'light' : 'dark'} launch mode, received ${prefersLight ? 'dark' : 'light'}.`,
+      );
+      dom.window.close();
+    }
   });
 });

@@ -5,7 +5,6 @@ import { mount, tick, unmount } from 'svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ConnectionStatus } from '@capacitor/network';
 import type * as BookLabelsModule from '../a11y/book-labels';
-import type * as CredentialsModule from '../native/credentials';
 import type * as DatabaseModule from '../database/database';
 import type * as NativeDownloadModule from '../downloads/native-download';
 import type * as ThemesModule from '../themes/themes';
@@ -103,14 +102,10 @@ vi.mock('../downloads/native-download', async (importOriginal) => {
   };
 });
 
-vi.mock('../native/credentials', async (importOriginal) => {
-  const actual = await importOriginal<typeof CredentialsModule>();
-  return {
-    ...actual,
-    removeApiKey: mockRemoveApiKey,
-    saveApiKey: vi.fn(async () => {}),
-  };
-});
+vi.mock('../native/credentials', () => ({
+  removeApiKey: mockRemoveApiKey,
+  saveApiKey: vi.fn(async () => {}),
+}));
 
 vi.mock('../themes/themes', async (importOriginal) => {
   const actual = await importOriginal<typeof ThemesModule>();
@@ -134,7 +129,6 @@ import {
   type ServerConfig,
 } from '../database/database';
 import { clearDiagnostics, getDiagnosticCount, recordDiagnostic } from '../diagnostics/log';
-import { resetCredentialState } from '../native/credentials';
 import Library from './Library.svelte';
 
 class MemoryStorage implements Storage {
@@ -228,7 +222,6 @@ describe('Library destructive action confirmations', () => {
 
     vi.stubGlobal('localStorage', new MemoryStorage());
     await resetLocalDatabase();
-    resetCredentialState();
     vi.clearAllMocks();
     mockGetNetworkStatus.mockResolvedValue({ connected: false, connectionType: 'none' });
     mockListDownloadedEpubs.mockResolvedValue(null);

@@ -3,7 +3,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { flushSync, mount, unmount } from 'svelte';
 import type * as ReleasesModule from './lib/github/releases';
-import type * as CredentialsModule from './lib/native/credentials';
 import type * as ThemesModule from './lib/themes/themes';
 
 const mocks = vi.hoisted(() => {
@@ -130,16 +129,12 @@ vi.mock('./lib/database/database', () => ({
   resetLocalDatabase: vi.fn(async () => {}),
 }));
 
-vi.mock('./lib/native/credentials', async (importOriginal) => {
-  const actual = await importOriginal<typeof CredentialsModule>();
-  return {
-    ...actual,
-    prepare: vi.fn(async () => {}),
-    getApiKey: mocks.getApiKey,
-    saveApiKey: mocks.saveApiKey,
-    removeApiKey: mocks.removeApiKey,
-  };
-});
+vi.mock('./lib/native/credentials', () => ({
+  prepare: vi.fn(async () => {}),
+  getApiKey: mocks.getApiKey,
+  saveApiKey: mocks.saveApiKey,
+  removeApiKey: mocks.removeApiKey,
+}));
 
 vi.mock('./lib/sync/sync', () => ({
   cancelProgressFlush: vi.fn(),
@@ -223,7 +218,6 @@ import {
   LOCALE_PREFERENCE_KEY,
   setLocalePreference,
 } from './lib/i18n/index.svelte';
-import { resetCredentialState } from './lib/native/credentials';
 
 let target: HTMLDivElement;
 let instance: Record<string, unknown> | null = null;
@@ -268,7 +262,6 @@ describe('Onboarding, inline Settings address editing, OPDS paste, and Android B
   beforeEach(async () => {
     mocks.backListeners.clear();
     mocks.networkListeners.clear();
-    resetCredentialState();
     await clearDiagnostics();
     mocks.exitApp.mockClear();
     mocks.getServer.mockReset().mockResolvedValue(null);
@@ -665,10 +658,11 @@ describe('Onboarding, inline Settings address editing, OPDS paste, and Android B
     instance = mount(App, { target });
     await settle();
 
-    // Degraded unreadable-credential Library opens offline; click Reconnect to enter recovery Onboarding
-    expect(target.querySelector('[data-credential-alert="unreadable"]')).not.toBeNull();
-    const reconnectBtn = target.querySelector<HTMLButtonElement>('[data-credential-reconnect]')!;
-    reconnectBtn.click();
+    // Dismiss startup error to enter startup recovery
+    const enterKeyBtn = Array.from(target.querySelectorAll('button')).find(
+      (btn) => btn.textContent?.trim() === 'Enter auth key',
+    )!;
+    enterKeyBtn.click();
     await settle();
 
     const changeAddressToggle = Array.from(target.querySelectorAll('button')).find(
@@ -686,13 +680,11 @@ describe('Onboarding, inline Settings address editing, OPDS paste, and Android B
     expect(document.activeElement?.textContent?.trim()).toBe('Change server address');
     expect(mocks.exitApp).not.toHaveBeenCalled();
 
-    // 2nd Back cancels reconnection Onboarding and returns to degraded Library
+    // 2nd Back returns to the offline library, then Back exits Turnleaf.
     pressAndroidBack();
     await settle();
-    expect(target.querySelector('[data-credential-alert="unreadable"]')).not.toBeNull();
+    expect(target.querySelector('[data-credential-alert]')).not.toBeNull();
     expect(mocks.exitApp).not.toHaveBeenCalled();
-
-    // 3rd Back at top-level Library exits Turnleaf cleanly
     pressAndroidBack();
     await settle();
     expect(mocks.exitApp).toHaveBeenCalledTimes(1);
@@ -746,25 +738,32 @@ describe('Onboarding, inline Settings address editing, OPDS paste, and Android B
     submitBtn.click();
     await settle();
 
+    const keepSavedLibrary = () =>
+      Array.from(target.querySelectorAll<HTMLButtonElement>('[role="alertdialog"] button')).find(
+        (button) => button.textContent?.trim() === 'Keep saved library',
+      )!;
+    keepSavedLibrary().click();
+    await settle();
+
     const rotatedRef = mocks.saveApiKey.mock.calls[0]?.[0];
     expect(rotatedRef).toBeTruthy();
     expect(rotatedRef).not.toBe('server_primary_api_key');
     expect(mocks.removeApiKey).toHaveBeenCalledWith(rotatedRef);
-    expect(target.querySelector('#settings-address-error')?.textContent).toContain(
+    expect(target.querySelector('[role="alertdialog"]')?.textContent).toContain(
       'saved connection and auth key were left in place',
     );
     expect(target.textContent).toContain('https://old.example.com');
 
     // Retry succeeds and never stores OPDS token in baseUrl
-    submitBtn.click();
+    keepSavedLibrary().click();
     await settle();
 
     expect(mocks.saveServer).toHaveBeenLastCalledWith(
       expect.objectContaining({
+        id: 'primary',
         baseUrl: 'https://books.example.com/kavita',
       }),
       expect.objectContaining({
-        replaceServerId: 'primary',
         staleCredentialRefs: ['server_primary_api_key'],
         serverIdentityBinding: expect.any(String),
         pendingIdentityGate: null,
@@ -877,6 +876,11 @@ describe('Onboarding, inline Settings address editing, OPDS paste, and Android B
     inlineUrlInput
       .closest('form')!
       .querySelector<HTMLButtonElement>('button[type="submit"]')!
+      .click();
+    await settle();
+
+    Array.from(target.querySelectorAll<HTMLButtonElement>('[role="alertdialog"] button'))
+      .find((button) => button.textContent?.trim() === 'Keep saved library')!
       .click();
     await settle();
 
@@ -1021,9 +1025,9 @@ describe('Onboarding, inline Settings address editing, OPDS paste, and Android B
 
     instance = mount(App, { target });
     await settle();
-
-    expect(target.querySelector('[data-credential-alert="missing"]')).not.toBeNull();
-    target.querySelector<HTMLButtonElement>('[data-credential-reconnect]')!.click();
+    Array.from(target.querySelectorAll<HTMLButtonElement>('[data-credential-alert] button'))
+      .find((button) => button.textContent?.trim() === 'Enter auth key')!
+      .click();
     await settle();
 
     const changeAddressToggle = Array.from(target.querySelectorAll('button')).find(
@@ -1047,7 +1051,7 @@ describe('Onboarding, inline Settings address editing, OPDS paste, and Android B
       baseUrl: string;
     };
     expect(reconnectedServer.baseUrl).toBe('https://reconnected.example.com');
-    expect(reconnectedServer.id).not.toBe('primary');
+    expect(reconnectedServer.id).toBe('primary');
     expect(syncMocks.flushProgress).toHaveBeenCalledWith(expect.anything(), reconnectedServer.id);
     expect(fetch).toHaveBeenCalledWith(
       'https://reconnected.example.com/api/Series/v2?PageNumber=1&PageSize=500',
@@ -1419,6 +1423,7 @@ describe('Onboarding, inline Settings address editing, OPDS paste, and Android B
     await settle();
 
     syncMocks.flushProgress.mockClear();
+    mocks.getBooks.mockRejectedValueOnce(new Error('SQLite busy'));
     setInputValue(
       target.querySelector<HTMLInputElement>('#settings-server-url')!,
       'https://books.example.com/kavita',
@@ -1438,16 +1443,15 @@ describe('Onboarding, inline Settings address editing, OPDS paste, and Android B
     instance = null;
     target.innerHTML = '';
 
-    // Restarting offline while pendingServerIdentityGate is unresolved keeps unverified downloads fail-closed
+    // Restarting offline while pendingServerIdentityGate is unresolved keeps downloaded books readable offline
+    // while pausing progress uploads until continuity is confirmed
     mocks.networkConnected = false;
     instance = mount(App, { target });
     await settle();
     expect(syncMocks.flushProgress).not.toHaveBeenCalled();
-    expect(target.textContent).not.toContain('The Left Hand of Darkness');
-    expect(target.querySelector('[data-book-open]')).toBeNull();
-    expect(target.textContent).toContain(
-      'No network connection. Connect to Kavita to load your library.',
-    );
+    expect(target.textContent).toContain('The Left Hand of Darkness');
+    expect(target.querySelector('[data-book-open]')).not.toBeNull();
+    expect(target.textContent).toContain('No network connection. Showing your saved library.');
 
     unmount(instance);
     instance = null;
@@ -1457,7 +1461,7 @@ describe('Onboarding, inline Settings address editing, OPDS paste, and Android B
     instance = mount(App, { target });
     await settle();
     expect(syncMocks.flushProgress).not.toHaveBeenCalled();
-    expect(target.querySelector('[data-book-open]')).toBeNull();
+    expect(target.querySelector('[data-book-open]')).not.toBeNull();
 
     // Matching account + catalog after restart clears the gate and flushes 'primary' progress
     releaseGatedDetail();
@@ -1466,7 +1470,7 @@ describe('Onboarding, inline Settings address editing, OPDS paste, and Android B
     expect(persistedPrefs.has('pendingServerIdentityGate')).toBe(false);
     expect(syncMocks.flushProgress).toHaveBeenCalledWith(expect.anything(), 'primary');
 
-    // 2. Second address update + restart where post-restart account identity differs rotates namespace
+    // 2. Second address update + restart where post-restart account identity differs prompts before rotating namespace
     target.querySelector<HTMLButtonElement>('[aria-label="Open settings"]')!.click();
     await settle();
     Array.from(target.querySelectorAll('button'))
@@ -1475,6 +1479,7 @@ describe('Onboarding, inline Settings address editing, OPDS paste, and Android B
     await settle();
 
     syncMocks.flushProgress.mockClear();
+    mocks.getBooks.mockRejectedValueOnce(new Error('SQLite busy'));
     setInputValue(
       target.querySelector<HTMLInputElement>('#settings-server-url')!,
       'https://books.example.com/other',
@@ -1499,6 +1504,17 @@ describe('Onboarding, inline Settings address editing, OPDS paste, and Android B
     expect(syncMocks.flushProgress).not.toHaveBeenCalled();
 
     releaseGatedDetail();
+    await settle();
+
+    // Destructive rotation waits for explicit user confirmation
+    expect(persistedServer.id).toBe('primary');
+    expect(mocks.clearDownloadedBooks).not.toHaveBeenCalled();
+    expect(target.textContent).toContain('Reset local library for this account?');
+    const confirmResetBtn = Array.from(target.querySelectorAll<HTMLButtonElement>('button')).find(
+      (btn) => btn.textContent?.trim() === 'Reset local data',
+    )!;
+    expect(confirmResetBtn).toBeTruthy();
+    confirmResetBtn.click();
     await settle();
 
     expect(persistedServer.id).not.toBe('primary');
@@ -1604,15 +1620,36 @@ describe('Onboarding, inline Settings address editing, OPDS paste, and Android B
 
     instance = mount(App, { target });
     await settle();
-
-    expect(target.querySelector('[data-credential-alert="missing"]')).not.toBeNull();
-    target.querySelector<HTMLButtonElement>('[data-credential-reconnect]')!.click();
+    Array.from(target.querySelectorAll<HTMLButtonElement>('[data-credential-alert] button'))
+      .find((button) => button.textContent?.trim() === 'Enter auth key')!
+      .click();
     await settle();
 
     // Same-address Onboarding reconnect (without clicking "Change server address")
     expect(target.querySelector('input[type="url"]')).toBeNull();
     setInputValue(target.querySelector<HTMLInputElement>('#kavita-auth-key')!, 'bob-key');
     target.querySelector<HTMLButtonElement>('button[type="submit"]')!.click();
+    await settle();
+
+    // Prompts before wiping local data; cancelling keeps saved data untouched
+    expect(target.querySelector('[role="alertdialog"]')?.textContent).toContain(
+      'Reset local library for this account?',
+    );
+    expect(mocks.saveServer).not.toHaveBeenCalled();
+    expect(mocks.clearDownloadedBooks).not.toHaveBeenCalled();
+
+    Array.from(target.querySelectorAll<HTMLButtonElement>('[role="alertdialog"] button'))
+      .find((btn) => btn.textContent?.trim() === 'Cancel')!
+      .click();
+    await settle();
+    expect(mocks.saveServer).not.toHaveBeenCalled();
+
+    // Re-submit and confirm reset -> rotates namespace and removes old EPUBs
+    target.querySelector<HTMLButtonElement>('button[type="submit"]')!.click();
+    await settle();
+    Array.from(target.querySelectorAll<HTMLButtonElement>('[role="alertdialog"] button'))
+      .find((btn) => btn.textContent?.trim() === 'Reset local data')!
+      .click();
     await settle();
 
     const saved = mocks.saveServer.mock.calls.at(-1) as [
@@ -1631,6 +1668,117 @@ describe('Onboarding, inline Settings address editing, OPDS paste, and Android B
       trackedPaths: ['books/primary-1-10.epub'],
     });
     expect(syncMocks.flushProgress).not.toHaveBeenCalledWith(expect.anything(), 'primary');
+  });
+
+  it('offers keep-or-reset confirmation during Onboarding reconnect when refresh-account returns 403', async () => {
+    mocks.getServer.mockResolvedValue({
+      id: 'primary',
+      displayName: 'Books',
+      baseUrl: 'https://books.example.com',
+      credentialRef: 'server_primary_api_key',
+      kavitaVersion: '0.8.5',
+      lastConnectedAt: '2026-09-01T00:00:00.000Z',
+    });
+    mocks.getApiKey.mockResolvedValue(null);
+    mocks.getPreferences.mockResolvedValue(new Map());
+    mocks.getBooks.mockResolvedValue([
+      {
+        id: 'primary:1:10',
+        serverId: 'primary',
+        libraryId: 1,
+        seriesId: 1,
+        volumeId: 1,
+        chapterId: 10,
+        title: 'The Dispossessed',
+        author: 'Ursula K. Le Guin',
+        series: 'Hainish Cycle',
+        descriptionHtml: null,
+        format: 'epub',
+        pages: 100,
+        pagesRead: 30,
+        createdAt: '2026-09-01T00:00:00.000Z',
+        lastReadAt: null,
+        downloadPath: 'books/primary-1-10.epub',
+        downloadStatus: 'available',
+        fileSize: 2048,
+      },
+    ]);
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.endsWith('/api/Library/libraries')) {
+          return {
+            ok: true,
+            status: 200,
+            headers: { get: () => null },
+            json: async () => [{ id: 1, name: 'Books', type: 2 }],
+          };
+        }
+        if (url.endsWith('/api/Health')) {
+          return {
+            ok: true,
+            status: 200,
+            headers: { get: () => null },
+            json: async () => ({ version: '0.8.8' }),
+          };
+        }
+        if (url.endsWith('/api/Account/refresh-account')) {
+          return {
+            ok: false,
+            status: 403,
+            headers: { get: () => null },
+            json: async () => ({}),
+          };
+        }
+        if (url.includes('/api/Series/v2')) {
+          return {
+            ok: true,
+            status: 200,
+            headers: { get: () => null },
+            json: async () => [],
+          };
+        }
+        return {
+          ok: true,
+          status: 200,
+          headers: { get: () => null },
+          json: async () => ({}),
+        };
+      }) as unknown as typeof fetch,
+    );
+
+    instance = mount(App, { target });
+    await settle();
+    Array.from(target.querySelectorAll<HTMLButtonElement>('[data-credential-alert] button'))
+      .find((button) => button.textContent?.trim() === 'Enter auth key')!
+      .click();
+    await settle();
+
+    setInputValue(target.querySelector<HTMLInputElement>('#kavita-auth-key')!, 'restricted-key');
+    target.querySelector<HTMLButtonElement>('button[type="submit"]')!.click();
+    await settle();
+
+    const dialog = target.querySelector('[role="alertdialog"]');
+    expect(dialog).not.toBeNull();
+    expect(dialog?.textContent).toContain('Keep your saved library or reset local data?');
+    expect(mocks.saveServer).not.toHaveBeenCalled();
+
+    Array.from(dialog!.querySelectorAll('button'))
+      .find((btn) => btn.textContent?.trim() === 'Keep saved library')!
+      .click();
+    await settle();
+
+    expect(mocks.saveServer).toHaveBeenCalledWith(
+      expect.objectContaining({ id: 'primary', baseUrl: 'https://books.example.com' }),
+      expect.objectContaining({
+        serverIdentityBinding: expect.stringContaining('"serverId":"primary"'),
+        pendingIdentityGate: null,
+      }),
+    );
+    expect(mocks.clearDownloadedBooks).not.toHaveBeenCalled();
+    expect(syncMocks.flushProgress).toHaveBeenCalledWith(expect.anything(), 'primary');
   });
 
   it('blocks inline Settings server address probes when offline without sending authenticated requests', async () => {
@@ -1826,6 +1974,11 @@ describe('Onboarding, inline Settings address editing, OPDS paste, and Android B
     releaseOpenReadingState(null);
     await settle();
     expect(target.querySelector('[data-testid="mock-reader"]')).toBeNull();
+    expect(mocks.saveServer).not.toHaveBeenCalled();
+    Array.from(target.querySelectorAll<HTMLButtonElement>('[role="alertdialog"] button'))
+      .find((btn) => btn.textContent?.trim() === 'Reset local data')!
+      .click();
+    await settle();
     expect(mocks.saveServer).toHaveBeenCalledTimes(1);
     const serverA = mocks.saveServer.mock.calls[0]?.[0] as { id: string; baseUrl: string };
     expect(serverA.baseUrl).toBe('https://server-a.example.com');
@@ -1858,6 +2011,12 @@ describe('Onboarding, inline Settings address editing, OPDS paste, and Android B
       .querySelector<HTMLInputElement>('#settings-server-url')!
       .closest('form')!
       .querySelector<HTMLButtonElement>('button[type="submit"]')!
+      .click();
+    await settle();
+
+    // ServerA had 0 local books yet (refresh was still suspended), but its bound account (2:bob) differs from 3:carol -> confirm reset
+    Array.from(target.querySelectorAll<HTMLButtonElement>('[role="alertdialog"] button'))
+      .find((btn) => btn.textContent?.trim() === 'Reset local data')!
       .click();
     await settle();
 

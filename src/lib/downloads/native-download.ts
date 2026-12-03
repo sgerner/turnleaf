@@ -12,27 +12,12 @@ import {
 import { Network } from '@capacitor/network';
 import { recordDiagnostic } from '../diagnostics/log';
 import {
-  getTransportDisconnectEpoch,
-  hasActiveTransport,
-  recordTransportDisconnect,
-} from '../kavita/reachability';
-import {
   advanceRedirect,
   assertSafeTransferTarget,
   createRedirectState,
   KavitaError,
   nativeHeader,
 } from '../kavita/redirects';
-import {
-  canSendCredential,
-  markCredentialRejected,
-  resolveCredentialEpoch,
-} from '../native/credentials';
-import {
-  getSettledNativeTransportGeneration,
-  isNativeNetworkTrackingActive,
-  notifyNativeWebViewOffline,
-} from '../native/network';
 import { AppPrivateTransfer } from '../native/private-transfer';
 import {
   EpubValidationError,
@@ -41,13 +26,22 @@ import {
   type EpubArchiveTarget,
 } from './epub-validation';
 import {
+  assertSafeBookDownloadToken,
   assertSafeBookFileId,
   bookFileId,
+  createBookDownloadToken,
+  createTokenizedBookFileId,
   isServerBookDownloadPath,
   isServerBookFileName,
 } from './book-paths';
 
-export { isServerBookDownloadPath, isServerBookFileName };
+export {
+  assertSafeBookDownloadToken,
+  createBookDownloadToken,
+  createTokenizedBookFileId,
+  isServerBookDownloadPath,
+  isServerBookFileName,
+};
 
 function isAndroidNative(): boolean {
   return Capacitor.getPlatform?.() === 'android';
@@ -305,14 +299,15 @@ export interface DownloadedBookFile {
   webViewUrl: string;
   size: number;
   transferredSize?: number;
+  spineCount?: number | null;
 }
 
 export interface EpubDownloadOptions {
   archiveTarget?: EpubArchiveTarget | undefined;
   runId?: string | undefined;
+  downloadToken?: string | undefined;
+  tokenizePath?: boolean | undefined;
   onIrreversibleCommit?: (() => void) | undefined;
-  credentialEpoch?: number | undefined;
-  canDispatch?: (() => boolean) | undefined;
 }
 
 interface SpawnedTransferHandle {
@@ -395,14 +390,19 @@ export interface LocalBookFile {
   size: number;
 }
 
-export function bookDownloadPath(bookId: string): string | null {
+export function bookDownloadPath(
+  bookId: string,
+  claimedPaths?: ReadonlySet<string>,
+): string | null {
   const fileId = bookFileId(bookId);
   try {
     assertSafeBookId(fileId);
   } catch {
     return null;
   }
-  return `${BOOK_DIRECTORY}/${fileId}.epub`;
+  const candidatePath = `${BOOK_DIRECTORY}/${fileId}.epub`;
+  if (claimedPaths?.has(candidatePath)) return null;
+  return candidatePath;
 }
 
 export async function listDownloadedEpubs(): Promise<LocalBookFile[] | null> {
@@ -590,10 +590,6 @@ function readTransferFailure(error: unknown): {
   return { code, status, headers };
 }
 
-function isAbortSignal(value: unknown): value is AbortSignal {
-  return typeof value === 'object' && value !== null && 'aborted' in value;
-}
-
 async function downloadFileWithRedirects(options: {
   initialUrl: string;
   normalizedInitialUrl: string;
@@ -607,11 +603,9 @@ async function downloadFileWithRedirects(options: {
   isAborted?: (() => boolean) | undefined;
   onHop?: ((url: string) => void) | undefined;
   beforeTransfer?: ((signal?: AbortSignal) => Promise<boolean> | boolean) | undefined;
-  canDispatch?: (() => boolean) | undefined;
-  assertCredential?: (() => void) | undefined;
-  onHttpError?: ((status: number) => void) | undefined;
   onTransferSpawned?: ((transfer: SpawnedTransferHandle) => void) | undefined;
 }): Promise<void> {
+  if (!options.apiKey.trim()) throw new Error('Enter a Kavita auth key.');
   const aborted = () =>
     options.isAborted ? options.isAborted() : Boolean(options.signal?.aborted);
   const redirects = createRedirectState(
@@ -620,64 +614,8 @@ async function downloadFileWithRedirects(options: {
     'GET',
     options.normalizedInitialUrl,
   );
-  let lockedTransportGeneration: number | null = null;
-  let lockTransportGeneration = false;
-  let isInitialHop = true;
   while (true) {
-    if (aborted()) throw new DOMException('Aborted', 'AbortError');
-    options.assertCredential?.();
-    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
-      recordTransportDisconnect();
-      notifyNativeWebViewOffline();
-      throw new EpubTransferError(undefined, true, true);
-    }
-    const epochBeforeGate = getTransportDisconnectEpoch();
-    if (options.beforeTransfer && !(await options.beforeTransfer(options.signal))) {
-      if (aborted()) throw new DOMException('Aborted', 'AbortError');
-      options.assertCredential?.();
-      throw new EpubTransferError(undefined, true, true);
-    }
-    if (aborted()) throw new DOMException('Aborted', 'AbortError');
-    options.assertCredential?.();
-    if (getTransportDisconnectEpoch() !== epochBeforeGate) {
-      throw new EpubTransferError(undefined, true, true);
-    }
-    if (!isNativeNetworkTrackingActive()) {
-      const epochAtDispatchProbe = getTransportDisconnectEpoch();
-      const networkStatus = await Network.getStatus().catch(() => null);
-      if (aborted()) throw new DOMException('Aborted', 'AbortError');
-      options.assertCredential?.();
-      const browserOnline = typeof navigator === 'undefined' || navigator.onLine !== false;
-      const transportActive = hasActiveTransport(networkStatus, {
-        native: true,
-        browserOnline,
-      });
-      if (
-        !transportActive ||
-        getTransportDisconnectEpoch() !== epochBeforeGate ||
-        getTransportDisconnectEpoch() !== epochAtDispatchProbe
-      ) {
-        if (!transportActive) {
-          recordTransportDisconnect();
-        }
-        throw new EpubTransferError(undefined, true, true);
-      }
-    } else if (isInitialHop) {
-      isInitialHop = false;
-      lockTransportGeneration = true;
-      lockedTransportGeneration = getSettledNativeTransportGeneration();
-      if (lockedTransportGeneration === null) {
-        throw new EpubTransferError(undefined, true, true);
-      }
-    } else if (
-      lockTransportGeneration &&
-      getSettledNativeTransportGeneration() !== lockedTransportGeneration
-    ) {
-      throw new EpubTransferError(undefined, true, true);
-    }
-    if (options.canDispatch && !options.canDispatch()) {
-      if (aborted()) throw new DOMException('Aborted', 'AbortError');
-      options.assertCredential?.();
+    if (!(await hasLiveTransferTransport(options.signal, options.beforeTransfer, aborted))) {
       throw new EpubTransferError(undefined, true, true);
     }
     options.onHop?.(redirects.currentUrl);
@@ -732,10 +670,9 @@ async function downloadFileWithRedirects(options: {
       if (aborted()) throw new DOMException('Aborted', 'AbortError');
       return;
     } catch (error) {
+      if (aborted()) throw new DOMException('Aborted', 'AbortError');
       if (error instanceof EpubTransferError) throw error;
       const { code, status, headers } = readTransferFailure(error);
-      if (status !== undefined) options.onHttpError?.(status);
-      if (aborted()) throw new DOMException('Aborted', 'AbortError');
       if (code === 'OS-PLUG-FLTR-0010' && status !== undefined && status >= 300 && status < 400) {
         const nextUrl = advanceRedirect(redirects, status, nativeHeader(headers, 'location'));
         if (nextUrl) continue;
@@ -752,22 +689,10 @@ export async function downloadEpub(
   onProgress?: (percent: number) => void,
   serverOrigin?: string,
   beforeTransfer?: ((signal?: AbortSignal) => Promise<boolean> | boolean) | undefined,
-  credentialEpochOrSignal?: number | AbortSignal,
-  signalOrOptions?: AbortSignal | EpubDownloadOptions,
-  canDispatchArg?: (() => boolean) | undefined,
+  signal?: AbortSignal,
+  options?: EpubDownloadOptions | undefined,
 ): Promise<DownloadedBookFile> {
   if (!Capacitor.isNativePlatform()) throw new Error('Downloads require the native application.');
-  const options = !isAbortSignal(signalOrOptions) ? signalOrOptions : undefined;
-  const credentialEpoch =
-    typeof credentialEpochOrSignal === 'number'
-      ? credentialEpochOrSignal
-      : options?.credentialEpoch;
-  const signal = isAbortSignal(credentialEpochOrSignal)
-    ? credentialEpochOrSignal
-    : isAbortSignal(signalOrOptions)
-      ? signalOrOptions
-      : undefined;
-  const canDispatch = canDispatchArg ?? options?.canDispatch;
   throwIfAborted(signal);
   const target = assertSafeTransferTarget(
     downloadUrl,
@@ -775,13 +700,13 @@ export async function downloadEpub(
     'Invalid Kavita download address.',
   );
   assertSafeBookId(bookId);
-  const epoch = resolveCredentialEpoch(apiKey, credentialEpoch);
-  const assertCredential = () => {
-    if (!canSendCredential(apiKey, epoch)) {
-      throw new EpubTransferError(401, false);
-    }
-  };
-  assertCredential();
+  const resolvedBookId =
+    options?.downloadToken !== undefined
+      ? createTokenizedBookFileId(bookId, options.downloadToken)
+      : options?.tokenizePath
+        ? createTokenizedBookFileId(bookId)
+        : bookId;
+  assertSafeBookId(resolvedBookId);
 
   await cleanupInterruptedEpubDownloads();
   if (typeof navigator !== 'undefined' && navigator.onLine === false) {
@@ -790,7 +715,7 @@ export async function downloadEpub(
   if (!beforeTransfer && !(await hasLiveTransferTransport(signal))) {
     throw new EpubTransferError(undefined, true, true);
   }
-  const finalPath = `${BOOK_DIRECTORY}/${bookId}.epub`;
+  const finalPath = `${BOOK_DIRECTORY}/${resolvedBookId}.epub`;
   const runId = options?.runId ?? createEpubRunId();
   assertSafeDownloadRunId(runId);
   let activeHopUrl = target.url;
@@ -817,7 +742,7 @@ export async function downloadEpub(
   try {
     for (let attempt = 0; ; attempt += 1) {
       const temporaryPath = createEpubPartialPath(
-        bookId,
+        resolvedBookId,
         runId,
         attempt,
         options?.runId !== undefined,
@@ -846,18 +771,8 @@ export async function downloadEpub(
                   activeHopUrl = url;
                 },
                 beforeTransfer,
-                canDispatch,
-                assertCredential,
-                onHttpError: (httpStatus) => {
-                  if (httpStatus === 401) {
-                    markCredentialRejected(epoch, 401);
-                  }
-                },
                 onTransferSpawned: (transfer) => transfers.push(transfer),
               });
-              if (signal?.aborted || !canSendCredential(apiKey, epoch)) {
-                throw new DOMException('Aborted', 'AbortError');
-              }
             } catch (error) {
               throwIfAborted(signal);
               if (error instanceof DOMException && error.name === 'AbortError') throw error;
@@ -866,7 +781,7 @@ export async function downloadEpub(
               const connectionFailed = code === 'OS-PLUG-FLTR-0008';
               const retryable =
                 status === undefined ? connectionFailed : RETRYABLE_HTTP_STATUSES.has(status);
-              if (attempt > 0 || !retryable || !canSendCredential(apiKey, epoch)) {
+              if (attempt > 0 || !retryable) {
                 throw new EpubTransferError(status, connectionFailed);
               }
               throw new RetryableEpubTransferError(status, connectionFailed);
@@ -882,37 +797,34 @@ export async function downloadEpub(
               stat.size,
               readRange,
               options?.archiveTarget,
+              { includeMetadata: true },
             );
-            if (signal?.aborted || !canSendCredential(apiKey, epoch)) {
-              throw new DOMException('Aborted', 'AbortError');
-            }
-            if (prepared) {
-              await writePreparedEpub(path, prepared, signal);
-              if (signal?.aborted || !canSendCredential(apiKey, epoch)) {
-                throw new DOMException('Aborted', 'AbortError');
-              }
+            throwIfAborted(signal);
+            let { spineCount } = prepared;
+            if (prepared.bytes) {
+              await writePreparedEpub(path, prepared.bytes, signal);
+              throwIfAborted(signal);
               const written = await statDataPath(path);
-              if (written.type !== 'file' || written.size !== prepared.length) {
+              if (written.type !== 'file' || written.size !== prepared.bytes.length) {
                 throw new Error('The extracted EPUB could not be saved.');
               }
-              await validateEpubArchive(written.size, readRange);
-            }
-            if (signal?.aborted || !canSendCredential(apiKey, epoch)) {
-              throw new DOMException('Aborted', 'AbortError');
+              const verified = await validateEpubArchive(written.size, readRange, {
+                includeMetadata: true,
+              });
+              spineCount = verified.spineCount ?? spineCount;
             }
             const { nativeUri, webViewUrl } = await resolveDataFileUrls(finalPath);
             return {
               relativePath: finalPath,
               nativeUri,
               webViewUrl,
-              size: prepared?.length ?? stat.size,
-              transferredSize: stat.size,
+              size: prepared.bytes?.length ?? stat.size,
+              transferredSize: prepared.transferredSize,
+              spineCount,
             };
           },
           publish: async (path, verified) => {
-            if (signal?.aborted || !canSendCredential(apiKey, epoch)) {
-              throw new DOMException('Aborted', 'AbortError');
-            }
+            throwIfAborted(signal);
             options?.onIrreversibleCommit?.();
             await renameDataPath(path, finalPath);
             return verified;
@@ -922,25 +834,8 @@ export async function downloadEpub(
       } catch (error) {
         if (!(error instanceof RetryableEpubTransferError)) throw error;
         throwIfAborted(signal);
-        if (!canSendCredential(apiKey, epoch)) {
-          throw new EpubTransferError(401, false);
-        }
-        const epochBeforeRetryProbe = getTransportDisconnectEpoch();
         if (!(await hasLiveTransferTransport(signal, beforeTransfer))) {
-          if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
-          assertCredential();
           throw new EpubTransferError(undefined, true, true);
-        }
-        if (
-          getTransportDisconnectEpoch() !== epochBeforeRetryProbe ||
-          (canDispatch && !canDispatch())
-        ) {
-          if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
-          assertCredential();
-          throw new EpubTransferError(undefined, true, true);
-        }
-        if (signal?.aborted || !canSendCredential(apiKey, epoch)) {
-          throw new DOMException('Aborted', 'AbortError');
         }
         recordDiagnostic({
           category: 'download',
@@ -949,9 +844,6 @@ export async function downloadEpub(
           detail: 'download-retry',
         });
         await waitForRetryDelay(750, signal);
-        if (!canSendCredential(apiKey, epoch)) {
-          throw new DOMException('Aborted', 'AbortError');
-        }
       }
     }
   } finally {
@@ -970,8 +862,10 @@ export async function verifyDownloadedEpub(
   try {
     const stat = await statDataPath(relativePath);
     if (stat.type !== 'file') return null;
-    await validateEpubArchive(stat.size, (offset, length) =>
-      readNativeRange(relativePath, offset, length),
+    const validated = await validateEpubArchive(
+      stat.size,
+      (offset, length) => readNativeRange(relativePath, offset, length),
+      { includeMetadata: true },
     );
     const { nativeUri, webViewUrl } = await resolveDataFileUrls(relativePath);
     return {
@@ -979,6 +873,7 @@ export async function verifyDownloadedEpub(
       nativeUri,
       webViewUrl,
       size: stat.size,
+      spineCount: validated.spineCount,
     };
   } catch (error) {
     if ((error as { code?: unknown } | null)?.code === 'OS-PLUG-FILE-0008') return null;
@@ -1011,8 +906,6 @@ export interface CacheCoverOptions {
   offlineFallback?: boolean;
   beforeTransfer?: BeforeTransferCallback | undefined;
   resolveCurrentCoverKey?: ResolveCurrentCoverKeyCallback | undefined;
-  credentialEpoch?: number | undefined;
-  canDispatch?: (() => boolean) | undefined;
 }
 
 function safeCoverToken(value: string): string {
@@ -1466,8 +1359,7 @@ export async function cacheCover(
   allowDownload: boolean | (() => boolean | Promise<boolean>) = true,
   serverOrigin?: string,
   beforeTransferOrOptions?: BeforeTransferCallback | CacheCoverOptions | undefined,
-  resolveCurrentCoverKeyOrCredentialEpoch?: ResolveCurrentCoverKeyCallback | number | undefined,
-  canDispatchArg?: (() => boolean) | undefined,
+  resolveCurrentCoverKeyArg?: ResolveCurrentCoverKeyCallback | undefined,
 ): Promise<string> {
   if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
   const options: CacheCoverOptions | undefined =
@@ -1475,15 +1367,7 @@ export async function cacheCover(
       ? { beforeTransfer: beforeTransferOrOptions }
       : beforeTransferOrOptions;
   const beforeTransfer = options?.beforeTransfer;
-  const resolveCurrentCoverKey =
-    typeof resolveCurrentCoverKeyOrCredentialEpoch === 'function'
-      ? resolveCurrentCoverKeyOrCredentialEpoch
-      : options?.resolveCurrentCoverKey;
-  const credentialEpoch =
-    typeof resolveCurrentCoverKeyOrCredentialEpoch === 'number'
-      ? resolveCurrentCoverKeyOrCredentialEpoch
-      : options?.credentialEpoch;
-  const canDispatch = canDispatchArg ?? options?.canDispatch;
+  const resolveCurrentCoverKey = resolveCurrentCoverKeyArg ?? options?.resolveCurrentCoverKey;
   const candidateUrls = typeof downloadUrl === 'string' ? [downloadUrl] : [...downloadUrl];
   if (candidateUrls.length === 0) {
     throw new Error('Invalid Kavita cover address.');
@@ -1574,10 +1458,9 @@ export async function cacheCover(
   }
 
   if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
-  const epoch = resolveCredentialEpoch(apiKey, credentialEpoch);
-  const canDownload = canSendCredential(apiKey, epoch) ? await resolveCanDownload() : false;
+  const canDownload = await resolveCanDownload();
   if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
-  if (!canDownload || !canSendCredential(apiKey, epoch)) {
+  if (!canDownload) {
     if (options?.offlineFallback !== false) {
       const fallback = await findOfflineCachedCover(
         directory,
@@ -1640,12 +1523,6 @@ export async function cacheCover(
       aborted: false,
       execute: async (isAborted) => {
         if (isAborted()) throw new DOMException('Aborted', 'AbortError');
-        const assertCredential = () => {
-          if (!canDownload || !canSendCredential(apiKey, epoch)) {
-            throw new Error('Offline');
-          }
-        };
-        assertCredential();
         if (!beforeTransfer && !(await hasLiveTransferTransport(undefined, undefined, isAborted))) {
           throw new EpubTransferError(undefined, true, true);
         }
@@ -1657,9 +1534,7 @@ export async function cacheCover(
             transfer: async (temporaryUri, temporaryPath) => {
               for (let index = 0; index < targets.length; index += 1) {
                 if (isAborted()) throw new DOMException('Aborted', 'AbortError');
-                assertCredential();
                 const target = targets[index]!;
-                let recordedAuthRejection = false;
                 try {
                   await downloadFileWithRedirects({
                     initialUrl: target.url,
@@ -1674,24 +1549,7 @@ export async function cacheCover(
                       ? (transferSignal) =>
                           !isAborted() && !transferSignal?.aborted && beforeTransfer(transferSignal)
                       : undefined,
-                    canDispatch,
-                    assertCredential,
-                    onHttpError: (httpStatus) => {
-                      if (!recordedAuthRejection && (httpStatus === 401 || httpStatus === 403)) {
-                        recordedAuthRejection = true;
-                        markCredentialRejected(epoch, httpStatus);
-                        recordDiagnostic({
-                          category: 'response',
-                          endpoint: '/api/Image/series-cover',
-                          status: httpStatus,
-                          detail: 'authentication',
-                        });
-                      }
-                    },
                   });
-                  if (isAborted() || !canSendCredential(apiKey, epoch)) {
-                    throw new DOMException('Aborted', 'AbortError');
-                  }
                   created.closing = true;
                   break;
                 } catch (error) {
@@ -1708,30 +1566,21 @@ export async function cacheCover(
             verify: async (downloaded, temporaryPath) => {
               if (downloaded.type !== 'file' || downloaded.size === 0)
                 throw new Error('Kavita returned an empty cover.');
-              if (isAborted() || !canSendCredential(apiKey, epoch)) {
-                throw new DOMException('Aborted', 'AbortError');
-              }
               if (!(await hasValidCoverHeader(temporaryPath, downloaded.size))) {
                 throw new Error('Kavita did not return a supported cover image.');
               }
-              if (isAborted() || !canSendCredential(apiKey, epoch)) {
-                throw new DOMException('Aborted', 'AbortError');
-              }
+              if (isAborted()) throw new DOMException('Aborted', 'AbortError');
               return '';
             },
             publish: async (temporaryPath) => {
-              if (isAborted() || !canSendCredential(apiKey, epoch)) {
-                throw new DOMException('Aborted', 'AbortError');
-              }
+              if (isAborted()) throw new DOMException('Aborted', 'AbortError');
               if (!slotKey || !slotPrefix) {
                 await renameDataPath(temporaryPath, path);
                 const { webViewUrl } = await resolveDataFileUrls(path);
                 return webViewUrl;
               }
               return withCoverSlotLock(slotKey, fileName, async (slot) => {
-                if (isAborted() || !canSendCredential(apiKey, epoch)) {
-                  throw new DOMException('Aborted', 'AbortError');
-                }
+                if (isAborted()) throw new DOMException('Aborted', 'AbortError');
                 const authoritativeFileName = syncCoverSlotAuthority(
                   slot,
                   slotPrefix,

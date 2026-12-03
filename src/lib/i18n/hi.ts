@@ -11,11 +11,13 @@ export const hi: PartialMessages = {
   'common.back': 'वापस',
   'common.light': 'हल्का',
   'common.dark': 'गहरा',
+  'common.eink': 'ई-इंक',
   'common.opensInNewTab': '(नए टैब में खुलता है)',
   'confirm.errorFailed': 'यह क्रिया पूरी नहीं की जा सकी। पुनः प्रयास करें।',
 
   // App shell, startup & release banner
   'app.openingAriaLabel': 'Turnleaf खुल रहा है',
+  'app.setupToolbarAriaLabel': 'सेटअप दिखावट और भाषा',
   'app.openingLibrary': 'आपकी लाइब्रेरी खुल रही है…',
   'app.startupErrorTitle': 'Turnleaf नहीं खोला जा सका',
   'app.updateAvailable': 'अपडेट उपलब्ध है',
@@ -84,8 +86,6 @@ export const hi: PartialMessages = {
     'नया पता सफलतापूर्वक जांच लिया गया, लेकिन स्थानीय सेटअप सहेजा नहीं जा सका। सहेजा गया कनेक्शन और कुंजी सुरक्षित हैं; पुनः जुड़ने का प्रयास करें।',
   'onboarding.error.reconnectCleanupFailed':
     'नया पता सफलतापूर्वक जांच लिया गया, लेकिन स्थानीय सेटअप सहेजा नहीं जा सका और नई ऑथ कुंजी साफ नहीं हो सकी। सहेजा गया कनेक्शन सुरक्षित है; पुनः प्रयास करें।',
-  'onboarding.error.reconnectMetadataSaveFailed':
-    'ऑथ कुंजी सफल रही, लेकिन स्थानीय सर्वर विवरण अपडेट नहीं किए जा सके। पुनः जुड़ने का प्रयास करें।',
   'onboarding.error.setupSaveFailed':
     'कनेक्शन सफल रहा, लेकिन स्थानीय सेटअप सहेजा नहीं जा सका। कोई ऑथ कुंजी नहीं रखी गई; पुनः प्रयास करें।',
   'onboarding.error.setupCleanupFailed':
@@ -181,6 +181,10 @@ export const hi: PartialMessages = {
   'library.allAuthors': 'सभी लेखक',
   'library.series': 'श्रृंखला',
   'library.allSeries': 'सभी श्रृंखलाएं',
+  'library.activeAuthorChip': 'लेखक: {author}',
+  'library.clearAuthorChipAriaLabel': 'लेखक: {author}, फ़िल्टर साफ करें',
+  'library.activeSeriesChip': 'श्रृंखला: {series}',
+  'library.clearSeriesChipAriaLabel': 'श्रृंखला: {series}, फ़िल्टर साफ करें',
   'library.clearFilterValue': '{label} फ़िल्टर साफ करें',
   'library.filterSelectedAnnouncement': '{label}: {value}',
   'library.filterMatchesShown': '{shown} विकल्प उपलब्ध हैं।',
@@ -218,22 +222,6 @@ export const hi: PartialMessages = {
   'library.syncErrorHint': 'अपना Kavita कनेक्शन जांचें या निदान कॉपी करने के लिए सेटिंग्स खोलें।',
   'library.retrying': 'पुनः प्रयास हो रहा है…',
   'library.retrySync': 'सिंक पुनः प्रयास करें',
-  'library.credential.downloadedAvailable': 'डाउनलोड की गई पुस्तकें ऑफ़लाइन उपलब्ध रहती हैं।',
-  'library.credential.noSavedBooks': 'इस डिवाइस पर अभी कोई सहेजी गई पुस्तक उपलब्ध नहीं है।',
-  'library.credential.pendingOne':
-    ' {count} पठन प्रगति अपडेट इस डिवाइस पर सहेजा गया है और कुंजी अपडेट करने के बाद सिंक होगा।',
-  'library.credential.pendingOther':
-    ' {count} पठन प्रगति अपडेट इस डिवाइस पर सहेजे गए हैं और कुंजी अपडेट करने के बाद सिंक होंगे।',
-  'library.credential.missing':
-    'Turnleaf को सहेजी गई Kavita ऑथ कुंजी नहीं मिली। {libraryNote} Kavita के साथ सिंक करने के लिए सेटिंग्स में कुंजी दर्ज करें।{pendingNote}',
-  'library.credential.unreadable':
-    'Turnleaf सहेजी गई Kavita ऑथ कुंजी नहीं पढ़ सका। {libraryNote} कुंजी पढ़ने का पुनः प्रयास करें या सेटिंग्स में नई कुंजी दर्ज करें।{pendingNote}',
-  'library.credential.rejected':
-    'Kavita ने सहेजी गई ऑथ कुंजी अस्वीकार कर दी। {libraryNote} Kavita के साथ सिंक करने के लिए सेटिंग्स में इसे अपडेट करें।{pendingNote}',
-  'library.credential.retryingKey': 'पुनः प्रयास हो रहा है…',
-  'library.credential.retryKey': 'कुंजी पुनः प्रयास करें',
-  'library.credential.reconnect': 'पुनः जुड़ें',
-  'library.credential.updateInSettings': 'सेटिंग्स में कुंजी अपडेट करें',
 
   // Library status & error messages
   'library.msg.offlineShowingSaved': 'नेटवर्क कनेक्शन नहीं है। आपकी सहेजी गई लाइब्रेरी दिखाई जा रही है।',
@@ -302,8 +290,6 @@ export const hi: PartialMessages = {
     '{title} अब Kavita पर उपलब्ध नहीं है, इसलिए इसका EPUB डाउनलोड नहीं किया जा सकता। स्थानीय बुकमार्क और नोट्स इस डिवाइस पर सहेजे रहते हैं।',
   'library.msg.couldNotDownloadBook': 'Turnleaf यह पुस्तक डाउनलोड नहीं कर सका।',
   'library.msg.kavitaUnavailableSavedHere': 'Kavita उपलब्ध नहीं है। आपकी पठन स्थिति यहां सहेजी गई है।',
-  'library.msg.readerSyncAuthRequired':
-    'पठन प्रगति सिंक करने के लिए सेटिंग्स में अपनी Kavita ऑथ कुंजी अपडेट करें। आपकी पठन स्थिति यहां सहेजी गई है।',
   'library.msg.progressWaitingToUpload': 'पठन प्रगति यहां सहेजी गई है और अभी अपलोड की प्रतीक्षा में है।',
   'library.msg.newerPositionSavedHere':
     'यहां एक नई स्थिति सहेजी गई है। इसे अपलोड करने के लिए फिर से सिंक करें।',
@@ -342,6 +328,8 @@ export const hi: PartialMessages = {
   'bookActions.downloadForOffline': 'ऑफ़लाइन पढ़ने के लिए डाउनलोड करें',
   'bookActions.savedOnThisDevice': 'इस डिवाइस पर सहेजा गया',
   'bookActions.syncFurthestRead': 'सबसे आगे की पठन स्थिति सिंक करें',
+  'bookActions.filterBySeries': 'श्रृंखला के अनुसार फ़िल्टर करें: {series}',
+  'bookActions.filterByAuthor': 'लेखक के अनुसार फ़िल्टर करें: {author}',
   'bookActions.markAsRead': 'पढ़ा हुआ चिह्नित करें',
   'bookActions.removeDownload': 'डाउनलोड हटाएं',
 
@@ -382,8 +370,11 @@ export const hi: PartialMessages = {
   'conflict.descriptionSuffix': '।',
   'conflict.thisDevice': 'यह डिवाइस',
   'conflict.kavita': 'Kavita',
-  'conflict.pageOf': 'पृष्ठ {page} / {total}',
-  'conflict.page': 'पृष्ठ {page}',
+  'conflict.percentWithChapter': '{percent}% ({chapter})',
+  'conflict.percentSectionOf': '{percent}% (अनुभाग {section} / {total})',
+  'conflict.percentSection': '{percent}% (अनुभाग {section})',
+  'conflict.percentOnly': '{percent}%',
+  'conflict.section': 'अनुभाग {section}',
   'conflict.continueLocal': 'इस डिवाइस से जारी रखें',
   'conflict.continueKavita': 'Kavita से जारी रखें',
   'conflict.savingChoice': 'विकल्प सहेजा जा रहा है…',
@@ -425,8 +416,6 @@ export const hi: PartialMessages = {
   'settings.error.updateApiKeyOffline': 'नेटवर्क कनेक्शन नहीं है। API कुंजी अपडेट करने के लिए Kavita से जुड़ें।',
   'settings.error.noBookLibraries':
     'इस खाते में कोई पुस्तक या लाइट नॉवेल लाइब्रेरी नहीं है। केवल EPUB पुस्तकें समर्थित हैं।',
-  'settings.error.saveServerDetailsFailed':
-    'ऑथ कुंजी अपडेट हो गई, लेकिन स्थानीय सर्वर विवरण सहेजे नहीं जा सके। सेटिंग्स में पुनः प्रयास करें।',
   'settings.error.credentialSaveFailed':
     'नई कुंजी सफल रही, लेकिन Turnleaf इसे सुरक्षित स्टोरेज में सहेज नहीं सका।',
   'settings.error.updateAddressFailed': 'Turnleaf सर्वर पता अपडेट नहीं कर सका।',
@@ -492,6 +481,8 @@ export const hi: PartialMessages = {
   'reader.liveLocation': '{section}, पृष्ठ {page} / {total}, {progress} पूर्ण।',
   'reader.keyboardHelp':
     'पिछले पृष्ठ के लिए बायां तीर, ऊपर तीर, Page Up या Shift+Space उपयोग करें। अगले पृष्ठ के लिए दायां तीर, नीचे तीर, Page Down या Space उपयोग करें। खुले पैनल को बंद करने या चयन हटाने के लिए Escape दबाएं।',
+  'reader.keyboardHelpRtl':
+    'पिछले पृष्ठ के लिए दायां तीर, ऊपर तीर, Page Up या Shift+Space उपयोग करें। अगले पृष्ठ के लिए बायां तीर, नीचे तीर, Page Down या Space उपयोग करें। खुले पैनल को बंद करने या चयन हटाने के लिए Escape दबाएं।',
   'reader.pageNavigationAriaLabel': 'पृष्ठ नेविगेशन',
   'reader.previousPage': 'पिछला पृष्ठ',
   'reader.nextPage': 'अगला पृष्ठ',
@@ -543,6 +534,7 @@ export const hi: PartialMessages = {
   'reader.appearance.paragraphSpacing': 'अनुच्छेद अंतराल',
   'reader.appearance.letterSpacing': 'अक्षरों के बीच अंतर',
   'reader.appearance.wordSpacing': 'शब्दों के बीच अंतर',
+  'reader.appearance.textIndent': 'अनुच्छेद इंडेंट',
   'reader.appearance.em': '{value} em',
   'reader.appearance.alignment': 'संरेखण',
   'reader.appearance.alignmentNatural': 'स्वाभाविक',
@@ -735,4 +727,19 @@ export const hi: PartialMessages = {
   'bookLabels.downloadedForOffline': 'ऑफ़लाइन पढ़ने के लिए डाउनलोड किया गया',
   'bookLabels.percentComplete': '{percent}% पूर्ण',
   'bookLabels.bookActionsFor': '{title} की पुस्तक क्रियाएं',
+
+  // Server continuity confirmation dialogs
+  'continuity.differentAccount.title': 'इस खाते के लिए स्थानीय लाइब्रेरी रीसेट करें?',
+  'continuity.differentAccount.body':
+    'ये क्रेडेंशियल किसी अलग Kavita खाते के हैं। रीसेट करने से इस डिवाइस से आपकी सहेजी गई किताबें, डाउनलोड, बुकमार्क, हाइलाइट, नोट्स और बिना सिंक की गई पढ़ने की प्रगति हट जाएगी।',
+  'continuity.incompatibleLibraries.title': 'इस सर्वर के लिए स्थानीय लाइब्रेरी रीसेट करें?',
+  'continuity.incompatibleLibraries.body':
+    'इस सर्वर की पुस्तक लाइब्रेरी आपकी सहेजी गई लाइब्रेरी से मेल नहीं खाती हैं। रीसेट करने से इस डिवाइस से आपकी सहेजी गई किताबें, डाउनलोड, बुकमार्क, हाइलाइट, नोट्स और बिना सिंक की गई पढ़ने की प्रगति हट जाएगी।',
+  'continuity.unverified.title': 'सहेजी गई लाइब्रेरी रखें या स्थानीय डेटा रीसेट करें?',
+  'continuity.unverified.body':
+    'Turnleaf स्वतः सत्यापित नहीं कर सका कि यह कनेक्शन उसी Kavita खाते का उपयोग करता है। यदि यह वही खाता है तो सहेजी गई लाइब्रेरी रखें, या यदि आप खाता बदल रहे हैं तो स्थानीय डेटा रीसेट करें।',
+  'continuity.keepAction': 'सहेजी गई लाइब्रेरी रखें',
+  'continuity.keepingAction': 'लाइब्रेरी रखी जा रही है…',
+  'continuity.resetAction': 'स्थानीय डेटा रीसेट करें',
+  'continuity.resettingAction': 'रीसेट हो रहा है…',
 };

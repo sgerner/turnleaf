@@ -72,22 +72,15 @@ vi.mock('@capacitor/filesystem', () => ({
 
 import { FileTransfer } from '@capacitor/file-transfer';
 import { Filesystem } from '@capacitor/filesystem';
-import { Network, type ConnectionStatus } from '@capacitor/network';
+import { Network } from '@capacitor/network';
 import { clearDiagnostics, exportDiagnostics } from '../diagnostics/log';
-import { recordTransportDisconnect } from '../kavita/reachability';
-import {
-  getCredentialState,
-  markCredentialMissing,
-  markCredentialRejected,
-  resetCredentialState,
-  syncLoadedCredential,
-} from '../native/credentials';
 import { beginEpubDownloadSession } from './download-session';
 import {
   bookDownloadPath,
   cacheCover,
   clearCoverCache,
   clearDownloadedBooks,
+  createTokenizedBookFileId,
   deleteDownloadedEpubs,
   deleteDownloadedEpub,
   downloadEpub,
@@ -106,7 +99,6 @@ function encoded(bytes: Uint8Array): string {
 
 beforeEach(() => {
   clearDiagnostics();
-  resetCredentialState();
   Object.defineProperty(navigator, 'onLine', { configurable: true, value: true });
   native.body = new TextEncoder().encode(`<html>${'server error '.repeat(20)}</html>`);
   native.deleted = [];
@@ -688,81 +680,6 @@ describe('native cover cache', () => {
     });
     expect(Filesystem.mkdir).not.toHaveBeenCalled();
     expect(FileTransfer.downloadFile).not.toHaveBeenCalled();
-  });
-
-  it('continues serving cached local covers during credential lockout while skipping uncached transfers', async () => {
-    const state = syncLoadedCredential('stale-key', 'server_primary_api_key');
-    markCredentialRejected(state.epoch, 401);
-
-    await expect(
-      cacheCover(
-        'https://books.example.com/cover',
-        'stale-key',
-        7,
-        undefined,
-        'primary',
-        true,
-        undefined,
-        undefined,
-        state.epoch,
-      ),
-    ).resolves.toBe('web://file://covers/primary/7.img');
-    expect(FileTransfer.downloadFile).not.toHaveBeenCalled();
-
-    vi.mocked(Filesystem.stat).mockRejectedValueOnce({ code: 'OS-PLUG-FILE-0008' });
-    await expect(
-      cacheCover(
-        'https://books.example.com/cover',
-        'stale-key',
-        8,
-        undefined,
-        'primary',
-        true,
-        undefined,
-        undefined,
-        state.epoch,
-      ),
-    ).rejects.toThrow('Offline');
-    expect(FileTransfer.downloadFile).not.toHaveBeenCalled();
-
-    vi.mocked(Filesystem.stat).mockRejectedValueOnce({ code: 'OS-PLUG-FILE-0008' });
-    await expect(cacheCover('https://books.example.com/cover', '   ', 9)).rejects.toThrow(
-      'Offline',
-    );
-    expect(FileTransfer.downloadFile).not.toHaveBeenCalled();
-  });
-
-  it('marks credentials rejected and logs a sanitized diagnostic on HTTP 401 or 403 cover responses', async () => {
-    const state = syncLoadedCredential('stale-key', 'server_primary_api_key');
-    vi.mocked(Filesystem.stat).mockRejectedValue({ code: 'OS-PLUG-FILE-0008' });
-    vi.mocked(FileTransfer.downloadFile).mockRejectedValueOnce({
-      code: 'OS-PLUG-FLTR-0010',
-      data: { httpStatus: 401, source: 'https://private.example/cover' },
-    });
-
-    await expect(
-      cacheCover(
-        'https://private.example/cover',
-        'stale-key',
-        12,
-        undefined,
-        'primary',
-        true,
-        undefined,
-        undefined,
-        state.epoch,
-      ),
-    ).rejects.toMatchObject({ code: 'OS-PLUG-FLTR-0010', data: { httpStatus: 401 } });
-
-    expect(getCredentialState()).toEqual({
-      status: 'rejected',
-      epoch: state.epoch,
-      statusCode: 401,
-    });
-    const log = exportDiagnostics({ appVersion: 'test', platform: 'android' });
-    expect(log).toContain('endpoint=/api/Image/series-cover');
-    expect(log).toContain('status=401');
-    expect(log).not.toMatch(/private\.example|stale-key/);
   });
 
   it('skips lazy allowDownload predicates when serving a cached cover', async () => {
@@ -1811,257 +1728,6 @@ describe('native cover cache', () => {
   });
 });
 
-describe('native EPUB credential gating', () => {
-  it('refuses EPUB downloads with blank or rejected credentials without starting FileTransfer', async () => {
-    await expect(
-      downloadEpub('https://books.example.com/download', '   ', 'server-book'),
-    ).rejects.toMatchObject({ status: 401 });
-    expect(FileTransfer.downloadFile).not.toHaveBeenCalled();
-
-    const state = syncLoadedCredential('stale-key', 'server_primary_api_key');
-    markCredentialRejected(state.epoch, 401);
-    await expect(
-      downloadEpub(
-        'https://books.example.com/download',
-        'stale-key',
-        'server-book',
-        undefined,
-        undefined,
-        undefined,
-        state.epoch,
-      ),
-    ).rejects.toMatchObject({ status: 401 });
-    expect(FileTransfer.downloadFile).not.toHaveBeenCalled();
-  });
-
-  it('marks credentials rejected on EPUB HTTP 401 while keeping HTTP 403 permission errors distinct', async () => {
-    const state = syncLoadedCredential('valid-key', 'server_primary_api_key');
-    vi.mocked(FileTransfer.downloadFile).mockRejectedValueOnce({
-      code: 'OS-PLUG-FLTR-0010',
-      data: { httpStatus: 403 },
-    });
-
-    await expect(
-      downloadEpub(
-        'https://books.example.com/download',
-        'valid-key',
-        'server-book',
-        undefined,
-        undefined,
-        undefined,
-        state.epoch,
-      ),
-    ).rejects.toMatchObject({ status: 403 });
-    expect(getCredentialState()).toEqual({ status: 'ready', epoch: state.epoch });
-
-    vi.mocked(FileTransfer.downloadFile).mockRejectedValueOnce({
-      code: 'OS-PLUG-FLTR-0010',
-      data: { httpStatus: 401 },
-    });
-    await expect(
-      downloadEpub(
-        'https://books.example.com/download',
-        'valid-key',
-        'server-book',
-        undefined,
-        undefined,
-        undefined,
-        state.epoch,
-      ),
-    ).rejects.toMatchObject({ status: 401 });
-    expect(getCredentialState()).toEqual({
-      status: 'rejected',
-      epoch: state.epoch,
-      statusCode: 401,
-    });
-  });
-
-  it('aborts EPUB retry and uncached cover transfer when credentials become missing during async setup', async () => {
-    vi.useFakeTimers();
-    const state = syncLoadedCredential('valid-key', 'server_primary_api_key');
-    vi.mocked(FileTransfer.downloadFile).mockImplementationOnce(async () => {
-      markCredentialMissing('server_primary_api_key');
-      throw { code: 'OS-PLUG-FLTR-0008' };
-    });
-
-    const downloadAttempt = expect(
-      downloadEpub(
-        'https://books.example.com/download',
-        'valid-key',
-        'server-book',
-        undefined,
-        undefined,
-        undefined,
-        state.epoch,
-      ),
-    ).rejects.toBeDefined();
-    await Promise.all([downloadAttempt, vi.runAllTimersAsync()]);
-    expect(FileTransfer.downloadFile).toHaveBeenCalledTimes(1);
-
-    vi.useRealTimers();
-    const coverState = syncLoadedCredential('valid-key', 'server_primary_api_key');
-    vi.mocked(FileTransfer.downloadFile).mockClear();
-    vi.mocked(Filesystem.stat).mockImplementation(async ({ path }) => {
-      if (path === 'covers/primary/99.img') {
-        throw { code: 'OS-PLUG-FILE-0008' };
-      }
-      if (path === 'covers/primary') {
-        markCredentialMissing('server_primary_api_key');
-        throw { code: 'OS-PLUG-FILE-0008' };
-      }
-      return {
-        type: 'file',
-        size: 0,
-        name: path,
-        mtime: 0,
-        uri: `file://${path}`,
-      };
-    });
-
-    await expect(
-      cacheCover(
-        'https://books.example.com/cover',
-        'valid-key',
-        99,
-        undefined,
-        'primary',
-        true,
-        'https://books.example.com',
-        undefined,
-        coverState.epoch,
-      ),
-    ).rejects.toThrow('Offline');
-    expect(FileTransfer.downloadFile).not.toHaveBeenCalled();
-  });
-
-  it('trips the credential breaker when an aborted cover transfer returns HTTP 401 and discards partial files if credentials become missing mid-transfer', async () => {
-    const firstState = syncLoadedCredential('stale-cover-key', 'server_primary_api_key');
-    const abortController = new AbortController();
-    vi.mocked(Filesystem.stat).mockRejectedValue({ code: 'OS-PLUG-FILE-0008' });
-    vi.mocked(FileTransfer.downloadFile).mockImplementationOnce(async () => {
-      abortController.abort();
-      throw { code: 'OS-PLUG-FLTR-0010', data: { httpStatus: 401 } };
-    });
-
-    await expect(
-      cacheCover(
-        'https://books.example.com/cover',
-        'stale-cover-key',
-        42,
-        abortController.signal,
-        'primary',
-        true,
-        'https://books.example.com',
-        undefined,
-        firstState.epoch,
-      ),
-    ).rejects.toMatchObject({ name: 'AbortError' });
-    expect(getCredentialState()).toEqual({
-      status: 'rejected',
-      epoch: firstState.epoch,
-      statusCode: 401,
-    });
-
-    const secondState = syncLoadedCredential('active-key', 'server_primary_api_key');
-    vi.mocked(Filesystem.rename).mockClear();
-    vi.mocked(FileTransfer.downloadFile).mockImplementationOnce(async () => {
-      markCredentialMissing('server_primary_api_key');
-      return { path: 'file://books/server-book.epub.partial' };
-    });
-
-    await expect(
-      downloadEpub(
-        'https://books.example.com/download',
-        'active-key',
-        'server-book',
-        undefined,
-        'https://books.example.com',
-        undefined,
-        secondState.epoch,
-      ),
-    ).rejects.toMatchObject({ name: 'AbortError' });
-    expect(Filesystem.rename).not.toHaveBeenCalled();
-    expect(native.deleted).toContain('books/server-book.epub.partial');
-  });
-
-  it('gates initial, retry, and redirect native transfers via beforeTransfer and AbortSignal', async () => {
-    const state = syncLoadedCredential('transfer-key', 'server_primary_api_key');
-    let allowTransfer = false;
-    const beforeTransfer = vi.fn(async (signal?: AbortSignal) => !signal?.aborted && allowTransfer);
-
-    await expect(
-      downloadEpub(
-        'https://books.example.com/download',
-        'transfer-key',
-        'server-book',
-        undefined,
-        'https://books.example.com',
-        beforeTransfer,
-        state.epoch,
-      ),
-    ).rejects.toMatchObject({ status: undefined, connectionFailed: true });
-    expect(FileTransfer.downloadFile).not.toHaveBeenCalled();
-
-    vi.mocked(Filesystem.stat).mockRejectedValue({ code: 'OS-PLUG-FILE-0008' });
-    await expect(
-      cacheCover(
-        'https://books.example.com/cover',
-        'transfer-key',
-        13,
-        undefined,
-        'primary',
-        true,
-        'https://books.example.com',
-        beforeTransfer,
-        state.epoch,
-      ),
-    ).rejects.toMatchObject({ status: undefined, connectionFailed: true });
-    expect(FileTransfer.downloadFile).not.toHaveBeenCalled();
-
-    allowTransfer = true;
-    vi.mocked(FileTransfer.downloadFile).mockImplementationOnce(async () => {
-      allowTransfer = false;
-      throw {
-        code: 'OS-PLUG-FLTR-0010',
-        data: { httpStatus: 302, headers: { Location: '/redirected.epub' } },
-      };
-    });
-    await expect(
-      downloadEpub(
-        'https://books.example.com/download',
-        'transfer-key',
-        'server-book',
-        undefined,
-        'https://books.example.com',
-        beforeTransfer,
-        state.epoch,
-      ),
-    ).rejects.toMatchObject({ status: undefined, connectionFailed: true });
-    expect(FileTransfer.downloadFile).toHaveBeenCalledTimes(1);
-
-    allowTransfer = true;
-    const retryAbortController = new AbortController();
-    vi.mocked(FileTransfer.downloadFile).mockReset();
-    vi.mocked(FileTransfer.downloadFile).mockImplementationOnce(async () => {
-      setTimeout(() => retryAbortController.abort(), 15);
-      throw { code: 'OS-PLUG-FLTR-0008', data: { httpStatus: 503 } };
-    });
-    await expect(
-      downloadEpub(
-        'https://books.example.com/book.epub',
-        'transfer-key',
-        'book-abort-backoff',
-        undefined,
-        'https://books.example.com',
-        beforeTransfer,
-        state.epoch,
-        retryAbortController.signal,
-      ),
-    ).rejects.toMatchObject({ name: 'AbortError' });
-    expect(FileTransfer.downloadFile).toHaveBeenCalledTimes(1);
-  });
-});
-
 describe('Android private transfer boundary and manifest permissions', () => {
   beforeEach(() => {
     native.platform = 'android';
@@ -2565,167 +2231,6 @@ describe('local EPUB directory listing and bulk cleanup', () => {
     await expect(clearDownloadedBooks()).rejects.toThrow('Permission denied');
   });
 
-  it('blocks native transfers on disconnect-during-probe across initial and redirect hops', async () => {
-    let resolveBeforeGate: ((allowed: boolean) => void) | undefined;
-    const beforeGatePromise = downloadEpub(
-      'https://books.example.com/api/Download/chapter?chapterId=42',
-      'secret',
-      'server-book',
-      undefined,
-      'https://books.example.com',
-      () =>
-        new Promise<boolean>((resolve) => {
-          resolveBeforeGate = resolve;
-        }),
-    );
-    await vi.waitFor(() => {
-      expect(resolveBeforeGate).toBeDefined();
-    });
-    recordTransportDisconnect();
-    resolveBeforeGate!(true);
-
-    await expect(beforeGatePromise).rejects.toMatchObject({
-      connectionFailed: true,
-      transportDenied: true,
-    });
-    expect(FileTransfer.downloadFile).not.toHaveBeenCalled();
-    expect(native.deleted).toContain('books/server-book.epub.partial');
-
-    native.deleted = [];
-    let resolveRedirectProbe: ((status: ConnectionStatus) => void) | undefined;
-    vi.mocked(Network.getStatus)
-      .mockResolvedValueOnce({ connected: true, connectionType: 'wifi' })
-      .mockImplementationOnce(
-        () =>
-          new Promise<ConnectionStatus>((resolve) => {
-            resolveRedirectProbe = resolve;
-          }),
-      );
-    vi.mocked(FileTransfer.downloadFile).mockRejectedValueOnce({
-      code: 'OS-PLUG-FLTR-0010',
-      data: { httpStatus: 302, headers: { Location: '/api/Download/step-2' } },
-    });
-
-    const redirectPromise = downloadEpub(
-      'https://books.example.com/api/Download/chapter?chapterId=42',
-      'secret',
-      'server-book',
-      undefined,
-      'https://books.example.com',
-      async () => true,
-    );
-    await vi.waitFor(() => {
-      expect(resolveRedirectProbe).toBeDefined();
-    });
-
-    recordTransportDisconnect();
-    resolveRedirectProbe!({ connected: true, connectionType: 'wifi' });
-
-    await expect(redirectPromise).rejects.toMatchObject({
-      connectionFailed: true,
-      transportDenied: true,
-    });
-    expect(FileTransfer.downloadFile).toHaveBeenCalledTimes(1);
-    expect(native.deleted).toContain('books/server-book.epub.partial');
-  });
-
-  it('revalidates native reachability on disconnect-at-dispatch across cover and EPUB redirect hops', async () => {
-    vi.mocked(Filesystem.stat).mockRejectedValue({ code: 'OS-PLUG-FILE-0008' });
-    vi.mocked(Network.getStatus).mockResolvedValueOnce({
-      connected: false,
-      connectionType: 'none',
-    });
-
-    await expect(
-      cacheCover(
-        'https://books.example.com/api/Image/series-cover?seriesId=1',
-        'secret',
-        1,
-        undefined,
-        'server-1',
-        true,
-        'https://books.example.com',
-        async () => true,
-      ),
-    ).rejects.toMatchObject({
-      connectionFailed: true,
-      transportDenied: true,
-    });
-    expect(FileTransfer.downloadFile).not.toHaveBeenCalled();
-
-    vi.mocked(Network.getStatus)
-      .mockResolvedValueOnce({ connected: false, connectionType: 'wifi' })
-      .mockResolvedValueOnce({ connected: false, connectionType: 'none' });
-    vi.mocked(FileTransfer.downloadFile).mockRejectedValueOnce({
-      code: 'OS-PLUG-FLTR-0010',
-      data: { httpStatus: 302, headers: { Location: '/api/Image/series-cover-final?seriesId=1' } },
-    });
-
-    await expect(
-      cacheCover(
-        'http://192.168.1.20:5000/api/Image/series-cover?seriesId=1',
-        'secret',
-        1,
-        undefined,
-        'server-1',
-        true,
-        'http://192.168.1.20:5000',
-        async () => true,
-      ),
-    ).rejects.toMatchObject({
-      connectionFailed: true,
-      transportDenied: true,
-    });
-    expect(FileTransfer.downloadFile).toHaveBeenCalledTimes(1);
-
-    vi.mocked(FileTransfer.downloadFile).mockClear();
-    vi.mocked(Network.getStatus)
-      .mockResolvedValueOnce({ connected: false, connectionType: 'wifi' })
-      .mockResolvedValueOnce({ connected: false, connectionType: 'none' });
-    vi.mocked(FileTransfer.downloadFile).mockRejectedValueOnce({
-      code: 'OS-PLUG-FLTR-0010',
-      data: { httpStatus: 302, headers: { Location: '/api/Download/final' } },
-    });
-
-    await expect(
-      downloadEpub(
-        'http://192.168.1.20:5000/api/Download/chapter?chapterId=42',
-        'secret',
-        'server-book',
-        undefined,
-        'http://192.168.1.20:5000',
-        async () => true,
-      ),
-    ).rejects.toMatchObject({
-      connectionFailed: true,
-      transportDenied: true,
-    });
-    expect(FileTransfer.downloadFile).toHaveBeenCalledTimes(1);
-
-    vi.mocked(FileTransfer.downloadFile).mockClear();
-    vi.mocked(Network.getStatus).mockResolvedValueOnce({
-      connected: true,
-      connectionType: 'wifi',
-    });
-    await expect(
-      downloadEpub(
-        'https://books.example.com/api/Download/chapter?chapterId=42',
-        'secret',
-        'server-book',
-        undefined,
-        'https://books.example.com',
-        async () => true,
-        undefined,
-        undefined,
-        () => false,
-      ),
-    ).rejects.toMatchObject({
-      connectionFailed: true,
-      transportDenied: true,
-    });
-    expect(FileTransfer.downloadFile).not.toHaveBeenCalled();
-  });
-
   it('checks beforeTransfer before every redirect hop and fails with transportDenied without retrying', async () => {
     vi.mocked(FileTransfer.downloadFile).mockRejectedValueOnce({
       code: 'OS-PLUG-FLTR-0010',
@@ -2824,5 +2329,96 @@ describe('local EPUB directory listing and bulk cleanup', () => {
 
     vi.mocked(Filesystem.rmdir).mockRejectedValueOnce(new Error('EACCES: cover dir busy'));
     await expect(clearCoverCache('server-1')).rejects.toThrow('EACCES: cover dir busy');
+  });
+
+  it('returns verified OPF spineCount from downloadEpub and verifyDownloadedEpub', async () => {
+    const sampleEpub = readFileSync('dev/kavita/data/Books/lorem-ipsum.epub');
+    vi.mocked(FileTransfer.downloadFile).mockImplementationOnce(async () => {
+      native.body = sampleEpub;
+      return {} as never;
+    });
+
+    const downloaded = await downloadEpub(
+      'https://books.example.com/api/Download/chapter?chapterId=42',
+      'secret',
+      'spine-check',
+      undefined,
+      'https://books.example.com',
+    );
+    expect(downloaded).toMatchObject({
+      relativePath: 'books/spine-check.epub',
+      size: sampleEpub.byteLength,
+      transferredSize: sampleEpub.byteLength,
+      spineCount: 2,
+    });
+
+    native.body = sampleEpub;
+    const verified = await verifyDownloadedEpub('books/spine-check.epub');
+    expect(verified).toMatchObject({
+      relativePath: 'books/spine-check.epub',
+      size: sampleEpub.byteLength,
+      spineCount: 2,
+    });
+  });
+
+  it('generates tokenized EPUB paths, enforces claimedPaths in bookDownloadPath, and isolates server prefixes for .dl-<token> files', async () => {
+    const tokenized = createTokenizedBookFileId('server-1:2:42');
+    expect(tokenized).toMatch(/^server-1-2-42\.dl-[a-z0-9-]+$/i);
+    expect(createTokenizedBookFileId('server-1:2:42:7', 'tok99')).toBe(
+      'server-1-2-42.file-7.dl-tok99',
+    );
+    // Calling createTokenizedBookFileId on an already-tokenized fileId is idempotent.
+    expect(createTokenizedBookFileId(tokenized, 'other')).toBe(tokenized);
+
+    expect(bookDownloadPath('primary:1:10')).toBe('books/primary-1-10.epub');
+    expect(bookDownloadPath('primary:1:10', new Set(['books/primary-1-10.epub']))).toBeNull();
+    expect(bookDownloadPath('primary:1:10', new Set(['books/primary-1-99.epub']))).toBe(
+      'books/primary-1-10.epub',
+    );
+
+    // Strict server-prefix isolation across server, server-1, and server-1-next for tokenized files
+    expect(isServerBookFileName('server-1-10.dl-abc123.epub', 'server')).toBe(true);
+    expect(isServerBookFileName('server-1-10.dl-abc123.epub', 'server-1')).toBe(false);
+    expect(isServerBookFileName('server-1-2-42.dl-abc123.epub', 'server-1')).toBe(true);
+    expect(isServerBookFileName('server-1-2-42.dl-abc123.epub', 'server')).toBe(false);
+    expect(isServerBookFileName('server-1-2-42.file-7.dl-abc123.epub', 'server-1')).toBe(true);
+    expect(isServerBookFileName('server-1-2-42.file-7.dl-abc123.epub', 'server')).toBe(false);
+    expect(isServerBookFileName('server-1-2-42.dl-abc123.run-9.epub.partial', 'server-1')).toBe(
+      true,
+    );
+    expect(isServerBookFileName('server-1-2-42.dl-abc123.run-9.epub.partial', 'server')).toBe(
+      false,
+    );
+    expect(isServerBookFileName('server-1-next-2-42.dl-abc123.epub', 'server-1')).toBe(false);
+    expect(isServerBookDownloadPath('books/server-1-2-42.dl-abc123.epub', 'server-1')).toBe(true);
+    expect(isServerBookDownloadPath('books/server-1-next-2-42.dl-abc123.epub', 'server-1')).toBe(
+      false,
+    );
+
+    native.body = readFileSync('dev/kavita/data/Books/lorem-ipsum.epub');
+
+    const downloaded = await downloadEpub(
+      'https://kavita.example/api/Download/chapter?chapterId=10',
+      'secret',
+      'primary-1-10',
+      undefined,
+      'https://kavita.example',
+      async () => true,
+      undefined,
+      { tokenizePath: true },
+    );
+    expect(downloaded.relativePath).toMatch(/^books\/primary-1-10\.dl-[a-z0-9-]+\.epub$/i);
+
+    const session = beginEpubDownloadSession({
+      downloadUrl: 'https://kavita.example/api/Download/chapter?chapterId=10',
+      apiKey: 'secret',
+      bookId: createTokenizedBookFileId('primary:1:10'),
+      serverOrigin: 'https://kavita.example',
+      beforeTransfer: async () => true,
+    });
+    const sessionFile = await session.result;
+    expect(session.targetPath).toMatch(/^books\/primary-1-10\.dl-[a-z0-9-]+\.epub$/i);
+    expect(sessionFile.relativePath).toBe(session.targetPath);
+    expect(sessionFile.relativePath).not.toBe(downloaded.relativePath);
   });
 });

@@ -15,8 +15,6 @@ import { main as smoke } from './android-smoke.mjs';
 const packageName = process.env.ANDROID_PACKAGE_NAME || 'app.turnleaf.reader.debug';
 const title = 'Turnleaf CI EPUB';
 const key = 'turnleaf-ci-only';
-const rotatedKey = 'turnleaf-ci-rotated';
-const secureStorageKey = 'turnleaf_server_primary_api_key';
 const ONE_PIXEL_PNG = Buffer.from(
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg==',
   'base64',
@@ -401,12 +399,9 @@ export async function startFixture({ crossOriginRedirects = false } = {}) {
   let requestCount = 0;
   let inFlightRequests = 0;
   let offline = false;
-  let activeKey = key;
-  let version = '0.0.0-ci';
   let redirectCrossOrigin = crossOriginRedirects;
   let epub = Buffer.alloc(0);
   const offlineRequests = [];
-  const unauthorizedRequests = [];
   const hostileRequests = [];
   const notFoundPaths = [];
   const foreignRequests = [];
@@ -446,21 +441,20 @@ export async function startFixture({ crossOriginRedirects = false } = {}) {
     };
     response.once('finish', onDone);
     response.once('close', onDone);
+    if (request.headers['x-api-key'] !== key) {
+      response.writeHead(401).end();
+      return;
+    }
     if (offline) {
       offlineRequests.push(path);
       response.writeHead(503).end();
-      return;
-    }
-    if (request.headers['x-api-key'] !== activeKey) {
-      unauthorizedRequests.push(path);
-      response.writeHead(401).end();
       return;
     }
     const pagesRead = uploads.at(-1)?.pageNum ?? 0;
     let body;
     switch (path) {
       case '/api/Health':
-        body = { version };
+        body = { version: '0.0.0-ci' };
         break;
       case '/api/Account/refresh-account':
         body = { id: 1, username: 'reader' };
@@ -583,16 +577,11 @@ export async function startFixture({ crossOriginRedirects = false } = {}) {
       return inFlightRequests;
     },
     offlineRequests,
-    unauthorizedRequests,
     hostileRequests,
     notFoundPaths,
     foreignRequests,
     setOffline(value) {
       offline = value;
-    },
-    setApiKey(nextKey, nextVersion = version) {
-      activeKey = nextKey;
-      version = nextVersion;
     },
     setCrossOriginRedirects(value) {
       redirectCrossOrigin = value;
@@ -843,29 +832,22 @@ export const styledChapter = (number) => `(async () => {
   return false;
 })()`;
 
-export async function turnUntilChapter(web, number, direction = 'next') {
+export async function turnUntilChapter(web, number) {
   const targetChapter = chapter(number);
-  const controlSelector =
-    direction === 'previous' ? '[aria-label="Previous page"]' : '[aria-label="Next page"]';
   for (let turn = 0; turn < 20; turn += 1) {
     if (await web.evaluate(targetChapter)) return;
     const previousProgress = await web.evaluate(
       "Number(document.querySelector('.reader-progress')?.getAttribute('aria-valuenow'))",
     );
-    if (!(await web.evaluate(click(controlSelector)))) {
-      throw new Error(`The ${direction}-page control is unavailable.`);
+    if (!(await web.evaluate(click('[aria-label="Next page"]')))) {
+      throw new Error('The next-page control is unavailable.');
     }
     await waitFor(`chapter ${number} page turn`, async () => {
       if (await web.evaluate(targetChapter)) return true;
       const nextProgress = await web.evaluate(
         "Number(document.querySelector('.reader-progress')?.getAttribute('aria-valuenow'))",
       );
-      return (
-        Number.isFinite(previousProgress) &&
-        (direction === 'previous'
-          ? nextProgress < previousProgress
-          : nextProgress > previousProgress)
-      );
+      return Number.isFinite(previousProgress) && nextProgress > previousProgress;
     });
   }
   throw new Error(`Could not reach chapter ${number} after 20 page turns.`);
@@ -915,21 +897,14 @@ function assertRedirectIsolation(fixture) {
   }
 }
 
-export function assertInitialCircuitBreaker401s(unauthorizedRequests) {
-  const allowedInitial401Paths = new Set(['/api/Library/libraries', '/api/Reader/progress']);
-  const seenInitial401Paths = new Set();
-  const unexpected401 =
-    unauthorizedRequests.length === 0 ||
-    unauthorizedRequests.some((reqPath) => {
-      if (!allowedInitial401Paths.has(reqPath) || seenInitial401Paths.has(reqPath)) {
-        return true;
-      }
-      seenInitial401Paths.add(reqPath);
-      return false;
-    });
-  if (unexpected401) {
+export async function assertLaunchMode(web) {
+  const expectedLaunchMode = await web.evaluate(
+    "typeof window.matchMedia === 'function' && window.matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark'",
+  );
+  const launchMode = await web.evaluate('document.documentElement.dataset.mode');
+  if (launchMode !== expectedLaunchMode) {
     throw new Error(
-      `Expected at most one initial /api/Library/libraries and/or /api/Reader/progress 401 before circuit breaker tripped, saw: ${unauthorizedRequests.join(', ') || 'none'}.`,
+      `Expected ${String(expectedLaunchMode)} launch mode, received ${String(launchMode)}.`,
     );
   }
 }
@@ -953,82 +928,6 @@ async function run() {
   let journeyError;
   let cleanupError;
   let journeyPassed = false;
-
-  async function waitForSecureStorageFlush(expectPresent) {
-    await waitFor(
-      expectPresent ? 'persisted SecureStorage key' : 'removed SecureStorage key',
-      async () => {
-        try {
-          const xml = await adb(
-            'shell',
-            'run-as',
-            packageName,
-            'cat',
-            'shared_prefs/WSSecureStorageSharedPreferences.xml',
-          );
-          const completeXml = xml.includes('</map>') || /<map\s*\/>/.test(xml);
-          return completeXml && xml.includes(`name="${secureStorageKey}"`) === expectPresent;
-        } catch (error) {
-          const output = `${error?.stdout ?? ''}\n${error?.stderr ?? ''}\n${error?.message ?? ''}`;
-          if (output.includes('not debuggable')) {
-            await delay(500);
-            return true;
-          }
-          return false;
-        }
-      },
-    );
-  }
-
-  async function restartApp() {
-    if (web) {
-      await web.close();
-      web = undefined;
-    }
-    await adb('shell', 'am', 'force-stop', packageName);
-    await adb(
-      'shell',
-      'am',
-      'start',
-      '-W',
-      '-n',
-      `${packageName}/app.turnleaf.reader.MainActivity`,
-    );
-    web = await connectWebView();
-    await web.evaluate(installCspMonitor);
-  }
-
-  async function returnToLibrary(label) {
-    await waitFor(label, async () => {
-      if (await web.evaluate(click('[aria-label="Back to library"]'))) return true;
-      await web.evaluate(click('[aria-label="Show reading controls"]'));
-      return false;
-    });
-  }
-
-  async function enterOfflineState(label = 'disconnected state') {
-    disabledNetwork = true;
-    await adb('shell', 'svc', 'data', 'disable');
-    await adb('shell', 'svc', 'wifi', 'disable');
-    let previousRequestCount = -1;
-    await waitFor(label, async () => {
-      const status = await web.evaluate('Capacitor.Plugins.Network.getStatus()');
-      if (
-        status?.connected !== false ||
-        status?.connectionType !== 'none' ||
-        fixture.inFlightRequests > 0
-      ) {
-        previousRequestCount = -1;
-        return false;
-      }
-      const currentRequestCount = fixture.requestCount;
-      const settled = currentRequestCount === previousRequestCount;
-      previousRequestCount = currentRequestCount;
-      return settled;
-    });
-    fixture.setOffline(true);
-  }
-
   try {
     deviceSerial = await resolveDeviceSerial({ emulatorOnly: true });
     throwIfInterrupted();
@@ -1049,10 +948,7 @@ async function run() {
     web = await connectWebView();
     await web.evaluate(installCspMonitor);
     await waitFor('onboarding', () => web.evaluate("!!document.querySelector('input[type=url]')"));
-    const launchMode = await web.evaluate('document.documentElement.dataset.mode');
-    if (launchMode !== 'dark') {
-      throw new Error(`Expected dark launch mode, received ${String(launchMode)}.`);
-    }
+    await assertLaunchMode(web);
     await web.evaluate(`(() => {
       const fill = (selector, value) => {
         const input = document.querySelector(selector);
@@ -1094,7 +990,26 @@ async function run() {
     if (fixture.downloads !== 1) throw new Error('Expected one EPUB transfer.');
     assertNoHostileRequests(fixture, 'opening Chapter 1');
 
-    await enterOfflineState();
+    disabledNetwork = true;
+    await adb('shell', 'svc', 'data', 'disable');
+    await adb('shell', 'svc', 'wifi', 'disable');
+    let previousRequestCount = -1;
+    await waitFor('disconnected state', async () => {
+      const status = await web.evaluate('Capacitor.Plugins.Network.getStatus()');
+      if (
+        status?.connected !== false ||
+        status?.connectionType !== 'none' ||
+        fixture.inFlightRequests > 0
+      ) {
+        previousRequestCount = -1;
+        return false;
+      }
+      const currentRequestCount = fixture.requestCount;
+      const settled = currentRequestCount === previousRequestCount;
+      previousRequestCount = currentRequestCount;
+      return settled;
+    });
+    fixture.setOffline(true);
     const uploadCount = fixture.uploads.length;
     // The outer reader margins change how many pages a chapter needs on each device.
     await turnUntilChapter(web, 2);
@@ -1133,7 +1048,11 @@ async function run() {
     });
     await turnUntilMidChapter(web, 2, firstChapterPosition);
     const savedPosition = await waitForStableMidChapterPosition(web, 2, firstChapterPosition);
-    await returnToLibrary('return to library control');
+    await waitFor('return to library control', async () => {
+      if (await web.evaluate(click('[aria-label="Back to library"]'))) return true;
+      await web.evaluate(click('[aria-label="Show reading controls"]'));
+      return false;
+    });
     await waitFor('saved offline progress', () =>
       web.evaluate(
         `Boolean(document.querySelector('[aria-label^="Open ${title}, downloaded for offline reading, "]'))`,
@@ -1141,18 +1060,20 @@ async function run() {
     );
     await waitFor('rendered offline cover before restart', () => web.evaluate(renderedCover));
 
-    // Phase 2: degraded offline startup when saved key is missing from SecureStorage.
-    await web.evaluate(
-      `Capacitor.Plugins.SecureStorage.internalRemoveItem({ prefixedKey: ${JSON.stringify(secureStorageKey)}, sync: false }).then(() => true)`,
-    );
-    await waitForSecureStorageFlush(false);
     const offlineRequestsBeforeRestart = fixture.offlineRequests.length;
-    await restartApp();
-    await waitFor('missing-key alert in degraded offline library', () =>
-      web.evaluate(
-        `document.querySelector('[data-credential-alert="missing"]') !== null && document.querySelectorAll('.alert').length === 1`,
-      ),
+    await web.close();
+    web = undefined;
+    await adb('shell', 'am', 'force-stop', packageName);
+    await adb(
+      'shell',
+      'am',
+      'start',
+      '-W',
+      '-n',
+      `${packageName}/app.turnleaf.reader.MainActivity`,
     );
+    web = await connectWebView();
+    await web.evaluate(installCspMonitor);
     await waitFor('rendered offline cover after restart', () => web.evaluate(renderedCover));
     web.assertNoOfflineRequests('offline restart');
     web.clearOutboundRequests();
@@ -1162,48 +1083,17 @@ async function run() {
     await waitFor('offline reload navigation', () =>
       web.evaluate('window.__turnleafOfflineReloadMarker !== true'),
     );
-    await web.evaluate(installCspMonitor);
-    await waitFor('missing-key alert after offline reload', () =>
-      web.evaluate(
-        `document.querySelector('[data-credential-alert="missing"]') !== null && document.querySelectorAll('.alert').length === 1`,
-      ),
-    );
     await waitFor('rendered offline cover after reload', () => web.evaluate(renderedCover));
-    await waitFor('offline catalog book without saved key', () =>
-      web.evaluate(click('[data-book-open]')),
-    );
-    await waitFor('offline passage restored without saved key', () => web.evaluate(chapter(2)));
+    await waitFor('offline catalog book', () => web.evaluate(click('[data-book-open]')));
+    await waitFor('offline passage restored after restart', () => web.evaluate(chapter(2)));
     await waitFor('isolated offline chapter after restart', () => web.evaluate(chapterIsolated(2)));
     await waitFor('offline styles restored after restart', () => web.evaluate(styledChapter(2)));
     const restoredPosition = await waitForStableChapterPosition(web, 2, savedPosition);
     web.assertNoOfflineRequests('offline reload');
     assertNoHostileRequests(fixture, 'reopening offline after restart');
-    await returnToLibrary('return to library from missing-key offline reader');
-    await waitFor('missing-key alert after closing offline reader', () =>
-      web.evaluate(`document.querySelector('[data-credential-alert="missing"]') !== null`),
-    );
     if (fixture.offlineRequests.length > 0) {
       throw new Error(
-        `Turnleaf sent requests while offline (${offlineRequestsBeforeRestart} before restart): ${fixture.offlineRequests.join(', ')}.`,
-      );
-    }
-
-    // Phase 3: offline restart with restored stale key, then reconnect on unvalidated Wi-Fi to verify 401 circuit breaker & consolidated alert.
-    await web.evaluate(
-      `Capacitor.Plugins.SecureStorage.internalSetItem({ prefixedKey: ${JSON.stringify(secureStorageKey)}, data: ${JSON.stringify(JSON.stringify(key))}, sync: false, access: 0 }).then(() => true)`,
-    );
-    await waitForSecureStorageFlush(true);
-    fixture.setApiKey(rotatedKey, '0.0.1-rotated');
-    await restartApp();
-    await waitFor('offline library with restored stale key', () =>
-      web.evaluate(
-        `document.querySelector('[data-credential-alert]') === null && Boolean(document.querySelector('[data-book-open]')) && document.body.textContent.includes('No network connection. Showing your saved library.')`,
-      ),
-    );
-    web.assertNoOfflineRequests('offline restart with restored stale key');
-    if (fixture.offlineRequests.length > 0) {
-      throw new Error(
-        `Turnleaf sent requests during offline restart: ${fixture.offlineRequests.join(', ')}.`,
+        `Turnleaf sent authenticated requests offline (${offlineRequestsBeforeRestart} before restart): ${fixture.offlineRequests.join(', ')}.`,
       );
     }
 
@@ -1242,54 +1132,12 @@ async function run() {
       await adb('shell', 'settings', 'put', 'global', settingKey, value);
     }
 
-    fixture.unauthorizedRequests.length = 0;
     fixture.setOffline(false);
     await adb('shell', 'svc', 'wifi', 'enable');
     await waitFor('unvalidated Wi-Fi state', async () => {
       const status = await web.evaluate('Capacitor.Plugins.Network.getStatus()');
       return status?.connectionType === 'wifi' && status?.connected === false;
     });
-    await waitFor('consolidated rejected-key alert after reconnect on unvalidated Wi-Fi', () =>
-      web.evaluate(
-        `document.querySelector('[data-credential-alert="rejected"]') !== null && document.querySelectorAll('.alert').length === 1`,
-      ),
-    );
-    await waitFor('rendered cached cover while key is rejected', () => web.evaluate(renderedCover));
-    await waitFor('downloaded book while key is rejected', () =>
-      web.evaluate(click('[data-book-open]')),
-    );
-    await waitFor('offline passage while key is rejected', () => web.evaluate(chapter(2)));
-    await waitForStableChapterPosition(web, 2, restoredPosition);
-    await returnToLibrary('return to library while key is rejected');
-    await waitFor('consolidated rejected-key alert after closing reader', () =>
-      web.evaluate(
-        `document.querySelector('[data-credential-alert="rejected"]') !== null && document.querySelectorAll('.alert').length === 1`,
-      ),
-    );
-    assertInitialCircuitBreaker401s(fixture.unauthorizedRequests);
-    if (fixture.uploads.length !== uploadCount) {
-      throw new Error('Queued progress uploaded before key rotation.');
-    }
-
-    // Phase 4: key rotation in Settings on unvalidated Wi-Fi clears circuit breaker and flushes queued progress.
-    await waitFor('recover key in Settings control', () =>
-      web.evaluate(click('[data-credential-recover]')),
-    );
-    await waitFor('replacement API key input', () =>
-      web.evaluate("Boolean(document.querySelector('#replacement-api-key'))"),
-    );
-    await waitFor('submit replacement API key', () =>
-      web.evaluate(`(() => {
-        const input = document.querySelector('#replacement-api-key');
-        if (!input) return false;
-        input.value = ${JSON.stringify(rotatedKey)};
-        input.dispatchEvent(new Event('input', { bubbles: true }));
-        const submit = input.closest('form')?.querySelector('button[type="submit"]');
-        if (!submit || submit.disabled) return false;
-        submit.click();
-        return true;
-      })()`),
-    );
     const expectedPassagePath = `/DocFragment[${restoredPosition.chapter}]/body/p[${restoredPosition.paragraphIndex}]`;
     await waitForStablePassageUpload(fixture.uploads, uploadCount, expectedPassagePath);
     const syncNetworkStatus = await web.evaluate('Capacitor.Plugins.Network.getStatus()');
@@ -1298,106 +1146,17 @@ async function run() {
         `Expected unvalidated Wi-Fi during reconnect sync, got ${JSON.stringify(syncNetworkStatus)}.`,
       );
     }
-    await waitFor('credential alert cleared and saved passage preserved after key rotation', () =>
+    await waitFor('return to library after reconnect', async () => {
+      if (await web.evaluate(click('[aria-label="Back to library"]'))) return true;
+      await web.evaluate(click('[aria-label="Show reading controls"]'));
+      return false;
+    });
+    await waitFor('saved passage after reconnect', () =>
       web.evaluate(
-        `!document.querySelector('[data-credential-alert]') && Boolean(document.querySelector('[aria-label="Open ${title}, downloaded for offline reading, 50% complete"]'))`,
+        `Boolean(document.querySelector('[aria-label="Open ${title}, downloaded for offline reading, 50% complete"]'))`,
       ),
     );
     await waitFor('rendered cover after reconnect', () => web.evaluate(renderedCover));
-    // Phase 5: offline journey 2/3 — disconnect, turn back to chapter 1, verify zero offline requests, reconnect & sync.
-    await waitFor('open book for offline journey 2', () => web.evaluate(click('[data-book-open]')));
-    await waitFor('restored chapter 2 before offline journey 2', () => web.evaluate(chapter(2)));
-    await enterOfflineState('disconnected state (offline journey 2)');
-    const uploadCountJourney2 = fixture.uploads.length;
-    await turnUntilChapter(web, 1, 'previous');
-    await waitFor('reader position in chapter 1 (offline journey 2)', () =>
-      web.evaluate(
-        'Number(document.querySelector(".reader-progress")?.getAttribute("aria-valuenow")) < 50',
-      ),
-    );
-    await returnToLibrary('return to library after offline journey 2');
-    await waitFor('queued offline progress in library (journey 2)', () =>
-      web.evaluate(
-        "document.body.textContent.includes('No network connection. Showing your saved library.') && document.body.textContent.includes('1 reading progress update waiting to sync.')",
-      ),
-    );
-    if (fixture.offlineRequests.length > 0) {
-      throw new Error(
-        `Turnleaf sent requests while offline in journey 2: ${fixture.offlineRequests.join(', ')}.`,
-      );
-    }
-    if (fixture.uploads.length !== uploadCountJourney2) {
-      throw new Error('Queued progress uploaded while offline in journey 2.');
-    }
-    fixture.setOffline(false);
-    await adb('shell', 'svc', 'wifi', 'enable');
-    await waitFor('unvalidated Wi-Fi reconnect (journey 2)', async () => {
-      const status = await web.evaluate('Capacitor.Plugins.Network.getStatus()');
-      return status?.connectionType === 'wifi' && status?.connected === false;
-    });
-    await waitFor('queued chapter 1 passage uploaded after reconnect (journey 2)', () =>
-      fixture.uploads
-        .slice(uploadCountJourney2)
-        .some(
-          (progress) =>
-            progress.chapterId === 1 && progress.bookScrollId?.includes('DocFragment[1]'),
-        ),
-    );
-    await waitFor('library online and sync queue drained (journey 2)', () =>
-      web.evaluate(
-        "!document.body.textContent.includes('No network connection') && !document.body.textContent.includes('waiting to sync')",
-      ),
-    );
-
-    // Phase 6: offline journey 3/3 — disconnect, turn forward to chapter 2, verify zero offline requests, reconnect & sync.
-    await waitFor('open book for offline journey 3', () => web.evaluate(click('[data-book-open]')));
-    await waitFor('restored chapter 1 before offline journey 3', () => web.evaluate(chapter(1)));
-    await enterOfflineState('disconnected state (offline journey 3)');
-    const uploadCountJourney3 = fixture.uploads.length;
-    await turnUntilChapter(web, 2, 'next');
-    await waitFor('reader position in chapter 2 (offline journey 3)', () =>
-      web.evaluate(
-        'Number(document.querySelector(".reader-progress")?.getAttribute("aria-valuenow")) >= 50',
-      ),
-    );
-    await returnToLibrary('return to library after offline journey 3');
-    await waitFor('queued offline progress in library (journey 3)', () =>
-      web.evaluate(
-        `document.body.textContent.includes('No network connection. Showing your saved library.') && document.body.textContent.includes('1 reading progress update waiting to sync.') && Boolean(document.querySelector('[aria-label="Open ${title}, downloaded for offline reading, 50% complete"]'))`,
-      ),
-    );
-    if (fixture.offlineRequests.length > 0) {
-      throw new Error(
-        `Turnleaf sent requests while offline in journey 3: ${fixture.offlineRequests.join(', ')}.`,
-      );
-    }
-    if (fixture.uploads.length !== uploadCountJourney3) {
-      throw new Error('Queued progress uploaded while offline in journey 3.');
-    }
-    fixture.setOffline(false);
-    await adb('shell', 'svc', 'wifi', 'enable');
-    await waitFor('unvalidated Wi-Fi reconnect (journey 3)', async () => {
-      const status = await web.evaluate('Capacitor.Plugins.Network.getStatus()');
-      return status?.connectionType === 'wifi' && status?.connected === false;
-    });
-    await waitFor('queued chapter 2 passage uploaded after reconnect (journey 3)', () =>
-      fixture.uploads
-        .slice(uploadCountJourney3)
-        .some(
-          (progress) =>
-            progress.chapterId === 1 && progress.bookScrollId?.includes('DocFragment[2]'),
-        ),
-    );
-    await waitFor('library online and sync queue drained (journey 3)', () =>
-      web.evaluate(
-        `!document.body.textContent.includes('No network connection') && !document.body.textContent.includes('waiting to sync') && Boolean(document.querySelector('[aria-label="Open ${title}, downloaded for offline reading, 50% complete"]'))`,
-      ),
-    );
-    if (fixture.offlineRequests.length > 0) {
-      throw new Error(
-        `Turnleaf sent requests while offline across 3 consecutive journeys: ${fixture.offlineRequests.join(', ')}.`,
-      );
-    }
     assertNoHostileRequests(fixture, 'completing reconnect sync');
     assertRedirectIsolation(fixture);
     if (fixture.notFoundPaths.length > 0) {
@@ -1459,17 +1218,11 @@ async function run() {
     throw journeyError;
   }
   if (cleanupError) throw cleanupError;
-  console.log(
-    'Android reading journey passed: connect, download, missing-key offline startup, 401 gating, rotate key, 3 consecutive offline sync journeys.',
-  );
+  console.log('Android reading journey passed: connect, download, read, restart offline, sync.');
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   await run().catch((error) => {
-    if (process.env.GITHUB_ACTIONS) {
-      const detail = [error?.message, error?.cause?.message].filter(Boolean).join(' | ');
-      console.error(`::error::${detail.replace(/\r?\n/g, ' ')}`);
-    }
     console.error(error);
     process.exitCode ??= 1;
   });

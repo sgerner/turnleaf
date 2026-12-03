@@ -11,11 +11,13 @@ export const zhHans: PartialMessages = {
   'common.back': '返回',
   'common.light': '浅色',
   'common.dark': '深色',
+  'common.eink': '墨水屏',
   'common.opensInNewTab': '（在新标签页中打开）',
   'confirm.errorFailed': '无法完成该操作，请重试。',
 
   // App shell, startup & release banner
   'app.openingAriaLabel': '正在打开 Turnleaf',
+  'app.setupToolbarAriaLabel': '设置外观与语言',
   'app.openingLibrary': '正在打开书库…',
   'app.startupErrorTitle': '无法打开 Turnleaf',
   'app.updateAvailable': '发现新版本',
@@ -77,8 +79,6 @@ export const zhHans: PartialMessages = {
     '新地址测试成功，但无法保存本地配置。原连接和认证密钥已保留；请重试重新连接。',
   'onboarding.error.reconnectCleanupFailed':
     '新地址测试成功，但无法保存本地配置，且未能清理新的认证密钥。原连接已保留；请重试重新连接。',
-  'onboarding.error.reconnectMetadataSaveFailed':
-    '认证密钥验证成功，但无法更新本地服务器信息。请重试重新连接。',
   'onboarding.error.setupSaveFailed': '连接成功，但无法保存本地配置。未保留任何认证密钥；请重试。',
   'onboarding.error.setupCleanupFailed':
     '连接成功，但无法保存本地配置，且未能清理认证密钥。请重试设置或在设置中删除服务器。',
@@ -169,6 +169,10 @@ export const zhHans: PartialMessages = {
   'library.allAuthors': '全部作者',
   'library.series': '系列',
   'library.allSeries': '全部系列',
+  'library.activeAuthorChip': '作者：{author}',
+  'library.clearAuthorChipAriaLabel': '作者：{author}，清除筛选',
+  'library.activeSeriesChip': '系列：{series}',
+  'library.clearSeriesChipAriaLabel': '系列：{series}，清除筛选',
   'library.clearFilterValue': '清除{label}筛选',
   'library.filterSelectedAnnouncement': '{label}：{value}',
   'library.filterMatchesShown': '有 {shown} 个可选项。',
@@ -206,20 +210,6 @@ export const zhHans: PartialMessages = {
   'library.syncErrorHint': '请检查 Kavita 连接，或打开设置复制诊断信息。',
   'library.retrying': '正在重试…',
   'library.retrySync': '重试同步',
-  'library.credential.downloadedAvailable': '已下载的书籍仍可离线阅读。',
-  'library.credential.noSavedBooks': '本设备暂无已保存的书籍。',
-  'library.credential.pendingOne': '本设备已保存 {count} 条阅读进度更新，更新密钥后将自动同步。',
-  'library.credential.pendingOther': '本设备已保存 {count} 条阅读进度更新，更新密钥后将自动同步。',
-  'library.credential.missing':
-    'Turnleaf 未找到已保存的 Kavita 认证密钥。{libraryNote}请在设置中输入密钥以与 Kavita 同步。{pendingNote}',
-  'library.credential.unreadable':
-    'Turnleaf 无法读取已保存的 Kavita 认证密钥。{libraryNote}请重试读取密钥或在设置中输入新密钥。{pendingNote}',
-  'library.credential.rejected':
-    'Kavita 拒绝了已保存的认证密钥。{libraryNote}请在设置中更新密钥以与 Kavita 同步。{pendingNote}',
-  'library.credential.retryingKey': '正在重试…',
-  'library.credential.retryKey': '重试读取密钥',
-  'library.credential.reconnect': '重新连接',
-  'library.credential.updateInSettings': '在设置中更新密钥',
 
   // Library status & error messages
   'library.msg.offlineShowingSaved': '无网络连接。当前显示已保存的书库。',
@@ -276,8 +266,6 @@ export const zhHans: PartialMessages = {
     '《{title}》已无法从 Kavita 获取，因此无法下载其 EPUB。本地书签和笔记仍保存在本设备。',
   'library.msg.couldNotDownloadBook': 'Turnleaf 无法下载此书。',
   'library.msg.kavitaUnavailableSavedHere': 'Kavita 不可用。您的阅读位置已保存在本设备。',
-  'library.msg.readerSyncAuthRequired':
-    '请在设置中更新 Kavita 认证密钥以同步阅读进度。您的阅读位置已保存在本设备。',
   'library.msg.progressWaitingToUpload': '阅读进度已保存在本设备，仍在等待上传。',
   'library.msg.newerPositionSavedHere': '本设备已保存更新的阅读位置。请再次同步以上传。',
   'library.msg.savedPositionChangedResync': '已保存的阅读位置发生了变化。请再次同步重试。',
@@ -313,6 +301,8 @@ export const zhHans: PartialMessages = {
   'bookActions.downloadForOffline': '下载以离线阅读',
   'bookActions.savedOnThisDevice': '保存在本设备',
   'bookActions.syncFurthestRead': '同步至最远阅读进度',
+  'bookActions.filterBySeries': '按系列筛选：{series}',
+  'bookActions.filterByAuthor': '按作者筛选：{author}',
   'bookActions.markAsRead': '标记为已读',
   'bookActions.removeDownload': '移除下载',
 
@@ -353,8 +343,11 @@ export const zhHans: PartialMessages = {
   'conflict.descriptionSuffix': '》的阅读位置不一致。',
   'conflict.thisDevice': '本设备',
   'conflict.kavita': 'Kavita',
-  'conflict.pageOf': '第 {page} 页，共 {total} 页',
-  'conflict.page': '第 {page} 页',
+  'conflict.percentWithChapter': '{percent}%（{chapter}）',
+  'conflict.percentSectionOf': '{percent}%（第 {section} 节，共 {total} 节）',
+  'conflict.percentSection': '{percent}%（第 {section} 节）',
+  'conflict.percentOnly': '{percent}%',
+  'conflict.section': '第 {section} 节',
   'conflict.continueLocal': '从本设备位置继续',
   'conflict.continueKavita': '从 Kavita 位置继续',
   'conflict.savingChoice': '正在保存选择…',
@@ -393,8 +386,6 @@ export const zhHans: PartialMessages = {
   'settings.error.enterNewKey': '请输入新的 Kavita 认证密钥。',
   'settings.error.updateApiKeyOffline': '无网络连接。请连接到 Kavita 以更新 API 密钥。',
   'settings.error.noBookLibraries': '此账号没有书籍或轻小说书库。仅支持 EPUB 书籍。',
-  'settings.error.saveServerDetailsFailed':
-    '认证密钥已更新，但无法保存本地服务器信息。请在设置中重试。',
   'settings.error.credentialSaveFailed': '新密钥验证成功，但 Turnleaf 无法将其保存到安全存储。',
   'settings.error.updateAddressFailed': 'Turnleaf 无法更新服务器地址。',
   'settings.error.updateApiKeyFailed': 'Turnleaf 无法更新 API 密钥。',
@@ -457,6 +448,8 @@ export const zhHans: PartialMessages = {
   'reader.liveLocation': '{section}，第 {page} / {total} 页，已完成 {progress}。',
   'reader.keyboardHelp':
     '使用左方向键、上方向键、Page Up 或 Shift+空格键翻到上一页，使用右方向键、下方向键、Page Down 或空格键翻到下一页。按 Escape 关闭已打开的阅读器面板或清除选中文本。',
+  'reader.keyboardHelpRtl':
+    '使用右方向键、上方向键、Page Up 或 Shift+空格键翻到上一页，使用左方向键、下方向键、Page Down 或空格键翻到下一页。按 Escape 关闭已打开的阅读器面板或清除选中文本。',
   'reader.pageNavigationAriaLabel': '页面导航',
   'reader.previousPage': '上一页',
   'reader.nextPage': '下一页',
@@ -508,6 +501,7 @@ export const zhHans: PartialMessages = {
   'reader.appearance.paragraphSpacing': '段间距',
   'reader.appearance.letterSpacing': '字间距',
   'reader.appearance.wordSpacing': '词间距',
+  'reader.appearance.textIndent': '首行缩进',
   'reader.appearance.em': '{value} 倍字宽',
   'reader.appearance.alignment': '对齐方式',
   'reader.appearance.alignmentNatural': '默认对齐',
@@ -692,4 +686,19 @@ export const zhHans: PartialMessages = {
   'bookLabels.downloadedForOffline': '已下载供离线阅读',
   'bookLabels.percentComplete': '已完成 {percent}%',
   'bookLabels.bookActionsFor': '《{title}》的书籍操作',
+
+  // Server continuity confirmation dialogs
+  'continuity.differentAccount.title': '要为此账户重置本地书库吗？',
+  'continuity.differentAccount.body':
+    '此凭据属于另一个 Kavita 账户。重置将从此设备清除已保存的书籍、下载内容、书签、高亮、笔记以及未同步的阅读进度。',
+  'continuity.incompatibleLibraries.title': '要为此服务器重置本地书库吗？',
+  'continuity.incompatibleLibraries.body':
+    '此服务器的书籍库与您已保存的书库不匹配。重置将从此设备清除已保存的书籍、下载内容、书签、高亮、笔记以及未同步的阅读进度。',
+  'continuity.unverified.title': '保留已保存的书库还是重置本地数据？',
+  'continuity.unverified.body':
+    'Turnleaf 无法自动验证此连接是否使用同一个 Kavita 账户。如果是同一账户，请保留已保存的书库；如果正在切换账户，请重置本地数据。',
+  'continuity.keepAction': '保留已保存的书库',
+  'continuity.keepingAction': '正在保留书库…',
+  'continuity.resetAction': '重置本地数据',
+  'continuity.resettingAction': '正在重置…',
 };

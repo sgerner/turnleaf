@@ -2,10 +2,8 @@
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { flushSync, mount, unmount } from 'svelte';
-import type * as CredentialsModule from '../native/credentials';
 import type * as DatabaseModule from '../database/database';
 import type * as ThemesModule from '../themes/themes';
-import { resetCredentialState } from '../native/credentials';
 import {
   getBooks,
   reconcileBooks,
@@ -167,14 +165,10 @@ vi.mock('../downloads/native-download', () => ({
   verifyDownloadedEpub: (path: string) => verifyDownloadedEpubMock(path),
 }));
 
-vi.mock('../native/credentials', async (importOriginal) => {
-  const actual = await importOriginal<typeof CredentialsModule>();
-  return {
-    ...actual,
-    saveApiKey: vi.fn(async () => {}),
-    removeApiKey: vi.fn(async () => {}),
-  };
-});
+vi.mock('../native/credentials', () => ({
+  saveApiKey: vi.fn(async () => {}),
+  removeApiKey: vi.fn(async () => {}),
+}));
 
 vi.mock('../themes/themes', async (importOriginal) => {
   const actual = await importOriginal<typeof ThemesModule>();
@@ -374,7 +368,6 @@ async function mountLibrary() {
 }
 
 beforeEach(async () => {
-  resetCredentialState();
   networkConnected = true;
   networkListeners.clear();
   appStateListeners.clear();
@@ -1443,7 +1436,7 @@ describe('Library first-open download reuse, banner visibility, and probe lifecy
     const conflictDialog = target.querySelector('#sync-conflict-title')!.parentElement!;
     const cancelConflictButton = [
       ...conflictDialog.querySelectorAll<HTMLButtonElement>('button'),
-    ].find((btn) => btn.textContent?.trim() === 'Cancel')!;
+    ].find((btn) => btn.getAttribute('aria-label') === 'Close')!;
     cancelConflictButton.click();
     flushSync();
     await waitForCondition(() => target.querySelector('#sync-conflict-title') === null);
@@ -1698,7 +1691,7 @@ describe('Library first-open download reuse, banner visibility, and probe lifecy
     chapter20CoverGate.resolve(coverResponse());
 
     await waitForCondition(() => Boolean(target.querySelector('#sync-conflict-title')));
-    expect(target.textContent).toContain('Page 60 of 100');
+    expect(target.textContent).toContain('60% (Section 61 of 100)');
     expect(openedBookUrls).toEqual([]);
     expect(progressUploads).toBe(0);
 
@@ -1707,7 +1700,7 @@ describe('Library first-open download reuse, banner visibility, and probe lifecy
     const conflictDialog2 = target.querySelector('#sync-conflict-title')!.parentElement!;
     const cancelConflictButton = [
       ...conflictDialog2.querySelectorAll<HTMLButtonElement>('button'),
-    ].find((btn) => btn.textContent?.trim() === 'Cancel')!;
+    ].find((btn) => btn.getAttribute('aria-label') === 'Close')!;
     cancelConflictButton.click();
     flushSync();
     await waitForCondition(() => target.querySelector('#sync-conflict-title') === null);
@@ -2693,5 +2686,238 @@ describe('Library first-open download reuse, banner visibility, and probe lifecy
 
     expect(deleteDownloadedEpubMock).not.toHaveBeenCalled();
     expect(openedBookUrls).toEqual([]);
+  });
+
+  it('records verified transfer bytes and spineCount on fresh download over stale catalog metadata and shows no false Update available badge after refresh', async () => {
+    const DatabaseActual = await vi.importActual<typeof DatabaseModule>('../database/database');
+    await DatabaseActual.setPreferences(new Map([['syncFurthest', 'true']]));
+    const staleCatalogBook: BookRecord = {
+      ...undownloadedBook,
+      pages: 10,
+      fileSize: 150_000,
+      remoteFileSize: 150_000,
+    };
+    const refreshedCatalogBook: BookRecord = {
+      ...undownloadedBook,
+      pages: 25,
+      fileSize: 220_000,
+      remoteFileSize: 220_000,
+    };
+    await reconcileBooks(server.id, [staleCatalogBook]);
+
+    downloadEpubMock.mockResolvedValueOnce({
+      relativePath: 'books/server-1-1-10.epub',
+      nativeUri: 'file:///books/server-1-1-10.epub',
+      webViewUrl: 'blob:fresh-25-chapter-epub',
+      size: 220_000,
+      transferredSize: 220_000,
+      spineCount: 25,
+    });
+
+    const requestedPaths: string[] = [];
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = new URL(
+        typeof input === 'string' ? input : input instanceof URL ? input.href : input.url,
+      );
+      requestedPaths.push(url.pathname);
+      if (url.pathname === '/api/Reader/get-progress') {
+        return jsonResponse({ chapterId: 10, pageNum: 0, bookScrollId: null });
+      }
+      if (url.pathname === '/api/Library/libraries') {
+        return jsonResponse([{ id: 1, name: 'Books', type: 2 }]);
+      }
+      if (url.pathname === '/api/Series/v2') {
+        return jsonResponse([seriesListItem(refreshedCatalogBook)]);
+      }
+      if (url.pathname === '/api/Series/series-detail') {
+        return jsonResponse({
+          volumes: [
+            {
+              id: refreshedCatalogBook.volumeId,
+              chapters: [
+                {
+                  id: refreshedCatalogBook.chapterId,
+                  volumeId: refreshedCatalogBook.volumeId,
+                  title: refreshedCatalogBook.title,
+                  titleName: refreshedCatalogBook.title,
+                  pages: refreshedCatalogBook.pages,
+                  pagesRead: 0,
+                  format: 3,
+                  files: [{ id: 1, format: 3, extension: '.epub', bytes: 220_000 }],
+                },
+              ],
+            },
+          ],
+        });
+      }
+      if (url.pathname === '/api/Image/chapter-cover') {
+        return new Response(new Blob(['cover']), { status: 200 });
+      }
+      return jsonResponse({});
+    });
+
+    const { target } = await mountLibrary();
+    await waitForCondition(() => Boolean(target.querySelector('[data-book-open]')));
+
+    // Trigger "Download for offline" from book actions without opening Reader
+    requestedPaths.length = 0;
+    target.querySelector<HTMLButtonElement>('[data-book-actions]')!.click();
+    flushSync();
+    const downloadAction = [...document.body.querySelectorAll<HTMLButtonElement>('button')].find(
+      (btn) => btn.textContent?.includes('Download for offline'),
+    )!;
+    downloadAction.click();
+    await waitForCondition(
+      async () => (await getBooks(server.id))[0]?.downloadStatus === 'available',
+    );
+
+    // Constraint 3: zero extra Kavita HTTP requests during downloadBookFileCore
+    expect(requestedPaths).toEqual([]);
+    expect((await getBooks(server.id))[0]).toMatchObject({
+      pages: 25,
+      fileSize: 220_000,
+      remoteFileSize: 220_000,
+      downloadedBytes: 220_000,
+      downloadedPages: 25,
+      downloadOutdated: false,
+    });
+
+    // Refresh catalog: keeps downloadOutdated = false, preserves fileSize = 220_000, no Update available badge
+    target.querySelector<HTMLButtonElement>('button[aria-label="Refresh library"]')!.click();
+    await waitForCondition(() => requestedPaths.includes('/api/Series/series-detail'));
+    await new Promise((resolve) => setTimeout(resolve, 25));
+    flushSync();
+    expect(target.textContent).not.toContain('Update available');
+
+    const [afterRefresh] = await getBooks(server.id);
+    expect(afterRefresh).toMatchObject({
+      pages: 25,
+      fileSize: 220_000,
+      downloadedBytes: 220_000,
+      downloadedPages: 25,
+      downloadOutdated: false,
+    });
+
+    // Reading at spine index 9 records 1x progress (pageNum = 10), not 2.5x
+    await saveLocalProgress(
+      afterRefresh!,
+      'epubcfi(/6/20!/4/2/1:0)',
+      '//body/DocFragment[10]/body/p[1]',
+      0.4,
+      9,
+    );
+    const pending = await DatabaseActual.getPendingSync(server.id);
+    expect(JSON.parse(pending[0]!.payload)).toMatchObject({
+      chapterId: 10,
+      pageNum: 10,
+      bookScrollId: '//body/DocFragment[10]/body/p[1]',
+    });
+  });
+
+  it('preserves local CFI at 80% on an outdated 10-chapter copy against remote 40%/48% and strips xpath when adopting remote 22/25', async () => {
+    const DatabaseActual = await vi.importActual<typeof DatabaseModule>('../database/database');
+    await DatabaseActual.setPreferences(new Map([['syncFurthest', 'true']]));
+
+    const outdatedBook: BookRecord = {
+      ...undownloadedBook,
+      downloadPath: 'books/server-1-1-10.epub',
+      downloadStatus: 'available',
+      pages: 25,
+      pagesRead: 20,
+      fileSize: 150_000,
+      remoteFileSize: 220_000,
+      downloadedBytes: 150_000,
+      downloadedPages: 10,
+      downloadOutdated: true,
+    };
+    await reconcileBooks(server.id, [outdatedBook]);
+    // Seed synced local state at DocFragment[8] (80%) with CFI intact
+    await saveLocalProgress(
+      outdatedBook,
+      'epubcfi(/6/16!/4/2/1:0)',
+      '//body/DocFragment[8]/body/p[1]',
+      0.8,
+      7,
+    );
+    const pending = await DatabaseActual.getPendingSync(server.id);
+    await DatabaseActual.confirmSync(
+      outdatedBook.id,
+      '2026-09-08T00:00:00.000Z',
+      pending[0]!.revision,
+      pending[0]!.updatedAt,
+    );
+
+    verifyDownloadedEpubMock.mockResolvedValue({
+      relativePath: outdatedBook.downloadPath!,
+      nativeUri: `file:///${outdatedBook.downloadPath}`,
+      webViewUrl: 'blob:outdated-10-chapter-epub',
+      size: 150_000,
+      spineCount: 10,
+    });
+
+    let remoteProgressResponse: KavitaProgress = {
+      libraryId: 1,
+      seriesId: 1,
+      volumeId: 1,
+      chapterId: 10,
+      pageNum: 12,
+      bookScrollId: '//body/DocFragment[12]/body/p[1]',
+      lastModifiedUtc: '2026-09-09T00:00:00.000Z',
+    };
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = new URL(
+        typeof input === 'string' ? input : input instanceof URL ? input.href : input.url,
+      );
+      if (url.pathname === '/api/Reader/get-progress') {
+        return jsonResponse(remoteProgressResponse);
+      }
+      if (url.pathname === '/api/Series/v2') {
+        return jsonResponse([seriesListItem(outdatedBook)]);
+      }
+      if (url.pathname === '/api/Series/series-detail') {
+        return jsonResponse(seriesDetailPayload(outdatedBook));
+      }
+      return jsonResponse({});
+    });
+
+    const { target, instance } = await mountLibrary();
+    await waitForCondition(() => Boolean(target.querySelector('[data-book-open]')));
+
+    // Case 1: Remote DocFragment[12] (48% of 25) loses to local DocFragment[8] (80% of 10), keeping CFI intact
+    openSessionMock.mockClear();
+    target.querySelector<HTMLButtonElement>('[data-book-open]')!.click();
+    await waitForCondition(() => openSessionMock.mock.calls.length === 1);
+    expect(openSessionMock.mock.calls[0]?.slice(1, 4)).toEqual([
+      'epubcfi(/6/16!/4/2/1:0)',
+      '//body/DocFragment[8]/body/p[1]',
+      0.8,
+    ]);
+    expect((await DatabaseActual.getReadingState(outdatedBook.id))?.cfi).toBe(
+      'epubcfi(/6/16!/4/2/1:0)',
+    );
+    await unmount(instance);
+    mountedInstances.pop();
+
+    // Case 2: Remote pageNum = 22 of 25 (88% > 80%) wins, clears CFI and omits incompatible xpath so ReaderSession uses displayPercentage(0.88)
+    remoteProgressResponse = {
+      libraryId: 1,
+      seriesId: 1,
+      volumeId: 1,
+      chapterId: 10,
+      pageNum: 22,
+      bookScrollId: '//body/DocFragment[22]/body/p[1]',
+      lastModifiedUtc: '2026-09-10T00:00:00.000Z',
+    };
+    openSessionMock.mockClear();
+    const { target: target2 } = await mountLibrary();
+    await waitForCondition(() => Boolean(target2.querySelector('[data-book-open]')));
+    target2.querySelector<HTMLButtonElement>('[data-book-open]')!.click();
+    await waitForCondition(() => openSessionMock.mock.calls.length === 1);
+    expect(openSessionMock.mock.calls[0]?.slice(1, 4)).toEqual([null, null, 0.88]);
+    expect(await DatabaseActual.getReadingState(outdatedBook.id)).toMatchObject({
+      cfi: '',
+      xpath: null,
+      percentage: 0.88,
+    });
   });
 });

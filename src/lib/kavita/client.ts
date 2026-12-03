@@ -1,5 +1,4 @@
 import { Capacitor, CapacitorHttp, type HttpOptions, type HttpResponse } from '@capacitor/core';
-import { Network, type ConnectionStatus } from '@capacitor/network';
 import {
   getSettledNativeTransportGeneration,
   isNativeNetworkConnected,
@@ -9,6 +8,7 @@ import {
 import type {
   ConnectedServer,
   KavitaAccountIdentity,
+  KavitaLibrary,
   KavitaProgress,
   KavitaSeries,
   KavitaSeriesDetail,
@@ -27,26 +27,9 @@ import {
   normalizeSeriesDetail,
 } from './normalization';
 import { recordDiagnostic } from '../diagnostics/log';
-import {
-  canSendCredential,
-  getCredentialState,
-  markCredentialRejected,
-  resolveCredentialEpoch,
-} from '../native/credentials';
 import { abortError, settleOnAbort } from './abort';
 import { parseCoverKey } from './mapper';
-import {
-  getTransportDisconnectEpoch,
-  hasActiveTransport,
-  recordTransportDisconnect,
-} from './reachability';
-import {
-  advanceRedirect,
-  assertSafeTransferTarget,
-  createRedirectState,
-  KavitaError,
-  nativeHeader,
-} from './redirects';
+import { advanceRedirect, createRedirectState, KavitaError, nativeHeader } from './redirects';
 
 export { KavitaError, settleOnAbort };
 
@@ -133,18 +116,6 @@ function parsePaginationTotalPages(rawHeader: string | null): number | null {
   return parsed.totalPages;
 }
 
-export type BeforeNativeRequest = (signal?: AbortSignal) => Promise<boolean> | boolean;
-export type CanDispatchNativeRequest = () => boolean;
-export type OnNativeTransportDenied = (status: ConnectionStatus | null) => void;
-
-export interface KavitaClientOptions {
-  credentialEpoch?: number | undefined;
-  probe?: boolean | undefined;
-  beforeNativeRequest?: BeforeNativeRequest | undefined;
-  canDispatchNative?: CanDispatchNativeRequest | undefined;
-  onNativeTransportDenied?: OnNativeTransportDenied | undefined;
-}
-
 interface ClientRequestInit extends RequestInit {
   /**
    * Allows a native request to reject its caller promise immediately when
@@ -155,74 +126,40 @@ interface ClientRequestInit extends RequestInit {
 }
 
 export class KavitaClient {
-  private readonly credentialEpoch: number | undefined;
-  private readonly probe: boolean;
-  private readonly beforeNativeRequest: BeforeNativeRequest | undefined;
-  private readonly canDispatchNative: CanDispatchNativeRequest | undefined;
-  private readonly onNativeTransportDenied: OnNativeTransportDenied | undefined;
-  private localRejectedStatus: number | undefined;
+  private lastBookLibraries: KavitaLibrary[] | null = null;
 
   constructor(
     private readonly baseUrl: string,
     private readonly apiKey: string,
-    optionsOrBeforeNativeRequest?: KavitaClientOptions | BeforeNativeRequest,
-  ) {
-    const options =
-      typeof optionsOrBeforeNativeRequest === 'function'
-        ? { beforeNativeRequest: optionsOrBeforeNativeRequest }
-        : (optionsOrBeforeNativeRequest ?? {});
-    this.probe = options.probe === true;
-    this.beforeNativeRequest = options.beforeNativeRequest;
-    this.canDispatchNative = options.canDispatchNative;
-    this.onNativeTransportDenied = options.onNativeTransportDenied;
-    this.credentialEpoch = this.probe
-      ? undefined
-      : resolveCredentialEpoch(apiKey, options.credentialEpoch);
-  }
+    private readonly beforeNativeRequest?:
+      ((signal?: AbortSignal) => Promise<boolean> | boolean) | undefined,
+  ) {}
 
-  canSendRequests(): boolean {
-    if (!this.apiKey.trim()) return false;
-    if (this.localRejectedStatus !== undefined) return false;
-    if (this.probe) return true;
-    return canSendCredential(this.apiKey, this.credentialEpoch);
-  }
-
-  private assertCredentialReady(probe = this.probe): void {
-    if (!this.apiKey.trim()) {
-      throw new KavitaError('Enter a Kavita auth key.', 'authentication');
-    }
-    if (probe) return;
-    if (
-      this.localRejectedStatus !== undefined ||
-      !canSendCredential(this.apiKey, this.credentialEpoch)
-    ) {
-      const status = this.localRejectedStatus ?? getCredentialState().statusCode;
-      throw new KavitaError('Kavita rejected this auth key.', 'authentication', status);
-    }
-  }
-
-  private rejectCredential(status: number, probe = this.probe): never {
-    if (!probe) {
-      this.localRejectedStatus = status;
-      markCredentialRejected(this.credentialEpoch, status);
-    }
-    throw new KavitaError('Kavita rejected this auth key.', 'authentication', status);
+  getLastBookLibraries(): KavitaLibrary[] | null {
+    return this.lastBookLibraries ? [...this.lastBookLibraries] : null;
   }
 
   async testConnection(signal?: AbortSignal): Promise<ConnectedServer> {
     const options = signal ? { signal } : {};
     const [libraries, health] = await Promise.all([
-      this.request<unknown>('/api/Library/libraries', options, true).then((payload) =>
+      this.request<unknown>('/api/Library/libraries', options).then((payload) =>
         normalizePayload('/api/Library/libraries', () => normalizeLibraries(payload)),
       ),
-      this.request<unknown>('/api/Health', options, true).catch(() => null),
+      this.request<unknown>('/api/Health', options).catch(() => null),
     ]);
+    if (signal?.aborted) throw abortError();
+    const version =
+      typeof health === 'string' && health.trim().toLowerCase() === 'ok'
+        ? ((await this.getAccountIdentity(signal))?.kavitaVersion ?? null)
+        : readHealthVersion(health);
+    if (signal?.aborted) throw abortError();
+    const bookLibraries = libraries.filter(
+      (library) => library.type === BOOK_LIBRARY_TYPE || library.type === LIGHT_NOVEL_LIBRARY_TYPE,
+    );
+    this.lastBookLibraries = [...bookLibraries];
     return {
-      version: readHealthVersion(health),
-      bookLibraries: libraries.filter(
-        (library) =>
-          library.type === BOOK_LIBRARY_TYPE || library.type === LIGHT_NOVEL_LIBRARY_TYPE,
-      ),
+      version,
+      bookLibraries,
     };
   }
 
@@ -232,7 +169,6 @@ export class KavitaClient {
       const { data } = await this.requestWithHeaders<unknown>(
         '/api/Account/refresh-account',
         signal ? { signal } : {},
-        true,
         false,
       );
       return readAccountIdentity(data);
@@ -251,12 +187,11 @@ export class KavitaClient {
     const libraries = normalizePayload('/api/Library/libraries', () =>
       normalizeLibraries(librariesPayload),
     );
-    const bookLibraryIds = libraries
-      .filter(
-        (library) =>
-          library.type === BOOK_LIBRARY_TYPE || library.type === LIGHT_NOVEL_LIBRARY_TYPE,
-      )
-      .map((library) => library.id);
+    const bookLibraries = libraries.filter(
+      (library) => library.type === BOOK_LIBRARY_TYPE || library.type === LIGHT_NOVEL_LIBRARY_TYPE,
+    );
+    this.lastBookLibraries = [...bookLibraries];
+    const bookLibraryIds = bookLibraries.map((library) => library.id);
     if (bookLibraryIds.length === 0) return [];
     if (signal?.aborted) throw abortError();
     const allowedLibraryIds = new Set(bookLibraryIds);
@@ -503,11 +438,13 @@ export class KavitaClient {
       throw new Error('Covers on native platforms must use cacheCover.');
     }
     if (signal?.aborted) throw abortError();
-    this.assertCredentialReady();
     return this.fetchCoverUrls(this.coverUrls(target), signal);
   }
 
   private async fetchCoverUrls(urls: readonly string[], signal?: AbortSignal): Promise<Blob> {
+    if (!this.apiKey.trim()) {
+      throw new KavitaError('Enter a Kavita auth key.', 'authentication');
+    }
     if (urls.length === 0) {
       throw new KavitaError('Kavita returned an error (404).', 'server', 404);
     }
@@ -515,14 +452,12 @@ export class KavitaClient {
       if (combined.aborted) throw abortError();
       for (let index = 0; index < urls.length; index += 1) {
         if (combined.aborted) throw abortError();
-        this.assertCredentialReady();
         const response = await settleOnAbort(
           this.browserFetchWithRedirects(
             urls[index]!,
             {
               signal: combined,
             },
-            this.probe,
             signal,
           ),
           combined,
@@ -561,7 +496,7 @@ export class KavitaClient {
             error.status !== undefined &&
             error.status >= 500 &&
             error.status < 600));
-      if (signal?.aborted || !retryable || !this.canSendRequests()) throw error;
+      if (signal?.aborted || !retryable) throw error;
       return await readProgress();
     }
   }
@@ -581,25 +516,20 @@ export class KavitaClient {
     await this.request('/api/Reader/progress', options);
   }
 
-  private async request<T>(
-    path: string,
-    init: ClientRequestInit = {},
-    probe = this.probe,
-  ): Promise<T> {
-    const { data } = await this.requestWithHeaders<T>(path, init, probe);
+  private async request<T>(path: string, init: ClientRequestInit = {}): Promise<T> {
+    const { data } = await this.requestWithHeaders<T>(path, init);
     return data;
   }
 
   private async requestWithHeaders<T>(
     path: string,
     init: ClientRequestInit = {},
-    probe = this.probe,
     recordErrors = true,
   ): Promise<KavitaResponse<T>> {
-    this.assertCredentialReady(probe);
-    if (Capacitor.isNativePlatform()) {
-      return this.nativeRequest<T>(path, init, probe, recordErrors);
+    if (!this.apiKey.trim()) {
+      throw new KavitaError('Enter a Kavita auth key.', 'authentication');
     }
+    if (Capacitor.isNativePlatform()) return this.nativeRequest<T>(path, init, recordErrors);
     const method = init.method ?? 'GET';
     const upperMethod = method.toUpperCase();
     const canSettleInFlight =
@@ -623,7 +553,6 @@ export class KavitaClient {
                 ...fetchInit.headers,
               },
             },
-            probe,
             callerSignal,
             (inFlight) => {
               hopInFlight = inFlight;
@@ -631,15 +560,25 @@ export class KavitaClient {
           );
 
           const getHeader = (name: string): string | null => response.headers.get(name);
-          this.assertStatus(response.status, recordErrors ? path : undefined, probe);
+          this.assertStatus(response.status, recordErrors ? path : undefined);
           if (response.status === 204 || getHeader('content-length') === '0') {
             return { data: undefined as T, getHeader };
           }
-          const data = await this.parseJsonPayload<T>(path, () => response.json() as Promise<T>, {
-            recordErrors,
-            callerSignal: canSettleInFlight ? callerSignal : undefined,
-            timeoutSignal,
-          });
+          const data = await this.parseJsonPayload<T>(
+            path,
+            async () => {
+              if (path === '/api/Health' && getHeader('content-type')?.startsWith('text/plain')) {
+                const body = await response.text();
+                return (body.trim().toLowerCase() === 'ok' ? body : JSON.parse(body)) as T;
+              }
+              return (await response.json()) as T;
+            },
+            {
+              recordErrors,
+              callerSignal: canSettleInFlight ? callerSignal : undefined,
+              timeoutSignal,
+            },
+          );
           return { data, getHeader };
         } catch (error) {
           if (error instanceof KavitaError) throw error;
@@ -663,11 +602,9 @@ export class KavitaClient {
   private async nativeRequest<T>(
     path: string,
     init: ClientRequestInit,
-    probe = this.probe,
     recordErrors = true,
   ): Promise<KavitaResponse<T>> {
     if (init.signal?.aborted) throw abortError();
-    this.assertCredentialReady(probe);
     const method = init.method ?? 'GET';
     const upperMethod = method.toUpperCase();
     const canSettleInFlight =
@@ -695,9 +632,7 @@ export class KavitaClient {
       while (true) {
         hopInFlight = false;
         if (init.signal?.aborted) throw abortError();
-        this.assertCredentialReady(probe);
         if (typeof navigator !== 'undefined' && navigator.onLine === false) {
-          recordTransportDisconnect();
           notifyNativeWebViewOffline();
           throw new KavitaError(
             'Kavita could not be reached while offline.',
@@ -706,7 +641,6 @@ export class KavitaClient {
             true,
           );
         }
-        const epochBeforeGate = getTransportDisconnectEpoch();
         if (this.beforeNativeRequest) {
           const allowed = await settleOnAbort(
             Promise.resolve(this.beforeNativeRequest(init.signal ?? undefined)),
@@ -714,24 +648,12 @@ export class KavitaClient {
           );
           if (!allowed) {
             if (init.signal?.aborted) throw abortError();
-            this.assertCredentialReady(probe);
             throw new KavitaError('No network connection.', 'network', undefined, true);
-          }
-          if (init.signal?.aborted) throw abortError();
-          this.assertCredentialReady(probe);
-          if (getTransportDisconnectEpoch() !== epochBeforeGate) {
-            throw new KavitaError(
-              'Kavita could not be reached while offline.',
-              'network',
-              undefined,
-              true,
-            );
           }
         } else {
           const connected = await settleOnAbort(isNativeNetworkConnected(), init.signal);
           if (init.signal?.aborted) throw abortError();
-          this.assertCredentialReady(probe);
-          if (!connected || getTransportDisconnectEpoch() !== epochBeforeGate) {
+          if (!connected) {
             throw new KavitaError(
               'Kavita could not be reached while offline.',
               'network',
@@ -742,7 +664,6 @@ export class KavitaClient {
         }
         if (init.signal?.aborted) throw abortError();
         if (typeof navigator !== 'undefined' && navigator.onLine === false) {
-          recordTransportDisconnect();
           notifyNativeWebViewOffline();
           throw new KavitaError(
             'Kavita could not be reached while offline.',
@@ -750,35 +671,6 @@ export class KavitaClient {
             undefined,
             true,
           );
-        }
-        if (!isNativeNetworkTrackingActive() && this.onNativeTransportDenied) {
-          const epochAtDispatchProbe = getTransportDisconnectEpoch();
-          const networkStatus: ConnectionStatus | null = await Network.getStatus().catch(
-            () => null,
-          );
-          if (init.signal?.aborted) throw abortError();
-          this.assertCredentialReady(probe);
-          const browserOnline = typeof navigator === 'undefined' || navigator.onLine !== false;
-          const transportActive = hasActiveTransport(networkStatus, {
-            native: true,
-            browserOnline,
-          });
-          if (
-            !transportActive ||
-            getTransportDisconnectEpoch() !== epochBeforeGate ||
-            getTransportDisconnectEpoch() !== epochAtDispatchProbe
-          ) {
-            if (!transportActive) {
-              recordTransportDisconnect();
-              this.onNativeTransportDenied(networkStatus);
-            }
-            throw new KavitaError(
-              'Kavita could not be reached while offline.',
-              'network',
-              undefined,
-              true,
-            );
-          }
         }
         if (isInitialHop) {
           isInitialHop = false;
@@ -809,11 +701,6 @@ export class KavitaClient {
             true,
           );
         }
-        if (this.canDispatchNative && !this.canDispatchNative()) {
-          if (init.signal?.aborted) throw abortError();
-          this.assertCredentialReady(probe);
-          throw new KavitaError('No network connection.', 'network', undefined, true);
-        }
         hopInFlight = true;
         const pendingHop = CapacitorHttp.request({
           ...options,
@@ -823,23 +710,9 @@ export class KavitaClient {
             'x-api-key': this.apiKey,
           },
         });
-        const observedHop = pendingHop.then((hopResponse) => {
-          if (!probe && (hopResponse.status === 401 || hopResponse.status === 403)) {
-            this.localRejectedStatus = hopResponse.status;
-            markCredentialRejected(this.credentialEpoch, hopResponse.status);
-            if (init.signal?.aborted && recordErrors) {
-              recordDiagnostic({
-                category: 'response',
-                endpoint: path,
-                status: hopResponse.status,
-              });
-            }
-          }
-          return hopResponse;
-        });
         response = canSettleInFlight
-          ? await settleOnAbort(observedHop, init.signal)
-          : await observedHop;
+          ? await settleOnAbort(pendingHop, init.signal)
+          : await pendingHop;
         hopInFlight = false;
         if (
           init.signal?.aborted &&
@@ -853,11 +726,14 @@ export class KavitaClient {
           break;
         }
       }
-      this.assertStatus(response.status, recordErrors ? path : undefined, probe);
+      this.assertStatus(response.status, recordErrors ? path : undefined);
       const headers = response.headers ?? {};
       const getHeader = (name: string): string | null => nativeHeader(headers, name);
       if (typeof response.data === 'string') {
         if (!response.data.trim()) return { data: undefined as T, getHeader };
+        if (path === '/api/Health' && response.data.trim().toLowerCase() === 'ok') {
+          return { data: response.data as T, getHeader };
+        }
         const data = await this.parseJsonPayload<T>(path, () => JSON.parse(response.data) as T, {
           recordErrors,
           callerSignal: canSettleInFlight ? init.signal : undefined,
@@ -915,7 +791,6 @@ export class KavitaClient {
   private async browserFetchWithRedirects(
     url: string,
     init: RequestInit,
-    probe = this.probe,
     callerSignal: AbortSignal | null | undefined = init.signal,
     onHopStateChange?: (inFlight: boolean) => void,
   ): Promise<Response> {
@@ -924,7 +799,6 @@ export class KavitaClient {
       onHopStateChange?.(false);
       this.assertBrowserTransportActive(callerSignal);
       this.assertBrowserTransportActive(init.signal);
-      this.assertCredentialReady(probe);
       if (this.beforeNativeRequest) {
         const gateSignal =
           callerSignal && init.signal && callerSignal !== init.signal
@@ -936,10 +810,8 @@ export class KavitaClient {
         );
         if (!allowed) {
           if (callerSignal?.aborted || init.signal?.aborted) throw abortError();
-          this.assertCredentialReady(probe);
           throw new KavitaError('No network connection.', 'network', undefined, true);
         }
-        this.assertCredentialReady(probe);
       }
       this.assertBrowserTransportActive(callerSignal);
       this.assertBrowserTransportActive(init.signal);
@@ -950,14 +822,6 @@ export class KavitaClient {
         redirect: 'manual',
       });
       onHopStateChange?.(false);
-      if (
-        !probe &&
-        (callerSignal?.aborted || init.signal?.aborted) &&
-        (response.status === 401 || response.status === 403)
-      ) {
-        this.localRejectedStatus = response.status;
-        markCredentialRejected(this.credentialEpoch, response.status);
-      }
       if (
         callerSignal?.aborted &&
         ([301, 302, 303, 307, 308].includes(response.status) || response.type === 'opaqueredirect')
@@ -1017,42 +881,21 @@ export class KavitaClient {
     }
   }
 
-  private assertStatus(status: number, endpoint?: string, probe = this.probe): void {
+  private assertStatus(status: number, endpoint?: string): void {
     if (endpoint !== undefined && status >= 400) {
       recordDiagnostic({ category: 'response', endpoint, status });
     }
     if (status === 401 || status === 403) {
-      this.rejectCredential(status, probe);
+      throw new KavitaError('Kavita rejected this auth key.', 'authentication', status);
     }
     if (status < 200 || status >= 300) {
       throw new KavitaError(`Kavita returned an error (${status}).`, 'server', status);
     }
   }
 
-  private parseBaseOrigin(): URL {
-    let parsed: URL;
-    try {
-      parsed = new URL(this.baseUrl);
-    } catch {
-      throw new KavitaError('Invalid Kavita server address.', 'server');
-    }
-    if (
-      (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') ||
-      parsed.username ||
-      parsed.password ||
-      parsed.search ||
-      parsed.hash
-    ) {
-      throw new KavitaError('Invalid Kavita server address.', 'server');
-    }
-    return parsed;
-  }
-
   private resolveUrl(path: string): string {
-    const parsedBase = this.parseBaseOrigin();
     const baseUrl = this.baseUrl.replace(/\/+$/, '') + '/';
     const absolute = new URL(path.replace(/^\/+/, ''), baseUrl).toString();
-    assertSafeTransferTarget(absolute, parsedBase.origin, 'Invalid Kavita server address.');
     if (
       !Capacitor.isNativePlatform() &&
       import.meta.env.DEV &&

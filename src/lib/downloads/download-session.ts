@@ -1,3 +1,4 @@
+import { createTokenizedBookFileId } from './book-paths';
 import { downloadEpub, type DownloadedBookFile, type EpubDownloadOptions } from './native-download';
 
 let sessionSequence = 0;
@@ -8,6 +9,7 @@ function createAbortError(): DOMException {
 
 export interface EpubDownloadSession {
   runId: string;
+  targetPath: string;
   temporaryPath: string;
   signal: AbortSignal;
   readonly committed: boolean;
@@ -19,17 +21,24 @@ export function beginEpubDownloadSession(options: {
   downloadUrl: string;
   apiKey: string;
   bookId: string;
+  downloadToken?: string | undefined;
+  tokenizePath?: boolean | undefined;
   onProgress?: ((percent: number) => void) | undefined;
   serverOrigin?: string | undefined;
   beforeTransfer?: ((signal?: AbortSignal) => Promise<boolean> | boolean) | undefined;
-  credentialEpoch?: number | undefined;
-  canDispatch?: (() => boolean) | undefined;
   signal?: AbortSignal | undefined;
   onCommit?: () => void;
   archiveTarget?: EpubDownloadOptions['archiveTarget'];
 }): EpubDownloadSession {
   const runId = `${Date.now().toString(36)}-${++sessionSequence}`;
-  const temporaryPath = `books/${options.bookId}.${runId}.epub.partial`;
+  const resolvedBookId =
+    options.downloadToken !== undefined
+      ? createTokenizedBookFileId(options.bookId, options.downloadToken)
+      : options.tokenizePath
+        ? createTokenizedBookFileId(options.bookId)
+        : options.bookId;
+  const targetPath = `books/${resolvedBookId}.epub`;
+  const temporaryPath = `books/${resolvedBookId}.${runId}.epub.partial`;
   const controller = new AbortController();
   let committed = false;
 
@@ -61,8 +70,6 @@ export function beginEpubDownloadSession(options: {
 
   const downloadOptions: EpubDownloadOptions = {
     runId,
-    credentialEpoch: options.credentialEpoch,
-    canDispatch: options.canDispatch,
     archiveTarget: options.archiveTarget,
     onIrreversibleCommit: () => {
       committed = true;
@@ -73,7 +80,7 @@ export function beginEpubDownloadSession(options: {
   const transferPromise = downloadEpub(
     options.downloadUrl,
     options.apiKey,
-    options.bookId,
+    resolvedBookId,
     (percent) => {
       if (!controller.signal.aborted) options.onProgress?.(percent);
     },
@@ -91,6 +98,7 @@ export function beginEpubDownloadSession(options: {
 
   return {
     runId,
+    targetPath,
     temporaryPath,
     signal: controller.signal,
     get committed() {

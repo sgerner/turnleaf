@@ -11,11 +11,13 @@ export const ja: PartialMessages = {
   'common.back': '戻る',
   'common.light': 'ライト',
   'common.dark': 'ダーク',
+  'common.eink': '電子ペーパー',
   'common.opensInNewTab': '（新しいタブで開きます）',
   'confirm.errorFailed': '操作を完了できませんでした。もう一度お試しください。',
 
   // App shell, startup & release banner
   'app.openingAriaLabel': 'Turnleaf を開いています',
+  'app.setupToolbarAriaLabel': 'セットアップの外観と言語',
   'app.openingLibrary': 'ライブラリを開いています…',
   'app.startupErrorTitle': 'Turnleaf を開けません',
   'app.updateAvailable': 'アップデートがあります',
@@ -83,8 +85,6 @@ export const ja: PartialMessages = {
     '新しいアドレスの接続テストは成功しましたが、ローカル設定を保存できませんでした。既存の接続とキーは保持されています。再接続を再試行してください。',
   'onboarding.error.reconnectCleanupFailed':
     '新しいアドレスの接続テストは成功しましたが、ローカル設定の保存および新しいキーの削除に失敗しました。既存の接続は保持されています。再接続を再試行してください。',
-  'onboarding.error.reconnectMetadataSaveFailed':
-    '認証キーの確認に成功しましたが、ローカルのサーバー情報を更新できませんでした。再接続を再試行してください。',
   'onboarding.error.setupSaveFailed':
     '接続は成功しましたが、ローカル設定を保存できませんでした。認証キーは保持されていません。再試行してください。',
   'onboarding.error.setupCleanupFailed':
@@ -187,6 +187,10 @@ export const ja: PartialMessages = {
   'library.allAuthors': 'すべての著者',
   'library.series': 'シリーズ',
   'library.allSeries': 'すべてのシリーズ',
+  'library.activeAuthorChip': '著者: {author}',
+  'library.clearAuthorChipAriaLabel': '著者: {author}、フィルターをクリア',
+  'library.activeSeriesChip': 'シリーズ: {series}',
+  'library.clearSeriesChipAriaLabel': 'シリーズ: {series}、フィルターをクリア',
   'library.clearFilterValue': '{label}フィルターをクリア',
   'library.filterSelectedAnnouncement': '{label}: {value}',
   'library.filterMatchesShown': '{shown} 件の候補があります。',
@@ -225,23 +229,6 @@ export const ja: PartialMessages = {
     'Kavita への接続を確認するか、設定を開いて診断情報をコピーしてください。',
   'library.retrying': '再試行中…',
   'library.retrySync': '同期を再試行',
-  'library.credential.downloadedAvailable':
-    'ダウンロード済みの書籍はオフラインで引き続き読めます。',
-  'library.credential.noSavedBooks': 'この端末には保存済みの書籍がまだありません。',
-  'library.credential.pendingOne':
-    'この端末に {count} 件の読書進捗が保存されており、キーの更新後に同期されます。',
-  'library.credential.pendingOther':
-    'この端末に {count} 件の読書進捗が保存されており、キーの更新後に同期されます。',
-  'library.credential.missing':
-    '保存された Kavita 認証キーが見つかりませんでした。{libraryNote}Kavita と同期するには設定でキーを入力してください。{pendingNote}',
-  'library.credential.unreadable':
-    '保存された Kavita 認証キーを読み取れませんでした。{libraryNote}キーの再読み取りを行うか、設定で新しいキーを入力してください。{pendingNote}',
-  'library.credential.rejected':
-    '保存された認証キーが Kavita に拒否されました。{libraryNote}Kavita と同期するには設定でキーを更新してください。{pendingNote}',
-  'library.credential.retryingKey': '再試行中…',
-  'library.credential.retryKey': 'キーを再読み取り',
-  'library.credential.reconnect': '再接続',
-  'library.credential.updateInSettings': '設定でキーを更新',
 
   // Library status & error messages
   'library.msg.offlineShowingSaved':
@@ -323,8 +310,6 @@ export const ja: PartialMessages = {
   'library.msg.couldNotDownloadBook': 'この書籍をダウンロードできませんでした。',
   'library.msg.kavitaUnavailableSavedHere':
     'Kavita に接続できません。読書位置はこの端末に保存されています。',
-  'library.msg.readerSyncAuthRequired':
-    '読書進捗を同期するには設定で Kavita 認証キーを更新してください。読書位置はこの端末に保存されています。',
   'library.msg.progressWaitingToUpload':
     '読書進捗はこの端末に保存されており、アップロード待ちです。',
   'library.msg.newerPositionSavedHere':
@@ -368,6 +353,8 @@ export const ja: PartialMessages = {
   'bookActions.downloadForOffline': 'オフライン用にダウンロード',
   'bookActions.savedOnThisDevice': 'この端末に保存済み',
   'bookActions.syncFurthestRead': '最も進んだ位置に同期',
+  'bookActions.filterBySeries': 'シリーズで絞り込む: {series}',
+  'bookActions.filterByAuthor': '著者で絞り込む: {author}',
   'bookActions.markAsRead': '既読にする',
   'bookActions.removeDownload': 'ダウンロードを削除',
 
@@ -409,8 +396,11 @@ export const ja: PartialMessages = {
   'conflict.descriptionSuffix': '」の読書位置が異なります。',
   'conflict.thisDevice': 'この端末',
   'conflict.kavita': 'Kavita',
-  'conflict.pageOf': '{page} / {total} ページ',
-  'conflict.page': '{page} ページ',
+  'conflict.percentWithChapter': '{percent}%（{chapter}）',
+  'conflict.percentSectionOf': '{percent}%（セクション {section} / {total}）',
+  'conflict.percentSection': '{percent}%（セクション {section}）',
+  'conflict.percentOnly': '{percent}%',
+  'conflict.section': 'セクション {section}',
   'conflict.continueLocal': 'この端末の位置から続ける',
   'conflict.continueKavita': 'Kavita の位置から続ける',
   'conflict.savingChoice': '選択を保存中…',
@@ -456,8 +446,6 @@ export const ja: PartialMessages = {
     'ネットワーク接続がありません。API キーを更新するには Kavita に接続してください。',
   'settings.error.noBookLibraries':
     'このアカウントには書籍またはライトノベルのライブラリがありません。EPUB 書籍のみ対応しています。',
-  'settings.error.saveServerDetailsFailed':
-    '認証キーは更新されましたが、ローカルのサーバー情報を保存できませんでした。設定で再試行してください。',
   'settings.error.credentialSaveFailed':
     '新しいキーの接続は成功しましたが、安全なストレージに保存できませんでした。',
   'settings.error.updateAddressFailed': 'サーバーアドレスを更新できませんでした。',
@@ -523,6 +511,8 @@ export const ja: PartialMessages = {
   'reader.liveLocation': '{section}、{page} / {total} ページ、{progress} 完了。',
   'reader.keyboardHelp':
     '左矢印・上矢印・Page Up・Shift+スペースで前のページへ、右矢印・下矢印・Page Down・スペースで次のページへ移動します。Escape で開いているパネルを閉じるかテキスト選択を解除します。',
+  'reader.keyboardHelpRtl':
+    '右矢印・上矢印・Page Up・Shift+スペースで前のページへ、左矢印・下矢印・Page Down・スペースで次のページへ移動します。Escape で開いているパネルを閉じるかテキスト選択を解除します。',
   'reader.pageNavigationAriaLabel': 'ページナビゲーション',
   'reader.previousPage': '前のページ',
   'reader.nextPage': '次のページ',
@@ -574,6 +564,7 @@ export const ja: PartialMessages = {
   'reader.appearance.paragraphSpacing': '段落間隔',
   'reader.appearance.letterSpacing': '文字間隔',
   'reader.appearance.wordSpacing': '単語間隔',
+  'reader.appearance.textIndent': '字下げ',
   'reader.appearance.em': '{value} em',
   'reader.appearance.alignment': '文字揃え',
   'reader.appearance.alignmentNatural': '標準',
@@ -770,4 +761,21 @@ export const ja: PartialMessages = {
   'bookLabels.downloadedForOffline': 'オフライン読書用にダウンロード済み',
   'bookLabels.percentComplete': '{percent}% 完了',
   'bookLabels.bookActionsFor': '{title} の書籍操作',
+
+  // Server continuity confirmation dialogs
+  'continuity.differentAccount.title': 'このアカウント用にローカルライブラリをリセットしますか？',
+  'continuity.differentAccount.body':
+    'この認証情報は別の Kavita アカウントのものです。リセットすると、保存済みの書籍、ダウンロード、しおり、ハイライト、メモ、未同期の読書進捗がこの端末から消去されます。',
+  'continuity.incompatibleLibraries.title':
+    'このサーバー用にローカルライブラリをリセットしますか？',
+  'continuity.incompatibleLibraries.body':
+    'このサーバーの書籍ライブラリは保存済みのライブラリと一致しません。リセットすると、保存済みの書籍、ダウンロード、しおり、ハイライト、メモ、未同期の読書進捗がこの端末から消去されます。',
+  'continuity.unverified.title':
+    '保存済みのライブラリを保持しますか、ローカルデータをリセットしますか？',
+  'continuity.unverified.body':
+    'この接続が同じ Kavita アカウントを使用しているか自動で確認できませんでした。同じアカウントの場合は保存済みのライブラリを保持し、アカウントを切り替える場合はローカルデータをリセットしてください。',
+  'continuity.keepAction': '保存済みのライブラリを保持',
+  'continuity.keepingAction': '保持しています…',
+  'continuity.resetAction': 'ローカルデータをリセット',
+  'continuity.resettingAction': 'リセット中…',
 };

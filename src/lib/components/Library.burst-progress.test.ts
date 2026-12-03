@@ -5,7 +5,6 @@ import { flushSync, mount, unmount } from 'svelte';
 import type * as ThemesModule from '../themes/themes';
 import type * as SessionModule from '../reader/session';
 import type * as DatabaseModule from '../database/database';
-import type * as CredentialsModule from '../native/credentials';
 import type * as NativeDownloadModule from '../downloads/native-download';
 import {
   getPendingSync,
@@ -65,14 +64,10 @@ vi.mock('../downloads/native-download', async (importOriginal) => {
   };
 });
 
-vi.mock('../native/credentials', async (importOriginal) => {
-  const actual = await importOriginal<typeof CredentialsModule>();
-  return {
-    ...actual,
-    saveApiKey: vi.fn(async () => {}),
-    removeApiKey: vi.fn(async () => {}),
-  };
-});
+vi.mock('../native/credentials', () => ({
+  saveApiKey: vi.fn(async () => {}),
+  removeApiKey: vi.fn(async () => {}),
+}));
 
 vi.mock('../themes/themes', async (importOriginal) => {
   const actual = await importOriginal<typeof ThemesModule>();

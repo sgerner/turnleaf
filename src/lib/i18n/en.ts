@@ -9,11 +9,13 @@ export const en = {
   'common.back': 'Back',
   'common.light': 'Light',
   'common.dark': 'Dark',
+  'common.eink': 'E-ink',
   'common.opensInNewTab': '(opens in a new tab)',
   'confirm.errorFailed': 'The action could not be completed. Try again.',
 
   // App shell, startup & release banner
   'app.openingAriaLabel': 'Opening Turnleaf',
+  'app.setupToolbarAriaLabel': 'Setup appearance and language',
   'app.openingLibrary': 'Opening your library...',
   'app.startupErrorTitle': 'Unable to open Turnleaf',
   'app.updateAvailable': 'Update available',
@@ -82,8 +84,6 @@ export const en = {
     'The new address tested successfully, but local setup could not be saved. The saved connection and auth key were left in place; retry reconnect.',
   'onboarding.error.reconnectCleanupFailed':
     'The new address tested successfully, but local setup could not be saved and the new auth key could not be cleaned up. The saved connection was left in place; retry reconnect.',
-  'onboarding.error.reconnectMetadataSaveFailed':
-    'The auth key worked, but local server details could not be updated. Retry reconnect.',
   'onboarding.error.setupSaveFailed':
     'The connection worked, but local setup could not be saved. No auth key was retained; try again.',
   'onboarding.error.setupCleanupFailed':
@@ -181,6 +181,10 @@ export const en = {
   'library.allAuthors': 'All authors',
   'library.series': 'Series',
   'library.allSeries': 'All series',
+  'library.activeAuthorChip': 'Author: {author}',
+  'library.clearAuthorChipAriaLabel': 'Author: {author}, clear filter',
+  'library.activeSeriesChip': 'Series: {series}',
+  'library.clearSeriesChipAriaLabel': 'Series: {series}, clear filter',
   'library.clearFilterValue': 'Clear {label} filter',
   'library.filterSelectedAnnouncement': '{label}: {value}',
   'library.filterMatchesShown': '{shown} options available.',
@@ -218,22 +222,6 @@ export const en = {
   'library.syncErrorHint': 'Check your Kavita connection or open Settings to copy diagnostics.',
   'library.retrying': 'Retrying...',
   'library.retrySync': 'Retry sync',
-  'library.credential.downloadedAvailable': 'Downloaded books remain available offline.',
-  'library.credential.noSavedBooks': 'No saved books are available on this device yet.',
-  'library.credential.pendingOne':
-    ' {count} reading progress update is saved on this device and will sync after you update the key.',
-  'library.credential.pendingOther':
-    ' {count} reading progress updates are saved on this device and will sync after you update the key.',
-  'library.credential.missing':
-    'Turnleaf could not find the saved Kavita auth key. {libraryNote} Enter a key in Settings to sync with Kavita.{pendingNote}',
-  'library.credential.unreadable':
-    'Turnleaf could not read the saved Kavita auth key. {libraryNote} Retry reading the key or enter a new key in Settings.{pendingNote}',
-  'library.credential.rejected':
-    'Kavita rejected the saved auth key. {libraryNote} Update it in Settings to sync with Kavita.{pendingNote}',
-  'library.credential.retryingKey': 'Retrying…',
-  'library.credential.retryKey': 'Retry key',
-  'library.credential.reconnect': 'Reconnect',
-  'library.credential.updateInSettings': 'Update key in Settings',
 
   // Library status & error messages
   'library.msg.offlineShowingSaved': 'No network connection. Showing your saved library.',
@@ -311,8 +299,6 @@ export const en = {
   'library.msg.couldNotDownloadBook': 'Turnleaf could not download this book.',
   'library.msg.kavitaUnavailableSavedHere':
     'Kavita is unavailable. Your reading position is saved here.',
-  'library.msg.readerSyncAuthRequired':
-    'Update your Kavita auth key in Settings to sync reading progress. Your position is saved here.',
   'library.msg.progressWaitingToUpload':
     'Reading progress is saved here and still waiting to upload.',
   'library.msg.newerPositionSavedHere': 'A newer position is saved here. Sync again to upload it.',
@@ -351,6 +337,8 @@ export const en = {
   'bookActions.downloadForOffline': 'Download for offline',
   'bookActions.savedOnThisDevice': 'Saved on this device',
   'bookActions.syncFurthestRead': 'Sync furthest read',
+  'bookActions.filterBySeries': 'Filter by series: {series}',
+  'bookActions.filterByAuthor': 'Filter by author: {author}',
   'bookActions.markAsRead': 'Mark as read',
   'bookActions.removeDownload': 'Remove download',
 
@@ -391,8 +379,11 @@ export const en = {
   'conflict.descriptionSuffix': '.',
   'conflict.thisDevice': 'This device',
   'conflict.kavita': 'Kavita',
-  'conflict.pageOf': 'Page {page} of {total}',
-  'conflict.page': 'Page {page}',
+  'conflict.percentWithChapter': '{percent}% ({chapter})',
+  'conflict.percentSectionOf': '{percent}% (Section {section} of {total})',
+  'conflict.percentSection': '{percent}% (Section {section})',
+  'conflict.percentOnly': '{percent}%',
+  'conflict.section': 'Section {section}',
   'conflict.continueLocal': 'Continue from this device',
   'conflict.continueKavita': 'Continue from Kavita',
   'conflict.savingChoice': 'Saving choice…',
@@ -438,8 +429,6 @@ export const en = {
     'No network connection. Connect to Kavita to update the API key.',
   'settings.error.noBookLibraries':
     'This account has no book or light novel libraries. Only EPUB books are supported.',
-  'settings.error.saveServerDetailsFailed':
-    'The auth key was updated, but local server details could not be saved. Retry in Settings.',
   'settings.error.credentialSaveFailed':
     'The new key worked, but Turnleaf could not save it in secure storage.',
   'settings.error.updateAddressFailed': 'Turnleaf could not update the server address.',
@@ -505,6 +494,8 @@ export const en = {
   'reader.liveLocation': '{section}, page {page} of {total}, {progress} complete.',
   'reader.keyboardHelp':
     'Use Left, Up, Page Up, or Shift+Space for the previous page. Use Right, Down, Page Down, or Space for the next page. Press Escape to close an open reader panel or clear selected text.',
+  'reader.keyboardHelpRtl':
+    'Use Right, Up, Page Up, or Shift+Space for the previous page. Use Left, Down, Page Down, or Space for the next page. Press Escape to close an open reader panel or clear selected text.',
   'reader.pageNavigationAriaLabel': 'Page navigation',
   'reader.previousPage': 'Previous page',
   'reader.nextPage': 'Next page',
@@ -556,6 +547,7 @@ export const en = {
   'reader.appearance.paragraphSpacing': 'Paragraph spacing',
   'reader.appearance.letterSpacing': 'Letter spacing',
   'reader.appearance.wordSpacing': 'Word spacing',
+  'reader.appearance.textIndent': 'Paragraph indent',
   'reader.appearance.em': '{value} em',
   'reader.appearance.alignment': 'Alignment',
   'reader.appearance.alignmentNatural': 'Natural',
@@ -754,6 +746,21 @@ export const en = {
   'bookLabels.downloadedForOffline': 'downloaded for offline reading',
   'bookLabels.percentComplete': '{percent}% complete',
   'bookLabels.bookActionsFor': 'Book actions for {title}',
+
+  // Server continuity confirmation dialogs
+  'continuity.differentAccount.title': 'Reset local library for this account?',
+  'continuity.differentAccount.body':
+    'These credentials belong to a different Kavita account. Resetting clears your saved books, downloads, bookmarks, highlights, notes, and unsynced reading progress from this device.',
+  'continuity.incompatibleLibraries.title': 'Reset local library for this server?',
+  'continuity.incompatibleLibraries.body':
+    'This server’s book libraries do not match your saved library. Resetting clears your saved books, downloads, bookmarks, highlights, notes, and unsynced reading progress from this device.',
+  'continuity.unverified.title': 'Keep your saved library or reset local data?',
+  'continuity.unverified.body':
+    'Turnleaf could not verify automatically that this connection uses the same Kavita account. Keep your saved library if this is the same account, or reset local data if you are switching accounts.',
+  'continuity.keepAction': 'Keep saved library',
+  'continuity.keepingAction': 'Keeping library…',
+  'continuity.resetAction': 'Reset local data',
+  'continuity.resettingAction': 'Resetting…',
 } as const satisfies Record<string, string>;
 
 export type MessageKey = keyof typeof en;
