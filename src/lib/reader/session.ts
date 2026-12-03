@@ -6655,25 +6655,13 @@ export class ReaderSession {
   }
 
   readingDirection(contents?: Contents): ReaderReadingDirection {
+    if (this.getDirection() === 'rtl') return 'rtl';
     const candidateContents = contents ?? this.getActiveContents()[0];
     const doc = candidateContents?.document;
     const explicitDirs = [
       doc?.documentElement?.getAttribute?.('dir'),
       doc?.body?.getAttribute?.('dir'),
       doc?.dir,
-      (
-        this.book as typeof this.book & {
-          packaging?: { metadata?: { direction?: string | null } };
-          package?: { metadata?: { direction?: string | null } };
-        }
-      ).packaging?.metadata?.direction,
-      (
-        this.book as typeof this.book & {
-          package?: { metadata?: { direction?: string | null } };
-        }
-      ).package?.metadata?.direction,
-      (this.rendition as { settings?: { direction?: string } } | null)?.settings?.direction,
-      (this.rendition as { manager?: EpubManagerInternal } | null)?.manager?.settings?.direction,
     ];
     for (const candidate of explicitDirs) {
       const normalized = typeof candidate === 'string' ? candidate.trim().toLowerCase() : '';
@@ -12204,13 +12192,22 @@ export class ReaderSession {
     const manager = (
       rendition as unknown as {
         manager?: {
-          layout?: { delta?: number };
-          views?: { first?: () => { width?: () => number } | undefined };
+          isPaginated?: boolean;
+          settings?: { axis?: string; direction?: string };
+          layout?: { delta?: number; height?: number };
+          views?: {
+            first?: () => { width?: () => number; height?: () => number } | undefined;
+          };
           moveTo?: (offset: { left: number; top: number }, width?: number) => void;
         };
       }
     ).manager;
-    const delta = manager?.layout?.delta ?? 0;
+    const isVertical =
+      Boolean(manager?.isPaginated && manager.settings?.axis === 'vertical') ||
+      this.getAxis() === 'vertical';
+    const delta =
+      (isVertical ? manager?.layout?.delta || manager?.layout?.height : manager?.layout?.delta) ??
+      0;
     const moveTo = manager?.moveTo;
     if (delta <= 0 || typeof moveTo !== 'function') return false;
     const resizeRevision = this.resizeRevision;
@@ -12227,8 +12224,18 @@ export class ReaderSession {
         ) {
           return;
         }
-        const viewWidth = manager?.views?.first?.()?.width?.() ?? totalPages * delta;
-        moveTo.call(manager, { left: targetPageIndex * delta, top: 0 }, viewWidth);
+        const firstView = manager?.views?.first?.();
+        if (isVertical) {
+          const viewHeight = firstView?.height?.() ?? totalPages * delta;
+          moveTo.call(manager, { left: 0, top: targetPageIndex * delta }, viewHeight);
+        } else {
+          const viewWidth = firstView?.width?.() ?? totalPages * delta;
+          const isHorizontalRtl = manager?.settings?.direction === 'rtl';
+          const left = isHorizontalRtl
+            ? Math.max(0, viewWidth - (targetPageIndex + 1) * delta)
+            : targetPageIndex * delta;
+          moveTo.call(manager, { left, top: 0 }, viewWidth);
+        }
         const postMove = this.readCurrentRenditionLocation();
         const postMoveMatches =
           postMove !== null &&
@@ -14404,19 +14411,26 @@ export class ReaderSession {
       Math.max(0, Math.floor((displayedPage - 1) / divisor)),
     );
     const container = this.epubContainer;
-    if (
-      pageCount > 1 &&
-      container &&
-      container.clientWidth > 0 &&
-      container.scrollLeft > 0 &&
-      this.getDirection() === 'ltr' &&
-      this.getAxis() === 'horizontal'
-    ) {
-      const scrolledIndex = Math.min(
-        pageCount - 1,
-        Math.round(container.scrollLeft / container.clientWidth),
-      );
-      return Math.max(displayedIndex, scrolledIndex);
+    if (pageCount > 1 && container) {
+      if (this.getAxis() === 'vertical') {
+        if (container.clientHeight > 0 && container.scrollTop > 0) {
+          const scrolledIndex = Math.min(
+            pageCount - 1,
+            Math.round(container.scrollTop / container.clientHeight),
+          );
+          return Math.max(displayedIndex, scrolledIndex);
+        }
+      } else if (
+        container.clientWidth > 0 &&
+        container.scrollLeft > 0 &&
+        this.getDirection() === 'ltr'
+      ) {
+        const scrolledIndex = Math.min(
+          pageCount - 1,
+          Math.round(container.scrollLeft / container.clientWidth),
+        );
+        return Math.max(displayedIndex, scrolledIndex);
+      }
     }
     return displayedIndex;
   }

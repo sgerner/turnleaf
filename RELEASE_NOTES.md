@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- fix: align intra-chapter scrubbing with RTL and vertical layouts
 - fix: guard vertical post-display scroll against superseded views
 - feat: adapt RTL controls and vertical EPUB layout automatically
 - feat: turn EPUB pages with swipes and jump within chapters

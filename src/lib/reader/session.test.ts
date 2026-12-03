@@ -4639,4 +4639,112 @@ describe('ReaderSession real epub.js delayed vertical display superseding', () =
       dom.cleanup();
     }
   });
+
+  it('lands intra-chapter percentage and page jumps cleanly on vertical-rl and horizontal RTL chapters in real epub.js and keeps spine RTL over <html dir="ltr">', async () => {
+    vi.stubGlobal('requestAnimationFrame', (cb: FrameRequestCallback) => {
+      queueMicrotask(() => cb(0));
+      return 0;
+    });
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => {
+        return new Response(new Uint8Array([0]), {
+          status: 200,
+          headers: { 'content-type': 'font/woff2' },
+        });
+      }),
+    );
+
+    const dom = installRealEpubDomGeometry({ width: 320, height: 600 });
+    let capturedRendition: Rendition | null = null;
+    createRealMixedAxisBook({
+      patchDocumentRealm: dom.patchDocumentRealm,
+      onRenderTo: (rendition) => {
+        capturedRendition = rendition;
+      },
+    });
+
+    const onLocation = vi.fn();
+    const session = new ReaderSession('http://localhost/book/content.opf');
+    try {
+      await session.open(dom.viewport, null, null, null, defaultAppearance, onLocation, vi.fn());
+      await vi.waitFor(() => expect(onLocation).toHaveBeenCalled());
+
+      const manager = (
+        capturedRendition as unknown as {
+          manager: {
+            container: HTMLElement;
+            layout: { delta: number; width: number; height: number };
+            settings: { axis: string; direction: string };
+            views: { first: () => { contents?: Contents } | undefined };
+          };
+        }
+      ).manager;
+      expect(manager.settings.axis).toBe('vertical');
+      expect(manager.settings.direction).toBe('rtl');
+
+      // Vertical Japanese chapters often declare inline <html dir="ltr"> alongside OPF <spine page-progression-direction="rtl">.
+      const verticalDoc = manager.views.first()?.contents?.document;
+      verticalDoc?.documentElement.setAttribute('dir', 'ltr');
+      expect(session.readingDirection(manager.views.first()?.contents)).toBe('rtl');
+
+      // 3 spine chapters: [0..1/3) is vertical.xhtml (3 vertical pages of 600px).
+      // (0 + 2/3) / 3 = 2/9 -> vertical.xhtml targetPageIndex 2 (page 3 of 3, scrollTop = 1200).
+      onLocation.mockClear();
+      await expect(session.jumpToPercentage(2 / 9)).resolves.toBe(true);
+      expect(manager.container.scrollTop).toBe(1200);
+      expect(manager.container.scrollLeft).toBe(0);
+      expect(onLocation.mock.calls.at(-1)?.[0]).toMatchObject({
+        href: 'vertical.xhtml',
+        axis: 'vertical',
+        direction: 'rtl',
+        pageIndex: 2,
+        pageCount: 3,
+      });
+
+      // Jump back to page 2 of vertical.xhtml (pageIndex 1, scrollTop = 600).
+      onLocation.mockClear();
+      await expect(session.jumpToPage(2)).resolves.toBe(true);
+      expect(manager.container.scrollTop).toBe(600);
+      expect(manager.container.scrollLeft).toBe(0);
+      expect(onLocation.mock.calls.at(-1)?.[0]).toMatchObject({
+        href: 'vertical.xhtml',
+        axis: 'vertical',
+        direction: 'rtl',
+        pageIndex: 1,
+        pageCount: 3,
+      });
+
+      // [1/3..2/3) is horizontal.xhtml (3 horizontal RTL pages of 320px).
+      // (1 + 2/3) / 3 = 5/9 -> horizontal.xhtml targetPageIndex 2 (page 3 of 3, scrollLeft = -640).
+      onLocation.mockClear();
+      await expect(session.jumpToPercentage(5 / 9)).resolves.toBe(true);
+      expect(manager.settings.axis).toBe('horizontal');
+      expect(manager.container.scrollTop).toBe(0);
+      expect(manager.container.scrollLeft).toBe(-640);
+      expect(onLocation.mock.calls.at(-1)?.[0]).toMatchObject({
+        href: 'horizontal.xhtml',
+        axis: 'horizontal',
+        direction: 'rtl',
+        pageIndex: 2,
+        pageCount: 3,
+      });
+
+      // Jump to page 1 of horizontal.xhtml (pageIndex 0, rightmost column -> scrollLeft = 0).
+      onLocation.mockClear();
+      await expect(session.jumpToPage(1)).resolves.toBe(true);
+      expect(manager.container.scrollLeft).toBe(0);
+      expect(manager.container.scrollTop).toBe(0);
+      expect(onLocation.mock.calls.at(-1)?.[0]).toMatchObject({
+        href: 'horizontal.xhtml',
+        axis: 'horizontal',
+        direction: 'rtl',
+        pageIndex: 0,
+        pageCount: 3,
+      });
+    } finally {
+      session.destroy();
+      dom.cleanup();
+    }
+  });
 });

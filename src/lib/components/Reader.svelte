@@ -4949,6 +4949,7 @@
         <input
           id={inputId}
           class="range reader-scrubber-range"
+          dir={activeDirection}
           type="range"
           min="0"
           max="100"

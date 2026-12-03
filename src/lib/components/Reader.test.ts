@@ -1904,6 +1904,8 @@ describe('Reader mount lifecycle and TOC accessibility', () => {
 
     tapButtons[1]?.click();
     flushSync();
+    const scrubber = target.querySelector<HTMLInputElement>('.reader-scrubber-range');
+    expect(scrubber?.getAttribute('dir')).toBe('rtl');
     const appearanceButton = target.querySelector<HTMLButtonElement>(
       'button[aria-controls="reader-appearance"]',
     );
