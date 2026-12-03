@@ -49,6 +49,7 @@ const AVIF_HEIF_BRANDS = new Set([
 ]);
 let interruptedDownloadCleanup: Promise<void> | undefined;
 let nextTransferSequence = 0;
+let nextDownloadRunSequence = 0;
 
 function throwIfAborted(signal?: AbortSignal): void {
   if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
@@ -115,6 +116,8 @@ export class EpubTransferError extends Error {
     super('The EPUB transfer failed.');
   }
 }
+
+class RetryableEpubTransferError extends EpubTransferError {}
 
 function statDataPath(path: string): Promise<StatResult> {
   return Filesystem.stat({ path, directory: Directory.Data });
@@ -259,6 +262,86 @@ export interface DownloadedBookFile {
   transferredSize?: number;
 }
 
+export interface EpubDownloadOptions {
+  runId?: string | undefined;
+  onIrreversibleCommit?: (() => void) | undefined;
+}
+
+interface SpawnedTransferHandle {
+  promise: Promise<unknown>;
+  settled: boolean;
+}
+
+function trackNativeTransfer<T>(transfer: Promise<T>): SpawnedTransferHandle {
+  const handle: SpawnedTransferHandle = { promise: Promise.resolve(), settled: false };
+  handle.promise = transfer.then(
+    (value) => {
+      handle.settled = true;
+      return value;
+    },
+    (error) => {
+      handle.settled = true;
+      throw error;
+    },
+  );
+  void handle.promise.catch(() => {});
+  return handle;
+}
+
+async function awaitNativeTransfer(
+  handle: SpawnedTransferHandle,
+  signal?: AbortSignal,
+): Promise<void> {
+  if (!signal) {
+    await handle.promise;
+    return;
+  }
+  throwIfAborted(signal);
+  let onAbort: (() => void) | undefined;
+  const aborted = new Promise<never>((_resolve, reject) => {
+    onAbort = () => reject(new DOMException('Aborted', 'AbortError'));
+    signal.addEventListener('abort', onAbort, { once: true });
+  });
+  try {
+    await Promise.race([handle.promise, aborted]);
+  } finally {
+    if (onAbort) signal.removeEventListener('abort', onAbort);
+  }
+}
+
+function assertSafeDownloadRunId(runId: string): void {
+  if (!/^[a-z0-9_-]{1,80}$/i.test(runId)) throw new Error('Invalid EPUB download run ID.');
+}
+
+function createEpubRunId(): string {
+  return `${Date.now().toString(36)}-${++nextDownloadRunSequence}`;
+}
+
+function createEpubPartialPath(
+  bookId: string,
+  runId: string,
+  attempt: number,
+  isolatedRun: boolean,
+): string {
+  if (attempt === 0 && !isolatedRun) return `${BOOK_DIRECTORY}/${bookId}.epub${PARTIAL_SUFFIX}`;
+  const attemptSuffix = attempt === 0 ? '' : `-attempt-${attempt}`;
+  return `${BOOK_DIRECTORY}/${bookId}.${runId}${attemptSuffix}.epub${PARTIAL_SUFFIX}`;
+}
+
+async function releaseFailedAttemptPartial(
+  path: string,
+  transfers: readonly SpawnedTransferHandle[],
+): Promise<void> {
+  const pending = transfers
+    .filter((transfer) => !transfer.settled)
+    .map((transfer) => transfer.promise);
+  if (pending.length === 0) {
+    await deleteDataFileQuietly(path);
+    return;
+  }
+  void Promise.allSettled(pending).then(() => deleteDataFileQuietly(path));
+}
+
 export interface LocalBookFile {
   relativePath: string;
   size: number;
@@ -318,14 +401,16 @@ async function ensureDataDirectory(path: string): Promise<void> {
 async function stagePartialFile<T = void>(options: {
   directory: string;
   finalPath: string;
+  temporaryPath?: string | undefined;
   clearExistingPartial?: boolean;
   signal?: AbortSignal | undefined;
   transfer: (temporaryUri: string, temporaryPath: string) => Promise<void>;
   verify: (stat: StatResult, temporaryPath: string) => Promise<T> | T;
   publish?: (temporaryPath: string, verified: T) => Promise<T>;
+  onFailure?: ((temporaryPath: string) => Promise<void>) | undefined;
 }): Promise<T> {
   throwIfAborted(options.signal);
-  const temporaryPath = `${options.finalPath}${PARTIAL_SUFFIX}`;
+  const temporaryPath = options.temporaryPath ?? `${options.finalPath}${PARTIAL_SUFFIX}`;
   await ensureDataDirectory(options.directory);
   throwIfAborted(options.signal);
   if (options.clearExistingPartial) {
@@ -347,7 +432,11 @@ async function stagePartialFile<T = void>(options: {
     await renameDataPath(temporaryPath, options.finalPath);
     return verified;
   } catch (error) {
-    await deleteDataFileQuietly(temporaryPath);
+    if (options.onFailure) {
+      await options.onFailure(temporaryPath);
+    } else {
+      await deleteDataFileQuietly(temporaryPath);
+    }
     throw error;
   }
 }
@@ -419,6 +508,7 @@ async function downloadFileWithRedirects(options: {
   isAborted?: (() => boolean) | undefined;
   onHop?: ((url: string) => void) | undefined;
   beforeTransfer?: ((signal?: AbortSignal) => Promise<boolean> | boolean) | undefined;
+  onTransferSpawned?: ((transfer: SpawnedTransferHandle) => void) | undefined;
 }): Promise<void> {
   const aborted = () =>
     options.isAborted ? options.isAborted() : Boolean(options.signal?.aborted);
@@ -454,22 +544,32 @@ async function downloadFileWithRedirects(options: {
           signal.addEventListener('abort', onAbort, { once: true });
           try {
             if (aborted()) throw new DOMException('Aborted', 'AbortError');
-            await AppPrivateTransfer.downloadFile({
-              ...transferRequest,
-              serverOrigin: options.serverOrigin,
-              transferId,
-            });
+            const transfer = trackNativeTransfer(
+              AppPrivateTransfer.downloadFile({
+                ...transferRequest,
+                serverOrigin: options.serverOrigin,
+                transferId,
+              }),
+            );
+            options.onTransferSpawned?.(transfer);
+            await awaitNativeTransfer(transfer, signal);
           } finally {
             signal.removeEventListener('abort', onAbort);
           }
         } else {
-          await AppPrivateTransfer.downloadFile({
-            ...transferRequest,
-            serverOrigin: options.serverOrigin,
-          });
+          const transfer = trackNativeTransfer(
+            AppPrivateTransfer.downloadFile({
+              ...transferRequest,
+              serverOrigin: options.serverOrigin,
+            }),
+          );
+          options.onTransferSpawned?.(transfer);
+          await awaitNativeTransfer(transfer);
         }
       } else {
-        await FileTransfer.downloadFile(transferRequest);
+        const transfer = trackNativeTransfer(FileTransfer.downloadFile(transferRequest));
+        options.onTransferSpawned?.(transfer);
+        await awaitNativeTransfer(transfer, options.signal);
       }
       if (aborted()) throw new DOMException('Aborted', 'AbortError');
       return;
@@ -494,6 +594,7 @@ export async function downloadEpub(
   serverOrigin?: string,
   beforeTransfer?: ((signal?: AbortSignal) => Promise<boolean> | boolean) | undefined,
   signal?: AbortSignal,
+  options?: EpubDownloadOptions | undefined,
 ): Promise<DownloadedBookFile> {
   if (!Capacitor.isNativePlatform()) throw new Error('Downloads require the native application.');
   throwIfAborted(signal);
@@ -512,103 +613,131 @@ export async function downloadEpub(
     throw new EpubTransferError(undefined, true, true);
   }
   const finalPath = `${BOOK_DIRECTORY}/${bookId}.epub`;
-
-  return stagePartialFile({
-    directory: BOOK_DIRECTORY,
-    finalPath,
-    signal,
-    transfer: async (temporaryUri, temporaryPath) => {
-      let activeHopUrl = target.url;
-      const progressSource = isAndroidNative() ? AppPrivateTransfer : FileTransfer;
-      const listener = onProgress
-        ? await progressSource
-            .addListener('progress', (event) => {
-              if (
-                event.type === 'download' &&
-                event.url === activeHopUrl &&
-                event.lengthComputable &&
-                event.contentLength > 0 &&
-                Number.isFinite(event.bytes)
-              ) {
-                onProgress(
-                  Math.max(0, Math.min(100, Math.floor((event.bytes / event.contentLength) * 100))),
-                );
-              }
-            })
-            .catch(() => null)
-        : null;
-
-      try {
-        for (let attempt = 0; ; attempt += 1) {
-          try {
-            await downloadFileWithRedirects({
-              initialUrl: target.url,
-              normalizedInitialUrl: target.normalizedUrl,
-              serverOrigin: target.serverOrigin,
-              path: temporaryUri,
-              apiKey,
-              progress: Boolean(listener),
-              signal,
-              onHop: (url) => {
-                activeHopUrl = url;
-              },
-              beforeTransfer,
-            });
-            break;
-          } catch (error) {
-            throwIfAborted(signal);
-            if (error instanceof DOMException && error.name === 'AbortError') throw error;
-            if (error instanceof KavitaError || error instanceof EpubTransferError) throw error;
-            const { code, status } = readTransferFailure(error);
-            const connectionFailed = code === 'OS-PLUG-FLTR-0008';
-            const retryable =
-              status === undefined ? connectionFailed : RETRYABLE_HTTP_STATUSES.has(status);
-            if (attempt > 0 || !retryable) throw new EpubTransferError(status, connectionFailed);
-
-            await deleteDataFileQuietly(temporaryPath);
-            if (!(await hasLiveTransferTransport(signal, beforeTransfer))) {
-              throw new EpubTransferError(undefined, true, true);
-            }
-            recordDiagnostic({
-              category: 'download',
-              endpoint: EPUB_DOWNLOAD_ENDPOINT,
-              status,
-              detail: 'download-retry',
-            });
-            await waitForRetryDelay(750, signal);
+  const runId = options?.runId ?? createEpubRunId();
+  assertSafeDownloadRunId(runId);
+  let activeHopUrl = target.url;
+  const progressSource = isAndroidNative() ? AppPrivateTransfer : FileTransfer;
+  const listener = onProgress
+    ? await progressSource
+        .addListener('progress', (event) => {
+          if (
+            !signal?.aborted &&
+            event.type === 'download' &&
+            event.url === activeHopUrl &&
+            event.lengthComputable &&
+            event.contentLength > 0 &&
+            Number.isFinite(event.bytes)
+          ) {
+            onProgress(
+              Math.max(0, Math.min(100, Math.floor((event.bytes / event.contentLength) * 100))),
+            );
           }
+        })
+        .catch(() => null)
+    : null;
+
+  try {
+    for (let attempt = 0; ; attempt += 1) {
+      const temporaryPath = createEpubPartialPath(
+        bookId,
+        runId,
+        attempt,
+        options?.runId !== undefined,
+      );
+      const transfers: SpawnedTransferHandle[] = [];
+      try {
+        return await stagePartialFile({
+          directory: BOOK_DIRECTORY,
+          finalPath,
+          temporaryPath,
+          signal,
+          transfer: async (temporaryUri) => {
+            activeHopUrl = target.url;
+            try {
+              await downloadFileWithRedirects({
+                initialUrl: target.url,
+                normalizedInitialUrl: target.normalizedUrl,
+                serverOrigin: target.serverOrigin,
+                path: temporaryUri,
+                apiKey,
+                progress: Boolean(listener),
+                signal,
+                onHop: (url) => {
+                  activeHopUrl = url;
+                },
+                beforeTransfer,
+                onTransferSpawned: (transfer) => transfers.push(transfer),
+              });
+            } catch (error) {
+              throwIfAborted(signal);
+              if (error instanceof DOMException && error.name === 'AbortError') throw error;
+              if (error instanceof KavitaError || error instanceof EpubTransferError) throw error;
+              const { code, status } = readTransferFailure(error);
+              const connectionFailed = code === 'OS-PLUG-FLTR-0008';
+              const retryable =
+                status === undefined ? connectionFailed : RETRYABLE_HTTP_STATUSES.has(status);
+              if (attempt > 0 || !retryable) {
+                throw new EpubTransferError(status, connectionFailed);
+              }
+              throw new RetryableEpubTransferError(status, connectionFailed);
+            }
+          },
+          verify: async (stat, path) => {
+            if (stat.type !== 'file') {
+              throw new EpubValidationError('epub.error.notEpubFile');
+            }
+            const readRange = (offset: number, length: number) =>
+              readNativeRange(path, offset, length);
+            const repaired = await validateEpubArchive(stat.size, readRange, true);
+            throwIfAborted(signal);
+            if (repaired) {
+              let binary = '';
+              for (let offset = 0; offset < repaired.length; offset += 8192) {
+                binary += String.fromCharCode(...repaired.subarray(offset, offset + 8192));
+              }
+              await writeDataFile(path, btoa(binary));
+              throwIfAborted(signal);
+              const written = await statDataPath(path);
+              if (written.type !== 'file' || written.size !== repaired.length) {
+                throw new Error('The repaired EPUB could not be saved.');
+              }
+              await validateEpubArchive(written.size, readRange);
+            }
+            const { nativeUri, webViewUrl } = await resolveDataFileUrls(finalPath);
+            return {
+              relativePath: finalPath,
+              nativeUri,
+              webViewUrl,
+              size: repaired?.length ?? stat.size,
+              transferredSize: stat.size,
+            };
+          },
+          publish: async (path, verified) => {
+            throwIfAborted(signal);
+            options?.onIrreversibleCommit?.();
+            await renameDataPath(path, finalPath);
+            return verified;
+          },
+          onFailure: (path) => releaseFailedAttemptPartial(path, transfers),
+        });
+      } catch (error) {
+        if (!(error instanceof RetryableEpubTransferError)) throw error;
+        throwIfAborted(signal);
+        if (!(await hasLiveTransferTransport(signal, beforeTransfer))) {
+          throw new EpubTransferError(undefined, true, true);
         }
-      } finally {
-        await listener?.remove().catch(() => {});
+        recordDiagnostic({
+          category: 'download',
+          endpoint: EPUB_DOWNLOAD_ENDPOINT,
+          status: error.status,
+          detail: 'download-retry',
+        });
+        await waitForRetryDelay(750, signal);
       }
-    },
-    verify: async (stat, temporaryPath) => {
-      if (stat.type !== 'file') throw new EpubValidationError('epub.error.notEpubFile');
-      const readRange = (offset: number, length: number) =>
-        readNativeRange(temporaryPath, offset, length);
-      const repaired = await validateEpubArchive(stat.size, readRange, true);
-      if (repaired) {
-        let binary = '';
-        for (let offset = 0; offset < repaired.length; offset += 8192) {
-          binary += String.fromCharCode(...repaired.subarray(offset, offset + 8192));
-        }
-        await writeDataFile(temporaryPath, btoa(binary));
-        const written = await statDataPath(temporaryPath);
-        if (written.type !== 'file' || written.size !== repaired.length) {
-          throw new Error('The repaired EPUB could not be saved.');
-        }
-        await validateEpubArchive(written.size, readRange);
-      }
-      const { nativeUri, webViewUrl } = await resolveDataFileUrls(finalPath);
-      return {
-        relativePath: finalPath,
-        nativeUri,
-        webViewUrl,
-        size: repaired?.length ?? stat.size,
-        transferredSize: stat.size,
-      };
-    },
-  });
+    }
+  } finally {
+    await listener?.remove().catch(() => {});
+  }
 }
 
 export async function verifyDownloadedEpub(

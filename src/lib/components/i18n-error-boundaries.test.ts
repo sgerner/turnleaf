@@ -324,6 +324,7 @@ describe('i18n pre-login selectors, UI error boundaries, and formatters', () => 
     });
     getBookSeriesMock.mockResolvedValue([]);
     clearDownloadedBooksMock.mockResolvedValue(undefined);
+    downloadEpubMock.mockReset();
     downloadEpubMock.mockResolvedValue({ relativePath: 'books/new.epub', size: 1024 });
     flushProgressMock.mockResolvedValue(undefined);
     openSessionMock.mockResolvedValue(undefined);
@@ -663,7 +664,9 @@ describe('i18n pre-login selectors, UI error boundaries, and formatters', () => 
           btn.textContent?.includes(translate(locale, 'bookActions.downloadAndOpen')),
         );
         expect(downloadBtn).toBeDefined();
+        expect(downloadBtn!.disabled).toBe(false);
         downloadBtn!.click();
+        flushSync();
 
         await vi.waitFor(() => {
           const alertText = target.querySelector('[role="alert"]')?.textContent ?? '';
@@ -1094,7 +1097,9 @@ describe('i18n pre-login selectors, UI error boundaries, and formatters', () => 
           const downloadBtn = dialogButtons.find((btn) =>
             btn.textContent?.includes(translate(locale, 'bookActions.downloadAndOpen')),
           )!;
+          expect(downloadBtn.disabled).toBe(false);
           downloadBtn.click();
+          flushSync();
 
           await vi.waitFor(() => {
             const alertText = target.querySelector('[role="alert"]')?.textContent ?? '';

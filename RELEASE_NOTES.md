@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- feat: cancel EPUB downloads and retry failed downloads from the Library
+
 - feat: enable automatic EPUB spreads and keep a comfortable text width
 
 - perf: virtualize long Reader notes and bookmarks panels
