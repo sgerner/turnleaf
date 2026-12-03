@@ -12,8 +12,10 @@ const networkListeners = vi.hoisted(() => [] as Array<(status: { connected: bool
 const mocks = vi.hoisted(() => ({
   native: false,
   networkConnected: true,
+  pendingCount: 0,
   books: [] as BookRecord[],
   preferences: new Map<string, string>(),
+  cacheCover: vi.fn(async () => 'blob:cover'),
   flushProgress: vi.fn(async () => {
     events.push('flushProgress');
   }),
@@ -105,7 +107,7 @@ vi.mock('../downloads/native-download', () => ({
   bookDownloadPath: (bookId: string) => `books/${bookId.replaceAll(':', '-')}.epub`,
   isServerBookDownloadPath: (path: string, serverId: string) =>
     path.startsWith(`books/${serverId.replaceAll(':', '-')}-`),
-  cacheCover: vi.fn(async () => 'blob:cover'),
+  cacheCover: (...args: unknown[]) => mocks.cacheCover(...(args as [])),
   clearCoverCache: vi.fn(async () => undefined),
   clearDownloadedBooks: vi.fn(async () => undefined),
   cleanupInterruptedEpubDownloads: vi.fn(async () => undefined),
@@ -120,11 +122,20 @@ vi.mock('../kavita/client', () => ({
     readonly descriptor: MessageDescriptor;
     kind: string;
     status?: number;
-    constructor(descriptor: MessageDescriptor, kind = 'network', status?: number) {
+    transportDenied: boolean;
+    constructor(
+      descriptorOrKey: MessageDescriptor | MessageDescriptor['key'],
+      kind = 'network',
+      status?: number,
+      transportDenied = false,
+    ) {
+      const descriptor: MessageDescriptor =
+        typeof descriptorOrKey === 'string' ? { key: descriptorOrKey } : descriptorOrKey;
       super(descriptor.key);
       this.descriptor = descriptor;
       this.kind = kind;
       if (status !== undefined) this.status = status;
+      this.transportDenied = transportDenied;
     }
   },
   KavitaClient: class {
@@ -153,6 +164,7 @@ vi.mock('../kavita/client', () => ({
 }));
 
 vi.mock('../sync/sync', () => ({
+  cancelProgressFlush: vi.fn(),
   flushProgress: (...args: unknown[]) => mocks.flushProgress(...(args as [])),
 }));
 
@@ -176,7 +188,7 @@ vi.mock('../database/database', async (importOriginal) => {
       for (const [key, value] of entries) mocks.preferences.set(key, value);
     }),
     getSyncStatus: vi.fn(async () => ({
-      pendingCount: 0,
+      pendingCount: mocks.pendingCount,
       failedCount: 0,
       lastError: null,
       lastErrorDescriptor: null,
@@ -284,6 +296,7 @@ describe('Library and Reader lineage UX', () => {
     networkListeners.length = 0;
     mocks.native = false;
     mocks.networkConnected = true;
+    mocks.pendingCount = 0;
     Object.defineProperty(window.navigator, 'onLine', {
       configurable: true,
       value: true,
@@ -291,6 +304,7 @@ describe('Library and Reader lineage UX', () => {
     mocks.books = [];
     mocks.preferences.clear();
     vi.clearAllMocks();
+    mocks.cacheCover.mockImplementation(async () => 'blob:cover');
     mocks.flushProgress.mockImplementation(async () => {
       events.push('flushProgress');
     });
@@ -772,5 +786,123 @@ describe('Library and Reader lineage UX', () => {
     window.dispatchEvent(new Event('online'));
     await vi.advanceTimersByTimeAsync(50);
     expect(events).toEqual(['flushProgress', 'getBookSeries', 'reconcileBooks', 'flushProgress']);
+  });
+
+  it('preserves in-flight offline disk cover reads when duplicate native offline events fire after startup', async () => {
+    mocks.native = true;
+    mocks.networkConnected = false;
+    Object.defineProperty(window.navigator, 'onLine', {
+      configurable: true,
+      value: false,
+    });
+    mocks.books = [{ ...baseBook }];
+
+    let resolveCover!: (uri: string) => void;
+    mocks.cacheCover.mockImplementation(
+      () =>
+        new Promise<string>((resolve) => {
+          resolveCover = resolve;
+        }),
+    );
+
+    const { default: Library } = await import('./Library.svelte');
+
+    instance = mount(Library, {
+      target,
+      props: {
+        server,
+        apiKey: 'secret-key',
+        theme: 'vintage',
+        mode: 'dark',
+        onThemeChange: () => undefined,
+        onModeChange: () => undefined,
+        onApiKeyChange: () => undefined,
+        onServerDeleted: () => undefined,
+        onServerChange: () => undefined,
+      },
+    });
+    await settle();
+    expect(mocks.cacheCover).toHaveBeenCalledTimes(1);
+
+    // Duplicate offline callbacks arrive while cacheCover is still reading from disk
+    networkListeners[0]?.({ connected: false });
+    window.dispatchEvent(new Event('offline'));
+    await settle();
+
+    resolveCover('https://localhost/_capacitor_file_/data/covers/42.jpg');
+    await settle();
+
+    const coverImg = target.querySelector<HTMLImageElement>('img[src*="_capacitor_file_"]');
+    expect(coverImg?.getAttribute('src')).toBe(
+      'https://localhost/_capacitor_file_/data/covers/42.jpg',
+    );
+  });
+
+  it('schedules a native reconnect retry when flushProgress stops early on transportDenied with pending items', async () => {
+    mocks.native = true;
+    mocks.networkConnected = false;
+    mocks.pendingCount = 1;
+    Object.defineProperty(window.navigator, 'onLine', {
+      configurable: true,
+      value: false,
+    });
+    mocks.books = [{ ...baseBook }];
+
+    const { KavitaError } = await import('../kavita/client');
+    const { default: Library } = await import('./Library.svelte');
+
+    instance = mount(Library, {
+      target,
+      props: {
+        server,
+        apiKey: 'secret-key',
+        theme: 'vintage',
+        mode: 'dark',
+        onThemeChange: () => undefined,
+        onModeChange: () => undefined,
+        onApiKeyChange: () => undefined,
+        onServerDeleted: () => undefined,
+        onServerChange: () => undefined,
+      },
+    });
+    await settle();
+    expect(events).toEqual([]);
+
+    vi.useFakeTimers();
+
+    let flushAttempts = 0;
+    mocks.flushProgress.mockImplementation(async () => {
+      flushAttempts += 1;
+      if (flushAttempts === 1) {
+        events.push('flushProgress:stopped');
+        return;
+      }
+      mocks.pendingCount = 0;
+      events.push('flushProgress:completed');
+    });
+    let seriesAttempts = 0;
+    mocks.getBookSeries.mockImplementation(async () => {
+      seriesAttempts += 1;
+      if (seriesAttempts === 1) {
+        throw new KavitaError('No network connection.', 'network', undefined, true);
+      }
+      events.push('getBookSeries');
+      return [];
+    });
+
+    mocks.networkConnected = true;
+    Object.defineProperty(window.navigator, 'onLine', {
+      configurable: true,
+      value: true,
+    });
+    networkListeners[0]?.({ connected: true });
+    await vi.advanceTimersByTimeAsync(50);
+    expect(mocks.pendingCount).toBe(1);
+
+    await vi.advanceTimersByTimeAsync(500);
+    expect(mocks.pendingCount).toBe(0);
+    expect(events).toContain('flushProgress:completed');
+    expect(events).toContain('getBookSeries');
+    expect(events).toContain('reconcileBooks');
   });
 });

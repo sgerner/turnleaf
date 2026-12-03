@@ -42,6 +42,7 @@ const BOOK_DIRECTORY = 'books';
 const PARTIAL_SUFFIX = '.partial';
 const COVER_HEADER_BYTES = 16;
 const EPUB_WRITE_CHUNK_BYTES = 3 * 1024 * 1024;
+const EPUB_TRANSFER_TIMEOUT_MS = 10_000;
 export const EPUB_DOWNLOAD_ENDPOINT = '/api/Download/chapter';
 const RETRYABLE_HTTP_STATUSES = new Set([408, 500, 502, 503, 504]);
 const AVIF_HEIF_BRANDS = new Set([
@@ -738,6 +739,8 @@ export async function downloadEpub(
                 path: temporaryUri,
                 apiKey,
                 progress: Boolean(listener),
+                connectTimeout: EPUB_TRANSFER_TIMEOUT_MS,
+                readTimeout: EPUB_TRANSFER_TIMEOUT_MS,
                 signal,
                 onHop: (url) => {
                   activeHopUrl = url;

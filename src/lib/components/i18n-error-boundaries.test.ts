@@ -167,6 +167,7 @@ vi.mock('../downloads/native-download', async (importOriginal) => {
 });
 
 vi.mock('../sync/sync', () => ({
+  cancelProgressFlush: vi.fn(),
   flushProgress: flushProgressMock,
 }));
 
@@ -669,6 +670,7 @@ describe('i18n pre-login selectors, UI error boundaries, and formatters', () => 
         flushSync();
 
         await vi.waitFor(() => {
+          expect(target.querySelector('[data-banner="active-download"]')).toBeNull();
           const alertText = target.querySelector('[role="alert"]')?.textContent ?? '';
           expect(alertText).toContain(
             translate(
@@ -1102,6 +1104,7 @@ describe('i18n pre-login selectors, UI error boundaries, and formatters', () => 
           flushSync();
 
           await vi.waitFor(() => {
+            expect(target.querySelector('[data-banner="active-download"]')).toBeNull();
             const alertText = target.querySelector('[role="alert"]')?.textContent ?? '';
             expect(alertText, `Library download ${redirectCase.name} in ${locale}`).toContain(
               translate(locale, redirectCase.key),

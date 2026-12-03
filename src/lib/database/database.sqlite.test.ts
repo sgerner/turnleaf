@@ -94,6 +94,27 @@ describe('native metadata transactions against SQLite', () => {
     });
   });
 
+  it('persists and refreshes Kavita sequence metadata on book rows', async () => {
+    const { db, adapter } = await setupDatabase();
+    const sequenceBook = { ...baseBook, sortOrder: 2.5, minNumber: 2, volumeNumber: 2 };
+    await replaceBooksInTransaction(adapter, 'server', [sequenceBook]);
+
+    expect(readBook(db, baseBook.id)).toMatchObject({
+      sort_order: 2.5,
+      min_number: 2,
+      volume_number: 2,
+    });
+
+    await replaceBooksInTransaction(adapter, 'server', [
+      { ...sequenceBook, sortOrder: 3, minNumber: 3, volumeNumber: 3 },
+    ]);
+    expect(readBook(db, baseBook.id)).toMatchObject({
+      sort_order: 3,
+      min_number: 3,
+      volume_number: 3,
+    });
+  });
+
   it('preserves SQLite progress when a remote snapshot omits it, but applies a known zero', async () => {
     const { db, adapter } = await setupDatabase();
     await replaceBooksInTransaction(adapter, 'server', [baseBook]);
@@ -1277,14 +1298,19 @@ describe('native metadata transactions against SQLite', () => {
     ]);
   });
 
-  it('defines #330 v8 and #328 v9 books migrations sequentially without re-adding remote_file_size', async () => {
+  it('defines #330 v8, #328 v9, and #339 v10 books migrations sequentially', async () => {
     const { db } = await setupDatabase();
 
     expect(migrations.at(-1)?.version).toBe(V13_MIGRATION_VERSION);
     const v8Statements = migrations.find((migration) => migration.version === 8)?.statements ?? '';
     const v9Statements = migrations.find((migration) => migration.version === 9)?.statements ?? '';
+    const v10Statements =
+      migrations.find((migration) => migration.version === V10_MIGRATION_VERSION)?.statements ?? '';
     expect(v8Statements).toContain('remote_file_size');
     expect(v9Statements).not.toContain('remote_file_size');
+    expect(v10Statements).toContain('sort_order');
+    expect(v10Statements).toContain('min_number');
+    expect(v10Statements).toContain('volume_number');
 
     const columns = (db.prepare("PRAGMA table_info('books')").all() as Array<{ name: string }>).map(
       (column) => column.name,
@@ -1292,6 +1318,7 @@ describe('native metadata transactions against SQLite', () => {
     for (const column of [...V8_BOOK_COLUMNS, ...V9_BOOK_COLUMNS]) {
       expect(columns).toContain(column.name);
     }
+    for (const column of V10_BOOK_COLUMNS) expect(columns).toContain(column.name);
     expect(columns.filter((name) => name === 'remote_file_size')).toHaveLength(1);
 
     const indexes = db.prepare("PRAGMA index_list('books')").all() as Array<{
@@ -1463,7 +1490,7 @@ describe('idempotent v1-to-v13 SQLite schema upgrades and final column set', () 
 
   it('checks PRAGMA table_info before ALTER TABLE ADD COLUMN when columns already exist in v1..v13', async () => {
     db = createMultiEpubDatabaseAtVersion(1);
-    // Pre-add a subset of columns from v2, v4, v6, v7, v8, and v9 before running migrations.
+    // Pre-add a subset of columns from v2, v4, v6, v7, v8, v9, and v10 before running migrations.
     db.exec(`
       ALTER TABLE books ADD COLUMN pages INTEGER NOT NULL DEFAULT 0;
       ALTER TABLE books ADD COLUMN remote_available INTEGER NOT NULL DEFAULT 1;
@@ -1472,6 +1499,8 @@ describe('idempotent v1-to-v13 SQLite schema upgrades and final column set', () 
       ALTER TABLE books ADD COLUMN remote_file_size INTEGER;
       ALTER TABLE books ADD COLUMN file_id INTEGER;
       ALTER TABLE books ADD COLUMN sync_progress INTEGER NOT NULL DEFAULT 1;
+      ALTER TABLE books ADD COLUMN sort_order REAL;
+      ALTER TABLE books ADD COLUMN min_number REAL;
     `);
 
     const adapter = createMigrationAdapter(db);
@@ -1967,6 +1996,46 @@ describe('idempotent v13 schema upgrades, data preservation, and rollback recove
     return target;
   }
 
+  it('upgrades populated v9 books idempotently and repairs the #328 file index', async () => {
+    db = createDatabaseAtVersion(9);
+    db.exec(`
+      ALTER TABLE books ADD COLUMN sort_order REAL;
+      ALTER TABLE books ADD COLUMN min_number REAL;
+      UPDATE books SET sort_order = 4.5, min_number = 4 WHERE id = 'primary:42:100';
+      DROP INDEX books_server_file_idx;
+    `);
+    const adapter = createSqliteTestAdapter(db);
+
+    await migrateDatabase(adapter);
+
+    expect(await adapter.getVersion()).toEqual({ version: V13_MIGRATION_VERSION });
+    expect(readTableColumnNames(db, 'books')).toEqual(EXPECTED_V13_BOOK_COLUMNS);
+    expect(
+      db
+        .prepare(
+          `SELECT sort_order, min_number, volume_number, pages_read, download_path
+           FROM books WHERE id = 'primary:42:100'`,
+        )
+        .get(),
+    ).toEqual({
+      sort_order: 4.5,
+      min_number: 4,
+      volume_number: null,
+      pages_read: 120,
+      download_path: 'books/dune-1.epub',
+    });
+    expect(listIndexNames(db, 'books')).toEqual(
+      expect.arrayContaining(['books_server_title_idx', 'books_server_file_idx']),
+    );
+
+    await migrateDatabase(adapter);
+    expect(await adapter.getVersion()).toEqual({ version: V13_MIGRATION_VERSION });
+    expect(readTableColumnNames(db, 'books')).toEqual(EXPECTED_V13_BOOK_COLUMNS);
+    expect(
+      listIndexNames(db, 'books').filter((name) => name === 'books_server_file_idx'),
+    ).toHaveLength(1);
+  });
+
   it.each([0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13])(
     'upgrades a database from v%i to v13, preserves populated rows, and produces the exact final schema',
     async (startVersion) => {
@@ -2228,6 +2297,35 @@ describe('idempotent v13 schema upgrades, data preservation, and rollback recove
       pages_read: 120,
       sync_progress: 1,
     });
+  });
+
+  it('rolls back a partial v10 upgrade on populated v9 storage and retries cleanly', async () => {
+    db = createDatabaseAtVersion(9);
+    const adapter = createSqliteTestAdapter(db);
+    const savedBook = readBook(db, 'primary:42:100');
+    expect(savedBook).toBeDefined();
+    const failingAdapter: Parameters<typeof migrateDatabase>[0] = {
+      ...adapter,
+      async execute(statements, transaction) {
+        return adapter.execute(
+          statements.replace(
+            'PRAGMA user_version = 10;',
+            'ALTER TABLE missing_v10_table ADD COLUMN impossible INTEGER;\nPRAGMA user_version = 10;',
+          ),
+          transaction,
+        );
+      },
+    };
+
+    await expect(migrateDatabase(failingAdapter)).rejects.toThrow(/missing_v10_table/i);
+    expect(await adapter.getVersion()).toEqual({ version: 9 });
+    expect(readTableColumnNames(db, 'books')).not.toContain('sort_order');
+    expect(readBook(db, 'primary:42:100')).toEqual(savedBook);
+
+    await migrateDatabase(adapter);
+    expect(await adapter.getVersion()).toEqual({ version: V13_MIGRATION_VERSION });
+    expect(readTableColumnNames(db, 'books')).toEqual(EXPECTED_V13_BOOK_COLUMNS);
+    expect(readBook(db, 'primary:42:100')).toMatchObject(savedBook!);
   });
 
   it.each([

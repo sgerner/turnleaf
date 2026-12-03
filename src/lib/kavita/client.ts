@@ -56,12 +56,18 @@ const SERIES_PAGE_SIZE = 500;
 const SERIES_PAGE_CONCURRENCY = 4;
 const MAX_SERIES_RESULTS = 100_000;
 const MAX_SERIES_PAGES = MAX_SERIES_RESULTS / SERIES_PAGE_SIZE + 1;
-const SERIES_QUERY_BODY = JSON.stringify({
-  statements: [{ field: 21, comparison: 5, value: '3' }],
-  combination: 0,
-  sortOptions: { sortField: 1, isAscending: true },
-  limitTo: 0,
-});
+function buildSeriesQueryBody(bookLibraryIds: readonly number[]): string {
+  return JSON.stringify({
+    statements: [
+      { field: 19, comparison: 5, value: bookLibraryIds.join(',') },
+      { field: 21, comparison: 5, value: '3' },
+      { field: 34, comparison: 0, value: 'false' },
+    ],
+    combination: 1,
+    sortOptions: { sortField: 1, isAscending: true },
+    limitTo: 0,
+  });
+}
 
 interface KavitaResponse<T> {
   data: T;
@@ -185,7 +191,23 @@ export class KavitaClient {
   }
 
   async getBookSeries(signal?: AbortSignal): Promise<KavitaSeries[]> {
-    if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
+    if (signal?.aborted) throw abortError();
+    const libraryOptions = signal ? { signal } : {};
+    const librariesPayload = await this.request<unknown>('/api/Library/libraries', libraryOptions);
+    const libraries = normalizePayload('/api/Library/libraries', () =>
+      normalizeLibraries(librariesPayload),
+    );
+    const bookLibraryIds = libraries
+      .filter(
+        (library) =>
+          library.type === BOOK_LIBRARY_TYPE || library.type === LIGHT_NOVEL_LIBRARY_TYPE,
+      )
+      .map((library) => library.id);
+    if (bookLibraryIds.length === 0) return [];
+    if (signal?.aborted) throw abortError();
+    const allowedLibraryIds = new Set(bookLibraryIds);
+    const queryBody = buildSeriesQueryBody(bookLibraryIds);
+
     const series: KavitaSeries[] = [];
     const seenSeriesIds = new Set<number>();
 
@@ -204,7 +226,7 @@ export class KavitaClient {
       }
     };
 
-    const firstPage = await this.fetchSeriesPage(1, signal);
+    const firstPage = await this.fetchSeriesPage(1, queryBody, allowedLibraryIds, signal);
     appendPage(firstPage.page);
     if (
       firstPage.totalPages !== null
@@ -246,6 +268,8 @@ export class KavitaClient {
               try {
                 pages[pageNumber - 1] = await this.fetchSeriesPage(
                   pageNumber,
+                  queryBody,
+                  allowedLibraryIds,
                   batchController.signal,
                 );
               } catch (error) {
@@ -260,13 +284,13 @@ export class KavitaClient {
           }),
         );
       } catch (error) {
-        if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
+        if (signal?.aborted) throw abortError();
         throw error;
       } finally {
         signal?.removeEventListener('abort', onCallerAbort);
       }
 
-      if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
+      if (signal?.aborted) throw abortError();
       if (failed) throw firstError;
 
       let maxTotalPages = initialTotalPages;
@@ -292,7 +316,12 @@ export class KavitaClient {
     }
 
     for (let pageNumber = nextSequentialPage; pageNumber <= MAX_SERIES_PAGES; pageNumber += 1) {
-      const trailingPage = await this.fetchSeriesPage(pageNumber, signal);
+      const trailingPage = await this.fetchSeriesPage(
+        pageNumber,
+        queryBody,
+        allowedLibraryIds,
+        signal,
+      );
       appendPage(trailingPage.page);
       if (trailingPage.totalPages !== null) {
         advertisedTotalPages = trailingPage.totalPages;
@@ -315,20 +344,24 @@ export class KavitaClient {
 
   private async fetchSeriesPage(
     pageNumber: number,
+    queryBody: string,
+    allowedLibraryIds: ReadonlySet<number>,
     signal?: AbortSignal,
   ): Promise<SeriesPageResult> {
     // /api/Series/v2 uses POST for its filter payload, not a server mutation.
     const options: ClientRequestInit = {
       method: 'POST',
       settleOnAbort: true,
-      body: SERIES_QUERY_BODY,
+      body: queryBody,
     };
     if (signal) options.signal = signal;
     const { data: payload, getHeader } = await this.requestWithHeaders<unknown>(
       `/api/Series/v2?PageNumber=${pageNumber}&PageSize=${SERIES_PAGE_SIZE}`,
       options,
     );
-    const page = normalizePayload('/api/Series/v2', () => normalizeSeriesPage(payload));
+    const page = normalizePayload('/api/Series/v2', () =>
+      normalizeSeriesPage(payload, allowedLibraryIds),
+    );
     const rawPageLength = (payload as unknown[]).length;
     if (rawPageLength > SERIES_PAGE_SIZE) {
       throw new KavitaError('kavita.error.oversizedSeriesPage', 'invalid-response');
@@ -486,13 +519,13 @@ export class KavitaClient {
    * allowing an already-dispatched final write hop to settle without mid-write
    * cancellation.
    */
-  saveProgress(progress: KavitaProgress, signal?: AbortSignal): Promise<void> {
+  async saveProgress(progress: KavitaProgress, signal?: AbortSignal): Promise<void> {
     const options: RequestInit = {
       method: 'POST',
       body: JSON.stringify(progress),
     };
     if (signal) options.signal = signal;
-    return this.request('/api/Reader/progress', options);
+    await this.request('/api/Reader/progress', options);
   }
 
   private async request<T>(path: string, init: ClientRequestInit = {}): Promise<T> {
@@ -540,11 +573,11 @@ export class KavitaClient {
           if (response.status === 204 || getHeader('content-length') === '0') {
             return { data: undefined as T, getHeader };
           }
-          const data = await this.parseJsonPayload<T>(
-            path,
-            () => response.json() as Promise<T>,
+          const data = await this.parseJsonPayload<T>(path, () => response.json() as Promise<T>, {
             recordErrors,
-          );
+            callerSignal: canSettleInFlight ? callerSignal : undefined,
+            timeoutSignal,
+          });
           return { data, getHeader };
         } catch (error) {
           if (error instanceof KavitaError) throw error;
@@ -680,11 +713,10 @@ export class KavitaClient {
       const getHeader = (name: string): string | null => nativeHeader(headers, name);
       if (typeof response.data === 'string') {
         if (!response.data.trim()) return { data: undefined as T, getHeader };
-        const data = await this.parseJsonPayload<T>(
-          path,
-          () => JSON.parse(response.data) as T,
+        const data = await this.parseJsonPayload<T>(path, () => JSON.parse(response.data) as T, {
           recordErrors,
-        );
+          callerSignal: canSettleInFlight ? init.signal : undefined,
+        });
         return { data, getHeader };
       }
       return { data: response.data as T, getHeader };
@@ -797,11 +829,20 @@ export class KavitaClient {
   private async parseJsonPayload<T>(
     endpoint: string,
     parse: () => T | Promise<T>,
-    recordErrors = true,
+    options: {
+      recordErrors?: boolean;
+      callerSignal?: AbortSignal | null | undefined;
+      timeoutSignal?: AbortSignal | undefined;
+    } = {},
   ): Promise<T> {
+    const { recordErrors = true, callerSignal, timeoutSignal } = options;
     try {
       return await parse();
-    } catch {
+    } catch (error) {
+      if (callerSignal?.aborted) {
+        throw error instanceof DOMException && error.name === 'AbortError' ? error : abortError();
+      }
+      if (timeoutSignal?.aborted) throw error;
       const safeEndpoint = sanitizeEndpointRoute(endpoint);
       if (safeEndpoint === '/api/Health' || !recordErrors) return undefined as T;
       recordDiagnostic({ category: 'validation', endpoint, detail: 'invalid-json' });

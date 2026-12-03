@@ -186,6 +186,7 @@ vi.mock('../downloads/native-download', async (importOriginal) => {
 });
 
 vi.mock('../sync/sync', () => ({
+  cancelProgressFlush: vi.fn(),
   flushProgress: flushProgressMock,
 }));
 
@@ -583,6 +584,9 @@ describe('Library card snippets', () => {
     expect(listActions1?.className).toContain('h-11');
     expect(listActions1?.className).toContain('w-11');
 
+    getBookByIdMock.mockResolvedValueOnce({
+      descriptionHtml: '<p>A <em>young wizard</em> travels the islands.</p>',
+    });
     // Clicking [data-book-actions] opens the Book actions modal and restores focus on close
     listActions1?.focus();
     flushSync(() => {
@@ -593,6 +597,10 @@ describe('Library card snippets', () => {
     );
     expect(dialog).not.toBeNull();
     expect(dialog?.querySelector('#book-actions-title')?.textContent).toBe('A Wizard of Earthsea');
+    await vi.waitFor(() =>
+      expect(dialog?.textContent).toContain('A young wizard travels the islands.'),
+    );
+    expect(dialog?.querySelector('em')).toBeNull();
 
     const closeButton = dialog?.querySelector<HTMLButtonElement>(
       'button[aria-label="Close book actions"]',

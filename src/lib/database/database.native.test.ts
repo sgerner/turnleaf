@@ -674,6 +674,7 @@ it('records each migration and its user version in one transactional execute cal
     "PRAGMA table_info('books');",
     "PRAGMA table_info('sync_queue');",
     "PRAGMA table_info('reading_state');",
+    "PRAGMA index_list('books');",
   ]);
   expect(mocks.db.execute).toHaveBeenCalledTimes(14);
   expect(mocks.db.execute).toHaveBeenNthCalledWith(1, 'PRAGMA synchronous = NORMAL;', false);
@@ -797,6 +798,7 @@ it('configures WAL, synchronous mode, and busy timeout outside transactions befo
     ["PRAGMA table_info('books');"],
     ["PRAGMA table_info('sync_queue');"],
     ["PRAGMA table_info('reading_state');"],
+    ["PRAGMA index_list('books');"],
   ]);
   expect(mocks.db.execute).toHaveBeenNthCalledWith(1, 'PRAGMA synchronous = NORMAL;', false);
   expect(events.slice(0, 6)).toEqual([
@@ -1030,11 +1032,13 @@ it('checks PRAGMA table_info before ALTER TABLE ADD COLUMN and skips already-exi
   await migrateDatabase(mocks.db);
 
   expect(mocks.db.query).toHaveBeenCalledWith("PRAGMA table_info('books');");
+  expect(mocks.db.query).toHaveBeenCalledWith("PRAGMA index_list('books');");
   expect(mocks.db.query).toHaveBeenCalledWith("PRAGMA table_info('sync_queue');");
   expect(mocks.db.execute).toHaveBeenCalledTimes(6);
-  const [v8Call, v9Call, , , , v13Call] = mocks.db.execute.mock.calls;
+  const [v8Call, v9Call, v10Call, , , v13Call] = mocks.db.execute.mock.calls;
   const [v8Statement = '', v8Tx] = v8Call ?? [];
   const [v9Statement = '', v9Tx] = v9Call ?? [];
+  const [v10Statement = '', v10Tx] = v10Call ?? [];
   const [v13Statement = '', v13Tx] = v13Call ?? [];
 
   expect(v8Tx).toBe(true);
@@ -1059,6 +1063,12 @@ it('checks PRAGMA table_info before ALTER TABLE ADD COLUMN and skips already-exi
     'CREATE INDEX IF NOT EXISTS books_server_file_idx ON books(server_id, file_id);',
   );
   expect(v9Statement.trim().split('\n').at(-1)).toBe('PRAGMA user_version = 9;');
+
+  expect(v10Tx).toBe(true);
+  expect(v10Statement).toContain('ALTER TABLE books ADD COLUMN sort_order REAL;');
+  expect(v10Statement).toContain('ALTER TABLE books ADD COLUMN min_number REAL;');
+  expect(v10Statement).toContain('ALTER TABLE books ADD COLUMN volume_number REAL;');
+  expect(v10Statement.trim().split('\n').at(-1)).toBe('PRAGMA user_version = 10;');
 
   expect(v13Tx).toBe(true);
   expect(v13Statement).toContain('ALTER TABLE sync_queue ADD COLUMN last_error_key TEXT;');
@@ -1161,6 +1171,7 @@ it('gates concurrent openDatabase, reads, and writes until resetLocalDatabase fi
     'getVersion',
     "query:PRAGMA table_info('books');",
     'migrate',
+    "query:PRAGMA index_list('books');",
     'migrate',
     'migrate',
     'migrate',
@@ -1273,10 +1284,11 @@ it('cleans up partially opened connections and avoids returning deleted handles 
   expect(setupEvents.slice(-3)).toEqual(['close', 'closeConnection', 'deleteDatabase:start']);
   setupDelete.release();
   await Promise.all([setupReset, gatedAfterSetupOpen]);
-  expect(setupEvents.slice(-8)).toEqual([
+  expect(setupEvents.slice(-9)).toEqual([
     'query:PRAGMA busy_timeout = 5000;',
     "query:PRAGMA table_info('books');",
     'migrate:ok',
+    "query:PRAGMA index_list('books');",
     'migrate:ok',
     'migrate:ok',
     'migrate:ok',
@@ -1333,10 +1345,11 @@ it('cleans up partially opened connections and avoids returning deleted handles 
   expect(migrateEvents.slice(-3)).toEqual(['close', 'closeConnection', 'deleteDatabase:start']);
   migrateDelete.release();
   await Promise.all([concurrentReset, gatedOpen]);
-  expect(migrateEvents.slice(-8)).toEqual([
+  expect(migrateEvents.slice(-9)).toEqual([
     'query:PRAGMA busy_timeout = 5000;',
     "query:PRAGMA table_info('books');",
     'migrate:ok',
+    "query:PRAGMA index_list('books');",
     'migrate:ok',
     'migrate:ok',
     'migrate:ok',
@@ -2362,6 +2375,7 @@ it('checks PRAGMA table_info before ALTER TABLE ADD COLUMN and skips pre-existin
     'PRAGMA journal_mode = WAL;',
     'PRAGMA busy_timeout = 5000;',
     "PRAGMA table_info('books');",
+    "PRAGMA index_list('books');",
     "PRAGMA table_info('sync_queue');",
   ]);
   expect(mocks.db.execute).toHaveBeenCalledTimes(7);
@@ -2378,6 +2392,11 @@ it('checks PRAGMA table_info before ALTER TABLE ADD COLUMN and skips pre-existin
   expect(mocks.db.execute).toHaveBeenNthCalledWith(
     3,
     `${migrations[8]!.statements.trim()}\nPRAGMA user_version = 9;`,
+    true,
+  );
+  expect(mocks.db.execute).toHaveBeenNthCalledWith(
+    4,
+    expect.stringContaining('ALTER TABLE books ADD COLUMN sort_order REAL;'),
     true,
   );
   expect(mocks.db.execute).toHaveBeenNthCalledWith(
@@ -2416,6 +2435,9 @@ it('skips all ALTER TABLE ADD COLUMN statements and advances user_version when a
       ],
     })
     .mockResolvedValueOnce({
+      values: [{ name: 'books_server_file_idx' }],
+    })
+    .mockResolvedValueOnce({
       values: [
         { cid: 0, name: 'book_id', type: 'TEXT' },
         { cid: 8, name: 'last_error_key', type: 'TEXT' },
@@ -2430,6 +2452,7 @@ it('skips all ALTER TABLE ADD COLUMN statements and advances user_version when a
     'PRAGMA journal_mode = WAL;',
     'PRAGMA busy_timeout = 5000;',
     "PRAGMA table_info('books');",
+    "PRAGMA index_list('books');",
     "PRAGMA table_info('sync_queue');",
   ]);
   expect(mocks.db.execute).toHaveBeenCalledTimes(7);
