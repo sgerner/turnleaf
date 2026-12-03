@@ -1316,6 +1316,13 @@ describe('Library local EPUB reconciliation and server deletion gating', () => {
         recordedOfflineUrls.push(url);
       }
       const parsed = new URL(url);
+      if (parsed.pathname === '/api/Library/libraries') {
+        return {
+          status: 200,
+          headers: {},
+          data: [{ id: book.libraryId, name: 'Books', type: 2 }],
+        };
+      }
       if (parsed.pathname === '/api/Series/v2') {
         return {
           status: 200,

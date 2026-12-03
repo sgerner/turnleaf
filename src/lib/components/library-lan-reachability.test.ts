@@ -1356,17 +1356,12 @@ describe('LAN transport and Kavita reachability component journeys', () => {
     );
     fixture.requests.length = 0;
 
-    let statusCallCount = 0;
-    vi.mocked(Network.getStatus).mockImplementation(async () => {
-      statusCallCount += 1;
-      if (statusCallCount === 1) {
-        return { connected: false, connectionType: 'wifi' };
-      }
-      harness.networkStatus = { connected: false, connectionType: 'none' };
-      return { connected: false, connectionType: 'none' };
-    });
-
+    vi.mocked(Network.getStatus).mockClear();
     container!.querySelector<HTMLButtonElement>('button[aria-label="Refresh library"]')!.click();
+    expect(Network.getStatus).not.toHaveBeenCalled();
+    queueMicrotask(() => {
+      harness.emitNetworkChange({ connected: false, connectionType: 'none' });
+    });
     await waitForCondition(
       () => Boolean(container!.textContent?.includes('No network connection')),
       2_000,
@@ -1377,7 +1372,6 @@ describe('LAN transport and Kavita reachability component journeys', () => {
     expect(
       container!.querySelector<HTMLButtonElement>('button[aria-label="Refresh library"]')!.disabled,
     ).toBe(true);
-    vi.mocked(Network.getStatus).mockImplementation(async () => ({ ...harness.networkStatus }));
   });
 
   it('claims download ownership synchronously after deferred status probes across concurrent opens and cleanup interleavings', async () => {
