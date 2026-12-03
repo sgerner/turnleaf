@@ -265,24 +265,14 @@ vi.mock('@capacitor/core', async (importOriginal) => {
 
 vi.mock('@capacitor-community/sqlite', () => ({
   CapacitorSQLite: {
-    checkConnectionsConsistency: () => harness.sqlite.checkConnectionsConsistency(),
-    createConnection: () => harness.sqlite.createConnection(),
-    closeConnection: () => harness.sqlite.closeConnection(),
-    isDBOpen: () => harness.dbConnection.isDBOpen(),
-    open: () => harness.dbConnection.open(),
-    close: () => harness.dbConnection.close(),
     deleteDatabase: vi.fn(async () => {
       await harness.dbConnection.close();
     }),
-    getVersion: () => harness.dbConnection.getVersion(),
-    execute: (options: { statements: string; transaction?: boolean }) =>
-      harness.dbConnection.execute(options.statements, options.transaction),
-    run: (options: { statement: string; values?: unknown[] }) =>
-      harness.dbConnection.run(options.statement, options.values),
-    query: (options: { statement: string; values?: unknown[] }) =>
-      harness.dbConnection.query(options.statement, options.values),
-    executeSet: (options: { set: capSQLiteSet[]; transaction?: boolean }) =>
-      harness.dbConnection.executeSet(options.set, options.transaction),
+  },
+  SQLiteConnection: class {
+    constructor() {
+      return harness.sqlite;
+    }
   },
 }));
 
@@ -396,6 +386,15 @@ vi.mock('@capacitor/filesystem', () => ({
         return { data: btoa(binary) };
       },
     ),
+    writeFile: vi.fn(async ({ path, data }: { path: string; data: string }) => {
+      const binary = atob(data);
+      const bytes = new Uint8Array(binary.length);
+      for (let index = 0; index < binary.length; index += 1) {
+        bytes[index] = binary.charCodeAt(index);
+      }
+      harness.files.set(path, bytes);
+      return { uri: `file://${path}` };
+    }),
     readdir: vi.fn(async ({ path }: { path: string }) => {
       if (harness.readdirError) throw harness.readdirError;
       const prefix = `${path}/`;
@@ -647,15 +646,11 @@ function findButton(root: ParentNode, text: string): HTMLButtonElement | null {
   );
 }
 
-async function openSettings(target: HTMLElement): Promise<void> {
+function openSettings(target: HTMLElement): void {
   const settingsBtn = target.querySelector<HTMLButtonElement>('button[aria-label="Open settings"]');
   expect(settingsBtn).not.toBeNull();
   settingsBtn?.click();
   flushSync();
-  await vi.waitFor(() => {
-    flushSync();
-    expect(target.querySelector('button[aria-label="Close settings"]')).not.toBeNull();
-  });
 }
 
 function closeSettingsDialog(target: HTMLElement): void {
@@ -918,6 +913,38 @@ describe('Library local EPUB reconciliation and server deletion gating', () => {
     });
   });
 
+  it('offers retry when an offline file disappears without starting a remote transfer', async () => {
+    const book = createCatalogBook(1, 'The Other Wind');
+    const path = `books/${book.id.replaceAll(':', '-')}.epub`;
+    await saveServer(server);
+    await reconcileBooks(server.id, [book]);
+    await markDownloaded(book.id, path, validEpubBytes.byteLength);
+    harness.files.set(path, validEpubBytes);
+    installCatalogHttp([book]);
+
+    const { target } = await mountLibrary();
+    await vi.waitFor(() => expect(target.querySelector('[data-book-open]')).not.toBeNull());
+    harness.files.delete(path);
+    harness.setNetworkStatusSilent(false);
+    for (const listener of harness.networkListeners) {
+      listener({ connected: false, connectionType: 'none' });
+    }
+    await vi.waitFor(() => expect(target.textContent).toContain('No network connection'));
+    target.querySelector<HTMLButtonElement>('[data-book-open]')!.click();
+
+    await vi.waitFor(() => {
+      const alert = target.querySelector('[data-banner="download-failure"]');
+      expect(alert?.textContent).toContain('Connect to Kavita to download it again.');
+      expect(alert?.querySelector<HTMLButtonElement>('button')?.disabled).toBe(true);
+    });
+    expect((await getBooks(server.id))[0]?.downloadPath).toBeNull();
+    expect(
+      vi
+        .mocked(AppPrivateTransfer.downloadFile)
+        .mock.calls.some(([request]) => request.path.includes('books/')),
+    ).toBe(false);
+  });
+
   it('cancels a card download before finalization and cleans up a late transfer', async () => {
     const book = createCatalogBook(1, 'The Other Wind');
     await saveServer(server);
@@ -969,7 +996,7 @@ describe('Library local EPUB reconciliation and server deletion gating', () => {
     const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(true);
     try {
       const { target } = await mountLibrary();
-      await openSettings(target);
+      openSettings(target);
 
       await vi.waitFor(() => {
         expect(target.textContent).toContain('Downloaded storage');
@@ -1007,14 +1034,13 @@ describe('Library local EPUB reconciliation and server deletion gating', () => {
       findButton(target, 'Remove downloads')?.click();
       flushSync();
       await vi.waitFor(() => {
-        expect(Filesystem.rmdir).toHaveBeenCalledWith({
-          path: 'books',
+        expect(Filesystem.deleteFile).toHaveBeenCalledWith({
+          path: 'books/orphan-server-99-990.epub',
           directory: 'DATA',
-          recursive: true,
         });
       });
       // Reopen settings to confirm Downloaded storage reset to 0.0 MB and button is disabled.
-      await openSettings(target);
+      openSettings(target);
       expect(target.textContent).toContain('0.0 MB');
       expect(harness.files.size).toBe(0);
       expect(findButton(target, 'Remove all downloaded books')?.disabled).toBe(true);
@@ -1057,7 +1083,7 @@ describe('Library local EPUB reconciliation and server deletion gating', () => {
 
     const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(true);
     try {
-      await openSettings(target);
+      openSettings(target);
       const removeAllBtn = findButton(target, 'Remove all downloaded books');
       expect(removeAllBtn?.disabled).toBe(false);
 
@@ -1073,11 +1099,9 @@ describe('Library local EPUB reconciliation and server deletion gating', () => {
       releaseMarkDownloaded.resolve();
 
       await vi.waitFor(() => {
-        expect(Filesystem.rmdir).toHaveBeenCalledWith({
-          path: 'books',
-          directory: 'DATA',
-          recursive: true,
-        });
+        expect(Filesystem.deleteFile).toHaveBeenCalledWith(
+          expect.objectContaining({ path: adoptedPath }),
+        );
         expect(target.querySelector('button[aria-label="Close settings"]')).toBeNull();
       });
 
@@ -1102,7 +1126,7 @@ describe('Library local EPUB reconciliation and server deletion gating', () => {
         target.querySelector('button[aria-label*="downloaded for offline reading"]'),
       ).toBeNull();
 
-      await openSettings(target);
+      openSettings(target);
       expect(target.textContent).toContain('0.0 MB');
       expect(findButton(target, 'Remove all downloaded books')?.disabled).toBe(true);
     } finally {
@@ -1141,7 +1165,7 @@ describe('Library local EPUB reconciliation and server deletion gating', () => {
     const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(true);
     try {
       harness.deleteFileError = new Error('Storage locked');
-      await openSettings(target);
+      openSettings(target);
       findButton(target, 'Remove all downloaded books')?.click();
       flushSync();
       findButton(target, 'Remove downloads')?.click();
@@ -1168,14 +1192,16 @@ describe('Library local EPUB reconciliation and server deletion gating', () => {
       // Retry after storage lock clears: removes both the file and the SQLite downloadPath row.
       harness.markDownloadedHook = null;
       harness.deleteFileError = null;
-      await openSettings(target);
+      openSettings(target);
       findButton(target, 'Remove all downloaded books')?.click();
       flushSync();
       findButton(target, 'Remove downloads')?.click();
       flushSync();
 
       await vi.waitFor(() => {
-        expect(Filesystem.rmdir).toHaveBeenCalledOnce();
+        expect(Filesystem.deleteFile).toHaveBeenCalledWith(
+          expect.objectContaining({ path: adoptedPath }),
+        );
         expect(target.querySelector('button[aria-label="Close settings"]')).toBeNull();
       });
       expect([...harness.files.keys()].filter((key) => key.startsWith('books/'))).toEqual([]);
@@ -1192,6 +1218,48 @@ describe('Library local EPUB reconciliation and server deletion gating', () => {
       ]);
     } finally {
       confirmSpy.mockRestore();
+    }
+  });
+
+  it('clears only successfully removed rows when one EPUB deletion fails', async () => {
+    const retained = createCatalogBook(1, 'Locked book');
+    const removed = createCatalogBook(2, 'Removable book');
+    const retainedPath = `books/${retained.id.replaceAll(':', '-')}.epub`;
+    const removedPath = `books/${removed.id.replaceAll(':', '-')}.epub`;
+    await saveServer(server);
+    await reconcileBooks(server.id, [retained, removed]);
+    await markDownloaded(retained.id, retainedPath, validEpubBytes.byteLength);
+    await markDownloaded(removed.id, removedPath, validEpubBytes.byteLength);
+    harness.files.set(retainedPath, validEpubBytes);
+    harness.files.set(removedPath, validEpubBytes);
+    installCatalogHttp([retained, removed]);
+
+    const { target } = await mountLibrary();
+    openSettings(target);
+    await vi.waitFor(() =>
+      expect(findButton(target, 'Remove all downloaded books')?.disabled).toBe(false),
+    );
+    const deleteFile = vi.mocked(Filesystem.deleteFile);
+    const originalDelete = deleteFile.getMockImplementation()!;
+    deleteFile.mockImplementation(async (options) => {
+      if (options.path === retainedPath) throw new Error('Storage locked');
+      return originalDelete(options);
+    });
+    try {
+      findButton(target, 'Remove all downloaded books')?.click();
+      flushSync();
+      findButton(target, 'Remove downloads')?.click();
+      await vi.waitFor(async () => {
+        const byId = new Map((await getBooks(server.id)).map((book) => [book.id, book]));
+        expect(byId.get(removed.id)?.downloadPath).toBeNull();
+      });
+      expect(harness.files.has(removedPath)).toBe(false);
+      expect(harness.files.has(retainedPath)).toBe(true);
+      expect(
+        (await getBooks(server.id)).find((book) => book.id === retained.id)?.downloadPath,
+      ).toBe(retainedPath);
+    } finally {
+      deleteFile.mockImplementation(originalDelete);
     }
   });
 
@@ -1226,7 +1294,7 @@ describe('Library local EPUB reconciliation and server deletion gating', () => {
     });
 
     // Open Delete server confirmation dialog first and verify Delete now is enabled when idle.
-    await openSettings(target);
+    openSettings(target);
     findButton(target, 'Delete server')?.click();
     flushSync();
     expect(findButton(target, 'Delete now')?.disabled).toBe(false);
@@ -1238,7 +1306,7 @@ describe('Library local EPUB reconciliation and server deletion gating', () => {
 
     triggerOfflineDownload(target, bookTwo.id);
 
-    await openSettings(target);
+    openSettings(target);
     expect(findButton(target, 'Remove all downloaded books')?.disabled).toBe(true);
     expect(findButton(target, 'Delete server')?.disabled).toBe(true);
 
@@ -1249,10 +1317,10 @@ describe('Library local EPUB reconciliation and server deletion gating', () => {
       expect(findButton(target, 'Remove all downloaded books')?.disabled).toBe(false);
     });
 
-    const rmdirGate = deferred<void>();
-    vi.mocked(Filesystem.rmdir).mockImplementationOnce(async () => {
-      await rmdirGate.promise;
-      harness.files.clear();
+    const deleteGate = deferred<void>();
+    vi.mocked(Filesystem.deleteFile).mockImplementationOnce(async ({ path }) => {
+      await deleteGate.promise;
+      harness.files.delete(path);
     });
 
     const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(true);
@@ -1264,17 +1332,17 @@ describe('Library local EPUB reconciliation and server deletion gating', () => {
       flushSync();
 
       await vi.waitFor(() => {
-        expect(Filesystem.rmdir).toHaveBeenCalledOnce();
+        expect(Filesystem.deleteFile).toHaveBeenCalled();
       });
       expect(findButton(target, 'Remove all downloaded books')?.disabled).toBe(true);
       expect(findButton(target, 'Delete server')?.disabled).toBe(true);
       expect(findButton(target, 'Remove downloads')?.disabled).toBe(true);
 
-      rmdirGate.resolve();
+      deleteGate.resolve();
       await vi.waitFor(() => {
         expect(target.querySelector('button[aria-label="Close settings"]')).toBeNull();
       });
-      await openSettings(target);
+      openSettings(target);
       expect(target.textContent).toContain('0.0 MB');
       expect(findButton(target, 'Delete server')?.disabled).toBe(false);
       findButton(target, 'Delete server')?.click();
@@ -1304,7 +1372,7 @@ describe('Library local EPUB reconciliation and server deletion gating', () => {
     await vi.waitFor(() => {
       expect(target.querySelector('button[aria-label="Open settings"]')).not.toBeNull();
     });
-    await openSettings(target);
+    openSettings(target);
 
     // 1. Fail per-book file deletion (remove(book) fails).
     harness.deleteFileError = new Error('Storage locked');
@@ -1544,7 +1612,7 @@ describe('Library local EPUB reconciliation and server deletion gating', () => {
       return originalDeleteImpl(arg);
     });
 
-    await openSettings(target);
+    openSettings(target);
     const keyInput = target.querySelector<HTMLInputElement>('#replacement-api-key')!;
     keyInput.value = 'bob-api-key';
     keyInput.dispatchEvent(new Event('input', { bubbles: true }));

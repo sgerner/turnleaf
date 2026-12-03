@@ -17,8 +17,6 @@ export const ja: PartialMessages = {
   // App shell, startup & release banner
   'app.openingAriaLabel': 'Turnleaf を開いています',
   'app.openingLibrary': 'ライブラリを開いています…',
-  'app.openingSetupAriaLabel': 'セットアップを開いています',
-  'app.openingSetup': 'セットアップを開いています…',
   'app.startupErrorTitle': 'Turnleaf を開けません',
   'app.updateAvailable': 'アップデートがあります',
   'app.updateFoundAtStartup': '起動時に新しい GitHub リリースが見つかりました。',
@@ -36,8 +34,6 @@ export const ja: PartialMessages = {
     'ローカルデータを開けませんでした。まず再試行してください。リセットは最終手段であり、保存された読書進捗と設定が消去されます。',
   'app.error.databaseResetFailed':
     'ローカルデータをリセットできませんでした。ダウンロード済みの EPUB ファイルは残っています。再試行するか、アプリを再インストールしてください。',
-  'app.error.onboardingLoadFailed':
-    'サーバーのセットアップ画面を読み込めませんでした。再試行するか、アプリを再読み込みしてください。',
 
   // Onboarding & reconnect
   'onboarding.defaultLibraryName': '書籍',
@@ -290,6 +286,8 @@ export const ja: PartialMessages = {
     'ダウンロード済みの書籍を読み取れませんでした。ファイルは保持されています。もう一度開いてみてください。',
   'library.msg.openProgressFailed':
     '保存された読書位置を読み込めませんでした。もう一度書籍を開いてみてください。',
+  'library.msg.downloadedFileMissingOffline':
+    'ダウンロード済みファイルが見つかりません。再ダウンロードするには Kavita に接続してください。',
   'library.msg.downloadedFileMissing':
     'ダウンロード済みファイルが見つかりません。再ダウンロードしてください。',
   'library.msg.savedPositionChangedReopen':
@@ -343,6 +341,7 @@ export const ja: PartialMessages = {
   'bookActions.downloadAndOpen': 'ダウンロードして開く',
   'bookActions.updateDownload': 'ダウンロードを更新',
   'bookActions.downloadForOffline': 'オフライン用にダウンロード',
+  'bookActions.savedOnThisDevice': 'この端末に保存済み',
   'bookActions.syncFurthestRead': '最も進んだ位置に同期',
   'bookActions.markAsRead': '既読にする',
   'bookActions.removeDownload': 'ダウンロードを削除',
@@ -397,9 +396,6 @@ export const ja: PartialMessages = {
 
   // Settings modal
   'settings.title': '設定',
-  'settings.opening': '設定を開いています…',
-  'settings.loadError':
-    '設定を読み込めませんでした。再試行するか、アプリを再読み込みしてください。',
   'settings.closeAriaLabel': '設定を閉じる',
   'settings.appearanceTitle': 'アプリの外観',
   'settings.appearanceDescription':
@@ -502,6 +498,7 @@ export const ja: PartialMessages = {
   'reader.toolbar.textAriaLabel': '文字と読書外観',
   'reader.toolbar.textTitle': '読書外観',
   'reader.toolbar.text': '文字',
+  'reader.toolbar.marksActiveAriaLabel': 'しおり（このページにしおりあり）、しおりと履歴',
   'reader.toolbar.marksAriaLabel': 'しおりと履歴',
   'reader.toolbar.marksTitle': 'しおりと履歴を開く',
   'reader.toolbar.marks': 'しおり',

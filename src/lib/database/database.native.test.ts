@@ -2,9 +2,10 @@ import { beforeEach, expect, it, vi } from 'vitest';
 import type { capSQLiteChanges, capSQLiteSet } from '@capacitor-community/sqlite';
 import capacitorConfig from '../../../capacitor.config';
 import { createTestBook, testServer } from './fixtures/test-records';
+import { migrations } from './schema';
 
 const mocks = vi.hoisted(() => {
-  let databaseVersion = 8;
+  let databaseVersion = 9;
   let nativePlatform = true;
   let platform: 'android' | 'ios' | 'web' = 'android';
   function defaultPragmaRows(statement: string): Record<string, unknown>[] {
@@ -16,16 +17,12 @@ const mocks = vi.hoisted(() => {
     if (statement === 'PRAGMA journal_mode = DELETE;') return [{ journal_mode: 'delete' }];
     return [];
   }
-  const deleteDatabase = vi.fn<(_options?: unknown) => Promise<void>>(async () => undefined);
-  const isDatabase = vi.fn<(_options?: unknown) => Promise<{ result: boolean }>>(async () => ({
-    result: false,
-  }));
+  const deleteDatabase = vi.fn(async () => undefined);
+  const isDatabase = vi.fn(async () => ({ result: false }));
   const deleteFile = vi.fn<(options: { path: string; directory?: string }) => Promise<void>>(
     async () => undefined,
   );
-  const executeSet = vi.fn<
-    (tasks: capSQLiteSet[], transaction?: boolean) => Promise<capSQLiteChanges>
-  >(async () => ({
+  const executeSet = vi.fn<(tasks: capSQLiteSet[]) => Promise<capSQLiteChanges>>(async () => ({
     changes: { changes: 0 },
   }));
   const db = {
@@ -41,48 +38,16 @@ const mocks = vi.hoisted(() => {
     query: vi.fn<
       (statement: string, values?: unknown[]) => Promise<{ values: Record<string, unknown>[] }>
     >(async (statement: string) => ({ values: defaultPragmaRows(statement) })),
-    run: vi.fn<(statement: string, values?: unknown[]) => Promise<capSQLiteChanges>>(async () => ({
-      changes: { changes: 1 },
-    })),
+    run: vi.fn<
+      (statement: string, values?: unknown[]) => Promise<{ changes: { changes: number } }>
+    >(async () => ({ changes: { changes: 1 } })),
   };
-  let activeDb = db;
   const sqlite = {
-    checkConnectionsConsistency: vi.fn<(_options?: unknown) => Promise<{ result: boolean }>>(
-      async () => ({ result: true }),
-    ),
-    closeConnection: vi.fn<(_options?: unknown) => Promise<void>>(async () => undefined),
-    createConnection: vi.fn<(_options?: unknown) => Promise<unknown>>(async () => db),
-  };
-  const plugin = {
-    checkConnectionsConsistency: vi.fn(async (options: unknown) =>
-      sqlite.checkConnectionsConsistency(options),
-    ),
-    close: vi.fn(async () => activeDb.close()),
-    closeConnection: vi.fn(async (options: unknown) => sqlite.closeConnection(options)),
-    createConnection: vi.fn(async (options: unknown) => {
-      const next = await sqlite.createConnection(options);
-      activeDb = next && typeof next === 'object' ? (next as typeof db) : db;
-    }),
-    deleteDatabase: vi.fn(async (options?: unknown) => deleteDatabase(options)),
-    execute: vi.fn(async (options: { statements: string; transaction?: boolean }) =>
-      activeDb.execute(options.statements, options.transaction),
-    ),
-    executeSet: vi.fn(async (options: { set: capSQLiteSet[]; transaction?: boolean }) =>
-      activeDb.executeSet(options.set, options.transaction),
-    ),
-    getUrl: vi.fn(async () => activeDb.getUrl()),
-    getVersion: vi.fn(async () => activeDb.getVersion()),
-    isDatabase: vi.fn(async (options?: unknown) => isDatabase(options)),
-    isDBOpen: vi.fn(async () => activeDb.isDBOpen()),
-    open: vi.fn(async () => activeDb.open()),
-    query: vi.fn(async (options: { statement: string; values?: unknown[] }) =>
-      options.values?.length
-        ? activeDb.query(options.statement, options.values)
-        : activeDb.query(options.statement),
-    ),
-    run: vi.fn(async (options: { statement: string; values?: unknown[] }) =>
-      activeDb.run(options.statement, options.values),
-    ),
+    checkConnectionsConsistency: vi.fn(async () => ({ result: true })),
+    closeConnection: vi.fn(async () => undefined),
+    createConnection: vi.fn(async () => db),
+    isConnection: vi.fn(async () => ({ result: false })),
+    retrieveConnection: vi.fn(async () => db),
   };
   return {
     db,
@@ -93,21 +58,16 @@ const mocks = vi.hoisted(() => {
     executeSet,
     getPlatform: () => platform,
     isNativePlatform: () => nativePlatform,
-    plugin,
     reset() {
-      databaseVersion = 8;
+      databaseVersion = 9;
       nativePlatform = true;
       platform = 'android';
-      activeDb = db;
       vi.clearAllMocks();
       deleteDatabase.mockImplementation(async () => undefined);
       isDatabase.mockImplementation(async () => ({ result: false }));
       deleteFile.mockImplementation(async () => undefined);
       executeSet.mockImplementation(async () => ({ changes: { changes: 0 } }));
       db.close.mockImplementation(async () => undefined);
-      db.getUrl.mockImplementation(async () => ({
-        url: 'file:///data/data/app/databases/turnleafSQLite.db',
-      }));
       db.execute.mockImplementation(async () => ({ changes: { changes: 0 } }));
       db.getVersion.mockImplementation(async () => ({ version: databaseVersion }));
       db.isDBOpen.mockImplementation(async () => ({ result: false }));
@@ -119,41 +79,8 @@ const mocks = vi.hoisted(() => {
       sqlite.checkConnectionsConsistency.mockImplementation(async () => ({ result: true }));
       sqlite.closeConnection.mockImplementation(async () => undefined);
       sqlite.createConnection.mockImplementation(async () => db);
-      plugin.checkConnectionsConsistency.mockImplementation(async (options: unknown) =>
-        sqlite.checkConnectionsConsistency(options),
-      );
-      plugin.close.mockImplementation(async () => activeDb.close());
-      plugin.closeConnection.mockImplementation(async (options: unknown) =>
-        sqlite.closeConnection(options),
-      );
-      plugin.createConnection.mockImplementation(async (options: unknown) => {
-        const next = await sqlite.createConnection(options);
-        activeDb = next && typeof next === 'object' ? (next as typeof db) : db;
-      });
-      plugin.deleteDatabase.mockImplementation(async (options?: unknown) =>
-        deleteDatabase(options),
-      );
-      plugin.execute.mockImplementation(
-        async (options: { statements: string; transaction?: boolean }) =>
-          activeDb.execute(options.statements, options.transaction),
-      );
-      plugin.executeSet.mockImplementation(
-        async (options: { set: capSQLiteSet[]; transaction?: boolean }) =>
-          activeDb.executeSet(options.set, options.transaction),
-      );
-      plugin.getUrl.mockImplementation(async () => activeDb.getUrl());
-      plugin.getVersion.mockImplementation(async () => activeDb.getVersion());
-      plugin.isDatabase.mockImplementation(async (options?: unknown) => isDatabase(options));
-      plugin.isDBOpen.mockImplementation(async () => activeDb.isDBOpen());
-      plugin.open.mockImplementation(async () => activeDb.open());
-      plugin.query.mockImplementation(async (options: { statement: string; values?: unknown[] }) =>
-        options.values?.length
-          ? activeDb.query(options.statement, options.values)
-          : activeDb.query(options.statement),
-      );
-      plugin.run.mockImplementation(async (options: { statement: string; values?: unknown[] }) =>
-        activeDb.run(options.statement, options.values),
-      );
+      sqlite.isConnection.mockImplementation(async () => ({ result: false }));
+      sqlite.retrieveConnection.mockImplementation(async () => db);
     },
     setDatabaseVersion(version: number) {
       databaseVersion = version;
@@ -188,7 +115,15 @@ vi.mock('@capacitor/filesystem', () => ({
 }));
 
 vi.mock('@capacitor-community/sqlite', () => ({
-  CapacitorSQLite: mocks.plugin,
+  CapacitorSQLite: {
+    deleteDatabase: mocks.deleteDatabase,
+    isDatabase: mocks.isDatabase,
+  },
+  SQLiteConnection: class {
+    constructor() {
+      return mocks.sqlite;
+    }
+  },
 }));
 
 const book = createTestBook();
@@ -491,6 +426,28 @@ async function openAndClearMocks(): Promise<void> {
   vi.clearAllMocks();
 }
 
+it('clears multiple native downloads in one SQLite statement set', async () => {
+  const { removeDownloads } = await import('./database');
+  await openAndClearMocks();
+
+  await removeDownloads(['primary:1:10', 'primary:1:11']);
+
+  expect(mocks.executeSet).toHaveBeenCalledOnce();
+  const [tasks] = mocks.executeSet.mock.calls[0] ?? [];
+  expect(tasks).toHaveLength(6);
+  expect(tasks?.map((task) => task.values?.[0])).toEqual([
+    'primary:1:10',
+    'primary:1:10',
+    'primary:1:10',
+    'primary:1:11',
+    'primary:1:11',
+    'primary:1:11',
+  ]);
+  expect(tasks?.[0]?.statement).toContain('UPDATE books SET');
+  expect(tasks?.[1]?.statement).toContain('DELETE FROM preferences');
+  expect(tasks?.[2]?.statement).toContain('DELETE FROM books');
+});
+
 it('purges server-scoped preferences atomically on native removeServer', async () => {
   const { removeServer } = await import('./database');
   await openAndClearMocks();
@@ -718,11 +675,11 @@ it('records each migration and its user version in one transactional execute cal
     "PRAGMA table_info('sync_queue');",
     "PRAGMA table_info('reading_state');",
   ]);
-  expect(mocks.db.execute).toHaveBeenCalledTimes(9);
+  expect(mocks.db.execute).toHaveBeenCalledTimes(10);
   expect(mocks.db.execute).toHaveBeenNthCalledWith(1, 'PRAGMA synchronous = NORMAL;', false);
   const migrationCalls = mocks.db.execute.mock.calls.slice(1);
-  expect(migrationCalls).toHaveLength(8);
-  expect(migrationCalls.map(([, transaction]) => transaction)).toEqual(Array(8).fill(true));
+  expect(migrationCalls).toHaveLength(9);
+  expect(migrationCalls.map(([, transaction]) => transaction)).toEqual(Array(9).fill(true));
   expect(migrationCalls.map(([sql]) => sql)).toEqual([
     expect.stringContaining('CREATE TABLE IF NOT EXISTS server_config'),
     expect.stringContaining('ALTER TABLE books ADD COLUMN pages'),
@@ -732,6 +689,7 @@ it('records each migration and its user version in one transactional execute cal
     expect.stringContaining('ALTER TABLE sync_queue ADD COLUMN revision'),
     expect.stringContaining('ALTER TABLE reading_state ADD COLUMN sync_revision'),
     expect.stringContaining('ALTER TABLE books ADD COLUMN remote_file_size'),
+    expect.stringContaining('ALTER TABLE books ADD COLUMN file_id'),
   ]);
   expect(migrationCalls.map(([sql]) => sql.trim().split('\n').at(-1))).toEqual([
     'PRAGMA user_version = 1;',
@@ -742,6 +700,36 @@ it('records each migration and its user version in one transactional execute cal
     'PRAGMA user_version = 6;',
     'PRAGMA user_version = 7;',
     'PRAGMA user_version = 8;',
+    'PRAGMA user_version = 9;',
+  ]);
+});
+
+it('saves secondary EPUB progress locally without inserting into sync_queue', async () => {
+  const { markBookCompleted, saveLocalProgress } = await import('./database');
+  await openAndClearMocks();
+  const siblingBook = {
+    ...book,
+    id: 'server:1:10:2115',
+    fileId: 2115,
+    chapterEpubIndex: 1,
+    multiFileChapter: true,
+    syncProgress: false,
+  };
+
+  await saveLocalProgress(siblingBook, readingState.cfi, readingState.xpath, 0.5, 1);
+  await markBookCompleted(siblingBook);
+
+  expect(mocks.executeSet).toHaveBeenCalledTimes(2);
+  const [progressTasks, completionTasks] = mocks.executeSet.mock.calls;
+  expect(progressTasks?.[0]?.map((task) => task.statement)).toEqual([
+    expect.stringContaining('pending_sync=0'),
+    'DELETE FROM sync_queue WHERE book_id=?',
+    expect.stringContaining('UPDATE books'),
+  ]);
+  expect(completionTasks?.[0]?.map((task) => task.statement)).toEqual([
+    expect.stringContaining('UPDATE books'),
+    expect.stringContaining('pending_sync=0'),
+    'DELETE FROM sync_queue WHERE book_id=?',
   ]);
 });
 
@@ -938,12 +926,137 @@ it('mirrors native SQLite theme and mode preferences to browser localStorage and
   }
 });
 
+it('reconciles native SQLite legacy null file_id bridge rows into file-scoped book IDs in one transaction', async () => {
+  const { getBooks, reconcileBooks } = await import('./database');
+  await openAndClearMocks();
+  mocks.db.query.mockResolvedValueOnce({
+    values: [{ id: 'server:1:10', chapter_id: 10, file_id: 'null' }],
+  });
+
+  await reconcileBooks('server', [
+    {
+      ...book,
+      id: 'server:1:10:2114',
+      fileId: 2114,
+      multiFileChapter: true,
+      syncProgress: true,
+    },
+    {
+      ...book,
+      id: 'server:1:10:2115',
+      fileId: 2115,
+      chapterEpubIndex: 1,
+      multiFileChapter: true,
+      syncProgress: false,
+    },
+  ]);
+
+  expect(mocks.executeSet).toHaveBeenCalledTimes(1);
+  const statements = mocks.executeSet.mock.calls[0]?.[0]?.map((task) => task.statement);
+  expect(statements).toEqual(
+    expect.arrayContaining([
+      expect.stringContaining('INSERT INTO books (id,'),
+      'UPDATE reading_state SET book_id = ? WHERE book_id = ?',
+      'UPDATE sync_queue SET book_id = ? WHERE book_id = ?',
+      expect.stringContaining('UPDATE OR REPLACE preferences'),
+    ]),
+  );
+
+  mocks.db.query.mockResolvedValueOnce({
+    values: [
+      {
+        id: 'server:1:10:2114',
+        server_id: 'server',
+        library_id: 1,
+        series_id: 1,
+        volume_id: 10,
+        chapter_id: 10,
+        file_id: 'null',
+        file_name: null,
+        title: 'Book',
+        author: null,
+        series: null,
+        format: 'epub',
+        pages: 100,
+        pages_read: 0,
+        created_at: '2026-01-01T00:00:00.000Z',
+        last_read_at: null,
+        download_path: null,
+        download_status: 'none',
+        file_size: 'null',
+        remote_file_size: '',
+        chapter_epub_index: 0,
+        multi_file_chapter: 1,
+        sync_progress: 1,
+        remote_available: 1,
+      },
+    ],
+  });
+  await expect(getBooks('server', { includeDescription: false })).resolves.toMatchObject([
+    {
+      id: 'server:1:10:2114',
+      fileId: null,
+      fileSize: null,
+      remoteFileSize: null,
+    },
+  ]);
+});
+
+it('checks PRAGMA table_info before ALTER TABLE ADD COLUMN and skips already-existing columns', async () => {
+  const { migrateDatabase } = await import('./database');
+  mocks.setDatabaseVersion(7);
+  const existingColumns = new Set([
+    'id',
+    'remote_file_size',
+    'downloaded_bytes',
+    'file_id',
+    'sync_progress',
+  ]);
+  mocks.db.query.mockImplementation(async (statement: string) => {
+    if (statement === "PRAGMA table_info('books');") {
+      return { values: [...existingColumns].map((name) => ({ name })) };
+    }
+    return { values: [] };
+  });
+
+  await migrateDatabase(mocks.db);
+
+  expect(mocks.db.query).toHaveBeenCalledWith("PRAGMA table_info('books');");
+  expect(mocks.db.execute).toHaveBeenCalledTimes(2);
+  const [v8Call, v9Call] = mocks.db.execute.mock.calls;
+  const [v8Statement = '', v8Tx] = v8Call ?? [];
+  const [v9Statement = '', v9Tx] = v9Call ?? [];
+
+  expect(v8Tx).toBe(true);
+  expect(v8Statement).not.toContain('remote_file_size');
+  expect(v8Statement).not.toContain('downloaded_bytes');
+  expect(v8Statement).toContain('ALTER TABLE books ADD COLUMN downloaded_pages INTEGER;');
+  expect(v8Statement).toContain('ALTER TABLE books ADD COLUMN chapter_key TEXT;');
+  expect(v8Statement.trim().split('\n').at(-1)).toBe('PRAGMA user_version = 8;');
+
+  expect(v9Tx).toBe(true);
+  expect(v9Statement).not.toContain('remote_file_size');
+  expect(v9Statement).not.toContain('ADD COLUMN file_id');
+  expect(v9Statement).not.toContain('ADD COLUMN sync_progress');
+  expect(v9Statement).toContain('ALTER TABLE books ADD COLUMN file_name TEXT;');
+  expect(v9Statement).toContain(
+    'ALTER TABLE books ADD COLUMN chapter_epub_index INTEGER NOT NULL DEFAULT 0;',
+  );
+  expect(v9Statement).toContain(
+    'ALTER TABLE books ADD COLUMN multi_file_chapter INTEGER NOT NULL DEFAULT 0;',
+  );
+  expect(v9Statement).toContain(
+    'CREATE INDEX IF NOT EXISTS books_server_file_idx ON books(server_id, file_id);',
+  );
+  expect(v9Statement.trim().split('\n').at(-1)).toBe('PRAGMA user_version = 9;');
+});
+
 it('gates concurrent openDatabase, reads, and writes until resetLocalDatabase finishes deleting', async () => {
   const { getPreferences, openDatabase, resetLocalDatabase, saveLocalProgress } =
     await import('./database');
   await openDatabase();
   mocks.reset();
-  mocks.setDatabaseVersion(7);
+  mocks.setDatabaseVersion(8);
 
   const events: string[] = [];
   const checkpoint = createGate();
@@ -971,7 +1084,7 @@ it('gates concurrent openDatabase, reads, and writes until resetLocalDatabase fi
   });
   mocks.db.getVersion.mockImplementation(async () => {
     events.push('getVersion');
-    return { version: 7 };
+    return { version: 8 };
   });
   mocks.executeSet.mockImplementation(async (tasks: capSQLiteSet[]) => {
     events.push('write');
@@ -1097,7 +1210,7 @@ it('cleans up partially opened connections and avoids returning deleted handles 
   // Case 2: Migration setup (PRAGMA table_info) or execution rejects while resetLocalDatabase() and openDatabase() wait.
   await resetLocalDatabase();
   mocks.reset();
-  mocks.setDatabaseVersion(7);
+  mocks.setDatabaseVersion(8);
 
   const setupEvents: string[] = [];
   const setupQuery = createGate();
@@ -1148,7 +1261,7 @@ it('cleans up partially opened connections and avoids returning deleted handles 
 
   await resetLocalDatabase();
   mocks.reset();
-  mocks.setDatabaseVersion(7);
+  mocks.setDatabaseVersion(8);
 
   const migrateEvents: string[] = [];
   const migration = createGate();
@@ -1213,7 +1326,7 @@ it('cleans up partially opened connections and avoids returning deleted handles 
     executeSet: vi.fn(async (tasks: capSQLiteSet[]) => ({ changes: { changes: tasks.length } })),
     getVersion: vi.fn(async () => {
       await onVersion?.();
-      return { version: 8 };
+      return { version: 9 };
     }),
     open: vi.fn(async () => undefined),
     query: vi.fn(async (statement: string) => ({ values: mocks.defaultPragmaRows(statement) })),
@@ -1239,8 +1352,7 @@ it('cleans up partially opened connections and avoids returning deleted handles 
   expect(secondDb.open).not.toHaveBeenCalled();
   handleDelete.release();
   const [, resolvedDb] = await Promise.all([handleReset, inFlightOpen]);
-  expect(secondDb.open).toHaveBeenCalledOnce();
-  expect(resolvedDb).toBe(await openDatabase());
+  expect(resolvedDb).toBe(secondDb);
 });
 
 it('serializes resetLocalDatabase and new-generation opens/writes through one lifecycle gate while deletion is paused', async () => {
@@ -1276,7 +1388,7 @@ it('serializes resetLocalDatabase and new-generation opens/writes through one li
     }),
     getVersion: vi.fn(async () => {
       events.push(`${label}:getVersion`);
-      return { version: 8 };
+      return { version: 9 };
     }),
     open: vi.fn(async () => void events.push(`${label}:open`)),
     query: vi.fn<
@@ -1395,7 +1507,7 @@ it('serializes resetLocalDatabase and new-generation opens/writes through one li
     progressDuringDelete,
   ]);
 
-  expect(resolvedConn).toBe(await openDatabase());
+  expect(resolvedConn).toBe(freshDb);
   expect(freshDb.open).toHaveBeenCalledOnce();
   expect(freshDb.run).toHaveBeenCalledOnce();
   expect(freshDb.executeSet).toHaveBeenCalledOnce();
@@ -1474,8 +1586,7 @@ it('serializes resetLocalDatabase and new-generation opens/writes through one li
   await expect(openDatabase()).rejects.toThrow('pragma synchronous failed without reset');
   expect(failedOpenDb.close).toHaveBeenCalledOnce();
 
-  const retriedConn = await openDatabase();
-  expect(retriedConn).toBe(await openDatabase());
+  await expect(openDatabase()).resolves.toBe(retriedOpenDb);
   expect(failedOpenDb.close).toHaveBeenCalledOnce();
   expect(retriedOpenDb.open).toHaveBeenCalledOnce();
 });
@@ -1557,7 +1668,7 @@ it('holds pre-reset non-preference writes awaiting the old database across reset
           pauseVersionGate.markEntered();
           await pauseVersionGate.gate;
         }
-        return { version: 8 };
+        return { version: 9 };
       }),
       open: vi.fn(async () => undefined),
       query: vi.fn<
@@ -1684,8 +1795,8 @@ it('holds pre-reset non-preference writes awaiting the old database across reset
     postResetDb.executeSet.mockResolvedValueOnce({ changes: { changes: 0 } });
     expect(await saveRemoteProgress(staleBook, staleRemote, null)).toBe(false);
 
-    // Phase 1b: Consistency check hold before createConnection across reset, deletion, and
-    // new-generation writes before releasing the held old writes.
+    // Phase 1b: Existing registered old database (isConnection -> true, retrieveConnection hold)
+    // across reset, deletion, and new-generation writes before releasing the held old writes.
     await resetLocalDatabase();
     mocks.reset();
     storedServers = new Map([
@@ -1703,10 +1814,11 @@ it('holds pre-reset non-preference writes awaiting the old database across reset
     const retrieveDelete = createGate();
     const retrievedPostResetDb = makeConn();
     let registeredInPlugin = true;
-    mocks.sqlite.checkConnectionsConsistency.mockImplementationOnce(async () => {
+    mocks.sqlite.isConnection.mockImplementation(async () => ({ result: registeredInPlugin }));
+    mocks.sqlite.retrieveConnection.mockImplementationOnce(async () => {
       preResetRetrieve.markEntered();
       await preResetRetrieve.gate;
-      return { result: registeredInPlugin };
+      return retrievedPostResetDb;
     });
     mocks.sqlite.createConnection.mockImplementation(async () => {
       registeredInPlugin = true;
@@ -1786,7 +1898,7 @@ it('holds pre-reset non-preference writes awaiting the old database across reset
     mocks.db.getVersion.mockImplementationOnce(async () => {
       sharedOldOpen.markEntered();
       await sharedOldOpen.gate;
-      return { version: 8 };
+      return { version: 9 };
     });
     mocks.db.run.mockImplementation(async (statement: string, values?: unknown[]) => {
       if (statement.includes('INSERT INTO server_config') && Array.isArray(values)) {
@@ -1993,7 +2105,7 @@ it('keeps deferred open continuations isolated across reset without mutating the
   mocks.db.getVersion.mockImplementationOnce(
     () =>
       new Promise<{ version: number }>((resolve) => {
-        resolveGetVersion = () => resolve({ version: 8 });
+        resolveGetVersion = () => resolve({ version: 9 });
       }),
   );
   mocks.db.open
@@ -2221,7 +2333,7 @@ it('checks PRAGMA table_info before ALTER TABLE ADD COLUMN and skips pre-existin
     'PRAGMA busy_timeout = 5000;',
     "PRAGMA table_info('books');",
   ]);
-  expect(mocks.db.execute).toHaveBeenCalledTimes(2);
+  expect(mocks.db.execute).toHaveBeenCalledTimes(3);
   expect(mocks.db.execute).toHaveBeenNthCalledWith(1, 'PRAGMA synchronous = NORMAL;', false);
   expect(mocks.db.execute).toHaveBeenNthCalledWith(
     2,
@@ -2232,9 +2344,14 @@ it('checks PRAGMA table_info before ALTER TABLE ADD COLUMN and skips pre-existin
     ].join('\n'),
     true,
   );
+  expect(mocks.db.execute).toHaveBeenNthCalledWith(
+    3,
+    `${migrations[8]!.statements.trim()}\nPRAGMA user_version = 9;`,
+    true,
+  );
 });
 
-it('skips all ALTER TABLE ADD COLUMN statements and advances user_version when all v8 columns already exist at v7', async () => {
+it('skips all v8 ALTER TABLE ADD COLUMN statements and advances user_version through v9 when all v8 columns already exist at v7', async () => {
   const { openDatabase, resetLocalDatabase } = await import('./database');
   await resetLocalDatabase();
   mocks.setDatabaseVersion(7);
@@ -2262,9 +2379,14 @@ it('skips all ALTER TABLE ADD COLUMN statements and advances user_version when a
     'PRAGMA busy_timeout = 5000;',
     "PRAGMA table_info('books');",
   ]);
-  expect(mocks.db.execute).toHaveBeenCalledTimes(2);
+  expect(mocks.db.execute).toHaveBeenCalledTimes(3);
   expect(mocks.db.execute).toHaveBeenNthCalledWith(1, 'PRAGMA synchronous = NORMAL;', false);
   expect(mocks.db.execute).toHaveBeenNthCalledWith(2, 'PRAGMA user_version = 8;', true);
+  expect(mocks.db.execute).toHaveBeenNthCalledWith(
+    3,
+    `${migrations[8]!.statements.trim()}\nPRAGMA user_version = 9;`,
+    true,
+  );
 });
 
 it('returns false from native saveRemoteProgress when the target book has vanished and zero rows are written', async () => {
@@ -2352,9 +2474,9 @@ it('cleans up failed startup handles deterministically without reset and succeed
   expect(mocks.sqlite.closeConnection).toHaveBeenCalledTimes(4);
 
   const resolved = await openDatabase();
-  expect(healthyDb.open).toHaveBeenCalledOnce();
+  expect(resolved).toBe(healthyDb);
   expect(healthyDb.close).not.toHaveBeenCalled();
-  expect(await openDatabase()).toBe(resolved);
+  expect(await openDatabase()).toBe(healthyDb);
   expect(mocks.sqlite.createConnection).toHaveBeenCalledTimes(5);
 });
 
@@ -2450,8 +2572,7 @@ it('retries verified startup cleanup on a later open without deleting local data
   expect(mocks.deleteDatabase).not.toHaveBeenCalled();
   expect(recoveryEvents).toEqual(['create-failed-startup', 'startup-close', 'startup-is-open']);
 
-  const recoveredHandle = await openDatabase();
-  expect(recoveredHandle).toBe(await openDatabase());
+  await expect(openDatabase()).resolves.toBe(recoveredDb);
   expect(failedStartupDb.close).toHaveBeenCalledTimes(2);
   expect(failedStartupDb.isDBOpen).toHaveBeenCalledTimes(2);
   expect(mocks.sqlite.closeConnection).toHaveBeenCalledOnce();
@@ -2474,7 +2595,7 @@ it('verifies stale-open closure and retries it on a later open without deleting 
   await resetLocalDatabase();
   mocks.reset();
 
-  const initialHandle = await openDatabase();
+  await openDatabase();
   mocks.db.query.mockImplementation(async (statement: string) =>
     statement === 'PRAGMA wal_checkpoint(TRUNCATE);'
       ? { values: [{ busy: 1, log: 1, checkpointed: 0 }] }
@@ -2522,246 +2643,11 @@ it('verifies stale-open closure and retries it on a later open without deleting 
   );
   expect(mocks.deleteDatabase).not.toHaveBeenCalled();
 
-  const recoveredHandle = await openDatabase();
-  expect(recoveredHandle).not.toBe(initialHandle);
+  await expect(openDatabase()).resolves.toBe(recoveredDb);
   expect(staleOpen.close).toHaveBeenCalledTimes(2);
   expect(recoveredDb.open).toHaveBeenCalledOnce();
   expect(mocks.sqlite.closeConnection).toHaveBeenCalledOnce();
   expect(mocks.deleteDatabase).not.toHaveBeenCalled();
-});
-
-it('forwards transactional executeSet options directly to CapacitorSQLite and normalizes ios_columns', async () => {
-  const { openDatabase, saveLocalProgress } = await import('./database');
-  await openAndClearMocks();
-
-  await saveLocalProgress(book, readingState.cfi, readingState.xpath, 0.4);
-
-  expect(mocks.plugin.executeSet).toHaveBeenCalledOnce();
-  expect(mocks.plugin.executeSet).toHaveBeenCalledWith(
-    expect.objectContaining({
-      database: 'turnleaf',
-      readonly: false,
-      transaction: true,
-      returnMode: 'no',
-      isSQL92: true,
-    }),
-  );
-
-  const db = await openDatabase();
-  mocks.executeSet.mockResolvedValueOnce({
-    changes: {
-      changes: 1,
-      values: [{ ios_columns: ['id'] }, { id: book.id, ignored: true }],
-    },
-  });
-  const returning = await db.executeSet(
-    [{ statement: 'UPDATE books SET pages_read=? WHERE id=? RETURNING id', values: [30, book.id] }],
-    true,
-    'all',
-  );
-  expect(returning.changes?.values).toEqual([{ id: book.id }]);
-});
-
-it('normalizes iOS ios_columns query payloads before returning rows and server/book state', async () => {
-  const { getBooks, getPreferences, getServer, openDatabase } = await import('./database');
-  mocks.db.query.mockResolvedValueOnce({
-    values: [
-      { ios_columns: ['key', 'value'] },
-      { value: 'eink', key: 'uiTheme', extra: 'ignored' },
-    ],
-  });
-
-  const values = await getPreferences(['uiTheme']);
-  expect(values.get('uiTheme')).toBe('eink');
-
-  mocks.db.query.mockResolvedValueOnce({
-    values: [
-      {
-        ios_columns: [
-          'id',
-          'display_name',
-          'base_url',
-          'credential_ref',
-          'kavita_version',
-          'last_connected_at',
-        ],
-      },
-      {
-        last_connected_at: '2026-01-01T00:00:00.000Z',
-        kavita_version: '0.8.4',
-        credential_ref: 'cred-1',
-        base_url: 'https://books.example.com',
-        display_name: 'Home Kavita',
-        id: 'server',
-      },
-    ],
-  });
-  await expect(getServer()).resolves.toEqual({
-    id: 'server',
-    displayName: 'Home Kavita',
-    baseUrl: 'https://books.example.com',
-    credentialRef: 'cred-1',
-    kavitaVersion: '0.8.4',
-    lastConnectedAt: '2026-01-01T00:00:00.000Z',
-  });
-
-  mocks.db.query.mockResolvedValueOnce({
-    values: [
-      {
-        ios_columns: [
-          'id',
-          'server_id',
-          'library_id',
-          'series_id',
-          'volume_id',
-          'chapter_id',
-          'title',
-          'author',
-          'series',
-          'format',
-          'pages',
-          'pages_read',
-          'created_at',
-          'last_read_at',
-          'download_path',
-          'download_status',
-          'file_size',
-          'remote_available',
-        ],
-      },
-      {
-        id: book.id,
-        server_id: book.serverId,
-        library_id: book.libraryId,
-        series_id: book.seriesId,
-        volume_id: book.volumeId,
-        chapter_id: book.chapterId,
-        title: book.title,
-        author: null,
-        series: null,
-        format: 'epub',
-        pages: 100,
-        pages_read: 25,
-        created_at: book.createdAt,
-        last_read_at: null,
-        download_path: 'books/server-1-10.epub',
-        download_status: 'available',
-        file_size: 2048,
-        remote_available: 1,
-      },
-    ],
-  });
-  await expect(getBooks(book.serverId, { includeDescription: false })).resolves.toEqual([
-    {
-      ...book,
-      coverKey: null,
-      pagesRead: 25,
-      downloadPath: 'books/server-1-10.epub',
-      downloadStatus: 'available',
-      fileSize: 2048,
-      remoteFileSize: 2048,
-      downloadedBytes: 2048,
-      downloadedPages: 100,
-      downloadOutdated: false,
-      hasLocalData: true,
-      remoteAvailable: true,
-    },
-  ]);
-
-  const db = await openDatabase();
-  mocks.db.run.mockResolvedValueOnce({
-    changes: {
-      changes: 1,
-      values: [{ ios_columns: ['id'] }, { id: book.id, ignored: true }],
-    },
-  });
-  const returning = await db.run('UPDATE books SET pages_read=? WHERE id=? RETURNING id', [
-    30,
-    book.id,
-  ]);
-  expect(returning.changes?.values).toEqual([{ id: book.id }]);
-});
-
-it('registers a native connection handle if deleteDatabase runs before createConnection', async () => {
-  const { resetLocalDatabase } = await import('./database');
-  await resetLocalDatabase();
-  mocks.reset();
-  mocks.plugin.deleteDatabase
-    .mockRejectedValueOnce(new Error('No available connection for database turnleaf'))
-    .mockResolvedValueOnce(undefined);
-
-  await resetLocalDatabase();
-
-  expect(mocks.plugin.createConnection).toHaveBeenCalledExactlyOnceWith({
-    database: 'turnleaf',
-    encrypted: false,
-    mode: 'no-encryption',
-    version: 1,
-    readonly: false,
-  });
-  expect(mocks.plugin.deleteDatabase).toHaveBeenCalledTimes(2);
-});
-
-it('keeps LATEST_SCHEMA_VERSION aligned with the final schema migration', async () => {
-  const [{ LATEST_SCHEMA_VERSION }, { migrations }] = await Promise.all([
-    import('./database'),
-    import('./schema'),
-  ]);
-
-  expect(LATEST_SCHEMA_VERSION).toBe(migrations.at(-1)?.version);
-});
-
-it('serializes resetLocalDatabase behind in-flight writes and retires pre-reset handles', async () => {
-  const { openDatabase, replaceBooksInTransaction, resetLocalDatabase, saveLocalProgress } =
-    await import('./database');
-  const staleHandle = await openDatabase();
-  mocks.reset();
-  const events: string[] = [];
-
-  const preResetTx = createGate();
-  mocks.executeSet
-    .mockImplementationOnce(async () => {
-      events.push('pre-reset-tx:start');
-      preResetTx.markEntered();
-      await preResetTx.gate;
-      events.push('pre-reset-tx:end');
-      return { changes: { changes: 3 } };
-    })
-    .mockImplementationOnce(async () => {
-      events.push('post-reset-tx');
-      return { changes: { changes: 3 } };
-    });
-  mocks.plugin.close.mockImplementationOnce(async () => {
-    events.push('close');
-  });
-  mocks.plugin.deleteDatabase.mockImplementationOnce(async () => {
-    events.push('delete');
-  });
-  mocks.plugin.closeConnection.mockImplementationOnce(async () => {
-    events.push('closeConnection');
-  });
-  mocks.plugin.open.mockImplementationOnce(async () => {
-    events.push('reopen');
-  });
-
-  const inFlightWrite = saveLocalProgress(book, readingState.cfi, readingState.xpath, 0.4);
-  await preResetTx.entered;
-  const resetDone = resetLocalDatabase();
-  const postResetWrite = saveLocalProgress(book, 'fresh-cfi', '/fresh', 0.8);
-  preResetTx.release();
-  await Promise.all([inFlightWrite, resetDone, postResetWrite]);
-
-  expect(events).toEqual([
-    'pre-reset-tx:start',
-    'pre-reset-tx:end',
-    'close',
-    'delete',
-    'closeConnection',
-    'reopen',
-    'post-reset-tx',
-  ]);
-  await replaceBooksInTransaction(staleHandle, book.serverId, [book]);
-  expect(mocks.executeSet).toHaveBeenCalledTimes(2);
 });
 
 it('verifies checkpoint busy status, refused journal_mode transitions, missing native connections, and iOS sidecar cleanup on reset', async () => {
@@ -2936,55 +2822,4 @@ it('verifies checkpoint busy status, refused journal_mode transitions, missing n
     [{ path: 'turnleafSQLite.db-journal', directory: 'DOCUMENTS' }],
     [{ path: 'backup-turnleafSQLite.db', directory: 'DOCUMENTS' }],
   ]);
-});
-
-it('makes stale handle close a no-op after reset and serializes active handle close with reopen', async () => {
-  const { openDatabase, resetLocalDatabase } = await import('./database');
-  await resetLocalDatabase();
-  mocks.reset();
-
-  // Retain handle A, reset, open handle B, then close stale handle A and query handle B.
-  const handleA = await openDatabase();
-  await resetLocalDatabase();
-  const handleB = await openDatabase();
-  expect(handleB).not.toBe(handleA);
-
-  mocks.plugin.close.mockClear();
-  mocks.plugin.closeConnection.mockClear();
-
-  await expect(handleA.close()).resolves.toBeUndefined();
-  await expect(handleA.isDBOpen()).resolves.toEqual({ result: false });
-  expect(mocks.plugin.close).not.toHaveBeenCalled();
-  expect(mocks.plugin.closeConnection).not.toHaveBeenCalled();
-  await expect(handleA.query('SELECT 1')).rejects.toThrow('Connection to turnleaf is closed');
-
-  mocks.db.query.mockResolvedValueOnce({ values: [{ ok: 1 }] });
-  await expect(handleB.query('SELECT 1 AS ok')).resolves.toEqual({ values: [{ ok: 1 }] });
-
-  // Active handle close serializes with concurrent reopen so handle B closes before handle C opens.
-  const closeGate = createGate();
-  const events: string[] = [];
-  mocks.plugin.close.mockImplementationOnce(async () => {
-    events.push('close:start');
-    closeGate.markEntered();
-    await closeGate.gate;
-    events.push('close:end');
-  });
-  mocks.plugin.open.mockImplementationOnce(async () => {
-    events.push('reopen');
-  });
-
-  const closingB = handleB.close();
-  await closeGate.entered;
-  const reopeningC = openDatabase();
-  await new Promise((resolve) => setTimeout(resolve, 10));
-  expect(events).toEqual(['close:start']);
-
-  closeGate.release();
-  const [, handleC] = await Promise.all([closingB, reopeningC]);
-  expect(handleC).not.toBe(handleB);
-  expect(events).toEqual(['close:start', 'close:end', 'reopen']);
-  await expect(handleB.close()).resolves.toBeUndefined();
-  mocks.db.query.mockResolvedValueOnce({ values: [{ ok: 2 }] });
-  await expect(handleC.query('SELECT 2 AS ok')).resolves.toEqual({ values: [{ ok: 2 }] });
 });

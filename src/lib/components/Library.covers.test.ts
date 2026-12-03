@@ -334,16 +334,12 @@ describe('Library scroll cover loading and cache clearing', () => {
       settingsButton!.click();
     });
 
-    const findClearCacheButton = () =>
-      [...document.querySelectorAll<HTMLButtonElement>('button')].find((btn) =>
-        btn.textContent?.includes('Clear cover cache'),
-      );
-    await vi.waitFor(() => {
-      expect(findClearCacheButton()).toBeDefined();
-    });
-    const clearCacheButton = findClearCacheButton()!;
+    const clearCacheButton = [...document.querySelectorAll<HTMLButtonElement>('button')].find(
+      (btn) => btn.textContent?.includes('Clear cover cache'),
+    );
+    expect(clearCacheButton).toBeDefined();
     flushSync(() => {
-      clearCacheButton.click();
+      clearCacheButton!.click();
     });
 
     await new Promise((resolve) => setTimeout(resolve, 10));

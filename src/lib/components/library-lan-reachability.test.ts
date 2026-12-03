@@ -339,56 +339,39 @@ vi.mock('@capacitor/file-transfer', () => ({
   },
 }));
 
-vi.mock('@capacitor-community/sqlite', () => {
-  const adapter = () =>
-    harness.createAdapter!() as {
-      open: () => Promise<void>;
-      close: () => Promise<void>;
-      getVersion: () => Promise<{ version: number }>;
-      execute: (
-        statements: string,
-        transaction?: boolean,
-      ) => Promise<{ changes: { changes: number } }>;
-      run: (statement: string, values?: unknown[]) => Promise<{ changes: { changes: number } }>;
-      query: (
-        statement: string,
-        values?: unknown[],
-      ) => Promise<{ values: Record<string, unknown>[] }>;
-      executeSet: (
-        tasks: capSQLiteSet[],
-        transaction?: boolean,
-      ) => Promise<{ changes: { changes: number } }>;
-    };
-  return {
-    CapacitorSQLite: {
-      checkConnectionsConsistency: async () => ({ result: true }),
-      createConnection: async () => undefined,
-      closeConnection: async () => undefined,
-      open: () => adapter().open(),
-      close: () => adapter().close(),
-      isDBOpen: async () => ({ result: harness.isOpen }),
-      deleteDatabase: async () => {
-        if (harness.database) harness.database.close();
-        harness.database = null;
-        harness.isOpen = false;
-        if (harness.databasePath) {
-          rmSync(harness.databasePath, { force: true });
-          rmSync(`${harness.databasePath}-wal`, { force: true });
-          rmSync(`${harness.databasePath}-shm`, { force: true });
-        }
-      },
-      getVersion: () => adapter().getVersion(),
-      execute: (options: { statements: string; transaction?: boolean }) =>
-        adapter().execute(options.statements, options.transaction),
-      run: (options: { statement: string; values?: unknown[] }) =>
-        adapter().run(options.statement, options.values),
-      query: (options: { statement: string; values?: unknown[] }) =>
-        adapter().query(options.statement, options.values),
-      executeSet: (options: { set: capSQLiteSet[]; transaction?: boolean }) =>
-        adapter().executeSet(options.set, options.transaction),
+vi.mock('@capacitor-community/sqlite', () => ({
+  CapacitorSQLite: {
+    deleteDatabase: async () => {
+      if (harness.database) harness.database.close();
+      harness.database = null;
+      harness.isOpen = false;
+      if (harness.databasePath) rmSync(harness.databasePath, { force: true });
     },
-  };
-});
+  },
+  SQLiteConnection: class {
+    async checkConnectionsConsistency(): Promise<{ result: boolean }> {
+      return { result: true };
+    }
+
+    async isConnection(): Promise<{ result: boolean }> {
+      return { result: harness.isOpen };
+    }
+
+    async closeConnection(): Promise<void> {
+      if (harness.database) harness.database.close();
+      harness.database = null;
+      harness.isOpen = false;
+    }
+
+    async retrieveConnection(): Promise<unknown> {
+      return harness.createAdapter?.();
+    }
+
+    async createConnection(): Promise<unknown> {
+      return harness.createAdapter?.();
+    }
+  },
+}));
 
 vi.mock('../themes/themes', async (importOriginal) => {
   const actual = await importOriginal<typeof ThemesModule>();
@@ -2160,7 +2143,11 @@ describe('LAN transport and Kavita reachability component journeys', () => {
       expect(manualWaveProgressCalls).toBe(2);
 
       releaseReconnectRetry.resolve();
-      await waitForCondition(() => fixture!.uploads.length === 3);
+      await waitForCondition(
+        () =>
+          fixture!.uploads.length === 3 &&
+          harness.database!.prepare('SELECT * FROM sync_queue').all().length === 0,
+      );
       expect(fixture.uploads.map((item) => item.chapterId)).toEqual([101, 202, 303]);
       expect(harness.database!.prepare('SELECT * FROM sync_queue').all()).toEqual([]);
 

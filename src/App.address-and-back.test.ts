@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { flushSync, mount, unmount } from 'svelte';
 import type * as ThemesModule from './lib/themes/themes';
 
@@ -135,7 +135,10 @@ vi.mock('./lib/native/credentials', () => ({
   removeApiKey: mocks.removeApiKey,
 }));
 
-vi.mock('./lib/sync/sync', () => ({ flushProgress: syncMocks.flushProgress }));
+vi.mock('./lib/sync/sync', () => ({
+  cancelProgressFlush: vi.fn(),
+  flushProgress: syncMocks.flushProgress,
+}));
 
 vi.mock('./lib/github/releases', () => ({
   fetchLatestGithubRelease: mocks.fetchLatestGithubRelease,
@@ -251,14 +254,6 @@ function pressAndroidBack(): void {
 }
 
 describe('Onboarding, inline Settings address editing, OPDS paste, and Android Back', () => {
-  beforeAll(async () => {
-    await Promise.all([
-      import('./lib/components/Onboarding.svelte'),
-      import('./lib/components/LibrarySettingsModal.svelte'),
-      import('./lib/components/DiagnosticsPanel.svelte'),
-    ]);
-  });
-
   beforeEach(async () => {
     mocks.backListeners.clear();
     mocks.networkListeners.clear();

@@ -15,8 +15,6 @@ export const en = {
   // App shell, startup & release banner
   'app.openingAriaLabel': 'Opening Turnleaf',
   'app.openingLibrary': 'Opening your library...',
-  'app.openingSetupAriaLabel': 'Opening setup',
-  'app.openingSetup': 'Opening setup...',
   'app.startupErrorTitle': 'Unable to open Turnleaf',
   'app.updateAvailable': 'Update available',
   'app.updateFoundAtStartup': 'A newer GitHub release was found at startup.',
@@ -34,8 +32,6 @@ export const en = {
     'Turnleaf could not open its local data. Retry first; resetting is a last resort and clears saved reading progress and settings.',
   'app.error.databaseResetFailed':
     'Local data could not be reset. Your downloaded EPUB files were left in place; try again or reinstall the app.',
-  'app.error.onboardingLoadFailed':
-    'Turnleaf could not load the server setup screen. Retry or reload the app.',
 
   // Onboarding & reconnect
   'onboarding.defaultLibraryName': 'Books',
@@ -280,6 +276,8 @@ export const en = {
     'Turnleaf could not read the downloaded book. The file was kept. Try opening it again.',
   'library.msg.openProgressFailed':
     'Turnleaf could not load the saved reading position. Try opening the book again.',
+  'library.msg.downloadedFileMissingOffline':
+    'The downloaded file is missing. Connect to Kavita to download it again.',
   'library.msg.downloadedFileMissing': 'The downloaded file is missing. Download it again.',
   'library.msg.savedPositionChangedReopen':
     'The saved reading position changed. Open the book again.',
@@ -327,6 +325,7 @@ export const en = {
   'bookActions.downloadAndOpen': 'Download and open',
   'bookActions.updateDownload': 'Update download',
   'bookActions.downloadForOffline': 'Download for offline',
+  'bookActions.savedOnThisDevice': 'Saved on this device',
   'bookActions.syncFurthestRead': 'Sync furthest read',
   'bookActions.markAsRead': 'Mark as read',
   'bookActions.removeDownload': 'Remove download',
@@ -380,8 +379,6 @@ export const en = {
 
   // Settings modal
   'settings.title': 'Settings',
-  'settings.opening': 'Opening settings…',
-  'settings.loadError': 'Turnleaf could not load settings. Retry or reload the app.',
   'settings.closeAriaLabel': 'Close settings',
   'settings.appearanceTitle': 'Application appearance',
   'settings.appearanceDescription':
@@ -484,6 +481,7 @@ export const en = {
   'reader.toolbar.textAriaLabel': 'Text, reading appearance',
   'reader.toolbar.textTitle': 'Reading appearance',
   'reader.toolbar.text': 'Text',
+  'reader.toolbar.marksActiveAriaLabel': 'Marks, page bookmarked, bookmarks and history',
   'reader.toolbar.marksAriaLabel': 'Marks, bookmarks and history',
   'reader.toolbar.marksTitle': 'Open bookmarks and history',
   'reader.toolbar.marks': 'Marks',

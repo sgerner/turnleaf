@@ -52,16 +52,6 @@ export class KavitaError extends Error {
   }
 }
 
-export class EpubTransferError extends Error {
-  constructor(
-    readonly status: number | undefined,
-    readonly connectionFailed: boolean,
-    readonly transportDenied = false,
-  ) {
-    super('The EPUB transfer failed.');
-  }
-}
-
 export function hasSensitiveAuthQuery(url: URL): boolean {
   return [...url.searchParams.keys()].some((key) => SENSITIVE_AUTH_QUERY.test(key));
 }

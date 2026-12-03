@@ -1,7 +1,7 @@
 import { Capacitor } from '@capacitor/core';
 import { Network, type ConnectionStatus, type ConnectionType } from '@capacitor/network';
+import { EpubTransferError } from '../downloads/native-download';
 import { KavitaError } from './client';
-import { EpubTransferError } from './redirects';
 
 export interface TransportCheckOptions {
   native?: boolean;

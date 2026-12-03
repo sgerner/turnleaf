@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 
 import { flushSync, mount, tick, unmount } from 'svelte';
-import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type {
   BookRecord,
   ServerConfig,
@@ -134,6 +134,9 @@ vi.mock('../database/database', () => ({
   markDownloaded: markDownloadedMock,
   markBookCompleted: markBookCompletedMock,
   removeDownload: removeDownloadMock,
+  removeDownloads: async (bookIds: readonly string[]) => {
+    for (const bookId of bookIds) await removeDownloadMock(bookId);
+  },
   removeServer: removeServerMock,
   reconcileBooks: reconcileBooksMock,
   saveLocalProgress: saveLocalProgressMock,
@@ -164,6 +167,15 @@ vi.mock('../downloads/native-download', async (importOriginal) => {
     clearDownloadedBooks: clearDownloadedBooksMock,
     cleanupInterruptedEpubDownloads: cleanupInterruptedEpubDownloadsMock,
     deleteDownloadedEpub: deleteDownloadedEpubMock,
+    deleteDownloadedEpubs: async (paths: readonly string[]) => {
+      const outcomes = await Promise.allSettled(
+        paths.map((path) => deleteDownloadedEpubMock(path)),
+      );
+      return {
+        removedPaths: paths.filter((_, index) => outcomes[index]?.status === 'fulfilled'),
+        failedPaths: paths.filter((_, index) => outcomes[index]?.status === 'rejected'),
+      };
+    },
     downloadEpub: downloadEpubMock,
     EPUB_DOWNLOAD_ENDPOINT: '/api/Download/chapter',
     EpubTransferError: MockEpubTransferError,
@@ -174,6 +186,7 @@ vi.mock('../downloads/native-download', async (importOriginal) => {
 });
 
 vi.mock('../sync/sync', () => ({
+  cancelProgressFlush: vi.fn(),
   flushProgress: flushProgressMock,
 }));
 
@@ -447,13 +460,6 @@ describe('Library card snippets', () => {
       button.click();
     });
   }
-
-  beforeAll(async () => {
-    await Promise.all([
-      import('./LibrarySettingsModal.svelte'),
-      import('./DiagnosticsPanel.svelte'),
-    ]);
-  });
 
   beforeEach(() => {
     resetAllMocks();
@@ -760,9 +766,6 @@ describe('Library card snippets', () => {
     );
 
     // Determinate state (downloadPercent = 64)
-    await vi.waitFor(() => {
-      expect(reportProgress).toBeDefined();
-    });
     flushSync(() => {
       reportProgress?.(64);
     });
@@ -916,9 +919,6 @@ describe('Library card snippets', () => {
       expect(document.activeElement).toBe(actions4AfterScroll);
     });
 
-    await vi.waitFor(() => {
-      expect(finishDownload).toBeDefined();
-    });
     finishDownload?.({ relativePath: 'books/book-5.epub', size: 1024 });
     await tick();
   });
@@ -991,21 +991,9 @@ describe('Library card snippets', () => {
       expect(bar.getAttribute('aria-valuetext')).toBe('正在下载');
     }
 
-    await vi.waitFor(() => {
-      expect(finishDownload).toBeDefined();
-    });
     finishDownload?.({ relativePath: 'books/book-2.epub', size: 1024 });
     await tick();
   });
-
-  async function openSettingsModal(root: ParentNode): Promise<void> {
-    flushSync(() => {
-      root.querySelector<HTMLButtonElement>('button[aria-label="Open settings"]')?.click();
-    });
-    await vi.waitFor(() => {
-      expect(root.querySelector('[aria-labelledby="library-settings-title"]')).not.toBeNull();
-    });
-  }
 
   function confirmBulkRemoval(root: HTMLElement, title: string): void {
     flushSync();
@@ -1042,7 +1030,9 @@ describe('Library card snippets', () => {
     const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(true);
     try {
       const root = await mountLibrary();
-      await openSettingsModal(root);
+      flushSync(() => {
+        root.querySelector<HTMLButtonElement>('button[aria-label="Open settings"]')?.click();
+      });
 
       const removeAllButton = Array.from(root.querySelectorAll<HTMLButtonElement>('button')).find(
         (button) => button.textContent?.trim() === 'Remove all downloaded books',
@@ -1061,9 +1051,11 @@ describe('Library card snippets', () => {
       });
       expect(deleteDownloadedEpubMock).toHaveBeenCalledExactlyOnceWith('books/book-1.epub');
       expect(removeDownloadMock).toHaveBeenCalledExactlyOnceWith('book-1');
-      expect(clearDownloadedBooksMock).toHaveBeenCalledOnce();
+      expect(clearDownloadedBooksMock).not.toHaveBeenCalled();
 
-      await openSettingsModal(root);
+      flushSync(() => {
+        root.querySelector<HTMLButtonElement>('button[aria-label="Open settings"]')?.click();
+      });
       const disabledRemoveAllButton = Array.from(
         root.querySelectorAll<HTMLButtonElement>('button'),
       ).find((button) => button.textContent?.trim() === 'Remove all downloaded books');
@@ -1104,7 +1096,9 @@ describe('Library card snippets', () => {
     const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(true);
     try {
       const root = await mountLibrary();
-      await openSettingsModal(root);
+      flushSync(() => {
+        root.querySelector<HTMLButtonElement>('button[aria-label="Open settings"]')?.click();
+      });
 
       const removeAllButton = Array.from(root.querySelectorAll<HTMLButtonElement>('button')).find(
         (button) => button.textContent?.trim() === 'Remove all downloaded books',
@@ -1125,7 +1119,7 @@ describe('Library card snippets', () => {
       expect(deleteDownloadedEpubMock).toHaveBeenNthCalledWith(1, 'books/book-1.epub');
       expect(deleteDownloadedEpubMock).toHaveBeenNthCalledWith(2, 'books/book-2.epub');
       expect(removeDownloadMock).toHaveBeenCalledTimes(2);
-      expect(clearDownloadedBooksMock).toHaveBeenCalledOnce();
+      expect(clearDownloadedBooksMock).not.toHaveBeenCalled();
     } finally {
       confirmSpy.mockRestore();
     }
@@ -1158,7 +1152,9 @@ describe('Library card snippets', () => {
     const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(true);
     try {
       const root = await mountLibrary();
-      await openSettingsModal(root);
+      flushSync(() => {
+        root.querySelector<HTMLButtonElement>('button[aria-label="Open settings"]')?.click();
+      });
       Array.from(root.querySelectorAll<HTMLButtonElement>('button'))
         .find((button) => button.textContent?.trim() === 'Remove all downloaded books')
         ?.click();
@@ -1228,7 +1224,9 @@ describe('Library card snippets', () => {
     const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(true);
     try {
       const root = await mountLibrary();
-      await openSettingsModal(root);
+      flushSync(() => {
+        root.querySelector<HTMLButtonElement>('button[aria-label="Open settings"]')?.click();
+      });
       Array.from(root.querySelectorAll<HTMLButtonElement>('button'))
         .find((button) => button.textContent?.trim() === 'Remove all downloaded books')
         ?.click();
@@ -1424,12 +1422,9 @@ describe('Library reading progress helpers and reconciliation flows', () => {
     const openButton = target.querySelector<HTMLButtonElement>('[data-book-open]');
     expect(openButton).not.toBeNull();
     openButton!.click();
-    await vi.waitFor(
-      () => {
-        expect(openSessionMock).toHaveBeenCalledTimes(1);
-      },
-      { timeout: 5000 },
-    );
+    await vi.waitFor(() => {
+      expect(openSessionMock).toHaveBeenCalledTimes(1);
+    });
     flushSync();
   }
 

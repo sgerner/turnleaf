@@ -17,8 +17,6 @@ export const fr: PartialMessages = {
   // App shell, startup & release banner
   'app.openingAriaLabel': 'Ouverture de Turnleaf',
   'app.openingLibrary': 'Ouverture de votre bibliothèque…',
-  'app.openingSetupAriaLabel': 'Ouverture de la configuration',
-  'app.openingSetup': 'Ouverture de la configuration…',
   'app.startupErrorTitle': 'Impossible d’ouvrir Turnleaf',
   'app.updateAvailable': 'Mise à jour disponible',
   'app.updateFoundAtStartup': 'Une nouvelle version GitHub a été détectée au démarrage.',
@@ -36,8 +34,6 @@ export const fr: PartialMessages = {
     'Turnleaf n’a pas pu ouvrir ses données locales. Réessayez d’abord ; la réinitialisation est un dernier recours qui efface la progression et les paramètres enregistrés.',
   'app.error.databaseResetFailed':
     'Impossible de réinitialiser les données locales. Vos fichiers EPUB téléchargés ont été conservés ; réessayez ou réinstallez l’application.',
-  'app.error.onboardingLoadFailed':
-    'Turnleaf n’a pas pu charger l’écran de configuration du serveur. Réessayez ou rechargez l’application.',
 
   // Onboarding & reconnect
   'onboarding.defaultLibraryName': 'Livres',
@@ -293,6 +289,8 @@ export const fr: PartialMessages = {
     'Turnleaf n’a pas pu lire le livre téléchargé. Le fichier a été conservé. Essayez de le rouvrir.',
   'library.msg.openProgressFailed':
     'Turnleaf n’a pas pu charger la position de lecture enregistrée. Essayez de rouvrir le livre.',
+  'library.msg.downloadedFileMissingOffline':
+    'Le fichier téléchargé est introuvable. Connectez-vous à Kavita pour le télécharger à nouveau.',
   'library.msg.downloadedFileMissing':
     'Le fichier téléchargé est introuvable. Téléchargez-le à nouveau.',
   'library.msg.savedPositionChangedReopen':
@@ -346,6 +344,7 @@ export const fr: PartialMessages = {
   'bookActions.downloadAndOpen': 'Télécharger et ouvrir',
   'bookActions.updateDownload': 'Mettre à jour le téléchargement',
   'bookActions.downloadForOffline': 'Télécharger pour lecture hors ligne',
+  'bookActions.savedOnThisDevice': 'Enregistré sur cet appareil',
   'bookActions.syncFurthestRead': 'Synchroniser la lecture la plus avancée',
   'bookActions.markAsRead': 'Marquer comme lu',
   'bookActions.removeDownload': 'Supprimer le téléchargement',
@@ -399,9 +398,6 @@ export const fr: PartialMessages = {
 
   // Settings modal
   'settings.title': 'Paramètres',
-  'settings.opening': 'Ouverture des paramètres…',
-  'settings.loadError':
-    'Turnleaf n’a pas pu charger les paramètres. Réessayez ou rechargez l’application.',
   'settings.closeAriaLabel': 'Fermer les paramètres',
   'settings.appearanceTitle': 'Apparence de l’application',
   'settings.appearanceDescription':
@@ -504,6 +500,7 @@ export const fr: PartialMessages = {
   'reader.toolbar.textAriaLabel': 'Texte, apparence de lecture',
   'reader.toolbar.textTitle': 'Apparence de lecture',
   'reader.toolbar.text': 'Texte',
+  'reader.toolbar.marksActiveAriaLabel': 'Marque-pages, page marquée, marque-pages et historique',
   'reader.toolbar.marksAriaLabel': 'Marque-pages et historique',
   'reader.toolbar.marksTitle': 'Ouvrir les marque-pages et l’historique',
   'reader.toolbar.marks': 'Repères',

@@ -5,12 +5,16 @@
   import { Network, type ConnectionStatus } from '@capacitor/network';
   import { onDestroy, onMount, untrack } from 'svelte';
   import { fade } from 'svelte/transition';
+  import Onboarding from './lib/components/Onboarding.svelte';
   import Library from './lib/components/Library.svelte';
-  import type DiagnosticsPanelComponent from './lib/components/DiagnosticsPanel.svelte';
-  import type OnboardingComponent from './lib/components/Onboarding.svelte';
+  import DiagnosticsPanel from './lib/components/DiagnosticsPanel.svelte';
   import TurnleafLogo from './lib/components/TurnleafLogo.svelte';
   import { clearDiagnostics, hydrateDiagnostics, recordDiagnostic } from './lib/diagnostics/log';
-  import type { ReleaseBanner } from './lib/github/releases';
+  import {
+    fetchLatestGithubRelease,
+    isReleaseDismissed,
+    type ReleaseBanner,
+  } from './lib/github/releases';
   import * as database from './lib/database/database';
   import {
     getBooks,
@@ -125,7 +129,7 @@
   };
 
   let server = $state<ServerConfig | null>(null);
-  let booting = $state(true);
+  let booting = $state(Capacitor.isNativePlatform());
   let startupError = $state<MessageKey | null>(null);
   let repairing = $state(false);
   let autoFocusOnboarding = $state(false);
@@ -141,10 +145,6 @@
   let releaseBannerManual = $state(false);
   let appStage = $state<HTMLDivElement | null>(null);
   let stageOverlayActive = $state(false);
-  let onboardingAttempt = $state(0);
-  let StartupDiagnosticsPanel = $state<typeof DiagnosticsPanelComponent | null>(null);
-  type OnboardingModule = { default: typeof OnboardingComponent };
-  let onboardingPromise: Promise<OnboardingModule> | null = null;
   let startupLibrary = $state.raw<StartupLibraryHydration | null>(null);
   let activeNetworkHandoff: StartupNetworkHandoff | null = null;
   let mounted = true;
@@ -160,26 +160,6 @@
     },
   });
   const registerBackHandler = backStack.register;
-
-  async function ensureDiagnosticsPanel(): Promise<void> {
-    if (StartupDiagnosticsPanel) return;
-    try {
-      StartupDiagnosticsPanel = (await import('./lib/components/DiagnosticsPanel.svelte')).default;
-    } catch {
-      // Recovery actions remain usable even if the diagnostics panel chunk cannot load.
-    }
-  }
-
-  function loadOnboarding(): Promise<OnboardingModule> {
-    if (!onboardingPromise) {
-      const loading = import('./lib/components/Onboarding.svelte').catch((error: unknown) => {
-        if (onboardingPromise === loading) onboardingPromise = null;
-        throw error;
-      });
-      onboardingPromise = loading;
-    }
-    return onboardingPromise;
-  }
 
   function disposeActiveNetworkHandoff(): void {
     activeNetworkHandoff?.dispose();
@@ -360,7 +340,6 @@
             endpoint: 'local/credentials',
             detail: 'credential-read-failed',
           });
-          await ensureDiagnosticsPanel();
           startupError = 'app.error.credentialReadFailed';
         } else if (loadedKey) {
           handedOffToLibrary = true;
@@ -381,7 +360,6 @@
         endpoint: 'local/database',
         detail: 'database-open-failed',
       });
-      await ensureDiagnosticsPanel();
       startupError = 'app.error.databaseOpenFailed';
     } finally {
       if (!handedOffToLibrary || destroyed || !mounted || generation !== loadGeneration) {
@@ -457,7 +435,6 @@
         endpoint: 'local/database',
         detail: 'database-reset-failed',
       });
-      await ensureDiagnosticsPanel();
       startupError = 'app.error.databaseResetFailed';
       return;
     } finally {
@@ -484,49 +461,40 @@
   ): Promise<void> {
     if (!(await canCheckForAndroidRelease(statusPromise))) return;
     if (destroyed || !mounted || checkRevision !== releaseCheckRevision) return;
-    try {
-      const { fetchLatestGithubRelease, isReleaseDismissed } =
-        await import('./lib/github/releases');
-      if (destroyed || !mounted || checkRevision !== releaseCheckRevision) return;
-      const [latest, savedPreferences] = await Promise.all([
-        fetchLatestGithubRelease(__APP_VERSION__),
-        preferencesPromise.catch(() => null),
-      ]);
-      if (destroyed || !mounted || checkRevision !== releaseCheckRevision) return;
-      if (!latest) {
-        releaseBanner = null;
-        releaseBannerManual = false;
-        return;
-      }
-      if (!(await canCheckForAndroidRelease())) return;
-      if (destroyed || !mounted || checkRevision !== releaseCheckRevision) return;
-      const savedDismissed = savedPreferences?.get(dismissedReleasePreferenceKey) || null;
-      if (savedDismissed && !dismissedReleaseVersion) {
-        dismissedReleaseVersion = savedDismissed;
-      }
-      if (isReleaseDismissed(latest.version, dismissedReleaseVersion ?? savedDismissed)) {
-        releaseBanner = null;
-        releaseBannerManual = false;
-        return;
-      }
+    const [latest, savedPreferences] = await Promise.all([
+      fetchLatestGithubRelease(__APP_VERSION__),
+      preferencesPromise.catch(() => null),
+    ]);
+    if (destroyed || !mounted || checkRevision !== releaseCheckRevision) return;
+    if (!latest) {
+      releaseBanner = null;
       releaseBannerManual = false;
-      releaseBanner = latest;
-    } catch {
-      // Release banner checks are best-effort and never block startup.
+      return;
     }
+    if (!(await canCheckForAndroidRelease())) return;
+    if (destroyed || !mounted || checkRevision !== releaseCheckRevision) return;
+    const savedDismissed = savedPreferences?.get(dismissedReleasePreferenceKey) || null;
+    if (savedDismissed && !dismissedReleaseVersion) {
+      dismissedReleaseVersion = savedDismissed;
+    }
+    if (isReleaseDismissed(latest.version, dismissedReleaseVersion ?? savedDismissed)) {
+      releaseBanner = null;
+      releaseBannerManual = false;
+      return;
+    }
+    releaseBannerManual = false;
+    releaseBanner = latest;
   }
 
   async function checkForReleaseManual(): Promise<ReleaseBanner | null> {
     const checkRevision = ++releaseCheckRevision;
     if (!(await canCheckForAndroidRelease())) return null;
-    if (destroyed || !mounted || checkRevision !== releaseCheckRevision) return null;
+    if (!mounted || checkRevision !== releaseCheckRevision) return null;
     dismissedReleaseVersion = null;
-    const { fetchLatestGithubRelease } = await import('./lib/github/releases');
-    if (destroyed || !mounted || checkRevision !== releaseCheckRevision) return null;
     const latest = await fetchLatestGithubRelease(__APP_VERSION__);
-    if (destroyed || !mounted || checkRevision !== releaseCheckRevision) return null;
+    if (!mounted || checkRevision !== releaseCheckRevision) return null;
     if (!(await canCheckForAndroidRelease())) return null;
-    if (destroyed || !mounted || checkRevision !== releaseCheckRevision) return null;
+    if (!mounted || checkRevision !== releaseCheckRevision) return null;
     releaseBannerManual = Boolean(latest);
     releaseBanner = latest;
     return latest;
@@ -756,69 +724,35 @@
               </button>
             {/if}
           </div>
-          {#if StartupDiagnosticsPanel}
-            <StartupDiagnosticsPanel compact kavitaVersion={server?.kavitaVersion} />
-          {/if}
+          <DiagnosticsPanel compact kavitaVersion={server?.kavitaVersion} />
         </div>
       </main>
     {:else}
-      {#key onboardingAttempt}
-        {#await loadOnboarding()}
-          <main
-            class="grid min-h-full place-items-center"
-            aria-label={t('app.openingSetupAriaLabel')}
-          >
-            <div class="grid justify-items-center gap-4">
-              <TurnleafLogo size={104} />
-              <p class="text-sm tracking-wide text-surface-700-300" role="status">
-                {t('app.openingSetup')}
-              </p>
-            </div>
-          </main>
-        {:then { default: Onboarding }}
-          <Onboarding
-            savedServer={server}
-            autoFocus={autoFocusOnboarding}
-            previousStaleCredentialRefs={staleCredentialRefs}
-            previousCleanupJournal={pendingCleanupJournal}
-            {registerBackHandler}
-            onConnected={(
-              connected,
-              key,
-              nextStaleRefs = [],
-              nextCleanupWarning = null,
-              nextVerifyIdentity = false,
-              nextCleanupJournal = createEmptyPendingCleanupJournal(),
-            ) => {
-              disposeActiveNetworkHandoff();
-              startupLibrary = null;
-              autoFocusOnboarding = false;
-              staleCredentialRefs = [...nextStaleRefs];
-              pendingCleanupJournal = nextCleanupJournal;
-              credentialCleanupWarning = nextCleanupWarning;
-              verifyServerIdentity = nextVerifyIdentity;
-              apiKey = key;
-              server = connected;
-            }}
-          />
-        {:catch}
-          <div
-            class="alert preset-tonal-error mx-auto mt-6 max-w-lg flex flex-col gap-3"
-            role="alert"
-          >
-            <p>{t('app.error.onboardingLoadFailed')}</p>
-            <div class="flex flex-wrap gap-2">
-              <button
-                class="btn btn-sm preset-filled-error-500 !text-sm"
-                type="button"
-                onclick={() => (onboardingAttempt += 1)}
-              >
-                {t('common.retry')}
-              </button>
-            </div>
-          </div>
-        {/await}
-      {/key}
+      <Onboarding
+        savedServer={server}
+        autoFocus={autoFocusOnboarding}
+        previousStaleCredentialRefs={staleCredentialRefs}
+        previousCleanupJournal={pendingCleanupJournal}
+        {registerBackHandler}
+        onConnected={(
+          connected,
+          key,
+          nextStaleRefs = [],
+          nextCleanupWarning = null,
+          nextVerifyIdentity = false,
+          nextCleanupJournal = createEmptyPendingCleanupJournal(),
+        ) => {
+          disposeActiveNetworkHandoff();
+          startupLibrary = null;
+          autoFocusOnboarding = false;
+          staleCredentialRefs = [...nextStaleRefs];
+          pendingCleanupJournal = nextCleanupJournal;
+          credentialCleanupWarning = nextCleanupWarning;
+          verifyServerIdentity = nextVerifyIdentity;
+          apiKey = key;
+          server = connected;
+        }}
+      />
     {/if}
   </div>
 </div>

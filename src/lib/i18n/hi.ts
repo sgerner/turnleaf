@@ -17,8 +17,6 @@ export const hi: PartialMessages = {
   // App shell, startup & release banner
   'app.openingAriaLabel': 'Turnleaf खुल रहा है',
   'app.openingLibrary': 'आपकी लाइब्रेरी खुल रही है…',
-  'app.openingSetupAriaLabel': 'सेटअप खुल रहा है',
-  'app.openingSetup': 'सेटअप खुल रहा है…',
   'app.startupErrorTitle': 'Turnleaf नहीं खोला जा सका',
   'app.updateAvailable': 'अपडेट उपलब्ध है',
   'app.updateFoundAtStartup': 'शुरू होते समय एक नया GitHub रिलीज़ मिला।',
@@ -36,8 +34,6 @@ export const hi: PartialMessages = {
     'Turnleaf अपना स्थानीय डेटा नहीं खोल सका। पहले पुनः प्रयास करें; रीसेट अंतिम विकल्प है और इससे सहेजी गई पठन प्रगति व सेटिंग्स हट जाती हैं।',
   'app.error.databaseResetFailed':
     'स्थानीय डेटा रीसेट नहीं किया जा सका। आपकी डाउनलोड की गई EPUB फ़ाइलें सुरक्षित हैं; पुनः प्रयास करें या ऐप पुनः इंस्टॉल करें।',
-  'app.error.onboardingLoadFailed':
-    'Turnleaf सर्वर सेटअप स्क्रीन लोड नहीं कर सका। पुनः प्रयास करें या ऐप फिर से लोड करें।',
 
   // Onboarding & reconnect
   'onboarding.defaultLibraryName': 'पुस्तकें',
@@ -273,6 +269,8 @@ export const hi: PartialMessages = {
     'Turnleaf डाउनलोड की गई पुस्तक नहीं पढ़ सका। फ़ाइल सुरक्षित रखी गई है। इसे फिर से खोलने का प्रयास करें।',
   'library.msg.openProgressFailed':
     'Turnleaf सहेजी गई पठन स्थिति लोड नहीं कर सका। पुस्तक फिर से खोलने का प्रयास करें।',
+  'library.msg.downloadedFileMissingOffline':
+    'डाउनलोड की गई फ़ाइल गायब है। इसे फिर से डाउनलोड करने के लिए Kavita से जुड़ें।',
   'library.msg.downloadedFileMissing': 'डाउनलोड की गई फ़ाइल गायब है। इसे फिर से डाउनलोड करें।',
   'library.msg.savedPositionChangedReopen': 'सहेजी गई पठन स्थिति बदल गई। पुस्तक फिर से खोलें।',
   'library.msg.saveRemotePositionFailed':
@@ -318,6 +316,7 @@ export const hi: PartialMessages = {
   'bookActions.downloadAndOpen': 'डाउनलोड करें और खोलें',
   'bookActions.updateDownload': 'डाउनलोड अपडेट करें',
   'bookActions.downloadForOffline': 'ऑफ़लाइन पढ़ने के लिए डाउनलोड करें',
+  'bookActions.savedOnThisDevice': 'इस डिवाइस पर सहेजा गया',
   'bookActions.syncFurthestRead': 'सबसे आगे की पठन स्थिति सिंक करें',
   'bookActions.markAsRead': 'पढ़ा हुआ चिह्नित करें',
   'bookActions.removeDownload': 'डाउनलोड हटाएं',
@@ -370,8 +369,6 @@ export const hi: PartialMessages = {
 
   // Settings modal
   'settings.title': 'सेटिंग्स',
-  'settings.opening': 'सेटिंग्स खुल रही हैं…',
-  'settings.loadError': 'Turnleaf सेटिंग्स लोड नहीं कर सका। पुनः प्रयास करें या ऐप फिर से लोड करें।',
   'settings.closeAriaLabel': 'सेटिंग्स बंद करें',
   'settings.appearanceTitle': 'ऐप का रूप-रंग',
   'settings.appearanceDescription': 'ऐसे रंग और थीम चुनें जिनसे पढ़ना आरामदायक लगे। बदलाव तुरंत लागू होते हैं।',
@@ -471,6 +468,7 @@ export const hi: PartialMessages = {
   'reader.toolbar.textAriaLabel': 'टेक्स्ट, पठन रूप-रंग',
   'reader.toolbar.textTitle': 'पठन रूप-रंग',
   'reader.toolbar.text': 'टेक्स्ट',
+  'reader.toolbar.marksActiveAriaLabel': 'बुकमार्क, पृष्ठ बुकमार्क किया गया, बुकमार्क और इतिहास',
   'reader.toolbar.marksAriaLabel': 'बुकमार्क और इतिहास',
   'reader.toolbar.marksTitle': 'बुकमार्क और इतिहास खोलें',
   'reader.toolbar.marks': 'बुकमार्क',

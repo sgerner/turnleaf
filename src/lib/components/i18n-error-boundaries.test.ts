@@ -167,6 +167,7 @@ vi.mock('../downloads/native-download', async (importOriginal) => {
 });
 
 vi.mock('../sync/sync', () => ({
+  cancelProgressFlush: vi.fn(),
   flushProgress: flushProgressMock,
 }));
 
@@ -689,9 +690,6 @@ describe('i18n pre-login selectors, UI error boundaries, and formatters', () => 
     )!;
     settingsBtn.click();
     flushSync();
-    await vi.waitFor(() => {
-      expect(target.querySelector('#replacement-api-key')).not.toBeNull();
-    });
 
     const expectedFrMb = new Intl.NumberFormat('fr', {
       minimumFractionDigits: 1,
@@ -1164,9 +1162,6 @@ describe('i18n pre-login selectors, UI error boundaries, and formatters', () => 
     )!;
     settingsBtn.click();
     flushSync();
-    await vi.waitFor(() => {
-      expect(target.querySelector('#replacement-api-key')).not.toBeNull();
-    });
 
     const replacementKeyInput = target.querySelector<HTMLInputElement>('#replacement-api-key')!;
     for (const redirectCase of redirectCases) {

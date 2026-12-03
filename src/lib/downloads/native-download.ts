@@ -15,30 +15,24 @@ import {
   advanceRedirect,
   assertSafeTransferTarget,
   createRedirectState,
-  EpubTransferError,
   KavitaError,
   nativeHeader,
 } from '../kavita/redirects';
 import { AppPrivateTransfer } from '../native/private-transfer';
-import { EpubValidationError, validateEpubArchive } from './epub-validation';
+import {
+  EpubValidationError,
+  prepareDownloadedEpub,
+  validateEpubArchive,
+  type EpubArchiveTarget,
+} from './epub-validation';
 import {
   assertSafeBookFileId,
-  bookDownloadPath,
+  bookFileId,
   isServerBookDownloadPath,
   isServerBookFileName,
-  resolveCoverCacheKey,
-  type ResolvedCoverCacheKey,
 } from './book-paths';
 
-export {
-  bookDownloadPath,
-  isServerBookDownloadPath,
-  isServerBookFileName,
-  resolveCoverCacheKey,
-  type ResolvedCoverCacheKey,
-};
-
-export { EpubTransferError, EpubValidationError };
+export { isServerBookDownloadPath, isServerBookFileName };
 
 function isAndroidNative(): boolean {
   return Capacitor.getPlatform?.() === 'android';
@@ -47,6 +41,8 @@ function isAndroidNative(): boolean {
 const BOOK_DIRECTORY = 'books';
 const PARTIAL_SUFFIX = '.partial';
 const COVER_HEADER_BYTES = 16;
+const EPUB_WRITE_CHUNK_BYTES = 3 * 1024 * 1024;
+const EPUB_TRANSFER_TIMEOUT_MS = 10_000;
 export const EPUB_DOWNLOAD_ENDPOINT = '/api/Download/chapter';
 const RETRYABLE_HTTP_STATUSES = new Set([408, 500, 502, 503, 504]);
 const AVIF_HEIF_BRANDS = new Set([
@@ -123,7 +119,18 @@ function waitForRetryDelay(delayMs: number, signal?: AbortSignal): Promise<void>
   });
 }
 
+export class EpubTransferError extends Error {
+  constructor(
+    readonly status: number | undefined,
+    readonly connectionFailed: boolean,
+    readonly transportDenied = false,
+  ) {
+    super('The EPUB transfer failed.');
+  }
+}
+
 class RetryableEpubTransferError extends EpubTransferError {}
+
 function statDataPath(path: string): Promise<StatResult> {
   return Filesystem.stat({ path, directory: Directory.Data });
 }
@@ -182,6 +189,24 @@ function decodeNativeBytes(data: string | Blob): Uint8Array {
     bytes[index] = binary.charCodeAt(index);
   }
   return bytes;
+}
+
+async function writePreparedEpub(
+  path: string,
+  bytes: Uint8Array,
+  signal?: AbortSignal,
+): Promise<void> {
+  for (let offset = 0; offset < bytes.length; offset += EPUB_WRITE_CHUNK_BYTES) {
+    throwIfAborted(signal);
+    const chunk = bytes.subarray(offset, offset + EPUB_WRITE_CHUNK_BYTES);
+    let binary = '';
+    for (let start = 0; start < chunk.length; start += 8192) {
+      binary += String.fromCharCode(...chunk.subarray(start, start + 8192));
+    }
+    const data = btoa(binary);
+    if (offset === 0) await writeDataFile(path, data);
+    else await Filesystem.appendFile({ path, directory: Directory.Data, data });
+  }
 }
 
 async function readNativeRange(path: string, offset: number, length: number): Promise<Uint8Array> {
@@ -268,6 +293,7 @@ export interface DownloadedBookFile {
 }
 
 export interface EpubDownloadOptions {
+  archiveTarget?: EpubArchiveTarget | undefined;
   runId?: string | undefined;
   onIrreversibleCommit?: (() => void) | undefined;
 }
@@ -352,6 +378,16 @@ export interface LocalBookFile {
   size: number;
 }
 
+export function bookDownloadPath(bookId: string): string | null {
+  const fileId = bookFileId(bookId);
+  try {
+    assertSafeBookId(fileId);
+  } catch {
+    return null;
+  }
+  return `${BOOK_DIRECTORY}/${fileId}.epub`;
+}
+
 export async function listDownloadedEpubs(): Promise<LocalBookFile[] | null> {
   if (!Capacitor.isNativePlatform()) return null;
   try {
@@ -381,6 +417,53 @@ export async function listDownloadedEpubs(): Promise<LocalBookFile[] | null> {
     if ((error as { code?: unknown } | null)?.code === 'OS-PLUG-FILE-0008') return [];
     throw error;
   }
+}
+
+export interface DeleteDownloadedEpubsResult {
+  removedPaths: string[];
+  failedPaths: string[];
+}
+
+export async function deleteDownloadedEpubs(
+  trackedPaths: readonly string[],
+): Promise<DeleteDownloadedEpubsResult> {
+  const targets = new Set<string>();
+  const failedPaths = new Set<string>();
+  for (const path of trackedPaths) {
+    try {
+      assertSafeBookPath(path);
+      targets.add(path);
+    } catch {
+      failedPaths.add(path);
+    }
+  }
+
+  const paths = [...targets];
+  const removedPaths: string[] = [];
+  if (!Capacitor.isNativePlatform()) {
+    removedPaths.push(...paths);
+  } else {
+    let nextIndex = 0;
+    const worker = async () => {
+      while (nextIndex < paths.length) {
+        const path = paths[nextIndex++];
+        if (!path) continue;
+        try {
+          await deleteDataFile(path);
+          removedPaths.push(path);
+        } catch (error) {
+          if ((error as { code?: unknown } | null)?.code === 'OS-PLUG-FILE-0008') {
+            removedPaths.push(path);
+          } else {
+            failedPaths.add(path);
+          }
+        }
+      }
+    };
+    await Promise.all(Array.from({ length: Math.min(8, paths.length) }, () => worker()));
+  }
+
+  return { removedPaths, failedPaths: [...failedPaths] };
 }
 
 async function ensureDataDirectory(path: string): Promise<void> {
@@ -656,6 +739,8 @@ export async function downloadEpub(
                 path: temporaryUri,
                 apiKey,
                 progress: Boolean(listener),
+                connectTimeout: EPUB_TRANSFER_TIMEOUT_MS,
+                readTimeout: EPUB_TRANSFER_TIMEOUT_MS,
                 signal,
                 onHop: (url) => {
                   activeHopUrl = url;
@@ -683,18 +768,18 @@ export async function downloadEpub(
             }
             const readRange = (offset: number, length: number) =>
               readNativeRange(path, offset, length);
-            const repaired = await validateEpubArchive(stat.size, readRange, true);
+            const prepared = await prepareDownloadedEpub(
+              stat.size,
+              readRange,
+              options?.archiveTarget,
+            );
             throwIfAborted(signal);
-            if (repaired) {
-              let binary = '';
-              for (let offset = 0; offset < repaired.length; offset += 8192) {
-                binary += String.fromCharCode(...repaired.subarray(offset, offset + 8192));
-              }
-              await writeDataFile(path, btoa(binary));
+            if (prepared) {
+              await writePreparedEpub(path, prepared, signal);
               throwIfAborted(signal);
               const written = await statDataPath(path);
-              if (written.type !== 'file' || written.size !== repaired.length) {
-                throw new Error('The repaired EPUB could not be saved.');
+              if (written.type !== 'file' || written.size !== prepared.length) {
+                throw new Error('The extracted EPUB could not be saved.');
               }
               await validateEpubArchive(written.size, readRange);
             }
@@ -703,7 +788,7 @@ export async function downloadEpub(
               relativePath: finalPath,
               nativeUri,
               webViewUrl,
-              size: repaired?.length ?? stat.size,
+              size: prepared?.length ?? stat.size,
               transferredSize: stat.size,
             };
           },
@@ -770,6 +855,14 @@ export async function deleteDownloadedEpub(relativePath: string): Promise<void> 
   await deleteDataFile(relativePath);
 }
 
+const COVER_SLOT_KEY_PATTERN = /^s(\d+)-v(\d+)-c(\d+)\.([a-z]+)(?:--([a-z0-9_-]+))?$/i;
+
+export interface ResolvedCoverCacheKey {
+  fileName: string;
+  slotPrefix: string | null;
+  seriesId: number | null;
+}
+
 export type BeforeTransferCallback = (signal?: AbortSignal) => Promise<boolean> | boolean;
 export type ResolveCurrentCoverKeyCallback = (
   slotPrefix: string,
@@ -779,6 +872,79 @@ export interface CacheCoverOptions {
   offlineFallback?: boolean;
   beforeTransfer?: BeforeTransferCallback | undefined;
   resolveCurrentCoverKey?: ResolveCurrentCoverKeyCallback | undefined;
+}
+
+function safeCoverToken(value: string): string {
+  const normalized = value.replace(/[^a-z0-9_-]+/gi, '_').replace(/^\.+|\.+$/g, '');
+  if (!normalized) throw new Error('Invalid cover cache key.');
+  return normalized.slice(0, 96);
+}
+
+export function resolveCoverCacheKey(coverKey: number | string): ResolvedCoverCacheKey {
+  if (typeof coverKey === 'number') {
+    if (!Number.isSafeInteger(coverKey) || coverKey < 0) {
+      throw new Error('Invalid cover cache key.');
+    }
+    return {
+      fileName: `${coverKey}.img`,
+      slotPrefix: null,
+      seriesId: coverKey,
+    };
+  }
+  const trimmed = coverKey.trim();
+  if (!trimmed) throw new Error('Invalid cover cache key.');
+  const slotMatch = COVER_SLOT_KEY_PATTERN.exec(trimmed);
+  if (slotMatch) {
+    const seriesId = Number(slotMatch[1]);
+    const volumeId = Number(slotMatch[2]);
+    const chapterId = Number(slotMatch[3]);
+    const rawRev = slotMatch[5] ?? null;
+    if (
+      Number.isSafeInteger(seriesId) &&
+      Number.isSafeInteger(volumeId) &&
+      Number.isSafeInteger(chapterId)
+    ) {
+      const slotPrefix = `s${seriesId}-v${volumeId}-c${chapterId}`;
+      const rev = rawRev ? safeCoverToken(rawRev) : null;
+      const fileName = rev ? `${slotPrefix}--${rev}.img` : `${slotPrefix}.img`;
+      return {
+        fileName,
+        slotPrefix,
+        seriesId: seriesId > 0 ? seriesId : null,
+      };
+    }
+  }
+  if (/^\d+$/.test(trimmed)) {
+    const numeric = Number(trimmed);
+    if (Number.isSafeInteger(numeric) && numeric >= 0) {
+      return {
+        fileName: `${numeric}.img`,
+        slotPrefix: null,
+        seriesId: numeric,
+      };
+    }
+  }
+  const seriesMatch = /^s(\d+)-/i.exec(trimmed);
+  const seriesId =
+    seriesMatch && Number.isSafeInteger(Number(seriesMatch[1])) && Number(seriesMatch[1]) > 0
+      ? Number(seriesMatch[1])
+      : null;
+  const separatorMatch = /^(.*?)(?:--|:|@)(.+)$/.exec(trimmed);
+  if (separatorMatch && separatorMatch[1] && separatorMatch[2]) {
+    const slotPrefix = safeCoverToken(separatorMatch[1]);
+    const rev = safeCoverToken(separatorMatch[2]);
+    return {
+      fileName: `${slotPrefix}--${rev}.img`,
+      slotPrefix,
+      seriesId,
+    };
+  }
+  const slotPrefix = safeCoverToken(trimmed);
+  return {
+    fileName: `${slotPrefix}.img`,
+    slotPrefix,
+    seriesId,
+  };
 }
 
 function isSameCoverSlotFile(entryName: string, slotPrefix: string): boolean {

@@ -2,6 +2,7 @@
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { BookRecord, ServerConfig } from '../database/database';
+import type * as NativeDownloadModule from '../downloads/native-download';
 
 function deferred<T>() {
   let resolve!: (value: T | PromiseLike<T>) => void;
@@ -14,7 +15,6 @@ function deferred<T>() {
 }
 
 const hooks = vi.hoisted(() => ({
-  nativeDownloadLoads: 0,
   readerLoads: 0,
   readerGate: null as Promise<void> | null,
   verifyGate: null as Promise<{ webViewUrl: string; size: number }> | null,
@@ -79,7 +79,6 @@ describe('Library parallel reader preload', () => {
 
   beforeEach(async () => {
     vi.resetModules();
-    hooks.nativeDownloadLoads = 0;
     hooks.readerLoads = 0;
     hooks.readerGate = null;
     hooks.verifyGate = null;
@@ -160,19 +159,13 @@ describe('Library parallel reader preload', () => {
       },
     }));
 
-    vi.doMock('../downloads/native-download', () => {
-      hooks.nativeDownloadLoads += 1;
+    vi.doMock('../downloads/native-download', async (importOriginal) => {
+      const actual = await importOriginal<typeof NativeDownloadModule>();
       return {
-        EPUB_DOWNLOAD_ENDPOINT: '/api/Download/chapter',
-        EpubValidationError: class EpubValidationError extends Error {},
+        ...actual,
         verifyDownloadedEpub: vi.fn(
           async () => hooks.verifyGate ?? { webViewUrl: 'blob:test-book', size: 1024 },
         ),
-        cleanupInterruptedEpubDownloads: vi.fn(async () => undefined),
-        clearCoverCache: vi.fn(async () => undefined),
-        cacheCover: vi.fn(async () => 'blob:test-cover'),
-        downloadEpubToDevice: vi.fn(async () => ({ path: 'books/10.epub', size: 1024 })),
-        removeDownloadedEpub: vi.fn(async () => undefined),
       };
     });
 
@@ -266,7 +259,6 @@ describe('Library parallel reader preload', () => {
     const flushAsync = await mountLibrary();
     await flushAsync(12);
 
-    expect(hooks.nativeDownloadLoads).toBe(0);
     expect(hooks.readerLoads).toBe(0);
 
     const openButton = target.querySelector<HTMLButtonElement>('[data-book-open]');
@@ -276,7 +268,6 @@ describe('Library parallel reader preload', () => {
 
     // Reader chunk import must already be in flight while verifyDownloadedEpub and getProgress are still blocked.
     expect(hooks.readerLoads).toBe(1);
-    expect(hooks.nativeDownloadLoads).toBe(1);
     expect(target.querySelector('[data-testid="mock-reader"]')).toBeNull();
 
     verifyDeferred.resolve({ webViewUrl: 'blob:verified-epub', size: 2048 });

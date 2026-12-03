@@ -17,8 +17,6 @@ export const zhHans: PartialMessages = {
   // App shell, startup & release banner
   'app.openingAriaLabel': '正在打开 Turnleaf',
   'app.openingLibrary': '正在打开书库…',
-  'app.openingSetupAriaLabel': '正在打开设置',
-  'app.openingSetup': '正在打开设置…',
   'app.startupErrorTitle': '无法打开 Turnleaf',
   'app.updateAvailable': '发现新版本',
   'app.updateFoundAtStartup': '启动时检测到更新的 GitHub 版本。',
@@ -35,7 +33,6 @@ export const zhHans: PartialMessages = {
     'Turnleaf 无法打开本地数据。请先重试；重置为最后手段，会清除已保存的阅读进度和设置。',
   'app.error.databaseResetFailed':
     '无法重置本地数据。您已下载的 EPUB 文件仍保留在原位；请重试或重新安装应用。',
-  'app.error.onboardingLoadFailed': 'Turnleaf 无法加载服务器设置界面。请重试或重新加载应用。',
 
   // Onboarding & reconnect
   'onboarding.defaultLibraryName': '书籍',
@@ -250,6 +247,7 @@ export const zhHans: PartialMessages = {
   'library.msg.removeFailed': '无法移除《{title}》：{detail}',
   'library.msg.openReadFailed': 'Turnleaf 无法读取已下载的书籍。文件已保留，请重试打开。',
   'library.msg.openProgressFailed': 'Turnleaf 无法加载已保存的阅读位置。请重试打开此书。',
+  'library.msg.downloadedFileMissingOffline': '已下载的文件丢失。请连接到 Kavita 以重新下载。',
   'library.msg.downloadedFileMissing': '已下载的文件丢失。请重新下载。',
   'library.msg.savedPositionChangedReopen': '已保存的阅读位置发生了变化。请重新打开此书。',
   'library.msg.saveRemotePositionFailed': 'Turnleaf 无法保存 Kavita 阅读位置。请重新打开此书。',
@@ -291,6 +289,7 @@ export const zhHans: PartialMessages = {
   'bookActions.downloadAndOpen': '下载并打开',
   'bookActions.updateDownload': '更新下载',
   'bookActions.downloadForOffline': '下载以离线阅读',
+  'bookActions.savedOnThisDevice': '保存在本设备',
   'bookActions.syncFurthestRead': '同步至最远阅读进度',
   'bookActions.markAsRead': '标记为已读',
   'bookActions.removeDownload': '移除下载',
@@ -342,8 +341,6 @@ export const zhHans: PartialMessages = {
 
   // Settings modal
   'settings.title': '设置',
-  'settings.opening': '正在打开设置…',
-  'settings.loadError': 'Turnleaf 无法加载设置。请重试或重新加载应用。',
   'settings.closeAriaLabel': '关闭设置',
   'settings.appearanceTitle': '应用外观',
   'settings.appearanceDescription': '选择让您阅读舒适的配色与主题，更改会立即生效。',
@@ -439,6 +436,7 @@ export const zhHans: PartialMessages = {
   'reader.toolbar.textAriaLabel': '排版与阅读外观',
   'reader.toolbar.textTitle': '阅读外观',
   'reader.toolbar.text': '排版',
+  'reader.toolbar.marksActiveAriaLabel': '书签（当前页已加书签），书签与历史记录',
   'reader.toolbar.marksAriaLabel': '书签与历史记录',
   'reader.toolbar.marksTitle': '打开书签与历史记录',
   'reader.toolbar.marks': '书签',

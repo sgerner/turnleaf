@@ -1,4 +1,4 @@
-import type { DownloadedBookFile, EpubDownloadOptions } from './native-download';
+import { downloadEpub, type DownloadedBookFile, type EpubDownloadOptions } from './native-download';
 
 let sessionSequence = 0;
 
@@ -24,6 +24,7 @@ export function beginEpubDownloadSession(options: {
   beforeTransfer?: ((signal?: AbortSignal) => Promise<boolean> | boolean) | undefined;
   signal?: AbortSignal | undefined;
   onCommit?: () => void;
+  archiveTarget?: EpubDownloadOptions['archiveTarget'];
 }): EpubDownloadSession {
   const runId = `${Date.now().toString(36)}-${++sessionSequence}`;
   const temporaryPath = `books/${options.bookId}.${runId}.epub.partial`;
@@ -58,25 +59,24 @@ export function beginEpubDownloadSession(options: {
 
   const downloadOptions: EpubDownloadOptions = {
     runId,
+    archiveTarget: options.archiveTarget,
     onIrreversibleCommit: () => {
       committed = true;
       detachAbortRace?.();
       options.onCommit?.();
     },
   };
-  const transferPromise = import('./native-download').then(({ downloadEpub }) =>
-    downloadEpub(
-      options.downloadUrl,
-      options.apiKey,
-      options.bookId,
-      (percent) => {
-        if (!controller.signal.aborted) options.onProgress?.(percent);
-      },
-      options.serverOrigin,
-      options.beforeTransfer,
-      controller.signal,
-      downloadOptions,
-    ),
+  const transferPromise = downloadEpub(
+    options.downloadUrl,
+    options.apiKey,
+    options.bookId,
+    (percent) => {
+      if (!controller.signal.aborted) options.onProgress?.(percent);
+    },
+    options.serverOrigin,
+    options.beforeTransfer,
+    controller.signal,
+    downloadOptions,
   );
   void transferPromise.catch(() => {});
 
