@@ -1261,7 +1261,9 @@ describe('App cold-launch parallel hydration', () => {
     expect(container.textContent).toContain('Reconnect to Kavita');
 
     await unmount(mounted);
-    networkGetStatusMock.mockReset().mockResolvedValue({ connected: false, connectionType: 'none' });
+    networkGetStatusMock
+      .mockReset()
+      .mockResolvedValue({ connected: false, connectionType: 'none' });
     container.innerHTML = '';
     await clearDiagnostics();
 

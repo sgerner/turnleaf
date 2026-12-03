@@ -1003,6 +1003,9 @@ describe('Library first-open download reuse, banner visibility, and probe lifecy
         );
         return getProgressGate.promise;
       }
+      if (url.pathname === '/api/Library/libraries') {
+        return jsonResponse([{ id: 1, name: 'Books', type: 2 }]);
+      }
       if (url.pathname === '/api/Series/v2') {
         return jsonResponse([seriesListItem(undownloadedBook), seriesListItem(secondBook)]);
       }
@@ -1010,7 +1013,7 @@ describe('Library first-open download reuse, banner visibility, and probe lifecy
         const seriesId = Number(url.searchParams.get('seriesId'));
         return jsonResponse(seriesDetailPayload(seriesId === 2 ? secondBook : undownloadedBook));
       }
-      if (url.pathname === '/api/Image/series-cover') {
+      if (url.pathname === '/api/Image/chapter-cover') {
         return new Response(new Blob(['cover']), { status: 200 });
       }
       return jsonResponse({});
@@ -1078,13 +1081,16 @@ describe('Library first-open download reuse, banner visibility, and probe lifecy
           pageNum: 0,
         });
       }
+      if (url.pathname === '/api/Library/libraries') {
+        return jsonResponse([{ id: 1, name: 'Books', type: 2 }]);
+      }
       if (url.pathname === '/api/Series/v2') {
         return jsonResponse([seriesListItem(undownloadedBook)]);
       }
       if (url.pathname === '/api/Series/series-detail') {
         return jsonResponse(seriesDetailPayload(undownloadedBook));
       }
-      if (url.pathname === '/api/Image/series-cover') {
+      if (url.pathname === '/api/Image/chapter-cover') {
         return new Response(new Blob(['cover']), { status: 200 });
       }
       return jsonResponse({});
@@ -1124,13 +1130,16 @@ describe('Library first-open download reuse, banner visibility, and probe lifecy
           );
         });
       }
+      if (url.pathname === '/api/Library/libraries') {
+        return jsonResponse([{ id: 1, name: 'Books', type: 2 }]);
+      }
       if (url.pathname === '/api/Series/v2') {
         return jsonResponse([seriesListItem(undownloadedBook)]);
       }
       if (url.pathname === '/api/Series/series-detail') {
         return jsonResponse(seriesDetailPayload(undownloadedBook));
       }
-      if (url.pathname === '/api/Image/series-cover') {
+      if (url.pathname === '/api/Image/chapter-cover') {
         return new Response(new Blob(['cover']), { status: 200 });
       }
       return jsonResponse({});
@@ -1190,6 +1199,9 @@ describe('Library first-open download reuse, banner visibility, and probe lifecy
           pageNum: 0,
         });
       }
+      if (url.pathname === '/api/Library/libraries') {
+        return jsonResponse([{ id: 1, name: 'Books', type: 2 }]);
+      }
       if (url.pathname === '/api/Series/v2') {
         return jsonResponse([seriesListItem(undownloadedBook), seriesListItem(secondBook)]);
       }
@@ -1197,7 +1209,7 @@ describe('Library first-open download reuse, banner visibility, and probe lifecy
         const seriesId = Number(url.searchParams.get('seriesId'));
         return jsonResponse(seriesDetailPayload(seriesId === 2 ? secondBook : undownloadedBook));
       }
-      if (url.pathname === '/api/Image/series-cover') {
+      if (url.pathname === '/api/Image/chapter-cover') {
         return new Response(new Blob(['cover']), { status: 200 });
       }
       return jsonResponse({});
@@ -1262,13 +1274,16 @@ describe('Library first-open download reuse, banner visibility, and probe lifecy
           pageNum: 0,
         });
       }
+      if (url.pathname === '/api/Library/libraries') {
+        return jsonResponse([{ id: 1, name: 'Books', type: 2 }]);
+      }
       if (url.pathname === '/api/Series/v2') {
         return jsonResponse([seriesListItem(downloadedBook)]);
       }
       if (url.pathname === '/api/Series/series-detail') {
         return jsonResponse(seriesDetailPayload(downloadedBook));
       }
-      if (url.pathname === '/api/Image/series-cover') {
+      if (url.pathname === '/api/Image/chapter-cover') {
         return new Response(new Blob(['cover']), { status: 200 });
       }
       return jsonResponse({});
@@ -1313,13 +1328,16 @@ describe('Library first-open download reuse, banner visibility, and probe lifecy
           );
         });
       }
+      if (url.pathname === '/api/Library/libraries') {
+        return jsonResponse([{ id: 1, name: 'Books', type: 2 }]);
+      }
       if (url.pathname === '/api/Series/v2') {
         return jsonResponse([seriesListItem(downloadedBook)]);
       }
       if (url.pathname === '/api/Series/series-detail') {
         return jsonResponse(seriesDetailPayload(downloadedBook));
       }
-      if (url.pathname === '/api/Image/series-cover') {
+      if (url.pathname === '/api/Image/chapter-cover') {
         return new Response(new Blob(['cover']), { status: 200 });
       }
       return jsonResponse({});
@@ -1370,6 +1388,9 @@ describe('Library first-open download reuse, banner visibility, and probe lifecy
       const url = new URL(String(input));
       if (url.pathname === '/api/Reader/progress') {
         return new Response(null, { status: 204 });
+      }
+      if (url.pathname === '/api/Library/libraries') {
+        return jsonResponse([{ id: 1, name: 'Books', type: 2 }]);
       }
       if (url.pathname === '/api/Series/v2') {
         return jsonResponse([]);
@@ -1430,13 +1451,16 @@ describe('Library first-open download reuse, banner visibility, and probe lifecy
         progressStarted1A.resolve();
         return progressResponseGate1A.promise;
       }
+      if (url.pathname === '/api/Library/libraries') {
+        return jsonResponse([{ id: 1, name: 'Books', type: 2 }]);
+      }
       if (url.pathname === '/api/Series/v2') {
         return jsonResponse([seriesListItem(undownloadedBook)]);
       }
       if (url.pathname === '/api/Series/series-detail') {
         return jsonResponse(seriesDetailPayload(undownloadedBook));
       }
-      if (url.pathname === '/api/Image/series-cover') {
+      if (url.pathname === '/api/Image/chapter-cover') {
         return new Response(new Blob(['cover']), { status: 200 });
       }
       return jsonResponse({});
@@ -1481,13 +1505,16 @@ describe('Library first-open download reuse, banner visibility, and probe lifecy
         progressStarted1B.resolve();
         return progressResponseGate1B.promise;
       }
+      if (url.pathname === '/api/Library/libraries') {
+        return jsonResponse([{ id: 1, name: 'Books', type: 2 }]);
+      }
       if (url.pathname === '/api/Series/v2') {
         return jsonResponse([seriesListItem(undownloadedBook)]);
       }
       if (url.pathname === '/api/Series/series-detail') {
         return jsonResponse(seriesDetailPayload(undownloadedBook));
       }
-      if (url.pathname === '/api/Image/series-cover') {
+      if (url.pathname === '/api/Image/chapter-cover') {
         return new Response(new Blob(['cover']), { status: 200 });
       }
       return jsonResponse({});
@@ -1528,13 +1555,16 @@ describe('Library first-open download reuse, banner visibility, and probe lifecy
         progressStarted2.resolve();
         return progressResponseGate2.promise;
       }
+      if (url.pathname === '/api/Library/libraries') {
+        return jsonResponse([{ id: 1, name: 'Books', type: 2 }]);
+      }
       if (url.pathname === '/api/Series/v2') {
         return jsonResponse([seriesListItem(undownloadedBook)]);
       }
       if (url.pathname === '/api/Series/series-detail') {
         return jsonResponse(seriesDetailPayload(undownloadedBook));
       }
-      if (url.pathname === '/api/Image/series-cover') {
+      if (url.pathname === '/api/Image/chapter-cover') {
         return new Response(new Blob(['cover']), { status: 200 });
       }
       return jsonResponse({});
@@ -1589,13 +1619,16 @@ describe('Library first-open download reuse, banner visibility, and probe lifecy
         progressStarted1.resolve();
         return progressGate1.promise;
       }
+      if (url.pathname === '/api/Library/libraries') {
+        return jsonResponse([{ id: 1, name: 'Books', type: 2 }]);
+      }
       if (url.pathname === '/api/Series/v2') {
         return jsonResponse([seriesListItem(downloadedBook)]);
       }
       if (url.pathname === '/api/Series/series-detail') {
         return jsonResponse(seriesDetailPayload(downloadedBook));
       }
-      if (url.pathname === '/api/Image/series-cover') {
+      if (url.pathname === '/api/Image/chapter-cover') {
         return new Response(new Blob(['cover']), { status: 200 });
       }
       return jsonResponse({});
@@ -1658,13 +1691,16 @@ describe('Library first-open download reuse, banner visibility, and probe lifecy
         progressStarted2.resolve();
         return progressGate2.promise;
       }
+      if (url.pathname === '/api/Library/libraries') {
+        return jsonResponse([{ id: 1, name: 'Books', type: 2 }]);
+      }
       if (url.pathname === '/api/Series/v2') {
         return jsonResponse([seriesListItem(downloadedBook)]);
       }
       if (url.pathname === '/api/Series/series-detail') {
         return jsonResponse(seriesDetailPayload(downloadedBook));
       }
-      if (url.pathname === '/api/Image/series-cover') {
+      if (url.pathname === '/api/Image/chapter-cover') {
         return new Response(new Blob(['cover']), { status: 200 });
       }
       return jsonResponse({});
@@ -1725,13 +1761,16 @@ describe('Library first-open download reuse, banner visibility, and probe lifecy
         progressStarted3.resolve();
         return progressGate3.promise;
       }
+      if (url.pathname === '/api/Library/libraries') {
+        return jsonResponse([{ id: 1, name: 'Books', type: 2 }]);
+      }
       if (url.pathname === '/api/Series/v2') {
         return jsonResponse([seriesListItem(downloadedBook)]);
       }
       if (url.pathname === '/api/Series/series-detail') {
         return jsonResponse(seriesDetailPayload(downloadedBook));
       }
-      if (url.pathname === '/api/Image/series-cover') {
+      if (url.pathname === '/api/Image/chapter-cover') {
         return new Response(new Blob(['cover']), { status: 200 });
       }
       return jsonResponse({});
@@ -1817,6 +1856,9 @@ describe('Library first-open download reuse, banner visibility, and probe lifecy
         progressStartedB.resolve();
         return progressGateB.promise;
       }
+      if (url.pathname === '/api/Library/libraries') {
+        return jsonResponse([{ id: 1, name: 'Books', type: 2 }]);
+      }
       if (url.pathname === '/api/Series/v2') {
         return jsonResponse([seriesListItem(bookA), seriesListItem(bookB)]);
       }
@@ -1824,7 +1866,7 @@ describe('Library first-open download reuse, banner visibility, and probe lifecy
         const seriesId = Number(url.searchParams.get('seriesId'));
         return jsonResponse(seriesDetailPayload(seriesId === 2 ? bookB : bookA));
       }
-      if (url.pathname === '/api/Image/series-cover') {
+      if (url.pathname === '/api/Image/chapter-cover') {
         return new Response(new Blob(['cover']), { status: 200 });
       }
       return jsonResponse({});
@@ -1910,6 +1952,9 @@ describe('Library first-open download reuse, banner visibility, and probe lifecy
         progressStarted.resolve();
         return progressGate.promise;
       }
+      if (url.pathname === '/api/Library/libraries') {
+        return jsonResponse([{ id: 1, name: 'Books', type: 2 }]);
+      }
       if (url.pathname === '/api/Series/v2') {
         return jsonResponse([
           seriesListItem(catalogUsesRemappedSeries ? remappedBook : undownloadedBook),
@@ -1920,7 +1965,7 @@ describe('Library first-open download reuse, banner visibility, and probe lifecy
           seriesDetailPayload(catalogUsesRemappedSeries ? remappedBook : undownloadedBook),
         );
       }
-      if (url.pathname === '/api/Image/series-cover') {
+      if (url.pathname === '/api/Image/chapter-cover') {
         return new Response(new Blob(['cover']), { status: 200 });
       }
       return jsonResponse({});

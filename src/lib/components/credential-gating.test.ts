@@ -731,6 +731,14 @@ describe('credential state and 401 gating across App, Library, Onboarding, and R
 
     vi.mocked(fetch).mockImplementation(async (input) => {
       const url = String(input);
+      if (url.includes('/api/Library/libraries')) {
+        return {
+          ok: true,
+          status: 200,
+          headers: { get: () => null },
+          json: async () => [{ id: 1, name: 'Books', type: 2 }],
+        } as unknown as Response;
+      }
       if (url.includes('/api/Series/v2')) {
         return {
           ok: true,
@@ -772,7 +780,11 @@ describe('credential state and 401 gating across App, Library, Onboarding, and R
     expect(retryKeyButton).toBeDefined();
     retryKeyButton!.click();
 
-    await waitForCondition(() => target.querySelector('[data-credential-alert]') === null);
+    await waitForCondition(
+      () =>
+        target.querySelector('[data-credential-alert]') === null &&
+        vi.mocked(fetch).mock.calls.some(([input]) => String(input).includes('/api/Series/v2')),
+    );
     expect(
       vi.mocked(fetch).mock.calls.some(([input]) => String(input).includes('/api/Series/v2')),
     ).toBe(true);
@@ -961,6 +973,14 @@ describe('credential state and 401 gating across App, Library, Onboarding, and R
 
     vi.mocked(fetch).mockImplementation(async (input) => {
       const url = String(input);
+      if (url.includes('/api/Library/libraries')) {
+        return {
+          ok: true,
+          status: 200,
+          headers: { get: () => null },
+          json: async () => [{ id: 1, name: 'Books', type: 2 }],
+        } as unknown as Response;
+      }
       if (url.includes('/api/Series/v2')) {
         return {
           ok: true,
@@ -1291,6 +1311,14 @@ describe('credential state and 401 gating across App, Library, Onboarding, and R
           });
         }
         return { status: 204, headers: {}, url: options.url, data: '' };
+      }
+      if (options.url.includes('/api/Library/libraries')) {
+        return {
+          status: 200,
+          headers: {},
+          url: options.url,
+          data: JSON.stringify([{ id: 1, name: 'Books', type: 2 }]),
+        };
       }
       if (options.url.includes('/api/Series/v2')) {
         return { status: 200, headers: {}, url: options.url, data: '[]' };

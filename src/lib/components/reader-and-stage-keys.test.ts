@@ -812,6 +812,7 @@ describe('Reader and .app-stage keyboard and hardware button behavior', () => {
       });
       window.dispatchEvent(event);
       expect(event.defaultPrevented).toBe(true);
+      await flushAll();
       expect(spy).toHaveBeenCalledOnce();
     }
 
@@ -833,6 +834,7 @@ describe('Reader and .app-stage keyboard and hardware button behavior', () => {
       });
       iframe.contentDocument!.body.dispatchEvent(event);
       expect(event.defaultPrevented).toBe(true);
+      await flushAll();
       expect(spy).toHaveBeenCalledOnce();
     }
 
@@ -891,11 +893,13 @@ describe('Reader and .app-stage keyboard and hardware button behavior', () => {
     const pageNext = new Event('turnleafPageButton');
     Object.assign(pageNext, { direction: 'next' });
     window.dispatchEvent(pageNext);
+    await flushAll();
     expect(mocks.nextSpy).toHaveBeenCalledOnce();
 
     const pagePrev = new Event('turnleafPageButton');
     Object.assign(pagePrev, { direction: 'previous' });
     window.dispatchEvent(pagePrev);
+    await flushAll();
     expect(mocks.previousSpy).toHaveBeenCalledOnce();
 
     // Volume button is ignored while appearance.volumeButtons is false
@@ -1101,12 +1105,14 @@ describe('Reader and .app-stage keyboard and hardware button behavior', () => {
     });
     window.dispatchEvent(activeDomPageDown);
     expect(activeDomPageDown.defaultPrevented).toBe(true);
+    await flushAll();
     expect(mocks.nextSpy).toHaveBeenCalledOnce();
 
     mocks.previousSpy.mockClear();
     const activeNativePageUp = new Event('turnleafPageButton');
     Object.assign(activeNativePageUp, { direction: 'previous' });
     window.dispatchEvent(activeNativePageUp);
+    await flushAll();
     expect(mocks.previousSpy).toHaveBeenCalledOnce();
 
     // 2. Focused link inside EPUB iframe pauses native interception and blocks both DOM and native PageUp/PageDown

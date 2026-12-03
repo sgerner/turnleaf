@@ -140,7 +140,10 @@ vi.mock('./lib/native/credentials', async (importOriginal) => {
   };
 });
 
-vi.mock('./lib/sync/sync', () => ({ flushProgress: syncMocks.flushProgress }));
+vi.mock('./lib/sync/sync', () => ({
+  cancelProgressFlush: vi.fn(),
+  flushProgress: syncMocks.flushProgress,
+}));
 
 vi.mock('./lib/github/releases', () => ({
   fetchLatestGithubRelease: mocks.fetchLatestGithubRelease,
