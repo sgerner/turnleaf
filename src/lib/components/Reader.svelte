@@ -114,7 +114,7 @@
   type SyncedLocation = {
     xpath: string | null;
     percentage: number | null;
-    accept?: () => Promise<void>;
+    accept?: (resolvedCfi?: string) => Promise<void>;
   };
 
   type TocSelectionOperation = {
@@ -2890,21 +2890,31 @@
     reader: ReaderSession,
     progress: { xpath: string | null; percentage: number | null },
     attempt: number,
-  ): Promise<void> {
+  ): Promise<'restored' | 'failed' | 'superseded'> {
     linkReturnRevision += 1;
+    const linkRevision = linkReturnRevision;
     awaitingPostDisplayRelocation = false;
+    const superseded = () =>
+      !isCurrentNavigationAttempt(reader, attempt) ||
+      linkReturnRevision !== linkRevision ||
+      reader.hasPendingUserNavigation?.() === true;
+    if (superseded()) return 'superseded';
     if (progress.xpath) {
       const restored = await reader.displayServerLocation(progress.xpath);
-      if (!isCurrentNavigationAttempt(reader, attempt)) return;
-      if (restored) return;
+      if (superseded()) return 'superseded';
+      if (restored) return 'restored';
     }
+    if (superseded()) return 'superseded';
     if (
       typeof progress.percentage === 'number' &&
       Number.isFinite(progress.percentage) &&
       progress.percentage > 0
     ) {
-      await reader.displayServerPercentage(progress.percentage);
+      const restored = await reader.displayServerPercentage(progress.percentage);
+      if (superseded()) return 'superseded';
+      return restored ? 'restored' : 'failed';
     }
+    return 'failed';
   }
 
   async function confirmSyncLocation(): Promise<void> {
@@ -2918,10 +2928,24 @@
     const attempt = ++navigationGeneration;
     closeSyncConfirmation(false);
     try {
-      await progress.accept?.();
-      if (!isCurrentNavigationAttempt(reader, attempt)) return;
-      await displaySyncedLocation(reader, progress, attempt);
-      if (!isCurrentNavigationAttempt(reader, attempt)) return;
+      flushPendingAppearance();
+      const priorLocation = location;
+      const restored = await displaySyncedLocation(reader, progress, attempt);
+      if (!isCurrentNavigationAttempt(reader, attempt) || restored === 'superseded') return;
+      if (restored !== 'restored') throw new Error(t('reader.sync.latestOpenFailed'));
+      const restoreLinkRevision = linkReturnRevision;
+      const stillOwnsRestore = () =>
+        isCurrentNavigationAttempt(reader, attempt) &&
+        linkReturnRevision === restoreLinkRevision &&
+        reader.hasPendingUserNavigation?.() !== true;
+      try {
+        await progress.accept?.(location !== priorLocation ? location?.cfi : undefined);
+      } catch (cause) {
+        if (!stillOwnsRestore()) return;
+        if (priorLocation) await reader.displayCfi(priorLocation.cfi, 'search').catch(() => false);
+        throw cause;
+      }
+      if (!stillOwnsRestore()) return;
       showControls();
       restoreModalFocus(opener, () => readerToolbar ?? topRevealButton);
     } catch (cause) {
@@ -2950,11 +2974,17 @@
         return;
       }
       if (progress && !showFeedback && hasDivergentSyncLocation(progress)) {
-        await progress.accept?.();
-        if (destroyed || session !== reader || localNavigationDuringSession) return;
         const attempt = ++navigationGeneration;
-        await displaySyncedLocation(reader, progress, attempt);
-        if (!isCurrentNavigationAttempt(reader, attempt)) return;
+        flushPendingAppearance();
+        const priorLocation = location;
+        const restored = await displaySyncedLocation(reader, progress, attempt);
+        if (
+          restored !== 'restored' ||
+          localNavigationDuringSession ||
+          !isCurrentNavigationAttempt(reader, attempt)
+        )
+          return;
+        await progress.accept?.(location !== priorLocation ? location?.cfi : undefined);
       }
       if (showFeedback) {
         readerSyncMessage = t('reader.sync.synced');

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- fix(sync): keep saved progress until a remote XPath target is restored
+
 - feat: add searchable, bounded author and series filters
 
 - fix: stream Android transfers into private storage and export notes through the system picker
