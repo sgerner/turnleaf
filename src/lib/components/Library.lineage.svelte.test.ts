@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 
 import { flushSync, mount, unmount } from 'svelte';
+import { SvelteMap } from 'svelte/reactivity';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { BookRecord, ServerConfig } from '../database/database';
 import type * as ThemesModule from '../themes/themes';
@@ -170,7 +171,7 @@ vi.mock('../database/database', async (importOriginal) => {
       ),
     })),
     getPreferences: vi.fn(async (keys: readonly string[]) => {
-      const map = new Map<string, string>();
+      const map = new SvelteMap<string, string>();
       for (const key of keys) {
         const val = mocks.preferences.get(key);
         if (val !== undefined) map.set(key, val);
