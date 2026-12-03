@@ -65,14 +65,22 @@ export function serializeAppearance(value: Appearance): string {
 }
 
 export function parseAppearance(value: string): Appearance {
-  const parsed = JSON.parse(value) as Partial<Appearance>;
-  const mode = parsed.mode === 'dark' ? 'dark' : 'light';
-  const fontFamily = isReaderFontFamily(parsed.fontFamily)
+  let raw: unknown;
+  try {
+    raw = JSON.parse(value);
+  } catch {
+    return { ...defaultAppearance };
+  }
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return { ...defaultAppearance };
+  }
+  const parsed = raw as Record<string, unknown>;
+  const mode: ReadingMode = parsed.mode === 'dark' ? 'dark' : 'light';
+  const fontFamily: Appearance['fontFamily'] = isReaderFontFamily(parsed.fontFamily)
     ? parsed.fontFamily
     : defaultAppearance.fontFamily;
+  const alignment: Appearance['alignment'] = parsed.alignment === 'justify' ? 'justify' : 'start';
   return {
-    ...defaultAppearance,
-    ...parsed,
     mode,
     fontFamily,
     fontSize: clampNumber(parsed.fontSize, 14, 34, defaultAppearance.fontSize),
@@ -85,8 +93,15 @@ export function parseAppearance(value: string): Appearance {
     ),
     margin: clampPageMargin(parsed.margin),
     bottomMargin: clampNumber(parsed.bottomMargin, 0, 64, defaultAppearance.bottomMargin),
-    publisherStyles: parsed.publisherStyles !== false,
-    progressBar: parsed.progressBar !== false,
+    alignment,
+    publisherStyles:
+      typeof parsed.publisherStyles === 'boolean'
+        ? parsed.publisherStyles
+        : defaultAppearance.publisherStyles,
+    hyphenation: parsed.hyphenation === true,
+    progressBar:
+      typeof parsed.progressBar === 'boolean' ? parsed.progressBar : defaultAppearance.progressBar,
+    keepAwake: parsed.keepAwake === true,
     volumeButtons: parsed.volumeButtons === true,
   };
 }
