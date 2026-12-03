@@ -246,6 +246,9 @@ describe('native EPUB download boundary', () => {
     await Promise.all([result, vi.runAllTimersAsync()]);
 
     expect(FileTransfer.downloadFile).toHaveBeenCalledTimes(2);
+    for (const [request] of vi.mocked(FileTransfer.downloadFile).mock.calls) {
+      expect(request).toMatchObject({ connectTimeout: 10_000, readTimeout: 10_000 });
+    }
     expect(native.renamed).toBe(true);
     const log = exportDiagnostics({ appVersion: 'test', platform: 'android' });
     expect(log).toContain('endpoint=/api/Download/chapter');
@@ -1787,6 +1790,8 @@ describe('Android private transfer boundary and manifest permissions', () => {
       url: 'https://books.example.com/kavita/download/final?chapterId=9',
       headers: { 'x-api-key': 'secret' },
       disableRedirects: true,
+      connectTimeout: 10_000,
+      readTimeout: 10_000,
       progress: true,
       serverOrigin: 'https://books.example.com',
     });

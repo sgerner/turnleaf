@@ -157,6 +157,8 @@ export const pt: PartialMessages = {
   'library.settingsTitle': 'Configurações',
   'library.refreshLibraryAriaLabel': 'Atualizar biblioteca',
   'library.refreshTitle': 'Atualizar',
+  'library.continueReadingNextVolume': 'Continuar lendo · Próximo volume',
+  'library.downloadToResumeSuffix': '· Baixar para retomar',
   'library.continueReading': 'Continuar lendo',
   'library.unknownAuthor': 'Autor desconhecido',
   'library.complete': 'concluído',
@@ -289,6 +291,8 @@ export const pt: PartialMessages = {
     'O Turnleaf não conseguiu ler o livro baixado. O arquivo foi mantido. Tente abri-lo novamente.',
   'library.msg.openProgressFailed':
     'O Turnleaf não conseguiu carregar a posição de leitura salva. Tente abrir o livro novamente.',
+  'library.msg.downloadedFileMissingOffline':
+    'O arquivo baixado está ausente. Conecte-se ao Kavita para baixá-lo novamente.',
   'library.msg.downloadedFileMissing': 'O arquivo baixado está ausente. Baixe-o novamente.',
   'library.msg.savedPositionChangedReopen':
     'A posição de leitura salva mudou. Abra o livro novamente.',
@@ -528,6 +532,8 @@ export const pt: PartialMessages = {
   'reader.appearance.pageMargins': 'Margens da página',
   'reader.appearance.bottomMargin': 'Margem inferior',
   'reader.appearance.paragraphSpacing': 'Espaçamento de parágrafos',
+  'reader.appearance.letterSpacing': 'Espaçamento entre letras',
+  'reader.appearance.wordSpacing': 'Espaçamento entre palavras',
   'reader.appearance.em': '{value} em',
   'reader.appearance.alignment': 'Alinhamento',
   'reader.appearance.alignmentNatural': 'Natural',

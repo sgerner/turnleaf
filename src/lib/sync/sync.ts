@@ -6,80 +6,502 @@ import {
 } from '../database/database';
 import { KavitaError, type KavitaClient } from '../kavita/client';
 import type { KavitaProgress } from '../kavita/types';
+import { EMPTY_DATE, normalizeKavitaUtcTimestamp } from '../kavita/validation';
+import {
+  clearUnconfirmedUploads,
+  deleteUnconfirmedUpload,
+  getSyncStorageEpoch,
+  getUnconfirmedUpload,
+  isAcceptedUnconfirmedUpload,
+  isSyncStorageEpochCurrent,
+  recordUnconfirmedUpload,
+  type SyncStorageEpoch,
+  type UnconfirmedUpload,
+  UNCONFIRMED_SYNC_DIRECTORY,
+  UNCONFIRMED_SYNC_FILE_PATH,
+  UNCONFIRMED_SYNC_STORAGE_KEY,
+} from './unconfirmed-uploads';
+
+export {
+  clearUnconfirmedUploads,
+  UNCONFIRMED_SYNC_DIRECTORY,
+  UNCONFIRMED_SYNC_FILE_PATH,
+  UNCONFIRMED_SYNC_STORAGE_KEY,
+};
 
 export interface FlushProgressOptions {
+  signal?: AbortSignal;
   shouldSkipBook?: (bookId: string) => Promise<boolean> | boolean;
 }
 
-const flushing = new Map<string, Promise<void>>();
-const flushingOptions = new Map<string, FlushProgressOptions | undefined>();
+interface ActiveFlush {
+  client: KavitaClient;
+  controller: AbortController;
+  epoch: SyncStorageEpoch;
+  outcome: Promise<void>;
+  settlement: Promise<void>;
+  subscribers: Set<symbol>;
+  shouldSkipBook?: ((bookId: string) => Promise<boolean> | boolean) | undefined;
+}
 
+const flushing = new Map<string, ActiveFlush>();
+
+function isAbortSignal(
+  value: AbortSignal | FlushProgressOptions | undefined,
+): value is AbortSignal {
+  return Boolean(value && typeof (value as AbortSignal).aborted === 'boolean');
+}
+
+async function shouldSkipPendingBook(
+  bookId: string,
+  getShouldSkipBook: () => ((bookId: string) => Promise<boolean> | boolean) | undefined,
+): Promise<boolean> {
+  const skip = getShouldSkipBook()?.(bookId);
+  return typeof skip === 'boolean' ? skip : skip ? await skip : false;
+}
+
+function normalizeScrollId(value: string | null | undefined): string | null {
+  return value ? value : null;
+}
+
+function isEmptyRemoteDate(value: string | undefined): boolean {
+  return value !== undefined && (value === EMPTY_DATE || value.startsWith('0001-01-01'));
+}
+
+function validRemoteTimestamp(value: string | undefined): string | null {
+  return normalizeKavitaUtcTimestamp(value);
+}
+
+function resolveReconciledServerTimestamp(
+  payload: KavitaProgress,
+  remote: KavitaProgress,
+): string | null {
+  if (remote.chapterId !== payload.chapterId) return null;
+  if (isEmptyRemoteDate(remote.lastModifiedUtc)) return null;
+  const payloadScrollId = normalizeScrollId(payload.bookScrollId);
+  const remoteScrollId = normalizeScrollId(remote.bookScrollId);
+  if (remote.pageNum !== payload.pageNum || remoteScrollId !== payloadScrollId) {
+    return null;
+  }
+  const remoteTimestamp = validRemoteTimestamp(remote.lastModifiedUtc);
+  const hasRemoteLocation = remote.pageNum > 0 || remoteScrollId !== null;
+  if (!hasRemoteLocation && remoteTimestamp === null) {
+    return null;
+  }
+  return remoteTimestamp ?? new Date().toISOString();
+}
+
+function isDefiniteUploadRejection(error: unknown): boolean {
+  if (error instanceof DOMException && error.name === 'AbortError') {
+    return true;
+  }
+  if (!(error instanceof KavitaError)) return false;
+  if (error.transportDenied || error.kind === 'authentication') return true;
+  return (
+    error.kind === 'server' &&
+    error.status !== undefined &&
+    error.status >= 400 &&
+    error.status < 500
+  );
+}
+
+function attachCaller(entry: ActiveFlush, signal?: AbortSignal): Promise<void> {
+  const subscriber = Symbol('flush-caller');
+  entry.subscribers.add(subscriber);
+  if (!signal) {
+    return entry.outcome.finally(() => {
+      entry.subscribers.delete(subscriber);
+    });
+  }
+  if (signal.aborted) {
+    entry.subscribers.delete(subscriber);
+    if (entry.subscribers.size === 0) entry.controller.abort();
+    return Promise.resolve();
+  }
+  return new Promise<void>((resolve, reject) => {
+    let settled = false;
+    const onAbort = () => {
+      if (settled) return;
+      settled = true;
+      entry.subscribers.delete(subscriber);
+      // Caller-local cancellation: only abort the shared transport controller
+      // when no other caller is still awaiting this flush.
+      if (entry.subscribers.size === 0) {
+        entry.controller.abort();
+      }
+      resolve();
+    };
+    signal.addEventListener('abort', onAbort, { once: true });
+    entry.outcome.then(
+      () => {
+        signal.removeEventListener('abort', onAbort);
+        entry.subscribers.delete(subscriber);
+        if (!settled) {
+          settled = true;
+          resolve();
+        }
+      },
+      (error: unknown) => {
+        signal.removeEventListener('abort', onAbort);
+        entry.subscribers.delete(subscriber);
+        if (!settled) {
+          settled = true;
+          reject(error);
+        }
+      },
+    );
+  });
+}
+
+/**
+ * Explicitly cancel the shared progress flush for `serverId` (or all servers),
+ * such as on network disconnect, credential replacement, or Library teardown.
+ */
+export function cancelProgressFlush(serverId?: string): void {
+  if (serverId !== undefined) {
+    flushing.get(serverId)?.controller.abort();
+    return;
+  }
+  for (const active of flushing.values()) {
+    active.controller.abort();
+  }
+}
+
+/**
+ * Flush queued reading progress for `serverId`.
+ *
+ * Cancellation and recovery policy:
+ * - Passing `signal` (or `options.signal`) provides caller-local cancellation:
+ *   aborting `signal` resolves that caller's returned promise immediately, and
+ *   only aborts the underlying flush if no other callers remain subscribed to
+ *   the shared run.
+ * - Passing `options.shouldSkipBook` withholds queued revisions for books whose
+ *   newest local save is held while still uploading unaffected books.
+ * - `cancelProgressFlush` or supplying a new `KavitaClient` instance explicitly
+ *   aborts the shared run, while keeping replacement uploads serialized behind
+ *   the real transport settlement of any in-flight request.
+ * - Before dispatching `saveProgress`, Turnleaf persists a durable upload
+ *   intent, upgrades it to a durable receipt once Kavita accepts the write (or
+ *   after authoritative `getProgress` reconciliation of an interrupted intent),
+ *   and gates SQLite `confirmSync` on that durable receipt so retries across
+ *   journal faults, `SQLITE_BUSY`, or app restarts never re-POST an accepted
+ *   revision.
+ */
 export function flushProgress(
   client: KavitaClient,
   serverId: string,
-  options?: FlushProgressOptions,
+  signalOrOptions?: AbortSignal | FlushProgressOptions,
 ): Promise<void> {
-  if (options) {
-    flushingOptions.set(serverId, options);
-  }
-  const pending = flushing.get(serverId);
-  if (pending) return pending;
-  const current = run(client, serverId, () => flushingOptions.get(serverId)).finally(() => {
-    if (flushing.get(serverId) === current) {
-      flushing.delete(serverId);
-      flushingOptions.delete(serverId);
+  const signal = isAbortSignal(signalOrOptions) ? signalOrOptions : signalOrOptions?.signal;
+  const shouldSkipBook = isAbortSignal(signalOrOptions)
+    ? undefined
+    : signalOrOptions?.shouldSkipBook;
+  if (signal?.aborted) return Promise.resolve();
+  const epoch = getSyncStorageEpoch(serverId);
+  const existing = flushing.get(serverId);
+  if (
+    existing &&
+    existing.client === client &&
+    !existing.controller.signal.aborted &&
+    isSyncStorageEpochCurrent(serverId, existing.epoch)
+  ) {
+    if (shouldSkipBook !== undefined) {
+      existing.shouldSkipBook = shouldSkipBook;
     }
+    return attachCaller(existing, signal);
+  }
+  existing?.controller.abort();
+  const controller = new AbortController();
+  const subscribers = new Set<symbol>();
+
+  const entry: ActiveFlush = {
+    client,
+    controller,
+    epoch,
+    outcome: Promise.resolve(),
+    settlement: Promise.resolve(),
+    subscribers,
+    shouldSkipBook,
+  };
+  const outcome = (async () => {
+    if (existing) {
+      await existing.settlement;
+    }
+    if (controller.signal.aborted || !isSyncStorageEpochCurrent(serverId, epoch)) return;
+    await run(client, serverId, controller.signal, epoch, () => entry.shouldSkipBook);
+  })();
+  const settlement = outcome.then(
+    () => undefined,
+    () => undefined,
+  );
+  void settlement.finally(() => {
+    if (flushing.get(serverId) === entry) flushing.delete(serverId);
   });
-  flushing.set(serverId, current);
-  return current;
+  entry.outcome = outcome;
+  entry.settlement = settlement;
+  flushing.set(serverId, entry);
+  return attachCaller(entry, signal);
 }
 
 async function run(
   client: KavitaClient,
   serverId: string,
-  getOptions: () => FlushProgressOptions | undefined,
+  signal: AbortSignal,
+  epoch: SyncStorageEpoch,
+  getShouldSkipBook: () => ((bookId: string) => Promise<boolean> | boolean) | undefined,
 ): Promise<void> {
-  const failures: unknown[] = [];
+  const failures = new Map<string, unknown>();
   const attempted = new Map<string, PendingSyncItem>();
   let stoppedByTransport = false;
-  while (!stoppedByTransport) {
-    const allPending = await getPendingSync(serverId);
+  while (!signal.aborted && !stoppedByTransport && isSyncStorageEpochCurrent(serverId, epoch)) {
+    let pendingRows: PendingSyncItem[];
+    try {
+      pendingRows = await getPendingSync(serverId);
+    } catch (readError) {
+      if (signal.aborted || !isSyncStorageEpochCurrent(serverId, epoch)) return;
+      throw readError;
+    }
     const pending: PendingSyncItem[] = [];
-    for (const item of allPending) {
-      const skip = getOptions()?.shouldSkipBook?.(item.bookId);
-      if (typeof skip === 'boolean' ? skip : skip ? await skip : false) continue;
+    for (const item of pendingRows) {
+      if (signal.aborted || !isSyncStorageEpochCurrent(serverId, epoch)) break;
+      if (await shouldSkipPendingBook(item.bookId, getShouldSkipBook)) continue;
       const previous = attempted.get(item.bookId);
       if (previous?.revision !== item.revision || previous.updatedAt !== item.updatedAt) {
         pending.push(item);
       }
     }
-    if (pending.length === 0) break;
+    if (signal.aborted || !isSyncStorageEpochCurrent(serverId, epoch) || pending.length === 0) {
+      break;
+    }
     for (const item of pending) {
-      const skip = getOptions()?.shouldSkipBook?.(item.bookId);
-      if (typeof skip === 'boolean' ? skip : skip ? await skip : false) continue;
-      attempted.set(item.bookId, item);
+      if (signal.aborted || !isSyncStorageEpochCurrent(serverId, epoch)) break;
+      if (await shouldSkipPendingBook(item.bookId, getShouldSkipBook)) continue;
+
+      let payload: KavitaProgress;
       try {
-        await client.saveProgress(JSON.parse(item.payload) as KavitaProgress);
-        await confirmSync(item.bookId, new Date().toISOString(), item.revision, item.updatedAt);
-      } catch (error) {
-        if (error instanceof KavitaError && error.transportDenied) {
-          stoppedByTransport = true;
+        payload = JSON.parse(item.payload) as KavitaProgress;
+      } catch (parseError) {
+        attempted.set(item.bookId, item);
+        failures.set(item.bookId, parseError);
+        continue;
+      }
+
+      let cached: UnconfirmedUpload | undefined;
+      try {
+        const cachedOrPromise = getUnconfirmedUpload(serverId, item.bookId);
+        cached = cachedOrPromise instanceof Promise ? await cachedOrPromise : cachedOrPromise;
+      } catch (journalReadError) {
+        if (!isSyncStorageEpochCurrent(serverId, epoch)) return;
+        if (signal.aborted) break;
+        attempted.set(item.bookId, item);
+        failures.set(item.bookId, journalReadError);
+        continue;
+      }
+      if (!isSyncStorageEpochCurrent(serverId, epoch)) return;
+
+      const matchingUpload =
+        cached !== undefined &&
+        cached.revision === item.revision &&
+        cached.updatedAt === item.updatedAt &&
+        cached.payload === item.payload
+          ? cached
+          : undefined;
+      if (cached && !matchingUpload) {
+        try {
+          await deleteUnconfirmedUpload(serverId, item.bookId, epoch);
+        } catch (journalDeleteError) {
+          if (!isSyncStorageEpochCurrent(serverId, epoch)) return;
+          if (signal.aborted) break;
+          attempted.set(item.bookId, item);
+          failures.set(item.bookId, journalDeleteError);
+          continue;
+        }
+        if (!isSyncStorageEpochCurrent(serverId, epoch)) return;
+      }
+
+      let serverUpdatedAt =
+        matchingUpload && isAcceptedUnconfirmedUpload(matchingUpload)
+          ? matchingUpload.serverUpdatedAt
+          : undefined;
+
+      if (!serverUpdatedAt && matchingUpload?.status === 'intent') {
+        if (signal.aborted || !isSyncStorageEpochCurrent(serverId, epoch)) break;
+        if (typeof client.getProgress === 'function' && typeof payload.chapterId === 'number') {
+          try {
+            const remote = await client.getProgress(payload.chapterId, signal);
+            if (!isSyncStorageEpochCurrent(serverId, epoch)) return;
+            const reconciledAt = resolveReconciledServerTimestamp(payload, remote);
+            if (reconciledAt !== null) {
+              try {
+                await recordUnconfirmedUpload(
+                  serverId,
+                  item.bookId,
+                  {
+                    status: 'accepted',
+                    revision: item.revision,
+                    updatedAt: item.updatedAt,
+                    payload: item.payload,
+                    serverUpdatedAt: reconciledAt,
+                  },
+                  epoch,
+                );
+                if (!isSyncStorageEpochCurrent(serverId, epoch)) return;
+                serverUpdatedAt = reconciledAt;
+                attempted.set(item.bookId, item);
+              } catch (receiptError) {
+                if (!isSyncStorageEpochCurrent(serverId, epoch)) return;
+                if (signal.aborted) break;
+                attempted.set(item.bookId, item);
+                failures.set(item.bookId, receiptError);
+                continue;
+              }
+            }
+          } catch (reconcileError) {
+            if (!isSyncStorageEpochCurrent(serverId, epoch)) return;
+            if (signal.aborted) break;
+            if (reconcileError instanceof KavitaError && reconcileError.transportDenied) {
+              stoppedByTransport = true;
+              break;
+            }
+            attempted.set(item.bookId, item);
+            try {
+              await markSyncFailure(
+                item.bookId,
+                reconcileError instanceof Error ? reconcileError.message : 'Sync failed',
+                item.revision,
+                item.updatedAt,
+                { serverId, epoch },
+              );
+            } catch {
+              // Keep syncing remaining books even if SQLite cannot record this failure yet.
+            }
+            if (!isSyncStorageEpochCurrent(serverId, epoch)) return;
+            failures.set(item.bookId, reconcileError);
+            continue;
+          }
+        }
+      }
+
+      if (!serverUpdatedAt) {
+        if (signal.aborted || !isSyncStorageEpochCurrent(serverId, epoch)) break;
+        attempted.set(item.bookId, item);
+        const hadExistingIntent = matchingUpload?.status === 'intent';
+        if (!hadExistingIntent) {
+          try {
+            await recordUnconfirmedUpload(
+              serverId,
+              item.bookId,
+              {
+                status: 'intent',
+                revision: item.revision,
+                updatedAt: item.updatedAt,
+                payload: item.payload,
+                intentRecordedAt: new Date().toISOString(),
+              },
+              epoch,
+            );
+          } catch (intentError) {
+            if (!isSyncStorageEpochCurrent(serverId, epoch)) return;
+            if (signal.aborted) break;
+            failures.set(item.bookId, intentError);
+            continue;
+          }
+          if (!isSyncStorageEpochCurrent(serverId, epoch)) return;
+          if (signal.aborted) {
+            await deleteUnconfirmedUpload(serverId, item.bookId, epoch).catch(() => {});
+            break;
+          }
+        } else if (signal.aborted) {
           break;
         }
-        await markSyncFailure(
-          item.bookId,
-          error instanceof Error ? error.message : 'Sync failed',
-          item.revision,
-          item.updatedAt,
-        );
-        failures.push(error);
+
+        try {
+          await client.saveProgress(payload, signal);
+        } catch (uploadError) {
+          if (!isSyncStorageEpochCurrent(serverId, epoch)) return;
+          if (isDefiniteUploadRejection(uploadError)) {
+            await deleteUnconfirmedUpload(serverId, item.bookId, epoch).catch(() => {});
+          }
+          if (!isSyncStorageEpochCurrent(serverId, epoch)) return;
+          if (signal.aborted) break;
+          if (uploadError instanceof KavitaError && uploadError.transportDenied) {
+            stoppedByTransport = true;
+            break;
+          }
+          try {
+            await markSyncFailure(
+              item.bookId,
+              uploadError instanceof Error ? uploadError.message : 'Sync failed',
+              item.revision,
+              item.updatedAt,
+              { serverId, epoch },
+            );
+          } catch {
+            // Keep syncing remaining books even if SQLite cannot record this failure yet.
+          }
+          if (!isSyncStorageEpochCurrent(serverId, epoch)) return;
+          failures.set(item.bookId, uploadError);
+          continue;
+        }
+
+        if (!isSyncStorageEpochCurrent(serverId, epoch)) {
+          return;
+        }
+
+        // Even if `signal` aborted while a non-cancellable native POST was in
+        // flight, resolving here while the storage/server epoch is still
+        // current means Kavita accepted the write: require a durable receipt
+        // before local SQLite confirmation.
+        const acceptedAt = new Date().toISOString();
+        try {
+          await recordUnconfirmedUpload(
+            serverId,
+            item.bookId,
+            {
+              status: 'accepted',
+              revision: item.revision,
+              updatedAt: item.updatedAt,
+              payload: item.payload,
+              serverUpdatedAt: acceptedAt,
+            },
+            epoch,
+          );
+          if (!isSyncStorageEpochCurrent(serverId, epoch)) return;
+          serverUpdatedAt = acceptedAt;
+        } catch (receiptError) {
+          if (!isSyncStorageEpochCurrent(serverId, epoch)) return;
+          if (signal.aborted) break;
+          failures.set(item.bookId, receiptError);
+          continue;
+        }
+      } else {
+        attempted.set(item.bookId, item);
       }
+
+      if (!isSyncStorageEpochCurrent(serverId, epoch)) {
+        return;
+      }
+      try {
+        await confirmSync(item.bookId, serverUpdatedAt, item.revision, item.updatedAt, {
+          serverId,
+          epoch,
+        });
+        if (!isSyncStorageEpochCurrent(serverId, epoch)) return;
+        await deleteUnconfirmedUpload(serverId, item.bookId, epoch).catch(() => {});
+        failures.delete(item.bookId);
+      } catch (confirmError) {
+        if (!isSyncStorageEpochCurrent(serverId, epoch)) return;
+        failures.set(item.bookId, confirmError);
+      }
+      if (signal.aborted || !isSyncStorageEpochCurrent(serverId, epoch)) break;
     }
   }
-  if (failures.length > 0) {
+  if (signal.aborted || !isSyncStorageEpochCurrent(serverId, epoch)) return;
+  if (failures.size > 0) {
+    const errors = [...failures.values()];
     throw new AggregateError(
-      failures,
-      `${failures.length} reading progress item${failures.length === 1 ? '' : 's'} failed to sync.`,
+      errors,
+      `${errors.length} reading progress item${errors.length === 1 ? '' : 's'} failed to sync.`,
     );
   }
 }

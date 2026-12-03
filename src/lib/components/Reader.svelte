@@ -406,6 +406,9 @@
   let interactiveReaderFocus = $state(false);
   let destroyed = false;
   let localNavigationDuringSession = false;
+  let turnInFlight = false;
+  let queuedTurnDirection: 'next' | 'previous' | null = null;
+  let queuedTurnGeneration = 0;
   let navigationGeneration = 0;
   let annotationsPanelGeneration = 0;
   let activeBookId = untrack(() => bookId);
@@ -663,6 +666,7 @@
   function flushPendingState(): void {
     if (destroyed) return;
     session?.flushPendingLocation?.();
+    session?.flushPendingNavigation?.();
     flushPendingAppearance();
     flushPendingPreferences();
   }
@@ -827,7 +831,9 @@
   }
 
   onDestroy(() => {
+    queuedTurnDirection = null;
     session?.flushPendingLocation?.();
+    session?.flushPendingNavigation?.();
     flushPendingAppearance();
     session?.destroy();
     session = null;
@@ -1053,11 +1059,20 @@
     resumeChromeHide();
   }
 
+  function requestBack(): void {
+    queuedTurnDirection = null;
+    session?.flushPendingLocation?.();
+    session?.flushPendingNavigation?.();
+    flushPendingAppearance();
+    flushPendingPreferences();
+    onBack();
+  }
+
   function handleErrorDialogClose(): void {
     if (canDismissError()) {
       dismissError();
     } else if (!retryingReader) {
-      onBack();
+      requestBack();
     }
   }
 
@@ -1452,6 +1467,12 @@
     new Intl.NumberFormat(getResolvedLocale(), {
       minimumFractionDigits: 1,
       maximumFractionDigits: 1,
+    }),
+  );
+  const spacingFormatter = $derived(
+    new Intl.NumberFormat(getResolvedLocale(), {
+      minimumFractionDigits: 2,
+      maximumFractionDigits: 2,
     }),
   );
   const editingBookmarkIndex = $derived(
@@ -3521,18 +3542,46 @@
     if (!reader || Boolean(error)) return;
     linkReturnRevision += 1;
     awaitingPostDisplayRelocation = false;
+    if (turnInFlight) {
+      queuedTurnDirection = direction;
+      queuedTurnGeneration = ++navigationGeneration;
+      return;
+    }
+    turnInFlight = true;
+    let nextDirection: 'next' | 'previous' | null = direction;
     const opener = activeElement();
-    const attempt = ++navigationGeneration;
+    let activeAttempt = ++navigationGeneration;
     try {
-      flushPendingAppearance();
-      if (direction === 'next') await reader.next();
-      else await reader.previous();
+      while (nextDirection && session === reader && !destroyed && !error) {
+        awaitingPostDisplayRelocation = false;
+        flushPendingAppearance();
+        const currentDirection = nextDirection;
+        nextDirection = null;
+        if (currentDirection === 'next') await reader.next();
+        else await reader.previous();
+        if (
+          queuedTurnDirection !== null &&
+          isCurrentNavigationAttempt(reader, queuedTurnGeneration)
+        ) {
+          nextDirection = queuedTurnDirection;
+          queuedTurnDirection = null;
+          activeAttempt = ++navigationGeneration;
+        } else {
+          queuedTurnDirection = null;
+        }
+      }
     } catch (cause) {
-      if (!isCurrentNavigationAttempt(reader, attempt)) return;
+      const hadCurrentQueuedTurn =
+        queuedTurnDirection !== null && isCurrentNavigationAttempt(reader, queuedTurnGeneration);
+      queuedTurnDirection = null;
+      if (!isCurrentNavigationAttempt(reader, activeAttempt) && !hadCurrentQueuedTurn) return;
       openReaderError(
         cause instanceof Error ? cause.message : t('reader.error.pageDisplayFailed'),
         opener,
       );
+    } finally {
+      turnInFlight = false;
+      queuedTurnDirection = null;
     }
   }
 
@@ -3928,7 +3977,7 @@
   }
 
   function handleBackButton(): boolean {
-    if (!closeActiveReaderLayer()) onBack();
+    if (!closeActiveReaderLayer()) requestBack();
     return true;
   }
 
@@ -4429,7 +4478,7 @@
             <button
               class="btn preset-tonal-surface min-h-12"
               type="button"
-              onclick={onBack}
+              onclick={requestBack}
               aria-label={t('reader.toolbar.backAriaLabel')}
               title={t('reader.toolbar.backAriaLabel')}
             >
@@ -4765,6 +4814,54 @@
                 updateAppearance({ paragraphSpacing: Number(event.currentTarget.value) }, true)}
               onchange={(event) =>
                 commitSliderAppearance({ paragraphSpacing: Number(event.currentTarget.value) })}
+            />
+          </label>
+          <label class="label mt-4">
+            <span class="label-text">
+              {t('reader.appearance.letterSpacing')}:
+              <span aria-hidden="true">
+                {spacingFormatter.format(appearance.letterSpacing)}
+              </span>
+            </span>
+            <input
+              class="range"
+              type="range"
+              aria-label={t('reader.appearance.letterSpacing')}
+              aria-valuetext={t('reader.appearance.em', {
+                value: spacingFormatter.format(appearance.letterSpacing),
+              })}
+              min="0"
+              max="0.2"
+              step="0.01"
+              value={appearance.letterSpacing}
+              oninput={(event) =>
+                updateAppearance({ letterSpacing: Number(event.currentTarget.value) }, true)}
+              onchange={(event) =>
+                commitSliderAppearance({ letterSpacing: Number(event.currentTarget.value) })}
+            />
+          </label>
+          <label class="label mt-4">
+            <span class="label-text">
+              {t('reader.appearance.wordSpacing')}:
+              <span aria-hidden="true">
+                {spacingFormatter.format(appearance.wordSpacing)}
+              </span>
+            </span>
+            <input
+              class="range"
+              type="range"
+              aria-label={t('reader.appearance.wordSpacing')}
+              aria-valuetext={t('reader.appearance.em', {
+                value: spacingFormatter.format(appearance.wordSpacing),
+              })}
+              min="0"
+              max="0.25"
+              step="0.01"
+              value={appearance.wordSpacing}
+              oninput={(event) =>
+                updateAppearance({ wordSpacing: Number(event.currentTarget.value) }, true)}
+              onchange={(event) =>
+                commitSliderAppearance({ wordSpacing: Number(event.currentTarget.value) })}
             />
           </label>
           <label class="label mt-4">
@@ -5989,7 +6086,7 @@
           <button
             class="btn btn-multiline min-h-11 preset-filled-error-500"
             type="button"
-            onclick={onBack}
+            onclick={requestBack}
           >
             {t('common.back')}
           </button>

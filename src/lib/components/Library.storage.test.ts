@@ -386,6 +386,15 @@ vi.mock('@capacitor/filesystem', () => ({
         return { data: btoa(binary) };
       },
     ),
+    writeFile: vi.fn(async ({ path, data }: { path: string; data: string }) => {
+      const binary = atob(data);
+      const bytes = new Uint8Array(binary.length);
+      for (let index = 0; index < binary.length; index += 1) {
+        bytes[index] = binary.charCodeAt(index);
+      }
+      harness.files.set(path, bytes);
+      return { uri: `file://${path}` };
+    }),
     readdir: vi.fn(async ({ path }: { path: string }) => {
       if (harness.readdirError) throw harness.readdirError;
       const prefix = `${path}/`;
@@ -904,6 +913,38 @@ describe('Library local EPUB reconciliation and server deletion gating', () => {
     });
   });
 
+  it('offers retry when an offline file disappears without starting a remote transfer', async () => {
+    const book = createCatalogBook(1, 'The Other Wind');
+    const path = `books/${book.id.replaceAll(':', '-')}.epub`;
+    await saveServer(server);
+    await reconcileBooks(server.id, [book]);
+    await markDownloaded(book.id, path, validEpubBytes.byteLength);
+    harness.files.set(path, validEpubBytes);
+    installCatalogHttp([book]);
+
+    const { target } = await mountLibrary();
+    await vi.waitFor(() => expect(target.querySelector('[data-book-open]')).not.toBeNull());
+    harness.files.delete(path);
+    harness.setNetworkStatusSilent(false);
+    for (const listener of harness.networkListeners) {
+      listener({ connected: false, connectionType: 'none' });
+    }
+    await vi.waitFor(() => expect(target.textContent).toContain('No network connection'));
+    target.querySelector<HTMLButtonElement>('[data-book-open]')!.click();
+
+    await vi.waitFor(() => {
+      const alert = target.querySelector('[data-banner="download-failure"]');
+      expect(alert?.textContent).toContain('Connect to Kavita to download it again.');
+      expect(alert?.querySelector<HTMLButtonElement>('button')?.disabled).toBe(true);
+    });
+    expect((await getBooks(server.id))[0]?.downloadPath).toBeNull();
+    expect(
+      vi
+        .mocked(AppPrivateTransfer.downloadFile)
+        .mock.calls.some(([request]) => request.path.includes('books/')),
+    ).toBe(false);
+  });
+
   it('cancels a card download before finalization and cleans up a late transfer', async () => {
     const book = createCatalogBook(1, 'The Other Wind');
     await saveServer(server);
@@ -1394,6 +1435,13 @@ describe('Library local EPUB reconciliation and server deletion gating', () => {
         recordedOfflineUrls.push(url);
       }
       const parsed = new URL(url);
+      if (parsed.pathname === '/api/Library/libraries') {
+        return {
+          status: 200,
+          headers: {},
+          data: [{ id: book.libraryId, name: 'Books', type: 2 }],
+        };
+      }
       if (parsed.pathname === '/api/Series/v2') {
         return {
           status: 200,
@@ -1649,6 +1697,9 @@ describe('Library local EPUB reconciliation and server deletion gating', () => {
         progressRequests.push(url);
         return { status: 204, headers: {}, data: '' };
       }
+      if (parsed.pathname === '/api/Library/libraries') {
+        return { status: 200, headers: {}, data: [{ id: 1, name: 'Books', type: 2 }] };
+      }
       if (parsed.pathname === '/api/Account/refresh-account') {
         // Trigger local SQLite read failure right when pending gate resolution reads persistedBooks
         failNextBooksReadInGate = true;
@@ -1719,6 +1770,9 @@ describe('Library local EPUB reconciliation and server deletion gating', () => {
       if (parsed.pathname === '/api/Reader/progress') {
         progressRequests.push(url);
         return { status: 204, headers: {}, data: '' };
+      }
+      if (parsed.pathname === '/api/Library/libraries') {
+        return { status: 200, headers: {}, data: [{ id: 1, name: 'Books', type: 2 }] };
       }
       if (parsed.pathname === '/api/Account/refresh-account') {
         return { status: 200, headers: {}, data: { id: 1, username: 'alice' } };
@@ -1815,6 +1869,9 @@ describe('Library local EPUB reconciliation and server deletion gating', () => {
       if (parsed.pathname === '/api/Reader/progress') {
         progressRequests.push(url);
         return { status: 204, headers: {}, data: '' };
+      }
+      if (parsed.pathname === '/api/Library/libraries') {
+        return { status: 200, headers: {}, data: libraries };
       }
       if (parsed.pathname === '/api/Series/v2') {
         return {

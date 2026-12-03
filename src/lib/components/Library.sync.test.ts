@@ -203,6 +203,7 @@ const readerMocks = vi.hoisted(() => {
     displayServerPercentage = vi.fn(async (percentage: number) =>
       this.real ? this.real.displayServerPercentage(percentage) : true,
     );
+    resize = vi.fn();
     flushPendingLocation = () => {
       if (this.real) {
         this.real.flushPendingLocation();
@@ -211,7 +212,7 @@ const readerMocks = vi.hoisted(() => {
       flushPendingLocation();
     };
     flushPendingNavigation = () => {
-      this.flushPendingLocation();
+      this.real?.flushPendingNavigation();
     };
     destroy = vi.fn(() => {
       if (this.real) {
@@ -733,6 +734,9 @@ describe('Library concurrent progress uploads and catalog refreshes', () => {
     let seriesRequests = 0;
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
       const url = new URL(String(input));
+      if (url.pathname === '/api/Library/libraries') {
+        return jsonResponse([{ id: 1, name: 'Books', type: 2 }]);
+      }
       if (url.pathname === '/api/Series/v2') {
         seriesRequests += 1;
         return jsonResponse([seriesListItem(0)]);
@@ -774,6 +778,9 @@ describe('Library concurrent progress uploads and catalog refreshes', () => {
       if (url.pathname === '/api/Reader/progress') {
         progressUploaded.resolve();
         return new Response(null, { status: 204 });
+      }
+      if (url.pathname === '/api/Library/libraries') {
+        return jsonResponse([{ id: 1, name: 'Books', type: 2 }]);
       }
       if (url.pathname === '/api/Series/v2') {
         return jsonResponse([seriesListItem(0)]);
@@ -832,6 +839,9 @@ describe('Library concurrent progress uploads and catalog refreshes', () => {
           await secondUploadGate.promise;
         }
         return new Response(null, { status: 204 });
+      }
+      if (url.pathname === '/api/Library/libraries') {
+        return jsonResponse([{ id: 1, name: 'Books', type: 2 }]);
       }
       if (url.pathname === '/api/Series/v2') {
         if (init?.signal) catalogSignals.push(init.signal);
@@ -1000,6 +1010,9 @@ describe('Library concurrent progress uploads and catalog refreshes', () => {
       if (url.pathname === '/api/Reader/progress') {
         return jsonResponse({}, 401);
       }
+      if (url.pathname === '/api/Library/libraries') {
+        return jsonResponse([{ id: 1, name: 'Books', type: 2 }]);
+      }
       if (url.pathname === '/api/Series/v2') {
         seriesAttempt += 1;
         if (seriesAttempt === 1) {
@@ -1085,13 +1098,16 @@ describe('Library concurrent progress uploads and catalog refreshes', () => {
           lastModifiedUtc: '2026-09-08T00:00:00.000Z',
         });
       }
+      if (url.pathname === '/api/Library/libraries') {
+        return jsonResponse([{ id: 1, name: 'Books', type: 2 }]);
+      }
       if (url.pathname === '/api/Series/v2') {
         return jsonResponse([seriesListItem(0)]);
       }
       if (url.pathname === '/api/Series/series-detail') {
         return jsonResponse(seriesDetailPayload(0));
       }
-      if (url.pathname === '/api/Image/series-cover') {
+      if (url.pathname === '/api/Image/chapter-cover') {
         return new Response(new Blob(['cover']), { status: 200 });
       }
       return jsonResponse({});
@@ -1273,6 +1289,9 @@ describe('Library concurrent progress uploads and catalog refreshes', () => {
       if (url.pathname === '/api/Reader/get-progress') {
         return jsonResponse({ pageNum: 0, bookScrollId: null });
       }
+      if (url.pathname === '/api/Library/libraries') {
+        return jsonResponse([{ id: 1, name: 'Books', type: 2 }]);
+      }
       if (url.pathname === '/api/Series/v2') {
         return jsonResponse([seriesListItem(0)]);
       }
@@ -1369,6 +1388,9 @@ describe('Library concurrent progress uploads and catalog refreshes', () => {
       if (url.pathname === '/api/Reader/get-progress') {
         return jsonResponse({ pageNum: 0, bookScrollId: null });
       }
+      if (url.pathname === '/api/Library/libraries') {
+        return jsonResponse([{ id: 1, name: 'Books', type: 2 }]);
+      }
       if (url.pathname === '/api/Series/v2') {
         return jsonResponse([seriesListItem(0)]);
       }
@@ -1445,6 +1467,9 @@ describe('Library concurrent progress uploads and catalog refreshes', () => {
       if (url.pathname === '/api/Reader/progress') {
         await uploadGate.promise;
         return new Response(null, { status: 204 });
+      }
+      if (url.pathname === '/api/Library/libraries') {
+        return jsonResponse([{ id: 1, name: 'Books', type: 2 }]);
       }
       if (url.pathname === '/api/Series/v2') {
         return jsonResponse([seriesListItem(0)]);
@@ -1654,9 +1679,16 @@ describe('Library concurrent progress uploads and catalog refreshes', () => {
           bookScrollId: null,
         });
       }
+      if (url.pathname === '/api/Library/libraries') {
+        return jsonResponse([{ id: 1, name: 'Books', type: 2 }]);
+      }
       if (url.pathname === '/api/Series/v2') return jsonResponse([seriesListItem(0)]);
       if (url.pathname === '/api/Series/series-detail') return jsonResponse(seriesDetailPayload(0));
-      if (url.pathname === '/api/Image/series-cover') {
+      if (
+        url.pathname === '/api/Image/chapter-cover' ||
+        url.pathname === '/api/Image/volume-cover' ||
+        url.pathname === '/api/Image/series-cover'
+      ) {
         return new Response(new Blob(['cover']), { status: 200 });
       }
       return jsonResponse({});
@@ -2268,6 +2300,14 @@ describe('Library concurrent progress uploads and catalog refreshes', () => {
         if (url.pathname === '/api/Reader/progress') {
           return { data: {}, status: 204, headers: {}, url: options.url };
         }
+        if (url.pathname === '/api/Library/libraries') {
+          return {
+            data: [{ id: 1, name: 'Books', type: 2 }],
+            status: 200,
+            headers: {},
+            url: options.url,
+          };
+        }
         if (url.pathname === '/api/Series/v2') {
           return { data: [seriesListItem(50)], status: 200, headers: {}, url: options.url };
         }
@@ -2309,6 +2349,14 @@ describe('Library concurrent progress uploads and catalog refreshes', () => {
     vi.mocked(CapacitorHttp.request).mockImplementation(
       async (options: HttpOptions): Promise<HttpResponse> => {
         const url = new URL(options.url);
+        if (url.pathname === '/api/Library/libraries') {
+          return {
+            data: [{ id: 1, name: 'Books', type: 2 }],
+            status: 200,
+            headers: {},
+            url: options.url,
+          };
+        }
         if (url.pathname === '/api/Series/v2') {
           seriesRequests += 1;
           if (seriesRequests === 1) {
@@ -2369,6 +2417,19 @@ describe('Library concurrent progress uploads and catalog refreshes', () => {
         }
         uploaded = true;
         return new Response(null, { status: 204 });
+      }
+      if (url.pathname === '/api/Reader/get-progress') {
+        return jsonResponse({
+          libraryId: 1,
+          seriesId: 1,
+          volumeId: 1,
+          chapterId: 10,
+          pageNum: 0,
+          bookScrollId: null,
+        });
+      }
+      if (url.pathname === '/api/Library/libraries') {
+        return jsonResponse([{ id: 1, name: 'Books', type: 2 }]);
       }
       if (url.pathname === '/api/Series/v2') {
         return jsonResponse([seriesListItem(45)]);
@@ -2433,6 +2494,14 @@ describe('Library concurrent progress uploads and catalog refreshes', () => {
         if (url.pathname === '/api/Reader/progress') {
           return { status: 204, headers: {}, url: options.url, data: '' };
         }
+        if (url.pathname === '/api/Library/libraries') {
+          return {
+            status: 200,
+            headers: {},
+            url: options.url,
+            data: [{ id: 1, name: 'Books', type: 2 }],
+          };
+        }
         if (url.pathname === '/api/Series/v2') {
           return { status: 200, headers: {}, url: options.url, data: [seriesListItem(25)] };
         }
@@ -2480,6 +2549,14 @@ describe('Library concurrent progress uploads and catalog refreshes', () => {
         const url = new URL(options.url);
         if (url.pathname === '/api/Reader/progress') {
           return { status: 204, headers: {}, url: options.url, data: '' };
+        }
+        if (url.pathname === '/api/Library/libraries') {
+          return {
+            status: 200,
+            headers: {},
+            url: options.url,
+            data: [{ id: 1, name: 'Books', type: 2 }],
+          };
         }
         if (url.pathname === '/api/Series/v2') {
           seriesPageCalls += 1;
@@ -2618,6 +2695,15 @@ describe('Library concurrent progress uploads and catalog refreshes', () => {
       async (options: HttpOptions): Promise<HttpResponse> => {
         nativeHttpCalls += 1;
         const url = new URL(options.url);
+        if (url.pathname === '/api/Library/libraries') {
+          await stalledSeriesGate.promise;
+          return {
+            status: 200,
+            headers: {},
+            url: options.url,
+            data: [{ id: 1, name: 'Books', type: 2 }],
+          };
+        }
         if (url.pathname === '/api/Series/v2') {
           await stalledSeriesGate.promise;
           return { status: 200, headers: {}, url: options.url, data: [seriesListItem(0)] };
@@ -2692,6 +2778,14 @@ describe('Library concurrent progress uploads and catalog refreshes', () => {
         if (url.pathname === '/api/Reader/progress') {
           progressUploads += 1;
           return { status: 204, headers: {}, url: options.url, data: '' };
+        }
+        if (url.pathname === '/api/Library/libraries') {
+          return {
+            status: 200,
+            headers: {},
+            url: options.url,
+            data: [{ id: 1, name: 'Books', type: 2 }],
+          };
         }
         if (url.pathname === '/api/Series/v2') {
           return { status: 200, headers: {}, url: options.url, data: [seriesListItem(30)] };
@@ -2773,6 +2867,14 @@ describe('Library concurrent progress uploads and catalog refreshes', () => {
       vi.mocked(CapacitorHttp.request).mockImplementation(
         async (options: HttpOptions): Promise<HttpResponse> => {
           const url = new URL(options.url);
+          if (url.pathname === '/api/Library/libraries') {
+            return {
+              status: 200,
+              headers: {},
+              url: options.url,
+              data: [{ id: 1, name: 'Books', type: 2 }],
+            };
+          }
           if (url.pathname === '/api/Series/v2') {
             seriesCalls += 1;
             if (failWire) throw new Error('Wi-Fi route unreachable');
@@ -2876,6 +2978,14 @@ describe('Library concurrent progress uploads and catalog refreshes', () => {
     vi.mocked(CapacitorHttp.request).mockImplementation(
       async (options: HttpOptions): Promise<HttpResponse> => {
         const url = new URL(options.url);
+        if (url.pathname === '/api/Library/libraries') {
+          return {
+            status: 200,
+            headers: {},
+            url: options.url,
+            data: [{ id: 1, name: 'Books', type: 2 }],
+          };
+        }
         if (url.pathname === '/api/Series/v2') {
           if (failSeries) throw new Error('Server unreachable');
           return {
@@ -3037,6 +3147,14 @@ describe('Library concurrent progress uploads and catalog refreshes', () => {
       async (options: HttpOptions): Promise<HttpResponse> => {
         const url = new URL(options.url);
         seenPaths.push(url.pathname);
+        if (url.pathname === '/api/Library/libraries') {
+          return {
+            status: 200,
+            headers: {},
+            url: options.url,
+            data: [{ id: 1, name: 'Books', type: 2 }],
+          };
+        }
         if (url.pathname === '/api/Series/v2') {
           return { status: 200, headers: {}, url: options.url, data: [seriesListItem(0)] };
         }
@@ -3182,6 +3300,14 @@ describe('Library concurrent progress uploads and catalog refreshes', () => {
       async (options: HttpOptions): Promise<HttpResponse> => {
         const url = new URL(options.url);
         seenPaths.push(url.pathname);
+        if (url.pathname === '/api/Library/libraries') {
+          return {
+            status: 200,
+            headers: {},
+            url: options.url,
+            data: [{ id: 1, name: 'Books', type: 2 }],
+          };
+        }
         if (url.pathname === '/api/Series/v2') {
           if (seriesMode === 'auth') {
             return { status: 401, headers: {}, url: options.url, data: '' };
@@ -3407,6 +3533,9 @@ describe('Library concurrent progress uploads and catalog refreshes', () => {
           bookScrollId: latest?.bookScrollId ?? null,
         });
       }
+      if (url.pathname === '/api/Library/libraries') {
+        return jsonResponse([{ id: 1, name: 'Books', type: 2 }]);
+      }
       if (url.pathname === '/api/Series/v2') {
         return jsonResponse([seriesListItem(0)]);
       }
@@ -3599,6 +3728,9 @@ describe('Library concurrent progress uploads and catalog refreshes', () => {
           bookScrollId: latest?.bookScrollId ?? null,
         });
       }
+      if (url.pathname === '/api/Library/libraries') {
+        return jsonResponse([{ id: 1, name: 'Books', type: 2 }]);
+      }
       if (url.pathname === '/api/Series/v2') return jsonResponse([seriesListItem(0)]);
       if (url.pathname === '/api/Series/series-detail') return jsonResponse(seriesDetailPayload(0));
       if (url.pathname === '/api/Image/series-cover') {
@@ -3733,6 +3865,9 @@ describe('Library concurrent progress uploads and catalog refreshes', () => {
       if (url.pathname === '/api/Reader/get-progress') {
         return jsonResponse({ pageNum: 0, bookScrollId: null });
       }
+      if (url.pathname === '/api/Library/libraries') {
+        return jsonResponse([{ id: 1, name: 'Books', type: 2 }]);
+      }
       if (url.pathname === '/api/Series/v2') {
         return jsonResponse([seriesListItem(0)]);
       }
@@ -3863,6 +3998,9 @@ describe('Library concurrent progress uploads and catalog refreshes', () => {
       if (url.pathname === '/api/Reader/get-progress') {
         return jsonResponse({ pageNum: 0, bookScrollId: null });
       }
+      if (url.pathname === '/api/Library/libraries') {
+        return jsonResponse([{ id: 1, name: 'Books', type: 2 }]);
+      }
       if (url.pathname === '/api/Series/v2') {
         return jsonResponse([seriesListItem(0)]);
       }
@@ -3891,8 +4029,10 @@ describe('Library concurrent progress uploads and catalog refreshes', () => {
       pageIndex: 3,
       pageCount: 5,
     };
+    let flushCalls = 0;
     readerMocks.flushPendingLocation.mockImplementation(() => {
-      if (pendingExitLocation) {
+      flushCalls += 1;
+      if (flushCalls >= 3 && pendingExitLocation) {
         const next = pendingExitLocation;
         pendingExitLocation = null;
         readerMocks.emitLocation(next, 'link');
@@ -4002,6 +4142,311 @@ describe('Library concurrent progress uploads and catalog refreshes', () => {
     expect((await getPendingSync(server.id)).length).toBe(1);
   });
 
+  it('replays deferred sync attempts after resolvingOpenProgress or dismissing a conflict dialog', async () => {
+    let progressSaveCount = 0;
+    const verifyGate = deferred<{ relativePath: string; webViewUrl: string }>();
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = new URL(String(input));
+      if (url.pathname === '/api/Reader/progress') {
+        progressSaveCount += 1;
+        return new Response(null, { status: 204 });
+      }
+      if (url.pathname === '/api/Reader/get-progress') {
+        return jsonResponse({
+          libraryId: 1,
+          seriesId: 1,
+          volumeId: 1,
+          chapterId: 10,
+          pageNum: 75,
+          bookScrollId: '//body/p[75]',
+          lastModifiedUtc: '2026-09-08T00:00:00.000Z',
+        });
+      }
+      if (url.pathname === '/api/Library/libraries') {
+        return jsonResponse([{ id: 1, name: 'Books', type: 2 }]);
+      }
+      if (url.pathname === '/api/Series/v2') {
+        return jsonResponse([seriesListItem(0)]);
+      }
+      if (url.pathname === '/api/Series/series-detail') {
+        return jsonResponse(seriesDetailPayload(0));
+      }
+      if (url.pathname === '/api/Image/series-cover') {
+        return new Response(new Blob(['cover']), { status: 200 });
+      }
+      return jsonResponse({});
+    });
+
+    const { target } = await mountLibrary();
+    await waitForCondition(() => Boolean(target.querySelector('[data-book-open]')));
+
+    await saveLocalProgress(seededBook, 'epubcfi(/6/4!/4/2)', '//body/p[2]', 0.25, 1);
+    verifyDownloadedEpubMock.mockImplementationOnce(() => verifyGate.promise);
+
+    target.querySelector<HTMLButtonElement>('[data-book-open]')!.click();
+    flushSync();
+
+    for (const listener of appStateListeners) listener({ isActive: false });
+    expect(progressSaveCount).toBe(0);
+
+    verifyGate.resolve({ relativePath: 'books/book-1.epub', webViewUrl: 'blob:book-1' });
+    await waitForCondition(() => Boolean(target.textContent?.includes('Continue from Kavita')));
+    expect(progressSaveCount).toBe(0);
+
+    const cancelButton = Array.from(target.querySelectorAll<HTMLButtonElement>('button')).find(
+      (button) => button.textContent?.trim() === 'Cancel',
+    );
+    expect(cancelButton).toBeDefined();
+    cancelButton!.click();
+    flushSync();
+
+    await waitForCondition(async () => (await getPendingSync(server.id)).length === 0);
+    expect(progressSaveCount).toBe(1);
+  });
+
+  it('replaces a stalled pre-disconnect upload on reconnect without recording a failure and aborts on unmount', async () => {
+    const secondBook: BookRecord = {
+      ...seededBook,
+      id: 'server-1:1:11',
+      chapterId: 11,
+      title: 'The Dispossessed',
+    };
+    await reconcileBooks(server.id, [seededBook, secondBook]);
+    await saveLocalProgress(seededBook, 'epubcfi(/6/4!/4/6)', '//body/p[6]', 0.45, 1);
+    await saveLocalProgress(secondBook, 'epubcfi(/6/6!/4/4)', '//body/p[4]', 0.3, 1);
+
+    const progressSignals: Array<AbortSignal | undefined> = [];
+    const firstUploadStarted = deferred<void>();
+    const releaseFirstUploadAfterReconnect = deferred<Response>();
+    const unmountUploadStarted = deferred<void>();
+    const releaseUnmountRedirect = deferred<Response>();
+    let uploadAttempt = 0;
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = new URL(String(input));
+      if (url.pathname === '/api/Reader/progress') {
+        uploadAttempt += 1;
+        progressSignals.push(init?.signal ?? undefined);
+        if (uploadAttempt === 1) {
+          // Simulate a held request that only settles after disconnect + reconnect.
+          firstUploadStarted.resolve();
+          return releaseFirstUploadAfterReconnect.promise;
+        }
+        if (uploadAttempt <= 3) {
+          return new Response(null, { status: 204 });
+        }
+        unmountUploadStarted.resolve();
+        return releaseUnmountRedirect.promise;
+      }
+      if (url.pathname === '/api/Reader/get-progress') {
+        return jsonResponse({
+          libraryId: 1,
+          seriesId: 1,
+          volumeId: 1,
+          chapterId: Number(url.searchParams.get('chapterId') ?? 10),
+          pageNum: 0,
+          bookScrollId: null,
+        });
+      }
+      if (url.pathname === '/api/Library/libraries') {
+        return jsonResponse([{ id: 1, name: 'Books', type: 2 }]);
+      }
+      if (url.pathname === '/api/Series/v2') {
+        return jsonResponse([seriesListItem(0)]);
+      }
+      if (url.pathname === '/api/Series/series-detail') {
+        return jsonResponse(seriesDetailPayload(0));
+      }
+      if (url.pathname === '/api/Image/series-cover') {
+        return new Response(new Blob(['cover']), { status: 200 });
+      }
+      return jsonResponse({});
+    });
+
+    const { instance } = await mountLibrary();
+    await firstUploadStarted.promise;
+
+    networkConnected = false;
+    for (const listener of networkListeners) {
+      listener({ connected: false, connectionType: 'none' });
+    }
+    expect(progressSignals[0]?.aborted).toBe(false);
+
+    // Reconnect before the held upload settles: cancels remaining queued items and schedules one retry behind settlement.
+    networkConnected = true;
+    for (const listener of networkListeners) {
+      listener({ connected: true, connectionType: 'wifi' });
+    }
+    expect(progressSignals[0]?.aborted).toBe(false);
+    expect(uploadAttempt).toBe(1);
+
+    // Let the held pre-disconnect request fail after reconnect; queued retry reconciles the intent and flushes both books.
+    releaseFirstUploadAfterReconnect.reject(new Error('socket closed'));
+    await waitForCondition(async () => (await getPendingSync(server.id)).length === 0);
+    expect(uploadAttempt).toBe(3);
+
+    await saveLocalProgress(seededBook, 'epubcfi(/6/4!/4/10)', '//body/p[10]', 0.6, 1);
+    for (const listener of appStateListeners) listener({ isActive: false });
+    await unmountUploadStarted.promise;
+
+    const index = mountedInstances.indexOf(instance);
+    if (index >= 0) mountedInstances.splice(index, 1);
+    await unmount(instance);
+
+    // Unmount aborts the flush before following a redirect hop, without dispatching hop 2 or recording a failure.
+    releaseUnmountRedirect.resolve(
+      new Response(null, { status: 307, headers: { Location: '/api/Reader/progress' } }),
+    );
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(uploadAttempt).toBe(4);
+    await expect(getSyncStatus(server.id)).resolves.toMatchObject({
+      pendingCount: 1,
+      failedCount: 0,
+      lastError: null,
+    });
+  });
+
+  it('refreshes syncStatus immediately when local progress is saved offline', async () => {
+    networkConnected = false;
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(jsonResponse({}));
+
+    const { target } = await mountLibrary();
+    await waitForCondition(() => Boolean(target.querySelector('[data-book-actions]')));
+
+    target.querySelector<HTMLButtonElement>('[data-book-actions]')!.click();
+    flushSync();
+
+    const markReadButton = Array.from(target.querySelectorAll<HTMLButtonElement>('button')).find(
+      (button) => button.textContent?.trim() === 'Mark as read',
+    );
+    expect(markReadButton).toBeDefined();
+    flushSync(() => {
+      markReadButton!.click();
+    });
+
+    const confirmMarkReadButton = Array.from(
+      target.querySelectorAll<HTMLButtonElement>('[role="alertdialog"] button'),
+    ).find((button) => button.textContent?.trim() === 'Mark as read');
+    expect(confirmMarkReadButton).toBeDefined();
+    confirmMarkReadButton!.click();
+
+    await waitForCondition(() =>
+      Boolean(target.textContent?.includes('1 reading progress update waiting to sync.')),
+    );
+  });
+
+  it('routes manual Reader sync through generation-bound syncWork across disconnect/reconnect and preserves upload failure errors', async () => {
+    const progressSignals: Array<AbortSignal | undefined> = [];
+    const stalledManualUploadStarted = deferred<void>();
+    const releaseStalledManualUpload = deferred<Response>();
+    let uploadAttempt = 0;
+    let failUploads = false;
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = new URL(String(input));
+      if (url.pathname === '/api/Reader/progress') {
+        uploadAttempt += 1;
+        progressSignals.push(init?.signal ?? undefined);
+        if (failUploads) {
+          return jsonResponse({}, 500);
+        }
+        if (uploadAttempt === 1) {
+          stalledManualUploadStarted.resolve();
+          return releaseStalledManualUpload.promise;
+        }
+        return new Response(null, { status: 204 });
+      }
+      if (url.pathname === '/api/Reader/get-progress') {
+        return jsonResponse({
+          libraryId: 1,
+          seriesId: 1,
+          volumeId: 1,
+          chapterId: 10,
+          pageNum: 0,
+          bookScrollId: null,
+        });
+      }
+      if (url.pathname === '/api/Library/libraries') {
+        return jsonResponse([{ id: 1, name: 'Books', type: 2 }]);
+      }
+      if (url.pathname === '/api/Series/v2') {
+        return jsonResponse([seriesListItem(0)]);
+      }
+      if (url.pathname === '/api/Series/series-detail') {
+        return jsonResponse(seriesDetailPayload(0));
+      }
+      if (url.pathname === '/api/Image/series-cover') {
+        return new Response(new Blob(['cover']), { status: 200 });
+      }
+      return jsonResponse({});
+    });
+
+    const { target } = await mountLibrary();
+    await waitForCondition(() => Boolean(target.querySelector('[data-book-open]')));
+
+    target.querySelector<HTMLButtonElement>('[data-book-open]')!.click();
+    await waitForCondition(() =>
+      Boolean(target.querySelector('button[aria-label="Show reading controls"]')),
+    );
+    flushSync();
+
+    await saveLocalProgress(seededBook, 'epubcfi(/6/4!/4/4)', '//body/p[4]', 0.25, 1);
+
+    target.querySelector<HTMLButtonElement>('button[aria-label="Show reading controls"]')!.click();
+    flushSync();
+
+    const syncButton = target.querySelector<HTMLButtonElement>(
+      'button[aria-label="Sync latest reading position"]',
+    );
+    expect(syncButton).not.toBeNull();
+    syncButton!.click();
+
+    await stalledManualUploadStarted.promise;
+
+    // Brief disconnect preserves in-flight upload until reconnect replaces it.
+    networkConnected = false;
+    for (const listener of networkListeners) {
+      listener({ connected: false, connectionType: 'none' });
+    }
+    expect(progressSignals[0]?.aborted).toBe(false);
+
+    networkConnected = true;
+    for (const listener of networkListeners) {
+      listener({ connected: true, connectionType: 'wifi' });
+    }
+    expect(progressSignals[0]?.aborted).toBe(false);
+    expect(uploadAttempt).toBe(1);
+
+    releaseStalledManualUpload.reject(new Error('socket closed'));
+    await waitForCondition(() =>
+      Boolean(
+        target.textContent?.includes('Reading progress is saved here and still waiting to upload.'),
+      ),
+    );
+    await waitForCondition(async () => (await getPendingSync(server.id)).length === 0);
+    expect(uploadAttempt).toBe(2);
+
+    // Subsequent manual Reader sync once online succeeds cleanly.
+    target
+      .querySelector<HTMLButtonElement>('button[aria-label="Sync latest reading position"]')!
+      .click();
+    await waitForCondition(() => Boolean(target.textContent?.includes('Reading progress synced.')));
+
+    // Server error during manual Reader sync still reports progressWaitingToUpload.
+    failUploads = true;
+    await saveLocalProgress(seededBook, 'epubcfi(/6/4!/4/8)', '//body/p[8]', 0.5, 1);
+    target
+      .querySelector<HTMLButtonElement>('button[aria-label="Sync latest reading position"]')!
+      .click();
+
+    await waitForCondition(() =>
+      Boolean(
+        target.textContent?.includes('Reading progress is saved here and still waiting to upload.'),
+      ),
+    );
+  });
+
   it('withholds authenticated Kavita requests when preloaded StartupNetworkHandoff observes a disconnect followed by a transient positive reconnect before settling offline', async () => {
     vi.useFakeTimers();
     try {
@@ -4014,6 +4459,14 @@ describe('Library concurrent progress uploads and catalog refreshes', () => {
         requestedUrls.push(options.url);
         if (options.url.endsWith('/api/Reader/progress')) {
           return { status: 204, data: '', headers: {}, url: options.url } satisfies HttpResponse;
+        }
+        if (options.url.endsWith('/api/Library/libraries')) {
+          return {
+            status: 200,
+            headers: {},
+            url: options.url,
+            data: [{ id: 1, name: 'Books', type: 2 }],
+          };
         }
         if (options.url.includes('/api/Series/v2')) {
           return {
