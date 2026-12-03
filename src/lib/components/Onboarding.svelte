@@ -80,6 +80,8 @@
   let {
     savedServer = null,
     autoFocus = false,
+    eink = false,
+    showLanguageSelect = true,
     previousStaleCredentialRefs = [],
     previousCleanupJournal = createEmptyPendingCleanupJournal(),
     registerBackHandler,
@@ -87,6 +89,8 @@
   }: {
     savedServer?: ServerConfig | null;
     autoFocus?: boolean;
+    eink?: boolean;
+    showLanguageSelect?: boolean;
     previousStaleCredentialRefs?: readonly string[];
     previousCleanupJournal?: PendingCleanupJournal;
     registerBackHandler?: RegisterBackHandler | undefined;
@@ -625,14 +629,21 @@
 <svelte:window onkeydown={handleAddressEditEscape} />
 
 <main
-  class="onboarding-main mx-auto flex min-h-full w-full max-w-5xl flex-col lg:grid lg:min-h-full lg:grid-cols-2 lg:items-center lg:gap-16 xl:gap-24"
+  class="onboarding-main mx-auto flex max-w-5xl flex-col lg:grid lg:grid-cols-2 lg:items-center lg:gap-16 xl:gap-24 {showLanguageSelect
+    ? 'onboarding-main-standalone min-h-full lg:min-h-full'
+    : 'w-full flex-1'}"
 >
-  <header class="flex min-w-0 flex-col lg:pr-4" in:fly={{ y: 12, duration: 280 }}>
+  <header
+    class="flex min-w-0 flex-col lg:pr-4"
+    in:fly={{ y: eink ? 0 : 12, duration: eink ? 0 : 280 }}
+  >
     <div class="flex flex-wrap items-start justify-between gap-4">
       <TurnleafLogo size={80} />
-      <div class="max-w-full sm:w-52">
-        <LanguageSelect id="onboarding-language" onchange={(event) => void updateLocale(event)} />
-      </div>
+      {#if showLanguageSelect}
+        <div class="max-w-full sm:w-52">
+          <LanguageSelect id="onboarding-language" onchange={(event) => void updateLocale(event)} />
+        </div>
+      {/if}
     </div>
     <h1
       tabindex="-1"
@@ -663,7 +674,7 @@
 
   <div
     class="mt-10 flex min-w-0 flex-col gap-5 lg:mt-0"
-    in:fly={{ y: 12, duration: 280, delay: 80 }}
+    in:fly={{ y: eink ? 0 : 12, duration: eink ? 0 : 280, delay: eink ? 0 : 80 }}
   >
     <form
       bind:this={formElement}
@@ -699,7 +710,7 @@
         {#if serverUrl.trim().toLowerCase().startsWith('http://')}
           <label
             class="card preset-tonal-warning flex min-h-12 items-start gap-3 p-3 text-sm"
-            transition:fade
+            transition:fade={{ duration: eink ? 0 : 150 }}
           >
             <input class="checkbox mt-0.5" type="checkbox" bind:checked={allowHttp} />
             <span>{t('onboarding.allowHttp')}</span>
@@ -841,9 +852,13 @@
 
 <style>
   .onboarding-main {
-    padding-top: max(3rem, calc(var(--safe-top, 0px) + 0.5rem));
+    padding-top: 1rem;
     padding-inline: max(1rem, var(--safe-left, 0px)) max(1rem, var(--safe-right, 0px));
     padding-bottom: max(2.5rem, calc(var(--safe-bottom, 0px) + 1rem));
+  }
+
+  .onboarding-main-standalone {
+    padding-top: max(3rem, calc(var(--safe-top, 0px) + 0.5rem));
   }
 
   @media (min-width: 40rem) {
@@ -854,6 +869,10 @@
 
   @media (min-width: 64rem) {
     .onboarding-main {
+      padding-block: 2.5rem max(2.5rem, calc(var(--safe-bottom, 0px) + 1rem));
+    }
+
+    .onboarding-main-standalone {
       padding-top: max(4rem, calc(var(--safe-top, 0px) + 1rem));
       padding-bottom: max(4rem, calc(var(--safe-bottom, 0px) + 1rem));
     }

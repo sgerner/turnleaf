@@ -532,11 +532,14 @@ describe('Reader destructive action confirmations', () => {
 
     const panel = host.querySelector<HTMLElement>('#reader-annotations')!;
     expect(panel).not.toBeNull();
-    const closeHeaderButton = panel.firstElementChild as HTMLButtonElement | null;
-    expect(closeHeaderButton?.tagName).toBe('BUTTON');
+    const headerContainer = panel.firstElementChild as HTMLElement | null;
+    expect(headerContainer?.classList.contains('dialog-header')).toBe(true);
+    const heading = headerContainer?.querySelector<HTMLElement>('#reader-annotations-title');
+    const closeHeaderButton = headerContainer?.querySelector<HTMLButtonElement>('button');
+    expect(heading).not.toBeNull();
     expect(closeHeaderButton?.getAttribute('title')).toBe('Close');
     expect(closeHeaderButton?.getAttribute('aria-label')).toBe('Close highlights and notes');
-    expect(closeHeaderButton?.nextElementSibling?.id).toBe('reader-annotations-title');
+    expect(heading?.nextElementSibling).toBe(closeHeaderButton);
 
     const passageSelect = panel.querySelector<HTMLSelectElement>(
       'select[aria-label="Passage on this page"]',

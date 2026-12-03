@@ -37,6 +37,7 @@ const themeStyles = {
 } as const;
 
 export type SkeletonTheme = keyof typeof themeStyles;
+export type NonEinkSkeletonTheme = Exclude<SkeletonTheme, 'eink'>;
 export type UiMode = 'light' | 'dark';
 
 export interface ThemeSwatch {
@@ -60,7 +61,8 @@ export interface BootThemeCache extends ThemeSurfaceTokens {
 }
 
 export const BOOT_THEME_STORAGE_KEY = 'turnleaf_boot_theme_v1';
-export const DEFAULT_THEME: SkeletonTheme = 'fennec';
+export const BOOT_COLOR_THEME_STORAGE_KEY = 'turnleaf_boot_color_theme_v1';
+export const DEFAULT_THEME: NonEinkSkeletonTheme = 'fennec';
 export const DEFAULT_MODE: UiMode = 'dark';
 
 export const skeletonThemes = Object.keys(themeStyles) as SkeletonTheme[];
@@ -281,8 +283,23 @@ export function isSkeletonTheme(theme: string): theme is SkeletonTheme {
   return Object.hasOwn(themeStyles, theme);
 }
 
+export function isNonEinkSkeletonTheme(theme: string): theme is NonEinkSkeletonTheme {
+  return isSkeletonTheme(theme) && theme !== 'eink';
+}
+
 export function normalizeUiMode(mode: string | null | undefined): UiMode {
   return mode === 'light' ? 'light' : 'dark';
+}
+
+export function resolveSystemUiMode(): UiMode {
+  if (
+    typeof window !== 'undefined' &&
+    typeof window.matchMedia === 'function' &&
+    window.matchMedia('(prefers-color-scheme: light)').matches
+  ) {
+    return 'light';
+  }
+  return DEFAULT_MODE;
 }
 
 export async function loadTheme(theme: string): Promise<boolean> {
@@ -330,6 +347,27 @@ export function readBootThemeCache(): BootThemeCache | null {
   }
 }
 
+export function readLastColorThemeCache(): NonEinkSkeletonTheme | null {
+  if (typeof window === 'undefined' || !window.localStorage) return null;
+  try {
+    const raw = window.localStorage.getItem(BOOT_COLOR_THEME_STORAGE_KEY);
+    if (!raw) return null;
+    return isNonEinkSkeletonTheme(raw) ? raw : null;
+  } catch {
+    return null;
+  }
+}
+
+export function writeLastColorThemeCache(theme: string): void {
+  if (typeof window === 'undefined' || !window.localStorage) return;
+  if (!isNonEinkSkeletonTheme(theme)) return;
+  try {
+    window.localStorage.setItem(BOOT_COLOR_THEME_STORAGE_KEY, theme);
+  } catch {
+    // Color theme fallback cache is optional and must not block persistence.
+  }
+}
+
 export function writeBootThemeCache(theme: string, mode: UiMode): void {
   if (typeof window === 'undefined' || !window.localStorage) return;
   const resolvedTheme = isSkeletonTheme(theme) ? theme : DEFAULT_THEME;
@@ -348,6 +386,9 @@ export function writeBootThemeCache(theme: string, mode: UiMode): void {
   } catch {
     // Boot cache is an optional startup optimization and must not block persistence.
   }
+  if (resolvedTheme !== 'eink') {
+    writeLastColorThemeCache(resolvedTheme);
+  }
 }
 
 export function mirrorBootThemePreferences(
@@ -358,7 +399,7 @@ export function mirrorBootThemePreferences(
   const cached = readBootThemeCache();
   const nextTheme = preferences.get('uiTheme') ?? cached?.theme ?? fallback?.theme ?? DEFAULT_THEME;
   const nextMode = normalizeUiMode(
-    preferences.get('uiMode') ?? cached?.mode ?? fallback?.mode ?? DEFAULT_MODE,
+    preferences.get('uiMode') ?? cached?.mode ?? fallback?.mode ?? resolveSystemUiMode(),
   );
   writeBootThemeCache(nextTheme, nextMode);
 }
@@ -367,6 +408,7 @@ export function clearBootThemeCache(): void {
   if (typeof window === 'undefined' || !window.localStorage) return;
   try {
     window.localStorage.removeItem(BOOT_THEME_STORAGE_KEY);
+    window.localStorage.removeItem(BOOT_COLOR_THEME_STORAGE_KEY);
   } catch {
     // Ignore storage cleanup failures in restricted environments.
   }
@@ -375,20 +417,21 @@ export function clearBootThemeCache(): void {
 export function applyCachedBootTheme(): { theme: SkeletonTheme; mode: UiMode } {
   const cached = readBootThemeCache();
   const theme = cached?.theme ?? DEFAULT_THEME;
-  const mode = cached?.mode ?? DEFAULT_MODE;
+  const mode = cached?.mode ?? resolveSystemUiMode();
 
   if (typeof document !== 'undefined') {
     const root = document.documentElement;
     root.dataset.theme = theme;
     root.dataset.mode = mode;
 
-    if (cached) {
-      const activeSurface = mode === 'light' ? cached.rootBgLight : cached.rootBgDark;
+    const surfaces = cached ?? (mode === 'light' ? themeTokens[theme] : null);
+    if (surfaces) {
+      const activeSurface = mode === 'light' ? surfaces.rootBgLight : surfaces.rootBgDark;
       root.style.colorScheme = mode;
-      root.style.setProperty('--color-root-bg-light', cached.rootBgLight);
-      root.style.setProperty('--color-root-bg-dark', cached.rootBgDark);
-      root.style.setProperty('--color-surface-50', cached.surfaceLight);
-      root.style.setProperty('--color-surface-950', cached.surfaceDark);
+      root.style.setProperty('--color-root-bg-light', surfaces.rootBgLight);
+      root.style.setProperty('--color-root-bg-dark', surfaces.rootBgDark);
+      root.style.setProperty('--color-surface-50', surfaces.surfaceLight);
+      root.style.setProperty('--color-surface-950', surfaces.surfaceDark);
       root.style.backgroundColor = activeSurface;
 
       const themeColorMeta = document.querySelector<HTMLMetaElement>('meta[name="theme-color"]');

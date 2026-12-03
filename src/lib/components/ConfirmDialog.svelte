@@ -124,7 +124,7 @@
 </script>
 
 <div
-  class="pointer-events-auto fixed inset-0 {zIndexClass} grid place-items-center bg-black/55 p-4"
+  class="confirm-dialog-backdrop pointer-events-auto fixed inset-0 {zIndexClass} grid place-items-center bg-black/55"
   role="presentation"
   {inert}
   in:fade={{ duration: 120 }}
@@ -134,7 +134,7 @@
 >
   <div
     bind:this={dialogElement}
-    class="card preset-filled-surface-50-950 preset-outlined-surface-300-700 max-h-[calc(100dvh-2rem)] w-full max-w-sm min-w-0 overflow-y-auto p-5 break-words shadow-2xl"
+    class="confirm-dialog-panel card preset-filled-surface-50-950 preset-outlined-surface-300-700 w-full max-w-sm min-w-0 overflow-y-auto p-5 break-words shadow-2xl"
     role="alertdialog"
     aria-modal="true"
     aria-labelledby={titleId}
@@ -179,3 +179,14 @@
     </div>
   </div>
 </div>
+
+<style>
+  .confirm-dialog-backdrop {
+    padding: max(1rem, var(--safe-top, 0px)) max(1rem, var(--safe-right, 0px))
+      max(1rem, var(--safe-bottom, 0px)) max(1rem, var(--safe-left, 0px));
+  }
+
+  .confirm-dialog-panel {
+    max-height: min(calc(100dvh - 2rem), 100%);
+  }
+</style>

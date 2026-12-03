@@ -57,12 +57,17 @@ public class MainActivity extends BridgeActivity {
         }
         WindowCompat.setDecorFitsSystemWindows(window, false);
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) {
-            // Light navigation bar icons require API 26+, so retain a dark scrim on API 24-25.
-            window.setNavigationBarColor(Color.argb(0x80, 0x1b, 0x1b, 0x1b));
+            applyLegacyNavigationBarScrim(window);
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
             applyDisplayCutoutMode(window, readerChromeEnabled);
         }
+    }
+
+    @SuppressWarnings("deprecation")
+    private static void applyLegacyNavigationBarScrim(Window window) {
+        // Light navigation bar icons require API 26+, so retain a dark scrim on API 24-25.
+        window.setNavigationBarColor(Color.argb(0x80, 0x1b, 0x1b, 0x1b));
     }
 
     @Override

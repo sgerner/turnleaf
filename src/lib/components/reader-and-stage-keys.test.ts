@@ -93,6 +93,16 @@ vi.mock('@capacitor/core', () => ({
     getPlatform: () => mocks.getPlatform(),
     isNativePlatform: () => mocks.isNativePlatform(),
   },
+  SystemBars: {
+    hide: () => mocks.hideStatusBarSpy(),
+    show: () => mocks.showStatusBarSpy(),
+    setStyle: vi.fn(async () => undefined),
+  },
+  SystemBarsStyle: {
+    Dark: 'DARK',
+    Light: 'LIGHT',
+    Default: 'DEFAULT',
+  },
   registerPlugin: vi.fn((name: string) => {
     if (name === 'VolumeButtons') return { setEnabled: mocks.setVolumeButtonsSpy };
     if (name === 'ReaderChrome') {
@@ -104,21 +114,6 @@ vi.mock('@capacitor/core', () => ({
     if (name === 'KeepAwake') return { setEnabled: mocks.setKeepAwakeSpy };
     return { setEnabled: vi.fn(async () => undefined) };
   }),
-}));
-
-vi.mock('@capacitor/status-bar', () => ({
-  Animation: { None: 'NONE' },
-  Style: {
-    Dark: 'DARK',
-    Light: 'LIGHT',
-    Default: 'DEFAULT',
-  },
-  StatusBar: {
-    hide: () => mocks.hideStatusBarSpy(),
-    show: () => mocks.showStatusBarSpy(),
-    setStyle: vi.fn(async () => undefined),
-    setBackgroundColor: vi.fn(async () => undefined),
-  },
 }));
 
 vi.mock('@capacitor/app', () => ({
@@ -1300,7 +1295,7 @@ describe('Reader and .app-stage keyboard and hardware button behavior', () => {
       expect(mocks.setPageButtonsSpy).toHaveBeenLastCalledWith({ enabled: false });
 
       const tocDialog = host.querySelector<HTMLElement>('#reader-contents')!;
-      const tocScroll = tocDialog.querySelector<HTMLElement>('.overflow-auto')!;
+      const tocScroll = tocDialog.querySelector<HTMLElement>('.dialog-body')!;
       Object.defineProperty(tocScroll, 'clientHeight', { value: 240, configurable: true });
       Object.defineProperty(tocScroll, 'scrollHeight', { value: 1200, configurable: true });
       tocScroll.scrollTop = 0;
