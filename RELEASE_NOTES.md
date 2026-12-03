@@ -3,7 +3,15 @@
 ## Unreleased
 
 - fix(sync): guard sync acknowledgement against reconciled payload changes
+
 - fix(database): move local_synced_at migration to v15 after ordered v8-v14 predecessors
+
+- feat: map and download EPUB files individually in multi-file Kavita chapters
+
+- feat: show a bookmark toggle for the visible EPUB page
+
+- perf: batch confirmed EPUB cleanup and reconcile the affected Library rows
+
 - feat: cancel EPUB downloads and retry failed downloads from the Library
 
 - feat: enable automatic EPUB spreads and keep a comfortable text width
