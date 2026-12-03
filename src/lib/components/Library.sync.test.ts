@@ -341,6 +341,7 @@ function seriesListItem(pagesRead = 0) {
     format: 3,
     pages: 100,
     pagesRead,
+    coverImage: 'series-1.webp',
   };
 }
 

@@ -1926,4 +1926,128 @@ describe('Onboarding, inline Settings address editing, OPDS paste, and Android B
       Object.defineProperty(window.navigator, 'onLine', { configurable: true, value: true });
     }
   });
+
+  it('persists UserDto.kavitaVersion across onboarding, connection rotation, and library refresh backfill when /api/Health returns Ok', async () => {
+    let remoteVersion = '0.9.1.0';
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        const parsed = new URL(String(input));
+        if (parsed.pathname === '/api/Library/libraries') {
+          return {
+            ok: true,
+            status: 200,
+            headers: { get: (): string | null => 'application/json' },
+            json: async () => [{ id: 1, name: 'Books', type: 2 }],
+          };
+        }
+        if (parsed.pathname === '/api/Health') {
+          return {
+            ok: true,
+            status: 200,
+            headers: { get: (): string | null => 'text/plain' },
+            text: async () => 'Ok',
+            json: async () => {
+              throw new SyntaxError('Unexpected token O');
+            },
+          };
+        }
+        if (parsed.pathname === '/api/Account/refresh-account') {
+          return {
+            ok: true,
+            status: 200,
+            headers: { get: (): string | null => 'application/json' },
+            json: async () => ({
+              id: 1,
+              username: 'alice',
+              kavitaVersion: remoteVersion,
+            }),
+          };
+        }
+        return {
+          ok: true,
+          status: 200,
+          headers: { get: (): string | null => 'application/json' },
+          json: async () => [],
+        };
+      }) as unknown as typeof fetch,
+    );
+
+    // 1. Onboarding resolves UserDto.kavitaVersion when /api/Health returns plain text "Ok".
+    instance = mount(App, { target });
+    await settle();
+
+    const urlInput = target.querySelector<HTMLInputElement>('input[type="url"]')!;
+    const keyInput = target.querySelector<HTMLInputElement>('#kavita-auth-key')!;
+    setInputValue(urlInput, 'https://books.example.com');
+    setInputValue(keyInput, 'initial-key');
+    target.querySelector<HTMLButtonElement>('button[type="submit"]')!.click();
+    await settle();
+
+    expect(mocks.saveServer).toHaveBeenCalledWith(
+      expect.objectContaining({
+        baseUrl: 'https://books.example.com',
+        kavitaVersion: '0.9.1.0',
+      }),
+      expect.anything(),
+    );
+
+    // 2. Inline Settings key rotation persists updated UserDto.kavitaVersion.
+    remoteVersion = '0.9.1.4';
+    mocks.saveServer.mockClear();
+    target.querySelector<HTMLButtonElement>('[aria-label="Open settings"]')!.click();
+    await settle();
+
+    const replacementKeyInput = target.querySelector<HTMLInputElement>('#replacement-api-key')!;
+    setInputValue(replacementKeyInput, 'rotated-key');
+    replacementKeyInput.closest('form')!.requestSubmit();
+    await settle();
+
+    expect(mocks.saveServer).toHaveBeenCalledWith(
+      expect.objectContaining({
+        kavitaVersion: '0.9.1.4',
+      }),
+      expect.anything(),
+    );
+
+    await unmount(instance);
+    instance = null;
+    target.innerHTML = '';
+
+    // 3. Already-connected device with kavitaVersion: null backfills UserDto.kavitaVersion on catalog refresh
+    // without requiring sign-in, and Settings Diagnostics exports the real server version.
+    mocks.saveServer.mockClear();
+    mocks.getServer.mockResolvedValue({
+      id: 'primary',
+      displayName: 'Books',
+      baseUrl: 'https://books.example.com',
+      credentialRef: 'server_primary_api_key',
+      kavitaVersion: null,
+      lastConnectedAt: '2026-09-01T00:00:00.000Z',
+    });
+    mocks.getApiKey.mockResolvedValue('rotated-key');
+
+    instance = mount(App, { target });
+    await settle();
+
+    expect(mocks.saveServer).toHaveBeenCalledWith(
+      expect.objectContaining({
+        id: 'primary',
+        kavitaVersion: '0.9.1.4',
+      }),
+      expect.objectContaining({
+        expectedCurrentServerId: 'primary',
+        expectedCurrentCredentialRef: 'server_primary_api_key',
+      }),
+    );
+
+    target.querySelector<HTMLButtonElement>('[aria-label="Open settings"]')!.click();
+    await settle();
+    Array.from(target.querySelectorAll('button'))
+      .find((btn) => btn.textContent?.trim() === 'View diagnostics')!
+      .click();
+    await settle();
+    expect(target.querySelector('textarea')?.value).toContain('Kavita version: 0.9.1.4');
+  });
 });

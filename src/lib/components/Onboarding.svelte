@@ -113,6 +113,7 @@
   let errorCause = $state<unknown>(null);
   let error = $derived(errorCause ? formatOnboardingError(errorCause) : '');
   let invalidField = $state<InvalidConnectionField>(null);
+  let probedKavitaVersion = $state<string | null>(null);
   let showKey = $state(false);
   let diagnosticCount = $state(getDiagnosticCount());
   let diagnosticsShown = $state(getDiagnosticCount() > 0);
@@ -258,6 +259,7 @@
     diagnosticsShown = false;
     busy = true;
     const changingServerAddress = Boolean(savedServer && changeServerAddress);
+    probedKavitaVersion = null;
     let eventsRecorded = -1;
     const unsubscribe = subscribeDiagnostics(() => {
       eventsRecorded += 1;
@@ -313,6 +315,8 @@
         undefined,
         ensureOnboardingTransport,
       );
+      const resolvedVersion = nextAccountIdentity?.kavitaVersion ?? result.version;
+      probedKavitaVersion = resolvedVersion;
 
       if (savedServer) {
         let existingBooks: BookRecord[] = [];
@@ -430,7 +434,7 @@
             savedServer,
             normalized.baseUrl,
             key,
-            result.version,
+            resolvedVersion,
             {
               saveFailed: 'onboarding.error.reconnectSaveFailed',
               cleanupFailed: 'onboarding.error.reconnectCleanupFailed',
@@ -499,7 +503,7 @@
         displayName: displayName.trim() || t('onboarding.defaultLibraryName'),
         baseUrl: normalized.baseUrl,
         credentialRef,
-        kavitaVersion: result.version,
+        kavitaVersion: resolvedVersion,
         lastConnectedAt: connectedAt,
       };
       const initialBinding = serializeServerIdentityBinding({
@@ -588,6 +592,14 @@
       unsubscribe();
       onConnected(server, key, nextStaleRefs, nextCleanupWarning, false, nextJournal);
     } catch (cause) {
+      if (
+        probedKavitaVersion === null &&
+        typeof cause === 'object' &&
+        cause !== null &&
+        typeof (cause as { kavitaVersion?: unknown }).kavitaVersion === 'string'
+      ) {
+        probedKavitaVersion = (cause as { kavitaVersion: string }).kavitaVersion;
+      }
       if (cause instanceof ServerUrlError) {
         recordDiagnostic({
           category: 'validation',
@@ -787,7 +799,10 @@
       </div>
 
       {#if error || diagnosticCount > 0 || diagnosticsShown}
-        <DiagnosticsPanel compact kavitaVersion={savedServer?.kavitaVersion} />
+        <DiagnosticsPanel
+          compact
+          kavitaVersion={probedKavitaVersion ?? savedServer?.kavitaVersion}
+        />
       {/if}
 
       <button

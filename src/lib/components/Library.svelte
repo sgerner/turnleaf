@@ -113,7 +113,7 @@
   import { bookCoverKey, coverSlotKey, mapSeriesToBooks } from '../kavita/mapper';
   import { normalizeKavitaUtcTimestamp } from '../kavita/normalization';
   import { sortLibraryBooks, type LibrarySortOrder } from '../library/series-metadata';
-  import type { KavitaLibrary, KavitaProgress } from '../kavita/types';
+  import type { KavitaAccountIdentity, KavitaLibrary, KavitaProgress } from '../kavita/types';
   import {
     extractPastedOpdsUrl,
     hasSameServerOrigin,
@@ -3619,6 +3619,8 @@
       // Reconcile only after every series page and detail batch completed.
       // Errors and lifecycle cancellation leave the last known local library intact.
       diagnosticEndpoint = '/api/unknown';
+      let refreshedAccount: KavitaAccountIdentity | null = null;
+      let refreshedAccountProbed = false;
       if (pendingServerIdentityVerification) {
         if (
           controller.signal.aborted ||
@@ -3649,6 +3651,8 @@
           controller.signal,
           ensureIdentityGateTransport,
         );
+        refreshedAccount = probedAccount;
+        refreshedAccountProbed = true;
         if (
           controller.signal.aborted ||
           !isCurrentConnection(refreshGeneration, targetServerId, refreshCredentialRef)
@@ -3859,6 +3863,7 @@
           const rotatedServer: ServerConfig = {
             ...activeServer,
             id: nextServerId,
+            kavitaVersion: probedAccount?.kavitaVersion ?? activeServer.kavitaVersion,
           };
           const nextBindingRaw = serializeServerIdentityBinding({
             serverId: nextServerId,
@@ -3927,8 +3932,13 @@
               libraries: verifiedLibraries,
               verifiedAt: new Date().toISOString(),
             });
+            const verifiedServer: ServerConfig =
+              probedAccount?.kavitaVersion &&
+              probedAccount.kavitaVersion !== activeServer.kavitaVersion
+                ? { ...activeServer, kavitaVersion: probedAccount.kavitaVersion }
+                : activeServer;
             try {
-              await saveServer(activeServer, {
+              await saveServer(verifiedServer, {
                 serverIdentityBinding: verifiedBindingRaw,
                 pendingIdentityGate: null,
                 expectedCurrentServerId: targetServerId,
@@ -3945,6 +3955,10 @@
               return;
             }
             currentIdentityBinding = parseServerIdentityBinding(verifiedBindingRaw, targetServerId);
+            if (verifiedServer !== activeServer) {
+              activeServer = verifiedServer;
+              onServerChange(verifiedServer, refreshApiKey);
+            }
           } else {
             currentIdentityBinding = storedBinding;
           }
@@ -4032,12 +4046,22 @@
         currentIdentityBinding.accountKey === null &&
         !controller.signal.aborted
       ) {
-        const probedAccount = await probeKavitaAccountIdentity(
-          refreshBaseUrl,
-          refreshApiKey,
-          controller.signal,
-          ensureRefreshTransport,
-        );
+        const probedAccount = refreshedAccountProbed
+          ? refreshedAccount
+          : await probeKavitaAccountIdentity(
+              refreshBaseUrl,
+              refreshApiKey,
+              controller.signal,
+              ensureRefreshTransport,
+            ).catch((probeError) => {
+              if (controller.signal.aborted) throw probeError;
+              if (probeError instanceof DOMException && probeError.name === 'AbortError') {
+                throw probeError;
+              }
+              return null;
+            });
+        refreshedAccount = probedAccount;
+        refreshedAccountProbed = true;
         const probedAccountKey = formatAccountIdentityKey(probedAccount);
         if (
           !destroyed &&
@@ -4054,9 +4078,14 @@
             libraries: librariesToBind,
             verifiedAt: new Date().toISOString(),
           });
+          const serverForInitialBinding: ServerConfig =
+            probedAccount?.kavitaVersion &&
+            probedAccount.kavitaVersion !== activeServer.kavitaVersion
+              ? { ...activeServer, kavitaVersion: probedAccount.kavitaVersion }
+              : activeServer;
           let committedInitialBinding = false;
           try {
-            await saveServer(activeServer, {
+            await saveServer(serverForInitialBinding, {
               serverIdentityBinding: bindingRaw,
               expectedCurrentServerId: targetServerId,
               expectedCurrentCredentialRef: refreshCredentialRef,
@@ -4070,7 +4099,65 @@
             isCurrentConnection(refreshGeneration, targetServerId, refreshCredentialRef)
           ) {
             currentIdentityBinding = parseServerIdentityBinding(bindingRaw, targetServerId);
+            if (serverForInitialBinding !== activeServer) {
+              activeServer = serverForInitialBinding;
+              onServerChange(serverForInitialBinding, refreshApiKey);
+            }
           }
+        }
+      }
+      if (
+        !refreshedAccountProbed &&
+        !activeServer.kavitaVersion &&
+        !localAccessBlocked &&
+        !destroyed &&
+        !controller.signal.aborted &&
+        isCurrentConnection(refreshGeneration, targetServerId, refreshCredentialRef)
+      ) {
+        refreshedAccount = await probeKavitaAccountIdentity(
+          refreshBaseUrl,
+          refreshApiKey,
+          controller.signal,
+          ensureRefreshTransport,
+        ).catch((probeError) => {
+          if (controller.signal.aborted) throw probeError;
+          if (probeError instanceof DOMException && probeError.name === 'AbortError') {
+            throw probeError;
+          }
+          return null;
+        });
+        refreshedAccountProbed = true;
+      }
+      const backfilledVersion = refreshedAccount?.kavitaVersion ?? null;
+      if (
+        backfilledVersion !== null &&
+        backfilledVersion !== activeServer.kavitaVersion &&
+        !localAccessBlocked &&
+        !destroyed &&
+        !controller.signal.aborted &&
+        isCurrentConnection(refreshGeneration, targetServerId, refreshCredentialRef)
+      ) {
+        const updatedServer: ServerConfig = {
+          ...activeServer,
+          kavitaVersion: backfilledVersion,
+        };
+        let committedVersionBackfill = false;
+        try {
+          await saveServer(updatedServer, {
+            expectedCurrentServerId: targetServerId,
+            expectedCurrentCredentialRef: refreshCredentialRef,
+          });
+          committedVersionBackfill = true;
+        } catch (saveError) {
+          if (!(saveError instanceof ServerCasMismatchError)) throw saveError;
+        }
+        if (
+          committedVersionBackfill &&
+          !destroyed &&
+          isCurrentConnection(refreshGeneration, targetServerId, refreshCredentialRef)
+        ) {
+          activeServer = updatedServer;
+          onServerChange(updatedServer, refreshApiKey);
         }
       }
       const refreshCleanupRevision = cleanupRevision;
@@ -4136,6 +4223,7 @@
           libraryConfirm = { ...libraryConfirm, book: refreshedConfirmBook };
         }
       }
+      sharedCoverLoader.clearMisses();
       retainCoversFor(books);
       initialRefreshPending = false;
       pendingSettledCoverReload = false;
@@ -4234,6 +4322,7 @@
   function clearCovers(): void {
     for (const cover of covers.values()) revokeBrowserCover(cover);
     covers.clear();
+    sharedCoverLoader.clearMisses();
   }
 
   function evictFallbackCovers(): void {
@@ -4281,7 +4370,8 @@
       await loadCoversWithConcurrency(items, {
         signal: controller.signal,
         concurrency: Math.max(COVER_LOAD_CONCURRENCY, items.length),
-        hasCover: (coverKey) => Boolean(covers.get(coverKey)),
+        hasCover: (coverKey) =>
+          Boolean(covers.get(coverKey)) || sharedCoverLoader.hasMissed(coverKey),
         load: (coverKey) => sharedCoverLoader.load(coverKey),
         onLoaded: (coverKey, cover) => {
           if (
@@ -6422,6 +6512,7 @@
         undefined,
         verifyTransport,
       );
+      const resolvedAddressVersion = nextAccountIdentity?.kavitaVersion ?? result.version;
       if (
         destroyed ||
         deletingServer ||
@@ -6467,7 +6558,7 @@
           currentServer,
           normalized.baseUrl,
           candidateKey,
-          result.version,
+          resolvedAddressVersion,
           {
             saveFailed: 'onboarding.error.reconnectSaveFailed',
             cleanupFailed: 'onboarding.error.reconnectCleanupFailed',
@@ -6990,6 +7081,7 @@
         undefined,
         verifyTransport,
       );
+      const resolvedKeyVersion = nextAccountIdentity?.kavitaVersion ?? result.version;
       if (
         destroyed ||
         deletingServer ||
@@ -7037,7 +7129,7 @@
           currentServer,
           currentServer.baseUrl,
           nextKey,
-          result.version,
+          resolvedKeyVersion,
           {
             saveFailed: 'onboarding.error.reconnectSaveFailed',
             cleanupFailed: 'onboarding.error.reconnectCleanupFailed',

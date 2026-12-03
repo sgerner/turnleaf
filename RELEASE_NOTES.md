@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- fix: use adaptive cover fallback and sync Kavita contracts
 - fix: keep Kavita EPUB catalogs scoped to book and light novel libraries
 
 - feat: retain Kavita volume order and show book synopses and continuation

@@ -935,7 +935,11 @@ export async function verifyKavitaConnection(
       endpoint: '/api/Library/libraries',
       detail: 'no-book-libraries',
     });
-    throw new Error(noBookLibrariesMessage);
+    const error = new Error(noBookLibrariesMessage) as Error & { kavitaVersion?: string | null };
+    if (result.version !== null) {
+      error.kavitaVersion = result.version;
+    }
+    throw error;
   }
   return result;
 }

@@ -27,20 +27,48 @@ import {
 } from './normalization';
 import { recordDiagnostic } from '../diagnostics/log';
 import { abortError, settleOnAbort } from './abort';
-import { parseCoverKey } from './mapper';
-import { advanceRedirect, createRedirectState, KavitaError, nativeHeader } from './redirects';
+import { isCoverScopeEnabled, parseCoverKey } from './mapper';
+import {
+  advanceRedirect,
+  buildCoverTransferHopUrl,
+  createRedirectState,
+  hasLegacyCoverAuthMode,
+  KavitaError,
+  markLegacyCoverAuthMode,
+  nativeHeader,
+  sanitizeLegacyCoverRedirectLocation,
+} from './redirects';
 
 export { KavitaError, settleOnAbort };
 
 export interface CoverTarget {
   seriesId: number;
-  volumeId?: number | null;
-  chapterId?: number | null;
-  coverKey?: string | null;
-  chapterHasCoverImage?: boolean | null;
-  volumeHasCoverImage?: boolean | null;
-  seriesHasCoverImage?: boolean | null;
-  rev?: string | null;
+  volumeId?: number | null | undefined;
+  chapterId?: number | null | undefined;
+  coverKey?: string | null | undefined;
+  chapterCoverImage?: string | null | undefined;
+  volumeCoverImage?: string | null | undefined;
+  seriesCoverImage?: string | null | undefined;
+  chapterHasCoverImage?: boolean | null | undefined;
+  volumeHasCoverImage?: boolean | null | undefined;
+  seriesHasCoverImage?: boolean | null | undefined;
+  rev?: string | null | undefined;
+}
+
+function resolveCoverTargetScope(
+  id: number,
+  hasCoverImage: boolean | null | undefined,
+  coverImage: string | null | undefined,
+  parsedAllowed: boolean | undefined,
+): boolean {
+  if (id <= 0) return false;
+  if (typeof hasCoverImage === 'boolean') {
+    return hasCoverImage;
+  }
+  if (coverImage !== undefined) {
+    return isCoverScopeEnabled(undefined, coverImage);
+  }
+  return parsedAllowed === true;
 }
 
 function appendCoverRev(path: string, rev?: string | null): string {
@@ -140,8 +168,14 @@ export class KavitaClient {
       ),
       this.request<unknown>('/api/Health', options).catch(() => null),
     ]);
+    if (signal?.aborted) throw abortError();
+    let version = readHealthVersion(health);
+    if (version === null) {
+      const identity = await this.getAccountIdentity(signal);
+      version = identity?.kavitaVersion ?? null;
+    }
     return {
-      version: readHealthVersion(health),
+      version,
       bookLibraries: libraries.filter(
         (library) =>
           library.type === BOOK_LIBRARY_TYPE || library.type === LIGHT_NOVEL_LIBRARY_TYPE,
@@ -399,18 +433,24 @@ export class KavitaClient {
     const chapterId = target.chapterId ?? parsed?.chapterId ?? 0;
     const volumeId = target.volumeId ?? parsed?.volumeId ?? 0;
     const seriesId = target.seriesId || parsed?.seriesId || 0;
-    const chapterAllowed =
-      chapterId > 0 &&
-      target.chapterHasCoverImage !== false &&
-      (parsed ? parsed.chapterAllowed : true);
-    const volumeAllowed =
-      volumeId > 0 &&
-      target.volumeHasCoverImage !== false &&
-      (parsed ? parsed.volumeAllowed : true);
-    const seriesAllowed =
-      seriesId > 0 &&
-      target.seriesHasCoverImage !== false &&
-      (parsed ? parsed.seriesAllowed : true);
+    const chapterAllowed = resolveCoverTargetScope(
+      chapterId,
+      target.chapterHasCoverImage,
+      target.chapterCoverImage,
+      parsed?.chapterAllowed,
+    );
+    const volumeAllowed = resolveCoverTargetScope(
+      volumeId,
+      target.volumeHasCoverImage,
+      target.volumeCoverImage,
+      parsed?.volumeAllowed,
+    );
+    const seriesAllowed = resolveCoverTargetScope(
+      seriesId,
+      target.seriesHasCoverImage,
+      target.seriesCoverImage,
+      parsed?.seriesAllowed,
+    );
 
     const urls: string[] = [];
     if (chapterAllowed) urls.push(this.chapterCoverUrl(chapterId, rev));
@@ -431,20 +471,29 @@ export class KavitaClient {
     if (urls.length === 0) {
       throw new KavitaError('Kavita returned an error (404).', 'server', 404);
     }
+    const serverOrigin = new URL(this.baseUrl).origin;
     return this.withBrowserTimeout(signal, async (combined) => {
       if (combined.aborted) throw abortError();
       for (let index = 0; index < urls.length; index += 1) {
         if (combined.aborted) throw abortError();
-        const response = await settleOnAbort(
-          this.browserFetchWithRedirects(
-            urls[index]!,
-            {
-              signal: combined,
-            },
-            signal,
-          ),
+        const candidateUrl = urls[index]!;
+        const legacyCoverAuth = hasLegacyCoverAuthMode(serverOrigin);
+        let response = await settleOnAbort(
+          this.browserFetchWithRedirects(candidateUrl, { signal: combined }, signal, undefined, {
+            legacyCoverAuth,
+          }),
           combined,
         );
+        if (!legacyCoverAuth && response.status === 400) {
+          markLegacyCoverAuthMode(serverOrigin);
+          if (combined.aborted) throw abortError();
+          response = await settleOnAbort(
+            this.browserFetchWithRedirects(candidateUrl, { signal: combined }, signal, undefined, {
+              legacyCoverAuth: true,
+            }),
+            combined,
+          );
+        }
         if (response.status === 404 && index + 1 < urls.length) {
           continue;
         }
@@ -760,8 +809,10 @@ export class KavitaClient {
     init: RequestInit,
     callerSignal: AbortSignal | null | undefined = init.signal,
     onHopStateChange?: (inFlight: boolean) => void,
+    coverOptions?: { legacyCoverAuth: boolean },
   ): Promise<Response> {
-    const redirects = createRedirectState(url, new URL(this.baseUrl).origin, init.method ?? 'GET');
+    const serverOrigin = new URL(this.baseUrl).origin;
+    const redirects = createRedirectState(url, serverOrigin, init.method ?? 'GET');
     while (true) {
       onHopStateChange?.(false);
       this.assertBrowserTransportActive(callerSignal);
@@ -782,8 +833,17 @@ export class KavitaClient {
       }
       this.assertBrowserTransportActive(callerSignal);
       this.assertBrowserTransportActive(init.signal);
+      const hopUrl =
+        coverOptions !== undefined
+          ? buildCoverTransferHopUrl(
+              redirects.currentUrl,
+              serverOrigin,
+              this.apiKey,
+              coverOptions.legacyCoverAuth,
+            )
+          : redirects.currentUrl;
       onHopStateChange?.(true);
-      const response = await fetch(redirects.currentUrl, {
+      const response = await fetch(hopUrl, {
         ...init,
         headers: this.attachBrowserAuthHeaders(init.headers),
         redirect: 'manual',
@@ -795,13 +855,18 @@ export class KavitaClient {
       ) {
         throw abortError();
       }
+      const rawLocation = response.headers.get('location');
+      const location = coverOptions?.legacyCoverAuth
+        ? sanitizeLegacyCoverRedirectLocation(
+            response.status,
+            rawLocation,
+            redirects.currentUrl,
+            serverOrigin,
+            this.apiKey,
+          )
+        : rawLocation;
       if (
-        !advanceRedirect(
-          redirects,
-          response.status,
-          response.headers.get('location'),
-          response.type === 'opaqueredirect',
-        )
+        !advanceRedirect(redirects, response.status, location, response.type === 'opaqueredirect')
       ) {
         return response;
       }

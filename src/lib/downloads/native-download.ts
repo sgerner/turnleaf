@@ -14,9 +14,13 @@ import { recordDiagnostic } from '../diagnostics/log';
 import {
   advanceRedirect,
   assertSafeTransferTarget,
+  buildCoverTransferHopUrl,
   createRedirectState,
+  hasLegacyCoverAuthMode,
   KavitaError,
+  markLegacyCoverAuthMode,
   nativeHeader,
+  sanitizeLegacyCoverRedirectLocation,
 } from '../kavita/redirects';
 import { AppPrivateTransfer } from '../native/private-transfer';
 import {
@@ -579,6 +583,7 @@ async function downloadFileWithRedirects(options: {
   serverOrigin: string;
   path: string;
   apiKey: string;
+  coverLegacyAuth?: boolean | undefined;
   progress?: boolean;
   connectTimeout?: number;
   readTimeout?: number;
@@ -602,8 +607,17 @@ async function downloadFileWithRedirects(options: {
     }
     options.onHop?.(redirects.currentUrl);
     try {
+      const hopUrl =
+        options.coverLegacyAuth !== undefined
+          ? buildCoverTransferHopUrl(
+              redirects.currentUrl,
+              options.serverOrigin,
+              options.apiKey,
+              options.coverLegacyAuth,
+            )
+          : redirects.currentUrl;
       const transferRequest = {
-        url: redirects.currentUrl,
+        url: hopUrl,
         path: options.path,
         headers: { 'x-api-key': options.apiKey },
         disableRedirects: true,
@@ -656,7 +670,17 @@ async function downloadFileWithRedirects(options: {
       if (error instanceof EpubTransferError) throw error;
       const { code, status, headers } = readTransferFailure(error);
       if (code === 'OS-PLUG-FLTR-0010' && status !== undefined && status >= 300 && status < 400) {
-        const nextUrl = advanceRedirect(redirects, status, nativeHeader(headers, 'location'));
+        const rawLocation = nativeHeader(headers, 'location');
+        const location = options.coverLegacyAuth
+          ? sanitizeLegacyCoverRedirectLocation(
+              status,
+              rawLocation,
+              redirects.currentUrl,
+              options.serverOrigin,
+              options.apiKey,
+            )
+          : rawLocation;
+        const nextUrl = advanceRedirect(redirects, status, location);
         if (nextUrl) continue;
       }
       throw error;
@@ -1501,13 +1525,14 @@ export async function cacheCover(
               for (let index = 0; index < targets.length; index += 1) {
                 if (isAborted()) throw new DOMException('Aborted', 'AbortError');
                 const target = targets[index]!;
-                try {
+                const runCoverAttempt = async (coverLegacyAuth: boolean): Promise<void> => {
                   await downloadFileWithRedirects({
                     initialUrl: target.url,
                     normalizedInitialUrl: target.normalizedUrl,
                     serverOrigin: target.serverOrigin,
                     path: temporaryUri,
                     apiKey,
+                    coverLegacyAuth,
                     connectTimeout: 5_000,
                     readTimeout: 5_000,
                     isAborted,
@@ -1516,6 +1541,23 @@ export async function cacheCover(
                           !isAborted() && !transferSignal?.aborted && beforeTransfer(transferSignal)
                       : undefined,
                   });
+                };
+                const legacyCoverAuth = hasLegacyCoverAuthMode(target.serverOrigin);
+                try {
+                  try {
+                    await runCoverAttempt(legacyCoverAuth);
+                  } catch (firstError) {
+                    if (isAborted()) throw new DOMException('Aborted', 'AbortError');
+                    const { status: firstStatus } = readTransferFailure(firstError);
+                    if (!legacyCoverAuth && firstStatus === 400) {
+                      markLegacyCoverAuthMode(target.serverOrigin);
+                      await deleteDataFileQuietly(temporaryPath);
+                      if (isAborted()) throw new DOMException('Aborted', 'AbortError');
+                      await runCoverAttempt(true);
+                    } else {
+                      throw firstError;
+                    }
+                  }
                   created.closing = true;
                   break;
                 } catch (error) {

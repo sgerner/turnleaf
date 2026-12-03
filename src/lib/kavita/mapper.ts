@@ -342,14 +342,27 @@ function resolveVolumeLabel(
   return undefined;
 }
 
+export function isCoverScopeEnabled(
+  hasCoverImage: boolean | null | undefined,
+  coverImage: string | null | undefined,
+): boolean {
+  if (typeof hasCoverImage === 'boolean') {
+    return hasCoverImage;
+  }
+  return typeof coverImage === 'string' && coverImage.trim().length > 0;
+}
+
 export function computeCoverKey(
   series: KavitaSeries,
   chapter: KavitaChapter,
   volume?: KavitaVolume,
 ): string {
-  const chapterAllowed = chapter.id > 0 && chapter.hasCoverImage !== false;
-  const volumeAllowed = chapter.volumeId > 0 && volume?.hasCoverImage !== false;
-  const seriesAllowed = series.id > 0 && series.hasCoverImage !== false;
+  const chapterAllowed =
+    chapter.id > 0 && isCoverScopeEnabled(chapter.hasCoverImage, chapter.coverImage);
+  const volumeAllowed =
+    chapter.volumeId > 0 && isCoverScopeEnabled(volume?.hasCoverImage, volume?.coverImage);
+  const seriesAllowed =
+    series.id > 0 && isCoverScopeEnabled(series.hasCoverImage, series.coverImage);
   const scopes =
     `${chapterAllowed ? 'c' : ''}${volumeAllowed ? 'v' : ''}${seriesAllowed ? 's' : ''}` || 'none';
 

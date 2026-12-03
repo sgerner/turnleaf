@@ -396,6 +396,7 @@ export async function startFixture({ crossOriginRedirects = false } = {}) {
   let coverRedirects = 0;
   let downloadRedirects = 0;
   let foreignAuthHeaders = 0;
+  let foreignQueryApiKeys = 0;
   let requestCount = 0;
   let inFlightRequests = 0;
   let offline = false;
@@ -408,9 +409,13 @@ export async function startFixture({ crossOriginRedirects = false } = {}) {
   const emptyProgress = { libraryId: 1, seriesId: 1, volumeId: 1, chapterId: 1, pageNum: 0 };
 
   const foreignServer = createServer((request, response) => {
-    foreignRequests.push(new URL(request.url, 'http://localhost').pathname);
+    const foreignUrl = new URL(request.url, 'http://localhost');
+    foreignRequests.push(foreignUrl.pathname);
     if (request.headers['x-api-key']) {
       foreignAuthHeaders += 1;
+    }
+    if (foreignUrl.searchParams.has('apiKey')) {
+      foreignQueryApiKeys += 1;
     }
     response.writeHead(200, { 'Content-Type': 'application/octet-stream' }).end('foreign');
   });
@@ -454,22 +459,33 @@ export async function startFixture({ crossOriginRedirects = false } = {}) {
     let body;
     switch (path) {
       case '/api/Health':
-        body = { version: '0.0.0-ci' };
-        break;
+        response.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8' }).end('Ok');
+        return;
       case '/api/Account/refresh-account':
-        body = { id: 1, username: 'reader' };
+        body = { id: 1, username: 'reader', kavitaVersion: '0.8.9' };
         break;
       case '/api/Library/libraries':
         body = [{ id: 1, name: 'Books', type: 2 }];
         break;
       case '/api/Series/v2':
-        body = [{ id: 1, libraryId: 1, name: title, format: 3, pages: 2, pagesRead }];
+        body = [
+          {
+            id: 1,
+            libraryId: 1,
+            name: title,
+            format: 3,
+            pages: 2,
+            pagesRead,
+            coverImage: 'series-1.webp',
+          },
+        ];
         break;
       case '/api/Series/series-detail':
         body = {
           volumes: [
             {
               id: 1,
+              coverImage: 'volume-1.webp',
               chapters: [
                 {
                   id: 1,
@@ -479,6 +495,7 @@ export async function startFixture({ crossOriginRedirects = false } = {}) {
                   pages: 2,
                   pagesRead,
                   format: 3,
+                  coverImage: 'chapter-1.webp',
                   files: [{ id: 1, format: 3, extension: '.epub', bytes: epub.length }],
                 },
               ],
@@ -488,7 +505,21 @@ export async function startFixture({ crossOriginRedirects = false } = {}) {
         break;
       case '/api/Image/chapter-cover':
       case '/api/Image/volume-cover':
-      case '/api/Image/series-cover':
+      case '/api/Image/series-cover': {
+        const queryApiKey = requestUrl.searchParams.get('apiKey');
+        if (!queryApiKey) {
+          response.writeHead(400, { 'Content-Type': 'application/problem+json' }).end(
+            JSON.stringify({
+              title: 'One or more validation errors occurred.',
+              status: 400,
+            }),
+          );
+          return;
+        }
+        if (queryApiKey !== key) {
+          response.writeHead(401).end();
+          return;
+        }
         if (redirectCrossOrigin) {
           coverRedirects += 1;
           response
@@ -506,6 +537,7 @@ export async function startFixture({ crossOriginRedirects = false } = {}) {
           })
           .end(coverPng);
         return;
+      }
       case '/api/Download/chapter':
         if (redirectCrossOrigin) {
           downloadRedirects += 1;
@@ -569,6 +601,9 @@ export async function startFixture({ crossOriginRedirects = false } = {}) {
     },
     get foreignAuthHeaders() {
       return foreignAuthHeaders;
+    },
+    get foreignQueryApiKeys() {
+      return foreignQueryApiKeys;
     },
     get requestCount() {
       return requestCount;
@@ -890,9 +925,13 @@ function throwIfInterrupted() {
 }
 
 function assertRedirectIsolation(fixture) {
-  if (fixture.foreignRequests.length > 0 || fixture.foreignAuthHeaders > 0) {
+  if (
+    fixture.foreignRequests.length > 0 ||
+    fixture.foreignAuthHeaders > 0 ||
+    fixture.foreignQueryApiKeys > 0
+  ) {
     throw new Error(
-      `Cross-origin redirect received ${fixture.foreignRequests.length} request(s) and ${fixture.foreignAuthHeaders} x-api-key header(s).`,
+      `Cross-origin redirect received ${fixture.foreignRequests.length} request(s), ${fixture.foreignAuthHeaders} x-api-key header(s), and ${fixture.foreignQueryApiKeys} apiKey query value(s).`,
     );
   }
 }

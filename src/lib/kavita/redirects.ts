@@ -222,3 +222,143 @@ export function advanceRedirect(
   state.currentUrl = nextUrl;
   return nextUrl;
 }
+
+const DEV_PROXY_PREFIX = '/__kavita__/';
+const legacyCoverOrigins = new Set<string>();
+
+function normalizeServerOriginKey(serverOrigin: string): string | null {
+  try {
+    const parsed = new URL(serverOrigin);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
+    return parsed.origin;
+  } catch {
+    return null;
+  }
+}
+
+export function hasLegacyCoverAuthMode(serverOrigin: string): boolean {
+  const normalized = normalizeServerOriginKey(serverOrigin);
+  return normalized !== null && legacyCoverOrigins.has(normalized);
+}
+
+export function markLegacyCoverAuthMode(serverOrigin: string): void {
+  const normalized = normalizeServerOriginKey(serverOrigin);
+  if (normalized !== null) {
+    legacyCoverOrigins.add(normalized);
+  }
+}
+
+export function clearLegacyCoverAuthModes(): void {
+  legacyCoverOrigins.clear();
+}
+
+export function buildCoverTransferHopUrl(
+  currentUrl: string,
+  serverOrigin: string,
+  apiKey: string,
+  legacyQueryAuth: boolean,
+): string {
+  const expectedOrigin = normalizeServerOriginKey(serverOrigin);
+  if (!expectedOrigin) {
+    throw new Error('Invalid Kavita server origin.');
+  }
+
+  const proxied = currentUrl.startsWith(DEV_PROXY_PREFIX);
+  let targetUrl: string;
+  if (proxied) {
+    try {
+      targetUrl = decodeURIComponent(currentUrl.slice(DEV_PROXY_PREFIX.length));
+    } catch {
+      throw new KavitaError('kavita.error.redirectInvalidLocation', 'server');
+    }
+  } else {
+    targetUrl = currentUrl;
+  }
+
+  let parsed: URL;
+  try {
+    parsed = new URL(targetUrl);
+  } catch {
+    throw new KavitaError('kavita.error.redirectInvalidLocation', 'server');
+  }
+
+  if (
+    (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') ||
+    parsed.origin !== expectedOrigin ||
+    parsed.username ||
+    parsed.password ||
+    hasSensitiveAuthQuery(parsed)
+  ) {
+    const expectedProtocol = expectedOrigin.startsWith('https:') ? 'https:' : 'http:';
+    const key: MessageKey =
+      expectedProtocol === 'https:' && parsed.protocol === 'http:'
+        ? 'kavita.error.redirectHttpsToHttp'
+        : expectedProtocol === 'http:' && parsed.protocol === 'https:'
+          ? 'kavita.error.redirectHttpToHttps'
+          : 'kavita.error.redirectDifferentServer';
+    throw new KavitaError(key, 'server');
+  }
+
+  if (!legacyQueryAuth || !apiKey) {
+    return currentUrl;
+  }
+
+  const hopUrl = new URL(parsed.toString());
+  hopUrl.searchParams.set('apiKey', apiKey);
+  return proxied
+    ? `${DEV_PROXY_PREFIX}${encodeURIComponent(hopUrl.toString())}`
+    : hopUrl.toString();
+}
+
+export function sanitizeLegacyCoverRedirectLocation(
+  status: number,
+  location: string | null,
+  currentUrl: string,
+  serverOrigin: string,
+  activeApiKey: string,
+): string | null {
+  if (!REDIRECT_STATUSES.has(status) || !location || !activeApiKey) {
+    return location;
+  }
+  const expectedOrigin = normalizeServerOriginKey(serverOrigin);
+  if (!expectedOrigin) return location;
+
+  const proxied = currentUrl.startsWith(DEV_PROXY_PREFIX);
+  let current: URL;
+  let destination: URL;
+  try {
+    const baseRaw = proxied
+      ? decodeURIComponent(currentUrl.slice(DEV_PROXY_PREFIX.length))
+      : currentUrl;
+    current = new URL(baseRaw);
+    destination = new URL(location, current);
+  } catch {
+    return location;
+  }
+
+  if (
+    (destination.protocol !== 'http:' && destination.protocol !== 'https:') ||
+    destination.protocol !== current.protocol ||
+    destination.origin !== expectedOrigin ||
+    destination.username ||
+    destination.password
+  ) {
+    return location;
+  }
+
+  let foundEchoedApiKey = false;
+  for (const [paramKey, paramValue] of destination.searchParams.entries()) {
+    if (!SENSITIVE_AUTH_QUERY.test(paramKey)) continue;
+    if (paramKey !== 'apiKey' || paramValue !== activeApiKey) {
+      return location;
+    }
+    foundEchoedApiKey = true;
+  }
+
+  if (!foundEchoedApiKey) {
+    return location;
+  }
+
+  destination.searchParams.delete('apiKey');
+  return destination.toString();
+}
