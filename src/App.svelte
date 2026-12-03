@@ -3,17 +3,23 @@
   import { App } from '@capacitor/app';
   import { Capacitor } from '@capacitor/core';
   import { Network, type ConnectionStatus } from '@capacitor/network';
-  import { onDestroy, onMount, untrack } from 'svelte';
+  import { onDestroy, onMount, tick, untrack } from 'svelte';
   import { fade } from 'svelte/transition';
+  import { focusViewEntry } from './lib/a11y/modal-focus';
   import Onboarding from './lib/components/Onboarding.svelte';
   import Library from './lib/components/Library.svelte';
   import DiagnosticsPanel from './lib/components/DiagnosticsPanel.svelte';
   import TurnleafLogo from './lib/components/TurnleafLogo.svelte';
   import { clearDiagnostics, hydrateDiagnostics, recordDiagnostic } from './lib/diagnostics/log';
   import {
+    checkLatestGithubRelease,
     fetchLatestGithubRelease,
+    formatReleaseApkSizeMb,
+    formatReleasePublishedDate,
     isReleaseDismissed,
+    summarizeReleaseNotes,
     type ReleaseBanner,
+    type ReleaseCheckResult,
   } from './lib/github/releases';
   import * as database from './lib/database/database';
   import {
@@ -56,6 +62,7 @@
   } from './lib/kavita/connection';
   import {
     createStartupNetworkHandoff,
+    hasActiveTransport,
     type StartupNetworkHandoff,
   } from './lib/kavita/reachability';
   import { createBackButtonStack } from './lib/native/back-button';
@@ -486,27 +493,50 @@
     releaseBanner = latest;
   }
 
-  async function checkForReleaseManual(): Promise<ReleaseBanner | null> {
-    const checkRevision = ++releaseCheckRevision;
-    if (!(await canCheckForAndroidRelease())) return null;
-    if (!mounted || checkRevision !== releaseCheckRevision) return null;
-    dismissedReleaseVersion = null;
-    const latest = await fetchLatestGithubRelease(__APP_VERSION__);
-    if (!mounted || checkRevision !== releaseCheckRevision) return null;
-    if (!(await canCheckForAndroidRelease())) return null;
-    if (!mounted || checkRevision !== releaseCheckRevision) return null;
-    releaseBannerManual = Boolean(latest);
-    releaseBanner = latest;
-    return latest;
+  async function canCheckForAndroidReleaseManual(): Promise<boolean> {
+    if (Capacitor.getPlatform() !== 'android') return false;
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) return false;
+    const status = await Network.getStatus().catch(() => null);
+    const browserOnline = typeof navigator === 'undefined' ? true : navigator.onLine !== false;
+    return hasActiveTransport(status, {
+      native: true,
+      browserOnline,
+    });
   }
 
-  function dismissReleaseBanner(): void {
+  async function checkForReleaseManual(): Promise<ReleaseCheckResult | null> {
+    const checkRevision = ++releaseCheckRevision;
+    if (!(await canCheckForAndroidReleaseManual())) return null;
+    if (destroyed || !mounted || checkRevision !== releaseCheckRevision) return null;
+    dismissedReleaseVersion = null;
+    const result = await checkLatestGithubRelease(__APP_VERSION__);
+    if (destroyed || !mounted || checkRevision !== releaseCheckRevision) return null;
+    if (!(await canCheckForAndroidReleaseManual())) return null;
+    if (destroyed || !mounted || checkRevision !== releaseCheckRevision) return null;
+    if (result.status === 'update_available') {
+      releaseBannerManual = true;
+      releaseBanner = result.release;
+    } else if (result.status === 'up_to_date') {
+      releaseBannerManual = false;
+      releaseBanner = null;
+    }
+    return result;
+  }
+
+  function dismissReleaseBanner(event: MouseEvent): void {
     if (!releaseBanner) return;
+    const restoreStageFocus = document.activeElement === event.currentTarget;
     const version = releaseBanner.version;
     releaseCheckRevision += 1;
     dismissedReleaseVersion = version;
     releaseBanner = null;
     releaseBannerManual = false;
+    if (restoreStageFocus) {
+      void tick().then(() => {
+        const entry = appStage?.querySelector<HTMLElement>('[data-view-focus]');
+        if (entry) focusViewEntry(entry);
+      });
+    }
     void setPreference(dismissedReleasePreferenceKey, version).catch(() => undefined);
   }
 
@@ -575,13 +605,23 @@
   {/if}
 
   {#if releaseBanner}
+    {@const bannerLocale = getResolvedLocale()}
     {@const bannerTitle = normalizeReleaseTitle(releaseBanner.version, releaseBanner.title)}
+    {@const publishedDate = formatReleasePublishedDate(releaseBanner.publishedAt, bannerLocale)}
+    {@const apkSizeMb = formatReleaseApkSizeMb(releaseBanner.apkSizeBytes, bannerLocale)}
+    {@const bannerMetadata = [
+      publishedDate ? t('app.releasePublishedOn', { date: publishedDate }) : null,
+      apkSizeMb ? t('app.releaseApkSize', { size: apkSizeMb }) : null,
+    ]
+      .filter((part): part is string => Boolean(part))
+      .join(' · ')}
+    {@const bannerNotes = summarizeReleaseNotes(releaseBanner.notesSummary, releaseBanner.version)}
     <div class="release-banner" inert={stageOverlayActive} transition:fade>
       <div class="mx-auto w-full max-w-4xl px-4 pb-2 pt-[max(1rem,env(safe-area-inset-top))]">
         <div
           class="flex flex-col gap-3 rounded-2xl preset-filled-surface-50-950 px-4 py-3 shadow-2xl sm:flex-row sm:items-center sm:justify-between"
         >
-          <div class="min-w-0">
+          <div class="min-w-0 flex-1">
             <p class="text-xs uppercase tracking-[0.3em] text-surface-700-300">
               {t('app.updateAvailable')}
             </p>
@@ -593,8 +633,18 @@
             <p class="text-sm text-surface-700-300">
               {releaseBannerManual ? t('app.updateFoundManual') : t('app.updateFoundAtStartup')}
             </p>
+            {#if bannerMetadata}
+              <p class="mt-1 text-xs tabular-nums text-surface-700-300">
+                {bannerMetadata}
+              </p>
+            {/if}
+            {#if bannerNotes}
+              <p class="mt-1 line-clamp-2 break-words text-xs text-surface-700-300">
+                {bannerNotes}
+              </p>
+            {/if}
           </div>
-          <div class="flex flex-wrap items-center gap-2">
+          <div class="flex shrink-0 flex-wrap items-center gap-2">
             {#if releaseBanner.downloadUrl}
               <a
                 class="btn btn-sm btn-multiline min-h-11 preset-filled-success-500 !text-sm"
@@ -628,7 +678,13 @@
 
   <div class="app-stage" bind:this={appStage}>
     {#if booting}
-      <main class="grid min-h-full place-items-center" aria-label={t('app.openingAriaLabel')}>
+      <main
+        class="grid min-h-full place-items-center"
+        aria-label={t('app.openingAriaLabel')}
+        tabindex="-1"
+        data-view-focus
+        use:focusViewEntry
+      >
         <div class="grid justify-items-center gap-4">
           <TurnleafLogo size={104} />
           <p class="text-sm tracking-wide text-surface-700-300">{t('app.openingLibrary')}</p>
@@ -684,7 +740,14 @@
     {:else if startupError}
       <main class="px-4 pb-6 pt-[max(1.5rem,env(safe-area-inset-top))]">
         <div class="alert preset-tonal-error mx-auto flex max-w-lg flex-col gap-3">
-          <h1 class="break-words font-serif text-xl">{t('app.startupErrorTitle')}</h1>
+          <h1
+            class="break-words font-serif text-xl"
+            tabindex="-1"
+            data-view-focus
+            use:focusViewEntry
+          >
+            {t('app.startupErrorTitle')}
+          </h1>
           <div class="max-w-xs">
             <LanguageSelect
               id="startup-language"
