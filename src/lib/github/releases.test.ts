@@ -1,13 +1,20 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { clearDiagnostics, exportDiagnostics, getDiagnosticCount } from '../diagnostics/log';
 import {
+  checkLatestGithubRelease,
   compareVersions,
   fetchLatestGithubRelease,
+  formatReleaseApkSizeMb,
+  formatReleasePublishedDate,
+  GITHUB_RELEASES_PAGE_URL,
   isNewerReleaseVersion,
   isReleaseDismissed,
+  summarizeReleaseNotes,
 } from './releases';
 
 const trustedAsset = {
   name: 'app-release.apk',
+  size: 15_204_352,
   browser_download_url:
     'https://github.com/sgerner/turnleaf/releases/download/v0.3.3%2B4/app-release.apk',
 };
@@ -17,6 +24,7 @@ const trustedRelease = {
   name: 'Turnleaf 0.3.3',
   tag_name: 'v0.3.3+4',
   published_at: '2026-09-08T00:00:00Z',
+  body: '## 0.3.3\n\n- feat: offline library filters\n- fix: restore reader position',
   draft: false,
   prerelease: false,
   assets: [trustedAsset],
@@ -38,18 +46,31 @@ const trustedBuildRelease = {
   assets: [trustedBuildAsset],
 };
 
-function mockRelease(release: typeof trustedRelease) {
+function mockRelease(release: Record<string, unknown>) {
   vi.stubGlobal(
     'fetch',
     vi.fn().mockResolvedValue({
       ok: true,
+      status: 200,
+      headers: new Headers(),
       json: async () => release,
     }),
   );
 }
 
+beforeEach(async () => {
+  await clearDiagnostics();
+});
+
 afterEach(() => {
+  vi.useRealTimers();
   vi.unstubAllGlobals();
+});
+
+describe('GITHUB_RELEASES_PAGE_URL', () => {
+  it('exports the validated canonical GitHub Releases URL', () => {
+    expect(GITHUB_RELEASES_PAGE_URL).toBe('https://github.com/sgerner/turnleaf/releases');
+  });
 });
 
 describe('compareVersions', () => {
@@ -98,29 +119,43 @@ describe('isNewerReleaseVersion and isReleaseDismissed', () => {
   });
 });
 
-describe('fetchLatestGithubRelease', () => {
-  it('keeps links for the expected GitHub release and APK asset', async () => {
+describe('fetchLatestGithubRelease and checkLatestGithubRelease', () => {
+  it('keeps links, APK size, normalized publish date, and plain-text summary for a newer GitHub release', async () => {
     mockRelease(trustedRelease);
 
-    await expect(fetchLatestGithubRelease('0.3.2')).resolves.toEqual({
+    const expectedBanner = {
       version: '0.3.3+4',
       releaseUrl: trustedRelease.html_url,
       downloadUrl: trustedAsset.browser_download_url,
-      publishedAt: trustedRelease.published_at,
+      apkSizeBytes: 15_204_352,
+      publishedAt: '2026-09-08T00:00:00.000Z',
       title: trustedRelease.name,
+      notesSummary: 'feat: offline library filters · fix: restore reader position',
+    };
+
+    await expect(checkLatestGithubRelease('0.3.2')).resolves.toEqual({
+      status: 'update_available',
+      release: expectedBanner,
     });
+    await expect(fetchLatestGithubRelease('0.3.2')).resolves.toEqual(expectedBanner);
+    expect(getDiagnosticCount()).toBe(0);
   });
 
   it('skips matching core versions without build metadata and detects newer signed Android builds', async () => {
     mockRelease(trustedBuildRelease);
 
+    await expect(checkLatestGithubRelease('0.3.5')).resolves.toEqual({ status: 'up_to_date' });
     await expect(fetchLatestGithubRelease('0.3.5')).resolves.toBeNull();
+    expect(getDiagnosticCount()).toBe(0);
+
     await expect(fetchLatestGithubRelease('0.3.5+251')).resolves.toEqual({
       version: '0.3.5+271',
       releaseUrl: trustedBuildRelease.html_url,
       downloadUrl: trustedBuildAsset.browser_download_url,
-      publishedAt: trustedBuildRelease.published_at,
+      apkSizeBytes: null,
+      publishedAt: '2026-11-28T00:00:00.000Z',
       title: trustedBuildRelease.name,
+      notesSummary: null,
     });
   });
 
@@ -129,18 +164,32 @@ describe('fetchLatestGithubRelease', () => {
     'http://github.com/sgerner/turnleaf/releases/tag/v0.3.3%2B4',
     'https://evil.example/releases/tag/v0.3.3%2B4',
     'https://github.com/another/repository/releases/tag/v0.3.3%2B4',
-  ])('omits a banner when the release URL is unsafe or foreign: %s', async (htmlUrl) => {
-    mockRelease({ ...trustedRelease, html_url: htmlUrl });
+  ])(
+    'classifies unsafe or foreign html_url as http_error while fetchLatestGithubRelease returns null: %s',
+    async (htmlUrl) => {
+      mockRelease({ ...trustedRelease, html_url: htmlUrl });
 
-    await expect(fetchLatestGithubRelease('0.3.2')).resolves.toBeNull();
-  });
+      await expect(checkLatestGithubRelease('0.3.2')).resolves.toEqual({
+        status: 'error',
+        reason: 'http_error',
+        httpStatus: 200,
+      });
+      await expect(fetchLatestGithubRelease('0.3.2')).resolves.toBeNull();
+
+      const log = exportDiagnostics({ appVersion: '0.3.2', platform: 'android' });
+      expect(log).toContain(
+        'validation endpoint=github/releases/latest status=200 detail=invalid-response',
+      );
+      expect(log).not.toContain('evil.example');
+    },
+  );
 
   it.each([
     'javascript:alert(1)',
     'http://github.com/sgerner/turnleaf/releases/download/v0.3.3%2B4/app-release.apk',
     'https://evil.example/releases/download/v0.3.3%2B4/app-release.apk',
     'https://github.com/sgerner/other/releases/download/v0.3.3%2B4/app-release.apk',
-  ])('omits an unsafe or foreign APK URL: %s', async (browserDownloadUrl) => {
+  ])('omits an unsafe or foreign APK URL and its size: %s', async (browserDownloadUrl) => {
     mockRelease({
       ...trustedRelease,
       assets: [{ ...trustedAsset, browser_download_url: browserDownloadUrl }],
@@ -149,6 +198,7 @@ describe('fetchLatestGithubRelease', () => {
     await expect(fetchLatestGithubRelease('0.3.2')).resolves.toMatchObject({
       releaseUrl: trustedRelease.html_url,
       downloadUrl: null,
+      apkSizeBytes: null,
     });
   });
 
@@ -158,6 +208,7 @@ describe('fetchLatestGithubRelease', () => {
       assets: [
         {
           name: '../app-release.apk',
+          size: 12_345_678,
           browser_download_url:
             'https://github.com/sgerner/turnleaf/releases/download/v0.3.3%2B4/../app-release.apk',
         },
@@ -167,6 +218,198 @@ describe('fetchLatestGithubRelease', () => {
     await expect(fetchLatestGithubRelease('0.3.2')).resolves.toMatchObject({
       releaseUrl: trustedRelease.html_url,
       downloadUrl: null,
+      apkSizeBytes: null,
     });
+  });
+
+  it('classifies HTTP 429 and rate-limit-exhausted HTTP 403 as rate_limited and records diagnostics', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValue({
+        ok: false,
+        status: 429,
+        headers: new Headers(),
+      }),
+    );
+    await expect(checkLatestGithubRelease('0.3.2')).resolves.toEqual({
+      status: 'error',
+      reason: 'rate_limited',
+      httpStatus: 429,
+    });
+    await expect(fetchLatestGithubRelease('0.3.2')).resolves.toBeNull();
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValue({
+        ok: false,
+        status: 403,
+        headers: new Headers({ 'x-ratelimit-remaining': '0' }),
+      }),
+    );
+    await expect(checkLatestGithubRelease('0.3.2')).resolves.toEqual({
+      status: 'error',
+      reason: 'rate_limited',
+      httpStatus: 403,
+    });
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValue({
+        ok: false,
+        status: 403,
+        headers: new Headers({ 'retry-after': '60' }),
+      }),
+    );
+    await expect(checkLatestGithubRelease('0.3.2')).resolves.toEqual({
+      status: 'error',
+      reason: 'rate_limited',
+      httpStatus: 403,
+    });
+
+    const log = exportDiagnostics({ appVersion: '0.3.2', platform: 'android' });
+    expect(log).toContain(
+      'response endpoint=github/releases/latest status=429 detail=rate-limited',
+    );
+    expect(log).toContain(
+      'response endpoint=github/releases/latest status=403 detail=rate-limited',
+    );
+  });
+
+  it('classifies non-exhausted HTTP 403 and HTTP 500 responses as http_error with diagnostics', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValue({
+        ok: false,
+        status: 403,
+        headers: new Headers({ 'x-ratelimit-remaining': '42' }),
+      }),
+    );
+    await expect(checkLatestGithubRelease('0.3.2')).resolves.toEqual({
+      status: 'error',
+      reason: 'http_error',
+      httpStatus: 403,
+    });
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValue({
+        ok: false,
+        status: 500,
+        headers: new Headers(),
+      }),
+    );
+    await expect(checkLatestGithubRelease('0.3.2')).resolves.toEqual({
+      status: 'error',
+      reason: 'http_error',
+      httpStatus: 500,
+    });
+
+    const log = exportDiagnostics({ appVersion: '0.3.2', platform: 'android' });
+    expect(log).toContain('response endpoint=github/releases/latest status=403 detail=http-error');
+    expect(log).toContain('response endpoint=github/releases/latest status=500 detail=http-error');
+  });
+
+  it('classifies request timeouts and network failures distinctly and logs sanitized diagnostics', async () => {
+    vi.useFakeTimers();
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((_url: string, init?: RequestInit) => {
+        return new Promise((_resolve, reject) => {
+          init?.signal?.addEventListener('abort', () => {
+            reject(new DOMException('Aborted', 'AbortError'));
+          });
+        });
+      }),
+    );
+
+    const pendingTimeout = checkLatestGithubRelease('0.3.2', 4500);
+    await vi.advanceTimersByTimeAsync(4500);
+    await expect(pendingTimeout).resolves.toEqual({
+      status: 'error',
+      reason: 'timeout',
+    });
+
+    vi.useRealTimers();
+    vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new TypeError('Failed to fetch')));
+    await expect(checkLatestGithubRelease('0.3.2')).resolves.toEqual({
+      status: 'error',
+      reason: 'network_error',
+    });
+
+    const log = exportDiagnostics({ appVersion: '0.3.2', platform: 'android' });
+    expect(log).toContain('request endpoint=github/releases/latest detail=timeout');
+    expect(log).toContain('request endpoint=github/releases/latest detail=network-error');
+    expect(log).not.toContain('api.github.com');
+  });
+
+  it('classifies malformed JSON and missing required fields as http_error', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValue({
+        ok: true,
+        status: 200,
+        headers: new Headers(),
+        json: async () => {
+          throw new SyntaxError('Unexpected token < in JSON');
+        },
+      }),
+    );
+
+    await expect(checkLatestGithubRelease('0.3.2')).resolves.toEqual({
+      status: 'error',
+      reason: 'http_error',
+      httpStatus: 200,
+    });
+
+    mockRelease({ name: 'Missing tag and url' });
+    await expect(checkLatestGithubRelease('0.3.2')).resolves.toEqual({
+      status: 'error',
+      reason: 'http_error',
+      httpStatus: 200,
+    });
+
+    const log = exportDiagnostics({ appVersion: '0.3.2', platform: 'android' });
+    expect(log).toContain(
+      'response endpoint=github/releases/latest status=200 detail=invalid-json',
+    );
+    expect(log).toContain(
+      'validation endpoint=github/releases/latest status=200 detail=invalid-response',
+    );
+  });
+
+  it('rejects invalid calendar dates like 2026-02-30 without rollover and sanitizes HTML/Markdown release notes', async () => {
+    mockRelease({
+      ...trustedRelease,
+      published_at: '2026-02-30T12:00:00Z',
+      assets: [{ ...trustedAsset, size: -10 }],
+      body: [
+        '## v0.3.3+4',
+        '<!-- hidden comment -->',
+        '<script>alert("xss")</script>',
+        '<style>.evil { display: none; }</style>',
+        '- **Fixed** <img src=x onerror=alert(1)>unvalidated `Wi-Fi` checks',
+        '- Added [GitHub Releases](https://github.com/sgerner/turnleaf/releases) link',
+      ].join('\n'),
+    });
+
+    const result = await checkLatestGithubRelease('0.3.2');
+    expect(result).toEqual({
+      status: 'update_available',
+      release: {
+        version: '0.3.3+4',
+        releaseUrl: trustedRelease.html_url,
+        downloadUrl: trustedAsset.browser_download_url,
+        apkSizeBytes: null,
+        publishedAt: null,
+        title: trustedRelease.name,
+        notesSummary: 'Fixed unvalidated Wi-Fi checks · Added GitHub Releases link',
+      },
+    });
+
+    expect(summarizeReleaseNotes('<script>alert(1)</script>   ', '0.3.3')).toBeNull();
+    expect(formatReleasePublishedDate('2026-02-30T00:00:00Z', 'en')).toBeNull();
+    expect(formatReleasePublishedDate('2026-11-28T00:00:00Z', 'en-US')).toBe('Nov 28, 2026');
+    expect(formatReleaseApkSizeMb(15_204_352, 'en-US')).toBe('14.5');
+    expect(formatReleaseApkSizeMb(0, 'en-US')).toBeNull();
   });
 });
