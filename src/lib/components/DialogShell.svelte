@@ -20,8 +20,10 @@
     variant = 'center',
     onClose,
     inert = false,
+    onDialogFocusIn,
     onDialogKeydown,
     onBodyScroll,
+    onOutroEnd,
     dialogElement = $bindable<HTMLElement | null>(null),
     bodyElement = $bindable<HTMLElement | null>(null),
     header,
@@ -34,9 +36,11 @@
     variant?: DialogVariant | undefined;
     onClose: () => void;
     inert?: boolean | undefined;
+    onDialogFocusIn?: ((event: FocusEvent) => void) | undefined;
     onDialogKeydown?: ((event: KeyboardEvent) => void) | undefined;
     onBodyScroll?:
       ((event: UIEvent & { currentTarget: EventTarget & HTMLDivElement }) => void) | undefined;
+    onOutroEnd?: (() => void) | undefined;
     dialogElement?: HTMLElement | null;
     bodyElement?: HTMLElement | null;
     header: Snippet;
@@ -67,11 +71,13 @@
     aria-labelledby={labelledBy}
     aria-describedby={ariaDescribedBy}
     tabindex="-1"
+    onfocusin={onDialogFocusIn}
     onkeydown={(event) => {
       onDialogKeydown?.(event);
       trapModalKeydown(event, event.currentTarget, onClose);
     }}
     transition:fly={{ y: isReaderSheet ? 12 : 16, duration: 150 }}
+    onoutroend={onOutroEnd}
   >
     <div class="dialog-header shrink-0 {isReaderSheet ? 'px-5 pb-3 pt-5' : 'px-6 pb-3 pt-6'}">
       {@render header()}

@@ -380,6 +380,7 @@ describe('Unified DialogShell headers, scroll containers, and focus behavior', (
       expect(getStaticAttribute(shell, 'variant')).toBe('reader-sheet');
       expect(getStaticAttribute(shell, 'labelledBy')).toBe(spec.titleId);
       expect(shellSource).toContain(`onClose={${spec.closeHandler}}`);
+      expect(shellSource).toContain('onOutroEnd={syncInteractiveReaderFocus}');
       expect(shellSource).toContain('readerPanelHeader');
       expect(shellSource).toContain(`'${spec.titleId}'`);
       expect(shellSource).toContain(spec.heading);
@@ -390,6 +391,15 @@ describe('Unified DialogShell headers, scroll containers, and focus behavior', (
     expect(contentsShellSource).toContain('bind:bodyElement={tocScrollContainer}');
     expect(contentsShellSource).toContain('onBodyScroll={scheduleTocVirtualWindow}');
     expect(contentsShellSource).not.toContain('max-h-[55dvh]');
+
+    const bookmarksShellSource = readerSource.slice(readerShells[3]!.start, readerShells[3]!.end);
+    expect(bookmarksShellSource).toContain('bind:bodyElement={bookmarksScrollContainer}');
+    expect(bookmarksShellSource).toContain('onDialogFocusIn={handleBookmarksPanelFocusIn}');
+
+    const annotationsShellSource = readerSource.slice(readerShells[4]!.start, readerShells[4]!.end);
+    expect(annotationsShellSource).toContain('bind:bodyElement={annotationsScrollContainer}');
+    expect(annotationsShellSource).toContain('onDialogFocusIn={handleAnnotationsPanelFocusIn}');
+
     expect(readerSource).not.toContain('.reader-settings');
 
     const libraryAst = parse(librarySource, { filename: 'Library.svelte', modern: true });
