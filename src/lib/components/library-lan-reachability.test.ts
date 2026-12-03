@@ -745,6 +745,8 @@ beforeEach(async () => {
   harness.databasePath = join(harness.databaseDir, 'turnleaf.sqlite');
   harness.database = null;
   harness.isOpen = false;
+  const { resetNativeNetworkTracker } = await import('../native/network');
+  resetNativeNetworkTracker();
   const { resetLocalDatabase } = await import('../database/database');
   await resetLocalDatabase();
   if (!Element.prototype.animate) {
@@ -768,6 +770,8 @@ afterEach(async () => {
     await unmount(mountedComponent);
     mountedComponent = null;
   }
+  const { resetNativeNetworkTracker } = await import('../native/network');
+  resetNativeNetworkTracker();
   if (fixture) {
     await fixture.close();
     fixture = null;
@@ -1343,17 +1347,12 @@ describe('LAN transport and Kavita reachability component journeys', () => {
     );
     fixture.requests.length = 0;
 
-    let statusCallCount = 0;
-    vi.mocked(Network.getStatus).mockImplementation(async () => {
-      statusCallCount += 1;
-      if (statusCallCount === 1) {
-        return { connected: false, connectionType: 'wifi' };
-      }
-      harness.networkStatus = { connected: false, connectionType: 'none' };
-      return { connected: false, connectionType: 'none' };
-    });
-
+    vi.mocked(Network.getStatus).mockClear();
     container!.querySelector<HTMLButtonElement>('button[aria-label="Refresh library"]')!.click();
+    expect(Network.getStatus).not.toHaveBeenCalled();
+    queueMicrotask(() => {
+      harness.emitNetworkChange({ connected: false, connectionType: 'none' });
+    });
     await waitForCondition(
       () => Boolean(container!.textContent?.includes('No network connection')),
       2_000,
@@ -1364,7 +1363,6 @@ describe('LAN transport and Kavita reachability component journeys', () => {
     expect(
       container!.querySelector<HTMLButtonElement>('button[aria-label="Refresh library"]')!.disabled,
     ).toBe(true);
-    vi.mocked(Network.getStatus).mockImplementation(async () => ({ ...harness.networkStatus }));
   });
 
   it('claims download ownership synchronously after deferred status probes across concurrent opens and cleanup interleavings', async () => {
@@ -1905,7 +1903,6 @@ describe('LAN transport and Kavita reachability component journeys', () => {
     fixture.uploads.length = 0;
 
     const orderAListenerProbe = createDeferred<ConnectionStatus>();
-    const orderAReaderProbe = createDeferred<ConnectionStatus>();
     const orderAGetProgressStarted = createDeferred<void>();
     const orderAReleaseGetProgress = createDeferred<void>();
     const orderARetryDispatched = createDeferred<void>();
@@ -1914,7 +1911,6 @@ describe('LAN transport and Kavita reachability component journeys', () => {
     const orderBFirstUploadStarted = createDeferred<void>();
     const orderBReleaseFirstUpload = createDeferred<void>();
     const orderBListenerProbe = createDeferred<ConnectionStatus>();
-    const orderBReaderProbe = createDeferred<ConnectionStatus>();
     const orderBGetProgressStarted = createDeferred<void>();
     const orderBReleaseGetProgress = createDeferred<void>();
     const orderBRetryDispatched = createDeferred<void>();
@@ -1961,7 +1957,6 @@ describe('LAN transport and Kavita reachability component journeys', () => {
       vi.mocked(Network.getStatus).mockImplementation(async () => {
         orderAProbeCalls += 1;
         if (orderAProbeCalls === 1) return orderAListenerProbe.promise;
-        if (orderAProbeCalls === 2) return orderAReaderProbe.promise;
         return { ...harness.networkStatus };
       });
 
@@ -1977,7 +1972,8 @@ describe('LAN transport and Kavita reachability component journeys', () => {
       );
       expect(openSyncFurthest).toBeDefined();
       openSyncFurthest!.click();
-      await waitForCondition(() => orderAProbeCalls === 2);
+      await waitForCondition(() => orderAProbeCalls === 1);
+      await orderAGetProgressStarted.promise;
 
       // Resolve Wi-Fi listener confirmation FIRST while downloaded-reader progress probe remains held.
       orderAListenerProbe.resolve({ connected: false, connectionType: 'wifi' });
@@ -1991,11 +1987,7 @@ describe('LAN transport and Kavita reachability component journeys', () => {
       ).toEqual([{ book_id: bookOne.id, attempt_count: 1 }]);
       expect(orderAUploadAttempts).toBe(0);
 
-      // Release downloaded-reader progress probe, then return remote progress for bookTwo.
-      orderAReaderProbe.resolve({ connected: false, connectionType: 'wifi' });
-      await orderAGetProgressStarted.promise;
-      expect(orderAUploadAttempts).toBe(0);
-
+      // Release downloaded-reader progress probe to return remote progress for bookTwo.
       orderAReleaseGetProgress.resolve();
 
       // Queued retry MUST dispatch and be awaited BEFORE bookTwo accepts the remote snapshot.
@@ -2081,18 +2073,12 @@ describe('LAN transport and Kavita reachability component journeys', () => {
       retrySyncButton!.click();
       await orderBFirstUploadStarted.promise;
 
-      let holdNextReaderProbe = false;
-      let orderBReaderProbeHeld = false;
       let orderBListenerIntercepted = false;
       harness.networkStatus = { connected: false, connectionType: 'wifi' };
       vi.mocked(Network.getStatus).mockImplementation(async () => {
         if (!orderBListenerIntercepted) {
           orderBListenerIntercepted = true;
           return orderBListenerProbe.promise;
-        }
-        if (holdNextReaderProbe && !orderBReaderProbeHeld) {
-          orderBReaderProbeHeld = true;
-          return orderBReaderProbe.promise;
         }
         return { ...harness.networkStatus };
       });
@@ -2117,19 +2103,14 @@ describe('LAN transport and Kavita reachability component journeys', () => {
         fixture!.requests.some((item) => item.path === '/api/Series/v2'),
       );
 
-      // Now hold checkOpenProgress's Network.getStatus probe and unwind syncAttempt #1's .finally().
-      holdNextReaderProbe = true;
+      // Unwind syncAttempt #1's .finally() while resolvingOpenProgress is true and hold checkOpenProgress's get-progress request.
       orderBReleaseFirstUpload.resolve();
-      await waitForCondition(() => orderBReaderProbeHeld);
+      await orderBGetProgressStarted.promise;
       await new Promise((resolve) => setTimeout(resolve, 30));
 
       expect(
         harness.database!.prepare('SELECT book_id, attempt_count FROM sync_queue').all(),
       ).toEqual([{ book_id: bookOne.id, attempt_count: 2 }]);
-      expect(orderBUploadAttempts).toBe(1);
-
-      orderBReaderProbe.resolve({ connected: false, connectionType: 'wifi' });
-      await orderBGetProgressStarted.promise;
       expect(orderBUploadAttempts).toBe(1);
 
       orderBReleaseGetProgress.resolve();
@@ -2193,7 +2174,7 @@ describe('LAN transport and Kavita reachability component journeys', () => {
       const latestForReader = (await harness.readerProps!.onSyncLatest!(false)) as {
         xpath: string | null;
         percentage: number | null;
-        accept?: () => Promise<void>;
+        accept?: (resolvedCfi?: string) => Promise<void>;
       } | null;
       expect(latestForReader?.accept).toBeTypeOf('function');
 
@@ -2209,7 +2190,7 @@ describe('LAN transport and Kavita reachability component journeys', () => {
       );
       harness.emitAppState(false);
 
-      const acceptPromise = latestForReader!.accept!();
+      const acceptPromise = latestForReader!.accept!('epubcfi(/6/22!/4/2:0)');
       await new Promise((resolve) => setTimeout(resolve, 20));
       expect(await database.getReadingState(bookTwo.id)).toMatchObject({
         xpath: '/body/DocFragment[10]/body/p[1]',
@@ -2228,17 +2209,16 @@ describe('LAN transport and Kavita reachability component journeys', () => {
       expect(fixture.uploads[1]).toMatchObject({ chapterId: 101, pageNum: 8 });
       expect(fixture.uploads[2]).toMatchObject({ chapterId: 101, pageNum: 9 });
       expect(await database.getReadingState(bookTwo.id)).toMatchObject({
+        cfi: 'epubcfi(/6/22!/4/2:0)',
         xpath: '/body/DocFragment[11]/body/p[1]',
         pendingSync: false,
       });
     } finally {
       orderAListenerProbe.resolve({ ...harness.networkStatus });
-      orderAReaderProbe.resolve({ ...harness.networkStatus });
       orderAReleaseGetProgress.resolve();
       orderAReleaseRetry.resolve();
       orderBReleaseFirstUpload.resolve();
       orderBListenerProbe.resolve({ ...harness.networkStatus });
-      orderBReaderProbe.resolve({ ...harness.networkStatus });
       orderBReleaseGetProgress.resolve();
       orderBReleaseRetry.resolve();
       phaseTwoReleaseFirstUpload.resolve();
