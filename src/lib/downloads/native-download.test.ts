@@ -2453,4 +2453,34 @@ describe('local EPUB directory listing and bulk cleanup', () => {
     vi.mocked(Filesystem.rmdir).mockRejectedValueOnce(new Error('EACCES: cover dir busy'));
     await expect(clearCoverCache('server-1')).rejects.toThrow('EACCES: cover dir busy');
   });
+
+  it('returns verified OPF spineCount from downloadEpub and verifyDownloadedEpub', async () => {
+    const sampleEpub = readFileSync('dev/kavita/data/Books/lorem-ipsum.epub');
+    vi.mocked(FileTransfer.downloadFile).mockImplementationOnce(async () => {
+      native.body = sampleEpub;
+      return {} as never;
+    });
+
+    const downloaded = await downloadEpub(
+      'https://books.example.com/api/Download/chapter?chapterId=42',
+      'secret',
+      'spine-check',
+      undefined,
+      'https://books.example.com',
+    );
+    expect(downloaded).toMatchObject({
+      relativePath: 'books/spine-check.epub',
+      size: sampleEpub.byteLength,
+      transferredSize: sampleEpub.byteLength,
+      spineCount: 2,
+    });
+
+    native.body = sampleEpub;
+    const verified = await verifyDownloadedEpub('books/spine-check.epub');
+    expect(verified).toMatchObject({
+      relativePath: 'books/spine-check.epub',
+      size: sampleEpub.byteLength,
+      spineCount: 2,
+    });
+  });
 });

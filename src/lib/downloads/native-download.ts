@@ -305,6 +305,7 @@ export interface DownloadedBookFile {
   webViewUrl: string;
   size: number;
   transferredSize?: number;
+  spineCount?: number | null;
 }
 
 export interface EpubDownloadOptions {
@@ -787,24 +788,30 @@ export async function downloadEpub(
               stat.size,
               readRange,
               options?.archiveTarget,
+              { includeMetadata: true },
             );
             throwIfAborted(signal);
-            if (prepared) {
-              await writePreparedEpub(path, prepared, signal);
+            let { spineCount } = prepared;
+            if (prepared.bytes) {
+              await writePreparedEpub(path, prepared.bytes, signal);
               throwIfAborted(signal);
               const written = await statDataPath(path);
-              if (written.type !== 'file' || written.size !== prepared.length) {
+              if (written.type !== 'file' || written.size !== prepared.bytes.length) {
                 throw new Error('The extracted EPUB could not be saved.');
               }
-              await validateEpubArchive(written.size, readRange);
+              const verified = await validateEpubArchive(written.size, readRange, {
+                includeMetadata: true,
+              });
+              spineCount = verified.spineCount ?? spineCount;
             }
             const { nativeUri, webViewUrl } = await resolveDataFileUrls(finalPath);
             return {
               relativePath: finalPath,
               nativeUri,
               webViewUrl,
-              size: prepared?.length ?? stat.size,
-              transferredSize: stat.size,
+              size: prepared.bytes?.length ?? stat.size,
+              transferredSize: prepared.transferredSize,
+              spineCount,
             };
           },
           publish: async (path, verified) => {
@@ -846,8 +853,10 @@ export async function verifyDownloadedEpub(
   try {
     const stat = await statDataPath(relativePath);
     if (stat.type !== 'file') return null;
-    await validateEpubArchive(stat.size, (offset, length) =>
-      readNativeRange(relativePath, offset, length),
+    const validated = await validateEpubArchive(
+      stat.size,
+      (offset, length) => readNativeRange(relativePath, offset, length),
+      { includeMetadata: true },
     );
     const { nativeUri, webViewUrl } = await resolveDataFileUrls(relativePath);
     return {
@@ -855,6 +864,7 @@ export async function verifyDownloadedEpub(
       nativeUri,
       webViewUrl,
       size: stat.size,
+      spineCount: validated.spineCount,
     };
   } catch (error) {
     if ((error as { code?: unknown } | null)?.code === 'OS-PLUG-FILE-0008') return null;
