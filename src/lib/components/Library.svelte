@@ -5087,6 +5087,7 @@
     book: BookRecord,
     force?: boolean,
     probe = new AbortController(),
+    localVerified?: Promise<boolean>,
     openSignal?: AbortSignal,
     expectedGeneration = connectionGeneration,
     expectedServerId = activeServer.id,
@@ -5116,6 +5117,8 @@
       ) {
         const probeGeneration = disconnectRevision;
         let timedOut = false;
+        let timer: number | undefined;
+        let probeSettled = false;
         openProgressProbe = probe;
         const abort = new Promise<null>((resolve) => {
           if (probe.signal.aborted) {
@@ -5124,10 +5127,23 @@
           }
           probe.signal.addEventListener('abort', () => resolve(null), { once: true });
         });
-        const timer = window.setTimeout(() => {
-          timedOut = true;
-          probe.abort();
-        }, 1_500);
+        if (localVerified) {
+          void localVerified.then((verified) => {
+            if (
+              !verified ||
+              probeSettled ||
+              probe.signal.aborted ||
+              isCancelled() ||
+              disconnectRevision !== probeGeneration
+            ) {
+              return;
+            }
+            timer = window.setTimeout(() => {
+              timedOut = true;
+              probe.abort();
+            }, 1_500);
+          });
+        }
         const upload = syncWork;
         try {
           remote = await Promise.race([
@@ -5168,6 +5184,7 @@
                 return progress;
               } catch (cause) {
                 if (
+                  !downloadActive &&
                   !isCancelled() &&
                   !probe.signal.aborted &&
                   disconnectRevision === probeGeneration &&
@@ -5179,11 +5196,19 @@
               }
             })(),
           ]);
-          if (timedOut && !isCancelled() && disconnectRevision === probeGeneration) {
+          if (
+            timedOut &&
+            !downloadActive &&
+            !isCancelled() &&
+            disconnectRevision === probeGeneration
+          ) {
             markKavitaUnreachable();
           }
         } finally {
-          window.clearTimeout(timer);
+          probeSettled = true;
+          if (timer !== undefined) {
+            window.clearTimeout(timer);
+          }
           if (openProgressProbe === probe) {
             openProgressProbe = null;
           }
@@ -5280,11 +5305,13 @@
         signal: openController.signal,
         downloadBook: (targetBook, signal) => downloadBookFile(targetBook, signal),
         verifyDownloadedEpub,
-        checkOpenProgress: async (targetBook, force, probe) => {
+        checkOpenProgress: async (targetBook, force, probe, localVerified) => {
+          probeSucceeded = false;
           const result = await checkOpenProgress(
             targetBook,
             force,
             probe,
+            localVerified,
             openController.signal,
             openConnGeneration,
             openServerId,
