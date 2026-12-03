@@ -3517,6 +3517,183 @@ describe('Library concurrent progress uploads and catalog refreshes', () => {
     );
   });
 
+  it('aborts a reader progress probe on disconnect without starting another probe', async () => {
+    useRealReader = true;
+    const getProgressStarted = deferred<void>();
+    let getProgressSignal: AbortSignal | undefined;
+    let getProgressCalls = 0;
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = new URL(String(input));
+      if (url.pathname === '/api/Reader/get-progress') {
+        getProgressCalls += 1;
+        getProgressSignal = init?.signal ?? undefined;
+        getProgressStarted.resolve();
+        return new Promise<Response>((_resolve, reject) => {
+          getProgressSignal?.addEventListener(
+            'abort',
+            () => reject(new DOMException('Aborted', 'AbortError')),
+            { once: true },
+          );
+        });
+      }
+      if (url.pathname === '/api/Library/libraries') {
+        return jsonResponse([{ id: 1, name: 'Books', type: 2 }]);
+      }
+      if (url.pathname === '/api/Series/v2') return jsonResponse([seriesListItem(0)]);
+      if (url.pathname === '/api/Series/series-detail') {
+        return jsonResponse(seriesDetailPayload(0));
+      }
+      if (url.pathname === '/api/Image/series-cover') {
+        return new Response(new Blob(['cover']), { status: 200 });
+      }
+      return jsonResponse({});
+    });
+
+    const { target } = await mountLibrary();
+    await waitForCondition(() => Boolean(target.querySelector('[data-book-open]')));
+    target.querySelector<HTMLButtonElement>('[data-book-open]')!.click();
+    await waitForCondition(() =>
+      Boolean(target.querySelector('button[aria-label="Show reading controls"]')),
+    );
+    target.querySelector<HTMLButtonElement>('button[aria-label="Show reading controls"]')!.click();
+    flushSync();
+    target
+      .querySelector<HTMLButtonElement>('button[aria-label="Sync latest reading position"]')!
+      .click();
+    await getProgressStarted.promise;
+
+    networkConnected = false;
+    Object.defineProperty(navigator, 'onLine', { configurable: true, value: false });
+    window.dispatchEvent(new Event('offline'));
+    for (const listener of networkListeners) {
+      listener({ connected: false, connectionType: 'none' });
+    }
+
+    expect(getProgressSignal?.aborted).toBe(true);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(getProgressCalls).toBe(1);
+  });
+
+  it('aborts a reader progress probe when the Reader closes', async () => {
+    useRealReader = true;
+    const getProgressStarted = deferred<void>();
+    let getProgressSignal: AbortSignal | undefined;
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = new URL(String(input));
+      if (url.pathname === '/api/Reader/get-progress') {
+        getProgressSignal = init?.signal ?? undefined;
+        getProgressStarted.resolve();
+        return new Promise<Response>((_resolve, reject) => {
+          getProgressSignal?.addEventListener(
+            'abort',
+            () => reject(new DOMException('Aborted', 'AbortError')),
+            { once: true },
+          );
+        });
+      }
+      if (url.pathname === '/api/Library/libraries') {
+        return jsonResponse([{ id: 1, name: 'Books', type: 2 }]);
+      }
+      if (url.pathname === '/api/Series/v2') return jsonResponse([seriesListItem(0)]);
+      if (url.pathname === '/api/Series/series-detail') {
+        return jsonResponse(seriesDetailPayload(0));
+      }
+      if (url.pathname === '/api/Image/series-cover') {
+        return new Response(new Blob(['cover']), { status: 200 });
+      }
+      return jsonResponse({});
+    });
+
+    const { target } = await mountLibrary();
+    await waitForCondition(() => Boolean(target.querySelector('[data-book-open]')));
+    target.querySelector<HTMLButtonElement>('[data-book-open]')!.click();
+    await waitForCondition(() =>
+      Boolean(target.querySelector('button[aria-label="Show reading controls"]')),
+    );
+    target.querySelector<HTMLButtonElement>('button[aria-label="Show reading controls"]')!.click();
+    flushSync();
+    target
+      .querySelector<HTMLButtonElement>('button[aria-label="Sync latest reading position"]')!
+      .click();
+    await getProgressStarted.promise;
+
+    target.querySelector<HTMLButtonElement>('button[aria-label="Back to library"]')!.click();
+
+    expect(getProgressSignal?.aborted).toBe(true);
+    await waitForCondition(() => Boolean(target.querySelector('[data-book-open]')));
+  });
+
+  it('aborts API-key verification probes on disconnect before changing credentials', async () => {
+    const testStarted = deferred<void>();
+    let testSignal: AbortSignal | undefined;
+    const onApiKeyChange = vi.fn();
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = new URL(String(input));
+      const headers = new Headers(init?.headers);
+      if (
+        url.pathname === '/api/Library/libraries' &&
+        headers.get('x-api-key') === 'replacement-key'
+      ) {
+        testSignal = init?.signal ?? undefined;
+        testStarted.resolve();
+        return new Promise<Response>((_resolve, reject) => {
+          testSignal?.addEventListener(
+            'abort',
+            () => reject(new DOMException('Aborted', 'AbortError')),
+            { once: true },
+          );
+        });
+      }
+      if (url.pathname === '/api/Library/libraries') {
+        return jsonResponse([{ id: 1, name: 'Books', type: 2 }]);
+      }
+      if (url.pathname === '/api/Health') return jsonResponse({ version: '0.8.4' });
+      if (url.pathname === '/api/Series/v2') return jsonResponse([seriesListItem(0)]);
+      if (url.pathname === '/api/Series/series-detail') {
+        return jsonResponse(seriesDetailPayload(0));
+      }
+      if (url.pathname === '/api/Image/series-cover') {
+        return new Response(new Blob(['cover']), { status: 200 });
+      }
+      return jsonResponse({});
+    });
+
+    const { target } = await mountLibrary({ onApiKeyChange });
+    await waitForCondition(() => Boolean(target.querySelector('[data-book-open]')));
+    expect(networkListeners.size).toBeGreaterThan(0);
+    target.querySelector<HTMLButtonElement>('[aria-label="Open settings"]')!.click();
+    flushSync();
+    const keyInput = target.querySelector<HTMLInputElement>('#replacement-api-key');
+    expect(keyInput).not.toBeNull();
+    keyInput!.value = 'replacement-key';
+    keyInput!.dispatchEvent(new Event('input', { bubbles: true }));
+    flushSync();
+    keyInput!
+      .closest('form')!
+      .dispatchEvent(new SubmitEvent('submit', { bubbles: true, cancelable: true }));
+    await testStarted.promise;
+
+    networkConnected = false;
+    Object.defineProperty(navigator, 'onLine', { configurable: true, value: false });
+    window.dispatchEvent(new Event('offline'));
+    for (const listener of networkListeners) {
+      listener({ connected: false, connectionType: 'none' });
+    }
+
+    expect(testSignal?.aborted).toBe(true);
+    await waitForCondition(() =>
+      Boolean(
+        target.textContent?.includes(
+          'No network connection. Connect to Kavita to update the API key.',
+        ),
+      ),
+    );
+    expect(onApiKeyChange).not.toHaveBeenCalled();
+  });
+
   it('withholds authenticated Kavita requests when preloaded StartupNetworkHandoff observes a disconnect followed by a transient positive reconnect before settling offline', async () => {
     vi.useFakeTimers();
     try {

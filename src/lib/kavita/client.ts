@@ -402,6 +402,7 @@ export class KavitaClient {
     allowedLibraryIds: ReadonlySet<number>,
     signal?: AbortSignal,
   ): Promise<SeriesPageResult> {
+    if (signal?.aborted) throw abortError();
     // /api/Series/v2 uses POST for its filter payload, not a server mutation.
     const options: ClientRequestInit = {
       method: 'POST',
@@ -647,7 +648,7 @@ export class KavitaClient {
               ? error
               : abortError();
           }
-          if (recordErrors) {
+          if (recordErrors && !callerSignal?.aborted) {
             recordDiagnostic({ category: 'request', endpoint: path, detail: 'network-error' });
           }
           const message = timeoutSignal.aborted
@@ -872,7 +873,7 @@ export class KavitaClient {
         throw error instanceof DOMException && error.name === 'AbortError' ? error : abortError();
       }
       if (error instanceof KavitaError || error instanceof DOMException) throw error;
-      if (recordErrors) {
+      if (recordErrors && !init.signal?.aborted) {
         recordDiagnostic({ category: 'request', endpoint: path, detail: 'network-error' });
       }
       throw new KavitaError(

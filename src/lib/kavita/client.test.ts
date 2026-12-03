@@ -339,6 +339,64 @@ it('does not start a series request after the caller has already aborted', async
   expect(fetch).not.toHaveBeenCalled();
 });
 
+it('does not record a network diagnostic when a caller aborts an in-flight read', async () => {
+  let requestSignal: AbortSignal | undefined;
+  const fetchMock = vi.fn((_input: string | URL | Request, init?: RequestInit) => {
+    requestSignal = init?.signal ?? undefined;
+    return new Promise<Response>((_resolve, reject) => {
+      requestSignal?.addEventListener(
+        'abort',
+        () => reject(new DOMException('Aborted', 'AbortError')),
+        { once: true },
+      );
+    });
+  });
+  vi.stubGlobal('fetch', fetchMock as unknown as typeof fetch);
+
+  const controller = new AbortController();
+  const pending = new KavitaClient('https://books.example.com', 'abc123').getSeriesDetail(
+    4,
+    controller.signal,
+  );
+  await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledOnce());
+
+  controller.abort();
+
+  await expect(pending).rejects.toMatchObject({ kind: 'network' });
+  expect(requestSignal?.aborted).toBe(true);
+  expect(getDiagnosticCount()).toBe(0);
+});
+
+it('does not record a native network diagnostic when a caller aborts a paginated series request', async () => {
+  capacitorRuntime.native = true;
+  const controller = new AbortController();
+  let rejectPage!: (cause: unknown) => void;
+  vi.mocked(CapacitorHttp.request).mockImplementation(async (options) => {
+    if (options.url.includes('/api/Library/libraries')) {
+      return {
+        status: 200,
+        headers: {},
+        url: options.url,
+        data: JSON.stringify([{ id: 1, name: 'Books', type: 2 }]),
+      };
+    }
+    return new Promise((_resolve, reject) => {
+      rejectPage = reject;
+    });
+  });
+
+  const pending = new KavitaClient('https://books.example.com', 'abc123').getBookSeries(
+    controller.signal,
+  );
+  await vi.waitFor(() => expect(CapacitorHttp.request).toHaveBeenCalledTimes(2));
+
+  controller.abort();
+  rejectPage(new Error('socket closed'));
+
+  await expect(pending).rejects.toMatchObject({ name: 'AbortError' });
+  expect(getDiagnosticCount()).toBe(0);
+});
+
 it('follows same-origin GET redirects', async () => {
   const fetchMock = vi
     .fn()
