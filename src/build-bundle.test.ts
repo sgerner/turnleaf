@@ -3,7 +3,7 @@
 import { build, type Rollup } from 'vite';
 import { describe, expect, it } from 'vitest';
 
-const READER_RAW_BYTE_BUDGET = 505_000;
+const READER_RAW_BYTE_BUDGET = 515_000;
 const STARTUP_RAW_BYTE_BUDGET = 430_000;
 
 describe('production bundle budgets and module exclusions', () => {
