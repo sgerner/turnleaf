@@ -552,6 +552,20 @@ describe('i18n pre-login selectors, UI error boundaries, and formatters', () => 
       fileSize: null,
     };
     getBooksMock.mockResolvedValue([sampleBook, remoteBook]);
+    getPreferencesMock.mockResolvedValue(
+      new Map([
+        [
+          'serverIdentityBinding',
+          JSON.stringify({
+            serverId: 'server-1',
+            accountKey: '1:reader',
+            libraryFingerprint: '1:2:books',
+            libraries: [{ id: 1, name: 'Books', type: 2 }],
+            verifiedAt: '2026-01-01T00:00:00.000Z',
+          }),
+        ],
+      ]),
+    );
     getSyncStatusMock.mockResolvedValue({
       pendingCount: 1,
       failedCount: 1,

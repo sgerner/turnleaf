@@ -195,6 +195,8 @@ export const migrations = [
         contains_spoiler INTEGER NOT NULL DEFAULT 0,
         context TEXT,
         chapter_title TEXT,
+        href TEXT,
+        percentage REAL,
         excerpt TEXT NOT NULL,
         note TEXT NOT NULL DEFAULT '',
         created_at TEXT NOT NULL,
@@ -255,12 +257,6 @@ export const migrations = [
 
       CREATE INDEX IF NOT EXISTS reading_history_book_saved_idx
         ON reading_history(book_id, saved_at DESC);
-
-      CREATE TABLE IF NOT EXISTS preferences (
-        key TEXT PRIMARY KEY NOT NULL,
-        value TEXT NOT NULL,
-        updated_at TEXT NOT NULL
-      );
     `,
   },
   {
