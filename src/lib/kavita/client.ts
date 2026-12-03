@@ -1,5 +1,10 @@
 import { Capacitor, CapacitorHttp, type HttpOptions, type HttpResponse } from '@capacitor/core';
-import { Network } from '@capacitor/network';
+import {
+  getSettledNativeTransportGeneration,
+  isNativeNetworkConnected,
+  isNativeNetworkTrackingActive,
+  notifyNativeWebViewOffline,
+} from '../native/network';
 import type {
   ConnectedServer,
   KavitaAccountIdentity,
@@ -558,10 +563,14 @@ export class KavitaClient {
     try {
       const redirects = createRedirectState(options.url, new URL(this.baseUrl).origin, method);
       let response: HttpResponse;
+      let lockedTransportGeneration: number | null = null;
+      let lockTransportGeneration = false;
+      let isInitialHop = true;
       while (true) {
         hopInFlight = false;
         if (init.signal?.aborted) throw abortError();
         if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+          notifyNativeWebViewOffline();
           throw new KavitaError(
             'Kavita could not be reached while offline.',
             'network',
@@ -579,17 +588,9 @@ export class KavitaClient {
             throw new KavitaError('No network connection.', 'network', undefined, true);
           }
         } else {
-          const networkStatus = await settleOnAbort(
-            Network.getStatus().catch(() => null),
-            init.signal,
-          );
+          const connected = await settleOnAbort(isNativeNetworkConnected(), init.signal);
           if (init.signal?.aborted) throw abortError();
-          if (
-            networkStatus == null ||
-            networkStatus.connectionType === 'none' ||
-            (networkStatus.connectionType === undefined && !networkStatus.connected) ||
-            (typeof navigator !== 'undefined' && navigator.onLine === false)
-          ) {
+          if (!connected) {
             throw new KavitaError(
               'Kavita could not be reached while offline.',
               'network',
@@ -600,8 +601,38 @@ export class KavitaClient {
         }
         if (init.signal?.aborted) throw abortError();
         if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+          notifyNativeWebViewOffline();
           throw new KavitaError(
             'Kavita could not be reached while offline.',
+            'network',
+            undefined,
+            true,
+          );
+        }
+        if (isInitialHop) {
+          isInitialHop = false;
+          lockTransportGeneration = isNativeNetworkTrackingActive();
+          if (lockTransportGeneration) {
+            lockedTransportGeneration = getSettledNativeTransportGeneration();
+            if (lockedTransportGeneration === null) {
+              throw new KavitaError(
+                this.beforeNativeRequest
+                  ? 'No network connection.'
+                  : 'Kavita could not be reached while offline.',
+                'network',
+                undefined,
+                true,
+              );
+            }
+          }
+        } else if (
+          lockTransportGeneration &&
+          getSettledNativeTransportGeneration() !== lockedTransportGeneration
+        ) {
+          throw new KavitaError(
+            this.beforeNativeRequest
+              ? 'No network connection.'
+              : 'Kavita could not be reached while offline.',
             'network',
             undefined,
             true,
