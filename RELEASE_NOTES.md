@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- fix(library): settle active sync and refresh waves before arming reconnect retries
 - feat: follow Android per-app languages and preserve scripts in library search
 
 - fix: verify SQLite locks and handle closure during cold reset

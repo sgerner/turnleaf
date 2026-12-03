@@ -679,6 +679,8 @@
   let reconnectBringUpActive = false;
   let reconnectRefreshNeeded = false;
   let reconnectSyncRetryTimer: number | null = null;
+  let reconnectSyncRetryPending = false;
+  let reconnectSyncRetrySeq = 0;
   let reconnectSyncRetryCount = 0;
   let message = $state('');
   let messageRevision = 0;
@@ -2483,6 +2485,8 @@
   }
 
   function clearReconnectSyncRetryTimer(): void {
+    reconnectSyncRetrySeq += 1;
+    reconnectSyncRetryPending = false;
     if (reconnectSyncRetryTimer !== null) {
       window.clearTimeout(reconnectSyncRetryTimer);
       reconnectSyncRetryTimer = null;
@@ -3059,6 +3063,34 @@
     message = next;
   }
 
+  function armReconnectSyncRetryTimer(): void {
+    if (
+      !reconnectBringUpActive ||
+      !Capacitor.isNativePlatform() ||
+      offline ||
+      destroyed ||
+      reconnectSyncRetryTimer !== null
+    ) {
+      return;
+    }
+    if (reconnectSyncRetryCount >= 3) {
+      reconnectBringUpActive = false;
+      reconnectRefreshNeeded = false;
+      return;
+    }
+    const delayMs = 500 * 2 ** reconnectSyncRetryCount;
+    reconnectSyncRetryCount += 1;
+    reconnectSyncRetryTimer = window.setTimeout(() => {
+      reconnectSyncRetryTimer = null;
+      if (destroyed || offline || !reconnectBringUpActive) return;
+      if (reconnectRefreshNeeded) {
+        void syncAndRefresh(false, { recoveryProbe: true }).catch(() => {});
+      } else {
+        void syncProgress({ showFeedback: false, recoveryProbe: true });
+      }
+    }, delayMs);
+  }
+
   function scheduleReconnectSyncRetry(forceRefresh = false): void {
     if (forceRefresh) reconnectRefreshNeeded = true;
     if (
@@ -3074,18 +3106,41 @@
       }
       return;
     }
-    if (reconnectSyncRetryTimer !== null) return;
-    const delayMs = 500 * 2 ** reconnectSyncRetryCount;
-    reconnectSyncRetryCount += 1;
-    reconnectSyncRetryTimer = window.setTimeout(() => {
-      reconnectSyncRetryTimer = null;
-      if (destroyed || offline || !reconnectBringUpActive) return;
-      if (reconnectRefreshNeeded) {
-        void syncAndRefresh(false, { recoveryProbe: true }).catch(() => {});
-      } else {
-        void syncProgress({ showFeedback: false, recoveryProbe: true });
-      }
-    }, delayMs);
+    if (reconnectSyncRetryTimer !== null || reconnectSyncRetryPending) return;
+    if (syncWork || refreshWork) {
+      const expectedSeq = ++reconnectSyncRetrySeq;
+      const expectedGeneration = connectionGeneration;
+      const expectedDisconnect = disconnectRevision;
+      reconnectSyncRetryPending = true;
+      void (async () => {
+        while (syncWork || refreshWork) {
+          await Promise.allSettled([syncWork, refreshWork]);
+          if (
+            destroyed ||
+            offline ||
+            !reconnectBringUpActive ||
+            expectedSeq !== reconnectSyncRetrySeq ||
+            connectionGeneration !== expectedGeneration ||
+            disconnectRevision !== expectedDisconnect
+          ) {
+            return;
+          }
+        }
+        reconnectSyncRetryPending = false;
+        if (
+          !reachability.kavitaUnreachable &&
+          !reconnectRefreshNeeded &&
+          syncStatus.pendingCount === 0
+        ) {
+          reconnectBringUpActive = false;
+          reconnectSyncRetryCount = 0;
+          return;
+        }
+        armReconnectSyncRetryTimer();
+      })();
+      return;
+    }
+    armReconnectSyncRetryTimer();
   }
 
   async function runProgressSync(options: {
@@ -3265,7 +3320,13 @@
       } else if (showFeedback) {
         setMessage(t('library.msg.syncWaiting'));
       }
-      if (!hasAuthFailure && reconnectBringUpActive && networkFailure) {
+      if (
+        !hasAuthFailure &&
+        reconnectBringUpActive &&
+        networkFailure &&
+        disconnectRevision === disconnectAtFlushStart &&
+        !pendingReconnectSync
+      ) {
         scheduleReconnectSyncRetry(false);
       }
       return { status: 'failed', error, uploadedCount };
@@ -3341,6 +3402,7 @@
     if (
       connectionGeneration === startGeneration &&
       reconnectSyncRetryTimer === null &&
+      !reconnectSyncRetryPending &&
       !offline &&
       !reachability.kavitaUnreachable
     ) {
@@ -3972,7 +4034,7 @@
       reconnectRefreshNeeded = false;
       evictFallbackCovers();
       coverReloadRequest += 1;
-      if (!syncWork && reconnectSyncRetryTimer === null) {
+      if (!syncWork && reconnectSyncRetryTimer === null && !reconnectSyncRetryPending) {
         reconnectBringUpActive = false;
         reconnectSyncRetryCount = 0;
       }
