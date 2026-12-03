@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- fix: detect remote reading progress changes that keep the same EPUB locator
+
 - fix: keep downloaded books available when the saved Kavita key is missing or unreadable
 
 - fix: preserve reader bookmarks, annotations, and history during SQLite upgrades
