@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- perf: preload the Reader while preparing a book to open
+
 - perf: cache EPUB pagination geometry and preserve rapid page turns
 
 - fix: retain durable queued progress receipts and retry stalled syncs

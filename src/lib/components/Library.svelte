@@ -144,6 +144,7 @@
   import { cancelProgressFlush, flushProgress } from '../sync/sync';
   import DiagnosticsPanel from './DiagnosticsPanel.svelte';
   import DialogShell from './DialogShell.svelte';
+  import type ReaderComponent from './Reader.svelte';
   import TurnleafLogo from './TurnleafLogo.svelte';
   import ConfirmDialog from './ConfirmDialog.svelte';
   import ModalDialog from './ModalDialog.svelte';
@@ -336,6 +337,20 @@
     onCheckForUpdates?: (() => Promise<ReleaseBanner | null>) | undefined;
   } = $props();
   type LibrarySortOrder = 'title' | 'author' | 'recent';
+  type ReaderModule = { default: typeof ReaderComponent };
+  let readerPromise: Promise<ReaderModule> | null = null;
+
+  function preloadReader(): Promise<ReaderModule> {
+    if (!readerPromise) {
+      const loading = import('./Reader.svelte').catch((error: unknown) => {
+        if (readerPromise === loading) readerPromise = null;
+        throw error;
+      });
+      readerPromise = loading;
+    }
+    return readerPromise;
+  }
+
   let activeServer = $derived(server);
   const preloadedStartup = untrack(
     () =>
@@ -5274,6 +5289,7 @@
     activeOpenController = openController;
     openingBookId = book.id;
     openingBookStartedDownloaded = Boolean(book.downloadPath);
+    void preloadReader().catch(() => {});
     resolvingOpenProgress = true;
     let probeSucceeded = false;
     const isOpenCancelled = () =>
@@ -7268,7 +7284,7 @@
 </script>
 
 {#if reading && !localAccessBlocked && reading.book.serverId === activeServer.id}
-  {#await import('./Reader.svelte')}
+  {#await preloadReader()}
     <p class="m-8" role="status" data-reader-opening>{t('library.openingReader')}</p>
   {:then { default: Reader }}
     {@const readerBook = reading.book}
