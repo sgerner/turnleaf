@@ -183,6 +183,10 @@ export const de: PartialMessages = {
   'library.allAuthors': 'Alle Autoren',
   'library.series': 'Reihe',
   'library.allSeries': 'Alle Reihen',
+  'library.clearFilterValue': 'Filter {label} zurücksetzen',
+  'library.filterSelectedAnnouncement': '{label}: {value}',
+  'library.filterMatchesShown': '{shown} Optionen verfügbar.',
+  'library.filterNoMatches': 'Keine passenden Optionen.',
   'library.viewAriaLabel': 'Bibliotheksansicht',
   'library.viewGrid': 'Raster',
   'library.viewList': 'Liste',
@@ -255,6 +259,7 @@ export const de: PartialMessages = {
     'Ein Buch wird bereits heruntergeladen oder bereinigt. Versuche es danach erneut.',
   'library.msg.downloadOffline':
     'Keine Netzwerkverbindung. Verbinde dich mit Kavita, um dieses Buch herunterzuladen.',
+  'library.msg.downloadCancelled': 'Download für {title} abgebrochen.',
   'library.msg.downloadingBook': '{title} wird heruntergeladen…',
   'library.msg.downloadAuthRejected':
     'Kavita hat die Authentifizierung für diesen Download abgelehnt. Prüfe deinen API-Schlüssel.',
@@ -487,7 +492,7 @@ export const de: PartialMessages = {
   'reader.copyText': 'Text kopieren',
   'reader.liveLocation': '{section}, Seite {page} von {total}, {progress} abgeschlossen.',
   'reader.keyboardHelp':
-    'Links oder Bild auf für die vorherige Seite. Rechts, Bild ab oder Leertaste für die nächste Seite. Escape schließt ein offenes Panel oder hebt die Textauswahl auf.',
+    'Links, Oben, Bild auf oder Umschalt+Leertaste für die vorherige Seite. Rechts, Unten, Bild ab oder Leertaste für die nächste Seite. Escape schließt ein offenes Panel oder hebt die Textauswahl auf.',
   'reader.pageNavigationAriaLabel': 'Seitennavigation',
   'reader.previousPage': 'Vorherige Seite',
   'reader.nextPage': 'Nächste Seite',
@@ -655,6 +660,7 @@ export const de: PartialMessages = {
   'reader.annotations.selectionCopied': 'Ausgewählter Text kopiert.',
   'reader.annotations.selectionCopyFailed': 'Turnleaf konnte die Auswahl nicht kopieren.',
   'reader.annotations.markdownCopied': 'Markdown kopiert.',
+  'reader.annotations.savedMarkdown': 'Markdown als {filename} gespeichert.',
   'reader.annotations.savedToDocuments': 'In Dokumente als {filename} gespeichert.',
   'reader.annotations.copyFallback': 'Kopiere das Markdown aus dem Feld unten.',
   'reader.annotations.markdownHeading': 'Notizen zu {title}',
@@ -702,6 +708,7 @@ export const de: PartialMessages = {
   'bookLabels.byAuthor': 'von {author}',
   'bookLabels.removedFromServer': 'vom Server entfernt',
   'bookLabels.updateAvailable': 'Update verfügbar',
+  'bookLabels.cancelDownloadFor': 'Download für {title} abbrechen',
   'bookLabels.downloadProgressFor': 'Download-Fortschritt für {title}',
   'bookLabels.downloadInProgress': 'Download läuft',
   'bookLabels.percentDownloaded': '{percent}% heruntergeladen',

@@ -4,7 +4,38 @@
 
 - fix(sync): guard sync acknowledgement against reconciled payload changes
 - fix(database): move local_synced_at migration to v15 after ordered v8-v14 predecessors
+- feat: cancel EPUB downloads and retry failed downloads from the Library
+
+- feat: enable automatic EPUB spreads and keep a comfortable text width
+
+- perf: virtualize long Reader notes and bookmarks panels
+
+- fix: release detached EPUB contents and preserve selection during clipboard writes
+
+- perf: index chapter links and refresh them after late layout changes
+
+- fix: keep a single reconnect retry queued while sync and refresh finish
+
+- fix: route Page Up and Page Down to the active reading surface
+
+- fix: wait for Android network handoffs before sending Kavita requests
+
+- fix: stack reader controls and unify Back and Escape dismissal
+
+- fix: remove saved reader preferences with deleted servers
+
+- fix: validate cover image formats and truncate overwritten note exports
+
+- fix(sync): keep saved progress until a remote XPath target is restored
+
+- feat: add searchable, bounded author and series filters
+
+- fix: stream Android transfers into private storage and export notes through the system picker
+
+- fix: settle canceled Kavita reads during native requests and transport checks
+
 - feat: follow Android per-app languages and preserve scripts in library search
+
 - fix: verify SQLite locks and handle closure during cold reset
 - feat: continue EPUB search results in bounded batches
 - feat: share the language selector and follow system language changes
