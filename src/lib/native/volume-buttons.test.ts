@@ -161,6 +161,8 @@ describe('parseVolumeButtonDirection', () => {
       window.dispatchEvent(
         createCapacitorWindowEvent('turnleafVolumeButton', { direction: 'previous' }),
       );
+      await tick();
+      await Promise.resolve();
 
       expect(nextPage).toHaveBeenCalledOnce();
       expect(previousPage).toHaveBeenCalledOnce();
