@@ -17,8 +17,8 @@ final class TurnleafBridgeViewController: CAPBridgeViewController {
         if bridge?.plugin(withName: "KeepAwake") == nil {
             bridge?.registerPluginInstance(TurnleafKeepAwakePlugin())
         }
-        if bridge?.plugin(withName: "PrivateTransfer") == nil {
-            bridge?.registerPluginInstance(TurnleafPrivateTransferPlugin())
+        if bridge?.plugin(withName: "AppPrivateTransfer") == nil {
+            bridge?.registerPluginInstance(TurnleafAppPrivateTransferPlugin())
         }
         if bridge?.plugin(withName: "NoteExport") == nil {
             bridge?.registerPluginInstance(TurnleafNoteExportPlugin())
@@ -224,35 +224,52 @@ final class TurnleafReaderChromeController {
     }
 }
 
-@objc(TurnleafPrivateTransferPlugin)
-public final class TurnleafPrivateTransferPlugin: CAPPlugin, CAPBridgedPlugin {
-    public let identifier = "TurnleafPrivateTransferPlugin"
-    public let jsName = "PrivateTransfer"
+@objc(TurnleafAppPrivateTransferPlugin)
+public final class TurnleafAppPrivateTransferPlugin: CAPPlugin, CAPBridgedPlugin {
+    public let identifier = "TurnleafAppPrivateTransferPlugin"
+    public let jsName = "AppPrivateTransfer"
     public let pluginMethods: [CAPPluginMethod] = [
         CAPPluginMethod(name: "downloadFile", returnType: CAPPluginReturnPromise),
-        CAPPluginMethod(name: "abortTransfer", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "cancelTransfer", returnType: CAPPluginReturnPromise),
     ]
 
-    fileprivate static let connectionFailedCode = "PRIVATE_TRANSFER_CONNECTION_FAILED"
-    fileprivate static let invalidArgumentCode = "PRIVATE_TRANSFER_INVALID_ARGUMENT"
+    fileprivate static let invalidArgumentCode = "OS-PLUG-FLTR-0005"
+    fileprivate static let connectionFailedCode = "OS-PLUG-FLTR-0008"
+    fileprivate static let httpErrorCode = "OS-PLUG-FLTR-0010"
     fileprivate static let maxDownloadBytes: Int64 = 512 * 1_024 * 1_024
+    private static let maxPreCancelledIds = 256
     private static let allowedRequestHeaders: Set<String> = [
         "x-api-key",
         "accept",
         "accept-language",
+        "cache-control",
+        "if-none-match",
+        "if-modified-since",
     ]
 
     private let sessionsLock = NSLock()
     private var activeSessions: [String: URLSession] = [:]
+    private var preCancelledOrder: [String] = []
+    private var preCancelledSet: Set<String> = []
 
     deinit {
         cancelAllSessions()
     }
 
-    @objc func abortTransfer(_ call: CAPPluginCall) {
+    @objc func cancelTransfer(_ call: CAPPluginCall) {
         if let transferId = call.getString("transferId"), !transferId.isEmpty {
             sessionsLock.lock()
             let session = activeSessions.removeValue(forKey: transferId)
+            if session == nil {
+                if !preCancelledSet.contains(transferId) {
+                    if preCancelledOrder.count >= Self.maxPreCancelledIds {
+                        let oldest = preCancelledOrder.removeFirst()
+                        preCancelledSet.remove(oldest)
+                    }
+                    preCancelledOrder.append(transferId)
+                    preCancelledSet.insert(transferId)
+                }
+            }
             sessionsLock.unlock()
             session?.invalidateAndCancel()
         }
@@ -261,22 +278,49 @@ public final class TurnleafPrivateTransferPlugin: CAPPlugin, CAPBridgedPlugin {
 
     @objc func downloadFile(_ call: CAPPluginCall) {
         let rawHeaders = call.getObject("headers") ?? JSObject()
+        let rawPath = call.getString("path") ?? call.getString("relativePath")
+        let rawServerOrigin = call.getString("serverOrigin")
         guard
             let rawUrl = call.getString("url"),
-            let relativePath = call.getString("relativePath"),
-            let targetUrl = Self.validateHttpUrl(rawUrl),
+            let destinationPath = rawPath,
+            let targetUrl = Self.validateHttpUrl(rawUrl, serverOrigin: rawServerOrigin),
             let validatedHeaders = Self.validateHeaders(rawHeaders),
-            let stagedTarget = Self.resolvePrivateDataFile(relativePath: relativePath)
+            let stagedTarget = Self.resolvePrivateDataFile(pathOrUri: destinationPath)
         else {
-            call.reject("Invalid private transfer options.", Self.invalidArgumentCode)
+            call.reject(
+                "Invalid private transfer options.",
+                Self.invalidArgumentCode,
+                nil,
+                ["code": Self.invalidArgumentCode]
+            )
             return
         }
 
         let connectTimeoutMs = max(1_000, min(call.getInt("connectTimeout", 60_000), 300_000))
         let readTimeoutMs = max(1_000, min(call.getInt("readTimeout", connectTimeoutMs), 300_000))
         let trackProgress = call.getBool("progress", false)
+        let disableRedirects = call.getBool("disableRedirects", false)
         let rawTransferId = call.getString("transferId")
         let transferId = (rawTransferId?.isEmpty == false) ? rawTransferId : nil
+
+        if let transferId {
+            sessionsLock.lock()
+            let wasPreCancelled = preCancelledSet.remove(transferId) != nil
+            if wasPreCancelled, let idx = preCancelledOrder.firstIndex(of: transferId) {
+                preCancelledOrder.remove(at: idx)
+            }
+            sessionsLock.unlock()
+            if wasPreCancelled {
+                call.reject(
+                    "Transfer cancelled",
+                    Self.connectionFailedCode,
+                    nil,
+                    ["code": Self.connectionFailedCode]
+                )
+                return
+            }
+        }
+
         let sessionKey = transferId ?? UUID().uuidString
 
         var request = URLRequest(url: targetUrl)
@@ -297,7 +341,9 @@ public final class TurnleafPrivateTransferPlugin: CAPPlugin, CAPBridgedPlugin {
 
         let delegate = PrivateTransferSessionDelegate(
             call: call,
+            requestUrl: rawUrl,
             transferId: transferId,
+            disableRedirects: disableRedirects,
             baseDocumentsUrl: stagedTarget.baseDocumentsUrl,
             topDirectoryUrl: stagedTarget.topDirectoryUrl,
             destinationUrl: stagedTarget.destinationUrl,
@@ -310,10 +356,28 @@ public final class TurnleafPrivateTransferPlugin: CAPPlugin, CAPBridgedPlugin {
             }
         )
         let session = URLSession(configuration: configuration, delegate: delegate, delegateQueue: nil)
+        var cancelledBeforeStart = false
         sessionsLock.lock()
-        let previousSession = activeSessions.updateValue(session, forKey: sessionKey)
+        if let transferId, preCancelledSet.remove(transferId) != nil {
+            if let idx = preCancelledOrder.firstIndex(of: transferId) {
+                preCancelledOrder.remove(at: idx)
+            }
+            cancelledBeforeStart = true
+        } else {
+            let previousSession = activeSessions.updateValue(session, forKey: sessionKey)
+            previousSession?.invalidateAndCancel()
+        }
         sessionsLock.unlock()
-        previousSession?.invalidateAndCancel()
+        if cancelledBeforeStart {
+            session.invalidateAndCancel()
+            call.reject(
+                "Transfer cancelled",
+                Self.connectionFailedCode,
+                nil,
+                ["code": Self.connectionFailedCode]
+            )
+            return
+        }
         session.dataTask(with: request).resume()
     }
 
@@ -327,6 +391,8 @@ public final class TurnleafPrivateTransferPlugin: CAPPlugin, CAPBridgedPlugin {
         sessionsLock.lock()
         let sessions = Array(activeSessions.values)
         activeSessions.removeAll()
+        preCancelledOrder.removeAll()
+        preCancelledSet.removeAll()
         sessionsLock.unlock()
         for session in sessions {
             session.invalidateAndCancel()
@@ -339,7 +405,14 @@ public final class TurnleafPrivateTransferPlugin: CAPPlugin, CAPBridgedPlugin {
         }
     }
 
-    private static func validateHttpUrl(_ rawUrl: String) -> URL? {
+    private static func effectivePort(scheme: String, port: Int?) -> Int {
+        if let port, port > 0 {
+            return port
+        }
+        return scheme == "https" ? 443 : 80
+    }
+
+    private static func validateHttpUrl(_ rawUrl: String, serverOrigin: String?) -> URL? {
         if rawUrl.isEmpty || hasControlCharacters(rawUrl) {
             return nil
         }
@@ -347,7 +420,7 @@ public final class TurnleafPrivateTransferPlugin: CAPPlugin, CAPBridgedPlugin {
             let components = URLComponents(string: rawUrl),
             let scheme = components.scheme?.lowercased(),
             scheme == "http" || scheme == "https",
-            let host = components.host,
+            let host = components.host?.lowercased(),
             !host.isEmpty,
             components.user == nil,
             components.password == nil,
@@ -355,6 +428,24 @@ public final class TurnleafPrivateTransferPlugin: CAPPlugin, CAPBridgedPlugin {
             let url = components.url
         else {
             return nil
+        }
+        if let serverOrigin, !serverOrigin.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            guard
+                let originComponents = URLComponents(string: serverOrigin),
+                let originScheme = originComponents.scheme?.lowercased(),
+                originScheme == "http" || originScheme == "https",
+                let originHost = originComponents.host?.lowercased(),
+                !originHost.isEmpty,
+                originComponents.user == nil,
+                originComponents.password == nil
+            else {
+                return nil
+            }
+            let targetPort = effectivePort(scheme: scheme, port: components.port)
+            let expectedPort = effectivePort(scheme: originScheme, port: originComponents.port)
+            guard scheme == originScheme && host == originHost && targetPort == expectedPort else {
+                return nil
+            }
         }
         return url
     }
@@ -407,10 +498,43 @@ public final class TurnleafPrivateTransferPlugin: CAPPlugin, CAPBridgedPlugin {
         return values?.isSymbolicLink == true
     }
 
+    private static func extractRelativePath(pathOrUri: String, realBase: URL) -> String? {
+        if pathOrUri.isEmpty || pathOrUri.contains("\\") || pathOrUri.contains("\0") {
+            return nil
+        }
+        if pathOrUri.lowercased().hasPrefix("file:") {
+            guard let fileUrl = URL(string: pathOrUri), fileUrl.isFileURL else {
+                return nil
+            }
+            let basePrefix = realBase.path.hasSuffix("/") ? realBase.path : realBase.path + "/"
+            let standardizedCandidate = fileUrl.standardizedFileURL.path
+            if standardizedCandidate.hasPrefix(basePrefix) {
+                return String(standardizedCandidate.dropFirst(basePrefix.count))
+            }
+            let resolvedParent = fileUrl.deletingLastPathComponent().resolvingSymlinksInPath().standardizedFileURL
+            let candidateViaParent = resolvedParent.appendingPathComponent(fileUrl.lastPathComponent, isDirectory: false).standardizedFileURL.path
+            guard candidateViaParent.hasPrefix(basePrefix) else {
+                return nil
+            }
+            return String(candidateViaParent.dropFirst(basePrefix.count))
+        }
+        if pathOrUri.hasPrefix("/") {
+            return nil
+        }
+        return pathOrUri
+    }
+
     private static func resolvePrivateDataFile(
-        relativePath: String
+        pathOrUri: String
     ) -> (baseDocumentsUrl: URL, topDirectoryUrl: URL, destinationUrl: URL)? {
-        if relativePath.isEmpty || relativePath.hasPrefix("/") || relativePath.contains("\\") || relativePath.contains("\0") {
+        guard
+            let documentsUrl = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first,
+            !isSymbolicLink(documentsUrl)
+        else {
+            return nil
+        }
+        let realBase = documentsUrl.resolvingSymlinksInPath().standardizedFileURL
+        guard let relativePath = extractRelativePath(pathOrUri: pathOrUri, realBase: realBase), !relativePath.isEmpty else {
             return nil
         }
         let segments = relativePath.split(separator: "/", omittingEmptySubsequences: false).map(String.init)
@@ -429,14 +553,6 @@ public final class TurnleafPrivateTransferPlugin: CAPPlugin, CAPBridgedPlugin {
             return nil
         }
 
-        guard
-            let documentsUrl = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first,
-            !isSymbolicLink(documentsUrl)
-        else {
-            return nil
-        }
-
-        let realBase = documentsUrl.resolvingSymlinksInPath().standardizedFileURL
         var cursor = realBase
         for segment in segments.dropLast() {
             cursor = cursor.appendingPathComponent(segment, isDirectory: true)
@@ -459,7 +575,9 @@ public final class TurnleafPrivateTransferPlugin: CAPPlugin, CAPBridgedPlugin {
 
 private final class PrivateTransferSessionDelegate: NSObject, URLSessionDataDelegate {
     private let call: CAPPluginCall
+    private let requestUrl: String
     private let transferId: String?
+    private let disableRedirects: Bool
     private let baseDocumentsUrl: URL
     private let topDirectoryUrl: URL
     private let destinationUrl: URL
@@ -468,7 +586,7 @@ private final class PrivateTransferSessionDelegate: NSObject, URLSessionDataDele
     private let onComplete: () -> Void
 
     private var statusCode = 0
-    private var redirectLocation: String?
+    private var responseHeaders: JSObject = [:]
     private var expectedLength: Int64 = -1
     private var bytesWritten: Int64 = 0
     private var lastProgressTime: TimeInterval = 0
@@ -477,7 +595,9 @@ private final class PrivateTransferSessionDelegate: NSObject, URLSessionDataDele
 
     init(
         call: CAPPluginCall,
+        requestUrl: String,
         transferId: String?,
+        disableRedirects: Bool,
         baseDocumentsUrl: URL,
         topDirectoryUrl: URL,
         destinationUrl: URL,
@@ -486,13 +606,25 @@ private final class PrivateTransferSessionDelegate: NSObject, URLSessionDataDele
         onComplete: @escaping () -> Void
     ) {
         self.call = call
+        self.requestUrl = requestUrl
         self.transferId = transferId
+        self.disableRedirects = disableRedirects
         self.baseDocumentsUrl = baseDocumentsUrl
         self.topDirectoryUrl = topDirectoryUrl
         self.destinationUrl = destinationUrl
         self.trackProgress = trackProgress
         self.emitProgress = emitProgress
         self.onComplete = onComplete
+    }
+
+    private static func normalizeHeaders(_ response: HTTPURLResponse) -> JSObject {
+        var headers = JSObject()
+        for (rawKey, rawValue) in response.allHeaderFields {
+            if let key = rawKey as? String, let value = rawValue as? String {
+                headers[key] = value
+            }
+        }
+        return headers
     }
 
     func urlSession(
@@ -502,9 +634,13 @@ private final class PrivateTransferSessionDelegate: NSObject, URLSessionDataDele
         newRequest request: URLRequest,
         completionHandler: @escaping (URLRequest?) -> Void
     ) {
-        statusCode = response.statusCode
-        redirectLocation = response.value(forHTTPHeaderField: "Location")
-        completionHandler(nil)
+        if disableRedirects {
+            statusCode = response.statusCode
+            responseHeaders = Self.normalizeHeaders(response)
+            completionHandler(nil)
+            return
+        }
+        completionHandler(request)
     }
 
     func urlSession(
@@ -518,8 +654,8 @@ private final class PrivateTransferSessionDelegate: NSObject, URLSessionDataDele
             return
         }
         statusCode = http.statusCode
+        responseHeaders = Self.normalizeHeaders(http)
         if (300..<400).contains(statusCode) {
-            redirectLocation = http.value(forHTTPHeaderField: "Location")
             try? FileManager.default.removeItem(at: destinationUrl)
             completionHandler(.cancel)
             return
@@ -530,9 +666,9 @@ private final class PrivateTransferSessionDelegate: NSObject, URLSessionDataDele
             return
         }
         expectedLength = http.expectedContentLength
-        if expectedLength > TurnleafPrivateTransferPlugin.maxDownloadBytes {
+        if expectedLength > TurnleafAppPrivateTransferPlugin.maxDownloadBytes {
             writeError = NSError(
-                domain: "TurnleafPrivateTransfer",
+                domain: "TurnleafAppPrivateTransfer",
                 code: 1,
                 userInfo: [NSLocalizedDescriptionKey: "Download exceeds maximum permitted size."]
             )
@@ -551,9 +687,9 @@ private final class PrivateTransferSessionDelegate: NSObject, URLSessionDataDele
     func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
         guard let handle = fileHandle else { return }
         let nextTotal = bytesWritten + Int64(data.count)
-        if nextTotal > TurnleafPrivateTransferPlugin.maxDownloadBytes {
+        if nextTotal > TurnleafAppPrivateTransferPlugin.maxDownloadBytes {
             writeError = NSError(
-                domain: "TurnleafPrivateTransfer",
+                domain: "TurnleafAppPrivateTransfer",
                 code: 1,
                 userInfo: [NSLocalizedDescriptionKey: "Download exceeds maximum permitted size."]
             )
@@ -568,12 +704,15 @@ private final class PrivateTransferSessionDelegate: NSObject, URLSessionDataDele
                 if now - lastProgressTime >= 0.1 {
                     let computable = expectedLength > 0
                     var payload: [String: Any] = [
+                        "type": "download",
                         "bytes": bytesWritten,
                         "contentLength": computable ? expectedLength : -1,
                         "lengthComputable": computable,
                     ]
                     if let transferId {
                         payload["transferId"] = transferId
+                    } else {
+                        payload["url"] = requestUrl
                     }
                     emitProgress(payload)
                     lastProgressTime = now
@@ -596,46 +735,58 @@ private final class PrivateTransferSessionDelegate: NSObject, URLSessionDataDele
 
         if let writeError {
             try? FileManager.default.removeItem(at: destinationUrl)
-            call.reject(writeError.localizedDescription, TurnleafPrivateTransferPlugin.connectionFailedCode)
-            return
-        }
-
-        if (300..<400).contains(statusCode) {
-            try? FileManager.default.removeItem(at: destinationUrl)
-            var result: PluginCallResultData = ["status": statusCode, "bytesWritten": 0]
-            if let redirectLocation {
-                result["location"] = redirectLocation
-            }
-            call.resolve(result)
+            call.reject(
+                writeError.localizedDescription,
+                TurnleafAppPrivateTransferPlugin.connectionFailedCode,
+                writeError,
+                ["code": TurnleafAppPrivateTransferPlugin.connectionFailedCode]
+            )
             return
         }
 
         if statusCode >= 100 && !(200..<300).contains(statusCode) {
             try? FileManager.default.removeItem(at: destinationUrl)
-            call.resolve(["status": statusCode, "bytesWritten": 0])
+            call.reject(
+                "HTTP error \(statusCode)",
+                TurnleafAppPrivateTransferPlugin.httpErrorCode,
+                nil,
+                [
+                    "code": TurnleafAppPrivateTransferPlugin.httpErrorCode,
+                    "httpStatus": statusCode,
+                    "headers": responseHeaders,
+                ]
+            )
             return
         }
 
         if let error {
             try? FileManager.default.removeItem(at: destinationUrl)
-            call.reject(error.localizedDescription, TurnleafPrivateTransferPlugin.connectionFailedCode)
+            call.reject(
+                error.localizedDescription,
+                TurnleafAppPrivateTransferPlugin.connectionFailedCode,
+                error,
+                ["code": TurnleafAppPrivateTransferPlugin.connectionFailedCode]
+            )
             return
         }
 
         if trackProgress {
             let finalTotal = expectedLength > 0 ? max(expectedLength, bytesWritten) : bytesWritten
             var payload: [String: Any] = [
+                "type": "download",
                 "bytes": bytesWritten,
                 "contentLength": finalTotal,
                 "lengthComputable": true,
             ]
             if let transferId {
                 payload["transferId"] = transferId
+            } else {
+                payload["url"] = requestUrl
             }
             emitProgress(payload)
         }
 
-        call.resolve(["status": statusCode, "bytesWritten": bytesWritten])
+        call.resolve(["path": destinationUrl.path])
     }
 
     private func openValidatedDestinationFile() throws -> FileHandle {
@@ -650,13 +801,13 @@ private final class PrivateTransferSessionDelegate: NSObject, URLSessionDataDele
         let basePrefix = baseDocumentsUrl.path.hasSuffix("/") ? baseDocumentsUrl.path : baseDocumentsUrl.path + "/"
         let realParent = parent.resolvingSymlinksInPath().standardizedFileURL
         guard
-            !TurnleafPrivateTransferPlugin.isSymbolicLink(topDirectoryUrl),
-            !TurnleafPrivateTransferPlugin.isSymbolicLink(parent),
-            !TurnleafPrivateTransferPlugin.isSymbolicLink(destinationUrl),
+            !TurnleafAppPrivateTransferPlugin.isSymbolicLink(topDirectoryUrl),
+            !TurnleafAppPrivateTransferPlugin.isSymbolicLink(parent),
+            !TurnleafAppPrivateTransferPlugin.isSymbolicLink(destinationUrl),
             realParent.path.hasPrefix(basePrefix)
         else {
             throw NSError(
-                domain: "TurnleafPrivateTransfer",
+                domain: "TurnleafAppPrivateTransfer",
                 code: 2,
                 userInfo: [NSLocalizedDescriptionKey: "Unsafe private transfer destination."]
             )
@@ -775,7 +926,7 @@ public final class TurnleafNoteExportPlugin: CAPPlugin, CAPBridgedPlugin {
         let safeFilename = Self.sanitizeFilename(call.getString("filename") ?? "book-notes.md")
         guard
             let cachesUrl = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first,
-            !TurnleafPrivateTransferPlugin.isSymbolicLink(cachesUrl)
+            !TurnleafAppPrivateTransferPlugin.isSymbolicLink(cachesUrl)
         else {
             call.reject("Cache directory is unavailable.")
             return nil
@@ -783,7 +934,7 @@ public final class TurnleafNoteExportPlugin: CAPPlugin, CAPBridgedPlugin {
 
         let realCaches = cachesUrl.resolvingSymlinksInPath().standardizedFileURL
         var sharedDir = realCaches.appendingPathComponent("shared", isDirectory: true)
-        if TurnleafPrivateTransferPlugin.isSymbolicLink(sharedDir) {
+        if TurnleafAppPrivateTransferPlugin.isSymbolicLink(sharedDir) {
             call.reject("Invalid export file path.")
             return nil
         }
@@ -803,9 +954,9 @@ public final class TurnleafNoteExportPlugin: CAPPlugin, CAPBridgedPlugin {
             let realShared = sharedDir.resolvingSymlinksInPath().standardizedFileURL
             let cachesPrefix = realCaches.path.hasSuffix("/") ? realCaches.path : realCaches.path + "/"
             guard
-                !TurnleafPrivateTransferPlugin.isSymbolicLink(sharedDir),
+                !TurnleafAppPrivateTransferPlugin.isSymbolicLink(sharedDir),
                 realShared.path.hasPrefix(cachesPrefix),
-                !TurnleafPrivateTransferPlugin.isSymbolicLink(stagedFile)
+                !TurnleafAppPrivateTransferPlugin.isSymbolicLink(stagedFile)
             else {
                 call.reject("Invalid export file path.")
                 return nil
@@ -840,12 +991,12 @@ public final class TurnleafNoteExportPlugin: CAPPlugin, CAPBridgedPlugin {
     private static func cleanupStagedNotesDirectory() {
         guard
             let cachesUrl = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first,
-            !TurnleafPrivateTransferPlugin.isSymbolicLink(cachesUrl)
+            !TurnleafAppPrivateTransferPlugin.isSymbolicLink(cachesUrl)
         else {
             return
         }
         let sharedDir = cachesUrl.resolvingSymlinksInPath().standardizedFileURL.appendingPathComponent("shared", isDirectory: true)
-        guard !TurnleafPrivateTransferPlugin.isSymbolicLink(sharedDir) else { return }
+        guard !TurnleafAppPrivateTransferPlugin.isSymbolicLink(sharedDir) else { return }
         if let items = try? FileManager.default.contentsOfDirectory(at: sharedDir, includingPropertiesForKeys: nil) {
             for item in items {
                 try? FileManager.default.removeItem(at: item)

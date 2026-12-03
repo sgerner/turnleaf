@@ -2,7 +2,6 @@
 
 import { describe, expect, it } from 'vitest';
 import { EpubTransferError } from '../downloads/native-download';
-import { PRIVATE_TRANSFER_CONNECTION_FAILED } from '../native/private-transfer';
 import { KavitaError } from './client';
 import {
   applyKavitaFailure,
@@ -10,8 +9,11 @@ import {
   applyNetworkStatusChange,
   canAttemptKavitaRequest,
   createReachabilityState,
+  didReachabilityTransportChange,
   hasActiveTransport,
   isKavitaNetworkFailure,
+  isOutageBannerCause,
+  isStickyBannerCause,
 } from './reachability';
 
 describe('active transport detection and reachability transitions', () => {
@@ -139,13 +141,13 @@ describe('active transport detection and reachability transitions', () => {
     expect(canAttemptKavitaRequest(recovered, { manual: false })).toBe(true);
   });
 
-  it('detects network failures wrapped in EpubTransferError, PrivateTransfer codes, and AggregateError', () => {
+  it('detects network failures wrapped in EpubTransferError, FileTransfer codes, and AggregateError', () => {
     expect(isKavitaNetworkFailure(new EpubTransferError(undefined, true))).toBe(true);
     expect(isKavitaNetworkFailure(new EpubTransferError(undefined, true, true))).toBe(false);
     expect(
       isKavitaNetworkFailure(new KavitaError('No network connection.', 'network', undefined, true)),
     ).toBe(false);
-    expect(isKavitaNetworkFailure({ code: PRIVATE_TRANSFER_CONNECTION_FAILED })).toBe(true);
+    expect(isKavitaNetworkFailure({ code: 'OS-PLUG-FLTR-0008' })).toBe(true);
     expect(
       isKavitaNetworkFailure(
         new AggregateError(
@@ -265,5 +267,46 @@ describe('active transport detection and reachability transitions', () => {
       disconnected: false,
       shouldReconnect: true,
     });
+  });
+
+  it('detects active-to-active transport changes and classifies sticky vs outage banner causes', () => {
+    const wifiUnvalidated = createReachabilityState(
+      { connected: false, connectionType: 'wifi' },
+      { native: true },
+    );
+    const wifiValidated = createReachabilityState(
+      { connected: true, connectionType: 'wifi' },
+      { native: true },
+    );
+    const cellular = createReachabilityState(
+      { connected: true, connectionType: 'cellular' },
+      { native: true },
+    );
+    const disconnected = createReachabilityState(
+      { connected: false, connectionType: 'none' },
+      { native: true },
+    );
+
+    expect(didReachabilityTransportChange(wifiUnvalidated, wifiUnvalidated)).toBe(false);
+    expect(didReachabilityTransportChange(wifiUnvalidated, wifiValidated)).toBe(true);
+    expect(didReachabilityTransportChange(wifiValidated, cellular)).toBe(true);
+    expect(didReachabilityTransportChange(disconnected, wifiValidated)).toBe(false);
+    expect(didReachabilityTransportChange(wifiValidated, disconnected)).toBe(false);
+
+    expect(isStickyBannerCause('authentication')).toBe(true);
+    expect(isStickyBannerCause('invalid-response')).toBe(true);
+    expect(isStickyBannerCause('offline')).toBe(false);
+    expect(isStickyBannerCause('network')).toBe(false);
+    expect(isStickyBannerCause('server')).toBe(false);
+    expect(isStickyBannerCause('refresh-error')).toBe(false);
+    expect(isStickyBannerCause(null)).toBe(false);
+
+    expect(isOutageBannerCause('offline')).toBe(true);
+    expect(isOutageBannerCause('network')).toBe(true);
+    expect(isOutageBannerCause('server')).toBe(true);
+    expect(isOutageBannerCause('authentication')).toBe(false);
+    expect(isOutageBannerCause('invalid-response')).toBe(false);
+    expect(isOutageBannerCause('refresh-error')).toBe(false);
+    expect(isOutageBannerCause(null)).toBe(false);
   });
 });

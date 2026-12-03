@@ -313,10 +313,10 @@ vi.mock('@capacitor/app', () => ({
 }));
 
 vi.mock('../native/private-transfer', () => ({
-  PRIVATE_TRANSFER_CONNECTION_FAILED: 'PRIVATE_TRANSFER_CONNECTION_FAILED',
-  PrivateTransfer: {
+  AppPrivateTransfer: {
     downloadFile: vi.fn(),
-    abortTransfer: vi.fn(async () => {}),
+    cancelTransfer: vi.fn(async () => {}),
+    exportMarkdown: vi.fn(),
     addListener: vi.fn(async () => ({ remove: async () => {} })),
   },
 }));
@@ -460,7 +460,7 @@ vi.mock('../themes/themes', async (importOriginal) => {
 });
 
 import { Filesystem } from '@capacitor/filesystem';
-import { PrivateTransfer } from '../native/private-transfer';
+import { AppPrivateTransfer } from '../native/private-transfer';
 import {
   getBooks,
   getPendingSync,
@@ -686,13 +686,7 @@ function ensureElementAnimate(): void {
 beforeEach(async () => {
   await resetLocalDatabase().catch(() => {});
   harness.resetAll();
-  vi.mocked(PrivateTransfer.downloadFile)
-    .mockReset()
-    .mockResolvedValue({ status: 200, bytesWritten: 0 });
-  vi.mocked(PrivateTransfer.abortTransfer).mockReset().mockResolvedValue(undefined);
-  vi.mocked(PrivateTransfer.addListener)
-    .mockReset()
-    .mockResolvedValue({ remove: async () => {} });
+  vi.mocked(AppPrivateTransfer.downloadFile).mockReset().mockResolvedValue({});
   ensureElementAnimate();
   vi.stubGlobal('Blob', NodeBlob);
   Object.defineProperty(window.navigator, 'onLine', {
@@ -746,7 +740,7 @@ describe('Library local EPUB reconciliation and server deletion gating', () => {
     });
 
     const epubTransfers = vi
-      .mocked(PrivateTransfer.downloadFile)
+      .mocked(AppPrivateTransfer.downloadFile)
       .mock.calls.filter(([opts]) => opts.url.includes('/api/Download/chapter'));
     expect(epubTransfers).toHaveLength(0);
     await vi.waitFor(() => {
@@ -839,17 +833,17 @@ describe('Library local EPUB reconciliation and server deletion gating', () => {
 
     const transferGate = deferred<void>();
     const activePath = `books/${activeBook.id.replaceAll(':', '-')}.epub`;
-    vi.mocked(PrivateTransfer.downloadFile).mockImplementation(async ({ relativePath }) => {
-      if (!relativePath.startsWith('books/')) {
-        const coverBytes = new Uint8Array([1, 2, 3]);
-        harness.files.set(relativePath, coverBytes);
-        return { status: 200, bytesWritten: coverBytes.byteLength };
+    vi.mocked(AppPrivateTransfer.downloadFile).mockImplementation(async ({ path }) => {
+      const relPath = path.replace(/^file:\/\//, '');
+      if (!relPath.startsWith('books/')) {
+        harness.files.set(relPath, new Uint8Array([1, 2, 3]));
+        return {};
       }
       // Simulate file appearing on disk while downloadEpub is still in flight.
       harness.files.set(activePath, validEpubBytes);
       await transferGate.promise;
-      harness.files.set(relativePath, validEpubBytes);
-      return { status: 200, bytesWritten: validEpubBytes.byteLength };
+      harness.files.set(relPath, validEpubBytes);
+      return {};
     });
 
     const { target } = await mountLibrary();
@@ -879,7 +873,9 @@ describe('Library local EPUB reconciliation and server deletion gating', () => {
     await new Promise((resolve) => setTimeout(resolve, 40));
 
     // Reconciliation must not have inspected or adopted activePath while downloadFile is still pending.
-    expect(Filesystem.readFile).not.toHaveBeenCalled();
+    expect(Filesystem.readFile).not.toHaveBeenCalledWith(
+      expect.objectContaining({ path: activePath }),
+    );
     expect((await getBooks(server.id))[0]).toMatchObject({
       id: activeBook.id,
       downloadPath: null,
@@ -896,6 +892,43 @@ describe('Library local EPUB reconciliation and server deletion gating', () => {
         downloadStatus: 'available',
       });
     });
+  });
+
+  it('cancels a card download before finalization and cleans up a late transfer', async () => {
+    const book = createCatalogBook(1, 'The Other Wind');
+    await saveServer(server);
+    await reconcileBooks(server.id, [book]);
+    installCatalogHttp([book]);
+
+    const transferGate = deferred<void>();
+    let partialPath = '';
+    vi.mocked(AppPrivateTransfer.downloadFile).mockImplementation(async ({ path }) => {
+      const relativePath = path.replace(/^file:\/\//, '');
+      if (!relativePath.startsWith('books/')) return {};
+      partialPath = relativePath;
+      await transferGate.promise;
+      harness.files.set(relativePath, validEpubBytes);
+      return {};
+    });
+
+    const { target } = await mountLibrary();
+    await vi.waitFor(() => expect(target.querySelector('[data-book-actions]')).not.toBeNull());
+    triggerOfflineDownload(target, book.id);
+    await vi.waitFor(() => expect(partialPath).toMatch(/\.epub\.partial$/));
+    target.querySelector<HTMLButtonElement>('[data-download-cancel]')!.click();
+    await vi.waitFor(() => {
+      expect(target.textContent).toContain('Download cancelled for The Other Wind.');
+      expect(target.querySelector('[data-download-cancel]')).toBeNull();
+    });
+
+    transferGate.resolve();
+    await vi.waitFor(() =>
+      expect(Filesystem.deleteFile).toHaveBeenCalledWith(
+        expect.objectContaining({ path: partialPath }),
+      ),
+    );
+    expect(harness.files.has(partialPath)).toBe(false);
+    expect((await getBooks(server.id))[0]?.downloadPath).toBeNull();
   });
 
   it('displays physical Downloaded storage bytes for unmatched .epub files and clears them via Remove all downloaded books', async () => {
@@ -1150,15 +1183,15 @@ describe('Library local EPUB reconciliation and server deletion gating', () => {
     installCatalogHttp([bookOne, bookTwo]);
 
     const downloadGate = deferred<void>();
-    vi.mocked(PrivateTransfer.downloadFile).mockImplementation(async ({ relativePath }) => {
-      if (!relativePath.startsWith('books/')) {
-        const coverBytes = new Uint8Array([1, 2, 3]);
-        harness.files.set(relativePath, coverBytes);
-        return { status: 200, bytesWritten: coverBytes.byteLength };
+    vi.mocked(AppPrivateTransfer.downloadFile).mockImplementation(async ({ path }) => {
+      const relPath = path.replace(/^file:\/\//, '');
+      if (!relPath.startsWith('books/')) {
+        harness.files.set(relPath, new Uint8Array([1, 2, 3]));
+        return {};
       }
       await downloadGate.promise;
-      harness.files.set(relativePath, validEpubBytes);
-      return { status: 200, bytesWritten: validEpubBytes.byteLength };
+      harness.files.set(relPath, validEpubBytes);
+      return {};
     });
 
     const { target } = await mountLibrary();

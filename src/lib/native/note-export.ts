@@ -1,4 +1,5 @@
-import { Capacitor, registerPlugin } from '@capacitor/core';
+import * as CapacitorCore from '@capacitor/core';
+import { Capacitor } from '@capacitor/core';
 import { t } from '../i18n/index.svelte';
 
 export interface NoteExportOptions {
@@ -17,22 +18,27 @@ export interface NoteExportPlugin {
   shareMarkdown(options: NoteExportOptions): Promise<NoteExportResult>;
 }
 
-let registeredNoteExport: NoteExportPlugin | null = null;
+const initialPlugin =
+  typeof CapacitorCore.registerPlugin === 'function'
+    ? CapacitorCore.registerPlugin<NoteExportPlugin>('NoteExport')
+    : undefined;
+
+let registeredNoteExport: NoteExportPlugin | undefined = initialPlugin;
 
 function getNoteExport(): NoteExportPlugin {
-  if (!registeredNoteExport) {
-    registeredNoteExport = registerPlugin<NoteExportPlugin>('NoteExport');
-  }
+  registeredNoteExport ??= CapacitorCore.registerPlugin<NoteExportPlugin>('NoteExport');
   return registeredNoteExport;
 }
 
 export const NoteExport: NoteExportPlugin = {
-  get exportMarkdown() {
-    return getNoteExport().exportMarkdown;
-  },
-  get shareMarkdown() {
-    return getNoteExport().shareMarkdown;
-  },
+  exportMarkdown:
+    initialPlugin && Object.prototype.hasOwnProperty.call(initialPlugin, 'exportMarkdown')
+      ? initialPlugin.exportMarkdown
+      : (options) => getNoteExport().exportMarkdown(options),
+  shareMarkdown:
+    initialPlugin && Object.prototype.hasOwnProperty.call(initialPlugin, 'shareMarkdown')
+      ? initialPlugin.shareMarkdown
+      : (options) => getNoteExport().shareMarkdown(options),
 };
 
 export type AnnotationExportMode = 'save' | 'share' | 'copy';

@@ -1,10 +1,10 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-const { registerPluginSpy, downloadFileMock, abortTransferMock, addListenerMock } = vi.hoisted(
+const { registerPluginSpy, downloadFileMock, cancelTransferMock, addListenerMock } = vi.hoisted(
   () => ({
     registerPluginSpy: vi.fn(),
     downloadFileMock: vi.fn(),
-    abortTransferMock: vi.fn(),
+    cancelTransferMock: vi.fn(),
     addListenerMock: vi.fn(),
   }),
 );
@@ -18,37 +18,37 @@ vi.mock('@capacitor/core', () => ({
   },
 }));
 
-describe('PrivateTransfer lazy plugin registration', () => {
+describe('AppPrivateTransfer lazy plugin registration', () => {
   beforeEach(() => {
     vi.resetModules();
     registerPluginSpy.mockReset();
     downloadFileMock.mockReset();
-    abortTransferMock.mockReset();
+    cancelTransferMock.mockReset();
     addListenerMock.mockReset();
     registerPluginSpy.mockReturnValue({
       downloadFile: downloadFileMock,
-      abortTransfer: abortTransferMock,
+      cancelTransfer: cancelTransferMock,
       addListener: addListenerMock,
     });
   });
 
   it('defers registerPlugin until first method access and caches the plugin instance', async () => {
-    const { PrivateTransfer } = await import('./private-transfer');
+    const { AppPrivateTransfer } = await import('./private-transfer');
     expect(registerPluginSpy).not.toHaveBeenCalled();
 
-    downloadFileMock.mockResolvedValueOnce({ status: 200, bytesWritten: 42 });
-    const result = await PrivateTransfer.downloadFile({
+    downloadFileMock.mockResolvedValueOnce({ path: 'file:///data/books/test.epub.partial' });
+    const result = await AppPrivateTransfer.downloadFile({
       url: 'https://kavita.example/api/Download/chapter',
-      relativePath: 'books/test.epub.partial',
+      path: 'file:///data/books/test.epub.partial',
     });
 
-    expect(result).toEqual({ status: 200, bytesWritten: 42 });
-    expect(registerPluginSpy).toHaveBeenCalledExactlyOnceWith('PrivateTransfer');
+    expect(result).toEqual({ path: 'file:///data/books/test.epub.partial' });
+    expect(registerPluginSpy).toHaveBeenCalledExactlyOnceWith('AppPrivateTransfer');
 
-    abortTransferMock.mockResolvedValueOnce(undefined);
-    await PrivateTransfer.abortTransfer({ transferId: 'epub-1' });
+    cancelTransferMock.mockResolvedValueOnce(undefined);
+    await AppPrivateTransfer.cancelTransfer({ transferId: 'epub-1' });
     addListenerMock.mockResolvedValueOnce({ remove: async () => undefined });
-    await PrivateTransfer.addListener('progress', () => undefined);
+    await AppPrivateTransfer.addListener('progress', () => undefined);
     expect(registerPluginSpy).toHaveBeenCalledTimes(1);
   });
 });

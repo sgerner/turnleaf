@@ -1,57 +1,55 @@
-import { registerPlugin, type PluginListenerHandle } from '@capacitor/core';
+import * as CapacitorCore from '@capacitor/core';
+import type { PluginListenerHandle } from '@capacitor/core';
 
-export const PRIVATE_TRANSFER_CONNECTION_FAILED = 'PRIVATE_TRANSFER_CONNECTION_FAILED';
-
-export interface PrivateDownloadOptions {
+export interface PrivateTransferDownloadOptions {
   url: string;
-  relativePath: string;
+  path: string;
   headers?: Record<string, string>;
+  progress?: boolean;
   connectTimeout?: number;
   readTimeout?: number;
-  progress?: boolean;
+  disableRedirects?: boolean;
+  serverOrigin?: string;
   transferId?: string;
 }
 
-export interface PrivateDownloadResult {
-  status: number;
-  location?: string | null;
-  bytesWritten?: number;
+export interface PrivateTransferExportResult {
+  exported: boolean;
+  fileName?: string;
 }
 
-export interface PrivateDownloadProgressEvent {
-  transferId?: string;
+export interface PrivateTransferProgressStatus {
+  type: 'download';
   url?: string;
+  transferId?: string;
   bytes: number;
   contentLength: number;
   lengthComputable: boolean;
 }
 
-export interface PrivateTransferPlugin {
-  downloadFile(options: PrivateDownloadOptions): Promise<PrivateDownloadResult>;
-  abortTransfer(options: { transferId: string }): Promise<void>;
+export interface AppPrivateTransferPlugin {
+  downloadFile(options: PrivateTransferDownloadOptions): Promise<{ path?: string }>;
+  cancelTransfer(options: { transferId: string }): Promise<void>;
+  exportMarkdown(options: {
+    fileName: string;
+    content: string;
+  }): Promise<PrivateTransferExportResult>;
   addListener(
     eventName: 'progress',
-    listenerFunc: (event: PrivateDownloadProgressEvent) => void,
+    listenerFunc: (progress: PrivateTransferProgressStatus) => void,
   ): Promise<PluginListenerHandle>;
 }
 
-let registeredPrivateTransfer: PrivateTransferPlugin | null = null;
+let registeredPlugin: AppPrivateTransferPlugin | undefined;
 
-function getPrivateTransfer(): PrivateTransferPlugin {
-  if (!registeredPrivateTransfer) {
-    registeredPrivateTransfer = registerPlugin<PrivateTransferPlugin>('PrivateTransfer');
-  }
-  return registeredPrivateTransfer;
+function resolvePlugin(): AppPrivateTransferPlugin {
+  registeredPlugin ??= CapacitorCore.registerPlugin<AppPrivateTransferPlugin>('AppPrivateTransfer');
+  return registeredPlugin;
 }
 
-export const PrivateTransfer: PrivateTransferPlugin = {
-  get downloadFile() {
-    return getPrivateTransfer().downloadFile;
-  },
-  get abortTransfer() {
-    return getPrivateTransfer().abortTransfer;
-  },
-  get addListener() {
-    return getPrivateTransfer().addListener;
-  },
+export const AppPrivateTransfer: AppPrivateTransferPlugin = {
+  downloadFile: (options) => resolvePlugin().downloadFile(options),
+  cancelTransfer: (options) => resolvePlugin().cancelTransfer(options),
+  exportMarkdown: (options) => resolvePlugin().exportMarkdown(options),
+  addListener: (eventName, listenerFunc) => resolvePlugin().addListener(eventName, listenerFunc),
 };

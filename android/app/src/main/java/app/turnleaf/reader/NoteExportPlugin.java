@@ -7,7 +7,9 @@ import android.content.BroadcastReceiver;
 import android.content.ClipData;
 import android.content.Context;
 import android.content.Intent;
+import android.database.Cursor;
 import android.net.Uri;
+import android.provider.OpenableColumns;
 import androidx.activity.result.ActivityResult;
 import androidx.core.content.FileProvider;
 import com.getcapacitor.JSObject;
@@ -114,6 +116,9 @@ public class NoteExportPlugin extends Plugin {
         try {
             startActivityForResult(call, createIntent, "handleCreateDocumentResult");
         } catch (ActivityNotFoundException unavailable) {
+            if (getBridge() != null) {
+                getBridge().releaseCall(call);
+            }
             launchShareChooser(call, safeFilename, title != null ? title : safeFilename, utf8);
         }
     }
@@ -205,6 +210,9 @@ public class NoteExportPlugin extends Plugin {
                     try {
                         startActivityForResult(call, chooser, "handleShareResult");
                     } catch (ActivityNotFoundException error) {
+                        if (getBridge() != null) {
+                            getBridge().releaseCall(call);
+                        }
                         executor.execute(() -> releaseFailedShare(context, shareToken));
                         call.reject("No application can share Markdown notes.");
                     }
@@ -240,6 +248,11 @@ public class NoteExportPlugin extends Plugin {
             call.resolve(canceled);
             return;
         }
+        if (!"content".equalsIgnoreCase(destination.getScheme())) {
+            exportInFlight.set(false);
+            call.reject("Selected document URI must use content scheme.");
+            return;
+        }
 
         byte[] markdownBytes = call.getString("markdown", "").getBytes(StandardCharsets.UTF_8);
         String safeFilename = sanitizeMarkdownFilename(call.getString("filename"));
@@ -257,9 +270,10 @@ public class NoteExportPlugin extends Plugin {
                 }
                 out.write(markdownBytes);
                 out.flush();
+                String resolvedName = resolveDisplayName(context, destination, safeFilename);
                 JSObject saved = new JSObject();
                 saved.put("status", "saved");
-                saved.put("filename", safeFilename);
+                saved.put("filename", resolvedName);
                 call.resolve(saved);
             } catch (IOException | SecurityException error) {
                 call.reject("Could not write Markdown notes to the selected file.");
@@ -302,10 +316,31 @@ public class NoteExportPlugin extends Plugin {
         try {
             OutputStream truncated = context.getContentResolver().openOutputStream(uri, "wt");
             if (truncated != null) return truncated;
-        } catch (IllegalArgumentException ignored) {
+        } catch (IllegalArgumentException | UnsupportedOperationException ignored) {
             // Fall back to default write mode when a provider does not support explicit "wt".
         }
         return context.getContentResolver().openOutputStream(uri);
+    }
+
+    private static String resolveDisplayName(Context context, Uri uri, String fallbackName) {
+        try (
+            Cursor cursor = context
+                .getContentResolver()
+                .query(uri, new String[] { OpenableColumns.DISPLAY_NAME }, null, null, null)
+        ) {
+            if (cursor != null && cursor.moveToFirst()) {
+                int index = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME);
+                if (index >= 0 && !cursor.isNull(index)) {
+                    String raw = cursor.getString(index);
+                    if (raw != null && !raw.trim().isEmpty()) {
+                        return sanitizeMarkdownFilename(raw);
+                    }
+                }
+            }
+        } catch (RuntimeException ignored) {
+            // Fall back to sanitized requested filename if provider metadata query fails.
+        }
+        return fallbackName;
     }
 
     static String sanitizeMarkdownFilename(String rawFilename) {
