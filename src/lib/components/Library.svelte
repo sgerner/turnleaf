@@ -998,6 +998,15 @@
   const effectiveRegisterBackHandler: RegisterBackHandler = (handler) =>
     registerBackHandler ? registerBackHandler(handler) : fallbackBackStack!.register(handler);
   let removeBackHandler: (() => void) | null = null;
+  let flushReaderBeforeSync: (() => void) | null = null;
+  function registerReaderBeforeFlush(flush: () => void): () => void {
+    flushReaderBeforeSync = flush;
+    return () => {
+      if (flushReaderBeforeSync === flush) {
+        flushReaderBeforeSync = null;
+      }
+    };
+  }
   const cleanups: Array<() => Promise<void>> = [];
   const SERIES_DETAIL_BATCH_SIZE = 8;
   const VIRTUALIZATION_OVERSCAN_ROWS = 2;
@@ -2725,6 +2734,7 @@
   function handleAppStateChange({ isActive }: { isActive: boolean }): void {
     if (destroyed) return;
     if (!isActive) {
+      flushReaderBeforeSync?.();
       appBackgroundSequence += 1;
       void waitForPendingLocalProgress()
         .then(() => {
@@ -6253,6 +6263,7 @@
     accept?: (resolvedCfi?: string) => Promise<void>;
   } | null> {
     const expectedReaderSession = readingSessionSeq;
+    flushReaderBeforeSync?.();
     if (book.syncProgress === false) return null;
     if (!manual && !pendingAutoSync) return null;
     if (!manual && activeResumeProbe) {
@@ -6296,6 +6307,7 @@
         return null;
       }
     }
+    flushReaderBeforeSync?.();
     await waitForPendingLocalProgress();
     if (
       localAccessBlocked ||
@@ -6608,6 +6620,7 @@
     const closeWork = (async (): Promise<string | null> => {
       if (previousClose) await previousClose;
       if (!reading || readingSessionSeq !== closingSession) return null;
+      flushReaderBeforeSync?.();
       while (
         relocatedWork !== null ||
         Object.keys(pendingRelocations).length > 0 ||
@@ -8168,6 +8181,7 @@
               )}
         onMountChange={onReaderOpenChange}
         registerBackHandler={effectiveRegisterBackHandler}
+        registerBeforeFlush={registerReaderBeforeFlush}
       />
     {/key}
   {:catch}

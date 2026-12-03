@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- fix: save accepted search locations before reader sync and exit
+
 - test: align Android journey cold-boot launch mode check with system preference
 - fix: preserve offline reading progress when a downloaded EPUB changes on Kavita
 

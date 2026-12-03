@@ -240,16 +240,53 @@ vi.mock('../themes/themes', async (importOriginal) => {
   };
 });
 
+let realReaderSessionHandlers: {
+  onRelocated: Parameters<SessionModule.ReaderSession['open']>[5] | null;
+  stepSearchOutcome: SessionModule.ReaderSearchStepOutcome | null;
+  displayCfiLocation: ReaderLocation | null;
+} = {
+  onRelocated: null,
+  stepSearchOutcome: null,
+  displayCfiLocation: null,
+};
+
 vi.mock('../reader/session', async (importOriginal) => {
   const actual = await importOriginal<typeof SessionModule>();
   return {
     ...actual,
     ReaderSession: class MockReaderSession {
-      open = vi.fn(async () => {});
-      displayServerLocation = vi.fn(async () => {});
-      displayServerPercentage = vi.fn(async () => {});
+      open = vi.fn(async (...args: Parameters<SessionModule.ReaderSession['open']>) => {
+        realReaderSessionHandlers.onRelocated = args[5];
+      });
+      displayCfi = vi.fn(async (_cfi: string, origin: 'navigation' | 'search' = 'navigation') => {
+        if (realReaderSessionHandlers.displayCfiLocation) {
+          realReaderSessionHandlers.onRelocated?.(
+            realReaderSessionHandlers.displayCfiLocation,
+            origin,
+          );
+        }
+        return true;
+      });
+      stepSearch = vi.fn(
+        async () =>
+          realReaderSessionHandlers.stepSearchOutcome ?? {
+            match: null,
+            wrapped: false,
+            chapterMatchIndex: -1,
+            chapterMatchCount: 0,
+            scannedChapters: 0,
+            totalChapters: 0,
+          },
+      );
+      setSearchHighlight = vi.fn();
+      flushPendingNavigation = vi.fn();
+      displayServerLocation = vi.fn(async () => true);
+      displayServerPercentage = vi.fn(async () => true);
       resize = vi.fn();
-      tableOfContents = () => [];
+      tableOfContents = () => [
+        { label: 'Chapter 1', href: 'ch1.xhtml', children: [] },
+        { label: 'Chapter 2', href: 'ch2.xhtml', children: [] },
+      ];
       getVisiblePassages = () => [];
       clearTextSelection = vi.fn();
       updateHighlights = vi.fn();
@@ -414,6 +451,11 @@ beforeEach(async () => {
   nativeRuntime.getSyncStatusGate = null;
   networkConnected = true;
   useRealReader = false;
+  realReaderSessionHandlers = {
+    onRelocated: null,
+    stepSearchOutcome: null,
+    displayCfiLocation: null,
+  };
   Object.defineProperty(navigator, 'onLine', { configurable: true, value: true });
   resetNativeNetworkTracker();
   saveLocalProgressInterceptor = null;
@@ -4060,6 +4102,246 @@ describe('Library concurrent progress uploads and catalog refreshes', () => {
     await expect(getReadingState(twentySectionBook.id)).resolves.toMatchObject({
       cfi: 'epubcfi(/6/18!/4/6)',
       chapterLabel: 'Chapter 9: The Summit',
+      pendingSync: true,
+    });
+    expect(await getPendingSync(server.id)).toHaveLength(1);
+  });
+
+  it('commits uncommitted search chapters before manual Reader Sync and before background or Back-to-library flushes', async () => {
+    useRealReader = true;
+    const progressEvents: string[] = [];
+    const uploadedPayloads: Array<{ pageNum?: number; bookScrollId?: string | null }> = [];
+    let remoteProgress = {
+      libraryId: 1,
+      seriesId: 1,
+      volumeId: 1,
+      chapterId: 10,
+      pageNum: 1,
+      bookScrollId: '//body/DocFragment[1]/body/p[1]',
+    };
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = new URL(String(input));
+      if (url.pathname === '/api/Reader/progress') {
+        const body = init?.body ? JSON.parse(String(init.body)) : {};
+        uploadedPayloads.push(body);
+        progressEvents.push(`upload:${body.bookScrollId}`);
+        remoteProgress = {
+          ...remoteProgress,
+          pageNum: body.pageNum ?? remoteProgress.pageNum,
+          bookScrollId: body.bookScrollId ?? remoteProgress.bookScrollId,
+        };
+        return new Response(null, { status: 204 });
+      }
+      if (url.pathname === '/api/Reader/get-progress') {
+        progressEvents.push(`get:${remoteProgress.bookScrollId}`);
+        return jsonResponse(remoteProgress);
+      }
+      if (url.pathname === '/api/Library/libraries') {
+        return jsonResponse([{ id: 1, name: 'Books', type: 2 }]);
+      }
+      if (url.pathname === '/api/Series/v2') {
+        return jsonResponse([seriesListItem(0)]);
+      }
+      if (url.pathname === '/api/Series/series-detail') {
+        return jsonResponse(seriesDetailPayload(0));
+      }
+      if (url.pathname === '/api/Image/series-cover') {
+        return new Response(new Blob(['cover']), { status: 200 });
+      }
+      return jsonResponse({});
+    });
+
+    const { target } = await mountLibrary();
+    await waitForCondition(() => Boolean(target.querySelector('[data-book-open]')));
+
+    target.querySelector<HTMLButtonElement>('[data-book-open]')!.click();
+    await waitForCondition(() =>
+      Boolean(target.querySelector('button[aria-label="Show reading controls"]')),
+    );
+    flushSync();
+
+    realReaderSessionHandlers.onRelocated?.(
+      {
+        cfi: 'epubcfi(/6/2!/4/2/1:0)',
+        xpath: '//body/DocFragment[1]/body/p[1]',
+        href: 'ch1.xhtml',
+        percentage: 0.05,
+        spineIndex: 0,
+        pageIndex: 0,
+        pageCount: 2,
+      },
+      'restore',
+    );
+    flushSync();
+
+    // 1. Jump via Search to Chapter 2 and tap toolbar Sync while #reader-search-match-bar is still open
+    const searchChapterLocation: ReaderLocation = {
+      cfi: 'epubcfi(/6/4!/4/4/1:0)',
+      xpath: '//body/DocFragment[2]/body/p[2]',
+      href: 'ch2.xhtml',
+      percentage: 0.65,
+      spineIndex: 1,
+      pageIndex: 1,
+      pageCount: 2,
+    };
+    realReaderSessionHandlers.stepSearchOutcome = {
+      match: {
+        cfi: searchChapterLocation.cfi,
+        excerpt: 'Chapter 2 searched passage',
+        href: 'ch2.xhtml',
+        spineIndex: 1,
+        segments: [{ text: 'searched', match: true }],
+      },
+      wrapped: false,
+      chapterMatchIndex: 0,
+      chapterMatchCount: 1,
+      scannedChapters: 2,
+      totalChapters: 2,
+    };
+    realReaderSessionHandlers.displayCfiLocation = searchChapterLocation;
+
+    target.querySelector<HTMLButtonElement>('button[aria-label="Show reading controls"]')!.click();
+    flushSync();
+    target.querySelector<HTMLButtonElement>('[aria-controls="reader-search"]')!.click();
+    flushSync();
+
+    const queryInput = target.querySelector<HTMLInputElement>('#reader-search-query')!;
+    queryInput.value = 'searched';
+    queryInput.dispatchEvent(new Event('input', { bubbles: true }));
+    queryInput
+      .closest('form')!
+      .dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    await waitForCondition(() => Boolean(target.querySelector('#reader-search-match-bar')));
+
+    progressEvents.length = 0;
+    uploadedPayloads.length = 0;
+
+    if (!target.querySelector('button[aria-label="Sync latest reading position"]')) {
+      target
+        .querySelector<HTMLButtonElement>('button[aria-label="Show reading controls"]')!
+        .click();
+      flushSync();
+    }
+    target
+      .querySelector<HTMLButtonElement>('button[aria-label="Sync latest reading position"]')!
+      .click();
+
+    await waitForCondition(() => Boolean(target.textContent?.includes('Reading progress synced.')));
+    expect(progressEvents).toEqual([
+      'upload://body/DocFragment[2]/body/p[2]',
+      'get://body/DocFragment[2]/body/p[2]',
+    ]);
+    expect(target.querySelector('#reader-sync-confirm-title')).toBeNull();
+    const stateAfterSync = await getReadingState(seededBook.id);
+    expect(stateAfterSync).toMatchObject({
+      cfi: searchChapterLocation.cfi,
+      xpath: searchChapterLocation.xpath,
+      pendingSync: false,
+    });
+
+    // 2. Step to another search passage and background app with #reader-search-match-bar open -> pre-flush commits before runProgressSync
+    const laterSearchLocation: ReaderLocation = {
+      cfi: 'epubcfi(/6/4!/4/8/1:0)',
+      xpath: '//body/DocFragment[2]/body/p[4]',
+      href: 'ch2.xhtml',
+      percentage: 0.85,
+      spineIndex: 1,
+      pageIndex: 1,
+      pageCount: 2,
+    };
+    realReaderSessionHandlers.stepSearchOutcome = {
+      match: {
+        cfi: laterSearchLocation.cfi,
+        excerpt: 'Later searched passage',
+        href: 'ch2.xhtml',
+        spineIndex: 1,
+        segments: [{ text: 'searched', match: true }],
+      },
+      wrapped: false,
+      chapterMatchIndex: 1,
+      chapterMatchCount: 2,
+      scannedChapters: 1,
+      totalChapters: 2,
+    };
+    realReaderSessionHandlers.displayCfiLocation = laterSearchLocation;
+    progressEvents.length = 0;
+
+    target
+      .querySelector<HTMLButtonElement>(
+        '#reader-search-match-bar [aria-label="Next search match"]',
+      )!
+      .click();
+    await waitForCondition(() =>
+      Boolean(target.querySelector('#reader-search-match-bar')?.textContent?.includes('2 of 2')),
+    );
+
+    for (const listener of [...appStateListeners]) {
+      listener({ isActive: false });
+    }
+
+    await waitForCondition(() => progressEvents.includes('upload://body/DocFragment[2]/body/p[4]'));
+    const stateAfterBackground = await getReadingState(seededBook.id);
+    expect(stateAfterBackground).toMatchObject({
+      cfi: laterSearchLocation.cfi,
+      xpath: laterSearchLocation.xpath,
+      pendingSync: false,
+    });
+
+    // 3. Offline search jump + Back to library with #reader-search-match-bar open persists locally before closeReader completes
+    networkConnected = false;
+    for (const listener of [...networkListeners]) {
+      listener({ connected: false, connectionType: 'none' });
+    }
+    flushSync();
+
+    const offlineSearchLocation: ReaderLocation = {
+      cfi: 'epubcfi(/6/4!/4/10/1:0)',
+      xpath: '//body/DocFragment[2]/body/p[5]',
+      href: 'ch2.xhtml',
+      percentage: 0.92,
+      spineIndex: 1,
+      pageIndex: 1,
+      pageCount: 2,
+    };
+    realReaderSessionHandlers.stepSearchOutcome = {
+      match: {
+        cfi: offlineSearchLocation.cfi,
+        excerpt: 'Offline searched passage',
+        href: 'ch2.xhtml',
+        spineIndex: 1,
+        segments: [{ text: 'searched', match: true }],
+      },
+      wrapped: false,
+      chapterMatchIndex: 0,
+      chapterMatchCount: 1,
+      scannedChapters: 1,
+      totalChapters: 2,
+    };
+    realReaderSessionHandlers.displayCfiLocation = offlineSearchLocation;
+
+    target
+      .querySelector<HTMLButtonElement>(
+        '#reader-search-match-bar [aria-label="Next search match"]',
+      )!
+      .click();
+    await waitForCondition(() =>
+      Boolean(target.querySelector('#reader-search-match-bar')?.textContent?.includes('1 of 1')),
+    );
+
+    if (!target.querySelector('button[aria-label="Back to library"]')) {
+      target
+        .querySelector<HTMLButtonElement>('button[aria-label="Show reading controls"]')!
+        .click();
+      flushSync();
+    }
+    target.querySelector<HTMLButtonElement>('button[aria-label="Back to library"]')!.click();
+    await waitForCondition(() => Boolean(target.querySelector('[data-book-open]')));
+
+    const offlineSavedState = await getReadingState(seededBook.id);
+    expect(offlineSavedState).toMatchObject({
+      cfi: offlineSearchLocation.cfi,
+      xpath: offlineSearchLocation.xpath,
       pendingSync: true,
     });
     expect(await getPendingSync(server.id)).toHaveLength(1);
