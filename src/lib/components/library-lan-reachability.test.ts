@@ -12,6 +12,9 @@ import type { ConnectionStatus } from '@capacitor/network';
 import { flushSync, mount, unmount } from 'svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { BookRecord, ServerConfig } from '../database/database';
+import type * as CapacitorCoreModule from '@capacitor/core';
+import type * as ReachabilityModule from '../kavita/reachability';
+import type * as SessionModule from '../reader/session';
 import type * as ThemesModule from '../themes/themes';
 
 const { DatabaseSync } = createRequire(import.meta.url)('node:sqlite') as {
@@ -57,6 +60,22 @@ const harness = vi.hoisted(() => {
     database: null as DatabaseSyncType | null,
     isOpen: false,
     createAdapter: null as (() => unknown) | null,
+    clockOffsetMs: 0,
+    useRealReader: false,
+    readerSessionOpenCalls: [] as Array<{
+      initialCfi: string | null;
+      initialXpath: string | null;
+      initialPercentage: number | null;
+    }>,
+    displayServerLocationCalls: [] as string[],
+    displayServerPercentageCalls: [] as number[],
+    hasPendingUserNavigation: false,
+    onReaderRelocated: null as
+      | ((
+          location: SessionModule.ReaderLocation,
+          origin: SessionModule.ReaderLocationOrigin,
+        ) => void)
+      | null,
     readerProps: null as {
       bookId: string;
       title: string;
@@ -94,58 +113,68 @@ function fromBase64(encoded: string): Uint8Array {
   return bytes;
 }
 
-vi.mock('@capacitor/core', () => ({
-  Capacitor: {
-    isNativePlatform: () => true,
-    getPlatform: () => 'android',
-    convertFileSrc: (uri: string) => `web://${uri}`,
-  },
-  CapacitorHttp: {
-    request: vi.fn(
-      async (options: {
-        url: string;
-        method?: string;
-        headers?: Record<string, string>;
-        data?: unknown;
-      }) => {
-        const init: RequestInit = {
-          method: options.method ?? 'GET',
-          redirect: 'manual',
-        };
+vi.mock('@capacitor/core', async (importOriginal) => {
+  const actual = await importOriginal<typeof CapacitorCoreModule>();
+  return {
+    ...actual,
+    registerPlugin: vi.fn(() => ({
+      setEnabled: vi.fn(async () => undefined),
+      hide: vi.fn(async () => undefined),
+      show: vi.fn(async () => undefined),
+      addListener: vi.fn(async () => ({ remove: async () => undefined })),
+    })),
+    Capacitor: {
+      isNativePlatform: () => true,
+      getPlatform: () => 'android',
+      convertFileSrc: (uri: string) => `web://${uri}`,
+    },
+    CapacitorHttp: {
+      request: vi.fn(
+        async (options: {
+          url: string;
+          method?: string;
+          headers?: Record<string, string>;
+          data?: unknown;
+        }) => {
+          const init: RequestInit = {
+            method: options.method ?? 'GET',
+            redirect: 'manual',
+          };
+          if (options.headers) init.headers = options.headers;
+          if (options.data !== undefined) init.body = JSON.stringify(options.data);
+          const response = await fetch(options.url, init);
+          const headers: Record<string, string> = {};
+          response.headers.forEach((value, key) => {
+            headers[key] = value;
+          });
+          const text = await response.text();
+          return {
+            status: response.status,
+            headers,
+            url: options.url,
+            data: text,
+          };
+        },
+      ),
+      get: vi.fn(async (options: { url: string; headers?: Record<string, string> }) => {
+        const init: RequestInit = { redirect: 'manual' };
         if (options.headers) init.headers = options.headers;
-        if (options.data !== undefined) init.body = JSON.stringify(options.data);
         const response = await fetch(options.url, init);
         const headers: Record<string, string> = {};
         response.headers.forEach((value, key) => {
           headers[key] = value;
         });
-        const text = await response.text();
+        const bytes = new Uint8Array(await response.arrayBuffer());
         return {
           status: response.status,
           headers,
           url: options.url,
-          data: text,
+          data: toBase64(bytes),
         };
-      },
-    ),
-    get: vi.fn(async (options: { url: string; headers?: Record<string, string> }) => {
-      const init: RequestInit = { redirect: 'manual' };
-      if (options.headers) init.headers = options.headers;
-      const response = await fetch(options.url, init);
-      const headers: Record<string, string> = {};
-      response.headers.forEach((value, key) => {
-        headers[key] = value;
-      });
-      const bytes = new Uint8Array(await response.arrayBuffer());
-      return {
-        status: response.status,
-        headers,
-        url: options.url,
-        data: toBase64(bytes),
-      };
-    }),
-  },
-}));
+      }),
+    },
+  };
+});
 
 vi.mock('@capacitor/network', () => ({
   Network: {
@@ -386,7 +415,80 @@ vi.mock('../themes/themes', async (importOriginal) => {
   };
 });
 
-vi.mock('./Reader.svelte', async () => {
+vi.mock('../kavita/reachability', async (importOriginal) => {
+  const actual = await importOriginal<typeof ReachabilityModule>();
+  return {
+    ...actual,
+    readMonotonicTimeMs: () => actual.readMonotonicTimeMs() + harness.clockOffsetMs,
+  };
+});
+
+vi.mock('../reader/session', async (importOriginal) => {
+  const actual = await importOriginal<typeof SessionModule>();
+  return {
+    ...actual,
+    ReaderSession: class MockReaderSession {
+      open = vi.fn(async (...args: Parameters<SessionModule.ReaderSession['open']>) => {
+        const [containerEl, initialCfi, initialXpath, initialPercentage, , onRelocated] = args;
+        const frame = document.createElement('iframe');
+        containerEl.replaceChildren(frame);
+        harness.readerSessionOpenCalls.push({
+          initialCfi,
+          initialXpath,
+          initialPercentage,
+        });
+        harness.onReaderRelocated = onRelocated;
+      });
+      next = vi.fn(async () => undefined);
+      previous = vi.fn(async () => undefined);
+      flushPendingNavigation = vi.fn();
+      hasPendingUserNavigation = () => harness.hasPendingUserNavigation;
+      readingDirection = () => 'ltr' as const;
+      tableOfContents = () => [];
+      spineHrefs = () => [];
+      getVisiblePassages = () => [];
+      clearTextSelection = vi.fn();
+      updateHighlights = vi.fn();
+      display = vi.fn(async () => undefined);
+      displayCfi = vi.fn(async () => true);
+      displayServerLocation = vi.fn(async (xpath: string) => {
+        harness.displayServerLocationCalls.push(xpath);
+        return true;
+      });
+      displayServerPercentage = vi.fn(async (pct: number) => {
+        harness.displayServerPercentageCalls.push(pct);
+        return true;
+      });
+      applyAppearance = vi.fn();
+      resize = vi.fn();
+      search = vi.fn(async () => []);
+      stepSearch = vi.fn(async () => ({
+        match: null,
+        wrapped: false,
+        chapterMatchIndex: -1,
+        chapterMatchCount: 0,
+        scannedChapters: 0,
+        totalChapters: 0,
+      }));
+      streamSearch = vi.fn(async () => ({
+        results: [],
+        scannedChapters: 0,
+        totalChapters: 0,
+        truncated: false,
+        limit: 1000,
+      }));
+      setSearchHighlight = vi.fn();
+      destroy = vi.fn(() => {
+        harness.onReaderRelocated = null;
+      });
+    },
+  };
+});
+
+vi.mock('./Reader.svelte', async (importOriginal) => {
+  const actual = await importOriginal<{
+    default: (anchor: Comment, props: unknown) => unknown;
+  }>();
   interface MockReaderProps {
     bookId: string;
     title: string;
@@ -429,6 +531,10 @@ vi.mock('./Reader.svelte', async () => {
   ) => void;
   return {
     default: function MockReader(anchor: Comment, props: MockReaderProps) {
+      if (harness.useRealReader) {
+        harness.readerProps = props;
+        return actual.default(anchor, props);
+      }
       return renderSnippet(anchor, () => props);
     },
   };
@@ -520,7 +626,14 @@ interface RecordedRequest {
 interface KavitaFixture {
   baseUrl: string;
   requests: RecordedRequest[];
-  uploads: Array<{ chapterId: number; pageNum: number; bookScrollId?: string }>;
+  uploads: Array<{
+    libraryId?: number;
+    seriesId?: number;
+    volumeId?: number;
+    chapterId: number;
+    pageNum: number;
+    bookScrollId?: string;
+  }>;
   setAllowedKey(nextKey: string): void;
   setDropConnections(drop: boolean): void;
   setStallGetProgressMs(ms: number): void;
@@ -536,7 +649,14 @@ async function startKavitaFixture(
   let dropConnections = false;
   let stallGetProgressMs = 0;
   const requests: RecordedRequest[] = [];
-  const uploads: Array<{ chapterId: number; pageNum: number; bookScrollId?: string }> = [];
+  const uploads: Array<{
+    libraryId?: number;
+    seriesId?: number;
+    volumeId?: number;
+    chapterId: number;
+    pageNum: number;
+    bookScrollId?: string;
+  }> = [];
 
   const server = createServer(async (request: IncomingMessage, response: ServerResponse) => {
     const url = new URL(request.url ?? '/', 'http://127.0.0.1');
@@ -744,13 +864,24 @@ beforeEach(async () => {
   harness.networkListeners.clear();
   harness.appStateListeners.clear();
   harness.transferProgressListeners.clear();
+  harness.clockOffsetMs = 0;
+  harness.useRealReader = false;
+  harness.readerSessionOpenCalls.length = 0;
+  harness.displayServerLocationCalls.length = 0;
+  harness.displayServerPercentageCalls.length = 0;
+  harness.hasPendingUserNavigation = false;
+  harness.onReaderRelocated = null;
   harness.readerProps = null;
   harness.networkStatus = { connected: false, connectionType: 'wifi' };
   harness.databaseDir = mkdtempSync(join(tmpdir(), 'turnleaf-lan-test-'));
   harness.databasePath = join(harness.databaseDir, 'turnleaf.sqlite');
   harness.database = null;
   harness.isOpen = false;
-  const { resetLocalDatabase } = await import('../database/database');
+  const [{ resetLocalDatabase }, { resetNativeNetworkTracker }] = await Promise.all([
+    import('../database/database'),
+    import('../native/network'),
+  ]);
+  resetNativeNetworkTracker();
   await resetLocalDatabase();
   if (!Element.prototype.animate) {
     Element.prototype.animate = () => {
@@ -2191,11 +2322,13 @@ describe('LAN transport and Kavita reachability component journeys', () => {
     fixture.setDropConnections(true);
     fixture.requests.length = 0;
 
-    // Automatic Reader sync remains paused while kavitaUnreachable is true.
+    // Foreground resume after prior backgrounding runs one bounded catalog probe (and void flush);
+    // when that probe fails, kavitaUnreachable stays true and automatic Reader sync remains paused.
     await database.setPreference('reader.autoSyncLatest', 'true');
     harness.emitAppState(true);
     await expect(harness.readerProps!.onSyncLatest!(false)).resolves.toBeNull();
-    expect(fixture.requests).toHaveLength(0);
+    expect(fixture.requests.map((item) => item.path)).toEqual(['/api/Library/libraries']);
+    fixture.requests.length = 0;
 
     // Manual Reader sync with 0 queued items performs a void flush before getProgress:
     // when getProgress fails, kavitaUnreachable must never have been cleared by the void flush.
@@ -2475,4 +2608,519 @@ describe('LAN transport and Kavita reachability component journeys', () => {
       vi.mocked(CapacitorHttp.request).mockImplementation(defaultNativeRequest);
     }
   });
+
+  it('recovers from kavitaUnreachable on validated-to-unvalidated Wi-Fi and cellular VPN flips while ignoring duplicate status events', async () => {
+    fixture = await startKavitaFixture('lan-key-1', { seriesCount: 1 });
+    const database = await import('../database/database');
+    const { saveApiKey } = await import('../native/credentials');
+    const { default: Library } = await import('./Library.svelte');
+
+    const server = {
+      id: 'primary',
+      displayName: 'Books',
+      baseUrl: fixture.baseUrl,
+      credentialRef: 'server_primary_api_key',
+      kavitaVersion: '0.8.4',
+      lastConnectedAt: '2026-01-01T00:00:00.000Z',
+    };
+    await saveApiKey(server.credentialRef, 'lan-key-1');
+    await database.saveServer(server);
+
+    const downloadedBook: BookRecord = {
+      id: 'primary:1:101',
+      serverId: 'primary',
+      libraryId: 1,
+      seriesId: 1,
+      volumeId: 10,
+      chapterId: 101,
+      title: 'LAN Odyssey',
+      author: 'Author One',
+      series: 'LAN Odyssey',
+      descriptionHtml: null,
+      format: 'epub',
+      pages: 10,
+      pagesRead: 2,
+      createdAt: '2026-01-01T00:00:00.000Z',
+      lastReadAt: '2026-01-02T00:00:00.000Z',
+      downloadPath: 'books/primary-1-101.epub',
+      downloadStatus: 'available',
+      fileSize: epubBytes.byteLength,
+    };
+    harness.files.set('books/primary-1-101.epub', epubBytes);
+    await database.reconcileBooks('primary', [downloadedBook], {
+      snapshotStartedAt: '2026-01-01T00:00:00.000Z',
+    });
+    await database.markDownloaded(
+      downloadedBook.id,
+      'books/primary-1-101.epub',
+      epubBytes.byteLength,
+    );
+    await database.saveLocalProgress(
+      downloadedBook,
+      'epubcfi(/6/4!/4/4:0)',
+      '/body/DocFragment[4]/body/p[1]',
+      0.4,
+      3,
+    );
+
+    // Start on validated public Wi-Fi away from home LAN: Kavita is unreachable.
+    harness.networkStatus = { connected: true, connectionType: 'wifi' };
+    fixture.setDropConnections(true);
+    fixture.requests.length = 0;
+
+    mountedComponent = mount(Library, {
+      target: container!,
+      props: {
+        server,
+        apiKey: 'lan-key-1',
+        theme: 'vintage',
+        mode: 'dark',
+        onThemeChange: vi.fn(),
+        onModeChange: vi.fn(),
+        onApiKeyChange: vi.fn(),
+        onServerDeleted: vi.fn(),
+        onServerChange: vi.fn(),
+      },
+    });
+
+    await waitForCondition(
+      () =>
+        Boolean(container!.textContent?.includes('Kavita could not be reached')) &&
+        Boolean(container!.textContent?.includes('failed and remains queued')),
+    );
+
+    // Duplicate validated Wi-Fi status events send zero requests.
+    fixture.requests.length = 0;
+    harness.emitNetworkChange({ connected: true, connectionType: 'wifi' });
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    expect(fixture.requests).toHaveLength(0);
+
+    // Roaming from validated public Wi-Fi to unvalidated home LAN Wi-Fi (or unvalidated Wi-Fi VPN)
+    // flips validated true -> false and triggers automatic reconnect sync and cover caching.
+    fixture.setDropConnections(false);
+    harness.emitNetworkChange({ connected: false, connectionType: 'wifi' });
+
+    await waitForCondition(
+      () =>
+        fixture!.uploads.length === 1 &&
+        harness.files.has('covers/primary/s1-v10-c101.img') &&
+        !container!.textContent?.includes('Kavita could not be reached') &&
+        container!.querySelector<HTMLButtonElement>('button[aria-label="Refresh library"]')
+          ?.disabled === false,
+    );
+    expect(fixture.uploads[0]).toMatchObject({ chapterId: 101, pageNum: 4 });
+
+    // Queue new reading progress, then switch to validated cellular while Kavita is unreachable:
+    // active-to-active transport change attempts to flush queued progress and marks cellular unreachable.
+    await database.saveLocalProgress(
+      downloadedBook,
+      'epubcfi(/6/4!/4/6:0)',
+      '/body/DocFragment[6]/body/p[1]',
+      0.6,
+      5,
+    );
+    fixture.setDropConnections(true);
+    fixture.requests.length = 0;
+    harness.emitNetworkChange({ connected: true, connectionType: 'cellular' });
+    await waitForCondition(
+      () =>
+        fixture!.requests.some((item) => item.path === '/api/Reader/progress') &&
+        Boolean(container!.textContent?.includes('failed and remains queued')),
+    );
+
+    // Duplicate validated cellular events send zero requests.
+    fixture.requests.length = 0;
+    harness.emitNetworkChange({ connected: true, connectionType: 'cellular' });
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    expect(fixture.requests).toHaveLength(0);
+
+    // Connecting an unvalidated full-tunnel cellular VPN flips validated true -> false on cellular
+    // and recovers Kavita automatically.
+    fixture.setDropConnections(false);
+    harness.emitNetworkChange({ connected: false, connectionType: 'cellular' });
+
+    await waitForCondition(
+      () =>
+        fixture!.uploads.length === 2 &&
+        !container!.textContent?.includes('Kavita could not be reached') &&
+        container!.querySelector<HTMLButtonElement>('button[aria-label="Refresh library"]')
+          ?.disabled === false,
+    );
+    expect(fixture.uploads[1]).toMatchObject({ chapterId: 101, pageNum: 6 });
+
+    // Also verify duplicate unvalidated cellular events stay quiet while unreachable.
+    fixture.setDropConnections(true);
+    container!.querySelector<HTMLButtonElement>('button[aria-label="Refresh library"]')!.click();
+    await waitForCondition(() =>
+      Boolean(container!.textContent?.includes('Kavita could not be reached')),
+    );
+    fixture.requests.length = 0;
+    harness.emitNetworkChange({ connected: false, connectionType: 'cellular' });
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    expect(fixture.requests).toHaveLength(0);
+  }, 15_000);
+
+  it('recovers on app-switched foreground resume across split-tunnel Wi-Fi and cellular VPNs while enforcing monotonic and cooldown guards', async () => {
+    fixture = await startKavitaFixture('lan-key-1', { seriesCount: 1 });
+    const database = await import('../database/database');
+    const { saveApiKey } = await import('../native/credentials');
+    const { default: Library } = await import('./Library.svelte');
+
+    const server = {
+      id: 'primary',
+      displayName: 'Books',
+      baseUrl: fixture.baseUrl,
+      credentialRef: 'server_primary_api_key',
+      kavitaVersion: '0.8.4',
+      lastConnectedAt: '2026-01-01T00:00:00.000Z',
+    };
+    await saveApiKey(server.credentialRef, 'lan-key-1');
+    await database.saveServer(server);
+
+    const downloadedBook: BookRecord = {
+      id: 'primary:1:101',
+      serverId: 'primary',
+      libraryId: 1,
+      seriesId: 1,
+      volumeId: 10,
+      chapterId: 101,
+      title: 'LAN Odyssey',
+      author: 'Author One',
+      series: 'LAN Odyssey',
+      descriptionHtml: null,
+      format: 'epub',
+      pages: 10,
+      pagesRead: 2,
+      createdAt: '2026-01-01T00:00:00.000Z',
+      lastReadAt: '2026-01-02T00:00:00.000Z',
+      downloadPath: 'books/primary-1-101.epub',
+      downloadStatus: 'available',
+      fileSize: epubBytes.byteLength,
+    };
+    harness.files.set('books/primary-1-101.epub', epubBytes);
+    await database.reconcileBooks('primary', [downloadedBook], {
+      snapshotStartedAt: '2026-01-01T00:00:00.000Z',
+    });
+    await database.markDownloaded(
+      downloadedBook.id,
+      'books/primary-1-101.epub',
+      epubBytes.byteLength,
+    );
+    await database.saveLocalProgress(
+      downloadedBook,
+      'epubcfi(/6/4!/4/5:0)',
+      '/body/DocFragment[5]/body/p[1]',
+      0.5,
+      4,
+    );
+
+    // Mount on validated public Wi-Fi before split-tunnel VPN is connected.
+    harness.networkStatus = { connected: true, connectionType: 'wifi' };
+    fixture.setDropConnections(true);
+    fixture.requests.length = 0;
+
+    mountedComponent = mount(Library, {
+      target: container!,
+      props: {
+        server,
+        apiKey: 'lan-key-1',
+        theme: 'vintage',
+        mode: 'dark',
+        onThemeChange: vi.fn(),
+        onModeChange: vi.fn(),
+        onApiKeyChange: vi.fn(),
+        onServerDeleted: vi.fn(),
+        onServerChange: vi.fn(),
+      },
+    });
+
+    await waitForCondition(
+      () =>
+        Boolean(container!.textContent?.includes('Kavita could not be reached')) &&
+        Boolean(container!.textContent?.includes('failed and remains queued')),
+    );
+    fixture.requests.length = 0;
+
+    // Spurious active event without prior background transition must not probe.
+    harness.emitAppState(true);
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    expect(fixture.requests).toHaveLength(0);
+
+    // Background + resume while VPN is still disconnected runs ONE bounded syncAndRefresh probe,
+    // fails, keeps kavitaUnreachable true, and schedules zero retry timers.
+    harness.emitAppState(false);
+    await new Promise((resolve) => setTimeout(resolve, 40));
+    expect(fixture.requests).toHaveLength(0);
+
+    harness.emitAppState(true);
+    await waitForCondition(() => fixture!.requests.length === 3);
+    expect([...fixture.requests.map((item) => item.path)].sort()).toEqual([
+      '/api/Library/libraries',
+      '/api/Reader/get-progress',
+      '/api/Reader/get-progress',
+    ]);
+    await new Promise((resolve) => setTimeout(resolve, 80));
+    expect(fixture.requests).toHaveLength(3);
+    expect(container!.textContent).toContain('Kavita could not be reached');
+    fixture.requests.length = 0;
+
+    // Monotonic guard: duplicate active event without a new background transition sends zero probes,
+    // even after cooldown has elapsed.
+    harness.clockOffsetMs += 6_000;
+    harness.emitAppState(true);
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    expect(fixture.requests).toHaveLength(0);
+
+    // Reset offset to within the 5_000ms window from the first probe to verify cooldown suppression:
+    // rapid app switch within RESUME_PROBE_COOLDOWN_MS sends zero probes.
+    harness.clockOffsetMs = 1_000;
+    harness.emitAppState(false);
+    harness.emitAppState(true);
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    expect(fixture.requests).toHaveLength(0);
+
+    // User switches to VPN app, connects a split-tunnel VPN on Wi-Fi (NetworkStatus stays
+    // { connected: true, connectionType: 'wifi' }, so NetworkPlugin suppresses networkStatusChange),
+    // and switches back after cooldown.
+    harness.emitAppState(false);
+    fixture.setDropConnections(false);
+    harness.clockOffsetMs += 6_000;
+    harness.emitAppState(true);
+
+    await waitForCondition(
+      () =>
+        fixture!.uploads.length === 1 &&
+        harness.files.has('covers/primary/s1-v10-c101.img') &&
+        !container!.textContent?.includes('Kavita could not be reached') &&
+        container!.querySelector<HTMLButtonElement>('button[aria-label="Refresh library"]')
+          ?.disabled === false,
+    );
+    expect(fixture.uploads[0]).toMatchObject({ chapterId: 101, pageNum: 5 });
+
+    // Healthy reachability guard: when kavitaUnreachable is false, foreground resume sends zero probes.
+    fixture.requests.length = 0;
+    harness.clockOffsetMs += 6_000;
+    harness.emitAppState(false);
+    harness.emitAppState(true);
+    await new Promise((resolve) => setTimeout(resolve, 80));
+    expect(fixture.requests).toHaveLength(0);
+
+    // Also verify app-switched full-tunnel cellular VPN recovery where status stays
+    // { connected: true, connectionType: 'cellular' }.
+    await database.saveLocalProgress(
+      downloadedBook,
+      'epubcfi(/6/4!/4/7:0)',
+      '/body/DocFragment[7]/body/p[1]',
+      0.7,
+      6,
+    );
+    fixture.setDropConnections(true);
+    fixture.requests.length = 0;
+    harness.emitNetworkChange({ connected: true, connectionType: 'cellular' });
+    await waitForCondition(
+      () =>
+        fixture!.requests.some((item) => item.path === '/api/Reader/progress') &&
+        Boolean(container!.textContent?.includes('failed and remains queued')),
+    );
+    fixture.requests.length = 0;
+
+    harness.emitAppState(false);
+    fixture.setDropConnections(false);
+    harness.clockOffsetMs += 6_000;
+    harness.emitAppState(true);
+
+    await waitForCondition(
+      () =>
+        fixture!.uploads.length === 2 &&
+        !container!.textContent?.includes('Kavita could not be reached') &&
+        container!.querySelector<HTMLButtonElement>('button[aria-label="Refresh library"]')
+          ?.disabled === false,
+    );
+    expect(fixture.uploads[1]).toMatchObject({ chapterId: 101, pageNum: 7 });
+
+    // Offline guard: when connectionType is none (offline), foreground resume sends zero probes.
+    harness.emitNetworkChange({ connected: false, connectionType: 'none' });
+    await waitForCondition(() =>
+      Boolean(container!.textContent?.includes('No network connection')),
+    );
+    harness.clockOffsetMs += 6_000;
+    fixture.requests.length = 0;
+    harness.emitAppState(false);
+    harness.emitAppState(true);
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    expect(fixture.requests).toHaveLength(0);
+  }, 15_000);
+
+  it('sequences Library resume recovery before Reader auto-sync so an open book with saved initialCfi adopts remote progress unless navigated locally', async () => {
+    harness.useRealReader = true;
+
+    fixture = await startKavitaFixture('lan-key-1', { seriesCount: 1 });
+    // Seed remote Kavita progress ahead at page 8 on another device.
+    fixture.uploads.push({
+      libraryId: 1,
+      seriesId: 1,
+      volumeId: 10,
+      chapterId: 101,
+      pageNum: 8,
+      bookScrollId: '/body/DocFragment[8]/body/p[4]',
+    });
+
+    const database = await import('../database/database');
+    const { saveApiKey } = await import('../native/credentials');
+    const { default: Library } = await import('./Library.svelte');
+
+    const server = {
+      id: 'primary',
+      displayName: 'Books',
+      baseUrl: fixture.baseUrl,
+      credentialRef: 'server_primary_api_key',
+      kavitaVersion: '0.8.4',
+      lastConnectedAt: '2026-01-01T00:00:00.000Z',
+    };
+    await saveApiKey(server.credentialRef, 'lan-key-1');
+    await database.saveServer(server);
+    await database.setPreference('syncFurthest', 'true');
+    await database.setPreference('reader.autoSyncLatest', 'true');
+
+    const downloadedBook: BookRecord = {
+      id: 'primary:1:101',
+      serverId: 'primary',
+      libraryId: 1,
+      seriesId: 1,
+      volumeId: 10,
+      chapterId: 101,
+      title: 'LAN Odyssey',
+      author: 'Author One',
+      series: 'LAN Odyssey',
+      descriptionHtml: null,
+      format: 'epub',
+      pages: 10,
+      pagesRead: 2,
+      createdAt: '2026-01-01T00:00:00.000Z',
+      lastReadAt: '2026-01-02T00:00:00.000Z',
+      downloadPath: 'books/primary-1-101.epub',
+      downloadStatus: 'available',
+      fileSize: epubBytes.byteLength,
+    };
+    harness.files.set('books/primary-1-101.epub', epubBytes);
+    await database.reconcileBooks('primary', [downloadedBook], {
+      snapshotStartedAt: '2026-01-01T00:00:00.000Z',
+    });
+    await database.markDownloaded(
+      downloadedBook.id,
+      'books/primary-1-101.epub',
+      epubBytes.byteLength,
+    );
+    // Persist synced local reading progress so initialCfi is non-null when opening offline/unreachable.
+    await database.saveLocalProgress(
+      downloadedBook,
+      'epubcfi(/6/4!/4/2:0)',
+      '/body/DocFragment[2]/body/p[1]',
+      0.2,
+      1,
+    );
+    harness.database!.exec('DELETE FROM sync_queue; UPDATE reading_state SET pending_sync = 0;');
+
+    harness.networkStatus = { connected: true, connectionType: 'wifi' };
+    fixture.setDropConnections(true);
+    fixture.requests.length = 0;
+
+    mountedComponent = mount(Library, {
+      target: container!,
+      props: {
+        server,
+        apiKey: 'lan-key-1',
+        theme: 'vintage',
+        mode: 'dark',
+        onThemeChange: vi.fn(),
+        onModeChange: vi.fn(),
+        onApiKeyChange: vi.fn(),
+        onServerDeleted: vi.fn(),
+        onServerChange: vi.fn(),
+      },
+    });
+
+    await waitForCondition(() =>
+      Boolean(container!.textContent?.includes('Kavita could not be reached')),
+    );
+    fixture.requests.length = 0;
+
+    // Open the downloaded book while Kavita is unreachable: remote open-check is skipped,
+    // and real Reader.svelte opens at the saved local CFI.
+    container!
+      .querySelector<HTMLButtonElement>('[data-book-id="primary:1:101"] [data-book-open]')!
+      .click();
+    await waitForCondition(() => harness.readerSessionOpenCalls.length === 1);
+    expect(harness.readerSessionOpenCalls[0]).toEqual({
+      initialCfi: 'epubcfi(/6/4!/4/2:0)',
+      initialXpath: '/body/DocFragment[2]/body/p[1]',
+      initialPercentage: 0.2,
+    });
+
+    // Spurious foreground event while Reader is open without prior backgrounding must not sync.
+    harness.emitAppState(true);
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    expect(fixture.requests).toHaveLength(0);
+    expect(harness.displayServerLocationCalls).toHaveLength(0);
+
+    // Switch to VPN app, connect VPN, and resume Reader: Library recovers reachability first,
+    // then Reader's resume auto-sync fetches and adopts remote progress even though initialCfi was non-null.
+    harness.emitAppState(false);
+    fixture.setDropConnections(false);
+    harness.clockOffsetMs += 6_000;
+    harness.emitAppState(true);
+
+    await waitForCondition(() => harness.displayServerLocationCalls.length === 1);
+    expect(harness.displayServerLocationCalls).toEqual(['/body/DocFragment[8]/body/p[4]']);
+    await waitForCondition(async () => {
+      const state = await database.getReadingState(downloadedBook.id);
+      const storedBook = await database.getBookById(downloadedBook.id);
+      return (
+        state?.xpath === '/body/DocFragment[8]/body/p[4]' &&
+        state.percentage === 0.8 &&
+        !state.pendingSync &&
+        storedBook?.pagesRead === 8 &&
+        fixture!.requests.some((item) => item.path === '/api/Series/series-detail')
+      );
+    });
+
+    // Next, if Kavita goes unreachable again and the user navigates locally during the session,
+    // foreground resume recovers reachability and flushes local progress without jumping to server XPath.
+    fixture.setDropConnections(true);
+    await expect(harness.readerProps!.onSyncLatest!(true)).rejects.toThrow(
+      'Kavita could not be reached',
+    );
+    harness.displayServerLocationCalls.length = 0;
+
+    harness.onReaderRelocated?.(
+      {
+        cfi: 'epubcfi(/6/4!/4/9:0)',
+        xpath: '/body/DocFragment[9]/body/p[1]',
+        href: 'chapter-9.xhtml',
+        percentage: 0.9,
+        spineIndex: 8,
+        pageIndex: 0,
+        pageCount: 1,
+      },
+      'navigation',
+    );
+    await waitForCondition(
+      () => harness.database!.prepare('SELECT * FROM sync_queue').all().length === 1,
+    );
+
+    harness.emitAppState(false);
+    fixture.setDropConnections(false);
+    harness.clockOffsetMs += 6_000;
+    fixture.requests.length = 0;
+    harness.emitAppState(true);
+
+    await waitForCondition(
+      () =>
+        fixture!.uploads.some((item) => item.pageNum === 9) &&
+        harness.database!.prepare('SELECT * FROM sync_queue').all().length === 0 &&
+        fixture!.requests.some((item) => item.path === '/api/Series/series-detail'),
+    );
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    expect(harness.displayServerLocationCalls).toHaveLength(0);
+  }, 15_000);
 });
