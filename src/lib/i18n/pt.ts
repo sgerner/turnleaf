@@ -258,6 +258,7 @@ export const pt: PartialMessages = {
     'Um livro já está sendo baixado ou limpo. Tente novamente quando terminar.',
   'library.msg.downloadOffline':
     'Sem conexão de rede. Conecte-se ao Kavita para baixar este livro.',
+  'library.msg.downloadCancelled': 'Download de {title} cancelado.',
   'library.msg.downloadingBook': 'Baixando {title}…',
   'library.msg.downloadAuthRejected':
     'O Kavita rejeitou a autenticação para este download. Verifique sua chave de API.',
@@ -489,7 +490,7 @@ export const pt: PartialMessages = {
   'reader.copyText': 'Copiar texto',
   'reader.liveLocation': '{section}, página {page} de {total}, {progress} concluído.',
   'reader.keyboardHelp':
-    'Use Seta esquerda ou Page Up para a página anterior. Use Seta direita, Page Down ou Espaço para a próxima página. Pressione Escape para fechar um painel ou limpar a seleção.',
+    'Use Seta esquerda, Seta para cima, Page Up ou Shift+Espaço para a página anterior. Use Seta direita, Seta para baixo, Page Down ou Espaço para a próxima página. Pressione Escape para fechar um painel ou limpar a seleção.',
   'reader.pageNavigationAriaLabel': 'Navegação de páginas',
   'reader.previousPage': 'Página anterior',
   'reader.nextPage': 'Próxima página',
@@ -703,6 +704,7 @@ export const pt: PartialMessages = {
   'bookLabels.byAuthor': 'por {author}',
   'bookLabels.removedFromServer': 'removido do servidor',
   'bookLabels.updateAvailable': 'atualização disponível',
+  'bookLabels.cancelDownloadFor': 'Cancelar download de {title}',
   'bookLabels.downloadProgressFor': 'Progresso de download de {title}',
   'bookLabels.downloadInProgress': 'Download em andamento',
   'bookLabels.percentDownloaded': '{percent}% baixado',

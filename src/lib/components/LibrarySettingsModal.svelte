@@ -70,6 +70,7 @@
     onClearCache,
     onRemoveAllDownloads,
     checkInternetAvailable,
+    isNativeTransportUnsettled,
     onCheckForUpdates,
   }: {
     server: ServerConfig;
@@ -122,6 +123,7 @@
     onClearCache: () => Promise<void>;
     onRemoveAllDownloads: () => void;
     checkInternetAvailable: () => Promise<boolean>;
+    isNativeTransportUnsettled?: (() => boolean) | undefined;
     onCheckForUpdates?: (() => Promise<ReleaseBanner | null>) | undefined;
   } = $props();
 
@@ -221,11 +223,11 @@
         return;
       }
       await setPreference(DISMISSED_RELEASE_PREFERENCE_KEY, '');
-      if (destroyed || internetOffline) return;
+      if (destroyed || internetOffline || isNativeTransportUnsettled?.()) return;
       const latest = onCheckForUpdates
         ? await onCheckForUpdates()
         : await (await import('../github/releases')).fetchLatestGithubRelease(__APP_VERSION__);
-      if (destroyed || internetOffline) return;
+      if (destroyed || internetOffline || isNativeTransportUnsettled?.()) return;
       if (latest) {
         onClose();
         return;
