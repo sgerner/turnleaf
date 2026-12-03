@@ -300,6 +300,9 @@
   let {
     server,
     apiKey,
+    savedCredentialUnreadable = false,
+    onRetrySavedCredential,
+    onEnterSavedCredential,
     theme,
     mode,
     initialBooks,
@@ -325,6 +328,9 @@
   }: {
     server: ServerConfig;
     apiKey: string;
+    savedCredentialUnreadable?: boolean;
+    onRetrySavedCredential?: () => void;
+    onEnterSavedCredential?: () => void;
     theme: string;
     mode: 'light' | 'dark';
     initialBooks?: BookRecord[] | undefined;
@@ -482,8 +488,12 @@
       libraryConfirm?.kind === 'gate-continuity' ||
       pendingGateConfirm !== null,
   );
+  const credentialMissing = $derived(!activeApiKey.trim());
   const serverTransferBlocked = $derived(
-    pendingServerIdentityVerification || transitioningConnection || pendingContinuityChoice,
+    credentialMissing ||
+      pendingServerIdentityVerification ||
+      transitioningConnection ||
+      pendingContinuityChoice,
   );
   const client = $derived(
     new KavitaClient(activeServer.baseUrl, activeApiKey, ensureClientTransport),
@@ -3899,6 +3909,10 @@
     requestedRevision = messageRevision,
     requestedMessage = message,
   ): Promise<boolean> {
+    if (credentialMissing) {
+      initialRefreshPending = false;
+      return Promise.resolve(false);
+    }
     if (destroyed || transitioningConnection || offline) return Promise.resolve(false);
     if (refreshWork && refreshController?.signal.aborted) {
       return refreshWork.then(() =>
@@ -9325,7 +9339,33 @@
         </div>
       {/if}
 
-      {#if offlineMessage}
+      {#if credentialMissing}
+        <div data-credential-alert class="alert preset-tonal-warning mt-5">
+          <p role="status">
+            {t(
+              savedCredentialUnreadable
+                ? 'app.error.credentialReadFailed'
+                : 'onboarding.error.missingAuthKey',
+            )}
+          </p>
+          <button
+            type="button"
+            class="btn btn-sm min-h-11 preset-tonal-primary"
+            onclick={onEnterSavedCredential ?? openSettings}
+          >
+            {t('app.enterAuthKey')}
+          </button>
+          {#if onRetrySavedCredential}
+            <button
+              type="button"
+              class="btn btn-sm min-h-11 preset-tonal-surface"
+              onclick={onRetrySavedCredential}
+            >
+              {t('common.retry')}
+            </button>
+          {/if}
+        </div>
+      {:else if offlineMessage}
         <div class="alert preset-tonal-warning mt-5" transition:fade>
           {offlineMessage}
         </div>
