@@ -3120,26 +3120,25 @@
     if (reconnectSyncRetryTimer !== null) return;
     const delayMs = 500 * 2 ** reconnectSyncRetryCount;
     reconnectSyncRetryCount += 1;
-    reconnectSyncRetryTimer = window.setTimeout(() => {
-      reconnectSyncRetryTimer = null;
-      if (destroyed || offline || !reconnectBringUpActive) return;
-      const inFlight = [syncWork, refreshWork].filter(
-        (work): work is Promise<void> => work !== null,
-      );
-      const launchRetry = () => {
-        if (destroyed || offline || !reconnectBringUpActive) return;
+    const generation = connectionGeneration;
+    const timer = window.setTimeout(() => {
+      const retry = async () => {
+        while (reconnectSyncRetryTimer === timer && (syncWork || refreshWork)) {
+          await Promise.allSettled([syncWork, refreshWork]);
+        }
+        if (reconnectSyncRetryTimer !== timer) return;
+        reconnectSyncRetryTimer = null;
+        if (destroyed || offline || !reconnectBringUpActive || connectionGeneration !== generation)
+          return;
         if (reconnectRefreshNeeded) {
-          void syncAndRefresh(false, { recoveryProbe: true }).catch(() => {});
+          await syncAndRefresh(false, { recoveryProbe: true });
         } else {
-          void syncProgress({ showFeedback: false, recoveryProbe: true });
+          await syncProgress({ showFeedback: false, recoveryProbe: true });
         }
       };
-      if (inFlight.length > 0) {
-        void Promise.allSettled(inFlight).then(launchRetry);
-      } else {
-        launchRetry();
-      }
+      void retry().catch(() => {});
     }, delayMs);
+    reconnectSyncRetryTimer = timer;
   }
 
   async function runProgressSync(options: {

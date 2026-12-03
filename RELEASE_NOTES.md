@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- fix: keep a single reconnect retry queued while sync and refresh finish
+
 - fix: route Page Up and Page Down to the active reading surface
 
 - fix: wait for Android network handoffs before sending Kavita requests
