@@ -17,8 +17,6 @@ const PRE_SIGNING_GUARD =
   "steps.confirm_current_master.outputs.is_current == 'true' && steps.release_preflight.outputs.already_released != 'true'";
 const POST_SIGNING_GUARD =
   "steps.confirm_current_master.outputs.is_current == 'true' && steps.release_preflight.outputs.already_released != 'true' && steps.release_check.outputs.should_release == 'true' && steps.confirm_current_before_signing.outputs.is_current == 'true'";
-const FAILURE_DIAGNOSTICS_GUARD =
-  "failure() && steps.confirm_current_master.outputs.is_current == 'true' && steps.release_preflight.outputs.already_released != 'true' && steps.release_check.outputs.should_release == 'true'";
 
 function yamlAstNodeToJs(node) {
   if (!node) return undefined;
@@ -91,15 +89,6 @@ function validatePostSigningStepGating(buildJob) {
     if (step.name === 'Clean up signing files') {
       if (step.if !== 'always()') {
         issues.push(`${step.name}: expected if === "always()", got "${step.if ?? '<unset>'}"`);
-      }
-      continue;
-    }
-
-    if (step.name === 'Upload Android release emulator diagnostics') {
-      if (step.if !== FAILURE_DIAGNOSTICS_GUARD) {
-        issues.push(
-          `${step.name}: expected if === "${FAILURE_DIAGNOSTICS_GUARD}", got "${step.if ?? '<unset>'}"`,
-        );
       }
       continue;
     }
@@ -215,7 +204,7 @@ describe('android-release.yml concurrency scoping and superseded revision skips'
       workflowSource,
       '.github/workflows/android-release.yml',
     );
-    expect(singleAudit.checkedCount).toBe(14);
+    expect(singleAudit.checkedCount).toBe(13);
     expect(singleAudit.violations).toEqual([]);
 
     const repoPinCheck = await checkWorkflowPins();

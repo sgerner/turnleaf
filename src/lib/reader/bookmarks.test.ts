@@ -11,6 +11,12 @@ import {
   serializeLocations,
   toggleBookmark,
 } from './bookmarks';
+import {
+  findBookmarksInRange,
+  isBookmarkInRange,
+  isValidEpubCfi,
+  togglePageBookmark,
+} from './bookmark-range';
 
 const location = { cfi: 'epubcfi(/6/2!/4/2)', href: 'chapter.xhtml', percentage: 0.25 };
 
@@ -152,5 +158,104 @@ describe('reader bookmarks and history', () => {
       'page actuelle',
     );
     expect(recorded[0]?.label).toBe('50% · page actuelle');
+  });
+
+  it('matches bookmarks anywhere inside a visible page CFI range across reflows', () => {
+    let bookmarks = toggleBookmark(
+      [],
+      { cfi: 'epubcfi(/6/2!/4/2/1:0)', href: 'chapter.xhtml', percentage: 0.1 },
+      '2026-01-01T00:00:00.000Z',
+    );
+    bookmarks = toggleBookmark(
+      bookmarks,
+      { cfi: 'epubcfi(/6/2!/4/4/1:18)', href: 'chapter.xhtml', percentage: 0.14 },
+      '2026-01-01T00:01:00.000Z',
+    );
+    bookmarks = toggleBookmark(
+      bookmarks,
+      { cfi: 'epubcfi(/6/2!/4/8/1:5)', href: 'chapter.xhtml', percentage: 0.22 },
+      '2026-01-01T00:02:00.000Z',
+    );
+    expect(bookmarks).toHaveLength(3);
+
+    const reflowedFirstPage = {
+      cfi: 'epubcfi(/6/2!/4/2/1:0)',
+      endCfi: 'epubcfi(/6/2!/4/6/1:40)',
+      href: 'chapter.xhtml',
+      percentage: 0.12,
+    };
+    const matched = findBookmarksInRange(bookmarks, reflowedFirstPage);
+    expect(matched.map((item) => item.cfi)).toEqual([
+      'epubcfi(/6/2!/4/4/1:18)',
+      'epubcfi(/6/2!/4/2/1:0)',
+    ]);
+
+    // Toggling the reflowed page removes both visible bookmarks without adding a duplicate.
+    const afterRemoval = togglePageBookmark(
+      bookmarks,
+      reflowedFirstPage,
+      '2026-01-01T00:05:00.000Z',
+    );
+    expect(afterRemoval.map((item) => item.cfi)).toEqual(['epubcfi(/6/2!/4/8/1:5)']);
+
+    // Element-level saved bookmark matches page starting at character offset 0 of that element,
+    // but does not match a later page starting mid-paragraph.
+    const elementBookmarks = toggleBookmark(
+      [],
+      { cfi: 'epubcfi(/6/2!/4/2)', href: 'chapter.xhtml', percentage: 0.1 },
+      '2026-01-01T00:00:00.000Z',
+    );
+    expect(
+      isBookmarkInRange(elementBookmarks[0]!, {
+        cfi: 'epubcfi(/6/2!/4/2/1:0)',
+        endCfi: 'epubcfi(/6/2!/4/2/1:90)',
+        href: 'chapter.xhtml',
+      }),
+    ).toBe(true);
+    expect(
+      isBookmarkInRange(elementBookmarks[0]!, {
+        cfi: 'epubcfi(/6/2!/4/2/1:91)',
+        endCfi: 'epubcfi(/6/2!/4/4/1:20)',
+        href: 'chapter.xhtml',
+      }),
+    ).toBe(false);
+  });
+
+  it('validates CFIs before comparison and falls back to exact matching for malformed or synthetic strings', () => {
+    expect(isValidEpubCfi('epubcfi(/6/2!/4/2/1:0)')).toBe(true);
+    expect(isValidEpubCfi('epubcfi(/6/4[chap01]!/4[body]/10[p5],/2/1:1,/3:4)')).toBe(true);
+    expect(isValidEpubCfi('epubcfi(/6/2)')).toBe(false);
+    expect(isValidEpubCfi('epubcfi()')).toBe(false);
+    expect(isValidEpubCfi('epubcfi(/6/2!/abc)')).toBe(false);
+    expect(isValidEpubCfi('epubcfi(/6/2!/4/2:notanumber)')).toBe(false);
+    expect(isValidEpubCfi('synthetic-page-token')).toBe(false);
+
+    const malformedBookmarks = toggleBookmark(
+      [],
+      { cfi: 'epubcfi(/6/2)', href: 'chapter.xhtml', percentage: 0.1 },
+      '2026-01-01T00:00:00.000Z',
+    );
+    expect(
+      findBookmarksInRange(malformedBookmarks, {
+        cfi: 'epubcfi(/6/2!/4/2/1:0)',
+        endCfi: 'epubcfi(/6/2!/4/6/1:20)',
+        href: 'chapter.xhtml',
+      }),
+    ).toEqual([]);
+    expect(
+      findBookmarksInRange(malformedBookmarks, {
+        cfi: 'epubcfi(/6/2)',
+        endCfi: 'not-a-valid-cfi',
+        href: 'chapter.xhtml',
+      }),
+    ).toHaveLength(1);
+    expect(
+      togglePageBookmark(malformedBookmarks, {
+        cfi: 'epubcfi(/6/2)',
+        endCfi: 'not-a-valid-cfi',
+        href: 'chapter.xhtml',
+        percentage: 0.1,
+      }),
+    ).toEqual([]);
   });
 });

@@ -236,8 +236,6 @@ jobs:
       - name: Verify manually dispatched revision with reading journey
         if: steps.confirm_current_master.outputs.is_current == 'true' && steps.release_preflight.outputs.already_released != 'true' && steps.release_check.outputs.should_release == 'true' && github.event_name == 'workflow_dispatch'
         uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
-        env:
-          ANDROID_DIAGNOSTICS_DIR: ${{ runner.temp }}/android-release-emulator-diagnostics
         with:
           api-level: 36
           target: google_apis
@@ -364,7 +362,6 @@ jobs:
         env:
           ANDROID_PACKAGE_NAME: app.turnleaf.reader
           ANDROID_APK_PATH: android/app/build/outputs/apk/release/app-release.apk
-          ANDROID_DIAGNOSTICS_DIR: ${{ runner.temp }}/android-release-emulator-diagnostics
         with:
           api-level: 36
           target: google_apis
@@ -375,19 +372,6 @@ jobs:
           emulator-boot-timeout: 900
           disable-animations: true
           script: npm run android:smoke
-
-      - name: Upload Android release emulator diagnostics
-        if: failure() && steps.confirm_current_master.outputs.is_current == 'true' && steps.release_preflight.outputs.already_released != 'true' && steps.release_check.outputs.should_release == 'true'
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: android-release-emulator-diagnostics
-          path: |
-            ${{ runner.temp }}/android-release-emulator-diagnostics/crash-logcat.txt
-            ${{ runner.temp }}/android-release-emulator-diagnostics/logcat.txt
-            ${{ runner.temp }}/android-release-emulator-diagnostics/connectivity.txt
-            ${{ runner.temp }}/android-release-emulator-diagnostics/webview-state.json
-            !${{ runner.temp }}/android-release-emulator-diagnostics/**/*.png
-          if-no-files-found: warn
 
       - name: Stage release artifacts and notes
         if: steps.confirm_current_master.outputs.is_current == 'true' && steps.release_preflight.outputs.already_released != 'true' && steps.release_check.outputs.should_release == 'true' && steps.confirm_current_before_signing.outputs.is_current == 'true'

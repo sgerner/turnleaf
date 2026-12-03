@@ -1,9 +1,8 @@
 import { execFile } from 'node:child_process';
 import { once } from 'node:events';
 import { readFileSync } from 'node:fs';
-import { mkdir, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
-import { join, resolve } from 'node:path';
+import { resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
@@ -11,19 +10,11 @@ import { crc32 } from 'node:zlib';
 import { createCdpClient } from './android-cdp.mjs';
 import { runCleanup } from './android-cleanup.mjs';
 import { resolveDeviceSerial } from './android-device.mjs';
-import {
-  REDACTED_DIAGNOSTIC_FILES,
-  canCaptureDeviceDiagnostics,
-  isTruthyEnv,
-  main as smoke,
-  redactDiagnostics,
-} from './android-smoke.mjs';
+import { main as smoke } from './android-smoke.mjs';
 
 const packageName = process.env.ANDROID_PACKAGE_NAME || 'app.turnleaf.reader.debug';
 const title = 'Turnleaf CI EPUB';
 const key = 'turnleaf-ci-only';
-const SCREENSHOT_MAX_BUFFER = 25 * 1024 * 1024;
-const execFileAsync = promisify(execFile);
 const ONE_PIXEL_PNG = Buffer.from(
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg==',
   'base64',
@@ -60,12 +51,10 @@ function readSampleWoff2Font() {
 let deviceSerial;
 const adb = async (...args) =>
   (
-    await execFileAsync('adb', [...(deviceSerial ? ['-s', deviceSerial] : []), ...args], {
+    await promisify(execFile)('adb', [...(deviceSerial ? ['-s', deviceSerial] : []), ...args], {
       timeout: 20_000,
     })
   ).stdout.trim();
-
-export { REDACTED_DIAGNOSTIC_FILES, redactDiagnostics };
 
 function makeStoredZip(entries) {
   const localParts = [];
@@ -301,8 +290,8 @@ p.lead {
   ]);
 }
 
-export async function waitFor(label, check, { timeoutMs = 30_000, pollMs = 250 } = {}) {
-  const end = Date.now() + timeoutMs;
+async function waitFor(label, check) {
+  const end = Date.now() + 30_000;
   let lastError;
   do {
     if (receivedSignal)
@@ -315,7 +304,7 @@ export async function waitFor(label, check, { timeoutMs = 30_000, pollMs = 250 }
     } catch (error) {
       lastError = error;
     }
-    await delay(pollMs);
+    await delay(250);
   } while (Date.now() < end);
   throw new Error(`Timed out waiting for ${label}.`, { cause: lastError });
 }
@@ -363,29 +352,19 @@ export async function attachNetworkMonitor(cdp, { appOrigin = 'https://localhost
   };
 }
 
-export async function connectWebView({
-  adbRunner = adb,
-  fetchImpl = fetch,
-  WebSocketImpl = WebSocket,
-  waitForImpl = waitFor,
-  openTimeoutMs = 5_000,
-  targetPackageName = packageName,
-} = {}) {
-  const pid = await waitForImpl('app process', () =>
-    adbRunner('shell', 'pidof', targetPackageName),
-  );
-  const port = await adbRunner('forward', 'tcp:0', `localabstract:webview_devtools_remote_${pid}`);
-  let socket;
+async function connectWebView() {
+  const pid = await waitFor('app process', () => adb('shell', 'pidof', packageName));
+  const port = await adb('forward', 'tcp:0', `localabstract:webview_devtools_remote_${pid}`);
   try {
-    const endpoint = await waitForImpl('debug WebView', async () => {
-      const response = await fetchImpl(`http://127.0.0.1:${port}/json/list`, {
+    const endpoint = await waitFor('debug WebView', async () => {
+      const response = await fetch(`http://127.0.0.1:${port}/json/list`, {
         signal: AbortSignal.timeout(1000),
       });
       const pages = await response.json();
       return pages.find((page) => page.type === 'page')?.webSocketDebuggerUrl;
     });
-    socket = new WebSocketImpl(endpoint);
-    await once(socket, 'open', { signal: AbortSignal.timeout(openTimeoutMs) });
+    const socket = new WebSocket(endpoint);
+    await once(socket, 'open', { signal: AbortSignal.timeout(5_000) });
     const cdp = createCdpClient(socket);
     try {
       const network = await attachNetworkMonitor(cdp);
@@ -397,7 +376,7 @@ export async function connectWebView({
         async close() {
           network.dispose();
           cdp.close();
-          await adbRunner('forward', '--remove', `tcp:${port}`);
+          await adb('forward', '--remove', `tcp:${port}`);
         },
       };
     } catch (error) {
@@ -405,12 +384,7 @@ export async function connectWebView({
       throw error;
     }
   } catch (error) {
-    try {
-      socket?.close();
-    } catch {
-      // Ignore errors closing an unopened or failed WebSocket handle.
-    }
-    await adbRunner('forward', '--remove', `tcp:${port}`);
+    await adb('forward', '--remove', `tcp:${port}`);
     throw error;
   }
 }
@@ -619,7 +593,7 @@ export async function startFixture({ crossOriginRedirects = false } = {}) {
   };
 }
 
-export const click = (selector) => `(() => {
+const click = (selector) => `(() => {
   const button = document.querySelector(${JSON.stringify(selector)});
   if (!button || button.disabled) return false;
   button.click();
@@ -923,175 +897,6 @@ function assertRedirectIsolation(fixture) {
   }
 }
 
-const webViewDiagnosticExpression = `(async () => {
-  let networkStatus = null;
-  try {
-    networkStatus = (await Capacitor?.Plugins?.Network?.getStatus?.()) ?? null;
-  } catch {
-    networkStatus = null;
-  }
-  const controls = Array.from(document.querySelectorAll('button, input[type="checkbox"]')).map(
-    (element) => ({
-      tag: element.tagName.toLowerCase(),
-      type: element.getAttribute('type') || undefined,
-      disabled: Boolean(element.disabled),
-      checked: element.tagName === 'INPUT' ? Boolean(element.checked) : undefined,
-      label:
-        element.getAttribute('aria-label') ||
-        element.textContent?.trim()?.slice(0, 120) ||
-        undefined,
-    }),
-  );
-  const notices = Array.from(document.querySelectorAll('[role="alert"], [role="status"]'))
-    .map((element) => element.textContent?.trim())
-    .filter(Boolean);
-  return {
-    href: window.location.href,
-    title: document.title,
-    readyState: document.readyState,
-    navigatorOnLine: navigator.onLine,
-    networkStatus,
-    notices,
-    controls,
-  };
-})()`;
-
-export async function setEmulatorOffline({ adbRunner = adb, web, fixture, waitForImpl = waitFor }) {
-  await adbRunner('shell', 'svc', 'data', 'disable');
-  await adbRunner('shell', 'svc', 'wifi', 'disable');
-  let previousRequestCount = -1;
-  await waitForImpl('disconnected state', async () => {
-    const status = await web.evaluate('Capacitor.Plugins.Network.getStatus()');
-    if (status?.connected !== false || status?.connectionType !== 'none') {
-      previousRequestCount = -1;
-      return false;
-    }
-    if (!fixture) return true;
-    if (fixture.inFlightRequests > 0) {
-      previousRequestCount = -1;
-      return false;
-    }
-    const currentRequestCount = fixture.requestCount;
-    const settled = currentRequestCount === previousRequestCount;
-    previousRequestCount = currentRequestCount;
-    return settled;
-  });
-}
-
-export async function reconnectEmulatorWifi({
-  adbRunner = adb,
-  web,
-  waitForImpl = waitFor,
-  expectUnvalidated = true,
-}) {
-  await adbRunner('shell', 'svc', 'wifi', 'enable');
-  await waitForImpl(expectUnvalidated ? 'unvalidated Wi-Fi state' : 'online state', async () => {
-    const status = await web.evaluate('Capacitor.Plugins.Network.getStatus()');
-    return expectUnvalidated
-      ? status?.connectionType === 'wifi' && status?.connected === false
-      : status?.connected === true;
-  });
-}
-
-export async function captureFailureDiagnostics({
-  diagnosticsDir = process.env.ANDROID_DIAGNOSTICS_DIR,
-  serial = deviceSerial,
-  web,
-  fixture,
-  error,
-  allowAttachedDevice = isTruthyEnv(process.env.ANDROID_DIAGNOSTICS_ALLOW_ATTACHED_DEVICE),
-  includeScreenshot = isTruthyEnv(process.env.ANDROID_DIAGNOSTICS_INCLUDE_SCREENSHOT),
-  execFileImpl = execFileAsync,
-  logger = console,
-} = {}) {
-  const allowDeviceCapture = canCaptureDeviceDiagnostics(serial, { allowAttachedDevice });
-  if (serial && !allowDeviceCapture) return;
-
-  const serialArgs = allowDeviceCapture ? ['-s', serial] : [];
-  const runAdbText = async (...args) =>
-    allowDeviceCapture
-      ? redactDiagnostics(
-          (
-            await execFileImpl('adb', [...serialArgs, ...args], {
-              timeout: 20_000,
-              maxBuffer: 10 * 1024 * 1024,
-            }).catch(() => ({ stdout: '' }))
-          ).stdout.trim(),
-        )
-      : '';
-
-  const crashes = await runAdbText('logcat', '-d', '-b', 'crash', '-t', '80');
-  if (crashes) logger.error(crashes);
-
-  if (!diagnosticsDir) return;
-  const targetDir = resolve(diagnosticsDir);
-  await mkdir(targetDir, { recursive: true });
-
-  let webViewSnapshot = { connected: false };
-  if (web && allowDeviceCapture) {
-    try {
-      const state = await web.evaluate(webViewDiagnosticExpression);
-      webViewSnapshot = { connected: true, state };
-    } catch (evaluationError) {
-      webViewSnapshot = {
-        connected: false,
-        evaluationError: redactDiagnostics(evaluationError?.message ?? evaluationError),
-      };
-    }
-  }
-
-  const [fullLogcat, connectivity] = await Promise.all([
-    runAdbText('logcat', '-d', '-t', '500'),
-    runAdbText('shell', 'dumpsys', 'connectivity'),
-  ]);
-
-  const summaryPayload = {
-    serial: serial ?? null,
-    packageName,
-    error: redactDiagnostics(error?.stack || error?.message || error),
-    cause: error?.cause
-      ? redactDiagnostics(error.cause?.stack || error.cause?.message || error.cause)
-      : null,
-    fixture: fixture
-      ? {
-          uploadsCount: fixture.uploads.length,
-          downloads: fixture.downloads,
-          covers: fixture.covers,
-          coverRedirects: fixture.coverRedirects,
-          downloadRedirects: fixture.downloadRedirects,
-          offlineRequests: fixture.offlineRequests,
-          hostileRequests: fixture.hostileRequests,
-          notFoundPaths: fixture.notFoundPaths,
-          foreignRequests: fixture.foreignRequests,
-          foreignAuthHeaders: fixture.foreignAuthHeaders,
-        }
-      : null,
-    webView: webViewSnapshot,
-  };
-
-  await Promise.all([
-    writeFile(join(targetDir, 'crash-logcat.txt'), `${crashes}\n`, 'utf8'),
-    writeFile(join(targetDir, 'logcat.txt'), `${fullLogcat}\n`, 'utf8'),
-    writeFile(join(targetDir, 'connectivity.txt'), `${connectivity}\n`, 'utf8'),
-    writeFile(
-      join(targetDir, 'webview-state.json'),
-      `${redactDiagnostics(JSON.stringify(summaryPayload, null, 2))}\n`,
-      'utf8',
-    ),
-  ]);
-
-  if (allowDeviceCapture && includeScreenshot) {
-    const screenshot = await execFileImpl('adb', [...serialArgs, 'exec-out', 'screencap', '-p'], {
-      encoding: 'buffer',
-      timeout: 20_000,
-      maxBuffer: SCREENSHOT_MAX_BUFFER,
-    }).catch(() => null);
-    if (screenshot?.stdout?.length) {
-      await writeFile(join(targetDir, 'screencap.png'), Buffer.from(screenshot.stdout));
-    }
-  }
-}
-
 async function run() {
   const onSignal = (signal) => {
     receivedSignal = signal;
@@ -1126,7 +931,6 @@ async function run() {
       apkPath: process.env.ANDROID_APK_PATH,
       resetData: true,
       serial: deviceSerial,
-      captureDiagnostics: false,
     });
     throwIfInterrupted();
     web = await connectWebView();
@@ -1146,7 +950,7 @@ async function run() {
       fill('#kavita-auth-key', ${JSON.stringify(key)});
     })()`);
     await waitFor('HTTP consent control', () => web.evaluate(click('input[type=checkbox]')));
-    await waitFor('onboarding submit control', () => web.evaluate(click('button[type=submit]')));
+    await waitFor('submit onboarding', () => web.evaluate(click('button[type=submit]')));
 
     await waitFor('catalog book card', () =>
       web.evaluate("Boolean(document.querySelector('[data-book-open]'))"),
@@ -1178,7 +982,24 @@ async function run() {
     assertNoHostileRequests(fixture, 'opening Chapter 1');
 
     disabledNetwork = true;
-    await setEmulatorOffline({ adbRunner: adb, web, fixture, waitForImpl: waitFor });
+    await adb('shell', 'svc', 'data', 'disable');
+    await adb('shell', 'svc', 'wifi', 'disable');
+    let previousRequestCount = -1;
+    await waitFor('disconnected state', async () => {
+      const status = await web.evaluate('Capacitor.Plugins.Network.getStatus()');
+      if (
+        status?.connected !== false ||
+        status?.connectionType !== 'none' ||
+        fixture.inFlightRequests > 0
+      ) {
+        previousRequestCount = -1;
+        return false;
+      }
+      const currentRequestCount = fixture.requestCount;
+      const settled = currentRequestCount === previousRequestCount;
+      previousRequestCount = currentRequestCount;
+      return settled;
+    });
     fixture.setOffline(true);
     const uploadCount = fixture.uploads.length;
     // The outer reader margins change how many pages a chapter needs on each device.
@@ -1303,7 +1124,11 @@ async function run() {
     }
 
     fixture.setOffline(false);
-    await reconnectEmulatorWifi({ adbRunner: adb, web, waitForImpl: waitFor });
+    await adb('shell', 'svc', 'wifi', 'enable');
+    await waitFor('unvalidated Wi-Fi state', async () => {
+      const status = await web.evaluate('Capacitor.Plugins.Network.getStatus()');
+      return status?.connectionType === 'wifi' && status?.connected === false;
+    });
     const expectedPassagePath = `/DocFragment[${restoredPosition.chapter}]/body/p[${restoredPosition.paragraphIndex}]`;
     await waitForStablePassageUpload(fixture.uploads, uploadCount, expectedPassagePath);
     const syncNetworkStatus = await web.evaluate('Capacitor.Plugins.Network.getStatus()');
@@ -1334,12 +1159,10 @@ async function run() {
     journeyPassed = true;
   } catch (error) {
     journeyError = error;
-    await captureFailureDiagnostics({
-      serial: deviceSerial,
-      web,
-      fixture,
-      error,
-    }).catch(() => {});
+    if (deviceSerial) {
+      const crashes = await adb('logcat', '-d', '-b', 'crash', '-t', '80').catch(() => '');
+      if (crashes) console.error(crashes);
+    }
   } finally {
     const cleanup = [];
     if (previousCaptivePortalSettings) {
@@ -1382,7 +1205,7 @@ async function run() {
   }
 
   if (journeyError) {
-    if (cleanupError) console.error(redactDiagnostics(cleanupError.message));
+    if (cleanupError) console.error(cleanupError.message);
     throw journeyError;
   }
   if (cleanupError) throw cleanupError;
@@ -1391,7 +1214,7 @@ async function run() {
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   await run().catch((error) => {
-    console.error(redactDiagnostics(error?.stack || error?.message || error));
+    console.error(error);
     process.exitCode ??= 1;
   });
 }

@@ -2,6 +2,28 @@
 
 ## Unreleased
 
+- fix: preserve keyboard focus when switching views or clearing library filters
+
+- fix: keep Kavita EPUB catalogs scoped to book and light novel libraries
+
+- feat: retain Kavita volume order and show book synopses and continuation
+
+- feat: adjust EPUB letter spacing and word spacing
+
+- perf: preload the Reader while preparing a book to open
+
+- perf: cache EPUB pagination geometry and preserve rapid page turns
+
+- fix: retain durable queued progress receipts and retry stalled syncs
+
+- fix: bound EPUB transfer attempts and keep offline download retries visible
+
+- feat: map and download EPUB files individually in multi-file Kavita chapters
+
+- feat: show a bookmark toggle for the visible EPUB page
+
+- perf: batch confirmed EPUB cleanup and reconcile the affected Library rows
+
 - feat: cancel EPUB downloads and retry failed downloads from the Library
 
 - feat: enable automatic EPUB spreads and keep a comfortable text width
@@ -39,8 +61,6 @@
 - feat: share the language selector and follow system language changes
 - feat: translate startup and connection errors and reflow localized controls
 - fix: restore focus when opening and returning from EPUB links
-- fix(ci): exclude raw screenshots from diagnostic uploads and gate attached-device capture
-- fix: queue sync retries and upload Android failure snapshots
 - fix: report failed EPUB startup and reopen verified downloads on retry
 - perf: store library catalog books in raw state and update progress immutably
 - fix(reader): bound visible passage discovery to active viewport
