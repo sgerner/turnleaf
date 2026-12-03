@@ -19,6 +19,8 @@ export interface Appearance {
   fontSize: number;
   lineHeight: number;
   paragraphSpacing: number;
+  letterSpacing: number;
+  wordSpacing: number;
   margin: number;
   bottomMargin: number;
   alignment: 'start' | 'justify';
@@ -38,6 +40,8 @@ export const defaultAppearance: Appearance = {
   fontSize: 18,
   lineHeight: 1.55,
   paragraphSpacing: 0.6,
+  letterSpacing: 0,
+  wordSpacing: 0,
   margin: 24,
   bottomMargin: 0,
   alignment: 'start',
@@ -91,6 +95,8 @@ export function parseAppearance(value: string): Appearance {
       1.5,
       defaultAppearance.paragraphSpacing,
     ),
+    letterSpacing: clampNumber(parsed.letterSpacing, 0, 0.2, defaultAppearance.letterSpacing),
+    wordSpacing: clampNumber(parsed.wordSpacing, 0, 0.25, defaultAppearance.wordSpacing),
     margin: clampPageMargin(parsed.margin),
     bottomMargin: clampNumber(parsed.bottomMargin, 0, 64, defaultAppearance.bottomMargin),
     alignment,

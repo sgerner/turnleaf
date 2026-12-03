@@ -3,7 +3,13 @@ import { defaultAppearance, parseAppearance, serializeAppearance } from './appea
 
 describe('appearance serialization', () => {
   it('round trips supported preferences', () => {
-    const dark = { ...defaultAppearance, mode: 'dark' as const, fontSize: 22 };
+    const dark = {
+      ...defaultAppearance,
+      mode: 'dark' as const,
+      fontSize: 22,
+      letterSpacing: 0.08,
+      wordSpacing: 0.12,
+    };
     expect(parseAppearance(serializeAppearance(dark))).toEqual(dark);
   });
 
@@ -25,48 +31,65 @@ describe('appearance serialization', () => {
   it('bounds unsafe numeric values', () => {
     expect(
       parseAppearance(
-        '{"fontSize":200,"lineHeight":0,"paragraphSpacing":9,"margin":120,"bottomMargin":200}',
+        '{"fontSize":200,"lineHeight":0,"paragraphSpacing":9,"letterSpacing":1,"wordSpacing":1,"margin":120,"bottomMargin":200}',
       ),
     ).toMatchObject({
       fontSize: 34,
       lineHeight: 1.2,
       paragraphSpacing: 1.5,
+      letterSpacing: 0.2,
+      wordSpacing: 0.25,
       margin: 56,
       bottomMargin: 64,
     });
     expect(
       parseAppearance(
-        '{"fontSize":4,"lineHeight":5,"paragraphSpacing":-1,"margin":0,"bottomMargin":-8}',
+        '{"fontSize":4,"lineHeight":5,"paragraphSpacing":-1,"letterSpacing":-1,"wordSpacing":-1,"margin":0,"bottomMargin":-8}',
       ),
     ).toMatchObject({
       fontSize: 14,
       lineHeight: 2,
       paragraphSpacing: 0,
+      letterSpacing: 0,
+      wordSpacing: 0,
       margin: 8,
       bottomMargin: 0,
+    });
+  });
+
+  it('defaults letter and word spacing for older saved appearances', () => {
+    expect(parseAppearance('{}').letterSpacing).toBe(defaultAppearance.letterSpacing);
+    expect(parseAppearance('{}').wordSpacing).toBe(defaultAppearance.wordSpacing);
+    expect(parseAppearance('{"letterSpacing":0.12,"wordSpacing":0.16}')).toMatchObject({
+      letterSpacing: 0.12,
+      wordSpacing: 0.16,
     });
   });
 
   it('falls back to defaults for non-numeric, null, NaN, and non-finite inputs', () => {
     expect(
       parseAppearance(
-        '{"fontSize":"wide","lineHeight":"","paragraphSpacing":null,"margin":[],"bottomMargin":{}}',
+        '{"fontSize":"wide","lineHeight":"","paragraphSpacing":null,"letterSpacing":[],"wordSpacing":{},"margin":[],"bottomMargin":{}}',
       ),
     ).toMatchObject({
       fontSize: defaultAppearance.fontSize,
       lineHeight: defaultAppearance.lineHeight,
       paragraphSpacing: defaultAppearance.paragraphSpacing,
+      letterSpacing: defaultAppearance.letterSpacing,
+      wordSpacing: defaultAppearance.wordSpacing,
       margin: defaultAppearance.margin,
       bottomMargin: defaultAppearance.bottomMargin,
     });
     expect(
       parseAppearance(
-        '{"fontSize":1e400,"lineHeight":-1e400,"paragraphSpacing":true,"margin":"nan","bottomMargin":false}',
+        '{"fontSize":1e400,"lineHeight":-1e400,"paragraphSpacing":true,"letterSpacing":"nan","wordSpacing":false,"margin":"nan","bottomMargin":false}',
       ),
     ).toMatchObject({
       fontSize: defaultAppearance.fontSize,
       lineHeight: defaultAppearance.lineHeight,
       paragraphSpacing: defaultAppearance.paragraphSpacing,
+      letterSpacing: defaultAppearance.letterSpacing,
+      wordSpacing: defaultAppearance.wordSpacing,
       margin: defaultAppearance.margin,
       bottomMargin: defaultAppearance.bottomMargin,
     });

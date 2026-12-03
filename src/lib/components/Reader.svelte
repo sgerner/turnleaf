@@ -85,6 +85,7 @@
     activeElement,
     focusFirstElement,
     focusModal,
+    focusViewEntry,
     isFocusableElement,
     restoreFocus,
     restoreModalFocus,
@@ -1452,6 +1453,12 @@
     new Intl.NumberFormat(getResolvedLocale(), {
       minimumFractionDigits: 1,
       maximumFractionDigits: 1,
+    }),
+  );
+  const spacingFormatter = $derived(
+    new Intl.NumberFormat(getResolvedLocale(), {
+      minimumFractionDigits: 2,
+      maximumFractionDigits: 2,
     }),
   );
   const editingBookmarkIndex = $derived(
@@ -3276,6 +3283,7 @@
     const inclusive = !stayedOnMatchPage && direction === 'next';
     const candidateReturn = captureSearchReturnTarget();
     const opener = activeElement();
+    const restoreMatchFocus = Boolean(opener && searchMatchBar?.contains(opener));
 
     try {
       const outcome = await performSessionStepSearch(query, {
@@ -3323,6 +3331,21 @@
       if (searchController === controller) {
         searchStepping = false;
         searchController = null;
+        if (restoreMatchFocus) {
+          void tick().then(() => {
+            const currentFocus = activeElement();
+            if (
+              !destroyed &&
+              searchMatchBarVisible &&
+              !hasOpenReaderPanel() &&
+              (!currentFocus ||
+                currentFocus === document.body ||
+                searchMatchBar?.contains(currentFocus))
+            ) {
+              restoreFocus(opener, searchMatchBar);
+            }
+          });
+        }
       }
     }
   }
@@ -3381,7 +3404,7 @@
   }
 
   function closeSearchMatchBar(): void {
-    const restoreFocus = Boolean(
+    const shouldRestoreFocus = Boolean(
       searchMatchBar && document.activeElement && searchMatchBar.contains(document.activeElement),
     );
     blurIfFocusedInside(searchMatchBar);
@@ -3396,8 +3419,18 @@
     searchReturnTarget = null;
     searchStatusAnnouncement = '';
     applySearchHighlight(null);
-    if (restoreFocus) {
-      void tick().then(() => topRevealButton?.focus());
+    if (shouldRestoreFocus) {
+      void tick().then(() => {
+        const currentFocus = activeElement();
+        if (destroyed || hasOpenReaderPanel() || (currentFocus && currentFocus !== document.body)) {
+          return;
+        }
+        if (controlsVisible && readerToolbar) {
+          focusFirstElement(readerToolbar);
+        } else {
+          (topRevealButton ?? readerShell)?.focus({ preventScroll: true });
+        }
+      });
     }
   }
 
@@ -3425,14 +3458,7 @@
         await reader.display(target.href, 'search');
         if (!isCurrentNavigationAttempt(reader, attempt)) return;
       }
-      searchReturnTarget = null;
-      blurIfFocusedInside(searchMatchBar);
-      searchMatchBarVisible = false;
-      activeSearchMatch = null;
-      activeSearchStep = null;
-      activeSearchLocationCfi = null;
-      searchStatusAnnouncement = '';
-      applySearchHighlight(null);
+      closeSearchMatchBar();
       showControls();
     } catch {
       if (!isCurrentNavigationAttempt(reader, attempt)) return;
@@ -4305,6 +4331,9 @@
 <main
   bind:this={readerShell}
   class="reader-shell"
+  tabindex="-1"
+  data-view-focus
+  use:focusViewEntry
   data-reader-shell-tap="managed"
   data-mode={appearance.mode}
   style:color-scheme={appearance.mode}
@@ -4792,6 +4821,54 @@
                 updateAppearance({ paragraphSpacing: Number(event.currentTarget.value) }, true)}
               onchange={(event) =>
                 commitSliderAppearance({ paragraphSpacing: Number(event.currentTarget.value) })}
+            />
+          </label>
+          <label class="label mt-4">
+            <span class="label-text">
+              {t('reader.appearance.letterSpacing')}:
+              <span aria-hidden="true">
+                {spacingFormatter.format(appearance.letterSpacing)}
+              </span>
+            </span>
+            <input
+              class="range"
+              type="range"
+              aria-label={t('reader.appearance.letterSpacing')}
+              aria-valuetext={t('reader.appearance.em', {
+                value: spacingFormatter.format(appearance.letterSpacing),
+              })}
+              min="0"
+              max="0.2"
+              step="0.01"
+              value={appearance.letterSpacing}
+              oninput={(event) =>
+                updateAppearance({ letterSpacing: Number(event.currentTarget.value) }, true)}
+              onchange={(event) =>
+                commitSliderAppearance({ letterSpacing: Number(event.currentTarget.value) })}
+            />
+          </label>
+          <label class="label mt-4">
+            <span class="label-text">
+              {t('reader.appearance.wordSpacing')}:
+              <span aria-hidden="true">
+                {spacingFormatter.format(appearance.wordSpacing)}
+              </span>
+            </span>
+            <input
+              class="range"
+              type="range"
+              aria-label={t('reader.appearance.wordSpacing')}
+              aria-valuetext={t('reader.appearance.em', {
+                value: spacingFormatter.format(appearance.wordSpacing),
+              })}
+              min="0"
+              max="0.25"
+              step="0.01"
+              value={appearance.wordSpacing}
+              oninput={(event) =>
+                updateAppearance({ wordSpacing: Number(event.currentTarget.value) }, true)}
+              onchange={(event) =>
+                commitSliderAppearance({ wordSpacing: Number(event.currentTarget.value) })}
             />
           </label>
           <label class="label mt-4">
@@ -5848,6 +5925,7 @@
   {#if activeIllustration}
     <ReaderImageViewer
       illustration={activeIllustration}
+      inert={Boolean(error || pendingSyncLocation || readerConfirm)}
       onClose={closeImageViewer}
       bind:dialogElement={imageViewerDialog}
     />
