@@ -1108,9 +1108,10 @@ it('checks PRAGMA table_info before ALTER TABLE ADD COLUMN and skips already-exi
 
   expect(mocks.db.query).toHaveBeenCalledWith("PRAGMA table_info('books');");
   expect(mocks.db.execute).toHaveBeenCalledTimes(9);
-  const [v8Call, v9Call] = mocks.db.execute.mock.calls;
+  const [v8Call, v9Call, v10Call] = mocks.db.execute.mock.calls;
   const [v8Statement = '', v8Tx] = v8Call ?? [];
   const [v9Statement = '', v9Tx] = v9Call ?? [];
+  const [v10Statement = '', v10Tx] = v10Call ?? [];
 
   expect(v8Tx).toBe(true);
   expect(v8Statement).not.toContain('remote_file_size');
@@ -1134,6 +1135,12 @@ it('checks PRAGMA table_info before ALTER TABLE ADD COLUMN and skips already-exi
     'CREATE INDEX IF NOT EXISTS books_server_file_idx ON books(server_id, file_id);',
   );
   expect(v9Statement.trim().split('\n').at(-1)).toBe('PRAGMA user_version = 9;');
+
+  expect(v10Tx).toBe(true);
+  expect(v10Statement).toContain('ALTER TABLE books ADD COLUMN sort_order REAL;');
+  expect(v10Statement).toContain('ALTER TABLE books ADD COLUMN min_number REAL;');
+  expect(v10Statement).toContain('ALTER TABLE books ADD COLUMN volume_number REAL;');
+  expect(v10Statement.trim().split('\n').at(-1)).toBe('PRAGMA user_version = 10;');
 });
 
 it('gates concurrent openDatabase, reads, and writes until resetLocalDatabase finishes deleting', async () => {
@@ -2434,6 +2441,11 @@ it('checks PRAGMA table_info before ALTER TABLE ADD COLUMN and skips pre-existin
   expect(mocks.db.execute).toHaveBeenNthCalledWith(
     3,
     `${migrations[8]!.statements.trim()}\nPRAGMA user_version = 9;`,
+    true,
+  );
+  expect(mocks.db.execute).toHaveBeenNthCalledWith(
+    4,
+    expect.stringContaining('ALTER TABLE books ADD COLUMN sort_order REAL;'),
     true,
   );
   expect(mocks.db.execute).toHaveBeenNthCalledWith(
