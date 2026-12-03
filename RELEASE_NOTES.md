@@ -6,6 +6,58 @@
 - fix(sync): require readable book and fence chapter-zero bootstrap
 - Harden Kavita progress sync across clear/reset and cross-device edge cases
 - Align EPUB reading progress sync with Kavita's zero-based ProgressDto contract and guard queued progress across storage resets
+- fix: preserve keyboard focus when switching views or clearing library filters
+
+- fix: keep Kavita EPUB catalogs scoped to book and light novel libraries
+
+- feat: retain Kavita volume order and show book synopses and continuation
+
+- feat: adjust EPUB letter spacing and word spacing
+
+- perf: preload the Reader while preparing a book to open
+
+- perf: cache EPUB pagination geometry and preserve rapid page turns
+
+- fix: retain durable queued progress receipts and retry stalled syncs
+
+- fix: bound EPUB transfer attempts and keep offline download retries visible
+
+- feat: map and download EPUB files individually in multi-file Kavita chapters
+
+- feat: show a bookmark toggle for the visible EPUB page
+
+- perf: batch confirmed EPUB cleanup and reconcile the affected Library rows
+
+- feat: cancel EPUB downloads and retry failed downloads from the Library
+
+- feat: enable automatic EPUB spreads and keep a comfortable text width
+
+- perf: virtualize long Reader notes and bookmarks panels
+
+- fix: release detached EPUB contents and preserve selection during clipboard writes
+
+- perf: index chapter links and refresh them after late layout changes
+
+- fix: keep a single reconnect retry queued while sync and refresh finish
+
+- fix: route Page Up and Page Down to the active reading surface
+
+- fix: wait for Android network handoffs before sending Kavita requests
+
+- fix: stack reader controls and unify Back and Escape dismissal
+
+- fix: remove saved reader preferences with deleted servers
+
+- fix: validate cover image formats and truncate overwritten note exports
+
+- fix(sync): keep saved progress until a remote XPath target is restored
+
+- feat: add searchable, bounded author and series filters
+
+- fix: stream Android transfers into private storage and export notes through the system picker
+
+- fix: settle canceled Kavita reads during native requests and transport checks
+
 - feat: follow Android per-app languages and preserve scripts in library search
 - fix: verify SQLite locks and handle closure during cold reset
 - feat: continue EPUB search results in bounded batches

@@ -3,12 +3,40 @@
 import { beforeEach, expect, it, vi } from 'vitest';
 import { CapacitorHttp } from '@capacitor/core';
 import { Network } from '@capacitor/network';
-import { KavitaClient } from './client';
+import { KavitaClient, settleOnAbort } from './client';
+import { mapSeriesToBooks } from './mapper';
 import { redirectTarget } from './redirects';
 import { readHealthVersion } from './validation';
-import { clearDiagnostics, exportDiagnostics } from '../diagnostics/log';
+import {
+  getBooks,
+  getPendingSync,
+  reconcileBooks,
+  saveLocalProgress,
+  saveServer,
+} from '../database/database';
+import { clearDiagnostics, exportDiagnostics, getDiagnosticCount } from '../diagnostics/log';
+import {
+  NATIVE_NETWORK_SETTLE_DELAY_MS,
+  getSettledNativeTransportGeneration,
+  isNativeNetworkConnected,
+  normalizeNativeNetworkStatus,
+  probeNativeNetworkStatus,
+  requestNativeNetworkSettle,
+  resetNativeNetworkTracker,
+  subscribeNativeNetworkTransitions,
+  type NativeNetworkSnapshot,
+} from '../native/network';
 
 const capacitorRuntime = vi.hoisted(() => ({ native: false, connected: true }));
+const networkListeners = vi.hoisted(
+  () =>
+    new Set<
+      (status: {
+        connected: boolean;
+        connectionType: 'wifi' | 'cellular' | 'none' | 'unknown';
+      }) => void
+    >(),
+);
 
 vi.mock('@capacitor/core', () => ({
   Capacitor: {
@@ -27,11 +55,29 @@ vi.mock('@capacitor/network', () => ({
       connected: capacitorRuntime.connected,
       connectionType: capacitorRuntime.connected ? 'wifi' : 'none',
     })),
+    addListener: vi.fn(
+      async (
+        event: string,
+        listener: (status: {
+          connected: boolean;
+          connectionType: 'wifi' | 'cellular' | 'none' | 'unknown';
+        }) => void,
+      ) => {
+        if (event === 'networkStatusChange') networkListeners.add(listener);
+        return {
+          remove: async () => {
+            networkListeners.delete(listener);
+          },
+        };
+      },
+    ),
   },
 }));
 
 beforeEach(() => {
   clearDiagnostics();
+  resetNativeNetworkTracker();
+  networkListeners.clear();
   Object.defineProperty(navigator, 'onLine', { configurable: true, value: true });
   capacitorRuntime.native = false;
   capacitorRuntime.connected = true;
@@ -42,13 +88,34 @@ beforeEach(() => {
     connected: capacitorRuntime.connected,
     connectionType: capacitorRuntime.connected ? 'wifi' : 'none',
   }));
-  const fetchMock = vi.fn(async () => ({
-    ok: true,
-    status: 200,
-    headers: { get: () => null },
-    json: async () => [],
-    blob: async () => new Blob(),
-  }));
+  vi.mocked(Network.addListener).mockReset();
+  vi.mocked(Network.addListener).mockImplementation(
+    async (
+      event: string,
+      listener: (status: {
+        connected: boolean;
+        connectionType: 'wifi' | 'cellular' | 'none' | 'unknown';
+      }) => void,
+    ) => {
+      if (event === 'networkStatusChange') networkListeners.add(listener);
+      return {
+        remove: async () => {
+          networkListeners.delete(listener);
+        },
+      };
+    },
+  );
+  const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+    const url = String(input);
+    return {
+      ok: true,
+      status: 200,
+      headers: { get: () => null },
+      json: async () =>
+        url.includes('/api/Library/libraries') ? [{ id: 1, name: 'Books', type: 2 }] : [],
+      blob: async () => new Blob(),
+    };
+  });
   vi.stubGlobal('fetch', fetchMock as unknown as typeof fetch);
 });
 
@@ -212,19 +279,34 @@ it('does not duplicate cover loading on native platforms where covers stream via
   expect(fetch).not.toHaveBeenCalled();
 });
 
-it('requests the Kavita series list with POST and an EPUB format filter', async () => {
+it('resolves Book and Light Novel libraries first and posts And filter statements for Libraries, Formats, and CollapseSeriesRelationships', async () => {
   const client = new KavitaClient('https://books.example.com', 'abc123');
 
   await client.getBookSeries();
 
-  expect(fetch).toHaveBeenCalledTimes(1);
-  expect(fetch).toHaveBeenCalledWith(
+  expect(fetch).toHaveBeenCalledTimes(2);
+  expect(fetch).toHaveBeenNthCalledWith(
+    1,
+    'https://books.example.com/api/Library/libraries',
+    expect.objectContaining({
+      redirect: 'manual',
+      headers: expect.objectContaining({
+        'x-api-key': 'abc123',
+      }),
+    }),
+  );
+  expect(fetch).toHaveBeenNthCalledWith(
+    2,
     'https://books.example.com/api/Series/v2?PageNumber=1&PageSize=500',
     expect.objectContaining({
       method: 'POST',
       body: JSON.stringify({
-        statements: [{ field: 21, comparison: 5, value: '3' }],
-        combination: 0,
+        statements: [
+          { field: 19, comparison: 5, value: '1' },
+          { field: 21, comparison: 5, value: '3' },
+          { field: 34, comparison: 0, value: 'false' },
+        ],
+        combination: 1,
         sortOptions: { sortField: 1, isAscending: true },
         limitTo: 0,
       }),
@@ -287,6 +369,13 @@ it('follows same-origin POST redirects only when they preserve the method', asyn
   const fetchMock = vi
     .fn()
     .mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      type: 'basic',
+      headers: { get: () => null },
+      json: async () => [{ id: 1, name: 'Books', type: 2 }],
+    })
+    .mockResolvedValueOnce({
       ok: false,
       status: 307,
       type: 'basic',
@@ -306,8 +395,8 @@ it('follows same-origin POST redirects only when they preserve the method', asyn
 
   await new KavitaClient('https://books.example.com', 'abc123').getBookSeries();
 
-  expect(fetchMock).toHaveBeenCalledTimes(2);
-  expect(fetchMock.mock.calls[1]?.[1]).toMatchObject({
+  expect(fetchMock).toHaveBeenCalledTimes(3);
+  expect(fetchMock.mock.calls[2]?.[1]).toMatchObject({
     method: 'POST',
     redirect: 'manual',
     headers: { 'x-api-key': 'abc123' },
@@ -349,19 +438,27 @@ it('rejects HTTPS-to-HTTP downgrade redirects before sending the auth key over H
 });
 
 it('rejects POST redirects that would change the request method', async () => {
-  vi.mocked(fetch).mockResolvedValueOnce({
-    ok: false,
-    status: 302,
-    type: 'basic',
-    headers: {
-      get: (name: string) => (name.toLowerCase() === 'location' ? '/api/Series/v2/' : null),
-    },
-  } as unknown as Response);
+  vi.mocked(fetch)
+    .mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      type: 'basic',
+      headers: { get: () => null },
+      json: async () => [{ id: 1, name: 'Books', type: 2 }],
+    } as unknown as Response)
+    .mockResolvedValueOnce({
+      ok: false,
+      status: 302,
+      type: 'basic',
+      headers: {
+        get: (name: string) => (name.toLowerCase() === 'location' ? '/api/Series/v2/' : null),
+      },
+    } as unknown as Response);
 
   await expect(
     new KavitaClient('https://books.example.com', 'abc123').getBookSeries(),
   ).rejects.toThrow('redirected a POST request');
-  expect(fetch).toHaveBeenCalledTimes(1);
+  expect(fetch).toHaveBeenCalledTimes(2);
 });
 
 it('explains browser redirects whose destination cannot be inspected safely', async () => {
@@ -382,6 +479,12 @@ it('follows native same-origin redirects with redirects disabled on each request
   capacitorRuntime.native = true;
   vi.mocked(CapacitorHttp.request)
     .mockResolvedValueOnce({
+      status: 200,
+      headers: {},
+      data: JSON.stringify([{ id: 1, name: 'Books', type: 2 }]),
+      url: '',
+    })
+    .mockResolvedValueOnce({
       status: 307,
       headers: { Location: '/api/Series/v2/?PageNumber=1&PageSize=500' },
       data: '',
@@ -396,20 +499,24 @@ it('follows native same-origin redirects with redirects disabled on each request
 
   await new KavitaClient('https://books.example.com/kavita', 'abc123').getBookSeries();
 
-  expect(CapacitorHttp.request).toHaveBeenCalledTimes(2);
-  expect(vi.mocked(CapacitorHttp.request).mock.calls[0]?.[0]).toMatchObject({
+  expect(CapacitorHttp.request).toHaveBeenCalledTimes(3);
+  expect(vi.mocked(CapacitorHttp.request).mock.calls[1]?.[0]).toMatchObject({
     url: 'https://books.example.com/kavita/api/Series/v2?PageNumber=1&PageSize=500',
     method: 'POST',
     data: {
-      statements: [{ field: 21, comparison: 5, value: '3' }],
-      combination: 0,
+      statements: [
+        { field: 19, comparison: 5, value: '1' },
+        { field: 21, comparison: 5, value: '3' },
+        { field: 34, comparison: 0, value: 'false' },
+      ],
+      combination: 1,
       sortOptions: { sortField: 1, isAscending: true },
       limitTo: 0,
     },
     disableRedirects: true,
     headers: { 'x-api-key': 'abc123' },
   });
-  expect(vi.mocked(CapacitorHttp.request).mock.calls[1]?.[0]).toMatchObject({
+  expect(vi.mocked(CapacitorHttp.request).mock.calls[2]?.[0]).toMatchObject({
     url: 'https://books.example.com/api/Series/v2/?PageNumber=1&PageSize=500',
     disableRedirects: true,
   });
@@ -470,6 +577,9 @@ it('preserves a Kavita base path in URLs used for covers and downloads', () => {
   expect(client.coverUrl(4)).toBe(
     'https://books.example.com/kavita/api/Image/series-cover?seriesId=4',
   );
+  expect(client.chapterCoverUrl(4)).toBe(
+    'https://books.example.com/kavita/api/Image/chapter-cover?chapterId=4',
+  );
   expect(client.downloadUrl(42)).toBe(
     'https://books.example.com/kavita/api/Download/chapter?chapterId=42',
   );
@@ -493,6 +603,12 @@ it('loads every series page for large libraries', async () => {
       ok: true,
       status: 200,
       headers: { get: () => null },
+      json: async () => [{ id: 1, name: 'Books', type: 2 }],
+    })
+    .mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      headers: { get: () => null },
       json: async () => page,
     })
     .mockResolvedValueOnce({
@@ -507,19 +623,26 @@ it('loads every series page for large libraries', async () => {
 
   expect(series).toHaveLength(501);
   expect(fetchMock).toHaveBeenNthCalledWith(
-    2,
+    3,
     'https://books.example.com/api/Series/v2?PageNumber=2&PageSize=500',
     expect.objectContaining({ method: 'POST' }),
   );
 });
 
 it('rejects malformed series payloads at the response boundary', async () => {
-  vi.mocked(fetch).mockResolvedValueOnce({
-    ok: true,
-    status: 200,
-    headers: { get: () => null },
-    json: async () => ({ unexpected: true }),
-  } as unknown as Response);
+  vi.mocked(fetch)
+    .mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      headers: { get: () => null },
+      json: async () => [{ id: 1, name: 'Books', type: 2 }],
+    } as unknown as Response)
+    .mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      headers: { get: () => null },
+      json: async () => ({ unexpected: true }),
+    } as unknown as Response);
 
   await expect(
     new KavitaClient('https://books.example.com', 'abc123').getBookSeries(),
@@ -542,12 +665,19 @@ it('accepts nullable optional series metadata without relaxing required series d
       coverImage: null,
     },
   ];
-  vi.mocked(fetch).mockResolvedValueOnce({
-    ok: true,
-    status: 200,
-    headers: { get: () => null },
-    json: async () => payload,
-  } as unknown as Response);
+  vi.mocked(fetch)
+    .mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      headers: { get: () => null },
+      json: async () => [{ id: 1, name: 'Books', type: 2 }],
+    } as unknown as Response)
+    .mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      headers: { get: () => null },
+      json: async () => payload,
+    } as unknown as Response);
 
   await expect(
     new KavitaClient('https://books.example.com', 'abc123').getBookSeries(),
@@ -555,22 +685,29 @@ it('accepts nullable optional series metadata without relaxing required series d
 });
 
 it('keeps missing series progress unknown instead of rejecting the library or inventing zero', async () => {
-  vi.mocked(fetch).mockResolvedValueOnce({
-    ok: true,
-    status: 200,
-    headers: { get: () => null },
-    json: async () => [
-      {
-        id: 1,
-        name: null,
-        libraryId: 1,
-        format: 3,
-        pages: 12,
-        created: '2026-09-01',
-        latestReadDate: '0001-01-01T00:00:00',
-      },
-    ],
-  } as unknown as Response);
+  vi.mocked(fetch)
+    .mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      headers: { get: () => null },
+      json: async () => [{ id: 1, name: 'Books', type: 2 }],
+    } as unknown as Response)
+    .mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      headers: { get: () => null },
+      json: async () => [
+        {
+          id: 1,
+          name: null,
+          libraryId: 1,
+          format: 3,
+          pages: 12,
+          created: '2026-09-01',
+          latestReadDate: '0001-01-01T00:00:00',
+        },
+      ],
+    } as unknown as Response);
 
   const series = await new KavitaClient('https://books.example.com', 'abc123').getBookSeries();
   expect(series).toHaveLength(1);
@@ -626,6 +763,12 @@ it('rejects a repeated series across pagination pages', async () => {
   }));
   const fetchMock = vi
     .fn()
+    .mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      headers: { get: () => null },
+      json: async () => [{ id: 1, name: 'Books', type: 2 }],
+    })
     .mockResolvedValueOnce({
       ok: true,
       status: 200,
@@ -704,14 +847,21 @@ it('rejects malformed series details before callers map them', async () => {
 });
 
 it('classifies malformed JSON as an invalid response', async () => {
-  vi.mocked(fetch).mockResolvedValueOnce({
-    ok: true,
-    status: 200,
-    headers: { get: () => null },
-    json: async () => {
-      throw new SyntaxError('Unexpected token');
-    },
-  } as unknown as Response);
+  vi.mocked(fetch)
+    .mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      headers: { get: () => null },
+      json: async () => [{ id: 1, name: 'Books', type: 2 }],
+    } as unknown as Response)
+    .mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      headers: { get: () => null },
+      json: async () => {
+        throw new SyntaxError('Unexpected token');
+      },
+    } as unknown as Response);
 
   await expect(
     new KavitaClient('https://books.example.com', 'abc123').getBookSeries(),
@@ -726,12 +876,19 @@ it('classifies malformed JSON as an invalid response', async () => {
 
 it('classifies native malformed JSON as an invalid response and ignores blank native bodies', async () => {
   capacitorRuntime.native = true;
-  vi.mocked(CapacitorHttp.request).mockResolvedValueOnce({
-    status: 200,
-    headers: {},
-    url: '',
-    data: '{not-json',
-  });
+  vi.mocked(CapacitorHttp.request)
+    .mockResolvedValueOnce({
+      status: 200,
+      headers: {},
+      url: '',
+      data: JSON.stringify([{ id: 1, name: 'Books', type: 2 }]),
+    })
+    .mockResolvedValueOnce({
+      status: 200,
+      headers: {},
+      url: '',
+      data: '{not-json',
+    });
 
   const client = new KavitaClient('https://books.example.com', 'abc123');
   await expect(client.getBookSeries()).rejects.toMatchObject({
@@ -1019,11 +1176,18 @@ it('omits response diagnostics when getCover receives an error status while requ
   });
   expect(exportDiagnostics({ appVersion: 'test', platform: 'web' })).toContain('Events: 0');
 
-  vi.mocked(fetch).mockResolvedValueOnce({
-    ok: false,
-    status: 401,
-    headers: { get: () => null },
-  } as unknown as Response);
+  vi.mocked(fetch)
+    .mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      headers: { get: () => null },
+      json: async () => [{ id: 1, name: 'Books', type: 2 }],
+    } as unknown as Response)
+    .mockResolvedValueOnce({
+      ok: false,
+      status: 401,
+      headers: { get: () => null },
+    } as unknown as Response);
   await expect(client.getBookSeries()).rejects.toMatchObject({
     kind: 'authentication',
     status: 401,
@@ -1094,22 +1258,29 @@ it('does not retry a progress read that returns not found', async () => {
 
 it('normalizes native HTTP JSON strings and exposes field diagnostics without server secrets', async () => {
   capacitorRuntime.native = true;
-  vi.mocked(CapacitorHttp.request).mockResolvedValueOnce({
-    status: 200,
-    headers: {},
-    url: '',
-    data: JSON.stringify([
-      {
-        id: '12',
-        libraryId: '1',
-        format: 3,
-        name: null,
-        pages: null,
-        pagesRead: null,
-        latestReadDate: null,
-      },
-    ]),
-  });
+  vi.mocked(CapacitorHttp.request)
+    .mockResolvedValueOnce({
+      status: 200,
+      headers: {},
+      url: '',
+      data: JSON.stringify([{ id: '1', name: 'Books', type: '2' }]),
+    })
+    .mockResolvedValueOnce({
+      status: 200,
+      headers: {},
+      url: '',
+      data: JSON.stringify([
+        {
+          id: '12',
+          libraryId: '1',
+          format: 3,
+          name: null,
+          pages: null,
+          pagesRead: null,
+          latestReadDate: null,
+        },
+      ]),
+    });
   const client = new KavitaClient('http://private.example:5000', 'private-api-key');
   await expect(client.getBookSeries()).resolves.toMatchObject([{ id: 12, pages: 0 }]);
   vi.mocked(CapacitorHttp.request).mockResolvedValueOnce({
@@ -1142,6 +1313,12 @@ it('uses the raw page length to continue pagination after excluding unrelated me
       ok: true,
       status: 200,
       headers: { get: () => null },
+      json: async () => [{ id: 1, name: 'Books', type: 2 }],
+    } as unknown as Response)
+    .mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      headers: { get: () => null },
       json: async () => mixed,
     } as unknown as Response)
     .mockResolvedValueOnce({
@@ -1152,22 +1329,209 @@ it('uses the raw page length to continue pagination after excluding unrelated me
     } as unknown as Response);
   const series = await new KavitaClient('http://books.example', 'key').getBookSeries();
   expect(series.map((item) => item.id)).toEqual([1, 2]);
-  expect(fetch).toHaveBeenCalledTimes(2);
+  expect(fetch).toHaveBeenCalledTimes(3);
 });
 
 it('rejects duplicate EPUB IDs within a single page before reconciliation', async () => {
+  vi.mocked(fetch)
+    .mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      headers: { get: () => null },
+      json: async () => [{ id: 1, name: 'Books', type: 2 }],
+    } as unknown as Response)
+    .mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      headers: { get: () => null },
+      json: async () => [
+        { id: 1, libraryId: 1, format: 3 },
+        { id: 1, libraryId: 1, format: 3 },
+      ],
+    } as unknown as Response);
+  await expect(new KavitaClient('http://books.example', 'key').getBookSeries()).rejects.toThrow(
+    'repeated series page',
+  );
+});
+
+it('returns no series without posting to /api/Series/v2 when zero Book or Light Novel libraries exist', async () => {
   vi.mocked(fetch).mockResolvedValueOnce({
     ok: true,
     status: 200,
     headers: { get: () => null },
     json: async () => [
-      { id: 1, libraryId: 1, format: 3 },
-      { id: 1, libraryId: 1, format: 3 },
+      { id: 10, name: 'Manga', type: 0 },
+      { id: 11, name: 'Comics', type: 1 },
+      { id: 12, name: 'Images', type: 3 },
     ],
   } as unknown as Response);
-  await expect(new KavitaClient('http://books.example', 'key').getBookSeries()).rejects.toThrow(
-    'repeated series page',
+
+  const series = await new KavitaClient('https://books.example.com', 'abc123').getBookSeries();
+
+  expect(series).toEqual([]);
+  expect(fetch).toHaveBeenCalledTimes(1);
+});
+
+it('excludes Manga EPUBs even when a server ignores the Libraries filter statement', async () => {
+  const fetchMock = vi
+    .fn()
+    .mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      headers: { get: () => null },
+      json: async () => [
+        { id: 2, name: 'Books', type: 2 },
+        { id: 4, name: 'Light Novels', type: 4 },
+        { id: 9, name: 'Manga', type: 0 },
+      ],
+    })
+    .mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      headers: { get: () => null },
+      json: async () => [
+        { id: 101, name: 'Book One', libraryId: 2, format: 3, pages: 120 },
+        { id: 102, name: 'LN One', libraryId: 4, format: 3, pages: 200 },
+        { id: 103, name: 'Manga EPUB', libraryId: 9, format: 3, pages: 180 },
+      ],
+    });
+  vi.stubGlobal('fetch', fetchMock as unknown as typeof fetch);
+
+  const series = await new KavitaClient('https://books.example.com', 'abc123').getBookSeries();
+
+  expect(series.map((item) => item.id)).toEqual([101, 102]);
+  expect(fetchMock).toHaveBeenNthCalledWith(
+    2,
+    'https://books.example.com/api/Series/v2?PageNumber=1&PageSize=500',
+    expect.objectContaining({
+      body: JSON.stringify({
+        statements: [
+          { field: 19, comparison: 5, value: '2,4' },
+          { field: 21, comparison: 5, value: '3' },
+          { field: 34, comparison: 0, value: 'false' },
+        ],
+        combination: 1,
+        sortOptions: { sortField: 1, isAscending: true },
+        limitTo: 0,
+      }),
+    }),
   );
+});
+
+it('keeps downloaded sequels available and retains pending progress sync when CollapseSeriesRelationships is enabled in Kavita user preferences', async () => {
+  window.localStorage.clear();
+  const server = {
+    id: 'server-seq',
+    displayName: 'Kavita',
+    baseUrl: 'https://books.example.com',
+    credentialRef: 'cred',
+    kavitaVersion: '0.8.8',
+    lastConnectedAt: '2026-09-01T00:00:00.000Z',
+  };
+  await saveServer(server);
+
+  const sequelBook = {
+    id: `${server.id}:200:2001`,
+    serverId: server.id,
+    libraryId: 1,
+    seriesId: 200,
+    volumeId: 20,
+    chapterId: 2001,
+    title: 'Children of Dune',
+    author: 'Frank Herbert',
+    series: 'Dune Chronicles',
+    descriptionHtml: null,
+    format: 'epub',
+    pages: 300,
+    pagesRead: 0,
+    createdAt: '2026-09-01T00:00:00.000Z',
+    lastReadAt: null,
+    downloadPath: 'books/sequel.epub',
+    downloadStatus: 'available',
+    fileSize: 4096,
+  };
+  await reconcileBooks(server.id, [sequelBook]);
+  await saveLocalProgress(sequelBook, 'epubcfi(/6/4)', '//body/p[4]', 0.35, 1);
+
+  const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = new URL(String(input));
+    if (url.pathname === '/api/Library/libraries') {
+      return {
+        ok: true,
+        status: 200,
+        headers: { get: () => null },
+        json: async () => [{ id: 1, name: 'Books', type: 2 }],
+      };
+    }
+    if (url.pathname === '/api/Series/v2') {
+      const filter = JSON.parse(String(init?.body ?? '{}')) as {
+        combination?: number;
+        statements?: Array<{ field: number; comparison: number; value: string }>;
+      };
+      // Server user preferences have CollapseSeriesRelationships enabled by default,
+      // hiding sequel series 200 unless field 34 ('false') is explicitly combined via And (1).
+      const disablesCollapse =
+        filter.combination === 1 &&
+        filter.statements?.some(
+          (statement) =>
+            statement.field === 34 && statement.comparison === 0 && statement.value === 'false',
+        );
+      return {
+        ok: true,
+        status: 200,
+        headers: { get: () => null },
+        json: async () =>
+          disablesCollapse
+            ? [
+                { id: 100, name: 'Dune', libraryId: 1, format: 3, pages: 400 },
+                { id: 200, name: 'Children of Dune', libraryId: 1, format: 3, pages: 300 },
+              ]
+            : [{ id: 100, name: 'Dune', libraryId: 1, format: 3, pages: 400 }],
+      };
+    }
+    if (url.pathname === '/api/Series/series-detail') {
+      const seriesId = Number(url.searchParams.get('seriesId'));
+      return {
+        ok: true,
+        status: 200,
+        headers: { get: () => null },
+        json: async () => ({
+          volumes: [
+            {
+              id: seriesId === 200 ? 20 : 10,
+              chapters: [
+                {
+                  id: seriesId === 200 ? 2001 : 1001,
+                  volumeId: seriesId === 200 ? 20 : 10,
+                  title: seriesId === 200 ? 'Children of Dune' : 'Dune',
+                  titleName: seriesId === 200 ? 'Children of Dune' : 'Dune',
+                  pages: seriesId === 200 ? 300 : 400,
+                  pagesRead: 0,
+                  format: 3,
+                  files: [{ id: 1, format: 3, extension: '.epub', bytes: 4096 }],
+                },
+              ],
+            },
+          ],
+        }),
+      };
+    }
+    throw new Error(`Unexpected path: ${url.pathname}`);
+  });
+  vi.stubGlobal('fetch', fetchMock as unknown as typeof fetch);
+
+  const client = new KavitaClient(server.baseUrl, 'abc123');
+  const seriesList = await client.getBookSeries();
+  const refreshedBooks = [];
+  for (const item of seriesList) {
+    const detail = await client.getSeriesDetail(item.id);
+    refreshedBooks.push(...mapSeriesToBooks(server.id, item, detail));
+  }
+  await reconcileBooks(server.id, refreshedBooks);
+
+  const savedSequel = (await getBooks(server.id)).find((book) => book.id === sequelBook.id);
+  expect(savedSequel?.remoteAvailable).toBe(true);
+  expect(await getPendingSync(server.id)).toMatchObject([{ bookId: sequelBook.id }]);
 });
 
 it('aborts active browser getCover requests immediately during fetch or body download', async () => {
@@ -1233,41 +1597,71 @@ function paginationHeaders(totalPages: number, currentPage = 1, totalItems = tot
   };
 }
 
-it('stops after page 1 without a trailing probe when 500 items match totalPages=1', async () => {
-  const fetchMock = vi.fn().mockResolvedValueOnce({
+function defaultBookLibrariesResponse() {
+  return {
     ok: true,
     status: 200,
-    headers: paginationHeaders(1, 1, 500),
-    json: async () => makeSeriesPage(1, 500),
-  });
+    headers: { get: () => null },
+    json: async () => [{ id: 1, name: 'Books', type: 2 }],
+  };
+}
+
+const defaultSeriesQueryBody = JSON.stringify({
+  statements: [
+    { field: 19, comparison: 5, value: '1' },
+    { field: 21, comparison: 5, value: '3' },
+    { field: 34, comparison: 0, value: 'false' },
+  ],
+  combination: 1,
+  sortOptions: { sortField: 1, isAscending: true },
+  limitTo: 0,
+});
+
+it('stops after page 1 without a trailing probe when 500 items match totalPages=1', async () => {
+  const fetchMock = vi
+    .fn()
+    .mockResolvedValueOnce(defaultBookLibrariesResponse())
+    .mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      headers: paginationHeaders(1, 1, 500),
+      json: async () => makeSeriesPage(1, 500),
+    });
   vi.stubGlobal('fetch', fetchMock as unknown as typeof fetch);
 
   const series = await new KavitaClient('https://books.example.com', 'abc123').getBookSeries();
 
   expect(series).toHaveLength(500);
-  expect(fetchMock).toHaveBeenCalledTimes(1);
+  expect(fetchMock).toHaveBeenCalledTimes(2);
 });
 
 it('reads native CapacitorHttp Pagination headers case-insensitively to stop after page 1', async () => {
   capacitorRuntime.native = true;
-  vi.mocked(CapacitorHttp.request).mockResolvedValueOnce({
-    status: 200,
-    headers: {
-      pagination: JSON.stringify({
-        currentPage: 1,
-        itemsPerPage: 500,
-        totalItems: 500,
-        totalPages: 1,
-      }),
-    },
-    url: '',
-    data: JSON.stringify(makeSeriesPage(1, 500)),
-  });
+  vi.mocked(CapacitorHttp.request)
+    .mockResolvedValueOnce({
+      status: 200,
+      headers: {},
+      url: '',
+      data: JSON.stringify([{ id: 1, name: 'Books', type: 2 }]),
+    })
+    .mockResolvedValueOnce({
+      status: 200,
+      headers: {
+        pagination: JSON.stringify({
+          currentPage: 1,
+          itemsPerPage: 500,
+          totalItems: 500,
+          totalPages: 1,
+        }),
+      },
+      url: '',
+      data: JSON.stringify(makeSeriesPage(1, 500)),
+    });
 
   const series = await new KavitaClient('https://books.example.com', 'abc123').getBookSeries();
 
   expect(series).toHaveLength(500);
-  expect(CapacitorHttp.request).toHaveBeenCalledTimes(1);
+  expect(CapacitorHttp.request).toHaveBeenCalledTimes(2);
 });
 
 it('fetches remaining series pages with bounded concurrency of 4 and no trailing empty probe', async () => {
@@ -1278,6 +1672,9 @@ it('fetches remaining series pages with bounded concurrency of 4 and no trailing
 
   const fetchMock = vi.fn((input: string | URL | Request, _init?: RequestInit) => {
     const url = new URL(String(input));
+    if (url.pathname === '/api/Library/libraries') {
+      return Promise.resolve(defaultBookLibrariesResponse());
+    }
     const pageNumber = Number(url.searchParams.get('PageNumber'));
     if (pageNumber === 1) {
       return Promise.resolve({
@@ -1309,7 +1706,7 @@ it('fetches remaining series pages with bounded concurrency of 4 and no trailing
     expect(pending).toHaveLength(4);
   });
   expect(maxActive).toBe(4);
-  expect(fetchMock).toHaveBeenCalledTimes(5);
+  expect(fetchMock).toHaveBeenCalledTimes(6);
 
   while (pending.length > 0) {
     const releaseBatch = pending.splice(0, pending.length);
@@ -1319,18 +1716,14 @@ it('fetches remaining series pages with bounded concurrency of 4 and no trailing
 
   const series = await promise;
   expect(maxActive).toBe(4);
-  expect(fetchMock).toHaveBeenCalledTimes(totalPages);
-  const expectedBody = JSON.stringify({
-    statements: [{ field: 21, comparison: 5, value: '3' }],
-    combination: 0,
-    sortOptions: { sortField: 1, isAscending: true },
-    limitTo: 0,
-  });
-  for (const [, init] of fetchMock.mock.calls) {
+  expect(fetchMock).toHaveBeenCalledTimes(totalPages + 1);
+  const seriesCalls = fetchMock.mock.calls.slice(1);
+  expect(seriesCalls).toHaveLength(totalPages);
+  for (const [, init] of seriesCalls) {
     expect(init).toEqual(
       expect.objectContaining({
         method: 'POST',
-        body: expectedBody,
+        body: defaultSeriesQueryBody,
       }),
     );
   }
@@ -1345,6 +1738,9 @@ it('merges concurrent series pages in deterministic 1..N order even when respons
 
   const fetchMock = vi.fn((input: string | URL | Request) => {
     const url = new URL(String(input));
+    if (url.pathname === '/api/Library/libraries') {
+      return Promise.resolve(defaultBookLibrariesResponse());
+    }
     const pageNumber = Number(url.searchParams.get('PageNumber'));
     if (pageNumber === 1) {
       return Promise.resolve({
@@ -1393,6 +1789,9 @@ it('aborts in-flight concurrent page requests and skips queued pages when caller
 
   const fetchMock = vi.fn((input: string | URL | Request, init?: RequestInit) => {
     const url = new URL(String(input));
+    if (url.pathname === '/api/Library/libraries') {
+      return Promise.resolve(defaultBookLibrariesResponse());
+    }
     const pageNumber = Number(url.searchParams.get('PageNumber'));
     if (pageNumber === 1) {
       return Promise.resolve({
@@ -1423,8 +1822,8 @@ it('aborts in-flight concurrent page requests and skips queued pages when caller
 
   await expect(promise).rejects.toMatchObject({ name: 'AbortError' });
   expect(inFlightSignals.every((sig) => sig.aborted)).toBe(true);
-  // Page 1 + 4 concurrent workers; pages 6..8 were never started
-  expect(fetchMock).toHaveBeenCalledTimes(5);
+  // Libraries + Page 1 + 4 concurrent workers; pages 6..8 were never started
+  expect(fetchMock).toHaveBeenCalledTimes(6);
 });
 
 it('aborts sibling in-flight page requests immediately when a worker fails', async () => {
@@ -1434,6 +1833,9 @@ it('aborts sibling in-flight page requests immediately when a worker fails', asy
 
   const fetchMock = vi.fn((input: string | URL | Request, init?: RequestInit) => {
     const url = new URL(String(input));
+    if (url.pathname === '/api/Library/libraries') {
+      return Promise.resolve(defaultBookLibrariesResponse());
+    }
     const pageNumber = Number(url.searchParams.get('PageNumber'));
     if (pageNumber === 1) {
       return Promise.resolve({
@@ -1476,7 +1878,7 @@ it('aborts sibling in-flight page requests immediately when a worker fails', asy
     status: 500,
   });
   expect(siblingSignals.every((sig) => sig.aborted)).toBe(true);
-  expect(fetchMock).toHaveBeenCalledTimes(5);
+  expect(fetchMock).toHaveBeenCalledTimes(6);
 });
 
 it.each(['{corrupted-json', '{"totalPages":-1}', '{"totalPages":1.5}', '{"totalPages":"2"}'])(
@@ -1484,6 +1886,7 @@ it.each(['{corrupted-json', '{"totalPages":-1}', '{"totalPages":1.5}', '{"totalP
   async (invalidHeader) => {
     const fetchMock = vi
       .fn()
+      .mockResolvedValueOnce(defaultBookLibrariesResponse())
       .mockResolvedValueOnce({
         ok: true,
         status: 200,
@@ -1505,17 +1908,20 @@ it.each(['{corrupted-json', '{"totalPages":-1}', '{"totalPages":1.5}', '{"totalP
     const series = await new KavitaClient('https://books.example.com', 'abc123').getBookSeries();
 
     expect(series).toHaveLength(502);
-    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(fetchMock).toHaveBeenCalledTimes(3);
   },
 );
 
 it('rejects excessive totalPages in Pagination header immediately on page 1', async () => {
-  const fetchMock = vi.fn().mockResolvedValueOnce({
-    ok: true,
-    status: 200,
-    headers: paginationHeaders(202, 1),
-    json: async () => makeSeriesPage(1, 500),
-  });
+  const fetchMock = vi
+    .fn()
+    .mockResolvedValueOnce(defaultBookLibrariesResponse())
+    .mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      headers: paginationHeaders(202, 1),
+      json: async () => makeSeriesPage(1, 500),
+    });
   vi.stubGlobal('fetch', fetchMock as unknown as typeof fetch);
 
   await expect(
@@ -1523,12 +1929,15 @@ it('rejects excessive totalPages in Pagination header immediately on page 1', as
   ).rejects.toMatchObject({
     kind: 'invalid-response',
   });
-  expect(fetchMock).toHaveBeenCalledTimes(1);
+  expect(fetchMock).toHaveBeenCalledTimes(2);
 });
 
 it('fetches trailing pages sequentially when concurrent server writes increase totalPages', async () => {
   const fetchMock = vi.fn((input: string | URL | Request, _init?: RequestInit) => {
     const url = new URL(String(input));
+    if (url.pathname === '/api/Library/libraries') {
+      return Promise.resolve(defaultBookLibrariesResponse());
+    }
     const pageNumber = Number(url.searchParams.get('PageNumber'));
     if (pageNumber === 1) {
       return Promise.resolve({
@@ -1557,18 +1966,14 @@ it('fetches trailing pages sequentially when concurrent server writes increase t
 
   const series = await new KavitaClient('https://books.example.com', 'abc123').getBookSeries();
 
-  expect(fetchMock).toHaveBeenCalledTimes(3);
-  const expectedBody = JSON.stringify({
-    statements: [{ field: 21, comparison: 5, value: '3' }],
-    combination: 0,
-    sortOptions: { sortField: 1, isAscending: true },
-    limitTo: 0,
-  });
-  for (const [, init] of fetchMock.mock.calls) {
+  expect(fetchMock).toHaveBeenCalledTimes(4);
+  const seriesCalls = fetchMock.mock.calls.slice(1);
+  expect(seriesCalls).toHaveLength(3);
+  for (const [, init] of seriesCalls) {
     expect(init).toEqual(
       expect.objectContaining({
         method: 'POST',
-        body: expectedBody,
+        body: defaultSeriesQueryBody,
       }),
     );
   }
@@ -1580,6 +1985,9 @@ it('continues past a short first page when Pagination totalPages advertises addi
   const resolvers = new Map<number, () => void>();
   const fetchMock = vi.fn((input: string | URL | Request) => {
     const url = new URL(String(input));
+    if (url.pathname === '/api/Library/libraries') {
+      return Promise.resolve(defaultBookLibrariesResponse());
+    }
     const pageNumber = Number(url.searchParams.get('PageNumber'));
     if (pageNumber === 1) {
       return Promise.resolve({
@@ -1613,7 +2021,7 @@ it('continues past a short first page when Pagination totalPages advertises addi
   resolvers.get(2)?.();
 
   const series = await promise;
-  expect(fetchMock).toHaveBeenCalledTimes(3);
+  expect(fetchMock).toHaveBeenCalledTimes(4);
   expect(series.map((item) => item.id)).toEqual([
     ...Array.from({ length: 100 }, (_, index) => index + 1),
     ...Array.from({ length: 100 }, (_, index) => 501 + index),
@@ -1624,6 +2032,7 @@ it('continues past a short first page when Pagination totalPages advertises addi
 it('rejects duplicate IDs across pages after a short first page advertises another page', async () => {
   const fetchMock = vi
     .fn()
+    .mockResolvedValueOnce(defaultBookLibrariesResponse())
     .mockResolvedValueOnce({
       ok: true,
       status: 200,
@@ -1641,12 +2050,13 @@ it('rejects duplicate IDs across pages after a short first page advertises anoth
   await expect(
     new KavitaClient('https://books.example.com', 'abc123').getBookSeries(),
   ).rejects.toThrow('repeated series page');
-  expect(fetchMock).toHaveBeenCalledTimes(2);
+  expect(fetchMock).toHaveBeenCalledTimes(3);
 });
 
 it('continues sequential fallback past a short page when Pagination advertises another page', async () => {
   const fetchMock = vi
     .fn()
+    .mockResolvedValueOnce(defaultBookLibrariesResponse())
     .mockResolvedValueOnce({
       ok: true,
       status: 200,
@@ -1669,7 +2079,7 @@ it('continues sequential fallback past a short page when Pagination advertises a
 
   const series = await new KavitaClient('https://books.example.com', 'abc123').getBookSeries();
 
-  expect(fetchMock).toHaveBeenCalledTimes(3);
+  expect(fetchMock).toHaveBeenCalledTimes(4);
   expect(series).toHaveLength(650);
   expect(series[0]?.id).toBe(1);
   expect(series[649]?.id).toBe(1050);
@@ -1678,6 +2088,9 @@ it('continues sequential fallback past a short page when Pagination advertises a
 it('continues trailing sequential fetches past short pages until advertised totalPages is reached', async () => {
   const fetchMock = vi.fn((input: string | URL | Request) => {
     const url = new URL(String(input));
+    if (url.pathname === '/api/Library/libraries') {
+      return Promise.resolve(defaultBookLibrariesResponse());
+    }
     const pageNumber = Number(url.searchParams.get('PageNumber'));
     if (pageNumber === 1) {
       return Promise.resolve({
@@ -1714,10 +2127,1004 @@ it('continues trailing sequential fetches past short pages until advertised tota
 
   const series = await new KavitaClient('https://books.example.com', 'abc123').getBookSeries();
 
-  expect(fetchMock).toHaveBeenCalledTimes(4);
+  expect(fetchMock).toHaveBeenCalledTimes(5);
   expect(series).toHaveLength(330);
   expect(series[0]?.id).toBe(1);
   expect(series[329]?.id).toBe(1530);
+});
+
+it('filters non-book libraries across out-of-order concurrent Pagination pages', async () => {
+  const resolvers = new Map<number, () => void>();
+  const fetchMock = vi.fn((input: string | URL | Request, _init?: RequestInit) => {
+    const url = new URL(String(input));
+    if (url.pathname === '/api/Library/libraries') {
+      return Promise.resolve({
+        ok: true,
+        status: 200,
+        headers: { get: () => null },
+        json: async () => [
+          { id: 2, name: 'Books', type: 2 },
+          { id: 4, name: 'Light Novels', type: 4 },
+          { id: 9, name: 'Manga', type: 0 },
+        ],
+      });
+    }
+    const pageNumber = Number(url.searchParams.get('PageNumber'));
+    const pageItems = [
+      { id: pageNumber * 10 + 1, name: `Book ${pageNumber}`, libraryId: 2, format: 3, pages: 100 },
+      { id: pageNumber * 10 + 2, name: `Manga ${pageNumber}`, libraryId: 9, format: 3, pages: 100 },
+      { id: pageNumber * 10 + 3, name: `LN ${pageNumber}`, libraryId: 4, format: 3, pages: 100 },
+    ];
+    if (pageNumber === 1) {
+      return Promise.resolve({
+        ok: true,
+        status: 200,
+        headers: paginationHeaders(3, 1, 9),
+        json: async () => pageItems,
+      });
+    }
+    return new Promise((resolve) => {
+      resolvers.set(pageNumber, () => {
+        resolve({
+          ok: true,
+          status: 200,
+          headers: paginationHeaders(3, pageNumber, 9),
+          json: async () => pageItems,
+        });
+      });
+    });
+  });
+  vi.stubGlobal('fetch', fetchMock as unknown as typeof fetch);
+
+  const promise = new KavitaClient('https://books.example.com', 'abc123').getBookSeries();
+  await vi.waitFor(() => {
+    expect(resolvers.size).toBe(2);
+  });
+
+  resolvers.get(3)?.();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  resolvers.get(2)?.();
+
+  const series = await promise;
+  expect(fetchMock).toHaveBeenCalledTimes(4);
+  expect(series.map((item) => item.id)).toEqual([11, 13, 21, 23, 31, 33]);
+  const expectedMultiLibBody = JSON.stringify({
+    statements: [
+      { field: 19, comparison: 5, value: '2,4' },
+      { field: 21, comparison: 5, value: '3' },
+      { field: 34, comparison: 0, value: 'false' },
+    ],
+    combination: 1,
+    sortOptions: { sortField: 1, isAscending: true },
+    limitTo: 0,
+  });
+  for (const [, init] of fetchMock.mock.calls.slice(1)) {
+    expect(init).toEqual(
+      expect.objectContaining({
+        method: 'POST',
+        body: expectedMultiLibBody,
+      }),
+    );
+  }
+});
+
+it('gates every native hop through beforeNativeRequest and settles aborts during transport checks', async () => {
+  capacitorRuntime.native = true;
+  let allowed = false;
+  const gate = vi.fn(async () => allowed);
+  const client = new KavitaClient('https://books.example.com', 'abc123', gate);
+
+  await expect(client.getProgress(7)).rejects.toMatchObject({
+    kind: 'network',
+    message: 'No network connection.',
+    transportDenied: true,
+  });
+  expect(gate).toHaveBeenCalledOnce();
+  expect(CapacitorHttp.request).not.toHaveBeenCalled();
+  expect(getDiagnosticCount()).toBe(0);
+
+  allowed = true;
+  vi.mocked(CapacitorHttp.request).mockImplementationOnce(async () => {
+    allowed = false;
+    return {
+      status: 307,
+      headers: { Location: '/api/Series/series-detail/?seriesId=4' },
+      data: '',
+      url: '',
+    };
+  });
+  await expect(client.getSeriesDetail(4)).rejects.toMatchObject({
+    kind: 'network',
+    message: 'No network connection.',
+    transportDenied: true,
+  });
+  expect(gate).toHaveBeenCalledTimes(3);
+  expect(CapacitorHttp.request).toHaveBeenCalledOnce();
+
+  let releaseGate!: (value: boolean) => void;
+  const controller = new AbortController();
+  const stalledClient = new KavitaClient(
+    'https://books.example.com',
+    'abc123',
+    () =>
+      new Promise<boolean>((resolve) => {
+        releaseGate = resolve;
+      }),
+  );
+  const pending = stalledClient.getSeriesDetail(4, controller.signal);
+  controller.abort();
+  await expect(pending).rejects.toSatisfy(
+    (error: unknown) => error instanceof DOMException && error.name === 'AbortError',
+  );
+  releaseGate(true);
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  expect(CapacitorHttp.request).toHaveBeenCalledOnce();
+});
+
+it('settles pending native read requests immediately on abort while plugin calls remain in flight', async () => {
+  capacitorRuntime.native = true;
+  const settled = { detail: false, series: false, progress: false };
+  let rejectDetail!: (reason?: unknown) => void;
+  const rejectSeriesPages: Array<(reason?: unknown) => void> = [];
+  let rejectProgress!: (reason?: unknown) => void;
+  vi.mocked(CapacitorHttp.request).mockImplementation((options) => {
+    if (options.url.includes('/api/Series/series-detail')) {
+      return new Promise((_, reject) => {
+        rejectDetail = (reason) => {
+          settled.detail = true;
+          reject(reason);
+        };
+      });
+    }
+    if (options.url.includes('/api/Library/libraries')) {
+      return Promise.resolve({
+        status: 200,
+        headers: {},
+        url: options.url,
+        data: JSON.stringify([{ id: 1, name: 'Books', type: 2 }]),
+      });
+    }
+    if (options.url.includes('/api/Series/v2')) {
+      if (options.url.includes('PageNumber=1')) {
+        return Promise.resolve({
+          status: 200,
+          headers: {
+            Pagination: JSON.stringify({
+              currentPage: 1,
+              itemsPerPage: 500,
+              totalItems: 1200,
+              totalPages: 3,
+            }),
+          },
+          url: options.url,
+          data: JSON.stringify(makeSeriesPage(1, 500)),
+        });
+      }
+      return new Promise((_, reject) => {
+        rejectSeriesPages.push((reason) => {
+          settled.series = true;
+          reject(reason);
+        });
+      });
+    }
+    return new Promise((_, reject) => {
+      rejectProgress = (reason) => {
+        settled.progress = true;
+        reject(reason);
+      };
+    });
+  });
+
+  const client = new KavitaClient('https://books.example.com', 'abc123', () => true);
+  const detailController = new AbortController();
+  const seriesController = new AbortController();
+  const progressController = new AbortController();
+
+  const pendingDetail = client.getSeriesDetail(4, detailController.signal);
+  const pendingSeries = client.getBookSeries(seriesController.signal);
+  const pendingProgress = client.getProgress(7, progressController.signal);
+  await vi.waitFor(() => expect(rejectSeriesPages).toHaveLength(2));
+
+  detailController.abort();
+  seriesController.abort();
+  progressController.abort();
+
+  for (const promise of [pendingDetail, pendingSeries, pendingProgress]) {
+    await expect(promise).rejects.toSatisfy(
+      (error: unknown) => error instanceof DOMException && error.name === 'AbortError',
+    );
+  }
+  expect(settled).toEqual({ detail: false, series: false, progress: false });
+  expect(CapacitorHttp.request).toHaveBeenCalledTimes(6);
+
+  rejectDetail(new Error('SocketTimeoutException'));
+  for (const rejectPage of rejectSeriesPages) {
+    rejectPage(new Error('SocketTimeoutException'));
+  }
+  rejectProgress(new Error('SocketTimeoutException'));
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  expect(getDiagnosticCount()).toBe(0);
+
+  vi.mocked(CapacitorHttp.request).mockRejectedValueOnce(new Error('SocketTimeoutException'));
+  await expect(client.getSeriesDetail(4, new AbortController().signal)).rejects.toMatchObject({
+    kind: 'network',
+  });
+  expect(exportDiagnostics({ appVersion: 'test', platform: 'android' })).toContain(
+    'request endpoint=/api/Series/series-detail detail=network-error',
+  );
+});
+
+it('aborts unstarted native and browser saveProgress hops on held gates or redirects while preserving already-dispatched writes', async () => {
+  capacitorRuntime.native = true;
+  const baseProgress = {
+    libraryId: 1,
+    seriesId: 2,
+    volumeId: 3,
+    chapterId: 4,
+    pageNum: 10,
+  };
+
+  const client = new KavitaClient('https://books.example.com', 'abc123', () => true);
+  const preAborted = new AbortController();
+  preAborted.abort();
+  await expect(client.saveProgress(baseProgress, preAborted.signal)).rejects.toMatchObject({
+    name: 'AbortError',
+  });
+  expect(CapacitorHttp.request).not.toHaveBeenCalled();
+
+  // 1. Native abort during a held gate prevents dispatching hop 1.
+  let releaseNativeGate!: (allowed: boolean) => void;
+  const gatedNativeClient = new KavitaClient(
+    'https://books.example.com',
+    'abc123',
+    () =>
+      new Promise<boolean>((resolve) => {
+        releaseNativeGate = resolve;
+      }),
+  );
+  const gateController = new AbortController();
+  const gatedNativeWrite = gatedNativeClient.saveProgress(baseProgress, gateController.signal);
+  gateController.abort();
+  await expect(gatedNativeWrite).rejects.toMatchObject({ name: 'AbortError' });
+  releaseNativeGate(true);
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  expect(CapacitorHttp.request).not.toHaveBeenCalled();
+  expect(getDiagnosticCount()).toBe(0);
+
+  // 2. Native abort between redirect hops prevents dispatching hop 2.
+  const redirectController = new AbortController();
+  vi.mocked(CapacitorHttp.request).mockImplementationOnce(async () => {
+    redirectController.abort();
+    return {
+      status: 307,
+      headers: { Location: '/kavita/api/Reader/progress' },
+      data: '',
+      url: '',
+    };
+  });
+  await expect(client.saveProgress(baseProgress, redirectController.signal)).rejects.toMatchObject({
+    name: 'AbortError',
+  });
+  expect(CapacitorHttp.request).toHaveBeenCalledTimes(1);
+  expect(getDiagnosticCount()).toBe(0);
+
+  // 3. Already-dispatched native write hop settles before replacement writes and preserves its outcome.
+  vi.mocked(CapacitorHttp.request).mockClear();
+  const events: string[] = [];
+  let rejectFirstMutation!: (reason?: unknown) => void;
+  vi.mocked(CapacitorHttp.request)
+    .mockImplementationOnce(() => {
+      events.push('plugin-start:1');
+      return new Promise((_, reject) => {
+        rejectFirstMutation = (reason) => {
+          events.push('plugin-finish:1');
+          reject(reason);
+        };
+      });
+    })
+    .mockImplementationOnce(async () => {
+      events.push('plugin-start:2');
+      return { status: 204, headers: {}, data: '', url: '' };
+    });
+
+  const controller = new AbortController();
+  let firstSettled = false;
+  const flow = (async () => {
+    await expect(client.saveProgress(baseProgress, controller.signal)).rejects.toMatchObject({
+      kind: 'network',
+      message: 'Kavita could not be reached. Check the address and network.',
+    });
+    firstSettled = true;
+    events.push('caller-settled:1');
+    await client.saveProgress({ ...baseProgress, pageNum: 25 });
+    events.push('caller-settled:2');
+  })();
+
+  await vi.waitFor(() => expect(events).toEqual(['plugin-start:1']));
+  controller.abort();
+  events.push('abort:1');
+  await new Promise((resolve) => setTimeout(resolve, 0));
+
+  expect(firstSettled).toBe(false);
+  expect(CapacitorHttp.request).toHaveBeenCalledOnce();
+
+  rejectFirstMutation(new Error('SocketTimeoutException'));
+  await flow;
+
+  expect(events).toEqual([
+    'plugin-start:1',
+    'abort:1',
+    'plugin-finish:1',
+    'caller-settled:1',
+    'plugin-start:2',
+    'caller-settled:2',
+  ]);
+  clearDiagnostics();
+
+  // 4. Browser saveProgress aborts during a held gate and between redirect hops without mid-write fetch abort.
+  capacitorRuntime.native = false;
+  let releaseBrowserGate!: (allowed: boolean) => void;
+  const gatedBrowserClient = new KavitaClient(
+    'https://books.example.com',
+    'abc123',
+    () =>
+      new Promise<boolean>((resolve) => {
+        releaseBrowserGate = resolve;
+      }),
+  );
+  const browserGateController = new AbortController();
+  const gatedBrowserWrite = gatedBrowserClient.saveProgress(
+    baseProgress,
+    browserGateController.signal,
+  );
+  browserGateController.abort();
+  await expect(gatedBrowserWrite).rejects.toMatchObject({ name: 'AbortError' });
+  releaseBrowserGate(true);
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  expect(fetch).not.toHaveBeenCalled();
+
+  const browserRedirectController = new AbortController();
+  const dispatchedSignals: Array<AbortSignal | null | undefined> = [];
+  const browserFetchMock = vi.fn(async (_url: string, init?: RequestInit) => {
+    dispatchedSignals.push(init?.signal);
+    browserRedirectController.abort();
+    return {
+      ok: false,
+      status: 307,
+      type: 'basic',
+      headers: {
+        get: (name: string) =>
+          name.toLowerCase() === 'location' ? '/kavita/api/Reader/progress' : null,
+      },
+    } as unknown as Response;
+  });
+  vi.stubGlobal('fetch', browserFetchMock as unknown as typeof fetch);
+
+  const browserClient = new KavitaClient('https://books.example.com', 'abc123', () => true);
+  await expect(
+    browserClient.saveProgress(baseProgress, browserRedirectController.signal),
+  ).rejects.toMatchObject({ name: 'AbortError' });
+  expect(browserFetchMock).toHaveBeenCalledTimes(1);
+  expect(dispatchedSignals[0]?.aborted).toBe(false);
+  expect(getDiagnosticCount()).toBe(0);
+});
+
+it('gates every browser GET and POST hop on navigator.onLine and the live transport callback', async () => {
+  capacitorRuntime.native = false;
+  let transportAllowed = true;
+  const gate = vi.fn(async () => transportAllowed);
+  const client = new KavitaClient('https://books.example.com', 'abc123', gate);
+
+  // Offline via navigator.onLine blocks GET (detail, progress, cover) and POST (/api/Series/v2) before fetch.
+  Object.defineProperty(navigator, 'onLine', { configurable: true, value: false });
+  for (const call of [
+    () => client.getSeriesDetail(4),
+    () => client.getProgress(7),
+    () => client.getCover(4),
+    () => client.getBookSeries(),
+  ]) {
+    await expect(call()).rejects.toMatchObject({
+      kind: 'network',
+      transportDenied: true,
+    });
+  }
+  expect(fetch).not.toHaveBeenCalled();
+  expect(getDiagnosticCount()).toBe(0);
+
+  // Transport callback denial also blocks GET and POST before fetch with zero diagnostics or retries.
+  Object.defineProperty(navigator, 'onLine', { configurable: true, value: true });
+  transportAllowed = false;
+  for (const call of [
+    () => client.getSeriesDetail(4),
+    () => client.getProgress(7),
+    () => client.getCover(4),
+    () => client.getBookSeries(),
+  ]) {
+    await expect(call()).rejects.toMatchObject({
+      kind: 'network',
+      message: 'No network connection.',
+      transportDenied: true,
+    });
+  }
+  expect(fetch).not.toHaveBeenCalled();
+  expect(getDiagnosticCount()).toBe(0);
+
+  // Disconnect between redirect hops blocks hop 2 on both GET and POST catalog requests.
+  transportAllowed = true;
+  const redirectFetch = vi.fn(async (input: string | URL | Request) => {
+    const url = new URL(String(input));
+    if (url.pathname === '/api/Library/libraries') {
+      return defaultBookLibrariesResponse() as unknown as Response;
+    }
+    transportAllowed = false;
+    return {
+      ok: false,
+      status: 307,
+      type: 'basic',
+      headers: {
+        get: (name: string) =>
+          name.toLowerCase() === 'location'
+            ? '/kavita/api/Series/v2?PageNumber=1&PageSize=500'
+            : null,
+      },
+    } as unknown as Response;
+  });
+  vi.stubGlobal('fetch', redirectFetch as unknown as typeof fetch);
+
+  await expect(client.getBookSeries()).rejects.toMatchObject({
+    kind: 'network',
+    transportDenied: true,
+  });
+  expect(redirectFetch).toHaveBeenCalledTimes(2);
+
+  transportAllowed = true;
+  redirectFetch.mockClear();
+  redirectFetch.mockImplementationOnce(async () => {
+    Object.defineProperty(navigator, 'onLine', { configurable: true, value: false });
+    return {
+      ok: false,
+      status: 302,
+      type: 'basic',
+      headers: {
+        get: (name: string) =>
+          name.toLowerCase() === 'location' ? '/kavita/api/Image/series-cover?seriesId=4' : null,
+      },
+    } as unknown as Response;
+  });
+  await expect(client.getCover(4)).rejects.toMatchObject({
+    kind: 'network',
+    transportDenied: true,
+  });
+  expect(redirectFetch).toHaveBeenCalledTimes(1);
+
+  // Disconnect between paginated /api/Series/v2 stages blocks page 2..N dispatches.
+  Object.defineProperty(navigator, 'onLine', { configurable: true, value: true });
+  transportAllowed = true;
+  const pagedFetch = vi.fn(async (input: string | URL | Request) => {
+    const url = new URL(String(input));
+    if (url.pathname === '/api/Library/libraries') {
+      return defaultBookLibrariesResponse() as unknown as Response;
+    }
+    transportAllowed = false;
+    return {
+      ok: true,
+      status: 200,
+      type: 'basic',
+      headers: paginationHeaders(3, 1, 1200),
+      json: async () => makeSeriesPage(1, 500),
+    } as unknown as Response;
+  });
+  vi.stubGlobal('fetch', pagedFetch as unknown as typeof fetch);
+
+  await expect(client.getBookSeries()).rejects.toMatchObject({
+    kind: 'network',
+    transportDenied: true,
+  });
+  expect(pagedFetch).toHaveBeenCalledTimes(2);
+  expect(getDiagnosticCount()).toBe(0);
+});
+
+it('preserves shared redirect checks and detaches abort listeners on native requests', async () => {
+  capacitorRuntime.native = true;
+  const client = new KavitaClient('https://books.example.com', 'abc123', () => true);
+  const controller = new AbortController();
+
+  for (const [location, expectedMessage] of [
+    ['https://other.example.com/api/Series/series-detail?seriesId=4', 'different server'],
+    ['http://books.example.com/api/Series/series-detail?seriesId=4', 'HTTPS to insecure HTTP'],
+    ['https://books.example.com/api/Series/series-detail?apiKey=secret', 'different server'],
+    ['https://user:pass@books.example.com/api/Series/series-detail?seriesId=4', 'different server'],
+  ] as const) {
+    vi.mocked(CapacitorHttp.request).mockResolvedValueOnce({
+      status: 302,
+      headers: { Location: location },
+      data: '',
+      url: '',
+    });
+    await expect(client.getSeriesDetail(4, controller.signal)).rejects.toThrow(expectedMessage);
+  }
+
+  const addSpy = vi.spyOn(controller.signal, 'addEventListener');
+  const removeSpy = vi.spyOn(controller.signal, 'removeEventListener');
+  vi.mocked(CapacitorHttp.request).mockResolvedValueOnce({
+    status: 200,
+    headers: {},
+    data: JSON.stringify({ chapters: [], specials: [], volumes: [], storylineChapters: [] }),
+    url: '',
+  });
+  await client.getSeriesDetail(1, controller.signal);
+  expect(addSpy).toHaveBeenCalledTimes(2);
+  expect(removeSpy).toHaveBeenCalledTimes(2);
+
+  const preAborted = new AbortController();
+  preAborted.abort();
+  await expect(
+    settleOnAbort(Promise.reject(new Error('late failure')), preAborted.signal),
+  ).rejects.toMatchObject({ name: 'AbortError' });
+});
+
+it('coalesces cold-start native connectivity seeds and serves warm requests and redirects from memory', async () => {
+  capacitorRuntime.native = true;
+  let resolveStatus!: (value: { connected: boolean; connectionType: 'wifi' }) => void;
+  vi.mocked(Network.getStatus).mockImplementationOnce(
+    () =>
+      new Promise((resolve) => {
+        resolveStatus = resolve;
+      }),
+  );
+  vi.mocked(CapacitorHttp.request).mockImplementation(async (options) => {
+    if (options.url.includes('/api/Library/libraries')) {
+      return {
+        status: 200,
+        headers: {},
+        url: options.url,
+        data: [{ id: 1, name: 'Books', type: 2 }],
+      };
+    }
+    if (options.url.includes('/api/Health')) {
+      return { status: 200, headers: {}, url: options.url, data: { version: '0.8.4' } };
+    }
+    if (options.url.includes('/api/Series/series-detail?seriesId=4')) {
+      return {
+        status: 302,
+        headers: { Location: '/api/Series/series-detail/?seriesId=4' },
+        url: options.url,
+        data: '',
+      };
+    }
+    return {
+      status: 200,
+      headers: {},
+      url: options.url,
+      data: { chapters: [], specials: [], volumes: [], storylineChapters: [] },
+    };
+  });
+
+  const client = new KavitaClient('https://books.example.com', 'abc123');
+  const concurrentConnection = client.testConnection();
+  const concurrentProbe = isNativeNetworkConnected();
+
+  await Promise.resolve();
+  expect(Network.getStatus).toHaveBeenCalledTimes(1);
+  expect(Network.addListener).toHaveBeenCalledTimes(1);
+
+  resolveStatus({ connected: true, connectionType: 'wifi' });
+  await expect(concurrentProbe).resolves.toBe(true);
+  await expect(concurrentConnection).resolves.toEqual({
+    version: '0.8.4',
+    bookLibraries: [{ id: 1, name: 'Books', type: 2 }],
+  });
+
+  // Warm request with a 302 redirect hop should make zero additional getStatus calls.
+  await client.getSeriesDetail(4);
+
+  expect(Network.getStatus).toHaveBeenCalledTimes(1);
+  expect(CapacitorHttp.request).toHaveBeenCalledTimes(4);
+});
+
+it('blocks cold-start native requests synchronously when navigator.onLine is false without bridge calls', async () => {
+  capacitorRuntime.native = true;
+  Object.defineProperty(navigator, 'onLine', { configurable: true, value: false });
+
+  await expect(
+    new KavitaClient('https://books.example.com', 'abc123').getBookSeries(),
+  ).rejects.toMatchObject({
+    kind: 'network',
+  });
+
+  expect(Network.getStatus).not.toHaveBeenCalled();
+  expect(Network.addListener).not.toHaveBeenCalled();
+  expect(CapacitorHttp.request).not.toHaveBeenCalled();
+});
+
+it('keeps newer networkStatusChange transitions when initial Network.getStatus resolves late', async () => {
+  capacitorRuntime.native = true;
+  let resolveStatus!: (value: { connected: boolean; connectionType: 'wifi' }) => void;
+  vi.mocked(Network.getStatus).mockImplementationOnce(
+    () =>
+      new Promise((resolve) => {
+        resolveStatus = resolve;
+      }),
+  );
+
+  const client = new KavitaClient('https://books.example.com', 'abc123');
+  const pendingSeries = client.getBookSeries();
+  await vi.waitFor(() => expect(networkListeners.size).toBe(1));
+
+  for (const listener of networkListeners) {
+    listener({ connected: false, connectionType: 'none' });
+  }
+  resolveStatus({ connected: true, connectionType: 'wifi' });
+
+  await expect(pendingSeries).rejects.toMatchObject({ kind: 'network' });
+  expect(CapacitorHttp.request).not.toHaveBeenCalled();
+
+  // Cached offline state from the event remains authoritative without re-polling getStatus.
+  await expect(client.getSeriesDetail(4)).rejects.toMatchObject({ kind: 'network' });
+  expect(Network.getStatus).toHaveBeenCalledTimes(1);
+
+  vi.mocked(CapacitorHttp.request).mockResolvedValue({
+    status: 200,
+    headers: {},
+    url: '',
+    data: [],
+  });
+  for (const listener of networkListeners) {
+    listener({ connected: true, connectionType: 'wifi' });
+  }
+  // Reconnect does not probe or authorize requests before the delayed settle check completes.
+  expect(getSettledNativeTransportGeneration()).toBeNull();
+  await expect(client.getBookSeries()).rejects.toMatchObject({
+    kind: 'network',
+    transportDenied: true,
+  });
+  expect(CapacitorHttp.request).not.toHaveBeenCalled();
+  expect(Network.getStatus).toHaveBeenCalledTimes(1);
+
+  await vi.waitFor(() => expect(getSettledNativeTransportGeneration()).not.toBeNull(), {
+    timeout: 1_000,
+  });
+  await expect(client.getBookSeries()).resolves.toEqual([]);
+  await expect(client.getBookSeries()).resolves.toEqual([]);
+  expect(Network.getStatus).toHaveBeenCalledTimes(2);
+});
+
+it('fails closed without caching a connected status when Network.getStatus rejects', async () => {
+  capacitorRuntime.native = true;
+  vi.mocked(Network.getStatus)
+    .mockRejectedValueOnce(new Error('bridge unavailable'))
+    .mockResolvedValueOnce({ connected: true, connectionType: 'wifi' });
+  vi.mocked(CapacitorHttp.request).mockResolvedValueOnce({
+    status: 200,
+    headers: {},
+    url: '',
+    data: [],
+  });
+
+  const client = new KavitaClient('https://books.example.com', 'abc123');
+  await expect(client.getBookSeries()).rejects.toMatchObject({ kind: 'network' });
+  expect(CapacitorHttp.request).not.toHaveBeenCalled();
+
+  await expect(client.getBookSeries()).resolves.toEqual([]);
+  expect(Network.getStatus).toHaveBeenCalledTimes(2);
+  expect(CapacitorHttp.request).toHaveBeenCalledTimes(1);
+});
+
+it('blocks redirect hops on mid-request disconnects and skips stale cache when addListener is omitted', async () => {
+  capacitorRuntime.native = true;
+  vi.mocked(CapacitorHttp.request).mockImplementationOnce(async () => {
+    for (const listener of networkListeners) {
+      listener({ connected: false, connectionType: 'none' });
+    }
+    return {
+      status: 307,
+      headers: { Location: '/api/Series/v2/?PageNumber=1&PageSize=500' },
+      data: '',
+      url: '',
+    };
+  });
+
+  const client = new KavitaClient('https://books.example.com', 'abc123');
+  await expect(client.getBookSeries()).rejects.toMatchObject({ kind: 'network' });
+  expect(CapacitorHttp.request).toHaveBeenCalledTimes(1);
+  expect(Network.getStatus).toHaveBeenCalledTimes(1);
+
+  resetNativeNetworkTracker();
+  const networkPlugin = Network as { addListener?: typeof Network.addListener };
+  const originalAddListener = networkPlugin.addListener;
+  delete networkPlugin.addListener;
+  try {
+    vi.mocked(CapacitorHttp.request).mockResolvedValueOnce({
+      status: 200,
+      headers: {},
+      url: '',
+      data: [],
+    });
+    await expect(client.getBookSeries()).resolves.toEqual([]);
+
+    capacitorRuntime.connected = false;
+    await expect(client.getBookSeries()).rejects.toMatchObject({ kind: 'network' });
+    expect(CapacitorHttp.request).toHaveBeenCalledTimes(2);
+    expect(Network.getStatus).toHaveBeenCalledTimes(3);
+  } finally {
+    if (originalAddListener) {
+      networkPlugin.addListener = originalAddListener;
+    }
+  }
+});
+
+it('treats unvalidated LAN Wi-Fi as active and skips getProgress retries when transportDenied is true', async () => {
+  expect(normalizeNativeNetworkStatus({ connected: false, connectionType: 'wifi' })).toEqual({
+    connected: false,
+    connectionType: 'wifi',
+    active: true,
+  });
+  expect(normalizeNativeNetworkStatus({ connected: false, connectionType: 'none' })).toEqual({
+    connected: false,
+    connectionType: 'none',
+    active: false,
+  });
+
+  capacitorRuntime.native = true;
+  vi.mocked(Network.getStatus).mockResolvedValueOnce({
+    connected: false,
+    connectionType: 'wifi',
+  });
+  vi.mocked(CapacitorHttp.request).mockResolvedValueOnce({
+    status: 200,
+    headers: {},
+    url: '',
+    data: {
+      libraryId: 1,
+      seriesId: 1,
+      volumeId: 1,
+      chapterId: 7,
+      pageNum: 12,
+      bookScrollId: '//body/p[12]',
+      lastModifiedUtc: '2026-09-08T00:00:00.000Z',
+    },
+  });
+
+  const lanClient = new KavitaClient('http://192.168.1.25:5000', 'lan-key');
+  await expect(lanClient.getProgress(7)).resolves.toMatchObject({ pageNum: 12 });
+  expect(Network.getStatus).toHaveBeenCalledTimes(1);
+  expect(CapacitorHttp.request).toHaveBeenCalledTimes(1);
+
+  let guardCalls = 0;
+  const deniedClient = new KavitaClient('http://192.168.1.25:5000', 'lan-key', () => {
+    guardCalls += 1;
+    return false;
+  });
+  await expect(deniedClient.getProgress(7)).rejects.toMatchObject({
+    kind: 'network',
+    transportDenied: true,
+  });
+  expect(guardCalls).toBe(1);
+  expect(CapacitorHttp.request).toHaveBeenCalledTimes(1);
+});
+
+it('orders overlapping handover probes by sequence and rejects pre-disconnect probes after reconnect', async () => {
+  capacitorRuntime.native = true;
+  const transitions: NativeNetworkSnapshot[] = [];
+  const sub = await subscribeNativeNetworkTransitions((snapshot) => {
+    transitions.push(snapshot);
+  });
+
+  try {
+    let resolveProbeOne!: (value: { connected: boolean; connectionType: 'wifi' }) => void;
+    let resolveProbeTwo!: (value: { connected: boolean; connectionType: 'cellular' }) => void;
+    vi.mocked(Network.getStatus)
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveProbeOne = resolve;
+          }),
+      )
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveProbeTwo = resolve;
+          }),
+      );
+
+    const probeOne = probeNativeNetworkStatus();
+    const probeTwo = probeNativeNetworkStatus();
+
+    // Newer cellular handover probe resolves before older unvalidated Wi-Fi probe.
+    resolveProbeTwo({ connected: true, connectionType: 'cellular' });
+    await probeTwo;
+    resolveProbeOne({ connected: false, connectionType: 'wifi' });
+    await probeOne;
+
+    expect(transitions).toEqual([{ connected: true, connectionType: 'cellular', active: true }]);
+
+    // Start a pre-disconnect probe, then run a full disconnect -> reconnect cycle before resolving it.
+    let resolveStalePreDisconnect!: (value: { connected: boolean; connectionType: 'wifi' }) => void;
+    vi.mocked(Network.getStatus)
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveStalePreDisconnect = resolve;
+          }),
+      )
+      .mockResolvedValueOnce({ connected: false, connectionType: 'none' })
+      .mockResolvedValueOnce({ connected: true, connectionType: 'cellular' });
+
+    const staleProbe = probeNativeNetworkStatus();
+    await probeNativeNetworkStatus({ suspectDisconnect: true });
+    // Immediate manual probe while disconnect settle timer is pending fails closed without polling.
+    await expect(probeNativeNetworkStatus()).resolves.toBeNull();
+
+    await vi.waitFor(() => expect(getSettledNativeTransportGeneration()).not.toBeNull(), {
+      timeout: 1_000,
+    });
+
+    resolveStalePreDisconnect({ connected: false, connectionType: 'wifi' });
+    await expect(staleProbe).resolves.toBeNull();
+
+    expect(transitions.at(-1)).toEqual({
+      connected: true,
+      connectionType: 'cellular',
+      active: true,
+    });
+    expect(await isNativeNetworkConnected()).toBe(true);
+  } finally {
+    await sub.remove();
+  }
+});
+
+it('blocks transient positive probes and redirect hops before a subsequent disconnect settles', async () => {
+  vi.useFakeTimers();
+  capacitorRuntime.native = true;
+  try {
+    vi.mocked(CapacitorHttp.request).mockResolvedValueOnce({
+      status: 200,
+      headers: {},
+      url: '',
+      data: [],
+    });
+    const client = new KavitaClient('https://books.example.com', 'abc123');
+    await expect(client.getBookSeries()).resolves.toEqual([]);
+    const initialGeneration = getSettledNativeTransportGeneration();
+    expect(initialGeneration).toBe(1);
+    expect(CapacitorHttp.request).toHaveBeenCalledTimes(1);
+
+    // Hop 1 returns a 307 redirect while an untyped loss hint arrives and Network.getStatus()
+    // transiently still reports connected Wi-Fi before radio teardown completes.
+    vi.mocked(Network.getStatus).mockResolvedValue({
+      connected: true,
+      connectionType: 'wifi',
+    });
+    vi.mocked(CapacitorHttp.request).mockImplementationOnce(async () => {
+      for (const listener of networkListeners) {
+        listener({ connected: false } as never);
+      }
+      return {
+        status: 307,
+        headers: { Location: '/api/Series/v2/?PageNumber=1&PageSize=500' },
+        data: '',
+        url: '',
+      };
+    });
+
+    await expect(client.getBookSeries()).rejects.toMatchObject({
+      kind: 'network',
+      transportDenied: true,
+    });
+    // Hop 2 was never sent despite Network.getStatus() transiently returning connected: true.
+    expect(CapacitorHttp.request).toHaveBeenCalledTimes(2);
+    expect(getSettledNativeTransportGeneration()).toBeNull();
+
+    // Advance partway into the 300ms settle window and fire a transient online event,
+    // a window-online settle request, and a manual probe while getStatus is still positive.
+    await vi.advanceTimersByTimeAsync(100);
+    for (const listener of networkListeners) {
+      listener({ connected: true, connectionType: 'wifi' });
+    }
+    requestNativeNetworkSettle();
+    await expect(probeNativeNetworkStatus()).resolves.toBeNull();
+    expect(getSettledNativeTransportGeneration()).toBeNull();
+    await expect(client.getProgress(7)).rejects.toMatchObject({
+      kind: 'network',
+      transportDenied: true,
+    });
+    expect(CapacitorHttp.request).toHaveBeenCalledTimes(2);
+
+    // Subsequent disconnect arrives before the delayed handoff settle check completes.
+    await vi.advanceTimersByTimeAsync(100);
+    capacitorRuntime.connected = false;
+    vi.mocked(Network.getStatus).mockResolvedValue({
+      connected: false,
+      connectionType: 'none',
+    });
+    for (const listener of networkListeners) {
+      listener({ connected: false, connectionType: 'none' });
+    }
+    await vi.advanceTimersByTimeAsync(NATIVE_NETWORK_SETTLE_DELAY_MS + 10);
+    expect(getSettledNativeTransportGeneration()).toBeNull();
+    expect(await isNativeNetworkConnected()).toBe(false);
+    expect(CapacitorHttp.request).toHaveBeenCalledTimes(2);
+
+    // A cellular reconnect arriving while a disconnect handoff check is still pending waits the full 300ms window.
+    for (const listener of networkListeners) {
+      listener({ connected: false, connectionType: 'none' });
+    }
+    await vi.advanceTimersByTimeAsync(50);
+    capacitorRuntime.connected = true;
+    vi.mocked(Network.getStatus).mockResolvedValue({
+      connected: true,
+      connectionType: 'cellular',
+    });
+    for (const listener of networkListeners) {
+      listener({ connected: true, connectionType: 'cellular' });
+    }
+    await vi.advanceTimersByTimeAsync(NATIVE_NETWORK_SETTLE_DELAY_MS - 1);
+    expect(getSettledNativeTransportGeneration()).toBeNull();
+
+    await vi.advanceTimersByTimeAsync(1);
+    const settledCellularGen = getSettledNativeTransportGeneration();
+    expect(settledCellularGen).toBeGreaterThan(initialGeneration!);
+
+    vi.mocked(CapacitorHttp.request).mockResolvedValueOnce({
+      status: 200,
+      headers: {},
+      url: '',
+      data: [],
+    });
+    await expect(client.getBookSeries()).resolves.toEqual([]);
+    expect(CapacitorHttp.request).toHaveBeenCalledTimes(3);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it('rejects redirect hops when settled transport generation changes mid-redirect', async () => {
+  capacitorRuntime.native = true;
+  vi.mocked(CapacitorHttp.request).mockResolvedValueOnce({
+    status: 200,
+    headers: {},
+    url: '',
+    data: [],
+  });
+
+  const client = new KavitaClient('https://books.example.com', 'abc123');
+  await expect(client.getBookSeries()).resolves.toEqual([]);
+  const wifiGeneration = getSettledNativeTransportGeneration();
+  expect(wifiGeneration).toBe(1);
+
+  // During hop 1, transport completes an active-to-active handover from Wi-Fi to cellular.
+  vi.mocked(Network.getStatus).mockResolvedValueOnce({
+    connected: true,
+    connectionType: 'cellular',
+  });
+  vi.mocked(CapacitorHttp.request).mockImplementationOnce(async () => {
+    for (const listener of networkListeners) {
+      listener({ connected: true, connectionType: 'cellular' });
+    }
+    await vi.waitFor(() => expect(getSettledNativeTransportGeneration()).toBe(2));
+    return {
+      status: 307,
+      headers: { Location: '/api/Series/v2/?PageNumber=1&PageSize=500' },
+      data: '',
+      url: '',
+    };
+  });
+
+  await expect(client.getBookSeries()).rejects.toMatchObject({
+    kind: 'network',
+    transportDenied: true,
+  });
+  expect(CapacitorHttp.request).toHaveBeenCalledTimes(2);
+
+  // A fresh request started on the new settled cellular generation succeeds.
+  vi.mocked(CapacitorHttp.request).mockResolvedValueOnce({
+    status: 200,
+    headers: {},
+    url: '',
+    data: [],
+  });
+  await expect(client.getBookSeries()).resolves.toEqual([]);
+  expect(CapacitorHttp.request).toHaveBeenCalledTimes(3);
 });
 
 it('normalizes zoneless 7-tick progress timestamps and strips unread 0001-01-01 sentinels', async () => {
@@ -1957,4 +3364,81 @@ it('enforces browser offline and beforeNativeRequest transport gates before atta
   });
   expect(fetchSpy).toHaveBeenCalledTimes(1);
   expect(seenHeaders).toHaveLength(1);
+});
+
+it('preserves REQUEST_TIMEOUT_MS timeout errors for active saveProgress requests', async () => {
+  vi.useFakeTimers();
+  try {
+    const controller = new AbortController();
+    vi.mocked(fetch).mockImplementationOnce(
+      (_input, init) =>
+        new Promise((_resolve, reject) => {
+          init?.signal?.addEventListener(
+            'abort',
+            () => reject(new DOMException('Timed out', 'AbortError')),
+            { once: true },
+          );
+        }),
+    );
+
+    const client = new KavitaClient('https://books.example.com', 'abc123');
+    const pending = expect(
+      client.saveProgress(
+        { libraryId: 1, seriesId: 2, volumeId: 3, chapterId: 4, pageNum: 10 },
+        controller.signal,
+      ),
+    ).rejects.toMatchObject({
+      kind: 'network',
+      message: 'Kavita did not respond in time.',
+    });
+
+    await vi.advanceTimersByTimeAsync(12_000);
+    await pending;
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it('resolves an already-dispatched native saveProgress write when it finishes with 2xx after caller abort', async () => {
+  capacitorRuntime.native = true;
+  const client = new KavitaClient('https://books.example.com', 'abc123');
+
+  let resolvePost!: (response: {
+    status: number;
+    headers: Record<string, string>;
+    url: string;
+    data: string;
+  }) => void;
+  let markDispatched!: () => void;
+  const postDispatched = new Promise<void>((resolve) => {
+    markDispatched = resolve;
+  });
+  vi.mocked(CapacitorHttp.request).mockImplementationOnce(() => {
+    markDispatched();
+    return new Promise((resolve) => {
+      resolvePost = resolve;
+    });
+  });
+
+  const firstAbort = new AbortController();
+  let firstSettled = false;
+  const firstUpload = client
+    .saveProgress(
+      { libraryId: 1, seriesId: 2, volumeId: 3, chapterId: 4, pageNum: 10 },
+      firstAbort.signal,
+    )
+    .then(() => {
+      firstSettled = true;
+    });
+
+  await postDispatched;
+  firstAbort.abort();
+  await Promise.resolve();
+  await Promise.resolve();
+  // Must not settle early while the native HTTP request is still in flight.
+  expect(firstSettled).toBe(false);
+
+  resolvePost({ status: 200, headers: {}, url: '', data: '' });
+  await expect(firstUpload).resolves.toBeUndefined();
+  expect(firstSettled).toBe(true);
 });
