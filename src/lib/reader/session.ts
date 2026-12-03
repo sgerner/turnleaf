@@ -12188,6 +12188,8 @@ export class ReaderSession {
       value.margin,
       value.bottomMargin,
       value.paragraphSpacing,
+      value.letterSpacing,
+      value.wordSpacing,
       value.alignment,
       value.publisherStyles ? 1 : 0,
       value.hyphenation ? 1 : 0,
