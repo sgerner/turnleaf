@@ -4179,6 +4179,7 @@ export class ReaderSession {
   private unloadedHookRegistered = false;
   private layoutGeneration = 0;
   private readonly trackedContents = new Set<Contents>();
+  private readonly wrappedDestroyContents = new WeakSet<Contents>();
   private readonly hardeningContents = new Set<Contents>();
   private readonly contentCleanups = new Map<Contents, Array<() => void>>();
   private readonly contentLinkStates = new Map<Contents, ContentLinkState>();
@@ -6632,6 +6633,7 @@ export class ReaderSession {
       }
       this.contentLinkStates.delete(contents);
     }
+    this.wrapContentsDestroy(contents);
     this.hardeningContents.add(contents);
     try {
       const mutableContents = contents as Contents & { textWidth?: () => number };
@@ -6677,7 +6679,7 @@ export class ReaderSession {
     if (this.destroyed) return;
     if (!this.sanitizedDocuments.has(contents.document)) {
       await sanitizeEpubDocument(contents.document, this.stylesheetCache);
-      if (this.destroyed) return;
+      if (!this.isContentsAlive(contents)) return;
       this.sanitizedDocuments.add(contents.document);
     }
     if (this.themeCss) {
@@ -7328,6 +7330,31 @@ export class ReaderSession {
         this.expandStyledView(view);
       }
     });
+  }
+
+  private wrapContentsDestroy(contents: Contents): void {
+    if (this.wrappedDestroyContents.has(contents)) return;
+    const destroyable = contents as Contents & { destroy?: (...args: unknown[]) => unknown };
+    if (typeof destroyable.destroy !== 'function') return;
+    this.wrappedDestroyContents.add(contents);
+    const hadOwnDestroy = Object.prototype.hasOwnProperty.call(destroyable, 'destroy');
+    const originalDestroy = destroyable.destroy;
+    let restored = false;
+    const restoreDestroy = () => {
+      if (restored) return;
+      restored = true;
+      this.wrappedDestroyContents.delete(contents);
+      if (hadOwnDestroy) {
+        destroyable.destroy = originalDestroy;
+      } else {
+        Reflect.deleteProperty(destroyable, 'destroy');
+      }
+    };
+    destroyable.destroy = (...args: unknown[]) => {
+      this.cleanupContents(contents);
+      return originalDestroy.apply(contents, args);
+    };
+    this.addContentCleanup(contents, restoreDestroy);
   }
 
   private addContentCleanup(contents: Contents, cleanup: () => void): void {
@@ -9873,7 +9900,8 @@ export class ReaderSession {
     const shouldNormalizeLightSurfaces =
       (this.appearance?.mode ?? 'light') === 'light' && publisherStyles;
     const lightPalette = shouldNormalizeLightSurfaces ? this.resolvePalette('light') : null;
-    const apply = (item: unknown, doc: Document | null | undefined) => {
+    const apply = (item: Contents | undefined, doc: Document | null | undefined) => {
+      if (item && (this.hardeningContents.has(item) || this.unloadedContents.has(item))) return;
       if (doc && !documents.has(doc)) {
         documents.add(doc);
         this.applyThemeCssToDocument(doc, css);
@@ -9885,7 +9913,7 @@ export class ReaderSession {
       }
       if (expandContents && item && typeof item === 'object' && !expanded.has(item)) {
         expanded.add(item);
-        (item as { expand?: () => void }).expand?.();
+        (item as unknown as { expand?: () => void }).expand?.();
       }
     };
     for (const item of [...this.getLoadedContents(), ...this.trackedContents]) {

@@ -3040,6 +3040,271 @@ describe('Reader mount lifecycle and TOC accessibility', () => {
     expect(reopenedDialog.querySelector('[data-reader-focus="passage-select"]')).not.toBeNull();
   });
 
+  it('skips getVisiblePassages while selectedText hides the passage picker and refreshes on cancel or save', async () => {
+    visiblePassagesMock.mockClear();
+    visiblePassagesMock.mockReturnValue([
+      { cfi: 'epubcfi(/6/2!/4/2/1:0)', text: 'Current page passage' },
+    ]);
+
+    mounted = mount(Reader, {
+      target,
+      props: {
+        bookUrl: 'blob:notes-book',
+        bookId: 'book-4',
+        title: 'Notes Book',
+        onBack: vi.fn(),
+        onRelocated: vi.fn(),
+      },
+    });
+    flushSync();
+
+    await vi.waitFor(() => {
+      expect(openSessionMock).toHaveBeenCalledOnce();
+    });
+
+    currentHandlers()?.onRelocated(
+      {
+        cfi: 'epubcfi(/6/2!/4/2/1:0)',
+        xpath: '//body/DocFragment[1]/body/p[1]',
+        href: 'chapter-1.xhtml',
+        percentage: 0.1,
+        spineIndex: 0,
+        pageIndex: 0,
+        pageCount: 5,
+      },
+      'restore',
+    );
+    currentHandlers()?.onSelection({
+      cfi: 'epubcfi(/6/2!/4/4/1:0,/1:0,/1:16)',
+      text: 'Selected passage',
+    });
+    await tick();
+    flushSync();
+
+    target.querySelector<HTMLButtonElement>('.reader-top-reveal')?.click();
+    await tick();
+    flushSync();
+
+    target.querySelector<HTMLButtonElement>('[aria-controls="reader-annotations"]')?.click();
+    await tick();
+    flushSync();
+
+    const annotationsDialog = target.querySelector<HTMLElement>('#reader-annotations');
+    expect(annotationsDialog).not.toBeNull();
+    expect(annotationsDialog?.textContent).toContain('Selected passage');
+    expect(annotationsDialog?.querySelector('select')).toBeNull();
+    expect(visiblePassagesMock).not.toHaveBeenCalled();
+
+    // Relocating while a selection draft keeps selectedText active also skips getVisiblePassages.
+    const noteTextarea = annotationsDialog?.querySelector<HTMLTextAreaElement>('textarea');
+    expect(noteTextarea).not.toBeNull();
+    noteTextarea!.value = 'Draft note';
+    noteTextarea!.dispatchEvent(new Event('input', { bubbles: true }));
+    flushSync();
+
+    currentHandlers()?.onRelocated(
+      {
+        cfi: 'epubcfi(/6/2!/4/6/1:0)',
+        xpath: '//body/DocFragment[1]/body/p[3]',
+        href: 'chapter-1.xhtml',
+        percentage: 0.3,
+        spineIndex: 0,
+        pageIndex: 1,
+        pageCount: 5,
+      },
+      'navigation',
+    );
+    await tick();
+    flushSync();
+    expect(visiblePassagesMock).not.toHaveBeenCalled();
+
+    // Canceling selectedText while Notes remains open refreshes visiblePassages and reveals the passage select.
+    const cancelButton = [...(annotationsDialog?.querySelectorAll('button') ?? [])].find(
+      (button) => button.textContent?.trim() === 'Cancel',
+    );
+    expect(cancelButton).not.toBeUndefined();
+    cancelButton!.click();
+    await tick();
+    flushSync();
+
+    expect(visiblePassagesMock).toHaveBeenCalledTimes(1);
+    expect(annotationsDialog?.querySelector('select')?.textContent).toContain(
+      'Current page passage',
+    );
+
+    // Selecting again, reopening Notes, and saving selectedText while Notes stays open also refreshes passages.
+    target.querySelector<HTMLButtonElement>('[aria-controls="reader-annotations"]')?.click();
+    await vi.waitFor(() => {
+      expect(target.querySelector('#reader-annotations')).toBeNull();
+    });
+
+    currentHandlers()?.onSelection({
+      cfi: 'epubcfi(/6/2!/4/8/1:0,/1:0,/1:14)',
+      text: 'Second excerpt',
+    });
+    await tick();
+    flushSync();
+
+    target.querySelector<HTMLButtonElement>('[aria-controls="reader-annotations"]')?.click();
+    await tick();
+    flushSync();
+    expect(visiblePassagesMock).toHaveBeenCalledTimes(1);
+
+    const reopenedDialog = target.querySelector<HTMLElement>('#reader-annotations');
+    expect(reopenedDialog?.textContent).toContain('Second excerpt');
+    reopenedDialog?.querySelector<HTMLButtonElement>('button[type="submit"]')?.click();
+    await tick();
+    flushSync();
+
+    expect(visiblePassagesMock).toHaveBeenCalledTimes(2);
+    expect(reopenedDialog?.querySelector('select')?.textContent).toContain('Current page passage');
+  });
+
+  it('refreshes visible passages without stealing modal focus when clipboard copy resolves after opening Notes', async () => {
+    let resolveClipboardWrite: () => void = () => {};
+    const writeTextMock = vi.fn(
+      () =>
+        new Promise<void>((resolve) => {
+          resolveClipboardWrite = resolve;
+        }),
+    );
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: { writeText: writeTextMock },
+    });
+
+    visiblePassagesMock.mockClear();
+    visiblePassagesMock.mockReturnValue([
+      { cfi: 'epubcfi(/6/2!/4/2/1:0)', text: 'Current page passage' },
+    ]);
+
+    mounted = mount(Reader, {
+      target,
+      props: {
+        bookUrl: 'blob:notes-copy-race-book',
+        bookId: 'book-copy-race',
+        title: 'Copy Race Book',
+        onBack: vi.fn(),
+        onRelocated: vi.fn(),
+      },
+    });
+    flushSync();
+
+    await vi.waitFor(() => {
+      expect(openSessionMock).toHaveBeenCalledOnce();
+    });
+
+    currentHandlers()?.onRelocated(
+      {
+        cfi: 'epubcfi(/6/2!/4/2/1:0)',
+        xpath: '//body/DocFragment[1]/body/p[1]',
+        href: 'chapter-1.xhtml',
+        percentage: 0.1,
+        spineIndex: 0,
+        pageIndex: 0,
+        pageCount: 5,
+      },
+      'restore',
+    );
+    currentHandlers()?.onSelection({
+      cfi: 'epubcfi(/6/2!/4/4/1:0,/1:0,/1:14)',
+      text: 'Copied excerpt',
+    });
+    await tick();
+    flushSync();
+
+    const copyButton = [...target.querySelectorAll<HTMLButtonElement>('button')].find(
+      (button) => button.textContent?.trim() === 'Copy text',
+    );
+    expect(copyButton).toBeDefined();
+    copyButton!.focus();
+    copyButton!.click();
+    expect(writeTextMock).toHaveBeenCalledWith('Copied excerpt');
+
+    // Open Notes while clipboard write is still in flight; selectedText still hides passage select.
+    target.querySelector<HTMLButtonElement>('.reader-top-reveal')?.click();
+    await tick();
+    flushSync();
+
+    target.querySelector<HTMLButtonElement>('[aria-controls="reader-annotations"]')?.click();
+    await tick();
+    flushSync();
+
+    const annotationsDialog = target.querySelector<HTMLElement>('#reader-annotations');
+    expect(annotationsDialog).not.toBeNull();
+    expect(visiblePassagesMock).not.toHaveBeenCalled();
+    expect(annotationsDialog?.querySelector('select')).toBeNull();
+
+    const closeNotesButton = annotationsDialog?.querySelector<HTMLButtonElement>(
+      '[aria-label="Close highlights and notes"]',
+    );
+    closeNotesButton?.focus();
+    expect(document.activeElement).toBe(closeNotesButton);
+
+    // Resolving clipboard copy clears selectedText, populates visiblePassages, and keeps focus inside Notes.
+    resolveClipboardWrite();
+    await vi.waitFor(() => {
+      expect(visiblePassagesMock).toHaveBeenCalledTimes(1);
+    });
+    await tick();
+    flushSync();
+
+    expect(annotationsDialog?.querySelector('select')?.textContent).toContain(
+      'Current page passage',
+    );
+    expect(document.activeElement).toBe(closeNotesButton);
+    expect(document.activeElement).not.toBe(target.querySelector('.reader-viewport iframe'));
+
+    // Second excerpt: when focus is inside the unmounting selectedText form, resolving copy moves focus to passage-select.
+    closeNotesButton?.click();
+    await tick();
+    flushSync();
+
+    currentHandlers()?.onSelection({
+      cfi: 'epubcfi(/6/2!/4/6/1:0,/1:0,/1:14)',
+      text: 'Second copied excerpt',
+    });
+    await tick();
+    flushSync();
+
+    const copyButtonAgain = [...target.querySelectorAll<HTMLButtonElement>('button')].find(
+      (button) => button.textContent?.trim() === 'Copy text',
+    );
+    expect(copyButtonAgain).toBeDefined();
+    copyButtonAgain?.click();
+    expect(writeTextMock).toHaveBeenLastCalledWith('Second copied excerpt');
+
+    target.querySelector<HTMLButtonElement>('.reader-top-reveal')?.click();
+    await tick();
+    flushSync();
+
+    target.querySelector<HTMLButtonElement>('[aria-controls="reader-annotations"]')?.click();
+    await tick();
+    flushSync();
+
+    const reopenedAnnotationsDialog = target.querySelector<HTMLElement>('#reader-annotations');
+    const saveHighlightButton = reopenedAnnotationsDialog?.querySelector<HTMLButtonElement>(
+      'form button[type="submit"]',
+    );
+    expect(saveHighlightButton).not.toBeNull();
+    saveHighlightButton?.focus();
+    expect(document.activeElement).toBe(saveHighlightButton);
+
+    resolveClipboardWrite();
+    await vi.waitFor(() => {
+      expect(visiblePassagesMock).toHaveBeenCalledTimes(2);
+    });
+    await tick();
+    flushSync();
+    await tick();
+
+    const passageSelect = reopenedAnnotationsDialog?.querySelector<HTMLSelectElement>(
+      '[data-reader-focus="passage-select"]',
+    );
+    expect(passageSelect).not.toBeNull();
+    expect(document.activeElement).toBe(passageSelect);
+  });
+
   it('applies reader color-scheme on .reader-shell independently of app mode across mixed-mode combinations', async () => {
     document.documentElement.dataset.theme = 'fennec';
     document.documentElement.dataset.mode = 'light';

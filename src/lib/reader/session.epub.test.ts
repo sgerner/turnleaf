@@ -138,6 +138,63 @@ describe('ReaderSession', () => {
     vi.unstubAllGlobals();
   });
 
+  it('cleans up offscreen links and selection when live contents are destroyed', async () => {
+    const session = new ReaderSession('book.epub');
+    const viewport = document.createElement('div');
+    const container = document.createElement('div');
+    container.className = 'epub-container';
+    const firstFrame = document.createElement('iframe');
+    const detachedFrame = document.createElement('iframe');
+    container.append(firstFrame, detachedFrame);
+    viewport.append(container);
+    vi.spyOn(viewport, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 300, 400));
+    vi.spyOn(container, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 300, 400));
+    vi.spyOn(firstFrame, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 900, 400));
+    vi.spyOn(detachedFrame, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 900, 400));
+
+    await session.open(viewport, null, null, null, defaultAppearance, vi.fn(), vi.fn());
+    const prepareContents = mockRendition.hooks.content.register.mock.calls[0]?.[0];
+
+    const firstDoc = document.implementation.createHTMLDocument('first');
+    const offscreenLink = firstDoc.createElement('a');
+    offscreenLink.setAttribute('href', '#note');
+    offscreenLink.textContent = 'Offscreen note';
+    vi.spyOn(offscreenLink, 'getClientRects').mockReturnValue([
+      new DOMRect(640, 20, 80, 18),
+    ] as unknown as DOMRectList);
+    firstDoc.body.append(offscreenLink);
+
+    const firstRemoveRanges = vi.fn();
+    const originalDestroy = vi.fn();
+    const removeListener = vi.spyOn(firstDoc, 'removeEventListener');
+    const firstContents = {
+      window: {
+        frameElement: firstFrame,
+        getSelection: () => ({ removeAllRanges: firstRemoveRanges }),
+      },
+      document: firstDoc,
+      sectionIndex: 0,
+      destroy: originalDestroy,
+      on: vi.fn(),
+    };
+    await prepareContents(firstContents);
+    expect(offscreenLink.getAttribute('tabindex')).toBe('-1');
+    expect(firstContents.destroy).not.toBe(originalDestroy);
+
+    // Calling contents.destroy() (as IframeView.destroy does in DefaultViewManager.clear) cleans up immediately.
+    firstContents.destroy();
+    expect(originalDestroy).toHaveBeenCalledOnce();
+    expect(firstContents.destroy).toBe(originalDestroy);
+    expect(offscreenLink.getAttribute('tabindex')).toBeNull();
+    expect(offscreenLink.hasAttribute('data-turnleaf-tabindex')).toBe(false);
+    expect(removeListener).toHaveBeenCalledWith('load', expect.any(Function), true);
+
+    session.clearTextSelection();
+    expect(firstRemoveRanges).not.toHaveBeenCalled();
+
+    session.destroy();
+  });
+
   it('refreshes archived stylesheet CSS when resource mappings change', async () => {
     const stylesheet = '.cover { background-image: url("../Images/cover.png"); }';
     const archiveUrlCache: Record<string, string> = {};

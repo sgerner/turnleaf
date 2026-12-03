@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- fix: release detached EPUB contents and preserve selection during clipboard writes
+
 - perf: index chapter links and refresh them after late layout changes
 
 - fix: keep a single reconnect retry queued while sync and refresh finish
