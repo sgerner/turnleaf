@@ -6,7 +6,6 @@ import {
 } from '../database/database';
 import { KavitaError, type KavitaClient } from '../kavita/client';
 import type { KavitaProgress } from '../kavita/types';
-import { markKavitaReachable, markKavitaUnreachable } from './reachability';
 
 const flushing = new Map<string, Promise<void>>();
 
@@ -34,15 +33,11 @@ async function run(client: KavitaClient, serverId: string): Promise<void> {
       attempted.set(item.bookId, item);
       try {
         await client.saveProgress(JSON.parse(item.payload) as KavitaProgress);
-        markKavitaReachable();
         await confirmSync(item.bookId, new Date().toISOString(), item.revision, item.updatedAt);
       } catch (error) {
         if (error instanceof KavitaError && error.transportDenied) {
           stoppedByTransport = true;
           break;
-        }
-        if (error instanceof KavitaError && (error.kind === 'network' || error.kind === 'server')) {
-          markKavitaUnreachable();
         }
         await markSyncFailure(
           item.bookId,
