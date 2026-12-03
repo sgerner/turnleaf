@@ -47,6 +47,7 @@ export type { TocItem } from './toc';
 
 export interface ReaderLocation {
   cfi: string;
+  endCfi?: string;
   xpath: string | null;
   href: string;
   percentage: number;
@@ -5399,6 +5400,9 @@ export class ReaderSession {
       pageIndex,
       pageCount,
       xpath: this.cfiToXPath(start.cfi, start.index),
+      ...(location.end?.index === start.index && location.end.cfi
+        ? { endCfi: location.end.cfi }
+        : {}),
       ...(passedAnchors !== undefined ? { passedAnchors } : {}),
     };
     if (returnTarget) {
