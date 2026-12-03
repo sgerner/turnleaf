@@ -2700,7 +2700,9 @@ describe('LAN transport and Kavita reachability component journeys', () => {
       () =>
         fixture!.uploads.length === 1 &&
         harness.files.has('covers/primary/s1-v10-c101.img') &&
-        !container!.textContent?.includes('Kavita could not be reached'),
+        !container!.textContent?.includes('Kavita could not be reached') &&
+        container!.querySelector<HTMLButtonElement>('button[aria-label="Refresh library"]')
+          ?.disabled === false,
     );
     expect(fixture.uploads[0]).toMatchObject({ chapterId: 101, pageNum: 4 });
 
@@ -2736,7 +2738,9 @@ describe('LAN transport and Kavita reachability component journeys', () => {
     await waitForCondition(
       () =>
         fixture!.uploads.length === 2 &&
-        !container!.textContent?.includes('Kavita could not be reached'),
+        !container!.textContent?.includes('Kavita could not be reached') &&
+        container!.querySelector<HTMLButtonElement>('button[aria-label="Refresh library"]')
+          ?.disabled === false,
     );
     expect(fixture.uploads[1]).toMatchObject({ chapterId: 101, pageNum: 6 });
 
@@ -2883,7 +2887,9 @@ describe('LAN transport and Kavita reachability component journeys', () => {
       () =>
         fixture!.uploads.length === 1 &&
         harness.files.has('covers/primary/s1-v10-c101.img') &&
-        !container!.textContent?.includes('Kavita could not be reached'),
+        !container!.textContent?.includes('Kavita could not be reached') &&
+        container!.querySelector<HTMLButtonElement>('button[aria-label="Refresh library"]')
+          ?.disabled === false,
     );
     expect(fixture.uploads[0]).toMatchObject({ chapterId: 101, pageNum: 5 });
 
@@ -2922,7 +2928,9 @@ describe('LAN transport and Kavita reachability component journeys', () => {
     await waitForCondition(
       () =>
         fixture!.uploads.length === 2 &&
-        !container!.textContent?.includes('Kavita could not be reached'),
+        !container!.textContent?.includes('Kavita could not be reached') &&
+        container!.querySelector<HTMLButtonElement>('button[aria-label="Refresh library"]')
+          ?.disabled === false,
     );
     expect(fixture.uploads[1]).toMatchObject({ chapterId: 101, pageNum: 7 });
 
@@ -3067,7 +3075,8 @@ describe('LAN transport and Kavita reachability component journeys', () => {
         state?.xpath === '/body/DocFragment[8]/body/p[4]' &&
         state.percentage === 0.8 &&
         !state.pendingSync &&
-        storedBook?.pagesRead === 8
+        storedBook?.pagesRead === 8 &&
+        fixture!.requests.some((item) => item.path === '/api/Series/series-detail')
       );
     });
 
@@ -3098,12 +3107,14 @@ describe('LAN transport and Kavita reachability component journeys', () => {
     harness.emitAppState(false);
     fixture.setDropConnections(false);
     harness.clockOffsetMs += 6_000;
+    fixture.requests.length = 0;
     harness.emitAppState(true);
 
     await waitForCondition(
       () =>
         fixture!.uploads.some((item) => item.pageNum === 9) &&
-        harness.database!.prepare('SELECT * FROM sync_queue').all().length === 0,
+        harness.database!.prepare('SELECT * FROM sync_queue').all().length === 0 &&
+        fixture!.requests.some((item) => item.path === '/api/Series/series-detail'),
     );
     await new Promise((resolve) => setTimeout(resolve, 60));
     expect(harness.displayServerLocationCalls).toHaveLength(0);
