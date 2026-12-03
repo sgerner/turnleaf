@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- test(android): match system launch mode in reading journey
 - feat: adapt EPUB reading controls to right-to-left and vertical books
 
 - feat: filter the library by series or author from book actions

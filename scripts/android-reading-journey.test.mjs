@@ -1,8 +1,10 @@
+import { readFileSync } from 'node:fs';
 import { JSDOM } from 'jsdom';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createCdpClient } from './android-cdp.mjs';
 import { validateEpubArchive } from '../src/lib/downloads/epub-validation';
 import {
+  assertExpectedLaunchMode,
   attachNetworkMonitor,
   chapterIsolated,
   chapterPosition,
@@ -18,6 +20,9 @@ import {
   waitForStableChapterPosition,
   waitForStablePassageUpload,
 } from './android-reading-journey.mjs';
+
+const indexHtml = readFileSync(new URL('../index.html', import.meta.url), 'utf8');
+const bootThemeScript = readFileSync(new URL('../public/boot-theme.js', import.meta.url), 'utf8');
 
 const fixtures = [];
 
@@ -566,5 +571,55 @@ describe('Android reading journey styledChapter and chapterIsolated probes', () 
     await expect(window.eval(styledChapter(1))).rejects.toThrow(
       'CSP violations: style-src-elem:blob',
     );
+  });
+});
+
+describe('Android reading journey cold-launch mode assertion', () => {
+  function bootColdWindow(prefersLight) {
+    const dom = new JSDOM(indexHtml, {
+      url: 'https://localhost/index.html',
+      runScripts: 'outside-only',
+    });
+    const { window } = dom;
+    window.matchMedia = (query) => ({
+      matches: query === '(prefers-color-scheme: light)' ? prefersLight : !prefersLight,
+      media: query,
+      onchange: null,
+      addListener: () => {},
+      removeListener: () => {},
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      dispatchEvent: () => false,
+    });
+    window.eval(bootThemeScript);
+    return window;
+  }
+
+  it('accepts light launch mode when the device prefers a light color scheme', async () => {
+    const window = bootColdWindow(true);
+    const web = { evaluate: async (expression) => window.eval(expression) };
+
+    await expect(assertExpectedLaunchMode(web)).resolves.toBeUndefined();
+    expect(window.document.documentElement.dataset.mode).toBe('light');
+
+    window.document.documentElement.dataset.mode = 'dark';
+    await expect(assertExpectedLaunchMode(web)).rejects.toThrow(
+      'Expected light launch mode, received dark.',
+    );
+    window.close();
+  });
+
+  it('accepts dark launch mode when the device prefers a dark color scheme', async () => {
+    const window = bootColdWindow(false);
+    const web = { evaluate: async (expression) => window.eval(expression) };
+
+    await expect(assertExpectedLaunchMode(web)).resolves.toBeUndefined();
+    expect(window.document.documentElement.dataset.mode).toBe('dark');
+
+    window.document.documentElement.dataset.mode = 'light';
+    await expect(assertExpectedLaunchMode(web)).rejects.toThrow(
+      'Expected dark launch mode, received light.',
+    );
+    window.close();
   });
 });
