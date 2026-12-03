@@ -72,6 +72,14 @@ export function activeElement(): HTMLElement | null {
     : null;
 }
 
+export function focusViewEntry(node: HTMLElement): void {
+  queueMicrotask(() => {
+    if (canRestoreFocusTarget(node) && !canRestoreFocusTarget(activeElement())) {
+      node.focus({ preventScroll: true });
+    }
+  });
+}
+
 export function focusFirstElement(container: HTMLElement | null): void {
   if (!container || isHiddenOrInert(container)) return;
   const candidates = container.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR);

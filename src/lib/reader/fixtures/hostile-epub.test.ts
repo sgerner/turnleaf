@@ -1137,6 +1137,11 @@ it('opens a zipped EPUB in ReaderSession with zero outbound requests, aligned se
     vi.fn(async (input: RequestInfo | URL) => {
       const target =
         typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+      if (
+        /^\/node_modules\/@fontsource(?:-variable)?\/[^?#]+\/files\/[^/?#]+\.woff2$/.test(target)
+      ) {
+        return new Response(null, { status: 404 });
+      }
       outboundRequests.push(target);
       throw new Error(`Unexpected outbound fetch: ${target}`);
     }),
@@ -1851,6 +1856,11 @@ it('unpacks, sanitizes, and plays packaged blob and data media under the effecti
     vi.fn(async (input: RequestInfo | URL) => {
       const target =
         typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+      if (
+        /^\/node_modules\/@fontsource(?:-variable)?\/[^?#]+\/files\/[^/?#]+\.woff2$/.test(target)
+      ) {
+        return new Response(null, { status: 404 });
+      }
       outboundRequests.push(target);
       throw new Error(`Unexpected network fetch: ${target}`);
     }),

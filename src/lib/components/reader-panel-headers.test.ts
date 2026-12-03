@@ -10,7 +10,12 @@ type ExpectedPanelSpec = {
   heading: string;
   closeLabel: string;
   closeHandler:
-    'closeSettings' | 'closeToc' | 'closeSearch' | 'closeBookmarks' | 'closeAnnotations';
+    | 'closeSettings'
+    | 'closeToc'
+    | 'closeJump'
+    | 'closeSearch'
+    | 'closeBookmarks'
+    | 'closeAnnotations';
 };
 
 const EXPECTED_PANELS: readonly ExpectedPanelSpec[] = [
@@ -27,6 +32,13 @@ const EXPECTED_PANELS: readonly ExpectedPanelSpec[] = [
     heading: "t('reader.toc.title')",
     closeLabel: "t('reader.toc.closeAriaLabel')",
     closeHandler: 'closeToc',
+  },
+  {
+    panelId: 'reader-jump',
+    titleId: 'reader-jump-title',
+    heading: "t('reader.jump.title')",
+    closeLabel: "t('reader.jump.closeAriaLabel')",
+    closeHandler: 'closeJump',
   },
   {
     panelId: 'reader-search',
