@@ -57,6 +57,8 @@ export interface OpenLocalProgress {
   percentage: number;
   pendingSync: boolean;
   xpath: string | null;
+  serverPageNum?: number | null;
+  serverXpath?: string | null;
 }
 
 export interface OpenRemoteProgress {
@@ -66,19 +68,61 @@ export interface OpenRemoteProgress {
 
 export type OpenProgressDecision = 'local' | 'remote' | 'conflict' | 'none';
 
+function normalizeLocatorXPath(xpath: string | null | undefined): string | null {
+  const trimmed = xpath?.trim().replace(/\/+$/, '');
+  return trimmed ? trimmed : null;
+}
+
+function remoteMatchesServerBaseline(
+  local: OpenLocalProgress,
+  remote: OpenRemoteProgress,
+): boolean {
+  const baselinePageNum = local.serverPageNum ?? null;
+  const baselineXpath = normalizeLocatorXPath(local.serverXpath);
+  if (baselinePageNum === null && baselineXpath === null) {
+    return false;
+  }
+  const remoteXpath = normalizeLocatorXPath(remote.bookScrollId);
+  if (baselinePageNum !== null && remote.pageNum !== baselinePageNum) {
+    return false;
+  }
+  return remoteXpath === baselineXpath;
+}
+
 export function chooseOpenProgress(
   local: OpenLocalProgress | null,
   remote: OpenRemoteProgress | null,
   bookPages: number,
   preferFurthest: boolean,
+  downloadedPages?: number | null,
 ): OpenProgressDecision {
   const hasRemoteLocation = Boolean(remote?.bookScrollId || (remote && remote.pageNum > 0));
   if (!local && hasRemoteLocation) return 'remote';
   if (!local) return 'none';
   if (!hasRemoteLocation) return 'local';
 
+  const incompatibleSpine = Boolean(
+    downloadedPages && downloadedPages > 0 && bookPages > 0 && downloadedPages !== bookPages,
+  );
+
   if (local.pendingSync) {
-    return !local.xpath || remote?.bookScrollId !== local.xpath ? 'conflict' : 'local';
+    const localXpath = normalizeLocatorXPath(local.xpath);
+    const remoteXpath = normalizeLocatorXPath(remote?.bookScrollId);
+    if (!incompatibleSpine && localXpath && remoteXpath === localXpath) return 'local';
+    if (
+      !localXpath &&
+      local.percentage >= 1 &&
+      !remoteXpath &&
+      remote !== null &&
+      bookPages > 0 &&
+      remote.pageNum >= bookPages
+    ) {
+      return 'local';
+    }
+    if (remote !== null && remoteMatchesServerBaseline(local, remote)) {
+      return 'local';
+    }
+    return 'conflict';
   }
 
   if (preferFurthest && remote && bookPages > 0 && remote.pageNum >= bookPages) {
@@ -88,15 +132,15 @@ export function chooseOpenProgress(
   // Kavita's XPath does not retain EPUB.js's exact CFI. When both snapshots
   // point at the same element, keep the finer local locator even with
   // automatic furthest selection turned off.
-  if (local.xpath && remote?.bookScrollId === local.xpath) return 'local';
+  if (!incompatibleSpine && local.xpath && remote?.bookScrollId === local.xpath) return 'local';
 
   if (preferFurthest && remote) {
     if (local.percentage >= 1) return 'local';
-    if (local.xpath && remote.bookScrollId) {
+    if (!incompatibleSpine && local.xpath && remote.bookScrollId) {
       const location = compareKavitaLocations(local.xpath, remote.bookScrollId);
       return location === 'remote' ? 'remote' : 'local';
     }
-    const remotePercentage = bookPages ? remote.pageNum / bookPages : 0;
+    const remotePercentage = bookPages > 0 ? remote.pageNum / bookPages : 0;
     return chooseFurthestProgress(local.percentage, remotePercentage);
   }
 

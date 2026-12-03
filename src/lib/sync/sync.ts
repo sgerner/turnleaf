@@ -1,5 +1,6 @@
 import {
   confirmSync,
+  getActivePendingSyncItem,
   getPendingSync,
   getSyncEpoch,
   markSyncFailure,
@@ -418,10 +419,43 @@ async function run(
       }
     }
 
+    let activePayloadJson = item.payload;
     if (!serverUpdatedAt) {
       if (signal.aborted || !isEpochValid(epochBeforeRead)) break;
-      attempted.set(item.bookId, item);
-      const hadExistingIntent = matchingUpload?.status === 'intent';
+
+      let activeItem: PendingSyncItem | null;
+      try {
+        activeItem = await getActivePendingSyncItem(
+          serverId,
+          item.bookId,
+          item.revision,
+          item.updatedAt,
+        );
+      } catch (verifyError) {
+        if (!isEpochValid(epochBeforeRead)) return;
+        if (signal.aborted) break;
+        attempted.set(item.bookId, item);
+        failures.set(item.bookId, verifyError);
+        continue;
+      }
+      if (!isEpochValid(epochBeforeRead)) return;
+      if (signal.aborted) break;
+      if (!activeItem) {
+        await deleteUnconfirmedUpload(serverId, item.bookId, epoch).catch(() => {});
+        continue;
+      }
+
+      activePayloadJson = activeItem.payload;
+      try {
+        payload = JSON.parse(activePayloadJson) as KavitaProgress;
+      } catch (parseError) {
+        attempted.set(item.bookId, activeItem);
+        failures.set(item.bookId, parseError);
+        continue;
+      }
+
+      const hadExistingIntent =
+        matchingUpload?.status === 'intent' && matchingUpload.payload === activePayloadJson;
       if (!hadExistingIntent) {
         try {
           await recordUnconfirmedUpload(
@@ -431,7 +465,7 @@ async function run(
               status: 'intent',
               revision: item.revision,
               updatedAt: item.updatedAt,
-              payload: item.payload,
+              payload: activePayloadJson,
               intentRecordedAt: new Date().toISOString(),
             },
             epoch,
@@ -439,6 +473,7 @@ async function run(
         } catch (intentError) {
           if (!isEpochValid(epochBeforeRead)) return;
           if (signal.aborted) break;
+          attempted.set(item.bookId, activeItem);
           failures.set(item.bookId, intentError);
           continue;
         }
@@ -447,9 +482,48 @@ async function run(
           await deleteUnconfirmedUpload(serverId, item.bookId, epoch).catch(() => {});
           break;
         }
+
+        try {
+          activeItem = await getActivePendingSyncItem(
+            serverId,
+            item.bookId,
+            item.revision,
+            item.updatedAt,
+          );
+        } catch (verifyError) {
+          if (!isEpochValid(epochBeforeRead)) return;
+          if (signal.aborted) {
+            await deleteUnconfirmedUpload(serverId, item.bookId, epoch).catch(() => {});
+            break;
+          }
+          attempted.set(item.bookId, { ...item, payload: activePayloadJson });
+          failures.set(item.bookId, verifyError);
+          continue;
+        }
+        if (!isEpochValid(epochBeforeRead)) return;
+        if (signal.aborted) {
+          await deleteUnconfirmedUpload(serverId, item.bookId, epoch).catch(() => {});
+          break;
+        }
+        if (!activeItem) {
+          await deleteUnconfirmedUpload(serverId, item.bookId, epoch).catch(() => {});
+          continue;
+        }
+        if (activeItem.payload !== activePayloadJson) {
+          activePayloadJson = activeItem.payload;
+          try {
+            payload = JSON.parse(activePayloadJson) as KavitaProgress;
+          } catch (parseError) {
+            await deleteUnconfirmedUpload(serverId, item.bookId, epoch).catch(() => {});
+            attempted.set(item.bookId, activeItem);
+            failures.set(item.bookId, parseError);
+            continue;
+          }
+        }
       } else if (signal.aborted) {
         break;
       }
+      attempted.set(item.bookId, { ...activeItem, payload: activePayloadJson });
 
       try {
         await client.saveProgress(payload, signal);
@@ -470,7 +544,7 @@ async function run(
             uploadError instanceof Error ? uploadError.message : 'Sync failed',
             item.revision,
             item.updatedAt,
-            { expectedPayload: item.payload, serverId, epoch },
+            { expectedPayload: activePayloadJson, serverId, epoch },
           );
         } catch {
           // Keep syncing remaining books even if SQLite cannot record this failure yet.
@@ -501,7 +575,7 @@ async function run(
             status: 'accepted',
             revision: item.revision,
             updatedAt: item.updatedAt,
-            payload: item.payload,
+            payload: activePayloadJson,
             serverUpdatedAt: acceptedAt,
             localSyncedAt: acceptedAt,
           },
@@ -530,10 +604,14 @@ async function run(
         item.revision,
         item.updatedAt,
         {
-          expectedPayload: item.payload,
+          expectedPayload: activePayloadJson,
           ...(localSyncedAt !== undefined ? { localSyncedAt } : {}),
           serverId,
           epoch,
+        },
+        {
+          pageNum: typeof payload.pageNum === 'number' ? payload.pageNum : null,
+          bookScrollId: normalizeScrollId(payload.bookScrollId),
         },
       );
       if (!isEpochValid(epochBeforeRead)) return;
