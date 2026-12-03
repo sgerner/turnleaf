@@ -96,12 +96,28 @@
     activeElement,
     focusFirstElement,
     focusModal,
+    isFocusableElement,
     restoreFocus,
     restoreModalFocus,
     trapModalKeydown,
   } from '../a11y/modal-focus';
   import { scrollElementByPage } from '../a11y/stage-scroll';
   import ConfirmDialog from './ConfirmDialog.svelte';
+  import {
+    ANNOTATION_ESTIMATED_HEIGHT_PX,
+    BOOKMARK_ESTIMATED_HEIGHT_PX,
+    ItemHeightCache,
+    PANEL_FALLBACK_VIEWPORT_HEIGHT_PX,
+    PANEL_LIST_GAP_PX,
+    PANEL_OVERSCAN_ITEMS,
+    buildVirtualListSegments,
+    calculateVariableHeightWindow,
+    clipAnnotationAriaExcerpt,
+    computeVariableHeightLayout,
+    createCardSizeTracker,
+    getRenderedPanelIndices,
+    targetScrollTopForPanelItem,
+  } from '../reader/panel-virtualization';
   import {
     MAX_TOC_VISUAL_DEPTH,
     TOC_FALLBACK_VIEWPORT_HEIGHT_PX,
@@ -207,7 +223,9 @@
   let tocPanel = $state<HTMLElement | null>(null);
   let tocScrollContainer = $state<HTMLElement | null>(null);
   let bookmarksPanel = $state<HTMLElement | null>(null);
+  let bookmarksListElement = $state<HTMLUListElement | null>(null);
   let annotationsPanel = $state<HTMLElement | null>(null);
+  let annotationsListElement = $state<HTMLUListElement | null>(null);
   let searchPanel = $state<HTMLElement | null>(null);
   let syncConfirmationPanel = $state<HTMLElement | null>(null);
   let readerConfirmPanel = $state<HTMLElement | null>(null);
@@ -270,6 +288,31 @@
   let annotationChapterFilter = $state('');
   let annotationNoteFilter = $state<AnnotationNoteFilter>('all');
   const annotationDrafts = new SvelteMap<string, string>();
+  let bookmarksScrollTop = $state(0);
+  let bookmarksViewportHeight = $state(PANEL_FALLBACK_VIEWPORT_HEIGHT_PX);
+  let bookmarksListOffsetTop = $state(0);
+  let bookmarksListGapPx = $state(PANEL_LIST_GAP_PX);
+  let focusedBookmarkIndex = $state(-1);
+  let bookmarkHeightsVersion = $state(0);
+  const bookmarkHeightCache = new ItemHeightCache();
+  const bookmarkSizeTracker = createCardSizeTracker(bookmarkHeightCache, () => {
+    if (!destroyed) bookmarkHeightsVersion += 1;
+  });
+  const observeBookmarkCard = (node: HTMLElement, id: string) =>
+    bookmarkSizeTracker.observe(node, id);
+
+  let annotationsScrollTop = $state(0);
+  let annotationsViewportHeight = $state(PANEL_FALLBACK_VIEWPORT_HEIGHT_PX);
+  let annotationsListOffsetTop = $state(0);
+  let annotationsListGapPx = $state(PANEL_LIST_GAP_PX);
+  let focusedAnnotationIndex = $state(-1);
+  let annotationHeightsVersion = $state(0);
+  const annotationHeightCache = new ItemHeightCache();
+  const annotationSizeTracker = createCardSizeTracker(annotationHeightCache, () => {
+    if (!destroyed) annotationHeightsVersion += 1;
+  });
+  const observeAnnotationCard = (node: HTMLElement, id: string) =>
+    annotationSizeTracker.observe(node, id);
 
   const annotationChapterOptions = $derived(annotationChapters(annotations));
   const activeAnnotationChapterFilter = $derived(
@@ -291,10 +334,17 @@
     }),
   );
 
+  function resetAnnotationsListScroll(): void {
+    focusedAnnotationIndex = -1;
+    annotationsScrollTop = 0;
+    if (annotationsPanel) annotationsPanel.scrollTop = 0;
+  }
+
   function clearAnnotationFilters(restoreSearchFocus = false): void {
     annotationSearchQuery = '';
     annotationChapterFilter = '';
     annotationNoteFilter = 'all';
+    resetAnnotationsListScroll();
     if (restoreSearchFocus) {
       focusReaderTarget(() => annotationsPanel, 'annotation-search');
     }
@@ -731,6 +781,44 @@
     };
   });
 
+  $effect(() => {
+    bookmarkHeightCache.prune(bookmarks.map((entry) => entry.id));
+  });
+
+  $effect(() => {
+    annotationHeightCache.prune(annotations.map((entry) => entry.id));
+  });
+
+  $effect(() => {
+    if (!bookmarksVisible || !bookmarksPanel) return;
+    void bookmarkLimitMessage;
+    void bookmarks.length;
+    void tick().then(() => syncBookmarksVirtualMetrics(true));
+    if (typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(() => syncBookmarksVirtualMetrics(true));
+    observer.observe(bookmarksPanel);
+    if (bookmarksListElement) observer.observe(bookmarksListElement);
+    return () => observer.disconnect();
+  });
+
+  $effect(() => {
+    if (!annotationsVisible || !annotationsPanel) return;
+    void selectedText;
+    void visiblePassages.length;
+    void annotationLimitMessage;
+    void exportFallback;
+    void annotations.length;
+    void filteredAnnotations.length;
+    void annotationFiltersActive;
+    const listElement = annotationsListElement;
+    void tick().then(() => syncAnnotationsVirtualMetrics(true));
+    if (typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(() => syncAnnotationsVirtualMetrics(true));
+    observer.observe(annotationsPanel);
+    if (listElement) observer.observe(listElement);
+    return () => observer.disconnect();
+  });
+
   async function retryReaderOpen(): Promise<void> {
     if (!startupOpenFailed || !onRetryDownload || retryingReader) return;
     retryingReader = true;
@@ -783,6 +871,10 @@
     document.title = previousDocumentTitle;
     if (hideTimer !== null) window.clearTimeout(hideTimer);
     if (tocVirtualizationFrame !== null) window.cancelAnimationFrame(tocVirtualizationFrame);
+    bookmarkSizeTracker.disconnect();
+    annotationSizeTracker.disconnect();
+    bookmarkHeightCache.clear();
+    annotationHeightCache.clear();
     pendingTocSelection = null;
     flushPendingPreferences();
     searchController?.abort();
@@ -807,21 +899,57 @@
     if (restoreToolbarFocus) void tick().then(() => focusFirstElement(readerToolbar));
   }
 
+  function escapeSelectorValue(value: string): string {
+    if (typeof CSS !== 'undefined' && typeof CSS.escape === 'function') {
+      return CSS.escape(value);
+    }
+    return value.replace(/["\\]/g, '\\$&');
+  }
+
+  async function focusReaderTargetAsync(
+    getPanel: () => HTMLElement | null,
+    selector: string,
+    id: string,
+  ): Promise<void> {
+    const expectedAnnotationsGen = annotationsPanelGeneration;
+    await tick();
+    if (destroyed) return;
+    const panel = getPanel();
+    if (!panel) return;
+
+    if (panel === bookmarksPanel) {
+      const bookmarkIndex = bookmarks.findIndex((entry) => entry.id === id);
+      if (bookmarkIndex >= 0) {
+        await scrollBookmarkIndexIntoView(bookmarkIndex);
+      }
+    } else if (panel === annotationsPanel) {
+      if (annotationsPanelGeneration !== expectedAnnotationsGen) return;
+      const annotationIndex = filteredAnnotations.findIndex((entry) => entry.id === id);
+      if (annotationIndex >= 0) {
+        await scrollAnnotationIndexIntoView(annotationIndex);
+      }
+      if (annotationsPanelGeneration !== expectedAnnotationsGen) return;
+    }
+
+    if (destroyed || getPanel() !== panel) return;
+    focusModal(getPanel, (container) => container.querySelector<HTMLElement>(selector));
+  }
+
   function focusReaderTarget(
-    panel: HTMLElement | null | (() => HTMLElement | null),
+    panelOrGetter: HTMLElement | null | (() => HTMLElement | null),
     target: string,
     id?: string,
   ): void {
-    focusModal(typeof panel === 'function' ? panel : () => panel, (container) => {
-      const controls = container.querySelectorAll<HTMLElement>('[data-reader-focus]');
-      return (
-        [...controls].find(
-          (control) =>
-            control.dataset.readerFocus === target &&
-            (id === undefined || control.dataset.readerFocusId === id),
-        ) ?? null
-      );
-    });
+    const getPanel = typeof panelOrGetter === 'function' ? panelOrGetter : () => panelOrGetter;
+    const selector =
+      id === undefined
+        ? `[data-reader-focus="${escapeSelectorValue(target)}"]`
+        : `[data-reader-focus="${escapeSelectorValue(target)}"][data-reader-focus-id="${escapeSelectorValue(id)}"]`;
+    if (id === undefined) {
+      focusModal(getPanel, (container) => container.querySelector<HTMLElement>(selector));
+      return;
+    }
+    void focusReaderTargetAsync(getPanel, selector, id);
   }
 
   function hasOpenReaderPanel(): boolean {
@@ -1076,11 +1204,14 @@
     settingsOpener = null;
     annotationsOpener = null;
     searchOpener = null;
+    focusedBookmarkIndex = -1;
+    bookmarksScrollTop = 0;
     focusModal(() => bookmarksPanel);
   }
 
   function closeBookmarks(): void {
     bookmarksVisible = false;
+    focusedBookmarkIndex = -1;
     editingBookmarkId = null;
     bookmarkMessage = '';
     bookmarkLimitMessage = '';
@@ -1166,6 +1297,8 @@
     searchController?.abort();
     searchController = null;
     searching = false;
+    focusedAnnotationIndex = -1;
+    annotationsScrollTop = 0;
     if (focusAnnotationId) {
       if (!filteredAnnotations.some((entry) => entry.id === focusAnnotationId)) {
         clearAnnotationFilters();
@@ -1179,6 +1312,7 @@
   function closeAnnotations(): void {
     annotationsPanelGeneration += 1;
     annotationsVisible = false;
+    focusedAnnotationIndex = -1;
     if (!hasSelectionDraft()) {
       selectedText = null;
       selectedPassage = null;
@@ -1250,6 +1384,8 @@
     bookmarksVisible = false;
     if (annotationsVisible) annotationsPanelGeneration += 1;
     annotationsVisible = false;
+    focusedBookmarkIndex = -1;
+    focusedAnnotationIndex = -1;
     searchVisible = false;
     settingsOpener = null;
     bookmarksOpener = null;
@@ -1341,6 +1477,403 @@
       maximumFractionDigits: 1,
     }),
   );
+  const editingBookmarkIndex = $derived(
+    editingBookmarkId ? bookmarks.findIndex((entry) => entry.id === editingBookmarkId) : -1,
+  );
+  const bookmarkVirtualLayout = $derived.by(() => {
+    void bookmarkHeightsVersion;
+    return computeVariableHeightLayout(
+      bookmarks,
+      bookmarkHeightCache,
+      BOOKMARK_ESTIMATED_HEIGHT_PX,
+      bookmarksListGapPx,
+    );
+  });
+  const bookmarkVirtualWindow = $derived.by(() => {
+    const listScrollTop = Math.max(0, bookmarksScrollTop - bookmarksListOffsetTop);
+    const effectiveViewport = Math.max(
+      0,
+      Math.min(
+        bookmarksViewportHeight,
+        bookmarksScrollTop + bookmarksViewportHeight - bookmarksListOffsetTop,
+      ),
+    );
+    return calculateVariableHeightWindow(
+      bookmarkVirtualLayout,
+      listScrollTop,
+      effectiveViewport,
+      PANEL_OVERSCAN_ITEMS,
+    );
+  });
+  const confirmingBookmarkIndex = $derived.by(() => {
+    const confirm = readerConfirm;
+    if (confirm?.kind !== 'delete-bookmark' || confirm.source !== 'list') return -1;
+    return bookmarks.findIndex((entry) => entry.id === confirm.bookmark.id);
+  });
+  const renderedBookmarkIndices = $derived(
+    getRenderedPanelIndices(bookmarks.length, bookmarkVirtualWindow, [
+      focusedBookmarkIndex,
+      editingBookmarkIndex,
+      confirmingBookmarkIndex,
+    ]),
+  );
+  const bookmarkSegments = $derived(
+    buildVirtualListSegments(
+      bookmarks,
+      bookmarkVirtualLayout,
+      renderedBookmarkIndices,
+      bookmarksListGapPx,
+    ),
+  );
+
+  const editingAnnotationIndex = $derived(
+    editingAnnotationId
+      ? filteredAnnotations.findIndex((entry) => entry.id === editingAnnotationId)
+      : -1,
+  );
+  const confirmingAnnotationIndex = $derived.by(() => {
+    const confirm = readerConfirm;
+    if (confirm?.kind !== 'delete-annotation') return -1;
+    return filteredAnnotations.findIndex((entry) => entry.id === confirm.annotation.id);
+  });
+  const annotationVirtualLayout = $derived.by(() => {
+    void annotationHeightsVersion;
+    return computeVariableHeightLayout(
+      filteredAnnotations,
+      annotationHeightCache,
+      ANNOTATION_ESTIMATED_HEIGHT_PX,
+      annotationsListGapPx,
+    );
+  });
+  const annotationVirtualWindow = $derived.by(() => {
+    const listScrollTop = Math.max(0, annotationsScrollTop - annotationsListOffsetTop);
+    const effectiveViewport = Math.max(
+      0,
+      Math.min(
+        annotationsViewportHeight,
+        annotationsScrollTop + annotationsViewportHeight - annotationsListOffsetTop,
+      ),
+    );
+    return calculateVariableHeightWindow(
+      annotationVirtualLayout,
+      listScrollTop,
+      effectiveViewport,
+      PANEL_OVERSCAN_ITEMS,
+    );
+  });
+  const renderedAnnotationIndices = $derived(
+    getRenderedPanelIndices(filteredAnnotations.length, annotationVirtualWindow, [
+      focusedAnnotationIndex,
+      editingAnnotationIndex,
+      confirmingAnnotationIndex,
+    ]),
+  );
+  const annotationSegments = $derived(
+    buildVirtualListSegments(
+      filteredAnnotations,
+      annotationVirtualLayout,
+      renderedAnnotationIndices,
+      annotationsListGapPx,
+    ),
+  );
+
+  const CARD_FOCUSABLE_SELECTOR = [
+    'a[href]',
+    'area[href]',
+    'button:not([disabled])',
+    'input:not([disabled])',
+    'select:not([disabled])',
+    'textarea:not([disabled])',
+    '[tabindex]:not([tabindex="-1"])',
+  ].join(',');
+
+  function panelViewportHeight(panel: HTMLElement): number {
+    return panel.clientHeight > 0 ? panel.clientHeight : PANEL_FALLBACK_VIEWPORT_HEIGHT_PX;
+  }
+
+  function readListGapPx(list: HTMLElement | null): number {
+    if (!list || typeof window === 'undefined' || typeof window.getComputedStyle !== 'function') {
+      return PANEL_LIST_GAP_PX;
+    }
+    const parsed = Number.parseFloat(window.getComputedStyle(list).rowGap);
+    return Number.isFinite(parsed) && parsed >= 0 ? parsed : PANEL_LIST_GAP_PX;
+  }
+
+  function getPanelListOffsetTop(panel: HTMLElement, list: HTMLElement): number {
+    let top = 0;
+    let current: HTMLElement | null = list;
+    while (current && current !== panel) {
+      top += current.offsetTop || 0;
+      const offsetParent = current.offsetParent as HTMLElement | null;
+      if (offsetParent) {
+        if (offsetParent === panel || !panel.contains(offsetParent)) {
+          break;
+        }
+        current = offsetParent;
+      } else {
+        current = current.parentElement;
+      }
+    }
+    if (top > 0) return top;
+    const panelRect = panel.getBoundingClientRect();
+    const listRect = list.getBoundingClientRect();
+    const rectDiff = listRect.top - panelRect.top + panel.scrollTop;
+    return Math.max(0, rectDiff);
+  }
+
+  function syncBookmarksVirtualMetrics(includeGap = false): void {
+    if (destroyed || !bookmarksVisible || !bookmarksPanel) return;
+    bookmarksScrollTop = bookmarksPanel.scrollTop;
+    bookmarksViewportHeight = panelViewportHeight(bookmarksPanel);
+    if (bookmarksListElement) {
+      bookmarksListOffsetTop = getPanelListOffsetTop(bookmarksPanel, bookmarksListElement);
+      if (includeGap) bookmarksListGapPx = readListGapPx(bookmarksListElement);
+    }
+  }
+
+  function syncAnnotationsVirtualMetrics(includeGap = false): void {
+    if (destroyed || !annotationsVisible || !annotationsPanel) return;
+    annotationsScrollTop = annotationsPanel.scrollTop;
+    annotationsViewportHeight = panelViewportHeight(annotationsPanel);
+    if (annotationsListElement) {
+      annotationsListOffsetTop = getPanelListOffsetTop(annotationsPanel, annotationsListElement);
+      if (includeGap) annotationsListGapPx = readListGapPx(annotationsListElement);
+    }
+  }
+
+  function getCardFocusableElements(card: HTMLElement): HTMLElement[] {
+    return [...card.querySelectorAll<HTMLElement>(CARD_FOCUSABLE_SELECTOR)].filter((element) =>
+      isFocusableElement(element),
+    );
+  }
+
+  async function scrollBookmarkIndexIntoView(index: number): Promise<void> {
+    if (destroyed || !bookmarksPanel || index < 0 || index >= bookmarks.length) return;
+    syncBookmarksVirtualMetrics(false);
+    const nextScrollTop = targetScrollTopForPanelItem(
+      bookmarkVirtualLayout,
+      index,
+      bookmarksListOffsetTop,
+      bookmarksPanel.scrollTop,
+      bookmarksViewportHeight,
+    );
+    if (nextScrollTop !== bookmarksPanel.scrollTop) {
+      bookmarksPanel.scrollTop = nextScrollTop;
+    }
+    bookmarksScrollTop = bookmarksPanel.scrollTop;
+    focusedBookmarkIndex = index;
+    await tick();
+    if (destroyed || !bookmarksPanel) return;
+    syncBookmarksVirtualMetrics(false);
+    const settledScrollTop = targetScrollTopForPanelItem(
+      bookmarkVirtualLayout,
+      index,
+      bookmarksListOffsetTop,
+      bookmarksPanel.scrollTop,
+      bookmarksViewportHeight,
+    );
+    if (settledScrollTop !== bookmarksPanel.scrollTop) {
+      bookmarksPanel.scrollTop = settledScrollTop;
+      bookmarksScrollTop = settledScrollTop;
+    }
+  }
+
+  async function scrollAnnotationIndexIntoView(index: number): Promise<void> {
+    if (destroyed || !annotationsPanel || index < 0 || index >= filteredAnnotations.length) return;
+    syncAnnotationsVirtualMetrics(false);
+    const nextScrollTop = targetScrollTopForPanelItem(
+      annotationVirtualLayout,
+      index,
+      annotationsListOffsetTop,
+      annotationsPanel.scrollTop,
+      annotationsViewportHeight,
+    );
+    if (nextScrollTop !== annotationsPanel.scrollTop) {
+      annotationsPanel.scrollTop = nextScrollTop;
+    }
+    annotationsScrollTop = annotationsPanel.scrollTop;
+    focusedAnnotationIndex = index;
+    await tick();
+    if (destroyed || !annotationsPanel) return;
+    syncAnnotationsVirtualMetrics(false);
+    const settledScrollTop = targetScrollTopForPanelItem(
+      annotationVirtualLayout,
+      index,
+      annotationsListOffsetTop,
+      annotationsPanel.scrollTop,
+      annotationsViewportHeight,
+    );
+    if (settledScrollTop !== annotationsPanel.scrollTop) {
+      annotationsPanel.scrollTop = settledScrollTop;
+      annotationsScrollTop = settledScrollTop;
+    }
+  }
+
+  function handleBookmarksPanelFocusIn(event: FocusEvent): void {
+    if (!bookmarksPanel) return;
+    const target = event.target as HTMLElement | null;
+    if (!target) return;
+    const card = target.closest<HTMLElement>('[data-bookmark-index]');
+    if (card) {
+      const index = Number(card.dataset.bookmarkIndex);
+      if (Number.isInteger(index) && index >= 0 && index < bookmarks.length) {
+        focusedBookmarkIndex = index;
+        syncBookmarksVirtualMetrics(false);
+        const nextScrollTop = targetScrollTopForPanelItem(
+          bookmarkVirtualLayout,
+          index,
+          bookmarksListOffsetTop,
+          bookmarksPanel.scrollTop,
+          bookmarksViewportHeight,
+        );
+        if (nextScrollTop !== bookmarksPanel.scrollTop) {
+          bookmarksPanel.scrollTop = nextScrollTop;
+          bookmarksScrollTop = nextScrollTop;
+        }
+      }
+      return;
+    }
+    focusedBookmarkIndex = -1;
+    if (bookmarksPanel.scrollTop > 0 && target !== bookmarksPanel) {
+      const targetTop = getPanelListOffsetTop(bookmarksPanel, target);
+      const viewport = panelViewportHeight(bookmarksPanel);
+      if (targetTop < bookmarksPanel.scrollTop) {
+        bookmarksPanel.scrollTop = Math.max(0, targetTop - 12);
+        bookmarksScrollTop = bookmarksPanel.scrollTop;
+      } else if (targetTop + (target.offsetHeight || 0) > bookmarksPanel.scrollTop + viewport) {
+        bookmarksPanel.scrollTop = Math.max(
+          0,
+          targetTop + (target.offsetHeight || 0) - viewport + 12,
+        );
+        bookmarksScrollTop = bookmarksPanel.scrollTop;
+      }
+    }
+  }
+
+  function handleBookmarksFocusOut(event: FocusEvent): void {
+    const next = event.relatedTarget as Node | null;
+    if (!next || !bookmarksListElement?.contains(next)) {
+      focusedBookmarkIndex = -1;
+    }
+  }
+
+  function handleAnnotationsPanelFocusIn(event: FocusEvent): void {
+    if (!annotationsPanel) return;
+    const target = event.target as HTMLElement | null;
+    if (!target) return;
+    const card = target.closest<HTMLElement>('[data-annotation-index]');
+    if (card) {
+      const index = Number(card.dataset.annotationIndex);
+      if (Number.isInteger(index) && index >= 0 && index < filteredAnnotations.length) {
+        focusedAnnotationIndex = index;
+        syncAnnotationsVirtualMetrics(false);
+        const nextScrollTop = targetScrollTopForPanelItem(
+          annotationVirtualLayout,
+          index,
+          annotationsListOffsetTop,
+          annotationsPanel.scrollTop,
+          annotationsViewportHeight,
+        );
+        if (nextScrollTop !== annotationsPanel.scrollTop) {
+          annotationsPanel.scrollTop = nextScrollTop;
+          annotationsScrollTop = nextScrollTop;
+        }
+      }
+      return;
+    }
+    focusedAnnotationIndex = -1;
+    if (annotationsPanel.scrollTop > 0 && target !== annotationsPanel) {
+      const targetTop = getPanelListOffsetTop(annotationsPanel, target);
+      if (targetTop < annotationsPanel.scrollTop) {
+        annotationsPanel.scrollTop = Math.max(0, targetTop - 12);
+        annotationsScrollTop = annotationsPanel.scrollTop;
+      }
+    }
+  }
+
+  function handleAnnotationsFocusOut(event: FocusEvent): void {
+    const next = event.relatedTarget as Node | null;
+    if (!next || !annotationsListElement?.contains(next)) {
+      focusedAnnotationIndex = -1;
+    }
+  }
+
+  async function continueBookmarkTabbing(event: KeyboardEvent): Promise<void> {
+    if (
+      event.key !== 'Tab' ||
+      event.defaultPrevented ||
+      event.altKey ||
+      event.ctrlKey ||
+      event.metaKey ||
+      !bookmarksPanel ||
+      !bookmarksListElement
+    ) {
+      return;
+    }
+    const card = (event.target as Element | null)?.closest<HTMLElement>('[data-bookmark-index]');
+    if (!card || !bookmarksListElement.contains(card)) return;
+    const index = Number(card.dataset.bookmarkIndex);
+    if (!Number.isInteger(index) || index < 0 || index >= bookmarks.length) return;
+    const focusables = getCardFocusableElements(card);
+    if (focusables.length === 0) return;
+    const boundaryControl = event.shiftKey ? focusables[0] : focusables[focusables.length - 1];
+    if (document.activeElement !== boundaryControl) return;
+
+    const nextIndex = index + (event.shiftKey ? -1 : 1);
+    if (nextIndex < 0 || nextIndex >= bookmarks.length) return;
+    if (bookmarksListElement.querySelector(`[data-bookmark-index="${nextIndex}"]`)) return;
+
+    event.preventDefault();
+    await scrollBookmarkIndexIntoView(nextIndex);
+    const nextCard = bookmarksListElement?.querySelector<HTMLElement>(
+      `[data-bookmark-index="${nextIndex}"]`,
+    );
+    if (!nextCard) return;
+    const nextFocusables = getCardFocusableElements(nextCard);
+    const nextTarget = event.shiftKey
+      ? nextFocusables[nextFocusables.length - 1]
+      : nextFocusables[0];
+    nextTarget?.focus();
+  }
+
+  async function continueAnnotationTabbing(event: KeyboardEvent): Promise<void> {
+    if (
+      event.key !== 'Tab' ||
+      event.defaultPrevented ||
+      event.altKey ||
+      event.ctrlKey ||
+      event.metaKey ||
+      !annotationsPanel ||
+      !annotationsListElement
+    ) {
+      return;
+    }
+    const card = (event.target as Element | null)?.closest<HTMLElement>('[data-annotation-index]');
+    if (!card || !annotationsListElement.contains(card)) return;
+    const index = Number(card.dataset.annotationIndex);
+    if (!Number.isInteger(index) || index < 0 || index >= filteredAnnotations.length) return;
+    const focusables = getCardFocusableElements(card);
+    if (focusables.length === 0) return;
+    const boundaryControl = event.shiftKey ? focusables[0] : focusables[focusables.length - 1];
+    if (document.activeElement !== boundaryControl) return;
+
+    const nextIndex = index + (event.shiftKey ? -1 : 1);
+    if (nextIndex < 0 || nextIndex >= filteredAnnotations.length) return;
+    if (annotationsListElement.querySelector(`[data-annotation-index="${nextIndex}"]`)) return;
+
+    event.preventDefault();
+    await scrollAnnotationIndexIntoView(nextIndex);
+    const nextCard = annotationsListElement?.querySelector<HTMLElement>(
+      `[data-annotation-index="${nextIndex}"]`,
+    );
+    if (!nextCard) return;
+    const nextFocusables = getCardFocusableElements(nextCard);
+    const nextTarget = event.shiftKey
+      ? nextFocusables[nextFocusables.length - 1]
+      : nextFocusables[0];
+    nextTarget?.focus();
+  }
+
   const activeTocIndex = $derived.by(() => {
     if (!location) return -1;
     if (
@@ -2294,10 +2827,37 @@
     );
     try {
       await navigator.clipboard.writeText(selection.text);
-      if (!hasSelectionDraft()) selectedText = null;
+      if (destroyed) return;
+      if (!hasSelectionDraft() && selectedText === selection) {
+        const focusWasInAnnotations = Boolean(
+          annotationsVisible &&
+          annotationsPanel &&
+          document.activeElement &&
+          annotationsPanel.contains(document.activeElement),
+        );
+        selectedText = null;
+        if (annotationsVisible) {
+          if (visiblePassagesStale) refreshVisiblePassages();
+          selectedPassage = visiblePassages[selectedPassageIndex] ?? visiblePassages[0] ?? null;
+          if (focusWasInAnnotations) {
+            void tick().then(() => {
+              if (
+                !destroyed &&
+                annotationsVisible &&
+                annotationsPanel &&
+                !hasTopLevelAlert() &&
+                (!document.activeElement || !annotationsPanel.contains(document.activeElement))
+              ) {
+                focusReaderTarget(() => annotationsPanel, 'passage-select');
+              }
+            });
+          }
+        }
+      }
       selectionMessage = t('reader.annotations.selectionCopied');
-      if (restoreFrameFocus) restoreViewportFrameFocus();
+      if (restoreFrameFocus && !hasOpenReaderPanel()) restoreViewportFrameFocus();
     } catch {
+      if (destroyed) return;
       selectionMessage = t('reader.annotations.selectionCopyFailed');
     }
   }
@@ -3717,6 +4277,7 @@
 <main
   bind:this={readerShell}
   class="reader-shell"
+  data-reader-shell-tap="managed"
   data-mode={appearance.mode}
   style:color-scheme={appearance.mode}
   style:--reader-font-size={`${appearance.fontSize}px`}
@@ -4478,7 +5039,12 @@
           aria-modal="true"
           aria-labelledby="reader-bookmarks-title"
           tabindex="-1"
-          onkeydown={(event) => trapModalKeydown(event, bookmarksPanel!, closeBookmarks)}
+          onscroll={() => syncBookmarksVirtualMetrics(false)}
+          onfocusin={handleBookmarksPanelFocusIn}
+          onkeydown={(event) => {
+            void continueBookmarkTabbing(event);
+            trapModalKeydown(event, bookmarksPanel!, closeBookmarks);
+          }}
           transition:fly={{ y: 12, duration: 150 }}
           onoutroend={syncInteractiveReaderFocus}
         >
@@ -4523,73 +5089,91 @@
             {#if bookmarks.length === 0}
               <p class="mt-2 text-sm">{t('reader.bookmarks.empty')}</p>
             {:else}
-              <ul class="mt-2 grid min-w-0 list-none gap-2 p-0">
-                {#each bookmarks as bookmark (bookmark.id)}
-                  <li
-                    class="min-w-0 rounded-lg preset-tonal-surface preset-outlined-surface-300-700 p-2"
-                  >
-                    {#if editingBookmarkId === bookmark.id}
-                      <form
-                        class="responsive-input-row"
-                        onsubmit={(event) => {
-                          event.preventDefault();
-                          saveBookmarkName(bookmark);
-                        }}
-                      >
-                        <input
-                          class="input min-w-0 flex-1"
-                          aria-label={t('reader.bookmarks.nameAriaLabel')}
-                          data-reader-focus="bookmark-editor"
-                          data-reader-focus-id={bookmark.id}
-                          bind:value={bookmarkDraft}
-                        />
-                        <button
-                          class="btn btn-sm btn-multiline preset-tonal-surface active-mode"
-                          type="submit"
+              <ul
+                bind:this={bookmarksListElement}
+                class="mt-2 grid min-w-0 list-none gap-2 p-0"
+                onfocusout={handleBookmarksFocusOut}
+              >
+                {#each bookmarkSegments as segment (segment.key)}
+                  {#if segment.kind === 'spacer'}
+                    <li
+                      aria-hidden="true"
+                      data-virtual-spacer="bookmarks"
+                      style:height={`${segment.height}px`}
+                    ></li>
+                  {:else}
+                    {@const bookmark = segment.item}
+                    {@const index = segment.index}
+                    <li
+                      use:observeBookmarkCard={bookmark.id}
+                      class="min-w-0 rounded-lg preset-tonal-surface preset-outlined-surface-300-700 p-2"
+                      aria-setsize={bookmarks.length}
+                      aria-posinset={index + 1}
+                      data-bookmark-index={index}
+                    >
+                      {#if editingBookmarkId === bookmark.id}
+                        <form
+                          class="responsive-input-row"
+                          onsubmit={(event) => {
+                            event.preventDefault();
+                            saveBookmarkName(bookmark);
+                          }}
                         >
-                          {t('common.save')}
-                        </button>
-                      </form>
-                    {:else}
-                      <div class="flex flex-wrap items-center gap-2">
-                        <button
-                          class="btn btn-multiline preset-tonal-surface min-w-[min(100%,8rem)] flex-1 justify-start whitespace-normal px-2 py-1.5 text-left text-sm font-medium"
-                          type="button"
-                          data-reader-focus="bookmark-location"
-                          data-reader-focus-id={bookmark.id}
-                          onclick={() => void returnToLocation(bookmark)}
-                        >
-                          {bookmark.label}
-                        </button>
-                        <div class="ml-auto flex shrink-0 items-center gap-2">
-                          <button
-                            class="btn btn-sm preset-tonal-surface preset-outlined-surface-300-700 h-11 w-11 shrink-0 p-0"
-                            type="button"
-                            aria-label={t('reader.bookmarks.renameAriaLabel', {
-                              label: bookmark.label,
-                            })}
-                            data-reader-focus="bookmark-rename"
+                          <input
+                            class="input min-w-0 flex-1"
+                            aria-label={t('reader.bookmarks.nameAriaLabel')}
+                            data-reader-focus="bookmark-editor"
                             data-reader-focus-id={bookmark.id}
-                            onclick={() => startBookmarkEdit(bookmark)}
-                          >
-                            <span aria-hidden="true">✎</span>
-                          </button>
+                            bind:value={bookmarkDraft}
+                          />
                           <button
-                            class="btn btn-sm preset-tonal-surface preset-outlined-surface-300-700 h-11 w-11 shrink-0 p-0"
-                            type="button"
-                            aria-label={t('reader.bookmarks.deleteAriaLabel', {
-                              label: bookmark.label,
-                            })}
-                            data-reader-focus="bookmark-delete"
-                            data-reader-focus-id={bookmark.id}
-                            onclick={() => deleteBookmark(bookmark)}
+                            class="btn btn-sm btn-multiline preset-tonal-surface active-mode"
+                            type="submit"
                           >
-                            <span aria-hidden="true">×</span>
+                            {t('common.save')}
                           </button>
+                        </form>
+                      {:else}
+                        <div class="flex flex-wrap items-center gap-2">
+                          <button
+                            class="btn btn-multiline preset-tonal-surface min-w-[min(100%,8rem)] flex-1 justify-start whitespace-normal px-2 py-1.5 text-left text-sm font-medium"
+                            type="button"
+                            data-reader-focus="bookmark-location"
+                            data-reader-focus-id={bookmark.id}
+                            onclick={() => void returnToLocation(bookmark)}
+                          >
+                            {bookmark.label}
+                          </button>
+                          <div class="ml-auto flex shrink-0 items-center gap-2">
+                            <button
+                              class="btn btn-sm preset-tonal-surface preset-outlined-surface-300-700 h-11 w-11 shrink-0 p-0"
+                              type="button"
+                              aria-label={t('reader.bookmarks.renameAriaLabel', {
+                                label: bookmark.label,
+                              })}
+                              data-reader-focus="bookmark-rename"
+                              data-reader-focus-id={bookmark.id}
+                              onclick={() => startBookmarkEdit(bookmark)}
+                            >
+                              <span aria-hidden="true">✎</span>
+                            </button>
+                            <button
+                              class="btn btn-sm preset-tonal-surface preset-outlined-surface-300-700 h-11 w-11 shrink-0 p-0"
+                              type="button"
+                              aria-label={t('reader.bookmarks.deleteAriaLabel', {
+                                label: bookmark.label,
+                              })}
+                              data-reader-focus="bookmark-delete"
+                              data-reader-focus-id={bookmark.id}
+                              onclick={() => deleteBookmark(bookmark)}
+                            >
+                              <span aria-hidden="true">×</span>
+                            </button>
+                          </div>
                         </div>
-                      </div>
-                    {/if}
-                  </li>
+                      {/if}
+                    </li>
+                  {/if}
                 {/each}
               </ul>
             {/if}
@@ -4632,7 +5216,12 @@
           aria-modal="true"
           aria-labelledby="reader-annotations-title"
           tabindex="-1"
-          onkeydown={(event) => trapModalKeydown(event, annotationsPanel!, closeAnnotations)}
+          onscroll={() => syncAnnotationsVirtualMetrics(false)}
+          onfocusin={handleAnnotationsPanelFocusIn}
+          onkeydown={(event) => {
+            void continueAnnotationTabbing(event);
+            trapModalKeydown(event, annotationsPanel!, closeAnnotations);
+          }}
           transition:fly={{ y: 12, duration: 150 }}
           onoutroend={syncInteractiveReaderFocus}
         >
@@ -4794,6 +5383,7 @@
                 type="search"
                 data-reader-focus="annotation-search"
                 bind:value={annotationSearchQuery}
+                oninput={resetAnnotationsListScroll}
                 placeholder={t('reader.annotations.searchPlaceholder')}
                 autocomplete="off"
               />
@@ -4806,6 +5396,7 @@
                     value={annotationSortOrder}
                     onchange={(event) => {
                       annotationSortOrder = event.currentTarget.value as AnnotationSortOrder;
+                      resetAnnotationsListScroll();
                     }}
                   >
                     <option value="reading">{t('reader.annotations.sortReadingOrder')}</option>
@@ -4822,6 +5413,7 @@
                     value={activeAnnotationChapterFilter}
                     onchange={(event) => {
                       annotationChapterFilter = event.currentTarget.value;
+                      resetAnnotationsListScroll();
                     }}
                   >
                     <option value="">{t('reader.annotations.allChapters')}</option>
@@ -4838,6 +5430,7 @@
                     value={annotationNoteFilter}
                     onchange={(event) => {
                       annotationNoteFilter = event.currentTarget.value as AnnotationNoteFilter;
+                      resetAnnotationsListScroll();
                     }}
                   >
                     <option value="all">{t('reader.annotations.filterAll')}</option>
@@ -4871,105 +5464,128 @@
                 {t('reader.annotations.noMatches')}
               </p>
             {:else}
-              <div class="mt-2 grid min-w-0 gap-2">
-                {#each filteredAnnotations as annotation (annotation.id)}
-                  {@const chapterLabel = annotation.chapter?.trim() ?? ''}
-                  {@const progressLabel = formatAnnotationPercentage(annotation.percentage)}
-                  <article
-                    class="min-w-0 rounded-lg preset-tonal-surface preset-outlined-surface-300-700 p-3"
-                  >
-                    <button
-                      class="btn btn-multiline preset-tonal-surface min-h-11 min-w-0 w-full flex-col items-stretch justify-start whitespace-normal break-words text-left"
-                      type="button"
-                      data-reader-focus="annotation-jump"
-                      data-reader-focus-id={annotation.id}
-                      onclick={() => void openAnnotationLocation(annotation)}
+              <ul
+                bind:this={annotationsListElement}
+                class="mt-2 grid min-w-0 list-none gap-2 p-0"
+                onfocusout={handleAnnotationsFocusOut}
+              >
+                {#each annotationSegments as segment (segment.key)}
+                  {#if segment.kind === 'spacer'}
+                    <li
+                      aria-hidden="true"
+                      data-virtual-spacer="annotations"
+                      style:height={`${segment.height}px`}
+                    ></li>
+                  {:else}
+                    {@const annotation = segment.item}
+                    {@const index = segment.index}
+                    {@const clippedExcerpt = clipAnnotationAriaExcerpt(annotation.excerpt)}
+                    {@const chapterLabel = annotation.chapter?.trim() ?? ''}
+                    {@const progressLabel = formatAnnotationPercentage(annotation.percentage)}
+                    <li
+                      use:observeAnnotationCard={annotation.id}
+                      class="min-w-0"
+                      aria-setsize={filteredAnnotations.length}
+                      aria-posinset={index + 1}
+                      data-annotation-index={index}
                     >
-                      {#if chapterLabel || progressLabel}
-                        <span
-                          class="mb-1 flex w-full flex-wrap items-baseline justify-between gap-x-2 gap-y-0.5 text-xs font-normal not-italic"
-                        >
-                          {#if chapterLabel}
-                            <span class="min-w-0 break-words font-medium">{chapterLabel}</span>
-                          {/if}
-                          {#if progressLabel}
-                            <span class="shrink-0 tabular-nums">{progressLabel}</span>
-                          {/if}
-                        </span>
-                      {/if}
-                      <span class="block w-full break-words text-sm italic">
-                        “{annotation.excerpt}”
-                      </span>
-                    </button>
-                    {#if editingAnnotationId === annotation.id}
-                      <form
-                        class="mt-2 grid min-w-0 gap-2"
-                        onsubmit={(event) => {
-                          event.preventDefault();
-                          editAnnotation(annotation);
-                        }}
+                      <article
+                        class="min-w-0 rounded-lg preset-tonal-surface preset-outlined-surface-300-700 p-3"
                       >
-                        <label class="label">
-                          <span class="label-text">{t('reader.annotations.note')}</span>
-                          <textarea
-                            class="textarea min-h-20"
-                            data-reader-focus="annotation-editor"
-                            data-reader-focus-id={annotation.id}
-                            value={annotationDrafts.get(annotation.id) ?? annotation.note}
-                            oninput={(event) =>
-                              annotationDrafts.set(annotation.id, event.currentTarget.value)}
-                          ></textarea>
-                        </label>
-                        <div class="flex flex-wrap gap-2">
-                          <button
-                            class="btn btn-sm btn-multiline preset-tonal-surface active-mode"
-                            type="submit"
-                          >
-                            {t('common.save')}
-                          </button>
-                          <button
-                            class="btn btn-sm btn-multiline preset-tonal-surface preset-outlined-surface-300-700"
-                            type="button"
-                            onclick={() => cancelAnnotationEdit(annotation)}
-                          >
-                            {t('common.cancel')}
-                          </button>
-                        </div>
-                      </form>
-                    {:else}
-                      {#if annotation.note}
-                        <p class="mt-2 whitespace-pre-wrap break-words text-sm">
-                          {annotation.note}
-                        </p>
-                      {/if}
-                      <div class="mt-2 flex flex-wrap justify-end gap-2">
                         <button
-                          class="btn btn-sm btn-multiline preset-tonal-surface preset-outlined-surface-300-700"
+                          class="btn btn-multiline preset-tonal-surface min-h-11 min-w-0 w-full flex-col items-stretch justify-start whitespace-normal break-words text-left"
                           type="button"
-                          aria-label={t('reader.annotations.editNoteAriaLabel', {
-                            excerpt: annotation.excerpt,
-                          })}
-                          data-reader-focus="annotation-edit"
+                          data-reader-focus="annotation-jump"
                           data-reader-focus-id={annotation.id}
-                          onclick={() => startAnnotationEdit(annotation)}
+                          onclick={() => void openAnnotationLocation(annotation)}
                         >
-                          {t('reader.annotations.editNote')}
+                          {#if chapterLabel || progressLabel}
+                            <span
+                              class="mb-1 flex w-full flex-wrap items-baseline justify-between gap-x-2 gap-y-0.5 text-xs font-normal not-italic"
+                            >
+                              {#if chapterLabel}
+                                <span class="min-w-0 break-words font-medium">{chapterLabel}</span>
+                              {/if}
+                              {#if progressLabel}
+                                <span class="shrink-0 tabular-nums">{progressLabel}</span>
+                              {/if}
+                            </span>
+                          {/if}
+                          <span class="block w-full break-words text-sm italic">
+                            “{annotation.excerpt}”
+                          </span>
                         </button>
-                        <button
-                          class="btn btn-sm btn-multiline preset-tonal-surface preset-outlined-surface-300-700"
-                          type="button"
-                          aria-label={t('reader.annotations.deleteHighlightAriaLabel', {
-                            excerpt: annotation.excerpt,
-                          })}
-                          onclick={() => deleteAnnotation(annotation)}
-                        >
-                          {t('common.delete')}
-                        </button>
-                      </div>
-                    {/if}
-                  </article>
+                        {#if editingAnnotationId === annotation.id}
+                          <form
+                            class="mt-2 grid min-w-0 gap-2"
+                            onsubmit={(event) => {
+                              event.preventDefault();
+                              editAnnotation(annotation);
+                            }}
+                          >
+                            <label class="label">
+                              <span class="label-text">{t('reader.annotations.note')}</span>
+                              <textarea
+                                class="textarea min-h-20"
+                                data-reader-focus="annotation-editor"
+                                data-reader-focus-id={annotation.id}
+                                value={annotationDrafts.get(annotation.id) ?? annotation.note}
+                                oninput={(event) =>
+                                  annotationDrafts.set(annotation.id, event.currentTarget.value)}
+                              ></textarea>
+                            </label>
+                            <div class="flex flex-wrap gap-2">
+                              <button
+                                class="btn btn-sm btn-multiline preset-tonal-surface active-mode"
+                                type="submit"
+                              >
+                                {t('common.save')}
+                              </button>
+                              <button
+                                class="btn btn-sm btn-multiline preset-tonal-surface preset-outlined-surface-300-700"
+                                type="button"
+                                onclick={() => cancelAnnotationEdit(annotation)}
+                              >
+                                {t('common.cancel')}
+                              </button>
+                            </div>
+                          </form>
+                        {:else}
+                          {#if annotation.note}
+                            <p class="mt-2 whitespace-pre-wrap break-words text-sm">
+                              {annotation.note}
+                            </p>
+                          {/if}
+                          <div class="mt-2 flex flex-wrap justify-end gap-2">
+                            <button
+                              class="btn btn-sm btn-multiline preset-tonal-surface preset-outlined-surface-300-700"
+                              type="button"
+                              aria-label={t('reader.annotations.editNoteAriaLabel', {
+                                excerpt: clippedExcerpt,
+                              })}
+                              data-reader-focus="annotation-edit"
+                              data-reader-focus-id={annotation.id}
+                              onclick={() => startAnnotationEdit(annotation)}
+                            >
+                              {t('reader.annotations.editNote')}
+                            </button>
+                            <button
+                              class="btn btn-sm btn-multiline preset-tonal-surface preset-outlined-surface-300-700"
+                              type="button"
+                              aria-label={t('reader.annotations.deleteHighlightAriaLabel', {
+                                excerpt: clippedExcerpt,
+                              })}
+                              onclick={() => deleteAnnotation(annotation)}
+                            >
+                              {t('common.delete')}
+                            </button>
+                          </div>
+                        {/if}
+                      </article>
+                    </li>
+                  {/if}
                 {/each}
-              </div>
+              </ul>
             {/if}
           {/if}
         </div>
@@ -5357,37 +5973,24 @@
   .reader-viewport {
     position: absolute;
     top: var(--reader-safe-top);
+    right: var(--reader-inset-right);
     bottom: calc(var(--reader-safe-bottom) + var(--reader-bottom-gutter));
-    left: max(
-      var(--reader-inset-left),
-      min(
-        var(--reader-margin, 24px),
-        max(0px, calc((100% - 120px) / 2)),
-        max(0px, calc(100% - 120px - var(--reader-inset-right)))
-      )
-    );
-    right: max(
-      var(--reader-inset-right),
-      min(
-        var(--reader-margin, 24px),
-        max(0px, calc((100% - 120px) / 2)),
-        max(0px, calc(100% - 120px - var(--reader-inset-left)))
-      )
-    );
+    left: var(--reader-inset-left);
+    display: flex;
+    justify-content: center;
     overflow: hidden;
     width: auto;
     height: auto;
     min-width: 0;
-    max-width: calc(28 * var(--reader-font-size, 18px));
-    margin-inline: auto;
+    max-width: none;
     contain: layout paint;
     background: var(--reader-background);
   }
 
   .reader-viewport :global(.epub-container) {
-    position: absolute !important;
-    inset: 0 !important;
-    width: 100% !important;
+    position: relative !important;
+    flex: 0 0 auto;
+    margin-inline: auto;
     height: 100% !important;
     max-width: 100% !important;
     overflow: hidden !important;
