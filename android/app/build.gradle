@@ -68,6 +68,10 @@ android {
     }
 }
 
+tasks.withType(JavaCompile).configureEach {
+    options.compilerArgs.addAll(['-Xlint:all', '-Werror'])
+}
+
 gradle.taskGraph.whenReady { graph ->
     def requiresReleaseSigning = graph.allTasks.any { task ->
         def name = task.name.toLowerCase()

@@ -11,11 +11,13 @@ export const hi: PartialMessages = {
   'common.back': 'वापस',
   'common.light': 'हल्का',
   'common.dark': 'गहरा',
+  'common.eink': 'ई-इंक',
   'common.opensInNewTab': '(नए टैब में खुलता है)',
   'confirm.errorFailed': 'यह क्रिया पूरी नहीं की जा सकी। पुनः प्रयास करें।',
 
   // App shell, startup & release banner
   'app.openingAriaLabel': 'Turnleaf खुल रहा है',
+  'app.setupToolbarAriaLabel': 'सेटअप दिखावट और भाषा',
   'app.openingLibrary': 'आपकी लाइब्रेरी खुल रही है…',
   'app.startupErrorTitle': 'Turnleaf नहीं खोला जा सका',
   'app.updateAvailable': 'अपडेट उपलब्ध है',
@@ -179,6 +181,10 @@ export const hi: PartialMessages = {
   'library.allAuthors': 'सभी लेखक',
   'library.series': 'श्रृंखला',
   'library.allSeries': 'सभी श्रृंखलाएं',
+  'library.activeAuthorChip': 'लेखक: {author}',
+  'library.clearAuthorChipAriaLabel': 'लेखक: {author}, फ़िल्टर साफ करें',
+  'library.activeSeriesChip': 'श्रृंखला: {series}',
+  'library.clearSeriesChipAriaLabel': 'श्रृंखला: {series}, फ़िल्टर साफ करें',
   'library.clearFilterValue': '{label} फ़िल्टर साफ करें',
   'library.filterSelectedAnnouncement': '{label}: {value}',
   'library.filterMatchesShown': '{shown} विकल्प उपलब्ध हैं।',
@@ -322,6 +328,8 @@ export const hi: PartialMessages = {
   'bookActions.downloadForOffline': 'ऑफ़लाइन पढ़ने के लिए डाउनलोड करें',
   'bookActions.savedOnThisDevice': 'इस डिवाइस पर सहेजा गया',
   'bookActions.syncFurthestRead': 'सबसे आगे की पठन स्थिति सिंक करें',
+  'bookActions.filterBySeries': 'श्रृंखला के अनुसार फ़िल्टर करें: {series}',
+  'bookActions.filterByAuthor': 'लेखक के अनुसार फ़िल्टर करें: {author}',
   'bookActions.markAsRead': 'पढ़ा हुआ चिह्नित करें',
   'bookActions.removeDownload': 'डाउनलोड हटाएं',
 
@@ -362,8 +370,11 @@ export const hi: PartialMessages = {
   'conflict.descriptionSuffix': '।',
   'conflict.thisDevice': 'यह डिवाइस',
   'conflict.kavita': 'Kavita',
-  'conflict.pageOf': 'पृष्ठ {page} / {total}',
-  'conflict.page': 'पृष्ठ {page}',
+  'conflict.percentWithChapter': '{percent}% ({chapter})',
+  'conflict.percentSectionOf': '{percent}% (अनुभाग {section} / {total})',
+  'conflict.percentSection': '{percent}% (अनुभाग {section})',
+  'conflict.percentOnly': '{percent}%',
+  'conflict.section': 'अनुभाग {section}',
   'conflict.continueLocal': 'इस डिवाइस से जारी रखें',
   'conflict.continueKavita': 'Kavita से जारी रखें',
   'conflict.savingChoice': 'विकल्प सहेजा जा रहा है…',
@@ -470,6 +481,8 @@ export const hi: PartialMessages = {
   'reader.liveLocation': '{section}, पृष्ठ {page} / {total}, {progress} पूर्ण।',
   'reader.keyboardHelp':
     'पिछले पृष्ठ के लिए बायां तीर, ऊपर तीर, Page Up या Shift+Space उपयोग करें। अगले पृष्ठ के लिए दायां तीर, नीचे तीर, Page Down या Space उपयोग करें। खुले पैनल को बंद करने या चयन हटाने के लिए Escape दबाएं।',
+  'reader.keyboardHelpRtl':
+    'पिछले पृष्ठ के लिए दायां तीर, ऊपर तीर, Page Up या Shift+Space उपयोग करें। अगले पृष्ठ के लिए बायां तीर, नीचे तीर, Page Down या Space उपयोग करें। खुले पैनल को बंद करने या चयन हटाने के लिए Escape दबाएं।',
   'reader.pageNavigationAriaLabel': 'पृष्ठ नेविगेशन',
   'reader.previousPage': 'पिछला पृष्ठ',
   'reader.nextPage': 'अगला पृष्ठ',
@@ -521,6 +534,7 @@ export const hi: PartialMessages = {
   'reader.appearance.paragraphSpacing': 'अनुच्छेद अंतराल',
   'reader.appearance.letterSpacing': 'अक्षरों के बीच अंतर',
   'reader.appearance.wordSpacing': 'शब्दों के बीच अंतर',
+  'reader.appearance.textIndent': 'अनुच्छेद इंडेंट',
   'reader.appearance.em': '{value} em',
   'reader.appearance.alignment': 'संरेखण',
   'reader.appearance.alignmentNatural': 'स्वाभाविक',
@@ -717,4 +731,19 @@ export const hi: PartialMessages = {
   'bookLabels.downloadedForOffline': 'ऑफ़लाइन पढ़ने के लिए डाउनलोड किया गया',
   'bookLabels.percentComplete': '{percent}% पूर्ण',
   'bookLabels.bookActionsFor': '{title} की पुस्तक क्रियाएं',
+
+  // Server continuity confirmation dialogs
+  'continuity.differentAccount.title': 'इस खाते के लिए स्थानीय लाइब्रेरी रीसेट करें?',
+  'continuity.differentAccount.body':
+    'ये क्रेडेंशियल किसी अलग Kavita खाते के हैं। रीसेट करने से इस डिवाइस से आपकी सहेजी गई किताबें, डाउनलोड, बुकमार्क, हाइलाइट, नोट्स और बिना सिंक की गई पढ़ने की प्रगति हट जाएगी।',
+  'continuity.incompatibleLibraries.title': 'इस सर्वर के लिए स्थानीय लाइब्रेरी रीसेट करें?',
+  'continuity.incompatibleLibraries.body':
+    'इस सर्वर की पुस्तक लाइब्रेरी आपकी सहेजी गई लाइब्रेरी से मेल नहीं खाती हैं। रीसेट करने से इस डिवाइस से आपकी सहेजी गई किताबें, डाउनलोड, बुकमार्क, हाइलाइट, नोट्स और बिना सिंक की गई पढ़ने की प्रगति हट जाएगी।',
+  'continuity.unverified.title': 'सहेजी गई लाइब्रेरी रखें या स्थानीय डेटा रीसेट करें?',
+  'continuity.unverified.body':
+    'Turnleaf स्वतः सत्यापित नहीं कर सका कि यह कनेक्शन उसी Kavita खाते का उपयोग करता है। यदि यह वही खाता है तो सहेजी गई लाइब्रेरी रखें, या यदि आप खाता बदल रहे हैं तो स्थानीय डेटा रीसेट करें।',
+  'continuity.keepAction': 'सहेजी गई लाइब्रेरी रखें',
+  'continuity.keepingAction': 'लाइब्रेरी रखी जा रही है…',
+  'continuity.resetAction': 'स्थानीय डेटा रीसेट करें',
+  'continuity.resettingAction': 'रीसेट हो रहा है…',
 };

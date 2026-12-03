@@ -21,6 +21,25 @@ const ACTION_MANIFEST_NAMES = new Set(['action.yml', 'action.yaml']);
 const LOCAL_ACTION_MANIFESTS = ['action.yml', 'action.yaml', 'Dockerfile'];
 const SCALAR_NODE_TYPES = new Set(['plain', 'quoteSingle', 'quoteDouble']);
 const BLOCK_SCALAR_NODE_TYPES = new Set(['blockLiteral', 'blockFolded']);
+const VALID_PERMISSION_SCOPES = new Set([
+  'actions',
+  'artifact-metadata',
+  'attestations',
+  'checks',
+  'contents',
+  'deployments',
+  'discussions',
+  'id-token',
+  'issues',
+  'models',
+  'packages',
+  'pages',
+  'pull-requests',
+  'repository-projects',
+  'security-events',
+  'statuses',
+]);
+const VALID_PERMISSION_LEVELS = new Set(['read', 'write', 'none']);
 
 function parseUsesRemainder(rawRemainder) {
   const trimmed = rawRemainder.trim();
@@ -645,7 +664,7 @@ export function auditWorkflowContent(content, filePath = '<workflow>', options =
         line,
         reason: validation.reason,
       });
-      return;
+      return false;
     }
 
     if (validation.local) {
@@ -661,7 +680,7 @@ export function auditWorkflowContent(content, filePath = '<workflow>', options =
           referencedManifests.push(...diskCheck.referencedManifests);
         }
       }
-      return;
+      return true;
     }
 
     const repoKey = getActionRepoKey(validation.action);
@@ -674,7 +693,7 @@ export function auditWorkflowContent(content, filePath = '<workflow>', options =
         sha: validation.sha,
         version: validation.version,
       });
-      return;
+      return true;
     }
 
     if (existingPin.sha !== validation.sha || existingPin.version !== validation.version) {
@@ -684,6 +703,7 @@ export function auditWorkflowContent(content, filePath = '<workflow>', options =
         reason: `external action "${validation.action}@${validation.sha} # ${validation.version}" mismatches "${existingPin.action}@${existingPin.sha} # ${existingPin.version}" at ${existingPin.filePath}:${existingPin.line}`,
       });
     }
+    return true;
   }
 
   function auditContainerScalarNode(rawNode, resolvedNode, line) {
@@ -865,6 +885,238 @@ export function auditWorkflowContent(content, filePath = '<workflow>', options =
     }
   }
 
+  function isActionsCheckoutUses(entry, aliasCtx) {
+    const rawValueNode = entry.valueWrapper?.children?.[0] ?? null;
+    if (!rawValueNode || isMultilineScalar(rawValueNode)) return false;
+    const { node: resolvedValueNode, invalidAlias } = unwrapNode(rawValueNode, aliasCtx);
+    if (invalidAlias || !resolvedValueNode || isMultilineScalar(resolvedValueNode)) return false;
+    if (
+      !SCALAR_NODE_TYPES.has(resolvedValueNode.type) ||
+      typeof resolvedValueNode.value !== 'string'
+    ) {
+      return false;
+    }
+    return /^actions\/checkout(?:@|\/|$)/i.test(resolvedValueNode.value.trim());
+  }
+
+  function auditCheckoutPersistCredentials(stepEntries, usesEntry, aliasCtx) {
+    const usesLine =
+      usesEntry.originLine ??
+      getNodeLine(
+        usesEntry.keyWrapper,
+        getNodeLine(usesEntry.valueWrapper, getNodeLine(usesEntry.itemNode)),
+      );
+    const withEntry = stepEntries.find((candidate) => candidate.keyName === 'with');
+    if (!withEntry) {
+      violations.push({
+        filePath,
+        line: usesLine,
+        reason: 'actions/checkout step must set with.persist-credentials: false',
+      });
+      return;
+    }
+
+    const withLine =
+      withEntry.originLine ??
+      getNodeLine(withEntry.keyWrapper, getNodeLine(withEntry.itemNode, usesLine));
+    const rawWithNode = withEntry.valueWrapper?.children?.[0] ?? null;
+    if (!rawWithNode) {
+      violations.push({
+        filePath,
+        line: withLine,
+        reason: 'actions/checkout step must set with.persist-credentials: false',
+      });
+      return;
+    }
+
+    const unwrappedWith = unwrapNode(rawWithNode, aliasCtx);
+    if (unwrappedWith.invalidAlias) return;
+    if (!isMappingNode(unwrappedWith.node)) {
+      violations.push({
+        filePath,
+        line: withLine,
+        reason: 'actions/checkout step must set with.persist-credentials: false',
+      });
+      return;
+    }
+
+    const withOriginLine = rawWithNode.type === 'alias' ? withLine : withEntry.originLine;
+    const withEntries = collectMappingEntries(unwrappedWith.node, aliasCtx, withOriginLine);
+    const persistEntry = withEntries.find(
+      (candidate) => candidate.keyName === 'persist-credentials',
+    );
+    if (!persistEntry) {
+      violations.push({
+        filePath,
+        line: withLine,
+        reason: 'actions/checkout step must set with.persist-credentials: false',
+      });
+      return;
+    }
+
+    const persistLine =
+      persistEntry.originLine ??
+      getNodeLine(persistEntry.keyWrapper, getNodeLine(persistEntry.itemNode, withLine));
+    const rawPersistNode = persistEntry.valueWrapper?.children?.[0] ?? null;
+    if (!rawPersistNode || isMultilineScalar(rawPersistNode)) {
+      violations.push({
+        filePath,
+        line: persistLine,
+        reason: 'actions/checkout persist-credentials must be false',
+      });
+      return;
+    }
+
+    const unwrappedPersist = unwrapNode(rawPersistNode, aliasCtx);
+    if (unwrappedPersist.invalidAlias) return;
+    const resolvedPersist = unwrappedPersist.node;
+    if (
+      !resolvedPersist ||
+      isMultilineScalar(resolvedPersist) ||
+      !SCALAR_NODE_TYPES.has(resolvedPersist.type) ||
+      typeof resolvedPersist.value !== 'string' ||
+      resolvedPersist.value.trim() !== 'false'
+    ) {
+      violations.push({
+        filePath,
+        line: persistLine,
+        reason: 'actions/checkout persist-credentials must be false',
+      });
+    }
+  }
+
+  function auditPermissionsEntry(
+    permissionsEntry,
+    aliasCtx,
+    { isRoot = false, jobId = null } = {},
+  ) {
+    const targetLabel = isRoot ? 'workflow root' : `job "${jobId}"`;
+    const permLine =
+      permissionsEntry.originLine ??
+      getNodeLine(permissionsEntry.keyWrapper, getNodeLine(permissionsEntry.itemNode));
+    const rawPermNode = permissionsEntry.valueWrapper?.children?.[0] ?? null;
+
+    if (!rawPermNode || isMultilineScalar(rawPermNode)) {
+      violations.push({
+        filePath,
+        line: permLine,
+        reason: `${targetLabel} permissions must be an explicit mapping (or {} for zero permissions)`,
+      });
+      return;
+    }
+
+    const unwrappedPerm = unwrapNode(rawPermNode, aliasCtx);
+    if (unwrappedPerm.invalidAlias) return;
+    const resolvedPerm = unwrappedPerm.node;
+
+    if (!resolvedPerm || isMultilineScalar(resolvedPerm)) {
+      violations.push({
+        filePath,
+        line: permLine,
+        reason: `${targetLabel} permissions must be an explicit mapping (or {} for zero permissions)`,
+      });
+      return;
+    }
+
+    if (SCALAR_NODE_TYPES.has(resolvedPerm.type) && typeof resolvedPerm.value === 'string') {
+      const scalarVal = resolvedPerm.value.trim();
+      if (scalarVal === 'write-all' || scalarVal === 'read-all') {
+        violations.push({
+          filePath,
+          line: permLine,
+          reason: `${targetLabel} permissions must not use "${scalarVal}"; declare explicit least-privilege scopes`,
+        });
+      } else {
+        violations.push({
+          filePath,
+          line: permLine,
+          reason: `${targetLabel} permissions must be an explicit mapping (got "${scalarVal}")`,
+        });
+      }
+      return;
+    }
+
+    if (!isMappingNode(resolvedPerm)) {
+      violations.push({
+        filePath,
+        line: permLine,
+        reason: `${targetLabel} permissions must be an explicit mapping`,
+      });
+      return;
+    }
+
+    const mapOriginLine = rawPermNode.type === 'alias' ? permLine : permissionsEntry.originLine;
+    const scopeEntries = collectMappingEntries(resolvedPerm, aliasCtx, mapOriginLine);
+
+    for (const scopeEntry of scopeEntries) {
+      const scopeLine =
+        scopeEntry.originLine ??
+        getNodeLine(scopeEntry.keyWrapper, getNodeLine(scopeEntry.itemNode, permLine));
+      if (!VALID_PERMISSION_SCOPES.has(scopeEntry.keyName)) {
+        violations.push({
+          filePath,
+          line: scopeLine,
+          reason: `unknown permission scope "${scopeEntry.keyName}" in ${targetLabel} permissions`,
+        });
+        continue;
+      }
+
+      const rawLevelNode = scopeEntry.valueWrapper?.children?.[0] ?? null;
+      if (!rawLevelNode || isMultilineScalar(rawLevelNode)) {
+        violations.push({
+          filePath,
+          line: scopeLine,
+          reason: `permission "${scopeEntry.keyName}" in ${targetLabel} must specify read, write, or none`,
+        });
+        continue;
+      }
+
+      const unwrappedLevel = unwrapNode(rawLevelNode, aliasCtx);
+      if (unwrappedLevel.invalidAlias) continue;
+      const resolvedLevel = unwrappedLevel.node;
+      if (
+        !resolvedLevel ||
+        isMultilineScalar(resolvedLevel) ||
+        !SCALAR_NODE_TYPES.has(resolvedLevel.type) ||
+        typeof resolvedLevel.value !== 'string'
+      ) {
+        violations.push({
+          filePath,
+          line: scopeLine,
+          reason: `permission "${scopeEntry.keyName}" in ${targetLabel} must specify read, write, or none`,
+        });
+        continue;
+      }
+
+      const level = resolvedLevel.value.trim();
+      if (!VALID_PERMISSION_LEVELS.has(level)) {
+        violations.push({
+          filePath,
+          line: scopeLine,
+          reason: `permission "${scopeEntry.keyName}" in ${targetLabel} has invalid access "${level}" (expected read, write, or none)`,
+        });
+        continue;
+      }
+
+      if (isRoot) {
+        if (level === 'write') {
+          violations.push({
+            filePath,
+            line: scopeLine,
+            reason: `workflow root permissions must not grant write scope "${scopeEntry.keyName}: write"; scope write permissions to the specific job`,
+          });
+        } else if (scopeEntry.keyName === 'actions' && level === 'read') {
+          violations.push({
+            filePath,
+            line: scopeLine,
+            reason:
+              'workflow root permissions must not grant "actions: read"; scope actions: read to the specific job',
+          });
+        }
+      }
+    }
+  }
+
   function auditStepsSequence(stepsEntry, aliasCtx) {
     const rawStepsNode = stepsEntry.valueWrapper?.children?.[0] ?? null;
     if (!rawStepsNode) return;
@@ -892,7 +1144,13 @@ export function auditWorkflowContent(content, filePath = '<workflow>', options =
       const stepEntries = collectMappingEntries(resolvedStepNode, aliasCtx, stepOriginLine);
       for (const entry of stepEntries) {
         if (entry.keyName === 'uses') {
-          auditUsesEntry(entry, aliasCtx, 'action', { seqItemNode, stepAliasNode });
+          const usesValid = auditUsesEntry(entry, aliasCtx, 'action', {
+            seqItemNode,
+            stepAliasNode,
+          });
+          if (usesValid && isActionsCheckoutUses(entry, aliasCtx)) {
+            auditCheckoutPersistCredentials(stepEntries, entry, aliasCtx);
+          }
         }
       }
     }
@@ -914,7 +1172,9 @@ export function auditWorkflowContent(content, filePath = '<workflow>', options =
     );
 
     for (const topEntry of topEntries) {
-      if (topEntry.keyName === 'jobs') {
+      if (topEntry.keyName === 'permissions') {
+        auditPermissionsEntry(topEntry, aliasCtx, { isRoot: true });
+      } else if (topEntry.keyName === 'jobs') {
         const rawJobsNode = topEntry.valueWrapper?.children?.[0] ?? null;
         if (!rawJobsNode) continue;
         const unwrappedJobs = unwrapNode(rawJobsNode, aliasCtx);
@@ -930,9 +1190,29 @@ export function auditWorkflowContent(content, filePath = '<workflow>', options =
           const unwrappedJob = unwrapNode(rawJobNode, aliasCtx);
           if (unwrappedJob.invalidAlias || !isMappingNode(unwrappedJob.node)) continue;
 
+          const jobLine =
+            jobEntry.originLine ?? getNodeLine(jobEntry.keyWrapper, getNodeLine(jobEntry.itemNode));
           const jobOriginLine =
             rawJobNode.type === 'alias' ? getNodeLine(rawJobNode) : jobEntry.originLine;
           const jobFields = collectMappingEntries(unwrappedJob.node, aliasCtx, jobOriginLine);
+
+          const jobPermissionFields = jobFields.filter(
+            (candidate) => candidate.keyName === 'permissions',
+          );
+          if (jobPermissionFields.length === 0) {
+            violations.push({
+              filePath,
+              line: jobLine,
+              reason: `job "${jobEntry.keyName}" must declare an explicit permissions block`,
+            });
+          } else {
+            for (const jobPermField of jobPermissionFields) {
+              auditPermissionsEntry(jobPermField, aliasCtx, {
+                isRoot: false,
+                jobId: jobEntry.keyName,
+              });
+            }
+          }
 
           for (const jobField of jobFields) {
             if (jobField.keyName === 'uses') {

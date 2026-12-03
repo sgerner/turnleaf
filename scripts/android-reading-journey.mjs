@@ -1147,6 +1147,18 @@ function assertRedirectIsolation(fixture) {
   }
 }
 
+export async function assertLaunchMode(web) {
+  const expectedLaunchMode = await web.evaluate(
+    "typeof window.matchMedia === 'function' && window.matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark'",
+  );
+  const launchMode = await web.evaluate('document.documentElement.dataset.mode');
+  if (launchMode !== expectedLaunchMode) {
+    throw new Error(
+      `Expected ${String(expectedLaunchMode)} launch mode, received ${String(launchMode)}.`,
+    );
+  }
+}
+
 async function run() {
   const onSignal = (signal) => {
     receivedSignal = signal;
@@ -1192,10 +1204,7 @@ async function run() {
     web = await connectWebView();
     await web.evaluate(installCspMonitor);
     await waitFor('onboarding', () => web.evaluate(journeyExpressions.hasOnboardingUrlInput()));
-    const launchMode = await web.evaluate('document.documentElement.dataset.mode');
-    if (launchMode !== 'dark') {
-      throw new Error(`Expected dark launch mode, received ${String(launchMode)}.`);
-    }
+    await assertLaunchMode(web);
     await web.evaluate(
       journeyExpressions.fillOnboardingCredentials(`http://127.0.0.1:${fixture.port}`, key),
     );

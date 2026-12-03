@@ -25,13 +25,22 @@ import {
   type EpubArchiveTarget,
 } from './epub-validation';
 import {
+  assertSafeBookDownloadToken,
   assertSafeBookFileId,
   bookFileId,
+  createBookDownloadToken,
+  createTokenizedBookFileId,
   isServerBookDownloadPath,
   isServerBookFileName,
 } from './book-paths';
 
-export { isServerBookDownloadPath, isServerBookFileName };
+export {
+  assertSafeBookDownloadToken,
+  createBookDownloadToken,
+  createTokenizedBookFileId,
+  isServerBookDownloadPath,
+  isServerBookFileName,
+};
 
 const BOOK_DIRECTORY = 'books';
 const PARTIAL_SUFFIX = '.partial';
@@ -294,11 +303,14 @@ export interface DownloadedBookFile {
   webViewUrl: string;
   size: number;
   transferredSize?: number;
+  spineCount?: number | null;
 }
 
 export interface EpubDownloadOptions {
   archiveTarget?: EpubArchiveTarget | undefined;
   runId?: string | undefined;
+  downloadToken?: string | undefined;
+  tokenizePath?: boolean | undefined;
   onIrreversibleCommit?: (() => void) | undefined;
 }
 
@@ -382,14 +394,19 @@ export interface LocalBookFile {
   size: number;
 }
 
-export function bookDownloadPath(bookId: string): string | null {
+export function bookDownloadPath(
+  bookId: string,
+  claimedPaths?: ReadonlySet<string>,
+): string | null {
   const fileId = bookFileId(bookId);
   try {
     assertSafeBookId(fileId);
   } catch {
     return null;
   }
-  return `${BOOK_DIRECTORY}/${fileId}.epub`;
+  const candidatePath = `${BOOK_DIRECTORY}/${fileId}.epub`;
+  if (claimedPaths?.has(candidatePath)) return null;
+  return candidatePath;
 }
 
 export async function listDownloadedEpubs(): Promise<LocalBookFile[] | null> {
@@ -593,6 +610,7 @@ async function downloadFileWithRedirects(options: {
   beforeTransfer?: ((signal?: AbortSignal) => Promise<boolean> | boolean) | undefined;
   onTransferSpawned?: ((transfer: SpawnedTransferHandle) => void) | undefined;
 }): Promise<void> {
+  if (!options.apiKey.trim()) throw new Error('Enter a Kavita auth key.');
   const aborted = () =>
     options.isAborted
       ? options.isAborted()
@@ -673,6 +691,13 @@ export async function downloadEpub(
     'Invalid Kavita download address.',
   );
   assertSafeBookId(bookId);
+  const resolvedBookId =
+    options?.downloadToken !== undefined
+      ? createTokenizedBookFileId(bookId, options.downloadToken)
+      : options?.tokenizePath
+        ? createTokenizedBookFileId(bookId)
+        : bookId;
+  assertSafeBookId(resolvedBookId);
 
   await cleanupInterruptedEpubDownloads();
   if (typeof navigator !== 'undefined' && navigator.onLine === false) {
@@ -681,7 +706,7 @@ export async function downloadEpub(
   if (!beforeTransfer && !(await hasLiveTransferTransport(signal))) {
     throw new EpubTransferError(undefined, true, true);
   }
-  const finalPath = `${BOOK_DIRECTORY}/${bookId}.epub`;
+  const finalPath = `${BOOK_DIRECTORY}/${resolvedBookId}.epub`;
   const runId = options?.runId ?? createEpubRunId();
   assertSafeDownloadRunId(runId);
   let activeHopUrl = target.url;
@@ -710,7 +735,7 @@ export async function downloadEpub(
   try {
     for (let attempt = 0; ; attempt += 1) {
       const temporaryPath = createEpubPartialPath(
-        bookId,
+        resolvedBookId,
         runId,
         attempt,
         options?.runId !== undefined,
@@ -767,24 +792,30 @@ export async function downloadEpub(
               stat.size,
               readRange,
               options?.archiveTarget,
+              { includeMetadata: true },
             );
             throwIfAborted(signal);
-            if (prepared) {
-              await writePreparedEpub(path, prepared, signal);
+            let { spineCount } = prepared;
+            if (prepared.bytes) {
+              await writePreparedEpub(path, prepared.bytes, signal);
               throwIfAborted(signal);
               const written = await statDataPath(path);
-              if (written.type !== 'file' || written.size !== prepared.length) {
+              if (written.type !== 'file' || written.size !== prepared.bytes.length) {
                 throw new Error('The extracted EPUB could not be saved.');
               }
-              await validateEpubArchive(written.size, readRange);
+              const verified = await validateEpubArchive(written.size, readRange, {
+                includeMetadata: true,
+              });
+              spineCount = verified.spineCount ?? spineCount;
             }
             const { nativeUri, webViewUrl } = await resolveDataFileUrls(finalPath);
             return {
               relativePath: finalPath,
               nativeUri,
               webViewUrl,
-              size: prepared?.length ?? stat.size,
-              transferredSize: stat.size,
+              size: prepared.bytes?.length ?? stat.size,
+              transferredSize: prepared.transferredSize,
+              spineCount,
             };
           },
           publish: async (path, verified) => {
@@ -826,8 +857,10 @@ export async function verifyDownloadedEpub(
   try {
     const stat = await statDataPath(relativePath);
     if (stat.type !== 'file') return null;
-    await validateEpubArchive(stat.size, (offset, length) =>
-      readNativeRange(relativePath, offset, length),
+    const validated = await validateEpubArchive(
+      stat.size,
+      (offset, length) => readNativeRange(relativePath, offset, length),
+      { includeMetadata: true },
     );
     const { nativeUri, webViewUrl } = await resolveDataFileUrls(relativePath);
     return {
@@ -835,6 +868,7 @@ export async function verifyDownloadedEpub(
       nativeUri,
       webViewUrl,
       size: stat.size,
+      spineCount: validated.spineCount,
     };
   } catch (error) {
     if ((error as { code?: unknown } | null)?.code === 'OS-PLUG-FILE-0008') return null;

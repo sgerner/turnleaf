@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 
 import { once } from 'node:events';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync } from 'node:fs';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
@@ -27,7 +27,75 @@ if (typeof globalThis.Blob.prototype.stream !== 'function') {
   globalThis.Blob = NodeBlob;
 }
 
-const epubBytes = readFileSync('dev/kavita/data/Books/lorem-ipsum.epub');
+import { crc32 } from 'node:zlib';
+
+function buildStoredTenChapterEpub(): Buffer {
+  const chapters = Array.from({ length: 10 }, (_, idx) => {
+    const n = idx + 1;
+    return {
+      id: `ch${n}`,
+      href: `text/chapter${n}.xhtml`,
+      body: `<?xml version="1.0" encoding="utf-8"?><html xmlns="http://www.w3.org/1999/xhtml"><body><p>Chapter ${n}</p><p>Second paragraph ${n}</p></body></html>`,
+    };
+  });
+  const opf =
+    '<?xml version="1.0" encoding="UTF-8"?>' +
+    '<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="pub-id">' +
+    '<metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:identifier id="pub-id">urn:uuid:lan-odyssey</dc:identifier><dc:title>LAN Odyssey</dc:title><dc:language>en</dc:language></metadata>' +
+    `<manifest>${chapters.map((ch) => `<item id="${ch.id}" href="${ch.href}" media-type="application/xhtml+xml"/>`).join('')}</manifest>` +
+    `<spine>${chapters.map((ch) => `<itemref idref="${ch.id}"/>`).join('')}</spine>` +
+    '</package>';
+  const containerXml =
+    '<?xml version="1.0" encoding="UTF-8"?>' +
+    '<container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">' +
+    '<rootfiles><rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/></rootfiles>' +
+    '</container>';
+  const entries: Array<[string, Buffer]> = [
+    ['mimetype', Buffer.from('application/epub+zip', 'utf8')],
+    ['META-INF/container.xml', Buffer.from(containerXml, 'utf8')],
+    ['OEBPS/content.opf', Buffer.from(opf, 'utf8')],
+    ...chapters.map((ch): [string, Buffer] => [`OEBPS/${ch.href}`, Buffer.from(ch.body, 'utf8')]),
+  ];
+  const localParts: Buffer[] = [];
+  const centralParts: Buffer[] = [];
+  let offset = 0;
+  for (const [name, data] of entries) {
+    const nameBuf = Buffer.from(name, 'utf8');
+    const crc = crc32(data);
+    const flags = name === 'mimetype' ? 0 : 0x0800;
+    const local = Buffer.alloc(30);
+    local.writeUInt32LE(0x04034b50, 0);
+    local.writeUInt16LE(20, 4);
+    local.writeUInt16LE(flags, 6);
+    local.writeUInt32LE(crc, 14);
+    local.writeUInt32LE(data.length, 18);
+    local.writeUInt32LE(data.length, 22);
+    local.writeUInt16LE(nameBuf.length, 26);
+    localParts.push(local, nameBuf, data);
+    const central = Buffer.alloc(46);
+    central.writeUInt32LE(0x02014b50, 0);
+    central.writeUInt16LE(20, 4);
+    central.writeUInt16LE(20, 6);
+    central.writeUInt16LE(flags, 8);
+    central.writeUInt32LE(crc, 16);
+    central.writeUInt32LE(data.length, 20);
+    central.writeUInt32LE(data.length, 24);
+    central.writeUInt16LE(nameBuf.length, 28);
+    central.writeUInt32LE(offset, 42);
+    centralParts.push(central, nameBuf);
+    offset += 30 + nameBuf.length + data.length;
+  }
+  const centralDir = Buffer.concat(centralParts);
+  const eocd = Buffer.alloc(22);
+  eocd.writeUInt32LE(0x06054b50, 0);
+  eocd.writeUInt16LE(entries.length, 8);
+  eocd.writeUInt16LE(entries.length, 10);
+  eocd.writeUInt32LE(centralDir.length, 12);
+  eocd.writeUInt32LE(offset, 16);
+  return Buffer.concat([...localParts, centralDir, eocd]);
+}
+
+const epubBytes = buildStoredTenChapterEpub();
 const coverBytes = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10]);
 
 const harness = vi.hoisted(() => {
@@ -1002,7 +1070,11 @@ describe('LAN transport and Kavita reachability component journeys', () => {
     openBookButton.click();
 
     await waitForCondition(() => harness.readerProps !== null);
-    expect(harness.files.has('books/primary-1-101.epub')).toBe(true);
+    expect(
+      [...harness.files.keys()].some((path) =>
+        /^books\/primary-1-101\.dl-[a-z0-9-]+\.epub$/i.test(path),
+      ),
+    ).toBe(true);
     expect(fixture.requests.some((item) => item.path === '/api/Reader/get-progress')).toBe(true);
 
     // Relocate inside Reader and verify automatic sync uploads over unvalidated Wi-Fi.
@@ -1050,7 +1122,13 @@ describe('LAN transport and Kavita reachability component journeys', () => {
     const keyForm = replacementInput.closest('form')!;
     keyForm.requestSubmit();
 
-    await waitForCondition(() => fixture!.uploads.some((upload) => upload.pageNum === 8));
+    await waitForCondition(
+      () =>
+        fixture!.uploads.some((upload) => upload.pageNum === 8) &&
+        fixture!.requests.some(
+          (item) => item.path === '/api/Series/v2' && item.apiKey === 'lan-key-2',
+        ),
+    );
     expect(latestApiKey).toBe('lan-key-2');
     expect(
       Boolean(container!.querySelector('[aria-label*="downloaded for offline reading"]')),
@@ -1207,7 +1285,11 @@ describe('LAN transport and Kavita reachability component journeys', () => {
 
     harness.emitNetworkChange({ connected: false, connectionType: 'wifi' });
 
-    await waitForCondition(() => fixture!.uploads.length === 1);
+    await waitForCondition(
+      () =>
+        fixture!.uploads.length === 1 &&
+        fixture!.requests.some((item) => item.path === '/api/Series/v2'),
+    );
     expect(fixture.uploads[0]).toMatchObject({
       chapterId: 101,
       pageNum: 5,
@@ -1557,9 +1639,11 @@ describe('LAN transport and Kavita reachability component journeys', () => {
     const markDownloadedSpy = vi
       .spyOn(database, 'markDownloaded')
       .mockRejectedValueOnce(new Error('SQLITE_FULL'));
+    const isTokenizedBookOneEpub = (path: string) =>
+      /^books\/primary-1-101\.dl-[a-z0-9-]+\.epub$/i.test(path);
     const defaultDeleteFile = vi.mocked(Filesystem.deleteFile).getMockImplementation()!;
     vi.mocked(Filesystem.deleteFile).mockImplementation(async (options) => {
-      if (options.path === 'books/primary-1-101.epub') {
+      if (isTokenizedBookOneEpub(options.path)) {
         throw new Error('EACCES');
       }
       return defaultDeleteFile(options);
@@ -1584,7 +1668,7 @@ describe('LAN transport and Kavita reachability component journeys', () => {
 
     const cleanupDeleteGate = createDeferred<void>();
     vi.mocked(Filesystem.deleteFile).mockImplementation(async (options) => {
-      if (options.path === 'books/primary-1-101.epub') {
+      if (isTokenizedBookOneEpub(options.path)) {
         await cleanupDeleteGate.promise;
       }
       return defaultDeleteFile(options);
@@ -1611,13 +1695,13 @@ describe('LAN transport and Kavita reachability component journeys', () => {
     expect(vi.mocked(AppPrivateTransfer.downloadFile)).not.toHaveBeenCalled();
     expect(retryCleanupButton.disabled).toBe(true);
     expect(retryCleanupButton.textContent).toContain('Cleaning up');
-    expect(harness.files.has('books/primary-1-101.epub')).toBe(true);
+    expect([...harness.files.keys()].some(isTokenizedBookOneEpub)).toBe(true);
 
     cleanupDeleteGate.resolve();
     await waitForCondition(() =>
       Boolean(container!.textContent?.includes('The leftover local file was removed.')),
     );
-    expect(harness.files.has('books/primary-1-101.epub')).toBe(false);
+    expect([...harness.files.keys()].some(isTokenizedBookOneEpub)).toBe(false);
     vi.mocked(Filesystem.deleteFile).mockImplementation(defaultDeleteFile);
 
     // 2. Two concurrent opens with deferred Network.getStatus(): both pass the pre-await check,
@@ -1956,7 +2040,7 @@ describe('LAN transport and Kavita reachability component journeys', () => {
 
     const bookOne = makeBook(1, 101, 'LAN Odyssey');
     const bookTwo = makeBook(2, 202, 'Second Shelf');
-    const bookThree = makeBook(3, 303, 'Third Volume');
+    const bookThree = makeBook(3, 303, 'Volume 3');
     harness.files.set(bookOne.downloadPath!, epubBytes);
     harness.files.set(bookTwo.downloadPath!, epubBytes);
     harness.files.set(bookThree.downloadPath!, epubBytes);
@@ -2174,7 +2258,7 @@ describe('LAN transport and Kavita reachability component journeys', () => {
 
     const bookOne = makeBook(1, 101, 'LAN Odyssey');
     const bookTwo = makeBook(2, 202, 'Second Shelf');
-    const bookThree = makeBook(3, 303, 'Third Volume');
+    const bookThree = makeBook(3, 303, 'Volume 3');
     harness.files.set(bookOne.downloadPath!, epubBytes);
     harness.files.set(bookTwo.downloadPath!, epubBytes);
     harness.files.set(bookThree.downloadPath!, epubBytes);

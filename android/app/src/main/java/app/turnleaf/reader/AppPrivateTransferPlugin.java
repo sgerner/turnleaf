@@ -405,10 +405,12 @@ public class AppPrivateTransferPlugin extends Plugin {
     }
 
     static final class TransferException extends Exception {
+        private static final long serialVersionUID = 1L;
+
         final TransferFailure failure;
         final String code;
         final Integer httpStatus;
-        final Map<String, String> headers;
+        transient final Map<String, String> headers;
 
         TransferException(TransferFailure failure) {
             this(failure, null, null);
