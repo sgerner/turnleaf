@@ -1183,7 +1183,7 @@ describe('native metadata transactions against SQLite', () => {
   it('adds a server-scoped title index for ordered library reads', async () => {
     const { db, adapter } = await setupDatabase();
 
-    expect((await adapter.getVersion()).version).toBe(V10_MIGRATION_VERSION);
+    expect((await adapter.getVersion()).version).toBe(11);
 
     const indexes = db.prepare("PRAGMA index_list('books')").all() as Array<{
       name: string;
@@ -1295,7 +1295,7 @@ describe('native metadata transactions against SQLite', () => {
   it('defines #330 v8, #328 v9, and #339 v10 books migrations sequentially', async () => {
     const { db } = await setupDatabase();
 
-    expect(migrations.at(-1)?.version).toBe(V10_MIGRATION_VERSION);
+    expect(migrations.at(-1)?.version).toBe(11);
     const v8Statements = migrations.find((migration) => migration.version === 8)?.statements ?? '';
     const v9Statements = migrations.find((migration) => migration.version === 9)?.statements ?? '';
     const v10Statements =
@@ -1326,6 +1326,460 @@ describe('native metadata transactions against SQLite', () => {
       )
       .all(testServer.id, 2114) as Array<{ detail: string }>;
     expect(plan.some((row) => row.detail.includes('books_server_file_idx'))).toBe(true);
+  });
+
+  it('rotates overlapping ISBN shifts (10, 11 -> 11, 12) and swaps (10 <-> 11) in SQLite without ON DELETE CASCADE loss or user_version changes', async () => {
+    const { db, adapter } = await setupPrimaryDatabase();
+    const ts = '2026-09-10T00:00:00.000Z';
+
+    const bookA = createTestBook({
+      id: 'primary:1:10',
+      serverId: 'primary',
+      libraryId: 1,
+      seriesId: 1,
+      volumeId: 100,
+      chapterId: 10,
+      fileId: 500,
+      title: 'Hyperion',
+      author: 'Dan Simmons',
+      series: 'Hyperion Cantos',
+      pages: 100,
+      pagesRead: 35,
+      lastReadAt: ts,
+      downloadPath: 'books/primary-1-10.epub',
+      downloadStatus: 'available',
+      fileSize: 400_000,
+      remoteFileSize: 400_000,
+      downloadedBytes: 400_000,
+      downloadedPages: 100,
+      chapterKey: 'isbn:9780553283686',
+    });
+    const bookB = createTestBook({
+      id: 'primary:1:11',
+      serverId: 'primary',
+      libraryId: 1,
+      seriesId: 1,
+      volumeId: 101,
+      chapterId: 11,
+      fileId: 501,
+      title: 'The Fall of Hyperion',
+      author: 'Dan Simmons',
+      series: 'Hyperion Cantos',
+      pages: 200,
+      pagesRead: 140,
+      lastReadAt: ts,
+      downloadPath: 'books/primary-1-11.epub',
+      downloadStatus: 'available',
+      fileSize: 520_000,
+      remoteFileSize: 520_000,
+      downloadedBytes: 520_000,
+      downloadedPages: 200,
+      chapterKey: 'isbn:9780553288209',
+    });
+
+    await reconcileBooksInTransaction(adapter, 'primary', [bookA, bookB], ts);
+
+    const insertReading = db.prepare(
+      `INSERT INTO reading_state
+        (book_id, cfi, kavita_xpath, percentage, local_updated_at, pending_sync, sync_revision)
+       VALUES (?, ?, ?, ?, ?, 1, ?)`,
+    );
+    insertReading.run('primary:1:10', 'epubcfi(/6/2!/4/2)', '/body/p[2]', 0.35, ts, 2);
+    insertReading.run('primary:1:11', 'epubcfi(/6/8!/4/4)', '/body/p[9]', 0.7, ts, 4);
+
+    const insertQueue = db.prepare(
+      `INSERT INTO sync_queue (book_id, payload_json, created_at, updated_at, revision)
+       VALUES (?, ?, ?, ?, ?)`,
+    );
+    insertQueue.run(
+      'primary:1:10',
+      JSON.stringify({
+        libraryId: 1,
+        seriesId: 1,
+        volumeId: 100,
+        chapterId: 10,
+        pageNum: 35,
+        bookScrollId: '/body/p[2]',
+      }),
+      ts,
+      ts,
+      2,
+    );
+    insertQueue.run(
+      'primary:1:11',
+      JSON.stringify({
+        libraryId: 1,
+        seriesId: 1,
+        volumeId: 101,
+        chapterId: 11,
+        pageNum: 140,
+        bookScrollId: '/body/p[9]',
+      }),
+      ts,
+      ts,
+      4,
+    );
+
+    const insertPref = db.prepare(
+      'INSERT INTO preferences (key, value, updated_at) VALUES (?, ?, ?)',
+    );
+    insertPref.run('readerBookmarks:primary:1:10', '[{"id":"bm-hyperion"}]', ts);
+    insertPref.run('readerAnnotations:primary:1:10', '[{"id":"ann-hyperion"}]', ts);
+    insertPref.run('readerBookmarks:primary:1:11', '[{"id":"bm-fall"}]', ts);
+    insertPref.run('readerAnnotations:primary:1:11', '[{"id":"ann-fall"}]', ts);
+
+    // Phase A: Shift chapters 10, 11 -> 11, 12 with newly assigned Kavita fileIds (600, 601).
+    const shiftedA: BookRecord = {
+      ...bookA,
+      id: 'primary:1:11',
+      volumeId: 111,
+      chapterId: 11,
+      fileId: 600,
+      downloadPath: null,
+      downloadStatus: 'none',
+      pagesRead: 0,
+      lastReadAt: null,
+    };
+    const shiftedB: BookRecord = {
+      ...bookB,
+      id: 'primary:1:12',
+      volumeId: 112,
+      chapterId: 12,
+      fileId: 601,
+      downloadPath: null,
+      downloadStatus: 'none',
+      pagesRead: 0,
+      lastReadAt: null,
+    };
+
+    const shiftRemaps = await reconcileBooksInTransaction(
+      adapter,
+      'primary',
+      [shiftedA, shiftedB],
+      '2026-09-11T00:00:00.000Z',
+    );
+    expect(shiftRemaps).toEqual(
+      new Map([
+        ['primary:1:10', 'primary:1:11'],
+        ['primary:1:11', 'primary:1:12'],
+      ]),
+    );
+    expect(readBook(db, 'primary:1:10')).toBeUndefined();
+    expect(readBook(db, 'primary:1:11')).toMatchObject({
+      title: 'Hyperion',
+      chapter_id: 11,
+      volume_id: 111,
+      file_id: 600,
+      download_path: 'books/primary-1-10.epub',
+      download_status: 'available',
+      pages_read: 35,
+      remote_available: 1,
+    });
+    expect(readBook(db, 'primary:1:12')).toMatchObject({
+      title: 'The Fall of Hyperion',
+      chapter_id: 12,
+      volume_id: 112,
+      file_id: 601,
+      download_path: 'books/primary-1-11.epub',
+      download_status: 'available',
+      pages_read: 140,
+      remote_available: 1,
+    });
+
+    // Phase B: Swap chapter IDs 11 <-> 12.
+    const swappedBAt11: BookRecord = {
+      ...shiftedB,
+      id: 'primary:1:11',
+      volumeId: 211,
+      chapterId: 11,
+      fileId: 701,
+      pagesRead: 0,
+      lastReadAt: null,
+    };
+    const swappedAAt12: BookRecord = {
+      ...shiftedA,
+      id: 'primary:1:12',
+      volumeId: 212,
+      chapterId: 12,
+      fileId: 700,
+      pagesRead: 0,
+      lastReadAt: null,
+    };
+
+    const swapRemaps = await reconcileBooksInTransaction(
+      adapter,
+      'primary',
+      [swappedBAt11, swappedAAt12],
+      '2026-09-12T00:00:00.000Z',
+    );
+    expect(swapRemaps).toEqual(
+      new Map([
+        ['primary:1:11', 'primary:1:12'],
+        ['primary:1:12', 'primary:1:11'],
+      ]),
+    );
+
+    expect(readBook(db, 'primary:1:11')).toMatchObject({
+      title: 'The Fall of Hyperion',
+      chapter_id: 11,
+      volume_id: 211,
+      download_path: 'books/primary-1-11.epub',
+      download_status: 'available',
+      pages_read: 140,
+    });
+    expect(readBook(db, 'primary:1:12')).toMatchObject({
+      title: 'Hyperion',
+      chapter_id: 12,
+      volume_id: 212,
+      download_path: 'books/primary-1-10.epub',
+      download_status: 'available',
+      pages_read: 35,
+    });
+
+    expect(
+      db
+        .prepare('SELECT cfi, percentage, sync_revision FROM reading_state WHERE book_id=?')
+        .get('primary:1:11'),
+    ).toEqual({
+      cfi: 'epubcfi(/6/8!/4/4)',
+      percentage: 0.7,
+      sync_revision: 4,
+    });
+    expect(
+      db
+        .prepare('SELECT cfi, percentage, sync_revision FROM reading_state WHERE book_id=?')
+        .get('primary:1:12'),
+    ).toEqual({
+      cfi: 'epubcfi(/6/2!/4/2)',
+      percentage: 0.35,
+      sync_revision: 2,
+    });
+
+    const queue11 = db
+      .prepare('SELECT payload_json, revision FROM sync_queue WHERE book_id=?')
+      .get('primary:1:11') as { payload_json: string; revision: number };
+    const queue12 = db
+      .prepare('SELECT payload_json, revision FROM sync_queue WHERE book_id=?')
+      .get('primary:1:12') as { payload_json: string; revision: number };
+    expect(queue11.revision).toBe(4);
+    expect(JSON.parse(queue11.payload_json)).toMatchObject({
+      chapterId: 11,
+      volumeId: 211,
+      pageNum: 140,
+      bookScrollId: '/body/p[9]',
+    });
+    expect(queue12.revision).toBe(2);
+    expect(JSON.parse(queue12.payload_json)).toMatchObject({
+      chapterId: 12,
+      volumeId: 212,
+      pageNum: 35,
+      bookScrollId: '/body/p[2]',
+    });
+
+    const prefs = new Map(
+      (
+        db.prepare('SELECT key, value FROM preferences').all() as Array<{
+          key: string;
+          value: string;
+        }>
+      ).map((row) => [row.key, row.value]),
+    );
+    expect(prefs.get('readerBookmarks:primary:1:11')).toBe('[{"id":"bm-fall"}]');
+    expect(prefs.get('readerAnnotations:primary:1:11')).toBe('[{"id":"ann-fall"}]');
+    expect(prefs.get('readerBookmarks:primary:1:12')).toBe('[{"id":"bm-hyperion"}]');
+    expect(prefs.get('readerAnnotations:primary:1:12')).toBe('[{"id":"ann-hyperion"}]');
+
+    expect((await adapter.getVersion()).version).toBe(11);
+    expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
+  });
+
+  it('retains displaced offline SQLite books at remote_available=0 without merging state when Kavita recycles chapter IDs', async () => {
+    const { db, adapter } = await setupPrimaryDatabase();
+    const ts = '2026-09-10T00:00:00.000Z';
+
+    const offlineWork = createTestBook({
+      id: 'primary:1:10',
+      serverId: 'primary',
+      libraryId: 1,
+      seriesId: 1,
+      volumeId: 100,
+      chapterId: 10,
+      fileId: 500,
+      title: 'Deleted Downloaded Novel',
+      author: 'Author Alpha',
+      series: 'Shared Series',
+      pages: 180,
+      pagesRead: 90,
+      lastReadAt: ts,
+      downloadPath: 'books/primary-1-10.epub',
+      downloadStatus: 'available',
+      fileSize: 310_000,
+      remoteFileSize: 310_000,
+      downloadedBytes: 310_000,
+      downloadedPages: 180,
+      chapterKey: 'number:1',
+    });
+    const unretainedWork = createTestBook({
+      id: 'primary:1:11',
+      serverId: 'primary',
+      libraryId: 1,
+      seriesId: 1,
+      volumeId: 101,
+      chapterId: 11,
+      fileId: 501,
+      title: 'Deleted Cloud-Only Novel',
+      author: 'Author Alpha',
+      series: 'Shared Series',
+      pages: 120,
+      pagesRead: 40,
+      lastReadAt: ts,
+      downloadPath: null,
+      downloadStatus: 'none',
+      fileSize: 200_000,
+      remoteFileSize: 200_000,
+      chapterKey: 'number:2',
+    });
+
+    await reconcileBooksInTransaction(adapter, 'primary', [offlineWork, unretainedWork], ts);
+    db.prepare(
+      `INSERT INTO reading_state
+        (book_id, cfi, kavita_xpath, percentage, local_updated_at, pending_sync, sync_revision)
+       VALUES ('primary:1:10', 'epubcfi(/6/4!/4/2)', '/body/p[5]', 0.5, ?, 1, 1)`,
+    ).run(ts);
+    db.prepare(
+      `INSERT INTO sync_queue (book_id, payload_json, created_at, updated_at, revision)
+       VALUES ('primary:1:10', ?, ?, ?, 1)`,
+    ).run(
+      JSON.stringify({
+        libraryId: 1,
+        seriesId: 1,
+        volumeId: 100,
+        chapterId: 10,
+        pageNum: 90,
+        bookScrollId: '/body/p[5]',
+      }),
+      ts,
+      ts,
+    );
+    db.prepare('INSERT INTO preferences (key, value, updated_at) VALUES (?, ?, ?)').run(
+      'readerAnnotations:primary:1:10',
+      '[{"id":"saved-note"}]',
+      ts,
+    );
+
+    const usurper10 = createTestBook({
+      id: 'primary:1:10',
+      serverId: 'primary',
+      libraryId: 1,
+      seriesId: 1,
+      volumeId: 200,
+      chapterId: 10,
+      fileId: 500,
+      title: 'Recycled Chapter Novel',
+      author: 'Author Beta',
+      series: 'Shared Series',
+      pages: 260,
+      pagesRead: 0,
+      lastReadAt: null,
+      downloadPath: null,
+      downloadStatus: 'none',
+      fileSize: 450_000,
+      remoteFileSize: 450_000,
+      chapterKey: 'number:1',
+    });
+    const usurper11 = createTestBook({
+      id: 'primary:1:11',
+      serverId: 'primary',
+      libraryId: 1,
+      seriesId: 1,
+      volumeId: 201,
+      chapterId: 11,
+      fileId: 501,
+      title: 'Recycled Cloud Novel',
+      author: 'Author Beta',
+      series: 'Shared Series',
+      pages: 300,
+      pagesRead: 0,
+      lastReadAt: null,
+      downloadPath: null,
+      downloadStatus: 'none',
+      fileSize: 490_000,
+      remoteFileSize: 490_000,
+      chapterKey: 'number:2',
+    });
+
+    const remaps = await reconcileBooksInTransaction(
+      adapter,
+      'primary',
+      [usurper10, usurper11],
+      '2026-09-12T00:00:00.000Z',
+    );
+    expect(remaps.size).toBe(0);
+
+    const allIds = (
+      db.prepare('SELECT id FROM books WHERE server_id=? ORDER BY id ASC').all('primary') as Array<{
+        id: string;
+      }>
+    ).map((row) => row.id);
+    expect(allIds).toEqual(['primary:1:10', 'primary:1:10:offline', 'primary:1:11']);
+
+    expect(readBook(db, 'primary:1:10')).toMatchObject({
+      title: 'Recycled Chapter Novel',
+      author: 'Author Beta',
+      remote_available: 1,
+      download_path: null,
+      download_status: 'none',
+      pages_read: 0,
+      last_read_at: null,
+    });
+    expect(readBook(db, 'primary:1:11')).toMatchObject({
+      title: 'Recycled Cloud Novel',
+      author: 'Author Beta',
+      remote_available: 1,
+      download_path: null,
+      download_status: 'none',
+      pages_read: 0,
+      last_read_at: null,
+    });
+    expect(readBook(db, 'primary:1:10:offline')).toMatchObject({
+      title: 'Deleted Downloaded Novel',
+      author: 'Author Alpha',
+      remote_available: 0,
+      download_path: 'books/primary-1-10.epub',
+      download_status: 'available',
+      pages_read: 90,
+    });
+
+    expect(
+      db.prepare('SELECT * FROM reading_state WHERE book_id=?').get('primary:1:10'),
+    ).toBeUndefined();
+    expect(
+      db
+        .prepare('SELECT cfi, percentage FROM reading_state WHERE book_id=?')
+        .get('primary:1:10:offline'),
+    ).toEqual({
+      cfi: 'epubcfi(/6/4!/4/2)',
+      percentage: 0.5,
+    });
+    expect(
+      db
+        .prepare('SELECT value FROM preferences WHERE key=?')
+        .get('readerAnnotations:primary:1:10:offline'),
+    ).toEqual({ value: '[{"id":"saved-note"}]' });
+    expect(
+      db.prepare('SELECT value FROM preferences WHERE key=?').get('readerAnnotations:primary:1:10'),
+    ).toBeUndefined();
+
+    // Active sync query excludes remote_available=0 rows so usurper10 never receives offlineWork's progress.
+    const activePending = db
+      .prepare(
+        `SELECT sync_queue.book_id
+         FROM sync_queue CROSS JOIN books ON books.id=sync_queue.book_id
+         WHERE books.server_id='primary' AND books.remote_available=1 AND books.sync_progress=1`,
+      )
+      .all();
+    expect(activePending).toEqual([]);
+    expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
   });
 });
 
@@ -1442,7 +1896,7 @@ describe('idempotent v1-to-v10 SQLite schema upgrades and final column set', () 
       const adapter = createMigrationAdapter(db);
 
       await migrateDatabase(adapter);
-      expect(await adapter.getVersion()).toEqual({ version: 10 });
+      expect(await adapter.getVersion()).toEqual({ version: 11 });
       expect(listColumnNames(db, 'books')).toEqual([...EXPECTED_FINAL_V10_BOOK_COLUMNS]);
       expect(listIndexNames(db, 'books')).toEqual(
         expect.arrayContaining(['books_server_title_idx', 'books_server_file_idx']),
@@ -1450,7 +1904,7 @@ describe('idempotent v1-to-v10 SQLite schema upgrades and final column set', () 
 
       // Re-running migrateDatabase at v10 is a clean idempotent no-op.
       await migrateDatabase(adapter);
-      expect(await adapter.getVersion()).toEqual({ version: 10 });
+      expect(await adapter.getVersion()).toEqual({ version: 11 });
       expect(listColumnNames(db, 'books')).toEqual([...EXPECTED_FINAL_V10_BOOK_COLUMNS]);
       expect(readBook(db, 'srv_active:82:1406')).toMatchObject({
         download_path: 'books/legacy-vol3.epub',
@@ -1471,7 +1925,7 @@ describe('idempotent v1-to-v10 SQLite schema upgrades and final column set', () 
 
       await migrateDatabase(adapter);
 
-      expect(await adapter.getVersion()).toEqual({ version: 10 });
+      expect(await adapter.getVersion()).toEqual({ version: 11 });
       expect(listColumnNames(db, 'books')).toEqual([...EXPECTED_FINAL_V10_BOOK_COLUMNS]);
       expect(listColumnNames(db, 'sync_queue')).toContain('revision');
       expect(listColumnNames(db, 'reading_state')).toContain('sync_revision');
@@ -1499,7 +1953,7 @@ describe('idempotent v1-to-v10 SQLite schema upgrades and final column set', () 
     const adapter = createMigrationAdapter(db);
     await migrateDatabase(adapter);
 
-    expect(await adapter.getVersion()).toEqual({ version: 10 });
+    expect(await adapter.getVersion()).toEqual({ version: 11 });
     const finalBookColumns = listColumnNames(db, 'books');
     expect(finalBookColumns).toHaveLength(EXPECTED_FINAL_V10_BOOK_COLUMNS.length);
     expect(new Set(finalBookColumns)).toEqual(new Set(EXPECTED_FINAL_V10_BOOK_COLUMNS));
@@ -1692,7 +2146,7 @@ describe('idempotent v8, v9, and v10 schema upgrades across earlier versions', (
 
     await migrateDatabase(adapter);
 
-    expect(await adapter.getVersion()).toEqual({ version: V10_MIGRATION_VERSION });
+    expect(await adapter.getVersion()).toEqual({ version: 11 });
     expect(readTableColumnNames(db, 'books')).toEqual(EXPECTED_V10_BOOK_COLUMNS);
     expect(
       db
@@ -1713,7 +2167,7 @@ describe('idempotent v8, v9, and v10 schema upgrades across earlier versions', (
     );
 
     await migrateDatabase(adapter);
-    expect(await adapter.getVersion()).toEqual({ version: V10_MIGRATION_VERSION });
+    expect(await adapter.getVersion()).toEqual({ version: 11 });
     expect(readTableColumnNames(db, 'books')).toEqual(EXPECTED_V10_BOOK_COLUMNS);
     expect(
       listIndexNames(db, 'books').filter((name) => name === 'books_server_file_idx'),
@@ -1742,7 +2196,7 @@ describe('idempotent v8, v9, and v10 schema upgrades across earlier versions', (
       const userVersion = Number(
         (db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version,
       );
-      expect(userVersion).toBe(V10_MIGRATION_VERSION);
+      expect(userVersion).toBe(11);
       if (startVersion < V10_MIGRATION_VERSION) {
         expect(queriedStatements.some((sql) => sql.includes("PRAGMA table_info('books')"))).toBe(
           true,
@@ -1878,7 +2332,7 @@ describe('idempotent v8, v9, and v10 schema upgrades across earlier versions', (
     const retriedVersion = Number(
       (db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version,
     );
-    expect(retriedVersion).toBe(V10_MIGRATION_VERSION);
+    expect(retriedVersion).toBe(11);
     expect(readTableColumnNames(db, 'books')).toEqual(EXPECTED_V10_BOOK_COLUMNS);
     expect(listIndexNames(db, 'books')).toEqual(
       expect.arrayContaining(['books_server_title_idx', 'books_server_file_idx']),
@@ -1918,7 +2372,7 @@ describe('idempotent v8, v9, and v10 schema upgrades across earlier versions', (
     expect(readBook(db, 'primary:42:100')).toEqual(savedBook);
 
     await migrateDatabase(adapter);
-    expect(await adapter.getVersion()).toEqual({ version: 10 });
+    expect(await adapter.getVersion()).toEqual({ version: 11 });
     expect(readTableColumnNames(db, 'books')).toEqual(EXPECTED_V10_BOOK_COLUMNS);
     expect(readBook(db, 'primary:42:100')).toMatchObject(savedBook!);
   });
@@ -1974,7 +2428,7 @@ describe('idempotent v8, v9, and v10 schema upgrades across earlier versions', (
     const userVersion = Number(
       (db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version,
     );
-    expect(userVersion).toBe(V10_MIGRATION_VERSION);
+    expect(userVersion).toBe(11);
     expect(readTableColumnNames(db, 'books')).toEqual(EXPECTED_V10_BOOK_COLUMNS);
     expect(
       db.prepare("SELECT remote_file_size FROM books WHERE id='primary:42:100'").get(),

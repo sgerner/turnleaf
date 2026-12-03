@@ -8,6 +8,7 @@ import {
 import type {
   ConnectedServer,
   KavitaAccountIdentity,
+  KavitaLibrary,
   KavitaProgress,
   KavitaSeries,
   KavitaSeriesDetail,
@@ -125,12 +126,18 @@ interface ClientRequestInit extends RequestInit {
 }
 
 export class KavitaClient {
+  private lastBookLibraries: KavitaLibrary[] | null = null;
+
   constructor(
     private readonly baseUrl: string,
     private readonly apiKey: string,
     private readonly beforeNativeRequest?:
       ((signal?: AbortSignal) => Promise<boolean> | boolean) | undefined,
   ) {}
+
+  getLastBookLibraries(): KavitaLibrary[] | null {
+    return this.lastBookLibraries ? [...this.lastBookLibraries] : null;
+  }
 
   async testConnection(signal?: AbortSignal): Promise<ConnectedServer> {
     const options = signal ? { signal } : {};
@@ -146,12 +153,13 @@ export class KavitaClient {
         ? ((await this.getAccountIdentity(signal))?.kavitaVersion ?? null)
         : readHealthVersion(health);
     if (signal?.aborted) throw abortError();
+    const bookLibraries = libraries.filter(
+      (library) => library.type === BOOK_LIBRARY_TYPE || library.type === LIGHT_NOVEL_LIBRARY_TYPE,
+    );
+    this.lastBookLibraries = [...bookLibraries];
     return {
       version,
-      bookLibraries: libraries.filter(
-        (library) =>
-          library.type === BOOK_LIBRARY_TYPE || library.type === LIGHT_NOVEL_LIBRARY_TYPE,
-      ),
+      bookLibraries,
     };
   }
 
@@ -179,12 +187,11 @@ export class KavitaClient {
     const libraries = normalizePayload('/api/Library/libraries', () =>
       normalizeLibraries(librariesPayload),
     );
-    const bookLibraryIds = libraries
-      .filter(
-        (library) =>
-          library.type === BOOK_LIBRARY_TYPE || library.type === LIGHT_NOVEL_LIBRARY_TYPE,
-      )
-      .map((library) => library.id);
+    const bookLibraries = libraries.filter(
+      (library) => library.type === BOOK_LIBRARY_TYPE || library.type === LIGHT_NOVEL_LIBRARY_TYPE,
+    );
+    this.lastBookLibraries = [...bookLibraries];
+    const bookLibraryIds = bookLibraries.map((library) => library.id);
     if (bookLibraryIds.length === 0) return [];
     if (signal?.aborted) throw abortError();
     const allowedLibraryIds = new Set(bookLibraryIds);
@@ -435,6 +442,9 @@ export class KavitaClient {
   }
 
   private async fetchCoverUrls(urls: readonly string[], signal?: AbortSignal): Promise<Blob> {
+    if (!this.apiKey.trim()) {
+      throw new KavitaError('Enter a Kavita auth key.', 'authentication');
+    }
     if (urls.length === 0) {
       throw new KavitaError('Kavita returned an error (404).', 'server', 404);
     }
@@ -516,6 +526,9 @@ export class KavitaClient {
     init: ClientRequestInit = {},
     recordErrors = true,
   ): Promise<KavitaResponse<T>> {
+    if (!this.apiKey.trim()) {
+      throw new KavitaError('Enter a Kavita auth key.', 'authentication');
+    }
     if (Capacitor.isNativePlatform()) return this.nativeRequest<T>(path, init, recordErrors);
     const method = init.method ?? 'GET';
     const upperMethod = method.toUpperCase();

@@ -759,4 +759,20 @@ export const es: PartialMessages = {
   'bookLabels.downloadedForOffline': 'descargado para leer sin conexión',
   'bookLabels.percentComplete': '{percent}% completado',
   'bookLabels.bookActionsFor': 'Acciones del libro {title}',
+
+  // Server continuity confirmation dialogs
+  'continuity.differentAccount.title': '¿Restablecer la biblioteca local para esta cuenta?',
+  'continuity.differentAccount.body':
+    'Estas credenciales pertenecen a otra cuenta de Kavita. Restablecer borrará tus libros guardados, descargas, marcadores, resaltados, notas y el progreso de lectura sin sincronizar de este dispositivo.',
+  'continuity.incompatibleLibraries.title': '¿Restablecer la biblioteca local para este servidor?',
+  'continuity.incompatibleLibraries.body':
+    'Las bibliotecas de libros de este servidor no coinciden con tu biblioteca guardada. Restablecer borrará tus libros guardados, descargas, marcadores, resaltados, notas y el progreso de lectura sin sincronizar de este dispositivo.',
+  'continuity.unverified.title':
+    '¿Conservar tu biblioteca guardada o restablecer los datos locales?',
+  'continuity.unverified.body':
+    'Turnleaf no pudo verificar automáticamente si esta conexión usa la misma cuenta de Kavita. Conserva tu biblioteca guardada si es la misma cuenta o restablece los datos locales si estás cambiando de cuenta.',
+  'continuity.keepAction': 'Conservar biblioteca guardada',
+  'continuity.keepingAction': 'Conservando biblioteca…',
+  'continuity.resetAction': 'Restablecer datos locales',
+  'continuity.resettingAction': 'Restableciendo…',
 };
