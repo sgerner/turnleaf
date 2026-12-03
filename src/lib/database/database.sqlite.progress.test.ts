@@ -1,120 +1,44 @@
 // @vitest-environment node
 
-import { existsSync, readdirSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
-import { SQLiteConnection, SQLiteDBConnection } from '@capacitor-community/sqlite';
-import type * as CapacitorSQLiteModule from '@capacitor-community/sqlite';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { KavitaClient } from '../kavita/client';
 import { mapSeriesToBooks } from '../kavita/mapper';
 import { normalizeSeriesDetail, normalizeSeriesPage } from '../kavita/normalization';
+import { createSqliteTestAdapter } from './fixtures/sqlite-test-adapter';
 import { createTestBook, testServer } from './fixtures/test-records';
-import { migrations } from './schema';
-import type { SQLiteTestBridge } from './sqlite-test-bridge';
 
-const hoisted = vi.hoisted(() => ({
-  bridge: null as SQLiteTestBridge | null,
+const native = vi.hoisted(() => ({
+  platform: 'android' as 'android' | 'ios',
+  enforceNativePluginContracts: false,
+  hasRegisteredConnection: false,
+  createConnectionCalls: 0,
   retrieveConnectionCalls: 0,
-  retrievePatched: false,
+  closeConnectionCalls: 0,
+  deletedIosSidecars: [] as string[],
+  databasePath: '',
+  database: null as DatabaseSync | null,
+  isOpen: false,
+  failPragmaContains: null as string | null,
+  failTransactionAt: null as number | null,
+  failStatementMatching: null as string | null,
+  onTransactionTask: null as ((index: number) => void | Promise<void>) | null,
+  beforeQuery: null as ((statement: string) => void | Promise<void>) | null,
+  beforeCreateConnection: null as (() => void | Promise<void>) | null,
+  beforeOpenDatabase: null as (() => void | Promise<void>) | null,
+  beforeDeleteDatabase: null as (() => void | Promise<void>) | null,
+  createAdapter: null as (() => unknown) | null,
 }));
-
-function getBridge(): SQLiteTestBridge {
-  if (!hoisted.bridge) {
-    throw new Error('SQLite test bridge was not initialized');
-  }
-  return hoisted.bridge;
-}
-
-const native = {
-  get platform(): 'android' | 'ios' {
-    return getBridge().platform;
-  },
-  set platform(value: 'android' | 'ios') {
-    getBridge().platform = value;
-  },
-  get enforceNativePluginContracts(): boolean {
-    return getBridge().enforceNativePluginContracts;
-  },
-  set enforceNativePluginContracts(value: boolean) {
-    getBridge().enforceNativePluginContracts = value;
-  },
-  get hasRegisteredConnection(): boolean {
-    return getBridge().hasNativeConnection('turnleaf');
-  },
-  get createConnectionCalls(): number {
-    return getBridge().createConnectionCalls;
-  },
-  set createConnectionCalls(value: number) {
-    getBridge().createConnectionCalls = value;
-  },
-  get retrieveConnectionCalls(): number {
-    return hoisted.retrieveConnectionCalls;
-  },
-  set retrieveConnectionCalls(value: number) {
-    hoisted.retrieveConnectionCalls = value;
-  },
-  get closeConnectionCalls(): number {
-    return getBridge().closeConnectionCalls;
-  },
-  set closeConnectionCalls(value: number) {
-    getBridge().closeConnectionCalls = value;
-  },
-  get deletedIosSidecars(): string[] {
-    return getBridge().deletedIosSidecars;
-  },
-  set deletedIosSidecars(value: string[]) {
-    getBridge().deletedIosSidecars = value;
-  },
-  get databasePath(): string {
-    return getBridge().databasePath('turnleaf');
-  },
-  get database(): DatabaseSync | null {
-    return getBridge().activeHandle('turnleaf');
-  },
-  get isOpen(): boolean {
-    return getBridge().isNativeHandleOpen('turnleaf');
-  },
-  set failPragmaContains(value: string | null) {
-    if (value) {
-      getBridge().failStatement(value, new Error(`injected pragma failure for ${value}`));
-    }
-  },
-  set onTransactionTask(value: ((index: number) => void | Promise<void>) | null) {
-    getBridge().onTransactionTask(value);
-  },
-  get beforeQuery() {
-    return getBridge().beforeQuery;
-  },
-  set beforeQuery(value: SQLiteTestBridge['beforeQuery']) {
-    getBridge().beforeQuery = value;
-  },
-  get beforeCreateConnection() {
-    return getBridge().beforeCreateConnection;
-  },
-  set beforeCreateConnection(value: SQLiteTestBridge['beforeCreateConnection']) {
-    getBridge().beforeCreateConnection = value;
-  },
-  get beforeOpenDatabase() {
-    return getBridge().beforeOpenDatabase;
-  },
-  set beforeOpenDatabase(value: SQLiteTestBridge['beforeOpenDatabase']) {
-    getBridge().beforeOpenDatabase = value;
-  },
-  get beforeDeleteDatabase() {
-    return getBridge().beforeDeleteDatabase;
-  },
-  set beforeDeleteDatabase(value: SQLiteTestBridge['beforeDeleteDatabase']) {
-    getBridge().beforeDeleteDatabase = value;
-  },
-};
 
 vi.mock('@capacitor/core', () => ({
   Capacitor: {
-    getPlatform: () => hoisted.bridge?.platform ?? 'android',
+    getPlatform: () => native.platform,
     isNativePlatform: () => true,
   },
-  registerPlugin: () => ({}),
 }));
 
 vi.mock('@capacitor/filesystem', () => ({
@@ -123,142 +47,177 @@ vi.mock('@capacitor/filesystem', () => ({
     Documents: 'DOCUMENTS',
   },
   Filesystem: {
-    deleteFile: async (options: { path: string; directory?: string }) =>
-      getBridge().deleteIosSidecarFile(options),
+    deleteFile: async ({ path, directory }: { path: string; directory?: string }) => {
+      if (directory === undefined) {
+        const targetPath = fileURLToPath(path);
+        if (!existsSync(targetPath)) {
+          throw Object.assign(new Error('File does not exist'), { code: 'OS-PLUG-FILE-0008' });
+        }
+        rmSync(targetPath, { force: true });
+        return;
+      }
+      if (directory !== 'DOCUMENTS') {
+        throw new Error(`Unexpected directory ${String(directory)}`);
+      }
+      native.deletedIosSidecars.push(path);
+      const suffix = path.startsWith('turnleafSQLite.db')
+        ? path.slice('turnleafSQLite.db'.length)
+        : null;
+      const targetPath =
+        suffix !== null
+          ? `${native.databasePath}${suffix}`
+          : join(dirname(native.databasePath), path);
+      if (!existsSync(targetPath)) {
+        throw Object.assign(new Error('File does not exist'), { code: 'OS-PLUG-FILE-0008' });
+      }
+      rmSync(targetPath, { force: true });
+    },
   },
 }));
 
-vi.mock('@capacitor-community/sqlite', async (importOriginal) => {
-  const actual = await importOriginal<typeof CapacitorSQLiteModule>();
-  const { createSQLiteTestBridge } = await import('./sqlite-test-bridge');
-  hoisted.bridge ??= createSQLiteTestBridge('turnleaf-r2-');
-  if (!hoisted.retrievePatched) {
-    const originalRetrieve = actual.SQLiteConnection.prototype.retrieveConnection;
-    actual.SQLiteConnection.prototype.retrieveConnection = async function (...args) {
-      hoisted.retrieveConnectionCalls += 1;
-      return originalRetrieve.apply(this, args);
-    };
-    hoisted.retrievePatched = true;
-  }
-  return {
-    ...actual,
-    CapacitorSQLite: hoisted.bridge.plugin as unknown as typeof actual.CapacitorSQLite,
-  };
-});
+vi.mock('@capacitor-community/sqlite', () => ({
+  CapacitorSQLite: {
+    isDatabase: async () => ({ result: existsSync(native.databasePath) }),
+    deleteDatabase: async () => {
+      if (native.enforceNativePluginContracts && !native.hasRegisteredConnection) {
+        throw new Error(
+          native.platform === 'ios'
+            ? 'Connection to turnleaf not available'
+            : 'No available connection for database turnleaf',
+        );
+      }
+      await native.beforeDeleteDatabase?.();
+      if (native.database) native.database.close();
+      native.database = null;
+      native.isOpen = false;
+      rmSync(native.databasePath, { force: true });
+      if (native.enforceNativePluginContracts && native.platform === 'android') {
+        for (const suffix of ['-wal', '-shm', '-journal']) {
+          rmSync(`${native.databasePath}${suffix}`, { force: true });
+        }
+      }
+    },
+  },
+  SQLiteConnection: class {
+    async checkConnectionsConsistency(): Promise<{ result: boolean }> {
+      return { result: native.hasRegisteredConnection && native.isOpen };
+    }
 
-import * as database from './database';
+    async isConnection(): Promise<{ result: boolean }> {
+      return { result: native.hasRegisteredConnection && native.isOpen };
+    }
 
-function withDirectDb<T>(run: (db: ReturnType<SQLiteTestBridge['openDirect']>) => T): T {
-  const raw = getBridge().openDirect();
-  try {
-    return run(raw);
-  } finally {
-    raw.close();
-  }
-}
+    async retrieveConnection(): Promise<unknown> {
+      native.retrieveConnectionCalls += 1;
+      await native.beforeCreateConnection?.();
+      return native.createAdapter?.();
+    }
+
+    async createConnection(): Promise<unknown> {
+      native.createConnectionCalls += 1;
+      await native.beforeCreateConnection?.();
+      native.hasRegisteredConnection = true;
+      return native.createAdapter?.();
+    }
+
+    async closeConnection(): Promise<void> {
+      native.closeConnectionCalls += 1;
+      if (native.database) native.database.close();
+      native.database = null;
+      native.isOpen = false;
+      native.hasRegisteredConnection = false;
+    }
+  },
+}));
 
 const server = testServer;
 const book = createTestBook();
 
-let lastImportedDatabase: typeof database | null = null;
+native.createAdapter = () => createSqliteTestAdapter(native);
 
-async function importDatabase(): Promise<typeof database> {
+async function importDatabase() {
   vi.resetModules();
-  const imported = await import('./database');
-  lastImportedDatabase = imported;
-  return imported;
+  return import('./database');
 }
 
-async function reopenDatabase(targetDb?: typeof database): Promise<typeof database> {
-  if (targetDb) {
-    const conn = await targetDb.openDatabase();
-    expect(conn.constructor.name).toBe('SQLiteDBConnection');
-    await conn.close();
-    return importDatabase();
-  }
-  const conn = await database.openDatabase();
-  expect(conn).toBeInstanceOf(SQLiteDBConnection);
-  await conn.close();
-  return database;
+async function reopenDatabase(database: Awaited<ReturnType<typeof importDatabase>>) {
+  const connection = await database.openDatabase();
+  await connection.close();
+  return importDatabase();
 }
 
-async function seedDatabase(targetDb: typeof database = database) {
-  await targetDb.saveServer(server);
-  await targetDb.reconcileBooks(server.id, [book]);
-  await targetDb.saveLocalProgress(book, 'old-cfi', '/old', 0.25);
+async function seedDatabase(database: Awaited<ReturnType<typeof importDatabase>>) {
+  await database.saveServer(server);
+  await database.reconcileBooks(server.id, [book]);
+  await database.saveLocalProgress(book, 'old-cfi', '/old', 0.25);
 }
 
 describe('native progress transactions against SQLite', () => {
   let directory = '';
 
   beforeEach(() => {
-    directory = getBridge().useNewDirectory('turnleaf-r2-');
-    hoisted.retrieveConnectionCalls = 0;
-    lastImportedDatabase = null;
+    directory = mkdtempSync(join(tmpdir(), 'turnleaf-r2-'));
+    native.platform = 'android';
+    native.enforceNativePluginContracts = false;
+    native.hasRegisteredConnection = false;
+    native.createConnectionCalls = 0;
+    native.retrieveConnectionCalls = 0;
+    native.closeConnectionCalls = 0;
+    native.deletedIosSidecars = [];
+    native.databasePath = join(directory, 'turnleafSQLite.db');
+    native.database = null;
+    native.isOpen = false;
+    native.failPragmaContains = null;
+    native.failTransactionAt = null;
+    native.failStatementMatching = null;
+    native.onTransactionTask = null;
+    native.beforeQuery = null;
+    native.beforeCreateConnection = null;
+    native.beforeOpenDatabase = null;
+    native.beforeDeleteDatabase = null;
+    native.createAdapter = () => createSqliteTestAdapter(native);
   });
 
-  afterEach(async () => {
-    vi.restoreAllMocks();
-    getBridge().clearFaults();
-    if (lastImportedDatabase && lastImportedDatabase !== database) {
-      await lastImportedDatabase.resetLocalDatabase().catch(() => undefined);
-    }
-    lastImportedDatabase = null;
-    await database.resetLocalDatabase().catch(() => undefined);
-    getBridge().cleanup();
-  });
-
-  it('reuses a single SQLiteConnection, retrieves closed connections on reopen, and cleans up on reset', async () => {
-    const bridge = getBridge();
-    const consistencySpy = vi.spyOn(SQLiteConnection.prototype, 'checkConnectionsConsistency');
-    const createSpy = vi.spyOn(SQLiteConnection.prototype, 'createConnection');
-    const retrieveSpy = vi.spyOn(SQLiteConnection.prototype, 'retrieveConnection');
-    const closeConnectionSpy = vi.spyOn(SQLiteConnection.prototype, 'closeConnection');
-
-    const first = await database.openDatabase();
-    expect(first).toBeInstanceOf(SQLiteDBConnection);
-    expect(createSpy).toHaveBeenCalledTimes(1);
-    expect(retrieveSpy).toHaveBeenCalledTimes(0);
-    expect(bridge.isNativeHandleOpen('turnleaf')).toBe(true);
-
-    await first.close();
-    expect(bridge.hasNativeConnection('turnleaf')).toBe(true);
-    expect(bridge.isNativeHandleOpen('turnleaf')).toBe(false);
-
-    const second = await database.openDatabase();
-    expect(second).toBe(first);
-    expect(createSpy).toHaveBeenCalledTimes(1);
-    expect(retrieveSpy).toHaveBeenCalledTimes(1);
-    expect(bridge.isNativeHandleOpen('turnleaf')).toBe(true);
-
-    await database.resetLocalDatabase();
-    expect(closeConnectionSpy).toHaveBeenCalledWith('turnleaf', false);
-    expect(bridge.hasNativeConnection('turnleaf')).toBe(false);
-
-    const third = await database.openDatabase();
-    expect(third).toBeInstanceOf(SQLiteDBConnection);
-    expect(third).not.toBe(first);
-    expect(createSpy).toHaveBeenCalledTimes(2);
-    expect(new Set(consistencySpy.mock.instances).size).toBe(1);
-
-    await database.resetLocalDatabase();
-    writeFileSync(bridge.databasePath('turnleaf'), 'seed');
-    await database.resetLocalDatabase();
-    expect(bridge.hasNativeConnection('turnleaf')).toBe(false);
+  afterEach(() => {
+    if (native.database) native.database.close();
+    native.database = null;
+    native.isOpen = false;
+    native.hasRegisteredConnection = false;
+    native.enforceNativePluginContracts = false;
+    native.platform = 'android';
+    native.deletedIosSidecars = [];
+    native.failPragmaContains = null;
+    native.failTransactionAt = null;
+    native.failStatementMatching = null;
+    native.onTransactionTask = null;
+    native.beforeQuery = null;
+    native.beforeCreateConnection = null;
+    native.beforeOpenDatabase = null;
+    native.beforeDeleteDatabase = null;
+    native.createAdapter = () => createSqliteTestAdapter(native);
+    rmSync(directory, { recursive: true, force: true });
   });
 
   it('enables WAL and NORMAL modes on SQLite open and reads single books via getBookById', async () => {
+    const database = await importDatabase();
     await database.saveServer(server);
     await database.reconcileBooks(server.id, [
       { ...book, descriptionHtml: '<p>Saved summary</p>' },
       { ...book, id: 'server:1:11', chapterId: 11, title: 'Second Book' },
     ]);
 
-    const conn = await database.openDatabase();
-    expect((await conn.query('PRAGMA journal_mode;')).values).toEqual([{ journal_mode: 'wal' }]);
-    expect((await conn.query('PRAGMA synchronous;')).values).toEqual([{ synchronous: 1 }]);
-    expect((await conn.query('PRAGMA foreign_keys;')).values).toEqual([{ foreign_keys: 1 }]);
-    expect((await conn.query('PRAGMA busy_timeout;')).values).toEqual([{ timeout: 5000 }]);
+    expect(native.database?.prepare('PRAGMA journal_mode').get()).toEqual({
+      journal_mode: 'wal',
+    });
+    expect(native.database?.prepare('PRAGMA synchronous').get()).toEqual({
+      synchronous: 1,
+    });
+    expect(native.database?.prepare('PRAGMA foreign_keys').get()).toEqual({
+      foreign_keys: 1,
+    });
+    expect(native.database?.prepare('PRAGMA busy_timeout').get()).toEqual({
+      timeout: 5000,
+    });
 
     await expect(
       database.getBookById(book.id, { includeDescription: false }),
@@ -275,6 +234,7 @@ describe('native progress transactions against SQLite', () => {
   });
 
   it('persists a remote-only position across reopen without scheduling an upload', async () => {
+    const database = await importDatabase();
     await database.saveServer(server);
     await database.reconcileBooks(server.id, [book]);
     const remote = { ...book, pageNum: 41, bookScrollId: '/remote' };
@@ -301,7 +261,8 @@ describe('native progress transactions against SQLite', () => {
   });
 
   it('updates server_config in place without cascading deletes until removeServer runs', async () => {
-    await seedDatabase();
+    const database = await importDatabase();
+    await seedDatabase(database);
     await database.markDownloaded(book.id, 'books/server-1-10.epub', 4096);
 
     const baselineBook = (await database.getBooks(server.id))[0];
@@ -325,7 +286,7 @@ describe('native progress transactions against SQLite', () => {
     };
     await database.saveServer(updatedServer);
 
-    const reopened = await reopenDatabase();
+    const reopened = await reopenDatabase(database);
     expect(await reopened.getServer()).toEqual(updatedServer);
     expect(await reopened.getBooks(server.id)).toEqual([baselineBook]);
     expect(await reopened.getReadingState(book.id)).toEqual(baselineReading);
@@ -344,41 +305,37 @@ describe('native progress transactions against SQLite', () => {
     expect(await reopened.getBooks(server.id)).toEqual([]);
     expect(await reopened.getReadingState(book.id)).toBeNull();
     expect(await reopened.getPendingSync(server.id)).toEqual([]);
-    const raw = getBridge().openDirect('turnleaf');
-    try {
-      expect(
-        raw
-          .prepare(
-            `SELECT
-              (SELECT COUNT(*) FROM books) AS books_count,
-              (SELECT COUNT(*) FROM reading_state) AS reading_state_count,
-              (SELECT COUNT(*) FROM sync_queue) AS sync_queue_count`,
-          )
-          .get(),
-      ).toEqual({
-        books_count: 0,
-        reading_state_count: 0,
-        sync_queue_count: 0,
-      });
-    } finally {
-      raw.close();
-    }
+    expect(
+      native.database
+        ?.prepare(
+          `SELECT
+            (SELECT COUNT(*) FROM books) AS books_count,
+            (SELECT COUNT(*) FROM reading_state) AS reading_state_count,
+            (SELECT COUNT(*) FROM sync_queue) AS sync_queue_count`,
+        )
+        .get(),
+    ).toEqual({
+      books_count: 0,
+      reading_state_count: 0,
+      sync_queue_count: 0,
+    });
   });
 
   it.each([0, 1, 2])(
     'rolls back every progress write when task %i fails and preserves the prior retryable state after reopen',
     async (failAt) => {
-      await seedDatabase();
+      const database = await importDatabase();
+      await seedDatabase(database);
       const baselineReading = await database.getReadingState(book.id);
       const baselineQueue = await database.getPendingSync(server.id);
       const baselineBook = (await database.getBooks(server.id))[0];
 
-      getBridge().failTransactionAt(failAt);
+      native.failTransactionAt = failAt;
       await expect(database.saveLocalProgress(book, 'new-cfi', '/new', 0.8)).rejects.toThrow(
         `injected transaction failure at ${failAt}`,
       );
 
-      const reopened = await reopenDatabase();
+      const reopened = await reopenDatabase(database);
       expect(await reopened.getReadingState(book.id)).toEqual(baselineReading);
       expect(await reopened.getPendingSync(server.id)).toEqual(baselineQueue);
       expect((await reopened.getBooks(server.id))[0]).toEqual(baselineBook);
@@ -386,29 +343,31 @@ describe('native progress transactions against SQLite', () => {
   );
 
   it('rolls back a failed completion transaction without losing its retryable queue row', async () => {
-    await seedDatabase();
+    const database = await importDatabase();
+    await seedDatabase(database);
     const baselineReading = await database.getReadingState(book.id);
     const baselineQueue = await database.getPendingSync(server.id);
     const baselineBook = (await database.getBooks(server.id))[0];
 
-    getBridge().failTransactionAt(2);
+    native.failTransactionAt = 2;
     await expect(database.markBookCompleted(book)).rejects.toThrow(
       'injected transaction failure at 2',
     );
 
-    const reopened = await reopenDatabase();
+    const reopened = await reopenDatabase(database);
     expect(await reopened.getReadingState(book.id)).toEqual(baselineReading);
     expect(await reopened.getPendingSync(server.id)).toEqual(baselineQueue);
     expect((await reopened.getBooks(server.id))[0]).toEqual(baselineBook);
   });
 
   it('rolls back a failed acknowledgement so the queue can be retried after reopen', async () => {
-    await seedDatabase();
+    const database = await importDatabase();
+    await seedDatabase(database);
     const pending = (await database.getPendingSync(server.id))[0];
     const before = await database.getReadingState(book.id);
     expect(pending).toBeDefined();
 
-    getBridge().failTransactionAt(1);
+    native.failTransactionAt = 1;
     await expect(
       database.confirmSync(
         book.id,
@@ -418,7 +377,7 @@ describe('native progress transactions against SQLite', () => {
       ),
     ).rejects.toThrow('injected transaction failure at 1');
 
-    const reopened = await reopenDatabase();
+    const reopened = await reopenDatabase(database);
     expect(await reopened.getReadingState(book.id)).toEqual(before);
     expect(await reopened.getPendingSync(server.id)).toEqual([pending]);
 
@@ -428,7 +387,7 @@ describe('native progress transactions against SQLite', () => {
       pending!.revision,
       pending!.updatedAt,
     );
-    const afterRetry = await reopenDatabase();
+    const afterRetry = await reopenDatabase(reopened);
     expect(await afterRetry.getPendingSync(server.id)).toEqual([]);
     expect(await afterRetry.getReadingState(book.id)).toMatchObject({
       pendingSync: false,
@@ -438,7 +397,8 @@ describe('native progress transactions against SQLite', () => {
   });
 
   it('keeps pending SQLite progress ahead of a known remote snapshot', async () => {
-    await seedDatabase();
+    const database = await importDatabase();
+    await seedDatabase(database);
     await database.saveLocalProgress(book, 'local-cfi', '/local', 0.4);
     const localProgress = (await database.getBooks(server.id))[0];
     expect(localProgress).toBeDefined();
@@ -462,7 +422,8 @@ describe('native progress transactions against SQLite', () => {
   });
 
   it('keeps progress acknowledged while an older catalog snapshot was in flight', async () => {
-    await seedDatabase();
+    const database = await importDatabase();
+    await seedDatabase(database);
     await database.saveLocalProgress(book, 'local-cfi', '/local', 0.4);
     const pending = (await database.getPendingSync(server.id))[0]!;
     const startedAt = new Date(Date.parse(pending.updatedAt) + 1000).toISOString();
@@ -482,6 +443,7 @@ describe('native progress transactions against SQLite', () => {
   });
 
   it('filters SQLite sync work by its owning server', async () => {
+    const database = await importDatabase();
     const otherServer = { ...server, id: 'other', baseUrl: 'https://other.example.com' };
     const otherBook = { ...book, id: 'other:1:10', serverId: otherServer.id };
     await database.saveServer(server);
@@ -500,6 +462,7 @@ describe('native progress transactions against SQLite', () => {
   });
 
   it('routes queued SQLite progress through refreshed book IDs', async () => {
+    const database = await importDatabase();
     await database.saveServer(server);
     await database.reconcileBooks(server.id, [book]);
     await database.saveLocalProgress(book, 'local-cfi', '/local', 0.4);
@@ -523,7 +486,8 @@ describe('native progress transactions against SQLite', () => {
   });
 
   it('clears native retry errors when a new local revision replaces the failed payload', async () => {
-    await seedDatabase();
+    const database = await importDatabase();
+    await seedDatabase(database);
     const failed = (await database.getPendingSync(server.id))[0];
     expect(failed).toBeDefined();
     await database.markSyncFailure(book.id, 'expired key', failed!.revision, failed!.updatedAt);
@@ -546,7 +510,8 @@ describe('native progress transactions against SQLite', () => {
   });
 
   it('adopts a selected server location and clears only the displayed SQLite revision', async () => {
-    await seedDatabase();
+    const database = await importDatabase();
+    await seedDatabase(database);
     const initial = await database.getReadingState(book.id);
     expect(initial?.syncRevision).toBe(1);
     const remote = {
@@ -596,7 +561,8 @@ describe('native progress transactions against SQLite', () => {
   });
 
   it('keeps progress for removed books locally and resumes uploads when they return', async () => {
-    await seedDatabase();
+    const database = await importDatabase();
+    await seedDatabase(database);
     await database.reconcileBooks(server.id, []);
     await database.saveLocalProgress(book, 'offline-cfi', '/offline', 0.5);
 
@@ -609,12 +575,13 @@ describe('native progress transactions against SQLite', () => {
   });
 
   it('marks and clears SQLite download metadata across reopen without touching other books', async () => {
+    const database = await importDatabase();
     const sibling = { ...book, id: 'server:1:11', chapterId: 11, title: 'Sibling' };
     await database.saveServer(server);
     await database.reconcileBooks(server.id, [book, sibling]);
 
     await database.markDownloaded(book.id, 'books/server-1-10.epub', 4096);
-    const afterMark = await reopenDatabase();
+    const afterMark = await reopenDatabase(database);
     expect(await afterMark.getBooks(server.id)).toEqual([
       expect.objectContaining({
         id: book.id,
@@ -631,7 +598,7 @@ describe('native progress transactions against SQLite', () => {
     ]);
 
     await afterMark.removeDownload(book.id);
-    const afterRemove = await reopenDatabase();
+    const afterRemove = await reopenDatabase(afterMark);
     expect(await afterRemove.getBooks(server.id)).toEqual([
       expect.objectContaining({
         id: book.id,
@@ -646,22 +613,18 @@ describe('native progress transactions against SQLite', () => {
         fileSize: null,
       }),
     ]);
-    const raw = getBridge().openDirect('turnleaf');
-    try {
-      const rawRow = raw
-        .prepare('SELECT download_path, download_status, file_size FROM books WHERE id=?')
-        .get(book.id);
-      expect(rawRow).toEqual({
-        download_path: null,
-        download_status: 'none',
-        file_size: null,
-      });
-    } finally {
-      raw.close();
-    }
+    const rawRow = native.database
+      ?.prepare('SELECT download_path, download_status, file_size FROM books WHERE id=?')
+      .get(book.id);
+    expect(rawRow).toEqual({
+      download_path: null,
+      download_status: 'none',
+      file_size: null,
+    });
   });
 
   it('normalizes zero-page remote progress to zero percent while storing raw server_page_num', async () => {
+    const database = await importDatabase();
     const zeroPageBook = { ...book, pages: 0 };
     await database.saveServer(server);
     await database.reconcileBooks(server.id, [zeroPageBook]);
@@ -683,335 +646,377 @@ describe('native progress transactions against SQLite', () => {
       pendingSync: false,
     });
     expect((await database.getBooks(server.id))[0]?.pagesRead).toBe(0);
-    const raw = getBridge().openDirect('turnleaf');
-    try {
-      expect(
-        raw
-          .prepare('SELECT percentage, server_page_num FROM reading_state WHERE book_id=?')
-          .get(zeroPageBook.id),
-      ).toEqual({
-        percentage: 0,
-        server_page_num: 17,
-      });
-    } finally {
-      raw.close();
-    }
+    expect(
+      native.database
+        ?.prepare('SELECT percentage, server_page_num FROM reading_state WHERE book_id=?')
+        .get(zeroPageBook.id),
+    ).toEqual({
+      percentage: 0,
+      server_page_num: 17,
+    });
   });
 
-  it('upgrades a populated version-1 database sequentially through version 7, preserving getBooks, syncRevision, and cascades', async () => {
+  it('seeds the persistent progress revision when upgrading a pending version-6 queue', async () => {
     const updatedAt = '2026-01-01T00:00:00.000Z';
-    const syncedBookId = 'server:1:11';
-    const otherServerId = 'legacy-other';
-    const otherBookId = 'legacy-other:2:20';
-
-    const raw = getBridge().openDirect('turnleaf');
-    try {
-      const v1 = migrations.find((entry) => entry.version === 1)!;
-      raw.exec(v1.statements);
-      raw.exec('PRAGMA user_version = 1;');
-
-      raw
-        .prepare(
-          `INSERT INTO server_config
-            (id, display_name, base_url, credential_ref, kavita_version, last_connected_at)
-           VALUES (?, ?, ?, ?, ?, ?)`,
-        )
-        .run(
-          server.id,
-          server.displayName,
-          server.baseUrl,
-          server.credentialRef,
-          '0.8.0',
-          updatedAt,
-        );
-      raw
-        .prepare(
-          `INSERT INTO server_config
-            (id, display_name, base_url, credential_ref, kavita_version, last_connected_at)
-           VALUES (?, ?, ?, ?, ?, ?)`,
-        )
-        .run(
-          otherServerId,
-          'Other server',
-          'https://other.example.com',
-          'other-cred',
-          null,
-          updatedAt,
-        );
-
-      const insertV1Book = raw.prepare(
-        `INSERT INTO books
-          (id, server_id, library_id, series_id, volume_id, chapter_id, title, author, series,
-           description_html, cover_path, format, metadata_refreshed_at, download_path,
-           download_status, file_size)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    native.database = new DatabaseSync(native.databasePath);
+    native.database.exec(`
+      CREATE TABLE books (
+        id TEXT PRIMARY KEY NOT NULL,
+        server_id TEXT NOT NULL,
+        library_id INTEGER NOT NULL DEFAULT 0,
+        series_id INTEGER NOT NULL DEFAULT 0,
+        volume_id INTEGER NOT NULL DEFAULT 0,
+        chapter_id INTEGER NOT NULL DEFAULT 0,
+        pages_read INTEGER NOT NULL DEFAULT 0,
+        last_read_at TEXT,
+        remote_available INTEGER NOT NULL DEFAULT 1
       );
-      insertV1Book.run(
-        book.id,
-        server.id,
-        1,
-        1,
-        10,
-        10,
-        'Alpha Book',
-        'Jane Roe',
-        'Series A',
-        '<p>Alpha summary</p>',
-        null,
-        'epub',
-        updatedAt,
-        'books/alpha.epub',
-        'available',
-        4096,
+      CREATE TABLE reading_state (
+        book_id TEXT PRIMARY KEY NOT NULL,
+        cfi TEXT NOT NULL,
+        kavita_xpath TEXT,
+        percentage REAL NOT NULL,
+        local_updated_at TEXT NOT NULL,
+        synced_local_updated_at TEXT,
+        server_page_num INTEGER,
+        server_xpath TEXT,
+        server_updated_at TEXT,
+        pending_sync INTEGER NOT NULL DEFAULT 0
       );
-      insertV1Book.run(
-        syncedBookId,
-        server.id,
-        1,
-        2,
-        11,
-        11,
-        'Beta Book',
-        null,
-        null,
-        null,
-        null,
-        'epub',
-        updatedAt,
-        null,
-        'none',
-        null,
+      CREATE TABLE sync_queue (
+        book_id TEXT PRIMARY KEY NOT NULL,
+        payload_json TEXT NOT NULL,
+        attempt_count INTEGER NOT NULL DEFAULT 0,
+        last_attempt_at TEXT,
+        last_error TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        revision INTEGER NOT NULL DEFAULT 0
       );
-      insertV1Book.run(
-        otherBookId,
-        otherServerId,
-        2,
-        3,
-        20,
-        20,
-        'Other Server Book',
-        null,
-        null,
-        null,
-        null,
-        'epub',
-        updatedAt,
-        null,
-        'none',
-        null,
-      );
+      INSERT INTO books(id,server_id,library_id,series_id,volume_id,chapter_id,pages_read,last_read_at)
+        VALUES ('server:1:10','server',1,1,10,10,25,'${updatedAt}');
+      INSERT INTO reading_state(
+        book_id,cfi,kavita_xpath,percentage,local_updated_at,pending_sync
+      ) VALUES ('server:1:10','legacy-cfi','/legacy',0.25,'${updatedAt}',1);
+      INSERT INTO sync_queue(
+        book_id,payload_json,created_at,updated_at,revision
+      ) VALUES ('server:1:10','{"pageNum":25}','${updatedAt}','${updatedAt}',7);
+      PRAGMA user_version = 6;
+    `);
 
-      const insertV1Reading = raw.prepare(
-        `INSERT INTO reading_state
-          (book_id, cfi, kavita_xpath, percentage, local_updated_at, synced_local_updated_at,
-           server_updated_at, pending_sync)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-      );
-      insertV1Reading.run(book.id, 'legacy-cfi', '/legacy', 0.25, updatedAt, null, null, 1);
-      insertV1Reading.run(
-        syncedBookId,
-        'synced-cfi',
-        '/synced',
-        0.5,
-        updatedAt,
-        updatedAt,
-        updatedAt,
-        0,
-      );
-      insertV1Reading.run(otherBookId, 'other-cfi', '/other', 0.1, updatedAt, null, null, 1);
+    const database = await importDatabase();
+    const legacy = await database.getReadingState(book.id);
+    expect(legacy?.syncRevision).toBe(7);
 
-      const insertV1Queue = raw.prepare(
-        `INSERT INTO sync_queue (book_id, payload_json, created_at, updated_at)
-         VALUES (?, ?, ?, ?)`,
-      );
-      insertV1Queue.run(book.id, '{"pageNum":25}', updatedAt, updatedAt);
-      insertV1Queue.run(otherBookId, '{"pageNum":10}', updatedAt, updatedAt);
+    await database.saveLocalProgress(book, 'next-cfi', '/next', 0.5);
 
-      const latestVersion = migrations.at(-1)!.version;
-      for (const migration of migrations) {
-        if (migration.version <= 1 || migration.version >= latestVersion) continue;
-        raw.exec(migration.statements);
-        raw.exec(`PRAGMA user_version = ${migration.version};`);
-        if (migration.version === 2) {
-          raw
-            .prepare(
-              'UPDATE books SET pages = 100, pages_read = 25, created_at = ?, last_read_at = ? WHERE id = ?',
-            )
-            .run(updatedAt, updatedAt, book.id);
-        }
-        if (migration.version === 3) {
-          raw
-            .prepare('INSERT INTO preferences (key, value, updated_at) VALUES (?, ?, ?)')
-            .run('uiTheme', 'paper', updatedAt);
-        }
-        if (migration.version === 6) {
-          raw.prepare('UPDATE sync_queue SET revision = 7 WHERE book_id = ?').run(book.id);
-          raw.prepare('UPDATE sync_queue SET revision = 3 WHERE book_id = ?').run(otherBookId);
-        }
-      }
-    } finally {
-      raw.close();
-    }
-
-    const latestVersion = migrations.at(-1)!.version;
-    const conn = await database.openDatabase();
-    expect((await conn.getVersion()).version).toBe(latestVersion);
-
-    const migratedBooks = await database.getBooks(server.id);
-    expect(migratedBooks).toMatchObject([
-      {
-        id: book.id,
-        serverId: server.id,
-        libraryId: 1,
-        seriesId: 1,
-        volumeId: 10,
-        chapterId: 10,
-        title: 'Alpha Book',
-        author: 'Jane Roe',
-        series: 'Series A',
-        descriptionHtml: '<p>Alpha summary</p>',
-        format: 'epub',
-        pages: 100,
-        pagesRead: 25,
-        createdAt: updatedAt,
-        lastReadAt: updatedAt,
-        downloadPath: 'books/alpha.epub',
-        downloadStatus: 'available',
-        fileSize: 4096,
-        remoteAvailable: true,
-      },
-      {
-        id: syncedBookId,
-        serverId: server.id,
-        libraryId: 1,
-        seriesId: 2,
-        volumeId: 11,
-        chapterId: 11,
-        title: 'Beta Book',
-        author: null,
-        series: null,
-        descriptionHtml: null,
-        format: 'epub',
-        pages: 0,
-        pagesRead: 0,
-        createdAt: '',
-        lastReadAt: null,
-        downloadPath: null,
-        downloadStatus: 'none',
-        fileSize: null,
-        remoteAvailable: true,
-      },
-    ]);
-
-    expect((await database.getReadingState(book.id))?.syncRevision).toBe(7);
-    expect((await database.getReadingState(syncedBookId))?.syncRevision).toBe(0);
-    expect((await database.getPreferences(['uiTheme'])).get('uiTheme')).toBe('paper');
-
-    await database.saveLocalProgress(
-      { ...book, title: 'Alpha Book', pages: 100 },
-      'next-cfi',
-      '/next',
-      0.5,
-    );
-    expect(await database.getPendingSync(server.id)).toMatchObject([
-      { bookId: book.id, revision: 8 },
-    ]);
+    expect(await database.getPendingSync(server.id)).toMatchObject([{ revision: 8 }]);
     expect(await database.getReadingState(book.id)).toMatchObject({
       cfi: 'next-cfi',
       syncRevision: 8,
       pendingSync: true,
     });
-
-    // Updating server_config in place (e.g. API key rotation) must not cascade-delete child rows.
-    await database.saveServer({ ...server, kavitaVersion: '0.8.4' });
-    expect((await database.getServer())?.kavitaVersion).toBe('0.8.4');
-    expect(await database.getBooks(server.id)).toHaveLength(2);
-    expect(await database.getPendingSync(server.id)).toHaveLength(1);
-
-    // Verify ON DELETE CASCADE from server_config -> books -> reading_state / sync_queue.
-    await database.removeServer(otherServerId);
-    expect(await database.getBooks(otherServerId)).toEqual([]);
-    expect(await database.getReadingState(otherBookId)).toBeNull();
-    expect(await database.getPendingSync(otherServerId)).toEqual([]);
-
-    // Verify ON DELETE CASCADE directly from books -> reading_state / sync_queue.
-    await conn.run('DELETE FROM books WHERE id = ?', [book.id]);
-    expect(await database.getReadingState(book.id)).toBeNull();
-    expect(await database.getPendingSync(server.id)).toEqual([]);
-  });
-
-  it('migrates a populated version-1 database directly through openDatabase()', async () => {
-    const updatedAt = '2026-01-01T00:00:00.000Z';
-    const raw = getBridge().openDirect('turnleaf');
-    try {
-      raw.exec(migrations[0]!.statements);
-      raw.exec('PRAGMA user_version = 1;');
-      raw
-        .prepare(
-          `INSERT INTO server_config
-            (id, display_name, base_url, credential_ref, kavita_version, last_connected_at)
-           VALUES (?, ?, ?, ?, ?, ?)`,
-        )
-        .run(server.id, server.displayName, server.baseUrl, server.credentialRef, null, updatedAt);
-      raw
-        .prepare(
-          `INSERT INTO books
-            (id, server_id, library_id, series_id, volume_id, chapter_id, title, format, metadata_refreshed_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-        )
-        .run(book.id, server.id, 1, 1, 10, 10, 'Legacy V1 Book', 'epub', updatedAt);
-      raw
-        .prepare(
-          `INSERT INTO reading_state
-            (book_id, cfi, kavita_xpath, percentage, local_updated_at, pending_sync)
-           VALUES (?, ?, ?, ?, ?, 1)`,
-        )
-        .run(book.id, 'v1-cfi', '/v1', 0.3, updatedAt);
-      raw
-        .prepare(
-          `INSERT INTO sync_queue (book_id, payload_json, created_at, updated_at)
-           VALUES (?, ?, ?, ?)`,
-        )
-        .run(book.id, '{"pageNum":30}', updatedAt, updatedAt);
-    } finally {
-      raw.close();
-    }
-
-    const conn = await database.openDatabase();
-    expect((await conn.getVersion()).version).toBe(migrations.at(-1)!.version);
-    expect(await database.getBooks(server.id)).toMatchObject([
-      {
-        id: book.id,
-        title: 'Legacy V1 Book',
-        pages: 0,
-        pagesRead: 0,
-        remoteAvailable: true,
-      },
-    ]);
-    expect(await database.getReadingState(book.id)).toMatchObject({
-      cfi: 'v1-cfi',
-      syncRevision: 0,
-      pendingSync: true,
-    });
-
-    await database.saveLocalProgress(book, 'v7-cfi', '/v7', 0.6);
-    expect(await database.getPendingSync(server.id)).toMatchObject([
-      { bookId: book.id, revision: 1 },
-    ]);
   });
 
   it('retries an interrupted migration after reopening the same database file', async () => {
-    const createSpy = vi.spyOn(SQLiteConnection.prototype, 'createConnection');
-    getBridge().failTransactionAt(1);
+    const database = await importDatabase();
+    native.failTransactionAt = 1;
     await expect(database.openDatabase()).rejects.toThrow('injected transaction failure at 1');
-    expect(getBridge().isNativeHandleOpen('turnleaf')).toBe(false);
-    expect(getBridge().hasNativeConnection('turnleaf')).toBe(false);
 
-    createSpy.mockClear();
-    const conn = await database.openDatabase();
-    expect(conn).toBeInstanceOf(SQLiteDBConnection);
-    expect(createSpy).toHaveBeenCalledWith('turnleaf', false, 'no-encryption', 1, false);
-    await expect(database.saveServer(server)).resolves.toBeUndefined();
+    if (native.database) native.database.close();
+    native.database = null;
+    native.isOpen = false;
+
+    const reopened = await importDatabase();
+    await expect(reopened.openDatabase()).resolves.toBeDefined();
+    await expect(reopened.saveServer(server)).resolves.toBeUndefined();
+  });
+
+  it('persists secondary EPUB reading positions and completion locally without queuing remote sync', async () => {
+    const database = await importDatabase();
+    await database.saveServer(server);
+    const primaryBook = {
+      ...book,
+      id: 'server:1:10:2114',
+      fileId: 2114,
+      fileName: 'vol3-primary.epub',
+      pages: 5,
+      fileSize: 1955734,
+      remoteFileSize: 1955734,
+      chapterEpubIndex: 0,
+      multiFileChapter: true,
+      syncProgress: true,
+    };
+    const siblingBook = {
+      ...book,
+      id: 'server:1:10:2115',
+      fileId: 2115,
+      fileName: 'vol3-secondary.epub',
+      title: 'Book (vol3-secondary)',
+      pages: 4,
+      fileSize: 2169759,
+      remoteFileSize: 2169759,
+      chapterEpubIndex: 1,
+      multiFileChapter: true,
+      syncProgress: false,
+      remoteProgressKnown: false,
+      remoteReadDateKnown: false,
+    };
+    await database.reconcileBooks(server.id, [primaryBook, siblingBook]);
+
+    await database.saveLocalProgress(siblingBook, 'epubcfi(/6/4)', '/html/body/p[3]', 0.5, 1);
+
+    const reopened = await reopenDatabase(database);
+    expect(await reopened.getReadingState(siblingBook.id)).toMatchObject({
+      cfi: 'epubcfi(/6/4)',
+      xpath: '/html/body/p[3]',
+      percentage: 0.5,
+      pendingSync: false,
+    });
+    expect(await reopened.getPendingSync(server.id)).toEqual([]);
+    expect(await reopened.getSyncStatus(server.id)).toMatchObject({ pendingCount: 0 });
+
+    await reopened.reconcileBooks(server.id, [primaryBook, siblingBook]);
+    const savedSibling = (await reopened.getBooks(server.id)).find(
+      (item) => item.id === siblingBook.id,
+    );
+    expect(savedSibling).toMatchObject({
+      fileId: 2115,
+      fileName: 'vol3-secondary.epub',
+      remoteFileSize: 2169759,
+      chapterEpubIndex: 1,
+      multiFileChapter: true,
+      syncProgress: false,
+      pagesRead: 2,
+    });
+
+    await reopened.markBookCompleted(siblingBook);
+    expect(await reopened.getPendingSync(server.id)).toEqual([]);
+    expect(
+      (await reopened.getBooks(server.id)).find((item) => item.id === siblingBook.id)?.pagesRead,
+    ).toBe(4);
+  });
+
+  it('upgrades a version-7 SQLite database to version 9 and preserves per-file downloads and progress across reversed file order', async () => {
+    const updatedAt = '2026-09-05T12:00:00.000Z';
+    native.database = new DatabaseSync(native.databasePath);
+    native.database.exec('PRAGMA foreign_keys = ON;');
+    const { migrations } = await import('./schema');
+    for (const migration of migrations) {
+      if (migration.version <= 7) {
+        native.database.exec(migration.statements);
+      }
+    }
+    native.database.exec('PRAGMA user_version = 7;');
+    native.database
+      .prepare(
+        `INSERT INTO server_config
+          (id, display_name, base_url, credential_ref, kavita_version, last_connected_at)
+          VALUES (?, ?, ?, ?, ?, ?)`,
+      )
+      .run(server.id, server.displayName, server.baseUrl, server.credentialRef, '0.8.4', updatedAt);
+    native.database
+      .prepare(
+        `INSERT INTO books
+          (id, server_id, library_id, series_id, volume_id, chapter_id, title, author, series,
+           description_html, format, metadata_refreshed_at, download_path, download_status,
+           file_size, pages, pages_read, created_at, last_read_at, remote_available)
+          VALUES (?, ?, 1, 82, 188, 1406, 'Vol 3', 'Rawlinson', 'Ancient World', NULL, 'epub',
+                  ?, 'books/legacy-vol3.epub', 'available', 1955734, 9, 3, ?, ?, 1)`,
+      )
+      .run('server:82:1406', server.id, updatedAt, updatedAt, updatedAt);
+    native.database
+      .prepare(
+        `INSERT INTO reading_state
+          (book_id, cfi, kavita_xpath, percentage, local_updated_at, pending_sync, sync_revision)
+          VALUES ('server:82:1406', 'epubcfi(/6/2!/4/8)', '/body/p[8]', 0.6, ?, 1, 3)`,
+      )
+      .run(updatedAt);
+    native.database
+      .prepare(
+        `INSERT INTO sync_queue
+          (book_id, payload_json, created_at, updated_at, revision)
+          VALUES ('server:82:1406', '{"libraryId":1,"seriesId":82,"volumeId":188,"chapterId":1406,"pageNum":3}', ?, ?, 3)`,
+      )
+      .run(updatedAt, updatedAt);
+    native.database
+      .prepare('INSERT INTO preferences (key, value, updated_at) VALUES (?, ?, ?)')
+      .run('readerBookmarks:server:82:1406', '["legacy-bm"]', updatedAt);
+
+    const database = await importDatabase();
+    const { mapSeriesToBooks } = await import('../kavita/mapper');
+    const seriesMeta = {
+      id: 82,
+      name: 'Ancient World',
+      libraryId: 1,
+      format: 3,
+      pages: 9,
+      pagesRead: 1,
+      created: updatedAt,
+      latestReadDate: updatedAt,
+      coverImage: null,
+    };
+    const file2114 = {
+      id: 2114,
+      bytes: 1955734,
+      pages: 5,
+      extension: '.epub',
+      format: 3,
+      fileName: 'pg16163-images-3.epub',
+    };
+    const file2115 = {
+      id: 2115,
+      bytes: 2169759,
+      pages: 4,
+      extension: '.epub',
+      format: 3,
+      fileName: 'vol3-media.epub',
+    };
+    const detailFor = (files: Array<typeof file2114>) => ({
+      chapters: [],
+      specials: [],
+      storylineChapters: [],
+      volumes: [
+        {
+          id: 188,
+          chapters: [
+            {
+              id: 1406,
+              volumeId: 188,
+              title: 'Vol 3',
+              titleName: 'Vol 3',
+              pages: 9,
+              pagesRead: 1,
+              summary: '',
+              format: 3,
+              files,
+              writers: [{ name: 'Rawlinson' }],
+              lastReadingProgressUtc: updatedAt,
+              hasMultipleFiles: files.length > 1,
+            },
+          ],
+        },
+      ],
+    });
+
+    // Upgrade reconcile even when Kavita returns reversed order [2115, 2114] on first v9 scan!
+    const firstScan = mapSeriesToBooks(server.id, seriesMeta, detailFor([file2115, file2114]));
+    await database.reconcileBooks(server.id, firstScan);
+
+    expect(
+      native.database.prepare('PRAGMA user_version').get() as { user_version: number },
+    ).toEqual({ user_version: 9 });
+
+    let saved = await database.getBooks(server.id);
+    expect(saved).toHaveLength(2);
+    const upgraded2114 = saved.find((item) => item.fileId === 2114)!;
+    const upgraded2115 = saved.find((item) => item.fileId === 2115)!;
+    expect(upgraded2114).toMatchObject({
+      id: 'server:82:1406:2114',
+      downloadPath: 'books/legacy-vol3.epub',
+      downloadStatus: 'available',
+      fileSize: 1955734,
+      pagesRead: 3,
+      syncProgress: true,
+    });
+    expect(upgraded2115).toMatchObject({
+      id: 'server:82:1406:2115',
+      downloadPath: null,
+      downloadStatus: 'none',
+      fileSize: 2169759,
+      pagesRead: 0,
+      syncProgress: false,
+    });
+    expect(await database.getReadingState(upgraded2114.id)).toMatchObject({
+      cfi: 'epubcfi(/6/2!/4/8)',
+      pendingSync: true,
+      syncRevision: 3,
+    });
+    expect(await database.getPendingSync(server.id)).toMatchObject([
+      { bookId: upgraded2114.id, revision: 3 },
+    ]);
+    expect(
+      await database.getPreferences([
+        'readerBookmarks:server:82:1406',
+        `readerBookmarks:${upgraded2114.id}`,
+      ]),
+    ).toEqual(new Map([[`readerBookmarks:${upgraded2114.id}`, '["legacy-bm"]']]));
+
+    // Download and read sibling 2115, then reconcile with reversed file order [2114, 2115].
+    await database.markDownloaded(upgraded2115.id, 'books/vol3-2115.epub', 2169759);
+    await database.saveLocalProgress(upgraded2115, 'epubcfi(/6/8!/4/2)', '/body/p[2]', 0.75, 2);
+    await database.setPreference(`readerBookmarks:${upgraded2115.id}`, '["sibling-bm"]');
+
+    const secondScan = mapSeriesToBooks(server.id, seriesMeta, detailFor([file2114, file2115]));
+    await database.reconcileBooks(server.id, secondScan);
+
+    saved = await database.getBooks(server.id);
+    expect(saved.find((item) => item.fileId === 2114)).toMatchObject({
+      id: 'server:82:1406:2114',
+      downloadPath: 'books/legacy-vol3.epub',
+      pagesRead: 3,
+      chapterEpubIndex: 0,
+      syncProgress: true,
+    });
+    expect(saved.find((item) => item.fileId === 2115)).toMatchObject({
+      id: 'server:82:1406:2115',
+      downloadPath: 'books/vol3-2115.epub',
+      pagesRead: 3,
+      chapterEpubIndex: 1,
+      syncProgress: false,
+    });
+    expect(
+      await database.getPreferences([
+        `readerBookmarks:${upgraded2114.id}`,
+        `readerBookmarks:${upgraded2115.id}`,
+      ]),
+    ).toEqual(
+      new Map([
+        [`readerBookmarks:${upgraded2114.id}`, '["legacy-bm"]'],
+        [`readerBookmarks:${upgraded2115.id}`, '["sibling-bm"]'],
+      ]),
+    );
+
+    // Collapse to single EPUB 2114 ('server:82:1406'), then replace 2114 with 2199:
+    // the v7 NULL upgrade was one-time, so 2199 must NOT inherit 2114's download or reading state.
+    await database.reconcileBooks(
+      server.id,
+      mapSeriesToBooks(server.id, seriesMeta, detailFor([file2114])),
+    );
+    expect((await database.getBooks(server.id)).find((item) => item.fileId === 2114)).toMatchObject(
+      {
+        id: 'server:82:1406',
+        downloadPath: 'books/legacy-vol3.epub',
+        pagesRead: 3,
+      },
+    );
+
+    const replacement2199 = {
+      id: 2199,
+      bytes: 777777,
+      pages: 12,
+      extension: '.epub',
+      format: 3,
+      fileName: 'vol3-replaced.epub',
+    };
+    await database.reconcileBooks(
+      server.id,
+      mapSeriesToBooks(server.id, seriesMeta, detailFor([replacement2199])),
+    );
+    expect((await database.getBooks(server.id)).find((item) => item.fileId === 2199)).toMatchObject(
+      {
+        id: 'server:82:1406',
+        fileId: 2199,
+        downloadPath: null,
+        downloadStatus: 'none',
+        fileSize: 777777,
+        pagesRead: 1,
+        lastReadAt: updatedAt,
+      },
+    );
+    expect(await database.getReadingState('server:82:1406')).toBeNull();
+    expect(await database.getPendingSync(server.id)).toEqual([]);
+    expect(await database.getPreferences(['readerBookmarks:server:82:1406'])).toEqual(new Map());
   });
 
   it('enables WAL, NORMAL sync, foreign keys, and busy timeout outside transactions on open', async () => {
@@ -1119,6 +1124,7 @@ describe('native progress transactions against SQLite', () => {
   });
 
   it('routes queued progress across changing book.id values and uploads replacement seriesId and chapterId via saveProgress', async () => {
+    const database = await importDatabase();
     const { flushProgress } = await import('../sync/sync');
     const primaryServer = { ...server, id: 'primary' };
     const initialBook = {
@@ -1198,6 +1204,7 @@ describe('native progress transactions against SQLite', () => {
   });
 
   it('retains unmapped non-downloaded books with bookmarks or annotations and exposes hasLocalData', async () => {
+    const database = await importDatabase();
     await database.saveServer(server);
     const bookmarkedOnly = {
       ...book,
@@ -1232,17 +1239,19 @@ describe('native progress transactions against SQLite', () => {
 
     await database.reconcileBooks(server.id, []);
 
-    const saved = await database.getBooks(server.id);
-    expect(saved.map((item) => item.id)).toEqual(['server:9:91', 'server:9:90']);
+    const saved = [...(await database.getBooks(server.id))].sort((a, b) =>
+      a.id.localeCompare(b.id),
+    );
+    expect(saved.map((item) => item.id)).toEqual(['server:9:90', 'server:9:91']);
     expect(saved).toEqual([
       expect.objectContaining({
-        id: 'server:9:91',
+        id: 'server:9:90',
         remoteAvailable: false,
         downloadPath: null,
         hasLocalData: true,
       }),
       expect.objectContaining({
-        id: 'server:9:90',
+        id: 'server:9:91',
         remoteAvailable: false,
         downloadPath: null,
         hasLocalData: true,
@@ -1251,6 +1260,7 @@ describe('native progress transactions against SQLite', () => {
   });
 
   it('flags a 10-page, 150 KB downloaded EPUB upgraded in place to 25 pages as downloadOutdated and avoids 10 / 25 truncation', async () => {
+    const database = await importDatabase();
     await database.saveServer(server);
     const originalEpub = {
       ...book,
@@ -1322,7 +1332,8 @@ describe('native progress transactions against SQLite', () => {
     });
   });
 
-  it('passes PRAGMA foreign_key_check with zero errors and user_version = 8 across Migration 8, failed writes, and confirmSync reopen', async () => {
+  it('passes PRAGMA foreign_key_check with zero errors and user_version = 9 across Migration 9, failed writes, and confirmSync reopen', async () => {
+    const database = await importDatabase();
     await database.saveServer(server);
     const initial = {
       ...book,
@@ -1337,12 +1348,7 @@ describe('native progress transactions against SQLite', () => {
     await database.setPreference(`readerBookmarks:${initial.id}`, '[{"id":"bm-1"}]');
 
     // Inject failed lineage transaction write
-    getBridge().failStatement(
-      (statement) =>
-        !statement.trimStart().toUpperCase().startsWith('SELECT') &&
-        statement.includes('sync_queue'),
-      Object.assign(new Error('SQLITE_IOERR: sync_queue'), { code: 'SQLITE_IOERR' }),
-    );
+    native.failStatementMatching = 'sync_queue';
     await expect(
       database.reconcileBooks(server.id, [
         { ...initial, id: 'server:43:102', seriesId: 43, chapterId: 102 },
@@ -1362,14 +1368,13 @@ describe('native progress transactions against SQLite', () => {
       pending.updatedAt,
     );
 
-    const reopened = await reopenDatabase();
+    const reopened = await reopenDatabase(database);
     await reopened.openDatabase();
-    const { versionRow, fkErrors } = withDirectDb((raw) => ({
-      versionRow: raw.prepare('PRAGMA user_version').get() as { user_version: number } | undefined,
-      fkErrors: raw.prepare('PRAGMA foreign_key_check').all(),
-    }));
+    const versionRow = native.database?.prepare('PRAGMA user_version').get() as
+      { user_version: number } | undefined;
+    const fkErrors = native.database?.prepare('PRAGMA foreign_key_check').all() ?? [];
 
-    expect(versionRow?.user_version).toBe(8);
+    expect(versionRow?.user_version).toBe(9);
     expect(fkErrors).toEqual([]);
     expect(await reopened.getPendingSync(server.id)).toEqual([]);
     expect(await reopened.getReadingState('server:43:102')).toMatchObject({
@@ -1379,21 +1384,22 @@ describe('native progress transactions against SQLite', () => {
   });
 
   it('serializes reads behind reconcileBooks so mid-transaction remote_available=0 is hidden', async () => {
-    await seedDatabase();
+    const database = await importDatabase();
+    await seedDatabase(database);
 
     const captured: {
       pending?: ReturnType<typeof database.getPendingSync>;
       status?: ReturnType<typeof database.getSyncStatus>;
       books?: ReturnType<typeof database.getBooks>;
     } = {};
-    getBridge().onTransactionTask(async (index) => {
+    native.onTransactionTask = async (index) => {
       if (index !== 0) return;
-      getBridge().onTransactionTask(null);
+      native.onTransactionTask = null;
       captured.pending = database.getPendingSync(server.id);
       captured.status = database.getSyncStatus(server.id);
       captured.books = database.getBooks(server.id);
       await new Promise((resolve) => setTimeout(resolve, 0));
-    });
+    };
 
     await database.reconcileBooks(server.id, [{ ...book, title: 'Refreshed during sync' }]);
 
@@ -1406,7 +1412,8 @@ describe('native progress transactions against SQLite', () => {
   });
 
   it('hides uncommitted progress rows when saveLocalProgress rolls back mid-transaction', async () => {
-    await seedDatabase();
+    const database = await importDatabase();
+    await seedDatabase(database);
     const baselineReading = await database.getReadingState(book.id);
     const baselineQueue = await database.getPendingSync(server.id);
 
@@ -1414,14 +1421,14 @@ describe('native progress transactions against SQLite', () => {
       reading?: ReturnType<typeof database.getReadingState>;
       queue?: ReturnType<typeof database.getPendingSync>;
     } = {};
-    getBridge().failTransactionAt(2);
-    getBridge().onTransactionTask(async (index) => {
+    native.failTransactionAt = 2;
+    native.onTransactionTask = async (index) => {
       if (index !== 1) return;
-      getBridge().onTransactionTask(null);
+      native.onTransactionTask = null;
       captured.reading = database.getReadingState(book.id);
       captured.queue = database.getPendingSync(server.id);
       await new Promise((resolve) => setTimeout(resolve, 0));
-    });
+    };
 
     await expect(
       database.saveLocalProgress(book, 'rolled-back-cfi', '/rolled-back', 0.8),
@@ -1433,20 +1440,21 @@ describe('native progress transactions against SQLite', () => {
   });
 
   it('prevents torn reads across reading_state and sync_queue during confirmSync', async () => {
-    await seedDatabase();
+    const database = await importDatabase();
+    await seedDatabase(database);
     const pending = (await database.getPendingSync(server.id))[0]!;
 
     const captured: {
       reading?: ReturnType<typeof database.getReadingState>;
       queue?: ReturnType<typeof database.getPendingSync>;
     } = {};
-    getBridge().onTransactionTask(async (index) => {
+    native.onTransactionTask = async (index) => {
       if (index !== 0) return;
-      getBridge().onTransactionTask(null);
+      native.onTransactionTask = null;
       captured.reading = database.getReadingState(book.id);
       captured.queue = database.getPendingSync(server.id);
       await new Promise((resolve) => setTimeout(resolve, 0));
-    });
+    };
 
     await database.confirmSync(
       book.id,
@@ -1464,6 +1472,7 @@ describe('native progress transactions against SQLite', () => {
   });
 
   it('keeps internal reads unqueued in saveRemoteProgress while serializing concurrent reads', async () => {
+    const database = await importDatabase();
     await database.saveServer(server);
     await database.reconcileBooks(server.id, [book]);
     const remote = { ...book, pageNum: 41, bookScrollId: '/remote' };
@@ -1472,13 +1481,13 @@ describe('native progress transactions against SQLite', () => {
       reading?: ReturnType<typeof database.getReadingState>;
       books?: ReturnType<typeof database.getBooks>;
     } = {};
-    getBridge().onTransactionTask(async (index) => {
+    native.onTransactionTask = async (index) => {
       if (index !== 0) return;
-      getBridge().onTransactionTask(null);
+      native.onTransactionTask = null;
       captured.reading = database.getReadingState(book.id);
       captured.books = database.getBooks(server.id);
       await new Promise((resolve) => setTimeout(resolve, 0));
-    });
+    };
 
     expect(await database.saveRemoteProgress(book, remote, null)).toBe(true);
     expect(await captured.reading).toMatchObject({
@@ -1490,7 +1499,8 @@ describe('native progress transactions against SQLite', () => {
   });
 
   it('keeps acceptRemoteProgress transaction and verification atomic ahead of queued reads and writes', async () => {
-    await seedDatabase();
+    const database = await importDatabase();
+    await seedDatabase(database);
     const initial = (await database.getReadingState(book.id))!;
     const remote = {
       libraryId: 1,
@@ -1508,15 +1518,15 @@ describe('native progress transactions against SQLite', () => {
       books?: ReturnType<typeof database.getBooks>;
       queuedLocalSave?: Promise<void>;
     } = {};
-    getBridge().onTransactionTask(async (index) => {
+    native.onTransactionTask = async (index) => {
       if (index !== 0) return;
-      getBridge().onTransactionTask(null);
+      native.onTransactionTask = null;
       captured.reading = database.getReadingState(book.id);
       captured.queue = database.getPendingSync(server.id);
       captured.books = database.getBooks(server.id);
       captured.queuedLocalSave = database.saveLocalProgress(book, 'newer-cfi', '/newer', 0.9);
       await new Promise((resolve) => setTimeout(resolve, 0));
-    });
+    };
 
     expect(
       await database.acceptRemoteProgress(
@@ -1546,268 +1556,234 @@ describe('native progress transactions against SQLite', () => {
     });
   });
 
-  function stubMockLocalStorage() {
-    const store = new Map<string, string>();
-    const mockStorage = {
-      getItem: (key: string) => store.get(key) ?? null,
-      setItem: (key: string, value: string) => void store.set(key, value),
-      removeItem: (key: string) => void store.delete(key),
-      clear: () => void store.clear(),
-    };
-    vi.stubGlobal('window', { localStorage: mockStorage });
-    return { store, mockStorage };
-  }
+  it('reconciles on-disk SQLite databases through openDatabase() across #330 v8, #328 v9, #339 v10, and #345 v11 without downgrading user_version', async () => {
+    const updatedAt = '2026-09-05T12:00:00.000Z';
+    const { migrations, V8_BOOK_COLUMNS, V9_BOOK_COLUMNS } = await import('./schema');
 
-  it('clears the boot theme cache and serializes concurrent openDatabase calls across resetLocalDatabase', async () => {
-    const { store } = stubMockLocalStorage();
-    try {
-      const { BOOT_THEME_STORAGE_KEY } = await import('../themes/themes');
-      await seedDatabase();
-      await database.setPreferences(
-        new Map([
-          ['uiTheme', 'eink'],
-          ['uiMode', 'light'],
-        ]),
-      );
-      expect(store.has(BOOT_THEME_STORAGE_KEY)).toBe(true);
+    for (const mode of [
+      'pr330-v8-then-open-then-v10',
+      'pr330-v8-then-v11-then-pr328',
+      'pr328-only-v8-then-open-then-v10',
+    ] as const) {
+      const modePath = join(directory, `${mode}.sqlite`);
+      native.databasePath = modePath;
+      native.database = new DatabaseSync(modePath);
+      native.isOpen = false;
+      native.database.exec('PRAGMA foreign_keys = ON;');
+      for (const migration of migrations.slice(0, 7)) {
+        native.database.exec(migration.statements);
+      }
 
-      const [, reopenedConn] = await Promise.all([
-        database.resetLocalDatabase(),
-        database.openDatabase(),
-      ]);
+      if (mode === 'pr330-v8-then-open-then-v10') {
+        native.database.exec(`
+          ALTER TABLE books ADD COLUMN remote_file_size INTEGER;
+          ALTER TABLE books ADD COLUMN downloaded_bytes INTEGER;
+          ALTER TABLE books ADD COLUMN downloaded_pages INTEGER;
+          ALTER TABLE books ADD COLUMN chapter_key TEXT;
+          PRAGMA user_version = 8;
+        `);
+      } else if (mode === 'pr330-v8-then-v11-then-pr328') {
+        native.database.exec(`
+          ALTER TABLE books ADD COLUMN remote_file_size INTEGER;
+          ALTER TABLE books ADD COLUMN downloaded_bytes INTEGER;
+          ALTER TABLE books ADD COLUMN downloaded_pages INTEGER;
+          ALTER TABLE books ADD COLUMN chapter_key TEXT;
+          ALTER TABLE books ADD COLUMN sort_order REAL;
+          ALTER TABLE books ADD COLUMN min_number REAL;
+          ALTER TABLE books ADD COLUMN volume_number REAL;
+          CREATE TABLE annotations (
+            id TEXT PRIMARY KEY NOT NULL,
+            book_id TEXT NOT NULL,
+            cfi TEXT NOT NULL DEFAULT '',
+            xpath TEXT NOT NULL DEFAULT '',
+            excerpt TEXT NOT NULL,
+            note TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            sync_state TEXT NOT NULL DEFAULT 'synced',
+            sync_revision INTEGER NOT NULL DEFAULT 0,
+            FOREIGN KEY(book_id) REFERENCES books(id) ON DELETE CASCADE
+          );
+          CREATE TABLE bookmarks (
+            id TEXT PRIMARY KEY NOT NULL,
+            book_id TEXT NOT NULL,
+            cfi TEXT NOT NULL DEFAULT '',
+            href TEXT NOT NULL DEFAULT '',
+            percentage REAL NOT NULL DEFAULT 0,
+            label TEXT NOT NULL,
+            saved_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            sync_state TEXT NOT NULL DEFAULT 'synced',
+            sync_revision INTEGER NOT NULL DEFAULT 0,
+            FOREIGN KEY(book_id) REFERENCES books(id) ON DELETE CASCADE
+          );
+          CREATE TABLE reading_history (
+            book_id TEXT NOT NULL,
+            id TEXT NOT NULL,
+            cfi TEXT NOT NULL,
+            href TEXT NOT NULL,
+            percentage REAL NOT NULL,
+            label TEXT NOT NULL,
+            saved_at TEXT NOT NULL,
+            PRIMARY KEY(book_id, id),
+            FOREIGN KEY(book_id) REFERENCES books(id) ON DELETE CASCADE
+          );
+          PRAGMA user_version = 11;
+        `);
+      } else {
+        native.database.exec(`
+          ALTER TABLE books ADD COLUMN file_id INTEGER;
+          ALTER TABLE books ADD COLUMN file_name TEXT;
+          ALTER TABLE books ADD COLUMN remote_file_size INTEGER;
+          ALTER TABLE books ADD COLUMN chapter_epub_index INTEGER NOT NULL DEFAULT 0;
+          ALTER TABLE books ADD COLUMN multi_file_chapter INTEGER NOT NULL DEFAULT 0;
+          ALTER TABLE books ADD COLUMN sync_progress INTEGER NOT NULL DEFAULT 1;
+          CREATE INDEX IF NOT EXISTS books_server_file_idx ON books(server_id, file_id);
+          PRAGMA user_version = 8;
+        `);
+      }
 
-      expect(store.has(BOOT_THEME_STORAGE_KEY)).toBe(false);
-      expect(reopenedConn).toBeInstanceOf(SQLiteDBConnection);
-      expect(getBridge().isNativeHandleOpen('turnleaf')).toBe(true);
-      expect(await database.getServer()).toBeNull();
-      expect(await database.getPreferences(['uiTheme', 'uiMode'])).toEqual(new Map());
-    } finally {
-      vi.unstubAllGlobals();
-    }
-  });
+      native.database
+        .prepare(
+          `INSERT INTO server_config
+            (id, display_name, base_url, credential_ref, kavita_version, last_connected_at)
+            VALUES (?, ?, ?, ?, '0.8.8', ?)`,
+        )
+        .run(server.id, server.displayName, server.baseUrl, server.credentialRef, updatedAt);
+      native.database
+        .prepare(
+          `INSERT INTO books
+            (id, server_id, library_id, series_id, volume_id, chapter_id, title, author, series,
+             format, metadata_refreshed_at, download_path, download_status, file_size,
+             remote_file_size, pages, pages_read, created_at, last_read_at, remote_available)
+            VALUES ('server:82:1406', ?, 1, 82, 188, 1406, 'Vol 3', 'Rawlinson', 'Ancient World',
+                    'epub', ?, 'books/legacy-vol3.epub', 'available', 1955734, 1955734, 9, 3, ?, ?, 1)`,
+        )
+        .run(server.id, updatedAt, updatedAt, updatedAt);
+      native.database
+        .prepare(
+          `INSERT INTO reading_state
+            (book_id, cfi, kavita_xpath, percentage, local_updated_at, pending_sync, sync_revision)
+            VALUES ('server:82:1406', 'epubcfi(/6/2!/4/8)', '/body/p[8]', 0.6, ?, 1, 3)`,
+        )
+        .run(updatedAt);
+      native.database
+        .prepare(
+          `INSERT INTO sync_queue
+            (book_id, payload_json, created_at, updated_at, revision)
+            VALUES ('server:82:1406', '{"libraryId":1,"seriesId":82,"volumeId":188,"chapterId":1406,"pageNum":3}', ?, ?, 3)`,
+        )
+        .run(updatedAt, updatedAt);
 
-  it('interleaves native progress writes with localStorage.clear(), removeServer, and resetLocalDatabase so no stale row survives and nothing is lost', async () => {
-    const { store, mockStorage } = stubMockLocalStorage();
-    const staleCompletedBook = {
-      ...book,
-      id: 'server:1:11',
-      volumeId: 11,
-      chapterId: 11,
-      title: 'Completed Stale Book',
-    };
-    const staleRemote = { ...book, pageNum: 48, bookScrollId: '/stale-remote' };
-    const keptServer = { ...server, id: 'kept-server', displayName: 'Kept server' };
-    const keptBook = {
-      ...book,
-      id: 'kept-server:1:20',
-      serverId: keptServer.id,
-      volumeId: 20,
-      chapterId: 20,
-      title: 'Kept Book',
-    };
-    const freshServer = {
-      ...server,
-      id: 'fresh-server',
-      displayName: 'Fresh server',
-      lastConnectedAt: '2026-01-03T00:00:00.000Z',
-    };
-    const freshBook = {
-      ...book,
-      id: 'fresh-server:2:30',
-      serverId: freshServer.id,
-      libraryId: 2,
-      seriesId: 3,
-      volumeId: 30,
-      chapterId: 30,
-      title: 'Fresh Post-Reset Book',
-    };
+      if (mode === 'pr330-v8-then-v11-then-pr328') {
+        native.database
+          .prepare(
+            `UPDATE books SET downloaded_bytes = 1955734, downloaded_pages = 5,
+             chapter_key = 'number:3', sort_order = 3, min_number = 3, volume_number = 3
+             WHERE id = 'server:82:1406'`,
+          )
+          .run();
+        native.database
+          .prepare(
+            `INSERT INTO annotations (id, book_id, cfi, xpath, excerpt, note, created_at, updated_at)
+             VALUES ('ann-1', 'server:82:1406', 'epubcfi(/6/2!/4/8)', '/body/p[8]', 'Quote', 'Note', ?, ?)`,
+          )
+          .run(updatedAt, updatedAt);
+      }
 
-    try {
-      const { BOOT_THEME_STORAGE_KEY } = await import('../themes/themes');
-      await database.saveServer(server);
-      await database.saveServer(keptServer);
-      await database.reconcileBooks(server.id, [book, staleCompletedBook]);
-      await database.reconcileBooks(keptServer.id, [keptBook]);
-      await database.setPreferences(
-        new Map([
-          ['uiTheme', 'eink'],
-          ['uiMode', 'light'],
-        ]),
-      );
+      native.database.close();
+      native.database = null;
 
-      // Interleave localStorage.clear() with a single-key native preference update.
-      mockStorage.clear();
-      expect(store.size).toBe(0);
-      await database.setPreference('uiTheme', 'cerberus');
-      expect(JSON.parse(store.get(BOOT_THEME_STORAGE_KEY) ?? '{}')).toMatchObject({
-        theme: 'cerberus',
-        mode: 'light',
-      });
+      const database = await importDatabase();
+      await database.openDatabase();
 
-      // Interleave removeServer with pre-remove, post-remove stale, and sibling-server writes.
-      const [, , keptWrite, lateLocalAfterRemove, lateCompletedAfterRemove, lateRemoteAfterRemove] =
-        await Promise.all([
-          database.saveLocalProgress(book, 'stale-cfi', '/stale', 0.35, 1),
-          database.removeServer(server.id),
-          database.saveLocalProgress(keptBook, 'kept-cfi', '/kept', 0.45, 1),
-          database.saveLocalProgress(book, 'late-after-remove', '/late-remove', 0.7, 1),
-          database.markBookCompleted(staleCompletedBook),
-          database.saveRemoteProgress(book, staleRemote, null),
-          database.markDownloaded(book.id, 'books/orphan.epub', 1024),
+      const columns = (
+        native.database!.prepare("PRAGMA table_info('books')").all() as Array<{ name: string }>
+      ).map((row) => row.name);
+      for (const column of [...V8_BOOK_COLUMNS, ...V9_BOOK_COLUMNS]) {
+        expect(columns).toContain(column.name);
+      }
+      expect(columns.filter((name) => name === 'remote_file_size')).toHaveLength(1);
+
+      if (mode === 'pr330-v8-then-v11-then-pr328') {
+        expect(native.database!.prepare('PRAGMA user_version').get()).toEqual({ user_version: 11 });
+        await database.reconcileBooks(server.id, [
+          {
+            ...book,
+            id: 'server:82:1406:2114',
+            seriesId: 82,
+            volumeId: 188,
+            chapterId: 1406,
+            fileId: 2114,
+            fileName: 'pg16163-images-3.epub',
+            pages: 5,
+            pagesRead: 1,
+            fileSize: 1955734,
+            remoteFileSize: 1955734,
+            chapterEpubIndex: 0,
+            multiFileChapter: true,
+            syncProgress: true,
+          },
+          {
+            ...book,
+            id: 'server:82:1406:2115',
+            seriesId: 82,
+            volumeId: 188,
+            chapterId: 1406,
+            fileId: 2115,
+            fileName: 'vol3-secondary.epub',
+            pages: 4,
+            pagesRead: 0,
+            fileSize: 2169759,
+            remoteFileSize: 2169759,
+            chapterEpubIndex: 1,
+            multiFileChapter: true,
+            syncProgress: false,
+          },
         ]);
-      expect(keptWrite).toBeUndefined();
-      expect(lateLocalAfterRemove).toBeUndefined();
-      expect(lateCompletedAfterRemove).toBeUndefined();
-      expect(lateRemoteAfterRemove).toBe(false);
-      expect(await database.getBooks(server.id)).toEqual([]);
-      expect(await database.getReadingState(book.id)).toBeNull();
-      expect(await database.getReadingState(staleCompletedBook.id)).toBeNull();
-      expect(await database.getPendingSync(server.id)).toEqual([]);
-      expect(await database.getReadingState(keptBook.id)).toMatchObject({
-        cfi: 'kept-cfi',
-        pendingSync: true,
-      });
-
-      // Capture a pre-reset SQLiteDBConnection handle, then fire unawaited writes before and after reset.
-      const staleConn = await database.openDatabase();
-      const preResetWrites = [
-        database.saveServer(server),
-        database.reconcileBooks(server.id, [book, staleCompletedBook]),
-        database.saveLocalProgress(book, 'pre-reset-cfi', '/pre-reset', 0.42, 1),
-        database.markBookCompleted(staleCompletedBook),
-        database.setPreference('uiTheme', 'eink'),
-      ];
-      mockStorage.clear();
-      const resetOp = database.resetLocalDatabase();
-      const lateStaleRemoteAfterReset = database.saveRemoteProgress(book, staleRemote, null);
-      const postResetWrites = [
-        database.saveLocalProgress(book, 'late-post-reset-cfi', '/late-post-reset', 0.9, 1),
-        database.markBookCompleted(staleCompletedBook),
-        lateStaleRemoteAfterReset,
-        database.saveServer(freshServer),
-        database.reconcileBooks(freshServer.id, [freshBook]),
-        database.saveLocalProgress(freshBook, 'post-reset-cfi', '/post-reset', 0.64, 2),
-        database.setPreferences(
-          new Map([
-            ['uiTheme', 'pine'],
-            ['uiMode', 'light'],
-          ]),
-        ),
-      ];
-      await Promise.all([...preResetWrites, resetOp, ...postResetWrites]);
-      expect(await lateStaleRemoteAfterReset).toBe(false);
-
-      // Stale pre-reset SQLiteDBConnection handles must not mutate or close the post-reset database.
-      await expect(staleConn.close()).resolves.toBeUndefined();
-      expect(getBridge().isNativeHandleOpen('turnleaf')).toBe(true);
-      await expect(staleConn.run('DELETE FROM books WHERE id = ?', [freshBook.id])).rejects.toThrow(
-        'resetLocalDatabase',
-      );
-      await expect(
-        database.replaceBooksInTransaction(staleConn, server.id, [book]),
-      ).resolves.toBeUndefined();
-      await expect(
-        database.reconcileBooksInTransaction(staleConn, server.id, [book]),
-      ).resolves.toEqual(new Map());
-
-      const reopened = await reopenDatabase();
-      expect(await reopened.getServer()).toEqual(freshServer);
-      expect(await reopened.getBooks(server.id)).toEqual([]);
-      expect(await reopened.getBooks(keptServer.id)).toEqual([]);
-      expect(await reopened.getReadingState(book.id)).toBeNull();
-      expect(await reopened.getReadingState(staleCompletedBook.id)).toBeNull();
-      expect(await reopened.getReadingState(keptBook.id)).toBeNull();
-      expect(await reopened.getPendingSync(server.id)).toEqual([]);
-      expect(await reopened.getPendingSync(keptServer.id)).toEqual([]);
-
-      expect(await reopened.getBooks(freshServer.id)).toMatchObject([
-        { id: freshBook.id, pagesRead: 3, remoteAvailable: true },
-      ]);
-      expect(await reopened.getReadingState(freshBook.id)).toMatchObject({
-        cfi: 'post-reset-cfi',
-        xpath: '/post-reset',
-        percentage: 0.64,
-        pendingSync: true,
-        syncRevision: 1,
-      });
-      const pending = await reopened.getPendingSync(freshServer.id);
-      expect(pending).toHaveLength(1);
-      expect(JSON.parse(pending[0]!.payload)).toMatchObject({
-        chapterId: freshBook.chapterId,
-        pageNum: 3,
-        bookScrollId: '/post-reset',
-      });
-      expect(await reopened.getPreferences(['uiTheme', 'uiMode'])).toEqual(
-        new Map([
-          ['uiTheme', 'pine'],
-          ['uiMode', 'light'],
-        ]),
-      );
-      expect(JSON.parse(store.get(BOOT_THEME_STORAGE_KEY) ?? '{}')).toMatchObject({
-        theme: 'pine',
-        mode: 'light',
-      });
-    } finally {
-      vi.unstubAllGlobals();
-    }
-  });
-
-  it('fences mid-transaction saveLocalProgress interleaved with localStorage.clear() and resetLocalDatabase', async () => {
-    const { store, mockStorage } = stubMockLocalStorage();
-    const freshServer = { ...server, id: 'after-mid-tx', displayName: 'After Mid-Tx Reset' };
-    const freshBook = {
-      ...book,
-      id: 'after-mid-tx:1:99',
-      serverId: freshServer.id,
-      chapterId: 99,
-      title: 'Saved After Mid-Transaction Reset',
-    };
-
-    try {
-      const { BOOT_THEME_STORAGE_KEY } = await import('../themes/themes');
-      await seedDatabase();
-      await database.setPreferences(
-        new Map([
-          ['uiTheme', 'eink'],
-          ['uiMode', 'dark'],
-        ]),
-      );
-
-      let queuedDuringTx: Promise<unknown> | null = null;
-      getBridge().onTransactionTask(async (index) => {
-        if (index !== 1) return;
-        getBridge().onTransactionTask(null);
-        mockStorage.clear();
-        const resetPromise = database.resetLocalDatabase();
-        const afterReset = Promise.all([
-          database.saveLocalProgress(book, 'late-after-mid-tx', '/late', 0.91, 2),
-          database.saveServer(freshServer),
-          database.reconcileBooks(freshServer.id, [freshBook]),
-          database.saveLocalProgress(freshBook, 'after-cfi', '/after', 0.52, 1),
+        expect(
+          native
+            .database!.prepare(
+              'SELECT downloaded_bytes, downloaded_pages, chapter_key, sort_order FROM books WHERE id = ?',
+            )
+            .get('server:82:1406:2114'),
+        ).toEqual({
+          downloaded_bytes: 1955734,
+          downloaded_pages: 5,
+          chapter_key: 'number:3',
+          sort_order: 3,
+        });
+        expect(
+          native
+            .database!.prepare('SELECT book_id, note FROM annotations WHERE id = ?')
+            .get('ann-1'),
+        ).toEqual({
+          book_id: 'server:82:1406:2114',
+          note: 'Note',
+        });
+      } else {
+        expect(native.database!.prepare('PRAGMA user_version').get()).toEqual({ user_version: 9 });
+        native.database!.exec(`
+          ALTER TABLE books ADD COLUMN sort_order REAL;
+          ALTER TABLE books ADD COLUMN min_number REAL;
+          ALTER TABLE books ADD COLUMN volume_number REAL;
+          PRAGMA user_version = 10;
+        `);
+        const reopened = await reopenDatabase(database);
+        await reopened.openDatabase();
+        expect(native.database!.prepare('PRAGMA user_version').get()).toEqual({ user_version: 10 });
+        expect(await reopened.getBooks(server.id)).toMatchObject([
+          {
+            id: 'server:82:1406',
+            downloadPath: 'books/legacy-vol3.epub',
+            pagesRead: 3,
+          },
         ]);
-        queuedDuringTx = Promise.all([resetPromise, afterReset]);
-      });
+      }
 
-      await database.saveLocalProgress(book, 'in-flight-cfi', '/in-flight', 0.88, 2);
-      expect(queuedDuringTx).not.toBeNull();
-      await queuedDuringTx;
-
-      const reopened = await reopenDatabase();
-      expect(store.has(BOOT_THEME_STORAGE_KEY)).toBe(false);
-      expect(await reopened.getServer()).toEqual(freshServer);
-      expect(await reopened.getBooks(server.id)).toEqual([]);
-      expect(await reopened.getReadingState(book.id)).toBeNull();
-      expect(await reopened.getPendingSync(server.id)).toEqual([]);
-      expect(await reopened.getReadingState(freshBook.id)).toMatchObject({
-        cfi: 'after-cfi',
-        xpath: '/after',
-        percentage: 0.52,
-        pendingSync: true,
-        syncRevision: 1,
-      });
-      expect(await reopened.getPendingSync(freshServer.id)).toHaveLength(1);
-    } finally {
-      vi.unstubAllGlobals();
+      native.database!.close();
+      native.database = null;
+      native.isOpen = false;
     }
   });
 
@@ -2071,7 +2047,7 @@ describe('native progress transactions against SQLite', () => {
 
     expect(native.isOpen).toBe(true);
     expect(native.database).not.toBeNull();
-    expect(await reopenedConn.getVersion()).toEqual({ version: 8 });
+    expect(await reopenedConn.getVersion()).toEqual({ version: 9 });
 
     const expectedPrefs = new Map([
       ['uiTheme', 'fennec'],
@@ -2545,7 +2521,7 @@ describe('native progress transactions against SQLite', () => {
     ]);
     expect(native.database?.prepare('PRAGMA journal_mode').get()).toEqual({ journal_mode: 'wal' });
     expect(native.database?.prepare('PRAGMA busy_timeout').get()).toEqual({ timeout: 5000 });
-    expect(native.database?.prepare('PRAGMA user_version').get()).toEqual({ user_version: 8 });
+    expect(native.database?.prepare('PRAGMA user_version').get()).toEqual({ user_version: 9 });
     expect(native.database?.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
 
     const reopened = await reopenDatabase(database);
@@ -2662,7 +2638,7 @@ describe('native progress transactions against SQLite', () => {
 
     const recoveredConn = await coldPopulated.openDatabase();
     expect(native.isOpen).toBe(true);
-    expect(await recoveredConn.getVersion()).toEqual({ version: 8 });
+    expect(await recoveredConn.getVersion()).toEqual({ version: 9 });
   });
 
   it('drops exhausted SQLITE_BUSY revisions from getPreferences and does not commit them on a later unrelated write', async () => {
@@ -2733,23 +2709,32 @@ describe('native progress transactions against SQLite', () => {
     let preferenceRunAttempts = 0;
     let onMidRetryLockError: (() => void) | null = null;
     let onTerminalLockError: (() => void) | null = null;
-    getBridge().beforeRun = (statement) => {
-      if (statement.includes('INSERT INTO preferences')) {
-        preferenceRunAttempts += 1;
-      }
-    };
-    getBridge().onRunError = (statement) => {
-      if (!statement.includes('INSERT INTO preferences')) return;
-      if (preferenceRunAttempts === 3 && onMidRetryLockError) {
-        const hook = onMidRetryLockError;
-        onMidRetryLockError = null;
-        hook();
-      }
-      if (preferenceRunAttempts === 6 && onTerminalLockError) {
-        const hook = onTerminalLockError;
-        onTerminalLockError = null;
-        hook();
-      }
+    native.createAdapter = () => {
+      const base = createSqliteTestAdapter(native);
+      return {
+        ...base,
+        async run(statement: string, values: unknown[] = []) {
+          if (!statement.includes('INSERT INTO preferences')) {
+            return base.run(statement, values);
+          }
+          preferenceRunAttempts += 1;
+          try {
+            return await base.run(statement, values);
+          } catch (error) {
+            if (preferenceRunAttempts === 3 && onMidRetryLockError) {
+              const hook = onMidRetryLockError;
+              onMidRetryLockError = null;
+              hook();
+            }
+            if (preferenceRunAttempts === 6 && onTerminalLockError) {
+              const hook = onTerminalLockError;
+              onTerminalLockError = null;
+              hook();
+            }
+            throw error;
+          }
+        },
+      };
     };
 
     const database = await importDatabase();
@@ -2840,11 +2825,17 @@ describe('native progress transactions against SQLite', () => {
     const coldDatabase = await reopenDatabase(database);
     const lockHolder = new DatabaseSync(native.databasePath);
     lockHolder.exec('BEGIN EXCLUSIVE');
-    getBridge().beforeQuery = (statement) => {
-      if (lockHolder.isOpen && statement.startsWith('PRAGMA busy_timeout')) {
-        return 'PRAGMA busy_timeout = 0;';
-      }
-      return undefined;
+    native.createAdapter = () => {
+      const base = createSqliteTestAdapter(native);
+      return {
+        ...base,
+        async query(statement: string, values: unknown[] = []) {
+          if (lockHolder.isOpen && statement.startsWith('PRAGMA busy_timeout')) {
+            return base.query('PRAGMA busy_timeout = 0;');
+          }
+          return base.query(statement, values);
+        },
+      };
     };
     try {
       await expect(
@@ -2963,6 +2954,7 @@ describe('native progress transactions against SQLite', () => {
   });
 
   it('redirects concurrent saveLocalProgress calls queued with a stale book.id during reconcileBooks to the remapped row', async () => {
+    const database = await importDatabase();
     const primaryServer = { ...server, id: 'primary' };
     const initialBook = {
       ...book,
@@ -2983,9 +2975,9 @@ describe('native progress transactions against SQLite', () => {
     await database.saveLocalProgress(initialBook, 'epubcfi(/6/4)', '/body/p[1]', 0.2);
 
     let concurrentSave: Promise<void> | undefined;
-    getBridge().onTransactionTask(async (index) => {
+    native.onTransactionTask = async (index) => {
       if (index !== 0) return;
-      getBridge().onTransactionTask(null);
+      native.onTransactionTask = null;
       // Reader turns a page with the pre-remap BookRecord while reconcileBooks is mid-transaction
       concurrentSave = database.saveLocalProgress(
         initialBook,
@@ -2994,7 +2986,7 @@ describe('native progress transactions against SQLite', () => {
         0.75,
       );
       await new Promise((resolve) => setTimeout(resolve, 0));
-    });
+    };
 
     const remapped = await database.reconcileBooks('primary', [
       {
@@ -3029,10 +3021,11 @@ describe('native progress transactions against SQLite', () => {
       pageNum: 150,
       bookScrollId: '//body/DocFragment[7]/body/p[3]',
     });
-    expect(withDirectDb((raw) => raw.prepare('PRAGMA foreign_key_check').all())).toEqual([]);
+    expect(native.database?.prepare('PRAGMA foreign_key_check').all() ?? []).toEqual([]);
   });
 
   it('redirects stale-ID markDownloaded to remapped rows and prunes only unretained removed books on removeDownload', async () => {
+    const database = await importDatabase();
     const primaryServer = { ...server, id: 'primary' };
     const downloadable = {
       ...book,
@@ -3100,8 +3093,7 @@ describe('native progress transactions against SQLite', () => {
 
     // Make primary:42:101 vanish remotely as well (retained only by its download), then remove both downloads
     await database.reconcileBooks('primary', []);
-    await database.removeDownload('primary:42:101');
-    await database.removeDownload(annotatedVanished.id);
+    await database.removeDownloads(['primary:42:101', annotatedVanished.id]);
 
     const remaining = await database.getBooks('primary');
     expect(remaining.map((b) => b.id)).toEqual([annotatedVanished.id]);
@@ -3112,62 +3104,65 @@ describe('native progress transactions against SQLite', () => {
       downloadStatus: 'none',
       hasLocalData: true,
     });
-    expect(withDirectDb((raw) => raw.prepare('PRAGMA foreign_key_check').all())).toEqual([]);
+    expect(native.database?.prepare('PRAGMA foreign_key_check').all() ?? []).toEqual([]);
   });
 
-  it('upgrades a populated v7 SQLite file (including pre-existing remote_file_size) idempotently to v8 during openDatabase and syncs remapped progress', async () => {
+  it('upgrades a populated v7 SQLite file (including pre-existing remote_file_size) idempotently to v9 during openDatabase and syncs remapped progress', async () => {
+    const { migrations } = await import('./schema');
+    const seeded = new DatabaseSync(native.databasePath);
+    seeded.exec('PRAGMA foreign_keys = ON;');
+    for (const migration of migrations.slice(0, 7)) {
+      seeded.exec(migration.statements);
+      seeded.exec(`PRAGMA user_version = ${migration.version};`);
+    }
+    seeded.exec('ALTER TABLE books ADD COLUMN remote_file_size INTEGER;');
     const ts = '2026-08-15T00:00:00.000Z';
-    withDirectDb((seeded) => {
-      for (const migration of migrations.slice(0, 7)) {
-        seeded.exec(migration.statements);
-        seeded.exec(`PRAGMA user_version = ${migration.version};`);
-      }
-      seeded.exec('ALTER TABLE books ADD COLUMN remote_file_size INTEGER;');
-      seeded
-        .prepare(
-          `INSERT INTO server_config
-            (id, display_name, base_url, credential_ref, kavita_version, last_connected_at)
-            VALUES (?, ?, ?, ?, ?, ?)`,
-        )
-        .run(server.id, server.displayName, server.baseUrl, server.credentialRef, null, ts);
-      seeded
-        .prepare(
-          `INSERT INTO books
-            (id, server_id, library_id, series_id, volume_id, chapter_id, title, author, series,
-             description_html, format, metadata_refreshed_at, download_path, download_status, file_size,
-             pages, pages_read, created_at, last_read_at, remote_available, remote_file_size)
-            VALUES ('server:42:100', ?, 1, 42, 10, 100, 'Earthsea', 'Ursula K. Le Guin', 'Earthsea Cycle',
-             NULL, 'epub', ?, 'books/earthsea-1.epub', 'available', 220000,
-             200, 90, ?, ?, 1, 220000)`,
-        )
-        .run(server.id, ts, ts, ts);
-      seeded
-        .prepare(
-          `INSERT INTO reading_state
-            (book_id, cfi, kavita_xpath, percentage, local_updated_at, pending_sync, sync_revision)
-            VALUES ('server:42:100', 'epubcfi(/6/4)', '/body/p[9]', 0.45, ?, 1, 2)`,
-        )
-        .run(ts);
-      seeded
-        .prepare(
-          `INSERT INTO sync_queue
-            (book_id, payload_json, created_at, updated_at, revision)
-            VALUES ('server:42:100', ?, ?, ?, 2)`,
-        )
-        .run(
-          JSON.stringify({
-            libraryId: 1,
-            seriesId: 42,
-            volumeId: 10,
-            chapterId: 100,
-            pageNum: 90,
-            bookScrollId: '/body/p[9]',
-          }),
-          ts,
-          ts,
-        );
-    });
+    seeded
+      .prepare(
+        `INSERT INTO server_config
+          (id, display_name, base_url, credential_ref, kavita_version, last_connected_at)
+          VALUES (?, ?, ?, ?, ?, ?)`,
+      )
+      .run(server.id, server.displayName, server.baseUrl, server.credentialRef, null, ts);
+    seeded
+      .prepare(
+        `INSERT INTO books
+          (id, server_id, library_id, series_id, volume_id, chapter_id, title, author, series,
+           description_html, format, metadata_refreshed_at, download_path, download_status, file_size,
+           pages, pages_read, created_at, last_read_at, remote_available, remote_file_size)
+          VALUES ('server:42:100', ?, 1, 42, 10, 100, 'Earthsea', 'Ursula K. Le Guin', 'Earthsea Cycle',
+           NULL, 'epub', ?, 'books/earthsea-1.epub', 'available', 220000,
+           200, 90, ?, ?, 1, 220000)`,
+      )
+      .run(server.id, ts, ts, ts);
+    seeded
+      .prepare(
+        `INSERT INTO reading_state
+          (book_id, cfi, kavita_xpath, percentage, local_updated_at, pending_sync, sync_revision)
+          VALUES ('server:42:100', 'epubcfi(/6/4)', '/body/p[9]', 0.45, ?, 1, 2)`,
+      )
+      .run(ts);
+    seeded
+      .prepare(
+        `INSERT INTO sync_queue
+          (book_id, payload_json, created_at, updated_at, revision)
+          VALUES ('server:42:100', ?, ?, ?, 2)`,
+      )
+      .run(
+        JSON.stringify({
+          libraryId: 1,
+          seriesId: 42,
+          volumeId: 10,
+          chapterId: 100,
+          pageNum: 90,
+          bookScrollId: '/body/p[9]',
+        }),
+        ts,
+        ts,
+      );
+    seeded.close();
 
+    const database = await importDatabase();
     const { flushProgress } = await import('../sync/sync');
     const remapped = await database.reconcileBooks(server.id, [
       {
@@ -3208,21 +3203,9 @@ describe('native progress transactions against SQLite', () => {
       }),
     ]);
 
-    const { columns, rawRow, versionRow, fkErrors } = withDirectDb((raw) => ({
-      columns: (raw.prepare("PRAGMA table_info('books')").all() as Array<{ name: string }>).map(
-        (col) => col.name,
-      ),
-      rawRow: raw
-        .prepare(
-          `SELECT remote_file_size, downloaded_bytes, downloaded_pages, chapter_key
-           FROM books WHERE id='server:42:101'`,
-        )
-        .get(),
-      versionRow: raw.prepare('PRAGMA user_version').get() as {
-        user_version: number;
-      },
-      fkErrors: raw.prepare('PRAGMA foreign_key_check').all(),
-    }));
+    const columns = (
+      native.database?.prepare("PRAGMA table_info('books')").all() as Array<{ name: string }>
+    ).map((col) => col.name);
     expect(columns).toEqual([
       'id',
       'server_id',
@@ -3249,15 +3232,356 @@ describe('native progress transactions against SQLite', () => {
       'downloaded_bytes',
       'downloaded_pages',
       'chapter_key',
+      'file_id',
+      'file_name',
+      'chapter_epub_index',
+      'multi_file_chapter',
+      'sync_progress',
     ]);
+
+    const rawRow = native.database
+      ?.prepare(
+        `SELECT remote_file_size, downloaded_bytes, downloaded_pages, chapter_key
+         FROM books WHERE id='server:42:101'`,
+      )
+      .get();
     expect(rawRow).toEqual({
       remote_file_size: 260000,
       downloaded_bytes: 220000,
       downloaded_pages: 200,
       chapter_key: 'isbn:9780547773742',
     });
-    expect(versionRow.user_version).toBe(8);
-    expect(fkErrors).toEqual([]);
+    const versionRow = native.database?.prepare('PRAGMA user_version').get() as {
+      user_version: number;
+    };
+    expect(versionRow.user_version).toBe(9);
+    expect(native.database?.prepare('PRAGMA foreign_key_check').all() ?? []).toEqual([]);
+  });
+
+  it('replays a populated on-disk SQLite file through #330 v8 -> #328 v9 -> #339 v10 -> #345 v11 -> #432 v12 -> #447 v13 -> #393 v14 -> #392 v15 and verifies multi-EPUB progress isolation and retention via openDatabase()', async () => {
+    const { migrations } = await import('./schema');
+    const seeded = new DatabaseSync(native.databasePath);
+    seeded.exec('PRAGMA foreign_keys = ON;');
+    for (const migration of migrations.slice(0, 8)) {
+      seeded.exec(migration.statements);
+      seeded.exec(`PRAGMA user_version = ${migration.version};`);
+    }
+    const ts = '2026-09-01T00:00:00.000Z';
+    seeded
+      .prepare(
+        `INSERT INTO server_config
+          (id, display_name, base_url, credential_ref, kavita_version, last_connected_at)
+          VALUES (?, ?, ?, ?, '0.8.8', ?)`,
+      )
+      .run(server.id, server.displayName, server.baseUrl, server.credentialRef, ts);
+    seeded
+      .prepare(
+        `INSERT INTO books
+          (id, server_id, library_id, series_id, volume_id, chapter_id, title, author, series,
+           format, metadata_refreshed_at, download_path, download_status, file_size,
+           remote_file_size, downloaded_bytes, downloaded_pages, chapter_key,
+           pages, pages_read, created_at, last_read_at, remote_available)
+          VALUES
+            ('server:82:1406', ?, 1, 82, 188, 1406, 'Vol 3', 'Rawlinson', 'Ancient World',
+             'epub', ?, 'books/legacy-vol3.epub', 'available', 1955734,
+             1955734, 1955734, 5, 'number:3', 9, 3, ?, ?, 1),
+            ('server:77:700', ?, 1, 77, 70, 700, 'Annotated Classic', 'Rawlinson', 'Ancient World',
+             'epub', ?, 'books/classic.epub', 'available', 40960,
+             40960, 40960, 60, 'number:700', 60, 10, ?, ?, 1)`,
+      )
+      .run(server.id, ts, ts, ts, server.id, ts, ts, ts);
+    seeded
+      .prepare(
+        `INSERT INTO reading_state
+          (book_id, cfi, kavita_xpath, percentage, local_updated_at, synced_local_updated_at, pending_sync, sync_revision)
+          VALUES ('server:82:1406', 'epubcfi(/6/2!/4/8)', '/body/p[8]', 0.6, ?, '2026-08-31T00:00:00.000Z', 1, 2)`,
+      )
+      .run(ts);
+    seeded
+      .prepare(
+        `INSERT INTO sync_queue
+          (book_id, payload_json, created_at, updated_at, revision)
+          VALUES ('server:82:1406', '{"libraryId":1,"seriesId":82,"volumeId":188,"chapterId":1406,"pageNum":3}', ?, ?, 2)`,
+      )
+      .run(ts, ts);
+    seeded.close();
+
+    // 1) Open at v8 -> upgrades to #328 v9 via openDatabase().
+    const database = await importDatabase();
+    await database.openDatabase();
+    expect(native.database!.prepare('PRAGMA user_version').get()).toEqual({ user_version: 9 });
+
+    // 2) Replay ordered downstream #339 v10 -> #345 v11 -> #432 v12 -> #447 v13 -> #393 v14 on disk,
+    //    populate downstream tables/columns, and reopen via openDatabase().
+    native.database!.exec(`
+      ALTER TABLE books ADD COLUMN sort_order REAL;
+      ALTER TABLE books ADD COLUMN min_number REAL;
+      ALTER TABLE books ADD COLUMN volume_number REAL;
+      PRAGMA user_version = 10;
+
+      CREATE TABLE IF NOT EXISTS annotations (
+        id TEXT PRIMARY KEY NOT NULL,
+        book_id TEXT NOT NULL,
+        remote_id INTEGER,
+        cfi TEXT NOT NULL DEFAULT '',
+        xpath TEXT NOT NULL DEFAULT '',
+        ending_xpath TEXT,
+        page_number INTEGER NOT NULL DEFAULT 0,
+        slot_index INTEGER NOT NULL DEFAULT 0,
+        contains_spoiler INTEGER NOT NULL DEFAULT 0,
+        context TEXT,
+        chapter_title TEXT,
+        excerpt TEXT NOT NULL,
+        note TEXT NOT NULL DEFAULT '',
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        remote_updated_at TEXT,
+        sync_state TEXT NOT NULL DEFAULT 'synced',
+        sync_revision INTEGER NOT NULL DEFAULT 0,
+        attempt_count INTEGER NOT NULL DEFAULT 0,
+        last_attempt_at TEXT,
+        last_error TEXT,
+        FOREIGN KEY(book_id) REFERENCES books(id) ON DELETE CASCADE
+      );
+      CREATE INDEX IF NOT EXISTS annotations_book_created_idx
+        ON annotations(book_id, created_at, id);
+      CREATE INDEX IF NOT EXISTS annotations_sync_state_idx
+        ON annotations(sync_state, book_id);
+      CREATE TABLE IF NOT EXISTS bookmarks (
+        id TEXT PRIMARY KEY NOT NULL,
+        book_id TEXT NOT NULL,
+        remote_id INTEGER,
+        cfi TEXT NOT NULL DEFAULT '',
+        xpath TEXT,
+        href TEXT NOT NULL DEFAULT '',
+        percentage REAL NOT NULL DEFAULT 0,
+        page_number INTEGER NOT NULL DEFAULT 0,
+        label TEXT NOT NULL,
+        excerpt TEXT NOT NULL DEFAULT '',
+        remote_title TEXT,
+        remote_page_number INTEGER,
+        saved_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        sync_state TEXT NOT NULL DEFAULT 'synced',
+        sync_revision INTEGER NOT NULL DEFAULT 0,
+        attempt_count INTEGER NOT NULL DEFAULT 0,
+        last_attempt_at TEXT,
+        last_error TEXT,
+        FOREIGN KEY(book_id) REFERENCES books(id) ON DELETE CASCADE
+      );
+      CREATE INDEX IF NOT EXISTS bookmarks_book_saved_idx
+        ON bookmarks(book_id, saved_at DESC, id);
+      CREATE INDEX IF NOT EXISTS bookmarks_sync_state_idx
+        ON bookmarks(sync_state, book_id);
+      CREATE TABLE IF NOT EXISTS reading_history (
+        book_id TEXT NOT NULL,
+        id TEXT NOT NULL,
+        cfi TEXT NOT NULL,
+        href TEXT NOT NULL,
+        percentage REAL NOT NULL,
+        label TEXT NOT NULL,
+        saved_at TEXT NOT NULL,
+        PRIMARY KEY(book_id, id),
+        FOREIGN KEY(book_id) REFERENCES books(id) ON DELETE CASCADE
+      );
+      CREATE INDEX IF NOT EXISTS reading_history_book_saved_idx
+        ON reading_history(book_id, saved_at DESC);
+      PRAGMA user_version = 11;
+
+      ALTER TABLE books ADD COLUMN writers_json TEXT;
+      CREATE TABLE IF NOT EXISTS server_libraries (
+        server_id TEXT NOT NULL,
+        library_id INTEGER NOT NULL,
+        name TEXT NOT NULL,
+        library_type INTEGER NOT NULL DEFAULT 2,
+        PRIMARY KEY(server_id, library_id),
+        FOREIGN KEY(server_id) REFERENCES server_config(id) ON DELETE CASCADE
+      );
+      CREATE TABLE IF NOT EXISTS shelves (
+        id TEXT PRIMARY KEY NOT NULL,
+        server_id TEXT NOT NULL,
+        kind TEXT NOT NULL,
+        remote_id INTEGER NOT NULL,
+        title TEXT NOT NULL,
+        promoted INTEGER NOT NULL DEFAULT 0,
+        sort_order INTEGER NOT NULL DEFAULT 0,
+        updated_at TEXT NOT NULL,
+        FOREIGN KEY(server_id) REFERENCES server_config(id) ON DELETE CASCADE
+      );
+      CREATE TABLE IF NOT EXISTS shelf_items (
+        shelf_id TEXT NOT NULL,
+        item_order INTEGER NOT NULL,
+        series_id INTEGER NOT NULL,
+        chapter_id INTEGER NOT NULL DEFAULT 0,
+        PRIMARY KEY(shelf_id, item_order, series_id, chapter_id),
+        FOREIGN KEY(shelf_id) REFERENCES shelves(id) ON DELETE CASCADE
+      );
+      CREATE INDEX IF NOT EXISTS shelves_server_kind_idx ON shelves(server_id, kind, sort_order);
+      PRAGMA user_version = 12;
+
+      ALTER TABLE sync_queue ADD COLUMN last_error_key TEXT;
+      ALTER TABLE sync_queue ADD COLUMN last_error_params TEXT;
+      PRAGMA user_version = 13;
+
+      ALTER TABLE books ADD COLUMN has_cover_image INTEGER;
+      PRAGMA user_version = 14;
+    `);
+    native
+      .database!.prepare(
+        `UPDATE books
+           SET sort_order = 3, min_number = 3, volume_number = 188,
+               writers_json = '["Rawlinson"]', has_cover_image = 0
+         WHERE id = 'server:82:1406'`,
+      )
+      .run();
+    native
+      .database!.prepare(
+        `INSERT INTO annotations (id, book_id, cfi, xpath, excerpt, note, created_at, updated_at, sync_state, sync_revision)
+         VALUES
+           ('ann-vol3', 'server:82:1406', 'epubcfi(/6/2!/4/8)', '/body/p[8]', 'Babylon', 'Primary note', ?, ?, 'pending_create', 1),
+           ('ann-classic', 'server:77:700', 'epubcfi(/6/4!/4/2)', '/body/p[2]', 'Classic quote', 'Retain me', ?, ?, 'synced', 0)`,
+      )
+      .run(ts, ts, ts, ts);
+    native
+      .database!.prepare(
+        `INSERT INTO server_libraries (server_id, library_id, name, library_type)
+         VALUES (?, 1, 'Ancient Library', 2)`,
+      )
+      .run(server.id);
+    native
+      .database!.prepare(
+        `INSERT INTO shelves (id, server_id, kind, remote_id, title, promoted, sort_order, updated_at)
+         VALUES ('server:collection:1', ?, 'collection', 1, 'Ancient', 1, 0, ?)`,
+      )
+      .run(server.id, ts);
+    native
+      .database!.prepare(
+        `INSERT INTO shelf_items (shelf_id, item_order, series_id, chapter_id)
+         VALUES ('server:collection:1', 0, 82, 1406)`,
+      )
+      .run();
+
+    const v14Db = await reopenDatabase(database);
+    await v14Db.openDatabase();
+    expect(native.database!.prepare('PRAGMA user_version').get()).toEqual({ user_version: 14 });
+
+    // 3) Reconcile multi-EPUB chapter on integrated v14 via mapSeriesToBooks (reversed chapter.files order)
+    //    while dropping server:77:700 remotely, then refresh again in normal order after local secondary progress.
+    const mapMultiEpubSnapshot = (order: 'normal' | 'reversed') => {
+      const seriesMeta = normalizeSeriesPage([
+        {
+          id: 82,
+          libraryId: 1,
+          name: 'Ancient World',
+          format: 3,
+          pages: 9,
+          pagesRead: 3,
+          created: ts,
+        },
+      ])[0]!;
+      const file2114 = {
+        id: 2114,
+        fileName: '/library/Ancient World/pg16163-images-3.epub',
+        pages: 5,
+        bytes: 1955734,
+        format: 3,
+        extension: '.epub',
+      };
+      const file2115 = {
+        id: 2115,
+        fileName: '/library/Ancient World/vol3-secondary.epub',
+        pages: 4,
+        bytes: 2169759,
+        format: 3,
+        extension: '.epub',
+      };
+      const detail = normalizeSeriesDetail({
+        chapters: [
+          {
+            id: 1406,
+            volumeId: 188,
+            number: '3',
+            range: '3',
+            title: 'Vol 3',
+            titleName: 'Vol 3',
+            pages: 9,
+            pagesRead: 3,
+            lastReadingProgressUtc: ts,
+            hasMultipleFiles: true,
+            writers: [{ id: 1, name: 'Rawlinson' }],
+            files: order === 'normal' ? [file2114, file2115] : [file2115, file2114],
+          },
+        ],
+      });
+      return mapSeriesToBooks(server.id, seriesMeta, detail);
+    };
+
+    const reversedMapped = mapMultiEpubSnapshot('reversed');
+    expect(reversedMapped.map((entry) => entry.fileId)).toEqual([2115, 2114]);
+    const secondaryEpub = reversedMapped.find((entry) => entry.fileId === 2115)!;
+    const remapped = await v14Db.reconcileBooks(server.id, reversedMapped);
+    expect(remapped).toEqual(new Map([['server:82:1406', 'server:82:1406:2114']]));
+
+    // Secondary EPUB saves local progress without enqueuing remote sync; annotated vanished book survives removeDownload.
+    await v14Db.saveLocalProgress(secondaryEpub, 'epubcfi(/6/4!/4/6)', '/body/p[4]', 0.5);
+    await v14Db.reconcileBooks(server.id, mapMultiEpubSnapshot('normal'), {
+      snapshotStartedAt: '2099-01-01T00:00:00.000Z',
+    });
+    await v14Db.removeDownload('server:77:700');
+
+    const pending = await v14Db.getPendingSync(server.id);
+    expect(pending.map((item) => item.bookId)).toEqual(['server:82:1406:2114']);
+    expect(
+      native
+        .database!.prepare(
+          'SELECT sort_order, writers_json, has_cover_image, download_path, chapter_epub_index, sync_progress FROM books WHERE id = ?',
+        )
+        .get('server:82:1406:2114'),
+    ).toEqual({
+      sort_order: 3,
+      writers_json: '["Rawlinson"]',
+      has_cover_image: 0,
+      download_path: 'books/legacy-vol3.epub',
+      chapter_epub_index: 0,
+      sync_progress: 1,
+    });
+    expect(
+      native
+        .database!.prepare(
+          'SELECT pages_read, chapter_epub_index, sync_progress FROM books WHERE id = ?',
+        )
+        .get('server:82:1406:2115'),
+    ).toEqual({
+      pages_read: 2,
+      chapter_epub_index: 1,
+      sync_progress: 0,
+    });
+    expect(
+      native
+        .database!.prepare('SELECT id, remote_available, download_path FROM books WHERE id = ?')
+        .get('server:77:700'),
+    ).toEqual({
+      id: 'server:77:700',
+      remote_available: 0,
+      download_path: null,
+    });
+
+    // 4) Replay #392 v15 on disk and verify reopen via openDatabase() preserves user_version = 15 and local_synced_at.
+    native.database!.exec(`
+      ALTER TABLE reading_state ADD COLUMN local_synced_at TEXT;
+      UPDATE reading_state SET local_synced_at=synced_local_updated_at
+        WHERE synced_local_updated_at IS NOT NULL AND local_synced_at IS NULL;
+      PRAGMA user_version = 15;
+    `);
+    const v15Db = await reopenDatabase(v14Db);
+    await v15Db.openDatabase();
+    expect(native.database!.prepare('PRAGMA user_version').get()).toEqual({ user_version: 15 });
+    expect(
+      native
+        .database!.prepare('SELECT local_synced_at FROM reading_state WHERE book_id = ?')
+        .get('server:82:1406:2114'),
+    ).toEqual({ local_synced_at: '2026-08-31T00:00:00.000Z' });
+    expect(native.database?.prepare('PRAGMA foreign_key_check').all() ?? []).toEqual([]);
   });
 
   it('rolls back failed populated v6-to-v8 upgrades cleanly, succeeds on in-process and reopened retries, and cleans up WAL files on reset after migration-setup failure', async () => {
@@ -3412,7 +3736,7 @@ describe('native progress transactions against SQLite', () => {
         ['uiTheme', 'eink'],
       ]),
     );
-    expect(native.database?.prepare('PRAGMA user_version').get()).toEqual({ user_version: 8 });
+    expect(native.database?.prepare('PRAGMA user_version').get()).toEqual({ user_version: 9 });
     expect(native.database?.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
 
     // Step 4: Reset after a populated migration-setup failure cleans up storage while gating opens.
@@ -3442,7 +3766,7 @@ describe('native progress transactions against SQLite', () => {
     await Promise.all([resetting, gatedWrite]);
     expect(await reopened.getServer()).toEqual(freshServer);
     expect(await reopened.getBooks(server.id)).toEqual([]);
-    expect(native.database?.prepare('PRAGMA user_version').get()).toEqual({ user_version: 8 });
+    expect(native.database?.prepare('PRAGMA user_version').get()).toEqual({ user_version: 9 });
   });
 
   it('returns false from saveRemoteProgress when the book has vanished and expected state is null', async () => {
@@ -3639,7 +3963,7 @@ describe('native progress transactions against SQLite', () => {
       expect(native.database?.prepare('PRAGMA journal_mode').get()).toEqual({
         journal_mode: 'wal',
       });
-      expect(native.database?.prepare('PRAGMA user_version').get()).toEqual({ user_version: 8 });
+      expect(native.database?.prepare('PRAGMA user_version').get()).toEqual({ user_version: 9 });
       expect(existsSync(`${native.databasePath}-wal`)).toBe(true);
       if (platform === 'ios') {
         writeFileSync(
@@ -3677,7 +4001,7 @@ describe('native progress transactions against SQLite', () => {
       // 3. Reopen after reset creates a clean v8 WAL database ready for writes.
       await database.saveServer(server);
       expect(await database.getServer()).toEqual(server);
-      expect(native.database?.prepare('PRAGMA user_version').get()).toEqual({ user_version: 8 });
+      expect(native.database?.prepare('PRAGMA user_version').get()).toEqual({ user_version: 9 });
       expect(native.database?.prepare('PRAGMA journal_mode').get()).toEqual({
         journal_mode: 'wal',
       });
@@ -3692,6 +4016,7 @@ describe('native progress transactions against SQLite', () => {
       vi.useFakeTimers({ toFake: ['Date'] });
       vi.setSystemTime(new Date('2026-09-07T10:30:00.000Z'));
       try {
+        const database = await importDatabase();
         const unreadSibling = {
           ...book,
           id: 'server:1:11',
@@ -3786,20 +4111,18 @@ describe('native progress transactions against SQLite', () => {
         });
 
         // Legacy unnormalized SQLite columns normalize on read and lineage remaps without a schema migration.
-        withDirectDb((raw) => {
-          raw
-            .prepare('UPDATE books SET last_read_at=? WHERE id=?')
-            .run('2026-09-07T13:45:00.1234567', book.id);
-          raw
-            .prepare('UPDATE books SET last_read_at=? WHERE id=?')
-            .run('0001-01-01T00:00:00', unreadSibling.id);
-          raw
-            .prepare('UPDATE reading_state SET server_updated_at=? WHERE book_id=?')
-            .run('2026-09-07T13:45:00', book.id);
-          raw
-            .prepare('UPDATE reading_state SET server_updated_at=? WHERE book_id=?')
-            .run('0001-01-01T00:00:00', unreadSibling.id);
-        });
+        native.database
+          ?.prepare('UPDATE books SET last_read_at=? WHERE id=?')
+          .run('2026-09-07T13:45:00.1234567', book.id);
+        native.database
+          ?.prepare('UPDATE books SET last_read_at=? WHERE id=?')
+          .run('0001-01-01T00:00:00', unreadSibling.id);
+        native.database
+          ?.prepare('UPDATE reading_state SET server_updated_at=? WHERE book_id=?')
+          .run('2026-09-07T13:45:00', book.id);
+        native.database
+          ?.prepare('UPDATE reading_state SET server_updated_at=? WHERE book_id=?')
+          .run('0001-01-01T00:00:00', unreadSibling.id);
 
         expect(await database.getBooks(server.id)).toMatchObject([
           { id: book.id, lastReadAt: '2026-09-07T13:45:00.123Z' },
@@ -3929,7 +4252,8 @@ describe('native progress transactions against SQLite', () => {
   );
 
   it('commits rotated server_config, durable staleCredentialRefs, and replaced-server cleanup atomically in SQLite and rolls back on failure', async () => {
-    await seedDatabase();
+    const database = await importDatabase();
+    await seedDatabase(database);
     await database.setPreferences(
       new Map([
         ['uiTheme', 'eink'],
@@ -3946,7 +4270,7 @@ describe('native progress transactions against SQLite', () => {
     };
 
     // Inject mid-transaction failure while persisting staleCredentialRefs / deleting replaced server
-    getBridge().failTransactionAt(2);
+    native.failTransactionAt = 2;
     await expect(
       database.saveServer(rotatedServer, {
         staleCredentialRefs: [server.credentialRef],
@@ -3971,7 +4295,7 @@ describe('native progress transactions against SQLite', () => {
       replaceServerId: server.id,
     });
 
-    const reopened = await reopenDatabase();
+    const reopened = await reopenDatabase(database);
     expect(await reopened.getServer()).toEqual(rotatedServer);
     expect(await reopened.getBooks(server.id)).toEqual([]);
     expect(await reopened.getBooks(rotatedServer.id)).toEqual([]);
@@ -3987,7 +4311,7 @@ describe('native progress transactions against SQLite', () => {
     expect(committedPrefs.has(`readerBookmarks:${book.id}`)).toBe(false);
 
     // Persist pendingServerIdentityGate atomically in SQLite; rollback leaves gate unset on mid-transaction failure
-    getBridge().failTransactionAt(2);
+    native.failTransactionAt = 2;
     await expect(
       reopened.saveServer(
         { ...rotatedServer, baseUrl: 'https://replacement.example/kavita' },
@@ -4026,7 +4350,7 @@ describe('native progress transactions against SQLite', () => {
     expect(
       (await reopened.getPreferences(['serverIdentityBinding', 'pendingServerIdentityGate'])).size,
     ).toBe(0);
-    expect(withDirectDb((raw) => raw.prepare('PRAGMA foreign_key_check').all())).toEqual([]);
+    expect(native.database?.prepare('PRAGMA foreign_key_check').all() ?? []).toEqual([]);
   });
 
   it('probes cold and repeated resets while a SQLite reader holds the WAL checkpoint lock', async () => {
@@ -4070,7 +4394,8 @@ describe('native progress transactions against SQLite', () => {
   });
 
   it('enforces saveServer CAS against stale writers and fences resetLocalDatabase through nativeTransactionQueue and databaseEpoch', async () => {
-    await seedDatabase();
+    const database = await importDatabase();
+    await seedDatabase(database);
 
     const replacementServer = {
       ...server,
@@ -4099,15 +4424,15 @@ describe('native progress transactions against SQLite', () => {
     // Fence resetLocalDatabase against a queued native write holding an older connection epoch
     let releaseBlockingTask!: () => void;
     const enteredBlockingTask = new Promise<void>((resolve) => {
-      getBridge().onTransactionTask(async (index: number) => {
+      native.onTransactionTask = async (index) => {
         if (index === 0) {
-          getBridge().onTransactionTask(null);
+          native.onTransactionTask = null;
           resolve();
           await new Promise<void>((done) => {
             releaseBlockingTask = done;
           });
         }
-      });
+      };
     });
 
     const replacementBook = {

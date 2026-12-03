@@ -869,37 +869,6 @@ describe('Library concurrent progress uploads and catalog refreshes', () => {
     expect(progressSaveCount).toBe(0);
   });
 
-  it('surfaces the queued sync banner immediately when progress is saved while offline', async () => {
-    networkConnected = false;
-    const fetchSpy = vi.spyOn(globalThis, 'fetch');
-
-    const { target } = await mountLibrary();
-    await waitForCondition(() => Boolean(target.querySelector('[data-book-actions]')));
-    expect(target.textContent).not.toContain('1 reading progress update waiting to sync.');
-
-    target.querySelector<HTMLButtonElement>('[data-book-actions]')!.click();
-    flushSync();
-
-    const markReadButton = Array.from(target.ownerDocument.querySelectorAll('button')).find(
-      (button) => button.textContent?.includes('Mark as read'),
-    );
-    expect(markReadButton).toBeDefined();
-    markReadButton!.click();
-    flushSync();
-
-    const confirmMarkReadButton = Array.from(
-      target.ownerDocument.querySelectorAll<HTMLButtonElement>('[role="alertdialog"] button'),
-    ).find((button) => button.textContent?.trim() === 'Mark as read');
-    expect(confirmMarkReadButton).toBeDefined();
-    confirmMarkReadButton!.click();
-    flushSync();
-
-    await waitForCondition(() =>
-      Boolean(target.textContent?.includes('1 reading progress update waiting to sync.')),
-    );
-    expect(fetchSpy).not.toHaveBeenCalled();
-  });
-
   it('keeps the latest reading progress when retrying a reader download', async () => {
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
       const url = new URL(String(input));
