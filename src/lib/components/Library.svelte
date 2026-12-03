@@ -401,6 +401,8 @@
     expectedReaderGeneration: number;
   };
   const pendingRelocations: Record<string, QueuedRelocation> = {};
+  let lastPersistedSpine: { readerGeneration: number; bookId: string; spineIndex: number } | null =
+    null;
   const failedRelocationErrors: Record<string, unknown> = {};
   let localProgressWriteErrorMessage = $state('');
   type RemoveAllDownloadsSnapshot = {
@@ -6243,28 +6245,44 @@
       };
     }
     if (destroyed) return;
+    const chapterChanged =
+      lastPersistedSpine?.readerGeneration === expectedReaderGeneration &&
+      lastPersistedSpine.bookId === activeBook.id &&
+      lastPersistedSpine.spineIndex !== location.spineIndex;
+    lastPersistedSpine = {
+      readerGeneration: expectedReaderGeneration,
+      bookId: activeBook.id,
+      spineIndex: location.spineIndex,
+    };
     clearProgressSyncTimer();
-    if (!offline && !serverTransferBlocked) {
-      syncTimer = window.setTimeout(() => {
-        syncTimer = null;
-        void waitForPendingLocalProgress()
-          .then(() => {
-            if (
-              destroyed ||
-              serverTransferBlocked ||
-              offline ||
-              isNativeTransportUnsettled() ||
-              !isCurrentConnection(expectedGeneration, expectedServerId, expectedCredentialRef)
-            ) {
-              return;
-            }
-            void syncProgress(false);
-          })
-          .catch(() => {
-            if (!destroyed) message = t('library.msg.storageError');
-          });
-      }, 2_500);
+    if (offline || serverTransferBlocked) return;
+
+    const flushRelocatedProgress = () => {
+      void waitForPendingLocalProgress()
+        .then(() => {
+          if (
+            destroyed ||
+            serverTransferBlocked ||
+            offline ||
+            isNativeTransportUnsettled() ||
+            !isCurrentConnection(expectedGeneration, expectedServerId, expectedCredentialRef)
+          ) {
+            return;
+          }
+          void syncProgress(false);
+        })
+        .catch(() => {
+          if (!destroyed) message = t('library.msg.storageError');
+        });
+    };
+    if (chapterChanged) {
+      flushRelocatedProgress();
+      return;
     }
+    syncTimer = window.setTimeout(() => {
+      syncTimer = null;
+      flushRelocatedProgress();
+    }, 2_500);
   }
 
   async function drainRelocated(): Promise<void> {
