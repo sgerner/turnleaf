@@ -199,6 +199,7 @@
     activeElement,
     focusFirstElement,
     focusModal,
+    focusViewEntry,
     restoreFocus,
     restoreModalFocus,
   } from '../a11y/modal-focus';
@@ -1005,9 +1006,11 @@
     syncVirtualWindow();
   }
 
-  function clearSearch(): void {
+  function clearSearch(event: MouseEvent): void {
+    if (document.activeElement === event.currentTarget) {
+      libraryMain?.querySelector<HTMLElement>('#library-search')?.focus({ preventScroll: true });
+    }
     query = '';
-    activeElement()?.blur();
     syncVirtualWindow();
   }
 
@@ -1017,20 +1020,29 @@
     syncVirtualWindow();
   }
 
-  function clearFilters(): void {
+  function clearFilters(event: MouseEvent): void {
+    const hadFocus = document.activeElement === event.currentTarget;
     query = '';
     downloadedOnly = false;
     hideCompleted = false;
     authorFilter = '';
     seriesFilter = '';
     sortOrder = 'title';
-    activeElement()?.blur();
     void setPreference('libraryDownloadedOnly', 'false');
     void setPreference('libraryHideCompleted', 'false');
     void setPreference('librarySort', sortOrder);
     void setPreference('libraryAuthor', authorFilter);
     void setPreference('librarySeries', seriesFilter);
     syncVirtualWindow();
+    if (hadFocus) {
+      void tick().then(() => {
+        if (!activeElement() || activeElement() === document.body) {
+          libraryMain
+            ?.querySelector<HTMLElement>('#library-results')
+            ?.focus({ preventScroll: true });
+        }
+      });
+    }
   }
 
   function insecureServer(): boolean {
@@ -6116,7 +6128,10 @@
   function ensureLibraryFocusAfterMenuClose(): void {
     if (reading || actionMenuBook || conflict || settingsVisible || libraryConfirm || !libraryMain)
       return;
-    if (!libraryMain.contains(document.activeElement)) {
+    if (
+      !libraryMain.contains(document.activeElement) ||
+      document.activeElement?.matches('[data-view-focus]')
+    ) {
       libraryMain.querySelector<HTMLElement>('#library-results')?.focus();
     }
   }
@@ -7310,7 +7325,16 @@
 
 {#if reading && !localAccessBlocked && reading.book.serverId === activeServer.id}
   {#await preloadReader()}
-    <p class="m-8" role="status" data-reader-opening>{t('library.openingReader')}</p>
+    <p
+      class="m-8"
+      role="status"
+      data-reader-opening
+      tabindex="-1"
+      data-view-focus
+      use:focusViewEntry
+    >
+      {t('library.openingReader')}
+    </p>
   {:then { default: Reader }}
     {@const readerBook = reading.book}
     {@const readerGeneration = connectionGeneration}
@@ -7363,7 +7387,9 @@
     {/key}
   {:catch}
     <div class="m-8 grid justify-items-start gap-3">
-      <p role="alert">{t('library.readerLoadError')}</p>
+      <p role="alert" tabindex="-1" data-view-focus use:focusViewEntry>
+        {t('library.readerLoadError')}
+      </p>
       <button class="btn preset-tonal-surface" type="button" onclick={() => void closeReader()}>
         {t('library.backToLibrary')}
       </button>
@@ -7539,7 +7565,14 @@
         <div class="flex min-w-0 items-center gap-3">
           <TurnleafLogo size={36} wordmark={false} />
           <div class="min-w-0 leading-tight">
-            <h1 class="truncate font-serif text-3xl text-primary-950-50">Turnleaf</h1>
+            <h1
+              class="truncate font-serif text-3xl text-primary-950-50"
+              tabindex="-1"
+              data-view-focus
+              use:focusViewEntry
+            >
+              Turnleaf
+            </h1>
           </div>
         </div>
         <div class="card preset-tonal-surface flex shrink-0 gap-1 p-1">
