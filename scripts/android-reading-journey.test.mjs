@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { JSDOM } from 'jsdom';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createCdpClient } from './android-cdp.mjs';
@@ -7,6 +8,7 @@ import {
   chapterIsolated,
   chapterPosition,
   createJourneyEpub,
+  expectedLaunchMode,
   installCspMonitor,
   isLaterChapterPosition,
   isSameChapterPosition,
@@ -15,6 +17,7 @@ import {
   styledChapter,
   turnUntilChapter,
   turnUntilMidChapter,
+  verifyLaunchMode,
   waitForStableChapterPosition,
   waitForStablePassageUpload,
 } from './android-reading-journey.mjs';
@@ -566,5 +569,58 @@ describe('Android reading journey styledChapter and chapterIsolated probes', () 
     await expect(window.eval(styledChapter(1))).rejects.toThrow(
       'CSP violations: style-src-elem:blob',
     );
+  });
+
+  it('verifies fresh cold-boot launch mode against prefers-color-scheme', async () => {
+    const indexHtml = readFileSync(new URL('../index.html', import.meta.url), 'utf8');
+    const bootThemeScript = readFileSync(
+      new URL('../public/boot-theme.js', import.meta.url),
+      'utf8',
+    );
+
+    const runBootWindow = (lightMatches) => {
+      const { window } = new JSDOM(indexHtml, {
+        url: 'https://localhost/',
+        runScripts: 'outside-only',
+      });
+      if (lightMatches === null) {
+        delete window.matchMedia;
+      } else {
+        window.matchMedia = vi.fn((query) => ({
+          matches: query === '(prefers-color-scheme: light)' ? lightMatches : !lightMatches,
+          media: query,
+        }));
+      }
+      window.eval(bootThemeScript);
+      return {
+        window,
+        web: {
+          evaluate: async (expression) => window.eval(expression),
+        },
+      };
+    };
+
+    const lightBoot = runBootWindow(true);
+    expect(lightBoot.window.eval(expectedLaunchMode)).toBe('light');
+    await expect(verifyLaunchMode(lightBoot.web)).resolves.toBe('light');
+    lightBoot.window.document.documentElement.dataset.mode = 'dark';
+    await expect(verifyLaunchMode(lightBoot.web)).rejects.toThrow(
+      'Expected light launch mode, received dark.',
+    );
+    lightBoot.window.close();
+
+    const darkBoot = runBootWindow(false);
+    expect(darkBoot.window.eval(expectedLaunchMode)).toBe('dark');
+    await expect(verifyLaunchMode(darkBoot.web)).resolves.toBe('dark');
+    darkBoot.window.document.documentElement.dataset.mode = 'light';
+    await expect(verifyLaunchMode(darkBoot.web)).rejects.toThrow(
+      'Expected dark launch mode, received light.',
+    );
+    darkBoot.window.close();
+
+    const fallbackBoot = runBootWindow(null);
+    expect(fallbackBoot.window.eval(expectedLaunchMode)).toBe('dark');
+    await expect(verifyLaunchMode(fallbackBoot.web)).resolves.toBe('dark');
+    fallbackBoot.window.close();
   });
 });

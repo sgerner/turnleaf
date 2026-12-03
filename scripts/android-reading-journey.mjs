@@ -600,6 +600,20 @@ const click = (selector) => `(() => {
   return true;
 })()`;
 
+export const expectedLaunchMode =
+  "typeof window.matchMedia === 'function' && window.matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark'";
+
+export async function verifyLaunchMode(web) {
+  const expectedMode = await web.evaluate(expectedLaunchMode);
+  const launchMode = await web.evaluate('document.documentElement.dataset.mode');
+  if (launchMode !== expectedMode) {
+    throw new Error(
+      `Expected ${String(expectedMode)} launch mode, received ${String(launchMode)}.`,
+    );
+  }
+  return launchMode;
+}
+
 const chapter = (number) => `Array.from(document.querySelectorAll('iframe')).some(
   frame => frame.contentDocument?.querySelector('h1')?.textContent === 'Chapter ${number}'
 )`;
@@ -936,10 +950,7 @@ async function run() {
     web = await connectWebView();
     await web.evaluate(installCspMonitor);
     await waitFor('onboarding', () => web.evaluate("!!document.querySelector('input[type=url]')"));
-    const launchMode = await web.evaluate('document.documentElement.dataset.mode');
-    if (launchMode !== 'dark') {
-      throw new Error(`Expected dark launch mode, received ${String(launchMode)}.`);
-    }
+    await verifyLaunchMode(web);
     await web.evaluate(`(() => {
       const fill = (selector, value) => {
         const input = document.querySelector(selector);

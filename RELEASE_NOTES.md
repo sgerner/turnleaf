@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- test: align Android journey launch mode check with system color scheme
 - feat: adjust paragraph indent and spacing in the EPUB reader
 
 - feat: adapt EPUB reading controls to right-to-left and vertical books
