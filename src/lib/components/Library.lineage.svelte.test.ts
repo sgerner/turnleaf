@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 
 import { flushSync, mount, unmount } from 'svelte';
+import { SvelteMap } from 'svelte/reactivity';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { BookRecord, ServerConfig } from '../database/database';
 import type * as ThemesModule from '../themes/themes';
@@ -190,7 +191,7 @@ vi.mock('../database/database', async (importOriginal) => {
       return found ? { ...found } : null;
     }),
     getPreferences: vi.fn(async (keys: readonly string[]) => {
-      const map = new Map<string, string>();
+      const map = new SvelteMap<string, string>();
       for (const key of keys) {
         const val = mocks.preferences.get(key);
         if (val !== undefined) map.set(key, val);
@@ -944,7 +945,7 @@ describe('Library and Reader lineage UX', () => {
     mocks.native = true;
     mocks.networkConnected = true;
 
-    const diskFiles = new Map<string, number>([['books/primary-1-10.epub', 180_000]]);
+    const diskFiles = new SvelteMap<string, number>([['books/primary-1-10.epub', 180_000]]);
 
     const remappedOriginal: BookRecord = {
       ...baseBook,

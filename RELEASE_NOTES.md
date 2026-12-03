@@ -4,6 +4,16 @@
 
 - fix: verify work identity across overlapping chapter IDs and isolate downloaded EPUB filenames
 
+- fix: recover Kavita connectivity after returning to Turnleaf or switching networks
+
+- fix: cancel stale Kavita probes when the reader or connection closes
+
+- fix: retry failed local reading progress writes and show persistent save failures
+
+- fix: report Android update check errors and release details
+
+- fix: preserve progress checks while recovering missing EPUB downloads
+
 - feat: turn EPUB pages with swipes and jump within chapters
 
 - feat: bundle reading and accessible font presets with a publisher font option
