@@ -27,17 +27,6 @@ const CANONICAL_REDIRECT_DESCRIPTORS: ReadonlyMap<string, MessageDescriptor> = n
   REDIRECT_KEYS.map((key) => [translate('en', key), { key }]),
 );
 
-function isMessageDescriptorOption(
-  value: MessageDescriptor | ErrorOptions | undefined,
-): value is MessageDescriptor {
-  return (
-    typeof value === 'object' &&
-    value !== null &&
-    'key' in value &&
-    typeof (value as { key?: unknown }).key === 'string'
-  );
-}
-
 export class KavitaError extends Error {
   readonly descriptor?: MessageDescriptor | undefined;
 
@@ -46,26 +35,19 @@ export class KavitaError extends Error {
     readonly kind: 'network' | 'authentication' | 'server' | 'invalid-response',
     readonly status?: number | undefined,
     readonly transportDenied = false,
-    descriptorOrOptions?: MessageDescriptor | ErrorOptions | undefined,
-    options?: ErrorOptions | undefined,
+    descriptor?: MessageDescriptor | undefined,
   ) {
-    const explicitDescriptor = isMessageDescriptorOption(descriptorOrOptions)
-      ? descriptorOrOptions
-      : undefined;
-    const resolvedOptions = isMessageDescriptorOption(descriptorOrOptions)
-      ? options
-      : (options ?? descriptorOrOptions);
     const resolvedDescriptor =
       typeof messageOrDescriptor === 'object'
         ? messageOrDescriptor
         : isMessageKey(messageOrDescriptor)
           ? { key: messageOrDescriptor }
-          : (explicitDescriptor ?? CANONICAL_REDIRECT_DESCRIPTORS.get(messageOrDescriptor));
+          : (descriptor ?? CANONICAL_REDIRECT_DESCRIPTORS.get(messageOrDescriptor));
     const resolvedMessage =
       typeof messageOrDescriptor === 'string' && !isMessageKey(messageOrDescriptor)
         ? messageOrDescriptor
         : translate('en', resolvedDescriptor!.key, resolvedDescriptor!.params);
-    super(resolvedMessage, resolvedOptions);
+    super(resolvedMessage);
     this.descriptor = resolvedDescriptor;
   }
 }

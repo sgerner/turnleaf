@@ -5,7 +5,6 @@
     activeElement,
     focusFirstElement,
     focusModal,
-    modalFocusTrap,
     restoreModalFocus,
     trapModalKeydown,
   } from '../a11y/modal-focus';
@@ -141,7 +140,6 @@
     aria-labelledby={titleId}
     aria-describedby={descriptionId}
     tabindex="-1"
-    use:modalFocusTrap={handleCancel}
     onkeydown={(event) => {
       if (dialogElement) trapModalKeydown(event, dialogElement, handleCancel);
     }}

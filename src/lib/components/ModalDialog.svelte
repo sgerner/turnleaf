@@ -1,20 +1,13 @@
 <script lang="ts">
   import { onDestroy, tick, untrack, type Snippet } from 'svelte';
   import { fade, fly } from 'svelte/transition';
-  import {
-    activeElement,
-    hasLostFocus,
-    modalFocusTrap,
-    restoreFocus,
-    trapModalKeydown,
-  } from '../a11y/modal-focus';
+  import { activeElement, focusModal, restoreFocus, trapModalKeydown } from '../a11y/modal-focus';
 
   let {
     open,
     labelledBy,
     describedBy = undefined,
     role = 'dialog',
-    opener: explicitOpener = undefined,
     inert = false,
     maxWidthClass = 'max-w-md',
     panelClass = 'p-4 sm:p-6',
@@ -27,7 +20,6 @@
     labelledBy: string;
     describedBy?: string | undefined;
     role?: 'dialog' | 'alertdialog';
-    opener?: HTMLElement | null | undefined;
     inert?: boolean | undefined;
     maxWidthClass?: string;
     panelClass?: string;
@@ -42,32 +34,25 @@
   let wasOpen = false;
 
   $effect.pre(() => {
-    if (open) {
-      if (dialogElement) {
-        dialogElement.inert = false;
-      }
-      if (!wasOpen) {
-        opener = explicitOpener !== undefined ? explicitOpener : activeElement();
-      }
-    } else if (wasOpen && dialogElement) {
-      dialogElement.inert = true;
+    if (open && !wasOpen) {
+      opener = activeElement();
     }
   });
 
   $effect(() => {
     if (open && !wasOpen) {
       wasOpen = true;
+      untrack(() => {
+        focusModal(() => (open ? dialogElement : null));
+      });
     } else if (!open && wasOpen) {
       wasOpen = false;
       const previousOpener = opener;
       opener = null;
       untrack(() => {
         void tick().then(() => {
-          restoreFocus(previousOpener, undefined, { useDefaultFallback: !onAfterClose });
+          restoreFocus(previousOpener);
           onAfterClose?.();
-          if (hasLostFocus()) {
-            restoreFocus(null);
-          }
         });
       });
     }
@@ -82,7 +67,7 @@
   <div
     class="fixed inset-0 grid place-items-center overflow-y-auto p-4 {backdropClass}"
     role="presentation"
-    inert={inert || !open}
+    {inert}
     transition:fade
     onclick={(event) => event.target === event.currentTarget && onClose()}
   >
@@ -94,7 +79,6 @@
       aria-labelledby={labelledBy}
       aria-describedby={describedBy}
       tabindex="-1"
-      use:modalFocusTrap={onClose}
       onkeydown={(event) => dialogElement && trapModalKeydown(event, dialogElement, onClose)}
       transition:fly={{ y: 16, duration: 150 }}
     >

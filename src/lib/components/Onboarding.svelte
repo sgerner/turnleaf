@@ -636,6 +636,7 @@
     </div>
     <h1
       tabindex="-1"
+      data-view-focus
       use:focusViewEntry
       class="mt-6 break-words font-serif text-[clamp(1.75rem,8vw,2.25rem)] leading-[1.08] tracking-tight text-surface-950-50 sm:text-5xl lg:mt-10 lg:text-6xl"
     >

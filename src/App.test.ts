@@ -948,90 +948,6 @@ describe('App.svelte static ambient glows and reader unmount behavior', () => {
     expect(target.querySelector('.app-ambient')).not.toBeNull();
   });
 
-  it('marks releaseBanner inert while Settings DialogShell is open, restores focus inside DialogShell for Delete server confirmation, and focuses Library heading on banner dismiss', async () => {
-    runtimeState.platform = 'android';
-    networkGetStatusMock.mockResolvedValue({ connected: true, connectionType: 'wifi' });
-    fetchLatestGithubReleaseMock.mockResolvedValue({
-      version: '0.5.0',
-      title: 'Accessibility Update',
-      publishedAt: '2026-12-01T00:00:00Z',
-      releaseUrl: 'https://github.com/sgerner/turnleaf/releases/tag/v0.5.0',
-      downloadUrl: 'https://github.com/sgerner/turnleaf/releases/download/v0.5.0/turnleaf.apk',
-    });
-
-    mounted = mount(App, { target });
-
-    await vi.waitFor(() => {
-      expect(target.querySelector('.release-banner')).not.toBeNull();
-      expect(target.querySelector('button[aria-label="Open settings"]')).not.toBeNull();
-    });
-
-    const banner = target.querySelector<HTMLElement>('.release-banner')!;
-    const settingsButton = target.querySelector<HTMLButtonElement>(
-      'button[aria-label="Open settings"]',
-    )!;
-    expect(banner.inert).toBe(false);
-
-    settingsButton.focus();
-    flushSync(() => {
-      settingsButton.click();
-    });
-
-    const dialog = target.querySelector<HTMLElement>('[role="dialog"]')!;
-    expect(dialog.classList.contains('dialog-card')).toBe(true);
-    expect(dialog.querySelector('.dialog-header.shrink-0')).not.toBeNull();
-    const dialogBody = dialog.querySelector<HTMLElement>('.dialog-body.overflow-y-auto')!;
-    expect(dialogBody).not.toBeNull();
-    expect(banner.inert).toBe(true);
-
-    const deleteServerButton =
-      dialogBody.querySelector<HTMLButtonElement>('#delete-server-button')!;
-    deleteServerButton.focus();
-    flushSync(() => {
-      deleteServerButton.click();
-    });
-    await tick();
-
-    const confirmDialog = target.querySelector<HTMLElement>('[role="alertdialog"]')!;
-    expect(confirmDialog).not.toBeNull();
-    expect(dialog.parentElement?.inert).toBe(true);
-    expect(banner.inert).toBe(true);
-
-    const cancelDeleteButton = [
-      ...confirmDialog.querySelectorAll<HTMLButtonElement>('button'),
-    ].find((btn) => btn.textContent?.trim() === 'Cancel')!;
-    expect(document.activeElement).toBe(cancelDeleteButton);
-    flushSync(() => {
-      cancelDeleteButton.click();
-    });
-    await tick();
-    await tick();
-    expect(target.querySelector('[role="alertdialog"]')).toBeNull();
-    expect(dialog.parentElement?.inert).toBe(false);
-    expect(document.activeElement).toBe(deleteServerButton);
-
-    flushSync(() => {
-      document.body.dispatchEvent(
-        new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }),
-      );
-    });
-    await tick();
-    expect(banner.inert).toBe(false);
-    expect(document.activeElement).toBe(settingsButton);
-
-    const dismissButton = [...banner.querySelectorAll<HTMLButtonElement>('button')].find(
-      (btn) => btn.textContent?.trim() === 'Dismiss',
-    )!;
-    dismissButton.focus();
-    flushSync(() => {
-      dismissButton.click();
-    });
-    await tick();
-
-    const libraryHeading = target.querySelector<HTMLElement>('h1')!;
-    expect(document.activeElement).toBe(libraryHeading);
-  });
-
   it('prompts before resetting local data that valid downloaded EPUB files remain and reconnect after sync', async () => {
     getServerMock.mockRejectedValueOnce(new Error('corrupt database'));
     const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(true);
@@ -1047,9 +963,6 @@ describe('App.svelte static ambient glows and reader unmount behavior', () => {
       await vi.waitFor(() => {
         expect(findResetButton()).not.toBeNull();
       });
-      const startupErrorHeading = target.querySelector<HTMLElement>('main h1')!;
-      expect(startupErrorHeading.textContent?.trim()).toBe('Unable to open Turnleaf');
-      expect(document.activeElement).toBe(startupErrorHeading);
 
       findResetButton()?.click();
       flushSync();

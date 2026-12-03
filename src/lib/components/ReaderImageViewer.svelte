@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import { fade } from 'svelte/transition';
-  import { modalFocusTrap, trapModalKeydown } from '../a11y/modal-focus';
+  import { trapModalKeydown } from '../a11y/modal-focus';
   import { t } from '../i18n/index.svelte';
   import type { ReaderIllustration } from '../reader/session';
 
@@ -28,13 +28,13 @@
 
   let {
     illustration,
-    onClose,
     inert = false,
+    onClose,
     dialogElement = $bindable<HTMLElement | null>(null),
   }: {
     illustration: ReaderIllustration;
+    inert?: boolean;
     onClose: () => void;
-    inert?: boolean | undefined;
     dialogElement?: HTMLElement | null;
   } = $props();
 
@@ -374,6 +374,7 @@
 <div
   bind:this={dialogElement}
   id="reader-image-viewer"
+  {inert}
   class="reader-image-viewer"
   role="dialog"
   aria-modal="true"
@@ -382,8 +383,6 @@
     ? 'reader-image-viewer-caption reader-image-viewer-help'
     : 'reader-image-viewer-help'}
   tabindex="-1"
-  {inert}
-  use:modalFocusTrap={onClose}
   onkeydown={handleDialogKeydown}
   transition:fade={{ duration: 120 }}
 >

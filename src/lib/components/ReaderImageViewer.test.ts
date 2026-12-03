@@ -106,7 +106,6 @@ describe('ReaderImageViewer', () => {
     const dialog = target.querySelector<HTMLElement>('#reader-image-viewer[role="dialog"]');
     expect(dialog).not.toBeNull();
     expect(dialog!.getAttribute('aria-modal')).toBe('true');
-    expect(dialog!.contains(document.activeElement)).toBe(true);
 
     // Caption and alt text rendered as plain strings
     const captionFooter = target.querySelector<HTMLElement>('#reader-image-viewer-caption');
@@ -224,16 +223,9 @@ describe('ReaderImageViewer', () => {
     stage.dispatchEvent(p1Up);
     stage.dispatchEvent(p2Up);
 
-    // Focus trap & Escape dismissal (including document-level trapping when activeElement escaped to body)
-    (document.activeElement as HTMLElement | null)?.blur();
-    expect(document.activeElement).toBe(document.body);
-    document.dispatchEvent(
-      new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true }),
-    );
-    expect(dialog!.contains(document.activeElement)).toBe(true);
-
+    // Focus trap & Escape dismissal
     closeBtn.focus();
-    document.dispatchEvent(
+    dialog!.dispatchEvent(
       new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }),
     );
     expect(onClose).toHaveBeenCalledOnce();

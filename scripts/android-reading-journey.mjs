@@ -14,7 +14,6 @@ import { main as smoke } from './android-smoke.mjs';
 
 const packageName = process.env.ANDROID_PACKAGE_NAME || 'app.turnleaf.reader.debug';
 const title = 'Turnleaf CI EPUB';
-const secondTitle = 'Turnleaf CI Second EPUB';
 const key = 'turnleaf-ci-only';
 const ONE_PIXEL_PNG = Buffer.from(
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg==',
@@ -390,32 +389,23 @@ async function connectWebView() {
   }
 }
 
-export async function startFixture({ crossOriginRedirects = false, secondBook = false } = {}) {
+export async function startFixture({ crossOriginRedirects = false } = {}) {
   const uploads = [];
   let downloads = 0;
   let covers = 0;
   let coverRedirects = 0;
   let downloadRedirects = 0;
-  let progressRedirectIntercepts = 0;
-  let cellularBlockedRequests = 0;
   let foreignAuthHeaders = 0;
   let requestCount = 0;
   let inFlightRequests = 0;
   let offline = false;
-  let cellularUnreachable = false;
   let redirectCrossOrigin = crossOriginRedirects;
-  let onNextProgressRedirect = null;
   let epub = Buffer.alloc(0);
   const offlineRequests = [];
   const hostileRequests = [];
   const notFoundPaths = [];
   const foreignRequests = [];
-  const latestUploadForChapter = (chapterId) => {
-    for (let index = uploads.length - 1; index >= 0; index -= 1) {
-      if (uploads[index]?.chapterId === chapterId) return uploads[index];
-    }
-    return null;
-  };
+  const emptyProgress = { libraryId: 1, seriesId: 1, volumeId: 1, chapterId: 1, pageNum: 0 };
 
   const foreignServer = createServer((request, response) => {
     foreignRequests.push(new URL(request.url, 'http://localhost').pathname);
@@ -460,12 +450,7 @@ export async function startFixture({ crossOriginRedirects = false, secondBook = 
       response.writeHead(503).end();
       return;
     }
-    if (cellularUnreachable) {
-      cellularBlockedRequests += 1;
-      request.socket.destroy();
-      return;
-    }
-    const pagesReadForChapter = (chapterId) => latestUploadForChapter(chapterId)?.pageNum ?? 0;
+    const pagesRead = uploads.at(-1)?.pageNum ?? 0;
     let body;
     switch (path) {
       case '/api/Health':
@@ -478,54 +463,29 @@ export async function startFixture({ crossOriginRedirects = false, secondBook = 
         body = [{ id: 1, name: 'Books', type: 2 }];
         break;
       case '/api/Series/v2':
-        body = [
-          {
-            id: 1,
-            libraryId: 1,
-            name: title,
-            format: 3,
-            pages: 2,
-            pagesRead: pagesReadForChapter(1),
-          },
-          ...(secondBook
-            ? [
-                {
-                  id: 2,
-                  libraryId: 1,
-                  name: secondTitle,
-                  format: 3,
-                  pages: 2,
-                  pagesRead: pagesReadForChapter(2),
-                },
-              ]
-            : []),
-        ];
+        body = [{ id: 1, libraryId: 1, name: title, format: 3, pages: 2, pagesRead }];
         break;
-      case '/api/Series/series-detail': {
-        const seriesId = Number(requestUrl.searchParams.get('seriesId') ?? '1');
-        const bookTitle = seriesId === 2 ? secondTitle : title;
-        const chapterId = seriesId === 2 ? 2 : 1;
+      case '/api/Series/series-detail':
         body = {
           volumes: [
             {
-              id: seriesId,
+              id: 1,
               chapters: [
                 {
-                  id: chapterId,
-                  volumeId: seriesId,
-                  title: bookTitle,
-                  titleName: bookTitle,
+                  id: 1,
+                  volumeId: 1,
+                  title,
+                  titleName,
                   pages: 2,
-                  pagesRead: pagesReadForChapter(chapterId),
+                  pagesRead,
                   format: 3,
-                  files: [{ id: chapterId, format: 3, extension: '.epub', bytes: epub.length }],
+                  files: [{ id: 1, format: 3, extension: '.epub', bytes: epub.length }],
                 },
               ],
             },
           ],
         };
         break;
-      }
       case '/api/Image/chapter-cover':
       case '/api/Image/volume-cover':
       case '/api/Image/series-cover':
@@ -564,33 +524,12 @@ export async function startFixture({ crossOriginRedirects = false, secondBook = 
           })
           .end(epub);
         return;
-      case '/api/Reader/get-progress': {
-        const chapterId = Number(requestUrl.searchParams.get('chapterId') ?? '1');
-        const seriesId = chapterId === 2 ? 2 : 1;
-        body = latestUploadForChapter(chapterId) ?? {
-          libraryId: 1,
-          seriesId,
-          volumeId: seriesId,
-          chapterId,
-          pageNum: 0,
-        };
+      case '/api/Reader/get-progress':
+        body = uploads.at(-1) ?? emptyProgress;
         break;
-      }
       case '/api/Reader/progress': {
         let json = '';
         for await (const chunk of request) json += chunk;
-        if (onNextProgressRedirect && requestUrl.searchParams.get('redirected') !== '1') {
-          const hook = onNextProgressRedirect;
-          onNextProgressRedirect = null;
-          progressRedirectIntercepts += 1;
-          await hook();
-          response
-            .writeHead(307, {
-              Location: '/api/Reader/progress?redirected=1',
-            })
-            .end();
-          return;
-        }
         try {
           uploads.push(JSON.parse(json));
           body = {};
@@ -607,6 +546,7 @@ export async function startFixture({ crossOriginRedirects = false, secondBook = 
     }
     response.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(body));
   });
+  const titleName = title;
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
   const port = server.address().port;
@@ -627,12 +567,6 @@ export async function startFixture({ crossOriginRedirects = false, secondBook = 
     get downloadRedirects() {
       return downloadRedirects;
     },
-    get progressRedirectIntercepts() {
-      return progressRedirectIntercepts;
-    },
-    get cellularBlockedRequests() {
-      return cellularBlockedRequests;
-    },
     get foreignAuthHeaders() {
       return foreignAuthHeaders;
     },
@@ -649,14 +583,8 @@ export async function startFixture({ crossOriginRedirects = false, secondBook = 
     setOffline(value) {
       offline = value;
     },
-    setCellularUnreachable(value) {
-      cellularUnreachable = value;
-    },
     setCrossOriginRedirects(value) {
       redirectCrossOrigin = value;
-    },
-    interceptNextProgressRedirect(hook) {
-      onNextProgressRedirect = hook;
     },
     close() {
       server.close();
@@ -667,17 +595,6 @@ export async function startFixture({ crossOriginRedirects = false, secondBook = 
 
 const click = (selector) => `(() => {
   const button = document.querySelector(${JSON.stringify(selector)});
-  if (!button || button.disabled) return false;
-  button.click();
-  return true;
-})()`;
-
-const clickOpenBook = (bookTitle) => `(() => {
-  const expected = ${JSON.stringify(`Open ${bookTitle}`)};
-  const button = Array.from(document.querySelectorAll('[data-book-open]')).find((candidate) => {
-    const label = candidate.getAttribute('aria-label') ?? '';
-    return label === expected || label.startsWith(expected + ', ');
-  });
   if (!button || button.disabled) return false;
   button.click();
   return true;
@@ -792,8 +709,7 @@ export async function waitForStablePassageUpload(uploads, startIndex, expectedPa
   let previousPayload = null;
   let consecutiveSamples = 0;
   return waitFor('stable upload of the restored passage', () => {
-    const recent = uploads.slice(startIndex);
-    const progress = [...recent].reverse().find((entry) => entry?.chapterId === 1);
+    const progress = uploads.slice(startIndex).at(-1);
     if (
       !progress ||
       progress.chapterId !== 1 ||
@@ -958,44 +874,14 @@ export async function turnUntilMidChapter(web, number, initialPosition = null) {
   throw new Error(`Could not reach a later page in chapter ${number} after 20 page turns.`);
 }
 
-const renderedCovers = (count) => `(() => {
-  const images = Array.from(document.querySelectorAll('[data-book-index] img'));
-  return images.length >= ${count} && images.every((image) => image.complete && image.naturalWidth > 0);
+const renderedCover = `(() => {
+  const image = document.querySelector('[data-book-open]')?.parentElement?.querySelector('img');
+  return Boolean(image && image.complete && image.naturalWidth > 0);
 })()`;
 
 const retryDownloadReady = `Array.from(document.querySelectorAll('button')).some(
   button => !button.disabled && button.textContent?.trim() === 'Retry download'
 )`;
-
-async function returnToLibrary(web, label = 'return to library control') {
-  await waitFor(label, async () => {
-    if (!(await web.evaluate("Boolean(document.querySelector('.reader-shell'))"))) return true;
-    if (await web.evaluate(click('[aria-label="Back to library"]'))) {
-      return !(await web.evaluate("Boolean(document.querySelector('.reader-shell'))"));
-    }
-    await web.evaluate(click('[aria-label="Show reading controls"]'));
-    return false;
-  });
-}
-
-async function waitForDisconnectedSettled(web, fixture, expectedInFlight = 0) {
-  let previousRequestCount = -1;
-  await waitFor('disconnected state', async () => {
-    const status = await web.evaluate('Capacitor.Plugins.Network.getStatus()');
-    if (
-      status?.connected !== false ||
-      status?.connectionType !== 'none' ||
-      fixture.inFlightRequests !== expectedInFlight
-    ) {
-      previousRequestCount = -1;
-      return false;
-    }
-    const currentRequestCount = fixture.requestCount;
-    const settled = currentRequestCount === previousRequestCount;
-    previousRequestCount = currentRequestCount;
-    return settled;
-  });
-}
 
 let receivedSignal;
 
@@ -1033,7 +919,7 @@ async function run() {
   try {
     deviceSerial = await resolveDeviceSerial({ emulatorOnly: true });
     throwIfInterrupted();
-    fixture = await startFixture({ crossOriginRedirects: true, secondBook: true });
+    fixture = await startFixture({ crossOriginRedirects: true });
     throwIfInterrupted();
     tunnel = `tcp:${fixture.port}`;
     await adb('reverse', tunnel, tunnel);
@@ -1066,51 +952,57 @@ async function run() {
     await waitFor('HTTP consent control', () => web.evaluate(click('input[type=checkbox]')));
     await waitFor('submit onboarding', () => web.evaluate(click('button[type=submit]')));
 
-    await waitFor('catalog book cards', () =>
-      web.evaluate("document.querySelectorAll('[data-book-index]').length === 2"),
+    await waitFor('catalog book card', () =>
+      web.evaluate("Boolean(document.querySelector('[data-book-open]'))"),
     );
-    await waitFor('blocked cross-origin cover redirects', () => fixture.coverRedirects >= 2);
-    await waitFor('attempt redirected EPUB download', () => web.evaluate(clickOpenBook(title)));
+    await waitFor('blocked cross-origin cover redirect', () => fixture.coverRedirects >= 1);
+    await waitFor('attempt redirected EPUB download', () =>
+      web.evaluate(click('[data-book-open]')),
+    );
     await waitFor('blocked cross-origin EPUB redirect', () => web.evaluate(retryDownloadReady));
     if (fixture.downloadRedirects !== 1) {
       throw new Error('Expected one cross-origin EPUB redirect check.');
     }
-    if (await web.evaluate(renderedCovers(1))) {
+    if (await web.evaluate(renderedCover)) {
       throw new Error('Expected cross-origin cover redirect to not render.');
     }
     assertRedirectIsolation(fixture);
 
     fixture.setCrossOriginRedirects(false);
-    await waitFor('refresh library for online covers', () =>
+    await waitFor('refresh library for online cover', () =>
       web.evaluate(click('[aria-label="Refresh library"]')),
     );
-    await waitFor('rendered online covers', () => web.evaluate(renderedCovers(2)));
-    if (fixture.covers !== 2)
-      throw new Error(`Expected 2 cached cover transfers, got ${fixture.covers}.`);
-
-    // Download second book online, return to Library, then download first book online.
-    await waitFor('open second catalog book online', () =>
-      web.evaluate(clickOpenBook(secondTitle)),
-    );
-    await waitFor('downloaded second book first chapter', () => web.evaluate(chapter(1)));
-    await returnToLibrary(web, 'return to library after second download');
-    await waitFor('open first catalog book online', () => web.evaluate(clickOpenBook(title)));
+    await waitFor('rendered online cover', () => web.evaluate(renderedCover));
+    if (fixture.covers !== 1) throw new Error('Expected one cached cover transfer.');
+    await waitFor('catalog book', () => web.evaluate(click('[data-book-open]')));
     await waitFor('downloaded first chapter', () => web.evaluate(chapter(1)));
     await waitFor('isolated first chapter markup', () => web.evaluate(chapterIsolated(1)));
     await waitFor('manifest stylesheet and embedded font', () => web.evaluate(styledChapter(1)));
-    if (fixture.downloads !== 2) {
-      throw new Error(`Expected 2 EPUB transfers, got ${fixture.downloads}.`);
-    }
+    if (fixture.downloads !== 1) throw new Error('Expected one EPUB transfer.');
     assertNoHostileRequests(fixture, 'opening Chapter 1');
 
     disabledNetwork = true;
     await adb('shell', 'svc', 'data', 'disable');
     await adb('shell', 'svc', 'wifi', 'disable');
-    await waitForDisconnectedSettled(web, fixture, 0);
+    let previousRequestCount = -1;
+    await waitFor('disconnected state', async () => {
+      const status = await web.evaluate('Capacitor.Plugins.Network.getStatus()');
+      if (
+        status?.connected !== false ||
+        status?.connectionType !== 'none' ||
+        fixture.inFlightRequests > 0
+      ) {
+        previousRequestCount = -1;
+        return false;
+      }
+      const currentRequestCount = fixture.requestCount;
+      const settled = currentRequestCount === previousRequestCount;
+      previousRequestCount = currentRequestCount;
+      return settled;
+    });
     fixture.setOffline(true);
     const uploadCount = fixture.uploads.length;
-
-    // Read book 1 to chapter 2 (50%) offline, then unmount Reader back to Library.
+    // The outer reader margins change how many pages a chapter needs on each device.
     await turnUntilChapter(web, 2);
     await waitFor('isolated second chapter markup', () => web.evaluate(chapterIsolated(2)));
     await waitFor('styled second chapter offline', () => web.evaluate(styledChapter(2)));
@@ -1147,29 +1039,17 @@ async function run() {
     });
     await turnUntilMidChapter(web, 2, firstChapterPosition);
     const savedPosition = await waitForStableMidChapterPosition(web, 2, firstChapterPosition);
-    await returnToLibrary(web, 'return to library after offline book 1 read');
-    await waitFor('saved offline progress for book 1', () =>
+    await waitFor('return to library control', async () => {
+      if (await web.evaluate(click('[aria-label="Back to library"]'))) return true;
+      await web.evaluate(click('[aria-label="Show reading controls"]'));
+      return false;
+    });
+    await waitFor('saved offline progress', () =>
       web.evaluate(
         `Boolean(document.querySelector('[aria-label^="Open ${title}, downloaded for offline reading, "]'))`,
       ),
     );
-
-    // Read book 2 to chapter 2 offline so sync_queue holds [chapterId 1, chapterId 2] in order.
-    await waitFor('open second book offline', () => web.evaluate(clickOpenBook(secondTitle)));
-    await waitFor('second book chapter 1 offline', () => web.evaluate(chapter(1)));
-    await turnUntilChapter(web, 2);
-    await waitFor('reader position in the second chapter for book 2', () =>
-      web.evaluate(
-        'Number(document.querySelector(".reader-progress")?.getAttribute("aria-valuenow")) >= 50',
-      ),
-    );
-    await returnToLibrary(web, 'return to library after offline book 2 read');
-    await waitFor('saved offline progress for book 2', () =>
-      web.evaluate(
-        `Boolean(document.querySelector('[aria-label^="Open ${secondTitle}, downloaded for offline reading, "]'))`,
-      ),
-    );
-    await waitFor('rendered offline covers before restart', () => web.evaluate(renderedCovers(2)));
+    await waitFor('rendered offline cover before restart', () => web.evaluate(renderedCover));
 
     const offlineRequestsBeforeRestart = fixture.offlineRequests.length;
     await web.close();
@@ -1185,7 +1065,7 @@ async function run() {
     );
     web = await connectWebView();
     await web.evaluate(installCspMonitor);
-    await waitFor('rendered offline covers after restart', () => web.evaluate(renderedCovers(2)));
+    await waitFor('rendered offline cover after restart', () => web.evaluate(renderedCover));
     web.assertNoOfflineRequests('offline restart');
     web.clearOutboundRequests();
     await web.evaluate(
@@ -1194,8 +1074,8 @@ async function run() {
     await waitFor('offline reload navigation', () =>
       web.evaluate('window.__turnleafOfflineReloadMarker !== true'),
     );
-    await waitFor('rendered offline covers after reload', () => web.evaluate(renderedCovers(2)));
-    await waitFor('offline catalog book 1', () => web.evaluate(clickOpenBook(title)));
+    await waitFor('rendered offline cover after reload', () => web.evaluate(renderedCover));
+    await waitFor('offline catalog book', () => web.evaluate(click('[data-book-open]')));
     await waitFor('offline passage restored after restart', () => web.evaluate(chapter(2)));
     await waitFor('isolated offline chapter after restart', () => web.evaluate(chapterIsolated(2)));
     await waitFor('offline styles restored after restart', () => web.evaluate(styledChapter(2)));
@@ -1208,17 +1088,6 @@ async function run() {
       );
     }
 
-    // 1. Bring up cellular while home LAN Kavita is unreachable over cellular so Turnleaf marks kavitaUnreachable.
-    fixture.setCellularUnreachable(true);
-    fixture.setOffline(false);
-    await adb('shell', 'svc', 'data', 'enable');
-    await waitFor('cellular transport and LAN unreachable probe', async () => {
-      const status = await web.evaluate('Capacitor.Plugins.Network.getStatus()');
-      return status?.connectionType === 'cellular' && fixture.cellularBlockedRequests >= 1;
-    });
-
-    // 2. Configure captive portal 503 so Wi-Fi joins as unvalidated LAN Wi-Fi (connected: false, connectionType: 'wifi'),
-    // and intercept the first /api/Reader/progress POST to drop Wi-Fi mid-307-redirect before hop 2 can dispatch.
     const captivePortalSettingKeys = [
       'captive_portal_mode',
       'captive_portal_use_https',
@@ -1254,39 +1123,6 @@ async function run() {
       await adb('shell', 'settings', 'put', 'global', settingKey, value);
     }
 
-    fixture.interceptNextProgressRedirect(async () => {
-      await waitFor('unvalidated Wi-Fi handover before mid-redirect disconnect', async () => {
-        const status = await web.evaluate('Capacitor.Plugins.Network.getStatus()');
-        return status?.connectionType === 'wifi' && status?.connected === false;
-      });
-      await adb('shell', 'svc', 'wifi', 'disable');
-      await adb('shell', 'svc', 'data', 'disable');
-      await waitForDisconnectedSettled(web, fixture, 1);
-      await delay(300);
-      fixture.setOffline(true);
-    });
-    fixture.setCellularUnreachable(false);
-    await adb('shell', 'svc', 'wifi', 'enable');
-    await adb('shell', 'svc', 'data', 'disable');
-
-    await waitFor(
-      'mid-upload 307 redirect disconnect settled',
-      () => fixture.progressRedirectIntercepts === 1 && fixture.inFlightRequests === 0,
-    );
-    await returnToLibrary(web, 'unmount Reader after mid-redirect disconnect');
-    await waitFor('library cards visible after mid-redirect disconnect', () =>
-      web.evaluate("document.querySelectorAll('[data-book-index]').length === 2"),
-    );
-    if (fixture.offlineRequests.length > 0) {
-      throw new Error(
-        `Turnleaf sent authenticated requests during offline redirect/unmount: ${fixture.offlineRequests.join(', ')}.`,
-      );
-    }
-    if (fixture.uploads.slice(uploadCount).length !== 0) {
-      throw new Error('Expected interrupted 307 progress upload to remain queued until reconnect.');
-    }
-
-    // 3. Reconnect on unvalidated LAN Wi-Fi and verify ordered [1, 2] retry drain + latest progress on reopen.
     fixture.setOffline(false);
     await adb('shell', 'svc', 'wifi', 'enable');
     await waitFor('unvalidated Wi-Fi state', async () => {
@@ -1294,18 +1130,6 @@ async function run() {
       return status?.connectionType === 'wifi' && status?.connected === false;
     });
     const expectedPassagePath = `/DocFragment[${restoredPosition.chapter}]/body/p[${restoredPosition.paragraphIndex}]`;
-    await waitFor('both queued passages drained in order on unvalidated Wi-Fi', () => {
-      const drained = fixture.uploads.slice(uploadCount);
-      return (
-        drained.length >= 2 &&
-        drained[0]?.chapterId === 1 &&
-        typeof drained[0]?.bookScrollId === 'string' &&
-        drained[0].bookScrollId.includes(expectedPassagePath) &&
-        drained[1]?.chapterId === 2 &&
-        typeof drained[1]?.bookScrollId === 'string' &&
-        drained[1].bookScrollId.includes('DocFragment[2]')
-      );
-    });
     await waitForStablePassageUpload(fixture.uploads, uploadCount, expectedPassagePath);
     const syncNetworkStatus = await web.evaluate('Capacitor.Plugins.Network.getStatus()');
     if (syncNetworkStatus?.connectionType !== 'wifi' || syncNetworkStatus?.connected !== false) {
@@ -1313,30 +1137,18 @@ async function run() {
         `Expected unvalidated Wi-Fi during reconnect sync, got ${JSON.stringify(syncNetworkStatus)}.`,
       );
     }
-    await waitFor('saved passage after reconnect for both books', () =>
+    await waitFor('return to library after reconnect', async () => {
+      if (await web.evaluate(click('[aria-label="Back to library"]'))) return true;
+      await web.evaluate(click('[aria-label="Show reading controls"]'));
+      return false;
+    });
+    await waitFor('saved passage after reconnect', () =>
       web.evaluate(
-        `Boolean(document.querySelector('[aria-label^="Open ${title}, downloaded for offline reading, "]')) &&
-         Boolean(document.querySelector('[aria-label^="Open ${secondTitle}, downloaded for offline reading, "]'))`,
+        `Boolean(document.querySelector('[aria-label="Open ${title}, downloaded for offline reading, 50% complete"]'))`,
       ),
     );
-    await waitFor('rendered covers after reconnect', () => web.evaluate(renderedCovers(2)));
+    await waitFor('rendered cover after reconnect', () => web.evaluate(renderedCover));
     assertNoHostileRequests(fixture, 'completing reconnect sync');
-
-    // Reopen book 1 on unvalidated LAN Wi-Fi and verify restored mid-chapter position is preserved.
-    await waitFor('reopen book 1 after reconnect sync', () => web.evaluate(clickOpenBook(title)));
-    await waitFor('latest passage preserved on reopen', () => web.evaluate(chapter(2)));
-    await waitFor('isolated chapter preserved on reopen', () => web.evaluate(chapterIsolated(2)));
-    await waitFor('styled chapter preserved on reopen', () => web.evaluate(styledChapter(2)));
-    await waitForStableChapterPosition(web, 2, restoredPosition);
-    assertNoHostileRequests(fixture, 'reopening after reconnect sync');
-    await returnToLibrary(web, 'return to library after reopen verification');
-    await waitFor('rendered covers at end of journey', () => web.evaluate(renderedCovers(2)));
-
-    if (fixture.offlineRequests.length > 0) {
-      throw new Error(
-        `Turnleaf sent authenticated requests offline: ${fixture.offlineRequests.join(', ')}.`,
-      );
-    }
     assertRedirectIsolation(fixture);
     if (fixture.notFoundPaths.length > 0) {
       throw new Error(
