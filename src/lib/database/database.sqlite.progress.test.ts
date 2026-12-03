@@ -908,7 +908,7 @@ describe('native progress transactions against SQLite', () => {
 
     expect(
       native.database.prepare('PRAGMA user_version').get() as { user_version: number },
-    ).toEqual({ user_version: 10 });
+    ).toEqual({ user_version: 11 });
 
     let saved = await database.getBooks(server.id);
     expect(saved).toHaveLength(2);
@@ -1380,7 +1380,7 @@ describe('native progress transactions against SQLite', () => {
       { user_version: number } | undefined;
     const fkErrors = native.database?.prepare('PRAGMA foreign_key_check').all() ?? [];
 
-    expect(versionRow?.user_version).toBe(10);
+    expect(versionRow?.user_version).toBe(11);
     expect(fkErrors).toEqual([]);
     expect(await reopened.getPendingSync(server.id)).toEqual([]);
     expect(await reopened.getReadingState('server:43:102')).toMatchObject({
@@ -1773,10 +1773,10 @@ describe('native progress transactions against SQLite', () => {
           note: 'Note',
         });
       } else {
-        expect(native.database!.prepare('PRAGMA user_version').get()).toEqual({ user_version: 10 });
+        expect(native.database!.prepare('PRAGMA user_version').get()).toEqual({ user_version: 11 });
         const reopened = await reopenDatabase(database);
         await reopened.openDatabase();
-        expect(native.database!.prepare('PRAGMA user_version').get()).toEqual({ user_version: 10 });
+        expect(native.database!.prepare('PRAGMA user_version').get()).toEqual({ user_version: 11 });
         expect(await reopened.getBooks(server.id)).toMatchObject([
           {
             id: 'server:82:1406',
@@ -2052,7 +2052,7 @@ describe('native progress transactions against SQLite', () => {
 
     expect(native.isOpen).toBe(true);
     expect(native.database).not.toBeNull();
-    expect(await reopenedConn.getVersion()).toEqual({ version: 10 });
+    expect(await reopenedConn.getVersion()).toEqual({ version: 11 });
 
     const expectedPrefs = new Map([
       ['uiTheme', 'fennec'],
@@ -2526,7 +2526,7 @@ describe('native progress transactions against SQLite', () => {
     ]);
     expect(native.database?.prepare('PRAGMA journal_mode').get()).toEqual({ journal_mode: 'wal' });
     expect(native.database?.prepare('PRAGMA busy_timeout').get()).toEqual({ timeout: 5000 });
-    expect(native.database?.prepare('PRAGMA user_version').get()).toEqual({ user_version: 10 });
+    expect(native.database?.prepare('PRAGMA user_version').get()).toEqual({ user_version: 11 });
     expect(native.database?.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
 
     const reopened = await reopenDatabase(database);
@@ -2643,7 +2643,7 @@ describe('native progress transactions against SQLite', () => {
 
     const recoveredConn = await coldPopulated.openDatabase();
     expect(native.isOpen).toBe(true);
-    expect(await recoveredConn.getVersion()).toEqual({ version: 10 });
+    expect(await recoveredConn.getVersion()).toEqual({ version: 11 });
   });
 
   it('drops exhausted SQLITE_BUSY revisions from getPreferences and does not commit them on a later unrelated write', async () => {
@@ -3262,7 +3262,7 @@ describe('native progress transactions against SQLite', () => {
     const versionRow = native.database?.prepare('PRAGMA user_version').get() as {
       user_version: number;
     };
-    expect(versionRow.user_version).toBe(10);
+    expect(versionRow.user_version).toBe(11);
     expect(native.database?.prepare('PRAGMA foreign_key_check').all() ?? []).toEqual([]);
   });
 
@@ -3317,7 +3317,7 @@ describe('native progress transactions against SQLite', () => {
     // 1) Open at v8 -> upgrades through #328 v9 and #339 v10 via openDatabase().
     const database = await importDatabase();
     await database.openDatabase();
-    expect(native.database!.prepare('PRAGMA user_version').get()).toEqual({ user_version: 10 });
+    expect(native.database!.prepare('PRAGMA user_version').get()).toEqual({ user_version: 11 });
 
     // 2) Replay ordered downstream #345 v11 -> #432 v12 -> #447 v13 -> #393 v14 on disk,
     //    populate downstream tables/columns, and reopen via openDatabase().
@@ -3740,7 +3740,7 @@ describe('native progress transactions against SQLite', () => {
         ['uiTheme', 'eink'],
       ]),
     );
-    expect(native.database?.prepare('PRAGMA user_version').get()).toEqual({ user_version: 10 });
+    expect(native.database?.prepare('PRAGMA user_version').get()).toEqual({ user_version: 11 });
     expect(native.database?.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
 
     // Step 4: Reset after a populated migration-setup failure cleans up storage while gating opens.
@@ -3770,7 +3770,7 @@ describe('native progress transactions against SQLite', () => {
     await Promise.all([resetting, gatedWrite]);
     expect(await reopened.getServer()).toEqual(freshServer);
     expect(await reopened.getBooks(server.id)).toEqual([]);
-    expect(native.database?.prepare('PRAGMA user_version').get()).toEqual({ user_version: 10 });
+    expect(native.database?.prepare('PRAGMA user_version').get()).toEqual({ user_version: 11 });
   });
 
   it('returns false from saveRemoteProgress when the book has vanished and expected state is null', async () => {
@@ -3967,7 +3967,7 @@ describe('native progress transactions against SQLite', () => {
       expect(native.database?.prepare('PRAGMA journal_mode').get()).toEqual({
         journal_mode: 'wal',
       });
-      expect(native.database?.prepare('PRAGMA user_version').get()).toEqual({ user_version: 10 });
+      expect(native.database?.prepare('PRAGMA user_version').get()).toEqual({ user_version: 11 });
       expect(existsSync(`${native.databasePath}-wal`)).toBe(true);
       if (platform === 'ios') {
         writeFileSync(
@@ -4005,7 +4005,7 @@ describe('native progress transactions against SQLite', () => {
       // 3. Reopen after reset creates a clean v8 WAL database ready for writes.
       await database.saveServer(server);
       expect(await database.getServer()).toEqual(server);
-      expect(native.database?.prepare('PRAGMA user_version').get()).toEqual({ user_version: 10 });
+      expect(native.database?.prepare('PRAGMA user_version').get()).toEqual({ user_version: 11 });
       expect(native.database?.prepare('PRAGMA journal_mode').get()).toEqual({
         journal_mode: 'wal',
       });
@@ -4774,6 +4774,6 @@ describe('native progress transactions against SQLite', () => {
     const versionRow = native.database?.prepare('PRAGMA user_version').get() as {
       user_version: number;
     };
-    expect(versionRow.user_version).toBe(10);
+    expect(versionRow.user_version).toBe(11);
   });
 });

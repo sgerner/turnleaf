@@ -1183,7 +1183,7 @@ describe('native metadata transactions against SQLite', () => {
   it('adds a server-scoped title index for ordered library reads', async () => {
     const { db, adapter } = await setupDatabase();
 
-    expect((await adapter.getVersion()).version).toBe(V10_MIGRATION_VERSION);
+    expect((await adapter.getVersion()).version).toBe(11);
 
     const indexes = db.prepare("PRAGMA index_list('books')").all() as Array<{
       name: string;
@@ -1295,7 +1295,7 @@ describe('native metadata transactions against SQLite', () => {
   it('defines #330 v8, #328 v9, and #339 v10 books migrations sequentially', async () => {
     const { db } = await setupDatabase();
 
-    expect(migrations.at(-1)?.version).toBe(V10_MIGRATION_VERSION);
+    expect(migrations.at(-1)?.version).toBe(11);
     const v8Statements = migrations.find((migration) => migration.version === 8)?.statements ?? '';
     const v9Statements = migrations.find((migration) => migration.version === 9)?.statements ?? '';
     const v10Statements =
@@ -1589,7 +1589,7 @@ describe('native metadata transactions against SQLite', () => {
     expect(prefs.get('readerBookmarks:primary:1:12')).toBe('[{"id":"bm-hyperion"}]');
     expect(prefs.get('readerAnnotations:primary:1:12')).toBe('[{"id":"ann-hyperion"}]');
 
-    expect((await adapter.getVersion()).version).toBe(V10_MIGRATION_VERSION);
+    expect((await adapter.getVersion()).version).toBe(11);
     expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
   });
 
@@ -1896,7 +1896,7 @@ describe('idempotent v1-to-v10 SQLite schema upgrades and final column set', () 
       const adapter = createMigrationAdapter(db);
 
       await migrateDatabase(adapter);
-      expect(await adapter.getVersion()).toEqual({ version: 10 });
+      expect(await adapter.getVersion()).toEqual({ version: 11 });
       expect(listColumnNames(db, 'books')).toEqual([...EXPECTED_FINAL_V10_BOOK_COLUMNS]);
       expect(listIndexNames(db, 'books')).toEqual(
         expect.arrayContaining(['books_server_title_idx', 'books_server_file_idx']),
@@ -1904,7 +1904,7 @@ describe('idempotent v1-to-v10 SQLite schema upgrades and final column set', () 
 
       // Re-running migrateDatabase at v10 is a clean idempotent no-op.
       await migrateDatabase(adapter);
-      expect(await adapter.getVersion()).toEqual({ version: 10 });
+      expect(await adapter.getVersion()).toEqual({ version: 11 });
       expect(listColumnNames(db, 'books')).toEqual([...EXPECTED_FINAL_V10_BOOK_COLUMNS]);
       expect(readBook(db, 'srv_active:82:1406')).toMatchObject({
         download_path: 'books/legacy-vol3.epub',
@@ -1925,7 +1925,7 @@ describe('idempotent v1-to-v10 SQLite schema upgrades and final column set', () 
 
       await migrateDatabase(adapter);
 
-      expect(await adapter.getVersion()).toEqual({ version: 10 });
+      expect(await adapter.getVersion()).toEqual({ version: 11 });
       expect(listColumnNames(db, 'books')).toEqual([...EXPECTED_FINAL_V10_BOOK_COLUMNS]);
       expect(listColumnNames(db, 'sync_queue')).toContain('revision');
       expect(listColumnNames(db, 'reading_state')).toContain('sync_revision');
@@ -1953,7 +1953,7 @@ describe('idempotent v1-to-v10 SQLite schema upgrades and final column set', () 
     const adapter = createMigrationAdapter(db);
     await migrateDatabase(adapter);
 
-    expect(await adapter.getVersion()).toEqual({ version: 10 });
+    expect(await adapter.getVersion()).toEqual({ version: 11 });
     const finalBookColumns = listColumnNames(db, 'books');
     expect(finalBookColumns).toHaveLength(EXPECTED_FINAL_V10_BOOK_COLUMNS.length);
     expect(new Set(finalBookColumns)).toEqual(new Set(EXPECTED_FINAL_V10_BOOK_COLUMNS));
@@ -2146,7 +2146,7 @@ describe('idempotent v8, v9, and v10 schema upgrades across earlier versions', (
 
     await migrateDatabase(adapter);
 
-    expect(await adapter.getVersion()).toEqual({ version: V10_MIGRATION_VERSION });
+    expect(await adapter.getVersion()).toEqual({ version: 11 });
     expect(readTableColumnNames(db, 'books')).toEqual(EXPECTED_V10_BOOK_COLUMNS);
     expect(
       db
@@ -2167,7 +2167,7 @@ describe('idempotent v8, v9, and v10 schema upgrades across earlier versions', (
     );
 
     await migrateDatabase(adapter);
-    expect(await adapter.getVersion()).toEqual({ version: V10_MIGRATION_VERSION });
+    expect(await adapter.getVersion()).toEqual({ version: 11 });
     expect(readTableColumnNames(db, 'books')).toEqual(EXPECTED_V10_BOOK_COLUMNS);
     expect(
       listIndexNames(db, 'books').filter((name) => name === 'books_server_file_idx'),
@@ -2196,7 +2196,7 @@ describe('idempotent v8, v9, and v10 schema upgrades across earlier versions', (
       const userVersion = Number(
         (db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version,
       );
-      expect(userVersion).toBe(V10_MIGRATION_VERSION);
+      expect(userVersion).toBe(11);
       if (startVersion < V10_MIGRATION_VERSION) {
         expect(queriedStatements.some((sql) => sql.includes("PRAGMA table_info('books')"))).toBe(
           true,
@@ -2332,7 +2332,7 @@ describe('idempotent v8, v9, and v10 schema upgrades across earlier versions', (
     const retriedVersion = Number(
       (db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version,
     );
-    expect(retriedVersion).toBe(V10_MIGRATION_VERSION);
+    expect(retriedVersion).toBe(11);
     expect(readTableColumnNames(db, 'books')).toEqual(EXPECTED_V10_BOOK_COLUMNS);
     expect(listIndexNames(db, 'books')).toEqual(
       expect.arrayContaining(['books_server_title_idx', 'books_server_file_idx']),
@@ -2372,7 +2372,7 @@ describe('idempotent v8, v9, and v10 schema upgrades across earlier versions', (
     expect(readBook(db, 'primary:42:100')).toEqual(savedBook);
 
     await migrateDatabase(adapter);
-    expect(await adapter.getVersion()).toEqual({ version: 10 });
+    expect(await adapter.getVersion()).toEqual({ version: 11 });
     expect(readTableColumnNames(db, 'books')).toEqual(EXPECTED_V10_BOOK_COLUMNS);
     expect(readBook(db, 'primary:42:100')).toMatchObject(savedBook!);
   });
@@ -2428,7 +2428,7 @@ describe('idempotent v8, v9, and v10 schema upgrades across earlier versions', (
     const userVersion = Number(
       (db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version,
     );
-    expect(userVersion).toBe(V10_MIGRATION_VERSION);
+    expect(userVersion).toBe(11);
     expect(readTableColumnNames(db, 'books')).toEqual(EXPECTED_V10_BOOK_COLUMNS);
     expect(
       db.prepare("SELECT remote_file_size FROM books WHERE id='primary:42:100'").get(),

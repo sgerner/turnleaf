@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- fix: preserve reader bookmarks, annotations, and history during SQLite upgrades
+
+- feat: confirm server changes before keeping or resetting the saved library
+
 - fix: save accepted search locations before reader sync and exit
 
 - test: align Android journey cold-boot launch mode check with system preference

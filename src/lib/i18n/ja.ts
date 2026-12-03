@@ -761,4 +761,21 @@ export const ja: PartialMessages = {
   'bookLabels.downloadedForOffline': 'オフライン読書用にダウンロード済み',
   'bookLabels.percentComplete': '{percent}% 完了',
   'bookLabels.bookActionsFor': '{title} の書籍操作',
+
+  // Server continuity confirmation dialogs
+  'continuity.differentAccount.title': 'このアカウント用にローカルライブラリをリセットしますか？',
+  'continuity.differentAccount.body':
+    'この認証情報は別の Kavita アカウントのものです。リセットすると、保存済みの書籍、ダウンロード、しおり、ハイライト、メモ、未同期の読書進捗がこの端末から消去されます。',
+  'continuity.incompatibleLibraries.title':
+    'このサーバー用にローカルライブラリをリセットしますか？',
+  'continuity.incompatibleLibraries.body':
+    'このサーバーの書籍ライブラリは保存済みのライブラリと一致しません。リセットすると、保存済みの書籍、ダウンロード、しおり、ハイライト、メモ、未同期の読書進捗がこの端末から消去されます。',
+  'continuity.unverified.title':
+    '保存済みのライブラリを保持しますか、ローカルデータをリセットしますか？',
+  'continuity.unverified.body':
+    'この接続が同じ Kavita アカウントを使用しているか自動で確認できませんでした。同じアカウントの場合は保存済みのライブラリを保持し、アカウントを切り替える場合はローカルデータをリセットしてください。',
+  'continuity.keepAction': '保存済みのライブラリを保持',
+  'continuity.keepingAction': '保持しています…',
+  'continuity.resetAction': 'ローカルデータをリセット',
+  'continuity.resettingAction': 'リセット中…',
 };

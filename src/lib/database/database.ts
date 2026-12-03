@@ -37,10 +37,19 @@ import {
   BOOKS_SERVER_FILE_INDEX_NAME,
   BOOKS_SERVER_FILE_INDEX_SQL,
   migrations,
+  STUDY_STORAGE_MIGRATION_VERSION,
   V8_BOOK_COLUMNS,
   V9_BOOK_COLUMNS,
   V10_BOOK_COLUMNS,
+  V10_MIGRATION_VERSION,
 } from './schema';
+import {
+  isStrictLegacyPreferenceArray,
+  migrateLegacyPreferenceEntries,
+  type LegacyAnnotationRecord,
+  type LegacyBookmarkRecord,
+  type LegacyHistoryRecord,
+} from './study-records';
 
 export { mergeReaderPreferenceValue, READER_PREFERENCE_PREFIXES, type ReaderPreferencePrefix };
 
@@ -1515,9 +1524,8 @@ export async function resetLocalDatabase(): Promise<void> {
 }
 
 export type MigrationConnection = Pick<SQLiteDBConnection, 'execute' | 'getVersion'> &
-  Partial<Pick<SQLiteDBConnection, 'query'>>;
+  Partial<Pick<SQLiteDBConnection, 'query' | 'executeSet'>>;
 
-const LATEST_SCHEMA_VERSION = migrations[migrations.length - 1]!.version;
 const V1_READING_STATE_COLUMNS = [
   { name: 'chapter_label', definition: 'TEXT' },
   { name: 'server_page_num', definition: 'INTEGER' },
@@ -1716,6 +1724,374 @@ function buildBookSchemaReconciliationStatements(
   ].join('\n');
 }
 
+function insertLegacyAnnotationTask(record: LegacyAnnotationRecord): capTask {
+  return {
+    statement: `INSERT INTO annotations
+      (id, book_id, remote_id, cfi, xpath, ending_xpath, page_number, slot_index,
+       contains_spoiler, context, chapter_title, href, percentage, excerpt, note,
+       created_at, updated_at, remote_updated_at, sync_state, sync_revision,
+       attempt_count, last_attempt_at, last_error)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    values: [
+      record.id,
+      record.bookId,
+      record.remoteId,
+      record.cfi,
+      record.xpath,
+      record.endingXPath,
+      record.pageNumber,
+      record.slotIndex,
+      record.containsSpoiler ? 1 : 0,
+      record.context,
+      record.chapterTitle,
+      record.href,
+      record.percentage,
+      record.excerpt,
+      record.note,
+      record.createdAt,
+      record.updatedAt,
+      record.remoteUpdatedAt,
+      record.syncState,
+      record.syncRevision,
+      record.attemptCount,
+      record.lastAttemptAt,
+      record.lastError,
+    ],
+  };
+}
+
+function insertLegacyBookmarkTask(record: LegacyBookmarkRecord): capTask {
+  return {
+    statement: `INSERT INTO bookmarks
+      (id, book_id, remote_id, cfi, xpath, href, percentage, page_number, label,
+       excerpt, remote_title, remote_page_number, saved_at, updated_at, sync_state,
+       sync_revision, attempt_count, last_attempt_at, last_error)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    values: [
+      record.id,
+      record.bookId,
+      record.remoteId,
+      record.cfi,
+      record.xpath,
+      record.href,
+      record.percentage,
+      record.pageNumber,
+      record.label,
+      record.excerpt,
+      record.remoteTitle,
+      record.remotePageNumber,
+      record.savedAt,
+      record.updatedAt,
+      record.syncState,
+      record.syncRevision,
+      record.attemptCount,
+      record.lastAttemptAt,
+      record.lastError,
+    ],
+  };
+}
+
+function insertLegacyHistoryTask(record: LegacyHistoryRecord): capTask {
+  return {
+    statement: `INSERT INTO reading_history
+      (book_id, id, cfi, href, percentage, label, saved_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?)`,
+    values: [
+      record.bookId,
+      record.entry.id,
+      record.entry.cfi,
+      record.entry.href,
+      record.entry.percentage,
+      record.entry.label,
+      record.entry.savedAt,
+    ],
+  };
+}
+
+function upsertLegacyAnnotationTask(record: LegacyAnnotationRecord): capTask {
+  const task = insertLegacyAnnotationTask(record);
+  return {
+    ...task,
+    statement: `${task.statement} ON CONFLICT(id) DO UPDATE SET
+      cfi=excluded.cfi, chapter_title=excluded.chapter_title,
+      href=excluded.href, percentage=excluded.percentage,
+      excerpt=excluded.excerpt, note=excluded.note, created_at=excluded.created_at,
+      updated_at=excluded.updated_at,
+      sync_state=CASE WHEN annotations.remote_id IS NULL THEN 'pending_create' ELSE 'pending_update' END,
+      sync_revision=annotations.sync_revision+1, attempt_count=0,
+      last_attempt_at=NULL, last_error=NULL`,
+  };
+}
+
+function upsertLegacyBookmarkTask(record: LegacyBookmarkRecord): capTask {
+  const task = insertLegacyBookmarkTask(record);
+  return {
+    ...task,
+    statement: `${task.statement} ON CONFLICT(id) DO UPDATE SET
+      cfi=excluded.cfi, href=excluded.href,
+      percentage=excluded.percentage, label=excluded.label, saved_at=excluded.saved_at,
+      updated_at=excluded.updated_at,
+      sync_state=CASE WHEN bookmarks.remote_id IS NULL THEN 'pending_create' ELSE 'pending_update' END,
+      sync_revision=bookmarks.sync_revision+1, attempt_count=0,
+      last_attempt_at=NULL, last_error=NULL`,
+  };
+}
+
+function upsertLegacyHistoryTask(record: LegacyHistoryRecord): capTask {
+  const task = insertLegacyHistoryTask(record);
+  return {
+    ...task,
+    statement: `${task.statement} ON CONFLICT(book_id, id) DO UPDATE SET
+      cfi=excluded.cfi, href=excluded.href, percentage=excluded.percentage,
+      label=excluded.label, saved_at=excluded.saved_at`,
+  };
+}
+
+function legacyRecordId(bookId: string, id: string): string {
+  const prefix = `${bookId}:`;
+  return id.startsWith(prefix) ? id.slice(prefix.length) : id;
+}
+
+function preferenceRowsToRawValue(
+  prefix: ReaderPreferencePrefix,
+  bookId: string,
+  rows: readonly Record<string, unknown>[],
+): string | undefined {
+  if (rows.length === 0) return undefined;
+  const records = rows.map((row) => {
+    if (prefix === 'readerAnnotations:') {
+      return {
+        id: legacyRecordId(bookId, String(row.id)),
+        cfi: String(row.cfi),
+        excerpt: String(row.excerpt),
+        note: String(row.note),
+        createdAt: String(row.created_at),
+        ...(row.href != null ? { href: String(row.href) } : {}),
+        ...(row.chapter_title != null ? { chapter: String(row.chapter_title) } : {}),
+        ...(row.percentage != null ? { percentage: Number(row.percentage) } : {}),
+      };
+    }
+    return {
+      id: legacyRecordId(bookId, String(row.id)),
+      cfi: String(row.cfi),
+      href: String(row.href),
+      percentage: Number(row.percentage),
+      label: String(row.label),
+      savedAt: String(row.saved_at),
+    };
+  });
+  return JSON.stringify(records);
+}
+
+async function mergeNativeStudyPreferences(
+  db: SQLiteDBConnection,
+  values: Map<string, string>,
+  keys: readonly string[],
+): Promise<void> {
+  // A stored preference is authoritative; table rows are the fallback for table-only records.
+  const requested = new Map<string, Set<ReaderPreferencePrefix>>();
+  for (const key of keys) {
+    if (values.has(key)) continue;
+    const matched = matchReaderPreferenceKey(key);
+    if (!matched) continue;
+    const prefixes = requested.get(matched.bookId) ?? new Set<ReaderPreferencePrefix>();
+    prefixes.add(matched.prefix);
+    requested.set(matched.bookId, prefixes);
+  }
+  if (
+    requested.size === 0 ||
+    ((await db.getVersion()).version ?? 0) < STUDY_STORAGE_MIGRATION_VERSION
+  ) {
+    return;
+  }
+
+  const bookIds = [...requested.keys()];
+  const placeholders = bookIds.map(() => '?').join(', ');
+  const recordsByKey = new Map<string, Record<string, unknown>[]>();
+  const queries: Array<{
+    prefix: ReaderPreferencePrefix;
+    statement: string;
+  }> = [
+    {
+      prefix: 'readerAnnotations:',
+      statement: `SELECT id, book_id, cfi, href, percentage, excerpt, note, created_at,
+        chapter_title FROM annotations WHERE book_id IN (${placeholders})
+        AND sync_state != 'pending_delete' ORDER BY rowid`,
+    },
+    {
+      prefix: 'readerBookmarks:',
+      statement: `SELECT id, book_id, cfi, href, percentage, label, saved_at FROM bookmarks
+        WHERE book_id IN (${placeholders}) AND sync_state != 'pending_delete' ORDER BY rowid`,
+    },
+    {
+      prefix: 'readerHistory:',
+      statement: `SELECT id, book_id, cfi, href, percentage, label, saved_at FROM reading_history
+        WHERE book_id IN (${placeholders}) ORDER BY rowid`,
+    },
+  ];
+  for (const { prefix, statement } of queries) {
+    if (![...requested.values()].some((prefixes) => prefixes.has(prefix))) continue;
+    const result = await executeNativeQuery(db, statement, bookIds);
+    for (const row of (result.values ?? []) as Record<string, unknown>[]) {
+      const bookId = String(row.book_id);
+      if (!requested.get(bookId)?.has(prefix)) continue;
+      const key = `${prefix}${bookId}`;
+      const rows = recordsByKey.get(key) ?? [];
+      rows.push(row);
+      recordsByKey.set(key, rows);
+    }
+  }
+
+  for (const key of keys) {
+    if (values.has(key)) continue;
+    const matched = matchReaderPreferenceKey(key);
+    if (!matched) continue;
+    const relationalValue = preferenceRowsToRawValue(
+      matched.prefix,
+      matched.bookId,
+      recordsByKey.get(key) ?? [],
+    );
+    if (relationalValue !== undefined) values.set(key, relationalValue);
+  }
+}
+
+function studyRecordIds(
+  prefix: ReaderPreferencePrefix,
+  migration: ReturnType<typeof migrateLegacyPreferenceEntries>,
+): string[] {
+  if (prefix === 'readerAnnotations:') return migration.annotations.map((record) => record.id);
+  if (prefix === 'readerBookmarks:') return migration.bookmarks.map((record) => record.id);
+  return migration.history.map((record) => record.entry.id);
+}
+
+function deleteRemovedStudyRecordTasks(
+  prefix: ReaderPreferencePrefix,
+  bookId: string,
+  removedIds: readonly string[],
+  now: string,
+): capTask[] {
+  const table =
+    prefix === 'readerAnnotations:'
+      ? 'annotations'
+      : prefix === 'readerBookmarks:'
+        ? 'bookmarks'
+        : 'reading_history';
+  return removedIds.flatMap((id) => {
+    if (table === 'reading_history') {
+      return [
+        {
+          statement: 'DELETE FROM reading_history WHERE book_id = ? AND id = ?',
+          values: [bookId, id],
+        },
+      ];
+    }
+    return [
+      {
+        statement: `UPDATE ${table} SET sync_state='pending_delete',
+          sync_revision=sync_revision+1, updated_at=?, attempt_count=0,
+          last_attempt_at=NULL, last_error=NULL
+          WHERE book_id=? AND id=? AND remote_id IS NOT NULL`,
+        values: [now, bookId, id],
+      },
+      {
+        statement: `DELETE FROM ${table} WHERE book_id=? AND id=? AND remote_id IS NULL`,
+        values: [bookId, id],
+      },
+    ];
+  });
+}
+
+function buildReaderStudyPreferenceTasks(
+  preferences: ReadonlyMap<string, string>,
+  previousValues: ReadonlyMap<string, string | undefined>,
+  now: string,
+): capTask[] {
+  const tasks: capTask[] = [];
+  for (const [key, raw] of preferences) {
+    const matched = matchReaderPreferenceKey(key);
+    if (!matched || !isStrictLegacyPreferenceArray(matched.prefix, raw)) continue;
+    const migrated = migrateLegacyPreferenceEntries([[key, raw]], new Set([matched.bookId]));
+    const previousRaw = previousValues.get(key);
+    const previous =
+      previousRaw !== undefined && isStrictLegacyPreferenceArray(matched.prefix, previousRaw)
+        ? migrateLegacyPreferenceEntries([[key, previousRaw]], new Set([matched.bookId]))
+        : null;
+    const nextIds = new Set(studyRecordIds(matched.prefix, migrated));
+    const removedIds = previous
+      ? studyRecordIds(matched.prefix, previous).filter((id) => !nextIds.has(id))
+      : [];
+    if (matched.prefix === 'readerAnnotations:') {
+      tasks.push(
+        ...deleteRemovedStudyRecordTasks(matched.prefix, matched.bookId, removedIds, now),
+        ...migrated.annotations.map(upsertLegacyAnnotationTask),
+      );
+    } else if (matched.prefix === 'readerBookmarks:') {
+      tasks.push(
+        ...deleteRemovedStudyRecordTasks(matched.prefix, matched.bookId, removedIds, now),
+        ...migrated.bookmarks.map(upsertLegacyBookmarkTask),
+      );
+    } else {
+      tasks.push(
+        ...deleteRemovedStudyRecordTasks(matched.prefix, matched.bookId, removedIds, now),
+        ...migrated.history.map(upsertLegacyHistoryTask),
+      );
+    }
+  }
+  return tasks;
+}
+
+async function buildLegacyStudyMigrationTasks(
+  db: Pick<SQLiteDBConnection, 'query'>,
+): Promise<{ insertTasks: capTask[] }> {
+  let preferenceRows: Record<string, unknown>[];
+  try {
+    preferenceRows =
+      (
+        await db.query(
+          `SELECT key, value FROM preferences
+           WHERE key LIKE 'readerAnnotations:%'
+              OR key LIKE 'readerBookmarks:%'
+              OR key LIKE 'readerHistory:%'`,
+        )
+      ).values ?? [];
+  } catch (error) {
+    if (isMissingTableError(error, 'preferences')) return { insertTasks: [] };
+    throw error;
+  }
+  if (preferenceRows.length === 0) return { insertTasks: [] };
+
+  let bookRows: Record<string, unknown>[];
+  try {
+    bookRows =
+      (
+        await db.query(`SELECT id FROM books
+          WHERE server_id = (
+            SELECT id FROM server_config ORDER BY last_connected_at DESC LIMIT 1
+          )`)
+      ).values ?? [];
+  } catch (error) {
+    if (isMissingTableError(error, 'books') || isMissingTableError(error, 'server_config')) {
+      return { insertTasks: [] };
+    }
+    throw error;
+  }
+
+  const activeBookIds = new Set(bookRows.map((row) => String(row.id)));
+  if (activeBookIds.size === 0) return { insertTasks: [] };
+
+  const migrated = migrateLegacyPreferenceEntries(
+    preferenceRows.map((row) => [String(row.key), row.value] as [string, unknown]),
+    activeBookIds,
+  );
+  return {
+    insertTasks: [
+      ...migrated.annotations.map(insertLegacyAnnotationTask),
+      ...migrated.bookmarks.map(insertLegacyBookmarkTask),
+      ...migrated.history.map(insertLegacyHistoryTask),
+    ],
+  };
+}
+
 export async function migrateDatabase(db: MigrationConnection): Promise<void> {
   const current = await db.getVersion();
   const currentVersion = current.version ?? 0;
@@ -1723,6 +2099,20 @@ export async function migrateDatabase(db: MigrationConnection): Promise<void> {
   for (const migration of migrations) {
     if (migration.version <= currentVersion) continue;
     const prepared = await buildIdempotentMigrationSql(db, migration, columnsByTable);
+    if (migration.version === STUDY_STORAGE_MIGRATION_VERSION && currentVersion >= 3) {
+      if (typeof db.query !== 'function' || typeof db.executeSet !== 'function') {
+        throw new Error('SQLite v11 migration requires query and executeSet support.');
+      }
+      const legacyMigration = await buildLegacyStudyMigrationTasks({ query: db.query.bind(db) });
+      const tasks: capTask[] = [
+        ...splitSqlStatements(prepared.sql).map((statement) => ({ statement })),
+        ...legacyMigration.insertTasks,
+        { statement: `PRAGMA user_version = ${migration.version};` },
+      ];
+      await runNativeStatementSet({ executeSet: db.executeSet.bind(db) }, tasks);
+      prepared.commitStagedColumns();
+      continue;
+    }
     const fullSql = prepared.sql
       ? `${prepared.sql}\nPRAGMA user_version = ${migration.version};`
       : `PRAGMA user_version = ${migration.version};`;
@@ -1730,7 +2120,7 @@ export async function migrateDatabase(db: MigrationConnection): Promise<void> {
     prepared.commitStagedColumns();
   }
 
-  if (currentVersion > LATEST_SCHEMA_VERSION) {
+  if (currentVersion > V10_MIGRATION_VERSION) {
     const probeAssignments = REQUIRED_BOOK_COLUMNS.map(
       (column) => `${column.name} = ${column.name}`,
     ).join(', ');
@@ -5404,34 +5794,58 @@ function enqueuePreferenceFlushOnConnection(db: SQLiteDBConnection, generation: 
     const now = new Date().toISOString();
     try {
       const batchValues = new Map<string, string>();
+      const previousValues = new Map<string, string | undefined>();
+      const hasReaderPreference = [...snapshot.keys()].some((key) => matchReaderPreferenceKey(key));
+      const studyStorageEnabled =
+        hasReaderPreference &&
+        ((await db.getVersion()).version ?? 0) >= STUDY_STORAGE_MIGRATION_VERSION;
       for (const [key, entry] of snapshot) {
         const parsed = recentLineageRemaps.size > 0 ? matchReaderPreferenceKey(key) : null;
+        let resolvedKey = key;
         if (parsed && resolveRemappedBookId(parsed.bookId) !== parsed.bookId) {
           const effectiveId = await resolveNativeRemappedBookId(db, parsed.bookId);
           if (effectiveId !== parsed.bookId) {
             const targetKey = `${parsed.prefix}${effectiveId}`;
-            let existingTarget = batchValues.get(targetKey);
-            if (existingTarget === undefined) {
+            if (!previousValues.has(targetKey)) {
               const targetRows = await db.query('SELECT value FROM preferences WHERE key=?', [
                 targetKey,
               ]);
               const storedValue = targetRows.values?.[0]?.value;
-              if (typeof storedValue === 'string') existingTarget = storedValue;
+              previousValues.set(
+                targetKey,
+                typeof storedValue === 'string' ? storedValue : undefined,
+              );
             }
+            resolvedKey = targetKey;
+            const existingTarget = batchValues.get(targetKey) ?? previousValues.get(targetKey);
             const merged =
               mergeReaderPreferenceValue(parsed.prefix, existingTarget, entry.value) ?? entry.value;
             batchValues.set(targetKey, merged);
             continue;
           }
         }
+        if (
+          studyStorageEnabled &&
+          matchReaderPreferenceKey(resolvedKey) &&
+          !previousValues.has(resolvedKey)
+        ) {
+          const existingRows = await db.query('SELECT value FROM preferences WHERE key=?', [
+            resolvedKey,
+          ]);
+          const storedValue = existingRows.values?.[0]?.value;
+          previousValues.set(
+            resolvedKey,
+            typeof storedValue === 'string' ? storedValue : undefined,
+          );
+        }
         const existing = batchValues.get(key);
         if (existing !== undefined && parsed) {
           batchValues.set(
-            key,
+            resolvedKey,
             mergeReaderPreferenceValue(parsed.prefix, existing, entry.value) ?? entry.value,
           );
         } else {
-          batchValues.set(key, entry.value);
+          batchValues.set(resolvedKey, entry.value);
         }
       }
       if (generation !== databaseResetGeneration) {
@@ -5448,12 +5862,20 @@ function enqueuePreferenceFlushOnConnection(db: SQLiteDBConnection, generation: 
         }
         return;
       }
-      await db.run(
-        `INSERT INTO preferences (key,value,updated_at)
-        VALUES ${Array.from(batchValues, () => '(?,?,?)').join(', ')}
-        ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at`,
-        Array.from(batchValues, ([key, value]) => [key, value, now]).flat(),
-      );
+      const preferenceTask: capTask = {
+        statement: `INSERT INTO preferences (key,value,updated_at)
+          VALUES ${Array.from(batchValues, () => '(?,?,?)').join(', ')}
+          ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at`,
+        values: Array.from(batchValues, ([key, value]) => [key, value, now]).flat(),
+      };
+      if (studyStorageEnabled) {
+        await runNativeStatementSet(db, [
+          preferenceTask,
+          ...buildReaderStudyPreferenceTasks(batchValues, previousValues, now),
+        ]);
+      } else {
+        await db.run(preferenceTask.statement, preferenceTask.values);
+      }
       if (
         resetting ||
         retiredConnections.has(db) ||
@@ -5548,6 +5970,7 @@ export async function getPreferences(keys: readonly string[]): Promise<Map<strin
     [...keys],
   );
   const values = new Map((result.values ?? []).map((row) => [String(row.key), String(row.value)]));
+  await mergeNativeStudyPreferences(db, values, keys);
   if (
     !resetting &&
     connection === db &&

@@ -1872,18 +1872,18 @@ describe('App cold-launch parallel hydration', () => {
       return { status: 200, headers: {}, url, data: [] };
     });
 
-    // Offline cold launch with pendingServerIdentityGate: cached book rows, download adoption,
-    // cover requests, and progress uploads stay fail-closed.
+    // Offline cold launch with pendingServerIdentityGate: downloaded books remain visible and readable
+    // offline while cover requests and progress uploads stay paused until verification completes.
     networkGetStatusMock.mockResolvedValue({ connected: false, connectionType: 'none' });
     mounted = mount(App, { target: container });
-    await flushMicrotasks(8);
-
-    expect(container.textContent).not.toContain('Static Glows Handbook');
-    expect(listDownloadedEpubsMock).not.toHaveBeenCalled();
+    await vi.waitFor(() => {
+      expect(container.textContent).toContain('Static Glows Handbook');
+    });
+    expect(listDownloadedEpubsMock).toHaveBeenCalledTimes(1);
     expect(requestedUrls).toEqual([]);
 
     // Reconnect starts refresh + account probe; before /api/Account/refresh-account resolves,
-    // cached rows, covers, and progress uploads remain blocked.
+    // local books remain accessible while remote cover downloads and progress uploads stay blocked.
     networkGetStatusMock.mockResolvedValue({ connected: true, connectionType: 'wifi' });
     for (const listener of networkListeners) {
       listener({ connected: true, connectionType: 'wifi' });
@@ -1892,21 +1892,21 @@ describe('App cold-launch parallel hydration', () => {
     await vi.waitFor(() => {
       expect(requestedUrls.some((url) => url.endsWith('/api/Account/refresh-account'))).toBe(true);
     });
-    expect(container.textContent).not.toContain('Static Glows Handbook');
+    expect(container.textContent).toContain('Static Glows Handbook');
     expect(requestedUrls.some((url) => url.includes('/api/Image/'))).toBe(false);
     expect(requestedUrls.some((url) => url.includes('/api/Reader/save-progress'))).toBe(false);
 
     // Once account + catalog continuity verify, the gate clears and Library publishes the verified book.
     accountDeferred.resolve({ id: 1, username: 'reader' });
     await vi.waitFor(() => {
-      expect(container.textContent).toContain('Static Glows Handbook');
+      expect(saveServerMock).toHaveBeenCalledWith(
+        expect.objectContaining({ id: 'server-1' }),
+        expect.objectContaining({
+          pendingIdentityGate: null,
+          expectedCurrentServerId: 'server-1',
+        }),
+      );
     });
-    expect(saveServerMock).toHaveBeenCalledWith(
-      expect.objectContaining({ id: 'server-1' }),
-      expect.objectContaining({
-        pendingIdentityGate: null,
-        expectedCurrentServerId: 'server-1',
-      }),
-    );
+    expect(container.textContent).toContain('Static Glows Handbook');
   });
 });

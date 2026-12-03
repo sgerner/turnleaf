@@ -746,6 +746,21 @@ export const en = {
   'bookLabels.downloadedForOffline': 'downloaded for offline reading',
   'bookLabels.percentComplete': '{percent}% complete',
   'bookLabels.bookActionsFor': 'Book actions for {title}',
+
+  // Server continuity confirmation dialogs
+  'continuity.differentAccount.title': 'Reset local library for this account?',
+  'continuity.differentAccount.body':
+    'These credentials belong to a different Kavita account. Resetting clears your saved books, downloads, bookmarks, highlights, notes, and unsynced reading progress from this device.',
+  'continuity.incompatibleLibraries.title': 'Reset local library for this server?',
+  'continuity.incompatibleLibraries.body':
+    'This server’s book libraries do not match your saved library. Resetting clears your saved books, downloads, bookmarks, highlights, notes, and unsynced reading progress from this device.',
+  'continuity.unverified.title': 'Keep your saved library or reset local data?',
+  'continuity.unverified.body':
+    'Turnleaf could not verify automatically that this connection uses the same Kavita account. Keep your saved library if this is the same account, or reset local data if you are switching accounts.',
+  'continuity.keepAction': 'Keep saved library',
+  'continuity.keepingAction': 'Keeping library…',
+  'continuity.resetAction': 'Reset local data',
+  'continuity.resettingAction': 'Resetting…',
 } as const satisfies Record<string, string>;
 
 export type MessageKey = keyof typeof en;
