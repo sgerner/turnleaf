@@ -8366,6 +8366,7 @@ describe('Reader return stack and excursion gating integration', () => {
     expect(appStateListeners).toHaveLength(1);
 
     // 1. Start background syncLatestLocation(false); restore remote target first, then pause inside progress.accept(resolvedCfi)
+    appStateListeners[0]!({ isActive: false });
     appStateListeners[0]!({ isActive: true });
     await acceptPaused;
 
