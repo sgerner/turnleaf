@@ -2331,6 +2331,36 @@ describe('local EPUB directory listing and bulk cleanup', () => {
     await expect(clearCoverCache('server-1')).rejects.toThrow('EACCES: cover dir busy');
   });
 
+  it('returns verified OPF spineCount from downloadEpub and verifyDownloadedEpub', async () => {
+    const sampleEpub = readFileSync('dev/kavita/data/Books/lorem-ipsum.epub');
+    vi.mocked(FileTransfer.downloadFile).mockImplementationOnce(async () => {
+      native.body = sampleEpub;
+      return {} as never;
+    });
+
+    const downloaded = await downloadEpub(
+      'https://books.example.com/api/Download/chapter?chapterId=42',
+      'secret',
+      'spine-check',
+      undefined,
+      'https://books.example.com',
+    );
+    expect(downloaded).toMatchObject({
+      relativePath: 'books/spine-check.epub',
+      size: sampleEpub.byteLength,
+      transferredSize: sampleEpub.byteLength,
+      spineCount: 2,
+    });
+
+    native.body = sampleEpub;
+    const verified = await verifyDownloadedEpub('books/spine-check.epub');
+    expect(verified).toMatchObject({
+      relativePath: 'books/spine-check.epub',
+      size: sampleEpub.byteLength,
+      spineCount: 2,
+    });
+  });
+
   it('generates tokenized EPUB paths, enforces claimedPaths in bookDownloadPath, and isolates server prefixes for .dl-<token> files', async () => {
     const tokenized = createTokenizedBookFileId('server-1:2:42');
     expect(tokenized).toMatch(/^server-1-2-42\.dl-[a-z0-9-]+$/i);

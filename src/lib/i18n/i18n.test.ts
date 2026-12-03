@@ -63,8 +63,10 @@ describe('i18n locale resolution and fallback', () => {
     expect(resolveSystemLocale(['ja-JP'])).toBe('ja');
     expect(resolveSystemLocale(['en-US', 'zh-CN'])).toBe('en');
     expect(resolveSystemLocale(['ko-KR', 'zh-CN'])).toBe('zh-Hans');
-    expect(resolveSystemLocale(['zh-TW'])).toBe('en');
-    expect(resolveSystemLocale(['zh-Hant-HK'])).toBe('en');
+    expect(resolveSystemLocale(['zh-TW'])).toBe('zh-Hans');
+    expect(resolveSystemLocale(['zh-HK'])).toBe('zh-Hans');
+    expect(resolveSystemLocale(['zh-Hant'])).toBe('zh-Hans');
+    expect(resolveSystemLocale(['zh-Hant-HK'])).toBe('zh-Hans');
     expect(resolveSystemLocale(['ko-KR'])).toBe('en');
     expect(resolveSystemLocale([])).toBe('en');
   });
@@ -343,6 +345,20 @@ describe('i18n locale resolution and fallback', () => {
       expect(
         ariaLabel.startsWith(visible),
         `WCAG 2.5.3 Return to link prefix mismatch for ${locale}: "${ariaLabel}" vs "${visible}"`,
+      ).toBe(true);
+
+      const authorChip = messages['library.activeAuthorChip']!;
+      const authorChipAria = messages['library.clearAuthorChipAriaLabel']!;
+      expect(
+        authorChipAria.startsWith(authorChip),
+        `WCAG 2.5.3 Author chip prefix mismatch for ${locale}: "${authorChipAria}" vs "${authorChip}"`,
+      ).toBe(true);
+
+      const seriesChip = messages['library.activeSeriesChip']!;
+      const seriesChipAria = messages['library.clearSeriesChipAriaLabel']!;
+      expect(
+        seriesChipAria.startsWith(seriesChip),
+        `WCAG 2.5.3 Series chip prefix mismatch for ${locale}: "${seriesChipAria}" vs "${seriesChip}"`,
       ).toBe(true);
     }
   });

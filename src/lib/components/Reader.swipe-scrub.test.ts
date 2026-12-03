@@ -310,10 +310,10 @@ describe('Reader.svelte scrubbing, page jumps, empty TOC controls, and one-tap r
     flushSync(() => pageIndicator.click());
 
     const jumpDialog = host.querySelector<HTMLElement>('#reader-jump')!;
-    const backdrop = host.querySelector<HTMLElement>('.reader-panel-backdrop');
+    const backdrop = jumpDialog.parentElement;
     expect(backdrop?.tagName).toBe('DIV');
     expect(backdrop?.getAttribute('role')).toBe('presentation');
-    expect(backdrop?.getAttribute('aria-hidden')).toBe('true');
+    expect(backdrop?.hasAttribute('aria-hidden')).toBe(false);
     expect(host.querySelector<HTMLElement>('.reader-viewport')?.inert).toBe(true);
 
     (document.activeElement as HTMLElement | null)?.blur();
