@@ -247,6 +247,67 @@ function progress(
   return n;
 }
 
+function optionalCount(
+  value: unknown,
+  endpoint: string,
+  base: CollectionPath,
+  chapterIndex: number,
+  fileIndex: number,
+  field: string,
+  onFallback: () => void,
+): number | undefined {
+  if (value === undefined || value === null) return undefined;
+  const n = integer(value);
+  if (n !== undefined) return n;
+  onFallback();
+  fallback(endpoint, formatPath(base, chapterIndex, 'files', fileIndex, field), value, 'integer');
+  return undefined;
+}
+
+/**
+ * Extract only a terminal file basename and strip server directory paths, drive
+ * prefixes, and control characters so host filesystem layout never enters local
+ * records or diagnostics.
+ */
+export function sanitizeEpubFileName(value: unknown): string | null {
+  if (typeof value !== 'string') return null;
+  const hasSeparator = /[\\/]/.test(value);
+  const tail = hasSeparator ? (value.split(/[\\/]/).at(-1) ?? '') : value.replace(/^[A-Za-z]:/, '');
+  const cleaned = [...tail]
+    .filter((character) => {
+      const code = character.charCodeAt(0);
+      return code >= 0x20 && code !== 0x7f;
+    })
+    .join('')
+    .trim();
+  if (!cleaned || cleaned === '.' || cleaned === '..') return null;
+  return cleaned.slice(0, 255);
+}
+
+function resolveFileName(
+  file: Row,
+  endpoint: string,
+  base: CollectionPath,
+  chapterIndex: number,
+  fileIndex: number,
+  onFallback: () => void,
+): string | undefined {
+  const raw = file.filePath !== undefined ? file.filePath : file.fileName;
+  const fieldName = file.filePath !== undefined ? 'filePath' : 'fileName';
+  if (raw === undefined || raw === null) return undefined;
+  if (typeof raw !== 'string') {
+    onFallback();
+    fallback(
+      endpoint,
+      formatPath(base, chapterIndex, 'files', fileIndex, fieldName),
+      raw,
+      'string',
+    );
+    return undefined;
+  }
+  return sanitizeEpubFileName(raw) ?? undefined;
+}
+
 export function normalizeLibraries(payload: unknown): KavitaLibrary[] {
   if (!Array.isArray(payload)) throw new KavitaPayloadError('$', 'array', payload);
   return payload.map((value, index) => {
@@ -259,7 +320,10 @@ export function normalizeLibraries(payload: unknown): KavitaLibrary[] {
   });
 }
 
-export function normalizeSeriesPage(payload: unknown): KavitaSeries[] {
+export function normalizeSeriesPage(
+  payload: unknown,
+  allowedLibraryIds?: ReadonlySet<number>,
+): KavitaSeries[] {
   if (!Array.isArray(payload)) throw new KavitaPayloadError('$', 'array', payload);
   const result: KavitaSeries[] = [];
   for (let index = 0; index < payload.length; index += 1) {
@@ -267,11 +331,12 @@ export function normalizeSeriesPage(payload: unknown): KavitaSeries[] {
     const format = integer(row.format);
     // Other Kavita media are irrelevant to an EPUB reader; their metadata must not block it.
     if (format !== undefined && NON_EPUB_FORMATS.has(format)) continue;
+    const libraryId = id(row.libraryId, '$', index, 'libraryId');
+    if (allowedLibraryIds && !allowedLibraryIds.has(libraryId)) continue;
     if (format !== 3) {
       fallback(SERIES_ENDPOINT, formatPath('$', index, 'format'), row.format, 'known format');
     }
     const idValue = id(row.id, '$', index, 'id');
-    const libraryId = id(row.libraryId, '$', index, 'libraryId');
     const hasCoverImage = optionalBoolean(row.hasCoverImage);
     const coverImageLocked = optionalBoolean(row.coverImageLocked);
     const lastModifiedUtc = optionalDate(row.lastModifiedUtc);
@@ -353,17 +418,51 @@ function finiteNumber(value: unknown): number | undefined {
   return typeof value === 'number' && Number.isFinite(value) ? value : undefined;
 }
 
+function optionalFiniteNumber(
+  value: unknown,
+  endpoint: string,
+  base: CollectionPath,
+  index: number,
+  field: string,
+  onFallback?: () => void,
+): number | undefined {
+  if (value == null) return undefined;
+  const parsed = finiteNumber(value);
+  if (parsed !== undefined) return parsed;
+  onFallback?.();
+  fallback(endpoint, formatPath(base, index, field), value, 'number');
+  return undefined;
+}
+
+/** Kavita uses -100000 for loose leaves and 100000 for special sequence values. */
+export function usableSequenceNumber(value: number | null | undefined): number | null {
+  if (typeof value !== 'number' || !Number.isFinite(value) || value < 0 || value >= 100_000) {
+    return null;
+  }
+  return value;
+}
+
+function usableVolumeNumber(value: unknown): number | undefined {
+  return usableSequenceNumber(finiteNumber(value)) ?? undefined;
+}
+
 function booleanMarker(value: unknown): boolean | undefined {
   return typeof value === 'boolean' ? value : undefined;
 }
 
-function matchesCachedChapter(row: Row, cached: KavitaChapter, parentVolumeId?: number): boolean {
+function matchesCachedChapter(
+  row: Row,
+  cached: KavitaChapter,
+  parentVolumeId?: number,
+  parentVolumeNumber?: number,
+): boolean {
   const volumeId = row.volumeId == null ? parentVolumeId : integer(row.volumeId);
   if (row.volumeTitle != null && typeof row.volumeTitle !== 'string') return false;
   const volumeTitle =
     typeof row.volumeTitle === 'string' && row.volumeTitle ? row.volumeTitle : undefined;
   if (
     volumeId !== cached.volumeId ||
+    parentVolumeNumber !== cached.volumeNumber ||
     volumeTitle !== cached.volumeTitle ||
     row.title !== cached.title ||
     row.titleName !== cached.titleName ||
@@ -373,6 +472,8 @@ function matchesCachedChapter(row: Row, cached: KavitaChapter, parentVolumeId?: 
     trimmedMarker(row.range) !== cached.range ||
     trimmedMarker(row.number) !== cached.number ||
     finiteNumber(row.sortOrder) !== cached.sortOrder ||
+    finiteNumber(row.minNumber) !== cached.minNumber ||
+    finiteNumber(row.maxNumber) !== cached.maxNumber ||
     booleanMarker(row.isSpecial) !== cached.isSpecial ||
     trimmedMarker(row.isbn) !== cached.isbn
   )
@@ -393,7 +494,12 @@ function matchesCachedChapter(row: Row, cached: KavitaChapter, parentVolumeId?: 
     return false;
 
   const files = row.files;
-  if (!Array.isArray(files) || files.length !== cached.files.length) return false;
+  if (
+    !Array.isArray(files) ||
+    files.length !== cached.files.length ||
+    files.length > 1 !== Boolean(cached.hasMultipleFiles)
+  )
+    return false;
   const format = integer(row.format);
   for (let i = 0; i < files.length; i += 1) {
     const file = files[i];
@@ -407,6 +513,19 @@ function matchesCachedChapter(row: Row, cached: KavitaChapter, parentVolumeId?: 
       !isChapterEpubFile(integer(file.format), extension, format)
     )
       return false;
+    if (file.pages == null) {
+      if (cachedFile.pages !== undefined) return false;
+    } else {
+      const filePages = integer(file.pages);
+      if (filePages === undefined || filePages !== cachedFile.pages) return false;
+    }
+    const rawName = file.filePath !== undefined ? file.filePath : file.fileName;
+    if (rawName == null) {
+      if (cachedFile.fileName !== undefined) return false;
+    } else {
+      if (typeof rawName !== 'string') return false;
+      if ((sanitizeEpubFileName(rawName) ?? undefined) !== cachedFile.fileName) return false;
+    }
   }
 
   const writers = row.writers;
@@ -424,6 +543,7 @@ function chapters(
   markIncomplete: (path: string, value: unknown) => void,
   cache: Map<number, KavitaChapter>,
   parentVolumeId?: number,
+  parentVolumeNumber?: number,
 ): KavitaChapter[] {
   const result: KavitaChapter[] = [];
   for (let index = 0; index < values.length; index += 1) {
@@ -431,7 +551,7 @@ function chapters(
     if (isRecord(value)) {
       const candidateId = integer(value.id);
       const cached = candidateId === undefined ? undefined : cache.get(candidateId);
-      if (cached && matchesCachedChapter(value, cached, parentVolumeId)) {
+      if (cached && matchesCachedChapter(value, cached, parentVolumeId, parentVolumeNumber)) {
         result.push(cached);
         continue;
       }
@@ -450,6 +570,7 @@ function chapters(
     if (!files.length)
       throw new KavitaPayloadError(formatPath(base, index, 'files'), 'nonempty array', files);
 
+    const hasMultipleFiles = files.length > 1;
     let hadFallback = false;
     const onFallback = (): void => {
       hadFallback = true;
@@ -469,21 +590,36 @@ function chapters(
           file.format,
         );
       }
-      epubFiles.push({
-        id: id(file.id, base, index, 'files', fileIndex, 'id'),
+      const fileId = id(file.id, base, index, 'files', fileIndex, 'id');
+      const bytes = count(
+        file.bytes,
+        DETAIL_ENDPOINT,
+        base,
+        index,
+        'files',
+        onFallback,
+        fileIndex,
+        'bytes',
+      );
+      const filePages = optionalCount(
+        file.pages,
+        DETAIL_ENDPOINT,
+        base,
+        index,
+        fileIndex,
+        'pages',
+        onFallback,
+      );
+      const fileName = resolveFileName(file, DETAIL_ENDPOINT, base, index, fileIndex, onFallback);
+      const normalizedFile: KavitaFile = {
+        id: fileId,
         format: 3,
         extension,
-        bytes: count(
-          file.bytes,
-          DETAIL_ENDPOINT,
-          base,
-          index,
-          'files',
-          onFallback,
-          fileIndex,
-          'bytes',
-        ),
-      });
+        bytes,
+      };
+      if (filePages !== undefined) normalizedFile.pages = filePages;
+      if (fileName !== undefined) normalizedFile.fileName = fileName;
+      epubFiles.push(normalizedFile);
     }
     if (!epubFiles.length) continue;
 
@@ -543,7 +679,30 @@ function chapters(
     const lastFolderScanned = optionalDate(row.lastFolderScanned);
     const range = trimmedMarker(row.range);
     const number = trimmedMarker(row.number);
-    const sortOrder = finiteNumber(row.sortOrder);
+    const sortOrder = optionalFiniteNumber(
+      row.sortOrder,
+      DETAIL_ENDPOINT,
+      base,
+      index,
+      'sortOrder',
+      onFallback,
+    );
+    const minNumber = optionalFiniteNumber(
+      row.minNumber,
+      DETAIL_ENDPOINT,
+      base,
+      index,
+      'minNumber',
+      onFallback,
+    );
+    const maxNumber = optionalFiniteNumber(
+      row.maxNumber,
+      DETAIL_ENDPOINT,
+      base,
+      index,
+      'maxNumber',
+      onFallback,
+    );
     const isSpecial = booleanMarker(row.isSpecial);
     const isbn = trimmedMarker(row.isbn);
 
@@ -559,6 +718,7 @@ function chapters(
       pages,
       lastReadingProgressUtc,
     };
+    if (hasMultipleFiles) normalized.hasMultipleFiles = true;
     if (volumeTitle !== undefined) normalized.volumeTitle = volumeTitle;
     if (pagesRead !== undefined) normalized.pagesRead = pagesRead;
     if (coverImage !== undefined) normalized.coverImage = coverImage;
@@ -569,6 +729,9 @@ function chapters(
     if (range !== undefined) normalized.range = range;
     if (number !== undefined) normalized.number = number;
     if (sortOrder !== undefined) normalized.sortOrder = sortOrder;
+    if (minNumber !== undefined) normalized.minNumber = minNumber;
+    if (maxNumber !== undefined) normalized.maxNumber = maxNumber;
+    if (parentVolumeNumber !== undefined) normalized.volumeNumber = parentVolumeNumber;
     if (isSpecial !== undefined) normalized.isSpecial = isSpecial;
     if (isbn !== undefined) normalized.isbn = isbn;
     if (!hadFallback && !cache.has(chapterId)) {
@@ -616,7 +779,16 @@ export function normalizeSeriesDetail(payload: unknown): KavitaSeriesDetail {
     const volume = object(rawVolumes[index], '$.volumes', index);
     const volumeId = integer(volume.id);
     const volumeChapters = collection(volume, 'chapters', '$.volumes', index, markIncomplete);
-    const items = chapters(volumeChapters, index, markIncomplete, cache, volumeId);
+    const parentVolumeNumber =
+      usableVolumeNumber(volume.minNumber) ?? usableVolumeNumber(volume.number);
+    const items = chapters(
+      volumeChapters,
+      index,
+      markIncomplete,
+      cache,
+      volumeId,
+      parentVolumeNumber,
+    );
     if (!items.length) continue;
     const volumeIdValue = id(volume.id, '$.volumes', index, 'id');
     const name = optionalText(volume.name, DETAIL_ENDPOINT, '$.volumes', index, 'name');
@@ -627,6 +799,20 @@ export function normalizeSeriesDetail(payload: unknown): KavitaSeriesDetail {
       index,
       'minNumber',
     );
+    const maxNumber = optionalFiniteNumber(
+      volume.maxNumber,
+      DETAIL_ENDPOINT,
+      '$.volumes',
+      index,
+      'maxNumber',
+    );
+    const number = optionalFiniteNumber(
+      volume.number,
+      DETAIL_ENDPOINT,
+      '$.volumes',
+      index,
+      'number',
+    );
     const coverImage = optionalCoverImage(volume.coverImage);
     const hasCoverImage = optionalBoolean(volume.hasCoverImage);
     const coverImageLocked = optionalBoolean(volume.coverImageLocked);
@@ -635,6 +821,8 @@ export function normalizeSeriesDetail(payload: unknown): KavitaSeriesDetail {
     const normalizedVolume: KavitaVolume = { id: volumeIdValue, chapters: items };
     if (name !== undefined) normalizedVolume.name = name;
     if (minNumber !== undefined) normalizedVolume.minNumber = minNumber;
+    if (maxNumber !== undefined) normalizedVolume.maxNumber = maxNumber;
+    if (number !== undefined) normalizedVolume.number = number;
     if (coverImage !== undefined) normalizedVolume.coverImage = coverImage;
     if (hasCoverImage !== undefined) normalizedVolume.hasCoverImage = hasCoverImage;
     if (coverImageLocked !== undefined) normalizedVolume.coverImageLocked = coverImageLocked;

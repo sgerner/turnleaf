@@ -148,6 +148,8 @@ export const en = {
   'library.settingsTitle': 'Settings',
   'library.refreshLibraryAriaLabel': 'Refresh library',
   'library.refreshTitle': 'Refresh',
+  'library.continueReadingNextVolume': 'Continue reading · Next volume',
+  'library.downloadToResumeSuffix': '· Download to resume',
   'library.continueReading': 'Continue reading',
   'library.unknownAuthor': 'Unknown author',
   'library.complete': 'complete',
@@ -276,6 +278,8 @@ export const en = {
     'Turnleaf could not read the downloaded book. The file was kept. Try opening it again.',
   'library.msg.openProgressFailed':
     'Turnleaf could not load the saved reading position. Try opening the book again.',
+  'library.msg.downloadedFileMissingOffline':
+    'The downloaded file is missing. Connect to Kavita to download it again.',
   'library.msg.downloadedFileMissing': 'The downloaded file is missing. Download it again.',
   'library.msg.savedPositionChangedReopen':
     'The saved reading position changed. Open the book again.',
@@ -323,6 +327,7 @@ export const en = {
   'bookActions.downloadAndOpen': 'Download and open',
   'bookActions.updateDownload': 'Update download',
   'bookActions.downloadForOffline': 'Download for offline',
+  'bookActions.savedOnThisDevice': 'Saved on this device',
   'bookActions.syncFurthestRead': 'Sync furthest read',
   'bookActions.markAsRead': 'Mark as read',
   'bookActions.removeDownload': 'Remove download',
@@ -480,6 +485,7 @@ export const en = {
   'reader.toolbar.textAriaLabel': 'Text, reading appearance',
   'reader.toolbar.textTitle': 'Reading appearance',
   'reader.toolbar.text': 'Text',
+  'reader.toolbar.marksActiveAriaLabel': 'Marks, page bookmarked, bookmarks and history',
   'reader.toolbar.marksAriaLabel': 'Marks, bookmarks and history',
   'reader.toolbar.marksTitle': 'Open bookmarks and history',
   'reader.toolbar.marks': 'Marks',
@@ -509,6 +515,8 @@ export const en = {
   'reader.appearance.pageMargins': 'Page margins',
   'reader.appearance.bottomMargin': 'Bottom margin',
   'reader.appearance.paragraphSpacing': 'Paragraph spacing',
+  'reader.appearance.letterSpacing': 'Letter spacing',
+  'reader.appearance.wordSpacing': 'Word spacing',
   'reader.appearance.em': '{value} em',
   'reader.appearance.alignment': 'Alignment',
   'reader.appearance.alignmentNatural': 'Natural',

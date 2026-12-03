@@ -259,6 +259,8 @@ describe('ReaderSession theme CSS replacement, palette caching, and resize inter
       ...defaultAppearance,
       fontSize: 24,
       paragraphSpacing: 1.0,
+      letterSpacing: 0.04,
+      wordSpacing: 0.1,
       alignment: 'justify',
       publisherStyles: true,
     });
@@ -270,12 +272,28 @@ describe('ReaderSession theme CSS replacement, palette caching, and resize inter
     ) as HTMLStyleElement | null;
     expect(styleEl?.sheet?.cssRules).toHaveLength(19);
     expect(styleOf('body-copy').fontSize).toBe('24px');
+    expect(styleOf('body-copy').letterSpacing).toBe('0.96px');
+    expect(styleOf('body-copy').wordSpacing).toBe('2.4px');
     expect(styleOf('body-copy').textAlign).toBe('justify');
     expect(styleOf('body-copy').marginBottom).toBe('24px');
     expect(styleOf('scene-break').textAlign).toBe('center');
     expect(styleOf('scene-break').marginBottom).toBe('36px');
     expect(styleOf('epigraph-line').textAlign).toBe('right');
     expect(styleOf('epigraph-line').marginBottom).toBe('6px');
+
+    mockRendition.display.mockClear();
+    session.applyAppearance({
+      ...defaultAppearance,
+      fontSize: 24,
+      paragraphSpacing: 1.0,
+      letterSpacing: 0.08,
+      wordSpacing: 0.12,
+      alignment: 'justify',
+      publisherStyles: true,
+    });
+    expect(mockRendition.display).toHaveBeenCalledExactlyOnceWith(savedCfi);
+    expect(styleOf('body-copy').letterSpacing).toBe('1.92px');
+    expect(styleOf('body-copy').wordSpacing).toBe('2.88px');
 
     // 2. Toggle publisherStyles off: reflows to savedCfi and overrides publisher classes with !important
     mockRendition.display.mockClear();
