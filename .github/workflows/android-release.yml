@@ -24,8 +24,6 @@ jobs:
     timeout-minutes: 35
     permissions:
       contents: read
-      id-token: write
-      attestations: write
     env:
       TESTED_REVISION: ${{ github.sha }}
     outputs:
@@ -38,7 +36,6 @@ jobs:
       version_name: ${{ steps.release_version.outputs.version_name }}
       tested_revision: ${{ steps.release_version.outputs.tested_revision }}
       apk_sha256: ${{ steps.stage_release.outputs.apk_sha256 }}
-      bundle_sha256: ${{ steps.stage_bundle.outputs.bundle_sha256 }}
       notes_sha256: ${{ steps.stage_release.outputs.notes_sha256 }}
       min_sdk_version: ${{ steps.stage_release.outputs.min_sdk_version }}
 
@@ -48,6 +45,7 @@ jobs:
         with:
           ref: ${{ env.TESTED_REVISION }}
           fetch-depth: 0
+          persist-credentials: false
 
       - name: Confirm release revision is current master
         id: confirm_current_master
@@ -411,15 +409,148 @@ jobs:
           echo "notes_sha256=${NOTES_SHA256}" >> "$GITHUB_OUTPUT"
           echo "min_sdk_version=${MIN_SDK_VERSION}" >> "$GITHUB_OUTPUT"
 
-      - name: Attest release APK build provenance
+      - name: Upload staged release artifacts
         if: steps.confirm_current_master.outputs.is_current == 'true' && steps.release_preflight.outputs.already_released != 'true' && steps.release_check.outputs.should_release == 'true' && steps.confirm_current_before_signing.outputs.is_current == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: turnleaf-release-staged
+          path: release-payload
+          if-no-files-found: error
+          retention-days: 1
+
+  attest-release-apk:
+    needs: build-release-apk
+    if: needs.build-release-apk.outputs.already_released != 'true' && needs.build-release-apk.result == 'success' && needs.build-release-apk.outputs.should_publish == 'true' && needs.build-release-apk.outputs.should_release == 'true' && ((github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/master') || (github.event_name == 'push' && github.ref_type == 'tag' && startsWith(github.ref, 'refs/tags/v')))
+    concurrency:
+      group: android-apk-release-attest
+      cancel-in-progress: false
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    outputs:
+      should_publish: ${{ steps.confirm_current_before_attestation.outputs.is_current == 'true' }}
+      bundle_sha256: ${{ steps.stage_bundle.outputs.bundle_sha256 }}
+
+    steps:
+      - name: Download staged release artifacts
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: turnleaf-release-staged
+          path: release-payload
+
+      - name: Verify staged release artifacts
+        env:
+          TESTED_REVISION: ${{ needs.build-release-apk.outputs.tested_revision }}
+          EXPECTED_APK_SHA256: ${{ needs.build-release-apk.outputs.apk_sha256 }}
+          EXPECTED_NOTES_SHA256: ${{ needs.build-release-apk.outputs.notes_sha256 }}
+        run: |
+          set -eu
+          if [ -z "${TESTED_REVISION:-}" ] || [ -z "${EXPECTED_APK_SHA256:-}" ] || [ -z "${EXPECTED_NOTES_SHA256:-}" ]; then
+            echo "Missing required staged outputs from build-release-apk." >&2
+            exit 1
+          fi
+          case "$TESTED_REVISION" in
+            *[!0-9a-f]*) echo "Invalid tested_revision output." >&2; exit 1 ;;
+          esac
+          test "${#TESTED_REVISION}" -eq 40
+          if [ "${GITHUB_SHA:-}" != "$TESTED_REVISION" ]; then
+            echo "Workflow GITHUB_SHA (${GITHUB_SHA:-<unset>}) does not match TESTED_REVISION ($TESTED_REVISION)." >&2
+            exit 1
+          fi
+          case "$EXPECTED_APK_SHA256" in
+            *[!0-9a-f]*) echo "Invalid apk_sha256 output." >&2; exit 1 ;;
+          esac
+          test "${#EXPECTED_APK_SHA256}" -eq 64
+          case "$EXPECTED_NOTES_SHA256" in
+            *[!0-9a-f]*) echo "Invalid notes_sha256 output." >&2; exit 1 ;;
+          esac
+          test "${#EXPECTED_NOTES_SHA256}" -eq 64
+          test -s release-payload/app-release.apk
+          test -s release-payload/app-release.apk.sha256
+          test -s release-payload/turnleaf-release-notes.md
+          test -s release-payload/tested-revision.txt
+          test "$(cat release-payload/tested-revision.txt)" = "$TESTED_REVISION"
+          grep -Fq "Tested revision: \`$TESTED_REVISION\`" release-payload/turnleaf-release-notes.md
+          (cd release-payload && sha256sum --check app-release.apk.sha256)
+          test "$(cat release-payload/app-release.apk.sha256)" = "${EXPECTED_APK_SHA256}  app-release.apk"
+          ACTUAL_APK_SHA256="$(sha256sum release-payload/app-release.apk | awk '{print $1}')"
+          ACTUAL_NOTES_SHA256="$(sha256sum release-payload/turnleaf-release-notes.md | awk '{print $1}')"
+          if [ "$ACTUAL_APK_SHA256" != "$EXPECTED_APK_SHA256" ]; then
+            echo "APK SHA-256 digest mismatch: expected $EXPECTED_APK_SHA256, got $ACTUAL_APK_SHA256" >&2
+            exit 1
+          fi
+          if [ "$ACTUAL_NOTES_SHA256" != "$EXPECTED_NOTES_SHA256" ]; then
+            echo "Release notes SHA-256 digest mismatch: expected $EXPECTED_NOTES_SHA256, got $ACTUAL_NOTES_SHA256" >&2
+            exit 1
+          fi
+
+      - name: Confirm release revision is current before attestation
+        id: confirm_current_before_attestation
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TESTED_REVISION: ${{ needs.build-release-apk.outputs.tested_revision }}
+        run: |
+          set -eu
+          if [ "${GITHUB_EVENT_NAME:-}" = "workflow_dispatch" ]; then
+            if [ "${GITHUB_REF:-}" != "refs/heads/master" ]; then
+              echo "Manual workflow_dispatch releases must target refs/heads/master (got ${GITHUB_REF:-<unset>})." >&2
+              exit 1
+            fi
+          elif [ "${GITHUB_EVENT_NAME:-}" = "push" ]; then
+            if [ -n "${GITHUB_REF_TYPE:-}" ] && [ "${GITHUB_REF_TYPE}" != "tag" ]; then
+              echo "Push releases must use tag refs (got ref_type=${GITHUB_REF_TYPE})." >&2
+              exit 1
+            fi
+            case "${GITHUB_REF:-}" in
+              refs/tags/v[0-9]*.[0-9]*.[0-9]*)
+                TAG_VERSION="${GITHUB_REF#refs/tags/v}"
+                case "$TAG_VERSION" in
+                  *[!0-9.]*|*..*|.*|*.|*.*.*.*)
+                    echo "Tag push releases must target clean SemVer refs/tags/vX.Y.Z (got ${GITHUB_REF:-<unset>})." >&2
+                    exit 1
+                    ;;
+                esac
+                ;;
+              *)
+                echo "Tag push releases must target clean SemVer refs/tags/vX.Y.Z (got ${GITHUB_REF:-<unset>})." >&2
+                exit 1
+                ;;
+            esac
+          else
+            echo "Unsupported release trigger ${GITHUB_EVENT_NAME:-<unset>} (${GITHUB_REF:-<unset>})." >&2
+            exit 1
+          fi
+          if [ -z "${GITHUB_REPOSITORY:-}" ] || [ -z "${TESTED_REVISION:-}" ]; then
+            echo "Missing required GITHUB_REPOSITORY or TESTED_REVISION." >&2
+            exit 1
+          fi
+          CURRENT_MASTER="$(gh api "repos/${GITHUB_REPOSITORY}/git/ref/heads/master" --jq '.object.sha')"
+          case "$CURRENT_MASTER" in
+            *[!0-9a-f]*|"") echo "Unable to read current master SHA from GitHub API." >&2; exit 1 ;;
+          esac
+          if [ "${#CURRENT_MASTER}" -ne 40 ]; then
+            echo "Unable to read current master SHA from GitHub API." >&2
+            exit 1
+          fi
+          if [ "$CURRENT_MASTER" != "$TESTED_REVISION" ]; then
+            echo "::notice::Master moved to ${CURRENT_MASTER} before provenance attestation of ${TESTED_REVISION}; skipping superseded release attestation."
+            echo "is_current=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          echo "is_current=true" >> "$GITHUB_OUTPUT"
+
+      - name: Attest release APK build provenance
+        if: steps.confirm_current_before_attestation.outputs.is_current == 'true'
         id: attest_apk
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-path: release-payload/app-release.apk
 
       - name: Stage provenance attestation bundle
-        if: steps.confirm_current_master.outputs.is_current == 'true' && steps.release_preflight.outputs.already_released != 'true' && steps.release_check.outputs.should_release == 'true' && steps.confirm_current_before_signing.outputs.is_current == 'true'
+        if: steps.confirm_current_before_attestation.outputs.is_current == 'true'
         id: stage_bundle
         env:
           BUNDLE_PATH: ${{ steps.attest_apk.outputs.bundle-path }}
@@ -436,7 +567,7 @@ jobs:
           echo "bundle_sha256=${BUNDLE_SHA256}" >> "$GITHUB_OUTPUT"
 
       - name: Upload release artifacts
-        if: steps.confirm_current_master.outputs.is_current == 'true' && steps.release_preflight.outputs.already_released != 'true' && steps.release_check.outputs.should_release == 'true' && steps.confirm_current_before_signing.outputs.is_current == 'true'
+        if: steps.confirm_current_before_attestation.outputs.is_current == 'true'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: turnleaf-release
@@ -445,8 +576,10 @@ jobs:
           retention-days: 1
 
   publish-github-release:
-    needs: build-release-apk
-    if: needs.build-release-apk.outputs.already_released != 'true' && needs.build-release-apk.result == 'success' && needs.build-release-apk.outputs.should_publish == 'true' && needs.build-release-apk.outputs.should_release == 'true' && ((github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/master') || (github.event_name == 'push' && github.ref_type == 'tag' && startsWith(github.ref, 'refs/tags/v')))
+    needs:
+      - build-release-apk
+      - attest-release-apk
+    if: needs.build-release-apk.outputs.already_released != 'true' && needs.build-release-apk.result == 'success' && needs.build-release-apk.outputs.should_publish == 'true' && needs.build-release-apk.outputs.should_release == 'true' && needs.attest-release-apk.result == 'success' && needs.attest-release-apk.outputs.should_publish == 'true' && ((github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/master') || (github.event_name == 'push' && github.ref_type == 'tag' && startsWith(github.ref, 'refs/tags/v')))
     concurrency:
       group: android-apk-release-publish
       cancel-in-progress: false
@@ -485,7 +618,7 @@ jobs:
         env:
           TESTED_REVISION: ${{ needs.build-release-apk.outputs.tested_revision }}
           EXPECTED_APK_SHA256: ${{ needs.build-release-apk.outputs.apk_sha256 }}
-          EXPECTED_BUNDLE_SHA256: ${{ needs.build-release-apk.outputs.bundle_sha256 }}
+          EXPECTED_BUNDLE_SHA256: ${{ needs.attest-release-apk.outputs.bundle_sha256 }}
           EXPECTED_NOTES_SHA256: ${{ needs.build-release-apk.outputs.notes_sha256 }}
           MIN_SDK_VERSION: ${{ needs.build-release-apk.outputs.min_sdk_version }}
           VERSION_CODE: ${{ needs.build-release-apk.outputs.version_code }}
@@ -493,7 +626,7 @@ jobs:
         run: |
           set -eu
           if [ -z "${TESTED_REVISION:-}" ] || [ -z "${EXPECTED_APK_SHA256:-}" ] || [ -z "${EXPECTED_BUNDLE_SHA256:-}" ] || [ -z "${EXPECTED_NOTES_SHA256:-}" ] || [ -z "${MIN_SDK_VERSION:-}" ] || [ -z "${VERSION_CODE:-}" ] || [ -z "${VERSION_NAME:-}" ]; then
-            echo "Missing required provenance outputs from build-release-apk." >&2
+            echo "Missing required provenance outputs from build-release-apk or attest-release-apk." >&2
             exit 1
           fi
           case "$EXPECTED_APK_SHA256" in

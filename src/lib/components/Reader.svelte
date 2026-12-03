@@ -125,7 +125,7 @@
     tocRowHeightFor,
     type IndexedTocNode,
   } from '../reader/toc';
-
+  import DialogShell from './DialogShell.svelte';
   import {
     calculateVirtualWindow,
     readTypographyMetrics,
@@ -179,6 +179,7 @@
     initialPercentage = null,
     onBack,
     onRelocated,
+    localProgressErrorMessage = '',
     onSyncLatest,
     onRetryDownload,
     onMountChange,
@@ -193,6 +194,7 @@
     initialPercentage?: number | null;
     onBack: () => void;
     onRelocated: (location: ReaderLocation) => void;
+    localProgressErrorMessage?: string;
     onSyncLatest?: ((manual: boolean) => Promise<SyncedLocation | null>) | undefined;
     onRetryDownload?: (() => Promise<void>) | undefined;
     onMountChange?: ((mounted: boolean) => void) | undefined;
@@ -221,8 +223,10 @@
   let tocPanel = $state<HTMLElement | null>(null);
   let tocScrollContainer = $state<HTMLElement | null>(null);
   let bookmarksPanel = $state<HTMLElement | null>(null);
+  let bookmarksScrollContainer = $state<HTMLElement | null>(null);
   let bookmarksListElement = $state<HTMLUListElement | null>(null);
   let annotationsPanel = $state<HTMLElement | null>(null);
+  let annotationsScrollContainer = $state<HTMLElement | null>(null);
   let annotationsListElement = $state<HTMLUListElement | null>(null);
   let searchPanel = $state<HTMLElement | null>(null);
   let jumpPanel = $state<HTMLElement | null>(null);
@@ -337,7 +341,7 @@
   function resetAnnotationsListScroll(): void {
     focusedAnnotationIndex = -1;
     annotationsScrollTop = 0;
-    if (annotationsPanel) annotationsPanel.scrollTop = 0;
+    if (annotationsScrollContainer) annotationsScrollContainer.scrollTop = 0;
   }
 
   function clearAnnotationFilters(restoreSearchFocus = false): void {
@@ -633,7 +637,39 @@
           localNavigationDuringSession = true;
         }
         if (origin === 'navigation' || origin === 'link' || origin === 'jump') {
-          onRelocated(next);
+          const effectiveToc = toc.length > 0 ? toc : nextSession.tableOfContents();
+          const effectiveSpineHrefs =
+            spineHrefs.length > 0 ? spineHrefs : (nextSession.spineHrefs?.() ?? []);
+          const effectiveTocIndex =
+            effectiveToc === toc && effectiveSpineHrefs === spineHrefs
+              ? tocIndex
+              : indexToc(effectiveToc, effectiveSpineHrefs, localizedSectionFallback);
+          const resolvedTocRow =
+            selectedTocRowIndex >= 0 &&
+            selectedTocRowIndex < effectiveTocIndex.items.length &&
+            selectedTocCfi !== null &&
+            next.cfi === selectedTocCfi
+              ? selectedTocRowIndex
+              : resolveActiveTocIndex(effectiveTocIndex, {
+                  href:
+                    selectedTocHref !== null && next.cfi === selectedTocCfi
+                      ? selectedTocHref
+                      : next.href,
+                  spineIndex: next.spineIndex,
+                  passedAnchors: next.passedAnchors,
+                  spineHrefs: effectiveSpineHrefs,
+                });
+          const resolvedChapterLabel =
+            effectiveTocIndex.items[resolvedTocRow]?.label.trim() ||
+            sectionLabelForHref(
+              effectiveTocIndex.labels,
+              next.href,
+              next.spineIndex,
+              effectiveSpineHrefs,
+              () => '',
+            ).trim() ||
+            null;
+          onRelocated({ ...next, chapterLabel: resolvedChapterLabel });
           const currentPageLabel = t('reader.bookmarks.currentPage');
           let nextHistory = locationHistory;
           if ((origin === 'link' || origin === 'jump') && previous && previous.cfi !== next.cfi) {
@@ -720,14 +756,21 @@
     if (!nativeFeatures || destroyed || resumeHandle) return;
 
     try {
+      let backgrounded = false;
       const handle = await App.addListener('appStateChange', ({ isActive }) => {
         if (destroyed) return;
-        if (isActive) void syncLatestLocation(false);
-        else {
+        if (!isActive) {
+          backgrounded = true;
           session?.flushPendingNavigation?.();
           flushPendingAppearance();
           flushPendingPreferences();
+          return;
         }
+        if (!backgrounded) return;
+        backgrounded = false;
+        queueMicrotask(() => {
+          if (!destroyed) void syncLatestLocation(false);
+        });
       });
       if (destroyed) {
         await handle.remove();
@@ -817,19 +860,21 @@
   });
 
   $effect(() => {
-    if (!bookmarksVisible || !bookmarksPanel) return;
+    if (!bookmarksVisible || !bookmarksScrollContainer) return;
     void bookmarkLimitMessage;
     void bookmarks.length;
+    const scrollContainer = bookmarksScrollContainer;
+    const listElement = bookmarksListElement;
     void tick().then(() => syncBookmarksVirtualMetrics(true));
     if (typeof ResizeObserver === 'undefined') return;
     const observer = new ResizeObserver(() => syncBookmarksVirtualMetrics(true));
-    observer.observe(bookmarksPanel);
-    if (bookmarksListElement) observer.observe(bookmarksListElement);
+    observer.observe(scrollContainer);
+    if (listElement) observer.observe(listElement);
     return () => observer.disconnect();
   });
 
   $effect(() => {
-    if (!annotationsVisible || !annotationsPanel) return;
+    if (!annotationsVisible || !annotationsScrollContainer) return;
     void selectedText;
     void visiblePassages.length;
     void annotationLimitMessage;
@@ -837,11 +882,12 @@
     void annotations.length;
     void filteredAnnotations.length;
     void annotationFiltersActive;
+    const scrollContainer = annotationsScrollContainer;
     const listElement = annotationsListElement;
     void tick().then(() => syncAnnotationsVirtualMetrics(true));
     if (typeof ResizeObserver === 'undefined') return;
     const observer = new ResizeObserver(() => syncAnnotationsVirtualMetrics(true));
-    observer.observe(annotationsPanel);
+    observer.observe(scrollContainer);
     if (listElement) observer.observe(listElement);
     return () => observer.disconnect();
   });
@@ -1767,21 +1813,27 @@
   }
 
   function syncBookmarksVirtualMetrics(includeGap = false): void {
-    if (destroyed || !bookmarksVisible || !bookmarksPanel) return;
-    bookmarksScrollTop = bookmarksPanel.scrollTop;
-    bookmarksViewportHeight = panelViewportHeight(bookmarksPanel);
+    if (destroyed || !bookmarksVisible || !bookmarksScrollContainer) return;
+    bookmarksScrollTop = bookmarksScrollContainer.scrollTop;
+    bookmarksViewportHeight = panelViewportHeight(bookmarksScrollContainer);
     if (bookmarksListElement) {
-      bookmarksListOffsetTop = getPanelListOffsetTop(bookmarksPanel, bookmarksListElement);
+      bookmarksListOffsetTop = getPanelListOffsetTop(
+        bookmarksScrollContainer,
+        bookmarksListElement,
+      );
       if (includeGap) bookmarksListGapPx = readListGapPx(bookmarksListElement);
     }
   }
 
   function syncAnnotationsVirtualMetrics(includeGap = false): void {
-    if (destroyed || !annotationsVisible || !annotationsPanel) return;
-    annotationsScrollTop = annotationsPanel.scrollTop;
-    annotationsViewportHeight = panelViewportHeight(annotationsPanel);
+    if (destroyed || !annotationsVisible || !annotationsScrollContainer) return;
+    annotationsScrollTop = annotationsScrollContainer.scrollTop;
+    annotationsViewportHeight = panelViewportHeight(annotationsScrollContainer);
     if (annotationsListElement) {
-      annotationsListOffsetTop = getPanelListOffsetTop(annotationsPanel, annotationsListElement);
+      annotationsListOffsetTop = getPanelListOffsetTop(
+        annotationsScrollContainer,
+        annotationsListElement,
+      );
       if (includeGap) annotationsListGapPx = readListGapPx(annotationsListElement);
     }
   }
@@ -1793,69 +1845,76 @@
   }
 
   async function scrollBookmarkIndexIntoView(index: number): Promise<void> {
-    if (destroyed || !bookmarksPanel || index < 0 || index >= bookmarks.length) return;
+    if (destroyed || !bookmarksScrollContainer || index < 0 || index >= bookmarks.length) return;
     syncBookmarksVirtualMetrics(false);
     const nextScrollTop = targetScrollTopForPanelItem(
       bookmarkVirtualLayout,
       index,
       bookmarksListOffsetTop,
-      bookmarksPanel.scrollTop,
+      bookmarksScrollContainer.scrollTop,
       bookmarksViewportHeight,
     );
-    if (nextScrollTop !== bookmarksPanel.scrollTop) {
-      bookmarksPanel.scrollTop = nextScrollTop;
+    if (nextScrollTop !== bookmarksScrollContainer.scrollTop) {
+      bookmarksScrollContainer.scrollTop = nextScrollTop;
     }
-    bookmarksScrollTop = bookmarksPanel.scrollTop;
+    bookmarksScrollTop = bookmarksScrollContainer.scrollTop;
     focusedBookmarkIndex = index;
     await tick();
-    if (destroyed || !bookmarksPanel) return;
+    if (destroyed || !bookmarksScrollContainer) return;
     syncBookmarksVirtualMetrics(false);
     const settledScrollTop = targetScrollTopForPanelItem(
       bookmarkVirtualLayout,
       index,
       bookmarksListOffsetTop,
-      bookmarksPanel.scrollTop,
+      bookmarksScrollContainer.scrollTop,
       bookmarksViewportHeight,
     );
-    if (settledScrollTop !== bookmarksPanel.scrollTop) {
-      bookmarksPanel.scrollTop = settledScrollTop;
+    if (settledScrollTop !== bookmarksScrollContainer.scrollTop) {
+      bookmarksScrollContainer.scrollTop = settledScrollTop;
       bookmarksScrollTop = settledScrollTop;
     }
   }
 
   async function scrollAnnotationIndexIntoView(index: number): Promise<void> {
-    if (destroyed || !annotationsPanel || index < 0 || index >= filteredAnnotations.length) return;
+    if (
+      destroyed ||
+      !annotationsScrollContainer ||
+      index < 0 ||
+      index >= filteredAnnotations.length
+    ) {
+      return;
+    }
     syncAnnotationsVirtualMetrics(false);
     const nextScrollTop = targetScrollTopForPanelItem(
       annotationVirtualLayout,
       index,
       annotationsListOffsetTop,
-      annotationsPanel.scrollTop,
+      annotationsScrollContainer.scrollTop,
       annotationsViewportHeight,
     );
-    if (nextScrollTop !== annotationsPanel.scrollTop) {
-      annotationsPanel.scrollTop = nextScrollTop;
+    if (nextScrollTop !== annotationsScrollContainer.scrollTop) {
+      annotationsScrollContainer.scrollTop = nextScrollTop;
     }
-    annotationsScrollTop = annotationsPanel.scrollTop;
+    annotationsScrollTop = annotationsScrollContainer.scrollTop;
     focusedAnnotationIndex = index;
     await tick();
-    if (destroyed || !annotationsPanel) return;
+    if (destroyed || !annotationsScrollContainer) return;
     syncAnnotationsVirtualMetrics(false);
     const settledScrollTop = targetScrollTopForPanelItem(
       annotationVirtualLayout,
       index,
       annotationsListOffsetTop,
-      annotationsPanel.scrollTop,
+      annotationsScrollContainer.scrollTop,
       annotationsViewportHeight,
     );
-    if (settledScrollTop !== annotationsPanel.scrollTop) {
-      annotationsPanel.scrollTop = settledScrollTop;
+    if (settledScrollTop !== annotationsScrollContainer.scrollTop) {
+      annotationsScrollContainer.scrollTop = settledScrollTop;
       annotationsScrollTop = settledScrollTop;
     }
   }
 
   function handleBookmarksPanelFocusIn(event: FocusEvent): void {
-    if (!bookmarksPanel) return;
+    if (!bookmarksScrollContainer) return;
     const target = event.target as HTMLElement | null;
     if (!target) return;
     const card = target.closest<HTMLElement>('[data-bookmark-index]');
@@ -1868,29 +1927,36 @@
           bookmarkVirtualLayout,
           index,
           bookmarksListOffsetTop,
-          bookmarksPanel.scrollTop,
+          bookmarksScrollContainer.scrollTop,
           bookmarksViewportHeight,
         );
-        if (nextScrollTop !== bookmarksPanel.scrollTop) {
-          bookmarksPanel.scrollTop = nextScrollTop;
+        if (nextScrollTop !== bookmarksScrollContainer.scrollTop) {
+          bookmarksScrollContainer.scrollTop = nextScrollTop;
           bookmarksScrollTop = nextScrollTop;
         }
       }
       return;
     }
     focusedBookmarkIndex = -1;
-    if (bookmarksPanel.scrollTop > 0 && target !== bookmarksPanel) {
-      const targetTop = getPanelListOffsetTop(bookmarksPanel, target);
-      const viewport = panelViewportHeight(bookmarksPanel);
-      if (targetTop < bookmarksPanel.scrollTop) {
-        bookmarksPanel.scrollTop = Math.max(0, targetTop - 12);
-        bookmarksScrollTop = bookmarksPanel.scrollTop;
-      } else if (targetTop + (target.offsetHeight || 0) > bookmarksPanel.scrollTop + viewport) {
-        bookmarksPanel.scrollTop = Math.max(
+    if (
+      bookmarksScrollContainer.scrollTop > 0 &&
+      target !== bookmarksScrollContainer &&
+      bookmarksScrollContainer.contains(target)
+    ) {
+      const targetTop = getPanelListOffsetTop(bookmarksScrollContainer, target);
+      const viewport = panelViewportHeight(bookmarksScrollContainer);
+      if (targetTop < bookmarksScrollContainer.scrollTop) {
+        bookmarksScrollContainer.scrollTop = Math.max(0, targetTop - 12);
+        bookmarksScrollTop = bookmarksScrollContainer.scrollTop;
+      } else if (
+        targetTop + (target.offsetHeight || 0) >
+        bookmarksScrollContainer.scrollTop + viewport
+      ) {
+        bookmarksScrollContainer.scrollTop = Math.max(
           0,
           targetTop + (target.offsetHeight || 0) - viewport + 12,
         );
-        bookmarksScrollTop = bookmarksPanel.scrollTop;
+        bookmarksScrollTop = bookmarksScrollContainer.scrollTop;
       }
     }
   }
@@ -1903,7 +1969,7 @@
   }
 
   function handleAnnotationsPanelFocusIn(event: FocusEvent): void {
-    if (!annotationsPanel) return;
+    if (!annotationsScrollContainer) return;
     const target = event.target as HTMLElement | null;
     if (!target) return;
     const card = target.closest<HTMLElement>('[data-annotation-index]');
@@ -1916,22 +1982,26 @@
           annotationVirtualLayout,
           index,
           annotationsListOffsetTop,
-          annotationsPanel.scrollTop,
+          annotationsScrollContainer.scrollTop,
           annotationsViewportHeight,
         );
-        if (nextScrollTop !== annotationsPanel.scrollTop) {
-          annotationsPanel.scrollTop = nextScrollTop;
+        if (nextScrollTop !== annotationsScrollContainer.scrollTop) {
+          annotationsScrollContainer.scrollTop = nextScrollTop;
           annotationsScrollTop = nextScrollTop;
         }
       }
       return;
     }
     focusedAnnotationIndex = -1;
-    if (annotationsPanel.scrollTop > 0 && target !== annotationsPanel) {
-      const targetTop = getPanelListOffsetTop(annotationsPanel, target);
-      if (targetTop < annotationsPanel.scrollTop) {
-        annotationsPanel.scrollTop = Math.max(0, targetTop - 12);
-        annotationsScrollTop = annotationsPanel.scrollTop;
+    if (
+      annotationsScrollContainer.scrollTop > 0 &&
+      target !== annotationsScrollContainer &&
+      annotationsScrollContainer.contains(target)
+    ) {
+      const targetTop = getPanelListOffsetTop(annotationsScrollContainer, target);
+      if (targetTop < annotationsScrollContainer.scrollTop) {
+        annotationsScrollContainer.scrollTop = Math.max(0, targetTop - 12);
+        annotationsScrollTop = annotationsScrollContainer.scrollTop;
       }
     }
   }
@@ -1951,6 +2021,7 @@
       event.ctrlKey ||
       event.metaKey ||
       !bookmarksPanel ||
+      !bookmarksScrollContainer ||
       !bookmarksListElement
     ) {
       return;
@@ -1989,6 +2060,7 @@
       event.ctrlKey ||
       event.metaKey ||
       !annotationsPanel ||
+      !annotationsScrollContainer ||
       !annotationsListElement
     ) {
       return;
@@ -4016,7 +4088,7 @@
 
   async function syncLatestLocation(showFeedback = true): Promise<void> {
     if (!session || !onSyncLatest || syncingLatest) return;
-    if (!showFeedback && (initialCfi || localNavigationDuringSession)) return;
+    if (!showFeedback && localNavigationDuringSession) return;
     const reader = session;
     const opener = showFeedback ? activeElement() : null;
     if (showFeedback) pauseChromeHide();
@@ -4038,6 +4110,7 @@
         if (
           restored !== 'restored' ||
           localNavigationDuringSession ||
+          reader.hasPendingUserNavigation?.() === true ||
           !isCurrentNavigationAttempt(reader, attempt)
         )
           return;
@@ -4114,10 +4187,15 @@
         : candidate.clientHeight > 0
           ? candidate.clientHeight
           : 0;
-    const scrollHeight = Math.max(
-      candidate.scrollHeight,
-      candidate === tocScrollContainer && tocVirtualized ? tocRows.length * tocRowHeight : 0,
-    );
+    let virtualScrollHeight = 0;
+    if (candidate === tocScrollContainer && tocVirtualized) {
+      virtualScrollHeight = tocRows.length * tocRowHeight;
+    } else if (candidate === bookmarksScrollContainer && bookmarks.length > 0) {
+      virtualScrollHeight = bookmarksListOffsetTop + bookmarkVirtualLayout.totalHeight;
+    } else if (candidate === annotationsScrollContainer && filteredAnnotations.length > 0) {
+      virtualScrollHeight = annotationsListOffsetTop + annotationVirtualLayout.totalHeight;
+    }
+    const scrollHeight = Math.max(candidate.scrollHeight, virtualScrollHeight);
     return {
       clientHeight,
       maxScrollTop: Math.max(0, scrollHeight - clientHeight),
@@ -4151,10 +4229,18 @@
       }
     }
 
-    if (!scrollContainer && panel === tocPanel && tocScrollContainer) {
-      const metrics = getDialogScrollableMetrics(tocScrollContainer);
+    const panelBodyContainer =
+      panel === tocPanel
+        ? tocScrollContainer
+        : panel === bookmarksPanel
+          ? bookmarksScrollContainer
+          : panel === annotationsPanel
+            ? annotationsScrollContainer
+            : null;
+    if (!scrollContainer && panelBodyContainer) {
+      const metrics = getDialogScrollableMetrics(panelBodyContainer);
       if (metrics.maxScrollTop > 0) {
-        scrollContainer = tocScrollContainer;
+        scrollContainer = panelBodyContainer;
         scrollMetrics = metrics;
       }
     }
@@ -4176,6 +4262,10 @@
     if (scrollElementByPage(scrollContainer, direction, scrollMetrics)) {
       if (scrollContainer === tocScrollContainer) {
         scheduleTocVirtualWindow();
+      } else if (scrollContainer === bookmarksScrollContainer) {
+        syncBookmarksVirtualMetrics(false);
+      } else if (scrollContainer === annotationsScrollContainer) {
+        syncAnnotationsVirtualMetrics(false);
       }
     }
   }
@@ -5132,70 +5222,55 @@
         </div>
       {/snippet}
 
-      {#if settingsVisible || tocVisible || bookmarksVisible || annotationsVisible || searchVisible || jumpVisible}
-        <div
-          class="reader-panel-backdrop"
-          role="presentation"
-          aria-hidden="true"
-          onclick={() =>
-            settingsVisible
-              ? closeSettings()
-              : tocVisible
-                ? closeToc()
-                : bookmarksVisible
-                  ? closeBookmarks()
-                  : annotationsVisible
-                    ? closeAnnotations()
-                    : jumpVisible
-                      ? closeJump()
-                      : closeSearch()}
-        ></div>
-      {/if}
-
       {#snippet readerPanelHeader(
         titleId: string,
         heading: string,
         closeLabel: string,
         onClose: () => void,
       )}
-        <button
-          class="btn btn-sm preset-tonal-surface absolute right-3 top-3 h-11 w-11 p-0"
-          type="button"
-          onclick={onClose}
-          aria-label={closeLabel}
-          title={t('common.close')}
-        >
-          <svg aria-hidden="true" viewBox="0 0 24 24" class="h-4 w-4">
-            <path
-              fill="currentColor"
-              d="M19 6.41 17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"
-            />
-          </svg>
-        </button>
-        <h2 id={titleId} class="font-serif text-xl">{heading}</h2>
+        <div class="flex items-start justify-between gap-3">
+          <h2
+            id={titleId}
+            class="min-w-0 flex-1 [overflow-wrap:anywhere] font-serif text-xl leading-snug"
+          >
+            {heading}
+          </h2>
+          <button
+            class="btn btn-sm preset-tonal-surface h-11 w-11 shrink-0 p-0"
+            type="button"
+            onclick={onClose}
+            aria-label={closeLabel}
+            title={t('common.close')}
+          >
+            <svg aria-hidden="true" viewBox="0 0 24 24" class="h-4 w-4">
+              <path
+                fill="currentColor"
+                d="M19 6.41 17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"
+              />
+            </svg>
+          </button>
+        </div>
       {/snippet}
 
       {#if settingsVisible}
-        <div
-          bind:this={settingsPanel}
-          class="reader-settings card preset-filled-surface-50-950 relative"
+        <DialogShell
           id="reader-appearance"
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="reader-appearance-title"
-          tabindex="-1"
-          onkeydown={(event) => trapModalKeydown(event, settingsPanel!, closeSettings)}
-          transition:fly={{ y: 12, duration: 150 }}
-          onoutroend={syncInteractiveReaderFocus}
+          variant="reader-sheet"
+          bind:dialogElement={settingsPanel}
+          labelledBy="reader-appearance-title"
+          onClose={closeSettings}
+          onOutroEnd={syncInteractiveReaderFocus}
         >
-          {@render readerPanelHeader(
-            'reader-appearance-title',
-            t('reader.appearance.title'),
-            t('reader.appearance.closeAriaLabel'),
-            closeSettings,
-          )}
+          {#snippet header()}
+            {@render readerPanelHeader(
+              'reader-appearance-title',
+              t('reader.appearance.title'),
+              t('reader.appearance.closeAriaLabel'),
+              closeSettings,
+            )}
+          {/snippet}
           <div
-            class="mt-4 grid grid-cols-[repeat(auto-fit,minmax(min(100%,6rem),1fr))] gap-2"
+            class="mt-1 grid grid-cols-[repeat(auto-fit,minmax(min(100%,6rem),1fr))] gap-2"
             role="group"
             aria-label={t('reader.appearance.colorModeAriaLabel')}
           >
@@ -5400,7 +5475,7 @@
           </label>
           <label class="mt-4 flex min-h-12 items-center gap-3">
             <input
-              class="checkbox"
+              class="checkbox shrink-0"
               type="checkbox"
               checked={appearance.publisherStyles}
               onchange={(event) =>
@@ -5410,7 +5485,7 @@
           </label>
           <label class="mt-4 flex min-h-12 items-center gap-3">
             <input
-              class="checkbox"
+              class="checkbox shrink-0"
               type="checkbox"
               checked={appearance.hyphenation}
               onchange={(event) => updateAppearance({ hyphenation: event.currentTarget.checked })}
@@ -5419,7 +5494,7 @@
           </label>
           <label class="mt-4 flex min-h-12 items-center gap-3">
             <input
-              class="checkbox"
+              class="checkbox shrink-0"
               type="checkbox"
               checked={appearance.progressBar}
               onchange={(event) => updateAppearance({ progressBar: event.currentTarget.checked })}
@@ -5428,7 +5503,7 @@
           </label>
           <label class="mt-4 flex min-h-12 items-center gap-3">
             <input
-              class="checkbox"
+              class="checkbox shrink-0"
               type="checkbox"
               checked={appearance.keepAwake}
               onchange={(event) => updateAppearance({ keepAwake: event.currentTarget.checked })}
@@ -5438,7 +5513,7 @@
           {#if nativeReader}
             <label class="mt-4 flex min-h-12 items-center gap-3">
               <input
-                class="checkbox"
+                class="checkbox shrink-0"
                 type="checkbox"
                 checked={appearance.volumeButtons}
                 onchange={(event) =>
@@ -5447,168 +5522,156 @@
               {t('reader.appearance.volumeButtons')}
             </label>
           {/if}
-        </div>
+        </DialogShell>
       {/if}
 
-      {#if tocVisible}
-        <div
-          bind:this={tocPanel}
-          class="reader-settings card preset-filled-surface-50-950 relative"
-          id="reader-contents"
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="reader-contents-title"
-          tabindex="-1"
-          onkeydown={(event) => {
-            handleTocDialogKeydown(event);
-            trapModalKeydown(event, tocPanel!, closeToc);
-          }}
-          transition:fly={{ y: 12, duration: 150 }}
-          onoutroend={syncInteractiveReaderFocus}
-        >
-          {@render readerPanelHeader(
-            'reader-contents-title',
-            t('reader.toc.title'),
-            t('reader.toc.closeAriaLabel'),
-            closeToc,
-          )}
-          {#snippet contentsList(items: readonly IndexedTocNode[])}
-            <ul class="mt-2 grid min-w-0 list-none gap-1 p-0">
-              {#each items as item (item.index)}
-                {@const isCurrent = item.index === activeTocIndex}
-                <li class="min-w-0">
-                  <button
-                    class:active-mode={isCurrent}
-                    class="btn btn-multiline preset-tonal-surface min-w-0 w-full justify-start whitespace-normal text-left"
-                    aria-current={isCurrent ? 'location' : undefined}
-                    data-toc-index={item.index}
-                    type="button"
-                    onclick={(event) =>
-                      void selectTocItem(item.href, item.index, event.currentTarget)}
-                  >
-                    {item.displayLabel}
-                  </button>
-                  {#if item.children.length > 0}
-                    <div class="ml-3 min-w-0 border-l border-[var(--control-border)] pl-2">
-                      {@render contentsList(item.children)}
-                    </div>
-                  {/if}
-                </li>
-              {/each}
-            </ul>
-          {/snippet}
-          <div
-            bind:this={tocScrollContainer}
-            class="mt-3 min-w-0 max-h-[55dvh] overflow-auto"
-            onscroll={scheduleTocVirtualWindow}
-          >
-            {#if tocRows.length > 0}
-              {#if tocVirtualized}
-                <ul
-                  class="relative mt-2 list-none p-0"
-                  role="tree"
-                  aria-labelledby="reader-contents-title"
-                  style:height={`${tocVirtualWindow.totalHeight}px`}
-                  onfocusin={handleTocFocusIn}
-                  onfocusout={scheduleTocVirtualWindow}
-                >
-                  {#each renderedTocIndices as rowIndex (rowIndex)}
-                    {@const row = tocRows[rowIndex]!}
-                    {@const isCurrent = row.index === activeTocIndex}
-                    {@const visualDepth = Math.min(row.depth, MAX_TOC_VISUAL_DEPTH)}
-                    <li
-                      class="absolute inset-x-0 flex items-center"
-                      role="none"
-                      style:top={`${row.index * tocRowHeight}px`}
-                      style:height={`${tocRowHeight}px`}
-                    >
-                      <div
-                        class="min-w-0 flex-1 {visualDepth > 0
-                          ? 'border-l border-[var(--control-border)] pl-2'
-                          : ''}"
-                        role="none"
-                        style:margin-left={visualDepth > 0
-                          ? `min(${visualDepth}rem, 30%)`
-                          : undefined}
-                      >
-                        <button
-                          class:active-mode={isCurrent}
-                          class="btn preset-tonal-surface min-w-0 w-full justify-start text-left"
-                          role="treeitem"
-                          aria-level={row.level}
-                          aria-setsize={row.setSize}
-                          aria-posinset={row.posInSet}
-                          aria-selected={isCurrent}
-                          aria-current={isCurrent ? 'location' : undefined}
-                          data-toc-index={row.index}
-                          type="button"
-                          onkeydown={(event) => void handleTocItemKeydown(event, row.index)}
-                          onclick={(event) =>
-                            void selectTocItem(row.href, row.index, event.currentTarget)}
-                        >
-                          <span class="truncate">{row.displayLabel}</span>
-                        </button>
-                      </div>
-                    </li>
-                  {/each}
-                </ul>
-              {:else}
-                {@render contentsList(tocIndex.tree)}
+      {#snippet contentsList(items: readonly IndexedTocNode[])}
+        <ul class="mt-1 grid min-w-0 grid-cols-1 list-none gap-1 p-0">
+          {#each items as item (item.index)}
+            {@const isCurrent = item.index === activeTocIndex}
+            <li class="min-w-0">
+              <button
+                class:active-mode={isCurrent}
+                class="btn btn-multiline preset-tonal-surface min-w-0 w-full justify-start whitespace-normal text-left"
+                aria-current={isCurrent ? 'location' : undefined}
+                data-toc-index={item.index}
+                type="button"
+                onclick={(event) => void selectTocItem(item.href, item.index, event.currentTarget)}
+              >
+                {item.displayLabel}
+              </button>
+              {#if item.children.length > 0}
+                <div class="ml-3 min-w-0 border-l border-[var(--control-border)] pl-2">
+                  {@render contentsList(item.children)}
+                </div>
               {/if}
+            </li>
+          {/each}
+        </ul>
+      {/snippet}
+
+      {#if tocVisible}
+        <DialogShell
+          id="reader-contents"
+          variant="reader-sheet"
+          bind:dialogElement={tocPanel}
+          bind:bodyElement={tocScrollContainer}
+          labelledBy="reader-contents-title"
+          onClose={closeToc}
+          onDialogKeydown={handleTocDialogKeydown}
+          onBodyScroll={scheduleTocVirtualWindow}
+          onOutroEnd={syncInteractiveReaderFocus}
+        >
+          {#snippet header()}
+            {@render readerPanelHeader(
+              'reader-contents-title',
+              t('reader.toc.title'),
+              t('reader.toc.closeAriaLabel'),
+              closeToc,
+            )}
+          {/snippet}
+          {#if tocRows.length > 0}
+            {#if tocVirtualized}
+              <ul
+                class="relative m-0 list-none p-0"
+                role="tree"
+                aria-labelledby="reader-contents-title"
+                style:height={`${tocVirtualWindow.totalHeight}px`}
+                onfocusin={handleTocFocusIn}
+                onfocusout={scheduleTocVirtualWindow}
+              >
+                {#each renderedTocIndices as rowIndex (rowIndex)}
+                  {@const row = tocRows[rowIndex]!}
+                  {@const isCurrent = row.index === activeTocIndex}
+                  {@const visualDepth = Math.min(row.depth, MAX_TOC_VISUAL_DEPTH)}
+                  <li
+                    class="absolute inset-x-0 flex items-center"
+                    role="none"
+                    style:top={`${row.index * tocRowHeight}px`}
+                    style:height={`${tocRowHeight}px`}
+                  >
+                    <div
+                      class="h-full min-w-0 flex-1 {visualDepth > 0
+                        ? 'border-l border-[var(--control-border)] pl-2'
+                        : ''}"
+                      role="none"
+                      style:margin-left={visualDepth > 0
+                        ? `min(${visualDepth}rem, 30%)`
+                        : undefined}
+                    >
+                      <button
+                        class:active-mode={isCurrent}
+                        class="btn preset-tonal-surface min-w-0 w-full justify-start text-left"
+                        role="treeitem"
+                        aria-level={row.level}
+                        aria-setsize={row.setSize}
+                        aria-posinset={row.posInSet}
+                        aria-selected={isCurrent}
+                        aria-current={isCurrent ? 'location' : undefined}
+                        data-toc-index={row.index}
+                        type="button"
+                        onkeydown={(event) => void handleTocItemKeydown(event, row.index)}
+                        onclick={(event) =>
+                          void selectTocItem(row.href, row.index, event.currentTarget)}
+                      >
+                        <span class="truncate">{row.displayLabel}</span>
+                      </button>
+                    </div>
+                  </li>
+                {/each}
+              </ul>
             {:else}
-              <p class="py-3 text-sm">
-                {t('reader.toc.empty')}
-              </p>
-              {@render jumpPromptControls('reader-empty-toc')}
+              {@render contentsList(tocIndex.tree)}
             {/if}
-          </div>
-        </div>
+          {:else}
+            <p class="py-3 text-sm">
+              {t('reader.toc.empty')}
+            </p>
+            {@render jumpPromptControls('reader-empty-toc')}
+          {/if}
+        </DialogShell>
       {/if}
 
       {#if jumpVisible}
-        <div
-          bind:this={jumpPanel}
-          class="reader-settings card preset-filled-surface-50-950 relative"
+        <DialogShell
           id="reader-jump"
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="reader-jump-title"
-          tabindex="-1"
-          onkeydown={(event) => trapModalKeydown(event, jumpPanel!, closeJump)}
-          transition:fly={{ y: 12, duration: 150 }}
-          onoutroend={syncInteractiveReaderFocus}
+          variant="reader-sheet"
+          bind:dialogElement={jumpPanel}
+          labelledBy="reader-jump-title"
+          onClose={closeJump}
+          onOutroEnd={syncInteractiveReaderFocus}
         >
-          {@render readerPanelHeader(
-            'reader-jump-title',
-            t('reader.jump.title'),
-            t('reader.jump.closeAriaLabel'),
-            closeJump,
-          )}
+          {#snippet header()}
+            {@render readerPanelHeader(
+              'reader-jump-title',
+              t('reader.jump.title'),
+              t('reader.jump.closeAriaLabel'),
+              closeJump,
+            )}
+          {/snippet}
           {@render jumpPromptControls('reader-jump')}
-        </div>
+        </DialogShell>
       {/if}
 
       {#if searchVisible}
-        <div
-          bind:this={searchPanel}
-          class="reader-settings card preset-filled-surface-50-950 relative overflow-auto"
+        <DialogShell
           id="reader-search"
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="reader-search-title"
-          tabindex="-1"
-          onkeydown={(event) => trapModalKeydown(event, searchPanel!, closeSearch)}
-          transition:fly={{ y: 12, duration: 150 }}
-          onoutroend={syncInteractiveReaderFocus}
+          variant="reader-sheet"
+          bind:dialogElement={searchPanel}
+          labelledBy="reader-search-title"
+          onClose={closeSearch}
+          onOutroEnd={syncInteractiveReaderFocus}
         >
-          {@render readerPanelHeader(
-            'reader-search-title',
-            t('reader.search.title'),
-            t('reader.search.closeAriaLabel'),
-            closeSearch,
-          )}
+          {#snippet header()}
+            {@render readerPanelHeader(
+              'reader-search-title',
+              t('reader.search.title'),
+              t('reader.search.closeAriaLabel'),
+              closeSearch,
+            )}
+          {/snippet}
           <form
-            class="responsive-input-row mt-4"
+            class="responsive-input-row mt-1"
             onsubmit={(event) => {
               event.preventDefault();
               void runIncrementalSearch();
@@ -5617,7 +5680,7 @@
             <label class="sr-only" for="reader-search-query">{t('reader.search.title')}</label>
             <input
               id="reader-search-query"
-              class="input min-w-0 flex-1"
+              class="input min-w-[10rem] flex-1"
               type="search"
               bind:value={searchQuery}
               placeholder={t('reader.search.placeholder')}
@@ -5701,7 +5764,10 @@
             {/if}
           {/if}
           {#if searchResults.length > 0}
-            <ol class="mt-4 grid min-w-0 gap-2" aria-label={t('reader.search.resultsAriaLabel')}>
+            <ol
+              class="mt-4 grid min-w-0 grid-cols-1 gap-2"
+              aria-label={t('reader.search.resultsAriaLabel')}
+            >
               {#each searchResults as result, index (result.cfi)}
                 <li class="min-w-0">
                   <button
@@ -5727,34 +5793,31 @@
               {/each}
             </ol>
           {/if}
-        </div>
+        </DialogShell>
       {/if}
 
       {#if bookmarksVisible}
-        <div
-          bind:this={bookmarksPanel}
-          class="reader-settings card preset-filled-surface-50-950 relative overflow-auto"
+        <DialogShell
           id="reader-bookmarks"
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="reader-bookmarks-title"
-          tabindex="-1"
-          onscroll={() => syncBookmarksVirtualMetrics(false)}
-          onfocusin={handleBookmarksPanelFocusIn}
-          onkeydown={(event) => {
-            void continueBookmarkTabbing(event);
-            trapModalKeydown(event, bookmarksPanel!, closeBookmarks);
-          }}
-          transition:fly={{ y: 12, duration: 150 }}
-          onoutroend={syncInteractiveReaderFocus}
+          variant="reader-sheet"
+          bind:dialogElement={bookmarksPanel}
+          bind:bodyElement={bookmarksScrollContainer}
+          labelledBy="reader-bookmarks-title"
+          onClose={closeBookmarks}
+          onBodyScroll={() => syncBookmarksVirtualMetrics(false)}
+          onDialogFocusIn={handleBookmarksPanelFocusIn}
+          onDialogKeydown={(event) => void continueBookmarkTabbing(event)}
+          onOutroEnd={syncInteractiveReaderFocus}
         >
-          {@render readerPanelHeader(
-            'reader-bookmarks-title',
-            t('reader.bookmarks.title'),
-            t('reader.bookmarks.closeAriaLabel'),
-            closeBookmarks,
-          )}
-          <p class="mt-2 text-sm">
+          {#snippet header()}
+            {@render readerPanelHeader(
+              'reader-bookmarks-title',
+              t('reader.bookmarks.title'),
+              t('reader.bookmarks.closeAriaLabel'),
+              closeBookmarks,
+            )}
+          {/snippet}
+          <p class="text-sm">
             {t('reader.bookmarks.description')}
           </p>
           {#if location}
@@ -5791,7 +5854,7 @@
             {:else}
               <ul
                 bind:this={bookmarksListElement}
-                class="mt-2 grid min-w-0 list-none gap-2 p-0"
+                class="mt-2 grid min-w-0 grid-cols-1 list-none gap-2 p-0"
                 onfocusout={handleBookmarksFocusOut}
               >
                 {#each bookmarkSegments as segment (segment.key)}
@@ -5820,7 +5883,7 @@
                           }}
                         >
                           <input
-                            class="input min-w-0 flex-1"
+                            class="input min-w-[min(100%,8rem)] flex-1"
                             aria-label={t('reader.bookmarks.nameAriaLabel')}
                             data-reader-focus="bookmark-editor"
                             data-reader-focus-id={bookmark.id}
@@ -5836,7 +5899,7 @@
                       {:else}
                         <div class="flex flex-wrap items-center gap-2">
                           <button
-                            class="btn btn-multiline preset-tonal-surface min-w-[min(100%,8rem)] flex-1 justify-start whitespace-normal px-2 py-1.5 text-left text-sm font-medium"
+                            class="btn btn-multiline preset-tonal-surface min-w-[min(100%,8rem)] flex-1 justify-start whitespace-normal [overflow-wrap:anywhere] px-2 py-1.5 text-left text-sm font-medium"
                             type="button"
                             data-reader-focus="bookmark-location"
                             data-reader-focus-id={bookmark.id}
@@ -5889,7 +5952,7 @@
             {#if locationHistory.length === 0}
               <p class="mt-2 text-sm">{t('reader.bookmarks.recentEmpty')}</p>
             {:else}
-              <ul class="mt-2 grid min-w-0 list-none gap-1 p-0">
+              <ul class="mt-2 grid min-w-0 grid-cols-1 list-none gap-1 p-0">
                 {#each locationHistory as entry (entry.id + entry.savedAt)}
                   <li class="min-w-0">
                     <button
@@ -5904,34 +5967,31 @@
               </ul>
             {/if}
           </section>
-        </div>
+        </DialogShell>
       {/if}
 
       {#if annotationsVisible}
-        <div
-          bind:this={annotationsPanel}
-          class="reader-settings card preset-filled-surface-50-950 relative overflow-auto"
+        <DialogShell
           id="reader-annotations"
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="reader-annotations-title"
-          tabindex="-1"
-          onscroll={() => syncAnnotationsVirtualMetrics(false)}
-          onfocusin={handleAnnotationsPanelFocusIn}
-          onkeydown={(event) => {
-            void continueAnnotationTabbing(event);
-            trapModalKeydown(event, annotationsPanel!, closeAnnotations);
-          }}
-          transition:fly={{ y: 12, duration: 150 }}
-          onoutroend={syncInteractiveReaderFocus}
+          variant="reader-sheet"
+          bind:dialogElement={annotationsPanel}
+          bind:bodyElement={annotationsScrollContainer}
+          labelledBy="reader-annotations-title"
+          onClose={closeAnnotations}
+          onBodyScroll={() => syncAnnotationsVirtualMetrics(false)}
+          onDialogFocusIn={handleAnnotationsPanelFocusIn}
+          onDialogKeydown={(event) => void continueAnnotationTabbing(event)}
+          onOutroEnd={syncInteractiveReaderFocus}
         >
-          {@render readerPanelHeader(
-            'reader-annotations-title',
-            t('reader.annotations.title'),
-            t('reader.annotations.closeAriaLabel'),
-            closeAnnotations,
-          )}
-          <p class="mt-2 text-sm">
+          {#snippet header()}
+            {@render readerPanelHeader(
+              'reader-annotations-title',
+              t('reader.annotations.title'),
+              t('reader.annotations.closeAriaLabel'),
+              closeAnnotations,
+            )}
+          {/snippet}
+          <p class="text-sm">
             {t('reader.annotations.description')}
           </p>
           {#if annotationLimitMessage}
@@ -6166,7 +6226,7 @@
             {:else}
               <ul
                 bind:this={annotationsListElement}
-                class="mt-2 grid min-w-0 list-none gap-2 p-0"
+                class="mt-2 grid min-w-0 grid-cols-1 list-none gap-2 p-0"
                 onfocusout={handleAnnotationsFocusOut}
               >
                 {#each annotationSegments as segment (segment.key)}
@@ -6193,7 +6253,7 @@
                         class="min-w-0 rounded-lg preset-tonal-surface preset-outlined-surface-300-700 p-3"
                       >
                         <button
-                          class="btn btn-multiline preset-tonal-surface min-h-11 min-w-0 w-full flex-col items-stretch justify-start whitespace-normal break-words text-left"
+                          class="btn btn-multiline preset-tonal-surface min-h-11 min-w-0 w-full flex-col items-stretch justify-start whitespace-normal [overflow-wrap:anywhere] break-words text-left"
                           type="button"
                           data-reader-focus="annotation-jump"
                           data-reader-focus-id={annotation.id}
@@ -6252,7 +6312,9 @@
                           </form>
                         {:else}
                           {#if annotation.note}
-                            <p class="mt-2 whitespace-pre-wrap break-words text-sm">
+                            <p
+                              class="mt-2 whitespace-pre-wrap break-words text-sm [overflow-wrap:anywhere]"
+                            >
                               {annotation.note}
                             </p>
                           {/if}
@@ -6288,7 +6350,7 @@
               </ul>
             {/if}
           {/if}
-        </div>
+        </DialogShell>
       {/if}
     </div>
   {/if}
@@ -6298,6 +6360,15 @@
     class:reader-bottom-overlays-with-controls={controlsVisible}
     inert={hasOpenReaderPanel()}
   >
+    {#if localProgressErrorMessage}
+      <p
+        class="reader-banner z-30 mx-auto w-fit rounded-md preset-tonal-warning px-3 py-2 text-sm shadow"
+        data-banner="reader-local-progress-error"
+        role="status"
+      >
+        {localProgressErrorMessage}
+      </p>
+    {/if}
     {#if readerSyncMessage && controlsVisible}
       <p
         class="reader-banner reader-sync-banner z-30 mx-auto w-fit rounded-md preset-filled-surface-50-950 preset-outlined-surface-300-700 px-3 py-2 text-sm shadow"
@@ -6879,24 +6950,8 @@
     z-index: 20;
   }
 
-  .reader-bar,
-  .reader-settings {
+  .reader-bar {
     pointer-events: auto;
-  }
-
-  .reader-settings[role='dialog'] > :global(h2) {
-    padding-right: 3rem;
-    overflow-wrap: break-word;
-  }
-
-  .reader-settings :global(button),
-  .reader-settings :global(input),
-  .reader-settings :global(select) {
-    min-height: 2.75rem;
-  }
-
-  .reader-settings :global(input[type='range']) {
-    touch-action: pan-x;
   }
 
   .reader-bar {
@@ -7203,44 +7258,6 @@
   .reader-shell[data-direction='rtl'] .reader-progress-reveal {
     right: auto;
     left: var(--reader-safe-left);
-  }
-
-  .reader-settings {
-    position: absolute;
-    left: max(clamp(0.5rem, 3vw, 1rem), var(--reader-inset-left));
-    right: max(clamp(0.5rem, 3vw, 1rem), var(--reader-inset-right));
-    bottom: max(4rem, calc(var(--reader-inset-bottom) + 3rem));
-    margin-inline: auto;
-    max-width: 30rem;
-    max-height: min(
-      75dvh,
-      calc(
-        100dvh - max(4rem, var(--reader-inset-bottom) + 3rem) - max(1rem, var(--reader-inset-top))
-      )
-    );
-    overflow-x: hidden;
-    overflow-y: auto;
-    border: 1px solid var(--control-border);
-    padding: clamp(0.75rem, 4vw, 1.25rem);
-    z-index: 3;
-  }
-
-  @media (max-height: 28rem) {
-    .reader-settings {
-      bottom: max(0.5rem, var(--reader-inset-bottom));
-      max-height: calc(
-        100dvh - max(0.5rem, var(--reader-inset-bottom)) - max(0.5rem, var(--reader-inset-top))
-      );
-    }
-  }
-
-  .reader-panel-backdrop {
-    position: absolute;
-    z-index: 2;
-    inset: 0;
-    border: 0;
-    background: hsl(0 0% 0% / 0.24);
-    pointer-events: auto;
   }
 
   .active-mode {

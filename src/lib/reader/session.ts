@@ -67,6 +67,7 @@ export interface ReaderLocation {
   direction?: ReaderDirection;
   axis?: ReaderAxis;
   passedAnchors?: string[];
+  chapterLabel?: string | null;
 }
 
 export interface ReaderLinkReturnTarget extends Pick<ReaderLocation, 'cfi' | 'href'> {
