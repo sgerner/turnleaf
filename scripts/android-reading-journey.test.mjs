@@ -1,5 +1,6 @@
 // @vitest-environment node
 
+import { readFileSync } from 'node:fs';
 import { JSDOM } from 'jsdom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { KavitaClient } from '../src/lib/kavita/client';
@@ -8,6 +9,7 @@ import { flushProgress } from '../src/lib/sync/sync';
 import { createCdpClient } from './android-cdp.mjs';
 import { validateEpubArchive } from '../src/lib/downloads/epub-validation';
 import {
+  assertLaunchMode,
   attachNetworkMonitor,
   chapterIsolated,
   chapterPosition,
@@ -680,5 +682,47 @@ describe('Android reading journey styledChapter and chapterIsolated probes', () 
     await expect(window.eval(styledChapter(1))).rejects.toThrow(
       'CSP violations: style-src-elem:blob',
     );
+  });
+
+  it('verifies cold-boot launch mode matches system prefers-color-scheme from boot-theme.js', async () => {
+    const indexHtml = readFileSync(new URL('../index.html', import.meta.url), 'utf8');
+    const bootThemeScript = readFileSync(
+      new URL('../public/boot-theme.js', import.meta.url),
+      'utf8',
+    );
+
+    for (const prefersLight of [true, false]) {
+      const dom = new JSDOM(indexHtml, {
+        url: 'https://localhost/',
+        runScripts: 'outside-only',
+      });
+      dom.window.matchMedia = (query) => ({
+        matches: query === '(prefers-color-scheme: light)' ? prefersLight : !prefersLight,
+        media: query,
+        onchange: null,
+        addListener() {},
+        removeListener() {},
+        addEventListener() {},
+        removeEventListener() {},
+        dispatchEvent() {
+          return false;
+        },
+      });
+      dom.window.eval(bootThemeScript);
+
+      const web = {
+        evaluate: async (expression) => dom.window.eval(expression),
+      };
+      await expect(assertLaunchMode(web)).resolves.toBeUndefined();
+      expect(dom.window.document.documentElement.dataset.mode).toBe(
+        prefersLight ? 'light' : 'dark',
+      );
+
+      dom.window.document.documentElement.dataset.mode = prefersLight ? 'dark' : 'light';
+      await expect(assertLaunchMode(web)).rejects.toThrow(
+        `Expected ${prefersLight ? 'light' : 'dark'} launch mode, received ${prefersLight ? 'dark' : 'light'}.`,
+      );
+      dom.window.close();
+    }
   });
 });

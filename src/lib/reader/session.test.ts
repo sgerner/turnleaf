@@ -1345,6 +1345,86 @@ describe('ReaderSession publisher formatting cascade', () => {
     }
   });
 
+  it('uses margin-block-end, bounds vertical media height, and preserves publisher CJK and Arabic fonts when publisherStyles is active', async () => {
+    const frame = document.createElement('iframe');
+    document.body.appendChild(frame);
+    const originalThemes = mockRendition.themes;
+    try {
+      const chapterDoc = frame.contentDocument!;
+      chapterDoc.open();
+      chapterDoc.write(`<!doctype html><html><head><style>
+        body { font-family: 'Shippori Mincho', serif; }
+        .arabic-callout { font-family: 'Amiri', serif; }
+      </style></head><body>
+        <p id="jp-body">吾輩は猫である。</p>
+        <p id="ar-callout" class="arabic-callout">بسم الله الرحمن الرحيم</p>
+        <figure id="plate"><img id="plate-img" src="illustration.png" alt="Plate" /></figure>
+      </body></html>`);
+      chapterDoc.close();
+
+      const contents = Object.assign(Object.create(Contents.prototype) as Contents, {
+        document: chapterDoc,
+        content: chapterDoc.body,
+        locationOf: vi.fn(async () => ({ left: 0, top: 0 })),
+      });
+      testState.activeSectionIndex = 0;
+      testState.sections = [{ href: 'chapter-one.xhtml', index: 0, contents }];
+
+      const realThemes = new Rendition(new Book(), {})
+        .themes as unknown as typeof mockRendition.themes & {
+        rendition: unknown;
+      };
+      realThemes.rendition = mockRendition;
+      mockRendition.themes = realThemes;
+
+      const session = new ReaderSession('book.epub');
+      await session.open(
+        document.createElement('div'),
+        null,
+        null,
+        null,
+        defaultAppearance,
+        vi.fn(),
+        vi.fn(),
+      );
+
+      const insertedStyleEl = chapterDoc.getElementById(
+        'epubjs-inserted-css-turnleaf',
+      ) as HTMLStyleElement | null;
+      const insertedCss = Array.from(insertedStyleEl?.sheet?.cssRules ?? [])
+        .map((rule) => rule.cssText)
+        .join('\n');
+      expect(insertedCss).toContain('margin-block-end');
+      expect(insertedCss).not.toContain('margin-bottom');
+      expect(insertedCss).toContain('max-height: 100% !important');
+      expect(insertedCss).toContain('Noto Serif CJK JP');
+      expect(insertedCss).toContain('Noto Naskh Arabic');
+
+      const styleOf = (id: string) =>
+        frame.contentWindow!.getComputedStyle(chapterDoc.getElementById(id)!);
+
+      expect(styleOf('jp-body').fontFamily).toContain('Shippori Mincho');
+      expect(styleOf('ar-callout').fontFamily).toContain('Amiri');
+      expect(styleOf('plate-img').maxHeight).toBe('100%');
+
+      session.applyAppearance({
+        ...defaultAppearance,
+        fontFamily: 'sans',
+        publisherStyles: false,
+      });
+
+      expect(styleOf('jp-body').fontFamily).toContain('Noto Sans CJK JP');
+      expect(styleOf('jp-body').fontFamily).toContain('Noto Sans Arabic');
+      expect(styleOf('ar-callout').fontFamily).toContain('Noto Sans Arabic');
+
+      session.destroy();
+    } finally {
+      mockRendition.themes = originalThemes;
+      testState.sections = [];
+      frame.remove();
+    }
+  });
+
   it('applies live horizontal margins (8, 24, 56 px) to document.body via epub.js Layout and Contents', async () => {
     const frame = document.createElement('iframe');
     document.body.appendChild(frame);
@@ -2174,6 +2254,204 @@ describe('ReaderSession publisher formatting cascade', () => {
       session.destroy();
     } finally {
       frame.remove();
+    }
+  });
+});
+
+describe('ReaderSession vertical layout and RTL vertical alignment', () => {
+  const originalRangeRect = Range.prototype.getBoundingClientRect;
+
+  afterEach(() => {
+    if (originalRangeRect) {
+      Range.prototype.getBoundingClientRect = originalRangeRect;
+    } else {
+      Reflect.deleteProperty(Range.prototype, 'getBoundingClientRect');
+    }
+    testState.sections = [];
+  });
+
+  it('keeps layout.delta equal to viewport height, formats vertical columns with layout.height, and aligns CFI and Kavita XPath jumps to exact viewport-height multiples without RTL horizontal drift', async () => {
+    const VIEWPORT_WIDTH = 390;
+    const VIEWPORT_HEIGHT = 844;
+
+    Range.prototype.getBoundingClientRect = function (this: Range): DOMRect {
+      const container =
+        this.startContainer.nodeType === Node.ELEMENT_NODE
+          ? (this.startContainer as Element)
+          : this.startContainer.parentElement;
+      return container?.getBoundingClientRect() ?? new DOMRect(0, 0, 0, 0);
+    };
+
+    const doc = new DOMParser().parseFromString(
+      `<html xmlns="http://www.w3.org/1999/xhtml"><head><style>
+        body { writing-mode: vertical-rl; }
+      </style></head><body>
+        <section id="main">
+          <p id="p1">第一ページの段落</p>
+          <p id="p2">第二ページの段落</p>
+          <p id="p3">第三ページの段落</p>
+        </section>
+      </body></html>`,
+      'application/xhtml+xml',
+    );
+    Object.defineProperty(doc, 'defaultView', { value: window, configurable: true });
+    for (const [selector, pageIndex] of [
+      ['#p1', 0],
+      ['#p2', 1],
+      ['#p3', 2],
+    ] as const) {
+      const element = doc.querySelector(selector)!;
+      vi.spyOn(element, 'getBoundingClientRect').mockReturnValue(
+        new DOMRect(120, pageIndex * VIEWPORT_HEIGHT + 36, 40, 600),
+      );
+    }
+
+    const rafSpy = vi.spyOn(window, 'requestAnimationFrame').mockReturnValue(0);
+    const contents = new Contents(doc, doc.body, '/6/2[chapter-1]', 0);
+    rafSpy.mockRestore();
+    const columnsSpy = vi.spyOn(contents, 'columns');
+
+    testState.activeSectionIndex = 0;
+    testState.sections = [{ href: 'chapter-one.xhtml', index: 0, contents }];
+
+    const layout = new Layout({
+      layout: 'reflowable',
+      spread: 'none',
+      minSpreadWidth: 800,
+      evenSpreads: false,
+    }) as unknown as Omit<Layout, 'format'> & {
+      delta: number;
+      width: number;
+      height: number;
+      divisor: number;
+      props: { delta?: number };
+      gap: number;
+      _flow?: string;
+      format: (contents: Contents, section?: unknown, axis?: string) => unknown;
+    };
+    layout.flow('paginated');
+
+    const container = document.createElement('div');
+    Object.defineProperty(container, 'scrollHeight', {
+      value: VIEWPORT_HEIGHT * 3,
+      configurable: true,
+    });
+    Object.defineProperty(container, 'scrollWidth', {
+      value: VIEWPORT_WIDTH,
+      configurable: true,
+    });
+
+    const scrollPositions: Array<{ x: number; y: number }> = [];
+    const manager = {
+      isPaginated: true,
+      writingMode: 'vertical-rl',
+      layout,
+      container,
+      settings: {
+        axis: 'vertical',
+        direction: 'rtl',
+        gap: 0,
+        offset: 0,
+      },
+      views: {
+        find: vi.fn(() => undefined),
+        forEach: vi.fn((cb: (view: unknown) => void) =>
+          cb({
+            contents,
+            displayed: true,
+            settings: { axis: 'vertical', flow: 'paginated' },
+            expand: vi.fn(),
+          }),
+        ),
+      },
+      updateLayout() {
+        layout.calculate(VIEWPORT_WIDTH, VIEWPORT_HEIGHT, 32);
+      },
+      scrollTo: vi.fn((x: number, y: number) => {
+        container.scrollLeft = x;
+        container.scrollTop = y;
+        scrollPositions.push({ x, y });
+      }),
+      moveTo(offset: { left: number; top: number }) {
+        // Replicates unpatched epubjs DefaultViewManager.prototype.moveTo bug:
+        const distX =
+          Math.floor(offset.left / layout.delta) * layout.delta + layout.delta - VIEWPORT_WIDTH;
+        const distY = Math.floor(offset.top / layout.delta) * layout.delta;
+        manager.scrollTo(distX, distY);
+      },
+    };
+
+    const originalMockDisplay = mockRendition.display.getMockImplementation();
+    mockBook.packaging = { navPath: '', ncxPath: '', metadata: { direction: 'rtl' } };
+    (mockRendition as typeof mockRendition & { manager?: unknown }).manager = manager;
+
+    mockRendition.display.mockImplementation(async (target?: string) => {
+      if (!target || target === 'chapter-one.xhtml') {
+        testState.activeSectionIndex = 0;
+        testState.displayedPage = 1;
+        testState.currentCfi = null;
+        manager.updateLayout();
+        layout.format(contents, undefined, 'vertical');
+        manager.scrollTo(0, 0);
+        return;
+      }
+      if (target.startsWith('epubcfi(')) {
+        manager.updateLayout();
+        const offset = await contents.locationOf(target);
+        manager.moveTo(offset);
+        testState.displayedPage = Math.floor(container.scrollTop / VIEWPORT_HEIGHT) + 1;
+        testState.currentCfi = target;
+      }
+    });
+
+    try {
+      const session = new ReaderSession('vertical-rtl.epub');
+      await session.open(
+        document.createElement('div'),
+        null,
+        null,
+        null,
+        defaultAppearance,
+        vi.fn(),
+        vi.fn(),
+      );
+
+      expect(doc.documentElement.getAttribute('style')).toContain('writing-mode: vertical-rl');
+      expect((contents as unknown as { writingMode: () => string }).writingMode()).toBe(
+        'vertical-rl',
+      );
+      expect(columnsSpy).toHaveBeenCalledWith(
+        VIEWPORT_WIDTH,
+        VIEWPORT_HEIGHT,
+        VIEWPORT_HEIGHT - layout.gap,
+        layout.gap,
+        'rtl',
+      );
+      expect(layout.delta).toBe(VIEWPORT_HEIGHT);
+
+      manager.updateLayout();
+      expect(layout.delta).toBe(VIEWPORT_HEIGHT);
+
+      scrollPositions.length = 0;
+      const p2Range = doc.createRange();
+      p2Range.selectNodeContents(doc.getElementById('p2')!);
+      const p2Cfi = contents.cfiFromRange(p2Range);
+      await expect(session.displayCfi(p2Cfi)).resolves.toBe(true);
+      expect(scrollPositions.at(-1)).toEqual({ x: 0, y: VIEWPORT_HEIGHT });
+
+      scrollPositions.length = 0;
+      await expect(
+        session.displayServerLocation('//body/DocFragment[1]/body/section[1]/p[3]'),
+      ).resolves.toBe(true);
+      expect(scrollPositions.at(-1)).toEqual({ x: 0, y: VIEWPORT_HEIGHT * 2 });
+      expect((scrollPositions.at(-1)?.y ?? 0) % VIEWPORT_HEIGHT).toBe(0);
+
+      session.destroy();
+    } finally {
+      contents.destroy();
+      mockBook.packaging = { navPath: '', ncxPath: '' };
+      delete (mockRendition as typeof mockRendition & { manager?: unknown }).manager;
+      if (originalMockDisplay) mockRendition.display.mockImplementation(originalMockDisplay);
     }
   });
 });
@@ -3784,5 +4062,833 @@ describe('ReaderSession styled iframe expansion before CFI positioning', () => {
 
     createObjectUrlSpy.mockRestore();
     session2.destroy();
+  });
+});
+
+describe('ReaderSession real epub.js delayed vertical display superseding', () => {
+  const originalRangeRect = Range.prototype.getBoundingClientRect;
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+    resetMockEpubHarness();
+    if (originalRangeRect) {
+      Range.prototype.getBoundingClientRect = originalRangeRect;
+    } else {
+      Reflect.deleteProperty(Range.prototype, 'getBoundingClientRect');
+    }
+  });
+
+  function installRealEpubDomGeometry(size: { width: number; height: number }): {
+    viewport: HTMLDivElement;
+    setSize: (width: number, height: number) => void;
+    patchDocumentRealm: (doc: Document) => void;
+    cleanup: () => void;
+  } {
+    let currentWidth = size.width;
+    let currentHeight = size.height;
+
+    const viewport = document.createElement('div');
+    document.body.appendChild(viewport);
+    vi.spyOn(viewport, 'getBoundingClientRect').mockImplementation(
+      () => new DOMRect(0, 0, currentWidth, currentHeight),
+    );
+
+    const resolveContainerLength = (el: HTMLElement, axis: 'width' | 'height'): number => {
+      const raw = axis === 'width' ? el.style.width : el.style.height;
+      const inline = Number.parseFloat(raw);
+      if (Number.isFinite(inline) && inline > 0 && !raw.endsWith('%')) {
+        return inline;
+      }
+      return axis === 'width' ? currentWidth : currentHeight;
+    };
+
+    const elementPageRect = (el: Element): DOMRect | null => {
+      const target = el.hasAttribute('data-page') ? el : el.closest('[data-page]');
+      const pageAttr = target?.getAttribute('data-page') ?? null;
+      if (pageAttr === null) return null;
+      const pageIdx = Number.parseInt(pageAttr, 10);
+      const isVertical = el.ownerDocument.documentElement.style.writingMode.startsWith('vertical');
+      if (isVertical) {
+        return new DOMRect(20, pageIdx * currentHeight + 24, currentWidth - 40, 120);
+      }
+      const frameContainer =
+        el.ownerDocument.defaultView?.frameElement?.parentElement?.parentElement;
+      const isRtlHorizontal =
+        el.ownerDocument.documentElement.style.direction === 'rtl' ||
+        el.ownerDocument.body?.style.direction === 'rtl' ||
+        el.ownerDocument.documentElement.dir === 'rtl' ||
+        frameContainer?.dir === 'rtl' ||
+        frameContainer?.style.direction === 'rtl';
+      const horizontalPageIdx = isRtlHorizontal ? 2 - pageIdx : pageIdx;
+      return new DOMRect(horizontalPageIdx * currentWidth + 24, 20, 120, 40);
+    };
+
+    const patchDocumentRealm = (doc: Document): void => {
+      const win = doc.defaultView as
+        | (Window & {
+            Element?: typeof Element;
+            Range?: typeof Range;
+            scrollTo?: typeof window.scrollTo;
+            requestAnimationFrame?: typeof window.requestAnimationFrame;
+          })
+        | null;
+      if (!win) return;
+      win.scrollTo = () => {};
+      win.requestAnimationFrame = (cb: FrameRequestCallback) => {
+        queueMicrotask(() => {
+          if (doc.defaultView) cb(0);
+        });
+        return 0;
+      };
+      if (win.Element) {
+        const baseRect = win.Element.prototype.getBoundingClientRect;
+        win.Element.prototype.getBoundingClientRect = function (this: Element): DOMRect {
+          return elementPageRect(this) ?? baseRect.call(this);
+        };
+      }
+      if (win.Range) {
+        const computeRangeRect = function (this: Range): DOMRect {
+          const container =
+            this.startContainer.nodeType === 1
+              ? (this.startContainer as Element)
+              : this.startContainer.parentElement;
+          return (
+            (container ? elementPageRect(container) : null) ??
+            container?.getBoundingClientRect() ??
+            new DOMRect(0, 0, 10, 10)
+          );
+        };
+        win.Range.prototype.getBoundingClientRect = computeRangeRect;
+        win.Range.prototype.getClientRects = function (this: Range): DOMRectList {
+          return [computeRangeRect.call(this)] as unknown as DOMRectList;
+        };
+      }
+    };
+
+    const clientWidthSpy = vi
+      .spyOn(HTMLElement.prototype, 'clientWidth', 'get')
+      .mockImplementation(function (this: HTMLElement) {
+        if (this.classList.contains('epub-container') || this === viewport) {
+          return resolveContainerLength(this, 'width');
+        }
+        return Number.parseFloat(this.style.width) || 0;
+      });
+    const clientHeightSpy = vi
+      .spyOn(HTMLElement.prototype, 'clientHeight', 'get')
+      .mockImplementation(function (this: HTMLElement) {
+        if (this.classList.contains('epub-container') || this === viewport) {
+          return resolveContainerLength(this, 'height');
+        }
+        return Number.parseFloat(this.style.height) || 0;
+      });
+    const offsetWidthSpy = vi
+      .spyOn(HTMLElement.prototype, 'offsetWidth', 'get')
+      .mockImplementation(function (this: HTMLElement) {
+        if (this.classList.contains('epub-container') || this === viewport) {
+          return resolveContainerLength(this, 'width');
+        }
+        return Number.parseFloat(this.style.width) || 0;
+      });
+    const offsetHeightSpy = vi
+      .spyOn(HTMLElement.prototype, 'offsetHeight', 'get')
+      .mockImplementation(function (this: HTMLElement) {
+        if (this.classList.contains('epub-container') || this === viewport) {
+          return resolveContainerLength(this, 'height');
+        }
+        return Number.parseFloat(this.style.height) || 0;
+      });
+    const scrollWidthSpy = vi
+      .spyOn(HTMLElement.prototype, 'scrollWidth', 'get')
+      .mockImplementation(function (this: HTMLElement) {
+        if (this.classList.contains('epub-container')) {
+          const viewEl = this.querySelector<HTMLElement>('.epub-view');
+          const viewWidth = viewEl ? Number.parseFloat(viewEl.style.width) || 0 : 0;
+          return Math.max(resolveContainerLength(this, 'width'), viewWidth);
+        }
+        const doc = this.ownerDocument;
+        if (doc !== document) {
+          return doc.documentElement.style.writingMode.startsWith('vertical')
+            ? currentWidth
+            : currentWidth * 3;
+        }
+        return 0;
+      });
+    const scrollHeightSpy = vi
+      .spyOn(HTMLElement.prototype, 'scrollHeight', 'get')
+      .mockImplementation(function (this: HTMLElement) {
+        if (this.classList.contains('epub-container')) {
+          const viewEl = this.querySelector<HTMLElement>('.epub-view');
+          const viewHeight = viewEl ? Number.parseFloat(viewEl.style.height) || 0 : 0;
+          return Math.max(resolveContainerLength(this, 'height'), viewHeight);
+        }
+        const doc = this.ownerDocument;
+        if (doc !== document) {
+          return doc.documentElement.style.writingMode.startsWith('vertical')
+            ? currentHeight * 3
+            : currentHeight;
+        }
+        return 0;
+      });
+
+    const originalElemRect = Element.prototype.getBoundingClientRect;
+    vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (
+      this: Element,
+    ) {
+      if (this === viewport) {
+        return new DOMRect(0, 0, currentWidth, currentHeight);
+      }
+      if (this instanceof HTMLElement && this.classList.contains('epub-container')) {
+        return new DOMRect(
+          0,
+          0,
+          resolveContainerLength(this, 'width'),
+          resolveContainerLength(this, 'height'),
+        );
+      }
+      if (this instanceof HTMLElement && this.classList.contains('epub-view')) {
+        const container = this.parentElement;
+        const scrollLeft = container?.scrollLeft ?? 0;
+        const scrollTop = container?.scrollTop ?? 0;
+        const w = Number.parseFloat(this.style.width) || currentWidth;
+        const h = Number.parseFloat(this.style.height) || currentHeight;
+        const containerWidth = container
+          ? resolveContainerLength(container, 'width')
+          : currentWidth;
+        const isRtlContainer = container?.dir === 'rtl' || container?.style.direction === 'rtl';
+        const left = isRtlContainer ? containerWidth - w - scrollLeft : -scrollLeft;
+        return new DOMRect(left, -scrollTop, w, h);
+      }
+      const pageRect = elementPageRect(this);
+      if (pageRect) return pageRect;
+      return originalElemRect.call(this);
+    });
+
+    const scrollToStub = vi.spyOn(window, 'scrollTo').mockImplementation(() => {});
+
+    const rangeRectFor = (range: Range): DOMRect => {
+      const container =
+        range.startContainer.nodeType === Node.ELEMENT_NODE
+          ? (range.startContainer as Element)
+          : range.startContainer.parentElement;
+      return container?.getBoundingClientRect() ?? new DOMRect(0, 0, 10, 10);
+    };
+
+    Range.prototype.getBoundingClientRect = function (this: Range): DOMRect {
+      return rangeRectFor(this);
+    };
+
+    const originalCreateRange = Document.prototype.createRange;
+    const createRangeSpy = vi.spyOn(Document.prototype, 'createRange').mockImplementation(function (
+      this: Document,
+    ) {
+      const range = originalCreateRange.call(this);
+      if (typeof range.getBoundingClientRect !== 'function') {
+        Object.defineProperty(range, 'getBoundingClientRect', {
+          value: () => rangeRectFor(range),
+          configurable: true,
+        });
+      }
+      if (typeof range.getClientRects !== 'function') {
+        Object.defineProperty(range, 'getClientRects', {
+          value: () => [rangeRectFor(range)] as unknown as DOMRectList,
+          configurable: true,
+        });
+      }
+      return range;
+    });
+
+    const originalColumns = Contents.prototype.columns;
+    vi.spyOn(Contents.prototype, 'columns').mockImplementation(function (
+      this: Contents,
+      ...args: Parameters<typeof originalColumns>
+    ) {
+      if (this.window) this.window.scrollTo = () => {};
+      return originalColumns.apply(this, args);
+    });
+    vi.spyOn(Contents.prototype, 'textWidth').mockImplementation(function (this: Contents) {
+      return this.document.documentElement.style.writingMode.startsWith('vertical')
+        ? currentWidth
+        : currentWidth * 3;
+    });
+    vi.spyOn(Contents.prototype, 'textHeight').mockImplementation(function (this: Contents) {
+      return this.document.documentElement.style.writingMode.startsWith('vertical')
+        ? currentHeight * 3
+        : currentHeight;
+    });
+
+    return {
+      viewport,
+      setSize: (width: number, height: number) => {
+        currentWidth = width;
+        currentHeight = height;
+      },
+      patchDocumentRealm,
+      cleanup: () => {
+        viewport.remove();
+        scrollToStub.mockRestore();
+        createRangeSpy.mockRestore();
+        clientWidthSpy.mockRestore();
+        clientHeightSpy.mockRestore();
+        offsetWidthSpy.mockRestore();
+        offsetHeightSpy.mockRestore();
+        scrollWidthSpy.mockRestore();
+        scrollHeightSpy.mockRestore();
+      },
+    };
+  }
+
+  function createRealMixedAxisBook(options?: {
+    patchDocumentRealm?: (doc: Document) => void;
+    onRenderTo?: (rendition: Rendition) => void;
+  }): Book {
+    const files: Record<string, { type: DOMParserSupportedType; body: string }> = {
+      'http://localhost/book/content.opf': {
+        type: 'text/xml',
+        body: `<?xml version="1.0" encoding="utf-8"?>
+          <package xmlns="http://www.idpf.org/2007/opf" unique-identifier="bookid" version="3.0">
+            <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+              <dc:identifier id="bookid">urn:uuid:12345</dc:identifier>
+              <dc:title>Mixed Axis Test</dc:title>
+              <dc:language>ja</dc:language>
+            </metadata>
+            <manifest>
+              <item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav" />
+              <item id="ch-vertical" href="vertical.xhtml" media-type="application/xhtml+xml" />
+              <item id="ch-horizontal" href="horizontal.xhtml" media-type="application/xhtml+xml" />
+              <item id="ch-vertical-css" href="vertical-linked.xhtml" media-type="application/xhtml+xml" />
+            </manifest>
+            <spine page-progression-direction="rtl">
+              <itemref idref="ch-vertical" />
+              <itemref idref="ch-horizontal" />
+              <itemref idref="ch-vertical-css" />
+            </spine>
+          </package>`,
+      },
+      'http://localhost/book/nav.xhtml': {
+        type: 'application/xhtml+xml',
+        body: `<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops">
+          <body><nav epub:type="toc"><ol>
+            <li><a href="vertical.xhtml">Vertical</a></li>
+            <li><a href="horizontal.xhtml">Horizontal</a></li>
+            <li><a href="vertical-linked.xhtml">Vertical Linked</a></li>
+          </ol></nav></body></html>`,
+      },
+      'http://localhost/book/vertical.xhtml': {
+        type: 'application/xhtml+xml',
+        body: `<html xmlns="http://www.w3.org/1999/xhtml">
+          <head><style>body { writing-mode: vertical-rl; }</style></head>
+          <body>
+            <section id="sec">
+              <p id="v1" data-page="0">第一ページ</p>
+              <p id="v2" data-page="1">第二ページ</p>
+              <p id="v3" data-page="2">第三ページ</p>
+            </section>
+          </body></html>`,
+      },
+      'http://localhost/book/horizontal.xhtml': {
+        type: 'application/xhtml+xml',
+        body: `<html xmlns="http://www.w3.org/1999/xhtml">
+          <head><style>body { writing-mode: horizontal-tb; }</style></head>
+          <body>
+            <section id="sec">
+              <p id="h1" data-page="0">Horizontal page one</p>
+              <p id="h2" data-page="1">Horizontal page two</p>
+              <p id="h3" data-page="2">Horizontal page three</p>
+            </section>
+          </body></html>`,
+      },
+      'http://localhost/book/vertical-linked.xhtml': {
+        type: 'application/xhtml+xml',
+        body: `<html xmlns="http://www.w3.org/1999/xhtml">
+          <head>
+            <base href="http://localhost/book/" />
+            <link rel="stylesheet" href="styles/vertical.css" />
+          </head>
+          <body>
+            <section id="sec">
+              <p id="vl1" data-page="0">遅延縦書き一</p>
+              <p id="vl2" data-page="1">遅延縦書き二</p>
+            </section>
+          </body></html>`,
+      },
+    };
+
+    const book = new Book('http://localhost/book/content.opf', {
+      requestMethod: async (url: string) => {
+        const entry = files[url];
+        if (!entry) throw new Error(`Unexpected EPUB request: ${url}`);
+        return new DOMParser().parseFromString(entry.body, entry.type);
+      },
+    } as Record<string, unknown>);
+
+    const originalRenderTo = book.renderTo.bind(book);
+    book.renderTo = ((element: Element | string, renderOptions?: Record<string, unknown>) => {
+      const mergedOptions = { ...renderOptions, method: 'write' } as Parameters<
+        typeof originalRenderTo
+      >[1];
+      const rendition =
+        typeof element === 'string'
+          ? originalRenderTo(element, mergedOptions)
+          : originalRenderTo(element, mergedOptions);
+      if (options?.patchDocumentRealm) {
+        rendition.hooks.render.register((view: { document?: Document }) => {
+          if (view?.document) options.patchDocumentRealm!(view.document);
+        });
+        rendition.hooks.content.register((contents: Contents) => {
+          if (contents?.document) options.patchDocumentRealm!(contents.document);
+        });
+      }
+      const rq = (rendition as unknown as { q?: { tick?: unknown } }).q;
+      if (rq) {
+        rq.tick = (cb: FrameRequestCallback) => {
+          queueMicrotask(() => cb(0));
+          return 0;
+        };
+      }
+      options?.onRenderTo?.(rendition);
+      return rendition;
+    }) as typeof book.renderTo;
+
+    createBookMock.mockImplementation(() => book);
+    return book;
+  }
+
+  it('does not scroll to a stale vertical view when a delayed vertical display is superseded by resize in real epub.js', async () => {
+    vi.stubGlobal('requestAnimationFrame', (cb: FrameRequestCallback) => {
+      queueMicrotask(() => cb(0));
+      return 0;
+    });
+
+    const verticalStylesheetGate = createDeferred<string>();
+    const stylesheetFetch = vi.fn(async () => {
+      const cssText = await verticalStylesheetGate.promise;
+      return new Response(cssText, {
+        status: 200,
+        headers: { 'content-type': 'text/css' },
+      });
+    });
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url =
+          typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+        if (url.endsWith('.woff2')) {
+          return new Response(new Uint8Array([0]), {
+            status: 200,
+            headers: { 'content-type': 'font/woff2' },
+          });
+        }
+        return stylesheetFetch();
+      }),
+    );
+
+    const resizeCallbacks: ResizeObserverCallback[] = [];
+    class TestResizeObserver {
+      constructor(callback: ResizeObserverCallback) {
+        resizeCallbacks.push(callback);
+      }
+      observe(): void {}
+      disconnect(): void {}
+    }
+    vi.stubGlobal('ResizeObserver', TestResizeObserver);
+
+    const dom = installRealEpubDomGeometry({ width: 320, height: 600 });
+    let capturedRendition: Rendition | null = null;
+    let delayNextVerticalSectionDisplay: Deferred<void> | null = null;
+
+    createRealMixedAxisBook({
+      patchDocumentRealm: dom.patchDocumentRealm,
+      onRenderTo: (rendition) => {
+        capturedRendition = rendition;
+        void rendition.started.then(() => {
+          const manager = (
+            rendition as unknown as {
+              manager: {
+                display: (section: { href?: string }, target?: string | number) => Promise<unknown>;
+              };
+            }
+          ).manager;
+          const rawDisplay = manager.display.bind(manager);
+          manager.display = async (section, target) => {
+            const pendingGate = delayNextVerticalSectionDisplay;
+            if (pendingGate && section?.href === 'vertical.xhtml' && target === 'vertical.xhtml') {
+              delayNextVerticalSectionDisplay = null;
+              const result = rawDisplay(section, target);
+              await pendingGate.promise;
+              return result;
+            }
+            return rawDisplay(section, target);
+          };
+        });
+      },
+    });
+
+    const onLocation = vi.fn();
+    const session = new ReaderSession('http://localhost/book/content.opf');
+    try {
+      await session.open(dom.viewport, null, null, null, defaultAppearance, onLocation, vi.fn());
+      await vi.waitFor(() => expect(onLocation).toHaveBeenCalled());
+
+      await expect(
+        session.displayServerLocation('//body/DocFragment[1]/body/section[1]/p[2]'),
+      ).resolves.toBe(true);
+
+      const manager = (
+        capturedRendition as unknown as {
+          manager: {
+            container: HTMLElement;
+            layout: { delta: number; height: number };
+            settings: { axis: string };
+            views: { first: () => unknown };
+            scrollTo: (x: number, y: number, silent?: boolean) => void;
+          };
+        }
+      ).manager;
+      await vi.waitFor(() => expect(manager.container.scrollTop).toBe(600));
+      const staleViewBeforeResize = manager.views.first();
+      expect(staleViewBeforeResize).toBeTruthy();
+
+      // 1. Direct rendition display superseded by onResized restoring p[2] at 400x720 must not scroll the stale view.
+      const sectionDisplayGate = createDeferred<void>();
+      delayNextVerticalSectionDisplay = sectionDisplayGate;
+      const delayedRenditionDisplay = capturedRendition!
+        .display('vertical.xhtml')
+        .catch(() => undefined);
+      await vi.waitFor(() => expect(delayNextVerticalSectionDisplay).toBeNull());
+
+      dom.setSize(400, 720);
+      resizeCallbacks[0]?.(
+        [{ contentRect: { width: 400, height: 720 } } as ResizeObserverEntry],
+        {} as ResizeObserver,
+      );
+
+      await vi.waitFor(() => {
+        expect(manager.layout.delta).toBe(720);
+        expect(manager.container.scrollTop).toBe(720);
+        expect(manager.views.first()).not.toBe(staleViewBeforeResize);
+      });
+
+      const scrollToSpy = vi.spyOn(manager, 'scrollTo');
+      sectionDisplayGate.resolve();
+      await delayedRenditionDisplay;
+      await Promise.resolve();
+      await Promise.resolve();
+
+      expect(scrollToSpy).not.toHaveBeenCalled();
+      expect(manager.settings.axis).toBe('vertical');
+      expect(manager.container.scrollTop).toBe(720);
+      expect(manager.container.scrollLeft).toBe(0);
+
+      // 2. Session-owned same-section vertical display interrupted by resize suppresses stale onResized restore and retries cleanly at 380x700.
+      const staleViewAt720 = manager.views.first();
+      const sessionDisplayGate = createDeferred<void>();
+      delayNextVerticalSectionDisplay = sessionDisplayGate;
+      const delayedSessionDisplay = session.display('vertical.xhtml');
+      await vi.waitFor(() => expect(delayNextVerticalSectionDisplay).toBeNull());
+
+      dom.setSize(380, 700);
+      resizeCallbacks[0]?.(
+        [{ contentRect: { width: 380, height: 700 } } as ResizeObserverEntry],
+        {} as ResizeObserver,
+      );
+      expect(manager.layout.delta).toBe(700);
+      expect(manager.views.first()).toBeUndefined();
+
+      sessionDisplayGate.resolve();
+      await delayedSessionDisplay;
+      await vi.waitFor(() => {
+        expect(manager.views.first()).toBeTruthy();
+        expect(manager.views.first()).not.toBe(staleViewAt720);
+        expect(manager.settings.axis).toBe('vertical');
+        expect(manager.layout.delta).toBe(700);
+        expect(manager.container.scrollTop).toBe(0);
+        expect(manager.container.scrollLeft).toBe(0);
+      });
+
+      // 3. Unloaded vertical chapter display (stylesheet fetch pending) interrupted by resize aborts the cleared view and retries cleanly at 360x680.
+      onLocation.mockClear();
+      const delayedUnloadedVertical = session.display('vertical-linked.xhtml');
+      await vi.waitFor(() => expect(stylesheetFetch).toHaveBeenCalledTimes(1));
+
+      dom.setSize(360, 680);
+      resizeCallbacks[0]?.(
+        [{ contentRect: { width: 360, height: 680 } } as ResizeObserverEntry],
+        {} as ResizeObserver,
+      );
+
+      verticalStylesheetGate.resolve('body { writing-mode: vertical-rl; }');
+      await delayedUnloadedVertical;
+      expect(stylesheetFetch).toHaveBeenCalledTimes(1);
+      await vi.waitFor(() => {
+        expect(manager.settings.axis).toBe('vertical');
+        expect(manager.layout.delta).toBe(680);
+        expect(manager.container.scrollTop).toBe(0);
+        expect(manager.container.scrollLeft).toBe(0);
+      });
+      expect(onLocation).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          href: 'vertical-linked.xhtml',
+          axis: 'vertical',
+          direction: 'rtl',
+          pageIndex: 0,
+        }),
+        'navigation',
+      );
+    } finally {
+      session.destroy();
+      dom.cleanup();
+    }
+  });
+
+  it('does not scroll or restore vertical axis when a delayed vertical display is superseded by horizontal chapter navigation in real epub.js', async () => {
+    vi.stubGlobal('requestAnimationFrame', (cb: FrameRequestCallback) => {
+      queueMicrotask(() => cb(0));
+      return 0;
+    });
+
+    const verticalStylesheetGate = createDeferred<Response>();
+    const stylesheetFetch = vi.fn(() => verticalStylesheetGate.promise);
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url =
+          typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+        if (url.endsWith('.woff2')) {
+          return new Response(new Uint8Array([0]), {
+            status: 200,
+            headers: { 'content-type': 'font/woff2' },
+          });
+        }
+        return stylesheetFetch();
+      }),
+    );
+
+    const dom = installRealEpubDomGeometry({ width: 320, height: 600 });
+    let capturedRendition: Rendition | null = null;
+    let delayNextVerticalSectionDisplay: Deferred<void> | null = null;
+
+    createRealMixedAxisBook({
+      patchDocumentRealm: dom.patchDocumentRealm,
+      onRenderTo: (rendition) => {
+        capturedRendition = rendition;
+        void rendition.started.then(() => {
+          const manager = (
+            rendition as unknown as {
+              manager: {
+                display: (section: { href?: string }, target?: string | number) => Promise<unknown>;
+              };
+            }
+          ).manager;
+          const rawDisplay = manager.display.bind(manager);
+          manager.display = async (section, target) => {
+            const pendingGate = delayNextVerticalSectionDisplay;
+            if (pendingGate && section?.href === 'vertical.xhtml' && target === 'vertical.xhtml') {
+              delayNextVerticalSectionDisplay = null;
+              const result = rawDisplay(section, target);
+              await pendingGate.promise;
+              return result;
+            }
+            return rawDisplay(section, target);
+          };
+        });
+      },
+    });
+
+    const onLocation = vi.fn();
+    const session = new ReaderSession('http://localhost/book/content.opf');
+    try {
+      await session.open(dom.viewport, null, null, null, defaultAppearance, onLocation, vi.fn());
+      await vi.waitFor(() => expect(onLocation).toHaveBeenCalled());
+
+      const manager = (
+        capturedRendition as unknown as {
+          manager: {
+            container: HTMLElement;
+            layout: { delta: number; width: number; height: number };
+            settings: { axis: string };
+            scrollTo: (x: number, y: number, silent?: boolean) => void;
+          };
+        }
+      ).manager;
+      expect(manager.settings.axis).toBe('vertical');
+
+      // 1. Delayed same-section vertical display (with captured existingView) superseded by horizontal chapter navigation.
+      const sectionDisplayGate = createDeferred<void>();
+      delayNextVerticalSectionDisplay = sectionDisplayGate;
+      const delayedVertical = session.display('vertical.xhtml');
+      await vi.waitFor(() => expect(delayNextVerticalSectionDisplay).toBeNull());
+
+      const horizontalJump = session.displayServerLocation(
+        '//body/DocFragment[2]/body/section[1]/p[2]',
+      );
+      await expect(horizontalJump).resolves.toBe(true);
+      await vi.waitFor(() => {
+        expect(manager.settings.axis).toBe('horizontal');
+        expect(manager.layout.delta).toBe(320);
+      });
+      const horizontalScrollLeft = manager.container.scrollLeft;
+      expect(horizontalScrollLeft).not.toBe(0);
+      expect(manager.container.scrollTop).toBe(0);
+
+      const scrollToSpy = vi.spyOn(manager, 'scrollTo');
+      sectionDisplayGate.resolve();
+      await delayedVertical;
+      await Promise.resolve();
+      await Promise.resolve();
+
+      expect(scrollToSpy).not.toHaveBeenCalled();
+      expect(manager.settings.axis).toBe('horizontal');
+      expect(manager.layout.delta).toBe(320);
+      expect(manager.container.scrollLeft).toBe(horizontalScrollLeft);
+      expect(manager.container.scrollTop).toBe(0);
+
+      // 2. Delayed unloaded vertical chapter (stylesheet fetch in flight) superseded by horizontal chapter navigation.
+      onLocation.mockClear();
+      const delayedUnloadedVertical = session.display('vertical-linked.xhtml').catch(() => {});
+      await vi.waitFor(() => expect(stylesheetFetch).toHaveBeenCalled());
+
+      await expect(
+        session.displayServerLocation('//body/DocFragment[2]/body/section[1]/p[2]'),
+      ).resolves.toBe(true);
+      await vi.waitFor(() => expect(manager.settings.axis).toBe('horizontal'));
+      const settledHorizontalScrollLeft = manager.container.scrollLeft;
+
+      scrollToSpy.mockClear();
+      verticalStylesheetGate.resolve(
+        new Response('body { writing-mode: vertical-rl; }', {
+          status: 200,
+          headers: { 'content-type': 'text/css' },
+        }),
+      );
+      await delayedUnloadedVertical;
+      await Promise.resolve();
+      await Promise.resolve();
+
+      expect(scrollToSpy).not.toHaveBeenCalled();
+      expect(manager.settings.axis).toBe('horizontal');
+      expect(manager.layout.delta).toBe(320);
+      expect(manager.container.scrollLeft).toBe(settledHorizontalScrollLeft);
+      expect(manager.container.scrollTop).toBe(0);
+      expect(session.getAxis()).toBe('horizontal');
+      expect(onLocation.mock.calls.at(-1)?.[0]).toEqual(
+        expect.objectContaining({
+          href: 'horizontal.xhtml',
+          axis: 'horizontal',
+          direction: 'rtl',
+        }),
+      );
+    } finally {
+      session.destroy();
+      dom.cleanup();
+    }
+  });
+
+  it('lands intra-chapter percentage and page jumps cleanly on vertical-rl and horizontal RTL chapters in real epub.js and keeps spine RTL over <html dir="ltr">', async () => {
+    vi.stubGlobal('requestAnimationFrame', (cb: FrameRequestCallback) => {
+      queueMicrotask(() => cb(0));
+      return 0;
+    });
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => {
+        return new Response(new Uint8Array([0]), {
+          status: 200,
+          headers: { 'content-type': 'font/woff2' },
+        });
+      }),
+    );
+
+    const dom = installRealEpubDomGeometry({ width: 320, height: 600 });
+    let capturedRendition: Rendition | null = null;
+    createRealMixedAxisBook({
+      patchDocumentRealm: dom.patchDocumentRealm,
+      onRenderTo: (rendition) => {
+        capturedRendition = rendition;
+      },
+    });
+
+    const onLocation = vi.fn();
+    const session = new ReaderSession('http://localhost/book/content.opf');
+    try {
+      await session.open(dom.viewport, null, null, null, defaultAppearance, onLocation, vi.fn());
+      await vi.waitFor(() => expect(onLocation).toHaveBeenCalled());
+
+      const manager = (
+        capturedRendition as unknown as {
+          manager: {
+            container: HTMLElement;
+            layout: { delta: number; width: number; height: number };
+            settings: { axis: string; direction: string };
+            views: { first: () => { contents?: Contents } | undefined };
+          };
+        }
+      ).manager;
+      expect(manager.settings.axis).toBe('vertical');
+      expect(manager.settings.direction).toBe('rtl');
+
+      // Vertical Japanese chapters often declare inline <html dir="ltr"> alongside OPF <spine page-progression-direction="rtl">.
+      const verticalDoc = manager.views.first()?.contents?.document;
+      verticalDoc?.documentElement.setAttribute('dir', 'ltr');
+      expect(session.readingDirection(manager.views.first()?.contents)).toBe('rtl');
+
+      // 3 spine chapters: [0..1/3) is vertical.xhtml (3 vertical pages of 600px).
+      // (0 + 2/3) / 3 = 2/9 -> vertical.xhtml targetPageIndex 2 (page 3 of 3, scrollTop = 1200).
+      onLocation.mockClear();
+      await expect(session.jumpToPercentage(2 / 9)).resolves.toBe(true);
+      expect(manager.container.scrollTop).toBe(1200);
+      expect(manager.container.scrollLeft).toBe(0);
+      expect(onLocation.mock.calls.at(-1)?.[0]).toMatchObject({
+        href: 'vertical.xhtml',
+        axis: 'vertical',
+        direction: 'rtl',
+        pageIndex: 2,
+        pageCount: 3,
+      });
+
+      // Jump back to page 2 of vertical.xhtml (pageIndex 1, scrollTop = 600).
+      onLocation.mockClear();
+      await expect(session.jumpToPage(2)).resolves.toBe(true);
+      expect(manager.container.scrollTop).toBe(600);
+      expect(manager.container.scrollLeft).toBe(0);
+      expect(onLocation.mock.calls.at(-1)?.[0]).toMatchObject({
+        href: 'vertical.xhtml',
+        axis: 'vertical',
+        direction: 'rtl',
+        pageIndex: 1,
+        pageCount: 3,
+      });
+
+      // [1/3..2/3) is horizontal.xhtml (3 horizontal RTL pages of 320px).
+      // (1 + 2/3) / 3 = 5/9 -> horizontal.xhtml targetPageIndex 2 (page 3 of 3, scrollLeft = -640).
+      onLocation.mockClear();
+      await expect(session.jumpToPercentage(5 / 9)).resolves.toBe(true);
+      expect(manager.settings.axis).toBe('horizontal');
+      expect(manager.container.scrollTop).toBe(0);
+      expect(manager.container.scrollLeft).toBe(-640);
+      expect(onLocation.mock.calls.at(-1)?.[0]).toMatchObject({
+        href: 'horizontal.xhtml',
+        axis: 'horizontal',
+        direction: 'rtl',
+        pageIndex: 2,
+        pageCount: 3,
+      });
+
+      // Jump to page 1 of horizontal.xhtml (pageIndex 0, rightmost column -> scrollLeft = 0).
+      onLocation.mockClear();
+      await expect(session.jumpToPage(1)).resolves.toBe(true);
+      expect(manager.container.scrollLeft).toBe(0);
+      expect(manager.container.scrollTop).toBe(0);
+      expect(onLocation.mock.calls.at(-1)?.[0]).toMatchObject({
+        href: 'horizontal.xhtml',
+        axis: 'horizontal',
+        direction: 'rtl',
+        pageIndex: 0,
+        pageCount: 3,
+      });
+    } finally {
+      session.destroy();
+      dom.cleanup();
+    }
   });
 });

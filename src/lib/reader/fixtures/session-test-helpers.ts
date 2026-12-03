@@ -122,7 +122,14 @@ export function createMockEpubHarness(options: MockEpubHarnessOptions = {}) {
     load: vi.fn(),
     renderTo: vi.fn(() => rendition),
     destroy: vi.fn(),
-    packaging: { navPath: '' as string | false, ncxPath: '' as string | false },
+    packaging: {
+      navPath: '' as string | false,
+      ncxPath: '' as string | false,
+    } as {
+      navPath: string | false;
+      ncxPath: string | false;
+      metadata?: { direction?: string | null };
+    },
     spine,
     navigation: { toc: [] as MockTocItem[] },
   };

@@ -1,5 +1,6 @@
 import {
   confirmSync,
+  getActivePendingSyncItem,
   getBookById,
   getPendingSync,
   getReadingState,
@@ -466,6 +467,107 @@ async function run(
 
       if (!serverUpdatedAt) {
         if (signal.aborted || !isFenceCurrent(serverId, epoch, generation)) break;
+
+        let activeItem: PendingSyncItem | null;
+        try {
+          activeItem = await getActivePendingSyncItem(
+            serverId,
+            item.bookId,
+            item.revision,
+            item.updatedAt,
+          );
+        } catch (verifyError) {
+          if (!isFenceCurrent(serverId, epoch, generation)) return;
+          if (signal.aborted) break;
+          attempted.set(item.bookId, item);
+          failures.set(item.bookId, verifyError);
+          continue;
+        }
+        if (!isFenceCurrent(serverId, epoch, generation)) return;
+        if (signal.aborted) break;
+        if (!activeItem) {
+          await deleteUnconfirmedUpload(serverId, item.bookId, epoch).catch(() => {});
+          continue;
+        }
+
+        let activePayloadJson = activeItem.payload;
+        try {
+          payload = JSON.parse(activePayloadJson) as KavitaProgress;
+        } catch (parseError) {
+          attempted.set(item.bookId, item);
+          failures.set(item.bookId, parseError);
+          continue;
+        }
+
+        const hadExistingIntent =
+          matchingUpload?.status === 'intent' && matchingUpload.payload === activePayloadJson;
+        if (!hadExistingIntent) {
+          try {
+            await recordUnconfirmedUpload(
+              serverId,
+              item.bookId,
+              {
+                status: 'intent',
+                revision: item.revision,
+                updatedAt: item.updatedAt,
+                payload: activePayloadJson,
+                intentRecordedAt: new Date().toISOString(),
+              },
+              epoch,
+            );
+          } catch (intentError) {
+            if (!isFenceCurrent(serverId, epoch, generation)) return;
+            if (signal.aborted) break;
+            attempted.set(item.bookId, item);
+            failures.set(item.bookId, intentError);
+            continue;
+          }
+          if (!isFenceCurrent(serverId, epoch, generation)) return;
+          if (signal.aborted) {
+            await deleteUnconfirmedUpload(serverId, item.bookId, epoch).catch(() => {});
+            break;
+          }
+
+          try {
+            activeItem = await getActivePendingSyncItem(
+              serverId,
+              item.bookId,
+              item.revision,
+              item.updatedAt,
+            );
+          } catch (verifyError) {
+            if (!isFenceCurrent(serverId, epoch, generation)) return;
+            if (signal.aborted) {
+              await deleteUnconfirmedUpload(serverId, item.bookId, epoch).catch(() => {});
+              break;
+            }
+            attempted.set(item.bookId, item);
+            failures.set(item.bookId, verifyError);
+            continue;
+          }
+          if (!isFenceCurrent(serverId, epoch, generation)) return;
+          if (signal.aborted) {
+            await deleteUnconfirmedUpload(serverId, item.bookId, epoch).catch(() => {});
+            break;
+          }
+          if (!activeItem) {
+            await deleteUnconfirmedUpload(serverId, item.bookId, epoch).catch(() => {});
+            continue;
+          }
+          if (activeItem.payload !== activePayloadJson) {
+            activePayloadJson = activeItem.payload;
+            try {
+              payload = JSON.parse(activePayloadJson) as KavitaProgress;
+            } catch (parseError) {
+              await deleteUnconfirmedUpload(serverId, item.bookId, epoch).catch(() => {});
+              attempted.set(item.bookId, item);
+              failures.set(item.bookId, parseError);
+              continue;
+            }
+          }
+        } else if (signal.aborted) {
+          break;
+        }
         attempted.set(item.bookId, item);
 
         try {
@@ -480,8 +582,17 @@ async function run(
             reconciledRemote,
           );
           if (bootstrapStatus === 'fenced') return;
-          if (bootstrapStatus === 'aborted') break;
+          if (bootstrapStatus === 'aborted') {
+            if (!hadExistingIntent) {
+              await deleteUnconfirmedUpload(serverId, item.bookId, epoch).catch(() => {});
+            }
+            break;
+          }
         } catch (bootstrapError) {
+          if (!isFenceCurrent(serverId, epoch, generation)) return;
+          if (!hadExistingIntent) {
+            await deleteUnconfirmedUpload(serverId, item.bookId, epoch).catch(() => {});
+          }
           if (!isFenceCurrent(serverId, epoch, generation)) return;
           if (
             signal.aborted ||
@@ -507,36 +618,6 @@ async function run(
           if (!isFenceCurrent(serverId, epoch, generation)) return;
           failures.set(item.bookId, bootstrapError);
           continue;
-        }
-
-        const hadExistingIntent = matchingUpload?.status === 'intent';
-        if (!hadExistingIntent) {
-          try {
-            await recordUnconfirmedUpload(
-              serverId,
-              item.bookId,
-              {
-                status: 'intent',
-                revision: item.revision,
-                updatedAt: item.updatedAt,
-                payload: item.payload,
-                intentRecordedAt: new Date().toISOString(),
-              },
-              epoch,
-            );
-          } catch (intentError) {
-            if (!isFenceCurrent(serverId, epoch, generation)) return;
-            if (signal.aborted) break;
-            failures.set(item.bookId, intentError);
-            continue;
-          }
-          if (!isFenceCurrent(serverId, epoch, generation)) return;
-          if (signal.aborted) {
-            await deleteUnconfirmedUpload(serverId, item.bookId, epoch).catch(() => {});
-            break;
-          }
-        } else if (signal.aborted) {
-          break;
         }
 
         try {
@@ -585,7 +666,7 @@ async function run(
               status: 'accepted',
               revision: item.revision,
               updatedAt: item.updatedAt,
-              payload: item.payload,
+              payload: activePayloadJson,
               serverUpdatedAt: acceptedAt,
             },
             epoch,
@@ -606,7 +687,10 @@ async function run(
         return;
       }
       try {
-        await confirmSync(item.bookId, serverUpdatedAt, item.revision, item.updatedAt, fence);
+        await confirmSync(item.bookId, serverUpdatedAt, item.revision, item.updatedAt, fence, {
+          pageNum: typeof payload.pageNum === 'number' ? payload.pageNum : null,
+          bookScrollId: normalizeScrollId(payload.bookScrollId),
+        });
         if (!isFenceCurrent(serverId, epoch, generation)) return;
         await deleteUnconfirmedUpload(serverId, item.bookId, epoch).catch(() => {});
         failures.delete(item.bookId);
