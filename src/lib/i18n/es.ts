@@ -181,6 +181,10 @@ export const es: PartialMessages = {
   'library.allAuthors': 'Todos los autores',
   'library.series': 'Serie',
   'library.allSeries': 'Todas las series',
+  'library.clearFilterValue': 'Borrar filtro de {label}',
+  'library.filterSelectedAnnouncement': '{label}: {value}',
+  'library.filterMatchesShown': '{shown} opciones disponibles.',
+  'library.filterNoMatches': 'No hay opciones coincidentes.',
   'library.viewAriaLabel': 'Vista de biblioteca',
   'library.viewGrid': 'Cuadrícula',
   'library.viewList': 'Lista',
@@ -206,8 +210,6 @@ export const es: PartialMessages = {
   'library.cleaningUp': 'Limpiando…',
   'library.retryCleanup': 'Reintentar limpieza',
   'library.retryDownload': 'Reintentar descarga',
-  'library.cancelDownloadAriaLabel': 'Cancelar descarga de {title}',
-  'library.dismissDownloadNoticeAriaLabel': 'Cerrar aviso de descarga',
   'library.syncFailedOne': '{count} actualización de progreso falló y sigue en cola.',
   'library.syncFailedOther': '{count} actualizaciones de progreso fallaron y siguen en cola.',
   'library.syncPendingOne': '{count} actualización de progreso esperando sincronización.',
@@ -249,8 +251,8 @@ export const es: PartialMessages = {
     'Ya hay un libro descargándose o limpiándose. Inténtalo de nuevo cuando termine.',
   'library.msg.downloadOffline':
     'Sin conexión de red. Conéctate a Kavita para descargar este libro.',
-  'library.msg.downloadingBook': 'Descargando {title}…',
   'library.msg.downloadCancelled': 'Descarga de {title} cancelada.',
+  'library.msg.downloadingBook': 'Descargando {title}…',
   'library.msg.downloadAuthRejected':
     'Kavita rechazó la autenticación para esta descarga. Comprueba tu clave de API.',
   'library.msg.downloadDenied':
@@ -474,7 +476,7 @@ export const es: PartialMessages = {
   'reader.copyText': 'Copiar texto',
   'reader.liveLocation': '{section}, página {page} de {total}, {progress} completado.',
   'reader.keyboardHelp':
-    'Usa Izquierda o Re Pág para la página anterior. Usa Derecha, Av Pág o Espacio para la página siguiente. Pulsa Escape para cerrar un panel del lector o quitar la selección.',
+    'Usa Izquierda, Arriba, Re Pág o Mayús+Espacio para la página anterior. Usa Derecha, Abajo, Av Pág o Espacio para la página siguiente. Pulsa Escape para cerrar un panel del lector o quitar la selección.',
   'reader.pageNavigationAriaLabel': 'Navegación de páginas',
   'reader.previousPage': 'Página anterior',
   'reader.nextPage': 'Página siguiente',
@@ -642,6 +644,7 @@ export const es: PartialMessages = {
   'reader.annotations.selectionCopied': 'Texto seleccionado copiado.',
   'reader.annotations.selectionCopyFailed': 'Turnleaf no pudo copiar la selección.',
   'reader.annotations.markdownCopied': 'Markdown copiado.',
+  'reader.annotations.savedMarkdown': 'Markdown guardado como {filename}.',
   'reader.annotations.savedToDocuments': 'Guardado en Documentos como {filename}.',
   'reader.annotations.copyFallback': 'Copia el Markdown del campo de abajo.',
   'reader.annotations.markdownHeading': 'Notas de {title}',
@@ -662,7 +665,6 @@ export const es: PartialMessages = {
   'reader.error.epubRetryFailed': 'No se pudo abrir el EPUB tras reintentar la descarga.',
   'reader.error.retryingDownload': 'Reintentando descarga…',
   'reader.error.retryDownload': 'Reintentar descarga',
-  'reader.error.cancelDownload': 'Cancelar descarga',
   'reader.error.savedLocationUnavailable':
     'Esta ubicación guardada ya no está disponible en el EPUB actual.',
   'reader.error.linkLocationUnavailable':
@@ -688,13 +690,12 @@ export const es: PartialMessages = {
   // Book accessibility labels
   'bookLabels.byAuthor': 'por {author}',
   'bookLabels.removedFromServer': 'eliminado del servidor',
-  'bookLabels.unavailableOffline': 'no disponible sin conexión',
   'bookLabels.updateAvailable': 'actualización disponible',
+  'bookLabels.cancelDownloadFor': 'Cancelar descarga de {title}',
   'bookLabels.downloadProgressFor': 'Progreso de descarga de {title}',
   'bookLabels.downloadInProgress': 'Descarga en curso',
   'bookLabels.percentDownloaded': '{percent}% descargado',
   'bookLabels.openBook': 'Abrir {title}',
-  'bookLabels.cancelDownloadFor': 'Cancelar descarga de {title}',
   'bookLabels.downloadedForOffline': 'descargado para leer sin conexión',
   'bookLabels.percentComplete': '{percent}% completado',
   'bookLabels.bookActionsFor': 'Acciones del libro {title}',

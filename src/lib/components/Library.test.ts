@@ -682,7 +682,7 @@ describe('Library card snippets', () => {
     expect(listOrphaned.querySelector('[role="progressbar"]')).toBeNull();
   });
 
-  it('renders indeterminate and determinate download progress across sticky tray, list cards, and grid spinner', async () => {
+  it('renders indeterminate and determinate download progress across banner, list cards, and grid spinner', async () => {
     mocks.books = [
       makeSnippetBook({
         id: 'book-1',
@@ -722,7 +722,7 @@ describe('Library card snippets', () => {
     });
     await tick();
 
-    // Indeterminate state (downloadPercent === null): list card + sticky tray both render progressbar with author + series label
+    // Indeterminate state (downloadPercent === null): banner + list card both render progressbar with author + series label
     const expectedDownloadLabel =
       'Download progress for The Tombs of Atuan, by Ursula K. Le Guin, Earthsea Cycle';
     const indeterminateBars = root.querySelectorAll<HTMLElement>(
@@ -730,10 +730,10 @@ describe('Library card snippets', () => {
     );
     expect(indeterminateBars).toHaveLength(2);
     expect(indeterminateBars[0]?.className).toContain(
-      'h-1.5 min-w-0 flex-1 overflow-hidden rounded-full bg-surface-300-700',
+      'h-2 w-24 overflow-hidden rounded-full bg-surface-300-700',
     );
     expect(indeterminateBars[1]?.className).toContain(
-      'h-2 min-w-0 flex-1 overflow-hidden rounded-full bg-surface-300-700',
+      'mt-2 h-1.5 w-full overflow-hidden rounded-full bg-surface-300-700',
     );
     for (const bar of indeterminateBars) {
       expect(bar.hasAttribute('aria-valuenow')).toBe(false);
@@ -743,14 +743,7 @@ describe('Library card snippets', () => {
     }
     expect(
       getCard(root, 'book-1').querySelector<HTMLButtonElement>('[data-book-open]')?.disabled,
-    ).toBe(false);
-    expect(
-      getCard(root, 'book-1')
-        .querySelector<HTMLButtonElement>('[data-book-open]')
-        ?.getAttribute('aria-label'),
-    ).toBe(
-      'Cancel download for The Tombs of Atuan, by Ursula K. Le Guin, Earthsea Cycle, download in progress',
-    );
+    ).toBe(true);
     expect(
       getCard(root, 'book-1')
         .querySelector<HTMLButtonElement>('[data-book-actions]')
@@ -777,7 +770,7 @@ describe('Library card snippets', () => {
       'Book actions for The Tombs of Atuan, by Ursula K. Le Guin, Earthsea Cycle, 64% downloaded',
     );
 
-    // Grid view renders both the spinner badge progressbar on the card and the sticky tray progressbar
+    // Grid view renders both the banner progressbar and the spinner badge progressbar on the card
     switchView(root, 'Grid');
     const gridBars = root.querySelectorAll<HTMLElement>(
       `[role="progressbar"][aria-label="${expectedDownloadLabel}"]`,
@@ -785,12 +778,7 @@ describe('Library card snippets', () => {
     expect(gridBars).toHaveLength(2);
     const gridCard = getCard(root, 'book-1');
     expect(gridCard.querySelector('svg.animate-spin')).not.toBeNull();
-    expect(gridCard.querySelector<HTMLButtonElement>('[data-book-open]')?.disabled).toBe(false);
-    expect(
-      gridCard.querySelector<HTMLButtonElement>('[data-book-open]')?.getAttribute('aria-label'),
-    ).toBe(
-      'Cancel download for The Tombs of Atuan, by Ursula K. Le Guin, Earthsea Cycle, 64% downloaded',
-    );
+    expect(gridCard.querySelector<HTMLButtonElement>('[data-book-open]')?.disabled).toBe(true);
     expect(
       gridCard.querySelector<HTMLButtonElement>('[data-book-actions]')?.getAttribute('aria-label'),
     ).toBe(
@@ -801,16 +789,13 @@ describe('Library card snippets', () => {
     finishDownload?.({ relativePath: 'books/book-1.epub', size: 1024 });
     await vi.waitFor(() => {
       expect(
-        getCard(root, 'book-1')
-          .querySelector<HTMLButtonElement>('[data-book-open]')
-          ?.getAttribute('aria-label'),
-      ).toContain('Open The Tombs of Atuan');
+        getCard(root, 'book-1').querySelector<HTMLButtonElement>('[data-book-open]')?.disabled,
+      ).toBe(false);
     });
   });
 
-  it('supports Tab and Shift+Tab keyboard navigation across virtualized cards and active downloading cards', async () => {
+  it('supports Tab and Shift+Tab keyboard navigation across virtualized cards and disabled downloading cards', async () => {
     stageHeight = 140;
-    mocks.connected = true;
     mocks.preferences.set('libraryView', 'list');
     mocks.books = Array.from({ length: 8 }, (_, index) =>
       makeSnippetBook({
@@ -852,26 +837,21 @@ describe('Library card snippets', () => {
       expect(document.activeElement).toBe(open4);
     });
 
-    // Start downloading book-5 (index 4) so its [data-book-open] button stays enabled as a cancel toggle
+    // Start downloading book-5 (index 4) so its [data-book-open] button becomes disabled
     flushSync(() => {
       getCard(root, 'book-5').querySelector<HTMLButtonElement>('[data-book-open]')?.click();
     });
     await tick();
     expect(
       getCard(root, 'book-5').querySelector<HTMLButtonElement>('[data-book-open]')?.disabled,
-    ).toBe(false);
-    expect(
-      getCard(root, 'book-5')
-        .querySelector<HTMLButtonElement>('[data-book-open]')
-        ?.getAttribute('aria-label'),
-    ).toContain('Cancel download for Book 5');
+    ).toBe(true);
 
     root.scrollTop = 0;
     root.dispatchEvent(new Event('scroll'));
     await new Promise((resolve) => window.requestAnimationFrame(resolve));
     await tick();
 
-    // Scroll so book-5 is off-screen below book-4, then Tab forward into book-5: focuses enabled [data-book-open] cancel toggle
+    // Scroll so book-5 is off-screen below book-4, then Tab forward into book-5: should skip disabled [data-book-open] and focus [data-book-actions]
     root.scrollTop = 152;
     root.dispatchEvent(new Event('scroll'));
     await new Promise((resolve) => window.requestAnimationFrame(resolve));
@@ -882,20 +862,22 @@ describe('Library card snippets', () => {
       '[data-book-actions]',
     );
     actions4?.focus();
-    const tabIntoActiveDownload = new KeyboardEvent('keydown', {
+    const tabIntoDisabled = new KeyboardEvent('keydown', {
       key: 'Tab',
       bubbles: true,
       cancelable: true,
     });
-    actions4?.dispatchEvent(tabIntoActiveDownload);
-    expect(tabIntoActiveDownload.defaultPrevented).toBe(true);
+    actions4?.dispatchEvent(tabIntoDisabled);
+    expect(tabIntoDisabled.defaultPrevented).toBe(true);
 
     await vi.waitFor(() => {
-      const open5 = getCard(root, 'book-5').querySelector<HTMLButtonElement>('[data-book-open]');
-      expect(document.activeElement).toBe(open5);
+      const actions5 = getCard(root, 'book-5').querySelector<HTMLButtonElement>(
+        '[data-book-actions]',
+      );
+      expect(document.activeElement).toBe(actions5);
     });
 
-    // Scroll down so book-4 leaves the virtual window, then Shift+Tab from [data-book-open] on downloading book-5 crosses back to book-4 [data-book-actions]
+    // Scroll down so book-4 leaves the virtual window, then Shift+Tab from [data-book-actions] on downloading book-5 crosses back to book-4 [data-book-actions]
     root.scrollTop = 7 * 152;
     const grid = root.querySelector<HTMLElement>('#library-results');
     grid?.dispatchEvent(new Event('focusout'));
@@ -904,17 +886,17 @@ describe('Library card snippets', () => {
     await tick();
     expect(root.querySelector('article[data-book-id="book-4"]')).toBeNull();
 
-    const open5AfterScroll = getCard(root, 'book-5').querySelector<HTMLButtonElement>(
-      '[data-book-open]',
+    const actions5AfterScroll = getCard(root, 'book-5').querySelector<HTMLButtonElement>(
+      '[data-book-actions]',
     );
-    open5AfterScroll?.focus();
+    actions5AfterScroll?.focus();
     const backwardEvent = new KeyboardEvent('keydown', {
       key: 'Tab',
       shiftKey: true,
       bubbles: true,
       cancelable: true,
     });
-    open5AfterScroll?.dispatchEvent(backwardEvent);
+    actions5AfterScroll?.dispatchEvent(backwardEvent);
     expect(backwardEvent.defaultPrevented).toBe(true);
 
     await vi.waitFor(() => {
@@ -1380,7 +1362,7 @@ describe('Library reading progress helpers and reconciliation flows', () => {
 
     openSessionMock.mockResolvedValue(undefined);
     displayServerLocationMock.mockResolvedValue(true);
-    displayServerPercentageMock.mockResolvedValue(undefined);
+    displayServerPercentageMock.mockResolvedValue(true);
     resizeSessionMock.mockResolvedValue(undefined);
 
     target = document.createElement('div');
@@ -1893,6 +1875,12 @@ describe('Library reading progress helpers and reconciliation flows', () => {
 
       await vi.waitFor(() => {
         expect(displayServerPercentageMock).toHaveBeenCalledWith(0.999);
+        expect(saveRemoteProgressMock).toHaveBeenCalledWith(
+          expect.objectContaining({ id: 'book-1' }),
+          expect.objectContaining({ pageNum: 210 }),
+          localState,
+          undefined,
+        );
       });
 
       await closeReaderView();

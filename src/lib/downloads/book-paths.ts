@@ -15,7 +15,7 @@ export function isServerBookFileName(fileName: string, serverId: string): boolea
   const namespacePrefix = serverId.replaceAll(':', '-');
   assertSafeBookFileId(namespacePrefix);
   const pattern = new RegExp(
-    `^${escapeRegExp(namespacePrefix)}-\\d+-\\d+(?:\\.epub|(?:\\.[a-z0-9_-]+)?\\.epub${escapeRegExp(PARTIAL_SUFFIX)})$`,
+    `^${escapeRegExp(namespacePrefix)}-\\d+-\\d+\\.epub(?:${escapeRegExp(PARTIAL_SUFFIX)})?$`,
     'i',
   );
   return pattern.test(fileName);

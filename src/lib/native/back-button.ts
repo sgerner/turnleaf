@@ -55,7 +55,6 @@ export interface LibraryBackState {
   hasActionMenu: boolean;
   actionMenuBusy?: boolean;
   hasOpenReader: boolean;
-  hasActiveDownload?: boolean;
   resolvingOpenProgress?: boolean;
   editingServerAddress?: boolean;
   savingServerAddress?: boolean;
@@ -71,7 +70,6 @@ export interface LibraryBackActions {
   closeConflict: () => void;
   closeMenu: () => void;
   closeReader: () => void;
-  cancelDownload?: () => void;
   cancelOpenProgress?: () => void;
   cancelServerAddressEdit?: () => void;
   cancelDeleteServer?: () => void;
@@ -96,6 +94,10 @@ export function handleLibraryBack(state: LibraryBackState, actions: LibraryBackA
     actions.closeReader();
     return true;
   }
+  if (state.resolvingOpenProgress) {
+    actions.cancelOpenProgress?.();
+    return true;
+  }
   if (state.settingsVisible && state.editingServerAddress) {
     if (!state.savingServerAddress) actions.cancelServerAddressEdit?.();
     return true;
@@ -111,14 +113,6 @@ export function handleLibraryBack(state: LibraryBackState, actions: LibraryBackA
     return true;
   }
   if (state.retryingCredentialCleanup) {
-    return true;
-  }
-  if (state.hasActiveDownload) {
-    actions.cancelDownload?.();
-    return true;
-  }
-  if (state.resolvingOpenProgress) {
-    actions.cancelOpenProgress?.();
     return true;
   }
   if (state.filtersVisible) {

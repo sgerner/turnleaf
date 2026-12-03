@@ -17,14 +17,12 @@ export type BookLabelTarget = Pick<
 export type BookMetadataTarget = Pick<BookRecord, 'title' | 'author' | 'series'>;
 
 export interface BookStatusOptions {
-  downloadingBookId?: string | null | undefined;
-  downloadPercent?: number | null | undefined;
-  offline?: boolean | undefined;
+  downloadingBookId?: string | null;
+  downloadPercent?: number | null;
 }
 
 export interface OpenBookLabelOptions extends BookStatusOptions {
-  includeProgress?: boolean | undefined;
-  cancelActiveDownload?: boolean | undefined;
+  includeProgress?: boolean;
 }
 
 function progressPercent(book: Pick<BookRecord, 'pages' | 'pagesRead'>): number {
@@ -51,8 +49,6 @@ function statusParts(book: BookLabelTarget, options: BookStatusOptions): string[
   const parts: string[] = [];
   if (book.remoteAvailable === false) {
     parts.push(t('bookLabels.removedFromServer'));
-  } else if (options.offline && !book.downloadPath) {
-    parts.push(t('bookLabels.unavailableOffline'));
   } else if (book.downloadPath && book.downloadOutdated) {
     parts.push(t('bookLabels.updateAvailable'));
   }
@@ -81,11 +77,7 @@ export function openBookLabel(
   const resolved: OpenBookLabelOptions =
     typeof options === 'boolean' ? { includeProgress: options } : options;
   const includeProgress = resolved.includeProgress ?? true;
-  const action =
-    resolved.cancelActiveDownload && resolved.downloadingBookId === book.id
-      ? t('bookLabels.cancelDownloadFor', { title: book.title })
-      : t('bookLabels.openBook', { title: book.title });
-  const parts = [action, ...metadataParts(book)];
+  const parts = [t('bookLabels.openBook', { title: book.title }), ...metadataParts(book)];
 
   if (book.downloadPath) {
     parts.push(t('bookLabels.downloadedForOffline'));

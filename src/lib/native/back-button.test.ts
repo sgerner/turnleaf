@@ -211,7 +211,6 @@ describe('Android Back handler stack', () => {
     expect(handleLibraryBack({ ...baseState, filtersVisible: true }, actions)).toBe(true);
     expect(actions.hideFilters).toHaveBeenCalledOnce();
 
-    const cancelDownload = vi.fn();
     const cancelLibraryConfirm = vi.fn();
     expect(
       handleLibraryBack(
@@ -219,14 +218,12 @@ describe('Android Back handler stack', () => {
           ...baseState,
           hasLibraryConfirm: true,
           libraryConfirmBusy: true,
-          hasActiveDownload: true,
           settingsVisible: true,
         },
-        { ...actions, cancelDownload, cancelLibraryConfirm },
+        { ...actions, cancelLibraryConfirm },
       ),
     ).toBe(true);
     expect(cancelLibraryConfirm).not.toHaveBeenCalled();
-    expect(cancelDownload).not.toHaveBeenCalled();
 
     expect(
       handleLibraryBack(
@@ -234,51 +231,21 @@ describe('Android Back handler stack', () => {
           ...baseState,
           hasLibraryConfirm: true,
           hasActionMenu: true,
-          hasActiveDownload: true,
           settingsVisible: true,
         },
-        { ...actions, cancelDownload, cancelLibraryConfirm },
+        { ...actions, cancelLibraryConfirm },
       ),
     ).toBe(true);
     expect(cancelLibraryConfirm).toHaveBeenCalledOnce();
-    expect(cancelDownload).not.toHaveBeenCalled();
 
     const menuBusyClose = vi.fn();
     expect(
       handleLibraryBack(
-        { ...baseState, hasActionMenu: true, actionMenuBusy: true, hasActiveDownload: true },
-        { ...actions, closeMenu: menuBusyClose, cancelDownload },
+        { ...baseState, hasActionMenu: true, actionMenuBusy: true },
+        { ...actions, closeMenu: menuBusyClose },
       ),
     ).toBe(true);
     expect(menuBusyClose).not.toHaveBeenCalled();
-    expect(cancelDownload).not.toHaveBeenCalled();
-
-    expect(
-      handleLibraryBack(
-        {
-          ...baseState,
-          settingsVisible: true,
-          hasActiveDownload: true,
-          resolvingOpenProgress: true,
-        },
-        { ...actions, cancelDownload },
-      ),
-    ).toBe(true);
-    expect(actions.closeSettings).toHaveBeenCalledTimes(2);
-    expect(cancelDownload).not.toHaveBeenCalled();
-
-    expect(
-      handleLibraryBack(
-        {
-          ...baseState,
-          hasActiveDownload: true,
-          resolvingOpenProgress: true,
-          filtersVisible: true,
-        },
-        { ...actions, cancelDownload },
-      ),
-    ).toBe(true);
-    expect(cancelDownload).toHaveBeenCalledOnce();
 
     expect(handleLibraryBack(baseState, actions)).toBe(false);
   });

@@ -181,6 +181,10 @@ export const ja: PartialMessages = {
   'library.allAuthors': 'すべての著者',
   'library.series': 'シリーズ',
   'library.allSeries': 'すべてのシリーズ',
+  'library.clearFilterValue': '{label}フィルターをクリア',
+  'library.filterSelectedAnnouncement': '{label}: {value}',
+  'library.filterMatchesShown': '{shown} 件の候補があります。',
+  'library.filterNoMatches': '一致する候補がありません。',
   'library.viewAriaLabel': 'ライブラリ表示',
   'library.viewGrid': 'グリッド',
   'library.viewList': 'リスト',
@@ -206,8 +210,6 @@ export const ja: PartialMessages = {
   'library.cleaningUp': 'クリーンアップ中…',
   'library.retryCleanup': 'クリーンアップを再試行',
   'library.retryDownload': 'ダウンロードを再試行',
-  'library.cancelDownloadAriaLabel': '{title} のダウンロードをキャンセル',
-  'library.dismissDownloadNoticeAriaLabel': 'ダウンロード通知を閉じる',
   'library.syncFailedOne': '{count} 件の読書進捗の更新に失敗し、待機中です。',
   'library.syncFailedOther': '{count} 件の読書進捗の更新に失敗し、待機中です。',
   'library.syncPendingOne': '{count} 件の読書進捗が同期待ちです。',
@@ -248,8 +250,8 @@ export const ja: PartialMessages = {
     '別の書籍をダウンロードまたはクリーンアップ中です。完了してから再試行してください。',
   'library.msg.downloadOffline':
     'ネットワーク接続がありません。この書籍をダウンロードするには Kavita に接続してください。',
-  'library.msg.downloadingBook': '{title} をダウンロード中…',
   'library.msg.downloadCancelled': '{title} のダウンロードをキャンセルしました。',
+  'library.msg.downloadingBook': '{title} をダウンロード中…',
   'library.msg.downloadAuthRejected':
     'このダウンロードの認証が Kavita に拒否されました。API キーを確認してください。',
   'library.msg.downloadDenied':
@@ -479,7 +481,7 @@ export const ja: PartialMessages = {
   'reader.copyText': 'テキストをコピー',
   'reader.liveLocation': '{section}、{page} / {total} ページ、{progress} 完了。',
   'reader.keyboardHelp':
-    '左矢印または Page Up で前のページへ、右矢印・Page Down・スペースで次のページへ移動します。Escape で開いているパネルを閉じるかテキスト選択を解除します。',
+    '左矢印・上矢印・Page Up・Shift+スペースで前のページへ、右矢印・下矢印・Page Down・スペースで次のページへ移動します。Escape で開いているパネルを閉じるかテキスト選択を解除します。',
   'reader.pageNavigationAriaLabel': 'ページナビゲーション',
   'reader.previousPage': '前のページ',
   'reader.nextPage': '次のページ',
@@ -644,6 +646,7 @@ export const ja: PartialMessages = {
   'reader.annotations.selectionCopied': '選択テキストをコピーしました。',
   'reader.annotations.selectionCopyFailed': '選択テキストをコピーできませんでした。',
   'reader.annotations.markdownCopied': 'Markdown をコピーしました。',
+  'reader.annotations.savedMarkdown': 'Markdown を {filename} として保存しました。',
   'reader.annotations.savedToDocuments': 'ドキュメントに {filename} として保存しました。',
   'reader.annotations.copyFallback': '下の欄から Markdown をコピーしてください。',
   'reader.annotations.markdownHeading': '{title} のメモ',
@@ -664,7 +667,6 @@ export const ja: PartialMessages = {
   'reader.error.epubRetryFailed': '再ダウンロード後も EPUB を開けませんでした。',
   'reader.error.retryingDownload': 'ダウンロード再試行中…',
   'reader.error.retryDownload': 'ダウンロードを再試行',
-  'reader.error.cancelDownload': 'ダウンロードをキャンセル',
   'reader.error.savedLocationUnavailable':
     'この保存位置は現在の EPUB では利用できなくなっています。',
   'reader.error.linkLocationUnavailable':
@@ -690,13 +692,12 @@ export const ja: PartialMessages = {
   // Book accessibility labels
   'bookLabels.byAuthor': '著者 {author}',
   'bookLabels.removedFromServer': 'サーバーから削除済み',
-  'bookLabels.unavailableOffline': 'オフラインでは利用不可',
   'bookLabels.updateAvailable': '更新あり',
+  'bookLabels.cancelDownloadFor': '{title} のダウンロードをキャンセル',
   'bookLabels.downloadProgressFor': '{title} のダウンロード進捗',
   'bookLabels.downloadInProgress': 'ダウンロード中',
   'bookLabels.percentDownloaded': '{percent}% ダウンロード済み',
   'bookLabels.openBook': '{title} を開く',
-  'bookLabels.cancelDownloadFor': '{title} のダウンロードをキャンセル',
   'bookLabels.downloadedForOffline': 'オフライン読書用にダウンロード済み',
   'bookLabels.percentComplete': '{percent}% 完了',
   'bookLabels.bookActionsFor': '{title} の書籍操作',
