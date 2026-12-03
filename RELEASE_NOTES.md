@@ -6,6 +6,7 @@
 - fix: preserve final CFI across overlapping turns and direct resizes
 - fix: harden eager location settlement across resize, rapid turns, and flushes
 - fix: settle reader locations eagerly with sync coordinator
+- feat: cancel EPUB downloads and retry failed downloads from the Library
 - feat: enable automatic EPUB spreads and keep a comfortable text width
 - perf: virtualize long Reader notes and bookmarks panels
 - fix: release detached EPUB contents and preserve selection during clipboard writes

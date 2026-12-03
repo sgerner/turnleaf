@@ -240,15 +240,27 @@ export class ProgressSyncCoordinator<TBook extends { id: string }> {
 
   enqueueWrite<T>(task: () => Promise<T>): Promise<T> {
     this.writeRevision += 1;
+    const isIdle = this.pendingWriteCount === 0;
     this.pendingWriteCount += 1;
-    const run = this.writeQueue.then(task).finally(() => {
-      this.pendingWriteCount -= 1;
+    let releaseQueue!: () => void;
+    const previousQueue = this.writeQueue;
+    this.writeQueue = new Promise<void>((resolve) => {
+      releaseQueue = resolve;
     });
-    this.writeQueue = run.then(
-      () => undefined,
-      () => undefined,
-    );
-    return run;
+    let run: Promise<T>;
+    if (isIdle) {
+      try {
+        run = Promise.resolve(task());
+      } catch (error) {
+        run = Promise.reject(error);
+      }
+    } else {
+      run = previousQueue.then(task);
+    }
+    return run.finally(() => {
+      this.pendingWriteCount -= 1;
+      releaseQueue();
+    });
   }
 
   enqueueAuthoritativeWrite<T>(

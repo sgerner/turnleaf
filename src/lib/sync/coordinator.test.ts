@@ -324,10 +324,14 @@ describe('ProgressSyncCoordinator', () => {
     expect(persistedQueue.get(book.id)).toBe('ch1-p2');
     expect(coordinator.isBookHeld(book.id)).toBe(true);
 
-    // Enqueue two rapid relocations where the first is superseded before running and the newest still fails:
-    // the superseded relocation must not clear the hold.
+    // Enqueue two rapid relocations behind an in-flight write so the first is superseded before running
+    // and the newest still fails: the superseded relocation must not clear the hold.
+    const inFlightGate = deferred<void>();
+    const blocker = coordinator.enqueueWrite(() => inFlightGate.promise);
     const supersededWrite = coordinator.recordRelocation(book, pos('ch2-p2', 1, 0.5));
     const latestFailingWrite = coordinator.recordRelocation(book, pos('ch2-p3', 1, 0.55));
+    inFlightGate.resolve();
+    await blocker;
     await expect(supersededWrite).resolves.toBeUndefined();
     await expect(latestFailingWrite).rejects.toThrow('SQLite busy');
     expect(coordinator.isBookHeld(book.id)).toBe(true);
