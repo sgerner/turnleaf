@@ -69,7 +69,7 @@ const mocks = vi.hoisted(() => {
     display = (target?: string) => displayImpl(target);
     displayCfi = vi.fn(() => Promise.resolve(true));
     displayServerLocation = vi.fn(() => Promise.resolve(true));
-    displayServerPercentage = vi.fn(() => Promise.resolve());
+    displayServerPercentage = vi.fn(() => Promise.resolve(true));
     applyAppearance = vi.fn();
     updateHighlights = vi.fn();
     clearTextSelection = vi.fn();
