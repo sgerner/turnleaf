@@ -339,6 +339,7 @@ export const ja: PartialMessages = {
   'bookActions.downloadAndOpen': 'ダウンロードして開く',
   'bookActions.updateDownload': 'ダウンロードを更新',
   'bookActions.downloadForOffline': 'オフライン用にダウンロード',
+  'bookActions.savedOnThisDevice': 'この端末に保存済み',
   'bookActions.syncFurthestRead': '最も進んだ位置に同期',
   'bookActions.markAsRead': '既読にする',
   'bookActions.removeDownload': 'ダウンロードを削除',

@@ -288,6 +288,7 @@ export const zhHans: PartialMessages = {
   'bookActions.downloadAndOpen': '下载并打开',
   'bookActions.updateDownload': '更新下载',
   'bookActions.downloadForOffline': '下载以离线阅读',
+  'bookActions.savedOnThisDevice': '保存在本设备',
   'bookActions.syncFurthestRead': '同步至最远阅读进度',
   'bookActions.markAsRead': '标记为已读',
   'bookActions.removeDownload': '移除下载',

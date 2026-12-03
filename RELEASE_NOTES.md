@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- feat: map and download EPUB files individually in multi-file Kavita chapters
+
 - feat: show a bookmark toggle for the visible EPUB page
 
 - perf: batch confirmed EPUB cleanup and reconcile the affected Library rows
