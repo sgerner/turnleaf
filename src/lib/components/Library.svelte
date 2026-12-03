@@ -1,5 +1,7 @@
 <script lang="ts">
   import FilterCombobox from './FilterCombobox.svelte';
+  import { sanitizeSynopsisToPlainText } from './book-synopsis';
+  import { selectContinueBook } from '../library/continue-reading';
   import { normalizeLibrarySearch } from './library-search';
   import LanguageSelect from './LanguageSelect.svelte';
   import { App } from '@capacitor/app';
@@ -110,6 +112,7 @@
   } from '../kavita/reachability';
   import { bookCoverKey, coverSlotKey, mapSeriesToBooks } from '../kavita/mapper';
   import { normalizeKavitaUtcTimestamp } from '../kavita/normalization';
+  import { sortLibraryBooks, type LibrarySortOrder } from '../library/series-metadata';
   import type { KavitaLibrary, KavitaProgress } from '../kavita/types';
   import {
     extractPastedOpdsUrl,
@@ -335,7 +338,6 @@
     onOverlayActiveChange?: (active: boolean) => void;
     onCheckForUpdates?: (() => Promise<ReleaseBanner | null>) | undefined;
   } = $props();
-  type LibrarySortOrder = 'title' | 'author' | 'recent';
   type ReaderModule = { default: typeof ReaderComponent };
   let readerPromise: Promise<ReaderModule> | null = null;
 
@@ -601,25 +603,7 @@
       ]),
     ),
   );
-  const sortedBooks = $derived.by(() => {
-    const locale = getResolvedLocale();
-    return [...displayableBooks].sort((a, b) => {
-      if (sortOrder === 'recent') {
-        return (
-          (b.lastReadAt ?? '').localeCompare(a.lastReadAt ?? '', locale) ||
-          a.title.localeCompare(b.title, locale)
-        );
-      }
-      if (sortOrder === 'author') {
-        return (
-          (a.author ?? '').localeCompare(b.author ?? '', locale) ||
-          a.title.localeCompare(b.title, locale) ||
-          a.id.localeCompare(b.id, locale)
-        );
-      }
-      return a.title.localeCompare(b.title, locale) || a.id.localeCompare(b.id, locale);
-    });
-  });
+  const sortedBooks = $derived(sortLibraryBooks(displayableBooks, sortOrder, getResolvedLocale()));
   const visibleBooks = $derived(
     sortedBooks.filter((book) => {
       const completed = book.pages > 0 && book.pagesRead >= book.pages;
@@ -632,16 +616,6 @@
       );
     }),
   );
-  // Surface the most recently read, downloaded, in-progress book as a one-tap resume.
-  let continueBook = $derived.by(() => {
-    let latest: BookRecord | null = null;
-    for (const book of displayableBooks) {
-      if (!book.downloadPath || book.pages <= 0 || book.pagesRead >= book.pages || !book.lastReadAt)
-        continue;
-      if (!latest || book.lastReadAt.localeCompare(latest.lastReadAt ?? '') > 0) latest = book;
-    }
-    return latest;
-  });
   let reading = $state<{
     book: BookRecord;
     url: string;
@@ -701,6 +675,7 @@
   const MAX_RECONNECT_SETTLE_CHECKS = 84;
   let reachability = $state<ReachabilityState>(initialReachability);
   const offline = $derived(reachability.offline);
+  const continueBook = $derived(selectContinueBook(displayableBooks, offline));
   const internetOffline = $derived(offline || !reachability.validated);
   let bannerCause: BannerCause = null;
   let pendingSettledCoverReload = false;
@@ -883,6 +858,7 @@
   );
   let credentialCleanupComplete = false;
   let actionMenuBook = $state<BookRecord | null>(null);
+  let actionMenuSynopsis = $state('');
   let actionMenuDialog = $state<HTMLElement | null>(null);
   let conflictDialog = $state<HTMLElement | null>(null);
   let settingsDialog = $state<HTMLElement | null>(null);
@@ -6203,16 +6179,25 @@
   }
 
   function openMenu(book: BookRecord): void {
-    actionMenuSequence += 1;
+    const sequence = ++actionMenuSequence;
     actionMenuError = '';
+    actionMenuSynopsis = '';
     actionMenuOpener = activeElement();
     actionMenuBook = book;
     focusModal(() => actionMenuDialog);
+    void getBookById(book.id)
+      .then((saved) => {
+        if (destroyed || actionMenuSequence !== sequence || actionMenuBook?.id !== book.id) return;
+        actionMenuSynopsis = sanitizeSynopsisToPlainText(saved?.descriptionHtml);
+      })
+      .catch(() => {});
   }
 
   function dismissMenuForHandoff(): FocusHandoff {
     const handoff = beginFocusHandoff(actionMenuOpener, actionMenuDialog, libraryConfirmDialog);
+    actionMenuSequence += 1;
     actionMenuError = '';
+    actionMenuSynopsis = '';
     actionMenuBook = null;
     actionMenuOpener = null;
     return handoff;
@@ -7728,7 +7713,14 @@
           {/if}
           <div class="min-w-[min(100%,10rem)] flex-1">
             <p class="text-xs uppercase tracking-wider text-surface-700-300">
-              {t('library.continueReading')}
+              {t(
+                continueBook.pagesRead === 0
+                  ? 'library.continueReadingNextVolume'
+                  : 'library.continueReading',
+              )}
+              {#if !continueBook.downloadPath}
+                {t('library.downloadToResumeSuffix')}
+              {/if}
             </p>
             <h2
               class="mt-0.5 line-clamp-2 break-words font-serif text-xl leading-tight text-surface-950-50"
@@ -8416,6 +8408,10 @@
         </button>
       </div>
     {/snippet}
+
+    {#if actionMenuSynopsis}
+      <p class="mb-4 break-words whitespace-pre-line text-sm">{actionMenuSynopsis}</p>
+    {/if}
 
     {#if actionMenuBook.remoteAvailable === false}
       <div

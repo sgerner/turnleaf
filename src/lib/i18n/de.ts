@@ -156,6 +156,8 @@ export const de: PartialMessages = {
   'library.settingsTitle': 'Einstellungen',
   'library.refreshLibraryAriaLabel': 'Bibliothek aktualisieren',
   'library.refreshTitle': 'Aktualisieren',
+  'library.continueReadingNextVolume': 'Weiterlesen · Nächster Band',
+  'library.downloadToResumeSuffix': '· Zum Weiterlesen herunterladen',
   'library.continueReading': 'Weiterlesen',
   'library.unknownAuthor': 'Unbekannter Autor',
   'library.complete': 'abgeschlossen',

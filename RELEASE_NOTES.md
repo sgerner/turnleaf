@@ -3,6 +3,8 @@
 ## Unreleased
 
 - fix: unify library modals and reader panels on DialogShell
+- fix: keep Kavita EPUB catalogs scoped to book and light novel libraries
+- feat: retain Kavita volume order and show book synopses and continuation
 - feat: adjust EPUB letter spacing and word spacing
 - perf: preload the Reader while preparing a book to open
 - perf: cache EPUB pagination geometry and preserve rapid page turns

@@ -1435,6 +1435,13 @@ describe('Library local EPUB reconciliation and server deletion gating', () => {
         recordedOfflineUrls.push(url);
       }
       const parsed = new URL(url);
+      if (parsed.pathname === '/api/Library/libraries') {
+        return {
+          status: 200,
+          headers: {},
+          data: [{ id: book.libraryId, name: 'Books', type: 2 }],
+        };
+      }
       if (parsed.pathname === '/api/Series/v2') {
         return {
           status: 200,
@@ -1690,6 +1697,9 @@ describe('Library local EPUB reconciliation and server deletion gating', () => {
         progressRequests.push(url);
         return { status: 204, headers: {}, data: '' };
       }
+      if (parsed.pathname === '/api/Library/libraries') {
+        return { status: 200, headers: {}, data: [{ id: 1, name: 'Books', type: 2 }] };
+      }
       if (parsed.pathname === '/api/Account/refresh-account') {
         // Trigger local SQLite read failure right when pending gate resolution reads persistedBooks
         failNextBooksReadInGate = true;
@@ -1760,6 +1770,9 @@ describe('Library local EPUB reconciliation and server deletion gating', () => {
       if (parsed.pathname === '/api/Reader/progress') {
         progressRequests.push(url);
         return { status: 204, headers: {}, data: '' };
+      }
+      if (parsed.pathname === '/api/Library/libraries') {
+        return { status: 200, headers: {}, data: [{ id: 1, name: 'Books', type: 2 }] };
       }
       if (parsed.pathname === '/api/Account/refresh-account') {
         return { status: 200, headers: {}, data: { id: 1, username: 'alice' } };
@@ -1856,6 +1869,9 @@ describe('Library local EPUB reconciliation and server deletion gating', () => {
       if (parsed.pathname === '/api/Reader/progress') {
         progressRequests.push(url);
         return { status: 204, headers: {}, data: '' };
+      }
+      if (parsed.pathname === '/api/Library/libraries') {
+        return { status: 200, headers: {}, data: libraries };
       }
       if (parsed.pathname === '/api/Series/v2') {
         return {

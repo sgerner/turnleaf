@@ -154,6 +154,8 @@ export const ja: PartialMessages = {
   'library.settingsTitle': '設定',
   'library.refreshLibraryAriaLabel': 'ライブラリを更新',
   'library.refreshTitle': '更新',
+  'library.continueReadingNextVolume': '続きを読む · 次の巻',
+  'library.downloadToResumeSuffix': '· ダウンロードして再開',
   'library.continueReading': '続きを読む',
   'library.unknownAuthor': '著者不明',
   'library.complete': '完了',

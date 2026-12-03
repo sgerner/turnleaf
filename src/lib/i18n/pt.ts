@@ -157,6 +157,8 @@ export const pt: PartialMessages = {
   'library.settingsTitle': 'Configurações',
   'library.refreshLibraryAriaLabel': 'Atualizar biblioteca',
   'library.refreshTitle': 'Atualizar',
+  'library.continueReadingNextVolume': 'Continuar lendo · Próximo volume',
+  'library.downloadToResumeSuffix': '· Baixar para retomar',
   'library.continueReading': 'Continuar lendo',
   'library.unknownAuthor': 'Autor desconhecido',
   'library.complete': 'concluído',
