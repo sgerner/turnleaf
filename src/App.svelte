@@ -160,6 +160,8 @@
   let repairing = $state(false);
   let autoFocusOnboarding = $state(false);
   let apiKey = $state<string | null>(null);
+  let savedCredentialUnreadable = $state(false);
+  let editingSavedCredential = $state(false);
   let staleCredentialRefs = $state<string[]>([]);
   let pendingCleanupJournal = $state<PendingCleanupJournal>(createEmptyPendingCleanupJournal());
   let credentialCleanupWarning = $state<string | null>(null);
@@ -190,6 +192,10 @@
   let dismissedReleaseVersion: string | null = null;
   const backStack = createBackButtonStack({
     exitApp: () => {
+      if (editingSavedCredential) {
+        editingSavedCredential = false;
+        return;
+      }
       void Promise.resolve()
         .then(() => App.exitApp())
         .catch(() => {});
@@ -379,25 +385,24 @@
           saved.id,
           hydratedPreferences.get(SERVER_IDENTITY_BINDING_PREFERENCE_KEY),
         );
-        apiKey = loadedKey;
+        apiKey = loadedKey?.trim() ? loadedKey : null;
+        savedCredentialUnreadable = credentialFailed;
         if (credentialFailed) {
           recordDiagnostic({
             category: 'startup',
             endpoint: 'local/credentials',
             detail: 'credential-read-failed',
           });
-          startupError = 'app.error.credentialReadFailed';
-        } else if (loadedKey) {
-          handedOffToLibrary = true;
-          startupLibrary = {
-            serverId: saved.id,
-            credentialRef: saved.credentialRef,
-            books: savedBooks,
-            preferences: hydratedPreferences,
-            networkStatus,
-            networkHandoff,
-          };
         }
+        handedOffToLibrary = true;
+        startupLibrary = {
+          serverId: saved.id,
+          credentialRef: saved.credentialRef,
+          books: savedBooks,
+          preferences: hydratedPreferences,
+          networkStatus,
+          networkHandoff,
+        };
       }
     } catch {
       if (destroyed || !mounted || generation !== loadGeneration) return;
@@ -789,7 +794,7 @@
           <p class="text-sm tracking-wide text-surface-700-300">{t('app.openingLibrary')}</p>
         </div>
       </main>
-    {:else if server && apiKey}
+    {:else if server && !startupError && !editingSavedCredential}
       {@const preloaded =
         startupLibrary?.serverId === server.id &&
         startupLibrary.credentialRef === server.credentialRef
@@ -797,7 +802,15 @@
           : undefined}
       <Library
         {server}
-        {apiKey}
+        apiKey={apiKey ?? ''}
+        {savedCredentialUnreadable}
+        onRetrySavedCredential={() => void loadLocalData()}
+        onEnterSavedCredential={() => {
+          disposeActiveNetworkHandoff();
+          startupLibrary = null;
+          autoFocusOnboarding = true;
+          editingSavedCredential = true;
+        }}
         theme={uiTheme}
         mode={uiMode}
         initialBooks={preloaded?.books}
@@ -976,6 +989,17 @@
             </div>
           </main>
         {:else}
+          {#if editingSavedCredential}
+            <button
+              type="button"
+              class="btn btn-sm min-h-11 self-start {uiTheme === 'eink'
+                ? 'preset-tonal-surface'
+                : 'preset-tonal-primary'}"
+              onclick={() => (editingSavedCredential = false)}
+            >
+              {t('common.back')}
+            </button>
+          {/if}
           <Onboarding
             savedServer={server}
             autoFocus={autoFocusOnboarding}
@@ -995,6 +1019,7 @@
               disposeActiveNetworkHandoff();
               startupLibrary = null;
               autoFocusOnboarding = false;
+              editingSavedCredential = false;
               staleCredentialRefs = [...nextStaleRefs];
               pendingCleanupJournal = nextCleanupJournal;
               credentialCleanupWarning = nextCleanupWarning;

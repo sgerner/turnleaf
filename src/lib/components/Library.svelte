@@ -18,6 +18,7 @@
     getServer,
     getSyncStatus,
     acceptRemoteProgress,
+    bootstrapReadingBaseline,
     isBookDownloadOutdated,
     markDownloaded,
     markBookCompleted,
@@ -300,6 +301,9 @@
   let {
     server,
     apiKey,
+    savedCredentialUnreadable = false,
+    onRetrySavedCredential,
+    onEnterSavedCredential,
     theme,
     mode,
     initialBooks,
@@ -325,6 +329,9 @@
   }: {
     server: ServerConfig;
     apiKey: string;
+    savedCredentialUnreadable?: boolean;
+    onRetrySavedCredential?: () => void;
+    onEnterSavedCredential?: () => void;
     theme: string;
     mode: 'light' | 'dark';
     initialBooks?: BookRecord[] | undefined;
@@ -394,6 +401,8 @@
     expectedReaderGeneration: number;
   };
   const pendingRelocations: Record<string, QueuedRelocation> = {};
+  let lastPersistedSpine: { readerGeneration: number; bookId: string; spineIndex: number } | null =
+    null;
   const failedRelocationErrors: Record<string, unknown> = {};
   let localProgressWriteErrorMessage = $state('');
   type RemoveAllDownloadsSnapshot = {
@@ -482,8 +491,12 @@
       libraryConfirm?.kind === 'gate-continuity' ||
       pendingGateConfirm !== null,
   );
+  const credentialMissing = $derived(!activeApiKey.trim());
   const serverTransferBlocked = $derived(
-    pendingServerIdentityVerification || transitioningConnection || pendingContinuityChoice,
+    credentialMissing ||
+      pendingServerIdentityVerification ||
+      transitioningConnection ||
+      pendingContinuityChoice,
   );
   const client = $derived(
     new KavitaClient(activeServer.baseUrl, activeApiKey, ensureClientTransport),
@@ -3899,6 +3912,10 @@
     requestedRevision = messageRevision,
     requestedMessage = message,
   ): Promise<boolean> {
+    if (credentialMissing) {
+      initialRefreshPending = false;
+      return Promise.resolve(false);
+    }
     if (destroyed || transitioningConnection || offline) return Promise.resolve(false);
     if (refreshWork && refreshController?.signal.aborted) {
       return refreshWork.then(() =>
@@ -5892,6 +5909,16 @@
         return;
       }
       if (openProgress === 'local') {
+        if (
+          local &&
+          !local.pendingSync &&
+          local.serverPageNum == null &&
+          remote &&
+          localMatchesRemoteBaseline(resolvedBook, local, remote)
+        ) {
+          await bootstrapReadingBaseline(resolvedBook, remote, local).catch(() => false);
+          if (isOpenCancelled() || reading || conflict || deletingServer) return;
+        }
         readingSessionSeq += 1;
         reading = buildLocalReading(resolvedBook, file.webViewUrl, local);
         if (activeOpenController === controller) {
@@ -6024,6 +6051,35 @@
     return book.downloadPath || book.downloadStatus === 'available'
       ? (book.downloadedPages ?? null)
       : null;
+  }
+
+  function localMatchesRemoteBaseline(
+    book: BookRecord,
+    local: StoredReadingState,
+    remote: KavitaProgress,
+  ): boolean {
+    const localXPath = local.xpath?.trim() || null;
+    const remoteXPath = remote.bookScrollId?.trim() || null;
+    if (!remoteXPath && remote.pageNum <= 0) return false;
+    if (
+      !localXPath &&
+      !remoteXPath &&
+      local.percentage >= 1 &&
+      book.pages > 0 &&
+      remote.pageNum >= book.pages
+    ) {
+      return true;
+    }
+    return (
+      localXPath === remoteXPath &&
+      book.pages > 0 &&
+      toKavitaPageNumber(
+        local.percentage,
+        book.pages,
+        undefined,
+        localDownloadedPagesForBook(book),
+      ) === remote.pageNum
+    );
   }
 
   function hasOutdatedLocalCopy(book: BookRecord): boolean {
@@ -6189,28 +6245,44 @@
       };
     }
     if (destroyed) return;
+    const chapterChanged =
+      lastPersistedSpine?.readerGeneration === expectedReaderGeneration &&
+      lastPersistedSpine.bookId === activeBook.id &&
+      lastPersistedSpine.spineIndex !== location.spineIndex;
+    lastPersistedSpine = {
+      readerGeneration: expectedReaderGeneration,
+      bookId: activeBook.id,
+      spineIndex: location.spineIndex,
+    };
     clearProgressSyncTimer();
-    if (!offline && !serverTransferBlocked) {
-      syncTimer = window.setTimeout(() => {
-        syncTimer = null;
-        void waitForPendingLocalProgress()
-          .then(() => {
-            if (
-              destroyed ||
-              serverTransferBlocked ||
-              offline ||
-              isNativeTransportUnsettled() ||
-              !isCurrentConnection(expectedGeneration, expectedServerId, expectedCredentialRef)
-            ) {
-              return;
-            }
-            void syncProgress(false);
-          })
-          .catch(() => {
-            if (!destroyed) message = t('library.msg.storageError');
-          });
-      }, 2_500);
+    if (offline || serverTransferBlocked) return;
+
+    const flushRelocatedProgress = () => {
+      void waitForPendingLocalProgress()
+        .then(() => {
+          if (
+            destroyed ||
+            serverTransferBlocked ||
+            offline ||
+            isNativeTransportUnsettled() ||
+            !isCurrentConnection(expectedGeneration, expectedServerId, expectedCredentialRef)
+          ) {
+            return;
+          }
+          void syncProgress(false);
+        })
+        .catch(() => {
+          if (!destroyed) message = t('library.msg.storageError');
+        });
+    };
+    if (chapterChanged) {
+      flushRelocatedProgress();
+      return;
     }
+    syncTimer = window.setTimeout(() => {
+      syncTimer = null;
+      flushRelocatedProgress();
+    }, 2_500);
   }
 
   async function drainRelocated(): Promise<void> {
@@ -6539,6 +6611,14 @@
         localDownloadedPagesForBook(targetBook),
       ) !== 'remote'
     ) {
+      if (
+        local &&
+        !local.pendingSync &&
+        local.serverPageNum == null &&
+        localMatchesRemoteBaseline(targetBook, local, remote)
+      ) {
+        await bootstrapReadingBaseline(targetBook, remote, local).catch(() => false);
+      }
       return null;
     }
     return {
@@ -9325,7 +9405,33 @@
         </div>
       {/if}
 
-      {#if offlineMessage}
+      {#if credentialMissing}
+        <div data-credential-alert class="alert preset-tonal-warning mt-5">
+          <p role="status">
+            {t(
+              savedCredentialUnreadable
+                ? 'app.error.credentialReadFailed'
+                : 'onboarding.error.missingAuthKey',
+            )}
+          </p>
+          <button
+            type="button"
+            class="btn btn-sm min-h-11 preset-tonal-primary"
+            onclick={onEnterSavedCredential ?? openSettings}
+          >
+            {t('app.enterAuthKey')}
+          </button>
+          {#if onRetrySavedCredential}
+            <button
+              type="button"
+              class="btn btn-sm min-h-11 preset-tonal-surface"
+              onclick={onRetrySavedCredential}
+            >
+              {t('common.retry')}
+            </button>
+          {/if}
+        </div>
+      {:else if offlineMessage}
         <div class="alert preset-tonal-warning mt-5" transition:fade>
           {offlineMessage}
         </div>
