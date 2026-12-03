@@ -2,8 +2,34 @@
 
 ## Unreleased
 
-- fix: serialize reader stage resizes across initial open and EPUB queue
-- feat: enable automatic spreads, bounded measure, and live margins
+- feat: enable automatic EPUB spreads and keep a comfortable text width
+
+- perf: virtualize long Reader notes and bookmarks panels
+
+- fix: release detached EPUB contents and preserve selection during clipboard writes
+
+- perf: index chapter links and refresh them after late layout changes
+
+- fix: keep a single reconnect retry queued while sync and refresh finish
+
+- fix: route Page Up and Page Down to the active reading surface
+
+- fix: wait for Android network handoffs before sending Kavita requests
+
+- fix: stack reader controls and unify Back and Escape dismissal
+
+- fix: remove saved reader preferences with deleted servers
+
+- fix: validate cover image formats and truncate overwritten note exports
+
+- fix(sync): keep saved progress until a remote XPath target is restored
+
+- feat: add searchable, bounded author and series filters
+
+- fix: stream Android transfers into private storage and export notes through the system picker
+
+- fix: settle canceled Kavita reads during native requests and transport checks
+
 - feat: follow Android per-app languages and preserve scripts in library search
 
 - fix: verify SQLite locks and handle closure during cold reset
@@ -18,6 +44,7 @@
 - feat: track the active EPUB chapter and focus it when opening Contents
 - fix: round reader page margins and cover delayed cutout inset reflows
 - perf(i18n): lazy-load non-English locale dictionaries at startup
+
 - fix: retain the reading anchor across appearance changes and bound resize retries
 - fix: apply EPUB appearance before layout and preserve final queued reading progress
 - fix: speed up startup and use dark-aware native splash screens

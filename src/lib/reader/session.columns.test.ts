@@ -640,6 +640,12 @@ describe('Real epub.js landscape cutout columns, CFI preservation, and deferred 
           expect(latestReported?.cfi).toBe(requestedChapter2Cfi);
           expect(latestReported?.href).toBe('text/chapter2.xhtml');
         });
+        const chapterBeforePreflight = getActiveIframeBody(directViewport);
+        await expect(
+          directSession.displayServerLocation('//body/DocFragment[1]/body/p[9999]'),
+        ).resolves.toBe(false);
+        expect(getActiveIframeBody(directViewport)).toBe(chapterBeforePreflight);
+        expect(getActiveIframeBody(directViewport)?.textContent).toContain('Chapter 2');
         directSession.destroy();
       } finally {
         directShell.remove();
