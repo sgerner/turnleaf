@@ -20,6 +20,8 @@
 
 ## Release Policy (All Agents)
 
+- The checkout-free `attest-release-apk` job holds provenance signing permissions. Build jobs keep read-only contents access, and checkout steps disable persistent credentials.
+
 - **Merges to `master` do not publish releases.** GitHub Actions builds and publishes an Android APK release only when a clean SemVer tag (`vX.Y.Z`) is pushed (or via manual `workflow_dispatch`).
 - **Normal PRs must never bump `package.json` / `package-lock.json` version or finalize `RELEASE_NOTES.md`.** Keep changes under `## Unreleased` in `RELEASE_NOTES.md`.
 - **When to cut a release:** Only when `## Unreleased` contains user-facing `feat:` or `fix:` changes. Do **not** cut releases for Dependabot/dependency bumps, CI/workflow tweaks, refactors, or docs alone—they ride along in the next real release.
