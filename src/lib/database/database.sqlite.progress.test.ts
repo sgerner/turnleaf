@@ -1187,14 +1187,17 @@ describe('native progress transactions against SQLite', () => {
     const saveProgress = vi.fn(async () => undefined);
     await flushProgress({ saveProgress } as unknown as KavitaClient, 'primary');
 
-    expect(saveProgress).toHaveBeenCalledExactlyOnceWith({
-      libraryId: 4,
-      seriesId: 43,
-      volumeId: 430,
-      chapterId: 102,
-      pageNum: 35,
-      bookScrollId: '//body/DocFragment[3]/body/p[4]',
-    });
+    expect(saveProgress).toHaveBeenCalledExactlyOnceWith(
+      {
+        libraryId: 4,
+        seriesId: 43,
+        volumeId: 430,
+        chapterId: 102,
+        pageNum: 35,
+        bookScrollId: '//body/DocFragment[3]/body/p[4]',
+      },
+      expect.any(AbortSignal),
+    );
     expect(await database.getPendingSync('primary')).toEqual([]);
     expect(await database.getReadingState('primary:43:102')).toMatchObject({
       cfi: 'epubcfi(/6/6!/4/2)',

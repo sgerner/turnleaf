@@ -907,7 +907,9 @@ describe('Unified DialogShell headers, scroll containers, and focus behavior', (
     await settle();
 
     expect(target.querySelector('[aria-labelledby="book-actions-title"]')).toBeNull();
-    expect(pendingProgressQueue.length).toBe(1);
+    await vi.waitFor(() => {
+      expect(pendingProgressQueue.length).toBe(1);
+    });
     expect(target.querySelector('[aria-labelledby="sync-conflict-title"]')).toBeNull();
 
     resolveConflictProgress();
@@ -946,7 +948,9 @@ describe('Unified DialogShell headers, scroll containers, and focus behavior', (
     secondOpenBtn.focus();
     await settle();
     expect(document.activeElement).toBe(secondOpenBtn);
-    expect(pendingProgressQueue.length).toBe(1);
+    await vi.waitFor(() => {
+      expect(pendingProgressQueue.length).toBe(1);
+    });
 
     resolveConflictProgress();
     await vi.waitFor(() => {
@@ -984,6 +988,9 @@ describe('Unified DialogShell headers, scroll containers, and focus behavior', (
 
     searchInput.focus();
     expect(document.activeElement).toBe(searchInput);
+    await vi.waitFor(() => {
+      expect(pendingProgressQueue.length).toBe(1);
+    });
 
     verifyDeferred.reject(new Error('corrupt epub'));
     pendingProgressQueue.shift()?.resolve(new Response('{}', { status: 500 }));
@@ -1006,7 +1013,9 @@ describe('Unified DialogShell headers, scroll containers, and focus behavior', (
     openMenuBtn.focus();
     openMenuBtn.click();
     await settle();
-    expect(pendingProgressQueue.length).toBe(1);
+    await vi.waitFor(() => {
+      expect(pendingProgressQueue.length).toBe(1);
+    });
 
     // Scroll far down so row 0 is virtualized out of the DOM while open is still pending
     const feed = target.querySelector<HTMLElement>('#library-results')!;
