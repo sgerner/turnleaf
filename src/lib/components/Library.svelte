@@ -2113,7 +2113,11 @@
           continue;
         }
         try {
-          await markDownloaded(book.id, verified.relativePath, verified.size);
+          await markDownloaded(book.id, verified.relativePath, verified.size, {
+            downloadedBytes: verified.size,
+            downloadedPages: verified.spineCount,
+            preserveCatalogBaseline: true,
+          });
         } catch {
           continue;
         }
@@ -2122,7 +2126,12 @@
             ? { relativePath: verified.relativePath, size: verified.size }
             : entry,
         );
-        const downloadedPages = book.pages > 0 ? book.pages : null;
+        const downloadedPages =
+          verified.spineCount != null && verified.spineCount > 0
+            ? verified.spineCount
+            : book.pages > 0
+              ? book.pages
+              : null;
         const remoteFileSize = book.remoteFileSize ?? book.fileSize ?? null;
         const adopted: BookRecord = {
           ...book,
@@ -4500,8 +4509,13 @@
         }
         return null;
       }
-      const downloadedBytes = book.remoteFileSize ?? file.transferredSize ?? file.size;
-      const downloadedPages = book.pages > 0 ? book.pages : null;
+      const downloadedBytes = file.transferredSize ?? file.size;
+      const downloadedPages =
+        file.spineCount != null && file.spineCount > 0
+          ? file.spineCount
+          : book.pages > 0
+            ? book.pages
+            : null;
       downloadedFile = file;
       upsertLocalEpubFile(file.relativePath, file.size);
       await markDownloaded(book.id, file.relativePath, file.size, {
@@ -4575,7 +4589,8 @@
         downloadPath: file.relativePath,
         downloadStatus: 'available',
         fileSize: file.size,
-        remoteFileSize: savedBook.remoteFileSize ?? downloadedBytes,
+        pages: downloadedPages ?? savedBook.pages,
+        remoteFileSize: downloadedBytes,
         downloadedBytes,
         downloadedPages,
         downloadOutdated: false,
@@ -4585,7 +4600,8 @@
         downloadPath: file.relativePath,
         downloadStatus: 'available',
         fileSize: file.size,
-        remoteFileSize: book.remoteFileSize ?? downloadedBytes,
+        pages: downloadedPages ?? book.pages,
+        remoteFileSize: downloadedBytes,
         downloadedBytes,
         downloadedPages,
         downloadOutdated: false,
@@ -5373,7 +5389,13 @@
       }
       if (isOpenCancelled() || reading || conflict || deletingServer) return;
       const preferFurthest = shouldPreferFurthest(pendingAutoSync, options.preferFurthest);
-      const openProgress = chooseOpenProgress(local, remote, resolvedBook.pages, preferFurthest);
+      const openProgress = chooseOpenProgress(
+        local,
+        remote,
+        resolvedBook.pages,
+        preferFurthest,
+        localDownloadedPagesForBook(resolvedBook),
+      );
       if (openProgress === 'remote' && remote) {
         let updatedBook: BookRecord;
         try {
@@ -5422,7 +5444,7 @@
         book: resolvedBook,
         url: file.webViewUrl,
         cfi: local?.cfi ?? null,
-        xpath: local ? null : (remote?.bookScrollId ?? null),
+        xpath: local || hasOutdatedLocalCopy(resolvedBook) ? null : (remote?.bookScrollId ?? null),
         percentage:
           !local && remote
             ? pageRatio(resolvedBook, remote.pageNum)
@@ -5494,6 +5516,30 @@
     reading = { ...reading, book: downloaded.book, url: url.href };
   }
 
+  function localDownloadedPagesForBook(book: BookRecord): number | null {
+    return book.downloadPath || book.downloadStatus === 'available'
+      ? (book.downloadedPages ?? null)
+      : null;
+  }
+
+  function hasOutdatedLocalCopy(book: BookRecord): boolean {
+    const hasDownload = Boolean(book.downloadPath) || book.downloadStatus === 'available';
+    if (!hasDownload) return false;
+    if (book.downloadOutdated) return true;
+    const sizeMismatch =
+      book.remoteFileSize != null &&
+      book.remoteFileSize > 0 &&
+      book.downloadedBytes != null &&
+      book.downloadedBytes > 0 &&
+      book.remoteFileSize !== book.downloadedBytes;
+    const pagesMismatch =
+      book.downloadedPages != null &&
+      book.downloadedPages > 0 &&
+      book.pages > 0 &&
+      book.downloadedPages !== book.pages;
+    return sizeMismatch || pagesMismatch;
+  }
+
   function pageRatio(book: BookRecord, page: number): number | null {
     if (!book.pages || page <= 0) return null;
     return Math.max(0, Math.min(0.999, page / book.pages));
@@ -5508,7 +5554,7 @@
       book,
       url,
       cfi: null,
-      xpath: remote.bookScrollId ?? null,
+      xpath: hasOutdatedLocalCopy(book) ? null : (remote.bookScrollId ?? null),
       percentage: pageRatio(book, remote.pageNum),
     };
   }
@@ -5837,10 +5883,25 @@
       }
       throw new Error(t('kavita.error.network'), { cause });
     }
-    if (!manual && chooseOpenProgress(local, remote, book.pages, true) !== 'remote') return null;
+    const activeBook =
+      books.find((item) => item.id === book.id) ??
+      (reading?.book.id === book.id ? reading.book : undefined) ??
+      book;
+    if (
+      !manual &&
+      chooseOpenProgress(
+        local,
+        remote,
+        activeBook.pages,
+        true,
+        localDownloadedPagesForBook(activeBook),
+      ) !== 'remote'
+    ) {
+      return null;
+    }
     return {
-      xpath: remote.bookScrollId ?? null,
-      percentage: pageRatio(book, remote.pageNum),
+      xpath: hasOutdatedLocalCopy(activeBook) ? null : (remote.bookScrollId ?? null),
+      percentage: pageRatio(activeBook, remote.pageNum),
       accept: async (resolvedCfi) => {
         acceptingRemoteProgress = true;
         try {
@@ -5853,11 +5914,11 @@
             ) {
               return false;
             }
-            return await saveRemoteProgress(book, remote, local, resolvedCfi);
+            return await saveRemoteProgress(activeBook, remote, local, resolvedCfi);
           });
           if (!accepted) throw new Error(t('library.msg.savedPositionChangedResync'));
           if (isCurrentConnection(expectedGeneration, expectedServerId, expectedCredentialRef)) {
-            const updatedBook = updateRemoteBookProgress(book, remote);
+            const updatedBook = updateRemoteBookProgress(activeBook, remote);
             if (
               readingSessionSeq === expectedReaderSession &&
               reading?.book.id === updatedBook.id

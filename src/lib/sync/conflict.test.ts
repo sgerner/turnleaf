@@ -119,6 +119,68 @@ describe('reader open progress selection', () => {
       'conflict',
     );
   });
+
+  it('compares normalized progress ratios instead of incompatible XPaths when downloadedPages differs from bookPages', () => {
+    const outdatedLocalAt80 = {
+      cfi: 'epubcfi(/6/16!/4/2/1:0)',
+      percentage: 0.8,
+      pendingSync: false,
+      xpath: '//body/DocFragment[8]/body/p[1]',
+    };
+    // Remote DocFragment[10] (40% of 25) and DocFragment[12] (48% of 25) have larger raw fragment
+    // numbers than DocFragment[8], but are earlier in the book than local 80% on a 10-chapter copy.
+    expect(
+      chooseOpenProgress(
+        outdatedLocalAt80,
+        { pageNum: 10, bookScrollId: '//body/DocFragment[10]/body/p[1]' },
+        25,
+        true,
+        10,
+      ),
+    ).toBe('local');
+    expect(
+      chooseOpenProgress(
+        outdatedLocalAt80,
+        { pageNum: 12, bookScrollId: '//body/DocFragment[12]/body/p[1]' },
+        25,
+        true,
+        10,
+      ),
+    ).toBe('local');
+
+    // Genuinely further remote position (22 / 25 = 88% > 80%) wins when preferFurthest is enabled.
+    expect(
+      chooseOpenProgress(
+        outdatedLocalAt80,
+        { pageNum: 22, bookScrollId: '//body/DocFragment[22]/body/p[1]' },
+        25,
+        true,
+        10,
+      ),
+    ).toBe('remote');
+
+    // Pending local progress with an identical raw XPath string still conflicts when spines differ.
+    expect(
+      chooseOpenProgress(
+        { ...outdatedLocalAt80, pendingSync: true },
+        { pageNum: 8, bookScrollId: '//body/DocFragment[8]/body/p[1]' },
+        25,
+        false,
+        10,
+      ),
+    ).toBe('conflict');
+
+    // Compatible spine counts preserve exact XPath ordering.
+    expect(
+      chooseOpenProgress(
+        outdatedLocalAt80,
+        { pageNum: 10, bookScrollId: '//body/DocFragment[10]/body/p[1]' },
+        10,
+        true,
+        10,
+      ),
+    ).toBe('remote');
+  });
 });
 
 describe('Kavita page updates', () => {

@@ -1658,7 +1658,11 @@ describe('App cold-launch parallel hydration', () => {
     epubScanDeferred.resolve([{ relativePath: 'books/book-1.epub', size: 524_288 }]);
 
     await vi.waitFor(() => {
-      expect(markDownloadedMock).toHaveBeenCalledWith('book-1', 'books/book-1.epub', 524_288);
+      expect(markDownloadedMock).toHaveBeenCalledWith('book-1', 'books/book-1.epub', 524_288, {
+        downloadedBytes: 524_288,
+        downloadedPages: undefined,
+        preserveCatalogBaseline: true,
+      });
       expect(
         container.querySelector('[aria-label*="downloaded for offline reading"]'),
       ).not.toBeNull();
