@@ -6,6 +6,17 @@
 - fix(sync): require readable book and fence chapter-zero bootstrap
 - Harden Kavita progress sync across clear/reset and cross-device edge cases
 - Align EPUB reading progress sync with Kavita's zero-based ProgressDto contract and guard queued progress across storage resets
+
+- fix: recover Kavita connectivity after returning to Turnleaf or switching networks
+
+- fix: cancel stale Kavita probes when the reader or connection closes
+
+- fix: retry failed local reading progress writes and show persistent save failures
+
+- fix: report Android update check errors and release details
+
+- fix: preserve progress checks while recovering missing EPUB downloads
+
 - feat: turn EPUB pages with swipes and jump within chapters
 
 - feat: bundle reading and accessible font presets with a publisher font option
