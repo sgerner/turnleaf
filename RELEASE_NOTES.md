@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- feat: add searchable, bounded author and series filters
+
 - fix: stream Android transfers into private storage and export notes through the system picker
 
 - fix: settle canceled Kavita reads during native requests and transport checks
