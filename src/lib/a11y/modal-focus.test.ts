@@ -6,6 +6,7 @@ import {
   activeElement,
   focusFirstElement,
   focusModal,
+  focusViewEntry,
   isFocusableElement,
   restoreFocus,
   restoreModalFocus,
@@ -306,4 +307,19 @@ it('defers focus restoration to connected enabled openers and skips disconnected
   restoreModalFocus(opener, () => fallback);
   await tick();
   expect(document.activeElement).toBe(fallback);
+});
+
+it('focuses a newly mounted view without scrolling when focus has been lost', async () => {
+  const focus = vi.spyOn(dialog, 'focus');
+  focusViewEntry(dialog);
+  await Promise.resolve();
+  expect(document.activeElement).toBe(dialog);
+  expect(focus).toHaveBeenCalledWith({ preventScroll: true });
+});
+
+it('preserves focus on an available control when another view mounts', async () => {
+  first.focus();
+  focusViewEntry(dialog);
+  await Promise.resolve();
+  expect(document.activeElement).toBe(first);
 });
