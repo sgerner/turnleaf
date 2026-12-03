@@ -20,6 +20,7 @@ export interface ConnectedServer {
 }
 
 export interface KavitaAccountIdentity {
+  kavitaVersion?: string;
   userId: number | null;
   username: string;
   oidcId?: string | null;

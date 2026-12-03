@@ -765,6 +765,108 @@ function extractPbxprojSection(pbxprojContent, sectionName) {
   return pbxprojContent.slice(start + beginMarker.length, end);
 }
 
+function extractPbxprojBalancedBraces(source, openBraceIndex) {
+  if (source[openBraceIndex] !== '{') {
+    return null;
+  }
+  let depth = 0;
+  let quote = null;
+
+  for (let index = openBraceIndex; index < source.length; index += 1) {
+    const ch = source[index];
+    const next = source[index + 1];
+
+    if (quote !== null) {
+      if (ch === '\\' && index + 1 < source.length) {
+        index += 1;
+        continue;
+      }
+      if (ch === quote) {
+        quote = null;
+      }
+      continue;
+    }
+
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+      continue;
+    }
+
+    if (ch === '/' && next === '/') {
+      index += 2;
+      while (index < source.length && source[index] !== '\n') {
+        index += 1;
+      }
+      continue;
+    }
+
+    if (ch === '/' && next === '*') {
+      index += 2;
+      while (index < source.length && !(source[index] === '*' && source[index + 1] === '/')) {
+        index += 1;
+      }
+      index += 1;
+      continue;
+    }
+
+    if (ch === '{') {
+      depth += 1;
+    } else if (ch === '}') {
+      depth -= 1;
+      if (depth === 0) {
+        return {
+          body: source.slice(openBraceIndex + 1, index),
+          endIndex: index,
+        };
+      }
+    }
+  }
+
+  return null;
+}
+
+function parseXcBuildConfigurations(pbxprojContent) {
+  const section = extractPbxprojSection(pbxprojContent, 'XCBuildConfiguration');
+  const configs = [];
+  const entryHeaderPattern = /([0-9A-Za-z]{24})(?:\s*\/\*\s*([^*]*?)\s*\*\/)?\s*=\s*\{/g;
+  let searchFrom = 0;
+
+  while (searchFrom < section.length) {
+    entryHeaderPattern.lastIndex = searchFrom;
+    const match = entryHeaderPattern.exec(section);
+    if (!match) {
+      break;
+    }
+    const openBraceIndex = match.index + match[0].length - 1;
+    const extracted = extractPbxprojBalancedBraces(section, openBraceIndex);
+    if (!extracted) {
+      break;
+    }
+
+    const strippedBody = stripCodeComments(extracted.body);
+    const nameMatch = /^\s*name\s*=\s*([^;]+);/m.exec(strippedBody);
+    const configName = (nameMatch?.[1] ?? match[2] ?? match[1]).trim().replace(/^"(.*)"$/, '$1');
+
+    let buildSettingsBody = '';
+    const buildSettingsMatch = /\bbuildSettings\s*=\s*\{/.exec(strippedBody);
+    if (buildSettingsMatch) {
+      const settingsBraceIndex = buildSettingsMatch.index + buildSettingsMatch[0].length - 1;
+      const extractedSettings = extractPbxprojBalancedBraces(strippedBody, settingsBraceIndex);
+      buildSettingsBody = extractedSettings?.body ?? '';
+    }
+
+    configs.push({
+      id: match[1],
+      name: configName,
+      buildSettingsBody,
+    });
+
+    searchFrom = extracted.endIndex + 1;
+  }
+
+  return configs;
+}
+
 export function syncMarketingVersion(pbxprojContent, expectedVersion) {
   const pattern = /^(\s*MARKETING_VERSION = )([^;]+)(;)$/gm;
   let matchCount = 0;
@@ -1140,6 +1242,43 @@ export function validateIosManifests({
         `ios/App/App.xcodeproj/project.pbxproj PRODUCT_BUNDLE_IDENTIFIER (${bundleIdentifiers.join(', ') || 'missing'}) does not match capacitor.config.ts appId ${expectedAppId || 'missing'}.`,
       );
     }
+  }
+
+  const xcBuildConfigs = parseXcBuildConfigurations(pbxprojContent);
+  if (xcBuildConfigs.length !== 4) {
+    errors.push(
+      `ios/App/App.xcodeproj/project.pbxproj must define all 4 XCBuildConfiguration blocks (found ${xcBuildConfigs.length}).`,
+    );
+  }
+
+  for (const warningSetting of ['SWIFT_TREAT_WARNINGS_AS_ERRORS', 'GCC_TREAT_WARNINGS_AS_ERRORS']) {
+    const settingPattern = new RegExp(`^\\s*${warningSetting}\\s*=\\s*([^;]+);`, 'gm');
+    const invalidBlocks = xcBuildConfigs
+      .map((config) => {
+        const values = Array.from(config.buildSettingsBody.matchAll(settingPattern), (match) =>
+          match[1].trim().replace(/^"(.*)"$/, '$1'),
+        );
+        if (values.length === 1 && values[0] === 'YES') {
+          return null;
+        }
+        const rendered = values.length === 0 ? 'missing' : values.join(', ');
+        return `${config.name} [${config.id}]=${rendered}`;
+      })
+      .filter(Boolean);
+
+    if (xcBuildConfigs.length === 0 || invalidBlocks.length > 0) {
+      const detail =
+        invalidBlocks.length > 0 ? invalidBlocks.join('; ') : 'no build configurations';
+      errors.push(
+        `ios/App/App.xcodeproj/project.pbxproj must set ${warningSetting} = YES across all 4 XCBuildConfiguration blocks (${detail}).`,
+      );
+    }
+  }
+
+  if (/COCOAPODS/.test(stripCodeComments(pbxprojContent))) {
+    errors.push(
+      'ios/App/App.xcodeproj/project.pbxproj must not define stale COCOAPODS flags in build settings.',
+    );
   }
 
   const infoPlistParsed = parseXmlPlist(infoPlistContent, 'ios/App/App/Info.plist');

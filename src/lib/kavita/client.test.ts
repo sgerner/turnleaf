@@ -3581,3 +3581,21 @@ it('resolves an already-dispatched native saveProgress write when it finishes wi
   await expect(firstUpload).resolves.toBeUndefined();
   expect(firstSettled).toBe(true);
 });
+
+it('reads Kavita version from the authenticated account when health reports Ok', async () => {
+  vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+    const url = new URL(String(input));
+    if (url.pathname === '/api/Health') return new Response('Ok');
+    const body =
+      url.pathname === '/api/Library/libraries'
+        ? [{ id: 1, name: 'Books', type: 2 }]
+        : { id: 1, username: 'reader', kavitaVersion: ' 0.9.1.4 ' };
+    return Response.json(body);
+  });
+  await expect(
+    new KavitaClient('https://books.example.com', 'abc123').testConnection(),
+  ).resolves.toEqual({
+    version: '0.9.1.4',
+    bookLibraries: [{ id: 1, name: 'Books', type: 2 }],
+  });
+});
