@@ -89,6 +89,7 @@
     deactivateModal,
     focusFirstElement,
     focusModal,
+    focusViewEntry,
     isFocusableElement,
     restoreFocus,
     restoreModalFocus,
@@ -3449,6 +3450,7 @@
     const inclusive = !stayedOnMatchPage && direction === 'next';
     const candidateReturn = captureSearchReturnTarget();
     const opener = activeElement();
+    const restoreMatchFocus = Boolean(opener && searchMatchBar?.contains(opener));
 
     try {
       const outcome = await performSessionStepSearch(query, {
@@ -3496,6 +3498,21 @@
       if (searchController === controller) {
         searchStepping = false;
         searchController = null;
+        if (restoreMatchFocus) {
+          void tick().then(() => {
+            const currentFocus = activeElement();
+            if (
+              !destroyed &&
+              searchMatchBarVisible &&
+              !hasOpenReaderPanel() &&
+              (!currentFocus ||
+                currentFocus === document.body ||
+                searchMatchBar?.contains(currentFocus))
+            ) {
+              restoreFocus(opener, searchMatchBar);
+            }
+          });
+        }
       }
     }
   }
@@ -3556,7 +3573,7 @@
   }
 
   function closeSearchMatchBar(): void {
-    const restoreFocus = Boolean(
+    const shouldRestoreFocus = Boolean(
       searchMatchBar && document.activeElement && searchMatchBar.contains(document.activeElement),
     );
     blurIfFocusedInside(searchMatchBar);
@@ -3571,8 +3588,18 @@
     searchReturnTarget = null;
     searchStatusAnnouncement = '';
     applySearchHighlight(null);
-    if (restoreFocus) {
-      void tick().then(() => topRevealButton?.focus());
+    if (shouldRestoreFocus) {
+      void tick().then(() => {
+        const currentFocus = activeElement();
+        if (destroyed || hasOpenReaderPanel() || (currentFocus && currentFocus !== document.body)) {
+          return;
+        }
+        if (controlsVisible && readerToolbar) {
+          focusFirstElement(readerToolbar);
+        } else {
+          (topRevealButton ?? readerShell)?.focus({ preventScroll: true });
+        }
+      });
     }
   }
 
@@ -3600,14 +3627,7 @@
         await reader.display(target.href, 'search');
         if (!isCurrentNavigationAttempt(reader, attempt)) return;
       }
-      searchReturnTarget = null;
-      blurIfFocusedInside(searchMatchBar);
-      searchMatchBarVisible = false;
-      activeSearchMatch = null;
-      activeSearchStep = null;
-      activeSearchLocationCfi = null;
-      searchStatusAnnouncement = '';
-      applySearchHighlight(null);
+      closeSearchMatchBar();
       showControls();
     } catch {
       if (!isCurrentNavigationAttempt(reader, attempt)) return;
@@ -4481,6 +4501,9 @@
 <main
   bind:this={readerShell}
   class="reader-shell"
+  tabindex="-1"
+  data-view-focus
+  use:focusViewEntry
   data-reader-shell-tap="managed"
   data-mode={appearance.mode}
   style:color-scheme={appearance.mode}
@@ -6072,6 +6095,7 @@
   {#if activeIllustration}
     <ReaderImageViewer
       illustration={activeIllustration}
+      inert={Boolean(error || pendingSyncLocation || readerConfirm)}
       onClose={closeImageViewer}
       bind:dialogElement={imageViewerDialog}
     />

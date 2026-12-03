@@ -11,6 +11,7 @@ import {
   deactivateModal,
   focusFirstElement,
   focusModal,
+  focusViewEntry,
   isFocusableElement,
   isolateModalBackground,
   restoreFocus,
@@ -965,4 +966,19 @@ it('mounts ModalDialog inside an iframe using the iframe document for opener cap
   expect(activeElement(frameDoc)).toBe(frameOpener);
 
   await unmount(mountedToggled);
+});
+
+it('focuses a newly mounted view without scrolling when focus has been lost', async () => {
+  const focus = vi.spyOn(dialog, 'focus');
+  focusViewEntry(dialog);
+  await Promise.resolve();
+  expect(document.activeElement).toBe(dialog);
+  expect(focus).toHaveBeenCalledWith({ preventScroll: true });
+});
+
+it('preserves focus on an available control when another view mounts', async () => {
+  first.focus();
+  focusViewEntry(dialog);
+  await Promise.resolve();
+  expect(document.activeElement).toBe(first);
 });

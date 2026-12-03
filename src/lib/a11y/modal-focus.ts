@@ -265,6 +265,14 @@ export function activeElement(doc?: Document | null): HTMLElement | null {
   return isHtmlElement(active) ? active : null;
 }
 
+export function focusViewEntry(node: HTMLElement): void {
+  queueMicrotask(() => {
+    if (canRestoreFocusTarget(node) && !canRestoreFocusTarget(activeElement(node.ownerDocument))) {
+      node.focus({ preventScroll: true });
+    }
+  });
+}
+
 export function focusFirstElement(container: HTMLElement | null): void {
   if (!container) return;
   syncActiveModals(container.ownerDocument);
