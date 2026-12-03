@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- feat: sync Kavita shelves offline and add filter chips
+
 - feat: turn EPUB pages with swipes and jump within chapters
 
 - feat: bundle reading and accessible font presets with a publisher font option
