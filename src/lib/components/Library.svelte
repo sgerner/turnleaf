@@ -39,7 +39,6 @@
     clearDownloadedBooks,
     cleanupInterruptedEpubDownloads,
     deleteDownloadedEpub,
-    downloadEpub,
     EPUB_DOWNLOAD_ENDPOINT,
     EpubTransferError,
     listDownloadedEpubs,
@@ -48,6 +47,10 @@
     type DownloadedBookFile,
     type LocalBookFile,
   } from '../downloads/native-download';
+  import {
+    beginEpubDownloadSession,
+    type EpubDownloadSession,
+  } from '../downloads/download-session';
   import { EpubValidationError } from '../downloads/epub-validation';
   import {
     createSharedCoverLoader,
@@ -716,6 +719,9 @@
   let openProgressProbe = $state.raw<AbortController | null>(null);
   let activeOpenController: AbortController | null = null;
   let activeDownloadController: AbortController | null = null;
+  let activeDownloadSession = $state.raw<EpubDownloadSession | null>(null);
+  let downloadCardCancellable = $state(false);
+  let downloadCommitting = $state(false);
   let openWork: Promise<void> | null = null;
   let downloadWork: Promise<void> | null = null;
   let openingBookId: string | null = null;
@@ -4228,6 +4234,7 @@
     const downloadBaseUrl = activeServer.baseUrl;
     const downloadApiKey = activeApiKey;
     const downloadOrigin = serverOrigin;
+    let downloadSession: EpubDownloadSession | null = null;
     const isCancelled = () =>
       destroyed ||
       downloadController.signal.aborted ||
@@ -4289,6 +4296,9 @@
     }
     downloadingBookId = book.id;
     downloadPercent = null;
+    activeDownloadSession = null;
+    downloadCardCancellable = !openSignal && !reading;
+    downloadCommitting = false;
     downloadFailureBook = null;
     failedDownloadCleanupPath = null;
     downloadNeedsRefresh = false;
@@ -4345,16 +4355,23 @@
       ensureDownloadTransport,
     );
     try {
-      const file = await downloadEpub(
-        downloadClient.downloadUrl(book.chapterId),
-        downloadApiKey,
-        book.id.replaceAll(':', '-'),
-        (percent) => {
+      const session = beginEpubDownloadSession({
+        downloadUrl: downloadClient.downloadUrl(book.chapterId),
+        apiKey: downloadApiKey,
+        bookId: book.id.replaceAll(':', '-'),
+        onProgress: (percent) => {
           if (!isCancelled() && downloadingBookId === book.id) downloadPercent = percent;
         },
-        downloadOrigin,
-        ensureDownloadTransport,
-      );
+        serverOrigin: downloadOrigin,
+        beforeTransfer: ensureDownloadTransport,
+        signal: downloadController.signal,
+        onCommit: () => {
+          if (downloadingBookId === book.id && !isCancelled()) downloadCommitting = true;
+        },
+      });
+      downloadSession = session;
+      activeDownloadSession = session;
+      const file = await session.result;
       if (isCancelled()) {
         clearCancelledMessage();
         if (
@@ -4645,6 +4662,9 @@
       downloadFailureBook = book;
       return null;
     } finally {
+      if (activeDownloadSession === downloadSession) activeDownloadSession = null;
+      downloadCardCancellable = false;
+      downloadCommitting = false;
       if (downloadingBookId === book.id && connectionGeneration === downloadGeneration) {
         downloadingBookId = null;
         downloadPercent = null;
@@ -4655,6 +4675,19 @@
   async function download(book: BookRecord): Promise<BookRecord | null> {
     const downloaded = await downloadBookFile(book);
     return downloaded?.book ?? null;
+  }
+
+  function cancelActiveDownload(title: string): void {
+    if (
+      !downloadCardCancellable ||
+      downloadCommitting ||
+      !activeDownloadSession ||
+      activeDownloadSession.committed
+    ) {
+      return;
+    }
+    activeDownloadController?.abort();
+    message = t('library.msg.downloadCancelled', { title });
   }
 
   async function retryDownloadCleanup(): Promise<void> {
@@ -7162,22 +7195,70 @@
       >
         <span class="sr-only">{openLabel}</span>
       </button>
-      <button
-        class="btn btn-sm preset-tonal-tertiary absolute right-3 top-3 z-10 h-11 w-11 !p-0 shadow-md"
-        type="button"
-        data-book-actions
-        onclick={() => openMenu(book)}
-        onkeydown={(event) => void continueTabbing(event, bookIndex, 'actions')}
-        aria-label={bookActionsLabel(book, { downloadingBookId, downloadPercent })}
-        title={t('library.moreActions')}
-      >
-        <svg aria-hidden="true" viewBox="0 0 24 24" class="h-4 w-4">
-          <path
-            fill="currentColor"
-            d="M12 7a2 2 0 1 0 0-4 2 2 0 0 0 0 4Zm0 6a2 2 0 1 0 0-4 2 2 0 0 0 0 4Zm0 6a2 2 0 1 0 0-4 2 2 0 0 0 0 4Z"
-          />
-        </svg>
-      </button>
+      <div class="absolute right-3 top-3 z-10 flex items-center gap-2">
+        {#if downloadingBookId === book.id}
+          {#if !downloadCommitting}
+            <span
+              class="badge preset-tonal-surface h-11 min-w-11 px-2 text-xs tabular-nums"
+              data-download-progress-text
+              aria-hidden="true"
+            >
+              {downloadPercent === null ? '…' : `${downloadPercent}%`}
+            </span>
+            {#if downloadCardCancellable}
+              <button
+                class="btn btn-sm preset-tonal-surface h-11 w-11 !p-0 shadow-md"
+                type="button"
+                data-download-cancel
+                onclick={() => cancelActiveDownload(book.title)}
+                aria-label={t('bookLabels.cancelDownloadFor', { title: book.title })}
+                title={t('common.cancel')}
+              >
+                <svg aria-hidden="true" viewBox="0 0 24 24" class="h-4 w-4">
+                  <path
+                    fill="currentColor"
+                    d="M18.3 5.71 12 12l6.3 6.29-1.41 1.42L10.59 13.4 4.3 19.71l-1.41-1.42L9.17 12 2.89 5.71 4.3 4.29l6.29 6.3 6.3-6.3z"
+                  />
+                </svg>
+              </button>
+            {/if}
+          {/if}
+        {/if}
+        {#if downloadFailureBook?.id === book.id && !failedDownloadCleanupPath && !downloadNeedsRefresh}
+          <button
+            class="btn btn-sm preset-tonal-surface h-11 w-11 !p-0 shadow-md"
+            type="button"
+            data-download-retry
+            onclick={() => void download(book)}
+            disabled={Boolean(downloadingBookId) || offline || book.remoteAvailable === false}
+            aria-label={t('library.retryDownload')}
+            title={t('library.retryDownload')}
+          >
+            <svg aria-hidden="true" viewBox="0 0 24 24" class="h-4 w-4">
+              <path
+                fill="currentColor"
+                d="M12 4V1L8 5l4 4V6a6 6 0 1 1-5.65 4H4.26A8 8 0 1 0 12 4Z"
+              />
+            </svg>
+          </button>
+        {/if}
+        <button
+          class="btn btn-sm preset-tonal-tertiary h-11 w-11 !p-0 shadow-md"
+          type="button"
+          data-book-actions
+          onclick={() => openMenu(book)}
+          onkeydown={(event) => void continueTabbing(event, bookIndex, 'actions')}
+          aria-label={bookActionsLabel(book, { downloadingBookId, downloadPercent })}
+          title={t('library.moreActions')}
+        >
+          <svg aria-hidden="true" viewBox="0 0 24 24" class="h-4 w-4">
+            <path
+              fill="currentColor"
+              d="M12 7a2 2 0 1 0 0-4 2 2 0 0 0 0 4Zm0 6a2 2 0 1 0 0-4 2 2 0 0 0 0 4Zm0 6a2 2 0 1 0 0-4 2 2 0 0 0 0 4Z"
+            />
+          </svg>
+        </button>
+      </div>
     {/snippet}
 
     <div bind:this={libraryChrome}>
@@ -7531,6 +7612,9 @@
       {#if message}
         <div
           class="alert preset-tonal-surface mt-4 flex flex-wrap items-center justify-between gap-3"
+          class:sticky={Boolean(downloadingBookId)}
+          class:top-0={Boolean(downloadingBookId)}
+          class:z-20={Boolean(downloadingBookId)}
           role={downloadFailureBook ? 'alert' : 'status'}
           transition:fade
         >
@@ -7545,6 +7629,16 @@
               <span class="min-w-8 text-right text-xs tabular-nums">
                 {downloadPercent === null ? '…' : `${downloadPercent}%`}
               </span>
+              {#if downloadCardCancellable && !downloadCommitting && downloadingBook}
+                <button
+                  class="btn btn-sm preset-tonal-surface min-h-11"
+                  type="button"
+                  onclick={() => cancelActiveDownload(downloadingBook.title)}
+                  aria-label={t('bookLabels.cancelDownloadFor', { title: downloadingBook.title })}
+                >
+                  {t('common.cancel')}
+                </button>
+              {/if}
             </div>
           {/if}
           {#if downloadFailureBook}
