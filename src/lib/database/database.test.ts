@@ -2331,3 +2331,113 @@ it('purges replaced-server books, reading state, queued progress, and reader pre
   ]);
   expect(clearedIdentityPrefs.size).toBe(0);
 });
+
+it('hydrates and updates chapterLabel, serverPageNum, and serverXpath across browser progress helpers', async () => {
+  Object.defineProperty(window, 'localStorage', {
+    configurable: true,
+    value: new MemoryStorage(),
+  });
+  await saveServer(testServer);
+  await reconcileBooks(testServer.id, [existingBook]);
+
+  await saveLocalProgress(
+    existingBook,
+    'epubcfi(/6/4!/4/2)',
+    '//body/DocFragment[2]/body/p[3]',
+    0.22,
+    1,
+    'Chapter 2: Arrival',
+  );
+  const queued = await getPendingSync(testServer.id);
+  expect(queued).toHaveLength(1);
+  const initialLocal = await getReadingState(existingBook.id);
+  expect(initialLocal).toMatchObject({
+    chapterLabel: 'Chapter 2: Arrival',
+    serverPageNum: null,
+    serverXpath: null,
+    pendingSync: true,
+  });
+
+  await confirmSync(
+    existingBook.id,
+    '2026-09-08T10:00:00.000Z',
+    queued[0]!.revision,
+    queued[0]!.updatedAt,
+    undefined,
+    {
+      pageNum: 2,
+      bookScrollId: '//body/DocFragment[2]/body/p[3]',
+    },
+  );
+  const confirmed = await getReadingState(existingBook.id);
+  expect(confirmed).toMatchObject({
+    chapterLabel: 'Chapter 2: Arrival',
+    serverPageNum: 2,
+    serverXpath: '//body/DocFragment[2]/body/p[3]',
+    pendingSync: false,
+  });
+
+  // Subsequent offline/unsent local progress updates chapterLabel while preserving the last shared baseline
+  await saveLocalProgress(
+    existingBook,
+    'epubcfi(/6/6!/4/8)',
+    '//body/DocFragment[3]/body/p[5]',
+    0.38,
+    2,
+    'Chapter 3: Crossing',
+  );
+  const unsent = await getReadingState(existingBook.id);
+  expect(unsent).toMatchObject({
+    chapterLabel: 'Chapter 3: Crossing',
+    serverPageNum: 2,
+    serverXpath: '//body/DocFragment[2]/body/p[3]',
+    pendingSync: true,
+  });
+
+  // Accepting remote progress records the remote locator as the new baseline and clears stale local chapterLabel
+  const accepted = await acceptRemoteProgress(
+    existingBook,
+    {
+      libraryId: existingBook.libraryId,
+      seriesId: existingBook.seriesId,
+      volumeId: existingBook.volumeId,
+      chapterId: existingBook.chapterId,
+      pageNum: 60,
+      bookScrollId: '//body/DocFragment[6]/body/p[1]',
+      lastModifiedUtc: '2026-09-08T11:00:00Z',
+    },
+    unsent!.syncRevision!,
+    unsent!.localUpdatedAt,
+  );
+  expect(accepted).toBe(true);
+  const afterAccept = await getReadingState(existingBook.id);
+  expect(afterAccept).toMatchObject({
+    cfi: '',
+    chapterLabel: null,
+    serverPageNum: 60,
+    serverXpath: '//body/DocFragment[6]/body/p[1]',
+    pendingSync: false,
+  });
+
+  // saveRemoteProgress also updates serverPageNum and serverXpath
+  const savedRemote = await saveRemoteProgress(
+    existingBook,
+    {
+      libraryId: existingBook.libraryId,
+      seriesId: existingBook.seriesId,
+      volumeId: existingBook.volumeId,
+      chapterId: existingBook.chapterId,
+      pageNum: 75,
+      bookScrollId: '//body/DocFragment[8]/body/p[2]',
+      lastModifiedUtc: '2026-09-08T12:00:00Z',
+    },
+    afterAccept,
+  );
+  expect(savedRemote).toBe(true);
+  await expect(getReadingState(existingBook.id)).resolves.toMatchObject({
+    chapterLabel: null,
+    serverPageNum: 75,
+    serverXpath: '//body/DocFragment[8]/body/p[2]',
+    pendingSync: false,
+  });
+});

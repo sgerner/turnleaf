@@ -23,6 +23,8 @@ export const es: PartialMessages = {
   'app.updateFoundManual': 'Hay una versión más reciente disponible en GitHub.',
   'app.downloadApk': 'Descargar APK',
   'app.releaseNotes': 'Notas de la versión',
+  'app.releasePublishedOn': 'Publicado el {date}',
+  'app.releaseApkSize': 'APK de {size} MB',
   'app.enterAuthKey': 'Introducir clave de autenticación',
   'app.resetLocalData': 'Restablecer datos locales',
   'app.resetting': 'Restableciendo…',
@@ -381,8 +383,11 @@ export const es: PartialMessages = {
   'conflict.descriptionSuffix': '.',
   'conflict.thisDevice': 'Este dispositivo',
   'conflict.kavita': 'Kavita',
-  'conflict.pageOf': 'Página {page} de {total}',
-  'conflict.page': 'Página {page}',
+  'conflict.percentWithChapter': '{percent}% ({chapter})',
+  'conflict.percentSectionOf': '{percent}% (Sección {section} de {total})',
+  'conflict.percentSection': '{percent}% (Sección {section})',
+  'conflict.percentOnly': '{percent}%',
+  'conflict.section': 'Sección {section}',
   'conflict.continueLocal': 'Continuar desde este dispositivo',
   'conflict.continueKavita': 'Continuar desde Kavita',
   'conflict.savingChoice': 'Guardando elección…',
@@ -457,6 +462,17 @@ export const es: PartialMessages = {
   'settings.checkingForUpdates': 'Buscando actualizaciones…',
   'settings.noUpdatesFound': 'No se encontró una versión más reciente para Turnleaf {version}.',
   'settings.updatesOffline': 'Conéctate a internet para buscar actualizaciones.',
+  'settings.openGithubReleases': 'Abrir GitHub Releases',
+  'settings.updatesErrorRateLimited':
+    'Se alcanzó el límite de solicitudes de GitHub. Inténtalo más tarde o abre GitHub Releases.',
+  'settings.updatesErrorTimeout':
+    'Se agotó el tiempo de espera al consultar GitHub Releases. Comprueba tu conexión o abre GitHub Releases.',
+  'settings.updatesErrorHttpStatus':
+    'GitHub Releases devolvió HTTP {status}. Inténtalo más tarde o abre GitHub Releases.',
+  'settings.updatesErrorHttp':
+    'GitHub Releases devolvió una respuesta inesperada. Inténtalo más tarde o abre GitHub Releases.',
+  'settings.updatesErrorNetwork':
+    'No se pudo conectar con GitHub Releases. Comprueba tu conexión a internet o abre GitHub Releases.',
   'settings.deleteServerConfirmTitle': '¿Eliminar este servidor?',
   'settings.deleteServerConfirmBody':
     'Esto elimina la conexión del servidor, los libros descargados, las portadas en caché y el progreso local de este dispositivo.',
@@ -489,6 +505,10 @@ export const es: PartialMessages = {
   'reader.hideControls': 'Ocultar controles de lectura',
   'reader.returnToLinkAriaLabel': 'Volver al enlace de origen',
   'reader.returnToLink': 'Volver al enlace',
+  'reader.returnToPreviousAriaLabel': 'Volver a la posición de lectura anterior',
+  'reader.returnToPreviousPage': 'Volver a la página anterior',
+  'reader.pageOfProgress': 'Página {page} de {total} · {progress}',
+  'reader.scrubBookProgressAriaLabel': 'Deslizar el progreso de lectura del libro',
   'reader.bookProgressAriaLabel': 'Progreso de lectura del libro',
   'reader.toolbar.backAriaLabel': 'Volver a la biblioteca',
   'reader.toolbar.contents': 'Índice',
@@ -519,6 +539,8 @@ export const es: PartialMessages = {
   'reader.appearance.fontBook': 'Serif de libro',
   'reader.appearance.fontSans': 'Sans moderna',
   'reader.appearance.fontAccessible': 'Accesible',
+  'reader.appearance.fontDyslexic': 'OpenDyslexic',
+  'reader.appearance.fontPublisher': 'Predeterminada editorial',
   'reader.appearance.textSize': 'Tamaño de texto',
   'reader.appearance.pixels': '{value} píxeles',
   'reader.appearance.lineHeight': 'Interlineado',
@@ -541,6 +563,23 @@ export const es: PartialMessages = {
   'reader.toc.title': 'Índice',
   'reader.toc.closeAriaLabel': 'Cerrar índice',
   'reader.toc.empty': 'Este EPUB no incluye índice.',
+
+  // Reader jump panel
+  'reader.jump.title': 'Ir a página o porcentaje',
+  'reader.jump.closeAriaLabel': 'Cerrar ir a página o porcentaje',
+  'reader.jump.openWithLocationAriaLabel':
+    'Ir a página o porcentaje, página {page} de {total}, {percent}% completado',
+  'reader.jump.locationSummary': '{section} · Página {page} de {total} · {percent}%',
+  'reader.jump.bookProgressLabel': 'Progreso del libro:',
+  'reader.jump.bookProgressAriaLabel': 'Porcentaje de progreso del libro',
+  'reader.jump.chapterPageLabel': 'Página del capítulo (1–{max})',
+  'reader.jump.goToPage': 'Ir a página',
+  'reader.jump.bookPercentLabel': 'Porcentaje del libro (0–100%)',
+  'reader.jump.goToPercent': 'Ir a %',
+  'reader.jump.error.positionUnavailable': 'No se pudo abrir esa posición del libro.',
+  'reader.jump.error.pageRange': 'Introduce una página entre 1 y {max}.',
+  'reader.jump.error.pageUnavailable': 'No se pudo abrir esa página.',
+  'reader.jump.error.percentRange': 'Introduce un porcentaje entre 0 y 100.',
 
   // Reader search panel
   'reader.search.title': 'Buscar en este libro',
@@ -677,6 +716,8 @@ export const es: PartialMessages = {
     'Esta ubicación guardada ya no está disponible en el EPUB actual.',
   'reader.error.linkLocationUnavailable':
     'La ubicación anterior a este enlace ya no está disponible en el EPUB actual.',
+  'reader.error.previousLocationUnavailable':
+    'La posición de lectura anterior ya no está disponible en el EPUB actual.',
   'reader.error.pageDisplayFailed':
     'No se pudo mostrar esta página. Intenta volver a abrir el libro.',
 

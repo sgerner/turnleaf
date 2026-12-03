@@ -1792,6 +1792,50 @@ describe('Reader mount lifecycle and TOC accessibility', () => {
     });
   });
 
+  it('exposes bundled reading, accessible, dyslexic, and publisher font options in the appearance panel', async () => {
+    mounted = mount(Reader, {
+      target,
+      props: {
+        bookUrl: 'blob:font-options-book',
+        bookId: 'book-4',
+        title: 'Font Options Book',
+        onBack: vi.fn(),
+        onRelocated: vi.fn(),
+      },
+    });
+    flushSync();
+
+    await vi.waitFor(() => {
+      expect(openSessionMock).toHaveBeenCalledOnce();
+    });
+
+    const revealButton = target.querySelector<HTMLButtonElement>('.reader-top-reveal');
+    expect(revealButton).not.toBeNull();
+    revealButton!.click();
+    flushSync();
+
+    const textButton = target.querySelector<HTMLButtonElement>(
+      '[aria-controls="reader-appearance"]',
+    );
+    expect(textButton).not.toBeNull();
+    textButton!.click();
+    flushSync();
+
+    const fontSelect = target.querySelector<HTMLSelectElement>('#reader-appearance select');
+    expect(fontSelect).not.toBeNull();
+    const options = Array.from(fontSelect!.options).map((option) => ({
+      value: option.value,
+      label: option.textContent?.trim(),
+    }));
+    expect(options).toEqual([
+      { value: 'book', label: 'Book serif' },
+      { value: 'sans', label: 'Modern sans' },
+      { value: 'accessible', label: 'Accessible' },
+      { value: 'dyslexic', label: 'OpenDyslexic' },
+      { value: 'publisher', label: 'Publisher default' },
+    ]);
+  });
+
   it('flushes final teardown relocations synchronously before clearing reader ownership while preserving selection note drafts', async () => {
     const keys = readerPreferenceKeys('book-teardown');
     const lifecycleOrder: string[] = [];
@@ -3798,8 +3842,11 @@ describe('Reader mount lifecycle and TOC accessibility', () => {
     });
 
     const nextBtn = matchBar!.querySelector<HTMLButtonElement>('[aria-label="Next search match"]')!;
-    nextBtn.click();
+    nextBtn.focus();
+    flushSync(() => nextBtn.click());
+    nextBtn.blur();
     await settle();
+    expect(document.activeElement).toBe(nextBtn);
 
     expect(stepSearchMock).toHaveBeenLastCalledWith(
       'lantern',
@@ -4749,5 +4796,92 @@ describe('Reader virtualized Marks and Notes dialogs', () => {
     const exportedMarkdown = String(writeTextMock.mock.calls[0]?.[0] ?? '');
     expect(exportedMarkdown).toContain('Saved passage 50');
     expect(exportedMarkdown).toContain('Saved passage 120');
+  });
+
+  it('includes the active TOC chapterLabel in onRelocated payloads for navigation and link relocations', async () => {
+    const Reader = (await import('./Reader.svelte')).default;
+    tocMock.mockReturnValue([
+      { label: 'Chapter 1: Dawn', href: 'ch1.xhtml', children: [] },
+      { label: 'Chapter 2: Dusk', href: 'ch2.xhtml#sec-1', children: [] },
+    ]);
+    sessionConfig.spineHrefs = ['cover.xhtml', 'ch1.xhtml', 'ch2.xhtml', 'ch2-part2.xhtml'];
+
+    const relocatedCalls: ReaderLocation[] = [];
+    const target = document.createElement('div');
+    document.body.appendChild(target);
+    const reader = mount(Reader, {
+      target,
+      props: {
+        bookUrl: 'blob:toc-labels',
+        bookId: 'book-toc-labels',
+        title: 'TOC Labels Book',
+        onBack: vi.fn(),
+        onRelocated: (loc: ReaderLocation) => {
+          relocatedCalls.push(loc);
+        },
+      },
+    });
+    await vi.waitFor(() => expect(openSessionMock).toHaveBeenCalledOnce());
+    await settle();
+
+    sessionHooks.onLocation?.(
+      {
+        cfi: 'epubcfi(/6/2!/4/2)',
+        xpath: '//body/DocFragment[1]/body/p[1]',
+        percentage: 0.02,
+        href: 'cover.xhtml',
+        spineIndex: 0,
+        pageIndex: 0,
+        pageCount: 1,
+      },
+      'navigation',
+    );
+    await settle();
+
+    sessionHooks.onLocation?.(
+      {
+        cfi: 'epubcfi(/6/6!/4/2)',
+        xpath: '//body/DocFragment[3]/body/p[1]',
+        percentage: 0.35,
+        href: 'ch2.xhtml#sec-1',
+        spineIndex: 2,
+        pageIndex: 0,
+        pageCount: 4,
+      },
+      'navigation',
+    );
+    await settle();
+
+    sessionHooks.onLocation?.(
+      {
+        cfi: 'epubcfi(/6/8!/4/2)',
+        xpath: '//body/DocFragment[4]/body/p[1]',
+        percentage: 0.85,
+        href: 'ch2-part2.xhtml',
+        spineIndex: 3,
+        pageIndex: 2,
+        pageCount: 4,
+      },
+      'link',
+    );
+    await settle();
+
+    expect(relocatedCalls).toEqual([
+      expect.objectContaining({
+        cfi: 'epubcfi(/6/2!/4/2)',
+        chapterLabel: null,
+      }),
+      expect.objectContaining({
+        cfi: 'epubcfi(/6/6!/4/2)',
+        chapterLabel: 'Chapter 2: Dusk',
+      }),
+      expect.objectContaining({
+        cfi: 'epubcfi(/6/8!/4/2)',
+        chapterLabel: 'Chapter 2: Dusk',
+      }),
+    ]);
+
+    await unmount(reader);
+    target.remove();
   });
 });

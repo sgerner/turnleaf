@@ -163,7 +163,12 @@ type ExpectedPanelSpec = {
   closeLabel: string;
   closeAriaText: string;
   closeHandler:
-    'closeSettings' | 'closeToc' | 'closeSearch' | 'closeBookmarks' | 'closeAnnotations';
+    | 'closeSettings'
+    | 'closeToc'
+    | 'closeJump'
+    | 'closeSearch'
+    | 'closeBookmarks'
+    | 'closeAnnotations';
 };
 
 const EXPECTED_PANELS: readonly ExpectedPanelSpec[] = [
@@ -182,6 +187,14 @@ const EXPECTED_PANELS: readonly ExpectedPanelSpec[] = [
     closeLabel: "t('reader.toc.closeAriaLabel')",
     closeAriaText: 'Close table of contents',
     closeHandler: 'closeToc',
+  },
+  {
+    panelId: 'reader-jump',
+    titleId: 'reader-jump-title',
+    heading: "t('reader.jump.title')",
+    closeLabel: "t('reader.jump.closeAriaLabel')",
+    closeAriaText: 'Close go to page or percentage',
+    closeHandler: 'closeJump',
   },
   {
     panelId: 'reader-search',
@@ -392,11 +405,11 @@ describe('Unified DialogShell headers, scroll containers, and focus behavior', (
     expect(contentsShellSource).toContain('onBodyScroll={scheduleTocVirtualWindow}');
     expect(contentsShellSource).not.toContain('max-h-[55dvh]');
 
-    const bookmarksShellSource = readerSource.slice(readerShells[3]!.start, readerShells[3]!.end);
+    const bookmarksShellSource = readerSource.slice(readerShells[4]!.start, readerShells[4]!.end);
     expect(bookmarksShellSource).toContain('bind:bodyElement={bookmarksScrollContainer}');
     expect(bookmarksShellSource).toContain('onDialogFocusIn={handleBookmarksPanelFocusIn}');
 
-    const annotationsShellSource = readerSource.slice(readerShells[4]!.start, readerShells[4]!.end);
+    const annotationsShellSource = readerSource.slice(readerShells[5]!.start, readerShells[5]!.end);
     expect(annotationsShellSource).toContain('bind:bodyElement={annotationsScrollContainer}');
     expect(annotationsShellSource).toContain('onDialogFocusIn={handleAnnotationsPanelFocusIn}');
 

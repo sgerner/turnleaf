@@ -85,6 +85,7 @@
     activeElement,
     focusFirstElement,
     focusModal,
+    focusViewEntry,
     isFocusableElement,
     restoreFocus,
     restoreModalFocus,
@@ -138,6 +139,10 @@
     accept?: (resolvedCfi?: string) => Promise<void>;
   };
 
+  type ActiveReturnTarget = ReaderLinkReturnTarget & {
+    origin: 'link' | 'jump';
+  };
+
   type TocSelectionOperation = {
     session: ReaderSession;
     dialogId: number;
@@ -172,6 +177,7 @@
     initialPercentage = null,
     onBack,
     onRelocated,
+    localProgressErrorMessage = '',
     onSyncLatest,
     onRetryDownload,
     onMountChange,
@@ -186,6 +192,7 @@
     initialPercentage?: number | null;
     onBack: () => void;
     onRelocated: (location: ReaderLocation) => void;
+    localProgressErrorMessage?: string;
     onSyncLatest?: ((manual: boolean) => Promise<SyncedLocation | null>) | undefined;
     onRetryDownload?: (() => Promise<void>) | undefined;
     onMountChange?: ((mounted: boolean) => void) | undefined;
@@ -209,6 +216,7 @@
   let bookmarksVisible = $state(false);
   let annotationsVisible = $state(false);
   let searchVisible = $state(false);
+  let jumpVisible = $state(false);
   let settingsPanel = $state<HTMLElement | null>(null);
   let tocPanel = $state<HTMLElement | null>(null);
   let tocScrollContainer = $state<HTMLElement | null>(null);
@@ -219,6 +227,7 @@
   let annotationsScrollContainer = $state<HTMLElement | null>(null);
   let annotationsListElement = $state<HTMLUListElement | null>(null);
   let searchPanel = $state<HTMLElement | null>(null);
+  let jumpPanel = $state<HTMLElement | null>(null);
   let syncConfirmationPanel = $state<HTMLElement | null>(null);
   let readerConfirmPanel = $state<HTMLElement | null>(null);
   let errorPanel = $state<HTMLElement | null>(null);
@@ -229,6 +238,7 @@
   let bookmarksOpener: HTMLElement | null = null;
   let annotationsOpener: HTMLElement | null = null;
   let searchOpener: HTMLElement | null = null;
+  let jumpOpener: HTMLElement | null = null;
   let syncConfirmationOpener: HTMLElement | null = null;
   let errorOpener: HTMLElement | null = null;
   let imageViewerOpener: HTMLElement | null = null;
@@ -369,9 +379,15 @@
   let searchController: AbortController | null = null;
   let appearance = $state<Appearance>({ ...defaultAppearance });
   let location = $state<ReaderLocation | null>(null);
-  let linkReturnTarget = $state<ReaderLinkReturnTarget | null>(null);
+  let linkReturnTarget = $state<ActiveReturnTarget | null>(null);
   let linkReturnRevision = 0;
   let activeReturnRevision = 0;
+  let pageJumpDraft = $state<string | number | null>(1);
+  let percentJumpDraft = $state<string | number | null>(0);
+  let jumpError = $state('');
+  let scrubPreviewPercent = $state<number | null>(null);
+  let scrubbingPointerActive = $state(false);
+  let lastInputCommittedPercent: number | null = null;
   let pendingSyncLocation = $state<SyncedLocation | null>(null);
   let readerConfirm = $state<ReaderConfirmation | null>(null);
   let error = $state('');
@@ -409,7 +425,11 @@
   let queuedTurnDirection: 'next' | 'previous' | null = null;
   let queuedTurnGeneration = 0;
   let navigationGeneration = 0;
+  let jumpOperationGeneration = 0;
   let annotationsPanelGeneration = 0;
+  let jumpPanelGeneration = 0;
+  let tocPanelGeneration = 0;
+  let chromeGeneration = 0;
   let activeBookId = untrack(() => bookId);
   const nativeFeatures = nativeReader
     ? createReaderNativeFeatures({
@@ -526,7 +546,8 @@
       appearance,
       (next, origin, returnTarget) => {
         if (destroyed || session !== nextSession) return;
-        if (location?.cfi !== next.cfi && !(origin === 'restore' && annotationsVisible)) {
+        const previous = location;
+        if (previous?.cfi !== next.cfi && !(origin === 'restore' && annotationsVisible)) {
           if (!hasSelectionDraft()) {
             selectedText = null;
             selectedPassage = null;
@@ -570,6 +591,9 @@
         }
         location = next;
         readingDirection = nextSession.readingDirection?.() ?? 'ltr';
+        if (!scrubbingPointerActive) {
+          scrubPreviewPercent = null;
+        }
         if (annotationsVisible) {
           if (selectedText !== null) {
             visiblePassages = [];
@@ -580,26 +604,78 @@
           }
         }
         updateDocumentTitle();
-        if (origin === 'link') {
+        if (origin === 'link' || origin === 'jump') {
           linkReturnRevision += 1;
-          navigationGeneration += 1;
-          linkReturnTarget = returnTarget ?? null;
+          if (origin === 'link') navigationGeneration += 1;
+          const fallbackTarget =
+            previous && previous.cfi !== next.cfi
+              ? { cfi: previous.cfi, href: previous.href }
+              : null;
+          const resolvedTarget = returnTarget ?? fallbackTarget;
+          linkReturnTarget = resolvedTarget ? { ...resolvedTarget, origin } : null;
         } else if (origin === 'navigation') {
           if (activeReturnRevision === 0) {
             linkReturnRevision += 1;
           }
           linkReturnTarget = null;
         }
-        if (origin === 'navigation' || origin === 'link' || origin === 'search') {
+        if (
+          origin === 'navigation' ||
+          origin === 'link' ||
+          origin === 'jump' ||
+          origin === 'search'
+        ) {
           localNavigationDuringSession = true;
         }
-        if (origin === 'navigation' || origin === 'link') {
-          onRelocated(next);
+        if (origin === 'navigation' || origin === 'link' || origin === 'jump') {
+          const effectiveToc = toc.length > 0 ? toc : nextSession.tableOfContents();
+          const effectiveSpineHrefs =
+            spineHrefs.length > 0 ? spineHrefs : (nextSession.spineHrefs?.() ?? []);
+          const effectiveTocIndex =
+            effectiveToc === toc && effectiveSpineHrefs === spineHrefs
+              ? tocIndex
+              : indexToc(effectiveToc, effectiveSpineHrefs, localizedSectionFallback);
+          const resolvedTocRow =
+            selectedTocRowIndex >= 0 &&
+            selectedTocRowIndex < effectiveTocIndex.items.length &&
+            selectedTocCfi !== null &&
+            next.cfi === selectedTocCfi
+              ? selectedTocRowIndex
+              : resolveActiveTocIndex(effectiveTocIndex, {
+                  href:
+                    selectedTocHref !== null && next.cfi === selectedTocCfi
+                      ? selectedTocHref
+                      : next.href,
+                  spineIndex: next.spineIndex,
+                  passedAnchors: next.passedAnchors,
+                  spineHrefs: effectiveSpineHrefs,
+                });
+          const resolvedChapterLabel =
+            effectiveTocIndex.items[resolvedTocRow]?.label.trim() ||
+            sectionLabelForHref(
+              effectiveTocIndex.labels,
+              next.href,
+              next.spineIndex,
+              effectiveSpineHrefs,
+              () => '',
+            ).trim() ||
+            null;
+          onRelocated({ ...next, chapterLabel: resolvedChapterLabel });
+          const currentPageLabel = t('reader.bookmarks.currentPage');
+          let nextHistory = locationHistory;
+          if ((origin === 'link' || origin === 'jump') && previous && previous.cfi !== next.cfi) {
+            nextHistory = recordLocation(
+              nextHistory,
+              readerLocation(previous),
+              undefined,
+              currentPageLabel,
+            );
+          }
           locationHistory = recordLocation(
-            locationHistory,
-            next,
+            nextHistory,
+            readerLocation(next),
             undefined,
-            t('reader.bookmarks.currentPage'),
+            currentPageLabel,
           );
           queuePreference(preferenceKeys.history, serializeLocations(locationHistory));
           if (origin === 'link') showControls();
@@ -665,14 +741,21 @@
     if (!nativeFeatures || destroyed || resumeHandle) return;
 
     try {
+      let backgrounded = false;
       const handle = await App.addListener('appStateChange', ({ isActive }) => {
         if (destroyed) return;
-        if (isActive) void syncLatestLocation(false);
-        else {
+        if (!isActive) {
+          backgrounded = true;
           session?.flushPendingNavigation?.();
           flushPendingAppearance();
           flushPendingPreferences();
+          return;
         }
+        if (!backgrounded) return;
+        backgrounded = false;
+        queueMicrotask(() => {
+          if (!destroyed) void syncLatestLocation(false);
+        });
       });
       if (destroyed) {
         await handle.remove();
@@ -832,7 +915,11 @@
     session = null;
     destroyed = true;
     navigationGeneration += 1;
+    jumpOperationGeneration += 1;
     annotationsPanelGeneration += 1;
+    jumpPanelGeneration += 1;
+    tocPanelGeneration += 1;
+    chromeGeneration += 1;
     onMountChange?.(false);
     removeBackHandler?.();
     removeBackHandler = null;
@@ -871,6 +958,18 @@
     controlsVisible = true;
     scheduleChromeHide();
     if (restoreToolbarFocus) void tick().then(() => focusFirstElement(readerToolbar));
+  }
+
+  function resetScrubberInteraction(): void {
+    scrubbingPointerActive = false;
+    scrubPreviewPercent = null;
+    lastInputCommittedPercent = null;
+  }
+
+  function hideControls(): void {
+    if (controlsVisible) chromeGeneration += 1;
+    controlsVisible = false;
+    resetScrubberInteraction();
   }
 
   function escapeSelectorValue(value: string): string {
@@ -933,11 +1032,18 @@
       bookmarksVisible ||
       annotationsVisible ||
       searchVisible ||
+      jumpVisible ||
       activeIllustration !== null ||
       pendingSyncLocation !== null ||
       readerConfirm !== null ||
       Boolean(error)
     );
+  }
+
+  function syncJumpDrafts(): void {
+    pageJumpDraft = String((location?.pageIndex ?? 0) + 1);
+    percentJumpDraft = String(Math.round((location?.percentage ?? 0) * 100));
+    jumpError = '';
   }
 
   function hasTopLevelAlert(): boolean {
@@ -968,7 +1074,8 @@
       tocVisible ||
       bookmarksVisible ||
       annotationsVisible ||
-      searchVisible
+      searchVisible ||
+      jumpVisible
     ) {
       revokeIllustrationUrl(illustration);
       return;
@@ -1014,6 +1121,7 @@
     if (bookmarksVisible) return bookmarksPanel;
     if (annotationsVisible) return annotationsPanel;
     if (searchVisible) return searchPanel;
+    if (jumpVisible) return jumpPanel;
     return readerToolbar ?? topRevealButton;
   }
 
@@ -1078,6 +1186,7 @@
   }
 
   function resetTocDialogState(): void {
+    if (tocVisible) tocPanelGeneration += 1;
     tocDialogId += 1;
     tocFocusRequestId += 1;
     tocSelectionRequestId += 1;
@@ -1128,9 +1237,12 @@
     if (annotationsVisible) annotationsPanelGeneration += 1;
     annotationsVisible = false;
     searchVisible = false;
+    if (jumpVisible) jumpPanelGeneration += 1;
+    jumpVisible = false;
     bookmarksOpener = null;
     annotationsOpener = null;
     searchOpener = null;
+    jumpOpener = null;
     focusModal(() => settingsPanel);
   }
 
@@ -1149,6 +1261,8 @@
     pauseChromeHide();
     const opener = activeElement();
     resetTocDialogState();
+    syncJumpDrafts();
+    tocPanelGeneration += 1;
     tocOpener = opener;
     tocVisible = true;
     settingsVisible = false;
@@ -1156,16 +1270,21 @@
     if (annotationsVisible) annotationsPanelGeneration += 1;
     annotationsVisible = false;
     searchVisible = false;
+    if (jumpVisible) jumpPanelGeneration += 1;
+    jumpVisible = false;
     settingsOpener = null;
     bookmarksOpener = null;
     annotationsOpener = null;
     searchOpener = null;
+    jumpOpener = null;
     tocTypographyDirty = true;
     void initializeTocDialog(tocDialogId, tocFocusRequestId);
   }
 
   function closeToc(): void {
     const opener = tocOpener;
+    jumpError = '';
+    resetScrubberInteraction();
     blurIfFocusedInside(tocPanel);
     resetTocDialogState();
     restoreModalFocus(opener);
@@ -1183,9 +1302,12 @@
     if (annotationsVisible) annotationsPanelGeneration += 1;
     annotationsVisible = false;
     searchVisible = false;
+    if (jumpVisible) jumpPanelGeneration += 1;
+    jumpVisible = false;
     settingsOpener = null;
     annotationsOpener = null;
     searchOpener = null;
+    jumpOpener = null;
     focusedBookmarkIndex = -1;
     bookmarksScrollTop = 0;
     focusModal(() => bookmarksPanel);
@@ -1273,9 +1395,12 @@
     settingsVisible = false;
     bookmarksVisible = false;
     searchVisible = false;
+    if (jumpVisible) jumpPanelGeneration += 1;
+    jumpVisible = false;
     settingsOpener = null;
     bookmarksOpener = null;
     searchOpener = null;
+    jumpOpener = null;
     searchController?.abort();
     searchController = null;
     searching = false;
@@ -1334,9 +1459,12 @@
     bookmarksVisible = false;
     if (annotationsVisible) annotationsPanelGeneration += 1;
     annotationsVisible = false;
+    if (jumpVisible) jumpPanelGeneration += 1;
+    jumpVisible = false;
     settingsOpener = null;
     bookmarksOpener = null;
     annotationsOpener = null;
+    jumpOpener = null;
     searchError = '';
     focusModal(() => searchPanel);
   }
@@ -1354,15 +1482,16 @@
     resumeChromeHide();
   }
 
-  function closeOpenSubpanels(): void {
+  function openJump(): void {
     flushPendingAppearance();
-    blurIfFocusedInside(settingsPanel);
-    blurIfFocusedInside(tocPanel);
-    blurIfFocusedInside(bookmarksPanel);
-    blurIfFocusedInside(annotationsPanel);
-    blurIfFocusedInside(searchPanel);
-    settingsVisible = false;
+    controlsVisible = true;
+    pauseChromeHide();
+    jumpOpener = activeElement();
     resetTocDialogState();
+    syncJumpDrafts();
+    jumpPanelGeneration += 1;
+    jumpVisible = true;
+    settingsVisible = false;
     bookmarksVisible = false;
     if (annotationsVisible) annotationsPanelGeneration += 1;
     annotationsVisible = false;
@@ -1373,6 +1502,50 @@
     bookmarksOpener = null;
     annotationsOpener = null;
     searchOpener = null;
+    searchController?.abort();
+    searchController = null;
+    searching = false;
+    searchStepping = false;
+    focusModal(() => jumpPanel);
+  }
+
+  function closeJump(): void {
+    jumpPanelGeneration += 1;
+    jumpVisible = false;
+    jumpError = '';
+    resetScrubberInteraction();
+    const opener = jumpOpener;
+    jumpOpener = null;
+    blurIfFocusedInside(jumpPanel);
+    restoreModalFocus(opener, () => readerToolbar ?? topRevealButton);
+    resumeChromeHide();
+  }
+
+  function closeOpenSubpanels(): void {
+    flushPendingAppearance();
+    blurIfFocusedInside(settingsPanel);
+    blurIfFocusedInside(tocPanel);
+    blurIfFocusedInside(bookmarksPanel);
+    blurIfFocusedInside(annotationsPanel);
+    blurIfFocusedInside(searchPanel);
+    blurIfFocusedInside(jumpPanel);
+    settingsVisible = false;
+    resetTocDialogState();
+    bookmarksVisible = false;
+    if (annotationsVisible) annotationsPanelGeneration += 1;
+    annotationsVisible = false;
+    focusedBookmarkIndex = -1;
+    focusedAnnotationIndex = -1;
+    searchVisible = false;
+    if (jumpVisible) jumpPanelGeneration += 1;
+    jumpVisible = false;
+    settingsOpener = null;
+    bookmarksOpener = null;
+    annotationsOpener = null;
+    searchOpener = null;
+    jumpOpener = null;
+    jumpError = '';
+    resetScrubberInteraction();
     editingBookmarkId = null;
     bookmarkMessage = '';
     bookmarkLimitMessage = '';
@@ -2311,6 +2484,10 @@
     return `${Math.round((location?.percentage ?? 0) * 100)}%`;
   }
 
+  function displayedProgressPercent(): number {
+    return scrubPreviewPercent ?? Math.round((location?.percentage ?? 0) * 100);
+  }
+
   function scheduleChromeHide(): void {
     if (hideTimer !== null) window.clearTimeout(hideTimer);
     hideTimer = window.setTimeout(() => {
@@ -2319,7 +2496,7 @@
       const restoreToolbarFocus = Boolean(
         readerToolbar && document.activeElement && readerToolbar.contains(document.activeElement),
       );
-      controlsVisible = false;
+      hideControls();
       footerVisible = false;
       if (restoreToolbarFocus) void tick().then(() => topRevealButton?.focus());
     }, 5_000);
@@ -3313,6 +3490,7 @@
     const inclusive = !stayedOnMatchPage && direction === 'next';
     const candidateReturn = captureSearchReturnTarget();
     const opener = activeElement();
+    const restoreMatchFocus = Boolean(opener && searchMatchBar?.contains(opener));
 
     try {
       const outcome = await performSessionStepSearch(query, {
@@ -3360,6 +3538,21 @@
       if (searchController === controller) {
         searchStepping = false;
         searchController = null;
+        if (restoreMatchFocus) {
+          void tick().then(() => {
+            const currentFocus = activeElement();
+            if (
+              !destroyed &&
+              searchMatchBarVisible &&
+              !hasOpenReaderPanel() &&
+              (!currentFocus ||
+                currentFocus === document.body ||
+                searchMatchBar?.contains(currentFocus))
+            ) {
+              restoreFocus(opener, searchMatchBar);
+            }
+          });
+        }
       }
     }
   }
@@ -3418,7 +3611,7 @@
   }
 
   function closeSearchMatchBar(): void {
-    const restoreFocus = Boolean(
+    const shouldRestoreFocus = Boolean(
       searchMatchBar && document.activeElement && searchMatchBar.contains(document.activeElement),
     );
     blurIfFocusedInside(searchMatchBar);
@@ -3433,8 +3626,18 @@
     searchReturnTarget = null;
     searchStatusAnnouncement = '';
     applySearchHighlight(null);
-    if (restoreFocus) {
-      void tick().then(() => topRevealButton?.focus());
+    if (shouldRestoreFocus) {
+      void tick().then(() => {
+        const currentFocus = activeElement();
+        if (destroyed || hasOpenReaderPanel() || (currentFocus && currentFocus !== document.body)) {
+          return;
+        }
+        if (controlsVisible && readerToolbar) {
+          focusFirstElement(readerToolbar);
+        } else {
+          (topRevealButton ?? readerShell)?.focus({ preventScroll: true });
+        }
+      });
     }
   }
 
@@ -3462,14 +3665,7 @@
         await reader.display(target.href, 'search');
         if (!isCurrentNavigationAttempt(reader, attempt)) return;
       }
-      searchReturnTarget = null;
-      blurIfFocusedInside(searchMatchBar);
-      searchMatchBarVisible = false;
-      activeSearchMatch = null;
-      activeSearchStep = null;
-      activeSearchLocationCfi = null;
-      searchStatusAnnouncement = '';
-      applySearchHighlight(null);
+      closeSearchMatchBar();
       showControls();
     } catch {
       if (!isCurrentNavigationAttempt(reader, attempt)) return;
@@ -3510,19 +3706,23 @@
     flushPendingAppearance();
     const opener = activeElement();
     const restoreLink = opener === returnToLinkButton;
-    const target = linkReturnTarget;
+    const { origin: targetOrigin, ...returnLinkTarget } = linkReturnTarget;
+    const unavailableMessage = () =>
+      targetOrigin === 'link'
+        ? t('reader.error.linkLocationUnavailable')
+        : t('reader.error.previousLocationUnavailable');
     const revision = ++linkReturnRevision;
     activeReturnRevision = revision;
     const attempt = ++navigationGeneration;
     try {
-      const restored = await reader.displayCfi(target.cfi);
+      const restored = await reader.displayCfi(returnLinkTarget.cfi);
       if (!isCurrentNavigationAttempt(reader, attempt) || linkReturnRevision !== revision) return;
       if (!restored) {
-        if (!target.href) {
-          openReaderError(t('reader.error.linkLocationUnavailable'), opener, restoreLink);
+        if (!returnLinkTarget.href) {
+          openReaderError(unavailableMessage(), opener, restoreLink);
           return;
         }
-        await reader.display(target.href);
+        await reader.display(returnLinkTarget.href);
         if (!isCurrentNavigationAttempt(reader, attempt) || linkReturnRevision !== revision) return;
       }
       linkReturnTarget = null;
@@ -3535,7 +3735,10 @@
         linkReturnTarget === null;
       if (!canFocusReturnTarget()) return;
       const focusedOrigin =
-        (await reader.focusLinkReturnTarget?.(target, canFocusReturnTarget)) ?? false;
+        targetOrigin === 'link'
+          ? ((await reader.focusLinkReturnTarget?.(returnLinkTarget, canFocusReturnTarget)) ??
+            false)
+          : false;
       if (!canFocusReturnTarget()) return;
       if (!focusedOrigin) {
         const frame = viewport?.querySelector<HTMLElement>('iframe') ?? null;
@@ -3545,12 +3748,156 @@
       }
     } catch {
       if (!isCurrentNavigationAttempt(reader, attempt) || linkReturnRevision !== revision) return;
-      openReaderError(t('reader.error.linkLocationUnavailable'), opener, restoreLink);
+      openReaderError(unavailableMessage(), opener, restoreLink);
     } finally {
       if (activeReturnRevision === revision) {
         activeReturnRevision = 0;
       }
     }
+  }
+
+  function ensurePreJumpHistory(previous: ReaderLocation | null): void {
+    if (!previous || !location || previous.cfi === location.cfi) return;
+    if (locationHistory.some((entry) => entry.cfi === previous.cfi)) return;
+    const currentPageLabel = t('reader.bookmarks.currentPage');
+    const current = location;
+    let nextHistory = recordLocation(
+      locationHistory,
+      readerLocation(previous),
+      undefined,
+      currentPageLabel,
+    );
+    nextHistory = recordLocation(nextHistory, readerLocation(current), undefined, currentPageLabel);
+    locationHistory = nextHistory;
+    queuePreference(preferenceKeys.history, serializeLocations(locationHistory));
+  }
+
+  type JumpUiContext =
+    | { kind: 'jump'; panelGeneration: number }
+    | { kind: 'toc'; panelGeneration: number }
+    | { kind: 'chrome'; chromeGeneration: number };
+
+  function captureJumpUiContext(): JumpUiContext | null {
+    if (jumpVisible) return { kind: 'jump', panelGeneration: jumpPanelGeneration };
+    if (tocVisible) return { kind: 'toc', panelGeneration: tocPanelGeneration };
+    if (controlsVisible && !hasOpenReaderPanel()) {
+      return { kind: 'chrome', chromeGeneration };
+    }
+    return null;
+  }
+
+  function ownsJumpUiCompletion(
+    reader: ReaderSession,
+    navGen: number,
+    opGen: number,
+    context: JumpUiContext | null,
+  ): boolean {
+    if (
+      destroyed ||
+      session !== reader ||
+      navigationGeneration !== navGen ||
+      jumpOperationGeneration !== opGen ||
+      hasTopLevelAlert() ||
+      context === null
+    ) {
+      return false;
+    }
+    if (context.kind === 'jump') {
+      return jumpVisible && jumpPanelGeneration === context.panelGeneration;
+    }
+    if (context.kind === 'toc') {
+      return tocVisible && tocPanelGeneration === context.panelGeneration;
+    }
+    return (
+      controlsVisible && chromeGeneration === context.chromeGeneration && !hasOpenReaderPanel()
+    );
+  }
+
+  async function jumpToBookPercentage(percentValue: number, closePanels = false): Promise<void> {
+    const reader = session;
+    if (!reader || !Number.isFinite(percentValue)) return;
+    awaitingPostDisplayRelocation = false;
+    flushPendingAppearance();
+    linkReturnRevision += 1;
+    const opGen = ++jumpOperationGeneration;
+    const context = captureJumpUiContext();
+    const navGen = ++navigationGeneration;
+    const clamped = Math.max(0, Math.min(100, percentValue));
+    const previous = location;
+    let moved: boolean;
+    try {
+      moved = await reader.jumpToPercentage(clamped / 100);
+    } catch {
+      moved = false;
+    }
+    if (!ownsJumpUiCompletion(reader, navGen, opGen, context)) return;
+    if (!moved) {
+      if (context?.kind === 'jump' || context?.kind === 'toc') {
+        jumpError = t('reader.jump.error.positionUnavailable');
+      }
+      return;
+    }
+    ensurePreJumpHistory(previous);
+    if (previous && location && previous.cfi !== location.cfi && !linkReturnTarget) {
+      linkReturnTarget = { cfi: previous.cfi, href: previous.href, origin: 'jump' };
+    }
+    jumpError = '';
+    if (closePanels) {
+      if (context?.kind === 'jump') closeJump();
+      else if (context?.kind === 'toc') closeToc();
+    }
+    showControls();
+  }
+
+  async function submitPageJump(): Promise<void> {
+    const reader = session;
+    if (!reader || !location) return;
+    flushPendingAppearance();
+    const opGen = ++jumpOperationGeneration;
+    const maxPage = Math.max(1, location.pageCount);
+    const trimmed = String(pageJumpDraft ?? '').trim();
+    const parsed = Number(trimmed);
+    if (!trimmed || !Number.isInteger(parsed) || parsed < 1 || parsed > maxPage) {
+      jumpError = t('reader.jump.error.pageRange', { max: maxPage });
+      return;
+    }
+    awaitingPostDisplayRelocation = false;
+    linkReturnRevision += 1;
+    const context = captureJumpUiContext();
+    const navGen = ++navigationGeneration;
+    const previous = location;
+    let moved: boolean;
+    try {
+      moved = await reader.jumpToPage(parsed);
+    } catch {
+      moved = false;
+    }
+    if (!ownsJumpUiCompletion(reader, navGen, opGen, context)) return;
+    if (!moved) {
+      if (context?.kind === 'jump' || context?.kind === 'toc') {
+        jumpError = t('reader.jump.error.pageUnavailable');
+      }
+      return;
+    }
+    ensurePreJumpHistory(previous);
+    if (previous && location && previous.cfi !== location.cfi && !linkReturnTarget) {
+      linkReturnTarget = { cfi: previous.cfi, href: previous.href, origin: 'jump' };
+    }
+    jumpError = '';
+    if (context?.kind === 'jump') closeJump();
+    else if (context?.kind === 'toc') closeToc();
+    showControls();
+  }
+
+  async function submitPercentageJump(): Promise<void> {
+    const trimmed = String(percentJumpDraft ?? '').trim();
+    const parsed = Number(trimmed);
+    if (!trimmed || !Number.isFinite(parsed) || parsed < 0 || parsed > 100) {
+      jumpOperationGeneration += 1;
+      jumpError = t('reader.jump.error.percentRange');
+      return;
+    }
+    await jumpToBookPercentage(parsed, true);
   }
 
   async function turn(direction: 'next' | 'previous'): Promise<void> {
@@ -3711,7 +4058,7 @@
 
   async function syncLatestLocation(showFeedback = true): Promise<void> {
     if (!session || !onSyncLatest || syncingLatest) return;
-    if (!showFeedback && (initialCfi || localNavigationDuringSession)) return;
+    if (!showFeedback && localNavigationDuringSession) return;
     const reader = session;
     const opener = showFeedback ? activeElement() : null;
     if (showFeedback) pauseChromeHide();
@@ -3733,6 +4080,7 @@
         if (
           restored !== 'restored' ||
           localNavigationDuringSession ||
+          reader.hasPendingUserNavigation?.() === true ||
           !isCurrentNavigationAttempt(reader, attempt)
         )
           return;
@@ -3916,6 +4264,7 @@
     if (bookmarksVisible) return { panel: bookmarksPanel, close: closeBookmarks };
     if (annotationsVisible) return { panel: annotationsPanel, close: closeAnnotations };
     if (searchVisible) return { panel: searchPanel, close: closeSearch };
+    if (jumpVisible) return { panel: jumpPanel, close: closeJump };
     return null;
   }
 
@@ -3940,7 +4289,7 @@
       const opener = document.activeElement;
       const shouldRestoreFocus =
         readerToolbar?.contains(opener) || opener?.closest('.reader-bottom');
-      controlsVisible = false;
+      hideControls();
       footerVisible = false;
       pauseChromeHide();
       if (shouldRestoreFocus) {
@@ -4014,7 +4363,7 @@
   function handleReaderTap(zone: ReaderTapZone): void {
     if (destroyed || hasOpenReaderPanel()) return;
     if (zone === 'center') {
-      if (controlsVisible) controlsVisible = false;
+      if (controlsVisible) hideControls();
       else showControls();
     } else {
       void turn(zone);
@@ -4359,6 +4708,9 @@
 <main
   bind:this={readerShell}
   class="reader-shell"
+  tabindex="-1"
+  data-view-focus
+  use:focusViewEntry
   data-reader-shell-tap="managed"
   data-mode={appearance.mode}
   style:color-scheme={appearance.mode}
@@ -4401,7 +4753,7 @@
       type="button"
       aria-label={controlsVisible ? t('reader.hideControls') : t('reader.showControls')}
       aria-keyshortcuts="Escape"
-      onclick={() => (controlsVisible ? (controlsVisible = false) : showControls())}
+      onclick={() => (controlsVisible ? hideControls() : showControls())}
     ></button>
     <button
       type="button"
@@ -4646,6 +4998,192 @@
         </div>
       </header>
 
+      {#snippet progressScrubber(ariaLabel: string, closePanels: boolean, inputId?: string)}
+        <input
+          id={inputId}
+          class="range reader-scrubber-range"
+          type="range"
+          min="0"
+          max="100"
+          step="1"
+          value={displayedProgressPercent()}
+          aria-label={ariaLabel}
+          aria-valuemin="0"
+          aria-valuemax="100"
+          aria-valuenow={displayedProgressPercent()}
+          aria-valuetext={t('library.percentComplete', {
+            percent: displayedProgressPercent(),
+          })}
+          disabled={!location}
+          onpointerdown={() => {
+            scrubbingPointerActive = true;
+            lastInputCommittedPercent = null;
+            if (!closePanels) pauseChromeHide();
+          }}
+          onpointercancel={() => {
+            scrubbingPointerActive = false;
+            scrubPreviewPercent = null;
+            if (!closePanels) resumeChromeHide();
+          }}
+          oninput={(event) => {
+            const nextPercent = Number(event.currentTarget.value);
+            scrubPreviewPercent = nextPercent;
+            percentJumpDraft = String(nextPercent);
+            if (!scrubbingPointerActive) {
+              lastInputCommittedPercent = nextPercent;
+              void jumpToBookPercentage(nextPercent, closePanels);
+            }
+          }}
+          onchange={(event) => {
+            const nextPercent = Number(event.currentTarget.value);
+            const shouldCommit =
+              scrubbingPointerActive || lastInputCommittedPercent !== nextPercent;
+            scrubbingPointerActive = false;
+            scrubPreviewPercent = null;
+            lastInputCommittedPercent = null;
+            if (shouldCommit) void jumpToBookPercentage(nextPercent, closePanels);
+          }}
+        />
+      {/snippet}
+
+      <footer
+        class="reader-bar reader-bottom reader-controls-bottom"
+        inert={hasOpenReaderPanel()}
+        transition:fly={{ y: 8, duration: 140 }}
+      >
+        <div class="reader-scrubber-panel">
+          <div class="reader-scrubber-meta">
+            <span class="min-w-0 flex-1 truncate text-xs font-medium">
+              {activeSectionLabel}
+            </span>
+            <button
+              class="btn btn-sm preset-tonal-surface min-h-11 min-w-11 shrink-0 px-3 text-xs tabular-nums"
+              type="button"
+              onclick={() => (jumpVisible ? closeJump() : openJump())}
+              aria-label={location
+                ? t('reader.jump.openWithLocationAriaLabel', {
+                    page: location.pageIndex + 1,
+                    total: location.pageCount,
+                    percent: displayedProgressPercent(),
+                  })
+                : t('reader.jump.title')}
+              aria-expanded={jumpVisible}
+              aria-controls="reader-jump"
+              disabled={!location}
+            >
+              {#if location}
+                {t('reader.pageOfProgress', {
+                  page: location.pageIndex + 1,
+                  total: location.pageCount,
+                  progress: `${displayedProgressPercent()}%`,
+                })}
+              {:else}
+                {displayedProgressPercent()}%
+              {/if}
+            </button>
+          </div>
+          {@render progressScrubber(t('reader.scrubBookProgressAriaLabel'), false)}
+        </div>
+      </footer>
+
+      {#snippet jumpPromptControls(idPrefix: string)}
+        <div class="mt-3 grid gap-3">
+          {#if location}
+            <p class="text-xs tabular-nums">
+              {t('reader.jump.locationSummary', {
+                section: activeSectionLabel,
+                page: location.pageIndex + 1,
+                total: location.pageCount,
+                percent: displayedProgressPercent(),
+              })}
+            </p>
+          {/if}
+          <label class="label">
+            <span class="label-text text-sm">
+              {t('reader.jump.bookProgressLabel')}
+              <span class="tabular-nums">{displayedProgressPercent()}%</span>
+            </span>
+            {@render progressScrubber(
+              t('reader.jump.bookProgressAriaLabel'),
+              true,
+              `${idPrefix}-scrub`,
+            )}
+          </label>
+          <form
+            class="grid gap-1.5"
+            onsubmit={(event) => {
+              event.preventDefault();
+              void submitPageJump();
+            }}
+          >
+            <label class="label-text text-sm" for={`${idPrefix}-page-input`}>
+              {t('reader.jump.chapterPageLabel', {
+                max: Math.max(1, location?.pageCount ?? 1),
+              })}
+            </label>
+            <div class="responsive-input-row">
+              <input
+                id={`${idPrefix}-page-input`}
+                class="input min-h-11 min-w-11 flex-1 tabular-nums"
+                type="number"
+                min="1"
+                max={Math.max(1, location?.pageCount ?? 1)}
+                step="1"
+                inputmode="numeric"
+                bind:value={pageJumpDraft}
+                disabled={!location}
+              />
+              <button
+                class="btn btn-multiline preset-tonal-surface active-mode min-h-11 min-w-11 shrink-0"
+                type="submit"
+                disabled={!location}
+              >
+                {t('reader.jump.goToPage')}
+              </button>
+            </div>
+          </form>
+          <form
+            class="grid gap-1.5"
+            onsubmit={(event) => {
+              event.preventDefault();
+              void submitPercentageJump();
+            }}
+          >
+            <label class="label-text text-sm" for={`${idPrefix}-percent-input`}>
+              {t('reader.jump.bookPercentLabel')}
+            </label>
+            <div class="responsive-input-row">
+              <input
+                id={`${idPrefix}-percent-input`}
+                class="input min-h-11 min-w-11 flex-1 tabular-nums"
+                type="number"
+                min="0"
+                max="100"
+                step="1"
+                inputmode="numeric"
+                bind:value={percentJumpDraft}
+                disabled={!location}
+              />
+              <button
+                class="btn btn-multiline preset-tonal-surface preset-outlined-surface-300-700 min-h-11 min-w-11 shrink-0"
+                type="submit"
+                disabled={!location}
+              >
+                {t('reader.jump.goToPercent')}
+              </button>
+            </div>
+          </form>
+          {#if jumpError}
+            <p
+              class="break-words rounded-md preset-tonal-surface preset-outlined-surface-300-700 px-3 py-2 text-sm font-medium"
+              role="alert"
+            >
+              {jumpError}
+            </p>
+          {/if}
+        </div>
+      {/snippet}
+
       {#snippet readerPanelHeader(
         titleId: string,
         heading: string,
@@ -4725,6 +5263,8 @@
               <option value="book">{t('reader.appearance.fontBook')}</option>
               <option value="sans">{t('reader.appearance.fontSans')}</option>
               <option value="accessible">{t('reader.appearance.fontAccessible')}</option>
+              <option value="dyslexic">{t('reader.appearance.fontDyslexic')}</option>
+              <option value="publisher">{t('reader.appearance.fontPublisher')}</option>
             </select>
           </label>
           <label class="label mt-5">
@@ -5049,7 +5589,29 @@
             <p class="py-3 text-sm">
               {t('reader.toc.empty')}
             </p>
+            {@render jumpPromptControls('reader-empty-toc')}
           {/if}
+        </DialogShell>
+      {/if}
+
+      {#if jumpVisible}
+        <DialogShell
+          id="reader-jump"
+          variant="reader-sheet"
+          bind:dialogElement={jumpPanel}
+          labelledBy="reader-jump-title"
+          onClose={closeJump}
+          onOutroEnd={syncInteractiveReaderFocus}
+        >
+          {#snippet header()}
+            {@render readerPanelHeader(
+              'reader-jump-title',
+              t('reader.jump.title'),
+              t('reader.jump.closeAriaLabel'),
+              closeJump,
+            )}
+          {/snippet}
+          {@render jumpPromptControls('reader-jump')}
         </DialogShell>
       {/if}
 
@@ -5755,7 +6317,20 @@
     </div>
   {/if}
 
-  <div class="reader-bottom-overlays" inert={hasOpenReaderPanel()}>
+  <div
+    class="reader-bottom-overlays"
+    class:reader-bottom-overlays-with-controls={controlsVisible}
+    inert={hasOpenReaderPanel()}
+  >
+    {#if localProgressErrorMessage}
+      <p
+        class="reader-banner z-30 mx-auto w-fit rounded-md preset-tonal-warning px-3 py-2 text-sm shadow"
+        data-banner="reader-local-progress-error"
+        role="status"
+      >
+        {localProgressErrorMessage}
+      </p>
+    {/if}
     {#if readerSyncMessage && controlsVisible}
       <p
         class="reader-banner reader-sync-banner z-30 mx-auto w-fit rounded-md preset-filled-surface-50-950 preset-outlined-surface-300-700 px-3 py-2 text-sm shadow"
@@ -5800,12 +6375,16 @@
     {#if linkReturnTarget && !hasOpenReaderPanel()}
       <button
         bind:this={returnToLinkButton}
-        class="reader-link-return z-30 btn min-h-11 preset-filled-surface-50-950 preset-outlined-surface-300-700 shadow"
+        class="reader-link-return z-30 btn min-h-11 min-w-11 preset-filled-surface-50-950 preset-outlined-surface-300-700 shadow"
         type="button"
-        aria-label={t('reader.returnToLinkAriaLabel')}
+        aria-label={linkReturnTarget.origin === 'link'
+          ? t('reader.returnToLinkAriaLabel')
+          : t('reader.returnToPreviousAriaLabel')}
         onclick={() => void returnToLink()}
       >
-        {t('reader.returnToLink')}
+        {linkReturnTarget.origin === 'link'
+          ? t('reader.returnToLink')
+          : t('reader.returnToPreviousPage')}
       </button>
     {/if}
     {#if searchMatchBarVisible}
@@ -5881,13 +6460,21 @@
         </div>
       </div>
     {/if}
-    {#if footerVisible}
+    {#if footerVisible && !controlsVisible}
       <footer class="reader-bar reader-bottom" transition:fly={{ y: 8, duration: 140 }}>
         <span class="truncate rounded-md preset-filled-surface-50-950 px-2.5 py-1 text-xs">
           {activeSectionLabel}
         </span>
         <span class="rounded-md preset-filled-surface-50-950 px-2.5 py-1 text-xs tabular-nums">
-          {currentProgressLabel()}
+          {#if location}
+            {t('reader.pageOfProgress', {
+              page: location.pageIndex + 1,
+              total: location.pageCount,
+              progress: currentProgressLabel(),
+            })}
+          {:else}
+            {currentProgressLabel()}
+          {/if}
         </span>
       </footer>
     {/if}
@@ -5895,8 +6482,10 @@
 
   <button
     class="reader-progress-reveal btn btn-sm preset-tonal-surface"
+    class:opacity-0={controlsVisible}
+    class:pointer-events-none={controlsVisible}
     type="button"
-    inert={hasOpenReaderPanel()}
+    inert={controlsVisible || hasOpenReaderPanel()}
     aria-label={footerVisible
       ? t('reader.hideReadingDetailsAriaLabel', { progress: currentProgressLabel() })
       : t('reader.showReadingDetailsAriaLabel', { progress: currentProgressLabel() })}
@@ -5924,6 +6513,7 @@
   {#if activeIllustration}
     <ReaderImageViewer
       illustration={activeIllustration}
+      inert={Boolean(error || pendingSyncLocation || readerConfirm)}
       onClose={closeImageViewer}
       bind:dialogElement={imageViewerDialog}
     />
@@ -6326,6 +6916,7 @@
     position: absolute;
     left: 0;
     right: 0;
+    z-index: 1;
     display: flex;
     align-items: center;
     gap: 0.75rem;
@@ -6340,6 +6931,35 @@
     padding-top: max(0.375rem, var(--reader-inset-top));
     padding-bottom: 0.375rem;
     border-bottom: 1px solid var(--control-border);
+  }
+
+  .reader-scrubber-panel {
+    display: grid;
+    width: 100%;
+    min-width: 0;
+    gap: 0.25rem;
+  }
+
+  .reader-scrubber-meta {
+    display: flex;
+    min-width: 0;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.5rem;
+  }
+
+  .reader-scrubber-meta button,
+  .reader-link-return {
+    min-width: 2.75rem;
+    min-height: 2.75rem;
+  }
+
+  .reader-scrubber-range {
+    width: 100%;
+    min-width: 2.75rem;
+    min-height: 2.75rem;
+    touch-action: pan-x;
+    cursor: pointer;
   }
 
   .reader-toolbar {
@@ -6449,6 +7069,12 @@
     pointer-events: none;
   }
 
+  .reader-bottom-overlays-with-controls {
+    bottom: calc(
+      var(--reader-progress-height) + max(0.375rem, var(--reader-inset-bottom)) + 6.75rem
+    );
+  }
+
   .reader-bottom-overlays > * {
     pointer-events: auto;
   }
@@ -6463,6 +7089,13 @@
     justify-content: space-between;
     padding-block: 0.25rem;
     border-top: 1px solid var(--control-border);
+  }
+
+  .reader-controls-bottom {
+    position: absolute;
+    width: auto;
+    bottom: calc(var(--reader-progress-height) + max(0.375rem, var(--reader-inset-bottom)));
+    padding-block: 0.5rem;
   }
 
   .reader-link-return {
