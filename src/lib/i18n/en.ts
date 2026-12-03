@@ -242,6 +242,7 @@ export const en = {
   'library.msg.downloadBusy':
     'A book is already downloading or being cleaned up. Try again when it finishes.',
   'library.msg.downloadOffline': 'No network connection. Connect to Kavita to download this book.',
+  'library.msg.downloadCancelled': 'Download cancelled for {title}.',
   'library.msg.downloadingBook': 'Downloading {title}...',
   'library.msg.downloadAuthRejected':
     'Kavita rejected authentication for this download. Check your API key.',
@@ -677,6 +678,7 @@ export const en = {
   'bookLabels.byAuthor': 'by {author}',
   'bookLabels.removedFromServer': 'removed from server',
   'bookLabels.updateAvailable': 'update available',
+  'bookLabels.cancelDownloadFor': 'Cancel download for {title}',
   'bookLabels.downloadProgressFor': 'Download progress for {title}',
   'bookLabels.downloadInProgress': 'Download in progress',
   'bookLabels.percentDownloaded': '{percent}% downloaded',
