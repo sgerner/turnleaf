@@ -4,6 +4,14 @@
 
 - fix: persist cover presence in SQLite and cache 404 cover misses
 
+- fix: bound EPUB transfer attempts and keep offline download retries visible
+
+- feat: map and download EPUB files individually in multi-file Kavita chapters
+
+- feat: show a bookmark toggle for the visible EPUB page
+
+- perf: batch confirmed EPUB cleanup and reconcile the affected Library rows
+
 - feat: cancel EPUB downloads and retry failed downloads from the Library
 
 - feat: enable automatic EPUB spreads and keep a comfortable text width

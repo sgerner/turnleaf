@@ -484,6 +484,153 @@ describe('native metadata transactions against SQLite', () => {
     });
   });
 
+  it('persists per-file EPUB columns, strips server paths, and preserves secondary EPUB progress on refresh', async () => {
+    const { db, adapter } = await setupDatabase();
+    await replaceBooksInTransaction(adapter, 'server', [baseBook], '2026-09-08T00:00:00.000Z');
+
+    const primaryRefreshed: BookRecord = {
+      ...baseBook,
+      id: 'server:1:10:2114',
+      fileId: 2114,
+      fileName: '/var/kavita/books/edition-primary.epub',
+      pages: 5,
+      pagesRead: 2,
+      downloadPath: null,
+      downloadStatus: 'none',
+      fileSize: 1955734,
+      remoteFileSize: 1955734,
+      chapterEpubIndex: 0,
+      multiFileChapter: true,
+      syncProgress: true,
+    };
+    const siblingBook: BookRecord = {
+      ...baseBook,
+      id: 'server:1:10:2115',
+      fileId: 2115,
+      fileName: 'C:\\Books\\Secret\\edition-secondary.epub',
+      title: 'Book (edition-secondary)',
+      pages: 4,
+      pagesRead: 0,
+      lastReadAt: null,
+      downloadPath: null,
+      downloadStatus: 'none',
+      fileSize: 2169759,
+      remoteFileSize: 2169759,
+      chapterEpubIndex: 1,
+      multiFileChapter: true,
+      syncProgress: false,
+    };
+
+    await reconcileBooksInTransaction(adapter, 'server', [primaryRefreshed, siblingBook]);
+
+    expect(readBook(db, baseBook.id)).toBeUndefined();
+    expect(readBook(db, primaryRefreshed.id)).toMatchObject({
+      download_path: baseBook.downloadPath,
+      download_status: 'available',
+      file_size: baseBook.fileSize,
+      remote_file_size: 1955734,
+      file_id: 2114,
+      file_name: 'edition-primary.epub',
+      chapter_epub_index: 0,
+      multi_file_chapter: 1,
+      sync_progress: 1,
+      pages: 5,
+    });
+    expect(readBook(db, siblingBook.id)).toMatchObject({
+      file_size: 2169759,
+      remote_file_size: 2169759,
+      file_id: 2115,
+      file_name: 'edition-secondary.epub',
+      chapter_epub_index: 1,
+      multi_file_chapter: 1,
+      sync_progress: 0,
+      pages: 4,
+      pages_read: 0,
+    });
+
+    db.prepare(
+      'UPDATE books SET download_path=?, download_status=?, file_size=?, pages_read=3, last_read_at=? WHERE id=?',
+    ).run(
+      'books/sibling-2115.epub',
+      'available',
+      2169759,
+      '2026-09-11T00:00:00.000Z',
+      siblingBook.id,
+    );
+    await reconcileBooksInTransaction(adapter, 'server', [
+      { ...siblingBook, chapterEpubIndex: 0 },
+      { ...primaryRefreshed, chapterEpubIndex: 1 },
+    ]);
+
+    expect(readBook(db, primaryRefreshed.id)).toMatchObject({
+      file_id: 2114,
+      download_path: baseBook.downloadPath,
+      file_size: baseBook.fileSize,
+      chapter_epub_index: 1,
+      pages_read: 2,
+    });
+    expect(readBook(db, siblingBook.id)).toMatchObject({
+      file_id: 2115,
+      download_path: 'books/sibling-2115.epub',
+      file_size: 2169759,
+      chapter_epub_index: 0,
+      pages_read: 3,
+      last_read_at: '2026-09-11T00:00:00.000Z',
+    });
+  });
+
+  it('clears local download and reading state when fileId changes on an existing book ID', async () => {
+    const { db, adapter } = await setupDatabase();
+    await replaceBooksInTransaction(
+      adapter,
+      'server',
+      [{ ...baseBook, fileId: 2114 }],
+      '2026-09-08T00:00:00.000Z',
+    );
+    db.prepare(
+      `INSERT INTO reading_state (book_id, cfi, percentage, local_updated_at, pending_sync, sync_revision)
+       VALUES (?, 'epubcfi(/6/2)', 0.5, '2026-09-09T00:00:00.000Z', 1, 1)`,
+    ).run(baseBook.id);
+    db.prepare(
+      `INSERT INTO sync_queue (book_id, payload_json, created_at, updated_at, revision)
+       VALUES (?, '{"pageNum":50}', '2026-09-09T00:00:00.000Z', '2026-09-09T00:00:00.000Z', 1)`,
+    ).run(baseBook.id);
+    db.prepare('INSERT INTO preferences (key, value, updated_at) VALUES (?, ?, ?)').run(
+      `readerBookmarks:${baseBook.id}`,
+      '["bm-old"]',
+      '2026-09-09T00:00:00.000Z',
+    );
+
+    await reconcileBooksInTransaction(adapter, 'server', [
+      {
+        ...baseBook,
+        fileId: 2199,
+        pages: 80,
+        pagesRead: 0,
+        lastReadAt: null,
+        downloadPath: null,
+        downloadStatus: 'none',
+        fileSize: 777777,
+      },
+    ]);
+
+    expect(readBook(db, baseBook.id)).toMatchObject({
+      file_id: 2199,
+      download_path: null,
+      download_status: 'none',
+      file_size: 777777,
+      pages: 80,
+      pages_read: 0,
+      last_read_at: null,
+    });
+    expect(
+      db.prepare('SELECT * FROM reading_state WHERE book_id=?').get(baseBook.id),
+    ).toBeUndefined();
+    expect(db.prepare('SELECT * FROM sync_queue WHERE book_id=?').get(baseBook.id)).toBeUndefined();
+    expect(
+      db.prepare('SELECT * FROM preferences WHERE key=?').get(`readerBookmarks:${baseBook.id}`),
+    ).toBeUndefined();
+  });
   it('persists and updates per-book coverKey in cover_path while preserving local download state', async () => {
     const { db, adapter } = await setupDatabase();
     const initial = {
@@ -1324,6 +1471,36 @@ describe('native metadata transactions against SQLite', () => {
       { key: 'uiTheme' },
     ]);
   });
+
+  it('defines #330 v8 and #328 v9 books migrations sequentially without re-adding remote_file_size', async () => {
+    const { db } = await setupDatabase();
+
+    expect(migrations.at(-1)?.version).toBe(V14_MIGRATION_VERSION);
+    const v8Statements = migrations.find((migration) => migration.version === 8)?.statements ?? '';
+    const v9Statements = migrations.find((migration) => migration.version === 9)?.statements ?? '';
+    expect(v8Statements).toContain('remote_file_size');
+    expect(v9Statements).not.toContain('remote_file_size');
+
+    const columns = (db.prepare("PRAGMA table_info('books')").all() as Array<{ name: string }>).map(
+      (column) => column.name,
+    );
+    for (const column of [...V8_BOOK_COLUMNS, ...V9_BOOK_COLUMNS]) {
+      expect(columns).toContain(column.name);
+    }
+    expect(columns.filter((name) => name === 'remote_file_size')).toHaveLength(1);
+
+    const indexes = db.prepare("PRAGMA index_list('books')").all() as Array<{
+      name: string;
+    }>;
+    expect(indexes.map((index) => index.name)).toContain('books_server_file_idx');
+
+    const plan = db
+      .prepare(
+        'EXPLAIN QUERY PLAN SELECT id, chapter_id, file_id FROM books WHERE server_id=? AND file_id=?',
+      )
+      .all(testServer.id, 2114) as Array<{ detail: string }>;
+    expect(plan.some((row) => row.detail.includes('books_server_file_idx'))).toBe(true);
+  });
 });
 
 describe('idempotent v14 schema upgrades across populated predecessor versions', () => {
@@ -1334,7 +1511,7 @@ describe('idempotent v14 schema upgrades across populated predecessor versions',
     db = null;
   });
 
-  const EXPECTED_V8_BOOK_COLUMNS = [
+  const EXPECTED_V9_BOOK_COLUMNS = [
     'id',
     'server_id',
     'library_id',
@@ -1360,15 +1537,15 @@ describe('idempotent v14 schema upgrades across populated predecessor versions',
     'downloaded_bytes',
     'downloaded_pages',
     'chapter_key',
-  ];
-
-  const EXPECTED_V14_BOOK_COLUMNS = [
-    ...EXPECTED_V8_BOOK_COLUMNS,
     'file_id',
     'file_name',
     'chapter_epub_index',
     'multi_file_chapter',
     'sync_progress',
+  ];
+
+  const EXPECTED_V14_BOOK_COLUMNS = [
+    ...EXPECTED_V9_BOOK_COLUMNS,
     'sort_order',
     'min_number',
     'volume_number',
@@ -1793,6 +1970,7 @@ describe('idempotent v14 schema upgrades across populated predecessor versions',
       const booksColumns = readTableColumnNames(target, 'books');
       expect(booksColumns).toEqual(EXPECTED_V14_BOOK_COLUMNS);
       expect(new Set(booksColumns).size).toBe(EXPECTED_V14_BOOK_COLUMNS.length);
+      expect(booksColumns.filter((col) => col === 'remote_file_size')).toHaveLength(1);
       for (const col of [
         ...V8_BOOK_COLUMNS,
         ...V9_BOOK_COLUMNS,
@@ -1847,6 +2025,15 @@ describe('idempotent v14 schema upgrades across populated predecessor versions',
           download_status: 'available',
           file_size: 512000,
           has_cover_image: startVersion >= 14 ? 0 : null,
+        });
+        expect(
+          target
+            .prepare('SELECT cfi, pending_sync, sync_revision FROM reading_state WHERE book_id=?')
+            .get('primary:42:100'),
+        ).toEqual({
+          cfi: 'epubcfi(/6/4!/4/2)',
+          pending_sync: 1,
+          sync_revision: startVersion >= 6 ? 3 : 0,
         });
         if (startVersion >= 8) {
           expect(upgradedBook).toMatchObject({
@@ -1922,6 +2109,7 @@ describe('idempotent v14 schema upgrades across populated predecessor versions',
               seriesId: 42,
               volumeId: 10,
               chapterId: 100,
+              fileId: startVersion >= 9 ? 777 : null,
               title: 'Dune',
               author: 'Frank Herbert',
               series: 'Dune Chronicles',
@@ -1945,7 +2133,6 @@ describe('idempotent v14 schema upgrades across populated predecessor versions',
           download_path: 'books/dune-1.epub',
           has_cover_image: 0,
         });
-
         const remapped = await reconcileBooksInTransaction(
           adapter,
           'primary',
@@ -1983,13 +2170,96 @@ describe('idempotent v14 schema upgrades across populated predecessor versions',
         expect(target.prepare('SELECT book_id FROM reading_state').all()).toEqual([
           { book_id: 'primary:42:101' },
         ]);
+        if (startVersion >= 3) {
+          expect(
+            db
+              .prepare('SELECT key FROM preferences WHERE key=?')
+              .get('readerBookmarks:primary:42:101'),
+          ).toEqual({ key: 'readerBookmarks:primary:42:101' });
+        }
       }
 
       expect(target.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
     },
   );
 
+  it('rolls back failed v9 migration atomically at v8 and upgrades cleanly on retry', async () => {
+    const target = createDatabaseAtVersion(8);
+    db = target;
+    const baseAdapter = createSqliteTestAdapter(target);
+    let failNextV9Execute = true;
+    const flakyAdapter: Parameters<typeof migrateDatabase>[0] = {
+      ...baseAdapter,
+      async execute(statements, transaction = true) {
+        if (failNextV9Execute && statements.includes('PRAGMA user_version = 9;')) {
+          failNextV9Execute = false;
+          const injectedFailure = statements.replace(
+            'PRAGMA user_version = 9;',
+            'ALTER TABLE missing_v9_table ADD COLUMN impossible INTEGER;\nPRAGMA user_version = 9;',
+          );
+          return baseAdapter.execute(injectedFailure, transaction);
+        }
+        return baseAdapter.execute(statements, transaction);
+      },
+    };
+
+    await expect(migrateDatabase(flakyAdapter)).rejects.toThrow(/no such table: missing_v9_table/i);
+
+    const rolledBackVersion = Number(
+      (target.prepare('PRAGMA user_version').get() as { user_version: number }).user_version,
+    );
+    expect(rolledBackVersion).toBe(8);
+    expect(readTableColumnNames(target, 'books')).not.toContain('file_id');
+    expect(readTableColumnNames(target, 'books')).not.toContain('sync_progress');
+    expect(readIndexNames(target, 'books')).not.toContain('books_server_file_idx');
+    expect(readBook(target, 'primary:42:100')).toMatchObject({
+      download_path: 'books/dune-1.epub',
+      remote_file_size: 512000,
+      downloaded_bytes: 512000,
+      downloaded_pages: 200,
+      chapter_key: 'isbn:9780441172719',
+      pages_read: 120,
+    });
+
+    await migrateDatabase(flakyAdapter);
+
+    const retriedVersion = Number(
+      (target.prepare('PRAGMA user_version').get() as { user_version: number }).user_version,
+    );
+    expect(retriedVersion).toBe(V14_MIGRATION_VERSION);
+    expect(readTableColumnNames(target, 'books')).toEqual(EXPECTED_V14_BOOK_COLUMNS);
+    expect(readIndexNames(target, 'books')).toEqual(
+      expect.arrayContaining(['books_server_title_idx', 'books_server_file_idx']),
+    );
+    expect(readBook(target, 'primary:42:100')).toMatchObject({
+      download_path: 'books/dune-1.epub',
+      remote_file_size: 512000,
+      downloaded_bytes: 512000,
+      downloaded_pages: 200,
+      chapter_key: 'isbn:9780441172719',
+      pages_read: 120,
+      sync_progress: 1,
+      has_cover_image: null,
+    });
+  });
+
   it.each([
+    {
+      name: 'v1 with subset of v2..v9 columns already present',
+      startVersion: 1,
+      setup: (target: DatabaseSync) => {
+        target.exec(`
+          ALTER TABLE books ADD COLUMN pages INTEGER NOT NULL DEFAULT 0;
+          ALTER TABLE books ADD COLUMN remote_available INTEGER NOT NULL DEFAULT 1;
+          ALTER TABLE sync_queue ADD COLUMN revision INTEGER NOT NULL DEFAULT 0;
+          ALTER TABLE reading_state ADD COLUMN sync_revision INTEGER NOT NULL DEFAULT 0;
+          ALTER TABLE books ADD COLUMN remote_file_size INTEGER;
+          ALTER TABLE books ADD COLUMN file_id INTEGER;
+          ALTER TABLE books ADD COLUMN sync_progress INTEGER NOT NULL DEFAULT 1;
+        `);
+        target.prepare("UPDATE books SET remote_file_size=512000 WHERE id='primary:42:100'").run();
+      },
+    },
     {
       name: 'v7 with pre-existing remote_file_size',
       startVersion: 7,
