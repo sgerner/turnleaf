@@ -59,7 +59,12 @@ const ACTUAL_TYPES = new Set([
   'undefined',
 ]);
 
-const LOCAL_ENDPOINTS = new Set(['local/credentials', 'local/database', 'local/setup']);
+const LOCAL_ENDPOINTS = new Set([
+  'github/releases/latest',
+  'local/credentials',
+  'local/database',
+  'local/setup',
+]);
 
 function sanitizeEndpoint(value: string): string {
   if (LOCAL_ENDPOINTS.has(value)) return value;
@@ -137,6 +142,7 @@ const ALLOWED = new Set([
   'download-storage-cleanup',
   'download-transfer',
   'download-validation',
+  'http-error',
   'insecure-http-blocked',
   'invalid-field',
   'invalid-json',
@@ -149,10 +155,12 @@ const ALLOWED = new Set([
   'network-error',
   'no-book-libraries',
   'notes-restore-failed',
+  'rate-limited',
   'server',
   'server-save-failed',
   'setup-failed',
   'stale-credential-persist-failed',
+  'timeout',
 ]);
 
 function sanitizeDetail(value: string | undefined): string | undefined {

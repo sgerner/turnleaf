@@ -21,6 +21,8 @@ export const en = {
   'app.updateFoundManual': 'A newer GitHub release is available.',
   'app.downloadApk': 'Download APK',
   'app.releaseNotes': 'Release notes',
+  'app.releasePublishedOn': 'Published {date}',
+  'app.releaseApkSize': 'APK {size} MB',
   'app.enterAuthKey': 'Enter auth key',
   'app.resetLocalData': 'Reset local data',
   'app.resetting': 'Resetting...',
@@ -466,6 +468,17 @@ export const en = {
   'settings.checkingForUpdates': 'Checking for updates…',
   'settings.noUpdatesFound': 'No newer release was found for Turnleaf {version}.',
   'settings.updatesOffline': 'Connect to the internet to check for updates.',
+  'settings.openGithubReleases': 'Open GitHub Releases',
+  'settings.updatesErrorRateLimited':
+    'GitHub rate limit reached. Try again later or open GitHub Releases.',
+  'settings.updatesErrorTimeout':
+    'Checking GitHub Releases timed out. Check your connection or open GitHub Releases.',
+  'settings.updatesErrorHttpStatus':
+    'GitHub Releases returned HTTP {status}. Try again later or open GitHub Releases.',
+  'settings.updatesErrorHttp':
+    'GitHub Releases returned an unexpected response. Try again later or open GitHub Releases.',
+  'settings.updatesErrorNetwork':
+    'Could not reach GitHub Releases. Check your internet connection or open GitHub Releases.',
   'settings.deleteServerConfirmTitle': 'Delete this server?',
   'settings.deleteServerConfirmBody':
     'This removes the server connection, downloaded books, cached covers, and local progress from this device. Export your bookmarks and reading notes first if you want a backup copy.',
