@@ -28,8 +28,7 @@ export const V9_BOOK_COLUMNS = [
 
 export const BOOKS_SERVER_FILE_INDEX_NAME = 'books_server_file_idx';
 
-export const BOOKS_SERVER_FILE_INDEX_SQL =
-  'CREATE INDEX IF NOT EXISTS books_server_file_idx ON books(server_id, file_id);';
+export const BOOKS_SERVER_FILE_INDEX_SQL = `CREATE INDEX IF NOT EXISTS ${BOOKS_SERVER_FILE_INDEX_NAME} ON books(server_id, file_id);`;
 
 export const V10_BOOK_COLUMNS = [
   { name: 'sort_order', definition: 'REAL' },
@@ -60,8 +59,7 @@ export const V15_READING_STATE_COLUMNS = [{ name: 'local_synced_at', definition:
 
 export const BOOKS_SERIES_SERVER_INDEX_NAME = 'books_series_server_idx';
 
-export const BOOKS_SERIES_SERVER_INDEX_SQL =
-  'CREATE INDEX IF NOT EXISTS books_series_server_idx ON books(series_id, server_id, remote_available);';
+export const BOOKS_SERIES_SERVER_INDEX_SQL = `CREATE INDEX IF NOT EXISTS ${BOOKS_SERIES_SERVER_INDEX_NAME} ON books(series_id, server_id, remote_available);`;
 
 export const migrations = [
   {

@@ -3942,4 +3942,146 @@ describe('Library concurrent progress uploads and catalog refreshes', () => {
       vi.useRealTimers();
     }
   });
+
+  it('rekeys multi-file EPUB chapters cleanly during progressive batch persistence without duplicate cards and skips unchanged series on repeat refresh', async () => {
+    const batch2Gate = deferred<void>();
+    const detailSeriesCalls: number[] = [];
+
+    const seriesCatalog = Array.from({ length: 9 }, (_, idx) => {
+      const seriesId = idx + 1;
+      return {
+        id: seriesId,
+        libraryId: 1,
+        name: seriesId === 1 ? seededBook.title : `Series ${seriesId}`,
+        format: 3,
+        pages: seriesId === 1 ? 9 : 100,
+        pagesRead: seriesId === 1 ? 3 : 0,
+        created: '2026-09-01T00:00:00.000Z',
+        latestReadDate: '2026-09-02T00:00:00.000Z',
+        lastChapterAddedUtc: '2026-09-01T00:00:00.000Z',
+      };
+    });
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = new URL(String(input));
+      if (url.pathname === '/api/Series/v2') {
+        const pageNumber = Number(url.searchParams.get('pageNumber') ?? '1');
+        return jsonResponse(pageNumber === 1 ? seriesCatalog : []);
+      }
+      if (url.pathname === '/api/Series/series-detail') {
+        const seriesId = Number(url.searchParams.get('seriesId'));
+        detailSeriesCalls.push(seriesId);
+        if (seriesId === 9) {
+          await batch2Gate.promise;
+        }
+        if (seriesId === 1) {
+          return jsonResponse({
+            volumes: [
+              {
+                id: 1,
+                chapters: [
+                  {
+                    id: 10,
+                    volumeId: 1,
+                    title: seededBook.title,
+                    titleName: seededBook.title,
+                    pages: 9,
+                    pagesRead: 3,
+                    format: 3,
+                    hasMultipleFiles: true,
+                    files: [
+                      {
+                        id: 2114,
+                        fileName: '/library/part-1.epub',
+                        pages: 5,
+                        bytes: 2048,
+                        format: 3,
+                        extension: '.epub',
+                      },
+                      {
+                        id: 2115,
+                        fileName: '/library/part-2.epub',
+                        pages: 4,
+                        bytes: 4096,
+                        format: 3,
+                        extension: '.epub',
+                      },
+                    ],
+                  },
+                ],
+              },
+            ],
+          });
+        }
+        return jsonResponse({
+          volumes: [
+            {
+              id: seriesId,
+              chapters: [
+                {
+                  id: seriesId * 10,
+                  volumeId: seriesId,
+                  title: `Series ${seriesId}`,
+                  titleName: `Series ${seriesId}`,
+                  pages: 100,
+                  pagesRead: 0,
+                  format: 3,
+                  files: [{ id: seriesId * 100, format: 3, extension: '.epub', bytes: 2048 }],
+                },
+              ],
+            },
+          ],
+        });
+      }
+      if (url.pathname.endsWith('/api/Image/series-cover')) {
+        return new Response(new Blob(['cover']), { status: 200 });
+      }
+      return jsonResponse({});
+    });
+
+    const { target } = await mountLibrary();
+
+    // Batch 1 (series 1..8) persists progressively while batch 2 (series 9) is held open:
+    // legacy server-1:1:10 is rekeyed to server-1:1:10:2114 + sibling server-1:1:10:2115 with no stale duplicate card.
+    await waitForCondition(async () => {
+      const current = await getBooks(server.id);
+      return (
+        current.some((item) => item.id === 'server-1:1:10:2114') &&
+        current.some((item) => item.id === 'server-1:1:10:2115')
+      );
+    });
+    await waitForCondition(() => Boolean(target.textContent?.includes('9 of 9 books')));
+    expect(target.querySelector('[data-book-open="server-1:1:10"]')).toBeNull();
+
+    const midSweepIds = (await getBooks(server.id)).map((item) => item.id);
+    expect(midSweepIds).toHaveLength(9);
+    expect(midSweepIds).not.toContain('server-1:1:10');
+    expect(midSweepIds).toEqual(
+      expect.arrayContaining(['server-1:1:10:2114', 'server-1:1:10:2115']),
+    );
+
+    batch2Gate.resolve();
+    await waitForCondition(() => Boolean(target.textContent?.includes('10 of 10 books')));
+
+    const secondaryBook = (await getBooks(server.id)).find(
+      (item) => item.id === 'server-1:1:10:2115',
+    )!;
+    expect(secondaryBook.syncProgress).toBe(false);
+    await saveLocalProgress(secondaryBook, 'epubcfi(/6/4!/4/2)', '//body/p[2]', 0.5, 1);
+    await expect(getPendingSync(server.id)).resolves.toEqual([]);
+
+    // Trigger manual refresh with identical series summaries: zero getSeriesDetail calls, secondary progress preserved.
+    detailSeriesCalls.length = 0;
+    target.querySelector<HTMLButtonElement>('[aria-label="Refresh library"]')!.click();
+    flushSync();
+    await waitForCondition(
+      () => !target.querySelector<HTMLButtonElement>('[aria-label="Refresh library"]')?.disabled,
+    );
+    await new Promise((resolve) => setTimeout(resolve, 25));
+
+    expect(detailSeriesCalls).toEqual([]);
+    const afterDeltaBooks = await getBooks(server.id);
+    expect(afterDeltaBooks.map((item) => item.id)).toHaveLength(10);
+    expect(afterDeltaBooks.find((item) => item.id === 'server-1:1:10:2115')?.pagesRead).toBe(2);
+  });
 });

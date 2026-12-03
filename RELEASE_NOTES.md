@@ -3,6 +3,9 @@
 ## Unreleased
 
 - feat(sync): add incremental delta sync with progressive batch persistence
+- feat: map and download EPUB files individually in multi-file Kavita chapters
+- feat: show a bookmark toggle for the visible EPUB page
+- perf: batch confirmed EPUB cleanup and reconcile the affected Library rows
 - feat: cancel EPUB downloads and retry failed downloads from the Library
 - feat: enable automatic EPUB spreads and keep a comfortable text width
 - perf: virtualize long Reader notes and bookmarks panels
