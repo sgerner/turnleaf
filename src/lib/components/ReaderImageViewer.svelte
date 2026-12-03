@@ -28,10 +28,12 @@
 
   let {
     illustration,
+    inert = false,
     onClose,
     dialogElement = $bindable<HTMLElement | null>(null),
   }: {
     illustration: ReaderIllustration;
+    inert?: boolean;
     onClose: () => void;
     dialogElement?: HTMLElement | null;
   } = $props();
@@ -372,6 +374,7 @@
 <div
   bind:this={dialogElement}
   id="reader-image-viewer"
+  {inert}
   class="reader-image-viewer"
   role="dialog"
   aria-modal="true"
