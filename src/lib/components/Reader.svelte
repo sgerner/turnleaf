@@ -182,6 +182,7 @@
     initialPercentage = null,
     onBack,
     onRelocated,
+    localProgressErrorMessage = '',
     onSyncLatest,
     onRetryDownload,
     onMountChange,
@@ -196,6 +197,7 @@
     initialPercentage?: number | null;
     onBack: () => void;
     onRelocated: (location: ReaderLocation) => void;
+    localProgressErrorMessage?: string;
     onSyncLatest?: ((manual: boolean) => Promise<SyncedLocation | null>) | undefined;
     onRetryDownload?: (() => Promise<void>) | undefined;
     onMountChange?: ((mounted: boolean) => void) | undefined;
@@ -740,14 +742,21 @@
     if (!nativeFeatures || destroyed || resumeHandle) return;
 
     try {
+      let backgrounded = false;
       const handle = await App.addListener('appStateChange', ({ isActive }) => {
         if (destroyed) return;
-        if (isActive) void syncLatestLocation(false);
-        else {
+        if (!isActive) {
+          backgrounded = true;
           session?.flushPendingNavigation?.();
           flushPendingAppearance();
           flushPendingPreferences();
+          return;
         }
+        if (!backgrounded) return;
+        backgrounded = false;
+        queueMicrotask(() => {
+          if (!destroyed) void syncLatestLocation(false);
+        });
       });
       if (destroyed) {
         await handle.remove();
@@ -4150,7 +4159,7 @@
 
   async function syncLatestLocation(showFeedback = true): Promise<void> {
     if (!session || !onSyncLatest || syncingLatest) return;
-    if (!showFeedback && (initialCfi || localNavigationDuringSession)) return;
+    if (!showFeedback && localNavigationDuringSession) return;
     const reader = session;
     const opener = showFeedback ? activeElement() : null;
     if (showFeedback) pauseChromeHide();
@@ -4172,6 +4181,7 @@
         if (
           restored !== 'restored' ||
           localNavigationDuringSession ||
+          reader.hasPendingUserNavigation?.() === true ||
           !isCurrentNavigationAttempt(reader, attempt)
         )
           return;
@@ -6519,6 +6529,15 @@
     class:reader-bottom-overlays-with-controls={controlsVisible}
     inert={hasOpenReaderPanel()}
   >
+    {#if localProgressErrorMessage}
+      <p
+        class="reader-banner z-30 mx-auto w-fit rounded-md preset-tonal-warning px-3 py-2 text-sm shadow"
+        data-banner="reader-local-progress-error"
+        role="status"
+      >
+        {localProgressErrorMessage}
+      </p>
+    {/if}
     {#if readerSyncMessage && controlsVisible}
       <p
         class="reader-banner reader-sync-banner z-30 mx-auto w-fit rounded-md preset-filled-surface-50-950 preset-outlined-surface-300-700 px-3 py-2 text-sm shadow"
