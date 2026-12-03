@@ -27,6 +27,14 @@ export const V10_BOOK_COLUMNS = [
 
 export const STUDY_STORAGE_MIGRATION_VERSION = 11;
 
+export const V12_MIGRATION_VERSION = 12;
+export const V13_MIGRATION_VERSION = 13;
+
+export const V12_BOOK_COLUMNS = [{ name: 'writers_json', definition: 'TEXT' }] as const;
+
+export const SHELVES_SERVER_KIND_INDEX_SQL =
+  'CREATE INDEX IF NOT EXISTS shelves_server_kind_idx ON shelves(server_id, kind, sort_order);';
+
 export const BOOKS_SERVER_FILE_INDEX_NAME = 'books_server_file_idx';
 
 export const BOOKS_SERVER_FILE_INDEX_SQL = `CREATE INDEX IF NOT EXISTS ${BOOKS_SERVER_FILE_INDEX_NAME} ON books(server_id, file_id);`;
@@ -243,6 +251,51 @@ export const migrations = [
 
       CREATE INDEX IF NOT EXISTS reading_history_book_saved_idx
         ON reading_history(book_id, saved_at DESC);
+    `,
+  },
+  {
+    version: V12_MIGRATION_VERSION,
+    statements: `
+      ALTER TABLE books ADD COLUMN writers_json TEXT;
+
+      CREATE TABLE IF NOT EXISTS server_libraries (
+        server_id TEXT NOT NULL,
+        library_id INTEGER NOT NULL,
+        name TEXT NOT NULL,
+        library_type INTEGER NOT NULL DEFAULT 2,
+        PRIMARY KEY(server_id, library_id),
+        FOREIGN KEY(server_id) REFERENCES server_config(id) ON DELETE CASCADE
+      );
+
+      CREATE TABLE IF NOT EXISTS shelves (
+        id TEXT PRIMARY KEY NOT NULL,
+        server_id TEXT NOT NULL,
+        kind TEXT NOT NULL,
+        remote_id INTEGER NOT NULL,
+        title TEXT NOT NULL,
+        promoted INTEGER NOT NULL DEFAULT 0,
+        sort_order INTEGER NOT NULL DEFAULT 0,
+        updated_at TEXT NOT NULL,
+        FOREIGN KEY(server_id) REFERENCES server_config(id) ON DELETE CASCADE
+      );
+
+      CREATE TABLE IF NOT EXISTS shelf_items (
+        shelf_id TEXT NOT NULL,
+        item_order INTEGER NOT NULL,
+        series_id INTEGER NOT NULL,
+        chapter_id INTEGER NOT NULL DEFAULT 0,
+        PRIMARY KEY(shelf_id, item_order, series_id, chapter_id),
+        FOREIGN KEY(shelf_id) REFERENCES shelves(id) ON DELETE CASCADE
+      );
+
+      ${SHELVES_SERVER_KIND_INDEX_SQL}
+    `,
+  },
+  {
+    version: V13_MIGRATION_VERSION,
+    statements: `
+      ALTER TABLE sync_queue ADD COLUMN last_error_key TEXT;
+      ALTER TABLE sync_queue ADD COLUMN last_error_params TEXT;
     `,
   },
 ] as const;

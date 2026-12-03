@@ -565,6 +565,38 @@ describe('Library filter preference persistence', () => {
     );
   });
 
+  it('facets author and series options by search, saved downloads, and completion', async () => {
+    await mountLibrary();
+    const { downloadedButton, hideCompletedButton } = getFilterButtons();
+    const filterToggle = target.querySelector<HTMLButtonElement>(
+      'button[aria-controls="library-filter-panel"]',
+    )!;
+    flushSync(() => filterToggle.click());
+
+    const optionCount = (id: string): number =>
+      Number(
+        target
+          .querySelector(id)
+          ?.closest('[data-total-options]')
+          ?.getAttribute('data-total-options'),
+      );
+
+    expect(optionCount('#library-author-filter')).toBe(2);
+    expect(optionCount('#library-series-filter')).toBe(2);
+    flushSync(() => downloadedButton.click());
+    expect(optionCount('#library-author-filter')).toBe(1);
+    expect(optionCount('#library-series-filter')).toBe(1);
+    flushSync(() => hideCompletedButton.click());
+    expect(optionCount('#library-author-filter')).toBe(2);
+    expect(optionCount('#library-series-filter')).toBe(2);
+
+    const search = target.querySelector<HTMLInputElement>('#library-search')!;
+    search.value = 'Gamma';
+    flushSync(() => search.dispatchEvent(new Event('input', { bubbles: true })));
+    expect(optionCount('#library-author-filter')).toBe(1);
+    expect(optionCount('#library-series-filter')).toBe(1);
+  });
+
   it('pivots by series and author from Book actions (including eponymous starters), persists preferences, and keeps chips visible across startup restore and Back collapse', async () => {
     const eponymousStarter: BookRecord = {
       id: 'server:4:4',
