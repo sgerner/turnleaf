@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- feat: retain Kavita volume order and show book synopses and continuation
+
+- feat: adjust EPUB letter spacing and word spacing
+
+- perf: preload the Reader while preparing a book to open
+
 - perf: cache EPUB pagination geometry and preserve rapid page turns
 
 - fix: retain durable queued progress receipts and retry stalled syncs

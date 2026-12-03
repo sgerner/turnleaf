@@ -226,7 +226,7 @@ function makeBooks(count: number): BookRecord[] {
       chapterId: index + 1,
       title: `Catalog Book ${padded}`,
       author: index % 2 === 0 ? 'Ursula Le Guin' : 'Octavia Butler',
-      series: `Series ${(index % 5) + 1}`,
+      series: `Series ${String(Math.floor(index / 5) + 1).padStart(3, '0')}`,
       descriptionHtml: null,
       format: 'EPUB',
       pages: 200,

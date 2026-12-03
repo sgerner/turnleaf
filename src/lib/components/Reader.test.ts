@@ -1383,13 +1383,21 @@ describe('Reader mount lifecycle and TOC accessibility', () => {
       const paragraphSpacingInput = target.querySelector<HTMLInputElement>(
         '#reader-appearance input[aria-label="Paragraph spacing"]',
       );
+      const letterSpacingInput = target.querySelector<HTMLInputElement>(
+        '#reader-appearance input[aria-label="Letter spacing"]',
+      );
+      const wordSpacingInput = target.querySelector<HTMLInputElement>(
+        '#reader-appearance input[aria-label="Word spacing"]',
+      );
       expect(fontSizeInput).not.toBeNull();
       expect(lineHeightInput).not.toBeNull();
       expect(marginInput).not.toBeNull();
       expect(bottomMarginInput).not.toBeNull();
       expect(paragraphSpacingInput).not.toBeNull();
+      expect(letterSpacingInput).not.toBeNull();
+      expect(wordSpacingInput).not.toBeNull();
 
-      // 1. 30-step slider burst across all 5 range sliders coalesces into a single rAF applyAppearance call
+      // 1. 30-step slider burst across all 7 range sliders coalesces into a single rAF applyAppearance call
       for (let step = 1; step <= 30; step += 1) {
         fontSizeInput!.value = String(16 + (step % 9));
         fontSizeInput!.dispatchEvent(new Event('input', { bubbles: true }));
@@ -1402,6 +1410,10 @@ describe('Reader mount lifecycle and TOC accessibility', () => {
           bottomMarginInput!.dispatchEvent(new Event('input', { bubbles: true }));
           paragraphSpacingInput!.value = ((step % 11) * 0.1).toFixed(1);
           paragraphSpacingInput!.dispatchEvent(new Event('input', { bubbles: true }));
+          letterSpacingInput!.value = ((step % 20) * 0.01).toFixed(2);
+          letterSpacingInput!.dispatchEvent(new Event('input', { bubbles: true }));
+          wordSpacingInput!.value = ((step % 26) * 0.01).toFixed(2);
+          wordSpacingInput!.dispatchEvent(new Event('input', { bubbles: true }));
         }
       }
       flushSync();
@@ -1412,6 +1424,8 @@ describe('Reader mount lifecycle and TOC accessibility', () => {
       expect(marginInput!.getAttribute('aria-valuetext')).toBe('46 pixels');
       expect(bottomMarginInput!.getAttribute('aria-valuetext')).toBe('24 pixels');
       expect(paragraphSpacingInput!.getAttribute('aria-valuetext')).toBe('0.8 em');
+      expect(letterSpacingInput!.getAttribute('aria-valuetext')).toBe('0.10 em');
+      expect(wordSpacingInput!.getAttribute('aria-valuetext')).toBe('0.04 em');
       expect(applyAppearanceMock).not.toHaveBeenCalled();
       expect(rafCallbacks).toHaveLength(1);
 
@@ -1424,6 +1438,8 @@ describe('Reader mount lifecycle and TOC accessibility', () => {
         margin: 46,
         bottomMargin: 24,
         paragraphSpacing: 0.8,
+        letterSpacing: 0.1,
+        wordSpacing: 0.04,
       });
 
       // 2. Subsequent slider input followed immediately by toggling "Respect publisher formatting"
@@ -1431,6 +1447,10 @@ describe('Reader mount lifecycle and TOC accessibility', () => {
       applyAppearanceMock.mockClear();
       fontSizeInput!.value = '24';
       fontSizeInput!.dispatchEvent(new Event('input', { bubbles: true }));
+      letterSpacingInput!.value = '0.18';
+      letterSpacingInput!.dispatchEvent(new Event('input', { bubbles: true }));
+      wordSpacingInput!.value = '0.22';
+      wordSpacingInput!.dispatchEvent(new Event('input', { bubbles: true }));
       paragraphSpacingInput!.value = '1';
       paragraphSpacingInput!.dispatchEvent(new Event('input', { bubbles: true }));
       flushSync();
@@ -1457,6 +1477,8 @@ describe('Reader mount lifecycle and TOC accessibility', () => {
         margin: 46,
         bottomMargin: 24,
         paragraphSpacing: 1,
+        letterSpacing: 0.18,
+        wordSpacing: 0.22,
         publisherStyles: false,
       });
     } finally {
