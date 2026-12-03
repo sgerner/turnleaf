@@ -189,6 +189,58 @@ describe('reader open progress selection', () => {
     ).toBe('conflict');
   });
 
+  it('detects forward and backward page moves when Kavita keeps the same XPath', () => {
+    const chapterXPath = '//body/DocFragment[2]/body/section[1]';
+    const pendingLocal = {
+      ...local,
+      percentage: 0.35,
+      pendingSync: true,
+      xpath: chapterXPath,
+      serverPageNum: 25,
+      serverXpath: chapterXPath,
+    };
+    expect(
+      chooseOpenProgress(pendingLocal, { pageNum: 42, bookScrollId: chapterXPath }, 100, false),
+    ).toBe('conflict');
+    expect(
+      chooseOpenProgress(pendingLocal, { pageNum: 12, bookScrollId: chapterXPath }, 100, true),
+    ).toBe('conflict');
+
+    const syncedLocal = {
+      ...local,
+      percentage: 0.4,
+      xpath: chapterXPath,
+      serverPageNum: 40,
+      serverXpath: chapterXPath,
+    };
+    expect(
+      chooseOpenProgress(syncedLocal, { pageNum: 40, bookScrollId: chapterXPath }, 100, false),
+    ).toBe('local');
+    expect(
+      chooseOpenProgress(syncedLocal, { pageNum: 55, bookScrollId: chapterXPath }, 100, false),
+    ).toBe('remote');
+    expect(
+      chooseOpenProgress(syncedLocal, { pageNum: 15, bookScrollId: chapterXPath }, 100, true),
+    ).toBe('remote');
+  });
+
+  it('compares equal-XPath legacy progress by page when its baseline is unknown', () => {
+    const chapterXPath = '//body/DocFragment[2]/body/section[1]';
+    const legacyLocal = {
+      ...local,
+      percentage: 0.2,
+      xpath: chapterXPath,
+      serverPageNum: null,
+      serverXpath: null,
+    };
+    expect(
+      chooseOpenProgress(legacyLocal, { pageNum: 20, bookScrollId: chapterXPath }, 100, true),
+    ).toBe('local');
+    expect(
+      chooseOpenProgress(legacyLocal, { pageNum: 40, bookScrollId: chapterXPath }, 100, true),
+    ).toBe('remote');
+  });
+
   it('compares normalized progress ratios instead of incompatible XPaths when downloadedPages differs from bookPages', () => {
     const outdatedLocalAt80 = {
       cfi: 'epubcfi(/6/16!/4/2/1:0)',

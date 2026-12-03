@@ -141,44 +141,56 @@ export function chooseOpenProgress(
   const hasRemoteLocation = Boolean(remote?.bookScrollId || (remote && remote.pageNum > 0));
   if (!local && hasRemoteLocation) return 'remote';
   if (!local) return 'none';
-  if (!hasRemoteLocation) return 'local';
+  if (!remote) return 'local';
 
   const incompatibleSpine = Boolean(
     downloadedPages && downloadedPages > 0 && bookPages > 0 && downloadedPages !== bookPages,
   );
 
+  const hasBaseline =
+    typeof local.serverPageNum === 'number' && Number.isFinite(local.serverPageNum);
+  const remoteUnchanged = hasBaseline
+    ? remoteMatchesServerBaseline(local, remote)
+    : !hasRemoteLocation;
+
   if (local.pendingSync) {
-    const localXpath = normalizeLocatorXPath(local.xpath);
-    const remoteXpath = normalizeLocatorXPath(remote?.bookScrollId);
-    if (!incompatibleSpine && localXpath && remoteXpath === localXpath) return 'local';
+    if (remoteUnchanged) return 'local';
     if (
-      !localXpath &&
+      !normalizeLocatorXPath(local.xpath) &&
       local.percentage >= 1 &&
-      !remoteXpath &&
-      remote !== null &&
+      !normalizeLocatorXPath(remote.bookScrollId) &&
       bookPages > 0 &&
       remote.pageNum >= bookPages
     ) {
       return 'local';
     }
-    if (remote !== null && remoteMatchesServerBaseline(local, remote)) {
-      return 'local';
-    }
     return 'conflict';
   }
+
+  if (hasBaseline && !incompatibleSpine) {
+    return remoteUnchanged ? 'local' : 'remote';
+  }
+
+  if (!hasRemoteLocation || !preferFurthest) return 'local';
 
   if (preferFurthest && remote && bookPages > 0 && remote.pageNum >= bookPages) {
     return local.percentage < 1 ? 'remote' : 'local';
   }
 
-  // Kavita's XPath does not retain EPUB.js's exact CFI. When both snapshots
-  // point at the same element, keep the finer local locator even with
-  // automatic furthest selection turned off.
-  if (!incompatibleSpine && local.xpath && remote?.bookScrollId === local.xpath) return 'local';
-
   if (preferFurthest && remote) {
     if (local.percentage >= 1) return 'local';
     if (!incompatibleSpine && local.xpath && remote.bookScrollId) {
+      if (normalizeLocatorXPath(local.xpath) === normalizeLocatorXPath(remote.bookScrollId)) {
+        const localPageNum = toKavitaPageNumber(
+          local.percentage,
+          bookPages,
+          undefined,
+          downloadedPages,
+        );
+        if (localPageNum === remote.pageNum) return 'local';
+        const remotePercentage = bookPages > 0 ? remote.pageNum / bookPages : 0;
+        return chooseFurthestProgress(local.percentage, remotePercentage);
+      }
       const location = compareKavitaLocations(local.xpath, remote.bookScrollId);
       return location === 'remote' ? 'remote' : 'local';
     }

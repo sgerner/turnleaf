@@ -186,6 +186,7 @@
     onRetryDownload,
     onMountChange,
     registerBackHandler,
+    registerBeforeFlush,
   }: {
     bookUrl: string;
     bookId: string;
@@ -201,6 +202,7 @@
     onRetryDownload?: (() => Promise<void>) | undefined;
     onMountChange?: ((mounted: boolean) => void) | undefined;
     registerBackHandler?: (handler: () => boolean) => () => void;
+    registerBeforeFlush?: ((flush: () => void) => () => void) | undefined;
   } = $props();
 
   let readerShell: HTMLElement;
@@ -381,6 +383,14 @@
   let activeSearchLocationCfi: string | null = null;
   let searchStatusAnnouncement = $state('');
   let searchReturnTarget = $state<ReaderLinkReturnTarget | null>(null);
+  let searchReturnHadLocalNavigation = false;
+  let navigationCommittedDuringSearch = false;
+  let pendingSearchLocation: ReaderLocation | null = null;
+  let pendingSearchOrigin: {
+    target: ReaderLinkReturnTarget;
+    hadLocalNavigation: boolean;
+  } | null = null;
+  let suppressSearchPendingDepth = 0;
   let readerSyncMessage = $state('');
   let searchError = $state('');
   let searchController: AbortController | null = null;
@@ -427,6 +437,7 @@
   let saveTimer: number | null = null;
   let resumeHandle: PluginListenerHandle | null = null;
   let removeBackHandler: (() => void) | null = null;
+  let removeBeforeFlush: (() => void) | null = null;
   let syncingLatest = $state(false);
   let interactiveReaderFocus = $state(false);
   let destroyed = false;
@@ -489,6 +500,7 @@
     previousDocumentTitle = document.title;
     document.title = `${title} · Turnleaf`;
     if (registerBackHandler) removeBackHandler = registerBackHandler(handleBackButton);
+    if (registerBeforeFlush) removeBeforeFlush = registerBeforeFlush(flushPendingReaderState);
     window.addEventListener('keydown', handleKeyboardNavigation);
     document.addEventListener('visibilitychange', handleVisibilityChange);
     window.addEventListener('focusin', handleFocusTransition);
@@ -634,15 +646,15 @@
           }
           linkReturnTarget = null;
         }
-        if (
-          origin === 'navigation' ||
-          origin === 'link' ||
-          origin === 'jump' ||
-          origin === 'search'
-        ) {
-          localNavigationDuringSession = true;
-        }
-        if (origin === 'navigation' || origin === 'link' || origin === 'jump') {
+        const isReaderNavigation =
+          origin === 'navigation' || origin === 'link' || origin === 'jump';
+        if (isReaderNavigation) localNavigationDuringSession = true;
+        const shouldResolveChapterLabel =
+          isReaderNavigation ||
+          origin === 'search' ||
+          (origin === 'restore' && pendingSearchLocation !== null);
+        let progressLocation = next;
+        if (shouldResolveChapterLabel) {
           const effectiveToc = toc.length > 0 ? toc : nextSession.tableOfContents();
           const effectiveSpineHrefs =
             spineHrefs.length > 0 ? spineHrefs : (nextSession.spineHrefs?.() ?? []);
@@ -675,7 +687,26 @@
               () => '',
             ).trim() ||
             null;
-          onRelocated({ ...next, chapterLabel: resolvedChapterLabel });
+          progressLocation = { ...next, chapterLabel: resolvedChapterLabel };
+          location = progressLocation;
+        }
+        if (origin === 'search') {
+          if (suppressSearchPendingDepth === 0) {
+            if (!searchReturnTarget && pendingSearchOrigin) {
+              searchReturnTarget = pendingSearchOrigin.target;
+              searchReturnHadLocalNavigation = pendingSearchOrigin.hadLocalNavigation;
+              navigationCommittedDuringSearch = false;
+              pendingSearchOrigin = null;
+            }
+            pendingSearchLocation = progressLocation;
+            localNavigationDuringSession = true;
+          }
+        } else if (isReaderNavigation) {
+          pendingSearchLocation = null;
+          if (searchReturnTarget || pendingSearchOrigin) {
+            navigationCommittedDuringSearch = true;
+          }
+          onRelocated(progressLocation);
           const currentPageLabel = t('reader.bookmarks.currentPage');
           let nextHistory = locationHistory;
           if ((origin === 'link' || origin === 'jump') && previous && previous.cfi !== next.cfi) {
@@ -688,12 +719,14 @@
           }
           locationHistory = recordLocation(
             nextHistory,
-            readerLocation(next),
+            readerLocation(progressLocation),
             undefined,
             currentPageLabel,
           );
           queuePreference(preferenceKeys.history, serializeLocations(locationHistory));
           if (origin === 'link') showControls();
+        } else if (origin === 'restore' && pendingSearchLocation !== null) {
+          pendingSearchLocation = progressLocation;
         }
       },
       handleReaderTap,
@@ -798,9 +831,7 @@
         if (destroyed) return;
         if (!isActive) {
           backgrounded = true;
-          session?.flushPendingNavigation?.();
-          flushPendingAppearance();
-          flushPendingPreferences();
+          flushPendingReaderState();
           return;
         }
         if (!backgrounded) return;
@@ -963,6 +994,7 @@
   onDestroy(() => {
     queuedTurnDirection = null;
     session?.flushPendingNavigation?.();
+    commitPendingSearchLocation();
     flushPendingAppearance();
     session?.destroy();
     session = null;
@@ -976,6 +1008,8 @@
     onMountChange?.(false);
     removeBackHandler?.();
     removeBackHandler = null;
+    removeBeforeFlush?.();
+    removeBeforeFlush = null;
     window.removeEventListener('keydown', handleKeyboardNavigation);
     document.removeEventListener('visibilitychange', handleVisibilityChange);
     window.removeEventListener('focusin', handleFocusTransition);
@@ -1215,9 +1249,7 @@
 
   function requestBack(): void {
     queuedTurnDirection = null;
-    session?.flushPendingNavigation?.();
-    flushPendingAppearance();
-    flushPendingPreferences();
+    flushPendingReaderState();
     onBack();
   }
 
@@ -2720,6 +2752,32 @@
     queuePreference('appearance', serializeAppearance(appearance));
   }
 
+  function commitPendingSearchLocation(): void {
+    if (!pendingSearchLocation) return;
+    const committed = pendingSearchLocation;
+    pendingSearchLocation = null;
+    localNavigationDuringSession = true;
+    if (searchReturnTarget || pendingSearchOrigin) {
+      navigationCommittedDuringSearch = true;
+    }
+    onRelocated(committed);
+    locationHistory = recordLocation(
+      locationHistory,
+      committed,
+      undefined,
+      t('reader.bookmarks.currentPage'),
+    );
+    queuePreference(preferenceKeys.history, serializeLocations(locationHistory));
+  }
+
+  function flushPendingReaderState(): void {
+    if (destroyed) return;
+    session?.flushPendingNavigation?.();
+    commitPendingSearchLocation();
+    flushPendingAppearance();
+    flushPendingPreferences();
+  }
+
   const visibleBookmarks = $derived(
     location ? findBookmarksInRange(bookmarks, readerLocation(location)) : [],
   );
@@ -2751,6 +2809,9 @@
       controlsVisible = true;
       if (!bookmarksVisible) openBookmarks();
       return;
+    }
+    if (!wasBookmarked) {
+      commitPendingSearchLocation();
     }
     bookmarks = next;
     if (editingBookmarkId && !next.some((bookmark) => bookmark.id === editingBookmarkId)) {
@@ -2934,6 +2995,7 @@
       if (openOnLimit && !annotationsVisible) openAnnotations();
       return null;
     }
+    commitPendingSearchLocation();
     annotations = next;
     annotationLimitMessage = '';
     if (hadNote && annotationDrafts.has(saved.id)) {
@@ -3319,10 +3381,21 @@
     return result.excerpt ? [{ text: result.excerpt, match: false }] : [];
   }
 
-  function captureSearchReturnTarget(): ReaderLinkReturnTarget | null {
-    if (searchReturnTarget) return searchReturnTarget;
+  function captureSearchReturnTarget(): {
+    target: ReaderLinkReturnTarget;
+    hadLocalNavigation: boolean;
+  } | null {
+    if (searchReturnTarget) {
+      return {
+        target: searchReturnTarget,
+        hadLocalNavigation: searchReturnHadLocalNavigation,
+      };
+    }
     if (!location) return null;
-    return { cfi: location.cfi, href: location.href };
+    return {
+      target: { cfi: location.cfi, href: location.href },
+      hadLocalNavigation: localNavigationDuringSession,
+    };
   }
 
   function formatActiveSearchSummary(
@@ -3517,13 +3590,21 @@
       }
 
       flushPendingAppearance();
-      const status = await tryDisplayCfi(
-        reader,
-        outcome.match.cfi,
-        outcome.match.href,
-        controller.signal,
-        'search',
-      );
+      pendingSearchOrigin = searchReturnTarget ? null : candidateReturn;
+      let status: ReaderCfiDisplayStatus = 'missing';
+      try {
+        status = await tryDisplayCfi(
+          reader,
+          outcome.match.cfi,
+          outcome.match.href,
+          controller.signal,
+          'search',
+        );
+      } finally {
+        if (pendingSearchOrigin === candidateReturn) {
+          pendingSearchOrigin = null;
+        }
+      }
       if (
         status === 'aborted' ||
         searchController !== controller ||
@@ -3536,7 +3617,9 @@
         return;
       }
       if (!searchReturnTarget && candidateReturn) {
-        searchReturnTarget = candidateReturn;
+        searchReturnTarget = candidateReturn.target;
+        searchReturnHadLocalNavigation = candidateReturn.hadLocalNavigation;
+        navigationCommittedDuringSearch = false;
       }
 
       applySearchHighlight(outcome.match.cfi);
@@ -3706,13 +3789,21 @@
       }
 
       flushPendingAppearance();
-      const status = await tryDisplayCfi(
-        reader,
-        outcome.match.cfi,
-        outcome.match.href,
-        controller.signal,
-        'search',
-      );
+      pendingSearchOrigin = searchReturnTarget ? null : candidateReturn;
+      let status: ReaderCfiDisplayStatus = 'missing';
+      try {
+        status = await tryDisplayCfi(
+          reader,
+          outcome.match.cfi,
+          outcome.match.href,
+          controller.signal,
+          'search',
+        );
+      } finally {
+        if (pendingSearchOrigin === candidateReturn) {
+          pendingSearchOrigin = null;
+        }
+      }
       if (
         status === 'aborted' ||
         searchController !== controller ||
@@ -3726,7 +3817,9 @@
         return;
       }
       if (!searchReturnTarget && candidateReturn) {
-        searchReturnTarget = candidateReturn;
+        searchReturnTarget = candidateReturn.target;
+        searchReturnHadLocalNavigation = candidateReturn.hadLocalNavigation;
+        navigationCommittedDuringSearch = false;
       }
 
       applySearchHighlight(outcome.match.cfi);
@@ -3797,7 +3890,15 @@
     awaitingPostDisplayRelocation = false;
     searchError = '';
     try {
-      const status = await tryDisplayCfi(reader, result.cfi, result.href, signal, 'search');
+      pendingSearchOrigin = searchReturnTarget ? null : candidateReturn;
+      let status: ReaderCfiDisplayStatus = 'missing';
+      try {
+        status = await tryDisplayCfi(reader, result.cfi, result.href, signal, 'search');
+      } finally {
+        if (pendingSearchOrigin === candidateReturn) {
+          pendingSearchOrigin = null;
+        }
+      }
       if (
         status === 'aborted' ||
         signal.aborted ||
@@ -3811,7 +3912,9 @@
         return;
       }
       if (!searchReturnTarget && candidateReturn) {
-        searchReturnTarget = candidateReturn;
+        searchReturnTarget = candidateReturn.target;
+        searchReturnHadLocalNavigation = candidateReturn.hadLocalNavigation;
+        navigationCommittedDuringSearch = false;
       }
       applySearchHighlight(result.cfi);
       activeSearchQuery = searchQuery.trim() || activeSearchQuery;
@@ -3839,11 +3942,15 @@
     searchController = null;
     searching = false;
     searchStepping = false;
+    commitPendingSearchLocation();
+    pendingSearchOrigin = null;
     searchMatchBarVisible = false;
     activeSearchMatch = null;
     activeSearchStep = null;
     activeSearchLocationCfi = null;
     searchReturnTarget = null;
+    searchReturnHadLocalNavigation = false;
+    navigationCommittedDuringSearch = false;
     searchStatusAnnouncement = '';
     applySearchHighlight(null);
     if (shouldRestoreFocus) {
@@ -3873,11 +3980,14 @@
     const signal = beginNavigationRequest();
     const opener = activeElement();
     const target = searchReturnTarget;
+    const hadLocalNavigation = searchReturnHadLocalNavigation;
+    const hadCommittedNavigation = navigationCommittedDuringSearch;
     searchController?.abort();
     searchController = null;
     searching = false;
     searchStepping = false;
     const attempt = ++navigationGeneration;
+    suppressSearchPendingDepth += 1;
     try {
       let status = await tryDisplayCfi(reader, target.cfi, target.href, signal, 'search');
       if (status === 'aborted' || signal.aborted || !isCurrentNavigationAttempt(reader, attempt)) {
@@ -3897,11 +4007,23 @@
         openReaderError(t('reader.search.returnLocationUnavailable'), opener);
         return;
       }
+      if (hadCommittedNavigation) {
+        localNavigationDuringSession = true;
+        if (location) {
+          onRelocated(location);
+        }
+      } else {
+        localNavigationDuringSession = hadLocalNavigation;
+      }
+      pendingSearchLocation = null;
+      pendingSearchOrigin = null;
       closeSearchMatchBar();
       showControls();
     } catch {
       if (signal.aborted || !isCurrentNavigationAttempt(reader, attempt)) return;
       openReaderError(t('reader.search.returnLocationUnavailable'), opener);
+    } finally {
+      suppressSearchPendingDepth = Math.max(0, suppressSearchPendingDepth - 1);
     }
   }
 
@@ -4337,6 +4459,7 @@
       const restored = await displaySyncedLocation(reader, progress, attempt);
       if (!isCurrentNavigationAttempt(reader, attempt) || restored === 'superseded') return;
       if (restored !== 'restored') throw new Error(t('reader.sync.latestOpenFailed'));
+      pendingSearchLocation = null;
       const restoreLinkRevision = linkReturnRevision;
       const stillOwnsRestore = () =>
         isCurrentNavigationAttempt(reader, attempt) &&
@@ -4346,7 +4469,14 @@
         await progress.accept?.(location !== priorLocation ? location?.cfi : undefined);
       } catch (cause) {
         if (!stillOwnsRestore()) return;
-        if (priorLocation) await reader.displayCfi(priorLocation.cfi, 'search').catch(() => false);
+        if (priorLocation) {
+          suppressSearchPendingDepth += 1;
+          try {
+            await reader.displayCfi(priorLocation.cfi, 'search').catch(() => false);
+          } finally {
+            suppressSearchPendingDepth = Math.max(0, suppressSearchPendingDepth - 1);
+          }
+        }
         throw cause;
       }
       if (!stillOwnsRestore()) return;
@@ -4364,6 +4494,10 @@
   async function syncLatestLocation(showFeedback = true): Promise<void> {
     if (!session || !onSyncLatest || syncingLatest) return;
     if (!showFeedback && localNavigationDuringSession) return;
+    if (showFeedback) {
+      session.flushPendingNavigation?.();
+      commitPendingSearchLocation();
+    }
     const reader = session;
     const opener = showFeedback ? activeElement() : null;
     if (showFeedback) pauseChromeHide();
@@ -4389,6 +4523,7 @@
           !isCurrentNavigationAttempt(reader, attempt)
         )
           return;
+        pendingSearchLocation = null;
         await progress.accept?.(location !== priorLocation ? location?.cfi : undefined);
       }
       if (showFeedback) {
@@ -4431,9 +4566,7 @@
 
   function handleVisibilityChange(): void {
     if (destroyed || document.visibilityState !== 'hidden') return;
-    session?.flushPendingNavigation?.();
-    flushPendingAppearance();
-    flushPendingPreferences();
+    flushPendingReaderState();
   }
 
   const DIALOG_NATIVE_PAGE_KEY_SELECTOR = [
