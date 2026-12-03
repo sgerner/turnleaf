@@ -47,6 +47,7 @@ const { sessionMock, preferencesStore } = vi.hoisted(() => {
         onIllustrationOrInspectors?:
           | ((illustration: ReaderIllustration, opener: HTMLElement | null) => void)
           | ReaderInspectorCallbacks,
+        _onContentFocusChange?: () => void,
         inspectorsArg?: ReaderInspectorCallbacks,
       ) => {
         sessionMock.lastAppearanceFontSize = appearance.fontSize;

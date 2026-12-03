@@ -277,8 +277,8 @@ vi.mock('@capacitor/filesystem', () => ({
   },
 }));
 
-vi.mock('@capacitor/file-transfer', () => ({
-  FileTransfer: {
+vi.mock('../native/private-transfer', () => ({
+  AppPrivateTransfer: {
     addListener: vi.fn(
       async (
         eventName: string,
@@ -327,6 +327,15 @@ vi.mock('@capacitor/file-transfer', () => ({
         return { path };
       },
     ),
+    cancelTransfer: vi.fn(async () => undefined),
+    exportMarkdown: vi.fn(),
+  },
+}));
+
+vi.mock('@capacitor/file-transfer', () => ({
+  FileTransfer: {
+    addListener: vi.fn(async () => ({ remove: async () => undefined })),
+    downloadFile: vi.fn(),
   },
 }));
 
@@ -1334,17 +1343,12 @@ describe('LAN transport and Kavita reachability component journeys', () => {
     );
     fixture.requests.length = 0;
 
-    let statusCallCount = 0;
-    vi.mocked(Network.getStatus).mockImplementation(async () => {
-      statusCallCount += 1;
-      if (statusCallCount === 1) {
-        return { connected: false, connectionType: 'wifi' };
-      }
-      harness.networkStatus = { connected: false, connectionType: 'none' };
-      return { connected: false, connectionType: 'none' };
-    });
-
+    vi.mocked(Network.getStatus).mockClear();
     container!.querySelector<HTMLButtonElement>('button[aria-label="Refresh library"]')!.click();
+    expect(Network.getStatus).not.toHaveBeenCalled();
+    queueMicrotask(() => {
+      harness.emitNetworkChange({ connected: false, connectionType: 'none' });
+    });
     await waitForCondition(
       () => Boolean(container!.textContent?.includes('No network connection')),
       2_000,
@@ -1355,7 +1359,6 @@ describe('LAN transport and Kavita reachability component journeys', () => {
     expect(
       container!.querySelector<HTMLButtonElement>('button[aria-label="Refresh library"]')!.disabled,
     ).toBe(true);
-    vi.mocked(Network.getStatus).mockImplementation(async () => ({ ...harness.networkStatus }));
   });
 
   it('claims download ownership synchronously after deferred status probes across concurrent opens and cleanup interleavings', async () => {
@@ -1364,7 +1367,7 @@ describe('LAN transport and Kavita reachability component journeys', () => {
 
     const database = await import('../database/database');
     const { Filesystem } = await import('@capacitor/filesystem');
-    const { FileTransfer } = await import('@capacitor/file-transfer');
+    const { AppPrivateTransfer } = await import('../native/private-transfer');
     const { Network } = await import('@capacitor/network');
     const { saveApiKey } = await import('../native/credentials');
     const { default: Library } = await import('./Library.svelte');
@@ -1439,7 +1442,7 @@ describe('LAN transport and Kavita reachability component journeys', () => {
     markDownloadedSpy.mockRestore();
 
     // Interleave a deferred-status open with Retry cleanup claiming ownership before the probe returns.
-    vi.mocked(FileTransfer.downloadFile).mockClear();
+    vi.mocked(AppPrivateTransfer.downloadFile).mockClear();
     const cleanupOpenProbe = createDeferred<ConnectionStatus>();
     vi.mocked(Network.getStatus).mockImplementationOnce(() => cleanupOpenProbe.promise);
 
@@ -1469,7 +1472,7 @@ describe('LAN transport and Kavita reachability component journeys', () => {
     cleanupOpenProbe.resolve({ connected: false, connectionType: 'wifi' });
     await new Promise((resolve) => setTimeout(resolve, 40));
 
-    expect(vi.mocked(FileTransfer.downloadFile)).not.toHaveBeenCalled();
+    expect(vi.mocked(AppPrivateTransfer.downloadFile)).not.toHaveBeenCalled();
     expect(retryCleanupButton.disabled).toBe(true);
     expect(retryCleanupButton.textContent).toContain('Cleaning up');
     expect(harness.files.has('books/primary-1-101.epub')).toBe(true);
@@ -1483,7 +1486,7 @@ describe('LAN transport and Kavita reachability component journeys', () => {
 
     // 2. Two concurrent opens with deferred Network.getStatus(): both pass the pre-await check,
     // first probe claims ownership and starts one transfer, second probe loses and leaves owner's state intact.
-    vi.mocked(FileTransfer.downloadFile).mockClear();
+    vi.mocked(AppPrivateTransfer.downloadFile).mockClear();
     const firstOpenProbe = createDeferred<ConnectionStatus>();
     const secondOpenProbe = createDeferred<ConnectionStatus>();
     let deferredProbeCalls = 0;
@@ -1494,10 +1497,10 @@ describe('LAN transport and Kavita reachability component journeys', () => {
       return { ...harness.networkStatus };
     });
 
-    const defaultDownloadFile = vi.mocked(FileTransfer.downloadFile).getMockImplementation()!;
+    const defaultDownloadFile = vi.mocked(AppPrivateTransfer.downloadFile).getMockImplementation()!;
     const transferStarted = createDeferred<string>();
     const transferGate = createDeferred<void>();
-    vi.mocked(FileTransfer.downloadFile).mockImplementationOnce(async (options) => {
+    vi.mocked(AppPrivateTransfer.downloadFile).mockImplementationOnce(async (options) => {
       transferStarted.resolve(options.url);
       await transferGate.promise;
       return defaultDownloadFile(options);
@@ -1527,7 +1530,7 @@ describe('LAN transport and Kavita reachability component journeys', () => {
     }
     flushSync();
 
-    expect(vi.mocked(FileTransfer.downloadFile)).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(AppPrivateTransfer.downloadFile)).toHaveBeenCalledTimes(1);
     expect(bookOneOpen.disabled).toBe(true);
     expect(
       container!
@@ -1539,7 +1542,7 @@ describe('LAN transport and Kavita reachability component journeys', () => {
     secondOpenProbe.resolve({ connected: false, connectionType: 'wifi' });
     await new Promise((resolve) => setTimeout(resolve, 40));
 
-    expect(vi.mocked(FileTransfer.downloadFile)).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(AppPrivateTransfer.downloadFile)).toHaveBeenCalledTimes(1);
     expect(bookOneOpen.disabled).toBe(true);
     expect(bookTwoOpen.disabled).toBe(false);
     expect(
@@ -1550,7 +1553,7 @@ describe('LAN transport and Kavita reachability component journeys', () => {
 
     transferGate.resolve();
     await waitForCondition(() => harness.readerProps?.bookId === 'primary:1:101');
-    expect(vi.mocked(FileTransfer.downloadFile)).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(AppPrivateTransfer.downloadFile)).toHaveBeenCalledTimes(1);
     vi.mocked(Network.getStatus).mockImplementation(async () => ({ ...harness.networkStatus }));
   });
 
@@ -1559,7 +1562,7 @@ describe('LAN transport and Kavita reachability component journeys', () => {
     harness.networkStatus = { connected: true, connectionType: 'wifi' };
 
     const database = await import('../database/database');
-    const { FileTransfer } = await import('@capacitor/file-transfer');
+    const { AppPrivateTransfer } = await import('../native/private-transfer');
     const { Network } = await import('@capacitor/network');
     const { saveApiKey } = await import('../native/credentials');
     const { default: Library } = await import('./Library.svelte');
@@ -1744,7 +1747,7 @@ describe('LAN transport and Kavita reachability component journeys', () => {
     container!.querySelector<HTMLButtonElement>('[aria-label="Back to library"]')!.click();
     await waitForCondition(() => harness.readerProps === null);
 
-    vi.mocked(FileTransfer.downloadFile).mockClear();
+    vi.mocked(AppPrivateTransfer.downloadFile).mockClear();
     const spanningProbe = createDeferred<ConnectionStatus>();
     vi.mocked(Network.getStatus).mockImplementation(async () => ({ ...harness.networkStatus }));
     vi.mocked(Network.getStatus).mockImplementationOnce(() => spanningProbe.promise);
@@ -1769,7 +1772,7 @@ describe('LAN transport and Kavita reachability component journeys', () => {
     spanningProbe.resolve({ connected: true, connectionType: 'wifi' });
     await new Promise((resolve) => setTimeout(resolve, 60));
 
-    expect(vi.mocked(FileTransfer.downloadFile)).not.toHaveBeenCalled();
+    expect(vi.mocked(AppPrivateTransfer.downloadFile)).not.toHaveBeenCalled();
     expect(fixture.requests.filter((item) => item.path === '/api/Download/chapter')).toHaveLength(
       0,
     );
@@ -2472,6 +2475,7 @@ describe('LAN transport and Kavita reachability component journeys', () => {
     const { Network } = await import('@capacitor/network');
     const database = await import('../database/database');
     const { saveApiKey } = await import('../native/credentials');
+    const { AppPrivateTransfer } = await import('../native/private-transfer');
     const { default: Library } = await import('./Library.svelte');
 
     const server: ServerConfig = {
@@ -2511,133 +2515,156 @@ describe('LAN transport and Kavita reachability component journeys', () => {
     });
     await database.markDownloaded(bookOne.id, bookOne.downloadPath!, epubBytes.byteLength);
 
-    mountedComponent = mount(Library, {
-      target: container!,
-      props: {
-        server,
-        apiKey: 'lan-key-1',
-        theme: 'vintage',
-        mode: 'dark',
-        onThemeChange: vi.fn(),
-        onModeChange: vi.fn(),
-        onApiKeyChange: vi.fn(),
-        onServerChange: vi.fn(),
-        onServerDeleted: vi.fn(),
-      },
-    });
+    try {
+      mountedComponent = mount(Library, {
+        target: container!,
+        props: {
+          server,
+          apiKey: 'lan-key-1',
+          theme: 'vintage',
+          mode: 'dark',
+          onThemeChange: vi.fn(),
+          onModeChange: vi.fn(),
+          onApiKeyChange: vi.fn(),
+          onServerChange: vi.fn(),
+          onServerDeleted: vi.fn(),
+        },
+      });
 
-    await waitForCondition(
-      () =>
-        Boolean(container!.querySelector('img[src*="covers/primary/s1-v10-c101.img"]')) &&
-        Boolean(container!.querySelector('img[src*="covers/primary/s2-v20-c202.img"]')),
-    );
+      await waitForCondition(
+        () =>
+          Boolean(container!.querySelector('img[src*="covers/primary/s1-v10-c101.img"]')) &&
+          Boolean(container!.querySelector('img[src*="covers/primary/s2-v20-c202.img"]')),
+      );
 
-    // 1. Go offline, queue reading progress in Reader, and return to Library.
-    harness.emitNetworkChange({ connected: false, connectionType: 'none' });
-    await waitForCondition(
-      () => container!.textContent?.includes('No network connection') === true,
-    );
-    fixture.requests.length = 0;
+      // 1. Go offline, queue reading progress in Reader, and return to Library.
+      harness.emitNetworkChange({ connected: false, connectionType: 'none' });
+      await waitForCondition(
+        () => container!.textContent?.includes('No network connection') === true,
+      );
+      fixture.requests.length = 0;
 
-    container!
-      .querySelector<HTMLButtonElement>('[data-book-id="primary:1:101"] [data-book-open]')!
-      .click();
-    await waitForCondition(() => harness.readerProps !== null);
-    harness.readerProps!.onRelocated({
-      cfi: 'epubcfi(/6/4!/4/4:0)',
-      xpath: '/body/DocFragment[2]/body/p[1]',
-      percentage: 0.5,
-      spineIndex: 1,
-    });
-    container!.querySelector<HTMLButtonElement>('[aria-label="Back to library"]')!.click();
-    await waitForCondition(() => harness.readerProps === null);
-    expect(fixture.requests).toHaveLength(0);
+      container!
+        .querySelector<HTMLButtonElement>('[data-book-id="primary:1:101"] [data-book-open]')!
+        .click();
+      await waitForCondition(() => harness.readerProps !== null);
+      harness.readerProps!.onRelocated({
+        cfi: 'epubcfi(/6/4!/4/4:0)',
+        xpath: '/body/DocFragment[2]/body/p[1]',
+        percentage: 0.5,
+        spineIndex: 1,
+      });
+      container!.querySelector<HTMLButtonElement>('[aria-label="Back to library"]')!.click();
+      await waitForCondition(() => harness.readerProps === null);
+      expect(fixture.requests).toHaveLength(0);
 
-    // 2. Stale reachability confirmation while already offline:
-    // A cellular handover event starts confirmNativeNetworkStatus while offline, then native status
-    // reports offline again before the stale probe resolves as cellular.
-    const staleCellularConfirmation = createDeferred<ConnectionStatus>();
-    vi.mocked(Network.getStatus).mockImplementationOnce(() => staleCellularConfirmation.promise);
-    for (const listener of harness.networkListeners) {
-      listener({ connected: false, connectionType: 'cellular' });
+      // 2. Stale reachability confirmation while already offline:
+      // A cellular handover event starts a native status check while offline, then native status
+      // reports offline again before the stale probe resolves as cellular.
+      const staleCellularConfirmation = createDeferred<ConnectionStatus>();
+      vi.mocked(Network.getStatus).mockImplementationOnce(() => staleCellularConfirmation.promise);
+      for (const listener of harness.networkListeners) {
+        listener({ connected: false, connectionType: 'cellular' });
+      }
+      await waitForCondition(() => vi.mocked(Network.getStatus).mock.calls.length > 0);
+
+      // Second offline observation arrives while reachability.offline is already true.
+      harness.emitNetworkChange({ connected: false, connectionType: 'none' });
+      staleCellularConfirmation.resolve({ connected: true, connectionType: 'cellular' });
+      await new Promise((resolve) => setTimeout(resolve, 80));
+
+      expect(fixture.requests).toHaveLength(0);
+      expect(container!.textContent).toContain('No network connection');
+
+      // 3. Stale cached lastKnownNativeStatus across WebView online event / settle check:
+      // Native cellular is recorded while navigator.onLine is false, then OS drops to 'none' before
+      // navigator.onLine flips to true and window 'online' fires.
+      Object.defineProperty(navigator, 'onLine', { configurable: true, value: false });
+      harness.networkStatus = { connected: false, connectionType: 'cellular' };
+      for (const listener of harness.networkListeners) {
+        listener({ connected: false, connectionType: 'cellular' });
+      }
+      await new Promise((resolve) => setTimeout(resolve, 40));
+      expect(fixture.requests).toHaveLength(0);
+
+      // OS silently becomes 'none' before WebView dispatches 'online'.
+      harness.networkStatus = { connected: false, connectionType: 'none' };
+      Object.defineProperty(navigator, 'onLine', { configurable: true, value: true });
+      window.dispatchEvent(new Event('online'));
+      await new Promise((resolve) => setTimeout(resolve, 150));
+
+      expect(fixture.requests).toHaveLength(0);
+      expect(container!.textContent).toContain('No network connection');
+
+      // 4. Disconnect-during-probe on active download admission + handover probe:
+      // Reconnect cleanly first, queue another progress update, open book actions, then disconnect
+      // while both probeDownloadTransport() and a native handover probe await Network.getStatus().
+      harness.emitNetworkChange({ connected: false, connectionType: 'wifi' });
+      await waitForCondition(
+        () =>
+          fixture!.uploads.length === 1 &&
+          fixture!.requests.filter((request) => request.path === '/api/Series/series-detail')
+            .length === 2 &&
+          Boolean(
+            container!.querySelector('button[aria-label="Refresh library"]:not(:disabled)'),
+          ) &&
+          !container!.textContent?.includes('No network connection'),
+      );
+      fixture.requests.length = 0;
+      vi.mocked(AppPrivateTransfer.downloadFile).mockClear();
+      vi.mocked(FileTransfer.downloadFile).mockClear();
+
+      await database.saveLocalProgress(
+        bookOne,
+        'epubcfi(/6/4!/4/6:0)',
+        '/body/DocFragment[3]/body/p[1]',
+        0.6,
+        2,
+      );
+
+      container!
+        .querySelector<HTMLButtonElement>(
+          '[data-book-id="primary:2:202"] button:not([data-book-open])',
+        )!
+        .click();
+      await waitForCondition(() =>
+        Boolean(container!.querySelector('[aria-labelledby="book-actions-title"]')),
+      );
+
+      const pendingDownloadProbe = createDeferred<ConnectionStatus>();
+      const pendingHandoverProbe = createDeferred<ConnectionStatus>();
+      let probeCount = 0;
+      vi.mocked(Network.getStatus).mockImplementation(async () => {
+        probeCount += 1;
+        if (probeCount === 1) return pendingDownloadProbe.promise;
+        if (probeCount === 2) return pendingHandoverProbe.promise;
+        return { ...harness.networkStatus };
+      });
+
+      container!
+        .querySelectorAll<HTMLButtonElement>(
+          '[aria-labelledby="book-actions-title"] .grid button',
+        )[1]!
+        .click();
+      for (const listener of harness.networkListeners) {
+        listener({ connected: false, connectionType: 'cellular' });
+      }
+      await waitForCondition(() => probeCount === 2);
+
+      // Native offline status arrives while both probes are in flight.
+      harness.emitNetworkChange({ connected: false, connectionType: 'none' });
+      pendingDownloadProbe.resolve({ connected: false, connectionType: 'wifi' });
+      pendingHandoverProbe.resolve({ connected: false, connectionType: 'wifi' });
+      await new Promise((resolve) => setTimeout(resolve, 80));
+
+      expect(fixture.requests).toHaveLength(0);
+      expect(AppPrivateTransfer.downloadFile).not.toHaveBeenCalled();
+      expect(FileTransfer.downloadFile).not.toHaveBeenCalled();
+      expect(container!.textContent).toContain('No network connection');
+    } finally {
+      Object.defineProperty(navigator, 'onLine', { configurable: true, value: true });
+      vi.mocked(Network.getStatus).mockImplementation(async () => ({ ...harness.networkStatus }));
     }
-    await waitForCondition(() => vi.mocked(Network.getStatus).mock.calls.length > 0);
-
-    // Second offline observation arrives while reachability.offline is already true.
-    harness.emitNetworkChange({ connected: false, connectionType: 'none' });
-    staleCellularConfirmation.resolve({ connected: true, connectionType: 'cellular' });
-    await new Promise((resolve) => setTimeout(resolve, 80));
-
-    expect(fixture.requests).toHaveLength(0);
-    expect(container!.textContent).toContain('No network connection');
-
-    // 3. Stale cached lastKnownNativeStatus across WebView online event / settle check:
-    // Native cellular is recorded while navigator.onLine is false, then OS drops to 'none' before
-    // navigator.onLine flips to true and window 'online' fires.
-    Object.defineProperty(navigator, 'onLine', { configurable: true, value: false });
-    harness.networkStatus = { connected: false, connectionType: 'cellular' };
-    for (const listener of harness.networkListeners) {
-      listener({ connected: false, connectionType: 'cellular' });
-    }
-    await new Promise((resolve) => setTimeout(resolve, 40));
-    expect(fixture.requests).toHaveLength(0);
-
-    // OS silently becomes 'none' before WebView dispatches 'online'.
-    harness.networkStatus = { connected: false, connectionType: 'none' };
-    Object.defineProperty(navigator, 'onLine', { configurable: true, value: true });
-    window.dispatchEvent(new Event('online'));
-    await new Promise((resolve) => setTimeout(resolve, 150));
-
-    expect(fixture.requests).toHaveLength(0);
-    expect(container!.textContent).toContain('No network connection');
-
-    // 4. Disconnect-during-probe on active refresh + progress flush:
-    // Reconnect cleanly first, queue another progress update, then disconnect while both refresh
-    // and sync probes are awaiting Network.getStatus().
-    harness.emitNetworkChange({ connected: false, connectionType: 'wifi' });
-    await waitForCondition(
-      () =>
-        fixture!.uploads.length === 1 &&
-        fixture!.requests.filter((request) => request.path === '/api/Series/series-detail')
-          .length === 2 &&
-        Boolean(container!.querySelector('button[aria-label="Refresh library"]:not(:disabled)')) &&
-        !container!.textContent?.includes('No network connection'),
-    );
-    fixture.requests.length = 0;
-    vi.mocked(FileTransfer.downloadFile).mockClear();
-
-    await database.saveLocalProgress(
-      bookOne,
-      'epubcfi(/6/4!/4/6:0)',
-      '/body/DocFragment[3]/body/p[1]',
-      0.6,
-      2,
-    );
-
-    const pendingRefreshProbe = createDeferred<ConnectionStatus>();
-    const pendingSyncProbe = createDeferred<ConnectionStatus>();
-    let probeCount = 0;
-    vi.mocked(Network.getStatus).mockImplementation(async () => {
-      probeCount += 1;
-      if (probeCount === 1) return pendingRefreshProbe.promise;
-      if (probeCount === 2) return pendingSyncProbe.promise;
-      return { ...harness.networkStatus };
-    });
-
-    container!.querySelector<HTMLButtonElement>('button[aria-label="Refresh library"]')!.click();
-    harness.emitAppState(false);
-    await waitForCondition(() => probeCount === 2);
-
-    // Native offline status arrives while both probes are in flight.
-    harness.emitNetworkChange({ connected: false, connectionType: 'none' });
-    pendingRefreshProbe.resolve({ connected: false, connectionType: 'wifi' });
-    pendingSyncProbe.resolve({ connected: false, connectionType: 'wifi' });
-    await new Promise((resolve) => setTimeout(resolve, 80));
-
-    expect(fixture.requests).toHaveLength(0);
-    expect(FileTransfer.downloadFile).not.toHaveBeenCalled();
-    expect(container!.textContent).toContain('No network connection');
-    vi.mocked(Network.getStatus).mockImplementation(async () => ({ ...harness.networkStatus }));
   }, 15_000);
 
   it('rejects /api/Series/v2, /api/Reader/progress, and EPUB downloads on disconnect-at-dispatch and syncs on reconnect', async () => {
@@ -2649,6 +2676,7 @@ describe('LAN transport and Kavita reachability component journeys', () => {
     const { Network } = await import('@capacitor/network');
     const database = await import('../database/database');
     const { saveApiKey } = await import('../native/credentials');
+    const { AppPrivateTransfer } = await import('../native/private-transfer');
     const { default: Library } = await import('./Library.svelte');
 
     const server: ServerConfig = {
@@ -2688,137 +2716,137 @@ describe('LAN transport and Kavita reachability component journeys', () => {
     });
     await database.markDownloaded(bookOne.id, bookOne.downloadPath!, epubBytes.byteLength);
 
-    mountedComponent = mount(Library, {
-      target: container!,
-      props: {
-        server,
-        apiKey: 'lan-key-1',
-        theme: 'vintage',
-        mode: 'dark',
-        onThemeChange: vi.fn(),
-        onModeChange: vi.fn(),
-        onApiKeyChange: vi.fn(),
-        onServerChange: vi.fn(),
-        onServerDeleted: vi.fn(),
-      },
-    });
+    try {
+      mountedComponent = mount(Library, {
+        target: container!,
+        props: {
+          server,
+          apiKey: 'lan-key-1',
+          theme: 'vintage',
+          mode: 'dark',
+          onThemeChange: vi.fn(),
+          onModeChange: vi.fn(),
+          onApiKeyChange: vi.fn(),
+          onServerChange: vi.fn(),
+          onServerDeleted: vi.fn(),
+        },
+      });
 
-    await waitForCondition(
-      () =>
-        Boolean(container!.querySelector('[data-book-id="primary:2:202"] [data-book-open]')) &&
-        Boolean(container!.querySelector('img[src*="covers/primary/s1-v10-c101.img"]')) &&
-        Boolean(container!.querySelector('img[src*="covers/primary/s2-v20-c202.img"]')),
-    );
+      await waitForCondition(
+        () =>
+          Boolean(container!.querySelector('[data-book-id="primary:2:202"] [data-book-open]')) &&
+          Boolean(container!.querySelector('img[src*="covers/primary/s1-v10-c101.img"]')) &&
+          Boolean(container!.querySelector('img[src*="covers/primary/s2-v20-c202.img"]')),
+      );
 
-    // 1. Queue reading progress and simulate disconnect-at-dispatch on both /api/Reader/progress
-    // (which runs without an AbortSignal) and /api/Series/v2:
-    // Admission probes see Wi-Fi; per-dispatch ensureClientTransport probes also resolve Wi-Fi,
-    // while queued microtasks emit native offline status right before CapacitorHttp.request runs.
-    await database.saveLocalProgress(
-      bookOne,
-      'epubcfi(/6/4!/4/8:0)',
-      '/body/DocFragment[2]/body/p[1]',
-      0.5,
-      1,
-    );
-    fixture.requests.length = 0;
-    fixture.uploads.length = 0;
-    vi.mocked(CapacitorHttp.request).mockClear();
-    vi.mocked(FileTransfer.downloadFile).mockClear();
+      // 1. Queue reading progress and simulate disconnect-at-dispatch on both /api/Reader/progress
+      // (which runs without an AbortSignal) and /api/Series/v2:
+      // Both flows pass synchronous/cached admission checks, while queued microtasks emit native
+      // offline status right before KavitaClient's settled-generation dispatch check runs.
+      await database.saveLocalProgress(
+        bookOne,
+        'epubcfi(/6/4!/4/8:0)',
+        '/body/DocFragment[2]/body/p[1]',
+        0.5,
+        1,
+      );
+      fixture.requests.length = 0;
+      fixture.uploads.length = 0;
+      vi.mocked(CapacitorHttp.request).mockClear();
+      vi.mocked(AppPrivateTransfer.downloadFile).mockClear();
+      vi.mocked(FileTransfer.downloadFile).mockClear();
 
-    let syncRefreshProbeCalls = 0;
-    vi.mocked(Network.getStatus).mockImplementation(async () => {
-      syncRefreshProbeCalls += 1;
-      // Probes 1 & 2 are admission checks; probe 3 is the first per-dispatch ensureClientTransport check.
-      if (syncRefreshProbeCalls === 3) {
+      container!.querySelector<HTMLButtonElement>('button[aria-label="Refresh library"]')!.click();
+      harness.emitAppState(false);
+      queueMicrotask(() => {
         queueMicrotask(() => {
           queueMicrotask(() => {
-            queueMicrotask(() => {
-              harness.emitNetworkChange({ connected: false, connectionType: 'none' });
-            });
+            harness.emitNetworkChange({ connected: false, connectionType: 'none' });
           });
         });
-      }
-      return { ...harness.networkStatus };
-    });
+      });
 
-    container!.querySelector<HTMLButtonElement>('button[aria-label="Refresh library"]')!.click();
-    harness.emitAppState(false);
+      await waitForCondition(
+        () => container!.textContent?.includes('No network connection') === true,
+      );
+      await new Promise((resolve) => setTimeout(resolve, 80));
 
-    await waitForCondition(
-      () => container!.textContent?.includes('No network connection') === true,
-    );
-    await new Promise((resolve) => setTimeout(resolve, 80));
+      expect(CapacitorHttp.request).not.toHaveBeenCalled();
+      expect(fixture.requests).toHaveLength(0);
+      const queuedAfterDispatchDisconnect = harness
+        .database!.prepare('SELECT book_id, attempt_count, last_error FROM sync_queue')
+        .all() as Array<{ book_id: string; attempt_count: number; last_error: string | null }>;
+      expect(queuedAfterDispatchDisconnect).toEqual([
+        { book_id: bookOne.id, attempt_count: 0, last_error: null },
+      ]);
 
-    expect(CapacitorHttp.request).not.toHaveBeenCalled();
-    expect(fixture.requests).toHaveLength(0);
-    const queuedAfterDispatchDisconnect = harness
-      .database!.prepare('SELECT book_id, attempt_count, last_error FROM sync_queue')
-      .all() as Array<{ book_id: string; attempt_count: number; last_error: string | null }>;
-    expect(queuedAfterDispatchDisconnect).toEqual([
-      { book_id: bookOne.id, attempt_count: 0, last_error: null },
-    ]);
+      // 2. Reconnect to unvalidated Wi-Fi: queued progress uploads and catalog refreshes cleanly.
+      vi.mocked(Network.getStatus).mockImplementation(async () => ({ ...harness.networkStatus }));
+      harness.emitNetworkChange({ connected: false, connectionType: 'wifi' });
+      await waitForCondition(
+        () =>
+          fixture!.uploads.length === 1 &&
+          fixture!.requests.filter((request) => request.path === '/api/Series/series-detail')
+            .length === 2 &&
+          Boolean(
+            container!.querySelector('button[aria-label="Refresh library"]:not(:disabled)'),
+          ) &&
+          !container!.textContent?.includes('No network connection'),
+      );
+      expect(fixture.uploads[0]).toMatchObject({
+        chapterId: 101,
+        pageNum: 2,
+        bookScrollId: '/body/DocFragment[2]/body/p[1]',
+      });
 
-    // 2. Reconnect to unvalidated Wi-Fi: queued progress uploads and catalog refreshes cleanly.
-    vi.mocked(Network.getStatus).mockImplementation(async () => ({ ...harness.networkStatus }));
-    harness.emitNetworkChange({ connected: false, connectionType: 'wifi' });
-    await waitForCondition(
-      () =>
-        fixture!.uploads.length === 1 &&
-        fixture!.requests.filter((request) => request.path === '/api/Series/series-detail')
-          .length === 2 &&
-        Boolean(container!.querySelector('button[aria-label="Refresh library"]:not(:disabled)')) &&
-        !container!.textContent?.includes('No network connection'),
-    );
-    expect(fixture.uploads[0]).toMatchObject({
-      chapterId: 101,
-      pageNum: 2,
-      bookScrollId: '/body/DocFragment[2]/body/p[1]',
-    });
+      // 3. Disconnect-at-dispatch for EPUB download via action menu (probeDownloadTransport resolves
+      // Wi-Fi, then queued microtasks emit 'none' right before native transfer dispatch):
+      fixture.requests.length = 0;
+      vi.mocked(CapacitorHttp.request).mockClear();
+      vi.mocked(AppPrivateTransfer.downloadFile).mockClear();
+      vi.mocked(FileTransfer.downloadFile).mockClear();
 
-    // 3. Disconnect-at-dispatch for EPUB download via action menu (beforeTransfer resolves Wi-Fi,
-    // microtask emits 'none' right before FileTransfer.downloadFile):
-    fixture.requests.length = 0;
-    vi.mocked(CapacitorHttp.request).mockClear();
-    vi.mocked(FileTransfer.downloadFile).mockClear();
-    let downloadProbeCalls = 0;
-    vi.mocked(Network.getStatus).mockImplementation(async () => {
-      downloadProbeCalls += 1;
-      // Probe 1 is download() admission; probe 2 is downloadEpub's beforeTransfer check.
-      if (downloadProbeCalls === 2) {
-        queueMicrotask(() => {
+      container!
+        .querySelector<HTMLButtonElement>(
+          '[data-book-id="primary:2:202"] button:not([data-book-open])',
+        )!
+        .click();
+      await waitForCondition(() =>
+        Boolean(container!.querySelector('[aria-labelledby="book-actions-title"]')),
+      );
+
+      let downloadProbeCalls = 0;
+      vi.mocked(Network.getStatus).mockImplementation(async () => {
+        downloadProbeCalls += 1;
+        if (downloadProbeCalls === 1) {
           queueMicrotask(() => {
             queueMicrotask(() => {
-              harness.emitNetworkChange({ connected: false, connectionType: 'none' });
+              queueMicrotask(() => {
+                harness.emitNetworkChange({ connected: false, connectionType: 'none' });
+              });
             });
           });
-        });
-      }
-      return { ...harness.networkStatus };
-    });
+        }
+        return { ...harness.networkStatus };
+      });
 
-    container!
-      .querySelector<HTMLButtonElement>(
-        '[data-book-id="primary:2:202"] button:not([data-book-open])',
-      )!
-      .click();
-    await waitForCondition(() =>
-      Boolean(container!.querySelector('[aria-labelledby="book-actions-title"]')),
-    );
-    container!
-      .querySelectorAll<HTMLButtonElement>(
-        '[aria-labelledby="book-actions-title"] .grid button',
-      )[1]!
-      .click();
+      container!
+        .querySelectorAll<HTMLButtonElement>(
+          '[aria-labelledby="book-actions-title"] .grid button',
+        )[1]!
+        .click();
 
-    await waitForCondition(
-      () => container!.textContent?.includes('No network connection') === true,
-    );
-    await new Promise((resolve) => setTimeout(resolve, 80));
+      await waitForCondition(
+        () => container!.textContent?.includes('No network connection') === true,
+      );
+      await new Promise((resolve) => setTimeout(resolve, 80));
 
-    expect(CapacitorHttp.request).not.toHaveBeenCalled();
-    expect(FileTransfer.downloadFile).not.toHaveBeenCalled();
-    expect(fixture.requests).toHaveLength(0);
-    vi.mocked(Network.getStatus).mockImplementation(async () => ({ ...harness.networkStatus }));
+      expect(CapacitorHttp.request).not.toHaveBeenCalled();
+      expect(AppPrivateTransfer.downloadFile).not.toHaveBeenCalled();
+      expect(FileTransfer.downloadFile).not.toHaveBeenCalled();
+      expect(fixture.requests).toHaveLength(0);
+    } finally {
+      vi.mocked(Network.getStatus).mockImplementation(async () => ({ ...harness.networkStatus }));
+    }
   }, 15_000);
 });
