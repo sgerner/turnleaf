@@ -883,7 +883,9 @@ describe('Library local EPUB reconciliation and server deletion gating', () => {
     await new Promise((resolve) => setTimeout(resolve, 40));
 
     // Reconciliation must not have inspected or adopted activePath while downloadFile is still pending.
-    expect(Filesystem.readFile).not.toHaveBeenCalled();
+    expect(Filesystem.readFile).not.toHaveBeenCalledWith(
+      expect.objectContaining({ path: activePath }),
+    );
     expect((await getBooks(server.id))[0]).toMatchObject({
       id: activeBook.id,
       downloadPath: null,

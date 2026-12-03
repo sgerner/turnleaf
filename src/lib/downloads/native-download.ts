@@ -30,8 +30,23 @@ function isAndroidNative(): boolean {
 
 const BOOK_DIRECTORY = 'books';
 const PARTIAL_SUFFIX = '.partial';
+const COVER_HEADER_BYTES = 16;
 export const EPUB_DOWNLOAD_ENDPOINT = '/api/Download/chapter';
 const RETRYABLE_HTTP_STATUSES = new Set([408, 500, 502, 503, 504]);
+const AVIF_HEIF_BRANDS = new Set([
+  'avif',
+  'avis',
+  'heic',
+  'heix',
+  'hevc',
+  'hevx',
+  'heim',
+  'heis',
+  'hevm',
+  'hevs',
+  'mif1',
+  'msf1',
+]);
 let interruptedDownloadCleanup: Promise<void> | undefined;
 let nextTransferSequence = 0;
 
@@ -166,6 +181,53 @@ async function readNativeRange(path: string, offset: number, length: number): Pr
   const bytes = decodeNativeBytes(result.data);
   if (bytes.length !== length) throw new Error('The native EPUB read was incomplete.');
   return bytes;
+}
+
+function matchesAscii(bytes: Uint8Array, offset: number, expected: string): boolean {
+  if (offset < 0 || offset + expected.length > bytes.length) return false;
+  for (let index = 0; index < expected.length; index += 1) {
+    if (bytes[offset + index] !== expected.charCodeAt(index)) return false;
+  }
+  return true;
+}
+
+export function hasRasterCoverSignature(bytes: Uint8Array): boolean {
+  if (
+    bytes.length >= 8 &&
+    bytes[0] === 0x89 &&
+    bytes[1] === 0x50 &&
+    bytes[2] === 0x4e &&
+    bytes[3] === 0x47 &&
+    bytes[4] === 0x0d &&
+    bytes[5] === 0x0a &&
+    bytes[6] === 0x1a &&
+    bytes[7] === 0x0a
+  ) {
+    return true;
+  }
+  if (bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) {
+    return true;
+  }
+  if (bytes.length >= 6 && (matchesAscii(bytes, 0, 'GIF87a') || matchesAscii(bytes, 0, 'GIF89a'))) {
+    return true;
+  }
+  if (bytes.length >= 12 && matchesAscii(bytes, 0, 'RIFF') && matchesAscii(bytes, 8, 'WEBP')) {
+    return true;
+  }
+  if (bytes.length >= 16 && matchesAscii(bytes, 4, 'ftyp')) {
+    const boxSize = ((bytes[0]! << 24) | (bytes[1]! << 16) | (bytes[2]! << 8) | bytes[3]!) >>> 0;
+    if (boxSize === 0 || boxSize === 1 || boxSize >= 16) {
+      const brand = String.fromCharCode(bytes[8]!, bytes[9]!, bytes[10]!, bytes[11]!);
+      return AVIF_HEIF_BRANDS.has(brand);
+    }
+  }
+  return false;
+}
+
+async function hasValidCoverHeader(path: string, fileSize: number): Promise<boolean> {
+  if (!Number.isSafeInteger(fileSize) || fileSize < 3) return false;
+  const header = await readNativeRange(path, 0, Math.min(fileSize, COVER_HEADER_BYTES));
+  return hasRasterCoverSignature(header);
 }
 
 function assertSafeBookId(bookId: string): void {
@@ -846,6 +908,7 @@ async function findOfflineCachedCover(
   requestedFileName: string,
   slotPrefix: string | null,
   seriesId: number | null,
+  signal?: AbortSignal,
 ): Promise<string | null> {
   if (slotPrefix && typeof Filesystem.readdir === 'function') {
     const listing = await readdirDataDirectory(directory).catch(() => null);
@@ -859,10 +922,15 @@ async function findOfflineCachedCover(
             isSameCoverSlotFile(file.name, slotPrefix),
         )
         .sort((a, b) => (b.mtime ?? 0) - (a.mtime ?? 0) || b.name.localeCompare(a.name));
-      const best = matches[0];
-      if (best) {
-        if (best.uri) return Capacitor.convertFileSrc(best.uri);
-        const fallbackUri = await getDataUri(`${directory}/${best.name}`).catch(() => null);
+      for (const candidate of matches) {
+        if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
+        const candidatePath = `${directory}/${candidate.name}`;
+        const headerOk = await hasValidCoverHeader(candidatePath, candidate.size).catch(
+          () => false,
+        );
+        if (!headerOk) continue;
+        if (candidate.uri) return Capacitor.convertFileSrc(candidate.uri);
+        const fallbackUri = await getDataUri(candidatePath).catch(() => null);
         if (fallbackUri?.uri) return Capacitor.convertFileSrc(fallbackUri.uri);
       }
     }
@@ -873,9 +941,13 @@ async function findOfflineCachedCover(
       const legacyPath = `${directory}/${legacyName}`;
       const legacy = await statDataPath(legacyPath).catch(() => null);
       if (legacy?.type === 'file' && legacy.size > 0) {
-        if (legacy.uri) return Capacitor.convertFileSrc(legacy.uri);
-        const legacyUri = await getDataUri(legacyPath).catch(() => null);
-        if (legacyUri?.uri) return Capacitor.convertFileSrc(legacyUri.uri);
+        if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
+        const headerOk = await hasValidCoverHeader(legacyPath, legacy.size).catch(() => false);
+        if (headerOk) {
+          if (legacy.uri) return Capacitor.convertFileSrc(legacy.uri);
+          const legacyUri = await getDataUri(legacyPath).catch(() => null);
+          if (legacyUri?.uri) return Capacitor.convertFileSrc(legacyUri.uri);
+        }
       }
     }
   }
@@ -939,10 +1011,35 @@ function pumpCoverTransfers(): void {
   }
 }
 
-async function readCachedCoverFile(path: string, signal?: AbortSignal): Promise<string | null> {
+async function readCachedCoverFile(
+  path: string,
+  signal?: AbortSignal,
+  resolveCanDownload?: () => Promise<boolean>,
+): Promise<string | null> {
   const valid = await statDataPath(path).catch(() => null);
   if (!valid || valid.type !== 'file' || valid.size === 0) return null;
   if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
+  let headerValid: boolean;
+  try {
+    headerValid = await hasValidCoverHeader(path, valid.size);
+  } catch (error) {
+    if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
+    if (!resolveCanDownload) return null;
+    const canDownload = await resolveCanDownload();
+    if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
+    if (!canDownload) {
+      if ((error as { code?: unknown } | null)?.code === 'OS-PLUG-FILE-0008') {
+        return null;
+      }
+      throw error;
+    }
+    headerValid = false;
+  }
+  if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
+  if (!headerValid) {
+    await deleteDataFileQuietly(path);
+    return null;
+  }
   if (valid.uri) return Capacitor.convertFileSrc(valid.uri);
   const { webViewUrl } = await resolveDataFileUrls(path);
   if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
@@ -959,6 +1056,7 @@ async function verifySerializedSlotCacheHit(options: {
   signal: AbortSignal | undefined;
   cleanupSuperseded: boolean;
   resolveCurrentCoverKey: ResolveCurrentCoverKeyCallback | undefined;
+  resolveCanDownload?: (() => Promise<boolean>) | undefined;
 }): Promise<string | null> {
   return withCoverSlotLock(options.slotKey, options.fileName, async (slot) => {
     if (options.signal?.aborted) throw new DOMException('Aborted', 'AbortError');
@@ -978,13 +1076,18 @@ async function verifySerializedSlotCacheHit(options: {
       const existingAuthoritative = await readCachedCoverFile(
         `${options.directory}/${authoritativeFileName}`,
         options.signal,
+        options.resolveCanDownload,
       );
       if (existingAuthoritative !== null) {
         markCoverSlotPublished(options.slotKey, authoritativeFileName, slot.authoritativeRevision);
         return existingAuthoritative;
       }
     }
-    const cached = await readCachedCoverFile(options.path, options.signal);
+    const cached = await readCachedCoverFile(
+      options.path,
+      options.signal,
+      options.resolveCanDownload,
+    );
     if (cached === null) return null;
     markCoverSlotPublished(options.slotKey, options.fileName, effectiveRevision);
     if (options.cleanupSuperseded && authoritativeFileName === options.fileName) {
@@ -1040,6 +1143,15 @@ export async function cacheCover(
       ? claimCoverSlotRevision(slotKey, slotPrefix, fileName, resolveCurrentCoverKey)
       : 0;
 
+  let resolvedCanDownload: boolean | undefined;
+  const resolveCanDownload = async (): Promise<boolean> => {
+    if (resolvedCanDownload === undefined) {
+      resolvedCanDownload =
+        typeof allowDownload === 'function' ? await allowDownload() : allowDownload;
+    }
+    return resolvedCanDownload;
+  };
+
   const existingSlot = slotKey ? coverSlots.get(slotKey) : undefined;
   const needsSerializedCacheCheck =
     Boolean(slotKey && slotPrefix) &&
@@ -1051,7 +1163,7 @@ export async function cacheCover(
     );
 
   if (!needsSerializedCacheCheck) {
-    const cached = await readCachedCoverFile(path, signal);
+    const cached = await readCachedCoverFile(path, signal, resolveCanDownload);
     if (cached !== null) {
       if (slotKey && slotPrefix) {
         const postStatSlot = getOrCreateCoverSlot(slotKey, fileName);
@@ -1066,6 +1178,7 @@ export async function cacheCover(
             signal,
             cleanupSuperseded: allowDownload !== false,
             resolveCurrentCoverKey,
+            resolveCanDownload,
           });
           if (verifiedCached !== null) return verifiedCached;
         } else {
@@ -1097,16 +1210,23 @@ export async function cacheCover(
       signal,
       cleanupSuperseded: allowDownload !== false,
       resolveCurrentCoverKey,
+      resolveCanDownload,
     });
     if (verifiedCached !== null) return verifiedCached;
   }
 
   if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
-  const canDownload = typeof allowDownload === 'function' ? await allowDownload() : allowDownload;
+  const canDownload = await resolveCanDownload();
   if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
   if (!canDownload) {
     if (options?.offlineFallback !== false) {
-      const fallback = await findOfflineCachedCover(directory, fileName, slotPrefix, seriesId);
+      const fallback = await findOfflineCachedCover(
+        directory,
+        fileName,
+        slotPrefix,
+        seriesId,
+        signal,
+      );
       if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
       if (fallback) return fallback;
     }
@@ -1134,10 +1254,11 @@ export async function cacheCover(
         signal,
         cleanupSuperseded: true,
         resolveCurrentCoverKey,
+        resolveCanDownload,
       });
       if (settledVerified !== null) return settledVerified;
     } else {
-      const settledCached = await readCachedCoverFile(path, signal);
+      const settledCached = await readCachedCoverFile(path, signal, resolveCanDownload);
       if (settledCached !== null) return settledCached;
     }
   }
@@ -1200,9 +1321,13 @@ export async function cacheCover(
                 }
               }
             },
-            verify: (downloaded) => {
+            verify: async (downloaded, temporaryPath) => {
               if (downloaded.type !== 'file' || downloaded.size === 0)
                 throw new Error('Kavita returned an empty cover.');
+              if (!(await hasValidCoverHeader(temporaryPath, downloaded.size))) {
+                throw new Error('Kavita did not return a supported cover image.');
+              }
+              if (isAborted()) throw new DOMException('Aborted', 'AbortError');
               return '';
             },
             publish: async (temporaryPath) => {

@@ -3,6 +3,13 @@
 import { readFileSync } from 'node:fs';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+const PNG_COVER = Uint8Array.from(
+  Buffer.from(
+    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC',
+    'base64',
+  ),
+);
+
 const native = vi.hoisted(() => ({
   body: new Uint8Array(),
   deleted: [] as string[],
@@ -73,6 +80,7 @@ import {
   deleteDownloadedEpub,
   downloadEpub,
   EpubTransferError,
+  hasRasterCoverSignature,
   isServerBookDownloadPath,
   isServerBookFileName,
   listDownloadedEpubs,
@@ -432,7 +440,15 @@ describe('native EPUB download boundary', () => {
 });
 
 describe('native cover cache', () => {
-  it('serves a cached cover without checking or creating its parent directories', async () => {
+  beforeEach(() => {
+    native.body = PNG_COVER;
+  });
+
+  it('recognizes a normal PNG cover signature', () => {
+    expect(hasRasterCoverSignature(PNG_COVER.subarray(0, 16))).toBe(true);
+  });
+
+  it('serves a cached cover after validating its raster header without creating parent directories', async () => {
     await expect(cacheCover('https://books.example.com/cover', 'secret', 7)).resolves.toBe(
       'web://file://covers/default/7.img',
     );
@@ -1590,6 +1606,7 @@ describe('Android private transfer boundary and manifest permissions', () => {
         uri: `file://${path}`,
       };
     });
+    native.body = PNG_COVER;
     native.privateDownloadFile.mockImplementationOnce(async () => {
       coverSaved = true;
       return { path: 'file://covers/server-android/12.img.partial' };

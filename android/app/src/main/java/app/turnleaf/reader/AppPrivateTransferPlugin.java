@@ -72,6 +72,8 @@ public class AppPrivateTransferPlugin extends Plugin {
     static final int MAX_REDIRECTS = 5;
     static final long MAX_DOWNLOAD_BYTES = 512L * 1024L * 1024L;
     static final int MAX_MARKDOWN_BYTES = 16 * 1024 * 1024;
+    static final int MARKDOWN_WRITE_CHUNK_BYTES = 8 * 1024;
+    static final int MAX_MARKDOWN_FILENAME_CODE_POINTS = 120;
     static final int PRIVATE_FILE_MODE = 0600;
     static final int MAX_PRE_CANCELLED_IDS = 256;
 
@@ -787,7 +789,18 @@ public class AppPrivateTransferPlugin extends Plugin {
                     scheme,
                     requestedName,
                     content,
-                    () -> uri != null ? resolver.openOutputStream(uri) : null
+                    () -> {
+                        if (uri == null) {
+                            return null;
+                        }
+                        try {
+                            return resolver.openOutputStream(uri, "wt");
+                        } catch (
+                            IllegalArgumentException | UnsupportedOperationException fallback
+                        ) {
+                            return resolver.openOutputStream(uri);
+                        }
+                    }
                 );
                 JSObject resolved = new JSObject();
                 resolved.put("exported", outcome.exported);
@@ -892,13 +905,34 @@ public class AppPrivateTransferPlugin extends Plugin {
         while (candidate.endsWith(".")) {
             candidate = candidate.substring(0, candidate.length() - 1).trim();
         }
-        if (candidate.isEmpty()) {
-            return "notes.md";
+        String lower = candidate.toLowerCase(Locale.ROOT);
+        if (lower.endsWith(".markdown")) {
+            candidate = candidate.substring(0, candidate.length() - ".markdown".length());
+        } else if (lower.endsWith(".md")) {
+            candidate = candidate.substring(0, candidate.length() - ".md".length());
         }
-        if (!candidate.toLowerCase(Locale.ROOT).endsWith(".md")) {
-            candidate = candidate + ".md";
+        candidate = trimFileNameDotsAndSpaces(candidate);
+        candidate = truncateCodePointsSafe(candidate, MAX_MARKDOWN_FILENAME_CODE_POINTS - 3);
+        candidate = trimFileNameDotsAndSpaces(candidate);
+        if (candidate.isEmpty()) candidate = "notes";
+        return candidate + ".md";
+    }
+
+    private static String trimFileNameDotsAndSpaces(String value) {
+        int start = 0;
+        int end = value.length();
+        while (start < end && (value.charAt(start) == '.' || Character.isWhitespace(value.charAt(start)))) {
+            start += 1;
         }
-        return candidate;
+        while (end > start && (value.charAt(end - 1) == '.' || Character.isWhitespace(value.charAt(end - 1)))) {
+            end -= 1;
+        }
+        return value.substring(start, end);
+    }
+
+    private static String truncateCodePointsSafe(String value, int maxCodePoints) {
+        if (value.codePointCount(0, value.length()) <= maxCodePoints) return value;
+        return value.substring(0, value.offsetByCodePoints(0, maxCodePoints));
     }
 
     static ExportOutcome completeMarkdownExport(
@@ -931,7 +965,10 @@ public class AppPrivateTransferPlugin extends Plugin {
             if (stream == null) {
                 throw new TransferException(TransferFailure.OPEN_DOCUMENT_FAILED);
             }
-            stream.write(utf8);
+            for (int offset = 0; offset < utf8.length; offset += MARKDOWN_WRITE_CHUNK_BYTES) {
+                int length = Math.min(MARKDOWN_WRITE_CHUNK_BYTES, utf8.length - offset);
+                stream.write(utf8, offset, length);
+            }
             stream.flush();
         } catch (IOException error) {
             throw new TransferException(TransferFailure.WRITE_DOCUMENT_FAILED);

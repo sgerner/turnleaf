@@ -838,6 +838,14 @@ public class AppPrivateTransferPluginTest {
         assertTrue(exported.exported);
         assertEquals("-turnleaf-notes.md", exported.fileName);
         assertEquals(markdown, new String(written.toByteArray(), StandardCharsets.UTF_8));
+        assertEquals(
+            "notes.md",
+            AppPrivateTransferPlugin.sanitizeMarkdownFileName("notes.markdown")
+        );
+        assertEquals(
+            120,
+            AppPrivateTransferPlugin.sanitizeMarkdownFileName("a".repeat(140) + ".md").length()
+        );
 
         try {
             AppPrivateTransferPlugin.completeMarkdownExport(
