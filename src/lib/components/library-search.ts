@@ -1,3 +1,5 @@
+export const MAX_FILTER_OPTIONS = 50;
+
 const ASCII_ONLY = /^[ -~]*$/;
 const ASCII_APOSTROPHE = /'/g;
 const ASCII_NON_ALNUM = /[^a-z0-9]+/g;

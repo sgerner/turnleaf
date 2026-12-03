@@ -136,7 +136,7 @@ vi.mock('../reader/session', async (importOriginal) => {
       display = async () => true;
       displayCfi = async () => true;
       displayServerLocation = async () => true;
-      displayServerPercentage = async () => {};
+      displayServerPercentage = async () => true;
       next = () => sessionBridge.runNext();
       previous = async () => {};
       search = async () => [];
@@ -228,6 +228,7 @@ describe('Reader modal isolation and focus restoration across panels and selecti
     const viewport = stage.querySelector<HTMLElement>('.reader-viewport')!;
     const epubFrame = viewport.querySelector<HTMLIFrameElement>('iframe')!;
     const progress = stage.querySelector<HTMLElement>('.reader-progress')!;
+    const bottomOverlays = stage.querySelector<HTMLElement>('.reader-bottom-overlays')!;
     const footer = stage.querySelector<HTMLElement>('footer')!;
     const progressReveal = stage.querySelector<HTMLElement>('.reader-progress-reveal')!;
     const tapZones = stage.querySelector<HTMLElement>('.tap-zones')!;
@@ -237,6 +238,7 @@ describe('Reader modal isolation and focus restoration across panels and selecti
     expect(viewport).not.toBeNull();
     expect(epubFrame).not.toBeNull();
     expect(progress).not.toBeNull();
+    expect(bottomOverlays).not.toBeNull();
     expect(footer).not.toBeNull();
     expect(progressReveal).not.toBeNull();
 
@@ -251,9 +253,10 @@ describe('Reader modal isolation and focus restoration across panels and selecti
       expect(epubFrame.getAttribute('tabindex')).toBe('-1');
       expect(progress.hasAttribute('inert')).toBe(true);
       expect(progress.getAttribute('aria-hidden')).toBe('true');
-      expect(footer.inert).toBe(true);
-      expect(footer.hasAttribute('inert')).toBe(true);
-      expect(footer.getAttribute('aria-hidden')).toBe('true');
+      expect(bottomOverlays.inert).toBe(true);
+      expect(bottomOverlays.hasAttribute('inert')).toBe(true);
+      expect(bottomOverlays.getAttribute('aria-hidden')).toBe('true');
+      expect(footer.closest('[inert]')).toBe(bottomOverlays);
       expect(progressReveal.inert).toBe(true);
       expect(progressReveal.hasAttribute('inert')).toBe(true);
       expect(progressReveal.getAttribute('aria-hidden')).toBe('true');
@@ -281,8 +284,9 @@ describe('Reader modal isolation and focus restoration across panels and selecti
       expect(epubFrame.hasAttribute('inert')).toBe(false);
       expect(epubFrame.getAttribute('tabindex')).toBe('0');
       expect(progress.hasAttribute('inert')).toBe(false);
-      expect(footer.inert).toBe(false);
-      expect(footer.hasAttribute('inert')).toBe(false);
+      expect(bottomOverlays.inert).toBe(false);
+      expect(bottomOverlays.hasAttribute('inert')).toBe(false);
+      expect(footer.closest('[inert]')).toBeNull();
       expect(progressReveal.inert).toBe(false);
       expect(progressReveal.hasAttribute('inert')).toBe(false);
       expect(tapZones.inert).toBe(false);

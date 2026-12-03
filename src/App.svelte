@@ -60,6 +60,7 @@
   } from './lib/kavita/reachability';
   import { createBackButtonStack } from './lib/native/back-button';
   import { getApiKey, prepare as prepareCredentials } from './lib/native/credentials';
+  import { forwardStageScrollKey } from './lib/a11y/stage-scroll';
   import {
     DEFAULT_MODE,
     DEFAULT_THEME,
@@ -144,6 +145,7 @@
   let releaseBannerManual = $state(false);
   let releaseBannerElement = $state<HTMLElement | null>(null);
   let releaseBannerHeight = $state(0);
+  let appStage = $state<HTMLDivElement | null>(null);
   let stageOverlayActive = $state(false);
   let startupLibrary = $state.raw<StartupLibraryHydration | null>(null);
   let activeNetworkHandoff: StartupNetworkHandoff | null = null;
@@ -178,6 +180,7 @@
     credentialCleanupWarning = null;
     verifyServerIdentity = false;
     readerOpen = false;
+    stageOverlayActive = false;
     startupLibrary = null;
     const checkRevision = ++releaseCheckRevision;
 
@@ -588,6 +591,12 @@
   });
 </script>
 
+<svelte:window
+  onkeydown={(event) => {
+    if (!stageOverlayActive) forwardStageScrollKey(event, appStage);
+  }}
+/>
+
 <div class="app-shell">
   {#if !readerOpen && uiTheme !== 'eink'}
     <div class="app-ambient" aria-hidden="true">
@@ -658,6 +667,7 @@
   {/if}
 
   <div
+    bind:this={appStage}
     class="app-stage"
     data-sticky-banner-height={releaseBanner ? releaseBannerHeight : 0}
     style:--release-banner-height={`${releaseBanner ? releaseBannerHeight : 0}px`}
