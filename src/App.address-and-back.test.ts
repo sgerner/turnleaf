@@ -2,6 +2,7 @@
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { flushSync, mount, unmount } from 'svelte';
+import type * as ReleasesModule from './lib/github/releases';
 import type * as ThemesModule from './lib/themes/themes';
 
 const mocks = vi.hoisted(() => {
@@ -140,9 +141,13 @@ vi.mock('./lib/sync/sync', () => ({
   flushProgress: syncMocks.flushProgress,
 }));
 
-vi.mock('./lib/github/releases', () => ({
-  fetchLatestGithubRelease: mocks.fetchLatestGithubRelease,
-}));
+vi.mock('./lib/github/releases', async (importOriginal) => {
+  const actual = await importOriginal<typeof ReleasesModule>();
+  return {
+    ...actual,
+    fetchLatestGithubRelease: mocks.fetchLatestGithubRelease,
+  };
+});
 
 vi.mock('./lib/themes/themes', async (importOriginal) => {
   const actual = await importOriginal<typeof ThemesModule>();
