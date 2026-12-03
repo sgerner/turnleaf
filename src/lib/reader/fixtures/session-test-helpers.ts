@@ -76,8 +76,7 @@ export function createMockEpubHarness(options: MockEpubHarnessOptions = {}) {
 
   const defaultDisplay = options.display ?? (async () => {});
   const defaultGetContents = options.getContents ?? ((): unknown[] => loadedContents);
-  const defaultCurrentLocationImpl = options.currentLocation ?? ((): unknown => undefined);
-  const defaultCurrentLocation = vi.fn<() => unknown>(defaultCurrentLocationImpl);
+  const defaultCurrentLocation = options.currentLocation ?? ((): unknown => undefined);
 
   const rendition = {
     hooks: { content: { register: vi.fn() }, unloaded: { register: vi.fn() } },
@@ -95,7 +94,7 @@ export function createMockEpubHarness(options: MockEpubHarnessOptions = {}) {
     display: vi.fn<(target?: string) => Promise<void>>(defaultDisplay),
     next: vi.fn(async () => {}),
     prev: vi.fn(async () => {}),
-    currentLocation: defaultCurrentLocation,
+    currentLocation: vi.fn<() => unknown>(defaultCurrentLocation),
     resize: vi.fn(),
     destroy: vi.fn(),
   };
@@ -120,7 +119,14 @@ export function createMockEpubHarness(options: MockEpubHarnessOptions = {}) {
     load: vi.fn(),
     renderTo: vi.fn(() => rendition),
     destroy: vi.fn(),
-    packaging: { navPath: '' as string | false, ncxPath: '' as string | false },
+    packaging: {
+      navPath: '' as string | false,
+      ncxPath: '' as string | false,
+    } as {
+      navPath: string | false;
+      ncxPath: string | false;
+      metadata?: { direction?: string | null };
+    },
     spine,
     navigation: { toc: [] as MockTocItem[] },
   };
@@ -144,16 +150,15 @@ export function createMockEpubHarness(options: MockEpubHarnessOptions = {}) {
     rendition.display.mockImplementation(defaultDisplay);
     rendition.next = vi.fn(async () => {});
     rendition.prev = vi.fn(async () => {});
-    defaultCurrentLocation.mockReset();
-    defaultCurrentLocation.mockImplementation(defaultCurrentLocationImpl);
     if (
       typeof rendition.currentLocation === 'function' &&
-      'mockReset' in rendition.currentLocation &&
-      rendition.currentLocation !== defaultCurrentLocation
+      'mockReset' in rendition.currentLocation
     ) {
       rendition.currentLocation.mockReset();
+      rendition.currentLocation.mockImplementation(defaultCurrentLocation);
+    } else {
+      rendition.currentLocation = vi.fn<() => unknown>(defaultCurrentLocation);
     }
-    rendition.currentLocation = defaultCurrentLocation;
     rendition.resize.mockReset();
     rendition.resize.mockImplementation(() => {});
     rendition.destroy.mockReset();
