@@ -551,7 +551,7 @@ describe('Reader and .app-stage keyboard and hardware button behavior', () => {
     host.remove();
   });
 
-  it('scrolls .app-stage in onboarding and library views and after clicking Clear search or Clear library filters', async () => {
+  it('scrolls onboarding and restores keyboard focus after clearing library search and filters', async () => {
     mocks.setPlatform('web', false);
     mounted = mount(App, { target: host });
     await flushAll();
@@ -629,9 +629,9 @@ describe('Reader and .app-stage keyboard and hardware button behavior', () => {
     clearSearchButton.focus();
     flushSync(() => clearSearchButton.click());
 
-    expect(document.activeElement).toBe(document.body);
+    expect(document.activeElement).toBe(searchInput);
     window.dispatchEvent(new KeyboardEvent('keydown', { key: 'PageDown', cancelable: true }));
-    expect(libraryStage.scrollTop).toBe(350);
+    expect(libraryStage.scrollTop).toBe(0);
 
     // Click Clear library filters -> immediately operable
     const clearFiltersButton = host.querySelector<HTMLButtonElement>(
@@ -641,9 +641,10 @@ describe('Reader and .app-stage keyboard and hardware button behavior', () => {
     clearFiltersButton.focus();
     flushSync(() => clearFiltersButton.click());
 
-    expect(document.activeElement).toBe(document.body);
+    await flushAll();
+    expect(document.activeElement?.id).toBe('library-results');
     window.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', cancelable: true }));
-    expect(libraryStage.scrollTop).toBe(390);
+    expect(libraryStage.scrollTop).toBe(40);
 
     // Search with no matching books -> click Clear search and filters -> immediately operable
     searchInput.focus();
@@ -658,7 +659,8 @@ describe('Reader and .app-stage keyboard and hardware button behavior', () => {
     clearEmptyStateButton.focus();
     flushSync(() => clearEmptyStateButton.click());
 
-    expect(document.activeElement).toBe(document.body);
+    await flushAll();
+    expect(document.activeElement?.id).toBe('library-results');
     expect(libraryStage.scrollTop).toBe(0);
     window.dispatchEvent(new KeyboardEvent('keydown', { key: 'PageDown', cancelable: true }));
     expect(libraryStage.scrollTop).toBe(350);
