@@ -680,7 +680,11 @@ describe('Onboarding, inline Settings address editing, OPDS paste, and Android B
     expect(document.activeElement?.textContent?.trim()).toBe('Change server address');
     expect(mocks.exitApp).not.toHaveBeenCalled();
 
-    // 2nd Back at top-level prompt exits Turnleaf cleanly
+    // 2nd Back returns to the offline library, then Back exits Turnleaf.
+    pressAndroidBack();
+    await settle();
+    expect(target.querySelector('[data-credential-alert]')).not.toBeNull();
+    expect(mocks.exitApp).not.toHaveBeenCalled();
     pressAndroidBack();
     await settle();
     expect(mocks.exitApp).toHaveBeenCalledTimes(1);
@@ -1020,6 +1024,10 @@ describe('Onboarding, inline Settings address editing, OPDS paste, and Android B
     mocks.removeApiKey.mockRejectedValueOnce(new Error('SecureStorage remove failed'));
 
     instance = mount(App, { target });
+    await settle();
+    Array.from(target.querySelectorAll<HTMLButtonElement>('[data-credential-alert] button'))
+      .find((button) => button.textContent?.trim() === 'Enter auth key')!
+      .click();
     await settle();
 
     const changeAddressToggle = Array.from(target.querySelectorAll('button')).find(
@@ -1612,6 +1620,10 @@ describe('Onboarding, inline Settings address editing, OPDS paste, and Android B
 
     instance = mount(App, { target });
     await settle();
+    Array.from(target.querySelectorAll<HTMLButtonElement>('[data-credential-alert] button'))
+      .find((button) => button.textContent?.trim() === 'Enter auth key')!
+      .click();
+    await settle();
 
     // Same-address Onboarding reconnect (without clicking "Change server address")
     expect(target.querySelector('input[type="url"]')).toBeNull();
@@ -1738,6 +1750,10 @@ describe('Onboarding, inline Settings address editing, OPDS paste, and Android B
     );
 
     instance = mount(App, { target });
+    await settle();
+    Array.from(target.querySelectorAll<HTMLButtonElement>('[data-credential-alert] button'))
+      .find((button) => button.textContent?.trim() === 'Enter auth key')!
+      .click();
     await settle();
 
     setInputValue(target.querySelector<HTMLInputElement>('#kavita-auth-key')!, 'restricted-key');

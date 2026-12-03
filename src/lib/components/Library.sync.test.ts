@@ -27,6 +27,7 @@ import {
   markDownloaded,
   reconcileBooks,
   saveLocalProgress,
+  saveRemoteProgress,
   saveServer,
   setPreference,
   type BookRecord,
@@ -451,6 +452,62 @@ async function mountLibrary(
   });
   mountedInstances.push(instance);
   return { target, instance };
+}
+
+async function seedLegacySyncedProgress(
+  pageNum: number,
+  xpath: string,
+  cfi: string,
+): Promise<void> {
+  await saveRemoteProgress(
+    seededBook,
+    {
+      libraryId: seededBook.libraryId,
+      seriesId: seededBook.seriesId,
+      volumeId: seededBook.volumeId,
+      chapterId: seededBook.chapterId,
+      pageNum,
+      bookScrollId: xpath,
+      lastModifiedUtc: '2026-09-08T12:00:00Z',
+    },
+    null,
+    cfi,
+  );
+  const browserState = JSON.parse(localStorage.getItem('turnleaf_browser_database_v1') ?? '{}') as {
+    readingState: Record<string, Record<string, unknown>>;
+  };
+  delete browserState.readingState[seededBook.id]!.serverPageNum;
+  delete browserState.readingState[seededBook.id]!.serverXpath;
+  localStorage.setItem('turnleaf_browser_database_v1', JSON.stringify(browserState));
+}
+
+function mockProgressApi(pageNum: number, xpath: string): void {
+  vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+    const url = new URL(String(input));
+    if (url.pathname === '/api/Reader/progress') return new Response(null, { status: 204 });
+    if (url.pathname === '/api/Reader/get-progress') {
+      return jsonResponse({
+        libraryId: seededBook.libraryId,
+        seriesId: seededBook.seriesId,
+        volumeId: seededBook.volumeId,
+        chapterId: seededBook.chapterId,
+        pageNum,
+        bookScrollId: xpath,
+        lastModifiedUtc: '2026-09-08T12:00:00Z',
+      });
+    }
+    if (url.pathname === '/api/Library/libraries') {
+      return jsonResponse([{ id: 1, name: 'Books', type: 2 }]);
+    }
+    if (url.pathname === '/api/Series/v2') return jsonResponse([seriesListItem(pageNum)]);
+    if (url.pathname === '/api/Series/series-detail') {
+      return jsonResponse(seriesDetailPayload(pageNum));
+    }
+    if (url.pathname.startsWith('/api/Image/')) {
+      return new Response(new Blob(['cover']), { status: 200 });
+    }
+    return jsonResponse({});
+  });
 }
 
 beforeEach(async () => {
@@ -968,6 +1025,62 @@ describe('Library concurrent progress uploads and catalog refreshes', () => {
     for (const listener of networkListeners) listener({ connected: true, connectionType: 'wifi' });
     await new Promise((resolve) => setTimeout(resolve, 20));
     expect(progressSaveCount).toBe(0);
+  });
+
+  it('adopts a same-XPath Kavita page move for a legacy row without a stored baseline', async () => {
+    const xpath = '//body/DocFragment[2]/body/section[1]';
+    const cfi = 'epubcfi(/6/6!/4/2/4:0)';
+    await seedLegacySyncedProgress(20, xpath, cfi);
+    mockProgressApi(40, xpath);
+
+    const { target } = await mountLibrary();
+    await waitForCondition(() => Boolean(target.querySelector('[data-book-open]')));
+    expect(await getReadingState(seededBook.id)).toMatchObject({
+      cfi,
+      serverPageNum: null,
+      serverXpath: null,
+      pendingSync: false,
+    });
+
+    target.querySelector<HTMLButtonElement>('[data-book-open]')!.click();
+    flushSync();
+    await waitForCondition(async () => {
+      const state = await getReadingState(seededBook.id);
+      return state?.serverPageNum === 40 && state.cfi === '';
+    });
+    await waitForCondition(() => latestMockReaderProps !== null);
+    expect(latestMockReaderProps).not.toBeNull();
+    expect(await getReadingState(seededBook.id)).toMatchObject({
+      xpath,
+      percentage: 0.4,
+      serverPageNum: 40,
+      serverXpath: xpath,
+      pendingSync: false,
+    });
+  });
+
+  it('bootstraps the verified legacy baseline and retains the exact local CFI', async () => {
+    const xpath = '//body/DocFragment[2]/body/section[1]';
+    const cfi = 'epubcfi(/6/6!/4/2/4:0)';
+    await seedLegacySyncedProgress(20, xpath, cfi);
+    mockProgressApi(20, xpath);
+
+    const { target } = await mountLibrary();
+    await waitForCondition(() => Boolean(target.querySelector('[data-book-open]')));
+    target.querySelector<HTMLButtonElement>('[data-book-open]')!.click();
+    flushSync();
+
+    await waitForCondition(
+      async () => (await getReadingState(seededBook.id))?.serverPageNum === 20,
+    );
+    await waitForCondition(() => latestMockReaderProps !== null);
+    expect(await getReadingState(seededBook.id)).toMatchObject({
+      cfi,
+      xpath,
+      serverPageNum: 20,
+      serverXpath: xpath,
+      pendingSync: false,
+    });
   });
 
   it('keeps the latest reading progress when retrying a reader download', async () => {
