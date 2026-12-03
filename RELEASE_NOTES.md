@@ -4,6 +4,12 @@
 
 - fix: persist cover presence in SQLite and cache 404 cover misses
 
+- fix: keep saved sync errors translated after restarting Turnleaf
+
+- fix: narrow author and series filter choices to books matching the current library view
+
+- feat: save Kavita shelves for offline browsing and filter by individual writers
+
 - fix: sync reading progress promptly when moving to another EPUB chapter
 
 - fix: detect remote reading progress changes that keep the same EPUB locator

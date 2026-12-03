@@ -4,8 +4,11 @@ import { issue51VolumeDetail } from './fixtures/issue-51-volume-detail';
 import { mapSeriesToBooks } from './mapper';
 import {
   KavitaPayloadError,
+  normalizeCollections,
   normalizeKavitaUtcTimestamp,
   normalizeLibraries,
+  normalizeReadingListItems,
+  normalizeReadingLists,
   normalizeSeriesDetail,
   normalizeSeriesPage,
   sanitizeEpubFileName,
@@ -1178,6 +1181,51 @@ describe('normalizeKavitaUtcTimestamp', () => {
     '0000-12-31T16:00:00-08:00',
   ])('maps empty, malformed, impossible-calendar, and sentinel timestamp %j to null', (value) => {
     expect(normalizeKavitaUtcTimestamp(value)).toBeNull();
+  });
+});
+
+describe('normalizeReadingLists, normalizeReadingListItems, and normalizeCollections', () => {
+  it('normalizes reading lists and collections with fallback titles', () => {
+    expect(
+      normalizeReadingLists([
+        {
+          id: '12',
+          title: '  Hugo Winners  ',
+          promoted: true,
+          itemCount: '4',
+          summary: 'Selected novels',
+        },
+        { id: 15, title: '   ' },
+      ]),
+    ).toEqual([
+      { id: 12, title: 'Hugo Winners', promoted: true, itemCount: 4 },
+      { id: 15, title: 'Reading List 15', promoted: false, itemCount: 0 },
+    ]);
+
+    expect(
+      normalizeCollections([
+        { id: '9', title: '  Space Opera  ', promoted: true, itemCount: 7 },
+        { id: 10, title: null },
+      ]),
+    ).toEqual([
+      { id: 9, title: 'Space Opera', promoted: true, itemCount: 7 },
+      { id: 10, title: 'Collection 10', promoted: false, itemCount: 0 },
+    ]);
+  });
+
+  it('sorts reading list items by curated order and drops known non-EPUB media', () => {
+    const items = normalizeReadingListItems([
+      { id: 1, order: 2, seriesId: 20, chapterId: 200, seriesFormat: 3 },
+      { id: 2, order: 0, seriesId: 10, chapterId: 100, format: 3 },
+      { id: 3, order: 1, seriesId: 99, chapterId: 990, seriesFormat: 1 },
+      { id: 4, order: 1, seriesId: 30, chapterId: 0 },
+    ]);
+
+    expect(items).toEqual([
+      { id: 2, order: 0, seriesId: 10, chapterId: 100 },
+      { id: 4, order: 1, seriesId: 30, chapterId: 0 },
+      { id: 1, order: 2, seriesId: 20, chapterId: 200, seriesFormat: 3 },
+    ]);
   });
 });
 
