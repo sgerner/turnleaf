@@ -765,4 +765,19 @@ export const pt: PartialMessages = {
   'bookLabels.downloadedForOffline': 'baixado para leitura offline',
   'bookLabels.percentComplete': '{percent}% concluído',
   'bookLabels.bookActionsFor': 'Ações do livro {title}',
+
+  // Server continuity confirmation dialogs
+  'continuity.differentAccount.title': 'Redefinir a biblioteca local para esta conta?',
+  'continuity.differentAccount.body':
+    'Estas credenciais pertencem a outra conta do Kavita. A redefinição apagará seus livros salvos, downloads, marcadores, destaques, notas e progresso de leitura não sincronizado deste dispositivo.',
+  'continuity.incompatibleLibraries.title': 'Redefinir a biblioteca local para este servidor?',
+  'continuity.incompatibleLibraries.body':
+    'As bibliotecas de livros deste servidor não correspondem à sua biblioteca salva. A redefinição apagará seus livros salvos, downloads, marcadores, destaques, notas e progresso de leitura não sincronizado deste dispositivo.',
+  'continuity.unverified.title': 'Manter sua biblioteca salva ou redefinir os dados locais?',
+  'continuity.unverified.body':
+    'O Turnleaf não conseguiu verificar automaticamente se esta conexão usa a mesma conta do Kavita. Mantenha sua biblioteca salva se for a mesma conta ou redefina os dados locais se estiver trocando de conta.',
+  'continuity.keepAction': 'Manter biblioteca salva',
+  'continuity.keepingAction': 'Mantendo biblioteca…',
+  'continuity.resetAction': 'Redefinir dados locais',
+  'continuity.resettingAction': 'Redefinindo…',
 };
