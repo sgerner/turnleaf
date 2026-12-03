@@ -2,7 +2,11 @@
 
 ## Unreleased
 
-- feat: add swipe turns and intra-chapter scrubbing
+- feat: retain Kavita volume order and show book synopses and continuation
+
+- feat: adjust EPUB letter spacing and word spacing
+
+- perf: preload the Reader while preparing a book to open
 
 - perf: cache EPUB pagination geometry and preserve rapid page turns
 
@@ -15,6 +19,8 @@
 - feat: show a bookmark toggle for the visible EPUB page
 
 - perf: batch confirmed EPUB cleanup and reconcile the affected Library rows
+
+- feat: add swipe turns and intra-chapter scrubbing
 
 - feat: cancel EPUB downloads and retry failed downloads from the Library
 
