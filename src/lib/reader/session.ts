@@ -121,19 +121,34 @@ export interface ResolvedAnnotationLocation {
   percentage: number;
 }
 
+const CFI_STEP_PATTERN = /^(\d+)(?:\[.*\])?$/;
+
 export function parseCfiSpineIndex(cfi: string): number | null {
   const trimmed = cfi.trim();
-  if (!trimmed.startsWith('epubcfi(') || !trimmed.endsWith(')')) return null;
+  if (!trimmed.startsWith('epubcfi(/') || !trimmed.endsWith(')')) return null;
   const inner = trimmed.slice(8, -1);
-  const base = inner.split('!', 1)[0] ?? '';
-  const steps = base.split('/').filter(Boolean);
-  const spineStep = steps[1];
-  if (!spineStep) return null;
-  const match = spineStep.match(/^(\d+)(?:\[.*\])?$/);
-  if (!match?.[1]) return null;
-  const stepNumber = Number(match[1]);
-  if (!Number.isInteger(stepNumber) || stepNumber < 2 || stepNumber % 2 !== 0) return null;
-  return stepNumber / 2 - 1;
+  const bangIndex = inner.indexOf('!');
+  if (bangIndex <= 0) return null;
+  const base = inner.slice(0, bangIndex);
+  if (!base.startsWith('/')) return null;
+  const steps = base.slice(1).split('/');
+  if (steps.length !== 2) return null;
+  const spineStepMatch = CFI_STEP_PATTERN.exec(steps[0] ?? '');
+  const itemStepMatch = CFI_STEP_PATTERN.exec(steps[1] ?? '');
+  if (!spineStepMatch?.[1] || !itemStepMatch?.[1]) return null;
+  const spineStep = Number(spineStepMatch[1]);
+  const itemStep = Number(itemStepMatch[1]);
+  if (
+    !Number.isSafeInteger(spineStep) ||
+    !Number.isSafeInteger(itemStep) ||
+    spineStep < 2 ||
+    spineStep % 2 !== 0 ||
+    itemStep < 2 ||
+    itemStep % 2 !== 0
+  ) {
+    return null;
+  }
+  return itemStep / 2 - 1;
 }
 
 export type ReaderKeyboardAction = 'next' | 'previous' | 'clear-selection' | null;
@@ -342,20 +357,6 @@ interface ActiveHighlightViewState {
   overlay: SVGSVGElement | null;
   contents: Contents | null;
   onResize: (() => void) | null;
-}
-
-function parseCfiSectionIndex(cfi: string): number | null {
-  const trimmed = cfi.trim();
-  if (!trimmed.startsWith('epubcfi(') || !trimmed.endsWith(')')) return null;
-  const inner = trimmed.slice(8, -1);
-  const chapterPart = inner.split('!')[0] ?? '';
-  const stepPart = chapterPart.split(':')[0] ?? '';
-  const steps = stepPart.split('/').filter(Boolean);
-  const spineStep = steps[1];
-  if (!spineStep) return null;
-  const stepNumber = Number.parseInt(spineStep, 10);
-  if (!Number.isFinite(stepNumber) || stepNumber <= 0) return null;
-  return stepNumber % 2 === 0 ? stepNumber / 2 - 1 : (stepNumber - 1) / 2;
 }
 
 function sameStringList(left: readonly string[], right: readonly string[]): boolean {
@@ -4184,6 +4185,7 @@ export class ReaderSession {
   private readonly contentCleanups = new Map<Contents, Array<() => void>>();
   private readonly contentLinkStates = new Map<Contents, ContentLinkState>();
   private highlightsBySection = new Map<number, string[]>();
+  private unscopedHighlightCfis: string[] = [];
   private searchHighlight: { cfi: string; sectionIndex: number } | null = null;
   private activeSearchAbort: AbortController | null = null;
   private searchTaskChain: Promise<void> = Promise.resolve();
@@ -5336,18 +5338,23 @@ export class ReaderSession {
 
   updateHighlights(annotations: Array<{ cfi: string }>): void {
     const nextBySection = new Map<number, string[]>();
+    const nextUnscoped: string[] = [];
     const seen = new Set<string>();
     for (const annotation of annotations) {
       const cfi = annotation.cfi.trim();
       if (!cfi || seen.has(cfi)) continue;
-      const sectionIndex = parseCfiSectionIndex(cfi);
-      if (sectionIndex === null) continue;
       seen.add(cfi);
+      const sectionIndex = parseCfiSpineIndex(cfi);
+      if (sectionIndex === null) {
+        nextUnscoped.push(cfi);
+        continue;
+      }
       const bucket = nextBySection.get(sectionIndex);
       if (bucket) bucket.push(cfi);
       else nextBySection.set(sectionIndex, [cfi]);
     }
 
+    const unscopedChanged = !sameStringList(this.unscopedHighlightCfis, nextUnscoped);
     const changedSections = new Set<number>();
     for (const [sectionIndex, prevList] of this.highlightsBySection) {
       const nextList = nextBySection.get(sectionIndex);
@@ -5363,15 +5370,15 @@ export class ReaderSession {
     }
 
     this.highlightsBySection = nextBySection;
-    if (nextBySection.size === 0 && this.searchHighlight === null) {
+    this.unscopedHighlightCfis = nextUnscoped;
+    const hasHighlights =
+      nextBySection.size > 0 || nextUnscoped.length > 0 || this.searchHighlight !== null;
+    if (!hasHighlights) {
       this.highlightStyleKey = null;
     }
     if (!this.rendition) return;
 
-    const palette =
-      nextBySection.size > 0 || this.searchHighlight !== null
-        ? this.resolvePalette(this.appearance?.mode ?? 'light')
-        : null;
+    const palette = hasHighlights ? this.resolvePalette(this.appearance?.mode ?? 'light') : null;
     const styleKey = palette
       ? JSON.stringify({ highlight: palette.highlight, searchHighlight: palette.searchHighlight })
       : null;
@@ -5380,7 +5387,7 @@ export class ReaderSession {
     if (styleKey !== null) {
       this.highlightStyleKey = styleKey;
     }
-    if (changedSections.size === 0 && !styleChanged) return;
+    if (changedSections.size === 0 && !unscopedChanged && !styleChanged) return;
 
     this.collectActiveViews();
     for (const [view, state] of this.activeViews) {
@@ -5388,14 +5395,16 @@ export class ReaderSession {
         this.disposeHighlightView(view);
         continue;
       }
-      if (state.sectionIndex === null) continue;
-      if (changedSections.has(state.sectionIndex)) {
+      const sectionChanged =
+        unscopedChanged || (state.sectionIndex !== null && changedSections.has(state.sectionIndex));
+      const viewHasHighlights =
+        nextUnscoped.length > 0 ||
+        (state.sectionIndex !== null &&
+          (nextBySection.has(state.sectionIndex) ||
+            this.searchHighlight?.sectionIndex === state.sectionIndex));
+      if (sectionChanged) {
         this.syncViewHighlights(view, state, true);
-      } else if (
-        styleChanged &&
-        (nextBySection.has(state.sectionIndex) ||
-          this.searchHighlight?.sectionIndex === state.sectionIndex)
-      ) {
+      } else if (styleChanged && viewHasHighlights) {
         this.syncViewHighlights(view, state, false);
       }
     }
@@ -5404,7 +5413,7 @@ export class ReaderSession {
 
   setSearchHighlight(cfi: string | null): void {
     const trimmed = cfi?.trim() ?? '';
-    const nextSectionIndex = trimmed ? parseCfiSectionIndex(trimmed) : null;
+    const nextSectionIndex = trimmed ? parseCfiSpineIndex(trimmed) : null;
     const next =
       trimmed && nextSectionIndex !== null
         ? { cfi: trimmed, sectionIndex: nextSectionIndex }
@@ -5418,7 +5427,11 @@ export class ReaderSession {
     if (previous) changedSections.add(previous.sectionIndex);
     if (next) changedSections.add(next.sectionIndex);
     this.searchHighlight = next;
-    if (this.highlightsBySection.size === 0 && next === null) {
+    if (
+      this.highlightsBySection.size === 0 &&
+      this.unscopedHighlightCfis.length === 0 &&
+      next === null
+    ) {
       this.highlightStyleKey = null;
     }
     if (!this.rendition || changedSections.size === 0) return;
@@ -5775,7 +5788,7 @@ export class ReaderSession {
           ? options.pivotCfi
           : (this.current?.start.cfi ?? this.rendition?.location?.start.cfi ?? null);
       const pivotCfi = rawPivot?.trim() || null;
-      const pivotSectionIndex = pivotCfi ? parseCfiSectionIndex(pivotCfi) : null;
+      const pivotSectionIndex = pivotCfi ? parseCfiSpineIndex(pivotCfi) : null;
 
       let startPos =
         pivotSectionIndex !== null
@@ -6044,7 +6057,9 @@ export class ReaderSession {
     });
     const highlightsNeedUpdate =
       previous !== null &&
-      (this.highlightsBySection.size > 0 || this.searchHighlight !== null) &&
+      (this.highlightsBySection.size > 0 ||
+        this.unscopedHighlightCfis.length > 0 ||
+        this.searchHighlight !== null) &&
       (previous.mode !== value.mode ||
         tokensChanged ||
         this.highlightStyleKey !== nextHighlightStyleKey);
@@ -6222,6 +6237,7 @@ export class ReaderSession {
     this.paletteCache.clear();
     this.highlightStyleKey = null;
     this.highlightsBySection.clear();
+    this.unscopedHighlightCfis = [];
     this.searchHighlight = null;
     this.reflowPending = false;
     this.reflowAnchorCfi = null;
@@ -6443,22 +6459,24 @@ export class ReaderSession {
     }
   }
 
+  private getHighlightCfisForSection(sectionIndex: number | null): readonly string[] {
+    const scoped = sectionIndex !== null ? this.highlightsBySection.get(sectionIndex) : undefined;
+    if (!scoped || scoped.length === 0) return this.unscopedHighlightCfis;
+    if (this.unscopedHighlightCfis.length === 0) return scoped;
+    return [...scoped, ...this.unscopedHighlightCfis];
+  }
+
   private syncViewHighlights(
     view: EpubHighlightView,
     state: ActiveHighlightViewState,
     checkResize: boolean,
   ): void {
-    const cfis =
-      state.sectionIndex !== null ? this.highlightsBySection.get(state.sectionIndex) : undefined;
+    const cfis = this.getHighlightCfisForSection(state.sectionIndex);
     const activeSearchCfi =
       state.sectionIndex !== null && this.searchHighlight?.sectionIndex === state.sectionIndex
         ? this.searchHighlight.cfi
         : null;
-    if (
-      !view.element ||
-      !view.contents ||
-      ((!cfis || cfis.length === 0) && activeSearchCfi === null)
-    ) {
+    if (!view.element || !view.contents || (cfis.length === 0 && activeSearchCfi === null)) {
       state.overlay?.remove();
       state.overlay = null;
       return;
@@ -6477,7 +6495,7 @@ export class ReaderSession {
         return;
       }
     }
-    this.renderViewHighlights(view, state, cfis ?? [], activeSearchCfi);
+    this.renderViewHighlights(view, state, cfis, activeSearchCfi);
   }
 
   private renderViewHighlights(

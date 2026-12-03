@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- perf: virtualize long Reader notes and bookmarks panels
+
 - fix: release detached EPUB contents and preserve selection during clipboard writes
 
 - perf: index chapter links and refresh them after late layout changes
