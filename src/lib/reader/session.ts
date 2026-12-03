@@ -17,6 +17,7 @@ import {
 } from './color-contrast';
 import {
   MAX_READER_SEARCH_RESULTS,
+  compareSearchCfis,
   normalizeReaderSearchQuery,
   searchSectionMatches,
   selectChapterStepMatch,
@@ -6156,6 +6157,10 @@ export class ReaderSession {
     });
   }
 
+  hasPendingUserNavigation(): boolean {
+    return this.hasPendingNavigation();
+  }
+
   applyAppearance(value: Appearance): void {
     const previous = this.appearance;
     this.appearance = { ...value };
@@ -9256,10 +9261,38 @@ export class ReaderSession {
         if (!rendition) return false;
         const revisionAtAttemptStart = this.resizeRevision;
         try {
+          if (target.contentXPath !== '/html/body') {
+            let targetDocument = this.getLoadedContents().find(
+              (item) => item.sectionIndex === target.spineIndex,
+            )?.document;
+            if (!targetDocument) {
+              const wasLoaded = Boolean(section.contents);
+              try {
+                const request = this.book.load.bind(this.book) as (
+                  url: string,
+                ) => Promise<Document>;
+                await section.load(request);
+                targetDocument = section.document ?? undefined;
+              } finally {
+                if (!wasLoaded) section.unload();
+              }
+            }
+            if (
+              !this.isCurrentLocationOperation(generation) ||
+              !targetDocument ||
+              !resolveContentXPath(targetDocument, target.contentXPath)
+            ) {
+              return false;
+            }
+          }
           if (!(await this.displayAtGeneration(section.href, generation))) {
             return false;
           }
           if (!this.isCurrentLocationOperation(generation)) return false;
+          const liveSection = this.readCurrentRenditionLocation();
+          if (!liveSection?.start?.cfi || liveSection.start.index !== target.spineIndex) {
+            return false;
+          }
           if (target.contentXPath === '/html/body') return true;
           const revisionAfterSection = this.resizeRevision;
           const contents = this.getLoadedContents().find(
@@ -9275,8 +9308,15 @@ export class ReaderSession {
           if (!node) return false;
           const cfi = this.cfiFromXPathNode(contents, node);
           if (!(contents.range(cfi) as Range | null)) return false;
-          if (await this.displayAtGeneration(cfi, generation)) {
-            return true;
+          const displayedTarget = await this.displayAtGeneration(cfi, generation);
+          if (displayedTarget) {
+            const live = this.readCurrentRenditionLocation();
+            if (!live?.start?.cfi || live.start.index !== target.spineIndex) return false;
+            if (live.start.cfi === cfi) return true;
+            if (!live.end?.cfi) return false;
+            const fromStart = compareSearchCfis(live.start.cfi, cfi);
+            const toEnd = compareSearchCfis(cfi, live.end.cfi);
+            return fromStart !== null && fromStart <= 0 && toEnd !== null && toEnd <= 0;
           }
           if (
             this.isCurrentLocationOperation(generation) &&
