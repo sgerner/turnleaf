@@ -9,8 +9,11 @@ import {
   applyNetworkStatusChange,
   canAttemptKavitaRequest,
   createReachabilityState,
+  didReachabilityTransportChange,
   hasActiveTransport,
   isKavitaNetworkFailure,
+  isOutageBannerCause,
+  isStickyBannerCause,
 } from './reachability';
 
 describe('active transport detection and reachability transitions', () => {
@@ -267,5 +270,46 @@ describe('active transport detection and reachability transitions', () => {
       disconnected: false,
       shouldReconnect: true,
     });
+  });
+
+  it('detects active-to-active transport changes and classifies sticky vs outage banner causes', () => {
+    const wifiUnvalidated = createReachabilityState(
+      { connected: false, connectionType: 'wifi' },
+      { native: true },
+    );
+    const wifiValidated = createReachabilityState(
+      { connected: true, connectionType: 'wifi' },
+      { native: true },
+    );
+    const cellular = createReachabilityState(
+      { connected: true, connectionType: 'cellular' },
+      { native: true },
+    );
+    const disconnected = createReachabilityState(
+      { connected: false, connectionType: 'none' },
+      { native: true },
+    );
+
+    expect(didReachabilityTransportChange(wifiUnvalidated, wifiUnvalidated)).toBe(false);
+    expect(didReachabilityTransportChange(wifiUnvalidated, wifiValidated)).toBe(true);
+    expect(didReachabilityTransportChange(wifiValidated, cellular)).toBe(true);
+    expect(didReachabilityTransportChange(disconnected, wifiValidated)).toBe(false);
+    expect(didReachabilityTransportChange(wifiValidated, disconnected)).toBe(false);
+
+    expect(isStickyBannerCause('authentication')).toBe(true);
+    expect(isStickyBannerCause('invalid-response')).toBe(true);
+    expect(isStickyBannerCause('offline')).toBe(false);
+    expect(isStickyBannerCause('network')).toBe(false);
+    expect(isStickyBannerCause('server')).toBe(false);
+    expect(isStickyBannerCause('refresh-error')).toBe(false);
+    expect(isStickyBannerCause(null)).toBe(false);
+
+    expect(isOutageBannerCause('offline')).toBe(true);
+    expect(isOutageBannerCause('network')).toBe(true);
+    expect(isOutageBannerCause('server')).toBe(true);
+    expect(isOutageBannerCause('authentication')).toBe(false);
+    expect(isOutageBannerCause('invalid-response')).toBe(false);
+    expect(isOutageBannerCause('refresh-error')).toBe(false);
+    expect(isOutageBannerCause(null)).toBe(false);
   });
 });

@@ -356,6 +356,8 @@ async function mountLibrary(onServerDeleted = vi.fn(), sizedStage = false) {
 }
 
 beforeEach(async () => {
+  const { resetNativeNetworkTracker } = await import('../native/network');
+  resetNativeNetworkTracker();
   networkConnected = true;
   isNativePlatform = false;
   networkListeners.clear();
