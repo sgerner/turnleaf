@@ -31,6 +31,11 @@
     type ServerConfig,
   } from './lib/database/database';
   import {
+    emptyServerShelves,
+    getServerShelves,
+    type ServerShelvesSnapshot,
+  } from './lib/database/shelves';
+  import {
     clearBootLocaleCache,
     getLocalePreference,
     getResolvedLocale,
@@ -101,6 +106,7 @@
     PENDING_SERVER_IDENTITY_GATE_PREFERENCE_KEY,
     SERVER_IDENTITY_BINDING_PREFERENCE_KEY,
     'syncFurthest',
+    'libraryShelf',
     'librarySort',
     'libraryAuthor',
     'librarySeries',
@@ -150,6 +156,7 @@
     credentialRef: string;
     books: BookRecord[];
     preferences: ReadonlyMap<string, string>;
+    shelves: ServerShelvesSnapshot;
     networkStatus: ConnectionStatus | null;
     networkHandoff: StartupNetworkHandoff;
   };
@@ -348,7 +355,7 @@
           : preferences;
 
       let credentialFailed = false;
-      const [themeLoaded, loadedKey, savedBooks, networkStatus] = await Promise.all([
+      const [themeLoaded, loadedKey, savedBooks, savedShelves, networkStatus] = await Promise.all([
         themePromise,
         saved
           ? credentialsReady
@@ -359,6 +366,9 @@
               })
           : Promise.resolve(null),
         saved ? getBooks(saved.id, { includeDescription: false }) : Promise.resolve([]),
+        saved
+          ? getServerShelves(saved.id).catch(() => emptyServerShelves())
+          : Promise.resolve(emptyServerShelves()),
         saved ? initialStatusPromise : Promise.resolve(null),
         localePromise,
       ]);
@@ -401,6 +411,7 @@
           credentialRef: saved.credentialRef,
           books: savedBooks,
           preferences: hydratedPreferences,
+          shelves: savedShelves,
           networkStatus,
           networkHandoff,
         };
@@ -818,6 +829,7 @@
         mode={uiMode}
         initialBooks={preloaded?.books}
         initialPreferences={preloaded?.preferences}
+        initialShelves={preloaded?.shelves}
         initialNetworkStatus={preloaded?.networkStatus}
         initialNetworkHandoff={preloaded?.networkHandoff}
         onThemeChange={(value) => {

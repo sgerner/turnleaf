@@ -75,6 +75,7 @@ describe('Android Back handler stack', () => {
       cancelServerAddressEdit: vi.fn(),
       cancelDeleteServer: vi.fn(),
       closeSettings: vi.fn(),
+      closeCombobox: vi.fn(),
       hideFilters: vi.fn(),
     };
     const baseState = {
@@ -89,6 +90,7 @@ describe('Android Back handler stack', () => {
       settingsBusy: false,
       retryingCredentialCleanup: false,
       settingsVisible: false,
+      hasOpenCombobox: false,
       filtersVisible: false,
     };
 
@@ -206,6 +208,12 @@ describe('Android Back handler stack', () => {
         actions,
       ),
     ).toBe(true);
+    expect(actions.hideFilters).not.toHaveBeenCalled();
+
+    expect(
+      handleLibraryBack({ ...baseState, hasOpenCombobox: true, filtersVisible: true }, actions),
+    ).toBe(true);
+    expect(actions.closeCombobox).toHaveBeenCalledOnce();
     expect(actions.hideFilters).not.toHaveBeenCalled();
 
     expect(handleLibraryBack({ ...baseState, filtersVisible: true }, actions)).toBe(true);

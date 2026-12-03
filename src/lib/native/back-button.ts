@@ -62,6 +62,7 @@ export interface LibraryBackState {
   settingsBusy?: boolean;
   retryingCredentialCleanup?: boolean;
   settingsVisible: boolean;
+  hasOpenCombobox?: boolean;
   filtersVisible: boolean;
 }
 
@@ -74,6 +75,7 @@ export interface LibraryBackActions {
   cancelServerAddressEdit?: () => void;
   cancelDeleteServer?: () => void;
   closeSettings: () => void;
+  closeCombobox?: () => void;
   hideFilters: () => void;
 }
 
@@ -113,6 +115,10 @@ export function handleLibraryBack(state: LibraryBackState, actions: LibraryBackA
     return true;
   }
   if (state.retryingCredentialCleanup) {
+    return true;
+  }
+  if (state.hasOpenCombobox) {
+    actions.closeCombobox?.();
     return true;
   }
   if (state.filtersVisible) {
