@@ -22,6 +22,7 @@
     type Appearance,
     type ReadingMode,
   } from '../reader/appearance';
+  import { hasInteractiveReaderFocus } from '../reader/interactive-focus';
   import {
     ReaderSession,
     resolveReaderKeyboardAction,
@@ -85,6 +86,7 @@
     restoreModalFocus,
     trapModalKeydown,
   } from '../a11y/modal-focus';
+  import { scrollElementByPage } from '../a11y/stage-scroll';
   import ConfirmDialog from './ConfirmDialog.svelte';
   import {
     MAX_TOC_VISUAL_DEPTH,
@@ -232,7 +234,9 @@
   let bookmarkMessage = $state('');
   let bookmarkLimitMessage = $state('');
   let annotations = $state<StoredAnnotation[]>([]);
-  const androidReader = Capacitor.getPlatform?.() === 'android';
+  const platform = Capacitor.getPlatform?.();
+  const androidReader = platform === 'android';
+  const nativeReader = Capacitor.isNativePlatform() || androidReader || platform === 'ios';
   let exportMessage = $state('');
   let exportFallback = $state('');
   let exporting = $state(false);
@@ -342,22 +346,54 @@
   let resumeHandle: PluginListenerHandle | null = null;
   let removeBackHandler: (() => void) | null = null;
   let syncingLatest = $state(false);
+  let interactiveReaderFocus = $state(false);
   let destroyed = false;
   let localNavigationDuringSession = false;
   let navigationGeneration = 0;
   let annotationsPanelGeneration = 0;
   let activeBookId = untrack(() => bookId);
-  const nativeFeatures = Capacitor.isNativePlatform()
+  const nativeFeatures = nativeReader
     ? createReaderNativeFeatures({
         hideStatusBar: () => StatusBar.hide({ animation: Animation.None }),
         showStatusBar: () => StatusBar.show({ animation: Animation.None }),
         setReaderChrome: (enabled) => ReaderChrome.setEnabled({ enabled }),
+        setPageButtons:
+          platform === 'android'
+            ? (enabled) => ReaderChrome.setPageButtons?.({ enabled }) ?? Promise.resolve()
+            : undefined,
         setVolumeButtons: (enabled) => VolumeButtons.setEnabled({ enabled }),
         setKeepAwake: (enabled) => KeepAwake.setEnabled({ enabled }),
       })
     : null;
 
   const preferenceKeys = $derived(readerPreferenceKeys(bookId));
+  const nativePageButtonsEnabled = $derived(
+    !startupOpenFailed && !hasOpenReaderPanel() && !interactiveReaderFocus,
+  );
+
+  function syncInteractiveReaderFocus(): void {
+    if (destroyed) return;
+    interactiveReaderFocus = hasInteractiveReaderFocus(null, viewport);
+  }
+
+  function blurIfFocusedInside(container: HTMLElement | null): void {
+    if (
+      container &&
+      typeof document !== 'undefined' &&
+      document.activeElement instanceof HTMLElement &&
+      container.contains(document.activeElement)
+    ) {
+      document.activeElement.blur();
+    }
+  }
+
+  function handleFocusTransition(event?: Event): void {
+    if (destroyed) return;
+    if (event?.type !== 'focusout') {
+      syncInteractiveReaderFocus();
+    }
+    queueMicrotask(syncInteractiveReaderFocus);
+  }
 
   onMount(async () => {
     onMountChange?.(true);
@@ -365,10 +401,16 @@
     document.title = `${title} · Turnleaf`;
     if (registerBackHandler) removeBackHandler = registerBackHandler(handleBackButton);
     window.addEventListener('keydown', handleKeyboardNavigation);
+    window.addEventListener('focusin', handleFocusTransition);
+    window.addEventListener('focusout', handleFocusTransition);
+    window.addEventListener('blur', handleFocusTransition);
+    window.addEventListener('turnleafVolumeButton', handleVolumeButton);
+    window.addEventListener('turnleafPageButton', handlePageButton);
     readerShell.addEventListener('pointerdown', trackMarginPointer);
     readerShell.addEventListener('pointermove', trackMarginDrag);
     readerShell.addEventListener('pointercancel', trackMarginDrag);
     readerShell.addEventListener('click', handleMarginClick);
+    syncInteractiveReaderFocus();
     const requestedBookId = bookId;
     const requestedKeys = readerPreferenceKeys(requestedBookId);
     const preferences = await getPreferences([
@@ -517,6 +559,7 @@
       },
       handleKeyboardNavigation,
       (illustration, opener) => openImageViewer(illustration, opener),
+      handleFocusTransition,
     );
     if (!destroyed) {
       sessionReady = true;
@@ -536,13 +579,19 @@
         queuePreference(preferenceKeys.annotations, serializeAnnotations(annotations));
       }
       updateDocumentTitle();
+      syncInteractiveReaderFocus();
     }
   }
 
   async function enableNativeReaderChrome(): Promise<void> {
-    if (!nativeFeatures) return;
+    if (!nativeFeatures || destroyed) return;
+    syncInteractiveReaderFocus();
     try {
-      await nativeFeatures.enable(appearance.keepAwake, androidReader && appearance.volumeButtons);
+      await nativeFeatures.enable(
+        appearance.keepAwake,
+        appearance.volumeButtons && !hasOpenReaderPanel(),
+        nativePageButtonsEnabled,
+      );
     } catch {
       // Native reader chrome is optional; the reader itself should keep working.
     }
@@ -582,8 +631,24 @@
   });
 
   $effect(() => {
-    if (!nativeFeatures || !androidReader) return;
+    if (!nativeFeatures) return;
     void nativeFeatures.setVolumeButtons(appearance.volumeButtons && !hasOpenReaderPanel());
+  });
+
+  $effect.pre(() => {
+    if (!nativeFeatures) return;
+    void nativeFeatures.setPageButtons(nativePageButtonsEnabled);
+  });
+
+  $effect(() => {
+    void controlsVisible;
+    void footerVisible;
+    void selectedText;
+    void linkReturnTarget;
+    void searchMatchBarVisible;
+    void sessionReady;
+    void hasOpenReaderPanel();
+    void tick().then(syncInteractiveReaderFocus);
   });
 
   $effect(() => {
@@ -659,6 +724,8 @@
 
   onDestroy(() => {
     flushPendingAppearance();
+    session?.destroy();
+    session = null;
     destroyed = true;
     navigationGeneration += 1;
     annotationsPanelGeneration += 1;
@@ -666,6 +733,11 @@
     removeBackHandler?.();
     removeBackHandler = null;
     window.removeEventListener('keydown', handleKeyboardNavigation);
+    window.removeEventListener('focusin', handleFocusTransition);
+    window.removeEventListener('focusout', handleFocusTransition);
+    window.removeEventListener('blur', handleFocusTransition);
+    window.removeEventListener('turnleafVolumeButton', handleVolumeButton);
+    window.removeEventListener('turnleafPageButton', handlePageButton);
     readerShell?.removeEventListener('pointerdown', trackMarginPointer);
     readerShell?.removeEventListener('pointermove', trackMarginDrag);
     readerShell?.removeEventListener('pointercancel', trackMarginDrag);
@@ -683,7 +755,6 @@
     resumeHandle = null;
     void handle?.remove();
     void nativeFeatures?.disable();
-    session?.destroy();
   });
 
   function showControls(): void {
@@ -777,6 +848,7 @@
     revokeIllustrationUrl(current);
     const opener = imageViewerOpener;
     imageViewerOpener = null;
+    blurIfFocusedInside(imageViewerDialog);
     restoreModalFocus(
       opener,
       () =>
@@ -806,6 +878,7 @@
     restoreReturnLink = false,
   ): void {
     pauseChromeHide();
+    blurIfFocusedInside(readerConfirmPanel);
     readerConfirm = null;
     if (activeIllustration) {
       revokeIllustrationUrl(activeIllustration);
@@ -823,6 +896,7 @@
     error = '';
     const opener = errorOpener;
     errorOpener = null;
+    blurIfFocusedInside(errorPanel);
     void tick().then(() => {
       const fallback = errorFallbackTarget();
       errorRestoreReturnLink = false;
@@ -912,6 +986,7 @@
     settingsVisible = false;
     const opener = settingsOpener;
     settingsOpener = null;
+    blurIfFocusedInside(settingsPanel);
     restoreModalFocus(opener);
     resumeChromeHide();
   }
@@ -938,6 +1013,7 @@
 
   function closeToc(): void {
     const opener = tocOpener;
+    blurIfFocusedInside(tocPanel);
     resetTocDialogState();
     restoreModalFocus(opener);
     resumeChromeHide();
@@ -967,6 +1043,7 @@
     bookmarkLimitMessage = '';
     const opener = bookmarksOpener;
     bookmarksOpener = null;
+    blurIfFocusedInside(bookmarksPanel);
     restoreModalFocus(opener);
     resumeChromeHide();
   }
@@ -1073,6 +1150,7 @@
     exportMessage = '';
     const opener = annotationsOpener;
     annotationsOpener = null;
+    blurIfFocusedInside(annotationsPanel);
     restoreModalFocus(
       opener,
       () =>
@@ -1112,12 +1190,18 @@
     searchStepping = false;
     const opener = searchOpener;
     searchOpener = null;
+    blurIfFocusedInside(searchPanel);
     restoreModalFocus(opener);
     resumeChromeHide();
   }
 
   function closeOpenSubpanels(): void {
     flushPendingAppearance();
+    blurIfFocusedInside(settingsPanel);
+    blurIfFocusedInside(tocPanel);
+    blurIfFocusedInside(bookmarksPanel);
+    blurIfFocusedInside(annotationsPanel);
+    blurIfFocusedInside(searchPanel);
     settingsVisible = false;
     resetTocDialogState();
     bookmarksVisible = false;
@@ -1153,6 +1237,7 @@
     opener: HTMLElement | null = activeElement(),
   ): void {
     pauseChromeHide();
+    blurIfFocusedInside(readerConfirmPanel);
     readerConfirm = null;
     if (activeIllustration) {
       revokeIllustrationUrl(activeIllustration);
@@ -1169,6 +1254,7 @@
     pendingSyncLocation = null;
     const opener = syncConfirmationOpener;
     syncConfirmationOpener = null;
+    blurIfFocusedInside(syncConfirmationPanel);
     if (restore) {
       restoreModalFocus(opener, () => readerToolbar ?? topRevealButton);
     }
@@ -1176,6 +1262,7 @@
   }
 
   function cancelReaderConfirm(): void {
+    blurIfFocusedInside(readerConfirmPanel);
     readerConfirm = null;
     resumeChromeHide();
   }
@@ -1853,6 +1940,7 @@
     bookmarks = removeBookmark(bookmarks, bookmark.id);
     if (editingBookmarkId === bookmark.id) editingBookmarkId = null;
     if (bookmarks.length < MAX_BOOKMARKS) bookmarkLimitMessage = '';
+    blurIfFocusedInside(readerConfirmPanel);
     readerConfirm = null;
     queuePreference(preferenceKeys.bookmarks, serializeLocations(bookmarks));
     const deletedMessage = t('reader.bookmarks.deleted', { label: bookmark.label });
@@ -2081,6 +2169,7 @@
     annotationDrafts.delete(annotation.id);
     if (editingAnnotationId === annotation.id) editingAnnotationId = null;
     if (annotations.length < MAX_ANNOTATIONS) annotationLimitMessage = '';
+    blurIfFocusedInside(readerConfirmPanel);
     readerConfirm = null;
     session?.updateHighlights(annotations);
     queuePreference(preferenceKeys.annotations, serializeAnnotations(annotations));
@@ -2699,6 +2788,7 @@
     const restoreFocus = Boolean(
       searchMatchBar && document.activeElement && searchMatchBar.contains(document.activeElement),
     );
+    blurIfFocusedInside(searchMatchBar);
     searchController?.abort();
     searchController = null;
     searching = false;
@@ -2740,6 +2830,7 @@
         if (!isCurrentNavigationAttempt(reader, attempt)) return;
       }
       searchReturnTarget = null;
+      blurIfFocusedInside(searchMatchBar);
       searchMatchBarVisible = false;
       activeSearchMatch = null;
       activeSearchStep = null;
@@ -3010,12 +3101,122 @@
     }
   }
 
+  function readHardwareButtonDirection(event: Event): 'next' | 'previous' | null {
+    const candidate = event as CustomEvent<{ direction?: unknown }> & { direction?: unknown };
+    const direction = candidate.detail?.direction ?? candidate.direction;
+    return direction === 'next' || direction === 'previous' ? direction : null;
+  }
+
   function handleVolumeButton(event: Event): void {
-    if (!appearance.volumeButtons || hasOpenReaderPanel()) return;
-    const detail = (event as CustomEvent<{ direction?: string }>).detail;
-    if (detail?.direction === 'next' || detail?.direction === 'previous') {
-      void turn(detail.direction);
+    if (destroyed || !appearance.volumeButtons || hasOpenReaderPanel()) return;
+    const direction = readHardwareButtonDirection(event);
+    if (direction) {
+      void turn(direction);
     }
+  }
+
+  const DIALOG_NATIVE_PAGE_KEY_SELECTOR = [
+    'input:not([type="checkbox"]):not([type="radio"]):not([type="button"]):not([type="submit"]):not([type="reset"])',
+    'select',
+    'textarea',
+    '[contenteditable="true"]',
+    '[role="slider"]',
+    '[role="spinbutton"]',
+    '[role="listbox"]',
+    '[role="combobox"]',
+    '[role="textbox"]',
+    '[role="searchbox"]',
+  ].join(',');
+
+  function getDialogScrollableMetrics(candidate: HTMLElement): {
+    clientHeight: number;
+    maxScrollTop: number;
+  } {
+    if (candidate === tocScrollContainer && tocTypographyDirty) {
+      refreshTocRowHeight(false);
+    }
+    const clientHeight =
+      candidate === tocScrollContainer
+        ? tocViewportHeight(candidate)
+        : candidate.clientHeight > 0
+          ? candidate.clientHeight
+          : 0;
+    const scrollHeight = Math.max(
+      candidate.scrollHeight,
+      candidate === tocScrollContainer && tocVirtualized ? tocRows.length * tocRowHeight : 0,
+    );
+    return {
+      clientHeight,
+      maxScrollTop: Math.max(0, scrollHeight - clientHeight),
+    };
+  }
+
+  function scrollOpenReaderDialog(direction: 'next' | 'previous'): void {
+    const panel = activeReaderModal()?.panel;
+    if (!panel || !panel.isConnected) return;
+    const active =
+      typeof document !== 'undefined' &&
+      document.activeElement instanceof Element &&
+      panel.contains(document.activeElement)
+        ? document.activeElement
+        : null;
+    if (active?.closest(DIALOG_NATIVE_PAGE_KEY_SELECTOR)) return;
+
+    let scrollContainer: HTMLElement | null = null;
+    let scrollMetrics: { clientHeight: number; maxScrollTop: number } | null = null;
+
+    for (
+      let current: HTMLElement | null = active instanceof HTMLElement ? active : panel;
+      current;
+      current = current === panel ? null : current.parentElement
+    ) {
+      const metrics = getDialogScrollableMetrics(current);
+      if (metrics.maxScrollTop > 0) {
+        scrollContainer = current;
+        scrollMetrics = metrics;
+        break;
+      }
+    }
+
+    if (!scrollContainer && panel === tocPanel && tocScrollContainer) {
+      const metrics = getDialogScrollableMetrics(tocScrollContainer);
+      if (metrics.maxScrollTop > 0) {
+        scrollContainer = tocScrollContainer;
+        scrollMetrics = metrics;
+      }
+    }
+
+    if (!scrollContainer) {
+      for (const candidate of panel.querySelectorAll<HTMLElement>(
+        '.overflow-auto, .overflow-y-auto',
+      )) {
+        const metrics = getDialogScrollableMetrics(candidate);
+        if (metrics.maxScrollTop > 0) {
+          scrollContainer = candidate;
+          scrollMetrics = metrics;
+          break;
+        }
+      }
+    }
+
+    if (!scrollContainer || !scrollMetrics) return;
+    if (scrollElementByPage(scrollContainer, direction, scrollMetrics)) {
+      if (scrollContainer === tocScrollContainer) {
+        scheduleTocVirtualWindow();
+      }
+    }
+  }
+
+  function handlePageButton(event: Event): void {
+    if (destroyed) return;
+    const direction = readHardwareButtonDirection(event);
+    if (!direction) return;
+    if (hasOpenReaderPanel()) {
+      scrollOpenReaderDialog(direction);
+      return;
+    }
+    if (hasInteractiveReaderFocus(null, viewport)) return;
+    void turn(direction);
   }
 
   function activeReaderModal(): { panel: HTMLElement | null; close: () => void } | null {
@@ -3079,7 +3280,7 @@
   }
 
   function handleKeyboardNavigation(event: KeyboardEvent): void {
-    if (destroyed || event.defaultPrevented) return;
+    if (destroyed || event.defaultPrevented || event.isComposing) return;
     if (
       !event.ctrlKey &&
       !event.metaKey &&
@@ -3111,6 +3312,7 @@
     const action = resolveReaderKeyboardAction(event, {
       hasOpenPanel: hasOpenReaderPanel(),
       hasSelection: selectedText !== null,
+      container: viewport,
     });
     if (!action) return;
     event.preventDefault();
@@ -3466,16 +3668,6 @@
     if (hasOpenReaderPanel()) return;
     showControls();
   }
-
-  if (Capacitor.isNativePlatform()) {
-    window.addEventListener('turnleafVolumeButton', handleVolumeButton);
-  }
-
-  onDestroy(() => {
-    if (Capacitor.isNativePlatform()) {
-      window.removeEventListener('turnleafVolumeButton', handleVolumeButton);
-    }
-  });
 </script>
 
 <main
@@ -3515,7 +3707,7 @@
     <button
       type="button"
       aria-label={t('reader.previousPage')}
-      aria-keyshortcuts="ArrowLeft PageUp"
+      aria-keyshortcuts="ArrowLeft ArrowUp PageUp Shift+Space"
       onclick={() => turn('previous')}
     ></button>
     <button
@@ -3527,7 +3719,7 @@
     <button
       type="button"
       aria-label={t('reader.nextPage')}
-      aria-keyshortcuts="ArrowRight PageDown Space"
+      aria-keyshortcuts="ArrowRight ArrowDown PageDown Space"
       onclick={() => turn('next')}
     ></button>
   </nav>
@@ -3579,6 +3771,7 @@
       data-controls
       inert={hasTopLevelAlert()}
       transition:fade={{ duration: 120 }}
+      onoutroend={syncInteractiveReaderFocus}
     >
       <header
         bind:this={readerToolbar}
@@ -3762,6 +3955,7 @@
           tabindex="-1"
           onkeydown={(event) => trapModalKeydown(event, settingsPanel!, closeSettings)}
           transition:fly={{ y: 12, duration: 150 }}
+          onoutroend={syncInteractiveReaderFocus}
         >
           {@render readerPanelHeader(
             'reader-appearance-title',
@@ -3960,7 +4154,7 @@
             />
             {t('reader.appearance.keepAwake')}
           </label>
-          {#if androidReader}
+          {#if nativeReader}
             <label class="mt-4 flex min-h-12 items-center gap-3">
               <input
                 class="checkbox"
@@ -3989,6 +4183,7 @@
             trapModalKeydown(event, tocPanel!, closeToc);
           }}
           transition:fly={{ y: 12, duration: 150 }}
+          onoutroend={syncInteractiveReaderFocus}
         >
           {@render readerPanelHeader(
             'reader-contents-title',
@@ -4099,6 +4294,7 @@
           tabindex="-1"
           onkeydown={(event) => trapModalKeydown(event, searchPanel!, closeSearch)}
           transition:fly={{ y: 12, duration: 150 }}
+          onoutroend={syncInteractiveReaderFocus}
         >
           {@render readerPanelHeader(
             'reader-search-title',
@@ -4240,6 +4436,7 @@
           tabindex="-1"
           onkeydown={(event) => trapModalKeydown(event, bookmarksPanel!, closeBookmarks)}
           transition:fly={{ y: 12, duration: 150 }}
+          onoutroend={syncInteractiveReaderFocus}
         >
           {@render readerPanelHeader(
             'reader-bookmarks-title',
@@ -4393,6 +4590,7 @@
           tabindex="-1"
           onkeydown={(event) => trapModalKeydown(event, annotationsPanel!, closeAnnotations)}
           transition:fly={{ y: 12, duration: 150 }}
+          onoutroend={syncInteractiveReaderFocus}
         >
           {@render readerPanelHeader(
             'reader-annotations-title',
@@ -4915,6 +5113,7 @@
       role="presentation"
       inert={Boolean(error)}
       transition:fade={{ duration: 120 }}
+      onoutroend={syncInteractiveReaderFocus}
       onclick={(event) => event.target === event.currentTarget && closeSyncConfirmation()}
     >
       <div
@@ -5017,6 +5216,7 @@
       class="reader-alert-backdrop fixed inset-0 z-40 grid place-items-center bg-black/55"
       role="presentation"
       transition:fade={{ duration: 120 }}
+      onoutroend={syncInteractiveReaderFocus}
       onclick={(event) => {
         if (event.target === event.currentTarget && canDismissError()) dismissError();
       }}

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- fix: route Page Up and Page Down to the active reading surface
+
 - fix: wait for Android network handoffs before sending Kavita requests
 
 - fix: stack reader controls and unify Back and Escape dismissal

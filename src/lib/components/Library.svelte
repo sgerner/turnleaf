@@ -350,8 +350,9 @@
   let connectionGeneration = $state(0);
   let transitioningConnection = $state(false);
   let startupStateReadFailed = false;
-  let localProgressWriteWork: Promise<void> = Promise.resolve();
+  let localProgressWriteWork: Promise<void> | null = null;
   let relocatedWork: Promise<void> | null = null;
+  let drainingRelocated = false;
   type QueuedRelocation = {
     book: BookRecord;
     location: ReaderLocation;
@@ -997,6 +998,7 @@
 
   function clearSearch(): void {
     query = '';
+    activeElement()?.blur();
     syncVirtualWindow();
   }
 
@@ -1013,6 +1015,7 @@
     authorFilter = '';
     seriesFilter = '';
     sortOrder = 'title';
+    activeElement()?.blur();
     void setPreference('libraryDownloadedOnly', 'false');
     void setPreference('libraryHideCompleted', 'false');
     void setPreference('librarySort', sortOrder);
@@ -1838,11 +1841,17 @@
   }
 
   function trackLocalProgressWrite<T>(operation: () => Promise<T>): Promise<T> {
-    const run = localProgressWriteWork.then(operation);
-    localProgressWriteWork = run.then(
-      () => undefined,
-      () => undefined,
-    );
+    const previous = localProgressWriteWork;
+    const run = previous ? previous.then(operation) : operation();
+    const tracked = run
+      .then(
+        () => undefined,
+        () => undefined,
+      )
+      .finally(() => {
+        if (localProgressWriteWork === tracked) localProgressWriteWork = null;
+      });
+    localProgressWriteWork = tracked;
     return run;
   }
 
@@ -5325,6 +5334,7 @@
     expectedReaderGeneration = openGeneration,
   ): Promise<void> {
     if (
+      deletingServer ||
       localAccessBlocked ||
       book.serverId !== expectedServerId ||
       expectedReaderGeneration !== openGeneration ||
@@ -5340,6 +5350,7 @@
     localProgressWriteGeneration += 1;
     const saved = await trackLocalProgressWrite(async () => {
       if (
+        deletingServer ||
         localAccessBlocked ||
         expectedReaderGeneration !== openGeneration ||
         !isCurrentConnection(expectedGeneration, expectedServerId, expectedCredentialRef) ||
@@ -5356,8 +5367,11 @@
       );
       return true;
     });
+    localProgressWriteGeneration += 1;
     if (
       !saved ||
+      destroyed ||
+      deletingServer ||
       localAccessBlocked ||
       expectedReaderGeneration !== openGeneration ||
       !isCurrentConnection(expectedGeneration, expectedServerId, expectedCredentialRef)
@@ -5423,6 +5437,7 @@
         }
       }
     } finally {
+      drainingRelocated = false;
       relocatedWork = null;
     }
   }
@@ -5450,8 +5465,9 @@
       expectedCredentialRef,
       expectedReaderGeneration,
     };
-    if (relocatedWork) return;
-    relocatedWork = Promise.resolve().then(drainRelocated);
+    if (relocatedWork || drainingRelocated) return;
+    drainingRelocated = true;
+    relocatedWork = drainRelocated();
   }
 
   async function syncLatestForReader(
@@ -6041,7 +6057,7 @@
       refreshController?.abort();
       await refreshWork;
     }
-    await localProgressWriteWork;
+    if (localProgressWriteWork) await localProgressWriteWork;
     await localReconcileWork;
     await sharedCoverLoader.waitForIdle();
   }
@@ -6962,7 +6978,7 @@
 
 {#if reading && !localAccessBlocked && reading.book.serverId === activeServer.id}
   {#await import('./Reader.svelte')}
-    <p class="m-8" role="status">{t('library.openingReader')}</p>
+    <p class="m-8" role="status" data-reader-opening>{t('library.openingReader')}</p>
   {:then { default: Reader }}
     {@const readerBook = reading.book}
     {@const readerGeneration = connectionGeneration}
