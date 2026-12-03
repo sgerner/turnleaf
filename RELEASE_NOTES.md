@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- fix: reconcile sync baselines and normalize conflict dialog units
 - fix: keep Kavita EPUB catalogs scoped to book and light novel libraries
 
 - feat: retain Kavita volume order and show book synopses and continuation

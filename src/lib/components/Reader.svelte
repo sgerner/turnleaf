@@ -592,7 +592,39 @@
           localNavigationDuringSession = true;
         }
         if (origin === 'navigation' || origin === 'link') {
-          onRelocated(next);
+          const effectiveToc = toc.length > 0 ? toc : nextSession.tableOfContents();
+          const effectiveSpineHrefs =
+            spineHrefs.length > 0 ? spineHrefs : (nextSession.spineHrefs?.() ?? []);
+          const effectiveTocIndex =
+            effectiveToc === toc && effectiveSpineHrefs === spineHrefs
+              ? tocIndex
+              : indexToc(effectiveToc, effectiveSpineHrefs, localizedSectionFallback);
+          const resolvedTocRow =
+            selectedTocRowIndex >= 0 &&
+            selectedTocRowIndex < effectiveTocIndex.items.length &&
+            selectedTocCfi !== null &&
+            next.cfi === selectedTocCfi
+              ? selectedTocRowIndex
+              : resolveActiveTocIndex(effectiveTocIndex, {
+                  href:
+                    selectedTocHref !== null && next.cfi === selectedTocCfi
+                      ? selectedTocHref
+                      : next.href,
+                  spineIndex: next.spineIndex,
+                  passedAnchors: next.passedAnchors,
+                  spineHrefs: effectiveSpineHrefs,
+                });
+          const resolvedChapterLabel =
+            effectiveTocIndex.items[resolvedTocRow]?.label.trim() ||
+            sectionLabelForHref(
+              effectiveTocIndex.labels,
+              next.href,
+              next.spineIndex,
+              effectiveSpineHrefs,
+              () => '',
+            ).trim() ||
+            null;
+          onRelocated({ ...next, chapterLabel: resolvedChapterLabel });
           locationHistory = recordLocation(
             locationHistory,
             next,

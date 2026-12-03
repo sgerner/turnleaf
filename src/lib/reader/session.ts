@@ -55,6 +55,7 @@ export interface ReaderLocation {
   pageIndex: number;
   pageCount: number;
   passedAnchors?: string[];
+  chapterLabel?: string | null;
 }
 
 export interface ReaderLinkReturnTarget extends Pick<ReaderLocation, 'cfi' | 'href'> {

@@ -4744,4 +4744,91 @@ describe('Reader virtualized Marks and Notes dialogs', () => {
     expect(exportedMarkdown).toContain('Saved passage 50');
     expect(exportedMarkdown).toContain('Saved passage 120');
   });
+
+  it('includes the active TOC chapterLabel in onRelocated payloads for navigation and link relocations', async () => {
+    const Reader = (await import('./Reader.svelte')).default;
+    tocMock.mockReturnValue([
+      { label: 'Chapter 1: Dawn', href: 'ch1.xhtml', children: [] },
+      { label: 'Chapter 2: Dusk', href: 'ch2.xhtml#sec-1', children: [] },
+    ]);
+    sessionConfig.spineHrefs = ['cover.xhtml', 'ch1.xhtml', 'ch2.xhtml', 'ch2-part2.xhtml'];
+
+    const relocatedCalls: ReaderLocation[] = [];
+    const target = document.createElement('div');
+    document.body.appendChild(target);
+    const reader = mount(Reader, {
+      target,
+      props: {
+        bookUrl: 'blob:toc-labels',
+        bookId: 'book-toc-labels',
+        title: 'TOC Labels Book',
+        onBack: vi.fn(),
+        onRelocated: (loc: ReaderLocation) => {
+          relocatedCalls.push(loc);
+        },
+      },
+    });
+    await vi.waitFor(() => expect(openSessionMock).toHaveBeenCalledOnce());
+    await settle();
+
+    sessionHooks.onLocation?.(
+      {
+        cfi: 'epubcfi(/6/2!/4/2)',
+        xpath: '//body/DocFragment[1]/body/p[1]',
+        percentage: 0.02,
+        href: 'cover.xhtml',
+        spineIndex: 0,
+        pageIndex: 0,
+        pageCount: 1,
+      },
+      'navigation',
+    );
+    await settle();
+
+    sessionHooks.onLocation?.(
+      {
+        cfi: 'epubcfi(/6/6!/4/2)',
+        xpath: '//body/DocFragment[3]/body/p[1]',
+        percentage: 0.35,
+        href: 'ch2.xhtml#sec-1',
+        spineIndex: 2,
+        pageIndex: 0,
+        pageCount: 4,
+      },
+      'navigation',
+    );
+    await settle();
+
+    sessionHooks.onLocation?.(
+      {
+        cfi: 'epubcfi(/6/8!/4/2)',
+        xpath: '//body/DocFragment[4]/body/p[1]',
+        percentage: 0.85,
+        href: 'ch2-part2.xhtml',
+        spineIndex: 3,
+        pageIndex: 2,
+        pageCount: 4,
+      },
+      'link',
+    );
+    await settle();
+
+    expect(relocatedCalls).toEqual([
+      expect.objectContaining({
+        cfi: 'epubcfi(/6/2!/4/2)',
+        chapterLabel: null,
+      }),
+      expect.objectContaining({
+        cfi: 'epubcfi(/6/6!/4/2)',
+        chapterLabel: 'Chapter 2: Dusk',
+      }),
+      expect.objectContaining({
+        cfi: 'epubcfi(/6/8!/4/2)',
+        chapterLabel: 'Chapter 2: Dusk',
+      }),
+    ]);
+
+    await unmount(reader);
+    target.remove();
+  });
 });
