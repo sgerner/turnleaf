@@ -8,6 +8,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import {
   diffShippingPackages,
   evaluateReleaseInputs,
+  extractShippingLockSnapshot,
   extractTestedRevision,
   formatReleaseCheckOutput,
   isBuildDevDependency,
@@ -130,6 +131,7 @@ describe('check-release-inputs', () => {
   describe('shipping path classification', () => {
     it('marks app code, assets, Android files, and bundler/build configs as shipping', () => {
       const shippingExamples = [
+        '.nvmrc',
         'index.html',
         'public/logo.png',
         'public/assets/sql-wasm.wasm',
@@ -155,7 +157,9 @@ describe('check-release-inputs', () => {
         'tsconfig.app.json',
         'capacitor.config.ts',
         'scripts/android-build.mjs',
+        'scripts/capacitor-plugins.mjs',
         'scripts/check-android-sdk.mjs',
+        'scripts/check-capacitor-manifests.mjs',
         'scripts/dev-proxy.ts',
         'scripts/epubjs-bundle-stubs.ts',
         'scripts/run-command.mjs',
@@ -184,7 +188,9 @@ describe('check-release-inputs', () => {
         'eslint.config.js',
         'tsconfig.node.json',
         'ios/App/App.xcodeproj/project.pbxproj',
+        'ios/App/CapApp-SPM/Package.swift',
         'scripts/android-build.test.mjs',
+        'scripts/check-capacitor-manifests.test.mjs',
         'scripts/dev-proxy.test.ts',
         'scripts/epubjs-bundle-stubs.test.ts',
         'scripts/github-release.mjs',
@@ -368,12 +374,41 @@ describe('check-release-inputs', () => {
       expect(diff).toEqual({ changed: false, reasons: [] });
     });
 
-    it('flags version, runtime dependencies, overrides, and build devDependencies changes in package.json', () => {
+    it('ignores root version bumps in package.json and package-lock.json while flagging dependencies, overrides, and build devDependencies', () => {
       const bumpedVersion = structuredClone(basePkg);
       bumpedVersion.version = '0.4.1';
+      const bumpedLock = makeLock({
+        '': {
+          name: 'turnleaf',
+          version: '0.4.1',
+          dependencies: { ...bumpedVersion.dependencies },
+          devDependencies: { ...bumpedVersion.devDependencies },
+        },
+      });
+      bumpedLock.version = '0.4.1';
+
       expect(
-        diffShippingPackages({ basePackageJson: basePkg, headPackageJson: bumpedVersion }).changed,
-      ).toBe(true);
+        diffShippingPackages({
+          basePackageJson: basePkg,
+          headPackageJson: bumpedVersion,
+        }),
+      ).toEqual({ changed: false, reasons: [] });
+
+      expect(
+        diffShippingPackages({
+          basePackageJson: basePkg,
+          headPackageJson: bumpedVersion,
+          basePackageLock: makeLock(),
+          headPackageLock: bumpedLock,
+        }),
+      ).toEqual({ changed: false, reasons: [] });
+
+      expect(
+        diffShippingPackages({
+          basePackageLock: makeLock(),
+          headPackageLock: bumpedLock,
+        }),
+      ).toEqual({ changed: false, reasons: [] });
 
       const bumpedRuntime = structuredClone(basePkg);
       bumpedRuntime.dependencies.epubjs = '^0.3.94';
@@ -394,37 +429,185 @@ describe('check-release-inputs', () => {
       ).toBe(true);
     });
 
-    it('flags resolved runtime, transitive runtime, override, and build package changes in package-lock.json', () => {
+    it('flags resolved runtime, transitive svelte/bundler/@ionic, optional, required peer, linked, and nested node_modules package changes', () => {
       const headPkgEslintOnly = structuredClone(basePkg);
       headPkgEslintOnly.devDependencies.eslint = '^10.16.0';
+      headPkgEslintOnly.devDependencies.prettier = '^3.11.0';
 
-      // Transitive runtime version changed during a lockfile refresh alongside eslint
-      const runtimeLockBump = diffShippingPackages({
-        basePackageJson: basePkg,
-        headPackageJson: headPkgEslintOnly,
-        basePackageLock: makeLock(),
-        headPackageLock: makeLock({
-          'node_modules/jeep-sqlite': { version: '2.7.3', integrity: 'sha512-jeep-2' },
-        }),
-      });
-      expect(runtimeLockBump.changed).toBe(true);
-      expect(runtimeLockBump.reasons[0]).toContain('jeep-sqlite');
-
-      // Transitive build @tailwindcss/oxide version changed in lockfile
-      const buildLockBump = diffShippingPackages({
-        basePackageJson: basePkg,
-        headPackageJson: basePkg,
-        basePackageLock: makeLock(),
-        headPackageLock: makeLock({
-          'node_modules/@tailwindcss/oxide': {
-            version: '4.3.6',
-            dev: true,
-            integrity: 'sha512-two-2',
+      const richBaseLock = makeLock({
+        'node_modules/svelte': {
+          version: '5.59.2',
+          integrity: 'sha512-svelte-1',
+          dependencies: {
+            clsx: '^2.1.1',
+            'esm-env': '^1.2.2',
           },
-        }),
+        },
+        'node_modules/clsx': { version: '2.1.1', integrity: 'sha512-clsx-1' },
+        'node_modules/esm-env': { version: '1.2.2', integrity: 'sha512-esmenv-1' },
+        'node_modules/vite': {
+          version: '8.3.8',
+          dev: true,
+          integrity: 'sha512-vite-1',
+          dependencies: {
+            lightningcss: '^1.33.0',
+            postcss: '^8.5.33',
+            rolldown: '~1.3.2',
+          },
+          optionalDependencies: {
+            fsevents: '~2.3.3',
+          },
+          peerDependencies: {
+            '@types/node': '^20.19.0 || >=22.12.0',
+            'required-bundler-peer': '^1.0.0',
+          },
+          peerDependenciesMeta: {
+            '@types/node': { optional: true },
+          },
+        },
+        'node_modules/lightningcss': { version: '1.33.0', dev: true, integrity: 'sha512-lcss-1' },
+        'node_modules/postcss': { version: '8.5.33', dev: true, integrity: 'sha512-pcss-1' },
+        'node_modules/rolldown': { version: '1.3.2', dev: true, integrity: 'sha512-roll-1' },
+        'node_modules/fsevents': {
+          version: '2.3.3',
+          dev: true,
+          optional: true,
+          integrity: 'sha512-fsev-1',
+        },
+        'node_modules/required-bundler-peer': {
+          version: '1.0.0',
+          dev: true,
+          integrity: 'sha512-req-peer-1',
+        },
+        'node_modules/@types/node': {
+          version: '26.6.6',
+          dev: true,
+          integrity: 'sha512-types-node-1',
+        },
+        'node_modules/@capacitor/cli': {
+          version: '8.6.0',
+          dev: true,
+          integrity: 'sha512-cap-cli-1',
+          dependencies: {
+            '@ionic/utils-fs': '^3.1.7',
+            'cordova-ios': '^7.1.0',
+            'local-build-helper': 'file:packages/local-build-helper',
+          },
+        },
+        'node_modules/@ionic/utils-fs': {
+          version: '3.1.7',
+          dev: true,
+          integrity: 'sha512-ionic-fs-1',
+          dependencies: {
+            'fs-extra': '^9.0.0',
+          },
+        },
+        'node_modules/@ionic/utils-fs/node_modules/fs-extra': {
+          version: '9.1.0',
+          dev: true,
+          integrity: 'sha512-nested-fse-1',
+        },
+        'node_modules/local-build-helper': {
+          resolved: 'packages/local-build-helper',
+          link: true,
+        },
+        'packages/local-build-helper': {
+          version: '0.1.0',
+          dependencies: {
+            'linked-leaf': '^1.0.0',
+          },
+        },
+        'node_modules/linked-leaf': {
+          version: '1.0.0',
+          integrity: 'sha512-linked-leaf-1',
+        },
+        'node_modules/cordova-ios': {
+          version: '7.1.0',
+          dev: true,
+          integrity: 'sha512-cordova-ios-1',
+        },
+        'node_modules/prettier': {
+          version: '3.10.1',
+          dev: true,
+          integrity: 'sha512-prettier-1',
+        },
       });
-      expect(buildLockBump.changed).toBe(true);
-      expect(buildLockBump.reasons[0]).toContain('@tailwindcss/oxide');
+
+      for (const [pkgKey, expectedLabel] of [
+        ['node_modules/jeep-sqlite', 'jeep-sqlite'],
+        ['node_modules/@tailwindcss/oxide', '@tailwindcss/oxide'],
+        ['node_modules/clsx', 'clsx'],
+        ['node_modules/esm-env', 'esm-env'],
+        ['node_modules/rolldown', 'rolldown'],
+        ['node_modules/lightningcss', 'lightningcss'],
+        ['node_modules/postcss', 'postcss'],
+        ['node_modules/fsevents', 'fsevents'],
+        ['node_modules/required-bundler-peer', 'required-bundler-peer'],
+        ['node_modules/@ionic/utils-fs', '@ionic/utils-fs'],
+        [
+          'node_modules/@ionic/utils-fs/node_modules/fs-extra',
+          '@ionic/utils-fs/node_modules/fs-extra',
+        ],
+        ['node_modules/linked-leaf', 'linked-leaf'],
+      ]) {
+        const nextLock = structuredClone(richBaseLock);
+        nextLock.packages[pkgKey] = {
+          ...nextLock.packages[pkgKey],
+          integrity: `${nextLock.packages[pkgKey].integrity}-updated`,
+        };
+        const diff = diffShippingPackages({
+          basePackageJson: basePkg,
+          headPackageJson: headPkgEslintOnly,
+          basePackageLock: richBaseLock,
+          headPackageLock: nextLock,
+        });
+        expect(diff.changed, `expected ${pkgKey} bump to be shipping`).toBe(true);
+        expect(diff.reasons[0]).toContain(expectedLabel);
+      }
+
+      // Optional peerDependencies (@types/node when unreferenced elsewhere), cordova-ios, and prettier stay ignored
+      const nonShippingLock = structuredClone(richBaseLock);
+      nonShippingLock.packages['node_modules/@types/node'].version = '26.6.11';
+      nonShippingLock.packages['node_modules/cordova-ios'].version = '7.2.0';
+      nonShippingLock.packages['node_modules/prettier'].version = '3.11.0';
+      expect(
+        diffShippingPackages({
+          basePackageJson: basePkg,
+          headPackageJson: headPkgEslintOnly,
+          basePackageLock: richBaseLock,
+          headPackageLock: nonShippingLock,
+        }),
+      ).toEqual({ changed: false, reasons: [] });
+    });
+
+    it('tracks shipping roots and transitive packages in the repository lockfile', () => {
+      const repoPkg = JSON.parse(readFileSync(join(REPO_ROOT, 'package.json'), 'utf8'));
+      const repoLock = JSON.parse(readFileSync(join(REPO_ROOT, 'package-lock.json'), 'utf8'));
+      const snapshot = extractShippingLockSnapshot(repoLock, repoPkg);
+      const trackedKeys = Object.keys(snapshot.resolvedPackages);
+
+      for (const expectedPkg of [
+        'node_modules/svelte',
+        'node_modules/clsx',
+        'node_modules/esm-env',
+        'node_modules/rolldown',
+        'node_modules/lightningcss',
+        'node_modules/postcss',
+        'node_modules/@ionic/utils-fs',
+        'node_modules/@ionic/utils-fs/node_modules/fs-extra',
+        'node_modules/localforage/node_modules/lie',
+      ]) {
+        expect(trackedKeys, `expected ${expectedPkg} in snapshot`).toContain(expectedPkg);
+      }
+
+      for (const excludedPkg of [
+        'node_modules/@capacitor/ios',
+        'node_modules/eslint',
+        'node_modules/vitest',
+        'node_modules/prettier',
+      ]) {
+        expect(trackedKeys, `expected ${excludedPkg} to be excluded`).not.toContain(excludedPkg);
+      }
     });
   });
 
@@ -601,6 +784,46 @@ describe('check-release-inputs', () => {
       expect(shippingDecision.shouldRelease).toBe(true);
       expect(shippingDecision.baseRevision).toBe(firstSha);
       expect(shippingDecision.reason).toContain('src/App.svelte');
+
+      // 7. SemVer tag commit (chore(release): vX.Y.Z) with only RELEASE_MANAGED_PATHS, docs, workflow, or iOS changes -> should_release=false
+      gitInDir(repoDir, ['tag', 'v0.2.0', shippingSha]);
+      writeRepoFile(repoDir, 'README.md', '# Turnleaf\n\niOS-only release docs.\n');
+      writeRepoFile(repoDir, '.github/workflows/ci.yml', 'name: CI\n');
+      writeRepoFile(
+        repoDir,
+        'RELEASE_NOTES.md',
+        '# Release Notes\n\n## 0.2.1\n\n- fix: iOS sync\n',
+      );
+      writeRepoFile(
+        repoDir,
+        'ios/App/App.xcodeproj/project.pbxproj',
+        'MARKETING_VERSION = 0.2.1;\n',
+      );
+      writeRepoFile(repoDir, 'ios/App/CapApp-SPM/Package.swift', '// swift-tools-version: 5.9\n');
+      writeRepoFile(
+        repoDir,
+        'package.json',
+        JSON.stringify({ name: 'turnleaf', version: '0.2.1', dependencies: {} }, null, 2),
+      );
+      gitInDir(repoDir, ['add', '.']);
+      gitInDir(repoDir, ['commit', '-m', 'chore(release): v0.2.1']);
+      const nonShippingTagSha = gitInDir(repoDir, ['rev-parse', 'HEAD']);
+      gitInDir(repoDir, ['tag', '-a', 'v0.2.1', '-m', 'Release v0.2.1']);
+
+      const nonShippingTagDecision = await evaluateReleaseInputs({
+        cwd: repoDir,
+        env: {
+          GITHUB_REPOSITORY: 'sgerner/turnleaf',
+          GITHUB_EVENT_NAME: 'push',
+          GITHUB_REF_TYPE: 'tag',
+          GITHUB_REF_NAME: 'v0.2.1',
+          TESTED_REVISION: nonShippingTagSha,
+        },
+        spawnImpl: noReleaseSpawn.spawnImpl,
+      });
+      expect(nonShippingTagDecision.shouldRelease).toBe(false);
+      expect(nonShippingTagDecision.baseRevision).toBe(shippingSha);
+      expect(nonShippingTagDecision.reason).toContain('No shipping inputs changed');
     });
   });
 
@@ -633,8 +856,12 @@ describe('check-release-inputs', () => {
       expect(releaseCheckBlock).toContain('TESTED_REVISION: ${{ env.TESTED_REVISION }}');
       expect(releaseCheckBlock).toContain('run: npm run release:check');
 
+      const attestJobIndex = workflow.indexOf('  attest-release-apk:');
       const publishJobIndex = workflow.indexOf('  publish-github-release:');
-      const buildSection = workflow.slice(0, publishJobIndex);
+      expect(attestJobIndex).toBeGreaterThan(0);
+      expect(publishJobIndex).toBeGreaterThan(attestJobIndex);
+      const buildSection = workflow.slice(0, attestJobIndex);
+      const attestSection = workflow.slice(attestJobIndex, publishJobIndex);
       const buildSteps = buildSection
         .split(/\n {6}- name: /)
         .slice(1)
@@ -670,6 +897,8 @@ describe('check-release-inputs', () => {
         expect(step?.body).toContain("github.event_name == 'workflow_dispatch'");
       }
 
+      expect(attestSection).toContain("needs.build-release-apk.outputs.should_release == 'true'");
+
       const publishSection = workflow.slice(publishJobIndex);
       expect(publishSection).toContain("needs.build-release-apk.outputs.should_release == 'true'");
       expect(publishSection).toContain('contents: write');
@@ -690,8 +919,21 @@ describe('check-release-inputs', () => {
       },
     );
 
-    it.runIf(HAS_FULL_TAG_HISTORY)(
-      'classifies all 176 historical v* tag transitions into 45 non-shipping and 131 shipping releases',
+    it.runIf(HAS_FULL_TAG_HISTORY && hasGitCommit('refs/tags/v0.4.1'))(
+      'marks SemVer release commit v0.4.1 as should_release=false against parent commit v0.4.1~1',
+      async () => {
+        const result = await evaluateReleaseInputs({
+          argv: ['--base', 'v0.4.1~1', '--head', 'v0.4.1'],
+          cwd: REPO_ROOT,
+          env: {},
+        });
+        expect(result.shouldRelease).toBe(false);
+        expect(result.reason).toContain('No shipping inputs changed');
+      },
+    );
+
+    it.runIf(HAS_FULL_TAG_HISTORY && hasGitCommit('refs/tags/v0.4.1'))(
+      'classifies historical v* tag transitions across legacy and SemVer tags accurately',
       async () => {
         const allTags = execFileSync('git', ['tag', '-l', 'v*', '--sort=creatordate'], {
           cwd: REPO_ROOT,
@@ -702,28 +944,40 @@ describe('check-release-inputs', () => {
           .filter(Boolean);
 
         const startIdx = allTags.indexOf('v0.1.3+6');
-        const endIdx = allTags.indexOf('v0.3.5+225');
-        const historicalSlice = allTags.slice(startIdx, endIdx + 1);
-        expect(historicalSlice.length - 1).toBe(176);
+        const legacyEndIdx = allTags.indexOf('v0.3.5+225');
+        const semverEndIdx = allTags.indexOf('v0.4.1');
+        const fullSlice = allTags.slice(startIdx, semverEndIdx + 1);
+        expect(legacyEndIdx - startIdx).toBe(176);
+        expect(fullSlice.length - 1).toBe(184);
 
-        let shippingCount = 0;
-        let nonShippingCount = 0;
+        let legacyShippingCount = 0;
+        let legacyNonShippingCount = 0;
+        let totalShippingCount = 0;
+        let totalNonShippingCount = 0;
 
-        for (let i = 0; i < historicalSlice.length - 1; i += 1) {
+        for (let i = 0; i < fullSlice.length - 1; i += 1) {
           const decision = await evaluateReleaseInputs({
-            argv: ['--base', historicalSlice[i], '--head', historicalSlice[i + 1]],
+            argv: ['--base', fullSlice[i], '--head', fullSlice[i + 1]],
             cwd: REPO_ROOT,
             env: {},
           });
           if (decision.shouldRelease) {
-            shippingCount += 1;
+            totalShippingCount += 1;
+            if (startIdx + i < legacyEndIdx) {
+              legacyShippingCount += 1;
+            }
           } else {
-            nonShippingCount += 1;
+            totalNonShippingCount += 1;
+            if (startIdx + i < legacyEndIdx) {
+              legacyNonShippingCount += 1;
+            }
           }
         }
 
-        expect(nonShippingCount).toBe(45);
-        expect(shippingCount).toBe(131);
+        expect(legacyNonShippingCount).toBe(40);
+        expect(legacyShippingCount).toBe(136);
+        expect(totalNonShippingCount).toBe(40);
+        expect(totalShippingCount).toBe(144);
       },
       30_000,
     );

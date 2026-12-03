@@ -2,15 +2,11 @@
   import { onDestroy, onMount, tick, untrack, type Snippet } from 'svelte';
   import { fade, fly } from 'svelte/transition';
   import {
-    activateModal,
     activeElement,
-    deactivateModal,
     focusFirstElement,
     focusModal,
     restoreModalFocus,
-    snapshotModalBackground,
     trapModalKeydown,
-    type ModalStateSnapshot,
   } from '../a11y/modal-focus';
   import { t } from '../i18n/index.svelte';
 
@@ -25,7 +21,6 @@
     busyLabel,
     confirmDisabled = false,
     errorMessage = undefined,
-    snapshot = undefined,
     opener = undefined,
     fallbackFocus = undefined,
     inert = false,
@@ -45,7 +40,6 @@
     busyLabel?: string | undefined;
     confirmDisabled?: boolean | undefined;
     errorMessage?: string | undefined;
-    snapshot?: ModalStateSnapshot | null | undefined;
     opener?: HTMLElement | null | undefined;
     fallbackFocus?: HTMLElement | null | (() => HTMLElement | null) | undefined;
     inert?: boolean | undefined;
@@ -63,21 +57,7 @@
   let confirmationFailed = $state(false);
   let confirmed = false;
   let activeSubmission = 0;
-  let modalCleanup: (() => void) | null = null;
-  const capturedOpener = untrack(() =>
-    opener !== undefined ? opener : activeElement(dialogElement?.ownerDocument),
-  );
-  const initialSnapshot = untrack(() =>
-    snapshot !== undefined
-      ? snapshot
-      : snapshotModalBackground(
-          capturedOpener ??
-            (typeof document !== 'undefined'
-              ? (document.querySelector<HTMLElement>('.app-shell, .app-stage') ?? document.body)
-              : null),
-          '.app-stage',
-        ),
-  );
+  const capturedOpener = untrack(() => (opener !== undefined ? opener : activeElement()));
 
   const isBusy = $derived(busy || submitting);
   const resolvedCancelLabel = $derived(cancelLabel ?? t('common.cancel'));
@@ -86,24 +66,13 @@
   );
 
   onMount(() => {
-    if (dialogElement) {
-      modalCleanup = activateModal(
-        dialogElement,
-        modalCleanup,
-        '.app-stage',
-        !inert,
-        initialSnapshot,
-      );
-    } else {
-      focusModal(() => dialogElement);
-    }
+    if (dialogElement) focusFirstElement(dialogElement);
+    else focusModal(() => dialogElement);
   });
 
   onDestroy(() => {
     activeSubmission += 1;
     if (submitting) submitting = false;
-    deactivateModal(modalCleanup, dialogElement);
-    modalCleanup = null;
     if (!confirmed) {
       restoreModalFocus(capturedOpener, fallbackFocus);
     }
@@ -144,7 +113,7 @@
             submissionId === activeSubmission &&
             !isBusy &&
             dialogElement?.isConnected &&
-            !dialogElement.contains(activeElement(dialogElement.ownerDocument))
+            !dialogElement.contains(activeElement())
           ) {
             focusFirstElement(dialogElement);
           }

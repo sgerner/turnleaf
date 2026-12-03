@@ -12,9 +12,14 @@
   import TurnleafLogo from './lib/components/TurnleafLogo.svelte';
   import { clearDiagnostics, hydrateDiagnostics, recordDiagnostic } from './lib/diagnostics/log';
   import {
+    checkLatestGithubRelease,
     fetchLatestGithubRelease,
+    formatReleaseApkSizeMb,
+    formatReleasePublishedDate,
     isReleaseDismissed,
+    summarizeReleaseNotes,
     type ReleaseBanner,
+    type ReleaseCheckResult,
   } from './lib/github/releases';
   import * as database from './lib/database/database';
   import {
@@ -57,6 +62,7 @@
   } from './lib/kavita/connection';
   import {
     createStartupNetworkHandoff,
+    hasActiveTransport,
     type StartupNetworkHandoff,
   } from './lib/kavita/reachability';
   import { createBackButtonStack } from './lib/native/back-button';
@@ -144,8 +150,6 @@
   let readerOpen = $state(false);
   let releaseBanner = $state<ReleaseBanner | null>(null);
   let releaseBannerManual = $state(false);
-  let releaseBannerElement = $state<HTMLElement | null>(null);
-  let releaseBannerHeight = $state(0);
   let appStage = $state<HTMLDivElement | null>(null);
   let stageOverlayActive = $state(false);
   let startupLibrary = $state.raw<StartupLibraryHydration | null>(null);
@@ -489,18 +493,34 @@
     releaseBanner = latest;
   }
 
-  async function checkForReleaseManual(): Promise<ReleaseBanner | null> {
+  async function canCheckForAndroidReleaseManual(): Promise<boolean> {
+    if (Capacitor.getPlatform() !== 'android') return false;
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) return false;
+    const status = await Network.getStatus().catch(() => null);
+    const browserOnline = typeof navigator === 'undefined' ? true : navigator.onLine !== false;
+    return hasActiveTransport(status, {
+      native: true,
+      browserOnline,
+    });
+  }
+
+  async function checkForReleaseManual(): Promise<ReleaseCheckResult | null> {
     const checkRevision = ++releaseCheckRevision;
-    if (!(await canCheckForAndroidRelease())) return null;
-    if (!mounted || checkRevision !== releaseCheckRevision) return null;
+    if (!(await canCheckForAndroidReleaseManual())) return null;
+    if (destroyed || !mounted || checkRevision !== releaseCheckRevision) return null;
     dismissedReleaseVersion = null;
-    const latest = await fetchLatestGithubRelease(__APP_VERSION__);
-    if (!mounted || checkRevision !== releaseCheckRevision) return null;
-    if (!(await canCheckForAndroidRelease())) return null;
-    if (!mounted || checkRevision !== releaseCheckRevision) return null;
-    releaseBannerManual = Boolean(latest);
-    releaseBanner = latest;
-    return latest;
+    const result = await checkLatestGithubRelease(__APP_VERSION__);
+    if (destroyed || !mounted || checkRevision !== releaseCheckRevision) return null;
+    if (!(await canCheckForAndroidReleaseManual())) return null;
+    if (destroyed || !mounted || checkRevision !== releaseCheckRevision) return null;
+    if (result.status === 'update_available') {
+      releaseBannerManual = true;
+      releaseBanner = result.release;
+    } else if (result.status === 'up_to_date') {
+      releaseBannerManual = false;
+      releaseBanner = null;
+    }
+    return result;
   }
 
   function dismissReleaseBanner(event: MouseEvent): void {
@@ -566,37 +586,6 @@
     syncDocumentLang(getResolvedLocale());
     syncShellAppearanceChrome(uiTheme, uiMode, { readerActive: readerOpen });
   });
-
-  $effect(() => {
-    const banner = releaseBanner ? releaseBannerElement : null;
-    if (!banner) {
-      releaseBannerHeight = 0;
-      return;
-    }
-    const updateBannerHeight = (observedHeight = 0) => {
-      const rectHeight = banner.getBoundingClientRect().height;
-      releaseBannerHeight = Math.max(
-        0,
-        Math.ceil(rectHeight || observedHeight || banner.offsetHeight || 0),
-      );
-    };
-    const handleWindowResize = () => updateBannerHeight();
-    updateBannerHeight();
-    window.addEventListener('resize', handleWindowResize);
-    if (typeof ResizeObserver === 'undefined') {
-      return () => window.removeEventListener('resize', handleWindowResize);
-    }
-    const observer = new ResizeObserver((entries) => {
-      const entry = entries[0];
-      const boxHeight = entry?.borderBoxSize?.[0]?.blockSize ?? entry?.contentRect.height ?? 0;
-      updateBannerHeight(boxHeight);
-    });
-    observer.observe(banner);
-    return () => {
-      window.removeEventListener('resize', handleWindowResize);
-      observer.disconnect();
-    };
-  });
 </script>
 
 <svelte:window
@@ -616,20 +605,23 @@
   {/if}
 
   {#if releaseBanner}
+    {@const bannerLocale = getResolvedLocale()}
     {@const bannerTitle = normalizeReleaseTitle(releaseBanner.version, releaseBanner.title)}
-    <div
-      bind:this={releaseBannerElement}
-      class="release-banner"
-      data-release-banner=""
-      data-banner-height={releaseBannerHeight}
-      inert={stageOverlayActive}
-      transition:fade
-    >
+    {@const publishedDate = formatReleasePublishedDate(releaseBanner.publishedAt, bannerLocale)}
+    {@const apkSizeMb = formatReleaseApkSizeMb(releaseBanner.apkSizeBytes, bannerLocale)}
+    {@const bannerMetadata = [
+      publishedDate ? t('app.releasePublishedOn', { date: publishedDate }) : null,
+      apkSizeMb ? t('app.releaseApkSize', { size: apkSizeMb }) : null,
+    ]
+      .filter((part): part is string => Boolean(part))
+      .join(' · ')}
+    {@const bannerNotes = summarizeReleaseNotes(releaseBanner.notesSummary, releaseBanner.version)}
+    <div class="release-banner" inert={stageOverlayActive} transition:fade>
       <div class="mx-auto w-full max-w-4xl px-4 pb-2 pt-[max(1rem,env(safe-area-inset-top))]">
         <div
           class="flex flex-col gap-3 rounded-2xl preset-filled-surface-50-950 px-4 py-3 shadow-2xl sm:flex-row sm:items-center sm:justify-between"
         >
-          <div class="min-w-0">
+          <div class="min-w-0 flex-1">
             <p class="text-xs uppercase tracking-[0.3em] text-surface-700-300">
               {t('app.updateAvailable')}
             </p>
@@ -641,8 +633,18 @@
             <p class="text-sm text-surface-700-300">
               {releaseBannerManual ? t('app.updateFoundManual') : t('app.updateFoundAtStartup')}
             </p>
+            {#if bannerMetadata}
+              <p class="mt-1 text-xs tabular-nums text-surface-700-300">
+                {bannerMetadata}
+              </p>
+            {/if}
+            {#if bannerNotes}
+              <p class="mt-1 line-clamp-2 break-words text-xs text-surface-700-300">
+                {bannerNotes}
+              </p>
+            {/if}
           </div>
-          <div class="flex flex-wrap items-center gap-2">
+          <div class="flex shrink-0 flex-wrap items-center gap-2">
             {#if releaseBanner.downloadUrl}
               <a
                 class="btn btn-sm btn-multiline min-h-11 preset-filled-success-500 !text-sm"
@@ -674,12 +676,7 @@
     </div>
   {/if}
 
-  <div
-    bind:this={appStage}
-    class="app-stage"
-    data-sticky-banner-height={releaseBanner ? releaseBannerHeight : 0}
-    style:--release-banner-height={`${releaseBanner ? releaseBannerHeight : 0}px`}
-  >
+  <div class="app-stage" bind:this={appStage}>
     {#if booting}
       <main
         class="grid min-h-full place-items-center"

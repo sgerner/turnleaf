@@ -7,7 +7,7 @@
   import { App } from '@capacitor/app';
   import { Capacitor } from '@capacitor/core';
   import { Network, type ConnectionStatus } from '@capacitor/network';
-  import { flushSync, tick, onDestroy, onMount, untrack } from 'svelte';
+  import { tick, onDestroy, onMount, untrack } from 'svelte';
   import { SvelteMap } from 'svelte/reactivity';
   import { fade, fly } from 'svelte/transition';
   import {
@@ -106,6 +106,7 @@
     isKavitaNetworkFailure,
     isOutageBannerCause,
     isStickyBannerCause,
+    readMonotonicTimeMs,
     type BannerCause,
     type ReachabilityState,
     type StartupNetworkHandoff,
@@ -142,7 +143,13 @@
     type NativeNetworkSnapshot,
   } from '../native/network';
   import { clearDiagnostics, recordDiagnostic, subscribeDiagnostics } from '../diagnostics/log';
-  import { fetchLatestGithubRelease, type ReleaseBanner } from '../github/releases';
+  import {
+    checkLatestGithubRelease,
+    GITHUB_RELEASES_PAGE_URL,
+    type ReleaseCheckErrorReason,
+    type ReleaseCheckResult,
+  } from '../github/releases';
+  import { parseKavitaXPath } from '../reader/kavita-xpath';
   import { chooseOpenProgress, shouldPreferFurthest, toKavitaPageNumber } from '../sync/conflict';
   import { cancelProgressFlush, flushProgress } from '../sync/sync';
   import DiagnosticsPanel from './DiagnosticsPanel.svelte';
@@ -150,7 +157,6 @@
   import type ReaderComponent from './Reader.svelte';
   import TurnleafLogo from './TurnleafLogo.svelte';
   import ConfirmDialog from './ConfirmDialog.svelte';
-  import ModalDialog from './ModalDialog.svelte';
   import {
     prepareBookOpen,
     type DownloadedBookResult,
@@ -196,17 +202,12 @@
     type MessageKey,
   } from '../i18n/index.svelte';
   import {
-    activateModal,
     activeElement,
-    canCaptureFocusTarget,
-    canRestoreFocusTarget,
-    deactivateModal,
     focusFirstElement,
+    focusModal,
     focusViewEntry,
     restoreFocus,
     restoreModalFocus,
-    snapshotModalBackground,
-    type ModalStateSnapshot,
   } from '../a11y/modal-focus';
 
   class SettingsMessageError extends Error {
@@ -343,7 +344,7 @@
     onPendingCleanupJournalChange?: ((journal: PendingCleanupJournal) => void) | undefined;
     registerBackHandler?: RegisterBackHandler | undefined;
     onOverlayActiveChange?: (active: boolean) => void;
-    onCheckForUpdates?: (() => Promise<ReleaseBanner | null>) | undefined;
+    onCheckForUpdates?: (() => Promise<ReleaseCheckResult | null>) | undefined;
   } = $props();
   type ReaderModule = { default: typeof ReaderComponent };
   let readerPromise: Promise<ReaderModule> | null = null;
@@ -391,6 +392,8 @@
     expectedReaderGeneration: number;
   };
   const pendingRelocations: Record<string, QueuedRelocation> = {};
+  const failedRelocationErrors: Record<string, unknown> = {};
+  let localProgressWriteErrorMessage = $state('');
   let pendingServerIdentityVerification = $state(
     untrack(() => Boolean(initialVerifyServerIdentity)),
   );
@@ -646,6 +649,8 @@
   let refreshing = $state(false);
   let refreshWork: Promise<void> | null = null;
   let refreshController: AbortController | null = null;
+  let readerSyncControllers: AbortController[] = [];
+  let apiKeyTestController: AbortController | null = null;
   let downloadingBookId = $state<string | null>(null);
   let downloadProbeBookIds = $state<string[]>([]);
   let downloadActive = $derived(Boolean(downloadingBookId) || downloadProbeBookIds.length > 0);
@@ -683,7 +688,6 @@
   let reachability = $state<ReachabilityState>(initialReachability);
   const offline = $derived(reachability.offline);
   const continueBook = $derived(selectContinueBook(displayableBooks, offline));
-  const internetOffline = $derived(offline || !reachability.validated);
   let bannerCause: BannerCause = null;
   let pendingSettledCoverReload = false;
   let initialRefreshPending = false;
@@ -704,10 +708,15 @@
     | { status: 'skipped' }
     | { status: 'failed'; error: unknown; uploadedCount: number };
 
+  const RESUME_PROBE_COOLDOWN_MS = 5_000;
   let reconnectBringUpActive = false;
   let reconnectRefreshNeeded = false;
   let reconnectSyncRetryTimer: number | null = null;
   let reconnectSyncRetryCount = 0;
+  let appBackgroundSequence = 0;
+  let handledResumeSequence = 0;
+  let lastResumeProbeAtMs: number | null = null;
+  let activeResumeProbe: Promise<void> | null = null;
   let message = $state('');
   let messageRevision = 0;
   let syncStatus = $state<SyncStatus>({
@@ -745,10 +754,44 @@
   const DISMISSED_RELEASE_PREFERENCE_KEY = 'dismissedReleaseVersion';
   const isAndroid = Capacitor.getPlatform() === 'android';
   const displayAppVersion = __APP_VERSION__.split('+', 1)[0] ?? __APP_VERSION__;
+  type UpdateCheckState =
+    | { kind: 'offline' }
+    | { kind: 'up_to_date' }
+    | { kind: 'error'; reason: ReleaseCheckErrorReason; httpStatus?: number | undefined }
+    | null;
   let settingsVisible = $state(false);
   let checkingForUpdates = $state(false);
-  let updateCheckStatus = $state('');
+  let updateCheckState = $state<UpdateCheckState>(null);
+  let updateCheckSequence = 0;
   let checkForUpdatesButton = $state<HTMLButtonElement | null>(null);
+  function formatUpdateCheckError(
+    reason: ReleaseCheckErrorReason,
+    httpStatus?: number | undefined,
+  ): string {
+    switch (reason) {
+      case 'rate_limited':
+        return t('settings.updatesErrorRateLimited');
+      case 'timeout':
+        return t('settings.updatesErrorTimeout');
+      case 'http_error':
+        return httpStatus !== undefined && httpStatus >= 400
+          ? t('settings.updatesErrorHttpStatus', { status: httpStatus })
+          : t('settings.updatesErrorHttp');
+      case 'network_error':
+        return t('settings.updatesErrorNetwork');
+    }
+  }
+  const updateCheckStatus = $derived(
+    offline
+      ? t('settings.updatesOffline')
+      : updateCheckState === null
+        ? ''
+        : updateCheckState.kind === 'offline'
+          ? t('settings.updatesOffline')
+          : updateCheckState.kind === 'up_to_date'
+            ? t('settings.noUpdatesFound', { version: displayAppVersion })
+            : formatUpdateCheckError(updateCheckState.reason, updateCheckState.httpStatus),
+  );
   let pendingTheme = $derived<SkeletonTheme>(isSkeletonTheme(theme) ? theme : DEFAULT_THEME);
   let pendingMode = $derived<'light' | 'dark'>(mode);
   let pendingAutoSync = $state(false);
@@ -778,7 +821,6 @@
         kind: 'mark-done';
         book: BookRecord;
         opener: HTMLElement | null;
-        modalSnapshot: ModalStateSnapshot | null;
         menuSessionId: number;
         error?: string | undefined;
       }
@@ -787,7 +829,6 @@
         kind: 'remove-book';
         book: BookRecord;
         opener: HTMLElement | null;
-        modalSnapshot: ModalStateSnapshot | null;
         menuSessionId: number;
         error?: string | undefined;
       }
@@ -796,7 +837,6 @@
         kind: 'remove-all-downloads';
         snapshot: RemoveAllDownloadsSnapshot;
         opener: HTMLElement | null;
-        modalSnapshot: ModalStateSnapshot | null;
         settingsSessionId: number;
         error?: string | undefined;
       }
@@ -804,7 +844,6 @@
         id: number;
         kind: 'delete-server';
         opener: HTMLElement | null;
-        modalSnapshot: ModalStateSnapshot | null;
         settingsSessionId: number;
         error?: string | undefined;
       };
@@ -870,18 +909,16 @@
   let credentialCleanupComplete = false;
   let actionMenuBook = $state<BookRecord | null>(null);
   let actionMenuSynopsis = $state('');
-  let actionMenuOpener = $state.raw<HTMLElement | null>(null);
-  let actionMenuSnapshot = $state.raw<ModalStateSnapshot | null>(null);
-  let conflictOpener = $state.raw<HTMLElement | null>(null);
-  let conflictSnapshot = $state.raw<ModalStateSnapshot | null>(null);
+  let actionMenuDialog = $state<HTMLElement | null>(null);
+  let conflictDialog = $state<HTMLElement | null>(null);
   let settingsDialog = $state<HTMLElement | null>(null);
+  let actionMenuOpener: HTMLElement | null = null;
+  let conflictOpener: HTMLElement | null = null;
   let serverAddressEditor = $state<HTMLElement | null>(null);
   let changeServerAddressButton = $state<HTMLButtonElement | null>(null);
   let deleteServerButton = $state<HTMLButtonElement | null>(null);
   let settingsTriggerButton = $state<HTMLButtonElement | null>(null);
   let settingsOpener: HTMLElement | null = null;
-  let settingsCleanup: (() => void) | null = null;
-  let pointerPressActive = false;
   let libraryMain = $state<HTMLElement | null>(null);
   let libraryChrome = $state<HTMLElement | null>(null);
   let virtualGrid = $state<HTMLElement | null>(null);
@@ -931,7 +968,6 @@
   let cachedGridWidth = 400;
   let cachedListTop = 0;
   let cachedViewportHeight = 0;
-  let cachedStickyOffset = 0;
   let cachedStageWidth = 0;
   let cachedStageHeight = 0;
   let cachedChromeWidth = 0;
@@ -1060,25 +1096,6 @@
     }
   }
 
-  function focusSettingsModal(snapshot?: ModalStateSnapshot | null): void {
-    void tick().then(() => {
-      if (destroyed || !settingsVisible || !settingsDialog) return;
-      settingsCleanup = activateModal(
-        settingsDialog,
-        settingsCleanup,
-        '.app-stage',
-        true,
-        snapshot,
-      );
-    });
-  }
-
-  function releaseSettingsModal(closingDialog?: HTMLElement | null): void {
-    const cleanup = settingsCleanup;
-    settingsCleanup = null;
-    deactivateModal(cleanup, closingDialog);
-  }
-
   function insecureServer(): boolean {
     return activeServer.baseUrl.toLowerCase().startsWith('http://');
   }
@@ -1187,22 +1204,6 @@
     typographyMetricsDirty = false;
   }
 
-  function getStickyBannerOffset(container: HTMLElement | null, containerTop = 0): number {
-    if (!container) return 0;
-    const tracked = Number(container.dataset.stickyBannerHeight) || 0;
-    const banner =
-      container.querySelector<HTMLElement>('[data-release-banner]') ??
-      container.parentElement?.querySelector<HTMLElement>('[data-release-banner]') ??
-      null;
-    if (!banner) return Math.max(0, Math.ceil(tracked));
-    if (banner.hidden) return 0;
-    const bannerRect = banner.getBoundingClientRect();
-    if (container.contains(banner)) {
-      return Math.max(0, Math.ceil(bannerRect.height || banner.offsetHeight || tracked));
-    }
-    return bannerRect.height > 0 ? Math.max(0, Math.ceil(bannerRect.bottom - containerTop)) : 0;
-  }
-
   function refreshLayoutMetrics(): void {
     const grid = virtualGrid;
     if (!grid) return;
@@ -1212,16 +1213,8 @@
       const width = grid.clientWidth || container.clientWidth;
       if (width > 0) cachedGridWidth = width;
       const containerRect = container.getBoundingClientRect();
-      const hasLayoutRects =
-        containerRect.height > 0 ||
-        containerRect.width > 0 ||
-        gridRect.height > 0 ||
-        gridRect.width > 0;
-      cachedListTop = hasLayoutRects
-        ? gridRect.top - containerRect.top + container.scrollTop
-        : grid.offsetTop;
+      cachedListTop = gridRect.top - containerRect.top + container.scrollTop;
       cachedViewportHeight = container.clientHeight;
-      cachedStickyOffset = getStickyBannerOffset(container, containerRect.top);
       if (container.clientWidth > 0 || container.clientHeight > 0) {
         cachedStageWidth = container.clientWidth;
         cachedStageHeight = container.clientHeight;
@@ -1229,10 +1222,8 @@
     } else if (typeof window !== 'undefined') {
       const width = grid.clientWidth || window.innerWidth;
       if (width > 0) cachedGridWidth = width;
-      const hasLayoutRects = gridRect.height > 0 || gridRect.width > 0;
-      cachedListTop = hasLayoutRects ? gridRect.top + window.scrollY : grid.offsetTop;
+      cachedListTop = gridRect.top + window.scrollY;
       cachedViewportHeight = window.innerHeight;
-      cachedStickyOffset = 0;
     }
     const chrome = libraryChrome;
     if (chrome && (chrome.clientWidth > 0 || chrome.clientHeight > 0)) {
@@ -1280,6 +1271,32 @@
     if (focusedRow !== nextFocused) focusedRow = nextFocused;
   }
 
+  function handleResultsFocusIn(event: FocusEvent): void {
+    const index = bookIndexFromNode(event.target);
+    const nextFocused = index >= 0 ? Math.floor(index / gridColumns) : -1;
+    if (focusedRow !== nextFocused) focusedRow = nextFocused;
+    if (nextFocused < 0 || cachedViewportHeight <= 0 || pointerFocusingResults) return;
+
+    const scrollTop = readRawScrollTop();
+    if (scrollTop === null) return;
+    const rowTop = cachedListTop + nextFocused * rowHeight;
+    const bottomAligned = rowTop + rowHeight - cachedViewportHeight;
+    const nextScrollTop = Math.max(0, Math.min(rowTop, Math.max(scrollTop, bottomAligned)));
+    if (nextScrollTop !== scrollTop) {
+      writeRawScrollTop(nextScrollTop);
+      updateVirtualWindow();
+    }
+  }
+
+  let pointerFocusingResults = false;
+
+  function handleResultsPointerDown(): void {
+    pointerFocusingResults = true;
+    window.requestAnimationFrame(() => {
+      pointerFocusingResults = false;
+    });
+  }
+
   function handleResultsFocusOut(event: FocusEvent): void {
     const index = bookIndexFromNode(event.relatedTarget);
     const nextFocused = index >= 0 ? Math.floor(index / gridColumns) : -1;
@@ -1298,14 +1315,10 @@
       if (scrollContainer.scrollTop !== target) {
         scrollContainer.scrollTop = target;
       }
-    } else if (typeof window !== 'undefined' && typeof window.scrollBy === 'function') {
+    } else if (typeof window !== 'undefined') {
       const delta = target - window.scrollY;
       if (delta !== 0) {
-        try {
-          window.scrollBy({ top: delta, behavior: 'instant' });
-        } catch {
-          // Non-scrolling test environments may not implement window.scrollBy.
-        }
+        window.scrollBy({ top: delta, behavior: 'instant' });
       }
     }
   }
@@ -1488,214 +1501,46 @@
 
   async function scrollToBook(index: number): Promise<HTMLElement | null> {
     const grid = virtualGrid;
-    if (!grid || index < 0 || index >= visibleBooks.length) return null;
+    if (!grid) return null;
     refreshVirtualMetrics();
     updateVirtualWindow();
     const rowTop = Math.floor(index / gridColumns) * rowHeight;
-    const targetScrollTop = cachedListTop + rowTop - cachedStickyOffset;
-    writeRawScrollTop(targetScrollTop);
+    if (scrollContainer) {
+      scrollContainer.scrollTop = cachedListTop + rowTop;
+    } else if (typeof window !== 'undefined') {
+      window.scrollBy({ top: cachedListTop - window.scrollY + rowTop, behavior: 'instant' });
+    }
     updateVirtualWindow();
     await tick();
     return grid.querySelector(`[data-book-index="${index}"]`);
   }
 
-  function handleResultsPointerDown(): void {
-    if (typeof window === 'undefined') return;
-    pointerPressActive = true;
-    const clear = () => {
-      pointerPressActive = false;
-      window.removeEventListener('pointerup', clear, true);
-      window.removeEventListener('pointercancel', clear, true);
-    };
-    window.addEventListener('pointerup', clear, true);
-    window.addEventListener('pointercancel', clear, true);
-  }
-
-  function handleResultsFocusIn(event: FocusEvent): void {
-    if (destroyed || !virtualGrid) return;
-    const targetNode = event.target ?? activeElement();
-    const bookIndex = bookIndexFromNode(targetNode);
-    if (bookIndex < 0) {
-      if (focusedRow !== -1) focusedRow = -1;
-      return;
-    }
-
-    if (typographyMetricsDirty || layoutMetricsDirty) {
-      updateVirtualWindow();
-    }
-
-    const columns = gridColumns;
-    const height = rowHeight;
-    const targetRow = Math.floor(bookIndex / columns);
-    if (focusedRow !== targetRow) focusedRow = targetRow;
-
-    if (pointerPressActive) return;
-
-    const scrollTop = readRawScrollTop();
-    if (scrollTop === null) return;
-
-    const rowScrollTop = cachedListTop + targetRow * height;
-    const rowScrollBottom = rowScrollTop + height;
-    const maxScrollForTop = Math.max(0, rowScrollTop - cachedStickyOffset);
-    const minScrollForBottom =
-      cachedViewportHeight > 0 ? Math.max(0, rowScrollBottom - cachedViewportHeight) : scrollTop;
-
-    let nextScrollTop = scrollTop;
-    if (cachedViewportHeight > 0 && minScrollForBottom > maxScrollForTop) {
-      nextScrollTop = maxScrollForTop;
-    } else if (scrollTop > maxScrollForTop) {
-      nextScrollTop = maxScrollForTop;
-    } else if (cachedViewportHeight > 0 && scrollTop < minScrollForBottom) {
-      nextScrollTop = minScrollForBottom;
-    }
-
-    if (nextScrollTop !== scrollTop) {
-      writeRawScrollTop(nextScrollTop);
-      flushSync(() => updateVirtualWindow());
-    }
-  }
-
-  function focusCardControl(card: HTMLElement | null, preferActions: boolean): void {
-    if (!card) return;
-    const control = preferActions
-      ? (card.querySelector<HTMLElement>('[data-book-actions]') ??
-        card.querySelector<HTMLElement>('[data-book-open]:not(:disabled)'))
-      : (card.querySelector<HTMLElement>('[data-book-open]:not(:disabled)') ??
-        card.querySelector<HTMLElement>('[data-book-actions]'));
-    control?.focus();
-  }
-
-  async function handleFeedKeydown(event: KeyboardEvent): Promise<void> {
-    if (
-      event.defaultPrevented ||
-      event.altKey ||
-      event.metaKey ||
-      !virtualGrid ||
-      visibleBooks.length === 0
-    ) {
-      return;
-    }
-    if (
-      event.key !== 'PageDown' &&
-      event.key !== 'PageUp' &&
-      event.key !== 'Home' &&
-      event.key !== 'End'
-    ) {
-      return;
-    }
-
-    const eventTarget = event.target as HTMLElement | null;
-    const target =
-      eventTarget?.nodeType === 1 ? eventTarget : activeElement(libraryMain?.ownerDocument);
-    if (event.ctrlKey && (event.key === 'Home' || event.key === 'End') && libraryMain) {
-      const focusableInMain = Array.from(
-        libraryMain.querySelectorAll<HTMLElement>(
-          'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
-        ),
-      ).filter(
-        (el) =>
-          el.tabIndex >= 0 &&
-          !virtualGrid!.contains(el) &&
-          !el.closest('[hidden], [inert], [aria-hidden="true"]'),
-      );
-      if (event.key === 'Home') {
-        const beforeFeed = focusableInMain.filter((el) =>
-          Boolean(el.compareDocumentPosition(virtualGrid!) & Node.DOCUMENT_POSITION_FOLLOWING),
-        );
-        const destination = beforeFeed[beforeFeed.length - 1];
-        if (destination) {
-          event.preventDefault();
-          destination.focus();
-          return;
-        }
-      } else {
-        const afterFeed = focusableInMain.filter((el) =>
-          Boolean(el.compareDocumentPosition(virtualGrid!) & Node.DOCUMENT_POSITION_PRECEDING),
-        );
-        const destination = afterFeed[0];
-        if (destination) {
-          event.preventDefault();
-          destination.focus();
-          return;
-        }
-      }
-    }
-
-    const currentBookIndex = bookIndexFromNode(target);
-    const currentIndex = currentBookIndex >= 0 ? currentBookIndex : virtualWindow.startIndex;
-    const preferActions = Boolean(target?.hasAttribute('data-book-actions'));
-
-    if (typographyMetricsDirty) refreshTypographyMetrics();
-    if (layoutMetricsDirty) refreshLayoutMetrics();
-    const usableHeight = Math.max(rowHeight, cachedViewportHeight - cachedStickyOffset);
-    const rowsPerPage = Math.max(1, Math.floor(usableHeight / Math.max(1, rowHeight)));
-    const pageStep = Math.max(1, rowsPerPage * gridColumns);
-
-    let nextIndex = currentIndex;
-    if (event.key === 'PageDown') {
-      nextIndex = Math.min(visibleBooks.length - 1, currentIndex + pageStep);
-    } else if (event.key === 'PageUp') {
-      nextIndex = Math.max(0, currentIndex - pageStep);
-    } else if (event.key === 'Home') {
-      nextIndex = 0;
-    } else if (event.key === 'End') {
-      nextIndex = visibleBooks.length - 1;
-    }
-
-    event.preventDefault();
-    const nextCard = await scrollToBook(nextIndex);
-    focusCardControl(nextCard, preferActions);
-  }
-
   async function continueTabbing(
     event: KeyboardEvent,
     index: number,
-    control: 'open' | 'cancel' | 'actions',
+    control: 'open' | 'actions',
   ): Promise<void> {
     if (event.key !== 'Tab' || event.defaultPrevented || !virtualGrid) return;
     const backwards = event.shiftKey;
     const nextIndex = index + (backwards ? -1 : 1);
     if (nextIndex < 0 || nextIndex >= visibleBooks.length) return;
-    const currentTarget = event.currentTarget instanceof HTMLElement ? event.currentTarget : null;
-    const card = currentTarget?.closest<HTMLElement>('[data-book-index]') ?? null;
-    const cardButtons = card
-      ? Array.from(card.querySelectorAll<HTMLButtonElement>('button:not(:disabled)'))
-      : [];
-    const crossesCard =
-      cardButtons.length > 0 && currentTarget
-        ? backwards
-          ? currentTarget === cardButtons[0]
-          : currentTarget === cardButtons[cardButtons.length - 1]
-        : backwards
-          ? control === 'open'
-          : control === 'actions';
+    const currentBook = visibleBooks[index];
+    const openDisabled =
+      currentBook?.id === downloadingBookId ||
+      (!currentBook?.downloadPath && (offline || currentBook?.remoteAvailable === false));
+    const crossesCard = backwards ? control === 'open' || openDisabled : control === 'actions';
     if (!crossesCard) return;
-    const currentRow = Math.floor(index / gridColumns);
-    const targetRow = Math.floor(nextIndex / gridColumns);
-    const nextCardMounted = Boolean(virtualGrid.querySelector(`[data-book-index="${nextIndex}"]`));
-    const currentScrollTop = scrollContainer
-      ? scrollContainer.scrollTop
-      : typeof window !== 'undefined'
-        ? window.scrollY
-        : 0;
-    const rowScrollTop = cachedListTop + targetRow * rowHeight;
-    const rowScrollBottom = rowScrollTop + rowHeight;
-    const viewportTop = currentScrollTop + cachedStickyOffset;
-    const viewportBottom =
-      cachedViewportHeight > 0 ? currentScrollTop + cachedViewportHeight : rowScrollBottom;
-    const nextRowInViewport =
-      nextCardMounted &&
-      (targetRow === currentRow
-        ? rowScrollTop <= viewportBottom && rowScrollBottom >= viewportTop
-        : rowScrollTop >= viewportTop && rowScrollBottom <= viewportBottom);
-    if (nextRowInViewport) return;
+    const nextIsVisible =
+      nextIndex >= virtualWindow.startIndex && nextIndex < virtualWindow.endIndex;
+    if (nextIsVisible || Math.floor(nextIndex / gridColumns) === focusedRow) return;
 
     event.preventDefault();
     const nextBook = await scrollToBook(nextIndex);
-    const nextButtons = nextBook
-      ? Array.from(nextBook.querySelectorAll<HTMLButtonElement>('button:not(:disabled)'))
-      : [];
-    const target = backwards ? nextButtons[nextButtons.length - 1] : nextButtons[0];
+    const target = backwards
+      ? nextBook?.querySelector<HTMLButtonElement>('[data-book-actions]')
+      : nextBook?.querySelector<HTMLButtonElement>(
+          '[data-book-open]:not(:disabled), [data-book-actions]',
+        );
     target?.focus();
   }
 
@@ -1755,10 +1600,6 @@
       if (layoutMetricsDirty) refreshLayoutMetrics();
       updateVirtualWindow();
       const container = resolveScrollContainer();
-
-      const onKeyDown = (event: KeyboardEvent) => void handleFeedKeydown(event);
-      grid.addEventListener('pointerdown', handleResultsPointerDown);
-      grid.addEventListener('keydown', onKeyDown);
 
       const resizeObserver =
         typeof ResizeObserver !== 'undefined'
@@ -1874,7 +1715,7 @@
         typeof MutationObserver !== 'undefined'
           ? new MutationObserver((records) => {
               for (const record of records) {
-                if (record.type === 'attributes' && record.target === document.documentElement) {
+                if (record.type === 'attributes') {
                   typographyMetricsDirty = true;
                 }
                 layoutMetricsDirty = true;
@@ -1889,17 +1730,9 @@
         });
       }
       if (chrome) mutationObserver?.observe(chrome, { childList: true });
-      if (container) {
-        mutationObserver?.observe(container, {
-          childList: true,
-          attributes: true,
-          attributeFilter: ['data-sticky-banner-height'],
-        });
-      }
+      if (container) mutationObserver?.observe(container, { childList: true });
 
       return () => {
-        grid.removeEventListener('pointerdown', handleResultsPointerDown);
-        grid.removeEventListener('keydown', onKeyDown);
         typographyMetricsDirty = true;
         layoutMetricsDirty = true;
         if (reading) hasMeasuredLayout = false;
@@ -2730,17 +2563,7 @@
       cleanups.push(await registerListener(networkListenerHandle));
     }
     cleanups.push(
-      await registerListener(
-        await App.addListener('appStateChange', ({ isActive }) => {
-          if (!destroyed && !isActive) {
-            void waitForPendingLocalProgress().then(() => {
-              if (!destroyed && !isNativeTransportUnsettled()) {
-                void syncProgress(false);
-              }
-            });
-          }
-        }),
-      ),
+      await registerListener(await App.addListener('appStateChange', handleAppStateChange)),
     );
     if (fallbackBackStack) {
       cleanups.push(
@@ -2768,6 +2591,61 @@
       return async () => {};
     }
     return handle.remove;
+  }
+
+  function handleAppStateChange({ isActive }: { isActive: boolean }): void {
+    if (destroyed) return;
+    if (!isActive) {
+      appBackgroundSequence += 1;
+      void waitForPendingLocalProgress()
+        .then(() => {
+          if (!destroyed && !isNativeTransportUnsettled()) {
+            void syncProgress(false);
+          }
+        })
+        .catch(() => {
+          if (!destroyed) message = t('library.msg.storageError');
+        });
+      return;
+    }
+    if (handledResumeSequence >= appBackgroundSequence) {
+      return;
+    }
+    handledResumeSequence = appBackgroundSequence;
+    if (
+      !reachability.kavitaUnreachable ||
+      reachability.offline ||
+      transitioningConnection ||
+      isNativeTransportUnsettled() ||
+      activeResumeProbe !== null
+    ) {
+      return;
+    }
+    const now = readMonotonicTimeMs();
+    if (lastResumeProbeAtMs !== null && now - lastResumeProbeAtMs < RESUME_PROBE_COOLDOWN_MS) {
+      return;
+    }
+    lastResumeProbeAtMs = lastResumeProbeAtMs === null ? now : Math.max(lastResumeProbeAtMs, now);
+    const probe = (async () => {
+      await waitForPendingLocalProgress();
+      if (
+        destroyed ||
+        !reachability.kavitaUnreachable ||
+        reachability.offline ||
+        transitioningConnection ||
+        isNativeTransportUnsettled()
+      ) {
+        return;
+      }
+      await syncAndRefresh(false, { recoveryProbe: true });
+    })()
+      .catch(() => {})
+      .finally(() => {
+        if (activeResumeProbe === probe) {
+          activeResumeProbe = null;
+        }
+      });
+    activeResumeProbe = probe;
   }
 
   function isBrowserOnline(): boolean {
@@ -2839,8 +2717,16 @@
   function abortActiveNetworkProbes(): void {
     refreshController?.abort();
     openProgressProbe?.abort();
+    abortReaderSyncControllers();
+    apiKeyTestController?.abort();
     cancelCoverLoading();
     sharedCoverLoader.cancel();
+  }
+
+  function abortReaderSyncControllers(): void {
+    const controllers = readerSyncControllers;
+    readerSyncControllers = [];
+    for (const controller of controllers) controller.abort();
   }
 
   const mountDestroyController = new AbortController();
@@ -2969,6 +2855,9 @@
     reconnectRefreshNeeded = false;
     clearReconnectSyncRetryTimer();
     reconnectSyncRetryCount = 0;
+    updateCheckSequence += 1;
+    checkingForUpdates = false;
+    updateCheckState = null;
     reachability = state;
     initialRefreshPending = false;
     if (!wasOffline) {
@@ -3253,6 +3142,8 @@
     );
     const trackedSet = new Set(scopedPaths);
     deferredSync = null;
+    lastResumeProbeAtMs = null;
+    activeResumeProbe = null;
     cancelProgressFlush(previousServerId);
     books = [];
     seededBooks = [];
@@ -3708,14 +3599,19 @@
 
   onDestroy(() => {
     destroyed = true;
-    releaseSettingsModal(settingsDialog);
     deferredSync = null;
+    activeResumeProbe = null;
     pendingReconnectSync = false;
     mountDestroyController.abort();
     initialNetworkHandoff?.dispose();
     activeDownloadController?.abort();
     activeDownloadController = null;
     cancelActiveOpen();
+    abortReaderSyncControllers();
+    apiKeyTestController?.abort();
+    while (activeFocusHandoffs.length > 0) {
+      activeFocusHandoffs.pop()?.();
+    }
     removeBackHandler?.();
     removeBackHandler = null;
     onReaderOpenChange?.(false);
@@ -5245,22 +5141,16 @@
     }
     if (book.remoteAvailable === false && !confirmed) {
       if (libraryConfirmBusy) return false;
-      const modalSnapshot = snapshotModalBackground(libraryMain);
       libraryConfirm = {
         id: ++libraryConfirmSequence,
         kind: 'remove-book',
         book,
-        opener: activeElement(libraryMain?.ownerDocument),
-        modalSnapshot,
+        opener: activeElement(),
         menuSessionId: actionMenuSequence,
       };
       return false;
     }
-    const indexBefore = visibleBooks.findIndex((item) => item.id === book.id);
     const outcome = await executeBookRemoval(book, { confirmed, allowDuringCleanup });
-    if (outcome.ok && !allowDuringCleanup) {
-      await restoreCatalogFocusIfDetached(indexBefore);
-    }
     return outcome.ok;
   }
 
@@ -5270,9 +5160,8 @@
       void remove(book);
       return;
     }
-    const trigger = activeElement(libraryMain?.ownerDocument);
+    const trigger = activeElement();
     const initiatingMenuId = actionMenuSequence;
-    const indexBefore = visibleBooks.findIndex((item) => item.id === book.id);
     actionMenuError = '';
     const outcome = await executeBookRemoval(book);
     if (!outcome.ok) {
@@ -5280,13 +5169,11 @@
         if ('requireConfirmation' in outcome) {
           actionMenuBook = outcome.requireConfirmation;
           if (!libraryConfirmBusy) {
-            const modalSnapshot = snapshotModalBackground(libraryMain);
             libraryConfirm = {
               id: ++libraryConfirmSequence,
               kind: 'remove-book',
               book: outcome.requireConfirmation,
               opener: trigger,
-              modalSnapshot,
               menuSessionId: initiatingMenuId,
             };
           }
@@ -5311,7 +5198,6 @@
     ) {
       closeMenu(true);
     }
-    await restoreCatalogFocusIfDetached(indexBefore);
   }
 
   async function confirmRemoveBook(
@@ -5325,7 +5211,6 @@
     if (libraryConfirm?.id === initiatingConfirm.id && libraryConfirm.error) {
       libraryConfirm = { ...libraryConfirm, error: undefined };
     }
-    const indexBefore = visibleBooks.findIndex((item) => item.id === activeConfirm.book.id);
     const outcome = await executeBookRemoval(activeConfirm.book, { confirmed: true });
     if (!outcome.ok) {
       if (!destroyed && libraryConfirm?.id === initiatingConfirm.id && 'retryMessage' in outcome) {
@@ -5343,7 +5228,6 @@
     ) {
       closeMenu(true);
     }
-    await restoreCatalogFocusIfDetached(indexBefore);
     return true;
   }
 
@@ -5351,6 +5235,7 @@
     book: BookRecord,
     force?: boolean,
     probe = new AbortController(),
+    localVerified?: Promise<boolean>,
     openSignal?: AbortSignal,
     expectedGeneration = connectionGeneration,
     expectedServerId = activeServer.id,
@@ -5380,6 +5265,8 @@
       ) {
         const probeGeneration = disconnectRevision;
         let timedOut = false;
+        let timer: number | undefined;
+        let probeSettled = false;
         openProgressProbe = probe;
         const abort = new Promise<null>((resolve) => {
           if (probe.signal.aborted) {
@@ -5388,10 +5275,23 @@
           }
           probe.signal.addEventListener('abort', () => resolve(null), { once: true });
         });
-        const timer = window.setTimeout(() => {
-          timedOut = true;
-          probe.abort();
-        }, 1_500);
+        if (localVerified) {
+          void localVerified.then((verified) => {
+            if (
+              !verified ||
+              probeSettled ||
+              probe.signal.aborted ||
+              isCancelled() ||
+              disconnectRevision !== probeGeneration
+            ) {
+              return;
+            }
+            timer = window.setTimeout(() => {
+              timedOut = true;
+              probe.abort();
+            }, 1_500);
+          });
+        }
         const upload = syncWork;
         try {
           remote = await Promise.race([
@@ -5432,6 +5332,7 @@
                 return progress;
               } catch (cause) {
                 if (
+                  !downloadActive &&
                   !isCancelled() &&
                   !probe.signal.aborted &&
                   disconnectRevision === probeGeneration &&
@@ -5443,11 +5344,19 @@
               }
             })(),
           ]);
-          if (timedOut && !isCancelled() && disconnectRevision === probeGeneration) {
+          if (
+            timedOut &&
+            !downloadActive &&
+            !isCancelled() &&
+            disconnectRevision === probeGeneration
+          ) {
             markKavitaUnreachable();
           }
         } finally {
-          window.clearTimeout(timer);
+          probeSettled = true;
+          if (timer !== undefined) {
+            window.clearTimeout(timer);
+          }
           if (openProgressProbe === probe) {
             openProgressProbe = null;
           }
@@ -5470,53 +5379,9 @@
     }
   }
 
-  interface PendingOpenFocus {
-    readonly opener: HTMLElement | null;
-    readonly hadInitialTarget: boolean;
-    readonly latest: HTMLElement | null;
-    readonly moved: boolean;
-    cleanup: () => void;
-  }
-
-  function trackOpenFocus(initialOpener?: HTMLElement | null): PendingOpenFocus {
-    const doc = initialOpener?.ownerDocument ?? libraryMain?.ownerDocument ?? document;
-    const initial = initialOpener !== undefined ? initialOpener : activeElement(doc);
-    const hadInitialTarget = canCaptureFocusTarget(initial, { allowDisabled: true });
-    let latest: HTMLElement | null = null;
-    let moved = false;
-
-    const onFocusIn = (event: FocusEvent): void => {
-      const candidate = event.target as HTMLElement | null;
-      if (!canRestoreFocusTarget(candidate)) return;
-      if (candidate === initial) return;
-      if (candidate.closest('[role="dialog"], [role="alertdialog"]')) return;
-      moved = true;
-      latest = candidate;
-    };
-
-    doc.addEventListener('focusin', onFocusIn, true);
-    return {
-      get opener() {
-        return initial;
-      },
-      get hadInitialTarget() {
-        return hadInitialTarget;
-      },
-      get latest() {
-        return latest;
-      },
-      get moved() {
-        return moved;
-      },
-      cleanup() {
-        doc.removeEventListener('focusin', onFocusIn, true);
-      },
-    };
-  }
-
   async function open(
     book: BookRecord,
-    options: { preferFurthest?: boolean; opener?: HTMLElement | null } = {},
+    options: { preferFurthest?: boolean; handoff?: FocusHandoff } = {},
   ): Promise<void> {
     const previousWork = openWork;
     const currentWork = openBookCore(book, options);
@@ -5535,53 +5400,60 @@
 
   async function openBookCore(
     book: BookRecord,
-    options: {
-      preferFurthest?: boolean;
-      opener?: HTMLElement | null;
-      focusTracker?: PendingOpenFocus;
-    } = {},
+    options: { preferFurthest?: boolean; handoff?: FocusHandoff } = {},
   ): Promise<void> {
+    const hasDialogHandoff = Boolean(options.handoff);
+    const initialActive = activeElement();
+    const handoff =
+      options.handoff ??
+      beginFocusHandoff(initialActive && initialActive !== document.body ? initialActive : null);
+    let handedOffToConflict = false;
+    let delegatedHandoff = false;
+    let openController: AbortController | null = null;
+    let currentOpenGeneration = 0;
+    let probeSucceeded = false;
     const openConnGeneration = connectionGeneration;
     const openServerId = activeServer.id;
     const openCredentialRef = activeServer.credentialRef;
-    const openWaitingOnDownloadProbe =
-      resolvingOpenProgress &&
-      !openingBookStartedDownloaded &&
-      !downloadingBookId &&
-      downloadProbeBookIds.length > 0;
-    if (
-      destroyed ||
-      reading ||
-      conflict ||
-      (resolvingOpenProgress && (Boolean(book.downloadPath) || !openWaitingOnDownloadProbe)) ||
-      deletingServer ||
-      localAccessBlocked ||
-      !isCurrentConnection(openConnGeneration, openServerId, openCredentialRef) ||
-      book.serverId !== openServerId
-    ) {
-      return;
-    }
-    const ownsFocusTracker = options.focusTracker === undefined;
-    const focusTracker = options.focusTracker ?? trackOpenFocus(options.opener);
-    let attemptedOpen = false;
-    let openController: AbortController | null = null;
-    let currentOpenGeneration = -1;
     try {
+      const openWaitingOnDownloadProbe =
+        resolvingOpenProgress &&
+        !openingBookStartedDownloaded &&
+        !downloadingBookId &&
+        downloadProbeBookIds.length > 0;
+      if (
+        destroyed ||
+        reading ||
+        conflict ||
+        (resolvingOpenProgress && (Boolean(book.downloadPath) || !openWaitingOnDownloadProbe)) ||
+        deletingServer ||
+        localAccessBlocked ||
+        !isCurrentConnection(openConnGeneration, openServerId, openCredentialRef) ||
+        book.serverId !== openServerId
+      ) {
+        return;
+      }
       if (!book.downloadPath) {
-        attemptedOpen = true;
         if (book.remoteAvailable === false) {
           message = t('library.msg.removedNotesRetained', { title: book.title });
           return;
         }
         if (downloadActive || cleanupInProgress) {
           const refreshed = await download(book);
-          if (refreshed) await openBookCore(refreshed, { ...options, focusTracker });
+          if (refreshed) {
+            delegatedHandoff = true;
+            if (!hasDialogHandoff && !handoff.opener) {
+              handoff.dispose();
+              await openBookCore(refreshed, options);
+            } else {
+              await openBookCore(refreshed, { ...options, handoff });
+            }
+          }
           return;
         }
       } else if (cleanupInProgress) {
         return;
       }
-      attemptedOpen = true;
       const controller = new AbortController();
       openController = controller;
       currentOpenGeneration = ++openGeneration;
@@ -5591,216 +5463,217 @@
       openingBookStartedDownloaded = Boolean(book.downloadPath);
       void preloadReader().catch(() => {});
       resolvingOpenProgress = true;
-      let probeSucceeded = false;
       const isOpenCancelled = () =>
         destroyed ||
         controller.signal.aborted ||
         currentOpenGeneration !== openGeneration ||
         localAccessBlocked ||
         !isCurrentConnection(openConnGeneration, openServerId, openCredentialRef);
-      try {
-        const prepared = await prepareBookOpen(book, {
-          preferFurthest: options.preferFurthest,
-          signal: controller.signal,
-          downloadBook: (targetBook, signal) => downloadBookFile(targetBook, signal),
-          verifyDownloadedEpub,
-          checkOpenProgress: async (targetBook, force, probe) => {
-            const result = await checkOpenProgress(
-              targetBook,
-              force,
-              probe,
-              controller.signal,
-              openConnGeneration,
-              openServerId,
-              openCredentialRef,
-            );
-            if (result.ok) {
-              probeSucceeded = result.probeSucceeded;
-            }
-            return result;
-          },
-          clearMissingDownload: async (missingBook) => {
-            if (isOpenCancelled()) return null;
-            const targetId = openingBookId ?? missingBook.id;
-            forgetLocalEpubFile(missingBook.downloadPath);
-            await removeDownload(targetId);
-            openingBookStartedDownloaded = false;
-            if (isOpenCancelled()) return null;
-            message = t('library.msg.downloadedFileMissing');
-            let refreshed = await getBookById(targetId, { includeDescription: false });
-            if (!refreshed && missingBook.remoteAvailable !== false) {
-              const savedBooks = await getBooks(openServerId, { includeDescription: false }).catch(
-                () => null,
-              );
-              refreshed =
-                savedBooks?.find((item) => {
-                  if (missingBook.fileId != null) return item.fileId === missingBook.fileId;
-                  return (
-                    !missingBook.multiFileChapter &&
-                    !item.multiFileChapter &&
-                    item.chapterId === missingBook.chapterId &&
-                    item.seriesId === missingBook.seriesId
-                  );
-                }) ?? null;
-            }
-            if (isOpenCancelled()) return null;
-            if (refreshed && openingBookId) {
-              openingBookId = refreshed.id;
-            }
-            books = refreshed
-              ? books.some((item) => item.id === refreshed.id || item.id === missingBook.id)
-                ? books.map((item) =>
-                    item.id === refreshed.id || item.id === missingBook.id ? refreshed : item,
-                  )
-                : [...books, refreshed]
-              : books.filter((item) => item.id !== targetId && item.id !== missingBook.id);
-            if (actionMenuBook?.id === missingBook.id || actionMenuBook?.id === targetId) {
-              actionMenuBook = refreshed;
-            }
-            if (refreshed?.remoteAvailable === false) {
-              message = t('library.msg.removedNotesRetained', { title: refreshed.title });
-              return null;
-            }
-            if (offline && refreshed) {
-              message = '';
-              downloadFailureBook = refreshed;
-              downloadFailureMessage = t('library.msg.downloadedFileMissingOffline');
-              return null;
-            }
-            return refreshed;
-          },
-          isDestroyed: isOpenCancelled,
-        });
-        if (isOpenCancelled()) return;
-        if (prepared.status !== 'ready') {
-          if (prepared.status === 'read-failed') {
-            message = t('library.msg.openReadFailed');
-          } else if (prepared.status === 'progress-failed') {
-            message = t('library.msg.openProgressFailed');
+      const prepared = await prepareBookOpen(book, {
+        preferFurthest: options.preferFurthest,
+        signal: controller.signal,
+        downloadBook: (targetBook, signal) => downloadBookFile(targetBook, signal),
+        verifyDownloadedEpub,
+        checkOpenProgress: async (targetBook, force, probe, localVerified) => {
+          probeSucceeded = false;
+          const result = await checkOpenProgress(
+            targetBook,
+            force,
+            probe,
+            localVerified,
+            controller.signal,
+            openConnGeneration,
+            openServerId,
+            openCredentialRef,
+          );
+          if (result.ok) {
+            probeSucceeded = result.probeSucceeded;
           }
-          return;
+          return result;
+        },
+        clearMissingDownload: async (missingBook) => {
+          if (isOpenCancelled()) return null;
+          const targetId = openingBookId ?? missingBook.id;
+          forgetLocalEpubFile(missingBook.downloadPath);
+          await removeDownload(targetId);
+          openingBookStartedDownloaded = false;
+          if (isOpenCancelled()) return null;
+          message = t('library.msg.downloadedFileMissing');
+          let refreshed = await getBookById(targetId, { includeDescription: false });
+          if (!refreshed && missingBook.remoteAvailable !== false) {
+            const savedBooks = await getBooks(openServerId, { includeDescription: false }).catch(
+              () => null,
+            );
+            refreshed =
+              savedBooks?.find((item) => {
+                if (missingBook.fileId != null) return item.fileId === missingBook.fileId;
+                return (
+                  !missingBook.multiFileChapter &&
+                  !item.multiFileChapter &&
+                  item.chapterId === missingBook.chapterId &&
+                  item.seriesId === missingBook.seriesId
+                );
+              }) ?? null;
+          }
+          if (isOpenCancelled()) return null;
+          if (refreshed && openingBookId) {
+            openingBookId = refreshed.id;
+          }
+          books = refreshed
+            ? books.some((item) => item.id === refreshed.id || item.id === missingBook.id)
+              ? books.map((item) =>
+                  item.id === refreshed.id || item.id === missingBook.id ? refreshed : item,
+                )
+              : [...books, refreshed]
+            : books.filter((item) => item.id !== targetId && item.id !== missingBook.id);
+          if (actionMenuBook?.id === missingBook.id || actionMenuBook?.id === targetId) {
+            actionMenuBook = refreshed;
+          }
+          if (refreshed?.remoteAvailable === false) {
+            message = t('library.msg.removedNotesRetained', { title: refreshed.title });
+            return null;
+          }
+          if (offline && refreshed) {
+            message = '';
+            downloadFailureBook = refreshed;
+            downloadFailureMessage = t('library.msg.downloadedFileMissingOffline');
+            return null;
+          }
+          return refreshed;
+        },
+        isDestroyed: isOpenCancelled,
+      });
+      if (isOpenCancelled()) return;
+      if (prepared.status !== 'ready') {
+        if (prepared.status === 'read-failed') {
+          message = t('library.msg.openReadFailed');
+        } else if (prepared.status === 'progress-failed') {
+          message = t('library.msg.openProgressFailed');
         }
-        const { file, remote } = prepared;
-        openingBookStartedDownloaded = true;
-        const targetBookId = openingBookId ?? prepared.book.id;
-        const latestInLibrary = books.find((item) => item.id === targetBookId) ?? null;
-        const resolvedBook = latestInLibrary?.downloadPath ? latestInLibrary : prepared.book;
-        openingBookId = resolvedBook.id;
-        let local = prepared.local;
-        if (
-          resolvedBook.id !== book.id ||
-          localProgressWriteGeneration !== openLocalProgressGeneration
-        ) {
-          await waitForPendingLocalProgress();
-          if (isOpenCancelled() || reading || conflict || deletingServer) return;
-          local = await getReadingState(resolvedBook.id);
-        }
+        return;
+      }
+      const { file, remote } = prepared;
+      openingBookStartedDownloaded = true;
+      const targetBookId = openingBookId ?? prepared.book.id;
+      const latestInLibrary = books.find((item) => item.id === targetBookId) ?? null;
+      const resolvedBook = latestInLibrary?.downloadPath ? latestInLibrary : prepared.book;
+      openingBookId = resolvedBook.id;
+      let local = prepared.local;
+      if (
+        resolvedBook.id !== book.id ||
+        localProgressWriteGeneration !== openLocalProgressGeneration
+      ) {
+        await waitForPendingLocalProgress();
         if (isOpenCancelled() || reading || conflict || deletingServer) return;
-        const preferFurthest = shouldPreferFurthest(pendingAutoSync, options.preferFurthest);
-        const openProgress = chooseOpenProgress(local, remote, resolvedBook.pages, preferFurthest);
-        if (openProgress === 'remote' && remote) {
-          let updatedBook: BookRecord;
-          try {
-            const savedRemote = await trackLocalProgressWrite(async () => {
-              if (isOpenCancelled()) return null;
-              return await saveRemoteProgress(resolvedBook, remote, local);
-            });
-            if (savedRemote === null || isOpenCancelled()) return;
-            if (!savedRemote) {
-              if (!isOpenCancelled()) {
-                message = t('library.msg.savedPositionChangedReopen');
-              }
-              return;
-            }
-            if (isOpenCancelled() || reading || conflict || deletingServer) return;
-            updatedBook = updateRemoteBookProgress(resolvedBook, remote);
-          } catch {
+        local = await getReadingState(resolvedBook.id);
+      }
+      if (isOpenCancelled() || reading || conflict || deletingServer) return;
+      const preferFurthest = shouldPreferFurthest(pendingAutoSync, options.preferFurthest);
+      const openProgress = chooseOpenProgress(local, remote, resolvedBook.pages, preferFurthest);
+      if (openProgress === 'remote' && remote) {
+        let updatedBook: BookRecord;
+        try {
+          const savedRemote = await trackLocalProgressWrite(async () => {
+            if (isOpenCancelled()) return null;
+            return await saveRemoteProgress(resolvedBook, remote, local);
+          });
+          if (savedRemote === null || isOpenCancelled()) return;
+          if (!savedRemote) {
             if (!isOpenCancelled()) {
-              message = t('library.msg.saveRemotePositionFailed');
+              message = t('library.msg.savedPositionChangedReopen');
             }
             return;
           }
           if (isOpenCancelled() || reading || conflict || deletingServer) return;
-          readingSessionSeq += 1;
-          reading = buildRemoteReading(updatedBook, file.webViewUrl, remote);
-          return;
-        }
-        if (openProgress === 'local') {
-          readingSessionSeq += 1;
-          reading = buildLocalReading(resolvedBook, file.webViewUrl, local);
-          if (activeOpenController === controller) {
-            activeOpenController = null;
-            openingBookId = null;
-            openingBookStartedDownloaded = false;
+          updatedBook = updateRemoteBookProgress(resolvedBook, remote);
+        } catch {
+          if (!isOpenCancelled()) {
+            message = t('library.msg.saveRemotePositionFailed');
           }
-          if (currentOpenGeneration === openGeneration) {
-            resolvingOpenProgress = false;
-          }
-          if (preferFurthest && probeSucceeded) void syncProgress(false);
           return;
         }
-        if (openProgress === 'conflict' && local && remote) {
-          openConflict({ book: resolvedBook, url: file.webViewUrl, local, remote }, focusTracker);
-          return;
-        }
+        if (isOpenCancelled() || reading || conflict || deletingServer) return;
         readingSessionSeq += 1;
-        reading = {
-          book: resolvedBook,
-          url: file.webViewUrl,
-          cfi: local?.cfi ?? null,
-          xpath: local ? null : (remote?.bookScrollId ?? null),
-          percentage:
-            !local && remote
-              ? pageRatio(resolvedBook, remote.pageNum)
-              : !local
-                ? pageRatio(resolvedBook, resolvedBook.pagesRead)
-                : null,
-        };
-      } catch {
-        if (!isOpenCancelled()) {
-          message = t('library.msg.openProgressFailed');
-        }
-      } finally {
+        reading = buildRemoteReading(updatedBook, file.webViewUrl, remote);
+        return;
+      }
+      if (openProgress === 'local') {
+        readingSessionSeq += 1;
+        reading = buildLocalReading(resolvedBook, file.webViewUrl, local);
         if (activeOpenController === controller) {
           activeOpenController = null;
           openingBookId = null;
           openingBookStartedDownloaded = false;
         }
-        if (currentOpenGeneration === openGeneration) {
-          resolvingOpenProgress = false;
+        resolvingOpenProgress = false;
+        if (
+          (local?.pendingSync || preferFurthest) &&
+          probeSucceeded &&
+          !offline &&
+          !isNativeTransportUnsettled() &&
+          currentOpenGeneration === openGeneration &&
+          isCurrentConnection(openConnGeneration, openServerId, openCredentialRef) &&
+          canAttemptKavitaRequest(reachability, { manual: false })
+        ) {
+          void syncProgress(false);
         }
-        replayDeferredSync();
+        return;
+      }
+      if (openProgress === 'conflict' && local && remote) {
+        const nextOpener = handoff.ownsFocus() ? handoff.opener : activeElement();
+        handedOffToConflict = true;
+        openConflict({ book: resolvedBook, url: file.webViewUrl, local, remote }, nextOpener);
+        return;
+      }
+      readingSessionSeq += 1;
+      reading = {
+        book: resolvedBook,
+        url: file.webViewUrl,
+        cfi: local?.cfi ?? null,
+        xpath: local ? null : (remote?.bookScrollId ?? null),
+        percentage:
+          !local && remote
+            ? pageRatio(resolvedBook, remote.pageNum)
+            : !local
+              ? pageRatio(resolvedBook, resolvedBook.pagesRead)
+              : null,
+      };
+    } catch {
+      if (
+        !destroyed &&
+        !openController?.signal.aborted &&
+        currentOpenGeneration !== 0 &&
+        currentOpenGeneration === openGeneration &&
+        !localAccessBlocked &&
+        isCurrentConnection(openConnGeneration, openServerId, openCredentialRef)
+      ) {
+        message = t('library.msg.openProgressFailed');
       }
     } finally {
-      if (ownsFocusTracker) {
-        focusTracker.cleanup();
-        const wasCancelled =
-          localAccessBlocked ||
-          !isCurrentConnection(openConnGeneration, openServerId, openCredentialRef) ||
-          (openController !== null &&
-            (openController.signal.aborted || currentOpenGeneration !== openGeneration));
+      if (openController && activeOpenController === openController) {
+        activeOpenController = null;
+        openingBookId = null;
+        openingBookStartedDownloaded = false;
+      }
+      if (currentOpenGeneration !== 0 && currentOpenGeneration === openGeneration) {
+        resolvingOpenProgress = false;
+      }
+      replayDeferredSync();
+      if (!delegatedHandoff) {
+        const shouldRestoreFocus = hasDialogHandoff || Boolean(handoff.opener);
+        const supersededByAnotherOpen =
+          currentOpenGeneration !== 0 &&
+          (currentOpenGeneration !== openGeneration || resolvingOpenProgress);
         if (
-          !wasCancelled &&
-          (attemptedOpen || options.opener !== undefined) &&
-          (focusTracker.hadInitialTarget || options.opener !== undefined) &&
-          !focusTracker.moved &&
+          !handedOffToConflict &&
+          shouldRestoreFocus &&
+          !supersededByAnotherOpen &&
           canRestoreLibraryOverlayFocus() &&
-          libraryMain
+          handoff.ownsFocus()
         ) {
-          const doc = libraryMain.ownerDocument;
-          void tick().then(() => {
-            if (
-              focusTracker.moved ||
-              localAccessBlocked ||
-              !isCurrentConnection(openConnGeneration, openServerId, openCredentialRef) ||
-              !canRestoreLibraryOverlayFocus() ||
-              !libraryMain
-            ) {
-              return;
-            }
-            if (canRestoreFocusTarget(activeElement(doc))) return;
-            restoreFocus(focusTracker.opener, libraryResultsFallback());
-          });
+          restoreOverlayFocusAfterTick(handoff);
+        } else {
+          handoff.dispose();
         }
       }
     }
@@ -5856,6 +5729,45 @@
   function pageRatio(book: BookRecord, page: number): number | null {
     if (!book.pages || page <= 0) return null;
     return Math.max(0, Math.min(0.999, page / book.pages));
+  }
+
+  function formatConflictLocalPosition(book: BookRecord, local: StoredReadingState): string {
+    const percent = Math.round(Math.max(0, Math.min(1, local.percentage)) * 100);
+    const chapter = local.chapterLabel?.trim() || '';
+    if (chapter) {
+      return t('conflict.percentWithChapter', { percent, chapter });
+    }
+    const parsed = local.xpath ? parseKavitaXPath(local.xpath) : null;
+    if (parsed) {
+      const rawSection = Math.max(1, parsed.spineIndex + 1);
+      if (book.pages > 0) {
+        return t('conflict.percentSectionOf', {
+          percent,
+          section: Math.min(book.pages, rawSection),
+          total: book.pages,
+        });
+      }
+      return t('conflict.percentSection', { percent, section: rawSection });
+    }
+    return t('conflict.percentOnly', { percent });
+  }
+
+  function formatConflictRemotePosition(book: BookRecord, remote: KavitaProgress): string {
+    const parsed = remote.bookScrollId ? parseKavitaXPath(remote.bookScrollId) : null;
+    const rawSection = parsed
+      ? Math.max(1, parsed.spineIndex + 1)
+      : Math.max(1, Math.trunc(remote.pageNum) + 1);
+    if (book.pages > 0) {
+      const ratio = pageRatio(book, remote.pageNum) ?? 0;
+      const percent = Math.round(ratio * 100);
+      const section = Math.min(book.pages, rawSection);
+      return t('conflict.percentSectionOf', {
+        percent,
+        section,
+        total: book.pages,
+      });
+    }
+    return t('conflict.section', { section: rawSection });
   }
 
   function buildRemoteReading(
@@ -5924,6 +5836,7 @@
         location.xpath,
         location.percentage,
         location.spineIndex,
+        location.chapterLabel,
       );
       return true;
     });
@@ -5962,29 +5875,35 @@
     if (!offline) {
       syncTimer = window.setTimeout(() => {
         syncTimer = null;
-        void waitForPendingLocalProgress().then(() => {
-          if (
-            destroyed ||
-            localAccessBlocked ||
-            offline ||
-            isNativeTransportUnsettled() ||
-            !isCurrentConnection(expectedGeneration, expectedServerId, expectedCredentialRef)
-          ) {
-            return;
-          }
-          void syncProgress(false);
-        });
+        void waitForPendingLocalProgress()
+          .then(() => {
+            if (
+              destroyed ||
+              localAccessBlocked ||
+              offline ||
+              isNativeTransportUnsettled() ||
+              !isCurrentConnection(expectedGeneration, expectedServerId, expectedCredentialRef)
+            ) {
+              return;
+            }
+            void syncProgress(false);
+          })
+          .catch(() => {
+            if (!destroyed) message = t('library.msg.storageError');
+          });
       }, 2_500);
     }
   }
 
   async function drainRelocated(): Promise<void> {
     try {
+      const failedThisDrain: Record<string, QueuedRelocation> = {};
       while (true) {
-        const next = Object.entries(pendingRelocations)[0];
+        const next = Object.entries(pendingRelocations).find(
+          ([bookId, queued]) => failedThisDrain[bookId] !== queued,
+        );
         if (!next) break;
         const [bookId, queued] = next;
-        delete pendingRelocations[bookId];
         try {
           await relocated(
             queued.book,
@@ -5994,8 +5913,30 @@
             queued.expectedCredentialRef,
             queued.expectedReaderGeneration,
           );
-        } catch {
-          // Keep draining newer queued progress updates.
+          if (pendingRelocations[bookId] === queued) {
+            delete pendingRelocations[bookId];
+          }
+          delete failedRelocationErrors[bookId];
+          if (Object.keys(failedRelocationErrors).length === 0) {
+            localProgressWriteErrorMessage = '';
+            if (message === t('library.msg.storageError')) message = '';
+          }
+        } catch (error) {
+          if (pendingRelocations[bookId] !== queued) continue;
+          if (
+            isCurrentConnection(
+              queued.expectedGeneration,
+              queued.expectedServerId,
+              queued.expectedCredentialRef,
+            )
+          ) {
+            failedRelocationErrors[bookId] = error;
+            localProgressWriteErrorMessage = t('library.msg.storageError');
+            failedThisDrain[bookId] = queued;
+          } else {
+            delete pendingRelocations[bookId];
+            delete failedRelocationErrors[bookId];
+          }
         }
       }
     } finally {
@@ -6030,6 +5971,7 @@
       expectedCredentialRef,
       expectedReaderGeneration,
     };
+    delete failedRelocationErrors[book.id];
     if (relocatedWork || drainingRelocated) return;
     drainingRelocated = true;
     relocatedWork = drainRelocated();
@@ -6045,13 +5987,38 @@
   }
 
   async function flushLocalProgressWrites(): Promise<void> {
-    while (relocatedWork !== null || activeLocalProgressWrites > 0) {
-      const pendingRelocated = relocatedWork;
-      const pendingWrite = localProgressWriteWork;
-      await Promise.all([pendingRelocated, pendingWrite]);
-      if (relocatedWork === pendingRelocated && localProgressWriteWork === pendingWrite) {
-        break;
+    const startDrain = (): void => {
+      if (relocatedWork !== null || Object.keys(pendingRelocations).length === 0) return;
+      for (const bookId of Object.keys(pendingRelocations)) {
+        delete failedRelocationErrors[bookId];
       }
+      drainingRelocated = true;
+      relocatedWork = drainRelocated();
+    };
+    const waitForDrain = async (): Promise<void> => {
+      while (relocatedWork !== null || activeLocalProgressWrites > 0) {
+        const pendingRelocated = relocatedWork;
+        const pendingWrite = localProgressWriteWork;
+        await Promise.all([pendingRelocated, pendingWrite]);
+        if (relocatedWork === pendingRelocated && localProgressWriteWork === pendingWrite) {
+          break;
+        }
+      }
+    };
+
+    startDrain();
+    await waitForDrain();
+    if (Object.keys(pendingRelocations).length > 0) {
+      startDrain();
+      await waitForDrain();
+    }
+    const failedBook = Object.keys(pendingRelocations).find((bookId) =>
+      Object.prototype.hasOwnProperty.call(failedRelocationErrors, bookId),
+    );
+    if (failedBook !== undefined) {
+      throw new Error(t('library.msg.storageError'), {
+        cause: failedRelocationErrors[failedBook],
+      });
     }
   }
 
@@ -6076,7 +6043,22 @@
     const expectedReaderSession = readingSessionSeq;
     if (book.syncProgress === false) return null;
     if (!manual && !pendingAutoSync) return null;
-    if (book.remoteAvailable === false || book.serverId !== expectedServerId) {
+    if (!manual && activeResumeProbe) {
+      await activeResumeProbe;
+    }
+    if (destroyed || (!manual && readingSessionSeq !== expectedReaderSession)) {
+      if (manual && destroyed) throw new Error(t('library.msg.kavitaUnavailableSavedHere'));
+      return null;
+    }
+    const targetBook =
+      readingSessionSeq === expectedReaderSession &&
+      reading &&
+      reading.book.serverId === expectedServerId
+        ? reading.book
+        : book;
+    if (targetBook.syncProgress === false) return null;
+    if (!manual && !pendingAutoSync) return null;
+    if (targetBook.remoteAvailable === false || targetBook.serverId !== expectedServerId) {
       if (manual) throw new Error(t('library.msg.kavitaUnavailableSavedHere'));
       return null;
     }
@@ -6089,6 +6071,18 @@
     }
     if (!manual && !(await networkAvailable({ manual: false }))) {
       return null;
+    }
+    if (!manual && initialRefreshPending && syncWork) {
+      await syncWork;
+      if (
+        destroyed ||
+        readingSessionSeq !== expectedReaderSession ||
+        localAccessBlocked ||
+        !isCurrentConnection(expectedGeneration, expectedServerId, expectedCredentialRef) ||
+        !(await networkAvailable({ manual: false }))
+      ) {
+        return null;
+      }
     }
     await waitForPendingLocalProgress();
     if (
@@ -6133,7 +6127,7 @@
       if (manual) throw new Error(t('library.msg.kavitaUnavailableSavedHere'));
       return null;
     }
-    const local = await getReadingState(book.id);
+    const local = await getReadingState(targetBook.id);
     if (
       localAccessBlocked ||
       !isCurrentConnection(expectedGeneration, expectedServerId, expectedCredentialRef)
@@ -6163,22 +6157,37 @@
         (await readerClientGuard(signal)),
     );
     let remote: KavitaProgress;
+    const readerSyncController = new AbortController();
+    readerSyncControllers.push(readerSyncController);
     try {
-      remote = await readerClient.getProgress(book.chapterId);
+      remote = await readerClient.getProgress(targetBook.chapterId, readerSyncController.signal);
+      if (readerSyncController.signal.aborted) {
+        if (manual && reachability.offline) {
+          throw new Error(t('library.msg.kavitaUnavailableSavedHere'));
+        }
+        return null;
+      }
       if (!isCurrentConnection(expectedGeneration, expectedServerId, expectedCredentialRef)) {
         if (manual) throw new Error(t('library.msg.kavitaUnavailableSavedHere'));
         return null;
       }
-      if (disconnectRevision === readerSyncGeneration) {
+      if (!readerSyncController.signal.aborted && disconnectRevision === readerSyncGeneration) {
         markKavitaReachable();
       }
     } catch (cause) {
       if (
+        !readerSyncController.signal.aborted &&
         disconnectRevision === readerSyncGeneration &&
         isCurrentConnection(expectedGeneration, expectedServerId, expectedCredentialRef) &&
         isKavitaNetworkFailure(cause)
       ) {
         markKavitaUnreachable();
+      }
+      if (readerSyncController.signal.aborted) {
+        if (manual && reachability.offline) {
+          throw new Error(t('library.msg.kavitaUnavailableSavedHere'), { cause });
+        }
+        return null;
       }
       if (cause instanceof KavitaError) {
         if (
@@ -6195,14 +6204,20 @@
         throw new Error(t('onboarding.error.invalidServerUrl'), { cause });
       }
       throw new Error(t('kavita.error.network'), { cause });
+    } finally {
+      readerSyncControllers = readerSyncControllers.filter(
+        (controller) => controller !== readerSyncController,
+      );
     }
-    if (!manual && chooseOpenProgress(local, remote, book.pages, true) !== 'remote') return null;
+    if (!manual && chooseOpenProgress(local, remote, targetBook.pages, true) !== 'remote')
+      return null;
     return {
       xpath: remote.bookScrollId ?? null,
-      percentage: pageRatio(book, remote.pageNum),
+      percentage: pageRatio(targetBook, remote.pageNum),
       accept: async (resolvedCfi) => {
         acceptingRemoteProgress = true;
         try {
+          await waitForPendingLocalProgress();
           // An upload cannot race with deletion of the exact revision it is sending.
           await syncWork;
           const accepted = await trackLocalProgressWrite(async () => {
@@ -6212,11 +6227,11 @@
             ) {
               return false;
             }
-            return await saveRemoteProgress(book, remote, local, resolvedCfi);
+            return await saveRemoteProgress(targetBook, remote, local, resolvedCfi);
           });
           if (!accepted) throw new Error(t('library.msg.savedPositionChangedResync'));
           if (isCurrentConnection(expectedGeneration, expectedServerId, expectedCredentialRef)) {
-            const updatedBook = updateRemoteBookProgress(book, remote);
+            const updatedBook = updateRemoteBookProgress(targetBook, remote);
             if (
               readingSessionSeq === expectedReaderSession &&
               reading?.book.id === updatedBook.id
@@ -6267,40 +6282,14 @@
     );
   }
 
-  async function restoreCatalogFocusIfDetached(preferredIndex: number): Promise<void> {
-    await tick();
-    await tick();
-    if (!canRestoreLibraryOverlayFocus() || !libraryMain) {
-      return;
-    }
-    const active = activeElement(libraryMain.ownerDocument);
-    if (canRestoreFocusTarget(active) && active.id !== 'library-results') return;
-    if (visibleBooks.length > 0 && preferredIndex >= 0 && virtualGrid) {
-      const fallbackIndex = Math.min(preferredIndex, visibleBooks.length - 1);
-      const card = await scrollToBook(fallbackIndex);
-      const control =
-        card?.querySelector<HTMLElement>('[data-book-open]:not(:disabled)') ??
-        card?.querySelector<HTMLElement>('[data-book-actions]');
-      if (control) {
-        control.focus();
-        return;
-      }
-    }
-    const results = libraryMain.querySelector<HTMLElement>('#library-results');
-    const recoveryAction = results?.querySelector<HTMLElement>('button:not([disabled])');
-    (recoveryAction ?? results)?.focus();
-  }
-
   function requestMarkDone(book: BookRecord): void {
     if (libraryConfirmBusy || actionMenuBusy || localAccessBlocked) return;
     actionMenuError = '';
-    const modalSnapshot = snapshotModalBackground(libraryMain);
     libraryConfirm = {
       id: ++libraryConfirmSequence,
       kind: 'mark-done',
       book,
-      opener: activeElement(libraryMain?.ownerDocument),
-      modalSnapshot,
+      opener: activeElement(),
       menuSessionId: actionMenuSequence,
     };
   }
@@ -6324,7 +6313,6 @@
     ) {
       return false;
     }
-    const indexBefore = visibleBooks.findIndex((item) => item.id === targetBook.id);
     if (libraryConfirm?.id === initiatingConfirm.id && libraryConfirm.error) {
       libraryConfirm = { ...libraryConfirm, error: undefined };
     }
@@ -6372,25 +6360,28 @@
       ) {
         closeMenu(true);
       }
+      return true;
     } finally {
       markingDone = false;
     }
-    await restoreCatalogFocusIfDetached(indexBefore);
-    return true;
   }
 
   async function syncFurthest(book: BookRecord): Promise<void> {
     if (book.syncProgress === false) return;
     if (actionMenuBusy) return;
-    const opener = actionMenuOpener;
-    closeMenu();
-    await open(book, { preferFurthest: true, opener });
+    const handoff = dismissMenuForHandoff();
+    await open(book, { preferFurthest: true, handoff });
   }
 
   async function closeReader(): Promise<void> {
     if (!reading) return;
+    abortReaderSyncControllers();
     const closingSession = readingSessionSeq;
     const readerOpenGen = openGeneration;
+    const closingConnectionGen = connectionGeneration;
+    const closingServerId = activeServer.id;
+    const closingCredentialRef = activeServer.credentialRef;
+    const closingBook = reading.book;
     const previousClose = pendingReaderClose;
     const closeWork = (async (): Promise<string | null> => {
       if (previousClose) await previousClose;
@@ -6400,7 +6391,12 @@
         Object.keys(pendingRelocations).length > 0 ||
         activeLocalProgressWrites > 0
       ) {
-        await flushLocalProgressWrites();
+        try {
+          await flushLocalProgressWrites();
+        } catch {
+          message = t('library.msg.storageError');
+          return null;
+        }
         if (!reading || readingSessionSeq !== closingSession) return null;
       }
       const currentBookId = reading.book.id;
@@ -6414,7 +6410,12 @@
           closingReaderGeneration = null;
         }
       }
-      await flushLocalProgressWrites();
+      try {
+        await flushLocalProgressWrites();
+      } catch {
+        message = t('library.msg.storageError');
+      }
+      clearProgressSyncTimer();
       return currentBookId;
     })();
     const trackedClose = closeWork
@@ -6429,6 +6430,23 @@
       });
     pendingReaderClose = trackedClose;
     const bookId = await closeWork;
+    if (
+      bookId &&
+      !destroyed &&
+      !deletingServer &&
+      !localAccessBlocked &&
+      !offline &&
+      !isNativeTransportUnsettled() &&
+      readerOpenGen === openGeneration &&
+      !resolvingOpenProgress &&
+      !conflict &&
+      closingBook.syncProgress !== false &&
+      closingBook.remoteAvailable !== false &&
+      isCurrentConnection(closingConnectionGen, closingServerId, closingCredentialRef) &&
+      canAttemptKavitaRequest(reachability, { manual: false })
+    ) {
+      void syncProgress(false);
+    }
     if (!bookId || reading || resolvingOpenProgress || !libraryMain) return;
 
     const index = visibleBooks.findIndex((book) => book.id === bookId);
@@ -6445,6 +6463,13 @@
     libraryMain.querySelector<HTMLElement>('#library-results')?.focus();
   }
 
+  type FocusHandoff = {
+    opener: HTMLElement | null;
+    ownsFocus: () => boolean;
+    dispose: () => void;
+  };
+  const activeFocusHandoffs: Array<() => void> = [];
+
   function canRestoreLibraryOverlayFocus(): boolean {
     return (
       !destroyed && !reading && !actionMenuBook && !conflict && !settingsVisible && !libraryConfirm
@@ -6455,13 +6480,68 @@
     return libraryMain?.querySelector<HTMLElement>('#library-results') ?? null;
   }
 
+  function beginFocusHandoff(
+    opener: HTMLElement | null,
+    ...closingContainers: Array<HTMLElement | null>
+  ): FocusHandoff {
+    let movedAway = false;
+    const isOwnedTarget = (target: EventTarget | null): boolean => {
+      if (!(target instanceof HTMLElement)) return true;
+      if (target === document.body || target === document.documentElement || !target.isConnected) {
+        return true;
+      }
+      if (target === opener || target.matches('[data-view-focus]')) return true;
+      if (closingContainers.some((container) => container?.contains(target))) return true;
+      return false;
+    };
+    const onFocusIn = (event: FocusEvent) => {
+      if (!isOwnedTarget(event.target)) {
+        movedAway = true;
+      }
+    };
+    if (typeof document !== 'undefined') {
+      document.addEventListener('focusin', onFocusIn, true);
+    }
+    const dispose = () => {
+      const index = activeFocusHandoffs.indexOf(dispose);
+      if (index >= 0) activeFocusHandoffs.splice(index, 1);
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('focusin', onFocusIn, true);
+      }
+    };
+    activeFocusHandoffs.push(dispose);
+    return {
+      opener,
+      ownsFocus: () => !movedAway && isOwnedTarget(activeElement()),
+      dispose,
+    };
+  }
+
+  function restoreOverlayFocusAfterTick(handoff: FocusHandoff): void {
+    void tick().then(() => {
+      try {
+        if (!canRestoreLibraryOverlayFocus() || !handoff.ownsFocus()) return;
+        restoreFocus(handoff.opener);
+        if (
+          libraryMain &&
+          (!libraryMain.contains(document.activeElement) ||
+            document.activeElement?.matches('[data-view-focus]'))
+        ) {
+          libraryResultsFallback()?.focus();
+        }
+      } finally {
+        handoff.dispose();
+      }
+    });
+  }
+
   function openMenu(book: BookRecord): void {
     const sequence = ++actionMenuSequence;
     actionMenuError = '';
     actionMenuSynopsis = '';
-    actionMenuSnapshot = snapshotModalBackground(libraryMain);
-    actionMenuOpener = activeElement(libraryMain?.ownerDocument);
+    actionMenuOpener = activeElement();
     actionMenuBook = book;
+    focusModal(() => actionMenuDialog);
     void getBookById(book.id)
       .then((saved) => {
         if (destroyed || actionMenuSequence !== sequence || actionMenuBook?.id !== book.id) return;
@@ -6470,43 +6550,31 @@
       .catch(() => {});
   }
 
-  function closeMenu(force = false): void {
-    if ((actionMenuBusy || libraryConfirmBusy) && !force) return;
+  function dismissMenuForHandoff(): FocusHandoff {
+    const handoff = beginFocusHandoff(actionMenuOpener, actionMenuDialog, libraryConfirmDialog);
+    actionMenuSequence += 1;
     actionMenuError = '';
+    actionMenuSynopsis = '';
     actionMenuBook = null;
     actionMenuOpener = null;
-    actionMenuSnapshot = null;
+    return handoff;
   }
 
-  function ensureLibraryFocusAfterMenuClose(): void {
-    if (!canRestoreLibraryOverlayFocus() || !libraryMain) return;
-    const active = activeElement(libraryMain.ownerDocument);
-    if (!canRestoreFocusTarget(active) || active.matches('[data-view-focus]')) {
-      libraryMain.querySelector<HTMLElement>('#library-results')?.focus();
-    }
+  function closeMenu(force = false): void {
+    if ((actionMenuBusy || libraryConfirmBusy) && !force) return;
+    if (!actionMenuBook && !actionMenuOpener) return;
+    const handoff = dismissMenuForHandoff();
+    restoreOverlayFocusAfterTick(handoff);
   }
 
-  function openConflict(next: NonNullable<typeof conflict>, focusTracker?: PendingOpenFocus): void {
-    conflictSnapshot = snapshotModalBackground(libraryMain);
-    const doc = libraryMain?.ownerDocument ?? document;
-    const active = activeElement(doc);
-    if (focusTracker) {
-      conflictOpener = focusTracker.moved
-        ? canRestoreFocusTarget(active)
-          ? active
-          : canRestoreFocusTarget(focusTracker.latest)
-            ? focusTracker.latest
-            : null
-        : canRestoreFocusTarget(active)
-          ? active
-          : canCaptureFocusTarget(focusTracker.opener, { allowDisabled: true })
-            ? focusTracker.opener
-            : null;
-    } else {
-      conflictOpener = canRestoreFocusTarget(active) ? active : null;
-    }
+  function openConflict(
+    next: NonNullable<typeof conflict>,
+    opener: HTMLElement | null = activeElement(),
+  ): void {
+    conflictOpener = opener;
     conflictError = '';
     conflict = next;
+    focusModal(() => conflictDialog);
   }
 
   function closeConflict(): void {
@@ -6514,12 +6582,23 @@
     dismissConflict();
   }
 
-  function dismissConflict(): void {
+  function dismissConflictForHandoff(): FocusHandoff {
+    const handoff = beginFocusHandoff(conflictOpener, conflictDialog);
     conflict = null;
     conflictError = '';
     conflictOpener = null;
-    conflictSnapshot = null;
     replayDeferredSync();
+    return handoff;
+  }
+
+  function dismissConflict(options: { restoreFocus?: boolean } = {}): void {
+    if (!conflict && !conflictOpener) return;
+    const handoff = dismissConflictForHandoff();
+    if (options.restoreFocus === false) {
+      handoff.dispose();
+      return;
+    }
+    restoreOverlayFocusAfterTick(handoff);
   }
 
   async function continueFromKavita(): Promise<void> {
@@ -6544,6 +6623,7 @@
 
     acceptingRemoteProgress = true;
     try {
+      await waitForPendingLocalProgress();
       const accepted = await trackLocalProgressWrite(async () => {
         if (
           localAccessBlocked ||
@@ -6566,15 +6646,14 @@
         return;
       }
       if (!accepted) {
-        const opener = conflictOpener;
-        dismissConflict();
-        await open(current.book, { opener });
+        const handoff = dismissConflictForHandoff();
+        await open(current.book, { handoff });
         return;
       }
 
       const updatedBook = updateRemoteBookProgress(current.book, current.remote);
       reading = buildRemoteReading(updatedBook, current.url, current.remote);
-      dismissConflict();
+      dismissConflict({ restoreFocus: false });
       void refreshSyncStatus();
     } catch {
       if (isCurrentConnection(conflictGeneration, conflictServerId, conflictCredentialRef)) {
@@ -6588,22 +6667,26 @@
 
   function openSettings(): void {
     settingsSequence += 1;
-    const snapshot = snapshotModalBackground(libraryMain);
-    const active = activeElement(libraryMain?.ownerDocument);
-    settingsOpener = canCaptureFocusTarget(active) ? active : settingsTriggerButton;
+    const active = activeElement();
+    settingsOpener = active && active !== document.body ? active : settingsTriggerButton;
     settingsVisible = true;
-    focusSettingsModal(snapshot);
+    focusModal(() => settingsDialog);
   }
 
   function closeSettings(force = false): void {
     if (libraryConfirmBusy && !force) return;
+    if (!settingsVisible && !settingsOpener) return;
+    const handoff = beginFocusHandoff(
+      settingsOpener ?? settingsTriggerButton,
+      settingsDialog,
+      libraryConfirmDialog,
+    );
     if (
       libraryConfirm?.kind === 'delete-server' ||
       libraryConfirm?.kind === 'remove-all-downloads'
     ) {
       libraryConfirm = null;
     }
-    const closing = settingsDialog;
     settingsVisible = false;
     editingServerAddress = false;
     nextServerUrl = '';
@@ -6613,85 +6696,102 @@
     addressStatusMessage = '';
     showReplacementKey = false;
     settingsErrorCause = null;
-    updateCheckStatus = '';
-    const opener = settingsOpener ?? settingsTriggerButton;
+    updateCheckSequence += 1;
+    checkingForUpdates = false;
+    updateCheckState = null;
     settingsOpener = null;
-    releaseSettingsModal(closing);
-    void tick().then(() => {
-      if (destroyed || !canRestoreLibraryOverlayFocus()) return;
-      const doc = closing?.ownerDocument ?? libraryMain?.ownerDocument;
-      const currentActive = activeElement(doc);
-      if (
-        currentActive &&
-        (!closing || !closing.contains(currentActive)) &&
-        canRestoreFocusTarget(currentActive)
-      ) {
-        return;
-      }
-      restoreFocus(
-        opener,
-        canRestoreFocusTarget(settingsTriggerButton)
-          ? settingsTriggerButton
-          : libraryResultsFallback(),
-      );
-    });
-  }
-
-  async function internetAvailable(): Promise<boolean> {
-    if (destroyed || (typeof navigator !== 'undefined' && navigator.onLine === false)) {
-      if (Capacitor.isNativePlatform() && !destroyed) {
-        notifyNativeWebViewOffline();
-        applyAcceptedNetworkStatus(lastKnownNativeStatus);
-      }
-      return false;
-    }
-    if (!Capacitor.isNativePlatform()) {
-      return !internetOffline;
-    }
-    if (isNativeTransportUnsettled()) {
-      return false;
-    }
-    const disconnectAtStart = disconnectRevision;
-    const snapshot = await probeNativeNetworkStatus();
-    if (destroyed || snapshot === null || disconnectRevision !== disconnectAtStart) {
-      return false;
-    }
-    return snapshot.connected === true && !internetOffline && !isNativeTransportUnsettled();
+    restoreOverlayFocusAfterTick(handoff);
   }
 
   async function checkForUpdates(): Promise<void> {
     if (!isAndroid || checkingForUpdates || destroyed) return;
+    const sessionSeq = settingsSequence;
+    const checkId = ++updateCheckSequence;
     const hadButtonFocus =
       typeof document !== 'undefined' && document.activeElement === checkForUpdatesButton;
     checkingForUpdates = true;
-    updateCheckStatus = '';
+    updateCheckState = null;
     if (hadButtonFocus) settingsDialog?.focus();
     try {
-      const online = await internetAvailable();
+      const online = await networkAvailable({ manual: true });
       if (!online) {
-        if (!destroyed) updateCheckStatus = t('settings.updatesOffline');
+        if (
+          !destroyed &&
+          settingsVisible &&
+          sessionSeq === settingsSequence &&
+          checkId === updateCheckSequence
+        ) {
+          updateCheckState = { kind: 'offline' };
+        }
         return;
       }
       await setPreference(DISMISSED_RELEASE_PREFERENCE_KEY, '');
-      if (destroyed || internetOffline || isNativeTransportUnsettled()) return;
-      const latest = onCheckForUpdates
+      if (
+        destroyed ||
+        offline ||
+        isNativeTransportUnsettled() ||
+        !settingsVisible ||
+        sessionSeq !== settingsSequence ||
+        checkId !== updateCheckSequence
+      ) {
+        return;
+      }
+      const result = onCheckForUpdates
         ? await onCheckForUpdates()
-        : await fetchLatestGithubRelease(__APP_VERSION__);
-      if (destroyed || internetOffline || isNativeTransportUnsettled()) return;
-      if (latest) {
+        : await checkLatestGithubRelease(__APP_VERSION__);
+      if (
+        destroyed ||
+        offline ||
+        isNativeTransportUnsettled() ||
+        !settingsVisible ||
+        sessionSeq !== settingsSequence ||
+        checkId !== updateCheckSequence ||
+        !result
+      ) {
+        return;
+      }
+      if (result.status === 'update_available') {
         closeSettings();
         return;
       }
-      updateCheckStatus = t('settings.noUpdatesFound', { version: displayAppVersion });
+      if (result.status === 'up_to_date') {
+        updateCheckState = { kind: 'up_to_date' };
+        return;
+      }
+      updateCheckState = {
+        kind: 'error',
+        reason: result.reason,
+        ...(result.httpStatus !== undefined ? { httpStatus: result.httpStatus } : {}),
+      };
     } catch {
-      if (!destroyed) {
-        updateCheckStatus = t('settings.noUpdatesFound', { version: displayAppVersion });
+      if (
+        !destroyed &&
+        !offline &&
+        settingsVisible &&
+        sessionSeq === settingsSequence &&
+        checkId === updateCheckSequence
+      ) {
+        updateCheckState = { kind: 'error', reason: 'network_error' };
       }
     } finally {
-      checkingForUpdates = false;
-      if (hadButtonFocus && settingsVisible && !internetOffline && !destroyed) {
+      if (checkId === updateCheckSequence) {
+        checkingForUpdates = false;
+      }
+      if (
+        hadButtonFocus &&
+        settingsVisible &&
+        sessionSeq === settingsSequence &&
+        !offline &&
+        !destroyed
+      ) {
         void tick().then(() => {
-          if (settingsVisible && !internetOffline && !destroyed) {
+          if (
+            settingsVisible &&
+            sessionSeq === settingsSequence &&
+            !offline &&
+            !checkingForUpdates &&
+            !destroyed
+          ) {
             checkForUpdatesButton?.focus();
           }
         });
@@ -7128,13 +7228,11 @@
       localEpubFiles,
     );
     if (snapshot.count === 0) return;
-    const modalSnapshot = snapshotModalBackground(libraryMain);
     libraryConfirm = {
       id: ++libraryConfirmSequence,
       kind: 'remove-all-downloads',
       snapshot,
-      opener: activeElement(libraryMain?.ownerDocument),
-      modalSnapshot,
+      opener: activeElement(),
       settingsSessionId: settingsSequence,
     };
   }
@@ -7422,19 +7520,44 @@
         activeServer.credentialRef === startingServer.credentialRef &&
         (await verifyTransportGuard(signal));
 
-      const result = await verifyKavitaConnection(
-        startingServer.baseUrl,
-        nextKey,
-        undefined,
-        'settings.error.noBookLibraries',
-        verifyTransport,
-      );
-      const nextAccountIdentity = await probeKavitaAccountIdentity(
-        startingServer.baseUrl,
-        nextKey,
-        undefined,
-        verifyTransport,
-      );
+      const disconnectAtStart = disconnectRevision;
+      const testController = new AbortController();
+      apiKeyTestController = testController;
+      let result: Awaited<ReturnType<typeof verifyKavitaConnection>>;
+      let nextAccountIdentity: Awaited<ReturnType<typeof probeKavitaAccountIdentity>>;
+      try {
+        result = await verifyKavitaConnection(
+          startingServer.baseUrl,
+          nextKey,
+          testController.signal,
+          'settings.error.noBookLibraries',
+          verifyTransport,
+        );
+        nextAccountIdentity = await probeKavitaAccountIdentity(
+          startingServer.baseUrl,
+          nextKey,
+          testController.signal,
+          verifyTransport,
+        );
+        if (
+          testController.signal.aborted ||
+          disconnectRevision !== disconnectAtStart ||
+          reachability.offline
+        ) {
+          throw new SettingsMessageError('settings.error.updateApiKeyOffline');
+        }
+      } catch (cause) {
+        if (
+          testController.signal.aborted ||
+          disconnectRevision !== disconnectAtStart ||
+          reachability.offline
+        ) {
+          throw new SettingsMessageError('settings.error.updateApiKeyOffline', { cause });
+        }
+        throw cause;
+      } finally {
+        if (apiKeyTestController === testController) apiKeyTestController = null;
+      }
       if (
         destroyed ||
         deletingServer ||
@@ -7739,6 +7862,7 @@
         initialXPath={reading.xpath}
         initialPercentage={reading.percentage}
         onBack={() => void closeReader()}
+        localProgressErrorMessage={localProgressWriteErrorMessage}
         onRelocated={(location) =>
           enqueueRelocated(
             readerBook,
@@ -7883,7 +8007,6 @@
                 type="button"
                 data-download-cancel
                 onclick={() => cancelActiveDownload(book.title)}
-                onkeydown={(event) => void continueTabbing(event, bookIndex, 'cancel')}
                 aria-label={t('bookLabels.cancelDownloadFor', { title: book.title })}
                 title={t('common.cancel')}
               >
@@ -8517,9 +8640,8 @@
         class="relative mt-8"
         style={`height: ${resultsContainerHeight(virtualWindow.totalHeight, viewMode)}px; contain: layout style;`}
         tabindex="-1"
-        role="feed"
         aria-label={t('library.booksSectionAriaLabel')}
-        aria-busy={loading || refreshing}
+        onpointerdown={handleResultsPointerDown}
         onfocusin={handleResultsFocusIn}
         onfocusout={handleResultsFocusOut}
       >
@@ -8527,13 +8649,11 @@
           {@const rowStart = rowIndex * gridColumns}
           {@const rowEnd = Math.min(visibleBooks.length, rowStart + gridColumns)}
           <div
-            role="presentation"
             class="absolute inset-x-0 grid items-start gap-x-4 [overflow-anchor:none]"
             style={`height: ${rowHeight}px; top: ${rowIndex * rowHeight}px; grid-template-columns: repeat(${gridColumns}, minmax(0, 1fr)); contain: size layout style;`}
           >
             {#each visibleBooks.slice(rowStart, rowEnd) as book, bookOffset (book.id)}
               {@const bookIndex = rowStart + bookOffset}
-              {@const bookTitleId = `library-book-title-${bookIndex}`}
               {@const bookCover = covers.get(bookCoverKey(book) ?? '')}
               {@const bookSeries = distinctBookSeries(book)}
               <article
@@ -8541,9 +8661,6 @@
                 class="relative min-w-0 text-left"
                 data-book-id={book.id}
                 data-book-index={bookIndex}
-                aria-posinset={bookIndex + 1}
-                aria-setsize={visibleBooks.length}
-                aria-labelledby={bookTitleId}
                 oncontextmenu={(event) => {
                   event.preventDefault();
                   openMenu(book);
@@ -8568,7 +8685,6 @@
                       </div>
                       <div class="library-list-card-body min-w-0 flex-1">
                         <h2
-                          id={bookTitleId}
                           class="line-clamp-2 break-words font-serif text-base leading-snug text-surface-950-50"
                         >
                           {book.title}
@@ -8645,7 +8761,6 @@
                     {@render cardButtons(book, bookIndex, true)}
                     <div class="mt-3">
                       <h2
-                        id={bookTitleId}
                         class="line-clamp-2 font-serif text-base leading-snug text-surface-950-50"
                       >
                         {book.title}
@@ -8679,68 +8794,68 @@
   </main>
 {/if}
 
-<ModalDialog
-  open={Boolean(actionMenuBook)}
-  labelledBy="book-actions-title"
-  describedBy={actionMenuBook?.remoteAvailable === false
-    ? 'book-actions-removed-warning'
-    : undefined}
-  inert={libraryConfirm !== null}
-  maxWidthClass="max-w-md"
-  panelClass="p-4"
-  backdropClass="z-40 bg-black/45"
-  snapshot={actionMenuSnapshot}
-  initialOpener={actionMenuOpener}
-  fallbackFocus={libraryResultsFallback}
-  canRestoreFocus={canRestoreLibraryOverlayFocus}
-  onClose={() => closeMenu()}
-  onAfterClose={ensureLibraryFocusAfterMenuClose}
->
-  {#if actionMenuBook}
-    {@const actionMenuSeries = distinctBookSeries(actionMenuBook)}
-    <div class="flex items-start justify-between gap-3">
-      <div class="min-w-0 flex-1">
-        <p class="text-xs uppercase tracking-wider text-surface-700-300">
-          {t('bookActions.eyebrow')}
-        </p>
-        <h2
-          id="book-actions-title"
-          class="mt-1 line-clamp-2 break-words font-serif text-2xl text-surface-950-50"
+{#if actionMenuBook}
+  {@const book = actionMenuBook}
+  {@const actionMenuSeries = distinctBookSeries(book)}
+  <DialogShell
+    bind:dialogElement={actionMenuDialog}
+    labelledBy="book-actions-title"
+    ariaDescribedBy={book.remoteAvailable === false ? 'book-actions-removed-warning' : undefined}
+    inert={libraryConfirm !== null}
+    onClose={() => {
+      if (libraryConfirm !== null) {
+        if (libraryConfirmRef) libraryConfirmRef.requestCancel();
+        else cancelLibraryConfirm();
+      } else {
+        closeMenu();
+      }
+    }}
+  >
+    {#snippet header()}
+      <div class="flex items-start justify-between gap-3">
+        <div class="min-w-0 flex-1">
+          <p class="text-xs uppercase tracking-wider text-surface-700-300">
+            {t('bookActions.eyebrow')}
+          </p>
+          <h2
+            id="book-actions-title"
+            class="mt-1 line-clamp-2 [overflow-wrap:anywhere] font-serif text-2xl leading-tight text-surface-950-50"
+          >
+            {book.title}
+          </h2>
+          <p class="mt-0.5 truncate text-sm text-surface-700-300">
+            {book.author ?? t('library.unknownAuthor')}
+          </p>
+          {#if actionMenuSeries}
+            <p class="mt-0.5 truncate text-xs text-surface-700-300">{actionMenuSeries}</p>
+          {/if}
+        </div>
+        <button
+          class="btn btn-sm preset-tonal-surface h-11 w-11 shrink-0 !p-0"
+          type="button"
+          disabled={actionMenuBusy}
+          onclick={() => closeMenu()}
+          aria-label={t('bookActions.closeAriaLabel')}
+          title={t('common.close')}
         >
-          {actionMenuBook.title}
-        </h2>
-        <p class="truncate text-sm text-surface-700-300">
-          {actionMenuBook.author ?? t('library.unknownAuthor')}
-        </p>
-        {#if actionMenuSeries}
-          <p class="mt-0.5 truncate text-xs text-surface-700-300">{actionMenuSeries}</p>
-        {/if}
+          <svg aria-hidden="true" viewBox="0 0 24 24" class="h-5 w-5">
+            <path
+              fill="currentColor"
+              d="M19 6.41 17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"
+            />
+          </svg>
+        </button>
       </div>
-      <button
-        class="btn btn-sm preset-tonal-surface h-11 w-11 shrink-0 !p-0"
-        type="button"
-        disabled={actionMenuBusy}
-        onclick={() => closeMenu()}
-        aria-label={t('bookActions.closeAriaLabel')}
-        title={t('common.close')}
-      >
-        <svg aria-hidden="true" viewBox="0 0 24 24" class="h-5 w-5">
-          <path
-            fill="currentColor"
-            d="M19 6.41 17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"
-          />
-        </svg>
-      </button>
-    </div>
+    {/snippet}
 
     {#if actionMenuSynopsis}
-      <p class="mt-3 max-h-40 overflow-auto whitespace-pre-line text-sm">{actionMenuSynopsis}</p>
+      <p class="mb-4 break-words whitespace-pre-line text-sm">{actionMenuSynopsis}</p>
     {/if}
 
     {#if actionMenuBook.remoteAvailable === false}
       <div
         id="book-actions-removed-warning"
-        class="mt-4 flex items-start gap-2.5 rounded-xl preset-tonal-warning p-3 text-sm"
+        class="mb-4 flex items-start gap-2.5 rounded-xl preset-tonal-warning p-3 text-sm"
       >
         <svg aria-hidden="true" viewBox="0 0 24 24" class="mt-0.5 h-5 w-5 shrink-0">
           <path
@@ -8755,7 +8870,7 @@
         </p>
       </div>
     {:else if actionMenuBook.downloadPath && actionMenuBook.downloadOutdated}
-      <p class="mt-3 rounded-md p-2.5 text-xs preset-tonal-warning">
+      <p class="mb-4 break-words rounded-md p-2.5 text-xs preset-tonal-warning">
         {t('bookActions.outdatedWarning')}
       </p>
     {/if}
@@ -8763,14 +8878,14 @@
     {#if actionMenuError && !actionMenuBusy}
       <p
         id="book-actions-error"
-        class="mt-3 break-words rounded-md p-2.5 text-sm preset-tonal-error"
+        class="mb-4 break-words rounded-md p-2.5 text-sm preset-tonal-error"
         role="alert"
       >
         {actionMenuError}
       </p>
     {/if}
 
-    <div class="mt-4 grid gap-2">
+    <div class="grid grid-cols-1 gap-2">
       <button
         class="btn btn-multiline min-h-11 preset-filled-primary-700-300 justify-start text-left"
         type="button"
@@ -8780,9 +8895,12 @@
         onclick={() => {
           if (actionMenuBusy) return;
           const book = actionMenuBook;
-          const opener = actionMenuOpener;
-          closeMenu();
-          if (book) void open(book, { opener });
+          if (book) {
+            const handoff = dismissMenuForHandoff();
+            void open(book, { handoff });
+          } else {
+            closeMenu();
+          }
         }}
       >
         <svg aria-hidden="true" viewBox="0 0 24 24" class="h-5 w-5">
@@ -8895,27 +9013,47 @@
         </button>
       {/if}
     </div>
-  {/if}
-</ModalDialog>
+  </DialogShell>
+{/if}
 
-<ModalDialog
-  open={Boolean(conflict)}
-  labelledBy="sync-conflict-title"
-  inert={libraryConfirm !== null}
-  maxWidthClass="max-w-sm"
-  panelClass="p-4 sm:p-6"
-  backdropClass="z-40 bg-black/55"
-  snapshot={conflictSnapshot}
-  initialOpener={conflictOpener}
-  fallbackFocus={libraryResultsFallback}
-  canRestoreFocus={canRestoreLibraryOverlayFocus}
-  onClose={closeConflict}
->
-  {#if conflict}
-    <h2 id="sync-conflict-title" class="break-words font-serif text-2xl">
-      {t('conflict.title')}
-    </h2>
-    <p class="mt-3 break-words text-surface-600-400">
+{#if conflict}
+  <DialogShell
+    bind:dialogElement={conflictDialog}
+    width="sm"
+    labelledBy="sync-conflict-title"
+    ariaDescribedBy="sync-conflict-description"
+    inert={libraryConfirm !== null}
+    onClose={closeConflict}
+  >
+    {#snippet header()}
+      <div class="flex items-start justify-between gap-3">
+        <h2
+          id="sync-conflict-title"
+          class="min-w-0 flex-1 [overflow-wrap:anywhere] font-serif text-2xl leading-tight"
+        >
+          {t('conflict.title')}
+        </h2>
+        <button
+          class="btn btn-sm preset-tonal-surface h-11 w-11 shrink-0 p-0"
+          type="button"
+          onclick={closeConflict}
+          aria-label={t('common.close')}
+          title={t('common.close')}
+        >
+          <svg aria-hidden="true" viewBox="0 0 24 24" class="h-5 w-5">
+            <path
+              fill="currentColor"
+              d="M19 6.41 17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"
+            />
+          </svg>
+        </button>
+      </div>
+    {/snippet}
+
+    <p
+      id="sync-conflict-description"
+      class="break-words text-surface-600-400 [overflow-wrap:anywhere]"
+    >
       {t('conflict.descriptionPrefix')}<strong class="break-words">{conflict.book.title}</strong>{t(
         'conflict.descriptionSuffix',
       )}
@@ -8924,25 +9062,21 @@
       <div>
         <dt class="font-medium">{t('conflict.thisDevice')}</dt>
         <dd class="break-words">
-          {Math.round(conflict.local.percentage * 100)}% ·
+          {formatConflictLocalPosition(conflict.book, conflict.local)} ·
           {new Date(conflict.local.localUpdatedAt).toLocaleString(getResolvedLocale())}
         </dd>
       </div>
       <div>
         <dt class="font-medium">{t('conflict.kavita')}</dt>
         <dd class="break-words">
-          {#if conflict.book.pages > 0}
-            {t('conflict.pageOf', { page: conflict.remote.pageNum, total: conflict.book.pages })}
-          {:else}
-            {t('conflict.page', { page: conflict.remote.pageNum })}
-          {/if}
+          {formatConflictRemotePosition(conflict.book, conflict.remote)}
           {#if conflictRemoteUpdatedAt}
             · {new Date(conflictRemoteUpdatedAt).toLocaleString(getResolvedLocale())}
           {/if}
         </dd>
       </div>
     </dl>
-    <div class="mt-6 grid gap-3">
+    <div class="mt-6 grid grid-cols-1 gap-3">
       {#if conflictError}
         <p class="break-words text-sm text-error-700-300" role="alert">{conflictError}</p>
       {/if}
@@ -8953,7 +9087,7 @@
         onclick={() => {
           readingSessionSeq += 1;
           reading = buildLocalReading(conflict!.book, conflict!.url, conflict!.local);
-          closeConflict();
+          dismissConflict({ restoreFocus: false });
           void syncProgress(false);
         }}
       >
@@ -8975,8 +9109,8 @@
         {t('common.cancel')}
       </button>
     </div>
-  {/if}
-</ModalDialog>
+  </DialogShell>
+{/if}
 
 {#if settingsVisible}
   <DialogShell
@@ -9001,8 +9135,11 @@
     }}
   >
     {#snippet header()}
-      <div class="flex items-center justify-between gap-3">
-        <h2 id="library-settings-title" class="min-w-0 break-words font-serif text-2xl sm:text-3xl">
+      <div class="flex items-start justify-between gap-3">
+        <h2
+          id="library-settings-title"
+          class="min-w-0 flex-1 [overflow-wrap:anywhere] font-serif text-2xl leading-tight sm:text-3xl"
+        >
           {t('settings.title')}
         </h2>
         <button
@@ -9015,6 +9152,7 @@
             deletingServer ||
             retryingCredentialCleanup}
           aria-label={t('settings.closeAriaLabel')}
+          title={t('common.close')}
         >
           <svg aria-hidden="true" viewBox="0 0 24 24" class="h-5 w-5">
             <path
@@ -9354,12 +9492,10 @@
             editingServerAddress = false;
             addressErrorCause = null;
             addressInvalidField = null;
-            const modalSnapshot = snapshotModalBackground(libraryMain);
             libraryConfirm = {
               id: ++libraryConfirmSequence,
               kind: 'delete-server',
-              opener: deleteServerButton ?? activeElement(libraryMain?.ownerDocument),
-              modalSnapshot,
+              opener: deleteServerButton ?? activeElement(),
               settingsSessionId: settingsSequence,
             };
           }}
@@ -9434,11 +9570,20 @@
             bind:this={checkForUpdatesButton}
             class="btn preset-tonal-surface min-h-11 w-full whitespace-normal text-center"
             type="button"
-            disabled={internetOffline || checkingForUpdates}
+            disabled={offline || checkingForUpdates}
             onclick={() => void checkForUpdates()}
           >
             {checkingForUpdates ? t('settings.checkingForUpdates') : t('settings.checkForUpdates')}
           </button>
+          <a
+            class="btn preset-tonal-surface min-h-11 w-full whitespace-normal text-center"
+            href={GITHUB_RELEASES_PAGE_URL}
+            target="_blank"
+            rel="noreferrer"
+          >
+            {t('settings.openGithubReleases')}
+            <span class="sr-only">{t('common.opensInNewTab')}</span>
+          </a>
         </div>
         {#if updateCheckStatus}
           <p class="mt-3 text-sm text-surface-700-300" role="status">
@@ -9464,7 +9609,6 @@
       confirmLabel={t('bookActions.markAsRead')}
       busy={markingDone}
       errorMessage={activeConfirm.error}
-      snapshot={activeConfirm.modalSnapshot}
       opener={activeConfirm.opener}
       onCancel={cancelLibraryConfirm}
       onConfirm={() => confirmMarkDone(activeConfirm)}
@@ -9482,7 +9626,6 @@
       busy={removingBook}
       confirmDisabled={downloadActive || cleanupInProgress || localAccessBlocked}
       errorMessage={activeConfirm.error}
-      snapshot={activeConfirm.modalSnapshot}
       opener={activeConfirm.opener}
       onCancel={cancelLibraryConfirm}
       onConfirm={() => confirmRemoveBook(activeConfirm)}
@@ -9512,7 +9655,6 @@
         transitioningConnection ||
         retryingCredentialCleanup}
       errorMessage={activeConfirm.error}
-      snapshot={activeConfirm.modalSnapshot}
       opener={activeConfirm.opener}
       onCancel={cancelLibraryConfirm}
       onConfirm={() => removeAllDownloads(activeConfirm)}
@@ -9536,7 +9678,6 @@
         transitioningConnection ||
         retryingCredentialCleanup}
       errorMessage={activeConfirm.error}
-      snapshot={activeConfirm.modalSnapshot}
       opener={activeConfirm.opener}
       onCancel={cancelLibraryConfirm}
       onConfirm={() => deleteServer(activeConfirm)}

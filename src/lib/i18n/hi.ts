@@ -23,6 +23,8 @@ export const hi: PartialMessages = {
   'app.updateFoundManual': 'एक नया GitHub रिलीज़ उपलब्ध है।',
   'app.downloadApk': 'APK डाउनलोड करें',
   'app.releaseNotes': 'रिलीज़ नोट्स',
+  'app.releasePublishedOn': '{date} को प्रकाशित',
+  'app.releaseApkSize': 'APK आकार {size} MB',
   'app.enterAuthKey': 'ऑथ कुंजी दर्ज करें',
   'app.resetLocalData': 'स्थानीय डेटा रीसेट करें',
   'app.resetting': 'रीसेट हो रहा है…',
@@ -360,8 +362,11 @@ export const hi: PartialMessages = {
   'conflict.descriptionSuffix': '।',
   'conflict.thisDevice': 'यह डिवाइस',
   'conflict.kavita': 'Kavita',
-  'conflict.pageOf': 'पृष्ठ {page} / {total}',
-  'conflict.page': 'पृष्ठ {page}',
+  'conflict.percentWithChapter': '{percent}% ({chapter})',
+  'conflict.percentSectionOf': '{percent}% (अनुभाग {section} / {total})',
+  'conflict.percentSection': '{percent}% (अनुभाग {section})',
+  'conflict.percentOnly': '{percent}%',
+  'conflict.section': 'अनुभाग {section}',
   'conflict.continueLocal': 'इस डिवाइस से जारी रखें',
   'conflict.continueKavita': 'Kavita से जारी रखें',
   'conflict.savingChoice': 'विकल्प सहेजा जा रहा है…',
@@ -432,6 +437,17 @@ export const hi: PartialMessages = {
   'settings.checkingForUpdates': 'अपडेट की जांच हो रही है…',
   'settings.noUpdatesFound': 'Turnleaf {version} के लिए कोई नया रिलीज़ नहीं मिला।',
   'settings.updatesOffline': 'अपडेट की जांच करने के लिए इंटरनेट से जुड़ें।',
+  'settings.openGithubReleases': 'GitHub Releases खोलें',
+  'settings.updatesErrorRateLimited':
+    'GitHub अनुरोध सीमा पूरी हो गई है। बाद में पुनः प्रयास करें या GitHub Releases खोलें।',
+  'settings.updatesErrorTimeout':
+    'GitHub Releases की जांच का समय समाप्त हो गया। अपना कनेक्शन जांचें या GitHub Releases खोलें।',
+  'settings.updatesErrorHttpStatus':
+    'GitHub Releases ने HTTP {status} लौटाया। बाद में पुनः प्रयास करें या GitHub Releases खोलें।',
+  'settings.updatesErrorHttp':
+    'GitHub Releases ने अप्रत्याशित प्रतिक्रिया दी। बाद में पुनः प्रयास करें या GitHub Releases खोलें।',
+  'settings.updatesErrorNetwork':
+    'GitHub Releases से संपर्क नहीं हो सका। अपना इंटरनेट कनेक्शन जांचें या GitHub Releases खोलें।',
   'settings.deleteServerConfirmTitle': 'क्या यह सर्वर हटाएं?',
   'settings.deleteServerConfirmBody':
     'इससे इस डिवाइस से सर्वर कनेक्शन, डाउनलोड की गई पुस्तकें, कैश किए गए कवर और स्थानीय प्रगति हट जाएगी।',

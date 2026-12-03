@@ -983,11 +983,70 @@ function validateCapacitorLockstep({
   }
 }
 
+function validatePackageLockVersionParity({
+  packageVersion,
+  packageLockExists,
+  packageLockContent = '',
+  errors,
+}) {
+  if (!packageLockExists) {
+    errors.push('Missing npm lockfile at package-lock.json.');
+    return;
+  }
+
+  let parsed;
+  try {
+    parsed = JSON.parse(packageLockContent);
+  } catch {
+    errors.push('package-lock.json is not valid JSON.');
+    return;
+  }
+
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    errors.push('package-lock.json root value must be a JSON object.');
+    return;
+  }
+
+  const lockRootVersion =
+    typeof parsed.version === 'string' && parsed.version !== '' ? parsed.version : null;
+  if (lockRootVersion !== packageVersion) {
+    errors.push(
+      `package-lock.json version (${lockRootVersion ?? 'missing'}) does not match package.json version ${packageVersion}.`,
+    );
+  }
+
+  const rootPackageEntry =
+    parsed.packages &&
+    typeof parsed.packages === 'object' &&
+    !Array.isArray(parsed.packages) &&
+    parsed.packages[''] &&
+    typeof parsed.packages[''] === 'object' &&
+    !Array.isArray(parsed.packages[''])
+      ? parsed.packages['']
+      : null;
+  if (!rootPackageEntry) {
+    errors.push('package-lock.json is missing packages[""] root package metadata.');
+    return;
+  }
+
+  const rootPackageVersion =
+    typeof rootPackageEntry.version === 'string' && rootPackageEntry.version !== ''
+      ? rootPackageEntry.version
+      : null;
+  if (rootPackageVersion !== packageVersion) {
+    errors.push(
+      `package-lock.json packages[""].version (${rootPackageVersion ?? 'missing'}) does not match package.json version ${packageVersion}.`,
+    );
+  }
+}
+
 export function validateIosManifests({
   packageVersion,
   capacitorIosVersion,
   capacitorDeclaredVersions,
   capacitorInstalledVersions,
+  packageLockExists,
+  packageLockContent,
   packageSwiftPath,
   packageSwiftContent,
   pbxprojContent,
@@ -1008,6 +1067,14 @@ export function validateIosManifests({
     capacitorInstalledVersions,
     errors,
   });
+  if (packageLockExists !== undefined || packageLockContent !== undefined) {
+    validatePackageLockVersionParity({
+      packageVersion,
+      packageLockExists: packageLockExists ?? true,
+      packageLockContent: packageLockContent ?? '',
+      errors,
+    });
+  }
 
   const strippedPackageSwift = stripCodeComments(packageSwiftContent);
   const expectedCapacitorIosVersion =
@@ -1281,6 +1348,9 @@ export function readIosManifestState(rootDir = projectRoot) {
     }
   }
 
+  const packageLockPath = join(rootDir, 'package-lock.json');
+  const hasPackageLock = existsSync(packageLockPath);
+  const shouldCheckPackageLock = hasPackageLock || hasCapacitorConfig || hasPackageDependencies;
   const packageSwiftPath = join(rootDir, 'ios', 'App', 'CapApp-SPM', 'Package.swift');
   const packageSwiftContent = readFileSync(packageSwiftPath, 'utf8');
   const pbxprojPath = join(rootDir, 'ios', 'App', 'App.xcodeproj', 'project.pbxproj');
@@ -1309,6 +1379,13 @@ export function readIosManifestState(rootDir = projectRoot) {
     capacitorIosVersion,
     capacitorDeclaredVersions,
     capacitorInstalledVersions,
+    packageLockPath,
+    packageLockExists: shouldCheckPackageLock ? hasPackageLock : undefined,
+    packageLockContent: hasPackageLock
+      ? readFileSync(packageLockPath, 'utf8')
+      : shouldCheckPackageLock
+        ? ''
+        : undefined,
     expectedAppId: resolvedPlugins ? resolvedPlugins.appId : undefined,
     iosPlugins: resolvedPlugins ? resolvedPlugins.iosPlugins : undefined,
     pluginResolutionErrors,

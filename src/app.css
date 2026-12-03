@@ -787,11 +787,6 @@ input {
   font: inherit;
 }
 
-[inert] {
-  pointer-events: none;
-  user-select: none;
-}
-
 select,
 textarea {
   font: inherit;

@@ -247,7 +247,7 @@ describe('Library destructive action confirmations', () => {
     document.body.innerHTML = '';
   });
 
-  it('gates Mark as read before updating progress, restores trigger focus on cancel/Back/Escape, emits onOverlayActiveChange, and focuses the adjacent card when hidden', async () => {
+  it('gates Mark as read before updating progress, restores trigger focus on cancel/Back/Escape, emits onOverlayActiveChange, and focuses #library-results when hidden', async () => {
     const onOverlayActiveChange = vi.fn();
     mounted = mount(Library, {
       target: host,
@@ -326,7 +326,7 @@ describe('Library destructive action confirmations', () => {
     expect(document.activeElement).toBe(markReadButton);
     expect(onOverlayActiveChange).not.toHaveBeenCalledWith(false);
 
-    // Confirming marks book completed, hides the card (hideCompleted=true), emits overlay inactive, and moves focus to the adjacent card in #library-results
+    // Confirming marks book completed, hides the card (hideCompleted=true), emits overlay inactive, and moves focus to #library-results
     markReadButton.click();
     await flushUi();
     const confirmButton = Array.from(
@@ -344,9 +344,7 @@ describe('Library destructive action confirmations', () => {
       host.querySelector('[aria-label^="Book actions for The Left Hand of Darkness"]'),
     ).toBeNull();
     expect(onOverlayActiveChange).toHaveBeenLastCalledWith(false);
-    expect(document.activeElement).toBe(
-      host.querySelector<HTMLButtonElement>('[data-book-open][aria-label*="Out of Print Edition"]'),
-    );
+    expect(document.activeElement?.id).toBe('library-results');
 
     const hideCompletedButton = [...host.querySelectorAll<HTMLButtonElement>('button')].find(
       (button) => button.textContent?.includes('Hide completed'),
@@ -429,7 +427,7 @@ describe('Library destructive action confirmations', () => {
     expect(host.querySelector('#book-actions-title')).not.toBeNull();
     expect(document.activeElement).toBe(removeUnavailable);
 
-    // Reopen and confirm permanent removal: deletes the file, drops the card from displayableBooks, and focuses the remaining card's enabled control
+    // Reopen and confirm permanent removal: deletes the file, drops the card from displayableBooks, and focuses #library-results
     removeUnavailable.click();
     await flushUi();
     const reopenedDialog = host.querySelector<HTMLElement>('[role="alertdialog"]')!;
@@ -441,11 +439,7 @@ describe('Library destructive action confirmations', () => {
 
     expect(mockDeleteDownloadedEpub).toHaveBeenCalledWith('books/primary-2-20.epub');
     expect(host.querySelector('[aria-label="Book actions for Out of Print Edition"]')).toBeNull();
-    expect(document.activeElement).toBe(
-      host.querySelector<HTMLButtonElement>(
-        '[aria-label^="Book actions for The Left Hand of Darkness"]',
-      ),
-    );
+    expect(document.activeElement?.id).toBe('library-results');
   });
 
   it('replaces window.confirm in Remove all downloaded books and inline confirmDeleteServer with ConfirmDialog', async () => {
@@ -653,7 +647,7 @@ describe('Library destructive action confirmations', () => {
     host.querySelector<HTMLButtonElement>('[role="alertdialog"] button')!.click();
     await flushUi();
 
-    // Removing a server-available download while persisted libraryDownloadedOnly is true runs immediately and focuses the adjacent card
+    // Removing a server-available download while persisted libraryDownloadedOnly is true runs immediately and focuses #library-results
     const removeButton = Array.from(host.querySelectorAll<HTMLButtonElement>('button')).find(
       (button) => button.textContent?.trim() === 'Remove download',
     )!;
@@ -665,9 +659,7 @@ describe('Library destructive action confirmations', () => {
     expect(
       host.querySelector('[aria-label^="Book actions for The Left Hand of Darkness"]'),
     ).toBeNull();
-    expect(document.activeElement).toBe(
-      host.querySelector<HTMLButtonElement>('[data-book-open][aria-label*="Out of Print Edition"]'),
-    );
+    expect(document.activeElement?.id).toBe('library-results');
   });
 
   it('guards Remove download and Remove all downloaded books while downloadActive or cleanupInProgress is active', async () => {
@@ -1239,7 +1231,7 @@ describe('Library destructive action confirmations', () => {
       "Out of Print Edition's file was removed, but Turnleaf could not update its saved status. Try removing it again.",
     );
 
-    // Final retry succeeds -> removes book, closes confirmation + Book actions, and restores focus to the adjacent card
+    // Final retry succeeds -> removes book, closes confirmation + Book actions, and restores focus to #library-results
     getRemovePermanentBtn().click();
     await vi.waitFor(() => expect(host.querySelector('[role="alertdialog"]')).toBeNull());
     await flushUi();
@@ -1248,11 +1240,7 @@ describe('Library destructive action confirmations', () => {
     expect((await getBooks(server.id)).some((item) => item.id === serverRemovedBook.id)).toBe(
       false,
     );
-    expect(document.activeElement).toBe(
-      host.querySelector<HTMLButtonElement>(
-        '[data-book-open][aria-label*="The Left Hand of Darkness"]',
-      ),
-    );
+    expect(document.activeElement?.id).toBe('library-results');
 
     // 2. Server-available Book actions removal: failure keeps Book actions open with alert -> retry closes cleanly
     const activeActionsTrigger = host.querySelector<HTMLButtonElement>(

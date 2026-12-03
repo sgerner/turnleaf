@@ -23,6 +23,8 @@ export const zhHans: PartialMessages = {
   'app.updateFoundManual': '有更新的 GitHub 版本可用。',
   'app.downloadApk': '下载 APK',
   'app.releaseNotes': '更新日志',
+  'app.releasePublishedOn': '发布于 {date}',
+  'app.releaseApkSize': 'APK 大小 {size} MB',
   'app.enterAuthKey': '输入认证密钥',
   'app.resetLocalData': '重置本地数据',
   'app.resetting': '正在重置…',
@@ -333,8 +335,11 @@ export const zhHans: PartialMessages = {
   'conflict.descriptionSuffix': '》的阅读位置不一致。',
   'conflict.thisDevice': '本设备',
   'conflict.kavita': 'Kavita',
-  'conflict.pageOf': '第 {page} 页，共 {total} 页',
-  'conflict.page': '第 {page} 页',
+  'conflict.percentWithChapter': '{percent}%（{chapter}）',
+  'conflict.percentSectionOf': '{percent}%（第 {section} 节，共 {total} 节）',
+  'conflict.percentSection': '{percent}%（第 {section} 节）',
+  'conflict.percentOnly': '{percent}%',
+  'conflict.section': '第 {section} 节',
   'conflict.continueLocal': '从本设备位置继续',
   'conflict.continueKavita': '从 Kavita 位置继续',
   'conflict.savingChoice': '正在保存选择…',
@@ -401,6 +406,16 @@ export const zhHans: PartialMessages = {
   'settings.checkingForUpdates': '正在检查更新…',
   'settings.noUpdatesFound': '未发现比 Turnleaf {version} 更新的版本。',
   'settings.updatesOffline': '请连接网络后再检查更新。',
+  'settings.openGithubReleases': '打开 GitHub Releases',
+  'settings.updatesErrorRateLimited':
+    '已达到 GitHub 请求频率限制。请稍后重试或打开 GitHub Releases。',
+  'settings.updatesErrorTimeout':
+    '检查 GitHub Releases 超时。请检查网络连接或打开 GitHub Releases。',
+  'settings.updatesErrorHttpStatus':
+    'GitHub Releases 返回了 HTTP {status}。请稍后重试或打开 GitHub Releases。',
+  'settings.updatesErrorHttp': 'GitHub Releases 返回了意外响应。请稍后重试或打开 GitHub Releases。',
+  'settings.updatesErrorNetwork':
+    '无法连接到 GitHub Releases。请检查互联网连接或打开 GitHub Releases。',
   'settings.deleteServerConfirmTitle': '确定要删除此服务器吗？',
   'settings.deleteServerConfirmBody':
     '这将从本设备移除服务器连接、已下载的书籍、缓存的封面以及本地阅读进度。',
