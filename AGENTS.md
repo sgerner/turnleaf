@@ -18,6 +18,8 @@
 - Run `npm run verify` for web and static Capacitor manifest quality gates, and run `npm run cap:sync`, `npm run ios:check`, `npm run android:check` (`npm run android:lock` when Android or Capacitor dependencies change), `npm run android:debug`, and `npm run android:lint` when touching Capacitor or native files so local runs match CI.
 - Keep changes small and explicit; do not add abstractions unless they solve a real problem.
 
+- App Java and Xcode targets treat compiler warnings as errors. Capacitor manifest checks enforce the app warning flags.
+
 ## Release Policy (All Agents)
 
 - The checkout-free `attest-release-apk` job holds provenance signing permissions. Build jobs keep read-only contents access, and checkout steps disable persistent credentials.

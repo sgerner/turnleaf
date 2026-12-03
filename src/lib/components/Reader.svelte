@@ -28,6 +28,8 @@
     resolveReaderKeyboardAction,
     resolveReaderTapZone,
     resolveReaderSwipeAction,
+    type ReaderAxis,
+    type ReaderDirection,
     type ReaderIllustration,
     type ReaderLocation,
     type ReaderLinkReturnTarget,
@@ -379,6 +381,8 @@
   let searchController: AbortController | null = null;
   let appearance = $state<Appearance>({ ...defaultAppearance });
   let location = $state<ReaderLocation | null>(null);
+  let sessionDirection = $state<ReaderDirection>('ltr');
+  let sessionAxis = $state<ReaderAxis>('horizontal');
   let linkReturnTarget = $state<ActiveReturnTarget | null>(null);
   let linkReturnRevision = 0;
   let activeReturnRevision = 0;
@@ -528,6 +532,9 @@
 
   async function openReaderSession(): Promise<void> {
     navigationGeneration += 1;
+    sessionDirection = 'ltr';
+    sessionAxis = 'horizontal';
+    readingDirection = 'ltr';
     const nextSession = new ReaderSession(bookUrl);
     session = nextSession;
     spineHrefs = [];
@@ -589,8 +596,10 @@
           selectedTocCfi = null;
           awaitingPostDisplayRelocation = false;
         }
+        if (next.direction) sessionDirection = next.direction;
+        if (next.axis) sessionAxis = next.axis;
         location = next;
-        readingDirection = nextSession.readingDirection?.() ?? 'ltr';
+        readingDirection = nextSession.readingDirection?.() ?? next.direction ?? sessionDirection;
         if (!scrubbingPointerActive) {
           scrubPreviewPercent = null;
         }
@@ -698,8 +707,14 @@
       handleFocusTransition,
     );
     if (!destroyed) {
+      if (typeof nextSession.getDirection === 'function') {
+        sessionDirection = nextSession.getDirection();
+      }
+      if (typeof nextSession.getAxis === 'function') {
+        sessionAxis = nextSession.getAxis();
+      }
       sessionReady = true;
-      readingDirection = nextSession.readingDirection?.() ?? 'ltr';
+      readingDirection = nextSession.readingDirection?.() ?? sessionDirection;
       const nextToc = nextSession.tableOfContents();
       const nextSpineHrefs = nextSession.spineHrefs?.() ?? [];
       toc = nextToc;
@@ -1625,6 +1640,21 @@
   const tocVirtualized = $derived(tocRows.length > TOC_VIRTUALIZATION_THRESHOLD);
   const renderedTocIndices = $derived(
     tocVirtualized ? getRenderedTocIndices(tocRows.length, tocVirtualWindow, focusedTocIndex) : [],
+  );
+  const activeDirection = $derived<ReaderDirection>(location?.direction ?? sessionDirection);
+  const activeAxis = $derived<ReaderAxis>(location?.axis ?? sessionAxis);
+  const previousPageShortcuts = $derived(
+    activeDirection === 'rtl'
+      ? 'ArrowRight ArrowUp PageUp Shift+Space'
+      : 'ArrowLeft ArrowUp PageUp Shift+Space',
+  );
+  const nextPageShortcuts = $derived(
+    activeDirection === 'rtl'
+      ? 'ArrowLeft ArrowDown PageDown Space'
+      : 'ArrowRight ArrowDown PageDown Space',
+  );
+  const keyboardHelpText = $derived(
+    activeDirection === 'rtl' ? t('reader.keyboardHelpRtl') : t('reader.keyboardHelp'),
   );
   const decimalFormatter = $derived(
     new Intl.NumberFormat(getResolvedLocale(), {
@@ -4346,6 +4376,8 @@
     const action = resolveReaderKeyboardAction(event, {
       hasOpenPanel: hasOpenReaderPanel(),
       hasSelection: selectedText !== null,
+      direction: activeDirection,
+      axis: activeAxis,
       container: viewport,
     });
     if (!action) return;
@@ -4431,7 +4463,10 @@
   }
 
   function currentReadingDirection(): ReaderReadingDirection {
-    return session?.readingDirection?.() ?? readingDirection;
+    if (location?.direction === 'rtl') return 'rtl';
+    const sessionDir = session?.readingDirection?.();
+    if (sessionDir === 'rtl' || activeDirection === 'rtl') return 'rtl';
+    return location?.direction ?? sessionDir ?? readingDirection;
   }
 
   function revealSwipeElapsed(state: RevealSwipeState, endTimeStamp?: number): number {
@@ -4713,6 +4748,8 @@
   use:focusViewEntry
   data-reader-shell-tap="managed"
   data-mode={appearance.mode}
+  data-direction={activeDirection}
+  data-axis={activeAxis}
   style:color-scheme={appearance.mode}
   style:--reader-font-size={`${appearance.fontSize}px`}
   style:--reader-margin={`${appearance.margin}px`}
@@ -4734,20 +4771,19 @@
   </p>
 
   <p id="reader-keyboard-help" class="sr-only" inert={hasOpenReaderPanel()}>
-    {t('reader.keyboardHelp')}
+    {keyboardHelpText}
   </p>
 
   <nav
     class="tap-zones"
-    dir={readingDirection}
     aria-label={t('reader.pageNavigationAriaLabel')}
     inert={hasOpenReaderPanel()}
   >
     <button
       type="button"
-      aria-label={t('reader.previousPage')}
-      aria-keyshortcuts="ArrowLeft ArrowUp PageUp Shift+Space"
-      onclick={() => turn('previous')}
+      aria-label={activeDirection === 'rtl' ? t('reader.nextPage') : t('reader.previousPage')}
+      aria-keyshortcuts={activeDirection === 'rtl' ? nextPageShortcuts : previousPageShortcuts}
+      onclick={() => turn(activeDirection === 'rtl' ? 'next' : 'previous')}
     ></button>
     <button
       type="button"
@@ -4757,15 +4793,16 @@
     ></button>
     <button
       type="button"
-      aria-label={t('reader.nextPage')}
-      aria-keyshortcuts="ArrowRight ArrowDown PageDown Space"
-      onclick={() => turn('next')}
+      aria-label={activeDirection === 'rtl' ? t('reader.previousPage') : t('reader.nextPage')}
+      aria-keyshortcuts={activeDirection === 'rtl' ? previousPageShortcuts : nextPageShortcuts}
+      onclick={() => turn(activeDirection === 'rtl' ? 'previous' : 'next')}
     ></button>
   </nav>
 
   {#if appearance.progressBar}
     <div
       class="reader-progress"
+      dir={activeDirection}
       role="progressbar"
       inert={hasOpenReaderPanel()}
       aria-label={t('reader.bookProgressAriaLabel')}
@@ -5002,6 +5039,7 @@
         <input
           id={inputId}
           class="range reader-scrubber-range"
+          dir={activeDirection}
           type="range"
           min="0"
           max="100"
@@ -5364,13 +5402,37 @@
                 value: decimalFormatter.format(appearance.paragraphSpacing),
               })}
               min="0"
-              max="1.5"
+              max="2"
               step="0.1"
               value={appearance.paragraphSpacing}
               oninput={(event) =>
                 updateAppearance({ paragraphSpacing: Number(event.currentTarget.value) }, true)}
               onchange={(event) =>
                 commitSliderAppearance({ paragraphSpacing: Number(event.currentTarget.value) })}
+            />
+          </label>
+          <label class="label mt-4">
+            <span class="label-text">
+              {t('reader.appearance.textIndent')}:
+              <span aria-hidden="true">
+                {decimalFormatter.format(appearance.textIndent)}
+              </span>
+            </span>
+            <input
+              class="range"
+              type="range"
+              aria-label={t('reader.appearance.textIndent')}
+              aria-valuetext={t('reader.appearance.em', {
+                value: decimalFormatter.format(appearance.textIndent),
+              })}
+              min="0"
+              max="2"
+              step="0.1"
+              value={appearance.textIndent}
+              oninput={(event) =>
+                updateAppearance({ textIndent: Number(event.currentTarget.value) }, true)}
+              onchange={(event) =>
+                commitSliderAppearance({ textIndent: Number(event.currentTarget.value) })}
             />
           </label>
           <label class="label mt-4">
@@ -6801,6 +6863,10 @@
     pointer-events: none;
   }
 
+  .reader-shell[data-direction='rtl'] .tap-zones {
+    grid-template-columns: 42fr 33fr 25fr;
+  }
+
   .tap-zones button:nth-child(2) {
     height: 65%;
     align-self: start;
@@ -7198,6 +7264,10 @@
     transition: width 120ms linear;
   }
 
+  .reader-progress[dir='rtl'] .reader-progress-fill {
+    margin-left: auto;
+  }
+
   .reader-progress-reveal {
     position: absolute;
     right: var(--reader-safe-right);
@@ -7207,6 +7277,11 @@
     min-height: max(44px, 2.75rem);
     padding-block: 0.25rem;
     line-height: 1;
+  }
+
+  .reader-shell[data-direction='rtl'] .reader-progress-reveal {
+    right: auto;
+    left: var(--reader-safe-left);
   }
 
   .active-mode {

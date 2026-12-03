@@ -11,11 +11,13 @@ export const de: PartialMessages = {
   'common.back': 'Zurück',
   'common.light': 'Hell',
   'common.dark': 'Dunkel',
+  'common.eink': 'E-Ink',
   'common.opensInNewTab': '(öffnet in einem neuen Tab)',
   'confirm.errorFailed': 'Die Aktion konnte nicht abgeschlossen werden. Versuche es erneut.',
 
   // App shell, startup & release banner
   'app.openingAriaLabel': 'Turnleaf wird geöffnet',
+  'app.setupToolbarAriaLabel': 'Erscheinungsbild und Sprache einrichten',
   'app.openingLibrary': 'Bibliothek wird geöffnet…',
   'app.startupErrorTitle': 'Turnleaf kann nicht geöffnet werden',
   'app.updateAvailable': 'Update verfügbar',
@@ -187,6 +189,10 @@ export const de: PartialMessages = {
   'library.allAuthors': 'Alle Autoren',
   'library.series': 'Reihe',
   'library.allSeries': 'Alle Reihen',
+  'library.activeAuthorChip': 'Autor: {author}',
+  'library.clearAuthorChipAriaLabel': 'Autor: {author}, Filter zurücksetzen',
+  'library.activeSeriesChip': 'Reihe: {series}',
+  'library.clearSeriesChipAriaLabel': 'Reihe: {series}, Filter zurücksetzen',
   'library.clearFilterValue': 'Filter {label} zurücksetzen',
   'library.filterSelectedAnnouncement': '{label}: {value}',
   'library.filterMatchesShown': '{shown} Optionen verfügbar.',
@@ -357,6 +363,8 @@ export const de: PartialMessages = {
   'bookActions.downloadForOffline': 'Für Offline-Lesen herunterladen',
   'bookActions.savedOnThisDevice': 'Auf diesem Gerät gespeichert',
   'bookActions.syncFurthestRead': 'Weitesten Lesestand synchronisieren',
+  'bookActions.filterBySeries': 'Nach Reihe filtern: {series}',
+  'bookActions.filterByAuthor': 'Nach Autor filtern: {author}',
   'bookActions.markAsRead': 'Als gelesen markieren',
   'bookActions.removeDownload': 'Download entfernen',
 
@@ -514,6 +522,8 @@ export const de: PartialMessages = {
   'reader.liveLocation': '{section}, Seite {page} von {total}, {progress} abgeschlossen.',
   'reader.keyboardHelp':
     'Links, Oben, Bild auf oder Umschalt+Leertaste für die vorherige Seite. Rechts, Unten, Bild ab oder Leertaste für die nächste Seite. Escape schließt ein offenes Panel oder hebt die Textauswahl auf.',
+  'reader.keyboardHelpRtl':
+    'Rechts, Oben, Bild auf oder Umschalt+Leertaste für die vorherige Seite. Links, Unten, Bild ab oder Leertaste für die nächste Seite. Escape schließt ein offenes Panel oder hebt die Textauswahl auf.',
   'reader.pageNavigationAriaLabel': 'Seitennavigation',
   'reader.previousPage': 'Vorherige Seite',
   'reader.nextPage': 'Nächste Seite',
@@ -565,6 +575,7 @@ export const de: PartialMessages = {
   'reader.appearance.paragraphSpacing': 'Absatzabstand',
   'reader.appearance.letterSpacing': 'Zeichenabstand',
   'reader.appearance.wordSpacing': 'Wortabstand',
+  'reader.appearance.textIndent': 'Absatzeinzug',
   'reader.appearance.em': '{value} em',
   'reader.appearance.alignment': 'Ausrichtung',
   'reader.appearance.alignmentNatural': 'Natürlich',

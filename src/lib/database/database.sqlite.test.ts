@@ -966,7 +966,7 @@ describe('native metadata transactions against SQLite', () => {
       volume_id: 430,
       chapter_id: 102,
       pages: 25,
-      pages_read: 4,
+      pages_read: 10,
       download_path: 'epubs/primary-42-100.epub',
       download_status: 'available',
       file_size: 153_600,
@@ -990,7 +990,8 @@ describe('native metadata transactions against SQLite', () => {
       seriesId: 43,
       volumeId: 430,
       chapterId: 102,
-      pageNum: 4,
+      pageNum: 10,
+      bookScrollId: null,
     });
     const mergedAnnotations = JSON.parse(
       String(
@@ -1566,7 +1567,7 @@ describe('native metadata transactions against SQLite', () => {
       remote_file_size: 240_000,
       downloaded_bytes: 200_000,
       downloaded_pages: 480,
-      pages_read: 120,
+      pages_read: 128,
     });
     expect(db.prepare('SELECT book_id FROM reading_state').all()).toEqual([
       { book_id: 'primary:43:102' },

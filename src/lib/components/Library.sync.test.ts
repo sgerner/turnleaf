@@ -1654,7 +1654,8 @@ describe('Library concurrent progress uploads and catalog refreshes', () => {
       seriesId: 43,
       volumeId: 430,
       chapterId: 102,
-      pageNum: 120,
+      pageNum: 128,
+      bookScrollId: null,
     });
     const finalBooks = await getBooks(server.id);
     expect(finalBooks.map((b) => b.id).sort()).toEqual([
@@ -1664,7 +1665,7 @@ describe('Library concurrent progress uploads and catalog refreshes', () => {
     expect(finalBooks.find((b) => b.id === `${server.id}:43:102`)).toMatchObject({
       downloadPath: 'epubs/hyperion-v1.epub',
       downloadOutdated: true,
-      pagesRead: 120,
+      pagesRead: 128,
     });
   });
 
