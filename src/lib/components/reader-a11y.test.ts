@@ -227,6 +227,7 @@ describe('Reader modal isolation and focus restoration across panels and selecti
 
     const viewport = stage.querySelector<HTMLElement>('.reader-viewport')!;
     const epubFrame = viewport.querySelector<HTMLIFrameElement>('iframe')!;
+    const cornerBookmark = stage.querySelector<HTMLButtonElement>('.reader-bookmark-corner')!;
     const progress = stage.querySelector<HTMLElement>('.reader-progress')!;
     const bottomOverlays = stage.querySelector<HTMLElement>('.reader-bottom-overlays')!;
     const footer = stage.querySelector<HTMLElement>('footer')!;
@@ -237,6 +238,7 @@ describe('Reader modal isolation and focus restoration across panels and selecti
 
     expect(viewport).not.toBeNull();
     expect(epubFrame).not.toBeNull();
+    expect(cornerBookmark).not.toBeNull();
     expect(progress).not.toBeNull();
     expect(bottomOverlays).not.toBeNull();
     expect(footer).not.toBeNull();
@@ -251,6 +253,9 @@ describe('Reader modal isolation and focus restoration across panels and selecti
       expect(epubFrame.hasAttribute('inert')).toBe(true);
       expect(epubFrame.getAttribute('aria-hidden')).toBe('true');
       expect(epubFrame.getAttribute('tabindex')).toBe('-1');
+      expect(cornerBookmark.inert).toBe(true);
+      expect(cornerBookmark.hasAttribute('inert')).toBe(true);
+      expect(cornerBookmark.getAttribute('aria-hidden')).toBe('true');
       expect(progress.hasAttribute('inert')).toBe(true);
       expect(progress.getAttribute('aria-hidden')).toBe('true');
       expect(bottomOverlays.inert).toBe(true);
@@ -283,6 +288,9 @@ describe('Reader modal isolation and focus restoration across panels and selecti
       expect(viewport.hasAttribute('inert')).toBe(false);
       expect(epubFrame.hasAttribute('inert')).toBe(false);
       expect(epubFrame.getAttribute('tabindex')).toBe('0');
+      expect(cornerBookmark.inert).toBe(false);
+      expect(cornerBookmark.hasAttribute('inert')).toBe(false);
+      expect(cornerBookmark.getAttribute('aria-hidden')).toBeNull();
       expect(progress.hasAttribute('inert')).toBe(false);
       expect(bottomOverlays.inert).toBe(false);
       expect(bottomOverlays.hasAttribute('inert')).toBe(false);

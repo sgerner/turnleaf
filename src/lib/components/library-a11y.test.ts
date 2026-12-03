@@ -107,6 +107,7 @@ vi.mock('../database/database', async (importOriginal) => {
     markDownloaded: vi.fn(async () => {}),
     markBookCompleted: vi.fn(async () => {}),
     removeDownload: vi.fn(async () => {}),
+    removeDownloads: vi.fn(async () => {}),
     removeServer: vi.fn(async () => {}),
     reconcileBooks: vi.fn(async () => {}),
     saveLocalProgress: vi.fn(async () => {}),
@@ -156,6 +157,10 @@ vi.mock('../downloads/native-download', async (importOriginal) => {
     clearDownloadedBooks: vi.fn(async () => {}),
     cleanupInterruptedEpubDownloads: vi.fn(async () => {}),
     deleteDownloadedEpub: vi.fn(async () => {}),
+    deleteDownloadedEpubs: vi.fn(async (paths: readonly string[]) => ({
+      removedPaths: [...new Set(paths)],
+      failedPaths: [],
+    })),
     downloadEpub: vi.fn(async () => ({ relativePath: 'books/srv-1-1-1.epub', size: 1024 })),
     listDownloadedEpubs: vi.fn(async () => null),
     verifyDownloadedEpub: vi.fn(async () => {
