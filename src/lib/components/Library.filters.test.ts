@@ -2,6 +2,7 @@
 
 import { flushSync, mount, unmount } from 'svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import * as DatabaseModule from '../database/database';
 import type * as NativeDownloadModule from '../downloads/native-download';
 import {
   getPreferences,
@@ -366,8 +367,8 @@ describe('Library filter preference persistence', () => {
   });
 
   function openAdvancedFilters(): {
-    authorSelect: HTMLSelectElement;
-    seriesSelect: HTMLSelectElement;
+    authorCombobox: HTMLInputElement;
+    seriesCombobox: HTMLInputElement;
   } {
     const toggle = target.querySelector<HTMLButtonElement>(
       'button[aria-controls="library-filter-panel"]',
@@ -380,17 +381,155 @@ describe('Library filter preference persistence', () => {
     }
     const panel = target.querySelector('#library-filter-panel');
     expect(panel).not.toBeNull();
-    const selects = [...panel!.querySelectorAll('select')];
-    expect(selects).toHaveLength(3);
+    expect(panel!.querySelectorAll('select')).toHaveLength(1);
+    const authorCombobox = panel!.querySelector<HTMLInputElement>(
+      '#library-author-filter[role="combobox"]',
+    );
+    const seriesCombobox = panel!.querySelector<HTMLInputElement>(
+      '#library-series-filter[role="combobox"]',
+    );
+    expect(authorCombobox).not.toBeNull();
+    expect(seriesCombobox).not.toBeNull();
     return {
-      authorSelect: selects[1]!,
-      seriesSelect: selects[2]!,
+      authorCombobox: authorCombobox!,
+      seriesCombobox: seriesCombobox!,
     };
   }
 
-  function optionValues(select: HTMLSelectElement): string[] {
-    return [...select.options].map((option) => option.value);
+  function comboboxOptionValues(combobox: HTMLInputElement, allLabel: string): string[] {
+    const wasExpanded = combobox.getAttribute('aria-expanded') === 'true';
+    if (!wasExpanded) {
+      flushSync(() => {
+        combobox.click();
+      });
+    }
+    const listbox = target.querySelector<HTMLElement>(`#${combobox.id}-listbox`);
+    expect(listbox).not.toBeNull();
+    const values = [...listbox!.querySelectorAll<HTMLElement>('[role="option"]')].map((option) => {
+      const label = option.querySelector('span')?.textContent ?? '';
+      return label === allLabel ? '' : label;
+    });
+    if (!wasExpanded) {
+      flushSync(() => {
+        combobox.dispatchEvent(
+          new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }),
+        );
+      });
+    }
+    return values;
   }
+
+  function selectedComboboxOptionLabels(combobox: HTMLInputElement): string[] {
+    const wasExpanded = combobox.getAttribute('aria-expanded') === 'true';
+    if (!wasExpanded) {
+      flushSync(() => {
+        combobox.click();
+      });
+    }
+    const listbox = target.querySelector<HTMLElement>(`#${combobox.id}-listbox`);
+    expect(listbox).not.toBeNull();
+    const selected = [
+      ...listbox!.querySelectorAll<HTMLElement>('[role="option"][aria-selected="true"]'),
+    ].map((option) => option.querySelector('span')?.textContent ?? '');
+    if (!wasExpanded) {
+      flushSync(() => {
+        combobox.dispatchEvent(
+          new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }),
+        );
+      });
+    }
+    return selected;
+  }
+
+  function selectComboboxValue(
+    combobox: HTMLInputElement,
+    nextValue: string,
+    allLabel: string,
+  ): void {
+    if (combobox.getAttribute('aria-expanded') !== 'true') {
+      flushSync(() => {
+        combobox.click();
+      });
+    }
+    const listbox = target.querySelector<HTMLElement>(`#${combobox.id}-listbox`);
+    expect(listbox).not.toBeNull();
+    const expectedLabel = nextValue || allLabel;
+    const targetOption = [...listbox!.querySelectorAll<HTMLElement>('[role="option"]')].find(
+      (option) => option.querySelector('span')?.textContent === expectedLabel,
+    );
+    expect(targetOption).toBeDefined();
+    flushSync(() => {
+      targetOption!.click();
+    });
+  }
+
+  it('caps Author and Series combobox options at 50 each with a large catalog', async () => {
+    const tenThousandBooks: BookRecord[] = Array.from({ length: 10_000 }, (_, i) => ({
+      id: `server:1:${i + 1}`,
+      serverId: server.id,
+      libraryId: 1,
+      seriesId: (i % 3_500) + 1,
+      volumeId: i + 1,
+      chapterId: i + 1,
+      title: `Book ${String(i).padStart(5, '0')}`,
+      author: `Author ${String(i % 3_500).padStart(4, '0')}`,
+      series: `Series ${String(i % 3_500).padStart(4, '0')}`,
+      descriptionHtml: null,
+      format: 'epub',
+      pages: 200,
+      pagesRead: 10,
+      createdAt: '2026-01-01T00:00:00.000Z',
+      lastReadAt: null,
+      downloadPath: null,
+      downloadStatus: 'none',
+      fileSize: null,
+    }));
+
+    const getBooksSpy = vi.spyOn(DatabaseModule, 'getBooks').mockResolvedValue(tenThousandBooks);
+
+    try {
+      await mountLibrary();
+
+      const filterToggle = target.querySelector<HTMLButtonElement>(
+        'button[aria-controls="library-filter-panel"]',
+      )!;
+      expect(filterToggle).not.toBeNull();
+
+      flushSync(() => {
+        filterToggle.click();
+      });
+
+      const panel = target.querySelector<HTMLElement>('#library-filter-panel')!;
+      expect(panel).not.toBeNull();
+
+      const initialOptionNodes = panel.querySelectorAll('option, [role="option"]');
+      expect(initialOptionNodes.length).toBeLessThanOrEqual(105);
+
+      // Expand Author combobox -> capped at 50 visible options
+      const authorCombobox = panel.querySelector<HTMLInputElement>('#library-author-filter')!;
+      flushSync(() => {
+        authorCombobox.click();
+      });
+      const authorOptions = panel.querySelectorAll(
+        '#library-author-filter-listbox [role="option"]',
+      );
+      expect(authorOptions.length).toBe(50);
+      expect(panel.querySelectorAll('option, [role="option"]').length).toBeLessThanOrEqual(105);
+
+      // Expand Series combobox -> capped at 50 visible options
+      const seriesCombobox = panel.querySelector<HTMLInputElement>('#library-series-filter')!;
+      flushSync(() => {
+        seriesCombobox.click();
+      });
+      const seriesOptions = panel.querySelectorAll(
+        '#library-series-filter-listbox [role="option"]',
+      );
+      expect(seriesOptions.length).toBe(50);
+      expect(panel.querySelectorAll('option, [role="option"]').length).toBeLessThanOrEqual(105);
+    } finally {
+      getBooksSpy.mockRestore();
+    }
+  });
 
   it('matches co-authored books in any credit order, keeps inverted names intact, and falls back for legacy rows', async () => {
     const coAuthoredFirst: BookRecord = {
@@ -446,8 +585,8 @@ describe('Library filter preference persistence', () => {
     ]);
     await mountLibrary();
 
-    const { authorSelect } = openAdvancedFilters();
-    expect(optionValues(authorSelect)).toEqual([
+    const { authorCombobox } = openAdvancedFilters();
+    expect(comboboxOptionValues(authorCombobox, 'All authors')).toEqual([
       '',
       'Ada Lovelace',
       'Le Guin, Ursula K.',
@@ -456,82 +595,94 @@ describe('Library filter preference persistence', () => {
       'Terry Pratchett',
     ]);
 
-    authorSelect.value = 'Terry Pratchett';
-    flushSync(() => {
-      authorSelect.dispatchEvent(new Event('change', { bubbles: true }));
-    });
+    selectComboboxValue(authorCombobox, 'Terry Pratchett', 'All authors');
     expect(target.textContent).toContain('2 of 4 books');
     expect(target.textContent).toContain('Good Omens');
     expect(target.textContent).toContain('Neil Gaiman, Terry Pratchett');
     expect(target.textContent).toContain('Long Earth Notes');
     expect(target.textContent).toContain('Terry Pratchett, Stephen Baxter');
 
-    authorSelect.value = 'Le Guin, Ursula K.';
-    flushSync(() => {
-      authorSelect.dispatchEvent(new Event('change', { bubbles: true }));
-    });
+    selectComboboxValue(authorCombobox, 'Le Guin, Ursula K.', 'All authors');
     expect(target.textContent).toContain('1 of 4 books');
     expect(target.textContent).toContain('A Wizard of Earthsea');
 
-    authorSelect.value = 'Ada Lovelace';
-    flushSync(() => {
-      authorSelect.dispatchEvent(new Event('change', { bubbles: true }));
-    });
+    selectComboboxValue(authorCombobox, 'Ada Lovelace', 'All authors');
     expect(target.textContent).toContain('1 of 4 books');
     expect(target.textContent).toContain('Notes on the Analytical Engine');
   });
 
-  it('facets author and series dropdowns across active filters without resetting selectedIndex to -1', async () => {
+  it('facets author and series comboboxes across active filters while retaining active valid selections', async () => {
     await mountLibrary();
 
     const { downloadedButton, hideCompletedButton } = getFilterButtons();
-    const { authorSelect, seriesSelect } = openAdvancedFilters();
+    const { authorCombobox, seriesCombobox } = openAdvancedFilters();
 
     // hideCompleted defaults to true, so Margaret Hamilton / Guidance (completed) are faceted out.
-    expect(optionValues(authorSelect)).toEqual(['', 'Ada Lovelace', 'Grace Hopper']);
-    expect(optionValues(seriesSelect)).toEqual(['', 'Compilers', 'Computing']);
+    expect(comboboxOptionValues(authorCombobox, 'All authors')).toEqual([
+      '',
+      'Ada Lovelace',
+      'Grace Hopper',
+    ]);
+    expect(comboboxOptionValues(seriesCombobox, 'All series')).toEqual([
+      '',
+      'Compilers',
+      'Computing',
+    ]);
 
     // Selecting Grace Hopper facets Series down to Compilers while keeping matching authors selectable.
-    authorSelect.value = 'Grace Hopper';
-    flushSync(() => {
-      authorSelect.dispatchEvent(new Event('change', { bubbles: true }));
-    });
-    expect(optionValues(seriesSelect)).toEqual(['', 'Compilers']);
-    expect(optionValues(authorSelect)).toEqual(['', 'Ada Lovelace', 'Grace Hopper']);
+    selectComboboxValue(authorCombobox, 'Grace Hopper', 'All authors');
+    expect(comboboxOptionValues(seriesCombobox, 'All series')).toEqual(['', 'Compilers']);
+    expect(comboboxOptionValues(authorCombobox, 'All authors')).toEqual([
+      '',
+      'Ada Lovelace',
+      'Grace Hopper',
+    ]);
 
     // Enabling Downloaded Only excludes Grace Hopper's undownloaded book, but keeps the active
-    // selection in the menu so selectedIndex never drops to -1.
+    // selection in the combobox options so it stays selected in `options`.
     flushSync(() => {
       downloadedButton.click();
     });
     expect(target.textContent).toContain('No books match your search.');
-    expect(authorSelect.value).toBe('Grace Hopper');
-    expect(authorSelect.selectedIndex).toBeGreaterThan(0);
-    expect(optionValues(authorSelect)).toEqual(['', 'Ada Lovelace', 'Grace Hopper']);
+    expect(authorCombobox.value).toBe('Grace Hopper');
+    expect(authorCombobox.closest('[data-total-options]')?.getAttribute('data-total-options')).toBe(
+      '2',
+    );
+    expect(selectedComboboxOptionLabels(authorCombobox)).toEqual(['Grace Hopper']);
+    expect(comboboxOptionValues(authorCombobox, 'All authors')).toEqual([
+      '',
+      'Ada Lovelace',
+      'Grace Hopper',
+    ]);
 
     // Clearing the author selection then facets Author down to downloaded books only.
-    authorSelect.value = '';
-    flushSync(() => {
-      authorSelect.dispatchEvent(new Event('change', { bubbles: true }));
-    });
-    expect(optionValues(authorSelect)).toEqual(['', 'Ada Lovelace']);
-    expect(optionValues(seriesSelect)).toEqual(['', 'Computing']);
+    selectComboboxValue(authorCombobox, '', 'All authors');
+    expect(comboboxOptionValues(authorCombobox, 'All authors')).toEqual(['', 'Ada Lovelace']);
+    expect(comboboxOptionValues(seriesCombobox, 'All series')).toEqual(['', 'Computing']);
 
     // Revealing completed books adds Margaret Hamilton / Guidance back to the downloaded facet,
-    // and search query terms narrow both dropdowns.
+    // and search query terms narrow both comboboxes.
     flushSync(() => {
       hideCompletedButton.click();
     });
-    expect(optionValues(authorSelect)).toEqual(['', 'Ada Lovelace', 'Margaret Hamilton']);
-    expect(optionValues(seriesSelect)).toEqual(['', 'Computing', 'Guidance']);
+    expect(comboboxOptionValues(authorCombobox, 'All authors')).toEqual([
+      '',
+      'Ada Lovelace',
+      'Margaret Hamilton',
+    ]);
+    expect(comboboxOptionValues(seriesCombobox, 'All series')).toEqual([
+      '',
+      'Computing',
+      'Guidance',
+    ]);
 
     const searchInput = target.querySelector<HTMLInputElement>('#library-search')!;
     searchInput.value = 'Gamma';
     flushSync(() => {
       searchInput.dispatchEvent(new Event('input', { bubbles: true }));
     });
-    expect(optionValues(authorSelect)).toEqual(['', 'Margaret Hamilton']);
-    expect(optionValues(seriesSelect)).toEqual(['', 'Guidance']);
+    expect(comboboxOptionValues(authorCombobox, 'All authors')).toEqual(['', 'Margaret Hamilton']);
+    expect(comboboxOptionValues(seriesCombobox, 'All series')).toEqual(['', 'Guidance']);
   });
 
   it('clears unmatched saved preferences on mount and when removing a retained download, while waiting for refresh on empty online caches', async () => {
@@ -540,11 +691,17 @@ describe('Library filter preference persistence', () => {
     await setPreference('librarySeries', 'Missing Series');
     await mountLibrary();
 
-    let selects = openAdvancedFilters();
-    expect(selects.authorSelect.value).toBe('');
-    expect(selects.authorSelect.selectedIndex).toBe(0);
-    expect(selects.seriesSelect.value).toBe('');
-    expect(selects.seriesSelect.selectedIndex).toBe(0);
+    let comboboxes = openAdvancedFilters();
+    expect(comboboxes.authorCombobox.value).toBe('');
+    expect(selectedComboboxOptionLabels(comboboxes.authorCombobox)).toEqual(['All authors']);
+    expect(comboboxOptionValues(comboboxes.authorCombobox, 'All authors')).not.toContain(
+      'Missing Author',
+    );
+    expect(comboboxes.seriesCombobox.value).toBe('');
+    expect(selectedComboboxOptionLabels(comboboxes.seriesCombobox)).toEqual(['All series']);
+    expect(comboboxOptionValues(comboboxes.seriesCombobox, 'All series')).not.toContain(
+      'Missing Series',
+    );
     let stored = await getPreferences(['libraryAuthor', 'librarySeries']);
     expect(stored.get('libraryAuthor')).toBe('');
     expect(stored.get('librarySeries')).toBe('');
@@ -734,9 +891,9 @@ describe('Library filter preference persistence', () => {
         expect(target.textContent).toContain('The Dispossessed');
       });
       flushSync();
-      selects = openAdvancedFilters();
-      expect(selects.authorSelect.value).toBe('Ursula K. Le Guin');
-      expect(selects.seriesSelect.value).toBe('Hainish Cycle');
+      comboboxes = openAdvancedFilters();
+      expect(comboboxes.authorCombobox.value).toBe('Ursula K. Le Guin');
+      expect(comboboxes.seriesCombobox.value).toBe('Hainish Cycle');
       stored = await getPreferences(['libraryAuthor', 'librarySeries']);
       expect(stored.get('libraryAuthor')).toBe('Ursula K. Le Guin');
       expect(stored.get('librarySeries')).toBe('Hainish Cycle');
@@ -856,12 +1013,20 @@ describe('Library filter preference persistence', () => {
     flushSync(() => {
       filterToggle.click();
     });
-    const seriesSelect = [...target.querySelectorAll('label')]
-      .find((label) => label.textContent?.includes('Series'))!
-      .querySelector('select')!;
-    seriesSelect.value = 'Computing';
+    const seriesCombobox = target.querySelector<HTMLInputElement>(
+      '#library-series-filter[role="combobox"]',
+    )!;
     flushSync(() => {
-      seriesSelect.dispatchEvent(new Event('change', { bubbles: true }));
+      seriesCombobox.focus();
+    });
+    seriesCombobox.value = 'Computing';
+    flushSync(() => {
+      seriesCombobox.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    flushSync(() => {
+      seriesCombobox.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }),
+      );
     });
     expect(
       [...target.querySelectorAll('[data-book-id]')].map((el) => el.getAttribute('data-book-id')),
@@ -929,10 +1094,13 @@ describe('Library filter preference persistence', () => {
     expect(target.textContent).toContain('1 of 2 books');
     expect(target.textContent).toContain('The Talisman');
 
-    const selects = openAdvancedFilters();
-    expect(selects.authorSelect.value).toBe('Peter Straub');
-    expect(selects.seriesSelect.value).toBe('');
-    expect(selects.seriesSelect.selectedIndex).toBe(0);
+    const comboboxes = openAdvancedFilters();
+    expect(comboboxes.authorCombobox.value).toBe('Peter Straub');
+    expect(comboboxes.seriesCombobox.value).toBe('');
+    expect(selectedComboboxOptionLabels(comboboxes.seriesCombobox)).toEqual(['All series']);
+    expect(comboboxOptionValues(comboboxes.seriesCombobox, 'All series')).not.toContain(
+      'Missing Preloaded Series',
+    );
 
     const stored = await getPreferences(['librarySeries']);
     expect(stored.get('librarySeries')).toBe('');

@@ -1134,6 +1134,102 @@ describe('native metadata transactions against SQLite', () => {
       .all(testServer.id) as Array<{ detail: string }>;
     expect(plan.some((row) => row.detail.includes('books_server_title_idx'))).toBe(true);
   });
+
+  it('removes only the target server preferences and filters for the active server', async () => {
+    const { db, adapter } = await setupDatabase();
+    await replaceBooksInTransaction(adapter, testServer.id, [baseBook], '2026-09-08T00:00:00.000Z');
+    db.prepare('UPDATE server_config SET last_connected_at=? WHERE id=?').run(
+      '2026-09-08T00:00:00.000Z',
+      testServer.id,
+    );
+    await adapter.run(
+      `INSERT INTO server_config
+        (id, display_name, base_url, credential_ref, kavita_version, last_connected_at)
+       VALUES (?, ?, ?, ?, ?, ?)`,
+      [
+        'serverX',
+        'Active server',
+        'https://active.example.com',
+        'active-credential',
+        '0.8.4',
+        '2026-09-09T00:00:00.000Z',
+      ],
+    );
+
+    const insertPref = db.prepare(
+      'INSERT INTO preferences (key, value, updated_at) VALUES (?, ?, ?)',
+    );
+    const now = '2026-09-10T00:00:00.000Z';
+    insertPref.run('libraryAuthor', 'Author', now);
+    insertPref.run('librarySeries', 'Series', now);
+    insertPref.run(`readerBookmarks:${testServer.id}:1:10`, '[]', now);
+    insertPref.run('readerBookmarks:serverX:1:10', '[]', now);
+    insertPref.run('uiTheme', 'eink', now);
+
+    const removeServerFromSqlite = async (serverId: string) => {
+      const bookmarksPrefix = `readerBookmarks:${serverId}:`;
+      const annotationsPrefix = `readerAnnotations:${serverId}:`;
+      const historyPrefix = `readerHistory:${serverId}:`;
+      await adapter.executeSet([
+        {
+          statement: `DELETE FROM preferences
+            WHERE (
+                key IN (?, ?)
+                AND (
+                  ? = (SELECT id FROM server_config ORDER BY last_connected_at DESC LIMIT 1)
+                  OR NOT EXISTS (SELECT 1 FROM server_config)
+                )
+              )
+              OR substr(key, 1, length(?)) = ?
+              OR substr(key, 1, length(?)) = ?
+              OR substr(key, 1, length(?)) = ?
+              OR key IN (
+                SELECT 'readerBookmarks:' || id FROM books WHERE server_id=?
+                UNION ALL
+                SELECT 'readerAnnotations:' || id FROM books WHERE server_id=?
+                UNION ALL
+                SELECT 'readerHistory:' || id FROM books WHERE server_id=?
+              )`,
+          values: [
+            'libraryAuthor',
+            'librarySeries',
+            serverId,
+            bookmarksPrefix,
+            bookmarksPrefix,
+            annotationsPrefix,
+            annotationsPrefix,
+            historyPrefix,
+            historyPrefix,
+            serverId,
+            serverId,
+            serverId,
+          ],
+        },
+        {
+          statement: 'DELETE FROM server_config WHERE id=?',
+          values: [serverId],
+        },
+      ]);
+    };
+
+    await removeServerFromSqlite(testServer.id);
+
+    expect(db.prepare('SELECT COUNT(*) AS total FROM server_config').get()).toEqual({ total: 1 });
+    expect(db.prepare('SELECT COUNT(*) AS total FROM books').get()).toEqual({ total: 0 });
+    expect(db.prepare('SELECT key FROM preferences ORDER BY key ASC').all()).toEqual([
+      { key: 'libraryAuthor' },
+      { key: 'librarySeries' },
+      { key: 'readerBookmarks:serverX:1:10' },
+      { key: 'uiTheme' },
+    ]);
+
+    await removeServerFromSqlite('serverX');
+
+    expect(db.prepare('SELECT COUNT(*) AS total FROM server_config').get()).toEqual({ total: 0 });
+    expect(db.prepare('SELECT key FROM preferences ORDER BY key ASC').all()).toEqual([
+      { key: 'uiTheme' },
+    ]);
+  });
 });
 
 describe('idempotent v8 through v16 schema upgrades, backfill, rollback, and retry', () => {
