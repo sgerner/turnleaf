@@ -1,6 +1,7 @@
 # Release Notes
 
 ## Unreleased
+
 - fix: save accepted search locations before reader sync and exit
 
 - test: align Android journey cold-boot launch mode check with system preference
