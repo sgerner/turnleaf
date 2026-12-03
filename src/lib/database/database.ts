@@ -5379,6 +5379,68 @@ export async function saveRemoteProgress(
   });
 }
 
+export async function bootstrapReadingBaseline(
+  book: BookRecord,
+  remote: KavitaProgress,
+  expected: StoredReadingState,
+): Promise<boolean> {
+  if (book.syncProgress === false || expected.pendingSync || expected.serverPageNum != null) {
+    return false;
+  }
+  const serverXpath = remote.bookScrollId?.trim() || null;
+  const serverUpdatedAt = normalizeKavitaUtcTimestamp(remote.lastModifiedUtc);
+
+  if (!Capacitor.isNativePlatform()) {
+    return updateBrowserState((state) => {
+      const current = state.readingState[book.id];
+      const storedBook = state.books.find((item) => item.id === book.id);
+      if (
+        !current ||
+        current.pendingSync ||
+        current.serverPageNum != null ||
+        state.syncQueue[book.id] ||
+        !storedBook ||
+        storedBook.syncProgress === false ||
+        current.localUpdatedAt !== expected.localUpdatedAt ||
+        Number(current.syncRevision ?? 0) !== Number(expected.syncRevision ?? 0)
+      ) {
+        return false;
+      }
+      state.readingState[book.id] = {
+        ...current,
+        serverPageNum: remote.pageNum,
+        serverXpath,
+        serverUpdatedAt: serverUpdatedAt ?? current.serverUpdatedAt ?? null,
+      };
+    });
+  }
+
+  return withNativeWrite(false, async (db) => {
+    const result = await db.run(
+      `UPDATE reading_state
+        SET server_page_num=?, server_xpath=?, server_updated_at=COALESCE(?, server_updated_at)
+        WHERE book_id=?
+          AND pending_sync=0
+          AND server_page_num IS NULL
+          AND local_updated_at=?
+          AND sync_revision=?
+          AND EXISTS (SELECT 1 FROM books WHERE id=? AND sync_progress=1)
+          AND NOT EXISTS (SELECT 1 FROM sync_queue WHERE book_id=?)`,
+      [
+        remote.pageNum,
+        serverXpath,
+        serverUpdatedAt,
+        book.id,
+        expected.localUpdatedAt,
+        expected.syncRevision ?? 0,
+        book.id,
+        book.id,
+      ],
+    );
+    return (result.changes?.changes ?? 0) > 0;
+  });
+}
+
 /**
  * Accept the server side of an open-progress conflict, but only if the exact
  * local queue revision shown to the user is still pending.

@@ -442,6 +442,9 @@ export class KavitaClient {
   }
 
   private async fetchCoverUrls(urls: readonly string[], signal?: AbortSignal): Promise<Blob> {
+    if (!this.apiKey.trim()) {
+      throw new KavitaError('Enter a Kavita auth key.', 'authentication');
+    }
     if (urls.length === 0) {
       throw new KavitaError('Kavita returned an error (404).', 'server', 404);
     }
@@ -523,6 +526,9 @@ export class KavitaClient {
     init: ClientRequestInit = {},
     recordErrors = true,
   ): Promise<KavitaResponse<T>> {
+    if (!this.apiKey.trim()) {
+      throw new KavitaError('Enter a Kavita auth key.', 'authentication');
+    }
     if (Capacitor.isNativePlatform()) return this.nativeRequest<T>(path, init, recordErrors);
     const method = init.method ?? 'GET';
     const upperMethod = method.toUpperCase();

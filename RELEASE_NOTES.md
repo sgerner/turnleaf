@@ -4,6 +4,12 @@
 
 - fix: persist cover presence in SQLite and cache 404 cover misses
 
+- fix: sync reading progress promptly when moving to another EPUB chapter
+
+- fix: detect remote reading progress changes that keep the same EPUB locator
+
+- fix: keep downloaded books available when the saved Kavita key is missing or unreadable
+
 - fix: preserve reader bookmarks, annotations, and history during SQLite upgrades
 
 - feat: confirm server changes before keeping or resetting the saved library

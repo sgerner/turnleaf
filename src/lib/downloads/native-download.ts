@@ -620,6 +620,7 @@ async function downloadFileWithRedirects(options: {
   beforeTransfer?: ((signal?: AbortSignal) => Promise<boolean> | boolean) | undefined;
   onTransferSpawned?: ((transfer: SpawnedTransferHandle) => void) | undefined;
 }): Promise<void> {
+  if (!options.apiKey.trim()) throw new Error('Enter a Kavita auth key.');
   const aborted = () =>
     options.isAborted ? options.isAborted() : Boolean(options.signal?.aborted);
   const redirects = createRedirectState(
