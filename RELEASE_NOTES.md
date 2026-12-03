@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- feat: turn EPUB pages with swipes and jump within chapters
+
+- feat: bundle reading and accessible font presets with a publisher font option
+
+- fix: preserve keyboard focus when switching views or clearing library filters
+
 - fix: keep Kavita EPUB catalogs scoped to book and light novel libraries
 
 - feat: retain Kavita volume order and show book synopses and continuation
