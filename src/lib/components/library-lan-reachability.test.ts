@@ -866,7 +866,11 @@ describe('LAN transport and Kavita reachability component journeys', () => {
     openBookButton.click();
 
     await waitForCondition(() => harness.readerProps !== null);
-    expect(harness.files.has('books/primary-1-101.epub')).toBe(true);
+    expect(
+      [...harness.files.keys()].some((path) =>
+        /^books\/primary-1-101\.dl-[a-z0-9-]+\.epub$/i.test(path),
+      ),
+    ).toBe(true);
     expect(fixture.requests.some((item) => item.path === '/api/Reader/get-progress')).toBe(true);
 
     // Relocate inside Reader and verify automatic sync uploads over unvalidated Wi-Fi.
@@ -1421,9 +1425,11 @@ describe('LAN transport and Kavita reachability component journeys', () => {
     const markDownloadedSpy = vi
       .spyOn(database, 'markDownloaded')
       .mockRejectedValueOnce(new Error('SQLITE_FULL'));
+    const isTokenizedBookOneEpub = (path: string) =>
+      /^books\/primary-1-101\.dl-[a-z0-9-]+\.epub$/i.test(path);
     const defaultDeleteFile = vi.mocked(Filesystem.deleteFile).getMockImplementation()!;
     vi.mocked(Filesystem.deleteFile).mockImplementation(async (options) => {
-      if (options.path === 'books/primary-1-101.epub') {
+      if (isTokenizedBookOneEpub(options.path)) {
         throw new Error('EACCES');
       }
       return defaultDeleteFile(options);
@@ -1448,7 +1454,7 @@ describe('LAN transport and Kavita reachability component journeys', () => {
 
     const cleanupDeleteGate = createDeferred<void>();
     vi.mocked(Filesystem.deleteFile).mockImplementation(async (options) => {
-      if (options.path === 'books/primary-1-101.epub') {
+      if (isTokenizedBookOneEpub(options.path)) {
         await cleanupDeleteGate.promise;
       }
       return defaultDeleteFile(options);
@@ -1475,13 +1481,13 @@ describe('LAN transport and Kavita reachability component journeys', () => {
     expect(vi.mocked(AppPrivateTransfer.downloadFile)).not.toHaveBeenCalled();
     expect(retryCleanupButton.disabled).toBe(true);
     expect(retryCleanupButton.textContent).toContain('Cleaning up');
-    expect(harness.files.has('books/primary-1-101.epub')).toBe(true);
+    expect([...harness.files.keys()].some(isTokenizedBookOneEpub)).toBe(true);
 
     cleanupDeleteGate.resolve();
     await waitForCondition(() =>
       Boolean(container!.textContent?.includes('The leftover local file was removed.')),
     );
-    expect(harness.files.has('books/primary-1-101.epub')).toBe(false);
+    expect([...harness.files.keys()].some(isTokenizedBookOneEpub)).toBe(false);
     vi.mocked(Filesystem.deleteFile).mockImplementation(defaultDeleteFile);
 
     // 2. Two concurrent opens with deferred Network.getStatus(): both pass the pre-await check,
@@ -1821,7 +1827,7 @@ describe('LAN transport and Kavita reachability component journeys', () => {
 
     const bookOne = makeBook(1, 101, 'LAN Odyssey');
     const bookTwo = makeBook(2, 202, 'Second Shelf');
-    const bookThree = makeBook(3, 303, 'Third Volume');
+    const bookThree = makeBook(3, 303, 'Volume 3');
     harness.files.set(bookOne.downloadPath!, epubBytes);
     harness.files.set(bookTwo.downloadPath!, epubBytes);
     harness.files.set(bookThree.downloadPath!, epubBytes);
@@ -2039,7 +2045,7 @@ describe('LAN transport and Kavita reachability component journeys', () => {
 
     const bookOne = makeBook(1, 101, 'LAN Odyssey');
     const bookTwo = makeBook(2, 202, 'Second Shelf');
-    const bookThree = makeBook(3, 303, 'Third Volume');
+    const bookThree = makeBook(3, 303, 'Volume 3');
     harness.files.set(bookOne.downloadPath!, epubBytes);
     harness.files.set(bookTwo.downloadPath!, epubBytes);
     harness.files.set(bookThree.downloadPath!, epubBytes);

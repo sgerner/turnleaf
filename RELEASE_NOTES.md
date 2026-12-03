@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- fix: verify work identity across overlapping chapter IDs and isolate downloaded EPUB filenames
+
 - fix: keep Kavita EPUB catalogs scoped to book and light novel libraries
 
 - feat: retain Kavita volume order and show book synopses and continuation
