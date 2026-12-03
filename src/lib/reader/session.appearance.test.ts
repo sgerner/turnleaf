@@ -20,7 +20,7 @@ const createBookMock = vi.hoisted(() => vi.fn<(...args: unknown[]) => unknown>()
 vi.mock('epubjs', () => ({ default: (...args: unknown[]) => createBookMock(...args) }));
 
 import { createMockEpubHarness, stubResizeObserver } from './fixtures/session-test-helpers';
-import { ReaderSession } from './session';
+import { ReaderSession, measureClampedContentsTextWidth } from './session';
 
 let contentHooks: Array<(contents: Contents) => Promise<void> | void> = [];
 const listeners = new Map<string, Array<(...args: unknown[]) => void>>();
@@ -573,6 +573,319 @@ describe('ReaderSession theme CSS replacement, palette caching, and resize inter
       session.destroy();
       (mockRendition as unknown as { views?: unknown }).views = undefined;
       viewport.remove();
+    }
+  });
+
+  it('overrides class-scoped p.calibre1, li, and dd prose while publisherStyles is true and preserves headings, scene breaks, epigraphs, asides, pre, figcaption, and aligned classes', async () => {
+    const frame = document.createElement('iframe');
+    document.body.appendChild(frame);
+    mountedFrames.push(frame);
+    const chapterDoc = frame.contentDocument!;
+    chapterDoc.open();
+    chapterDoc.write(`<!doctype html><html><head><style>
+      h1.chapter-title { text-align: center; text-indent: 0; }
+      p.calibre1 { line-height: 1.2; margin-bottom: 0; text-align: left; hyphens: none; text-indent: 1.2em; }
+      li.calibre2 { line-height: 1.2; margin-bottom: 0; text-align: left; }
+      dd.calibre3 { line-height: 1.2; margin-bottom: 0; text-align: left; }
+      .scene-break { text-align: center; margin: 1.5em 0; }
+      .epigraph { text-align: right; margin: 1.5em 2em; }
+      .epigraph p { margin-bottom: 0.25em; text-indent: 0; }
+      aside.callout p { text-align: left; text-indent: 0; margin-bottom: 0.5em; }
+      figure figcaption p { text-align: center; text-indent: 0; }
+      p.text-center { text-align: center; text-indent: 0; }
+      p.flush-right { text-align: right; text-indent: 0; }
+    </style></head><body>
+      <h1 id="chapter-heading" class="chapter-title">Chapter One</h1>
+      <h2 id="plain-subheading">Subheading</h2>
+      <p id="calibre-body" class="calibre1">Commercial body paragraph.</p>
+      <ul><li id="calibre-li" class="calibre2">List prose item</li></ul>
+      <dl><dt>Term</dt><dd id="calibre-dd" class="calibre3">Definition prose</dd></dl>
+      <p id="scene-break" class="scene-break">* * *</p>
+      <blockquote class="epigraph"><p id="epigraph-line">Epigraph quote</p></blockquote>
+      <aside class="callout"><p id="aside-line">Callout note</p></aside>
+      <pre id="pre-block">const x = 1;</pre>
+      <figure><figcaption><p id="caption-line">Figure 1</p></figcaption></figure>
+      <p id="centered-class" class="text-center">Centered line</p>
+      <p id="right-class" class="flush-right">Signed</p>
+    </body></html>`);
+    chapterDoc.close();
+
+    mockRendition.setContents([{ document: chapterDoc }]);
+    const savedCfi = 'epubcfi(/6/2!/4/2/6:0)';
+    const session = new ReaderSession('book.epub');
+    await session.open(
+      document.createElement('div'),
+      savedCfi,
+      null,
+      null,
+      defaultAppearance,
+      vi.fn(),
+      vi.fn(),
+    );
+    await mockRendition.runContentHooks({
+      document: chapterDoc,
+      window: frame.contentWindow!,
+    } as unknown as Contents);
+    mockRendition.emit('relocated', makeLocation(savedCfi));
+
+    const styleOf = (id: string) =>
+      frame.contentWindow!.getComputedStyle(chapterDoc.getElementById(id)!);
+
+    // 1. Default textIndent (0) preserves author first-line indent on p.calibre1 while overriding WCAG spacing, alignment, line-height, and hyphenation
+    session.applyAppearance({
+      ...defaultAppearance,
+      fontSize: 20,
+      lineHeight: 1.8,
+      paragraphSpacing: 2.0,
+      letterSpacing: 0.12,
+      wordSpacing: 0.16,
+      textIndent: 0,
+      alignment: 'justify',
+      hyphenation: true,
+      publisherStyles: true,
+    });
+
+    expect(styleOf('calibre-body').lineHeight).toBe('36px');
+    expect(styleOf('calibre-body').marginBottom).toBe('40px');
+    expect(styleOf('calibre-body').letterSpacing).toBe('2.4px');
+    expect(styleOf('calibre-body').wordSpacing).toBe('3.2px');
+    expect(styleOf('calibre-body').textAlign).toBe('justify');
+    expect(styleOf('calibre-body').hyphens).toBe('auto');
+    expect(styleOf('calibre-body').textIndent).toBe('24px');
+
+    expect(styleOf('calibre-li').lineHeight).toBe('36px');
+    expect(styleOf('calibre-li').marginBottom).toBe('40px');
+    expect(styleOf('calibre-li').textAlign).toBe('justify');
+    expect(styleOf('calibre-dd').lineHeight).toBe('36px');
+    expect(styleOf('calibre-dd').marginBottom).toBe('40px');
+    expect(styleOf('calibre-dd').textAlign).toBe('justify');
+
+    expect(styleOf('chapter-heading').textAlign).toBe('center');
+    expect(styleOf('plain-subheading').textAlign).toBe('start');
+    expect(styleOf('scene-break').textAlign).toBe('center');
+    expect(styleOf('scene-break').marginBottom).toBe('30px');
+    expect(styleOf('epigraph-line').textAlign).toBe('right');
+    expect(styleOf('epigraph-line').marginBottom).toBe('5px');
+    expect(styleOf('aside-line').textAlign).toBe('left');
+    expect(styleOf('caption-line').textAlign).toBe('center');
+    expect(styleOf('centered-class').textAlign).toBe('center');
+    expect(styleOf('right-class').textAlign).toBe('right');
+
+    // 2. Non-zero textIndent overrides p.calibre1 without indenting structural blocks or centered/right-aligned classes
+    session.applyAppearance({
+      ...defaultAppearance,
+      fontSize: 20,
+      lineHeight: 1.8,
+      paragraphSpacing: 2.0,
+      letterSpacing: 0.12,
+      wordSpacing: 0.16,
+      textIndent: 1.6,
+      alignment: 'justify',
+      hyphenation: true,
+      publisherStyles: true,
+    });
+
+    expect(styleOf('calibre-body').textIndent).toBe('32px');
+    expect(styleOf('chapter-heading').textIndent).toBe('0px');
+    expect(styleOf('scene-break').textAlign).toBe('center');
+    expect(styleOf('epigraph-line').textIndent).toBe('0px');
+    expect(styleOf('aside-line').textIndent).toBe('0px');
+    expect(styleOf('caption-line').textIndent).toBe('0px');
+    expect(styleOf('centered-class').textIndent).toBe('0px');
+    expect(styleOf('right-class').textIndent).toBe('0px');
+
+    session.destroy();
+  });
+
+  it('normalizes vertical-rl chapters for RTL horizontal pagination, preserves full column height, and retains vertical-rl when publisherStyles is false', async () => {
+    const frame = document.createElement('iframe');
+    document.body.appendChild(frame);
+    mountedFrames.push(frame);
+    const chapterDoc = frame.contentDocument!;
+    chapterDoc.open();
+    chapterDoc.write(`<!doctype html><html lang="ja"><head><style>
+      body.vrtl { -epub-writing-mode: vertical-rl; writing-mode: vertical-rl; }
+      p.calibre1 { margin: 0; }
+    </style></head><body class="vrtl">
+      <p id="jp-p1" class="calibre1">第一段落の縦書き本文です。</p>
+      <p id="jp-p2" class="calibre1">第二段落の縦書き本文です。</p>
+    </body></html>`);
+    chapterDoc.close();
+
+    const originalColumns = vi.fn(
+      (width: number, height: number, columnWidth: number, gap: number) => {
+        chapterDoc.body.style.width = `${width}px`;
+        chapterDoc.body.style.height = `${height}px`;
+        chapterDoc.body.style.setProperty('padding-top', `${gap / 2}px`, 'important');
+        chapterDoc.body.style.setProperty('padding-bottom', `${gap / 2}px`, 'important');
+        chapterDoc.body.style.setProperty('padding-left', '20px');
+        chapterDoc.body.style.setProperty('padding-right', '20px');
+        chapterDoc.body.style.setProperty('column-axis', 'vertical');
+        chapterDoc.body.style.setProperty('column-width', `${columnWidth}px`);
+      },
+    );
+
+    const viewContents = {
+      document: chapterDoc,
+      documentElement: chapterDoc.documentElement,
+      content: chapterDoc.body,
+      window: frame.contentWindow!,
+      columns: originalColumns,
+      textWidth: () => 0,
+      resizeCheck: vi.fn(),
+    } as unknown as Contents;
+
+    const stageDirectionSpy = vi.fn();
+    const updateAxisSpy = vi.fn((axis: string) => {
+      mockManager.settings.axis = axis;
+    });
+    const viewElement = document.createElement('div');
+    viewElement.style.flex = 'initial';
+    const mockView = {
+      section: { href: 'chapter-1.xhtml', index: 0 },
+      contents: viewContents,
+      element: viewElement,
+      axis: 'vertical',
+      settings: {
+        axis: 'vertical',
+        direction: 'ltr',
+        flow: 'paginated',
+        width: 360,
+        height: 640,
+      },
+      displayed: true,
+      size: vi.fn(),
+      expand: vi.fn(),
+    };
+    const mockManager = {
+      isPaginated: true,
+      stage: {
+        size: () => ({ width: 360, height: 640 }),
+        direction: stageDirectionSpy,
+      },
+      _stageSize: { width: 360, height: 640 },
+      settings: { axis: 'vertical', direction: 'ltr', gap: 48 },
+      viewSettings: { axis: 'vertical', direction: 'ltr', width: 360, height: 640 },
+      layout: {
+        gap: 48,
+        divisor: 1,
+        columnWidth: 312,
+        pageWidth: 360,
+        delta: 640,
+        format: vi.fn((contents: Contents) => {
+          contents.columns(360, 640, 312, 48, 'ltr');
+        }),
+      },
+      views: {
+        forEach: (cb: (v: typeof mockView) => void) => cb(mockView),
+      },
+      updateAxis: updateAxisSpy,
+    };
+    (mockRendition as unknown as { manager?: unknown; views?: () => unknown[] }).manager =
+      mockManager;
+    (mockRendition as unknown as { views?: () => unknown[] }).views = () => [mockView];
+    mockRendition.setContents([viewContents]);
+
+    const rangeSpy = vi.spyOn(chapterDoc, 'createRange').mockReturnValue({
+      selectNodeContents: vi.fn(),
+      getBoundingClientRect: () => new DOMRect(-960, 0, 1280, 640),
+    } as unknown as Range);
+
+    const session = new ReaderSession('light-novel.epub');
+    try {
+      await session.open(
+        document.createElement('div'),
+        null,
+        null,
+        null,
+        {
+          ...defaultAppearance,
+          fontSize: 20,
+          margin: 24,
+          bottomMargin: 28,
+          paragraphSpacing: 1.2,
+          publisherStyles: true,
+        },
+        vi.fn(),
+        vi.fn(),
+      );
+      await mockRendition.runContentHooks(viewContents);
+
+      // 1. Opening a vertical-rl chapter sets readingDirection to 'rtl' and keeps horizontal pagination for RTL columns
+      expect(session.readingDirection()).toBe('rtl');
+      expect(mockManager.settings.axis).toBe('horizontal');
+      expect(mockManager.settings.direction).toBe('rtl');
+      expect(stageDirectionSpy).toHaveBeenCalledWith('rtl');
+      expect(mockManager.layout.delta).toBe(360);
+      expect(mockView.axis).toBe('horizontal');
+      expect(mockView.element.style.flexShrink).toBe('0');
+      expect(mockView.settings.axis).toBe('horizontal');
+      expect(mockView.settings.direction).toBe('rtl');
+      expect(mockView.size).toHaveBeenCalled();
+
+      // 2. Full vertical column height is preserved via padding-inline: 0 and column-width: height, while padding-block and margin-block-end separate along the horizontal block axis
+      expect(chapterDoc.documentElement.style.getPropertyValue('writing-mode')).toBe('vertical-rl');
+      expect(chapterDoc.documentElement.style.getPropertyValue('direction')).toBe('');
+      expect(chapterDoc.body.style.getPropertyValue('direction')).toBe('');
+      expect(chapterDoc.body.style.getPropertyValue('padding-top')).toBe('');
+      expect(chapterDoc.body.style.getPropertyValue('padding-bottom')).toBe('');
+      expect(chapterDoc.body.style.getPropertyValue('padding-inline')).toBe('0px');
+      expect(chapterDoc.body.style.getPropertyPriority('padding-inline')).toBe('important');
+      expect(chapterDoc.body.style.getPropertyValue('padding-block')).toBe('32px 52px');
+      expect(chapterDoc.body.style.getPropertyPriority('padding-block')).toBe('important');
+      expect(chapterDoc.body.style.getPropertyValue('column-width')).toBe('640px');
+      expect(chapterDoc.body.style.getPropertyValue('width')).toBe('auto');
+
+      const p1Style = frame.contentWindow!.getComputedStyle(chapterDoc.getElementById('jp-p1')!);
+      expect(p1Style.getPropertyValue('margin-block-end')).toBe('24px');
+
+      // Horizontal text width measurement accounts for vertical-rl logical padding-block (32 + 52 = 84px)
+      expect(
+        measureClampedContentsTextWidth({
+          document: chapterDoc,
+          content: chapterDoc.body,
+          window: frame.contentWindow!,
+        }),
+      ).toBe(1280 + 84);
+
+      // 3. Toggling publisherStyles to false retains writing-mode: vertical-rl on html and body
+      session.applyAppearance({
+        ...defaultAppearance,
+        fontSize: 20,
+        margin: 24,
+        bottomMargin: 28,
+        paragraphSpacing: 1.2,
+        publisherStyles: false,
+      });
+
+      expect(chapterDoc.documentElement.style.getPropertyValue('writing-mode')).toBe('vertical-rl');
+      expect(chapterDoc.body.style.getPropertyValue('writing-mode')).toBe('vertical-rl');
+      expect(frame.contentWindow!.getComputedStyle(chapterDoc.documentElement).writingMode).toBe(
+        'vertical-rl',
+      );
+      expect(frame.contentWindow!.getComputedStyle(chapterDoc.body).writingMode).toBe(
+        'vertical-rl',
+      );
+      expect(session.readingDirection()).toBe('rtl');
+
+      // Toggling publisherStyles back to true restores author stylesheet and keeps vertical-rl
+      session.applyAppearance({
+        ...defaultAppearance,
+        fontSize: 20,
+        margin: 24,
+        bottomMargin: 28,
+        paragraphSpacing: 1.2,
+        publisherStyles: true,
+      });
+      expect(frame.contentWindow!.getComputedStyle(chapterDoc.body).writingMode).toBe(
+        'vertical-rl',
+      );
+      expect(session.readingDirection()).toBe('rtl');
+    } finally {
+      rangeSpy.mockRestore();
+      session.destroy();
+      (mockRendition as unknown as { manager?: unknown; views?: unknown }).manager = undefined;
+      (mockRendition as unknown as { views?: unknown }).views = undefined;
     }
   });
 });

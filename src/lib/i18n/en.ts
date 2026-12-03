@@ -515,6 +515,7 @@ export const en = {
   'reader.appearance.paragraphSpacing': 'Paragraph spacing',
   'reader.appearance.letterSpacing': 'Letter spacing',
   'reader.appearance.wordSpacing': 'Word spacing',
+  'reader.appearance.textIndent': 'Paragraph indent',
   'reader.appearance.em': '{value} em',
   'reader.appearance.alignment': 'Alignment',
   'reader.appearance.alignmentNatural': 'Natural',

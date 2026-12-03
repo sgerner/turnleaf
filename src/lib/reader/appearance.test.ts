@@ -7,8 +7,10 @@ describe('appearance serialization', () => {
       ...defaultAppearance,
       mode: 'dark' as const,
       fontSize: 22,
-      letterSpacing: 0.08,
-      wordSpacing: 0.12,
+      paragraphSpacing: 2,
+      letterSpacing: 0.16,
+      wordSpacing: 0.2,
+      textIndent: 1.5,
     };
     expect(parseAppearance(serializeAppearance(dark))).toEqual(dark);
   });
@@ -16,20 +18,21 @@ describe('appearance serialization', () => {
   it('bounds unsafe numeric values', () => {
     expect(
       parseAppearance(
-        '{"fontSize":200,"lineHeight":0,"paragraphSpacing":9,"letterSpacing":1,"wordSpacing":1,"margin":120,"bottomMargin":200}',
+        '{"fontSize":200,"lineHeight":0,"paragraphSpacing":9,"letterSpacing":1,"wordSpacing":1,"textIndent":9,"margin":120,"bottomMargin":200}',
       ),
     ).toMatchObject({
       fontSize: 34,
       lineHeight: 1.2,
-      paragraphSpacing: 1.5,
+      paragraphSpacing: 2,
       letterSpacing: 0.2,
       wordSpacing: 0.25,
+      textIndent: 2,
       margin: 56,
       bottomMargin: 64,
     });
     expect(
       parseAppearance(
-        '{"fontSize":4,"lineHeight":5,"paragraphSpacing":-1,"letterSpacing":-1,"wordSpacing":-1,"margin":0,"bottomMargin":-8}',
+        '{"fontSize":4,"lineHeight":5,"paragraphSpacing":-1,"letterSpacing":-1,"wordSpacing":-1,"textIndent":-1,"margin":0,"bottomMargin":-8}',
       ),
     ).toMatchObject({
       fontSize: 14,
@@ -37,18 +40,38 @@ describe('appearance serialization', () => {
       paragraphSpacing: 0,
       letterSpacing: 0,
       wordSpacing: 0,
+      textIndent: 0,
       margin: 8,
       bottomMargin: 0,
     });
   });
 
-  it('defaults letter and word spacing for older saved appearances', () => {
+  it('defaults letter, word, and indent spacing for older saved appearances and ignores inherited prototype keys', () => {
     expect(parseAppearance('{}').letterSpacing).toBe(defaultAppearance.letterSpacing);
     expect(parseAppearance('{}').wordSpacing).toBe(defaultAppearance.wordSpacing);
-    expect(parseAppearance('{"letterSpacing":0.12,"wordSpacing":0.16}')).toMatchObject({
-      letterSpacing: 0.12,
-      wordSpacing: 0.16,
+    expect(parseAppearance('{}').textIndent).toBe(defaultAppearance.textIndent);
+    expect(
+      parseAppearance(
+        '{"paragraphSpacing":2.0,"letterSpacing":0.16,"wordSpacing":0.2,"textIndent":1.2}',
+      ),
+    ).toMatchObject({
+      paragraphSpacing: 2,
+      letterSpacing: 0.16,
+      wordSpacing: 0.2,
+      textIndent: 1.2,
     });
+
+    const protoKey = 'textIndent';
+    Object.defineProperty(Object.prototype, protoKey, {
+      value: 1.8,
+      configurable: true,
+      writable: true,
+    });
+    try {
+      expect(parseAppearance('{}').textIndent).toBe(defaultAppearance.textIndent);
+    } finally {
+      Reflect.deleteProperty(Object.prototype, protoKey);
+    }
   });
 
   it('falls back to defaults for non-numeric, null, NaN, and non-finite inputs', () => {

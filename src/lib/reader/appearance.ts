@@ -8,6 +8,7 @@ export interface Appearance {
   paragraphSpacing: number;
   letterSpacing: number;
   wordSpacing: number;
+  textIndent: number;
   margin: number;
   bottomMargin: number;
   alignment: 'start' | 'justify';
@@ -29,6 +30,7 @@ export const defaultAppearance: Appearance = {
   paragraphSpacing: 0.6,
   letterSpacing: 0,
   wordSpacing: 0,
+  textIndent: 0,
   margin: 24,
   bottomMargin: 0,
   alignment: 'start',
@@ -38,6 +40,10 @@ export const defaultAppearance: Appearance = {
   keepAwake: false,
   volumeButtons: false,
 };
+
+function readOwnField(record: Record<string, unknown>, key: keyof Appearance): unknown {
+  return Object.hasOwn(record, key) ? record[key] : undefined;
+}
 
 function clampNumber(value: unknown, min: number, max: number, fallback: number): number {
   if (typeof value !== 'number' && typeof value !== 'string') return fallback;
@@ -66,38 +72,62 @@ export function parseAppearance(value: string): Appearance {
     return { ...defaultAppearance };
   }
   const parsed = raw as Record<string, unknown>;
-  const mode: ReadingMode = parsed.mode === 'dark' ? 'dark' : 'light';
+  const rawMode = readOwnField(parsed, 'mode');
+  const mode: ReadingMode = rawMode === 'dark' ? 'dark' : 'light';
+  const rawFontFamily = readOwnField(parsed, 'fontFamily');
   const fontFamily: Appearance['fontFamily'] =
-    parsed.fontFamily === 'book' ||
-    parsed.fontFamily === 'sans' ||
-    parsed.fontFamily === 'accessible'
-      ? parsed.fontFamily
+    rawFontFamily === 'book' || rawFontFamily === 'sans' || rawFontFamily === 'accessible'
+      ? rawFontFamily
       : defaultAppearance.fontFamily;
-  const alignment: Appearance['alignment'] = parsed.alignment === 'justify' ? 'justify' : 'start';
+  const rawAlignment = readOwnField(parsed, 'alignment');
+  const alignment: Appearance['alignment'] = rawAlignment === 'justify' ? 'justify' : 'start';
+  const rawPublisherStyles = readOwnField(parsed, 'publisherStyles');
+  const rawProgressBar = readOwnField(parsed, 'progressBar');
   return {
     mode,
     fontFamily,
-    fontSize: clampNumber(parsed.fontSize, 14, 34, defaultAppearance.fontSize),
-    lineHeight: clampNumber(parsed.lineHeight, 1.2, 2, defaultAppearance.lineHeight),
+    fontSize: clampNumber(readOwnField(parsed, 'fontSize'), 14, 34, defaultAppearance.fontSize),
+    lineHeight: clampNumber(
+      readOwnField(parsed, 'lineHeight'),
+      1.2,
+      2,
+      defaultAppearance.lineHeight,
+    ),
     paragraphSpacing: clampNumber(
-      parsed.paragraphSpacing,
+      readOwnField(parsed, 'paragraphSpacing'),
       0,
-      1.5,
+      2,
       defaultAppearance.paragraphSpacing,
     ),
-    letterSpacing: clampNumber(parsed.letterSpacing, 0, 0.2, defaultAppearance.letterSpacing),
-    wordSpacing: clampNumber(parsed.wordSpacing, 0, 0.25, defaultAppearance.wordSpacing),
-    margin: clampPageMargin(parsed.margin),
-    bottomMargin: clampNumber(parsed.bottomMargin, 0, 64, defaultAppearance.bottomMargin),
+    letterSpacing: clampNumber(
+      readOwnField(parsed, 'letterSpacing'),
+      0,
+      0.2,
+      defaultAppearance.letterSpacing,
+    ),
+    wordSpacing: clampNumber(
+      readOwnField(parsed, 'wordSpacing'),
+      0,
+      0.25,
+      defaultAppearance.wordSpacing,
+    ),
+    textIndent: clampNumber(readOwnField(parsed, 'textIndent'), 0, 2, defaultAppearance.textIndent),
+    margin: clampPageMargin(readOwnField(parsed, 'margin')),
+    bottomMargin: clampNumber(
+      readOwnField(parsed, 'bottomMargin'),
+      0,
+      64,
+      defaultAppearance.bottomMargin,
+    ),
     alignment,
     publisherStyles:
-      typeof parsed.publisherStyles === 'boolean'
-        ? parsed.publisherStyles
+      typeof rawPublisherStyles === 'boolean'
+        ? rawPublisherStyles
         : defaultAppearance.publisherStyles,
-    hyphenation: parsed.hyphenation === true,
+    hyphenation: readOwnField(parsed, 'hyphenation') === true,
     progressBar:
-      typeof parsed.progressBar === 'boolean' ? parsed.progressBar : defaultAppearance.progressBar,
-    keepAwake: parsed.keepAwake === true,
-    volumeButtons: parsed.volumeButtons === true,
+      typeof rawProgressBar === 'boolean' ? rawProgressBar : defaultAppearance.progressBar,
+    keepAwake: readOwnField(parsed, 'keepAwake') === true,
+    volumeButtons: readOwnField(parsed, 'volumeButtons') === true,
   };
 }

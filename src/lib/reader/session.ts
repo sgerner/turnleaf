@@ -420,10 +420,22 @@ interface ExpandableContents {
 interface ExpandableView {
   section?: { href?: string | undefined; index?: number | undefined } | undefined;
   contents?: Contents | undefined;
+  axis?: string | undefined;
+  settings?:
+    | {
+        axis?: string | undefined;
+        direction?: string | undefined;
+        flow?: string | undefined;
+        width?: number | undefined;
+        height?: number | undefined;
+      }
+    | undefined;
   displayed?: boolean | undefined;
+  element?: HTMLElement | null | undefined;
   iframe?: HTMLIFrameElement | null | undefined;
   display?: ((...args: unknown[]) => Promise<unknown>) | undefined;
   destroy?: ((...args: unknown[]) => unknown) | undefined;
+  size?: ((width?: number, height?: number) => void) | undefined;
   expand?: ((force?: boolean) => void) | undefined;
   width?: (() => unknown) | undefined;
   pane?: { render?: (() => void) | undefined } | undefined;
@@ -535,6 +547,176 @@ const AUTHOR_COLOR_PROPERTIES = new Set([
 ]);
 const DESCENDANT_COLOR_RESET_SELECTOR =
   ':where(body *:not(a[href]):not(a[href] *):not(svg):not(svg *):not(img):not(video):not(canvas))';
+
+function buildProseOverrideSelector(tag: 'p' | 'li' | 'dd'): string {
+  return [
+    tag,
+    `:not(blockquote ${tag})`,
+    `:not(aside ${tag})`,
+    `:not(pre ${tag})`,
+    `:not(figcaption ${tag})`,
+    ':not([align="center"])',
+    ':not([align="right"])',
+    ':not([style*="text-align: center"])',
+    ':not([style*="text-align:center"])',
+    ':not([style*="text-align: right"])',
+    ':not([style*="text-align:right"])',
+    ':not([class*="center" i])',
+    ':not([class*="centred" i])',
+    ':not([class*="right" i])',
+    ':not([class*="scene-break" i])',
+    ':not([class*="scenebreak" i])',
+    ':not([class*="thought-break" i])',
+    ':not([class*="epigraph" i])',
+    ':not([class*="ornament" i])',
+    ':not([class*="dinkus" i])',
+    ':not([class*="asterism" i])',
+    ':not([class*="dedication" i])',
+    ':not([class*="heading" i])',
+    ':not([class*="title" i])',
+    ':not([class*="subtitle" i])',
+    ':not([class*="signature" i])',
+    ':not([class*="attribution" i])',
+  ].join('');
+}
+
+const PUBLISHER_PROSE_OVERRIDE_SELECTOR = [
+  buildProseOverrideSelector('p'),
+  buildProseOverrideSelector('li'),
+  buildProseOverrideSelector('dd'),
+].join(', ');
+
+const WRITING_MODE_PROPERTIES = [
+  'writing-mode',
+  '-webkit-writing-mode',
+  '-epub-writing-mode',
+] as const;
+
+function normalizeWritingModeValue(raw: string | null | undefined): string | null {
+  if (typeof raw !== 'string') return null;
+  const cleaned = raw
+    .replace(/!important/gi, '')
+    .trim()
+    .toLowerCase();
+  if (!cleaned) return null;
+  if (cleaned === 'tb-rl' || cleaned === 'tb') return 'vertical-rl';
+  if (cleaned === 'tb-lr') return 'vertical-lr';
+  if (
+    cleaned === 'vertical-rl' ||
+    cleaned === 'vertical-lr' ||
+    cleaned === 'sideways-rl' ||
+    cleaned === 'sideways-lr' ||
+    cleaned === 'horizontal-tb'
+  ) {
+    return cleaned;
+  }
+  return null;
+}
+
+function isVerticalWritingMode(mode: string | null | undefined): boolean {
+  return (
+    mode === 'vertical-rl' ||
+    mode === 'vertical-lr' ||
+    mode === 'sideways-rl' ||
+    mode === 'sideways-lr'
+  );
+}
+
+function isRtlVerticalWritingMode(mode: string | null | undefined): boolean {
+  return mode === 'vertical-rl' || mode === 'sideways-rl';
+}
+
+function extractWritingModeFromDeclarations(declarations: string): string | null {
+  let matched: string | null = null;
+  const pattern = /(?:^|;)\s*(?:-(?:webkit|epub)-)?writing-mode\s*:\s*([^;!}]+)/gi;
+  let match = pattern.exec(declarations);
+  while (match) {
+    const normalized = normalizeWritingModeValue(match[1]);
+    if (normalized) matched = normalized;
+    match = pattern.exec(declarations);
+  }
+  return matched;
+}
+
+function readStylesheetAuthorWritingMode(element: Element): string | null {
+  const doc = element.ownerDocument;
+  if (!doc) return null;
+  let resolved: string | null = null;
+  const styles = doc.querySelectorAll<HTMLStyleElement>('style');
+  for (let i = 0; i < styles.length; i += 1) {
+    const styleNode = styles[i]!;
+    if (styleNode.disabled || styleNode.id.startsWith(EPUBJS_THEME_STYLE_PREFIX)) continue;
+    const media = styleNode.getAttribute('media');
+    if (media && media.trim().toLowerCase() === 'not all') continue;
+    const cssText = styleNode.textContent ?? '';
+    if (!/writing-mode/i.test(cssText)) continue;
+    const stripped = cssText.replace(/\/\*[\s\S]*?\*\//g, '');
+    const rulePattern = /([^{}@]+)\{([^{}]*)\}/g;
+    let ruleMatch = rulePattern.exec(stripped);
+    while (ruleMatch) {
+      const selectorGroup = ruleMatch[1]?.trim() ?? '';
+      const declarations = ruleMatch[2] ?? '';
+      if (selectorGroup && /writing-mode/i.test(declarations)) {
+        const mode = extractWritingModeFromDeclarations(declarations);
+        if (mode) {
+          const selectors = selectorGroup
+            .split(',')
+            .map((part) => part.trim())
+            .filter(Boolean);
+          for (const selector of selectors) {
+            try {
+              if (element.matches(selector)) {
+                resolved = mode;
+                break;
+              }
+            } catch {
+              // Ignore unsupported pseudo-selectors in fallback matching.
+            }
+          }
+        }
+      }
+      ruleMatch = rulePattern.exec(stripped);
+    }
+  }
+  return resolved;
+}
+
+function readElementAuthorWritingMode(
+  element: Element | null | undefined,
+  win: Window,
+): string | null {
+  if (!element) return null;
+  const inlineAttr = element.getAttribute?.('style');
+  if (inlineAttr && /writing-mode/i.test(inlineAttr)) {
+    const fromAttr = extractWritingModeFromDeclarations(inlineAttr);
+    if (fromAttr) return fromAttr;
+  }
+  const htmlElement = element as HTMLElement;
+  if (htmlElement.style) {
+    for (const prop of WRITING_MODE_PROPERTIES) {
+      const normalized = normalizeWritingModeValue(htmlElement.style.getPropertyValue(prop));
+      if (normalized) return normalized;
+    }
+  }
+  let computedHorizontal: string | null = null;
+  if (typeof win.getComputedStyle === 'function') {
+    const computed = win.getComputedStyle(element);
+    const candidates = [
+      computed.writingMode,
+      computed.getPropertyValue?.('writing-mode'),
+      computed.getPropertyValue?.('-webkit-writing-mode'),
+      computed.getPropertyValue?.('-epub-writing-mode'),
+    ];
+    for (const candidate of candidates) {
+      const normalized = normalizeWritingModeValue(candidate);
+      if (normalized && normalized !== 'horizontal-tb') return normalized;
+      if (normalized === 'horizontal-tb') computedHorizontal = normalized;
+    }
+  }
+  const fromStylesheet = readStylesheetAuthorWritingMode(element);
+  if (fromStylesheet) return fromStylesheet;
+  return computedHorizontal;
+}
 
 /**
  * Local-only Content Security Policy prepended into every sanitized EPUB chapter `<head>`
@@ -821,9 +1003,18 @@ interface EpubViewLike {
   contents?: Contents;
   section?: unknown;
   axis?: string;
+  settings?: {
+    axis?: string;
+    direction?: string;
+    flow?: string;
+    width?: number;
+    height?: number;
+  };
   displayed?: boolean;
+  element?: HTMLElement | null;
   iframe?: HTMLIFrameElement;
   pane?: { render?: () => void };
+  size?: (width?: number, height?: number) => void;
   expand?: (force?: boolean) => void;
 }
 
@@ -832,10 +1023,14 @@ interface EpubViewsCollectionLike {
 }
 
 interface EpubManagerLike {
-  stage?: { size?: () => { width: number; height: number } };
+  stage?: {
+    size?: () => { width: number; height: number };
+    direction?: (dir: string) => void;
+  };
   _stageSize?: { width: number; height: number };
   isPaginated?: boolean;
-  settings?: { axis?: string; direction?: string };
+  settings?: { axis?: string; direction?: string; gap?: number };
+  viewSettings?: { axis?: string; direction?: string; width?: number; height?: number };
   layout?: EpubLayoutLike;
   mapping?: EpubMappingLike;
   views?: EpubViewsCollectionLike;
@@ -846,6 +1041,7 @@ interface EpubManagerLike {
   updateLayout?: () => void;
   setLayout?: (layout: EpubLayoutLike) => void;
   updateAxis?: (axis: string, forceUpdate?: boolean) => void;
+  direction?: (dir: string) => void;
   resize?: (width?: number, height?: number, epubcfi?: string) => void;
 }
 
@@ -1102,16 +1298,105 @@ function readNonEmptyBoundingRect(element: Element): DOMRect | null {
   return rect.width > 0 || rect.height > 0 ? rect : null;
 }
 
+function parseCssLengthToPx(
+  raw: string | null | undefined,
+  fontSizePx: number,
+  rootFontSizePx: number,
+): number {
+  if (typeof raw !== 'string') return 0;
+  const trimmed = raw.trim().toLowerCase();
+  if (!trimmed) return 0;
+  const numeric = Number.parseFloat(trimmed);
+  if (!Number.isFinite(numeric)) return 0;
+  if (trimmed.endsWith('rem')) return numeric * rootFontSizePx;
+  if (trimmed.endsWith('em')) return numeric * fontSizePx;
+  return numeric;
+}
+
+function parseLogicalBoxPairPx(
+  style: CSSStyleDeclaration,
+  shorthandProp: string,
+  startProp: string,
+  endProp: string,
+  fontSizePx: number,
+  rootFontSizePx: number,
+): number {
+  const startRaw = style.getPropertyValue?.(startProp) ?? '';
+  const endRaw = style.getPropertyValue?.(endProp) ?? '';
+  if (startRaw.trim() || endRaw.trim()) {
+    return (
+      parseCssLengthToPx(startRaw, fontSizePx, rootFontSizePx) +
+      parseCssLengthToPx(endRaw, fontSizePx, rootFontSizePx)
+    );
+  }
+  const shorthand = (style.getPropertyValue?.(shorthandProp) ?? '').trim();
+  if (!shorthand) return 0;
+  const tokens = shorthand.split(/\s+/).filter(Boolean);
+  if (tokens.length === 1) {
+    return parseCssLengthToPx(tokens[0], fontSizePx, rootFontSizePx) * 2;
+  }
+  if (tokens.length >= 2) {
+    return (
+      parseCssLengthToPx(tokens[0], fontSizePx, rootFontSizePx) +
+      parseCssLengthToPx(tokens[1], fontSizePx, rootFontSizePx)
+    );
+  }
+  return 0;
+}
+
 function computeHorizontalBoxBorders(element: Element, win: Window): number {
   const style = win.getComputedStyle(element);
-  return (
-    (Number.parseFloat(style.paddingRight) || 0) +
-    (Number.parseFloat(style.paddingLeft) || 0) +
-    (Number.parseFloat(style.marginRight) || 0) +
-    (Number.parseFloat(style.marginLeft) || 0) +
+  let paddingH =
+    (Number.parseFloat(style.paddingRight) || 0) + (Number.parseFloat(style.paddingLeft) || 0);
+  let marginH =
+    (Number.parseFloat(style.marginRight) || 0) + (Number.parseFloat(style.marginLeft) || 0);
+  let borderH =
     (Number.parseFloat(style.borderRightWidth) || 0) +
-    (Number.parseFloat(style.borderLeftWidth) || 0)
-  );
+    (Number.parseFloat(style.borderLeftWidth) || 0);
+
+  const doc = element.ownerDocument;
+  const elementMode =
+    readElementAuthorWritingMode(element, win) ??
+    readElementAuthorWritingMode(doc?.documentElement, win);
+  if (isVerticalWritingMode(elementMode)) {
+    const fontSizePx = Number.parseFloat(style.fontSize) || 16;
+    const rootFontSizePx =
+      doc?.documentElement && doc.documentElement !== element
+        ? Number.parseFloat(win.getComputedStyle(doc.documentElement).fontSize) || 16
+        : fontSizePx;
+    if (paddingH === 0) {
+      paddingH = parseLogicalBoxPairPx(
+        style,
+        'padding-block',
+        'padding-block-start',
+        'padding-block-end',
+        fontSizePx,
+        rootFontSizePx,
+      );
+    }
+    if (marginH === 0) {
+      marginH = parseLogicalBoxPairPx(
+        style,
+        'margin-block',
+        'margin-block-start',
+        'margin-block-end',
+        fontSizePx,
+        rootFontSizePx,
+      );
+    }
+    if (borderH === 0) {
+      borderH = parseLogicalBoxPairPx(
+        style,
+        'border-block-width',
+        'border-block-start-width',
+        'border-block-end-width',
+        fontSizePx,
+        rootFontSizePx,
+      );
+    }
+  }
+
+  return paddingH + marginH + borderH;
 }
 
 export function measureClampedContentsTextWidth(contents: {
@@ -1123,7 +1408,11 @@ export function measureClampedContentsTextWidth(contents: {
   const content = contents.content ?? doc?.body ?? null;
   if (!doc || !content) return 0;
   const win = contents.window ?? doc.defaultView ?? window;
-  const borderWidth = computeHorizontalBoxBorders(content, win);
+  const rootBorderWidth =
+    doc.documentElement && doc.documentElement !== content
+      ? computeHorizontalBoxBorders(doc.documentElement, win)
+      : 0;
+  const borderWidth = computeHorizontalBoxBorders(content, win) + rootBorderWidth;
 
   const clipContainers = new Set<Element>();
   for (const element of content.querySelectorAll('*')) {
@@ -4802,6 +5091,17 @@ export class ReaderSession {
   private readonly createdBlobUrls = new Set<string>();
   private readonly authorStyleMedia = new WeakMap<Element, string | null>();
   private readonly authorInlineStyles = new WeakMap<Element, string>();
+  private readonly authorWritingModes = new WeakMap<
+    Document,
+    {
+      html: string | null;
+      body: string | null;
+      htmlInlineStyle: string | null;
+      bodyWritingMode: { value: string; priority: string } | null;
+      bodyWebkitWritingMode: { value: string; priority: string } | null;
+    }
+  >();
+  private initialExplicitDirection: string | null = null;
   private readonly sanitizedDocuments = new WeakSet<Document>();
   private readonly patchedSpineHooks = new WeakMap<object, AnySpineHookFn>();
   private readonly patchedSections = new WeakSet<object>();
@@ -6113,14 +6413,43 @@ export class ReaderSession {
     await this.turnByDirection('previous');
   }
 
-  readingDirection(contents?: Contents): ReaderReadingDirection {
-    const candidateContents = contents ?? this.getActiveContents()[0];
-    const doc = candidateContents?.document;
+  private resolveDocumentVerticalWritingMode(
+    doc: Document | null | undefined,
+  ): 'vertical-rl' | 'vertical-lr' | 'sideways-rl' | 'sideways-lr' | null {
+    if (!doc) return null;
+    const preserved = this.authorWritingModes.get(doc);
+    if (preserved) {
+      if (isVerticalWritingMode(preserved.body)) {
+        return preserved.body as 'vertical-rl' | 'vertical-lr' | 'sideways-rl' | 'sideways-lr';
+      }
+      if (isVerticalWritingMode(preserved.html)) {
+        return preserved.html as 'vertical-rl' | 'vertical-lr' | 'sideways-rl' | 'sideways-lr';
+      }
+    }
+    const win = doc.defaultView ?? window;
+    const bodyMode = readElementAuthorWritingMode(doc.body, win);
+    if (isVerticalWritingMode(bodyMode)) {
+      return bodyMode as 'vertical-rl' | 'vertical-lr' | 'sideways-rl' | 'sideways-lr';
+    }
+    const htmlMode = readElementAuthorWritingMode(doc.documentElement, win);
+    if (isVerticalWritingMode(htmlMode)) {
+      return htmlMode as 'vertical-rl' | 'vertical-lr' | 'sideways-rl' | 'sideways-lr';
+    }
+    return null;
+  }
+
+  private resolveBaseReadingDirection(doc: Document | null | undefined): ReaderReadingDirection {
+    if (this.initialExplicitDirection === null && this.rendition) {
+      const configured = (this.rendition as { settings?: { direction?: string } }).settings
+        ?.direction;
+      this.initialExplicitDirection = typeof configured === 'string' ? configured : '';
+    }
     const explicitDirs = [
       doc?.documentElement?.getAttribute?.('dir'),
       doc?.body?.getAttribute?.('dir'),
       doc?.dir,
-      (this.rendition as { settings?: { direction?: string } } | null)?.settings?.direction,
+      this.initialExplicitDirection ||
+        (this.rendition as { settings?: { direction?: string } } | null)?.settings?.direction,
       (
         this.book as typeof this.book & {
           packaging?: { metadata?: { direction?: string | null } };
@@ -6139,6 +6468,16 @@ export class ReaderSession {
       if (normalized === 'ltr') return 'ltr';
     }
     return 'ltr';
+  }
+
+  readingDirection(contents?: Contents): ReaderReadingDirection {
+    const candidateContents = contents ?? this.getActiveContents()[0];
+    const doc = candidateContents?.document;
+    const verticalMode = this.resolveDocumentVerticalWritingMode(doc);
+    if (verticalMode) {
+      return isRtlVerticalWritingMode(verticalMode) ? 'rtl' : 'ltr';
+    }
+    return this.resolveBaseReadingDirection(doc);
   }
 
   tableOfContents(): TocItem[] {
@@ -6907,6 +7246,7 @@ export class ReaderSession {
         previous.paragraphSpacing !== value.paragraphSpacing ||
         previous.letterSpacing !== value.letterSpacing ||
         previous.wordSpacing !== value.wordSpacing ||
+        previous.textIndent !== value.textIndent ||
         previous.alignment !== value.alignment ||
         previous.publisherStyles !== value.publisherStyles ||
         previous.hyphenation !== value.hyphenation);
@@ -7619,6 +7959,7 @@ export class ReaderSession {
       this.invalidateTextNodeCache(contents.document);
       if (!this.isContentsAlive(contents)) return;
       this.wrapContentsColumns(contents);
+      this.syncPaginatedViewAxisAndDirection(contents);
       this.refreshViewForContents(contents);
       this.registerContentFocusAndLinks(contents);
       this.clearDefaultLinkHandlers(contents);
@@ -7960,6 +8301,32 @@ export class ReaderSession {
   }
 
   private syncPublisherStyles(document: Document, enabled: boolean): void {
+    const win = document.defaultView ?? window;
+    const docEl = document.documentElement as HTMLElement | null;
+    const bodyEl = document.body as HTMLElement | null;
+
+    if (!enabled && !this.authorWritingModes.has(document)) {
+      const htmlMode = readElementAuthorWritingMode(docEl, win);
+      const bodyMode = readElementAuthorWritingMode(bodyEl, win);
+      this.authorWritingModes.set(document, {
+        html: htmlMode,
+        body: bodyMode,
+        htmlInlineStyle: docEl?.getAttribute('style') ?? null,
+        bodyWritingMode: bodyEl?.style
+          ? {
+              value: bodyEl.style.getPropertyValue('writing-mode'),
+              priority: bodyEl.style.getPropertyPriority('writing-mode'),
+            }
+          : null,
+        bodyWebkitWritingMode: bodyEl?.style
+          ? {
+              value: bodyEl.style.getPropertyValue('-webkit-writing-mode'),
+              priority: bodyEl.style.getPropertyPriority('-webkit-writing-mode'),
+            }
+          : null,
+      });
+    }
+
     document.querySelectorAll<HTMLElement>('style, link').forEach((node) => {
       const isAuthorStyle =
         node.localName.toLowerCase() === 'style'
@@ -7992,6 +8359,55 @@ export class ReaderSession {
         if (savedStyle !== undefined) element.setAttribute('style', savedStyle);
       }
     });
+
+    const savedWritingModes = this.authorWritingModes.get(document);
+    if (!enabled && savedWritingModes) {
+      if (docEl) {
+        docEl.removeAttribute('style');
+        const effectiveHtmlMode =
+          savedWritingModes.html ??
+          (isVerticalWritingMode(savedWritingModes.body) ? savedWritingModes.body : null);
+        if (effectiveHtmlMode) {
+          docEl.style.setProperty('writing-mode', effectiveHtmlMode);
+          docEl.style.setProperty('-webkit-writing-mode', effectiveHtmlMode);
+        }
+      }
+      if (bodyEl?.style) {
+        const effectiveBodyMode =
+          savedWritingModes.body ??
+          (isVerticalWritingMode(savedWritingModes.html) ? savedWritingModes.html : null);
+        if (effectiveBodyMode) {
+          bodyEl.style.setProperty('writing-mode', effectiveBodyMode);
+          bodyEl.style.setProperty('-webkit-writing-mode', effectiveBodyMode);
+        }
+      }
+    } else if (enabled && savedWritingModes) {
+      if (docEl) {
+        if (savedWritingModes.htmlInlineStyle === null) docEl.removeAttribute('style');
+        else docEl.setAttribute('style', savedWritingModes.htmlInlineStyle);
+      }
+      if (bodyEl?.style) {
+        if (savedWritingModes.bodyWritingMode?.value) {
+          bodyEl.style.setProperty(
+            'writing-mode',
+            savedWritingModes.bodyWritingMode.value,
+            savedWritingModes.bodyWritingMode.priority,
+          );
+        } else {
+          bodyEl.style.removeProperty('writing-mode');
+        }
+        if (savedWritingModes.bodyWebkitWritingMode?.value) {
+          bodyEl.style.setProperty(
+            '-webkit-writing-mode',
+            savedWritingModes.bodyWebkitWritingMode.value,
+            savedWritingModes.bodyWebkitWritingMode.priority,
+          );
+        } else {
+          bodyEl.style.removeProperty('-webkit-writing-mode');
+        }
+      }
+      this.authorWritingModes.delete(document);
+    }
   }
 
   private restoreLightPublisherSurfaces(document: Document | null | undefined): void {
@@ -8245,11 +8661,98 @@ export class ReaderSession {
     }
   }
 
+  private syncPaginatedViewAxisAndDirection(
+    contents?: Contents | null,
+    view?: ExpandableView | EpubViewLike | null,
+  ): boolean {
+    const manager = this.getManager();
+    const isPaginated = manager ? manager.isPaginated !== false : true;
+    if (!isPaginated) return false;
+
+    const doc = contents?.document ?? view?.contents?.document ?? null;
+    const verticalMode = this.resolveDocumentVerticalWritingMode(doc);
+    const desiredDir: ReaderReadingDirection = verticalMode
+      ? isRtlVerticalWritingMode(verticalMode)
+        ? 'rtl'
+        : 'ltr'
+      : this.resolveBaseReadingDirection(doc);
+
+    let needsReformat = false;
+
+    if (manager) {
+      if (this.initialExplicitDirection === null) {
+        this.initialExplicitDirection =
+          typeof manager.settings?.direction === 'string' ? manager.settings.direction : '';
+      }
+      if (manager.settings?.axis === 'vertical') {
+        manager.updateAxis?.('horizontal', true);
+        if (manager.settings.axis === 'vertical') {
+          manager.settings.axis = 'horizontal';
+        }
+        needsReformat = true;
+      }
+      if (
+        manager.layout &&
+        typeof manager.layout.pageWidth === 'number' &&
+        manager.layout.pageWidth > 0
+      ) {
+        const expectedDelta = manager.layout.pageWidth * (manager.layout.divisor ?? 1);
+        if (manager.layout.delta !== expectedDelta) {
+          manager.layout.delta = expectedDelta;
+          needsReformat = true;
+        }
+      }
+      if (manager.settings && manager.settings.direction !== desiredDir) {
+        manager.settings.direction = desiredDir;
+        if (manager.viewSettings) {
+          manager.viewSettings.direction = desiredDir;
+        }
+        manager.stage?.direction?.(desiredDir);
+        if (manager.mapping) {
+          manager.mapping.direction = desiredDir;
+          this.patchMapping(manager.mapping);
+        }
+        needsReformat = true;
+      }
+    }
+
+    if (view) {
+      if (view.axis === 'vertical') {
+        view.axis = 'horizontal';
+        needsReformat = true;
+      }
+      if (
+        view.element?.style &&
+        view.element.style.flex !== 'none' &&
+        view.element.style.flex !== '0 0 auto'
+      ) {
+        view.element.style.flex = 'none';
+      }
+      if (view.settings) {
+        if (view.settings.axis === 'vertical') {
+          view.settings.axis = 'horizontal';
+          view.size?.();
+          needsReformat = true;
+        }
+        if (view.settings.direction !== desiredDir) {
+          view.settings.direction = desiredDir;
+          needsReformat = true;
+        }
+      }
+    }
+
+    return needsReformat;
+  }
+
   private expandStyledView(view: ExpandableView): void {
     if (!view.contents || view.displayed === false) return;
     const highlightView = view as unknown as EpubHighlightView;
     this.resizingViews.add(highlightView);
     try {
+      const needsReformat = this.syncPaginatedViewAxisAndDirection(view.contents, view);
+      if (needsReformat) {
+        this.getManager()?.layout?.format?.(view.contents, view.section, 'horizontal');
+      }
       (view.contents as unknown as ExpandableContents).resizeCheck?.();
       view.expand?.();
       this.invalidateVisualIndex(view.contents.document);
@@ -11062,6 +11565,9 @@ export class ReaderSession {
       value.margin,
       value.bottomMargin,
       value.paragraphSpacing,
+      value.letterSpacing,
+      value.wordSpacing,
+      value.textIndent,
       value.alignment,
       value.publisherStyles ? 1 : 0,
       value.hyphenation ? 1 : 0,
@@ -11212,7 +11718,9 @@ export class ReaderSession {
     if (typeof manager.updateAxis === 'function') {
       const originalUpdateAxis = manager.updateAxis.bind(manager);
       manager.updateAxis = (axis: string, forceUpdate?: boolean) => {
-        originalUpdateAxis(axis, forceUpdate);
+        const normalizedAxis =
+          manager.isPaginated !== false && axis === 'vertical' ? 'horizontal' : axis;
+        originalUpdateAxis(normalizedAxis, forceUpdate);
         this.invalidateVisualIndex();
         if (manager.mapping) this.patchMapping(manager.mapping);
       };
@@ -11329,19 +11837,65 @@ export class ReaderSession {
       gap: number,
       dir: string,
     ) => {
-      originalColumns(width, height, columnWidth, gap, dir);
-      this.invalidateVisualIndex(contents.document);
+      const doc = contents.document;
+      const verticalMode = this.resolveDocumentVerticalWritingMode(doc);
+      const inlineDir = verticalMode ? 'ltr' : dir;
+      originalColumns(width, height, columnWidth, gap, inlineDir);
+      this.invalidateVisualIndex(doc);
       const appearance = this.appearance;
-      const content = (contents.content ?? contents.document?.body) as HTMLElement | undefined;
-      if (!appearance || !content?.style) return;
+      const content = (contents.content ?? doc?.body) as HTMLElement | undefined;
+      if (!content?.style) return;
 
-      const writingMode =
-        typeof (contents as Contents & { writingMode?: () => string }).writingMode === 'function'
-          ? contents.writingMode('')
-          : '';
-      const isVertical = typeof writingMode === 'string' && writingMode.startsWith('vertical');
-      if (isVertical) return;
+      if (verticalMode) {
+        const docEl = doc?.documentElement as HTMLElement | undefined;
+        const win = contents.window ?? doc?.defaultView ?? window;
+        const rootFontPx =
+          docEl && typeof win.getComputedStyle === 'function'
+            ? Number.parseFloat(win.getComputedStyle(docEl).fontSize) || 16
+            : 16;
+        const halfGap = Math.max(0, gap / 2);
+        const startPaddingPx = Math.round(rootFontPx * 0.5 + halfGap);
+        const endPaddingPx = Math.round((appearance?.bottomMargin ?? 0) + halfGap);
+        const inlineHeightPx = Math.max(1, Math.floor(height));
 
+        if (docEl?.style) {
+          docEl.style.setProperty('writing-mode', verticalMode);
+          docEl.style.setProperty('-webkit-writing-mode', verticalMode);
+          if (!docEl.hasAttribute('dir')) {
+            docEl.style.removeProperty('direction');
+          }
+          docEl.style.setProperty('height', `${height}px`);
+          docEl.style.setProperty('width', 'auto');
+          docEl.style.setProperty('margin', '0');
+        }
+
+        content.style.setProperty('writing-mode', verticalMode);
+        content.style.setProperty('-webkit-writing-mode', verticalMode);
+        if (!content.hasAttribute('dir')) {
+          content.style.removeProperty('direction');
+        }
+        content.style.setProperty('width', 'auto');
+        content.style.setProperty('max-width', 'none');
+        content.style.setProperty('height', `${height}px`);
+        content.style.setProperty('overflow-y', 'hidden');
+        content.style.removeProperty('padding-top');
+        content.style.removeProperty('padding-bottom');
+        content.style.removeProperty('padding-left');
+        content.style.removeProperty('padding-right');
+        content.style.removeProperty('column-axis');
+        content.style.removeProperty('-webkit-column-axis');
+        content.style.setProperty(
+          'padding-block',
+          `${startPaddingPx}px ${endPaddingPx}px`,
+          'important',
+        );
+        content.style.setProperty('padding-inline', '0px', 'important');
+        content.style.setProperty('column-width', `${inlineHeightPx}px`);
+        content.style.setProperty('-webkit-column-width', `${inlineHeightPx}px`);
+        return;
+      }
+
+      if (!appearance) return;
       content.style.setProperty('padding-top', '0.5rem', 'important');
       content.style.setProperty('padding-bottom', `${appearance.bottomMargin}px`, 'important');
     };
@@ -11355,7 +11909,8 @@ export class ReaderSession {
       const highlightView = view as unknown as EpubHighlightView;
       this.resizingViews.add(highlightView);
       try {
-        manager.layout!.format!(contents, view.section, view.axis);
+        this.syncPaginatedViewAxisAndDirection(contents, view);
+        manager.layout!.format!(contents, view.section, 'horizontal');
         view.expand?.();
         this.invalidateVisualIndex(contents.document);
         view.pane?.render?.();
@@ -12218,15 +12773,17 @@ export class ReaderSession {
     const shouldResetDescendantColors = value.mode === 'dark' || !value.publisherStyles;
     const darkCalloutTint =
       value.mode === 'dark' && value.publisherStyles ? palette.calloutTint : null;
-    const bodyTextAlign = value.publisherStyles ? value.alignment : `${value.alignment} !important`;
+    const bodyTextAlign = value.publisherStyles ? 'start' : `${value.alignment} !important`;
+    const indentDeclaration =
+      value.textIndent > 0 ? ` text-indent: ${value.textIndent}em !important;` : '';
     const paragraphRule = value.publisherStyles
-      ? `p { margin-bottom: ${value.paragraphSpacing}em; hyphens: ${hyphens}; }`
-      : `p { margin-bottom: ${value.paragraphSpacing}em !important; text-align: ${value.alignment} !important; hyphens: ${hyphens} !important; }`;
+      ? `${PUBLISHER_PROSE_OVERRIDE_SELECTOR} { line-height: ${value.lineHeight} !important; letter-spacing: ${value.letterSpacing}em !important; word-spacing: ${value.wordSpacing}em !important; margin-block-end: ${value.paragraphSpacing}em !important; text-align: ${value.alignment} !important; hyphens: ${hyphens} !important; -webkit-hyphens: ${hyphens} !important;${indentDeclaration} }`
+      : `p, li, dd { line-height: ${value.lineHeight} !important; letter-spacing: ${value.letterSpacing}em !important; word-spacing: ${value.wordSpacing}em !important; margin-block-end: ${value.paragraphSpacing}em !important; text-align: ${value.alignment} !important; hyphens: ${hyphens} !important; -webkit-hyphens: ${hyphens} !important; text-indent: ${value.textIndent}em !important; }`;
     const linkStyles = `color: ${palette.link} !important; text-decoration: underline !important; text-decoration-line: underline !important;`;
     const linkSubtreeRule = `a[href], a[href] * { color: ${palette.link} !important; background-color: transparent !important; background-image: none !important; }`;
     const rules = [
       `html { background: transparent !important; background-color: transparent !important; color-scheme: ${value.mode}; box-sizing: border-box; touch-action: pan-y; }`,
-      `body { color: ${palette.text} !important; background: transparent !important; background-color: transparent !important; font-family: ${family} !important; font-size: ${value.fontSize}px !important; line-height: ${value.lineHeight} !important; letter-spacing: ${value.letterSpacing}em; word-spacing: ${value.wordSpacing}em; text-align: ${bodyTextAlign}; padding-top: 0.5rem !important; padding-bottom: ${value.bottomMargin}px !important; box-sizing: border-box; touch-action: pan-y; }`,
+      `body { color: ${palette.text} !important; background: transparent !important; background-color: transparent !important; font-family: ${family} !important; font-size: ${value.fontSize}px !important; line-height: ${value.lineHeight} !important; letter-spacing: ${value.letterSpacing}em; word-spacing: ${value.wordSpacing}em; text-align: ${bodyTextAlign}; padding-block: 0.5rem ${value.bottomMargin}px !important; padding-inline: 0; box-sizing: border-box; touch-action: pan-y; }`,
       paragraphRule,
     ];
     if (shouldResetDescendantColors) {

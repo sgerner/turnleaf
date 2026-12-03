@@ -2298,7 +2298,10 @@
     if (appearanceFrame === null) return;
     window.cancelAnimationFrame(appearanceFrame);
     appearanceFrame = null;
-    if (!destroyed) session?.applyAppearance(appearance);
+    if (!destroyed && session) {
+      session.applyAppearance(appearance);
+      readingDirection = session.readingDirection?.() ?? readingDirection;
+    }
   }
 
   function updateAppearance(patch: Partial<Appearance>, deferSessionUpdate = false): void {
@@ -2311,7 +2314,10 @@
       if (appearanceFrame === null) {
         appearanceFrame = window.requestAnimationFrame(() => {
           appearanceFrame = null;
-          if (!destroyed) session?.applyAppearance(appearance);
+          if (!destroyed && session) {
+            session.applyAppearance(appearance);
+            readingDirection = session.readingDirection?.() ?? readingDirection;
+          }
         });
       }
     } else {
@@ -2319,7 +2325,10 @@
         window.cancelAnimationFrame(appearanceFrame);
         appearanceFrame = null;
       }
-      session?.applyAppearance(appearance);
+      if (session) {
+        session.applyAppearance(appearance);
+        readingDirection = session.readingDirection?.() ?? readingDirection;
+      }
     }
     if (patch.keepAwake !== undefined) {
       void nativeFeatures?.setKeepAwake(patch.keepAwake);
@@ -4789,7 +4798,7 @@
                 value: decimalFormatter.format(appearance.paragraphSpacing),
               })}
               min="0"
-              max="1.5"
+              max="2"
               step="0.1"
               value={appearance.paragraphSpacing}
               oninput={(event) =>
@@ -4844,6 +4853,30 @@
                 updateAppearance({ wordSpacing: Number(event.currentTarget.value) }, true)}
               onchange={(event) =>
                 commitSliderAppearance({ wordSpacing: Number(event.currentTarget.value) })}
+            />
+          </label>
+          <label class="label mt-4">
+            <span class="label-text">
+              {t('reader.appearance.textIndent')}:
+              <span aria-hidden="true">
+                {decimalFormatter.format(appearance.textIndent)}
+              </span>
+            </span>
+            <input
+              class="range"
+              type="range"
+              aria-label={t('reader.appearance.textIndent')}
+              aria-valuetext={t('reader.appearance.em', {
+                value: decimalFormatter.format(appearance.textIndent),
+              })}
+              min="0"
+              max="2"
+              step="0.1"
+              value={appearance.textIndent}
+              oninput={(event) =>
+                updateAppearance({ textIndent: Number(event.currentTarget.value) }, true)}
+              onchange={(event) =>
+                commitSliderAppearance({ textIndent: Number(event.currentTarget.value) })}
             />
           </label>
           <label class="label mt-4">

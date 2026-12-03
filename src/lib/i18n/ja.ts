@@ -532,6 +532,7 @@ export const ja: PartialMessages = {
   'reader.appearance.paragraphSpacing': '段落間隔',
   'reader.appearance.letterSpacing': '文字間隔',
   'reader.appearance.wordSpacing': '単語間隔',
+  'reader.appearance.textIndent': '字下げ',
   'reader.appearance.em': '{value} em',
   'reader.appearance.alignment': '文字揃え',
   'reader.appearance.alignmentNatural': '標準',

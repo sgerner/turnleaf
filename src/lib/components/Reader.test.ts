@@ -1487,6 +1487,119 @@ describe('Reader mount lifecycle and TOC accessibility', () => {
     }
   });
 
+  it('exposes 2.0em paragraph spacing and paragraph indent sliders and aligns tap zones to rtl on vertical-rl chapters', async () => {
+    readingDirectionMock.mockReturnValue('rtl');
+    const rafCallbacks: FrameRequestCallback[] = [];
+    const rafSpy = vi.spyOn(window, 'requestAnimationFrame').mockImplementation((callback) => {
+      rafCallbacks.push(callback);
+      return rafCallbacks.length;
+    });
+
+    try {
+      mounted = mount(Reader, {
+        target,
+        props: {
+          bookUrl: 'blob:vertical-book',
+          bookId: 'book-vertical-1',
+          title: 'Vertical Light Novel',
+          initialCfi: 'epubcfi(/6/2!/4/2/2:0)',
+          onBack: vi.fn(),
+          onRelocated: vi.fn(),
+        },
+      });
+      flushSync();
+
+      await vi.waitFor(() => {
+        expect(openSessionMock).toHaveBeenCalledOnce();
+      });
+
+      const tapZones = target.querySelector<HTMLElement>('.tap-zones');
+      expect(tapZones?.getAttribute('dir')).toBe('rtl');
+
+      const showControlsBtn = target.querySelector<HTMLButtonElement>(
+        'button[aria-label="Show reading controls"]',
+      );
+      showControlsBtn!.click();
+      flushSync();
+
+      const openAppearanceBtn = target.querySelector<HTMLButtonElement>(
+        'button[aria-label="Text, reading appearance"]',
+      );
+      openAppearanceBtn!.click();
+      flushSync();
+
+      applyAppearanceMock.mockClear();
+      rafCallbacks.length = 0;
+
+      const paragraphSpacingInput = target.querySelector<HTMLInputElement>(
+        '#reader-appearance input[aria-label="Paragraph spacing"]',
+      );
+      const textIndentInput = target.querySelector<HTMLInputElement>(
+        '#reader-appearance input[aria-label="Paragraph indent"]',
+      );
+      const letterSpacingInput = target.querySelector<HTMLInputElement>(
+        '#reader-appearance input[aria-label="Letter spacing"]',
+      );
+      const wordSpacingInput = target.querySelector<HTMLInputElement>(
+        '#reader-appearance input[aria-label="Word spacing"]',
+      );
+
+      expect(paragraphSpacingInput).not.toBeNull();
+      expect(paragraphSpacingInput?.getAttribute('max')).toBe('2');
+      expect(textIndentInput).not.toBeNull();
+      expect(textIndentInput?.getAttribute('min')).toBe('0');
+      expect(textIndentInput?.getAttribute('max')).toBe('2');
+      expect(textIndentInput?.getAttribute('step')).toBe('0.1');
+
+      applyAppearanceMock.mockClear();
+      paragraphSpacingInput!.value = '2';
+      paragraphSpacingInput!.dispatchEvent(new Event('input', { bubbles: true }));
+      letterSpacingInput!.value = '0.12';
+      letterSpacingInput!.dispatchEvent(new Event('input', { bubbles: true }));
+      wordSpacingInput!.value = '0.16';
+      wordSpacingInput!.dispatchEvent(new Event('input', { bubbles: true }));
+      textIndentInput!.value = '1.4';
+      textIndentInput!.dispatchEvent(new Event('input', { bubbles: true }));
+      flushSync();
+
+      expect(paragraphSpacingInput!.getAttribute('aria-valuetext')).toBe('2.0 em');
+      expect(letterSpacingInput!.getAttribute('aria-valuetext')).toBe('0.12 em');
+      expect(wordSpacingInput!.getAttribute('aria-valuetext')).toBe('0.16 em');
+      expect(textIndentInput!.getAttribute('aria-valuetext')).toBe('1.4 em');
+      expect(rafCallbacks).toHaveLength(1);
+
+      const flushFrame = rafCallbacks.shift()!;
+      flushFrame(16);
+      expect(applyAppearanceMock).toHaveBeenCalledExactlyOnceWith({
+        ...defaultAppearance,
+        paragraphSpacing: 2,
+        letterSpacing: 0.12,
+        wordSpacing: 0.16,
+        textIndent: 1.4,
+      });
+
+      // Dynamic chapter relocation updates readingDirection binding on .tap-zones
+      readingDirectionMock.mockReturnValue('ltr');
+      sessionHooks.onLocation?.(
+        {
+          cfi: 'epubcfi(/6/4!/4/2:0)',
+          xpath: '/body[1]/p[1]/text()[1].0',
+          href: 'chapter-2.xhtml',
+          spineIndex: 1,
+          percentage: 0.5,
+          pageIndex: 0,
+          pageCount: 4,
+        },
+        'navigation',
+      );
+      flushSync();
+      expect(tapZones?.getAttribute('dir')).toBe('ltr');
+    } finally {
+      rafSpy.mockRestore();
+      readingDirectionMock.mockReturnValue('ltr');
+    }
+  });
+
   describe('native Markdown annotation export', () => {
     const spies: Array<{ mockRestore: () => void }> = [];
     const storedAnnotations = serializeAnnotations([

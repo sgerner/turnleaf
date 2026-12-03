@@ -534,6 +534,7 @@ export const fr: PartialMessages = {
   'reader.appearance.paragraphSpacing': 'Espacement des paragraphes',
   'reader.appearance.letterSpacing': 'Espacement des lettres',
   'reader.appearance.wordSpacing': 'Espacement des mots',
+  'reader.appearance.textIndent': 'Retrait de paragraphe',
   'reader.appearance.em': '{value} em',
   'reader.appearance.alignment': 'Alignement',
   'reader.appearance.alignmentNatural': 'Naturel',

@@ -4748,7 +4748,7 @@ describe('ReaderSession', () => {
       'html { background: transparent !important; background-color: transparent !important; color-scheme: light; box-sizing: border-box; touch-action: pan-y; }',
     );
     expect(styleEl?.textContent).toContain(
-      'padding-top: 0.5rem !important; padding-bottom: 0px !important; box-sizing: border-box; touch-action: pan-y;',
+      'padding-block: 0.5rem 0px !important; padding-inline: 0; box-sizing: border-box; touch-action: pan-y;',
     );
     expect(styleEl?.textContent).toContain(
       'a[href] { color: #1943ba !important; text-decoration: underline !important; text-decoration-line: underline !important; text-underline-offset: 0.15em; }',

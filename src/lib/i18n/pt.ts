@@ -534,6 +534,7 @@ export const pt: PartialMessages = {
   'reader.appearance.paragraphSpacing': 'Espaçamento de parágrafos',
   'reader.appearance.letterSpacing': 'Espaçamento entre letras',
   'reader.appearance.wordSpacing': 'Espaçamento entre palavras',
+  'reader.appearance.textIndent': 'Recuo de parágrafo',
   'reader.appearance.em': '{value} em',
   'reader.appearance.alignment': 'Alinhamento',
   'reader.appearance.alignmentNatural': 'Natural',

@@ -502,6 +502,7 @@ export const hi: PartialMessages = {
   'reader.appearance.paragraphSpacing': 'अनुच्छेद अंतराल',
   'reader.appearance.letterSpacing': 'अक्षरों के बीच अंतर',
   'reader.appearance.wordSpacing': 'शब्दों के बीच अंतर',
+  'reader.appearance.textIndent': 'अनुच्छेद इंडेंट',
   'reader.appearance.em': '{value} em',
   'reader.appearance.alignment': 'संरेखण',
   'reader.appearance.alignmentNatural': 'स्वाभाविक',
