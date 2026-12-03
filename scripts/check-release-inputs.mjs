@@ -4,12 +4,15 @@ import { posix, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 export const EXACT_SHIPPING_PATHS = new Set([
+  '.nvmrc',
   'index.html',
   'vite.config.ts',
   'tsconfig.app.json',
   'capacitor.config.ts',
   'scripts/android-build.mjs',
+  'scripts/capacitor-plugins.mjs',
   'scripts/check-android-sdk.mjs',
+  'scripts/check-capacitor-manifests.mjs',
   'scripts/dev-proxy.ts',
   'scripts/epubjs-bundle-stubs.ts',
   'scripts/run-command.mjs',
@@ -142,17 +145,80 @@ function diffRecordKeys(left = {}, right = {}) {
     );
 }
 
-function collectOverridePackageNames(overrides, names = new Set()) {
-  if (!overrides || typeof overrides !== 'object') {
+function isIosOnlyPackageName(packageName) {
+  const normalized = String(packageName ?? '')
+    .trim()
+    .toLowerCase();
+  if (!normalized) {
+    return false;
+  }
+  return (
+    normalized === '@capacitor/ios' ||
+    normalized === 'cordova-ios' ||
+    normalized.startsWith('cordova-plugin-ios-')
+  );
+}
+
+function extractNodeModulesPackageChain(lockfileKey) {
+  const normalized = normalizeRepoPath(lockfileKey);
+  if (!normalized) {
+    return [];
+  }
+  const firstMarker = normalized.startsWith('node_modules/')
+    ? 0
+    : normalized.indexOf('/node_modules/');
+  if (firstMarker === -1) {
+    return [];
+  }
+  const tail =
+    firstMarker === 0
+      ? normalized.slice('node_modules/'.length)
+      : normalized.slice(firstMarker + '/node_modules/'.length);
+  return tail
+    .split('/node_modules/')
+    .map((segment) => segment.trim())
+    .filter(Boolean);
+}
+
+function extractNodeModulesPackageName(lockfileKey) {
+  const chain = extractNodeModulesPackageChain(lockfileKey);
+  if (chain.length > 0) {
+    return chain[chain.length - 1];
+  }
+  const normalized = normalizeRepoPath(lockfileKey);
+  if (!normalized) {
+    return '';
+  }
+  const marker = 'node_modules/';
+  const lastIndex = normalized.lastIndexOf(marker);
+  if (lastIndex === -1) {
+    return '';
+  }
+  return normalized.slice(lastIndex + marker.length);
+}
+
+function collectShippingOverridePackageNames(
+  overrides,
+  { names = new Set(), nonShippingDevRoots = new Set(), ancestorExcluded = false } = {},
+) {
+  if (!overrides || typeof overrides !== 'object' || Array.isArray(overrides)) {
     return names;
   }
   for (const [rawKey, value] of Object.entries(overrides)) {
     const packageName = extractOverridePackageName(rawKey);
-    if (packageName) {
+    const excluded =
+      ancestorExcluded ||
+      isIosOnlyPackageName(packageName) ||
+      (packageName ? nonShippingDevRoots.has(packageName) : false);
+    if (packageName && !excluded) {
       names.add(packageName);
     }
     if (value && typeof value === 'object' && !Array.isArray(value)) {
-      collectOverridePackageNames(value, names);
+      collectShippingOverridePackageNames(value, {
+        names,
+        nonShippingDevRoots,
+        ancestorExcluded: excluded,
+      });
     }
   }
   return names;
@@ -204,94 +270,123 @@ export function extractShippingLockSnapshot(lockJson, packageJson = null) {
     ...Object.keys(pickBuildDevDependencies(packageJson?.devDependencies)),
   ]);
 
-  const overrideNames = collectOverridePackageNames(packageJson?.overrides);
-  collectOverridePackageNames(rootEntry.overrides, overrideNames);
-  collectOverridePackageNames(lockJson.overrides, overrideNames);
+  const allDevRoots = new Set([
+    ...Object.keys(rootEntry.devDependencies ?? {}),
+    ...Object.keys(packageJson?.devDependencies ?? {}),
+  ]);
+  const nonShippingDevRoots = new Set(
+    [...allDevRoots].filter((name) => !runtimeRoots.has(name) && !buildRoots.has(name)),
+  );
+
+  const overrideNames = collectShippingOverridePackageNames(packageJson?.overrides, {
+    nonShippingDevRoots,
+  });
+  collectShippingOverridePackageNames(rootEntry.overrides, {
+    names: overrideNames,
+    nonShippingDevRoots,
+  });
+  collectShippingOverridePackageNames(lockJson.overrides, {
+    names: overrideNames,
+    nonShippingDevRoots,
+  });
 
   const trackedPaths = new Set();
+  const queue = [];
+
+  const enqueue = (lockKey) => {
+    if (!lockKey || trackedPaths.has(lockKey) || !Object.hasOwn(packages, lockKey)) {
+      return;
+    }
+    const chain = extractNodeModulesPackageChain(lockKey);
+    if (chain.some(isIosOnlyPackageName)) {
+      return;
+    }
+    const leafName = extractNodeModulesPackageName(lockKey);
+    if (isIosOnlyPackageName(leafName)) {
+      return;
+    }
+    trackedPaths.add(lockKey);
+    queue.push(lockKey);
+  };
 
   for (const name of [...runtimeRoots, ...buildRoots]) {
-    if (name === '@capacitor/ios') continue;
+    if (isIosOnlyPackageName(name)) continue;
     const directPath = resolveLockPackagePath(packages, '', name);
     if (directPath) {
-      trackedPaths.add(directPath);
+      enqueue(directPath);
     }
   }
 
-  // Track transitive build packages matching the shipping build scopes/names reachable from buildRoots.
-  const buildQueue = [...buildRoots]
-    .map((name) => resolveLockPackagePath(packages, '', name))
-    .filter(Boolean);
-  const visitedBuild = new Set(buildQueue);
-  while (buildQueue.length > 0) {
-    const currentPath = buildQueue.shift();
-    const entry = packages[currentPath];
-    if (!entry || typeof entry !== 'object') continue;
-    const combinedDeps = {
-      ...(entry.dependencies ?? {}),
-      ...(entry.optionalDependencies ?? {}),
-    };
-    for (const depName of Object.keys(combinedDeps)) {
-      if (!isBuildDevDependency(depName)) continue;
-      const topLevelPath = `node_modules/${depName}`;
-      if (Object.hasOwn(packages, topLevelPath) && !visitedBuild.has(topLevelPath)) {
-        visitedBuild.add(topLevelPath);
-        trackedPaths.add(topLevelPath);
-        buildQueue.push(topLevelPath);
-      }
-    }
-  }
-
-  // Track overridden packages wherever resolved in node_modules.
   if (overrideNames.size > 0) {
     for (const key of Object.keys(packages)) {
       if (!key) continue;
-      const resolvedName = key.replace(/^.*node_modules\//, '');
-      if (overrideNames.has(resolvedName)) {
-        trackedPaths.add(key);
+      const leafName = extractNodeModulesPackageName(key);
+      if (leafName && overrideNames.has(leafName)) {
+        enqueue(key);
       }
     }
   }
 
-  // Track transitive runtime dependencies (excluding compiler-only svelte and @capacitor/ios).
-  const runtimeQueue = [];
-  for (const runtimeName of runtimeRoots) {
-    if (runtimeName === 'svelte' || runtimeName === '@capacitor/ios') continue;
-    const resolved = resolveLockPackagePath(packages, '', runtimeName);
-    if (resolved) {
-      trackedPaths.add(resolved);
-      runtimeQueue.push(resolved);
-    }
-  }
-  const visitedRuntime = new Set(runtimeQueue);
-  while (runtimeQueue.length > 0) {
-    const currentPath = runtimeQueue.shift();
-    const entry = packages[currentPath];
-    if (!entry || typeof entry !== 'object') continue;
-    for (const depName of Object.keys(entry.dependencies ?? {})) {
-      if (depName === '@capacitor/ios' || depName === 'svelte') continue;
-      const resolved = resolveLockPackagePath(packages, currentPath, depName);
-      if (resolved && !visitedRuntime.has(resolved)) {
-        visitedRuntime.add(resolved);
-        trackedPaths.add(resolved);
-        runtimeQueue.push(resolved);
+  do {
+    while (queue.length > 0) {
+      const currentPath = queue.shift();
+      const entry = packages[currentPath];
+      if (!entry || typeof entry !== 'object' || Array.isArray(entry)) continue;
+
+      if (typeof entry.resolved === 'string' && entry.link === true) {
+        const linkedKey = normalizeRepoPath(entry.resolved);
+        if (linkedKey) {
+          enqueue(linkedKey);
+        }
+      }
+
+      const dependencyNames = new Set([
+        ...Object.keys(entry.dependencies ?? {}),
+        ...Object.keys(entry.optionalDependencies ?? {}),
+      ]);
+
+      if (entry.peerDependencies && typeof entry.peerDependencies === 'object') {
+        for (const peerName of Object.keys(entry.peerDependencies)) {
+          if (entry.peerDependenciesMeta?.[peerName]?.optional === true) {
+            continue;
+          }
+          dependencyNames.add(peerName);
+        }
+      }
+
+      for (const depName of dependencyNames) {
+        if (isIosOnlyPackageName(depName)) continue;
+        const resolved = resolveLockPackagePath(packages, currentPath, depName);
+        if (resolved) {
+          enqueue(resolved);
+        }
       }
     }
-  }
+
+    if (trackedPaths.size > 0) {
+      const seedPrefixes = [...trackedPaths].map((key) => `${key}/node_modules/`);
+      for (const key of Object.keys(packages)) {
+        if (!key || trackedPaths.has(key)) continue;
+        if (seedPrefixes.some((prefix) => key.startsWith(prefix))) {
+          enqueue(key);
+        }
+      }
+    }
+  } while (queue.length > 0);
 
   const resolvedPackages = {};
   for (const pkgPath of [...trackedPaths].sort()) {
     const entry = packages[pkgPath];
-    if (!entry || typeof entry !== 'object') continue;
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) continue;
     resolvedPackages[pkgPath] = {
       version: entry.version ?? null,
       resolved: entry.resolved ?? null,
       integrity: entry.integrity ?? null,
+      ...(entry.link === true ? { link: true } : {}),
     };
   }
 
   return canonicalizeValue({
-    version: packageJson ? null : (rootEntry.version ?? lockJson.version ?? null),
     dependencies: rootEntry.dependencies ?? {},
     overrides: rootEntry.overrides ?? lockJson.overrides ?? {},
     buildDevDependencies: pickBuildDevDependencies(rootEntry.devDependencies),
@@ -310,12 +405,6 @@ export function diffShippingPackages({
   if (Boolean(basePackageJson) !== Boolean(headPackageJson)) {
     reasons.push('package.json added or removed');
   } else if (basePackageJson && headPackageJson) {
-    if ((basePackageJson.version ?? null) !== (headPackageJson.version ?? null)) {
-      reasons.push(
-        `package.json version (${basePackageJson.version ?? 'none'} -> ${headPackageJson.version ?? 'none'})`,
-      );
-    }
-
     const changedRuntimeDeps = diffRecordKeys(
       basePackageJson.dependencies,
       headPackageJson.dependencies,
@@ -345,12 +434,6 @@ export function diffShippingPackages({
     } else if (basePackageLock && headPackageLock) {
       const baseSnapshot = extractShippingLockSnapshot(basePackageLock, basePackageJson);
       const headSnapshot = extractShippingLockSnapshot(headPackageLock, headPackageJson);
-
-      if (baseSnapshot.version !== headSnapshot.version) {
-        reasons.push(
-          `package-lock.json version (${baseSnapshot.version ?? 'none'} -> ${headSnapshot.version ?? 'none'})`,
-        );
-      }
 
       const lockRuntimeDiffs = diffRecordKeys(baseSnapshot.dependencies, headSnapshot.dependencies);
       if (lockRuntimeDiffs.length > 0 && reasons.length === 0) {

@@ -11,11 +11,13 @@ export const pt: PartialMessages = {
   'common.back': 'Voltar',
   'common.light': 'Claro',
   'common.dark': 'Escuro',
+  'common.eink': 'Tinta eletrônica',
   'common.opensInNewTab': '(abre em uma nova aba)',
   'confirm.errorFailed': 'Não foi possível concluir a ação. Tente novamente.',
 
   // App shell, startup & release banner
   'app.openingAriaLabel': 'Abrindo o Turnleaf',
+  'app.setupToolbarAriaLabel': 'Aparência e idioma de configuração',
   'app.openingLibrary': 'Abrindo sua biblioteca…',
   'app.startupErrorTitle': 'Não foi possível abrir o Turnleaf',
   'app.updateAvailable': 'Atualização disponível',
@@ -23,6 +25,8 @@ export const pt: PartialMessages = {
   'app.updateFoundManual': 'Uma versão mais recente do GitHub está disponível.',
   'app.downloadApk': 'Baixar APK',
   'app.releaseNotes': 'Notas da versão',
+  'app.releasePublishedOn': 'Publicado em {date}',
+  'app.releaseApkSize': 'APK de {size} MB',
   'app.enterAuthKey': 'Inserir chave de autenticação',
   'app.resetLocalData': 'Redefinir dados locais',
   'app.resetting': 'Redefinindo…',
@@ -392,8 +396,11 @@ export const pt: PartialMessages = {
   'conflict.descriptionSuffix': '.',
   'conflict.thisDevice': 'Este dispositivo',
   'conflict.kavita': 'Kavita',
-  'conflict.pageOf': 'Página {page} de {total}',
-  'conflict.page': 'Página {page}',
+  'conflict.percentWithChapter': '{percent}% ({chapter})',
+  'conflict.percentSectionOf': '{percent}% (Seção {section} de {total})',
+  'conflict.percentSection': '{percent}% (Seção {section})',
+  'conflict.percentOnly': '{percent}%',
+  'conflict.section': 'Seção {section}',
   'conflict.continueLocal': 'Continuar deste dispositivo',
   'conflict.continueKavita': 'Continuar do Kavita',
   'conflict.savingChoice': 'Salvando escolha…',
@@ -470,6 +477,17 @@ export const pt: PartialMessages = {
   'settings.noUpdatesFound':
     'Nenhuma versão mais recente foi encontrada para o Turnleaf {version}.',
   'settings.updatesOffline': 'Conecte-se à internet para verificar atualizações.',
+  'settings.openGithubReleases': 'Abrir o GitHub Releases',
+  'settings.updatesErrorRateLimited':
+    'Limite de solicitações do GitHub atingido. Tente novamente mais tarde ou abra o GitHub Releases.',
+  'settings.updatesErrorTimeout':
+    'A verificação do GitHub Releases expirou. Verifique sua conexão ou abra o GitHub Releases.',
+  'settings.updatesErrorHttpStatus':
+    'O GitHub Releases retornou HTTP {status}. Tente novamente mais tarde ou abra o GitHub Releases.',
+  'settings.updatesErrorHttp':
+    'O GitHub Releases retornou uma resposta inesperada. Tente novamente mais tarde ou abra o GitHub Releases.',
+  'settings.updatesErrorNetwork':
+    'Não foi possível acessar o GitHub Releases. Verifique sua conexão com a internet ou abra o GitHub Releases.',
   'settings.deleteServerConfirmTitle': 'Excluir este servidor?',
   'settings.deleteServerConfirmBody':
     'Isso remove a conexão do servidor, livros baixados, capas em cache e progresso local deste dispositivo.',

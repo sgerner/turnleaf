@@ -89,10 +89,18 @@ export function resolveSystemLocale(languages?: readonly string[] | null): Local
       tag === 'zh' ||
       tag === 'zh-hans' ||
       tag.startsWith('zh-hans-') ||
+      tag === 'zh-hant' ||
+      tag.startsWith('zh-hant-') ||
       tag === 'zh-cn' ||
       tag.startsWith('zh-cn-') ||
       tag === 'zh-sg' ||
-      tag.startsWith('zh-sg-')
+      tag.startsWith('zh-sg-') ||
+      tag === 'zh-tw' ||
+      tag.startsWith('zh-tw-') ||
+      tag === 'zh-hk' ||
+      tag.startsWith('zh-hk-') ||
+      tag === 'zh-mo' ||
+      tag.startsWith('zh-mo-')
     ) {
       return 'zh-Hans';
     }

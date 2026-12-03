@@ -114,10 +114,78 @@ describe('reader open progress selection', () => {
     expect(chooseOpenProgress(local, { ...remote, pageNum: 100 }, 100, true)).toBe('remote');
   });
 
-  it('does not silently discard pending local progress', () => {
+  it('does not silently discard pending local progress when baseline columns are null', () => {
     expect(chooseOpenProgress({ ...local, pendingSync: true }, remote, 100, false)).toBe(
       'conflict',
     );
+    expect(
+      chooseOpenProgress(
+        { ...local, pendingSync: true, serverPageNum: null, serverXpath: null },
+        { pageNum: 0, bookScrollId: '//body/DocFragment[1]/body/p[2]' },
+        20,
+        true,
+      ),
+    ).toBe('conflict');
+  });
+
+  it('returns local when pendingSync is true and Kavita still matches the saved server baseline', () => {
+    const localAdvancedFromBaseline = {
+      cfi: 'epubcfi(/6/8!/4/10)',
+      percentage: 0.45,
+      pendingSync: true,
+      xpath: '//body/DocFragment[4]/body/p[5]',
+      serverPageNum: 20,
+      serverXpath: '//body/DocFragment[2]/body/p[4]',
+    };
+    const unchangedRemote = {
+      pageNum: 20,
+      bookScrollId: '//body/DocFragment[2]/body/p[4]/',
+    };
+    expect(chooseOpenProgress(localAdvancedFromBaseline, unchangedRemote, 100, false)).toBe(
+      'local',
+    );
+    expect(chooseOpenProgress(localAdvancedFromBaseline, unchangedRemote, 100, true)).toBe('local');
+
+    // Also supports pageNum = 0 with a non-root bookScrollId baseline
+    expect(
+      chooseOpenProgress(
+        {
+          ...localAdvancedFromBaseline,
+          serverPageNum: 0,
+          serverXpath: '//body/DocFragment[1]/body/p[2]',
+        },
+        { pageNum: 0, bookScrollId: '//body/DocFragment[1]/body/p[2]' },
+        20,
+        true,
+      ),
+    ).toBe('local');
+  });
+
+  it('returns conflict when pendingSync is true and Kavita diverged from the saved baseline', () => {
+    const localAdvancedFromBaseline = {
+      cfi: 'epubcfi(/6/8!/4/10)',
+      percentage: 0.45,
+      pendingSync: true,
+      xpath: '//body/DocFragment[4]/body/p[5]',
+      serverPageNum: 20,
+      serverXpath: '//body/DocFragment[2]/body/p[4]',
+    };
+    expect(
+      chooseOpenProgress(
+        localAdvancedFromBaseline,
+        { pageNum: 20, bookScrollId: '//body/DocFragment[2]/body/p[9]' },
+        100,
+        false,
+      ),
+    ).toBe('conflict');
+    expect(
+      chooseOpenProgress(
+        localAdvancedFromBaseline,
+        { pageNum: 35, bookScrollId: '//body/DocFragment[2]/body/p[4]' },
+        100,
+        true,
+      ),
+    ).toBe('conflict');
   });
 });
 
