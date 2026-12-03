@@ -193,6 +193,97 @@ describe('Android Capacitor Gradle manifest validation', () => {
     );
   });
 
+  it('rejects missing, commented-out, overwritten, or disabled JavaCompile warning flags in android/app/build.gradle', () => {
+    const state = readAndroidManifestState(projectRoot);
+
+    const missingXlint = validateAndroidManifests({
+      ...state,
+      appBuildGradleContent: state.appBuildGradleContent.replace(
+        "['-Xlint:all', '-Werror']",
+        "['-Werror']",
+      ),
+    });
+    expect(missingXlint.ok).toBe(false);
+    expect(missingXlint.errors).toEqual([
+      'android/app/build.gradle must configure JavaCompile tasks with "-Xlint:all" in options.compilerArgs.',
+    ]);
+
+    const missingWerror = validateAndroidManifests({
+      ...state,
+      appBuildGradleContent: state.appBuildGradleContent.replace(
+        "['-Xlint:all', '-Werror']",
+        "['-Xlint:all']",
+      ),
+    });
+    expect(missingWerror.ok).toBe(false);
+    expect(missingWerror.errors).toEqual([
+      'android/app/build.gradle must configure JavaCompile tasks with "-Werror" in options.compilerArgs.',
+    ]);
+
+    const commentedJavaCompile = validateAndroidManifests({
+      ...state,
+      appBuildGradleContent: state.appBuildGradleContent.replace(
+        /tasks\.withType\(JavaCompile\)\.configureEach\s*\{[\s\S]*?\}/,
+        (block) => `/* ${block} */`,
+      ),
+    });
+    expect(commentedJavaCompile.ok).toBe(false);
+    expect(commentedJavaCompile.errors).toEqual([
+      'android/app/build.gradle must configure JavaCompile tasks with "-Xlint:all" in options.compilerArgs.',
+      'android/app/build.gradle must configure JavaCompile tasks with "-Werror" in options.compilerArgs.',
+    ]);
+
+    const overwrittenArgs = validateAndroidManifests({
+      ...state,
+      appBuildGradleContent: state.appBuildGradleContent.replace(
+        "options.compilerArgs.addAll(['-Xlint:all', '-Werror'])",
+        "options.compilerArgs.addAll(['-Xlint:all', '-Werror'])\n    options.compilerArgs = ['-Werror']",
+      ),
+    });
+    expect(overwrittenArgs.ok).toBe(false);
+    expect(overwrittenArgs.errors).toEqual([
+      'android/app/build.gradle must configure JavaCompile tasks with "-Xlint:all" in options.compilerArgs.',
+    ]);
+
+    for (const disabledFlag of ['-Xlint:none', '-Xlint:-deprecation', '-nowarn']) {
+      const weakenedFlags = validateAndroidManifests({
+        ...state,
+        appBuildGradleContent: state.appBuildGradleContent.replace(
+          "['-Xlint:all', '-Werror']",
+          `['-Xlint:all', '-Werror', '${disabledFlag}']`,
+        ),
+      });
+      expect(weakenedFlags.ok).toBe(false);
+      expect(weakenedFlags.errors).toEqual([
+        `android/app/build.gradle must not disable javac warnings in JavaCompile tasks (found ${disabledFlag}).`,
+      ]);
+    }
+
+    const disabledOptionsWarnings = validateAndroidManifests({
+      ...state,
+      appBuildGradleContent: state.appBuildGradleContent.replace(
+        "options.compilerArgs.addAll(['-Xlint:all', '-Werror'])",
+        "options.warnings = false\n    options.compilerArgs.addAll(['-Xlint:all', '-Werror'])",
+      ),
+    });
+    expect(disabledOptionsWarnings.ok).toBe(false);
+    expect(disabledOptionsWarnings.errors).toEqual([
+      'android/app/build.gradle must not set options.warnings = false in JavaCompile tasks.',
+    ]);
+
+    const disabledLintWarnings = validateAndroidManifests({
+      ...state,
+      appBuildGradleContent: state.appBuildGradleContent.replace(
+        'warningsAsErrors = true',
+        'warningsAsErrors = false',
+      ),
+    });
+    expect(disabledLintWarnings.ok).toBe(false);
+    expect(disabledLintWarnings.errors).toEqual([
+      'android/app/build.gradle must not set lint warningsAsErrors = false.',
+    ]);
+  });
+
   it('enforces clean git status --porcelain -- android and prints git diff -- android when dirty', () => {
     const cleanExec = vi.fn(() => '');
     expect(() =>
