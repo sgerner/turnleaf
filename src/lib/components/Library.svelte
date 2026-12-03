@@ -391,6 +391,8 @@
     expectedReaderGeneration: number;
   };
   const pendingRelocations: Record<string, QueuedRelocation> = {};
+  const failedRelocationErrors: Record<string, unknown> = {};
+  let localProgressWriteErrorMessage = $state('');
   let pendingServerIdentityVerification = $state(
     untrack(() => Boolean(initialVerifyServerIdentity)),
   );
@@ -2532,11 +2534,15 @@
       await registerListener(
         await App.addListener('appStateChange', ({ isActive }) => {
           if (!destroyed && !isActive) {
-            void waitForPendingLocalProgress().then(() => {
-              if (!destroyed && !isNativeTransportUnsettled()) {
-                void syncProgress(false);
-              }
-            });
+            void waitForPendingLocalProgress()
+              .then(() => {
+                if (!destroyed && !isNativeTransportUnsettled()) {
+                  void syncProgress(false);
+                }
+              })
+              .catch(() => {
+                if (!destroyed) message = t('library.msg.storageError');
+              });
           }
         }),
       ),
@@ -5683,29 +5689,35 @@
     if (!offline) {
       syncTimer = window.setTimeout(() => {
         syncTimer = null;
-        void waitForPendingLocalProgress().then(() => {
-          if (
-            destroyed ||
-            localAccessBlocked ||
-            offline ||
-            isNativeTransportUnsettled() ||
-            !isCurrentConnection(expectedGeneration, expectedServerId, expectedCredentialRef)
-          ) {
-            return;
-          }
-          void syncProgress(false);
-        });
+        void waitForPendingLocalProgress()
+          .then(() => {
+            if (
+              destroyed ||
+              localAccessBlocked ||
+              offline ||
+              isNativeTransportUnsettled() ||
+              !isCurrentConnection(expectedGeneration, expectedServerId, expectedCredentialRef)
+            ) {
+              return;
+            }
+            void syncProgress(false);
+          })
+          .catch(() => {
+            if (!destroyed) message = t('library.msg.storageError');
+          });
       }, 2_500);
     }
   }
 
   async function drainRelocated(): Promise<void> {
     try {
+      const failedThisDrain: Record<string, QueuedRelocation> = {};
       while (true) {
-        const next = Object.entries(pendingRelocations)[0];
+        const next = Object.entries(pendingRelocations).find(
+          ([bookId, queued]) => failedThisDrain[bookId] !== queued,
+        );
         if (!next) break;
         const [bookId, queued] = next;
-        delete pendingRelocations[bookId];
         try {
           await relocated(
             queued.book,
@@ -5715,8 +5727,30 @@
             queued.expectedCredentialRef,
             queued.expectedReaderGeneration,
           );
-        } catch {
-          // Keep draining newer queued progress updates.
+          if (pendingRelocations[bookId] === queued) {
+            delete pendingRelocations[bookId];
+          }
+          delete failedRelocationErrors[bookId];
+          if (Object.keys(failedRelocationErrors).length === 0) {
+            localProgressWriteErrorMessage = '';
+            if (message === t('library.msg.storageError')) message = '';
+          }
+        } catch (error) {
+          if (pendingRelocations[bookId] !== queued) continue;
+          if (
+            isCurrentConnection(
+              queued.expectedGeneration,
+              queued.expectedServerId,
+              queued.expectedCredentialRef,
+            )
+          ) {
+            failedRelocationErrors[bookId] = error;
+            localProgressWriteErrorMessage = t('library.msg.storageError');
+            failedThisDrain[bookId] = queued;
+          } else {
+            delete pendingRelocations[bookId];
+            delete failedRelocationErrors[bookId];
+          }
         }
       }
     } finally {
@@ -5751,6 +5785,7 @@
       expectedCredentialRef,
       expectedReaderGeneration,
     };
+    delete failedRelocationErrors[book.id];
     if (relocatedWork || drainingRelocated) return;
     drainingRelocated = true;
     relocatedWork = drainRelocated();
@@ -5766,13 +5801,38 @@
   }
 
   async function flushLocalProgressWrites(): Promise<void> {
-    while (relocatedWork !== null || activeLocalProgressWrites > 0) {
-      const pendingRelocated = relocatedWork;
-      const pendingWrite = localProgressWriteWork;
-      await Promise.all([pendingRelocated, pendingWrite]);
-      if (relocatedWork === pendingRelocated && localProgressWriteWork === pendingWrite) {
-        break;
+    const startDrain = (): void => {
+      if (relocatedWork !== null || Object.keys(pendingRelocations).length === 0) return;
+      for (const bookId of Object.keys(pendingRelocations)) {
+        delete failedRelocationErrors[bookId];
       }
+      drainingRelocated = true;
+      relocatedWork = drainRelocated();
+    };
+    const waitForDrain = async (): Promise<void> => {
+      while (relocatedWork !== null || activeLocalProgressWrites > 0) {
+        const pendingRelocated = relocatedWork;
+        const pendingWrite = localProgressWriteWork;
+        await Promise.all([pendingRelocated, pendingWrite]);
+        if (relocatedWork === pendingRelocated && localProgressWriteWork === pendingWrite) {
+          break;
+        }
+      }
+    };
+
+    startDrain();
+    await waitForDrain();
+    if (Object.keys(pendingRelocations).length > 0) {
+      startDrain();
+      await waitForDrain();
+    }
+    const failedBook = Object.keys(pendingRelocations).find((bookId) =>
+      Object.prototype.hasOwnProperty.call(failedRelocationErrors, bookId),
+    );
+    if (failedBook !== undefined) {
+      throw new Error(t('library.msg.storageError'), {
+        cause: failedRelocationErrors[failedBook],
+      });
     }
   }
 
@@ -5924,6 +5984,7 @@
       accept: async (resolvedCfi) => {
         acceptingRemoteProgress = true;
         try {
+          await waitForPendingLocalProgress();
           // An upload cannot race with deletion of the exact revision it is sending.
           await syncWork;
           const accepted = await trackLocalProgressWrite(async () => {
@@ -6092,7 +6153,12 @@
         Object.keys(pendingRelocations).length > 0 ||
         activeLocalProgressWrites > 0
       ) {
-        await flushLocalProgressWrites();
+        try {
+          await flushLocalProgressWrites();
+        } catch {
+          message = t('library.msg.storageError');
+          return null;
+        }
         if (!reading || readingSessionSeq !== closingSession) return null;
       }
       const currentBookId = reading.book.id;
@@ -6106,7 +6172,11 @@
           closingReaderGeneration = null;
         }
       }
-      await flushLocalProgressWrites();
+      try {
+        await flushLocalProgressWrites();
+      } catch {
+        message = t('library.msg.storageError');
+      }
       return currentBookId;
     })();
     const trackedClose = closeWork
@@ -6205,6 +6275,7 @@
 
     acceptingRemoteProgress = true;
     try {
+      await waitForPendingLocalProgress();
       const accepted = await trackLocalProgressWrite(async () => {
         if (
           localAccessBlocked ||
@@ -7413,6 +7484,7 @@
         initialXPath={reading.xpath}
         initialPercentage={reading.percentage}
         onBack={() => void closeReader()}
+        localProgressErrorMessage={localProgressWriteErrorMessage}
         onRelocated={(location) =>
           enqueueRelocated(
             readerBook,

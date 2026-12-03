@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- fix: retry failed local reading progress writes and show persistent save failures
+
 - fix: report Android update check errors and release details
 
 - fix: preserve progress checks while recovering missing EPUB downloads
