@@ -1,7 +1,7 @@
 import type { BookRecord } from '../database/database';
 import { usableSequenceNumber } from '../kavita/normalization';
 
-export type LibrarySortOrder = 'title' | 'author' | 'recent';
+export type LibrarySortOrder = 'title' | 'author' | 'recent' | 'added' | 'sequence';
 
 const collatorsByLocale = new Map<string, Intl.Collator>();
 
@@ -83,8 +83,30 @@ export function sortLibraryBooks(
   books: readonly BookRecord[],
   sortOrder: LibrarySortOrder,
   locale?: string,
+  readingListMembership?: ReadonlyMap<string, number> | null,
 ): BookRecord[] {
   return [...books].sort((a, b) => {
+    if (sortOrder === 'sequence' && readingListMembership) {
+      const orderA = readingListMembership.get(a.id) ?? Number.MAX_SAFE_INTEGER;
+      const orderB = readingListMembership.get(b.id) ?? Number.MAX_SAFE_INTEGER;
+      if (orderA !== orderB) return orderA - orderB;
+      if (sameBookSeries(a, b)) return compareBooksInSeries(a, b, locale);
+      return (
+        compareNaturalText(seriesGroupLabel(a), seriesGroupLabel(b), locale) ||
+        compareBooksInSeries(a, b, locale)
+      );
+    }
+
+    if (sortOrder === 'added') {
+      const addedDiff = (b.createdAt ?? '').localeCompare(a.createdAt ?? '', locale);
+      if (addedDiff !== 0) return addedDiff;
+      if (sameBookSeries(a, b)) return compareBooksInSeries(a, b, locale);
+      return (
+        compareNaturalText(seriesGroupLabel(a), seriesGroupLabel(b), locale) ||
+        compareBooksInSeries(a, b, locale)
+      );
+    }
+
     if (sortOrder === 'recent') {
       const readDiff = (b.lastReadAt ?? '').localeCompare(a.lastReadAt ?? '', locale);
       if (readDiff !== 0) return readDiff;

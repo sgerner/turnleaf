@@ -15,6 +15,10 @@
     description,
     confirmLabel,
     cancelLabel,
+    secondaryLabel = undefined,
+    secondaryBusyLabel = undefined,
+    secondaryTone = 'danger',
+    secondaryDisabled = false,
     tone = 'danger',
     busy = false,
     submitting = $bindable(false),
@@ -27,6 +31,7 @@
     dialogElement = $bindable<HTMLElement | null>(null),
     zIndexClass = 'z-60',
     onConfirm,
+    onSecondary = undefined,
     onCancel,
     children,
   }: {
@@ -34,6 +39,10 @@
     description: string;
     confirmLabel: string;
     cancelLabel?: string | undefined;
+    secondaryLabel?: string | undefined;
+    secondaryBusyLabel?: string | undefined;
+    secondaryTone?: 'danger' | 'primary' | 'surface' | undefined;
+    secondaryDisabled?: boolean | undefined;
     tone?: 'danger' | 'primary';
     busy?: boolean;
     submitting?: boolean | undefined;
@@ -46,6 +55,7 @@
     dialogElement?: HTMLElement | null | undefined;
     zIndexClass?: 'z-40' | 'z-60' | undefined;
     onConfirm: () => boolean | void | Promise<boolean | void>;
+    onSecondary?: (() => boolean | void | Promise<boolean | void>) | undefined;
     onCancel: () => void;
     children?: Snippet | undefined;
   } = $props();
@@ -55,6 +65,7 @@
   const descriptionId = `${dialogId}-description`;
 
   let confirmationFailed = $state(false);
+  let activeAction = $state<'confirm' | 'secondary' | null>(null);
   let confirmed = false;
   let activeSubmission = 0;
   const capturedOpener = untrack(() => (opener !== undefined ? opener : activeElement()));
@@ -73,6 +84,7 @@
   onDestroy(() => {
     activeSubmission += 1;
     if (submitting) submitting = false;
+    activeAction = null;
     if (!confirmed) {
       restoreModalFocus(capturedOpener, fallbackFocus);
     }
@@ -88,14 +100,17 @@
     handleCancel();
   }
 
-  async function handleConfirm(): Promise<void> {
-    if (isBusy || confirmDisabled) return;
+  async function runAction(
+    kind: 'confirm' | 'secondary',
+    handler: () => boolean | void | Promise<boolean | void>,
+  ): Promise<void> {
     const submissionId = ++activeSubmission;
     confirmed = true;
+    activeAction = kind;
     submitting = true;
     confirmationFailed = false;
     try {
-      const result = await onConfirm();
+      const result = await handler();
       if (result === false && submissionId === activeSubmission) {
         confirmed = false;
       }
@@ -107,6 +122,7 @@
     } finally {
       if (submissionId === activeSubmission) {
         submitting = false;
+        activeAction = null;
         if (!confirmed) {
           await tick();
           if (
@@ -120,6 +136,16 @@
         }
       }
     }
+  }
+
+  async function handleConfirm(): Promise<void> {
+    if (isBusy || confirmDisabled) return;
+    await runAction('confirm', onConfirm);
+  }
+
+  async function handleSecondary(): Promise<void> {
+    if (isBusy || secondaryDisabled || !onSecondary) return;
+    await runAction('secondary', onSecondary);
   }
 </script>
 
@@ -166,6 +192,23 @@
       >
         {resolvedCancelLabel}
       </button>
+      {#if secondaryLabel && onSecondary}
+        <button
+          class="btn min-h-11 min-w-11 max-w-full text-center whitespace-normal {secondaryTone ===
+          'primary'
+            ? 'preset-filled-primary-700-300'
+            : secondaryTone === 'surface'
+              ? 'preset-tonal-surface'
+              : 'preset-tonal-error'}"
+          type="button"
+          disabled={isBusy || secondaryDisabled}
+          onclick={() => void handleSecondary()}
+        >
+          {isBusy && activeAction === 'secondary' && secondaryBusyLabel
+            ? secondaryBusyLabel
+            : secondaryLabel}
+        </button>
+      {/if}
       <button
         class="btn min-h-11 min-w-11 max-w-full text-center whitespace-normal {tone === 'primary'
           ? 'preset-filled-primary-700-300'
@@ -174,7 +217,9 @@
         disabled={isBusy || confirmDisabled}
         onclick={() => void handleConfirm()}
       >
-        {isBusy && busyLabel ? busyLabel : confirmLabel}
+        {isBusy && (activeAction === 'confirm' || !activeAction) && busyLabel
+          ? busyLabel
+          : confirmLabel}
       </button>
     </div>
   </div>

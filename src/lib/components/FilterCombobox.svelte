@@ -15,6 +15,8 @@
     options,
     value,
     maxOptions = MAX_FILTER_OPTIONS,
+    open,
+    onOpenChange,
     onChange,
   }: {
     id: string;
@@ -23,19 +25,22 @@
     options: readonly string[];
     value: string;
     maxOptions?: number;
+    open?: boolean;
+    onOpenChange?: (open: boolean) => void;
     onChange: (next: string) => void;
   } = $props();
 
   let wrapperElement = $state<HTMLDivElement | null>(null);
   let inputElement = $state<HTMLInputElement | null>(null);
   let listboxElement = $state<HTMLDivElement | null>(null);
-  let isOpen = $state(false);
+  let uncontrolledOpen = $state(false);
   let hasTyped = $state(false);
   let draftQuery = $state('');
   let activeIndex = $state(-1);
   let announcement = $state('');
   let suppressNextFocusOpen = false;
 
+  const isOpen = $derived(open ?? uncontrolledOpen);
   const listboxId = $derived(`${id}-listbox`);
   const optionCap = $derived(Math.max(1, Math.floor(maxOptions)));
   const queryTerms = $derived(
@@ -97,6 +102,28 @@
     draftQuery = '';
   });
 
+  $effect(() => {
+    if (!isOpen || typeof document === 'undefined') return;
+    const handlePointerDown = (event: Event): void => {
+      if (
+        wrapperElement &&
+        event.target instanceof Node &&
+        !wrapperElement.contains(event.target)
+      ) {
+        closeListbox();
+      }
+    };
+    document.addEventListener('pointerdown', handlePointerDown, true);
+    return () => {
+      document.removeEventListener('pointerdown', handlePointerDown, true);
+    };
+  });
+
+  function setOpenState(nextOpen: boolean): void {
+    uncontrolledOpen = nextOpen;
+    onOpenChange?.(nextOpen);
+  }
+
   function selectedOptionIndex(items: readonly ComboboxOption[]): number {
     const idx = items.findIndex((item) => item.value === value);
     return idx >= 0 ? idx : items.length > 0 ? 0 : -1;
@@ -111,9 +138,9 @@
 
   function openListbox(preferredIndex?: number): void {
     if (!isOpen) {
-      isOpen = true;
       hasTyped = false;
       draftQuery = '';
+      setOpenState(true);
     }
     const items = visibleOptions;
     const nextIndex =
@@ -125,10 +152,14 @@
   }
 
   function closeListbox(): void {
-    isOpen = false;
+    const wasOpen = isOpen;
     hasTyped = false;
     draftQuery = '';
     activeIndex = -1;
+    uncontrolledOpen = false;
+    if (wasOpen) {
+      onOpenChange?.(false);
+    }
   }
 
   function selectOption(option: ComboboxOption): void {
@@ -174,7 +205,7 @@
     const nextText = (event.currentTarget as HTMLInputElement).value;
     draftQuery = nextText;
     hasTyped = true;
-    if (!isOpen) isOpen = true;
+    if (!isOpen) setOpenState(true);
     activeIndex = visibleOptions.length > 0 ? 0 : -1;
   }
 
@@ -202,6 +233,21 @@
       const next = activeIndex > 0 ? activeIndex - 1 : visibleOptions.length - 1;
       activeIndex = next;
       scrollActiveOptionIntoView(next);
+      return;
+    }
+
+    if (event.key === 'Home' && isOpen && visibleOptions.length > 0) {
+      event.preventDefault();
+      activeIndex = 0;
+      scrollActiveOptionIntoView(0);
+      return;
+    }
+
+    if (event.key === 'End' && isOpen && visibleOptions.length > 0) {
+      event.preventDefault();
+      const last = visibleOptions.length - 1;
+      activeIndex = last;
+      scrollActiveOptionIntoView(last);
       return;
     }
 
