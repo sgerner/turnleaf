@@ -3437,6 +3437,14 @@ describe('ReaderSession styled iframe expansion before CFI positioning', () => {
         });
       });
 
+    const expandable = harness.rendition as typeof harness.rendition & {
+      q: { enqueue: typeof enqueue };
+      next: () => Promise<void>;
+      reportLocation: () => Promise<void>;
+    };
+    expandable.q = { enqueue };
+    expandable.reportLocation = vi.fn(() => scheduleReportLocation());
+
     harness.rendition.display = vi.fn((target?: string) =>
       enqueue(async () => {
         const isCh2 = target === 'chapter-2.xhtml' || target === 'epubcfi(/6/4!/4/2/2:0)';
@@ -3446,15 +3454,10 @@ describe('ReaderSession styled iframe expansion before CFI positioning', () => {
         const view = harness.manager.createView(nextSection);
         harness.activeViews.push(view);
         await view.display();
-        void scheduleReportLocation();
+        void expandable.reportLocation();
       }),
     );
 
-    const expandable = harness.rendition as typeof harness.rendition & {
-      q: { enqueue: typeof enqueue };
-      next: () => Promise<unknown>;
-    };
-    expandable.q = { enqueue };
     expandable.next = vi.fn(() =>
       enqueue(async () => {
         if (!activeSection) return;
@@ -3463,23 +3466,37 @@ describe('ReaderSession styled iframe expansion before CFI positioning', () => {
         const view = harness.manager.createView(sections[1]!);
         harness.activeViews.push(view);
         await view.display();
-      }).then(() => scheduleReportLocation()),
+      }).then(() => expandable.reportLocation()),
     );
 
-    const simulateWindowResize = () => {
+    const managerWithResize = harness.manager as typeof harness.manager & {
+      resize: (width?: number, height?: number, epubcfi?: string) => void;
+    };
+    managerWithResize.resize = vi.fn((width?: number, height?: number, epubcfi?: string) => {
       activeSection = null;
       harness.manager.clear();
       for (const [event, handler] of listeners) {
         if (event === 'resized') {
-          (handler as (size: { width: number; height: number }) => void)({
-            width: 412,
-            height: 915,
-          });
+          (handler as (size: { width: number; height: number }, cfi?: string) => void)(
+            {
+              width: width ?? 412,
+              height: height ?? 915,
+            },
+            epubcfi,
+          );
         }
       }
-      if (harness.rendition.location?.start?.cfi) {
-        void harness.rendition.display(harness.rendition.location.start.cfi);
+      const restoreCfi = epubcfi ?? harness.rendition.location?.start?.cfi;
+      if (restoreCfi) {
+        void harness.rendition.display(restoreCfi);
       }
+    });
+    harness.rendition.resize = vi.fn((width?: number, height?: number, epubcfi?: string) => {
+      managerWithResize.resize(width, height, epubcfi);
+    });
+
+    const simulateWindowResize = () => {
+      managerWithResize.resize(412, 915);
     };
 
     const onLocation = vi.fn();
