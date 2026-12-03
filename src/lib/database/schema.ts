@@ -17,10 +17,6 @@ export const V9_BOOK_COLUMNS = [
   { name: 'sync_progress', definition: 'INTEGER NOT NULL DEFAULT 1' },
 ] as const;
 
-export const BOOKS_SERVER_FILE_INDEX_NAME = 'books_server_file_idx';
-
-export const BOOKS_SERVER_FILE_INDEX_SQL = `CREATE INDEX IF NOT EXISTS ${BOOKS_SERVER_FILE_INDEX_NAME} ON books(server_id, file_id);`;
-
 export const V10_MIGRATION_VERSION = 10;
 
 export const V10_BOOK_COLUMNS = [
@@ -28,6 +24,10 @@ export const V10_BOOK_COLUMNS = [
   { name: 'min_number', definition: 'REAL' },
   { name: 'volume_number', definition: 'REAL' },
 ] as const;
+
+export const BOOKS_SERVER_FILE_INDEX_NAME = 'books_server_file_idx';
+
+export const BOOKS_SERVER_FILE_INDEX_SQL = `CREATE INDEX IF NOT EXISTS ${BOOKS_SERVER_FILE_INDEX_NAME} ON books(server_id, file_id);`;
 
 export const STUDY_STORAGE_MIGRATION_VERSION = 11;
 export const V11_MIGRATION_VERSION = STUDY_STORAGE_MIGRATION_VERSION;
@@ -190,6 +190,8 @@ export const migrations = [
         contains_spoiler INTEGER NOT NULL DEFAULT 0,
         context TEXT,
         chapter_title TEXT,
+        href TEXT,
+        percentage REAL,
         excerpt TEXT NOT NULL,
         note TEXT NOT NULL DEFAULT '',
         created_at TEXT NOT NULL,

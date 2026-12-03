@@ -396,6 +396,12 @@ describe('Library offline shelves, filter chips, comboboxes, co-authors, and scr
       'fetch',
       vi.fn(async (input: RequestInfo | URL) => {
         const url = String(input);
+        if (url.includes('/api/Library/libraries')) {
+          return jsonResponse([
+            { id: 1, name: 'Space Opera', type: 2 },
+            { id: 2, name: 'Cyberpunk', type: 2 },
+          ]);
+        }
         if (url.includes('/api/Series/v2')) {
           return jsonResponse([
             { id: 10, libraryId: 1, name: 'Dune', format: 3, pages: 400, pagesRead: 0 },
@@ -686,8 +692,8 @@ describe('Library offline shelves, filter chips, comboboxes, co-authors, and scr
       .click();
     flushSync();
 
-    // Clear Ty Franck replacement -> Daniel Abraham matches both Leviathan Wakes and The Long Price
-    expect(renderedTitles()).toEqual(['Leviathan Wakes', 'The Long Price']);
+    // Clear Ty Franck replacement -> Daniel Abraham matches both The Long Price (Long Price Quartet) and Leviathan Wakes (The Expanse)
+    expect(renderedTitles()).toEqual(['The Long Price', 'Leviathan Wakes']);
 
     // Filter by series from Book actions
     target
@@ -844,7 +850,7 @@ describe('Library offline shelves, filter chips, comboboxes, co-authors, and scr
       .find((b) => b.textContent?.includes('Show all books'))!
       .click();
     flushSync();
-    expect(renderedTitles()).toEqual(['Foundation', 'Parable of the Sower']);
+    expect(renderedTitles()).toEqual(['Parable of the Sower', 'Foundation']);
 
     // Non-empty search miss still shows "No books match your search."
     const searchInput = target.querySelector<HTMLInputElement>('#library-search')!;

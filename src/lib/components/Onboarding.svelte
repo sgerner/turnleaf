@@ -4,7 +4,7 @@
   import { Network } from '@capacitor/network';
   import { onMount, tick } from 'svelte';
   import { fade, fly } from 'svelte/transition';
-  import { focusFirstElement, restoreFocus } from '../a11y/modal-focus';
+  import { focusFirstElement, focusViewEntry, restoreFocus } from '../a11y/modal-focus';
   import * as database from '../database/database';
   import {
     getBooks,
@@ -639,6 +639,9 @@
       </div>
     </div>
     <h1
+      tabindex="-1"
+      data-view-focus
+      use:focusViewEntry
       class="mt-6 break-words font-serif text-[clamp(1.75rem,8vw,2.25rem)] leading-[1.08] tracking-tight text-surface-950-50 sm:text-5xl lg:mt-10 lg:text-6xl"
     >
       {#if savedServer}

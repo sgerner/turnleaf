@@ -2,6 +2,26 @@
 
 ## Unreleased
 
+- feat: turn EPUB pages with swipes and jump within chapters
+
+- feat: bundle reading and accessible font presets with a publisher font option
+
+- fix: preserve keyboard focus when switching views or clearing library filters
+
+- fix: keep Kavita EPUB catalogs scoped to book and light novel libraries
+
+- feat: retain Kavita volume order and show book synopses and continuation
+
+- feat: adjust EPUB letter spacing and word spacing
+
+- perf: preload the Reader while preparing a book to open
+
+- perf: cache EPUB pagination geometry and preserve rapid page turns
+
+- fix: retain durable queued progress receipts and retry stalled syncs
+
+- fix: bound EPUB transfer attempts and keep offline download retries visible
+
 - feat: map and download EPUB files individually in multi-file Kavita chapters
 
 - feat: show a bookmark toggle for the visible EPUB page

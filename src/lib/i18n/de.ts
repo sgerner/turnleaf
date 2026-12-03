@@ -156,6 +156,8 @@ export const de: PartialMessages = {
   'library.settingsTitle': 'Einstellungen',
   'library.refreshLibraryAriaLabel': 'Bibliothek aktualisieren',
   'library.refreshTitle': 'Aktualisieren',
+  'library.continueReadingNextVolume': 'Weiterlesen · Nächster Band',
+  'library.downloadToResumeSuffix': '· Zum Weiterlesen herunterladen',
   'library.continueReading': 'Weiterlesen',
   'library.unknownAuthor': 'Unbekannter Autor',
   'library.complete': 'abgeschlossen',
@@ -319,6 +321,8 @@ export const de: PartialMessages = {
     'Turnleaf konnte das heruntergeladene Buch nicht lesen. Die Datei wurde behalten. Versuche es erneut zu öffnen.',
   'library.msg.openProgressFailed':
     'Turnleaf konnte die gespeicherte Leseposition nicht laden. Versuche das Buch erneut zu öffnen.',
+  'library.msg.downloadedFileMissingOffline':
+    'Die heruntergeladene Datei fehlt. Verbinde dich mit Kavita, um sie erneut herunterzuladen.',
   'library.msg.downloadedFileMissing':
     'Die heruntergeladene Datei fehlt. Lade sie erneut herunter.',
   'library.msg.savedPositionChangedReopen':
@@ -528,6 +532,10 @@ export const de: PartialMessages = {
   'reader.hideControls': 'Lesesteuerung ausblenden',
   'reader.returnToLinkAriaLabel': 'Zurück zum Link, Ursprungsposition',
   'reader.returnToLink': 'Zurück zum Link',
+  'reader.returnToPreviousAriaLabel': 'Zur vorherigen Leseposition zurückkehren',
+  'reader.returnToPreviousPage': 'Zur vorherigen Seite',
+  'reader.pageOfProgress': 'Seite {page} von {total} · {progress}',
+  'reader.scrubBookProgressAriaLabel': 'Buch-Lesefortschritt verschieben',
   'reader.bookProgressAriaLabel': 'Buch-Lesefortschritt',
   'reader.toolbar.backAriaLabel': 'Zurück zur Bibliothek',
   'reader.toolbar.contents': 'Inhalt',
@@ -558,12 +566,16 @@ export const de: PartialMessages = {
   'reader.appearance.fontBook': 'Buch-Serifen',
   'reader.appearance.fontSans': 'Moderne Sans',
   'reader.appearance.fontAccessible': 'Barrierefrei',
+  'reader.appearance.fontDyslexic': 'OpenDyslexic',
+  'reader.appearance.fontPublisher': 'Verlagsstandard',
   'reader.appearance.textSize': 'Textgröße',
   'reader.appearance.pixels': '{value} Pixel',
   'reader.appearance.lineHeight': 'Zeilenhöhe',
   'reader.appearance.pageMargins': 'Seitenränder',
   'reader.appearance.bottomMargin': 'Unterer Rand',
   'reader.appearance.paragraphSpacing': 'Absatzabstand',
+  'reader.appearance.letterSpacing': 'Zeichenabstand',
+  'reader.appearance.wordSpacing': 'Wortabstand',
   'reader.appearance.em': '{value} em',
   'reader.appearance.alignment': 'Ausrichtung',
   'reader.appearance.alignmentNatural': 'Natürlich',
@@ -578,6 +590,23 @@ export const de: PartialMessages = {
   'reader.toc.title': 'Inhalt',
   'reader.toc.closeAriaLabel': 'Inhaltsverzeichnis schließen',
   'reader.toc.empty': 'Dieses EPUB enthält kein Inhaltsverzeichnis.',
+
+  // Reader jump panel
+  'reader.jump.title': 'Zu Seite oder Prozent springen',
+  'reader.jump.closeAriaLabel': 'Zu Seite oder Prozent springen schließen',
+  'reader.jump.openWithLocationAriaLabel':
+    'Zu Seite oder Prozent springen, Seite {page} von {total}, {percent}% abgeschlossen',
+  'reader.jump.locationSummary': '{section} · Seite {page} von {total} · {percent}%',
+  'reader.jump.bookProgressLabel': 'Buchfortschritt:',
+  'reader.jump.bookProgressAriaLabel': 'Buchfortschritt in Prozent',
+  'reader.jump.chapterPageLabel': 'Kapitelseite (1–{max})',
+  'reader.jump.goToPage': 'Zu Seite',
+  'reader.jump.bookPercentLabel': 'Buchprozent (0–100%)',
+  'reader.jump.goToPercent': 'Zu %',
+  'reader.jump.error.positionUnavailable': 'Diese Buchposition konnte nicht geöffnet werden.',
+  'reader.jump.error.pageRange': 'Gib eine Seite zwischen 1 und {max} ein.',
+  'reader.jump.error.pageUnavailable': 'Diese Seite konnte nicht geöffnet werden.',
+  'reader.jump.error.percentRange': 'Gib einen Prozentwert zwischen 0 und 100 ein.',
 
   // Reader search panel
   'reader.search.title': 'In diesem Buch suchen',
@@ -715,6 +744,8 @@ export const de: PartialMessages = {
     'Diese gespeicherte Position ist im aktuellen EPUB nicht mehr verfügbar.',
   'reader.error.linkLocationUnavailable':
     'Die Position vor diesem Link ist im aktuellen EPUB nicht mehr verfügbar.',
+  'reader.error.previousLocationUnavailable':
+    'Die vorherige Leseposition ist im aktuellen EPUB nicht mehr verfügbar.',
   'reader.error.pageDisplayFailed':
     'Diese Seite konnte nicht angezeigt werden. Versuche das Buch erneut zu öffnen.',
 

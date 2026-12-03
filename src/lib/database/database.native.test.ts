@@ -674,6 +674,7 @@ it('records each migration and its user version in one transactional execute cal
     "PRAGMA table_info('books');",
     "PRAGMA table_info('sync_queue');",
     "PRAGMA table_info('reading_state');",
+    "PRAGMA index_list('books');",
   ]);
   expect(mocks.db.execute).toHaveBeenCalledTimes(13);
   expect(mocks.db.execute).toHaveBeenNthCalledWith(1, 'PRAGMA synchronous = NORMAL;', false);
@@ -795,6 +796,7 @@ it('configures WAL, synchronous mode, and busy timeout outside transactions befo
     ["PRAGMA table_info('books');"],
     ["PRAGMA table_info('sync_queue');"],
     ["PRAGMA table_info('reading_state');"],
+    ["PRAGMA index_list('books');"],
   ]);
   expect(mocks.db.execute).toHaveBeenNthCalledWith(1, 'PRAGMA synchronous = NORMAL;', false);
   expect(events.slice(0, 6)).toEqual([
@@ -1117,6 +1119,8 @@ it('checks PRAGMA table_info before ALTER TABLE ADD COLUMN and skips already-exi
 
   expect(v10Tx).toBe(true);
   expect(v10Statement).toContain('ALTER TABLE books ADD COLUMN sort_order REAL;');
+  expect(v10Statement).toContain('ALTER TABLE books ADD COLUMN min_number REAL;');
+  expect(v10Statement).toContain('ALTER TABLE books ADD COLUMN volume_number REAL;');
   expect(v10Statement.trim().split('\n').at(-1)).toBe('PRAGMA user_version = 10;');
 
   expect(v11Tx).toBe(true);
@@ -1221,7 +1225,11 @@ it('gates concurrent openDatabase, reads, and writes until resetLocalDatabase fi
     'query:PRAGMA busy_timeout = 5000;',
     'getVersion',
     "query:PRAGMA table_info('books');",
-    ...Array.from({ length: 4 }, () => 'migrate'),
+    'migrate',
+    "query:PRAGMA index_list('books');",
+    'migrate',
+    'migrate',
+    'migrate',
     'write',
     'query:SELECT key, value FROM preferences WHERE key IN (?)',
   ]);
@@ -1329,10 +1337,14 @@ it('cleans up partially opened connections and avoids returning deleted handles 
   expect(setupEvents.slice(-3)).toEqual(['close', 'closeConnection', 'deleteDatabase:start']);
   setupDelete.release();
   await Promise.all([setupReset, gatedAfterSetupOpen]);
-  expect(setupEvents.slice(-6)).toEqual([
+  expect(setupEvents.slice(-7)).toEqual([
     'query:PRAGMA busy_timeout = 5000;',
     "query:PRAGMA table_info('books');",
-    ...Array.from({ length: 4 }, () => 'migrate:ok'),
+    'migrate:ok',
+    "query:PRAGMA index_list('books');",
+    'migrate:ok',
+    'migrate:ok',
+    'migrate:ok',
   ]);
 
   await resetLocalDatabase();
@@ -1384,10 +1396,14 @@ it('cleans up partially opened connections and avoids returning deleted handles 
   expect(migrateEvents.slice(-3)).toEqual(['close', 'closeConnection', 'deleteDatabase:start']);
   migrateDelete.release();
   await Promise.all([concurrentReset, gatedOpen]);
-  expect(migrateEvents.slice(-6)).toEqual([
+  expect(migrateEvents.slice(-7)).toEqual([
     'query:PRAGMA busy_timeout = 5000;',
     "query:PRAGMA table_info('books');",
-    ...Array.from({ length: 4 }, () => 'migrate:ok'),
+    'migrate:ok',
+    "query:PRAGMA index_list('books');",
+    'migrate:ok',
+    'migrate:ok',
+    'migrate:ok',
   ]);
 
   // Case 3: In-flight openDatabase() that resolves as reset begins reopens instead of returning deleted handle.
@@ -2408,6 +2424,7 @@ it('checks PRAGMA table_info before ALTER TABLE ADD COLUMN and skips pre-existin
     'PRAGMA journal_mode = WAL;',
     'PRAGMA busy_timeout = 5000;',
     "PRAGMA table_info('books');",
+    "PRAGMA index_list('books');",
   ]);
   expect(mocks.db.execute).toHaveBeenCalledTimes(6);
   expect(mocks.db.execute).toHaveBeenNthCalledWith(1, 'PRAGMA synchronous = NORMAL;', false);
@@ -2472,6 +2489,7 @@ it('skips all ALTER TABLE ADD COLUMN statements for v8 and advances sequentially
     'PRAGMA journal_mode = WAL;',
     'PRAGMA busy_timeout = 5000;',
     "PRAGMA table_info('books');",
+    "PRAGMA index_list('books');",
   ]);
   expect(mocks.db.execute).toHaveBeenCalledTimes(6);
   expect(mocks.db.execute).toHaveBeenNthCalledWith(1, 'PRAGMA synchronous = NORMAL;', false);
@@ -2479,6 +2497,11 @@ it('skips all ALTER TABLE ADD COLUMN statements for v8 and advances sequentially
   expect(mocks.db.execute).toHaveBeenNthCalledWith(
     3,
     `${migrations[8]!.statements.trim()}\nPRAGMA user_version = 9;`,
+    true,
+  );
+  expect(mocks.db.execute).toHaveBeenNthCalledWith(
+    4,
+    expect.stringContaining('ALTER TABLE books ADD COLUMN sort_order REAL;'),
     true,
   );
   expect(mocks.db.execute).toHaveBeenNthCalledWith(

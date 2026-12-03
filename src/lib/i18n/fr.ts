@@ -154,6 +154,8 @@ export const fr: PartialMessages = {
   'library.settingsTitle': 'Paramètres',
   'library.refreshLibraryAriaLabel': 'Actualiser la bibliothèque',
   'library.refreshTitle': 'Actualiser',
+  'library.continueReadingNextVolume': 'Reprendre la lecture · Tome suivant',
+  'library.downloadToResumeSuffix': '· Télécharger pour reprendre',
   'library.continueReading': 'Reprendre la lecture',
   'library.unknownAuthor': 'Auteur inconnu',
   'library.complete': 'terminé',
@@ -313,6 +315,8 @@ export const fr: PartialMessages = {
     'Turnleaf n’a pas pu lire le livre téléchargé. Le fichier a été conservé. Essayez de le rouvrir.',
   'library.msg.openProgressFailed':
     'Turnleaf n’a pas pu charger la position de lecture enregistrée. Essayez de rouvrir le livre.',
+  'library.msg.downloadedFileMissingOffline':
+    'Le fichier téléchargé est introuvable. Connectez-vous à Kavita pour le télécharger à nouveau.',
   'library.msg.downloadedFileMissing':
     'Le fichier téléchargé est introuvable. Téléchargez-le à nouveau.',
   'library.msg.savedPositionChangedReopen':
@@ -519,6 +523,10 @@ export const fr: PartialMessages = {
   'reader.hideControls': 'Masquer les contrôles de lecture',
   'reader.returnToLinkAriaLabel': 'Revenir au lien d’origine',
   'reader.returnToLink': 'Revenir au lien',
+  'reader.returnToPreviousAriaLabel': 'Revenir à la position de lecture précédente',
+  'reader.returnToPreviousPage': 'Revenir à la page précédente',
+  'reader.pageOfProgress': 'Page {page} sur {total} · {progress}',
+  'reader.scrubBookProgressAriaLabel': 'Parcourir la progression de lecture du livre',
   'reader.bookProgressAriaLabel': 'Progression de lecture du livre',
   'reader.toolbar.backAriaLabel': 'Retour à la bibliothèque',
   'reader.toolbar.contents': 'Sommaire',
@@ -549,12 +557,16 @@ export const fr: PartialMessages = {
   'reader.appearance.fontBook': 'Sérif livre',
   'reader.appearance.fontSans': 'Sans moderne',
   'reader.appearance.fontAccessible': 'Accessible',
+  'reader.appearance.fontDyslexic': 'OpenDyslexic',
+  'reader.appearance.fontPublisher': 'Par défaut de l’éditeur',
   'reader.appearance.textSize': 'Taille du texte',
   'reader.appearance.pixels': '{value} pixels',
   'reader.appearance.lineHeight': 'Interligne',
   'reader.appearance.pageMargins': 'Marges de page',
   'reader.appearance.bottomMargin': 'Marge inférieure',
   'reader.appearance.paragraphSpacing': 'Espacement des paragraphes',
+  'reader.appearance.letterSpacing': 'Espacement des lettres',
+  'reader.appearance.wordSpacing': 'Espacement des mots',
   'reader.appearance.em': '{value} em',
   'reader.appearance.alignment': 'Alignement',
   'reader.appearance.alignmentNatural': 'Naturel',
@@ -569,6 +581,23 @@ export const fr: PartialMessages = {
   'reader.toc.title': 'Sommaire',
   'reader.toc.closeAriaLabel': 'Fermer le sommaire',
   'reader.toc.empty': 'Cet EPUB ne contient pas de sommaire.',
+
+  // Reader jump panel
+  'reader.jump.title': 'Aller à une page ou un pourcentage',
+  'reader.jump.closeAriaLabel': 'Fermer aller à une page ou un pourcentage',
+  'reader.jump.openWithLocationAriaLabel':
+    'Aller à une page ou un pourcentage, page {page} sur {total}, {percent}% terminé',
+  'reader.jump.locationSummary': '{section} · Page {page} sur {total} · {percent}%',
+  'reader.jump.bookProgressLabel': 'Progression du livre :',
+  'reader.jump.bookProgressAriaLabel': 'Pourcentage de progression du livre',
+  'reader.jump.chapterPageLabel': 'Page du chapitre (1–{max})',
+  'reader.jump.goToPage': 'Aller à la page',
+  'reader.jump.bookPercentLabel': 'Pourcentage du livre (0–100%)',
+  'reader.jump.goToPercent': 'Aller à %',
+  'reader.jump.error.positionUnavailable': 'Impossible d’ouvrir cette position du livre.',
+  'reader.jump.error.pageRange': 'Entrez une page comprise entre 1 et {max}.',
+  'reader.jump.error.pageUnavailable': 'Impossible d’ouvrir cette page.',
+  'reader.jump.error.percentRange': 'Entrez un pourcentage compris entre 0 et 100.',
 
   // Reader search panel
   'reader.search.title': 'Rechercher dans ce livre',
@@ -706,6 +735,8 @@ export const fr: PartialMessages = {
     'Cet emplacement enregistré n’est plus disponible dans l’EPUB actuel.',
   'reader.error.linkLocationUnavailable':
     'L’emplacement avant ce lien n’est plus disponible dans l’EPUB actuel.',
+  'reader.error.previousLocationUnavailable':
+    'La position de lecture précédente n’est plus disponible dans l’EPUB actuel.',
   'reader.error.pageDisplayFailed':
     'Impossible d’afficher cette page. Essayez de rouvrir le livre.',
 

@@ -132,6 +132,63 @@ it('maps a Kavita standalone EPUB special into one local book', () => {
   });
 });
 
+it('maps normalized Kavita sequence metadata and removes loose-leaf/special sentinels', () => {
+  const series = {
+    id: 82,
+    name: 'A Series',
+    libraryId: 1,
+    format: 3,
+    pages: 20,
+    pagesRead: 0,
+    created: '2026-09-05',
+    latestReadDate: '0001-01-01T00:00:00',
+  } satisfies KavitaSeries;
+  const chapter = (id: number, volumeId: number, sequence: Record<string, unknown> = {}) => ({
+    id,
+    volumeId,
+    title: `Chapter ${id}`,
+    titleName: `Chapter ${id}`,
+    pages: 10,
+    pagesRead: 0,
+    summary: '',
+    format: 3,
+    files: [{ id, format: 3, bytes: 1000, extension: '.epub' }],
+    writers: [],
+    lastReadingProgressUtc: null,
+    ...sequence,
+  });
+  const detail = normalizeSeriesDetail({
+    chapters: [],
+    specials: [chapter(4, 104, { sortOrder: 100_000, minNumber: 100_000 })],
+    volumes: [
+      {
+        id: 101,
+        minNumber: 2.5,
+        chapters: [chapter(1, 101, { sortOrder: 2.75, minNumber: 2 })],
+      },
+      {
+        id: 102,
+        minNumber: 100_000,
+        number: 3.5,
+        chapters: [chapter(2, 102)],
+      },
+      {
+        id: 103,
+        minNumber: -100_000,
+        chapters: [chapter(3, 103, { sortOrder: -100_000, minNumber: 100_000 })],
+      },
+    ],
+    storylineChapters: [],
+  });
+
+  const books = mapSeriesToBooks('primary', series, detail);
+  const byChapter = new Map(books.map((book) => [book.chapterId, book]));
+  expect(byChapter.get(1)).toMatchObject({ sortOrder: 2.75, minNumber: 2, volumeNumber: 2.5 });
+  expect(byChapter.get(2)?.volumeNumber).toBe(3.5);
+  expect(byChapter.get(3)).toMatchObject({ sortOrder: null, minNumber: null, volumeNumber: null });
+  expect(byChapter.get(4)).toMatchObject({ sortOrder: null, minNumber: null, volumeNumber: null });
+});
+
 it('maps every EPUB chapter nested in Kavita volumes', () => {
   const series = {
     id: 82,
