@@ -1,9 +1,7 @@
 export type CoverLoadKey = number | string;
 
-export interface CoverLoadItem<K extends CoverLoadKey = number> {
+export interface CoverLoadItem {
   seriesId: number;
-  chapterId?: number;
-  key?: K;
 }
 
 export interface KeyedCoverLoadItem<K extends CoverLoadKey = string> {
@@ -11,7 +9,7 @@ export interface KeyedCoverLoadItem<K extends CoverLoadKey = string> {
 }
 
 export type AnyCoverLoadItem<K extends CoverLoadKey = CoverLoadKey> =
-  KeyedCoverLoadItem<K> | CoverLoadItem<K>;
+  KeyedCoverLoadItem<K> | (number extends K ? CoverLoadItem : never);
 
 export interface SharedCoverLoader<T, K extends CoverLoadKey = number> {
   load: (key: K) => Promise<T>;
@@ -50,10 +48,6 @@ function extractCoverLoadKey<K extends CoverLoadKey>(item: AnyCoverLoadItem<K>):
   if ('coverKey' in item) {
     if (typeof item.coverKey === 'string' && item.coverKey.length === 0) return null;
     return item.coverKey;
-  }
-  if (item.key !== undefined) {
-    if (typeof item.key === 'string' && item.key.length === 0) return null;
-    return item.key;
   }
   return item.seriesId as K;
 }
@@ -223,26 +217,6 @@ export function createSharedCoverLoader<T, K extends CoverLoadKey = number>(
 }
 
 /**
- * Keep offscreen decoded cover URLs bounded so per-book chapter covers cannot
- * grow unbounded across large virtualized libraries.
- */
-export function evictOffscreenCovers<K, V>(
-  covers: Map<K, V>,
-  visibleKeys: ReadonlySet<K>,
-  offscreenLimit: number,
-  dispose?: (cover: V, key: K) => void,
-): void {
-  const safeLimit = Math.max(0, Math.floor(Number.isFinite(offscreenLimit) ? offscreenLimit : 0));
-  const offscreen = [...covers.keys()].filter((key) => !visibleKeys.has(key));
-  const evictCount = Math.max(0, offscreen.length - safeLimit);
-  for (const key of offscreen.slice(0, evictCount)) {
-    const cover = covers.get(key);
-    if (cover !== undefined) dispose?.(cover, key);
-    covers.delete(key);
-  }
-}
-
-/**
  * Load a set of covers with a small worker pool.
  *
  * The caller owns the signal and can cancel the whole batch when its view is
@@ -250,7 +224,7 @@ export function evictOffscreenCovers<K, V>(
  * decorative and should not prevent the library metadata from rendering.
  */
 export function loadCoversWithConcurrency<T>(
-  items: readonly CoverLoadItem<number>[],
+  items: readonly CoverLoadItem[],
   options: CoverLoaderOptions<T, number>,
 ): Promise<void>;
 export function loadCoversWithConcurrency<T, K extends CoverLoadKey = string>(

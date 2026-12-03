@@ -154,14 +154,9 @@ export const fr: PartialMessages = {
   'library.settingsTitle': 'Paramètres',
   'library.refreshLibraryAriaLabel': 'Actualiser la bibliothèque',
   'library.refreshTitle': 'Actualiser',
-  'library.continueReading': 'Reprendre la lecture',
   'library.continueReadingNextVolume': 'Reprendre la lecture · Tome suivant',
-  'library.seriesVolume': '{series} · Tome {volume}',
   'library.downloadToResumeSuffix': '· Télécharger pour reprendre',
-  'library.readyOfflineRemovedStartNextVolume':
-    'Prêt hors ligne · Retiré du serveur · Commencer le tome suivant',
-  'library.readyOfflineStartNextVolume': 'Prêt hors ligne · Commencer le tome suivant',
-  'library.downloadAndStartNextVolume': 'Télécharger et commencer le tome suivant',
+  'library.continueReading': 'Reprendre la lecture',
   'library.unknownAuthor': 'Auteur inconnu',
   'library.complete': 'terminé',
   'library.completeRemovedFromServer': 'terminé, retiré du serveur',
@@ -188,6 +183,10 @@ export const fr: PartialMessages = {
   'library.allAuthors': 'Tous les auteurs',
   'library.series': 'Série',
   'library.allSeries': 'Toutes les séries',
+  'library.clearFilterValue': 'Effacer le filtre {label}',
+  'library.filterSelectedAnnouncement': '{label} : {value}',
+  'library.filterMatchesShown': '{shown} options disponibles.',
+  'library.filterNoMatches': 'Aucune option correspondante.',
   'library.viewAriaLabel': 'Vue de la bibliothèque',
   'library.viewGrid': 'Grille',
   'library.viewList': 'Liste',
@@ -256,6 +255,7 @@ export const fr: PartialMessages = {
     'Un livre est déjà en cours de téléchargement ou de nettoyage. Réessayez une fois terminé.',
   'library.msg.downloadOffline':
     'Aucune connexion réseau. Connectez-vous à Kavita pour télécharger ce livre.',
+  'library.msg.downloadCancelled': 'Téléchargement de {title} annulé.',
   'library.msg.downloadingBook': 'Téléchargement de {title}…',
   'library.msg.downloadAuthRejected':
     'Kavita a rejeté l’authentification pour ce téléchargement. Vérifiez votre clé API.',
@@ -291,6 +291,8 @@ export const fr: PartialMessages = {
     'Turnleaf n’a pas pu lire le livre téléchargé. Le fichier a été conservé. Essayez de le rouvrir.',
   'library.msg.openProgressFailed':
     'Turnleaf n’a pas pu charger la position de lecture enregistrée. Essayez de rouvrir le livre.',
+  'library.msg.downloadedFileMissingOffline':
+    'Le fichier téléchargé est introuvable. Connectez-vous à Kavita pour le télécharger à nouveau.',
   'library.msg.downloadedFileMissing':
     'Le fichier téléchargé est introuvable. Téléchargez-le à nouveau.',
   'library.msg.savedPositionChangedReopen':
@@ -302,9 +304,6 @@ export const fr: PartialMessages = {
   'library.msg.removedNotesRetained':
     '{title} n’est plus disponible sur Kavita, son EPUB ne peut donc pas être téléchargé. Les marque-pages et notes locaux restent enregistrés sur cet appareil.',
   'library.msg.couldNotDownloadBook': 'Turnleaf n’a pas pu télécharger ce livre.',
-  'library.msg.connectToDownloadNextVolume':
-    'Connectez-vous à Kavita pour télécharger le tome suivant.',
-  'library.msg.couldNotDownloadNextVolume': 'Turnleaf n’a pas pu télécharger le tome suivant.',
   'library.msg.kavitaUnavailableSavedHere':
     'Kavita est indisponible. Votre position de lecture est enregistrée ici.',
   'library.msg.progressWaitingToUpload':
@@ -337,11 +336,6 @@ export const fr: PartialMessages = {
   // Book actions modal
   'bookActions.eyebrow': 'Actions du livre',
   'bookActions.closeAriaLabel': 'Fermer les actions du livre',
-  'bookActions.pagesOne': '{count} page',
-  'bookActions.pagesOther': '{count} pages',
-  'bookActions.savedOnThisDevice': 'Enregistré sur cet appareil',
-  'bookActions.epubSize': 'EPUB · {size}',
-  'bookActions.loadingSynopsis': 'Chargement du synopsis…',
   'bookActions.removedWarning':
     'Retiré du serveur. Supprimer ce téléchargement efface votre copie locale, et il ne pourra plus être téléchargé depuis Kavita.',
   'bookActions.removedNotesWarning':
@@ -352,6 +346,7 @@ export const fr: PartialMessages = {
   'bookActions.downloadAndOpen': 'Télécharger et ouvrir',
   'bookActions.updateDownload': 'Mettre à jour le téléchargement',
   'bookActions.downloadForOffline': 'Télécharger pour lecture hors ligne',
+  'bookActions.savedOnThisDevice': 'Enregistré sur cet appareil',
   'bookActions.syncFurthestRead': 'Synchroniser la lecture la plus avancée',
   'bookActions.markAsRead': 'Marquer comme lu',
   'bookActions.removeDownload': 'Supprimer le téléchargement',
@@ -493,7 +488,7 @@ export const fr: PartialMessages = {
   'reader.copyText': 'Copier le texte',
   'reader.liveLocation': '{section}, page {page} sur {total}, {progress} terminé.',
   'reader.keyboardHelp':
-    'Utilisez Gauche ou Page préc. pour la page précédente. Utilisez Droite, Page suiv. ou Espace pour la page suivante. Appuyez sur Échap pour fermer un panneau ou effacer la sélection.',
+    'Utilisez Gauche, Haut, Page préc. ou Maj+Espace pour la page précédente. Utilisez Droite, Bas, Page suiv. ou Espace pour la page suivante. Appuyez sur Échap pour fermer un panneau ou effacer la sélection.',
   'reader.pageNavigationAriaLabel': 'Navigation de page',
   'reader.previousPage': 'Page précédente',
   'reader.nextPage': 'Page suivante',
@@ -507,6 +502,7 @@ export const fr: PartialMessages = {
   'reader.toolbar.textAriaLabel': 'Texte, apparence de lecture',
   'reader.toolbar.textTitle': 'Apparence de lecture',
   'reader.toolbar.text': 'Texte',
+  'reader.toolbar.marksActiveAriaLabel': 'Marque-pages, page marquée, marque-pages et historique',
   'reader.toolbar.marksAriaLabel': 'Marque-pages et historique',
   'reader.toolbar.marksTitle': 'Ouvrir les marque-pages et l’historique',
   'reader.toolbar.marks': 'Repères',
@@ -536,6 +532,8 @@ export const fr: PartialMessages = {
   'reader.appearance.pageMargins': 'Marges de page',
   'reader.appearance.bottomMargin': 'Marge inférieure',
   'reader.appearance.paragraphSpacing': 'Espacement des paragraphes',
+  'reader.appearance.letterSpacing': 'Espacement des lettres',
+  'reader.appearance.wordSpacing': 'Espacement des mots',
   'reader.appearance.em': '{value} em',
   'reader.appearance.alignment': 'Alignement',
   'reader.appearance.alignmentNatural': 'Naturel',
@@ -661,6 +659,7 @@ export const fr: PartialMessages = {
   'reader.annotations.selectionCopied': 'Texte sélectionné copié.',
   'reader.annotations.selectionCopyFailed': 'Turnleaf n’a pas pu copier la sélection.',
   'reader.annotations.markdownCopied': 'Markdown copié.',
+  'reader.annotations.savedMarkdown': 'Markdown enregistré sous {filename}.',
   'reader.annotations.savedToDocuments': 'Enregistré dans Documents sous {filename}.',
   'reader.annotations.copyFallback': 'Copiez le Markdown depuis le champ ci-dessous.',
   'reader.annotations.markdownHeading': 'Notes pour {title}',
@@ -689,24 +688,6 @@ export const fr: PartialMessages = {
   'reader.error.pageDisplayFailed':
     'Impossible d’afficher cette page. Essayez de rouvrir le livre.',
 
-  // Reader end-of-book continuation
-  'reader.endOfBook.dismissAriaLabel': 'Fermer l’avis de fin de livre',
-  'reader.endOfBook.eyebrow': 'Livre terminé',
-  'reader.endOfBook.title': '{title} terminé',
-  'reader.endOfBook.upNextPrefix': 'À suivre :',
-  'reader.endOfBook.upNextInSeriesPrefix': 'À suivre dans {series} :',
-  'reader.endOfBook.finalPageReached': 'Vous avez atteint la dernière page de ce livre.',
-  'reader.endOfBook.openingNextVolume': 'Ouverture du tome suivant…',
-  'reader.endOfBook.continueToNext': 'Continuer avec {title}',
-  'reader.endOfBook.downloadAndReadNext': 'Télécharger et lire {title}',
-  'reader.endOfBook.nextUnavailableOffline': 'Tome suivant indisponible hors ligne',
-  'reader.endOfBook.stayOnPage': 'Rester sur cette page',
-  'reader.endOfBook.openNextFailed': 'Turnleaf n’a pas pu ouvrir le tome suivant.',
-  'reader.endOfBook.announceNextReady': '{title} terminé. Tome suivant prêt : {nextTitle}.',
-  'reader.endOfBook.announceNextOffline':
-    '{title} terminé. Le tome suivant {nextTitle} est indisponible hors ligne.',
-  'reader.endOfBook.announceFinished': '{title} terminé. Vous avez atteint la fin de ce livre.',
-
   // Reader illustration viewer
   'reader.imageViewer.title': 'Visionneuse d’illustrations',
   'reader.imageViewer.closeAriaLabel': 'Fermer la visionneuse d’illustrations',
@@ -726,6 +707,7 @@ export const fr: PartialMessages = {
   'bookLabels.byAuthor': 'par {author}',
   'bookLabels.removedFromServer': 'retiré du serveur',
   'bookLabels.updateAvailable': 'mise à jour disponible',
+  'bookLabels.cancelDownloadFor': 'Annuler le téléchargement de {title}',
   'bookLabels.downloadProgressFor': 'Progression du téléchargement de {title}',
   'bookLabels.downloadInProgress': 'Téléchargement en cours',
   'bookLabels.percentDownloaded': '{percent}% téléchargé',

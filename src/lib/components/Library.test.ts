@@ -21,7 +21,6 @@ const {
   appExitMock,
   getBookByIdMock,
   getBooksMock,
-  getBookDescriptionMock,
   getReadingStateMock,
   getPreferencesMock,
   getSyncStatusMock,
@@ -41,7 +40,6 @@ const {
   cleanupInterruptedEpubDownloadsMock,
   clearCoverCacheMock,
   clearDownloadedBooksMock,
-  cacheBookCoverMock,
   cacheCoverMock,
   deleteDownloadedEpubMock,
   downloadEpubMock,
@@ -52,7 +50,6 @@ const {
   getSeriesDetailMock,
   getProgressMock,
   getCoverMock,
-  getBookCoverMock,
   saveProgressMock,
   testConnectionMock,
   openSessionMock,
@@ -67,7 +64,6 @@ const {
   appExitMock: vi.fn(),
   getBookByIdMock: vi.fn(),
   getBooksMock: vi.fn(),
-  getBookDescriptionMock: vi.fn(),
   getReadingStateMock: vi.fn(),
   getPreferencesMock: vi.fn(),
   getSyncStatusMock: vi.fn(),
@@ -87,7 +83,6 @@ const {
   cleanupInterruptedEpubDownloadsMock: vi.fn(),
   clearCoverCacheMock: vi.fn(),
   clearDownloadedBooksMock: vi.fn(),
-  cacheBookCoverMock: vi.fn(),
   cacheCoverMock: vi.fn(),
   deleteDownloadedEpubMock: vi.fn(),
   downloadEpubMock:
@@ -106,7 +101,6 @@ const {
   getSeriesDetailMock: vi.fn(),
   getProgressMock: vi.fn(),
   getCoverMock: vi.fn(),
-  getBookCoverMock: vi.fn(),
   saveProgressMock: vi.fn(),
   testConnectionMock: vi.fn(),
   openSessionMock: vi.fn(),
@@ -133,7 +127,6 @@ vi.mock('@capacitor/network', () => ({
 vi.mock('../database/database', () => ({
   getBookById: getBookByIdMock,
   getBooks: getBooksMock,
-  getBookDescription: getBookDescriptionMock,
   getReadingState: getReadingStateMock,
   getPreferences: getPreferencesMock,
   getSyncStatus: getSyncStatusMock,
@@ -141,6 +134,9 @@ vi.mock('../database/database', () => ({
   markDownloaded: markDownloadedMock,
   markBookCompleted: markBookCompletedMock,
   removeDownload: removeDownloadMock,
+  removeDownloads: async (bookIds: readonly string[]) => {
+    for (const bookId of bookIds) await removeDownloadMock(bookId);
+  },
   removeServer: removeServerMock,
   reconcileBooks: reconcileBooksMock,
   saveLocalProgress: saveLocalProgressMock,
@@ -163,9 +159,7 @@ vi.mock('../downloads/native-download', async (importOriginal) => {
   }
 
   return {
-    ...actual,
     bookDownloadPath: bookDownloadPathMock,
-    cacheBookCover: cacheBookCoverMock,
     isServerBookDownloadPath: (path: string, serverId: string) =>
       path.startsWith(`books/${serverId.replaceAll(':', '-')}-`),
     cacheCover: cacheCoverMock,
@@ -173,6 +167,15 @@ vi.mock('../downloads/native-download', async (importOriginal) => {
     clearDownloadedBooks: clearDownloadedBooksMock,
     cleanupInterruptedEpubDownloads: cleanupInterruptedEpubDownloadsMock,
     deleteDownloadedEpub: deleteDownloadedEpubMock,
+    deleteDownloadedEpubs: async (paths: readonly string[]) => {
+      const outcomes = await Promise.allSettled(
+        paths.map((path) => deleteDownloadedEpubMock(path)),
+      );
+      return {
+        removedPaths: paths.filter((_, index) => outcomes[index]?.status === 'fulfilled'),
+        failedPaths: paths.filter((_, index) => outcomes[index]?.status === 'rejected'),
+      };
+    },
     downloadEpub: downloadEpubMock,
     EPUB_DOWNLOAD_ENDPOINT: '/api/Download/chapter',
     EpubTransferError: MockEpubTransferError,
@@ -183,6 +186,7 @@ vi.mock('../downloads/native-download', async (importOriginal) => {
 });
 
 vi.mock('../sync/sync', () => ({
+  cancelProgressFlush: vi.fn(),
   flushProgress: flushProgressMock,
 }));
 
@@ -213,14 +217,10 @@ vi.mock('../kavita/client', async (importOriginal) => {
       getSeriesDetail = getSeriesDetailMock;
       getProgress = getProgressMock;
       getCover = getCoverMock;
-      getBookCover = getBookCoverMock;
       saveProgress = saveProgressMock;
       testConnection = testConnectionMock;
       coverUrl(seriesId: number): string {
         return `${this.baseUrl}/api/Image/series-cover?seriesId=${seriesId}`;
-      }
-      chapterCoverUrl(chapterId: number): string {
-        return `${this.baseUrl}/api/Image/chapter-cover?chapterId=${chapterId}`;
       }
       coverUrls(target: unknown): string[] {
         return [
@@ -292,7 +292,6 @@ function resetAllMocks(): void {
     appExitMock,
     getBookByIdMock,
     getBooksMock,
-    getBookDescriptionMock,
     getReadingStateMock,
     getPreferencesMock,
     getSyncStatusMock,
@@ -312,7 +311,6 @@ function resetAllMocks(): void {
     cleanupInterruptedEpubDownloadsMock,
     clearCoverCacheMock,
     clearDownloadedBooksMock,
-    cacheBookCoverMock,
     cacheCoverMock,
     deleteDownloadedEpubMock,
     downloadEpubMock,
@@ -323,7 +321,6 @@ function resetAllMocks(): void {
     getSeriesDetailMock,
     getProgressMock,
     getCoverMock,
-    getBookCoverMock,
     saveProgressMock,
     testConnectionMock,
     openSessionMock,
@@ -486,7 +483,6 @@ describe('Library card snippets', () => {
       return found ? { ...found } : null;
     });
     getBooksMock.mockImplementation(async () => mocks.books.map((book) => ({ ...book })));
-    getBookDescriptionMock.mockResolvedValue(null);
     getReadingStateMock.mockResolvedValue(null);
     getPreferencesMock.mockImplementation(async () => new Map(mocks.preferences));
     getSyncStatusMock.mockImplementation(async () => ({ ...mocks.syncStatus }));
@@ -505,7 +501,6 @@ describe('Library card snippets', () => {
     bookDownloadPathMock.mockImplementation(
       (bookId: string) => `books/${bookId.replaceAll(':', '-')}.epub`,
     );
-    cacheBookCoverMock.mockResolvedValue('');
     cacheCoverMock.mockResolvedValue('');
     clearCoverCacheMock.mockResolvedValue(undefined);
     clearDownloadedBooksMock.mockResolvedValue(undefined);
@@ -517,7 +512,6 @@ describe('Library card snippets', () => {
     loadThemeMock.mockResolvedValue(true);
 
     getCoverMock.mockRejectedValue(new Error('Cover fetch disabled in unit test'));
-    getBookCoverMock.mockRejectedValue(new Error('Cover fetch disabled in unit test'));
     getBookSeriesMock.mockResolvedValue([]);
     getSeriesDetailMock.mockResolvedValue({ volumes: [], incomplete: false });
     getProgressMock.mockResolvedValue(null);
@@ -589,6 +583,9 @@ describe('Library card snippets', () => {
     expect(listActions1?.className).toContain('h-11');
     expect(listActions1?.className).toContain('w-11');
 
+    getBookByIdMock.mockResolvedValueOnce({
+      descriptionHtml: '<p>A <em>young wizard</em> travels the islands.</p>',
+    });
     // Clicking [data-book-actions] opens the Book actions modal and restores focus on close
     listActions1?.focus();
     flushSync(() => {
@@ -599,6 +596,10 @@ describe('Library card snippets', () => {
     );
     expect(dialog).not.toBeNull();
     expect(dialog?.querySelector('#book-actions-title')?.textContent).toBe('A Wizard of Earthsea');
+    await vi.waitFor(() =>
+      expect(dialog?.textContent).toContain('A young wizard travels the islands.'),
+    );
+    expect(dialog?.querySelector('em')).toBeNull();
 
     const closeButton = dialog?.querySelector<HTMLButtonElement>(
       'button[aria-label="Close book actions"]',
@@ -1057,7 +1058,7 @@ describe('Library card snippets', () => {
       });
       expect(deleteDownloadedEpubMock).toHaveBeenCalledExactlyOnceWith('books/book-1.epub');
       expect(removeDownloadMock).toHaveBeenCalledExactlyOnceWith('book-1');
-      expect(clearDownloadedBooksMock).toHaveBeenCalledOnce();
+      expect(clearDownloadedBooksMock).not.toHaveBeenCalled();
 
       flushSync(() => {
         root.querySelector<HTMLButtonElement>('button[aria-label="Open settings"]')?.click();
@@ -1125,7 +1126,7 @@ describe('Library card snippets', () => {
       expect(deleteDownloadedEpubMock).toHaveBeenNthCalledWith(1, 'books/book-1.epub');
       expect(deleteDownloadedEpubMock).toHaveBeenNthCalledWith(2, 'books/book-2.epub');
       expect(removeDownloadMock).toHaveBeenCalledTimes(2);
-      expect(clearDownloadedBooksMock).toHaveBeenCalledOnce();
+      expect(clearDownloadedBooksMock).not.toHaveBeenCalled();
     } finally {
       confirmSpy.mockRestore();
     }
@@ -1346,7 +1347,6 @@ describe('Library reading progress helpers and reconciliation flows', () => {
       return found ? { ...found } : null;
     });
     getBooksMock.mockImplementation(async () => currentBooks.map((book) => ({ ...book })));
-    getBookDescriptionMock.mockResolvedValue(null);
     getReadingStateMock.mockResolvedValue(null);
     getSyncStatusMock.mockResolvedValue({
       pendingCount: 0,
@@ -1369,8 +1369,6 @@ describe('Library reading progress helpers and reconciliation flows', () => {
       webViewUrl: `blob:${path}`,
     }));
     cleanupInterruptedEpubDownloadsMock.mockResolvedValue(undefined);
-    cacheBookCoverMock.mockResolvedValue('');
-    cacheCoverMock.mockResolvedValue('');
     clearCoverCacheMock.mockResolvedValue(undefined);
     clearDownloadedBooksMock.mockResolvedValue(undefined);
     deleteDownloadedEpubMock.mockResolvedValue(undefined);
@@ -1380,12 +1378,11 @@ describe('Library reading progress helpers and reconciliation flows', () => {
     // Return [] so onMount catalog refresh succeeds and keeps kavitaUnreachable = false.
     getBookSeriesMock.mockResolvedValue([]);
     getCoverMock.mockResolvedValue(new Blob(['cover']));
-    getBookCoverMock.mockResolvedValue(new Blob(['cover']));
     getProgressMock.mockRejectedValue(new Error('No remote progress configured'));
 
     openSessionMock.mockResolvedValue(undefined);
     displayServerLocationMock.mockResolvedValue(true);
-    displayServerPercentageMock.mockResolvedValue(undefined);
+    displayServerPercentageMock.mockResolvedValue(true);
     resizeSessionMock.mockResolvedValue(undefined);
 
     target = document.createElement('div');
@@ -1898,6 +1895,12 @@ describe('Library reading progress helpers and reconciliation flows', () => {
 
       await vi.waitFor(() => {
         expect(displayServerPercentageMock).toHaveBeenCalledWith(0.999);
+        expect(saveRemoteProgressMock).toHaveBeenCalledWith(
+          expect.objectContaining({ id: 'book-1' }),
+          expect.objectContaining({ pageNum: 210 }),
+          localState,
+          undefined,
+        );
       });
 
       await closeReaderView();
@@ -1909,114 +1912,6 @@ describe('Library reading progress helpers and reconciliation flows', () => {
         pagesRead: 200,
         lastReadAt: '2026-04-20T08:00:00.000Z',
       });
-    });
-
-    it('keeps secondary sibling EPUB progress local, hides remote sync controls, shows Saved on this device, and deduplicates shared chapter cover requests', async () => {
-      const primarySibling = makeBook({
-        id: 'server-1:10:1000:1',
-        fileId: 1,
-        fileName: 'main.epub',
-        title: 'Omnibus (Main)',
-        pages: 120,
-        pagesRead: 0,
-        lastReadAt: null,
-        chapterEpubIndex: 0,
-        multiFileChapter: true,
-        syncProgress: true,
-      });
-      const secondarySibling = makeBook({
-        id: 'server-1:10:1000:2',
-        fileId: 2,
-        fileName: 'companion.epub',
-        title: 'Omnibus (Companion)',
-        pages: 80,
-        pagesRead: 0,
-        lastReadAt: null,
-        downloadPath: 'books/server-1-10-1000-2.epub',
-        fileSize: 262_144,
-        remoteFileSize: 262_144,
-        chapterEpubIndex: 1,
-        multiFileChapter: true,
-        syncProgress: false,
-      });
-      currentBooks = [primarySibling, secondarySibling];
-      getReadingStateMock.mockResolvedValue(null);
-
-      await mountLibrary();
-
-      // Both sibling cards share (seriesId: 10, volumeId: 100, chapterId: 1000) so only one cover request is made
-      await vi.waitFor(() => {
-        expect(getCoverMock).toHaveBeenCalledTimes(1);
-      });
-
-      const companionActions = target.querySelector<HTMLButtonElement>(
-        '[data-book-id="server-1:10:1000:2"] [data-book-actions]',
-      );
-      expect(companionActions).not.toBeNull();
-      flushSync(() => {
-        companionActions!.click();
-      });
-
-      const detailsLine = document.querySelector<HTMLElement>('[data-book-details]');
-      expect(detailsLine?.textContent).toContain('80 pages');
-      expect(detailsLine?.textContent).toContain('Saved on this device');
-      const sizeLine = document.querySelector<HTMLElement>('[data-action-filesize]');
-      expect(sizeLine?.textContent).toContain('256 KB');
-      const actionButtons = [...document.querySelectorAll<HTMLButtonElement>('button')].map((b) =>
-        b.textContent?.trim(),
-      );
-      expect(actionButtons).not.toContain('Sync furthest read');
-
-      // Close Book Actions and open secondary sibling in Reader: no remote progress probe or Reader Sync button
-      getProgressMock.mockClear();
-      flushProgressMock.mockClear();
-      const openFromActions = [...document.querySelectorAll<HTMLButtonElement>('button')].find(
-        (b) => b.textContent?.trim() === 'Open book',
-      );
-      expect(openFromActions).toBeDefined();
-      openFromActions!.click();
-
-      await vi.waitFor(() => {
-        expect(openSessionMock).toHaveBeenCalledTimes(1);
-      });
-      flushSync();
-      expect(getProgressMock).not.toHaveBeenCalled();
-
-      target
-        .querySelector<HTMLButtonElement>('button[aria-label="Show reading controls"]')
-        ?.click();
-      flushSync();
-      expect(target.querySelector('button[aria-label="Sync latest reading position"]')).toBeNull();
-
-      await closeReaderView();
-
-      // Marking secondary sibling as read updates reactive state locally without flushing remote sync
-      flushSync(() => {
-        target
-          .querySelector<HTMLButtonElement>(
-            '[data-book-id="server-1:10:1000:2"] [data-book-actions]',
-          )
-          ?.click();
-      });
-      const markReadBtn = [...document.querySelectorAll<HTMLButtonElement>('button')].find((b) =>
-        b.textContent?.includes('Mark as read'),
-      );
-      expect(markReadBtn).toBeDefined();
-      flushSync(() => {
-        markReadBtn!.click();
-      });
-      const confirmMarkReadBtn = [
-        ...document.querySelectorAll<HTMLButtonElement>('[role="alertdialog"] button'),
-      ].find((b) => b.textContent?.trim() === 'Mark as read');
-      expect(confirmMarkReadBtn).toBeDefined();
-      confirmMarkReadBtn!.click();
-
-      await vi.waitFor(() => {
-        expect(markBookCompletedMock).toHaveBeenCalledWith(
-          expect.objectContaining({ id: 'server-1:10:1000:2', syncProgress: false }),
-        );
-      });
-      expect(flushProgressMock).not.toHaveBeenCalled();
     });
   });
 });

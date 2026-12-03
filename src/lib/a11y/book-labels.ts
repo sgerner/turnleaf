@@ -1,6 +1,5 @@
 import type { BookRecord } from '../database/database';
 import { t } from '../i18n/index.svelte';
-import { formatSeriesLabel } from '../library/series-metadata';
 
 export type BookLabelTarget = Pick<
   BookRecord,
@@ -8,9 +7,6 @@ export type BookLabelTarget = Pick<
   | 'title'
   | 'author'
   | 'series'
-  | 'volumeNumber'
-  | 'minNumber'
-  | 'sortOrder'
   | 'pages'
   | 'pagesRead'
   | 'downloadPath'
@@ -18,10 +14,7 @@ export type BookLabelTarget = Pick<
   | 'remoteAvailable'
 >;
 
-export type BookMetadataTarget = Pick<
-  BookRecord,
-  'title' | 'author' | 'series' | 'volumeNumber' | 'minNumber' | 'sortOrder'
->;
+export type BookMetadataTarget = Pick<BookRecord, 'title' | 'author' | 'series'>;
 
 export interface BookStatusOptions {
   downloadingBookId?: string | null;
@@ -47,7 +40,7 @@ function metadataParts(book: BookMetadataTarget): string[] {
   const author = book.author?.trim();
   if (author) parts.push(t('bookLabels.byAuthor', { author }));
 
-  const series = formatSeriesLabel(book);
+  const series = distinctBookSeries(book);
   if (series) parts.push(series);
   return parts;
 }

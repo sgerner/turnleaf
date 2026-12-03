@@ -1,6 +1,9 @@
 import type { BookRecord } from '../database/database';
-import { usableSequenceNumber } from '../library/series-metadata';
-import { normalizeKavitaUtcTimestamp, sanitizeEpubFileName } from './normalization';
+import {
+  normalizeKavitaUtcTimestamp,
+  sanitizeEpubFileName,
+  usableSequenceNumber,
+} from './normalization';
 import { EMPTY_DATE } from './validation';
 import type {
   KavitaChapter,
@@ -54,7 +57,6 @@ export function mapSeriesToBooks(
         const nestedTitle = chapter.volumeTitle;
         if (
           nestedTitle !== undefined &&
-          nestedTitle !== null &&
           formatVolumeLabel(nestedTitle) !== undefined &&
           !nestedVolumeTitleByChapterId.has(chapter.id)
         ) {
@@ -70,7 +72,7 @@ export function mapSeriesToBooks(
     chapters: KavitaChapter[],
     parentVolume?: KavitaVolume,
     allowVolumeLookup = true,
-    inSpecials = false,
+    isSpecialCollection = false,
   ): void => {
     for (const chapter of chapters) {
       if (seen.has(chapter.id)) continue;
@@ -83,12 +85,17 @@ export function mapSeriesToBooks(
           ? nestedVolumeTitleByChapterId.get(chapter.id)
           : undefined;
       const effectiveChapter =
-        nestedVolumeTitle !== undefined ? { ...chapter, volumeTitle: nestedVolumeTitle } : chapter;
+        nestedVolumeTitle !== undefined || isSpecialCollection
+          ? {
+              ...chapter,
+              ...(nestedVolumeTitle !== undefined ? { volumeTitle: nestedVolumeTitle } : {}),
+              ...(isSpecialCollection ? { isSpecial: true } : {}),
+            }
+          : chapter;
       const volume =
         parentVolume ?? (allowVolumeLookup ? volumeById.get(chapter.volumeId) : undefined);
       const coverVolume = volumeById.get(chapter.volumeId) ?? parentVolume;
       const multiChapterVolume = volume ? (epubChaptersPerVolume.get(volume.id) ?? 0) > 1 : false;
-      const isSpecial = inSpecials || effectiveChapter.isSpecial === true;
       const hasMultipleEpubs = epubFiles.length > 1;
       const multiFileChapter = Boolean(chapter.hasMultipleFiles) || chapter.files.length > 1;
       const sortedEpubIds = epubFiles.map((file) => file.id).sort((left, right) => left - right);
@@ -111,7 +118,6 @@ export function mapSeriesToBooks(
             isPrimary,
             volume,
             multiChapterVolume,
-            isSpecial,
             coverVolume,
           ),
         );
@@ -126,7 +132,6 @@ export function mapSeriesToBooks(
       appendChapters(volume.chapters, volume, false);
     }
   }
-
   const seriesName = series.name?.trim() ? series.name : null;
   if (candidates.length > 1 && seriesName) {
     for (const candidate of candidates) {
@@ -157,10 +162,14 @@ function mapFileToBook(
   isPrimary: boolean,
   volume?: KavitaVolume,
   multiChapterVolume = false,
-  isSpecial = false,
   coverVolume: KavitaVolume | undefined = volume,
 ): MappedBookCandidate {
   const chapterKey = extractChapterKey(chapter);
+  const isSpecial = chapter.isSpecial === true;
+  const rawVolumeNumber =
+    usableSequenceNumber(volume?.minNumber) ??
+    usableSequenceNumber(volume?.number) ??
+    usableSequenceNumber(chapter.volumeNumber);
   const writers = chapter.writers;
   const author =
     writers.length === 0
@@ -172,13 +181,6 @@ function mapFileToBook(
   const rawPagesRead = chapter.pagesRead ?? 0;
   const pagesRead = isPrimary ? (pages > 0 ? Math.min(pages, rawPagesRead) : rawPagesRead) : 0;
   const fileName = sanitizeEpubFileName(file.fileName);
-  const rawVolumeNumber =
-    usableSequenceNumber(volume?.minNumber) ??
-    usableSequenceNumber(volume?.number) ??
-    usableSequenceNumber(chapter.volumeNumber);
-  const volumeNumber = isSpecial ? null : rawVolumeNumber;
-  const sortOrder = isSpecial ? null : usableSequenceNumber(chapter.sortOrder);
-  const minNumber = isSpecial ? null : usableSequenceNumber(chapter.minNumber);
   const seriesName = series.name?.trim() ? series.name : null;
   const titleName = cleanTitleName(chapter.titleName);
   const distinctVolumeLabel = resolveVolumeLabel(chapter, volume, seriesName);
@@ -217,9 +219,9 @@ function mapFileToBook(
     chapterEpubIndex: epubIndex,
     multiFileChapter,
     syncProgress: isPrimary,
-    sortOrder,
-    minNumber,
-    volumeNumber,
+    sortOrder: isSpecial ? null : usableSequenceNumber(chapter.sortOrder),
+    minNumber: isSpecial ? null : usableSequenceNumber(chapter.minNumber),
+    volumeNumber: isSpecial ? null : rawVolumeNumber,
     remoteAvailable: true,
   };
   if (chapterKey) book.chapterKey = chapterKey;
@@ -309,7 +311,7 @@ function cleanChapterTitle(value: string): string | undefined {
   return trimmed;
 }
 
-function formatVolumeLabel(value: string | null | undefined): string | undefined {
+function formatVolumeLabel(value: string | undefined): string | undefined {
   if (!value) return undefined;
   const trimmed = value.trim();
   if (!trimmed || isKavitaPlaceholder(trimmed)) return undefined;
@@ -317,10 +319,8 @@ function formatVolumeLabel(value: string | null | undefined): string | undefined
   return trimmed;
 }
 
-function formatVolumeNumber(value: number | null | undefined): string | undefined {
-  if (value === undefined || value === null || !Number.isFinite(value) || value < 0) {
-    return undefined;
-  }
+function formatVolumeNumber(value: number | undefined): string | undefined {
+  if (value === undefined || !Number.isFinite(value) || value < 0) return undefined;
   return `Volume ${value}`;
 }
 
@@ -332,7 +332,7 @@ function resolveVolumeLabel(
   const candidates = [
     formatVolumeLabel(chapter.volumeTitle),
     formatVolumeLabel(volume?.name),
-    formatVolumeNumber(volume?.minNumber),
+    formatVolumeNumber(volume?.minNumber ?? undefined),
   ];
   for (const candidate of candidates) {
     if (!candidate) continue;

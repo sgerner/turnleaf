@@ -1,6 +1,12 @@
+import { readFileSync } from 'node:fs';
+import { crc32, deflateRawSync } from 'node:zlib';
 import { expect, it } from 'vitest';
 import { bookActionsLabel, distinctBookSeries, openBookLabel } from '../a11y/book-labels';
-import { buildBookArchiveTarget } from '../downloads/epub-validation';
+import {
+  buildBookArchiveTarget,
+  EpubValidationError,
+  prepareDownloadedEpub,
+} from '../downloads/epub-validation';
 import { issue51VolumeDetail } from './fixtures/issue-51-volume-detail';
 import {
   bookCoverKey,
@@ -124,6 +130,63 @@ it('maps a Kavita standalone EPUB special into one local book', () => {
     chapterId: 7,
     fileSize: 799783,
   });
+});
+
+it('maps normalized Kavita sequence metadata and removes loose-leaf/special sentinels', () => {
+  const series = {
+    id: 82,
+    name: 'A Series',
+    libraryId: 1,
+    format: 3,
+    pages: 20,
+    pagesRead: 0,
+    created: '2026-09-05',
+    latestReadDate: '0001-01-01T00:00:00',
+  } satisfies KavitaSeries;
+  const chapter = (id: number, volumeId: number, sequence: Record<string, unknown> = {}) => ({
+    id,
+    volumeId,
+    title: `Chapter ${id}`,
+    titleName: `Chapter ${id}`,
+    pages: 10,
+    pagesRead: 0,
+    summary: '',
+    format: 3,
+    files: [{ id, format: 3, bytes: 1000, extension: '.epub' }],
+    writers: [],
+    lastReadingProgressUtc: null,
+    ...sequence,
+  });
+  const detail = normalizeSeriesDetail({
+    chapters: [],
+    specials: [chapter(4, 104, { sortOrder: 100_000, minNumber: 100_000 })],
+    volumes: [
+      {
+        id: 101,
+        minNumber: 2.5,
+        chapters: [chapter(1, 101, { sortOrder: 2.75, minNumber: 2 })],
+      },
+      {
+        id: 102,
+        minNumber: 100_000,
+        number: 3.5,
+        chapters: [chapter(2, 102)],
+      },
+      {
+        id: 103,
+        minNumber: -100_000,
+        chapters: [chapter(3, 103, { sortOrder: -100_000, minNumber: 100_000 })],
+      },
+    ],
+    storylineChapters: [],
+  });
+
+  const books = mapSeriesToBooks('primary', series, detail);
+  const byChapter = new Map(books.map((book) => [book.chapterId, book]));
+  expect(byChapter.get(1)).toMatchObject({ sortOrder: 2.75, minNumber: 2, volumeNumber: 2.5 });
+  expect(byChapter.get(2)?.volumeNumber).toBe(3.5);
+  expect(byChapter.get(3)).toMatchObject({ sortOrder: null, minNumber: null, volumeNumber: null });
+  expect(byChapter.get(4)).toMatchObject({ sortOrder: null, minNumber: null, volumeNumber: null });
 });
 
 it('maps every EPUB chapter nested in Kavita volumes', () => {
@@ -448,6 +511,9 @@ it('maps the minimized volume-only payload reported in issue #51', () => {
   } satisfies KavitaSeries;
 
   const books = mapSeriesToBooks('primary', series, issue51VolumeDetail);
+  expect(books).toHaveLength(5);
+  expect(books.map((book) => book.chapterId)).toEqual([1406, 1406, 1407, 1409, 1408]);
+  expect(books.map((book) => book.fileId)).toEqual([2114, 2115, 2116, 2118, 2117]);
   expect(books.map((book) => book.id)).toEqual([
     'primary:82:1406:2114',
     'primary:82:1406:2115',
@@ -455,38 +521,47 @@ it('maps the minimized volume-only payload reported in issue #51', () => {
     'primary:82:1409',
     'primary:82:1408',
   ]);
-  expect(books.map((book) => book.chapterId)).toEqual([1406, 1406, 1407, 1409, 1408]);
-  expect(books.map((book) => book.title)).toEqual([
-    'The Seven Great Monarchies Of The Ancient Eastern World, Vol 3 (pg16163-images-3)',
-    'The Seven Great Monarchies Of The Ancient Eastern World, Vol 3 (The-Seven-Great-Monarchies-Of-The-Ancient-Eastern-World-Vol-3-Media)',
-    'The Seven Great Monarchies Of The Ancient Eastern World, Vol 5',
-    'The Seven Great Monarchies Of The Ancient Eastern World, Vol 6',
-    'The Seven Great Monarchies Of The Ancient Eastern World, Vol 7',
+  expect(books.map((book) => book.pages)).toEqual([5, 4, 16, 8, 11]);
+  expect(books.map((book) => book.fileSize)).toEqual([
+    1955734, 2169759, 10039970, 2902733, 6659250,
   ]);
-  expect(books.slice(0, 2)).toMatchObject([
-    {
-      id: 'primary:82:1406:2114',
-      fileId: 2114,
-      pages: 5,
-      fileSize: 1955734,
-      chapterEpubIndex: 0,
-      multiFileChapter: true,
-      syncProgress: true,
-    },
-    {
-      id: 'primary:82:1406:2115',
-      fileId: 2115,
-      pages: 4,
-      fileSize: 2169759,
-      chapterEpubIndex: 1,
-      multiFileChapter: true,
-      syncProgress: false,
-    },
-  ]);
+  expect(books[0]).toMatchObject({
+    id: 'primary:82:1406:2114',
+    fileId: 2114,
+    fileName: 'pg16163-images-3.epub',
+    title: 'The Seven Great Monarchies Of The Ancient Eastern World, Vol 3 (pg16163-images-3)',
+    pages: 5,
+    fileSize: 1955734,
+    remoteFileSize: 1955734,
+    chapterEpubIndex: 0,
+    multiFileChapter: true,
+    syncProgress: true,
+  });
+  expect(books[1]).toMatchObject({
+    id: 'primary:82:1406:2115',
+    fileId: 2115,
+    fileName: 'The-Seven-Great-Monarchies-Of-The-Ancient-Eastern-World-Vol-3-Media.epub',
+    title:
+      'The Seven Great Monarchies Of The Ancient Eastern World, Vol 3 (The-Seven-Great-Monarchies-Of-The-Ancient-Eastern-World-Vol-3-Media)',
+    pages: 4,
+    pagesRead: 0,
+    lastReadAt: null,
+    fileSize: 2169759,
+    remoteFileSize: 2169759,
+    chapterEpubIndex: 1,
+    multiFileChapter: true,
+    syncProgress: false,
+    remoteProgressKnown: false,
+    remoteReadDateKnown: false,
+  });
+  expect(books[2]?.title).toBe('The Seven Great Monarchies Of The Ancient Eastern World, Vol 5');
   expect(books.map((book) => book.series)).toEqual(Array(5).fill(series.name));
   expect(distinctBookSeries(books[0]!)).toBe(series.name);
   expect(openBookLabel(books[0]!)).toBe(
     'Open The Seven Great Monarchies Of The Ancient Eastern World, Vol 3 (pg16163-images-3), by George Rawlinson, The Seven Great Monarchies Of The Ancient Eastern World',
+  );
+  expect(openBookLabel(books[2]!)).toBe(
+    'Open The Seven Great Monarchies Of The Ancient Eastern World, Vol 5, by George Rawlinson, The Seven Great Monarchies Of The Ancient Eastern World',
   );
 });
 
@@ -854,71 +929,382 @@ it('maps EPUBs when Kavita omits optional names, covers, or file extensions', ()
   ]);
 });
 
-it('resolves volumeNumber from parent volumes even when chapters also appear in flat arrays and filters sentinels', () => {
-  const series = {
-    id: 50,
-    name: 'Chronicles',
-    libraryId: 1,
-    format: 3,
-    pages: 200,
-    pagesRead: 0,
-    created: '2026-09-05',
-    latestReadDate: '0001-01-01T00:00:00',
-    coverImage: 'cover.png',
-  } satisfies KavitaSeries;
-  const flatChapter = {
-    id: 501,
-    title: 'Second Volume',
-    titleName: 'Second Volume',
-    volumeId: 52,
-    pages: 100,
-    pagesRead: 0,
-    summary: '',
-    format: 3,
-    sortOrder: 2,
-    minNumber: -100_000,
-    files: [{ id: 501, bytes: 2048, extension: '.epub', format: 3 }],
-    writers: [{ name: 'Author' }],
-  };
-  const specialChapter = {
-    id: 502,
-    title: 'Side Story',
-    titleName: 'Side Story',
-    volumeId: 53,
-    pages: 40,
-    pagesRead: 0,
-    summary: '',
-    format: 3,
-    sortOrder: 100_000,
-    minNumber: 100_000,
-    isSpecial: true,
-    files: [{ id: 502, bytes: 1024, extension: '.epub', format: 3 }],
-    writers: [{ name: 'Author' }],
-  };
-  const detail = {
-    chapters: [flatChapter],
-    specials: [specialChapter],
-    volumes: [{ id: 52, minNumber: 2, number: 2, chapters: [flatChapter] }],
-    storylineChapters: [],
-  } satisfies KavitaSeriesDetail;
+it('maps mixed EPUB-plus-PDF chapters using per-file pages and keeps sibling EPUB progress local', () => {
+  const series = normalizeSeriesPage([
+    {
+      id: 55,
+      libraryId: 1,
+      format: 3,
+      pages: 400,
+      pagesRead: 9,
+      name: 'Collected Editions',
+      created: '2026-09-05T00:00:00Z',
+      latestReadDate: '2026-09-06T10:00:00Z',
+    },
+  ])[0]!;
+  const detail = normalizeSeriesDetail({
+    volumes: [
+      {
+        id: 500,
+        chapters: [
+          {
+            id: 5001,
+            volumeId: 500,
+            title: 'Volume One',
+            titleName: 'Volume One',
+            pages: 320,
+            pagesRead: 18,
+            summary: '',
+            format: 3,
+            lastReadingProgressUtc: '2026-09-06T10:00:00Z',
+            writers: [{ name: 'Editor' }],
+            files: [
+              {
+                id: 9001,
+                format: 3,
+                bytes: 512000,
+                pages: 12,
+                extension: '.epub',
+                filePath: '/books/Collected/Volume-One-Text.epub',
+              },
+              {
+                id: 9002,
+                format: 4,
+                bytes: 8400000,
+                pages: 308,
+                extension: '.pdf',
+                filePath: '/books/Collected/Volume-One-Scan.pdf',
+              },
+            ],
+          },
+          {
+            id: 5002,
+            volumeId: 500,
+            title: 'Volume Two',
+            titleName: 'Volume Two',
+            pages: 25,
+            pagesRead: 9,
+            summary: '',
+            format: 3,
+            lastReadingProgressUtc: '2026-09-06T12:00:00Z',
+            writers: [{ name: 'Editor' }],
+            files: [
+              { id: 9003, format: 3, bytes: 300000, pages: 10, extension: '.epub' },
+              { id: 9004, format: 3, bytes: 450000, pages: 15, extension: '.epub' },
+            ],
+          },
+        ],
+      },
+    ],
+  });
 
-  expect(mapSeriesToBooks('primary', series, detail)).toMatchObject([
-    {
-      chapterId: 501,
-      volumeNumber: 2,
-      sortOrder: 2,
-      minNumber: null,
-    },
-    {
-      chapterId: 502,
-      volumeNumber: null,
-      sortOrder: null,
-      minNumber: null,
-    },
-  ]);
+  const books = mapSeriesToBooks('primary', series, detail);
+  expect(books).toHaveLength(3);
+  expect(books[0]).toMatchObject({
+    id: 'primary:55:5001',
+    fileId: 9001,
+    fileName: 'Volume-One-Text.epub',
+    title: 'Volume One',
+    pages: 12,
+    pagesRead: 12,
+    fileSize: 512000,
+    multiFileChapter: true,
+    syncProgress: true,
+  });
+  expect(books[1]).toMatchObject({
+    id: 'primary:55:5002:9003',
+    fileId: 9003,
+    title: 'Volume Two (File 1)',
+    pages: 10,
+    pagesRead: 9,
+    lastReadAt: '2026-09-06T12:00:00.000Z',
+    syncProgress: true,
+  });
+  expect(books[2]).toMatchObject({
+    id: 'primary:55:5002:9004',
+    fileId: 9004,
+    title: 'Volume Two (File 2)',
+    pages: 15,
+    pagesRead: 0,
+    lastReadAt: null,
+    syncProgress: false,
+    remoteProgressKnown: false,
+    remoteReadDateKnown: false,
+  });
+
+  const reversedDetail = structuredClone(detail);
+  reversedDetail.volumes![0]!.chapters[1]!.files.reverse();
+  const reversedBooks = mapSeriesToBooks('primary', series, reversedDetail);
+  expect(reversedBooks[1]).toMatchObject({
+    id: 'primary:55:5002:9004',
+    fileId: 9004,
+    title: 'Volume Two (File 2)',
+    pages: 15,
+    pagesRead: 0,
+    lastReadAt: null,
+    chapterEpubIndex: 1,
+    syncProgress: false,
+  });
+  expect(reversedBooks[2]).toMatchObject({
+    id: 'primary:55:5002:9003',
+    fileId: 9003,
+    title: 'Volume Two (File 1)',
+    pages: 10,
+    pagesRead: 9,
+    lastReadAt: '2026-09-06T12:00:00.000Z',
+    chapterEpubIndex: 0,
+    syncProgress: true,
+  });
 });
 
-it('computes distinct per-chapter coverKeys across volumes, shares keys across sibling EPUBs, and updates revisions only on cover metadata changes', () => {
+it('associates each stable fileId with its exact EPUB bytes across reversed chapter.files and ZIP entries, and rejects ambiguous metadata', async () => {
+  const baseEpub = new Uint8Array(readFileSync('dev/kavita/data/Books/lorem-ipsum.epub'));
+  const appendComment = (epub: Uint8Array, text: string): Uint8Array => {
+    const comment = new TextEncoder().encode(text);
+    const out = new Uint8Array(epub.length + comment.length);
+    out.set(epub);
+    out[epub.length - 2] = comment.length & 0xff;
+    out[epub.length - 1] = (comment.length >>> 8) & 0xff;
+    out.set(comment, epub.length);
+    return out;
+  };
+  const makeCbz = (entries: Array<{ name: string; data: Uint8Array }>): Uint8Array => {
+    const write16 = (buf: Uint8Array, pos: number, val: number) => {
+      buf[pos] = val & 0xff;
+      buf[pos + 1] = (val >>> 8) & 0xff;
+    };
+    const write32 = (buf: Uint8Array, pos: number, val: number) => {
+      write16(buf, pos, val);
+      write16(buf, pos + 2, val >>> 16);
+    };
+    const items = entries.map((entry) => ({
+      name: new TextEncoder().encode(entry.name),
+      compressed: new Uint8Array(deflateRawSync(entry.data)),
+      size: entry.data.length,
+      crc: crc32(entry.data),
+    }));
+    const localLen = items.reduce((sum, i) => sum + 30 + i.name.length + i.compressed.length, 0);
+    const centralLen = items.reduce((sum, i) => sum + 46 + i.name.length, 0);
+    const zip = new Uint8Array(localLen + centralLen + 22);
+    let offset = 0;
+    const offsets: number[] = [];
+    for (const item of items) {
+      offsets.push(offset);
+      write32(zip, offset, 0x04034b50);
+      write16(zip, offset + 4, 20);
+      write16(zip, offset + 6, 0x800);
+      write16(zip, offset + 8, 8);
+      write32(zip, offset + 14, item.crc);
+      write32(zip, offset + 18, item.compressed.length);
+      write32(zip, offset + 22, item.size);
+      write16(zip, offset + 26, item.name.length);
+      offset += 30;
+      zip.set(item.name, offset);
+      offset += item.name.length;
+      zip.set(item.compressed, offset);
+      offset += item.compressed.length;
+    }
+    const centralOffset = offset;
+    items.forEach((item, index) => {
+      write32(zip, offset, 0x02014b50);
+      write16(zip, offset + 4, 20);
+      write16(zip, offset + 6, 20);
+      write16(zip, offset + 8, 0x800);
+      write16(zip, offset + 10, 8);
+      write32(zip, offset + 16, item.crc);
+      write32(zip, offset + 20, item.compressed.length);
+      write32(zip, offset + 24, item.size);
+      write16(zip, offset + 28, item.name.length);
+      write32(zip, offset + 42, offsets[index]!);
+      offset += 46;
+      zip.set(item.name, offset);
+      offset += item.name.length;
+    });
+    write32(zip, offset, 0x06054b50);
+    write16(zip, offset + 8, items.length);
+    write16(zip, offset + 10, items.length);
+    write32(zip, offset + 12, centralLen);
+    write32(zip, offset + 16, centralOffset);
+    return zip;
+  };
+
+  const epub2114 = appendComment(baseEpub, 'edition-A');
+  const epub2115SameSize = appendComment(baseEpub, 'edition-B');
+  expect(epub2114.length).toBe(epub2115SameSize.length);
+
+  const series = normalizeSeriesPage([{ id: 82, libraryId: 1, format: 3, name: 'Monarchies' }])[0]!;
+
+  // 1. Equal byte sizes with distinct fileNames succeed across all 4 (API order x ZIP order) permutations.
+  const namedForwardDetail = normalizeSeriesDetail({
+    volumes: [
+      {
+        id: 188,
+        chapters: [
+          {
+            id: 1406,
+            volumeId: 188,
+            titleName: 'Vol 3',
+            format: 3,
+            files: [
+              {
+                id: 2114,
+                format: 3,
+                bytes: epub2114.length,
+                extension: '.epub',
+                filePath: '/books/edition-a.epub',
+              },
+              {
+                id: 2115,
+                format: 3,
+                bytes: epub2115SameSize.length,
+                extension: '.epub',
+                filePath: '/books/edition-b.epub',
+              },
+            ],
+          },
+        ],
+      },
+    ],
+  });
+  const namedReversedDetail = structuredClone(namedForwardDetail);
+  namedReversedDetail.volumes![0]!.chapters[0]!.files.reverse();
+
+  const forwardZip = makeCbz([
+    { name: 'a/edition-a.epub', data: epub2114 },
+    { name: 'b/edition-b.epub', data: epub2115SameSize },
+  ]);
+  const reversedZip = makeCbz([
+    { name: 'b/edition-b.epub', data: epub2115SameSize },
+    { name: 'a/edition-a.epub', data: epub2114 },
+  ]);
+
+  for (const mappedDetail of [namedForwardDetail, namedReversedDetail]) {
+    const mappedBooks = mapSeriesToBooks('primary', series, mappedDetail);
+    const book2114 = mappedBooks.find((book) => book.fileId === 2114)!;
+    const book2115 = mappedBooks.find((book) => book.fileId === 2115)!;
+    for (const archive of [forwardZip, reversedZip]) {
+      const reader = async (offset: number, length: number) =>
+        archive.slice(offset, offset + length);
+      await expect(
+        prepareDownloadedEpub(
+          archive.length,
+          reader,
+          buildBookArchiveTarget(book2114, mappedBooks),
+        ),
+      ).resolves.toEqual(epub2114);
+      await expect(
+        prepareDownloadedEpub(
+          archive.length,
+          reader,
+          buildBookArchiveTarget(book2115, mappedBooks),
+        ),
+      ).resolves.toEqual(epub2115SameSize);
+    }
+
+    // Direct top-level EPUB responses for known multi-EPUB chapters reject even when byte size matches.
+    await expect(
+      prepareDownloadedEpub(
+        epub2114.length,
+        async (offset, length) => epub2114.slice(offset, offset + length),
+        buildBookArchiveTarget(book2114, mappedBooks),
+      ),
+    ).rejects.toBeInstanceOf(EpubValidationError);
+    await expect(
+      prepareDownloadedEpub(
+        epub2115SameSize.length,
+        async (offset, length) => epub2115SameSize.slice(offset, offset + length),
+        buildBookArchiveTarget(book2115, mappedBooks),
+      ),
+    ).rejects.toBeInstanceOf(EpubValidationError);
+  }
+
+  // Case-variant siblings Book.epub and book.epub with distinct sizes reject partial responses containing only the other sibling.
+  const epub2115Larger = appendComment(baseEpub, 'vol3-secondary-larger-edition');
+  const caseVariantDetail = normalizeSeriesDetail({
+    volumes: [
+      {
+        id: 188,
+        chapters: [
+          {
+            id: 1406,
+            volumeId: 188,
+            titleName: 'Vol 3',
+            format: 3,
+            files: [
+              {
+                id: 2114,
+                format: 3,
+                bytes: epub2114.length,
+                extension: '.epub',
+                filePath: '/books/ed1/Book.epub',
+              },
+              {
+                id: 2115,
+                format: 3,
+                bytes: epub2115Larger.length,
+                extension: '.epub',
+                filePath: '/books/ed2/book.epub',
+              },
+            ],
+          },
+        ],
+      },
+    ],
+  });
+  const caseVariantBooks = mapSeriesToBooks('primary', series, caseVariantDetail);
+  const upperBook = caseVariantBooks.find((book) => book.fileId === 2114)!;
+  const lowerBook = caseVariantBooks.find((book) => book.fileId === 2115)!;
+  const onlyLowerZip = makeCbz([{ name: 'ed2/book.epub', data: epub2115Larger }]);
+  await expect(
+    prepareDownloadedEpub(
+      onlyLowerZip.length,
+      async (offset, length) => onlyLowerZip.slice(offset, offset + length),
+      buildBookArchiveTarget(upperBook, caseVariantBooks),
+    ),
+  ).rejects.toBeInstanceOf(EpubValidationError);
+  await expect(
+    prepareDownloadedEpub(
+      onlyLowerZip.length,
+      async (offset, length) => onlyLowerZip.slice(offset, offset + length),
+      buildBookArchiveTarget(lowerBook, caseVariantBooks),
+    ),
+  ).resolves.toEqual(epub2115Larger);
+
+  // 2. Ambiguous metadata (missing fileName + identical byte sizes) rejects instead of swapping bytes on reorder.
+  const ambiguousDetail = normalizeSeriesDetail({
+    volumes: [
+      {
+        id: 188,
+        chapters: [
+          {
+            id: 1406,
+            volumeId: 188,
+            titleName: 'Vol 3',
+            format: 3,
+            files: [
+              { id: 2115, format: 3, bytes: epub2115SameSize.length, extension: '.epub' },
+              { id: 2114, format: 3, bytes: epub2114.length, extension: '.epub' },
+            ],
+          },
+        ],
+      },
+    ],
+  });
+  const ambiguousBooks = mapSeriesToBooks('primary', series, ambiguousDetail);
+  for (const book of ambiguousBooks) {
+    for (const archive of [forwardZip, reversedZip]) {
+      await expect(
+        prepareDownloadedEpub(
+          archive.length,
+          async (offset, length) => archive.slice(offset, offset + length),
+          buildBookArchiveTarget(book, ambiguousBooks),
+        ),
+      ).rejects.toBeInstanceOf(EpubValidationError);
+    }
+  }
+});
+
+it('computes distinct per-book coverKeys across volumes and updates revisions only on cover metadata changes', () => {
   const series = {
     id: 82,
     name: 'The Seven Great Monarchies Of The Ancient Eastern World',
@@ -934,13 +1320,12 @@ it('computes distinct per-chapter coverKeys across volumes, shares keys across s
   const books = mapSeriesToBooks('primary', series, issue51VolumeDetail);
   const keys = books.map((book) => bookCoverKey(book));
   expect(keys).toHaveLength(5);
-  expect(keys[0]).toBe(keys[1]);
-  const distinctKeys = [...new Set(keys)];
-  expect(distinctKeys).toHaveLength(4);
-  expect(distinctKeys[0]).toMatch(/^s82-v188-c1406\.cvs--[a-z0-9]+$/);
-  expect(distinctKeys[1]).toMatch(/^s82-v189-c1407\.cvs--[a-z0-9]+$/);
-  expect(distinctKeys[2]).toMatch(/^s82-v191-c1409\.cvs--[a-z0-9]+$/);
-  expect(distinctKeys[3]).toMatch(/^s82-v190-c1408\.cvs--[a-z0-9]+$/);
+  expect(new Set(keys).size).toBe(4);
+  expect(keys[0]).toMatch(/^s82-v188-c1406\.cvs--[a-z0-9]+$/);
+  expect(keys[1]).toBe(keys[0]);
+  expect(keys[2]).toMatch(/^s82-v189-c1407\.cvs--[a-z0-9]+$/);
+  expect(keys[3]).toMatch(/^s82-v191-c1409\.cvs--[a-z0-9]+$/);
+  expect(keys[4]).toMatch(/^s82-v190-c1408\.cvs--[a-z0-9]+$/);
 
   const firstChapter = issue51VolumeDetail.volumes[0]!.chapters[0]!;
   const firstVolume = issue51VolumeDetail.volumes[0]!;
@@ -974,7 +1359,8 @@ it('computes distinct per-chapter coverKeys across volumes, shares keys across s
   expect(coverSlotKey(keys[0]!)).toBe('s82-v188-c1406');
   expect(coverSlotKey(chapterCoverUpdated)).toBe('s82-v188-c1406');
   expect(coverSlotKey(volumeCoverUpdated)).toBe('s82-v188-c1406');
-  expect(distinctKeys.map((key) => coverSlotKey(key ?? ''))).toEqual([
+  expect(keys.map((key) => coverSlotKey(key ?? ''))).toEqual([
+    's82-v188-c1406',
     's82-v188-c1406',
     's82-v189-c1407',
     's82-v191-c1409',
@@ -1016,6 +1402,7 @@ it('encodes skipped cover scopes for zero volumeId and hasCoverImage === false',
     bookCoverKey({ seriesId: 82, volumeId: 0, chapterId: 1406, coverKey: noneKey }),
   ).toBeNull();
 });
+
 it('derives stable chapterKey markers while keeping composite server:series:chapter IDs', () => {
   const series = {
     id: 42,
@@ -1078,300 +1465,6 @@ it('derives stable chapterKey markers while keeping composite server:series:chap
       remoteFileSize: 160000,
     },
   ]);
-});
-
-it('maps only EPUB files from mixed-format chapters and indexes EPUB siblings independently', () => {
-  const series = {
-    id: 15,
-    name: 'Mixed Files',
-    libraryId: 1,
-    format: 3,
-    pages: 30,
-    pagesRead: 0,
-    created: '2026-09-05',
-    latestReadDate: '0001-01-01T00:00:00',
-    coverImage: 'cover.png',
-  } satisfies KavitaSeries;
-  const detail = {
-    chapters: [
-      {
-        id: 150,
-        title: 'Collected Edition',
-        titleName: 'Collected Edition',
-        volumeId: 15,
-        pages: 90,
-        pagesRead: 12,
-        summary: '',
-        format: 3,
-        sortOrder: 1,
-        minNumber: 1,
-        hasMultipleFiles: true,
-        files: [
-          {
-            id: 900,
-            fileName: 'Collected-Edition-Scan.pdf',
-            bytes: 9999,
-            pages: 60,
-            extension: '.pdf',
-            format: 4,
-          },
-          {
-            id: 901,
-            fileName: '/books/Collected Edition Main.epub',
-            bytes: 3000,
-            pages: 18,
-            extension: '.epub',
-            format: 3,
-          },
-          {
-            id: 902,
-            fileName: '/books/Collected Edition Appendix.epub',
-            bytes: 1500,
-            pages: 12,
-            extension: '.epub',
-            format: 3,
-          },
-        ],
-        writers: [],
-        lastReadingProgressUtc: '2026-09-05T10:00:00',
-      },
-    ],
-    specials: [],
-    volumes: [],
-    storylineChapters: [],
-  } satisfies KavitaSeriesDetail;
-
-  expect(mapSeriesToBooks('primary', series, detail)).toMatchObject([
-    {
-      id: 'primary:15:150:901',
-      fileId: 901,
-      fileName: 'Collected Edition Main.epub',
-      title: 'Collected Edition (Collected Edition Main)',
-      pages: 18,
-      pagesRead: 12,
-      lastReadAt: '2026-09-05T10:00:00.000Z',
-      fileSize: 3000,
-      remoteFileSize: 3000,
-      chapterEpubIndex: 0,
-      multiFileChapter: true,
-      syncProgress: true,
-      sortOrder: 1,
-      minNumber: 1,
-    },
-    {
-      id: 'primary:15:150:902',
-      fileId: 902,
-      fileName: 'Collected Edition Appendix.epub',
-      title: 'Collected Edition (Collected Edition Appendix)',
-      pages: 12,
-      pagesRead: 0,
-      lastReadAt: null,
-      fileSize: 1500,
-      remoteFileSize: 1500,
-      chapterEpubIndex: 1,
-      multiFileChapter: true,
-      syncProgress: false,
-      sortOrder: 1,
-      minNumber: 1,
-    },
-  ]);
-});
-
-it('assigns stable file-scoped IDs when Kavita reverses multi-file chapter file order', () => {
-  const series = {
-    id: 16,
-    name: 'Order Check',
-    libraryId: 1,
-    format: 3,
-    pages: 30,
-    pagesRead: 8,
-    created: '2026-09-05',
-    latestReadDate: '2026-09-05T12:00:00',
-    coverImage: 'cover.png',
-  } satisfies KavitaSeries;
-  const files = [
-    {
-      id: 1601,
-      fileName: 'Order Check Main.epub',
-      bytes: 2200,
-      pages: 20,
-      extension: '.epub',
-      format: 3,
-    },
-    {
-      id: 1602,
-      fileName: 'Order Check Bonus.epub',
-      bytes: 1100,
-      pages: 10,
-      extension: '.epub',
-      format: 3,
-    },
-  ];
-  const makeDetail = (orderedFiles: typeof files): KavitaSeriesDetail => ({
-    chapters: [
-      {
-        id: 160,
-        title: 'Order Check',
-        titleName: 'Order Check',
-        volumeId: 16,
-        pages: 30,
-        pagesRead: 8,
-        summary: '',
-        format: 3,
-        hasMultipleFiles: true,
-        files: orderedFiles,
-        writers: [],
-        lastReadingProgressUtc: '2026-09-05T12:00:00',
-      },
-    ],
-    specials: [],
-    volumes: [],
-    storylineChapters: [],
-  });
-
-  const initial = mapSeriesToBooks('primary', series, makeDetail(files));
-  const reversed = mapSeriesToBooks('primary', series, makeDetail([...files].reverse()));
-
-  expect(initial.map((book) => ({ id: book.id, fileId: book.fileId }))).toEqual([
-    { id: 'primary:16:160:1601', fileId: 1601 },
-    { id: 'primary:16:160:1602', fileId: 1602 },
-  ]);
-  expect(
-    reversed.map((book) => ({
-      id: book.id,
-      fileId: book.fileId,
-      chapterEpubIndex: book.chapterEpubIndex,
-      syncProgress: book.syncProgress,
-      pagesRead: book.pagesRead,
-    })),
-  ).toEqual([
-    {
-      id: 'primary:16:160:1602',
-      fileId: 1602,
-      chapterEpubIndex: 1,
-      syncProgress: false,
-      pagesRead: 0,
-    },
-    {
-      id: 'primary:16:160:1601',
-      fileId: 1601,
-      chapterEpubIndex: 0,
-      syncProgress: true,
-      pagesRead: 8,
-    },
-  ]);
-});
-
-it('disambiguates sibling EPUB titles across path, stem, prefix, suffix, and duplicate file names', () => {
-  const series = {
-    id: 17,
-    name: 'Archive Permutations',
-    libraryId: 1,
-    format: 3,
-    pages: 40,
-    pagesRead: 0,
-    created: '2026-09-05',
-    latestReadDate: '0001-01-01T00:00:00',
-    coverImage: 'cover.png',
-  } satisfies KavitaSeries;
-  const detail = {
-    chapters: [
-      {
-        id: 170,
-        title: 'Collected Story',
-        titleName: 'Collected Story',
-        volumeId: 17,
-        pages: 20,
-        pagesRead: 0,
-        summary: '',
-        format: 3,
-        hasMultipleFiles: true,
-        files: [
-          {
-            id: 1701,
-            fileName: 'C:\\Library\\Collected Story\\Collected Story.epub',
-            bytes: 1000,
-            pages: 10,
-            extension: '.epub',
-            format: 3,
-          },
-          {
-            id: 1702,
-            fileName: '/library/Collected Story/Bonus_Notes — Collected Story.epub',
-            bytes: 1200,
-            pages: 10,
-            extension: '.epub',
-            format: 3,
-          },
-          {
-            id: 1703,
-            fileName: '   ',
-            bytes: 900,
-            pages: 0,
-            extension: '.epub',
-            format: 3,
-          },
-        ],
-        writers: [],
-      },
-      {
-        id: 171,
-        title: 'Duplicate Basenames',
-        titleName: 'Duplicate Basenames',
-        volumeId: 17,
-        pages: 20,
-        pagesRead: 0,
-        summary: '',
-        format: 3,
-        hasMultipleFiles: true,
-        files: [
-          {
-            id: 1711,
-            fileName: '/disc-1/Duplicate Basenames.epub',
-            bytes: 1000,
-            pages: 10,
-            extension: '.epub',
-            format: 3,
-          },
-          {
-            id: 1712,
-            fileName: '/disc-2/duplicate basenames.epub',
-            bytes: 1000,
-            pages: 10,
-            extension: '.epub',
-            format: 3,
-          },
-        ],
-        writers: [],
-      },
-    ],
-    specials: [],
-    volumes: [],
-    storylineChapters: [],
-  } satisfies KavitaSeriesDetail;
-
-  const books = mapSeriesToBooks('primary', series, detail);
-  expect(books.map((book) => book.title)).toEqual([
-    'Collected Story (Collected Story)',
-    'Collected Story (Bonus_Notes — Collected Story)',
-    'Collected Story (File 3)',
-    'Duplicate Basenames (Duplicate Basenames)',
-    'Duplicate Basenames (duplicate basenames)',
-  ]);
-  expect(books[2]).toMatchObject({
-    id: 'primary:17:170:1703',
-    fileName: null,
-    pages: 0,
-  });
-
-  const duplicateSiblings = books.slice(3);
-  expect(buildBookArchiveTarget(duplicateSiblings[0]!, books)).toEqual({
-    multiEpub: true,
-    epubIndex: 0,
-    fileName: 'Duplicate Basenames.epub',
-    expectedByteSize: 1000,
-    ambiguous: true,
-  });
 });
 
 it('normalizes 7-tick zoneless, leap-day, and offset chapter dates to canonical UTC while rejecting February 30 and preserving unread sentinels', () => {

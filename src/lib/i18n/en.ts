@@ -148,14 +148,9 @@ export const en = {
   'library.settingsTitle': 'Settings',
   'library.refreshLibraryAriaLabel': 'Refresh library',
   'library.refreshTitle': 'Refresh',
-  'library.continueReading': 'Continue reading',
   'library.continueReadingNextVolume': 'Continue reading · Next volume',
-  'library.seriesVolume': '{series} · Vol. {volume}',
   'library.downloadToResumeSuffix': '· Download to resume',
-  'library.readyOfflineRemovedStartNextVolume':
-    'Ready offline · Removed from server · Start next volume',
-  'library.readyOfflineStartNextVolume': 'Ready offline · Start next volume',
-  'library.downloadAndStartNextVolume': 'Download and start next volume',
+  'library.continueReading': 'Continue reading',
   'library.unknownAuthor': 'Unknown author',
   'library.complete': 'complete',
   'library.completeRemovedFromServer': 'complete, removed from server',
@@ -182,6 +177,10 @@ export const en = {
   'library.allAuthors': 'All authors',
   'library.series': 'Series',
   'library.allSeries': 'All series',
+  'library.clearFilterValue': 'Clear {label} filter',
+  'library.filterSelectedAnnouncement': '{label}: {value}',
+  'library.filterMatchesShown': '{shown} options available.',
+  'library.filterNoMatches': 'No matching options.',
   'library.viewAriaLabel': 'Library view',
   'library.viewGrid': 'Grid',
   'library.viewList': 'List',
@@ -245,6 +244,7 @@ export const en = {
   'library.msg.downloadBusy':
     'A book is already downloading or being cleaned up. Try again when it finishes.',
   'library.msg.downloadOffline': 'No network connection. Connect to Kavita to download this book.',
+  'library.msg.downloadCancelled': 'Download cancelled for {title}.',
   'library.msg.downloadingBook': 'Downloading {title}...',
   'library.msg.downloadAuthRejected':
     'Kavita rejected authentication for this download. Check your API key.',
@@ -278,6 +278,8 @@ export const en = {
     'Turnleaf could not read the downloaded book. The file was kept. Try opening it again.',
   'library.msg.openProgressFailed':
     'Turnleaf could not load the saved reading position. Try opening the book again.',
+  'library.msg.downloadedFileMissingOffline':
+    'The downloaded file is missing. Connect to Kavita to download it again.',
   'library.msg.downloadedFileMissing': 'The downloaded file is missing. Download it again.',
   'library.msg.savedPositionChangedReopen':
     'The saved reading position changed. Open the book again.',
@@ -287,8 +289,6 @@ export const en = {
   'library.msg.removedNotesRetained':
     '{title} is no longer available on Kavita, so its EPUB cannot be downloaded. Local bookmarks and notes remain saved on this device.',
   'library.msg.couldNotDownloadBook': 'Turnleaf could not download this book.',
-  'library.msg.connectToDownloadNextVolume': 'Connect to Kavita to download the next volume.',
-  'library.msg.couldNotDownloadNextVolume': 'Turnleaf could not download the next volume.',
   'library.msg.kavitaUnavailableSavedHere':
     'Kavita is unavailable. Your reading position is saved here.',
   'library.msg.progressWaitingToUpload':
@@ -317,11 +317,6 @@ export const en = {
   // Book actions modal
   'bookActions.eyebrow': 'Book actions',
   'bookActions.closeAriaLabel': 'Close book actions',
-  'bookActions.pagesOne': '{count} page',
-  'bookActions.pagesOther': '{count} pages',
-  'bookActions.savedOnThisDevice': 'Saved on this device',
-  'bookActions.epubSize': 'EPUB · {size}',
-  'bookActions.loadingSynopsis': 'Loading synopsis…',
   'bookActions.removedWarning':
     'Removed from server. Removing this download deletes your saved copy, and it cannot be downloaded again from Kavita.',
   'bookActions.removedNotesWarning':
@@ -332,6 +327,7 @@ export const en = {
   'bookActions.downloadAndOpen': 'Download and open',
   'bookActions.updateDownload': 'Update download',
   'bookActions.downloadForOffline': 'Download for offline',
+  'bookActions.savedOnThisDevice': 'Saved on this device',
   'bookActions.syncFurthestRead': 'Sync furthest read',
   'bookActions.markAsRead': 'Mark as read',
   'bookActions.removeDownload': 'Remove download',
@@ -473,7 +469,7 @@ export const en = {
   'reader.copyText': 'Copy text',
   'reader.liveLocation': '{section}, page {page} of {total}, {progress} complete.',
   'reader.keyboardHelp':
-    'Use Left or Page Up for the previous page. Use Right, Page Down, or Space for the next page. Press Escape to close an open reader panel or clear selected text.',
+    'Use Left, Up, Page Up, or Shift+Space for the previous page. Use Right, Down, Page Down, or Space for the next page. Press Escape to close an open reader panel or clear selected text.',
   'reader.pageNavigationAriaLabel': 'Page navigation',
   'reader.previousPage': 'Previous page',
   'reader.nextPage': 'Next page',
@@ -487,6 +483,7 @@ export const en = {
   'reader.toolbar.textAriaLabel': 'Text, reading appearance',
   'reader.toolbar.textTitle': 'Reading appearance',
   'reader.toolbar.text': 'Text',
+  'reader.toolbar.marksActiveAriaLabel': 'Marks, page bookmarked, bookmarks and history',
   'reader.toolbar.marksAriaLabel': 'Marks, bookmarks and history',
   'reader.toolbar.marksTitle': 'Open bookmarks and history',
   'reader.toolbar.marks': 'Marks',
@@ -516,6 +513,8 @@ export const en = {
   'reader.appearance.pageMargins': 'Page margins',
   'reader.appearance.bottomMargin': 'Bottom margin',
   'reader.appearance.paragraphSpacing': 'Paragraph spacing',
+  'reader.appearance.letterSpacing': 'Letter spacing',
+  'reader.appearance.wordSpacing': 'Word spacing',
   'reader.appearance.em': '{value} em',
   'reader.appearance.alignment': 'Alignment',
   'reader.appearance.alignmentNatural': 'Natural',
@@ -641,6 +640,7 @@ export const en = {
   'reader.annotations.selectionCopied': 'Selected text copied.',
   'reader.annotations.selectionCopyFailed': 'Turnleaf could not copy the selection.',
   'reader.annotations.markdownCopied': 'Markdown copied.',
+  'reader.annotations.savedMarkdown': 'Saved Markdown as {filename}.',
   'reader.annotations.savedToDocuments': 'Saved to Documents as {filename}.',
   'reader.annotations.copyFallback': 'Copy the Markdown from the field below.',
   'reader.annotations.markdownHeading': 'Notes for {title}',
@@ -667,24 +667,6 @@ export const en = {
     'The location before this link is no longer available in the current EPUB.',
   'reader.error.pageDisplayFailed': 'This page could not be displayed. Try reopening the book.',
 
-  // Reader end-of-book continuation
-  'reader.endOfBook.dismissAriaLabel': 'Dismiss end of book prompt',
-  'reader.endOfBook.eyebrow': 'Book completed',
-  'reader.endOfBook.title': 'Finished {title}',
-  'reader.endOfBook.upNextPrefix': 'Up next:',
-  'reader.endOfBook.upNextInSeriesPrefix': 'Up next in {series}:',
-  'reader.endOfBook.finalPageReached': 'You have reached the final page of this book.',
-  'reader.endOfBook.openingNextVolume': 'Opening next volume…',
-  'reader.endOfBook.continueToNext': 'Continue to {title}',
-  'reader.endOfBook.downloadAndReadNext': 'Download and read {title}',
-  'reader.endOfBook.nextUnavailableOffline': 'Next volume unavailable offline',
-  'reader.endOfBook.stayOnPage': 'Stay on page',
-  'reader.endOfBook.openNextFailed': 'Turnleaf could not open the next volume.',
-  'reader.endOfBook.announceNextReady': 'Finished {title}. Next volume ready: {nextTitle}.',
-  'reader.endOfBook.announceNextOffline':
-    'Finished {title}. Next volume {nextTitle} is unavailable offline.',
-  'reader.endOfBook.announceFinished': 'Finished {title}. You have reached the end of this book.',
-
   // Reader illustration viewer
   'reader.imageViewer.title': 'Illustration viewer',
   'reader.imageViewer.closeAriaLabel': 'Close illustration viewer',
@@ -704,6 +686,7 @@ export const en = {
   'bookLabels.byAuthor': 'by {author}',
   'bookLabels.removedFromServer': 'removed from server',
   'bookLabels.updateAvailable': 'update available',
+  'bookLabels.cancelDownloadFor': 'Cancel download for {title}',
   'bookLabels.downloadProgressFor': 'Download progress for {title}',
   'bookLabels.downloadInProgress': 'Download in progress',
   'bookLabels.percentDownloaded': '{percent}% downloaded',

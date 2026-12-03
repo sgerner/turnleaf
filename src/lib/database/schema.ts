@@ -1,6 +1,3 @@
-export const BOOKS_SERVER_FILE_INDEX_NAME = 'books_server_file_idx';
-export const BOOKS_SERVER_FILE_INDEX_SQL = `CREATE INDEX IF NOT EXISTS ${BOOKS_SERVER_FILE_INDEX_NAME} ON books(server_id, file_id);`;
-
 export const V8_MIGRATION_VERSION = 8;
 
 export const V8_BOOK_COLUMNS = [
@@ -27,6 +24,10 @@ export const V10_BOOK_COLUMNS = [
   { name: 'min_number', definition: 'REAL' },
   { name: 'volume_number', definition: 'REAL' },
 ] as const;
+
+export const BOOKS_SERVER_FILE_INDEX_NAME = 'books_server_file_idx';
+
+export const BOOKS_SERVER_FILE_INDEX_SQL = `CREATE INDEX IF NOT EXISTS ${BOOKS_SERVER_FILE_INDEX_NAME} ON books(server_id, file_id);`;
 
 export const migrations = [
   {

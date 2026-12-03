@@ -148,13 +148,9 @@ export const hi: PartialMessages = {
   'library.settingsTitle': 'सेटिंग्स',
   'library.refreshLibraryAriaLabel': 'लाइब्रेरी रीफ़्रेश करें',
   'library.refreshTitle': 'रीफ़्रेश करें',
-  'library.continueReading': 'पढ़ना जारी रखें',
   'library.continueReadingNextVolume': 'पढ़ना जारी रखें · अगला खंड',
-  'library.seriesVolume': '{series} · खंड {volume}',
   'library.downloadToResumeSuffix': '· जारी रखने के लिए डाउनलोड करें',
-  'library.readyOfflineRemovedStartNextVolume': 'ऑफ़लाइन तैयार · सर्वर से हटाया गया · अगला खंड शुरू करें',
-  'library.readyOfflineStartNextVolume': 'ऑफ़लाइन तैयार · अगला खंड शुरू करें',
-  'library.downloadAndStartNextVolume': 'डाउनलोड करें और अगला खंड शुरू करें',
+  'library.continueReading': 'पढ़ना जारी रखें',
   'library.unknownAuthor': 'अज्ञात लेखक',
   'library.complete': 'पूर्ण',
   'library.completeRemovedFromServer': 'पूर्ण, सर्वर से हटाया गया',
@@ -181,6 +177,10 @@ export const hi: PartialMessages = {
   'library.allAuthors': 'सभी लेखक',
   'library.series': 'श्रृंखला',
   'library.allSeries': 'सभी श्रृंखलाएं',
+  'library.clearFilterValue': '{label} फ़िल्टर साफ करें',
+  'library.filterSelectedAnnouncement': '{label}: {value}',
+  'library.filterMatchesShown': '{shown} विकल्प उपलब्ध हैं।',
+  'library.filterNoMatches': 'कोई मेल खाता विकल्प नहीं।',
   'library.viewAriaLabel': 'लाइब्रेरी दृश्य',
   'library.viewGrid': 'ग्रिड',
   'library.viewList': 'सूची',
@@ -240,6 +240,7 @@ export const hi: PartialMessages = {
   'library.msg.refreshFailed': 'Kavita लाइब्रेरी रीफ़्रेश नहीं हो सकी। {savedBooks}',
   'library.msg.downloadBusy': 'एक पुस्तक पहले से डाउनलोड या साफ हो रही है। इसके पूरा होने के बाद प्रयास करें।',
   'library.msg.downloadOffline': 'नेटवर्क कनेक्शन नहीं है। इस पुस्तक को डाउनलोड करने के लिए Kavita से जुड़ें।',
+  'library.msg.downloadCancelled': '{title} का डाउनलोड रद्द किया गया।',
   'library.msg.downloadingBook': '{title} डाउनलोड हो रही है…',
   'library.msg.downloadAuthRejected':
     'Kavita ने इस डाउनलोड के लिए प्रमाणीकरण अस्वीकार कर दिया। अपनी API कुंजी जांचें।',
@@ -270,6 +271,8 @@ export const hi: PartialMessages = {
     'Turnleaf डाउनलोड की गई पुस्तक नहीं पढ़ सका। फ़ाइल सुरक्षित रखी गई है। इसे फिर से खोलने का प्रयास करें।',
   'library.msg.openProgressFailed':
     'Turnleaf सहेजी गई पठन स्थिति लोड नहीं कर सका। पुस्तक फिर से खोलने का प्रयास करें।',
+  'library.msg.downloadedFileMissingOffline':
+    'डाउनलोड की गई फ़ाइल गायब है। इसे फिर से डाउनलोड करने के लिए Kavita से जुड़ें।',
   'library.msg.downloadedFileMissing': 'डाउनलोड की गई फ़ाइल गायब है। इसे फिर से डाउनलोड करें।',
   'library.msg.savedPositionChangedReopen': 'सहेजी गई पठन स्थिति बदल गई। पुस्तक फिर से खोलें।',
   'library.msg.saveRemotePositionFailed':
@@ -278,8 +281,6 @@ export const hi: PartialMessages = {
   'library.msg.removedNotesRetained':
     '{title} अब Kavita पर उपलब्ध नहीं है, इसलिए इसका EPUB डाउनलोड नहीं किया जा सकता। स्थानीय बुकमार्क और नोट्स इस डिवाइस पर सहेजे रहते हैं।',
   'library.msg.couldNotDownloadBook': 'Turnleaf यह पुस्तक डाउनलोड नहीं कर सका।',
-  'library.msg.connectToDownloadNextVolume': 'अगला खंड डाउनलोड करने के लिए Kavita से जुड़ें।',
-  'library.msg.couldNotDownloadNextVolume': 'Turnleaf अगला खंड डाउनलोड नहीं कर सका।',
   'library.msg.kavitaUnavailableSavedHere': 'Kavita उपलब्ध नहीं है। आपकी पठन स्थिति यहां सहेजी गई है।',
   'library.msg.progressWaitingToUpload': 'पठन प्रगति यहां सहेजी गई है और अभी अपलोड की प्रतीक्षा में है।',
   'library.msg.newerPositionSavedHere':
@@ -307,11 +308,6 @@ export const hi: PartialMessages = {
   // Book actions modal
   'bookActions.eyebrow': 'पुस्तक क्रियाएं',
   'bookActions.closeAriaLabel': 'पुस्तक क्रियाएं बंद करें',
-  'bookActions.pagesOne': '{count} पृष्ठ',
-  'bookActions.pagesOther': '{count} पृष्ठ',
-  'bookActions.savedOnThisDevice': 'इस डिवाइस पर सहेजा गया',
-  'bookActions.epubSize': 'EPUB · {size}',
-  'bookActions.loadingSynopsis': 'सारांश लोड हो रहा है…',
   'bookActions.removedWarning':
     'सर्वर से हटाया गया। इस डाउनलोड को हटाने से आपकी स्थानीय प्रति हट जाएगी और इसे Kavita से दोबारा डाउनलोड नहीं किया जा सकेगा।',
   'bookActions.removedNotesWarning':
@@ -322,6 +318,7 @@ export const hi: PartialMessages = {
   'bookActions.downloadAndOpen': 'डाउनलोड करें और खोलें',
   'bookActions.updateDownload': 'डाउनलोड अपडेट करें',
   'bookActions.downloadForOffline': 'ऑफ़लाइन पढ़ने के लिए डाउनलोड करें',
+  'bookActions.savedOnThisDevice': 'इस डिवाइस पर सहेजा गया',
   'bookActions.syncFurthestRead': 'सबसे आगे की पठन स्थिति सिंक करें',
   'bookActions.markAsRead': 'पढ़ा हुआ चिह्नित करें',
   'bookActions.removeDownload': 'डाउनलोड हटाएं',
@@ -459,7 +456,7 @@ export const hi: PartialMessages = {
   'reader.copyText': 'टेक्स्ट कॉपी करें',
   'reader.liveLocation': '{section}, पृष्ठ {page} / {total}, {progress} पूर्ण।',
   'reader.keyboardHelp':
-    'पिछले पृष्ठ के लिए बायां तीर या Page Up उपयोग करें। अगले पृष्ठ के लिए दायां तीर, Page Down या Space उपयोग करें। खुले पैनल को बंद करने या चयन हटाने के लिए Escape दबाएं।',
+    'पिछले पृष्ठ के लिए बायां तीर, ऊपर तीर, Page Up या Shift+Space उपयोग करें। अगले पृष्ठ के लिए दायां तीर, नीचे तीर, Page Down या Space उपयोग करें। खुले पैनल को बंद करने या चयन हटाने के लिए Escape दबाएं।',
   'reader.pageNavigationAriaLabel': 'पृष्ठ नेविगेशन',
   'reader.previousPage': 'पिछला पृष्ठ',
   'reader.nextPage': 'अगला पृष्ठ',
@@ -473,6 +470,7 @@ export const hi: PartialMessages = {
   'reader.toolbar.textAriaLabel': 'टेक्स्ट, पठन रूप-रंग',
   'reader.toolbar.textTitle': 'पठन रूप-रंग',
   'reader.toolbar.text': 'टेक्स्ट',
+  'reader.toolbar.marksActiveAriaLabel': 'बुकमार्क, पृष्ठ बुकमार्क किया गया, बुकमार्क और इतिहास',
   'reader.toolbar.marksAriaLabel': 'बुकमार्क और इतिहास',
   'reader.toolbar.marksTitle': 'बुकमार्क और इतिहास खोलें',
   'reader.toolbar.marks': 'बुकमार्क',
@@ -502,6 +500,8 @@ export const hi: PartialMessages = {
   'reader.appearance.pageMargins': 'पृष्ठ हाशिया',
   'reader.appearance.bottomMargin': 'निचला हाशिया',
   'reader.appearance.paragraphSpacing': 'अनुच्छेद अंतराल',
+  'reader.appearance.letterSpacing': 'अक्षरों के बीच अंतर',
+  'reader.appearance.wordSpacing': 'शब्दों के बीच अंतर',
   'reader.appearance.em': '{value} em',
   'reader.appearance.alignment': 'संरेखण',
   'reader.appearance.alignmentNatural': 'स्वाभाविक',
@@ -625,6 +625,7 @@ export const hi: PartialMessages = {
   'reader.annotations.selectionCopied': 'चयनित टेक्स्ट कॉपी हो गया।',
   'reader.annotations.selectionCopyFailed': 'Turnleaf चयन कॉपी नहीं कर सका।',
   'reader.annotations.markdownCopied': 'Markdown कॉपी हो गया।',
+  'reader.annotations.savedMarkdown': 'Markdown को {filename} के रूप में सहेजा गया।',
   'reader.annotations.savedToDocuments': 'दस्तावेज़ में {filename} के रूप में सहेजा गया।',
   'reader.annotations.copyFallback': 'नीचे दिए गए फ़ील्ड से Markdown कॉपी करें।',
   'reader.annotations.markdownHeading': '{title} के नोट्स',
@@ -648,23 +649,6 @@ export const hi: PartialMessages = {
   'reader.error.linkLocationUnavailable': 'इस लिंक से पहले का स्थान वर्तमान EPUB में अब उपलब्ध नहीं है।',
   'reader.error.pageDisplayFailed': 'यह पृष्ठ प्रदर्शित नहीं किया जा सका। पुस्तक फिर से खोलने का प्रयास करें।',
 
-  // Reader end-of-book continuation
-  'reader.endOfBook.dismissAriaLabel': 'पुस्तक समाप्ति संदेश बंद करें',
-  'reader.endOfBook.eyebrow': 'पुस्तक पूर्ण',
-  'reader.endOfBook.title': '{title} पूर्ण',
-  'reader.endOfBook.upNextPrefix': 'अगला:',
-  'reader.endOfBook.upNextInSeriesPrefix': '{series} में अगला:',
-  'reader.endOfBook.finalPageReached': 'आप इस पुस्तक के अंतिम पृष्ठ पर पहुंच गए हैं।',
-  'reader.endOfBook.openingNextVolume': 'अगला खंड खुल रहा है…',
-  'reader.endOfBook.continueToNext': '{title} जारी रखें',
-  'reader.endOfBook.downloadAndReadNext': '{title} डाउनलोड करें और पढ़ें',
-  'reader.endOfBook.nextUnavailableOffline': 'अगला खंड ऑफ़लाइन उपलब्ध नहीं है',
-  'reader.endOfBook.stayOnPage': 'इसी पृष्ठ पर रहें',
-  'reader.endOfBook.openNextFailed': 'Turnleaf अगला खंड नहीं खोल सका।',
-  'reader.endOfBook.announceNextReady': '{title} पूर्ण। अगला खंड तैयार: {nextTitle}।',
-  'reader.endOfBook.announceNextOffline': '{title} पूर्ण। अगला खंड {nextTitle} ऑफ़लाइन उपलब्ध नहीं है।',
-  'reader.endOfBook.announceFinished': '{title} पूर्ण। आप इस पुस्तक के अंत तक पहुंच गए हैं।',
-
   // Reader illustration viewer
   'reader.imageViewer.title': 'चित्र दर्शक',
   'reader.imageViewer.closeAriaLabel': 'चित्र दर्शक बंद करें',
@@ -684,6 +668,7 @@ export const hi: PartialMessages = {
   'bookLabels.byAuthor': 'लेखक {author}',
   'bookLabels.removedFromServer': 'सर्वर से हटाया गया',
   'bookLabels.updateAvailable': 'अपडेट उपलब्ध',
+  'bookLabels.cancelDownloadFor': '{title} का डाउनलोड रद्द करें',
   'bookLabels.downloadProgressFor': '{title} की डाउनलोड प्रगति',
   'bookLabels.downloadInProgress': 'डाउनलोड प्रगति पर है',
   'bookLabels.percentDownloaded': '{percent}% डाउनलोड हुआ',

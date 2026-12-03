@@ -59,9 +59,6 @@ const harness = vi.hoisted(() => {
     readerProps: null as {
       bookId: string;
       title: string;
-      initialCfi?: string | null;
-      initialXPath?: string | null;
-      initialPercentage?: number | null;
       onBack: () => void;
       onRelocated: (location: {
         cfi: string;
@@ -70,7 +67,6 @@ const harness = vi.hoisted(() => {
         spineIndex: number;
       }) => void;
       onSyncLatest?: ((manual: boolean) => Promise<unknown>) | undefined;
-      registerFlushHandler?: ((handler: () => void) => () => void) | undefined;
     } | null,
     emitNetworkChange(status: ConnectionStatus) {
       this.networkStatus = status;
@@ -281,8 +277,8 @@ vi.mock('@capacitor/filesystem', () => ({
   },
 }));
 
-vi.mock('@capacitor/file-transfer', () => ({
-  FileTransfer: {
+vi.mock('../native/private-transfer', () => ({
+  AppPrivateTransfer: {
     addListener: vi.fn(
       async (
         eventName: string,
@@ -331,6 +327,15 @@ vi.mock('@capacitor/file-transfer', () => ({
         return { path };
       },
     ),
+    cancelTransfer: vi.fn(async () => undefined),
+    exportMarkdown: vi.fn(),
+  },
+}));
+
+vi.mock('@capacitor/file-transfer', () => ({
+  FileTransfer: {
+    addListener: vi.fn(async () => ({ remove: async () => undefined })),
+    downloadFile: vi.fn(),
   },
 }));
 
@@ -380,9 +385,6 @@ vi.mock('./Reader.svelte', async () => {
   interface MockReaderProps {
     bookId: string;
     title: string;
-    initialCfi?: string | null;
-    initialXPath?: string | null;
-    initialPercentage?: number | null;
     onBack: () => void;
     onRelocated: (location: {
       cfi: string;
@@ -391,7 +393,6 @@ vi.mock('./Reader.svelte', async () => {
       spineIndex: number;
     }) => void;
     onSyncLatest?: ((manual: boolean) => Promise<unknown>) | undefined;
-    registerFlushHandler?: ((handler: () => void) => () => void) | undefined;
   }
   const { createRawSnippet } = await import('svelte');
   const snippet = createRawSnippet((props: () => MockReaderProps) => ({
@@ -1342,17 +1343,12 @@ describe('LAN transport and Kavita reachability component journeys', () => {
     );
     fixture.requests.length = 0;
 
-    let statusCallCount = 0;
-    vi.mocked(Network.getStatus).mockImplementation(async () => {
-      statusCallCount += 1;
-      if (statusCallCount === 1) {
-        return { connected: false, connectionType: 'wifi' };
-      }
-      harness.networkStatus = { connected: false, connectionType: 'none' };
-      return { connected: false, connectionType: 'none' };
-    });
-
+    vi.mocked(Network.getStatus).mockClear();
     container!.querySelector<HTMLButtonElement>('button[aria-label="Refresh library"]')!.click();
+    expect(Network.getStatus).not.toHaveBeenCalled();
+    queueMicrotask(() => {
+      harness.emitNetworkChange({ connected: false, connectionType: 'none' });
+    });
     await waitForCondition(
       () => Boolean(container!.textContent?.includes('No network connection')),
       2_000,
@@ -1363,7 +1359,6 @@ describe('LAN transport and Kavita reachability component journeys', () => {
     expect(
       container!.querySelector<HTMLButtonElement>('button[aria-label="Refresh library"]')!.disabled,
     ).toBe(true);
-    vi.mocked(Network.getStatus).mockImplementation(async () => ({ ...harness.networkStatus }));
   });
 
   it('claims download ownership synchronously after deferred status probes across concurrent opens and cleanup interleavings', async () => {
@@ -1372,7 +1367,7 @@ describe('LAN transport and Kavita reachability component journeys', () => {
 
     const database = await import('../database/database');
     const { Filesystem } = await import('@capacitor/filesystem');
-    const { FileTransfer } = await import('@capacitor/file-transfer');
+    const { AppPrivateTransfer } = await import('../native/private-transfer');
     const { Network } = await import('@capacitor/network');
     const { saveApiKey } = await import('../native/credentials');
     const { default: Library } = await import('./Library.svelte');
@@ -1447,7 +1442,7 @@ describe('LAN transport and Kavita reachability component journeys', () => {
     markDownloadedSpy.mockRestore();
 
     // Interleave a deferred-status open with Retry cleanup claiming ownership before the probe returns.
-    vi.mocked(FileTransfer.downloadFile).mockClear();
+    vi.mocked(AppPrivateTransfer.downloadFile).mockClear();
     const cleanupOpenProbe = createDeferred<ConnectionStatus>();
     vi.mocked(Network.getStatus).mockImplementationOnce(() => cleanupOpenProbe.promise);
 
@@ -1477,7 +1472,7 @@ describe('LAN transport and Kavita reachability component journeys', () => {
     cleanupOpenProbe.resolve({ connected: false, connectionType: 'wifi' });
     await new Promise((resolve) => setTimeout(resolve, 40));
 
-    expect(vi.mocked(FileTransfer.downloadFile)).not.toHaveBeenCalled();
+    expect(vi.mocked(AppPrivateTransfer.downloadFile)).not.toHaveBeenCalled();
     expect(retryCleanupButton.disabled).toBe(true);
     expect(retryCleanupButton.textContent).toContain('Cleaning up');
     expect(harness.files.has('books/primary-1-101.epub')).toBe(true);
@@ -1491,7 +1486,7 @@ describe('LAN transport and Kavita reachability component journeys', () => {
 
     // 2. Two concurrent opens with deferred Network.getStatus(): both pass the pre-await check,
     // first probe claims ownership and starts one transfer, second probe loses and leaves owner's state intact.
-    vi.mocked(FileTransfer.downloadFile).mockClear();
+    vi.mocked(AppPrivateTransfer.downloadFile).mockClear();
     const firstOpenProbe = createDeferred<ConnectionStatus>();
     const secondOpenProbe = createDeferred<ConnectionStatus>();
     let deferredProbeCalls = 0;
@@ -1502,10 +1497,10 @@ describe('LAN transport and Kavita reachability component journeys', () => {
       return { ...harness.networkStatus };
     });
 
-    const defaultDownloadFile = vi.mocked(FileTransfer.downloadFile).getMockImplementation()!;
+    const defaultDownloadFile = vi.mocked(AppPrivateTransfer.downloadFile).getMockImplementation()!;
     const transferStarted = createDeferred<string>();
     const transferGate = createDeferred<void>();
-    vi.mocked(FileTransfer.downloadFile).mockImplementationOnce(async (options) => {
+    vi.mocked(AppPrivateTransfer.downloadFile).mockImplementationOnce(async (options) => {
       transferStarted.resolve(options.url);
       await transferGate.promise;
       return defaultDownloadFile(options);
@@ -1535,7 +1530,7 @@ describe('LAN transport and Kavita reachability component journeys', () => {
     }
     flushSync();
 
-    expect(vi.mocked(FileTransfer.downloadFile)).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(AppPrivateTransfer.downloadFile)).toHaveBeenCalledTimes(1);
     expect(bookOneOpen.disabled).toBe(true);
     expect(
       container!
@@ -1547,7 +1542,7 @@ describe('LAN transport and Kavita reachability component journeys', () => {
     secondOpenProbe.resolve({ connected: false, connectionType: 'wifi' });
     await new Promise((resolve) => setTimeout(resolve, 40));
 
-    expect(vi.mocked(FileTransfer.downloadFile)).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(AppPrivateTransfer.downloadFile)).toHaveBeenCalledTimes(1);
     expect(bookOneOpen.disabled).toBe(true);
     expect(bookTwoOpen.disabled).toBe(false);
     expect(
@@ -1558,7 +1553,7 @@ describe('LAN transport and Kavita reachability component journeys', () => {
 
     transferGate.resolve();
     await waitForCondition(() => harness.readerProps?.bookId === 'primary:1:101');
-    expect(vi.mocked(FileTransfer.downloadFile)).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(AppPrivateTransfer.downloadFile)).toHaveBeenCalledTimes(1);
     vi.mocked(Network.getStatus).mockImplementation(async () => ({ ...harness.networkStatus }));
   });
 
@@ -1567,7 +1562,7 @@ describe('LAN transport and Kavita reachability component journeys', () => {
     harness.networkStatus = { connected: true, connectionType: 'wifi' };
 
     const database = await import('../database/database');
-    const { FileTransfer } = await import('@capacitor/file-transfer');
+    const { AppPrivateTransfer } = await import('../native/private-transfer');
     const { Network } = await import('@capacitor/network');
     const { saveApiKey } = await import('../native/credentials');
     const { default: Library } = await import('./Library.svelte');
@@ -1752,7 +1747,7 @@ describe('LAN transport and Kavita reachability component journeys', () => {
     container!.querySelector<HTMLButtonElement>('[aria-label="Back to library"]')!.click();
     await waitForCondition(() => harness.readerProps === null);
 
-    vi.mocked(FileTransfer.downloadFile).mockClear();
+    vi.mocked(AppPrivateTransfer.downloadFile).mockClear();
     const spanningProbe = createDeferred<ConnectionStatus>();
     vi.mocked(Network.getStatus).mockImplementation(async () => ({ ...harness.networkStatus }));
     vi.mocked(Network.getStatus).mockImplementationOnce(() => spanningProbe.promise);
@@ -1777,7 +1772,7 @@ describe('LAN transport and Kavita reachability component journeys', () => {
     spanningProbe.resolve({ connected: true, connectionType: 'wifi' });
     await new Promise((resolve) => setTimeout(resolve, 60));
 
-    expect(vi.mocked(FileTransfer.downloadFile)).not.toHaveBeenCalled();
+    expect(vi.mocked(AppPrivateTransfer.downloadFile)).not.toHaveBeenCalled();
     expect(fixture.requests.filter((item) => item.path === '/api/Download/chapter')).toHaveLength(
       0,
     );
@@ -2148,7 +2143,11 @@ describe('LAN transport and Kavita reachability component journeys', () => {
       expect(manualWaveProgressCalls).toBe(2);
 
       releaseReconnectRetry.resolve();
-      await waitForCondition(() => fixture!.uploads.length === 3);
+      await waitForCondition(
+        () =>
+          fixture!.uploads.length === 3 &&
+          harness.database!.prepare('SELECT * FROM sync_queue').all().length === 0,
+      );
       expect(fixture.uploads.map((item) => item.chapterId)).toEqual([101, 202, 303]);
       expect(harness.database!.prepare('SELECT * FROM sync_queue').all()).toEqual([]);
 
@@ -2471,396 +2470,4 @@ describe('LAN transport and Kavita reachability component journeys', () => {
       vi.mocked(CapacitorHttp.request).mockImplementation(defaultNativeRequest);
     }
   });
-
-  it('sends zero authenticated requests when Network.getStatus() transiently reports connected during teardown across app-background and window-online events, and awaits deferred SQLite writes across Reader close/reopen', async () => {
-    fixture = await startKavitaFixture('lan-key-1', { seriesCount: 1 });
-    harness.networkStatus = { connected: true, connectionType: 'wifi' };
-
-    const { Network } = await import('@capacitor/network');
-    const database = await import('../database/database');
-    const { saveApiKey } = await import('../native/credentials');
-    const { default: Library } = await import('./Library.svelte');
-
-    function createDeferred<T = void>() {
-      let resolve!: (value: T | PromiseLike<T>) => void;
-      const promise = new Promise<T>((res) => {
-        resolve = res;
-      });
-      return { promise, resolve };
-    }
-
-    const defaultGetStatus = vi.mocked(Network.getStatus).getMockImplementation()!;
-    const baseCreateAdapter = harness.createAdapter!;
-    let holdProgressExecuteSet: (() => Promise<void>) | null = null;
-    harness.createAdapter = () => {
-      const adapter = baseCreateAdapter() as {
-        executeSet: (tasks: capSQLiteSet[], transaction?: boolean) => Promise<unknown>;
-      };
-      const origExecuteSet = adapter.executeSet.bind(adapter);
-      return {
-        ...adapter,
-        async executeSet(tasks: capSQLiteSet[], transaction = true) {
-          if (
-            holdProgressExecuteSet &&
-            tasks.some((task) => task.statement?.includes('INSERT INTO reading_state'))
-          ) {
-            await holdProgressExecuteSet();
-          }
-          return origExecuteSet(tasks, transaction);
-        },
-      };
-    };
-
-    try {
-      const server: ServerConfig = {
-        id: 'primary',
-        displayName: 'Books',
-        baseUrl: fixture.baseUrl,
-        credentialRef: 'server_primary_api_key',
-        kavitaVersion: '0.8.4',
-        lastConnectedAt: '2026-01-01T00:00:00.000Z',
-      };
-      await saveApiKey(server.credentialRef, 'lan-key-1');
-      await database.saveServer(server);
-
-      const bookOne: BookRecord = {
-        id: 'primary:1:101',
-        serverId: 'primary',
-        libraryId: 1,
-        seriesId: 1,
-        volumeId: 10,
-        chapterId: 101,
-        title: 'LAN Odyssey',
-        author: 'Author',
-        series: 'LAN Odyssey',
-        descriptionHtml: null,
-        format: 'epub',
-        pages: 10,
-        pagesRead: 2,
-        createdAt: '2026-01-01T00:00:00.000Z',
-        lastReadAt: '2026-01-02T00:00:00.000Z',
-        downloadPath: 'books/primary-1-101.epub',
-        downloadStatus: 'available',
-        fileSize: epubBytes.byteLength,
-      };
-      harness.files.set(bookOne.downloadPath!, epubBytes);
-      await database.reconcileBooks('primary', [bookOne], {
-        snapshotStartedAt: '2026-01-01T00:00:00.000Z',
-      });
-      await database.markDownloaded(bookOne.id, bookOne.downloadPath!, epubBytes.byteLength);
-      await database.saveLocalProgress(
-        bookOne,
-        'epubcfi(/6/4!/4/2:0)',
-        '/body/DocFragment[2]/body/p[1]',
-        0.2,
-        1,
-      );
-
-      mountedComponent = mount(Library, {
-        target: container!,
-        props: {
-          server,
-          apiKey: 'lan-key-1',
-          theme: 'vintage',
-          mode: 'dark',
-          onThemeChange: vi.fn(),
-          onModeChange: vi.fn(),
-          onApiKeyChange: vi.fn(),
-          onServerDeleted: vi.fn(),
-          onServerChange: vi.fn(),
-        },
-      });
-
-      await waitForCondition(
-        () =>
-          fixture!.uploads.length === 1 &&
-          harness.files.has('covers/primary/s1-v10-c101.img') &&
-          Boolean(
-            container!.querySelector('button[aria-label="Refresh library"]:not(:disabled)'),
-          ) &&
-          Boolean(container!.querySelector('[data-book-id="primary:1:101"] [data-book-open]')),
-      );
-      fixture.uploads.length = 0;
-      fixture.requests.length = 0;
-
-      // Part 1: Radio teardown starts while Network.getStatus() transiently reports connected cellular.
-      let staleDuringTeardown = true;
-      vi.mocked(Network.getStatus).mockImplementation(async () =>
-        staleDuringTeardown
-          ? { connected: true, connectionType: 'cellular' }
-          : { ...harness.networkStatus },
-      );
-
-      for (const listener of harness.networkListeners) {
-        listener({ connected: false, connectionType: 'none' });
-      }
-      flushSync();
-
-      // Queue unsynced progress in SQLite and trigger app-background + window 'online' + trailing listener + active open probe
-      await database.saveLocalProgress(
-        bookOne,
-        'epubcfi(/6/4!/4/4:0)',
-        '/body/DocFragment[3]/body/p[1]',
-        0.4,
-        2,
-      );
-      harness.emitAppState(false);
-      window.dispatchEvent(new Event('online'));
-      for (const listener of harness.networkListeners) {
-        listener({ connected: true, connectionType: 'cellular' });
-      }
-      // Also trigger an active book-open probe during settling while Network.getStatus() is stale
-      container!
-        .querySelector<HTMLButtonElement>('[data-book-id="primary:1:101"] [data-book-open]')!
-        .click();
-      await waitForCondition(() => harness.readerProps !== null);
-      expect(harness.readerProps?.initialCfi).toBe('epubcfi(/6/4!/4/4:0)');
-      await new Promise((resolve) => setTimeout(resolve, 120));
-
-      // Still within the 300ms settling window: zero authenticated requests (including zero get-progress probes)!
-      expect(fixture.requests).toHaveLength(0);
-      expect(fixture.uploads).toHaveLength(0);
-
-      // Radio finishes tearing down before the 300ms recheck resolves
-      staleDuringTeardown = false;
-      harness.networkStatus = { connected: false, connectionType: 'none' };
-      await new Promise((resolve) => setTimeout(resolve, 240));
-
-      expect(fixture.requests).toHaveLength(0);
-      expect(fixture.uploads).toHaveLength(0);
-
-      // Part 2: Defer native SQLite executeSet on Reader close, then immediately reopen
-      const writeStarted = createDeferred<void>();
-      const releaseWrite = createDeferred<void>();
-      holdProgressExecuteSet = async () => {
-        writeStarted.resolve();
-        await releaseWrite.promise;
-      };
-
-      const unregisterFlush = harness.readerProps!.registerFlushHandler?.(() => {
-        harness.readerProps?.onRelocated({
-          cfi: 'epubcfi(/6/8!/4/6:0)',
-          xpath: '/body/DocFragment[5]/body/p[2]',
-          percentage: 0.7,
-          spineIndex: 4,
-        });
-      });
-
-      container!.querySelector<HTMLButtonElement>('[aria-label="Back to library"]')!.click();
-      await writeStarted.promise;
-
-      // Reopening is blocked until the deferred SQLite write completes
-      expect(
-        container!.querySelector('[data-book-id="primary:1:101"] [data-book-open]'),
-      ).toBeNull();
-
-      holdProgressExecuteSet = null;
-      releaseWrite.resolve();
-      unregisterFlush?.();
-
-      await waitForCondition(() =>
-        Boolean(container!.querySelector('[data-book-id="primary:1:101"] [data-book-open]')),
-      );
-      container!
-        .querySelector<HTMLButtonElement>('[data-book-id="primary:1:101"] [data-book-open]')!
-        .click();
-      await waitForCondition(() => harness.readerProps !== null);
-      expect(harness.readerProps?.initialCfi).toBe('epubcfi(/6/8!/4/6:0)');
-      expect(harness.readerProps?.initialPercentage).toBe(0.7);
-
-      container!.querySelector<HTMLButtonElement>('[aria-label="Back to library"]')!.click();
-      await waitForCondition(() => harness.readerProps === null);
-      expect(fixture.requests).toHaveLength(0);
-
-      // Part 3: Stable reconnection resumes queued sync with the latest 70% progress
-      harness.emitNetworkChange({ connected: true, connectionType: 'wifi' });
-      await waitForCondition(() => fixture!.uploads.length === 1);
-      expect(fixture.uploads[0]).toMatchObject({
-        chapterId: 101,
-        pageNum: 5,
-        bookScrollId: '/body/DocFragment[5]/body/p[2]',
-      });
-    } finally {
-      holdProgressExecuteSet = null;
-      harness.createAdapter = baseCreateAdapter;
-      vi.mocked(Network.getStatus).mockImplementation(defaultGetStatus);
-    }
-  }, 15_000);
-
-  it('retains a rejected final SQLite write on Reader close, refuses stale progress while SQLite fails, and persists + uploads recovered progress', async () => {
-    fixture = await startKavitaFixture('lan-key-1', { seriesCount: 1 });
-    harness.networkStatus = { connected: false, connectionType: 'none' };
-
-    const database = await import('../database/database');
-    const { saveApiKey } = await import('../native/credentials');
-    const { default: Library } = await import('./Library.svelte');
-
-    const baseCreateAdapter = harness.createAdapter!;
-    let failProgressExecuteSetCount = 0;
-    harness.createAdapter = () => {
-      const adapter = baseCreateAdapter() as {
-        executeSet: (tasks: capSQLiteSet[], transaction?: boolean) => Promise<unknown>;
-      };
-      const origExecuteSet = adapter.executeSet.bind(adapter);
-      return {
-        ...adapter,
-        async executeSet(tasks: capSQLiteSet[], transaction = true) {
-          if (
-            failProgressExecuteSetCount > 0 &&
-            tasks.some((task) => task.statement?.includes('INSERT INTO reading_state'))
-          ) {
-            failProgressExecuteSetCount -= 1;
-            throw new Error('SQLITE_BUSY: database is locked');
-          }
-          return origExecuteSet(tasks, transaction);
-        },
-      };
-    };
-
-    try {
-      const server: ServerConfig = {
-        id: 'primary',
-        displayName: 'Books',
-        baseUrl: fixture.baseUrl,
-        credentialRef: 'server_primary_api_key',
-        kavitaVersion: '0.8.4',
-        lastConnectedAt: '2026-01-01T00:00:00.000Z',
-      };
-      await saveApiKey(server.credentialRef, 'lan-key-1');
-      await database.saveServer(server);
-
-      const bookOne: BookRecord = {
-        id: 'primary:1:101',
-        serverId: 'primary',
-        libraryId: 1,
-        seriesId: 1,
-        volumeId: 10,
-        chapterId: 101,
-        title: 'LAN Odyssey',
-        author: 'Author',
-        series: 'LAN Odyssey',
-        descriptionHtml: null,
-        format: 'epub',
-        pages: 10,
-        pagesRead: 2,
-        createdAt: '2026-01-01T00:00:00.000Z',
-        lastReadAt: '2026-01-02T00:00:00.000Z',
-        downloadPath: 'books/primary-1-101.epub',
-        downloadStatus: 'available',
-        fileSize: epubBytes.byteLength,
-      };
-      harness.files.set(bookOne.downloadPath!, epubBytes);
-      await database.reconcileBooks('primary', [bookOne], {
-        snapshotStartedAt: '2026-01-01T00:00:00.000Z',
-      });
-      await database.markDownloaded(bookOne.id, bookOne.downloadPath!, epubBytes.byteLength);
-      await database.saveLocalProgress(
-        bookOne,
-        'epubcfi(/6/4!/4/2:0)',
-        '/body/DocFragment[2]/body/p[1]',
-        0.2,
-        1,
-      );
-
-      mountedComponent = mount(Library, {
-        target: container!,
-        props: {
-          server,
-          apiKey: 'lan-key-1',
-          theme: 'vintage',
-          mode: 'dark',
-          onThemeChange: vi.fn(),
-          onModeChange: vi.fn(),
-          onApiKeyChange: vi.fn(),
-          onServerDeleted: vi.fn(),
-          onServerChange: vi.fn(),
-        },
-      });
-
-      await waitForCondition(() =>
-        Boolean(container!.querySelector('[data-book-id="primary:1:101"] [data-book-open]')),
-      );
-
-      // 1. Open book at initial 20%
-      container!
-        .querySelector<HTMLButtonElement>('[data-book-id="primary:1:101"] [data-book-open]')!
-        .click();
-      await waitForCondition(() => harness.readerProps !== null);
-      expect(harness.readerProps?.initialCfi).toBe('epubcfi(/6/4!/4/2:0)');
-      expect(harness.readerProps?.initialPercentage).toBe(0.2);
-
-      // 2. Fail the final SQLite write during Reader close AND fail the first reopen retry
-      failProgressExecuteSetCount = 2;
-      const unregisterFlush = harness.readerProps!.registerFlushHandler?.(() => {
-        harness.readerProps?.onRelocated({
-          cfi: 'epubcfi(/6/8!/4/8:0)',
-          xpath: '/body/DocFragment[6]/body/p[3]',
-          percentage: 0.8,
-          spineIndex: 5,
-        });
-      });
-
-      container!.querySelector<HTMLButtonElement>('[aria-label="Back to library"]')!.click();
-      await waitForCondition(
-        () =>
-          harness.readerProps === null &&
-          Boolean(container!.querySelector('[data-book-id="primary:1:101"] [data-book-open]')),
-      );
-      unregisterFlush?.();
-
-      // SQLite on disk still holds the old 20% row because the close write rolled back
-      const stateAfterFailedClose = harness
-        .database!.prepare('SELECT cfi, percentage FROM reading_state WHERE book_id = ?')
-        .get(bookOne.id) as { cfi: string; percentage: number };
-      expect(stateAfterFailedClose).toEqual({
-        cfi: 'epubcfi(/6/4!/4/2:0)',
-        percentage: 0.2,
-      });
-
-      // 3. Immediate reopen while SQLite still fails refuses to open the stale 20% position
-      container!
-        .querySelector<HTMLButtonElement>('[data-book-id="primary:1:101"] [data-book-open]')!
-        .click();
-      await waitForCondition(() =>
-        Boolean(
-          container!.textContent?.includes(
-            'Turnleaf could not load the saved reading position. Try opening the book again.',
-          ),
-        ),
-      );
-      expect(harness.readerProps).toBeNull();
-      expect(failProgressExecuteSetCount).toBe(0);
-
-      // 4. SQLite recovers: reopening persists the retained 80% relocation and opens at 80%
-      container!
-        .querySelector<HTMLButtonElement>('[data-book-id="primary:1:101"] [data-book-open]')!
-        .click();
-      await waitForCondition(() => harness.readerProps !== null);
-      expect(harness.readerProps?.initialCfi).toBe('epubcfi(/6/8!/4/8:0)');
-      expect(harness.readerProps?.initialPercentage).toBe(0.8);
-
-      const stateAfterRecovery = harness
-        .database!.prepare('SELECT cfi, percentage FROM reading_state WHERE book_id = ?')
-        .get(bookOne.id) as { cfi: string; percentage: number };
-      expect(stateAfterRecovery).toEqual({
-        cfi: 'epubcfi(/6/8!/4/8:0)',
-        percentage: 0.8,
-      });
-
-      // 5. Close Reader and reconnect: recovered 80% position uploads to Kavita
-      container!.querySelector<HTMLButtonElement>('[aria-label="Back to library"]')!.click();
-      await waitForCondition(() => harness.readerProps === null);
-
-      harness.emitNetworkChange({ connected: true, connectionType: 'wifi' });
-      await waitForCondition(() => fixture!.uploads.length === 1);
-      expect(fixture.uploads[0]).toMatchObject({
-        chapterId: 101,
-        bookScrollId: '/body/DocFragment[6]/body/p[3]',
-      });
-      expect(fixture.uploads[0]!.pageNum).toBeGreaterThan(2);
-    } finally {
-      failProgressExecuteSetCount = 0;
-      harness.createAdapter = baseCreateAdapter;
-    }
-  }, 15_000);
 });

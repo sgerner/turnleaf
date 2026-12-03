@@ -154,14 +154,9 @@ export const ja: PartialMessages = {
   'library.settingsTitle': '設定',
   'library.refreshLibraryAriaLabel': 'ライブラリを更新',
   'library.refreshTitle': '更新',
-  'library.continueReading': '続きを読む',
   'library.continueReadingNextVolume': '続きを読む · 次の巻',
-  'library.seriesVolume': '{series} · 第 {volume} 巻',
   'library.downloadToResumeSuffix': '· ダウンロードして再開',
-  'library.readyOfflineRemovedStartNextVolume':
-    'オフライン対応 · サーバーから削除済み · 次の巻を読み始める',
-  'library.readyOfflineStartNextVolume': 'オフライン対応 · 次の巻を読み始める',
-  'library.downloadAndStartNextVolume': 'ダウンロードして次の巻を読み始める',
+  'library.continueReading': '続きを読む',
   'library.unknownAuthor': '著者不明',
   'library.complete': '完了',
   'library.completeRemovedFromServer': '完了、サーバーから削除済み',
@@ -188,6 +183,10 @@ export const ja: PartialMessages = {
   'library.allAuthors': 'すべての著者',
   'library.series': 'シリーズ',
   'library.allSeries': 'すべてのシリーズ',
+  'library.clearFilterValue': '{label}フィルターをクリア',
+  'library.filterSelectedAnnouncement': '{label}: {value}',
+  'library.filterMatchesShown': '{shown} 件の候補があります。',
+  'library.filterNoMatches': '一致する候補がありません。',
   'library.viewAriaLabel': 'ライブラリ表示',
   'library.viewGrid': 'グリッド',
   'library.viewList': 'リスト',
@@ -253,6 +252,7 @@ export const ja: PartialMessages = {
     '別の書籍をダウンロードまたはクリーンアップ中です。完了してから再試行してください。',
   'library.msg.downloadOffline':
     'ネットワーク接続がありません。この書籍をダウンロードするには Kavita に接続してください。',
+  'library.msg.downloadCancelled': '{title} のダウンロードをキャンセルしました。',
   'library.msg.downloadingBook': '{title} をダウンロード中…',
   'library.msg.downloadAuthRejected':
     'このダウンロードの認証が Kavita に拒否されました。API キーを確認してください。',
@@ -288,6 +288,8 @@ export const ja: PartialMessages = {
     'ダウンロード済みの書籍を読み取れませんでした。ファイルは保持されています。もう一度開いてみてください。',
   'library.msg.openProgressFailed':
     '保存された読書位置を読み込めませんでした。もう一度書籍を開いてみてください。',
+  'library.msg.downloadedFileMissingOffline':
+    'ダウンロード済みファイルが見つかりません。再ダウンロードするには Kavita に接続してください。',
   'library.msg.downloadedFileMissing':
     'ダウンロード済みファイルが見つかりません。再ダウンロードしてください。',
   'library.msg.savedPositionChangedReopen':
@@ -298,9 +300,6 @@ export const ja: PartialMessages = {
   'library.msg.removedNotesRetained':
     '{title} は Kavita で利用できなくなったため、EPUB をダウンロードできません。ローカルのしおりとメモはこの端末に保存されたままです。',
   'library.msg.couldNotDownloadBook': 'この書籍をダウンロードできませんでした。',
-  'library.msg.connectToDownloadNextVolume':
-    '次の巻をダウンロードするには Kavita に接続してください。',
-  'library.msg.couldNotDownloadNextVolume': '次の巻をダウンロードできませんでした。',
   'library.msg.kavitaUnavailableSavedHere':
     'Kavita に接続できません。読書位置はこの端末に保存されています。',
   'library.msg.progressWaitingToUpload':
@@ -334,11 +333,6 @@ export const ja: PartialMessages = {
   // Book actions modal
   'bookActions.eyebrow': '書籍の操作',
   'bookActions.closeAriaLabel': '書籍の操作を閉じる',
-  'bookActions.pagesOne': '{count} ページ',
-  'bookActions.pagesOther': '{count} ページ',
-  'bookActions.savedOnThisDevice': 'この端末に保存済み',
-  'bookActions.epubSize': 'EPUB · {size}',
-  'bookActions.loadingSynopsis': 'あらすじを読み込み中…',
   'bookActions.removedWarning':
     'サーバーから削除済みです。このダウンロードを削除するとローカルコピーが消去され、Kavita から再ダウンロードできません。',
   'bookActions.removedNotesWarning':
@@ -349,6 +343,7 @@ export const ja: PartialMessages = {
   'bookActions.downloadAndOpen': 'ダウンロードして開く',
   'bookActions.updateDownload': 'ダウンロードを更新',
   'bookActions.downloadForOffline': 'オフライン用にダウンロード',
+  'bookActions.savedOnThisDevice': 'この端末に保存済み',
   'bookActions.syncFurthestRead': '最も進んだ位置に同期',
   'bookActions.markAsRead': '既読にする',
   'bookActions.removeDownload': 'ダウンロードを削除',
@@ -491,7 +486,7 @@ export const ja: PartialMessages = {
   'reader.copyText': 'テキストをコピー',
   'reader.liveLocation': '{section}、{page} / {total} ページ、{progress} 完了。',
   'reader.keyboardHelp':
-    '左矢印または Page Up で前のページへ、右矢印・Page Down・スペースで次のページへ移動します。Escape で開いているパネルを閉じるかテキスト選択を解除します。',
+    '左矢印・上矢印・Page Up・Shift+スペースで前のページへ、右矢印・下矢印・Page Down・スペースで次のページへ移動します。Escape で開いているパネルを閉じるかテキスト選択を解除します。',
   'reader.pageNavigationAriaLabel': 'ページナビゲーション',
   'reader.previousPage': '前のページ',
   'reader.nextPage': '次のページ',
@@ -505,6 +500,7 @@ export const ja: PartialMessages = {
   'reader.toolbar.textAriaLabel': '文字と読書外観',
   'reader.toolbar.textTitle': '読書外観',
   'reader.toolbar.text': '文字',
+  'reader.toolbar.marksActiveAriaLabel': 'しおり（このページにしおりあり）、しおりと履歴',
   'reader.toolbar.marksAriaLabel': 'しおりと履歴',
   'reader.toolbar.marksTitle': 'しおりと履歴を開く',
   'reader.toolbar.marks': 'しおり',
@@ -534,6 +530,8 @@ export const ja: PartialMessages = {
   'reader.appearance.pageMargins': 'ページ余白',
   'reader.appearance.bottomMargin': '下余白',
   'reader.appearance.paragraphSpacing': '段落間隔',
+  'reader.appearance.letterSpacing': '文字間隔',
+  'reader.appearance.wordSpacing': '単語間隔',
   'reader.appearance.em': '{value} em',
   'reader.appearance.alignment': '文字揃え',
   'reader.appearance.alignmentNatural': '標準',
@@ -656,6 +654,7 @@ export const ja: PartialMessages = {
   'reader.annotations.selectionCopied': '選択テキストをコピーしました。',
   'reader.annotations.selectionCopyFailed': '選択テキストをコピーできませんでした。',
   'reader.annotations.markdownCopied': 'Markdown をコピーしました。',
+  'reader.annotations.savedMarkdown': 'Markdown を {filename} として保存しました。',
   'reader.annotations.savedToDocuments': 'ドキュメントに {filename} として保存しました。',
   'reader.annotations.copyFallback': '下の欄から Markdown をコピーしてください。',
   'reader.annotations.markdownHeading': '{title} のメモ',
@@ -683,25 +682,6 @@ export const ja: PartialMessages = {
   'reader.error.pageDisplayFailed':
     'このページを表示できませんでした。書籍を開き直してみてください。',
 
-  // Reader end-of-book continuation
-  'reader.endOfBook.dismissAriaLabel': '読了案内を閉じる',
-  'reader.endOfBook.eyebrow': '読了',
-  'reader.endOfBook.title': '『{title}』を読了しました',
-  'reader.endOfBook.upNextPrefix': '次の巻:',
-  'reader.endOfBook.upNextInSeriesPrefix': '{series} の次の巻:',
-  'reader.endOfBook.finalPageReached': 'この本の最後のページに到達しました。',
-  'reader.endOfBook.openingNextVolume': '次の巻を開いています…',
-  'reader.endOfBook.continueToNext': '『{title}』へ進む',
-  'reader.endOfBook.downloadAndReadNext': '『{title}』をダウンロードして読む',
-  'reader.endOfBook.nextUnavailableOffline': '次の巻はオフラインでは利用できません',
-  'reader.endOfBook.stayOnPage': 'このページにとどまる',
-  'reader.endOfBook.openNextFailed': '次の巻を開けませんでした。',
-  'reader.endOfBook.announceNextReady':
-    '『{title}』を読了しました。次の巻『{nextTitle}』を開けます。',
-  'reader.endOfBook.announceNextOffline':
-    '『{title}』を読了しました。次の巻『{nextTitle}』はオフラインでは利用できません。',
-  'reader.endOfBook.announceFinished': '『{title}』を読了しました。この本の最後に到達しました。',
-
   // Reader illustration viewer
   'reader.imageViewer.title': '挿絵ビューアー',
   'reader.imageViewer.closeAriaLabel': '挿絵ビューアーを閉じる',
@@ -721,6 +701,7 @@ export const ja: PartialMessages = {
   'bookLabels.byAuthor': '著者 {author}',
   'bookLabels.removedFromServer': 'サーバーから削除済み',
   'bookLabels.updateAvailable': '更新あり',
+  'bookLabels.cancelDownloadFor': '{title} のダウンロードをキャンセル',
   'bookLabels.downloadProgressFor': '{title} のダウンロード進捗',
   'bookLabels.downloadInProgress': 'ダウンロード中',
   'bookLabels.percentDownloaded': '{percent}% ダウンロード済み',

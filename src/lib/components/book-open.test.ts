@@ -14,7 +14,6 @@ import {
   type StoredReadingState,
 } from '../database/database';
 import type { DownloadedBookFile } from '../downloads/native-download';
-import type { EpubArchiveTarget } from '../downloads/epub-validation';
 import type { KavitaProgress } from '../kavita/types';
 import { prepareBookOpen, type OpenProgressCheckResult } from './book-open';
 
@@ -42,7 +41,6 @@ const {
         bookId: string,
         onProgress?: (percent: number) => void,
         serverOrigin?: string,
-        archiveTarget?: EpubArchiveTarget,
         beforeTransfer?: (signal?: AbortSignal) => Promise<boolean> | boolean,
       ) => Promise<DownloadedBookFile>
     >(),
@@ -128,6 +126,8 @@ vi.mock('../database/database', async (importOriginal) => {
   };
 });
 
+let commitDownloadBeforeMockResult = false;
+
 vi.mock('../downloads/native-download', () => ({
   EPUB_DOWNLOAD_ENDPOINT: '/api/Download/chapter',
   EpubTransferError: class EpubTransferError extends Error {
@@ -140,7 +140,6 @@ vi.mock('../downloads/native-download', () => ({
     }
   },
   bookDownloadPath: (bookId: string) => `books/${bookId.replaceAll(':', '-')}.epub`,
-  cacheBookCover: vi.fn(async () => 'cover'),
   cacheCover: vi.fn(async () => 'cover'),
   clearCoverCache: vi.fn(async () => {}),
   clearDownloadedBooks: vi.fn(async () => {}),
@@ -152,18 +151,16 @@ vi.mock('../downloads/native-download', () => ({
     bookId: string,
     onProgress?: (percent: number) => void,
     serverOrigin?: string,
-    archiveTarget?: EpubArchiveTarget,
     beforeTransfer?: (signal?: AbortSignal) => Promise<boolean> | boolean,
-  ) =>
-    downloadEpubMock(
-      downloadUrl,
-      apiKey,
-      bookId,
-      onProgress,
-      serverOrigin,
-      archiveTarget,
-      beforeTransfer,
-    ),
+    _signal?: AbortSignal,
+    options?: { onIrreversibleCommit?: () => void },
+  ) => {
+    if (commitDownloadBeforeMockResult) {
+      commitDownloadBeforeMockResult = false;
+      options?.onIrreversibleCommit?.();
+    }
+    return downloadEpubMock(downloadUrl, apiKey, bookId, onProgress, serverOrigin, beforeTransfer);
+  },
   listDownloadedEpubs: vi.fn(async () => null),
   verifyDownloadedEpub: (path: string) => verifyDownloadedEpubMock(path),
 }));
@@ -1413,6 +1410,7 @@ describe('Library first-open download reuse, banner visibility, and probe lifecy
     const progressResponseGate1A = deferred<Response>();
     const progressSignals1A: AbortSignal[] = [];
 
+    commitDownloadBeforeMockResult = true;
     downloadEpubMock.mockImplementationOnce(async () => {
       downloadStarted1A.resolve();
       return downloadGate1A.promise;
@@ -1465,6 +1463,7 @@ describe('Library first-open download reuse, banner visibility, and probe lifecy
     const progressStarted1B = deferred<void>();
     const progressResponseGate1B = deferred<Response>();
 
+    commitDownloadBeforeMockResult = true;
     downloadEpubMock.mockImplementationOnce(async () => {
       downloadStarted1B.resolve();
       return downloadGate1B.promise;

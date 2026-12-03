@@ -160,7 +160,6 @@ vi.mock('./lib/database/database', () => ({
   setPreferences: setPreferencesMock,
   getBooks: getBooksMock,
   getBookById: vi.fn(),
-  getBookDescription: vi.fn().mockResolvedValue(null),
   getReadingState: getReadingStateMock,
   getSyncStatus: getSyncStatusMock,
   removeServer: removeServerMock,
@@ -183,7 +182,6 @@ vi.mock('./lib/downloads/native-download', async (importOriginal) => {
     isServerBookDownloadPath: (path: string, serverId: string) =>
       path.startsWith(`books/${serverId.replaceAll(':', '-')}-`),
     cacheCover: vi.fn(),
-    cacheBookCover: vi.fn(),
     clearCoverCache: clearCoverCacheMock,
     clearDownloadedBooks: vi.fn().mockResolvedValue(undefined),
     cleanupInterruptedEpubDownloads: cleanupInterruptedEpubDownloadsMock,

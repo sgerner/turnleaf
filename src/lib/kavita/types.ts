@@ -49,8 +49,8 @@ export interface KavitaFile {
   id: number;
   bytes: number;
   pages?: number;
-  extension?: string | null;
   fileName?: string | null;
+  extension?: string | null;
   format: number;
 }
 
@@ -58,6 +58,7 @@ export interface KavitaChapter {
   id: number;
   title: string;
   titleName: string;
+  volumeTitle?: string;
   volumeId: number;
   pages: number;
   pagesRead?: number;
@@ -78,18 +79,17 @@ export interface KavitaChapter {
   minNumber?: number | null;
   maxNumber?: number | null;
   volumeNumber?: number | null;
-  volumeTitle?: string | null;
   isSpecial?: boolean | null;
   isbn?: string | null;
 }
 
 export interface KavitaVolume {
   id: number;
-  chapters: KavitaChapter[];
+  name?: string;
   minNumber?: number | null;
   maxNumber?: number | null;
   number?: number | null;
-  name?: string | null;
+  chapters: KavitaChapter[];
   coverImage?: string | null;
   hasCoverImage?: boolean | null;
   coverImageLocked?: boolean | null;

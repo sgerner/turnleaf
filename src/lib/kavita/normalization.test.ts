@@ -609,85 +609,6 @@ describe('normalizeSeriesDetail', () => {
     );
   });
 
-  it('normalizes optional chapter and volume sequence metadata and propagates volume numbers', () => {
-    const normalized = normalizeSeriesDetail(
-      detail({
-        volumes: [
-          {
-            id: '15',
-            minNumber: '2',
-            maxNumber: 2,
-            number: 2,
-            name: '2',
-            chapters: [
-              chapter({
-                id: 25,
-                volumeId: undefined,
-                sortOrder: '2.5',
-                minNumber: '2',
-                maxNumber: 2,
-                volumeTitle: 'Vol. 2',
-                hasCoverImage: true,
-                isSpecial: false,
-              }),
-            ],
-          },
-        ],
-      }),
-    );
-
-    expect(normalized.volumes![0]).toMatchObject({
-      id: 15,
-      minNumber: 2,
-      maxNumber: 2,
-      number: 2,
-      name: '2',
-    });
-    expect(normalized.volumes![0]!.chapters[0]).toMatchObject({
-      id: 25,
-      volumeId: 15,
-      volumeNumber: 2,
-      sortOrder: 2.5,
-      minNumber: 2,
-      maxNumber: 2,
-      volumeTitle: 'Vol. 2',
-      hasCoverImage: true,
-      isSpecial: false,
-    });
-  });
-
-  it('defaults malformed optional sequence fields to undefined without leaking values', () => {
-    clearDiagnostics();
-    const secret = 'SECRET-SORT-VALUE';
-    const normalized = normalizeSeriesDetail(
-      detail({
-        volumes: [
-          {
-            id: 18,
-            minNumber: secret,
-            chapters: [
-              chapter({
-                sortOrder: { bad: secret },
-                hasCoverImage: 'yes',
-                isSpecial: 1,
-              }),
-            ],
-          },
-        ],
-      }),
-    );
-
-    expect(normalized.volumes![0]!.minNumber).toBeUndefined();
-    expect(normalized.volumes![0]!.chapters[0]!.sortOrder).toBeUndefined();
-    expect(normalized.volumes![0]!.chapters[0]!.hasCoverImage).toBeUndefined();
-    expect(normalized.volumes![0]!.chapters[0]!.isSpecial).toBeUndefined();
-    const log = exportDiagnostics({ appVersion: 'test', platform: 'web' });
-    expect(log).toContain('path=$.volumes[0].minNumber');
-    expect(log).toContain('path=$.volumes[0].chapters[0].sortOrder');
-    expect(log).not.toContain(secret);
-    expect(JSON.stringify(normalized)).not.toContain(secret);
-  });
-
   it('retains per-file page counts, strips server directories from filePath, and flags multi-file chapters', () => {
     clearDiagnostics();
     const posixSecretDir = '/var/lib/kavita/private-library/Rawlinson';
@@ -915,7 +836,7 @@ describe('normalizeSeriesDetail', () => {
       storylineChapters: [chapter({ titleName: 'Storyline Edition', pagesRead: 12 })],
       volumes: [
         { id: 10, chapters: [chapter({ title: null })] },
-        { id: 99, minNumber: 3, chapters: [chapter({ volumeId: undefined })] },
+        { id: 99, chapters: [chapter({ volumeId: undefined })] },
         { id: 10, chapters: [chapter({ writers: [{ name: 88 }] })] },
       ],
     });
@@ -924,7 +845,6 @@ describe('normalizeSeriesDetail', () => {
     expect(differing.storylineChapters[0]!.titleName).toBe('Storyline Edition');
     expect(differing.volumes![0]!.chapters[0]!.title).toBe('');
     expect(differing.volumes![1]!.chapters[0]!.volumeId).toBe(99);
-    expect(differing.volumes![1]!.chapters[0]!.volumeNumber).toBe(3);
     expect(differing.volumes![2]!.chapters[0]!.writers).toEqual([]);
     const exported = exportDiagnostics({ appVersion: 'test', platform: 'web' });
     expect(exported).toContain('path=$.volumes[0].chapters[0].title');
@@ -952,6 +872,72 @@ describe('normalizeSeriesDetail', () => {
     const fileBytesDiagnostics = exportDiagnostics({ appVersion: 'test', platform: 'web' });
     expect(fileBytesDiagnostics).toContain('path=$.chapters[0].files[0].bytes');
     expect(fileBytesDiagnostics).toContain('path=$.volumes[0].chapters[0].files[0].bytes');
+  });
+
+  it('preserves exact error paths across collections and skips null diagnostics on rejected payloads', () => {
+    clearDiagnostics();
+    expectPayloadError(
+      () => normalizeSeriesDetail({ chapters: null, volumes: undefined }),
+      '$',
+      'object',
+    );
+    expect(getDiagnosticCount()).toBe(0);
+
+    expectPayloadError(
+      () =>
+        normalizeSeriesDetail({
+          chapters: [chapter()],
+          volumes: [{ id: 10, chapters: 'not-an-array' }],
+        }),
+      '$.volumes[0].chapters',
+      'string',
+    );
+    expectPayloadError(
+      () =>
+        normalizeSeriesDetail({
+          chapters: [chapter()],
+          volumes: [{ id: 10, chapters: [chapter({ files: [null] })] }],
+        }),
+      '$.volumes[0].chapters[0].files[0]',
+      'null',
+    );
+    expectPayloadError(
+      () =>
+        normalizeSeriesDetail({
+          chapters: [chapter()],
+          volumes: [
+            {
+              id: 10,
+              chapters: [
+                chapter({
+                  format: 88,
+                  files: [{ id: 30, format: 'bad', bytes: 2048, extension: null }],
+                }),
+              ],
+            },
+          ],
+        }),
+      '$.volumes[0].chapters[0].files[0].format',
+      'string',
+    );
+    expectPayloadError(
+      () =>
+        normalizeSeriesDetail({
+          chapters: [chapter()],
+          volumes: [{ id: 10, chapters: [chapter({ files: [{ format: 3 }] })] }],
+        }),
+      '$.volumes[0].chapters[0].files[0].id',
+      'missing',
+    );
+    expectPayloadError(
+      () =>
+        normalizeSeriesDetail({
+          chapters: [chapter()],
+          specials: [chapter({ volumeId: undefined })],
+        }),
+      '$.specials[0].volumeId',
+      'missing',
+    );
   });
 
   it('reuses clean multi-EPUB chapters across collections and invalidates cache when file metadata differs', () => {
@@ -1034,72 +1020,6 @@ describe('normalizeSeriesDetail', () => {
       pages: 12,
       fileName: 'other.epub',
     });
-  });
-
-  it('preserves exact error paths across collections and skips null diagnostics on rejected payloads', () => {
-    clearDiagnostics();
-    expectPayloadError(
-      () => normalizeSeriesDetail({ chapters: null, volumes: undefined }),
-      '$',
-      'object',
-    );
-    expect(getDiagnosticCount()).toBe(0);
-
-    expectPayloadError(
-      () =>
-        normalizeSeriesDetail({
-          chapters: [chapter()],
-          volumes: [{ id: 10, chapters: 'not-an-array' }],
-        }),
-      '$.volumes[0].chapters',
-      'string',
-    );
-    expectPayloadError(
-      () =>
-        normalizeSeriesDetail({
-          chapters: [chapter()],
-          volumes: [{ id: 10, chapters: [chapter({ files: [null] })] }],
-        }),
-      '$.volumes[0].chapters[0].files[0]',
-      'null',
-    );
-    expectPayloadError(
-      () =>
-        normalizeSeriesDetail({
-          chapters: [chapter()],
-          volumes: [
-            {
-              id: 10,
-              chapters: [
-                chapter({
-                  format: 88,
-                  files: [{ id: 30, format: 'bad', bytes: 2048, extension: null }],
-                }),
-              ],
-            },
-          ],
-        }),
-      '$.volumes[0].chapters[0].files[0].format',
-      'string',
-    );
-    expectPayloadError(
-      () =>
-        normalizeSeriesDetail({
-          chapters: [chapter()],
-          volumes: [{ id: 10, chapters: [chapter({ files: [{ format: 3 }] })] }],
-        }),
-      '$.volumes[0].chapters[0].files[0].id',
-      'missing',
-    );
-    expectPayloadError(
-      () =>
-        normalizeSeriesDetail({
-          chapters: [chapter()],
-          specials: [chapter({ volumeId: undefined })],
-        }),
-      '$.specials[0].volumeId',
-      'missing',
-    );
   });
 
   it('short-circuits Kavita unread sentinel timestamps without calling Date.parse', () => {

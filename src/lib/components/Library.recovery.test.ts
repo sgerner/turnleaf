@@ -49,7 +49,6 @@ vi.mock('../downloads/native-download', () => ({
   isServerBookDownloadPath: (path: string, serverId: string) =>
     path.startsWith(`books/${serverId.replaceAll(':', '-')}-`),
   cacheCover: vi.fn(async () => 'cover'),
-  cacheBookCover: vi.fn(async () => 'cover'),
   clearCoverCache: vi.fn(async () => {}),
   clearDownloadedBooks: vi.fn(async () => {}),
   cleanupInterruptedEpubDownloads: vi.fn(async () => {}),
