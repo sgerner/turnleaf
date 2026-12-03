@@ -21,6 +21,7 @@ import {
   main,
   validateUnreleasedNotes,
 } from './release-cut.mjs';
+import { evaluateReleaseInputs } from './check-release-inputs.mjs';
 import { extractReleaseNotes } from './release-notes.mjs';
 import {
   shouldSkipReleaseNoteSubject,
@@ -56,6 +57,7 @@ function git(cwd, args, extraEnv = {}) {
 
 function setupReleaseRepoFixture({
   version = '0.4.0',
+  hasShippingChanges = true,
   releaseNotes = [
     '# Release Notes',
     '',
@@ -93,6 +95,7 @@ function setupReleaseRepoFixture({
   chmodSync(join(seedDir, '.githooks', 'post-commit'), 0o755);
 
   for (const scriptName of [
+    'check-release-inputs.mjs',
     'release-notes-source.mjs',
     'finalize-release-notes.mjs',
     'release-notes.mjs',
@@ -212,7 +215,21 @@ function setupReleaseRepoFixture({
       2,
     )}\n`,
   );
-  writeFileSync(join(seedDir, 'RELEASE_NOTES.md'), releaseNotes);
+  writeFileSync(
+    join(seedDir, 'RELEASE_NOTES.md'),
+    hasShippingChanges
+      ? [
+          '# Release Notes',
+          '',
+          '## Unreleased',
+          '',
+          `## ${version}`,
+          '',
+          '- feat: initial release notes entry',
+          '',
+        ].join('\n')
+      : releaseNotes,
+  );
   writeFileSync(
     join(seedDir, 'ios', 'App', 'App.xcodeproj', 'project.pbxproj'),
     [
@@ -228,11 +245,20 @@ function setupReleaseRepoFixture({
     join(seedDir, 'ios', 'App', 'CapApp-SPM', 'Package.swift'),
     '// swift-tools-version: 5.9\n',
   );
-  writeFileSync(join(seedDir, 'src', 'nested', 'placeholder.txt'), 'fixture\n');
+  writeFileSync(
+    join(seedDir, 'src', 'nested', 'placeholder.txt'),
+    hasShippingChanges ? 'baseline\n' : 'fixture\n',
+  );
 
   git(seedDir, ['add', '.']);
   git(seedDir, ['commit', '-m', 'chore: seed fixture repo']);
   git(seedDir, ['tag', '-a', `v${version}`, '-m', `Release v${version}`]);
+  if (hasShippingChanges) {
+    writeFileSync(join(seedDir, 'RELEASE_NOTES.md'), releaseNotes);
+    writeFileSync(join(seedDir, 'src', 'nested', 'placeholder.txt'), 'fixture\n');
+    git(seedDir, ['add', 'RELEASE_NOTES.md', 'src/nested/placeholder.txt']);
+    git(seedDir, ['commit', '-m', 'feat: seed shipping fixture changes']);
+  }
   git(seedDir, ['remote', 'add', 'origin', remoteDir]);
   git(seedDir, ['push', '-u', 'origin', 'master', `refs/tags/v${version}`]);
 
@@ -480,12 +506,12 @@ describe('release notes hooks, extraction, and workflow guards', () => {
 });
 
 describe('release-cut main() integration with bare remote', { timeout: 90_000 }, () => {
-  it('cuts a clean minor release from a subdirectory, leaves Unreleased empty, and pushes master + tag atomically', () => {
+  it('cuts a clean minor release from a subdirectory, leaves Unreleased empty, and pushes master + tag atomically', async () => {
     const { worktree, remoteDir } = setupReleaseRepoFixture();
     const logs = [];
 
     process.chdir(join(worktree, 'src', 'nested'));
-    const result = main(['minor'], {
+    const result = await main(['minor'], {
       root: worktree,
       stdio: 'pipe',
       log: (msg) => logs.push(msg),
@@ -523,7 +549,7 @@ describe('release-cut main() integration with bare remote', { timeout: 90_000 },
     expect(git(worktree, ['status', '--porcelain']).trim()).toBe('');
 
     // Consecutive no-op cut fails immediately without modifying tracked files or refs
-    expect(() => main(['patch'], { root: worktree, stdio: 'pipe', log: () => {} })).toThrow(
+    await expect(main(['patch'], { root: worktree, stdio: 'pipe', log: () => {} })).rejects.toThrow(
       /feat: or fix: entries under ## Unreleased/,
     );
     expect(git(worktree, ['rev-parse', 'HEAD']).trim()).toBe(localHead);
@@ -570,14 +596,14 @@ describe('release-cut main() integration with bare remote', { timeout: 90_000 },
     expect(failedCliRun.stderr).toContain('Usage: npm run release:cut');
   });
 
-  it('runs read-only preflights during --dry-run and rejects invalid state before exiting', () => {
+  it('runs read-only preflights during --dry-run and rejects invalid state before exiting', async () => {
     const { worktree, remoteDir } = setupReleaseRepoFixture();
     const initialHead = git(worktree, ['rev-parse', 'HEAD']).trim();
     const initialPkg = readFileSync(join(worktree, 'package.json'), 'utf8');
     const logs = [];
 
     process.chdir(join(worktree, 'src', 'nested'));
-    const dryResult = main(['minor', '--dry-run'], {
+    const dryResult = await main(['minor', '--dry-run'], {
       root: worktree,
       stdio: 'pipe',
       log: (msg) => logs.push(msg),
@@ -595,22 +621,24 @@ describe('release-cut main() integration with bare remote', { timeout: 90_000 },
     expect(git(remoteDir, ['tag', '-l', 'v0.5.0']).trim()).toBe('');
 
     // --dry-run still enforces policy, version, clean tree, and remote sync gates
-    expect(() =>
+    await expect(
       main(['patch', '--dry-run'], { root: worktree, stdio: 'pipe', log: () => {} }),
-    ).toThrow(/Cannot cut a patch release when ## Unreleased contains feat: changes/);
-    expect(() =>
+    ).rejects.toThrow(/Cannot cut a patch release when ## Unreleased contains feat: changes/);
+    await expect(
       main(['0.4.1', '--dry-run'], { root: worktree, stdio: 'pipe', log: () => {} }),
-    ).toThrow(/Cannot cut a patch release when ## Unreleased contains feat: changes/);
-    expect(() =>
+    ).rejects.toThrow(/Cannot cut a patch release when ## Unreleased contains feat: changes/);
+    await expect(
       main(['0.4.0', '--dry-run'], { root: worktree, stdio: 'pipe', log: () => {} }),
-    ).toThrow(/must be greater than current version/);
-    expect(() => main([], { root: worktree, stdio: 'pipe', log: () => {} })).toThrow(/Usage:/);
-    expect(() =>
+    ).rejects.toThrow(/must be greater than current version/);
+    await expect(main([], { root: worktree, stdio: 'pipe', log: () => {} })).rejects.toThrow(
+      /Usage:/,
+    );
+    await expect(
       main(['minor', '--bogus'], { root: worktree, stdio: 'pipe', log: () => {} }),
-    ).toThrow(/Usage:/);
+    ).rejects.toThrow(/Usage:/);
   });
 
-  it('rejects non-shipping notes, stray chore(release): bullets, dirty worktrees, and non-master branches without changing files', () => {
+  it('rejects non-shipping notes, stray chore(release): bullets, dirty worktrees, and non-master branches without changing files', async () => {
     const { worktree } = setupReleaseRepoFixture({
       releaseNotes: [
         '# Release Notes',
@@ -629,7 +657,7 @@ describe('release-cut main() integration with bare remote', { timeout: 90_000 },
     const initialHead = git(worktree, ['rev-parse', 'HEAD']).trim();
     const snapshotPkg = readFileSync(join(worktree, 'package.json'), 'utf8');
 
-    expect(() => main(['patch'], { root: worktree, stdio: 'pipe', log: () => {} })).toThrow(
+    await expect(main(['patch'], { root: worktree, stdio: 'pipe', log: () => {} })).rejects.toThrow(
       /feat: or fix: entries under ## Unreleased/,
     );
     expect(readFileSync(join(worktree, 'package.json'), 'utf8')).toBe(snapshotPkg);
@@ -681,38 +709,142 @@ describe('release-cut main() integration with bare remote', { timeout: 90_000 },
 
     // Dirty working tree check
     writeFileSync(join(worktree, 'src', 'nested', 'placeholder.txt'), 'uncommitted\n');
-    expect(() =>
+    await expect(
       main(['minor', '--dry-run'], { root: worktree, stdio: 'pipe', log: () => {} }),
-    ).toThrow(/Working tree is not clean/);
+    ).rejects.toThrow(/Working tree is not clean/);
     git(worktree, ['checkout', '--', 'src/nested/placeholder.txt']);
 
     // Non-master branch check
     git(worktree, ['checkout', '-b', 'feature/test-branch']);
-    expect(() =>
+    await expect(
       main(['minor', '--dry-run'], { root: worktree, stdio: 'pipe', log: () => {} }),
-    ).toThrow(/Releases must be cut from master/);
+    ).rejects.toThrow(/Releases must be cut from master/);
   });
 
-  it('rejects diverged origin/master and pre-existing local or remote tags, and aborts atomically on race collisions', () => {
+  it('rejects non-shipping master cuts in normal and --dry-run modes without mutating files, and allows --allow-non-shipping cuts', async () => {
+    const { worktree, remoteDir } = setupReleaseRepoFixture({
+      hasShippingChanges: false,
+      releaseNotes: [
+        '# Release Notes',
+        '',
+        '## Unreleased',
+        '',
+        '## 0.4.0',
+        '',
+        '- feat: initial release notes entry',
+        '',
+      ].join('\n'),
+    });
+
+    const baselineTagSha = git(worktree, ['rev-parse', 'refs/tags/v0.4.0^{commit}']).trim();
+
+    // Commit iOS-only + docs changes with a user-facing fix(ios): bullet
+    writeFileSync(
+      join(worktree, 'ios', 'App', 'CapApp-SPM', 'Package.swift'),
+      '// swift-tools-version: 5.9\n// iOS-only SwiftPM tweak\n',
+    );
+    writeFileSync(join(worktree, 'README.md'), '# Turnleaf\n\niOS Accessibility notes.\n');
+    git(worktree, ['add', 'ios/App/CapApp-SPM/Package.swift', 'README.md']);
+    git(worktree, ['commit', '-m', 'fix(ios): preserve VoiceOver focus order']);
+    git(worktree, ['push', 'origin', 'master']);
+
+    const nonShippingHead = git(worktree, ['rev-parse', 'HEAD']).trim();
+    const initialPkg = readFileSync(join(worktree, 'package.json'), 'utf8');
+    const initialNotes = readFileSync(join(worktree, 'RELEASE_NOTES.md'), 'utf8');
+
+    // 1. --dry-run rejects non-shipping cut (even if ambient GITHUB_EVENT_NAME=workflow_dispatch is set)
+    await expect(
+      main(['patch', '--dry-run'], {
+        root: worktree,
+        stdio: 'pipe',
+        env: { ...process.env, GITHUB_EVENT_NAME: 'workflow_dispatch' },
+        log: () => {},
+      }),
+    ).rejects.toThrow(/without Android shipping changes.*--allow-non-shipping/);
+
+    // 2. Normal mode and CLI reject non-shipping cut without mutating files, refs, or tags
+    await expect(
+      main(['patch'], {
+        root: worktree,
+        stdio: 'pipe',
+        log: () => {},
+      }),
+    ).rejects.toThrow(/without Android shipping changes.*--allow-non-shipping/);
+
+    const rejectedCli = spawnSync(process.execPath, ['scripts/release-cut.mjs', 'patch'], {
+      cwd: worktree,
+      encoding: 'utf8',
+    });
+    expect(rejectedCli.status).toBe(1);
+    expect(rejectedCli.stderr).toContain('--allow-non-shipping');
+    expect(readFileSync(join(worktree, 'package.json'), 'utf8')).toBe(initialPkg);
+    expect(readFileSync(join(worktree, 'RELEASE_NOTES.md'), 'utf8')).toBe(initialNotes);
+    expect(git(worktree, ['rev-parse', 'HEAD']).trim()).toBe(nonShippingHead);
+    expect(git(worktree, ['tag', '-l', 'v0.4.1']).trim()).toBe('');
+    expect(git(remoteDir, ['tag', '-l', 'v0.4.1']).trim()).toBe('');
+    expect(git(worktree, ['status', '--porcelain']).trim()).toBe('');
+
+    // 3. --dry-run with --allow-non-shipping succeeds without mutating files
+    const dryLogs = [];
+    const dryAllowed = await main(['patch', '--dry-run', '--allow-non-shipping'], {
+      root: worktree,
+      stdio: 'pipe',
+      log: (msg) => dryLogs.push(msg),
+    });
+    expect(dryAllowed).toEqual({
+      dryRun: true,
+      previousVersion: '0.4.0',
+      nextVersion: '0.4.1',
+      tag: 'v0.4.1',
+    });
+    expect(dryLogs).toEqual(['[dry-run] Would bump 0.4.0 -> 0.4.1 and tag v0.4.1']);
+    expect(readFileSync(join(worktree, 'package.json'), 'utf8')).toBe(initialPkg);
+    expect(git(worktree, ['rev-parse', 'HEAD']).trim()).toBe(nonShippingHead);
+
+    // 4. Real cut with --allow-non-shipping publishes v0.4.1, and check-release-inputs reports shouldRelease=false on the pushed tag
+    const cutResult = await main(['patch', '--allow-non-shipping'], {
+      root: worktree,
+      stdio: 'pipe',
+      log: () => {},
+    });
+    expect(cutResult.tag).toBe('v0.4.1');
+    expect(git(remoteDir, ['rev-parse', 'refs/tags/v0.4.1^{commit}']).trim()).toBe(
+      cutResult.commitSha,
+    );
+
+    const ciTagCheck = await evaluateReleaseInputs({
+      cwd: worktree,
+      env: {
+        GITHUB_EVENT_NAME: 'push',
+        GITHUB_REF_TYPE: 'tag',
+        GITHUB_REF_NAME: 'v0.4.1',
+        TESTED_REVISION: cutResult.commitSha,
+      },
+    });
+    expect(ciTagCheck.shouldRelease).toBe(false);
+    expect(ciTagCheck.baseRevision).toBe(baselineTagSha);
+  });
+
+  it('rejects diverged origin/master and pre-existing local or remote tags, and aborts atomically on race collisions', async () => {
     const { worktree, seedDir, remoteDir } = setupReleaseRepoFixture();
     const initialHead = git(worktree, ['rev-parse', 'HEAD']).trim();
 
     // 1. Remote tag collision detected during preflight
     git(remoteDir, ['update-ref', 'refs/tags/v0.5.0', initialHead]);
-    expect(() => main(['minor'], { root: worktree, stdio: 'pipe', log: () => {} })).toThrow(
+    await expect(main(['minor'], { root: worktree, stdio: 'pipe', log: () => {} })).rejects.toThrow(
       /Tag v0\.5\.0 already exists on origin/,
     );
     git(remoteDir, ['update-ref', '-d', 'refs/tags/v0.5.0']);
 
     // 2. Local tag collision detected during preflight
     git(worktree, ['tag', 'v0.5.0']);
-    expect(() => main(['minor'], { root: worktree, stdio: 'pipe', log: () => {} })).toThrow(
+    await expect(main(['minor'], { root: worktree, stdio: 'pipe', log: () => {} })).rejects.toThrow(
       /Tag v0\.5\.0 already exists locally/,
     );
     git(worktree, ['tag', '-d', 'v0.5.0']);
 
     // 3. Concurrent remote tag race during verify -> git push --atomic rejects BOTH master and tag
-    expect(() =>
+    await expect(
       main(['minor'], {
         root: worktree,
         stdio: 'pipe',
@@ -723,7 +855,7 @@ describe('release-cut main() integration with bare remote', { timeout: 90_000 },
         },
         log: () => {},
       }),
-    ).toThrow();
+    ).rejects.toThrow();
     expect(git(remoteDir, ['rev-parse', 'refs/heads/master']).trim()).toBe(initialHead);
     expect(git(worktree, ['rev-parse', 'HEAD']).trim()).toBe(initialHead);
     expect(git(worktree, ['tag', '-l', 'v0.5.0']).trim()).toBe('');
@@ -736,14 +868,14 @@ describe('release-cut main() integration with bare remote', { timeout: 90_000 },
     git(seedDir, ['commit', '-m', 'fix: upstream hotfix']);
     git(seedDir, ['push', 'origin', 'master']);
 
-    expect(() => main(['minor'], { root: worktree, stdio: 'pipe', log: () => {} })).toThrow(
+    await expect(main(['minor'], { root: worktree, stdio: 'pipe', log: () => {} })).rejects.toThrow(
       /out of sync with origin\/master/,
     );
     expect(git(worktree, ['rev-parse', 'HEAD']).trim()).toBe(initialHead);
     expect(git(worktree, ['status', '--porcelain']).trim()).toBe('');
   });
 
-  it('resets HEAD without tagging or pushing when verify or ios:check fails during a subdirectory run', () => {
+  it('resets HEAD without tagging or pushing when verify or ios:check fails during a subdirectory run', async () => {
     const { worktree, remoteDir } = setupReleaseRepoFixture();
     const initialHead = git(worktree, ['rev-parse', 'HEAD']).trim();
     const initialPkg = readFileSync(join(worktree, 'package.json'), 'utf8');
@@ -751,14 +883,14 @@ describe('release-cut main() integration with bare remote', { timeout: 90_000 },
 
     process.chdir(join(worktree, 'src', 'nested'));
 
-    expect(() =>
+    await expect(
       main(['minor'], {
         root: worktree,
         stdio: 'pipe',
         env: { ...process.env, TEST_FAIL_VERIFY: '1' },
         log: () => {},
       }),
-    ).toThrow();
+    ).rejects.toThrow();
 
     expect(git(worktree, ['rev-parse', 'HEAD']).trim()).toBe(initialHead);
     expect(git(worktree, ['status', '--porcelain']).trim()).toBe('');
@@ -768,14 +900,14 @@ describe('release-cut main() integration with bare remote', { timeout: 90_000 },
     expect(readFileSync(join(worktree, 'package.json'), 'utf8')).toBe(initialPkg);
     expect(readFileSync(join(worktree, 'RELEASE_NOTES.md'), 'utf8')).toBe(initialNotes);
 
-    expect(() =>
+    await expect(
       main(['minor'], {
         root: worktree,
         stdio: 'pipe',
         env: { ...process.env, TEST_FAIL_IOS_CHECK: '1' },
         log: () => {},
       }),
-    ).toThrow();
+    ).rejects.toThrow();
 
     expect(git(worktree, ['rev-parse', 'HEAD']).trim()).toBe(initialHead);
     expect(git(worktree, ['status', '--porcelain']).trim()).toBe('');
@@ -786,12 +918,12 @@ describe('release-cut main() integration with bare remote', { timeout: 90_000 },
     expect(readFileSync(join(worktree, 'RELEASE_NOTES.md'), 'utf8')).toBe(initialNotes);
   });
 
-  it('retains the exact commit-tree and mktag object SHAs through verify, ios:check, tag, and atomic push', () => {
+  it('retains the exact commit-tree and mktag object SHAs through verify, ios:check, tag, and atomic push', async () => {
     const { worktree, remoteDir } = setupReleaseRepoFixture();
     const initialHead = git(worktree, ['rev-parse', 'HEAD']).trim();
     const recordedGitCalls = [];
 
-    const cutResult = main(['minor'], {
+    const cutResult = await main(['minor'], {
       root: worktree,
       stdio: 'pipe',
       execFileSyncImpl: (command, args, options) => {
@@ -857,7 +989,7 @@ describe('release-cut main() integration with bare remote', { timeout: 90_000 },
     const preSecondCutHead = git(worktree, ['rev-parse', 'HEAD']).trim();
 
     let pushAttemptedOnMismatch = false;
-    expect(() =>
+    await expect(
       main(['minor'], {
         root: worktree,
         stdio: 'pipe',
@@ -878,7 +1010,7 @@ describe('release-cut main() integration with bare remote', { timeout: 90_000 },
         },
         log: () => {},
       }),
-    ).toThrow(/Tag v0\.6\.0 drifted before push/);
+    ).rejects.toThrow(/Tag v0\.6\.0 drifted before push/);
 
     expect(pushAttemptedOnMismatch).toBe(false);
     expect(git(remoteDir, ['rev-parse', 'refs/heads/master']).trim()).toBe(preSecondCutHead);
@@ -889,7 +1021,7 @@ describe('release-cut main() integration with bare remote', { timeout: 90_000 },
 
     // 2. Even if refs/tags/v0.6.0 is replaced with a lightweight tag pointing to the SAME verified commit, release-cut rejects the drifted tag object and preserves the external tag
     let verifiedCandidateSha = null;
-    expect(() =>
+    await expect(
       main(['minor'], {
         root: worktree,
         stdio: 'pipe',
@@ -910,7 +1042,7 @@ describe('release-cut main() integration with bare remote', { timeout: 90_000 },
         },
         log: () => {},
       }),
-    ).toThrow(/Tag v0\.6\.0 drifted before push \(expected tag object .* found commit /);
+    ).rejects.toThrow(/Tag v0\.6\.0 drifted before push \(expected tag object .* found commit /);
 
     expect(git(remoteDir, ['rev-parse', 'refs/heads/master']).trim()).toBe(preSecondCutHead);
     expect(git(remoteDir, ['tag', '-l', 'v0.6.0']).trim()).toBe('');
@@ -920,7 +1052,7 @@ describe('release-cut main() integration with bare remote', { timeout: 90_000 },
     git(worktree, ['tag', '-d', 'v0.6.0']);
 
     // 3. Remote origin/master rewound after fetch -> push fails and local release state is preserved as indeterminate
-    expect(() =>
+    await expect(
       main(['minor'], {
         root: worktree,
         stdio: 'pipe',
@@ -932,7 +1064,7 @@ describe('release-cut main() integration with bare remote', { timeout: 90_000 },
         },
         log: () => {},
       }),
-    ).toThrow(/Remote release state is indeterminate/);
+    ).rejects.toThrow(/Remote release state is indeterminate/);
     const preservedReleaseSha = git(worktree, ['rev-parse', 'HEAD']).trim();
     expect(git(remoteDir, ['rev-parse', 'refs/heads/master']).trim()).toBe(initialHead);
     expect(git(remoteDir, ['tag', '-l', 'v0.6.0']).trim()).toBe('');
@@ -945,13 +1077,13 @@ describe('release-cut main() integration with bare remote', { timeout: 90_000 },
     expect(git(worktree, ['status', '--porcelain']).trim()).toBe('');
   });
 
-  it('re-checks branch, cleanliness, and master SHA after git fetch before dry-run or file mutations', () => {
+  it('re-checks branch, cleanliness, and master SHA after git fetch before dry-run or file mutations', async () => {
     const { worktree } = setupReleaseRepoFixture();
     const initialHead = git(worktree, ['rev-parse', 'HEAD']).trim();
     const initialPkg = readFileSync(join(worktree, 'package.json'), 'utf8');
 
     // 1. Worktree dirtied concurrently during git fetch
-    expect(() =>
+    await expect(
       main(['minor'], {
         root: worktree,
         stdio: 'pipe',
@@ -964,7 +1096,7 @@ describe('release-cut main() integration with bare remote', { timeout: 90_000 },
         },
         log: () => {},
       }),
-    ).toThrow(/Working tree is not clean/);
+    ).rejects.toThrow(/Working tree is not clean/);
 
     expect(readFileSync(join(worktree, 'src', 'nested', 'placeholder.txt'), 'utf8')).toBe(
       'dirty-in-fetch\n',
@@ -973,7 +1105,7 @@ describe('release-cut main() integration with bare remote', { timeout: 90_000 },
     git(worktree, ['checkout', '--', 'src/nested/placeholder.txt']);
 
     // 2. Branch switched concurrently during git fetch (including --dry-run)
-    expect(() =>
+    await expect(
       main(['minor', '--dry-run'], {
         root: worktree,
         stdio: 'pipe',
@@ -986,7 +1118,7 @@ describe('release-cut main() integration with bare remote', { timeout: 90_000 },
         },
         log: () => {},
       }),
-    ).toThrow(
+    ).rejects.toThrow(
       /Releases must be cut from master \(current branch: feature\/switched-during-fetch\)/,
     );
 
@@ -998,7 +1130,7 @@ describe('release-cut main() integration with bare remote', { timeout: 90_000 },
     expect(git(worktree, ['rev-parse', 'HEAD']).trim()).toBe(initialHead);
 
     // 3. Local master commit added concurrently during git fetch
-    expect(() =>
+    await expect(
       main(['minor', '--dry-run'], {
         root: worktree,
         stdio: 'pipe',
@@ -1020,7 +1152,7 @@ describe('release-cut main() integration with bare remote', { timeout: 90_000 },
         },
         log: () => {},
       }),
-    ).toThrow(/Local master moved during preflight/);
+    ).rejects.toThrow(/Local master moved during preflight/);
 
     expect(git(worktree, ['log', '-1', '--format=%s', 'HEAD']).trim()).toBe(
       'fix: concurrent commit during fetch',
@@ -1028,31 +1160,31 @@ describe('release-cut main() integration with bare remote', { timeout: 90_000 },
     git(worktree, ['reset', '--hard', initialHead]);
   });
 
-  it('guards pre-commit rollback during release preparation (clean reset vs concurrent worktree edit)', () => {
+  it('guards pre-commit rollback during release preparation (clean reset vs concurrent worktree edit)', async () => {
     const { worktree, remoteDir } = setupReleaseRepoFixture();
     const initialHead = git(worktree, ['rev-parse', 'HEAD']).trim();
 
     // 1. Clean pre-commit failure (ios:sync fails with no concurrent edits) rolls back release-managed files cleanly
-    expect(() =>
+    await expect(
       main(['minor'], {
         root: worktree,
         stdio: 'pipe',
         env: { ...process.env, TEST_FAIL_IOS_SYNC: '1' },
         log: () => {},
       }),
-    ).toThrow();
+    ).rejects.toThrow();
     expect(git(worktree, ['rev-parse', 'HEAD']).trim()).toBe(initialHead);
     expect(git(worktree, ['status', '--porcelain']).trim()).toBe('');
 
     // 2. Pre-commit concurrent edit during ios:sync aborts before commit and preserves the concurrent edit
-    expect(() =>
+    await expect(
       main(['minor'], {
         root: worktree,
         stdio: 'pipe',
         env: { ...process.env, TEST_MUTATE_WORKTREE_DURING_IOS_SYNC: '1' },
         log: () => {},
       }),
-    ).toThrow(
+    ).rejects.toThrow(
       /Unexpected working tree or index changes detected during release preparation.*Rollback skipped/,
     );
     expect(git(worktree, ['rev-parse', 'HEAD']).trim()).toBe(initialHead);
@@ -1063,19 +1195,19 @@ describe('release-cut main() integration with bare remote', { timeout: 90_000 },
     expect(git(remoteDir, ['tag', '-l', 'v0.5.0']).trim()).toBe('');
   });
 
-  it('aborts without publishing and guards rollback when worktree or index changes occur during verification', () => {
+  it('aborts without publishing and guards rollback when worktree or index changes occur during verification', async () => {
     const { worktree, remoteDir } = setupReleaseRepoFixture();
     const initialHead = git(worktree, ['rev-parse', 'HEAD']).trim();
 
     // 1. Unstaged tracked edit during passing verify -> aborts before tag/push and preserves the edit
-    expect(() =>
+    await expect(
       main(['minor'], {
         root: worktree,
         stdio: 'pipe',
         env: { ...process.env, TEST_MUTATE_TRACKED_DURING_VERIFY: '1' },
         log: () => {},
       }),
-    ).toThrow(/Working tree changed during release verification.*Rollback skipped/);
+    ).rejects.toThrow(/Working tree changed during release verification.*Rollback skipped/);
     expect(readFileSync(join(worktree, 'src', 'nested', 'placeholder.txt'), 'utf8')).toBe(
       'concurrent-tracked-edit\n',
     );
@@ -1085,7 +1217,7 @@ describe('release-cut main() integration with bare remote', { timeout: 90_000 },
     git(worktree, ['reset', '--hard', initialHead]);
 
     // 2. Staged edit + failing verify -> skips git reset --hard and preserves the staged edit
-    expect(() =>
+    await expect(
       main(['minor'], {
         root: worktree,
         stdio: 'pipe',
@@ -1096,7 +1228,7 @@ describe('release-cut main() integration with bare remote', { timeout: 90_000 },
         },
         log: () => {},
       }),
-    ).toThrow(/Rollback skipped to preserve concurrent local changes/);
+    ).rejects.toThrow(/Rollback skipped to preserve concurrent local changes/);
     expect(readFileSync(join(worktree, 'src', 'nested', 'placeholder.txt'), 'utf8')).toBe(
       'concurrent-staged-edit\n',
     );
@@ -1107,32 +1239,32 @@ describe('release-cut main() integration with bare remote', { timeout: 90_000 },
 
     // 3. Untracked file created during verify -> aborts before tag/push and preserves untracked file
     const untrackedPath = join(worktree, 'src', 'nested', 'concurrent-untracked.txt');
-    expect(() =>
+    await expect(
       main(['minor'], {
         root: worktree,
         stdio: 'pipe',
         env: { ...process.env, TEST_CREATE_UNTRACKED_DURING_VERIFY: '1' },
         log: () => {},
       }),
-    ).toThrow(/Working tree changed during release verification.*Rollback skipped/);
+    ).rejects.toThrow(/Working tree changed during release verification.*Rollback skipped/);
     expect(readFileSync(untrackedPath, 'utf8')).toBe('concurrent-untracked\n');
     expect(git(worktree, ['tag', '-l', 'v0.5.0']).trim()).toBe('');
     expect(git(remoteDir, ['rev-parse', 'refs/heads/master']).trim()).toBe(initialHead);
   });
 
-  it('aborts without publishing and preserves local commits when local master advances during verification', () => {
+  it('aborts without publishing and preserves local commits when local master advances during verification', async () => {
     const { worktree, remoteDir } = setupReleaseRepoFixture();
     const initialHead = git(worktree, ['rev-parse', 'HEAD']).trim();
 
     // 1. Concurrent commit added to local master while verify passes -> neither pushed nor reset away
-    expect(() =>
+    await expect(
       main(['minor'], {
         root: worktree,
         stdio: 'pipe',
         env: { ...process.env, TEST_ADVANCE_MASTER_DURING_VERIFY: '1' },
         log: () => {},
       }),
-    ).toThrow(/Local master moved during release verification.*Rollback skipped/);
+    ).rejects.toThrow(/Local master moved during release verification.*Rollback skipped/);
 
     expect(git(worktree, ['log', '-1', '--format=%s', 'HEAD']).trim()).toBe(
       'fix: concurrent local master commit',
@@ -1146,7 +1278,7 @@ describe('release-cut main() integration with bare remote', { timeout: 90_000 },
     git(worktree, ['reset', '--hard', initialHead]);
 
     // 2. Concurrent commit added to local master AND ios:check subsequently fails -> concurrent commit still preserved
-    expect(() =>
+    await expect(
       main(['minor'], {
         root: worktree,
         stdio: 'pipe',
@@ -1157,7 +1289,7 @@ describe('release-cut main() integration with bare remote', { timeout: 90_000 },
         },
         log: () => {},
       }),
-    ).toThrow(/Rollback skipped to preserve concurrent local changes/);
+    ).rejects.toThrow(/Rollback skipped to preserve concurrent local changes/);
 
     expect(git(worktree, ['log', '-1', '--format=%s', 'HEAD']).trim()).toBe(
       'fix: concurrent local master commit',
@@ -1166,19 +1298,19 @@ describe('release-cut main() integration with bare remote', { timeout: 90_000 },
     expect(git(remoteDir, ['tag', '-l', 'v0.5.0']).trim()).toBe('');
   });
 
-  it('aborts without publishing and preserves branches when HEAD switches or detaches during verification', () => {
+  it('aborts without publishing and preserves branches when HEAD switches or detaches during verification', async () => {
     const { worktree, remoteDir } = setupReleaseRepoFixture();
     const initialHead = git(worktree, ['rev-parse', 'HEAD']).trim();
 
     // 1. Branch switched during verification -> aborts and preserves branch
-    expect(() =>
+    await expect(
       main(['minor'], {
         root: worktree,
         stdio: 'pipe',
         env: { ...process.env, TEST_SWITCH_BRANCH_DURING_VERIFY: '1' },
         log: () => {},
       }),
-    ).toThrow(
+    ).rejects.toThrow(
       /Branch changed during release verification \(current branch: feature\/concurrent-during-verify\).*Rollback skipped/,
     );
     expect(git(worktree, ['rev-parse', '--abbrev-ref', 'HEAD']).trim()).toBe(
@@ -1191,14 +1323,14 @@ describe('release-cut main() integration with bare remote', { timeout: 90_000 },
     git(worktree, ['reset', '--hard', initialHead]);
 
     // 2. HEAD detached while refs/heads/master moved during verification -> aborts and skips reset
-    expect(() =>
+    await expect(
       main(['minor'], {
         root: worktree,
         stdio: 'pipe',
         env: { ...process.env, TEST_MOVE_MASTER_REF_ONLY_DURING_VERIFY: '1' },
         log: () => {},
       }),
-    ).toThrow(
+    ).rejects.toThrow(
       /Branch changed during release verification \(current branch: detached HEAD\).*Rollback skipped/,
     );
     expect(git(worktree, ['rev-parse', 'refs/heads/master']).trim()).toBe(initialHead);
@@ -1206,7 +1338,7 @@ describe('release-cut main() integration with bare remote', { timeout: 90_000 },
     expect(git(remoteDir, ['tag', '-l', 'v0.5.0']).trim()).toBe('');
   });
 
-  it('protects rollback against concurrent ref or worktree/index changes injected AFTER the rollback state check without using git reset --hard', () => {
+  it('protects rollback against concurrent ref or worktree/index changes injected AFTER the rollback state check without using git reset --hard', async () => {
     // 1. Concurrent master commit injected right AFTER rollback's initial git status check
     {
       const { worktree, remoteDir } = setupReleaseRepoFixture();
@@ -1215,7 +1347,7 @@ describe('release-cut main() integration with bare remote', { timeout: 90_000 },
       let verifyFailed = false;
       let injectedAfterStateCheck = false;
 
-      expect(() =>
+      await expect(
         main(['minor'], {
           root: worktree,
           stdio: 'pipe',
@@ -1254,7 +1386,7 @@ describe('release-cut main() integration with bare remote', { timeout: 90_000 },
           },
           log: () => {},
         }),
-      ).toThrow(/Rollback skipped to preserve concurrent local changes/);
+      ).rejects.toThrow(/Rollback skipped to preserve concurrent local changes/);
 
       expect(gitCalls.some((args) => args[0] === 'reset')).toBe(false);
       expect(git(worktree, ['log', '-1', '--format=%s', 'HEAD']).trim()).toBe(
@@ -1273,7 +1405,7 @@ describe('release-cut main() integration with bare remote', { timeout: 90_000 },
       const initialHead = git(worktree, ['rev-parse', 'HEAD']).trim();
       let injectedBranchSwitch = false;
 
-      expect(() =>
+      await expect(
         main(['minor'], {
           root: worktree,
           stdio: 'pipe',
@@ -1294,7 +1426,7 @@ describe('release-cut main() integration with bare remote', { timeout: 90_000 },
           },
           log: () => {},
         }),
-      ).toThrow(/Rollback skipped to preserve concurrent local changes/);
+      ).rejects.toThrow(/Rollback skipped to preserve concurrent local changes/);
 
       expect(git(worktree, ['rev-parse', '--abbrev-ref', 'HEAD']).trim()).toBe(
         'feature/raced-branch',
@@ -1313,7 +1445,7 @@ describe('release-cut main() integration with bare remote', { timeout: 90_000 },
       let injectedManagedEdit = false;
       const customPkg = `${JSON.stringify({ name: 'concurrent-user-edit', version: '0.9.9' }, null, 2)}\n`;
 
-      expect(() =>
+      await expect(
         main(['minor'], {
           root: worktree,
           stdio: 'pipe',
@@ -1342,7 +1474,7 @@ describe('release-cut main() integration with bare remote', { timeout: 90_000 },
           },
           log: () => {},
         }),
-      ).toThrow(/Rollback skipped to preserve concurrent local changes/);
+      ).rejects.toThrow(/Rollback skipped to preserve concurrent local changes/);
 
       expect(readFileSync(join(worktree, 'package.json'), 'utf8')).toBe(customPkg);
     }
@@ -1353,7 +1485,7 @@ describe('release-cut main() integration with bare remote', { timeout: 90_000 },
       let verifyFailed = false;
       let injectedWorktreeEdit = false;
 
-      expect(() =>
+      await expect(
         main(['minor'], {
           root: worktree,
           stdio: 'pipe',
@@ -1390,7 +1522,7 @@ describe('release-cut main() integration with bare remote', { timeout: 90_000 },
           },
           log: () => {},
         }),
-      ).toThrow(/Rollback skipped to preserve concurrent local changes/);
+      ).rejects.toThrow(/Rollback skipped to preserve concurrent local changes/);
 
       expect(readFileSync(join(worktree, 'src', 'nested', 'placeholder.txt'), 'utf8')).toBe(
         'unstaged-on-top-after-check\n',
@@ -1408,7 +1540,7 @@ describe('release-cut main() integration with bare remote', { timeout: 90_000 },
       let injectedPreCommitEdit = false;
       const customPkg = `${JSON.stringify({ name: 'precommit-raced-edit', version: '0.8.0' }, null, 2)}\n`;
 
-      expect(() =>
+      await expect(
         main(['minor'], {
           root: worktree,
           stdio: 'pipe',
@@ -1437,7 +1569,7 @@ describe('release-cut main() integration with bare remote', { timeout: 90_000 },
           },
           log: () => {},
         }),
-      ).toThrow(/Rollback skipped to preserve concurrent local changes/);
+      ).rejects.toThrow(/Rollback skipped to preserve concurrent local changes/);
 
       expect(readFileSync(join(worktree, 'package.json'), 'utf8')).toBe(customPkg);
     }
@@ -1447,7 +1579,7 @@ describe('release-cut main() integration with bare remote', { timeout: 90_000 },
       const { worktree, remoteDir } = setupReleaseRepoFixture();
       const initialHead = git(worktree, ['rev-parse', 'HEAD']).trim();
 
-      expect(() =>
+      await expect(
         main(['minor'], {
           root: worktree,
           stdio: 'pipe',
@@ -1464,7 +1596,7 @@ describe('release-cut main() integration with bare remote', { timeout: 90_000 },
           },
           log: () => {},
         }),
-      ).toThrow();
+      ).rejects.toThrow();
 
       expect(git(worktree, ['rev-parse', 'refs/tags/v0.5.0']).trim()).toBe(initialHead);
       expect(git(worktree, ['rev-parse', 'HEAD']).trim()).toBe(initialHead);
@@ -1472,7 +1604,7 @@ describe('release-cut main() integration with bare remote', { timeout: 90_000 },
     }
   });
 
-  it('preserves local release commit and tag when git push fails after origin accepts both refs or when remote state is unavailable or indeterminate', () => {
+  it('preserves local release commit and tag when git push fails after origin accepts both refs or when remote state is unavailable or indeterminate', async () => {
     // 1. Fixture remote accepts both refs on disk via real git-receive-pack and then returns a transport error before report-status
     {
       const { sandbox, worktree, remoteDir } = setupReleaseRepoFixture();
@@ -1526,7 +1658,7 @@ describe('release-cut main() integration with bare remote', { timeout: 90_000 },
 
       const postPushGitCalls = [];
       let sawPush = false;
-      expect(() =>
+      await expect(
         main(['minor'], {
           root: worktree,
           stdio: 'pipe',
@@ -1539,7 +1671,9 @@ describe('release-cut main() integration with bare remote', { timeout: 90_000 },
           },
           log: () => {},
         }),
-      ).toThrow(/Remote origin already accepted master .* and v0\.5\.0 .* preserved local release/);
+      ).rejects.toThrow(
+        /Remote origin already accepted master .* and v0\.5\.0 .* preserved local release/,
+      );
 
       expect(postPushGitCalls).toEqual([
         ['ls-remote', 'origin', 'refs/heads/master', 'refs/tags/v0.5.0', 'refs/tags/v0.5.0^{}'],
@@ -1573,7 +1707,7 @@ describe('release-cut main() integration with bare remote', { timeout: 90_000 },
       const initialHead = git(worktree, ['rev-parse', 'HEAD']).trim();
       let pushFailed = false;
 
-      expect(() =>
+      await expect(
         main(['minor'], {
           root: worktree,
           stdio: 'pipe',
@@ -1589,7 +1723,9 @@ describe('release-cut main() integration with bare remote', { timeout: 90_000 },
           },
           log: () => {},
         }),
-      ).toThrow(/Remote release state is unavailable .* preserved local release commit and tag/);
+      ).rejects.toThrow(
+        /Remote release state is unavailable .* preserved local release commit and tag/,
+      );
 
       const localHead = git(worktree, ['rev-parse', 'HEAD']).trim();
       expect(localHead).not.toBe(initialHead);
@@ -1607,7 +1743,7 @@ describe('release-cut main() integration with bare remote', { timeout: 90_000 },
       let pushFailed = false;
       let remoteAdvanceSha = null;
 
-      expect(() =>
+      await expect(
         main(['minor'], {
           root: worktree,
           stdio: 'pipe',
@@ -1633,7 +1769,9 @@ describe('release-cut main() integration with bare remote', { timeout: 90_000 },
           },
           log: () => {},
         }),
-      ).toThrow(/Remote release state is indeterminate .* preserved local release commit and tag/);
+      ).rejects.toThrow(
+        /Remote release state is indeterminate .* preserved local release commit and tag/,
+      );
 
       const localHead = git(worktree, ['rev-parse', 'HEAD']).trim();
       expect(remoteAdvanceSha).not.toBeNull();

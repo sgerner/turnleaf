@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- ci(release): gate release cuts on transitive lockfile closure
 - fix: keep Kavita EPUB catalogs scoped to book and light novel libraries
 
 - feat: retain Kavita volume order and show book synopses and continuation

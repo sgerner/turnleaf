@@ -2,6 +2,7 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { evaluateReleaseInputs } from './check-release-inputs.mjs';
 import { readReleaseNotes } from './release-notes-source.mjs';
 
 const SEMVER_PATTERN = /^(\d+)\.(\d+)\.(\d+)$/;
@@ -741,23 +742,29 @@ export function run(command, args, options = {}) {
   });
 }
 
-export function main(
+export async function main(
   argv = process.argv.slice(2),
   {
     root: rootOption = defaultRoot,
     env = process.env,
     execFileSyncImpl = execFileSync,
+    spawnImpl,
     stdio = 'inherit',
     log = console.log,
   } = {},
 ) {
   const dryRun = argv.includes('--dry-run');
-  const unknownFlags = argv.filter((arg) => arg.startsWith('-') && arg !== '--dry-run');
+  const allowNonShipping = argv.includes('--allow-non-shipping');
+  const unknownFlags = argv.filter(
+    (arg) => arg.startsWith('-') && arg !== '--dry-run' && arg !== '--allow-non-shipping',
+  );
   const positional = argv.filter((arg) => !arg.startsWith('-'));
   const bump = positional[0];
 
   if (unknownFlags.length > 0 || !bump || positional.length > 1) {
-    throw new Error('Usage: npm run release:cut -- <patch|minor|major|X.Y.Z> [--dry-run]');
+    throw new Error(
+      'Usage: npm run release:cut -- <patch|minor|major|X.Y.Z> [--dry-run] [--allow-non-shipping]',
+    );
   }
 
   const root = resolve(rootOption);
@@ -829,6 +836,43 @@ export function main(
   }
 
   validateUnreleasedNotes({ rootDir: root, currentVersion, nextVersion, bump });
+
+  assertPreflightMasterAndClean(exec);
+  const preCheckHeadSha = assertValidObjectSha(
+    exec('git', ['rev-parse', '--verify', 'HEAD'], { capture: true }).trim(),
+    'post-preflight HEAD',
+  );
+  const preCheckMasterSha = assertValidObjectSha(
+    exec('git', ['rev-parse', '--verify', 'refs/heads/master'], {
+      capture: true,
+    }).trim(),
+    'post-preflight refs/heads/master',
+  );
+  if (preCheckHeadSha !== initialHeadSha || preCheckMasterSha !== initialHeadSha) {
+    throw new Error(
+      `Local master moved during preflight (${initialHeadSha.slice(0, 7)} -> ${preCheckMasterSha.slice(0, 7)}). Re-run from a stable worktree.`,
+    );
+  }
+
+  const releaseInputs = await evaluateReleaseInputs({
+    argv: ['--head', preCheckHeadSha],
+    cwd: root,
+    env: {
+      ...env,
+      GITHUB_EVENT_NAME: '',
+      GITHUB_OUTPUT: '',
+      GITHUB_REF_NAME: '',
+      GITHUB_REF_TYPE: '',
+      GITHUB_REPOSITORY: '',
+      TESTED_REVISION: '',
+    },
+    ...(spawnImpl ? { spawnImpl } : {}),
+  });
+  if (!releaseInputs.shouldRelease && !allowNonShipping) {
+    throw new Error(
+      `Cannot cut release ${tag} without Android shipping changes (${releaseInputs.reason}). Pass --allow-non-shipping to cut an intentional non-shipping or iOS release.`,
+    );
+  }
 
   assertPreflightMasterAndClean(exec);
   const baseHeadSha = assertValidObjectSha(
@@ -1105,10 +1149,8 @@ export function main(
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  try {
-    main();
-  } catch (error) {
+  await main().catch((error) => {
     console.error(error instanceof Error ? error.message : String(error));
     process.exitCode = 1;
-  }
+  });
 }
