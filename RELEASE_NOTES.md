@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- feat: turn EPUB pages with swipes and jump within chapters
+
 - feat: bundle reading and accessible font presets with a publisher font option
 
 - fix: preserve keyboard focus when switching views or clearing library filters

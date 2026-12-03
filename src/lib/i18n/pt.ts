@@ -496,6 +496,10 @@ export const pt: PartialMessages = {
   'reader.hideControls': 'Ocultar controles de leitura',
   'reader.returnToLinkAriaLabel': 'Voltar ao link de origem',
   'reader.returnToLink': 'Voltar ao link',
+  'reader.returnToPreviousAriaLabel': 'Voltar à posição de leitura anterior',
+  'reader.returnToPreviousPage': 'Voltar à página anterior',
+  'reader.pageOfProgress': 'Página {page} de {total} · {progress}',
+  'reader.scrubBookProgressAriaLabel': 'Ajustar progresso de leitura do livro',
   'reader.bookProgressAriaLabel': 'Progresso de leitura do livro',
   'reader.toolbar.backAriaLabel': 'Voltar à biblioteca',
   'reader.toolbar.contents': 'Sumário',
@@ -550,6 +554,23 @@ export const pt: PartialMessages = {
   'reader.toc.title': 'Sumário',
   'reader.toc.closeAriaLabel': 'Fechar sumário',
   'reader.toc.empty': 'Este EPUB não inclui sumário.',
+
+  // Reader jump panel
+  'reader.jump.title': 'Ir para página ou porcentagem',
+  'reader.jump.closeAriaLabel': 'Fechar ir para página ou porcentagem',
+  'reader.jump.openWithLocationAriaLabel':
+    'Ir para página ou porcentagem, página {page} de {total}, {percent}% concluído',
+  'reader.jump.locationSummary': '{section} · Página {page} de {total} · {percent}%',
+  'reader.jump.bookProgressLabel': 'Progresso do livro:',
+  'reader.jump.bookProgressAriaLabel': 'Porcentagem de progresso do livro',
+  'reader.jump.chapterPageLabel': 'Página do capítulo (1–{max})',
+  'reader.jump.goToPage': 'Ir à página',
+  'reader.jump.bookPercentLabel': 'Porcentagem do livro (0–100%)',
+  'reader.jump.goToPercent': 'Ir a %',
+  'reader.jump.error.positionUnavailable': 'Não foi possível abrir essa posição do livro.',
+  'reader.jump.error.pageRange': 'Digite uma página entre 1 e {max}.',
+  'reader.jump.error.pageUnavailable': 'Não foi possível abrir essa página.',
+  'reader.jump.error.percentRange': 'Digite uma porcentagem entre 0 e 100.',
 
   // Reader search panel
   'reader.search.title': 'Pesquisar neste livro',
@@ -686,6 +707,8 @@ export const pt: PartialMessages = {
     'Este local salvo não está mais disponível no EPUB atual.',
   'reader.error.linkLocationUnavailable':
     'O local anterior a este link não está mais disponível no EPUB atual.',
+  'reader.error.previousLocationUnavailable':
+    'A posição de leitura anterior não está mais disponível no EPUB atual.',
   'reader.error.pageDisplayFailed': 'Esta página não pôde ser exibida. Tente reabrir o livro.',
 
   // Reader illustration viewer
