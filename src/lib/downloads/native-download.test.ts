@@ -81,6 +81,7 @@ import {
   cacheCover,
   clearCoverCache,
   clearDownloadedBooks,
+  createTokenizedBookFileId,
   deleteDownloadedEpubs,
   deleteDownloadedEpub,
   downloadEpub,
@@ -2482,5 +2483,66 @@ describe('local EPUB directory listing and bulk cleanup', () => {
       size: sampleEpub.byteLength,
       spineCount: 2,
     });
+  });
+
+  it('generates tokenized EPUB paths, enforces claimedPaths in bookDownloadPath, and isolates server prefixes for .dl-<token> files', async () => {
+    const tokenized = createTokenizedBookFileId('server-1:2:42');
+    expect(tokenized).toMatch(/^server-1-2-42\.dl-[a-z0-9-]+$/i);
+    expect(createTokenizedBookFileId('server-1:2:42:7', 'tok99')).toBe(
+      'server-1-2-42.file-7.dl-tok99',
+    );
+    // Calling createTokenizedBookFileId on an already-tokenized fileId is idempotent.
+    expect(createTokenizedBookFileId(tokenized, 'other')).toBe(tokenized);
+
+    expect(bookDownloadPath('primary:1:10')).toBe('books/primary-1-10.epub');
+    expect(bookDownloadPath('primary:1:10', new Set(['books/primary-1-10.epub']))).toBeNull();
+    expect(bookDownloadPath('primary:1:10', new Set(['books/primary-1-99.epub']))).toBe(
+      'books/primary-1-10.epub',
+    );
+
+    // Strict server-prefix isolation across server, server-1, and server-1-next for tokenized files
+    expect(isServerBookFileName('server-1-10.dl-abc123.epub', 'server')).toBe(true);
+    expect(isServerBookFileName('server-1-10.dl-abc123.epub', 'server-1')).toBe(false);
+    expect(isServerBookFileName('server-1-2-42.dl-abc123.epub', 'server-1')).toBe(true);
+    expect(isServerBookFileName('server-1-2-42.dl-abc123.epub', 'server')).toBe(false);
+    expect(isServerBookFileName('server-1-2-42.file-7.dl-abc123.epub', 'server-1')).toBe(true);
+    expect(isServerBookFileName('server-1-2-42.file-7.dl-abc123.epub', 'server')).toBe(false);
+    expect(isServerBookFileName('server-1-2-42.dl-abc123.run-9.epub.partial', 'server-1')).toBe(
+      true,
+    );
+    expect(isServerBookFileName('server-1-2-42.dl-abc123.run-9.epub.partial', 'server')).toBe(
+      false,
+    );
+    expect(isServerBookFileName('server-1-next-2-42.dl-abc123.epub', 'server-1')).toBe(false);
+    expect(isServerBookDownloadPath('books/server-1-2-42.dl-abc123.epub', 'server-1')).toBe(true);
+    expect(isServerBookDownloadPath('books/server-1-next-2-42.dl-abc123.epub', 'server-1')).toBe(
+      false,
+    );
+
+    native.body = readFileSync('dev/kavita/data/Books/lorem-ipsum.epub');
+
+    const downloaded = await downloadEpub(
+      'https://kavita.example/api/Download/chapter?chapterId=10',
+      'secret',
+      'primary-1-10',
+      undefined,
+      'https://kavita.example',
+      async () => true,
+      undefined,
+      { tokenizePath: true },
+    );
+    expect(downloaded.relativePath).toMatch(/^books\/primary-1-10\.dl-[a-z0-9-]+\.epub$/i);
+
+    const session = beginEpubDownloadSession({
+      downloadUrl: 'https://kavita.example/api/Download/chapter?chapterId=10',
+      apiKey: 'secret',
+      bookId: createTokenizedBookFileId('primary:1:10'),
+      serverOrigin: 'https://kavita.example',
+      beforeTransfer: async () => true,
+    });
+    const sessionFile = await session.result;
+    expect(session.targetPath).toMatch(/^books\/primary-1-10\.dl-[a-z0-9-]+\.epub$/i);
+    expect(sessionFile.relativePath).toBe(session.targetPath);
+    expect(sessionFile.relativePath).not.toBe(downloaded.relativePath);
   });
 });
