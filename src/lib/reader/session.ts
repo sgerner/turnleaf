@@ -15,6 +15,12 @@ import {
   type RgbColor,
 } from './color-contrast';
 import {
+  getCachedReaderFontCss,
+  getReaderFontFamilyName,
+  getReaderFontStack,
+  loadReaderFontCss,
+} from './fonts';
+import {
   MAX_READER_SEARCH_RESULTS,
   compareSearchCfis,
   normalizeReaderSearchQuery,
@@ -596,6 +602,9 @@ const LATE_LAYOUT_RESOURCE_TAGS = new Set([
 const NATIVELY_FOCUSABLE_SELECTOR =
   'a[href], area[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [contenteditable="true"]';
 const SAVED_TABINDEX_ATTR = 'data-turnleaf-tabindex';
+const FONT_STYLE_ATTR = 'data-turnleaf-fonts';
+const INITIAL_FONT_READY_BUDGET_MS = 150;
+const DEFERRED_FONT_DECODE_BUDGET_MS = 1_000;
 const LIGHT_NON_SURFACE_TAGS = new Set([
   'area',
   'br',
@@ -3868,6 +3877,9 @@ function assertSafeHtmlReparse(document: Document): void {
       }
     }
     if (tag === 'style') {
+      if (getAttributeCaseInsensitive(element, FONT_STYLE_ATTR) !== null) {
+        throw new Error('Untrusted font style survived XHTML-to-HTML reparse.');
+      }
       const styleId = getAttributeCaseInsensitive(element, 'id') ?? '';
       const isThemeStyle = styleId.startsWith(EPUBJS_THEME_STYLE_PREFIX);
       const cssText = element.textContent ?? '';
@@ -4033,6 +4045,10 @@ export async function sanitizeEpubDocument(
       }
     }
     if (tag === 'link' && !isStylesheetLink(element)) {
+      element.remove();
+      return;
+    }
+    if (tag === 'style' && getAttributeCaseInsensitive(element, FONT_STYLE_ATTR) !== null) {
       element.remove();
       return;
     }
@@ -4796,6 +4812,78 @@ function interceptBookProperty(
   }
 }
 
+export function syncDocumentFontStyles(
+  document: Document,
+  cssText: string,
+): HTMLStyleElement | null {
+  if (!cssText) {
+    document.querySelectorAll(`style[${FONT_STYLE_ATTR}]`).forEach((node) => node.remove());
+    return null;
+  }
+  let style = document.querySelector<HTMLStyleElement>(`style[${FONT_STYLE_ATTR}]`);
+  if (!style) {
+    style = document.createElement('style');
+    style.setAttribute(FONT_STYLE_ATTR, '');
+    const head = document.head ?? document.querySelector('head') ?? document.documentElement;
+    head?.append(style);
+  }
+  if (style.textContent !== cssText) {
+    style.textContent = cssText;
+  }
+  return style;
+}
+
+function setWritableRenditionLocation(
+  rendition: Rendition | null | undefined,
+  location: Location | undefined,
+): void {
+  if (!rendition) return;
+  const descriptor = Object.getOwnPropertyDescriptor(rendition, 'location');
+  if (descriptor && !descriptor.writable && typeof descriptor.set !== 'function') {
+    return;
+  }
+  try {
+    (rendition as { location?: Location | undefined }).location = location;
+  } catch {
+    // Ignore getter-only rendition.location properties on custom renditions.
+  }
+}
+
+async function awaitDocumentFonts(
+  document: Document,
+  fontFamily: Appearance['fontFamily'],
+  fontSize: number,
+  timeoutMs?: number,
+): Promise<void> {
+  const familyName = getReaderFontFamilyName(fontFamily);
+  if (!familyName) return;
+  const fontSet = (
+    document as Document & {
+      fonts?: { load?: (font: string) => Promise<unknown> };
+    }
+  ).fonts;
+  if (typeof fontSet?.load !== 'function') return;
+  let timerId: ReturnType<typeof setTimeout> | null = null;
+  try {
+    const loadPromise = Promise.resolve(fontSet.load(`${fontSize}px "${familyName}"`));
+    if (timeoutMs !== undefined) {
+      loadPromise.catch(() => {});
+      await Promise.race([
+        loadPromise,
+        new Promise<void>((resolve) => {
+          timerId = setTimeout(resolve, Math.max(0, timeoutMs));
+        }),
+      ]);
+    } else {
+      await loadPromise;
+    }
+  } catch {
+    // Fall back to system font metrics when browser font decoding rejects.
+  } finally {
+    if (timerId !== null) clearTimeout(timerId);
+  }
+}
+
 export class ReaderSession {
   private readonly book;
   private readonly stylesheetCache: StylesheetCache = new Map();
@@ -4826,6 +4914,8 @@ export class ReaderSession {
   private readonly contentReadiness = new WeakMap<Contents, ContentReadiness>();
   private readonly expandedManagers = new WeakSet<object>();
   private readonly pendingViewWaits = new Set<() => void>();
+  private readonly pendingPreReflowCaptures = new Set<() => void>();
+  private readonly activeReflowTokens = new Set<symbol>();
   private resizeRevision = 0;
   private activeTargetOperations = 0;
   private activeTurn: {
@@ -4881,6 +4971,9 @@ export class ReaderSession {
     bySection: Map<string, string[]>;
   } | null = null;
   private locationGeneration = 0;
+  private activeNavigationGeneration: number | null = null;
+  private synchronousNavigationDepth = 0;
+  private fontGeneration = 0;
   private turnSequence = 0;
   private dispatchedTurnSequence = 0;
   private resolvedTurnSequence = 0;
@@ -5510,6 +5603,17 @@ export class ReaderSession {
     }
     this.onLocation = onLocation;
     this.applyRelocation = (location, allowReflow = true) => {
+      const reflowToken =
+        this.synchronousNavigationDepth === 0
+          ? this.activeReflowTokens.values().next().value
+          : undefined;
+      if (reflowToken !== undefined) {
+        this.activeReflowTokens.delete(reflowToken);
+      }
+      const isInFlightNavigationReflow =
+        reflowToken !== undefined &&
+        this.activeNavigationGeneration !== null &&
+        this.activeNavigationGeneration === this.locationGeneration;
       const prevStart = this.current?.start ?? null;
       const reportEntry = this.pendingReports.length > 0 ? this.pendingReports.shift()! : undefined;
       const matchedLink = this.matchPendingLinkRelocation(location);
@@ -5539,7 +5643,12 @@ export class ReaderSession {
         const moved = previousCfi ? previousCfi !== location.start.cfi : !this.reflowPending;
         const isInitialRestoreReport =
           reportEntry !== undefined && reportEntry.turnSequence === 0 && this.current === null;
-        isUserNavigation = hadPendingTurn && hasDispatchedTurn && moved && !isInitialRestoreReport;
+        isUserNavigation =
+          !isInFlightNavigationReflow &&
+          hadPendingTurn &&
+          hasDispatchedTurn &&
+          moved &&
+          !isInitialRestoreReport;
         if (
           isUserNavigation ||
           (prevStart !== null &&
@@ -5570,6 +5679,20 @@ export class ReaderSession {
           }
           this.advanceResolvedTurnSequence(reportEntry.turnSequence);
         }
+      } else if (isInFlightNavigationReflow) {
+        if (hadPendingTurn) {
+          this.userNavigationStartCfi = location.start.cfi;
+        }
+        if (
+          reportEntry !== undefined &&
+          reportEntry.turnSequence > 0 &&
+          this.queuedReportTurnSequence === reportEntry.turnSequence
+        ) {
+          this.queuedReportTurnSequence = Math.max(
+            this.resolvedTurnSequence,
+            reportEntry.turnSequence - 1,
+          );
+        }
       } else {
         if (isUserNavigation) {
           this.lastReportedUserCfi = location.start.cfi;
@@ -5585,14 +5708,17 @@ export class ReaderSession {
           hadPendingTurn &&
           hasDispatchedTurn &&
           (!this.rendition || !this.patchedRenditions.has(this.rendition)) &&
-          (isUserNavigation || !this.reflowPending)
+          (isUserNavigation || !this.reflowPending) &&
+          (isUserNavigation || this.activeNavigationGeneration === null)
         ) {
           this.advanceResolvedTurnSequence(
             Math.min(this.turnSequence, this.resolvedTurnSequence + 1),
           );
         }
       }
-      this.syncViewportScrollAndLinks();
+      this.syncScrollLock();
+      this.flushPreReflowCaptures();
+      this.syncVisibleColumnLinks();
       if (matchedLink) {
         this.focusLinkDestination(matchedLink);
       }
@@ -5650,7 +5776,7 @@ export class ReaderSession {
         this.appliedStageSize = { width: nextWidth, height: nextHeight };
       }
       if (this.activeTargetOperations > 0 && this.rendition) {
-        (this.rendition as { location?: Location | undefined }).location = undefined;
+        setWritableRenditionLocation(this.rendition, undefined);
       }
       this.cancelPendingSelections();
       this.cleanupDetachedContents();
@@ -6057,6 +6183,7 @@ export class ReaderSession {
       );
     } finally {
       this.activeTargetOperations = Math.max(0, this.activeTargetOperations - 1);
+      if (this.activeTargetOperations === 0) this.flushPreReflowCaptures();
     }
     if (this.destroyed || !this.isCurrentLocationOperation(restoreGeneration)) return;
     if (!restored) {
@@ -6931,6 +7058,14 @@ export class ReaderSession {
       layoutChanged ||
       nextCss !== this.themeCss;
     if (!themeChanged && !highlightsNeedUpdate) return;
+    const fontChanged = !previous || previous.fontFamily !== value.fontFamily;
+    const deferToPendingNavigation = this.hasPendingNavigation();
+    const preReflowGeneration = this.locationGeneration;
+    let preReflowCfi: string | null = null;
+    if (layoutChanged && !deferToPendingNavigation && this.activeTargetOperations === 0) {
+      this.reflowAnchorCfi ??= this.resolveCurrentLocation()?.start.cfi ?? null;
+      preReflowCfi = this.reflowAnchorCfi;
+    }
 
     this.appliedThemeKey = nextThemeKey;
 
@@ -6945,6 +7080,49 @@ export class ReaderSession {
     }
     this.syncHighlightUnderlayStacking();
 
+    if (fontChanged) {
+      this.fontGeneration += 1;
+      const fontGen = this.fontGeneration;
+      const activeDocs = this.getLoadedContentDocuments();
+      if (value.fontFamily === 'publisher') {
+        for (const doc of activeDocs) {
+          syncDocumentFontStyles(doc, '');
+        }
+        this.appliedLayoutState = null;
+        this.invalidateVisualIndex();
+        if (!layoutChanged) {
+          this.expandActiveViews(rendition);
+        }
+      } else if (activeDocs.length > 0) {
+        const hasFontLoadingApi = activeDocs.some((doc) => {
+          const fontSet = (doc as Document & { fonts?: { load?: unknown } }).fonts;
+          return typeof fontSet?.load === 'function';
+        });
+        void this.updateActiveDocumentFonts(
+          activeDocs,
+          value.fontFamily,
+          value.fontSize,
+          fontGen,
+          layoutChanged && hasFontLoadingApi,
+          preReflowCfi,
+          preReflowGeneration,
+          deferToPendingNavigation,
+        );
+        if (hasFontLoadingApi) {
+          if (layoutChanged) {
+            this.layoutGeneration += 1;
+            this.appliedLayoutState = null;
+            this.invalidateTextNodeCache();
+            this.syncPaginationLayout(value);
+          }
+          if (highlightsNeedUpdate) {
+            this.syncActiveHighlights(false);
+          }
+          return;
+        }
+      }
+    }
+
     if (!layoutChanged) {
       if (highlightsNeedUpdate) {
         this.syncActiveHighlights(false);
@@ -6954,10 +7132,6 @@ export class ReaderSession {
     this.layoutGeneration += 1;
     this.appliedLayoutState = null;
     this.invalidateTextNodeCache();
-    const cfi = this.current?.start.cfi ?? rendition.location?.start.cfi ?? null;
-    if (cfi && !this.hasPendingNavigation()) {
-      this.reflowAnchorCfi ??= cfi;
-    }
     this.syncPaginationLayout(value);
     const manager = this.getManager();
     let updatedManagerLayout = manager ? this.isLayoutUpToDate(manager) : false;
@@ -6970,23 +7144,23 @@ export class ReaderSession {
         view?.pane?.render?.();
       });
     }
-    if (!cfi || this.hasPendingNavigation()) {
+    if (deferToPendingNavigation || !preReflowCfi || this.activeTargetOperations > 0) {
       if (!updatedManagerLayout) {
         this.expandActiveViews(rendition);
+      } else {
+        this.syncActiveHighlights(true);
       }
-      this.syncActiveHighlights(true);
       this.syncVisibleColumnLinks();
-      if (cfi && this.hasPendingNavigation()) {
+      if (deferToPendingNavigation && this.resolveCurrentLocation()?.start.cfi) {
         this.reflowPending = true;
       }
       return;
     }
-    const views = (rendition as unknown as ExpandableRendition).views?.();
-    if (updatedManagerLayout || !views || typeof views.forEach !== 'function') {
+    if (updatedManagerLayout) {
       this.syncActiveHighlights(true);
     }
-    this.reflowAnchorCfi ??= cfi;
-    this.preserveCfi(this.reflowAnchorCfi, this.locationGeneration);
+    this.reflowAnchorCfi ??= preReflowCfi;
+    this.preserveCfi(this.reflowAnchorCfi, preReflowGeneration);
     this.syncVisibleColumnLinks();
   }
 
@@ -7046,6 +7220,12 @@ export class ReaderSession {
       this.rendition as unknown as { starting?: { resolve?: () => void } } | null
     )?.starting?.resolve?.();
     this.locationGeneration += 1;
+    this.activeNavigationGeneration = null;
+    this.synchronousNavigationDepth = 0;
+    this.fontGeneration += 1;
+    this.activeReflowTokens.clear();
+    this.pendingPreReflowCaptures.clear();
+    this.reflowAnchorCfi = null;
     this.renditionStarted = false;
     this.pendingLayoutSync = false;
     this.handlingResizedEvent = false;
@@ -7622,6 +7802,8 @@ export class ReaderSession {
       this.refreshViewForContents(contents);
       this.registerContentFocusAndLinks(contents);
       this.clearDefaultLinkHandlers(contents);
+      await this.applyFontsToDocumentBeforeDisplay(contents);
+      if (!this.isContentsAlive(contents)) return;
       if (!readiness.awaitingExpansion) {
         this.syncContentsVisibleColumnLinks(contents);
         this.syncVisibleColumnLinks();
@@ -7963,7 +8145,7 @@ export class ReaderSession {
     document.querySelectorAll<HTMLElement>('style, link').forEach((node) => {
       const isAuthorStyle =
         node.localName.toLowerCase() === 'style'
-          ? !node.id.startsWith(EPUBJS_THEME_STYLE_PREFIX)
+          ? !node.id.startsWith(EPUBJS_THEME_STYLE_PREFIX) && !node.hasAttribute(FONT_STYLE_ATTR)
           : isStylesheetLink(node);
       if (!isAuthorStyle) return;
       (node as HTMLStyleElement | HTMLLinkElement).disabled = !enabled;
@@ -7992,6 +8174,316 @@ export class ReaderSession {
         if (savedStyle !== undefined) element.setAttribute('style', savedStyle);
       }
     });
+  }
+
+  private getLoadedContentDocuments(): Document[] {
+    const rendition = this.rendition as
+      (Rendition & { getContents?: () => Contents | Contents[] }) | null;
+    const fromRendition =
+      typeof rendition?.getContents === 'function' ? rendition.getContents() : null;
+    const list = Array.isArray(fromRendition)
+      ? fromRendition
+      : fromRendition
+        ? [fromRendition]
+        : [];
+    const docs = new Set<Document>();
+    for (const item of [...list, ...this.trackedContents]) {
+      if (item && this.isContentsAlive(item) && item.document) docs.add(item.document);
+    }
+    (this.rendition as unknown as ExpandableRendition | null)?.views?.()?.forEach?.((view) => {
+      if (view && typeof view === 'object' && view.displayed !== false && view.contents?.document) {
+        docs.add(view.contents.document);
+      }
+    });
+    return [...docs];
+  }
+
+  private async raceViewWait<T>(
+    promise: Promise<T>,
+    timeoutMs: number,
+  ): Promise<{ status: 'resolved'; value: T } | { status: 'timeout' | 'aborted' }> {
+    let settle: ((result: { status: 'timeout' | 'aborted' }) => void) | null = null;
+    let timerId: ReturnType<typeof setTimeout> | null = null;
+    const abortWait = () => {
+      if (timerId !== null) {
+        clearTimeout(timerId);
+        timerId = null;
+      }
+      settle?.({ status: 'aborted' });
+    };
+    this.pendingViewWaits.add(abortWait);
+    try {
+      return await Promise.race([
+        promise.then((value) => ({ status: 'resolved' as const, value })),
+        new Promise<{ status: 'timeout' | 'aborted' }>((resolve) => {
+          settle = resolve;
+          timerId = setTimeout(() => resolve({ status: 'timeout' }), Math.max(0, timeoutMs));
+        }),
+      ]);
+    } finally {
+      if (timerId !== null) clearTimeout(timerId);
+      this.pendingViewWaits.delete(abortWait);
+    }
+  }
+
+  private async applyFontsToDocumentBeforeDisplay(contents: Contents): Promise<void> {
+    const doc = contents.document;
+    if (!doc) return;
+    const hasFontLoadingApi =
+      typeof (doc as Document & { fonts?: { load?: unknown } }).fonts?.load === 'function';
+    if (!hasFontLoadingApi) {
+      const appearance = this.appearance;
+      if (!appearance || appearance.fontFamily === 'publisher') {
+        syncDocumentFontStyles(doc, '');
+        return;
+      }
+      const cachedCss = getCachedReaderFontCss(appearance.fontFamily);
+      if (cachedCss !== null) {
+        syncDocumentFontStyles(doc, cachedCss);
+        return;
+      }
+      void this.finishDeferredDocumentFontLoad(
+        contents,
+        loadReaderFontCss(appearance.fontFamily),
+        appearance.fontFamily,
+        appearance.fontSize,
+        this.fontGeneration,
+        this.locationGeneration,
+      );
+      return;
+    }
+    const deadline = Date.now() + INITIAL_FONT_READY_BUDGET_MS;
+    while (this.rendition) {
+      const appearance = this.appearance;
+      if (!appearance || appearance.fontFamily === 'publisher') {
+        syncDocumentFontStyles(doc, '');
+        return;
+      }
+      const { fontFamily, fontSize } = appearance;
+      const fontGen = this.fontGeneration;
+      const loadGeneration = this.locationGeneration;
+      const cachedCss = getCachedReaderFontCss(fontFamily);
+      let css: string;
+      if (cachedCss === null) {
+        const cssPromise = loadReaderFontCss(fontFamily);
+        const cssOutcome = await this.raceViewWait(cssPromise, deadline - Date.now());
+        if (!this.rendition || cssOutcome.status === 'aborted') return;
+        if (fontGen !== this.fontGeneration) continue;
+        if (cssOutcome.status !== 'resolved') {
+          void this.finishDeferredDocumentFontLoad(
+            contents,
+            cssPromise,
+            fontFamily,
+            fontSize,
+            fontGen,
+            loadGeneration,
+          );
+          return;
+        }
+        css = cssOutcome.value;
+      } else {
+        css = cachedCss;
+      }
+      syncDocumentFontStyles(doc, css);
+      if (!css) return;
+      const decodeBudgetMs = Math.max(25, deadline - Date.now());
+      const decodePromise = awaitDocumentFonts(
+        doc,
+        fontFamily,
+        this.appearance?.fontSize ?? fontSize,
+      );
+      const decodeOutcome = await this.raceViewWait(decodePromise, decodeBudgetMs);
+      if (!this.rendition || decodeOutcome.status === 'aborted') return;
+      if (fontGen !== this.fontGeneration) continue;
+      if (decodeOutcome.status === 'timeout') {
+        void this.finishDeferredDocumentFontLoad(
+          contents,
+          Promise.resolve(css),
+          fontFamily,
+          fontSize,
+          fontGen,
+          loadGeneration,
+          decodePromise,
+        );
+      }
+      return;
+    }
+  }
+
+  private async finishDeferredDocumentFontLoad(
+    contents: Contents,
+    cssPromise: Promise<string>,
+    fontFamily: Appearance['fontFamily'],
+    fontSize: number,
+    fontGen: number,
+    initialGeneration: number,
+    pendingDecode?: Promise<void>,
+  ): Promise<void> {
+    let reflowGeneration = initialGeneration;
+    const captured: { location: Location | null; scrollLeft: number } = {
+      location: null,
+      scrollLeft: 0,
+    };
+    let decodeSettled = false;
+
+    const tryCapturePreReflow = () => {
+      if (
+        decodeSettled ||
+        captured.location !== null ||
+        !this.isCurrentLocationOperation(reflowGeneration) ||
+        this.activeTargetOperations > 0 ||
+        this.hasPendingNavigation() ||
+        this.displayOperationCount > 0
+      ) {
+        return;
+      }
+      const location = this.resolveCurrentLocation();
+      if (location?.start?.cfi) {
+        captured.location = location;
+        captured.scrollLeft = this.epubContainer?.scrollLeft ?? 0;
+      }
+    };
+
+    this.pendingPreReflowCaptures.add(tryCapturePreReflow);
+    try {
+      const css = await cssPromise;
+      if (
+        !css ||
+        !this.rendition ||
+        fontGen !== this.fontGeneration ||
+        !this.trackedContents.has(contents) ||
+        !this.isContentsAlive(contents) ||
+        !contents.document
+      ) {
+        return;
+      }
+      if (
+        !pendingDecode &&
+        !this.isCurrentLocationOperation(reflowGeneration) &&
+        this.activeTargetOperations === 0 &&
+        !this.hasPendingNavigation() &&
+        this.displayOperationCount === 0
+      ) {
+        reflowGeneration = this.locationGeneration;
+        captured.location = null;
+      }
+      tryCapturePreReflow();
+      syncDocumentFontStyles(contents.document, css);
+      if (pendingDecode) {
+        await Promise.race([
+          pendingDecode,
+          new Promise<void>((resolve) => setTimeout(resolve, DEFERRED_FONT_DECODE_BUDGET_MS)),
+        ]);
+      } else {
+        await awaitDocumentFonts(
+          contents.document,
+          fontFamily,
+          this.appearance?.fontSize ?? fontSize,
+          DEFERRED_FONT_DECODE_BUDGET_MS,
+        );
+      }
+      decodeSettled = true;
+    } finally {
+      decodeSettled = true;
+      this.pendingPreReflowCaptures.delete(tryCapturePreReflow);
+    }
+
+    if (
+      !this.rendition ||
+      fontGen !== this.fontGeneration ||
+      !this.trackedContents.has(contents) ||
+      !this.isContentsAlive(contents)
+    ) {
+      return;
+    }
+    const preReflowLocation = captured.location;
+    this.layoutGeneration += 1;
+    this.appliedLayoutState = null;
+    this.invalidateVisualIndex(contents.document);
+    if (
+      !preReflowLocation ||
+      !this.isCurrentLocationOperation(reflowGeneration) ||
+      this.activeTargetOperations > 0 ||
+      this.hasPendingNavigation() ||
+      (preReflowLocation.start.displayed.page <= 1 && captured.scrollLeft === 0)
+    ) {
+      this.expandActiveViews(this.rendition);
+      this.syncVisibleColumnLinks();
+      return;
+    }
+    this.reflowAnchorCfi ??= preReflowLocation.start.cfi;
+    this.preserveCfi(this.reflowAnchorCfi, reflowGeneration);
+    this.syncVisibleColumnLinks();
+  }
+
+  private async updateActiveDocumentFonts(
+    docs: Document[],
+    fontFamily: Appearance['fontFamily'],
+    fontSize: number,
+    fontGen: number,
+    shouldReflow: boolean,
+    preReflowCfi: string | null,
+    preReflowGeneration: number,
+    deferToPendingNavigation: boolean,
+  ): Promise<void> {
+    const css = await loadReaderFontCss(fontFamily);
+    if (!this.rendition || fontGen !== this.fontGeneration) return;
+    let anchorCfi = preReflowCfi;
+    let waitingForPendingNavigation = deferToPendingNavigation;
+    if (
+      waitingForPendingNavigation &&
+      !anchorCfi &&
+      !this.hasPendingNavigation() &&
+      this.activeTargetOperations === 0 &&
+      this.isCurrentLocationOperation(preReflowGeneration)
+    ) {
+      this.reflowAnchorCfi ??= this.resolveCurrentLocation()?.start.cfi ?? null;
+      anchorCfi = this.reflowAnchorCfi;
+      waitingForPendingNavigation = false;
+    }
+    const activeDocs = new Set([...docs, ...this.getLoadedContentDocuments()]);
+    for (const doc of activeDocs) {
+      syncDocumentFontStyles(doc, css);
+    }
+    await Promise.all(
+      [...activeDocs].map((doc) =>
+        awaitDocumentFonts(
+          doc,
+          fontFamily,
+          this.appearance?.fontSize ?? fontSize,
+          DEFERRED_FONT_DECODE_BUDGET_MS,
+        ),
+      ),
+    );
+    if (!this.rendition || fontGen !== this.fontGeneration) return;
+    this.layoutGeneration += 1;
+    this.appliedLayoutState = null;
+    this.invalidateVisualIndex();
+    if (!shouldReflow) {
+      this.expandActiveViews(this.rendition);
+      return;
+    }
+    if (!this.isCurrentLocationOperation(preReflowGeneration)) {
+      this.expandActiveViews(this.rendition);
+      this.syncVisibleColumnLinks();
+      return;
+    }
+    if (waitingForPendingNavigation) {
+      this.expandActiveViews(this.rendition);
+      this.syncVisibleColumnLinks();
+      if (this.hasPendingNavigation() && this.resolveCurrentLocation()?.start.cfi) {
+        this.reflowPending = true;
+      }
+      return;
+    }
+    if (!anchorCfi || this.activeTargetOperations > 0 || this.hasPendingNavigation()) {
+      this.expandActiveViews(this.rendition);
+      this.syncVisibleColumnLinks();
+      return;
+    }
+    this.reflowAnchorCfi ??= anchorCfi;
+    this.preserveCfi(this.reflowAnchorCfi, preReflowGeneration);
+    this.syncVisibleColumnLinks();
   }
 
   private restoreLightPublisherSurfaces(document: Document | null | undefined): void {
@@ -8292,8 +8784,12 @@ export class ReaderSession {
   }
 
   private expandActiveViews(rendition: Rendition): void {
+    this.collectActiveViews();
     const views = (rendition as unknown as ExpandableRendition).views?.();
-    if (!views || typeof views.forEach !== 'function') return;
+    if (!views || typeof views.forEach !== 'function') {
+      this.syncActiveHighlights(true);
+      return;
+    }
     views.forEach((view) => {
       if (view && typeof view === 'object' && view.displayed !== false) {
         this.expandStyledView(view);
@@ -9157,9 +9653,10 @@ export class ReaderSession {
     this.syncVisibleColumnLinks();
   }
 
-  private finishDisplayOperation(): void {
+  private finishDisplayOperation(flushPreReflow = false): void {
     this.syncScrollLock();
     this.displayOperationCount = Math.max(0, this.displayOperationCount - 1);
+    if (flushPreReflow) this.flushPreReflowCaptures();
     this.syncVisibleColumnLinks();
   }
 
@@ -9223,7 +9720,7 @@ export class ReaderSession {
         rendition.off('displayerror', onDisplayError);
         rendition.off('displayError', onDisplayError);
       }
-      this.finishDisplayOperation();
+      this.finishDisplayOperation(true);
     }
   }
 
@@ -9854,6 +10351,7 @@ export class ReaderSession {
         (rendition as { location?: Location }).location = fallbackLocation;
       }
     }
+    const hadDisplayedLocation = Boolean(rendition.location?.start?.cfi);
     this.appliedStageSize = { width: stageWidth, height: stageHeight };
     this.layoutGeneration += 1;
     this.handlingResizedEvent = false;
@@ -9879,6 +10377,17 @@ export class ReaderSession {
     } finally {
       this.inResizeExecution = false;
       this.finishDisplayOperation();
+      if (hadDisplayedLocation && this.rendition) {
+        const queueItems = (
+          this.rendition as unknown as {
+            q?: { _q?: Array<{ promise?: Promise<unknown> }> };
+          }
+        ).q?._q;
+        const queuedDisplay = queueItems?.at(-1)?.promise;
+        if (queuedDisplay && typeof queuedDisplay.then === 'function') {
+          this.trackReflowDisplayPromise(this.rendition, queuedDisplay);
+        }
+      }
     }
     const internalRendition = rendition as InternalRendition;
     const viewsClearedWithoutResizedEvent =
@@ -10029,7 +10538,7 @@ export class ReaderSession {
     this.clearUserNavigationState();
     this.current = priorLocation;
     if ('manager' in rendition || 'location' in rendition) {
-      (rendition as { location?: Location }).location = priorLocation;
+      setWritableRenditionLocation(rendition, priorLocation);
     }
     try {
       await this.displayAtGeneration(priorLocation.start.cfi, generation);
@@ -10068,6 +10577,7 @@ export class ReaderSession {
       throw error;
     } finally {
       this.activeTargetOperations = Math.max(0, this.activeTargetOperations - 1);
+      if (this.activeTargetOperations === 0) this.flushPreReflowCaptures();
       this.flushPendingViewportResize();
     }
   }
@@ -10180,10 +10690,20 @@ export class ReaderSession {
       const resizeRevisionBefore = this.resizeRevision;
       this.activeTargetOperations += 1;
       try {
-        await this.runDisplayOperation(async () => {
-          if (target === undefined) await rendition.display();
-          else await rendition.display(target);
-        });
+        const isSyncNav = this.activeNavigationGeneration === generation;
+        if (isSyncNav) this.synchronousNavigationDepth += 1;
+        let displayPromise: Promise<void>;
+        try {
+          displayPromise = this.runDisplayOperation(async () => {
+            if (target === undefined) await rendition.display();
+            else await rendition.display(target);
+          });
+        } finally {
+          if (isSyncNav) {
+            this.synchronousNavigationDepth = Math.max(0, this.synchronousNavigationDepth - 1);
+          }
+        }
+        await displayPromise;
         if (!this.isCurrentLocationOperation(generation)) return false;
         if (this.resizeRevision !== resizeRevisionBefore) {
           continue;
@@ -10204,6 +10724,7 @@ export class ReaderSession {
         throw error;
       } finally {
         this.activeTargetOperations = Math.max(0, this.activeTargetOperations - 1);
+        if (this.activeTargetOperations === 0) this.flushPreReflowCaptures();
       }
     }
     return false;
@@ -10306,6 +10827,7 @@ export class ReaderSession {
       return false;
     } finally {
       this.activeTargetOperations = Math.max(0, this.activeTargetOperations - 1);
+      if (this.activeTargetOperations === 0) this.flushPreReflowCaptures();
     }
   }
 
@@ -10405,6 +10927,7 @@ export class ReaderSession {
     }
     const priorLocation = this.snapshotTargetLocation();
     const generation = this.beginLocationOperation(true, false);
+    this.activeNavigationGeneration = generation;
     const sequence = this.turnSequence;
     this.inFlightTurnSequences.push(sequence);
     this.userNavigationOrigin = origin;
@@ -10428,6 +10951,9 @@ export class ReaderSession {
       if (rethrowErrors) throw error;
       return false;
     } finally {
+      if (this.activeNavigationGeneration === generation) {
+        this.activeNavigationGeneration = null;
+      }
       this.removeSequence(this.inFlightTurnSequences, sequence);
       if (!this.hasPendingPageTurn()) {
         this.flushPendingViewportResize();
@@ -10438,6 +10964,7 @@ export class ReaderSession {
   private async turnByDirection(direction: 'next' | 'previous'): Promise<void> {
     const priorLocation = this.snapshotTargetLocation();
     const generation = this.beginLocationOperation(true, true);
+    this.activeNavigationGeneration = generation;
     let sequence = this.turnSequence;
     this.inFlightTurnSequences.push(sequence);
     this.enqueueNavigationDispatchMarker(generation, sequence);
@@ -10455,7 +10982,7 @@ export class ReaderSession {
             this.removeSequence(this.inFlightTurnSequences, sequence);
             this.clearUserNavigationState();
             this.current ??= priorLocation;
-            (rendition as { location?: Location }).location = priorLocation;
+            setWritableRenditionLocation(rendition, priorLocation);
             const restored = await this.displayAtGeneration(priorLocation.start.cfi, generation);
             if (!restored || !this.isCurrentLocationOperation(generation)) {
               return;
@@ -10478,9 +11005,16 @@ export class ReaderSession {
           const turn: NonNullable<ReaderSession['activeTurn']> = { abortedSection: null };
           this.activeTurn = turn;
           try {
-            await this.runDisplayOperation(() =>
-              direction === 'next' ? rendition.next() : rendition.prev(),
-            );
+            this.synchronousNavigationDepth += 1;
+            let turnPromise: Promise<unknown>;
+            try {
+              turnPromise = this.runDisplayOperation(() =>
+                direction === 'next' ? rendition.next() : rendition.prev(),
+              );
+            } finally {
+              this.synchronousNavigationDepth = Math.max(0, this.synchronousNavigationDepth - 1);
+            }
+            await turnPromise;
           } finally {
             if (this.activeTurn === turn) this.activeTurn = null;
           }
@@ -10553,11 +11087,43 @@ export class ReaderSession {
       }
       throw error;
     } finally {
+      if (this.activeNavigationGeneration === generation) {
+        this.activeNavigationGeneration = null;
+      }
       this.removeSequence(this.inFlightTurnSequences, sequence);
       if (!this.hasPendingPageTurn()) {
         this.flushPendingViewportResize();
       }
     }
+  }
+
+  private resolveCurrentLocation(): Location | null {
+    const known = this.current ?? this.rendition?.location ?? null;
+    if (known?.start?.cfi) return known;
+    const readyLocation = this.readCurrentRenditionLocation();
+    if (readyLocation) return readyLocation;
+    if (!this.isRenditionManagerReady()) return null;
+    const rendition = this.rendition as (Rendition & { currentLocation?: () => unknown }) | null;
+    if (typeof rendition?.currentLocation !== 'function') return null;
+    try {
+      const live = rendition.currentLocation();
+      if (
+        live &&
+        typeof live === 'object' &&
+        !('then' in live) &&
+        'start' in live &&
+        live.start &&
+        typeof live.start === 'object' &&
+        'cfi' in live.start &&
+        typeof live.start.cfi === 'string' &&
+        live.start.cfi.length > 0
+      ) {
+        return live as unknown as Location;
+      }
+    } catch {
+      // Ignore live location lookup errors while views are mid-transition.
+    }
+    return null;
   }
 
   private focusLinkDestination(operation: PendingLinkOperation): void {
@@ -10713,11 +11279,7 @@ export class ReaderSession {
       }
       this.userNavigationOrigin = 'navigation';
       if (!hadPending || !this.userNavigationStartCfi) {
-        this.userNavigationStartCfi =
-          this.current?.start.cfi ??
-          this.rendition?.location?.start.cfi ??
-          this.readCurrentRenditionLocation()?.start.cfi ??
-          null;
+        this.userNavigationStartCfi = this.resolveCurrentLocation()?.start.cfi ?? null;
       }
     } else {
       this.dispatchedTurnSequence = this.turnSequence;
@@ -10809,11 +11371,7 @@ export class ReaderSession {
   ): void {
     const linkHref = link.getAttribute('href')?.trim() ?? '';
     if (!linkHref || !isSafeEpubReference(linkHref, 'link')) return;
-    const currentStart =
-      this.current?.start ??
-      this.rendition?.location?.start ??
-      this.readCurrentRenditionLocation()?.start ??
-      null;
+    const currentStart = this.resolveCurrentLocation()?.start ?? null;
     const contentSectionHref = this.sectionHrefForContents(contents);
     const linkCfi = contents?.document ? this.cfiForElement(link, contents) : null;
     const startMatchesContents = Boolean(
@@ -11033,6 +11591,33 @@ export class ReaderSession {
     return generation === this.locationGeneration && this.rendition !== null;
   }
 
+  private flushPreReflowCaptures(): void {
+    for (const capture of [...this.pendingPreReflowCaptures]) {
+      capture();
+    }
+  }
+
+  private trackReflowDisplayPromise(rendition: Rendition, promise: Promise<unknown>): void {
+    const token = Symbol('reflow');
+    this.activeReflowTokens.add(token);
+    const release = () => {
+      this.activeReflowTokens.delete(token);
+    };
+    const hasTaskQueue = 'q' in (rendition as object);
+    const scheduleRelease = () => {
+      if (!hasTaskQueue) {
+        release();
+        return;
+      }
+      if (typeof requestAnimationFrame === 'function') {
+        requestAnimationFrame(() => release());
+      } else {
+        setTimeout(release, 0);
+      }
+    };
+    promise.then(scheduleRelease, release);
+  }
+
   private preserveCfi(cfi: string, generation: number): void {
     const rendition = this.rendition;
     if (!rendition || !this.isCurrentLocationOperation(generation) || this.hasPendingNavigation()) {
@@ -11043,7 +11628,9 @@ export class ReaderSession {
       this.expandActiveViews(rendition);
     }
     this.syncVisibleColumnLinks();
-    void this.runDisplayOperation(() => rendition.display(cfi)).catch(() => {
+    const displayPromise = this.runDisplayOperation(() => rendition.display(cfi));
+    this.trackReflowDisplayPromise(rendition, displayPromise);
+    void displayPromise.catch(() => {
       // The current passage may disappear while a reflow is being applied.
     });
   }
@@ -11062,6 +11649,8 @@ export class ReaderSession {
       value.margin,
       value.bottomMargin,
       value.paragraphSpacing,
+      value.letterSpacing,
+      value.wordSpacing,
       value.alignment,
       value.publisherStyles ? 1 : 0,
       value.hyphenation ? 1 : 0,
@@ -12208,12 +12797,8 @@ export class ReaderSession {
   }
 
   private buildThemeCss(value: Appearance, palette: ResolvedReaderPalette): string {
-    const family =
-      value.fontFamily === 'book'
-        ? 'Iowan Old Style, Georgia, serif'
-        : value.fontFamily === 'accessible'
-          ? 'Atkinson Hyperlegible, Verdana, sans-serif'
-          : 'Avenir Next, Segoe UI, sans-serif';
+    const family = getReaderFontStack(value.fontFamily);
+    const fontFamilyDecl = family ? `font-family: ${family} !important; ` : '';
     const hyphens = value.hyphenation ? 'auto' : 'none';
     const shouldResetDescendantColors = value.mode === 'dark' || !value.publisherStyles;
     const darkCalloutTint =
@@ -12226,7 +12811,7 @@ export class ReaderSession {
     const linkSubtreeRule = `a[href], a[href] * { color: ${palette.link} !important; background-color: transparent !important; background-image: none !important; }`;
     const rules = [
       `html { background: transparent !important; background-color: transparent !important; color-scheme: ${value.mode}; box-sizing: border-box; touch-action: pan-y; }`,
-      `body { color: ${palette.text} !important; background: transparent !important; background-color: transparent !important; font-family: ${family} !important; font-size: ${value.fontSize}px !important; line-height: ${value.lineHeight} !important; letter-spacing: ${value.letterSpacing}em; word-spacing: ${value.wordSpacing}em; text-align: ${bodyTextAlign}; padding-top: 0.5rem !important; padding-bottom: ${value.bottomMargin}px !important; box-sizing: border-box; touch-action: pan-y; }`,
+      `body { color: ${palette.text} !important; background: transparent !important; background-color: transparent !important; ${fontFamilyDecl}font-size: ${value.fontSize}px !important; line-height: ${value.lineHeight} !important; letter-spacing: ${value.letterSpacing}em; word-spacing: ${value.wordSpacing}em; text-align: ${bodyTextAlign}; padding-top: 0.5rem !important; padding-bottom: ${value.bottomMargin}px !important; box-sizing: border-box; touch-action: pan-y; }`,
       paragraphRule,
     ];
     if (shouldResetDescendantColors) {

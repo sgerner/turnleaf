@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- feat: bundle reading and accessible font presets with a publisher font option
+
 - fix: preserve keyboard focus when switching views or clearing library filters
 
 - fix: keep Kavita EPUB catalogs scoped to book and light novel libraries
