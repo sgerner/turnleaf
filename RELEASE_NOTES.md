@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- fix: keep reader and library dialog actions reachable while scrolling
+
+- fix: reconcile Kavita progress against its last confirmed position
+
 - fix: recover Kavita connectivity after returning to Turnleaf or switching networks
 
 - fix: cancel stale Kavita probes when the reader or connection closes
