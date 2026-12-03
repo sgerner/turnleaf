@@ -2345,6 +2345,9 @@ describe('ReaderSession', () => {
 
     // Also verify an in-flight multi-step server display superseded during a resize settles on the final CFI.
     mockRendition.display.mockClear();
+    const secondChapter = document.implementation.createHTMLDocument('second-chapter');
+    secondChapter.body.append(secondChapter.createElement('p'));
+    mockRendition.setContents([{ document: secondChapter, sectionIndex: 1 }]);
     let resolveInFlightSection: (() => void) | undefined;
     mockRendition.display.mockImplementationOnce(
       () =>
@@ -4725,6 +4728,9 @@ describe('ReaderSession', () => {
       await session.open(viewport, null, null, null, defaultAppearance, vi.fn(), vi.fn());
       view.expand.mockClear();
       mockRendition.display.mockClear();
+      Object.assign(mockRendition, {
+        currentLocation: () => location('epubcfi(/6/4!/4/4/1:0)', 'second.xhtml', 1),
+      });
 
       expect(await session.displayServerLocation('//body/DocFragment[2]/body/p[2]')).toBe(true);
       expect(view.expand).toHaveBeenCalledOnce();
@@ -4753,6 +4759,7 @@ describe('ReaderSession', () => {
 
       session.destroy();
     } finally {
+      Reflect.deleteProperty(mockRendition, 'currentLocation');
       delete runtimeRendition.manager;
     }
   });
@@ -5648,6 +5655,10 @@ describe('ReaderSession', () => {
     );
     mockRendition.display.mockClear();
 
+    const resolvedCfi = 'epubcfi(/6/4!/4/2/1:0)';
+    Object.assign(mockRendition, {
+      currentLocation: () => location(resolvedCfi, 'second.xhtml', 1),
+    });
     await expect(session.displayServerLocation('//body/DocFragment[2]/body/p[1]')).resolves.toBe(
       true,
     );
@@ -5663,6 +5674,7 @@ describe('ReaderSession', () => {
         false,
       );
     } finally {
+      Reflect.deleteProperty(mockRendition, 'currentLocation');
       mockRendition.getContents = originalGetContents;
     }
 
