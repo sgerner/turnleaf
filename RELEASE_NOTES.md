@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- perf: cache EPUB pagination geometry and preserve rapid page turns
+
 - fix: retain durable queued progress receipts and retry stalled syncs
 
 - fix: bound EPUB transfer attempts and keep offline download retries visible
