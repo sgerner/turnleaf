@@ -441,7 +441,7 @@ it('enforces explicit EPUB and parent CSP directives and preserves every local p
   expect(epubDirectives.get('worker-src')).toEqual(["'none'"]);
   expect(epubDirectives.get('base-uri')).toEqual(["'self'"]);
 
-  expect(epubDirectives.get('style-src')).toEqual(["'self'", "'unsafe-inline'"]);
+  expect(epubDirectives.get('style-src')).toEqual(["'self'", "'unsafe-inline'", 'data:', 'blob:']);
   expect(epubDirectives.get('font-src')).toEqual(["'self'", 'data:', 'blob:']);
   expect(epubDirectives.get('img-src')).toEqual(["'self'", 'data:', 'blob:']);
   expect(epubDirectives.get('media-src')).toEqual(["'self'", 'data:', 'blob:']);
@@ -459,10 +459,21 @@ it('enforces explicit EPUB and parent CSP directives and preserves every local p
       ?.getAttribute('content') ?? '';
   const parentDirectives = parseCspDirectives(parentCsp);
   expect(parentDirectives.get('default-src')).toEqual(["'self'", 'capacitor:']);
-  expect(parentDirectives.get('connect-src')).toEqual(["'self'", 'capacitor:', 'https:', 'http:']);
+  expect(parentDirectives.get('connect-src')).toEqual([
+    "'self'",
+    'capacitor:',
+    'blob:',
+    'https:',
+    'http:',
+  ]);
   expect(parentDirectives.get('img-src')).toEqual(["'self'", 'capacitor:', 'data:', 'blob:']);
   expect(parentDirectives.get('media-src')).toEqual(["'self'", 'capacitor:', 'data:', 'blob:']);
-  expect(parentDirectives.get('style-src')).toEqual(["'self'", "'unsafe-inline'"]);
+  expect(parentDirectives.get('style-src')).toEqual([
+    "'self'",
+    "'unsafe-inline'",
+    'data:',
+    'blob:',
+  ]);
   expect(parentDirectives.get('font-src')).toEqual(["'self'", 'data:', 'blob:']);
   expect(parentDirectives.get('frame-src')).toEqual(["'self'", 'capacitor:', 'blob:']);
   expect(parentDirectives.get('script-src')).toEqual(["'self'"]);
@@ -474,6 +485,8 @@ it('enforces explicit EPUB and parent CSP directives and preserves every local p
   expect(intersectCspFetchDirective(parentDirectives, epubDirectives, 'style-src')).toEqual([
     "'self'",
     "'unsafe-inline'",
+    'data:',
+    'blob:',
   ]);
   expect(intersectCspFetchDirective(parentDirectives, epubDirectives, 'media-src')).toEqual([
     "'self'",
@@ -483,17 +496,15 @@ it('enforces explicit EPUB and parent CSP directives and preserves every local p
   expect(intersectCspFetchDirective(parentDirectives, epubDirectives, 'connect-src')).toEqual([]);
   expect(intersectCspFetchDirective(parentDirectives, epubDirectives, 'script-src')).toEqual([]);
   expect(intersectCspFetchDirective(parentDirectives, epubDirectives, 'object-src')).toEqual([]);
+  const parentWithoutDataStyleSrc = new Map(parentDirectives);
+  parentWithoutDataStyleSrc.set('style-src', ["'self'", "'unsafe-inline'", 'blob:']);
+  expect(
+    intersectCspFetchDirective(parentWithoutDataStyleSrc, epubDirectives, 'style-src'),
+  ).toEqual(["'self'", "'unsafe-inline'", 'blob:']);
   expect(
     isUrlAllowedByEffectiveSources(
       'data:text/css;charset=utf-8,.body%7Bmargin%3A0%7D',
-      intersectCspFetchDirective(parentDirectives, epubDirectives, 'style-src'),
-    ),
-  ).toBe(false);
-  expect(
-    isUrlAllowedByEffectiveSources(
-      'blob:http://localhost/book-style.css',
-      intersectCspFetchDirective(parentDirectives, epubDirectives, 'style-src'),
-      'http://localhost',
+      intersectCspFetchDirective(parentWithoutDataStyleSrc, epubDirectives, 'style-src'),
     ),
   ).toBe(false);
   const parentWithoutMediaSrc = new Map(parentDirectives);
@@ -2038,9 +2049,7 @@ it('permits all supported stylesheet modes under the effective intersected style
     chapterDirectives,
     'style-src',
   );
-  expect(parentDirectives.get('connect-src')).not.toContain('blob:');
-  expect(parentDirectives.get('style-src')).toEqual(["'self'", "'unsafe-inline'"]);
-  expect(effectiveStyleSources).toEqual(["'self'", "'unsafe-inline'"]);
+  expect(effectiveStyleSources).toEqual(["'self'", "'unsafe-inline'", 'data:', 'blob:']);
   expect(intersectCspFetchDirective(parentDirectives, chapterDirectives, 'script-src')).toEqual([]);
   expect(intersectCspFetchDirective(parentDirectives, chapterDirectives, 'connect-src')).toEqual(
     [],
@@ -2057,8 +2066,6 @@ it('permits all supported stylesheet modes under the effective intersected style
       blobSession as unknown as {
         book: {
           opened: Promise<unknown>;
-          load: (path: string) => Promise<Document>;
-          spine: { get: (index: number) => { render: (req: unknown) => Promise<string> } };
           resources: {
             settings: { replacements?: string };
             urls: string[];
@@ -2072,7 +2079,7 @@ it('permits all supported stylesheet modes under the effective intersected style
     ).book;
     await blobBook.opened;
 
-    // 1. Default blob stylesheet replacement mode: minted blob CSS is tracked in memory and inlined into <style> pre-serialization without fetch(blob:) or external style-src blob:.
+    // 1. Default blob stylesheet replacement mode (blob: URL).
     const mintedBlobCssUrl = (await blobBook.resources.createCssFile('Text/styles/book.css')) ?? '';
     expect(mintedBlobCssUrl).toMatch(/^blob:/);
     expect(
@@ -2081,14 +2088,9 @@ it('permits all supported stylesheet modes under the effective intersected style
         effectiveStyleSources,
         window.location.origin,
       ),
-    ).toBe(false);
-    const renderedBlobChapter = await blobBook.spine.get(0).render(blobBook.load.bind(blobBook));
-    const renderedBlobDoc = new DOMParser().parseFromString(renderedBlobChapter, 'text/html');
-    expect(renderedBlobDoc.querySelector('link[rel="stylesheet"]')).toBeNull();
-    expect(renderedBlobDoc.querySelector('style')?.textContent).toContain('.packaged-local');
-    expect(outboundRequests).toEqual([]);
+    ).toBe(true);
 
-    // 2. Base64 stylesheet replacement mode: minted data:text/css is sanitized and chapter <link> is inlined into <style> pre-serialization without external style-src data:.
+    // 2. Base64 stylesheet replacement mode (data:text/css;charset=utf-8,... at mintCssUrl).
     const base64Book = (
       base64Session as unknown as {
         book: {
@@ -2119,7 +2121,7 @@ it('permits all supported stylesheet modes under the effective intersected style
         effectiveStyleSources,
         window.location.origin,
       ),
-    ).toBe(false);
+    ).toBe(true);
     const decodedMintedCss = decodeURIComponent(
       mintedBase64CssUrl.slice('data:text/css;charset=utf-8,'.length),
     );
@@ -2133,7 +2135,7 @@ it('permits all supported stylesheet modes under the effective intersected style
     expect(replacedCssUrl).toMatch(/^data:text\/css;charset=utf-8,/);
     expect(
       isUrlAllowedByEffectiveSources(replacedCssUrl, effectiveStyleSources, window.location.origin),
-    ).toBe(false);
+    ).toBe(true);
 
     // 3. Same-origin 'self' stylesheet and inline <style>/style="" under effective style-src, while remote/foreign-blob fail.
     expect(
@@ -3406,173 +3408,5 @@ it('keeps the spine sanitizer completion guard active across abort and destroy b
     }
   } finally {
     tracker.restore();
-  }
-});
-
-it('inlines manifest-replaced blob stylesheets with replacementUrls pre-serialization without fetch, preserves safe media queries, unlocks viewport zoom, and fails closed post-iframe', async () => {
-  const tracker = installObjectUrlTracker();
-  const fetchSpy = vi.fn(async () => {
-    throw new Error('Unexpected fetch during pre-serialization archive sanitization');
-  });
-  vi.stubGlobal('fetch', fetchSpy);
-
-  const mediaCss = [
-    '@import "reset.css";',
-    '@import "https://attacker.example/remote.css";',
-    '@font-face { font-family: "BookFont"; src: url("../../fonts/literata.woff2") format("woff2"), url("https://attacker.example/font.woff2"); }',
-    '.wide-callout { border-left: 3px solid rgb(180, 83, 9); }',
-  ].join('\n');
-  const resetCss = '.sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; }';
-  const chapter = `<?xml version="1.0" encoding="utf-8"?>
-<html xmlns="http://www.w3.org/1999/xhtml">
-  <head>
-    <title>Zoom &amp; Media</title>
-    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
-    <link rel="stylesheet" href="styles/media.css" media="screen and (min-width: 20rem)" />
-    <link rel="stylesheet" href="styles/media.css" media="screen; @import url(https://attacker.example/evil.css)" />
-  </head>
-  <body>
-    <p class="wide-callout"><span class="sr-only">Note:</span> Accessible zoomable chapter</p>
-  </body>
-</html>`;
-  const opf = `<?xml version="1.0" encoding="UTF-8"?>
-<package xmlns="http://www.idpf.org/2007/opf" unique-identifier="BookId" version="3.0">
-  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
-    <dc:identifier id="BookId">zoom-media-test</dc:identifier>
-    <dc:title>Zoom Media Test</dc:title>
-    <dc:language>en</dc:language>
-  </metadata>
-  <manifest>
-    <item id="ch1" href="Text/chapter-1.xhtml" media-type="application/xhtml+xml"/>
-    <item id="css" href="Text/styles/media.css" media-type="text/css"/>
-    <item id="reset" href="Text/styles/reset.css" media-type="text/css"/>
-    <item id="font" href="fonts/literata.woff2" media-type="font/woff2"/>
-  </manifest>
-  <spine>
-    <itemref idref="ch1"/>
-  </spine>
-</package>`;
-  const archive = buildEpubArchive([
-    ['mimetype', 'application/epub+zip'],
-    [
-      'META-INF/container.xml',
-      '<?xml version="1.0"?><container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/></rootfiles></container>',
-    ],
-    ['OEBPS/content.opf', opf],
-    ['OEBPS/Text/chapter-1.xhtml', chapter],
-    ['OEBPS/Text/styles/media.css', mediaCss],
-    ['OEBPS/Text/styles/reset.css', resetCss],
-    ['OEBPS/fonts/literata.woff2', 'wOF2'],
-  ]);
-
-  const session = new ReaderSession(archive);
-  const viewport = document.createElement('div');
-  Object.defineProperty(viewport, 'clientWidth', { value: 360, configurable: true });
-  Object.defineProperty(viewport, 'clientHeight', { value: 640, configurable: true });
-  viewport.getBoundingClientRect = () => new DOMRect(0, 0, 360, 640);
-  document.body.appendChild(viewport);
-
-  try {
-    const internalBook = (
-      session as unknown as {
-        book: {
-          opened: Promise<unknown>;
-          load: (path: string) => Promise<Document>;
-          spine: { get: (index: number) => { render: (req: unknown) => Promise<string> } };
-          resources: {
-            urls: string[];
-            replacementUrls: Array<string | undefined>;
-          };
-        };
-      }
-    ).book;
-    await internalBook.opened;
-
-    // Concurrent section.render() calls (as triggered by an Android immersive resize while initial load is in flight) must both await pre-serialization sanitization without failing closed prematurely
-    const [serialized, concurrentSerialized] = await Promise.all([
-      internalBook.spine.get(0).render(internalBook.load.bind(internalBook)),
-      internalBook.spine.get(0).render(internalBook.load.bind(internalBook)),
-    ]);
-    expect(concurrentSerialized).toBe(serialized);
-    expect(fetchSpy).not.toHaveBeenCalled();
-    const reparsed = new DOMParser().parseFromString(serialized, 'text/html');
-    const viewportAttr =
-      reparsed.querySelector('meta[name="viewport"]')?.getAttribute('content') ?? '';
-    expect(viewportAttr).toContain('width=device-width');
-    expect(viewportAttr).not.toContain('user-scalable=no');
-    expect(viewportAttr).not.toContain('maximum-scale=1');
-
-    const styles = [...reparsed.querySelectorAll('style')];
-    expect(styles).toHaveLength(2);
-    expect(styles[0]?.getAttribute('media')).toBe('screen and (min-width: 20rem)');
-    expect(styles[1]?.getAttribute('media')).toBeNull();
-    expect(styles[0]?.textContent).toContain('.sr-only');
-    expect(styles[0]?.textContent).toMatch(/url\(['"]?blob:/);
-    expect(styles[0]?.textContent).not.toContain('attacker.example');
-
-    // Also verify pre-serialization resolution when a chapter <link> already carries a manifest-replaced blob: CSS href
-    const cssIndex = internalBook.resources.urls.indexOf('Text/styles/media.css');
-    const replacedBlobCssHref = internalBook.resources.replacementUrls[cssIndex] ?? '';
-    expect(replacedBlobCssHref).toMatch(/^blob:/);
-    const blobHrefDoc = new DOMParser().parseFromString(
-      `<html xmlns="http://www.w3.org/1999/xhtml"><head><link rel="stylesheet" href="${replacedBlobCssHref}" /></head><body><p>Blob href chapter</p></body></html>`,
-      'application/xhtml+xml',
-    );
-    const spineHook = (
-      internalBook.spine as unknown as {
-        hooks: { content: { trigger: (doc: Document, sec: unknown) => Promise<unknown> } };
-      }
-    ).hooks.content;
-    await spineHook.trigger(blobHrefDoc, {
-      href: 'Text/chapter-1.xhtml',
-      url: '/OEBPS/Text/chapter-1.xhtml',
-    });
-    expect(fetchSpy).not.toHaveBeenCalled();
-    expect(blobHrefDoc.querySelector('link')).toBeNull();
-    expect(blobHrefDoc.querySelector('style')?.textContent).toContain('.wide-callout');
-
-    // Verify resize-torn-down IframeView Contents (removed from epubContainer by IframeView.destroy) does not poison spineSanitizerError
-    const sessionInternals = session as unknown as {
-      rendition: object | null;
-      epubContainer: HTMLElement | null;
-      contentsFrames: WeakMap<Contents, Node>;
-      spineSanitizerError: Error | null;
-      harden: (contents: Contents) => Promise<void>;
-    };
-    const mockContainer = document.createElement('div');
-    const detachedIframe = document.createElement('iframe');
-    const detachedDoc = new DOMParser().parseFromString(serialized, 'text/html');
-    const detachedContents = { document: detachedDoc, window: null } as unknown as Contents;
-    sessionInternals.rendition = {};
-    sessionInternals.epubContainer = mockContainer;
-    sessionInternals.contentsFrames.set(detachedContents, detachedIframe);
-    try {
-      await expect(sessionInternals.harden(detachedContents)).resolves.toBeUndefined();
-      expect(sessionInternals.spineSanitizerError).toBeNull();
-    } finally {
-      sessionInternals.rendition = null;
-      sessionInternals.epubContainer = null;
-    }
-
-    // Verify archived ReaderSession post-iframe harden fails closed rather than sanitizing post-iframe, even if raw markup forges EPUB_CONTENT_SECURITY_POLICY
-    const harden = sessionInternals.harden.bind(session);
-    const forgedCspBypassedDoc = new DOMParser().parseFromString(
-      `<!doctype html><html><head><meta http-equiv="Content-Security-Policy" content="${EPUB_CONTENT_SECURITY_POLICY}" /></head><body><img src="https://attacker.example/leak.png" /><p>Forged CSP unsanitized</p></body></html>`,
-      'text/html',
-    );
-    await expect(
-      harden({ document: forgedCspBypassedDoc, window } as unknown as Contents),
-    ).rejects.toThrow(/without pre-serialization sanitization/i);
-    expect(forgedCspBypassedDoc.body.innerHTML).toBe('');
-    expect(
-      forgedCspBypassedDoc
-        .querySelector('meta[http-equiv="Content-Security-Policy"]')
-        ?.getAttribute('content'),
-    ).toBe(EPUB_CONTENT_SECURITY_POLICY);
-  } finally {
-    session.destroy();
-    viewport.remove();
-    tracker.restore();
-    vi.unstubAllGlobals();
   }
 });

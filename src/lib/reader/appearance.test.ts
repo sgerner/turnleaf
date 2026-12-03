@@ -3,19 +3,25 @@ import { defaultAppearance, parseAppearance, serializeAppearance } from './appea
 
 describe('appearance serialization', () => {
   it('round trips supported preferences', () => {
-    const dark = { ...defaultAppearance, mode: 'dark' as const, fontSize: 22 };
+    const dark = {
+      ...defaultAppearance,
+      mode: 'dark' as const,
+      fontSize: 22,
+      letterSpacing: 0.08,
+      wordSpacing: 0.12,
+    };
     expect(parseAppearance(serializeAppearance(dark))).toEqual(dark);
   });
 
   it('bounds unsafe numeric values', () => {
     expect(
       parseAppearance(
-        '{"fontSize":200,"lineHeight":0,"paragraphSpacing":9,"letterSpacing":2,"wordSpacing":2,"margin":120,"bottomMargin":200}',
+        '{"fontSize":200,"lineHeight":0,"paragraphSpacing":9,"letterSpacing":1,"wordSpacing":1,"margin":120,"bottomMargin":200}',
       ),
     ).toMatchObject({
-      fontSize: 40,
+      fontSize: 34,
       lineHeight: 1.2,
-      paragraphSpacing: 2.5,
+      paragraphSpacing: 1.5,
       letterSpacing: 0.2,
       wordSpacing: 0.25,
       margin: 56,
@@ -37,15 +43,11 @@ describe('appearance serialization', () => {
   });
 
   it('defaults letter and word spacing for older saved appearances', () => {
-    const parsed = parseAppearance('{}');
-    expect(parsed.letterSpacing).toBe(defaultAppearance.letterSpacing);
-    expect(parsed.wordSpacing).toBe(defaultAppearance.wordSpacing);
-    expect(
-      parseAppearance('{"letterSpacing":0.12,"wordSpacing":0.16,"paragraphSpacing":2}'),
-    ).toMatchObject({
+    expect(parseAppearance('{}').letterSpacing).toBe(defaultAppearance.letterSpacing);
+    expect(parseAppearance('{}').wordSpacing).toBe(defaultAppearance.wordSpacing);
+    expect(parseAppearance('{"letterSpacing":0.12,"wordSpacing":0.16}')).toMatchObject({
       letterSpacing: 0.12,
       wordSpacing: 0.16,
-      paragraphSpacing: 2,
     });
   });
 

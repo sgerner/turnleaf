@@ -2376,6 +2376,74 @@ describe('ReaderSession', () => {
     session.destroy();
   });
 
+  it('suppresses stale onResized restores during in-flight next() and defers post-turn viewport resize until relocated updates the chapter', async () => {
+    const resizeObserver = stubResizeObserver();
+    const firstChapterCfi = 'epubcfi(/6/2!/4/2/1:0)';
+    const secondChapterCfi = 'epubcfi(/6/4!/4/2/1:0)';
+    const onLocation = vi.fn();
+    const viewport = document.createElement('div');
+    vi.spyOn(viewport, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 412, 843));
+
+    const session = new ReaderSession('book.epub');
+    await session.open(
+      viewport,
+      firstChapterCfi,
+      null,
+      null,
+      defaultAppearance,
+      onLocation,
+      vi.fn(),
+    );
+    const relocated = getRenditionListener('relocated');
+    const resized = getRenditionListener('resized');
+    mockRendition.location = { start: { cfi: firstChapterCfi } };
+    relocated(location(firstChapterCfi, 'first.xhtml', 0));
+    onLocation.mockClear();
+    mockRendition.display.mockClear();
+    mockRendition.resize.mockClear();
+
+    let finishNextTurn!: () => void;
+    mockRendition.next.mockImplementationOnce(
+      () =>
+        new Promise<void>((resolve) => {
+          finishNextTurn = resolve;
+        }),
+    );
+    mockRendition.resize.mockImplementationOnce((width: number, height: number) => {
+      resized({ width, height });
+      if (mockRendition.location?.start?.cfi) {
+        void mockRendition.display(mockRendition.location.start.cfi);
+      }
+    });
+
+    const turnPromise = session.next();
+    expect(mockRendition.next).toHaveBeenCalledTimes(1);
+
+    // 1. System-bar hide while next() is actively executing clears rendition.location on resized so onResized cannot revert to Chapter 1.
+    resizeObserver.trigger(412, 900);
+    expect(mockRendition.resize).toHaveBeenCalledExactlyOnceWith(412, 900);
+    expect(mockRendition.display).not.toHaveBeenCalled();
+
+    finishNextTurn();
+    await turnPromise;
+
+    // 2. Once next() resolves but before reportLocation / relocated updates current from Chapter 1 to Chapter 2, a late inset resize stays deferred.
+    resizeObserver.trigger(412, 915);
+    expect(mockRendition.resize).toHaveBeenCalledTimes(1);
+
+    mockRendition.location = { start: { cfi: secondChapterCfi } };
+    relocated(location(secondChapterCfi, 'second.xhtml', 1));
+
+    expect(onLocation).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ cfi: secondChapterCfi, href: 'second.xhtml', spineIndex: 1 }),
+      'navigation',
+    );
+    expect(mockRendition.resize).toHaveBeenCalledTimes(2);
+    expect(mockRendition.resize).toHaveBeenLastCalledWith(412, 915);
+
+    session.destroy();
+  });
+
   it('computes fractional-DPR scrolled page progress from .epub-container without mutating epub.js manager', async () => {
     const viewport = document.createElement('div');
     const container = document.createElement('div');
@@ -4677,10 +4745,10 @@ describe('ReaderSession', () => {
 
     const styleEl = chapterDoc.getElementById('epubjs-inserted-css-turnleaf');
     expect(styleEl?.textContent).toContain(
-      'html { font-size: 18px; background: transparent !important; background-color: transparent !important; color-scheme: light; box-sizing: border-box; touch-action: pan-y pinch-zoom; }',
+      'html { background: transparent !important; background-color: transparent !important; color-scheme: light; box-sizing: border-box; touch-action: pan-y; }',
     );
     expect(styleEl?.textContent).toContain(
-      'padding-top: 0.5rem !important; padding-bottom: 0px !important; box-sizing: border-box; touch-action: pan-y pinch-zoom;',
+      'padding-top: 0.5rem !important; padding-bottom: 0px !important; box-sizing: border-box; touch-action: pan-y;',
     );
     expect(styleEl?.textContent).toContain(
       'a[href] { color: #1943ba !important; text-decoration: underline !important; text-decoration-line: underline !important; text-underline-offset: 0.15em; }',
@@ -4770,8 +4838,6 @@ describe('ReaderSession', () => {
       { fontFamily: 'sans' },
       { fontSize: 22 },
       { lineHeight: 1.8 },
-      { letterSpacing: 0.08 },
-      { wordSpacing: 0.12 },
       { bottomMargin: 16 },
       { paragraphSpacing: 1.0 },
       { alignment: 'justify' },

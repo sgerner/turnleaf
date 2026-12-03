@@ -77,12 +77,12 @@ export function parseAppearance(value: string): Appearance {
   return {
     mode,
     fontFamily,
-    fontSize: clampNumber(parsed.fontSize, 14, 40, defaultAppearance.fontSize),
+    fontSize: clampNumber(parsed.fontSize, 14, 34, defaultAppearance.fontSize),
     lineHeight: clampNumber(parsed.lineHeight, 1.2, 2, defaultAppearance.lineHeight),
     paragraphSpacing: clampNumber(
       parsed.paragraphSpacing,
       0,
-      2.5,
+      1.5,
       defaultAppearance.paragraphSpacing,
     ),
     letterSpacing: clampNumber(parsed.letterSpacing, 0, 0.2, defaultAppearance.letterSpacing),

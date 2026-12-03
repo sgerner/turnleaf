@@ -1,7 +1,7 @@
 import { JSDOM } from 'jsdom';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { validateEpubArchive } from '../src/lib/downloads/epub-validation';
 import { createCdpClient } from './android-cdp.mjs';
+import { validateEpubArchive } from '../src/lib/downloads/epub-validation';
 import {
   attachNetworkMonitor,
   chapterIsolated,
@@ -36,7 +36,7 @@ function createJourneyWindow({
   leadBorderWidth = '3px',
   leadBorderColor = 'rgb(180, 83, 9)',
   fontStatus = 'loaded',
-  csp = "default-src 'none'; script-src 'none'; connect-src 'none'; form-action 'none'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' data: blob:",
+  csp = "default-src 'none'; script-src 'none'; connect-src 'none'; form-action 'none'; img-src 'self' data: blob:; media-src 'self' data: blob:",
   bodyHtml = '',
   localAudio = null,
   embeddedAudio = null,

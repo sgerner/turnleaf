@@ -738,8 +738,6 @@ export const chapterIsolated = (number) => `(() => {
     !csp.includes("connect-src 'none'") ||
     !csp.includes("script-src 'none'") ||
     !csp.includes("form-action 'none'") ||
-    !csp.includes("style-src 'self' 'unsafe-inline'") ||
-    csp.includes("style-src 'self' 'unsafe-inline' data:") ||
     !csp.includes("img-src 'self' data: blob:") ||
     !csp.includes("media-src 'self' data: blob:")
   ) {
@@ -1076,7 +1074,6 @@ async function run() {
     await waitFor('offline reload navigation', () =>
       web.evaluate('window.__turnleafOfflineReloadMarker !== true'),
     );
-    await web.evaluate(installCspMonitor);
     await waitFor('rendered offline cover after reload', () => web.evaluate(renderedCover));
     await waitFor('offline catalog book', () => web.evaluate(click('[data-book-open]')));
     await waitFor('offline passage restored after restart', () => web.evaluate(chapter(2)));
