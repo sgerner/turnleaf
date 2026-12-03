@@ -179,6 +179,10 @@ vi.mock('./lib/database/database', () => ({
   reconcileBooks: vi.fn(),
   saveLocalProgress: vi.fn(),
   saveRemoteProgress: vi.fn(),
+  readBrowserShelfData: vi.fn(() => ({ libraries: [], shelves: [] })),
+  updateBrowserShelfData: vi.fn(),
+  runNativeShelfQuery: vi.fn(async () => []),
+  runNativeShelfTransaction: vi.fn(async () => undefined),
 }));
 
 vi.mock('./lib/downloads/native-download', async (importOriginal) => {
@@ -1093,7 +1097,7 @@ describe('App.svelte static ambient glows and reader unmount behavior', () => {
     mounted = mount(App, { target });
 
     await vi.waitFor(() => {
-      expect(target.querySelector('[role="alert"]')?.textContent).toContain(
+      expect(target.querySelector('[data-credential-alert]')?.textContent).toContain(
         'Turnleaf could not read the saved Kavita key.',
       );
     });
@@ -1249,6 +1253,7 @@ describe('App cold-launch parallel hydration', () => {
       'pendingServerIdentityGate',
       'serverIdentityBinding',
       'syncFurthest',
+      'libraryShelf',
       'librarySort',
       'libraryAuthor',
       'librarySeries',
@@ -1336,7 +1341,7 @@ describe('App cold-launch parallel hydration', () => {
     getApiKeyMock.mockRejectedValueOnce(new Error('keystore locked'));
     mounted = mount(App, { target: container });
     await vi.waitFor(() => {
-      expect(container.querySelector('[role="alert"]')?.textContent).toContain(
+      expect(container.querySelector('[data-credential-alert]')?.textContent).toContain(
         'Turnleaf could not read the saved Kavita key. Retry or enter the key again.',
       );
     });
@@ -1625,8 +1630,22 @@ describe('App cold-launch parallel hydration', () => {
     });
 
     await vi.waitFor(() => {
-      expect(capacitorHttpRequestMock).toHaveBeenCalledOnce();
+      expect(
+        capacitorHttpRequestMock.mock.calls.filter(([options]) =>
+          String((options as { url?: string } | undefined)?.url ?? '').includes(
+            '/api/Library/libraries',
+          ),
+        ),
+      ).toHaveLength(1);
     });
+    await flushMicrotasks(8);
+    expect(
+      capacitorHttpRequestMock.mock.calls.filter(([options]) =>
+        String((options as { url?: string } | undefined)?.url ?? '').includes(
+          '/api/Library/libraries',
+        ),
+      ),
+    ).toHaveLength(1);
     expect(networkListeners.size).toBe(1);
 
     await unmount(mounted);
@@ -1697,7 +1716,7 @@ describe('App cold-launch parallel hydration', () => {
     expect(pendingHandleRemove).toHaveBeenCalledOnce();
     expect(networkListeners.size).toBe(0);
 
-    // 2. Credential failure disposes startup listener, and Retry cleanly re-subscribes and hands off to Library.
+    // 2. Credential errors leave local books available and retain one Library listener.
     getApiKeyMock
       .mockRejectedValueOnce(new Error('keystore locked'))
       .mockResolvedValueOnce(null)
@@ -1705,21 +1724,25 @@ describe('App cold-launch parallel hydration', () => {
 
     mounted = mount(App, { target: container });
     await vi.waitFor(() => {
-      expect(container.querySelector('[role="alert"]')?.textContent).toContain(
+      expect(container.querySelector('[data-credential-alert]')?.textContent).toContain(
         'Turnleaf could not read the saved Kavita key.',
       );
     });
-    expect(networkListeners.size).toBe(0);
+    expect(container.textContent).toContain('Static Glows Handbook');
+    expect(networkListeners.size).toBe(1);
+    expect(capacitorHttpRequestMock).not.toHaveBeenCalled();
 
-    // Retry #1 returns null key -> lands on Onboarding, listener must still be disposed!
+    // Retry returns no key and keeps the same offline library available.
     const retryBtn = [...container.querySelectorAll<HTMLButtonElement>('.alert button')].find(
       (btn) => btn.textContent?.trim() === 'Retry',
     );
     retryBtn?.click();
     await vi.waitFor(() => {
-      expect(container.textContent).toContain('Reconnect to Kavita');
+      expect(container.querySelector('[data-credential-alert]')?.textContent).toContain(
+        'Enter a Kavita auth key.',
+      );
     });
-    expect(networkListeners.size).toBe(0);
+    expect(networkListeners.size).toBe(1);
 
     await unmount(mounted);
     mounted = null;

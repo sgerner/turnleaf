@@ -18,6 +18,8 @@
     type BookRecord,
     type ServerConfig,
   } from '../database/database';
+  import { saveServerLibraries } from '../database/shelves';
+  import type { KavitaLibrary } from '../kavita/types';
   import { getDiagnosticCount, recordDiagnostic, subscribeDiagnostics } from '../diagnostics/log';
   import { isServerBookDownloadPath, listDownloadedEpubs } from '../downloads/native-download';
   import {
@@ -132,6 +134,7 @@
     version: string | null;
     changingServerAddress: boolean;
     continuity: ContinuityDecision;
+    bookLibraries: KavitaLibrary[];
     loadedCleanupJournal: PendingCleanupJournal;
     trackedPaths: string[];
     opener: HTMLElement | null;
@@ -303,6 +306,9 @@
     }
     apiKey = '';
     pendingContinuityConfirm = null;
+    if (!(choice === 'default' && pending.continuity.requiresCatalogGate)) {
+      await saveServerLibraries(rotation.server.id, pending.bookLibraries).catch(() => {});
+    }
     onConnected(
       rotation.server,
       pending.key,
@@ -575,6 +581,7 @@
           version: result.version,
           changingServerAddress,
           continuity,
+          bookLibraries: result.bookLibraries,
           loadedCleanupJournal,
           trackedPaths,
           opener: activeElement() ?? submitButton,
@@ -609,7 +616,6 @@
         libraries: [...result.bookLibraries],
         verifiedAt: connectedAt,
       });
-
       const staleCandidates = [
         ...new Set([...previousStaleCredentialRefs, ...previousCleanupJournal.credentialRefs]),
       ].filter((ref) => Boolean(ref) && ref !== credentialRef);
@@ -640,6 +646,7 @@
         }
         throw new CredentialSaveError(saveErr);
       }
+      await saveServerLibraries(server.id, result.bookLibraries).catch(() => {});
       let nextStaleRefs: string[] = [];
       let nextCleanupWarning: string | null = null;
       let nextJournal = postJournal;

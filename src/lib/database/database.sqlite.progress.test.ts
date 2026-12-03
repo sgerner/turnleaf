@@ -4425,6 +4425,49 @@ describe('native progress transactions against SQLite', () => {
     });
   });
 
+  it('bootstraps a legacy SQLite baseline only while the probed reading revision is unchanged', async () => {
+    const database = await importDatabase();
+    await database.saveServer(server);
+    await database.reconcileBooks(server.id, [book]);
+
+    const xpath = '//body/DocFragment[2]/body/p[4]';
+    const remote = {
+      libraryId: book.libraryId,
+      seriesId: book.seriesId,
+      volumeId: book.volumeId,
+      chapterId: book.chapterId,
+      pageNum: 20,
+      bookScrollId: xpath,
+      lastModifiedUtc: '2026-09-08T15:00:00Z',
+    };
+    await database.saveRemoteProgress(book, remote, null, 'epubcfi(/6/4!/4/2/1:12)');
+    native.database
+      ?.prepare('UPDATE reading_state SET server_page_num=NULL, server_xpath=NULL WHERE book_id=?')
+      .run(book.id);
+
+    const legacy = await database.getReadingState(book.id);
+    expect(legacy).toMatchObject({ serverPageNum: null, serverXpath: null, pendingSync: false });
+    expect(
+      await database.bootstrapReadingBaseline(book, remote, {
+        ...legacy!,
+        localUpdatedAt: 'stale-read-revision',
+      }),
+    ).toBe(false);
+    expect(await database.getReadingState(book.id)).toMatchObject({
+      serverPageNum: null,
+      serverXpath: null,
+    });
+
+    expect(await database.bootstrapReadingBaseline(book, remote, legacy!)).toBe(true);
+    expect(await database.getReadingState(book.id)).toMatchObject({
+      cfi: 'epubcfi(/6/4!/4/2/1:12)',
+      serverPageNum: 20,
+      serverXpath: xpath,
+      serverUpdatedAt: '2026-09-08T15:00:00.000Z',
+      pendingSync: false,
+    });
+  });
+
   it('syncs live baselines, preserves recovery catalog baselines, scales completions and in-progress sync_queue rows, and strips remote XPaths on outdated copies in SQLite', async () => {
     const database = await importDatabase();
     await database.saveServer(server);

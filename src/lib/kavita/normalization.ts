@@ -1,9 +1,12 @@
 import { recordDiagnostic } from '../diagnostics/log';
 import type {
   KavitaChapter,
+  KavitaCollection,
   KavitaFile,
   KavitaLibrary,
   KavitaPerson,
+  KavitaReadingList,
+  KavitaReadingListItem,
   KavitaSeries,
   KavitaSeriesDetail,
   KavitaVolume,
@@ -19,6 +22,9 @@ type CollectionPath =
 
 const SERIES_ENDPOINT = '/api/Series/v2';
 const DETAIL_ENDPOINT = '/api/Series/series-detail';
+const READING_LISTS_ENDPOINT = '/api/ReadingList/lists';
+const READING_LIST_ITEMS_ENDPOINT = '/api/ReadingList/items';
+const COLLECTIONS_ENDPOINT = '/api/Collection';
 const EMPTY_DATE_UTC = `${EMPTY_DATE}Z`;
 // Kavita MangaFormat: Image=0, Archive=1, Unknown=2, Epub=3, Pdf=4.
 const NON_EPUB_FORMATS = new Set([0, 1, 2, 4]);
@@ -323,6 +329,7 @@ export function normalizeLibraries(payload: unknown): KavitaLibrary[] {
 export function normalizeSeriesPage(
   payload: unknown,
   allowedLibraryIds?: ReadonlySet<number>,
+  endpoint = SERIES_ENDPOINT,
 ): KavitaSeries[] {
   if (!Array.isArray(payload)) throw new KavitaPayloadError('$', 'array', payload);
   const result: KavitaSeries[] = [];
@@ -334,15 +341,15 @@ export function normalizeSeriesPage(
     const libraryId = id(row.libraryId, '$', index, 'libraryId');
     if (allowedLibraryIds && !allowedLibraryIds.has(libraryId)) continue;
     if (format !== 3) {
-      fallback(SERIES_ENDPOINT, formatPath('$', index, 'format'), row.format, 'known format');
+      fallback(endpoint, formatPath('$', index, 'format'), row.format, 'known format');
     }
     const idValue = id(row.id, '$', index, 'id');
     const hasCoverImage = optionalBoolean(row.hasCoverImage);
     const coverImageLocked = optionalBoolean(row.coverImageLocked);
     const lastModifiedUtc = optionalDate(row.lastModifiedUtc);
     const lastFolderScanned = optionalDate(row.lastFolderScanned);
-    const pages = count(row.pages, SERIES_ENDPOINT, '$', index, 'pages');
-    const pagesRead = progress(row.pagesRead, SERIES_ENDPOINT, '$', index, 'pagesRead');
+    const pages = count(row.pages, endpoint, '$', index, 'pages');
+    const pagesRead = progress(row.pagesRead, endpoint, '$', index, 'pagesRead');
     const series: KavitaSeries = {
       id: idValue,
       libraryId,
@@ -350,8 +357,8 @@ export function normalizeSeriesPage(
       name: typeof row.name === 'string' ? row.name : null,
       coverImage: typeof row.coverImage === 'string' ? row.coverImage : null,
       pages,
-      created: date(row.created, SERIES_ENDPOINT, '$', index, 'created'),
-      latestReadDate: date(row.latestReadDate, SERIES_ENDPOINT, '$', index, 'latestReadDate', true),
+      created: date(row.created, endpoint, '$', index, 'created'),
+      latestReadDate: date(row.latestReadDate, endpoint, '$', index, 'latestReadDate', true),
     };
     if (pagesRead !== undefined) series.pagesRead = pagesRead;
     const lastChapterAddedUtc = date(
@@ -848,4 +855,69 @@ export function normalizeSeriesDetail(payload: unknown): KavitaSeriesDetail {
   };
   if (incomplete) detail.incomplete = true;
   return detail;
+}
+
+export function normalizeReadingLists(payload: unknown): KavitaReadingList[] {
+  if (!Array.isArray(payload)) throw new KavitaPayloadError('$', 'array', payload);
+  return payload.map((value, index) => {
+    const row = object(value, '$', index);
+    const idValue = id(row.id, '$', index, 'id');
+    const rawTitle = text(row.title, READING_LISTS_ENDPOINT, '$', index, 'title').trim();
+    return {
+      id: idValue,
+      title: rawTitle || `Reading List ${idValue}`,
+      promoted: row.promoted === true,
+      itemCount:
+        row.itemCount === undefined
+          ? 0
+          : count(row.itemCount, READING_LISTS_ENDPOINT, '$', index, 'itemCount'),
+    };
+  });
+}
+
+export function normalizeReadingListItems(payload: unknown): KavitaReadingListItem[] {
+  if (!Array.isArray(payload)) throw new KavitaPayloadError('$', 'array', payload);
+  const items: KavitaReadingListItem[] = [];
+  for (let index = 0; index < payload.length; index += 1) {
+    const row = object(payload[index], '$', index);
+    const seriesFormat = integer(row.seriesFormat);
+    if (seriesFormat !== undefined && NON_EPUB_FORMATS.has(seriesFormat)) continue;
+    const seriesId = id(row.seriesId, '$', index, 'seriesId');
+    const chapterId =
+      row.chapterId === undefined
+        ? 0
+        : count(row.chapterId, READING_LIST_ITEMS_ENDPOINT, '$', index, 'chapterId');
+    const order =
+      row.order === undefined
+        ? index
+        : count(row.order, READING_LIST_ITEMS_ENDPOINT, '$', index, 'order');
+    const itemId = integer(row.id) ?? index + 1;
+    const item: KavitaReadingListItem = {
+      id: itemId,
+      order,
+      seriesId,
+      chapterId,
+    };
+    if (seriesFormat !== undefined) item.seriesFormat = seriesFormat;
+    items.push(item);
+  }
+  return items.sort((a, b) => a.order - b.order || a.id - b.id);
+}
+
+export function normalizeCollections(payload: unknown): KavitaCollection[] {
+  if (!Array.isArray(payload)) throw new KavitaPayloadError('$', 'array', payload);
+  return payload.map((value, index) => {
+    const row = object(value, '$', index);
+    const idValue = id(row.id, '$', index, 'id');
+    const rawTitle = text(row.title, COLLECTIONS_ENDPOINT, '$', index, 'title').trim();
+    return {
+      id: idValue,
+      title: rawTitle || `Collection ${idValue}`,
+      promoted: row.promoted === true,
+      itemCount:
+        row.itemCount === undefined
+          ? 0
+          : count(row.itemCount, COLLECTIONS_ENDPOINT, '$', index, 'itemCount'),
+    };
+  });
 }

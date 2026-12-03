@@ -398,7 +398,7 @@ describe('i18n pre-login selectors, UI error boundaries, and formatters', () => 
     expect(displayNameInput.value).toBe('My Custom Shelf');
   });
 
-  it('re-translates App startup errors via the startup language selector and only writes SQLite when open', async () => {
+  it('re-translates startup and offline credential errors and only writes preferences when SQLite is open', async () => {
     // Case 1: Database open failed (server === null -> SQLite unavailable)
     getServerMock.mockRejectedValueOnce(new Error('sqlite corrupt'));
     mounted = mount(App, { target });
@@ -429,15 +429,19 @@ describe('i18n pre-login selectors, UI error boundaries, and formatters', () => 
     flushSync();
 
     await vi.waitFor(() => {
-      expect(target.querySelector('#startup-language')).not.toBeNull();
+      expect(target.querySelector('[data-credential-alert]')).not.toBeNull();
     });
 
-    const credentialStartupSelect = target.querySelector<HTMLSelectElement>('#startup-language')!;
+    target.querySelector<HTMLButtonElement>('[aria-label="Open settings"]')!.click();
+    await tick();
+    const credentialStartupSelect = target.querySelector<HTMLSelectElement>(
+      '#library-settings-language',
+    )!;
     await selectLanguage(credentialStartupSelect, 'fr');
     await vi.waitFor(() => {
       expect(setPreferenceMock).toHaveBeenCalledWith(LOCALE_PREFERENCE_KEY, 'fr');
     });
-    expect(target.querySelector('[role="alert"]')?.textContent).toContain(
+    expect(target.querySelector('[data-credential-alert]')?.textContent).toContain(
       translate('fr', 'app.error.credentialReadFailed'),
     );
   });

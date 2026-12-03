@@ -4,6 +4,7 @@ import { expect, it, vi } from 'vitest';
 import type { capSQLiteChanges, capSQLiteSet } from '@capacitor-community/sqlite';
 import {
   acceptRemoteProgress,
+  bootstrapReadingBaseline,
   confirmSync,
   getBookById,
   getBooks,
@@ -15,6 +16,7 @@ import {
   getSyncStatus,
   markBookCompleted,
   markDownloaded,
+  markSyncFailure,
   reconcileBooks,
   removeDownload,
   removeServer,
@@ -104,13 +106,13 @@ function createDatabase(initialRows: BookRecord[], failAt?: number) {
         if (existing) {
           existing.title = String(values[6]);
           existing.author = (values[7] as string | null) ?? null;
-          existing.series = (values[8] as string | null) ?? null;
-          existing.descriptionHtml = (values[9] as string | null) ?? null;
-          existing.format = String(values[10]);
-          existing.pages = Number(values[15]);
-          existing.pagesRead = Number(values[16]);
-          existing.createdAt = String(values[17]);
-          existing.lastReadAt = (values[18] as string | null) ?? null;
+          existing.series = (values[9] as string | null) ?? null;
+          existing.descriptionHtml = (values[10] as string | null) ?? null;
+          existing.format = String(values[11]);
+          existing.pages = Number(values[16]);
+          existing.pagesRead = Number(values[17]);
+          existing.createdAt = String(values[18]);
+          existing.lastReadAt = (values[19] as string | null) ?? null;
           return;
         }
         rows.push({
@@ -122,16 +124,16 @@ function createDatabase(initialRows: BookRecord[], failAt?: number) {
           chapterId: Number(values[5]),
           title: String(values[6]),
           author: (values[7] as string | null) ?? null,
-          series: (values[8] as string | null) ?? null,
-          descriptionHtml: (values[9] as string | null) ?? null,
-          format: String(values[10]),
-          pages: Number(values[15]),
-          pagesRead: Number(values[16]),
-          createdAt: String(values[17]),
-          lastReadAt: (values[18] as string | null) ?? null,
-          downloadPath: (values[12] as string | null) ?? null,
-          downloadStatus: String(values[13]),
-          fileSize: (values[14] as number | null) ?? null,
+          series: (values[9] as string | null) ?? null,
+          descriptionHtml: (values[10] as string | null) ?? null,
+          format: String(values[11]),
+          pages: Number(values[16]),
+          pagesRead: Number(values[17]),
+          createdAt: String(values[18]),
+          lastReadAt: (values[19] as string | null) ?? null,
+          downloadPath: (values[13] as string | null) ?? null,
+          downloadStatus: String(values[14]),
+          fileSize: (values[15] as number | null) ?? null,
         });
       });
     } catch (error) {
@@ -147,6 +149,34 @@ function createDatabase(initialRows: BookRecord[], failAt?: number) {
     rows: () => rows,
   };
 }
+
+it('persists a typed sync error across browser reads and clears it on a new write', async () => {
+  Object.defineProperty(window, 'localStorage', {
+    configurable: true,
+    value: new MemoryStorage(),
+  });
+  await saveServer(testServer);
+  await reconcileBooks(testServer.id, [existingBook]);
+  await saveLocalProgress(existingBook, 'epubcfi(/6/4!/4/2)', '/body/p[2]', 0.2, 1);
+  const [pending] = await getPendingSync(testServer.id);
+  await markSyncFailure(
+    existingBook.id,
+    'HTTP 503',
+    pending!.revision,
+    pending!.updatedAt,
+    undefined,
+    {
+      key: 'kavita.error.serverStatus',
+      params: { status: 503 },
+    },
+  );
+  await expect(getSyncStatus(testServer.id)).resolves.toMatchObject({
+    failedCount: 1,
+    lastErrorDescriptor: { key: 'kavita.error.serverStatus', params: { status: 503 } },
+  });
+  await saveLocalProgress(existingBook, 'epubcfi(/6/4!/4/4)', '/body/p[4]', 0.25, 1);
+  expect((await getSyncStatus(testServer.id)).lastErrorDescriptor).toBeUndefined();
+});
 
 it('commits metadata while preserving downloaded file state on existing books', async () => {
   const database = createDatabase([existingBook]);
@@ -2669,6 +2699,56 @@ it('hydrates and updates chapterLabel, serverPageNum, and serverXpath across bro
     chapterLabel: null,
     serverPageNum: 75,
     serverXpath: '//body/DocFragment[8]/body/p[2]',
+    pendingSync: false,
+  });
+});
+
+it('bootstraps a legacy browser baseline only while the probed reading revision is unchanged', async () => {
+  Object.defineProperty(window, 'localStorage', {
+    configurable: true,
+    value: new MemoryStorage(),
+  });
+  await saveServer(testServer);
+  await reconcileBooks(testServer.id, [existingBook]);
+
+  const xpath = '//body/DocFragment[2]/body/p[3]';
+  const remote = {
+    libraryId: existingBook.libraryId,
+    seriesId: existingBook.seriesId,
+    volumeId: existingBook.volumeId,
+    chapterId: existingBook.chapterId,
+    pageNum: 20,
+    bookScrollId: xpath,
+    lastModifiedUtc: '2026-09-08T12:00:00Z',
+  };
+  await saveRemoteProgress(existingBook, remote, null, 'epubcfi(/6/4!/4/2/1:12)');
+
+  const legacySnapshot = JSON.parse(localStorage.getItem(BROWSER_STORAGE_KEY) ?? '{}') as {
+    readingState: Record<string, Record<string, unknown>>;
+  };
+  delete legacySnapshot.readingState[existingBook.id]!.serverPageNum;
+  delete legacySnapshot.readingState[existingBook.id]!.serverXpath;
+  localStorage.setItem(BROWSER_STORAGE_KEY, JSON.stringify(legacySnapshot));
+
+  const legacy = await getReadingState(existingBook.id);
+  expect(legacy).toMatchObject({ serverPageNum: null, serverXpath: null, pendingSync: false });
+  expect(
+    await bootstrapReadingBaseline(existingBook, remote, {
+      ...legacy!,
+      localUpdatedAt: 'stale-read-revision',
+    }),
+  ).toBe(false);
+  expect(await getReadingState(existingBook.id)).toMatchObject({
+    serverPageNum: null,
+    serverXpath: null,
+  });
+
+  expect(await bootstrapReadingBaseline(existingBook, remote, legacy!)).toBe(true);
+  await expect(getReadingState(existingBook.id)).resolves.toMatchObject({
+    cfi: 'epubcfi(/6/4!/4/2/1:12)',
+    serverPageNum: 20,
+    serverXpath: xpath,
+    serverUpdatedAt: '2026-09-08T12:00:00.000Z',
     pendingSync: false,
   });
 });

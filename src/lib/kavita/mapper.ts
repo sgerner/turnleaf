@@ -294,13 +294,10 @@ function mapFileToBook(
     usableSequenceNumber(volume?.minNumber) ??
     usableSequenceNumber(volume?.number) ??
     usableSequenceNumber(chapter.volumeNumber);
-  const writers = chapter.writers;
-  const author =
-    writers.length === 0
-      ? null
-      : writers.length === 1
-        ? writers[0]!.name || null
-        : writers.map((writer) => writer.name).join(', ') || null;
+  const writerNames = [
+    ...new Set(chapter.writers.map((writer) => writer.name.trim()).filter(Boolean)),
+  ];
+  const author = writerNames.length === 0 ? null : writerNames.join(', ');
   const pages = resolveFilePages(series, chapter, file, multiFileChapter);
   const rawPagesRead = chapter.pagesRead ?? 0;
   const pagesRead = isPrimary ? (pages > 0 ? Math.min(pages, rawPagesRead) : rawPagesRead) : 0;
@@ -348,6 +345,7 @@ function mapFileToBook(
     volumeNumber: isSpecial ? null : rawVolumeNumber,
     remoteAvailable: true,
   };
+  if (writerNames.length > 0) book.writers = writerNames;
   if (chapterKey) book.chapterKey = chapterKey;
   if (!isPrimary) {
     book.remoteProgressKnown = false;
