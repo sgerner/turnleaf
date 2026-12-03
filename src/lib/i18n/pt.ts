@@ -339,6 +339,7 @@ export const pt: PartialMessages = {
   'bookActions.downloadAndOpen': 'Baixar e abrir',
   'bookActions.updateDownload': 'Atualizar download',
   'bookActions.downloadForOffline': 'Baixar para leitura offline',
+  'bookActions.savedOnThisDevice': 'Salvo neste dispositivo',
   'bookActions.syncFurthestRead': 'Sincronizar leitura mais avançada',
   'bookActions.markAsRead': 'Marcar como lido',
   'bookActions.removeDownload': 'Remover download',
@@ -497,6 +498,7 @@ export const pt: PartialMessages = {
   'reader.toolbar.textAriaLabel': 'Texto, aparência de leitura',
   'reader.toolbar.textTitle': 'Aparência de leitura',
   'reader.toolbar.text': 'Texto',
+  'reader.toolbar.marksActiveAriaLabel': 'Marcadores, página marcada, marcadores e histórico',
   'reader.toolbar.marksAriaLabel': 'Marcadores e histórico',
   'reader.toolbar.marksTitle': 'Abrir marcadores e histórico',
   'reader.toolbar.marks': 'Marcas',
@@ -783,4 +785,32 @@ export const pt: PartialMessages = {
   'epub.error.zip64OutOfBounds': 'O valor ZIP64 do EPUB excede os limites suportados.',
   'epub.error.invalidPackagePath': 'O caminho do pacote do EPUB é inválido.',
   'epub.error.notEpubFile': 'O Kavita não retornou um arquivo EPUB.',
+  'epub.error.chapterArchiveAmbiguous':
+    'Não foi possível associar sem ambiguidade o arquivo do capítulo baixado ao arquivo EPUB solicitado.',
+  'epub.error.chapterArchiveMissingTarget':
+    'O arquivo do capítulo baixado não incluía o arquivo EPUB solicitado.',
+  'epub.error.chapterArchiveTruncated': 'O arquivo do capítulo baixado está truncado.',
+  'epub.error.extractedEpubExpandedTooLarge': 'O EPUB extraído excede o tamanho declarado.',
+  'epub.error.chapterArchiveExtractFailed':
+    'Não foi possível extrair a entrada do arquivo do capítulo.',
+  'epub.error.extractedEpubSizeMismatch':
+    'O tamanho do EPUB extraído não correspondeu ao arquivo do capítulo.',
+  'epub.error.extractedEpubEmptyOrTooSmall': 'O EPUB extraído está vazio ou é pequeno demais.',
+  'epub.error.extractedEpubTooLarge': 'O EPUB extraído é grande demais.',
+  'epub.error.chapterArchiveHeaderTruncated':
+    'O cabeçalho local do arquivo do capítulo está truncado.',
+  'epub.error.chapterArchiveHeaderMalformed':
+    'O cabeçalho local do arquivo do capítulo está malformado.',
+  'epub.error.chapterArchiveEncrypted': 'O arquivo do capítulo contém uma entrada criptografada.',
+  'epub.error.chapterArchiveEntryHeaderInvalid':
+    'O cabeçalho da entrada do arquivo do capítulo é inválido.',
+  'epub.error.chapterArchiveEntryNameTruncated':
+    'O nome da entrada do arquivo do capítulo está truncado.',
+  'epub.error.chapterArchiveStoredSizeInvalid':
+    'O tamanho armazenado da entrada do arquivo do capítulo é inválido.',
+  'epub.error.extractedEpubIntegrityFailed':
+    'O EPUB extraído falhou na verificação de integridade.',
+  'epub.error.downloadedEpubAmbiguous':
+    'Não foi possível associar sem ambiguidade o EPUB baixado ao arquivo do capítulo solicitado.',
+  'epub.error.chapterArchiveNoEpub': 'O arquivo do capítulo baixado não contém um arquivo EPUB.',
 };

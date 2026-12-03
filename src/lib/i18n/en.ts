@@ -323,6 +323,7 @@ export const en = {
   'bookActions.downloadAndOpen': 'Download and open',
   'bookActions.updateDownload': 'Update download',
   'bookActions.downloadForOffline': 'Download for offline',
+  'bookActions.savedOnThisDevice': 'Saved on this device',
   'bookActions.syncFurthestRead': 'Sync furthest read',
   'bookActions.markAsRead': 'Mark as read',
   'bookActions.removeDownload': 'Remove download',
@@ -478,6 +479,7 @@ export const en = {
   'reader.toolbar.textAriaLabel': 'Text, reading appearance',
   'reader.toolbar.textTitle': 'Reading appearance',
   'reader.toolbar.text': 'Text',
+  'reader.toolbar.marksActiveAriaLabel': 'Marks, page bookmarked, bookmarks and history',
   'reader.toolbar.marksAriaLabel': 'Marks, bookmarks and history',
   'reader.toolbar.marksTitle': 'Open bookmarks and history',
   'reader.toolbar.marks': 'Marks',
@@ -756,6 +758,28 @@ export const en = {
   'epub.error.zip64OutOfBounds': 'The EPUB ZIP64 value exceeds supported bounds.',
   'epub.error.invalidPackagePath': 'The EPUB package path is invalid.',
   'epub.error.notEpubFile': 'Kavita did not return an EPUB file.',
+  'epub.error.chapterArchiveAmbiguous':
+    'The downloaded chapter archive could not be matched unambiguously to the requested EPUB file.',
+  'epub.error.chapterArchiveMissingTarget':
+    'The downloaded chapter archive did not include the requested EPUB file.',
+  'epub.error.chapterArchiveTruncated': 'The downloaded chapter archive is truncated.',
+  'epub.error.extractedEpubExpandedTooLarge': 'The extracted EPUB exceeds its declared size.',
+  'epub.error.chapterArchiveExtractFailed': 'The chapter archive entry could not be extracted.',
+  'epub.error.extractedEpubSizeMismatch':
+    'The extracted EPUB size did not match the chapter archive.',
+  'epub.error.extractedEpubEmptyOrTooSmall': 'The extracted EPUB is empty or too small.',
+  'epub.error.extractedEpubTooLarge': 'The extracted EPUB is too large.',
+  'epub.error.chapterArchiveHeaderTruncated': 'The chapter archive local header is truncated.',
+  'epub.error.chapterArchiveHeaderMalformed': 'The chapter archive local header is malformed.',
+  'epub.error.chapterArchiveEncrypted': 'The chapter archive contains an encrypted entry.',
+  'epub.error.chapterArchiveEntryHeaderInvalid': 'The chapter archive entry header is invalid.',
+  'epub.error.chapterArchiveEntryNameTruncated': 'The chapter archive entry name is truncated.',
+  'epub.error.chapterArchiveStoredSizeInvalid': 'The stored chapter archive entry size is invalid.',
+  'epub.error.extractedEpubIntegrityFailed': 'The extracted EPUB failed integrity verification.',
+  'epub.error.downloadedEpubAmbiguous':
+    'The downloaded EPUB could not be matched unambiguously to the requested chapter file.',
+  'epub.error.chapterArchiveNoEpub':
+    'The downloaded chapter archive does not contain an EPUB file.',
 } as const satisfies Record<string, string>;
 
 export type MessageKey = keyof typeof en;

@@ -313,9 +313,15 @@ describe('Reader destructive action confirmations', () => {
     });
     await flushUi();
 
+    const corner = host.querySelector<HTMLButtonElement>('.reader-bookmark-corner')!;
+    expect(corner.getAttribute('aria-pressed')).toBe('true');
     host.querySelector<HTMLButtonElement>('[aria-label="Show reading controls"]')!.click();
     await flushUi();
-    host.querySelector<HTMLButtonElement>('[aria-label="Marks, bookmarks and history"]')!.click();
+    host
+      .querySelector<HTMLButtonElement>(
+        '[aria-label="Marks, page bookmarked, bookmarks and history"]',
+      )!
+      .click();
     await flushUi();
 
     // Toggling off a custom-labeled bookmark at the current page opens ConfirmDialog

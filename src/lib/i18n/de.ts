@@ -349,6 +349,7 @@ export const de: PartialMessages = {
   'bookActions.downloadAndOpen': 'Herunterladen und öffnen',
   'bookActions.updateDownload': 'Download aktualisieren',
   'bookActions.downloadForOffline': 'Für Offline-Lesen herunterladen',
+  'bookActions.savedOnThisDevice': 'Auf diesem Gerät gespeichert',
   'bookActions.syncFurthestRead': 'Weitesten Lesestand synchronisieren',
   'bookActions.markAsRead': 'Als gelesen markieren',
   'bookActions.removeDownload': 'Download entfernen',
@@ -506,6 +507,7 @@ export const de: PartialMessages = {
   'reader.toolbar.textAriaLabel': 'Text, Leseansicht',
   'reader.toolbar.textTitle': 'Leseansicht',
   'reader.toolbar.text': 'Text',
+  'reader.toolbar.marksActiveAriaLabel': 'Lesezeichen aktiv, Lesezeichen und Verlauf',
   'reader.toolbar.marksAriaLabel': 'Lesezeichen und Verlauf',
   'reader.toolbar.marksTitle': 'Lesezeichen und Verlauf öffnen',
   'reader.toolbar.marks': 'Zeichen',
@@ -793,4 +795,33 @@ export const de: PartialMessages = {
   'epub.error.zip64OutOfBounds': 'Der ZIP64-Wert des EPUB überschreitet den unterstützten Bereich.',
   'epub.error.invalidPackagePath': 'Der Paketpfad des EPUB ist ungültig.',
   'epub.error.notEpubFile': 'Kavita hat keine EPUB-Datei zurückgegeben.',
+  'epub.error.chapterArchiveAmbiguous':
+    'Das heruntergeladene Kapitelarchiv konnte der angeforderten EPUB-Datei nicht eindeutig zugeordnet werden.',
+  'epub.error.chapterArchiveMissingTarget':
+    'Das heruntergeladene Kapitelarchiv enthielt die angeforderte EPUB-Datei nicht.',
+  'epub.error.chapterArchiveTruncated': 'Das heruntergeladene Kapitelarchiv ist abgeschnitten.',
+  'epub.error.extractedEpubExpandedTooLarge':
+    'Das entpackte EPUB überschreitet die angegebene Größe.',
+  'epub.error.chapterArchiveExtractFailed':
+    'Der Eintrag im Kapitelarchiv konnte nicht entpackt werden.',
+  'epub.error.extractedEpubSizeMismatch':
+    'Die Größe des entpackten EPUB stimmte nicht mit dem Kapitelarchiv überein.',
+  'epub.error.extractedEpubEmptyOrTooSmall': 'Das entpackte EPUB ist leer oder zu klein.',
+  'epub.error.extractedEpubTooLarge': 'Das entpackte EPUB ist zu groß.',
+  'epub.error.chapterArchiveHeaderTruncated':
+    'Der lokale Header des Kapitelarchivs ist abgeschnitten.',
+  'epub.error.chapterArchiveHeaderMalformed':
+    'Der lokale Header des Kapitelarchivs ist fehlerhaft.',
+  'epub.error.chapterArchiveEncrypted': 'Das Kapitelarchiv enthält einen verschlüsselten Eintrag.',
+  'epub.error.chapterArchiveEntryHeaderInvalid':
+    'Der Eintrags-Header des Kapitelarchivs ist ungültig.',
+  'epub.error.chapterArchiveEntryNameTruncated':
+    'Der Eintragsname im Kapitelarchiv ist abgeschnitten.',
+  'epub.error.chapterArchiveStoredSizeInvalid':
+    'Die gespeicherte Eintragsgröße im Kapitelarchiv ist ungültig.',
+  'epub.error.extractedEpubIntegrityFailed':
+    'Die Integritätsprüfung des entpackten EPUB ist fehlgeschlagen.',
+  'epub.error.downloadedEpubAmbiguous':
+    'Das heruntergeladene EPUB konnte der angeforderten Kapiteldatei nicht eindeutig zugeordnet werden.',
+  'epub.error.chapterArchiveNoEpub': 'Das heruntergeladene Kapitelarchiv enthält keine EPUB-Datei.',
 };

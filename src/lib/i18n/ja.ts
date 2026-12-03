@@ -339,6 +339,7 @@ export const ja: PartialMessages = {
   'bookActions.downloadAndOpen': 'ダウンロードして開く',
   'bookActions.updateDownload': 'ダウンロードを更新',
   'bookActions.downloadForOffline': 'オフライン用にダウンロード',
+  'bookActions.savedOnThisDevice': 'この端末に保存済み',
   'bookActions.syncFurthestRead': '最も進んだ位置に同期',
   'bookActions.markAsRead': '既読にする',
   'bookActions.removeDownload': 'ダウンロードを削除',
@@ -495,6 +496,7 @@ export const ja: PartialMessages = {
   'reader.toolbar.textAriaLabel': '文字と読書外観',
   'reader.toolbar.textTitle': '読書外観',
   'reader.toolbar.text': '文字',
+  'reader.toolbar.marksActiveAriaLabel': 'しおり（このページにしおりあり）、しおりと履歴',
   'reader.toolbar.marksAriaLabel': 'しおりと履歴',
   'reader.toolbar.marksTitle': 'しおりと履歴を開く',
   'reader.toolbar.marks': 'しおり',
@@ -775,4 +777,31 @@ export const ja: PartialMessages = {
   'epub.error.zip64OutOfBounds': 'EPUB の ZIP64 値が対応上限を超えています。',
   'epub.error.invalidPackagePath': 'EPUB のパッケージパスが無効です。',
   'epub.error.notEpubFile': 'Kavita から EPUB ファイルが返されませんでした。',
+  'epub.error.chapterArchiveAmbiguous':
+    'ダウンロードされたチャプターアーカイブを要求された EPUB ファイルに一意に対応付けられませんでした。',
+  'epub.error.chapterArchiveMissingTarget':
+    'ダウンロードされたチャプターアーカイブに要求された EPUB ファイルが含まれていませんでした。',
+  'epub.error.chapterArchiveTruncated':
+    'ダウンロードされたチャプターアーカイブが途中で切れています。',
+  'epub.error.extractedEpubExpandedTooLarge': '展開された EPUB が宣言サイズを超えています。',
+  'epub.error.chapterArchiveExtractFailed': 'チャプターアーカイブ項目を展開できませんでした。',
+  'epub.error.extractedEpubSizeMismatch':
+    '展開された EPUB のサイズがチャプターアーカイブと一致しませんでした。',
+  'epub.error.extractedEpubEmptyOrTooSmall': '展開された EPUB が空か小さすぎます。',
+  'epub.error.extractedEpubTooLarge': '展開された EPUB が大きすぎます。',
+  'epub.error.chapterArchiveHeaderTruncated':
+    'チャプターアーカイブのローカルヘッダーが途中で切れています。',
+  'epub.error.chapterArchiveHeaderMalformed':
+    'チャプターアーカイブのローカルヘッダーが不正な形式です。',
+  'epub.error.chapterArchiveEncrypted': 'チャプターアーカイブに暗号化された項目が含まれています。',
+  'epub.error.chapterArchiveEntryHeaderInvalid': 'チャプターアーカイブの項目ヘッダーが無効です。',
+  'epub.error.chapterArchiveEntryNameTruncated':
+    'チャプターアーカイブの項目名が途中で切れています。',
+  'epub.error.chapterArchiveStoredSizeInvalid':
+    '無圧縮チャプターアーカイブ項目のサイズが無効です。',
+  'epub.error.extractedEpubIntegrityFailed': '展開された EPUB の整合性検証に失敗しました。',
+  'epub.error.downloadedEpubAmbiguous':
+    'ダウンロードされた EPUB を要求されたチャプターファイルに一意に対応付けられませんでした。',
+  'epub.error.chapterArchiveNoEpub':
+    'ダウンロードされたチャプターアーカイブに EPUB ファイルが含まれていません。',
 };
