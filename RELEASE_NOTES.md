@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- feat: preserve saved libraries for verified accounts across origins and confirm local resets
 - fix: keep Kavita EPUB catalogs scoped to book and light novel libraries
 
 - feat: retain Kavita volume order and show book synopses and continuation

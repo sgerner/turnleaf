@@ -636,4 +636,19 @@ export const zhHans: PartialMessages = {
   'bookLabels.downloadedForOffline': '已下载供离线阅读',
   'bookLabels.percentComplete': '已完成 {percent}%',
   'bookLabels.bookActionsFor': '《{title}》的书籍操作',
+
+  // Server continuity confirmation dialogs
+  'continuity.differentAccount.title': '要为此账户重置本地书库吗？',
+  'continuity.differentAccount.body':
+    '此凭据属于另一个 Kavita 账户。重置将从此设备清除已保存的书籍、下载内容、书签、高亮、笔记以及未同步的阅读进度。',
+  'continuity.incompatibleLibraries.title': '要为此服务器重置本地书库吗？',
+  'continuity.incompatibleLibraries.body':
+    '此服务器的书籍库与您已保存的书库不匹配。重置将从此设备清除已保存的书籍、下载内容、书签、高亮、笔记以及未同步的阅读进度。',
+  'continuity.unverified.title': '保留已保存的书库还是重置本地数据？',
+  'continuity.unverified.body':
+    'Turnleaf 无法自动验证此连接是否使用同一个 Kavita 账户。如果是同一账户，请保留已保存的书库；如果正在切换账户，请重置本地数据。',
+  'continuity.keepAction': '保留已保存的书库',
+  'continuity.keepingAction': '正在保留书库…',
+  'continuity.resetAction': '重置本地数据',
+  'continuity.resettingAction': '正在重置…',
 };

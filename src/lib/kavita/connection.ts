@@ -13,7 +13,7 @@ import { t } from '../i18n/index.svelte';
 import { removeApiKey, saveApiKey } from '../native/credentials';
 import { KavitaClient, KavitaError } from './client';
 import type { ConnectedServer, KavitaAccountIdentity, KavitaLibrary } from './types';
-import { hasSameServerOrigin, ServerUrlError } from './url';
+import { ServerUrlError } from './url';
 import { isInteger, isRecord } from './validation';
 
 export type InvalidConnectionField = 'address' | 'key' | null;
@@ -414,7 +414,11 @@ export function hasConflictingSavedChapters(
 export function doesCatalogMatchSavedServer(
   existingBooks: readonly CatalogIdentityBook[],
   incomingBooks: readonly CatalogIdentityBook[],
+  options?: { verifiedSameAccount?: boolean | undefined },
 ): boolean {
+  if (options?.verifiedSameAccount) {
+    return !hasConflictingSavedChapters(existingBooks, incomingBooks);
+  }
   const activeExisting = existingBooks.filter((book) => book.remoteAvailable !== false);
   if (activeExisting.length === 0 || incomingBooks.length === 0) return false;
   if (activeExisting.length !== incomingBooks.length) return false;
@@ -466,28 +470,43 @@ export interface ContinuityDecisionInput {
   nextAccountIdentity: KavitaAccountIdentity | null;
 }
 
+export type ContinuityConfirmationKind = 'keep-or-reset' | 'reset' | null;
+
+export type ContinuityReason =
+  | 'verified'
+  | 'different-account'
+  | 'incompatible-libraries'
+  | 'unverified-account'
+  | 'unbound-legacy'
+  | 'corrupted-state'
+  | 'local-read-failed';
+
+export interface ContinuitySaveOptions {
+  serverIdentityBinding?: string | null;
+  pendingIdentityGate: string | null;
+}
+
 export interface ContinuityDecision {
+  confirmation: ContinuityConfirmationKind;
+  reason: ContinuityReason;
   rotateIdentity: boolean;
   requiresCatalogGate: boolean;
   nextAccountKey: string | null;
   libraryFingerprint: string;
-  buildSaveOptions: (targetServerId: string) => {
-    serverIdentityBinding?: string | null;
-    pendingIdentityGate: string | null;
-  };
+  buildSaveOptions: (targetServerId: string) => ContinuitySaveOptions;
+  buildKeepSaveOptions: (targetServerId: string) => ContinuitySaveOptions;
+  buildResetSaveOptions: (targetServerId: string) => ContinuitySaveOptions;
 }
 
 export function evaluateServerContinuity(input: ContinuityDecisionInput): ContinuityDecision {
   const nextAccountKey = formatAccountIdentityKey(input.nextAccountIdentity);
   const libraryFingerprint = createLibraryFingerprint(input.bookLibraries);
-  const sameOrigin = hasSameServerOrigin(input.previousBaseUrl, input.nextBaseUrl);
   const gateCorrupted = Boolean(input.previousPendingGate?.corrupted);
   const bindingCorrupted = Boolean(input.previousBinding?.corrupted);
+  const corruptedState =
+    gateCorrupted || bindingCorrupted || input.previousPendingGate?.reason === 'corrupted-state';
   const preferencesReadFailed = Boolean(input.preferencesReadFailed);
-  const hasNamespaceState =
-    input.existingBooks.length > 0 ||
-    input.pendingSyncCount > 0 ||
-    Boolean(input.hasLocalDownloads);
+  const localReadFailed = input.localStateReadFailed || preferencesReadFailed;
   const baselineLibraries =
     input.lastVerifiedLibraries && input.lastVerifiedLibraries.length > 0
       ? input.lastVerifiedLibraries
@@ -496,62 +515,130 @@ export function evaluateServerContinuity(input: ContinuityDecisionInput): Contin
         : null;
   const librariesIncompatible =
     !input.localStateReadFailed &&
-    hasIncompatibleLibraries(input.existingBooks, input.bookLibraries, baselineLibraries);
+    (hasIncompatibleLibraries(input.existingBooks, input.bookLibraries, baselineLibraries) ||
+      (input.existingBooks.length === 0 &&
+        !gateCorrupted &&
+        Boolean(input.previousPendingGate?.libraryFingerprint) &&
+        libraryFingerprint !== input.previousPendingGate?.libraryFingerprint));
 
   const expectedAccountKey =
     !gateCorrupted && !bindingCorrupted
-      ? (input.previousPendingGate?.expectedAccountKey ?? input.previousBinding?.accountKey ?? null)
+      ? input.previousPendingGate
+        ? input.previousPendingGate.reason === 'unbound-legacy'
+          ? null
+          : input.previousPendingGate.reason === 'recover-binding'
+            ? (input.previousBinding?.accountKey ?? null)
+            : input.previousPendingGate.expectedAccountKey
+        : (input.previousBinding?.accountKey ?? null)
       : null;
 
   const provenAccountMismatch =
-    !input.localStateReadFailed &&
-    !preferencesReadFailed &&
-    !gateCorrupted &&
-    !bindingCorrupted &&
+    !localReadFailed &&
+    !corruptedState &&
     expectedAccountKey !== null &&
     nextAccountKey !== null &&
     expectedAccountKey !== nextAccountKey;
 
+  const verifiedSameAccount =
+    !localReadFailed &&
+    !corruptedState &&
+    !librariesIncompatible &&
+    expectedAccountKey !== null &&
+    nextAccountKey !== null &&
+    expectedAccountKey === nextAccountKey;
+
+  const hasLocalData =
+    input.existingBooks.length > 0 ||
+    input.pendingSyncCount > 0 ||
+    Boolean(input.hasLocalDownloads);
+
+  let confirmation: ContinuityConfirmationKind;
+  let reason: ContinuityReason;
   let rotateIdentity = false;
   let requiresCatalogGate = false;
 
-  if (!sameOrigin || librariesIncompatible || provenAccountMismatch) {
+  if (provenAccountMismatch || librariesIncompatible) {
+    confirmation = 'reset';
+    reason = provenAccountMismatch ? 'different-account' : 'incompatible-libraries';
     rotateIdentity = true;
+    requiresCatalogGate = false;
+  } else if (verifiedSameAccount) {
+    confirmation = null;
+    reason = 'verified';
+    rotateIdentity = false;
+    requiresCatalogGate = false;
+  } else if (localReadFailed) {
+    confirmation = null;
+    reason = 'local-read-failed';
+    rotateIdentity = false;
+    requiresCatalogGate = true;
+  } else if (
+    !corruptedState &&
+    input.previousPendingGate === null &&
+    input.previousBinding === null &&
+    !hasLocalData
+  ) {
+    confirmation = null;
+    reason = 'verified';
+    rotateIdentity = false;
+    requiresCatalogGate = false;
   } else {
-    const canAdoptImmediatelyWithoutGate =
-      !input.localStateReadFailed &&
-      !preferencesReadFailed &&
-      !gateCorrupted &&
-      !bindingCorrupted &&
-      input.previousPendingGate === null &&
-      !hasNamespaceState &&
-      (expectedAccountKey === null ||
-        (nextAccountKey !== null && expectedAccountKey === nextAccountKey));
-
-    requiresCatalogGate = !canAdoptImmediatelyWithoutGate;
+    confirmation = 'keep-or-reset';
+    reason = corruptedState
+      ? 'corrupted-state'
+      : input.previousBinding === null && input.previousPendingGate === null
+        ? 'unbound-legacy'
+        : 'unverified-account';
+    rotateIdentity = false;
+    requiresCatalogGate = true;
   }
 
+  const buildKeepSaveOptions = (targetServerId: string): ContinuitySaveOptions => {
+    const now = new Date().toISOString();
+    return {
+      serverIdentityBinding: serializeServerIdentityBinding({
+        serverId: targetServerId,
+        accountKey:
+          nextAccountKey ??
+          (!bindingCorrupted ? (input.previousBinding?.accountKey ?? null) : null),
+        libraryFingerprint,
+        libraries: [...input.bookLibraries],
+        verifiedAt: now,
+      }),
+      pendingIdentityGate: null,
+    };
+  };
+
+  const buildResetSaveOptions = (targetServerId: string): ContinuitySaveOptions => {
+    const now = new Date().toISOString();
+    return {
+      serverIdentityBinding: serializeServerIdentityBinding({
+        serverId: targetServerId,
+        accountKey: nextAccountKey,
+        libraryFingerprint,
+        libraries: [...input.bookLibraries],
+        verifiedAt: now,
+      }),
+      pendingIdentityGate: null,
+    };
+  };
+
   return {
+    confirmation,
+    reason,
     rotateIdentity,
     requiresCatalogGate,
     nextAccountKey,
     libraryFingerprint,
+    buildKeepSaveOptions,
+    buildResetSaveOptions,
     buildSaveOptions: (targetServerId: string) => {
-      const now = new Date().toISOString();
       if (rotateIdentity) {
-        return {
-          serverIdentityBinding: serializeServerIdentityBinding({
-            serverId: targetServerId,
-            accountKey: nextAccountKey,
-            libraryFingerprint,
-            libraries: [...input.bookLibraries],
-            verifiedAt: now,
-          }),
-          pendingIdentityGate: null,
-        };
+        return buildResetSaveOptions(targetServerId);
       }
       if (requiresCatalogGate) {
-        if (gateCorrupted || bindingCorrupted) {
+        const now = new Date().toISOString();
+        if (corruptedState) {
           return {
             pendingIdentityGate: serializePendingServerIdentityGate({
               serverId: targetServerId,
@@ -597,16 +684,7 @@ export function evaluateServerContinuity(input: ContinuityDecisionInput): Contin
           }),
         };
       }
-      return {
-        serverIdentityBinding: serializeServerIdentityBinding({
-          serverId: targetServerId,
-          accountKey: nextAccountKey ?? input.previousBinding?.accountKey ?? null,
-          libraryFingerprint,
-          libraries: [...input.bookLibraries],
-          verifiedAt: now,
-        }),
-        pendingIdentityGate: null,
-      };
+      return buildKeepSaveOptions(targetServerId);
     },
   };
 }
@@ -1039,8 +1117,7 @@ export async function rotateServerConnection(
     enforceCurrentServerCas?: boolean;
   } = {},
 ): Promise<RotateServerConnectionResult> {
-  const rotateIdentity =
-    options.rotateIdentity ?? !hasSameServerOrigin(savedServer.baseUrl, baseUrl);
+  const rotateIdentity = options.rotateIdentity ?? false;
   const nextServerId = rotateIdentity ? createRotatedServerId(savedServer.id) : savedServer.id;
   const journalCredentialRefs = options.previousCleanupJournal?.credentialRefs ?? [];
   let credentialRef = `server_${nextServerId}_api_key_${Date.now().toString(36)}`;

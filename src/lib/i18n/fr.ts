@@ -715,4 +715,21 @@ export const fr: PartialMessages = {
   'bookLabels.downloadedForOffline': 'téléchargé pour lecture hors ligne',
   'bookLabels.percentComplete': '{percent}% terminé',
   'bookLabels.bookActionsFor': 'Actions du livre {title}',
+
+  // Server continuity confirmation dialogs
+  'continuity.differentAccount.title': 'Réinitialiser la bibliothèque locale pour ce compte ?',
+  'continuity.differentAccount.body':
+    'Ces identifiants appartiennent à un autre compte Kavita. La réinitialisation effacera vos livres enregistrés, téléchargements, marque-pages, surlignages, notes et progressions non synchronisées de cet appareil.',
+  'continuity.incompatibleLibraries.title':
+    'Réinitialiser la bibliothèque locale pour ce serveur ?',
+  'continuity.incompatibleLibraries.body':
+    'Les bibliothèques de livres de ce serveur ne correspondent pas à votre bibliothèque enregistrée. La réinitialisation effacera vos livres enregistrés, téléchargements, marque-pages, surlignages, notes et progressions non synchronisées de cet appareil.',
+  'continuity.unverified.title':
+    'Conserver votre bibliothèque enregistrée ou réinitialiser les données locales ?',
+  'continuity.unverified.body':
+    'Turnleaf n’a pas pu vérifier automatiquement que cette connexion utilise le même compte Kavita. Conservez votre bibliothèque enregistrée s’il s’agit du même compte, ou réinitialisez les données locales si vous changez de compte.',
+  'continuity.keepAction': 'Conserver la bibliothèque',
+  'continuity.keepingAction': 'Conservation…',
+  'continuity.resetAction': 'Réinitialiser les données locales',
+  'continuity.resettingAction': 'Réinitialisation…',
 };

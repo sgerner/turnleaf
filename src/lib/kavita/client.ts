@@ -8,6 +8,7 @@ import {
 import type {
   ConnectedServer,
   KavitaAccountIdentity,
+  KavitaLibrary,
   KavitaProgress,
   KavitaSeries,
   KavitaSeriesDetail,
@@ -125,12 +126,18 @@ interface ClientRequestInit extends RequestInit {
 }
 
 export class KavitaClient {
+  private lastBookLibraries: KavitaLibrary[] | null = null;
+
   constructor(
     private readonly baseUrl: string,
     private readonly apiKey: string,
     private readonly beforeNativeRequest?:
       ((signal?: AbortSignal) => Promise<boolean> | boolean) | undefined,
   ) {}
+
+  getLastBookLibraries(): KavitaLibrary[] | null {
+    return this.lastBookLibraries ? [...this.lastBookLibraries] : null;
+  }
 
   async testConnection(signal?: AbortSignal): Promise<ConnectedServer> {
     const options = signal ? { signal } : {};
@@ -140,12 +147,13 @@ export class KavitaClient {
       ),
       this.request<unknown>('/api/Health', options).catch(() => null),
     ]);
+    const bookLibraries = libraries.filter(
+      (library) => library.type === BOOK_LIBRARY_TYPE || library.type === LIGHT_NOVEL_LIBRARY_TYPE,
+    );
+    this.lastBookLibraries = [...bookLibraries];
     return {
       version: readHealthVersion(health),
-      bookLibraries: libraries.filter(
-        (library) =>
-          library.type === BOOK_LIBRARY_TYPE || library.type === LIGHT_NOVEL_LIBRARY_TYPE,
-      ),
+      bookLibraries,
     };
   }
 
@@ -173,12 +181,11 @@ export class KavitaClient {
     const libraries = normalizePayload('/api/Library/libraries', () =>
       normalizeLibraries(librariesPayload),
     );
-    const bookLibraryIds = libraries
-      .filter(
-        (library) =>
-          library.type === BOOK_LIBRARY_TYPE || library.type === LIGHT_NOVEL_LIBRARY_TYPE,
-      )
-      .map((library) => library.id);
+    const bookLibraries = libraries.filter(
+      (library) => library.type === BOOK_LIBRARY_TYPE || library.type === LIGHT_NOVEL_LIBRARY_TYPE,
+    );
+    this.lastBookLibraries = [...bookLibraries];
+    const bookLibraryIds = bookLibraries.map((library) => library.id);
     if (bookLibraryIds.length === 0) return [];
     if (signal?.aborted) throw abortError();
     const allowedLibraryIds = new Set(bookLibraryIds);
