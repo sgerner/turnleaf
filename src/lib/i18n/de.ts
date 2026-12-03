@@ -512,6 +512,10 @@ export const de: PartialMessages = {
   'reader.excursionStayAriaLabel': 'Auf dieser Seite bleiben und Leseposition speichern',
   'reader.returnToLinkAriaLabel': 'Zurück zum Link, Ursprungsposition',
   'reader.returnToLink': 'Zurück zum Link',
+  'reader.returnToPreviousAriaLabel': 'Zur vorherigen Leseposition zurückkehren',
+  'reader.returnToPreviousPage': 'Zur vorherigen Seite',
+  'reader.pageOfProgress': 'Seite {page} von {total} · {progress}',
+  'reader.scrubBookProgressAriaLabel': 'Buch-Lesefortschritt verschieben',
   'reader.bookProgressAriaLabel': 'Buch-Lesefortschritt',
   'reader.toolbar.backAriaLabel': 'Zurück zur Bibliothek',
   'reader.toolbar.contents': 'Inhalt',
@@ -542,6 +546,8 @@ export const de: PartialMessages = {
   'reader.appearance.fontBook': 'Buch-Serifen',
   'reader.appearance.fontSans': 'Moderne Sans',
   'reader.appearance.fontAccessible': 'Barrierefrei',
+  'reader.appearance.fontDyslexic': 'OpenDyslexic',
+  'reader.appearance.fontPublisher': 'Verlagsstandard',
   'reader.appearance.textSize': 'Textgröße',
   'reader.appearance.pixels': '{value} Pixel',
   'reader.appearance.lineHeight': 'Zeilenhöhe',
@@ -564,6 +570,23 @@ export const de: PartialMessages = {
   'reader.toc.title': 'Inhalt',
   'reader.toc.closeAriaLabel': 'Inhaltsverzeichnis schließen',
   'reader.toc.empty': 'Dieses EPUB enthält kein Inhaltsverzeichnis.',
+
+  // Reader jump panel
+  'reader.jump.title': 'Zu Seite oder Prozent springen',
+  'reader.jump.closeAriaLabel': 'Zu Seite oder Prozent springen schließen',
+  'reader.jump.openWithLocationAriaLabel':
+    'Zu Seite oder Prozent springen, Seite {page} von {total}, {percent}% abgeschlossen',
+  'reader.jump.locationSummary': '{section} · Seite {page} von {total} · {percent}%',
+  'reader.jump.bookProgressLabel': 'Buchfortschritt:',
+  'reader.jump.bookProgressAriaLabel': 'Buchfortschritt in Prozent',
+  'reader.jump.chapterPageLabel': 'Kapitelseite (1–{max})',
+  'reader.jump.goToPage': 'Zu Seite',
+  'reader.jump.bookPercentLabel': 'Buchprozent (0–100%)',
+  'reader.jump.goToPercent': 'Zu %',
+  'reader.jump.error.positionUnavailable': 'Diese Buchposition konnte nicht geöffnet werden.',
+  'reader.jump.error.pageRange': 'Gib eine Seite zwischen 1 und {max} ein.',
+  'reader.jump.error.pageUnavailable': 'Diese Seite konnte nicht geöffnet werden.',
+  'reader.jump.error.percentRange': 'Gib einen Prozentwert zwischen 0 und 100 ein.',
 
   // Reader search panel
   'reader.search.title': 'In diesem Buch suchen',
@@ -699,6 +722,8 @@ export const de: PartialMessages = {
   'reader.error.retryDownload': 'Download wiederholen',
   'reader.error.savedLocationUnavailable':
     'Diese gespeicherte Position ist im aktuellen EPUB nicht mehr verfügbar.',
+  'reader.error.linkLocationUnavailable':
+    'Die Position vor diesem Link ist im aktuellen EPUB nicht mehr verfügbar.',
   'reader.error.previousLocationUnavailable':
     'Die vorherige Leseposition ist im aktuellen EPUB nicht mehr verfügbar.',
   'reader.error.pageDisplayFailed':
