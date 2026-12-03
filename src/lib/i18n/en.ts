@@ -9,11 +9,13 @@ export const en = {
   'common.back': 'Back',
   'common.light': 'Light',
   'common.dark': 'Dark',
+  'common.eink': 'E-ink',
   'common.opensInNewTab': '(opens in a new tab)',
   'confirm.errorFailed': 'The action could not be completed. Try again.',
 
   // App shell, startup & release banner
   'app.openingAriaLabel': 'Opening Turnleaf',
+  'app.setupToolbarAriaLabel': 'Setup appearance and language',
   'app.openingLibrary': 'Opening your library...',
   'app.startupErrorTitle': 'Unable to open Turnleaf',
   'app.updateAvailable': 'Update available',
@@ -21,6 +23,8 @@ export const en = {
   'app.updateFoundManual': 'A newer GitHub release is available.',
   'app.downloadApk': 'Download APK',
   'app.releaseNotes': 'Release notes',
+  'app.releasePublishedOn': 'Published {date}',
+  'app.releaseApkSize': 'APK {size} MB',
   'app.enterAuthKey': 'Enter auth key',
   'app.resetLocalData': 'Reset local data',
   'app.resetting': 'Resetting...',
@@ -177,6 +181,10 @@ export const en = {
   'library.allAuthors': 'All authors',
   'library.series': 'Series',
   'library.allSeries': 'All series',
+  'library.activeAuthorChip': 'Author: {author}',
+  'library.clearAuthorChipAriaLabel': 'Author: {author}, clear filter',
+  'library.activeSeriesChip': 'Series: {series}',
+  'library.clearSeriesChipAriaLabel': 'Series: {series}, clear filter',
   'library.clearFilterValue': 'Clear {label} filter',
   'library.filterSelectedAnnouncement': '{label}: {value}',
   'library.filterMatchesShown': '{shown} options available.',
@@ -329,6 +337,8 @@ export const en = {
   'bookActions.downloadForOffline': 'Download for offline',
   'bookActions.savedOnThisDevice': 'Saved on this device',
   'bookActions.syncFurthestRead': 'Sync furthest read',
+  'bookActions.filterBySeries': 'Filter by series: {series}',
+  'bookActions.filterByAuthor': 'Filter by author: {author}',
   'bookActions.markAsRead': 'Mark as read',
   'bookActions.removeDownload': 'Remove download',
 
@@ -369,8 +379,11 @@ export const en = {
   'conflict.descriptionSuffix': '.',
   'conflict.thisDevice': 'This device',
   'conflict.kavita': 'Kavita',
-  'conflict.pageOf': 'Page {page} of {total}',
-  'conflict.page': 'Page {page}',
+  'conflict.percentWithChapter': '{percent}% ({chapter})',
+  'conflict.percentSectionOf': '{percent}% (Section {section} of {total})',
+  'conflict.percentSection': '{percent}% (Section {section})',
+  'conflict.percentOnly': '{percent}%',
+  'conflict.section': 'Section {section}',
   'conflict.continueLocal': 'Continue from this device',
   'conflict.continueKavita': 'Continue from Kavita',
   'conflict.savingChoice': 'Saving choice…',
@@ -445,6 +458,17 @@ export const en = {
   'settings.checkingForUpdates': 'Checking for updates…',
   'settings.noUpdatesFound': 'No newer release was found for Turnleaf {version}.',
   'settings.updatesOffline': 'Connect to the internet to check for updates.',
+  'settings.openGithubReleases': 'Open GitHub Releases',
+  'settings.updatesErrorRateLimited':
+    'GitHub rate limit reached. Try again later or open GitHub Releases.',
+  'settings.updatesErrorTimeout':
+    'Checking GitHub Releases timed out. Check your connection or open GitHub Releases.',
+  'settings.updatesErrorHttpStatus':
+    'GitHub Releases returned HTTP {status}. Try again later or open GitHub Releases.',
+  'settings.updatesErrorHttp':
+    'GitHub Releases returned an unexpected response. Try again later or open GitHub Releases.',
+  'settings.updatesErrorNetwork':
+    'Could not reach GitHub Releases. Check your internet connection or open GitHub Releases.',
   'settings.deleteServerConfirmTitle': 'Delete this server?',
   'settings.deleteServerConfirmBody':
     'This removes the server connection, downloaded books, cached covers, and local progress from this device.',
@@ -470,6 +494,8 @@ export const en = {
   'reader.liveLocation': '{section}, page {page} of {total}, {progress} complete.',
   'reader.keyboardHelp':
     'Use Left, Up, Page Up, or Shift+Space for the previous page. Use Right, Down, Page Down, or Space for the next page. Press Escape to close an open reader panel or clear selected text.',
+  'reader.keyboardHelpRtl':
+    'Use Right, Up, Page Up, or Shift+Space for the previous page. Use Left, Down, Page Down, or Space for the next page. Press Escape to close an open reader panel or clear selected text.',
   'reader.pageNavigationAriaLabel': 'Page navigation',
   'reader.previousPage': 'Previous page',
   'reader.nextPage': 'Next page',
@@ -477,6 +503,10 @@ export const en = {
   'reader.hideControls': 'Hide reading controls',
   'reader.returnToLinkAriaLabel': 'Return to link origin',
   'reader.returnToLink': 'Return to link',
+  'reader.returnToPreviousAriaLabel': 'Return to previous reading position',
+  'reader.returnToPreviousPage': 'Return to previous page',
+  'reader.pageOfProgress': 'Page {page} of {total} · {progress}',
+  'reader.scrubBookProgressAriaLabel': 'Scrub book reading progress',
   'reader.bookProgressAriaLabel': 'Book reading progress',
   'reader.toolbar.backAriaLabel': 'Back to library',
   'reader.toolbar.contents': 'Contents',
@@ -507,6 +537,8 @@ export const en = {
   'reader.appearance.fontBook': 'Book serif',
   'reader.appearance.fontSans': 'Modern sans',
   'reader.appearance.fontAccessible': 'Accessible',
+  'reader.appearance.fontDyslexic': 'OpenDyslexic',
+  'reader.appearance.fontPublisher': 'Publisher default',
   'reader.appearance.textSize': 'Text size',
   'reader.appearance.pixels': '{value} pixels',
   'reader.appearance.lineHeight': 'Line height',
@@ -530,6 +562,23 @@ export const en = {
   'reader.toc.title': 'Contents',
   'reader.toc.closeAriaLabel': 'Close table of contents',
   'reader.toc.empty': 'This EPUB does not include a table of contents.',
+
+  // Reader jump panel
+  'reader.jump.title': 'Go to page or percentage',
+  'reader.jump.closeAriaLabel': 'Close go to page or percentage',
+  'reader.jump.openWithLocationAriaLabel':
+    'Go to page or percentage, page {page} of {total}, {percent}% complete',
+  'reader.jump.locationSummary': '{section} · Page {page} of {total} · {percent}%',
+  'reader.jump.bookProgressLabel': 'Book progress:',
+  'reader.jump.bookProgressAriaLabel': 'Book progress percentage',
+  'reader.jump.chapterPageLabel': 'Chapter page (1–{max})',
+  'reader.jump.goToPage': 'Go to page',
+  'reader.jump.bookPercentLabel': 'Book percentage (0–100%)',
+  'reader.jump.goToPercent': 'Go to %',
+  'reader.jump.error.positionUnavailable': 'That book position could not be opened.',
+  'reader.jump.error.pageRange': 'Enter a page between 1 and {max}.',
+  'reader.jump.error.pageUnavailable': 'That page could not be opened.',
+  'reader.jump.error.percentRange': 'Enter a percentage between 0 and 100.',
 
   // Reader search panel
   'reader.search.title': 'Search this book',
@@ -666,6 +715,8 @@ export const en = {
     'This saved location is no longer available in the current EPUB.',
   'reader.error.linkLocationUnavailable':
     'The location before this link is no longer available in the current EPUB.',
+  'reader.error.previousLocationUnavailable':
+    'The previous reading position is no longer available in the current EPUB.',
   'reader.error.pageDisplayFailed': 'This page could not be displayed. Try reopening the book.',
 
   // Reader illustration viewer

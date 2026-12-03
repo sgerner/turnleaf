@@ -1,8 +1,21 @@
 export type ReadingMode = 'light' | 'dark';
+export type ReaderFontFamily = 'book' | 'sans' | 'accessible' | 'dyslexic' | 'publisher';
+
+const READER_FONT_FAMILIES: ReadonlySet<ReaderFontFamily> = new Set([
+  'book',
+  'sans',
+  'accessible',
+  'dyslexic',
+  'publisher',
+]);
+
+export function isReaderFontFamily(value: unknown): value is ReaderFontFamily {
+  return typeof value === 'string' && READER_FONT_FAMILIES.has(value as ReaderFontFamily);
+}
 
 export interface Appearance {
   mode: ReadingMode;
-  fontFamily: 'book' | 'sans' | 'accessible';
+  fontFamily: ReaderFontFamily;
   fontSize: number;
   lineHeight: number;
   paragraphSpacing: number;
@@ -75,10 +88,9 @@ export function parseAppearance(value: string): Appearance {
   const rawMode = readOwnField(parsed, 'mode');
   const mode: ReadingMode = rawMode === 'dark' ? 'dark' : 'light';
   const rawFontFamily = readOwnField(parsed, 'fontFamily');
-  const fontFamily: Appearance['fontFamily'] =
-    rawFontFamily === 'book' || rawFontFamily === 'sans' || rawFontFamily === 'accessible'
-      ? rawFontFamily
-      : defaultAppearance.fontFamily;
+  const fontFamily: Appearance['fontFamily'] = isReaderFontFamily(rawFontFamily)
+    ? rawFontFamily
+    : defaultAppearance.fontFamily;
   const rawAlignment = readOwnField(parsed, 'alignment');
   const alignment: Appearance['alignment'] = rawAlignment === 'justify' ? 'justify' : 'start';
   const rawPublisherStyles = readOwnField(parsed, 'publisherStyles');

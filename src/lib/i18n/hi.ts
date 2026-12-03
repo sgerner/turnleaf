@@ -11,11 +11,13 @@ export const hi: PartialMessages = {
   'common.back': 'वापस',
   'common.light': 'हल्का',
   'common.dark': 'गहरा',
+  'common.eink': 'ई-इंक',
   'common.opensInNewTab': '(नए टैब में खुलता है)',
   'confirm.errorFailed': 'यह क्रिया पूरी नहीं की जा सकी। पुनः प्रयास करें।',
 
   // App shell, startup & release banner
   'app.openingAriaLabel': 'Turnleaf खुल रहा है',
+  'app.setupToolbarAriaLabel': 'सेटअप दिखावट और भाषा',
   'app.openingLibrary': 'आपकी लाइब्रेरी खुल रही है…',
   'app.startupErrorTitle': 'Turnleaf नहीं खोला जा सका',
   'app.updateAvailable': 'अपडेट उपलब्ध है',
@@ -23,6 +25,8 @@ export const hi: PartialMessages = {
   'app.updateFoundManual': 'एक नया GitHub रिलीज़ उपलब्ध है।',
   'app.downloadApk': 'APK डाउनलोड करें',
   'app.releaseNotes': 'रिलीज़ नोट्स',
+  'app.releasePublishedOn': '{date} को प्रकाशित',
+  'app.releaseApkSize': 'APK आकार {size} MB',
   'app.enterAuthKey': 'ऑथ कुंजी दर्ज करें',
   'app.resetLocalData': 'स्थानीय डेटा रीसेट करें',
   'app.resetting': 'रीसेट हो रहा है…',
@@ -177,6 +181,10 @@ export const hi: PartialMessages = {
   'library.allAuthors': 'सभी लेखक',
   'library.series': 'श्रृंखला',
   'library.allSeries': 'सभी श्रृंखलाएं',
+  'library.activeAuthorChip': 'लेखक: {author}',
+  'library.clearAuthorChipAriaLabel': 'लेखक: {author}, फ़िल्टर साफ करें',
+  'library.activeSeriesChip': 'श्रृंखला: {series}',
+  'library.clearSeriesChipAriaLabel': 'श्रृंखला: {series}, फ़िल्टर साफ करें',
   'library.clearFilterValue': '{label} फ़िल्टर साफ करें',
   'library.filterSelectedAnnouncement': '{label}: {value}',
   'library.filterMatchesShown': '{shown} विकल्प उपलब्ध हैं।',
@@ -320,6 +328,8 @@ export const hi: PartialMessages = {
   'bookActions.downloadForOffline': 'ऑफ़लाइन पढ़ने के लिए डाउनलोड करें',
   'bookActions.savedOnThisDevice': 'इस डिवाइस पर सहेजा गया',
   'bookActions.syncFurthestRead': 'सबसे आगे की पठन स्थिति सिंक करें',
+  'bookActions.filterBySeries': 'श्रृंखला के अनुसार फ़िल्टर करें: {series}',
+  'bookActions.filterByAuthor': 'लेखक के अनुसार फ़िल्टर करें: {author}',
   'bookActions.markAsRead': 'पढ़ा हुआ चिह्नित करें',
   'bookActions.removeDownload': 'डाउनलोड हटाएं',
 
@@ -360,8 +370,11 @@ export const hi: PartialMessages = {
   'conflict.descriptionSuffix': '।',
   'conflict.thisDevice': 'यह डिवाइस',
   'conflict.kavita': 'Kavita',
-  'conflict.pageOf': 'पृष्ठ {page} / {total}',
-  'conflict.page': 'पृष्ठ {page}',
+  'conflict.percentWithChapter': '{percent}% ({chapter})',
+  'conflict.percentSectionOf': '{percent}% (अनुभाग {section} / {total})',
+  'conflict.percentSection': '{percent}% (अनुभाग {section})',
+  'conflict.percentOnly': '{percent}%',
+  'conflict.section': 'अनुभाग {section}',
   'conflict.continueLocal': 'इस डिवाइस से जारी रखें',
   'conflict.continueKavita': 'Kavita से जारी रखें',
   'conflict.savingChoice': 'विकल्प सहेजा जा रहा है…',
@@ -432,6 +445,17 @@ export const hi: PartialMessages = {
   'settings.checkingForUpdates': 'अपडेट की जांच हो रही है…',
   'settings.noUpdatesFound': 'Turnleaf {version} के लिए कोई नया रिलीज़ नहीं मिला।',
   'settings.updatesOffline': 'अपडेट की जांच करने के लिए इंटरनेट से जुड़ें।',
+  'settings.openGithubReleases': 'GitHub Releases खोलें',
+  'settings.updatesErrorRateLimited':
+    'GitHub अनुरोध सीमा पूरी हो गई है। बाद में पुनः प्रयास करें या GitHub Releases खोलें।',
+  'settings.updatesErrorTimeout':
+    'GitHub Releases की जांच का समय समाप्त हो गया। अपना कनेक्शन जांचें या GitHub Releases खोलें।',
+  'settings.updatesErrorHttpStatus':
+    'GitHub Releases ने HTTP {status} लौटाया। बाद में पुनः प्रयास करें या GitHub Releases खोलें।',
+  'settings.updatesErrorHttp':
+    'GitHub Releases ने अप्रत्याशित प्रतिक्रिया दी। बाद में पुनः प्रयास करें या GitHub Releases खोलें।',
+  'settings.updatesErrorNetwork':
+    'GitHub Releases से संपर्क नहीं हो सका। अपना इंटरनेट कनेक्शन जांचें या GitHub Releases खोलें।',
   'settings.deleteServerConfirmTitle': 'क्या यह सर्वर हटाएं?',
   'settings.deleteServerConfirmBody':
     'इससे इस डिवाइस से सर्वर कनेक्शन, डाउनलोड की गई पुस्तकें, कैश किए गए कवर और स्थानीय प्रगति हट जाएगी।',
@@ -457,6 +481,8 @@ export const hi: PartialMessages = {
   'reader.liveLocation': '{section}, पृष्ठ {page} / {total}, {progress} पूर्ण।',
   'reader.keyboardHelp':
     'पिछले पृष्ठ के लिए बायां तीर, ऊपर तीर, Page Up या Shift+Space उपयोग करें। अगले पृष्ठ के लिए दायां तीर, नीचे तीर, Page Down या Space उपयोग करें। खुले पैनल को बंद करने या चयन हटाने के लिए Escape दबाएं।',
+  'reader.keyboardHelpRtl':
+    'पिछले पृष्ठ के लिए दायां तीर, ऊपर तीर, Page Up या Shift+Space उपयोग करें। अगले पृष्ठ के लिए बायां तीर, नीचे तीर, Page Down या Space उपयोग करें। खुले पैनल को बंद करने या चयन हटाने के लिए Escape दबाएं।',
   'reader.pageNavigationAriaLabel': 'पृष्ठ नेविगेशन',
   'reader.previousPage': 'पिछला पृष्ठ',
   'reader.nextPage': 'अगला पृष्ठ',
@@ -464,6 +490,10 @@ export const hi: PartialMessages = {
   'reader.hideControls': 'पठन नियंत्रण छिपाएं',
   'reader.returnToLinkAriaLabel': 'लिंक पर लौटें, मूल स्थान',
   'reader.returnToLink': 'लिंक पर लौटें',
+  'reader.returnToPreviousAriaLabel': 'पिछली पठन स्थिति पर लौटें',
+  'reader.returnToPreviousPage': 'पिछले पृष्ठ पर लौटें',
+  'reader.pageOfProgress': 'पृष्ठ {page} / {total} · {progress}',
+  'reader.scrubBookProgressAriaLabel': 'पुस्तक पठन प्रगति स्क्रब करें',
   'reader.bookProgressAriaLabel': 'पुस्तक पठन प्रगति',
   'reader.toolbar.backAriaLabel': 'लाइब्रेरी पर वापस जाएं',
   'reader.toolbar.contents': 'विषय-सूची',
@@ -494,6 +524,8 @@ export const hi: PartialMessages = {
   'reader.appearance.fontBook': 'बुक सेरिफ़',
   'reader.appearance.fontSans': 'आधुनिक सैंस',
   'reader.appearance.fontAccessible': 'सुगम्य',
+  'reader.appearance.fontDyslexic': 'OpenDyslexic',
+  'reader.appearance.fontPublisher': 'प्रकाशक डिफ़ॉल्ट',
   'reader.appearance.textSize': 'टेक्स्ट आकार',
   'reader.appearance.pixels': '{value} पिक्सेल',
   'reader.appearance.lineHeight': 'पंक्ति ऊंचाई',
@@ -517,6 +549,23 @@ export const hi: PartialMessages = {
   'reader.toc.title': 'विषय-सूची',
   'reader.toc.closeAriaLabel': 'विषय-सूची बंद करें',
   'reader.toc.empty': 'इस EPUB में विषय-सूची शामिल नहीं है।',
+
+  // Reader jump panel
+  'reader.jump.title': 'पृष्ठ या प्रतिशत पर जाएं',
+  'reader.jump.closeAriaLabel': 'पृष्ठ या प्रतिशत पर जाएं बंद करें',
+  'reader.jump.openWithLocationAriaLabel':
+    'पृष्ठ या प्रतिशत पर जाएं, पृष्ठ {page} / {total}, {percent}% पूर्ण',
+  'reader.jump.locationSummary': '{section} · पृष्ठ {page} / {total} · {percent}%',
+  'reader.jump.bookProgressLabel': 'पुस्तक प्रगति:',
+  'reader.jump.bookProgressAriaLabel': 'पुस्तक प्रगति प्रतिशत',
+  'reader.jump.chapterPageLabel': 'अध्याय पृष्ठ (1–{max})',
+  'reader.jump.goToPage': 'पृष्ठ पर जाएं',
+  'reader.jump.bookPercentLabel': 'पुस्तक प्रतिशत (0–100%)',
+  'reader.jump.goToPercent': '% पर जाएं',
+  'reader.jump.error.positionUnavailable': 'पुस्तक की वह स्थिति खोली नहीं जा सकी।',
+  'reader.jump.error.pageRange': '1 और {max} के बीच का पृष्ठ दर्ज करें।',
+  'reader.jump.error.pageUnavailable': 'वह पृष्ठ खोला नहीं जा सका।',
+  'reader.jump.error.percentRange': '0 और 100 के बीच का प्रतिशत दर्ज करें।',
 
   // Reader search panel
   'reader.search.title': 'इस पुस्तक में खोजें',
@@ -648,6 +697,7 @@ export const hi: PartialMessages = {
   'reader.error.retryDownload': 'डाउनलोड पुनः प्रयास करें',
   'reader.error.savedLocationUnavailable': 'यह सहेजा गया स्थान वर्तमान EPUB में अब उपलब्ध नहीं है।',
   'reader.error.linkLocationUnavailable': 'इस लिंक से पहले का स्थान वर्तमान EPUB में अब उपलब्ध नहीं है।',
+  'reader.error.previousLocationUnavailable': 'पिछली पठन स्थिति वर्तमान EPUB में अब उपलब्ध नहीं है।',
   'reader.error.pageDisplayFailed': 'यह पृष्ठ प्रदर्शित नहीं किया जा सका। पुस्तक फिर से खोलने का प्रयास करें।',
 
   // Reader illustration viewer
