@@ -181,6 +181,10 @@ export const hi: PartialMessages = {
   'library.allAuthors': 'सभी लेखक',
   'library.series': 'श्रृंखला',
   'library.allSeries': 'सभी श्रृंखलाएं',
+  'library.activeAuthorChip': 'लेखक: {author}',
+  'library.clearAuthorChipAriaLabel': 'लेखक: {author}, फ़िल्टर साफ करें',
+  'library.activeSeriesChip': 'श्रृंखला: {series}',
+  'library.clearSeriesChipAriaLabel': 'श्रृंखला: {series}, फ़िल्टर साफ करें',
   'library.clearFilterValue': '{label} फ़िल्टर साफ करें',
   'library.filterSelectedAnnouncement': '{label}: {value}',
   'library.filterMatchesShown': '{shown} विकल्प उपलब्ध हैं।',
@@ -324,6 +328,8 @@ export const hi: PartialMessages = {
   'bookActions.downloadForOffline': 'ऑफ़लाइन पढ़ने के लिए डाउनलोड करें',
   'bookActions.savedOnThisDevice': 'इस डिवाइस पर सहेजा गया',
   'bookActions.syncFurthestRead': 'सबसे आगे की पठन स्थिति सिंक करें',
+  'bookActions.filterBySeries': 'श्रृंखला के अनुसार फ़िल्टर करें: {series}',
+  'bookActions.filterByAuthor': 'लेखक के अनुसार फ़िल्टर करें: {author}',
   'bookActions.markAsRead': 'पढ़ा हुआ चिह्नित करें',
   'bookActions.removeDownload': 'डाउनलोड हटाएं',
 
@@ -475,6 +481,8 @@ export const hi: PartialMessages = {
   'reader.liveLocation': '{section}, पृष्ठ {page} / {total}, {progress} पूर्ण।',
   'reader.keyboardHelp':
     'पिछले पृष्ठ के लिए बायां तीर, ऊपर तीर, Page Up या Shift+Space उपयोग करें। अगले पृष्ठ के लिए दायां तीर, नीचे तीर, Page Down या Space उपयोग करें। खुले पैनल को बंद करने या चयन हटाने के लिए Escape दबाएं।',
+  'reader.keyboardHelpRtl':
+    'पिछले पृष्ठ के लिए दायां तीर, ऊपर तीर, Page Up या Shift+Space उपयोग करें। अगले पृष्ठ के लिए बायां तीर, नीचे तीर, Page Down या Space उपयोग करें। खुले पैनल को बंद करने या चयन हटाने के लिए Escape दबाएं।',
   'reader.pageNavigationAriaLabel': 'पृष्ठ नेविगेशन',
   'reader.previousPage': 'पिछला पृष्ठ',
   'reader.nextPage': 'अगला पृष्ठ',
@@ -526,6 +534,7 @@ export const hi: PartialMessages = {
   'reader.appearance.paragraphSpacing': 'अनुच्छेद अंतराल',
   'reader.appearance.letterSpacing': 'अक्षरों के बीच अंतर',
   'reader.appearance.wordSpacing': 'शब्दों के बीच अंतर',
+  'reader.appearance.textIndent': 'अनुच्छेद इंडेंट',
   'reader.appearance.em': '{value} em',
   'reader.appearance.alignment': 'संरेखण',
   'reader.appearance.alignmentNatural': 'स्वाभाविक',

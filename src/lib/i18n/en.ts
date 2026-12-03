@@ -181,6 +181,10 @@ export const en = {
   'library.allAuthors': 'All authors',
   'library.series': 'Series',
   'library.allSeries': 'All series',
+  'library.activeAuthorChip': 'Author: {author}',
+  'library.clearAuthorChipAriaLabel': 'Author: {author}, clear filter',
+  'library.activeSeriesChip': 'Series: {series}',
+  'library.clearSeriesChipAriaLabel': 'Series: {series}, clear filter',
   'library.clearFilterValue': 'Clear {label} filter',
   'library.filterSelectedAnnouncement': '{label}: {value}',
   'library.filterMatchesShown': '{shown} options available.',
@@ -333,6 +337,8 @@ export const en = {
   'bookActions.downloadForOffline': 'Download for offline',
   'bookActions.savedOnThisDevice': 'Saved on this device',
   'bookActions.syncFurthestRead': 'Sync furthest read',
+  'bookActions.filterBySeries': 'Filter by series: {series}',
+  'bookActions.filterByAuthor': 'Filter by author: {author}',
   'bookActions.markAsRead': 'Mark as read',
   'bookActions.removeDownload': 'Remove download',
 
@@ -488,6 +494,8 @@ export const en = {
   'reader.liveLocation': '{section}, page {page} of {total}, {progress} complete.',
   'reader.keyboardHelp':
     'Use Left, Up, Page Up, or Shift+Space for the previous page. Use Right, Down, Page Down, or Space for the next page. Press Escape to close an open reader panel or clear selected text.',
+  'reader.keyboardHelpRtl':
+    'Use Right, Up, Page Up, or Shift+Space for the previous page. Use Left, Down, Page Down, or Space for the next page. Press Escape to close an open reader panel or clear selected text.',
   'reader.pageNavigationAriaLabel': 'Page navigation',
   'reader.previousPage': 'Previous page',
   'reader.nextPage': 'Next page',
@@ -539,6 +547,7 @@ export const en = {
   'reader.appearance.paragraphSpacing': 'Paragraph spacing',
   'reader.appearance.letterSpacing': 'Letter spacing',
   'reader.appearance.wordSpacing': 'Word spacing',
+  'reader.appearance.textIndent': 'Paragraph indent',
   'reader.appearance.em': '{value} em',
   'reader.appearance.alignment': 'Alignment',
   'reader.appearance.alignmentNatural': 'Natural',

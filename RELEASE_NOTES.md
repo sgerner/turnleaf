@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- test: align Android journey cold-boot launch mode check with system preference
+- fix: preserve offline reading progress when a downloaded EPUB changes on Kavita
+
+- feat: adjust paragraph indent and spacing in the EPUB reader
+
+- feat: adapt EPUB reading controls to right-to-left and vertical books
+
+- feat: filter the library by series or author from book actions
+
 - feat: choose theme and language during setup
 
 - fix: scroll virtualized library cards into view when they receive keyboard focus

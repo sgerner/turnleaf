@@ -187,6 +187,10 @@ export const fr: PartialMessages = {
   'library.allAuthors': 'Tous les auteurs',
   'library.series': 'Série',
   'library.allSeries': 'Toutes les séries',
+  'library.activeAuthorChip': 'Auteur : {author}',
+  'library.clearAuthorChipAriaLabel': 'Auteur : {author}, effacer le filtre',
+  'library.activeSeriesChip': 'Série : {series}',
+  'library.clearSeriesChipAriaLabel': 'Série : {series}, effacer le filtre',
   'library.clearFilterValue': 'Effacer le filtre {label}',
   'library.filterSelectedAnnouncement': '{label} : {value}',
   'library.filterMatchesShown': '{shown} options disponibles.',
@@ -352,6 +356,8 @@ export const fr: PartialMessages = {
   'bookActions.downloadForOffline': 'Télécharger pour lecture hors ligne',
   'bookActions.savedOnThisDevice': 'Enregistré sur cet appareil',
   'bookActions.syncFurthestRead': 'Synchroniser la lecture la plus avancée',
+  'bookActions.filterBySeries': 'Filtrer par série : {series}',
+  'bookActions.filterByAuthor': 'Filtrer par auteur : {author}',
   'bookActions.markAsRead': 'Marquer comme lu',
   'bookActions.removeDownload': 'Supprimer le téléchargement',
 
@@ -507,6 +513,8 @@ export const fr: PartialMessages = {
   'reader.liveLocation': '{section}, page {page} sur {total}, {progress} terminé.',
   'reader.keyboardHelp':
     'Utilisez Gauche, Haut, Page préc. ou Maj+Espace pour la page précédente. Utilisez Droite, Bas, Page suiv. ou Espace pour la page suivante. Appuyez sur Échap pour fermer un panneau ou effacer la sélection.',
+  'reader.keyboardHelpRtl':
+    'Utilisez Droite, Haut, Page préc. ou Maj+Espace pour la page précédente. Utilisez Gauche, Bas, Page suiv. ou Espace pour la page suivante. Appuyez sur Échap pour fermer un panneau ou effacer la sélection.',
   'reader.pageNavigationAriaLabel': 'Navigation de page',
   'reader.previousPage': 'Page précédente',
   'reader.nextPage': 'Page suivante',
@@ -558,6 +566,7 @@ export const fr: PartialMessages = {
   'reader.appearance.paragraphSpacing': 'Espacement des paragraphes',
   'reader.appearance.letterSpacing': 'Espacement des lettres',
   'reader.appearance.wordSpacing': 'Espacement des mots',
+  'reader.appearance.textIndent': 'Retrait de paragraphe',
   'reader.appearance.em': '{value} em',
   'reader.appearance.alignment': 'Alignement',
   'reader.appearance.alignmentNatural': 'Naturel',
