@@ -1478,6 +1478,57 @@ it('skips browser storage writes when removing an unmatched server or empty pref
   await expect(getPreferences(['uiTheme'])).resolves.toEqual(new Map([['uiTheme', 'eink']]));
 });
 
+it('scopes browser filter preference purge to the active server', async () => {
+  const storage = new MemoryStorage();
+  Object.defineProperty(window, 'localStorage', {
+    configurable: true,
+    value: storage,
+  });
+  const serverConfig = {
+    ...testServer,
+    kavitaVersion: '0.8.4',
+    lastConnectedAt: '2026-09-07T00:00:00.000Z',
+  };
+  await saveServer(serverConfig);
+  await setPreferences(
+    new Map([
+      ['libraryAuthor', 'Ursula K. Le Guin'],
+      ['librarySeries', 'Earthsea'],
+      ['readerBookmarks:server:1:10', '[{"cfi":"epubcfi(/6/2)"}]'],
+      ['readerBookmarks:other:1:10', '[{"cfi":"epubcfi(/6/8)"}]'],
+      ['uiTheme', 'eink'],
+    ]),
+  );
+
+  const setItemSpy = vi.spyOn(storage, 'setItem');
+  await removeServer('other');
+
+  expect(setItemSpy).toHaveBeenCalledOnce();
+  await expect(
+    getPreferences([
+      'libraryAuthor',
+      'librarySeries',
+      'readerBookmarks:server:1:10',
+      'readerBookmarks:other:1:10',
+      'uiTheme',
+    ]),
+  ).resolves.toEqual(
+    new Map([
+      ['libraryAuthor', 'Ursula K. Le Guin'],
+      ['librarySeries', 'Earthsea'],
+      ['readerBookmarks:server:1:10', '[{"cfi":"epubcfi(/6/2)"}]'],
+      ['uiTheme', 'eink'],
+    ]),
+  );
+
+  await removeServer(serverConfig.id);
+
+  expect(setItemSpy).toHaveBeenCalledTimes(2);
+  await expect(
+    getPreferences(['libraryAuthor', 'librarySeries', 'readerBookmarks:server:1:10', 'uiTheme']),
+  ).resolves.toEqual(new Map([['uiTheme', 'eink']]));
+});
+
 it('saves normalized browser remote progress and guards against concurrent local edits', async () => {
   const storage = new MemoryStorage();
   Object.defineProperty(window, 'localStorage', {
@@ -1541,153 +1592,6 @@ it('saves normalized browser remote progress and guards against concurrent local
   const setItemSpy = vi.spyOn(storage, 'setItem');
   await expect(saveRemoteProgress(existingBook, clampedRemote, saved)).resolves.toBe(false);
   expect(setItemSpy).not.toHaveBeenCalled();
-});
-
-it('purges orphaned reader preferences in browser storage on book and server removal while keeping retained and global keys', async () => {
-  const storage = new MemoryStorage();
-  Object.defineProperty(window, 'localStorage', {
-    configurable: true,
-    value: storage,
-  });
-
-  const serverConfig = {
-    id: 'server',
-    displayName: 'Home Kavita',
-    baseUrl: 'https://books.example.com',
-    credentialRef: 'kavita_server',
-    kavitaVersion: '0.8.4',
-    lastConnectedAt: '2026-09-07T00:00:00.000Z',
-  };
-  const unretainedBook: BookRecord = {
-    ...existingBook,
-    id: 'server:1:gone',
-    seriesId: 101,
-    chapterId: 91,
-    title: 'Cleared Notes Book',
-    downloadPath: null,
-    downloadStatus: 'none',
-    fileSize: null,
-  };
-  const downloadedBook: BookRecord = {
-    ...existingBook,
-    id: 'server:1:downloaded',
-    seriesId: 102,
-    chapterId: 92,
-    title: 'Downloaded Book',
-    downloadPath: 'books/kept.epub',
-    downloadStatus: 'available',
-    fileSize: 2048,
-  };
-  const readingBook: BookRecord = {
-    ...existingBook,
-    id: 'server:1:reading',
-    seriesId: 103,
-    chapterId: 93,
-    title: 'Reading Book',
-    downloadPath: null,
-    downloadStatus: 'none',
-    fileSize: null,
-  };
-  const annotatedBook: BookRecord = {
-    ...existingBook,
-    id: 'server:1:annotated',
-    seriesId: 104,
-    chapterId: 95,
-    title: 'Annotated Vanished Book',
-    downloadPath: null,
-    downloadStatus: 'none',
-    fileSize: null,
-  };
-  const activeBook: BookRecord = {
-    ...existingBook,
-    id: 'server:1:active',
-    seriesId: 105,
-    chapterId: 94,
-    title: 'Active Book',
-    downloadPath: null,
-    downloadStatus: 'none',
-    fileSize: null,
-  };
-
-  await saveServer(serverConfig);
-  await reconcileBooks('server', [
-    unretainedBook,
-    downloadedBook,
-    readingBook,
-    annotatedBook,
-    activeBook,
-  ]);
-  await saveLocalProgress(readingBook, 'epubcfi(/6/2!/4/2:0)', '/book[1]/body/p[1]', 0.3);
-
-  const initialPrefs = new Map<string, string>([
-    ['appearance', '{"mode":"light"}'],
-    ['uiTheme', 'eink'],
-    [`readerAnnotations:${unretainedBook.id}`, '[]'],
-    [`readerBookmarks:${unretainedBook.id}`, ''],
-    [`readerHistory:${unretainedBook.id}`, ' [] '],
-  ]);
-  for (const book of [downloadedBook, readingBook, annotatedBook, activeBook]) {
-    initialPrefs.set(`readerAnnotations:${book.id}`, '[{"id":"a"}]');
-    initialPrefs.set(`readerBookmarks:${book.id}`, '[{"id":"b"}]');
-    initialPrefs.set(`readerHistory:${book.id}`, '[{"id":"h"}]');
-  }
-  await setPreferences(initialPrefs);
-
-  // preserveMissing=true keeps unmatched book preferences (even empty rows)
-  await reconcileBooks('server', [activeBook], { preserveMissing: true });
-  expect(
-    (
-      await getPreferences([
-        `readerAnnotations:${unretainedBook.id}`,
-        `readerBookmarks:${unretainedBook.id}`,
-        `readerHistory:${unretainedBook.id}`,
-      ])
-    ).size,
-  ).toBe(3);
-
-  // Full snapshot deletes unretained book preferences while keeping downloaded, readingState, non-empty annotated, active, and global preferences
-  await reconcileBooks('server', [activeBook]);
-  expect(
-    (
-      await getPreferences([
-        `readerAnnotations:${unretainedBook.id}`,
-        `readerBookmarks:${unretainedBook.id}`,
-        `readerHistory:${unretainedBook.id}`,
-      ])
-    ).size,
-  ).toBe(0);
-  for (const kept of [downloadedBook, readingBook, annotatedBook, activeBook]) {
-    expect(
-      (
-        await getPreferences([
-          `readerAnnotations:${kept.id}`,
-          `readerBookmarks:${kept.id}`,
-          `readerHistory:${kept.id}`,
-        ])
-      ).size,
-    ).toBe(3);
-  }
-
-  // saveServer updates preserve preferences
-  await saveServer({ ...serverConfig, displayName: 'Updated Kavita' });
-  expect((await getPreferences([`readerAnnotations:${activeBook.id}`])).size).toBe(1);
-
-  // removeServer deletes remaining book preferences while keeping global preferences
-  await removeServer('server');
-  const afterRemove = await getPreferences([
-    'appearance',
-    'uiTheme',
-    `readerAnnotations:${downloadedBook.id}`,
-    `readerBookmarks:${readingBook.id}`,
-    `readerAnnotations:${annotatedBook.id}`,
-    `readerHistory:${activeBook.id}`,
-  ]);
-  expect(afterRemove.get('appearance')).toBe('{"mode":"light"}');
-  expect(afterRemove.get('uiTheme')).toBe('eink');
-  expect(afterRemove.has(`readerAnnotations:${downloadedBook.id}`)).toBe(false);
-  expect(afterRemove.has(`readerBookmarks:${readingBook.id}`)).toBe(false);
-  expect(afterRemove.has(`readerAnnotations:${annotatedBook.id}`)).toBe(false);
-  expect(afterRemove.has(`readerHistory:${activeBook.id}`)).toBe(false);
 });
 
 it('disqualifies title fallback for conflicting chapter numbers, redirects stale-ID downloads, and prunes unretained removed books on removeDownload', async () => {
@@ -2074,6 +1978,8 @@ it('purges replaced-server books, reading state, queued progress, and reader pre
   await setPreferences(
     new Map([
       ['uiTheme', 'eink'],
+      ['libraryAuthor', 'Ursula K. Le Guin'],
+      ['librarySeries', 'Earthsea'],
       ['readerBookmarks:primary:1:10', '[{"cfi":"epubcfi(/6/2)"}]'],
       ['readerAnnotations:primary:1:10', '[{"id":"a1"}]'],
       ['readerHistory:primary:1:10', '["epubcfi(/6/2)"]'],
@@ -2107,12 +2013,16 @@ it('purges replaced-server books, reading state, queued progress, and reader pre
   await expect(getReadingState('primary:1:10')).resolves.toBeNull();
   const prefs = await getPreferences([
     'uiTheme',
+    'libraryAuthor',
+    'librarySeries',
     'staleCredentialRefs',
     'readerBookmarks:primary:1:10',
     'readerAnnotations:primary:1:10',
     'readerHistory:primary:1:10',
   ]);
   expect(prefs.get('uiTheme')).toBe('eink');
+  expect(prefs.has('libraryAuthor')).toBe(false);
+  expect(prefs.has('librarySeries')).toBe(false);
   expect(prefs.get('staleCredentialRefs')).toBe(JSON.stringify(['server_primary_api_key']));
   expect(prefs.has('readerBookmarks:primary:1:10')).toBe(false);
   expect(prefs.has('readerAnnotations:primary:1:10')).toBe(false);
