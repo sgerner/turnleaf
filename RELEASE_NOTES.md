@@ -18,6 +18,7 @@
 - fix: keep reader and library dialog actions reachable while scrolling
 
 - fix: reconcile Kavita progress against its last confirmed position
+- fix: verify work identity across overlapping chapter IDs and isolate downloaded EPUB filenames
 
 - fix: recover Kavita connectivity after returning to Turnleaf or switching networks
 
