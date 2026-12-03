@@ -52,14 +52,33 @@ const mocks = vi.hoisted(() => ({
     events.push('reconcileBooks');
     return new Map<string, string>();
   }),
-  downloadEpub: vi.fn(async () => ({
+  downloadEpub: vi.fn(async (..._args: unknown[]) => ({
     relativePath: 'epubs/primary-42-101.epub',
+    nativeUri: 'file://epubs/primary-42-101.epub',
     webViewUrl: 'blob:updated-epub',
     size: 220_000,
     transferredSize: 220_000,
   })),
-  deleteDownloadedEpub: vi.fn(async () => undefined),
-  markDownloaded: vi.fn(async () => undefined),
+  deleteDownloadedEpub: vi.fn(async (..._args: unknown[]) => undefined),
+  markDownloaded: vi.fn(async (..._args: unknown[]) => undefined),
+  removeDownload: vi.fn(async (..._args: unknown[]) => undefined),
+  listDownloadedEpubs: vi.fn(
+    async () => null as Array<{ relativePath: string; size: number }> | null,
+  ),
+  verifyDownloadedEpub: vi.fn(
+    async (_path: string) =>
+      ({
+        relativePath: _path,
+        nativeUri: `file://${_path}`,
+        webViewUrl: 'blob:epub',
+        size: 153_600,
+      }) as {
+        relativePath: string;
+        nativeUri: string;
+        webViewUrl: string;
+        size: number;
+      } | null,
+  ),
 }));
 
 vi.mock('@capacitor/core', async (importOriginal) => {
@@ -121,7 +140,10 @@ vi.mock('../downloads/native-download', () => ({
     status?: number;
     connectionFailed = false;
   },
-  bookDownloadPath: (bookId: string) => `books/${bookId.replaceAll(':', '-')}.epub`,
+  bookDownloadPath: (bookId: string, claimedPaths?: ReadonlySet<string>) => {
+    const candidate = `books/${bookId.replaceAll(':', '-')}.epub`;
+    return claimedPaths?.has(candidate) ? null : candidate;
+  },
   isServerBookDownloadPath: (path: string, serverId: string) =>
     path.startsWith(`books/${serverId.replaceAll(':', '-')}-`),
   cacheCover: (...args: unknown[]) => mocks.cacheCover(...(args as [])),
@@ -130,8 +152,8 @@ vi.mock('../downloads/native-download', () => ({
   cleanupInterruptedEpubDownloads: vi.fn(async () => undefined),
   deleteDownloadedEpub: (...args: unknown[]) => mocks.deleteDownloadedEpub(...(args as [])),
   downloadEpub: (...args: unknown[]) => mocks.downloadEpub(...(args as [])),
-  listDownloadedEpubs: vi.fn(async () => null),
-  verifyDownloadedEpub: vi.fn(async () => ({ webViewUrl: 'blob:epub', size: 153_600 })),
+  listDownloadedEpubs: (...args: unknown[]) => mocks.listDownloadedEpubs(...(args as [])),
+  verifyDownloadedEpub: (...args: unknown[]) => mocks.verifyDownloadedEpub(...(args as [string])),
 }));
 
 vi.mock('../kavita/client', () => ({
@@ -181,6 +203,10 @@ vi.mock('../database/database', async (importOriginal) => {
   return {
     ...actual,
     getBooks: vi.fn(async () => mocks.books.map((item) => ({ ...item }))),
+    getBookById: vi.fn(async (bookId: string) => {
+      const found = mocks.books.find((item) => item.id === bookId);
+      return found ? { ...found } : null;
+    }),
     getPreferences: vi.fn(async (keys: readonly string[]) => {
       const map = new SvelteMap<string, string>();
       for (const key of keys) {
@@ -203,6 +229,7 @@ vi.mock('../database/database', async (importOriginal) => {
     })),
     reconcileBooks: (...args: unknown[]) => mocks.reconcileBooks(...(args as [])),
     markDownloaded: (...args: unknown[]) => mocks.markDownloaded(...(args as [])),
+    removeDownload: (...args: unknown[]) => mocks.removeDownload(...(args as [])),
     saveServer: vi.fn(async () => undefined),
   };
 });
@@ -342,6 +369,23 @@ describe('Library and Reader lineage UX', () => {
       events.push('reconcileBooks');
       return new Map<string, string>();
     });
+    mocks.downloadEpub.mockImplementation(async () => ({
+      relativePath: 'epubs/primary-42-101.epub',
+      nativeUri: 'file://epubs/primary-42-101.epub',
+      webViewUrl: 'blob:updated-epub',
+      size: 220_000,
+      transferredSize: 220_000,
+    }));
+    mocks.deleteDownloadedEpub.mockImplementation(async () => undefined);
+    mocks.markDownloaded.mockImplementation(async () => undefined);
+    mocks.removeDownload.mockImplementation(async () => undefined);
+    mocks.listDownloadedEpubs.mockImplementation(async () => null);
+    mocks.verifyDownloadedEpub.mockImplementation(async (path: string) => ({
+      relativePath: path,
+      nativeUri: `file://${path}`,
+      webViewUrl: 'blob:epub',
+      size: 153_600,
+    }));
     if (!Element.prototype.animate) {
       Element.prototype.animate = () =>
         ({
@@ -362,7 +406,7 @@ describe('Library and Reader lineage UX', () => {
     target.remove();
   });
 
-  it('flushes pending progress before refresh on startup, reconnect, and API key updates, then retries afterward', async () => {
+  it('flushes at startup and reconnect, and reconciles the catalog before uploading with replacement credentials', async () => {
     const { default: Library } = await import('./Library.svelte');
     instance = mount(Library, {
       target,
@@ -408,7 +452,7 @@ describe('Library and Reader lineage UX', () => {
     form!.dispatchEvent(new SubmitEvent('submit', { bubbles: true, cancelable: true }));
     await settle();
 
-    expect(events).toEqual(['flushProgress', 'getBookSeries', 'reconcileBooks', 'flushProgress']);
+    expect(events).toEqual(['getBookSeries', 'reconcileBooks', 'flushProgress']);
   });
 
   it('displays retained non-downloaded annotated books and offers one-tap Update download for outdated books', async () => {
@@ -467,6 +511,7 @@ describe('Library and Reader lineage UX', () => {
     await settle();
 
     expect(mocks.downloadEpub).toHaveBeenCalledOnce();
+    expect(mocks.downloadEpub.mock.calls[0]?.[2]).toMatch(/^primary-42-101\.dl-[a-z0-9-]+$/i);
     expect(mocks.markDownloaded).toHaveBeenCalledWith(
       'primary:42:101',
       'epubs/primary-42-101.epub',
@@ -1020,5 +1065,239 @@ describe('Library and Reader lineage UX', () => {
     expect(events).toContain('flushProgress:completed');
     expect(events).toContain('getBookSeries');
     expect(events).toContain('reconcileBooks');
+  });
+
+  it('prevents recycled primary:1:10 from adopting, overwriting, or deleting books/primary-1-10.epub owned by remapped primary:1:99', async () => {
+    mocks.native = true;
+    mocks.networkConnected = true;
+
+    const diskFiles = new SvelteMap<string, number>([['books/primary-1-10.epub', 180_000]]);
+
+    const remappedOriginal: BookRecord = {
+      ...baseBook,
+      id: 'primary:1:99',
+      seriesId: 1,
+      chapterId: 99,
+      title: 'Remapped Original Novel',
+      author: 'Ursula K. Le Guin',
+      series: 'Earthsea',
+      downloadPath: 'books/primary-1-10.epub',
+      downloadStatus: 'available',
+      fileSize: 180_000,
+      remoteFileSize: 180_000,
+      downloadedBytes: 180_000,
+      downloadedPages: 25,
+      downloadOutdated: false,
+      hasLocalData: true,
+      remoteAvailable: true,
+    };
+    const recycledBook: BookRecord = {
+      ...baseBook,
+      id: 'primary:1:10',
+      seriesId: 1,
+      chapterId: 10,
+      title: 'Recycled Newcomer Novel',
+      author: 'N. K. Jemisin',
+      series: 'Broken Earth',
+      downloadPath: null,
+      downloadStatus: 'none',
+      fileSize: 210_000,
+      remoteFileSize: 210_000,
+      downloadedBytes: null,
+      downloadedPages: null,
+      downloadOutdated: false,
+      hasLocalData: false,
+      remoteAvailable: true,
+    };
+    mocks.books = [remappedOriginal, recycledBook];
+
+    mocks.listDownloadedEpubs.mockImplementation(async () =>
+      [...diskFiles.entries()].map(([relativePath, size]) => ({ relativePath, size })),
+    );
+    mocks.verifyDownloadedEpub.mockImplementation(async (path: string) => {
+      const size = diskFiles.get(path);
+      if (size === undefined) return null;
+      return {
+        relativePath: path,
+        nativeUri: `file://${path}`,
+        webViewUrl: `blob:${path}`,
+        size,
+      };
+    });
+    mocks.downloadEpub.mockImplementation(async (...args: unknown[]) => {
+      const resolvedFileId = String(args[2]);
+      const relativePath = `books/${resolvedFileId}.epub`;
+      const size =
+        mocks.books.find((item) => item.id === 'primary:1:10')?.remoteFileSize ?? 210_000;
+      diskFiles.set(relativePath, size);
+      return {
+        relativePath,
+        nativeUri: `file://${relativePath}`,
+        webViewUrl: `blob:${relativePath}`,
+        size,
+        transferredSize: size,
+      };
+    });
+    mocks.deleteDownloadedEpub.mockImplementation(async (...args: unknown[]) => {
+      const path = String(args[0]);
+      diskFiles.delete(path);
+    });
+    mocks.markDownloaded.mockImplementation(async (...args: unknown[]) => {
+      const [bookId, path, size, baseline] = args as [
+        string,
+        string,
+        number,
+        { downloadedBytes?: number | null; downloadedPages?: number | null } | undefined,
+      ];
+      mocks.books = mocks.books.map((item) =>
+        item.id === bookId
+          ? {
+              ...item,
+              downloadPath: path,
+              downloadStatus: 'available',
+              fileSize: size,
+              downloadedBytes: baseline?.downloadedBytes ?? size,
+              downloadedPages: baseline?.downloadedPages ?? item.pages,
+              downloadOutdated: false,
+              hasLocalData: true,
+            }
+          : item,
+      );
+    });
+    mocks.removeDownload.mockImplementation(async (...args: unknown[]) => {
+      const bookId = String(args[0]);
+      mocks.books = mocks.books.map((item) =>
+        item.id === bookId
+          ? {
+              ...item,
+              downloadPath: null,
+              downloadStatus: 'none',
+              downloadedBytes: null,
+              downloadedPages: null,
+              downloadOutdated: false,
+              hasLocalData: false,
+            }
+          : item,
+      );
+    });
+
+    const { prepareBookOpen } = await import('./book-open');
+    const { default: Library } = await import('./Library.svelte');
+
+    instance = mount(Library, {
+      target,
+      props: {
+        server,
+        apiKey: 'secret-key',
+        theme: 'vintage',
+        mode: 'dark',
+        onThemeChange: () => undefined,
+        onModeChange: () => undefined,
+        onApiKeyChange: () => undefined,
+        onServerDeleted: () => undefined,
+        onServerChange: () => undefined,
+      },
+    });
+    await settle();
+
+    // 1. reconcileLocalDownloads must NOT attach books/primary-1-10.epub to the recycled primary:1:10 book.
+    expect(mocks.markDownloaded).not.toHaveBeenCalled();
+    expect(mocks.books.find((item) => item.id === 'primary:1:10')?.downloadPath).toBeNull();
+    expect(diskFiles.has('books/primary-1-10.epub')).toBe(true);
+
+    // 2. Download the recycled primary:1:10 book -> writes under a unique tokenized path.
+    const openNewcomerMenu = () => {
+      const btn = target.querySelector<HTMLButtonElement>(
+        'article[data-book-id="primary:1:10"] button[data-book-actions]',
+      );
+      expect(btn).not.toBeNull();
+      btn!.click();
+      flushSync();
+    };
+    openNewcomerMenu();
+    const downloadButton = [...target.querySelectorAll('button')].find((btn) =>
+      btn.textContent?.includes('Download for offline'),
+    );
+    expect(downloadButton).toBeDefined();
+    downloadButton!.click();
+    await settle();
+
+    const firstTokenizedPath = mocks.books.find((item) => item.id === 'primary:1:10')?.downloadPath;
+    expect(firstTokenizedPath).toMatch(/^books\/primary-1-10\.dl-[a-z0-9-]+\.epub$/i);
+    expect(diskFiles.has(firstTokenizedPath!)).toBe(true);
+    expect(diskFiles.has('books/primary-1-10.epub')).toBe(true);
+
+    // 3. Flag primary:1:10 as outdated and trigger Update download -> replaces only its tokenized file, leaving books/primary-1-10.epub untouched.
+    mocks.books = mocks.books.map((item) =>
+      item.id === 'primary:1:10'
+        ? { ...item, remoteFileSize: 260_000, downloadOutdated: true }
+        : item,
+    );
+    unmount(instance);
+    instance = mount(Library, {
+      target,
+      props: {
+        server,
+        apiKey: 'secret-key',
+        theme: 'vintage',
+        mode: 'dark',
+        onThemeChange: () => undefined,
+        onModeChange: () => undefined,
+        onApiKeyChange: () => undefined,
+        onServerDeleted: () => undefined,
+        onServerChange: () => undefined,
+      },
+    });
+    await settle();
+
+    openNewcomerMenu();
+    const updateButton = [...target.querySelectorAll('button')].find((btn) =>
+      btn.textContent?.includes('Update download'),
+    );
+    expect(updateButton).toBeDefined();
+    updateButton!.click();
+    await settle();
+
+    const updatedTokenizedPath = mocks.books.find(
+      (item) => item.id === 'primary:1:10',
+    )?.downloadPath;
+    expect(updatedTokenizedPath).toMatch(/^books\/primary-1-10\.dl-[a-z0-9-]+\.epub$/i);
+    expect(updatedTokenizedPath).not.toBe(firstTokenizedPath);
+    expect(diskFiles.has(firstTokenizedPath!)).toBe(false);
+    expect(diskFiles.has(updatedTokenizedPath!)).toBe(true);
+    expect(diskFiles.has('books/primary-1-10.epub')).toBe(true);
+
+    // 4. Remove download on primary:1:10 -> removes only updatedTokenizedPath and leaves books/primary-1-10.epub intact.
+    openNewcomerMenu();
+    const removeButton = [...target.querySelectorAll('button')].find((btn) =>
+      btn.textContent?.includes('Remove download'),
+    );
+    expect(removeButton).toBeDefined();
+    removeButton!.click();
+    await settle();
+
+    expect(mocks.books.find((item) => item.id === 'primary:1:10')?.downloadPath).toBeNull();
+    expect(diskFiles.has(updatedTokenizedPath!)).toBe(false);
+    expect(diskFiles.has('books/primary-1-10.epub')).toBe(true);
+
+    // 5. Remapped primary:1:99 remains intact and readable via prepareBookOpen.
+    const openResult = await prepareBookOpen(
+      mocks.books.find((item) => item.id === 'primary:1:99')!,
+      {
+        preferFurthest: false,
+        downloadBook: vi.fn(async () => null),
+        verifyDownloadedEpub: (path) => mocks.verifyDownloadedEpub(path),
+        clearMissingDownload: vi.fn(async () => null),
+        checkOpenProgress: async () => ({ ok: true, local: null, remote: null }),
+      },
+    );
+    expect(openResult).toMatchObject({
+      status: 'ready',
+      file: {
+        relativePath: 'books/primary-1-10.epub',
+        webViewUrl: 'blob:books/primary-1-10.epub',
+        size: 180_000,
+      },
+    });
   });
 });

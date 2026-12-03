@@ -336,6 +336,11 @@ describe('App cold boot appearance and reconciliation', () => {
 
     instance = mount(App, { target });
     await vi.waitFor(() => {
+      expect(target.querySelector('[data-credential-alert]')).not.toBeNull();
+    });
+    expect(target.querySelector('[data-setup-toolbar]')).toBeNull();
+    target.querySelector<HTMLButtonElement>('[data-credential-alert] button')!.click();
+    await vi.waitFor(() => {
       expect(target.querySelector('[data-setup-toolbar]')).not.toBeNull();
       expect(target.textContent).toContain('Reconnect to Kavita');
     });
