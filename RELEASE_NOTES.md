@@ -4,6 +4,12 @@
 
 - feat: add swipe turns and intra-chapter scrubbing
 
+- perf: cache EPUB pagination geometry and preserve rapid page turns
+
+- fix: retain durable queued progress receipts and retry stalled syncs
+
+- fix: bound EPUB transfer attempts and keep offline download retries visible
+
 - feat: map and download EPUB files individually in multi-file Kavita chapters
 
 - feat: show a bookmark toggle for the visible EPUB page

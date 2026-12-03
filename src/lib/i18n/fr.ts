@@ -289,6 +289,8 @@ export const fr: PartialMessages = {
     'Turnleaf n’a pas pu lire le livre téléchargé. Le fichier a été conservé. Essayez de le rouvrir.',
   'library.msg.openProgressFailed':
     'Turnleaf n’a pas pu charger la position de lecture enregistrée. Essayez de rouvrir le livre.',
+  'library.msg.downloadedFileMissingOffline':
+    'Le fichier téléchargé est introuvable. Connectez-vous à Kavita pour le télécharger à nouveau.',
   'library.msg.downloadedFileMissing':
     'Le fichier téléchargé est introuvable. Téléchargez-le à nouveau.',
   'library.msg.savedPositionChangedReopen':

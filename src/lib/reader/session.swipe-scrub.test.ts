@@ -80,6 +80,10 @@ const state = vi.hoisted(() => {
     }),
   };
 
+  const reportLocation = vi.fn(async () => {
+    syncLocation();
+  });
+
   const rendition = {
     hooks: { content: { register: vi.fn() } },
     on: vi.fn((event: string, handler: (...args: unknown[]) => void) => {
@@ -100,9 +104,7 @@ const state = vi.hoisted(() => {
     },
     manager,
     currentLocation: vi.fn(() => rendition.location),
-    reportLocation: vi.fn(async () => {
-      syncLocation();
-    }),
+    reportLocation: reportLocation as () => Promise<void> | void,
     display: vi.fn(async (target?: string) => {
       if (!target) {
         sectionIndex = 0;
@@ -198,6 +200,7 @@ const state = vi.hoisted(() => {
   return {
     book,
     rendition,
+    reportLocation,
     manager,
     emit,
     locationAt,
@@ -227,6 +230,7 @@ const state = vi.hoisted(() => {
       listeners.clear();
       spineContentHook.clear();
       rendition.location = undefined;
+      rendition.reportLocation = reportLocation;
     },
   };
 });
@@ -448,8 +452,8 @@ describe('ReaderSession swipe navigation and intra-chapter percentage targeting'
     // Server percentage sync within the open book (does not flag pending user navigation)
     onLocation.mockClear();
     let serverSyncPendingUserNav = true;
-    const origReport = state.rendition.reportLocation.getMockImplementation();
-    state.rendition.reportLocation.mockImplementationOnce(async () => {
+    const origReport = state.reportLocation.getMockImplementation();
+    state.reportLocation.mockImplementationOnce(async () => {
       serverSyncPendingUserNav = session.hasPendingUserNavigation();
       await origReport?.();
     });
@@ -462,7 +466,7 @@ describe('ReaderSession swipe navigation and intra-chapter percentage targeting'
     );
 
     let userJumpPendingUserNav = false;
-    state.rendition.reportLocation.mockImplementationOnce(async () => {
+    state.reportLocation.mockImplementationOnce(async () => {
       userJumpPendingUserNav = session.hasPendingUserNavigation();
       await origReport?.();
     });
@@ -547,7 +551,7 @@ describe('ReaderSession swipe navigation and intra-chapter percentage targeting'
     const scrubReporting = new Promise<void>((resolve) => {
       notifyScrubReporting = resolve;
     });
-    state.rendition.reportLocation.mockImplementationOnce(async () => {
+    state.reportLocation.mockImplementationOnce(async () => {
       notifyScrubReporting();
       await new Promise<void>((resolve) => {
         finishScrubReport = resolve;
@@ -601,7 +605,7 @@ describe('ReaderSession swipe navigation and intra-chapter percentage targeting'
     const pageReporting = new Promise<void>((resolve) => {
       notifyPageReporting = resolve;
     });
-    state.rendition.reportLocation.mockImplementationOnce(async () => {
+    state.reportLocation.mockImplementationOnce(async () => {
       notifyPageReporting();
       await new Promise<void>((resolve) => {
         finishPageReport = resolve;
@@ -633,7 +637,7 @@ describe('ReaderSession swipe navigation and intra-chapter percentage targeting'
     const firstOverlapReady = new Promise<void>((resolve) => {
       notifyFirstOverlap = resolve;
     });
-    state.rendition.reportLocation.mockImplementationOnce(async () => {
+    state.reportLocation.mockImplementationOnce(async () => {
       notifyFirstOverlap();
       await new Promise<void>((resolve) => {
         releaseFirstOverlap = resolve;

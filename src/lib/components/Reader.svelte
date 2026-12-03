@@ -416,6 +416,9 @@
   let interactiveReaderFocus = $state(false);
   let destroyed = false;
   let localNavigationDuringSession = false;
+  let turnInFlight = false;
+  let queuedTurnDirection: 'next' | 'previous' | null = null;
+  let queuedTurnGeneration = 0;
   let navigationGeneration = 0;
   let jumpOperationGeneration = 0;
   let annotationsPanelGeneration = 0;
@@ -472,6 +475,7 @@
     document.title = `${title} · Turnleaf`;
     if (registerBackHandler) removeBackHandler = registerBackHandler(handleBackButton);
     window.addEventListener('keydown', handleKeyboardNavigation);
+    document.addEventListener('visibilitychange', handleVisibilityChange);
     window.addEventListener('focusin', handleFocusTransition);
     window.addEventListener('focusout', handleFocusTransition);
     window.addEventListener('blur', handleFocusTransition);
@@ -704,6 +708,7 @@
         if (destroyed) return;
         if (isActive) void syncLatestLocation(false);
         else {
+          session?.flushPendingNavigation?.();
           flushPendingAppearance();
           flushPendingPreferences();
         }
@@ -856,6 +861,8 @@
   }
 
   onDestroy(() => {
+    queuedTurnDirection = null;
+    session?.flushPendingNavigation?.();
     flushPendingAppearance();
     session?.destroy();
     session = null;
@@ -870,6 +877,7 @@
     removeBackHandler?.();
     removeBackHandler = null;
     window.removeEventListener('keydown', handleKeyboardNavigation);
+    document.removeEventListener('visibilitychange', handleVisibilityChange);
     window.removeEventListener('focusin', handleFocusTransition);
     window.removeEventListener('focusout', handleFocusTransition);
     window.removeEventListener('blur', handleFocusTransition);
@@ -1103,11 +1111,19 @@
     resumeChromeHide();
   }
 
+  function requestBack(): void {
+    queuedTurnDirection = null;
+    session?.flushPendingNavigation?.();
+    flushPendingAppearance();
+    flushPendingPreferences();
+    onBack();
+  }
+
   function handleErrorDialogClose(): void {
     if (canDismissError()) {
       dismissError();
     } else if (!retryingReader) {
-      onBack();
+      requestBack();
     }
   }
 
@@ -3791,18 +3807,46 @@
     if (!reader || Boolean(error)) return;
     linkReturnRevision += 1;
     awaitingPostDisplayRelocation = false;
+    if (turnInFlight) {
+      queuedTurnDirection = direction;
+      queuedTurnGeneration = ++navigationGeneration;
+      return;
+    }
+    turnInFlight = true;
+    let nextDirection: 'next' | 'previous' | null = direction;
     const opener = activeElement();
-    const attempt = ++navigationGeneration;
+    let activeAttempt = ++navigationGeneration;
     try {
-      flushPendingAppearance();
-      if (direction === 'next') await reader.next();
-      else await reader.previous();
+      while (nextDirection && session === reader && !destroyed && !error) {
+        awaitingPostDisplayRelocation = false;
+        flushPendingAppearance();
+        const currentDirection = nextDirection;
+        nextDirection = null;
+        if (currentDirection === 'next') await reader.next();
+        else await reader.previous();
+        if (
+          queuedTurnDirection !== null &&
+          isCurrentNavigationAttempt(reader, queuedTurnGeneration)
+        ) {
+          nextDirection = queuedTurnDirection;
+          queuedTurnDirection = null;
+          activeAttempt = ++navigationGeneration;
+        } else {
+          queuedTurnDirection = null;
+        }
+      }
     } catch (cause) {
-      if (!isCurrentNavigationAttempt(reader, attempt)) return;
+      const hadCurrentQueuedTurn =
+        queuedTurnDirection !== null && isCurrentNavigationAttempt(reader, queuedTurnGeneration);
+      queuedTurnDirection = null;
+      if (!isCurrentNavigationAttempt(reader, activeAttempt) && !hadCurrentQueuedTurn) return;
       openReaderError(
         cause instanceof Error ? cause.message : t('reader.error.pageDisplayFailed'),
         opener,
       );
+    } finally {
+      turnInFlight = false;
+      queuedTurnDirection = null;
     }
   }
 
@@ -3979,6 +4023,13 @@
     if (direction) {
       void turn(direction);
     }
+  }
+
+  function handleVisibilityChange(): void {
+    if (destroyed || document.visibilityState !== 'hidden') return;
+    session?.flushPendingNavigation?.();
+    flushPendingAppearance();
+    flushPendingPreferences();
   }
 
   const DIALOG_NATIVE_PAGE_KEY_SELECTOR = [
@@ -4184,11 +4235,12 @@
     if (!action) return;
     event.preventDefault();
     if (action === 'clear-selection') return;
+    if (event.repeat) return;
     void turn(action);
   }
 
   function handleBackButton(): boolean {
-    if (!closeActiveReaderLayer()) onBack();
+    if (!closeActiveReaderLayer()) requestBack();
     return true;
   }
 
@@ -4689,7 +4741,7 @@
             <button
               class="btn preset-tonal-surface min-h-12"
               type="button"
-              onclick={onBack}
+              onclick={requestBack}
               aria-label={t('reader.toolbar.backAriaLabel')}
               title={t('reader.toolbar.backAriaLabel')}
             >
@@ -6479,7 +6531,7 @@
           <button
             class="btn btn-multiline min-h-11 preset-filled-error-500"
             type="button"
-            onclick={onBack}
+            onclick={requestBack}
           >
             {t('common.back')}
           </button>
