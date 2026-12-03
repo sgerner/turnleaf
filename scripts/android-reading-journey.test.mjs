@@ -1,8 +1,10 @@
+import { readFileSync } from 'node:fs';
 import { JSDOM } from 'jsdom';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createCdpClient } from './android-cdp.mjs';
 import { validateEpubArchive } from '../src/lib/downloads/epub-validation';
 import {
+  assertExpectedLaunchMode,
   attachNetworkMonitor,
   chapterIsolated,
   chapterPosition,
@@ -92,6 +94,54 @@ function createJourneyWindow({
 }
 
 describe('Android reading journey fixture', () => {
+  it('matches cold-boot dataset.mode from index.html and boot-theme.js across light and dark system preferences', async () => {
+    const indexHtml = readFileSync(new URL('../index.html', import.meta.url), 'utf8');
+    const bootThemeScript = readFileSync(
+      new URL('../public/boot-theme.js', import.meta.url),
+      'utf8',
+    );
+    const createBootWindow = (prefersLight) => {
+      const dom = new JSDOM(indexHtml, {
+        runScripts: 'outside-only',
+        url: 'https://localhost/',
+      });
+      dom.window.matchMedia = (query) => ({
+        matches: prefersLight && query === '(prefers-color-scheme: light)',
+        media: query,
+        onchange: null,
+        addListener() {},
+        removeListener() {},
+        addEventListener() {},
+        removeEventListener() {},
+        dispatchEvent: () => false,
+      });
+      dom.window.eval(bootThemeScript);
+      return dom.window;
+    };
+
+    const lightWindow = createBootWindow(true);
+    expect(lightWindow.document.documentElement.dataset.mode).toBe('light');
+    await expect(
+      assertExpectedLaunchMode({ evaluate: async (expr) => lightWindow.eval(expr) }),
+    ).resolves.toBeUndefined();
+    lightWindow.document.documentElement.dataset.mode = 'dark';
+    await expect(
+      assertExpectedLaunchMode({ evaluate: async (expr) => lightWindow.eval(expr) }),
+    ).rejects.toThrow('Expected light launch mode, received dark.');
+    lightWindow.close();
+
+    const darkWindow = createBootWindow(false);
+    expect(darkWindow.document.documentElement.dataset.mode).toBe('dark');
+    await expect(
+      assertExpectedLaunchMode({ evaluate: async (expr) => darkWindow.eval(expr) }),
+    ).resolves.toBeUndefined();
+    darkWindow.document.documentElement.dataset.mode = 'light';
+    await expect(
+      assertExpectedLaunchMode({ evaluate: async (expr) => darkWindow.eval(expr) }),
+    ).rejects.toThrow('Expected dark launch mode, received light.');
+    darkWindow.close();
+  });
+
   it('captures a chapter page, visible paragraph, and persisted progress', () => {
     const window = new JSDOM('<div class="reader-progress" aria-valuenow="62"></div>', {
       runScripts: 'outside-only',

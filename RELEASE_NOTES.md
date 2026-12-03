@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- test: match system color scheme on cold boot in Android reading journey
 - feat: adapt EPUB reading controls to right-to-left and vertical books
 
 - feat: filter the library by series or author from book actions
