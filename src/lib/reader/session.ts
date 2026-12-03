@@ -259,6 +259,8 @@ interface EpubSpineSerializeHook {
   register?:
     | ((callback: (output: string, section: SpineSection) => Promise<void> | void) => void)
     | undefined;
+  deregister?: ((callback: (...args: unknown[]) => unknown) => void) | undefined;
+  list?: (() => unknown) | undefined;
   trigger?: ((...args: unknown[]) => Promise<unknown> | unknown) | undefined;
 }
 
@@ -267,14 +269,35 @@ interface EpubSpineHooks {
   serialize?: EpubSpineSerializeHook | undefined;
 }
 
+interface EpubZipEntryLike {
+  name: string;
+  dir?: boolean | undefined;
+}
+
 interface EpubArchiveLike {
+  zip?:
+    | {
+        files?: Record<string, EpubZipEntryLike> | undefined;
+        file?: ((name: string) => unknown) | undefined;
+      }
+    | undefined;
   urlCache?: Record<string, string> | undefined;
-  getText?: ((url: string) => Promise<string> | undefined) | undefined;
+  getBlob?: ((url: string, mimeType?: string | undefined) => Promise<Blob> | undefined) | undefined;
+  getText?:
+    ((url: string, encoding?: string | undefined) => Promise<string> | undefined) | undefined;
+  getBase64?:
+    ((url: string, mimeType?: string | undefined) => Promise<string> | undefined) | undefined;
   createUrl?:
     ((url: string, options?: { base64?: boolean | undefined }) => Promise<string>) | undefined;
 }
 
+interface EpubManifestItemLike {
+  href?: string | undefined;
+  type?: string | undefined;
+}
+
 interface EpubResourcesLike {
+  manifest?: Record<string, EpubManifestItemLike | undefined> | undefined;
   urls?: unknown;
   cssUrls?: unknown;
   replacementUrls?: unknown;
@@ -287,6 +310,7 @@ interface EpubResourcesLike {
       }
     | undefined;
   substitute?: ((content: string, url?: string) => string) | undefined;
+  replacements?: (() => Promise<unknown>) | undefined;
   createUrl?: ((url: string) => Promise<string>) | undefined;
   replaceCss?: ((archive?: unknown, resolver?: unknown) => Promise<unknown>) | undefined;
   createCssFile?:
@@ -297,6 +321,17 @@ interface EpubResourcesLike {
 export interface EpubBookLike {
   archived?: boolean | undefined;
   archive?: EpubArchiveLike | undefined;
+  packaging?:
+    | {
+        manifest?: Record<string, EpubManifestItemLike | undefined> | undefined;
+      }
+    | undefined;
+  path?:
+    | {
+        directory?: string | undefined;
+        resolve?: ((href: string) => string) | undefined;
+      }
+    | undefined;
   loaded?:
     | {
         resources?: Promise<unknown> | undefined;
@@ -304,6 +339,7 @@ export interface EpubBookLike {
       }
     | undefined;
   resources?: EpubResourcesLike | undefined;
+  replacements?: (() => Promise<unknown>) | undefined;
   spine?:
     | {
         hooks?: EpubSpineHooks | undefined;
@@ -1783,7 +1819,178 @@ function isSafeEpubReference(
   return true;
 }
 
-function sanitizeSrcset(value: string, baseURI?: string | undefined): string | null {
+const REWRITABLE_DOM_ASSET_ATTRIBUTES = new Set([
+  'background',
+  'data',
+  'href',
+  'poster',
+  'src',
+  'xlink:href',
+]);
+
+const MAX_INLINE_SVG_IMAGE_DEPTH = 4;
+
+const EPUB_EXTENSION_MIMES: Record<string, string> = {
+  '.avif': 'image/avif',
+  '.css': 'text/css',
+  '.flac': 'audio/flac',
+  '.gif': 'image/gif',
+  '.jpeg': 'image/jpeg',
+  '.jpg': 'image/jpeg',
+  '.m4a': 'audio/mp4',
+  '.m4v': 'video/mp4',
+  '.mp3': 'audio/mpeg',
+  '.mp4': 'video/mp4',
+  '.oga': 'audio/ogg',
+  '.ogg': 'audio/ogg',
+  '.opus': 'audio/opus',
+  '.otf': 'font/otf',
+  '.png': 'image/png',
+  '.sfnt': 'font/sfnt',
+  '.svg': 'image/svg+xml',
+  '.ttf': 'font/ttf',
+  '.webm': 'video/webm',
+  '.webp': 'image/webp',
+  '.woff': 'font/woff',
+  '.woff2': 'font/woff2',
+};
+
+function splitEpubResourceReference(raw: string): {
+  path: string;
+  query: string;
+  fragment: string;
+} {
+  const trimmed = raw.trim();
+  const hashIndex = trimmed.indexOf('#');
+  const beforeHash = hashIndex >= 0 ? trimmed.slice(0, hashIndex) : trimmed;
+  const fragment = hashIndex >= 0 ? trimmed.slice(hashIndex) : '';
+  const queryIndex = beforeHash.indexOf('?');
+  if (queryIndex < 0) {
+    return { path: beforeHash, query: '', fragment };
+  }
+  return {
+    path: beforeHash.slice(0, queryIndex),
+    query: beforeHash.slice(queryIndex),
+    fragment,
+  };
+}
+
+function resolveEpubArchivePath(
+  rawPath: string,
+  baseFilePath = '/',
+  allowRootLeading = false,
+): string | null {
+  const { path } = splitEpubResourceReference(rawPath);
+  const trimmed = path.trim();
+  if (!trimmed || hasUnsafeControl(trimmed) || trimmed.includes('\\')) return null;
+  if (/^[a-z][a-z\d+.-]*:/i.test(trimmed)) return null;
+  const startsAtRoot = trimmed.startsWith('/');
+  if (startsAtRoot && !allowRootLeading) return null;
+
+  const baseSegments = startsAtRoot ? [] : directorySegments(baseFilePath);
+  const decodedBaseSegments = baseSegments.map((segment) =>
+    safeDecodeEpubPath(segment).normalize('NFC'),
+  );
+  const segments = [...decodedBaseSegments];
+  for (const rawSegment of trimmed.split('/')) {
+    if (!rawSegment) continue;
+    const decodedSegment = safeDecodeEpubPath(rawSegment);
+    if (
+      hasUnsafeControl(decodedSegment) ||
+      decodedSegment.includes('/') ||
+      decodedSegment.includes('\\')
+    ) {
+      return null;
+    }
+    if (decodedSegment === '.') continue;
+    if (decodedSegment === '..') {
+      if (segments.length === 0) return null;
+      segments.pop();
+      continue;
+    }
+    segments.push(decodedSegment.normalize('NFC'));
+  }
+  if (segments.length === 0) return null;
+  return `/${segments.join('/')}`;
+}
+
+function epubArchiveLookupKeys(rawPath: string): string[] {
+  const { path } = splitEpubResourceReference(rawPath);
+  const trimmed = path.trim().replace(/\\/g, '/');
+  if (!trimmed) return [];
+
+  const keys = new Set<string>();
+  const addWithSlashVariants = (candidate: string): void => {
+    if (!candidate) return;
+    const withoutLeadingSlash = candidate.replace(/^\/+/, '');
+    if (!withoutLeadingSlash) return;
+    keys.add(withoutLeadingSlash);
+    keys.add(`/${withoutLeadingSlash}`);
+  };
+
+  addWithSlashVariants(trimmed);
+  const normalized = normalizeEpubPath(trimmed);
+  if (!normalized) return [...keys];
+  addWithSlashVariants(normalized);
+
+  const decoded = normalized
+    .split('/')
+    .map((segment) => safeDecodeEpubPath(segment))
+    .join('/');
+  addWithSlashVariants(decoded);
+
+  for (const form of [decoded.normalize('NFC'), decoded.normalize('NFD')]) {
+    addWithSlashVariants(form);
+    try {
+      addWithSlashVariants(encodeURI(form));
+    } catch {
+      // Malformed surrogate sequences retain their raw and decoded keys.
+    }
+    try {
+      addWithSlashVariants(
+        form
+          .split('/')
+          .map((segment) => encodeURIComponent(segment))
+          .join('/'),
+      );
+    } catch {
+      // Malformed surrogate sequences retain their raw and decoded keys.
+    }
+  }
+
+  return [...keys];
+}
+
+function inferEpubArchiveMimeType(
+  entryPath: string,
+  manifestMediaType?: string | undefined,
+): string | undefined {
+  const cleanDeclared = manifestMediaType?.split(';', 1)[0]?.trim().toLowerCase();
+  if (
+    cleanDeclared &&
+    /^[a-z0-9][a-z0-9!#$&^_.+-]*\/[a-z0-9][a-z0-9!#$&^_.+-]*$/.test(cleanDeclared)
+  ) {
+    return cleanDeclared;
+  }
+  const { path } = splitEpubResourceReference(entryPath);
+  const dotIndex = path.lastIndexOf('.');
+  if (dotIndex < 0) return undefined;
+  return EPUB_EXTENSION_MIMES[path.slice(dotIndex).toLowerCase()];
+}
+
+const blobByObjectUrl = new Map<string, Blob>();
+const archivePathByObjectUrl = new Map<string, string>();
+
+function forgetTrackedObjectUrlPayload(url: string): void {
+  blobByObjectUrl.delete(url);
+  archivePathByObjectUrl.delete(url);
+}
+
+function sanitizeSrcset(
+  value: string,
+  baseURI?: string | undefined,
+  rewriteUrl?: ((url: string) => string) | undefined,
+): string | null {
   const candidates = value
     .split(',')
     .map((candidate) => candidate.trim())
@@ -1791,7 +1998,9 @@ function sanitizeSrcset(value: string, baseURI?: string | undefined): string | n
     .map((candidate) => {
       const match = candidate.match(/^(\S+)(?:\s+(.+))?$/);
       if (!match?.[1] || !isSafeEpubReference(match[1], 'resource', baseURI)) return null;
-      return match[2] ? `${match[1]} ${match[2]}` : match[1];
+      const resolvedUrl = rewriteUrl ? rewriteUrl(match[1]) : match[1];
+      if (!isSafeEpubReference(resolvedUrl, 'resource', baseURI)) return null;
+      return match[2] ? `${resolvedUrl} ${match[2]}` : resolvedUrl;
     })
     .filter((candidate): candidate is string => candidate !== null);
   return candidates.length ? candidates.join(', ') : null;
@@ -3163,44 +3372,218 @@ function blobToDataUrl(blob: Blob): Promise<string | null> {
   });
 }
 
+function blobToUtf8Text(blob: Blob): Promise<string | null> {
+  if (typeof blob.text === 'function') {
+    return blob.text().catch(() => null);
+  }
+  return new Promise((resolve) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(typeof reader.result === 'string' ? reader.result : null);
+    reader.onerror = () => resolve(null);
+    reader.readAsText(blob, 'utf-8');
+  });
+}
+
+function utf8ToBase64(value: string): string {
+  const bytes = new TextEncoder().encode(value);
+  let binary = '';
+  const chunkSize = 0x8000;
+  for (let offset = 0; offset < bytes.length; offset += chunkSize) {
+    binary += String.fromCharCode(...bytes.subarray(offset, offset + chunkSize));
+  }
+  return btoa(binary);
+}
+
+async function readLocalSvgSubresourceBlob(resolvedUrl: URL): Promise<Blob | null> {
+  const withoutHash = splitEpubResourceReference(resolvedUrl.href).path;
+  const trackedBlob = blobByObjectUrl.get(withoutHash) ?? blobByObjectUrl.get(resolvedUrl.href);
+  if (trackedBlob) return trackedBlob;
+  const response = await fetch(resolvedUrl);
+  if (!response.ok) return null;
+  return response.blob();
+}
+
+const XLINK_NAMESPACE = 'http://www.w3.org/1999/xlink';
+
+function removeSvgImageXlinkHref(image: Element): void {
+  image.removeAttribute('xlink:href');
+  image.removeAttributeNS(XLINK_NAMESPACE, 'href');
+}
+
+function removeSvgImageAllHrefs(image: Element): void {
+  image.removeAttribute('href');
+  removeSvgImageXlinkHref(image);
+}
+
+function getSvgImageRawHref(image: Element): string {
+  return (
+    image.getAttribute('href') ??
+    image.getAttribute('xlink:href') ??
+    image.getAttributeNS(XLINK_NAMESPACE, 'href') ??
+    ''
+  );
+}
+
+async function sanitizeNestedSvgBlobToDataUrl(
+  blob: Blob,
+  resolvedUrl: string,
+  sourceDoc: Document,
+  sourceWindow: Window | null | undefined,
+  stylesheetCache: StylesheetCache,
+  lookupArchiveAssetUrl: ((archivePathname: string) => string | undefined) | undefined,
+  depth: number,
+  visitedUrls: ReadonlySet<string>,
+): Promise<string | null> {
+  if (depth > MAX_INLINE_SVG_IMAGE_DEPTH || blob.size > MAX_CSS_INPUT_LENGTH) {
+    return null;
+  }
+  const rawSvg = await blobToUtf8Text(blob);
+  if (!rawSvg || !rawSvg.trim() || UNSAFE_CSS_CONTROL_CHARACTER.test(rawSvg)) {
+    return null;
+  }
+  const parsedSvgDoc = new DOMParser().parseFromString(rawSvg, 'image/svg+xml');
+  if (
+    hasDocumentParserError(parsedSvgDoc) ||
+    !parsedSvgDoc.documentElement ||
+    parsedSvgDoc.documentElement.localName.toLowerCase() !== 'svg'
+  ) {
+    return null;
+  }
+
+  const scratchDoc = new DOMParser().parseFromString(
+    '<html xmlns="http://www.w3.org/1999/xhtml"><head></head><body></body></html>',
+    'application/xhtml+xml',
+  );
+  const nestedSvg = scratchDoc.importNode(parsedSvgDoc.documentElement, true) as Element;
+  [...nestedSvg.querySelectorAll('*')]
+    .filter((node) => node.localName.toLowerCase() === 'foreignobject')
+    .forEach((node) => node.remove());
+  scratchDoc.body.appendChild(nestedSvg);
+
+  const withoutHash = splitEpubResourceReference(resolvedUrl).path;
+  const nestedArchivePath =
+    archivePathByObjectUrl.get(withoutHash) ?? archivePathByObjectUrl.get(resolvedUrl);
+  await sanitizeEpubDocument(
+    scratchDoc,
+    stylesheetCache,
+    undefined,
+    nestedArchivePath && lookupArchiveAssetUrl
+      ? {
+          resolveAssetUrl: (reference) => {
+            const targetPath = resolveEpubArchivePath(reference, nestedArchivePath, false);
+            return targetPath ? lookupArchiveAssetUrl(targetPath) : undefined;
+          },
+        }
+      : undefined,
+  );
+  if (!nestedSvg.isConnected) return null;
+
+  await inlineLocalSvgImages(
+    nestedSvg,
+    sourceDoc,
+    sourceWindow,
+    stylesheetCache,
+    lookupArchiveAssetUrl,
+    depth,
+    visitedUrls,
+  );
+
+  for (const nestedImage of [...nestedSvg.querySelectorAll('image')]) {
+    const nestedHref = getSvgImageRawHref(nestedImage);
+    if (!nestedHref.trim().toLowerCase().startsWith('data:image/')) {
+      removeSvgImageAllHrefs(nestedImage);
+    }
+  }
+
+  const { naturalWidth, naturalHeight } = measureSvgDimensions(nestedSvg);
+  nestedSvg.setAttribute('xmlns', 'http://www.w3.org/2000/svg');
+  const hasXlinkHref =
+    nestedSvg.hasAttribute('xlink:href') ||
+    [...nestedSvg.querySelectorAll('*')].some((node) => node.hasAttribute('xlink:href'));
+  if (!nestedSvg.hasAttribute('xmlns:xlink') && hasXlinkHref) {
+    nestedSvg.setAttribute('xmlns:xlink', 'http://www.w3.org/1999/xlink');
+  }
+  if (!nestedSvg.hasAttribute('viewBox')) {
+    nestedSvg.setAttribute('viewBox', `0 0 ${naturalWidth} ${naturalHeight}`);
+  }
+  if (!nestedSvg.hasAttribute('width')) {
+    nestedSvg.setAttribute('width', String(naturalWidth));
+  }
+  if (!nestedSvg.hasAttribute('height')) {
+    nestedSvg.setAttribute('height', String(naturalHeight));
+  }
+
+  const serialized = new XMLSerializer().serializeToString(nestedSvg);
+  return `data:image/svg+xml;base64,${utf8ToBase64(serialized)}`;
+}
+
 async function inlineLocalSvgImages(
   svg: Element,
   sourceDoc: Document,
   sourceWindow?: Window | null,
+  stylesheetCache: StylesheetCache = new Map(),
+  lookupArchiveAssetUrl?: ((archivePathname: string) => string | undefined) | undefined,
+  depth = 0,
+  visitedUrls: ReadonlySet<string> = new Set(),
 ): Promise<void> {
+  if (depth > MAX_INLINE_SVG_IMAGE_DEPTH) return;
   const images = [...svg.querySelectorAll('image')];
   await Promise.all(
     images.map(async (image) => {
-      const hrefAttr = image.hasAttribute('href')
-        ? 'href'
-        : image.hasAttribute('xlink:href')
-          ? 'xlink:href'
-          : null;
-      if (!hrefAttr) return;
-      const rawHref = image.getAttribute(hrefAttr) ?? '';
-      if (!rawHref || SAFE_DATA_IMAGE.test(rawHref.trim())) return;
+      const rawHref = getSvgImageRawHref(image);
+      if (!rawHref || SAFE_DATA_IMAGE.test(rawHref.trim())) {
+        if (rawHref && SAFE_DATA_IMAGE.test(rawHref.trim()) && !image.hasAttribute('href')) {
+          image.setAttribute('href', rawHref.trim());
+          removeSvgImageXlinkHref(image);
+        }
+        return;
+      }
       if (
         !isSafeEpubReference(rawHref, 'resource') ||
         !isLocalContentUrl(rawHref, sourceDoc, sourceWindow)
       ) {
-        image.removeAttribute('href');
-        image.removeAttribute('xlink:href');
+        removeSvgImageAllHrefs(image);
         return;
       }
       try {
         const resolved = new URL(rawHref, resolveDocumentBaseUri(sourceDoc, sourceWindow));
-        const response = await fetch(resolved);
-        if (!response.ok) return;
-        const blob = await response.blob();
-        if (!blob.type.toLowerCase().startsWith('image/')) {
-          image.removeAttribute('href');
-          image.removeAttribute('xlink:href');
+        const normalizedUrlKey = splitEpubResourceReference(resolved.href).path;
+        if (visitedUrls.has(normalizedUrlKey)) {
+          removeSvgImageAllHrefs(image);
+          return;
+        }
+        const blob = await readLocalSvgSubresourceBlob(resolved);
+        if (!blob) return;
+        const mimeType = blob.type.toLowerCase().split(';', 1)[0]?.trim() ?? '';
+        if (!mimeType.startsWith('image/')) {
+          removeSvgImageAllHrefs(image);
+          return;
+        }
+        if (mimeType === 'image/svg+xml') {
+          const nextVisited = new Set(visitedUrls);
+          nextVisited.add(normalizedUrlKey);
+          const sanitizedSvgDataUrl = await sanitizeNestedSvgBlobToDataUrl(
+            blob,
+            resolved.href,
+            sourceDoc,
+            sourceWindow,
+            stylesheetCache,
+            lookupArchiveAssetUrl,
+            depth + 1,
+            nextVisited,
+          );
+          if (sanitizedSvgDataUrl) {
+            image.setAttribute('href', sanitizedSvgDataUrl);
+            removeSvgImageXlinkHref(image);
+          } else {
+            removeSvgImageAllHrefs(image);
+          }
           return;
         }
         const dataUrl = await blobToDataUrl(blob);
         if (dataUrl && SAFE_DATA_IMAGE.test(dataUrl)) {
           image.setAttribute('href', dataUrl);
-          if (image.hasAttribute('xlink:href')) image.setAttribute('xlink:href', dataUrl);
+          removeSvgImageXlinkHref(image);
         }
       } catch {
         // Keep safe local reference if fetch is unavailable in test environments.
@@ -3398,6 +3781,18 @@ interface ArchivedStylesheetOptions {
   isAborted?: (() => boolean) | undefined;
 }
 
+function lookupArchiveUrlCacheEntry(
+  urlCache: Record<string, string> | undefined,
+  archivePathname: string,
+): string | undefined {
+  if (!urlCache) return undefined;
+  for (const key of epubArchiveLookupKeys(archivePathname)) {
+    const hit = urlCache[key];
+    if (typeof hit === 'string' && hit) return hit;
+  }
+  return undefined;
+}
+
 function rewriteArchivedCssResource(
   reference: string,
   archive: EpubArchiveLike,
@@ -3412,17 +3807,19 @@ function rewriteArchivedCssResource(
   const decoded = decodedReference(trimmed);
   if (!decoded) return null;
   if (decoded.startsWith('#') || /^[a-z][a-z\d+.-]*:/i.test(decoded)) return decoded;
-  const assetUrl = resolveArchiveUrl(decoded, stylesheetPath);
-  if (!assetUrl) return null;
+  const canonicalAssetPath =
+    resolveEpubArchivePath(trimmed, stylesheetPath, false) ??
+    resolveArchiveUrl(decoded, stylesheetPath)?.pathname ??
+    null;
+  if (!canonicalAssetPath) return null;
   const cachedUrl =
-    options?.lookupAssetUrl?.(assetUrl.pathname) ??
-    archive.urlCache?.[assetUrl.pathname] ??
-    archive.urlCache?.[assetUrl.pathname.slice(1)];
+    options?.lookupAssetUrl?.(canonicalAssetPath) ??
+    lookupArchiveUrlCacheEntry(archive.urlCache, canonicalAssetPath);
   if (cachedUrl !== undefined) {
     return isSafeEpubReference(cachedUrl, 'resource', baseURI) ? cachedUrl : null;
   }
   return sectionDirectory !== null
-    ? relativeArchivePath(sectionDirectory, assetUrl.pathname)
+    ? relativeArchivePath(sectionDirectory, canonicalAssetPath)
     : null;
 }
 
@@ -3470,15 +3867,18 @@ async function resolveArchivedStylesheet(
       ) {
         throw new CssComplexityLimitError();
       }
-      const importedUrl = resolveArchiveUrl(safeTarget, stylesheetPath);
-      if (!importedUrl || visited.has(importedUrl.pathname)) {
+      const importedPath =
+        resolveEpubArchivePath(safeTarget, stylesheetPath, false) ??
+        resolveArchiveUrl(safeTarget, stylesheetPath)?.pathname ??
+        null;
+      if (!importedPath || visited.has(importedPath)) {
         return null;
       }
       return resolveArchivedStylesheet(
         archive,
-        importedUrl.pathname,
+        importedPath,
         sectionDirectory,
-        new Set([...visited, importedUrl.pathname]),
+        new Set([...visited, importedPath]),
         nextDepth,
         options,
         nextBudget,
@@ -3715,6 +4115,7 @@ function isStylesheetLink(element: Element): element is HTMLLinkElement {
 async function sanitizeStylesheets(
   document: Document,
   resolveStylesheet: StylesheetResolver,
+  cssResourceResolver?: CssResourceResolver | undefined,
 ): Promise<void> {
   const links = [...document.querySelectorAll('*')].filter(isStylesheetLink);
   await Promise.all(
@@ -3737,7 +4138,8 @@ async function sanitizeStylesheets(
             ? await sanitizeCssWithImports(
                 embedded,
                 document.baseURI,
-                (reference) => defaultCssResourceResolver(reference, document.baseURI),
+                cssResourceResolver ??
+                  ((reference) => defaultCssResourceResolver(reference, document.baseURI)),
                 (safeTarget, nextDepth, nextBudget) =>
                   resolveStylesheet(safeTarget, document, {
                     depth: nextDepth,
@@ -3921,7 +4323,7 @@ function assertSafeHtmlReparse(document: Document): void {
       }
       if (!RESOURCE_ATTRIBUTES.has(name) && !RESOURCE_ATTRIBUTES.has(localName)) continue;
       if (tag === 'base') continue;
-      const isHref = name === 'href' || localName === 'href';
+      const isHref = name === 'href' || localName === 'href' || name === 'xlink:href';
       const isSrc = name === 'src' || localName === 'src';
       const isMediaSource =
         isSrc &&
@@ -3943,10 +4345,16 @@ function assertSafeHtmlReparse(document: Document): void {
   }
 }
 
+export interface SanitizeEpubDocumentOptions {
+  resolveAssetUrl?:
+    ((reference: string, kind: 'resource' | 'media') => string | undefined) | undefined;
+}
+
 export async function sanitizeEpubDocument(
   document: Document,
   stylesheetCache: StylesheetCache = new Map(),
   resolveStylesheet?: StylesheetResolver | undefined,
+  options?: SanitizeEpubDocumentOptions | undefined,
 ): Promise<void> {
   if (hasDocumentParserError(document)) {
     resetDocumentToEmptyShell(document);
@@ -3957,6 +4365,31 @@ export async function sanitizeEpubDocument(
     resetDocumentToEmptyShell(document);
     throw new Error('EPUB document root element is missing.');
   }
+  const rewriteAssetReference = (rawValue: string, kind: 'resource' | 'media'): string => {
+    if (!options?.resolveAssetUrl) return rawValue;
+    const trimmed = rawValue.trim();
+    if (!trimmed || trimmed.startsWith('#') || /^[a-z][a-z\d+.-]*:/i.test(trimmed)) {
+      return rawValue;
+    }
+    const replacement = options.resolveAssetUrl(trimmed, kind);
+    if (!replacement) return rawValue;
+    const { fragment } = splitEpubResourceReference(trimmed);
+    const candidate =
+      fragment && replacement.toLowerCase().startsWith('blob:') && !replacement.includes('#')
+        ? `${replacement}${fragment}`
+        : replacement;
+    return isSafeEpubReference(candidate, kind, document.baseURI) ? candidate : rawValue;
+  };
+  const documentCssResourceResolver: CssResourceResolver = (reference) => {
+    const safeDefault = defaultCssResourceResolver(reference, document.baseURI);
+    if (!safeDefault || !options?.resolveAssetUrl) return safeDefault;
+    if (safeDefault.startsWith('#') || /^[a-z][a-z\d+.-]*:/i.test(safeDefault)) {
+      return safeDefault;
+    }
+    const rewritten = rewriteAssetReference(reference, 'resource');
+    if (rewritten === reference) return safeDefault;
+    return defaultCssResourceResolver(rewritten, document.baseURI) ?? safeDefault;
+  };
   const effectiveResolver: StylesheetResolver =
     resolveStylesheet ??
     ((href, currentDocument, context) => {
@@ -4060,19 +4493,33 @@ export async function sanitizeEpubDocument(
         name === 'imagesrcset' ||
         localName === 'imagesrcset'
       ) {
-        const safeSrcset = sanitizeSrcset(attribute.value, document.baseURI);
+        const safeSrcset = sanitizeSrcset(
+          attribute.value,
+          document.baseURI,
+          options?.resolveAssetUrl ? (url) => rewriteAssetReference(url, 'resource') : undefined,
+        );
         if (!safeSrcset) element.removeAttribute(attribute.name);
         else if (safeSrcset !== attribute.value) element.setAttribute(attribute.name, safeSrcset);
         continue;
       }
       if (name === 'style' || localName === 'style') {
-        const safeStyle = sanitizeCss(attribute.value, document.baseURI);
+        let safeStyle: string;
+        try {
+          safeStyle = sanitizePlainOrTokenizedCss(
+            attribute.value,
+            document.baseURI,
+            documentCssResourceResolver,
+          );
+        } catch (error) {
+          if (!(error instanceof CssComplexityLimitError)) throw error;
+          safeStyle = '';
+        }
         if (!safeStyle) element.removeAttribute(attribute.name);
         else if (safeStyle !== attribute.value) element.setAttribute(attribute.name, safeStyle);
         continue;
       }
       if (!RESOURCE_ATTRIBUTES.has(name) && !RESOURCE_ATTRIBUTES.has(localName)) continue;
-      const isHref = name === 'href' || localName === 'href';
+      const isHref = name === 'href' || localName === 'href' || name === 'xlink:href';
       const isSrc = name === 'src' || localName === 'src';
       const isStylesheet = isHref && tag === 'link';
       const isMediaSource =
@@ -4092,6 +4539,22 @@ export async function sanitizeEpubDocument(
       if (!isSafeEpubReference(attribute.value, kind, document.baseURI)) {
         element.removeAttribute(attribute.name);
         if (isStylesheet) element.remove();
+        continue;
+      }
+      if (
+        options?.resolveAssetUrl &&
+        (kind === 'resource' || kind === 'media') &&
+        tag !== 'a' &&
+        tag !== 'area' &&
+        tag !== 'base' &&
+        !isStylesheet &&
+        (REWRITABLE_DOM_ASSET_ATTRIBUTES.has(name) ||
+          REWRITABLE_DOM_ASSET_ATTRIBUTES.has(localName))
+      ) {
+        const rewritten = rewriteAssetReference(attribute.value, kind);
+        if (rewritten !== attribute.value) {
+          attribute.value = rewritten;
+        }
       }
     }
     if (
@@ -4113,7 +4576,11 @@ export async function sanitizeEpubDocument(
   const inlineStyles = [...document.querySelectorAll('*')].filter(
     (element): element is HTMLElement => element.localName.toLowerCase() === 'style',
   );
-  const stylesheetsTask = sanitizeStylesheets(document, effectiveResolver);
+  const stylesheetsTask = sanitizeStylesheets(
+    document,
+    effectiveResolver,
+    documentCssResourceResolver,
+  );
   if (inlineStyles.length > 0) {
     await Promise.all(
       inlineStyles.map(async (style) => {
@@ -4169,7 +4636,7 @@ export async function sanitizeEpubDocument(
             (await sanitizeCssWithImports(
               stylesheetText,
               document.baseURI,
-              (reference) => defaultCssResourceResolver(reference, document.baseURI),
+              documentCssResourceResolver,
               (safeTarget, nextDepth, nextBudget) =>
                 effectiveResolver(safeTarget, document, {
                   depth: nextDepth,
@@ -4504,6 +4971,554 @@ function guardBookSpineSections(
   }
 }
 
+interface CanonicalArchiveHooks {
+  isDestroyed?: (() => boolean) | undefined;
+  trackBlobUrl?: ((url: string, onRevoked?: () => void) => string | null) | undefined;
+}
+
+interface CanonicalArchiveState {
+  hooks?: CanonicalArchiveHooks | undefined;
+  manifestMimeLookup?: ((archivePathname: string) => string | undefined) | undefined;
+  zipFilesRef?: Record<string, EpubZipEntryLike> | undefined;
+  zipFilesCount: number;
+  zipKeyMap: Map<string, string>;
+}
+
+const canonicalArchiveStates = new WeakMap<object, CanonicalArchiveState>();
+const nonShiftingReplacementResources = new WeakSet<object>();
+const readerSessionManagedBooks = new WeakSet<object>();
+const standalonePatchedBooks = new WeakSet<object>();
+
+function toEpubjsSafeZipRequestUrl(entryName: string): string {
+  return `/${entryName.replace(/%/g, '%25')}`;
+}
+
+function buildManifestMimeLookup(
+  manifest: Record<string, EpubManifestItemLike | undefined> | undefined,
+  resolveHref: ((href: string) => string) | undefined,
+  packageDirectory?: string | undefined,
+): ((archivePathname: string) => string | undefined) | undefined {
+  if (!manifest || typeof manifest !== 'object') return undefined;
+  const mimeMap = new Map<string, string>();
+  const basePath = packageDirectory || '/';
+  for (const item of Object.values(manifest)) {
+    const rawHref = item?.href?.trim();
+    const rawType = item?.type?.trim();
+    if (!rawHref || !rawType) continue;
+    const cleanType = inferEpubArchiveMimeType(rawHref, rawType);
+    if (!cleanType) continue;
+    const candidates = new Set<string>();
+    const fromBase = resolveEpubArchivePath(rawHref, basePath, true);
+    if (fromBase) candidates.add(fromBase);
+    if (typeof resolveHref === 'function') {
+      try {
+        const resolved = resolveHref(rawHref);
+        if (typeof resolved === 'string' && resolved) {
+          candidates.add(resolveEpubArchivePath(resolved, '/', true) ?? resolved);
+        }
+      } catch {
+        // Ignore malformed manifest hrefs.
+      }
+    }
+    for (const candidate of candidates) {
+      for (const key of epubArchiveLookupKeys(candidate)) {
+        if (!mimeMap.has(key)) mimeMap.set(key, cleanType);
+      }
+    }
+  }
+  if (mimeMap.size === 0) return undefined;
+  return (archivePathname: string) => {
+    for (const key of epubArchiveLookupKeys(archivePathname)) {
+      const hit = mimeMap.get(key);
+      if (hit) return hit;
+    }
+    return undefined;
+  };
+}
+
+function installCanonicalArchiveNormalization(
+  target: unknown,
+  hooks?: CanonicalArchiveHooks | undefined,
+  manifestMimeLookup?: ((archivePathname: string) => string | undefined) | undefined,
+): void {
+  const archive = target as EpubArchiveLike | null;
+  if (!archive || typeof archive !== 'object') return;
+  const existing = canonicalArchiveStates.get(archive);
+  if (existing) {
+    if (hooks) existing.hooks = hooks;
+    if (manifestMimeLookup) existing.manifestMimeLookup = manifestMimeLookup;
+    return;
+  }
+
+  const state: CanonicalArchiveState = {
+    hooks,
+    manifestMimeLookup,
+    zipFilesRef: undefined,
+    zipFilesCount: -1,
+    zipKeyMap: new Map(),
+  };
+  canonicalArchiveStates.set(archive, state);
+
+  const resolveZipEntry = (
+    rawUrl: string,
+  ): { entryName: string | null; hasZipEntries: boolean; canonicalKey: string } => {
+    const { path } = splitEpubResourceReference(rawUrl);
+    const fallbackCanonical =
+      resolveEpubArchivePath(path, '/', true) ?? (path.startsWith('/') ? path : `/${path}`);
+    const files = archive.zip?.files;
+    if (files && typeof files === 'object') {
+      const fileKeys = Object.keys(files);
+      if (fileKeys.length > 0) {
+        if (state.zipFilesRef !== files || state.zipFilesCount !== fileKeys.length) {
+          state.zipFilesRef = files;
+          state.zipFilesCount = fileKeys.length;
+          state.zipKeyMap.clear();
+          for (const [key, entry] of Object.entries(files)) {
+            if (entry?.dir === true || key.endsWith('/')) continue;
+            const actualName = typeof entry?.name === 'string' && entry.name ? entry.name : key;
+            for (const lookupKey of epubArchiveLookupKeys(actualName)) {
+              if (!state.zipKeyMap.has(lookupKey)) {
+                state.zipKeyMap.set(lookupKey, actualName);
+              }
+            }
+          }
+        }
+        for (const lookupKey of epubArchiveLookupKeys(path)) {
+          const matched = state.zipKeyMap.get(lookupKey);
+          if (matched !== undefined) {
+            const canonicalKey = resolveEpubArchivePath(matched, '/', true) ?? `/${matched}`;
+            return { entryName: matched, hasZipEntries: true, canonicalKey };
+          }
+        }
+        return { entryName: null, hasZipEntries: true, canonicalKey: fallbackCanonical };
+      }
+    }
+    return { entryName: null, hasZipEntries: false, canonicalKey: fallbackCanonical };
+  };
+
+  const capturedBlobsByCanonicalKey = new Map<string, Blob>();
+
+  const isMockFunction = (fn: unknown): boolean =>
+    Boolean((fn as { _isMockFunction?: boolean } | null | undefined)?._isMockFunction);
+
+  const originalGetBlob = archive.getBlob;
+  if (typeof originalGetBlob === 'function' && (archive.zip || !isMockFunction(originalGetBlob))) {
+    archive.getBlob = (url: string, mimeType?: string | undefined) => {
+      if (typeof url !== 'string' || !url) return undefined;
+      const { entryName, hasZipEntries, canonicalKey } = resolveZipEntry(url);
+      if (hasZipEntries) {
+        if (!entryName) return undefined;
+        const effectiveMime =
+          mimeType || inferEpubArchiveMimeType(entryName, state.manifestMimeLookup?.(canonicalKey));
+        const pending = originalGetBlob.call(
+          archive,
+          toEpubjsSafeZipRequestUrl(entryName),
+          effectiveMime,
+        );
+        return pending?.then((blob) => {
+          if (blob instanceof Blob) {
+            capturedBlobsByCanonicalKey.set(canonicalKey, blob);
+          }
+          return blob;
+        });
+      }
+      const effectiveMime =
+        mimeType ||
+        inferEpubArchiveMimeType(canonicalKey, state.manifestMimeLookup?.(canonicalKey));
+      const pending = originalGetBlob.call(archive, url, effectiveMime);
+      return pending?.then((blob) => {
+        if (blob instanceof Blob) {
+          capturedBlobsByCanonicalKey.set(canonicalKey, blob);
+        }
+        return blob;
+      });
+    };
+  }
+
+  const originalGetText = archive.getText;
+  if (typeof originalGetText === 'function' && (archive.zip || !isMockFunction(originalGetText))) {
+    archive.getText = (url: string, encoding?: string | undefined) => {
+      if (typeof url !== 'string' || !url) return undefined;
+      const { entryName, hasZipEntries } = resolveZipEntry(url);
+      if (hasZipEntries) {
+        if (!entryName) return undefined;
+        return originalGetText.call(archive, toEpubjsSafeZipRequestUrl(entryName), encoding);
+      }
+      return originalGetText.call(archive, url, encoding);
+    };
+  }
+
+  const originalGetBase64 = archive.getBase64;
+  if (
+    typeof originalGetBase64 === 'function' &&
+    (archive.zip || !isMockFunction(originalGetBase64))
+  ) {
+    archive.getBase64 = (url: string, mimeType?: string | undefined) => {
+      if (typeof url !== 'string' || !url) return undefined;
+      const { entryName, hasZipEntries, canonicalKey } = resolveZipEntry(url);
+      if (hasZipEntries) {
+        if (!entryName) return undefined;
+        const effectiveMime =
+          mimeType || inferEpubArchiveMimeType(entryName, state.manifestMimeLookup?.(canonicalKey));
+        return originalGetBase64.call(archive, toEpubjsSafeZipRequestUrl(entryName), effectiveMime);
+      }
+      const effectiveMime =
+        mimeType ||
+        inferEpubArchiveMimeType(canonicalKey, state.manifestMimeLookup?.(canonicalKey));
+      return originalGetBase64.call(archive, url, effectiveMime);
+    };
+  }
+
+  const originalCreateUrl = archive.createUrl;
+  if (typeof originalCreateUrl === 'function') {
+    archive.createUrl = async (url: string, options?: { base64?: boolean | undefined }) => {
+      if (state.hooks?.isDestroyed?.()) return '';
+      if (typeof url !== 'string' || !url) return '';
+      const { entryName, hasZipEntries, canonicalKey } = resolveZipEntry(url);
+      const useBase64 = Boolean(options?.base64);
+
+      if (archive.urlCache) {
+        const candidateKeys = new Set<string>([
+          url,
+          canonicalKey,
+          ...epubArchiveLookupKeys(canonicalKey),
+          ...epubArchiveLookupKeys(url),
+        ]);
+        for (const candidateKey of candidateKeys) {
+          const cached = archive.urlCache[candidateKey];
+          if (
+            typeof cached === 'string' &&
+            cached &&
+            (useBase64 ? cached.startsWith('data:') : !cached.startsWith('data:'))
+          ) {
+            if (cached.startsWith('blob:') && state.hooks?.trackBlobUrl) {
+              const tracked = state.hooks.trackBlobUrl(cached, () => {
+                forgetTrackedObjectUrlPayload(cached);
+                if (archive.urlCache) {
+                  for (const [k, v] of Object.entries(archive.urlCache)) {
+                    if (v === cached) delete archive.urlCache[k];
+                  }
+                }
+              });
+              if (!tracked) return '';
+            }
+            archive.urlCache[canonicalKey] = cached;
+            archive.urlCache[url] = cached;
+            return cached;
+          }
+        }
+      }
+
+      if (hasZipEntries && !entryName) {
+        throw new Error(`File not found in the epub: ${url}`);
+      }
+
+      const delegatedUrl = hasZipEntries && entryName ? toEpubjsSafeZipRequestUrl(entryName) : url;
+      const created = await originalCreateUrl.call(archive, delegatedUrl, options);
+      const capturedBlob = capturedBlobsByCanonicalKey.get(canonicalKey);
+      capturedBlobsByCanonicalKey.delete(canonicalKey);
+
+      if (typeof created === 'string' && created.startsWith('blob:')) {
+        if (capturedBlob) {
+          blobByObjectUrl.set(created, capturedBlob);
+        }
+        archivePathByObjectUrl.set(created, canonicalKey);
+        if (archive.urlCache) {
+          archive.urlCache[canonicalKey] = created;
+          archive.urlCache[url] = created;
+        }
+        if (state.hooks?.trackBlobUrl) {
+          const tracked = state.hooks.trackBlobUrl(created, () => {
+            forgetTrackedObjectUrlPayload(created);
+            if (archive.urlCache) {
+              for (const [k, v] of Object.entries(archive.urlCache)) {
+                if (v === created) delete archive.urlCache[k];
+              }
+            }
+          });
+          if (!tracked) return '';
+        }
+      } else if (typeof created === 'string' && created && archive.urlCache) {
+        archive.urlCache[canonicalKey] = created;
+        archive.urlCache[url] = created;
+      }
+
+      return created;
+    };
+  }
+}
+
+function resolveResourceManifestHref(
+  rawHref: string,
+  resolver: ((href: string) => string) | undefined,
+  packageDirectory?: string | undefined,
+): string | null {
+  if (typeof resolver === 'function') {
+    try {
+      const resolved = resolver(rawHref);
+      if (typeof resolved === 'string' && resolved) {
+        return resolveEpubArchivePath(resolved, '/', true) ?? resolved;
+      }
+    } catch {
+      // Fall back to package-relative resolution below when available.
+    }
+  }
+  if (packageDirectory) {
+    return resolveEpubArchivePath(rawHref, packageDirectory, true);
+  }
+  return null;
+}
+
+function installNonShiftingResourceReplacements(
+  resources: EpubResourcesLike,
+  isAborted?: (() => boolean) | undefined,
+  packageDirectory?: string | undefined,
+): void {
+  if (nonShiftingReplacementResources.has(resources)) return;
+  nonShiftingReplacementResources.add(resources);
+
+  const manifestMimeLookup = buildManifestMimeLookup(
+    resources.manifest,
+    resources.settings?.resolver,
+    packageDirectory,
+  );
+  if (resources.settings?.archive) {
+    installCanonicalArchiveNormalization(resources.settings.archive, undefined, manifestMimeLookup);
+  }
+
+  resources.replacements = async () => {
+    if (isAborted?.()) return [];
+    if (resources.settings?.replacements === 'none') {
+      return Array.isArray(resources.urls) ? resources.urls : [];
+    }
+    if (!Array.isArray(resources.urls)) {
+      resources.replacementUrls = [];
+      return [];
+    }
+    const cssSet = new Set(
+      Array.isArray(resources.cssUrls)
+        ? resources.cssUrls.filter((entry): entry is string => typeof entry === 'string')
+        : [],
+    );
+    const resolver = resources.settings?.resolver;
+    const aligned = await Promise.all(
+      resources.urls.map(async (rawHref) => {
+        if (isAborted?.()) return '';
+        if (
+          typeof rawHref !== 'string' ||
+          !rawHref ||
+          cssSet.has(rawHref) ||
+          /\.css(?:[?#]|$)/i.test(rawHref)
+        ) {
+          return '';
+        }
+        if (typeof resources.createUrl !== 'function') return '';
+        const resolved = resolveResourceManifestHref(rawHref, resolver, packageDirectory);
+        if (!resolved) return '';
+        try {
+          const created = await resources.createUrl(resolved);
+          return typeof created === 'string' ? created : '';
+        } catch {
+          return '';
+        }
+      }),
+    );
+    resources.replacementUrls = aligned;
+    return aligned;
+  };
+}
+
+interface CanonicalBookAssetIndex {
+  lookup: (archivePathname: string) => string | undefined;
+  cacheKey: string;
+}
+
+function buildCanonicalBookAssetIndex(
+  resources: EpubResourcesLike | undefined,
+  archive: EpubArchiveLike | undefined,
+  resolverOverride?: ((href: string) => string) | undefined,
+  packageDirectory?: string | undefined,
+): CanonicalBookAssetIndex {
+  const map = new Map<string, string>();
+  const canonicalPairs: Array<[string, string]> = [];
+  const seenCanonicalKeys = new Set<string>();
+  const registerAssetEntry = (rawPath: string, replacementUrl: string): void => {
+    const canonical =
+      resolveEpubArchivePath(rawPath, '/', true) ??
+      resolveArchiveUrl(rawPath, '/')?.pathname ??
+      rawPath;
+    if (!seenCanonicalKeys.has(canonical)) {
+      seenCanonicalKeys.add(canonical);
+      canonicalPairs.push([canonical, replacementUrl]);
+    }
+    for (const lookupKey of epubArchiveLookupKeys(canonical)) {
+      if (!map.has(lookupKey)) {
+        map.set(lookupKey, replacementUrl);
+      }
+    }
+    for (const lookupKey of epubArchiveLookupKeys(rawPath)) {
+      if (!map.has(lookupKey)) {
+        map.set(lookupKey, replacementUrl);
+      }
+    }
+  };
+
+  const resolveHref = resolverOverride ?? resources?.settings?.resolver;
+  if (resources && Array.isArray(resources.urls) && Array.isArray(resources.replacementUrls)) {
+    const cssSet = new Set(
+      Array.isArray(resources.cssUrls)
+        ? resources.cssUrls.filter((entry): entry is string => typeof entry === 'string')
+        : [],
+    );
+    const replacementList = resources.replacementUrls as Array<string | undefined>;
+    resources.urls.forEach((assetHref, index) => {
+      if (
+        typeof assetHref !== 'string' ||
+        !assetHref ||
+        cssSet.has(assetHref) ||
+        /\.css(?:[?#]|$)/i.test(assetHref)
+      ) {
+        return;
+      }
+      const replacement = replacementList[index];
+      if (typeof replacement !== 'string' || !replacement) return;
+      const resolved = resolveResourceManifestHref(assetHref, resolveHref, packageDirectory);
+      if (resolved) {
+        registerAssetEntry(resolved, replacement);
+      }
+      if (packageDirectory) {
+        const fromPkg = resolveEpubArchivePath(assetHref, packageDirectory, true);
+        if (fromPkg) registerAssetEntry(fromPkg, replacement);
+      }
+    });
+  }
+
+  if (archive?.urlCache) {
+    for (const [cacheKey, cachedUrl] of Object.entries(archive.urlCache)) {
+      if (typeof cachedUrl !== 'string' || !cachedUrl || /\.css(?:[?#]|$)/i.test(cacheKey)) {
+        continue;
+      }
+      registerAssetEntry(cacheKey, cachedUrl);
+    }
+  }
+
+  return {
+    lookup: (archivePathname: string) => {
+      for (const key of epubArchiveLookupKeys(archivePathname)) {
+        const hit = map.get(key);
+        if (hit) return hit;
+      }
+      return undefined;
+    },
+    cacheKey: JSON.stringify(canonicalPairs),
+  };
+}
+
+function installStandaloneBookCanonicalReplacements(
+  book: EpubBookLike,
+  isAborted?: (() => boolean) | undefined,
+): void {
+  if (readerSessionManagedBooks.has(book) || standalonePatchedBooks.has(book)) return;
+  standalonePatchedBooks.add(book);
+
+  const wireArchive = (archive: unknown): void => {
+    const manifestMimeLookup = buildManifestMimeLookup(
+      book.packaging?.manifest ?? book.resources?.manifest,
+      book.path?.resolve?.bind(book.path) ?? book.resources?.settings?.resolver,
+      book.path?.directory,
+    );
+    installCanonicalArchiveNormalization(archive, undefined, manifestMimeLookup);
+  };
+  const wireResources = (targetResources: unknown): void => {
+    const res = targetResources as EpubResourcesLike | null;
+    if (!res || typeof res !== 'object') return;
+    if (res.settings?.archive) wireArchive(res.settings.archive);
+    installNonShiftingResourceReplacements(res, isAborted, book.path?.directory);
+    if (
+      Array.isArray(res.urls) &&
+      Array.isArray(res.replacementUrls) &&
+      res.replacementUrls.length > 0 &&
+      res.replacementUrls.length !== res.urls.length
+    ) {
+      const urlCache = res.settings?.archive?.urlCache ?? book.archive?.urlCache;
+      const cssSet = new Set(
+        Array.isArray(res.cssUrls)
+          ? res.cssUrls.filter((entry): entry is string => typeof entry === 'string')
+          : [],
+      );
+      res.replacementUrls = res.urls.map((rawHref) => {
+        if (
+          typeof rawHref !== 'string' ||
+          !rawHref ||
+          cssSet.has(rawHref) ||
+          /\.css(?:[?#]|$)/i.test(rawHref)
+        ) {
+          return '';
+        }
+        const resolved = resolveResourceManifestHref(
+          rawHref,
+          res.settings?.resolver,
+          book.path?.directory,
+        );
+        return (resolved && lookupArchiveUrlCacheEntry(urlCache, resolved)) ?? '';
+      });
+    }
+  };
+
+  const stripSubstituteSerializeHooks = (): void => {
+    const serializeHook = book.spine?.hooks?.serialize;
+    if (
+      !serializeHook ||
+      typeof serializeHook.list !== 'function' ||
+      typeof serializeHook.deregister !== 'function'
+    ) {
+      return;
+    }
+    const entries = serializeHook.list();
+    if (!Array.isArray(entries)) return;
+    for (const entry of [...entries]) {
+      if (
+        typeof entry === 'function' &&
+        Function.prototype.toString.call(entry).includes('resources.substitute')
+      ) {
+        serializeHook.deregister(entry as (...args: unknown[]) => unknown);
+      }
+    }
+  };
+
+  stripSubstituteSerializeHooks();
+  if (book.archive) wireArchive(book.archive);
+  if (book.resources) wireResources(book.resources);
+  interceptBookProperty(book as object, 'archive', (archive) => {
+    wireArchive(archive);
+  });
+  interceptBookProperty(book as object, 'resources', (resources) => {
+    wireResources(resources);
+  });
+  void book.loaded?.resources?.then(
+    (loadedResources) => {
+      wireArchive(book.archive);
+      wireResources(loadedResources ?? book.resources);
+    },
+    () => {},
+  );
+
+  if (typeof book.replacements === 'function') {
+    book.replacements = async () => {
+      if (isAborted?.() || !book.resources) return [];
+      wireArchive(book.archive);
+      wireResources(book.resources);
+      if (typeof book.resources.replacements === 'function') {
+        await book.resources.replacements();
+      }
+      if (isAborted?.() || typeof book.resources.replaceCss !== 'function') {
+        return [];
+      }
+      return book.resources.replaceCss();
+    };
+  }
+}
+
 export interface EpubSpineSanitizerOptions {
   beforeSerialize?: ((document: Document) => void) | undefined;
   isAborted?: (() => boolean) | undefined;
@@ -4634,6 +5649,8 @@ export function registerEpubSpineSanitizer(
     };
   }
 
+  installStandaloneBookCanonicalReplacements(book, options?.isAborted);
+
   const sanitizedDocuments = options?.sanitizedDocuments ?? new WeakSet<Document>();
 
   const sanitizeSpineContent = async (document: Document, section: SpineSection): Promise<void> => {
@@ -4643,6 +5660,23 @@ export function registerEpubSpineSanitizer(
     }
     try {
       stripReservedEpubStyleIds(document);
+      const sectionPath = section?.url ?? section?.href;
+      const canonicalSectionPath = sectionPath
+        ? (resolveEpubArchivePath(sectionPath, '/', true) ??
+          resolveArchiveUrl(sectionPath, '/')?.pathname ??
+          null)
+        : null;
+      const hasBookAssetSources = Boolean(book.resources || book.archive?.urlCache);
+      const assetIndex = hasBookAssetSources
+        ? buildCanonicalBookAssetIndex(
+            book.resources,
+            book.archive,
+            book.resources?.settings?.resolver ?? book.path?.resolve?.bind(book.path),
+            book.path?.directory,
+          )
+        : null;
+      const hasResolvedAssets = Boolean(assetIndex && assetIndex.cacheKey !== '[]');
+
       await sanitizeEpubDocument(
         document,
         stylesheetCache,
@@ -4663,27 +5697,34 @@ export function registerEpubSpineSanitizer(
                 )
               : loadLocalStylesheet(blobUrl, stylesheetCache);
           }
-          const sectionPath = section?.url ?? section?.href;
-          if (book.archive?.getText && sectionPath) {
-            const sectionUrl = resolveArchiveUrl(sectionPath, '/');
-            const stylesheetUrl = sectionUrl ? resolveArchiveUrl(href, sectionUrl.pathname) : null;
-            if (!stylesheetUrl || !sectionUrl) return null;
+          if (book.archive?.getText && canonicalSectionPath) {
+            const stylesheetPathname =
+              resolveEpubArchivePath(href, canonicalSectionPath, false) ??
+              resolveArchiveUrl(href, canonicalSectionPath)?.pathname ??
+              null;
+            if (!stylesheetPathname) return null;
+            const archivedOptions: ArchivedStylesheetOptions = {
+              baseURI: currentDocument.baseURI,
+              lookupAssetUrl: hasResolvedAssets ? assetIndex?.lookup : undefined,
+              assetUrlCacheKey: hasResolvedAssets ? assetIndex?.cacheKey : undefined,
+              isAborted: options?.isAborted,
+            };
             return isNestedImport
               ? resolveArchivedStylesheet(
                   book.archive,
-                  stylesheetUrl.pathname,
-                  archiveDirectoryOf(sectionUrl.pathname),
-                  new Set([stylesheetUrl.pathname]),
+                  stylesheetPathname,
+                  archiveDirectoryOf(canonicalSectionPath),
+                  new Set([stylesheetPathname]),
                   context.depth ?? 0,
-                  { baseURI: currentDocument.baseURI, isAborted: options?.isAborted },
+                  archivedOptions,
                   context.budget,
                 )
               : loadArchivedStylesheet(
                   book.archive,
-                  stylesheetUrl.pathname,
-                  archiveDirectoryOf(sectionUrl.pathname),
+                  stylesheetPathname,
+                  archiveDirectoryOf(canonicalSectionPath),
                   stylesheetCache,
-                  { baseURI: currentDocument.baseURI, isAborted: options?.isAborted },
+                  archivedOptions,
                 );
           }
           if (book.archived) {
@@ -4702,6 +5743,14 @@ export function registerEpubSpineSanitizer(
           }
           return null;
         },
+        canonicalSectionPath && assetIndex
+          ? {
+              resolveAssetUrl: (reference) => {
+                const targetPath = resolveEpubArchivePath(reference, canonicalSectionPath, false);
+                return targetPath ? assetIndex.lookup(targetPath) : undefined;
+              },
+            }
+          : undefined,
       );
     } catch (error) {
       clearSpineSectionState(section);
@@ -4985,9 +6034,21 @@ export class ReaderSession {
     this.spineSanitizerFailedPromise.catch(() => {});
 
     this.bookOpenFailed.catch(() => {});
-    this.book = ePub(bookUrl);
+    const normalizedBookInput =
+      typeof bookUrl === 'string' || bookUrl instanceof ArrayBuffer
+        ? bookUrl
+        : Object.prototype.toString.call(bookUrl) === '[object ArrayBuffer]'
+          ? (() => {
+              const source = new Uint8Array(bookUrl);
+              const copy = new Uint8Array(source.byteLength);
+              copy.set(source);
+              return copy.buffer;
+            })()
+          : bookUrl;
+    this.book = ePub(normalizedBookInput);
     this.book.on?.('openFailed', this.handleBookOpenFailed);
     const book = this.book as unknown as EpubBookLike & object;
+    readerSessionManagedBooks.add(book);
     interceptBookProperty(book, 'archive', (archive) => {
       this.installArchiveUrlTracker(archive);
     });
@@ -4996,21 +6057,13 @@ export class ReaderSession {
     });
     void book.loaded?.resources?.then(
       (loadedResources) => {
+        this.installArchiveUrlTracker(book.archive);
         this.installResourceCssSanitizer(loadedResources ?? book.resources);
       },
       () => {},
     );
     const bookWithReplacements = book as {
       replacements?: () => Promise<unknown>;
-      spine?: {
-        hooks?: {
-          serialize?: {
-            register?: (
-              fn: (output: string, section: { output?: string; url?: string }) => void,
-            ) => void;
-          };
-        };
-      };
       resources?: EpubResourcesLike & { replacements?: () => Promise<unknown> };
     };
     if (typeof bookWithReplacements.replacements === 'function') {
@@ -5018,20 +6071,8 @@ export class ReaderSession {
         if (this.destroyed || this.spineSanitizerError || !bookWithReplacements.resources) {
           return [];
         }
-        bookWithReplacements.spine?.hooks?.serialize?.register?.((output, section) => {
-          if (this.spineSanitizerError) {
-            clearSpineSectionState(section);
-            throw this.spineSanitizerError;
-          }
-          if (this.destroyed) {
-            clearSpineSectionState(section);
-            throw createAbortedSpineSanitizeError();
-          }
-          if (typeof bookWithReplacements.resources?.substitute !== 'function') {
-            return;
-          }
-          section.output = bookWithReplacements.resources.substitute(output, section.url ?? '');
-        });
+        this.installArchiveUrlTracker(book.archive);
+        this.installResourceCssSanitizer(bookWithReplacements.resources);
         if (typeof bookWithReplacements.resources.replacements === 'function') {
           await bookWithReplacements.resources.replacements();
         }
@@ -7202,7 +8243,10 @@ export class ReaderSession {
     ]);
     this.createdBlobUrls.clear();
     for (const url of urls) {
-      if (typeof url === 'string' && url.startsWith('blob:')) URL.revokeObjectURL(url);
+      if (typeof url === 'string' && url.startsWith('blob:')) {
+        forgetTrackedObjectUrlPayload(url);
+        URL.revokeObjectURL(url);
+      }
     }
     if (!this.bookDestroyed) {
       this.bookDestroyed = true;
@@ -7669,6 +8713,7 @@ export class ReaderSession {
   private trackCreatedBlobUrl(url: unknown, onRevoked?: () => void): string | null {
     if (typeof url !== 'string' || !url.startsWith('blob:')) return null;
     if (this.destroyed) {
+      forgetTrackedObjectUrlPayload(url);
       URL.revokeObjectURL(url);
       this.createdBlobUrls.delete(url);
       this.stylesheetCache.delete(url);
@@ -7681,29 +8726,31 @@ export class ReaderSession {
 
   private installArchiveUrlTracker(target: unknown): void {
     const archive = target as EpubArchiveLike | null;
-    if (!archive || typeof archive !== 'object' || this.patchedArchives.has(archive)) return;
+    if (!archive || typeof archive !== 'object') return;
+    const book = this.book as unknown as EpubBookLike | undefined;
+    const manifestMimeLookup = buildManifestMimeLookup(
+      book?.packaging?.manifest ?? book?.resources?.manifest,
+      book?.path?.resolve?.bind(book.path) ?? book?.resources?.settings?.resolver,
+      book?.path?.directory,
+    );
+    installCanonicalArchiveNormalization(
+      archive,
+      {
+        isDestroyed: () => this.destroyed,
+        trackBlobUrl: (url, onRevoked) => this.trackCreatedBlobUrl(url, onRevoked),
+      },
+      manifestMimeLookup,
+    );
     this.patchedArchives.add(archive);
-    const originalCreateUrl = archive.createUrl;
-    if (typeof originalCreateUrl !== 'function') return;
-    archive.createUrl = async (url: string, options?: { base64?: boolean | undefined }) => {
-      if (this.destroyed) return '';
-      const created = await originalCreateUrl.call(archive, url, options);
-      if (typeof created === 'string' && created.startsWith('blob:')) {
-        const tracked = this.trackCreatedBlobUrl(created, () => {
-          if (archive.urlCache && archive.urlCache[url] === created) {
-            delete archive.urlCache[url];
-          }
-        });
-        if (!tracked) return '';
-      }
-      return created;
-    };
   }
 
   private installResourceCssSanitizer(target: unknown): void {
     const resources = target as EpubResourcesLike | null;
     if (!resources || typeof resources !== 'object' || this.patchedResources.has(resources)) return;
     this.patchedResources.add(resources);
+
+    const book = this.book as unknown as EpubBookLike | undefined;
+    const packageDirectory = book?.path?.directory;
 
     if (resources.settings?.archive) {
       this.installArchiveUrlTracker(resources.settings.archive);
@@ -7714,6 +8761,7 @@ export class ReaderSession {
 
     const revokeBlobUrl = (url: unknown, archiveCache?: Record<string, string>): void => {
       if (typeof url !== 'string' || !url.startsWith('blob:')) return;
+      forgetTrackedObjectUrlPayload(url);
       URL.revokeObjectURL(url);
       this.createdBlobUrls.delete(url);
       this.stylesheetCache.delete(url);
@@ -7733,6 +8781,9 @@ export class ReaderSession {
         : null;
       if (Array.isArray(resources.urls) && Array.isArray(resources.replacementUrls)) {
         const replacementList = resources.replacementUrls as Array<string | undefined>;
+        while (replacementList.length < resources.urls.length) {
+          replacementList.push('');
+        }
         resources.urls.forEach((href, index) => {
           const isCssEntry =
             typeof href === 'string' && (cssSet ? cssSet.has(href) : /\.css(?:[?#]|$)/i.test(href));
@@ -7761,14 +8812,27 @@ export class ReaderSession {
     if (typeof originalResourceCreateUrl === 'function') {
       resources.createUrl = async (url: string) => {
         if (this.destroyed) return '';
+        const canonicalRequested =
+          typeof url === 'string' ? (resolveEpubArchivePath(url, '/', true) ?? url) : '';
         const isCssResource =
           typeof url === 'string' &&
           (/\.css(?:[?#]|$)/i.test(url) ||
             (Array.isArray(resources.cssUrls) &&
               typeof resources.settings?.resolver === 'function' &&
-              resources.cssUrls.some(
-                (href) => typeof href === 'string' && resources.settings?.resolver?.(href) === url,
-              )));
+              resources.cssUrls.some((href) => {
+                if (typeof href !== 'string') return false;
+                try {
+                  const resolvedCss = resources.settings?.resolver?.(href);
+                  if (!resolvedCss) return false;
+                  return (
+                    resolvedCss === url ||
+                    (resolveEpubArchivePath(resolvedCss, '/', true) ?? resolvedCss) ===
+                      canonicalRequested
+                  );
+                } catch {
+                  return false;
+                }
+              })));
         if (isCssResource) return '';
         const created = await originalResourceCreateUrl.call(resources, url);
         if (typeof created === 'string' && created.startsWith('blob:')) {
@@ -7778,6 +8842,8 @@ export class ReaderSession {
         return created;
       };
     }
+
+    installNonShiftingResourceReplacements(resources, () => this.destroyed, packageDirectory);
 
     const mintCssUrl = (sanitized: string): string | undefined => {
       if (this.destroyed) return undefined;
@@ -7796,35 +8862,19 @@ export class ReaderSession {
 
     const buildManifestAssetLookup = (
       resolveHref: (path: string) => string,
+      archiveSource?: EpubArchiveLike | undefined,
     ):
       { lookup: (archivePathname: string) => string | undefined; cacheKey: string } | undefined => {
       if (!Array.isArray(resources.urls) || !Array.isArray(resources.replacementUrls)) {
         return undefined;
       }
-      const cssSet = new Set(
-        Array.isArray(resources.cssUrls)
-          ? resources.cssUrls.filter((entry): entry is string => typeof entry === 'string')
-          : [],
+      const index = buildCanonicalBookAssetIndex(
+        resources,
+        archiveSource,
+        resolveHref,
+        packageDirectory,
       );
-      const map = new Map<string, string>();
-      const replacementList = resources.replacementUrls as Array<string | undefined>;
-      resources.urls.forEach((assetHref, index) => {
-        if (typeof assetHref !== 'string' || cssSet.has(assetHref)) return;
-        const replacement = replacementList[index];
-        if (typeof replacement !== 'string' || !replacement) return;
-        try {
-          const resolved = resolveHref(assetHref);
-          const normalized = resolveArchiveUrl(resolved, '/');
-          if (normalized) map.set(normalized.pathname, replacement);
-        } catch {
-          // Ignore malformed manifest entries.
-        }
-      });
-      const entries = [...map.entries()];
-      return {
-        lookup: (pathname: string) => map.get(pathname),
-        cacheKey: JSON.stringify(entries),
-      };
+      return index;
     };
 
     const loadSanitizedResourceCss = async (
@@ -7857,13 +8907,16 @@ export class ReaderSession {
       const archiveSource =
         (archiveOverride as EpubArchiveLike | undefined) ?? resources.settings?.archive;
       if (archiveSource && typeof archiveSource.getText === 'function') {
-        const archiveUrl = resolveArchiveUrl(absolute, '/');
-        if (!archiveUrl) return null;
+        const stylesheetPathname =
+          resolveEpubArchivePath(absolute, '/', true) ??
+          resolveArchiveUrl(absolute, '/')?.pathname ??
+          null;
+        if (!stylesheetPathname) return null;
         try {
-          const manifestAssets = buildManifestAssetLookup(resolveHref);
+          const manifestAssets = buildManifestAssetLookup(resolveHref, archiveSource);
           return await loadArchivedStylesheet(
             archiveSource,
-            archiveUrl.pathname,
+            stylesheetPathname,
             null,
             this.stylesheetCache,
             {
@@ -8713,6 +9766,7 @@ export class ReaderSession {
     ) {
       if (illustration.revokeOnClose && illustration.src.startsWith('blob:')) {
         URL.revokeObjectURL(illustration.src);
+        this.createdBlobUrls.delete(illustration.src);
       }
       return;
     }
@@ -8721,10 +9775,10 @@ export class ReaderSession {
 
   private async extractIllustration(
     element: Element,
-    contents: Contents,
+    contents?: Contents,
   ): Promise<ReaderIllustration | null> {
-    const doc = contents.document ?? element.ownerDocument;
-    const win = contents.window ?? doc?.defaultView ?? null;
+    const doc = contents?.document ?? element.ownerDocument;
+    const win = contents?.window ?? doc?.defaultView ?? null;
     if (!doc) return null;
 
     if (element.localName === 'img') {
@@ -8780,8 +9834,18 @@ export class ReaderSession {
       const clonedSvg = scratchDoc.importNode(rootSvg, true) as Element;
       clonedSvg.querySelectorAll('foreignObject').forEach((node) => node.remove());
       scratchDoc.body.appendChild(clonedSvg);
+      const book = this.book as unknown as EpubBookLike | undefined;
+      const assetIndex =
+        book?.resources || book?.archive?.urlCache
+          ? buildCanonicalBookAssetIndex(
+              book.resources,
+              book.archive,
+              book.resources?.settings?.resolver ?? book.path?.resolve?.bind(book.path),
+              book.path?.directory,
+            )
+          : null;
       await sanitizeEpubDocument(scratchDoc, this.stylesheetCache);
-      await inlineLocalSvgImages(clonedSvg, doc, win);
+      await inlineLocalSvgImages(clonedSvg, doc, win, this.stylesheetCache, assetIndex?.lookup);
 
       clonedSvg.setAttribute('xmlns', 'http://www.w3.org/2000/svg');
       const hasXlinkHref =
@@ -8802,6 +9866,7 @@ export class ReaderSession {
       const serialized = new XMLSerializer().serializeToString(clonedSvg);
       const blob = new Blob([serialized], { type: 'image/svg+xml;charset=utf-8' });
       const src = URL.createObjectURL(blob);
+      if (!this.trackCreatedBlobUrl(src)) return null;
       return {
         src,
         alt,

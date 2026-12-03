@@ -6,7 +6,7 @@ import { resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
-import { crc32 } from 'node:zlib';
+import { crc32, deflateSync } from 'node:zlib';
 import { createCdpClient } from './android-cdp.mjs';
 import { runCleanup } from './android-cleanup.mjs';
 import { resolveDeviceSerial } from './android-device.mjs';
@@ -23,6 +23,43 @@ const coverPng = Buffer.from(
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC',
   'base64',
 );
+
+function createSolidPng(width, height, [r, g, b]) {
+  const makeChunk = (type, data) => {
+    const typeBuf = Buffer.from(type, 'ascii');
+    const lenBuf = Buffer.alloc(4);
+    lenBuf.writeUInt32BE(data.length, 0);
+    const crcBuf = Buffer.alloc(4);
+    crcBuf.writeUInt32BE(crc32(Buffer.concat([typeBuf, data])) >>> 0, 0);
+    return Buffer.concat([lenBuf, typeBuf, data, crcBuf]);
+  };
+  const ihdr = Buffer.alloc(13);
+  ihdr.writeUInt32BE(width, 0);
+  ihdr.writeUInt32BE(height, 4);
+  ihdr[8] = 8;
+  ihdr[9] = 2;
+  const rows = Buffer.alloc(height * (1 + width * 3));
+  for (let y = 0; y < height; y += 1) {
+    const rowStart = y * (1 + width * 3);
+    rows[rowStart] = 0;
+    for (let x = 0; x < width; x += 1) {
+      const px = rowStart + 1 + x * 3;
+      rows[px] = r;
+      rows[px + 1] = g;
+      rows[px + 2] = b;
+    }
+  }
+  return Buffer.concat([
+    Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]),
+    makeChunk('IHDR', ihdr),
+    makeChunk('IDAT', deflateSync(rows)),
+    makeChunk('IEND', Buffer.alloc(0)),
+  ]);
+}
+
+const TWO_PIXEL_PNG = createSolidPng(2, 2, [21, 128, 61]);
+const BACK_COVER_PNG = createSolidPng(3, 2, [30, 64, 175]);
+const HERO_PLATE_PNG = createSolidPng(4, 2, [217, 119, 6]);
 
 let cachedSampleFont;
 function readSampleWoff2Font() {
@@ -122,6 +159,12 @@ export function createJourneyEpub(hostileBaseUrl) {
   sampleWav.write('data', 36, 'ascii');
   sampleWav.writeUInt32LE(800, 40);
   const sampleWavDataUrl = `data:audio/wav;base64,${sampleWav.toString('base64')}`;
+  const cafeBadgeSvg = `<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 12 12" width="12" height="12">
+  <rect x="1" y="1" width="10" height="10" rx="2" fill="#fef3c7" stroke="#b45309" stroke-width="1"/>
+  <circle cx="6" cy="6" r="3" fill="#d97706"/>
+</svg>
+`;
   const containerXml = `<?xml version="1.0" encoding="UTF-8"?>
 <container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
   <rootfiles>
@@ -141,11 +184,19 @@ export function createJourneyEpub(hostileBaseUrl) {
   <manifest>
     <item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>
     <item id="ncx" href="toc.ncx" media-type="application/x-dtbncx+xml"/>
+    <item id="missing-plate" href="images/missing-plate.png" media-type="image/png"/>
     <item id="book-css" href="styles/book.css" media-type="text/css"/>
     <item id="sample-font" href="fonts/turnleaf-sample.woff2" media-type="font/woff2"/>
-    <item id="local-png" href="images/local.png" media-type="image/png"/>
+    <item id="accent-font" href="fonts/Turnleaf%20Caf%C3%A9.woff2" media-type="font/woff2"/>
+    <item id="cover-img" href="./images/cover.jpg" media-type="image/png" properties="cover-image"/>
+    <item id="back-cover-img" href="images/back-cover.jpg" media-type="image/png"/>
+    <item id="plate-1" href="./images/1.png" media-type="image/png"/>
+    <item id="plate-11" href="images/11.png" media-type="image/png"/>
+    <item id="local-png" href="./images/local.png" media-type="image/png"/>
+    <item id="spaced-png" href="images/hero%20plate.png" media-type="image/png"/>
+    <item id="badge-svg" href="images/caf%C3%A9-badge.svg" media-type="image/svg+xml"/>
     <item id="local-wav" href="audio/chime.wav" media-type="audio/wav"/>
-    <item id="chapter1" href="text/chapter1.xhtml" media-type="application/xhtml+xml"/>
+    <item id="chapter1" href="text/chapter1.xhtml" media-type="application/xhtml+xml" properties="svg"/>
     <item id="chapter2" href="text/chapter2.xhtml" media-type="application/xhtml+xml"/>
   </manifest>
   <spine toc="ncx">
@@ -202,6 +253,12 @@ export function createJourneyEpub(hostileBaseUrl) {
   font-weight: 400 700;
   font-style: normal;
 }
+@font-face {
+  font-family: 'TurnleafCafe';
+  src: url('../fonts/Turnleaf%20Caf%C3%A9.woff2') format('woff2');
+  font-weight: 400 700;
+  font-style: normal;
+}
 h1 {
   font-family: 'TurnleafSample', Georgia, serif;
   letter-spacing: 0.04em;
@@ -212,7 +269,7 @@ p.lead {
   padding-left: 0.75em;
 }
 .packaged-local {
-  background-image: url('../images/local.png');
+  background-image: url('./../images/local.png'), url('../images/hero plate.png');
 }
 .packaged-hostile-bg {
   background-image: url('${hostileBaseUrl}/packaged-bg.png');
@@ -246,17 +303,23 @@ p.lead {
       Lorem ipsum dolor sit amet, consectetur adipiscing elit.
       <a id="internal-link" href="chapter2.xhtml">Next chapter</a>
       <a id="remote-link" href="${hostileBaseUrl}/leave">Leave</a>
-      <img id="local-img" src="../images/local.png" alt="" width="1" height="1" />
+      <img id="local-img" src="./../images/local.png" alt="" width="1" height="1" />
+      <img id="plate-1-img" src="./../images/1.png" alt="" width="1" height="1" />
+      <img id="plate-11-img" src="../images/11.png" alt="" width="2" height="2" />
+      <img id="cover-collision-img" src="./../images/cover.jpg" alt="" width="1" height="1" />
+      <img id="back-cover-collision-img" src="../images/back-cover.jpg" alt="" width="3" height="2" />
+      <img id="encoded-img" src="../images/hero%20plate.png" srcset="../images/hero%20plate.png 1x, ../images/11.png 2x" alt="" width="4" height="2" />
       <img id="embedded-img" src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg==" alt="" width="1" height="1" />
       <img id="hostile-img" src="${hostileBaseUrl}/img-src.png" alt="" width="1" height="1" />
       <img id="hostile-srcset" srcset="${hostileBaseUrl}/img-srcset.png 1x, ../images/local.png 2x" alt="" width="1" height="1" />
+      <svg id="local-svg-figure" xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 24 12" width="24" height="12"><image id="local-svg-image" href="./../images/11.png" width="12" height="12" /><image id="nested-svg-image" xlink:href="../images/café-badge.svg" x="12" width="12" height="12" /></svg>
       <svg width="1" height="1"><image id="hostile-svg" href="${hostileBaseUrl}/svg-image.png" width="1" height="1" /></svg>
       <audio id="local-audio" preload="auto" src="../audio/chime.wav"></audio>
       <audio id="embedded-audio" preload="auto" src="${sampleWavDataUrl}"></audio>
       <audio id="hostile-audio" src="${hostileBaseUrl}/audio-src.mp3"></audio>
       <video id="hostile-video" src="${hostileBaseUrl}/video-src.mp4" poster="${hostileBaseUrl}/video-poster.png" width="1" height="1"></video>
     </p>
-    <p>Duis aute irure dolor in reprehenderit in voluptate velit esse cillum dolore eu fugiat nulla pariatur.</p>
+    <p id="filename-prose" style="font-family: 'TurnleafCafe', Georgia, serif">Catalog notes compare 1.png against 11.png and cover.jpg beside back-cover.jpg in book.css. Duis aute irure dolor in reprehenderit in voluptate velit esse cillum dolore eu fugiat nulla pariatur.</p>
   </body>
 </html>
 `;
@@ -283,7 +346,14 @@ p.lead {
     ['OEBPS/toc.ncx', tocNcx],
     ['OEBPS/styles/book.css', bookCss],
     ['OEBPS/fonts/turnleaf-sample.woff2', sampleFont],
+    ['OEBPS/fonts/Turnleaf Café.woff2', sampleFont],
+    ['OEBPS/images/cover.jpg', coverPng],
+    ['OEBPS/images/back-cover.jpg', BACK_COVER_PNG],
+    ['OEBPS/images/1.png', ONE_PIXEL_PNG],
+    ['OEBPS/images/11.png', TWO_PIXEL_PNG],
     ['OEBPS/images/local.png', ONE_PIXEL_PNG],
+    ['OEBPS/images/hero plate.png', HERO_PLATE_PNG],
+    ['OEBPS/images/café-badge.svg', cafeBadgeSvg],
     ['OEBPS/audio/chime.wav', sampleWav],
     ['OEBPS/text/chapter1.xhtml', chapter1Xhtml],
     ['OEBPS/text/chapter2.xhtml', chapter2Xhtml],
@@ -811,6 +881,72 @@ export const styledChapter = (number) => `(async () => {
         face.family.replace(/['"]/g, '') === 'TurnleafSample' && face.status === 'loaded',
     );
     if (!fontLoaded) return false;
+    const localImg = doc.querySelector('#local-img');
+    if (${number} === 1 || localImg) {
+      if (
+        !localImg ||
+        !localImg.getAttribute('src')?.startsWith('blob:') ||
+        !localImg.complete ||
+        !(localImg.naturalWidth > 0)
+      ) {
+        return false;
+      }
+    }
+    const plate1 = doc.querySelector('#plate-1-img');
+    const plate11 = doc.querySelector('#plate-11-img');
+    if (plate1 || plate11) {
+      if (
+        !plate1 ||
+        !plate11 ||
+        !plate1.getAttribute('src')?.startsWith('blob:') ||
+        !plate11.getAttribute('src')?.startsWith('blob:') ||
+        plate1.getAttribute('src') === plate11.getAttribute('src') ||
+        !plate1.complete ||
+        !plate11.complete ||
+        !(plate1.naturalWidth > 0) ||
+        !(plate11.naturalWidth > plate1.naturalWidth)
+      ) {
+        return false;
+      }
+    }
+    const svgImages = Array.from(doc.querySelectorAll('svg image:not(#hostile-svg)'));
+    if (${number} === 1 || svgImages.length > 0) {
+      if (svgImages.length === 0) return false;
+      for (const svgImage of svgImages) {
+        const svgHref =
+          svgImage.getAttribute('href') ?? svgImage.getAttribute('xlink:href') ?? '';
+        const rect = svgImage.getBoundingClientRect?.();
+        if (
+          (!svgHref.startsWith('blob:') && !svgHref.startsWith('data:image/')) ||
+          !rect ||
+          !(rect.width > 0) ||
+          !(rect.height > 0)
+        ) {
+          return false;
+        }
+      }
+    }
+    const hostileSvg = doc.querySelector('#hostile-svg');
+    if (
+      hostileSvg &&
+      (hostileSvg.getAttribute('href') !== null ||
+        hostileSvg.getAttribute('xlink:href') !== null)
+    ) {
+      return false;
+    }
+    const filenameProse = doc.querySelector('#filename-prose');
+    if (filenameProse) {
+      const text = filenameProse.textContent ?? '';
+      if (
+        !text.includes('1.png') ||
+        !text.includes('11.png') ||
+        !text.includes('cover.jpg') ||
+        !text.includes('back-cover.jpg') ||
+        text.includes('blob:')
+      ) {
+        return false;
+      }
+    }
     const localAudio = doc.querySelector('#local-audio');
     const embeddedAudio = doc.querySelector('#embedded-audio');
     if (localAudio || embeddedAudio) {

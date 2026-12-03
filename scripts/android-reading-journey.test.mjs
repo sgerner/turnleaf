@@ -38,6 +38,12 @@ function createJourneyWindow({
   fontStatus = 'loaded',
   csp = "default-src 'none'; script-src 'none'; connect-src 'none'; form-action 'none'; img-src 'self' data: blob:; media-src 'self' data: blob:",
   bodyHtml = '',
+  localImg = undefined,
+  svgImages = undefined,
+  hostileSvg = null,
+  plate1Img = null,
+  plate11Img = null,
+  filenameProse = null,
   localAudio = null,
   embeddedAudio = null,
 } = {}) {
@@ -47,6 +53,27 @@ function createJourneyWindow({
   const { window } = dom;
   const heading = { textContent: `Chapter ${chapter}` };
   const lead = {};
+  const resolvedLocalImg =
+    localImg !== undefined
+      ? localImg
+      : chapter === 1
+        ? {
+            getAttribute: (name) => (name === 'src' ? 'blob:https://localhost/local-img' : null),
+            complete: true,
+            naturalWidth: 1,
+          }
+        : null;
+  const resolvedSvgImages =
+    svgImages !== undefined
+      ? svgImages
+      : chapter === 1
+        ? [
+            {
+              getAttribute: (name) => (name === 'href' ? 'blob:https://localhost/svg-img' : null),
+              getBoundingClientRect: () => ({ width: 12, height: 12 }),
+            },
+          ]
+        : [];
   const metaCsp = { getAttribute: (name) => (name === 'content' ? csp : null) };
   const load = vi.fn().mockResolvedValue([]);
   const fonts = Object.assign([{ family: "'TurnleafSample'", status: fontStatus }], {
@@ -62,9 +89,18 @@ function createJourneyWindow({
       if (selector === 'h1') return heading;
       if (selector === 'p.lead') return lead;
       if (selector === 'meta[http-equiv="Content-Security-Policy"]') return metaCsp;
+      if (selector === '#local-img') return resolvedLocalImg;
+      if (selector === '#hostile-svg') return hostileSvg;
+      if (selector === '#plate-1-img') return plate1Img;
+      if (selector === '#plate-11-img') return plate11Img;
+      if (selector === '#filename-prose') return filenameProse;
       if (selector === '#local-audio') return localAudio;
       if (selector === '#embedded-audio') return embeddedAudio;
       return null;
+    },
+    querySelectorAll: (selector) => {
+      if (selector === 'svg image:not(#hostile-svg)') return resolvedSvgImages;
+      return [];
     },
   };
   const contentWindow = {
@@ -289,6 +325,16 @@ describe('Android reading journey fixture', () => {
 
     const archiveText = epub.toString('utf8');
     expect(archiveText).toContain('TurnleafSample');
+    expect(archiveText).toContain('TurnleafCafe');
+    expect(archiveText).toContain('images/missing-plate.png');
+    expect(archiveText).toContain('./images/cover.jpg');
+    expect(archiveText).toContain('images/back-cover.jpg');
+    expect(archiveText).toContain('./images/1.png');
+    expect(archiveText).toContain('images/11.png');
+    expect(archiveText).toContain('images/hero%20plate.png');
+    expect(archiveText).toContain('images/caf%C3%A9-badge.svg');
+    expect(archiveText).toContain('id="local-svg-image"');
+    expect(archiveText).toContain('id="nested-svg-image"');
     expect(archiveText).toContain('/hostile/img-src.png');
     expect(archiveText).toContain('/hostile/img-srcset.png');
     expect(archiveText).toContain('/hostile/svg-image.png');
@@ -536,6 +582,60 @@ describe('Android reading journey styledChapter and chapterIsolated probes', () 
       },
     });
     expect(await blockedMediaWindow.eval(styledChapter(1))).toBe(false);
+
+    const brokenLocalImgWindow = createJourneyWindow({
+      chapter: 1,
+      localImg: {
+        getAttribute: (name) => (name === 'src' ? 'blob:https://localhost/local-img' : null),
+        complete: true,
+        naturalWidth: 0,
+      },
+    });
+    expect(await brokenLocalImgWindow.eval(styledChapter(1))).toBe(false);
+
+    const incompleteLocalImgWindow = createJourneyWindow({
+      chapter: 1,
+      localImg: {
+        getAttribute: (name) => (name === 'src' ? 'blob:https://localhost/local-img' : null),
+        complete: false,
+        naturalWidth: 1,
+      },
+    });
+    expect(await incompleteLocalImgWindow.eval(styledChapter(1))).toBe(false);
+
+    const zeroBoundsSvgWindow = createJourneyWindow({
+      chapter: 1,
+      svgImages: [
+        {
+          getAttribute: (name) => (name === 'href' ? 'blob:https://localhost/svg-img' : null),
+          getBoundingClientRect: () => ({ width: 0, height: 12 }),
+        },
+      ],
+    });
+    expect(await zeroBoundsSvgWindow.eval(styledChapter(1))).toBe(false);
+
+    const collidedPlatesWindow = createJourneyWindow({
+      chapter: 1,
+      plate1Img: {
+        getAttribute: (name) => (name === 'src' ? 'blob:https://localhost/same' : null),
+        complete: true,
+        naturalWidth: 1,
+      },
+      plate11Img: {
+        getAttribute: (name) => (name === 'src' ? 'blob:https://localhost/same' : null),
+        complete: true,
+        naturalWidth: 2,
+      },
+    });
+    expect(await collidedPlatesWindow.eval(styledChapter(1))).toBe(false);
+
+    const corruptedProseWindow = createJourneyWindow({
+      chapter: 1,
+      filenameProse: {
+        textContent: 'Catalog notes compare blob:https://localhost/1 against 11.png.',
+      },
+    });
+    expect(await corruptedProseWindow.eval(styledChapter(1))).toBe(false);
   });
 
   it('surfaces unexpected CSP violations while recording blocked hostile base-uri probes separately', async () => {

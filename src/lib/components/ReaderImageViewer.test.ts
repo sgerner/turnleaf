@@ -1,8 +1,9 @@
 // @vitest-environment jsdom
 
+import { crc32 } from 'node:zlib';
 import { flushSync, mount, tick, unmount } from 'svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { ReaderIllustration } from '../reader/session';
+import { ReaderSession, type ReaderIllustration } from '../reader/session';
 import ReaderImageViewer from './ReaderImageViewer.svelte';
 
 if (typeof Element.prototype.animate !== 'function') {
@@ -229,5 +230,171 @@ describe('ReaderImageViewer', () => {
       new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }),
     );
     expect(onClose).toHaveBeenCalledOnce();
+  });
+
+  it('renders a zoomed <svg> figure with a sanitized base64 data:image/svg+xml nested <image> asset', async () => {
+    const buildStoredArchive = (entries: Array<[string, string | Uint8Array]>): ArrayBuffer => {
+      const localParts: Buffer[] = [];
+      const centralParts: Buffer[] = [];
+      let offset = 0;
+      for (const [name, content] of entries) {
+        const nameBytes = Buffer.from(name, 'utf8');
+        const dataBytes =
+          typeof content === 'string' ? Buffer.from(content, 'utf8') : Buffer.from(content);
+        const checksum = crc32(dataBytes);
+        const flags = name === 'mimetype' ? 0 : 0x0800;
+        const local = Buffer.alloc(30);
+        local.writeUInt32LE(0x04034b50, 0);
+        local.writeUInt16LE(20, 4);
+        local.writeUInt16LE(flags, 6);
+        local.writeUInt32LE(checksum, 14);
+        local.writeUInt32LE(dataBytes.length, 18);
+        local.writeUInt32LE(dataBytes.length, 22);
+        local.writeUInt16LE(nameBytes.length, 26);
+        localParts.push(local, nameBytes, dataBytes);
+
+        const central = Buffer.alloc(46);
+        central.writeUInt32LE(0x02014b50, 0);
+        central.writeUInt16LE(20, 4);
+        central.writeUInt16LE(20, 6);
+        central.writeUInt16LE(flags, 8);
+        central.writeUInt32LE(checksum, 16);
+        central.writeUInt32LE(dataBytes.length, 20);
+        central.writeUInt32LE(dataBytes.length, 24);
+        central.writeUInt16LE(nameBytes.length, 28);
+        central.writeUInt32LE(offset, 42);
+        centralParts.push(central, nameBytes);
+        offset += 30 + nameBytes.length + dataBytes.length;
+      }
+      const centralDir = Buffer.concat(centralParts);
+      const eocd = Buffer.alloc(22);
+      eocd.writeUInt32LE(0x06054b50, 0);
+      eocd.writeUInt16LE(entries.length, 8);
+      eocd.writeUInt16LE(entries.length, 10);
+      eocd.writeUInt32LE(centralDir.length, 12);
+      eocd.writeUInt32LE(offset, 16);
+      return new Uint8Array(Buffer.concat([...localParts, centralDir, eocd])).buffer;
+    };
+
+    const blobsByUrl = new Map<string, Blob>();
+    const nativeCreateObjectURL = URL.createObjectURL.bind(URL);
+    vi.spyOn(URL, 'createObjectURL').mockImplementation((blob: Blob | MediaSource) => {
+      const url = nativeCreateObjectURL(blob as Blob);
+      if (blob instanceof Blob) blobsByUrl.set(url, blob);
+      return url;
+    });
+
+    const nestedSvg = `<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100" width="100" height="100" onload="alert(1)">
+  <script>alert(1)</script>
+  <circle id="nested-emblem" cx="50" cy="50" r="40" fill="#d97706" />
+</svg>`;
+    const chapterXhtml = `<html xmlns="http://www.w3.org/1999/xhtml" xmlns:xlink="http://www.w3.org/1999/xlink">
+  <head><title>Chapter 1</title></head>
+  <body>
+    <figure>
+      <svg id="chapter-diagram" xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 320 200" width="320" height="200" aria-label="Nested emblem diagram">
+        <rect x="0" y="0" width="320" height="200" fill="#fffbeb" />
+        <image id="nested-svg-img" xlink:href="../images/café-emblem.svg" x="110" y="50" width="100" height="100" />
+      </svg>
+      <figcaption>Figure 5.1: Nested SVG emblem.</figcaption>
+    </figure>
+  </body>
+</html>`;
+    const opf = `<?xml version="1.0" encoding="UTF-8"?>
+<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="id">
+  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+    <dc:identifier id="id">urn:uuid:viewer-svg-test</dc:identifier>
+    <dc:title>Viewer SVG Test</dc:title>
+    <dc:language>en</dc:language>
+  </metadata>
+  <manifest>
+    <item id="c1" href="text/ch1.xhtml" media-type="application/xhtml+xml" properties="svg" />
+    <item id="emblem" href="images/caf%C3%A9-emblem.svg" media-type="image/svg+xml" />
+  </manifest>
+  <spine><itemref idref="c1" /></spine>
+</package>`;
+
+    const session = new ReaderSession(
+      buildStoredArchive([
+        ['mimetype', 'application/epub+zip'],
+        [
+          'META-INF/container.xml',
+          '<?xml version="1.0" encoding="UTF-8"?><container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/></rootfiles></container>',
+        ],
+        ['OEBPS/content.opf', opf],
+        ['OEBPS/text/ch1.xhtml', chapterXhtml],
+        ['OEBPS/images/café-emblem.svg', nestedSvg],
+      ]),
+    );
+
+    try {
+      const internalSession = session as unknown as {
+        book: {
+          opened: Promise<unknown>;
+          replacements: () => Promise<void>;
+          load: (path: string) => Promise<Document>;
+          spine: { get: (index: number) => { render: (req: unknown) => Promise<string> } };
+        };
+        extractIllustration: (el: Element) => Promise<ReaderIllustration | null>;
+      };
+      await internalSession.book.opened;
+      await internalSession.book.replacements();
+      const rendered = await internalSession.book.spine
+        .get(0)
+        .render(internalSession.book.load.bind(internalSession.book));
+      const doc = new DOMParser().parseFromString(rendered, 'application/xhtml+xml');
+      const illustration = await internalSession.extractIllustration(
+        doc.querySelector('#chapter-diagram')!,
+      );
+      expect(illustration).not.toBeNull();
+
+      const originalGetBoundingClientRect = HTMLElement.prototype.getBoundingClientRect;
+      vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (
+        this: HTMLElement,
+      ) {
+        if (this.classList?.contains('viewer-stage')) {
+          return new DOMRect(0, 60, 390, 660);
+        }
+        return originalGetBoundingClientRect.call(this);
+      });
+
+      const onClose = vi.fn();
+      mounted = mount(ReaderImageViewer, {
+        target,
+        props: {
+          illustration: illustration!,
+          onClose,
+        },
+      });
+      await tick();
+      flushSync();
+
+      const img = target.querySelector<HTMLImageElement>('.viewer-image')!;
+      expect(img.getAttribute('src')).toBe(illustration!.src);
+      const svgMarkup = await blobsByUrl.get(illustration!.src)!.text();
+      expect(svgMarkup).toContain('href="data:image/svg+xml;base64,');
+      expect(svgMarkup).not.toContain('onload');
+      expect(svgMarkup).not.toContain('<script');
+
+      // Simulate browser decoding the zoomed SVG blob without overwriting extracted viewBox dimensions
+      Object.defineProperty(img, 'naturalWidth', { configurable: true, value: 300 });
+      Object.defineProperty(img, 'naturalHeight', { configurable: true, value: 150 });
+      img.dispatchEvent(new Event('load'));
+      flushSync();
+
+      const actualBtn = target.querySelector<HTMLButtonElement>(
+        '[aria-label="Show illustration at 100% actual size"]',
+      )!;
+      actualBtn.click();
+      flushSync();
+      expect(img.style.width).toBe('320px');
+      expect(img.style.height).toBe('200px');
+      expect(target.querySelector('#reader-image-viewer-caption')?.textContent).toContain(
+        'Figure 5.1: Nested SVG emblem.',
+      );
+    } finally {
+      session.destroy();
+    }
   });
 });
