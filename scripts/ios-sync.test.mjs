@@ -165,6 +165,9 @@ describe('iOS sync and manifest validation', () => {
       'capacitorIosVersion',
       'capacitorDeclaredVersions',
       'capacitorInstalledVersions',
+      'packageLockPath',
+      'packageLockExists',
+      'packageLockContent',
       'expectedAppId',
       'iosPlugins',
       'pluginResolutionErrors',
@@ -180,6 +183,7 @@ describe('iOS sync and manifest validation', () => {
       'packageResolvedContent',
       'localPackageManifests',
     ]);
+    expect(state.packageLockExists).toBe(true);
     expect(state.packageResolvedExists).toBe(true);
     expect(state.localPackageManifests).toHaveLength(7);
     for (const manifest of state.localPackageManifests) {
@@ -311,9 +315,14 @@ describe('iOS sync and manifest validation', () => {
         state.privacyManifestContent,
       );
 
+      const rawDiskState = readIosManifestState(tempRepo);
+      expect(rawDiskState.packageLockExists).toBe(false);
+
       const diskValidation = validateIosManifests({
-        ...readIosManifestState(tempRepo),
+        ...rawDiskState,
         iosPlugins: undefined,
+        packageLockExists: undefined,
+        packageLockContent: undefined,
         packageResolvedExists: undefined,
         packageResolvedContent: undefined,
         expectedAppId: undefined,
@@ -326,6 +335,113 @@ describe('iOS sync and manifest validation', () => {
     } finally {
       rmSync(tempRepo, { recursive: true, force: true });
     }
+  });
+
+  it('enforces package-lock.json root and packages[""] version parity while skipping omitted in-memory lockfiles', () => {
+    const state = readIosManifestState();
+    const baseLock = JSON.parse(state.packageLockContent);
+
+    // Omitting packageLockExists and packageLockContent on in-memory fixtures skips lockfile checks
+    expect(
+      validateIosManifests({
+        ...state,
+        packageLockExists: undefined,
+        packageLockContent: undefined,
+      }),
+    ).toEqual({ ok: true, errors: [] });
+
+    expect(
+      validateIosManifests({
+        ...state,
+        packageLockExists: false,
+        packageLockContent: '',
+      }),
+    ).toEqual({
+      ok: false,
+      errors: ['Missing npm lockfile at package-lock.json.'],
+    });
+
+    expect(
+      validateIosManifests({
+        ...state,
+        packageLockExists: true,
+        packageLockContent: '{malformed',
+      }),
+    ).toEqual({
+      ok: false,
+      errors: ['package-lock.json is not valid JSON.'],
+    });
+
+    expect(
+      validateIosManifests({
+        ...state,
+        packageLockExists: true,
+        packageLockContent: '[]',
+      }),
+    ).toEqual({
+      ok: false,
+      errors: ['package-lock.json root value must be a JSON object.'],
+    });
+
+    const missingRootPkg = structuredClone(baseLock);
+    delete missingRootPkg.packages[''];
+    expect(
+      validateIosManifests({
+        ...state,
+        packageLockExists: true,
+        packageLockContent: JSON.stringify(missingRootPkg),
+      }),
+    ).toEqual({
+      ok: false,
+      errors: ['package-lock.json is missing packages[""] root package metadata.'],
+    });
+
+    const skewedTopLevelOnly = structuredClone(baseLock);
+    skewedTopLevelOnly.version = '0.4.0';
+    expect(
+      validateIosManifests({
+        ...state,
+        packageLockExists: true,
+        packageLockContent: JSON.stringify(skewedTopLevelOnly),
+      }),
+    ).toEqual({
+      ok: false,
+      errors: [
+        `package-lock.json version (0.4.0) does not match package.json version ${state.packageVersion}.`,
+      ],
+    });
+
+    const skewedRootEntryOnly = structuredClone(baseLock);
+    skewedRootEntryOnly.packages[''].version = '0.4.0';
+    expect(
+      validateIosManifests({
+        ...state,
+        packageLockExists: true,
+        packageLockContent: JSON.stringify(skewedRootEntryOnly),
+      }),
+    ).toEqual({
+      ok: false,
+      errors: [
+        `package-lock.json packages[""].version (0.4.0) does not match package.json version ${state.packageVersion}.`,
+      ],
+    });
+
+    const skewedBoth = structuredClone(baseLock);
+    skewedBoth.version = '0.4.0';
+    skewedBoth.packages[''].version = '0.4.0';
+    expect(
+      validateIosManifests({
+        ...state,
+        packageLockExists: true,
+        packageLockContent: JSON.stringify(skewedBoth),
+      }),
+    ).toEqual({
+      ok: false,
+      errors: [
+        `package-lock.json version (0.4.0) does not match package.json version ${state.packageVersion}.`,
+        `package-lock.json packages[""].version (0.4.0) does not match package.json version ${state.packageVersion}.`,
+      ],
+    });
   });
 
   it('fails when any resolved plugin package or product is removed from Package.swift', () => {

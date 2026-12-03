@@ -13,6 +13,7 @@ const FIX_BULLET_PATTERN = /^-\s+fix(?:\([^)\r\n]+\))?!?\s*:/i;
 const RELEASE_CHORE_BULLET_PATTERN = /^-\s+chore\(release\):/i;
 const RELEASE_MANAGED_PATHS = [
   'package.json',
+  'package-lock.json',
   'RELEASE_NOTES.md',
   'ios/App/App.xcodeproj/project.pbxproj',
   'ios/App/CapApp-SPM/Package.swift',
@@ -742,6 +743,35 @@ export function run(command, args, options = {}) {
   });
 }
 
+function readValidatedPackageLock(packageLockPath) {
+  if (!existsSync(packageLockPath)) {
+    throw new Error('Missing package-lock.json in repository root.');
+  }
+  let packageLock;
+  try {
+    packageLock = JSON.parse(readFileSync(packageLockPath, 'utf8'));
+  } catch (error) {
+    throw new Error(
+      `Invalid JSON in package-lock.json: ${error instanceof Error ? error.message : String(error)}`,
+      { cause: error },
+    );
+  }
+  if (!packageLock || typeof packageLock !== 'object' || Array.isArray(packageLock)) {
+    throw new Error('Expected package-lock.json root to be a JSON object.');
+  }
+  if (
+    !packageLock.packages ||
+    typeof packageLock.packages !== 'object' ||
+    Array.isArray(packageLock.packages) ||
+    !packageLock.packages[''] ||
+    typeof packageLock.packages[''] !== 'object' ||
+    Array.isArray(packageLock.packages[''])
+  ) {
+    throw new Error('Expected package-lock.json to contain a packages[""] root entry.');
+  }
+  return packageLock;
+}
+
 export async function main(
   argv = process.argv.slice(2),
   {
@@ -781,6 +811,8 @@ export async function main(
 
   const packageJsonPath = resolve(root, 'package.json');
   const pkg = JSON.parse(readFileSync(packageJsonPath, 'utf8'));
+  const packageLockPath = resolve(root, 'package-lock.json');
+  const packageLock = readValidatedPackageLock(packageLockPath);
   const currentVersion = pkg.version;
   const nextVersion = bumpSemver(currentVersion, bump);
   const tag = `v${nextVersion}`;
@@ -912,6 +944,9 @@ export async function main(
   try {
     pkg.version = nextVersion;
     writeFileSync(packageJsonPath, `${JSON.stringify(pkg, null, 2)}\n`);
+    packageLock.version = nextVersion;
+    packageLock.packages[''].version = nextVersion;
+    writeFileSync(packageLockPath, `${JSON.stringify(packageLock, null, 2)}\n`);
 
     exec('npm', ['run', 'release:finalize']);
     exec('npm', ['run', 'ios:sync']);

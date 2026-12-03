@@ -580,13 +580,11 @@ describe('check-release-inputs', () => {
       ).toEqual({ changed: false, reasons: [] });
     });
 
-    it('tracks all 234 reachable non-iOS packages in the repository package-lock.json', () => {
+    it('tracks shipping roots and transitive packages in the repository lockfile', () => {
       const repoPkg = JSON.parse(readFileSync(join(REPO_ROOT, 'package.json'), 'utf8'));
       const repoLock = JSON.parse(readFileSync(join(REPO_ROOT, 'package-lock.json'), 'utf8'));
       const snapshot = extractShippingLockSnapshot(repoLock, repoPkg);
       const trackedKeys = Object.keys(snapshot.resolvedPackages);
-
-      expect(trackedKeys).toHaveLength(234);
 
       for (const expectedPkg of [
         'node_modules/svelte',

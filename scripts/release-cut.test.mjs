@@ -162,7 +162,12 @@ function setupReleaseRepoFixture({
       "if (process.env.TEST_RACE_REMOTE_MASTER === '1') {",
       "  execFileSync('git', ['push', process.env.TEST_REMOTE_DIR, 'HEAD:refs/heads/other'], { stdio: 'ignore' });",
       '}',
-      "JSON.parse(readFileSync('package.json', 'utf8'));",
+      "const pkg = JSON.parse(readFileSync('package.json', 'utf8'));",
+      "const lock = JSON.parse(readFileSync('package-lock.json', 'utf8'));",
+      "if (lock.version !== pkg.version || lock.packages?.['']?.version !== pkg.version) {",
+      "  console.error('package-lock.json version mismatch in verify');",
+      '  process.exit(1);',
+      '}',
     ].join('\n'),
   );
 
@@ -185,6 +190,11 @@ function setupReleaseRepoFixture({
       '  process.exit(1);',
       '}',
       "const pkg = JSON.parse(readFileSync('package.json', 'utf8'));",
+      "const lock = JSON.parse(readFileSync('package-lock.json', 'utf8'));",
+      "if (lock.version !== pkg.version || lock.packages?.['']?.version !== pkg.version) {",
+      "  console.error('package-lock.json version mismatch in ios:check');",
+      '  process.exit(1);',
+      '}',
       "const pbx = readFileSync('ios/App/App.xcodeproj/project.pbxproj', 'utf8');",
       'if (!pbx.includes(`MARKETING_VERSION = ${pkg.version};`)) {',
       "  console.error('MARKETING_VERSION mismatch');",
@@ -209,6 +219,25 @@ function setupReleaseRepoFixture({
           'ios:sync': 'node scripts/test-ios-sync.mjs',
           verify: 'node scripts/test-verify.mjs',
           'ios:check': 'node scripts/test-ios-check.mjs',
+        },
+      },
+      null,
+      2,
+    )}\n`,
+  );
+  writeFileSync(
+    join(seedDir, 'package-lock.json'),
+    `${JSON.stringify(
+      {
+        name: 'turnleaf-release-fixture',
+        version,
+        lockfileVersion: 3,
+        requires: true,
+        packages: {
+          '': {
+            name: 'turnleaf-release-fixture',
+            version,
+          },
         },
       },
       null,
@@ -302,12 +331,13 @@ describe('bumpSemver and compareSemver', () => {
     expect(hasOnlyExpectedPreCommitChanges('')).toBe(true);
     expect(
       hasOnlyExpectedPreCommitChanges(
-        ' M package.json\0 M RELEASE_NOTES.md\0M  ios/App/App.xcodeproj/project.pbxproj\0',
+        ' M package.json\0 M package-lock.json\0 M RELEASE_NOTES.md\0M  ios/App/App.xcodeproj/project.pbxproj\0',
       ),
     ).toBe(true);
     expect(hasOnlyExpectedPreCommitChanges(' M src/App.svelte\0')).toBe(false);
     expect(hasOnlyExpectedPreCommitChanges('?? notes.txt\0')).toBe(false);
     expect(hasOnlyExpectedPreCommitChanges(' D package.json\0')).toBe(false);
+    expect(hasOnlyExpectedPreCommitChanges(' D package-lock.json\0')).toBe(false);
     expect(hasOnlyExpectedPreCommitChanges('R  package.json\0pkg.json\0')).toBe(false);
   });
 
@@ -531,6 +561,9 @@ describe('release-cut main() integration with bare remote', { timeout: 90_000 },
 
     const updatedPkg = JSON.parse(readFileSync(join(worktree, 'package.json'), 'utf8'));
     expect(updatedPkg.version).toBe('0.5.0');
+    const updatedLock = JSON.parse(readFileSync(join(worktree, 'package-lock.json'), 'utf8'));
+    expect(updatedLock.version).toBe('0.5.0');
+    expect(updatedLock.packages[''].version).toBe('0.5.0');
 
     const notes = readFileSync(join(worktree, 'RELEASE_NOTES.md'), 'utf8');
     expect(notes).toContain('## Unreleased\n\n## 0.5.0\n\n- feat: add offline chapter bookmarks');
@@ -584,6 +617,9 @@ describe('release-cut main() integration with bare remote', { timeout: 90_000 },
     expect(git(remoteDir, ['rev-parse', 'refs/tags/v0.4.1^{commit}']).trim()).toBe(
       git(worktree, ['rev-parse', 'HEAD']).trim(),
     );
+    const patchedLock = JSON.parse(readFileSync(join(worktree, 'package-lock.json'), 'utf8'));
+    expect(patchedLock.version).toBe('0.4.1');
+    expect(patchedLock.packages[''].version).toBe('0.4.1');
     expect(readFileSync(join(worktree, 'RELEASE_NOTES.md'), 'utf8')).not.toContain(
       'chore(release):',
     );
@@ -600,6 +636,7 @@ describe('release-cut main() integration with bare remote', { timeout: 90_000 },
     const { worktree, remoteDir } = setupReleaseRepoFixture();
     const initialHead = git(worktree, ['rev-parse', 'HEAD']).trim();
     const initialPkg = readFileSync(join(worktree, 'package.json'), 'utf8');
+    const initialLock = readFileSync(join(worktree, 'package-lock.json'), 'utf8');
     const logs = [];
 
     process.chdir(join(worktree, 'src', 'nested'));
@@ -617,10 +654,11 @@ describe('release-cut main() integration with bare remote', { timeout: 90_000 },
     });
     expect(logs).toEqual(['[dry-run] Would bump 0.4.0 -> 0.5.0 and tag v0.5.0']);
     expect(readFileSync(join(worktree, 'package.json'), 'utf8')).toBe(initialPkg);
+    expect(readFileSync(join(worktree, 'package-lock.json'), 'utf8')).toBe(initialLock);
     expect(git(worktree, ['rev-parse', 'HEAD']).trim()).toBe(initialHead);
     expect(git(remoteDir, ['tag', '-l', 'v0.5.0']).trim()).toBe('');
 
-    // --dry-run still enforces policy, version, clean tree, and remote sync gates
+    // --dry-run still enforces policy, version, lockfile structure, clean tree, and remote sync gates
     await expect(
       main(['patch', '--dry-run'], { root: worktree, stdio: 'pipe', log: () => {} }),
     ).rejects.toThrow(/Cannot cut a patch release when ## Unreleased contains feat: changes/);
@@ -636,6 +674,23 @@ describe('release-cut main() integration with bare remote', { timeout: 90_000 },
     await expect(
       main(['minor', '--bogus'], { root: worktree, stdio: 'pipe', log: () => {} }),
     ).rejects.toThrow(/Usage:/);
+
+    rmSync(join(worktree, 'package-lock.json'));
+    await expect(
+      main(['minor', '--dry-run'], { root: worktree, stdio: 'pipe', log: () => {} }),
+    ).rejects.toThrow(/Missing package-lock\.json/);
+    writeFileSync(join(worktree, 'package-lock.json'), '{invalid');
+    await expect(
+      main(['minor', '--dry-run'], { root: worktree, stdio: 'pipe', log: () => {} }),
+    ).rejects.toThrow(/Invalid JSON in package-lock\.json/);
+    writeFileSync(
+      join(worktree, 'package-lock.json'),
+      JSON.stringify({ name: 'turnleaf', version: '0.4.0', lockfileVersion: 1 }),
+    );
+    await expect(
+      main(['minor', '--dry-run'], { root: worktree, stdio: 'pipe', log: () => {} }),
+    ).rejects.toThrow(/Expected package-lock\.json to contain a packages\[""\] root entry/);
+    writeFileSync(join(worktree, 'package-lock.json'), initialLock);
   });
 
   it('rejects non-shipping notes, stray chore(release): bullets, dirty worktrees, and non-master branches without changing files', async () => {
@@ -879,6 +934,7 @@ describe('release-cut main() integration with bare remote', { timeout: 90_000 },
     const { worktree, remoteDir } = setupReleaseRepoFixture();
     const initialHead = git(worktree, ['rev-parse', 'HEAD']).trim();
     const initialPkg = readFileSync(join(worktree, 'package.json'), 'utf8');
+    const initialLock = readFileSync(join(worktree, 'package-lock.json'), 'utf8');
     const initialNotes = readFileSync(join(worktree, 'RELEASE_NOTES.md'), 'utf8');
 
     process.chdir(join(worktree, 'src', 'nested'));
@@ -898,6 +954,7 @@ describe('release-cut main() integration with bare remote', { timeout: 90_000 },
     expect(git(remoteDir, ['rev-parse', 'refs/heads/master']).trim()).toBe(initialHead);
     expect(git(remoteDir, ['tag', '-l', 'v0.5.0']).trim()).toBe('');
     expect(readFileSync(join(worktree, 'package.json'), 'utf8')).toBe(initialPkg);
+    expect(readFileSync(join(worktree, 'package-lock.json'), 'utf8')).toBe(initialLock);
     expect(readFileSync(join(worktree, 'RELEASE_NOTES.md'), 'utf8')).toBe(initialNotes);
 
     await expect(
@@ -915,6 +972,7 @@ describe('release-cut main() integration with bare remote', { timeout: 90_000 },
     expect(git(remoteDir, ['rev-parse', 'refs/heads/master']).trim()).toBe(initialHead);
     expect(git(remoteDir, ['tag', '-l', 'v0.5.0']).trim()).toBe('');
     expect(readFileSync(join(worktree, 'package.json'), 'utf8')).toBe(initialPkg);
+    expect(readFileSync(join(worktree, 'package-lock.json'), 'utf8')).toBe(initialLock);
     expect(readFileSync(join(worktree, 'RELEASE_NOTES.md'), 'utf8')).toBe(initialNotes);
   });
 
@@ -1572,6 +1630,87 @@ describe('release-cut main() integration with bare remote', { timeout: 90_000 },
       ).rejects.toThrow(/Rollback skipped to preserve concurrent local changes/);
 
       expect(readFileSync(join(worktree, 'package.json'), 'utf8')).toBe(customPkg);
+    }
+
+    // 5b. Concurrent pre-commit and post-commit edits to package-lock.json right AFTER rollback's status check -> preserved untouched
+    {
+      const { worktree } = setupReleaseRepoFixture();
+      let iosSyncFailed = false;
+      let injectedLockEdit = false;
+      const customLock = `${JSON.stringify({ name: 'precommit-lock-edit', version: '0.8.0', lockfileVersion: 3, packages: { '': { version: '0.8.0' } } }, null, 2)}\n`;
+
+      await expect(
+        main(['minor'], {
+          root: worktree,
+          stdio: 'pipe',
+          env: { ...process.env, TEST_FAIL_IOS_SYNC: '1' },
+          execFileSyncImpl: (command, args, options) => {
+            if (command === 'npm' && args[0] === 'run' && args[1] === 'ios:sync') {
+              try {
+                return execFileSync(command, args, options);
+              } catch (err) {
+                iosSyncFailed = true;
+                throw err;
+              }
+            }
+            const output = execFileSync(command, args, options);
+            if (
+              iosSyncFailed &&
+              !injectedLockEdit &&
+              command === 'git' &&
+              args[0] === 'status' &&
+              args[1] === '--porcelain=v1'
+            ) {
+              injectedLockEdit = true;
+              writeFileSync(join(worktree, 'package-lock.json'), customLock);
+            }
+            return output;
+          },
+          log: () => {},
+        }),
+      ).rejects.toThrow(/Rollback skipped to preserve concurrent local changes/);
+
+      expect(readFileSync(join(worktree, 'package-lock.json'), 'utf8')).toBe(customLock);
+    }
+
+    {
+      const { worktree } = setupReleaseRepoFixture();
+      let verifyFailed = false;
+      let injectedPostCommitLockEdit = false;
+      const customLock = `${JSON.stringify({ name: 'postcommit-lock-edit', version: '0.9.9', lockfileVersion: 3, packages: { '': { version: '0.9.9' } } }, null, 2)}\n`;
+
+      await expect(
+        main(['minor'], {
+          root: worktree,
+          stdio: 'pipe',
+          env: { ...process.env, TEST_FAIL_VERIFY: '1' },
+          execFileSyncImpl: (command, args, options) => {
+            if (command === 'npm' && args[0] === 'run' && args[1] === 'verify') {
+              try {
+                return execFileSync(command, args, options);
+              } catch (err) {
+                verifyFailed = true;
+                throw err;
+              }
+            }
+            const output = execFileSync(command, args, options);
+            if (
+              verifyFailed &&
+              !injectedPostCommitLockEdit &&
+              command === 'git' &&
+              args[0] === 'status' &&
+              args[1] === '--porcelain=v1'
+            ) {
+              injectedPostCommitLockEdit = true;
+              writeFileSync(join(worktree, 'package-lock.json'), customLock);
+            }
+            return output;
+          },
+          log: () => {},
+        }),
+      ).rejects.toThrow(/Rollback skipped to preserve concurrent local changes/);
+
+      expect(readFileSync(join(worktree, 'package-lock.json'), 'utf8')).toBe(customLock);
     }
 
     // 6. Concurrent tag replacement right before tag rollback -> atomic update-ref -d CAS preserves the replacement tag
