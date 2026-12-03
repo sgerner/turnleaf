@@ -59,6 +59,7 @@ export interface MockEpubHarnessOptions {
   createBook?: Mock<(...args: unknown[]) => unknown> | undefined;
   display?: ((target?: string) => Promise<void>) | undefined;
   getContents?: (() => unknown[]) | undefined;
+  currentLocation?: (() => unknown) | undefined;
   spine?:
     | {
         sections?: readonly MockSpineSection[] | undefined;
@@ -75,7 +76,8 @@ export function createMockEpubHarness(options: MockEpubHarnessOptions = {}) {
 
   const defaultDisplay = options.display ?? (async () => {});
   const defaultGetContents = options.getContents ?? ((): unknown[] => loadedContents);
-  const defaultCurrentLocation = vi.fn((): unknown => undefined);
+  const defaultCurrentLocationImpl = options.currentLocation ?? ((): unknown => undefined);
+  const defaultCurrentLocation = vi.fn<() => unknown>(defaultCurrentLocationImpl);
 
   const rendition = {
     hooks: { content: { register: vi.fn() }, unloaded: { register: vi.fn() } },
@@ -143,15 +145,15 @@ export function createMockEpubHarness(options: MockEpubHarnessOptions = {}) {
     rendition.next = vi.fn(async () => {});
     rendition.prev = vi.fn(async () => {});
     defaultCurrentLocation.mockReset();
-    defaultCurrentLocation.mockImplementation((): unknown => undefined);
+    defaultCurrentLocation.mockImplementation(defaultCurrentLocationImpl);
     if (
-      !('currentLocation' in rendition) ||
-      typeof rendition.currentLocation !== 'function' ||
-      !('mock' in rendition.currentLocation) ||
-      rendition.currentLocation === defaultCurrentLocation
+      typeof rendition.currentLocation === 'function' &&
+      'mockReset' in rendition.currentLocation &&
+      rendition.currentLocation !== defaultCurrentLocation
     ) {
-      rendition.currentLocation = defaultCurrentLocation;
+      rendition.currentLocation.mockReset();
     }
+    rendition.currentLocation = defaultCurrentLocation;
     rendition.resize.mockReset();
     rendition.resize.mockImplementation(() => {});
     rendition.destroy.mockReset();
