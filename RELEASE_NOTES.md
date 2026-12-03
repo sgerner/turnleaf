@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- fix: commit accepted search locations and flush reader lifecycle hooks
 - fix: keep Kavita EPUB catalogs scoped to book and light novel libraries
 
 - feat: retain Kavita volume order and show book synopses and continuation
