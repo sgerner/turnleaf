@@ -23,6 +23,8 @@ export const es: PartialMessages = {
   'app.updateFoundManual': 'Hay una versión más reciente disponible en GitHub.',
   'app.downloadApk': 'Descargar APK',
   'app.releaseNotes': 'Notas de la versión',
+  'app.releasePublishedOn': 'Publicado el {date}',
+  'app.releaseApkSize': 'APK de {size} MB',
   'app.enterAuthKey': 'Introducir clave de autenticación',
   'app.resetLocalData': 'Restablecer datos locales',
   'app.resetting': 'Restableciendo…',
@@ -480,6 +482,17 @@ export const es: PartialMessages = {
   'settings.checkingForUpdates': 'Buscando actualizaciones…',
   'settings.noUpdatesFound': 'No se encontró una versión más reciente para Turnleaf {version}.',
   'settings.updatesOffline': 'Conéctate a internet para buscar actualizaciones.',
+  'settings.openGithubReleases': 'Abrir GitHub Releases',
+  'settings.updatesErrorRateLimited':
+    'Se alcanzó el límite de solicitudes de GitHub. Inténtalo más tarde o abre GitHub Releases.',
+  'settings.updatesErrorTimeout':
+    'Se agotó el tiempo de espera al consultar GitHub Releases. Comprueba tu conexión o abre GitHub Releases.',
+  'settings.updatesErrorHttpStatus':
+    'GitHub Releases devolvió HTTP {status}. Inténtalo más tarde o abre GitHub Releases.',
+  'settings.updatesErrorHttp':
+    'GitHub Releases devolvió una respuesta inesperada. Inténtalo más tarde o abre GitHub Releases.',
+  'settings.updatesErrorNetwork':
+    'No se pudo conectar con GitHub Releases. Comprueba tu conexión a internet o abre GitHub Releases.',
   'settings.deleteServerConfirmTitle': '¿Eliminar este servidor?',
   'settings.deleteServerConfirmBody':
     'Esto elimina la conexión del servidor, los libros descargados, las portadas en caché y el progreso local de este dispositivo.',

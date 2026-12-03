@@ -457,4 +457,137 @@ describe('Library + Reader burst turn local progress persistence', () => {
     });
     expect((await getReadingState(seededBook.id))?.cfi).toBe('epubcfi(/6/2!/4/36/1:11)');
   });
+
+  it('retains a failed local progress write and retries it before closing the reader', async () => {
+    const Library = (await import('./Library.svelte')).default;
+    mounted = mount(Library, {
+      target,
+      props: {
+        server,
+        apiKey: 'test-key',
+        theme: 'fennec',
+        mode: 'dark',
+        onThemeChange: vi.fn(),
+        onModeChange: vi.fn(),
+        onApiKeyChange: vi.fn(),
+        onServerDeleted: vi.fn(),
+        onServerChange: vi.fn(),
+      },
+    });
+    flushSync();
+
+    await vi.waitFor(() => {
+      expect(target.querySelector<HTMLButtonElement>('[data-book-open]')).not.toBeNull();
+    });
+
+    target.querySelector<HTMLButtonElement>('[data-book-open]')!.click();
+    flushSync();
+    await vi.waitFor(() => {
+      expect(sessionHarness.onTap).not.toBeNull();
+    });
+
+    let failedOnce = false;
+    let saveAttempts = 0;
+    persistenceHarness.beforeSaveLocalProgress = async () => {
+      saveAttempts += 1;
+      if (!failedOnce) {
+        failedOnce = true;
+        throw new Error('temporary local write failure');
+      }
+    };
+
+    sessionHarness.onTap!('next');
+    await vi.waitFor(() => {
+      expect(saveAttempts).toBe(1);
+    });
+    await Promise.resolve();
+    expect((await getReadingState(seededBook.id))?.cfi).not.toBe('epubcfi(/6/2!/4/4/1:11)');
+
+    sessionHarness.onTap!('center');
+    flushSync();
+    await vi.waitFor(() => {
+      expect(target.querySelector('.reader-toolbar button')).not.toBeNull();
+    });
+    target.querySelector<HTMLButtonElement>('.reader-toolbar button')!.click();
+    flushSync();
+    await vi.waitFor(async () => {
+      expect(target.querySelector<HTMLButtonElement>('[data-book-open]')).not.toBeNull();
+      expect((await getReadingState(seededBook.id))?.cfi).toBe('epubcfi(/6/2!/4/4/1:11)');
+    });
+    expect(saveAttempts).toBeGreaterThanOrEqual(2);
+  });
+
+  it('shows a persistent local progress failure in the open reader and recovers without hanging close', async () => {
+    const Library = (await import('./Library.svelte')).default;
+    mounted = mount(Library, {
+      target,
+      props: {
+        server,
+        apiKey: 'test-key',
+        theme: 'fennec',
+        mode: 'dark',
+        onThemeChange: vi.fn(),
+        onModeChange: vi.fn(),
+        onApiKeyChange: vi.fn(),
+        onServerDeleted: vi.fn(),
+        onServerChange: vi.fn(),
+      },
+    });
+    flushSync();
+
+    await vi.waitFor(() => {
+      expect(target.querySelector<HTMLButtonElement>('[data-book-open]')).not.toBeNull();
+    });
+
+    target.querySelector<HTMLButtonElement>('[data-book-open]')!.click();
+    flushSync();
+    await vi.waitFor(() => {
+      expect(sessionHarness.onTap).not.toBeNull();
+    });
+
+    let allowWrites = false;
+    let saveAttempts = 0;
+    persistenceHarness.beforeSaveLocalProgress = async () => {
+      saveAttempts += 1;
+      if (!allowWrites) throw new Error('persistent local write failure');
+    };
+
+    sessionHarness.onTap!('next');
+    await vi.waitFor(() => {
+      expect(saveAttempts).toBeGreaterThan(0);
+      expect(target.querySelector('[data-banner="reader-local-progress-error"]')).not.toBeNull();
+    });
+
+    sessionHarness.onTap!('center');
+    flushSync();
+    await vi.waitFor(() => {
+      expect(target.querySelector('.reader-toolbar button')).not.toBeNull();
+    });
+    target.querySelector<HTMLButtonElement>('.reader-toolbar button')!.click();
+    flushSync();
+
+    await vi.waitFor(() => {
+      expect(target.querySelector<HTMLButtonElement>('[data-book-open]')).toBeNull();
+      expect(saveAttempts).toBeGreaterThanOrEqual(3);
+    });
+    expect(target.querySelector('[data-banner="reader-local-progress-error"]')).not.toBeNull();
+
+    allowWrites = true;
+    sessionHarness.onTap!('next');
+    await vi.waitFor(() => {
+      expect(saveAttempts).toBeGreaterThanOrEqual(4);
+      expect(target.querySelector('[data-banner="reader-local-progress-error"]')).toBeNull();
+    });
+
+    sessionHarness.onTap!('center');
+    flushSync();
+    await vi.waitFor(() => {
+      expect(target.querySelector('.reader-toolbar button')).not.toBeNull();
+    });
+    target.querySelector<HTMLButtonElement>('.reader-toolbar button')!.click();
+    flushSync();
+    await vi.waitFor(() => {
+      expect(target.querySelector<HTMLButtonElement>('[data-book-open]')).not.toBeNull();
+    });
+  });
 });

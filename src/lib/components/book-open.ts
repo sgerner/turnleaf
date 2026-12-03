@@ -40,6 +40,7 @@ export interface PrepareBookOpenOptions {
     book: BookRecord,
     force?: boolean,
     probe?: AbortController,
+    localVerified?: Promise<boolean>,
   ) => Promise<OpenProgressCheckResult>;
   clearMissingDownload: (book: BookRecord) => Promise<BookRecord | null>;
   isDestroyed?: (() => boolean) | undefined;
@@ -88,10 +89,23 @@ function invokeSafe<T>(fn: () => Promise<T>): Promise<T> {
   }
 }
 
+function createVerificationGate(): {
+  promise: Promise<boolean>;
+  resolve: (verified: boolean) => void;
+} {
+  let resolve!: (verified: boolean) => void;
+  const promise = new Promise<boolean>((res) => {
+    resolve = res;
+  });
+  return { promise, resolve };
+}
+
 /**
  * Prepare a book for opening by running remote/local progress resolution in
  * parallel with either the initial EPUB download (reusing the already-validated
  * DownloadedBookFile) or verifyDownloadedEpub for an existing local path.
+ * The offline probe timeout is armed only after verifyDownloadedEpub confirms a
+ * local file, and remapped missing downloads re-probe the refreshed book.
  */
 export async function prepareBookOpen(
   book: BookRecord,
@@ -110,7 +124,7 @@ export async function prepareBookOpen(
     return { status: 'cancelled' };
   }
 
-  const probe = new AbortController();
+  let probe = new AbortController();
   const abortProbe = () => probe.abort();
   if (signal) {
     if (signal.aborted) {
@@ -122,33 +136,46 @@ export async function prepareBookOpen(
 
   const startDownload = (target: BookRecord) =>
     invokeSafe(() => (signal ? downloadBook(target, signal) : downloadBook(target)));
+  const startProgress = (
+    target: BookRecord,
+    targetProbe: AbortController,
+    localVerified?: Promise<boolean>,
+  ): Promise<OpenProgressCheckResult> =>
+    invokeSafe(() =>
+      localVerified
+        ? checkOpenProgress(target, preferFurthest, targetProbe, localVerified)
+        : checkOpenProgress(target, preferFurthest, targetProbe),
+    ).catch((error: unknown): OpenProgressCheckResult => ({ ok: false, error }));
 
-  const progressPromise: Promise<OpenProgressCheckResult> = invokeSafe(() =>
-    checkOpenProgress(book, preferFurthest, probe),
-  ).catch((error: unknown): OpenProgressCheckResult => ({ ok: false, error }));
-
+  let verificationGate: ReturnType<typeof createVerificationGate> | null = null;
   let completedReady = false;
   try {
     let result: BookOpenPreparationResult;
     if (!book.downloadPath) {
+      const progressPromise = startProgress(book, probe);
       result = await settleDownloadedBook(startDownload(book), progressPromise, probe, isCancelled);
     } else {
+      verificationGate = createVerificationGate();
+      let progressPromise = startProgress(book, probe, verificationGate.promise);
       const verification = await invokeSafe(() => verifyDownloadedEpub(book.downloadPath!)).then(
         (verified) => ({ ok: true as const, verified }),
         (error: unknown) => ({ ok: false as const, error }),
       );
       if (isCancelled()) {
+        verificationGate.resolve(false);
         probe.abort();
         await progressPromise;
         return { status: 'cancelled' };
       }
       if (!verification.ok) {
+        verificationGate.resolve(false);
         probe.abort();
         await progressPromise;
         return { status: 'read-failed' };
       }
 
       if (verification.verified) {
+        verificationGate.resolve(true);
         const progress = await progressPromise;
         if (isCancelled()) {
           probe.abort();
@@ -165,6 +192,8 @@ export async function prepareBookOpen(
         };
       }
 
+      verificationGate.resolve(false);
+
       let refreshed: BookRecord | null;
       try {
         refreshed = await clearMissingDownload(book);
@@ -180,6 +209,19 @@ export async function prepareBookOpen(
         return { status: 'cancelled' };
       }
 
+      if (refreshed.id !== book.id || refreshed.chapterId !== book.chapterId) {
+        probe.abort();
+        await progressPromise;
+        if (isCancelled()) {
+          return { status: 'cancelled' };
+        }
+        probe = new AbortController();
+        if (signal?.aborted) {
+          probe.abort();
+        }
+        progressPromise = startProgress(refreshed, probe);
+      }
+
       result = await settleDownloadedBook(
         startDownload(refreshed),
         progressPromise,
@@ -192,6 +234,7 @@ export async function prepareBookOpen(
     }
     return result;
   } finally {
+    verificationGate?.resolve(false);
     signal?.removeEventListener('abort', abortProbe);
     if (!completedReady) {
       probe.abort();
