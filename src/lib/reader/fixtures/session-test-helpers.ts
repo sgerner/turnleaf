@@ -60,6 +60,7 @@ export interface MockEpubHarnessOptions {
   createBook?: Mock<(...args: unknown[]) => unknown> | undefined;
   display?: ((target?: string) => Promise<void>) | undefined;
   getContents?: (() => unknown[]) | undefined;
+  currentLocation?: (() => Location | null | undefined) | undefined;
   spine?:
     | {
         sections?: readonly MockSpineSection[] | undefined;
@@ -76,6 +77,8 @@ export function createMockEpubHarness(options: MockEpubHarnessOptions = {}) {
 
   const defaultDisplay = options.display ?? (async () => {});
   const defaultGetContents = options.getContents ?? ((): unknown[] => loadedContents);
+  const defaultCurrentLocation =
+    options.currentLocation ?? ((): Location | null | undefined => undefined);
 
   const rendition = {
     hooks: { content: { register: vi.fn() }, unloaded: { register: vi.fn() } },
@@ -93,7 +96,7 @@ export function createMockEpubHarness(options: MockEpubHarnessOptions = {}) {
     display: vi.fn<(target?: string) => Promise<void>>(defaultDisplay),
     next: vi.fn(async () => {}),
     prev: vi.fn(async () => {}),
-    currentLocation: vi.fn((): Location | undefined => undefined),
+    currentLocation: vi.fn<() => Location | null | undefined>(defaultCurrentLocation),
     resize: vi.fn(),
     destroy: vi.fn(),
   };
@@ -142,7 +145,15 @@ export function createMockEpubHarness(options: MockEpubHarnessOptions = {}) {
     rendition.display.mockImplementation(defaultDisplay);
     rendition.next = vi.fn(async () => {});
     rendition.prev = vi.fn(async () => {});
-    rendition.currentLocation = vi.fn((): Location | undefined => undefined);
+    if (
+      typeof rendition.currentLocation === 'function' &&
+      'mockReset' in rendition.currentLocation
+    ) {
+      rendition.currentLocation.mockReset();
+      rendition.currentLocation.mockImplementation(defaultCurrentLocation);
+    } else {
+      rendition.currentLocation = vi.fn<() => Location | null | undefined>(defaultCurrentLocation);
+    }
     rendition.resize.mockReset();
     rendition.resize.mockImplementation(() => {});
     rendition.destroy.mockReset();
