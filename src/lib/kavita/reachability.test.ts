@@ -2,6 +2,7 @@
 
 import { describe, expect, it } from 'vitest';
 import { EpubTransferError } from '../downloads/native-download';
+import { didSettledTransportChange } from '../native/network';
 import { KavitaError } from './client';
 import {
   applyKavitaFailure,
@@ -14,41 +15,71 @@ import {
   isKavitaNetworkFailure,
   isOutageBannerCause,
   isStickyBannerCause,
+  readMonotonicTimeMs,
 } from './reachability';
 
 describe('active transport detection and reachability transitions', () => {
-  it('treats unvalidated native Wi-Fi, cellular, and unknown (Ethernet/VPN) transports as online', () => {
-    const wifiLan = createReachabilityState(
+  it('treats real Android Wi-Fi and cellular LAN/VPN payloads plus unknown Ethernet transports as online', () => {
+    const wifiLanOrUnvalidatedVpn = createReachabilityState(
       { connected: false, connectionType: 'wifi' },
       { native: true },
     );
-    expect(wifiLan).toEqual({
+    expect(wifiLanOrUnvalidatedVpn).toEqual({
       offline: false,
       connectionType: 'wifi',
       validated: false,
       kavitaUnreachable: false,
     });
-    expect(canAttemptKavitaRequest(wifiLan, { manual: false })).toBe(true);
-    expect(canAttemptKavitaRequest(wifiLan, { manual: true })).toBe(true);
+    expect(canAttemptKavitaRequest(wifiLanOrUnvalidatedVpn, { manual: false })).toBe(true);
+    expect(canAttemptKavitaRequest(wifiLanOrUnvalidatedVpn, { manual: true })).toBe(true);
 
-    const vpnOrEthernet = createReachabilityState(
+    const wifiSplitTunnelVpn = createReachabilityState(
+      { connected: true, connectionType: 'wifi' },
+      { native: true },
+    );
+    expect(wifiSplitTunnelVpn).toEqual({
+      offline: false,
+      connectionType: 'wifi',
+      validated: true,
+      kavitaUnreachable: false,
+    });
+    expect(canAttemptKavitaRequest(wifiSplitTunnelVpn, { manual: false })).toBe(true);
+
+    const cellularUnvalidatedVpn = createReachabilityState(
+      { connected: false, connectionType: 'cellular' },
+      { native: true },
+    );
+    expect(cellularUnvalidatedVpn).toEqual({
+      offline: false,
+      connectionType: 'cellular',
+      validated: false,
+      kavitaUnreachable: false,
+    });
+    expect(canAttemptKavitaRequest(cellularUnvalidatedVpn, { manual: false })).toBe(true);
+
+    const cellularValidatedVpn = createReachabilityState(
+      { connected: true, connectionType: 'cellular' },
+      { native: true },
+    );
+    expect(cellularValidatedVpn).toEqual({
+      offline: false,
+      connectionType: 'cellular',
+      validated: true,
+      kavitaUnreachable: false,
+    });
+    expect(canAttemptKavitaRequest(cellularValidatedVpn, { manual: false })).toBe(true);
+
+    const ethernetUnknown = createReachabilityState(
       { connected: false, connectionType: 'unknown' },
       { native: true },
     );
-    expect(vpnOrEthernet).toEqual({
+    expect(ethernetUnknown).toEqual({
       offline: false,
       connectionType: 'unknown',
       validated: false,
       kavitaUnreachable: false,
     });
-    expect(canAttemptKavitaRequest(vpnOrEthernet, { manual: false })).toBe(true);
-
-    const cellularUnvalidated = createReachabilityState(
-      { connected: false, connectionType: 'cellular' },
-      { native: true },
-    );
-    expect(cellularUnvalidated.offline).toBe(false);
-    expect(cellularUnvalidated.connectionType).toBe('cellular');
+    expect(canAttemptKavitaRequest(ethernetUnknown, { manual: false })).toBe(true);
   });
 
   it('marks the device offline when native reports connectionType none or status is unavailable', () => {
@@ -236,8 +267,76 @@ describe('active transport detection and reachability transitions', () => {
     expect(portalValidated.shouldReconnect).toBe(true);
     expect(portalValidated.state.kavitaUnreachable).toBe(false);
 
-    const lostAllTransports = applyNetworkStatusChange(
+    // Public validated Wi-Fi -> unvalidated home LAN Wi-Fi (or unvalidated Wi-Fi VPN):
+    // validated flips true -> false, clearing kavitaUnreachable and requesting reconnect.
+    const unreachableOnPublicWifi = applyKavitaFailure(
       portalValidated.state,
+      new KavitaError('Kavita could not be reached.', 'network'),
+    );
+    const duplicatePublicWifi = applyNetworkStatusChange(
+      unreachableOnPublicWifi,
+      { connected: true, connectionType: 'wifi' },
+      { native: true },
+    );
+    expect(duplicatePublicWifi.shouldReconnect).toBe(false);
+    expect(duplicatePublicWifi.state.kavitaUnreachable).toBe(true);
+
+    const roamedToLanWifi = applyNetworkStatusChange(
+      duplicatePublicWifi.state,
+      { connected: false, connectionType: 'wifi' },
+      { native: true },
+    );
+    expect(roamedToLanWifi).toEqual({
+      state: {
+        offline: false,
+        connectionType: 'wifi',
+        validated: false,
+        kavitaUnreachable: false,
+      },
+      disconnected: false,
+      shouldReconnect: true,
+    });
+
+    // Validated cellular -> unvalidated full-tunnel cellular VPN:
+    // validated flips true -> false, clearing kavitaUnreachable and requesting reconnect.
+    const cellularUnvalidatedVpn = applyNetworkStatusChange(
+      unreachableOnCellular,
+      { connected: false, connectionType: 'cellular' },
+      { native: true },
+    );
+    expect(cellularUnvalidatedVpn).toEqual({
+      state: {
+        offline: false,
+        connectionType: 'cellular',
+        validated: false,
+        kavitaUnreachable: false,
+      },
+      disconnected: false,
+      shouldReconnect: true,
+    });
+
+    const unreachableOnUnvalidatedCellularVpn = applyKavitaFailure(
+      cellularUnvalidatedVpn.state,
+      new KavitaError('Kavita could not be reached.', 'network'),
+    );
+    const duplicateUnvalidatedCellular = applyNetworkStatusChange(
+      unreachableOnUnvalidatedCellularVpn,
+      { connected: false, connectionType: 'cellular' },
+      { native: true },
+    );
+    expect(duplicateUnvalidatedCellular.shouldReconnect).toBe(false);
+    expect(duplicateUnvalidatedCellular.state.kavitaUnreachable).toBe(true);
+
+    const cellularVpnValidated = applyNetworkStatusChange(
+      duplicateUnvalidatedCellular.state,
+      { connected: true, connectionType: 'cellular' },
+      { native: true },
+    );
+    expect(cellularVpnValidated.shouldReconnect).toBe(true);
+    expect(cellularVpnValidated.state.kavitaUnreachable).toBe(false);
+
+    const lostAllTransports = applyNetworkStatusChange(
+      roamedToLanWifi.state,
       { connected: false, connectionType: 'none' },
       { native: true },
     );
@@ -269,13 +368,17 @@ describe('active transport detection and reachability transitions', () => {
     });
   });
 
-  it('detects active-to-active transport changes and classifies sticky vs outage banner causes', () => {
+  it('detects active-to-active transport and validation changes in both directions and classifies banner causes', () => {
     const wifiUnvalidated = createReachabilityState(
       { connected: false, connectionType: 'wifi' },
       { native: true },
     );
     const wifiValidated = createReachabilityState(
       { connected: true, connectionType: 'wifi' },
+      { native: true },
+    );
+    const cellularUnvalidated = createReachabilityState(
+      { connected: false, connectionType: 'cellular' },
       { native: true },
     );
     const cellular = createReachabilityState(
@@ -288,14 +391,45 @@ describe('active transport detection and reachability transitions', () => {
     );
 
     expect(didReachabilityTransportChange(wifiUnvalidated, wifiUnvalidated)).toBe(false);
+    expect(didReachabilityTransportChange(wifiValidated, wifiValidated)).toBe(false);
     expect(didReachabilityTransportChange(wifiUnvalidated, wifiValidated)).toBe(true);
+    expect(didReachabilityTransportChange(wifiValidated, wifiUnvalidated)).toBe(true);
+    expect(didReachabilityTransportChange(cellularUnvalidated, cellular)).toBe(true);
+    expect(didReachabilityTransportChange(cellular, cellularUnvalidated)).toBe(true);
     expect(didReachabilityTransportChange(wifiValidated, cellular)).toBe(true);
     expect(didReachabilityTransportChange(disconnected, wifiValidated)).toBe(false);
     expect(didReachabilityTransportChange(wifiValidated, disconnected)).toBe(false);
 
+    expect(
+      didSettledTransportChange(
+        { connected: true, connectionType: 'wifi', active: true },
+        { connected: false, connectionType: 'wifi', active: true },
+      ),
+    ).toBe(true);
+    expect(
+      didSettledTransportChange(
+        { connected: false, connectionType: 'wifi', active: true },
+        { connected: true, connectionType: 'wifi', active: true },
+      ),
+    ).toBe(true);
+    expect(
+      didSettledTransportChange(
+        { connected: true, connectionType: 'cellular', active: true },
+        { connected: false, connectionType: 'cellular', active: true },
+      ),
+    ).toBe(true);
+    expect(
+      didSettledTransportChange(
+        { connected: true, connectionType: 'wifi', active: true },
+        { connected: true, connectionType: 'wifi', active: true },
+      ),
+    ).toBe(false);
+
     expect(isStickyBannerCause('authentication')).toBe(true);
     expect(isStickyBannerCause('invalid-response')).toBe(true);
     expect(isStickyBannerCause('offline')).toBe(false);
+    expect(Number.isFinite(readMonotonicTimeMs())).toBe(true);
+    expect(readMonotonicTimeMs()).toBeGreaterThanOrEqual(0);
     expect(isStickyBannerCause('network')).toBe(false);
     expect(isStickyBannerCause('server')).toBe(false);
     expect(isStickyBannerCause('refresh-error')).toBe(false);
