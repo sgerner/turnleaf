@@ -3,6 +3,7 @@
 import type { Contents as EpubContents, Location } from 'epubjs';
 import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from 'vitest';
 import { defaultAppearance, parseAppearance } from './appearance';
+import { getCachedReaderFontCss, warmReaderFontAssets } from './fonts';
 import {
   parseKavitaXPath,
   resolveContentXPath,
@@ -94,24 +95,24 @@ const {
       }
     },
   },
+  currentLocation: () => {
+    const section = testState.sections[testState.activeSectionIndex];
+    if (!section?.contents) return null;
+    const cfi =
+      testState.currentCfi ??
+      mockRendition.location?.start.cfi ??
+      section.contents.cfiFromNode(section.contents.document.body);
+    const position = {
+      href: section.href,
+      index: section.index,
+      cfi,
+      displayed: { page: testState.displayedPage, total: Math.max(testState.displayedPage, 1) },
+    };
+    return { start: position, end: position } as unknown as Location;
+  },
 });
 
-const mockCurrentLocation = vi.fn<() => Location | null>(() => {
-  const section = testState.sections[testState.activeSectionIndex];
-  if (!section?.contents) return null;
-  const cfi =
-    testState.currentCfi ??
-    mockRendition.location?.start.cfi ??
-    section.contents.cfiFromNode(section.contents.document.body);
-  const position = {
-    href: section.href,
-    index: section.index,
-    cfi,
-    displayed: { page: testState.displayedPage, total: Math.max(testState.displayedPage, 1) },
-  };
-  return { start: position, end: position } as unknown as Location;
-});
-Object.assign(mockRendition, { currentLocation: mockCurrentLocation });
+const mockCurrentLocation = mockRendition.currentLocation;
 
 function mockLocationForSection(sectionIndex: number, cfi: string): Location {
   const section = testState.sections[sectionIndex]!;
@@ -3180,5 +3181,608 @@ describe('ReaderSession styled iframe expansion before CFI positioning', () => {
     expect(onLocation).not.toHaveBeenCalled();
 
     session.destroy();
+  });
+
+  it('injects uncached bundled @font-face CSS and awaits document.fonts.load before expanding initial views', async () => {
+    const targetCfi = 'epubcfi(/6/2!/4/2/16:0)';
+    await warmReaderFontAssets('accessible');
+    const fetchStarted = createDeferred<void>();
+    const fontDeferred = createDeferred<void>();
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => {
+        fetchStarted.resolve();
+        await fontDeferred.promise;
+        return new Response(new Uint8Array([0x77, 0x4f, 0x46, 0x32]), {
+          status: 200,
+          headers: { 'content-type': 'font/woff2' },
+        });
+      }),
+    );
+    expect(getCachedReaderFontCss('accessible')).toBeNull();
+    let blobCount = 0;
+    const createObjectUrlSpy = vi.spyOn(URL, 'createObjectURL').mockImplementation(() => {
+      blobCount += 1;
+      return `blob:http://localhost/cold-font-${blobCount}`;
+    });
+
+    const harness = createSimulatedEpubHarness([
+      {
+        href: 'chapter-1.xhtml',
+        index: 0,
+        html: '<html xmlns="http://www.w3.org/1999/xhtml"><head></head><body><p>Bundled font chapter</p></body></html>',
+        pagesAt16: 2,
+        pagesAt18: 6,
+        pagesAt34: 12,
+        cfiTargets: {
+          [targetCfi]: { unthemedPage: 2, pageAt18: 5, pageAt34: 10 },
+        },
+      },
+    ]);
+
+    const baseCreateView = harness.manager.createView;
+    let decodeSettled = false;
+    let expandSawInjectedFont = false;
+    let expandSawDecodedFont = false;
+    harness.manager.createView = vi.fn((section) => {
+      const view = baseCreateView(section);
+      const baseDisplay = view.display;
+      view.display = async () => {
+        const result = await baseDisplay();
+        view.expand.mockClear();
+        expandSawInjectedFont = false;
+        expandSawDecodedFont = false;
+        if (view.contents) {
+          Object.defineProperty(view.contents.document, 'fonts', {
+            value: {
+              load: vi.fn(async () => {
+                await Promise.resolve();
+                decodeSettled = true;
+                return [];
+              }),
+            },
+            configurable: true,
+          });
+        }
+        return result;
+      };
+      const baseExpand = view.expand;
+      view.expand = vi.fn(() => {
+        expandSawInjectedFont = Boolean(
+          view.contents?.document.querySelector('style[data-turnleaf-fonts]'),
+        );
+        expandSawDecodedFont = decodeSettled;
+        baseExpand();
+      });
+      return view;
+    });
+
+    const onLocation = vi.fn();
+    const session = new ReaderSession('book.epub');
+    const openPromise = session.open(
+      document.createElement('div'),
+      targetCfi,
+      null,
+      null,
+      { ...defaultAppearance, fontFamily: 'accessible' },
+      onLocation,
+      vi.fn(),
+    );
+
+    await fetchStarted.promise;
+    expect(harness.activeViews).toHaveLength(1);
+    expect(harness.activeViews[0]?.expand).not.toHaveBeenCalled();
+
+    fontDeferred.resolve();
+    await openPromise;
+
+    expect(expandSawInjectedFont).toBe(true);
+    expect(expandSawDecodedFont).toBe(true);
+    expect(harness.getScrollLeft()).toBe(1200);
+    expect(onLocation).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        cfi: targetCfi,
+        pageIndex: 4,
+        pageCount: 6,
+      }),
+      'restore',
+    );
+
+    createObjectUrlSpy.mockRestore();
+    session.destroy();
+  });
+
+  it('does not fall back to Chapter 1 when a resize aborts initial open after rendition.location is populated', async () => {
+    const savedChapter2Cfi = 'epubcfi(/6/4!/4/2/24:0)';
+    const chapter2Css = createDeferred<Response>();
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(() => chapter2Css.promise),
+    );
+
+    const resizeCallbacks: ResizeObserverCallback[] = [];
+    class TestResizeObserver {
+      constructor(callback: ResizeObserverCallback) {
+        resizeCallbacks.push(callback);
+      }
+      observe(): void {}
+      disconnect(): void {}
+    }
+    vi.stubGlobal('ResizeObserver', TestResizeObserver);
+
+    const harness = createSimulatedEpubHarness([
+      {
+        href: 'chapter-1.xhtml',
+        index: 0,
+        html: '<html xmlns="http://www.w3.org/1999/xhtml"><head></head><body><p>Chapter one</p></body></html>',
+        pagesAt16: 1,
+        pagesAt18: 2,
+        pagesAt34: 4,
+        cfiTargets: {},
+      },
+      {
+        href: 'chapter-2.xhtml',
+        index: 1,
+        html: '<html xmlns="http://www.w3.org/1999/xhtml"><head><base href="http://localhost/_capacitor_file/books/book.epub/OEBPS/" /><link rel="stylesheet" href="styles/chapter-2.css" /></head><body><p>Chapter two</p></body></html>',
+        pagesAt16: 3,
+        pagesAt18: 9,
+        pagesAt34: 20,
+        cfiTargets: {
+          [savedChapter2Cfi]: { unthemedPage: 3, pageAt18: 8, pageAt34: 17 },
+        },
+      },
+    ]);
+
+    const viewport = document.createElement('div');
+    vi.spyOn(viewport, 'getBoundingClientRect').mockImplementation(
+      () => new DOMRect(0, 0, 411, 842),
+    );
+
+    const onLocation = vi.fn();
+    const session = new ReaderSession('book.epub');
+    const openPromise = session.open(
+      viewport,
+      savedChapter2Cfi,
+      null,
+      null,
+      { ...defaultAppearance, fontFamily: 'publisher' },
+      onLocation,
+      vi.fn(),
+    );
+
+    await vi.waitFor(() => expect(harness.activeViews).toHaveLength(1));
+    harness.rendition.location = {
+      start: {
+        cfi: savedChapter2Cfi,
+        href: 'chapter-2.xhtml',
+        index: 1,
+        percentage: 0.5,
+        displayed: { page: 8, total: 9 },
+      },
+    } as Location;
+
+    resizeCallbacks[0]?.(
+      [{ contentRect: { width: 411, height: 914 } } as ResizeObserverEntry],
+      {} as ResizeObserver,
+    );
+
+    chapter2Css.resolve(new Response(':root { --chapter-ready: 1; }', { status: 200 }));
+    await openPromise;
+    await vi.waitFor(() => expect(onLocation).toHaveBeenCalledOnce());
+
+    expect(harness.rendition.display).not.toHaveBeenCalledWith();
+    expect(harness.rendition.location?.start.cfi).toBe(savedChapter2Cfi);
+    expect(onLocation).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        cfi: savedChapter2Cfi,
+        href: 'chapter-2.xhtml',
+      }),
+      'restore',
+    );
+
+    session.destroy();
+  });
+
+  it('re-displays the saved CFI when ResizeObserver clears views after display resolves before rendition.location is set', async () => {
+    const savedChapter2Cfi = 'epubcfi(/6/4!/4/2/24:0)';
+    const resizeCallbacks: ResizeObserverCallback[] = [];
+    class TestResizeObserver {
+      constructor(callback: ResizeObserverCallback) {
+        resizeCallbacks.push(callback);
+      }
+      observe(): void {}
+      disconnect(): void {}
+    }
+    vi.stubGlobal('ResizeObserver', TestResizeObserver);
+
+    const harness = createSimulatedEpubHarness([
+      {
+        href: 'chapter-1.xhtml',
+        index: 0,
+        html: '<html xmlns="http://www.w3.org/1999/xhtml"><head></head><body><p>Chapter one</p></body></html>',
+        pagesAt16: 1,
+        pagesAt18: 2,
+        pagesAt34: 4,
+        cfiTargets: {},
+      },
+      {
+        href: 'chapter-2.xhtml',
+        index: 1,
+        html: '<html xmlns="http://www.w3.org/1999/xhtml"><head></head><body><p>Chapter two</p></body></html>',
+        pagesAt16: 3,
+        pagesAt18: 9,
+        pagesAt34: 20,
+        cfiTargets: {
+          [savedChapter2Cfi]: { unthemedPage: 3, pageAt18: 8, pageAt34: 17 },
+        },
+      },
+    ]);
+
+    const baseDisplay = harness.rendition.display;
+    let clearedBeforeRafOnce = false;
+    harness.rendition.display = vi.fn(async (target?: string) => {
+      await baseDisplay(target);
+      if (!clearedBeforeRafOnce) {
+        clearedBeforeRafOnce = true;
+        // Simulate epub.js where display() resolved before reportLocation()'s RAF set rendition.location,
+        // and ResizeObserver cleared active views while activeInitialDisplay was still true.
+        harness.rendition.location = undefined;
+        resizeCallbacks[0]?.(
+          [{ contentRect: { width: 411, height: 914 } } as ResizeObserverEntry],
+          {} as ResizeObserver,
+        );
+      }
+    });
+
+    const viewport = document.createElement('div');
+    vi.spyOn(viewport, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 411, 842));
+
+    const onLocation = vi.fn();
+    const session = new ReaderSession('book.epub');
+    await session.open(
+      viewport,
+      savedChapter2Cfi,
+      null,
+      null,
+      { ...defaultAppearance, fontFamily: 'publisher' },
+      onLocation,
+      vi.fn(),
+    );
+
+    expect(harness.rendition.display).toHaveBeenNthCalledWith(1, savedChapter2Cfi);
+    expect(harness.rendition.display).toHaveBeenNthCalledWith(2, savedChapter2Cfi);
+    expect(harness.activeViews).toHaveLength(1);
+    expect(harness.rendition.location?.start.cfi).toBe(savedChapter2Cfi);
+
+    session.destroy();
+  });
+
+  it('preserves mid-chapter CFI across late font decode when reflow clamps scrollLeft, and discards it on a user turn', async () => {
+    const midChapterCfi = 'epubcfi(/6/2!/4/2/16:0)';
+    const nextPageCfi = 'epubcfi(/6/2!/4/2/20:0)';
+    const chapter2Cfi = 'epubcfi(/6/4!/4/2/1:0)';
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(
+        async () =>
+          new Response(new Uint8Array([0x77, 0x4f, 0x46, 0x32]), {
+            status: 200,
+            headers: { 'content-type': 'font/woff2' },
+          }),
+      ),
+    );
+    let blobCount = 0;
+    const createObjectUrlSpy = vi.spyOn(URL, 'createObjectURL').mockImplementation(() => {
+      blobCount += 1;
+      return `blob:http://localhost/simulated-late-font-${blobCount}`;
+    });
+
+    const harness = createSimulatedEpubHarness([
+      {
+        href: 'chapter-1.xhtml',
+        index: 0,
+        html: '<html xmlns="http://www.w3.org/1999/xhtml"><head></head><body><p>Mid-chapter reading anchor</p></body></html>',
+        pagesAt16: 3,
+        pagesAt18: 6,
+        pagesAt34: 12,
+        cfiTargets: {
+          [midChapterCfi]: { unthemedPage: 3, pageAt18: 5, pageAt34: 10 },
+          [nextPageCfi]: { unthemedPage: 3, pageAt18: 6, pageAt34: 11 },
+        },
+      },
+      {
+        href: 'chapter-2.xhtml',
+        index: 1,
+        html: '<html xmlns="http://www.w3.org/1999/xhtml"><head></head><body><p>Chapter two</p></body></html>',
+        pagesAt16: 2,
+        pagesAt18: 4,
+        pagesAt34: 8,
+        cfiTargets: {
+          [chapter2Cfi]: { unthemedPage: 1, pageAt18: 1, pageAt34: 1 },
+        },
+      },
+    ]);
+
+    const fontsLoad = vi.fn<() => Promise<unknown>>(() => Promise.resolve([]));
+    const baseCreateView = harness.manager.createView;
+    harness.manager.createView = vi.fn((section) => {
+      const view = baseCreateView(section);
+      const baseDisplay = view.display;
+      view.display = async () => {
+        const result = await baseDisplay();
+        if (view.contents) {
+          Object.defineProperty(view.contents.document, 'fonts', {
+            value: { load: fontsLoad },
+            configurable: true,
+          });
+        }
+        return result;
+      };
+      return view;
+    });
+
+    const viewport = document.createElement('div');
+    const onLocation = vi.fn();
+    const session = new ReaderSession('book.epub');
+    await session.open(
+      viewport,
+      midChapterCfi,
+      null,
+      null,
+      { ...defaultAppearance, fontFamily: 'book', fontSize: 34 },
+      onLocation,
+      vi.fn(),
+    );
+
+    expect(harness.getScrollLeft()).toBe(2700);
+    expect(onLocation).toHaveBeenLastCalledWith(
+      expect.objectContaining({ cfi: midChapterCfi, pageIndex: 9, pageCount: 12 }),
+      'restore',
+    );
+    onLocation.mockClear();
+    harness.rendition.display.mockClear();
+
+    // 1. Late font decode mid-chapter: CSS shrink + scroll clamp shifts visible location before decode settles.
+    const lateMidChapterDecode = createDeferred<unknown[]>();
+    fontsLoad.mockImplementationOnce(() => lateMidChapterDecode.promise);
+
+    session.applyAppearance({ ...defaultAppearance, fontFamily: 'dyslexic', fontSize: 18 });
+    await vi.waitFor(() => {
+      expect(fontsLoad).toHaveBeenCalledWith('18px "OpenDyslexic"');
+    });
+
+    // Simulate browser clamping scrollLeft from 2700 -> 1500 when columns shrink to 6 pages (1800px)
+    // and emitting an intermediate relocated event for the clamped anchor before font decode resolves.
+    const container = viewport.querySelector<HTMLElement>('.epub-container')!;
+    container.scrollLeft = 1500;
+    const clampedLocation = {
+      start: {
+        cfi: 'clamped-page-6',
+        href: 'chapter-1.xhtml',
+        index: 0,
+        percentage: 5 / 6,
+        displayed: { page: 6, total: 6 },
+      },
+    } as Location;
+    harness.rendition.location = clampedLocation;
+    const relocatedListeners = harness.rendition.on.mock.calls
+      .filter(([event]) => event === 'relocated')
+      .map(([, fn]) => fn);
+    for (const listener of relocatedListeners) {
+      listener(clampedLocation);
+    }
+    onLocation.mockClear();
+
+    lateMidChapterDecode.resolve([]);
+    await vi.waitFor(() => {
+      expect(harness.rendition.display).toHaveBeenCalledExactlyOnceWith(midChapterCfi);
+    });
+    expect(harness.getScrollLeft()).toBe(1200);
+    expect(onLocation).toHaveBeenLastCalledWith(
+      expect.objectContaining({ cfi: midChapterCfi, pageIndex: 4, pageCount: 6 }),
+      'restore',
+    );
+
+    // 2. Late font decode during a user turn: discard pre-turn CFI so navigation is not reverted.
+    onLocation.mockClear();
+    harness.rendition.display.mockClear();
+
+    const lateTurnDecode = createDeferred<unknown[]>();
+    fontsLoad.mockImplementationOnce(() => lateTurnDecode.promise);
+
+    session.applyAppearance({ ...defaultAppearance, fontFamily: 'sans', fontSize: 18 });
+    await vi.waitFor(() => {
+      expect(fontsLoad).toHaveBeenCalledWith('18px "Inter Variable"');
+    });
+
+    const jumpPromise = session.displayCfi(nextPageCfi);
+    await expect(jumpPromise).resolves.toBe(true);
+    expect(harness.getScrollLeft()).toBe(1500);
+    expect(onLocation).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ cfi: nextPageCfi, pageIndex: 5, pageCount: 6 }),
+      'navigation',
+    );
+
+    harness.rendition.display.mockClear();
+    onLocation.mockClear();
+
+    lateTurnDecode.resolve([]);
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(harness.rendition.display).not.toHaveBeenCalled();
+    expect(harness.getScrollLeft()).toBe(1500);
+    expect(onLocation).not.toHaveBeenCalled();
+
+    createObjectUrlSpy.mockRestore();
+    session.destroy();
+  });
+
+  it('captures pre-reflow mid-chapter CFI across deferred cold-start font decode and discards it if superseded by navigation', async () => {
+    const midChapterCfi = 'epubcfi(/6/2!/4/2/16:0)';
+    const nextPageCfi = 'epubcfi(/6/2!/4/2/20:0)';
+
+    let fontFetchGate = createDeferred<void>();
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => {
+        await fontFetchGate.promise;
+        return new Response(new Uint8Array([0x77, 0x4f, 0x46, 0x32]), {
+          status: 200,
+          headers: { 'content-type': 'font/woff2' },
+        });
+      }),
+    );
+    let blobCount = 0;
+    const createObjectUrlSpy = vi.spyOn(URL, 'createObjectURL').mockImplementation(() => {
+      blobCount += 1;
+      return `blob:http://localhost/deferred-cold-font-${blobCount}`;
+    });
+
+    const harness = createSimulatedEpubHarness([
+      {
+        href: 'chapter-1.xhtml',
+        index: 0,
+        html: '<html xmlns="http://www.w3.org/1999/xhtml"><head></head><body><p>Deferred cold-start font chapter</p></body></html>',
+        pagesAt16: 3,
+        pagesAt18: 6,
+        pagesAt34: 12,
+        cfiTargets: {
+          [midChapterCfi]: { unthemedPage: 3, pageAt18: 5, pageAt34: 10 },
+          [nextPageCfi]: { unthemedPage: 3, pageAt18: 6, pageAt34: 11 },
+        },
+      },
+    ]);
+
+    const lateDecode = createDeferred<unknown[]>();
+    const baseCreateView = harness.manager.createView;
+    harness.manager.createView = vi.fn((section) => {
+      const view = baseCreateView(section);
+      const baseDisplay = view.display;
+      view.display = async () => {
+        const result = await baseDisplay();
+        if (view.contents) {
+          Object.defineProperty(view.contents.document, 'fonts', {
+            value: { load: vi.fn(() => lateDecode.promise) },
+            configurable: true,
+          });
+        }
+        return result;
+      };
+      return view;
+    });
+
+    const viewport = document.createElement('div');
+    const onLocation = vi.fn();
+    const session = new ReaderSession('book.epub');
+
+    // Exceed the 150ms initial font budget so prepareContents falls back to finishDeferredDocumentFontLoad.
+    await session.open(
+      viewport,
+      midChapterCfi,
+      null,
+      null,
+      { ...defaultAppearance, fontFamily: 'dyslexic', fontSize: 18 },
+      onLocation,
+      vi.fn(),
+    );
+
+    expect(harness.getScrollLeft()).toBe(1200);
+    expect(onLocation).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ cfi: midChapterCfi, pageIndex: 4, pageCount: 6 }),
+      'restore',
+    );
+    harness.rendition.display.mockClear();
+    onLocation.mockClear();
+
+    // Font CSS arrives after open() positioned mid-chapter; simulate decode reflow shifting live anchor before decode finishes.
+    fontFetchGate.resolve();
+    await vi.waitFor(() => {
+      expect(
+        harness.activeViews[0]?.contents?.document.querySelector('style[data-turnleaf-fonts]'),
+      ).not.toBeNull();
+    });
+
+    const container = viewport.querySelector<HTMLElement>('.epub-container')!;
+    container.scrollLeft = 600;
+    const drifted = {
+      start: {
+        cfi: 'clamped-page-3',
+        href: 'chapter-1.xhtml',
+        index: 0,
+        percentage: 2 / 6,
+        displayed: { page: 3, total: 6 },
+      },
+    } as Location;
+    harness.rendition.location = drifted;
+    for (const [, listener] of harness.rendition.on.mock.calls.filter(
+      ([event]) => event === 'relocated',
+    )) {
+      listener(drifted);
+    }
+    onLocation.mockClear();
+
+    lateDecode.resolve([]);
+    await vi.waitFor(() => {
+      expect(harness.rendition.display).toHaveBeenCalledExactlyOnceWith(midChapterCfi);
+    });
+    expect(harness.getScrollLeft()).toBe(1200);
+    session.destroy();
+
+    // Verify a user turn during deferred cold-start font decode discards the pre-turn CFI.
+    fontFetchGate = createDeferred<void>();
+    const lateDecodeDuringTurn = createDeferred<unknown[]>();
+    harness.manager.createView = vi.fn((section) => {
+      const view = baseCreateView(section);
+      const baseDisplay = view.display;
+      view.display = async () => {
+        const result = await baseDisplay();
+        if (view.contents) {
+          Object.defineProperty(view.contents.document, 'fonts', {
+            value: { load: vi.fn(() => lateDecodeDuringTurn.promise) },
+            configurable: true,
+          });
+        }
+        return result;
+      };
+      return view;
+    });
+
+    const viewport2 = document.createElement('div');
+    const onLocation2 = vi.fn();
+    const session2 = new ReaderSession('book.epub');
+    // Use an uncached preset ('accessible' with fresh URL failure/retry or fresh decode timeout):
+    // 'dyslexic' CSS is now cached, so prepareContents hits the 25ms..150ms decode timeout path directly!
+    await session2.open(
+      viewport2,
+      midChapterCfi,
+      null,
+      null,
+      { ...defaultAppearance, fontFamily: 'dyslexic', fontSize: 18 },
+      onLocation2,
+      vi.fn(),
+    );
+    onLocation2.mockClear();
+    harness.rendition.display.mockClear();
+
+    await expect(session2.displayCfi(nextPageCfi)).resolves.toBe(true);
+    expect(onLocation2).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ cfi: nextPageCfi, pageIndex: 5, pageCount: 6 }),
+      'navigation',
+    );
+    harness.rendition.display.mockClear();
+    onLocation2.mockClear();
+
+    lateDecodeDuringTurn.resolve([]);
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(harness.rendition.display).not.toHaveBeenCalled();
+    expect(harness.getScrollLeft()).toBe(1500);
+    expect(onLocation2).not.toHaveBeenCalled();
+
+    createObjectUrlSpy.mockRestore();
+    session2.destroy();
   });
 });

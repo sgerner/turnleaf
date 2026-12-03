@@ -6,6 +6,10 @@
 - fix(sync): require readable book and fence chapter-zero bootstrap
 - Harden Kavita progress sync across clear/reset and cross-device edge cases
 - Align EPUB reading progress sync with Kavita's zero-based ProgressDto contract and guard queued progress across storage resets
+- feat: turn EPUB pages with swipes and jump within chapters
+
+- feat: bundle reading and accessible font presets with a publisher font option
+
 - fix: preserve keyboard focus when switching views or clearing library filters
 
 - fix: keep Kavita EPUB catalogs scoped to book and light novel libraries
