@@ -24,15 +24,15 @@ export const V9_BOOK_COLUMNS = [
   { name: 'sync_progress', definition: 'INTEGER NOT NULL DEFAULT 1' },
 ] as const;
 
-export const BOOKS_SERVER_FILE_INDEX_NAME = 'books_server_file_idx';
-
-export const BOOKS_SERVER_FILE_INDEX_SQL = `CREATE INDEX IF NOT EXISTS ${BOOKS_SERVER_FILE_INDEX_NAME} ON books(server_id, file_id);`;
-
 export const V10_BOOK_COLUMNS = [
   { name: 'sort_order', definition: 'REAL' },
   { name: 'min_number', definition: 'REAL' },
   { name: 'volume_number', definition: 'REAL' },
 ] as const;
+
+export const BOOKS_SERVER_FILE_INDEX_NAME = 'books_server_file_idx';
+
+export const BOOKS_SERVER_FILE_INDEX_SQL = `CREATE INDEX IF NOT EXISTS ${BOOKS_SERVER_FILE_INDEX_NAME} ON books(server_id, file_id);`;
 
 export const DELETE_LEGACY_STUDY_PREFERENCES_SQL = `
   DELETE FROM preferences

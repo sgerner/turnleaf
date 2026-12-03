@@ -1,11 +1,26 @@
 export type ReadingMode = 'light' | 'dark';
+export type ReaderFontFamily = 'book' | 'sans' | 'accessible' | 'dyslexic' | 'publisher';
+
+const READER_FONT_FAMILIES: ReadonlySet<ReaderFontFamily> = new Set([
+  'book',
+  'sans',
+  'accessible',
+  'dyslexic',
+  'publisher',
+]);
+
+export function isReaderFontFamily(value: unknown): value is ReaderFontFamily {
+  return typeof value === 'string' && READER_FONT_FAMILIES.has(value as ReaderFontFamily);
+}
 
 export interface Appearance {
   mode: ReadingMode;
-  fontFamily: 'book' | 'sans' | 'accessible';
+  fontFamily: ReaderFontFamily;
   fontSize: number;
   lineHeight: number;
   paragraphSpacing: number;
+  letterSpacing: number;
+  wordSpacing: number;
   margin: number;
   bottomMargin: number;
   alignment: 'start' | 'justify';
@@ -25,6 +40,8 @@ export const defaultAppearance: Appearance = {
   fontSize: 18,
   lineHeight: 1.55,
   paragraphSpacing: 0.6,
+  letterSpacing: 0,
+  wordSpacing: 0,
   margin: 24,
   bottomMargin: 0,
   alignment: 'start',
@@ -63,12 +80,9 @@ export function parseAppearance(value: string): Appearance {
   }
   const parsed = raw as Record<string, unknown>;
   const mode: ReadingMode = parsed.mode === 'dark' ? 'dark' : 'light';
-  const fontFamily: Appearance['fontFamily'] =
-    parsed.fontFamily === 'book' ||
-    parsed.fontFamily === 'sans' ||
-    parsed.fontFamily === 'accessible'
-      ? parsed.fontFamily
-      : defaultAppearance.fontFamily;
+  const fontFamily: Appearance['fontFamily'] = isReaderFontFamily(parsed.fontFamily)
+    ? parsed.fontFamily
+    : defaultAppearance.fontFamily;
   const alignment: Appearance['alignment'] = parsed.alignment === 'justify' ? 'justify' : 'start';
   return {
     mode,
@@ -81,6 +95,8 @@ export function parseAppearance(value: string): Appearance {
       1.5,
       defaultAppearance.paragraphSpacing,
     ),
+    letterSpacing: clampNumber(parsed.letterSpacing, 0, 0.2, defaultAppearance.letterSpacing),
+    wordSpacing: clampNumber(parsed.wordSpacing, 0, 0.25, defaultAppearance.wordSpacing),
     margin: clampPageMargin(parsed.margin),
     bottomMargin: clampNumber(parsed.bottomMargin, 0, 64, defaultAppearance.bottomMargin),
     alignment,

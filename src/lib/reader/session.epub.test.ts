@@ -8,6 +8,7 @@ import { calculateVirtualWindow } from '../components/library-virtualization';
 import { cssColorToHex, skeletonThemes, themeTokens } from '../themes/themes';
 import { defaultAppearance, type Appearance } from './appearance';
 import { contrastRatio, parseCssColor } from './color-contrast';
+import { getCachedReaderFontCss, warmReaderFontAssets } from './fonts';
 import {
   TOC_OVERSCAN_ROWS,
   getRenderedTocIndices,
@@ -53,12 +54,9 @@ const PASSAGE_BLOCK_SELECTOR = 'p, li, blockquote, pre, h1, h2, h3, h4, h5, h6, 
 
 const {
   book: mockBook,
-  rendition: baseMockRendition,
+  rendition: mockRendition,
   reset: resetMockEpubHarness,
 } = createMockEpubHarness({ createBook: createBookMock });
-const mockRendition: typeof baseMockRendition & {
-  currentLocation?: () => unknown;
-} = baseMockRendition;
 
 if (typeof Element.prototype.animate !== 'function') {
   Element.prototype.animate = function animateStub() {
@@ -127,7 +125,6 @@ describe('ReaderSession', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     resetMockEpubHarness();
-    delete mockRendition.currentLocation;
   });
 
   afterEach(() => {
@@ -2372,6 +2369,74 @@ describe('ReaderSession', () => {
     mockRendition.display.mockClear();
     session.applyAppearance({ ...defaultAppearance, fontSize: 24 });
     expect(mockRendition.display).toHaveBeenCalledExactlyOnceWith(finalCfi);
+
+    session.destroy();
+  });
+
+  it('suppresses stale onResized restores during in-flight next() and defers post-turn viewport resize until relocated updates the chapter', async () => {
+    const resizeObserver = stubResizeObserver();
+    const firstChapterCfi = 'epubcfi(/6/2!/4/2/1:0)';
+    const secondChapterCfi = 'epubcfi(/6/4!/4/2/1:0)';
+    const onLocation = vi.fn();
+    const viewport = document.createElement('div');
+    vi.spyOn(viewport, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 412, 843));
+
+    const session = new ReaderSession('book.epub');
+    await session.open(
+      viewport,
+      firstChapterCfi,
+      null,
+      null,
+      defaultAppearance,
+      onLocation,
+      vi.fn(),
+    );
+    const relocated = getRenditionListener('relocated');
+    const resized = getRenditionListener('resized');
+    mockRendition.location = { start: { cfi: firstChapterCfi } };
+    relocated(location(firstChapterCfi, 'first.xhtml', 0));
+    onLocation.mockClear();
+    mockRendition.display.mockClear();
+    mockRendition.resize.mockClear();
+
+    let finishNextTurn!: () => void;
+    mockRendition.next.mockImplementationOnce(
+      () =>
+        new Promise<void>((resolve) => {
+          finishNextTurn = resolve;
+        }),
+    );
+    mockRendition.resize.mockImplementationOnce((width: number, height: number) => {
+      resized({ width, height });
+      if (mockRendition.location?.start?.cfi) {
+        void mockRendition.display(mockRendition.location.start.cfi);
+      }
+    });
+
+    const turnPromise = session.next();
+    expect(mockRendition.next).toHaveBeenCalledTimes(1);
+
+    // 1. System-bar hide while next() is actively executing clears rendition.location on resized so onResized cannot revert to Chapter 1.
+    resizeObserver.trigger(412, 900);
+    expect(mockRendition.resize).toHaveBeenCalledExactlyOnceWith(412, 900);
+    expect(mockRendition.display).not.toHaveBeenCalled();
+
+    finishNextTurn();
+    await turnPromise;
+
+    // 2. Once next() resolves but before reportLocation / relocated updates current from Chapter 1 to Chapter 2, a late inset resize stays deferred.
+    resizeObserver.trigger(412, 915);
+    expect(mockRendition.resize).toHaveBeenCalledTimes(1);
+
+    mockRendition.location = { start: { cfi: secondChapterCfi } };
+    relocated(location(secondChapterCfi, 'second.xhtml', 1));
+
+    expect(onLocation).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ cfi: secondChapterCfi, href: 'second.xhtml', spineIndex: 1 }),
+      'navigation',
+    );
+    expect(mockRendition.resize).toHaveBeenCalledTimes(2);
+    expect(mockRendition.resize).toHaveBeenLastCalledWith(412, 915);
 
     session.destroy();
   });
@@ -5033,12 +5098,10 @@ describe('ReaderSession', () => {
   it('does not let a delayed initial rAF relocation steal user navigation origin from next()', async () => {
     const queuedTasks: Array<() => Promise<unknown> | unknown> = [];
     const renditionWithQueue = mockRendition as typeof mockRendition & {
-      next?: () => Promise<void>;
-      currentLocation?: () => Location | undefined;
       q?: { enqueue: (task: () => Promise<unknown> | unknown) => Promise<unknown> };
     };
     let activeLocation: Location | undefined;
-    renditionWithQueue.currentLocation = () => activeLocation;
+    mockRendition.currentLocation.mockImplementation(() => activeLocation);
     renditionWithQueue.q = {
       enqueue: vi.fn(async (task: () => Promise<unknown> | unknown) => {
         queuedTasks.push(task);
@@ -5116,8 +5179,8 @@ describe('ReaderSession', () => {
 
       session.destroy();
     } finally {
-      Reflect.deleteProperty(renditionWithQueue, 'next');
-      delete renditionWithQueue.currentLocation;
+      mockRendition.next = vi.fn(async () => {});
+      mockRendition.currentLocation = vi.fn((): Location | undefined => undefined);
       delete renditionWithQueue.q;
     }
   });
@@ -5129,7 +5192,6 @@ describe('ReaderSession', () => {
     const originalStarted = mockRendition.started;
     const renditionWithManager = mockRendition as typeof mockRendition & {
       manager?: { stage?: object; rendered?: boolean } | undefined;
-      currentLocation?: () => Location | undefined;
     };
     mockRendition.started = new Promise<void>((resolve) => {
       resolveStarted = resolve;
@@ -5144,8 +5206,9 @@ describe('ReaderSession', () => {
         displayed: { page: 1, total: 1 },
       },
     } as Location;
-    renditionWithManager.currentLocation = () =>
-      renditionWithManager.manager?.rendered ? chapterOneLocation : undefined;
+    mockRendition.currentLocation.mockImplementation(() =>
+      renditionWithManager.manager?.rendered ? chapterOneLocation : undefined,
+    );
     mockRendition.display.mockImplementationOnce(async () => {
       renditionWithManager.manager = { rendered: false };
       // Resize firing while manager.rendered === false (before attachTo) defers until rendered.
@@ -5181,7 +5244,7 @@ describe('ReaderSession', () => {
     } finally {
       mockRendition.started = originalStarted;
       delete renditionWithManager.manager;
-      delete renditionWithManager.currentLocation;
+      mockRendition.currentLocation = vi.fn((): Location | undefined => undefined);
     }
   });
 
@@ -5376,6 +5439,791 @@ describe('ReaderSession', () => {
     } finally {
       viewport.remove();
     }
+  });
+
+  it('maps bundled font presets, omits body font-family for publisher, and awaits document.fonts.load before preserveCfi', async () => {
+    await warmReaderFontAssets('book');
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => new Response(new Uint8Array([0x77, 0x4f, 0x46, 0x32]), { status: 200 })),
+    );
+    expect(getCachedReaderFontCss('book')).toBeNull();
+    let blobId = 0;
+    const createObjectUrlSpy = vi.spyOn(URL, 'createObjectURL').mockImplementation(() => {
+      blobId += 1;
+      return `blob:http://localhost/session-font-${blobId}`;
+    });
+
+    const session = new ReaderSession('book.epub');
+    await session.open(
+      document.createElement('div'),
+      null,
+      null,
+      null,
+      defaultAppearance,
+      vi.fn(),
+      vi.fn(),
+    );
+
+    const prepareContents = mockRendition.hooks.content.register.mock.calls[0]?.[0];
+    const relocated = getRenditionListener('relocated');
+
+    const doc = document.implementation.createHTMLDocument('chapter');
+    let resolveFontLoad!: () => void;
+    const fontsLoad = vi.fn(() => Promise.resolve([]));
+    Object.defineProperty(doc, 'fonts', {
+      value: { load: fontsLoad },
+      configurable: true,
+    });
+    const contents = {
+      window: { frameElement: document.createElement('iframe') },
+      document: doc,
+      sectionIndex: 0,
+      cfiFromRange: () => 'cfi',
+    } as unknown as Contents;
+
+    mockRendition.setContents([contents]);
+    await prepareContents(contents);
+
+    const injectedStyle = doc.querySelector('style[data-turnleaf-fonts]');
+    expect(injectedStyle).not.toBeNull();
+    expect(injectedStyle?.textContent).toContain("font-family: 'Literata Variable';");
+    expect(injectedStyle?.textContent).toContain('blob:http://localhost/');
+    expect(doc.getElementById('epubjs-inserted-css-turnleaf')?.textContent).toContain(
+      "font-family: 'Literata Variable'",
+    );
+    expect(fontsLoad).toHaveBeenCalledWith('18px "Literata Variable"');
+
+    relocated({
+      start: {
+        href: 'first.xhtml',
+        index: 0,
+        cfi: 'epubcfi(/6/2!/4/2/1:0)',
+        displayed: { page: 1, total: 4 },
+      },
+    });
+    mockRendition.display.mockClear();
+
+    // Gate document.fonts.load to verify preserveCfi waits until font decoding settles.
+    fontsLoad.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveFontLoad = () => resolve([]);
+        }),
+    );
+
+    session.applyAppearance({ ...defaultAppearance, fontFamily: 'dyslexic', fontSize: 20 });
+
+    expect(doc.getElementById('epubjs-inserted-css-turnleaf')?.textContent).toContain(
+      "font-family: 'OpenDyslexic'",
+    );
+    expect(mockRendition.display).not.toHaveBeenCalled();
+
+    await vi.waitFor(() => {
+      expect(fontsLoad).toHaveBeenCalledWith('20px "OpenDyslexic"');
+    });
+    expect(doc.querySelector('style[data-turnleaf-fonts]')?.textContent).toContain(
+      "font-family: 'OpenDyslexic';",
+    );
+    expect(mockRendition.display).not.toHaveBeenCalled();
+
+    resolveFontLoad();
+    await vi.waitFor(() => {
+      expect(mockRendition.display).toHaveBeenCalledExactlyOnceWith('epubcfi(/6/2!/4/2/1:0)');
+    });
+
+    session.applyAppearance({
+      ...defaultAppearance,
+      fontFamily: 'dyslexic',
+      fontSize: 20,
+      publisherStyles: false,
+    });
+    const activeFontStyle = doc.querySelector<HTMLStyleElement>('style[data-turnleaf-fonts]');
+    expect(activeFontStyle?.disabled).toBe(false);
+    expect(activeFontStyle?.getAttribute('media')).toBeNull();
+    session.applyAppearance({
+      ...defaultAppearance,
+      fontFamily: 'dyslexic',
+      fontSize: 20,
+      publisherStyles: true,
+    });
+
+    // Selecting publisher omits body font-family override and removes app font @font-face rules.
+    mockRendition.display.mockClear();
+    session.applyAppearance({ ...defaultAppearance, fontFamily: 'publisher', fontSize: 20 });
+
+    expect(doc.getElementById('epubjs-inserted-css-turnleaf')?.textContent).not.toContain(
+      'font-family:',
+    );
+    expect(doc.querySelector('style[data-turnleaf-fonts]')).toBeNull();
+    expect(mockRendition.display).toHaveBeenCalledExactlyOnceWith('epubcfi(/6/2!/4/2/1:0)');
+
+    createObjectUrlSpy.mockRestore();
+    session.destroy();
+  });
+
+  it('preserves navigation origin when next() runs before initial requestAnimationFrame relocation settles', async () => {
+    const chapter1Location = {
+      start: {
+        cfi: 'epubcfi(/6/2!/4/2/1:0)',
+        href: 'first.xhtml',
+        index: 0,
+        percentage: 0,
+        displayed: { page: 1, total: 1 },
+      },
+    } as Location;
+    const chapter2Location = {
+      start: {
+        cfi: 'epubcfi(/6/4!/4/2/1:0)',
+        href: 'second.xhtml',
+        index: 1,
+        percentage: 0.5,
+        displayed: { page: 1, total: 1 },
+      },
+    } as Location;
+
+    // Simulate epub.js where open()'s rendition.display() resolves with the active view
+    // readable via currentLocation(), while reportLocation()'s RAF callback has not fired yet.
+    mockRendition.currentLocation.mockReturnValue(chapter1Location);
+
+    const onLocation = vi.fn();
+    const session = new ReaderSession('book.epub');
+    await session.open(
+      document.createElement('div'),
+      null,
+      null,
+      null,
+      defaultAppearance,
+      onLocation,
+      vi.fn(),
+    );
+
+    expect(onLocation).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        cfi: 'epubcfi(/6/2!/4/2/1:0)',
+        spineIndex: 0,
+      }),
+      'restore',
+    );
+    onLocation.mockClear();
+
+    const relocated = getRenditionListener('relocated');
+    let resolveNext!: () => void;
+    mockRendition.next.mockImplementationOnce(
+      () =>
+        new Promise<void>((resolve) => {
+          resolveNext = resolve;
+        }),
+    );
+
+    const nextPromise = session.next();
+    expect(mockRendition.next).toHaveBeenCalledOnce();
+
+    // Deferred RAF from initial open() fires for Chapter 1 while next() is in flight.
+    relocated(chapter1Location);
+    expect(onLocation).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        cfi: 'epubcfi(/6/2!/4/2/1:0)',
+        spineIndex: 0,
+      }),
+      'restore',
+    );
+
+    resolveNext();
+    await nextPromise;
+
+    // Subsequent RAF for Chapter 2 still reports 'navigation' so reading progress persists.
+    relocated(chapter2Location);
+    expect(onLocation).toHaveBeenCalledTimes(2);
+    expect(onLocation).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        cfi: 'epubcfi(/6/4!/4/2/1:0)',
+        href: 'second.xhtml',
+        spineIndex: 1,
+        percentage: 0.5,
+      }),
+      'navigation',
+    );
+
+    session.destroy();
+  });
+
+  it('bounds document.fonts.load within the initial readiness budget when a hidden iframe stalls decoding', async () => {
+    await warmReaderFontAssets('book');
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => new Response(new Uint8Array([0x77, 0x4f, 0x46, 0x32]), { status: 200 })),
+    );
+    expect(getCachedReaderFontCss('book')).toBeNull();
+    const createObjectUrlSpy = vi
+      .spyOn(URL, 'createObjectURL')
+      .mockReturnValue('blob:http://localhost/stalled-font');
+
+    const session = new ReaderSession('book.epub');
+    await session.open(
+      document.createElement('div'),
+      null,
+      null,
+      null,
+      defaultAppearance,
+      vi.fn(),
+      vi.fn(),
+    );
+
+    const prepareContents = mockRendition.hooks.content.register.mock.calls[0]?.[0];
+    const doc = document.implementation.createHTMLDocument('chapter');
+    const neverSettlingDecode = vi.fn(() => new Promise<never>(() => {}));
+    Object.defineProperty(doc, 'fonts', {
+      value: { load: neverSettlingDecode },
+      configurable: true,
+    });
+    const contents = {
+      window: { frameElement: document.createElement('iframe') },
+      document: doc,
+      sectionIndex: 0,
+      cfiFromRange: () => 'cfi',
+    } as unknown as Contents;
+
+    await expect(prepareContents(contents)).resolves.toBeUndefined();
+    expect(neverSettlingDecode).toHaveBeenCalledWith('18px "Literata Variable"');
+    expect(doc.querySelector('style[data-turnleaf-fonts]')).not.toBeNull();
+
+    createObjectUrlSpy.mockRestore();
+    session.destroy();
+  });
+
+  it('preserves navigation origin when an in-flight font reflow shifts the starting column CFI before next() settles', async () => {
+    (mockRendition as unknown as { q?: object }).q = {};
+    const page2FallbackLocation = {
+      start: {
+        cfi: 'epubcfi(/6/2!/4/10/1:167)',
+        href: 'first.xhtml',
+        index: 0,
+        percentage: 0.25,
+        displayed: { page: 2, total: 2 },
+      },
+    } as Location;
+    const page2ReflowedLocation = {
+      start: {
+        cfi: 'epubcfi(/6/2!/4/10/1:155)',
+        href: 'first.xhtml',
+        index: 0,
+        percentage: 0.25,
+        displayed: { page: 2, total: 2 },
+      },
+    } as Location;
+    const chapter2Location = {
+      start: {
+        cfi: 'epubcfi(/6/4!/4/2/1:0)',
+        href: 'second.xhtml',
+        index: 1,
+        percentage: 0.5,
+        displayed: { page: 1, total: 1 },
+      },
+    } as Location;
+
+    const onLocation = vi.fn();
+    const session = new ReaderSession('book.epub');
+    await session.open(
+      document.createElement('div'),
+      null,
+      null,
+      null,
+      defaultAppearance,
+      onLocation,
+      vi.fn(),
+    );
+
+    const relocated = getRenditionListener('relocated');
+    relocated(page2FallbackLocation);
+    onLocation.mockClear();
+    mockRendition.display.mockClear();
+
+    // Trigger a layout reflow (preserveCfi) on Page 2 whose RAF relocation has not fired yet.
+    session.applyAppearance({ ...defaultAppearance, fontSize: 20 });
+    expect(mockRendition.display).toHaveBeenCalledExactlyOnceWith('epubcfi(/6/2!/4/10/1:167)');
+
+    let resolveNext!: () => void;
+    mockRendition.next.mockImplementationOnce(
+      () =>
+        new Promise<void>((resolve) => {
+          resolveNext = resolve;
+        }),
+    );
+
+    const nextPromise = session.next();
+
+    // Queued preserveCfi relocation arrives with a shifted column-start CFI while next() is in flight.
+    relocated(page2ReflowedLocation);
+    expect(onLocation).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        cfi: 'epubcfi(/6/2!/4/10/1:155)',
+        spineIndex: 0,
+      }),
+      'restore',
+    );
+
+    resolveNext();
+    await nextPromise;
+
+    // Actual destination of next() in Chapter 2 must still emit 'navigation' so 50% progress persists.
+    relocated(chapter2Location);
+    expect(onLocation).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        cfi: 'epubcfi(/6/4!/4/2/1:0)',
+        href: 'second.xhtml',
+        spineIndex: 1,
+        percentage: 0.5,
+      }),
+      'navigation',
+    );
+
+    delete (mockRendition as unknown as { q?: object }).q;
+    session.destroy();
+  });
+
+  it('captures the mid-chapter CFI before font insertion, decode, and view expansion move the visible anchor', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => new Response(new Uint8Array([0x77, 0x4f, 0x46, 0x32]), { status: 200 })),
+    );
+    let blobId = 0;
+    const createObjectUrlSpy = vi.spyOn(URL, 'createObjectURL').mockImplementation(() => {
+      blobId += 1;
+      return `blob:http://localhost/pre-reflow-font-${blobId}`;
+    });
+
+    const midChapterCfi = 'epubcfi(/6/2!/4/2/12:0)';
+    const driftedDuringDecodeCfi = 'epubcfi(/6/2!/4/2/4:0)';
+    const driftedDuringExpandCfi = 'epubcfi(/6/2!/4/2/2:0)';
+
+    const session = new ReaderSession('book.epub');
+    await session.open(
+      document.createElement('div'),
+      null,
+      null,
+      null,
+      defaultAppearance,
+      vi.fn(),
+      vi.fn(),
+    );
+
+    const prepareContents = mockRendition.hooks.content.register.mock.calls[0]?.[0];
+    const relocated = getRenditionListener('relocated');
+
+    const doc = document.implementation.createHTMLDocument('chapter');
+    const fontsLoad = vi.fn<() => Promise<unknown>>(() => Promise.resolve([]));
+    Object.defineProperty(doc, 'fonts', {
+      value: { load: fontsLoad },
+      configurable: true,
+    });
+    const contents = {
+      window: { frameElement: document.createElement('iframe') },
+      document: doc,
+      sectionIndex: 0,
+      cfiFromRange: () => 'cfi',
+    } as unknown as Contents;
+
+    const expandSpy = vi.fn(() => {
+      const expandedLoc = {
+        start: {
+          cfi: driftedDuringExpandCfi,
+          href: 'first.xhtml',
+          index: 0,
+          percentage: 0.1,
+          displayed: { page: 2, total: 6 },
+        },
+      } as Location;
+      mockRendition.location = expandedLoc;
+      mockRendition.currentLocation.mockReturnValue(expandedLoc);
+    });
+    (mockRendition as unknown as { views?: () => unknown }).views = () => ({
+      forEach: (cb: (view: unknown) => void) =>
+        cb({ displayed: true, contents, expand: expandSpy }),
+    });
+
+    mockRendition.setContents([contents]);
+    await prepareContents(contents);
+
+    relocated({
+      start: {
+        cfi: midChapterCfi,
+        href: 'first.xhtml',
+        index: 0,
+        percentage: 0.4,
+        displayed: { page: 5, total: 10 },
+      },
+    } as Location);
+    mockRendition.display.mockClear();
+    expandSpy.mockClear();
+
+    let resolveDyslexicDecode!: () => void;
+    fontsLoad.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveDyslexicDecode = () => resolve([]);
+        }),
+    );
+
+    session.applyAppearance({ ...defaultAppearance, fontFamily: 'dyslexic', fontSize: 22 });
+
+    await vi.waitFor(() => {
+      expect(fontsLoad).toHaveBeenCalledWith('22px "OpenDyslexic"');
+    });
+
+    // Simulate CSS/font reflow clamping scroll and moving the visible anchor before decode settles.
+    relocated({
+      start: {
+        cfi: driftedDuringDecodeCfi,
+        href: 'first.xhtml',
+        index: 0,
+        percentage: 0.2,
+        displayed: { page: 3, total: 6 },
+      },
+    } as Location);
+    expect(mockRendition.display).not.toHaveBeenCalled();
+
+    resolveDyslexicDecode();
+    await vi.waitFor(() => {
+      expect(mockRendition.display).toHaveBeenCalledExactlyOnceWith(midChapterCfi);
+    });
+    expect(expandSpy).toHaveBeenCalled();
+
+    // Verify back-to-back font switches before the first decode finishes still keep the pre-reflow anchor.
+    relocated({
+      start: {
+        cfi: midChapterCfi,
+        href: 'first.xhtml',
+        index: 0,
+        percentage: 0.4,
+        displayed: { page: 5, total: 10 },
+      },
+    } as Location);
+    mockRendition.display.mockClear();
+
+    let resolveFirstSwitch!: () => void;
+    let resolveSecondSwitch!: () => void;
+    fontsLoad
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveFirstSwitch = () => resolve([]);
+          }),
+      )
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveSecondSwitch = () => resolve([]);
+          }),
+      );
+
+    session.applyAppearance({ ...defaultAppearance, fontFamily: 'sans', fontSize: 24 });
+    await vi.waitFor(() => {
+      expect(fontsLoad).toHaveBeenCalledWith('24px "Inter Variable"');
+    });
+    // Intermediate reflow moves the visible anchor before the second font switch is requested.
+    relocated({
+      start: {
+        cfi: driftedDuringDecodeCfi,
+        href: 'first.xhtml',
+        index: 0,
+        percentage: 0.2,
+        displayed: { page: 3, total: 6 },
+      },
+    } as Location);
+
+    session.applyAppearance({ ...defaultAppearance, fontFamily: 'accessible', fontSize: 24 });
+    await vi.waitFor(() => {
+      expect(fontsLoad).toHaveBeenCalledWith('24px "Atkinson Hyperlegible"');
+    });
+
+    resolveFirstSwitch();
+    resolveSecondSwitch();
+    await vi.waitFor(() => {
+      expect(mockRendition.display).toHaveBeenCalledExactlyOnceWith(midChapterCfi);
+    });
+
+    delete (mockRendition as unknown as { views?: unknown }).views;
+    createObjectUrlSpy.mockRestore();
+    session.destroy();
+  });
+
+  it('discards the pre-reflow CFI when a user turn supersedes a late font decode', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => new Response(new Uint8Array([0x77, 0x4f, 0x46, 0x32]), { status: 200 })),
+    );
+    let blobId = 0;
+    const createObjectUrlSpy = vi.spyOn(URL, 'createObjectURL').mockImplementation(() => {
+      blobId += 1;
+      return `blob:http://localhost/turn-supersede-font-${blobId}`;
+    });
+
+    const page5Cfi = 'epubcfi(/6/2!/4/2/12:0)';
+    const page6Cfi = 'epubcfi(/6/2!/4/2/14:0)';
+    const chapter2Cfi = 'epubcfi(/6/4!/4/2/1:0)';
+
+    const onLocation = vi.fn();
+    const session = new ReaderSession('book.epub');
+    await session.open(
+      document.createElement('div'),
+      null,
+      null,
+      null,
+      defaultAppearance,
+      onLocation,
+      vi.fn(),
+    );
+
+    const prepareContents = mockRendition.hooks.content.register.mock.calls[0]?.[0];
+    const relocated = getRenditionListener('relocated');
+
+    const doc = document.implementation.createHTMLDocument('chapter');
+    const fontsLoad = vi.fn<() => Promise<unknown>>(() => Promise.resolve([]));
+    Object.defineProperty(doc, 'fonts', {
+      value: { load: fontsLoad },
+      configurable: true,
+    });
+    const expandSpy = vi.fn();
+    const contents = {
+      window: { frameElement: document.createElement('iframe') },
+      document: doc,
+      sectionIndex: 0,
+      cfiFromRange: () => 'cfi',
+    } as unknown as Contents;
+    (mockRendition as unknown as { views?: () => unknown }).views = () => ({
+      forEach: (cb: (view: unknown) => void) =>
+        cb({ displayed: true, contents, expand: expandSpy }),
+    });
+
+    mockRendition.setContents([contents]);
+    await prepareContents(contents);
+
+    relocated({
+      start: {
+        cfi: page5Cfi,
+        href: 'first.xhtml',
+        index: 0,
+        percentage: 0.4,
+        displayed: { page: 5, total: 10 },
+      },
+    } as Location);
+    mockRendition.display.mockClear();
+    onLocation.mockClear();
+    expandSpy.mockClear();
+
+    // Case 1: User turns to the next page and settles before late font decode finishes.
+    let resolveLateDecode1!: () => void;
+    fontsLoad.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveLateDecode1 = () => resolve([]);
+        }),
+    );
+
+    session.applyAppearance({ ...defaultAppearance, fontFamily: 'dyslexic', fontSize: 20 });
+    await vi.waitFor(() => {
+      expect(fontsLoad).toHaveBeenCalledWith('20px "OpenDyslexic"');
+    });
+
+    await session.next();
+    relocated({
+      start: {
+        cfi: page6Cfi,
+        href: 'first.xhtml',
+        index: 0,
+        percentage: 0.5,
+        displayed: { page: 6, total: 10 },
+      },
+    } as Location);
+
+    expect(onLocation).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ cfi: page6Cfi, pageIndex: 5 }),
+      'navigation',
+    );
+
+    resolveLateDecode1();
+    await vi.waitFor(() => {
+      expect(expandSpy).toHaveBeenCalled();
+    });
+    await Promise.resolve();
+
+    expect(mockRendition.display).not.toHaveBeenCalled();
+    expect(onLocation).toHaveBeenCalledOnce();
+
+    // Case 2: Late font decode finishes while a user turn is still in flight.
+    onLocation.mockClear();
+    expandSpy.mockClear();
+
+    let resolveLateDecode2!: () => void;
+    fontsLoad.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveLateDecode2 = () => resolve([]);
+        }),
+    );
+
+    session.applyAppearance({ ...defaultAppearance, fontFamily: 'accessible', fontSize: 20 });
+    await vi.waitFor(() => {
+      expect(fontsLoad).toHaveBeenCalledWith('20px "Atkinson Hyperlegible"');
+    });
+
+    let resolveInFlightNext!: () => void;
+    mockRendition.next.mockImplementationOnce(
+      () =>
+        new Promise<void>((resolve) => {
+          resolveInFlightNext = resolve;
+        }),
+    );
+
+    const nextPromise = session.next();
+    resolveLateDecode2();
+    await vi.waitFor(() => {
+      expect(expandSpy).toHaveBeenCalled();
+    });
+    expect(mockRendition.display).not.toHaveBeenCalled();
+
+    resolveInFlightNext();
+    await nextPromise;
+    relocated({
+      start: {
+        cfi: chapter2Cfi,
+        href: 'second.xhtml',
+        index: 1,
+        percentage: 0.5,
+        displayed: { page: 1, total: 4 },
+      },
+    } as Location);
+
+    expect(mockRendition.display).not.toHaveBeenCalled();
+    expect(onLocation).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ cfi: chapter2Cfi, href: 'second.xhtml', spineIndex: 1 }),
+      'navigation',
+    );
+
+    delete (mockRendition as unknown as { views?: unknown }).views;
+    createObjectUrlSpy.mockRestore();
+    session.destroy();
+  });
+
+  it('realigns post-theme SVG highlights once document.fonts.load settles for bundled and publisher font switches', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => new Response(new Uint8Array([0x77, 0x4f, 0x46, 0x32]), { status: 200 })),
+    );
+    let blobId = 0;
+    const createObjectUrlSpy = vi.spyOn(URL, 'createObjectURL').mockImplementation(() => {
+      blobId += 1;
+      return `blob:http://localhost/highlight-font-${blobId}`;
+    });
+
+    const highlightCfi = 'epubcfi(/6/2!/4/2/1:0,/1:0,/1:8)';
+    const viewport = document.createElement('div');
+    vi.spyOn(viewport, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 300, 400));
+
+    const session = new ReaderSession('book.epub');
+    session.updateHighlights([{ cfi: highlightCfi }]);
+    await session.open(viewport, null, null, null, defaultAppearance, vi.fn(), vi.fn());
+
+    const prepareContents = mockRendition.hooks.content.register.mock.calls[0]?.[0];
+    const rendered = mockRendition.on.mock.calls.find(([name]) => name === 'rendered')?.[1];
+
+    let currentRects = [new DOMRect(20, 40, 160, 20)];
+    let pendingReflowRects: DOMRect[] | null = null;
+    const contentDoc = document.implementation.createHTMLDocument('chapter');
+    const fontsLoad = vi.fn<() => Promise<unknown>>(() => Promise.resolve([]));
+    Object.defineProperty(contentDoc, 'fonts', {
+      value: { load: fontsLoad },
+      configurable: true,
+    });
+    const resizeCheck = vi.fn(() => {
+      if (pendingReflowRects) {
+        currentRects = pendingReflowRects;
+        pendingReflowRects = null;
+      }
+    });
+    const viewElement = document.createElement('div');
+    viewElement.style.width = '300px';
+    viewElement.style.height = '400px';
+    const frame = document.createElement('iframe');
+    frame.style.width = '300px';
+    frame.style.height = '400px';
+    viewElement.append(frame);
+    viewport.append(viewElement);
+    vi.spyOn(frame, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 300, 400));
+    vi.spyOn(viewElement, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 300, 400));
+
+    const contents = {
+      document: contentDoc,
+      window: { frameElement: frame, scrollX: 0, scrollY: 0 },
+      sectionIndex: 0,
+      resizeCheck,
+      cfiFromRange: () => highlightCfi,
+      range: () => ({ getClientRects: () => currentRects }) as unknown as Range,
+    };
+    const view = {
+      index: 0,
+      displayed: true,
+      element: viewElement,
+      iframe: frame,
+      contents,
+    };
+
+    mockRendition.setContents([contents as unknown as Contents]);
+    await prepareContents(contents);
+    rendered({ index: 0 }, view);
+    expect(resizeCheck).toHaveBeenCalledOnce();
+
+    let resolveDyslexicLoad!: () => void;
+    fontsLoad.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveDyslexicLoad = () => {
+            pendingReflowRects = [new DOMRect(32, 88, 210, 26)];
+            resolve([]);
+          };
+        }),
+    );
+
+    session.applyAppearance({
+      ...defaultAppearance,
+      mode: 'dark',
+      fontFamily: 'dyslexic',
+      fontSize: 22,
+    });
+
+    await vi.waitFor(() => {
+      expect(fontsLoad).toHaveBeenCalledWith('22px "OpenDyslexic"');
+    });
+    // Before OpenDyslexic finishes decoding, resizeCheck must not measure stale pre-decode metrics.
+    expect(resizeCheck).toHaveBeenCalledOnce();
+
+    resolveDyslexicLoad();
+    await vi.waitFor(() => {
+      expect(resizeCheck).toHaveBeenCalledTimes(2);
+    });
+    const dyslexicRect = viewElement.querySelector('g.turnleaf-highlight rect');
+    expect(dyslexicRect?.getAttribute('x')).toBe('32');
+    expect(dyslexicRect?.getAttribute('y')).toBe('88');
+    expect(dyslexicRect?.getAttribute('width')).toBe('210');
+    expect(dyslexicRect?.getAttribute('height')).toBe('26');
+
+    pendingReflowRects = [new DOMRect(24, 60, 176, 22)];
+    session.applyAppearance({
+      ...defaultAppearance,
+      mode: 'dark',
+      fontFamily: 'publisher',
+      fontSize: 22,
+    });
+    expect(resizeCheck).toHaveBeenCalledTimes(3);
+    const publisherRect = viewElement.querySelector('g.turnleaf-highlight rect');
+    expect(publisherRect?.getAttribute('x')).toBe('24');
+    expect(publisherRect?.getAttribute('y')).toBe('60');
+    expect(publisherRect?.getAttribute('width')).toBe('176');
+    expect(publisherRect?.getAttribute('height')).toBe('22');
+
+    createObjectUrlSpy.mockRestore();
+    session.destroy();
   });
 
   it('invalidates cached link geometry on fixed-dimension image/font layout shifts and preserves sequential tab order and focusability', async () => {
@@ -5893,12 +6741,16 @@ describe('ReaderSession', () => {
     const pendingFetches: Array<(response: Response) => void> = [];
     vi.stubGlobal(
       'fetch',
-      vi.fn(
-        () =>
-          new Promise<Response>((resolve) => {
-            pendingFetches.push(resolve);
-          }),
-      ),
+      vi.fn((input: RequestInfo | URL) => {
+        const url =
+          typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+        if (url.endsWith('.woff2')) {
+          return Promise.resolve({ ok: false, status: 404 } as Response);
+        }
+        return new Promise<Response>((resolve) => {
+          pendingFetches.push(resolve);
+        });
+      }),
     );
 
     const host = document.createElement('div');

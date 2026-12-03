@@ -154,6 +154,8 @@ export const ja: PartialMessages = {
   'library.settingsTitle': '設定',
   'library.refreshLibraryAriaLabel': 'ライブラリを更新',
   'library.refreshTitle': '更新',
+  'library.continueReadingNextVolume': '続きを読む · 次の巻',
+  'library.downloadToResumeSuffix': '· ダウンロードして再開',
   'library.continueReading': '続きを読む',
   'library.unknownAuthor': '著者不明',
   'library.complete': '完了',
@@ -286,6 +288,8 @@ export const ja: PartialMessages = {
     'ダウンロード済みの書籍を読み取れませんでした。ファイルは保持されています。もう一度開いてみてください。',
   'library.msg.openProgressFailed':
     '保存された読書位置を読み込めませんでした。もう一度書籍を開いてみてください。',
+  'library.msg.downloadedFileMissingOffline':
+    'ダウンロード済みファイルが見つかりません。再ダウンロードするには Kavita に接続してください。',
   'library.msg.downloadedFileMissing':
     'ダウンロード済みファイルが見つかりません。再ダウンロードしてください。',
   'library.msg.savedPositionChangedReopen':
@@ -490,6 +494,10 @@ export const ja: PartialMessages = {
   'reader.hideControls': '読書コントロールを隠す',
   'reader.returnToLinkAriaLabel': 'リンク前に戻る、元の位置',
   'reader.returnToLink': 'リンク前に戻る',
+  'reader.returnToPreviousAriaLabel': '前の読書位置に戻る',
+  'reader.returnToPreviousPage': '前のページに戻る',
+  'reader.pageOfProgress': '{page} / {total} ページ · {progress}',
+  'reader.scrubBookProgressAriaLabel': '書籍の読書進捗をスクラブ',
   'reader.bookProgressAriaLabel': '書籍の読書進捗',
   'reader.toolbar.backAriaLabel': 'ライブラリに戻る',
   'reader.toolbar.contents': '目次',
@@ -520,12 +528,16 @@ export const ja: PartialMessages = {
   'reader.appearance.fontBook': '書籍明朝・セリフ',
   'reader.appearance.fontSans': 'モダンゴシック・サンセリフ',
   'reader.appearance.fontAccessible': 'ユニバーサルデザイン',
+  'reader.appearance.fontDyslexic': 'OpenDyslexic',
+  'reader.appearance.fontPublisher': '出版社の標準',
   'reader.appearance.textSize': '文字サイズ',
   'reader.appearance.pixels': '{value} ピクセル',
   'reader.appearance.lineHeight': '行間',
   'reader.appearance.pageMargins': 'ページ余白',
   'reader.appearance.bottomMargin': '下余白',
   'reader.appearance.paragraphSpacing': '段落間隔',
+  'reader.appearance.letterSpacing': '文字間隔',
+  'reader.appearance.wordSpacing': '単語間隔',
   'reader.appearance.em': '{value} em',
   'reader.appearance.alignment': '文字揃え',
   'reader.appearance.alignmentNatural': '標準',
@@ -540,6 +552,23 @@ export const ja: PartialMessages = {
   'reader.toc.title': '目次',
   'reader.toc.closeAriaLabel': '目次を閉じる',
   'reader.toc.empty': 'この EPUB には目次がありません。',
+
+  // Reader jump panel
+  'reader.jump.title': 'ページまたはパーセントへ移動',
+  'reader.jump.closeAriaLabel': 'ページまたはパーセントへ移動を閉じる',
+  'reader.jump.openWithLocationAriaLabel':
+    'ページまたはパーセントへ移動、{page} / {total} ページ、{percent}% 完了',
+  'reader.jump.locationSummary': '{section} · {page} / {total} ページ · {percent}%',
+  'reader.jump.bookProgressLabel': '書籍の進捗:',
+  'reader.jump.bookProgressAriaLabel': '書籍の進捗パーセント',
+  'reader.jump.chapterPageLabel': '章内ページ（1–{max}）',
+  'reader.jump.goToPage': 'ページへ移動',
+  'reader.jump.bookPercentLabel': '書籍パーセント（0–100%）',
+  'reader.jump.goToPercent': '%へ移動',
+  'reader.jump.error.positionUnavailable': 'その書籍位置を開けませんでした。',
+  'reader.jump.error.pageRange': '1 から {max} の間のページを入力してください。',
+  'reader.jump.error.pageUnavailable': 'そのページを開けませんでした。',
+  'reader.jump.error.percentRange': '0 から 100 の間のパーセントを入力してください。',
 
   // Reader search panel
   'reader.search.title': 'この本を検索',
@@ -673,6 +702,8 @@ export const ja: PartialMessages = {
     'この保存位置は現在の EPUB では利用できなくなっています。',
   'reader.error.linkLocationUnavailable':
     'リンク前の位置は現在の EPUB では利用できなくなっています。',
+  'reader.error.previousLocationUnavailable':
+    '前の読書位置は現在の EPUB では利用できなくなっています。',
   'reader.error.pageDisplayFailed':
     'このページを表示できませんでした。書籍を開き直してみてください。',
 

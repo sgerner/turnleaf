@@ -547,7 +547,7 @@ describe('Reader and .app-stage keyboard and hardware button behavior', () => {
     host.remove();
   });
 
-  it('scrolls .app-stage in onboarding and library views and after clicking Clear search or Clear library filters', async () => {
+  it('scrolls onboarding and restores keyboard focus after clearing library search and filters', async () => {
     mocks.setPlatform('web', false);
     mounted = mount(App, { target: host });
     await flushAll();
@@ -625,9 +625,9 @@ describe('Reader and .app-stage keyboard and hardware button behavior', () => {
     clearSearchButton.focus();
     flushSync(() => clearSearchButton.click());
 
-    expect(document.activeElement).toBe(document.body);
+    expect(document.activeElement).toBe(searchInput);
     window.dispatchEvent(new KeyboardEvent('keydown', { key: 'PageDown', cancelable: true }));
-    expect(libraryStage.scrollTop).toBe(350);
+    expect(libraryStage.scrollTop).toBe(0);
 
     // Click Clear library filters -> immediately operable
     const clearFiltersButton = host.querySelector<HTMLButtonElement>(
@@ -637,9 +637,10 @@ describe('Reader and .app-stage keyboard and hardware button behavior', () => {
     clearFiltersButton.focus();
     flushSync(() => clearFiltersButton.click());
 
-    expect(document.activeElement).toBe(document.body);
+    await flushAll();
+    expect(document.activeElement?.id).toBe('library-results');
     window.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', cancelable: true }));
-    expect(libraryStage.scrollTop).toBe(390);
+    expect(libraryStage.scrollTop).toBe(40);
 
     // Search with no matching books -> click Clear search and filters -> immediately operable
     searchInput.focus();
@@ -654,7 +655,8 @@ describe('Reader and .app-stage keyboard and hardware button behavior', () => {
     clearEmptyStateButton.focus();
     flushSync(() => clearEmptyStateButton.click());
 
-    expect(document.activeElement).toBe(document.body);
+    await flushAll();
+    expect(document.activeElement?.id).toBe('library-results');
     expect(libraryStage.scrollTop).toBe(0);
     window.dispatchEvent(new KeyboardEvent('keydown', { key: 'PageDown', cancelable: true }));
     expect(libraryStage.scrollTop).toBe(350);
@@ -805,6 +807,7 @@ describe('Reader and .app-stage keyboard and hardware button behavior', () => {
       });
       window.dispatchEvent(event);
       expect(event.defaultPrevented).toBe(true);
+      await flushAll();
       expect(spy).toHaveBeenCalledOnce();
     }
 
@@ -826,6 +829,7 @@ describe('Reader and .app-stage keyboard and hardware button behavior', () => {
       });
       iframe.contentDocument!.body.dispatchEvent(event);
       expect(event.defaultPrevented).toBe(true);
+      await flushAll();
       expect(spy).toHaveBeenCalledOnce();
     }
 
@@ -884,11 +888,13 @@ describe('Reader and .app-stage keyboard and hardware button behavior', () => {
     const pageNext = new Event('turnleafPageButton');
     Object.assign(pageNext, { direction: 'next' });
     window.dispatchEvent(pageNext);
+    await flushAll();
     expect(mocks.nextSpy).toHaveBeenCalledOnce();
 
     const pagePrev = new Event('turnleafPageButton');
     Object.assign(pagePrev, { direction: 'previous' });
     window.dispatchEvent(pagePrev);
+    await flushAll();
     expect(mocks.previousSpy).toHaveBeenCalledOnce();
 
     // Volume button is ignored while appearance.volumeButtons is false
@@ -1094,12 +1100,14 @@ describe('Reader and .app-stage keyboard and hardware button behavior', () => {
     });
     window.dispatchEvent(activeDomPageDown);
     expect(activeDomPageDown.defaultPrevented).toBe(true);
+    await flushAll();
     expect(mocks.nextSpy).toHaveBeenCalledOnce();
 
     mocks.previousSpy.mockClear();
     const activeNativePageUp = new Event('turnleafPageButton');
     Object.assign(activeNativePageUp, { direction: 'previous' });
     window.dispatchEvent(activeNativePageUp);
+    await flushAll();
     expect(mocks.previousSpy).toHaveBeenCalledOnce();
 
     // 2. Focused link inside EPUB iframe pauses native interception and blocks both DOM and native PageUp/PageDown
