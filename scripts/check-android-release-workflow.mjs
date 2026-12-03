@@ -227,6 +227,59 @@ function readStringMap(entry, aliasCtx) {
   return result;
 }
 
+function readNeedsList(needsEntry, aliasCtx) {
+  const rawNode = needsEntry?.valueWrapper?.children?.[0] ?? null;
+  if (!rawNode) return [];
+  const { node, invalidAlias } = unwrapNode(rawNode, aliasCtx);
+  if (invalidAlias || !node) return [];
+
+  if (INLINE_SCALAR_NODE_TYPES.has(node.type) && typeof node.value === 'string') {
+    const trimmed = node.value.trim();
+    return trimmed ? [trimmed] : [];
+  }
+
+  if (isSequenceNode(node)) {
+    const items = [];
+    for (const seqItem of node.children ?? []) {
+      const rawItem = seqItem.children?.[0] ?? null;
+      const unwrapped = unwrapNode(rawItem, aliasCtx);
+      if (
+        !unwrapped.invalidAlias &&
+        unwrapped.node &&
+        INLINE_SCALAR_NODE_TYPES.has(unwrapped.node.type) &&
+        typeof unwrapped.node.value === 'string'
+      ) {
+        const trimmed = unwrapped.node.value.trim();
+        if (trimmed) items.push(trimmed);
+      }
+    }
+    return items;
+  }
+
+  return [];
+}
+
+function readPermissionsInfo(permEntry, aliasCtx, fallbackLine = 1) {
+  if (!permEntry) {
+    return { present: false, isMapping: false, map: new Map(), line: fallbackLine };
+  }
+  const line = getEntryLine(permEntry, fallbackLine);
+  const rawNode = permEntry.valueWrapper?.children?.[0] ?? null;
+  if (!rawNode) {
+    return { present: true, isMapping: false, map: new Map(), line };
+  }
+  const { node, invalidAlias } = unwrapNode(rawNode, aliasCtx);
+  if (invalidAlias || !isMappingNode(node)) {
+    return { present: true, isMapping: false, map: new Map(), line };
+  }
+  return {
+    present: true,
+    isMapping: true,
+    map: readStringMap(permEntry, aliasCtx),
+    line,
+  };
+}
+
 function normalizeGitHubExpression(rawExpression) {
   return rawExpression
     .replace(/^\$\{\{\s*/, '')
@@ -688,6 +741,23 @@ export function auditAndroidReleaseWorkflow(content, filePath = '<workflow>', op
     }
   }
 
+  const buildPerms = readPermissionsInfo(buildJobFields.get('permissions'), aliasCtx, buildJobLine);
+  if (!buildPerms.present || !buildPerms.isMapping) {
+    if (!skipAliasDiagnostics) {
+      violations.push({
+        filePath,
+        line: buildPerms.line,
+        reason: 'build-release-apk must declare read-only permissions with contents: read only',
+      });
+    }
+  } else if (buildPerms.map.size !== 1 || buildPerms.map.get('contents') !== 'read') {
+    violations.push({
+      filePath,
+      line: buildPerms.line,
+      reason: 'build-release-apk must declare read-only permissions with contents: read only',
+    });
+  }
+
   const buildEnv = readStringMap(buildJobFields.get('env'), aliasCtx);
   const buildOutputs = readStringMap(buildJobFields.get('outputs'), aliasCtx);
   const buildSteps = parseSteps(buildJobFields.get('steps'), aliasCtx);
@@ -747,23 +817,300 @@ export function auditAndroidReleaseWorkflow(content, filePath = '<workflow>', op
     }
   }
 
-  const attestIndex = buildSteps.findIndex((step) =>
-    step.uses?.startsWith('actions/attest-build-provenance@'),
-  );
-  const uploadIndex = buildSteps.findIndex(
+  for (const step of buildSteps) {
+    if (step.uses?.startsWith('actions/attest-build-provenance@')) {
+      violations.push({
+        filePath,
+        line: step.line,
+        reason:
+          'build-release-apk must not run actions/attest-build-provenance; isolate provenance signing in attest-release-apk',
+      });
+    }
+    if (
+      step.uses?.startsWith('actions/upload-artifact@') &&
+      step.with.get('name') === 'turnleaf-release'
+    ) {
+      violations.push({
+        filePath,
+        line: step.line,
+        reason:
+          'build-release-apk must upload turnleaf-release-staged rather than turnleaf-release directly',
+      });
+    }
+  }
+
+  const stagedUploadStep = buildSteps.find(
     (step) =>
       step.uses?.startsWith('actions/upload-artifact@') &&
+      step.with.get('name') === 'turnleaf-release-staged' &&
+      step.with.get('path') === 'release-payload',
+  );
+  if (!stagedUploadStep) {
+    violations.push({
+      filePath,
+      line: buildJobLine,
+      reason: 'build-release-apk must upload release-payload as artifact turnleaf-release-staged',
+    });
+  } else {
+    if (stagedUploadStep.with.get('retention-days') !== '1') {
+      violations.push({
+        filePath,
+        line: stagedUploadStep.line,
+        reason: 'turnleaf-release-staged upload must set retention-days: 1',
+      });
+    }
+    if (!stagedUploadStep.ifCondition) {
+      violations.push({
+        filePath,
+        line: stagedUploadStep.line,
+        reason:
+          'Upload staged release artifacts in build-release-apk must define a step-level if guard',
+      });
+    }
+  }
+
+  const attestJobEntry = jobsByKey.get('attest-release-apk');
+  const rawAttestJobNode = attestJobEntry?.valueWrapper?.children?.[0] ?? null;
+  const unwrappedAttestJob = unwrapNode(rawAttestJobNode, aliasCtx);
+  if (
+    !attestJobEntry ||
+    unwrappedAttestJob.invalidAlias ||
+    !isMappingNode(unwrappedAttestJob.node)
+  ) {
+    violations.push({
+      filePath,
+      line: getEntryLine(attestJobEntry, 1),
+      reason: 'android-release.yml must define the attest-release-apk job',
+    });
+    return violations;
+  }
+
+  const attestJobLine = getEntryLine(attestJobEntry);
+  const attestJobOriginLine =
+    rawAttestJobNode?.type === 'alias' ? getNodeLine(rawAttestJobNode) : attestJobEntry.originLine;
+  const attestJobFields = getEntryMap(
+    collectMappingEntries(unwrappedAttestJob.node, aliasCtx, attestJobOriginLine),
+  );
+
+  const attestNeeds = readNeedsList(attestJobFields.get('needs'), aliasCtx);
+  if (!attestNeeds.includes('build-release-apk')) {
+    violations.push({
+      filePath,
+      line: getEntryLine(attestJobFields.get('needs'), attestJobLine),
+      reason: 'attest-release-apk must declare needs: build-release-apk',
+    });
+  }
+
+  const attestTimeout = readScalarValue(attestJobFields.get('timeout-minutes'), aliasCtx);
+  if (!attestTimeout || attestTimeout.value.trim() !== '10') {
+    violations.push({
+      filePath,
+      line: attestTimeout?.line ?? attestJobLine,
+      reason: 'attest-release-apk must set timeout-minutes: 10',
+    });
+  }
+
+  const attestPerms = readPermissionsInfo(
+    attestJobFields.get('permissions'),
+    aliasCtx,
+    attestJobLine,
+  );
+  if (!attestPerms.present || !attestPerms.isMapping) {
+    if (!skipAliasDiagnostics) {
+      violations.push({
+        filePath,
+        line: attestPerms.line,
+        reason:
+          'attest-release-apk must declare permissions with contents: read, id-token: write, and attestations: write only',
+      });
+    }
+  } else if (
+    attestPerms.map.size !== 3 ||
+    attestPerms.map.get('contents') !== 'read' ||
+    attestPerms.map.get('id-token') !== 'write' ||
+    attestPerms.map.get('attestations') !== 'write'
+  ) {
+    violations.push({
+      filePath,
+      line: attestPerms.line,
+      reason:
+        'attest-release-apk must declare permissions with contents: read, id-token: write, and attestations: write only',
+    });
+  }
+
+  const attestIfScalar = readScalarValue(attestJobFields.get('if'), aliasCtx);
+  if (!attestIfScalar || !attestIfScalar.value.trim()) {
+    violations.push({
+      filePath,
+      line: attestJobLine,
+      reason:
+        "attest-release-apk must guard job execution with needs.build-release-apk.outputs.already_released != 'true'",
+    });
+  } else {
+    const normalizedAttestIf = normalizeGitHubExpression(attestIfScalar.value);
+    const attestOrClauses = splitTopLevelOrClauses(normalizedAttestIf);
+    const requiresShouldPublish = buildOutputs.has('should_publish')
+      ? /needs\.build-release-apk\.outputs\.should_publish\s*==\s*'true'/.test(normalizedAttestIf)
+      : true;
+    if (
+      !attestOrClauses ||
+      attestOrClauses.length !== 1 ||
+      !/needs\.build-release-apk\.outputs\.already_released\s*!=\s*'true'/.test(
+        normalizedAttestIf,
+      ) ||
+      !requiresShouldPublish
+    ) {
+      violations.push({
+        filePath,
+        line: attestIfScalar.line,
+        reason:
+          "attest-release-apk if guard must require needs.build-release-apk.outputs.already_released != 'true' (and should_publish == 'true' when exported) without unguarded || branches",
+      });
+    }
+  }
+
+  const attestEnv = readStringMap(attestJobFields.get('env'), aliasCtx);
+  const attestOutputs = readStringMap(attestJobFields.get('outputs'), aliasCtx);
+  const attestSteps = parseSteps(attestJobFields.get('steps'), aliasCtx);
+
+  for (const step of attestSteps) {
+    if (step.uses) {
+      const allowedUses =
+        step.uses.startsWith('actions/download-artifact@') ||
+        step.uses.startsWith('actions/attest-build-provenance@') ||
+        step.uses.startsWith('actions/upload-artifact@');
+      if (!allowedUses) {
+        violations.push({
+          filePath,
+          line: step.line,
+          reason: `attest-release-apk must remain checkout-free and isolated from build actions (disallowed uses "${step.uses}")`,
+        });
+      }
+    }
+    if (
+      step.run &&
+      (/(?:^|[;&|(\s`])(?:git|node|npm|npx|gradle|gradlew|emulator|adb)(?:\s|$)/.test(step.run) ||
+        /\b(?:\.\/)?(?:gradlew|scripts\/)/.test(step.run))
+    ) {
+      violations.push({
+        filePath,
+        line: step.runLine ?? step.line,
+        reason:
+          'attest-release-apk must not execute git, node, npm, Gradle, emulator, or repository script commands',
+      });
+    }
+  }
+
+  const attestIndex = attestSteps.findIndex((step) =>
+    step.uses?.startsWith('actions/attest-build-provenance@'),
+  );
+  const uploadIndex = attestSteps.findIndex(
+    (step) =>
+      step.uses?.startsWith('actions/upload-artifact@') &&
+      step.with.get('name') === 'turnleaf-release' &&
       step.with.get('path') === 'release-payload',
   );
 
   if (attestIndex === -1) {
     violations.push({
       filePath,
-      line: buildJobLine,
-      reason: 'build-release-apk must run actions/attest-build-provenance',
+      line: attestJobLine,
+      reason: 'attest-release-apk must run actions/attest-build-provenance',
     });
   } else {
-    const attestStep = buildSteps[attestIndex];
+    const attestStep = attestSteps[attestIndex];
+    if (attestStep.with.get('subject-path') !== 'release-payload/app-release.apk') {
+      violations.push({
+        filePath,
+        line: attestStep.line,
+        reason:
+          'actions/attest-build-provenance in attest-release-apk must target subject-path: release-payload/app-release.apk',
+      });
+    }
+
+    const preAttestSteps = attestSteps.slice(0, attestIndex);
+    const hasDownloadStaged = preAttestSteps.some(
+      (step) =>
+        step.uses?.startsWith('actions/download-artifact@') &&
+        step.with.get('name') === 'turnleaf-release-staged' &&
+        step.with.get('path') === 'release-payload',
+    );
+    if (!hasDownloadStaged) {
+      violations.push({
+        filePath,
+        line: attestStep.line,
+        reason:
+          'attest-release-apk must download turnleaf-release-staged into release-payload before actions/attest-build-provenance',
+      });
+    }
+
+    const verifiesApkSha = preAttestSteps.some((step) => {
+      const envValues = [...step.env.values(), ...attestEnv.values()];
+      return (
+        envValues.some((val) => val.includes('needs.build-release-apk.outputs.apk_sha256')) &&
+        Boolean(step.run && /sha256sum\b[\s\S]*app-release\.apk/.test(step.run))
+      );
+    });
+    const verifiesNotesSha = preAttestSteps.some((step) => {
+      const envValues = [...step.env.values(), ...attestEnv.values()];
+      return (
+        envValues.some((val) => val.includes('needs.build-release-apk.outputs.notes_sha256')) &&
+        Boolean(step.run && /sha256sum\b[\s\S]*turnleaf-release-notes\.md/.test(step.run))
+      );
+    });
+    const verifiesTestedRevision = preAttestSteps.some((step) => {
+      const envValues = [...step.env.values(), ...attestEnv.values()];
+      return (
+        envValues.some((val) => val.includes('needs.build-release-apk.outputs.tested_revision')) &&
+        Boolean(step.run?.includes('release-payload/tested-revision.txt'))
+      );
+    });
+
+    if (!verifiesApkSha || !verifiesNotesSha || !verifiesTestedRevision) {
+      violations.push({
+        filePath,
+        line: attestStep.line,
+        reason:
+          'attest-release-apk must verify apk_sha256, notes_sha256, and release-payload/tested-revision.txt before actions/attest-build-provenance',
+      });
+    }
+
+    const preAttestMasterStep = preAttestSteps.find((step) => {
+      const revBinding = step.env.get('TESTED_REVISION') ?? attestEnv.get('TESTED_REVISION') ?? '';
+      return (
+        isEarlyMasterRevisionCheckStep(step, attestEnv) &&
+        revBinding.includes('needs.build-release-apk.outputs.tested_revision')
+      );
+    });
+
+    if (!preAttestMasterStep) {
+      violations.push({
+        filePath,
+        line: attestStep.line,
+        reason:
+          'attest-release-apk must confirm CURRENT_MASTER matches needs.build-release-apk.outputs.tested_revision before actions/attest-build-provenance',
+      });
+    } else if (/\bis_current=false\b/.test(preAttestMasterStep.run ?? '')) {
+      const expectedMasterGuard = preAttestMasterStep.id
+        ? new RegExp(`steps\\.${preAttestMasterStep.id}\\.outputs\\.is_current\\s*==\\s*'true'`)
+        : null;
+      if (!expectedMasterGuard || !expectedMasterGuard.test(attestStep.ifCondition ?? '')) {
+        violations.push({
+          filePath,
+          line: attestStep.ifLine ?? attestStep.line,
+          reason:
+            "Attest release APK build provenance must guard execution on steps.<id>.outputs.is_current == 'true' after a clean-skip master check",
+        });
+      }
+    } else if (!/\bexit\s+1\b/.test(preAttestMasterStep.run ?? '')) {
+      violations.push({
+        filePath,
+        line: preAttestMasterStep.runLine ?? preAttestMasterStep.line,
+        reason:
+          'Confirm release revision is current before attestation must exit 1 when TESTED_REVISION does not match CURRENT_MASTER',
+      });
+    }
+
     if (!attestStep.id) {
       violations.push({
         filePath,
@@ -773,10 +1120,10 @@ export function auditAndroidReleaseWorkflow(content, filePath = '<workflow>', op
       });
     } else {
       const bundleOutputExpr = `steps.${attestStep.id}.outputs.bundle-path`;
-      const endSearch = uploadIndex === -1 ? buildSteps.length : uploadIndex;
+      const endSearch = uploadIndex === -1 ? attestSteps.length : uploadIndex;
       const stageBundleStep =
         uploadIndex !== -1 && uploadIndex > attestIndex
-          ? buildSteps.slice(attestIndex + 1, endSearch).find((step) => {
+          ? attestSteps.slice(attestIndex + 1, endSearch).find((step) => {
               const referencesBundleOutput =
                 [...step.env.values()].some((val) => val.includes(bundleOutputExpr)) ||
                 Boolean(step.run?.includes(bundleOutputExpr));
@@ -794,10 +1141,17 @@ export function auditAndroidReleaseWorkflow(content, filePath = '<workflow>', op
         violations.push({
           filePath,
           line: attestStep.line,
-          reason: `build-release-apk must copy ${bundleOutputExpr} to release-payload/app-release.apk.intoto.jsonl before uploading release-payload`,
+          reason: `attest-release-apk must copy ${bundleOutputExpr} to release-payload/app-release.apk.intoto.jsonl before uploading release-payload`,
         });
       } else {
-        const uploadStep = buildSteps[uploadIndex];
+        const uploadStep = attestSteps[uploadIndex];
+        if (uploadStep.with.get('retention-days') !== '1') {
+          violations.push({
+            filePath,
+            line: uploadStep.line,
+            reason: 'turnleaf-release upload in attest-release-apk must set retention-days: 1',
+          });
+        }
         if (
           !stageBundleStep.ifCondition ||
           stageBundleStep.ifCondition !== attestStep.ifCondition ||
@@ -812,7 +1166,7 @@ export function auditAndroidReleaseWorkflow(content, filePath = '<workflow>', op
           });
         }
 
-        const bundleShaOutput = buildOutputs.get('bundle_sha256') ?? '';
+        const bundleShaOutput = attestOutputs.get('bundle_sha256') ?? '';
         if (
           !stageBundleStep.id ||
           !bundleShaOutput.includes(`steps.${stageBundleStep.id}.outputs.bundle_sha256`)
@@ -821,7 +1175,7 @@ export function auditAndroidReleaseWorkflow(content, filePath = '<workflow>', op
             filePath,
             line: stageBundleStep.line,
             reason:
-              'build-release-apk must export bundle_sha256 from the Stage provenance attestation bundle step',
+              'attest-release-apk must export bundle_sha256 from the Stage provenance attestation bundle step',
           });
         }
       }
@@ -853,9 +1207,19 @@ export function auditAndroidReleaseWorkflow(content, filePath = '<workflow>', op
     collectMappingEntries(unwrappedPublishJob.node, aliasCtx, publishJobOriginLine),
   );
 
+  const publishNeeds = readNeedsList(publishJobFields.get('needs'), aliasCtx);
+  if (!publishNeeds.includes('build-release-apk') || !publishNeeds.includes('attest-release-apk')) {
+    violations.push({
+      filePath,
+      line: getEntryLine(publishJobFields.get('needs'), publishJobLine),
+      reason: 'publish-github-release must declare needs: [build-release-apk, attest-release-apk]',
+    });
+  }
+
   // Concurrency reconciliation across root concurrency (#384) and per-job concurrency (#385).
   const rootConcurrency = parseConcurrency(rootByKey.get('concurrency'), aliasCtx);
   const buildConcurrency = parseConcurrency(buildJobFields.get('concurrency'), aliasCtx);
+  const attestConcurrency = parseConcurrency(attestJobFields.get('concurrency'), aliasCtx);
   const publishConcurrency = parseConcurrency(publishJobFields.get('concurrency'), aliasCtx);
 
   if (rootConcurrency) {
@@ -863,6 +1227,7 @@ export function auditAndroidReleaseWorkflow(content, filePath = '<workflow>', op
       !rootConcurrency.group ||
       rootConcurrency.cancelInProgress === 'true' ||
       buildConcurrency?.cancelInProgress === 'true' ||
+      attestConcurrency?.cancelInProgress === 'true' ||
       publishConcurrency?.cancelInProgress === 'true'
     ) {
       violations.push({
@@ -875,14 +1240,20 @@ export function auditAndroidReleaseWorkflow(content, filePath = '<workflow>', op
   } else if (
     !buildConcurrency?.group ||
     buildConcurrency.cancelInProgress !== 'false' ||
+    !attestConcurrency?.group ||
+    attestConcurrency.cancelInProgress !== 'false' ||
     !publishConcurrency?.group ||
     publishConcurrency.cancelInProgress !== 'false'
   ) {
     violations.push({
       filePath,
-      line: buildConcurrency?.line ?? publishConcurrency?.line ?? buildJobLine,
+      line:
+        buildConcurrency?.line ??
+        attestConcurrency?.line ??
+        publishConcurrency?.line ??
+        buildJobLine,
       reason:
-        'when workflow-root concurrency is omitted, both build-release-apk and publish-github-release must define job-level concurrency with cancel-in-progress: false',
+        'when workflow-root concurrency is omitted, build-release-apk, attest-release-apk, and publish-github-release must define job-level concurrency with cancel-in-progress: false',
     });
   }
 
@@ -897,16 +1268,22 @@ export function auditAndroidReleaseWorkflow(content, filePath = '<workflow>', op
   } else {
     const normalizedPublishIf = normalizeGitHubExpression(publishIfScalar.value);
     const publishOrClauses = splitTopLevelOrClauses(normalizedPublishIf);
+    const requiresAttestPublish = attestOutputs.has('should_publish')
+      ? /needs\.attest-release-apk\.outputs\.should_publish\s*==\s*'true'/.test(normalizedPublishIf)
+      : true;
     if (
       !publishOrClauses ||
       publishOrClauses.length !== 1 ||
-      !/needs\.build-release-apk\.outputs\.already_released\s*!=\s*'true'/.test(normalizedPublishIf)
+      !/needs\.build-release-apk\.outputs\.already_released\s*!=\s*'true'/.test(
+        normalizedPublishIf,
+      ) ||
+      !requiresAttestPublish
     ) {
       violations.push({
         filePath,
         line: publishIfScalar.line,
         reason:
-          "publish-github-release if guard must require needs.build-release-apk.outputs.already_released != 'true' without unguarded || branches",
+          "publish-github-release if guard must require needs.build-release-apk.outputs.already_released != 'true' (and needs.attest-release-apk.outputs.should_publish == 'true' when exported) without unguarded || branches",
       });
     }
   }
@@ -949,7 +1326,7 @@ export function auditAndroidReleaseWorkflow(content, filePath = '<workflow>', op
   const verifiesBundleDigest = publishSteps.slice(0, firstVerifyIndex).some((step) => {
     const expectedBundleEnv = step.env.get('EXPECTED_BUNDLE_SHA256') ?? '';
     return (
-      expectedBundleEnv.includes('needs.build-release-apk.outputs.bundle_sha256') &&
+      expectedBundleEnv.includes('needs.attest-release-apk.outputs.bundle_sha256') &&
       Boolean(step.run?.includes('release-payload/app-release.apk.intoto.jsonl'))
     );
   });
@@ -958,7 +1335,7 @@ export function auditAndroidReleaseWorkflow(content, filePath = '<workflow>', op
       filePath,
       line: publishJobLine,
       reason:
-        'publish-github-release must verify EXPECTED_BUNDLE_SHA256 against release-payload/app-release.apk.intoto.jsonl before gh attestation verify',
+        'publish-github-release must verify EXPECTED_BUNDLE_SHA256 from needs.attest-release-apk.outputs.bundle_sha256 against release-payload/app-release.apk.intoto.jsonl before gh attestation verify',
     });
   }
 
