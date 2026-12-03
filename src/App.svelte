@@ -65,6 +65,7 @@
   } from './lib/kavita/reachability';
   import { createBackButtonStack } from './lib/native/back-button';
   import { getApiKey, prepare as prepareCredentials } from './lib/native/credentials';
+  import { forwardStageScrollKey } from './lib/a11y/stage-scroll';
   import {
     DEFAULT_MODE,
     DEFAULT_THEME,
@@ -149,6 +150,7 @@
   let readerOpen = $state(false);
   let releaseBanner = $state<ReleaseBanner | null>(null);
   let releaseBannerManual = $state(false);
+  let appStage = $state<HTMLDivElement | null>(null);
   let stageOverlayActive = $state(false);
   let startupLibrary = $state.raw<StartupLibraryHydration | null>(null);
   let activeNetworkHandoff: StartupNetworkHandoff | null = null;
@@ -183,6 +185,7 @@
     credentialCleanupWarning = null;
     verifyServerIdentity = false;
     readerOpen = false;
+    stageOverlayActive = false;
     startupLibrary = null;
     const checkRevision = ++releaseCheckRevision;
 
@@ -566,6 +569,12 @@
   });
 </script>
 
+<svelte:window
+  onkeydown={(event) => {
+    if (!stageOverlayActive) forwardStageScrollKey(event, appStage);
+  }}
+/>
+
 <div class="app-shell">
   {#if !readerOpen && uiTheme !== 'eink'}
     <div class="app-ambient" aria-hidden="true">
@@ -628,7 +637,7 @@
     </div>
   {/if}
 
-  <div class="app-stage">
+  <div class="app-stage" bind:this={appStage}>
     {#if booting}
       <main class="grid min-h-full place-items-center" aria-label={t('app.openingAriaLabel')}>
         <div class="grid justify-items-center gap-4">

@@ -2,6 +2,24 @@
 
 ## Unreleased
 
+- feat: cancel EPUB downloads and retry failed downloads from the Library
+
+- feat: enable automatic EPUB spreads and keep a comfortable text width
+
+- perf: virtualize long Reader notes and bookmarks panels
+
+- fix: release detached EPUB contents and preserve selection during clipboard writes
+
+- perf: index chapter links and refresh them after late layout changes
+
+- fix: keep a single reconnect retry queued while sync and refresh finish
+
+- fix: route Page Up and Page Down to the active reading surface
+
+- fix: wait for Android network handoffs before sending Kavita requests
+
+- fix: stack reader controls and unify Back and Escape dismissal
+
 - fix: remove saved reader preferences with deleted servers
 
 - fix: validate cover image formats and truncate overwritten note exports
