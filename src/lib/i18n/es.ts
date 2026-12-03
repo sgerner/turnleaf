@@ -23,6 +23,8 @@ export const es: PartialMessages = {
   'app.updateFoundManual': 'Hay una versión más reciente disponible en GitHub.',
   'app.downloadApk': 'Descargar APK',
   'app.releaseNotes': 'Notas de la versión',
+  'app.releasePublishedOn': 'Publicado el {date}',
+  'app.releaseApkSize': 'APK de {size} MB',
   'app.enterAuthKey': 'Introducir clave de autenticación',
   'app.resetLocalData': 'Restablecer datos locales',
   'app.resetting': 'Restableciendo…',
@@ -154,6 +156,8 @@ export const es: PartialMessages = {
   'library.settingsTitle': 'Ajustes',
   'library.refreshLibraryAriaLabel': 'Actualizar biblioteca',
   'library.refreshTitle': 'Actualizar',
+  'library.continueReadingNextVolume': 'Seguir leyendo · Siguiente volumen',
+  'library.downloadToResumeSuffix': '· Descargar para continuar',
   'library.continueReading': 'Seguir leyendo',
   'library.unknownAuthor': 'Autor desconocido',
   'library.complete': 'completado',
@@ -181,6 +185,10 @@ export const es: PartialMessages = {
   'library.allAuthors': 'Todos los autores',
   'library.series': 'Serie',
   'library.allSeries': 'Todas las series',
+  'library.clearFilterValue': 'Borrar filtro de {label}',
+  'library.filterSelectedAnnouncement': '{label}: {value}',
+  'library.filterMatchesShown': '{shown} opciones disponibles.',
+  'library.filterNoMatches': 'No hay opciones coincidentes.',
   'library.viewAriaLabel': 'Vista de biblioteca',
   'library.viewGrid': 'Cuadrícula',
   'library.viewList': 'Lista',
@@ -247,6 +255,7 @@ export const es: PartialMessages = {
     'Ya hay un libro descargándose o limpiándose. Inténtalo de nuevo cuando termine.',
   'library.msg.downloadOffline':
     'Sin conexión de red. Conéctate a Kavita para descargar este libro.',
+  'library.msg.downloadCancelled': 'Descarga de {title} cancelada.',
   'library.msg.downloadingBook': 'Descargando {title}…',
   'library.msg.downloadAuthRejected':
     'Kavita rechazó la autenticación para esta descarga. Comprueba tu clave de API.',
@@ -281,6 +290,8 @@ export const es: PartialMessages = {
     'Turnleaf no pudo leer el libro descargado. El archivo se conservó. Intenta abrirlo de nuevo.',
   'library.msg.openProgressFailed':
     'Turnleaf no pudo cargar la posición de lectura guardada. Intenta abrir el libro de nuevo.',
+  'library.msg.downloadedFileMissingOffline':
+    'Falta el archivo descargado. Conéctate a Kavita para descargarlo de nuevo.',
   'library.msg.downloadedFileMissing': 'Falta el archivo descargado. Descárgalo de nuevo.',
   'library.msg.savedPositionChangedReopen':
     'La posición de lectura guardada cambió. Abre el libro de nuevo.',
@@ -299,7 +310,6 @@ export const es: PartialMessages = {
   'library.msg.savedPositionChangedResync':
     'La posición de lectura guardada cambió. Sincroniza de nuevo para reintentar.',
   'library.msg.markedAsRead': '{title} marcado como leído.',
-  'library.msg.markAsReadFailed': 'No se pudo marcar {title} como leído: {detail}',
   'library.msg.removedBook': '{title} eliminado de este dispositivo.',
   'library.msg.removeAllConfirmOne': '¿Eliminar {count} libro descargado de este dispositivo?',
   'library.msg.removeAllConfirmOther': '¿Eliminar {count} libros descargados de este dispositivo?',
@@ -331,6 +341,7 @@ export const es: PartialMessages = {
   'bookActions.downloadAndOpen': 'Descargar y abrir',
   'bookActions.updateDownload': 'Actualizar descarga',
   'bookActions.downloadForOffline': 'Descargar para leer sin conexión',
+  'bookActions.savedOnThisDevice': 'Guardado en este dispositivo',
   'bookActions.syncFurthestRead': 'Sincronizar lectura más avanzada',
   'bookActions.markAsRead': 'Marcar como leído',
   'bookActions.removeDownload': 'Eliminar descarga',
@@ -448,6 +459,17 @@ export const es: PartialMessages = {
   'settings.checkingForUpdates': 'Buscando actualizaciones…',
   'settings.noUpdatesFound': 'No se encontró una versión más reciente para Turnleaf {version}.',
   'settings.updatesOffline': 'Conéctate a internet para buscar actualizaciones.',
+  'settings.openGithubReleases': 'Abrir GitHub Releases',
+  'settings.updatesErrorRateLimited':
+    'Se alcanzó el límite de solicitudes de GitHub. Inténtalo más tarde o abre GitHub Releases.',
+  'settings.updatesErrorTimeout':
+    'Se agotó el tiempo de espera al consultar GitHub Releases. Comprueba tu conexión o abre GitHub Releases.',
+  'settings.updatesErrorHttpStatus':
+    'GitHub Releases devolvió HTTP {status}. Inténtalo más tarde o abre GitHub Releases.',
+  'settings.updatesErrorHttp':
+    'GitHub Releases devolvió una respuesta inesperada. Inténtalo más tarde o abre GitHub Releases.',
+  'settings.updatesErrorNetwork':
+    'No se pudo conectar con GitHub Releases. Comprueba tu conexión a internet o abre GitHub Releases.',
   'settings.deleteServerConfirmTitle': '¿Eliminar este servidor?',
   'settings.deleteServerConfirmBody':
     'Esto elimina la conexión del servidor, los libros descargados, las portadas en caché y el progreso local de este dispositivo.',
@@ -472,7 +494,7 @@ export const es: PartialMessages = {
   'reader.copyText': 'Copiar texto',
   'reader.liveLocation': '{section}, página {page} de {total}, {progress} completado.',
   'reader.keyboardHelp':
-    'Usa Izquierda o Re Pág para la página anterior. Usa Derecha, Av Pág o Espacio para la página siguiente. Pulsa Escape para cerrar un panel del lector o quitar la selección.',
+    'Usa Izquierda, Arriba, Re Pág o Mayús+Espacio para la página anterior. Usa Derecha, Abajo, Av Pág o Espacio para la página siguiente. Pulsa Escape para cerrar un panel del lector o quitar la selección.',
   'reader.pageNavigationAriaLabel': 'Navegación de páginas',
   'reader.previousPage': 'Página anterior',
   'reader.nextPage': 'Página siguiente',
@@ -480,12 +502,17 @@ export const es: PartialMessages = {
   'reader.hideControls': 'Ocultar controles de lectura',
   'reader.returnToLinkAriaLabel': 'Volver al enlace de origen',
   'reader.returnToLink': 'Volver al enlace',
+  'reader.returnToPreviousAriaLabel': 'Volver a la posición de lectura anterior',
+  'reader.returnToPreviousPage': 'Volver a la página anterior',
+  'reader.pageOfProgress': 'Página {page} de {total} · {progress}',
+  'reader.scrubBookProgressAriaLabel': 'Deslizar el progreso de lectura del libro',
   'reader.bookProgressAriaLabel': 'Progreso de lectura del libro',
   'reader.toolbar.backAriaLabel': 'Volver a la biblioteca',
   'reader.toolbar.contents': 'Índice',
   'reader.toolbar.textAriaLabel': 'Texto, apariencia de lectura',
   'reader.toolbar.textTitle': 'Apariencia de lectura',
   'reader.toolbar.text': 'Texto',
+  'reader.toolbar.marksActiveAriaLabel': 'Marcadores, página marcada, marcadores e historial',
   'reader.toolbar.marksAriaLabel': 'Marcadores e historial',
   'reader.toolbar.marksTitle': 'Abrir marcadores e historial',
   'reader.toolbar.marks': 'Marcas',
@@ -509,12 +536,16 @@ export const es: PartialMessages = {
   'reader.appearance.fontBook': 'Serif de libro',
   'reader.appearance.fontSans': 'Sans moderna',
   'reader.appearance.fontAccessible': 'Accesible',
+  'reader.appearance.fontDyslexic': 'OpenDyslexic',
+  'reader.appearance.fontPublisher': 'Predeterminada editorial',
   'reader.appearance.textSize': 'Tamaño de texto',
   'reader.appearance.pixels': '{value} píxeles',
   'reader.appearance.lineHeight': 'Interlineado',
   'reader.appearance.pageMargins': 'Márgenes de página',
   'reader.appearance.bottomMargin': 'Margen inferior',
   'reader.appearance.paragraphSpacing': 'Espaciado de párrafos',
+  'reader.appearance.letterSpacing': 'Espaciado entre letras',
+  'reader.appearance.wordSpacing': 'Espaciado entre palabras',
   'reader.appearance.em': '{value} em',
   'reader.appearance.alignment': 'Alineación',
   'reader.appearance.alignmentNatural': 'Natural',
@@ -529,6 +560,23 @@ export const es: PartialMessages = {
   'reader.toc.title': 'Índice',
   'reader.toc.closeAriaLabel': 'Cerrar índice',
   'reader.toc.empty': 'Este EPUB no incluye índice.',
+
+  // Reader jump panel
+  'reader.jump.title': 'Ir a página o porcentaje',
+  'reader.jump.closeAriaLabel': 'Cerrar ir a página o porcentaje',
+  'reader.jump.openWithLocationAriaLabel':
+    'Ir a página o porcentaje, página {page} de {total}, {percent}% completado',
+  'reader.jump.locationSummary': '{section} · Página {page} de {total} · {percent}%',
+  'reader.jump.bookProgressLabel': 'Progreso del libro:',
+  'reader.jump.bookProgressAriaLabel': 'Porcentaje de progreso del libro',
+  'reader.jump.chapterPageLabel': 'Página del capítulo (1–{max})',
+  'reader.jump.goToPage': 'Ir a página',
+  'reader.jump.bookPercentLabel': 'Porcentaje del libro (0–100%)',
+  'reader.jump.goToPercent': 'Ir a %',
+  'reader.jump.error.positionUnavailable': 'No se pudo abrir esa posición del libro.',
+  'reader.jump.error.pageRange': 'Introduce una página entre 1 y {max}.',
+  'reader.jump.error.pageUnavailable': 'No se pudo abrir esa página.',
+  'reader.jump.error.percentRange': 'Introduce un porcentaje entre 0 y 100.',
 
   // Reader search panel
   'reader.search.title': 'Buscar en este libro',
@@ -640,6 +688,7 @@ export const es: PartialMessages = {
   'reader.annotations.selectionCopied': 'Texto seleccionado copiado.',
   'reader.annotations.selectionCopyFailed': 'Turnleaf no pudo copiar la selección.',
   'reader.annotations.markdownCopied': 'Markdown copiado.',
+  'reader.annotations.savedMarkdown': 'Markdown guardado como {filename}.',
   'reader.annotations.savedToDocuments': 'Guardado en Documentos como {filename}.',
   'reader.annotations.copyFallback': 'Copia el Markdown del campo de abajo.',
   'reader.annotations.markdownHeading': 'Notas de {title}',
@@ -664,6 +713,8 @@ export const es: PartialMessages = {
     'Esta ubicación guardada ya no está disponible en el EPUB actual.',
   'reader.error.linkLocationUnavailable':
     'La ubicación anterior a este enlace ya no está disponible en el EPUB actual.',
+  'reader.error.previousLocationUnavailable':
+    'La posición de lectura anterior ya no está disponible en el EPUB actual.',
   'reader.error.pageDisplayFailed':
     'No se pudo mostrar esta página. Intenta volver a abrir el libro.',
 
@@ -686,6 +737,7 @@ export const es: PartialMessages = {
   'bookLabels.byAuthor': 'por {author}',
   'bookLabels.removedFromServer': 'eliminado del servidor',
   'bookLabels.updateAvailable': 'actualización disponible',
+  'bookLabels.cancelDownloadFor': 'Cancelar descarga de {title}',
   'bookLabels.downloadProgressFor': 'Progreso de descarga de {title}',
   'bookLabels.downloadInProgress': 'Descarga en curso',
   'bookLabels.percentDownloaded': '{percent}% descargado',

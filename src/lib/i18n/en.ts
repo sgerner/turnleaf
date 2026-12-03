@@ -21,6 +21,8 @@ export const en = {
   'app.updateFoundManual': 'A newer GitHub release is available.',
   'app.downloadApk': 'Download APK',
   'app.releaseNotes': 'Release notes',
+  'app.releasePublishedOn': 'Published {date}',
+  'app.releaseApkSize': 'APK {size} MB',
   'app.enterAuthKey': 'Enter auth key',
   'app.resetLocalData': 'Reset local data',
   'app.resetting': 'Resetting...',
@@ -148,6 +150,8 @@ export const en = {
   'library.settingsTitle': 'Settings',
   'library.refreshLibraryAriaLabel': 'Refresh library',
   'library.refreshTitle': 'Refresh',
+  'library.continueReadingNextVolume': 'Continue reading · Next volume',
+  'library.downloadToResumeSuffix': '· Download to resume',
   'library.continueReading': 'Continue reading',
   'library.unknownAuthor': 'Unknown author',
   'library.complete': 'complete',
@@ -175,6 +179,10 @@ export const en = {
   'library.allAuthors': 'All authors',
   'library.series': 'Series',
   'library.allSeries': 'All series',
+  'library.clearFilterValue': 'Clear {label} filter',
+  'library.filterSelectedAnnouncement': '{label}: {value}',
+  'library.filterMatchesShown': '{shown} options available.',
+  'library.filterNoMatches': 'No matching options.',
   'library.viewAriaLabel': 'Library view',
   'library.viewGrid': 'Grid',
   'library.viewList': 'List',
@@ -238,6 +246,7 @@ export const en = {
   'library.msg.downloadBusy':
     'A book is already downloading or being cleaned up. Try again when it finishes.',
   'library.msg.downloadOffline': 'No network connection. Connect to Kavita to download this book.',
+  'library.msg.downloadCancelled': 'Download cancelled for {title}.',
   'library.msg.downloadingBook': 'Downloading {title}...',
   'library.msg.downloadAuthRejected':
     'Kavita rejected authentication for this download. Check your API key.',
@@ -271,6 +280,8 @@ export const en = {
     'Turnleaf could not read the downloaded book. The file was kept. Try opening it again.',
   'library.msg.openProgressFailed':
     'Turnleaf could not load the saved reading position. Try opening the book again.',
+  'library.msg.downloadedFileMissingOffline':
+    'The downloaded file is missing. Connect to Kavita to download it again.',
   'library.msg.downloadedFileMissing': 'The downloaded file is missing. Download it again.',
   'library.msg.savedPositionChangedReopen':
     'The saved reading position changed. Open the book again.',
@@ -288,7 +299,6 @@ export const en = {
   'library.msg.savedPositionChangedResync':
     'The saved reading position changed. Sync again to retry.',
   'library.msg.markedAsRead': '{title} marked as read.',
-  'library.msg.markAsReadFailed': 'Could not mark {title} as read: {detail}',
   'library.msg.removedBook': '{title} removed from this device.',
   'library.msg.removeAllConfirmOne': 'Remove {count} downloaded book from this device?',
   'library.msg.removeAllConfirmOther': 'Remove {count} downloaded books from this device?',
@@ -319,6 +329,7 @@ export const en = {
   'bookActions.downloadAndOpen': 'Download and open',
   'bookActions.updateDownload': 'Update download',
   'bookActions.downloadForOffline': 'Download for offline',
+  'bookActions.savedOnThisDevice': 'Saved on this device',
   'bookActions.syncFurthestRead': 'Sync furthest read',
   'bookActions.markAsRead': 'Mark as read',
   'bookActions.removeDownload': 'Remove download',
@@ -436,6 +447,17 @@ export const en = {
   'settings.checkingForUpdates': 'Checking for updates…',
   'settings.noUpdatesFound': 'No newer release was found for Turnleaf {version}.',
   'settings.updatesOffline': 'Connect to the internet to check for updates.',
+  'settings.openGithubReleases': 'Open GitHub Releases',
+  'settings.updatesErrorRateLimited':
+    'GitHub rate limit reached. Try again later or open GitHub Releases.',
+  'settings.updatesErrorTimeout':
+    'Checking GitHub Releases timed out. Check your connection or open GitHub Releases.',
+  'settings.updatesErrorHttpStatus':
+    'GitHub Releases returned HTTP {status}. Try again later or open GitHub Releases.',
+  'settings.updatesErrorHttp':
+    'GitHub Releases returned an unexpected response. Try again later or open GitHub Releases.',
+  'settings.updatesErrorNetwork':
+    'Could not reach GitHub Releases. Check your internet connection or open GitHub Releases.',
   'settings.deleteServerConfirmTitle': 'Delete this server?',
   'settings.deleteServerConfirmBody':
     'This removes the server connection, downloaded books, cached covers, and local progress from this device.',
@@ -460,7 +482,7 @@ export const en = {
   'reader.copyText': 'Copy text',
   'reader.liveLocation': '{section}, page {page} of {total}, {progress} complete.',
   'reader.keyboardHelp':
-    'Use Left or Page Up for the previous page. Use Right, Page Down, or Space for the next page. Press Escape to close an open reader panel or clear selected text.',
+    'Use Left, Up, Page Up, or Shift+Space for the previous page. Use Right, Down, Page Down, or Space for the next page. Press Escape to close an open reader panel or clear selected text.',
   'reader.pageNavigationAriaLabel': 'Page navigation',
   'reader.previousPage': 'Previous page',
   'reader.nextPage': 'Next page',
@@ -468,12 +490,17 @@ export const en = {
   'reader.hideControls': 'Hide reading controls',
   'reader.returnToLinkAriaLabel': 'Return to link origin',
   'reader.returnToLink': 'Return to link',
+  'reader.returnToPreviousAriaLabel': 'Return to previous reading position',
+  'reader.returnToPreviousPage': 'Return to previous page',
+  'reader.pageOfProgress': 'Page {page} of {total} · {progress}',
+  'reader.scrubBookProgressAriaLabel': 'Scrub book reading progress',
   'reader.bookProgressAriaLabel': 'Book reading progress',
   'reader.toolbar.backAriaLabel': 'Back to library',
   'reader.toolbar.contents': 'Contents',
   'reader.toolbar.textAriaLabel': 'Text, reading appearance',
   'reader.toolbar.textTitle': 'Reading appearance',
   'reader.toolbar.text': 'Text',
+  'reader.toolbar.marksActiveAriaLabel': 'Marks, page bookmarked, bookmarks and history',
   'reader.toolbar.marksAriaLabel': 'Marks, bookmarks and history',
   'reader.toolbar.marksTitle': 'Open bookmarks and history',
   'reader.toolbar.marks': 'Marks',
@@ -497,12 +524,16 @@ export const en = {
   'reader.appearance.fontBook': 'Book serif',
   'reader.appearance.fontSans': 'Modern sans',
   'reader.appearance.fontAccessible': 'Accessible',
+  'reader.appearance.fontDyslexic': 'OpenDyslexic',
+  'reader.appearance.fontPublisher': 'Publisher default',
   'reader.appearance.textSize': 'Text size',
   'reader.appearance.pixels': '{value} pixels',
   'reader.appearance.lineHeight': 'Line height',
   'reader.appearance.pageMargins': 'Page margins',
   'reader.appearance.bottomMargin': 'Bottom margin',
   'reader.appearance.paragraphSpacing': 'Paragraph spacing',
+  'reader.appearance.letterSpacing': 'Letter spacing',
+  'reader.appearance.wordSpacing': 'Word spacing',
   'reader.appearance.em': '{value} em',
   'reader.appearance.alignment': 'Alignment',
   'reader.appearance.alignmentNatural': 'Natural',
@@ -517,6 +548,23 @@ export const en = {
   'reader.toc.title': 'Contents',
   'reader.toc.closeAriaLabel': 'Close table of contents',
   'reader.toc.empty': 'This EPUB does not include a table of contents.',
+
+  // Reader jump panel
+  'reader.jump.title': 'Go to page or percentage',
+  'reader.jump.closeAriaLabel': 'Close go to page or percentage',
+  'reader.jump.openWithLocationAriaLabel':
+    'Go to page or percentage, page {page} of {total}, {percent}% complete',
+  'reader.jump.locationSummary': '{section} · Page {page} of {total} · {percent}%',
+  'reader.jump.bookProgressLabel': 'Book progress:',
+  'reader.jump.bookProgressAriaLabel': 'Book progress percentage',
+  'reader.jump.chapterPageLabel': 'Chapter page (1–{max})',
+  'reader.jump.goToPage': 'Go to page',
+  'reader.jump.bookPercentLabel': 'Book percentage (0–100%)',
+  'reader.jump.goToPercent': 'Go to %',
+  'reader.jump.error.positionUnavailable': 'That book position could not be opened.',
+  'reader.jump.error.pageRange': 'Enter a page between 1 and {max}.',
+  'reader.jump.error.pageUnavailable': 'That page could not be opened.',
+  'reader.jump.error.percentRange': 'Enter a percentage between 0 and 100.',
 
   // Reader search panel
   'reader.search.title': 'Search this book',
@@ -628,6 +676,7 @@ export const en = {
   'reader.annotations.selectionCopied': 'Selected text copied.',
   'reader.annotations.selectionCopyFailed': 'Turnleaf could not copy the selection.',
   'reader.annotations.markdownCopied': 'Markdown copied.',
+  'reader.annotations.savedMarkdown': 'Saved Markdown as {filename}.',
   'reader.annotations.savedToDocuments': 'Saved to Documents as {filename}.',
   'reader.annotations.copyFallback': 'Copy the Markdown from the field below.',
   'reader.annotations.markdownHeading': 'Notes for {title}',
@@ -652,6 +701,8 @@ export const en = {
     'This saved location is no longer available in the current EPUB.',
   'reader.error.linkLocationUnavailable':
     'The location before this link is no longer available in the current EPUB.',
+  'reader.error.previousLocationUnavailable':
+    'The previous reading position is no longer available in the current EPUB.',
   'reader.error.pageDisplayFailed': 'This page could not be displayed. Try reopening the book.',
 
   // Reader illustration viewer
@@ -673,6 +724,7 @@ export const en = {
   'bookLabels.byAuthor': 'by {author}',
   'bookLabels.removedFromServer': 'removed from server',
   'bookLabels.updateAvailable': 'update available',
+  'bookLabels.cancelDownloadFor': 'Cancel download for {title}',
   'bookLabels.downloadProgressFor': 'Download progress for {title}',
   'bookLabels.downloadInProgress': 'Download in progress',
   'bookLabels.percentDownloaded': '{percent}% downloaded',

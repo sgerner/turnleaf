@@ -1,5 +1,10 @@
 import { Capacitor, CapacitorHttp, type HttpOptions, type HttpResponse } from '@capacitor/core';
-import { Network } from '@capacitor/network';
+import {
+  getSettledNativeTransportGeneration,
+  isNativeNetworkConnected,
+  isNativeNetworkTrackingActive,
+  notifyNativeWebViewOffline,
+} from '../native/network';
 import type {
   ConnectedServer,
   KavitaAccountIdentity,
@@ -51,12 +56,18 @@ const SERIES_PAGE_SIZE = 500;
 const SERIES_PAGE_CONCURRENCY = 4;
 const MAX_SERIES_RESULTS = 100_000;
 const MAX_SERIES_PAGES = MAX_SERIES_RESULTS / SERIES_PAGE_SIZE + 1;
-const SERIES_QUERY_BODY = JSON.stringify({
-  statements: [{ field: 21, comparison: 5, value: '3' }],
-  combination: 0,
-  sortOptions: { sortField: 1, isAscending: true },
-  limitTo: 0,
-});
+function buildSeriesQueryBody(bookLibraryIds: readonly number[]): string {
+  return JSON.stringify({
+    statements: [
+      { field: 19, comparison: 5, value: bookLibraryIds.join(',') },
+      { field: 21, comparison: 5, value: '3' },
+      { field: 34, comparison: 0, value: 'false' },
+    ],
+    combination: 1,
+    sortOptions: { sortField: 1, isAscending: true },
+    limitTo: 0,
+  });
+}
 
 interface KavitaResponse<T> {
   data: T;
@@ -119,7 +130,6 @@ export class KavitaClient {
     private readonly apiKey: string,
     private readonly beforeNativeRequest?:
       ((signal?: AbortSignal) => Promise<boolean> | boolean) | undefined,
-    private readonly canDispatchNativeRequest?: ((signal?: AbortSignal) => boolean) | undefined,
   ) {}
 
   async testConnection(signal?: AbortSignal): Promise<ConnectedServer> {
@@ -140,7 +150,7 @@ export class KavitaClient {
   }
 
   async getAccountIdentity(signal?: AbortSignal): Promise<KavitaAccountIdentity | null> {
-    if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
+    if (signal?.aborted) throw abortError();
     try {
       const { data } = await this.requestWithHeaders<unknown>(
         '/api/Account/refresh-account',
@@ -149,7 +159,7 @@ export class KavitaClient {
       );
       return readAccountIdentity(data);
     } catch (error) {
-      if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
+      if (signal?.aborted) throw abortError();
       if (error instanceof DOMException && error.name === 'AbortError') throw error;
       if (error instanceof KavitaError && error.transportDenied) throw error;
       return null;
@@ -157,7 +167,23 @@ export class KavitaClient {
   }
 
   async getBookSeries(signal?: AbortSignal): Promise<KavitaSeries[]> {
-    if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
+    if (signal?.aborted) throw abortError();
+    const libraryOptions = signal ? { signal } : {};
+    const librariesPayload = await this.request<unknown>('/api/Library/libraries', libraryOptions);
+    const libraries = normalizePayload('/api/Library/libraries', () =>
+      normalizeLibraries(librariesPayload),
+    );
+    const bookLibraryIds = libraries
+      .filter(
+        (library) =>
+          library.type === BOOK_LIBRARY_TYPE || library.type === LIGHT_NOVEL_LIBRARY_TYPE,
+      )
+      .map((library) => library.id);
+    if (bookLibraryIds.length === 0) return [];
+    if (signal?.aborted) throw abortError();
+    const allowedLibraryIds = new Set(bookLibraryIds);
+    const queryBody = buildSeriesQueryBody(bookLibraryIds);
+
     const series: KavitaSeries[] = [];
     const seenSeriesIds = new Set<number>();
 
@@ -176,7 +202,7 @@ export class KavitaClient {
       }
     };
 
-    const firstPage = await this.fetchSeriesPage(1, signal);
+    const firstPage = await this.fetchSeriesPage(1, queryBody, allowedLibraryIds, signal);
     appendPage(firstPage.page);
     if (
       firstPage.totalPages !== null
@@ -218,6 +244,8 @@ export class KavitaClient {
               try {
                 pages[pageNumber - 1] = await this.fetchSeriesPage(
                   pageNumber,
+                  queryBody,
+                  allowedLibraryIds,
                   batchController.signal,
                 );
               } catch (error) {
@@ -232,13 +260,13 @@ export class KavitaClient {
           }),
         );
       } catch (error) {
-        if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
+        if (signal?.aborted) throw abortError();
         throw error;
       } finally {
         signal?.removeEventListener('abort', onCallerAbort);
       }
 
-      if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
+      if (signal?.aborted) throw abortError();
       if (failed) throw firstError;
 
       let maxTotalPages = initialTotalPages;
@@ -264,7 +292,12 @@ export class KavitaClient {
     }
 
     for (let pageNumber = nextSequentialPage; pageNumber <= MAX_SERIES_PAGES; pageNumber += 1) {
-      const trailingPage = await this.fetchSeriesPage(pageNumber, signal);
+      const trailingPage = await this.fetchSeriesPage(
+        pageNumber,
+        queryBody,
+        allowedLibraryIds,
+        signal,
+      );
       appendPage(trailingPage.page);
       if (trailingPage.totalPages !== null) {
         advertisedTotalPages = trailingPage.totalPages;
@@ -287,20 +320,24 @@ export class KavitaClient {
 
   private async fetchSeriesPage(
     pageNumber: number,
+    queryBody: string,
+    allowedLibraryIds: ReadonlySet<number>,
     signal?: AbortSignal,
   ): Promise<SeriesPageResult> {
     // /api/Series/v2 uses POST for its filter payload, not a server mutation.
     const options: ClientRequestInit = {
       method: 'POST',
       settleOnAbort: true,
-      body: SERIES_QUERY_BODY,
+      body: queryBody,
     };
     if (signal) options.signal = signal;
     const { data: payload, getHeader } = await this.requestWithHeaders<unknown>(
       `/api/Series/v2?PageNumber=${pageNumber}&PageSize=${SERIES_PAGE_SIZE}`,
       options,
     );
-    const page = normalizePayload('/api/Series/v2', () => normalizeSeriesPage(payload));
+    const page = normalizePayload('/api/Series/v2', () =>
+      normalizeSeriesPage(payload, allowedLibraryIds),
+    );
     const rawPageLength = (payload as unknown[]).length;
     if (rawPageLength > SERIES_PAGE_SIZE) {
       throw new KavitaError('Kavita returned an oversized series page.', 'invalid-response');
@@ -386,7 +423,7 @@ export class KavitaClient {
     if (Capacitor.isNativePlatform()) {
       throw new Error('Covers on native platforms must use cacheCover.');
     }
-    if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
+    if (signal?.aborted) throw abortError();
     return this.fetchCoverUrls(this.coverUrls(target), signal);
   }
 
@@ -395,37 +432,26 @@ export class KavitaClient {
       throw new KavitaError('Kavita returned an error (404).', 'server', 404);
     }
     return this.withBrowserTimeout(signal, async (combined) => {
-      if (combined.aborted) throw new DOMException('Aborted', 'AbortError');
-      let onAbort: (() => void) | undefined;
-      const aborted = new Promise<never>((_, reject) => {
-        onAbort = () => reject(new DOMException('Aborted', 'AbortError'));
-        combined.addEventListener('abort', onAbort, { once: true });
-      });
-      aborted.catch(() => {});
-      try {
-        for (let index = 0; index < urls.length; index += 1) {
-          if (combined.aborted) throw new DOMException('Aborted', 'AbortError');
-          const fetchPromise = this.browserFetchWithRedirects(
+      if (combined.aborted) throw abortError();
+      for (let index = 0; index < urls.length; index += 1) {
+        if (combined.aborted) throw abortError();
+        const response = await settleOnAbort(
+          this.browserFetchWithRedirects(
             urls[index]!,
             {
               signal: combined,
             },
             signal,
-          );
-          fetchPromise.catch(() => {});
-          const response = await Promise.race([fetchPromise, aborted]);
-          if (response.status === 404 && index + 1 < urls.length) {
-            continue;
-          }
-          this.assertStatus(response.status);
-          const blobPromise = response.blob();
-          blobPromise.catch(() => {});
-          return await Promise.race([blobPromise, aborted]);
+          ),
+          combined,
+        );
+        if (response.status === 404 && index + 1 < urls.length) {
+          continue;
         }
-        throw new KavitaError('Kavita returned an error (404).', 'server', 404);
-      } finally {
-        if (onAbort) combined.removeEventListener('abort', onAbort);
+        this.assertStatus(response.status);
+        return await settleOnAbort(response.blob(), combined);
       }
+      throw new KavitaError('Kavita returned an error (404).', 'server', 404);
     });
   }
 
@@ -464,13 +490,13 @@ export class KavitaClient {
    * allowing an already-dispatched final write hop to settle without mid-write
    * cancellation.
    */
-  saveProgress(progress: KavitaProgress, signal?: AbortSignal): Promise<void> {
+  async saveProgress(progress: KavitaProgress, signal?: AbortSignal): Promise<void> {
     const options: RequestInit = {
       method: 'POST',
       body: JSON.stringify(progress),
     };
     if (signal) options.signal = signal;
-    return this.request('/api/Reader/progress', options);
+    await this.request('/api/Reader/progress', options);
   }
 
   private async request<T>(path: string, init: ClientRequestInit = {}): Promise<T> {
@@ -518,11 +544,11 @@ export class KavitaClient {
           if (response.status === 204 || getHeader('content-length') === '0') {
             return { data: undefined as T, getHeader };
           }
-          const data = await this.parseJsonPayload<T>(
-            path,
-            () => response.json() as Promise<T>,
+          const data = await this.parseJsonPayload<T>(path, () => response.json() as Promise<T>, {
             recordErrors,
-          );
+            callerSignal: canSettleInFlight ? callerSignal : undefined,
+            timeoutSignal,
+          });
           return { data, getHeader };
         } catch (error) {
           if (error instanceof KavitaError) throw error;
@@ -570,10 +596,14 @@ export class KavitaClient {
     try {
       const redirects = createRedirectState(options.url, new URL(this.baseUrl).origin, method);
       let response: HttpResponse;
+      let lockedTransportGeneration: number | null = null;
+      let lockTransportGeneration = false;
+      let isInitialHop = true;
       while (true) {
         hopInFlight = false;
         if (init.signal?.aborted) throw abortError();
         if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+          notifyNativeWebViewOffline();
           throw new KavitaError(
             'Kavita could not be reached while offline.',
             'network',
@@ -591,16 +621,9 @@ export class KavitaClient {
             throw new KavitaError('No network connection.', 'network', undefined, true);
           }
         } else {
-          const networkStatus = await settleOnAbort(
-            Network.getStatus().catch(() => null),
-            init.signal,
-          );
+          const connected = await settleOnAbort(isNativeNetworkConnected(), init.signal);
           if (init.signal?.aborted) throw abortError();
-          if (
-            networkStatus == null ||
-            networkStatus.connectionType === 'none' ||
-            (typeof navigator !== 'undefined' && navigator.onLine === false)
-          ) {
+          if (!connected) {
             throw new KavitaError(
               'Kavita could not be reached while offline.',
               'network',
@@ -611,6 +634,7 @@ export class KavitaClient {
         }
         if (init.signal?.aborted) throw abortError();
         if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+          notifyNativeWebViewOffline();
           throw new KavitaError(
             'Kavita could not be reached while offline.',
             'network',
@@ -618,12 +642,34 @@ export class KavitaClient {
             true,
           );
         }
-        if (
-          this.canDispatchNativeRequest &&
-          !this.canDispatchNativeRequest(init.signal ?? undefined)
+        if (isInitialHop) {
+          isInitialHop = false;
+          lockTransportGeneration = isNativeNetworkTrackingActive();
+          if (lockTransportGeneration) {
+            lockedTransportGeneration = getSettledNativeTransportGeneration();
+            if (lockedTransportGeneration === null) {
+              throw new KavitaError(
+                this.beforeNativeRequest
+                  ? 'No network connection.'
+                  : 'Kavita could not be reached while offline.',
+                'network',
+                undefined,
+                true,
+              );
+            }
+          }
+        } else if (
+          lockTransportGeneration &&
+          getSettledNativeTransportGeneration() !== lockedTransportGeneration
         ) {
-          if (init.signal?.aborted) throw abortError();
-          throw new KavitaError('No network connection.', 'network', undefined, true);
+          throw new KavitaError(
+            this.beforeNativeRequest
+              ? 'No network connection.'
+              : 'Kavita could not be reached while offline.',
+            'network',
+            undefined,
+            true,
+          );
         }
         hopInFlight = true;
         const pendingHop = CapacitorHttp.request({
@@ -631,7 +677,7 @@ export class KavitaClient {
           url: redirects.currentUrl,
           headers: {
             ...baseHeaders,
-            ...this.attachBrowserAuthHeaders(init.headers),
+            'x-api-key': this.apiKey,
           },
         });
         response = canSettleInFlight
@@ -651,16 +697,14 @@ export class KavitaClient {
         }
       }
       this.assertStatus(response.status, recordErrors ? path : undefined);
-      if (canSettleInFlight && init.signal?.aborted) throw abortError();
       const headers = response.headers ?? {};
       const getHeader = (name: string): string | null => nativeHeader(headers, name);
       if (typeof response.data === 'string') {
         if (!response.data.trim()) return { data: undefined as T, getHeader };
-        const data = await this.parseJsonPayload<T>(
-          path,
-          () => JSON.parse(response.data) as T,
+        const data = await this.parseJsonPayload<T>(path, () => JSON.parse(response.data) as T, {
           recordErrors,
-        );
+          callerSignal: canSettleInFlight ? init.signal : undefined,
+        });
         return { data, getHeader };
       }
       return { data: response.data as T, getHeader };
@@ -727,18 +771,17 @@ export class KavitaClient {
           callerSignal && init.signal && callerSignal !== init.signal
             ? AbortSignal.any([callerSignal, init.signal])
             : (callerSignal ?? init.signal ?? undefined);
-        const pendingCheck = this.beforeNativeRequest(gateSignal);
-        const allowed =
-          pendingCheck instanceof Promise
-            ? await settleOnAbort(pendingCheck, gateSignal)
-            : pendingCheck;
+        const allowed = await settleOnAbort(
+          Promise.resolve(this.beforeNativeRequest(callerSignal ?? init.signal ?? undefined)),
+          gateSignal,
+        );
         if (!allowed) {
           if (callerSignal?.aborted || init.signal?.aborted) throw abortError();
           throw new KavitaError('No network connection.', 'network', undefined, true);
         }
-        this.assertBrowserTransportActive(callerSignal);
-        this.assertBrowserTransportActive(init.signal);
       }
+      this.assertBrowserTransportActive(callerSignal);
+      this.assertBrowserTransportActive(init.signal);
       onHopStateChange?.(true);
       const response = await fetch(redirects.currentUrl, {
         ...init,
@@ -747,7 +790,7 @@ export class KavitaClient {
       });
       onHopStateChange?.(false);
       if (
-        (callerSignal?.aborted || init.signal?.aborted) &&
+        callerSignal?.aborted &&
         ([301, 302, 303, 307, 308].includes(response.status) || response.type === 'opaqueredirect')
       ) {
         throw abortError();
@@ -782,11 +825,20 @@ export class KavitaClient {
   private async parseJsonPayload<T>(
     endpoint: string,
     parse: () => T | Promise<T>,
-    recordErrors = true,
+    options: {
+      recordErrors?: boolean;
+      callerSignal?: AbortSignal | null | undefined;
+      timeoutSignal?: AbortSignal | undefined;
+    } = {},
   ): Promise<T> {
+    const { recordErrors = true, callerSignal, timeoutSignal } = options;
     try {
       return await parse();
-    } catch {
+    } catch (error) {
+      if (callerSignal?.aborted) {
+        throw error instanceof DOMException && error.name === 'AbortError' ? error : abortError();
+      }
+      if (timeoutSignal?.aborted) throw error;
       if (endpoint === '/api/Health' || !recordErrors) return undefined as T;
       recordDiagnostic({ category: 'validation', endpoint, detail: 'invalid-json' });
       throw new KavitaError(

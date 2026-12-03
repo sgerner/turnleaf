@@ -168,4 +168,127 @@ describe('reader native features', () => {
 
     expect(setKeepAwake.mock.calls.map(([enabled]) => enabled)).toEqual([true, false]);
   });
+
+  it('coordinates setPageButtons across enable, focus/dialog updates, restore, and teardown', async () => {
+    const setPageButtons = vi.fn<(enabled: boolean) => Promise<void>>(async () => undefined);
+    const nativeActions = actions({ setPageButtons });
+    const features = createReaderNativeFeatures(nativeActions);
+
+    await features.enable(false, false, true);
+    await features.setPageButtons(false);
+    await features.setPageButtons(true);
+    await features.restore();
+    await features.enable(false, false, false);
+    await features.disable();
+    await features.setPageButtons(true);
+
+    expect(setPageButtons.mock.calls.map(([enabled]) => enabled)).toEqual([
+      true,
+      false,
+      true,
+      false,
+      false,
+      false,
+    ]);
+  });
+
+  it('dispatches setPageButtons(false) immediately during in-flight window actions and never clobbers dialog disable during enable()', async () => {
+    let releaseHide!: () => void;
+    const hideStatusBar = vi.fn(
+      () =>
+        new Promise<void>((resolve) => {
+          releaseHide = resolve;
+        }),
+    );
+    let releaseKeepAwake!: () => void;
+    const setKeepAwake = vi.fn((enabled: boolean) =>
+      enabled
+        ? new Promise<void>((resolve) => {
+            releaseKeepAwake = resolve;
+          })
+        : Promise.resolve(),
+    );
+    const setPageButtons = vi.fn<(enabled: boolean) => Promise<void>>(async () => undefined);
+    const features = createReaderNativeFeatures(
+      actions({ hideStatusBar, setKeepAwake, setPageButtons }),
+    );
+
+    // 1. Dialog opens while enable(true, false, true) is awaiting hideStatusBar:
+    // enable() must apply false rather than clobbering with stale true.
+    const enabling = features.enable(true, false, true);
+    const disabledDuringEnable = features.setPageButtons(false);
+    await vi.waitFor(() => expect(hideStatusBar).toHaveBeenCalledOnce());
+    releaseHide();
+    await vi.waitFor(() => {
+      expect(setPageButtons).toHaveBeenCalledExactlyOnceWith(false);
+      expect(setKeepAwake).toHaveBeenCalledWith(true);
+    });
+
+    // Re-enable page buttons while setKeepAwake(true) is still in flight, then immediately
+    // disable again before setKeepAwake(true) resolves: setPageButtons(true) must not fire.
+    const pendingReenable = features.setPageButtons(true);
+    const pendingRedisable = features.setPageButtons(false);
+    releaseKeepAwake();
+    await Promise.all([enabling, disabledDuringEnable, pendingReenable, pendingRedisable]);
+    expect(setPageButtons.mock.calls.map(([enabled]) => enabled)).toEqual([false]);
+
+    // 2. Once enabled, setPageButtons(true) enables interception, and setPageButtons(false)
+    // dispatches synchronously even while another window action (setKeepAwake(true)) is blocked.
+    await features.setPageButtons(true);
+    expect(setPageButtons.mock.calls.map(([enabled]) => enabled)).toEqual([false, true]);
+
+    const blockedKeepAwake = features.setKeepAwake(true);
+    await vi.waitFor(() => expect(setKeepAwake).toHaveBeenCalledTimes(2));
+    const immediateDialogDisable = features.setPageButtons(false);
+    expect(setPageButtons).toHaveBeenLastCalledWith(false);
+
+    releaseKeepAwake();
+    await Promise.all([blockedKeepAwake, immediateDialogDisable]);
+    expect(setPageButtons.mock.calls.map(([enabled]) => enabled)).toEqual([false, true, false]);
+
+    await features.disable();
+  });
+
+  it('reconciles setPageButtons(false) before setReaderChrome(true) and immediately during delayed chrome layout', async () => {
+    const events: string[] = [];
+    let releaseInitialPageButtons!: () => void;
+    let releaseChrome!: () => void;
+    let firstPageButtonsCall = true;
+    const features = createReaderNativeFeatures(
+      actions({
+        setPageButtons: async (enabled) => {
+          events.push(`pageButtons:${enabled}`);
+          if (firstPageButtonsCall && enabled) {
+            firstPageButtonsCall = false;
+            await new Promise<void>((resolve) => {
+              releaseInitialPageButtons = resolve;
+            });
+          }
+        },
+        setReaderChrome: async (enabled) => {
+          events.push(`chrome:${enabled}`);
+          if (enabled) {
+            await new Promise<void>((resolve) => {
+              releaseChrome = resolve;
+            });
+          }
+        },
+      }),
+    );
+
+    const enabling = features.enable(false, false, true);
+    await vi.waitFor(() => expect(events).toEqual(['pageButtons:true']));
+
+    // Dialog opens while initial setPageButtons(true) is still in flight:
+    // setPageButtons(false) must run before setReaderChrome(true) begins.
+    const disableBeforeChrome = features.setPageButtons(false);
+    releaseInitialPageButtons();
+    await vi.waitFor(() =>
+      expect(events).toEqual(['pageButtons:true', 'pageButtons:false', 'chrome:true']),
+    );
+
+    releaseChrome();
+    await Promise.all([enabling, disableBeforeChrome]);
+    await features.disable();
+  });
 });
