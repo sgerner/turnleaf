@@ -275,6 +275,8 @@ export const hi: PartialMessages = {
     'Turnleaf डाउनलोड की गई पुस्तक नहीं पढ़ सका। फ़ाइल सुरक्षित रखी गई है। इसे फिर से खोलने का प्रयास करें।',
   'library.msg.openProgressFailed':
     'Turnleaf सहेजी गई पठन स्थिति लोड नहीं कर सका। पुस्तक फिर से खोलने का प्रयास करें।',
+  'library.msg.downloadedFileMissingOffline':
+    'डाउनलोड की गई फ़ाइल गायब है। इसे फिर से डाउनलोड करने के लिए Kavita से जुड़ें।',
   'library.msg.downloadedFileMissing': 'डाउनलोड की गई फ़ाइल गायब है। इसे फिर से डाउनलोड करें।',
   'library.msg.savedPositionChangedReopen': 'सहेजी गई पठन स्थिति बदल गई। पुस्तक फिर से खोलें।',
   'library.msg.saveRemotePositionFailed':

@@ -295,6 +295,8 @@ export const pt: PartialMessages = {
     'O Turnleaf não conseguiu ler o livro baixado. O arquivo foi mantido. Tente abri-lo novamente.',
   'library.msg.openProgressFailed':
     'O Turnleaf não conseguiu carregar a posição de leitura salva. Tente abrir o livro novamente.',
+  'library.msg.downloadedFileMissingOffline':
+    'O arquivo baixado está ausente. Conecte-se ao Kavita para baixá-lo novamente.',
   'library.msg.downloadedFileMissing': 'O arquivo baixado está ausente. Baixe-o novamente.',
   'library.msg.savedPositionChangedReopen':
     'A posição de leitura salva mudou. Abra o livro novamente.',
