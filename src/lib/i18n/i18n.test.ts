@@ -344,6 +344,20 @@ describe('i18n locale resolution and fallback', () => {
         ariaLabel.startsWith(visible),
         `WCAG 2.5.3 Return to link prefix mismatch for ${locale}: "${ariaLabel}" vs "${visible}"`,
       ).toBe(true);
+
+      const authorChip = messages['library.activeAuthorChip']!;
+      const authorChipAria = messages['library.clearAuthorChipAriaLabel']!;
+      expect(
+        authorChipAria.startsWith(authorChip),
+        `WCAG 2.5.3 Author chip prefix mismatch for ${locale}: "${authorChipAria}" vs "${authorChip}"`,
+      ).toBe(true);
+
+      const seriesChip = messages['library.activeSeriesChip']!;
+      const seriesChipAria = messages['library.clearSeriesChipAriaLabel']!;
+      expect(
+        seriesChipAria.startsWith(seriesChip),
+        `WCAG 2.5.3 Series chip prefix mismatch for ${locale}: "${seriesChipAria}" vs "${seriesChip}"`,
+      ).toBe(true);
     }
   });
 
