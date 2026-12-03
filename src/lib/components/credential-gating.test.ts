@@ -816,8 +816,8 @@ describe('credential state and 401 gating across App, Library, Onboarding, and R
         target.querySelector('[data-book-open]') !== null,
     );
 
-    // Concurrent startup sync + refresh send at most 1 initial /api/Reader/progress and/or /api/Series/v2;
-    // the 2nd queued progress item, series-detail, uncached covers, and checkOpenProgress are all gated.
+    // Concurrent startup sync + refresh send at most 1 initial /api/Reader/progress and/or /api/Library/libraries;
+    // the 2nd queued progress item, /api/Series/v2, series-detail, uncached covers, and checkOpenProgress are all gated.
     const initialRequestCount = requestedUrls.length;
     expect(initialRequestCount).toBeGreaterThanOrEqual(1);
     expect(initialRequestCount).toBeLessThanOrEqual(2);
@@ -825,11 +825,11 @@ describe('credential state and 401 gating across App, Library, Onboarding, and R
       requestedUrls.filter((url) => url.includes('/api/Reader/progress')).length,
     ).toBeLessThanOrEqual(1);
     expect(
-      requestedUrls.filter((url) => url.includes('/api/Series/v2')).length,
+      requestedUrls.filter((url) => url.includes('/api/Library/libraries')).length,
     ).toBeLessThanOrEqual(1);
     expect(
       requestedUrls.every(
-        (url) => url.includes('/api/Reader/progress') || url.includes('/api/Series/v2'),
+        (url) => url.includes('/api/Reader/progress') || url.includes('/api/Library/libraries'),
       ),
     ).toBe(true);
 
@@ -944,6 +944,7 @@ describe('credential state and 401 gating across App, Library, Onboarding, and R
     const requestedUrls: string[] = [];
     vi.mocked(fetch).mockImplementation(async (input) => {
       requestedUrls.push(String(input));
+      await new Promise((resolve) => setTimeout(resolve, 10));
       return {
         ok: false,
         status: 403,
@@ -956,14 +957,14 @@ describe('credential state and 401 gating across App, Library, Onboarding, and R
       () => target.querySelector('[data-credential-alert="rejected"]') !== null,
     );
 
-    expect(requestedUrls.length).toBeGreaterThanOrEqual(1);
-    expect(requestedUrls.length).toBeLessThanOrEqual(2);
+    expect(requestedUrls.length).toBe(2);
+    expect(requestedUrls.filter((url) => url.includes('/api/Reader/progress'))).toHaveLength(1);
+    expect(requestedUrls.filter((url) => url.includes('/api/Library/libraries'))).toHaveLength(1);
     expect(
-      requestedUrls.filter((url) => url.includes('/api/Reader/progress')).length,
-    ).toBeLessThanOrEqual(1);
-    expect(
-      requestedUrls.filter((url) => url.includes('/api/Series/v2')).length,
-    ).toBeLessThanOrEqual(1);
+      requestedUrls.every(
+        (url) => url.includes('/api/Reader/progress') || url.includes('/api/Library/libraries'),
+      ),
+    ).toBe(true);
     expect(target.querySelectorAll('.alert')).toHaveLength(1);
   });
 

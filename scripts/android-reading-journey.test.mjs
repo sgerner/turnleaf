@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createCdpClient } from './android-cdp.mjs';
 import { validateEpubArchive } from '../src/lib/downloads/epub-validation';
 import {
+  assertInitialCircuitBreaker401s,
   attachNetworkMonitor,
   chapterIsolated,
   chapterPosition,
@@ -118,12 +119,12 @@ describe('Android reading journey fixture', () => {
 
     fixture.setApiKey('turnleaf-ci-rotated', '0.0.1-rotated');
 
-    const staleSeries = await fetch(`http://127.0.0.1:${fixture.port}/api/Series/v2`, {
-      method: 'POST',
+    const staleLibraries = await fetch(`http://127.0.0.1:${fixture.port}/api/Library/libraries`, {
       headers: { 'x-api-key': 'turnleaf-ci-only' },
     });
-    expect(staleSeries.status).toBe(401);
-    expect(fixture.unauthorizedRequests).toEqual(['/api/Series/v2']);
+    expect(staleLibraries.status).toBe(401);
+    expect(fixture.unauthorizedRequests).toEqual(['/api/Library/libraries']);
+    expect(() => assertInitialCircuitBreaker401s(fixture.unauthorizedRequests)).not.toThrow();
 
     const rotatedHealth = await fetch(`http://127.0.0.1:${fixture.port}/api/Health`, {
       headers: { 'x-api-key': 'turnleaf-ci-rotated' },
@@ -153,6 +154,30 @@ describe('Android reading journey fixture', () => {
       pageNum: 1,
       bookScrollId: '//body/DocFragment[2]/body/h1[1]',
     });
+  });
+
+  it('validates initial 401 circuit-breaker paths against /api/Library/libraries and /api/Reader/progress', () => {
+    expect(() => assertInitialCircuitBreaker401s(['/api/Library/libraries'])).not.toThrow();
+    expect(() => assertInitialCircuitBreaker401s(['/api/Reader/progress'])).not.toThrow();
+    expect(() =>
+      assertInitialCircuitBreaker401s(['/api/Library/libraries', '/api/Reader/progress']),
+    ).not.toThrow();
+    expect(() =>
+      assertInitialCircuitBreaker401s(['/api/Reader/progress', '/api/Library/libraries']),
+    ).not.toThrow();
+
+    expect(() => assertInitialCircuitBreaker401s([])).toThrow(
+      /Expected at most one initial \/api\/Library\/libraries and\/or \/api\/Reader\/progress 401/,
+    );
+    expect(() =>
+      assertInitialCircuitBreaker401s(['/api/Library/libraries', '/api/Library/libraries']),
+    ).toThrow(/saw: \/api\/Library\/libraries, \/api\/Library\/libraries/);
+    expect(() =>
+      assertInitialCircuitBreaker401s(['/api/Library/libraries', '/api/Series/v2']),
+    ).toThrow(/saw: \/api\/Library\/libraries, \/api\/Series\/v2/);
+    expect(() => assertInitialCircuitBreaker401s(['/api/Series/v2'])).toThrow(
+      /saw: \/api\/Series\/v2/,
+    );
   });
 
   it('captures a chapter page, visible paragraph, and persisted progress', () => {

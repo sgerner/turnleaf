@@ -915,6 +915,25 @@ function assertRedirectIsolation(fixture) {
   }
 }
 
+export function assertInitialCircuitBreaker401s(unauthorizedRequests) {
+  const allowedInitial401Paths = new Set(['/api/Library/libraries', '/api/Reader/progress']);
+  const seenInitial401Paths = new Set();
+  const unexpected401 =
+    unauthorizedRequests.length === 0 ||
+    unauthorizedRequests.some((reqPath) => {
+      if (!allowedInitial401Paths.has(reqPath) || seenInitial401Paths.has(reqPath)) {
+        return true;
+      }
+      seenInitial401Paths.add(reqPath);
+      return false;
+    });
+  if (unexpected401) {
+    throw new Error(
+      `Expected at most one initial /api/Library/libraries and/or /api/Reader/progress 401 before circuit breaker tripped, saw: ${unauthorizedRequests.join(', ') || 'none'}.`,
+    );
+  }
+}
+
 async function run() {
   const onSignal = (signal) => {
     receivedSignal = signal;
@@ -1247,22 +1266,7 @@ async function run() {
         `document.querySelector('[data-credential-alert="rejected"]') !== null && document.querySelectorAll('.alert').length === 1`,
       ),
     );
-    const allowedInitial401Paths = new Set(['/api/Series/v2', '/api/Reader/progress']);
-    const seenInitial401Paths = new Set();
-    const unexpected401 =
-      fixture.unauthorizedRequests.length === 0 ||
-      fixture.unauthorizedRequests.some((reqPath) => {
-        if (!allowedInitial401Paths.has(reqPath) || seenInitial401Paths.has(reqPath)) {
-          return true;
-        }
-        seenInitial401Paths.add(reqPath);
-        return false;
-      });
-    if (unexpected401) {
-      throw new Error(
-        `Expected at most one initial /api/Series/v2 and/or /api/Reader/progress 401 before circuit breaker tripped, saw: ${fixture.unauthorizedRequests.join(', ') || 'none'}.`,
-      );
-    }
+    assertInitialCircuitBreaker401s(fixture.unauthorizedRequests);
     if (fixture.uploads.length !== uploadCount) {
       throw new Error('Queued progress uploaded before key rotation.');
     }
