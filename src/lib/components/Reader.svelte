@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { Directory, Encoding, Filesystem } from '@capacitor/filesystem';
   import { App } from '@capacitor/app';
   import { Capacitor, type PluginListenerHandle } from '@capacitor/core';
   import { tick, onDestroy, onMount, untrack } from 'svelte';
@@ -7,6 +8,7 @@
   import { Animation, StatusBar } from '@capacitor/status-bar';
   import { getPreferences, setPreferences } from '../database/database';
   import { KeepAwake } from '../native/keep-awake';
+  import { AppPrivateTransfer } from '../native/private-transfer';
   import { ReaderChrome } from '../native/reader-chrome';
   import { VolumeButtons } from '../native/volume-buttons';
   import { createReaderNativeFeatures } from '../native/reader-native-features';
@@ -120,7 +122,7 @@
   type SyncedLocation = {
     xpath: string | null;
     percentage: number | null;
-    accept?: () => Promise<void>;
+    accept?: (resolvedCfi?: string) => Promise<void>;
   };
 
   type TocSelectionOperation = {
@@ -242,7 +244,7 @@
   let bookmarkMessage = $state('');
   let bookmarkLimitMessage = $state('');
   let annotations = $state<StoredAnnotation[]>([]);
-  const androidReader = Capacitor.getPlatform() === 'android';
+  const androidReader = Capacitor.getPlatform?.() === 'android';
   let exportMessage = $state('');
   let exportFallback = $state('');
   let exporting = $state(false);
@@ -2216,18 +2218,43 @@
     });
     const name = safeExportSlug(title);
     try {
-      const filename = Capacitor.isNativePlatform()
-        ? `${name}-notes-${Date.now()}.md`
-        : `${name}-notes.md`;
-      const result = await exportTextDocument({
-        filename,
-        content: markdown,
-        mimeType: 'text/markdown',
-        copy,
-        copiedLabel: t('reader.annotations.markdownCopied'),
-      });
-      exportMessage = result.message;
-      exportFallback = result.fallbackText;
+      if (copy) {
+        await navigator.clipboard.writeText(markdown);
+        exportMessage = t('reader.annotations.markdownCopied');
+      } else if (Capacitor.isNativePlatform() && androidReader) {
+        const filename = `${name}-notes-${Date.now()}.md`;
+        const result = await AppPrivateTransfer.exportMarkdown({
+          fileName: filename,
+          content: markdown,
+        });
+        if (result.exported) {
+          exportMessage = t('reader.annotations.savedMarkdown', {
+            filename: result.fileName || filename,
+          });
+        }
+      } else if (Capacitor.isNativePlatform()) {
+        const filename = `${name}-notes-${Date.now()}.md`;
+        await Filesystem.writeFile({
+          path: filename,
+          data: markdown,
+          directory: Directory.Documents,
+          encoding: Encoding.UTF8,
+        });
+        exportMessage = t('reader.annotations.savedToDocuments', { filename });
+      } else {
+        const blob = new Blob([markdown], { type: 'text/markdown' });
+        const url = URL.createObjectURL(blob);
+        const link = document.createElement('a');
+        link.href = url;
+        link.download = `${name}-notes.md`;
+        document.body.append(link);
+        link.click();
+        link.remove();
+        window.setTimeout(() => URL.revokeObjectURL(url), 30_000);
+      }
+    } catch {
+      exportFallback = markdown;
+      exportMessage = t('reader.annotations.copyFallback');
     } finally {
       exporting = false;
     }
@@ -2963,21 +2990,31 @@
     reader: ReaderSession,
     progress: { xpath: string | null; percentage: number | null },
     attempt: number,
-  ): Promise<void> {
+  ): Promise<'restored' | 'failed' | 'superseded'> {
     linkReturnRevision += 1;
+    const linkRevision = linkReturnRevision;
     awaitingPostDisplayRelocation = false;
+    const superseded = () =>
+      !isCurrentNavigationAttempt(reader, attempt) ||
+      linkReturnRevision !== linkRevision ||
+      reader.hasPendingUserNavigation?.() === true;
+    if (superseded()) return 'superseded';
     if (progress.xpath) {
       const restored = await reader.displayServerLocation(progress.xpath);
-      if (!isCurrentNavigationAttempt(reader, attempt)) return;
-      if (restored) return;
+      if (superseded()) return 'superseded';
+      if (restored) return 'restored';
     }
+    if (superseded()) return 'superseded';
     if (
       typeof progress.percentage === 'number' &&
       Number.isFinite(progress.percentage) &&
       progress.percentage > 0
     ) {
-      await reader.displayServerPercentage(progress.percentage);
+      const restored = await reader.displayServerPercentage(progress.percentage);
+      if (superseded()) return 'superseded';
+      return restored ? 'restored' : 'failed';
     }
+    return 'failed';
   }
 
   async function confirmSyncLocation(): Promise<void> {
@@ -2991,10 +3028,24 @@
     const attempt = ++navigationGeneration;
     closeSyncConfirmation(false);
     try {
-      await progress.accept?.();
-      if (!isCurrentNavigationAttempt(reader, attempt)) return;
-      await displaySyncedLocation(reader, progress, attempt);
-      if (!isCurrentNavigationAttempt(reader, attempt)) return;
+      flushPendingAppearance();
+      const priorLocation = location;
+      const restored = await displaySyncedLocation(reader, progress, attempt);
+      if (!isCurrentNavigationAttempt(reader, attempt) || restored === 'superseded') return;
+      if (restored !== 'restored') throw new Error(t('reader.sync.latestOpenFailed'));
+      const restoreLinkRevision = linkReturnRevision;
+      const stillOwnsRestore = () =>
+        isCurrentNavigationAttempt(reader, attempt) &&
+        linkReturnRevision === restoreLinkRevision &&
+        reader.hasPendingUserNavigation?.() !== true;
+      try {
+        await progress.accept?.(location !== priorLocation ? location?.cfi : undefined);
+      } catch (cause) {
+        if (!stillOwnsRestore()) return;
+        if (priorLocation) await reader.displayCfi(priorLocation.cfi, 'search').catch(() => false);
+        throw cause;
+      }
+      if (!stillOwnsRestore()) return;
       showControls();
       restoreModalFocus(opener, () => readerToolbar ?? topRevealButton);
     } catch (cause) {
@@ -3023,11 +3074,17 @@
         return;
       }
       if (progress && !showFeedback && hasDivergentSyncLocation(progress)) {
-        await progress.accept?.();
-        if (destroyed || session !== reader || localNavigationDuringSession) return;
         const attempt = ++navigationGeneration;
-        await displaySyncedLocation(reader, progress, attempt);
-        if (!isCurrentNavigationAttempt(reader, attempt)) return;
+        flushPendingAppearance();
+        const priorLocation = location;
+        const restored = await displaySyncedLocation(reader, progress, attempt);
+        if (
+          restored !== 'restored' ||
+          localNavigationDuringSession ||
+          !isCurrentNavigationAttempt(reader, attempt)
+        )
+          return;
+        await progress.accept?.(location !== priorLocation ? location?.cfi : undefined);
       }
       if (showFeedback) {
         readerSyncMessage = t('reader.sync.synced');

@@ -31,6 +31,7 @@ public class MainActivity extends BridgeActivity {
         registerPlugin(ReaderChromePlugin.class);
         registerPlugin(VolumeButtonsPlugin.class);
         registerPlugin(KeepAwakePlugin.class);
+        registerPlugin(AppPrivateTransferPlugin.class);
         registerPlugin(SqliteResetPlugin.class);
         super.onCreate(savedInstanceState);
     }
