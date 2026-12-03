@@ -1613,7 +1613,7 @@ describe('Reader mount lifecycle and TOC accessibility', () => {
     });
     flushSync();
 
-    expect(target.querySelector('.reader-selection-banner')).not.toBeNull();
+    expect(target.querySelector('.reader-bottom-overlays .reader-selection-banner')).not.toBeNull();
 
     // Without a draft, navigation clears selectedText.
     sessionState.callbacks!.onLocation(

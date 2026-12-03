@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- fix: stack reader controls and unify Back and Escape dismissal
+
 - fix: remove saved reader preferences with deleted servers
 
 - fix: validate cover image formats and truncate overwritten note exports
