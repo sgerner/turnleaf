@@ -2190,6 +2190,7 @@ describe('Library concurrent progress uploads and catalog refreshes', () => {
     const firstUploadStarted = deferred<void>();
     const releaseFirstUploadAfterReconnect = deferred<Response>();
     const unmountUploadStarted = deferred<void>();
+    const releaseUnmountRedirect = deferred<Response>();
     let uploadAttempt = 0;
 
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
@@ -2206,12 +2207,16 @@ describe('Library concurrent progress uploads and catalog refreshes', () => {
           return new Response(null, { status: 204 });
         }
         unmountUploadStarted.resolve();
-        return new Promise<Response>((_resolve, reject) => {
-          init?.signal?.addEventListener(
-            'abort',
-            () => reject(new DOMException('Aborted', 'AbortError')),
-            { once: true },
-          );
+        return releaseUnmountRedirect.promise;
+      }
+      if (url.pathname === '/api/Reader/get-progress') {
+        return jsonResponse({
+          libraryId: 1,
+          seriesId: 1,
+          volumeId: 1,
+          chapterId: Number(url.searchParams.get('chapterId') ?? 10),
+          pageNum: 0,
+          bookScrollId: null,
         });
       }
       if (url.pathname === '/api/Series/v2') {
@@ -2235,16 +2240,16 @@ describe('Library concurrent progress uploads and catalog refreshes', () => {
     }
     expect(progressSignals[0]?.aborted).toBe(false);
 
-    // Reconnect before the held upload settles: schedules one retry behind its settlement.
+    // Reconnect before the held upload settles: cancels remaining queued items and schedules one retry behind settlement.
     networkConnected = true;
     for (const listener of networkListeners) {
       listener({ connected: true, connectionType: 'wifi' });
     }
-    expect(progressSignals[0]?.aborted).toBe(true);
+    expect(progressSignals[0]?.aborted).toBe(false);
     expect(uploadAttempt).toBe(1);
 
-    // Let the aborted pre-disconnect request finally reject after reconnect; queued retry flushes both books.
-    releaseFirstUploadAfterReconnect.reject(new DOMException('Aborted', 'AbortError'));
+    // Let the held pre-disconnect request fail after reconnect; queued retry reconciles the intent and flushes both books.
+    releaseFirstUploadAfterReconnect.reject(new Error('socket closed'));
     await waitForCondition(async () => (await getPendingSync(server.id)).length === 0);
     expect(uploadAttempt).toBe(3);
 
@@ -2256,7 +2261,12 @@ describe('Library concurrent progress uploads and catalog refreshes', () => {
     if (index >= 0) mountedInstances.splice(index, 1);
     await unmount(instance);
 
-    expect(progressSignals[3]?.aborted).toBe(true);
+    // Unmount aborts the flush before following a redirect hop, without dispatching hop 2 or recording a failure.
+    releaseUnmountRedirect.resolve(
+      new Response(null, { status: 307, headers: { Location: '/api/Reader/progress' } }),
+    );
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(uploadAttempt).toBe(4);
     await expect(getSyncStatus(server.id)).resolves.toMatchObject({
       pendingCount: 1,
       failedCount: 0,
@@ -2370,9 +2380,10 @@ describe('Library concurrent progress uploads and catalog refreshes', () => {
     for (const listener of networkListeners) {
       listener({ connected: true, connectionType: 'wifi' });
     }
-    expect(progressSignals[0]?.aborted).toBe(true);
+    expect(progressSignals[0]?.aborted).toBe(false);
+    expect(uploadAttempt).toBe(1);
 
-    releaseStalledManualUpload.reject(new DOMException('Aborted', 'AbortError'));
+    releaseStalledManualUpload.reject(new Error('socket closed'));
     await waitForCondition(() =>
       Boolean(
         target.textContent?.includes('Reading progress is saved here and still waiting to upload.'),

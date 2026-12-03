@@ -1,4 +1,3 @@
-import { Capacitor } from '@capacitor/core';
 import {
   confirmSync,
   getPendingSync,
@@ -73,11 +72,7 @@ function resolveReconciledServerTimestamp(
 }
 
 function isDefiniteUploadRejection(error: unknown): boolean {
-  if (
-    !Capacitor.isNativePlatform() &&
-    error instanceof DOMException &&
-    error.name === 'AbortError'
-  ) {
+  if (error instanceof DOMException && error.name === 'AbortError') {
     return true;
   }
   if (!(error instanceof KavitaError)) return false;
