@@ -17,13 +17,17 @@ vi.mock('epubjs', async (importOriginal) => {
   };
 });
 
-import { Book, Contents, Rendition } from 'epubjs';
+import { Book, Contents, Layout, Rendition } from 'epubjs';
 import {
   createMockEpubHarness,
   createMockSpineContentHook,
   stubResizeObserver,
 } from './fixtures/session-test-helpers';
-import { measureClampedContentsTextWidth, ReaderSession } from './session';
+import {
+  measureClampedContentsTextWidth,
+  ReaderSession,
+  resolveReaderPaginationLayout,
+} from './session';
 
 const testState = {
   sections: [] as Array<{ href: string; index: number; contents: EpubContents }>,
@@ -1191,6 +1195,71 @@ describe('ReaderSession publisher formatting cascade', () => {
       document.documentElement.style.removeProperty('--color-primary-700');
       mockRendition.themes = originalThemes;
       mockRendition.location = undefined;
+      testState.sections = [];
+      frame.remove();
+    }
+  });
+
+  it('applies live horizontal margins (8, 24, 56 px) to document.body via epub.js Layout and Contents', async () => {
+    const frame = document.createElement('iframe');
+    document.body.appendChild(frame);
+    const originalThemes = mockRendition.themes;
+    try {
+      const chapterDoc = frame.contentDocument!;
+      chapterDoc.open();
+      chapterDoc.write('<!doctype html><html><head></head><body><p>Margin test</p></body></html>');
+      chapterDoc.close();
+
+      const contents = Object.assign(Object.create(Contents.prototype) as Contents, {
+        document: chapterDoc,
+        documentElement: chapterDoc.documentElement,
+        content: chapterDoc.body,
+        window: frame.contentWindow,
+        locationOf: vi.fn(async () => ({ left: 0, top: 0 })),
+      });
+      testState.activeSectionIndex = 0;
+      testState.sections = [{ href: 'chapter-one.xhtml', index: 0, contents }];
+
+      const realThemes = new Rendition(new Book(), {})
+        .themes as unknown as typeof mockRendition.themes & {
+        rendition: unknown;
+      };
+      realThemes.rendition = mockRendition;
+      mockRendition.themes = realThemes;
+
+      const layout = new Layout({
+        layout: 'reflowable',
+        spread: 'auto',
+        minSpreadWidth: 800,
+        evenSpreads: false,
+      });
+      layout.flow('paginated');
+
+      const viewport = document.createElement('div');
+      vi.spyOn(viewport, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 1024, 768));
+
+      const session = new ReaderSession('book.epub');
+      await session.open(viewport, null, null, null, defaultAppearance, vi.fn(), vi.fn());
+
+      for (const margin of [8, 24, 56]) {
+        const pagination = resolveReaderPaginationLayout(1024, 768, {
+          fontSize: defaultAppearance.fontSize,
+          margin,
+        });
+        session.applyAppearance({ ...defaultAppearance, margin });
+        layout.spread('auto', pagination.minSpreadWidth);
+        layout.calculate(pagination.stageWidth, pagination.stageHeight, pagination.gap);
+        layout.format(contents);
+
+        const bodyStyle = frame.contentWindow!.getComputedStyle(chapterDoc.body);
+        expect(bodyStyle.paddingLeft).toBe(`${margin}px`);
+        expect(bodyStyle.paddingRight).toBe(`${margin}px`);
+        expect(bodyStyle.columnGap).toBe(`${margin * 2}px`);
+      }
+
+      session.destroy();
+    } finally {
+      mockRendition.themes = originalThemes;
       testState.sections = [];
       frame.remove();
     }
@@ -2926,7 +2995,7 @@ describe('ReaderSession styled iframe expansion before CFI positioning', () => {
     session.destroy();
   });
 
-  it('releases pending view readiness waits when DefaultViewManager.clear or session.destroy tears down an in-flight view', async () => {
+  it('releases pending view readiness waits when clearing the initial view aborts EPUB open', async () => {
     const neverSettledFetch = new Promise<Response>(() => {});
     vi.stubGlobal(
       'fetch',
@@ -2962,7 +3031,7 @@ describe('ReaderSession styled iframe expansion before CFI positioning', () => {
     pendingView.expand.mockClear();
 
     harness.manager.clear();
-    await expect(openPromise).resolves.toBeUndefined();
+    await expect(openPromise).rejects.toThrow('EPUB startup display did not complete.');
     expect(pendingView.expand).not.toHaveBeenCalled();
     expect(onLocation).not.toHaveBeenCalled();
 
@@ -2970,7 +3039,7 @@ describe('ReaderSession styled iframe expansion before CFI positioning', () => {
   });
 
   it('arms navigation origin on the rendition queue so a queued open reportLocation does not steal next-page persistence', async () => {
-    const harness = createSimulatedEpubHarness([
+    const sections = [
       {
         href: 'chapter-1.xhtml',
         index: 0,
@@ -2989,7 +3058,8 @@ describe('ReaderSession styled iframe expansion before CFI positioning', () => {
         pagesAt34: 1,
         cfiTargets: {},
       },
-    ]);
+    ];
+    const harness = createSimulatedEpubHarness(sections);
 
     const queuedTasks: Array<() => Promise<unknown>> = [];
     let draining = false;
@@ -3072,6 +3142,10 @@ describe('ReaderSession styled iframe expansion before CFI positioning', () => {
     harness.rendition.display = vi.fn(() =>
       enqueue(async () => {
         activeIndex = 0;
+        harness.manager.clear();
+        const view = harness.manager.createView(sections[0]!);
+        harness.activeViews.push(view);
+        await view.display();
         // Match epub.js _display: resolves displaying before reportLocation runs on q + rAF.
         void enqueue(async () => {
           await chapter1ReportGate;
@@ -3082,6 +3156,10 @@ describe('ReaderSession styled iframe expansion before CFI positioning', () => {
     queuedRendition.next = vi.fn(() =>
       enqueue(async () => {
         activeIndex = 1;
+        harness.manager.clear();
+        const view = harness.manager.createView(sections[1]!);
+        harness.activeViews.push(view);
+        await view.display();
       }).then(() =>
         enqueue(() => {
           emitRelocated(1, 'chapter-2.xhtml');
@@ -3276,7 +3354,7 @@ describe('ReaderSession styled iframe expansion before CFI positioning', () => {
       return rafCallbacks.length;
     });
 
-    const harness = createSimulatedEpubHarness([
+    const sections = [
       {
         href: 'chapter-1.xhtml',
         index: 0,
@@ -3299,7 +3377,8 @@ describe('ReaderSession styled iframe expansion before CFI positioning', () => {
           'epubcfi(/6/4!/4/2/2:0)': { unthemedPage: 1, pageAt18: 1, pageAt34: 1 },
         },
       },
-    ]);
+    ];
+    const harness = createSimulatedEpubHarness(sections);
 
     const flushRaf = () => {
       const pending = rafCallbacks.splice(0, rafCallbacks.length);
@@ -3361,9 +3440,12 @@ describe('ReaderSession styled iframe expansion before CFI positioning', () => {
     harness.rendition.display = vi.fn((target?: string) =>
       enqueue(async () => {
         const isCh2 = target === 'chapter-2.xhtml' || target === 'epubcfi(/6/4!/4/2/2:0)';
-        activeSection = isCh2
-          ? { index: 1, href: 'chapter-2.xhtml' }
-          : { index: 0, href: 'chapter-1.xhtml' };
+        const nextSection = isCh2 ? sections[1]! : sections[0]!;
+        activeSection = { index: nextSection.index, href: nextSection.href };
+        harness.manager.clear();
+        const view = harness.manager.createView(nextSection);
+        harness.activeViews.push(view);
+        await view.display();
         void scheduleReportLocation();
       }),
     );
@@ -3377,11 +3459,16 @@ describe('ReaderSession styled iframe expansion before CFI positioning', () => {
       enqueue(async () => {
         if (!activeSection) return;
         activeSection = { index: 1, href: 'chapter-2.xhtml' };
+        harness.manager.clear();
+        const view = harness.manager.createView(sections[1]!);
+        harness.activeViews.push(view);
+        await view.display();
       }).then(() => scheduleReportLocation()),
     );
 
     const simulateWindowResize = () => {
       activeSection = null;
+      harness.manager.clear();
       for (const [event, handler] of listeners) {
         if (event === 'resized') {
           (handler as (size: { width: number; height: number }) => void)({
