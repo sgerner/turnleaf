@@ -471,6 +471,7 @@ export class KavitaClient {
     allowedLibraryIds?: ReadonlySet<number>,
     signal?: AbortSignal,
   ): Promise<SeriesPageResult> {
+    if (signal?.aborted) throw abortError();
     const options: ClientRequestInit = { ...baseOptions };
     if (signal) options.signal = signal;
     const { data: payload, getHeader } = await this.requestWithHeaders<unknown>(
@@ -699,7 +700,7 @@ export class KavitaClient {
               ? error
               : abortError();
           }
-          if (recordErrors) {
+          if (recordErrors && !callerSignal?.aborted) {
             recordDiagnostic({ category: 'request', endpoint: path, detail: 'network-error' });
           }
           const message = timeoutSignal.aborted
@@ -858,7 +859,7 @@ export class KavitaClient {
         throw error instanceof DOMException && error.name === 'AbortError' ? error : abortError();
       }
       if (error instanceof KavitaError || error instanceof DOMException) throw error;
-      if (recordErrors) {
+      if (recordErrors && !init.signal?.aborted) {
         recordDiagnostic({ category: 'request', endpoint: path, detail: 'network-error' });
       }
       throw new KavitaError(

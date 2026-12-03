@@ -23,6 +23,8 @@ export const ja: PartialMessages = {
   'app.updateFoundManual': '新しい GitHub リリースが利用可能です。',
   'app.downloadApk': 'APK をダウンロード',
   'app.releaseNotes': 'リリースノート',
+  'app.releasePublishedOn': '{date} 公開',
+  'app.releaseApkSize': 'APK サイズ {size} MB',
   'app.enterAuthKey': '認証キーを入力',
   'app.resetLocalData': 'ローカルデータをリセット',
   'app.resetting': 'リセット中…',
@@ -489,6 +491,17 @@ export const ja: PartialMessages = {
   'settings.checkingForUpdates': 'アップデートを確認中…',
   'settings.noUpdatesFound': 'Turnleaf {version} より新しいリリースは見つかりませんでした。',
   'settings.updatesOffline': 'アップデートを確認するにはインターネットに接続してください。',
+  'settings.openGithubReleases': 'GitHub Releases を開く',
+  'settings.updatesErrorRateLimited':
+    'GitHub のレート制限に達しました。しばらくしてから再試行するか、GitHub Releases を開いてください。',
+  'settings.updatesErrorTimeout':
+    'GitHub Releases の確認がタイムアウトしました。接続を確認するか、GitHub Releases を開いてください。',
+  'settings.updatesErrorHttpStatus':
+    'GitHub Releases が HTTP {status} を返しました。しばらくしてから再試行するか、GitHub Releases を開いてください。',
+  'settings.updatesErrorHttp':
+    'GitHub Releases から予期しない応答が返されました。しばらくしてから再試行するか、GitHub Releases を開いてください。',
+  'settings.updatesErrorNetwork':
+    'GitHub Releases に接続できませんでした。インターネット接続を確認するか、GitHub Releases を開いてください。',
   'settings.deleteServerConfirmTitle': 'このサーバーを削除しますか？',
   'settings.deleteServerConfirmBody':
     'サーバー接続、ダウンロード済みの書籍、表紙キャッシュ、ローカル進捗がこの端末から削除されます。',

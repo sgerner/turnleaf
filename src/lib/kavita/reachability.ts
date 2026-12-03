@@ -43,6 +43,12 @@ export function isOutageBannerCause(cause: BannerCause): boolean {
   return cause === 'offline' || cause === 'network' || cause === 'server';
 }
 
+export function readMonotonicTimeMs(): number {
+  return typeof performance !== 'undefined' && typeof performance.now === 'function'
+    ? performance.now()
+    : Date.now();
+}
+
 export function didReachabilityTransportChange(
   previous: ReachabilityState,
   next: ReachabilityState,
@@ -50,7 +56,7 @@ export function didReachabilityTransportChange(
   if (previous.offline || next.offline) {
     return false;
   }
-  return previous.connectionType !== next.connectionType || (!previous.validated && next.validated);
+  return previous.connectionType !== next.connectionType || previous.validated !== next.validated;
 }
 
 export function hasActiveTransport(
@@ -116,7 +122,7 @@ export function applyNetworkStatusChange(
   const nextType = status?.connectionType ?? 'unknown';
   const nextValidated = status?.connected === true;
   const transportChanged =
-    previous.connectionType !== nextType || (!previous.validated && nextValidated);
+    previous.connectionType !== nextType || previous.validated !== nextValidated;
   const shouldReconnect = previous.offline || (previous.kavitaUnreachable && transportChanged);
 
   return {
