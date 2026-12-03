@@ -590,7 +590,7 @@
     return [
       ...new Set(
         displayableBooks
-          .map((book) => book.author)
+          .map((book) => book.author?.trim())
           .filter((author): author is string => Boolean(author)),
       ),
     ].sort((a, b) => a.localeCompare(b, locale));
@@ -600,7 +600,7 @@
     return [
       ...new Set(
         displayableBooks
-          .map((book) => book.series)
+          .map((book) => book.series?.trim())
           .filter((series): series is string => Boolean(series)),
       ),
     ].sort((a, b) => a.localeCompare(b, locale));
@@ -621,8 +621,8 @@
         queryTerms.every((term) => searchableText.get(book.id)?.includes(term)) &&
         (!downloadedOnly || Boolean(book.downloadPath)) &&
         (!hideCompleted || !completed) &&
-        (!authorFilter || book.author === authorFilter) &&
-        (!seriesFilter || book.series === seriesFilter)
+        (!authorFilter || book.author?.trim() === authorFilter) &&
+        (!seriesFilter || book.series?.trim() === seriesFilter)
       );
     }),
   );
@@ -911,6 +911,9 @@
   let actionMenuSynopsis = $state('');
   let actionMenuDialog = $state<HTMLElement | null>(null);
   let conflictDialog = $state<HTMLElement | null>(null);
+  let pendingMenuCloseFilterFocus: 'series' | 'author' | null = null;
+  let pendingChipDismissFocus = false;
+  let cardFocusedBeforeResultsUpdate = false;
   let settingsDialog = $state<HTMLElement | null>(null);
   let actionMenuOpener: HTMLElement | null = null;
   let conflictOpener: HTMLElement | null = null;
@@ -1040,16 +1043,54 @@
     syncVirtualWindow();
   }
 
+  function resetFilterScroll(): void {
+    const container = resolveScrollContainer();
+    if (container) {
+      container.scrollTop = 0;
+    } else if (typeof window !== 'undefined' && window.scrollY !== 0) {
+      window.scrollBy({ top: -window.scrollY, behavior: 'instant' });
+    }
+    layoutMetricsDirty = true;
+    scheduleVirtualWindow();
+  }
+
   function handleAuthorSelect(value: string): void {
-    authorFilter = value;
+    authorFilter = value.trim();
     void setPreference('libraryAuthor', authorFilter);
-    syncVirtualWindow();
+    resetFilterScroll();
   }
 
   function handleSeriesSelect(value: string): void {
-    seriesFilter = value;
+    seriesFilter = value.trim();
     void setPreference('librarySeries', seriesFilter);
-    syncVirtualWindow();
+    resetFilterScroll();
+  }
+
+  function dismissFilterChip(kind: 'series' | 'author'): void {
+    pendingChipDismissFocus = true;
+    if (kind === 'series') {
+      handleSeriesSelect('');
+    } else {
+      handleAuthorSelect('');
+    }
+  }
+
+  function pivotFromMenuBySeries(series: string): void {
+    if (actionMenuBusy) return;
+    const trimmed = series.trim();
+    if (!trimmed) return;
+    pendingMenuCloseFilterFocus = 'series';
+    handleSeriesSelect(trimmed);
+    closeMenu();
+  }
+
+  function pivotFromMenuByAuthor(author: string): void {
+    if (actionMenuBusy) return;
+    const trimmed = author.trim();
+    if (!trimmed) return;
+    pendingMenuCloseFilterFocus = 'author';
+    handleAuthorSelect(trimmed);
+    closeMenu();
   }
 
   function handleSearchInput(event: Event): void {
@@ -1071,8 +1112,11 @@
     syncVirtualWindow();
   }
 
-  function clearFilters(event: MouseEvent): void {
-    const hadFocus = document.activeElement === event.currentTarget;
+  function clearFilters(event?: MouseEvent): void {
+    const hadFocus = Boolean(
+      event?.currentTarget && document.activeElement === event.currentTarget,
+    );
+    const hadAuthorOrSeries = Boolean(authorFilter || seriesFilter);
     query = '';
     downloadedOnly = false;
     hideCompleted = false;
@@ -1084,7 +1128,11 @@
     void setPreference('librarySort', sortOrder);
     void setPreference('libraryAuthor', authorFilter);
     void setPreference('librarySeries', seriesFilter);
-    syncVirtualWindow();
+    if (hadAuthorOrSeries) {
+      resetFilterScroll();
+    } else {
+      syncVirtualWindow();
+    }
     if (hadFocus) {
       void tick().then(() => {
         if (!activeElement() || activeElement() === document.body) {
@@ -1275,6 +1323,26 @@
     const index = bookIndexFromNode(event.target);
     const nextFocused = index >= 0 ? Math.floor(index / gridColumns) : -1;
     if (focusedRow !== nextFocused) focusedRow = nextFocused;
+    if (nextFocused < 0 || cachedViewportHeight <= 0 || pointerFocusingResults) return;
+
+    const scrollTop = readRawScrollTop();
+    if (scrollTop === null) return;
+    const rowTop = cachedListTop + nextFocused * rowHeight;
+    const bottomAligned = rowTop + rowHeight - cachedViewportHeight;
+    const nextScrollTop = Math.max(0, Math.min(rowTop, Math.max(scrollTop, bottomAligned)));
+    if (nextScrollTop !== scrollTop) {
+      writeRawScrollTop(nextScrollTop);
+      updateVirtualWindow();
+    }
+  }
+
+  let pointerFocusingResults = false;
+
+  function handleResultsPointerDown(): void {
+    pointerFocusingResults = true;
+    window.requestAnimationFrame(() => {
+      pointerFocusingResults = false;
+    });
   }
 
   function handleResultsFocusOut(event: FocusEvent): void {
@@ -1524,19 +1592,47 @@
     target?.focus();
   }
 
+  $effect.pre(() => {
+    void visibleBooks;
+    void authorFilter;
+    void seriesFilter;
+    untrack(() => {
+      const currentActive = activeElement();
+      cardFocusedBeforeResultsUpdate = Boolean(
+        (virtualGrid && currentActive && virtualGrid.contains(currentActive)) || focusedRow >= 0,
+      );
+    });
+  });
+
   $effect(() => {
     const currentBooks = visibleBooks;
-    if (!reading && currentBooks.length > 0) {
-      untrack(() => {
+    void authorFilter;
+    void seriesFilter;
+    untrack(() => {
+      const shouldRestoreChipDismiss = pendingChipDismissFocus;
+      pendingChipDismissFocus = false;
+      const hadCardFocus = cardFocusedBeforeResultsUpdate;
+      cardFocusedBeforeResultsUpdate = false;
+
+      if (!reading && currentBooks.length > 0) {
         if (focusedRow >= 0) syncFocusedRow();
         syncVirtualWindow();
-      });
-    } else {
-      untrack(() => {
+      } else {
         if (focusedRow !== -1) focusedRow = -1;
         if (!reading) syncVirtualWindow();
-      });
-    }
+      }
+
+      if (!reading) {
+        const currentActive = activeElement();
+        const focusLostOutsideLibrary =
+          !currentActive ||
+          !libraryMain?.contains(currentActive) ||
+          currentActive.matches('[data-view-focus]');
+        if (shouldRestoreChipDismiss || (hadCardFocus && focusLostOutsideLibrary)) {
+          focusRemainingChipOrResults();
+        }
+      }
+    });
   });
 
   $effect(() => {
@@ -2177,7 +2273,11 @@
           continue;
         }
         try {
-          await markDownloaded(book.id, verified.relativePath, verified.size);
+          await markDownloaded(book.id, verified.relativePath, verified.size, {
+            downloadedBytes: verified.size,
+            downloadedPages: verified.spineCount,
+            preserveCatalogBaseline: true,
+          });
         } catch {
           continue;
         }
@@ -2186,7 +2286,12 @@
             ? { relativePath: verified.relativePath, size: verified.size }
             : entry,
         );
-        const downloadedPages = book.pages > 0 ? book.pages : null;
+        const downloadedPages =
+          verified.spineCount != null && verified.spineCount > 0
+            ? verified.spineCount
+            : book.pages > 0
+              ? book.pages
+              : null;
         const remoteFileSize = book.remoteFileSize ?? book.fileSize ?? null;
         const adopted: BookRecord = {
           ...book,
@@ -2420,8 +2525,8 @@
     downloadedOnly = parseBooleanPreference(preferences.get('libraryDownloadedOnly'), false);
     hideCompleted = parseBooleanPreference(preferences.get('libraryHideCompleted'), true);
     sortOrder = parseSortOrder(preferences.get('librarySort') ?? null);
-    authorFilter = preferences.get('libraryAuthor') ?? '';
-    seriesFilter = preferences.get('librarySeries') ?? '';
+    authorFilter = preferences.get('libraryAuthor')?.trim() ?? '';
+    seriesFilter = preferences.get('librarySeries')?.trim() ?? '';
     viewMode = parseViewMode(preferences.get('libraryView') ?? null);
     let mountConnectivityReady = false;
     let preloadedHandoffUnsettled = false;
@@ -4628,8 +4733,13 @@
         }
         return null;
       }
-      const downloadedBytes = book.remoteFileSize ?? file.transferredSize ?? file.size;
-      const downloadedPages = book.pages > 0 ? book.pages : null;
+      const downloadedBytes = file.transferredSize ?? file.size;
+      const downloadedPages =
+        file.spineCount != null && file.spineCount > 0
+          ? file.spineCount
+          : book.pages > 0
+            ? book.pages
+            : null;
       downloadedFile = file;
       upsertLocalEpubFile(file.relativePath, file.size);
       await markDownloaded(book.id, file.relativePath, file.size, {
@@ -4703,7 +4813,8 @@
         downloadPath: file.relativePath,
         downloadStatus: 'available',
         fileSize: file.size,
-        remoteFileSize: savedBook.remoteFileSize ?? downloadedBytes,
+        pages: downloadedPages ?? savedBook.pages,
+        remoteFileSize: downloadedBytes,
         downloadedBytes,
         downloadedPages,
         downloadOutdated: false,
@@ -4713,7 +4824,8 @@
         downloadPath: file.relativePath,
         downloadStatus: 'available',
         fileSize: file.size,
-        remoteFileSize: book.remoteFileSize ?? downloadedBytes,
+        pages: downloadedPages ?? book.pages,
+        remoteFileSize: downloadedBytes,
         downloadedBytes,
         downloadedPages,
         downloadOutdated: false,
@@ -5549,7 +5661,13 @@
       }
       if (isOpenCancelled() || reading || conflict || deletingServer) return;
       const preferFurthest = shouldPreferFurthest(pendingAutoSync, options.preferFurthest);
-      const openProgress = chooseOpenProgress(local, remote, resolvedBook.pages, preferFurthest);
+      const openProgress = chooseOpenProgress(
+        local,
+        remote,
+        resolvedBook.pages,
+        preferFurthest,
+        localDownloadedPagesForBook(resolvedBook),
+      );
       if (openProgress === 'remote' && remote) {
         let updatedBook: BookRecord;
         try {
@@ -5610,7 +5728,7 @@
         book: resolvedBook,
         url: file.webViewUrl,
         cfi: local?.cfi ?? null,
-        xpath: local ? null : (remote?.bookScrollId ?? null),
+        xpath: local || hasOutdatedLocalCopy(resolvedBook) ? null : (remote?.bookScrollId ?? null),
         percentage:
           !local && remote
             ? pageRatio(resolvedBook, remote.pageNum)
@@ -5706,6 +5824,30 @@
     reading = { ...reading, book: downloaded.book, url: url.href };
   }
 
+  function localDownloadedPagesForBook(book: BookRecord): number | null {
+    return book.downloadPath || book.downloadStatus === 'available'
+      ? (book.downloadedPages ?? null)
+      : null;
+  }
+
+  function hasOutdatedLocalCopy(book: BookRecord): boolean {
+    const hasDownload = Boolean(book.downloadPath) || book.downloadStatus === 'available';
+    if (!hasDownload) return false;
+    if (book.downloadOutdated) return true;
+    const sizeMismatch =
+      book.remoteFileSize != null &&
+      book.remoteFileSize > 0 &&
+      book.downloadedBytes != null &&
+      book.downloadedBytes > 0 &&
+      book.remoteFileSize !== book.downloadedBytes;
+    const pagesMismatch =
+      book.downloadedPages != null &&
+      book.downloadedPages > 0 &&
+      book.pages > 0 &&
+      book.downloadedPages !== book.pages;
+    return sizeMismatch || pagesMismatch;
+  }
+
   function pageRatio(book: BookRecord, page: number): number | null {
     if (!book.pages || page <= 0) return null;
     return Math.max(0, Math.min(0.999, page / book.pages));
@@ -5759,7 +5901,7 @@
       book,
       url,
       cfi: null,
-      xpath: remote.bookScrollId ?? null,
+      xpath: hasOutdatedLocalCopy(book) ? null : (remote.bookScrollId ?? null),
       percentage: pageRatio(book, remote.pageNum),
     };
   }
@@ -6189,10 +6331,20 @@
         (controller) => controller !== readerSyncController,
       );
     }
-    if (!manual && chooseOpenProgress(local, remote, targetBook.pages, true) !== 'remote')
+    if (
+      !manual &&
+      chooseOpenProgress(
+        local,
+        remote,
+        targetBook.pages,
+        true,
+        localDownloadedPagesForBook(targetBook),
+      ) !== 'remote'
+    ) {
       return null;
+    }
     return {
-      xpath: remote.bookScrollId ?? null,
+      xpath: hasOutdatedLocalCopy(targetBook) ? null : (remote.bookScrollId ?? null),
       percentage: pageRatio(targetBook, remote.pageNum),
       accept: async (resolvedCfi) => {
         acceptingRemoteProgress = true;
@@ -6517,6 +6669,7 @@
 
   function openMenu(book: BookRecord): void {
     const sequence = ++actionMenuSequence;
+    pendingMenuCloseFilterFocus = null;
     actionMenuError = '';
     actionMenuSynopsis = '';
     actionMenuOpener = activeElement();
@@ -6544,7 +6697,57 @@
     if ((actionMenuBusy || libraryConfirmBusy) && !force) return;
     if (!actionMenuBook && !actionMenuOpener) return;
     const handoff = dismissMenuForHandoff();
-    restoreOverlayFocusAfterTick(handoff);
+    if (pendingMenuCloseFilterFocus) {
+      void tick().then(() => {
+        try {
+          if (handoff.ownsFocus()) ensureLibraryFocusAfterMenuClose();
+          else pendingMenuCloseFilterFocus = null;
+        } finally {
+          handoff.dispose();
+        }
+      });
+    } else {
+      restoreOverlayFocusAfterTick(handoff);
+    }
+  }
+
+  function focusRemainingChipOrResults(): void {
+    if (reading || actionMenuBook || conflict || settingsVisible || libraryConfirm || !libraryMain)
+      return;
+    const remainingChip = libraryMain.querySelector<HTMLElement>('[data-filter-chip]');
+    if (remainingChip) {
+      remainingChip.focus({ preventScroll: true });
+      return;
+    }
+    libraryMain.querySelector<HTMLElement>('#library-results')?.focus({ preventScroll: true });
+  }
+
+  function ensureLibraryFocusAfterMenuClose(): void {
+    const requestedChip = pendingMenuCloseFilterFocus;
+    pendingMenuCloseFilterFocus = null;
+    if (reading || actionMenuBook || conflict || settingsVisible || libraryConfirm || !libraryMain)
+      return;
+    if (requestedChip) {
+      const container = resolveScrollContainer();
+      if (container && container.scrollTop !== 0) {
+        container.scrollTop = 0;
+      }
+      const chip = libraryMain.querySelector<HTMLElement>(`[data-filter-chip="${requestedChip}"]`);
+      if (chip) {
+        chip.focus({ preventScroll: true });
+        return;
+      }
+      focusRemainingChipOrResults();
+      return;
+    }
+    const currentActive = activeElement();
+    if (
+      !currentActive ||
+      !libraryMain.contains(currentActive) ||
+      currentActive.matches('[data-view-focus]')
+    ) {
+      focusRemainingChipOrResults();
+    }
   }
 
   function openConflict(
@@ -8341,6 +8544,54 @@
         </div>
       {/if}
 
+      {#if seriesFilter || authorFilter}
+        <div
+          class="mt-3 flex flex-wrap items-center gap-2"
+          role="group"
+          aria-label={t('library.filtersActive')}
+          data-active-filter-chips
+        >
+          {#if seriesFilter}
+            <button
+              class="btn btn-sm btn-multiline preset-tonal-primary min-h-11 max-w-full gap-2 rounded-full px-3.5 py-1.5 text-left !text-xs sm:!text-sm"
+              type="button"
+              data-filter-chip="series"
+              aria-label={t('library.clearSeriesChipAriaLabel', { series: seriesFilter })}
+              onclick={() => dismissFilterChip('series')}
+            >
+              <span class="min-w-0 break-words">
+                {t('library.activeSeriesChip', { series: seriesFilter })}
+              </span>
+              <svg aria-hidden="true" viewBox="0 0 24 24" class="h-4 w-4 shrink-0">
+                <path
+                  fill="currentColor"
+                  d="M19 6.41 17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"
+                />
+              </svg>
+            </button>
+          {/if}
+          {#if authorFilter}
+            <button
+              class="btn btn-sm btn-multiline preset-tonal-primary min-h-11 max-w-full gap-2 rounded-full px-3.5 py-1.5 text-left !text-xs sm:!text-sm"
+              type="button"
+              data-filter-chip="author"
+              aria-label={t('library.clearAuthorChipAriaLabel', { author: authorFilter })}
+              onclick={() => dismissFilterChip('author')}
+            >
+              <span class="min-w-0 break-words">
+                {t('library.activeAuthorChip', { author: authorFilter })}
+              </span>
+              <svg aria-hidden="true" viewBox="0 0 24 24" class="h-4 w-4 shrink-0">
+                <path
+                  fill="currentColor"
+                  d="M19 6.41 17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"
+                />
+              </svg>
+            </button>
+          {/if}
+        </div>
+      {/if}
+
       {#if !loading && displayableBooks.length > 0}
         <div
           class="mt-4 flex flex-wrap items-center justify-between gap-3 text-sm text-surface-700-300"
@@ -8621,6 +8872,7 @@
         style={`height: ${resultsContainerHeight(virtualWindow.totalHeight, viewMode)}px; contain: layout style;`}
         tabindex="-1"
         aria-label={t('library.booksSectionAriaLabel')}
+        onpointerdown={handleResultsPointerDown}
         onfocusin={handleResultsFocusIn}
         onfocusout={handleResultsFocusOut}
       >
@@ -8776,6 +9028,8 @@
 {#if actionMenuBook}
   {@const book = actionMenuBook}
   {@const actionMenuSeries = distinctBookSeries(book)}
+  {@const actionMenuSeriesFilter = book.series?.trim() ?? ''}
+  {@const actionMenuAuthorFilter = book.author?.trim() ?? ''}
   <DialogShell
     bind:dialogElement={actionMenuDialog}
     labelledBy="book-actions-title"
@@ -8955,6 +9209,40 @@
             />
           </svg>
           <span>{t('bookActions.syncFurthestRead')}</span>
+        </button>
+      {/if}
+      {#if actionMenuSeriesFilter}
+        <button
+          class="btn btn-multiline min-h-11 preset-tonal-surface justify-start text-left"
+          type="button"
+          data-book-action-filter-series
+          disabled={actionMenuBusy}
+          onclick={() => pivotFromMenuBySeries(actionMenuSeriesFilter)}
+        >
+          <svg aria-hidden="true" viewBox="0 0 24 24" class="h-5 w-5 shrink-0">
+            <path
+              fill="currentColor"
+              d="M4 6H2v14c0 1.1.9 2 2 2h14v-2H4V6zm16-4H8c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h12c1.1 0 2-.9 2-2V4c0-1.1-.9-2-2-2zm0 14H8V4h12v12z"
+            />
+          </svg>
+          <span>{t('bookActions.filterBySeries', { series: actionMenuSeriesFilter })}</span>
+        </button>
+      {/if}
+      {#if actionMenuAuthorFilter}
+        <button
+          class="btn btn-multiline min-h-11 preset-tonal-surface justify-start text-left"
+          type="button"
+          data-book-action-filter-author
+          disabled={actionMenuBusy}
+          onclick={() => pivotFromMenuByAuthor(actionMenuAuthorFilter)}
+        >
+          <svg aria-hidden="true" viewBox="0 0 24 24" class="h-5 w-5 shrink-0">
+            <path
+              fill="currentColor"
+              d="M12 12c2.21 0 4-1.79 4-4s-1.79-4-4-4-4 1.79-4 4 1.79 4 4 4zm0 2c-2.67 0-8 1.34-8 4v2h16v-2c0-2.66-5.33-4-8-4z"
+            />
+          </svg>
+          <span>{t('bookActions.filterByAuthor', { author: actionMenuAuthorFilter })}</span>
         </button>
       {/if}
       <button

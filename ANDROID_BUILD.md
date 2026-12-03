@@ -34,12 +34,16 @@ printf 'sdk.dir=%s\n' "/absolute/path/to/Android/Sdk" > android/local.properties
 export ANDROID_HOME="$HOME/Android/Sdk"
 export PATH="$ANDROID_HOME/platform-tools:$ANDROID_HOME/cmdline-tools/latest/bin:$PATH"
 npm ci
+npm run cap:check
 npm run android:check
 npm run android:debug
 npm run android:lint
+(cd android && ./gradlew :app:compileDebugJavaWithJavac :app:compileDebugUnitTestJavaWithJavac --no-daemon)
 ```
 
 Debug APK: `android/app/build/outputs/apk/debug/app-debug.apk`.
+
+`:app` Java compilation in `android/app/build.gradle` enforces `-Xlint:all` and `-Werror` across debug, release, and unit-test `JavaCompile` tasks alongside Android Lint `warningsAsErrors = true`. Those `javac` flags stay scoped to `android/app/build.gradle` (rather than `android/build.gradle` `subprojects` or generated `android/app/capacitor.build.gradle`, which `cap sync android` overwrites) so `:capacitor-android` and third-party plugins remain isolated, and `npm run cap:check` (inside `npm run verify`) rejects missing or disabled warning flags statically on every local and CI run.
 
 ## Gradle Wrapper and dependency lockfiles
 

@@ -86,9 +86,9 @@ const {
   let latestHandlers: OpenHandlers | null = null;
   const openSessionMock = vi.fn();
   const flushPendingNavigationMock = vi.fn();
-  const applyAppearanceMock = vi.fn();
   const nextSessionMock = vi.fn(() => Promise.resolve());
   const previousSessionMock = vi.fn(() => Promise.resolve());
+  const applyAppearanceMock = vi.fn();
   const readingDirectionMock = vi.fn<() => 'ltr' | 'rtl'>(() => 'ltr');
   const displayMock = vi.fn<(target?: string) => Promise<void>>(() => Promise.resolve());
   const displayCfiMock = vi.fn<(cfi: string) => Promise<boolean>>(() => Promise.resolve(true));
@@ -1790,6 +1790,131 @@ describe('Reader mount lifecycle and TOC accessibility', () => {
       expect(persistedAnnotations).toHaveLength(2);
       expect(persistedAnnotations[1]?.excerpt).toBe('Freshly highlighted text');
     });
+  });
+
+  it('swaps tap zones, updates keyboard help and shortcuts, maps RTL and vertical arrow keys, fills progress RTL, and adds no new appearance toggles', async () => {
+    type EmitLocation = (
+      location: SessionModule.ReaderLocation,
+      origin: SessionModule.ReaderLocationOrigin,
+    ) => void;
+    const listeners: { onLoc?: EmitLocation } = {};
+
+    openSessionMock.mockImplementationOnce(async (_viewport, _cfi, _xpath, _pct, _app, onLoc) => {
+      listeners.onLoc = onLoc as EmitLocation;
+      (onLoc as EmitLocation)(
+        {
+          cfi: 'epubcfi(/6/2!/4/2/1:0)',
+          xpath: '//body/DocFragment[1]/body/p[1]',
+          href: 'chapter-1.xhtml',
+          percentage: 0.4,
+          spineIndex: 0,
+          pageIndex: 1,
+          pageCount: 5,
+          direction: 'rtl',
+          axis: 'horizontal',
+        },
+        'restore',
+      );
+    });
+
+    mounted = mount(Reader, {
+      target,
+      props: {
+        bookUrl: 'blob:rtl-book',
+        bookId: 'book-rtl',
+        title: 'Arabic Novel',
+        onBack: vi.fn(),
+        onRelocated: vi.fn(),
+      },
+    });
+    flushSync();
+
+    await vi.waitFor(() => {
+      expect(openSessionMock).toHaveBeenCalledOnce();
+    });
+    flushSync();
+
+    const shell = target.querySelector<HTMLElement>('.reader-shell')!;
+    expect(shell.dataset.direction).toBe('rtl');
+    expect(shell.dataset.axis).toBe('horizontal');
+
+    const tapButtons = target.querySelectorAll<HTMLButtonElement>('.tap-zones button');
+    expect(tapButtons).toHaveLength(3);
+    expect(tapButtons[0]?.getAttribute('aria-label')).toBe('Next page');
+    expect(tapButtons[0]?.getAttribute('aria-keyshortcuts')).toBe(
+      'ArrowLeft ArrowDown PageDown Space',
+    );
+    expect(tapButtons[2]?.getAttribute('aria-label')).toBe('Previous page');
+    expect(tapButtons[2]?.getAttribute('aria-keyshortcuts')).toBe(
+      'ArrowRight ArrowUp PageUp Shift+Space',
+    );
+
+    const keyboardHelp = target.querySelector('#reader-keyboard-help');
+    expect(keyboardHelp?.textContent).toContain(
+      'Use Right, Up, Page Up, or Shift+Space for the previous page.',
+    );
+    expect(keyboardHelp?.textContent).toContain(
+      'Use Left, Down, Page Down, or Space for the next page.',
+    );
+
+    const progress = target.querySelector<HTMLElement>('.reader-progress');
+    expect(progress?.getAttribute('dir')).toBe('rtl');
+
+    tapButtons[0]?.click();
+    await vi.waitFor(() => expect(nextSessionMock).toHaveBeenCalledTimes(1));
+    tapButtons[2]?.click();
+    await vi.waitFor(() => expect(previousSessionMock).toHaveBeenCalledTimes(1));
+
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft', cancelable: true }));
+    await vi.waitFor(() => expect(nextSessionMock).toHaveBeenCalledTimes(2));
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', cancelable: true }));
+    await vi.waitFor(() => expect(previousSessionMock).toHaveBeenCalledTimes(2));
+
+    listeners.onLoc?.(
+      {
+        cfi: 'epubcfi(/6/4!/4/2/1:0)',
+        xpath: '//body/DocFragment[2]/body/p[1]',
+        href: 'chapter-2.xhtml',
+        percentage: 0.6,
+        spineIndex: 1,
+        pageIndex: 0,
+        pageCount: 8,
+        direction: 'rtl',
+        axis: 'vertical',
+      },
+      'navigation',
+    );
+    flushSync();
+
+    expect(shell.dataset.axis).toBe('vertical');
+    expect(tapButtons[0]?.getAttribute('aria-keyshortcuts')).toBe(
+      'ArrowLeft ArrowDown PageDown Space',
+    );
+    expect(tapButtons[2]?.getAttribute('aria-keyshortcuts')).toBe(
+      'ArrowRight ArrowUp PageUp Shift+Space',
+    );
+    expect(keyboardHelp?.textContent).toContain(
+      'Use Right, Up, Page Up, or Shift+Space for the previous page.',
+    );
+
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', cancelable: true }));
+    await vi.waitFor(() => expect(nextSessionMock).toHaveBeenCalledTimes(3));
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowUp', cancelable: true }));
+    await vi.waitFor(() => expect(previousSessionMock).toHaveBeenCalledTimes(3));
+
+    tapButtons[1]?.click();
+    flushSync();
+    const scrubber = target.querySelector<HTMLInputElement>('.reader-scrubber-range');
+    expect(scrubber?.getAttribute('dir')).toBe('rtl');
+    const appearanceButton = target.querySelector<HTMLButtonElement>(
+      'button[aria-controls="reader-appearance"]',
+    );
+    appearanceButton?.click();
+    flushSync();
+
+    const appearancePanel = target.querySelector<HTMLElement>('#reader-appearance')!;
+    expect(appearancePanel).not.toBeNull();
+    expect(appearancePanel.textContent).not.toMatch(/writing[- ]mode|right-to-left|\brtl\b/i);
   });
 
   it('exposes bundled reading, accessible, dyslexic, and publisher font options in the appearance panel', async () => {
