@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -232,6 +232,7 @@ describe('Android Capacitor Gradle manifest validation', () => {
     try {
       symlinkSync(join(projectRoot, 'node_modules'), join(tempRoot, 'node_modules'), 'dir');
       symlinkSync(join(projectRoot, 'package.json'), join(tempRoot, 'package.json'));
+      symlinkSync(join(projectRoot, 'package-lock.json'), join(tempRoot, 'package-lock.json'));
       symlinkSync(join(projectRoot, 'capacitor.config.ts'), join(tempRoot, 'capacitor.config.ts'));
       symlinkSync(join(projectRoot, 'ios'), join(tempRoot, 'ios'), 'dir');
 
@@ -261,6 +262,59 @@ describe('Android Capacitor Gradle manifest validation', () => {
       expect(logs).toEqual([]);
       expect(errors.join('\n')).toContain('android/app/capacitor.build.gradle');
       expect(errors.join('\n')).toContain('npm run cap:sync');
+    } finally {
+      rmSync(tempRoot, { recursive: true, force: true });
+    }
+  });
+
+  it('surfaces missing or version-skewed package-lock.json through validateCapacitorManifests and cap:check CLI', () => {
+    const tempRoot = mkdtempSync(join(tmpdir(), 'turnleaf-cap-lockfile-'));
+    try {
+      symlinkSync(join(projectRoot, 'node_modules'), join(tempRoot, 'node_modules'), 'dir');
+      symlinkSync(join(projectRoot, 'package.json'), join(tempRoot, 'package.json'));
+      symlinkSync(join(projectRoot, 'capacitor.config.ts'), join(tempRoot, 'capacitor.config.ts'));
+      symlinkSync(join(projectRoot, 'ios'), join(tempRoot, 'ios'), 'dir');
+      symlinkSync(join(projectRoot, 'android'), join(tempRoot, 'android'), 'dir');
+
+      // 1. Missing package-lock.json fails cap:check
+      const missingResult = validateCapacitorManifests(tempRoot);
+      expect(missingResult).toEqual({
+        ok: false,
+        iosOk: false,
+        androidOk: true,
+        errors: ['Missing npm lockfile at package-lock.json.'],
+      });
+
+      // 2. Skewed package-lock.json version and packages[""].version fails cap:check CLI
+      const parsedPkg = JSON.parse(readFileSync(join(projectRoot, 'package.json'), 'utf8'));
+      const skewedLock = JSON.parse(readFileSync(join(projectRoot, 'package-lock.json'), 'utf8'));
+      skewedLock.version = '0.4.0';
+      skewedLock.packages[''].version = '0.4.0';
+      writeFileSync(
+        join(tempRoot, 'package-lock.json'),
+        `${JSON.stringify(skewedLock, null, 2)}\n`,
+      );
+
+      const skewedResult = validateCapacitorManifests(tempRoot);
+      expect(skewedResult).toEqual({
+        ok: false,
+        iosOk: false,
+        androidOk: true,
+        errors: [
+          `package-lock.json version (0.4.0) does not match package.json version ${parsedPkg.version}.`,
+          `package-lock.json packages[""].version (0.4.0) does not match package.json version ${parsedPkg.version}.`,
+        ],
+      });
+
+      const cliErrors = [];
+      const exitCode = runCli(['--root', tempRoot], {
+        log: () => {},
+        errorLog: (msg) => cliErrors.push(msg),
+      });
+      expect(exitCode).toBe(1);
+      expect(cliErrors.join('\n')).toContain('package-lock.json version (0.4.0)');
+      expect(cliErrors.join('\n')).toContain('package-lock.json packages[""].version (0.4.0)');
+      expect(cliErrors.join('\n')).toContain('npm install --package-lock-only');
     } finally {
       rmSync(tempRoot, { recursive: true, force: true });
     }
