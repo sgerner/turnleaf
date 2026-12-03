@@ -4333,6 +4333,7 @@ describe('Reader mount lifecycle and TOC accessibility', () => {
         currentHandlers()!.onRelocated(chapter3ServerLoc, 'restore');
         return true;
       });
+      appStateListener!({ isActive: false });
       appStateListener!({ isActive: true });
       await settle();
       expect(onSyncLatest).toHaveBeenCalledWith(false);
