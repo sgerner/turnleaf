@@ -455,6 +455,9 @@ describe('Library cover presence persistence and HTTP 404 negative caching', () 
 
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
       const url = new URL(String(input));
+      if (url.pathname === '/api/Library/libraries') {
+        return jsonResponse([{ id: 1, name: 'Books', type: 2 }]);
+      }
       if (url.pathname === '/api/Series/v2') {
         if (failCatalogOnce) {
           failCatalogOnce = false;
@@ -585,6 +588,9 @@ describe('Library cover presence persistence and HTTP 404 negative caching', () 
 
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
       const url = new URL(String(input));
+      if (url.pathname === '/api/Library/libraries') {
+        return jsonResponse([{ id: 1, name: 'Books', type: 2 }]);
+      }
       if (url.pathname === '/api/Series/v2') {
         catalogAttempt += 1;
         if (catalogAttempt === 2) {
@@ -788,6 +794,14 @@ describe('Library scroll cover loading and cache clearing', () => {
       vi.fn(((input: string | URL | Request, init?: RequestInit) => {
         const url = String(input);
         if (!url.includes('/api/Image/')) {
+          if (url.includes('/api/Library/libraries')) {
+            return Promise.resolve({
+              ok: true,
+              status: 200,
+              headers: { get: () => null },
+              json: async () => [{ id: 1, name: 'Books', type: 2 }],
+            } as unknown as Response);
+          }
           if (url.includes('/api/Series/v2')) {
             return Promise.resolve({
               ok: false,

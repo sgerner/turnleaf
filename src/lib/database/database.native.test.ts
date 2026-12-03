@@ -674,6 +674,7 @@ it('records each migration and its user version in one transactional execute cal
     "PRAGMA table_info('books');",
     "PRAGMA table_info('sync_queue');",
     "PRAGMA table_info('reading_state');",
+    "PRAGMA index_list('books');",
   ]);
   expect(mocks.db.execute).toHaveBeenCalledTimes(15);
   expect(mocks.db.execute).toHaveBeenNthCalledWith(1, 'PRAGMA synchronous = NORMAL;', false);
@@ -902,6 +903,7 @@ it('configures WAL, synchronous mode, and busy timeout outside transactions befo
     ["PRAGMA table_info('books');"],
     ["PRAGMA table_info('sync_queue');"],
     ["PRAGMA table_info('reading_state');"],
+    ["PRAGMA index_list('books');"],
   ]);
   expect(mocks.db.execute).toHaveBeenNthCalledWith(1, 'PRAGMA synchronous = NORMAL;', false);
   expect(events.slice(0, 6)).toEqual([
@@ -1136,9 +1138,10 @@ it('checks PRAGMA table_info before ALTER TABLE ADD COLUMN and skips already-exi
 
   expect(mocks.db.query).toHaveBeenCalledWith("PRAGMA table_info('books');");
   expect(mocks.db.execute).toHaveBeenCalledTimes(7);
-  const [v8Call, v9Call, , , , , v14Call] = mocks.db.execute.mock.calls;
+  const [v8Call, v9Call, v10Call, , , , v14Call] = mocks.db.execute.mock.calls;
   const [v8Statement = '', v8Tx] = v8Call ?? [];
   const [v9Statement = '', v9Tx] = v9Call ?? [];
+  const [v10Statement = '', v10Tx] = v10Call ?? [];
   const [v14Statement = '', v14Tx] = v14Call ?? [];
 
   expect(v8Tx).toBe(true);
@@ -1163,6 +1166,12 @@ it('checks PRAGMA table_info before ALTER TABLE ADD COLUMN and skips already-exi
     'CREATE INDEX IF NOT EXISTS books_server_file_idx ON books(server_id, file_id);',
   );
   expect(v9Statement.trim().split('\n').at(-1)).toBe('PRAGMA user_version = 9;');
+
+  expect(v10Tx).toBe(true);
+  expect(v10Statement).toContain('ALTER TABLE books ADD COLUMN sort_order REAL;');
+  expect(v10Statement).toContain('ALTER TABLE books ADD COLUMN min_number REAL;');
+  expect(v10Statement).toContain('ALTER TABLE books ADD COLUMN volume_number REAL;');
+  expect(v10Statement.trim().split('\n').at(-1)).toBe('PRAGMA user_version = 10;');
 
   expect(v14Tx).toBe(true);
   expect(v14Statement).toBe(
@@ -2451,6 +2460,7 @@ it('checks PRAGMA table_info before ALTER TABLE ADD COLUMN and skips pre-existin
     'PRAGMA journal_mode = WAL;',
     'PRAGMA busy_timeout = 5000;',
     "PRAGMA table_info('books');",
+    "PRAGMA index_list('books');",
     "PRAGMA table_info('sync_queue');",
   ]);
   expect(mocks.db.execute).toHaveBeenCalledTimes(8);
@@ -2470,13 +2480,18 @@ it('checks PRAGMA table_info before ALTER TABLE ADD COLUMN and skips pre-existin
     true,
   );
   expect(mocks.db.execute).toHaveBeenNthCalledWith(
+    4,
+    expect.stringContaining('ALTER TABLE books ADD COLUMN sort_order REAL;'),
+    true,
+  );
+  expect(mocks.db.execute).toHaveBeenNthCalledWith(
     8,
     'ALTER TABLE books ADD COLUMN has_cover_image INTEGER;\nPRAGMA user_version = 14;',
     true,
   );
 });
 
-it('skips all v8 ALTER TABLE ADD COLUMN statements and advances user_version through v9 when all v8 columns already exist at v7', async () => {
+it('skips all v8 ALTER TABLE ADD COLUMN statements and advances user_version through v10 when all v8 columns already exist at v7', async () => {
   const { openDatabase, resetLocalDatabase } = await import('./database');
   await resetLocalDatabase();
   mocks.setDatabaseVersion(7);
@@ -2503,6 +2518,7 @@ it('skips all v8 ALTER TABLE ADD COLUMN statements and advances user_version thr
     'PRAGMA journal_mode = WAL;',
     'PRAGMA busy_timeout = 5000;',
     "PRAGMA table_info('books');",
+    "PRAGMA index_list('books');",
     "PRAGMA table_info('sync_queue');",
   ]);
   expect(mocks.db.execute).toHaveBeenCalledTimes(8);
@@ -2511,6 +2527,11 @@ it('skips all v8 ALTER TABLE ADD COLUMN statements and advances user_version thr
   expect(mocks.db.execute).toHaveBeenNthCalledWith(
     3,
     `${migrations[8]!.statements.trim()}\nPRAGMA user_version = 9;`,
+    true,
+  );
+  expect(mocks.db.execute).toHaveBeenNthCalledWith(
+    4,
+    expect.stringContaining('ALTER TABLE books ADD COLUMN sort_order REAL;'),
     true,
   );
   expect(mocks.db.execute).toHaveBeenNthCalledWith(

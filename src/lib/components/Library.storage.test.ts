@@ -386,6 +386,15 @@ vi.mock('@capacitor/filesystem', () => ({
         return { data: btoa(binary) };
       },
     ),
+    writeFile: vi.fn(async ({ path, data }: { path: string; data: string }) => {
+      const binary = atob(data);
+      const bytes = new Uint8Array(binary.length);
+      for (let index = 0; index < binary.length; index += 1) {
+        bytes[index] = binary.charCodeAt(index);
+      }
+      harness.files.set(path, bytes);
+      return { uri: `file://${path}` };
+    }),
     readdir: vi.fn(async ({ path }: { path: string }) => {
       if (harness.readdirError) throw harness.readdirError;
       const prefix = `${path}/`;
@@ -1426,6 +1435,13 @@ describe('Library local EPUB reconciliation and server deletion gating', () => {
         recordedOfflineUrls.push(url);
       }
       const parsed = new URL(url);
+      if (parsed.pathname === '/api/Library/libraries') {
+        return {
+          status: 200,
+          headers: {},
+          data: [{ id: book.libraryId, name: 'Books', type: 2 }],
+        };
+      }
       if (parsed.pathname === '/api/Series/v2') {
         return {
           status: 200,
@@ -1681,6 +1697,9 @@ describe('Library local EPUB reconciliation and server deletion gating', () => {
         progressRequests.push(url);
         return { status: 204, headers: {}, data: '' };
       }
+      if (parsed.pathname === '/api/Library/libraries') {
+        return { status: 200, headers: {}, data: [{ id: 1, name: 'Books', type: 2 }] };
+      }
       if (parsed.pathname === '/api/Account/refresh-account') {
         // Trigger local SQLite read failure right when pending gate resolution reads persistedBooks
         failNextBooksReadInGate = true;
@@ -1751,6 +1770,9 @@ describe('Library local EPUB reconciliation and server deletion gating', () => {
       if (parsed.pathname === '/api/Reader/progress') {
         progressRequests.push(url);
         return { status: 204, headers: {}, data: '' };
+      }
+      if (parsed.pathname === '/api/Library/libraries') {
+        return { status: 200, headers: {}, data: [{ id: 1, name: 'Books', type: 2 }] };
       }
       if (parsed.pathname === '/api/Account/refresh-account') {
         return { status: 200, headers: {}, data: { id: 1, username: 'alice' } };
@@ -1847,6 +1869,9 @@ describe('Library local EPUB reconciliation and server deletion gating', () => {
       if (parsed.pathname === '/api/Reader/progress') {
         progressRequests.push(url);
         return { status: 204, headers: {}, data: '' };
+      }
+      if (parsed.pathname === '/api/Library/libraries') {
+        return { status: 200, headers: {}, data: libraries };
       }
       if (parsed.pathname === '/api/Series/v2') {
         return {
