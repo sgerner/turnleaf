@@ -856,8 +856,12 @@ describe('check-release-inputs', () => {
       expect(releaseCheckBlock).toContain('TESTED_REVISION: ${{ env.TESTED_REVISION }}');
       expect(releaseCheckBlock).toContain('run: npm run release:check');
 
+      const attestJobIndex = workflow.indexOf('  attest-release-apk:');
       const publishJobIndex = workflow.indexOf('  publish-github-release:');
-      const buildSection = workflow.slice(0, publishJobIndex);
+      expect(attestJobIndex).toBeGreaterThan(0);
+      expect(publishJobIndex).toBeGreaterThan(attestJobIndex);
+      const buildSection = workflow.slice(0, attestJobIndex);
+      const attestSection = workflow.slice(attestJobIndex, publishJobIndex);
       const buildSteps = buildSection
         .split(/\n {6}- name: /)
         .slice(1)
@@ -892,6 +896,8 @@ describe('check-release-inputs', () => {
         const step = buildSteps.find((entry) => entry.name === manualStepName);
         expect(step?.body).toContain("github.event_name == 'workflow_dispatch'");
       }
+
+      expect(attestSection).toContain("needs.build-release-apk.outputs.should_release == 'true'");
 
       const publishSection = workflow.slice(publishJobIndex);
       expect(publishSection).toContain("needs.build-release-apk.outputs.should_release == 'true'");

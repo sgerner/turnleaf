@@ -150,6 +150,7 @@
     type ReleaseCheckErrorReason,
     type ReleaseCheckResult,
   } from '../github/releases';
+  import { parseKavitaXPath } from '../reader/kavita-xpath';
   import { chooseOpenProgress, shouldPreferFurthest, toKavitaPageNumber } from '../sync/conflict';
   import { cancelProgressFlush, flushProgress } from '../sync/sync';
   import DiagnosticsPanel from './DiagnosticsPanel.svelte';
@@ -157,7 +158,6 @@
   import type ReaderComponent from './Reader.svelte';
   import TurnleafLogo from './TurnleafLogo.svelte';
   import ConfirmDialog from './ConfirmDialog.svelte';
-  import ModalDialog from './ModalDialog.svelte';
   import {
     prepareBookOpen,
     type DownloadedBookResult,
@@ -611,7 +611,7 @@
     return [
       ...new Set(
         displayableBooks
-          .map((book) => book.author)
+          .map((book) => book.author?.trim())
           .filter((author): author is string => Boolean(author)),
       ),
     ].sort((a, b) => a.localeCompare(b, locale));
@@ -621,7 +621,7 @@
     return [
       ...new Set(
         displayableBooks
-          .map((book) => book.series)
+          .map((book) => book.series?.trim())
           .filter((series): series is string => Boolean(series)),
       ),
     ].sort((a, b) => a.localeCompare(b, locale));
@@ -642,8 +642,8 @@
         queryTerms.every((term) => searchableText.get(book.id)?.includes(term)) &&
         (!downloadedOnly || Boolean(book.downloadPath)) &&
         (!hideCompleted || !completed) &&
-        (!authorFilter || book.author === authorFilter) &&
-        (!seriesFilter || book.series === seriesFilter)
+        (!authorFilter || book.author?.trim() === authorFilter) &&
+        (!seriesFilter || book.series?.trim() === seriesFilter)
       );
     }),
   );
@@ -941,7 +941,14 @@
   let bookExportFallback = $state('');
   let actionMenuBook = $state<BookRecord | null>(null);
   let actionMenuSynopsis = $state('');
+  let actionMenuDialog = $state<HTMLElement | null>(null);
+  let conflictDialog = $state<HTMLElement | null>(null);
+  let pendingMenuCloseFilterFocus: 'series' | 'author' | null = null;
+  let pendingChipDismissFocus = false;
+  let cardFocusedBeforeResultsUpdate = false;
   let settingsDialog = $state<HTMLElement | null>(null);
+  let actionMenuOpener: HTMLElement | null = null;
+  let conflictOpener: HTMLElement | null = null;
   let serverAddressEditor = $state<HTMLElement | null>(null);
   let changeServerAddressButton = $state<HTMLButtonElement | null>(null);
   let deleteServerButton = $state<HTMLButtonElement | null>(null);
@@ -1068,16 +1075,54 @@
     syncVirtualWindow();
   }
 
+  function resetFilterScroll(): void {
+    const container = resolveScrollContainer();
+    if (container) {
+      container.scrollTop = 0;
+    } else if (typeof window !== 'undefined' && window.scrollY !== 0) {
+      window.scrollBy({ top: -window.scrollY, behavior: 'instant' });
+    }
+    layoutMetricsDirty = true;
+    scheduleVirtualWindow();
+  }
+
   function handleAuthorSelect(value: string): void {
-    authorFilter = value;
+    authorFilter = value.trim();
     void setPreference('libraryAuthor', authorFilter);
-    syncVirtualWindow();
+    resetFilterScroll();
   }
 
   function handleSeriesSelect(value: string): void {
-    seriesFilter = value;
+    seriesFilter = value.trim();
     void setPreference('librarySeries', seriesFilter);
-    syncVirtualWindow();
+    resetFilterScroll();
+  }
+
+  function dismissFilterChip(kind: 'series' | 'author'): void {
+    pendingChipDismissFocus = true;
+    if (kind === 'series') {
+      handleSeriesSelect('');
+    } else {
+      handleAuthorSelect('');
+    }
+  }
+
+  function pivotFromMenuBySeries(series: string): void {
+    if (actionMenuBusy) return;
+    const trimmed = series.trim();
+    if (!trimmed) return;
+    pendingMenuCloseFilterFocus = 'series';
+    handleSeriesSelect(trimmed);
+    closeMenu();
+  }
+
+  function pivotFromMenuByAuthor(author: string): void {
+    if (actionMenuBusy) return;
+    const trimmed = author.trim();
+    if (!trimmed) return;
+    pendingMenuCloseFilterFocus = 'author';
+    handleAuthorSelect(trimmed);
+    closeMenu();
   }
 
   function handleSearchInput(event: Event): void {
@@ -1099,8 +1144,11 @@
     syncVirtualWindow();
   }
 
-  function clearFilters(event: MouseEvent): void {
-    const hadFocus = document.activeElement === event.currentTarget;
+  function clearFilters(event?: MouseEvent): void {
+    const hadFocus = Boolean(
+      event?.currentTarget && document.activeElement === event.currentTarget,
+    );
+    const hadAuthorOrSeries = Boolean(authorFilter || seriesFilter);
     query = '';
     downloadedOnly = false;
     hideCompleted = false;
@@ -1112,7 +1160,11 @@
     void setPreference('librarySort', sortOrder);
     void setPreference('libraryAuthor', authorFilter);
     void setPreference('librarySeries', seriesFilter);
-    syncVirtualWindow();
+    if (hadAuthorOrSeries) {
+      resetFilterScroll();
+    } else {
+      syncVirtualWindow();
+    }
     if (hadFocus) {
       void tick().then(() => {
         if (!activeElement() || activeElement() === document.body) {
@@ -1303,6 +1355,26 @@
     const index = bookIndexFromNode(event.target);
     const nextFocused = index >= 0 ? Math.floor(index / gridColumns) : -1;
     if (focusedRow !== nextFocused) focusedRow = nextFocused;
+    if (nextFocused < 0 || cachedViewportHeight <= 0 || pointerFocusingResults) return;
+
+    const scrollTop = readRawScrollTop();
+    if (scrollTop === null) return;
+    const rowTop = cachedListTop + nextFocused * rowHeight;
+    const bottomAligned = rowTop + rowHeight - cachedViewportHeight;
+    const nextScrollTop = Math.max(0, Math.min(rowTop, Math.max(scrollTop, bottomAligned)));
+    if (nextScrollTop !== scrollTop) {
+      writeRawScrollTop(nextScrollTop);
+      updateVirtualWindow();
+    }
+  }
+
+  let pointerFocusingResults = false;
+
+  function handleResultsPointerDown(): void {
+    pointerFocusingResults = true;
+    window.requestAnimationFrame(() => {
+      pointerFocusingResults = false;
+    });
   }
 
   function handleResultsFocusOut(event: FocusEvent): void {
@@ -1552,19 +1624,47 @@
     target?.focus();
   }
 
+  $effect.pre(() => {
+    void visibleBooks;
+    void authorFilter;
+    void seriesFilter;
+    untrack(() => {
+      const currentActive = activeElement();
+      cardFocusedBeforeResultsUpdate = Boolean(
+        (virtualGrid && currentActive && virtualGrid.contains(currentActive)) || focusedRow >= 0,
+      );
+    });
+  });
+
   $effect(() => {
     const currentBooks = visibleBooks;
-    if (!reading && currentBooks.length > 0) {
-      untrack(() => {
+    void authorFilter;
+    void seriesFilter;
+    untrack(() => {
+      const shouldRestoreChipDismiss = pendingChipDismissFocus;
+      pendingChipDismissFocus = false;
+      const hadCardFocus = cardFocusedBeforeResultsUpdate;
+      cardFocusedBeforeResultsUpdate = false;
+
+      if (!reading && currentBooks.length > 0) {
         if (focusedRow >= 0) syncFocusedRow();
         syncVirtualWindow();
-      });
-    } else {
-      untrack(() => {
+      } else {
         if (focusedRow !== -1) focusedRow = -1;
         if (!reading) syncVirtualWindow();
-      });
-    }
+      }
+
+      if (!reading) {
+        const currentActive = activeElement();
+        const focusLostOutsideLibrary =
+          !currentActive ||
+          !libraryMain?.contains(currentActive) ||
+          currentActive.matches('[data-view-focus]');
+        if (shouldRestoreChipDismiss || (hadCardFocus && focusLostOutsideLibrary)) {
+          focusRemainingChipOrResults();
+        }
+      }
+    });
   });
 
   $effect(() => {
@@ -2205,7 +2305,11 @@
           continue;
         }
         try {
-          await markDownloaded(book.id, verified.relativePath, verified.size);
+          await markDownloaded(book.id, verified.relativePath, verified.size, {
+            downloadedBytes: verified.size,
+            downloadedPages: verified.spineCount,
+            preserveCatalogBaseline: true,
+          });
         } catch {
           continue;
         }
@@ -2214,7 +2318,12 @@
             ? { relativePath: verified.relativePath, size: verified.size }
             : entry,
         );
-        const downloadedPages = book.pages > 0 ? book.pages : null;
+        const downloadedPages =
+          verified.spineCount != null && verified.spineCount > 0
+            ? verified.spineCount
+            : book.pages > 0
+              ? book.pages
+              : null;
         const remoteFileSize = book.remoteFileSize ?? book.fileSize ?? null;
         const adopted: BookRecord = {
           ...book,
@@ -2464,8 +2573,8 @@
     downloadedOnly = parseBooleanPreference(preferences.get('libraryDownloadedOnly'), false);
     hideCompleted = parseBooleanPreference(preferences.get('libraryHideCompleted'), true);
     sortOrder = parseSortOrder(preferences.get('librarySort') ?? null);
-    authorFilter = preferences.get('libraryAuthor') ?? '';
-    seriesFilter = preferences.get('librarySeries') ?? '';
+    authorFilter = preferences.get('libraryAuthor')?.trim() ?? '';
+    seriesFilter = preferences.get('librarySeries')?.trim() ?? '';
     viewMode = parseViewMode(preferences.get('libraryView') ?? null);
     let mountConnectivityReady = false;
     let preloadedHandoffUnsettled = false;
@@ -3653,6 +3762,9 @@
     cancelActiveOpen();
     abortReaderSyncControllers();
     apiKeyTestController?.abort();
+    while (activeFocusHandoffs.length > 0) {
+      activeFocusHandoffs.pop()?.();
+    }
     removeBackHandler?.();
     removeBackHandler = null;
     onReaderOpenChange?.(false);
@@ -4696,8 +4808,13 @@
         }
         return null;
       }
-      const downloadedBytes = book.remoteFileSize ?? file.transferredSize ?? file.size;
-      const downloadedPages = book.pages > 0 ? book.pages : null;
+      const downloadedBytes = file.transferredSize ?? file.size;
+      const downloadedPages =
+        file.spineCount != null && file.spineCount > 0
+          ? file.spineCount
+          : book.pages > 0
+            ? book.pages
+            : null;
       downloadedFile = file;
       upsertLocalEpubFile(file.relativePath, file.size);
       await markDownloaded(book.id, file.relativePath, file.size, {
@@ -4771,7 +4888,8 @@
         downloadPath: file.relativePath,
         downloadStatus: 'available',
         fileSize: file.size,
-        remoteFileSize: savedBook.remoteFileSize ?? downloadedBytes,
+        pages: downloadedPages ?? savedBook.pages,
+        remoteFileSize: downloadedBytes,
         downloadedBytes,
         downloadedPages,
         downloadOutdated: false,
@@ -4781,7 +4899,8 @@
         downloadPath: file.relativePath,
         downloadStatus: 'available',
         fileSize: file.size,
-        remoteFileSize: book.remoteFileSize ?? downloadedBytes,
+        pages: downloadedPages ?? book.pages,
+        remoteFileSize: downloadedBytes,
         downloadedBytes,
         downloadedPages,
         downloadOutdated: false,
@@ -5428,7 +5547,10 @@
     }
   }
 
-  async function open(book: BookRecord, options: { preferFurthest?: boolean } = {}): Promise<void> {
+  async function open(
+    book: BookRecord,
+    options: { preferFurthest?: boolean; handoff?: FocusHandoff } = {},
+  ): Promise<void> {
     const previousWork = openWork;
     const currentWork = openBookCore(book, options);
     const trackedWork = (
@@ -5446,67 +5568,87 @@
 
   async function openBookCore(
     book: BookRecord,
-    options: { preferFurthest?: boolean } = {},
+    options: { preferFurthest?: boolean; handoff?: FocusHandoff } = {},
   ): Promise<void> {
+    const hasDialogHandoff = Boolean(options.handoff);
+    const initialActive = activeElement();
+    const handoff =
+      options.handoff ??
+      beginFocusHandoff(initialActive && initialActive !== document.body ? initialActive : null);
+    let handedOffToConflict = false;
+    let delegatedHandoff = false;
+    let openController: AbortController | null = null;
+    let currentOpenGeneration = 0;
+    let probeSucceeded = false;
     const openConnGeneration = connectionGeneration;
     const openServerId = activeServer.id;
     const openCredentialRef = activeServer.credentialRef;
-    const openWaitingOnDownloadProbe =
-      resolvingOpenProgress &&
-      !openingBookStartedDownloaded &&
-      !downloadingBookId &&
-      downloadProbeBookIds.length > 0;
-    if (
-      destroyed ||
-      reading ||
-      conflict ||
-      (resolvingOpenProgress && (Boolean(book.downloadPath) || !openWaitingOnDownloadProbe)) ||
-      deletingServer ||
-      localAccessBlocked ||
-      !isCurrentConnection(openConnGeneration, openServerId, openCredentialRef) ||
-      book.serverId !== openServerId
-    ) {
-      return;
-    }
-    if (!book.downloadPath) {
-      if (book.remoteAvailable === false) {
-        if (booksWithSavedNotes.has(book.id)) {
-          message = t('library.msg.unavailableExportNotes', { title: book.title });
-          openMenu(book);
-        } else if (book.hasLocalData) {
-          message = t('library.msg.removedNotesRetained', { title: book.title });
-        } else {
-          message = t('library.msg.unavailableNoNotes', { title: book.title });
-        }
-        return;
-      }
-      if (downloadActive || cleanupInProgress) {
-        const refreshed = await download(book);
-        if (refreshed) await openBookCore(refreshed, options);
-        return;
-      }
-    } else if (cleanupInProgress) {
-      return;
-    }
-    const openController = new AbortController();
-    const currentOpenGeneration = ++openGeneration;
-    const openLocalProgressGeneration = localProgressWriteGeneration;
-    activeOpenController = openController;
-    openingBookId = book.id;
-    openingBookStartedDownloaded = Boolean(book.downloadPath);
-    void preloadReader().catch(() => {});
-    resolvingOpenProgress = true;
-    let probeSucceeded = false;
-    const isOpenCancelled = () =>
-      destroyed ||
-      openController.signal.aborted ||
-      currentOpenGeneration !== openGeneration ||
-      localAccessBlocked ||
-      !isCurrentConnection(openConnGeneration, openServerId, openCredentialRef);
     try {
+      const openWaitingOnDownloadProbe =
+        resolvingOpenProgress &&
+        !openingBookStartedDownloaded &&
+        !downloadingBookId &&
+        downloadProbeBookIds.length > 0;
+      if (
+        destroyed ||
+        reading ||
+        conflict ||
+        (resolvingOpenProgress && (Boolean(book.downloadPath) || !openWaitingOnDownloadProbe)) ||
+        deletingServer ||
+        localAccessBlocked ||
+        !isCurrentConnection(openConnGeneration, openServerId, openCredentialRef) ||
+        book.serverId !== openServerId
+      ) {
+        return;
+      }
+      if (!book.downloadPath) {
+        if (book.remoteAvailable === false) {
+          if (booksWithSavedNotes.has(book.id)) {
+            message = t('library.msg.unavailableExportNotes', { title: book.title });
+            delegatedHandoff = true;
+            handoff.dispose();
+            openMenu(book);
+          } else if (book.hasLocalData) {
+            message = t('library.msg.removedNotesRetained', { title: book.title });
+          } else {
+            message = t('library.msg.unavailableNoNotes', { title: book.title });
+          }
+          return;
+        }
+        if (downloadActive || cleanupInProgress) {
+          const refreshed = await download(book);
+          if (refreshed) {
+            delegatedHandoff = true;
+            if (!hasDialogHandoff && !handoff.opener) {
+              handoff.dispose();
+              await openBookCore(refreshed, options);
+            } else {
+              await openBookCore(refreshed, { ...options, handoff });
+            }
+          }
+          return;
+        }
+      } else if (cleanupInProgress) {
+        return;
+      }
+      const controller = new AbortController();
+      openController = controller;
+      currentOpenGeneration = ++openGeneration;
+      const openLocalProgressGeneration = localProgressWriteGeneration;
+      activeOpenController = controller;
+      openingBookId = book.id;
+      openingBookStartedDownloaded = Boolean(book.downloadPath);
+      void preloadReader().catch(() => {});
+      resolvingOpenProgress = true;
+      const isOpenCancelled = () =>
+        destroyed ||
+        controller.signal.aborted ||
+        currentOpenGeneration !== openGeneration ||
+        localAccessBlocked ||
+        !isCurrentConnection(openConnGeneration, openServerId, openCredentialRef);
       const prepared = await prepareBookOpen(book, {
         preferFurthest: options.preferFurthest,
-        signal: openController.signal,
+        signal: controller.signal,
         downloadBook: (targetBook, signal) => downloadBookFile(targetBook, signal),
         verifyDownloadedEpub,
         checkOpenProgress: async (targetBook, force, probe, localVerified) => {
@@ -5516,7 +5658,7 @@
             force,
             probe,
             localVerified,
-            openController.signal,
+            controller.signal,
             openConnGeneration,
             openServerId,
             openCredentialRef,
@@ -5604,7 +5746,13 @@
       }
       if (isOpenCancelled() || reading || conflict || deletingServer) return;
       const preferFurthest = shouldPreferFurthest(pendingAutoSync, options.preferFurthest);
-      const openProgress = chooseOpenProgress(local, remote, resolvedBook.pages, preferFurthest);
+      const openProgress = chooseOpenProgress(
+        local,
+        remote,
+        resolvedBook.pages,
+        preferFurthest,
+        localDownloadedPagesForBook(resolvedBook),
+      );
       if (openProgress === 'remote' && remote) {
         let updatedBook: BookRecord;
         try {
@@ -5635,17 +5783,29 @@
       if (openProgress === 'local') {
         readingSessionSeq += 1;
         reading = buildLocalReading(resolvedBook, file.webViewUrl, local);
-        if (activeOpenController === openController) {
+        if (activeOpenController === controller) {
           activeOpenController = null;
           openingBookId = null;
           openingBookStartedDownloaded = false;
         }
         resolvingOpenProgress = false;
-        if (preferFurthest && probeSucceeded) void syncProgress(false);
+        if (
+          (local?.pendingSync || preferFurthest) &&
+          probeSucceeded &&
+          !offline &&
+          !isNativeTransportUnsettled() &&
+          currentOpenGeneration === openGeneration &&
+          isCurrentConnection(openConnGeneration, openServerId, openCredentialRef) &&
+          canAttemptKavitaRequest(reachability, { manual: false })
+        ) {
+          void syncProgress(false);
+        }
         return;
       }
       if (openProgress === 'conflict' && local && remote) {
-        openConflict({ book: resolvedBook, url: file.webViewUrl, local, remote });
+        const nextOpener = handoff.ownsFocus() ? handoff.opener : activeElement();
+        handedOffToConflict = true;
+        openConflict({ book: resolvedBook, url: file.webViewUrl, local, remote }, nextOpener);
         return;
       }
       readingSessionSeq += 1;
@@ -5653,7 +5813,7 @@
         book: resolvedBook,
         url: file.webViewUrl,
         cfi: local?.cfi ?? null,
-        xpath: local ? null : (remote?.bookScrollId ?? null),
+        xpath: local || hasOutdatedLocalCopy(resolvedBook) ? null : (remote?.bookScrollId ?? null),
         percentage:
           !local && remote
             ? pageRatio(resolvedBook, remote.pageNum)
@@ -5662,19 +5822,43 @@
               : null,
       };
     } catch {
-      if (!isOpenCancelled()) {
+      if (
+        !destroyed &&
+        !openController?.signal.aborted &&
+        currentOpenGeneration !== 0 &&
+        currentOpenGeneration === openGeneration &&
+        !localAccessBlocked &&
+        isCurrentConnection(openConnGeneration, openServerId, openCredentialRef)
+      ) {
         message = t('library.msg.openProgressFailed');
       }
     } finally {
-      if (activeOpenController === openController) {
+      if (openController && activeOpenController === openController) {
         activeOpenController = null;
         openingBookId = null;
         openingBookStartedDownloaded = false;
       }
-      if (currentOpenGeneration === openGeneration) {
+      if (currentOpenGeneration !== 0 && currentOpenGeneration === openGeneration) {
         resolvingOpenProgress = false;
       }
       replayDeferredSync();
+      if (!delegatedHandoff) {
+        const shouldRestoreFocus = hasDialogHandoff || Boolean(handoff.opener);
+        const supersededByAnotherOpen =
+          currentOpenGeneration !== 0 &&
+          (currentOpenGeneration !== openGeneration || resolvingOpenProgress);
+        if (
+          !handedOffToConflict &&
+          shouldRestoreFocus &&
+          !supersededByAnotherOpen &&
+          canRestoreLibraryOverlayFocus() &&
+          handoff.ownsFocus()
+        ) {
+          restoreOverlayFocusAfterTick(handoff);
+        } else {
+          handoff.dispose();
+        }
+      }
     }
   }
 
@@ -5725,9 +5909,72 @@
     reading = { ...reading, book: downloaded.book, url: url.href };
   }
 
+  function localDownloadedPagesForBook(book: BookRecord): number | null {
+    return book.downloadPath || book.downloadStatus === 'available'
+      ? (book.downloadedPages ?? null)
+      : null;
+  }
+
+  function hasOutdatedLocalCopy(book: BookRecord): boolean {
+    const hasDownload = Boolean(book.downloadPath) || book.downloadStatus === 'available';
+    if (!hasDownload) return false;
+    if (book.downloadOutdated) return true;
+    const sizeMismatch =
+      book.remoteFileSize != null &&
+      book.remoteFileSize > 0 &&
+      book.downloadedBytes != null &&
+      book.downloadedBytes > 0 &&
+      book.remoteFileSize !== book.downloadedBytes;
+    const pagesMismatch =
+      book.downloadedPages != null &&
+      book.downloadedPages > 0 &&
+      book.pages > 0 &&
+      book.downloadedPages !== book.pages;
+    return sizeMismatch || pagesMismatch;
+  }
+
   function pageRatio(book: BookRecord, page: number): number | null {
     if (!book.pages || page <= 0) return null;
     return Math.max(0, Math.min(0.999, page / book.pages));
+  }
+
+  function formatConflictLocalPosition(book: BookRecord, local: StoredReadingState): string {
+    const percent = Math.round(Math.max(0, Math.min(1, local.percentage)) * 100);
+    const chapter = local.chapterLabel?.trim() || '';
+    if (chapter) {
+      return t('conflict.percentWithChapter', { percent, chapter });
+    }
+    const parsed = local.xpath ? parseKavitaXPath(local.xpath) : null;
+    if (parsed) {
+      const rawSection = Math.max(1, parsed.spineIndex + 1);
+      if (book.pages > 0) {
+        return t('conflict.percentSectionOf', {
+          percent,
+          section: Math.min(book.pages, rawSection),
+          total: book.pages,
+        });
+      }
+      return t('conflict.percentSection', { percent, section: rawSection });
+    }
+    return t('conflict.percentOnly', { percent });
+  }
+
+  function formatConflictRemotePosition(book: BookRecord, remote: KavitaProgress): string {
+    const parsed = remote.bookScrollId ? parseKavitaXPath(remote.bookScrollId) : null;
+    const rawSection = parsed
+      ? Math.max(1, parsed.spineIndex + 1)
+      : Math.max(1, Math.trunc(remote.pageNum) + 1);
+    if (book.pages > 0) {
+      const ratio = pageRatio(book, remote.pageNum) ?? 0;
+      const percent = Math.round(ratio * 100);
+      const section = Math.min(book.pages, rawSection);
+      return t('conflict.percentSectionOf', {
+        percent,
+        section,
+        total: book.pages,
+      });
+    }
+    return t('conflict.section', { section: rawSection });
   }
 
   function buildRemoteReading(
@@ -5739,7 +5986,7 @@
       book,
       url,
       cfi: null,
-      xpath: remote.bookScrollId ?? null,
+      xpath: hasOutdatedLocalCopy(book) ? null : (remote.bookScrollId ?? null),
       percentage: pageRatio(book, remote.pageNum),
     };
   }
@@ -5796,6 +6043,7 @@
         location.xpath,
         location.percentage,
         location.spineIndex,
+        location.chapterLabel,
       );
       return true;
     });
@@ -6168,10 +6416,20 @@
         (controller) => controller !== readerSyncController,
       );
     }
-    if (!manual && chooseOpenProgress(local, remote, targetBook.pages, true) !== 'remote')
+    if (
+      !manual &&
+      chooseOpenProgress(
+        local,
+        remote,
+        targetBook.pages,
+        true,
+        localDownloadedPagesForBook(targetBook),
+      ) !== 'remote'
+    ) {
       return null;
+    }
     return {
-      xpath: remote.bookScrollId ?? null,
+      xpath: hasOutdatedLocalCopy(targetBook) ? null : (remote.bookScrollId ?? null),
       percentage: pageRatio(targetBook, remote.pageNum),
       accept: async (resolvedCfi) => {
         acceptingRemoteProgress = true;
@@ -6328,8 +6586,8 @@
   async function syncFurthest(book: BookRecord): Promise<void> {
     if (book.syncProgress === false) return;
     if (actionMenuBusy) return;
-    closeMenu();
-    await open(book, { preferFurthest: true });
+    const handoff = dismissMenuForHandoff();
+    await open(book, { preferFurthest: true, handoff });
   }
 
   async function closeReader(): Promise<void> {
@@ -6337,6 +6595,10 @@
     abortReaderSyncControllers();
     const closingSession = readingSessionSeq;
     const readerOpenGen = openGeneration;
+    const closingConnectionGen = connectionGeneration;
+    const closingServerId = activeServer.id;
+    const closingCredentialRef = activeServer.credentialRef;
+    const closingBook = reading.book;
     const previousClose = pendingReaderClose;
     const closeWork = (async (): Promise<string | null> => {
       if (previousClose) await previousClose;
@@ -6371,6 +6633,7 @@
         message = t('library.msg.storageError');
       }
       await refreshSavedNotesIndex();
+      clearProgressSyncTimer();
       return currentBookId;
     })();
     const trackedClose = closeWork
@@ -6385,6 +6648,23 @@
       });
     pendingReaderClose = trackedClose;
     const bookId = await closeWork;
+    if (
+      bookId &&
+      !destroyed &&
+      !deletingServer &&
+      !localAccessBlocked &&
+      !offline &&
+      !isNativeTransportUnsettled() &&
+      readerOpenGen === openGeneration &&
+      !resolvingOpenProgress &&
+      !conflict &&
+      closingBook.syncProgress !== false &&
+      closingBook.remoteAvailable !== false &&
+      isCurrentConnection(closingConnectionGen, closingServerId, closingCredentialRef) &&
+      canAttemptKavitaRequest(reachability, { manual: false })
+    ) {
+      void syncProgress(false);
+    }
     if (!bookId || reading || resolvingOpenProgress || !libraryMain) return;
 
     const index = visibleBooks.findIndex((book) => book.id === bookId);
@@ -6401,13 +6681,88 @@
     libraryMain.querySelector<HTMLElement>('#library-results')?.focus();
   }
 
+  type FocusHandoff = {
+    opener: HTMLElement | null;
+    ownsFocus: () => boolean;
+    dispose: () => void;
+  };
+  const activeFocusHandoffs: Array<() => void> = [];
+
+  function canRestoreLibraryOverlayFocus(): boolean {
+    return (
+      !destroyed && !reading && !actionMenuBook && !conflict && !settingsVisible && !libraryConfirm
+    );
+  }
+
+  function libraryResultsFallback(): HTMLElement | null {
+    return libraryMain?.querySelector<HTMLElement>('#library-results') ?? null;
+  }
+
+  function beginFocusHandoff(
+    opener: HTMLElement | null,
+    ...closingContainers: Array<HTMLElement | null>
+  ): FocusHandoff {
+    let movedAway = false;
+    const isOwnedTarget = (target: EventTarget | null): boolean => {
+      if (!(target instanceof HTMLElement)) return true;
+      if (target === document.body || target === document.documentElement || !target.isConnected) {
+        return true;
+      }
+      if (target === opener || target.matches('[data-view-focus]')) return true;
+      if (closingContainers.some((container) => container?.contains(target))) return true;
+      return false;
+    };
+    const onFocusIn = (event: FocusEvent) => {
+      if (!isOwnedTarget(event.target)) {
+        movedAway = true;
+      }
+    };
+    if (typeof document !== 'undefined') {
+      document.addEventListener('focusin', onFocusIn, true);
+    }
+    const dispose = () => {
+      const index = activeFocusHandoffs.indexOf(dispose);
+      if (index >= 0) activeFocusHandoffs.splice(index, 1);
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('focusin', onFocusIn, true);
+      }
+    };
+    activeFocusHandoffs.push(dispose);
+    return {
+      opener,
+      ownsFocus: () => !movedAway && isOwnedTarget(activeElement()),
+      dispose,
+    };
+  }
+
+  function restoreOverlayFocusAfterTick(handoff: FocusHandoff): void {
+    void tick().then(() => {
+      try {
+        if (!canRestoreLibraryOverlayFocus() || !handoff.ownsFocus()) return;
+        restoreFocus(handoff.opener);
+        if (
+          libraryMain &&
+          (!libraryMain.contains(document.activeElement) ||
+            document.activeElement?.matches('[data-view-focus]'))
+        ) {
+          libraryResultsFallback()?.focus();
+        }
+      } finally {
+        handoff.dispose();
+      }
+    });
+  }
+
   function openMenu(book: BookRecord): void {
     const sequence = ++actionMenuSequence;
+    pendingMenuCloseFilterFocus = null;
     actionMenuError = '';
     bookExportMessage = '';
     bookExportFallback = '';
     actionMenuSynopsis = '';
+    actionMenuOpener = activeElement();
     actionMenuBook = book;
+    focusModal(() => actionMenuDialog);
     void getBookById(book.id)
       .then((saved) => {
         if (destroyed || actionMenuSequence !== sequence || actionMenuBook?.id !== book.id) return;
@@ -6416,28 +6771,83 @@
       .catch(() => {});
   }
 
-  function closeMenu(force = false): void {
-    if ((actionMenuBusy || libraryConfirmBusy) && !force) return;
+  function dismissMenuForHandoff(): FocusHandoff {
+    const handoff = beginFocusHandoff(actionMenuOpener, actionMenuDialog, libraryConfirmDialog);
+    actionMenuSequence += 1;
     actionMenuError = '';
+    actionMenuSynopsis = '';
     actionMenuBook = null;
     bookExportMessage = '';
     bookExportFallback = '';
+    actionMenuOpener = null;
+    return handoff;
   }
 
-  function ensureLibraryFocusAfterMenuClose(): void {
-    if (reading || actionMenuBook || conflict || settingsVisible || libraryConfirm || !libraryMain)
-      return;
-    if (
-      !libraryMain.contains(document.activeElement) ||
-      document.activeElement?.matches('[data-view-focus]')
-    ) {
-      libraryMain.querySelector<HTMLElement>('#library-results')?.focus();
+  function closeMenu(force = false): void {
+    if ((actionMenuBusy || libraryConfirmBusy) && !force) return;
+    if (!actionMenuBook && !actionMenuOpener) return;
+    const handoff = dismissMenuForHandoff();
+    if (pendingMenuCloseFilterFocus) {
+      void tick().then(() => {
+        try {
+          if (handoff.ownsFocus()) ensureLibraryFocusAfterMenuClose();
+          else pendingMenuCloseFilterFocus = null;
+        } finally {
+          handoff.dispose();
+        }
+      });
+    } else {
+      restoreOverlayFocusAfterTick(handoff);
     }
   }
 
-  function openConflict(next: NonNullable<typeof conflict>): void {
+  function focusRemainingChipOrResults(): void {
+    if (reading || actionMenuBook || conflict || settingsVisible || libraryConfirm || !libraryMain)
+      return;
+    const remainingChip = libraryMain.querySelector<HTMLElement>('[data-filter-chip]');
+    if (remainingChip) {
+      remainingChip.focus({ preventScroll: true });
+      return;
+    }
+    libraryMain.querySelector<HTMLElement>('#library-results')?.focus({ preventScroll: true });
+  }
+
+  function ensureLibraryFocusAfterMenuClose(): void {
+    const requestedChip = pendingMenuCloseFilterFocus;
+    pendingMenuCloseFilterFocus = null;
+    if (reading || actionMenuBook || conflict || settingsVisible || libraryConfirm || !libraryMain)
+      return;
+    if (requestedChip) {
+      const container = resolveScrollContainer();
+      if (container && container.scrollTop !== 0) {
+        container.scrollTop = 0;
+      }
+      const chip = libraryMain.querySelector<HTMLElement>(`[data-filter-chip="${requestedChip}"]`);
+      if (chip) {
+        chip.focus({ preventScroll: true });
+        return;
+      }
+      focusRemainingChipOrResults();
+      return;
+    }
+    const currentActive = activeElement();
+    if (
+      !currentActive ||
+      !libraryMain.contains(currentActive) ||
+      currentActive.matches('[data-view-focus]')
+    ) {
+      focusRemainingChipOrResults();
+    }
+  }
+
+  function openConflict(
+    next: NonNullable<typeof conflict>,
+    opener: HTMLElement | null = activeElement(),
+  ): void {
+    conflictOpener = opener;
     conflictError = '';
     conflict = next;
+    focusModal(() => conflictDialog);
   }
 
   function closeConflict(): void {
@@ -6445,10 +6855,23 @@
     dismissConflict();
   }
 
-  function dismissConflict(): void {
+  function dismissConflictForHandoff(): FocusHandoff {
+    const handoff = beginFocusHandoff(conflictOpener, conflictDialog);
     conflict = null;
     conflictError = '';
+    conflictOpener = null;
     replayDeferredSync();
+    return handoff;
+  }
+
+  function dismissConflict(options: { restoreFocus?: boolean } = {}): void {
+    if (!conflict && !conflictOpener) return;
+    const handoff = dismissConflictForHandoff();
+    if (options.restoreFocus === false) {
+      handoff.dispose();
+      return;
+    }
+    restoreOverlayFocusAfterTick(handoff);
   }
 
   async function continueFromKavita(): Promise<void> {
@@ -6496,14 +6919,14 @@
         return;
       }
       if (!accepted) {
-        dismissConflict();
-        await open(current.book);
+        const handoff = dismissConflictForHandoff();
+        await open(current.book, { handoff });
         return;
       }
 
       const updatedBook = updateRemoteBookProgress(current.book, current.remote);
       reading = buildRemoteReading(updatedBook, current.url, current.remote);
-      dismissConflict();
+      dismissConflict({ restoreFocus: false });
       void refreshSyncStatus();
     } catch {
       if (isCurrentConnection(conflictGeneration, conflictServerId, conflictCredentialRef)) {
@@ -6525,6 +6948,12 @@
 
   function closeSettings(force = false): void {
     if (libraryConfirmBusy && !force) return;
+    if (!settingsVisible && !settingsOpener) return;
+    const handoff = beginFocusHandoff(
+      settingsOpener ?? settingsTriggerButton,
+      settingsDialog,
+      libraryConfirmDialog,
+    );
     if (
       libraryConfirm?.kind === 'delete-server' ||
       libraryConfirm?.kind === 'remove-all-downloads'
@@ -6543,9 +6972,8 @@
     updateCheckSequence += 1;
     checkingForUpdates = false;
     updateCheckState = null;
-    const opener = settingsOpener ?? settingsTriggerButton;
     settingsOpener = null;
-    restoreModalFocus(opener);
+    restoreOverlayFocusAfterTick(handoff);
   }
 
   async function checkForUpdates(): Promise<void> {
@@ -8403,6 +8831,54 @@
         </div>
       {/if}
 
+      {#if seriesFilter || authorFilter}
+        <div
+          class="mt-3 flex flex-wrap items-center gap-2"
+          role="group"
+          aria-label={t('library.filtersActive')}
+          data-active-filter-chips
+        >
+          {#if seriesFilter}
+            <button
+              class="btn btn-sm btn-multiline preset-tonal-primary min-h-11 max-w-full gap-2 rounded-full px-3.5 py-1.5 text-left !text-xs sm:!text-sm"
+              type="button"
+              data-filter-chip="series"
+              aria-label={t('library.clearSeriesChipAriaLabel', { series: seriesFilter })}
+              onclick={() => dismissFilterChip('series')}
+            >
+              <span class="min-w-0 break-words">
+                {t('library.activeSeriesChip', { series: seriesFilter })}
+              </span>
+              <svg aria-hidden="true" viewBox="0 0 24 24" class="h-4 w-4 shrink-0">
+                <path
+                  fill="currentColor"
+                  d="M19 6.41 17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"
+                />
+              </svg>
+            </button>
+          {/if}
+          {#if authorFilter}
+            <button
+              class="btn btn-sm btn-multiline preset-tonal-primary min-h-11 max-w-full gap-2 rounded-full px-3.5 py-1.5 text-left !text-xs sm:!text-sm"
+              type="button"
+              data-filter-chip="author"
+              aria-label={t('library.clearAuthorChipAriaLabel', { author: authorFilter })}
+              onclick={() => dismissFilterChip('author')}
+            >
+              <span class="min-w-0 break-words">
+                {t('library.activeAuthorChip', { author: authorFilter })}
+              </span>
+              <svg aria-hidden="true" viewBox="0 0 24 24" class="h-4 w-4 shrink-0">
+                <path
+                  fill="currentColor"
+                  d="M19 6.41 17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"
+                />
+              </svg>
+            </button>
+          {/if}
+        </div>
+      {/if}
+
       {#if !loading && displayableBooks.length > 0}
         <div
           class="mt-4 flex flex-wrap items-center justify-between gap-3 text-sm text-surface-700-300"
@@ -8683,6 +9159,7 @@
         style={`height: ${resultsContainerHeight(virtualWindow.totalHeight, viewMode)}px; contain: layout style;`}
         tabindex="-1"
         aria-label={t('library.booksSectionAriaLabel')}
+        onpointerdown={handleResultsPointerDown}
         onfocusin={handleResultsFocusIn}
         onfocusout={handleResultsFocusOut}
       >
@@ -8835,64 +9312,70 @@
   </main>
 {/if}
 
-<ModalDialog
-  open={Boolean(actionMenuBook)}
-  labelledBy="book-actions-title"
-  describedBy={actionMenuBook?.remoteAvailable === false
-    ? 'book-actions-removed-warning'
-    : undefined}
-  inert={libraryConfirm !== null}
-  maxWidthClass="max-w-md"
-  panelClass="p-4"
-  backdropClass="z-40 bg-black/45"
-  onClose={() => closeMenu()}
-  onAfterClose={ensureLibraryFocusAfterMenuClose}
->
-  {#if actionMenuBook}
-    {@const actionMenuSeries = distinctBookSeries(actionMenuBook)}
-    <div class="flex items-start justify-between gap-3">
-      <div class="min-w-0 flex-1">
-        <p class="text-xs uppercase tracking-wider text-surface-700-300">
-          {t('bookActions.eyebrow')}
-        </p>
-        <h2
-          id="book-actions-title"
-          class="mt-1 line-clamp-2 break-words font-serif text-2xl text-surface-950-50"
+{#if actionMenuBook}
+  {@const book = actionMenuBook}
+  {@const actionMenuSeries = distinctBookSeries(book)}
+  {@const actionMenuSeriesFilter = book.series?.trim() ?? ''}
+  {@const actionMenuAuthorFilter = book.author?.trim() ?? ''}
+  <DialogShell
+    bind:dialogElement={actionMenuDialog}
+    labelledBy="book-actions-title"
+    ariaDescribedBy={book.remoteAvailable === false ? 'book-actions-removed-warning' : undefined}
+    inert={libraryConfirm !== null}
+    onClose={() => {
+      if (libraryConfirm !== null) {
+        if (libraryConfirmRef) libraryConfirmRef.requestCancel();
+        else cancelLibraryConfirm();
+      } else {
+        closeMenu();
+      }
+    }}
+  >
+    {#snippet header()}
+      <div class="flex items-start justify-between gap-3">
+        <div class="min-w-0 flex-1">
+          <p class="text-xs uppercase tracking-wider text-surface-700-300">
+            {t('bookActions.eyebrow')}
+          </p>
+          <h2
+            id="book-actions-title"
+            class="mt-1 line-clamp-2 [overflow-wrap:anywhere] font-serif text-2xl leading-tight text-surface-950-50"
+          >
+            {book.title}
+          </h2>
+          <p class="mt-0.5 truncate text-sm text-surface-700-300">
+            {book.author ?? t('library.unknownAuthor')}
+          </p>
+          {#if actionMenuSeries}
+            <p class="mt-0.5 truncate text-xs text-surface-700-300">{actionMenuSeries}</p>
+          {/if}
+        </div>
+        <button
+          class="btn btn-sm preset-tonal-surface h-11 w-11 shrink-0 !p-0"
+          type="button"
+          disabled={actionMenuBusy}
+          onclick={() => closeMenu()}
+          aria-label={t('bookActions.closeAriaLabel')}
+          title={t('common.close')}
         >
-          {actionMenuBook.title}
-        </h2>
-        <p class="truncate text-sm text-surface-700-300">
-          {actionMenuBook.author ?? t('library.unknownAuthor')}
-        </p>
-        {#if actionMenuSeries}
-          <p class="mt-0.5 truncate text-xs text-surface-700-300">{actionMenuSeries}</p>
-        {/if}
+          <svg aria-hidden="true" viewBox="0 0 24 24" class="h-5 w-5">
+            <path
+              fill="currentColor"
+              d="M19 6.41 17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"
+            />
+          </svg>
+        </button>
       </div>
-      <button
-        class="btn btn-sm preset-tonal-surface h-11 w-11 shrink-0 !p-0"
-        type="button"
-        disabled={actionMenuBusy}
-        onclick={() => closeMenu()}
-        aria-label={t('bookActions.closeAriaLabel')}
-        title={t('common.close')}
-      >
-        <svg aria-hidden="true" viewBox="0 0 24 24" class="h-5 w-5">
-          <path
-            fill="currentColor"
-            d="M19 6.41 17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"
-          />
-        </svg>
-      </button>
-    </div>
+    {/snippet}
 
     {#if actionMenuSynopsis}
-      <p class="mt-3 max-h-40 overflow-auto whitespace-pre-line text-sm">{actionMenuSynopsis}</p>
+      <p class="mb-4 break-words whitespace-pre-line text-sm">{actionMenuSynopsis}</p>
     {/if}
 
     {#if actionMenuBook.remoteAvailable === false}
       <div
         id="book-actions-removed-warning"
-        class="mt-4 flex items-start gap-2.5 rounded-xl preset-tonal-warning p-3 text-sm"
+        class="mb-4 flex items-start gap-2.5 rounded-xl preset-tonal-warning p-3 text-sm"
       >
         <svg aria-hidden="true" viewBox="0 0 24 24" class="mt-0.5 h-5 w-5 shrink-0">
           <path
@@ -8909,7 +9392,7 @@
         </p>
       </div>
     {:else if actionMenuBook.downloadPath && actionMenuBook.downloadOutdated}
-      <p class="mt-3 rounded-md p-2.5 text-xs preset-tonal-warning">
+      <p class="mb-4 break-words rounded-md p-2.5 text-xs preset-tonal-warning">
         {t('bookActions.outdatedWarning')}
       </p>
     {/if}
@@ -8917,14 +9400,14 @@
     {#if actionMenuError && !actionMenuBusy}
       <p
         id="book-actions-error"
-        class="mt-3 break-words rounded-md p-2.5 text-sm preset-tonal-error"
+        class="mb-4 break-words rounded-md p-2.5 text-sm preset-tonal-error"
         role="alert"
       >
         {actionMenuError}
       </p>
     {/if}
 
-    <div class="mt-4 grid gap-2">
+    <div class="grid grid-cols-1 gap-2">
       <button
         class="btn btn-multiline min-h-11 preset-filled-primary-700-300 justify-start text-left"
         type="button"
@@ -8934,8 +9417,12 @@
         onclick={() => {
           if (actionMenuBusy) return;
           const book = actionMenuBook;
-          closeMenu();
-          if (book) void open(book);
+          if (book) {
+            const handoff = dismissMenuForHandoff();
+            void open(book, { handoff });
+          } else {
+            closeMenu();
+          }
         }}
       >
         <svg aria-hidden="true" viewBox="0 0 24 24" class="h-5 w-5">
@@ -9037,8 +9524,8 @@
           onclick={() => {
             if (actionMenuBusy) return;
             const book = actionMenuBook;
-            closeMenu();
             if (book) void syncFurthest(book);
+            else closeMenu();
           }}
         >
           <svg aria-hidden="true" viewBox="0 0 24 24" class="h-5 w-5">
@@ -9048,6 +9535,40 @@
             />
           </svg>
           <span>{t('bookActions.syncFurthestRead')}</span>
+        </button>
+      {/if}
+      {#if actionMenuSeriesFilter}
+        <button
+          class="btn btn-multiline min-h-11 preset-tonal-surface justify-start text-left"
+          type="button"
+          data-book-action-filter-series
+          disabled={actionMenuBusy}
+          onclick={() => pivotFromMenuBySeries(actionMenuSeriesFilter)}
+        >
+          <svg aria-hidden="true" viewBox="0 0 24 24" class="h-5 w-5 shrink-0">
+            <path
+              fill="currentColor"
+              d="M4 6H2v14c0 1.1.9 2 2 2h14v-2H4V6zm16-4H8c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h12c1.1 0 2-.9 2-2V4c0-1.1-.9-2-2-2zm0 14H8V4h12v12z"
+            />
+          </svg>
+          <span>{t('bookActions.filterBySeries', { series: actionMenuSeriesFilter })}</span>
+        </button>
+      {/if}
+      {#if actionMenuAuthorFilter}
+        <button
+          class="btn btn-multiline min-h-11 preset-tonal-surface justify-start text-left"
+          type="button"
+          data-book-action-filter-author
+          disabled={actionMenuBusy}
+          onclick={() => pivotFromMenuByAuthor(actionMenuAuthorFilter)}
+        >
+          <svg aria-hidden="true" viewBox="0 0 24 24" class="h-5 w-5 shrink-0">
+            <path
+              fill="currentColor"
+              d="M12 12c2.21 0 4-1.79 4-4s-1.79-4-4-4-4 1.79-4 4 1.79 4 4 4zm0 2c-2.67 0-8 1.34-8 4v2h16v-2c0-2.66-5.33-4-8-4z"
+            />
+          </svg>
+          <span>{t('bookActions.filterByAuthor', { author: actionMenuAuthorFilter })}</span>
         </button>
       {/if}
       <button
@@ -9085,23 +9606,47 @@
         </button>
       {/if}
     </div>
-  {/if}
-</ModalDialog>
+  </DialogShell>
+{/if}
 
-<ModalDialog
-  open={Boolean(conflict)}
-  labelledBy="sync-conflict-title"
-  inert={libraryConfirm !== null}
-  maxWidthClass="max-w-sm"
-  panelClass="p-4 sm:p-6"
-  backdropClass="z-40 bg-black/55"
-  onClose={closeConflict}
->
-  {#if conflict}
-    <h2 id="sync-conflict-title" class="break-words font-serif text-2xl">
-      {t('conflict.title')}
-    </h2>
-    <p class="mt-3 break-words text-surface-600-400">
+{#if conflict}
+  <DialogShell
+    bind:dialogElement={conflictDialog}
+    width="sm"
+    labelledBy="sync-conflict-title"
+    ariaDescribedBy="sync-conflict-description"
+    inert={libraryConfirm !== null}
+    onClose={closeConflict}
+  >
+    {#snippet header()}
+      <div class="flex items-start justify-between gap-3">
+        <h2
+          id="sync-conflict-title"
+          class="min-w-0 flex-1 [overflow-wrap:anywhere] font-serif text-2xl leading-tight"
+        >
+          {t('conflict.title')}
+        </h2>
+        <button
+          class="btn btn-sm preset-tonal-surface h-11 w-11 shrink-0 p-0"
+          type="button"
+          onclick={closeConflict}
+          aria-label={t('common.close')}
+          title={t('common.close')}
+        >
+          <svg aria-hidden="true" viewBox="0 0 24 24" class="h-5 w-5">
+            <path
+              fill="currentColor"
+              d="M19 6.41 17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"
+            />
+          </svg>
+        </button>
+      </div>
+    {/snippet}
+
+    <p
+      id="sync-conflict-description"
+      class="break-words text-surface-600-400 [overflow-wrap:anywhere]"
+    >
       {t('conflict.descriptionPrefix')}<strong class="break-words">{conflict.book.title}</strong>{t(
         'conflict.descriptionSuffix',
       )}
@@ -9110,25 +9655,21 @@
       <div>
         <dt class="font-medium">{t('conflict.thisDevice')}</dt>
         <dd class="break-words">
-          {Math.round(conflict.local.percentage * 100)}% ·
+          {formatConflictLocalPosition(conflict.book, conflict.local)} ·
           {new Date(conflict.local.localUpdatedAt).toLocaleString(getResolvedLocale())}
         </dd>
       </div>
       <div>
         <dt class="font-medium">{t('conflict.kavita')}</dt>
         <dd class="break-words">
-          {#if conflict.book.pages > 0}
-            {t('conflict.pageOf', { page: conflict.remote.pageNum, total: conflict.book.pages })}
-          {:else}
-            {t('conflict.page', { page: conflict.remote.pageNum })}
-          {/if}
+          {formatConflictRemotePosition(conflict.book, conflict.remote)}
           {#if conflictRemoteUpdatedAt}
             · {new Date(conflictRemoteUpdatedAt).toLocaleString(getResolvedLocale())}
           {/if}
         </dd>
       </div>
     </dl>
-    <div class="mt-6 grid gap-3">
+    <div class="mt-6 grid grid-cols-1 gap-3">
       {#if conflictError}
         <p class="break-words text-sm text-error-700-300" role="alert">{conflictError}</p>
       {/if}
@@ -9139,7 +9680,7 @@
         onclick={() => {
           readingSessionSeq += 1;
           reading = buildLocalReading(conflict!.book, conflict!.url, conflict!.local);
-          closeConflict();
+          dismissConflict({ restoreFocus: false });
           void syncProgress(false);
         }}
       >
@@ -9161,8 +9702,8 @@
         {t('common.cancel')}
       </button>
     </div>
-  {/if}
-</ModalDialog>
+  </DialogShell>
+{/if}
 
 {#if settingsVisible}
   <DialogShell
@@ -9187,8 +9728,11 @@
     }}
   >
     {#snippet header()}
-      <div class="flex items-center justify-between gap-3">
-        <h2 id="library-settings-title" class="min-w-0 break-words font-serif text-2xl sm:text-3xl">
+      <div class="flex items-start justify-between gap-3">
+        <h2
+          id="library-settings-title"
+          class="min-w-0 flex-1 [overflow-wrap:anywhere] font-serif text-2xl leading-tight sm:text-3xl"
+        >
           {t('settings.title')}
         </h2>
         <button
@@ -9201,6 +9745,7 @@
             deletingServer ||
             retryingCredentialCleanup}
           aria-label={t('settings.closeAriaLabel')}
+          title={t('common.close')}
         >
           <svg aria-hidden="true" viewBox="0 0 24 24" class="h-5 w-5">
             <path

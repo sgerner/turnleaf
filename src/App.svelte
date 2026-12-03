@@ -1,5 +1,4 @@
 <script lang="ts">
-  import LanguageSelect from './lib/components/LanguageSelect.svelte';
   import { App } from '@capacitor/app';
   import { Capacitor } from '@capacitor/core';
   import { Network, type ConnectionStatus } from '@capacitor/network';
@@ -30,10 +29,14 @@
     initLocale,
     LOCALE_PREFERENCE_KEY,
     normalizeLocalePreference,
+    readBootLocaleCache,
     refreshSystemLocale,
     setLocalePreference,
+    SUPPORTED_LOCALES,
     syncDocumentLang,
     t,
+    writeBootLocaleCache,
+    type LocalePreference,
     type MessageKey,
   } from './lib/i18n/index.svelte';
   import {
@@ -76,14 +79,18 @@
     type ReadingNotesBookBackup,
   } from './lib/reader/notes-backup';
   import {
-    DEFAULT_MODE,
     DEFAULT_THEME,
+    isNonEinkSkeletonTheme,
     isSkeletonTheme,
     loadTheme,
     normalizeUiMode,
     readBootThemeCache,
+    readLastColorThemeCache,
+    resolveSystemUiMode,
     syncShellAppearanceChrome,
     writeBootThemeCache,
+    writeLastColorThemeCache,
+    type NonEinkSkeletonTheme,
     type SkeletonTheme,
     type UiMode,
   } from './lib/themes/themes';
@@ -123,12 +130,24 @@
     if (typeof document !== 'undefined') {
       const domTheme = document.documentElement.dataset.theme;
       const domMode = document.documentElement.dataset.mode;
+      const hasMatchMedia =
+        typeof window !== 'undefined' && typeof window.matchMedia === 'function';
       return {
         theme: domTheme && isSkeletonTheme(domTheme) ? domTheme : DEFAULT_THEME,
-        mode: normalizeUiMode(domMode),
+        mode:
+          domMode === 'light'
+            ? 'light'
+            : hasMatchMedia
+              ? resolveSystemUiMode()
+              : normalizeUiMode(domMode),
       };
     }
-    return { theme: DEFAULT_THEME, mode: DEFAULT_MODE };
+    return { theme: DEFAULT_THEME, mode: resolveSystemUiMode() };
+  }
+
+  function resolveInitialLastColorTheme(startTheme: SkeletonTheme): NonEinkSkeletonTheme {
+    if (isNonEinkSkeletonTheme(startTheme)) return startTheme;
+    return readLastColorThemeCache() ?? DEFAULT_THEME;
   }
 
   const bootAppearance = resolveInitialAppearance();
@@ -160,6 +179,16 @@
   let verifyServerIdentity = $state(false);
   let uiTheme = $state<SkeletonTheme>(untrack(() => initialTheme ?? bootAppearance.theme));
   let uiMode = $state<UiMode>(untrack(() => initialMode ?? bootAppearance.mode));
+  let lastColorTheme = $state<NonEinkSkeletonTheme>(
+    untrack(() => resolveInitialLastColorTheme(initialTheme ?? bootAppearance.theme)),
+  );
+  let setupThemeOverride: SkeletonTheme | null = null;
+  let setupModeOverride: UiMode | null = null;
+  let setupLocaleOverride: LocalePreference | null = null;
+  let hydratedLocalePreference: LocalePreference | null = untrack(() => {
+    const cached = readBootLocaleCache();
+    return cached && cached === getLocalePreference() ? cached : null;
+  });
   let readerOpen = $state(false);
   let releaseBanner = $state<ReleaseBanner | null>(null);
   let releaseBannerManual = $state(false);
@@ -287,11 +316,17 @@
           return;
         }
       }
-      const localePromise = initLocale(preferences.get(LOCALE_PREFERENCE_KEY));
-      const savedTheme = preferences.get(themePreferenceKey);
-      const savedMode = preferences.get(modePreferenceKey);
+      const rawSavedLocale = preferences.get(LOCALE_PREFERENCE_KEY);
+      if (rawSavedLocale) {
+        hydratedLocalePreference = normalizeLocalePreference(rawSavedLocale);
+      }
+      const savedLocale = rawSavedLocale ?? setupLocaleOverride;
+      const localePromise = initLocale(savedLocale);
+      const savedTheme = preferences.get(themePreferenceKey) ?? setupThemeOverride ?? undefined;
+      const savedMode = preferences.get(modePreferenceKey) ?? setupModeOverride ?? undefined;
       const requestedTheme = savedTheme && isSkeletonTheme(savedTheme) ? savedTheme : DEFAULT_THEME;
-      const resolvedMode = normalizeUiMode(savedMode);
+      const resolvedMode: UiMode =
+        savedMode === 'light' || savedMode === 'dark' ? savedMode : resolveSystemUiMode();
       const themePromise = loadTheme(requestedTheme).catch(() => false);
 
       const savedStaleRefs = parseStaleCredentialRefs(
@@ -412,6 +447,10 @@
       const resolvedTheme: SkeletonTheme = themeLoaded ? requestedTheme : DEFAULT_THEME;
       uiTheme = resolvedTheme;
       uiMode = resolvedMode;
+      if (isNonEinkSkeletonTheme(resolvedTheme)) {
+        lastColorTheme = resolvedTheme;
+        writeLastColorThemeCache(resolvedTheme);
+      }
       if (savedTheme !== undefined || savedMode !== undefined) {
         writeBootThemeCache(resolvedTheme, resolvedMode);
       }
@@ -565,6 +604,10 @@
   }
 
   async function repairLocalData(): Promise<void> {
+    const preservedTheme = uiTheme;
+    const preservedLastColorTheme = lastColorTheme;
+    const preservedMode = uiMode;
+    const preservedLocale = setupLocaleOverride ?? hydratedLocalePreference;
     repairing = true;
     try {
       const durableBeforeReset = await readDurableReadingNotesRecovery();
@@ -588,6 +631,17 @@
         }
         await database.resetLocalDatabase();
         clearBootLocaleCache();
+        setupThemeOverride = preservedTheme;
+        setupModeOverride = preservedMode;
+        setupLocaleOverride = preservedLocale;
+        hydratedLocalePreference = preservedLocale;
+        if (preservedLastColorTheme !== DEFAULT_THEME) {
+          writeLastColorThemeCache(preservedLastColorTheme);
+        }
+        writeBootThemeCache(preservedTheme, preservedMode);
+        if (preservedLocale && preservedLocale !== 'system') {
+          writeBootLocaleCache(preservedLocale);
+        }
         releaseCheckRevision += 1;
         dismissedReleaseVersion = null;
         releaseBanner = null;
@@ -624,6 +678,15 @@
           startupError = 'app.error.notesRestoreFailed';
           return;
         }
+      }
+      if ('setPreference' in database && typeof database.setPreference === 'function') {
+        await Promise.all([
+          database.setPreference(themePreferenceKey, preservedTheme).catch(() => {}),
+          database.setPreference(modePreferenceKey, preservedMode).catch(() => {}),
+          ...(preservedLocale
+            ? [database.setPreference(LOCALE_PREFERENCE_KEY, preservedLocale).catch(() => {})]
+            : []),
+        ]);
       }
       await loadLocalData({ skipRecoveryReplay: true });
       if (!startupError) {
@@ -773,6 +836,41 @@
   }
 
   let startupLocaleSwitchSequence = 0;
+  let setupThemeSwitchSequence = 0;
+
+  function canPersistSetupPreference(): boolean {
+    return (
+      (!startupError || server !== null) &&
+      'setPreference' in database &&
+      typeof database.setPreference === 'function'
+    );
+  }
+
+  async function updateSetupMode(nextMode: UiMode): Promise<void> {
+    setupModeOverride = nextMode;
+    uiMode = nextMode;
+    writeBootThemeCache(uiTheme, nextMode);
+    if (canPersistSetupPreference()) {
+      await database.setPreference(modePreferenceKey, nextMode).catch(() => {});
+    }
+  }
+
+  async function toggleSetupEink(): Promise<void> {
+    const requestId = ++setupThemeSwitchSequence;
+    const targetTheme: SkeletonTheme = uiTheme === 'eink' ? lastColorTheme : 'eink';
+    if (isNonEinkSkeletonTheme(uiTheme)) {
+      lastColorTheme = uiTheme;
+      writeLastColorThemeCache(uiTheme);
+    }
+    const loaded = await loadTheme(targetTheme).catch(() => false);
+    if (requestId !== setupThemeSwitchSequence || destroyed || !mounted || !loaded) return;
+    setupThemeOverride = targetTheme;
+    uiTheme = targetTheme;
+    writeBootThemeCache(targetTheme, uiMode);
+    if (canPersistSetupPreference()) {
+      await database.setPreference(themePreferenceKey, targetTheme).catch(() => {});
+    }
+  }
 
   async function updateStartupLocale(event: Event): Promise<void> {
     const select = event.currentTarget as HTMLSelectElement;
@@ -784,7 +882,8 @@
       select.value = getLocalePreference();
       return;
     }
-    if (server && 'setPreference' in database && typeof database.setPreference === 'function') {
+    setupLocaleOverride = next;
+    if (canPersistSetupPreference()) {
       await database.setPreference(LOCALE_PREFERENCE_KEY, next).catch(() => {});
     }
   }
@@ -915,7 +1014,13 @@
         initialNotePreferences={preloaded?.notePreferences}
         initialNetworkStatus={preloaded?.networkStatus}
         initialNetworkHandoff={preloaded?.networkHandoff}
-        onThemeChange={(value) => (uiTheme = value)}
+        onThemeChange={(value) => {
+          uiTheme = value;
+          if (isNonEinkSkeletonTheme(value)) {
+            lastColorTheme = value;
+            writeLastColorThemeCache(value);
+          }
+        }}
         onModeChange={(value) => (uiMode = value)}
         onApiKeyChange={(value) => (apiKey = value)}
         onServerChange={(updatedServer, nextKey) => {
@@ -947,130 +1052,218 @@
         onOverlayActiveChange={(active) => (stageOverlayActive = active)}
         onCheckForUpdates={checkForReleaseManual}
       />
-    {:else if startupError}
-      <main class="px-4 pb-6 pt-[max(1.5rem,env(safe-area-inset-top))]">
-        <div class="alert preset-tonal-error mx-auto flex max-w-lg flex-col gap-3">
-          <h1
-            class="break-words font-serif text-xl"
-            tabindex="-1"
-            data-view-focus
-            use:focusViewEntry
-          >
-            {t('app.startupErrorTitle')}
-          </h1>
-          <div class="max-w-xs">
-            <LanguageSelect
-              id="startup-language"
-              onchange={(event) => void updateStartupLocale(event)}
-            />
-          </div>
-          <p class="break-words" role="alert">{t(startupError)}</p>
-          {#if salvagedNotes.length > 0 && !server}
-            <div class="rounded-lg preset-tonal-surface p-3">
-              <p class="break-words text-sm text-surface-950-50">
-                {salvagedRestorePending
-                  ? t('app.salvagedHeldInMemory')
-                  : t('app.salvagedFoundBeforeReset')}
-              </p>
-              <div class="mt-2 flex flex-wrap gap-2">
-                <button
-                  class="btn btn-sm btn-multiline min-h-11 preset-tonal-primary !text-sm"
-                  type="button"
-                  disabled={repairing || exportingStartupNotes}
-                  onclick={() => void exportSalvagedStartupNotes('json')}
-                >
-                  {t('notesBackup.exportJsonBackup')}
-                </button>
-                <button
-                  class="btn btn-sm btn-multiline min-h-11 preset-tonal-surface !text-sm"
-                  type="button"
-                  disabled={repairing || exportingStartupNotes}
-                  onclick={() => void exportSalvagedStartupNotes('markdown')}
-                >
-                  {t('reader.annotations.exportMarkdown')}
-                </button>
-                <button
-                  class="btn btn-sm btn-multiline min-h-11 preset-tonal-surface !text-sm"
-                  type="button"
-                  disabled={repairing || exportingStartupNotes}
-                  onclick={() => void exportSalvagedStartupNotes('json', true)}
-                >
-                  {t('notesBackup.copyJson')}
-                </button>
-              </div>
-              {#if startupExportMessage}
-                <p class="mt-2 break-words text-sm" role="status">{startupExportMessage}</p>
-              {/if}
-              {#if startupExportFallback}
-                <label class="label mt-2">
-                  <span class="label-text text-xs">{t('notesBackup.exportedReadingNotes')}</span>
-                  <textarea class="textarea min-h-24 text-xs" readonly value={startupExportFallback}
-                  ></textarea>
-                </label>
-              {/if}
-            </div>
-          {/if}
-          <div class="flex flex-wrap gap-2">
-            <button
-              class="btn btn-sm btn-multiline min-h-11 preset-filled-error-500 !text-sm"
-              type="button"
-              onclick={retryStartupAction}
-              disabled={repairing}
-            >
-              {t('common.retry')}
-            </button>
-            {#if server}
-              <button
-                class="btn btn-sm btn-multiline min-h-11 preset-tonal-surface !text-sm"
-                type="button"
-                onclick={() => (startupError = null)}
-              >
-                {t('app.enterAuthKey')}
-              </button>
-            {:else if !salvagedRestorePending}
-              <button
-                class="btn btn-sm btn-multiline min-h-11 preset-tonal-error !text-sm"
-                type="button"
-                disabled={repairing}
-                onclick={() => {
-                  if (window.confirm(t('app.resetLocalDataConfirm'))) {
-                    void repairLocalData();
-                  }
-                }}
-              >
-                {repairing ? t('app.resetting') : t('app.resetLocalData')}
-              </button>
-            {/if}
-          </div>
-          <DiagnosticsPanel compact kavitaVersion={server?.kavitaVersion} />
-        </div>
-      </main>
     {:else}
-      <Onboarding
-        savedServer={server}
-        autoFocus={autoFocusOnboarding}
-        previousStaleCredentialRefs={staleCredentialRefs}
-        previousCleanupJournal={pendingCleanupJournal}
-        {registerBackHandler}
-        onConnected={(
-          connected,
-          key,
-          nextStaleRefs = [],
-          nextCleanupWarning = null,
-          nextVerifyIdentity = false,
-          nextCleanupJournal = createEmptyPendingCleanupJournal(),
-        ) => {
-          disposeActiveNetworkHandoff();
-          startupLibrary = null;
-          autoFocusOnboarding = false;
-          staleCredentialRefs = [...nextStaleRefs];
-          pendingCleanupJournal = nextCleanupJournal;
-          credentialCleanupWarning = nextCleanupWarning;
-          verifyServerIdentity = nextVerifyIdentity;
-          apiKey = key;
-          server = connected;
-        }}
-      />
+      <div class="flex min-h-full flex-col">
+        <section
+          data-setup-toolbar
+          aria-label={t('app.setupToolbarAriaLabel')}
+          class="mx-auto w-full max-w-5xl shrink-0 px-4 pt-[max(0.75rem,env(safe-area-inset-top))] sm:px-8"
+        >
+          <div
+            class="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--control-border)] preset-filled-surface-50-950 p-2"
+          >
+            <div
+              class="flex min-w-0 max-w-full flex-wrap items-center gap-2"
+              role="group"
+              aria-label={t('settings.appearanceTitle')}
+            >
+              <button
+                type="button"
+                data-setup-mode="light"
+                aria-pressed={uiMode === 'light'}
+                class="btn btn-sm btn-multiline min-h-11 {uiMode === 'light'
+                  ? 'preset-filled-primary-700-300'
+                  : 'preset-tonal-surface'}"
+                onclick={() => void updateSetupMode('light')}
+              >
+                <svg aria-hidden="true" viewBox="0 0 24 24" class="h-4 w-4 shrink-0">
+                  <path
+                    fill="currentColor"
+                    d="M6.76 4.84l-1.8-1.79-1.41 1.41 1.79 1.79 1.42-1.41zM4 10.5H1v2h3v-2zm9-9.95h-2V3.5h2V.55zm7.45 3.91l-1.41-1.41-1.79 1.79 1.41 1.41 1.79-1.79zm-3.21 13.7l1.79 1.8 1.41-1.41-1.8-1.79-1.4 1.4zM20 10.5v2h3v-2h-3zm-8-5c-3.31 0-6 2.69-6 6s2.69 6 6 6 6-2.69 6-6-2.69-6-6-6zm-1 16.95h2V19.5h-2v2.95zm-7.45-3.91l1.41 1.41 1.79-1.8-1.41-1.41-1.79 1.8z"
+                  />
+                </svg>
+                <span>{t('common.light')}</span>
+              </button>
+              <button
+                type="button"
+                data-setup-mode="dark"
+                aria-pressed={uiMode === 'dark'}
+                class="btn btn-sm btn-multiline min-h-11 {uiMode === 'dark'
+                  ? 'preset-filled-primary-700-300'
+                  : 'preset-tonal-surface'}"
+                onclick={() => void updateSetupMode('dark')}
+              >
+                <svg aria-hidden="true" viewBox="0 0 24 24" class="h-4 w-4 shrink-0">
+                  <path
+                    fill="currentColor"
+                    d="M12 3a9 9 0 1 0 9 9c0-.46-.04-.92-.1-1.36a5.39 5.39 0 0 1-4.4 2.26 5.4 5.4 0 0 1-3.14-9.8c-.44-.06-.9-.1-1.36-.1z"
+                  />
+                </svg>
+                <span>{t('common.dark')}</span>
+              </button>
+              <button
+                type="button"
+                data-setup-eink
+                aria-pressed={uiTheme === 'eink'}
+                class="btn btn-sm btn-multiline min-h-11 {uiTheme === 'eink'
+                  ? 'preset-filled-primary-700-300'
+                  : 'preset-tonal-surface'}"
+                onclick={() => void toggleSetupEink()}
+              >
+                <span>{t('common.eink')}</span>
+              </button>
+            </div>
+
+            <div class="min-w-0 max-w-full flex-1 basis-[min(100%,11rem)] sm:flex-initial sm:w-52">
+              <label
+                class="sr-only"
+                for={startupError ? 'startup-language' : 'onboarding-language'}
+              >
+                {t('settings.languageTitle')}
+              </label>
+              <select
+                id={startupError ? 'startup-language' : 'onboarding-language'}
+                data-language-select
+                aria-label={t('settings.languageTitle')}
+                class="select preset-tonal-surface min-h-11 w-full max-w-full"
+                value={getLocalePreference()}
+                onchange={(event) => void updateStartupLocale(event)}
+              >
+                <option value="system">{t('settings.languageSystemDefault')}</option>
+                {#each SUPPORTED_LOCALES as option (option.code)}
+                  <option value={option.code} lang={option.code}>{option.nativeName}</option>
+                {/each}
+              </select>
+            </div>
+          </div>
+        </section>
+
+        {#if startupError}
+          <main class="px-4 pb-6 pt-4">
+            <div class="alert preset-tonal-error mx-auto flex max-w-lg flex-col gap-3">
+              <h1
+                class="break-words font-serif text-xl"
+                tabindex="-1"
+                data-view-focus
+                use:focusViewEntry
+              >
+                {t('app.startupErrorTitle')}
+              </h1>
+              <p class="break-words" role="alert">{t(startupError)}</p>
+              {#if salvagedNotes.length > 0 && !server}
+                <div class="rounded-lg preset-tonal-surface p-3">
+                  <p class="break-words text-sm text-surface-950-50">
+                    {salvagedRestorePending
+                      ? t('app.salvagedHeldInMemory')
+                      : t('app.salvagedFoundBeforeReset')}
+                  </p>
+                  <div class="mt-2 flex flex-wrap gap-2">
+                    <button
+                      class="btn btn-sm btn-multiline min-h-11 preset-tonal-primary !text-sm"
+                      type="button"
+                      disabled={repairing || exportingStartupNotes}
+                      onclick={() => void exportSalvagedStartupNotes('json')}
+                    >
+                      {t('notesBackup.exportJsonBackup')}
+                    </button>
+                    <button
+                      class="btn btn-sm btn-multiline min-h-11 preset-tonal-surface !text-sm"
+                      type="button"
+                      disabled={repairing || exportingStartupNotes}
+                      onclick={() => void exportSalvagedStartupNotes('markdown')}
+                    >
+                      {t('reader.annotations.exportMarkdown')}
+                    </button>
+                    <button
+                      class="btn btn-sm btn-multiline min-h-11 preset-tonal-surface !text-sm"
+                      type="button"
+                      disabled={repairing || exportingStartupNotes}
+                      onclick={() => void exportSalvagedStartupNotes('json', true)}
+                    >
+                      {t('notesBackup.copyJson')}
+                    </button>
+                  </div>
+                  {#if startupExportMessage}
+                    <p class="mt-2 break-words text-sm" role="status">{startupExportMessage}</p>
+                  {/if}
+                  {#if startupExportFallback}
+                    <label class="label mt-2">
+                      <span class="label-text text-xs">
+                        {t('notesBackup.exportedReadingNotes')}
+                      </span>
+                      <textarea
+                        class="textarea min-h-24 text-xs"
+                        readonly
+                        value={startupExportFallback}></textarea>
+                    </label>
+                  {/if}
+                </div>
+              {/if}
+              <div class="flex flex-wrap gap-2">
+                <button
+                  class="btn btn-sm btn-multiline min-h-11 preset-filled-error-500 !text-sm"
+                  type="button"
+                  onclick={retryStartupAction}
+                  disabled={repairing}
+                >
+                  {t('common.retry')}
+                </button>
+                {#if server}
+                  <button
+                    class="btn btn-sm btn-multiline min-h-11 preset-tonal-surface !text-sm"
+                    type="button"
+                    onclick={() => (startupError = null)}
+                  >
+                    {t('app.enterAuthKey')}
+                  </button>
+                {:else if !salvagedRestorePending}
+                  <button
+                    class="btn btn-sm btn-multiline min-h-11 preset-tonal-error !text-sm"
+                    type="button"
+                    disabled={repairing}
+                    onclick={() => {
+                      if (window.confirm(t('app.resetLocalDataConfirm'))) {
+                        void repairLocalData();
+                      }
+                    }}
+                  >
+                    {repairing ? t('app.resetting') : t('app.resetLocalData')}
+                  </button>
+                {/if}
+              </div>
+              <DiagnosticsPanel compact kavitaVersion={server?.kavitaVersion} />
+            </div>
+          </main>
+        {:else}
+          <Onboarding
+            savedServer={server}
+            autoFocus={autoFocusOnboarding}
+            eink={uiTheme === 'eink'}
+            showLanguageSelect={false}
+            previousStaleCredentialRefs={staleCredentialRefs}
+            previousCleanupJournal={pendingCleanupJournal}
+            {registerBackHandler}
+            onConnected={(
+              connected,
+              key,
+              nextStaleRefs = [],
+              nextCleanupWarning = null,
+              nextVerifyIdentity = false,
+              nextCleanupJournal = createEmptyPendingCleanupJournal(),
+            ) => {
+              disposeActiveNetworkHandoff();
+              startupLibrary = null;
+              autoFocusOnboarding = false;
+              staleCredentialRefs = [...nextStaleRefs];
+              pendingCleanupJournal = nextCleanupJournal;
+              credentialCleanupWarning = nextCleanupWarning;
+              verifyServerIdentity = nextVerifyIdentity;
+              apiKey = key;
+              server = connected;
+            }}
+          />
+        {/if}
+      </div>
     {/if}
   </div>
 </div>
@@ -1120,6 +1313,14 @@
         transparent 40%
       ),
       var(--color-root-bg-dark);
+  }
+
+  :global([data-theme='eink']) .app-shell {
+    background: var(--color-root-bg-light);
+  }
+
+  :global([data-theme='eink'][data-mode='dark']) .app-shell {
+    background: var(--color-root-bg-dark);
   }
 
   .app-ambient {

@@ -67,8 +67,10 @@ export function buildXcodeSimulatorArgs({
   ];
 }
 
+const XCODE_DIAGNOSTIC_PATTERN = /\b(error:|fatal error:|xcodebuild: error:|warning:)/i;
+
 export function extractXcodeErrors(lines, maxLines = 12) {
-  const matched = lines.filter((line) => /\b(error:|fatal error:|xcodebuild: error:)/i.test(line));
+  const matched = lines.filter((line) => XCODE_DIAGNOSTIC_PATTERN.test(line));
   const selected = matched.length > 0 ? matched.slice(-maxLines) : lines.slice(-maxLines);
   return selected.map((line) => line.trim()).filter(Boolean);
 }
@@ -102,7 +104,7 @@ export function runXcodeBuild(
       if (recentLines.length > 40) {
         recentLines.shift();
       }
-      if (/\b(error:|fatal error:|xcodebuild: error:)/i.test(line)) {
+      if (XCODE_DIAGNOSTIC_PATTERN.test(line)) {
         errorLines.push(line);
         if (errorLines.length > 20) {
           errorLines.shift();
