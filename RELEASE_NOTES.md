@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- feat: turn EPUB pages with swipes and jump within chapters
+
+- feat: bundle reading and accessible font presets with a publisher font option
+
+- fix: preserve keyboard focus when switching views or clearing library filters
+
+- fix: keep Kavita EPUB catalogs scoped to book and light novel libraries
+
 - feat: retain Kavita volume order and show book synopses and continuation
 
 - feat: adjust EPUB letter spacing and word spacing
@@ -19,8 +27,6 @@
 - feat: show a bookmark toggle for the visible EPUB page
 
 - perf: batch confirmed EPUB cleanup and reconcile the affected Library rows
-
-- feat: add swipe turns and intra-chapter scrubbing
 
 - feat: cancel EPUB downloads and retry failed downloads from the Library
 
@@ -41,12 +47,19 @@
 - fix: stack reader controls and unify Back and Escape dismissal
 
 - fix: remove saved reader preferences with deleted servers
+
 - fix: validate cover image formats and truncate overwritten note exports
+
 - fix(sync): keep saved progress until a remote XPath target is restored
+
 - feat: add searchable, bounded author and series filters
+
 - fix: stream Android transfers into private storage and export notes through the system picker
+
 - fix: settle canceled Kavita reads during native requests and transport checks
+
 - feat: follow Android per-app languages and preserve scripts in library search
+
 - fix: verify SQLite locks and handle closure during cold reset
 - feat: continue EPUB search results in bounded batches
 - feat: share the language selector and follow system language changes
