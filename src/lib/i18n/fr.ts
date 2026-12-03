@@ -11,11 +11,13 @@ export const fr: PartialMessages = {
   'common.back': 'Retour',
   'common.light': 'Clair',
   'common.dark': 'Sombre',
+  'common.eink': 'Encre électronique',
   'common.opensInNewTab': '(s’ouvre dans un nouvel onglet)',
   'confirm.errorFailed': 'L’action n’a pas pu être effectuée. Réessayez.',
 
   // App shell, startup & release banner
   'app.openingAriaLabel': 'Ouverture de Turnleaf',
+  'app.setupToolbarAriaLabel': 'Apparence et langue de configuration',
   'app.openingLibrary': 'Ouverture de votre bibliothèque…',
   'app.startupErrorTitle': 'Impossible d’ouvrir Turnleaf',
   'app.updateAvailable': 'Mise à jour disponible',
@@ -23,6 +25,8 @@ export const fr: PartialMessages = {
   'app.updateFoundManual': 'Une nouvelle version GitHub est disponible.',
   'app.downloadApk': 'Télécharger l’APK',
   'app.releaseNotes': 'Notes de version',
+  'app.releasePublishedOn': 'Publié le {date}',
+  'app.releaseApkSize': 'APK {size} Mo',
   'app.enterAuthKey': 'Saisir la clé d’authentification',
   'app.resetLocalData': 'Réinitialiser les données locales',
   'app.resetting': 'Réinitialisation…',
@@ -183,6 +187,10 @@ export const fr: PartialMessages = {
   'library.allAuthors': 'Tous les auteurs',
   'library.series': 'Série',
   'library.allSeries': 'Toutes les séries',
+  'library.activeAuthorChip': 'Auteur : {author}',
+  'library.clearAuthorChipAriaLabel': 'Auteur : {author}, effacer le filtre',
+  'library.activeSeriesChip': 'Série : {series}',
+  'library.clearSeriesChipAriaLabel': 'Série : {series}, effacer le filtre',
   'library.clearFilterValue': 'Effacer le filtre {label}',
   'library.filterSelectedAnnouncement': '{label} : {value}',
   'library.filterMatchesShown': '{shown} options disponibles.',
@@ -348,6 +356,8 @@ export const fr: PartialMessages = {
   'bookActions.downloadForOffline': 'Télécharger pour lecture hors ligne',
   'bookActions.savedOnThisDevice': 'Enregistré sur cet appareil',
   'bookActions.syncFurthestRead': 'Synchroniser la lecture la plus avancée',
+  'bookActions.filterBySeries': 'Filtrer par série : {series}',
+  'bookActions.filterByAuthor': 'Filtrer par auteur : {author}',
   'bookActions.markAsRead': 'Marquer comme lu',
   'bookActions.removeDownload': 'Supprimer le téléchargement',
 
@@ -388,8 +398,11 @@ export const fr: PartialMessages = {
   'conflict.descriptionSuffix': '.',
   'conflict.thisDevice': 'Cet appareil',
   'conflict.kavita': 'Kavita',
-  'conflict.pageOf': 'Page {page} sur {total}',
-  'conflict.page': 'Page {page}',
+  'conflict.percentWithChapter': '{percent}% ({chapter})',
+  'conflict.percentSectionOf': '{percent}% (Section {section} sur {total})',
+  'conflict.percentSection': '{percent}% (Section {section})',
+  'conflict.percentOnly': '{percent}%',
+  'conflict.section': 'Section {section}',
   'conflict.continueLocal': 'Continuer depuis cet appareil',
   'conflict.continueKavita': 'Continuer depuis Kavita',
   'conflict.savingChoice': 'Enregistrement du choix…',
@@ -464,6 +477,17 @@ export const fr: PartialMessages = {
   'settings.checkingForUpdates': 'Recherche de mises à jour…',
   'settings.noUpdatesFound': 'Aucune version plus récente n’a été trouvée pour Turnleaf {version}.',
   'settings.updatesOffline': 'Connectez-vous à Internet pour rechercher des mises à jour.',
+  'settings.openGithubReleases': 'Ouvrir GitHub Releases',
+  'settings.updatesErrorRateLimited':
+    'Limite de requêtes GitHub atteinte. Réessayez plus tard ou ouvrez GitHub Releases.',
+  'settings.updatesErrorTimeout':
+    'Délai d’attente dépassé lors de la vérification de GitHub Releases. Vérifiez votre connexion ou ouvrez GitHub Releases.',
+  'settings.updatesErrorHttpStatus':
+    'GitHub Releases a renvoyé HTTP {status}. Réessayez plus tard ou ouvrez GitHub Releases.',
+  'settings.updatesErrorHttp':
+    'GitHub Releases a renvoyé une réponse inattendue. Réessayez plus tard ou ouvrez GitHub Releases.',
+  'settings.updatesErrorNetwork':
+    'Impossible de joindre GitHub Releases. Vérifiez votre connexion Internet ou ouvrez GitHub Releases.',
   'settings.deleteServerConfirmTitle': 'Supprimer ce serveur ?',
   'settings.deleteServerConfirmBody':
     'Cela supprime la connexion au serveur, les livres téléchargés, les couvertures en cache et la progression locale de cet appareil.',
@@ -489,6 +513,8 @@ export const fr: PartialMessages = {
   'reader.liveLocation': '{section}, page {page} sur {total}, {progress} terminé.',
   'reader.keyboardHelp':
     'Utilisez Gauche, Haut, Page préc. ou Maj+Espace pour la page précédente. Utilisez Droite, Bas, Page suiv. ou Espace pour la page suivante. Appuyez sur Échap pour fermer un panneau ou effacer la sélection.',
+  'reader.keyboardHelpRtl':
+    'Utilisez Droite, Haut, Page préc. ou Maj+Espace pour la page précédente. Utilisez Gauche, Bas, Page suiv. ou Espace pour la page suivante. Appuyez sur Échap pour fermer un panneau ou effacer la sélection.',
   'reader.pageNavigationAriaLabel': 'Navigation de page',
   'reader.previousPage': 'Page précédente',
   'reader.nextPage': 'Page suivante',
@@ -496,6 +522,10 @@ export const fr: PartialMessages = {
   'reader.hideControls': 'Masquer les contrôles de lecture',
   'reader.returnToLinkAriaLabel': 'Revenir au lien d’origine',
   'reader.returnToLink': 'Revenir au lien',
+  'reader.returnToPreviousAriaLabel': 'Revenir à la position de lecture précédente',
+  'reader.returnToPreviousPage': 'Revenir à la page précédente',
+  'reader.pageOfProgress': 'Page {page} sur {total} · {progress}',
+  'reader.scrubBookProgressAriaLabel': 'Parcourir la progression de lecture du livre',
   'reader.bookProgressAriaLabel': 'Progression de lecture du livre',
   'reader.toolbar.backAriaLabel': 'Retour à la bibliothèque',
   'reader.toolbar.contents': 'Sommaire',
@@ -526,6 +556,8 @@ export const fr: PartialMessages = {
   'reader.appearance.fontBook': 'Sérif livre',
   'reader.appearance.fontSans': 'Sans moderne',
   'reader.appearance.fontAccessible': 'Accessible',
+  'reader.appearance.fontDyslexic': 'OpenDyslexic',
+  'reader.appearance.fontPublisher': 'Par défaut de l’éditeur',
   'reader.appearance.textSize': 'Taille du texte',
   'reader.appearance.pixels': '{value} pixels',
   'reader.appearance.lineHeight': 'Interligne',
@@ -534,6 +566,7 @@ export const fr: PartialMessages = {
   'reader.appearance.paragraphSpacing': 'Espacement des paragraphes',
   'reader.appearance.letterSpacing': 'Espacement des lettres',
   'reader.appearance.wordSpacing': 'Espacement des mots',
+  'reader.appearance.textIndent': 'Retrait de paragraphe',
   'reader.appearance.em': '{value} em',
   'reader.appearance.alignment': 'Alignement',
   'reader.appearance.alignmentNatural': 'Naturel',
@@ -548,6 +581,23 @@ export const fr: PartialMessages = {
   'reader.toc.title': 'Sommaire',
   'reader.toc.closeAriaLabel': 'Fermer le sommaire',
   'reader.toc.empty': 'Cet EPUB ne contient pas de sommaire.',
+
+  // Reader jump panel
+  'reader.jump.title': 'Aller à une page ou un pourcentage',
+  'reader.jump.closeAriaLabel': 'Fermer aller à une page ou un pourcentage',
+  'reader.jump.openWithLocationAriaLabel':
+    'Aller à une page ou un pourcentage, page {page} sur {total}, {percent}% terminé',
+  'reader.jump.locationSummary': '{section} · Page {page} sur {total} · {percent}%',
+  'reader.jump.bookProgressLabel': 'Progression du livre :',
+  'reader.jump.bookProgressAriaLabel': 'Pourcentage de progression du livre',
+  'reader.jump.chapterPageLabel': 'Page du chapitre (1–{max})',
+  'reader.jump.goToPage': 'Aller à la page',
+  'reader.jump.bookPercentLabel': 'Pourcentage du livre (0–100%)',
+  'reader.jump.goToPercent': 'Aller à %',
+  'reader.jump.error.positionUnavailable': 'Impossible d’ouvrir cette position du livre.',
+  'reader.jump.error.pageRange': 'Entrez une page comprise entre 1 et {max}.',
+  'reader.jump.error.pageUnavailable': 'Impossible d’ouvrir cette page.',
+  'reader.jump.error.percentRange': 'Entrez un pourcentage compris entre 0 et 100.',
 
   // Reader search panel
   'reader.search.title': 'Rechercher dans ce livre',
@@ -685,6 +735,8 @@ export const fr: PartialMessages = {
     'Cet emplacement enregistré n’est plus disponible dans l’EPUB actuel.',
   'reader.error.linkLocationUnavailable':
     'L’emplacement avant ce lien n’est plus disponible dans l’EPUB actuel.',
+  'reader.error.previousLocationUnavailable':
+    'La position de lecture précédente n’est plus disponible dans l’EPUB actuel.',
   'reader.error.pageDisplayFailed':
     'Impossible d’afficher cette page. Essayez de rouvrir le livre.',
 

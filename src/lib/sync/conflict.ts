@@ -57,6 +57,8 @@ export interface OpenLocalProgress {
   percentage: number;
   pendingSync: boolean;
   xpath: string | null;
+  serverPageNum?: number | null;
+  serverXpath?: string | null;
 }
 
 export interface OpenRemoteProgress {
@@ -65,6 +67,27 @@ export interface OpenRemoteProgress {
 }
 
 export type OpenProgressDecision = 'local' | 'remote' | 'conflict' | 'none';
+
+function normalizeLocatorXPath(xpath: string | null | undefined): string | null {
+  const trimmed = xpath?.trim().replace(/\/+$/, '');
+  return trimmed ? trimmed : null;
+}
+
+function remoteMatchesServerBaseline(
+  local: OpenLocalProgress,
+  remote: OpenRemoteProgress,
+): boolean {
+  const baselinePageNum = local.serverPageNum ?? null;
+  const baselineXpath = normalizeLocatorXPath(local.serverXpath);
+  if (baselinePageNum === null && baselineXpath === null) {
+    return false;
+  }
+  const remoteXpath = normalizeLocatorXPath(remote.bookScrollId);
+  if (baselinePageNum !== null && remote.pageNum !== baselinePageNum) {
+    return false;
+  }
+  return remoteXpath === baselineXpath;
+}
 
 export function chooseOpenProgress(
   local: OpenLocalProgress | null,
@@ -83,9 +106,23 @@ export function chooseOpenProgress(
   );
 
   if (local.pendingSync) {
-    return incompatibleSpine || !local.xpath || remote?.bookScrollId !== local.xpath
-      ? 'conflict'
-      : 'local';
+    const localXpath = normalizeLocatorXPath(local.xpath);
+    const remoteXpath = normalizeLocatorXPath(remote?.bookScrollId);
+    if (!incompatibleSpine && localXpath && remoteXpath === localXpath) return 'local';
+    if (
+      !localXpath &&
+      local.percentage >= 1 &&
+      !remoteXpath &&
+      remote !== null &&
+      bookPages > 0 &&
+      remote.pageNum >= bookPages
+    ) {
+      return 'local';
+    }
+    if (remote !== null && remoteMatchesServerBaseline(local, remote)) {
+      return 'local';
+    }
+    return 'conflict';
   }
 
   if (preferFurthest && remote && bookPages > 0 && remote.pageNum >= bookPages) {

@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -193,6 +193,97 @@ describe('Android Capacitor Gradle manifest validation', () => {
     );
   });
 
+  it('rejects missing, commented-out, overwritten, or disabled JavaCompile warning flags in android/app/build.gradle', () => {
+    const state = readAndroidManifestState(projectRoot);
+
+    const missingXlint = validateAndroidManifests({
+      ...state,
+      appBuildGradleContent: state.appBuildGradleContent.replace(
+        "['-Xlint:all', '-Werror']",
+        "['-Werror']",
+      ),
+    });
+    expect(missingXlint.ok).toBe(false);
+    expect(missingXlint.errors).toEqual([
+      'android/app/build.gradle must configure JavaCompile tasks with "-Xlint:all" in options.compilerArgs.',
+    ]);
+
+    const missingWerror = validateAndroidManifests({
+      ...state,
+      appBuildGradleContent: state.appBuildGradleContent.replace(
+        "['-Xlint:all', '-Werror']",
+        "['-Xlint:all']",
+      ),
+    });
+    expect(missingWerror.ok).toBe(false);
+    expect(missingWerror.errors).toEqual([
+      'android/app/build.gradle must configure JavaCompile tasks with "-Werror" in options.compilerArgs.',
+    ]);
+
+    const commentedJavaCompile = validateAndroidManifests({
+      ...state,
+      appBuildGradleContent: state.appBuildGradleContent.replace(
+        /tasks\.withType\(JavaCompile\)\.configureEach\s*\{[\s\S]*?\}/,
+        (block) => `/* ${block} */`,
+      ),
+    });
+    expect(commentedJavaCompile.ok).toBe(false);
+    expect(commentedJavaCompile.errors).toEqual([
+      'android/app/build.gradle must configure JavaCompile tasks with "-Xlint:all" in options.compilerArgs.',
+      'android/app/build.gradle must configure JavaCompile tasks with "-Werror" in options.compilerArgs.',
+    ]);
+
+    const overwrittenArgs = validateAndroidManifests({
+      ...state,
+      appBuildGradleContent: state.appBuildGradleContent.replace(
+        "options.compilerArgs.addAll(['-Xlint:all', '-Werror'])",
+        "options.compilerArgs.addAll(['-Xlint:all', '-Werror'])\n    options.compilerArgs = ['-Werror']",
+      ),
+    });
+    expect(overwrittenArgs.ok).toBe(false);
+    expect(overwrittenArgs.errors).toEqual([
+      'android/app/build.gradle must configure JavaCompile tasks with "-Xlint:all" in options.compilerArgs.',
+    ]);
+
+    for (const disabledFlag of ['-Xlint:none', '-Xlint:-deprecation', '-nowarn']) {
+      const weakenedFlags = validateAndroidManifests({
+        ...state,
+        appBuildGradleContent: state.appBuildGradleContent.replace(
+          "['-Xlint:all', '-Werror']",
+          `['-Xlint:all', '-Werror', '${disabledFlag}']`,
+        ),
+      });
+      expect(weakenedFlags.ok).toBe(false);
+      expect(weakenedFlags.errors).toEqual([
+        `android/app/build.gradle must not disable javac warnings in JavaCompile tasks (found ${disabledFlag}).`,
+      ]);
+    }
+
+    const disabledOptionsWarnings = validateAndroidManifests({
+      ...state,
+      appBuildGradleContent: state.appBuildGradleContent.replace(
+        "options.compilerArgs.addAll(['-Xlint:all', '-Werror'])",
+        "options.warnings = false\n    options.compilerArgs.addAll(['-Xlint:all', '-Werror'])",
+      ),
+    });
+    expect(disabledOptionsWarnings.ok).toBe(false);
+    expect(disabledOptionsWarnings.errors).toEqual([
+      'android/app/build.gradle must not set options.warnings = false in JavaCompile tasks.',
+    ]);
+
+    const disabledLintWarnings = validateAndroidManifests({
+      ...state,
+      appBuildGradleContent: state.appBuildGradleContent.replace(
+        'warningsAsErrors = true',
+        'warningsAsErrors = false',
+      ),
+    });
+    expect(disabledLintWarnings.ok).toBe(false);
+    expect(disabledLintWarnings.errors).toEqual([
+      'android/app/build.gradle must not set lint warningsAsErrors = false.',
+    ]);
+  });
+
   it('enforces clean git status --porcelain -- android and prints git diff -- android when dirty', () => {
     const cleanExec = vi.fn(() => '');
     expect(() =>
@@ -232,6 +323,7 @@ describe('Android Capacitor Gradle manifest validation', () => {
     try {
       symlinkSync(join(projectRoot, 'node_modules'), join(tempRoot, 'node_modules'), 'dir');
       symlinkSync(join(projectRoot, 'package.json'), join(tempRoot, 'package.json'));
+      symlinkSync(join(projectRoot, 'package-lock.json'), join(tempRoot, 'package-lock.json'));
       symlinkSync(join(projectRoot, 'capacitor.config.ts'), join(tempRoot, 'capacitor.config.ts'));
       symlinkSync(join(projectRoot, 'ios'), join(tempRoot, 'ios'), 'dir');
 
@@ -261,6 +353,59 @@ describe('Android Capacitor Gradle manifest validation', () => {
       expect(logs).toEqual([]);
       expect(errors.join('\n')).toContain('android/app/capacitor.build.gradle');
       expect(errors.join('\n')).toContain('npm run cap:sync');
+    } finally {
+      rmSync(tempRoot, { recursive: true, force: true });
+    }
+  });
+
+  it('surfaces missing or version-skewed package-lock.json through validateCapacitorManifests and cap:check CLI', () => {
+    const tempRoot = mkdtempSync(join(tmpdir(), 'turnleaf-cap-lockfile-'));
+    try {
+      symlinkSync(join(projectRoot, 'node_modules'), join(tempRoot, 'node_modules'), 'dir');
+      symlinkSync(join(projectRoot, 'package.json'), join(tempRoot, 'package.json'));
+      symlinkSync(join(projectRoot, 'capacitor.config.ts'), join(tempRoot, 'capacitor.config.ts'));
+      symlinkSync(join(projectRoot, 'ios'), join(tempRoot, 'ios'), 'dir');
+      symlinkSync(join(projectRoot, 'android'), join(tempRoot, 'android'), 'dir');
+
+      // 1. Missing package-lock.json fails cap:check
+      const missingResult = validateCapacitorManifests(tempRoot);
+      expect(missingResult).toEqual({
+        ok: false,
+        iosOk: false,
+        androidOk: true,
+        errors: ['Missing npm lockfile at package-lock.json.'],
+      });
+
+      // 2. Skewed package-lock.json version and packages[""].version fails cap:check CLI
+      const parsedPkg = JSON.parse(readFileSync(join(projectRoot, 'package.json'), 'utf8'));
+      const skewedLock = JSON.parse(readFileSync(join(projectRoot, 'package-lock.json'), 'utf8'));
+      skewedLock.version = '0.4.0';
+      skewedLock.packages[''].version = '0.4.0';
+      writeFileSync(
+        join(tempRoot, 'package-lock.json'),
+        `${JSON.stringify(skewedLock, null, 2)}\n`,
+      );
+
+      const skewedResult = validateCapacitorManifests(tempRoot);
+      expect(skewedResult).toEqual({
+        ok: false,
+        iosOk: false,
+        androidOk: true,
+        errors: [
+          `package-lock.json version (0.4.0) does not match package.json version ${parsedPkg.version}.`,
+          `package-lock.json packages[""].version (0.4.0) does not match package.json version ${parsedPkg.version}.`,
+        ],
+      });
+
+      const cliErrors = [];
+      const exitCode = runCli(['--root', tempRoot], {
+        log: () => {},
+        errorLog: (msg) => cliErrors.push(msg),
+      });
+      expect(exitCode).toBe(1);
+      expect(cliErrors.join('\n')).toContain('package-lock.json version (0.4.0)');
+      expect(cliErrors.join('\n')).toContain('package-lock.json packages[""].version (0.4.0)');
+      expect(cliErrors.join('\n')).toContain('npm install --package-lock-only');
     } finally {
       rmSync(tempRoot, { recursive: true, force: true });
     }
