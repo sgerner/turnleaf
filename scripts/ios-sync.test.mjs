@@ -20,6 +20,7 @@ import {
 import {
   IOS_CAP_SYNC_TIMEOUT_MS,
   IOS_WEB_BUILD_TIMEOUT_MS,
+  LOCKSTEP_CAPACITOR_PACKAGES,
   canReuseWebBuild,
   computeIosCacheKeys,
   computeIosIntermediatesCacheKeys,
@@ -86,14 +87,30 @@ const samplePbxproj = `// !$*UTF8*$!
 \t\t};
 /* End PBXResourcesBuildPhase section */
 /* Begin XCBuildConfiguration section */
+\t\t504EC3141FED79650016851F /* Debug */ = {
+\t\t\tbuildSettings = {
+\t\t\t\tGCC_TREAT_WARNINGS_AS_ERRORS = YES;
+\t\t\t\tSWIFT_TREAT_WARNINGS_AS_ERRORS = YES;
+\t\t\t};
+\t\t};
+\t\t504EC3151FED79650016851F /* Release */ = {
+\t\t\tbuildSettings = {
+\t\t\t\tGCC_TREAT_WARNINGS_AS_ERRORS = YES;
+\t\t\t\tSWIFT_TREAT_WARNINGS_AS_ERRORS = YES;
+\t\t\t};
+\t\t};
 \t\t504EC3171FED79650016851F /* Debug */ = {
 \t\t\tbuildSettings = {
+\t\t\t\tGCC_TREAT_WARNINGS_AS_ERRORS = YES;
 \t\t\tMARKETING_VERSION = 0.3.5;
+\t\t\t\tSWIFT_TREAT_WARNINGS_AS_ERRORS = YES;
 \t\t\t};
 \t\t};
 \t\t504EC3181FED79650016851F /* Release */ = {
 \t\t\tbuildSettings = {
+\t\t\t\tGCC_TREAT_WARNINGS_AS_ERRORS = YES;
 \t\t\tMARKETING_VERSION = 0.3.5;
+\t\t\t\tSWIFT_TREAT_WARNINGS_AS_ERRORS = YES;
 \t\t\t};
 \t\t};
 /* End XCBuildConfiguration section */
@@ -152,10 +169,21 @@ describe('iOS sync and manifest validation', () => {
   });
 
   it('validates the checked-in repository iOS manifests', () => {
+    expect(LOCKSTEP_CAPACITOR_PACKAGES).toEqual([
+      '@capacitor/core',
+      '@capacitor/cli',
+      '@capacitor/android',
+      '@capacitor/ios',
+    ]);
     const state = readIosManifestState();
     expect(Object.keys(state)).toEqual([
       'packageVersion',
       'capacitorIosVersion',
+      'capacitorDeclaredVersions',
+      'capacitorInstalledVersions',
+      'packageLockPath',
+      'packageLockExists',
+      'packageLockContent',
       'expectedAppId',
       'iosPlugins',
       'pluginResolutionErrors',
@@ -171,13 +199,341 @@ describe('iOS sync and manifest validation', () => {
       'packageResolvedContent',
       'localPackageManifests',
     ]);
+    expect(state.packageLockExists).toBe(true);
     expect(state.packageResolvedExists).toBe(true);
     expect(state.localPackageManifests).toHaveLength(7);
     for (const manifest of state.localPackageManifests) {
       expect(Object.keys(manifest)).toEqual(['name', 'path', 'relativePath', 'exists', 'content']);
     }
+    expect(state.capacitorDeclaredVersions).toEqual({
+      '@capacitor/core': '^8.6.3',
+      '@capacitor/cli': '^8.6.3',
+      '@capacitor/android': '^8.6.3',
+      '@capacitor/ios': '^8.6.3',
+    });
+    expect(state.capacitorInstalledVersions).toEqual({
+      '@capacitor/core': '8.6.3',
+      '@capacitor/cli': '8.6.3',
+      '@capacitor/android': '8.6.3',
+      '@capacitor/ios': '8.6.3',
+    });
     const validation = validateIosManifests(state);
     expect(validation).toEqual({ ok: true, errors: [] });
+  });
+
+  it('rejects missing or disabled warning-as-error settings and stale COCOAPODS flags in project.pbxproj', () => {
+    const state = readIosManifestState();
+
+    const missingSwiftWarnError = validateIosManifests({
+      ...state,
+      pbxprojContent: state.pbxprojContent.replace(
+        '\t\t\t\tSWIFT_TREAT_WARNINGS_AS_ERRORS = YES;\n',
+        '',
+      ),
+    });
+    expect(missingSwiftWarnError.ok).toBe(false);
+    expect(missingSwiftWarnError.errors).toEqual([
+      'ios/App/App.xcodeproj/project.pbxproj must set SWIFT_TREAT_WARNINGS_AS_ERRORS = YES across all 4 XCBuildConfiguration blocks (Debug [504EC3141FED79650016851F]=missing).',
+    ]);
+
+    const missingGccWarnError = validateIosManifests({
+      ...state,
+      pbxprojContent: state.pbxprojContent.replace(
+        '\t\t\t\tGCC_TREAT_WARNINGS_AS_ERRORS = YES;\n',
+        '',
+      ),
+    });
+    expect(missingGccWarnError.ok).toBe(false);
+    expect(missingGccWarnError.errors).toEqual([
+      'ios/App/App.xcodeproj/project.pbxproj must set GCC_TREAT_WARNINGS_AS_ERRORS = YES across all 4 XCBuildConfiguration blocks (Debug [504EC3141FED79650016851F]=missing).',
+    ]);
+
+    const disabledSwiftWarnError = validateIosManifests({
+      ...state,
+      pbxprojContent: state.pbxprojContent.replace(
+        'SWIFT_TREAT_WARNINGS_AS_ERRORS = YES;',
+        'SWIFT_TREAT_WARNINGS_AS_ERRORS = NO;',
+      ),
+    });
+    expect(disabledSwiftWarnError.ok).toBe(false);
+    expect(disabledSwiftWarnError.errors).toEqual([
+      'ios/App/App.xcodeproj/project.pbxproj must set SWIFT_TREAT_WARNINGS_AS_ERRORS = YES across all 4 XCBuildConfiguration blocks (Debug [504EC3141FED79650016851F]=NO).',
+    ]);
+
+    const disabledGccWarnError = validateIosManifests({
+      ...state,
+      pbxprojContent: state.pbxprojContent.replaceAll(
+        'GCC_TREAT_WARNINGS_AS_ERRORS = YES;',
+        'GCC_TREAT_WARNINGS_AS_ERRORS = NO;',
+      ),
+    });
+    expect(disabledGccWarnError.ok).toBe(false);
+    expect(disabledGccWarnError.errors).toEqual([
+      'ios/App/App.xcodeproj/project.pbxproj must set GCC_TREAT_WARNINGS_AS_ERRORS = YES across all 4 XCBuildConfiguration blocks (Debug [504EC3141FED79650016851F]=NO; Release [504EC3151FED79650016851F]=NO; Debug [504EC3171FED79650016851F]=NO; Release [504EC3181FED79650016851F]=NO).',
+    ]);
+
+    const fewerThanFourBlocks = validateIosManifests({
+      ...state,
+      pbxprojContent: state.pbxprojContent.replace(
+        /\t\t504EC3141FED79650016851F \/\* Debug \*\/ = \{[\s\S]*?\n\t\t\};\n/,
+        '',
+      ),
+    });
+    expect(fewerThanFourBlocks.ok).toBe(false);
+    expect(fewerThanFourBlocks.errors).toEqual([
+      'ios/App/App.xcodeproj/project.pbxproj must define all 4 XCBuildConfiguration blocks (found 3).',
+    ]);
+
+    const staleCocoapods = validateIosManifests({
+      ...state,
+      pbxprojContent: state.pbxprojContent.replace(
+        'OTHER_SWIFT_FLAGS = "$(inherited) \\"-DDEBUG\\"";',
+        'OTHER_SWIFT_FLAGS = "$(inherited) \\"-D\\" \\"COCOAPODS\\" \\"-DDEBUG\\"";',
+      ),
+    });
+    expect(staleCocoapods.ok).toBe(false);
+    expect(staleCocoapods.errors).toEqual([
+      'ios/App/App.xcodeproj/project.pbxproj must not define stale COCOAPODS flags in build settings.',
+    ]);
+  });
+
+  it('rejects Capacitor declared range skew, installed version skew, and stale node_modules versions', () => {
+    const state = readIosManifestState();
+
+    const declaredSkew = validateIosManifests({
+      ...state,
+      capacitorDeclaredVersions: {
+        '@capacitor/core': '^8.6.2',
+        '@capacitor/cli': '^8.6.3',
+        '@capacitor/android': '^8.6.3',
+        '@capacitor/ios': '^8.6.2',
+      },
+    });
+    expect(declaredSkew.ok).toBe(false);
+    expect(declaredSkew.errors).toEqual([
+      'package.json must declare matching version ranges across @capacitor/core, @capacitor/cli, @capacitor/android, @capacitor/ios (found @capacitor/core@^8.6.2, @capacitor/cli@^8.6.3, @capacitor/android@^8.6.3, @capacitor/ios@^8.6.2).',
+    ]);
+
+    const installedSkew = validateIosManifests({
+      ...state,
+      capacitorIosVersion: '8.6.2',
+      capacitorInstalledVersions: {
+        '@capacitor/core': '8.6.2',
+        '@capacitor/cli': '8.6.3',
+        '@capacitor/android': '8.6.3',
+        '@capacitor/ios': '8.6.2',
+      },
+    });
+    expect(installedSkew.ok).toBe(false);
+    expect(installedSkew.errors).toEqual([
+      'Installed Capacitor packages must resolve to the same version across @capacitor/core, @capacitor/cli, @capacitor/android, @capacitor/ios (found @capacitor/core@8.6.2, @capacitor/cli@8.6.3, @capacitor/android@8.6.3, @capacitor/ios@8.6.2).',
+      'ios/App/CapApp-SPM/Package.swift pins capacitor-swift-pm to 8.6.3, expected 8.6.2 from @capacitor/ios.',
+    ]);
+
+    const staleInstalled = validateIosManifests({
+      ...state,
+      packageSwiftContent: state.packageSwiftContent.replace('8.6.3', '8.6.2'),
+      packageResolvedExists: undefined,
+      packageResolvedContent: undefined,
+      capacitorIosVersion: '8.6.2',
+      capacitorDeclaredVersions: {
+        '@capacitor/core': '^8.6.3',
+        '@capacitor/cli': '^8.6.3',
+        '@capacitor/android': '^8.6.3',
+        '@capacitor/ios': '^8.6.3',
+      },
+      capacitorInstalledVersions: {
+        '@capacitor/core': '8.6.2',
+        '@capacitor/cli': '8.6.2',
+        '@capacitor/android': '8.6.2',
+        '@capacitor/ios': '8.6.2',
+      },
+    });
+    expect(staleInstalled.ok).toBe(false);
+    expect(staleInstalled.errors).toEqual([
+      'Installed @capacitor/core@8.6.2 in node_modules does not satisfy declared range ^8.6.3 in package.json. Run `npm ci`.',
+      'Installed @capacitor/cli@8.6.2 in node_modules does not satisfy declared range ^8.6.3 in package.json. Run `npm ci`.',
+      'Installed @capacitor/android@8.6.2 in node_modules does not satisfy declared range ^8.6.3 in package.json. Run `npm ci`.',
+      'Installed @capacitor/ios@8.6.2 in node_modules does not satisfy declared range ^8.6.3 in package.json. Run `npm ci`.',
+    ]);
+
+    const tempRepo = mkdtempSync(join(tmpdir(), 'turnleaf-cap-skew-'));
+    try {
+      for (const pkg of ['core', 'cli', 'android', 'ios']) {
+        mkdirSync(join(tempRepo, 'node_modules', '@capacitor', pkg), { recursive: true });
+      }
+      mkdirSync(join(tempRepo, 'ios', 'App', 'CapApp-SPM'), { recursive: true });
+      mkdirSync(join(tempRepo, 'ios', 'App', 'App.xcodeproj'), { recursive: true });
+      mkdirSync(join(tempRepo, 'ios', 'App', 'App'), { recursive: true });
+
+      writeFileSync(
+        join(tempRepo, 'package.json'),
+        JSON.stringify({
+          version: '0.4.1',
+          dependencies: { '@capacitor/core': '^8.6.2' },
+          devDependencies: {
+            '@capacitor/android': '^8.6.3',
+            '@capacitor/cli': '^8.6.3',
+            '@capacitor/ios': '^8.6.3',
+          },
+        }),
+      );
+      writeFileSync(
+        join(tempRepo, 'capacitor.config.ts'),
+        "export default { appId: 'app.turnleaf.reader' };\n",
+      );
+      for (const [pkg, ver] of [
+        ['core', '8.6.2'],
+        ['cli', '8.6.3'],
+        ['android', '8.6.3'],
+        ['ios', '8.6.3'],
+      ]) {
+        writeFileSync(
+          join(tempRepo, 'node_modules', '@capacitor', pkg, 'package.json'),
+          JSON.stringify({ version: ver }),
+        );
+      }
+      writeFileSync(
+        join(tempRepo, 'ios', 'App', 'CapApp-SPM', 'Package.swift'),
+        samplePackageSwift.replace('8.6.2', '8.6.3'),
+      );
+      writeFileSync(
+        join(tempRepo, 'ios', 'App', 'App.xcodeproj', 'project.pbxproj'),
+        samplePbxproj.replaceAll('0.3.5', '0.4.1'),
+      );
+      writeFileSync(join(tempRepo, 'ios', 'App', 'App', 'Info.plist'), state.infoPlistContent);
+      writeFileSync(
+        join(tempRepo, 'ios', 'App', 'App', 'PrivacyInfo.xcprivacy'),
+        state.privacyManifestContent,
+      );
+
+      const rawDiskState = readIosManifestState(tempRepo);
+      expect(rawDiskState.packageLockExists).toBe(false);
+
+      const diskValidation = validateIosManifests({
+        ...rawDiskState,
+        iosPlugins: undefined,
+        packageLockExists: undefined,
+        packageLockContent: undefined,
+        packageResolvedExists: undefined,
+        packageResolvedContent: undefined,
+        expectedAppId: undefined,
+      });
+      expect(diskValidation.ok).toBe(false);
+      expect(diskValidation.errors).toEqual([
+        'package.json must declare matching version ranges across @capacitor/core, @capacitor/cli, @capacitor/android, @capacitor/ios (found @capacitor/core@^8.6.2, @capacitor/cli@^8.6.3, @capacitor/android@^8.6.3, @capacitor/ios@^8.6.3).',
+        'Installed Capacitor packages must resolve to the same version across @capacitor/core, @capacitor/cli, @capacitor/android, @capacitor/ios (found @capacitor/core@8.6.2, @capacitor/cli@8.6.3, @capacitor/android@8.6.3, @capacitor/ios@8.6.3).',
+      ]);
+    } finally {
+      rmSync(tempRepo, { recursive: true, force: true });
+    }
+  });
+
+  it('enforces package-lock.json root and packages[""] version parity while skipping omitted in-memory lockfiles', () => {
+    const state = readIosManifestState();
+    const baseLock = JSON.parse(state.packageLockContent);
+
+    // Omitting packageLockExists and packageLockContent on in-memory fixtures skips lockfile checks
+    expect(
+      validateIosManifests({
+        ...state,
+        packageLockExists: undefined,
+        packageLockContent: undefined,
+      }),
+    ).toEqual({ ok: true, errors: [] });
+
+    expect(
+      validateIosManifests({
+        ...state,
+        packageLockExists: false,
+        packageLockContent: '',
+      }),
+    ).toEqual({
+      ok: false,
+      errors: ['Missing npm lockfile at package-lock.json.'],
+    });
+
+    expect(
+      validateIosManifests({
+        ...state,
+        packageLockExists: true,
+        packageLockContent: '{malformed',
+      }),
+    ).toEqual({
+      ok: false,
+      errors: ['package-lock.json is not valid JSON.'],
+    });
+
+    expect(
+      validateIosManifests({
+        ...state,
+        packageLockExists: true,
+        packageLockContent: '[]',
+      }),
+    ).toEqual({
+      ok: false,
+      errors: ['package-lock.json root value must be a JSON object.'],
+    });
+
+    const missingRootPkg = structuredClone(baseLock);
+    delete missingRootPkg.packages[''];
+    expect(
+      validateIosManifests({
+        ...state,
+        packageLockExists: true,
+        packageLockContent: JSON.stringify(missingRootPkg),
+      }),
+    ).toEqual({
+      ok: false,
+      errors: ['package-lock.json is missing packages[""] root package metadata.'],
+    });
+
+    const skewedTopLevelOnly = structuredClone(baseLock);
+    skewedTopLevelOnly.version = '0.4.0';
+    expect(
+      validateIosManifests({
+        ...state,
+        packageLockExists: true,
+        packageLockContent: JSON.stringify(skewedTopLevelOnly),
+      }),
+    ).toEqual({
+      ok: false,
+      errors: [
+        `package-lock.json version (0.4.0) does not match package.json version ${state.packageVersion}.`,
+      ],
+    });
+
+    const skewedRootEntryOnly = structuredClone(baseLock);
+    skewedRootEntryOnly.packages[''].version = '0.4.0';
+    expect(
+      validateIosManifests({
+        ...state,
+        packageLockExists: true,
+        packageLockContent: JSON.stringify(skewedRootEntryOnly),
+      }),
+    ).toEqual({
+      ok: false,
+      errors: [
+        `package-lock.json packages[""].version (0.4.0) does not match package.json version ${state.packageVersion}.`,
+      ],
+    });
+
+    const skewedBoth = structuredClone(baseLock);
+    skewedBoth.version = '0.4.0';
+    skewedBoth.packages[''].version = '0.4.0';
+    expect(
+      validateIosManifests({
+        ...state,
+        packageLockExists: true,
+        packageLockContent: JSON.stringify(skewedBoth),
+      }),
+    ).toEqual({
+      ok: false,
+      errors: [
+        `package-lock.json version (0.4.0) does not match package.json version ${state.packageVersion}.`,
+        `package-lock.json packages[""].version (0.4.0) does not match package.json version ${state.packageVersion}.`,
+      ],
+    });
   });
 
   it('fails when any resolved plugin package or product is removed from Package.swift', () => {
@@ -858,6 +1214,19 @@ let package = Package(
     });
     expect(xcconfigEdited.intermediatesKey).not.toBe(baseIntermediates.intermediatesKey);
 
+    const pbxprojEdited = computeIosIntermediatesCacheKeys({
+      spmKey: baseSpmKey,
+      xcodeVersion: 'Xcode 16.2\nBuild version 16C5032a',
+      pbxprojContent: samplePbxproj.replace(
+        'SWIFT_TREAT_WARNINGS_AS_ERRORS = YES;',
+        'SWIFT_TREAT_WARNINGS_AS_ERRORS = NO;',
+      ),
+      debugXcconfigContent: 'CAPACITOR_DEBUG = true\n',
+      swiftFiles: baseSwiftFiles,
+    });
+    expect(pbxprojEdited.xcodeKey).toBe(baseIntermediates.xcodeKey);
+    expect(pbxprojEdited.intermediatesKey).not.toBe(baseIntermediates.intermediatesKey);
+
     const repoKeys = computeIosCacheKeys({
       xcodeVersion: 'Xcode 16.2\nBuild version 16C5032a',
       env: {},
@@ -1054,7 +1423,7 @@ describe('iOS simulator build helpers', () => {
     expect(callOrder[1][1]).toContain('ONLY_ACTIVE_ARCH=YES');
   });
 
-  it('extracts compiler errors and emits GitHub Actions annotations when xcodebuild fails', async () => {
+  it('extracts compiler errors and promoted warnings and emits GitHub Actions annotations when xcodebuild fails', async () => {
     expect(
       extractXcodeErrors([
         'Build settings from command line:',
@@ -1064,6 +1433,17 @@ describe('iOS simulator build helpers', () => {
       ]),
     ).toEqual([
       '/repo/ios/App/App/TurnleafBridgeViewController.swift:22:45: error: inaccessible due to private protection level',
+    ]);
+
+    expect(
+      extractXcodeErrors([
+        'SwiftCompile normal arm64 TurnleafBridgeViewController.swift',
+        "/repo/ios/App/App/TurnleafBridgeViewController.swift:126:20: warning: 'showsRouteButton' was deprecated in iOS 13.0",
+        'UIKit.MPVolumeView:3:14: note: explicitly marked deprecated here',
+        '** BUILD FAILED **',
+      ]),
+    ).toEqual([
+      "/repo/ios/App/App/TurnleafBridgeViewController.swift:126:20: warning: 'showsRouteButton' was deprecated in iOS 13.0",
     ]);
 
     const annotations = [];
@@ -1096,6 +1476,39 @@ describe('iOS simulator build helpers', () => {
 
     expect(annotations).toEqual([
       '::error title=xcodebuild simulator build failed::/repo/ios/App/App/TurnleafBridgeViewController.swift:22:45: error: inaccessible due to private protection level',
+    ]);
+
+    const warningAnnotations = [];
+    const warningSpawnImpl = vi.fn(() => {
+      const child = new EventEmitter();
+      child.stdout = new PassThrough();
+      child.stderr = new PassThrough();
+      queueMicrotask(() => {
+        child.stderr.write(
+          "/repo/ios/App/App/TurnleafBridgeViewController.swift:126:20: warning: 'showsRouteButton' was deprecated in iOS 13.0\n",
+        );
+        for (let index = 0; index < 45; index += 1) {
+          child.stdout.write(`CompileC step ${index}\n`);
+        }
+        child.stderr.write('** BUILD FAILED **\n');
+        child.emit('close', 65, null);
+      });
+      return child;
+    });
+
+    await expect(
+      runXcodeBuild(['build'], {
+        cwd: '/repo',
+        env: { GITHUB_ACTIONS: 'true' },
+        spawnImpl: warningSpawnImpl,
+        stdout: new PassThrough(),
+        stderr: new PassThrough(),
+        onErrorAnnotation: (annotation) => warningAnnotations.push(annotation),
+      }),
+    ).rejects.toThrow('xcodebuild exited with code 65');
+
+    expect(warningAnnotations).toEqual([
+      "::error title=xcodebuild simulator build failed::/repo/ios/App/App/TurnleafBridgeViewController.swift:126:20: warning: 'showsRouteButton' was deprecated in iOS 13.0",
     ]);
   });
 

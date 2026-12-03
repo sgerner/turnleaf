@@ -1,7 +1,6 @@
 // Top-level build file where you can add configuration options common to all sub-projects/modules.
 
 buildscript {
-    
     repositories {
         google()
         mavenCentral()
@@ -12,6 +11,10 @@ buildscript {
         // NOTE: Do not place your application dependencies here; they belong
         // in the individual module build.gradle files
     }
+    dependencyLocking {
+        lockAllConfigurations()
+        lockMode = LockMode.STRICT
+    }
 }
 
 apply from: "variables.gradle"
@@ -20,6 +23,58 @@ allprojects {
     repositories {
         google()
         mavenCentral()
+    }
+}
+
+subprojects {
+    dependencyLocking {
+        lockAllConfigurations()
+        if (project.path != ':app') {
+            lockFile = rootProject.file("gradle/dependency-locks/${project.name}.lockfile")
+        }
+    }
+
+    tasks.register('verifyDependencyLocks') {
+        doLast {
+            def targetLockFile = project.path == ':app'
+                ? project.file('gradle.lockfile')
+                : rootProject.file("gradle/dependency-locks/${project.name}.lockfile")
+            if (!targetLockFile.isFile()) {
+                throw new GradleException("Missing dependency lockfile for ${project.path}: ${targetLockFile}")
+            }
+            def lockedNames = new LinkedHashSet<String>()
+            targetLockFile.eachLine('UTF-8') { line ->
+                def trimmed = line.trim()
+                if (!trimmed || trimmed.startsWith('#')) {
+                    return
+                }
+                int eqIndex = trimmed.indexOf('=')
+                if (eqIndex > 0 && eqIndex + 1 < trimmed.length()) {
+                    trimmed.substring(eqIndex + 1).split(',').each { cfgName ->
+                        if (cfgName) {
+                            lockedNames.add(cfgName)
+                        }
+                    }
+                }
+            }
+            lockedNames.each { cfgName ->
+                def cfg = configurations.findByName(cfgName)
+                if (cfg == null || !cfg.canBeResolved) {
+                    throw new GradleException(
+                        "Locked configuration ${project.path}:${cfgName} is missing or not resolvable"
+                    )
+                }
+                def failures = cfg.incoming.resolutionResult.allDependencies.findAll {
+                    it instanceof org.gradle.api.artifacts.result.UnresolvedDependencyResult
+                }
+                if (!failures.isEmpty()) {
+                    throw new GradleException(
+                        "Locked dependency resolution failed for ${project.path}:${cfgName}",
+                        failures.first().failure
+                    )
+                }
+            }
+        }
     }
 }
 

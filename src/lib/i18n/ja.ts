@@ -11,11 +11,13 @@ export const ja: PartialMessages = {
   'common.back': '戻る',
   'common.light': 'ライト',
   'common.dark': 'ダーク',
+  'common.eink': '電子ペーパー',
   'common.opensInNewTab': '（新しいタブで開きます）',
   'confirm.errorFailed': '操作を完了できませんでした。もう一度お試しください。',
 
   // App shell, startup & release banner
   'app.openingAriaLabel': 'Turnleaf を開いています',
+  'app.setupToolbarAriaLabel': 'セットアップの外観と言語',
   'app.openingLibrary': 'ライブラリを開いています…',
   'app.startupErrorTitle': 'Turnleaf を開けません',
   'app.updateAvailable': 'アップデートがあります',
@@ -23,6 +25,8 @@ export const ja: PartialMessages = {
   'app.updateFoundManual': '新しい GitHub リリースが利用可能です。',
   'app.downloadApk': 'APK をダウンロード',
   'app.releaseNotes': 'リリースノート',
+  'app.releasePublishedOn': '{date} 公開',
+  'app.releaseApkSize': 'APK サイズ {size} MB',
   'app.enterAuthKey': '認証キーを入力',
   'app.resetLocalData': 'ローカルデータをリセット',
   'app.resetting': 'リセット中…',
@@ -86,6 +90,34 @@ export const ja: PartialMessages = {
   'onboarding.error.setupCleanupFailed':
     '接続は成功しましたが、ローカル設定の保存および認証キーの削除に失敗しました。設定を再試行するか、設定からサーバーを削除してください。',
   'onboarding.error.setupFailed': 'Turnleaf のセットアップを完了できませんでした。',
+  'onboarding.error.invalidServerUrl':
+    '有効な HTTP または HTTPS の Kavita サーバー URL を入力してください。',
+  'onboarding.error.credentialSaveFailed':
+    'Kavita の認証キーを安全なストレージに保存できませんでした。',
+  'kavita.error.authRejected': 'Kavita がこの認証キーを拒否しました。',
+  'kavita.error.network':
+    'Kavita サーバーに接続できませんでした。アドレスとネットワーク接続を確認してください。',
+  'kavita.error.serverStatus': 'Kavita が HTTP {status} を返しました。',
+  'kavita.error.server': 'Kavita がサーバーエラーを返しました。',
+  'kavita.error.invalidResponse': 'Kavita から予期しない応答が返されました。',
+  'kavita.error.redirectHttpsToHttp':
+    'Kavita が HTTPS から安全でない HTTP へリダイレクトしました。サーバーのプロキシ設定を確認してください。',
+  'kavita.error.redirectHttpToHttps':
+    'Kavita が HTTP から HTTPS へリダイレクトしました。保存済みアドレスを最終的な HTTPS アドレスに更新してください。',
+  'kavita.error.redirectDifferentServer':
+    'Kavita が別のサーバーへリダイレクトしました。保存済みアドレスを最終的なアドレスに更新してください。',
+  'kavita.error.redirectOpaque':
+    'Kavita がリダイレクトしましたが、ブラウザが転送先を安全に検証できませんでした。保存済みアドレスを Kavita の最終アドレスに更新してください。',
+  'kavita.error.redirectUnsupportedStatus':
+    'Kavita が Turnleaf で追跡できない種類のリダイレクトを返しました。保存済みアドレスを最終的な API アドレスに更新してください。',
+  'kavita.error.redirectMissingLocation': 'Kavita が転送先アドレスなしでリダイレクトしました。',
+  'kavita.error.redirectInvalidLocation': 'Kavita が無効なリダイレクト先アドレスを返しました。',
+  'kavita.error.redirectPostMethodChanged':
+    'Kavita がメソッドを変更するステータスで POST リクエストをリダイレクトしました。保存済みアドレスを最終的な API アドレスに更新してください。',
+  'kavita.error.redirectTooMany':
+    'Kavita のリダイレクト回数が上限を超えました。保存済みのサーバーアドレスを確認してください。',
+  'kavita.error.redirectLoop':
+    'Kavita がリダイレクトループしています。保存済みのサーバーアドレスを確認してください。',
 
   // Diagnostics panel
   'diagnostics.title': '診断情報',
@@ -126,6 +158,8 @@ export const ja: PartialMessages = {
   'library.settingsTitle': '設定',
   'library.refreshLibraryAriaLabel': 'ライブラリを更新',
   'library.refreshTitle': '更新',
+  'library.continueReadingNextVolume': '続きを読む · 次の巻',
+  'library.downloadToResumeSuffix': '· ダウンロードして再開',
   'library.continueReading': '続きを読む',
   'library.unknownAuthor': '著者不明',
   'library.complete': '完了',
@@ -153,6 +187,14 @@ export const ja: PartialMessages = {
   'library.allAuthors': 'すべての著者',
   'library.series': 'シリーズ',
   'library.allSeries': 'すべてのシリーズ',
+  'library.activeAuthorChip': '著者: {author}',
+  'library.clearAuthorChipAriaLabel': '著者: {author}、フィルターをクリア',
+  'library.activeSeriesChip': 'シリーズ: {series}',
+  'library.clearSeriesChipAriaLabel': 'シリーズ: {series}、フィルターをクリア',
+  'library.clearFilterValue': '{label}フィルターをクリア',
+  'library.filterSelectedAnnouncement': '{label}: {value}',
+  'library.filterMatchesShown': '{shown} 件の候補があります。',
+  'library.filterNoMatches': '一致する候補がありません。',
   'library.viewAriaLabel': 'ライブラリ表示',
   'library.viewGrid': 'グリッド',
   'library.viewList': 'リスト',
@@ -183,6 +225,8 @@ export const ja: PartialMessages = {
   'library.syncPendingOne': '{count} 件の読書進捗が同期待ちです。',
   'library.syncPendingOther': '{count} 件の読書進捗が同期待ちです。',
   'library.lastError': '最新のエラー: {error}',
+  'library.syncErrorHint':
+    'Kavita への接続を確認するか、設定を開いて診断情報をコピーしてください。',
   'library.retrying': '再試行中…',
   'library.retrySync': '同期を再試行',
 
@@ -205,21 +249,31 @@ export const ja: PartialMessages = {
     'Kavita から一部不完全な詳細が返されました。利用可能な書籍を更新し、以前の項目は保持しました。書籍が不足している場合は設定から診断情報をコピーしてください。',
   'library.msg.refreshAuthRejected':
     'Kavita が保存済みの認証キーを拒否しました。設定で更新してください。{savedBooks}',
+  'library.msg.refreshInvalidUrl':
+    '保存された Kavita サーバー URL が無効です。設定で更新してください。{savedBooks}',
+  'library.msg.refreshNetworkFailed': 'Kavita サーバーに接続できませんでした。{savedBooks}',
+  'library.msg.refreshHttpStatus': '更新中に Kavita が HTTP {status} を返しました。{savedBooks}',
   'library.msg.refreshInvalidResponse':
-    '{message} 設定を開いて診断情報をコピーしてください。{savedBooks}',
+    'Kavita から予期しないカタログ応答が返されました。設定を開いて診断情報をコピーしてください。{savedBooks}',
   'library.msg.refreshFailed': 'Kavita ライブラリを更新できませんでした。{savedBooks}',
   'library.msg.downloadBusy':
     '別の書籍をダウンロードまたはクリーンアップ中です。完了してから再試行してください。',
   'library.msg.downloadOffline':
     'ネットワーク接続がありません。この書籍をダウンロードするには Kavita に接続してください。',
+  'library.msg.downloadCancelled': '{title} のダウンロードをキャンセルしました。',
   'library.msg.downloadingBook': '{title} をダウンロード中…',
   'library.msg.downloadAuthRejected':
     'このダウンロードの認証が Kavita に拒否されました。API キーを確認してください。',
   'library.msg.downloadDenied':
     'Kavita によりダウンロードが拒否されました。アカウントのダウンロード権限を確認してください。',
+  'library.msg.downloadInvalidUrl': 'Kavita のダウンロード URL が無効です。',
   'library.msg.downloadHttpStatus': 'ダウンロード中に Kavita が HTTP {status} を返しました。',
   'library.msg.downloadConnectionFailed':
     'この書籍をダウンロードするため Kavita に接続できませんでした。',
+  'library.msg.downloadInvalidResponse':
+    'ダウンロード中に Kavita から予期しない応答が返されました。',
+  'library.msg.downloadValidationFailed':
+    'ダウンロードされたファイルは有効な EPUB アーカイブではありません。',
   'library.msg.downloadTransferFailed': 'ファイル転送に失敗しました。',
   'library.msg.downloadSaveFailed': 'この端末に書籍を保存できませんでした。',
   'library.msg.downloadCleanupFailed':
@@ -242,6 +296,8 @@ export const ja: PartialMessages = {
     'ダウンロード済みの書籍を読み取れませんでした。ファイルは保持されています。もう一度開いてみてください。',
   'library.msg.openProgressFailed':
     '保存された読書位置を読み込めませんでした。もう一度書籍を開いてみてください。',
+  'library.msg.downloadedFileMissingOffline':
+    'ダウンロード済みファイルが見つかりません。再ダウンロードするには Kavita に接続してください。',
   'library.msg.downloadedFileMissing':
     'ダウンロード済みファイルが見つかりません。再ダウンロードしてください。',
   'library.msg.savedPositionChangedReopen':
@@ -295,7 +351,10 @@ export const ja: PartialMessages = {
   'bookActions.downloadAndOpen': 'ダウンロードして開く',
   'bookActions.updateDownload': 'ダウンロードを更新',
   'bookActions.downloadForOffline': 'オフライン用にダウンロード',
+  'bookActions.savedOnThisDevice': 'この端末に保存済み',
   'bookActions.syncFurthestRead': '最も進んだ位置に同期',
+  'bookActions.filterBySeries': 'シリーズで絞り込む: {series}',
+  'bookActions.filterByAuthor': '著者で絞り込む: {author}',
   'bookActions.markAsRead': '既読にする',
   'bookActions.removeDownload': 'ダウンロードを削除',
 
@@ -337,8 +396,11 @@ export const ja: PartialMessages = {
   'conflict.descriptionSuffix': '」の読書位置が異なります。',
   'conflict.thisDevice': 'この端末',
   'conflict.kavita': 'Kavita',
-  'conflict.pageOf': '{page} / {total} ページ',
-  'conflict.page': '{page} ページ',
+  'conflict.percentWithChapter': '{percent}%（{chapter}）',
+  'conflict.percentSectionOf': '{percent}%（セクション {section} / {total}）',
+  'conflict.percentSection': '{percent}%（セクション {section}）',
+  'conflict.percentOnly': '{percent}%',
+  'conflict.section': 'セクション {section}',
   'conflict.continueLocal': 'この端末の位置から続ける',
   'conflict.continueKavita': 'Kavita の位置から続ける',
   'conflict.savingChoice': '選択を保存中…',
@@ -384,6 +446,8 @@ export const ja: PartialMessages = {
     'ネットワーク接続がありません。API キーを更新するには Kavita に接続してください。',
   'settings.error.noBookLibraries':
     'このアカウントには書籍またはライトノベルのライブラリがありません。EPUB 書籍のみ対応しています。',
+  'settings.error.credentialSaveFailed':
+    '新しいキーの接続は成功しましたが、安全なストレージに保存できませんでした。',
   'settings.error.updateAddressFailed': 'サーバーアドレスを更新できませんでした。',
   'settings.error.updateApiKeyFailed': 'API キーを更新できませんでした。',
   'settings.warning.staleCredentialCleanup':
@@ -403,6 +467,7 @@ export const ja: PartialMessages = {
   'settings.clearCoverCache': '表紙キャッシュを消去',
   'settings.removeAllDownloads': 'ダウンロード済みの書籍をすべて削除',
   'settings.downloadedStorage': 'ダウンロード使用量',
+  'settings.megabytes': '{value} MB',
   'settings.updatesTitle': 'アプリのアップデート',
   'settings.updatesDescription':
     'インストール済みバージョン: {version}。GitHub Releases で新しい署名済み Android APK を確認します。',
@@ -410,6 +475,17 @@ export const ja: PartialMessages = {
   'settings.checkingForUpdates': 'アップデートを確認中…',
   'settings.noUpdatesFound': 'Turnleaf {version} より新しいリリースは見つかりませんでした。',
   'settings.updatesOffline': 'アップデートを確認するにはインターネットに接続してください。',
+  'settings.openGithubReleases': 'GitHub Releases を開く',
+  'settings.updatesErrorRateLimited':
+    'GitHub のレート制限に達しました。しばらくしてから再試行するか、GitHub Releases を開いてください。',
+  'settings.updatesErrorTimeout':
+    'GitHub Releases の確認がタイムアウトしました。接続を確認するか、GitHub Releases を開いてください。',
+  'settings.updatesErrorHttpStatus':
+    'GitHub Releases が HTTP {status} を返しました。しばらくしてから再試行するか、GitHub Releases を開いてください。',
+  'settings.updatesErrorHttp':
+    'GitHub Releases から予期しない応答が返されました。しばらくしてから再試行するか、GitHub Releases を開いてください。',
+  'settings.updatesErrorNetwork':
+    'GitHub Releases に接続できませんでした。インターネット接続を確認するか、GitHub Releases を開いてください。',
   'settings.deleteServerConfirmTitle': 'このサーバーを削除しますか？',
   'settings.deleteServerConfirmBody':
     'サーバー接続、ダウンロード済みの書籍、表紙キャッシュ、ローカル進捗がこの端末から削除されます。',
@@ -417,6 +493,8 @@ export const ja: PartialMessages = {
   'settings.deleteNow': '今すぐ削除',
   'settings.error.deleteServerPartial':
     '認証キーは削除されましたが、ローカルのサーバー設定を消去できませんでした。もう一度「サーバーを削除」を実行してください。',
+  'settings.error.deleteServerCredentialFailed':
+    '保存された Kavita 認証キーを安全なストレージから削除できませんでした。接続は保持されています。もう一度「サーバーを削除」を実行してください。',
   'settings.error.deleteServerDetail':
     'サーバーを安全に削除できませんでした: {detail} 接続は保持されています。もう一度「サーバーを削除」を実行してください。',
   'settings.error.deleteServerGeneric':
@@ -424,6 +502,7 @@ export const ja: PartialMessages = {
 
   // Reader shell, toolbar & navigation
   'reader.openingBook': '書籍を開いています…',
+  'reader.sectionFallback': 'セクション {index}',
   'reader.documentTitlePage': '{page} ページ',
   'reader.selectedTextAriaLabel': '選択中のテキスト',
   'reader.highlight': 'ハイライト',
@@ -431,20 +510,27 @@ export const ja: PartialMessages = {
   'reader.copyText': 'テキストをコピー',
   'reader.liveLocation': '{section}、{page} / {total} ページ、{progress} 完了。',
   'reader.keyboardHelp':
-    '左矢印または Page Up で前のページへ、右矢印・Page Down・スペースで次のページへ移動します。Escape で開いているパネルを閉じるかテキスト選択を解除します。',
+    '左矢印・上矢印・Page Up・Shift+スペースで前のページへ、右矢印・下矢印・Page Down・スペースで次のページへ移動します。Escape で開いているパネルを閉じるかテキスト選択を解除します。',
+  'reader.keyboardHelpRtl':
+    '右矢印・上矢印・Page Up・Shift+スペースで前のページへ、左矢印・下矢印・Page Down・スペースで次のページへ移動します。Escape で開いているパネルを閉じるかテキスト選択を解除します。',
   'reader.pageNavigationAriaLabel': 'ページナビゲーション',
   'reader.previousPage': '前のページ',
   'reader.nextPage': '次のページ',
   'reader.showControls': '読書コントロールを表示',
   'reader.hideControls': '読書コントロールを隠す',
-  'reader.returnToLinkAriaLabel': 'リンク前の位置に戻る',
+  'reader.returnToLinkAriaLabel': 'リンク前に戻る、元の位置',
   'reader.returnToLink': 'リンク前に戻る',
+  'reader.returnToPreviousAriaLabel': '前の読書位置に戻る',
+  'reader.returnToPreviousPage': '前のページに戻る',
+  'reader.pageOfProgress': '{page} / {total} ページ · {progress}',
+  'reader.scrubBookProgressAriaLabel': '書籍の読書進捗をスクラブ',
   'reader.bookProgressAriaLabel': '書籍の読書進捗',
   'reader.toolbar.backAriaLabel': 'ライブラリに戻る',
   'reader.toolbar.contents': '目次',
   'reader.toolbar.textAriaLabel': '文字と読書外観',
   'reader.toolbar.textTitle': '読書外観',
   'reader.toolbar.text': '文字',
+  'reader.toolbar.marksActiveAriaLabel': 'しおり（このページにしおりあり）、しおりと履歴',
   'reader.toolbar.marksAriaLabel': 'しおりと履歴',
   'reader.toolbar.marksTitle': 'しおりと履歴を開く',
   'reader.toolbar.marks': 'しおり',
@@ -468,12 +554,17 @@ export const ja: PartialMessages = {
   'reader.appearance.fontBook': '書籍明朝・セリフ',
   'reader.appearance.fontSans': 'モダンゴシック・サンセリフ',
   'reader.appearance.fontAccessible': 'ユニバーサルデザイン',
+  'reader.appearance.fontDyslexic': 'OpenDyslexic',
+  'reader.appearance.fontPublisher': '出版社の標準',
   'reader.appearance.textSize': '文字サイズ',
   'reader.appearance.pixels': '{value} ピクセル',
   'reader.appearance.lineHeight': '行間',
   'reader.appearance.pageMargins': 'ページ余白',
   'reader.appearance.bottomMargin': '下余白',
   'reader.appearance.paragraphSpacing': '段落間隔',
+  'reader.appearance.letterSpacing': '文字間隔',
+  'reader.appearance.wordSpacing': '単語間隔',
+  'reader.appearance.textIndent': '字下げ',
   'reader.appearance.em': '{value} em',
   'reader.appearance.alignment': '文字揃え',
   'reader.appearance.alignmentNatural': '標準',
@@ -489,6 +580,23 @@ export const ja: PartialMessages = {
   'reader.toc.closeAriaLabel': '目次を閉じる',
   'reader.toc.empty': 'この EPUB には目次がありません。',
 
+  // Reader jump panel
+  'reader.jump.title': 'ページまたはパーセントへ移動',
+  'reader.jump.closeAriaLabel': 'ページまたはパーセントへ移動を閉じる',
+  'reader.jump.openWithLocationAriaLabel':
+    'ページまたはパーセントへ移動、{page} / {total} ページ、{percent}% 完了',
+  'reader.jump.locationSummary': '{section} · {page} / {total} ページ · {percent}%',
+  'reader.jump.bookProgressLabel': '書籍の進捗:',
+  'reader.jump.bookProgressAriaLabel': '書籍の進捗パーセント',
+  'reader.jump.chapterPageLabel': '章内ページ（1–{max}）',
+  'reader.jump.goToPage': 'ページへ移動',
+  'reader.jump.bookPercentLabel': '書籍パーセント（0–100%）',
+  'reader.jump.goToPercent': '%へ移動',
+  'reader.jump.error.positionUnavailable': 'その書籍位置を開けませんでした。',
+  'reader.jump.error.pageRange': '1 から {max} の間のページを入力してください。',
+  'reader.jump.error.pageUnavailable': 'そのページを開けませんでした。',
+  'reader.jump.error.percentRange': '0 から 100 の間のパーセントを入力してください。',
+
   // Reader search panel
   'reader.search.title': 'この本を検索',
   'reader.search.closeAriaLabel': '書籍検索を閉じる',
@@ -502,6 +610,27 @@ export const ja: PartialMessages = {
   'reader.search.stillOpening': 'リーダーをまだ開いています。',
   'reader.search.failed': '検索を完了できませんでした。',
   'reader.search.resultUnavailable': 'この検索結果は現在の EPUB では利用できません。',
+  'reader.search.findAll': 'すべての結果',
+  'reader.search.continueResults': '結果を続けて表示',
+  'reader.search.allResultsAriaLabel': 'すべての検索結果を表示',
+  'reader.search.scanningProgress': '全 {total} 章中 {current} 章を検索中…',
+  'reader.search.scanningProgressWithMatches':
+    '全 {total} 章中 {current} 章を検索中（{count} 件一致）…',
+  'reader.search.limitWarning':
+    '一度に最大 {max} 件を表示します。続けて読み込むか、検索語を絞り込んでください。',
+  'reader.search.matchBarAriaLabel': '検索一致ナビゲーション',
+  'reader.search.previousMatch': '前へ',
+  'reader.search.previousMatchAriaLabel': '前の検索一致',
+  'reader.search.nextMatch': '次へ',
+  'reader.search.nextMatchAriaLabel': '次の検索一致',
+  'reader.search.returnBeforeSearch': '元のページ',
+  'reader.search.returnBeforeSearchAriaLabel': '検索前のページに戻る',
+  'reader.search.closeMatchBar': '閉じる',
+  'reader.search.closeMatchBarAriaLabel': '検索バーを閉じる',
+  'reader.search.matchPositionInSection': '{section} · {index} / {total}',
+  'reader.search.matchWrappedStart': '本の先頭に戻りました。',
+  'reader.search.matchWrappedEnd': '本の末尾に移動しました。',
+  'reader.search.returnLocationUnavailable': '検索前のページは現在の EPUB では利用できません。',
 
   // Reader bookmarks & history panel
   'reader.bookmarks.title': 'しおりと履歴',
@@ -524,6 +653,7 @@ export const ja: PartialMessages = {
     '1 冊につき最大 {max} 件のしおりを保存できます。追加するには既存のしおりを削除してください。',
   'reader.bookmarks.recentTitle': '最近の履歴',
   'reader.bookmarks.recentEmpty': '最近のページ移動がここに表示されます。',
+  'reader.bookmarks.currentPage': '現在のページ',
 
   // Reader highlights & notes panel
   'reader.annotations.title': 'ハイライトとメモ',
@@ -574,8 +704,10 @@ export const ja: PartialMessages = {
   'reader.annotations.selectionCopied': '選択テキストをコピーしました。',
   'reader.annotations.selectionCopyFailed': '選択テキストをコピーできませんでした。',
   'reader.annotations.markdownCopied': 'Markdown をコピーしました。',
+  'reader.annotations.savedMarkdown': 'Markdown を {filename} として保存しました。',
   'reader.annotations.savedToDocuments': 'ドキュメントに {filename} として保存しました。',
   'reader.annotations.copyFallback': '下の欄から Markdown をコピーしてください。',
+  'reader.annotations.markdownHeading': '{title} のメモ',
   'reader.annotations.unanchoredNoticeOne':
     '保存済みのハイライト {count} 件がこの EPUB の本文と一致しなくなりました。メモは引き続き保存されています。',
   'reader.annotations.unanchoredNoticeOther':
@@ -604,6 +736,8 @@ export const ja: PartialMessages = {
     'この保存位置は現在の EPUB では利用できなくなっています。',
   'reader.error.linkLocationUnavailable':
     'リンク前の位置は現在の EPUB では利用できなくなっています。',
+  'reader.error.previousLocationUnavailable':
+    '前の読書位置は現在の EPUB では利用できなくなっています。',
   'reader.error.pageDisplayFailed':
     'このページを表示できませんでした。書籍を開き直してみてください。',
 
@@ -626,6 +760,7 @@ export const ja: PartialMessages = {
   'bookLabels.byAuthor': '著者 {author}',
   'bookLabels.removedFromServer': 'サーバーから削除済み',
   'bookLabels.updateAvailable': '更新あり',
+  'bookLabels.cancelDownloadFor': '{title} のダウンロードをキャンセル',
   'bookLabels.downloadProgressFor': '{title} のダウンロード進捗',
   'bookLabels.downloadInProgress': 'ダウンロード中',
   'bookLabels.percentDownloaded': '{percent}% ダウンロード済み',

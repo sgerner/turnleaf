@@ -1,4 +1,5 @@
 import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
@@ -204,7 +205,7 @@ describe('android-release.yml concurrency scoping and superseded revision skips'
       workflowSource,
       '.github/workflows/android-release.yml',
     );
-    expect(singleAudit.checkedCount).toBe(12);
+    expect(singleAudit.checkedCount).toBe(15);
     expect(singleAudit.violations).toEqual([]);
 
     const repoPinCheck = await checkWorkflowPins();
@@ -212,16 +213,21 @@ describe('android-release.yml concurrency scoping and superseded revision skips'
     expect(repoPinCheck.violations).toEqual([]);
   });
 
-  it('removes root concurrency and isolates build-release-apk and publish-github-release concurrency groups', () => {
+  it('removes root concurrency and isolates build-release-apk, attest-release-apk, and publish-github-release concurrency groups and permissions', () => {
     expect(workflow.topLevelKeys).not.toContain('concurrency');
     expect(workflow.concurrency).toBeUndefined();
     expect(workflow.permissions).toEqual({ contents: 'read' });
 
     const buildJob = workflow.jobs['build-release-apk'];
+    const attestJob = workflow.jobs['attest-release-apk'];
     const publishJob = workflow.jobs['publish-github-release'];
 
     expect(buildJob.concurrency).toEqual({
       group: 'android-apk-release',
+      'cancel-in-progress': false,
+    });
+    expect(attestJob.concurrency).toEqual({
+      group: 'android-apk-release-attest',
       'cancel-in-progress': false,
     });
     expect(publishJob.concurrency).toEqual({
@@ -229,6 +235,9 @@ describe('android-release.yml concurrency scoping and superseded revision skips'
       'cancel-in-progress': false,
     });
     expect(buildJob.permissions).toEqual({
+      contents: 'read',
+    });
+    expect(attestJob.permissions).toEqual({
       contents: 'read',
       'id-token': 'write',
       attestations: 'write',
@@ -239,7 +248,7 @@ describe('android-release.yml concurrency scoping and superseded revision skips'
     });
   });
 
-  it('enforces master workflow_dispatch and SemVer tag push guards ahead of both job concurrency queues', () => {
+  it('enforces master workflow_dispatch and SemVer tag push guards ahead of all three job concurrency queues', () => {
     expect(workflow.on).toEqual({
       push: {
         tags: ['v[0-9]+.[0-9]+.[0-9]+'],
@@ -253,14 +262,20 @@ describe('android-release.yml concurrency scoping and superseded revision skips'
       "(github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/master') || (github.event_name == 'push' && github.ref_type == 'tag' && startsWith(github.ref, 'refs/tags/v'))",
     );
 
+    const attestIf = workflow.jobs['attest-release-apk'].if;
+    expect(attestIf).toBe(
+      "needs.build-release-apk.outputs.already_released != 'true' && needs.build-release-apk.result == 'success' && needs.build-release-apk.outputs.should_publish == 'true' && needs.build-release-apk.outputs.should_release == 'true' && ((github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/master') || (github.event_name == 'push' && github.ref_type == 'tag' && startsWith(github.ref, 'refs/tags/v')))",
+    );
+
     const publishIf = workflow.jobs['publish-github-release'].if;
     expect(publishIf).toBe(
-      "needs.build-release-apk.outputs.already_released != 'true' && needs.build-release-apk.result == 'success' && needs.build-release-apk.outputs.should_publish == 'true' && needs.build-release-apk.outputs.should_release == 'true' && ((github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/master') || (github.event_name == 'push' && github.ref_type == 'tag' && startsWith(github.ref, 'refs/tags/v')))",
+      "needs.build-release-apk.outputs.already_released != 'true' && needs.build-release-apk.result == 'success' && needs.build-release-apk.outputs.should_publish == 'true' && needs.build-release-apk.outputs.should_release == 'true' && needs.attest-release-apk.result == 'success' && needs.attest-release-apk.outputs.should_publish == 'true' && ((github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/master') || (github.event_name == 'push' && github.ref_type == 'tag' && startsWith(github.ref, 'refs/tags/v')))",
     );
   });
 
   it('gates intermediate, signing, provenance, artifact, and publish steps on revision guard outputs while keeping signing cleanup always()', () => {
     const buildJob = workflow.jobs['build-release-apk'];
+    const attestJob = workflow.jobs['attest-release-apk'];
     const publishJob = workflow.jobs['publish-github-release'];
 
     expect(buildJob.outputs).toMatchObject({
@@ -273,6 +288,13 @@ describe('android-release.yml concurrency scoping and superseded revision skips'
       notes_sha256: '${{ steps.stage_release.outputs.notes_sha256 }}',
       min_sdk_version: '${{ steps.stage_release.outputs.min_sdk_version }}',
     });
+    expect(buildJob.outputs.bundle_sha256).toBeUndefined();
+    expect(attestJob.outputs).toEqual({
+      should_publish:
+        "${{ steps.confirm_current_before_attestation.outputs.is_current == 'true' }}",
+      bundle_sha256: '${{ steps.stage_bundle.outputs.bundle_sha256 }}',
+    });
+    expect(publishJob.needs).toEqual(['build-release-apk', 'attest-release-apk']);
 
     const stepByName = new Map(buildJob.steps.map((step) => [step.name, step]));
     const confirmMasterIndex = buildJob.steps.findIndex(
@@ -312,30 +334,39 @@ describe('android-release.yml concurrency scoping and superseded revision skips'
       'Verify Android Capacitor sync and manifests',
       'Smoke-test signed release APK',
       'Stage release artifacts and notes',
-      'Attest release APK build provenance',
-      'Upload release artifacts',
+      'Upload staged release artifacts',
     ]) {
       expect(stepByName.has(expectedPostSignStep), `Missing ${expectedPostSignStep}`).toBe(true);
     }
 
-    expect(stepByName.get('Attest release APK build provenance')?.id).toBe('attest_apk');
     expect(validatePostSigningStepGating(buildJob)).toEqual([]);
 
-    // Ensure post-signing provenance bundle steps (e.g. staging outputs.bundle-path) must also carry POST_SIGNING_GUARD
+    const attestStepByName = new Map(attestJob.steps.map((step) => [step.name, step]));
+    expect(attestStepByName.get('Attest release APK build provenance')?.id).toBe('attest_apk');
+    const attestConfirmIndex = attestJob.steps.findIndex(
+      (step) => step.id === 'confirm_current_before_attestation',
+    );
+    expect(attestConfirmIndex).toBe(2);
+    for (const step of attestJob.steps.slice(attestConfirmIndex + 1)) {
+      expect(step.if, `Expected ${step.name} to require confirm_current_before_attestation`).toBe(
+        "steps.confirm_current_before_attestation.outputs.is_current == 'true'",
+      );
+    }
+
+    // Ensure post-signing steps in build-release-apk must carry POST_SIGNING_GUARD
     const unguardedBundleStepJob = {
       ...buildJob,
       steps: [
         ...buildJob.steps.slice(0, -1),
         {
-          name: 'Stage provenance attestation bundle',
-          id: 'stage_bundle',
+          name: 'Extra post-sign step',
           if: "steps.release_preflight.outputs.already_released != 'true'",
         },
         buildJob.steps.at(-1),
       ],
     };
     expect(validatePostSigningStepGating(unguardedBundleStepJob)).toEqual([
-      expect.stringContaining('Stage provenance attestation bundle'),
+      expect.stringContaining('Extra post-sign step'),
     ]);
 
     const guardedBundleStepJob = {
@@ -343,8 +374,7 @@ describe('android-release.yml concurrency scoping and superseded revision skips'
       steps: [
         ...buildJob.steps.slice(0, -1),
         {
-          name: 'Stage provenance attestation bundle',
-          id: 'stage_bundle',
+          name: 'Extra post-sign step',
           if: POST_SIGNING_GUARD,
         },
         buildJob.steps.at(-1),
@@ -372,11 +402,14 @@ describe('android-release.yml concurrency scoping and superseded revision skips'
     }
   });
 
-  it('marks is_current=true and exits 0 across all three guards when TESTED_REVISION matches current master', () => {
+  it('marks is_current=true and exits 0 across all four guards when TESTED_REVISION matches current master', () => {
     const guards = [
       workflow.jobs['build-release-apk'].steps.find((step) => step.id === 'confirm_current_master'),
       workflow.jobs['build-release-apk'].steps.find(
         (step) => step.id === 'confirm_current_before_signing',
+      ),
+      workflow.jobs['attest-release-apk'].steps.find(
+        (step) => step.id === 'confirm_current_before_attestation',
       ),
       workflow.jobs['publish-github-release'].steps.find(
         (step) => step.id === 'confirm_current_before_publish',
@@ -414,6 +447,9 @@ describe('android-release.yml concurrency scoping and superseded revision skips'
       workflow.jobs['build-release-apk'].steps.find(
         (step) => step.id === 'confirm_current_before_signing',
       ),
+      workflow.jobs['attest-release-apk'].steps.find(
+        (step) => step.id === 'confirm_current_before_attestation',
+      ),
       workflow.jobs['publish-github-release'].steps.find(
         (step) => step.id === 'confirm_current_before_publish',
       ),
@@ -450,6 +486,9 @@ describe('android-release.yml concurrency scoping and superseded revision skips'
       workflow.jobs['build-release-apk'].steps.find((step) => step.id === 'confirm_current_master'),
       workflow.jobs['build-release-apk'].steps.find(
         (step) => step.id === 'confirm_current_before_signing',
+      ),
+      workflow.jobs['attest-release-apk'].steps.find(
+        (step) => step.id === 'confirm_current_before_attestation',
       ),
       workflow.jobs['publish-github-release'].steps.find(
         (step) => step.id === 'confirm_current_before_publish',
@@ -524,5 +563,145 @@ describe('android-release.yml concurrency scoping and superseded revision skips'
       expect(apiFailure.stderr).toContain('HTTP 503 Service Unavailable');
       expect(apiFailure.githubOutput).toBe('');
     }
+  });
+
+  it('executes attest-release-apk staged artifact verification and bundle staging shell logic', () => {
+    const attestJob = workflow.jobs['attest-release-apk'];
+    const verifyStagedStep = attestJob.steps.find(
+      (step) => step.name === 'Verify staged release artifacts',
+    );
+    const stageBundleStep = attestJob.steps.find((step) => step.id === 'stage_bundle');
+    expect(verifyStagedStep?.run).toBeTruthy();
+    expect(stageBundleStep?.run).toBeTruthy();
+
+    function setupStagedPayload() {
+      const dir = createTempDir();
+      const payloadDir = join(dir, 'release-payload');
+      mkdirSync(payloadDir, { recursive: true });
+      const apkContent = Buffer.from('signed-release-apk-bytes');
+      const apkSha256 = createHash('sha256').update(apkContent).digest('hex');
+      const notesContent = `## v0.4.0\n\n- feat: release\n\nTested revision: \`${CURRENT_SHA}\`\n`;
+      const notesSha256 = createHash('sha256').update(notesContent, 'utf8').digest('hex');
+
+      writeFileSync(join(payloadDir, 'app-release.apk'), apkContent);
+      writeFileSync(
+        join(payloadDir, 'app-release.apk.sha256'),
+        `${apkSha256}  app-release.apk\n`,
+        'utf8',
+      );
+      writeFileSync(join(payloadDir, 'turnleaf-release-notes.md'), notesContent, 'utf8');
+      writeFileSync(join(payloadDir, 'tested-revision.txt'), `${CURRENT_SHA}\n`, 'utf8');
+
+      return { dir, payloadDir, apkSha256, notesSha256 };
+    }
+
+    const valid = setupStagedPayload();
+    const okRun = spawnSync('sh', ['-c', verifyStagedStep.run], {
+      cwd: valid.dir,
+      encoding: 'utf8',
+      env: {
+        PATH: process.env.PATH ?? '/usr/bin:/bin',
+        GITHUB_SHA: CURRENT_SHA,
+        TESTED_REVISION: CURRENT_SHA,
+        EXPECTED_APK_SHA256: valid.apkSha256,
+        EXPECTED_NOTES_SHA256: valid.notesSha256,
+      },
+    });
+    expect(okRun.status).toBe(0);
+
+    // Mismatched GITHUB_SHA is rejected
+    const wrongGithubSha = spawnSync('sh', ['-c', verifyStagedStep.run], {
+      cwd: valid.dir,
+      encoding: 'utf8',
+      env: {
+        PATH: process.env.PATH ?? '/usr/bin:/bin',
+        GITHUB_SHA: NEWER_MASTER_SHA,
+        TESTED_REVISION: CURRENT_SHA,
+        EXPECTED_APK_SHA256: valid.apkSha256,
+        EXPECTED_NOTES_SHA256: valid.notesSha256,
+      },
+    });
+    expect(wrongGithubSha.status).toBe(1);
+    expect(wrongGithubSha.stderr).toContain('GITHUB_SHA');
+
+    // Tampered APK bytes fail verification
+    const tamperedApk = setupStagedPayload();
+    writeFileSync(join(tamperedApk.payloadDir, 'app-release.apk'), 'tampered-apk');
+    const tamperedApkRun = spawnSync('sh', ['-c', verifyStagedStep.run], {
+      cwd: tamperedApk.dir,
+      encoding: 'utf8',
+      env: {
+        PATH: process.env.PATH ?? '/usr/bin:/bin',
+        GITHUB_SHA: CURRENT_SHA,
+        TESTED_REVISION: CURRENT_SHA,
+        EXPECTED_APK_SHA256: tamperedApk.apkSha256,
+        EXPECTED_NOTES_SHA256: tamperedApk.notesSha256,
+      },
+    });
+    expect(tamperedApkRun.status).toBe(1);
+
+    // Tampered release notes fail verification
+    const tamperedNotes = setupStagedPayload();
+    writeFileSync(
+      join(tamperedNotes.payloadDir, 'turnleaf-release-notes.md'),
+      `## v0.4.0\n\n- feat: tampered\n\nTested revision: \`${CURRENT_SHA}\`\n`,
+      'utf8',
+    );
+    const tamperedNotesRun = spawnSync('sh', ['-c', verifyStagedStep.run], {
+      cwd: tamperedNotes.dir,
+      encoding: 'utf8',
+      env: {
+        PATH: process.env.PATH ?? '/usr/bin:/bin',
+        GITHUB_SHA: CURRENT_SHA,
+        TESTED_REVISION: CURRENT_SHA,
+        EXPECTED_APK_SHA256: tamperedNotes.apkSha256,
+        EXPECTED_NOTES_SHA256: tamperedNotes.notesSha256,
+      },
+    });
+    expect(tamperedNotesRun.status).toBe(1);
+    expect(tamperedNotesRun.stderr).toContain('Release notes SHA-256 digest mismatch');
+
+    // Tampered tested-revision.txt fails verification
+    const tamperedRevision = setupStagedPayload();
+    writeFileSync(
+      join(tamperedRevision.payloadDir, 'tested-revision.txt'),
+      `${NEWER_MASTER_SHA}\n`,
+      'utf8',
+    );
+    const tamperedRevisionRun = spawnSync('sh', ['-c', verifyStagedStep.run], {
+      cwd: tamperedRevision.dir,
+      encoding: 'utf8',
+      env: {
+        PATH: process.env.PATH ?? '/usr/bin:/bin',
+        GITHUB_SHA: CURRENT_SHA,
+        TESTED_REVISION: CURRENT_SHA,
+        EXPECTED_APK_SHA256: tamperedRevision.apkSha256,
+        EXPECTED_NOTES_SHA256: tamperedRevision.notesSha256,
+      },
+    });
+    expect(tamperedRevisionRun.status).toBe(1);
+
+    // Bundle staging writes app-release.apk.intoto.jsonl and emits bundle_sha256
+    const bundleSourcePath = join(valid.dir, 'generated-bundle.intoto.jsonl');
+    const bundleContent = '{"mediaType":"application/vnd.dev.sigstore.bundle.v0.3+json"}\n';
+    const expectedBundleSha = createHash('sha256').update(bundleContent, 'utf8').digest('hex');
+    const githubOutputPath = join(valid.dir, 'github-output.txt');
+    writeFileSync(bundleSourcePath, bundleContent, 'utf8');
+    writeFileSync(githubOutputPath, '', 'utf8');
+
+    const stageOk = spawnSync('sh', ['-c', stageBundleStep.run], {
+      cwd: valid.dir,
+      encoding: 'utf8',
+      env: {
+        PATH: process.env.PATH ?? '/usr/bin:/bin',
+        BUNDLE_PATH: bundleSourcePath,
+        GITHUB_OUTPUT: githubOutputPath,
+      },
+    });
+    expect(stageOk.status).toBe(0);
+    expect(readFileSync(join(valid.payloadDir, 'app-release.apk.intoto.jsonl'), 'utf8')).toBe(
+      bundleContent,
+    );
+    expect(readFileSync(githubOutputPath, 'utf8')).toBe(`bundle_sha256=${expectedBundleSha}\n`);
   });
 });

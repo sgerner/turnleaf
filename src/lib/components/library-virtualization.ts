@@ -14,6 +14,8 @@ const TEXT_XS_LINE_REM = 1;
 const GRID_META_SPACING_REM = 1.25;
 const LIST_NON_TEXT_REM = 4.5;
 const LIST_MIN_ROW_REM = 7.25;
+const LIST_WRAP_MAX_REM = 18;
+const LIST_WRAP_EXTRA_REM = 6;
 
 export interface VirtualWindow {
   firstRow: number;
@@ -52,19 +54,21 @@ export function rowHeightFor(
   const scale = Number.isFinite(textScaling) && textScaling > 0 ? textScaling : 1;
   const scaleSquared = scale * scale;
 
+  const safeWidth = Number.isFinite(width) ? Math.max(0, width) : 0;
+  const safeColumns = Math.max(1, Math.floor(Number.isFinite(columns) ? columns : 1));
+  const cardWidth = Math.max(0, (safeWidth - (safeColumns - 1) * GRID_GAP_PX) / safeColumns);
+
   if (viewMode === 'list') {
-    const listRem = Math.max(
+    const baseListRem = Math.max(
       LIST_MIN_ROW_REM,
       LIST_NON_TEXT_REM +
         TITLE_TWO_LINES_REM * scale +
         (TEXT_SM_LINE_REM + TEXT_XS_LINE_REM) * scaleSquared,
     );
-    return Math.max(1, Math.ceil(rem * listRem));
+    const wrappedRem = cardWidth <= LIST_WRAP_MAX_REM * rem ? LIST_WRAP_EXTRA_REM : 0;
+    return Math.max(1, Math.ceil(rem * (baseListRem + wrappedRem)));
   }
 
-  const safeWidth = Number.isFinite(width) ? Math.max(0, width) : 0;
-  const safeColumns = Math.max(1, Math.floor(Number.isFinite(columns) ? columns : 1));
-  const cardWidth = Math.max(0, (safeWidth - (safeColumns - 1) * GRID_GAP_PX) / safeColumns);
   const metaHeight =
     rem *
     (GRID_META_SPACING_REM +

@@ -1,16 +1,24 @@
+import { readFileSync } from 'node:fs';
 import { JSDOM } from 'jsdom';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createCdpClient } from './android-cdp.mjs';
 import { validateEpubArchive } from '../src/lib/downloads/epub-validation';
 import {
+  assertLaunchMode,
   attachNetworkMonitor,
   chapterIsolated,
+  chapterPosition,
   createJourneyEpub,
   installCspMonitor,
+  isLaterChapterPosition,
+  isSameChapterPosition,
   isOutboundWebViewRequest,
   startFixture,
   styledChapter,
   turnUntilChapter,
+  turnUntilMidChapter,
+  waitForStableChapterPosition,
+  waitForStablePassageUpload,
 } from './android-reading-journey.mjs';
 
 const fixtures = [];
@@ -86,6 +94,112 @@ function createJourneyWindow({
 }
 
 describe('Android reading journey fixture', () => {
+  it('captures a chapter page, visible paragraph, and persisted progress', () => {
+    const window = new JSDOM('<div class="reader-progress" aria-valuenow="62"></div>', {
+      runScripts: 'outside-only',
+    }).window;
+    const frame = window.document.createElement('iframe');
+    window.document.body.append(frame);
+    const doc = frame.contentDocument;
+    doc.body.innerHTML = '<h1>Chapter 2</h1><p>First passage</p><p>Saved passage text</p>';
+    Object.defineProperty(doc.documentElement, 'clientWidth', { configurable: true, value: 100 });
+    Object.defineProperty(doc.documentElement, 'clientHeight', { configurable: true, value: 400 });
+    doc.documentElement.scrollLeft = 140;
+    doc.body.scrollLeft = 140;
+    const paragraphs = doc.body.querySelectorAll('p');
+    paragraphs[0].getClientRects = () => [];
+    paragraphs[1].getClientRects = () => [{ left: 0, right: 80, top: 40, bottom: 80 }];
+
+    expect(window.eval(chapterPosition(2))).toEqual({
+      chapter: 2,
+      pageIndex: 1,
+      paragraphIndex: 2,
+      passage: 'Saved passage text',
+      progress: 62,
+    });
+    window.close();
+  });
+
+  it('requires a later page or paragraph and matches the same restored checkpoint', () => {
+    const firstPage = {
+      chapter: 2,
+      pageIndex: 0,
+      paragraphIndex: 1,
+      passage: 'First passage',
+      progress: 50,
+    };
+    const laterPage = {
+      chapter: 2,
+      pageIndex: 1,
+      paragraphIndex: 2,
+      passage: 'Saved passage',
+      progress: 58,
+    };
+
+    expect(isLaterChapterPosition(firstPage, firstPage)).toBe(false);
+    expect(isLaterChapterPosition(firstPage, laterPage)).toBe(true);
+    expect(isSameChapterPosition(laterPage, { ...laterPage })).toBe(true);
+    expect(isSameChapterPosition(laterPage, { ...laterPage, paragraphIndex: 1 })).toBe(false);
+  });
+
+  it('turns until the Android journey reaches a mid-chapter checkpoint', async () => {
+    const firstPage = {
+      chapter: 2,
+      pageIndex: 0,
+      paragraphIndex: 1,
+      passage: 'First passage',
+      progress: 50,
+    };
+    const laterPage = {
+      chapter: 2,
+      pageIndex: 1,
+      paragraphIndex: 2,
+      passage: 'Saved passage',
+      progress: 58,
+    };
+    const positions = [firstPage, laterPage];
+    const web = {
+      evaluate: async (expression) => {
+        if (expression === chapterPosition(2)) return positions.shift() ?? laterPage;
+        return true;
+      },
+    };
+
+    await expect(turnUntilMidChapter(web, 2)).resolves.toEqual(laterPage);
+  });
+
+  it('waits through a transient restore checkpoint before accepting the stable position', async () => {
+    const expected = {
+      chapter: 2,
+      pageIndex: 1,
+      paragraphIndex: 2,
+      passage: 'Saved passage',
+      progress: 58,
+    };
+    const positions = [
+      expected,
+      { ...expected, progress: 50 },
+      expected,
+      expected,
+      expected,
+      expected,
+    ];
+    let sampleCount = 0;
+    const web = {
+      evaluate: async () => positions[sampleCount++] ?? expected,
+    };
+
+    await expect(waitForStableChapterPosition(web, 2, expected)).resolves.toEqual(expected);
+    expect(sampleCount).toBe(6);
+  });
+
+  it('waits for the restored passage to remain the latest progress upload', async () => {
+    const path = '/DocFragment[2]/body/p[2]';
+    const uploads = [{ chapterId: 1, pageNum: 1, bookScrollId: `//body${path}` }];
+
+    await expect(waitForStablePassageUpload(uploads, 0, path)).resolves.toEqual(uploads[0]);
+  });
+
   it('serves series covers as PNG with zero 404 responses and enforces the API key', async () => {
     const fixture = await startFixture();
     fixtures.push(fixture);
@@ -331,6 +445,17 @@ describe('Android reading journey fixture', () => {
     await turnUntilChapter({ evaluate }, 2);
     expect(page).toBe(2);
   });
+
+  it('serves unauthenticated 503 connectivity checks without recording offline or 404 requests', async () => {
+    const fixture = await startFixture();
+    fixtures.push(fixture);
+
+    fixture.setOffline(true);
+    const check = await fetch(`http://127.0.0.1:${fixture.port}/connectivity-check`);
+    expect(check.status).toBe(503);
+    expect(fixture.offlineRequests).toEqual([]);
+    expect(fixture.notFoundPaths).toEqual([]);
+  });
 });
 
 describe('Android reading journey styledChapter and chapterIsolated probes', () => {
@@ -443,5 +568,47 @@ describe('Android reading journey styledChapter and chapterIsolated probes', () 
     await expect(window.eval(styledChapter(1))).rejects.toThrow(
       'CSP violations: style-src-elem:blob',
     );
+  });
+
+  it('verifies cold-boot launch mode matches system prefers-color-scheme from boot-theme.js', async () => {
+    const indexHtml = readFileSync(new URL('../index.html', import.meta.url), 'utf8');
+    const bootThemeScript = readFileSync(
+      new URL('../public/boot-theme.js', import.meta.url),
+      'utf8',
+    );
+
+    for (const prefersLight of [true, false]) {
+      const dom = new JSDOM(indexHtml, {
+        url: 'https://localhost/',
+        runScripts: 'outside-only',
+      });
+      dom.window.matchMedia = (query) => ({
+        matches: query === '(prefers-color-scheme: light)' ? prefersLight : !prefersLight,
+        media: query,
+        onchange: null,
+        addListener() {},
+        removeListener() {},
+        addEventListener() {},
+        removeEventListener() {},
+        dispatchEvent() {
+          return false;
+        },
+      });
+      dom.window.eval(bootThemeScript);
+
+      const web = {
+        evaluate: async (expression) => dom.window.eval(expression),
+      };
+      await expect(assertLaunchMode(web)).resolves.toBeUndefined();
+      expect(dom.window.document.documentElement.dataset.mode).toBe(
+        prefersLight ? 'light' : 'dark',
+      );
+
+      dom.window.document.documentElement.dataset.mode = prefersLight ? 'dark' : 'light';
+      await expect(assertLaunchMode(web)).rejects.toThrow(
+        `Expected ${prefersLight ? 'light' : 'dark'} launch mode, received ${prefersLight ? 'dark' : 'light'}.`,
+      );
+      dom.window.close();
+    }
   });
 });

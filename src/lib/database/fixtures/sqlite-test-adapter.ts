@@ -1,4 +1,5 @@
 import { DatabaseSync } from 'node:sqlite';
+import { pathToFileURL } from 'node:url';
 import type { SQLInputValue } from 'node:sqlite';
 import type { capSQLiteSet } from '@capacitor-community/sqlite';
 import type { ServerConfig } from '../database';
@@ -9,9 +10,12 @@ export interface SqliteTestConnectionState {
   databasePath: string;
   database: DatabaseSync | null;
   isOpen: boolean;
+  failPragmaContains?: string | null;
   failTransactionAt?: number | null;
   failStatementMatching?: string | null;
   onTransactionTask?: ((index: number) => void | Promise<void>) | null;
+  beforeQuery?: ((statement: string) => void | Promise<void>) | null;
+  beforeOpenDatabase?: (() => void | Promise<void>) | null;
 }
 
 function splitStatements(statements: string): string[] {
@@ -36,11 +40,18 @@ export function createSqliteTestAdapter(target: DatabaseSync | SqliteTestConnect
     async open(): Promise<void> {
       if (!state.database) state.database = new DatabaseSync(state.databasePath);
       state.isOpen = true;
+      await state.beforeOpenDatabase?.();
     },
     async close(): Promise<void> {
       if (state.database) state.database.close();
       state.database = null;
       state.isOpen = false;
+    },
+    async getUrl(): Promise<{ url: string }> {
+      return { url: pathToFileURL(state.databasePath).href };
+    },
+    async isDBOpen(): Promise<{ result: boolean }> {
+      return { result: state.isOpen && state.database !== null };
     },
     async getVersion(): Promise<{ version: number }> {
       const row = state.database?.prepare('PRAGMA user_version').get() as
@@ -53,6 +64,11 @@ export function createSqliteTestAdapter(target: DatabaseSync | SqliteTestConnect
     ): Promise<{ changes: { changes: number } }> {
       const database = state.database;
       if (!database) throw new Error('database is not open');
+      if (state.failPragmaContains && statements.includes(state.failPragmaContains)) {
+        const match = state.failPragmaContains;
+        state.failPragmaContains = null;
+        throw new Error(`injected pragma failure for ${match}`);
+      }
       if (!transaction) {
         database.exec(statements);
         return { changes: { changes: 0 } };
@@ -89,6 +105,12 @@ export function createSqliteTestAdapter(target: DatabaseSync | SqliteTestConnect
       statement: string,
       values: unknown[] = [],
     ): Promise<{ values: Record<string, unknown>[] }> {
+      await state.beforeQuery?.(statement);
+      if (state.failPragmaContains && statement.includes(state.failPragmaContains)) {
+        const match = state.failPragmaContains;
+        state.failPragmaContains = null;
+        throw new Error(`injected pragma failure for ${match}`);
+      }
       const rows = state.database?.prepare(statement).all(...(values as SQLInputValue[])) as
         Record<string, unknown>[] | undefined;
       return { values: rows ?? [] };
@@ -103,6 +125,7 @@ export function createSqliteTestAdapter(target: DatabaseSync | SqliteTestConnect
       const failMatch = state.failStatementMatching ?? null;
       state.failTransactionAt = null;
       state.failStatementMatching = null;
+      let totalChanges = 0;
       if (transaction) database.exec('BEGIN');
       await Promise.resolve();
       try {
@@ -116,13 +139,14 @@ export function createSqliteTestAdapter(target: DatabaseSync | SqliteTestConnect
               code: 'SQLITE_IOERR',
             });
           }
-          database.prepare(task.statement).run(...(task.values as SQLInputValue[]));
+          const result = database.prepare(task.statement).run(...(task.values as SQLInputValue[]));
+          totalChanges += Number(result.changes ?? 0);
           await Promise.resolve();
           await state.onTransactionTask?.(index);
         }
         await Promise.resolve();
         if (transaction) database.exec('COMMIT');
-        return { changes: { changes: tasks.length } };
+        return { changes: { changes: totalChanges } };
       } catch (error) {
         await Promise.resolve();
         if (transaction) database.exec('ROLLBACK');

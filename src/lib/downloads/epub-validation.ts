@@ -23,6 +23,7 @@ const CONTAINER_PATH = 'META-INF/container.xml';
 const OPF_MEDIA_TYPE = 'application/oebps-package+xml';
 const OPF_NAMESPACE = 'http://www.idpf.org/2007/opf';
 const MAX_CONTAINER_XML_SIZE = 1024 * 1024;
+const ARCHIVE_READ_CHUNK_SIZE = 1024 * 1024;
 const INITIAL_READ_SIZE = 4096;
 const ZIP_TAIL_READ_SIZE = ZIP_END_OF_CENTRAL_DIRECTORY_LENGTH + ZIP_MAX_COMMENT_LENGTH;
 
@@ -30,9 +31,32 @@ interface EpubArchiveEntry {
   name: string;
   rawName: Uint8Array;
   compressionMethod: number;
+  crc32: number;
   compressedSize: number;
   uncompressedSize: number;
   localHeaderOffset: number;
+}
+
+export interface EpubArchiveTarget {
+  fileName?: string | null | undefined;
+  expectedByteSize?: number | null | undefined;
+  epubIndex?: number | null | undefined;
+  /** True when the Kavita chapter exposes multiple EPUB files sharing a chapter archive. */
+  multiEpub?: boolean | undefined;
+  /** True when sibling EPUBs in the same chapter share indistinguishable matching metadata. */
+  ambiguous?: boolean | undefined;
+}
+
+export interface ArchiveTargetBookLike {
+  id: string;
+  serverId: string;
+  seriesId: number;
+  chapterId: number;
+  fileName?: string | null | undefined;
+  fileSize?: number | null | undefined;
+  remoteFileSize?: number | null | undefined;
+  chapterEpubIndex?: number | undefined;
+  syncProgress?: boolean | undefined;
 }
 
 export interface EpubRangeReader {
@@ -98,13 +122,22 @@ function bytesEqual(left: Uint8Array, right: Uint8Array): boolean {
   return true;
 }
 
+const CRC32_TABLE = (() => {
+  const table = new Uint32Array(256);
+  for (let index = 0; index < 256; index += 1) {
+    let value = index;
+    for (let bit = 0; bit < 8; bit += 1) {
+      value = (value >>> 1) ^ (value & 1 ? 0xedb88320 : 0);
+    }
+    table[index] = value >>> 0;
+  }
+  return table;
+})();
+
 function computeCrc32(bytes: Uint8Array): number {
   let crc = 0xffffffff;
-  for (const byte of bytes) {
-    crc ^= byte;
-    for (let bit = 0; bit < 8; bit += 1) {
-      crc = (crc >>> 1) ^ (crc & 1 ? 0xedb88320 : 0);
-    }
+  for (let index = 0; index < bytes.length; index += 1) {
+    crc = (crc >>> 8) ^ CRC32_TABLE[(crc ^ bytes[index]!) & 0xff]!;
   }
   return (crc ^ 0xffffffff) >>> 0;
 }
@@ -331,6 +364,7 @@ function parseCentralDirectory(
     const versionMadeBy = readUint16(bytes, offset + 4);
     const flags = readUint16(bytes, offset + 8);
     const compressionMethod = readUint16(bytes, offset + 10);
+    const crc32 = readUint32(bytes, offset + 16);
     const rawCompressedSize = readUint32(bytes, offset + 20);
     const rawUncompressedSize = readUint32(bytes, offset + 24);
     const nameLength = readUint16(bytes, offset + 28);
@@ -446,6 +480,7 @@ function parseCentralDirectory(
       name,
       rawName,
       compressionMethod,
+      crc32,
       compressedSize,
       uncompressedSize,
       localHeaderOffset,
@@ -626,23 +661,23 @@ function resolvePackageHref(packagePath: string, href: string, names: Set<string
   }
 }
 
-function isValidPackageXml(
+function parseValidPackageSpineCount(
   bytes: Uint8Array,
   packagePath: string,
   entries: EpubArchiveEntry[],
   requireAllManifestEntries: boolean,
-): boolean {
+): number | null {
   let xml: string;
   try {
     xml = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
   } catch {
-    return false;
+    return null;
   }
-  if (/<!DOCTYPE/i.test(xml)) return false;
+  if (/<!DOCTYPE/i.test(xml)) return null;
 
   const names = new Set(entries.map((archiveEntry) => archiveEntry.name));
   if (typeof DOMParser === 'undefined') {
-    if (requireAllManifestEntries) return false;
+    if (requireAllManifestEntries) return null;
     if (
       !/<package\b[^>]*\bxmlns\s*=\s*(?:"http:\/\/www\.idpf\.org\/2007\/opf"|'http:\/\/www\.idpf\.org\/2007\/opf')/i.test(
         xml,
@@ -651,7 +686,7 @@ function isValidPackageXml(
       !/<(?:[A-Za-z0-9_.-]+:)?manifest(?:\s|>)/i.test(xml) ||
       !/<(?:[A-Za-z0-9_.-]+:)?spine(?:\s|>)/i.test(xml)
     ) {
-      return false;
+      return null;
     }
     const items = new Map<string, string>();
     for (const match of xml.matchAll(/<(?:[A-Za-z0-9_.-]+:)?item\b([^>]*)>/gi)) {
@@ -660,48 +695,94 @@ function isValidPackageXml(
       const hrefMatch = /\bhref\s*=\s*(?:"([^"]+)"|'([^']+)')/i.exec(attrs);
       const id = idMatch?.[1] ?? idMatch?.[2];
       const href = hrefMatch?.[1] ?? hrefMatch?.[2];
-      if (!id || !href || items.has(id)) return false;
+      if (!id || !href || items.has(id)) return null;
       items.set(id, href);
     }
     const spineRefs = [...xml.matchAll(/<(?:[A-Za-z0-9_.-]+:)?itemref\b([^>]*)>/gi)];
-    if (spineRefs.length === 0) return false;
-    return spineRefs.every((match) => {
+    if (spineRefs.length === 0) return null;
+    const valid = spineRefs.every((match) => {
       const attrs = match[1] ?? '';
       const idrefMatch = /\bidref\s*=\s*(?:"([^"]+)"|'([^']+)')/i.exec(attrs);
       const idref = idrefMatch?.[1] ?? idrefMatch?.[2];
       const href = idref ? items.get(idref) : undefined;
       return Boolean(href && resolvePackageHref(packagePath, href, names));
     });
+    return valid ? spineRefs.length : null;
   }
 
   const document = new DOMParser().parseFromString(xml, 'application/xml');
-  if (document.querySelector('parsererror')) return false;
+  if (document.querySelector('parsererror')) return null;
   const root = document.documentElement;
-  if (root.localName !== 'package' || root.namespaceURI !== OPF_NAMESPACE) return false;
+  if (root.localName !== 'package' || root.namespaceURI !== OPF_NAMESPACE) return null;
   const children = Array.from(root.children);
   const metadata = children.find((child) => child.localName === 'metadata');
   const manifest = children.find((child) => child.localName === 'manifest');
   const spine = children.find((child) => child.localName === 'spine');
-  if (!metadata || !manifest || !spine) return false;
+  if (!metadata || !manifest || !spine) return null;
 
   const manifestHrefs = new Map<string, string>();
   for (const item of manifest.children) {
     const id = item.getAttribute('id');
     const href = item.getAttribute('href');
-    if (item.localName !== 'item' || !id || !href || manifestHrefs.has(id)) return false;
+    if (item.localName !== 'item' || !id || !href || manifestHrefs.has(id)) return null;
     if (requireAllManifestEntries && !resolvePackageHref(packagePath, href, names)) {
-      return false;
+      return null;
     }
     manifestHrefs.set(id, href);
   }
 
   const chapters = Array.from(spine.children).filter((child) => child.localName === 'itemref');
-  return (
+  const valid =
     chapters.length > 0 &&
     chapters.every((chapter) => {
       const href = manifestHrefs.get(chapter.getAttribute('idref') ?? '');
       return Boolean(href && resolvePackageHref(packagePath, href, names));
-    })
+    });
+  return valid ? chapters.length : null;
+}
+
+function parseLoosePackageSpineCount(bytes: Uint8Array): number | null {
+  let xml: string;
+  try {
+    xml = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+  } catch {
+    return null;
+  }
+  if (/<!DOCTYPE/i.test(xml)) return null;
+
+  if (typeof DOMParser === 'undefined') {
+    if (!/<(?:[A-Za-z0-9_.-]+:)?package(?:\s|>)/i.test(xml)) return null;
+    const spineMatch =
+      /<(?:[A-Za-z0-9_.-]+:)?spine(?:\s[^>]*)?>([\s\S]*?)<\/(?:[A-Za-z0-9_.-]+:)?spine>/i.exec(xml);
+    if (!spineMatch) return null;
+    const count = [...(spineMatch[1] ?? '').matchAll(/<(?:[A-Za-z0-9_.-]+:)?itemref\b[^>]*>/gi)]
+      .length;
+    return count > 0 ? count : null;
+  }
+
+  const document = new DOMParser().parseFromString(xml, 'application/xml');
+  if (document.querySelector('parsererror')) return null;
+  const root = document.documentElement;
+  if (root.localName !== 'package') return null;
+  const spine = Array.from(root.children).find((child) => child.localName === 'spine');
+  if (!spine) return null;
+  const count = Array.from(spine.children).filter((child) => child.localName === 'itemref').length;
+  return count > 0 ? count : null;
+}
+
+function findRootfileEntry(
+  rootfile: ContainerRootfile,
+  entries: EpubArchiveEntry[],
+): EpubArchiveEntry | undefined {
+  const { fullPath } = rootfile;
+  let decodedPath: string | undefined;
+  try {
+    decodedPath = decodeURIComponent(fullPath);
+  } catch {
+    decodedPath = undefined;
+  }
+  return entries.find(
+    (entry) => entry.name === fullPath || (decodedPath !== undefined && entry.name === decodedPath),
   );
 }
 
@@ -711,7 +792,7 @@ async function validateRootfilePackage(
   archiveOffset: number,
   fileSize: number,
   readRange: EpubRangeReader,
-): Promise<void> {
+): Promise<number> {
   if (rootfile.mediaType && rootfile.mediaType !== OPF_MEDIA_TYPE) {
     throw new EpubValidationError('The downloaded file is not an EPUB container.', 'not-epub');
   }
@@ -719,15 +800,7 @@ async function validateRootfilePackage(
   if (!fullPath || fullPath.startsWith('/') || fullPath.includes('\\') || fullPath.endsWith('/')) {
     throw new EpubValidationError('The EPUB package path is invalid.', 'unsafe-path');
   }
-  let decodedPath: string | undefined;
-  try {
-    decodedPath = decodeURIComponent(fullPath);
-  } catch {
-    decodedPath = undefined;
-  }
-  const packageEntry = entries.find(
-    (entry) => entry.name === fullPath || (decodedPath !== undefined && entry.name === decodedPath),
-  );
+  const packageEntry = findRootfileEntry(rootfile, entries);
   if (
     !packageEntry ||
     !/\.opf$/i.test(packageEntry.name) ||
@@ -739,8 +812,41 @@ async function validateRootfilePackage(
   }
 
   const bytes = await readXmlEntry(packageEntry, archiveOffset, fileSize, readRange);
-  if (!isValidPackageXml(bytes, packageEntry.name, entries, false)) {
+  const spineCount = parseValidPackageSpineCount(bytes, packageEntry.name, entries, false);
+  if (spineCount === null) {
     throw new EpubValidationError('The downloaded file is not an EPUB container.', 'not-epub');
+  }
+  return spineCount;
+}
+
+async function inspectRootfileSpineCount(
+  rootfile: ContainerRootfile,
+  entries: EpubArchiveEntry[],
+  archiveOffset: number,
+  fileSize: number,
+  readRange: EpubRangeReader,
+): Promise<number | null> {
+  if (rootfile.mediaType && rootfile.mediaType !== OPF_MEDIA_TYPE) return null;
+  const { fullPath } = rootfile;
+  if (!fullPath || fullPath.startsWith('/') || fullPath.includes('\\') || fullPath.endsWith('/')) {
+    return null;
+  }
+  const packageEntry = findRootfileEntry(rootfile, entries);
+  if (
+    !packageEntry ||
+    packageEntry.name.endsWith('/') ||
+    !/\.opf$/i.test(packageEntry.name) ||
+    packageEntry.uncompressedSize === 0 ||
+    packageEntry.compressedSize > MAX_CONTAINER_XML_SIZE ||
+    packageEntry.uncompressedSize > MAX_CONTAINER_XML_SIZE
+  ) {
+    return null;
+  }
+  try {
+    const bytes = await readXmlEntry(packageEntry, archiveOffset, fileSize, readRange);
+    return parseLoosePackageSpineCount(bytes);
+  } catch {
+    return null;
   }
 }
 
@@ -859,15 +965,25 @@ function getFixedHuffmanTables(): { litTable: HuffmanTable; distTable: HuffmanTa
   return { litTable: fixedLiteralTable, distTable: fixedDistanceTable };
 }
 
-function inflateRawBounded(compressed: Uint8Array, maxOutputBytes: number): Uint8Array {
+function inflateRawBounded(
+  compressed: Uint8Array,
+  maxOutputBytes: number,
+  tooLargeMessage = 'The EPUB container entry is too large.',
+  tooLargeCode: EpubValidationErrorCode = 'too-large',
+  malformedMessage = 'The EPUB container entry is malformed.',
+): Uint8Array {
   const totalBits = compressed.length * 8;
   let bitPos = 0;
   let output = new Uint8Array(Math.min(Math.max(compressed.length * 2, 256), maxOutputBytes));
   let outLen = 0;
 
+  const failMalformed = (): never => {
+    throw new EpubValidationError(malformedMessage, 'corrupted-archive');
+  };
+
   const ensureOutputCapacity = (additional: number): void => {
     if (outLen + additional > maxOutputBytes) {
-      throw new EpubValidationError('The EPUB container entry is too large.', 'too-large');
+      throw new EpubValidationError(tooLargeMessage, tooLargeCode);
     }
     if (outLen + additional <= output.length) return;
     let nextCapacity = Math.max(output.length * 2, outLen + additional);
@@ -879,7 +995,7 @@ function inflateRawBounded(compressed: Uint8Array, maxOutputBytes: number): Uint
 
   const readBits = (count: number): number => {
     if (count === 0) return 0;
-    if (bitPos + count > totalBits) malformedContainerEntry();
+    if (bitPos + count > totalBits) failMalformed();
     const byteIndex = bitPos >>> 3;
     const bitOffset = bitPos & 7;
     const raw =
@@ -891,7 +1007,7 @@ function inflateRawBounded(compressed: Uint8Array, maxOutputBytes: number): Uint
   };
 
   const decodeSymbol = (huffman: HuffmanTable): number => {
-    if (huffman.maxBits === 0) malformedContainerEntry();
+    if (huffman.maxBits === 0) failMalformed();
     const byteIndex = bitPos >>> 3;
     const bitOffset = bitPos & 7;
     const raw =
@@ -900,111 +1016,122 @@ function inflateRawBounded(compressed: Uint8Array, maxOutputBytes: number): Uint
       ((compressed[byteIndex + 2] ?? 0) << 16);
     const lookahead = (raw >>> bitOffset) & ((1 << huffman.maxBits) - 1);
     const entry = huffman.table[lookahead]!;
-    if (entry < 0) malformedContainerEntry();
+    if (entry < 0) failMalformed();
     const len = entry >>> 16;
-    if (bitPos + len > totalBits) malformedContainerEntry();
+    if (bitPos + len > totalBits) failMalformed();
     bitPos += len;
     return entry & 0xffff;
   };
 
-  let bfinal: number;
-  do {
-    bfinal = readBits(1);
-    const btype = readBits(2);
-    if (btype === 0) {
-      bitPos = (bitPos + 7) & ~7;
-      const headerOffset = bitPos >>> 3;
-      if (headerOffset + 4 > compressed.length) malformedContainerEntry();
-      const blockLen = readUint16(compressed, headerOffset);
-      const blockNlen = readUint16(compressed, headerOffset + 2);
-      if ((blockLen ^ blockNlen) !== 0xffff) malformedContainerEntry();
-      const dataStart = headerOffset + 4;
-      const available = compressed.length - dataStart;
-      if (outLen + Math.min(blockLen, available) > maxOutputBytes) {
-        throw new EpubValidationError('The EPUB container entry is too large.', 'too-large');
-      }
-      if (blockLen > available) malformedContainerEntry();
-      ensureOutputCapacity(blockLen);
-      output.set(compressed.subarray(dataStart, dataStart + blockLen), outLen);
-      outLen += blockLen;
-      bitPos = (dataStart + blockLen) * 8;
-      continue;
-    }
-    if (btype === 3) malformedContainerEntry();
-
-    let litTable: HuffmanTable;
-    let distTable: HuffmanTable;
-    if (btype === 1) {
-      ({ litTable, distTable } = getFixedHuffmanTables());
-    } else {
-      const hlit = readBits(5) + 257;
-      const hdist = readBits(5) + 1;
-      const hclen = readBits(4) + 4;
-      if (hlit > 286 || hdist > 30) malformedContainerEntry();
-
-      const codeLengthLengths = new Uint8Array(19);
-      for (let i = 0; i < hclen; i += 1) {
-        codeLengthLengths[DEFLATE_CODE_LENGTH_ORDER[i]!] = readBits(3);
-      }
-      const codeLengthTable = buildHuffmanTable(codeLengthLengths, false, false);
-
-      const totalCodes = hlit + hdist;
-      const lengths = new Uint8Array(totalCodes);
-      let index = 0;
-      while (index < totalCodes) {
-        const sym = decodeSymbol(codeLengthTable);
-        if (sym < 16) {
-          lengths[index] = sym;
-          index += 1;
-        } else if (sym === 16) {
-          if (index === 0) malformedContainerEntry();
-          const repeat = 3 + readBits(2);
-          if (index + repeat > totalCodes) malformedContainerEntry();
-          lengths.fill(lengths[index - 1]!, index, index + repeat);
-          index += repeat;
-        } else if (sym === 17) {
-          const repeat = 3 + readBits(3);
-          if (index + repeat > totalCodes) malformedContainerEntry();
-          index += repeat;
-        } else {
-          const repeat = 11 + readBits(7);
-          if (index + repeat > totalCodes) malformedContainerEntry();
-          index += repeat;
+  try {
+    let bfinal: number;
+    do {
+      bfinal = readBits(1);
+      const btype = readBits(2);
+      if (btype === 0) {
+        bitPos = (bitPos + 7) & ~7;
+        const headerOffset = bitPos >>> 3;
+        if (headerOffset + 4 > compressed.length) failMalformed();
+        const blockLen = readUint16(compressed, headerOffset);
+        const blockNlen = readUint16(compressed, headerOffset + 2);
+        if ((blockLen ^ blockNlen) !== 0xffff) failMalformed();
+        const dataStart = headerOffset + 4;
+        const available = compressed.length - dataStart;
+        if (outLen + Math.min(blockLen, available) > maxOutputBytes) {
+          throw new EpubValidationError(tooLargeMessage, tooLargeCode);
         }
+        if (blockLen > available) failMalformed();
+        ensureOutputCapacity(blockLen);
+        output.set(compressed.subarray(dataStart, dataStart + blockLen), outLen);
+        outLen += blockLen;
+        bitPos = (dataStart + blockLen) * 8;
+        continue;
       }
-      if (lengths[256]! === 0) malformedContainerEntry();
-      litTable = buildHuffmanTable(lengths.subarray(0, hlit), true, false);
-      distTable = buildHuffmanTable(lengths.subarray(hlit, totalCodes), true, true);
-    }
+      if (btype === 3) failMalformed();
 
-    for (;;) {
-      const sym = decodeSymbol(litTable);
-      if (sym < 256) {
-        ensureOutputCapacity(1);
-        output[outLen] = sym;
-        outLen += 1;
-      } else if (sym === 256) {
-        break;
-      } else if (sym <= 285) {
-        const lengthIndex = sym - 257;
-        const copyLength =
-          DEFLATE_LENGTH_BASE[lengthIndex]! + readBits(DEFLATE_LENGTH_EXTRA[lengthIndex]!);
-        const distSym = decodeSymbol(distTable);
-        if (distSym >= 30) malformedContainerEntry();
-        const distance = DEFLATE_DIST_BASE[distSym]! + readBits(DEFLATE_DIST_EXTRA[distSym]!);
-        if (distance > outLen) malformedContainerEntry();
-        ensureOutputCapacity(copyLength);
-        let src = outLen - distance;
-        for (let i = 0; i < copyLength; i += 1) {
-          output[outLen] = output[src]!;
-          outLen += 1;
-          src += 1;
-        }
+      let litTable: HuffmanTable;
+      let distTable: HuffmanTable;
+      if (btype === 1) {
+        ({ litTable, distTable } = getFixedHuffmanTables());
       } else {
-        malformedContainerEntry();
+        const hlit = readBits(5) + 257;
+        const hdist = readBits(5) + 1;
+        const hclen = readBits(4) + 4;
+        if (hlit > 286 || hdist > 30) failMalformed();
+
+        const codeLengthLengths = new Uint8Array(19);
+        for (let i = 0; i < hclen; i += 1) {
+          codeLengthLengths[DEFLATE_CODE_LENGTH_ORDER[i]!] = readBits(3);
+        }
+        const codeLengthTable = buildHuffmanTable(codeLengthLengths, false, false);
+
+        const totalCodes = hlit + hdist;
+        const lengths = new Uint8Array(totalCodes);
+        let index = 0;
+        while (index < totalCodes) {
+          const sym = decodeSymbol(codeLengthTable);
+          if (sym < 16) {
+            lengths[index] = sym;
+            index += 1;
+          } else if (sym === 16) {
+            if (index === 0) failMalformed();
+            const repeat = 3 + readBits(2);
+            if (index + repeat > totalCodes) failMalformed();
+            lengths.fill(lengths[index - 1]!, index, index + repeat);
+            index += repeat;
+          } else if (sym === 17) {
+            const repeat = 3 + readBits(3);
+            if (index + repeat > totalCodes) failMalformed();
+            index += repeat;
+          } else {
+            const repeat = 11 + readBits(7);
+            if (index + repeat > totalCodes) failMalformed();
+            index += repeat;
+          }
+        }
+        if (lengths[256]! === 0) failMalformed();
+        litTable = buildHuffmanTable(lengths.subarray(0, hlit), true, false);
+        distTable = buildHuffmanTable(lengths.subarray(hlit, totalCodes), true, true);
       }
+
+      for (;;) {
+        const sym = decodeSymbol(litTable);
+        if (sym < 256) {
+          ensureOutputCapacity(1);
+          output[outLen] = sym;
+          outLen += 1;
+        } else if (sym === 256) {
+          break;
+        } else if (sym <= 285) {
+          const lengthIndex = sym - 257;
+          const copyLength =
+            DEFLATE_LENGTH_BASE[lengthIndex]! + readBits(DEFLATE_LENGTH_EXTRA[lengthIndex]!);
+          const distSym = decodeSymbol(distTable);
+          if (distSym >= 30) failMalformed();
+          const distance = DEFLATE_DIST_BASE[distSym]! + readBits(DEFLATE_DIST_EXTRA[distSym]!);
+          if (distance > outLen) failMalformed();
+          ensureOutputCapacity(copyLength);
+          let src = outLen - distance;
+          for (let i = 0; i < copyLength; i += 1) {
+            output[outLen] = output[src]!;
+            outLen += 1;
+            src += 1;
+          }
+        } else {
+          failMalformed();
+        }
+      }
+    } while (bfinal === 0);
+  } catch (error) {
+    if (
+      malformedMessage !== 'The EPUB container entry is malformed.' &&
+      error instanceof EpubValidationError &&
+      error.code === 'corrupted-archive'
+    ) {
+      throw new EpubValidationError(malformedMessage, 'corrupted-archive');
     }
-  } while (bfinal === 0);
+    throw error;
+  }
 
   return output.subarray(0, outLen);
 }
@@ -1175,7 +1302,7 @@ async function findRecoveryPackage(
   archiveOffset: number,
   fileSize: number,
   readRange: EpubRangeReader,
-): Promise<string | undefined> {
+): Promise<{ packagePath: string; spineCount: number } | undefined> {
   const candidates = entries.filter((entry) => /\.opf$/i.test(entry.name));
   const entry = candidates[0];
   if (
@@ -1190,22 +1317,24 @@ async function findRecoveryPackage(
   }
 
   const bytes = await readXmlEntry(entry, archiveOffset, fileSize, readRange);
-  if (isValidPackageXml(bytes, entry.name, entries, true)) {
-    return entry.name;
+  const spineCount = parseValidPackageSpineCount(bytes, entry.name, entries, true);
+  if (spineCount !== null) {
+    return { packagePath: entry.name, spineCount };
   }
 }
 
-/**
- * Inspect only the ZIP header, end record, and central directory. The caller
- * supplies a range reader so native files are never loaded wholesale merely
- * to decide whether they are safe to mark as available. When recovery is enabled,
- * return a repaired copy only for a small archive with an identifiable package.
- */
-export async function validateEpubArchive(
+interface InspectedZipArchive {
+  centralDirectory: Uint8Array;
+  centralDirectoryOffset: number;
+  entryCount: number;
+  archiveEntries: EpubArchiveEntry[];
+  readBufferedRange: EpubRangeReader;
+}
+
+async function inspectZipArchive(
   fileSize: number,
   readRange: EpubRangeReader,
-  allowContainerRecovery = false,
-): Promise<Uint8Array | undefined> {
+): Promise<InspectedZipArchive> {
   if (!Number.isSafeInteger(fileSize) || fileSize < ZIP_END_OF_CENTRAL_DIRECTORY_LENGTH) {
     throw new EpubValidationError(
       'The downloaded EPUB is empty or too small.',
@@ -1412,6 +1541,43 @@ export async function validateEpubArchive(
   );
   const archiveEntries = parseCentralDirectory(centralDirectory, entries, centralDirectoryOffset);
 
+  return {
+    centralDirectory,
+    centralDirectoryOffset,
+    entryCount: entries,
+    archiveEntries,
+    readBufferedRange,
+  };
+}
+
+export interface ValidatedEpubArchive {
+  repaired?: Uint8Array;
+  spineCount: number | null;
+}
+
+export interface ValidateEpubArchiveOptions {
+  allowContainerRecovery?: boolean;
+  includeMetadata?: boolean;
+}
+
+export interface PreparedDownloadedEpub {
+  bytes?: Uint8Array;
+  transferredSize: number;
+  spineCount: number | null;
+}
+
+async function validateTopLevelEpub(
+  inspected: InspectedZipArchive,
+  fileSize: number,
+  allowContainerRecovery: boolean,
+): Promise<ValidatedEpubArchive> {
+  const {
+    centralDirectory,
+    centralDirectoryOffset,
+    entryCount: entries,
+    archiveEntries,
+    readBufferedRange,
+  } = inspected;
   const mimetype = archiveEntries.find((entry) => entry.name === 'mimetype');
   const container = archiveEntries.find((entry) => entry.name === CONTAINER_PATH);
   if (!container) {
@@ -1428,16 +1594,16 @@ export async function validateEpubArchive(
       throw error;
     }
     await validateMimetypeEntry(mimetype, centralDirectoryOffset, readBufferedRange);
-    const packagePath = await findRecoveryPackage(
+    const recovery = await findRecoveryPackage(
       archiveEntries,
       centralDirectoryOffset,
       fileSize,
       readBufferedRange,
     );
-    if (!packagePath) throw error;
+    if (!recovery) throw error;
 
     const records = createContainerRecords(
-      packagePath,
+      recovery.packagePath,
       centralDirectory,
       centralDirectoryOffset,
       entries,
@@ -1447,7 +1613,7 @@ export async function validateEpubArchive(
     requireRange(prefix, centralDirectoryOffset, 'The downloaded EPUB is truncated.', 'truncated');
     repaired.set(prefix);
     repaired.set(records, centralDirectoryOffset);
-    return repaired;
+    return { repaired, spineCount: recovery.spineCount };
   }
 
   if (
@@ -1464,12 +1630,527 @@ export async function validateEpubArchive(
   const xml = await readXmlEntry(container, centralDirectoryOffset, fileSize, readBufferedRange);
   const rootfile = validateContainerXml(xml);
   if (!mimetype) {
-    await validateRootfilePackage(
+    const spineCount = await validateRootfilePackage(
       rootfile,
       archiveEntries,
       centralDirectoryOffset,
       fileSize,
       readBufferedRange,
     );
+    return { spineCount };
   }
+  const spineCount = await inspectRootfileSpineCount(
+    rootfile,
+    archiveEntries,
+    centralDirectoryOffset,
+    fileSize,
+    readBufferedRange,
+  );
+  return { spineCount };
+}
+
+function sanitizeTargetFileName(fileName: string | null | undefined): string | null {
+  if (!fileName) return null;
+  const tail = /[\\/]/.test(fileName)
+    ? (fileName.split(/[\\/]/).at(-1) ?? '')
+    : fileName.replace(/^[A-Za-z]:/, '');
+  const cleaned = [...tail]
+    .filter((character) => {
+      const code = character.charCodeAt(0);
+      return code >= 0x20 && code !== 0x7f;
+    })
+    .join('')
+    .trim();
+  if (!cleaned || cleaned === '.' || cleaned === '..') return null;
+  return cleaned.normalize('NFC');
+}
+
+function normalizePositiveByteSize(byteSize: number | null | undefined): number | null {
+  return typeof byteSize === 'number' && Number.isSafeInteger(byteSize) && byteSize > 0
+    ? byteSize
+    : null;
+}
+
+function hasNonPrimaryEpubIndex(target?: EpubArchiveTarget): boolean {
+  return (
+    target?.epubIndex !== undefined &&
+    target.epubIndex !== null &&
+    (!Number.isSafeInteger(target.epubIndex) || target.epubIndex !== 0)
+  );
+}
+
+function isKnownMultiEpubTarget(target?: EpubArchiveTarget): boolean {
+  return Boolean(target?.multiEpub) || Boolean(target?.ambiguous) || hasNonPrimaryEpubIndex(target);
+}
+
+export function buildBookArchiveTarget(
+  book: ArchiveTargetBookLike,
+  catalogBooks: readonly ArchiveTargetBookLike[] = [],
+): EpubArchiveTarget {
+  const chapterSiblings = catalogBooks.filter(
+    (item) =>
+      item.serverId === book.serverId && item.chapterId === book.chapterId && item.id !== book.id,
+  );
+  const singleChapterBookId = `${book.serverId}:${book.seriesId}:${book.chapterId}`;
+  const multiEpub =
+    chapterSiblings.length > 0 ||
+    book.id !== singleChapterBookId ||
+    book.syncProgress === false ||
+    hasNonPrimaryEpubIndex({ epubIndex: book.chapterEpubIndex });
+  const normalizedBookName = sanitizeTargetFileName(book.fileName)?.toLowerCase() ?? null;
+  const expectedByteSize = normalizePositiveByteSize(book.remoteFileSize ?? book.fileSize);
+  const ambiguous = chapterSiblings.some((sibling) => {
+    const siblingName = sanitizeTargetFileName(sibling.fileName)?.toLowerCase() ?? null;
+    const siblingByteSize = normalizePositiveByteSize(sibling.remoteFileSize ?? sibling.fileSize);
+    if (normalizedBookName !== null) {
+      return (
+        siblingName === normalizedBookName &&
+        (expectedByteSize === null ||
+          siblingByteSize === null ||
+          expectedByteSize === siblingByteSize)
+      );
+    }
+    return (
+      expectedByteSize === null || siblingByteSize === null || expectedByteSize === siblingByteSize
+    );
+  });
+  return {
+    fileName: book.fileName,
+    expectedByteSize,
+    epubIndex: book.chapterEpubIndex ?? 0,
+    ...(multiEpub ? { multiEpub: true } : {}),
+    ...(ambiguous ? { ambiguous: true } : {}),
+  };
+}
+
+function entryBasename(entryName: string): string {
+  return (entryName.split('/').at(-1) ?? '').normalize('NFC');
+}
+
+function selectBasenameMatches(
+  candidates: EpubArchiveEntry[],
+  expectedSize: number | null,
+  requireKnownSizeMatch: boolean,
+): EpubArchiveEntry {
+  if (requireKnownSizeMatch || expectedSize !== null) {
+    if (expectedSize === null) {
+      throw new EpubValidationError(
+        'The downloaded chapter archive could not be matched unambiguously to the requested EPUB file.',
+        'not-epub',
+      );
+    }
+    const narrowed = candidates.filter((entry) => entry.uncompressedSize === expectedSize);
+    if (narrowed.length === 1) return narrowed[0]!;
+    if (narrowed.length > 1) {
+      throw new EpubValidationError(
+        'The downloaded chapter archive could not be matched unambiguously to the requested EPUB file.',
+        'not-epub',
+      );
+    }
+    throw new EpubValidationError(
+      'The downloaded chapter archive did not include the requested EPUB file.',
+      'not-epub',
+    );
+  }
+  if (candidates.length === 1) return candidates[0]!;
+  throw new EpubValidationError(
+    'The downloaded chapter archive could not be matched unambiguously to the requested EPUB file.',
+    'not-epub',
+  );
+}
+
+function selectTargetEpubEntry(
+  epubEntries: EpubArchiveEntry[],
+  target?: EpubArchiveTarget,
+): EpubArchiveEntry {
+  if (target?.ambiguous) {
+    throw new EpubValidationError(
+      'The downloaded chapter archive could not be matched unambiguously to the requested EPUB file.',
+      'not-epub',
+    );
+  }
+  const wantedName = sanitizeTargetFileName(target?.fileName);
+  const expectedSize = normalizePositiveByteSize(target?.expectedByteSize);
+  const requiresDisambiguation = isKnownMultiEpubTarget(target) || epubEntries.length > 1;
+
+  if (wantedName !== null) {
+    const exactMatches = epubEntries.filter((entry) => entryBasename(entry.name) === wantedName);
+    if (exactMatches.length > 0) {
+      return selectBasenameMatches(exactMatches, expectedSize, requiresDisambiguation);
+    }
+
+    const lowerWanted = wantedName.toLowerCase();
+    const caseMatches = epubEntries.filter(
+      (entry) => entryBasename(entry.name).toLowerCase() === lowerWanted,
+    );
+    if (caseMatches.length > 0) {
+      return selectBasenameMatches(caseMatches, expectedSize, requiresDisambiguation);
+    }
+
+    throw new EpubValidationError(
+      'The downloaded chapter archive did not include the requested EPUB file.',
+      'not-epub',
+    );
+  }
+
+  if (expectedSize !== null) {
+    const sizeMatches = epubEntries.filter((entry) => entry.uncompressedSize === expectedSize);
+    if (sizeMatches.length === 1) return sizeMatches[0]!;
+    if (sizeMatches.length > 1) {
+      throw new EpubValidationError(
+        'The downloaded chapter archive could not be matched unambiguously to the requested EPUB file.',
+        'not-epub',
+      );
+    }
+    throw new EpubValidationError(
+      'The downloaded chapter archive did not include the requested EPUB file.',
+      'not-epub',
+    );
+  }
+
+  if (!requiresDisambiguation && epubEntries.length === 1) {
+    return epubEntries[0]!;
+  }
+
+  throw new EpubValidationError(
+    'The downloaded chapter archive could not be matched unambiguously to the requested EPUB file.',
+    'not-epub',
+  );
+}
+
+async function inflateBoundedEntry(
+  dataOffset: number,
+  compressedSize: number,
+  expectedUncompressedSize: number,
+  readRange: EpubRangeReader,
+): Promise<Uint8Array> {
+  let decompressor: DecompressionStream | undefined;
+  if (typeof DecompressionStream !== 'undefined') {
+    try {
+      decompressor = new DecompressionStream('deflate-raw');
+    } catch (error) {
+      if (!(error instanceof TypeError)) throw error;
+    }
+  }
+  if (!decompressor) {
+    const compressed = new Uint8Array(compressedSize);
+    for (let offset = 0; offset < compressedSize; offset += ARCHIVE_READ_CHUNK_SIZE) {
+      const chunkLength = Math.min(ARCHIVE_READ_CHUNK_SIZE, compressedSize - offset);
+      const chunk = await readRange(dataOffset + offset, chunkLength);
+      requireRange(chunk, chunkLength, 'The downloaded chapter archive is truncated.', 'truncated');
+      compressed.set(chunk, offset);
+    }
+    const inflated = inflateRawBounded(
+      compressed,
+      Math.min(expectedUncompressedSize, MAX_EPUB_FILE_SIZE),
+      'The extracted EPUB exceeds its declared size.',
+      'expanded-too-large',
+      'The chapter archive entry could not be extracted.',
+    );
+    if (inflated.length !== expectedUncompressedSize) {
+      throw new EpubValidationError(
+        'The extracted EPUB size did not match the chapter archive.',
+        'corrupted-archive',
+      );
+    }
+    return inflated.byteLength === inflated.buffer.byteLength ? inflated : new Uint8Array(inflated);
+  }
+
+  let readPosition = 0;
+  const compressedStream = new ReadableStream<Uint8Array>({
+    async pull(controller) {
+      if (readPosition >= compressedSize) {
+        controller.close();
+        return;
+      }
+      const chunkLength = Math.min(ARCHIVE_READ_CHUNK_SIZE, compressedSize - readPosition);
+      const chunk = await readRange(dataOffset + readPosition, chunkLength);
+      requireRange(chunk, chunkLength, 'The downloaded chapter archive is truncated.', 'truncated');
+      readPosition += chunkLength;
+      controller.enqueue(chunk);
+    },
+  });
+
+  const decompressedStream = compressedStream.pipeThrough(
+    decompressor as unknown as ReadableWritablePair<Uint8Array, Uint8Array>,
+  );
+  const reader = decompressedStream.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    for (;;) {
+      const result = await reader.read();
+      if (result.done) break;
+      total += result.value.byteLength;
+      if (total > expectedUncompressedSize || total > MAX_EPUB_FILE_SIZE) {
+        await reader.cancel().catch(() => {});
+        throw new EpubValidationError(
+          'The extracted EPUB exceeds its declared size.',
+          'expanded-too-large',
+        );
+      }
+      chunks.push(result.value);
+    }
+  } catch (error) {
+    if (error instanceof EpubValidationError) throw error;
+    throw new EpubValidationError(
+      'The chapter archive entry could not be extracted.',
+      'corrupted-archive',
+    );
+  } finally {
+    reader.releaseLock();
+  }
+
+  if (total !== expectedUncompressedSize) {
+    throw new EpubValidationError(
+      'The extracted EPUB size did not match the chapter archive.',
+      'corrupted-archive',
+    );
+  }
+  const output = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    output.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return output;
+}
+
+async function extractArchiveEntry(
+  entry: EpubArchiveEntry,
+  archiveOffset: number,
+  fileSize: number,
+  readRange: EpubRangeReader,
+): Promise<Uint8Array> {
+  if (entry.uncompressedSize < ZIP_END_OF_CENTRAL_DIRECTORY_LENGTH) {
+    throw new EpubValidationError(
+      'The extracted EPUB is empty or too small.',
+      'empty-or-too-small',
+    );
+  }
+  if (entry.uncompressedSize > MAX_EPUB_FILE_SIZE) {
+    throw new EpubValidationError('The extracted EPUB is too large.', 'too-large');
+  }
+
+  const localHeader = await readRange(entry.localHeaderOffset, 30);
+  requireRange(localHeader, 30, 'The chapter archive local header is truncated.', 'truncated');
+  if (!hasSignature(localHeader, 0, ZIP_LOCAL_FILE_HEADER)) {
+    throw new EpubValidationError(
+      'The chapter archive local header is malformed.',
+      'corrupted-archive',
+    );
+  }
+  const localFlags = readUint16(localHeader, 6);
+  const localMethod = readUint16(localHeader, 8);
+  const localCrc32 = readUint32(localHeader, 14);
+  const localCompressedSize = readUint32(localHeader, 18);
+  const localUncompressedSize = readUint32(localHeader, 22);
+  const nameLength = readUint16(localHeader, 26);
+  const extraLength = readUint16(localHeader, 28);
+  const dataOffset = entry.localHeaderOffset + 30 + nameLength + extraLength;
+  if (localFlags & ZIP_ENCRYPTION_FLAGS) {
+    throw new EpubValidationError(
+      'The chapter archive contains an encrypted entry.',
+      'unsupported-or-encrypted',
+    );
+  }
+  const hasDataDescriptor = Boolean(localFlags & 0x08);
+  if (
+    localMethod !== entry.compressionMethod ||
+    (localMethod !== 0 && localMethod !== 8) ||
+    (!hasDataDescriptor &&
+      (localCrc32 !== entry.crc32 ||
+        (localCompressedSize !== 0xffffffff && localCompressedSize !== entry.compressedSize) ||
+        (localUncompressedSize !== 0xffffffff &&
+          localUncompressedSize !== entry.uncompressedSize))) ||
+    nameLength === 0 ||
+    dataOffset < entry.localHeaderOffset ||
+    dataOffset + entry.compressedSize > archiveOffset ||
+    dataOffset + entry.compressedSize > fileSize
+  ) {
+    throw new EpubValidationError(
+      'The chapter archive entry header is invalid.',
+      'corrupted-archive',
+    );
+  }
+
+  const localNameBytes = await readRange(entry.localHeaderOffset + 30, nameLength);
+  requireRange(
+    localNameBytes,
+    nameLength,
+    'The chapter archive entry name is truncated.',
+    'truncated',
+  );
+  if (!bytesEqual(localNameBytes, entry.rawName)) {
+    throw new EpubValidationError(
+      'The chapter archive local header is malformed.',
+      'corrupted-archive',
+    );
+  }
+  const localName = decodeName(localNameBytes, Boolean(localFlags & 0x800));
+  validatePath(localName);
+
+  let extracted: Uint8Array;
+  if (entry.compressionMethod === 0) {
+    if (entry.compressedSize !== entry.uncompressedSize) {
+      throw new EpubValidationError(
+        'The stored chapter archive entry size is invalid.',
+        'corrupted-archive',
+      );
+    }
+    extracted = new Uint8Array(entry.uncompressedSize);
+    for (let offset = 0; offset < entry.compressedSize; offset += ARCHIVE_READ_CHUNK_SIZE) {
+      const length = Math.min(ARCHIVE_READ_CHUNK_SIZE, entry.compressedSize - offset);
+      const chunk = await readRange(dataOffset + offset, length);
+      requireRange(chunk, length, 'The downloaded chapter archive is truncated.', 'truncated');
+      extracted.set(chunk, offset);
+    }
+  } else {
+    extracted = await inflateBoundedEntry(
+      dataOffset,
+      entry.compressedSize,
+      entry.uncompressedSize,
+      readRange,
+    );
+  }
+
+  if (computeCrc32(extracted) !== entry.crc32) {
+    throw new EpubValidationError(
+      'The extracted EPUB failed integrity verification.',
+      'corrupted-archive',
+    );
+  }
+  return extracted;
+}
+
+/**
+ * Inspect only the ZIP header, end record, and central directory. The caller
+ * supplies a range reader so native files are never loaded wholesale merely
+ * to decide whether they are safe to mark as available. When recovery is enabled,
+ * return a repaired copy only for a small archive with an identifiable package.
+ */
+export async function validateEpubArchive(
+  fileSize: number,
+  readRange: EpubRangeReader,
+  allowContainerRecovery?: boolean,
+): Promise<Uint8Array | undefined>;
+export async function validateEpubArchive(
+  fileSize: number,
+  readRange: EpubRangeReader,
+  options: { allowContainerRecovery?: boolean; includeMetadata: true },
+): Promise<ValidatedEpubArchive>;
+export async function validateEpubArchive(
+  fileSize: number,
+  readRange: EpubRangeReader,
+  allowContainerRecoveryOrOptions: boolean | ValidateEpubArchiveOptions = false,
+): Promise<Uint8Array | undefined | ValidatedEpubArchive> {
+  const allowContainerRecovery =
+    typeof allowContainerRecoveryOrOptions === 'boolean'
+      ? allowContainerRecoveryOrOptions
+      : Boolean(allowContainerRecoveryOrOptions.allowContainerRecovery);
+  const includeMetadata =
+    typeof allowContainerRecoveryOrOptions === 'object' &&
+    Boolean(allowContainerRecoveryOrOptions.includeMetadata);
+  const inspected = await inspectZipArchive(fileSize, readRange);
+  const validated = await validateTopLevelEpub(inspected, fileSize, allowContainerRecovery);
+  return includeMetadata ? validated : validated.repaired;
+}
+
+/**
+ * Validate a downloaded chapter response that may be either a direct EPUB file
+ * or a Kavita multi-file outer `.cbz` archive. Returns undefined when the file
+ * on disk is already a valid EPUB, or returns the extracted/repaired inner EPUB
+ * bytes after validating its EPUB container.
+ */
+export async function prepareDownloadedEpub(
+  fileSize: number,
+  readRange: EpubRangeReader,
+  target?: EpubArchiveTarget,
+): Promise<Uint8Array | undefined>;
+export async function prepareDownloadedEpub(
+  fileSize: number,
+  readRange: EpubRangeReader,
+  target: EpubArchiveTarget | undefined,
+  options: { includeMetadata: true },
+): Promise<PreparedDownloadedEpub>;
+export async function prepareDownloadedEpub(
+  fileSize: number,
+  readRange: EpubRangeReader,
+  target?: EpubArchiveTarget,
+  options?: { includeMetadata?: boolean },
+): Promise<Uint8Array | undefined | PreparedDownloadedEpub> {
+  if (target?.ambiguous) {
+    throw new EpubValidationError(
+      'The downloaded chapter archive could not be matched unambiguously to the requested EPUB file.',
+      'not-epub',
+    );
+  }
+  const includeMetadata = Boolean(options?.includeMetadata);
+  const inspected = await inspectZipArchive(fileSize, readRange);
+  const isTopLevelEpubCandidate = inspected.archiveEntries.some(
+    (entry) => entry.name === 'mimetype' || entry.name === CONTAINER_PATH,
+  );
+  if (isTopLevelEpubCandidate) {
+    if (isKnownMultiEpubTarget(target)) {
+      throw new EpubValidationError(
+        'The downloaded EPUB could not be matched unambiguously to the requested chapter file.',
+        'not-epub',
+      );
+    }
+    const validated = await validateTopLevelEpub(inspected, fileSize, true);
+    if (includeMetadata) {
+      return {
+        ...(validated.repaired ? { bytes: validated.repaired } : {}),
+        transferredSize: fileSize,
+        spineCount: validated.spineCount,
+      };
+    }
+    return validated.repaired;
+  }
+
+  const epubEntries = inspected.archiveEntries.filter(
+    (entry) => !entry.name.endsWith('/') && /\.epub$/i.test(entry.name),
+  );
+  if (!epubEntries.length) {
+    throw new EpubValidationError(
+      'The downloaded chapter archive does not contain an EPUB file.',
+      'not-epub',
+    );
+  }
+  const selected = selectTargetEpubEntry(epubEntries, target);
+  const extracted = await extractArchiveEntry(
+    selected,
+    inspected.centralDirectoryOffset,
+    fileSize,
+    inspected.readBufferedRange,
+  );
+  const validated = await validateEpubArchive(
+    extracted.length,
+    async (offset, length) => extracted.subarray(offset, offset + length),
+    { allowContainerRecovery: true, includeMetadata: true },
+  );
+  if (validated.repaired) {
+    const repairedBytes = validated.repaired;
+    const verified = await validateEpubArchive(
+      repairedBytes.length,
+      async (offset, length) => repairedBytes.subarray(offset, offset + length),
+      { includeMetadata: true },
+    );
+    if (includeMetadata) {
+      return {
+        bytes: repairedBytes,
+        transferredSize: extracted.length,
+        spineCount: verified.spineCount ?? validated.spineCount,
+      };
+    }
+    return repairedBytes;
+  }
+  if (includeMetadata) {
+    return {
+      bytes: extracted,
+      transferredSize: extracted.length,
+      spineCount: validated.spineCount,
+    };
+  }
+  return extracted;
 }

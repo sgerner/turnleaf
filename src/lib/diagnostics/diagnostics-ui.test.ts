@@ -73,6 +73,7 @@ vi.mock('../database/database', () => ({
     return env.savedServer;
   }),
   getPreferences: vi.fn(async () => new Map<string, string>()),
+  getBooks: vi.fn(async () => []),
   setPreference: vi.fn(async () => undefined),
   saveServer: vi.fn(async (server) => {
     if (env.failSaveServer) throw new Error('SQLite write error');
@@ -85,6 +86,7 @@ vi.mock('../database/database', () => ({
 }));
 
 vi.mock('../native/credentials', () => ({
+  prepare: vi.fn(async () => undefined),
   getApiKey: vi.fn(async () => {
     if (env.failGetApiKey) throw new Error('Keystore locked');
     return env.savedApiKey;
@@ -747,7 +749,7 @@ describe('shared diagnostics across onboarding and startup', () => {
       'Diagnostics',
     );
     expect(buttonByText(settingsRoot, 'Copy diagnostics').parentElement?.className).toBe(
-      'mt-3 grid grid-cols-[repeat(auto-fit,minmax(min(100%,8rem),1fr))] gap-2',
+      'mt-3 grid grid-cols-1 gap-2 sm:grid-cols-2',
     );
 
     const settingsButtonsClosed = Array.from(settingsRoot.querySelectorAll('button')).map((b) =>

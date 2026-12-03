@@ -53,6 +53,7 @@ describe('shared pure color module', () => {
     expect(parseCssColor('rgb(255, 128, 0)')).toEqual([255, 128, 0]);
     expect(parseCssColor('rgba(100%, 50%, 0%, 0.5)')).toEqual([255, 128, 0]);
     expect(parseCssColor('rgb(none 50% 300 / 0.8)')).toEqual([0, 128, 255]);
+    expect(parseCssColor('color(srgb 1 0.5 0 / 0.8)')).toEqual([255, 128, 0]);
 
     const hslGrad = parseCssColor('hsl(100grad 100% 50%)');
     expect(hslGrad).toEqual([128, 255, 0]);

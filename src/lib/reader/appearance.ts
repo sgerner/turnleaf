@@ -1,11 +1,27 @@
 export type ReadingMode = 'light' | 'dark';
+export type ReaderFontFamily = 'book' | 'sans' | 'accessible' | 'dyslexic' | 'publisher';
+
+const READER_FONT_FAMILIES: ReadonlySet<ReaderFontFamily> = new Set([
+  'book',
+  'sans',
+  'accessible',
+  'dyslexic',
+  'publisher',
+]);
+
+export function isReaderFontFamily(value: unknown): value is ReaderFontFamily {
+  return typeof value === 'string' && READER_FONT_FAMILIES.has(value as ReaderFontFamily);
+}
 
 export interface Appearance {
   mode: ReadingMode;
-  fontFamily: 'book' | 'sans' | 'accessible';
+  fontFamily: ReaderFontFamily;
   fontSize: number;
   lineHeight: number;
   paragraphSpacing: number;
+  letterSpacing: number;
+  wordSpacing: number;
+  textIndent: number;
   margin: number;
   bottomMargin: number;
   alignment: 'start' | 'justify';
@@ -16,12 +32,18 @@ export interface Appearance {
   volumeButtons: boolean;
 }
 
+export const MIN_PAGE_MARGIN = 8;
+export const MAX_PAGE_MARGIN = 56;
+
 export const defaultAppearance: Appearance = {
   mode: 'light',
   fontFamily: 'book',
   fontSize: 18,
   lineHeight: 1.55,
   paragraphSpacing: 0.6,
+  letterSpacing: 0,
+  wordSpacing: 0,
+  textIndent: 0,
   margin: 24,
   bottomMargin: 0,
   alignment: 'start',
@@ -32,6 +54,10 @@ export const defaultAppearance: Appearance = {
   volumeButtons: false,
 };
 
+function readOwnField(record: Record<string, unknown>, key: keyof Appearance): unknown {
+  return Object.hasOwn(record, key) ? record[key] : undefined;
+}
+
 function clampNumber(value: unknown, min: number, max: number, fallback: number): number {
   if (typeof value !== 'number' && typeof value !== 'string') return fallback;
   if (typeof value === 'string' && value.trim() === '') return fallback;
@@ -40,29 +66,80 @@ function clampNumber(value: unknown, min: number, max: number, fallback: number)
   return Math.min(max, Math.max(min, numeric));
 }
 
+export function clampPageMargin(value: unknown): number {
+  return Math.round(clampNumber(value, MIN_PAGE_MARGIN, MAX_PAGE_MARGIN, defaultAppearance.margin));
+}
+
 export function serializeAppearance(value: Appearance): string {
   return JSON.stringify(value);
 }
 
 export function parseAppearance(value: string): Appearance {
-  const parsed = JSON.parse(value) as Partial<Appearance>;
-  const mode = parsed.mode === 'dark' ? 'dark' : 'light';
+  let raw: unknown;
+  try {
+    raw = JSON.parse(value);
+  } catch {
+    return { ...defaultAppearance };
+  }
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return { ...defaultAppearance };
+  }
+  const parsed = raw as Record<string, unknown>;
+  const rawMode = readOwnField(parsed, 'mode');
+  const mode: ReadingMode = rawMode === 'dark' ? 'dark' : 'light';
+  const rawFontFamily = readOwnField(parsed, 'fontFamily');
+  const fontFamily: Appearance['fontFamily'] = isReaderFontFamily(rawFontFamily)
+    ? rawFontFamily
+    : defaultAppearance.fontFamily;
+  const rawAlignment = readOwnField(parsed, 'alignment');
+  const alignment: Appearance['alignment'] = rawAlignment === 'justify' ? 'justify' : 'start';
+  const rawPublisherStyles = readOwnField(parsed, 'publisherStyles');
+  const rawProgressBar = readOwnField(parsed, 'progressBar');
   return {
-    ...defaultAppearance,
-    ...parsed,
     mode,
-    fontSize: clampNumber(parsed.fontSize, 14, 34, defaultAppearance.fontSize),
-    lineHeight: clampNumber(parsed.lineHeight, 1.2, 2, defaultAppearance.lineHeight),
+    fontFamily,
+    fontSize: clampNumber(readOwnField(parsed, 'fontSize'), 14, 34, defaultAppearance.fontSize),
+    lineHeight: clampNumber(
+      readOwnField(parsed, 'lineHeight'),
+      1.2,
+      2,
+      defaultAppearance.lineHeight,
+    ),
     paragraphSpacing: clampNumber(
-      parsed.paragraphSpacing,
+      readOwnField(parsed, 'paragraphSpacing'),
       0,
-      1.5,
+      2,
       defaultAppearance.paragraphSpacing,
     ),
-    margin: clampNumber(parsed.margin, 8, 56, defaultAppearance.margin),
-    bottomMargin: clampNumber(parsed.bottomMargin, 0, 64, defaultAppearance.bottomMargin),
-    publisherStyles: parsed.publisherStyles !== false,
-    progressBar: parsed.progressBar !== false,
-    volumeButtons: parsed.volumeButtons === true,
+    letterSpacing: clampNumber(
+      readOwnField(parsed, 'letterSpacing'),
+      0,
+      0.2,
+      defaultAppearance.letterSpacing,
+    ),
+    wordSpacing: clampNumber(
+      readOwnField(parsed, 'wordSpacing'),
+      0,
+      0.25,
+      defaultAppearance.wordSpacing,
+    ),
+    textIndent: clampNumber(readOwnField(parsed, 'textIndent'), 0, 2, defaultAppearance.textIndent),
+    margin: clampPageMargin(readOwnField(parsed, 'margin')),
+    bottomMargin: clampNumber(
+      readOwnField(parsed, 'bottomMargin'),
+      0,
+      64,
+      defaultAppearance.bottomMargin,
+    ),
+    alignment,
+    publisherStyles:
+      typeof rawPublisherStyles === 'boolean'
+        ? rawPublisherStyles
+        : defaultAppearance.publisherStyles,
+    hyphenation: readOwnField(parsed, 'hyphenation') === true,
+    progressBar:
+      typeof rawProgressBar === 'boolean' ? rawProgressBar : defaultAppearance.progressBar,
+    keepAwake: readOwnField(parsed, 'keepAwake') === true,
+    volumeButtons: readOwnField(parsed, 'volumeButtons') === true,
   };
 }

@@ -9,11 +9,13 @@ export const en = {
   'common.back': 'Back',
   'common.light': 'Light',
   'common.dark': 'Dark',
+  'common.eink': 'E-ink',
   'common.opensInNewTab': '(opens in a new tab)',
   'confirm.errorFailed': 'The action could not be completed. Try again.',
 
   // App shell, startup & release banner
   'app.openingAriaLabel': 'Opening Turnleaf',
+  'app.setupToolbarAriaLabel': 'Setup appearance and language',
   'app.openingLibrary': 'Opening your library...',
   'app.startupErrorTitle': 'Unable to open Turnleaf',
   'app.updateAvailable': 'Update available',
@@ -21,6 +23,8 @@ export const en = {
   'app.updateFoundManual': 'A newer GitHub release is available.',
   'app.downloadApk': 'Download APK',
   'app.releaseNotes': 'Release notes',
+  'app.releasePublishedOn': 'Published {date}',
+  'app.releaseApkSize': 'APK {size} MB',
   'app.enterAuthKey': 'Enter auth key',
   'app.resetLocalData': 'Reset local data',
   'app.resetting': 'Resetting...',
@@ -85,6 +89,31 @@ export const en = {
   'onboarding.error.setupCleanupFailed':
     'The connection worked, but local setup could not be saved and the auth key could not be cleaned up. Retry setup or remove the server from settings.',
   'onboarding.error.setupFailed': 'Turnleaf could not complete setup.',
+  'onboarding.error.invalidServerUrl': 'Enter a valid HTTP or HTTPS Kavita server URL.',
+  'onboarding.error.credentialSaveFailed':
+    'Turnleaf could not save the Kavita auth key in secure storage.',
+  'kavita.error.authRejected': 'Kavita rejected this auth key.',
+  'kavita.error.network': 'Kavita could not be reached. Check the address and network.',
+  'kavita.error.serverStatus': 'Kavita returned HTTP {status}.',
+  'kavita.error.server': 'Kavita returned a server error.',
+  'kavita.error.invalidResponse': 'Kavita returned an unexpected response.',
+  'kavita.error.redirectHttpsToHttp':
+    'Kavita redirected from HTTPS to insecure HTTP. Check the server’s proxy configuration.',
+  'kavita.error.redirectHttpToHttps':
+    'Kavita redirected from HTTP to HTTPS. Update the saved address to its final HTTPS address.',
+  'kavita.error.redirectDifferentServer':
+    'Kavita redirected to a different server. Update the saved address to its final address.',
+  'kavita.error.redirectOpaque':
+    'Kavita redirected, but the browser could not safely verify the destination. Update the saved address to Kavita’s final address.',
+  'kavita.error.redirectUnsupportedStatus':
+    'Kavita returned a redirect type Turnleaf cannot follow. Update the saved address to the final API address.',
+  'kavita.error.redirectMissingLocation': 'Kavita redirected without a destination address.',
+  'kavita.error.redirectInvalidLocation': 'Kavita returned an invalid redirect address.',
+  'kavita.error.redirectPostMethodChanged':
+    'Kavita redirected a POST request with a status that changes its method. Update the saved address to the final API address.',
+  'kavita.error.redirectTooMany':
+    'Kavita redirected too many times. Check the saved server address.',
+  'kavita.error.redirectLoop': 'Kavita redirected in a loop. Check the saved server address.',
 
   // Diagnostics panel
   'diagnostics.title': 'Diagnostics',
@@ -123,6 +152,8 @@ export const en = {
   'library.settingsTitle': 'Settings',
   'library.refreshLibraryAriaLabel': 'Refresh library',
   'library.refreshTitle': 'Refresh',
+  'library.continueReadingNextVolume': 'Continue reading · Next volume',
+  'library.downloadToResumeSuffix': '· Download to resume',
   'library.continueReading': 'Continue reading',
   'library.unknownAuthor': 'Unknown author',
   'library.complete': 'complete',
@@ -150,6 +181,14 @@ export const en = {
   'library.allAuthors': 'All authors',
   'library.series': 'Series',
   'library.allSeries': 'All series',
+  'library.activeAuthorChip': 'Author: {author}',
+  'library.clearAuthorChipAriaLabel': 'Author: {author}, clear filter',
+  'library.activeSeriesChip': 'Series: {series}',
+  'library.clearSeriesChipAriaLabel': 'Series: {series}, clear filter',
+  'library.clearFilterValue': 'Clear {label} filter',
+  'library.filterSelectedAnnouncement': '{label}: {value}',
+  'library.filterMatchesShown': '{shown} options available.',
+  'library.filterNoMatches': 'No matching options.',
   'library.viewAriaLabel': 'Library view',
   'library.viewGrid': 'Grid',
   'library.viewList': 'List',
@@ -175,11 +214,12 @@ export const en = {
   'library.cleaningUp': 'Cleaning up…',
   'library.retryCleanup': 'Retry cleanup',
   'library.retryDownload': 'Retry download',
-  'library.syncFailedOne': '{count} reading progress update failed and remain queued.',
+  'library.syncFailedOne': '{count} reading progress update failed and remains queued.',
   'library.syncFailedOther': '{count} reading progress updates failed and remain queued.',
   'library.syncPendingOne': '{count} reading progress update waiting to sync.',
   'library.syncPendingOther': '{count} reading progress updates waiting to sync.',
   'library.lastError': 'Last error: {error}',
+  'library.syncErrorHint': 'Check your Kavita connection or open Settings to copy diagnostics.',
   'library.retrying': 'Retrying...',
   'library.retrySync': 'Retry sync',
 
@@ -201,19 +241,30 @@ export const en = {
     'Kavita returned some incomplete details. Available books were updated and previously saved entries were kept. Open Settings to copy diagnostics if books are missing.',
   'library.msg.refreshAuthRejected':
     'Kavita rejected the saved auth key. Update it in Settings. {savedBooks}',
-  'library.msg.refreshInvalidResponse': '{message} Open Settings to copy diagnostics. {savedBooks}',
+  'library.msg.refreshInvalidUrl':
+    'The saved Kavita server URL is invalid. Update it in Settings. {savedBooks}',
+  'library.msg.refreshNetworkFailed':
+    'Kavita could not be reached. Check the address and network. {savedBooks}',
+  'library.msg.refreshHttpStatus': 'Kavita returned HTTP {status} while refreshing. {savedBooks}',
+  'library.msg.refreshInvalidResponse':
+    'Kavita returned an unexpected catalog response. Open Settings to copy diagnostics. {savedBooks}',
   'library.msg.refreshFailed': 'The Kavita library could not be refreshed. {savedBooks}',
   'library.msg.downloadBusy':
     'A book is already downloading or being cleaned up. Try again when it finishes.',
   'library.msg.downloadOffline': 'No network connection. Connect to Kavita to download this book.',
+  'library.msg.downloadCancelled': 'Download cancelled for {title}.',
   'library.msg.downloadingBook': 'Downloading {title}...',
   'library.msg.downloadAuthRejected':
     'Kavita rejected authentication for this download. Check your API key.',
   'library.msg.downloadDenied':
     'Kavita denied the download. Check your account’s download permissions.',
+  'library.msg.downloadInvalidUrl': 'The Kavita download URL is invalid.',
   'library.msg.downloadHttpStatus': 'Kavita returned HTTP {status} during the download.',
   'library.msg.downloadConnectionFailed':
     'Turnleaf could not connect to Kavita to download this book.',
+  'library.msg.downloadInvalidResponse':
+    'Kavita returned an unexpected response during the download.',
+  'library.msg.downloadValidationFailed': 'The downloaded file is not a valid EPUB archive.',
   'library.msg.downloadTransferFailed': 'The file transfer failed.',
   'library.msg.downloadSaveFailed': 'Turnleaf could not save the book on this device.',
   'library.msg.downloadCleanupFailed':
@@ -235,6 +286,8 @@ export const en = {
     'Turnleaf could not read the downloaded book. The file was kept. Try opening it again.',
   'library.msg.openProgressFailed':
     'Turnleaf could not load the saved reading position. Try opening the book again.',
+  'library.msg.downloadedFileMissingOffline':
+    'The downloaded file is missing. Connect to Kavita to download it again.',
   'library.msg.downloadedFileMissing': 'The downloaded file is missing. Download it again.',
   'library.msg.savedPositionChangedReopen':
     'The saved reading position changed. Open the book again.',
@@ -282,7 +335,10 @@ export const en = {
   'bookActions.downloadAndOpen': 'Download and open',
   'bookActions.updateDownload': 'Update download',
   'bookActions.downloadForOffline': 'Download for offline',
+  'bookActions.savedOnThisDevice': 'Saved on this device',
   'bookActions.syncFurthestRead': 'Sync furthest read',
+  'bookActions.filterBySeries': 'Filter by series: {series}',
+  'bookActions.filterByAuthor': 'Filter by author: {author}',
   'bookActions.markAsRead': 'Mark as read',
   'bookActions.removeDownload': 'Remove download',
 
@@ -323,8 +379,11 @@ export const en = {
   'conflict.descriptionSuffix': '.',
   'conflict.thisDevice': 'This device',
   'conflict.kavita': 'Kavita',
-  'conflict.pageOf': 'Page {page} of {total}',
-  'conflict.page': 'Page {page}',
+  'conflict.percentWithChapter': '{percent}% ({chapter})',
+  'conflict.percentSectionOf': '{percent}% (Section {section} of {total})',
+  'conflict.percentSection': '{percent}% (Section {section})',
+  'conflict.percentOnly': '{percent}%',
+  'conflict.section': 'Section {section}',
   'conflict.continueLocal': 'Continue from this device',
   'conflict.continueKavita': 'Continue from Kavita',
   'conflict.savingChoice': 'Saving choice…',
@@ -370,6 +429,8 @@ export const en = {
     'No network connection. Connect to Kavita to update the API key.',
   'settings.error.noBookLibraries':
     'This account has no book or light novel libraries. Only EPUB books are supported.',
+  'settings.error.credentialSaveFailed':
+    'The new key worked, but Turnleaf could not save it in secure storage.',
   'settings.error.updateAddressFailed': 'Turnleaf could not update the server address.',
   'settings.error.updateApiKeyFailed': 'Turnleaf could not update the API key.',
   'settings.warning.staleCredentialCleanup':
@@ -389,6 +450,7 @@ export const en = {
   'settings.clearCoverCache': 'Clear cover cache',
   'settings.removeAllDownloads': 'Remove all downloaded books',
   'settings.downloadedStorage': 'Downloaded storage',
+  'settings.megabytes': '{value} MB',
   'settings.updatesTitle': 'App updates',
   'settings.updatesDescription':
     'Installed version: {version}. Check GitHub Releases for a newer signed Android APK.',
@@ -396,6 +458,17 @@ export const en = {
   'settings.checkingForUpdates': 'Checking for updates…',
   'settings.noUpdatesFound': 'No newer release was found for Turnleaf {version}.',
   'settings.updatesOffline': 'Connect to the internet to check for updates.',
+  'settings.openGithubReleases': 'Open GitHub Releases',
+  'settings.updatesErrorRateLimited':
+    'GitHub rate limit reached. Try again later or open GitHub Releases.',
+  'settings.updatesErrorTimeout':
+    'Checking GitHub Releases timed out. Check your connection or open GitHub Releases.',
+  'settings.updatesErrorHttpStatus':
+    'GitHub Releases returned HTTP {status}. Try again later or open GitHub Releases.',
+  'settings.updatesErrorHttp':
+    'GitHub Releases returned an unexpected response. Try again later or open GitHub Releases.',
+  'settings.updatesErrorNetwork':
+    'Could not reach GitHub Releases. Check your internet connection or open GitHub Releases.',
   'settings.deleteServerConfirmTitle': 'Delete this server?',
   'settings.deleteServerConfirmBody':
     'This removes the server connection, downloaded books, cached covers, and local progress from this device.',
@@ -403,6 +476,8 @@ export const en = {
   'settings.deleteNow': 'Delete now',
   'settings.error.deleteServerPartial':
     'The auth key was removed, but the local server configuration could not be cleared. Retry Delete server to finish cleanup.',
+  'settings.error.deleteServerCredentialFailed':
+    'Could not remove the saved Kavita auth key from secure storage. The connection was left in place; retry Delete server.',
   'settings.error.deleteServerDetail':
     'Could not remove the server safely: {detail} The connection was left in place; retry Delete server.',
   'settings.error.deleteServerGeneric':
@@ -410,6 +485,7 @@ export const en = {
 
   // Reader shell, toolbar & navigation
   'reader.openingBook': 'Opening book...',
+  'reader.sectionFallback': 'Section {index}',
   'reader.documentTitlePage': 'page {page}',
   'reader.selectedTextAriaLabel': 'Selected text',
   'reader.highlight': 'Highlight',
@@ -417,20 +493,27 @@ export const en = {
   'reader.copyText': 'Copy text',
   'reader.liveLocation': '{section}, page {page} of {total}, {progress} complete.',
   'reader.keyboardHelp':
-    'Use Left or Page Up for the previous page. Use Right, Page Down, or Space for the next page. Press Escape to close an open reader panel or clear selected text.',
+    'Use Left, Up, Page Up, or Shift+Space for the previous page. Use Right, Down, Page Down, or Space for the next page. Press Escape to close an open reader panel or clear selected text.',
+  'reader.keyboardHelpRtl':
+    'Use Right, Up, Page Up, or Shift+Space for the previous page. Use Left, Down, Page Down, or Space for the next page. Press Escape to close an open reader panel or clear selected text.',
   'reader.pageNavigationAriaLabel': 'Page navigation',
   'reader.previousPage': 'Previous page',
   'reader.nextPage': 'Next page',
   'reader.showControls': 'Show reading controls',
   'reader.hideControls': 'Hide reading controls',
-  'reader.returnToLinkAriaLabel': 'Return to the location before this link',
+  'reader.returnToLinkAriaLabel': 'Return to link origin',
   'reader.returnToLink': 'Return to link',
+  'reader.returnToPreviousAriaLabel': 'Return to previous reading position',
+  'reader.returnToPreviousPage': 'Return to previous page',
+  'reader.pageOfProgress': 'Page {page} of {total} · {progress}',
+  'reader.scrubBookProgressAriaLabel': 'Scrub book reading progress',
   'reader.bookProgressAriaLabel': 'Book reading progress',
   'reader.toolbar.backAriaLabel': 'Back to library',
   'reader.toolbar.contents': 'Contents',
   'reader.toolbar.textAriaLabel': 'Text, reading appearance',
   'reader.toolbar.textTitle': 'Reading appearance',
   'reader.toolbar.text': 'Text',
+  'reader.toolbar.marksActiveAriaLabel': 'Marks, page bookmarked, bookmarks and history',
   'reader.toolbar.marksAriaLabel': 'Marks, bookmarks and history',
   'reader.toolbar.marksTitle': 'Open bookmarks and history',
   'reader.toolbar.marks': 'Marks',
@@ -454,12 +537,17 @@ export const en = {
   'reader.appearance.fontBook': 'Book serif',
   'reader.appearance.fontSans': 'Modern sans',
   'reader.appearance.fontAccessible': 'Accessible',
+  'reader.appearance.fontDyslexic': 'OpenDyslexic',
+  'reader.appearance.fontPublisher': 'Publisher default',
   'reader.appearance.textSize': 'Text size',
   'reader.appearance.pixels': '{value} pixels',
   'reader.appearance.lineHeight': 'Line height',
   'reader.appearance.pageMargins': 'Page margins',
   'reader.appearance.bottomMargin': 'Bottom margin',
   'reader.appearance.paragraphSpacing': 'Paragraph spacing',
+  'reader.appearance.letterSpacing': 'Letter spacing',
+  'reader.appearance.wordSpacing': 'Word spacing',
+  'reader.appearance.textIndent': 'Paragraph indent',
   'reader.appearance.em': '{value} em',
   'reader.appearance.alignment': 'Alignment',
   'reader.appearance.alignmentNatural': 'Natural',
@@ -475,6 +563,23 @@ export const en = {
   'reader.toc.closeAriaLabel': 'Close table of contents',
   'reader.toc.empty': 'This EPUB does not include a table of contents.',
 
+  // Reader jump panel
+  'reader.jump.title': 'Go to page or percentage',
+  'reader.jump.closeAriaLabel': 'Close go to page or percentage',
+  'reader.jump.openWithLocationAriaLabel':
+    'Go to page or percentage, page {page} of {total}, {percent}% complete',
+  'reader.jump.locationSummary': '{section} · Page {page} of {total} · {percent}%',
+  'reader.jump.bookProgressLabel': 'Book progress:',
+  'reader.jump.bookProgressAriaLabel': 'Book progress percentage',
+  'reader.jump.chapterPageLabel': 'Chapter page (1–{max})',
+  'reader.jump.goToPage': 'Go to page',
+  'reader.jump.bookPercentLabel': 'Book percentage (0–100%)',
+  'reader.jump.goToPercent': 'Go to %',
+  'reader.jump.error.positionUnavailable': 'That book position could not be opened.',
+  'reader.jump.error.pageRange': 'Enter a page between 1 and {max}.',
+  'reader.jump.error.pageUnavailable': 'That page could not be opened.',
+  'reader.jump.error.percentRange': 'Enter a percentage between 0 and 100.',
+
   // Reader search panel
   'reader.search.title': 'Search this book',
   'reader.search.closeAriaLabel': 'Close book search',
@@ -489,6 +594,28 @@ export const en = {
   'reader.search.failed': 'Search could not be completed.',
   'reader.search.resultUnavailable':
     'This search result is no longer available in the current EPUB.',
+  'reader.search.findAll': 'All results',
+  'reader.search.continueResults': 'Continue results',
+  'reader.search.allResultsAriaLabel': 'Show all search results',
+  'reader.search.scanningProgress': 'Searching chapter {current} of {total}…',
+  'reader.search.scanningProgressWithMatches':
+    'Searching chapter {current} of {total} ({count} found)…',
+  'reader.search.limitWarning':
+    'Showing up to {max} matches at a time. Continue to load more results, or refine your search.',
+  'reader.search.matchBarAriaLabel': 'Search match navigation',
+  'reader.search.previousMatch': 'Previous',
+  'reader.search.previousMatchAriaLabel': 'Previous search match',
+  'reader.search.nextMatch': 'Next',
+  'reader.search.nextMatchAriaLabel': 'Next search match',
+  'reader.search.returnBeforeSearch': 'Return',
+  'reader.search.returnBeforeSearchAriaLabel': 'Return to page before search',
+  'reader.search.closeMatchBar': 'Close',
+  'reader.search.closeMatchBarAriaLabel': 'Close search match bar',
+  'reader.search.matchPositionInSection': '{section} · {index} of {total}',
+  'reader.search.matchWrappedStart': 'Wrapped to the start of the book.',
+  'reader.search.matchWrappedEnd': 'Wrapped to the end of the book.',
+  'reader.search.returnLocationUnavailable':
+    'The page before this search is no longer available in the current EPUB.',
 
   // Reader bookmarks & history panel
   'reader.bookmarks.title': 'Bookmarks and history',
@@ -511,6 +638,7 @@ export const en = {
     'You can save up to {max} bookmarks per book. Delete a bookmark to add another.',
   'reader.bookmarks.recentTitle': 'Recent locations',
   'reader.bookmarks.recentEmpty': 'Recent page turns will appear here.',
+  'reader.bookmarks.currentPage': 'current page',
 
   // Reader highlights & notes panel
   'reader.annotations.title': 'Highlights and notes',
@@ -562,8 +690,10 @@ export const en = {
   'reader.annotations.selectionCopied': 'Selected text copied.',
   'reader.annotations.selectionCopyFailed': 'Turnleaf could not copy the selection.',
   'reader.annotations.markdownCopied': 'Markdown copied.',
+  'reader.annotations.savedMarkdown': 'Saved Markdown as {filename}.',
   'reader.annotations.savedToDocuments': 'Saved to Documents as {filename}.',
   'reader.annotations.copyFallback': 'Copy the Markdown from the field below.',
+  'reader.annotations.markdownHeading': 'Notes for {title}',
   'reader.annotations.unanchoredNoticeOne':
     '{count} saved highlight no longer matches the text in this EPUB. Your note is still saved.',
   'reader.annotations.unanchoredNoticeOther':
@@ -592,6 +722,8 @@ export const en = {
     'This saved location is no longer available in the current EPUB.',
   'reader.error.linkLocationUnavailable':
     'The location before this link is no longer available in the current EPUB.',
+  'reader.error.previousLocationUnavailable':
+    'The previous reading position is no longer available in the current EPUB.',
   'reader.error.pageDisplayFailed': 'This page could not be displayed. Try reopening the book.',
 
   // Reader illustration viewer
@@ -613,6 +745,7 @@ export const en = {
   'bookLabels.byAuthor': 'by {author}',
   'bookLabels.removedFromServer': 'removed from server',
   'bookLabels.updateAvailable': 'update available',
+  'bookLabels.cancelDownloadFor': 'Cancel download for {title}',
   'bookLabels.downloadProgressFor': 'Download progress for {title}',
   'bookLabels.downloadInProgress': 'Download in progress',
   'bookLabels.percentDownloaded': '{percent}% downloaded',

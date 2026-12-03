@@ -7,6 +7,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import {
   getPreferences,
   getReadingState,
+  reconcileBooks,
   saveLocalProgress,
   setPreferences,
   type BookRecord,
@@ -492,16 +493,20 @@ describe('Reader.svelte stale bookmark and highlight recovery (real epubjs + mar
         savedAt: '2026-01-02T00:00:00.000Z',
       },
     ];
+    await reconcileBooks(bookRecord.serverId, [bookRecord]);
     await setPreferences(new Map([[`readerBookmarks:${bookId}`, JSON.stringify(bookmarks)]]));
 
     const sessions: ReaderSession[] = [];
+    const openPromises: Array<Promise<void>> = [];
     const origOpen = ReaderSession.prototype.open;
     const openSpy = vi.spyOn(ReaderSession.prototype, 'open').mockImplementation(function (
       this: ReaderSession,
       ...args
     ) {
       sessions.push(this);
-      return origOpen.apply(this, args);
+      const promise = origOpen.apply(this, args);
+      openPromises.push(promise);
+      return promise;
     });
 
     try {
@@ -521,7 +526,8 @@ describe('Reader.svelte stale bookmark and highlight recovery (real epubjs + mar
       });
       mountedComponents.push(instance);
 
-      await waitForCondition(() => Boolean(host.querySelector('iframe')));
+      await waitForCondition(() => openPromises.length > 0);
+      await openPromises[0];
 
       // Navigate to Chapter 2 so persisted progress and history record Chapter 2.
       host.querySelector<HTMLButtonElement>('button[aria-label="Show reading controls"]')?.click();
@@ -961,14 +967,19 @@ describe('Reader.svelte stale bookmark and highlight recovery (real epubjs + mar
       fileSize: 4096,
     };
 
+    await reconcileBooks(bookRecord.serverId, [bookRecord]);
+
     const sessions: ReaderSession[] = [];
+    const openPromises: Array<Promise<void>> = [];
     const origOpen = ReaderSession.prototype.open;
     const openSpy = vi.spyOn(ReaderSession.prototype, 'open').mockImplementation(function (
       this: ReaderSession,
       ...args
     ) {
       sessions.push(this);
-      return origOpen.apply(this, args);
+      const promise = origOpen.apply(this, args);
+      openPromises.push(promise);
+      return promise;
     });
 
     try {
@@ -988,6 +999,8 @@ describe('Reader.svelte stale bookmark and highlight recovery (real epubjs + mar
       });
       mountedComponents.push(instance);
 
+      await waitForCondition(() => openPromises.length > 0);
+      await openPromises[0];
       await waitForCondition(() => {
         const frameDoc = host.querySelector('iframe')?.contentDocument;
         return Boolean(frameDoc?.body?.textContent?.includes('Chapter one baseline'));
@@ -1022,16 +1035,17 @@ describe('Reader.svelte stale bookmark and highlight recovery (real epubjs + mar
       // (simulating an already-queued correction from an earlier aborted display/reflow sitting in rendition.q._q).
       const sessionWithInternals = activeSession as unknown as {
         locationGeneration: number;
-        userNavigationPending: boolean;
+        turnSequence: number;
+        resolvedTurnSequence: number;
         preserveCfi: (cfi: string, generation: number) => void;
       };
-      const savedPending = sessionWithInternals.userNavigationPending;
-      sessionWithInternals.userNavigationPending = false;
+      const savedResolvedTurnSequence = sessionWithInternals.resolvedTurnSequence;
+      sessionWithInternals.resolvedTurnSequence = sessionWithInternals.turnSequence;
       sessionWithInternals.preserveCfi(
         'epubcfi(/6/2!/4/2/1:0)',
         sessionWithInternals.locationGeneration,
       );
-      sessionWithInternals.userNavigationPending = savedPending;
+      sessionWithInternals.resolvedTurnSequence = savedResolvedTurnSequence;
       expect(internalRendition.q._q.length).toBeGreaterThan(0);
 
       // Immediately start a new page turn (Chapter 2 -> Chapter 3) BEFORE rendition.q dequeues the queued preserveCfi.
@@ -1182,7 +1196,10 @@ describe('Reader.svelte stale bookmark and highlight recovery (real epubjs + mar
       fileSize: 4096,
     };
 
+    await reconcileBooks(bookRecord.serverId, [bookRecord]);
+
     const sessions: ReaderSession[] = [];
+    const openPromises: Array<Promise<void>> = [];
     const relocatedEvents: ReaderLocation[] = [];
     const origOpen = ReaderSession.prototype.open;
     const openSpy = vi.spyOn(ReaderSession.prototype, 'open').mockImplementation(function (
@@ -1190,7 +1207,9 @@ describe('Reader.svelte stale bookmark and highlight recovery (real epubjs + mar
       ...args
     ) {
       sessions.push(this);
-      return origOpen.apply(this, args);
+      const promise = origOpen.apply(this, args);
+      openPromises.push(promise);
+      return promise;
     });
 
     try {
@@ -1211,6 +1230,8 @@ describe('Reader.svelte stale bookmark and highlight recovery (real epubjs + mar
       });
       mountedComponents.push(instance);
 
+      await waitForCondition(() => openPromises.length > 0);
+      await openPromises[0];
       await waitForCondition(() => {
         const frameDoc = host.querySelector('iframe')?.contentDocument;
         return Boolean(frameDoc?.body?.textContent?.includes('Chapter one page zero baseline'));
@@ -1348,6 +1369,12 @@ describe('Reader.svelte stale bookmark and highlight recovery (real epubjs + mar
           return raw;
         });
 
+      const stagePageWidth = Math.round(
+        (host.querySelector('.epub-container') as HTMLElement | null)?.getBoundingClientRect()
+          .width ?? 600,
+      );
+      expect(stagePageWidth).toBeGreaterThan(0);
+
       try {
         relocatedEvents.length = 0;
         const abortFrag = new AbortController();
@@ -1357,10 +1384,10 @@ describe('Reader.svelte stale bookmark and highlight recovery (real epubjs + mar
           () =>
             releaseFragManagerDisplay !== null &&
             ((host.querySelector('.epub-container') as HTMLElement | null)?.scrollLeft ?? 0) >=
-              1200,
+              stagePageWidth * 2,
         );
 
-        // Abort while in flight after scrollLeft already moved to 1200, flush microtask so preserveCfi
+        // Abort while in flight after scrollLeft already moved to page 2, flush microtask so preserveCfi
         // queues on rendition.q._q, and immediately start next() BEFORE preserveCfi dequeues.
         abortFrag.abort();
         await expect(jumpFrag).resolves.toBeUndefined();
@@ -1378,7 +1405,9 @@ describe('Reader.svelte stale bookmark and highlight recovery (real epubjs + mar
         const saved = await getReadingState(bookId);
         expect(saved?.cfi).toContain('/6/2!/4/4');
       });
-      expect((host.querySelector('.epub-container') as HTMLElement | null)?.scrollLeft).toBe(600);
+      expect((host.querySelector('.epub-container') as HTMLElement | null)?.scrollLeft).toBe(
+        stagePageWidth,
+      );
       expect(relocatedEvents.some((loc) => loc.href.includes('chapter-2'))).toBe(false);
 
       // 3. Supersede an in-flight session.next() (rendering Chapter 3) with session.display('chapter-1.xhtml'),
@@ -1505,16 +1534,20 @@ describe('Reader.svelte stale bookmark and highlight recovery (real epubjs + mar
         savedAt: '2026-01-01T00:00:00.000Z',
       },
     ];
+    await reconcileBooks(bookRecord.serverId, [bookRecord]);
     await setPreferences(new Map([[`readerBookmarks:${bookId}`, JSON.stringify(staleBookmarks)]]));
 
     const sessions: ReaderSession[] = [];
+    const openPromises: Array<Promise<void>> = [];
     const origOpen = ReaderSession.prototype.open;
     const openSpy = vi.spyOn(ReaderSession.prototype, 'open').mockImplementation(function (
       this: ReaderSession,
       ...args
     ) {
       sessions.push(this);
-      return origOpen.apply(this, args);
+      const promise = origOpen.apply(this, args);
+      openPromises.push(promise);
+      return promise;
     });
 
     try {
@@ -1534,6 +1567,8 @@ describe('Reader.svelte stale bookmark and highlight recovery (real epubjs + mar
       });
       mountedComponents.push(instance);
 
+      await waitForCondition(() => openPromises.length > 0);
+      await openPromises[0];
       await waitForCondition(() => {
         const frameDoc = host.querySelector('iframe')?.contentDocument;
         return Boolean(frameDoc?.body?.textContent?.includes('Chapter one opening page'));
@@ -1591,6 +1626,10 @@ describe('Reader.svelte stale bookmark and highlight recovery (real epubjs + mar
           ...host.querySelectorAll<HTMLButtonElement>('#reader-contents button'),
         ].find((btn) => btn.textContent?.includes('Chapter Four'))!;
         tocCh4Btn.click();
+        await waitForCondition(() => releaseCh4Render !== null);
+        host
+          .querySelector<HTMLButtonElement>('button[aria-label="Close table of contents"]')
+          ?.click();
         await waitForCondition(() => !host.querySelector('#reader-contents'));
       };
 

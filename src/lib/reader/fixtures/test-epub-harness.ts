@@ -210,18 +210,55 @@ function elementRowIndex(element: Element): number {
   return idx >= 0 ? idx : 0;
 }
 
+function resolveContentPageWidth(doc: Document): number {
+  for (const style of [doc.body?.style, doc.documentElement?.style]) {
+    if (!style) continue;
+    if (style.width.trim().endsWith('px')) {
+      const docWidth = Number.parseFloat(style.width);
+      if (Number.isFinite(docWidth) && docWidth > 0) {
+        return docWidth;
+      }
+    }
+    const colWidth = Number.parseFloat(
+      style.getPropertyValue('column-width') ||
+        style.getPropertyValue('-webkit-column-width') ||
+        style.getPropertyValue('MozColumnWidth') ||
+        (style as CSSStyleDeclaration & { columnWidth?: string }).columnWidth ||
+        '',
+    );
+    if (Number.isFinite(colWidth) && colWidth > 0) {
+      return colWidth;
+    }
+  }
+  const frameEl = doc.defaultView?.frameElement as HTMLElement | null;
+  const container = frameEl?.closest('.epub-container') as HTMLElement | null;
+  if (container?.style.width.trim().endsWith('px')) {
+    const stageWidth = Number.parseFloat(container.style.width);
+    if (Number.isFinite(stageWidth) && stageWidth > 0) {
+      return stageWidth;
+    }
+  }
+  return TEST_PAGE_WIDTH;
+}
+
 function computeContentElementRect(element: Element): DOMRect {
+  const pageWidth = resolveContentPageWidth(element.ownerDocument);
   const tag = element.localName.toLowerCase();
   if (tag === 'html' || tag === 'body') {
     const pages = [...element.ownerDocument.querySelectorAll('[data-page]')].map((node) =>
       Number.parseInt(node.getAttribute('data-page') ?? '0', 10),
     );
     const maxPage = pages.length > 0 ? Math.max(0, ...pages) : 0;
-    return makeDomRect(0, 0, (maxPage + 1) * TEST_PAGE_WIDTH, TEST_PAGE_HEIGHT);
+    return makeDomRect(0, 0, (maxPage + 1) * pageWidth, TEST_PAGE_HEIGHT);
   }
   const page = elementPageIndex(element);
   const row = elementRowIndex(element);
-  return makeDomRect(page * TEST_PAGE_WIDTH + 24, (row % 12) * 40 + 24, 520, 24);
+  return makeDomRect(
+    page * pageWidth + 24,
+    (row % 12) * 40 + 24,
+    Math.min(520, Math.max(120, pageWidth - 48)),
+    24,
+  );
 }
 
 function computeRangeRect(range: Range): DOMRect {
@@ -237,7 +274,20 @@ function computeRangeRect(range: Range): DOMRect {
       ) {
         return computeContentElementRect(startElement.childNodes[range.startOffset] as Element);
       }
-      return computeContentElementRect(startElement);
+      const boxRect = computeContentElementRect(startElement);
+      const win = startElement.ownerDocument.defaultView ?? window;
+      const computed = win.getComputedStyle(startElement);
+      const padLeft = Number.parseFloat(computed.paddingLeft || '') || 0;
+      const padRight = Number.parseFloat(computed.paddingRight || '') || 0;
+      const borderLeft = Number.parseFloat(computed.borderLeftWidth || '') || 0;
+      const borderRight = Number.parseFloat(computed.borderRightWidth || '') || 0;
+      const horizontalInset = padLeft + padRight + borderLeft + borderRight;
+      return makeDomRect(
+        boxRect.left + padLeft + borderLeft,
+        boxRect.top,
+        Math.max(1, boxRect.width - horizontalInset),
+        boxRect.height,
+      );
     }
   }
   const ownerElement =
@@ -296,16 +346,36 @@ function patchWindowDomGeometry(targetWindow: Window & typeof globalThis): void 
         this.classList.contains('epub-container') ||
         this.dataset.readerTestViewport === 'true'
       ) {
+        const ownPxWidth =
+          this.classList.contains('epub-container') && this.style.width.trim().endsWith('px')
+            ? styleWidth
+            : Number.NaN;
+        const ownPxHeight =
+          this.classList.contains('epub-container') && this.style.height.trim().endsWith('px')
+            ? styleHeight
+            : Number.NaN;
         const hostViewport =
           this.classList.contains('epub-container') && this.parentElement
             ? this.parentElement
             : this;
-        const hostWidth = Number.parseFloat(hostViewport.style.width || '');
-        const hostHeight = Number.parseFloat(hostViewport.style.height || '');
+        const hostWidth =
+          Number.isFinite(ownPxWidth) && ownPxWidth > 0
+            ? ownPxWidth
+            : Number.parseFloat(hostViewport.style.width || '');
+        const hostHeight =
+          Number.isFinite(ownPxHeight) && ownPxHeight > 0
+            ? ownPxHeight
+            : Number.parseFloat(hostViewport.style.height || '');
+        const activeFrameDoc = this.classList.contains('epub-container')
+          ? (this.querySelector('iframe')?.contentDocument ?? null)
+          : null;
+        const fallbackWidth = activeFrameDoc
+          ? resolveContentPageWidth(activeFrameDoc)
+          : TEST_PAGE_WIDTH;
         return makeDomRect(
           0,
           0,
-          Number.isFinite(hostWidth) && hostWidth > 0 ? hostWidth : TEST_PAGE_WIDTH,
+          Number.isFinite(hostWidth) && hostWidth > 0 ? hostWidth : fallbackWidth,
           Number.isFinite(hostHeight) && hostHeight > 0 ? hostHeight : TEST_PAGE_HEIGHT,
         );
       }
@@ -366,7 +436,7 @@ function patchWindowDomGeometry(targetWindow: Window & typeof globalThis): void 
             Number.parseInt(node.getAttribute('data-page') ?? '0', 10),
           );
           const maxPage = pages.length > 0 ? Math.max(0, ...pages) : 0;
-          return (maxPage + 1) * TEST_PAGE_WIDTH;
+          return (maxPage + 1) * resolveContentPageWidth(this.ownerDocument);
         }
         if (this.classList.contains('epub-container')) {
           const view = this.querySelector<HTMLElement>('.epub-view');

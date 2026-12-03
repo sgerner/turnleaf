@@ -1,16 +1,174 @@
 // @vitest-environment jsdom
 
+import { flushSync, mount, tick, unmount } from 'svelte';
 import { compile, parse, type AST } from 'svelte/compiler';
-import { expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type * as DatabaseModule from '../database/database';
+import type * as NativeDownloadModule from '../downloads/native-download';
+import type * as SessionModule from '../reader/session';
+import type {
+  ReaderLocation,
+  ReaderLocationOrigin,
+  ReaderSelection,
+  TocItem,
+} from '../reader/session';
+import librarySource from './Library.svelte?raw';
 import readerSource from './Reader.svelte?raw';
+
+const mocks = vi.hoisted(() => {
+  type OpenHandlers = {
+    onRelocated: (location: ReaderLocation, origin: ReaderLocationOrigin) => void;
+    onZoneTap: (zone: 'previous' | 'center' | 'next') => void;
+    onSelection: (selection: ReaderSelection | null) => void;
+    onKeydown: (event: KeyboardEvent) => void;
+  };
+
+  let latestHandlers: OpenHandlers | null = null;
+  let tocItems: TocItem[] = [{ label: 'Chapter 1', href: 'ch1.xhtml', children: [] }];
+  const displayImpl = vi.fn<(target?: string) => Promise<void>>(() => Promise.resolve());
+  const getPreferencesMock = vi.fn<(keys: string[]) => Promise<Map<string, string>>>(() =>
+    Promise.resolve(new Map()),
+  );
+  const setPreferencesMock = vi.fn<(entries: ReadonlyMap<string, string>) => Promise<void>>(() =>
+    Promise.resolve(),
+  );
+  const getBooksMock = vi.fn<() => Promise<DatabaseModule.BookRecord[]>>(async () => []);
+  const getReadingStateMock = vi.fn<
+    (bookId: string) => Promise<DatabaseModule.StoredReadingState | null>
+  >(async () => null);
+  const getSyncStatusMock = vi.fn(async () => ({
+    pendingCount: 0,
+    failedCount: 0,
+    lastError: null,
+    lastUpdatedAt: null,
+  }));
+  const verifyDownloadedEpubMock = vi.fn(async (path: string) => ({
+    relativePath: path,
+    webViewUrl: `blob:${path}`,
+  }));
+
+  class MockReaderSession {
+    open = vi.fn(
+      async (
+        _container: HTMLElement,
+        _initialCfi: string | null,
+        _initialXPath: string | null,
+        _initialPercentage: number | null,
+        _appearance: unknown,
+        onRelocated: OpenHandlers['onRelocated'],
+        onZoneTap: OpenHandlers['onZoneTap'],
+        onSelection: OpenHandlers['onSelection'],
+        onKeydown: OpenHandlers['onKeydown'],
+      ) => {
+        latestHandlers = { onRelocated, onZoneTap, onSelection, onKeydown };
+      },
+    );
+    destroy = vi.fn();
+    next = vi.fn(() => Promise.resolve());
+    previous = vi.fn(() => Promise.resolve());
+    display = (target?: string) => displayImpl(target);
+    displayCfi = vi.fn(() => Promise.resolve(true));
+    displayServerLocation = vi.fn(() => Promise.resolve(true));
+    displayServerPercentage = vi.fn(() => Promise.resolve(true));
+    applyAppearance = vi.fn();
+    updateHighlights = vi.fn();
+    clearTextSelection = vi.fn();
+    getVisiblePassages = vi.fn<() => ReaderSelection[]>(() => [
+      { cfi: 'epubcfi(/6/2!/4/2)', text: 'Opening passage on the current page.' },
+    ]);
+    tableOfContents = vi.fn<() => TocItem[]>(() => tocItems);
+    search = vi.fn(async () => [
+      {
+        cfi: 'epubcfi(/6/2!/4/2)',
+        href: 'ch1.xhtml',
+        spineIndex: 0,
+        excerpt: 'Matching sentence inside chapter one.',
+      },
+    ]);
+  }
+
+  return {
+    MockReaderSession,
+    displayImpl,
+    getPreferencesMock,
+    setPreferencesMock,
+    getBooksMock,
+    getReadingStateMock,
+    getSyncStatusMock,
+    verifyDownloadedEpubMock,
+    getHandlers: () => latestHandlers,
+    setTocItems: (next: TocItem[]) => {
+      tocItems = next;
+    },
+  };
+});
+
+vi.mock('@capacitor/network', () => ({
+  Network: {
+    getStatus: vi.fn(async () => ({ connected: true, connectionType: 'wifi' })),
+    addListener: vi.fn(async () => ({ remove: async () => undefined })),
+  },
+}));
+
+vi.mock('@capacitor/app', () => ({
+  App: {
+    addListener: vi.fn(async () => ({ remove: async () => undefined })),
+    exitApp: vi.fn(async () => undefined),
+  },
+}));
+
+vi.mock('../reader/session', async (importOriginal) => {
+  const actual = await importOriginal<typeof SessionModule>();
+  return {
+    ...actual,
+    ReaderSession: mocks.MockReaderSession,
+  };
+});
+
+vi.mock('../database/database', async (importOriginal) => {
+  const actual = await importOriginal<typeof DatabaseModule>();
+  return {
+    ...actual,
+    getPreferences: mocks.getPreferencesMock,
+    setPreferences: mocks.setPreferencesMock,
+    getBooks: mocks.getBooksMock,
+    getReadingState: mocks.getReadingStateMock,
+    getSyncStatus: mocks.getSyncStatusMock,
+  };
+});
+
+vi.mock('../downloads/native-download', async (importOriginal) => {
+  const actual = await importOriginal<typeof NativeDownloadModule>();
+  return {
+    ...actual,
+    bookDownloadPath: (bookId: string) => `books/${bookId.replaceAll(':', '-')}.epub`,
+    cacheCover: vi.fn(async () => 'cover'),
+    clearCoverCache: vi.fn(async () => undefined),
+    clearDownloadedBooks: vi.fn(async () => undefined),
+    cleanupInterruptedEpubDownloads: vi.fn(async () => undefined),
+    deleteDownloadedEpub: vi.fn(async () => undefined),
+    downloadEpub: vi.fn(async () => ({ relativePath: 'books/book-1.epub', size: 1024 })),
+    listDownloadedEpubs: vi.fn(async () => null),
+    verifyDownloadedEpub: (path: string) => mocks.verifyDownloadedEpubMock(path),
+  };
+});
+
+import Library from './Library.svelte';
+import Reader from './Reader.svelte';
 
 type ExpectedPanelSpec = {
   panelId: string;
   titleId: string;
   heading: string;
   closeLabel: string;
+  closeAriaText: string;
   closeHandler:
-    'closeSettings' | 'closeToc' | 'closeSearch' | 'closeBookmarks' | 'closeAnnotations';
+    | 'closeSettings'
+    | 'closeToc'
+    | 'closeJump'
+    | 'closeSearch'
+    | 'closeBookmarks'
+    | 'closeAnnotations';
 };
 
 const EXPECTED_PANELS: readonly ExpectedPanelSpec[] = [
@@ -19,6 +177,7 @@ const EXPECTED_PANELS: readonly ExpectedPanelSpec[] = [
     titleId: 'reader-appearance-title',
     heading: "t('reader.appearance.title')",
     closeLabel: "t('reader.appearance.closeAriaLabel')",
+    closeAriaText: 'Close reading appearance',
     closeHandler: 'closeSettings',
   },
   {
@@ -26,13 +185,23 @@ const EXPECTED_PANELS: readonly ExpectedPanelSpec[] = [
     titleId: 'reader-contents-title',
     heading: "t('reader.toc.title')",
     closeLabel: "t('reader.toc.closeAriaLabel')",
+    closeAriaText: 'Close table of contents',
     closeHandler: 'closeToc',
+  },
+  {
+    panelId: 'reader-jump',
+    titleId: 'reader-jump-title',
+    heading: "t('reader.jump.title')",
+    closeLabel: "t('reader.jump.closeAriaLabel')",
+    closeAriaText: 'Close go to page or percentage',
+    closeHandler: 'closeJump',
   },
   {
     panelId: 'reader-search',
     titleId: 'reader-search-title',
     heading: "t('reader.search.title')",
     closeLabel: "t('reader.search.closeAriaLabel')",
+    closeAriaText: 'Close book search',
     closeHandler: 'closeSearch',
   },
   {
@@ -40,6 +209,7 @@ const EXPECTED_PANELS: readonly ExpectedPanelSpec[] = [
     titleId: 'reader-bookmarks-title',
     heading: "t('reader.bookmarks.title')",
     closeLabel: "t('reader.bookmarks.closeAriaLabel')",
+    closeAriaText: 'Close bookmarks and history',
     closeHandler: 'closeBookmarks',
   },
   {
@@ -47,6 +217,7 @@ const EXPECTED_PANELS: readonly ExpectedPanelSpec[] = [
     titleId: 'reader-annotations-title',
     heading: "t('reader.annotations.title')",
     closeLabel: "t('reader.annotations.closeAriaLabel')",
+    closeAriaText: 'Close highlights and notes',
     closeHandler: 'closeAnnotations',
   },
 ];
@@ -74,7 +245,10 @@ function collectTemplateNodes(
   }
 }
 
-function getStaticAttribute(element: AST.RegularElement, name: string): string | null {
+function getStaticAttribute(
+  element: AST.RegularElement | AST.Component,
+  name: string,
+): string | null {
   for (const attr of element.attributes) {
     if (attr.type === 'Attribute' && attr.name === name && Array.isArray(attr.value)) {
       const textChunk = attr.value[0];
@@ -90,84 +264,800 @@ function significantNodes(nodes: AST.Fragment['nodes']): AST.Fragment['nodes'] {
   return nodes.filter((node) => !(node.type === 'Text' && node.data.trim() === ''));
 }
 
-function extractReaderSnippetAndPanels(): {
-  snippetBlock: AST.SnippetBlock;
-  dialogElements: AST.RegularElement[];
-} {
-  const ast = parse(readerSource, { filename: 'Reader.svelte', modern: true });
-  const snippets: AST.SnippetBlock[] = [];
-  const dialogElements: AST.RegularElement[] = [];
+async function settle(): Promise<void> {
+  for (let index = 0; index < 12; index += 1) {
+    await Promise.resolve();
+  }
+  await tick();
+  flushSync();
+}
 
-  collectTemplateNodes(ast.fragment.nodes, (node) => {
-    if (node.type === 'SnippetBlock' && node.expression.name === 'readerPanelHeader') {
-      snippets.push(node);
+function ensureElementAnimate(): void {
+  if (typeof Element.prototype.animate !== 'function') {
+    Element.prototype.animate = (() => {
+      let canceled = false;
+      const animation = {
+        currentTime: 0,
+        playState: 'finished',
+        effect: null,
+        onfinish: null as ((event: AnimationPlaybackEvent) => void) | null,
+        cancel() {
+          canceled = true;
+        },
+        finish() {},
+      };
+      queueMicrotask(() => {
+        if (!canceled) animation.onfinish?.(new Event('finish') as AnimationPlaybackEvent);
+      });
+      return animation as unknown as Animation;
+    }) as typeof Element.prototype.animate;
+  }
+}
+
+describe('Unified DialogShell headers, scroll containers, and focus behavior', () => {
+  let target: HTMLDivElement;
+  let mounted: Record<string, unknown> | null = null;
+
+  beforeEach(() => {
+    ensureElementAnimate();
+    mocks.displayImpl.mockReset().mockResolvedValue(undefined);
+    mocks.getPreferencesMock.mockReset().mockResolvedValue(new Map());
+    mocks.setPreferencesMock.mockReset().mockResolvedValue(undefined);
+    mocks.getBooksMock.mockReset().mockResolvedValue([]);
+    mocks.getReadingStateMock.mockReset().mockResolvedValue(null);
+    mocks.getSyncStatusMock.mockReset().mockResolvedValue({
+      pendingCount: 0,
+      failedCount: 0,
+      lastError: null,
+      lastUpdatedAt: null,
+    });
+    mocks.verifyDownloadedEpubMock.mockReset().mockImplementation(async (path: string) => ({
+      relativePath: path,
+      webViewUrl: `blob:${path}`,
+    }));
+    mocks.setTocItems([{ label: 'Chapter 1', href: 'ch1.xhtml', children: [] }]);
+    target = document.createElement('div');
+    document.body.replaceChildren(target);
+  });
+
+  afterEach(async () => {
+    if (mounted) {
+      await unmount(mounted);
+      mounted = null;
     }
-    if (
-      node.type === 'RegularElement' &&
-      node.name === 'div' &&
-      getStaticAttribute(node, 'role') === 'dialog'
-    ) {
-      dialogElements.push(node);
+    target.remove();
+    vi.restoreAllMocks();
+  });
+
+  it('compiles Reader.svelte and Library.svelte on DialogShell with flex headers and leaves alertdialogs untouched', () => {
+    const readerAst = parse(readerSource, { filename: 'Reader.svelte', modern: true });
+    const snippets: AST.SnippetBlock[] = [];
+    const readerShells: AST.Component[] = [];
+    const rawReaderDialogs: AST.RegularElement[] = [];
+
+    collectTemplateNodes(readerAst.fragment.nodes, (node) => {
+      if (node.type === 'SnippetBlock' && node.expression.name === 'readerPanelHeader') {
+        snippets.push(node);
+      }
+      if (node.type === 'Component' && node.name === 'DialogShell') {
+        readerShells.push(node);
+      }
+      if (
+        node.type === 'RegularElement' &&
+        node.name === 'div' &&
+        getStaticAttribute(node, 'role') === 'dialog'
+      ) {
+        rawReaderDialogs.push(node);
+      }
+    });
+
+    expect(snippets).toHaveLength(1);
+    expect(rawReaderDialogs).toHaveLength(0);
+    expect(readerShells).toHaveLength(EXPECTED_PANELS.length);
+
+    const snippetBlock = snippets[0]!;
+    const snippetSource = readerSource.slice(snippetBlock.start, snippetBlock.end);
+    const paramNames = snippetBlock.parameters.map((param) =>
+      param.type === 'Identifier' ? param.name : '',
+    );
+    expect(paramNames).toEqual(['titleId', 'heading', 'closeLabel', 'onClose']);
+
+    const snippetChildren = significantNodes(snippetBlock.body.nodes);
+    expect(snippetChildren).toHaveLength(1);
+    const headerRow = snippetChildren[0] as AST.RegularElement;
+    expect(headerRow.type).toBe('RegularElement');
+    expect(headerRow.name).toBe('div');
+    expect(getStaticAttribute(headerRow, 'class')).toContain('flex');
+    expect(getStaticAttribute(headerRow, 'class')).toContain('justify-between');
+    expect(
+      significantNodes(headerRow.fragment.nodes).map((node) =>
+        node.type === 'RegularElement' ? node.name : node.type,
+      ),
+    ).toEqual(['h2', 'button']);
+
+    expect(snippetSource).not.toContain('absolute');
+    expect(snippetSource).toContain('min-w-0 flex-1');
+    expect(snippetSource).toContain('[overflow-wrap:anywhere]');
+    expect(snippetSource).toContain('h-11 w-11 shrink-0');
+    expect(snippetSource).toContain('onclick={onClose}');
+    expect(snippetSource).toContain('aria-label={closeLabel}');
+    expect(snippetSource).toContain("title={t('common.close')}");
+
+    expect(readerShells.map((shell) => getStaticAttribute(shell, 'id'))).toEqual(
+      EXPECTED_PANELS.map((panel) => panel.panelId),
+    );
+
+    for (const [index, spec] of EXPECTED_PANELS.entries()) {
+      const shell = readerShells[index]!;
+      const shellSource = readerSource.slice(shell.start, shell.end);
+      expect(getStaticAttribute(shell, 'variant')).toBe('reader-sheet');
+      expect(getStaticAttribute(shell, 'labelledBy')).toBe(spec.titleId);
+      expect(shellSource).toContain(`onClose={${spec.closeHandler}}`);
+      expect(shellSource).toContain('onOutroEnd={syncInteractiveReaderFocus}');
+      expect(shellSource).toContain('readerPanelHeader');
+      expect(shellSource).toContain(`'${spec.titleId}'`);
+      expect(shellSource).toContain(spec.heading);
+      expect(shellSource).toContain(spec.closeLabel);
+    }
+
+    const contentsShellSource = readerSource.slice(readerShells[1]!.start, readerShells[1]!.end);
+    expect(contentsShellSource).toContain('bind:bodyElement={tocScrollContainer}');
+    expect(contentsShellSource).toContain('onBodyScroll={scheduleTocVirtualWindow}');
+    expect(contentsShellSource).not.toContain('max-h-[55dvh]');
+
+    const bookmarksShellSource = readerSource.slice(readerShells[4]!.start, readerShells[4]!.end);
+    expect(bookmarksShellSource).toContain('bind:bodyElement={bookmarksScrollContainer}');
+    expect(bookmarksShellSource).toContain('onDialogFocusIn={handleBookmarksPanelFocusIn}');
+
+    const annotationsShellSource = readerSource.slice(readerShells[5]!.start, readerShells[5]!.end);
+    expect(annotationsShellSource).toContain('bind:bodyElement={annotationsScrollContainer}');
+    expect(annotationsShellSource).toContain('onDialogFocusIn={handleAnnotationsPanelFocusIn}');
+
+    expect(readerSource).not.toContain('.reader-settings');
+
+    const libraryAst = parse(librarySource, { filename: 'Library.svelte', modern: true });
+    const libraryShells: AST.Component[] = [];
+    const rawLibraryDialogs: AST.RegularElement[] = [];
+
+    collectTemplateNodes(libraryAst.fragment.nodes, (node) => {
+      if (node.type === 'Component' && node.name === 'DialogShell') {
+        libraryShells.push(node);
+      }
+      if (
+        node.type === 'RegularElement' &&
+        node.name === 'div' &&
+        getStaticAttribute(node, 'role') === 'dialog'
+      ) {
+        rawLibraryDialogs.push(node);
+      }
+    });
+
+    expect(rawLibraryDialogs).toHaveLength(0);
+    expect(libraryShells.map((shell) => getStaticAttribute(shell, 'labelledBy'))).toEqual([
+      'book-actions-title',
+      'sync-conflict-title',
+      'library-settings-title',
+    ]);
+    expect(getStaticAttribute(libraryShells[1]!, 'width')).toBe('sm');
+    expect(getStaticAttribute(libraryShells[1]!, 'ariaDescribedBy')).toBe(
+      'sync-conflict-description',
+    );
+
+    expect(() =>
+      compile(readerSource, { filename: 'Reader.svelte', generate: 'client' }),
+    ).not.toThrow();
+    expect(() =>
+      compile(librarySource, { filename: 'Library.svelte', generate: 'client' }),
+    ).not.toThrow();
+    expect(readerSource).toContain('role="alertdialog"');
+    expect(readerSource).toContain('id="reader-sync-confirm-title"');
+  });
+
+  it('mounts all five Reader panels inside .reader-overlay with pinned headers, single TOC scroll body, and virtualized Tab navigation', async () => {
+    const virtualChapters: TocItem[] = Array.from({ length: 120 }, (_, idx) => ({
+      label: `Chapter ${idx + 1}: Long Section Title`,
+      href: `ch${idx + 1}.xhtml`,
+      children: [],
+    }));
+    mocks.setTocItems(virtualChapters);
+    mocks.getPreferencesMock.mockResolvedValue(
+      new Map([
+        [
+          'readerBookmarks:book-panels',
+          JSON.stringify([
+            {
+              id: 'epubcfi(/6/2!/4/2)|ch1.xhtml',
+              cfi: 'epubcfi(/6/2!/4/2)',
+              href: 'ch1.xhtml',
+              percentage: 0.1,
+              label: 'Saved bookmark 1',
+              savedAt: '2026-11-20T00:00:00.000Z',
+            },
+          ]),
+        ],
+        [
+          'readerAnnotations:book-panels',
+          JSON.stringify([
+            {
+              id: 'ann-1',
+              cfi: 'epubcfi(/6/2!/4/2)',
+              excerpt: 'Highlighted excerpt text',
+              note: 'Reader note',
+              createdAt: '2026-11-20T00:00:00.000Z',
+              updatedAt: '2026-11-20T00:00:00.000Z',
+            },
+          ]),
+        ],
+      ]),
+    );
+
+    mounted = mount(Reader, {
+      target,
+      props: {
+        bookUrl: 'blob:test-book',
+        bookId: 'book-panels',
+        title: 'Panel Reflow Book',
+        onBack: vi.fn(),
+        onRelocated: vi.fn(),
+      },
+    });
+    await settle();
+
+    mocks.getHandlers()?.onRelocated(
+      {
+        cfi: 'epubcfi(/6/2!/4/2)',
+        xpath: '/body/DocFragment[1]/body/p[1]',
+        href: 'ch1.xhtml',
+        percentage: 0.05,
+        spineIndex: 0,
+        pageIndex: 0,
+        pageCount: 10,
+      },
+      'restore',
+    );
+    await settle();
+
+    target
+      .querySelector<HTMLButtonElement>('.reader-top-reveal[aria-label="Show reading controls"]')!
+      .click();
+    await settle();
+
+    for (const spec of EXPECTED_PANELS) {
+      const opener = target.querySelector<HTMLButtonElement>(`[aria-controls="${spec.panelId}"]`)!;
+      expect(opener).not.toBeNull();
+      opener.focus();
+      opener.click();
+      await settle();
+
+      const overlay = target.querySelector<HTMLElement>('.reader-overlay')!;
+      const dialog = overlay.querySelector<HTMLElement>(`#${spec.panelId}[role="dialog"]`)!;
+      expect(dialog).not.toBeNull();
+      expect(dialog.getAttribute('aria-labelledby')).toBe(spec.titleId);
+      expect(dialog.classList.contains('dialog-card-reader-sheet')).toBe(true);
+
+      const header = dialog.querySelector<HTMLElement>(':scope > .dialog-header')!;
+      const body = dialog.querySelector<HTMLElement>(':scope > .dialog-body')!;
+      expect(header.classList.contains('shrink-0')).toBe(true);
+      expect(body.classList.contains('overflow-y-auto')).toBe(true);
+
+      const heading = header.querySelector<HTMLElement>(`#${spec.titleId}`)!;
+      const closeButton = header.querySelector<HTMLButtonElement>(
+        `button[aria-label="${spec.closeAriaText}"]`,
+      )!;
+      expect(heading).not.toBeNull();
+      expect(closeButton).not.toBeNull();
+      expect(heading.parentElement).toBe(closeButton.parentElement);
+      expect(heading.className).toContain('min-w-0');
+      expect(heading.className).toContain('[overflow-wrap:anywhere]');
+      expect(closeButton.classList.contains('absolute')).toBe(false);
+      expect(closeButton.classList.contains('h-11')).toBe(true);
+      expect(closeButton.classList.contains('w-11')).toBe(true);
+      expect(closeButton.classList.contains('shrink-0')).toBe(true);
+      if (spec.panelId === 'reader-contents') {
+        expect(document.activeElement).toBe(
+          body.querySelector<HTMLButtonElement>('[data-toc-index="0"][aria-current="location"]'),
+        );
+      } else {
+        expect(document.activeElement).toBe(closeButton);
+      }
+
+      // Scrolling the body never moves the header controls inside the scroll container
+      body.scrollTop = 240;
+      body.dispatchEvent(new Event('scroll'));
+      await settle();
+      expect(body.contains(closeButton)).toBe(false);
+      expect(body.contains(heading)).toBe(false);
+
+      if (spec.panelId === 'reader-contents') {
+        const nestedScrollables = body.querySelectorAll('.overflow-auto, .overflow-y-auto');
+        expect(nestedScrollables).toHaveLength(0);
+
+        Object.defineProperty(body, 'clientHeight', { configurable: true, value: 240 });
+        body.scrollTop = 0;
+        body.dispatchEvent(new Event('scroll'));
+        await new Promise<void>((resolve) => window.requestAnimationFrame(() => resolve()));
+        await settle();
+
+        const initialRendered = body.querySelectorAll<HTMLButtonElement>('[data-toc-index]');
+        expect(initialRendered.length).toBeLessThan(30);
+        expect(body.querySelector('[data-toc-index="0"]')).not.toBeNull();
+        expect(body.querySelector('[data-toc-index="119"]')).toBeNull();
+
+        // Focus chapter 3 (index 2), scroll far down via .dialog-body so chapter 4 (index 3) unmounts
+        // while chapter 3 stays pinned, then press Tab to verify continueTocTabbing scrolls & focuses index 3.
+        const focusedButton = body.querySelector<HTMLButtonElement>('[data-toc-index="2"]')!;
+        focusedButton.focus();
+        await settle();
+
+        body.scrollTop = 2400;
+        body.dispatchEvent(new Event('scroll'));
+        await new Promise<void>((resolve) => window.requestAnimationFrame(() => resolve()));
+        await settle();
+
+        expect(document.activeElement).toBe(focusedButton);
+        expect(body.querySelector('[data-toc-index="50"]')).not.toBeNull();
+        expect(body.querySelector('[data-toc-index="3"]')).toBeNull();
+
+        const tabNext = new KeyboardEvent('keydown', {
+          key: 'Tab',
+          bubbles: true,
+          cancelable: true,
+        });
+        focusedButton.dispatchEvent(tabNext);
+        await settle();
+
+        expect(tabNext.defaultPrevented).toBe(true);
+        const nextRowButton = body.querySelector<HTMLButtonElement>('[data-toc-index="3"]');
+        expect(nextRowButton).not.toBeNull();
+        expect(document.activeElement).toBe(nextRowButton);
+        expect(body.scrollTop).toBeLessThan(2400);
+      }
+
+      closeButton.click();
+      await settle();
+      expect(target.querySelector(`#${spec.panelId}`)).toBeNull();
+      expect(document.activeElement).toBe(opener);
     }
   });
 
-  expect(snippets).toHaveLength(1);
-  const snippetBlock = snippets[0]!;
-  return {
-    snippetBlock,
-    dialogElements,
-  };
-}
+  it('mounts Library actionMenuDialog and conflictDialog through DialogShell with pinned close headers and ARIA descriptions', async () => {
+    const server = {
+      id: 'server-1',
+      displayName: 'Kavita',
+      baseUrl: 'https://kavita.example',
+      credentialRef: 'cred-1',
+      kavitaVersion: '0.8.4',
+      lastConnectedAt: '2026-09-01T00:00:00.000Z',
+    };
+    const removedDownloadedBook = {
+      id: 'server-1:1:10',
+      serverId: server.id,
+      libraryId: 1,
+      seriesId: 1,
+      volumeId: 1,
+      chapterId: 10,
+      title: 'Removed Offline Book With A Long Wrapping Title',
+      author: 'Ursula K. Le Guin',
+      series: null,
+      descriptionHtml: null,
+      format: 'epub' as const,
+      pages: 100,
+      pagesRead: 25,
+      createdAt: '2026-09-01T00:00:00.000Z',
+      lastReadAt: '2026-09-02T00:00:00.000Z',
+      downloadPath: 'books/removed.epub',
+      downloadStatus: 'available' as const,
+      fileSize: 2048,
+      remoteAvailable: false,
+    };
+    const conflictBook = {
+      ...removedDownloadedBook,
+      id: 'server-1:1:11',
+      chapterId: 11,
+      title: 'Diverged Reading Position Book',
+      remoteAvailable: true,
+    };
 
-// Verify the template structure without invoking Svelte's private runtime APIs.
-it('compiles Reader.svelte with one shared readerPanelHeader snippet and leaves alertdialog untouched', () => {
-  const { snippetBlock, dialogElements } = extractReaderSnippetAndPanels();
-  const snippetSource = readerSource.slice(snippetBlock.start, snippetBlock.end);
+    mocks.getBooksMock.mockResolvedValue([removedDownloadedBook, conflictBook]);
+    mocks.getReadingStateMock.mockImplementation(async (bookId: string) =>
+      bookId === conflictBook.id
+        ? {
+            cfi: 'epubcfi(/6/4!/4/2)',
+            xpath: '//body/p[2]',
+            percentage: 0.25,
+            localUpdatedAt: '2026-09-05T00:00:00.000Z',
+            syncedLocalUpdatedAt: '2026-09-01T00:00:00.000Z',
+            serverUpdatedAt: '2026-09-01T00:00:00.000Z',
+            pendingSync: true,
+            syncRevision: 3,
+          }
+        : null,
+    );
 
-  const paramNames = snippetBlock.parameters.map((param) =>
-    param.type === 'Identifier' ? param.name : '',
-  );
-  expect(paramNames).toEqual(['titleId', 'heading', 'closeLabel', 'onClose']);
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = new URL(String(input));
+      if (url.pathname === '/api/Reader/get-progress') {
+        return new Response(
+          JSON.stringify({
+            libraryId: 1,
+            seriesId: 1,
+            volumeId: 1,
+            chapterId: 11,
+            pageNum: 80,
+            bookScrollId: '//body/p[80]',
+            lastModifiedUtc: '2026-09-08T00:00:00.000Z',
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.pathname === '/api/Series/v2') {
+        return new Response(JSON.stringify([]), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      return new Response(JSON.stringify({}), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    });
 
-  const snippetChildren = significantNodes(snippetBlock.body.nodes);
-  expect(
-    snippetChildren.map((node) => (node.type === 'RegularElement' ? node.name : node.type)),
-  ).toEqual(['button', 'h2']);
-  expect(snippetSource).toContain('onclick={onClose}');
-  expect(snippetSource).toContain('aria-label={closeLabel}');
-  expect(snippetSource).toContain("title={t('common.close')}");
-  expect(snippetSource).toContain('h-11 w-11');
-  expect(snippetSource).toContain('id={titleId}');
-  expect(snippetSource).toContain('{heading}');
-  expect(snippetSource).toContain('aria-hidden="true"');
-  expect(snippetSource).toContain('viewBox="0 0 24 24"');
+    mounted = mount(Library, {
+      target,
+      props: {
+        server,
+        apiKey: 'test-key',
+        theme: 'fennec',
+        mode: 'dark',
+        onThemeChange: vi.fn(),
+        onModeChange: vi.fn(),
+        onApiKeyChange: vi.fn(),
+        onServerChange: vi.fn(),
+        onServerDeleted: vi.fn(),
+      },
+    });
+    await vi.waitFor(() => {
+      expect(target.querySelectorAll('[data-book-actions]').length).toBeGreaterThanOrEqual(2);
+    });
+    await settle();
 
-  expect(dialogElements.map((dialog) => getStaticAttribute(dialog, 'id'))).toEqual(
-    EXPECTED_PANELS.map((panel) => panel.panelId),
-  );
+    // 1. Verify actionMenuDialog renders through DialogShell with pinned header and aria-describedby
+    const removedActionsBtn = target.querySelector<HTMLButtonElement>(
+      `[data-book-id="${removedDownloadedBook.id}"] [data-book-actions]`,
+    )!;
+    removedActionsBtn.focus();
+    removedActionsBtn.click();
+    await settle();
 
-  for (const [index, spec] of EXPECTED_PANELS.entries()) {
-    const dialog = dialogElements[index]!;
-    expect(getStaticAttribute(dialog, 'aria-labelledby')).toBe(spec.titleId);
-    expect(getStaticAttribute(dialog, 'aria-modal')).toBe('true');
-    expect(getStaticAttribute(dialog, 'tabindex')).toBe('-1');
+    const actionDialog = target.querySelector<HTMLElement>(
+      '[role="dialog"][aria-labelledby="book-actions-title"]',
+    )!;
+    expect(actionDialog).not.toBeNull();
+    expect(actionDialog.getAttribute('aria-describedby')).toBe('book-actions-removed-warning');
+    expect(actionDialog.querySelector(':scope > .dialog-header.shrink-0')).not.toBeNull();
+    expect(actionDialog.querySelector(':scope > .dialog-body.overflow-y-auto')).not.toBeNull();
 
-    const firstChild = significantNodes(dialog.fragment.nodes)[0];
-    expect(firstChild?.type).toBe('RenderTag');
-    const renderSource = readerSource.slice(firstChild!.start, firstChild!.end);
-    const dialogSource = readerSource.slice(dialog.start, dialog.end);
-    expect(renderSource).toContain('readerPanelHeader');
-    expect(renderSource).toContain(`'${spec.titleId}'`);
-    expect(renderSource).toContain(spec.heading);
-    expect(renderSource).toContain(spec.closeLabel);
-    expect(renderSource).toContain(spec.closeHandler);
-    expect(dialogSource).toContain('trapModalKeydown');
-    expect(dialogSource).toContain(spec.closeHandler);
-  }
+    const closeActionMenuBtn = actionDialog.querySelector<HTMLButtonElement>(
+      'button[aria-label="Close book actions"]',
+    )!;
+    expect(document.activeElement).toBe(closeActionMenuBtn);
+    closeActionMenuBtn.click();
+    await settle();
+    expect(target.querySelector('[aria-labelledby="book-actions-title"]')).toBeNull();
 
-  expect(() =>
-    compile(readerSource, { filename: 'Reader.svelte', generate: 'client' }),
-  ).not.toThrow();
-  expect(readerSource).toContain('role="alertdialog"');
-  expect(readerSource).toContain('id="reader-sync-confirm-title"');
+    // 2. Verify conflictDialog renders through DialogShell with width="sm" and pinned close button
+    const conflictOpenBtn = target.querySelector<HTMLButtonElement>(
+      `[data-book-id="${conflictBook.id}"] [data-book-open]`,
+    )!;
+    conflictOpenBtn.focus();
+    conflictOpenBtn.click();
+    await vi.waitFor(() => {
+      expect(
+        target.querySelector('[role="dialog"][aria-labelledby="sync-conflict-title"]'),
+      ).not.toBeNull();
+    });
+    await settle();
+
+    const conflictDialog = target.querySelector<HTMLElement>(
+      '[role="dialog"][aria-labelledby="sync-conflict-title"]',
+    )!;
+    expect(conflictDialog.classList.contains('max-w-sm')).toBe(true);
+    expect(conflictDialog.getAttribute('aria-describedby')).toBe('sync-conflict-description');
+    const conflictHeader = conflictDialog.querySelector<HTMLElement>(':scope > .dialog-header')!;
+    const conflictBody = conflictDialog.querySelector<HTMLElement>(':scope > .dialog-body')!;
+    expect(conflictHeader.classList.contains('shrink-0')).toBe(true);
+    expect(conflictBody.classList.contains('overflow-y-auto')).toBe(true);
+    expect(conflictBody.querySelector('#sync-conflict-description')).not.toBeNull();
+
+    const closeConflictBtn = conflictHeader.querySelector<HTMLButtonElement>(
+      'button[aria-label="Close"]',
+    )!;
+    expect(closeConflictBtn).not.toBeNull();
+    expect(document.activeElement).toBe(closeConflictBtn);
+
+    closeConflictBtn.click();
+    await settle();
+    expect(target.querySelector('[aria-labelledby="sync-conflict-title"]')).toBeNull();
+    expect(document.activeElement).toBe(conflictOpenBtn);
+  });
+
+  it('carries initiating opener through delayed Actions-to-conflict handoff, preserves newer focus when moved while opening, and falls back when virtualized out', async () => {
+    const server = {
+      id: 'server-1',
+      displayName: 'Kavita',
+      baseUrl: 'https://kavita.example',
+      credentialRef: 'cred-1',
+      kavitaVersion: '0.8.4',
+      lastConnectedAt: '2026-09-01T00:00:00.000Z',
+    };
+    const catalogBooks: DatabaseModule.BookRecord[] = Array.from({ length: 60 }, (_, index) => ({
+      id: `server-1:1:${index + 1}`,
+      serverId: server.id,
+      libraryId: 1,
+      seriesId: index + 1,
+      volumeId: index + 1,
+      chapterId: index + 1,
+      title: `Catalog Book ${String(index + 1).padStart(2, '0')}`,
+      author: 'Ursula K. Le Guin',
+      series: null,
+      descriptionHtml: null,
+      format: 'epub',
+      pages: 100,
+      pagesRead: index === 0 ? 25 : 0,
+      createdAt: '2026-09-01T00:00:00.000Z',
+      lastReadAt: index === 0 ? '2026-09-02T00:00:00.000Z' : null,
+      downloadPath: index < 2 ? `books/book-${index + 1}.epub` : null,
+      downloadStatus: index < 2 ? 'available' : 'none',
+      fileSize: index < 2 ? 2048 : null,
+      remoteAvailable: true,
+    }));
+    const conflictBook = catalogBooks[0]!;
+
+    mocks.getBooksMock.mockResolvedValue(catalogBooks);
+    mocks.getReadingStateMock.mockImplementation(async (bookId: string) =>
+      bookId === conflictBook.id
+        ? {
+            cfi: 'epubcfi(/6/4!/4/2)',
+            xpath: '//body/p[2]',
+            percentage: 0.25,
+            localUpdatedAt: '2026-09-05T00:00:00.000Z',
+            syncedLocalUpdatedAt: '2026-09-01T00:00:00.000Z',
+            serverUpdatedAt: '2026-09-01T00:00:00.000Z',
+            pendingSync: true,
+            syncRevision: 3,
+          }
+        : null,
+    );
+
+    const createDeferred = <T>() => {
+      let resolve!: (value: T) => void;
+      let reject!: (reason?: unknown) => void;
+      const promise = new Promise<T>((res, rej) => {
+        resolve = res;
+        reject = rej;
+      });
+      return { promise, resolve, reject };
+    };
+
+    const pendingProgressQueue: Array<ReturnType<typeof createDeferred<Response>>> = [];
+    const resolveConflictProgress = () => {
+      pendingProgressQueue.shift()?.resolve(
+        new Response(
+          JSON.stringify({
+            libraryId: 1,
+            seriesId: 1,
+            volumeId: 1,
+            chapterId: 1,
+            pageNum: 80,
+            bookScrollId: '//body/p[80]',
+            lastModifiedUtc: '2026-09-08T00:00:00.000Z',
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        ),
+      );
+    };
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation((input) => {
+      const url = new URL(String(input));
+      if (url.pathname === '/api/Reader/get-progress') {
+        const next = createDeferred<Response>();
+        pendingProgressQueue.push(next);
+        return next.promise;
+      }
+      if (url.pathname === '/api/Series/v2') {
+        return Promise.resolve(
+          new Response(JSON.stringify([]), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          }),
+        );
+      }
+      return Promise.resolve(
+        new Response(JSON.stringify({}), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        }),
+      );
+    });
+
+    target.classList.add('app-stage');
+    Object.defineProperty(target, 'clientHeight', { value: 500, configurable: true });
+
+    mounted = mount(Library, {
+      target,
+      props: {
+        server,
+        apiKey: 'test-key',
+        theme: 'fennec',
+        mode: 'dark',
+        onThemeChange: vi.fn(),
+        onModeChange: vi.fn(),
+        onApiKeyChange: vi.fn(),
+        onServerChange: vi.fn(),
+        onServerDeleted: vi.fn(),
+      },
+    });
+    await vi.waitFor(() => {
+      expect(target.querySelector('[data-book-index="0"] [data-book-actions]')).not.toBeNull();
+    });
+    await settle();
+
+    // 1. Delayed Actions -> Open -> Conflict with unchanged focus restores the initiating Actions opener
+    const firstActionsBtn = target.querySelector<HTMLButtonElement>(
+      '[data-book-index="0"] [data-book-actions]',
+    )!;
+    firstActionsBtn.focus();
+    firstActionsBtn.click();
+    await settle();
+
+    let openMenuBtn = Array.from(
+      target.querySelectorAll<HTMLButtonElement>(
+        '[role="dialog"][aria-labelledby="book-actions-title"] button',
+      ),
+    ).find((button) => button.textContent?.includes('Open book'))!;
+    openMenuBtn.focus();
+    openMenuBtn.click();
+    await settle();
+
+    expect(target.querySelector('[aria-labelledby="book-actions-title"]')).toBeNull();
+    await vi.waitFor(() => {
+      expect(pendingProgressQueue.length).toBe(1);
+    });
+    expect(target.querySelector('[aria-labelledby="sync-conflict-title"]')).toBeNull();
+
+    resolveConflictProgress();
+    await vi.waitFor(() => {
+      expect(
+        target.querySelector('[role="dialog"][aria-labelledby="sync-conflict-title"]'),
+      ).not.toBeNull();
+    });
+    await settle();
+
+    target
+      .querySelector<HTMLButtonElement>(
+        '[role="dialog"][aria-labelledby="sync-conflict-title"] button[aria-label="Close"]',
+      )!
+      .click();
+    await settle();
+    expect(document.activeElement).toBe(firstActionsBtn);
+
+    // 2. Delayed Actions -> Open -> Conflict when user moves focus while opening preserves newer focus
+    const secondOpenBtn = target.querySelector<HTMLButtonElement>(
+      '[data-book-index="1"] [data-book-open]',
+    )!;
+    firstActionsBtn.focus();
+    firstActionsBtn.click();
+    await settle();
+
+    openMenuBtn = Array.from(
+      target.querySelectorAll<HTMLButtonElement>(
+        '[role="dialog"][aria-labelledby="book-actions-title"] button',
+      ),
+    ).find((button) => button.textContent?.includes('Open book'))!;
+    openMenuBtn.focus();
+    openMenuBtn.click();
+
+    // Move focus immediately while menu close + async open are in flight
+    secondOpenBtn.focus();
+    await settle();
+    expect(document.activeElement).toBe(secondOpenBtn);
+    await vi.waitFor(() => {
+      expect(pendingProgressQueue.length).toBe(1);
+    });
+
+    resolveConflictProgress();
+    await vi.waitFor(() => {
+      expect(
+        target.querySelector('[role="dialog"][aria-labelledby="sync-conflict-title"]'),
+      ).not.toBeNull();
+    });
+    await settle();
+
+    target
+      .querySelector<HTMLButtonElement>(
+        '[role="dialog"][aria-labelledby="sync-conflict-title"] button[aria-label="Close"]',
+      )!
+      .click();
+    await settle();
+    expect(document.activeElement).toBe(secondOpenBtn);
+
+    // 3. Delayed Actions -> Open failure when user moves focus while opening preserves newer focus
+    const searchInput = target.querySelector<HTMLInputElement>('#library-search')!;
+    const verifyDeferred = createDeferred<{ relativePath: string; webViewUrl: string }>();
+    mocks.verifyDownloadedEpubMock.mockImplementationOnce(() => verifyDeferred.promise);
+
+    firstActionsBtn.focus();
+    firstActionsBtn.click();
+    await settle();
+
+    openMenuBtn = Array.from(
+      target.querySelectorAll<HTMLButtonElement>(
+        '[role="dialog"][aria-labelledby="book-actions-title"] button',
+      ),
+    ).find((button) => button.textContent?.includes('Open book'))!;
+    openMenuBtn.focus();
+    openMenuBtn.click();
+    await settle();
+
+    searchInput.focus();
+    expect(document.activeElement).toBe(searchInput);
+    await vi.waitFor(() => {
+      expect(pendingProgressQueue.length).toBe(1);
+    });
+
+    verifyDeferred.reject(new Error('corrupt epub'));
+    pendingProgressQueue.shift()?.resolve(new Response('{}', { status: 500 }));
+    await settle();
+    expect(document.activeElement).toBe(searchInput);
+
+    // 4. Delayed Actions -> Open -> Conflict when opener is removed by virtualization falls back to #library-results
+    const virtualizedActionsBtn = target.querySelector<HTMLButtonElement>(
+      '[data-book-index="0"] [data-book-actions]',
+    )!;
+    virtualizedActionsBtn.focus();
+    virtualizedActionsBtn.click();
+    await settle();
+
+    openMenuBtn = Array.from(
+      target.querySelectorAll<HTMLButtonElement>(
+        '[role="dialog"][aria-labelledby="book-actions-title"] button',
+      ),
+    ).find((button) => button.textContent?.includes('Open book'))!;
+    openMenuBtn.focus();
+    openMenuBtn.click();
+    await settle();
+    await vi.waitFor(() => {
+      expect(pendingProgressQueue.length).toBe(1);
+    });
+
+    // Scroll far down so row 0 is virtualized out of the DOM while open is still pending
+    const feed = target.querySelector<HTMLElement>('#library-results')!;
+    expect(feed).not.toBeNull();
+    vi.spyOn(feed, 'getBoundingClientRect').mockImplementation(
+      () => new DOMRect(0, -target.scrollTop, 800, 12_000),
+    );
+    target.scrollTop = 9000;
+    target.dispatchEvent(new Event('scroll'));
+    await new Promise<void>((resolve) => window.requestAnimationFrame(() => resolve()));
+    await settle();
+    expect(virtualizedActionsBtn.isConnected).toBe(false);
+    expect(target.querySelector('[data-book-index="0"]')).toBeNull();
+
+    resolveConflictProgress();
+    await vi.waitFor(() => {
+      expect(
+        target.querySelector('[role="dialog"][aria-labelledby="sync-conflict-title"]'),
+      ).not.toBeNull();
+    });
+    await settle();
+
+    target
+      .querySelector<HTMLButtonElement>(
+        '[role="dialog"][aria-labelledby="sync-conflict-title"] button[aria-label="Close"]',
+      )!
+      .click();
+    await settle();
+    expect(document.activeElement).toBe(feed);
+    expect(document.activeElement?.id).toBe('library-results');
+  });
 });

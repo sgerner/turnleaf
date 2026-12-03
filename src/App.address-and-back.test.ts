@@ -2,6 +2,7 @@
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { flushSync, mount, unmount } from 'svelte';
+import type * as ReleasesModule from './lib/github/releases';
 import type * as ThemesModule from './lib/themes/themes';
 
 const mocks = vi.hoisted(() => {
@@ -129,16 +130,24 @@ vi.mock('./lib/database/database', () => ({
 }));
 
 vi.mock('./lib/native/credentials', () => ({
+  prepare: vi.fn(async () => {}),
   getApiKey: mocks.getApiKey,
   saveApiKey: mocks.saveApiKey,
   removeApiKey: mocks.removeApiKey,
 }));
 
-vi.mock('./lib/sync/sync', () => ({ flushProgress: syncMocks.flushProgress }));
-
-vi.mock('./lib/github/releases', () => ({
-  fetchLatestGithubRelease: mocks.fetchLatestGithubRelease,
+vi.mock('./lib/sync/sync', () => ({
+  cancelProgressFlush: vi.fn(),
+  flushProgress: syncMocks.flushProgress,
 }));
+
+vi.mock('./lib/github/releases', async (importOriginal) => {
+  const actual = await importOriginal<typeof ReleasesModule>();
+  return {
+    ...actual,
+    fetchLatestGithubRelease: mocks.fetchLatestGithubRelease,
+  };
+});
 
 vi.mock('./lib/themes/themes', async (importOriginal) => {
   const actual = await importOriginal<typeof ThemesModule>();
@@ -204,7 +213,11 @@ vi.mock('./lib/components/Reader.svelte', async () => {
 
 import App from './App.svelte';
 import { clearDiagnostics, exportDiagnostics } from './lib/diagnostics/log';
-import { LOCALE_PREFERENCE_KEY, setLocalePreference } from './lib/i18n/index.svelte';
+import {
+  clearBootLocaleCache,
+  LOCALE_PREFERENCE_KEY,
+  setLocalePreference,
+} from './lib/i18n/index.svelte';
 
 let target: HTMLDivElement;
 let instance: Record<string, unknown> | null = null;
@@ -348,13 +361,14 @@ describe('Onboarding, inline Settings address editing, OPDS paste, and Android B
     document.body.appendChild(target);
   });
 
-  afterEach(() => {
+  afterEach(async () => {
     if (instance) {
       unmount(instance);
       instance = null;
     }
     target.remove();
-    setLocalePreference('system');
+    await setLocalePreference('system');
+    clearBootLocaleCache();
   });
 
   it('disables native validation and mobile text corrections, parses OPDS pastes, and accepts bare hosts in Onboarding', async () => {
@@ -1121,7 +1135,9 @@ describe('Onboarding, inline Settings address editing, OPDS paste, and Android B
     mocks.getPreferences.mockResolvedValue(new Map([[LOCALE_PREFERENCE_KEY, 'zh-Hans']]));
 
     instance = mount(App, { target });
-    await settle();
+    await vi.waitFor(() => {
+      expect(target.querySelector<HTMLButtonElement>('[aria-label="打开设置"]')).not.toBeNull();
+    });
 
     target.querySelector<HTMLButtonElement>('[aria-label="打开设置"]')!.click();
     await settle();

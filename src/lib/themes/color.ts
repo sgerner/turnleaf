@@ -125,6 +125,19 @@ export function parseCssColor(input: string): RgbColor | null {
     return [clampByte(r), clampByte(g), clampByte(b)];
   }
 
+  if (fn === 'color') {
+    const parts = coordsPart
+      .trim()
+      .split(/[\s,]+/)
+      .filter(Boolean);
+    if (parts.length < 4 || parts[0] !== 'srgb') return null;
+    const r = parseCssChannel(parts[1]!, 1);
+    const g = parseCssChannel(parts[2]!, 1);
+    const b = parseCssChannel(parts[3]!, 1);
+    if (r === null || g === null || b === null) return null;
+    return [clampByte(r * 255), clampByte(g * 255), clampByte(b * 255)];
+  }
+
   if (fn === 'hsl' || fn === 'hsla') {
     const parts = coordsPart
       .trim()

@@ -3,58 +3,128 @@ import { defaultAppearance, parseAppearance, serializeAppearance } from './appea
 
 describe('appearance serialization', () => {
   it('round trips supported preferences', () => {
-    const dark = { ...defaultAppearance, mode: 'dark' as const, fontSize: 22 };
+    const dark = {
+      ...defaultAppearance,
+      mode: 'dark' as const,
+      fontSize: 22,
+      letterSpacing: 0.08,
+      wordSpacing: 0.12,
+    };
     expect(parseAppearance(serializeAppearance(dark))).toEqual(dark);
+  });
+
+  it('round trips dyslexic and publisher fontFamily presets and falls back on unknown values', () => {
+    for (const fontFamily of ['book', 'sans', 'accessible', 'dyslexic', 'publisher'] as const) {
+      const next = { ...defaultAppearance, fontFamily };
+      expect(parseAppearance(serializeAppearance(next)).fontFamily).toBe(fontFamily);
+    }
+
+    expect(parseAppearance('{}').fontFamily).toBe(defaultAppearance.fontFamily);
+    expect(parseAppearance('{"fontFamily":"comic-sans"}').fontFamily).toBe(
+      defaultAppearance.fontFamily,
+    );
+    expect(parseAppearance('{"fontFamily":""}').fontFamily).toBe(defaultAppearance.fontFamily);
+    expect(parseAppearance('{"fontFamily":null}').fontFamily).toBe(defaultAppearance.fontFamily);
+    expect(parseAppearance('{"fontFamily":42}').fontFamily).toBe(defaultAppearance.fontFamily);
   });
 
   it('bounds unsafe numeric values', () => {
     expect(
       parseAppearance(
-        '{"fontSize":200,"lineHeight":0,"paragraphSpacing":9,"margin":120,"bottomMargin":200}',
+        '{"fontSize":200,"lineHeight":0,"paragraphSpacing":9,"letterSpacing":1,"wordSpacing":1,"margin":120,"bottomMargin":200}',
       ),
     ).toMatchObject({
       fontSize: 34,
       lineHeight: 1.2,
-      paragraphSpacing: 1.5,
+      paragraphSpacing: 2,
+      letterSpacing: 0.2,
+      wordSpacing: 0.25,
       margin: 56,
       bottomMargin: 64,
     });
     expect(
       parseAppearance(
-        '{"fontSize":4,"lineHeight":5,"paragraphSpacing":-1,"margin":0,"bottomMargin":-8}',
+        '{"fontSize":4,"lineHeight":5,"paragraphSpacing":-1,"letterSpacing":-1,"wordSpacing":-1,"margin":0,"bottomMargin":-8}',
       ),
     ).toMatchObject({
       fontSize: 14,
       lineHeight: 2,
       paragraphSpacing: 0,
+      letterSpacing: 0,
+      wordSpacing: 0,
       margin: 8,
       bottomMargin: 0,
     });
   });
 
-  it('falls back to defaults for non-numeric and non-finite inputs', () => {
+  it('defaults letter and word spacing for older saved appearances', () => {
+    expect(parseAppearance('{}').letterSpacing).toBe(defaultAppearance.letterSpacing);
+    expect(parseAppearance('{}').wordSpacing).toBe(defaultAppearance.wordSpacing);
+    expect(parseAppearance('{"letterSpacing":0.12,"wordSpacing":0.16}')).toMatchObject({
+      letterSpacing: 0.12,
+      wordSpacing: 0.16,
+    });
+  });
+
+  it('falls back to defaults for non-numeric, null, NaN, and non-finite inputs', () => {
     expect(
       parseAppearance(
-        '{"fontSize":"wide","lineHeight":"","paragraphSpacing":null,"margin":[],"bottomMargin":{}}',
+        '{"fontSize":"wide","lineHeight":"","paragraphSpacing":null,"letterSpacing":[],"wordSpacing":{},"margin":[],"bottomMargin":{}}',
       ),
     ).toMatchObject({
       fontSize: defaultAppearance.fontSize,
       lineHeight: defaultAppearance.lineHeight,
       paragraphSpacing: defaultAppearance.paragraphSpacing,
+      letterSpacing: defaultAppearance.letterSpacing,
+      wordSpacing: defaultAppearance.wordSpacing,
       margin: defaultAppearance.margin,
       bottomMargin: defaultAppearance.bottomMargin,
     });
     expect(
       parseAppearance(
-        '{"fontSize":1e400,"lineHeight":-1e400,"paragraphSpacing":true,"margin":"nan","bottomMargin":false}',
+        '{"fontSize":1e400,"lineHeight":-1e400,"paragraphSpacing":true,"letterSpacing":"nan","wordSpacing":false,"margin":"nan","bottomMargin":false}',
       ),
     ).toMatchObject({
       fontSize: defaultAppearance.fontSize,
       lineHeight: defaultAppearance.lineHeight,
       paragraphSpacing: defaultAppearance.paragraphSpacing,
+      letterSpacing: defaultAppearance.letterSpacing,
+      wordSpacing: defaultAppearance.wordSpacing,
       margin: defaultAppearance.margin,
       bottomMargin: defaultAppearance.bottomMargin,
     });
+    expect(
+      parseAppearance(
+        JSON.stringify({
+          mode: 'sepia',
+          fontFamily: 'cursive',
+          fontSize: null,
+          lineHeight: 'invalid',
+          paragraphSpacing: null,
+          margin: 'NaN',
+          bottomMargin: '',
+          alignment: 'center',
+          publisherStyles: 'no',
+          hyphenation: 'yes',
+          progressBar: null,
+          keepAwake: 1,
+          volumeButtons: 'true',
+        }),
+      ),
+    ).toEqual(defaultAppearance);
+
+    const parsedWithRawNaN = parseAppearance('{"margin":null,"paragraphSpacing":null}');
+    expect(parsedWithRawNaN.margin).toBe(defaultAppearance.margin);
+    expect(parsedWithRawNaN.paragraphSpacing).toBe(defaultAppearance.paragraphSpacing);
+    expect(() => parsedWithRawNaN.paragraphSpacing.toFixed(1)).not.toThrow();
+
+    expect(parseAppearance('null')).toEqual(defaultAppearance);
+    expect(parseAppearance('{corrupt')).toEqual(defaultAppearance);
+  });
+
+  it('rounds saved page margins to a whole CSS pixel', () => {
+    expect(parseAppearance('{"margin":24.6}').margin).toBe(25);
+    expect(parseAppearance('{"margin":"42.4"}').margin).toBe(42);
   });
 
   it('defaults the bottom margin for older saved appearances', () => {
@@ -86,4 +156,9 @@ describe('appearance serialization', () => {
     expect(parseAppearance('{"volumeButtons":true}').volumeButtons).toBe(true);
     expect(parseAppearance('{"volumeButtons":false}').volumeButtons).toBe(false);
   });
+});
+
+it('preserves paragraph indent and clamps it at two em', () => {
+  expect(parseAppearance('{"textIndent":1.25}').textIndent).toBe(1.25);
+  expect(parseAppearance('{"textIndent":8}').textIndent).toBe(2);
 });

@@ -34,7 +34,7 @@ describe('ConfirmDialog', () => {
       await unmount(mounted);
       mounted = null;
     }
-    setLocalePreference('system');
+    await setLocalePreference('system');
     document.body.innerHTML = '';
   });
 
@@ -238,7 +238,7 @@ describe('ConfirmDialog', () => {
   });
 
   it('localizes default Cancel button and retry error message in zh-Hans', async () => {
-    setLocalePreference('zh-Hans');
+    await setLocalePreference('zh-Hans');
     const onConfirm = vi.fn(async () => {
       throw new Error('failed');
     });

@@ -208,6 +208,31 @@ describe('rowHeightFor and resultsContainerHeight', () => {
     }
   });
 
+  it('includes wrapped list card height when card width is 18rem or less across 16px to 32px fonts', () => {
+    // 16px root font: 18rem = 288px
+    expect(rowHeightFor(288, 1, 'list', 16, 1)).toBe(248);
+    expect(rowHeightFor(288, 1, 'list', 16, 1.067)).toBe(256);
+    expect(rowHeightFor(289, 1, 'list', 16, 1.067)).toBe(160);
+
+    // 24px root font: 18rem = 432px
+    expect(rowHeightFor(432, 1, 'list', 24, 1.067)).toBe(384);
+    expect(rowHeightFor(433, 1, 'list', 24, 1.067)).toBe(240);
+
+    // 32px root font (200% text size): 18rem = 576px
+    expect(rowHeightFor(256, 1, 'list', 32, 1)).toBe(496);
+    expect(rowHeightFor(576, 1, 'list', 32, 1.067)).toBe(512);
+    expect(rowHeightFor(577, 1, 'list', 32, 1.067)).toBe(320);
+
+    // Wrapped card height covers thumbnail (5rem) + flex wrap gap (1rem) + body + row gap
+    for (const rootFontPx of [16, 24, 32]) {
+      const wrappedCardHeight =
+        rootFontPx * (1.5 + 5 + 1 + 1.375 + 2.75 * 1.067 + 2.25 * 1.067 * 1.067);
+      expect(
+        rowHeightFor(rootFontPx * 18, 1, 'list', rootFontPx, 1.067) - wrappedCardHeight,
+      ).toBeGreaterThanOrEqual(LIST_ROW_GAP_PX);
+    }
+  });
+
   it('normalizes non-finite or non-positive font sizes and text scaling', () => {
     expect(rowHeightFor(1024, 5, 'grid', 0, Number.NaN)).toBe(420);
     expect(rowHeightFor(1024, 1, 'list', -16, 0)).toBe(152);
@@ -1011,6 +1036,506 @@ describe('Library virtual DOM caching and containment', () => {
     } finally {
       globalThis.ResizeObserver = originalResizeObserver;
     }
+  });
+
+  it('anchors scrollTop on card resizes and handles viewport height changes without layout reads', async () => {
+    const originalResizeObserver = globalThis.ResizeObserver;
+    const originalFetch = globalThis.fetch;
+    const observerCallbacks: ResizeObserverCallback[] = [];
+    class MockResizeObserver {
+      private readonly callback: ResizeObserverCallback;
+      constructor(callback: ResizeObserverCallback) {
+        this.callback = callback;
+        observerCallbacks.push(callback);
+      }
+      observe(): void {}
+      unobserve(): void {}
+      disconnect(): void {}
+    }
+    globalThis.ResizeObserver = MockResizeObserver as unknown as typeof ResizeObserver;
+
+    const { Network } = await import('@capacitor/network');
+    vi.mocked(Network.getStatus).mockResolvedValue({ connected: true, connectionType: 'wifi' });
+    vi.spyOn(URL, 'createObjectURL').mockImplementation(() => 'blob:mock-cover');
+    vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {});
+
+    type PendingCoverFetch = {
+      url: string;
+      aborted: boolean;
+      resolve: () => void;
+    };
+    const coverFetches: PendingCoverFetch[] = [];
+    let inFlightCoverCount = 0;
+    let maxConcurrentCoverFetches = 0;
+
+    globalThis.fetch = vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+      if (!url.includes('cover')) {
+        return Promise.resolve(new Response('[]', { status: 200 }));
+      }
+      return new Promise<Response>((resolve, reject) => {
+        const record: PendingCoverFetch = {
+          url,
+          aborted: Boolean(init?.signal?.aborted),
+          resolve: () => {
+            inFlightCoverCount = Math.max(0, inFlightCoverCount - 1);
+            resolve(
+              new Response(new Uint8Array([0x89, 0x50, 0x4e, 0x47]), {
+                status: 200,
+                headers: { 'content-type': 'image/png' },
+              }),
+            );
+          },
+        };
+        if (init?.signal?.aborted) {
+          reject(new DOMException('Aborted', 'AbortError'));
+          return;
+        }
+        inFlightCoverCount += 1;
+        maxConcurrentCoverFetches = Math.max(maxConcurrentCoverFetches, inFlightCoverCount);
+        init?.signal?.addEventListener(
+          'abort',
+          () => {
+            record.aborted = true;
+            inFlightCoverCount = Math.max(0, inFlightCoverCount - 1);
+            reject(new DOMException('Aborted', 'AbortError'));
+          },
+          { once: true },
+        );
+        coverFetches.push(record);
+      });
+    }) as typeof fetch;
+
+    try {
+      mockState.books = buildBooks(5_000);
+      mockState.preferences = new Map([['libraryView', 'list']]);
+
+      const stage = document.createElement('div');
+      stage.className = 'app-stage';
+      let stageWidth = 320;
+      let stageHeight = 568;
+      let stageScrollTop = 0;
+      const listTopOffset = 200;
+
+      Object.defineProperty(stage, 'clientWidth', { configurable: true, get: () => stageWidth });
+      Object.defineProperty(stage, 'offsetWidth', { configurable: true, get: () => stageWidth });
+      Object.defineProperty(stage, 'clientHeight', { configurable: true, get: () => stageHeight });
+      Object.defineProperty(stage, 'scrollTop', {
+        configurable: true,
+        get: () => stageScrollTop,
+        set: (value: number) => {
+          stageScrollTop = value;
+        },
+      });
+
+      const origGetBoundingClientRect = HTMLElement.prototype.getBoundingClientRect;
+      vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (
+        this: HTMLElement,
+      ) {
+        if (this === stage) {
+          return {
+            top: 0,
+            left: 0,
+            right: stageWidth,
+            bottom: stageHeight,
+            width: stageWidth,
+            height: stageHeight,
+            x: 0,
+            y: 0,
+            toJSON: () => ({}),
+          } as DOMRect;
+        }
+        if (this.id === 'library-results') {
+          const gridWidth = stageWidth - 32;
+          const top = listTopOffset - stageScrollTop;
+          return {
+            top,
+            left: 16,
+            right: 16 + gridWidth,
+            bottom: top + 50_000,
+            width: gridWidth,
+            height: 50_000,
+            x: 16,
+            y: top,
+            toJSON: () => ({}),
+          } as DOMRect;
+        }
+        return origGetBoundingClientRect.call(this);
+      });
+
+      document.body.append(stage);
+      mountedInstance = mount(Library, {
+        target: stage,
+        props: {
+          server,
+          apiKey: 'test-key',
+          theme: 'fennec',
+          mode: 'dark',
+          onThemeChange: vi.fn(),
+          onModeChange: vi.fn(),
+          onApiKeyChange: vi.fn(),
+          onServerDeleted: vi.fn(),
+          onServerChange: vi.fn(),
+        },
+      });
+
+      await vi.waitFor(() => {
+        expect(stage.querySelector('#library-results article')).not.toBeNull();
+      });
+      const results = stage.querySelector<HTMLElement>('#library-results')!;
+      const main = stage.querySelector<HTMLElement>('main')!;
+      Object.defineProperty(results, 'clientWidth', {
+        configurable: true,
+        get: () => stageWidth - 32,
+      });
+      Object.defineProperty(main, 'clientWidth', {
+        configurable: true,
+        get: () => stageWidth,
+      });
+      window.dispatchEvent(new Event('resize'));
+      await flushFrames();
+
+      // At 320px viewport (288px card width <= 18rem), wrapped list estimate is 256px
+      const initialRowHeight = rowHeightFor(288, 1, 'list', 16, 1.067);
+      expect(initialRowHeight).toBe(256);
+      expect((results.firstElementChild as HTMLElement).style.height).toBe(`${initialRowHeight}px`);
+
+      // Drain initial top-of-list cover fetches before scrolling deep
+      for (const pending of coverFetches.splice(0, coverFetches.length)) {
+        pending.resolve();
+      }
+      await flushFrames();
+      maxConcurrentCoverFetches = 0;
+
+      // Scroll deep to book 2500 with a 36px intra-row offset
+      stageScrollTop = listTopOffset + 2500 * initialRowHeight + 36;
+      stage.dispatchEvent(new Event('scroll'));
+      await flushFrames();
+
+      await vi.waitFor(() => {
+        expect(coverFetches.length).toBeGreaterThan(0);
+      });
+      expect(results.querySelector('[data-book-index="2500"]')).not.toBeNull();
+      expect(maxConcurrentCoverFetches).toBeLessThanOrEqual(6);
+      const activeScrolledFetches = [...coverFetches];
+      expect(activeScrolledFetches.length).toBeLessThanOrEqual(6);
+
+      const getComputedStyleSpy = vi.spyOn(window, 'getComputedStyle');
+      const getBoundingClientRectSpy = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect');
+      const rafSpy = vi.mocked(window.requestAnimationFrame);
+      getComputedStyleSpy.mockClear();
+      getBoundingClientRectSpy.mockClear();
+      rafSpy.mockClear();
+
+      // Container ResizeObserver block-size-only changes must trigger zero layout/style reads
+      const containerObserverCallback = observerCallbacks[0]!;
+      stageHeight = 640;
+      containerObserverCallback(
+        [
+          {
+            target: results,
+            borderBoxSize: [{ blockSize: 1_400_000, inlineSize: 288 }],
+            contentBoxSize: [{ blockSize: 1_400_000, inlineSize: 288 }],
+            devicePixelContentBoxSize: [],
+            contentRect: { height: 1_400_000, width: 288 } as DOMRectReadOnly,
+          },
+          {
+            target: main,
+            borderBoxSize: [{ blockSize: 1_400_400, inlineSize: 320 }],
+            contentBoxSize: [{ blockSize: 1_400_400, inlineSize: 288 }],
+            devicePixelContentBoxSize: [],
+            contentRect: { height: 1_400_400, width: 288 } as DOMRectReadOnly,
+          },
+          {
+            target: stage,
+            borderBoxSize: [{ blockSize: 640, inlineSize: 320 }],
+            contentBoxSize: [{ blockSize: 640, inlineSize: 320 }],
+            devicePixelContentBoxSize: [],
+            contentRect: { height: 640, width: 320 } as DOMRectReadOnly,
+          },
+        ],
+        {} as ResizeObserver,
+      );
+      expect(rafSpy).not.toHaveBeenCalled();
+      expect(getComputedStyleSpy).not.toHaveBeenCalled();
+      expect(getBoundingClientRectSpy).not.toHaveBeenCalled();
+
+      // Card ResizeObserver reports a taller wrapped card (272.4px -> 289px rowHeight) while scrolled at book 2500
+      const anchoredCard = results.querySelector<HTMLElement>('[data-book-index="2500"]')!;
+      const cardsObserverCallback = observerCallbacks[1]!;
+      const expandedRowHeight = 273 + LIST_ROW_GAP_PX;
+      cardsObserverCallback(
+        [
+          {
+            target: anchoredCard,
+            borderBoxSize: [{ blockSize: 272.4, inlineSize: 288 }],
+            contentBoxSize: [{ blockSize: 272.4, inlineSize: 288 }],
+            devicePixelContentBoxSize: [],
+            contentRect: { height: 272.4, width: 288 } as DOMRectReadOnly,
+          },
+        ],
+        {} as ResizeObserver,
+      );
+
+      // Synchronously anchored BEFORE any requestAnimationFrame callback runs
+      expect(stageScrollTop).toBe(listTopOffset + 2500 * expandedRowHeight + 36);
+      expect(results.style.height).toBe(`${5_000 * expandedRowHeight}px`);
+      expect(getComputedStyleSpy).not.toHaveBeenCalled();
+      expect(getBoundingClientRectSpy).not.toHaveBeenCalled();
+
+      await tick();
+      await Promise.resolve();
+
+      // Book 2500 stays anchored with zero backward jump and zero aborted cover loads
+      expect(results.querySelector('[data-book-index="2500"]')).not.toBeNull();
+      expect(activeScrolledFetches.every((item) => !item.aborted)).toBe(true);
+      expect(coverFetches.length).toBe(activeScrolledFetches.length);
+
+      for (const pending of activeScrolledFetches) {
+        pending.resolve();
+      }
+      await flushFrames();
+
+      // Inline-width changes on observed containers still refresh layout metrics
+      stageWidth = 640;
+      containerObserverCallback(
+        [
+          {
+            target: stage,
+            borderBoxSize: [{ blockSize: 640, inlineSize: 640 }],
+            contentBoxSize: [{ blockSize: 640, inlineSize: 640 }],
+            devicePixelContentBoxSize: [],
+            contentRect: { height: 640, width: 640 } as DOMRectReadOnly,
+          },
+        ],
+        {} as ResizeObserver,
+      );
+      await flushFrames();
+      expect((results.firstElementChild as HTMLElement).style.height).toBe(
+        `${expandedRowHeight}px`,
+      );
+      const widenedCard = results.querySelector<HTMLElement>('[data-book-index="2500"]')!;
+      cardsObserverCallback(
+        [
+          {
+            target: widenedCard,
+            borderBoxSize: [{ blockSize: 138, inlineSize: 608 }],
+            contentBoxSize: [{ blockSize: 138, inlineSize: 608 }],
+            devicePixelContentBoxSize: [],
+            contentRect: { height: 138, width: 608 } as DOMRectReadOnly,
+          },
+        ],
+        {} as ResizeObserver,
+      );
+      await flushFrames();
+      expect((results.firstElementChild as HTMLElement).style.height).toBe('160px');
+    } finally {
+      globalThis.fetch = originalFetch;
+      globalThis.ResizeObserver = originalResizeObserver;
+      vi.mocked(Network.getStatus).mockResolvedValue({ connected: false, connectionType: 'none' });
+    }
+  });
+
+  it('applies Frame 1 view switches, filter bounds clamping, and a unique #library-results landmark across all states', async () => {
+    const { getBooks } = await import('../database/database');
+    let resolveInitialBooks!: (books: BookRecord[]) => void;
+    vi.mocked(getBooks).mockImplementationOnce(
+      () =>
+        new Promise<BookRecord[]>((resolve) => {
+          resolveInitialBooks = resolve;
+        }),
+    );
+
+    const stage = document.createElement('div');
+    stage.className = 'app-stage';
+    Object.defineProperty(stage, 'clientWidth', { configurable: true, get: () => 1024 });
+    Object.defineProperty(stage, 'clientHeight', { configurable: true, get: () => 800 });
+    let stageScrollTop = 0;
+    Object.defineProperty(stage, 'scrollTop', {
+      configurable: true,
+      get: () => stageScrollTop,
+      set: (value: number) => {
+        stageScrollTop = value;
+      },
+    });
+    const listTopOffset = 220;
+    const origGetBoundingClientRect = HTMLElement.prototype.getBoundingClientRect;
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (
+      this: HTMLElement,
+    ) {
+      if (this === stage) {
+        return {
+          top: 0,
+          left: 0,
+          right: 1024,
+          bottom: 800,
+          width: 1024,
+          height: 800,
+          x: 0,
+          y: 0,
+          toJSON: () => ({}),
+        } as DOMRect;
+      }
+      if (this.id === 'library-results') {
+        const top = listTopOffset - stageScrollTop;
+        return {
+          top,
+          left: 0,
+          right: 1024,
+          bottom: top + 6000,
+          width: 1024,
+          height: 6000,
+          x: 0,
+          y: top,
+          toJSON: () => ({}),
+        } as DOMRect;
+      }
+      return origGetBoundingClientRect.call(this);
+    });
+    document.body.append(stage);
+
+    mountedInstance = mount(Library, {
+      target: stage,
+      props: {
+        server,
+        apiKey: 'test-key',
+        theme: 'fennec',
+        mode: 'dark',
+        onThemeChange: vi.fn(),
+        onModeChange: vi.fn(),
+        onApiKeyChange: vi.fn(),
+        onServerDeleted: vi.fn(),
+        onServerChange: vi.fn(),
+      },
+    });
+
+    await tick();
+    // 1. Loading state: exactly one #library-results region landmark
+    const assertUniqueResultsLandmark = () => {
+      const landmarks = stage.querySelectorAll<HTMLElement>('#library-results');
+      expect(landmarks).toHaveLength(1);
+      const landmark = landmarks[0]!;
+      expect(landmark.getAttribute('tabindex')).toBe('-1');
+      expect(landmark.getAttribute('aria-label')).toBeTruthy();
+      expect(landmark.tagName === 'SECTION' || landmark.getAttribute('role') === 'region').toBe(
+        true,
+      );
+      expect(stage.querySelector('a[href="#library-results"]')).not.toBeNull();
+    };
+    assertUniqueResultsLandmark();
+
+    // 2. Empty library state: resolve with 0 books -> synchronously keeps one #library-results landmark
+    resolveInitialBooks([]);
+    await vi.waitFor(() => {
+      expect(stage.textContent).toContain('No EPUB books');
+    });
+    assertUniqueResultsLandmark();
+
+    // Remount with 500 books to verify Frame 1 view switch, filter clamping, and zero-match recovery
+    await unmount(mountedInstance);
+    mountedInstance = null;
+    stage.innerHTML = '';
+    mockState.books = buildBooks(500);
+
+    mountedInstance = mount(Library, {
+      target: stage,
+      props: {
+        server,
+        apiKey: 'test-key',
+        theme: 'fennec',
+        mode: 'dark',
+        onThemeChange: vi.fn(),
+        onModeChange: vi.fn(),
+        onApiKeyChange: vi.fn(),
+        onServerDeleted: vi.fn(),
+        onServerChange: vi.fn(),
+      },
+    });
+
+    await vi.waitFor(() => {
+      expect(stage.querySelector('section#library-results article')).not.toBeNull();
+    });
+    await flushFrames();
+    assertUniqueResultsLandmark();
+
+    const gridRowHeight = rowHeightFor(1024, 5, 'grid', 16, 1.067);
+    const listRowHeight = rowHeightFor(1024, 1, 'list', 16, 1.067);
+
+    // Scroll halfway down in Grid mode to row 50 (book 250)
+    stageScrollTop = listTopOffset + 50 * gridRowHeight;
+    stage.dispatchEvent(new Event('scroll'));
+    await flushFrames();
+    expect(stage.querySelector('[data-book-index="250"]')).not.toBeNull();
+
+    // Switch Grid -> List: Frame 1 (await tick() WITHOUT flushing rAF) renders 1 column anchored at book 250
+    rafCallbacks.length = 0;
+    const listButton = Array.from(stage.querySelectorAll('button')).find(
+      (btn) => btn.textContent?.trim() === 'List',
+    )!;
+    listButton.click();
+    await tick();
+
+    expect(stageScrollTop).toBe(listTopOffset + 250 * listRowHeight);
+    expect(stage.querySelector('[data-book-index="250"]')).not.toBeNull();
+    expect(
+      (stage.querySelector('section#library-results')?.firstElementChild as HTMLElement)?.style
+        .gridTemplateColumns,
+    ).toMatch(/^repeat\(1,\s*minmax\(0(?:px)?,\s*1fr\)\)$/);
+
+    // Scroll to book 253 in List mode, then switch List -> Grid: Frame 1 anchors row 50 containing book 253
+    stageScrollTop = listTopOffset + 253 * listRowHeight;
+    stage.dispatchEvent(new Event('scroll'));
+    await flushFrames();
+    rafCallbacks.length = 0;
+
+    const gridButton = Array.from(stage.querySelectorAll('button')).find(
+      (btn) => btn.textContent?.trim() === 'Grid',
+    )!;
+    gridButton.click();
+    await tick();
+
+    expect(stageScrollTop).toBe(listTopOffset + 50 * gridRowHeight);
+    expect(stage.querySelector('[data-book-index="253"]')).not.toBeNull();
+    expect(
+      (stage.querySelector('section#library-results')?.firstElementChild as HTMLElement)?.style
+        .gridTemplateColumns,
+    ).toMatch(/^repeat\(5,\s*minmax\(0(?:px)?,\s*1fr\)\)$/);
+
+    // Toggle Downloaded filter while scrolled deep: Frame 1 clamps scrollTop to 0 and renders book-0000 immediately
+    rafCallbacks.length = 0;
+    const downloadedButton = Array.from(stage.querySelectorAll('button')).find((btn) =>
+      btn.textContent?.includes('Downloaded'),
+    )!;
+    downloadedButton.click();
+    await tick();
+
+    assertUniqueResultsLandmark();
+    expect(stageScrollTop).toBe(0);
+    expect(stage.querySelector('[data-book-id="book-0000"]')).not.toBeNull();
+
+    // Un-toggle Downloaded filter, enter zero-match search, and clear search: Frame 1 restores cards with unique landmark
+    downloadedButton.click();
+    await tick();
+
+    const searchInput = stage.querySelector<HTMLInputElement>('#library-search')!;
+    searchInput.value = 'zzzz-unmatched-query';
+    searchInput.dispatchEvent(new Event('input', { bubbles: true }));
+    await tick();
+
+    // Synchronously verify no duplicate #library-results exists during outgoing/incoming transition
+    assertUniqueResultsLandmark();
+    expect(stage.querySelector('section#library-results')).toBeNull();
+
+    rafCallbacks.length = 0;
+    const clearSearchButton = stage.querySelector<HTMLButtonElement>(
+      'button[aria-label="Clear search"]',
+    )!;
+    clearSearchButton.click();
+    await tick();
+
+    assertUniqueResultsLandmark();
+    expect(stage.querySelector('section#library-results')).not.toBeNull();
+    expect(stage.querySelector('[data-book-index="0"]')).not.toBeNull();
   });
 
   it('falls back to window dimensions without .app-stage and refreshes metrics after closeReader', async () => {
