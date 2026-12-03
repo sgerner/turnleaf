@@ -807,7 +807,6 @@ export async function cleanupPendingNamespaceFiles(
 export interface SaveConnectionJournalOptions {
   previousCleanupJournal?: PendingCleanupJournal | undefined;
   trackedPaths?: readonly string[] | undefined;
-  canCommitAfterCredentialSave?: (() => boolean) | undefined;
 }
 
 export async function saveConnection(
@@ -855,22 +854,6 @@ export async function saveConnection(
       detail: 'credential-save-failed',
     });
     throw credentialError;
-  }
-
-  if (
-    journalOptions?.canCommitAfterCredentialSave &&
-    !journalOptions.canCommitAfterCredentialSave()
-  ) {
-    try {
-      await removeApiKey(server.credentialRef);
-      await setPreference(
-        PENDING_CLEANUP_JOURNAL_PREFERENCE_KEY,
-        serializePendingCleanupJournal(baseJournal),
-      ).catch(() => {});
-    } catch {
-      // Keep preWriteJournal durable so startup retry removes any partially written secret.
-    }
-    throw new DOMException('Aborted', 'AbortError');
   }
 
   const replacedServerId =
@@ -1054,7 +1037,6 @@ export async function rotateServerConnection(
     previousCleanupJournal?: PendingCleanupJournal;
     trackedPaths?: readonly string[];
     enforceCurrentServerCas?: boolean;
-    canCommitAfterCredentialSave?: () => boolean;
   } = {},
 ): Promise<RotateServerConnectionResult> {
   const rotateIdentity =
@@ -1112,7 +1094,6 @@ export async function rotateServerConnection(
     {
       previousCleanupJournal: baseJournalWithoutMovedRefs,
       trackedPaths: options.trackedPaths,
-      canCommitAfterCredentialSave: options.canCommitAfterCredentialSave,
     },
   );
   const remaining = await cleanupStaleCredentials(candidates, credentialRef);

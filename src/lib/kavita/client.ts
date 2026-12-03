@@ -186,6 +186,7 @@ export class KavitaClient {
 
     const series: KavitaSeries[] = [];
     const seenSeriesIds = new Set<number>();
+
     const appendPage = (page: KavitaSeries[]): void => {
       const pageIds = new Set<number>();
       for (const item of page) {

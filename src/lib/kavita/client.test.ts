@@ -329,6 +329,64 @@ it('does not start a series request after the caller has already aborted', async
   expect(fetch).not.toHaveBeenCalled();
 });
 
+it('does not record a network diagnostic when a caller aborts an in-flight read', async () => {
+  let requestSignal: AbortSignal | undefined;
+  const fetchMock = vi.fn((_input: string | URL | Request, init?: RequestInit) => {
+    requestSignal = init?.signal ?? undefined;
+    return new Promise<Response>((_resolve, reject) => {
+      requestSignal?.addEventListener(
+        'abort',
+        () => reject(new DOMException('Aborted', 'AbortError')),
+        { once: true },
+      );
+    });
+  });
+  vi.stubGlobal('fetch', fetchMock as unknown as typeof fetch);
+
+  const controller = new AbortController();
+  const pending = new KavitaClient('https://books.example.com', 'abc123').getSeriesDetail(
+    4,
+    controller.signal,
+  );
+  await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledOnce());
+
+  controller.abort();
+
+  await expect(pending).rejects.toMatchObject({ kind: 'network' });
+  expect(requestSignal?.aborted).toBe(true);
+  expect(getDiagnosticCount()).toBe(0);
+});
+
+it('does not record a native network diagnostic when a caller aborts a paginated series request', async () => {
+  capacitorRuntime.native = true;
+  const controller = new AbortController();
+  let rejectPage!: (cause: unknown) => void;
+  vi.mocked(CapacitorHttp.request).mockImplementation(async (options) => {
+    if (options.url.includes('/api/Library/libraries')) {
+      return {
+        status: 200,
+        headers: {},
+        url: options.url,
+        data: JSON.stringify([{ id: 1, name: 'Books', type: 2 }]),
+      };
+    }
+    return new Promise((_resolve, reject) => {
+      rejectPage = reject;
+    });
+  });
+
+  const pending = new KavitaClient('https://books.example.com', 'abc123').getBookSeries(
+    controller.signal,
+  );
+  await vi.waitFor(() => expect(CapacitorHttp.request).toHaveBeenCalledTimes(2));
+
+  controller.abort();
+  rejectPage(new Error('socket closed'));
+
+  await expect(pending).rejects.toMatchObject({ name: 'AbortError' });
+  expect(getDiagnosticCount()).toBe(0);
+});
+
 it('follows same-origin GET redirects', async () => {
   const fetchMock = vi
     .fn()
@@ -2259,94 +2317,6 @@ it('gates every native hop through beforeNativeRequest and settles aborts during
   releaseGate(true);
   await new Promise((resolve) => setTimeout(resolve, 0));
   expect(CapacitorHttp.request).toHaveBeenCalledOnce();
-});
-
-it('blocks native pagination and deferred redirect hops on abort without recording diagnostics', async () => {
-  capacitorRuntime.native = true;
-  clearDiagnostics();
-  vi.mocked(CapacitorHttp.request).mockClear();
-
-  let transportOnline = true;
-  const page = Array.from({ length: 500 }, (_, id) => ({
-    id,
-    name: `Book ${id}`,
-    libraryId: 1,
-    format: 3,
-    pages: 1,
-    pagesRead: 0,
-    created: '2026-01-01',
-    latestReadDate: '0001-01-01T00:00:00',
-    coverImage: '',
-  }));
-  vi.mocked(CapacitorHttp.request)
-    .mockImplementationOnce(async () => ({
-      status: 200,
-      headers: {},
-      url: '',
-      data: JSON.stringify([{ id: 1, name: 'Books', type: 2 }]),
-    }))
-    .mockImplementationOnce(async () => {
-      transportOnline = false;
-      return {
-        status: 200,
-        headers: {},
-        url: '',
-        data: JSON.stringify(page),
-      };
-    });
-
-  const pageController = new AbortController();
-  const gatedClient = new KavitaClient('https://books.example.com', 'abc123', async () => {
-    if (!transportOnline) {
-      pageController.abort();
-      return false;
-    }
-    return true;
-  });
-
-  await expect(gatedClient.getBookSeries(pageController.signal)).rejects.toMatchObject({
-    name: 'AbortError',
-  });
-  expect(CapacitorHttp.request).toHaveBeenCalledTimes(2);
-  expect(exportDiagnostics({ appVersion: 'test', platform: 'android' })).toContain('Events: 0');
-
-  vi.mocked(CapacitorHttp.request).mockClear();
-  let hopGateCalls = 0;
-  let releaseRedirectGate!: () => void;
-  const redirectGateEntered = new Promise<void>((resolve) => {
-    vi.mocked(CapacitorHttp.request).mockImplementationOnce(async (options) => ({
-      status: 302,
-      headers: { location: '/api/Series/series-detail?seriesId=4&redirected=1' },
-      url: options.url,
-      data: '',
-    }));
-    releaseRedirectGate = resolve;
-  });
-
-  let resolveSecondHopGate!: (allowed: boolean) => void;
-  const secondHopDecision = new Promise<boolean>((resolve) => {
-    resolveSecondHopGate = resolve;
-  });
-
-  const abortController = new AbortController();
-  const redirectClient = new KavitaClient('https://books.example.com', 'abc123', async (signal) => {
-    hopGateCalls += 1;
-    if (hopGateCalls === 1) return !signal?.aborted;
-    releaseRedirectGate();
-    const allowed = await secondHopDecision;
-    return allowed && !signal?.aborted;
-  });
-
-  const inFlight = redirectClient.getSeriesDetail(4, abortController.signal);
-  await redirectGateEntered;
-  expect(CapacitorHttp.request).toHaveBeenCalledTimes(1);
-
-  abortController.abort();
-  resolveSecondHopGate(true);
-
-  await expect(inFlight).rejects.toMatchObject({ name: 'AbortError' });
-  expect(CapacitorHttp.request).toHaveBeenCalledTimes(1);
-  expect(exportDiagnostics({ appVersion: 'test', platform: 'android' })).toContain('Events: 0');
 });
 
 it('settles pending native read requests immediately on abort while plugin calls remain in flight', async () => {

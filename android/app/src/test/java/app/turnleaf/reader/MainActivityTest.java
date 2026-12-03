@@ -299,41 +299,40 @@ public class MainActivityTest {
 
     @Test
     public void readerChromeStateResetsPageButtonsWhenReaderChromeDisables() {
-        ReaderWindowState windowState = new ReaderWindowState();
-        windowState.setReaderChromeEnabled(false);
-        assertFalse(windowState.isReaderChromeEnabled());
-        assertFalse(windowState.isPageButtonsEnabled());
+        ReaderChromePlugin.updateEnabled(false);
+        assertFalse(ReaderChromePlugin.enabled);
+        assertFalse(ReaderChromePlugin.pageButtonsEnabled);
 
         // Pre-enable pageButtons state before setEnabled(true) stays preserved once chrome enables,
         // while MainActivity still requires readerChromeEnabled && pageButtonsEnabled.
-        windowState.setPageButtonsEnabled(true);
-        assertTrue(windowState.isPageButtonsEnabled());
-        windowState.setReaderChromeEnabled(true);
-        assertTrue(windowState.isReaderChromeEnabled());
-        assertTrue(windowState.isPageButtonsEnabled());
+        ReaderChromePlugin.updatePageButtonsEnabled(true);
+        assertTrue(ReaderChromePlugin.pageButtonsEnabled);
+        ReaderChromePlugin.updateEnabled(true);
+        assertTrue(ReaderChromePlugin.enabled);
+        assertTrue(ReaderChromePlugin.pageButtonsEnabled);
 
-        windowState.setPageButtonsEnabled(false);
-        assertFalse(windowState.isPageButtonsEnabled());
+        ReaderChromePlugin.updatePageButtonsEnabled(false);
+        assertFalse(ReaderChromePlugin.pageButtonsEnabled);
 
         // Disabling reader chrome resets pageButtonsEnabled so stale state cannot leak across sessions.
-        windowState.setPageButtonsEnabled(true);
-        windowState.setReaderChromeEnabled(false);
-        assertFalse(windowState.isReaderChromeEnabled());
-        assertFalse(windowState.isPageButtonsEnabled());
+        ReaderChromePlugin.updatePageButtonsEnabled(true);
+        ReaderChromePlugin.updateEnabled(false);
+        assertFalse(ReaderChromePlugin.enabled);
+        assertFalse(ReaderChromePlugin.pageButtonsEnabled);
 
         // Atomic enable with initial pageButtons sets both flags together in a single synchronized snapshot.
-        windowState.updateReaderChromeEnabled(true, false);
-        ReaderWindowState.ChromeSnapshot dialogOpenSnapshot = windowState.snapshotReaderChrome();
+        ReaderChromePlugin.updateEnabled(true, false);
+        ReaderChromePlugin.State dialogOpenSnapshot = ReaderChromePlugin.snapshot();
         assertTrue(dialogOpenSnapshot.enabled);
         assertFalse(dialogOpenSnapshot.pageButtonsEnabled);
 
-        windowState.updateReaderChromeEnabled(true, true);
-        ReaderWindowState.ChromeSnapshot activeReadingSnapshot = windowState.snapshotReaderChrome();
+        ReaderChromePlugin.updateEnabled(true, true);
+        ReaderChromePlugin.State activeReadingSnapshot = ReaderChromePlugin.snapshot();
         assertTrue(activeReadingSnapshot.enabled);
         assertTrue(activeReadingSnapshot.pageButtonsEnabled);
 
-        windowState.updateReaderChromeEnabled(false, true);
-        ReaderWindowState.ChromeSnapshot disabledSnapshot = windowState.snapshotReaderChrome();
+        ReaderChromePlugin.updateEnabled(false, true);
+        ReaderChromePlugin.State disabledSnapshot = ReaderChromePlugin.snapshot();
         assertFalse(disabledSnapshot.enabled);
         assertFalse(disabledSnapshot.pageButtonsEnabled);
     }

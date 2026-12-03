@@ -444,26 +444,6 @@ describe('Android reading journey fixture', () => {
     expect(page).toBe(2);
   });
 
-  it('turns across multiple pages with a custom key event callback while controls are hidden', async () => {
-    let page = 0;
-    const sendVolumeDown = vi.fn(async () => {
-      page += 1;
-      return '';
-    });
-    const evaluate = vi.fn(async (expression) => {
-      if (expression.includes("textContent === 'Chapter 2'")) {
-        return page >= 3;
-      }
-      if (expression.includes('.reader-progress')) {
-        return page * 20;
-      }
-      return false;
-    });
-
-    await turnUntilChapter({ evaluate }, 2, sendVolumeDown);
-    expect(sendVolumeDown).toHaveBeenCalledTimes(3);
-  });
-
   it('serves unauthenticated 503 connectivity checks without recording offline or 404 requests', async () => {
     const fixture = await startFixture();
     fixtures.push(fixture);

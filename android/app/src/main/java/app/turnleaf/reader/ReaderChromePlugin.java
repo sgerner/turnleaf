@@ -8,65 +8,53 @@ import com.getcapacitor.annotation.CapacitorPlugin;
 
 @CapacitorPlugin(name = "ReaderChrome")
 public class ReaderChromePlugin extends Plugin {
-    private final ReaderWindowController testController;
+    static final class State {
+        final boolean enabled;
+        final boolean pageButtonsEnabled;
 
-    public ReaderChromePlugin() {
-        this.testController = null;
+        State(boolean enabled, boolean pageButtonsEnabled) {
+            this.enabled = enabled;
+            this.pageButtonsEnabled = pageButtonsEnabled;
+        }
     }
 
-    ReaderChromePlugin(ReaderWindowController testController) {
-        this.testController = testController;
-    }
+    static volatile boolean enabled = false;
+    static volatile boolean pageButtonsEnabled = false;
 
     @PluginMethod
     public void setEnabled(PluginCall call) {
         Boolean value = call.getBoolean("enabled", false);
         Boolean pageButtons = call.getBoolean("pageButtons");
-        setEnabled(value != null && value, pageButtons, call::resolve);
+        updateEnabled(value != null && value, pageButtons);
+        apply(call::resolve);
     }
 
     @PluginMethod
     public void setPageButtons(PluginCall call) {
         Boolean value = call.getBoolean("enabled", false);
-        setPageButtons(value != null && value);
+        updatePageButtonsEnabled(value != null && value);
         call.resolve();
     }
 
-    @Override
-    protected void handleOnDestroy() {
-        super.handleOnDestroy();
-        setEnabled(false, null, null);
+    static synchronized void updateEnabled(boolean nextEnabled) {
+        updateEnabled(nextEnabled, null);
     }
 
-    void setEnabled(boolean enabled) {
-        setEnabled(enabled, null, null);
-    }
-
-    void setEnabled(boolean enabled, Runnable onComplete) {
-        setEnabled(enabled, null, onComplete);
-    }
-
-    void setEnabled(boolean enabled, Boolean pageButtons) {
-        setEnabled(enabled, pageButtons, null);
-    }
-
-    void setEnabled(boolean enabled, Boolean pageButtons, Runnable onComplete) {
-        ReaderWindowController controller = resolveController();
-        if (controller == null) {
-            if (onComplete != null) {
-                onComplete.run();
-            }
-            return;
+    static synchronized void updateEnabled(boolean nextEnabled, Boolean nextPageButtons) {
+        enabled = nextEnabled;
+        if (!nextEnabled) {
+            pageButtonsEnabled = false;
+        } else if (nextPageButtons != null) {
+            pageButtonsEnabled = nextPageButtons;
         }
-        controller.getReaderWindowState().updateReaderChromeEnabled(enabled, pageButtons);
-        controller.applyReaderChrome(enabled, onComplete);
     }
 
-    void setPageButtons(boolean enabled) {
-        ReaderWindowController controller = resolveController();
-        if (controller != null) {
-            controller.getReaderWindowState().setPageButtonsEnabled(enabled);
-        }
+    static synchronized void updatePageButtonsEnabled(boolean nextEnabled) {
+        pageButtonsEnabled = nextEnabled;
+    }
+
+    static synchronized State snapshot() {
+        return new State(enabled, pageButtonsEnabled);
     }
 
     static void applyTo(Activity activity, boolean enabled) {
@@ -74,23 +62,14 @@ public class ReaderChromePlugin extends Plugin {
     }
 
     static void applyTo(Activity activity, boolean enabled, Runnable onComplete) {
-        if (activity instanceof ReaderWindowController) {
-            ReaderWindowController controller = (ReaderWindowController) activity;
-            controller.getReaderWindowState().updateReaderChromeEnabled(enabled, null);
-            controller.applyReaderChrome(enabled, onComplete);
+        if (activity instanceof MainActivity) {
+            ((MainActivity) activity).applyReaderChrome(enabled, onComplete);
         } else if (onComplete != null) {
             onComplete.run();
         }
     }
 
-    private ReaderWindowController resolveController() {
-        if (testController != null) {
-            return testController;
-        }
-        if (getBridge() == null) {
-            return null;
-        }
-        Activity activity = getActivity();
-        return activity instanceof ReaderWindowController ? (ReaderWindowController) activity : null;
+    private void apply(Runnable onComplete) {
+        applyTo(getActivity(), enabled, onComplete);
     }
 }

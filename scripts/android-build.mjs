@@ -349,25 +349,20 @@ export function gradleTask(mode) {
   throw new Error(`Unsupported Android build mode: ${mode}`);
 }
 
-export function gradleTasks(mode) {
-  const task = gradleTask(mode);
-  return mode === 'debug' ? ['testDebugUnitTest', task] : [task];
-}
-
 export function gradleArgs(mode, extraArgs = [], { subprojects = null } = {}) {
+  const primaryTask = gradleTask(mode);
   const forwarded = (extraArgs[0] === '--' ? extraArgs.slice(1) : extraArgs).filter(
     (arg) => arg !== '--check-git-clean',
   );
 
   if (mode === 'lock' || mode === 'check') {
-    gradleTask(mode);
     const resolvedSubprojects = subprojects ?? discoverGradleSubprojects(androidDirectory);
     return mode === 'lock'
       ? [...gradleLockTasks(resolvedSubprojects), '--write-locks', ...forwarded]
       : [...gradleCheckTasks(resolvedSubprojects), ...forwarded];
   }
 
-  return [...gradleTasks(mode), ...forwarded];
+  return [primaryTask, ...forwarded];
 }
 
 export function canReuseWebBuild(environment = process.env) {

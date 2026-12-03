@@ -1,5 +1,6 @@
 package app.turnleaf.reader;
 
+import com.getcapacitor.BridgeActivity;
 import android.os.Build;
 import android.os.Bundle;
 import android.view.KeyEvent;
@@ -12,24 +13,17 @@ import androidx.core.view.ViewCompat;
 import androidx.core.view.WindowCompat;
 import androidx.core.view.WindowInsetsCompat;
 import androidx.core.view.WindowInsetsControllerCompat;
-import com.getcapacitor.BridgeActivity;
 import java.util.ArrayList;
 import java.util.List;
 
-public class MainActivity extends BridgeActivity implements ReaderWindowController {
+public class MainActivity extends BridgeActivity {
     private static final int MAX_CHROME_LAYOUT_ATTEMPTS = 45;
     private static final long CHROME_LAYOUT_POLL_MS = 16L;
 
-    private final ReaderWindowState windowState = new ReaderWindowState();
     private int chromeTransitionId = 0;
     private boolean hasPendingChromeTarget = false;
     private boolean pendingChromeEnabled = false;
     private final List<Runnable> pendingChromeCallbacks = new ArrayList<>();
-
-    @Override
-    public ReaderWindowState getReaderWindowState() {
-        return windowState;
-    }
 
     @Override
     public void onCreate(Bundle savedInstanceState) {
@@ -44,15 +38,14 @@ public class MainActivity extends BridgeActivity implements ReaderWindowControll
     @Override
     public void onResume() {
         super.onResume();
-        applyReaderChrome(windowState.isReaderChromeEnabled());
-        applyKeepAwake(windowState.isKeepAwakeEnabled());
+        applyReaderChrome(ReaderChromePlugin.enabled);
     }
 
     @Override
     public void onWindowFocusChanged(boolean hasFocus) {
         super.onWindowFocusChanged(hasFocus);
         if (hasFocus) {
-            applyReaderChrome(windowState.isReaderChromeEnabled());
+            applyReaderChrome(ReaderChromePlugin.enabled);
         }
     }
 
@@ -61,23 +54,17 @@ public class MainActivity extends BridgeActivity implements ReaderWindowControll
         chromeTransitionId++;
         flushPendingChromeCallbacks();
         super.onDestroy();
-        windowState.reset();
     }
 
-    @Override
-    public void applyReaderChrome(boolean enabled) {
+    void applyReaderChrome(boolean enabled) {
         applyReaderChrome(enabled, null);
     }
 
-    @Override
-    public void applyReaderChrome(boolean enabled, Runnable onComplete) {
+    void applyReaderChrome(boolean enabled, Runnable onComplete) {
         runOnUiThread(
             () -> {
                 Window window = getWindow();
-                View decorView = window != null ? window.peekDecorView() : null;
-                if (decorView == null && window != null && enabled) {
-                    decorView = window.getDecorView();
-                }
+                View decorView = window != null ? window.getDecorView() : null;
                 if (window == null || decorView == null) {
                     chromeTransitionId++;
                     flushPendingChromeCallbacks();
@@ -125,12 +112,11 @@ public class MainActivity extends BridgeActivity implements ReaderWindowControll
                 hasPendingChromeTarget = true;
                 pendingChromeEnabled = enabled;
 
-                final View finalDecorView = decorView;
                 View targetView = getBridge() != null && getBridge().getWebView() != null
                     ? getBridge().getWebView()
-                    : finalDecorView;
+                    : decorView;
                 waitForReaderChromeLayout(
-                    finalDecorView,
+                    decorView,
                     targetView,
                     enabled,
                     transitionId,
@@ -235,25 +221,8 @@ public class MainActivity extends BridgeActivity implements ReaderWindowControll
     }
 
     @Override
-    public void applyKeepAwake(boolean enabled) {
-        runOnUiThread(
-            () -> {
-                Window window = getWindow();
-                if (window == null) {
-                    return;
-                }
-                if (enabled) {
-                    window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
-                } else {
-                    window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
-                }
-            }
-        );
-    }
-
-    @Override
     public boolean dispatchKeyEvent(KeyEvent event) {
-        ReaderWindowState.ChromeSnapshot chromeState = windowState.snapshotReaderChrome();
+        ReaderChromePlugin.State chromeState = ReaderChromePlugin.snapshot();
         if (
             getBridge() != null &&
             dispatchReaderKey(
@@ -261,7 +230,7 @@ public class MainActivity extends BridgeActivity implements ReaderWindowControll
                 event.getAction(),
                 event.getRepeatCount(),
                 event.hasNoModifiers(),
-                windowState.isVolumeButtonsEnabled(),
+                VolumeButtonsPlugin.enabled,
                 chromeState.enabled,
                 chromeState.pageButtonsEnabled,
                 (eventName, data) -> getBridge().triggerWindowJSEvent(eventName, data)
