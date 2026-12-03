@@ -4,6 +4,10 @@
 
 - fix: coordinate reading progress sync flushes with client epochs
 
+- fix: keep Kavita EPUB catalogs scoped to book and light novel libraries
+
+- feat: retain Kavita volume order and show book synopses and continuation
+
 - feat: adjust EPUB letter spacing and word spacing
 
 - perf: preload the Reader while preparing a book to open

@@ -56,12 +56,18 @@ const SERIES_PAGE_SIZE = 500;
 const SERIES_PAGE_CONCURRENCY = 4;
 const MAX_SERIES_RESULTS = 100_000;
 const MAX_SERIES_PAGES = MAX_SERIES_RESULTS / SERIES_PAGE_SIZE + 1;
-const SERIES_QUERY_BODY = JSON.stringify({
-  statements: [{ field: 21, comparison: 5, value: '3' }],
-  combination: 0,
-  sortOptions: { sortField: 1, isAscending: true },
-  limitTo: 0,
-});
+function buildSeriesQueryBody(bookLibraryIds: readonly number[]): string {
+  return JSON.stringify({
+    statements: [
+      { field: 19, comparison: 5, value: bookLibraryIds.join(',') },
+      { field: 21, comparison: 5, value: '3' },
+      { field: 34, comparison: 0, value: 'false' },
+    ],
+    combination: 1,
+    sortOptions: { sortField: 1, isAscending: true },
+    limitTo: 0,
+  });
+}
 
 interface KavitaResponse<T> {
   data: T;
@@ -161,7 +167,23 @@ export class KavitaClient {
   }
 
   async getBookSeries(signal?: AbortSignal): Promise<KavitaSeries[]> {
-    if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
+    if (signal?.aborted) throw abortError();
+    const libraryOptions = signal ? { signal } : {};
+    const librariesPayload = await this.request<unknown>('/api/Library/libraries', libraryOptions);
+    const libraries = normalizePayload('/api/Library/libraries', () =>
+      normalizeLibraries(librariesPayload),
+    );
+    const bookLibraryIds = libraries
+      .filter(
+        (library) =>
+          library.type === BOOK_LIBRARY_TYPE || library.type === LIGHT_NOVEL_LIBRARY_TYPE,
+      )
+      .map((library) => library.id);
+    if (bookLibraryIds.length === 0) return [];
+    if (signal?.aborted) throw abortError();
+    const allowedLibraryIds = new Set(bookLibraryIds);
+    const queryBody = buildSeriesQueryBody(bookLibraryIds);
+
     const series: KavitaSeries[] = [];
     const seenSeriesIds = new Set<number>();
 
@@ -180,7 +202,7 @@ export class KavitaClient {
       }
     };
 
-    const firstPage = await this.fetchSeriesPage(1, signal);
+    const firstPage = await this.fetchSeriesPage(1, queryBody, allowedLibraryIds, signal);
     appendPage(firstPage.page);
     if (
       firstPage.totalPages !== null
@@ -222,6 +244,8 @@ export class KavitaClient {
               try {
                 pages[pageNumber - 1] = await this.fetchSeriesPage(
                   pageNumber,
+                  queryBody,
+                  allowedLibraryIds,
                   batchController.signal,
                 );
               } catch (error) {
@@ -236,13 +260,13 @@ export class KavitaClient {
           }),
         );
       } catch (error) {
-        if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
+        if (signal?.aborted) throw abortError();
         throw error;
       } finally {
         signal?.removeEventListener('abort', onCallerAbort);
       }
 
-      if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
+      if (signal?.aborted) throw abortError();
       if (failed) throw firstError;
 
       let maxTotalPages = initialTotalPages;
@@ -268,7 +292,12 @@ export class KavitaClient {
     }
 
     for (let pageNumber = nextSequentialPage; pageNumber <= MAX_SERIES_PAGES; pageNumber += 1) {
-      const trailingPage = await this.fetchSeriesPage(pageNumber, signal);
+      const trailingPage = await this.fetchSeriesPage(
+        pageNumber,
+        queryBody,
+        allowedLibraryIds,
+        signal,
+      );
       appendPage(trailingPage.page);
       if (trailingPage.totalPages !== null) {
         advertisedTotalPages = trailingPage.totalPages;
@@ -291,20 +320,24 @@ export class KavitaClient {
 
   private async fetchSeriesPage(
     pageNumber: number,
+    queryBody: string,
+    allowedLibraryIds: ReadonlySet<number>,
     signal?: AbortSignal,
   ): Promise<SeriesPageResult> {
     // /api/Series/v2 uses POST for its filter payload, not a server mutation.
     const options: ClientRequestInit = {
       method: 'POST',
       settleOnAbort: true,
-      body: SERIES_QUERY_BODY,
+      body: queryBody,
     };
     if (signal) options.signal = signal;
     const { data: payload, getHeader } = await this.requestWithHeaders<unknown>(
       `/api/Series/v2?PageNumber=${pageNumber}&PageSize=${SERIES_PAGE_SIZE}`,
       options,
     );
-    const page = normalizePayload('/api/Series/v2', () => normalizeSeriesPage(payload));
+    const page = normalizePayload('/api/Series/v2', () =>
+      normalizeSeriesPage(payload, allowedLibraryIds),
+    );
     const rawPageLength = (payload as unknown[]).length;
     if (rawPageLength > SERIES_PAGE_SIZE) {
       throw new KavitaError('Kavita returned an oversized series page.', 'invalid-response');
