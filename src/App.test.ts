@@ -175,6 +175,10 @@ vi.mock('./lib/database/database', () => ({
   reconcileBooks: vi.fn(),
   saveLocalProgress: vi.fn(),
   saveRemoteProgress: vi.fn(),
+  readBrowserShelfData: vi.fn(() => ({ libraries: [], shelves: [] })),
+  updateBrowserShelfData: vi.fn(),
+  runNativeShelfQuery: vi.fn(async () => []),
+  runNativeShelfTransaction: vi.fn(async () => undefined),
 }));
 
 vi.mock('./lib/downloads/native-download', async (importOriginal) => {
@@ -1245,6 +1249,7 @@ describe('App cold-launch parallel hydration', () => {
       'pendingServerIdentityGate',
       'serverIdentityBinding',
       'syncFurthest',
+      'libraryShelf',
       'librarySort',
       'libraryAuthor',
       'librarySeries',
@@ -1621,8 +1626,22 @@ describe('App cold-launch parallel hydration', () => {
     });
 
     await vi.waitFor(() => {
-      expect(capacitorHttpRequestMock).toHaveBeenCalledOnce();
+      expect(
+        capacitorHttpRequestMock.mock.calls.filter(([options]) =>
+          String((options as { url?: string } | undefined)?.url ?? '').includes(
+            '/api/Library/libraries',
+          ),
+        ),
+      ).toHaveLength(1);
     });
+    await flushMicrotasks(8);
+    expect(
+      capacitorHttpRequestMock.mock.calls.filter(([options]) =>
+        String((options as { url?: string } | undefined)?.url ?? '').includes(
+          '/api/Library/libraries',
+        ),
+      ),
+    ).toHaveLength(1);
     expect(networkListeners.size).toBe(1);
 
     await unmount(mounted);
