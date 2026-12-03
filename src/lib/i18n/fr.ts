@@ -11,11 +11,13 @@ export const fr: PartialMessages = {
   'common.back': 'Retour',
   'common.light': 'Clair',
   'common.dark': 'Sombre',
+  'common.eink': 'Encre électronique',
   'common.opensInNewTab': '(s’ouvre dans un nouvel onglet)',
   'confirm.errorFailed': 'L’action n’a pas pu être effectuée. Réessayez.',
 
   // App shell, startup & release banner
   'app.openingAriaLabel': 'Ouverture de Turnleaf',
+  'app.setupToolbarAriaLabel': 'Apparence et langue de configuration',
   'app.openingLibrary': 'Ouverture de votre bibliothèque…',
   'app.startupErrorTitle': 'Impossible d’ouvrir Turnleaf',
   'app.updateAvailable': 'Mise à jour disponible',
@@ -23,6 +25,8 @@ export const fr: PartialMessages = {
   'app.updateFoundManual': 'Une nouvelle version GitHub est disponible.',
   'app.downloadApk': 'Télécharger l’APK',
   'app.releaseNotes': 'Notes de version',
+  'app.releasePublishedOn': 'Publié le {date}',
+  'app.releaseApkSize': 'APK {size} Mo',
   'app.enterAuthKey': 'Saisir la clé d’authentification',
   'app.resetLocalData': 'Réinitialiser les données locales',
   'app.resetting': 'Réinitialisation…',
@@ -58,7 +62,7 @@ export const fr: PartialMessages = {
   'onboarding.showKey': 'Afficher la clé',
   'onboarding.hideKey': 'Masquer la clé',
   'onboarding.authKeyHelp':
-    'Créez cette clé dans Kavita pour un compte non-administrateur dédié ayant accès uniquement aux bibliothèques de livres ou de light novels souhaitées sur cet appareil.',
+    'Créez cette clé dans Kavita pour un compte non-administrateur dédié afin de limiter les risques en cas de fuite. Vous pouvez basculer entre vos bibliothèques de livres et de light novels dans la vue bibliothèque.',
   'onboarding.libraryNameLabel': 'Nom de la bibliothèque',
   'onboarding.optional': 'Facultatif',
   'onboarding.testingConnection': 'Test de la connexion…',
@@ -179,14 +183,38 @@ export const fr: PartialMessages = {
   'library.sortTitle': 'Titre',
   'library.sortAuthor': 'Auteur',
   'library.sortRecent': 'Lus récemment',
+  'library.sortAdded': 'Ajoutés récemment',
+  'library.sortSequence': 'Ordre de la liste de lecture',
+  'library.shelvesAriaLabel': 'Étagères de la bibliothèque',
+  'library.shelfAll': 'Tous les livres',
+  'library.shelfWantToRead': 'À lire',
+  'library.shelfReadingListLabel': 'Liste : {title}',
+  'library.shelfCollectionLabel': 'Collection : {title}',
+  'library.fallbackLibraryName': 'Bibliothèque {id}',
   'library.author': 'Auteur',
   'library.allAuthors': 'Tous les auteurs',
   'library.series': 'Série',
   'library.allSeries': 'Toutes les séries',
+  'library.activeAuthorChip': 'Auteur : {author}',
+  'library.clearAuthorChipAriaLabel': 'Auteur : {author}, effacer le filtre',
+  'library.activeSeriesChip': 'Série : {series}',
+  'library.clearSeriesChipAriaLabel': 'Série : {series}, effacer le filtre',
   'library.clearFilterValue': 'Effacer le filtre {label}',
   'library.filterSelectedAnnouncement': '{label} : {value}',
   'library.filterMatchesShown': '{shown} options disponibles.',
   'library.filterNoMatches': 'Aucune option correspondante.',
+  'library.activeFiltersAriaLabel': 'Filtres actifs',
+  'library.activeFiltersCountNone': 'Aucun filtre actif.',
+  'library.activeFiltersCountOne': '{count} filtre actif.',
+  'library.activeFiltersCountOther': '{count} filtres actifs.',
+  'library.chipShelf': 'Étagère : {shelf}',
+  'library.removeShelfFilter': 'Retirer le filtre d’étagère : {shelf}',
+  'library.chipSort': 'Tri : {sort}',
+  'library.removeSortFilter': 'Retirer l’ordre de tri : {sort}',
+  'library.chipAuthor': 'Auteur : {author}',
+  'library.removeAuthorFilter': 'Retirer le filtre d’auteur : {author}',
+  'library.chipSeries': 'Série : {series}',
+  'library.removeSeriesFilter': 'Retirer le filtre de série : {series}',
   'library.viewAriaLabel': 'Vue de la bibliothèque',
   'library.viewGrid': 'Grille',
   'library.viewList': 'Liste',
@@ -205,6 +233,10 @@ export const fr: PartialMessages = {
   'library.refreshingButton': 'Actualisation…',
   'library.refreshLibraryButton': 'Actualiser la bibliothèque',
   'library.noBooksMatch': 'Aucun livre ne correspond à votre recherche.',
+  'library.noBooksInShelf': 'Aucun livre dans {shelf}.',
+  'library.noBooksMatchFilters': 'Aucun livre ne correspond aux filtres actifs : {filters}.',
+  'library.showAllBooks': 'Afficher tous les livres',
+  'library.clearActiveFilters': 'Effacer les filtres',
   'library.clearSearchAndFilters': 'Effacer la recherche et les filtres',
   'library.openingDownloadedBook': 'Ouverture du livre téléchargé…',
   'library.openOffline': 'Ouvrir hors ligne',
@@ -348,6 +380,8 @@ export const fr: PartialMessages = {
   'bookActions.downloadForOffline': 'Télécharger pour lecture hors ligne',
   'bookActions.savedOnThisDevice': 'Enregistré sur cet appareil',
   'bookActions.syncFurthestRead': 'Synchroniser la lecture la plus avancée',
+  'bookActions.filterBySeries': 'Filtrer par série : {series}',
+  'bookActions.filterByAuthor': 'Filtrer par auteur : {author}',
   'bookActions.markAsRead': 'Marquer comme lu',
   'bookActions.removeDownload': 'Supprimer le téléchargement',
 
@@ -388,8 +422,11 @@ export const fr: PartialMessages = {
   'conflict.descriptionSuffix': '.',
   'conflict.thisDevice': 'Cet appareil',
   'conflict.kavita': 'Kavita',
-  'conflict.pageOf': 'Page {page} sur {total}',
-  'conflict.page': 'Page {page}',
+  'conflict.percentWithChapter': '{percent}% ({chapter})',
+  'conflict.percentSectionOf': '{percent}% (Section {section} sur {total})',
+  'conflict.percentSection': '{percent}% (Section {section})',
+  'conflict.percentOnly': '{percent}%',
+  'conflict.section': 'Section {section}',
   'conflict.continueLocal': 'Continuer depuis cet appareil',
   'conflict.continueKavita': 'Continuer depuis Kavita',
   'conflict.savingChoice': 'Enregistrement du choix…',
@@ -429,7 +466,8 @@ export const fr: PartialMessages = {
   'settings.replaceApiKey': 'Remplacer la clé API',
   'settings.replaceApiKeyPlaceholder': 'Saisir une nouvelle clé Kavita',
   'settings.testing': 'Test…',
-  'settings.newKeyHelp': 'La nouvelle clé est testée avant d’être enregistrée.',
+  'settings.newKeyHelp':
+    'Utilisez un compte Kavita non-administrateur dédié pour limiter les risques en cas de fuite. La nouvelle clé est testée avant d’être enregistrée.',
   'settings.error.enterNewKey': 'Saisissez une nouvelle clé d’authentification Kavita.',
   'settings.error.updateApiKeyOffline':
     'Aucune connexion réseau. Connectez-vous à Kavita pour mettre à jour la clé API.',
@@ -464,6 +502,17 @@ export const fr: PartialMessages = {
   'settings.checkingForUpdates': 'Recherche de mises à jour…',
   'settings.noUpdatesFound': 'Aucune version plus récente n’a été trouvée pour Turnleaf {version}.',
   'settings.updatesOffline': 'Connectez-vous à Internet pour rechercher des mises à jour.',
+  'settings.openGithubReleases': 'Ouvrir GitHub Releases',
+  'settings.updatesErrorRateLimited':
+    'Limite de requêtes GitHub atteinte. Réessayez plus tard ou ouvrez GitHub Releases.',
+  'settings.updatesErrorTimeout':
+    'Délai d’attente dépassé lors de la vérification de GitHub Releases. Vérifiez votre connexion ou ouvrez GitHub Releases.',
+  'settings.updatesErrorHttpStatus':
+    'GitHub Releases a renvoyé HTTP {status}. Réessayez plus tard ou ouvrez GitHub Releases.',
+  'settings.updatesErrorHttp':
+    'GitHub Releases a renvoyé une réponse inattendue. Réessayez plus tard ou ouvrez GitHub Releases.',
+  'settings.updatesErrorNetwork':
+    'Impossible de joindre GitHub Releases. Vérifiez votre connexion Internet ou ouvrez GitHub Releases.',
   'settings.deleteServerConfirmTitle': 'Supprimer ce serveur ?',
   'settings.deleteServerConfirmBody':
     'Cela supprime la connexion au serveur, les livres téléchargés, les couvertures en cache et la progression locale de cet appareil.',
@@ -489,6 +538,8 @@ export const fr: PartialMessages = {
   'reader.liveLocation': '{section}, page {page} sur {total}, {progress} terminé.',
   'reader.keyboardHelp':
     'Utilisez Gauche, Haut, Page préc. ou Maj+Espace pour la page précédente. Utilisez Droite, Bas, Page suiv. ou Espace pour la page suivante. Appuyez sur Échap pour fermer un panneau ou effacer la sélection.',
+  'reader.keyboardHelpRtl':
+    'Utilisez Droite, Haut, Page préc. ou Maj+Espace pour la page précédente. Utilisez Gauche, Bas, Page suiv. ou Espace pour la page suivante. Appuyez sur Échap pour fermer un panneau ou effacer la sélection.',
   'reader.pageNavigationAriaLabel': 'Navigation de page',
   'reader.previousPage': 'Page précédente',
   'reader.nextPage': 'Page suivante',
@@ -540,6 +591,7 @@ export const fr: PartialMessages = {
   'reader.appearance.paragraphSpacing': 'Espacement des paragraphes',
   'reader.appearance.letterSpacing': 'Espacement des lettres',
   'reader.appearance.wordSpacing': 'Espacement des mots',
+  'reader.appearance.textIndent': 'Retrait de paragraphe',
   'reader.appearance.em': '{value} em',
   'reader.appearance.alignment': 'Alignement',
   'reader.appearance.alignmentNatural': 'Naturel',
@@ -740,4 +792,21 @@ export const fr: PartialMessages = {
   'bookLabels.downloadedForOffline': 'téléchargé pour lecture hors ligne',
   'bookLabels.percentComplete': '{percent}% terminé',
   'bookLabels.bookActionsFor': 'Actions du livre {title}',
+
+  // Server continuity confirmation dialogs
+  'continuity.differentAccount.title': 'Réinitialiser la bibliothèque locale pour ce compte ?',
+  'continuity.differentAccount.body':
+    'Ces identifiants appartiennent à un autre compte Kavita. La réinitialisation effacera vos livres enregistrés, téléchargements, marque-pages, surlignages, notes et progressions non synchronisées de cet appareil.',
+  'continuity.incompatibleLibraries.title':
+    'Réinitialiser la bibliothèque locale pour ce serveur ?',
+  'continuity.incompatibleLibraries.body':
+    'Les bibliothèques de livres de ce serveur ne correspondent pas à votre bibliothèque enregistrée. La réinitialisation effacera vos livres enregistrés, téléchargements, marque-pages, surlignages, notes et progressions non synchronisées de cet appareil.',
+  'continuity.unverified.title':
+    'Conserver votre bibliothèque enregistrée ou réinitialiser les données locales ?',
+  'continuity.unverified.body':
+    'Turnleaf n’a pas pu vérifier automatiquement que cette connexion utilise le même compte Kavita. Conservez votre bibliothèque enregistrée s’il s’agit du même compte, ou réinitialisez les données locales si vous changez de compte.',
+  'continuity.keepAction': 'Conserver la bibliothèque',
+  'continuity.keepingAction': 'Conservation…',
+  'continuity.resetAction': 'Réinitialiser les données locales',
+  'continuity.resettingAction': 'Réinitialisation…',
 };

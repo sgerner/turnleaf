@@ -2,10 +2,10 @@ import { beforeEach, expect, it, vi } from 'vitest';
 import type { capSQLiteChanges, capSQLiteSet } from '@capacitor-community/sqlite';
 import capacitorConfig from '../../../capacitor.config';
 import { createTestBook, testServer } from './fixtures/test-records';
-import { migrations } from './schema';
+import { migrations, STUDY_STORAGE_MIGRATION_VERSION, V12_MIGRATION_VERSION } from './schema';
 
 const mocks = vi.hoisted(() => {
-  let databaseVersion = 16;
+  let databaseVersion = 12;
   let nativePlatform = true;
   let platform: 'android' | 'ios' | 'web' = 'android';
   function defaultPragmaRows(statement: string): Record<string, unknown>[] {
@@ -59,7 +59,7 @@ const mocks = vi.hoisted(() => {
     getPlatform: () => platform,
     isNativePlatform: () => nativePlatform,
     reset() {
-      databaseVersion = 16;
+      databaseVersion = 12;
       nativePlatform = true;
       platform = 'android';
       vi.clearAllMocks();
@@ -187,6 +187,295 @@ it('reads several preferences with one native query', async () => {
   );
   expect(values.get('uiTheme')).toBe('eink');
   expect(values.has('uiMode')).toBe(false);
+});
+
+it('uses legacy preferences as authoritative and falls back to table-only study rows', async () => {
+  const { getPreferences } = await import('./database');
+  await openAndClearMocks();
+  mocks.setDatabaseVersion(STUDY_STORAGE_MIGRATION_VERSION);
+  const bookId = 'primary:82:1406';
+  const key = `readerAnnotations:${bookId}`;
+  const legacyRecord = {
+    id: 'ann-1',
+    cfi: 'epubcfi(/6/4!/4/2)',
+    excerpt: 'A passage',
+    note: 'Legacy note',
+    createdAt: '2026-01-05T00:00:00.000Z',
+    href: 'chapter-3.xhtml',
+    chapter: 'Chapter 3',
+    percentage: 0.42,
+    retainedClientField: 'preserved',
+  };
+  let preferenceValue: string | undefined;
+  let tableQueryCount = 0;
+  mocks.db.query.mockImplementation(async (statement: string) => {
+    if (statement.startsWith('SELECT key, value FROM preferences')) {
+      return {
+        values: preferenceValue === undefined ? [] : [{ key, value: preferenceValue }],
+      };
+    }
+    if (statement.startsWith('SELECT id, book_id, cfi, href, percentage, excerpt')) {
+      tableQueryCount += 1;
+      return {
+        values: [
+          {
+            id: `${bookId}:ann-1`,
+            book_id: bookId,
+            cfi: legacyRecord.cfi,
+            href: legacyRecord.href,
+            percentage: legacyRecord.percentage,
+            excerpt: legacyRecord.excerpt,
+            note: legacyRecord.note,
+            created_at: legacyRecord.createdAt,
+            chapter_title: legacyRecord.chapter,
+          },
+        ],
+      };
+    }
+    return { values: mocks.defaultPragmaRows(statement) };
+  });
+
+  const tableOnly = await getPreferences([key]);
+  expect(JSON.parse(tableOnly.get(key) ?? '[]')).toEqual([
+    {
+      id: legacyRecord.id,
+      cfi: legacyRecord.cfi,
+      excerpt: legacyRecord.excerpt,
+      note: legacyRecord.note,
+      createdAt: legacyRecord.createdAt,
+      href: legacyRecord.href,
+      chapter: legacyRecord.chapter,
+      percentage: legacyRecord.percentage,
+    },
+  ]);
+
+  preferenceValue = JSON.stringify([legacyRecord]);
+  const values = await getPreferences([key]);
+  expect(JSON.parse(values.get(key) ?? '[]')).toEqual([legacyRecord]);
+
+  preferenceValue = '[]';
+  const authoritativeEmpty = await getPreferences([key]);
+  expect(authoritativeEmpty.get(key)).toBe('[]');
+  expect(tableQueryCount).toBe(1);
+});
+
+it('writes preferences and v11 study rows in one atomic statement set', async () => {
+  const { setPreferences } = await import('./database');
+  await openAndClearMocks();
+  mocks.setDatabaseVersion(STUDY_STORAGE_MIGRATION_VERSION);
+  const bookId = 'primary:82:1406';
+  const key = `readerBookmarks:${bookId}`;
+  const bookmark = {
+    id: 'bookmark-1',
+    cfi: 'epubcfi(/6/2!/4/2)',
+    href: 'chapter-2.xhtml',
+    percentage: 0.25,
+    label: 'Chapter 2',
+    savedAt: '2026-01-05T00:00:00.000Z',
+  };
+  const writeOrder: string[] = [];
+  mocks.executeSet.mockImplementation(async () => {
+    writeOrder.push('preference + study tables');
+    return { changes: { changes: 1 } };
+  });
+
+  await setPreferences(new Map([[key, JSON.stringify([bookmark])]]));
+
+  expect(writeOrder).toEqual(['preference + study tables']);
+  expect(mocks.db.run).not.toHaveBeenCalled();
+  expect(mocks.executeSet).toHaveBeenCalledOnce();
+  const tasks = mocks.executeSet.mock.calls[0]?.[0] ?? [];
+  expect(tasks.map((task) => task.statement)).toEqual([
+    expect.stringContaining('INSERT INTO preferences'),
+    expect.stringContaining('INSERT INTO bookmarks'),
+  ]);
+  expect(tasks[0]?.values).toEqual([key, JSON.stringify([bookmark]), expect.any(String)]);
+  expect(tasks[1]?.values?.slice(0, 8)).toEqual([
+    `${bookId}:bookmark-1`,
+    bookId,
+    null,
+    bookmark.cfi,
+    expect.any(String),
+    bookmark.href,
+    bookmark.percentage,
+    0,
+  ]);
+});
+
+it('preserves table-only bookmarks on the first Reader edit', async () => {
+  const { getPreferences, setPreferences } = await import('./database');
+  await openAndClearMocks();
+  mocks.setDatabaseVersion(STUDY_STORAGE_MIGRATION_VERSION);
+  const bookId = 'primary:82:1406';
+  const key = `readerBookmarks:${bookId}`;
+  const tableOnlyBookmark = {
+    id: `${bookId}:table-only`,
+    book_id: bookId,
+    cfi: 'epubcfi(/6/2!/4/2)',
+    href: 'chapter-2.xhtml',
+    percentage: 0.25,
+    label: 'Chapter 2',
+    saved_at: '2026-01-05T00:00:00.000Z',
+  };
+  mocks.db.query.mockImplementation(async (statement: string) => {
+    if (
+      statement.startsWith(
+        'SELECT id, book_id, cfi, href, percentage, label, saved_at FROM bookmarks',
+      )
+    ) {
+      return { values: [tableOnlyBookmark] };
+    }
+    return { values: [] };
+  });
+
+  const hydrated = await getPreferences([key]);
+  const [bookmark] = JSON.parse(hydrated.get(key) ?? '[]') as Array<Record<string, unknown>>;
+  expect(bookmark).toMatchObject({ id: 'table-only', label: 'Chapter 2' });
+
+  const edited = { ...bookmark!, label: 'Renamed chapter' };
+  await setPreferences(new Map([[key, JSON.stringify([edited])]]));
+
+  const tasks = mocks.executeSet.mock.calls[0]?.[0] ?? [];
+  expect(mocks.executeSet).toHaveBeenCalledOnce();
+  expect(tasks.map((task) => task.statement)).toEqual([
+    expect.stringContaining('INSERT INTO preferences'),
+    expect.stringContaining('INSERT INTO bookmarks'),
+  ]);
+  expect(tasks[1]?.values?.[0]).toBe(tableOnlyBookmark.id);
+  expect(tasks[1]?.values?.[8]).toBe('Renamed chapter');
+  expect(tasks[1]?.statement).not.toContain('xpath=excluded.xpath');
+  expect(tasks[1]?.statement).not.toContain('excerpt=excluded.excerpt');
+});
+
+it('deletes legacy rows in the same v11 batch without exposing them from table fallback', async () => {
+  const { getPreferences, setPreferences } = await import('./database');
+  await openAndClearMocks();
+  mocks.setDatabaseVersion(STUDY_STORAGE_MIGRATION_VERSION);
+  const bookId = 'primary:82:1406';
+  const key = `readerBookmarks:${bookId}`;
+  const bookmark = {
+    id: 'bookmark-1',
+    cfi: 'epubcfi(/6/2!/4/2)',
+    href: 'chapter-2.xhtml',
+    percentage: 0.25,
+    label: 'Chapter 2',
+    savedAt: '2026-01-05T00:00:00.000Z',
+  };
+  let savedPreference = JSON.stringify([bookmark]);
+  let tableFallbackReads = 0;
+  mocks.db.query.mockImplementation(async (statement: string) => {
+    if (statement.startsWith('SELECT value FROM preferences')) {
+      return { values: [{ value: savedPreference }] };
+    }
+    if (statement.startsWith('SELECT key, value FROM preferences')) {
+      return { values: [{ key, value: savedPreference }] };
+    }
+    if (
+      statement.startsWith(
+        'SELECT id, book_id, cfi, href, percentage, label, saved_at FROM bookmarks',
+      )
+    ) {
+      tableFallbackReads += 1;
+      return { values: [] };
+    }
+    return { values: [] };
+  });
+  mocks.executeSet.mockImplementation(async (tasks) => {
+    savedPreference = String(tasks[0]?.values?.[1] ?? '');
+    return { changes: { changes: tasks.length } };
+  });
+
+  await setPreferences(new Map([[key, '[]']]));
+
+  const tasks = mocks.executeSet.mock.calls[0]?.[0] ?? [];
+  expect(tasks.map((task) => task.statement)).toEqual([
+    expect.stringContaining('INSERT INTO preferences'),
+    expect.stringContaining("UPDATE bookmarks SET sync_state='pending_delete'"),
+    expect.stringContaining('DELETE FROM bookmarks'),
+  ]);
+  expect(tasks[2]?.values).toEqual([bookId, `${bookId}:bookmark-1`]);
+  expect(savedPreference).toBe('[]');
+  await expect(getPreferences([key])).resolves.toEqual(new Map([[key, '[]']]));
+  expect(tableFallbackReads).toBe(0);
+});
+
+it('mirrors a stale Reader write under the native lineage-resolved book id', async () => {
+  const { reconcileBooks, saveServer, setPreferences } = await import('./database');
+  await openAndClearMocks();
+  mocks.setNativePlatform(false);
+  const store = stubMemoryStorage();
+  const oldBook = createTestBook({ id: 'server:1:10', fileId: 42 });
+  const newBook = { ...oldBook, id: 'server:1:11', chapterId: 11 };
+  try {
+    await saveServer(testServer);
+    await reconcileBooks(testServer.id, [oldBook]);
+    await reconcileBooks(testServer.id, [newBook]);
+
+    mocks.setNativePlatform(true);
+    mocks.setDatabaseVersion(STUDY_STORAGE_MIGRATION_VERSION);
+    mocks.db.query.mockImplementation(async (statement: string, values?: unknown[]) => {
+      if (statement.startsWith('SELECT 1 FROM books WHERE id=?')) {
+        return { values: values?.[0] === newBook.id ? [{ id: newBook.id }] : [] };
+      }
+      return { values: [] };
+    });
+
+    await setPreferences(
+      new Map([
+        [
+          'readerBookmarks:server:1:10',
+          JSON.stringify([
+            {
+              id: 'bookmark-1',
+              cfi: 'epubcfi(/6/2!/4/2)',
+              href: 'chapter-2.xhtml',
+              percentage: 0.25,
+              label: 'Chapter 2',
+              savedAt: '2026-01-05T00:00:00.000Z',
+            },
+          ]),
+        ],
+      ]),
+    );
+
+    const tasks = mocks.executeSet.mock.calls[0]?.[0] ?? [];
+    expect(tasks[0]?.values?.[0]).toBe(`readerBookmarks:${newBook.id}`);
+    expect(tasks[1]?.values?.slice(0, 2)).toEqual([`${newBook.id}:bookmark-1`, newBook.id]);
+  } finally {
+    mocks.setNativePlatform(true);
+    vi.unstubAllGlobals();
+    store.clear();
+  }
+});
+
+it('leaves v11 rows untouched when a legacy preference array contains an invalid item', async () => {
+  const { setPreferences } = await import('./database');
+  await openAndClearMocks();
+  mocks.setDatabaseVersion(STUDY_STORAGE_MIGRATION_VERSION);
+
+  await setPreferences(
+    new Map([
+      [
+        'readerBookmarks:primary:82:1406',
+        JSON.stringify([
+          {
+            id: 'valid',
+            cfi: 'epubcfi(/6/2!/4/2)',
+            href: 'chapter-2.xhtml',
+            percentage: 0.25,
+            label: 'Chapter 2',
+            savedAt: '2026-01-05T00:00:00.000Z',
+          },
+          { id: 'invalid' },
+        ]),
+      ],
+    ]),
+  );
+
+  expect(mocks.executeSet).toHaveBeenCalledOnce();
+  const tasks = mocks.executeSet.mock.calls[0]?.[0] ?? [];
+  expect(tasks).toHaveLength(1);
+  expect(tasks[0]?.statement).toContain('INSERT INTO preferences');
 });
 
 it('round-trips library filter preferences through native SQLite upserts and batched reads', async () => {
@@ -657,7 +946,7 @@ it('groups completion, reconciliation, and acknowledgement writes into single ex
   ]);
 });
 
-it('records each migration and its user version in one transactional execute call', async () => {
+it('records v1-to-v11 migrations and commits v12 in one transactional executeSet', async () => {
   const { openDatabase, resetLocalDatabase } = await import('./database');
   await resetLocalDatabase();
   mocks.setDatabaseVersion(0);
@@ -667,19 +956,20 @@ it('records each migration and its user version in one transactional execute cal
 
   await openDatabase();
 
-  expect(mocks.executeSet).not.toHaveBeenCalled();
+  expect(mocks.executeSet).toHaveBeenCalledOnce();
   expect(mocks.db.query.mock.calls.map(([sql]) => sql)).toEqual([
     'PRAGMA journal_mode = WAL;',
     'PRAGMA busy_timeout = 5000;',
     "PRAGMA table_info('books');",
     "PRAGMA table_info('sync_queue');",
     "PRAGMA table_info('reading_state');",
+    "PRAGMA index_list('books');",
   ]);
-  expect(mocks.db.execute).toHaveBeenCalledTimes(17);
+  expect(mocks.db.execute).toHaveBeenCalledTimes(12);
   expect(mocks.db.execute).toHaveBeenNthCalledWith(1, 'PRAGMA synchronous = NORMAL;', false);
   const migrationCalls = mocks.db.execute.mock.calls.slice(1);
-  expect(migrationCalls).toHaveLength(16);
-  expect(migrationCalls.map(([, transaction]) => transaction)).toEqual(Array(16).fill(true));
+  expect(migrationCalls).toHaveLength(11);
+  expect(migrationCalls.map(([, transaction]) => transaction)).toEqual(Array(11).fill(true));
   expect(migrationCalls.map(([sql]) => sql)).toEqual([
     expect.stringContaining('CREATE TABLE IF NOT EXISTS server_config'),
     expect.stringContaining('ALTER TABLE books ADD COLUMN pages'),
@@ -692,11 +982,6 @@ it('records each migration and its user version in one transactional execute cal
     expect.stringContaining('ALTER TABLE books ADD COLUMN file_id'),
     expect.stringContaining('ALTER TABLE books ADD COLUMN sort_order'),
     expect.stringContaining('CREATE TABLE IF NOT EXISTS annotations'),
-    expect.stringContaining('ALTER TABLE books ADD COLUMN writers_json'),
-    expect.stringContaining('ALTER TABLE sync_queue ADD COLUMN last_error_key'),
-    expect.stringContaining('ALTER TABLE books ADD COLUMN has_cover_image'),
-    expect.stringContaining('ALTER TABLE reading_state ADD COLUMN local_synced_at'),
-    expect.stringContaining('ALTER TABLE books ADD COLUMN authors_json'),
   ]);
   expect(migrationCalls.map(([sql]) => sql.trim().split('\n').at(-1))).toEqual([
     'PRAGMA user_version = 1;',
@@ -710,11 +995,15 @@ it('records each migration and its user version in one transactional execute cal
     'PRAGMA user_version = 9;',
     'PRAGMA user_version = 10;',
     'PRAGMA user_version = 11;',
-    'PRAGMA user_version = 12;',
-    'PRAGMA user_version = 13;',
-    'PRAGMA user_version = 14;',
-    'PRAGMA user_version = 15;',
-    'PRAGMA user_version = 16;',
+  ]);
+  const v12Tasks = mocks.executeSet.mock.calls[0]?.[0] ?? [];
+  expect(v12Tasks.map((task) => task.statement)).toEqual([
+    'ALTER TABLE books ADD COLUMN writers_json TEXT',
+    expect.stringContaining('CREATE TABLE IF NOT EXISTS server_libraries'),
+    expect.stringContaining('CREATE TABLE IF NOT EXISTS shelves'),
+    expect.stringContaining('CREATE TABLE IF NOT EXISTS shelf_items'),
+    expect.stringContaining('CREATE INDEX IF NOT EXISTS shelves_server_kind_idx'),
+    `PRAGMA user_version = ${V12_MIGRATION_VERSION};`,
   ]);
 });
 
@@ -745,77 +1034,6 @@ it('saves secondary EPUB progress locally without inserting into sync_queue', as
     expect.stringContaining('pending_sync=0'),
     'DELETE FROM sync_queue WHERE book_id=?',
   ]);
-});
-
-it('reads discrete authors_json arrays and omits null legacy authors_json on native SQLite', async () => {
-  const { getBookById, getBooks } = await import('./database');
-  await openAndClearMocks();
-  const coAuthoredRow = {
-    id: 'server:1:10',
-    server_id: 'server',
-    library_id: 1,
-    series_id: 1,
-    volume_id: 10,
-    chapter_id: 10,
-    title: 'Co-authored',
-    author: 'Le Guin, Ursula K., Terry Pratchett',
-    authors_json: '["Le Guin, Ursula K.","Terry Pratchett"]',
-    series: null,
-    format: 'epub',
-    pages: 100,
-    pages_read: 0,
-    created_at: '2026-01-01T00:00:00.000Z',
-    last_read_at: null,
-    download_path: null,
-    download_status: 'none',
-    file_size: null,
-    remote_available: 1,
-  };
-  const legacyRow = {
-    id: 'server:1:11',
-    server_id: 'server',
-    library_id: 1,
-    series_id: 1,
-    volume_id: 11,
-    chapter_id: 11,
-    title: 'Legacy',
-    author: 'Ada Lovelace',
-    authors_json: null,
-    series: null,
-    format: 'epub',
-    pages: 80,
-    pages_read: 0,
-    created_at: '2026-01-01T00:00:00.000Z',
-    last_read_at: null,
-    download_path: null,
-    download_status: 'none',
-    file_size: null,
-    remote_available: 1,
-  };
-  mocks.db.query
-    .mockResolvedValueOnce({ values: [coAuthoredRow, legacyRow] })
-    .mockResolvedValueOnce({ values: [coAuthoredRow] })
-    .mockResolvedValueOnce({ values: [legacyRow] });
-
-  const loaded = await getBooks('server', { includeDescription: false });
-  expect(loaded[0]).toMatchObject({
-    id: 'server:1:10',
-    author: 'Le Guin, Ursula K., Terry Pratchett',
-    authors: ['Le Guin, Ursula K.', 'Terry Pratchett'],
-  });
-  expect(loaded[1]).toMatchObject({
-    id: 'server:1:11',
-    author: 'Ada Lovelace',
-  });
-  expect(loaded[1]).not.toHaveProperty('authors');
-
-  const singleCoAuthored = await getBookById('server:1:10', { includeDescription: false });
-  const singleLegacy = await getBookById('server:1:11', { includeDescription: false });
-  expect(singleCoAuthored).toMatchObject({
-    id: 'server:1:10',
-    authors: ['Le Guin, Ursula K.', 'Terry Pratchett'],
-  });
-  expect(singleLegacy).not.toHaveProperty('authors');
 });
 
 function createGate() {
@@ -874,6 +1092,7 @@ it('configures WAL, synchronous mode, and busy timeout outside transactions befo
     ["PRAGMA table_info('books');"],
     ["PRAGMA table_info('sync_queue');"],
     ["PRAGMA table_info('reading_state');"],
+    ["PRAGMA index_list('books');"],
   ]);
   expect(mocks.db.execute).toHaveBeenNthCalledWith(1, 'PRAGMA synchronous = NORMAL;', false);
   expect(events.slice(0, 6)).toEqual([
@@ -1107,7 +1326,7 @@ it('checks PRAGMA table_info before ALTER TABLE ADD COLUMN and skips already-exi
   await migrateDatabase(mocks.db);
 
   expect(mocks.db.query).toHaveBeenCalledWith("PRAGMA table_info('books');");
-  expect(mocks.db.execute).toHaveBeenCalledTimes(9);
+  expect(mocks.db.execute).toHaveBeenCalledTimes(3);
   const [v8Call, v9Call, v10Call] = mocks.db.execute.mock.calls;
   const [v8Statement = '', v8Tx] = v8Call ?? [];
   const [v9Statement = '', v9Tx] = v9Call ?? [];
@@ -1148,7 +1367,7 @@ it('gates concurrent openDatabase, reads, and writes until resetLocalDatabase fi
     await import('./database');
   await openDatabase();
   mocks.reset();
-  mocks.setDatabaseVersion(15);
+  mocks.setDatabaseVersion(8);
 
   const events: string[] = [];
   const checkpoint = createGate();
@@ -1176,10 +1395,17 @@ it('gates concurrent openDatabase, reads, and writes until resetLocalDatabase fi
   });
   mocks.db.getVersion.mockImplementation(async () => {
     events.push('getVersion');
-    return { version: 15 };
+    return { version: 8 };
   });
   mocks.executeSet.mockImplementation(async (tasks: capSQLiteSet[]) => {
-    events.push('write');
+    const lastStatement = tasks.at(-1)?.statement;
+    events.push(
+      lastStatement === 'PRAGMA user_version = 11;'
+        ? 'study-migration'
+        : lastStatement === 'PRAGMA user_version = 12;'
+          ? 'shelf-migration'
+          : 'write',
+    );
     return { changes: { changes: tasks.length } };
   });
   mocks.db.close.mockImplementationOnce(async () => void events.push('close'));
@@ -1238,6 +1464,12 @@ it('gates concurrent openDatabase, reads, and writes until resetLocalDatabase fi
     'getVersion',
     "query:PRAGMA table_info('books');",
     'migrate',
+    "query:PRAGMA index_list('books');",
+    'migrate',
+    expect.stringContaining('query:SELECT key, value FROM preferences'),
+    expect.stringContaining('query:SELECT id FROM books'),
+    'study-migration',
+    'shelf-migration',
     'write',
     'query:SELECT key, value FROM preferences WHERE key IN (?)',
   ]);
@@ -1302,7 +1534,7 @@ it('cleans up partially opened connections and avoids returning deleted handles 
   // Case 2: Migration setup (PRAGMA table_info) or execution rejects while resetLocalDatabase() and openDatabase() wait.
   await resetLocalDatabase();
   mocks.reset();
-  mocks.setDatabaseVersion(15);
+  mocks.setDatabaseVersion(8);
 
   const setupEvents: string[] = [];
   const setupQuery = createGate();
@@ -1345,15 +1577,18 @@ it('cleans up partially opened connections and avoids returning deleted handles 
   expect(setupEvents.slice(-3)).toEqual(['close', 'closeConnection', 'deleteDatabase:start']);
   setupDelete.release();
   await Promise.all([setupReset, gatedAfterSetupOpen]);
-  expect(setupEvents.slice(-3)).toEqual([
+  expect(setupEvents.slice(-6)).toEqual([
     'query:PRAGMA busy_timeout = 5000;',
     "query:PRAGMA table_info('books');",
     'migrate:ok',
+    "query:PRAGMA index_list('books');",
+    'migrate:ok',
+    expect.stringContaining('query:SELECT key, value FROM preferences'),
   ]);
 
   await resetLocalDatabase();
   mocks.reset();
-  mocks.setDatabaseVersion(15);
+  mocks.setDatabaseVersion(8);
 
   const migrateEvents: string[] = [];
   const migration = createGate();
@@ -1400,10 +1635,13 @@ it('cleans up partially opened connections and avoids returning deleted handles 
   expect(migrateEvents.slice(-3)).toEqual(['close', 'closeConnection', 'deleteDatabase:start']);
   migrateDelete.release();
   await Promise.all([concurrentReset, gatedOpen]);
-  expect(migrateEvents.slice(-3)).toEqual([
+  expect(migrateEvents.slice(-6)).toEqual([
     'query:PRAGMA busy_timeout = 5000;',
     "query:PRAGMA table_info('books');",
     'migrate:ok',
+    "query:PRAGMA index_list('books');",
+    'migrate:ok',
+    expect.stringContaining('query:SELECT key, value FROM preferences'),
   ]);
 
   // Case 3: In-flight openDatabase() that resolves as reset begins reopens instead of returning deleted handle.
@@ -1418,7 +1656,7 @@ it('cleans up partially opened connections and avoids returning deleted handles 
     executeSet: vi.fn(async (tasks: capSQLiteSet[]) => ({ changes: { changes: tasks.length } })),
     getVersion: vi.fn(async () => {
       await onVersion?.();
-      return { version: 16 };
+      return { version: 12 };
     }),
     open: vi.fn(async () => undefined),
     query: vi.fn(async (statement: string) => ({ values: mocks.defaultPragmaRows(statement) })),
@@ -1480,7 +1718,7 @@ it('serializes resetLocalDatabase and new-generation opens/writes through one li
     }),
     getVersion: vi.fn(async () => {
       events.push(`${label}:getVersion`);
-      return { version: 16 };
+      return { version: 12 };
     }),
     open: vi.fn(async () => void events.push(`${label}:open`)),
     query: vi.fn<
@@ -1760,7 +1998,7 @@ it('holds pre-reset non-preference writes awaiting the old database across reset
           pauseVersionGate.markEntered();
           await pauseVersionGate.gate;
         }
-        return { version: 16 };
+        return { version: 12 };
       }),
       open: vi.fn(async () => undefined),
       query: vi.fn<
@@ -1990,7 +2228,7 @@ it('holds pre-reset non-preference writes awaiting the old database across reset
     mocks.db.getVersion.mockImplementationOnce(async () => {
       sharedOldOpen.markEntered();
       await sharedOldOpen.gate;
-      return { version: 16 };
+      return { version: 12 };
     });
     mocks.db.run.mockImplementation(async (statement: string, values?: unknown[]) => {
       if (statement.includes('INSERT INTO server_config') && Array.isArray(values)) {
@@ -2197,7 +2435,7 @@ it('keeps deferred open continuations isolated across reset without mutating the
   mocks.db.getVersion.mockImplementationOnce(
     () =>
       new Promise<{ version: number }>((resolve) => {
-        resolveGetVersion = () => resolve({ version: 16 });
+        resolveGetVersion = () => resolve({ version: 9 });
       }),
   );
   mocks.db.open
@@ -2419,15 +2657,18 @@ it('checks PRAGMA table_info before ALTER TABLE ADD COLUMN and skips pre-existin
 
   await openDatabase();
 
-  expect(mocks.executeSet).not.toHaveBeenCalled();
+  expect(mocks.executeSet.mock.calls.map(([tasks]) => tasks.at(-1)?.statement)).toEqual([
+    'PRAGMA user_version = 11;',
+    'PRAGMA user_version = 12;',
+  ]);
   expect(mocks.db.query.mock.calls.map(([sql]) => sql)).toEqual([
     'PRAGMA journal_mode = WAL;',
     'PRAGMA busy_timeout = 5000;',
     "PRAGMA table_info('books');",
-    "PRAGMA table_info('sync_queue');",
-    "PRAGMA table_info('reading_state');",
+    "PRAGMA index_list('books');",
+    expect.stringContaining("WHERE key LIKE 'readerAnnotations:%'"),
   ]);
-  expect(mocks.db.execute).toHaveBeenCalledTimes(10);
+  expect(mocks.db.execute).toHaveBeenCalledTimes(4);
   expect(mocks.db.execute).toHaveBeenNthCalledWith(1, 'PRAGMA synchronous = NORMAL;', false);
   expect(mocks.db.execute).toHaveBeenNthCalledWith(
     2,
@@ -2448,19 +2689,9 @@ it('checks PRAGMA table_info before ALTER TABLE ADD COLUMN and skips pre-existin
     expect.stringContaining('ALTER TABLE books ADD COLUMN sort_order REAL;'),
     true,
   );
-  expect(mocks.db.execute).toHaveBeenNthCalledWith(
-    10,
-    expect.stringContaining('ALTER TABLE books ADD COLUMN authors_json TEXT;'),
-    true,
-  );
-  expect(mocks.db.execute).toHaveBeenNthCalledWith(
-    10,
-    expect.stringContaining('PRAGMA user_version = 16;'),
-    true,
-  );
 });
 
-it('skips all ALTER TABLE ADD COLUMN statements and advances user_version when v8 through v16 columns already exist at v7', async () => {
+it('skips all v8 ALTER TABLE ADD COLUMN statements and advances user_version through v12 when all v8 columns already exist at v7', async () => {
   const { openDatabase, resetLocalDatabase } = await import('./database');
   await resetLocalDatabase();
   mocks.setDatabaseVersion(7);
@@ -2477,116 +2708,33 @@ it('skips all ALTER TABLE ADD COLUMN statements and advances user_version when v
         { cid: 22, name: 'downloaded_bytes', type: 'INTEGER' },
         { cid: 23, name: 'downloaded_pages', type: 'INTEGER' },
         { cid: 24, name: 'chapter_key', type: 'TEXT' },
-        { cid: 25, name: 'file_id', type: 'INTEGER' },
-        { cid: 26, name: 'file_name', type: 'TEXT' },
-        { cid: 27, name: 'chapter_epub_index', type: 'INTEGER' },
-        { cid: 28, name: 'multi_file_chapter', type: 'INTEGER' },
-        { cid: 29, name: 'sync_progress', type: 'INTEGER' },
-        { cid: 30, name: 'sort_order', type: 'REAL' },
-        { cid: 31, name: 'min_number', type: 'REAL' },
-        { cid: 32, name: 'volume_number', type: 'REAL' },
-        { cid: 33, name: 'writers_json', type: 'TEXT' },
-        { cid: 34, name: 'has_cover_image', type: 'INTEGER' },
-        { cid: 35, name: 'authors_json', type: 'TEXT' },
-      ],
-    })
-    .mockResolvedValueOnce({
-      values: [
-        { cid: 0, name: 'book_id', type: 'TEXT' },
-        { cid: 8, name: 'last_error_key', type: 'TEXT' },
-        { cid: 9, name: 'last_error_params', type: 'TEXT' },
-      ],
-    })
-    .mockResolvedValueOnce({
-      values: [
-        { cid: 0, name: 'book_id', type: 'TEXT' },
-        { cid: 13, name: 'local_synced_at', type: 'TEXT' },
       ],
     });
 
   await openDatabase();
 
-  expect(mocks.executeSet).not.toHaveBeenCalled();
+  expect(mocks.executeSet.mock.calls.map(([tasks]) => tasks.at(-1)?.statement)).toEqual([
+    'PRAGMA user_version = 11;',
+    'PRAGMA user_version = 12;',
+  ]);
   expect(mocks.db.query.mock.calls.map(([sql]) => sql)).toEqual([
     'PRAGMA journal_mode = WAL;',
     'PRAGMA busy_timeout = 5000;',
     "PRAGMA table_info('books');",
-    "PRAGMA table_info('sync_queue');",
-    "PRAGMA table_info('reading_state');",
+    "PRAGMA index_list('books');",
+    expect.stringContaining("WHERE key LIKE 'readerAnnotations:%'"),
   ]);
-  expect(mocks.db.execute).toHaveBeenCalledTimes(10);
+  expect(mocks.db.execute).toHaveBeenCalledTimes(4);
   expect(mocks.db.execute).toHaveBeenNthCalledWith(1, 'PRAGMA synchronous = NORMAL;', false);
   expect(mocks.db.execute).toHaveBeenNthCalledWith(2, 'PRAGMA user_version = 8;', true);
   expect(mocks.db.execute).toHaveBeenNthCalledWith(
     3,
-    [
-      'CREATE INDEX IF NOT EXISTS books_server_file_idx ON books(server_id, file_id);',
-      'PRAGMA user_version = 9;',
-    ].join('\n'),
-    true,
-  );
-  expect(mocks.db.execute).toHaveBeenNthCalledWith(4, 'PRAGMA user_version = 10;', true);
-  expect(mocks.db.execute).toHaveBeenNthCalledWith(
-    5,
-    expect.stringContaining('PRAGMA user_version = 11;'),
+    `${migrations[8]!.statements.trim()}\nPRAGMA user_version = 9;`,
     true,
   );
   expect(mocks.db.execute).toHaveBeenNthCalledWith(
-    6,
-    expect.stringContaining('PRAGMA user_version = 12;'),
-    true,
-  );
-  expect(mocks.db.execute).toHaveBeenNthCalledWith(7, 'PRAGMA user_version = 13;', true);
-  expect(mocks.db.execute).toHaveBeenNthCalledWith(8, 'PRAGMA user_version = 14;', true);
-  expect(mocks.db.execute).toHaveBeenNthCalledWith(
-    9,
-    [
-      'UPDATE reading_state SET local_synced_at=synced_local_updated_at\n        WHERE synced_local_updated_at IS NOT NULL AND local_synced_at IS NULL;',
-      'PRAGMA user_version = 15;',
-    ].join('\n'),
-    true,
-  );
-  expect(mocks.db.execute).toHaveBeenNthCalledWith(
-    10,
-    [
-      'UPDATE books SET authors_json=writers_json\n        WHERE writers_json IS NOT NULL AND authors_json IS NULL;',
-      'PRAGMA user_version = 16;',
-    ].join('\n'),
-    true,
-  );
-});
-
-it('upgrades v15 to v16 transactionally and retries cleanly on openDatabase if the v16 execute call fails', async () => {
-  const { openDatabase, resetLocalDatabase } = await import('./database');
-  await resetLocalDatabase();
-  mocks.setDatabaseVersion(15);
-  mocks.db.execute.mockClear();
-  mocks.db.query.mockClear();
-  mocks.db.execute
-    .mockResolvedValueOnce({ changes: { changes: 0 } })
-    .mockRejectedValueOnce(new Error('SQLITE_BUSY: database is locked'));
-
-  await expect(openDatabase()).rejects.toThrow('SQLITE_BUSY: database is locked');
-  expect(mocks.db.execute).toHaveBeenCalledTimes(2);
-  expect(mocks.db.execute).toHaveBeenNthCalledWith(
-    2,
-    expect.stringContaining('ALTER TABLE books ADD COLUMN authors_json TEXT;'),
-    true,
-  );
-
-  mocks.db.execute.mockClear();
-  mocks.db.query.mockClear();
-
-  await expect(openDatabase()).resolves.toBe(mocks.db);
-  expect(mocks.db.query.mock.calls.map(([sql]) => sql)).toEqual([
-    'PRAGMA journal_mode = WAL;',
-    'PRAGMA busy_timeout = 5000;',
-    "PRAGMA table_info('books');",
-  ]);
-  expect(mocks.db.execute).toHaveBeenCalledTimes(2);
-  expect(mocks.db.execute).toHaveBeenNthCalledWith(
-    2,
-    expect.stringContaining('PRAGMA user_version = 16;'),
+    4,
+    expect.stringContaining('ALTER TABLE books ADD COLUMN sort_order REAL;'),
     true,
   );
 });

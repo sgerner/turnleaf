@@ -11,11 +11,13 @@ export const ja: PartialMessages = {
   'common.back': '戻る',
   'common.light': 'ライト',
   'common.dark': 'ダーク',
+  'common.eink': '電子ペーパー',
   'common.opensInNewTab': '（新しいタブで開きます）',
   'confirm.errorFailed': '操作を完了できませんでした。もう一度お試しください。',
 
   // App shell, startup & release banner
   'app.openingAriaLabel': 'Turnleaf を開いています',
+  'app.setupToolbarAriaLabel': 'セットアップの外観と言語',
   'app.openingLibrary': 'ライブラリを開いています…',
   'app.startupErrorTitle': 'Turnleaf を開けません',
   'app.updateAvailable': 'アップデートがあります',
@@ -23,6 +25,8 @@ export const ja: PartialMessages = {
   'app.updateFoundManual': '新しい GitHub リリースが利用可能です。',
   'app.downloadApk': 'APK をダウンロード',
   'app.releaseNotes': 'リリースノート',
+  'app.releasePublishedOn': '{date} 公開',
+  'app.releaseApkSize': 'APK サイズ {size} MB',
   'app.enterAuthKey': '認証キーを入力',
   'app.resetLocalData': 'ローカルデータをリセット',
   'app.resetting': 'リセット中…',
@@ -58,7 +62,7 @@ export const ja: PartialMessages = {
   'onboarding.showKey': 'キーを表示',
   'onboarding.hideKey': 'キーを隠す',
   'onboarding.authKeyHelp':
-    'この端末で必要な書籍またはライトノベルのライブラリのみにアクセスできる、専用の非管理者アカウント用に Kavita で作成してください。',
+    'キー漏洩時のサーバーリスクを抑えるため、Kavita で専用の非管理者アカウント用に作成してください。書籍やライトノベルのライブラリはライブラリ画面内で切り替えられます。',
   'onboarding.libraryNameLabel': 'ライブラリ名',
   'onboarding.optional': '任意',
   'onboarding.testingConnection': '接続テスト中…',
@@ -179,14 +183,38 @@ export const ja: PartialMessages = {
   'library.sortTitle': 'タイトル',
   'library.sortAuthor': '著者',
   'library.sortRecent': '最近読んだ順',
+  'library.sortAdded': '最近追加された順',
+  'library.sortSequence': '読書リスト順',
+  'library.shelvesAriaLabel': 'ライブラリ棚',
+  'library.shelfAll': 'すべての書籍',
+  'library.shelfWantToRead': '読みたい',
+  'library.shelfReadingListLabel': 'リスト: {title}',
+  'library.shelfCollectionLabel': 'コレクション: {title}',
+  'library.fallbackLibraryName': 'ライブラリ {id}',
   'library.author': '著者',
   'library.allAuthors': 'すべての著者',
   'library.series': 'シリーズ',
   'library.allSeries': 'すべてのシリーズ',
+  'library.activeAuthorChip': '著者: {author}',
+  'library.clearAuthorChipAriaLabel': '著者: {author}、フィルターをクリア',
+  'library.activeSeriesChip': 'シリーズ: {series}',
+  'library.clearSeriesChipAriaLabel': 'シリーズ: {series}、フィルターをクリア',
   'library.clearFilterValue': '{label}フィルターをクリア',
   'library.filterSelectedAnnouncement': '{label}: {value}',
   'library.filterMatchesShown': '{shown} 件の候補があります。',
   'library.filterNoMatches': '一致する候補がありません。',
+  'library.activeFiltersAriaLabel': '適用中のフィルター',
+  'library.activeFiltersCountNone': '適用中のフィルターはありません。',
+  'library.activeFiltersCountOne': '{count} 件のフィルターを適用中。',
+  'library.activeFiltersCountOther': '{count} 件のフィルターを適用中。',
+  'library.chipShelf': '棚: {shelf}',
+  'library.removeShelfFilter': '棚フィルターを解除: {shelf}',
+  'library.chipSort': '並び順: {sort}',
+  'library.removeSortFilter': '並び順を解除: {sort}',
+  'library.chipAuthor': '著者: {author}',
+  'library.removeAuthorFilter': '著者フィルターを解除: {author}',
+  'library.chipSeries': 'シリーズ: {series}',
+  'library.removeSeriesFilter': 'シリーズフィルターを解除: {series}',
   'library.viewAriaLabel': 'ライブラリ表示',
   'library.viewGrid': 'グリッド',
   'library.viewList': 'リスト',
@@ -205,6 +233,10 @@ export const ja: PartialMessages = {
   'library.refreshingButton': '更新中…',
   'library.refreshLibraryButton': 'ライブラリを更新',
   'library.noBooksMatch': '検索条件に一致する書籍がありません。',
+  'library.noBooksInShelf': '{shelf} に書籍がありません。',
+  'library.noBooksMatchFilters': '適用中のフィルターに一致する書籍がありません: {filters}。',
+  'library.showAllBooks': 'すべての書籍を表示',
+  'library.clearActiveFilters': 'フィルターをクリア',
   'library.clearSearchAndFilters': '検索とフィルターをクリア',
   'library.openingDownloadedBook': 'ダウンロード済みの書籍を開いています…',
   'library.openOffline': 'オフラインで開く',
@@ -345,6 +377,8 @@ export const ja: PartialMessages = {
   'bookActions.downloadForOffline': 'オフライン用にダウンロード',
   'bookActions.savedOnThisDevice': 'この端末に保存済み',
   'bookActions.syncFurthestRead': '最も進んだ位置に同期',
+  'bookActions.filterBySeries': 'シリーズで絞り込む: {series}',
+  'bookActions.filterByAuthor': '著者で絞り込む: {author}',
   'bookActions.markAsRead': '既読にする',
   'bookActions.removeDownload': 'ダウンロードを削除',
 
@@ -386,8 +420,11 @@ export const ja: PartialMessages = {
   'conflict.descriptionSuffix': '」の読書位置が異なります。',
   'conflict.thisDevice': 'この端末',
   'conflict.kavita': 'Kavita',
-  'conflict.pageOf': '{page} / {total} ページ',
-  'conflict.page': '{page} ページ',
+  'conflict.percentWithChapter': '{percent}%（{chapter}）',
+  'conflict.percentSectionOf': '{percent}%（セクション {section} / {total}）',
+  'conflict.percentSection': '{percent}%（セクション {section}）',
+  'conflict.percentOnly': '{percent}%',
+  'conflict.section': 'セクション {section}',
   'conflict.continueLocal': 'この端末の位置から続ける',
   'conflict.continueKavita': 'Kavita の位置から続ける',
   'conflict.savingChoice': '選択を保存中…',
@@ -427,7 +464,8 @@ export const ja: PartialMessages = {
   'settings.replaceApiKey': 'API キーを置き換え',
   'settings.replaceApiKeyPlaceholder': '新しい Kavita キーを入力',
   'settings.testing': 'テスト中…',
-  'settings.newKeyHelp': '新しいキーは保存前に接続テストされます。',
+  'settings.newKeyHelp':
+    'キー漏洩時のリスクを抑えるため、Kavita の専用非管理者アカウントを使用してください。新しいキーは保存前に接続テストされます。',
   'settings.error.enterNewKey': '新しい Kavita 認証キーを入力してください。',
   'settings.error.updateApiKeyOffline':
     'ネットワーク接続がありません。API キーを更新するには Kavita に接続してください。',
@@ -462,6 +500,17 @@ export const ja: PartialMessages = {
   'settings.checkingForUpdates': 'アップデートを確認中…',
   'settings.noUpdatesFound': 'Turnleaf {version} より新しいリリースは見つかりませんでした。',
   'settings.updatesOffline': 'アップデートを確認するにはインターネットに接続してください。',
+  'settings.openGithubReleases': 'GitHub Releases を開く',
+  'settings.updatesErrorRateLimited':
+    'GitHub のレート制限に達しました。しばらくしてから再試行するか、GitHub Releases を開いてください。',
+  'settings.updatesErrorTimeout':
+    'GitHub Releases の確認がタイムアウトしました。接続を確認するか、GitHub Releases を開いてください。',
+  'settings.updatesErrorHttpStatus':
+    'GitHub Releases が HTTP {status} を返しました。しばらくしてから再試行するか、GitHub Releases を開いてください。',
+  'settings.updatesErrorHttp':
+    'GitHub Releases から予期しない応答が返されました。しばらくしてから再試行するか、GitHub Releases を開いてください。',
+  'settings.updatesErrorNetwork':
+    'GitHub Releases に接続できませんでした。インターネット接続を確認するか、GitHub Releases を開いてください。',
   'settings.deleteServerConfirmTitle': 'このサーバーを削除しますか？',
   'settings.deleteServerConfirmBody':
     'サーバー接続、ダウンロード済みの書籍、表紙キャッシュ、ローカル進捗がこの端末から削除されます。',
@@ -487,6 +536,8 @@ export const ja: PartialMessages = {
   'reader.liveLocation': '{section}、{page} / {total} ページ、{progress} 完了。',
   'reader.keyboardHelp':
     '左矢印・上矢印・Page Up・Shift+スペースで前のページへ、右矢印・下矢印・Page Down・スペースで次のページへ移動します。Escape で開いているパネルを閉じるかテキスト選択を解除します。',
+  'reader.keyboardHelpRtl':
+    '右矢印・上矢印・Page Up・Shift+スペースで前のページへ、左矢印・下矢印・Page Down・スペースで次のページへ移動します。Escape で開いているパネルを閉じるかテキスト選択を解除します。',
   'reader.pageNavigationAriaLabel': 'ページナビゲーション',
   'reader.previousPage': '前のページ',
   'reader.nextPage': '次のページ',
@@ -538,6 +589,7 @@ export const ja: PartialMessages = {
   'reader.appearance.paragraphSpacing': '段落間隔',
   'reader.appearance.letterSpacing': '文字間隔',
   'reader.appearance.wordSpacing': '単語間隔',
+  'reader.appearance.textIndent': '字下げ',
   'reader.appearance.em': '{value} em',
   'reader.appearance.alignment': '文字揃え',
   'reader.appearance.alignmentNatural': '標準',
@@ -734,4 +786,21 @@ export const ja: PartialMessages = {
   'bookLabels.downloadedForOffline': 'オフライン読書用にダウンロード済み',
   'bookLabels.percentComplete': '{percent}% 完了',
   'bookLabels.bookActionsFor': '{title} の書籍操作',
+
+  // Server continuity confirmation dialogs
+  'continuity.differentAccount.title': 'このアカウント用にローカルライブラリをリセットしますか？',
+  'continuity.differentAccount.body':
+    'この認証情報は別の Kavita アカウントのものです。リセットすると、保存済みの書籍、ダウンロード、しおり、ハイライト、メモ、未同期の読書進捗がこの端末から消去されます。',
+  'continuity.incompatibleLibraries.title':
+    'このサーバー用にローカルライブラリをリセットしますか？',
+  'continuity.incompatibleLibraries.body':
+    'このサーバーの書籍ライブラリは保存済みのライブラリと一致しません。リセットすると、保存済みの書籍、ダウンロード、しおり、ハイライト、メモ、未同期の読書進捗がこの端末から消去されます。',
+  'continuity.unverified.title':
+    '保存済みのライブラリを保持しますか、ローカルデータをリセットしますか？',
+  'continuity.unverified.body':
+    'この接続が同じ Kavita アカウントを使用しているか自動で確認できませんでした。同じアカウントの場合は保存済みのライブラリを保持し、アカウントを切り替える場合はローカルデータをリセットしてください。',
+  'continuity.keepAction': '保存済みのライブラリを保持',
+  'continuity.keepingAction': '保持しています…',
+  'continuity.resetAction': 'ローカルデータをリセット',
+  'continuity.resettingAction': 'リセット中…',
 };

@@ -8,7 +8,11 @@ import {
 import type {
   ConnectedServer,
   KavitaAccountIdentity,
+  KavitaCollection,
+  KavitaLibrary,
   KavitaProgress,
+  KavitaReadingList,
+  KavitaReadingListItem,
   KavitaSeries,
   KavitaSeriesDetail,
 } from './types';
@@ -21,7 +25,10 @@ import {
 } from './validation';
 import {
   KavitaPayloadError,
+  normalizeCollections,
   normalizeLibraries,
+  normalizeReadingListItems,
+  normalizeReadingLists,
   normalizeSeriesPage,
   normalizeSeriesDetail,
 } from './normalization';
@@ -68,6 +75,13 @@ function buildSeriesQueryBody(bookLibraryIds: readonly number[]): string {
     limitTo: 0,
   });
 }
+
+const WANT_TO_READ_QUERY_BODY = JSON.stringify({
+  statements: [{ field: 21, comparison: 5, value: '3' }],
+  combination: 0,
+  sortOptions: { sortField: 1, isAscending: true },
+  limitTo: 0,
+});
 
 interface KavitaResponse<T> {
   data: T;
@@ -125,6 +139,8 @@ interface ClientRequestInit extends RequestInit {
 }
 
 export class KavitaClient {
+  private lastBookLibraries: KavitaLibrary[] | null = null;
+
   constructor(
     private readonly baseUrl: string,
     private readonly apiKey: string,
@@ -132,20 +148,36 @@ export class KavitaClient {
       ((signal?: AbortSignal) => Promise<boolean> | boolean) | undefined,
   ) {}
 
+  async getBookLibraries(signal?: AbortSignal): Promise<KavitaLibrary[]> {
+    const options = signal ? { signal } : {};
+    const payload = await this.request<unknown>('/api/Library/libraries', options);
+    const libraries = normalizePayload('/api/Library/libraries', () => normalizeLibraries(payload));
+    const bookLibraries = libraries.filter(
+      (library) => library.type === BOOK_LIBRARY_TYPE || library.type === LIGHT_NOVEL_LIBRARY_TYPE,
+    );
+    this.lastBookLibraries = [...bookLibraries];
+    return bookLibraries;
+  }
+
+  getLastBookLibraries(): KavitaLibrary[] | null {
+    return this.lastBookLibraries ? [...this.lastBookLibraries] : null;
+  }
+
   async testConnection(signal?: AbortSignal): Promise<ConnectedServer> {
     const options = signal ? { signal } : {};
-    const [libraries, health] = await Promise.all([
-      this.request<unknown>('/api/Library/libraries', options).then((payload) =>
-        normalizePayload('/api/Library/libraries', () => normalizeLibraries(payload)),
-      ),
+    const [bookLibraries, health] = await Promise.all([
+      this.getBookLibraries(signal),
       this.request<unknown>('/api/Health', options).catch(() => null),
     ]);
+    if (signal?.aborted) throw abortError();
+    const version =
+      typeof health === 'string' && health.trim().toLowerCase() === 'ok'
+        ? ((await this.getAccountIdentity(signal))?.kavitaVersion ?? null)
+        : readHealthVersion(health);
+    if (signal?.aborted) throw abortError();
     return {
-      version: readHealthVersion(health),
-      bookLibraries: libraries.filter(
-        (library) =>
-          library.type === BOOK_LIBRARY_TYPE || library.type === LIGHT_NOVEL_LIBRARY_TYPE,
-      ),
+      version,
+      bookLibraries,
     };
   }
 
@@ -168,22 +200,130 @@ export class KavitaClient {
 
   async getBookSeries(signal?: AbortSignal): Promise<KavitaSeries[]> {
     if (signal?.aborted) throw abortError();
-    const libraryOptions = signal ? { signal } : {};
-    const librariesPayload = await this.request<unknown>('/api/Library/libraries', libraryOptions);
-    const libraries = normalizePayload('/api/Library/libraries', () =>
-      normalizeLibraries(librariesPayload),
-    );
-    const bookLibraryIds = libraries
-      .filter(
-        (library) =>
-          library.type === BOOK_LIBRARY_TYPE || library.type === LIGHT_NOVEL_LIBRARY_TYPE,
-      )
-      .map((library) => library.id);
+    const bookLibraries = await this.getBookLibraries(signal);
+    const bookLibraryIds = bookLibraries.map((library) => library.id);
     if (bookLibraryIds.length === 0) return [];
     if (signal?.aborted) throw abortError();
     const allowedLibraryIds = new Set(bookLibraryIds);
     const queryBody = buildSeriesQueryBody(bookLibraryIds);
 
+    // /api/Series/v2 uses POST for its filter payload, not a server mutation.
+    return this.fetchPaginatedSeries(
+      '/api/Series/v2',
+      (pageNumber) => `/api/Series/v2?PageNumber=${pageNumber}&PageSize=${SERIES_PAGE_SIZE}`,
+      {
+        method: 'POST',
+        settleOnAbort: true,
+        body: queryBody,
+      },
+      allowedLibraryIds,
+      signal,
+    );
+  }
+
+  async getWantToReadSeriesIds(signal?: AbortSignal): Promise<number[]> {
+    // /api/want-to-read/v2 uses POST for its filter payload, not a server mutation.
+    const series = await this.fetchPaginatedSeries(
+      '/api/want-to-read/v2',
+      (pageNumber) => `/api/want-to-read/v2?PageNumber=${pageNumber}&PageSize=${SERIES_PAGE_SIZE}`,
+      {
+        method: 'POST',
+        settleOnAbort: true,
+        body: WANT_TO_READ_QUERY_BODY,
+      },
+      undefined,
+      signal,
+    );
+    return series.map((item) => item.id);
+  }
+
+  async getReadingLists(signal?: AbortSignal): Promise<KavitaReadingList[]> {
+    if (signal?.aborted) throw abortError();
+    const lists: KavitaReadingList[] = [];
+    const seenIds = new Set<number>();
+    for (let pageNumber = 1; pageNumber <= MAX_SERIES_PAGES; pageNumber += 1) {
+      // /api/ReadingList/lists uses POST for pagination, not a server mutation.
+      const options: ClientRequestInit = {
+        method: 'POST',
+        settleOnAbort: true,
+        body: '{}',
+      };
+      if (signal) options.signal = signal;
+      const payload = await this.request<unknown>(
+        `/api/ReadingList/lists?includePromoted=true&sortByLastModified=false&PageNumber=${pageNumber}&PageSize=${SERIES_PAGE_SIZE}`,
+        options,
+      );
+      const page = normalizePayload('/api/ReadingList/lists', () => normalizeReadingLists(payload));
+      const rawPageLength = (payload as unknown[]).length;
+      if (rawPageLength > SERIES_PAGE_SIZE) {
+        throw new KavitaError(
+          'Kavita returned an oversized reading list page.',
+          'invalid-response',
+        );
+      }
+      const pageIds = new Set<number>();
+      for (const item of page) {
+        if (pageIds.has(item.id) || seenIds.has(item.id)) {
+          throw new KavitaError(
+            'Kavita returned a repeated reading list page.',
+            'invalid-response',
+          );
+        }
+        pageIds.add(item.id);
+        seenIds.add(item.id);
+      }
+      lists.push(...page);
+      if (lists.length > MAX_SERIES_RESULTS) {
+        throw new KavitaError('Kavita returned too many reading lists.', 'invalid-response');
+      }
+      if (rawPageLength < SERIES_PAGE_SIZE) return lists;
+    }
+    throw new KavitaError('Kavita returned too many reading list pages.', 'invalid-response');
+  }
+
+  async getReadingListItems(
+    readingListId: number,
+    signal?: AbortSignal,
+  ): Promise<KavitaReadingListItem[]> {
+    const payload = await this.request<unknown>(
+      `/api/ReadingList/items?readingListId=${readingListId}`,
+      signal ? { signal } : {},
+    );
+    return normalizePayload(
+      '/api/ReadingList/items',
+      () => normalizeReadingListItems(payload),
+      `readingList[${readingListId}]`,
+    );
+  }
+
+  async getCollections(signal?: AbortSignal): Promise<KavitaCollection[]> {
+    const payload = await this.request<unknown>(
+      '/api/Collection?ownedOnly=false',
+      signal ? { signal } : {},
+    );
+    return normalizePayload('/api/Collection', () => normalizeCollections(payload));
+  }
+
+  async getCollectionSeriesIds(collectionId: number, signal?: AbortSignal): Promise<number[]> {
+    const series = await this.fetchPaginatedSeries(
+      '/api/Series/series-by-collection',
+      (pageNumber) =>
+        `/api/Series/series-by-collection?collectionId=${collectionId}&PageNumber=${pageNumber}&PageSize=${SERIES_PAGE_SIZE}`,
+      {},
+      undefined,
+      signal,
+    );
+    return series.map((item) => item.id);
+  }
+
+  private async fetchPaginatedSeries(
+    endpoint: string,
+    buildPath: (pageNumber: number) => string,
+    baseOptions: ClientRequestInit,
+    allowedLibraryIds?: ReadonlySet<number>,
+    signal?: AbortSignal,
+  ): Promise<KavitaSeries[]> {
+    if (signal?.aborted) throw abortError();
     const series: KavitaSeries[] = [];
     const seenSeriesIds = new Set<number>();
 
@@ -202,7 +342,14 @@ export class KavitaClient {
       }
     };
 
-    const firstPage = await this.fetchSeriesPage(1, queryBody, allowedLibraryIds, signal);
+    const firstPage = await this.fetchSeriesPage(
+      endpoint,
+      buildPath,
+      baseOptions,
+      1,
+      allowedLibraryIds,
+      signal,
+    );
     appendPage(firstPage.page);
     if (
       firstPage.totalPages !== null
@@ -243,8 +390,10 @@ export class KavitaClient {
               nextPageNumber += 1;
               try {
                 pages[pageNumber - 1] = await this.fetchSeriesPage(
+                  endpoint,
+                  buildPath,
+                  baseOptions,
                   pageNumber,
-                  queryBody,
                   allowedLibraryIds,
                   batchController.signal,
                 );
@@ -293,8 +442,10 @@ export class KavitaClient {
 
     for (let pageNumber = nextSequentialPage; pageNumber <= MAX_SERIES_PAGES; pageNumber += 1) {
       const trailingPage = await this.fetchSeriesPage(
+        endpoint,
+        buildPath,
+        baseOptions,
         pageNumber,
-        queryBody,
         allowedLibraryIds,
         signal,
       );
@@ -319,24 +470,22 @@ export class KavitaClient {
   }
 
   private async fetchSeriesPage(
+    endpoint: string,
+    buildPath: (pageNumber: number) => string,
+    baseOptions: ClientRequestInit,
     pageNumber: number,
-    queryBody: string,
-    allowedLibraryIds: ReadonlySet<number>,
+    allowedLibraryIds?: ReadonlySet<number>,
     signal?: AbortSignal,
   ): Promise<SeriesPageResult> {
-    // /api/Series/v2 uses POST for its filter payload, not a server mutation.
-    const options: ClientRequestInit = {
-      method: 'POST',
-      settleOnAbort: true,
-      body: queryBody,
-    };
+    if (signal?.aborted) throw abortError();
+    const options: ClientRequestInit = { ...baseOptions };
     if (signal) options.signal = signal;
     const { data: payload, getHeader } = await this.requestWithHeaders<unknown>(
-      `/api/Series/v2?PageNumber=${pageNumber}&PageSize=${SERIES_PAGE_SIZE}`,
+      buildPath(pageNumber),
       options,
     );
-    const page = normalizePayload('/api/Series/v2', () =>
-      normalizeSeriesPage(payload, allowedLibraryIds),
+    const page = normalizePayload(endpoint, () =>
+      normalizeSeriesPage(payload, allowedLibraryIds, endpoint),
     );
     const rawPageLength = (payload as unknown[]).length;
     if (rawPageLength > SERIES_PAGE_SIZE) {
@@ -428,6 +577,9 @@ export class KavitaClient {
   }
 
   private async fetchCoverUrls(urls: readonly string[], signal?: AbortSignal): Promise<Blob> {
+    if (!this.apiKey.trim()) {
+      throw new KavitaError('Enter a Kavita auth key.', 'authentication');
+    }
     if (urls.length === 0) {
       throw new KavitaError('Kavita returned an error (404).', 'server', 404);
     }
@@ -509,6 +661,9 @@ export class KavitaClient {
     init: ClientRequestInit = {},
     recordErrors = true,
   ): Promise<KavitaResponse<T>> {
+    if (!this.apiKey.trim()) {
+      throw new KavitaError('Enter a Kavita auth key.', 'authentication');
+    }
     if (Capacitor.isNativePlatform()) return this.nativeRequest<T>(path, init, recordErrors);
     const method = init.method ?? 'GET';
     const upperMethod = method.toUpperCase();
@@ -544,11 +699,21 @@ export class KavitaClient {
           if (response.status === 204 || getHeader('content-length') === '0') {
             return { data: undefined as T, getHeader };
           }
-          const data = await this.parseJsonPayload<T>(path, () => response.json() as Promise<T>, {
-            recordErrors,
-            callerSignal: canSettleInFlight ? callerSignal : undefined,
-            timeoutSignal,
-          });
+          const data = await this.parseJsonPayload<T>(
+            path,
+            async () => {
+              if (path === '/api/Health' && getHeader('content-type')?.startsWith('text/plain')) {
+                const body = await response.text();
+                return (body.trim().toLowerCase() === 'ok' ? body : JSON.parse(body)) as T;
+              }
+              return (await response.json()) as T;
+            },
+            {
+              recordErrors,
+              callerSignal: canSettleInFlight ? callerSignal : undefined,
+              timeoutSignal,
+            },
+          );
           return { data, getHeader };
         } catch (error) {
           if (error instanceof KavitaError) throw error;
@@ -557,7 +722,7 @@ export class KavitaClient {
               ? error
               : abortError();
           }
-          if (recordErrors) {
+          if (recordErrors && !callerSignal?.aborted) {
             recordDiagnostic({ category: 'request', endpoint: path, detail: 'network-error' });
           }
           const message = timeoutSignal.aborted
@@ -701,6 +866,9 @@ export class KavitaClient {
       const getHeader = (name: string): string | null => nativeHeader(headers, name);
       if (typeof response.data === 'string') {
         if (!response.data.trim()) return { data: undefined as T, getHeader };
+        if (path === '/api/Health' && response.data.trim().toLowerCase() === 'ok') {
+          return { data: response.data as T, getHeader };
+        }
         const data = await this.parseJsonPayload<T>(path, () => JSON.parse(response.data) as T, {
           recordErrors,
           callerSignal: canSettleInFlight ? init.signal : undefined,
@@ -716,7 +884,7 @@ export class KavitaClient {
         throw error instanceof DOMException && error.name === 'AbortError' ? error : abortError();
       }
       if (error instanceof KavitaError || error instanceof DOMException) throw error;
-      if (recordErrors) {
+      if (recordErrors && !init.signal?.aborted) {
         recordDiagnostic({ category: 'request', endpoint: path, detail: 'network-error' });
       }
       throw new KavitaError(

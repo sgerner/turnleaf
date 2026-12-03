@@ -329,6 +329,64 @@ it('does not start a series request after the caller has already aborted', async
   expect(fetch).not.toHaveBeenCalled();
 });
 
+it('does not record a network diagnostic when a caller aborts an in-flight read', async () => {
+  let requestSignal: AbortSignal | undefined;
+  const fetchMock = vi.fn((_input: string | URL | Request, init?: RequestInit) => {
+    requestSignal = init?.signal ?? undefined;
+    return new Promise<Response>((_resolve, reject) => {
+      requestSignal?.addEventListener(
+        'abort',
+        () => reject(new DOMException('Aborted', 'AbortError')),
+        { once: true },
+      );
+    });
+  });
+  vi.stubGlobal('fetch', fetchMock as unknown as typeof fetch);
+
+  const controller = new AbortController();
+  const pending = new KavitaClient('https://books.example.com', 'abc123').getSeriesDetail(
+    4,
+    controller.signal,
+  );
+  await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledOnce());
+
+  controller.abort();
+
+  await expect(pending).rejects.toMatchObject({ kind: 'network' });
+  expect(requestSignal?.aborted).toBe(true);
+  expect(getDiagnosticCount()).toBe(0);
+});
+
+it('does not record a native network diagnostic when a caller aborts a paginated series request', async () => {
+  capacitorRuntime.native = true;
+  const controller = new AbortController();
+  let rejectPage!: (cause: unknown) => void;
+  vi.mocked(CapacitorHttp.request).mockImplementation(async (options) => {
+    if (options.url.includes('/api/Library/libraries')) {
+      return {
+        status: 200,
+        headers: {},
+        url: options.url,
+        data: JSON.stringify([{ id: 1, name: 'Books', type: 2 }]),
+      };
+    }
+    return new Promise((_resolve, reject) => {
+      rejectPage = reject;
+    });
+  });
+
+  const pending = new KavitaClient('https://books.example.com', 'abc123').getBookSeries(
+    controller.signal,
+  );
+  await vi.waitFor(() => expect(CapacitorHttp.request).toHaveBeenCalledTimes(2));
+
+  controller.abort();
+  rejectPage(new Error('socket closed'));
+
+  await expect(pending).rejects.toMatchObject({ name: 'AbortError' });
+  expect(getDiagnosticCount()).toBe(0);
+});
+
 it('follows same-origin GET redirects', async () => {
   const fetchMock = vi
     .fn()
@@ -2133,6 +2191,95 @@ it('continues trailing sequential fetches past short pages until advertised tota
   expect(series[329]?.id).toBe(1530);
 });
 
+it('filters accessible Kavita libraries to Book and Light Novel types', async () => {
+  vi.mocked(fetch).mockResolvedValueOnce({
+    ok: true,
+    status: 200,
+    headers: { get: () => null },
+    json: async () => [
+      { id: 1, name: 'Manga', type: 0 },
+      { id: 2, name: 'Fiction', type: 2 },
+      { id: 3, name: 'Comics', type: 1 },
+      { id: 4, name: 'Light Novels', type: 4 },
+    ],
+  } as unknown as Response);
+
+  const libraries = await new KavitaClient('https://books.example.com', 'key').getBookLibraries();
+  expect(libraries).toEqual([
+    { id: 2, name: 'Fiction', type: 2 },
+    { id: 4, name: 'Light Novels', type: 4 },
+  ]);
+});
+
+it('fetches Want to Read, Reading Lists, and Collections for offline shelf syncing', async () => {
+  const fetchMock = vi
+    .fn()
+    .mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      headers: { get: () => null },
+      json: async () => [
+        { id: 11, libraryId: 2, format: 3 },
+        { id: 12, libraryId: 2, format: 1 },
+        { id: 13, libraryId: 4, format: 3 },
+      ],
+    })
+    .mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      headers: { get: () => null },
+      json: async () => [{ id: 5, title: 'Weekend Reads' }],
+    })
+    .mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      headers: { get: () => null },
+      json: async () => [
+        { order: 1, seriesId: 13, chapterId: 130, seriesFormat: 3 },
+        { order: 0, seriesId: 11, chapterId: 110, seriesFormat: 3 },
+      ],
+    })
+    .mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      headers: { get: () => null },
+      json: async () => [{ id: 8, title: 'Award Winners' }],
+    })
+    .mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      headers: { get: () => null },
+      json: async () => [
+        { id: 13, libraryId: 4, format: 3 },
+        { id: 99, libraryId: 1, format: 0 },
+      ],
+    });
+  vi.stubGlobal('fetch', fetchMock as unknown as typeof fetch);
+
+  const client = new KavitaClient('https://books.example.com', 'abc123');
+  await expect(client.getWantToReadSeriesIds()).resolves.toEqual([11, 13]);
+  expect(fetchMock.mock.calls[0]?.[0]).toBe(
+    'https://books.example.com/api/want-to-read/v2?PageNumber=1&PageSize=500',
+  );
+  expect(fetchMock.mock.calls[0]?.[1]).toMatchObject({ method: 'POST' });
+
+  await expect(client.getReadingLists()).resolves.toEqual([
+    { id: 5, title: 'Weekend Reads', promoted: false, itemCount: 0 },
+  ]);
+  await expect(client.getReadingListItems(5)).resolves.toEqual([
+    { id: 2, order: 0, seriesId: 11, chapterId: 110, seriesFormat: 3 },
+    { id: 1, order: 1, seriesId: 13, chapterId: 130, seriesFormat: 3 },
+  ]);
+
+  await expect(client.getCollections()).resolves.toEqual([
+    { id: 8, title: 'Award Winners', promoted: false, itemCount: 0 },
+  ]);
+  await expect(client.getCollectionSeriesIds(8)).resolves.toEqual([13]);
+  expect(fetchMock.mock.calls[4]?.[0]).toBe(
+    'https://books.example.com/api/Series/series-by-collection?collectionId=8&PageNumber=1&PageSize=500',
+  );
+});
+
 it('filters non-book libraries across out-of-order concurrent Pagination pages', async () => {
   const resolvers = new Map<number, () => void>();
   const fetchMock = vi.fn((input: string | URL | Request, _init?: RequestInit) => {
@@ -3441,4 +3588,22 @@ it('resolves an already-dispatched native saveProgress write when it finishes wi
   resolvePost({ status: 200, headers: {}, url: '', data: '' });
   await expect(firstUpload).resolves.toBeUndefined();
   expect(firstSettled).toBe(true);
+});
+
+it('reads Kavita version from the authenticated account when health reports Ok', async () => {
+  vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+    const url = new URL(String(input));
+    if (url.pathname === '/api/Health') return new Response('Ok');
+    const body =
+      url.pathname === '/api/Library/libraries'
+        ? [{ id: 1, name: 'Books', type: 2 }]
+        : { id: 1, username: 'reader', kavitaVersion: ' 0.9.1.4 ' };
+    return Response.json(body);
+  });
+  await expect(
+    new KavitaClient('https://books.example.com', 'abc123').testConnection(),
+  ).resolves.toEqual({
+    version: '0.9.1.4',
+    bookLibraries: [{ id: 1, name: 'Books', type: 2 }],
+  });
 });

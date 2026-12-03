@@ -19,6 +19,7 @@ const {
   networkAddListenerMock,
   capacitorHttpRequestMock,
   prepareCredentialsMock,
+  checkLatestGithubReleaseMock,
   fetchLatestGithubReleaseMock,
   getServerMock,
   saveServerMock,
@@ -76,6 +77,7 @@ const {
       };
     }),
     prepareCredentialsMock: vi.fn().mockResolvedValue(undefined),
+    checkLatestGithubReleaseMock: vi.fn(),
     fetchLatestGithubReleaseMock: vi.fn(),
     getServerMock: vi.fn(),
     saveServerMock: vi.fn().mockResolvedValue(undefined),
@@ -121,6 +123,7 @@ vi.mock('./lib/github/releases', async (importOriginal) => {
   const actual = await importOriginal<typeof ReleasesModule>();
   return {
     ...actual,
+    checkLatestGithubRelease: checkLatestGithubReleaseMock,
     fetchLatestGithubRelease: fetchLatestGithubReleaseMock,
   };
 });
@@ -172,6 +175,10 @@ vi.mock('./lib/database/database', () => ({
   reconcileBooks: vi.fn(),
   saveLocalProgress: vi.fn(),
   saveRemoteProgress: vi.fn(),
+  readBrowserShelfData: vi.fn(() => ({ libraries: [], shelves: [] })),
+  updateBrowserShelfData: vi.fn(),
+  runNativeShelfQuery: vi.fn(async () => []),
+  runNativeShelfTransaction: vi.fn(async () => undefined),
 }));
 
 vi.mock('./lib/downloads/native-download', async (importOriginal) => {
@@ -266,11 +273,15 @@ describe('App shell releaseBanner layout', () => {
     networkAddListenerMock.mockReset();
     networkAddListenerMock.mockResolvedValue({ remove: async () => {} });
     persistedPreferences = new Map();
+    checkLatestGithubReleaseMock.mockReset();
+    checkLatestGithubReleaseMock.mockResolvedValue({ status: 'up_to_date' });
     fetchLatestGithubReleaseMock.mockReset();
     fetchLatestGithubReleaseMock.mockResolvedValue({
       version: '0.3.5+271',
       title: 'Turnleaf 0.3.5',
+      apkSizeBytes: 15_204_352,
       publishedAt: '2026-11-28T00:00:00Z',
+      notesSummary: 'Faster startup · Improved offline sync',
       releaseUrl: 'https://github.com/sgerner/turnleaf/releases/tag/v0.3.5%2B271',
       downloadUrl:
         'https://github.com/sgerner/turnleaf/releases/download/v0.3.5%2B271/turnleaf.apk',
@@ -346,6 +357,8 @@ describe('App shell releaseBanner layout', () => {
     const versionParagraph = banner.querySelector('p.font-medium');
     expect(versionParagraph?.textContent?.trim()).toBe('Turnleaf 0.3.5');
     expect(banner.textContent).not.toContain('Turnleaf 0.3.5 · Turnleaf 0.3.5');
+    expect(banner.textContent).toContain('Published Nov 28, 2026 · APK 14.5 MB');
+    expect(banner.textContent).toContain('Faster startup · Improved offline sync');
 
     const dismissButton = Array.from(banner.querySelectorAll('button')).find(
       (button) => button.textContent?.trim() === 'Dismiss',
@@ -371,7 +384,9 @@ describe('App shell releaseBanner layout', () => {
     fetchLatestGithubReleaseMock.mockResolvedValueOnce({
       version: '0.3.6+280',
       title: 'Accessibility Update',
-      publishedAt: '2026-11-29T00:00:00Z',
+      apkSizeBytes: null,
+      publishedAt: '2026-02-30T00:00:00Z',
+      notesSummary: '<script>alert(1)</script><b>Screen reader</b> navigation fixes',
       releaseUrl: 'https://github.com/sgerner/turnleaf/releases/tag/v0.3.6%2B280',
       downloadUrl:
         'https://github.com/sgerner/turnleaf/releases/download/v0.3.6%2B280/turnleaf.apk',
@@ -381,9 +396,14 @@ describe('App shell releaseBanner layout', () => {
       expect(host.querySelector('.release-banner')).not.toBeNull();
     });
     await tick();
-    expect(host.querySelector('.release-banner p.font-medium')?.textContent?.trim()).toBe(
+    const updatedBanner = host.querySelector<HTMLElement>('.release-banner')!;
+    expect(updatedBanner.querySelector('p.font-medium')?.textContent?.trim()).toBe(
       'Turnleaf 0.3.6 · Accessibility Update',
     );
+    expect(updatedBanner.textContent).not.toContain('Published');
+    expect(updatedBanner.textContent).toContain('Screen reader navigation fixes');
+    expect(updatedBanner.textContent).not.toContain('alert(1)');
+    expect(updatedBanner.querySelector('b')).toBeNull();
   });
 
   it.each([
@@ -558,20 +578,28 @@ describe('App shell releaseBanner layout', () => {
     });
   });
 
-  it('hides dismissed versions across restarts, marks .release-banner inert during overlays, and supports manual Check for updates in Android Settings', async () => {
+  it('hides dismissed versions across restarts, allows manual checks on unvalidated Wi-Fi, reports errors with fallback link, and hides controls off Android', async () => {
     getServerMock.mockResolvedValue(savedServer);
     getApiKeyMock.mockResolvedValue('secret-api-key');
     networkGetStatusMock.mockResolvedValue({ connected: true, connectionType: 'wifi' });
     persistedPreferences.set('dismissedReleaseVersion', '0.5.0');
-    fetchLatestGithubReleaseMock.mockResolvedValue({
+    const release050 = {
       version: '0.5.0+12',
       title: 'Turnleaf 0.5.0',
+      apkSizeBytes: 12_582_912,
+      publishedAt: '2026-12-01T00:00:00Z',
+      notesSummary: 'Report APK update errors and release details',
       releaseUrl: 'https://github.com/sgerner/turnleaf/releases/tag/v0.5.0%2B12',
       downloadUrl:
         'https://github.com/sgerner/turnleaf/releases/download/v0.5.0%2B12/app-release.apk',
+    };
+    fetchLatestGithubReleaseMock.mockResolvedValue(release050);
+    checkLatestGithubReleaseMock.mockResolvedValue({
+      status: 'update_available',
+      release: release050,
     });
 
-    // Capture networkStatusChange listener before mounting so we can toggle offline live
+    // Capture networkStatusChange listener before mounting so we can toggle connectivity live
     const activeListeners = new Set<
       (status: { connected: boolean; connectionType: string }) => void
     >();
@@ -601,7 +629,12 @@ describe('App shell releaseBanner layout', () => {
     // Dismissed 0.5.0 suppresses 0.5.0+12 at startup
     expect(host.querySelector('.release-banner')).toBeNull();
 
-    // Open Android Settings and click Check for updates online
+    // Switch to unvalidated Wi-Fi (NET_CAPABILITY_VALIDATED === false) and open Android Settings
+    expect(activeListeners.size).toBeGreaterThan(0);
+    networkGetStatusMock.mockResolvedValue({ connected: false, connectionType: 'wifi' });
+    for (const cb of activeListeners) cb({ connected: false, connectionType: 'wifi' });
+    await tick();
+
     host.querySelector<HTMLButtonElement>('button[aria-label="Open settings"]')!.click();
     flushSync();
 
@@ -609,16 +642,21 @@ describe('App shell releaseBanner layout', () => {
       Array.from(host.querySelectorAll<HTMLButtonElement>('button')).find((button) =>
         button.textContent?.includes('Check for updates'),
       ) ?? null;
+    const findReleasesLink = () =>
+      host.querySelector<HTMLAnchorElement>(
+        'a[href="https://github.com/sgerner/turnleaf/releases"]',
+      );
 
     const checkButton = findCheckButton();
     expect(checkButton).not.toBeNull();
     expect(checkButton?.disabled).toBe(false);
+    expect(findReleasesLink()?.textContent).toContain('Open GitHub Releases');
 
     checkButton!.click();
 
     await vi.waitFor(() => {
       expect(setPreferenceMock).toHaveBeenCalledWith('dismissedReleaseVersion', '');
-      expect(fetchLatestGithubReleaseMock).toHaveBeenCalledTimes(2);
+      expect(checkLatestGithubReleaseMock).toHaveBeenCalledTimes(1);
       expect(host.querySelector('.release-banner')).not.toBeNull();
     });
     await tick();
@@ -627,49 +665,111 @@ describe('App shell releaseBanner layout', () => {
     expect(banner.textContent).toContain('Turnleaf 0.5.0');
     expect(banner.textContent).not.toContain('Turnleaf 0.5.0 · Turnleaf 0.5.0');
     expect(banner.textContent).toContain('A newer GitHub release is available.');
+    expect(banner.textContent).toContain('Published Dec 1, 2026 · APK 12.0 MB');
+    expect(banner.textContent).toContain('Report APK update errors and release details');
     expect(banner.inert).toBe(false);
 
-    // Opening Settings overlay marks .release-banner inert; dropping offline or onto LAN-only Wi-Fi disables Check for updates
+    // Opening Settings overlay marks .release-banner inert; dropping completely offline disables Check for updates and shows offline status + fallback link
     host.querySelector<HTMLButtonElement>('button[aria-label="Open settings"]')!.click();
     flushSync();
     await tick();
     expect(banner.inert).toBe(true);
 
-    expect(activeListeners.size).toBeGreaterThan(0);
-    networkGetStatusMock.mockResolvedValue({ connected: false, connectionType: 'wifi' });
-    for (const cb of activeListeners) cb({ connected: false, connectionType: 'wifi' });
-    await vi.waitFor(() => {
-      expect(findCheckButton()?.disabled).toBe(true);
-    });
-
     networkGetStatusMock.mockResolvedValue({ connected: false, connectionType: 'none' });
     for (const cb of activeListeners) cb({ connected: false, connectionType: 'none' });
     await vi.waitFor(() => {
       expect(findCheckButton()?.disabled).toBe(true);
+      expect(host.querySelector('[role="dialog"]')?.textContent).toContain(
+        'Connect to the internet to check for updates.',
+      );
     });
+    expect(findReleasesLink()).not.toBeNull();
 
-    // Reconnect and verify focus stays inside Settings when no newer release is found
+    // Reconnect and verify error reasons and up_to_date keep Settings open and restore button focus
     networkGetStatusMock.mockResolvedValue({ connected: true, connectionType: 'wifi' });
-    fetchLatestGithubReleaseMock.mockResolvedValueOnce(null);
     flushSync(() => {
       for (const cb of activeListeners) cb({ connected: true, connectionType: 'wifi' });
     });
     await vi.waitFor(() => {
       expect(findCheckButton()?.disabled).toBe(false);
     });
-    const reenabledButton = findCheckButton()!;
-    reenabledButton.focus();
-    reenabledButton.click();
 
+    const errorCases: Array<{
+      result: ReleasesModule.ReleaseCheckResult;
+      expectedMessage: string;
+    }> = [
+      {
+        result: { status: 'error', reason: 'rate_limited', httpStatus: 429 },
+        expectedMessage: 'GitHub rate limit reached. Try again later or open GitHub Releases.',
+      },
+      {
+        result: { status: 'error', reason: 'timeout' },
+        expectedMessage:
+          'Checking GitHub Releases timed out. Check your connection or open GitHub Releases.',
+      },
+      {
+        result: { status: 'error', reason: 'http_error', httpStatus: 502 },
+        expectedMessage:
+          'GitHub Releases returned HTTP 502. Try again later or open GitHub Releases.',
+      },
+      {
+        result: { status: 'error', reason: 'network_error' },
+        expectedMessage:
+          'Could not reach GitHub Releases. Check your internet connection or open GitHub Releases.',
+      },
+      {
+        result: { status: 'up_to_date' },
+        expectedMessage: 'No newer release was found',
+      },
+    ];
+
+    for (const { result, expectedMessage } of errorCases) {
+      checkLatestGithubReleaseMock.mockResolvedValueOnce(result);
+      const button = findCheckButton()!;
+      button.focus();
+      button.click();
+
+      await vi.waitFor(() => {
+        expect(host.querySelector('[role="dialog"]')?.textContent).toContain(expectedMessage);
+      });
+      await tick();
+      expect(host.querySelector('[role="dialog"]')).not.toBeNull();
+      expect(document.activeElement).toBe(findCheckButton());
+    }
+
+    // Dropping offline mid-request drops the stale manual response
+    let resolveInFlightManual!: (value: ReleasesModule.ReleaseCheckResult) => void;
+    checkLatestGithubReleaseMock.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveInFlightManual = resolve;
+        }),
+    );
+    findCheckButton()!.click();
     await vi.waitFor(() => {
-      expect(host.querySelector('[role="dialog"]')?.textContent).toContain(
-        'No newer release was found',
-      );
+      expect(checkLatestGithubReleaseMock).toHaveBeenCalledTimes(1 + errorCases.length + 1);
+    });
+    networkGetStatusMock.mockResolvedValue({ connected: false, connectionType: 'none' });
+    for (const cb of activeListeners) cb({ connected: false, connectionType: 'none' });
+    await vi.waitFor(() => {
+      expect(findCheckButton()?.disabled).toBe(true);
+    });
+    resolveInFlightManual({
+      status: 'error',
+      reason: 'rate_limited',
+      httpStatus: 429,
     });
     await tick();
-    expect(host.querySelector('[role="dialog"]')?.contains(document.activeElement)).toBe(true);
+    await Promise.resolve();
+    await tick();
+    expect(host.querySelector('[role="dialog"]')?.textContent).toContain(
+      'Connect to the internet to check for updates.',
+    );
+    expect(host.querySelector('[role="dialog"]')?.textContent).not.toContain(
+      'GitHub rate limit reached',
+    );
 
-    // Non-Android Settings (web and iOS) omit Check for updates and never render Download APK
+    // Non-Android Settings (web and iOS) omit Check for updates, fallback link, and Download APK
     for (const nonAndroidPlatform of ['web', 'ios'] as const) {
       await unmount(instance!);
       instance = null;
@@ -682,6 +782,7 @@ describe('App shell releaseBanner layout', () => {
       host.querySelector<HTMLButtonElement>('button[aria-label="Open settings"]')!.click();
       flushSync();
       expect(findCheckButton()).toBeNull();
+      expect(findReleasesLink()).toBeNull();
     }
   });
 
@@ -992,7 +1093,7 @@ describe('App.svelte static ambient glows and reader unmount behavior', () => {
     mounted = mount(App, { target });
 
     await vi.waitFor(() => {
-      expect(target.querySelector('[role="alert"]')?.textContent).toContain(
+      expect(target.querySelector('[data-credential-alert]')?.textContent).toContain(
         'Turnleaf could not read the saved Kavita key.',
       );
     });
@@ -1148,6 +1249,7 @@ describe('App cold-launch parallel hydration', () => {
       'pendingServerIdentityGate',
       'serverIdentityBinding',
       'syncFurthest',
+      'libraryShelf',
       'librarySort',
       'libraryAuthor',
       'librarySeries',
@@ -1235,7 +1337,7 @@ describe('App cold-launch parallel hydration', () => {
     getApiKeyMock.mockRejectedValueOnce(new Error('keystore locked'));
     mounted = mount(App, { target: container });
     await vi.waitFor(() => {
-      expect(container.querySelector('[role="alert"]')?.textContent).toContain(
+      expect(container.querySelector('[data-credential-alert]')?.textContent).toContain(
         'Turnleaf could not read the saved Kavita key. Retry or enter the key again.',
       );
     });
@@ -1524,8 +1626,22 @@ describe('App cold-launch parallel hydration', () => {
     });
 
     await vi.waitFor(() => {
-      expect(capacitorHttpRequestMock).toHaveBeenCalledOnce();
+      expect(
+        capacitorHttpRequestMock.mock.calls.filter(([options]) =>
+          String((options as { url?: string } | undefined)?.url ?? '').includes(
+            '/api/Library/libraries',
+          ),
+        ),
+      ).toHaveLength(1);
     });
+    await flushMicrotasks(8);
+    expect(
+      capacitorHttpRequestMock.mock.calls.filter(([options]) =>
+        String((options as { url?: string } | undefined)?.url ?? '').includes(
+          '/api/Library/libraries',
+        ),
+      ),
+    ).toHaveLength(1);
     expect(networkListeners.size).toBe(1);
 
     await unmount(mounted);
@@ -1596,7 +1712,7 @@ describe('App cold-launch parallel hydration', () => {
     expect(pendingHandleRemove).toHaveBeenCalledOnce();
     expect(networkListeners.size).toBe(0);
 
-    // 2. Credential failure disposes startup listener, and Retry cleanly re-subscribes and hands off to Library.
+    // 2. Credential errors leave local books available and retain one Library listener.
     getApiKeyMock
       .mockRejectedValueOnce(new Error('keystore locked'))
       .mockResolvedValueOnce(null)
@@ -1604,21 +1720,25 @@ describe('App cold-launch parallel hydration', () => {
 
     mounted = mount(App, { target: container });
     await vi.waitFor(() => {
-      expect(container.querySelector('[role="alert"]')?.textContent).toContain(
+      expect(container.querySelector('[data-credential-alert]')?.textContent).toContain(
         'Turnleaf could not read the saved Kavita key.',
       );
     });
-    expect(networkListeners.size).toBe(0);
+    expect(container.textContent).toContain('Static Glows Handbook');
+    expect(networkListeners.size).toBe(1);
+    expect(capacitorHttpRequestMock).not.toHaveBeenCalled();
 
-    // Retry #1 returns null key -> lands on Onboarding, listener must still be disposed!
+    // Retry returns no key and keeps the same offline library available.
     const retryBtn = [...container.querySelectorAll<HTMLButtonElement>('.alert button')].find(
       (btn) => btn.textContent?.trim() === 'Retry',
     );
     retryBtn?.click();
     await vi.waitFor(() => {
-      expect(container.textContent).toContain('Reconnect to Kavita');
+      expect(container.querySelector('[data-credential-alert]')?.textContent).toContain(
+        'Enter a Kavita auth key.',
+      );
     });
-    expect(networkListeners.size).toBe(0);
+    expect(networkListeners.size).toBe(1);
 
     await unmount(mounted);
     mounted = null;
@@ -1658,7 +1778,11 @@ describe('App cold-launch parallel hydration', () => {
     epubScanDeferred.resolve([{ relativePath: 'books/book-1.epub', size: 524_288 }]);
 
     await vi.waitFor(() => {
-      expect(markDownloadedMock).toHaveBeenCalledWith('book-1', 'books/book-1.epub', 524_288);
+      expect(markDownloadedMock).toHaveBeenCalledWith('book-1', 'books/book-1.epub', 524_288, {
+        downloadedBytes: 524_288,
+        downloadedPages: undefined,
+        preserveCatalogBaseline: true,
+      });
       expect(
         container.querySelector('[aria-label*="downloaded for offline reading"]'),
       ).not.toBeNull();
@@ -1771,18 +1895,18 @@ describe('App cold-launch parallel hydration', () => {
       return { status: 200, headers: {}, url, data: [] };
     });
 
-    // Offline cold launch with pendingServerIdentityGate: cached book rows, download adoption,
-    // cover requests, and progress uploads stay fail-closed.
+    // Offline cold launch with pendingServerIdentityGate: downloaded books remain visible and readable
+    // offline while cover requests and progress uploads stay paused until verification completes.
     networkGetStatusMock.mockResolvedValue({ connected: false, connectionType: 'none' });
     mounted = mount(App, { target: container });
-    await flushMicrotasks(8);
-
-    expect(container.textContent).not.toContain('Static Glows Handbook');
-    expect(listDownloadedEpubsMock).not.toHaveBeenCalled();
+    await vi.waitFor(() => {
+      expect(container.textContent).toContain('Static Glows Handbook');
+    });
+    expect(listDownloadedEpubsMock).toHaveBeenCalledTimes(1);
     expect(requestedUrls).toEqual([]);
 
     // Reconnect starts refresh + account probe; before /api/Account/refresh-account resolves,
-    // cached rows, covers, and progress uploads remain blocked.
+    // local books remain accessible while remote cover downloads and progress uploads stay blocked.
     networkGetStatusMock.mockResolvedValue({ connected: true, connectionType: 'wifi' });
     for (const listener of networkListeners) {
       listener({ connected: true, connectionType: 'wifi' });
@@ -1791,21 +1915,21 @@ describe('App cold-launch parallel hydration', () => {
     await vi.waitFor(() => {
       expect(requestedUrls.some((url) => url.endsWith('/api/Account/refresh-account'))).toBe(true);
     });
-    expect(container.textContent).not.toContain('Static Glows Handbook');
+    expect(container.textContent).toContain('Static Glows Handbook');
     expect(requestedUrls.some((url) => url.includes('/api/Image/'))).toBe(false);
     expect(requestedUrls.some((url) => url.includes('/api/Reader/save-progress'))).toBe(false);
 
     // Once account + catalog continuity verify, the gate clears and Library publishes the verified book.
     accountDeferred.resolve({ id: 1, username: 'reader' });
     await vi.waitFor(() => {
-      expect(container.textContent).toContain('Static Glows Handbook');
+      expect(saveServerMock).toHaveBeenCalledWith(
+        expect.objectContaining({ id: 'server-1' }),
+        expect.objectContaining({
+          pendingIdentityGate: null,
+          expectedCurrentServerId: 'server-1',
+        }),
+      );
     });
-    expect(saveServerMock).toHaveBeenCalledWith(
-      expect.objectContaining({ id: 'server-1' }),
-      expect.objectContaining({
-        pendingIdentityGate: null,
-        expectedCurrentServerId: 'server-1',
-      }),
-    );
+    expect(container.textContent).toContain('Static Glows Handbook');
   });
 });
