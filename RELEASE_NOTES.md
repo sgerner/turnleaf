@@ -3,6 +3,7 @@
 ## Unreleased
 
 - Centralize Kavita credential state, gate 401/403 requests, and stop queued syncs on disconnect.
+- fix: preserve keyboard focus when switching views or clearing library filters
 - fix: keep Kavita EPUB catalogs scoped to book and light novel libraries
 - feat: retain Kavita volume order and show book synopses and continuation
 - feat: adjust EPUB letter spacing and word spacing
