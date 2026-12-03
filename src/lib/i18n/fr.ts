@@ -154,6 +154,8 @@ export const fr: PartialMessages = {
   'library.settingsTitle': 'Paramètres',
   'library.refreshLibraryAriaLabel': 'Actualiser la bibliothèque',
   'library.refreshTitle': 'Actualiser',
+  'library.continueReadingNextVolume': 'Reprendre la lecture · Tome suivant',
+  'library.downloadToResumeSuffix': '· Télécharger pour reprendre',
   'library.continueReading': 'Reprendre la lecture',
   'library.unknownAuthor': 'Auteur inconnu',
   'library.complete': 'terminé',
@@ -253,6 +255,7 @@ export const fr: PartialMessages = {
     'Un livre est déjà en cours de téléchargement ou de nettoyage. Réessayez une fois terminé.',
   'library.msg.downloadOffline':
     'Aucune connexion réseau. Connectez-vous à Kavita pour télécharger ce livre.',
+  'library.msg.downloadCancelled': 'Téléchargement de {title} annulé.',
   'library.msg.downloadingBook': 'Téléchargement de {title}…',
   'library.msg.downloadAuthRejected':
     'Kavita a rejeté l’authentification pour ce téléchargement. Vérifiez votre clé API.',
@@ -288,6 +291,8 @@ export const fr: PartialMessages = {
     'Turnleaf n’a pas pu lire le livre téléchargé. Le fichier a été conservé. Essayez de le rouvrir.',
   'library.msg.openProgressFailed':
     'Turnleaf n’a pas pu charger la position de lecture enregistrée. Essayez de rouvrir le livre.',
+  'library.msg.downloadedFileMissingOffline':
+    'Le fichier téléchargé est introuvable. Connectez-vous à Kavita pour le télécharger à nouveau.',
   'library.msg.downloadedFileMissing':
     'Le fichier téléchargé est introuvable. Téléchargez-le à nouveau.',
   'library.msg.savedPositionChangedReopen':
@@ -341,6 +346,7 @@ export const fr: PartialMessages = {
   'bookActions.downloadAndOpen': 'Télécharger et ouvrir',
   'bookActions.updateDownload': 'Mettre à jour le téléchargement',
   'bookActions.downloadForOffline': 'Télécharger pour lecture hors ligne',
+  'bookActions.savedOnThisDevice': 'Enregistré sur cet appareil',
   'bookActions.syncFurthestRead': 'Synchroniser la lecture la plus avancée',
   'bookActions.markAsRead': 'Marquer comme lu',
   'bookActions.removeDownload': 'Supprimer le téléchargement',
@@ -496,6 +502,7 @@ export const fr: PartialMessages = {
   'reader.toolbar.textAriaLabel': 'Texte, apparence de lecture',
   'reader.toolbar.textTitle': 'Apparence de lecture',
   'reader.toolbar.text': 'Texte',
+  'reader.toolbar.marksActiveAriaLabel': 'Marque-pages, page marquée, marque-pages et historique',
   'reader.toolbar.marksAriaLabel': 'Marque-pages et historique',
   'reader.toolbar.marksTitle': 'Ouvrir les marque-pages et l’historique',
   'reader.toolbar.marks': 'Repères',
@@ -525,6 +532,8 @@ export const fr: PartialMessages = {
   'reader.appearance.pageMargins': 'Marges de page',
   'reader.appearance.bottomMargin': 'Marge inférieure',
   'reader.appearance.paragraphSpacing': 'Espacement des paragraphes',
+  'reader.appearance.letterSpacing': 'Espacement des lettres',
+  'reader.appearance.wordSpacing': 'Espacement des mots',
   'reader.appearance.em': '{value} em',
   'reader.appearance.alignment': 'Alignement',
   'reader.appearance.alignmentNatural': 'Naturel',
@@ -698,6 +707,7 @@ export const fr: PartialMessages = {
   'bookLabels.byAuthor': 'par {author}',
   'bookLabels.removedFromServer': 'retiré du serveur',
   'bookLabels.updateAvailable': 'mise à jour disponible',
+  'bookLabels.cancelDownloadFor': 'Annuler le téléchargement de {title}',
   'bookLabels.downloadProgressFor': 'Progression du téléchargement de {title}',
   'bookLabels.downloadInProgress': 'Téléchargement en cours',
   'bookLabels.percentDownloaded': '{percent}% téléchargé',

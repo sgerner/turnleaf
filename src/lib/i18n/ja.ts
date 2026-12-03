@@ -154,6 +154,8 @@ export const ja: PartialMessages = {
   'library.settingsTitle': '設定',
   'library.refreshLibraryAriaLabel': 'ライブラリを更新',
   'library.refreshTitle': '更新',
+  'library.continueReadingNextVolume': '続きを読む · 次の巻',
+  'library.downloadToResumeSuffix': '· ダウンロードして再開',
   'library.continueReading': '続きを読む',
   'library.unknownAuthor': '著者不明',
   'library.complete': '完了',
@@ -250,6 +252,7 @@ export const ja: PartialMessages = {
     '別の書籍をダウンロードまたはクリーンアップ中です。完了してから再試行してください。',
   'library.msg.downloadOffline':
     'ネットワーク接続がありません。この書籍をダウンロードするには Kavita に接続してください。',
+  'library.msg.downloadCancelled': '{title} のダウンロードをキャンセルしました。',
   'library.msg.downloadingBook': '{title} をダウンロード中…',
   'library.msg.downloadAuthRejected':
     'このダウンロードの認証が Kavita に拒否されました。API キーを確認してください。',
@@ -285,6 +288,8 @@ export const ja: PartialMessages = {
     'ダウンロード済みの書籍を読み取れませんでした。ファイルは保持されています。もう一度開いてみてください。',
   'library.msg.openProgressFailed':
     '保存された読書位置を読み込めませんでした。もう一度書籍を開いてみてください。',
+  'library.msg.downloadedFileMissingOffline':
+    'ダウンロード済みファイルが見つかりません。再ダウンロードするには Kavita に接続してください。',
   'library.msg.downloadedFileMissing':
     'ダウンロード済みファイルが見つかりません。再ダウンロードしてください。',
   'library.msg.savedPositionChangedReopen':
@@ -338,6 +343,7 @@ export const ja: PartialMessages = {
   'bookActions.downloadAndOpen': 'ダウンロードして開く',
   'bookActions.updateDownload': 'ダウンロードを更新',
   'bookActions.downloadForOffline': 'オフライン用にダウンロード',
+  'bookActions.savedOnThisDevice': 'この端末に保存済み',
   'bookActions.syncFurthestRead': '最も進んだ位置に同期',
   'bookActions.markAsRead': '既読にする',
   'bookActions.removeDownload': 'ダウンロードを削除',
@@ -494,6 +500,7 @@ export const ja: PartialMessages = {
   'reader.toolbar.textAriaLabel': '文字と読書外観',
   'reader.toolbar.textTitle': '読書外観',
   'reader.toolbar.text': '文字',
+  'reader.toolbar.marksActiveAriaLabel': 'しおり（このページにしおりあり）、しおりと履歴',
   'reader.toolbar.marksAriaLabel': 'しおりと履歴',
   'reader.toolbar.marksTitle': 'しおりと履歴を開く',
   'reader.toolbar.marks': 'しおり',
@@ -523,6 +530,8 @@ export const ja: PartialMessages = {
   'reader.appearance.pageMargins': 'ページ余白',
   'reader.appearance.bottomMargin': '下余白',
   'reader.appearance.paragraphSpacing': '段落間隔',
+  'reader.appearance.letterSpacing': '文字間隔',
+  'reader.appearance.wordSpacing': '単語間隔',
   'reader.appearance.em': '{value} em',
   'reader.appearance.alignment': '文字揃え',
   'reader.appearance.alignmentNatural': '標準',
@@ -692,6 +701,7 @@ export const ja: PartialMessages = {
   'bookLabels.byAuthor': '著者 {author}',
   'bookLabels.removedFromServer': 'サーバーから削除済み',
   'bookLabels.updateAvailable': '更新あり',
+  'bookLabels.cancelDownloadFor': '{title} のダウンロードをキャンセル',
   'bookLabels.downloadProgressFor': '{title} のダウンロード進捗',
   'bookLabels.downloadInProgress': 'ダウンロード中',
   'bookLabels.percentDownloaded': '{percent}% ダウンロード済み',

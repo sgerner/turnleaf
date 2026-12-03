@@ -148,6 +148,8 @@ export const hi: PartialMessages = {
   'library.settingsTitle': 'सेटिंग्स',
   'library.refreshLibraryAriaLabel': 'लाइब्रेरी रीफ़्रेश करें',
   'library.refreshTitle': 'रीफ़्रेश करें',
+  'library.continueReadingNextVolume': 'पढ़ना जारी रखें · अगला खंड',
+  'library.downloadToResumeSuffix': '· जारी रखने के लिए डाउनलोड करें',
   'library.continueReading': 'पढ़ना जारी रखें',
   'library.unknownAuthor': 'अज्ञात लेखक',
   'library.complete': 'पूर्ण',
@@ -238,6 +240,7 @@ export const hi: PartialMessages = {
   'library.msg.refreshFailed': 'Kavita लाइब्रेरी रीफ़्रेश नहीं हो सकी। {savedBooks}',
   'library.msg.downloadBusy': 'एक पुस्तक पहले से डाउनलोड या साफ हो रही है। इसके पूरा होने के बाद प्रयास करें।',
   'library.msg.downloadOffline': 'नेटवर्क कनेक्शन नहीं है। इस पुस्तक को डाउनलोड करने के लिए Kavita से जुड़ें।',
+  'library.msg.downloadCancelled': '{title} का डाउनलोड रद्द किया गया।',
   'library.msg.downloadingBook': '{title} डाउनलोड हो रही है…',
   'library.msg.downloadAuthRejected':
     'Kavita ने इस डाउनलोड के लिए प्रमाणीकरण अस्वीकार कर दिया। अपनी API कुंजी जांचें।',
@@ -268,6 +271,8 @@ export const hi: PartialMessages = {
     'Turnleaf डाउनलोड की गई पुस्तक नहीं पढ़ सका। फ़ाइल सुरक्षित रखी गई है। इसे फिर से खोलने का प्रयास करें।',
   'library.msg.openProgressFailed':
     'Turnleaf सहेजी गई पठन स्थिति लोड नहीं कर सका। पुस्तक फिर से खोलने का प्रयास करें।',
+  'library.msg.downloadedFileMissingOffline':
+    'डाउनलोड की गई फ़ाइल गायब है। इसे फिर से डाउनलोड करने के लिए Kavita से जुड़ें।',
   'library.msg.downloadedFileMissing': 'डाउनलोड की गई फ़ाइल गायब है। इसे फिर से डाउनलोड करें।',
   'library.msg.savedPositionChangedReopen': 'सहेजी गई पठन स्थिति बदल गई। पुस्तक फिर से खोलें।',
   'library.msg.saveRemotePositionFailed':
@@ -313,6 +318,7 @@ export const hi: PartialMessages = {
   'bookActions.downloadAndOpen': 'डाउनलोड करें और खोलें',
   'bookActions.updateDownload': 'डाउनलोड अपडेट करें',
   'bookActions.downloadForOffline': 'ऑफ़लाइन पढ़ने के लिए डाउनलोड करें',
+  'bookActions.savedOnThisDevice': 'इस डिवाइस पर सहेजा गया',
   'bookActions.syncFurthestRead': 'सबसे आगे की पठन स्थिति सिंक करें',
   'bookActions.markAsRead': 'पढ़ा हुआ चिह्नित करें',
   'bookActions.removeDownload': 'डाउनलोड हटाएं',
@@ -464,6 +470,7 @@ export const hi: PartialMessages = {
   'reader.toolbar.textAriaLabel': 'टेक्स्ट, पठन रूप-रंग',
   'reader.toolbar.textTitle': 'पठन रूप-रंग',
   'reader.toolbar.text': 'टेक्स्ट',
+  'reader.toolbar.marksActiveAriaLabel': 'बुकमार्क, पृष्ठ बुकमार्क किया गया, बुकमार्क और इतिहास',
   'reader.toolbar.marksAriaLabel': 'बुकमार्क और इतिहास',
   'reader.toolbar.marksTitle': 'बुकमार्क और इतिहास खोलें',
   'reader.toolbar.marks': 'बुकमार्क',
@@ -493,6 +500,8 @@ export const hi: PartialMessages = {
   'reader.appearance.pageMargins': 'पृष्ठ हाशिया',
   'reader.appearance.bottomMargin': 'निचला हाशिया',
   'reader.appearance.paragraphSpacing': 'अनुच्छेद अंतराल',
+  'reader.appearance.letterSpacing': 'अक्षरों के बीच अंतर',
+  'reader.appearance.wordSpacing': 'शब्दों के बीच अंतर',
   'reader.appearance.em': '{value} em',
   'reader.appearance.alignment': 'संरेखण',
   'reader.appearance.alignmentNatural': 'स्वाभाविक',
@@ -659,6 +668,7 @@ export const hi: PartialMessages = {
   'bookLabels.byAuthor': 'लेखक {author}',
   'bookLabels.removedFromServer': 'सर्वर से हटाया गया',
   'bookLabels.updateAvailable': 'अपडेट उपलब्ध',
+  'bookLabels.cancelDownloadFor': '{title} का डाउनलोड रद्द करें',
   'bookLabels.downloadProgressFor': '{title} की डाउनलोड प्रगति',
   'bookLabels.downloadInProgress': 'डाउनलोड प्रगति पर है',
   'bookLabels.percentDownloaded': '{percent}% डाउनलोड हुआ',

@@ -438,7 +438,17 @@ describe('Reader sortable chapter notes panel and structured exports', () => {
     await settle();
 
     const panel = target.querySelector<HTMLElement>('#reader-annotations')!;
-    expect(panel.querySelectorAll('article')).toHaveLength(MAX_ANNOTATIONS);
+    const initialMountedArticles = panel.querySelectorAll('article');
+    expect(initialMountedArticles.length).toBeGreaterThan(0);
+    expect(initialMountedArticles.length).toBeLessThan(MAX_ANNOTATIONS);
+    expect(panel.querySelector('[data-annotation-index="0"]')?.getAttribute('aria-setsize')).toBe(
+      String(MAX_ANNOTATIONS),
+    );
+    expect(
+      panel
+        .querySelector(`[data-annotation-index="${MAX_ANNOTATIONS - 1}"]`)
+        ?.getAttribute('aria-posinset'),
+    ).toBe(String(MAX_ANNOTATIONS));
 
     const searchInput = panel.querySelector<HTMLInputElement>('#reader-annotations-search')!;
     const chapterSelect = panel.querySelector<HTMLSelectElement>('select[aria-label="Chapter"]')!;
@@ -490,7 +500,17 @@ describe('Reader sortable chapter notes panel and structured exports', () => {
     clearBtn.click();
     await settle();
 
-    expect(panel.querySelectorAll('article')).toHaveLength(MAX_ANNOTATIONS);
+    const restoredMountedArticles = panel.querySelectorAll('article');
+    expect(restoredMountedArticles.length).toBeGreaterThan(0);
+    expect(restoredMountedArticles.length).toBeLessThan(MAX_ANNOTATIONS);
+    expect(panel.querySelector('[data-annotation-index="0"]')?.getAttribute('aria-setsize')).toBe(
+      String(MAX_ANNOTATIONS),
+    );
+    expect(
+      panel
+        .querySelector(`[data-annotation-index="${MAX_ANNOTATIONS - 1}"]`)
+        ?.getAttribute('aria-posinset'),
+    ).toBe(String(MAX_ANNOTATIONS));
     expect(document.activeElement).toBe(searchInput);
   });
 

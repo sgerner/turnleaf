@@ -138,6 +138,24 @@ describe('ReaderSession', () => {
     vi.unstubAllGlobals();
   });
 
+  it('rejects startup when the final EPUB display aborts before showing a page', async () => {
+    const abort = new Error('EPUB view destroyed before display completed.');
+    abort.name = 'TurnleafViewDisplayAborted';
+    mockRendition.display.mockRejectedValue(abort);
+    const session = new ReaderSession('book.epub');
+    await expect(
+      session.open(
+        document.createElement('div'),
+        null,
+        null,
+        null,
+        defaultAppearance,
+        vi.fn(),
+        vi.fn(),
+      ),
+    ).rejects.toThrow('EPUB startup display did not complete.');
+  });
+
   it('cleans up offscreen links and selection when live contents are destroyed', async () => {
     const session = new ReaderSession('book.epub');
     const viewport = document.createElement('div');
@@ -2114,9 +2132,9 @@ describe('ReaderSession', () => {
     expect(mockBook.renderTo).toHaveBeenCalledWith(
       viewport,
       expect.objectContaining({
-        gap: 0,
+        gap: 48,
         flow: 'paginated',
-        spread: 'none',
+        spread: 'auto',
         allowScriptedContent: false,
       }),
     );
@@ -2401,6 +2419,74 @@ describe('ReaderSession', () => {
     mockRendition.display.mockClear();
     session.applyAppearance({ ...defaultAppearance, fontSize: 24 });
     expect(mockRendition.display).toHaveBeenCalledExactlyOnceWith(finalCfi);
+
+    session.destroy();
+  });
+
+  it('suppresses stale onResized restores during in-flight next() and defers post-turn viewport resize until relocated updates the chapter', async () => {
+    const resizeObserver = stubResizeObserver();
+    const firstChapterCfi = 'epubcfi(/6/2!/4/2/1:0)';
+    const secondChapterCfi = 'epubcfi(/6/4!/4/2/1:0)';
+    const onLocation = vi.fn();
+    const viewport = document.createElement('div');
+    vi.spyOn(viewport, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 412, 843));
+
+    const session = new ReaderSession('book.epub');
+    await session.open(
+      viewport,
+      firstChapterCfi,
+      null,
+      null,
+      defaultAppearance,
+      onLocation,
+      vi.fn(),
+    );
+    const relocated = getRenditionListener('relocated');
+    const resized = getRenditionListener('resized');
+    mockRendition.location = { start: { cfi: firstChapterCfi } };
+    relocated(location(firstChapterCfi, 'first.xhtml', 0));
+    onLocation.mockClear();
+    mockRendition.display.mockClear();
+    mockRendition.resize.mockClear();
+
+    let finishNextTurn!: () => void;
+    mockRendition.next.mockImplementationOnce(
+      () =>
+        new Promise<void>((resolve) => {
+          finishNextTurn = resolve;
+        }),
+    );
+    mockRendition.resize.mockImplementationOnce((width: number, height: number) => {
+      resized({ width, height });
+      if (mockRendition.location?.start?.cfi) {
+        void mockRendition.display(mockRendition.location.start.cfi);
+      }
+    });
+
+    const turnPromise = session.next();
+    expect(mockRendition.next).toHaveBeenCalledTimes(1);
+
+    // 1. System-bar hide while next() is actively executing clears rendition.location on resized so onResized cannot revert to Chapter 1.
+    resizeObserver.trigger(412, 900);
+    expect(mockRendition.resize).toHaveBeenCalledExactlyOnceWith(412, 900);
+    expect(mockRendition.display).not.toHaveBeenCalled();
+
+    finishNextTurn();
+    await turnPromise;
+
+    // 2. Once next() resolves but before reportLocation / relocated updates current from Chapter 1 to Chapter 2, a late inset resize stays deferred.
+    resizeObserver.trigger(412, 915);
+    expect(mockRendition.resize).toHaveBeenCalledTimes(1);
+
+    mockRendition.location = { start: { cfi: secondChapterCfi } };
+    relocated(location(secondChapterCfi, 'second.xhtml', 1));
+
+    expect(onLocation).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ cfi: secondChapterCfi, href: 'second.xhtml', spineIndex: 1 }),
+      'navigation',
+    );
+    expect(mockRendition.resize).toHaveBeenCalledTimes(2);
+    expect(mockRendition.resize).toHaveBeenLastCalledWith(412, 915);
 
     session.destroy();
   });
@@ -3886,9 +3972,13 @@ describe('ReaderSession', () => {
     col2Rects.mockClear();
     col2SetAttr.mockClear();
 
-    // Outer-viewport margin toggle in applyAppearance skips theme re-registration and link re-measurement.
+    // Live margin layout invalidates cached link measurements once.
     session.applyAppearance({ ...defaultAppearance, margin: 40 });
-    expect(col0Rects).not.toHaveBeenCalled();
+    expect(col0Rects).toHaveBeenCalledOnce();
+    col0Rects.mockClear();
+    col1Rects.mockClear();
+    col2Rects.mockClear();
+    col2SetAttr.mockClear();
 
     // Fractional-DPR subpixel scrollLeft (e.g. 2.625 DPR Android WebView) updates visible column incrementally
     // without calling getClientRects or rewriting offscreen column-2 tabindex.
@@ -4705,7 +4795,7 @@ describe('ReaderSession', () => {
       'html { background: transparent !important; background-color: transparent !important; color-scheme: light; box-sizing: border-box; touch-action: pan-y; }',
     );
     expect(styleEl?.textContent).toContain(
-      'padding: 0.5rem 0 0px 0 !important; box-sizing: border-box; touch-action: pan-y;',
+      'padding-top: 0.5rem !important; padding-bottom: 0px !important; box-sizing: border-box; touch-action: pan-y;',
     );
     expect(styleEl?.textContent).toContain(
       'a[href] { color: #1943ba !important; text-decoration: underline !important; text-decoration-line: underline !important; text-underline-offset: 0.15em; }',
@@ -4818,7 +4908,7 @@ describe('ReaderSession', () => {
     session.destroy();
   });
 
-  it('skips theme updates and CFI reflow for non-theme and outer-viewport appearance toggles', async () => {
+  it('skips theme updates and CFI reflow for non-layout appearance toggles', async () => {
     const chapterDoc = document.implementation.createHTMLDocument('chapter');
     mockRendition.setContents([{ document: chapterDoc }]);
     const session = new ReaderSession('book.epub');
@@ -4845,7 +4935,6 @@ describe('ReaderSession', () => {
     let current = { ...defaultAppearance };
     for (const patch of [
       {},
-      { margin: 32 },
       { progressBar: false },
       { keepAwake: true },
       { volumeButtons: true },
@@ -6343,6 +6432,206 @@ describe('ReaderSession', () => {
     container.scrollLeft = 100;
     container.dispatchEvent(new Event('scroll'));
     expect(container.scrollLeft).toBe(960);
+
+    session.destroy();
+  });
+
+  it('parses spine indices from standard EPUB CFIs without instantiating EpubCFI', () => {
+    expect(parseCfiSpineIndex('epubcfi(/6/2!/4/2/1:0)')).toBe(0);
+    expect(parseCfiSpineIndex('epubcfi(/6/4[chap01ref]!/4/2,/1:0,/1:8)')).toBe(1);
+    expect(parseCfiSpineIndex('epubcfi(/6[spine]/40[ch20]!/4/2:0)')).toBe(19);
+    expect(parseCfiSpineIndex('  epubcfi(/6/12!/4/2/1:0)  ')).toBe(5);
+
+    expect(parseCfiSpineIndex('epubcfi(/6/3!/4/2/1:0)')).toBeNull();
+    expect(parseCfiSpineIndex('epubcfi(/6/0!/4/2/1:0)')).toBeNull();
+    expect(parseCfiSpineIndex('epubcfi(/4/2/1:0)')).toBeNull();
+    expect(parseCfiSpineIndex('epubcfi(/6/2)')).toBeNull();
+    expect(parseCfiSpineIndex('non-standard-cfi')).toBeNull();
+  });
+
+  it('scopes semantic marks to active spine sections, attaches on chapter render, and diffs incrementally', async () => {
+    mockBook.spine.sections = Array.from({ length: 20 }, (_, index) => ({
+      href: `ch-${index + 1}.xhtml`,
+      index,
+    }));
+
+    const viewport = document.createElement('div');
+    const container = document.createElement('div');
+    container.className = 'epub-container';
+    viewport.append(container);
+
+    const makeSectionView = (sectionIndex: number) => {
+      const element = document.createElement('div');
+      const iframe = document.createElement('iframe');
+      element.append(iframe);
+      container.append(element);
+      const doc = document.implementation.createHTMLDocument(`ch-${sectionIndex}`);
+      doc.body.innerHTML = Array.from(
+        { length: 60 },
+        (_, pIdx) => `<p id="p-${pIdx}">Paragraph ${pIdx} in chapter ${sectionIndex} text.</p>`,
+      ).join('');
+      const createRangeSpy = vi.spyOn(doc, 'createRange');
+      const resizeCheck = vi.fn();
+      const range = vi.fn((cfi: string) => {
+        if (cfi === 'epubcfi(/4/2:0)') {
+          const fallbackRange = Document.prototype.createRange.call(doc);
+          const lastParagraph = doc.getElementById('p-59')!.firstChild as Text;
+          fallbackRange.setStart(lastParagraph, 0);
+          fallbackRange.setEnd(lastParagraph, 9);
+          return fallbackRange;
+        }
+        throw new Error('Invalid CFI');
+      });
+      return {
+        index: sectionIndex,
+        displayed: true,
+        element,
+        iframe,
+        createRangeSpy,
+        contents: {
+          document: doc,
+          window: { frameElement: iframe, scrollX: 0, scrollY: 0 },
+          sectionIndex,
+          resizeCheck,
+          range,
+        },
+      };
+    };
+
+    const session = new ReaderSession('book.epub');
+    await session.open(
+      viewport,
+      'epubcfi(/6/2!/4/2/1:0)',
+      null,
+      null,
+      { ...defaultAppearance, mode: 'light' },
+      vi.fn(),
+      vi.fn(),
+    );
+
+    const rendered = getRenditionListener('rendered');
+    const invalidCh0 = { cfi: 'epubcfi(/6/2!/4/999,/1:0,/1:5)' };
+    const ch0View = makeSectionView(0);
+    rendered({ index: 0 }, ch0View);
+
+    const allSavedAnnotations = Array.from({ length: 40 }, (_, idx) => {
+      const spineIndex = idx % 20;
+      const spineStep = (spineIndex + 1) * 2;
+      const pStep = (idx + 1) * 2;
+      return { cfi: `epubcfi(/6/${spineStep}!/4/${pStep},/1:0,/1:9)` };
+    });
+    const nonStandard = { cfi: 'epubcfi(/4/2:0)' };
+
+    ch0View.createRangeSpy.mockClear();
+    session.updateHighlights([...allSavedAnnotations, nonStandard, invalidCh0]);
+
+    expect(mockRendition.annotations.highlight).not.toHaveBeenCalled();
+    // Only Chapter 0's valid CFIs + the non-standard fallback CFI are evaluated on open (38 unopened-chapter CFIs skipped)
+    expect(ch0View.createRangeSpy).toHaveBeenCalledTimes(2);
+    expect(ch0View.contents.range.mock.calls.map(([cfi]) => cfi)).toEqual([nonStandard.cfi]);
+    expect(
+      [
+        ...ch0View.contents.document.querySelectorAll<HTMLElement>(
+          'mark.turnleaf-dom-mark[data-annotation-cfi]',
+        ),
+      ].map((mark) => mark.dataset.annotationCfi),
+    ).toEqual(['epubcfi(/6/2!/4/2,/1:0,/1:9)', 'epubcfi(/6/2!/4/42,/1:0,/1:9)', nonStandard.cfi]);
+
+    // Rendering Chapter 5 evaluates only Chapter 5's pending highlights + unscoped fallback without touching Chapter 0
+    ch0View.createRangeSpy.mockClear();
+    ch0View.contents.range.mockClear();
+    ch0View.contents.resizeCheck.mockClear();
+    const ch5View = makeSectionView(5);
+    rendered({ index: 5 }, ch5View);
+    expect(ch0View.createRangeSpy).not.toHaveBeenCalled();
+    expect(ch0View.contents.range).not.toHaveBeenCalled();
+    expect(ch0View.contents.resizeCheck).not.toHaveBeenCalled();
+    expect(ch5View.contents.range.mock.calls.map(([cfi]) => cfi)).toEqual([nonStandard.cfi]);
+    expect(
+      [
+        ...ch5View.contents.document.querySelectorAll<HTMLElement>(
+          'mark.turnleaf-dom-mark[data-annotation-cfi]',
+        ),
+      ].map((mark) => mark.dataset.annotationCfi),
+    ).toEqual([
+      'epubcfi(/6/12!/4/12,/1:0,/1:9)',
+      'epubcfi(/6/12!/4/52,/1:0,/1:9)',
+      nonStandard.cfi,
+    ]);
+
+    // Incremental addition: 1 new highlight on active Chapter 5 re-syncs only Chapter 5; 1 on unopened Chapter 12 defers
+    ch0View.createRangeSpy.mockClear();
+    ch5View.contents.range.mockClear();
+    ch5View.contents.resizeCheck.mockClear();
+    const activeNew = { cfi: 'epubcfi(/6/12!/4/90,/1:0,/1:9)' };
+    const unopenedNew = { cfi: 'epubcfi(/6/26!/4/92,/1:0,/1:9)' };
+    session.updateHighlights([
+      ...allSavedAnnotations,
+      nonStandard,
+      invalidCh0,
+      activeNew,
+      unopenedNew,
+    ]);
+    expect(ch0View.createRangeSpy).not.toHaveBeenCalled();
+    expect(ch0View.contents.range).not.toHaveBeenCalled();
+    expect(ch5View.contents.range).toHaveBeenCalledOnce();
+    expect(
+      [
+        ...ch5View.contents.document.querySelectorAll<HTMLElement>(
+          'mark.turnleaf-dom-mark[data-annotation-cfi]',
+        ),
+      ].map((mark) => mark.dataset.annotationCfi),
+    ).toContain(activeNew.cfi);
+    const lightMarksCss =
+      ch5View.contents.document.getElementById('epubjs-inserted-css-turnleaf-marks')?.textContent ??
+      '';
+
+    // Incremental removal: dropping unopened Chapter 12 + active Chapter 5 highlight re-syncs only Chapter 5
+    ch0View.createRangeSpy.mockClear();
+    ch5View.contents.range.mockClear();
+    session.updateHighlights([...allSavedAnnotations, nonStandard, invalidCh0]);
+    expect(ch0View.createRangeSpy).not.toHaveBeenCalled();
+    expect(ch0View.contents.range).not.toHaveBeenCalled();
+    expect(ch5View.contents.range).toHaveBeenCalledOnce();
+    expect(
+      [
+        ...ch5View.contents.document.querySelectorAll<HTMLElement>(
+          'mark.turnleaf-dom-mark[data-annotation-cfi]',
+        ),
+      ].map((mark) => mark.dataset.annotationCfi),
+    ).not.toContain(activeNew.cfi);
+
+    // Switching reading mode updates active mark styles without resizeCheck or touching unopened chapters
+    ch0View.contents.resizeCheck.mockClear();
+    ch5View.contents.resizeCheck.mockClear();
+    session.applyAppearance({ ...defaultAppearance, mode: 'dark' });
+    expect(ch0View.contents.resizeCheck).not.toHaveBeenCalled();
+    expect(ch5View.contents.resizeCheck).not.toHaveBeenCalled();
+    const darkMarksCss =
+      ch5View.contents.document.getElementById('epubjs-inserted-css-turnleaf-marks')?.textContent ??
+      '';
+    expect(darkMarksCss).not.toBe(lightMarksCss);
+
+    // Unloading Chapter 0 unwraps its marks and defers future Chapter 0 additions until Chapter 0 renders again
+    ch0View.createRangeSpy.mockClear();
+    ch0View.contents.range.mockClear();
+    const unloadedCallback = mockRendition.hooks.unloaded.register.mock.calls[0]?.[0] as
+      ((view: typeof ch0View) => void) | undefined;
+    unloadedCallback?.(ch0View);
+    expect(ch0View.contents.document.querySelector('mark.turnleaf-dom-mark')).toBeNull();
+    const deferredCh0 = { cfi: 'epubcfi(/6/2!/4/98,/1:0,/1:9)' };
+    session.updateHighlights([...allSavedAnnotations, nonStandard, invalidCh0, deferredCh0]);
+    expect(ch0View.createRangeSpy).not.toHaveBeenCalled();
+    expect(ch0View.contents.range).not.toHaveBeenCalled();
+
+    rendered({ index: 0 }, ch0View);
+    expect(
+      [
+        ...ch0View.contents.document.querySelectorAll<HTMLElement>(
+          'mark.turnleaf-dom-mark[data-annotation-cfi]',
+        ),
+      ].map((mark) => mark.dataset.annotationCfi),
+    ).toContain(deferredCh0.cfi);
 
     session.destroy();
   });
