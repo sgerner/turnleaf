@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- fix: remove saved reader preferences with deleted servers
+
 - fix: validate cover image formats and truncate overwritten note exports
 
 - fix(sync): keep saved progress until a remote XPath target is restored
