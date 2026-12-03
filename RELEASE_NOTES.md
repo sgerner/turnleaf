@@ -2,10 +2,15 @@
 
 ## Unreleased
 
-- fix: isolate sync receipt confirmation from conflict resolution and guard reset/remove settlement
-- fix: require durable sync upload intents and receipts before local confirmation
-- fix: route manual Reader sync through generation-bound syncWork
-- Abort stalled progress flushes, recover unconfirmed uploads, and replay deferred sync retries
+- fix: retain durable queued progress receipts and retry stalled syncs
+
+- fix: bound EPUB transfer attempts and keep offline download retries visible
+
+- feat: map and download EPUB files individually in multi-file Kavita chapters
+
+- feat: show a bookmark toggle for the visible EPUB page
+
+- perf: batch confirmed EPUB cleanup and reconcile the affected Library rows
 
 - feat: cancel EPUB downloads and retry failed downloads from the Library
 
