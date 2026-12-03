@@ -56,97 +56,11 @@ const mocks = vi.hoisted(() => {
     return spine[idx] ?? null;
   });
 
-  const annotationsByBook = new Map<string, StoredAnnotation[]>();
-
   const getPreferencesMock = vi.fn<(keys: string[]) => Promise<Map<string, string>>>(() =>
     Promise.resolve(new Map()),
   );
   const setPreferencesMock = vi.fn<(entries: ReadonlyMap<string, string>) => Promise<void>>(() =>
     Promise.resolve(),
-  );
-  const getBookAnnotationsMock = vi.fn<(bookId: string) => Promise<StoredAnnotation[]>>(
-    (bookId: string) => Promise.resolve([...(annotationsByBook.get(bookId) ?? [])]),
-  );
-  const getBookBookmarksMock = vi.fn(() => Promise.resolve([]));
-  const getBookHistoryMock = vi.fn(() => Promise.resolve([]));
-  const recordBookHistoryMock = vi.fn(() => Promise.resolve([]));
-  const saveBookAnnotationMock = vi.fn(
-    async (
-      bookId: string,
-      input: {
-        cfi: string;
-        excerpt: string;
-        note: string;
-        href?: string;
-        chapter?: string;
-        chapterTitle?: string;
-        percentage?: number;
-      },
-    ): Promise<StoredAnnotation> => {
-      const current = annotationsByBook.get(bookId) ?? [];
-      const existingIndex = current.findIndex((item) => item.cfi.trim() === input.cfi.trim());
-      const chapter = input.chapter ?? input.chapterTitle;
-      if (existingIndex >= 0) {
-        const updated: StoredAnnotation = {
-          ...current[existingIndex]!,
-          excerpt: input.excerpt,
-          note: input.note || current[existingIndex]!.note,
-          ...(input.href ? { href: input.href } : {}),
-          ...(chapter ? { chapter, chapterTitle: chapter } : {}),
-          ...(input.percentage !== undefined ? { percentage: input.percentage } : {}),
-        };
-        const next = current.map((item, idx) => (idx === existingIndex ? updated : item));
-        annotationsByBook.set(bookId, next);
-        return updated;
-      }
-      const created: StoredAnnotation = {
-        id: `${new Date().toISOString()}:${input.cfi.trim()}`,
-        cfi: input.cfi.trim(),
-        excerpt: input.excerpt.trim(),
-        note: input.note.trim(),
-        createdAt: new Date().toISOString(),
-        ...(input.href ? { href: input.href } : {}),
-        ...(chapter ? { chapter, chapterTitle: chapter } : {}),
-        ...(input.percentage !== undefined ? { percentage: input.percentage } : {}),
-      };
-      annotationsByBook.set(bookId, [...current, created]);
-      return created;
-    },
-  );
-  const updateBookAnnotationNoteMock = vi.fn(
-    async (
-      bookId: string,
-      annotationId: string,
-      note: string,
-    ): Promise<StoredAnnotation | null> => {
-      const current = annotationsByBook.get(bookId) ?? [];
-      const idx = current.findIndex((item) => item.id === annotationId);
-      if (idx < 0) return null;
-      const updated: StoredAnnotation = { ...current[idx]!, note: note.trim() };
-      const next = current.map((item, index) => (index === idx ? updated : item));
-      annotationsByBook.set(bookId, next);
-      return updated;
-    },
-  );
-  const deleteBookAnnotationMock = vi.fn(async (bookId: string, annotationId: string) => {
-    const current = annotationsByBook.get(bookId) ?? [];
-    annotationsByBook.set(
-      bookId,
-      current.filter((item) => item.id !== annotationId),
-    );
-  });
-  const saveResolvedBookAnnotationsMock = vi.fn(
-    async (bookId: string, resolved: readonly StoredAnnotation[]) => {
-      const current = annotationsByBook.get(bookId) ?? [];
-      const byId = new Map(resolved.map((item) => [item.id, item]));
-      annotationsByBook.set(
-        bookId,
-        current.map((item) => {
-          const updated = byId.get(item.id);
-          return updated ? { ...item, ...updated } : item;
-        }),
-      );
-    },
   );
 
   class MockReaderSession {
@@ -171,13 +85,11 @@ const mocks = vi.hoisted(() => {
     previous = vi.fn(() => Promise.resolve());
     display = (target?: string) => displayImpl(target);
     displayCfi = (cfi: string) => displayCfiImpl(cfi);
-    displayStudyLocation = vi.fn(() => Promise.resolve(false));
     displayServerLocation = vi.fn(() => Promise.resolve(true));
     displayServerPercentage = vi.fn(() => Promise.resolve());
     applyAppearance = vi.fn();
     updateHighlights = vi.fn();
     clearTextSelection = vi.fn();
-    describeSelection = vi.fn(() => null);
     getVisiblePassages = () => getVisiblePassagesImpl();
     tableOfContents = () => tableOfContentsImpl();
     resolveAnnotationLocation = (cfi: string, savedHref?: string) =>
@@ -195,24 +107,6 @@ const mocks = vi.hoisted(() => {
     resolveAnnotationLocationImpl,
     getPreferencesMock,
     setPreferencesMock,
-    getBookAnnotationsMock,
-    getBookBookmarksMock,
-    getBookHistoryMock,
-    recordBookHistoryMock,
-    saveBookAnnotationMock,
-    updateBookAnnotationNoteMock,
-    deleteBookAnnotationMock,
-    saveResolvedBookAnnotationsMock,
-    seedBookAnnotations: (bookId: string, items: StoredAnnotation[]) => {
-      annotationsByBook.set(
-        bookId,
-        items.map((item) => ({ ...item })),
-      );
-    },
-    getStoredAnnotations: (bookId: string) => [...(annotationsByBook.get(bookId) ?? [])],
-    clearStoredAnnotations: () => {
-      annotationsByBook.clear();
-    },
     getHandlers: () => latestHandlers,
     resetHandlers: () => {
       latestHandlers = null;
@@ -232,20 +126,8 @@ vi.mock('../database/database', async (importOriginal) => {
   const actual = await importOriginal<typeof DatabaseModule>();
   return {
     ...actual,
-    deleteBookAnnotation: mocks.deleteBookAnnotationMock,
-    deleteBookBookmark: vi.fn(),
-    getBookAnnotations: mocks.getBookAnnotationsMock,
-    getBookBookmarks: mocks.getBookBookmarksMock,
-    getBookHistory: mocks.getBookHistoryMock,
     getPreferences: mocks.getPreferencesMock,
-    recordBookHistory: mocks.recordBookHistoryMock,
-    renameBookBookmark: vi.fn(),
-    saveBookAnnotation: mocks.saveBookAnnotationMock,
-    saveBookBookmark: vi.fn(),
-    saveResolvedBookAnnotations: mocks.saveResolvedBookAnnotationsMock,
-    saveResolvedBookBookmarks: vi.fn(),
     setPreferences: mocks.setPreferencesMock,
-    updateBookAnnotationNote: mocks.updateBookAnnotationNoteMock,
   };
 });
 
@@ -322,12 +204,6 @@ describe('Reader sortable chapter notes panel and structured exports', () => {
     mocks.resolveAnnotationLocationImpl.mockClear();
     mocks.getPreferencesMock.mockReset().mockResolvedValue(new Map());
     mocks.setPreferencesMock.mockReset().mockResolvedValue(undefined);
-    mocks.clearStoredAnnotations();
-    mocks.getBookAnnotationsMock.mockClear();
-    mocks.saveBookAnnotationMock.mockClear();
-    mocks.updateBookAnnotationNoteMock.mockClear();
-    mocks.deleteBookAnnotationMock.mockClear();
-    mocks.saveResolvedBookAnnotationsMock.mockClear();
 
     document.body.innerHTML = '';
     target = document.createElement('div');
@@ -349,7 +225,7 @@ describe('Reader sortable chapter notes panel and structured exports', () => {
   });
 
   it('backfills legacy highlights on open, records metadata on new saves, sorts in reading order with newest toggle, and exports chapter Markdown', async () => {
-    mocks.seedBookAnnotations('book-notes', [
+    const legacySaved = JSON.stringify([
       {
         id: '2026-04-03T12:00:00.000Z:epubcfi(/6/6!/4/2/1:0)',
         cfi: 'epubcfi(/6/6!/4/2/1:0)',
@@ -365,6 +241,9 @@ describe('Reader sortable chapter notes panel and structured exports', () => {
         createdAt: '2026-04-05T09:00:00.000Z',
       },
     ]);
+    mocks.getPreferencesMock.mockResolvedValue(
+      new Map([['readerAnnotations:book-notes', legacySaved]]),
+    );
 
     const writeText = vi.fn<(text: string) => Promise<void>>(() => Promise.resolve());
     Object.defineProperty(navigator, 'clipboard', {
@@ -384,9 +263,13 @@ describe('Reader sortable chapter notes panel and structured exports', () => {
     });
     await settle();
 
-    // Legacy entries were backfilled via ReaderSession + TOC and persisted to study storage
-    expect(mocks.saveResolvedBookAnnotationsMock).toHaveBeenCalled();
-    const backfilled = mocks.getStoredAnnotations('book-notes');
+    // Legacy entries were backfilled via ReaderSession + TOC and persisted to local preferences
+    expect(mocks.setPreferencesMock).toHaveBeenCalled();
+    const persistedJson = mocks.setPreferencesMock.mock.calls
+      .map(([batch]) => batch.get('readerAnnotations:book-notes'))
+      .find((val): val is string => typeof val === 'string');
+    expect(persistedJson).toBeDefined();
+    const backfilled = JSON.parse(persistedJson!) as StoredAnnotation[];
     expect(backfilled).toEqual([
       expect.objectContaining({
         cfi: 'epubcfi(/6/6!/4/2/1:0)',
@@ -444,7 +327,11 @@ describe('Reader sortable chapter notes panel and structured exports', () => {
       .dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
     await settle();
 
-    const savedAll = mocks.getStoredAnnotations('book-notes');
+    const latestPersistedJson = mocks.setPreferencesMock.mock.calls
+      .map(([batch]) => batch.get('readerAnnotations:book-notes'))
+      .filter((val): val is string => typeof val === 'string')
+      .at(-1);
+    const savedAll = JSON.parse(latestPersistedJson!) as StoredAnnotation[];
     const middleHighlight = savedAll.find((item) => item.excerpt.includes('Paper lanterns'));
     expect(middleHighlight).toMatchObject({
       href: 'ch2.xhtml',
@@ -527,7 +414,9 @@ describe('Reader sortable chapter notes panel and structured exports', () => {
       },
     );
 
-    mocks.seedBookAnnotations('book-200', twoHundredItems);
+    mocks.getPreferencesMock.mockResolvedValue(
+      new Map([['readerAnnotations:book-200', JSON.stringify(twoHundredItems)]]),
+    );
 
     mounted = mount(Reader, {
       target,
@@ -549,7 +438,17 @@ describe('Reader sortable chapter notes panel and structured exports', () => {
     await settle();
 
     const panel = target.querySelector<HTMLElement>('#reader-annotations')!;
-    expect(panel.querySelectorAll('article')).toHaveLength(MAX_ANNOTATIONS);
+    const initialMountedArticles = panel.querySelectorAll('article');
+    expect(initialMountedArticles.length).toBeGreaterThan(0);
+    expect(initialMountedArticles.length).toBeLessThan(MAX_ANNOTATIONS);
+    expect(panel.querySelector('[data-annotation-index="0"]')?.getAttribute('aria-setsize')).toBe(
+      String(MAX_ANNOTATIONS),
+    );
+    expect(
+      panel
+        .querySelector(`[data-annotation-index="${MAX_ANNOTATIONS - 1}"]`)
+        ?.getAttribute('aria-posinset'),
+    ).toBe(String(MAX_ANNOTATIONS));
 
     const searchInput = panel.querySelector<HTMLInputElement>('#reader-annotations-search')!;
     const chapterSelect = panel.querySelector<HTMLSelectElement>('select[aria-label="Chapter"]')!;
@@ -601,12 +500,22 @@ describe('Reader sortable chapter notes panel and structured exports', () => {
     clearBtn.click();
     await settle();
 
-    expect(panel.querySelectorAll('article')).toHaveLength(MAX_ANNOTATIONS);
+    const restoredMountedArticles = panel.querySelectorAll('article');
+    expect(restoredMountedArticles.length).toBeGreaterThan(0);
+    expect(restoredMountedArticles.length).toBeLessThan(MAX_ANNOTATIONS);
+    expect(panel.querySelector('[data-annotation-index="0"]')?.getAttribute('aria-setsize')).toBe(
+      String(MAX_ANNOTATIONS),
+    );
+    expect(
+      panel
+        .querySelector(`[data-annotation-index="${MAX_ANNOTATIONS - 1}"]`)
+        ?.getAttribute('aria-posinset'),
+    ).toBe(String(MAX_ANNOTATIONS));
     expect(document.activeElement).toBe(searchInput);
   });
 
   it('falls back to annotation.href when displayCfi returns false and opens z-40 alertdialog on failure while preserving #reader-annotations and restoring focus', async () => {
-    mocks.seedBookAnnotations('book-jump', [
+    const saved = JSON.stringify([
       {
         id: 'ann-fallback',
         cfi: 'epubcfi(/6/4!/4/99/1:0)',
@@ -628,6 +537,7 @@ describe('Reader sortable chapter notes panel and structured exports', () => {
         percentage: 0.9,
       },
     ]);
+    mocks.getPreferencesMock.mockResolvedValue(new Map([['readerAnnotations:book-jump', saved]]));
 
     mounted = mount(Reader, {
       target,
@@ -717,7 +627,7 @@ describe('Reader sortable chapter notes panel and structured exports', () => {
       return { promise, resolve, reject };
     }
 
-    mocks.seedBookAnnotations('book-race', [
+    const saved = JSON.stringify([
       {
         id: 'ann-a',
         cfi: 'epubcfi(/6/2!/4/2/1:0)',
@@ -739,6 +649,7 @@ describe('Reader sortable chapter notes panel and structured exports', () => {
         percentage: 0.67,
       },
     ]);
+    mocks.getPreferencesMock.mockResolvedValue(new Map([['readerAnnotations:book-race', saved]]));
 
     mounted = mount(Reader, {
       target,

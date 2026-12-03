@@ -23,7 +23,6 @@ export interface BookStatusOptions {
 
 export interface OpenBookLabelOptions extends BookStatusOptions {
   includeProgress?: boolean;
-  annotationCount?: number;
 }
 
 function progressPercent(book: Pick<BookRecord, 'pages' | 'pagesRead'>): number {
@@ -78,17 +77,6 @@ export function openBookLabel(
   const resolved: OpenBookLabelOptions =
     typeof options === 'boolean' ? { includeProgress: options } : options;
   const includeProgress = resolved.includeProgress ?? true;
-  const notes = Math.max(0, Math.floor(resolved.annotationCount ?? 0));
-  if (!book.downloadPath && book.remoteAvailable === false && notes > 0) {
-    return [
-      t(notes === 1 ? 'bookLabels.viewSavedHighlightsOne' : 'bookLabels.viewSavedHighlightsOther', {
-        count: notes,
-        title: book.title,
-      }),
-      ...metadataParts(book),
-      ...statusParts(book, resolved),
-    ].join(', ');
-  }
   const parts = [t('bookLabels.openBook', { title: book.title }), ...metadataParts(book)];
 
   if (book.downloadPath) {
@@ -99,13 +87,6 @@ export function openBookLabel(
   const progress = progressPercent(book);
   if (includeProgress && progress > 0) {
     parts.push(t('bookLabels.percentComplete', { percent: Math.round(progress) }));
-  }
-  if (notes > 0) {
-    parts.push(
-      t(notes === 1 ? 'bookLabels.savedHighlightsOne' : 'bookLabels.savedHighlightsOther', {
-        count: notes,
-      }),
-    );
   }
 
   return parts.join(', ');

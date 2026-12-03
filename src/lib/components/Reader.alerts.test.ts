@@ -3,8 +3,6 @@
 import { flushSync, mount, tick, unmount } from 'svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type * as DatabaseModule from '../database/database';
-import type { StoredAnnotation } from '../reader/annotations';
-import type { StoredReaderLocation } from '../reader/bookmarks';
 import type * as SessionModule from '../reader/session';
 import type {
   ReaderIllustration,
@@ -50,47 +48,6 @@ const mocks = vi.hoisted(() => {
   const setPreferencesMock = vi.fn<(entries: ReadonlyMap<string, string>) => Promise<void>>(() =>
     Promise.resolve(),
   );
-  const getBookAnnotationsMock = vi.fn<(bookId: string) => Promise<StoredAnnotation[]>>(() =>
-    Promise.resolve([]),
-  );
-  const getBookBookmarksMock = vi.fn<(bookId: string) => Promise<StoredReaderLocation[]>>(() =>
-    Promise.resolve([]),
-  );
-  const getBookHistoryMock = vi.fn<(bookId: string) => Promise<StoredReaderLocation[]>>(() =>
-    Promise.resolve([]),
-  );
-  const recordBookHistoryMock = vi.fn<
-    (
-      bookId: string,
-      location: Omit<StoredReaderLocation, 'id' | 'savedAt' | 'label'> & { label?: string },
-    ) => Promise<StoredReaderLocation[]>
-  >(() => Promise.resolve([]));
-  const saveBookAnnotationMock = vi.fn<
-    (
-      bookId: string,
-      input: { cfi: string; excerpt: string; note: string; href?: string },
-    ) => Promise<StoredAnnotation>
-  >(async (_bookId, input) => ({
-    id: `saved:${input.cfi}`,
-    cfi: input.cfi,
-    excerpt: input.excerpt,
-    note: input.note,
-    createdAt: '2026-11-21T00:00:00.000Z',
-    ...(input.href ? { href: input.href } : {}),
-  }));
-  const saveBookBookmarkMock = vi.fn<
-    (
-      bookId: string,
-      location: Omit<StoredReaderLocation, 'id' | 'savedAt' | 'label'> & { label?: string },
-    ) => Promise<StoredReaderLocation>
-  >(async (_bookId, location) => ({
-    id: `${location.cfi}|${location.href}`,
-    cfi: location.cfi,
-    href: location.href,
-    percentage: location.percentage,
-    label: location.label ?? 'Saved bookmark',
-    savedAt: '2026-11-21T00:00:00.000Z',
-  }));
 
   const getVisiblePassagesMock = vi.fn<() => ReaderSelection[]>(() => []);
   const tableOfContentsMock = vi.fn<() => TocItem[]>(() => [
@@ -126,19 +83,6 @@ const mocks = vi.hoisted(() => {
     previous = () => previousImpl();
     display = (target?: string) => displayImpl(target);
     displayCfi = (cfi: string) => displayCfiImpl(cfi);
-    displayStudyLocation = async (target: {
-      cfi?: string | null | undefined;
-      href?: string | null | undefined;
-    }) => {
-      if (target.cfi?.trim() && (await this.displayCfi(target.cfi.trim()))) {
-        return true;
-      }
-      if (target.href?.trim()) {
-        await this.display(target.href.trim());
-        return true;
-      }
-      return false;
-    };
     displayServerLocation = (xpath: string) => displayServerLocationImpl(xpath);
     displayServerPercentage = (pct: number) => displayServerPercentageImpl(pct);
     hasPendingUserNavigation = () => hasPendingUserNavigationImpl();
@@ -147,9 +91,6 @@ const mocks = vi.hoisted(() => {
     applyAppearance = vi.fn();
     updateHighlights = vi.fn();
     clearTextSelection = vi.fn();
-    describeSelection = vi.fn(() => null);
-    resolveAnnotationLocations = vi.fn(async (items: StoredAnnotation[]) => items);
-    resolveBookmarkLocations = vi.fn(async (items: StoredReaderLocation[]) => items);
     getVisiblePassages = getVisiblePassagesMock;
     tableOfContents = tableOfContentsMock;
     search = vi.fn(() => Promise.resolve([]));
@@ -188,12 +129,6 @@ const mocks = vi.hoisted(() => {
     focusLinkReturnTargetImpl,
     getPreferencesMock,
     setPreferencesMock,
-    getBookAnnotationsMock,
-    getBookBookmarksMock,
-    getBookHistoryMock,
-    recordBookHistoryMock,
-    saveBookAnnotationMock,
-    saveBookBookmarkMock,
     tableOfContentsMock,
     getVisiblePassagesMock,
     getHandlers: () => latestHandlers,
@@ -215,20 +150,8 @@ vi.mock('../database/database', async (importOriginal) => {
   const actual = await importOriginal<typeof DatabaseModule>();
   return {
     ...actual,
-    deleteBookAnnotation: vi.fn(),
-    deleteBookBookmark: vi.fn(),
-    getBookAnnotations: mocks.getBookAnnotationsMock,
-    getBookBookmarks: mocks.getBookBookmarksMock,
-    getBookHistory: mocks.getBookHistoryMock,
     getPreferences: mocks.getPreferencesMock,
-    recordBookHistory: mocks.recordBookHistoryMock,
-    renameBookBookmark: vi.fn(),
-    saveBookAnnotation: mocks.saveBookAnnotationMock,
-    saveBookBookmark: mocks.saveBookBookmarkMock,
-    saveResolvedBookAnnotations: vi.fn(),
-    saveResolvedBookBookmarks: vi.fn(),
     setPreferences: mocks.setPreferencesMock,
-    updateBookAnnotationNote: vi.fn(),
   };
 });
 
@@ -295,26 +218,6 @@ describe('Reader alert modals and focus containment', () => {
     mocks.focusLinkReturnTargetImpl.mockReset().mockResolvedValue(true);
     mocks.getPreferencesMock.mockReset().mockResolvedValue(new Map());
     mocks.setPreferencesMock.mockReset().mockResolvedValue(undefined);
-    mocks.getBookAnnotationsMock.mockReset().mockResolvedValue([]);
-    mocks.getBookBookmarksMock.mockReset().mockResolvedValue([]);
-    mocks.getBookHistoryMock.mockReset().mockResolvedValue([]);
-    mocks.recordBookHistoryMock.mockReset().mockResolvedValue([]);
-    mocks.saveBookAnnotationMock.mockReset().mockImplementation(async (_bookId, input) => ({
-      id: `saved:${input.cfi}`,
-      cfi: input.cfi,
-      excerpt: input.excerpt,
-      note: input.note,
-      createdAt: '2026-11-21T00:00:00.000Z',
-      ...(input.href ? { href: input.href } : {}),
-    }));
-    mocks.saveBookBookmarkMock.mockReset().mockImplementation(async (_bookId, location) => ({
-      id: `${location.cfi}|${location.href}`,
-      cfi: location.cfi,
-      href: location.href,
-      percentage: location.percentage,
-      label: location.label ?? 'Saved bookmark',
-      savedAt: '2026-11-21T00:00:00.000Z',
-    }));
     mocks.getVisiblePassagesMock.mockReset().mockReturnValue([]);
     mocks.tableOfContentsMock
       .mockReset()
@@ -813,7 +716,7 @@ describe('Reader alert modals and focus containment', () => {
       value: 256,
     });
 
-    mocks.getBookBookmarksMock.mockResolvedValue([
+    const savedBookmarks = JSON.stringify([
       {
         id: 'epubcfi(/6/8!/4/2)|missing.xhtml',
         cfi: 'epubcfi(/6/8!/4/2)',
@@ -823,6 +726,9 @@ describe('Reader alert modals and focus containment', () => {
         savedAt: '2026-11-20T00:00:00.000Z',
       },
     ]);
+    mocks.getPreferencesMock.mockResolvedValue(
+      new Map([['readerBookmarks:book-runtime', savedBookmarks]]),
+    );
 
     const onBack = vi.fn();
     let backHandler = null as (() => boolean) | null;
@@ -882,11 +788,17 @@ describe('Reader alert modals and focus containment', () => {
       'This saved location is no longer available in the current EPUB.',
     );
 
-    // .reader-overlay and #reader-bookmarks stay mounted behind the z-40 alertdialog and become inert
+    // .reader-overlay and #reader-bookmarks (DialogShell reader-sheet) stay mounted behind the z-40 alertdialog and become inert
     const overlay = target.querySelector('.reader-overlay');
+    const bookmarksDialog = target.querySelector<HTMLElement>('#reader-bookmarks');
     expect(overlay).not.toBeNull();
     expect(isMarkedInert(overlay)).toBe(true);
-    expect(target.querySelector('#reader-bookmarks')).not.toBeNull();
+    expect(bookmarksDialog).not.toBeNull();
+    expect(overlay!.contains(bookmarksDialog)).toBe(true);
+    expect(bookmarksDialog!.classList.contains('dialog-card-reader-sheet')).toBe(true);
+    expect(bookmarksDialog!.querySelector(':scope > .dialog-header')).not.toBeNull();
+    expect(bookmarksDialog!.querySelector(':scope > .dialog-body')).not.toBeNull();
+    expect(bookmarksDialog!.closest('[inert]') ?? (overlay as HTMLElement).inert).toBeTruthy();
 
     const dismissBtn = Array.from(errorDialog!.querySelectorAll<HTMLButtonElement>('button')).find(
       (btn) => btn.textContent?.trim() === 'Dismiss',
@@ -1204,7 +1116,7 @@ describe('Reader alert modals and focus containment', () => {
   });
 
   it('reports standard and virtualized TOC display rejections and unavailable highlight jumps via openReaderError while restoring opener focus', async () => {
-    mocks.getBookAnnotationsMock.mockResolvedValue([
+    const savedAnnotations = JSON.stringify([
       {
         id: '2026:epubcfi(/6/12!/4/2/1:0)',
         cfi: 'epubcfi(/6/12!/4/2/1:0)',
@@ -1213,6 +1125,9 @@ describe('Reader alert modals and focus containment', () => {
         createdAt: '2026-11-21T00:00:00.000Z',
       },
     ]);
+    mocks.getPreferencesMock.mockResolvedValue(
+      new Map([['readerAnnotations:book-toc-highlights', savedAnnotations]]),
+    );
 
     mounted = mount(Reader, {
       target,
@@ -1522,21 +1437,25 @@ describe('Reader alert modals and focus containment', () => {
       .dispatchEvent(new SubmitEvent('submit', { bubbles: true, cancelable: true }));
     await settle();
 
-    expect(mocks.saveBookAnnotationMock).toHaveBeenCalledWith(
-      'book-passages',
+    const savedBatch = mocks.setPreferencesMock.mock.calls
+      .map(([entries]) => entries)
+      .filter((entries) => entries.has('readerAnnotations:book-passages'))
+      .at(-1);
+    expect(savedBatch).toBeDefined();
+    const savedAnnotations = JSON.parse(
+      savedBatch!.get('readerAnnotations:book-passages') ?? '[]',
+    ) as Array<{ cfi: string; excerpt: string; note: string }>;
+    expect(savedAnnotations).toEqual([
       expect.objectContaining({
         cfi: 'epubcfi(/6/2!/4/4/1:0)',
         excerpt: 'Second passage on page one.',
         note: 'Draft note for passage two',
       }),
-    );
+    ]);
   });
 
   it('enqueues notes, bookmarks, history, and debounced appearance synchronously ahead of immediate book reopen', async () => {
     const stored = new Map<string, string>();
-    let storedBookmarks: StoredReaderLocation[] = [];
-    let storedAnnotations: StoredAnnotation[] = [];
-    let storedHistory: StoredReaderLocation[] = [];
     let queue = Promise.resolve();
     let releaseQueue!: () => void;
 
@@ -1560,87 +1479,6 @@ describe('Reader alert modals and focus containment', () => {
         }
         return result;
       });
-      queue = next.then(
-        () => undefined,
-        () => undefined,
-      );
-      return next;
-    });
-    mocks.saveBookBookmarkMock.mockImplementation((_bookId, location) => {
-      const entry: StoredReaderLocation = {
-        id: `${location.cfi}|${location.href}`,
-        cfi: location.cfi,
-        href: location.href,
-        percentage: location.percentage,
-        label: location.label ?? 'Chapter 1 · 35%',
-        savedAt: '2026-11-21T00:00:00.000Z',
-      };
-      const next = queue.then(() => {
-        storedBookmarks = [entry, ...storedBookmarks];
-        return entry;
-      });
-      queue = next.then(
-        () => undefined,
-        () => undefined,
-      );
-      return next;
-    });
-    mocks.getBookBookmarksMock.mockImplementation(() => {
-      const next = queue.then(() => [...storedBookmarks]);
-      queue = next.then(
-        () => undefined,
-        () => undefined,
-      );
-      return next;
-    });
-    mocks.saveBookAnnotationMock.mockImplementation((_bookId, input) => {
-      const entry: StoredAnnotation = {
-        id: `saved:${input.cfi}`,
-        cfi: input.cfi,
-        excerpt: input.excerpt,
-        note: input.note,
-        createdAt: '2026-11-21T00:00:00.000Z',
-        ...(input.href ? { href: input.href } : {}),
-      };
-      const next = queue.then(() => {
-        storedAnnotations = [...storedAnnotations, entry];
-        return entry;
-      });
-      queue = next.then(
-        () => undefined,
-        () => undefined,
-      );
-      return next;
-    });
-    mocks.getBookAnnotationsMock.mockImplementation(() => {
-      const next = queue.then(() => [...storedAnnotations]);
-      queue = next.then(
-        () => undefined,
-        () => undefined,
-      );
-      return next;
-    });
-    mocks.recordBookHistoryMock.mockImplementation((_bookId, location) => {
-      const entry: StoredReaderLocation = {
-        id: `hist:${location.cfi}`,
-        cfi: location.cfi,
-        href: location.href,
-        percentage: location.percentage,
-        label: location.label ?? 'Chapter 1 · 35%',
-        savedAt: '2026-11-21T00:00:00.000Z',
-      };
-      const next = queue.then(() => {
-        storedHistory = [entry, ...storedHistory];
-        return [...storedHistory];
-      });
-      queue = next.then(
-        () => undefined,
-        () => undefined,
-      );
-      return next;
-    });
-    mocks.getBookHistoryMock.mockImplementation(() => {
-      const next = queue.then(() => [...storedHistory]);
       queue = next.then(
         () => undefined,
         () => undefined,
@@ -1718,9 +1556,6 @@ describe('Reader alert modals and focus containment', () => {
     await settle();
 
     expect(stored.size).toBe(0);
-    expect(storedBookmarks).toHaveLength(0);
-    expect(storedAnnotations).toHaveLength(0);
-    expect(storedHistory).toHaveLength(0);
     unmount(mounted);
     mounted = null;
 

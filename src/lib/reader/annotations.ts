@@ -1,6 +1,5 @@
+import { EpubCFI } from 'epubjs';
 import { parseStoredArray } from './preferences';
-
-export type StudySyncState = 'synced' | 'pending_create' | 'pending_update' | 'pending_delete';
 
 export interface AnnotationLocationMetadata {
   href?: string;
@@ -14,16 +13,6 @@ export interface StoredAnnotation extends AnnotationLocationMetadata {
   excerpt: string;
   note: string;
   createdAt: string;
-  updatedAt?: string;
-  remoteId?: number | null;
-  xpath?: string | null;
-  endingXPath?: string | null;
-  pageNumber?: number;
-  context?: string | null;
-  chapterTitle?: string | null;
-  slotIndex?: number;
-  containsSpoiler?: boolean;
-  syncState?: StudySyncState;
 }
 
 export type AnnotationSortOrder = 'reading' | 'newest';
@@ -44,17 +33,25 @@ export interface AnnotationsMarkdownOptions {
 
 export const MAX_ANNOTATIONS = 200;
 
-interface ComparableCfiComponent {
-  steps: number[];
-  offset: number | null;
+interface InternalCfiStep {
+  index?: unknown;
 }
 
-interface ComparableCfi {
-  spinePos: number;
-  steps: number[];
-  offset: number | null;
+interface InternalCfiComponent {
+  steps?: InternalCfiStep[];
+  terminal?: {
+    offset?: number | null;
+  } | null;
 }
 
+type InternalEpubCfi = EpubCFI & {
+  base?: InternalCfiComponent;
+  path?: InternalCfiComponent;
+  start?: InternalCfiComponent | null;
+  end?: InternalCfiComponent | null;
+};
+
+const sharedEpubCfi = new EpubCFI();
 const ISO_DATE_ONLY_PATTERN = /^(\d{4})-(\d{2})-(\d{2})$/;
 const ISO_DATE_TIME_PATTERN = /^\d{4}-\d{2}-\d{2}[T\s]/;
 
@@ -104,10 +101,6 @@ function isRawAnnotation(value: unknown): value is RawAnnotationRecord {
   );
 }
 
-export function isStoredAnnotation(value: unknown): value is StoredAnnotation {
-  return isRawAnnotation(value);
-}
-
 export function serializeAnnotations(annotations: readonly StoredAnnotation[]): string {
   return JSON.stringify(annotations);
 }
@@ -123,52 +116,20 @@ export function parseAnnotations(raw: string | null): StoredAnnotation[] {
   }));
 }
 
-type AddAnnotationStudyMetadata = Partial<
-  Pick<
-    StoredAnnotation,
-    | 'xpath'
-    | 'endingXPath'
-    | 'pageNumber'
-    | 'context'
-    | 'chapterTitle'
-    | 'slotIndex'
-    | 'containsSpoiler'
-    | 'syncState'
-  >
->;
-
-export type AddAnnotationMetadata = AnnotationLocationMetadata & AddAnnotationStudyMetadata;
-
-function pickStudyMetadata(
-  metadata?: AddAnnotationStudyMetadata | null,
-): AddAnnotationStudyMetadata {
-  if (!metadata || typeof metadata !== 'object') return {};
-  const result: AddAnnotationStudyMetadata = {};
-  if (metadata.xpath !== undefined) result.xpath = metadata.xpath;
-  if (metadata.endingXPath !== undefined) result.endingXPath = metadata.endingXPath;
-  if (metadata.pageNumber !== undefined) result.pageNumber = metadata.pageNumber;
-  if (metadata.context !== undefined) result.context = metadata.context;
-  if (metadata.chapterTitle !== undefined) result.chapterTitle = metadata.chapterTitle;
-  if (metadata.slotIndex !== undefined) result.slotIndex = metadata.slotIndex;
-  if (metadata.containsSpoiler !== undefined) result.containsSpoiler = metadata.containsSpoiler;
-  if (metadata.syncState !== undefined) result.syncState = metadata.syncState;
-  return result;
-}
-
 export function addAnnotation(
   annotations: StoredAnnotation[],
   cfi: string,
   excerpt: string,
   note: string,
   createdAt?: string,
-  metadata?: AddAnnotationMetadata,
+  metadata?: AnnotationLocationMetadata,
 ): StoredAnnotation[];
 export function addAnnotation(
   annotations: StoredAnnotation[],
   cfi: string,
   excerpt: string,
   note: string,
-  metadata: AddAnnotationMetadata & { createdAt?: string },
+  metadata: AnnotationLocationMetadata & { createdAt?: string },
 ): StoredAnnotation[];
 export function addAnnotation(
   annotations: StoredAnnotation[],
@@ -176,8 +137,8 @@ export function addAnnotation(
   excerpt: string,
   note: string,
   createdAtOrMetadata:
-    string | (AddAnnotationMetadata & { createdAt?: string }) = new Date().toISOString(),
-  metadataArg?: AddAnnotationMetadata,
+    string | (AnnotationLocationMetadata & { createdAt?: string }) = new Date().toISOString(),
+  metadataArg?: AnnotationLocationMetadata,
 ): StoredAnnotation[] {
   const trimmedCfi = cfi.trim();
   const trimmedExcerpt = excerpt.trim();
@@ -188,10 +149,7 @@ export function addAnnotation(
       ? createdAtOrMetadata
       : (createdAtOrMetadata?.createdAt ?? new Date().toISOString());
   const rawMetadata = typeof createdAtOrMetadata === 'string' ? metadataArg : createdAtOrMetadata;
-  const normalizedMetadata = {
-    ...pickStudyMetadata(rawMetadata),
-    ...normalizeLocationMetadata(rawMetadata),
-  };
+  const normalizedMetadata = normalizeLocationMetadata(rawMetadata);
 
   const trimmedNote = note.trim().slice(0, 2000);
   const existing = annotations.find((annotation) => annotation.cfi === trimmedCfi);
@@ -234,91 +192,41 @@ export function removeAnnotation(annotations: StoredAnnotation[], id: string): S
   return annotations.filter((annotation) => annotation.id !== id);
 }
 
-function parseCfiComponent(componentStr: string): ComparableCfiComponent | null {
-  const parts = componentStr.split(':');
-  const rawSteps = (parts[0] ?? '').split('/');
-  if (rawSteps[0] === '') {
-    rawSteps.shift();
-  }
-  const steps: number[] = [];
-  for (const stepStr of rawSteps) {
-    const num = Number.parseInt(stepStr, 10);
-    if (Number.isNaN(num)) return null;
-    const index = num % 2 === 0 ? num / 2 - 1 : (num - 1) / 2;
-    if (!Number.isFinite(index)) return null;
-    steps.push(index);
-  }
-  let offset: number | null = null;
-  if (parts.length > 1) {
-    const terminalStr = parts[1] ?? '';
-    const parsedOffset = Number.parseInt(terminalStr.split('[')[0] ?? '', 10);
-    if (Number.isFinite(parsedOffset)) {
-      offset = parsedOffset;
-    }
-  }
-  return { steps, offset };
+function hasValidSteps(steps: InternalCfiStep[] | undefined): steps is InternalCfiStep[] {
+  return (
+    Array.isArray(steps) &&
+    steps.every(
+      (step) => Boolean(step) && typeof step.index === 'number' && Number.isFinite(step.index),
+    )
+  );
 }
 
-function parseComparableCfi(rawCfi: string): ComparableCfi | null {
+function parseComparableCfi(rawCfi: string): EpubCFI | null {
   const trimmed = rawCfi.trim();
-  if (!trimmed.startsWith('epubcfi(') || !trimmed.endsWith(')') || !trimmed.includes('!')) {
+  if (!trimmed || !trimmed.includes('!')) return null;
+  try {
+    if (!sharedEpubCfi.isCfiString(trimmed)) return null;
+    const parsed = new EpubCFI(trimmed) as InternalEpubCfi;
+    if (
+      typeof parsed.spinePos !== 'number' ||
+      !Number.isFinite(parsed.spinePos) ||
+      parsed.spinePos < 0
+    ) {
+      return null;
+    }
+    if (!hasValidSteps(parsed.base?.steps) || parsed.base.steps.length < 2) return null;
+    if (!hasValidSteps(parsed.path?.steps)) return null;
+    if (parsed.range) {
+      if (!hasValidSteps(parsed.start?.steps) || !hasValidSteps(parsed.end?.steps)) return null;
+      if (parsed.path.steps.length + parsed.start.steps.length === 0) return null;
+    } else if (parsed.path.steps.length === 0) {
+      return null;
+    }
+    if (sharedEpubCfi.compare(parsed, parsed) !== 0) return null;
+    return parsed;
+  } catch {
     return null;
   }
-  const inner = trimmed.slice(8, -1);
-  const indirection = inner.split('!');
-  if (!indirection[0] || !indirection[1]) return null;
-
-  const base = parseCfiComponent(indirection[0]);
-  if (!base || base.steps.length < 2) return null;
-  const spinePos = base.steps[1];
-  if (spinePos === undefined || !Number.isFinite(spinePos) || spinePos < 0) return null;
-
-  const allRanges = inner.split(',');
-  if (allRanges.length !== 1 && allRanges.length !== 3) return null;
-
-  const pathRanges = indirection[1].split(',');
-  const path = parseCfiComponent(pathRanges[0] ?? '');
-  if (!path) return null;
-
-  if (allRanges.length === 3) {
-    const start = parseCfiComponent(allRanges[1] ?? '');
-    const end = parseCfiComponent(allRanges[2] ?? '');
-    if (!start || !end) return null;
-    if (path.steps.length + start.steps.length === 0) return null;
-    return {
-      spinePos,
-      steps: [...path.steps, ...start.steps],
-      offset: start.offset,
-    };
-  }
-
-  if (path.steps.length === 0) return null;
-  return {
-    spinePos,
-    steps: path.steps,
-    offset: path.offset,
-  };
-}
-
-function compareComparableCfi(left: ComparableCfi, right: ComparableCfi): number {
-  if (left.spinePos !== right.spinePos) {
-    return left.spinePos > right.spinePos ? 1 : -1;
-  }
-  for (let i = 0; i < left.steps.length; i += 1) {
-    const stepA = left.steps[i]!;
-    const stepB = right.steps[i];
-    if (stepB === undefined) return 1;
-    if (stepA !== stepB) return stepA > stepB ? 1 : -1;
-  }
-  if (left.steps.length < right.steps.length) {
-    return -1;
-  }
-  const offsetA = left.offset ?? 0;
-  const offsetB = right.offset ?? 0;
-  if (offsetA !== offsetB) {
-    return offsetA > offsetB ? 1 : -1;
-  }
-  return 0;
 }
 
 function compareCreatedAtAscending(left: StoredAnnotation, right: StoredAnnotation): number {
@@ -357,8 +265,12 @@ export function sortAnnotations(
     }))
     .sort((a, b) => {
       if (a.parsedCfi && b.parsedCfi) {
-        const cmp = compareComparableCfi(a.parsedCfi, b.parsedCfi);
-        if (cmp !== 0) return cmp;
+        try {
+          const cmp = sharedEpubCfi.compare(a.parsedCfi, b.parsedCfi);
+          if (cmp !== 0) return cmp;
+        } catch {
+          // Fall back to createdAt ordering if EpubCFI comparison fails unexpectedly.
+        }
       } else if (a.parsedCfi && !b.parsedCfi) {
         return -1;
       } else if (!a.parsedCfi && b.parsedCfi) {
@@ -381,7 +293,7 @@ export function annotationChapters(annotations: readonly StoredAnnotation[]): st
   const seen = new Set<string>();
   const chapters: string[] = [];
   for (const annotation of ordered) {
-    const chapter = (annotation.chapter ?? annotation.chapterTitle ?? '').trim();
+    const chapter = annotation.chapter?.trim();
     if (chapter && !seen.has(chapter)) {
       seen.add(chapter);
       chapters.push(chapter);
@@ -404,8 +316,7 @@ export function filterAnnotations(
   }
 
   return sorted.filter((annotation) => {
-    const annotationChapter = (annotation.chapter ?? annotation.chapterTitle ?? '').trim();
-    if (chapterFilter && annotationChapter !== chapterFilter) {
+    if (chapterFilter && (annotation.chapter?.trim() ?? '') !== chapterFilter) {
       return false;
     }
     const hasNote = annotation.note.trim().length > 0;
@@ -415,7 +326,7 @@ export function filterAnnotations(
     if (normalizedQuery) {
       const excerptMatch = annotation.excerpt.toLowerCase().includes(normalizedQuery);
       const noteMatch = annotation.note.toLowerCase().includes(normalizedQuery);
-      const chapterMatch = annotationChapter.toLowerCase().includes(normalizedQuery);
+      const chapterMatch = (annotation.chapter ?? '').toLowerCase().includes(normalizedQuery);
       if (!excerptMatch && !noteMatch && !chapterMatch) return false;
     }
     return true;
@@ -462,7 +373,7 @@ function resolveMarkdownChapterHeading(
   annotation: StoredAnnotation,
   defaultChapter: string,
 ): string {
-  const chapter = (annotation.chapter ?? annotation.chapterTitle ?? '').replace(/\s+/g, ' ').trim();
+  const chapter = annotation.chapter?.replace(/\s+/g, ' ').trim();
   if (chapter) return chapter;
   const fallback = defaultChapter.replace(/\s+/g, ' ').trim();
   return fallback || 'Highlights';
@@ -502,32 +413,5 @@ export function annotationsMarkdown(
     if (annotation.note) lines.push(annotation.note, '');
   }
 
-  return `${lines.join('\n').trim()}\n`;
-}
-
-export function libraryAnnotationsMarkdown(
-  books: ReadonlyArray<{
-    title: string;
-    author?: string | null;
-    annotations: readonly StoredAnnotation[];
-  }>,
-): string {
-  const nonEmpty = books.filter((entry) => entry.annotations.length > 0);
-  if (nonEmpty.length === 1 && nonEmpty[0]) {
-    return annotationsMarkdown(nonEmpty[0].title, [...nonEmpty[0].annotations]);
-  }
-  const lines = ['# Highlights and notes', ''];
-  for (const entry of nonEmpty) {
-    lines.push(`## ${entry.title}${entry.author ? ` — ${entry.author}` : ''}`, '');
-    for (const annotation of entry.annotations) {
-      lines.push(
-        `### ${annotation.createdAt}`,
-        '',
-        `> ${annotation.excerpt.replaceAll('\n', ' ')}`,
-        '',
-      );
-      if (annotation.note) lines.push(annotation.note, '');
-    }
-  }
   return `${lines.join('\n').trim()}\n`;
 }

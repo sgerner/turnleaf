@@ -59,7 +59,12 @@ const ACTUAL_TYPES = new Set([
   'undefined',
 ]);
 
-const LOCAL_ENDPOINTS = new Set(['local/credentials', 'local/database', 'local/setup']);
+const LOCAL_ENDPOINTS = new Set([
+  'github/releases/latest',
+  'local/credentials',
+  'local/database',
+  'local/setup',
+]);
 
 function sanitizeEndpoint(value: string): string {
   if (LOCAL_ENDPOINTS.has(value)) return value;
@@ -137,22 +142,24 @@ const ALLOWED = new Set([
   'download-storage-cleanup',
   'download-transfer',
   'download-validation',
+  'http-error',
   'insecure-http-blocked',
   'invalid-field',
   'invalid-json',
   'invalid-response',
   'invalid-server-url',
-  'library-annotations-sync-failed',
   'library-refresh-failed',
   'missing-auth-key',
   'missing-field',
   'network',
   'network-error',
   'no-book-libraries',
+  'rate-limited',
   'server',
   'server-save-failed',
   'setup-failed',
   'stale-credential-persist-failed',
+  'timeout',
 ]);
 
 function sanitizeDetail(value: string | undefined): string | undefined {
@@ -439,7 +446,7 @@ export function exportDiagnostics(context: DiagnosticContext): string {
     `App version: ${sanitizeContextValue(context.appVersion, 32)}`,
     `Platform: ${sanitizeContextValue(context.platform, 24)}`,
     `Kavita version: ${sanitizeContextValue(context.kavitaVersion, 32)}`,
-    'Server address, API key, book titles, bookmark titles, highlights, notes, and response bodies are not included.',
+    'Server address, API key, book titles, and response bodies are not included.',
     `Events: ${diagnostics.length}`,
     '',
   ];

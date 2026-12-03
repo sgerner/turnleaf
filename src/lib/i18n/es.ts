@@ -11,11 +11,13 @@ export const es: PartialMessages = {
   'common.back': 'Volver',
   'common.light': 'Claro',
   'common.dark': 'Oscuro',
+  'common.eink': 'Tinta electrónica',
   'common.opensInNewTab': '(se abre en una nueva pestaña)',
   'confirm.errorFailed': 'No se pudo completar la acción. Inténtalo de nuevo.',
 
   // App shell, startup & release banner
   'app.openingAriaLabel': 'Abriendo Turnleaf',
+  'app.setupToolbarAriaLabel': 'Apariencia e idioma de configuración',
   'app.openingLibrary': 'Abriendo tu biblioteca…',
   'app.startupErrorTitle': 'No se puede abrir Turnleaf',
   'app.updateAvailable': 'Actualización disponible',
@@ -23,6 +25,8 @@ export const es: PartialMessages = {
   'app.updateFoundManual': 'Hay una versión más reciente disponible en GitHub.',
   'app.downloadApk': 'Descargar APK',
   'app.releaseNotes': 'Notas de la versión',
+  'app.releasePublishedOn': 'Publicado el {date}',
+  'app.releaseApkSize': 'APK de {size} MB',
   'app.enterAuthKey': 'Introducir clave de autenticación',
   'app.resetLocalData': 'Restablecer datos locales',
   'app.resetting': 'Restableciendo…',
@@ -150,14 +154,12 @@ export const es: PartialMessages = {
   'library.refreshing': 'Actualizando biblioteca',
   'library.booksCount': '{visible} de {total} libros',
   'library.booksCountSentence': '{visible} de {total} libros.',
-  'library.openNotesAriaLabel': 'Abrir resaltados y notas',
-  'library.openNotesCountAriaLabel': 'Abrir resaltados y notas ({count})',
-  'library.notesTitle': 'Resaltados y notas',
-  'library.notesShort': 'Notas',
   'library.openSettingsAriaLabel': 'Abrir ajustes',
   'library.settingsTitle': 'Ajustes',
   'library.refreshLibraryAriaLabel': 'Actualizar biblioteca',
   'library.refreshTitle': 'Actualizar',
+  'library.continueReadingNextVolume': 'Seguir leyendo · Siguiente volumen',
+  'library.downloadToResumeSuffix': '· Descargar para continuar',
   'library.continueReading': 'Seguir leyendo',
   'library.unknownAuthor': 'Autor desconocido',
   'library.complete': 'completado',
@@ -185,6 +187,10 @@ export const es: PartialMessages = {
   'library.allAuthors': 'Todos los autores',
   'library.series': 'Serie',
   'library.allSeries': 'Todas las series',
+  'library.activeAuthorChip': 'Autor: {author}',
+  'library.clearAuthorChipAriaLabel': 'Autor: {author}, borrar filtro',
+  'library.activeSeriesChip': 'Serie: {series}',
+  'library.clearSeriesChipAriaLabel': 'Serie: {series}, borrar filtro',
   'library.clearFilterValue': 'Borrar filtro de {label}',
   'library.filterSelectedAnnouncement': '{label}: {value}',
   'library.filterMatchesShown': '{shown} opciones disponibles.',
@@ -214,10 +220,10 @@ export const es: PartialMessages = {
   'library.cleaningUp': 'Limpiando…',
   'library.retryCleanup': 'Reintentar limpieza',
   'library.retryDownload': 'Reintentar descarga',
-  'library.syncFailedOne': '{count} actualización de sincronización falló y sigue en cola.',
-  'library.syncFailedOther': '{count} actualizaciones de sincronización fallaron y siguen en cola.',
-  'library.syncPendingOne': '{count} actualización pendiente de sincronizar.',
-  'library.syncPendingOther': '{count} actualizaciones pendientes de sincronizar.',
+  'library.syncFailedOne': '{count} actualización de progreso falló y sigue en cola.',
+  'library.syncFailedOther': '{count} actualizaciones de progreso fallaron y siguen en cola.',
+  'library.syncPendingOne': '{count} actualización de progreso esperando sincronización.',
+  'library.syncPendingOther': '{count} actualizaciones de progreso esperando sincronización.',
   'library.lastError': 'Último error: {error}',
   'library.syncErrorHint':
     'Comprueba tu conexión con Kavita o abre Ajustes para copiar el diagnóstico.',
@@ -231,12 +237,12 @@ export const es: PartialMessages = {
   'library.msg.showingSaved': 'Mostrando tu biblioteca guardada.',
   'library.msg.noSavedBooksYet': 'Todavía no hay libros guardados.',
   'library.msg.syncOffline':
-    'Sin conexión. El progreso, los marcadores y las notas pendientes se reintentarán cuando Kavita esté disponible.',
-  'library.msg.progressSynced': 'Progreso de lectura, marcadores y notas sincronizados.',
+    'Sin conexión. El progreso de lectura se sincronizará cuando Kavita esté disponible.',
+  'library.msg.progressSynced': 'Progreso de lectura sincronizado.',
   'library.msg.syncAuthRejected':
     'Kavita rechazó la clave guardada. Actualízala en Ajustes para sincronizar el progreso.',
   'library.msg.syncWaiting':
-    'Algunas actualizaciones están pendientes de sincronizar. Reintenta cuando Kavita esté disponible.',
+    'Parte del progreso de lectura está pendiente de sincronizar. Reintenta cuando Kavita esté disponible.',
   'library.msg.bookReadyOffline': '{title} está listo sin conexión.',
   'library.msg.refreshedCanRetry':
     'Estado de la biblioteca actualizado. Puedes reintentar la descarga.',
@@ -255,6 +261,7 @@ export const es: PartialMessages = {
     'Ya hay un libro descargándose o limpiándose. Inténtalo de nuevo cuando termine.',
   'library.msg.downloadOffline':
     'Sin conexión de red. Conéctate a Kavita para descargar este libro.',
+  'library.msg.downloadCancelled': 'Descarga de {title} cancelada.',
   'library.msg.downloadingBook': 'Descargando {title}…',
   'library.msg.downloadAuthRejected':
     'Kavita rechazó la autenticación para esta descarga. Comprueba tu clave de API.',
@@ -289,6 +296,8 @@ export const es: PartialMessages = {
     'Turnleaf no pudo leer el libro descargado. El archivo se conservó. Intenta abrirlo de nuevo.',
   'library.msg.openProgressFailed':
     'Turnleaf no pudo cargar la posición de lectura guardada. Intenta abrir el libro de nuevo.',
+  'library.msg.downloadedFileMissingOffline':
+    'Falta el archivo descargado. Conéctate a Kavita para descargarlo de nuevo.',
   'library.msg.downloadedFileMissing': 'Falta el archivo descargado. Descárgalo de nuevo.',
   'library.msg.savedPositionChangedReopen':
     'La posición de lectura guardada cambió. Abre el libro de nuevo.',
@@ -338,9 +347,10 @@ export const es: PartialMessages = {
   'bookActions.downloadAndOpen': 'Descargar y abrir',
   'bookActions.updateDownload': 'Actualizar descarga',
   'bookActions.downloadForOffline': 'Descargar para leer sin conexión',
-  'bookActions.viewNotes': 'Ver resaltados y notas',
-  'bookActions.viewNotesCount': 'Ver resaltados y notas ({count})',
+  'bookActions.savedOnThisDevice': 'Guardado en este dispositivo',
   'bookActions.syncFurthestRead': 'Sincronizar lectura más avanzada',
+  'bookActions.filterBySeries': 'Filtrar por serie: {series}',
+  'bookActions.filterByAuthor': 'Filtrar por autor: {author}',
   'bookActions.markAsRead': 'Marcar como leído',
   'bookActions.removeDownload': 'Eliminar descarga',
 
@@ -381,8 +391,11 @@ export const es: PartialMessages = {
   'conflict.descriptionSuffix': '.',
   'conflict.thisDevice': 'Este dispositivo',
   'conflict.kavita': 'Kavita',
-  'conflict.pageOf': 'Página {page} de {total}',
-  'conflict.page': 'Página {page}',
+  'conflict.percentWithChapter': '{percent}% ({chapter})',
+  'conflict.percentSectionOf': '{percent}% (Sección {section} de {total})',
+  'conflict.percentSection': '{percent}% (Sección {section})',
+  'conflict.percentOnly': '{percent}%',
+  'conflict.section': 'Sección {section}',
   'conflict.continueLocal': 'Continuar desde este dispositivo',
   'conflict.continueKavita': 'Continuar desde Kavita',
   'conflict.savingChoice': 'Guardando elección…',
@@ -445,7 +458,7 @@ export const es: PartialMessages = {
   'settings.deleteServer': 'Eliminar servidor',
   'settings.storageTitle': 'Almacenamiento y mantenimiento',
   'settings.storageDescription':
-    'Los archivos EPUB descargados y el historial de páginas reciente permanecen en este dispositivo, mientras que el progreso de lectura, los marcadores, los resaltados y las notas se sincronizan con Kavita cuando hay conexión. Borrar portadas o eliminar descargas borra los archivos locales sin modificar Kavita.',
+    'Las descargas y el progreso de lectura permanecen en este dispositivo. Borrar las portadas es seguro; eliminar las descargas borra los archivos EPUB locales pero no cambia Kavita.',
   'settings.clearCoverCache': 'Borrar caché de portadas',
   'settings.removeAllDownloads': 'Eliminar todos los libros descargados',
   'settings.downloadedStorage': 'Espacio de descargas',
@@ -457,9 +470,20 @@ export const es: PartialMessages = {
   'settings.checkingForUpdates': 'Buscando actualizaciones…',
   'settings.noUpdatesFound': 'No se encontró una versión más reciente para Turnleaf {version}.',
   'settings.updatesOffline': 'Conéctate a internet para buscar actualizaciones.',
+  'settings.openGithubReleases': 'Abrir GitHub Releases',
+  'settings.updatesErrorRateLimited':
+    'Se alcanzó el límite de solicitudes de GitHub. Inténtalo más tarde o abre GitHub Releases.',
+  'settings.updatesErrorTimeout':
+    'Se agotó el tiempo de espera al consultar GitHub Releases. Comprueba tu conexión o abre GitHub Releases.',
+  'settings.updatesErrorHttpStatus':
+    'GitHub Releases devolvió HTTP {status}. Inténtalo más tarde o abre GitHub Releases.',
+  'settings.updatesErrorHttp':
+    'GitHub Releases devolvió una respuesta inesperada. Inténtalo más tarde o abre GitHub Releases.',
+  'settings.updatesErrorNetwork':
+    'No se pudo conectar con GitHub Releases. Comprueba tu conexión a internet o abre GitHub Releases.',
   'settings.deleteServerConfirmTitle': '¿Eliminar este servidor?',
   'settings.deleteServerConfirmBody':
-    'Esto elimina la conexión del servidor, los libros descargados, las portadas en caché, el progreso de lectura, los marcadores, los resaltados, las notas y el historial reciente de este servidor en este dispositivo. Los elementos ya sincronizados en Kavita no se eliminan.',
+    'Esto elimina la conexión del servidor, los libros descargados, las portadas en caché y el progreso local de este dispositivo.',
   'settings.deleting': 'Eliminando…',
   'settings.deleteNow': 'Eliminar ahora',
   'settings.error.deleteServerPartial':
@@ -471,26 +495,6 @@ export const es: PartialMessages = {
   'settings.error.deleteServerGeneric':
     'No se pudo eliminar el servidor de forma segura. La conexión se mantuvo; reintenta Eliminar servidor.',
 
-  // Library highlights & notes modal
-  'library.notes.title': 'Resaltados y notas',
-  'library.notes.closeAriaLabel': 'Cerrar resaltados y notas',
-  'library.notes.description':
-    'Explora y exporta los resaltados y notas guardados en tu biblioteca sin descargar ni abrir libros. Los cambios se sincronizan con Kavita cuando hay conexión.',
-  'library.notes.bookFilterLabel': 'Libro',
-  'library.notes.allAnnotatedBooks': 'Todos los libros con notas ({count})',
-  'library.notes.syncing': 'Sincronizando…',
-  'library.notes.syncWithKavita': 'Sincronizar con Kavita',
-  'library.notes.offlineSaved':
-    'Sin conexión. Mostrando resaltados y notas guardados en este dispositivo.',
-  'library.notes.synced': 'Resaltados y notas sincronizados con Kavita.',
-  'library.notes.syncFailed':
-    'No se pudieron sincronizar los resaltados y las notas con Kavita ahora mismo.',
-  'library.notes.markdownExported': 'Markdown exportado.',
-  'library.notes.emptyForBook': 'Aún no hay resaltados ni notas guardados para este libro.',
-  'library.notes.emptyAll':
-    'Aún no hay resaltados ni notas guardados. Selecciona texto en un libro o sincroniza con Kavita para ver tus notas aquí.',
-  'library.notes.removedFromKavita': 'Eliminado de Kavita',
-
   // Reader shell, toolbar & navigation
   'reader.openingBook': 'Abriendo libro…',
   'reader.sectionFallback': 'Sección {index}',
@@ -501,7 +505,9 @@ export const es: PartialMessages = {
   'reader.copyText': 'Copiar texto',
   'reader.liveLocation': '{section}, página {page} de {total}, {progress} completado.',
   'reader.keyboardHelp':
-    'Usa Izquierda o Re Pág para la página anterior. Usa Derecha, Av Pág o Espacio para la página siguiente. Pulsa Escape para cerrar un panel del lector o quitar la selección.',
+    'Usa Izquierda, Arriba, Re Pág o Mayús+Espacio para la página anterior. Usa Derecha, Abajo, Av Pág o Espacio para la página siguiente. Pulsa Escape para cerrar un panel del lector o quitar la selección.',
+  'reader.keyboardHelpRtl':
+    'Usa Derecha, Arriba, Re Pág o Mayús+Espacio para la página anterior. Usa Izquierda, Abajo, Av Pág o Espacio para la página siguiente. Pulsa Escape para cerrar un panel del lector o quitar la selección.',
   'reader.pageNavigationAriaLabel': 'Navegación de páginas',
   'reader.previousPage': 'Página anterior',
   'reader.nextPage': 'Página siguiente',
@@ -509,12 +515,17 @@ export const es: PartialMessages = {
   'reader.hideControls': 'Ocultar controles de lectura',
   'reader.returnToLinkAriaLabel': 'Volver al enlace de origen',
   'reader.returnToLink': 'Volver al enlace',
+  'reader.returnToPreviousAriaLabel': 'Volver a la posición de lectura anterior',
+  'reader.returnToPreviousPage': 'Volver a la página anterior',
+  'reader.pageOfProgress': 'Página {page} de {total} · {progress}',
+  'reader.scrubBookProgressAriaLabel': 'Deslizar el progreso de lectura del libro',
   'reader.bookProgressAriaLabel': 'Progreso de lectura del libro',
   'reader.toolbar.backAriaLabel': 'Volver a la biblioteca',
   'reader.toolbar.contents': 'Índice',
   'reader.toolbar.textAriaLabel': 'Texto, apariencia de lectura',
   'reader.toolbar.textTitle': 'Apariencia de lectura',
   'reader.toolbar.text': 'Texto',
+  'reader.toolbar.marksActiveAriaLabel': 'Marcadores, página marcada, marcadores e historial',
   'reader.toolbar.marksAriaLabel': 'Marcadores e historial',
   'reader.toolbar.marksTitle': 'Abrir marcadores e historial',
   'reader.toolbar.marks': 'Marcas',
@@ -538,12 +549,17 @@ export const es: PartialMessages = {
   'reader.appearance.fontBook': 'Serif de libro',
   'reader.appearance.fontSans': 'Sans moderna',
   'reader.appearance.fontAccessible': 'Accesible',
+  'reader.appearance.fontDyslexic': 'OpenDyslexic',
+  'reader.appearance.fontPublisher': 'Predeterminada editorial',
   'reader.appearance.textSize': 'Tamaño de texto',
   'reader.appearance.pixels': '{value} píxeles',
   'reader.appearance.lineHeight': 'Interlineado',
   'reader.appearance.pageMargins': 'Márgenes de página',
   'reader.appearance.bottomMargin': 'Margen inferior',
   'reader.appearance.paragraphSpacing': 'Espaciado de párrafos',
+  'reader.appearance.letterSpacing': 'Espaciado entre letras',
+  'reader.appearance.wordSpacing': 'Espaciado entre palabras',
+  'reader.appearance.textIndent': 'Sangría de párrafo',
   'reader.appearance.em': '{value} em',
   'reader.appearance.alignment': 'Alineación',
   'reader.appearance.alignmentNatural': 'Natural',
@@ -558,6 +574,23 @@ export const es: PartialMessages = {
   'reader.toc.title': 'Índice',
   'reader.toc.closeAriaLabel': 'Cerrar índice',
   'reader.toc.empty': 'Este EPUB no incluye índice.',
+
+  // Reader jump panel
+  'reader.jump.title': 'Ir a página o porcentaje',
+  'reader.jump.closeAriaLabel': 'Cerrar ir a página o porcentaje',
+  'reader.jump.openWithLocationAriaLabel':
+    'Ir a página o porcentaje, página {page} de {total}, {percent}% completado',
+  'reader.jump.locationSummary': '{section} · Página {page} de {total} · {percent}%',
+  'reader.jump.bookProgressLabel': 'Progreso del libro:',
+  'reader.jump.bookProgressAriaLabel': 'Porcentaje de progreso del libro',
+  'reader.jump.chapterPageLabel': 'Página del capítulo (1–{max})',
+  'reader.jump.goToPage': 'Ir a página',
+  'reader.jump.bookPercentLabel': 'Porcentaje del libro (0–100%)',
+  'reader.jump.goToPercent': 'Ir a %',
+  'reader.jump.error.positionUnavailable': 'No se pudo abrir esa posición del libro.',
+  'reader.jump.error.pageRange': 'Introduce una página entre 1 y {max}.',
+  'reader.jump.error.pageUnavailable': 'No se pudo abrir esa página.',
+  'reader.jump.error.percentRange': 'Introduce un porcentaje entre 0 y 100.',
 
   // Reader search panel
   'reader.search.title': 'Buscar en este libro',
@@ -600,7 +633,7 @@ export const es: PartialMessages = {
   'reader.bookmarks.title': 'Marcadores e historial',
   'reader.bookmarks.closeAriaLabel': 'Cerrar marcadores e historial',
   'reader.bookmarks.description':
-    'Los marcadores se guardan en este dispositivo y se sincronizan con el índice personal de Kavita cuando hay conexión. Las ubicaciones recientes permanecen en este dispositivo.',
+    'Guardados en este dispositivo con ubicaciones EPUB. No se envían a Kavita.',
   'reader.bookmarks.addCurrent': 'Marcar esta página',
   'reader.bookmarks.removeCurrent': 'Quitar marcador de esta página',
   'reader.bookmarks.listTitle': 'Marcadores',
@@ -623,7 +656,7 @@ export const es: PartialMessages = {
   'reader.annotations.title': 'Resaltados y notas',
   'reader.annotations.closeAriaLabel': 'Cerrar resaltados y notas',
   'reader.annotations.description':
-    'Guardados en este dispositivo y sincronizados con Kavita entre dispositivos cuando hay conexión. Elige un pasaje de esta página o selecciona texto en el libro para añadir un resaltado y una nota opcional.',
+    'Guardados en este dispositivo. Elige un pasaje de esta página o selecciona texto en el libro para añadir un resaltado y una nota opcional.',
   'reader.annotations.noteOptional': 'Nota (opcional)',
   'reader.annotations.note': 'Nota',
   'reader.annotations.saveHighlight': 'Guardar resaltado',
@@ -692,10 +725,10 @@ export const es: PartialMessages = {
   'reader.error.retryDownload': 'Reintentar descarga',
   'reader.error.savedLocationUnavailable':
     'Esta ubicación guardada ya no está disponible en el EPUB actual.',
-  'reader.error.highlightLocationUnavailable':
-    'La ubicación de este resaltado ya no está disponible en el EPUB actual.',
   'reader.error.linkLocationUnavailable':
     'La ubicación anterior a este enlace ya no está disponible en el EPUB actual.',
+  'reader.error.previousLocationUnavailable':
+    'La posición de lectura anterior ya no está disponible en el EPUB actual.',
   'reader.error.pageDisplayFailed':
     'No se pudo mostrar esta página. Intenta volver a abrir el libro.',
 
@@ -718,15 +751,28 @@ export const es: PartialMessages = {
   'bookLabels.byAuthor': 'por {author}',
   'bookLabels.removedFromServer': 'eliminado del servidor',
   'bookLabels.updateAvailable': 'actualización disponible',
+  'bookLabels.cancelDownloadFor': 'Cancelar descarga de {title}',
   'bookLabels.downloadProgressFor': 'Progreso de descarga de {title}',
   'bookLabels.downloadInProgress': 'Descarga en curso',
   'bookLabels.percentDownloaded': '{percent}% descargado',
   'bookLabels.openBook': 'Abrir {title}',
   'bookLabels.downloadedForOffline': 'descargado para leer sin conexión',
   'bookLabels.percentComplete': '{percent}% completado',
-  'bookLabels.viewSavedHighlightsOne': 'Ver {count} resaltado guardado de {title}',
-  'bookLabels.viewSavedHighlightsOther': 'Ver {count} resaltados guardados de {title}',
-  'bookLabels.savedHighlightsOne': '{count} resaltado guardado',
-  'bookLabels.savedHighlightsOther': '{count} resaltados guardados',
   'bookLabels.bookActionsFor': 'Acciones del libro {title}',
+
+  // Server continuity confirmation dialogs
+  'continuity.differentAccount.title': '¿Restablecer la biblioteca local para esta cuenta?',
+  'continuity.differentAccount.body':
+    'Estas credenciales pertenecen a otra cuenta de Kavita. Restablecer borrará tus libros guardados, descargas, marcadores, resaltados, notas y el progreso de lectura sin sincronizar de este dispositivo.',
+  'continuity.incompatibleLibraries.title': '¿Restablecer la biblioteca local para este servidor?',
+  'continuity.incompatibleLibraries.body':
+    'Las bibliotecas de libros de este servidor no coinciden con tu biblioteca guardada. Restablecer borrará tus libros guardados, descargas, marcadores, resaltados, notas y el progreso de lectura sin sincronizar de este dispositivo.',
+  'continuity.unverified.title':
+    '¿Conservar tu biblioteca guardada o restablecer los datos locales?',
+  'continuity.unverified.body':
+    'Turnleaf no pudo verificar automáticamente si esta conexión usa la misma cuenta de Kavita. Conserva tu biblioteca guardada si es la misma cuenta o restablece los datos locales si estás cambiando de cuenta.',
+  'continuity.keepAction': 'Conservar biblioteca guardada',
+  'continuity.keepingAction': 'Conservando biblioteca…',
+  'continuity.resetAction': 'Restablecer datos locales',
+  'continuity.resettingAction': 'Restableciendo…',
 };

@@ -20,6 +20,7 @@ export interface ConnectedServer {
 }
 
 export interface KavitaAccountIdentity {
+  kavitaVersion?: string;
   userId: number | null;
   username: string;
   oidcId?: string | null;
@@ -48,6 +49,8 @@ export interface KavitaPerson {
 export interface KavitaFile {
   id: number;
   bytes: number;
+  pages?: number;
+  fileName?: string | null;
   extension?: string | null;
   format: number;
 }
@@ -62,6 +65,7 @@ export interface KavitaChapter {
   pagesRead?: number;
   summary: string;
   format?: number | null;
+  hasMultipleFiles?: boolean;
   files: KavitaFile[];
   writers: KavitaPerson[];
   lastReadingProgressUtc?: string | null;
@@ -73,6 +77,9 @@ export interface KavitaChapter {
   range?: string | null;
   number?: string | null;
   sortOrder?: number | null;
+  minNumber?: number | null;
+  maxNumber?: number | null;
+  volumeNumber?: number | null;
   isSpecial?: boolean | null;
   isbn?: string | null;
 }
@@ -80,7 +87,9 @@ export interface KavitaChapter {
 export interface KavitaVolume {
   id: number;
   name?: string;
-  minNumber?: number;
+  minNumber?: number | null;
+  maxNumber?: number | null;
+  number?: number | null;
   chapters: KavitaChapter[];
   coverImage?: string | null;
   hasCoverImage?: boolean | null;
@@ -96,70 +105,4 @@ export interface KavitaSeriesDetail {
   specials: KavitaChapter[];
   volumes?: KavitaVolume[];
   storylineChapters: KavitaChapter[];
-}
-
-export interface KavitaAnnotation {
-  id: number;
-  chapterId: number;
-  volumeId: number;
-  seriesId: number;
-  libraryId: number;
-  ownerUserId: number;
-  xPath: string;
-  endingXPath: string | null;
-  selectedText: string;
-  comment: string;
-  commentHtml: string;
-  commentPlainText: string;
-  chapterTitle: string | null;
-  context: string | null;
-  highlightCount: number;
-  containsSpoiler: boolean;
-  pageNumber: number;
-  selectedSlotIndex: number;
-  createdUtc: string;
-  lastModifiedUtc: string;
-}
-
-export interface KavitaAnnotationWrite {
-  id?: number;
-  chapterId: number;
-  volumeId: number;
-  seriesId: number;
-  libraryId: number;
-  ownerUserId?: number;
-  xPath: string;
-  endingXPath?: string | null;
-  selectedText: string;
-  comment?: string;
-  commentHtml?: string;
-  chapterTitle?: string | null | undefined;
-  context?: string | null | undefined;
-  highlightCount?: number;
-  containsSpoiler?: boolean;
-  pageNumber: number;
-  selectedSlotIndex?: number;
-  createdUtc?: string;
-  lastModifiedUtc?: string;
-}
-
-export interface KavitaPersonalTocItem {
-  id: number;
-  chapterId: number;
-  pageNumber: number;
-  title: string;
-  bookScrollId: string | null;
-  selectedText: string | null;
-  chapterTitle: string | null;
-}
-
-export interface KavitaCreatePersonalTocRequest {
-  libraryId: number;
-  seriesId: number;
-  volumeId: number;
-  chapterId: number;
-  pageNumber: number;
-  title: string;
-  bookScrollId?: string | null;
-  selectedText?: string | null;
 }

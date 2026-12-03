@@ -2,7 +2,83 @@
 
 ## Unreleased
 
-- fix(library): settle active sync and refresh waves before arming reconnect retries
+- fix: preserve reader bookmarks, annotations, and history during SQLite upgrades
+
+- feat: confirm server changes before keeping or resetting the saved library
+
+- fix: save accepted search locations before reader sync and exit
+
+- test: align Android journey cold-boot launch mode check with system preference
+- fix: preserve offline reading progress when a downloaded EPUB changes on Kavita
+
+- feat: adjust paragraph indent and spacing in the EPUB reader
+
+- feat: adapt EPUB reading controls to right-to-left and vertical books
+
+- feat: filter the library by series or author from book actions
+
+- feat: choose theme and language during setup
+
+- fix: scroll virtualized library cards into view when they receive keyboard focus
+
+- fix: keep reader and library dialog actions reachable while scrolling
+
+- fix: reconcile Kavita progress against its last confirmed position
+- fix: verify work identity across overlapping chapter IDs and isolate downloaded EPUB filenames
+
+- fix: recover Kavita connectivity after returning to Turnleaf or switching networks
+
+- fix: cancel stale Kavita probes when the reader or connection closes
+
+- fix: retry failed local reading progress writes and show persistent save failures
+
+- fix: report Android update check errors and release details
+
+- fix: preserve progress checks while recovering missing EPUB downloads
+
+- feat: turn EPUB pages with swipes and jump within chapters
+
+- feat: bundle reading and accessible font presets with a publisher font option
+
+- fix: preserve keyboard focus when switching views or clearing library filters
+
+- fix: keep Kavita EPUB catalogs scoped to book and light novel libraries
+
+- feat: retain Kavita volume order and show book synopses and continuation
+
+- feat: adjust EPUB letter spacing and word spacing
+
+- perf: preload the Reader while preparing a book to open
+
+- perf: cache EPUB pagination geometry and preserve rapid page turns
+
+- fix: retain durable queued progress receipts and retry stalled syncs
+
+- fix: bound EPUB transfer attempts and keep offline download retries visible
+
+- feat: map and download EPUB files individually in multi-file Kavita chapters
+
+- feat: show a bookmark toggle for the visible EPUB page
+
+- perf: batch confirmed EPUB cleanup and reconcile the affected Library rows
+
+- feat: cancel EPUB downloads and retry failed downloads from the Library
+
+- feat: enable automatic EPUB spreads and keep a comfortable text width
+
+- perf: virtualize long Reader notes and bookmarks panels
+
+- fix: release detached EPUB contents and preserve selection during clipboard writes
+
+- perf: index chapter links and refresh them after late layout changes
+
+- fix: keep a single reconnect retry queued while sync and refresh finish
+
+- fix: route Page Up and Page Down to the active reading surface
+
+- fix: wait for Android network handoffs before sending Kavita requests
+
+- fix: stack reader controls and unify Back and Escape dismissal
 
 - fix: remove saved reader preferences with deleted servers
 
@@ -15,6 +91,7 @@
 - fix: stream Android transfers into private storage and export notes through the system picker
 
 - fix: settle canceled Kavita reads during native requests and transport checks
+
 - feat: follow Android per-app languages and preserve scripts in library search
 
 - fix: verify SQLite locks and handle closure during cold reset
@@ -68,17 +145,6 @@
 - test(reader): mock jsdom-compatible Response for held SVG extraction
 - fix(reader): cancel in-flight SVG extraction on page turn and chapter unload
 - feat: contain inline tables and add reader image viewer
-- fix: flush buffered reader relocations on close and gate annotation adoption on durable attempt evidence
-- fix: serialize reader close/reopen writes, hold native settling guard, and reconcile lost-response annotations
-- fix: align returned and persisted syncState in native study mutation helpers
-- fix: harden syncProgress study/progress parity and v10->v11 sibling migration
-- fix: scope study pulls, reconciliations, and uploads to sync-eligible EPUBs
-- fix: preserve malformed, unmatched, and no-active-book preference entries in v11 migration
-- test: avoid timestamp collision in log redaction test and align v11 test labels
-- Coordinate idempotent SQLite v8-v11 schema migrations across #330, #328, #339, and study storage transfer
-- Stop in-flight Kavita sync and transfer requests when connectivity drops
-- Replace regex HTML tag stripping in annotation comment normalization
-- Sync annotations and bookmarks with Kavita and isolate study data per server
 - chore(deps): update Capacitor CLI tar to 8.0.4
 - fix: keep diagnostics disclosure target mounted when collapsed
 - fix: expose diagnostics disclosure state and scope startup alerts

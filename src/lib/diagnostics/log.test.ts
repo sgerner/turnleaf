@@ -143,12 +143,6 @@ describe('diagnostic log', () => {
     });
     recordDiagnostic({
       category: 'request',
-      endpoint:
-        'https://host.invalid/api/Reader/ptoc?chapterId=987654&pageNum=3&title=Private+Bookmark+Title',
-      detail: 'library-annotations-sync-failed',
-    });
-    recordDiagnostic({
-      category: 'request',
       endpoint: 'https://host.invalid/kavita/api/opds/secret-opds-token/libraries#clients',
     });
     recordDiagnostic({
@@ -165,14 +159,9 @@ describe('diagnostic log', () => {
     });
     const exported = exportDiagnostics({ appVersion: 'test', platform: 'android' });
     expect(exported).toContain('endpoint=/api/Series/:id/cover');
-    expect(exported).toContain('endpoint=/api/Reader/ptoc detail=library-annotations-sync-failed');
     expect(exported).toContain('endpoint=/api/opds');
     expect(exported).toContain('endpoint=[unknown endpoint]');
     expect(exported).not.toContain('endpoint=/api/v1');
-    expect(exported).not.toContain('Private');
-    expect(exported).not.toContain('Bookmark');
-    expect(exported).not.toContain('chapterId');
-    expect(exported).not.toContain('987654');
     expect(exported).not.toContain('secret-non-api-segment');
     expect(exported).not.toContain('secret-opds-token');
     expect(exported).not.toContain('host.invalid');
@@ -219,6 +208,28 @@ describe('diagnostic log', () => {
       detail: 'credential-read-failed',
     });
     recordDiagnostic({
+      category: 'response',
+      endpoint: 'github/releases/latest',
+      status: 429,
+      detail: 'rate-limited',
+    });
+    recordDiagnostic({
+      category: 'request',
+      endpoint: 'github/releases/latest',
+      detail: 'timeout',
+    });
+    recordDiagnostic({
+      category: 'response',
+      endpoint: 'github/releases/latest',
+      status: 500,
+      detail: 'http-error',
+    });
+    recordDiagnostic({
+      category: 'request',
+      endpoint: 'https://api.github.com/repos/sgerner/turnleaf/releases/latest?access_token=secret',
+      detail: 'network-error',
+    });
+    recordDiagnostic({
       category: 'validation',
       endpoint: 'https://secret.example.org:8443/custom-login?x-api-key=topsecret',
       detail: 'invalid-server-url',
@@ -227,7 +238,15 @@ describe('diagnostic log', () => {
     const text = exportDiagnostics({ appVersion: '0.3.5', platform: 'android' });
     expect(text).toContain('startup endpoint=local/database detail=database-open-failed');
     expect(text).toContain('startup endpoint=local/credentials detail=credential-read-failed');
+    expect(text).toContain(
+      'response endpoint=github/releases/latest status=429 detail=rate-limited',
+    );
+    expect(text).toContain('request endpoint=github/releases/latest detail=timeout');
+    expect(text).toContain('response endpoint=github/releases/latest status=500 detail=http-error');
+    expect(text).toContain('request endpoint=[unknown endpoint] detail=network-error');
     expect(text).toContain('validation endpoint=[unknown endpoint] detail=invalid-server-url');
+    expect(text).not.toContain('api.github.com');
+    expect(text).not.toContain('access_token');
     expect(text).not.toContain('secret.example.org');
     expect(text).not.toContain('topsecret');
   });

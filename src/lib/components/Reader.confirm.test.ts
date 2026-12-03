@@ -42,25 +42,10 @@ vi.mock('../reader/session', async (importOriginal) => {
   };
 });
 
-import {
-  getBookAnnotations,
-  getBookBookmarks,
-  reconcileBooks,
-  renameBookBookmark,
-  resetLocalDatabase,
-  saveBookAnnotation,
-  saveBookBookmark,
-  saveServer,
-} from '../database/database';
-import { MAX_ANNOTATIONS } from '../reader/annotations';
-import { MAX_BOOKMARKS } from '../reader/bookmarks';
+import { getPreferences, resetLocalDatabase, setPreferences } from '../database/database';
+import { MAX_ANNOTATIONS, addAnnotation } from '../reader/annotations';
+import { MAX_BOOKMARKS, renameBookmark, toggleBookmark } from '../reader/bookmarks';
 import Reader from './Reader.svelte';
-
-function defaultBookmarkLabel(percentage: number, href: string): string {
-  const percent = Math.round(Math.max(0, Math.min(1, percentage)) * 100);
-  const chapter = href.split('#', 1)[0]?.split('/').pop() || 'current page';
-  return `${percent}% · ${chapter}`;
-}
 
 class MemoryStorage implements Storage {
   private readonly values = new Map<string, string>();
@@ -129,37 +114,6 @@ describe('Reader destructive action confirmations', () => {
 
     vi.stubGlobal('localStorage', new MemoryStorage());
     await resetLocalDatabase();
-    await saveServer({
-      id: 'server',
-      displayName: 'Kavita',
-      baseUrl: 'https://kavita.example.com',
-      credentialRef: 'server_api_key',
-      kavitaVersion: '0.8.0',
-      lastConnectedAt: '2026-01-01T00:00:00.000Z',
-    });
-    await reconcileBooks('server', [
-      {
-        id: bookId,
-        serverId: 'server',
-        libraryId: 1,
-        seriesId: 1,
-        volumeId: 1,
-        chapterId: 10,
-        title: 'Test Book',
-        author: 'Author',
-        series: 'Series',
-        descriptionHtml: null,
-        format: 'epub',
-        pages: 10,
-        pagesRead: 0,
-        createdAt: '2026-01-01T00:00:00.000Z',
-        lastReadAt: null,
-        downloadPath: null,
-        downloadStatus: 'none',
-        fileSize: null,
-        syncProgress: false,
-      },
-    ]);
     vi.clearAllMocks();
     mockGetVisiblePassages.mockReturnValue([]);
     backHandler = null;
@@ -192,16 +146,23 @@ describe('Reader destructive action confirmations', () => {
   });
 
   it('gates highlight deletion, previews excerpt and note, restores focus on cancel/Escape/Back, and announces status on confirm', async () => {
-    await saveBookAnnotation(bookId, {
-      cfi: 'epubcfi(/6/2!/4/2)',
-      excerpt: 'First highlighted passage',
-      note: 'Important reader note',
-    });
-    await saveBookAnnotation(bookId, {
-      cfi: 'epubcfi(/6/2!/4/6)',
-      excerpt: 'Second highlighted passage',
-      note: '',
-    });
+    let seedAnnotations = addAnnotation(
+      [],
+      'epubcfi(/6/2!/4/2)',
+      'First highlighted passage',
+      'Important reader note',
+      '2026-01-01T00:00:00.000Z',
+    );
+    seedAnnotations = addAnnotation(
+      seedAnnotations,
+      'epubcfi(/6/2!/4/6)',
+      'Second highlighted passage',
+      '',
+      '2026-01-02T00:00:00.000Z',
+    );
+    await setPreferences(
+      new Map([[`readerAnnotations:${bookId}`, JSON.stringify(seedAnnotations)]]),
+    );
 
     mounted = mount(Reader, {
       target: host,
@@ -267,7 +228,10 @@ describe('Reader destructive action confirmations', () => {
     expect(outsideTab.defaultPrevented).toBe(true);
     expect(document.activeElement).toBe(dialogButtons[0]);
 
-    expect(await getBookAnnotations(bookId)).toHaveLength(2);
+    const storedBeforeConfirm = (await getPreferences([`readerAnnotations:${bookId}`])).get(
+      `readerAnnotations:${bookId}`,
+    );
+    expect(JSON.parse(storedBeforeConfirm!)).toHaveLength(2);
 
     // Cancel via Escape preserves the panel and restores trigger focus
     dialog!.dispatchEvent(
@@ -297,7 +261,10 @@ describe('Reader destructive action confirmations', () => {
     confirmFirst.click();
     await flushUi();
 
-    expect(await getBookAnnotations(bookId)).toHaveLength(1);
+    const storedAfterFirst = (await getPreferences([`readerAnnotations:${bookId}`])).get(
+      `readerAnnotations:${bookId}`,
+    );
+    expect(JSON.parse(storedAfterFirst!)).toHaveLength(1);
     const statusMessages = Array.from(host.querySelectorAll('[role="status"]'))
       .filter((node) => !isInertOrInsideInert(node))
       .map((node) => node.textContent?.trim());
@@ -325,13 +292,13 @@ describe('Reader destructive action confirmations', () => {
   });
 
   it('gates bookmark deletion and custom-label toggleCurrentBookmark while keeping default page toggle immediate', async () => {
-    const createdBookmark = await saveBookBookmark(bookId, {
-      cfi: currentLoc.cfi,
-      href: currentLoc.href,
-      percentage: currentLoc.percentage,
-      label: defaultBookmarkLabel(currentLoc.percentage, currentLoc.href),
-    });
-    await renameBookBookmark(bookId, createdBookmark!.id, 'Favorite scene');
+    let seedBookmarks = toggleBookmark(
+      [],
+      { cfi: currentLoc.cfi, href: currentLoc.href, percentage: currentLoc.percentage },
+      '2026-01-01T00:00:00.000Z',
+    );
+    seedBookmarks = renameBookmark(seedBookmarks, seedBookmarks[0]!.id, 'Favorite scene');
+    await setPreferences(new Map([[`readerBookmarks:${bookId}`, JSON.stringify(seedBookmarks)]]));
 
     mounted = mount(Reader, {
       target: host,
@@ -345,9 +312,15 @@ describe('Reader destructive action confirmations', () => {
     });
     await flushUi();
 
+    const corner = host.querySelector<HTMLButtonElement>('.reader-bookmark-corner')!;
+    expect(corner.getAttribute('aria-pressed')).toBe('true');
     host.querySelector<HTMLButtonElement>('[aria-label="Show reading controls"]')!.click();
     await flushUi();
-    host.querySelector<HTMLButtonElement>('[aria-label="Marks, bookmarks and history"]')!.click();
+    host
+      .querySelector<HTMLButtonElement>(
+        '[aria-label="Marks, page bookmarked, bookmarks and history"]',
+      )!
+      .click();
     await flushUi();
 
     // Toggling off a custom-labeled bookmark at the current page opens ConfirmDialog
@@ -383,7 +356,10 @@ describe('Reader destructive action confirmations', () => {
     confirmDelete.click();
     await flushUi();
 
-    expect(await getBookBookmarks(bookId)).toEqual([]);
+    const storedAfterDelete = (await getPreferences([`readerBookmarks:${bookId}`])).get(
+      `readerBookmarks:${bookId}`,
+    );
+    expect(JSON.parse(storedAfterDelete!)).toEqual([]);
     const statuses = Array.from(host.querySelectorAll('[role="status"]'))
       .filter((node) => !isInertOrInsideInert(node))
       .map((node) => node.textContent?.trim());
@@ -556,11 +532,14 @@ describe('Reader destructive action confirmations', () => {
 
     const panel = host.querySelector<HTMLElement>('#reader-annotations')!;
     expect(panel).not.toBeNull();
-    const closeHeaderButton = panel.firstElementChild as HTMLButtonElement | null;
-    expect(closeHeaderButton?.tagName).toBe('BUTTON');
+    const headerContainer = panel.firstElementChild as HTMLElement | null;
+    expect(headerContainer?.classList.contains('dialog-header')).toBe(true);
+    const heading = headerContainer?.querySelector<HTMLElement>('#reader-annotations-title');
+    const closeHeaderButton = headerContainer?.querySelector<HTMLButtonElement>('button');
+    expect(heading).not.toBeNull();
     expect(closeHeaderButton?.getAttribute('title')).toBe('Close');
     expect(closeHeaderButton?.getAttribute('aria-label')).toBe('Close highlights and notes');
-    expect(closeHeaderButton?.nextElementSibling?.id).toBe('reader-annotations-title');
+    expect(heading?.nextElementSibling).toBe(closeHeaderButton);
 
     const passageSelect = panel.querySelector<HTMLSelectElement>(
       'select[aria-label="Passage on this page"]',
@@ -637,31 +616,41 @@ describe('Reader destructive action confirmations', () => {
       },
     );
 
-    const firstFullBookmark = await saveBookBookmark(bookId, {
-      cfi: 'epubcfi(/6/2!/4/100)',
-      href: 'chapter-1.xhtml',
-      percentage: 0.1,
-      label: defaultBookmarkLabel(0.1, 'chapter-1.xhtml'),
-    });
-    await renameBookBookmark(bookId, firstFullBookmark!.id, 'Saved chapter marker');
+    let fullBookmarks = toggleBookmark(
+      [],
+      { cfi: 'epubcfi(/6/2!/4/100)', href: 'chapter-1.xhtml', percentage: 0.1 },
+      '2026-01-01T00:00:00.000Z',
+    );
+    fullBookmarks = renameBookmark(fullBookmarks, fullBookmarks[0]!.id, 'Saved chapter marker');
     for (let index = 2; index <= MAX_BOOKMARKS; index += 1) {
-      const href = `chapter-${index}.xhtml`;
-      const percentage = index / 300;
-      await saveBookBookmark(bookId, {
-        cfi: `epubcfi(/6/2!/4/${100 + index})`,
-        href,
-        percentage,
-        label: defaultBookmarkLabel(percentage, href),
-      });
+      fullBookmarks = toggleBookmark(
+        fullBookmarks,
+        {
+          cfi: `epubcfi(/6/2!/4/${100 + index})`,
+          href: `chapter-${index}.xhtml`,
+          percentage: index / 300,
+        },
+        `2026-01-01T00:00:${String(index % 60).padStart(2, '0')}.000Z`,
+      );
     }
 
+    let fullAnnotations: ReturnType<typeof addAnnotation> = [];
     for (let index = 1; index <= MAX_ANNOTATIONS; index += 1) {
-      await saveBookAnnotation(bookId, {
-        cfi: `epubcfi(/6/2!/4/${300 + index})`,
-        excerpt: `Saved highlight ${index}`,
-        note: index === 1 ? 'Saved note 1' : '',
-      });
+      fullAnnotations = addAnnotation(
+        fullAnnotations,
+        `epubcfi(/6/2!/4/${300 + index})`,
+        `Saved highlight ${index}`,
+        index === 1 ? 'Saved note 1' : '',
+        `2026-01-01T00:01:${String(index % 60).padStart(2, '0')}.000Z`,
+      );
     }
+
+    await setPreferences(
+      new Map([
+        [`readerBookmarks:${bookId}`, JSON.stringify(fullBookmarks)],
+        [`readerAnnotations:${bookId}`, JSON.stringify(fullAnnotations)],
+      ]),
+    );
 
     mounted = mount(Reader, {
       target: host,

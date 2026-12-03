@@ -1,23 +1,11 @@
 // @vitest-environment jsdom
 
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import {
-  deleteBookAnnotation,
-  deleteBookBookmark,
-  getBookAnnotations,
-  getBookBookmarks,
-  getSyncStatus,
-  reconcileBookAnnotations,
-  reconcileBooks,
-  renameBookBookmark,
-  saveBookAnnotation,
-  saveBookBookmark,
-  saveLocalProgress,
-  updateBookAnnotationNote,
-} from '../database/database';
+import * as database from '../database/database';
+import { saveLocalProgress } from '../database/database';
 import { KavitaError } from '../kavita/client';
-import type { KavitaAnnotation } from '../kavita/types';
-import { flushProgress, syncBookStudyData, syncLibraryAnnotations } from './sync';
+import { cancelProgressFlush, flushProgress } from './sync';
+import * as unconfirmedUploads from './unconfirmed-uploads';
 
 const STORAGE_KEY = 'turnleaf_browser_database_v1';
 
@@ -88,6 +76,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  vi.restoreAllMocks();
   vi.useRealTimers();
 });
 
@@ -144,6 +133,7 @@ it('keeps and uploads a newer local relocation when an older upload completes', 
   expect(saveProgress).toHaveBeenNthCalledWith(
     2,
     expect.objectContaining({ pageNum: 20, bookScrollId: 'xpath-b' }),
+    expect.any(AbortSignal),
   );
   const acknowledged = JSON.parse(localStorage.getItem(STORAGE_KEY) ?? '{}') as typeof first;
   expect(acknowledged.syncQueue['book-1']).toBeUndefined();
@@ -243,443 +233,437 @@ it('allows a manual retry after an authorization failure', async () => {
   expect(saveProgress).toHaveBeenCalledTimes(2);
 });
 
-it('flushes offline annotation and PToC bookmark creates, edits, and deletes idempotently', async () => {
-  await reconcileBooks('server', [book]);
-  const createdAnnotation = await saveBookAnnotation(book.id, {
-    cfi: 'epubcfi(/6/2!/4/2/1:0)',
-    xpath: '//body/DocFragment[1]/body/p[1]',
-    endingXPath: '//body/DocFragment[1]/body/p[1]',
-    pageNumber: 0,
-    excerpt: 'Offline highlight',
-    note: 'Offline note',
-  });
-  const createdBookmark = await saveBookBookmark(book.id, {
-    cfi: 'epubcfi(/6/2!/4/2)',
-    xpath: '//body/DocFragment[1]/body/p[1]',
-    href: 'ch1.xhtml',
-    percentage: 0.1,
-    pageNumber: 0,
-    label: 'Offline bookmark',
-  });
-
-  const remoteAnnotation = {
-    id: 99,
-    chapterId: 1,
-    volumeId: 1,
-    seriesId: 1,
-    libraryId: 1,
-    ownerUserId: 1,
-    xPath: '//body/DocFragment[1]/body/p[1]',
-    endingXPath: '//body/DocFragment[1]/body/p[1]',
-    selectedText: 'Offline highlight',
-    comment: '',
-    commentHtml: '<p>Offline note</p>',
-    commentPlainText: 'Offline note',
-    chapterTitle: null,
-    context: 'Offline highlight',
-    highlightCount: 17,
-    containsSpoiler: false,
-    pageNumber: 0,
-    selectedSlotIndex: 0,
-    createdUtc: '2026-09-07T00:00:00Z',
-    lastModifiedUtc: '2026-09-07T00:00:00Z',
-  };
-
-  const client = {
-    saveProgress: vi.fn().mockResolvedValue(undefined),
-    createAnnotation: vi.fn().mockResolvedValue(remoteAnnotation),
-    updateAnnotation: vi.fn().mockImplementation(async (input: { note: string }) => ({
-      ...remoteAnnotation,
-      commentPlainText: input.note,
-    })),
-    deleteAnnotation: vi.fn().mockResolvedValue(undefined),
-    getAnnotations: vi.fn().mockResolvedValue([]),
-    createPersonalToc: vi
-      .fn()
-      // First call simulates duplicate 400 retry recovery from an earlier interrupted response
-      .mockRejectedValueOnce(new KavitaError('Duplicate PToC', 'server', 400))
-      .mockResolvedValue(undefined),
-    deletePersonalToc: vi.fn().mockResolvedValue(undefined),
-    getPersonalToc: vi.fn().mockResolvedValue([
-      {
-        id: 77,
-        chapterId: 1,
-        pageNumber: 0,
-        title: 'Offline bookmark',
-        bookScrollId: '//body/DocFragment[1]/body/p[1]',
-        selectedText: null,
-        chapterTitle: null,
-      },
-    ]),
-  };
-
-  await flushProgress(client as never, 'server');
-  expect(client.createAnnotation).toHaveBeenCalledOnce();
-  expect(client.createPersonalToc).toHaveBeenCalledOnce();
-  await expect(getSyncStatus('server')).resolves.toMatchObject({ pendingCount: 0, failedCount: 0 });
-
-  // Edit note + rename bookmark offline, then flush
-  await updateBookAnnotationNote(book.id, createdAnnotation!.id, 'Updated note');
-  await renameBookBookmark(book.id, createdBookmark!.id, 'Renamed bookmark');
-  await flushProgress(client as never, 'server');
-
-  expect(client.updateAnnotation).toHaveBeenCalledWith(
-    expect.objectContaining({ id: 99, note: 'Updated note' }),
-  );
-  expect(client.deletePersonalToc).toHaveBeenCalledWith(1, 0, 'Offline bookmark');
-  expect(client.createPersonalToc).toHaveBeenLastCalledWith(
-    expect.objectContaining({ title: 'Renamed bookmark', pageNumber: 0 }),
+it('aborts a stalled upload and syncs via the new client when the client instance changes', async () => {
+  localStorage.setItem(
+    STORAGE_KEY,
+    JSON.stringify(pendingState('2026-09-07T01:00:00.000Z', '{"pageNum":3}')),
   );
 
-  // Delete both offline, then flush
-  await deleteBookAnnotation(book.id, createdAnnotation!.id);
-  await deleteBookBookmark(book.id, createdBookmark!.id);
-  await flushProgress(client as never, 'server');
+  let stalledSignal: AbortSignal | undefined;
+  let resolveStalledStarted!: () => void;
+  const stalledStarted = new Promise<void>((resolve) => {
+    resolveStalledStarted = resolve;
+  });
+  const oldSave = vi.fn((_progress: unknown, signal?: AbortSignal) => {
+    stalledSignal = signal;
+    resolveStalledStarted();
+    return new Promise<void>((_resolve, reject) => {
+      signal?.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')), {
+        once: true,
+      });
+    });
+  });
+  const newSave = vi.fn().mockResolvedValue(undefined);
 
-  expect(client.deleteAnnotation).toHaveBeenCalledWith(99);
-  expect(client.deletePersonalToc).toHaveBeenLastCalledWith(1, 0, 'Renamed bookmark');
-  await expect(getBookAnnotations(book.id)).resolves.toEqual([]);
-  await expect(getBookBookmarks(book.id)).resolves.toEqual([]);
+  const staleFlush = flushProgress({ saveProgress: oldSave } as never, 'primary-test');
+  // Re-populate under primary-test serverId to mirror preserved primary server ID.
+  const state = pendingState('2026-09-07T01:00:00.000Z', '{"pageNum":3}');
+  state.books[0]!.serverId = 'primary-test';
+  state.syncQueue['book-1'].serverId = 'primary-test';
+  localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+
+  // Start stalled upload on oldClient, then replace with newClient on the same serverId.
+  await staleFlush;
+  const activeStale = flushProgress({ saveProgress: oldSave } as never, 'primary-test');
+  await stalledStarted;
+  expect(stalledSignal?.aborted).toBe(false);
+
+  const nextFlush = flushProgress({ saveProgress: newSave } as never, 'primary-test');
+  expect(stalledSignal?.aborted).toBe(true);
+
+  await Promise.all([activeStale, nextFlush]);
+
+  expect(newSave).toHaveBeenCalledOnce();
+  expect(newSave).toHaveBeenCalledWith(
+    expect.objectContaining({ pageNum: 3 }),
+    expect.any(AbortSignal),
+  );
+  const saved = JSON.parse(localStorage.getItem(STORAGE_KEY) ?? '{}') as typeof state;
+  expect(saved.syncQueue['book-1']).toBeUndefined();
+  expect(saved.readingState['book-1']?.pendingSync).toBe(false);
 });
 
-it('syncs open-book and library-wide study data while preserving unsynced local edits', async () => {
-  await reconcileBooks('server', [book]);
-  await saveBookAnnotation(book.id, {
-    cfi: 'epubcfi(/6/2!/4/2/1:0)',
-    xpath: '//body/DocFragment[1]/body/p[1]',
-    pageNumber: 0,
-    excerpt: 'Pending local quote',
-    note: 'Pending note',
+it('never increments retry counts on caller cancellation while recording timeouts', async () => {
+  const updatedAt = '2026-09-07T02:00:00.000Z';
+  localStorage.setItem(STORAGE_KEY, JSON.stringify(pendingState(updatedAt, '{"pageNum":4}')));
+
+  let resolveStarted!: () => void;
+  const started = new Promise<void>((resolve) => {
+    resolveStarted = resolve;
+  });
+  const cancellableSave = vi.fn((_progress: unknown, signal?: AbortSignal) => {
+    resolveStarted();
+    return new Promise<void>((_resolve, reject) => {
+      signal?.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')), {
+        once: true,
+      });
+    });
   });
 
-  const remoteFromKavita = {
-    id: 201,
-    chapterId: 1,
-    volumeId: 1,
-    seriesId: 1,
-    libraryId: 1,
-    ownerUserId: 1,
-    xPath: '//body/DocFragment[2]/body/p[3]',
-    endingXPath: '//body/DocFragment[2]/body/p[3]',
-    selectedText: 'Remote Kavita highlight',
-    comment: '',
-    commentHtml: '<p>From Kavita web</p>',
-    commentPlainText: 'From Kavita web',
-    chapterTitle: 'Chapter 2',
-    context: 'Remote Kavita highlight',
-    highlightCount: 23,
-    containsSpoiler: false,
-    pageNumber: 1,
-    selectedSlotIndex: 0,
-    createdUtc: '2026-09-08T00:00:00Z',
-    lastModifiedUtc: '2026-09-08T00:00:00Z',
-  };
+  const cancelledFlush = flushProgress({ saveProgress: cancellableSave } as never, 'server');
+  await started;
+  cancelProgressFlush('server');
+  await expect(cancelledFlush).resolves.toBeUndefined();
 
-  const client = {
-    saveProgress: vi.fn().mockResolvedValue(undefined),
-    // Simulate temporary create failure so local item stays pending_create during reconciliation
-    createAnnotation: vi.fn().mockRejectedValueOnce(new Error('offline during create')),
-    getAnnotations: vi.fn().mockResolvedValue([remoteFromKavita]),
-    getPersonalToc: vi.fn().mockResolvedValue([
-      {
-        id: 301,
-        chapterId: 1,
-        pageNumber: 1,
-        title: 'Remote PToC',
-        bookScrollId: '//body/DocFragment[2]/body/p[3]',
-        selectedText: null,
-        chapterTitle: 'Chapter 2',
-      },
-    ]),
-    getSeriesAnnotations: vi.fn().mockResolvedValue([remoteFromKavita]),
-  };
+  const afterCancel = JSON.parse(localStorage.getItem(STORAGE_KEY) ?? '{}') as ReturnType<
+    typeof pendingState
+  >;
+  expect(afterCancel.syncQueue['book-1']).toMatchObject({
+    attemptCount: 0,
+    lastError: null,
+  });
 
-  const synced = await syncBookStudyData(client as never, book);
-  expect(synced.annotations.map((item) => item.excerpt).sort()).toEqual([
-    'Pending local quote',
-    'Remote Kavita highlight',
-  ]);
-  expect(synced.bookmarks.map((item) => item.label)).toEqual(['Remote PToC']);
+  const timedOutSave = vi.fn().mockRejectedValueOnce(new Error('Kavita did not respond in time.'));
+  await expect(flushProgress({ saveProgress: timedOutSave } as never, 'server')).rejects.toThrow(
+    '1 reading progress item failed to sync.',
+  );
 
-  const groups = await syncLibraryAnnotations(client as never, 'server', [book]);
-  expect(groups).toHaveLength(1);
-  expect(groups[0]?.annotations).toHaveLength(2);
+  const afterTimeout = JSON.parse(localStorage.getItem(STORAGE_KEY) ?? '{}') as ReturnType<
+    typeof pendingState
+  >;
+  expect(afterTimeout.syncQueue['book-1']).toMatchObject({
+    attemptCount: 1,
+    lastError: 'Kavita did not respond in time.',
+  });
 });
 
-it('stops study sync and progress flushing without sending requests or marking failures when connectivity drops', async () => {
-  await reconcileBooks('server', [book]);
-  await saveLocalProgress(book, 'cfi-offline', '//body/DocFragment[2]/body/p[1]', 0.5);
-
-  let checks = 0;
-  const client = {
-    saveProgress: vi.fn().mockResolvedValue(undefined),
-    getAnnotations: vi.fn().mockResolvedValue([]),
-    getPersonalToc: vi.fn().mockResolvedValue([]),
-    getSeriesAnnotations: vi.fn().mockResolvedValue([]),
+it('isolates SQLITE_BUSY during confirmSync and confirms locally on retry without duplicate uploads', async () => {
+  type PendingFixture = ReturnType<typeof pendingState>;
+  type ExpandableFixture = Omit<PendingFixture, 'readingState' | 'syncQueue'> & {
+    readingState: Record<string, PendingFixture['readingState']['book-1']>;
+    syncQueue: Record<string, PendingFixture['syncQueue']['book-1']>;
   };
+  const state = pendingState('2026-09-07T03:00:00.000Z', '{"pageNum":5}') as ExpandableFixture;
+  state.books.push({ ...book, id: 'book-2' });
+  state.readingState['book-2'] = {
+    ...state.readingState['book-1']!,
+    localUpdatedAt: '2026-09-07T03:00:01.000Z',
+  };
+  state.syncQueue['book-2'] = {
+    ...state.syncQueue['book-1']!,
+    bookId: 'book-2',
+    serverId: 'server',
+    payloadJson: '{"pageNum":6}',
+    createdAt: '2026-09-07T03:00:01.000Z',
+    updatedAt: '2026-09-07T03:00:01.000Z',
+    revision: 1,
+  };
+  localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
 
-  // Initial check passes before flushProgress reads pending queue, then connectivity drops
-  // before flushProgress uploads or syncBookStudyData fetches /api/Annotation/all & /api/Reader/ptoc.
+  const realConfirm = database.confirmSync;
+  const confirmSpy = vi
+    .spyOn(database, 'confirmSync')
+    .mockRejectedValueOnce(new Error('SQLITE_BUSY: database is locked'))
+    .mockImplementation(realConfirm);
+  const markFailureSpy = vi.spyOn(database, 'markSyncFailure');
+  const saveProgress = vi.fn().mockResolvedValue(undefined);
+
+  await expect(flushProgress({ saveProgress } as never, 'server')).rejects.toThrow(
+    '1 reading progress item failed to sync.',
+  );
+
+  expect(saveProgress).toHaveBeenCalledTimes(2);
+  expect(markFailureSpy).not.toHaveBeenCalled();
+
+  const afterBusy = JSON.parse(localStorage.getItem(STORAGE_KEY) ?? '{}') as typeof state;
+  expect(afterBusy.syncQueue['book-1']?.attemptCount).toBe(0);
+  expect(afterBusy.syncQueue['book-1']?.lastError).toBeNull();
+  expect(afterBusy.syncQueue['book-2']).toBeUndefined();
+  expect(afterBusy.readingState['book-2']?.pendingSync).toBe(false);
+
+  // Retry confirms book-1 locally from memory without sending a duplicate saveProgress request.
+  await expect(flushProgress({ saveProgress } as never, 'server')).resolves.toBeUndefined();
+  expect(saveProgress).toHaveBeenCalledTimes(2);
+  expect(confirmSpy).toHaveBeenCalledTimes(3);
+
+  const afterRetry = JSON.parse(localStorage.getItem(STORAGE_KEY) ?? '{}') as typeof state;
+  expect(afterRetry.syncQueue['book-1']).toBeUndefined();
+  expect(afterRetry.readingState['book-1']?.pendingSync).toBe(false);
+});
+
+it('continues syncing remaining books when markSyncFailure throws SQLITE_BUSY', async () => {
+  type PendingFixture = ReturnType<typeof pendingState>;
+  type ExpandableFixture = Omit<PendingFixture, 'readingState' | 'syncQueue'> & {
+    readingState: Record<string, PendingFixture['readingState']['book-1']>;
+    syncQueue: Record<string, PendingFixture['syncQueue']['book-1']>;
+  };
+  const state = pendingState('2026-09-07T04:00:00.000Z', '{"pageNum":7}') as ExpandableFixture;
+  state.books.push({ ...book, id: 'book-2' });
+  state.readingState['book-2'] = {
+    ...state.readingState['book-1']!,
+    localUpdatedAt: '2026-09-07T04:00:01.000Z',
+  };
+  state.syncQueue['book-2'] = {
+    ...state.syncQueue['book-1']!,
+    bookId: 'book-2',
+    serverId: 'server',
+    payloadJson: '{"pageNum":8}',
+    createdAt: '2026-09-07T04:00:01.000Z',
+    updatedAt: '2026-09-07T04:00:01.000Z',
+    revision: 1,
+  };
+  localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+
+  vi.spyOn(database, 'markSyncFailure').mockRejectedValueOnce(
+    new Error('SQLITE_BUSY: database is locked'),
+  );
+  const saveProgress = vi
+    .fn()
+    .mockRejectedValueOnce(new Error('network error'))
+    .mockResolvedValueOnce(undefined);
+
+  await expect(flushProgress({ saveProgress } as never, 'server')).rejects.toThrow(
+    '1 reading progress item failed to sync.',
+  );
+
+  expect(saveProgress).toHaveBeenCalledTimes(2);
+  const saved = JSON.parse(localStorage.getItem(STORAGE_KEY) ?? '{}') as typeof state;
+  expect(saved.syncQueue['book-1']).toBeDefined();
+  expect(saved.syncQueue['book-2']).toBeUndefined();
+  expect(saved.readingState['book-2']?.pendingSync).toBe(false);
+});
+
+it('uses caller-local cancellation when two callers share a flush and only one aborts', async () => {
+  // Case 1: joining caller aborts while initiating caller continues awaiting.
+  localStorage.setItem(
+    STORAGE_KEY,
+    JSON.stringify(pendingState('2026-09-07T05:00:00.000Z', '{"pageNum":12}')),
+  );
+
+  let uploadSignal1: AbortSignal | undefined;
+  let resolveUpload1!: () => void;
+  let startedUpload1!: () => void;
+  const uploadStarted1 = new Promise<void>((resolve) => {
+    startedUpload1 = resolve;
+  });
+  const saveProgress1 = vi.fn((_payload: unknown, signal?: AbortSignal) => {
+    uploadSignal1 = signal;
+    startedUpload1();
+    return new Promise<void>((resolve, reject) => {
+      resolveUpload1 = resolve;
+      signal?.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')), {
+        once: true,
+      });
+    });
+  });
+  const sharedClient1 = { saveProgress: saveProgress1 } as never;
+
+  const callerA = new AbortController();
+  const callerB = new AbortController();
+  const flushA = flushProgress(sharedClient1, 'server', callerA.signal);
+  const flushB = flushProgress(sharedClient1, 'server', callerB.signal);
+  await uploadStarted1;
+
+  callerB.abort();
+  await expect(flushB).resolves.toBeUndefined();
+  expect(uploadSignal1?.aborted).toBe(false);
+
+  resolveUpload1();
+  await expect(flushA).resolves.toBeUndefined();
+
+  const afterJoinerAbort = JSON.parse(localStorage.getItem(STORAGE_KEY) ?? '{}') as ReturnType<
+    typeof pendingState
+  >;
+  expect(afterJoinerAbort.syncQueue['book-1']).toBeUndefined();
+  expect(afterJoinerAbort.readingState['book-1']?.pendingSync).toBe(false);
+
+  // Case 2: initiating caller aborts while joining caller continues awaiting.
+  localStorage.setItem(
+    STORAGE_KEY,
+    JSON.stringify(pendingState('2026-09-07T05:05:00.000Z', '{"pageNum":15}')),
+  );
+
+  let uploadSignal2: AbortSignal | undefined;
+  let resolveUpload2!: () => void;
+  let startedUpload2!: () => void;
+  const uploadStarted2 = new Promise<void>((resolve) => {
+    startedUpload2 = resolve;
+  });
+  const saveProgress2 = vi.fn((_payload: unknown, signal?: AbortSignal) => {
+    uploadSignal2 = signal;
+    startedUpload2();
+    return new Promise<void>((resolve, reject) => {
+      resolveUpload2 = resolve;
+      signal?.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')), {
+        once: true,
+      });
+    });
+  });
+  const sharedClient2 = { saveProgress: saveProgress2 } as never;
+
+  const initiator = new AbortController();
+  const joiner = new AbortController();
+  const initiatorFlush = flushProgress(sharedClient2, 'server', initiator.signal);
+  const joinerFlush = flushProgress(sharedClient2, 'server', joiner.signal);
+  await uploadStarted2;
+
+  initiator.abort();
+  await expect(initiatorFlush).resolves.toBeUndefined();
+  expect(uploadSignal2?.aborted).toBe(false);
+
+  resolveUpload2();
+  await expect(joinerFlush).resolves.toBeUndefined();
+
+  const afterInitiatorAbort = JSON.parse(localStorage.getItem(STORAGE_KEY) ?? '{}') as ReturnType<
+    typeof pendingState
+  >;
+  expect(afterInitiatorAbort.syncQueue['book-1']).toBeUndefined();
+  expect(afterInitiatorAbort.readingState['book-1']?.pendingSync).toBe(false);
+
+  // Case 3: when every subscribed caller aborts, the underlying upload controller aborts.
+  localStorage.setItem(
+    STORAGE_KEY,
+    JSON.stringify(pendingState('2026-09-07T05:10:00.000Z', '{"pageNum":18}')),
+  );
+  let uploadSignal3: AbortSignal | undefined;
+  let startedUpload3!: () => void;
+  const uploadStarted3 = new Promise<void>((resolve) => {
+    startedUpload3 = resolve;
+  });
+  const saveProgress3 = vi.fn((_payload: unknown, signal?: AbortSignal) => {
+    uploadSignal3 = signal;
+    startedUpload3();
+    return new Promise<void>((_resolve, reject) => {
+      signal?.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')), {
+        once: true,
+      });
+    });
+  });
+  const sharedClient3 = { saveProgress: saveProgress3 } as never;
+  const c1 = new AbortController();
+  const c2 = new AbortController();
+  const f1 = flushProgress(sharedClient3, 'server', c1.signal);
+  const f2 = flushProgress(sharedClient3, 'server', c2.signal);
+  await uploadStarted3;
+  c1.abort();
+  expect(uploadSignal3?.aborted).toBe(false);
+  c2.abort();
+  expect(uploadSignal3?.aborted).toBe(true);
+  await Promise.all([f1, f2]);
+});
+
+it('suppresses duplicate uploads after an app restart when confirmSync previously failed', async () => {
+  localStorage.setItem(
+    STORAGE_KEY,
+    JSON.stringify(pendingState('2026-09-07T06:00:00.000Z', '{"pageNum":22}')),
+  );
+
+  vi.spyOn(database, 'confirmSync').mockRejectedValueOnce(
+    new Error('SQLITE_BUSY: database is locked'),
+  );
+  const saveProgressBeforeRestart = vi.fn().mockResolvedValue(undefined);
+
   await expect(
-    syncBookStudyData(client as never, book, undefined, async () => {
-      checks += 1;
-      return checks === 1;
-    }),
-  ).rejects.toMatchObject({ name: 'AbortError' });
+    flushProgress({ saveProgress: saveProgressBeforeRestart } as never, 'server'),
+  ).rejects.toThrow('1 reading progress item failed to sync.');
+  expect(saveProgressBeforeRestart).toHaveBeenCalledOnce();
+  expect(localStorage.getItem('turnleaf_unconfirmed_sync_v1')).not.toBeNull();
 
-  expect(client.saveProgress).not.toHaveBeenCalled();
-  expect(client.getAnnotations).not.toHaveBeenCalled();
-  expect(client.getPersonalToc).not.toHaveBeenCalled();
-  await expect(getSyncStatus('server')).resolves.toMatchObject({
-    pendingCount: 1,
-    failedCount: 0,
-  });
+  // Simulate full app restart: reload modules while retaining persistent storage.
+  vi.restoreAllMocks();
+  vi.resetModules();
+  const restartedSync = await import('./sync');
+  const saveProgressAfterRestart = vi.fn().mockResolvedValue(undefined);
 
-  let libraryChecks = 0;
   await expect(
-    syncLibraryAnnotations(client as never, 'server', [book], undefined, async () => {
-      libraryChecks += 1;
-      return libraryChecks === 1;
-    }),
-  ).rejects.toMatchObject({ name: 'AbortError' });
-  expect(client.getSeriesAnnotations).not.toHaveBeenCalled();
+    restartedSync.flushProgress({ saveProgress: saveProgressAfterRestart } as never, 'server'),
+  ).resolves.toBeUndefined();
+  expect(saveProgressAfterRestart).not.toHaveBeenCalled();
+  expect(localStorage.getItem('turnleaf_unconfirmed_sync_v1')).toBeNull();
 
-  await expect(flushProgress(client as never, 'server', () => false)).rejects.toMatchObject({
-    kind: 'network',
-  });
-  expect(client.saveProgress).not.toHaveBeenCalled();
+  const confirmed = JSON.parse(localStorage.getItem(STORAGE_KEY) ?? '{}') as ReturnType<
+    typeof pendingState
+  >;
+  expect(confirmed.syncQueue['book-1']).toBeUndefined();
+  expect(confirmed.readingState['book-1']?.pendingSync).toBe(false);
 
-  // Study syncs leave pending reading progress untouched while conflict resolution is active.
-  await syncLibraryAnnotations(client as never, 'server', [book], undefined, () => true);
-  await syncBookStudyData(client as never, book, undefined, () => true);
-  expect(client.saveProgress).not.toHaveBeenCalled();
+  // If newer local progress is saved after an unconfirmed upload before restart, the newer revision uploads.
+  const restartedDb = await import('../database/database');
+  localStorage.setItem(
+    STORAGE_KEY,
+    JSON.stringify(pendingState('2026-09-07T06:05:00.000Z', '{"pageNum":24}', 1)),
+  );
+  vi.spyOn(restartedDb, 'confirmSync').mockRejectedValueOnce(
+    new Error('SQLITE_BUSY: database is locked'),
+  );
+  const firstAttempt = vi.fn().mockResolvedValue(undefined);
+  await expect(
+    restartedSync.flushProgress({ saveProgress: firstAttempt } as never, 'server'),
+  ).rejects.toThrow('1 reading progress item failed to sync.');
+  vi.restoreAllMocks();
+
+  await restartedDb.saveLocalProgress(book, 'cfi-newer', 'xpath-newer', 0.35);
+  vi.resetModules();
+  const thirdSync = await import('./sync');
+  const uploadNewer = vi.fn().mockResolvedValue(undefined);
+  await expect(
+    thirdSync.flushProgress({ saveProgress: uploadNewer } as never, 'server'),
+  ).resolves.toBeUndefined();
+  expect(uploadNewer).toHaveBeenCalledOnce();
+  expect(uploadNewer).toHaveBeenCalledWith(
+    expect.objectContaining({ pageNum: 35, bookScrollId: 'xpath-newer' }),
+    expect.any(AbortSignal),
+  );
 });
 
-it('scopes chapter-level study pulls, reconciliations, and uploads to sync-eligible EPUBs', async () => {
-  const primaryBook = {
+it('clears stale unconfirmed-upload journal entries when reconcileBooks remaps book IDs and uploads to the new chapter', async () => {
+  localStorage.setItem(
+    STORAGE_KEY,
+    JSON.stringify(
+      pendingState(
+        '2026-09-07T07:00:00.000Z',
+        JSON.stringify({
+          libraryId: 1,
+          seriesId: 1,
+          volumeId: 1,
+          chapterId: 1,
+          pageNum: 30,
+          bookScrollId: 'xpath-before-remap',
+        }),
+      ),
+    ),
+  );
+
+  vi.spyOn(database, 'confirmSync').mockRejectedValueOnce(
+    new Error('SQLITE_BUSY: database is locked'),
+  );
+  const saveBeforeRemap = vi.fn().mockResolvedValue(undefined);
+  await expect(flushProgress({ saveProgress: saveBeforeRemap } as never, 'server')).rejects.toThrow(
+    '1 reading progress item failed to sync.',
+  );
+  vi.restoreAllMocks();
+  expect(localStorage.getItem('turnleaf_unconfirmed_sync_v1')).toContain('book-1');
+
+  const remappedBook = {
     ...book,
-    id: 'server:1:1:file-10',
-    syncProgress: true,
-  };
-  const secondarySibling = {
-    ...book,
-    id: 'server:1:1:file-11',
-    title: 'Book Bonus Volume',
-    syncProgress: false,
-  };
-  const secondaryOnlySeriesBook = {
-    ...book,
-    id: 'server:2:20:file-21',
+    id: 'book-2',
     seriesId: 2,
-    volumeId: 2,
-    chapterId: 20,
-    title: 'Secondary Only Series',
-    syncProgress: false,
+    volumeId: 20,
+    chapterId: 200,
+    lastReadAt: null,
+    downloadPath: null,
+    downloadStatus: 'none' as const,
+    fileSize: null,
   };
+  const remapped = await database.reconcileBooks('server', [remappedBook]);
+  expect(remapped.get('book-1')).toBe('book-2');
+  expect(localStorage.getItem('turnleaf_unconfirmed_sync_v1')).toBeNull();
 
-  await reconcileBooks('server', [primaryBook, secondarySibling, secondaryOnlySeriesBook]);
-
-  // Save study data and reading progress on the secondary sibling EPUB (syncProgress: false).
-  await saveLocalProgress(secondarySibling, 'cfi-sibling', '//body/DocFragment[1]/body/p[9]', 0.4);
-  const createdSiblingAnnotation = await saveBookAnnotation(secondarySibling.id, {
-    cfi: 'epubcfi(/6/2!/4/2/1:0)',
-    xpath: '//body/DocFragment[1]/body/p[1]',
-    pageNumber: 0,
-    excerpt: 'Sibling local-only highlight',
-    note: 'Sibling initial note',
-  });
-  expect(createdSiblingAnnotation).toMatchObject({
-    excerpt: 'Sibling local-only highlight',
-    note: 'Sibling initial note',
-    syncState: 'synced',
-  });
-  await expect(getBookAnnotations(secondarySibling.id)).resolves.toEqual([
-    createdSiblingAnnotation,
-  ]);
-  const duplicateSiblingAnnotation = await saveBookAnnotation(secondarySibling.id, {
-    cfi: 'epubcfi(/6/2!/4/2/1:0)',
-    xpath: '//body/DocFragment[1]/body/p[1]',
-    pageNumber: 1,
-    excerpt: 'Sibling local-only highlight',
-    note: 'Sibling duplicate note',
-  });
-  expect(duplicateSiblingAnnotation).toMatchObject({
-    id: createdSiblingAnnotation!.id,
-    pageNumber: 1,
-    note: 'Sibling duplicate note',
-    syncState: 'synced',
-  });
-  await expect(getBookAnnotations(secondarySibling.id)).resolves.toEqual([
-    duplicateSiblingAnnotation,
-  ]);
-  const editedSiblingAnnotation = await updateBookAnnotationNote(
-    secondarySibling.id,
-    createdSiblingAnnotation!.id,
-    'Sibling local-only note',
+  const saveAfterRemap = vi.fn().mockResolvedValue(undefined);
+  await expect(
+    flushProgress({ saveProgress: saveAfterRemap } as never, 'server'),
+  ).resolves.toBeUndefined();
+  expect(saveAfterRemap).toHaveBeenCalledOnce();
+  expect(saveAfterRemap).toHaveBeenCalledWith(
+    expect.objectContaining({
+      seriesId: 2,
+      volumeId: 20,
+      chapterId: 200,
+      pageNum: 30,
+      bookScrollId: 'xpath-before-remap',
+    }),
+    expect.any(AbortSignal),
   );
-  expect(editedSiblingAnnotation).toMatchObject({
-    id: createdSiblingAnnotation!.id,
-    note: 'Sibling local-only note',
-    syncState: 'synced',
-  });
-  await expect(getBookAnnotations(secondarySibling.id)).resolves.toEqual([editedSiblingAnnotation]);
-
-  const createdSiblingBookmark = await saveBookBookmark(secondarySibling.id, {
-    cfi: 'epubcfi(/6/2!/4/2/1:0)',
-    xpath: '//body/DocFragment[1]/body/p[1]',
-    href: 'chapter-1.xhtml',
-    percentage: 0.4,
-    pageNumber: 0,
-    label: 'Sibling initial bookmark',
-  });
-  expect(createdSiblingBookmark).toMatchObject({
-    label: 'Sibling initial bookmark',
-    syncState: 'synced',
-  });
-  await expect(getBookBookmarks(secondarySibling.id)).resolves.toEqual([createdSiblingBookmark]);
-  const renamedSiblingBookmark = await renameBookBookmark(
-    secondarySibling.id,
-    createdSiblingBookmark!.id,
-    'Sibling local-only bookmark',
-  );
-  expect(renamedSiblingBookmark).toMatchObject({
-    id: createdSiblingBookmark!.id,
-    label: 'Sibling local-only bookmark',
-    syncState: 'synced',
-  });
-  await expect(getBookBookmarks(secondarySibling.id)).resolves.toEqual([renamedSiblingBookmark]);
-
-  // Secondary sibling items do not count as pending remote sync or upload during flushProgress.
-  await expect(getSyncStatus('server')).resolves.toMatchObject({
-    pendingCount: 0,
-    failedCount: 0,
-  });
-
-  const remoteChapterAnnotation = {
-    id: 501,
-    chapterId: 1,
-    volumeId: 1,
-    seriesId: 1,
-    libraryId: 1,
-    ownerUserId: 1,
-    xPath: '//body/DocFragment[2]/body/p[4]',
-    endingXPath: '//body/DocFragment[2]/body/p[4]',
-    selectedText: 'Primary chapter highlight from Kavita',
-    comment: '',
-    commentHtml: '<p>Primary remote note</p>',
-    commentPlainText: 'Primary remote note',
-    chapterTitle: 'Chapter 2',
-    context: 'Primary chapter highlight from Kavita',
-    highlightCount: 37,
-    containsSpoiler: false,
-    pageNumber: 1,
-    selectedSlotIndex: 0,
-    createdUtc: '2026-09-09T00:00:00Z',
-    lastModifiedUtc: '2026-09-09T00:00:00Z',
-  };
-
-  const client = {
-    saveProgress: vi.fn().mockResolvedValue(undefined),
-    createAnnotation: vi.fn().mockResolvedValue(remoteChapterAnnotation),
-    updateAnnotation: vi.fn().mockResolvedValue(remoteChapterAnnotation),
-    deleteAnnotation: vi.fn().mockResolvedValue(undefined),
-    createPersonalToc: vi.fn().mockResolvedValue(undefined),
-    deletePersonalToc: vi.fn().mockResolvedValue(undefined),
-    getAnnotations: vi.fn().mockResolvedValue([remoteChapterAnnotation]),
-    getPersonalToc: vi.fn().mockResolvedValue([
-      {
-        id: 601,
-        chapterId: 1,
-        pageNumber: 1,
-        title: 'Primary remote PToC',
-        bookScrollId: '//body/DocFragment[2]/body/p[4]',
-        selectedText: null,
-        chapterTitle: 'Chapter 2',
-      },
-    ]),
-    getSeriesAnnotations: vi.fn().mockResolvedValue([remoteChapterAnnotation]),
-  };
-
-  await flushProgress(client as never, 'server');
-  expect(client.saveProgress).not.toHaveBeenCalled();
-  expect(client.createAnnotation).not.toHaveBeenCalled();
-  expect(client.createPersonalToc).not.toHaveBeenCalled();
-
-  // syncBookStudyData skips remote chapter pulls both when syncProgress === false directly
-  // and when a caller passes a BookRecord copy omitting syncProgress.
-  const directSiblingSync = await syncBookStudyData(client as never, secondarySibling);
-  expect(directSiblingSync.annotations.map((item) => item.excerpt)).toEqual([
-    'Sibling local-only highlight',
-  ]);
-  expect(directSiblingSync.bookmarks.map((item) => item.label)).toEqual([
-    'Sibling local-only bookmark',
-  ]);
-  const staleCopyWithoutFlag = { ...secondarySibling };
-  delete (staleCopyWithoutFlag as { syncProgress?: boolean }).syncProgress;
-  const lookedUpSiblingSync = await syncBookStudyData(client as never, staleCopyWithoutFlag);
-  expect(lookedUpSiblingSync.annotations.map((item) => item.excerpt)).toEqual([
-    'Sibling local-only highlight',
-  ]);
-  const staleCopyWithTrueFlag = { ...secondarySibling, syncProgress: true };
-  const staleTrueSiblingSync = await syncBookStudyData(client as never, staleCopyWithTrueFlag);
-  expect(staleTrueSiblingSync.annotations.map((item) => item.excerpt)).toEqual([
-    'Sibling local-only highlight',
-  ]);
-  expect(client.getAnnotations).not.toHaveBeenCalled();
-  expect(client.getPersonalToc).not.toHaveBeenCalled();
-
-  // Series with only syncProgress: false books does not fetch remote series annotations,
-  // even when a caller passes a stale BookRecord snapshot claiming syncProgress: true.
-  await syncLibraryAnnotations(client as never, 'server', [secondaryOnlySeriesBook]);
-  await syncLibraryAnnotations(client as never, 'server', [
-    { ...secondaryOnlySeriesBook, syncProgress: true },
-  ]);
-  expect(client.getSeriesAnnotations).not.toHaveBeenCalled();
-
-  // Series sync reconciles chapter annotations onto primaryBook only, leaving secondarySibling untouched,
-  // while still returning both books' annotations for library-wide note browsing.
-  const groups = await syncLibraryAnnotations(client as never, 'server', [
-    primaryBook,
-    secondarySibling,
-    secondaryOnlySeriesBook,
-  ]);
-  expect(client.getSeriesAnnotations).toHaveBeenCalledTimes(1);
-  expect(client.getSeriesAnnotations).toHaveBeenCalledWith(1, undefined);
-  await expect(getBookAnnotations(primaryBook.id)).resolves.toEqual([
-    expect.objectContaining({ remoteId: 501, excerpt: 'Primary chapter highlight from Kavita' }),
-  ]);
-  await expect(getBookAnnotations(secondarySibling.id)).resolves.toEqual([
-    expect.objectContaining({ remoteId: null, excerpt: 'Sibling local-only highlight' }),
-  ]);
-  expect(
-    groups.map((group) => ({
-      bookId: group.book.id,
-      excerpts: group.annotations.map((item) => item.excerpt),
-    })),
-  ).toEqual(
-    expect.arrayContaining([
-      {
-        bookId: primaryBook.id,
-        excerpts: ['Primary chapter highlight from Kavita'],
-      },
-      {
-        bookId: secondarySibling.id,
-        excerpts: ['Sibling local-only highlight'],
-      },
-    ]),
-  );
-
-  // Syncing the primary EPUB pulls chapter annotations and PToC bookmarks normally.
-  const primarySynced = await syncBookStudyData(client as never, primaryBook);
-  expect(client.getAnnotations).toHaveBeenCalledWith(1, undefined);
-  expect(client.getPersonalToc).toHaveBeenCalledWith(1, undefined);
-  expect(primarySynced.annotations.map((item) => item.excerpt)).toEqual([
-    'Primary chapter highlight from Kavita',
-  ]);
-  expect(primarySynced.bookmarks.map((item) => item.label)).toEqual(['Primary remote PToC']);
-  await expect(getBookBookmarks(secondarySibling.id)).resolves.toEqual([
-    expect.objectContaining({ label: 'Sibling local-only bookmark' }),
-  ]);
 });
 
 it('stops flushing at a transport denial without counting skipped items as upload failures', async () => {
@@ -738,500 +722,220 @@ it('stops flushing at a transport denial without counting skipped items as uploa
   });
 });
 
-it('reconciles a server-committed annotation POST whose response was lost without creating duplicates on retry', async () => {
-  await reconcileBooks('server', [book]);
-
-  const preExistingRemote: KavitaAnnotation = {
-    id: 400,
-    chapterId: 1,
-    volumeId: 1,
-    seriesId: 1,
+it('does not confirm an interrupted intent from differing clock-skewed or newer remote progress', async () => {
+  const payloadJson = JSON.stringify({
     libraryId: 1,
-    ownerUserId: 1,
-    xPath: '//body/DocFragment[1]/body/p[2]',
-    endingXPath: '//body/DocFragment[1]/body/p[2]',
-    selectedText: 'Shared passage quote',
-    comment: '',
-    commentHtml: '<p>Existing note</p>',
-    commentPlainText: 'Existing note',
-    chapterTitle: 'Chapter 1',
-    context: 'Shared passage quote',
-    highlightCount: 20,
-    containsSpoiler: false,
-    pageNumber: 0,
-    selectedSlotIndex: 0,
-    createdUtc: '2026-09-07T00:00:00Z',
-    lastModifiedUtc: '2026-09-07T00:00:00Z',
-  };
-  await reconcileBookAnnotations(book.id, [preExistingRemote]);
-
-  const lostResponseAnnotation = await saveBookAnnotation(book.id, {
-    cfi: 'epubcfi(/6/2!/4/6/1:0)',
-    xpath: '//body/DocFragment[1]/body/p[3]',
-    endingXPath: '//body/DocFragment[1]/body/p[3]',
-    pageNumber: 2,
-    excerpt: 'Committed before socket drop',
-    note: 'Keep single remote copy',
+    seriesId: 1,
+    volumeId: 1,
+    chapterId: 1,
+    pageNum: 20,
+    bookScrollId: '//body/p[20]',
   });
-  expect(lostResponseAnnotation).not.toBeNull();
-
-  const remoteStore: KavitaAnnotation[] = [preExistingRemote];
-  let nextRemoteId = 500;
-  const client = {
-    saveProgress: vi.fn().mockResolvedValue(undefined),
-    getAnnotations: vi.fn(async () => [...remoteStore]),
-    createAnnotation: vi.fn(
-      async (input: {
-        chapterId: number;
-        volumeId: number;
-        seriesId: number;
-        libraryId: number;
-        xPath: string;
-        endingXPath: string;
-        selectedText: string;
-        note: string;
-        chapterTitle: string | null;
-        context: string | null;
-        pageNumber: number;
-        selectedSlotIndex: number;
-        containsSpoiler: boolean;
-      }) => {
-        const committed = {
-          id: ++nextRemoteId,
-          chapterId: input.chapterId,
-          volumeId: input.volumeId,
-          seriesId: input.seriesId,
-          libraryId: input.libraryId,
-          ownerUserId: 1,
-          xPath: input.xPath,
-          endingXPath: input.endingXPath,
-          selectedText: input.selectedText,
-          comment: '',
-          commentHtml: `<p>${input.note}</p>`,
-          commentPlainText: input.note,
-          chapterTitle: input.chapterTitle,
-          context: input.context,
-          highlightCount: input.selectedText.length,
-          containsSpoiler: input.containsSpoiler,
-          pageNumber: input.pageNumber,
-          selectedSlotIndex: input.selectedSlotIndex,
-          createdUtc: '2026-09-07T01:00:00Z',
-          lastModifiedUtc: '2026-09-07T01:00:00Z',
-        };
-        remoteStore.push(committed);
-        if (committed.id === 501) {
-          throw new KavitaError('Socket closed after server commit', 'network');
-        }
-        return committed;
-      },
-    ),
-    updateAnnotation: vi.fn(async (input: { id: number; note: string }) => {
-      const existing = remoteStore.find((entry) => entry.id === input.id)!;
-      const updated = {
-        ...existing,
-        commentHtml: `<p>${input.note}</p>`,
-        commentPlainText: input.note,
-        lastModifiedUtc: '2026-09-07T02:00:00Z',
-      };
-      const index = remoteStore.findIndex((entry) => entry.id === input.id);
-      remoteStore[index] = updated;
-      return updated;
-    }),
-    deleteAnnotation: vi.fn().mockResolvedValue(undefined),
-    getPersonalToc: vi.fn().mockResolvedValue([]),
-  };
-
-  // Attempt 1 commits id=501 on server, then loses the HTTP response.
-  await expect(flushProgress(client as never, 'server')).rejects.toThrow(
-    '1 study item failed to sync.',
+  localStorage.setItem(
+    STORAGE_KEY,
+    JSON.stringify(pendingState('2026-09-07T10:00:00.000Z', payloadJson)),
   );
-  expect(client.createAnnotation).toHaveBeenCalledTimes(1);
-  expect(remoteStore.map((entry) => entry.id)).toEqual([400, 501]);
-  await expect(getSyncStatus('server')).resolves.toMatchObject({
-    pendingCount: 1,
-    failedCount: 1,
-  });
 
-  // Attempt 2 reconciles id=501 via getAnnotations and confirms sync without a second POST.
-  await expect(flushProgress(client as never, 'server')).resolves.toBeUndefined();
-  expect(client.createAnnotation).toHaveBeenCalledTimes(1);
-  expect(client.updateAnnotation).not.toHaveBeenCalled();
-  expect(remoteStore.map((entry) => entry.id)).toEqual([400, 501]);
-  await expect(getSyncStatus('server')).resolves.toMatchObject({
-    pendingCount: 0,
-    failedCount: 0,
-  });
-  await expect(getBookAnnotations(book.id)).resolves.toEqual([
-    expect.objectContaining({ remoteId: 400, syncState: 'synced' }),
-    expect.objectContaining({
-      id: lostResponseAnnotation!.id,
-      remoteId: 501,
-      note: 'Keep single remote copy',
-      syncState: 'synced',
-    }),
-  ]);
+  // Persist an interrupted intent from a failed upload attempt at 10:00Z.
+  const initialSave = vi.fn().mockRejectedValueOnce(new Error('network timeout'));
+  await expect(flushProgress({ saveProgress: initialSave } as never, 'server')).rejects.toThrow(
+    '1 reading progress item failed to sync.',
+  );
+  expect(localStorage.getItem('turnleaf_unconfirmed_sync_v1')).toContain('"status":"intent"');
 
-  // Also test local note edit after a committed lost-response POST followed by syncBookStudyData:
-  // retry adopts id=502 and updates its note in place instead of creating a duplicate id=503.
-  const editedAfterLostCreate = await saveBookAnnotation(book.id, {
-    cfi: 'epubcfi(/6/2!/4/8/1:0)',
-    xpath: '//body/DocFragment[1]/body/p[4]',
-    endingXPath: '//body/DocFragment[1]/body/p[4]',
-    pageNumber: 3,
-    excerpt: 'Edited before retry',
-    note: 'Draft note',
+  // Case 1: Clock skew where an older remote location carries a future timestamp.
+  const getSkewedRemote = vi.fn().mockResolvedValue({
+    libraryId: 1,
+    seriesId: 1,
+    volumeId: 1,
+    chapterId: 1,
+    pageNum: 5,
+    bookScrollId: '//body/p[5]',
+    lastModifiedUtc: '2026-09-07T12:00:00.000Z',
   });
-  client.createAnnotation.mockImplementationOnce(async (input) => {
-    const committed = {
-      id: ++nextRemoteId,
-      chapterId: input.chapterId,
-      volumeId: input.volumeId,
-      seriesId: input.seriesId,
-      libraryId: input.libraryId,
-      ownerUserId: 1,
-      xPath: input.xPath,
-      endingXPath: input.endingXPath,
-      selectedText: input.selectedText,
-      comment: '',
-      commentHtml: `<p>${input.note}</p>`,
-      commentPlainText: input.note,
-      chapterTitle: input.chapterTitle,
-      context: input.context,
-      highlightCount: input.selectedText.length,
-      containsSpoiler: input.containsSpoiler,
-      pageNumber: input.pageNumber,
-      selectedSlotIndex: input.selectedSlotIndex,
-      createdUtc: '2026-09-07T03:00:00Z',
-      lastModifiedUtc: '2026-09-07T03:00:00Z',
+  const saveBlocked = vi.fn().mockRejectedValueOnce(new Error('still offline'));
+  await expect(
+    flushProgress({ getProgress: getSkewedRemote, saveProgress: saveBlocked } as never, 'server'),
+  ).rejects.toThrow('1 reading progress item failed to sync.');
+  expect(saveBlocked).toHaveBeenCalledOnce();
+
+  // Case 2: Genuine newer remote update from another device must also leave pendingSync intact until resolved.
+  const getNewerRemote = vi.fn().mockResolvedValue({
+    libraryId: 1,
+    seriesId: 1,
+    volumeId: 1,
+    chapterId: 1,
+    pageNum: 80,
+    bookScrollId: '//body/p[80]',
+    lastModifiedUtc: '2026-09-07T10:05:00.000Z',
+  });
+  const saveBlockedAgain = vi.fn().mockRejectedValueOnce(new Error('still offline'));
+  await expect(
+    flushProgress(
+      { getProgress: getNewerRemote, saveProgress: saveBlockedAgain } as never,
+      'server',
+    ),
+  ).rejects.toThrow('1 reading progress item failed to sync.');
+  expect(saveBlockedAgain).toHaveBeenCalledOnce();
+
+  const stillPending = JSON.parse(localStorage.getItem(STORAGE_KEY) ?? '{}') as ReturnType<
+    typeof pendingState
+  >;
+  expect(stillPending.syncQueue['book-1']).toBeDefined();
+  expect(stillPending.readingState['book-1']?.pendingSync).toBe(true);
+
+  // When an outbound flush later succeeds (e.g. choosing local), the local payload uploads cleanly.
+  const saveConfirmed = vi.fn().mockResolvedValueOnce(undefined);
+  await expect(
+    flushProgress({ getProgress: getNewerRemote, saveProgress: saveConfirmed } as never, 'server'),
+  ).resolves.toBeUndefined();
+  expect(saveConfirmed).toHaveBeenCalledWith(
+    expect.objectContaining({ pageNum: 20, bookScrollId: '//body/p[20]' }),
+    expect.any(AbortSignal),
+  );
+  expect(localStorage.getItem('turnleaf_unconfirmed_sync_v1')).toBeNull();
+});
+
+it.each(['reset', 'removeServer'] as const)(
+  'guards late POST settlement across %s without recreating journal or replacement state',
+  async (teardownKind) => {
+    const serverConfig: database.ServerConfig = {
+      id: 'server',
+      displayName: 'Test Server',
+      baseUrl: 'https://books.example.com',
+      credentialRef: 'server_api_key',
+      kavitaVersion: '0.8.4',
+      lastConnectedAt: '2026-09-07T00:00:00.000Z',
     };
-    remoteStore.push(committed);
-    throw new KavitaError('Response timed out after server commit', 'network');
+    const state = {
+      ...pendingState('2026-09-07T08:00:00.000Z', '{"pageNum":14}'),
+      serverConfig,
+    };
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+
+    let resolveHeldSave!: () => void;
+    let notifyStarted!: () => void;
+    const started = new Promise<void>((resolve) => {
+      notifyStarted = resolve;
+    });
+    const saveProgress = vi.fn(() => {
+      notifyStarted();
+      return new Promise<void>((resolve) => {
+        resolveHeldSave = resolve;
+      });
+    });
+
+    const activeFlush = flushProgress({ saveProgress } as never, 'server');
+    await started;
+    expect(localStorage.getItem('turnleaf_unconfirmed_sync_v1')).not.toBeNull();
+
+    if (teardownKind === 'reset') {
+      await database.resetLocalDatabase();
+    } else {
+      await database.removeServer('server');
+    }
+    expect(localStorage.getItem('turnleaf_unconfirmed_sync_v1')).toBeNull();
+
+    // Seed replacement server/book data under the same IDs before the held POST resolves.
+    await database.saveServer(serverConfig);
+    await database.reconcileBooks('server', [book]);
+    await database.saveLocalProgress(book, 'cfi-replacement', 'xpath-replacement', 0.65);
+
+    resolveHeldSave();
+    await expect(activeFlush).resolves.toBeUndefined();
+
+    expect(localStorage.getItem('turnleaf_unconfirmed_sync_v1')).toBeNull();
+    expect(await database.getPendingSync('server')).toHaveLength(1);
+    expect(await database.getReadingState('book-1')).toMatchObject({
+      cfi: 'cfi-replacement',
+      xpath: 'xpath-replacement',
+      pendingSync: true,
+    });
+  },
+);
+
+it('records serverPageNum and serverXpath on readingState after flushProgress succeeds', async () => {
+  await database.saveServer({
+    id: 'server',
+    displayName: 'Test Server',
+    baseUrl: 'https://books.example.com',
+    credentialRef: 'server_api_key',
+    kavitaVersion: '0.8.4',
+    lastConnectedAt: '2026-09-07T00:00:00.000Z',
   });
-
-  await expect(flushProgress(client as never, 'server')).rejects.toThrow(
-    '1 study item failed to sync.',
+  await database.reconcileBooks('server', [book]);
+  await database.saveLocalProgress(
+    book,
+    'epubcfi(/6/2!/4/2)',
+    '//body/DocFragment[1]/body/p[2]',
+    0,
+    0,
+    'Prologue',
   );
-  expect(client.createAnnotation).toHaveBeenCalledTimes(2);
-  expect(remoteStore.map((entry) => entry.id)).toEqual([400, 501, 502]);
 
-  await updateBookAnnotationNote(book.id, editedAfterLostCreate!.id, 'Revised note');
-  const syncedStudy = await syncBookStudyData(client as never, book);
-  expect(client.createAnnotation).toHaveBeenCalledTimes(2);
-  expect(client.updateAnnotation).toHaveBeenCalledTimes(1);
-  expect(client.updateAnnotation).toHaveBeenCalledWith(
-    expect.objectContaining({ id: 502, note: 'Revised note' }),
-  );
-  expect(remoteStore.map((entry) => entry.id)).toEqual([400, 501, 502]);
-  expect(
-    [...syncedStudy.annotations].sort((a, b) => (a.remoteId ?? 0) - (b.remoteId ?? 0)),
-  ).toEqual([
-    expect.objectContaining({ remoteId: 400, syncState: 'synced' }),
-    expect.objectContaining({
-      remoteId: 501,
-      note: 'Keep single remote copy',
-      syncState: 'synced',
-    }),
-    expect.objectContaining({ remoteId: 502, note: 'Revised note', syncState: 'synced' }),
-  ]);
+  const saveProgress = vi.fn().mockResolvedValue(undefined);
+  await flushProgress({ saveProgress } as never, 'server');
+
+  expect(saveProgress).toHaveBeenCalledOnce();
+  await expect(database.getReadingState(book.id)).resolves.toMatchObject({
+    chapterLabel: 'Prologue',
+    serverPageNum: 1,
+    serverXpath: '//body/DocFragment[1]/body/p[2]',
+    pendingSync: false,
+  });
 });
 
-it('never adopts or overwrites unrelated pre-existing same-selection remote annotations on first create or uncommitting failure', async () => {
-  await reconcileBooks('server', [book]);
-
-  // Three unclaimed remote marks already exist on Kavita before Turnleaf attempts any POST:
-  // 1) id=410: exact same selection + pageNumber=2 with a different note
-  // 2) id=411: exact same selection + pageNumber=2 + identical note/slot/spoiler
-  // 3) id=412: exact same selection on a different pageNumber=5 (cross-page mark)
-  const existingDifferentNote: KavitaAnnotation = {
-    id: 410,
-    chapterId: 1,
-    volumeId: 1,
-    seriesId: 1,
-    libraryId: 1,
-    ownerUserId: 1,
-    xPath: '//body/DocFragment[1]/body/p[2]',
-    endingXPath: '//body/DocFragment[1]/body/p[2]',
-    selectedText: 'Shared passage quote',
-    comment: '',
-    commentHtml: '<p>Pre-existing note from Kavita web</p>',
-    commentPlainText: 'Pre-existing note from Kavita web',
-    chapterTitle: 'Chapter 1',
-    context: 'Shared passage quote',
-    highlightCount: 20,
-    containsSpoiler: false,
-    pageNumber: 2,
-    selectedSlotIndex: 0,
-    createdUtc: '2026-09-07T00:00:00Z',
-    lastModifiedUtc: '2026-09-07T00:00:00Z',
-  };
-  const existingIdenticalPayload: KavitaAnnotation = {
-    ...existingDifferentNote,
-    id: 411,
-    commentHtml: '<p>Identical note text</p>',
-    commentPlainText: 'Identical note text',
-  };
-  const existingCrossPage: KavitaAnnotation = {
-    ...existingDifferentNote,
-    id: 412,
-    pageNumber: 5,
-    commentHtml: '<p>Cross-page note</p>',
-    commentPlainText: 'Cross-page note',
-  };
-
-  const remoteStore: KavitaAnnotation[] = [
-    existingDifferentNote,
-    existingIdenticalPayload,
-    existingCrossPage,
-  ];
-  let nextRemoteId = 600;
-  let failNextWithoutCommit = false;
-
-  const client = {
-    saveProgress: vi.fn().mockResolvedValue(undefined),
-    getAnnotations: vi.fn(async () => [...remoteStore]),
-    createAnnotation: vi.fn(
-      async (input: {
-        chapterId: number;
-        volumeId: number;
-        seriesId: number;
-        libraryId: number;
-        xPath: string;
-        endingXPath: string;
-        selectedText: string;
-        note: string;
-        chapterTitle: string | null;
-        context: string | null;
-        pageNumber: number;
-        selectedSlotIndex: number;
-        containsSpoiler: boolean;
-      }) => {
-        if (failNextWithoutCommit) {
-          failNextWithoutCommit = false;
-          throw new KavitaError('Connection reset before request reached Kavita', 'network');
-        }
-        const created: KavitaAnnotation = {
-          id: ++nextRemoteId,
-          chapterId: input.chapterId,
-          volumeId: input.volumeId,
-          seriesId: input.seriesId,
-          libraryId: input.libraryId,
-          ownerUserId: 1,
-          xPath: input.xPath,
-          endingXPath: input.endingXPath,
-          selectedText: input.selectedText,
-          comment: '',
-          commentHtml: `<p>${input.note}</p>`,
-          commentPlainText: input.note,
-          chapterTitle: input.chapterTitle,
-          context: input.context,
-          highlightCount: input.selectedText.length,
-          containsSpoiler: input.containsSpoiler,
-          pageNumber: input.pageNumber,
-          selectedSlotIndex: input.selectedSlotIndex,
-          createdUtc: '2026-09-07T04:00:00Z',
-          lastModifiedUtc: '2026-09-07T04:00:00Z',
-        };
-        remoteStore.push(created);
-        return created;
-      },
-    ),
-    updateAnnotation: vi.fn(),
-    deleteAnnotation: vi.fn(),
-    getPersonalToc: vi.fn().mockResolvedValue([]),
-  };
-
-  // Case 1: First create on the same selection with a distinct note must POST a new mark (id=601)
-  // rather than adopting or overwriting unclaimed remote mark id=410 or cross-page id=412.
-  const firstLocal = await saveBookAnnotation(book.id, {
-    cfi: 'epubcfi(/6/2!/4/4/1:0)',
-    xpath: '//body/DocFragment[1]/body/p[2]',
-    endingXPath: '//body/DocFragment[1]/body/p[2]',
-    pageNumber: 2,
-    excerpt: 'Shared passage quote',
-    note: 'Brand-new local note',
+it('re-verifies the active sync_queue revision before client.saveProgress and skips superseded queue rows', async () => {
+  await database.saveServer({
+    id: 'server',
+    displayName: 'Test Server',
+    baseUrl: 'https://books.example.com',
+    credentialRef: 'server_api_key',
+    kavitaVersion: '0.8.4',
+    lastConnectedAt: '2026-09-07T00:00:00.000Z',
   });
-  await expect(flushProgress(client as never, 'server')).resolves.toBeUndefined();
-
-  expect(client.createAnnotation).toHaveBeenCalledTimes(1);
-  expect(client.updateAnnotation).not.toHaveBeenCalled();
-  expect(remoteStore.find((entry) => entry.id === 410)?.commentPlainText).toBe(
-    'Pre-existing note from Kavita web',
+  await database.reconcileBooks('server', [book]);
+  await database.saveLocalProgress(
+    book,
+    'epubcfi(/6/2!/4/2)',
+    '//body/DocFragment[1]/body/p[2]',
+    0.1,
+    0,
   );
-  expect(remoteStore.find((entry) => entry.id === 412)?.commentPlainText).toBe('Cross-page note');
-  expect(remoteStore.map((entry) => entry.id)).toEqual([410, 411, 412, 601]);
 
-  // Case 2: Ambiguous network failure where Kavita did NOT commit a new row — even though
-  // unclaimed pre-existing id=411 has the exact same selection, pageNumber, and note text,
-  // preExistingRemoteIds prevents adopting id=411, so retry creates a new remote id=602.
-  await saveBookAnnotation(book.id, {
-    cfi: 'epubcfi(/6/2!/4/4/1:2)',
-    xpath: '//body/DocFragment[1]/body/p[2]',
-    endingXPath: '//body/DocFragment[1]/body/p[2]',
-    pageNumber: 2,
-    excerpt: 'Shared passage quote',
-    note: 'Identical note text',
-  });
-  failNextWithoutCommit = true;
-  await expect(flushProgress(client as never, 'server')).rejects.toThrow(
-    '1 study item failed to sync.',
+  const originalRecordUpload = unconfirmedUploads.recordUnconfirmedUpload;
+  let superseded = false;
+  vi.spyOn(unconfirmedUploads, 'recordUnconfirmedUpload').mockImplementation(
+    async (...args: Parameters<typeof unconfirmedUploads.recordUnconfirmedUpload>) => {
+      await originalRecordUpload(...args);
+      if (!superseded) {
+        superseded = true;
+        await database.saveLocalProgress(
+          book,
+          'epubcfi(/6/8!/4/6)',
+          '//body/DocFragment[4]/body/p[9]',
+          0.42,
+          3,
+        );
+      }
+    },
   );
-  expect(client.createAnnotation).toHaveBeenCalledTimes(2);
-  expect(client.updateAnnotation).not.toHaveBeenCalled();
 
-  // Retry succeeds by creating id=602 rather than adopting pre-existing id=411 or cross-page id=412.
-  await expect(flushProgress(client as never, 'server')).resolves.toBeUndefined();
-  expect(client.createAnnotation).toHaveBeenCalledTimes(3);
-  expect(client.updateAnnotation).not.toHaveBeenCalled();
-  expect(remoteStore.map((entry) => entry.id)).toEqual([410, 411, 412, 601, 602]);
+  const saveProgress = vi.fn().mockResolvedValue(undefined);
+  await flushProgress({ saveProgress } as never, 'server');
 
-  const synced = await syncBookStudyData(client as never, book);
-  expect(
-    synced.annotations
-      .map((item) => ({ remoteId: item.remoteId, note: item.note }))
-      .sort((a, b) => (a.remoteId ?? 0) - (b.remoteId ?? 0)),
-  ).toEqual([
-    { remoteId: 410, note: 'Pre-existing note from Kavita web' },
-    { remoteId: 411, note: 'Identical note text' },
-    { remoteId: 412, note: 'Cross-page note' },
-    { remoteId: 601, note: 'Brand-new local note' },
-    { remoteId: 602, note: 'Identical note text' },
-  ]);
-  expect(synced.annotations.find((item) => item.id === firstLocal!.id)?.remoteId).toBe(601);
-});
-
-it('adopts a real lost-response create alongside an existing same-selection mark and cleans up server copy if deleted before retry', async () => {
-  await reconcileBooks('server', [book]);
-
-  const preExistingSameSelection: KavitaAnnotation = {
-    id: 450,
-    chapterId: 1,
-    volumeId: 1,
-    seriesId: 1,
-    libraryId: 1,
-    ownerUserId: 1,
-    xPath: '//body/DocFragment[1]/body/p[5]',
-    endingXPath: '//body/DocFragment[1]/body/p[5]',
-    selectedText: 'Repeated selection passage',
-    comment: '',
-    commentHtml: '<p>Unrelated pre-existing note</p>',
-    commentPlainText: 'Unrelated pre-existing note',
-    chapterTitle: 'Chapter 1',
-    context: 'Repeated selection passage',
-    highlightCount: 26,
-    containsSpoiler: false,
-    pageNumber: 3,
-    selectedSlotIndex: 0,
-    createdUtc: '2026-09-07T00:00:00Z',
-    lastModifiedUtc: '2026-09-07T00:00:00Z',
-  };
-  const remoteStore: KavitaAnnotation[] = [preExistingSameSelection];
-  let nextRemoteId = 650;
-
-  const client = {
-    saveProgress: vi.fn().mockResolvedValue(undefined),
-    getAnnotations: vi.fn(async () => [...remoteStore]),
-    createAnnotation: vi.fn(
-      async (input: {
-        chapterId: number;
-        volumeId: number;
-        seriesId: number;
-        libraryId: number;
-        xPath: string;
-        endingXPath: string;
-        selectedText: string;
-        note: string;
-        chapterTitle: string | null;
-        context: string | null;
-        pageNumber: number;
-        selectedSlotIndex: number;
-        containsSpoiler: boolean;
-      }) => {
-        const committed: KavitaAnnotation = {
-          id: ++nextRemoteId,
-          chapterId: input.chapterId,
-          volumeId: input.volumeId,
-          seriesId: input.seriesId,
-          libraryId: input.libraryId,
-          ownerUserId: 1,
-          xPath: input.xPath,
-          endingXPath: input.endingXPath,
-          selectedText: input.selectedText,
-          comment: '',
-          commentHtml: `<p>${input.note}</p>`,
-          commentPlainText: input.note,
-          chapterTitle: input.chapterTitle,
-          context: input.context,
-          highlightCount: input.selectedText.length,
-          containsSpoiler: input.containsSpoiler,
-          pageNumber: input.pageNumber,
-          selectedSlotIndex: input.selectedSlotIndex,
-          createdUtc: '2026-09-07T05:00:00Z',
-          lastModifiedUtc: '2026-09-07T05:00:00Z',
-        };
-        remoteStore.push(committed);
-        throw new KavitaError('Socket dropped after server commit', 'network');
-      },
-    ),
-    updateAnnotation: vi.fn(),
-    deleteAnnotation: vi.fn(async (id: number) => {
-      const idx = remoteStore.findIndex((entry) => entry.id === id);
-      if (idx >= 0) remoteStore.splice(idx, 1);
-    }),
-    getPersonalToc: vi.fn().mockResolvedValue([]),
-  };
-
-  // 1. Real lost-response create on the exact same selection as pre-existing unclaimed id=450:
-  // adopts newly committed id=651 without touching id=450 or sending a second POST.
-  const sameSelectionLocal = await saveBookAnnotation(book.id, {
-    cfi: 'epubcfi(/6/2!/4/10/1:0)',
-    xpath: '//body/DocFragment[1]/body/p[5]',
-    endingXPath: '//body/DocFragment[1]/body/p[5]',
-    pageNumber: 3,
-    excerpt: 'Repeated selection passage',
-    note: 'Committed on first attempt',
-  });
-  await expect(flushProgress(client as never, 'server')).rejects.toThrow(
-    '1 study item failed to sync.',
-  );
-  expect(remoteStore.map((entry) => entry.id)).toEqual([450, 651]);
-
-  await expect(flushProgress(client as never, 'server')).resolves.toBeUndefined();
-  expect(client.createAnnotation).toHaveBeenCalledTimes(1);
-  expect(client.updateAnnotation).not.toHaveBeenCalled();
-  expect(remoteStore.find((entry) => entry.id === 450)?.commentPlainText).toBe(
-    'Unrelated pre-existing note',
-  );
-  await expect(getBookAnnotations(book.id)).resolves.toEqual([
+  // Revision 1 was superseded before client.saveProgress, so only revision 2 was POSTed.
+  expect(saveProgress).toHaveBeenCalledTimes(1);
+  expect(saveProgress).toHaveBeenCalledWith(
     expect.objectContaining({
-      id: sameSelectionLocal!.id,
-      remoteId: 651,
-      note: 'Committed on first attempt',
-      syncState: 'synced',
+      pageNum: 4,
+      bookScrollId: '//body/DocFragment[4]/body/p[9]',
     }),
-  ]);
-
-  // 2. Lost-response create followed by local delete before retry retains pending_delete tombstone
-  // and deletes the orphaned server mark id=652 on retry.
-  const deletedBeforeRetry = await saveBookAnnotation(book.id, {
-    cfi: 'epubcfi(/6/2!/4/12/1:0)',
-    xpath: '//body/DocFragment[1]/body/p[6]',
-    endingXPath: '//body/DocFragment[1]/body/p[6]',
-    pageNumber: 4,
-    excerpt: 'Delete after lost response',
-    note: 'Temporary note',
-  });
-  await expect(flushProgress(client as never, 'server')).rejects.toThrow(
-    '1 study item failed to sync.',
+    expect.any(AbortSignal),
   );
-  expect(remoteStore.map((entry) => entry.id)).toEqual([450, 651, 652]);
-
-  await deleteBookAnnotation(book.id, deletedBeforeRetry!.id);
-  await expect(getBookAnnotations(book.id)).resolves.toHaveLength(1);
-  await expect(getSyncStatus('server')).resolves.toMatchObject({
-    pendingCount: 1,
+  await expect(database.getReadingState(book.id)).resolves.toMatchObject({
+    serverPageNum: 4,
+    serverXpath: '//body/DocFragment[4]/body/p[9]',
+    pendingSync: false,
   });
-
-  await expect(flushProgress(client as never, 'server')).resolves.toBeUndefined();
-  expect(client.deleteAnnotation).toHaveBeenCalledExactlyOnceWith(652);
-  expect(remoteStore.map((entry) => entry.id)).toEqual([450, 651]);
 });

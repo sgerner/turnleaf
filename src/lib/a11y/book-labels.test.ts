@@ -1,5 +1,4 @@
-import { afterEach, describe, expect, it } from 'vitest';
-import { setLocalePreference } from '../i18n/index.svelte';
+import { describe, expect, it } from 'vitest';
 import {
   bookActionsLabel,
   downloadProgressLabel,
@@ -7,10 +6,6 @@ import {
   openBookLabel,
   type BookLabelTarget,
 } from './book-labels';
-
-afterEach(async () => {
-  await setLocalePreference('system');
-});
 
 function makeBook(overrides: Partial<BookLabelTarget> = {}): BookLabelTarget {
   return {
@@ -154,36 +149,6 @@ describe('book accessibility labels', () => {
     );
     expect(openBookLabel(book, { downloadingBookId: 'other:1:1', downloadPercent: 64 })).toBe(
       'Open Seascraper, by Benjamin Wood',
-    );
-  });
-
-  it('announces saved highlight counts and view-highlights action for retained undownloaded books', async () => {
-    const activeBook = makeBook({
-      title: 'Seascraper',
-      author: 'Benjamin Wood',
-      series: null,
-    });
-    const retainedUndownloaded = makeBook({
-      title: 'Seascraper',
-      author: 'Benjamin Wood',
-      series: null,
-      downloadPath: null,
-      remoteAvailable: false,
-    });
-
-    expect(openBookLabel(activeBook, { annotationCount: 2 })).toBe(
-      'Open Seascraper, by Benjamin Wood, 2 saved highlights',
-    );
-    expect(openBookLabel(retainedUndownloaded, { annotationCount: 1 })).toBe(
-      'View 1 saved highlight for Seascraper, by Benjamin Wood, removed from server',
-    );
-
-    await setLocalePreference('zh-Hans');
-    expect(openBookLabel(activeBook, { annotationCount: 2 })).toBe(
-      '打开《Seascraper》, 作者 Benjamin Wood, 2 条已保存高亮',
-    );
-    expect(openBookLabel(retainedUndownloaded, { annotationCount: 1 })).toBe(
-      '查看《Seascraper》的 1 条已保存高亮, 作者 Benjamin Wood, 已从服务器移除',
     );
   });
 });

@@ -408,7 +408,10 @@ function collectTransitiveIosLockfileKeys(packages, localSpmPackageKeys, extraIo
   return trackedKeys;
 }
 
-export function extractPackageLockIosSnapshot(packageLock, { packageSwiftContent = '' } = {}) {
+export function extractPackageLockIosSnapshot(
+  packageLock,
+  { packageSwiftContent = '', packageJson = null } = {},
+) {
   if (!packageLock || typeof packageLock !== 'object' || Array.isArray(packageLock)) {
     throw new Error('Expected package-lock.json root to be a JSON object.');
   }
@@ -460,8 +463,21 @@ export function extractPackageLockIosSnapshot(packageLock, { packageSwiftContent
     };
   }
 
+  const hasPackageJson = Boolean(
+    packageJson && typeof packageJson === 'object' && !Array.isArray(packageJson),
+  );
+  const fallbackVersion =
+    typeof packageLock.version === 'string'
+      ? packageLock.version
+      : rootEntry &&
+          typeof rootEntry === 'object' &&
+          !Array.isArray(rootEntry) &&
+          typeof rootEntry.version === 'string'
+        ? rootEntry.version
+        : null;
+
   return {
-    version: typeof packageLock.version === 'string' ? packageLock.version : null,
+    version: hasPackageJson ? null : fallbackVersion,
     rootPackages,
     resolvedPackages,
   };
@@ -471,7 +487,12 @@ export function compareManifestIosSnapshots(
   baseRaw,
   headRaw,
   kind,
-  { basePackageSwift = '', headPackageSwift = '' } = {},
+  {
+    basePackageSwift = '',
+    headPackageSwift = '',
+    basePackageJson = null,
+    headPackageJson = null,
+  } = {},
 ) {
   if (baseRaw === null || headRaw === null) {
     return {
@@ -493,10 +514,24 @@ export function compareManifestIosSnapshots(
   }
 
   try {
-    const extractor =
-      kind === 'package.json' ? extractPackageJsonIosSnapshot : extractPackageLockIosSnapshot;
-    const baseSnapshot = extractor(baseParsed, { packageSwiftContent: basePackageSwift ?? '' });
-    const headSnapshot = extractor(headParsed, { packageSwiftContent: headPackageSwift ?? '' });
+    const baseSnapshot =
+      kind === 'package.json'
+        ? extractPackageJsonIosSnapshot(baseParsed, {
+            packageSwiftContent: basePackageSwift ?? '',
+          })
+        : extractPackageLockIosSnapshot(baseParsed, {
+            packageSwiftContent: basePackageSwift ?? '',
+            packageJson: basePackageJson,
+          });
+    const headSnapshot =
+      kind === 'package.json'
+        ? extractPackageJsonIosSnapshot(headParsed, {
+            packageSwiftContent: headPackageSwift ?? '',
+          })
+        : extractPackageLockIosSnapshot(headParsed, {
+            packageSwiftContent: headPackageSwift ?? '',
+            packageJson: headPackageJson,
+          });
 
     if (JSON.stringify(baseSnapshot) !== JSON.stringify(headSnapshot)) {
       return {
@@ -839,14 +874,21 @@ export function evaluateChangedFiles(
     return { basePackageSwift, headPackageSwift };
   };
 
+  let basePackageJsonRaw;
+  let headPackageJsonRaw;
+  const loadPackageJsonRawPair = () => {
+    if (basePackageJsonRaw === undefined) {
+      basePackageJsonRaw = readRevisionFile(baseCommit, 'package.json');
+      headPackageJsonRaw = readRevisionFile(headCommit, 'package.json');
+    }
+    return { basePackageJsonRaw, headPackageJsonRaw };
+  };
+
   if (packageJsonChanged) {
     const swiftPair = loadPackageSwiftPair();
-    const pkgCheck = compareManifestIosSnapshots(
-      readRevisionFile(baseCommit, 'package.json'),
-      readRevisionFile(headCommit, 'package.json'),
-      'package.json',
-      swiftPair,
-    );
+    const { basePackageJsonRaw: basePkgRaw, headPackageJsonRaw: headPkgRaw } =
+      loadPackageJsonRawPair();
+    const pkgCheck = compareManifestIosSnapshots(basePkgRaw, headPkgRaw, 'package.json', swiftPair);
     if (pkgCheck.changed) {
       return {
         iosChanged: true,
@@ -857,11 +899,51 @@ export function evaluateChangedFiles(
 
   if (packageLockChanged) {
     const swiftPair = loadPackageSwiftPair();
+    const { basePackageJsonRaw: basePkgRaw, headPackageJsonRaw: headPkgRaw } =
+      loadPackageJsonRawPair();
+    let basePackageJson = null;
+    let headPackageJson = null;
+
+    if (basePkgRaw !== null || headPkgRaw !== null) {
+      if (basePkgRaw === null || headPkgRaw === null) {
+        return {
+          iosChanged: true,
+          reason: 'package.json missing at diff endpoint',
+        };
+      }
+      try {
+        basePackageJson = JSON.parse(basePkgRaw);
+        headPackageJson = JSON.parse(headPkgRaw);
+      } catch {
+        return {
+          iosChanged: true,
+          reason: 'unable to parse package.json JSON across diff',
+        };
+      }
+      if (
+        !basePackageJson ||
+        typeof basePackageJson !== 'object' ||
+        Array.isArray(basePackageJson) ||
+        !headPackageJson ||
+        typeof headPackageJson !== 'object' ||
+        Array.isArray(headPackageJson)
+      ) {
+        return {
+          iosChanged: true,
+          reason: 'unable to inspect package.json across diff',
+        };
+      }
+    }
+
     const lockCheck = compareManifestIosSnapshots(
       readRevisionFile(baseCommit, 'package-lock.json'),
       readRevisionFile(headCommit, 'package-lock.json'),
       'package-lock.json',
-      swiftPair,
+      {
+        ...swiftPair,
+        basePackageJson,
+        headPackageJson,
+      },
     );
     if (lockCheck.changed) {
       return {

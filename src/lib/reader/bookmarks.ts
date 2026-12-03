@@ -7,18 +7,10 @@ export interface StoredReaderLocation {
   percentage: number;
   label: string;
   savedAt: string;
-  updatedAt?: string;
-  remoteId?: number | null;
-  xpath?: string | null;
-  pageNumber?: number;
-  excerpt?: string;
-  remoteTitle?: string | null;
-  remotePageNumber?: number | null;
-  syncState?: 'synced' | 'pending_create' | 'pending_update' | 'pending_delete';
 }
 
 export const MAX_BOOKMARKS = 100;
-export const MAX_HISTORY = 12;
+const MAX_HISTORY = 12;
 
 export const READER_PREFERENCE_PREFIXES = [
   'readerBookmarks:',
@@ -122,7 +114,7 @@ export function mergeReaderPreferenceValue(
   return JSON.stringify(values);
 }
 
-export function isStoredReaderLocation(value: unknown): value is StoredReaderLocation {
+function validLocation(value: unknown): value is StoredReaderLocation {
   if (!value || typeof value !== 'object') return false;
   const location = value as Partial<StoredReaderLocation>;
   return (
@@ -141,11 +133,11 @@ export function serializeLocations(locations: readonly StoredReaderLocation[]): 
 }
 
 export function parseBookmarks(value: string | null): StoredReaderLocation[] {
-  return parseStoredArray(value, isStoredReaderLocation);
+  return parseStoredArray(value, validLocation);
 }
 
 export function parseLocationHistory(value: string | null): StoredReaderLocation[] {
-  return parseStoredArray(value, isStoredReaderLocation, MAX_HISTORY);
+  return parseStoredArray(value, validLocation, MAX_HISTORY);
 }
 
 function locationId(location: Pick<StoredReaderLocation, 'cfi' | 'href'>): string {
@@ -163,47 +155,35 @@ function locationLabel(
 }
 
 function bookmarkLocation(
-  current: Omit<StoredReaderLocation, 'id' | 'savedAt' | 'label'> & { label?: string },
+  current: Omit<StoredReaderLocation, 'id' | 'savedAt' | 'label'>,
   savedAt = new Date().toISOString(),
   currentPageLabel = 'current page',
 ): StoredReaderLocation {
-  const label =
-    current.label?.trim() || locationLabel(current.percentage, current.href, currentPageLabel);
   return {
     ...current,
     id: locationId(current),
-    label,
+    label: locationLabel(current.percentage, current.href, currentPageLabel),
     savedAt,
   };
 }
 
 export function findBookmark(
   bookmarks: readonly StoredReaderLocation[],
-  current: Pick<StoredReaderLocation, 'cfi' | 'href'> & {
-    xpath?: string | null | undefined;
-  },
+  current: Pick<StoredReaderLocation, 'cfi' | 'href'>,
 ): StoredReaderLocation | null {
   const id = locationId(current);
-  return (
-    bookmarks.find(
-      (bookmark) =>
-        bookmark.id === id ||
-        (Boolean(current.cfi) &&
-          bookmark.cfi === current.cfi &&
-          (!bookmark.href || !current.href || bookmark.href === current.href)) ||
-        (Boolean(current.xpath) && bookmark.xpath === current.xpath),
-    ) ?? null
-  );
+  return bookmarks.find((bookmark) => bookmark.id === id) ?? null;
 }
 
 export function toggleBookmark(
   bookmarks: readonly StoredReaderLocation[],
-  current: Omit<StoredReaderLocation, 'id' | 'savedAt' | 'label'> & { label?: string },
+  current: Omit<StoredReaderLocation, 'id' | 'savedAt' | 'label'>,
   savedAt = new Date().toISOString(),
   currentPageLabel = 'current page',
 ): StoredReaderLocation[] {
-  const match = findBookmark(bookmarks, current);
-  if (match) return bookmarks.filter((bookmark) => bookmark.id !== match.id);
+  const id = locationId(current);
+  const existing = bookmarks.findIndex((bookmark) => bookmark.id === id);
+  if (existing >= 0) return bookmarks.filter((_, index) => index !== existing);
   if (bookmarks.length >= MAX_BOOKMARKS) return [...bookmarks];
   return [bookmarkLocation(current, savedAt, currentPageLabel), ...bookmarks];
 }
@@ -239,7 +219,7 @@ export function removeBookmark(
 
 export function recordLocation(
   history: readonly StoredReaderLocation[],
-  current: Omit<StoredReaderLocation, 'id' | 'savedAt' | 'label'> & { label?: string },
+  current: Omit<StoredReaderLocation, 'id' | 'savedAt' | 'label'>,
   savedAt = new Date().toISOString(),
   currentPageLabel = 'current page',
 ): StoredReaderLocation[] {

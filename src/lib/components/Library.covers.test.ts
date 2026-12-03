@@ -22,14 +22,10 @@ const nativeMocks = vi.hoisted(() => ({
 }));
 
 vi.mock('../database/database', () => ({
-  getBookAnnotationCounts: vi.fn(async () => new Map()),
-  getBookBookmarkCounts: vi.fn(async () => new Map()),
-  getBookById: vi.fn(async (id: string) => runtime.books.find((book) => book.id === id) ?? null),
   getBooks: vi.fn(async () => runtime.books),
   getPendingSync: vi.fn(async () => []),
   getReadingState: vi.fn(async () => null),
   getPreferences: vi.fn(async () => new Map()),
-  getServerAnnotations: vi.fn(async () => []),
   getSyncStatus: vi.fn(async () => ({
     pendingCount: 0,
     failedCount: 0,
@@ -48,7 +44,6 @@ vi.mock('../database/database', () => ({
   saveLocalProgress: vi.fn(),
   saveRemoteProgress: vi.fn(),
   saveServer: vi.fn(async () => undefined),
-  ServerCasMismatchError: class ServerCasMismatchError extends Error {},
   setPreference: vi.fn(async () => undefined),
 }));
 
@@ -105,11 +100,6 @@ vi.mock('../downloads/native-download', () => ({
   deleteDownloadedEpub: vi.fn(async () => undefined),
   downloadEpub: vi.fn(),
   listDownloadedEpubs: vi.fn(async () => null),
-  resolveCoverCacheKey: (coverKey: string) => ({
-    fileName: `${String(coverKey).replace(/\.[a-z]+$/, '')}.img`,
-    slotPrefix: String(coverKey),
-    seriesId: null,
-  }),
   verifyDownloadedEpub: vi.fn(),
 }));
 
@@ -381,6 +371,14 @@ describe('Library scroll cover loading and cache clearing', () => {
       vi.fn(((input: string | URL | Request, init?: RequestInit) => {
         const url = String(input);
         if (!url.includes('/api/Image/')) {
+          if (url.includes('/api/Library/libraries')) {
+            return Promise.resolve({
+              ok: true,
+              status: 200,
+              headers: { get: () => null },
+              json: async () => [{ id: 1, name: 'Books', type: 2 }],
+            } as unknown as Response);
+          }
           if (url.includes('/api/Series/v2')) {
             return Promise.resolve({
               ok: false,

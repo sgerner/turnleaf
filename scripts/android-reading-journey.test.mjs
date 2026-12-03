@@ -1,8 +1,10 @@
+import { readFileSync } from 'node:fs';
 import { JSDOM } from 'jsdom';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createCdpClient } from './android-cdp.mjs';
 import { validateEpubArchive } from '../src/lib/downloads/epub-validation';
 import {
+  assertLaunchMode,
   attachNetworkMonitor,
   chapterIsolated,
   chapterPosition,
@@ -276,34 +278,6 @@ describe('Android reading journey fixture', () => {
     expect(fixture.foreignAuthHeaders).toBe(1);
   });
 
-  it('serves annotation and personal ToC sync endpoints online without 404s and tracks offline requests', async () => {
-    const fixture = await startFixture();
-    fixtures.push(fixture);
-
-    for (const path of [
-      '/api/Annotation/all?chapterId=1',
-      '/api/Annotation/all-for-series?seriesId=1',
-      '/api/Reader/ptoc?chapterId=1',
-    ]) {
-      const response = await fetch(`http://127.0.0.1:${fixture.port}${path}`, {
-        headers: { 'x-api-key': 'turnleaf-ci-only' },
-      });
-      expect(response.status).toBe(200);
-      expect(await response.json()).toEqual([]);
-    }
-    expect(fixture.notFoundPaths).toEqual([]);
-
-    fixture.setOffline(true);
-    const offlineResponse = await fetch(
-      `http://127.0.0.1:${fixture.port}/api/Annotation/all?chapterId=1`,
-      {
-        headers: { 'x-api-key': 'turnleaf-ci-only' },
-      },
-    );
-    expect(offlineResponse.status).toBe(503);
-    expect(fixture.offlineRequests).toEqual(['/api/Annotation/all']);
-  });
-
   it('builds a valid styled EPUB containing hostile subresource and escaped CSS vectors and records leaks', async () => {
     const fixture = await startFixture();
     fixtures.push(fixture);
@@ -471,6 +445,17 @@ describe('Android reading journey fixture', () => {
     await turnUntilChapter({ evaluate }, 2);
     expect(page).toBe(2);
   });
+
+  it('serves unauthenticated 503 connectivity checks without recording offline or 404 requests', async () => {
+    const fixture = await startFixture();
+    fixtures.push(fixture);
+
+    fixture.setOffline(true);
+    const check = await fetch(`http://127.0.0.1:${fixture.port}/connectivity-check`);
+    expect(check.status).toBe(503);
+    expect(fixture.offlineRequests).toEqual([]);
+    expect(fixture.notFoundPaths).toEqual([]);
+  });
 });
 
 describe('Android reading journey styledChapter and chapterIsolated probes', () => {
@@ -583,5 +568,47 @@ describe('Android reading journey styledChapter and chapterIsolated probes', () 
     await expect(window.eval(styledChapter(1))).rejects.toThrow(
       'CSP violations: style-src-elem:blob',
     );
+  });
+
+  it('verifies cold-boot launch mode matches system prefers-color-scheme from boot-theme.js', async () => {
+    const indexHtml = readFileSync(new URL('../index.html', import.meta.url), 'utf8');
+    const bootThemeScript = readFileSync(
+      new URL('../public/boot-theme.js', import.meta.url),
+      'utf8',
+    );
+
+    for (const prefersLight of [true, false]) {
+      const dom = new JSDOM(indexHtml, {
+        url: 'https://localhost/',
+        runScripts: 'outside-only',
+      });
+      dom.window.matchMedia = (query) => ({
+        matches: query === '(prefers-color-scheme: light)' ? prefersLight : !prefersLight,
+        media: query,
+        onchange: null,
+        addListener() {},
+        removeListener() {},
+        addEventListener() {},
+        removeEventListener() {},
+        dispatchEvent() {
+          return false;
+        },
+      });
+      dom.window.eval(bootThemeScript);
+
+      const web = {
+        evaluate: async (expression) => dom.window.eval(expression),
+      };
+      await expect(assertLaunchMode(web)).resolves.toBeUndefined();
+      expect(dom.window.document.documentElement.dataset.mode).toBe(
+        prefersLight ? 'light' : 'dark',
+      );
+
+      dom.window.document.documentElement.dataset.mode = prefersLight ? 'dark' : 'light';
+      await expect(assertLaunchMode(web)).rejects.toThrow(
+        `Expected ${prefersLight ? 'light' : 'dark'} launch mode, received ${prefersLight ? 'dark' : 'light'}.`,
+      );
+      dom.window.close();
+    }
   });
 });

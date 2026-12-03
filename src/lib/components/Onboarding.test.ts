@@ -2,7 +2,7 @@
 
 import { flushSync, mount, tick, unmount } from 'svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { createServerId, type ServerConfig } from '../database/database';
+import type { ServerConfig } from '../database/database';
 import Onboarding from './Onboarding.svelte';
 
 const savedServer: ServerConfig = {
@@ -139,14 +139,5 @@ describe('Onboarding autocomplete attributes', () => {
     expect(findLabeledInput(doc, 'New Kavita server address')).toBeNull();
     expect(changeAddressButton?.textContent?.trim()).toBe('Change server address');
     expect(doc.activeElement).toBe(changeAddressButton);
-  });
-
-  it('generates distinct server IDs rather than reusing a static primary ID across setups', () => {
-    const first = createServerId();
-    const second = createServerId();
-    expect(first).toMatch(/^server_[a-z0-9-]+$/i);
-    expect(second).toMatch(/^server_[a-z0-9-]+$/i);
-    expect(first).not.toBe('primary');
-    expect(first).not.toBe(second);
   });
 });

@@ -2,7 +2,6 @@
 
 import { Contents, type Location } from 'epubjs';
 import type * as EpubJsModule from 'epubjs';
-import type * as DatabaseModule from '../database/database';
 import { flushSync, mount, tick, unmount } from 'svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -501,26 +500,10 @@ vi.mock('svelte/transition', () => ({
   fly: () => ({ duration: 0 }),
 }));
 
-vi.mock('../database/database', async (importOriginal) => {
-  const actual = await importOriginal<typeof DatabaseModule>();
-  return {
-    ...actual,
-    deleteBookAnnotation: vi.fn(async () => undefined),
-    deleteBookBookmark: vi.fn(async () => undefined),
-    getBookAnnotations: vi.fn(async () => []),
-    getBookBookmarks: vi.fn(async () => []),
-    getBookHistory: vi.fn(async () => []),
-    getPreferences: harness.getPreferencesMock,
-    recordBookHistory: vi.fn(async () => []),
-    renameBookBookmark: vi.fn(async () => null),
-    saveBookAnnotation: vi.fn(async () => null),
-    saveBookBookmark: vi.fn(async () => ({ items: [], added: false })),
-    saveResolvedBookAnnotations: vi.fn(async () => []),
-    saveResolvedBookBookmarks: vi.fn(async () => []),
-    setPreferences: harness.setPreferencesMock,
-    updateBookAnnotationNote: vi.fn(async () => null),
-  };
-});
+vi.mock('../database/database', () => ({
+  getPreferences: harness.getPreferencesMock,
+  setPreferences: harness.setPreferencesMock,
+}));
 
 vi.mock('epubjs', async (importOriginal) => {
   const actual = await importOriginal<typeof EpubJsModule>();

@@ -11,11 +11,13 @@ export const ja: PartialMessages = {
   'common.back': '戻る',
   'common.light': 'ライト',
   'common.dark': 'ダーク',
+  'common.eink': '電子ペーパー',
   'common.opensInNewTab': '（新しいタブで開きます）',
   'confirm.errorFailed': '操作を完了できませんでした。もう一度お試しください。',
 
   // App shell, startup & release banner
   'app.openingAriaLabel': 'Turnleaf を開いています',
+  'app.setupToolbarAriaLabel': 'セットアップの外観と言語',
   'app.openingLibrary': 'ライブラリを開いています…',
   'app.startupErrorTitle': 'Turnleaf を開けません',
   'app.updateAvailable': 'アップデートがあります',
@@ -23,6 +25,8 @@ export const ja: PartialMessages = {
   'app.updateFoundManual': '新しい GitHub リリースが利用可能です。',
   'app.downloadApk': 'APK をダウンロード',
   'app.releaseNotes': 'リリースノート',
+  'app.releasePublishedOn': '{date} 公開',
+  'app.releaseApkSize': 'APK サイズ {size} MB',
   'app.enterAuthKey': '認証キーを入力',
   'app.resetLocalData': 'ローカルデータをリセット',
   'app.resetting': 'リセット中…',
@@ -150,14 +154,12 @@ export const ja: PartialMessages = {
   'library.refreshing': 'ライブラリを更新中',
   'library.booksCount': '{total} 冊中 {visible} 冊',
   'library.booksCountSentence': '{total} 冊中 {visible} 冊。',
-  'library.openNotesAriaLabel': 'ハイライトとメモを開く',
-  'library.openNotesCountAriaLabel': 'ハイライトとメモを開く ({count})',
-  'library.notesTitle': 'ハイライトとメモ',
-  'library.notesShort': 'メモ',
   'library.openSettingsAriaLabel': '設定を開く',
   'library.settingsTitle': '設定',
   'library.refreshLibraryAriaLabel': 'ライブラリを更新',
   'library.refreshTitle': '更新',
+  'library.continueReadingNextVolume': '続きを読む · 次の巻',
+  'library.downloadToResumeSuffix': '· ダウンロードして再開',
   'library.continueReading': '続きを読む',
   'library.unknownAuthor': '著者不明',
   'library.complete': '完了',
@@ -185,6 +187,10 @@ export const ja: PartialMessages = {
   'library.allAuthors': 'すべての著者',
   'library.series': 'シリーズ',
   'library.allSeries': 'すべてのシリーズ',
+  'library.activeAuthorChip': '著者: {author}',
+  'library.clearAuthorChipAriaLabel': '著者: {author}、フィルターをクリア',
+  'library.activeSeriesChip': 'シリーズ: {series}',
+  'library.clearSeriesChipAriaLabel': 'シリーズ: {series}、フィルターをクリア',
   'library.clearFilterValue': '{label}フィルターをクリア',
   'library.filterSelectedAnnouncement': '{label}: {value}',
   'library.filterMatchesShown': '{shown} 件の候補があります。',
@@ -214,10 +220,10 @@ export const ja: PartialMessages = {
   'library.cleaningUp': 'クリーンアップ中…',
   'library.retryCleanup': 'クリーンアップを再試行',
   'library.retryDownload': 'ダウンロードを再試行',
-  'library.syncFailedOne': '{count} 件の同期更新に失敗し、待機中です。',
-  'library.syncFailedOther': '{count} 件の同期更新に失敗し、待機中です。',
-  'library.syncPendingOne': '{count} 件の更新が同期待ちです。',
-  'library.syncPendingOther': '{count} 件の更新が同期待ちです。',
+  'library.syncFailedOne': '{count} 件の読書進捗の更新に失敗し、待機中です。',
+  'library.syncFailedOther': '{count} 件の読書進捗の更新に失敗し、待機中です。',
+  'library.syncPendingOne': '{count} 件の読書進捗が同期待ちです。',
+  'library.syncPendingOther': '{count} 件の読書進捗が同期待ちです。',
   'library.lastError': '最新のエラー: {error}',
   'library.syncErrorHint':
     'Kavita への接続を確認するか、設定を開いて診断情報をコピーしてください。',
@@ -231,13 +237,12 @@ export const ja: PartialMessages = {
     'ネットワーク接続がありません。ライブラリを読み込むには Kavita に接続してください。',
   'library.msg.showingSaved': '保存済みのライブラリを表示しています。',
   'library.msg.noSavedBooksYet': '保存済みの書籍はまだありません。',
-  'library.msg.syncOffline':
-    'オフラインです。Kavita に接続でき次第、保留中の読書進捗・しおり・メモを同期します。',
-  'library.msg.progressSynced': '読書進捗・しおり・メモを同期しました。',
+  'library.msg.syncOffline': 'オフラインです。Kavita に接続でき次第、読書進捗を同期します。',
+  'library.msg.progressSynced': '読書進捗を同期しました。',
   'library.msg.syncAuthRejected':
     'Kavita が保存済みの認証キーを拒否しました。読書進捗を同期するには設定で更新してください。',
   'library.msg.syncWaiting':
-    '一部の更新が同期待ちです。Kavita が利用可能なときに再試行してください。',
+    '一部の読書進捗が同期待ちです。Kavita が利用可能なときに再試行してください。',
   'library.msg.bookReadyOffline': '{title} をオフラインで読めるようになりました。',
   'library.msg.refreshedCanRetry': 'ライブラリの状態を更新しました。ダウンロードを再試行できます。',
   'library.msg.incompleteDetails':
@@ -255,6 +260,7 @@ export const ja: PartialMessages = {
     '別の書籍をダウンロードまたはクリーンアップ中です。完了してから再試行してください。',
   'library.msg.downloadOffline':
     'ネットワーク接続がありません。この書籍をダウンロードするには Kavita に接続してください。',
+  'library.msg.downloadCancelled': '{title} のダウンロードをキャンセルしました。',
   'library.msg.downloadingBook': '{title} をダウンロード中…',
   'library.msg.downloadAuthRejected':
     'このダウンロードの認証が Kavita に拒否されました。API キーを確認してください。',
@@ -290,6 +296,8 @@ export const ja: PartialMessages = {
     'ダウンロード済みの書籍を読み取れませんでした。ファイルは保持されています。もう一度開いてみてください。',
   'library.msg.openProgressFailed':
     '保存された読書位置を読み込めませんでした。もう一度書籍を開いてみてください。',
+  'library.msg.downloadedFileMissingOffline':
+    'ダウンロード済みファイルが見つかりません。再ダウンロードするには Kavita に接続してください。',
   'library.msg.downloadedFileMissing':
     'ダウンロード済みファイルが見つかりません。再ダウンロードしてください。',
   'library.msg.savedPositionChangedReopen':
@@ -343,9 +351,10 @@ export const ja: PartialMessages = {
   'bookActions.downloadAndOpen': 'ダウンロードして開く',
   'bookActions.updateDownload': 'ダウンロードを更新',
   'bookActions.downloadForOffline': 'オフライン用にダウンロード',
-  'bookActions.viewNotes': 'ハイライトとメモを表示',
-  'bookActions.viewNotesCount': 'ハイライトとメモを表示 ({count})',
+  'bookActions.savedOnThisDevice': 'この端末に保存済み',
   'bookActions.syncFurthestRead': '最も進んだ位置に同期',
+  'bookActions.filterBySeries': 'シリーズで絞り込む: {series}',
+  'bookActions.filterByAuthor': '著者で絞り込む: {author}',
   'bookActions.markAsRead': '既読にする',
   'bookActions.removeDownload': 'ダウンロードを削除',
 
@@ -387,8 +396,11 @@ export const ja: PartialMessages = {
   'conflict.descriptionSuffix': '」の読書位置が異なります。',
   'conflict.thisDevice': 'この端末',
   'conflict.kavita': 'Kavita',
-  'conflict.pageOf': '{page} / {total} ページ',
-  'conflict.page': '{page} ページ',
+  'conflict.percentWithChapter': '{percent}%（{chapter}）',
+  'conflict.percentSectionOf': '{percent}%（セクション {section} / {total}）',
+  'conflict.percentSection': '{percent}%（セクション {section}）',
+  'conflict.percentOnly': '{percent}%',
+  'conflict.section': 'セクション {section}',
   'conflict.continueLocal': 'この端末の位置から続ける',
   'conflict.continueKavita': 'Kavita の位置から続ける',
   'conflict.savingChoice': '選択を保存中…',
@@ -451,7 +463,7 @@ export const ja: PartialMessages = {
   'settings.deleteServer': 'サーバーを削除',
   'settings.storageTitle': 'ストレージとメンテナンス',
   'settings.storageDescription':
-    'ダウンロード済みの EPUB ファイルと最近のページ履歴はこの端末に保存され、読書進捗・しおり・ハイライト・メモはオンライン時に Kavita と同期されます。表紙キャッシュの消去やダウンロード削除はローカルファイルのみを削除し、Kavita は変更しません。',
+    'ダウンロードと読書進捗はこの端末に保存されます。表紙の消去は安全です。ダウンロード削除はローカルの EPUB のみ削除し、Kavita は変更しません。',
   'settings.clearCoverCache': '表紙キャッシュを消去',
   'settings.removeAllDownloads': 'ダウンロード済みの書籍をすべて削除',
   'settings.downloadedStorage': 'ダウンロード使用量',
@@ -463,9 +475,20 @@ export const ja: PartialMessages = {
   'settings.checkingForUpdates': 'アップデートを確認中…',
   'settings.noUpdatesFound': 'Turnleaf {version} より新しいリリースは見つかりませんでした。',
   'settings.updatesOffline': 'アップデートを確認するにはインターネットに接続してください。',
+  'settings.openGithubReleases': 'GitHub Releases を開く',
+  'settings.updatesErrorRateLimited':
+    'GitHub のレート制限に達しました。しばらくしてから再試行するか、GitHub Releases を開いてください。',
+  'settings.updatesErrorTimeout':
+    'GitHub Releases の確認がタイムアウトしました。接続を確認するか、GitHub Releases を開いてください。',
+  'settings.updatesErrorHttpStatus':
+    'GitHub Releases が HTTP {status} を返しました。しばらくしてから再試行するか、GitHub Releases を開いてください。',
+  'settings.updatesErrorHttp':
+    'GitHub Releases から予期しない応答が返されました。しばらくしてから再試行するか、GitHub Releases を開いてください。',
+  'settings.updatesErrorNetwork':
+    'GitHub Releases に接続できませんでした。インターネット接続を確認するか、GitHub Releases を開いてください。',
   'settings.deleteServerConfirmTitle': 'このサーバーを削除しますか？',
   'settings.deleteServerConfirmBody':
-    'このサーバーの接続、ダウンロード済みの書籍、表紙キャッシュ、読書進捗、しおり、ハイライト、メモ、最近の履歴がこの端末から削除されます。すでに Kavita に同期済みの項目は削除されません。',
+    'サーバー接続、ダウンロード済みの書籍、表紙キャッシュ、ローカル進捗がこの端末から削除されます。',
   'settings.deleting': '削除中…',
   'settings.deleteNow': '今すぐ削除',
   'settings.error.deleteServerPartial':
@@ -477,25 +500,6 @@ export const ja: PartialMessages = {
   'settings.error.deleteServerGeneric':
     'サーバーを安全に削除できませんでした。接続は保持されています。もう一度「サーバーを削除」を実行してください。',
 
-  // Library highlights & notes modal
-  'library.notes.title': 'ハイライトとメモ',
-  'library.notes.closeAriaLabel': 'ハイライトとメモを閉じる',
-  'library.notes.description':
-    '書籍をダウンロードしたり開いたりせずに、ライブラリ全体の保存済みハイライトとメモを閲覧・書き出しできます。変更はオンライン時に Kavita と同期されます。',
-  'library.notes.bookFilterLabel': '書籍',
-  'library.notes.allAnnotatedBooks': '注釈のあるすべての書籍 ({count})',
-  'library.notes.syncing': '同期中…',
-  'library.notes.syncWithKavita': 'Kavita と同期',
-  'library.notes.offlineSaved':
-    'オフラインです。この端末に保存されているハイライトとメモを表示しています。',
-  'library.notes.synced': 'ハイライトとメモを Kavita と同期しました。',
-  'library.notes.syncFailed': '現在 Kavita とハイライト・メモを同期できませんでした。',
-  'library.notes.markdownExported': 'Markdown を書き出しました。',
-  'library.notes.emptyForBook': 'この書籍には保存済みのハイライトやメモがまだありません。',
-  'library.notes.emptyAll':
-    '保存済みのハイライトやメモはまだありません。書籍内でテキストを選択するか Kavita と同期するとここに表示されます。',
-  'library.notes.removedFromKavita': 'Kavita から削除済み',
-
   // Reader shell, toolbar & navigation
   'reader.openingBook': '書籍を開いています…',
   'reader.sectionFallback': 'セクション {index}',
@@ -506,7 +510,9 @@ export const ja: PartialMessages = {
   'reader.copyText': 'テキストをコピー',
   'reader.liveLocation': '{section}、{page} / {total} ページ、{progress} 完了。',
   'reader.keyboardHelp':
-    '左矢印または Page Up で前のページへ、右矢印・Page Down・スペースで次のページへ移動します。Escape で開いているパネルを閉じるかテキスト選択を解除します。',
+    '左矢印・上矢印・Page Up・Shift+スペースで前のページへ、右矢印・下矢印・Page Down・スペースで次のページへ移動します。Escape で開いているパネルを閉じるかテキスト選択を解除します。',
+  'reader.keyboardHelpRtl':
+    '右矢印・上矢印・Page Up・Shift+スペースで前のページへ、左矢印・下矢印・Page Down・スペースで次のページへ移動します。Escape で開いているパネルを閉じるかテキスト選択を解除します。',
   'reader.pageNavigationAriaLabel': 'ページナビゲーション',
   'reader.previousPage': '前のページ',
   'reader.nextPage': '次のページ',
@@ -514,12 +520,17 @@ export const ja: PartialMessages = {
   'reader.hideControls': '読書コントロールを隠す',
   'reader.returnToLinkAriaLabel': 'リンク前に戻る、元の位置',
   'reader.returnToLink': 'リンク前に戻る',
+  'reader.returnToPreviousAriaLabel': '前の読書位置に戻る',
+  'reader.returnToPreviousPage': '前のページに戻る',
+  'reader.pageOfProgress': '{page} / {total} ページ · {progress}',
+  'reader.scrubBookProgressAriaLabel': '書籍の読書進捗をスクラブ',
   'reader.bookProgressAriaLabel': '書籍の読書進捗',
   'reader.toolbar.backAriaLabel': 'ライブラリに戻る',
   'reader.toolbar.contents': '目次',
   'reader.toolbar.textAriaLabel': '文字と読書外観',
   'reader.toolbar.textTitle': '読書外観',
   'reader.toolbar.text': '文字',
+  'reader.toolbar.marksActiveAriaLabel': 'しおり（このページにしおりあり）、しおりと履歴',
   'reader.toolbar.marksAriaLabel': 'しおりと履歴',
   'reader.toolbar.marksTitle': 'しおりと履歴を開く',
   'reader.toolbar.marks': 'しおり',
@@ -543,12 +554,17 @@ export const ja: PartialMessages = {
   'reader.appearance.fontBook': '書籍明朝・セリフ',
   'reader.appearance.fontSans': 'モダンゴシック・サンセリフ',
   'reader.appearance.fontAccessible': 'ユニバーサルデザイン',
+  'reader.appearance.fontDyslexic': 'OpenDyslexic',
+  'reader.appearance.fontPublisher': '出版社の標準',
   'reader.appearance.textSize': '文字サイズ',
   'reader.appearance.pixels': '{value} ピクセル',
   'reader.appearance.lineHeight': '行間',
   'reader.appearance.pageMargins': 'ページ余白',
   'reader.appearance.bottomMargin': '下余白',
   'reader.appearance.paragraphSpacing': '段落間隔',
+  'reader.appearance.letterSpacing': '文字間隔',
+  'reader.appearance.wordSpacing': '単語間隔',
+  'reader.appearance.textIndent': '字下げ',
   'reader.appearance.em': '{value} em',
   'reader.appearance.alignment': '文字揃え',
   'reader.appearance.alignmentNatural': '標準',
@@ -563,6 +579,23 @@ export const ja: PartialMessages = {
   'reader.toc.title': '目次',
   'reader.toc.closeAriaLabel': '目次を閉じる',
   'reader.toc.empty': 'この EPUB には目次がありません。',
+
+  // Reader jump panel
+  'reader.jump.title': 'ページまたはパーセントへ移動',
+  'reader.jump.closeAriaLabel': 'ページまたはパーセントへ移動を閉じる',
+  'reader.jump.openWithLocationAriaLabel':
+    'ページまたはパーセントへ移動、{page} / {total} ページ、{percent}% 完了',
+  'reader.jump.locationSummary': '{section} · {page} / {total} ページ · {percent}%',
+  'reader.jump.bookProgressLabel': '書籍の進捗:',
+  'reader.jump.bookProgressAriaLabel': '書籍の進捗パーセント',
+  'reader.jump.chapterPageLabel': '章内ページ（1–{max}）',
+  'reader.jump.goToPage': 'ページへ移動',
+  'reader.jump.bookPercentLabel': '書籍パーセント（0–100%）',
+  'reader.jump.goToPercent': '%へ移動',
+  'reader.jump.error.positionUnavailable': 'その書籍位置を開けませんでした。',
+  'reader.jump.error.pageRange': '1 から {max} の間のページを入力してください。',
+  'reader.jump.error.pageUnavailable': 'そのページを開けませんでした。',
+  'reader.jump.error.percentRange': '0 から 100 の間のパーセントを入力してください。',
 
   // Reader search panel
   'reader.search.title': 'この本を検索',
@@ -603,7 +636,7 @@ export const ja: PartialMessages = {
   'reader.bookmarks.title': 'しおりと履歴',
   'reader.bookmarks.closeAriaLabel': 'しおりと履歴を閉じる',
   'reader.bookmarks.description':
-    'しおりはこの端末に保存され、オンライン時に Kavita の個人目次と同期されます。最近の履歴はこの端末にのみ保存されます。',
+    'EPUB の位置情報とともにこの端末に保存されます。Kavita には送信されません。',
   'reader.bookmarks.addCurrent': 'このページにしおりを追加',
   'reader.bookmarks.removeCurrent': 'このページのしおりを削除',
   'reader.bookmarks.listTitle': 'しおり',
@@ -626,7 +659,7 @@ export const ja: PartialMessages = {
   'reader.annotations.title': 'ハイライトとメモ',
   'reader.annotations.closeAriaLabel': 'ハイライトとメモを閉じる',
   'reader.annotations.description':
-    'この端末に保存され、オンライン時に端末間で Kavita と同期されます。このページの箇所を選ぶか本文を選択して、ハイライトと任意のメモを追加できます。',
+    'この端末に保存されます。このページの箇所を選ぶか本文を選択して、ハイライトと任意のメモを追加できます。',
   'reader.annotations.noteOptional': 'メモ（任意）',
   'reader.annotations.note': 'メモ',
   'reader.annotations.saveHighlight': 'ハイライトを保存',
@@ -694,10 +727,10 @@ export const ja: PartialMessages = {
   'reader.error.retryDownload': 'ダウンロードを再試行',
   'reader.error.savedLocationUnavailable':
     'この保存位置は現在の EPUB では利用できなくなっています。',
-  'reader.error.highlightLocationUnavailable':
-    'このハイライト位置は現在の EPUB では利用できなくなっています。',
   'reader.error.linkLocationUnavailable':
     'リンク前の位置は現在の EPUB では利用できなくなっています。',
+  'reader.error.previousLocationUnavailable':
+    '前の読書位置は現在の EPUB では利用できなくなっています。',
   'reader.error.pageDisplayFailed':
     'このページを表示できませんでした。書籍を開き直してみてください。',
 
@@ -720,15 +753,29 @@ export const ja: PartialMessages = {
   'bookLabels.byAuthor': '著者 {author}',
   'bookLabels.removedFromServer': 'サーバーから削除済み',
   'bookLabels.updateAvailable': '更新あり',
+  'bookLabels.cancelDownloadFor': '{title} のダウンロードをキャンセル',
   'bookLabels.downloadProgressFor': '{title} のダウンロード進捗',
   'bookLabels.downloadInProgress': 'ダウンロード中',
   'bookLabels.percentDownloaded': '{percent}% ダウンロード済み',
   'bookLabels.openBook': '{title} を開く',
   'bookLabels.downloadedForOffline': 'オフライン読書用にダウンロード済み',
   'bookLabels.percentComplete': '{percent}% 完了',
-  'bookLabels.viewSavedHighlightsOne': '「{title}」の保存済みハイライト {count} 件を表示',
-  'bookLabels.viewSavedHighlightsOther': '「{title}」の保存済みハイライト {count} 件を表示',
-  'bookLabels.savedHighlightsOne': '保存済みハイライト {count} 件',
-  'bookLabels.savedHighlightsOther': '保存済みハイライト {count} 件',
   'bookLabels.bookActionsFor': '{title} の書籍操作',
+
+  // Server continuity confirmation dialogs
+  'continuity.differentAccount.title': 'このアカウント用にローカルライブラリをリセットしますか？',
+  'continuity.differentAccount.body':
+    'この認証情報は別の Kavita アカウントのものです。リセットすると、保存済みの書籍、ダウンロード、しおり、ハイライト、メモ、未同期の読書進捗がこの端末から消去されます。',
+  'continuity.incompatibleLibraries.title':
+    'このサーバー用にローカルライブラリをリセットしますか？',
+  'continuity.incompatibleLibraries.body':
+    'このサーバーの書籍ライブラリは保存済みのライブラリと一致しません。リセットすると、保存済みの書籍、ダウンロード、しおり、ハイライト、メモ、未同期の読書進捗がこの端末から消去されます。',
+  'continuity.unverified.title':
+    '保存済みのライブラリを保持しますか、ローカルデータをリセットしますか？',
+  'continuity.unverified.body':
+    'この接続が同じ Kavita アカウントを使用しているか自動で確認できませんでした。同じアカウントの場合は保存済みのライブラリを保持し、アカウントを切り替える場合はローカルデータをリセットしてください。',
+  'continuity.keepAction': '保存済みのライブラリを保持',
+  'continuity.keepingAction': '保持しています…',
+  'continuity.resetAction': 'ローカルデータをリセット',
+  'continuity.resettingAction': 'リセット中…',
 };

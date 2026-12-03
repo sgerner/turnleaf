@@ -61,7 +61,6 @@ export interface LibraryBackState {
   confirmDeleteServer?: boolean;
   settingsBusy?: boolean;
   retryingCredentialCleanup?: boolean;
-  notesVisible?: boolean;
   settingsVisible: boolean;
   filtersVisible: boolean;
 }
@@ -74,7 +73,6 @@ export interface LibraryBackActions {
   cancelOpenProgress?: () => void;
   cancelServerAddressEdit?: () => void;
   cancelDeleteServer?: () => void;
-  closeNotesDialog?: () => void;
   closeSettings: () => void;
   hideFilters: () => void;
 }
@@ -98,10 +96,6 @@ export function handleLibraryBack(state: LibraryBackState, actions: LibraryBackA
   }
   if (state.resolvingOpenProgress) {
     actions.cancelOpenProgress?.();
-    return true;
-  }
-  if (state.notesVisible) {
-    actions.closeNotesDialog?.();
     return true;
   }
   if (state.settingsVisible && state.editingServerAddress) {

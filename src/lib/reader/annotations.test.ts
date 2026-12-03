@@ -7,7 +7,6 @@ import {
   filterAnnotations,
   formatAnnotationDate,
   formatAnnotationPercentage,
-  libraryAnnotationsMarkdown,
   parseAnnotations,
   removeAnnotation,
   serializeAnnotations,
@@ -153,21 +152,6 @@ describe('reader annotations', () => {
     expect(annotationsMarkdown('Book', annotations, 'Notizen zu Book')).not.toContain(
       '# Notes for Book',
     );
-  });
-
-  it('exports library-wide highlights and notes grouped by book', () => {
-    const first = addAnnotation([], 'epubcfi(/6/2)', 'First quote', 'First note', '2026');
-    const second = addAnnotation([], 'epubcfi(/6/4)', 'Second quote', '', '2026');
-    const markdown = libraryAnnotationsMarkdown([
-      { title: 'Book Alpha', author: 'Author A', annotations: first },
-      { title: 'Book Beta', author: null, annotations: second },
-    ]);
-    expect(markdown).toContain('# Highlights and notes');
-    expect(markdown).toContain('## Book Alpha — Author A');
-    expect(markdown).toContain('> First quote');
-    expect(markdown).toContain('First note');
-    expect(markdown).toContain('## Book Beta');
-    expect(markdown).toContain('> Second quote');
   });
 
   it('preserves backward compatibility in parseAnnotations and stores location metadata in addAnnotation', () => {

@@ -167,6 +167,7 @@ vi.mock('../downloads/native-download', async (importOriginal) => {
 });
 
 vi.mock('../sync/sync', () => ({
+  cancelProgressFlush: vi.fn(),
   flushProgress: flushProgressMock,
 }));
 
@@ -346,7 +347,16 @@ describe('i18n pre-login selectors, UI error boundaries, and formatters', () => 
   });
 
   it('switches pre-login language in Onboarding across fallback OS tags, updates <html lang>, persists to SQLite, and derives displayName until edited', async () => {
-    for (const fallbackLanguages of [['zh-TW'], ['zh-Hant-HK'], ['ko-KR'], []]) {
+    for (const traditionalChinese of [['zh-TW'], ['zh-HK'], ['zh-Hant'], ['zh-Hant-HK']]) {
+      Object.defineProperty(navigator, 'languages', {
+        value: traditionalChinese,
+        configurable: true,
+      });
+      await setLocalePreference('system');
+      expect(document.documentElement.lang).toBe('zh-Hans');
+    }
+
+    for (const fallbackLanguages of [['ko-KR'], []]) {
       Object.defineProperty(navigator, 'languages', {
         value: fallbackLanguages,
         configurable: true,
@@ -542,6 +552,20 @@ describe('i18n pre-login selectors, UI error boundaries, and formatters', () => 
       fileSize: null,
     };
     getBooksMock.mockResolvedValue([sampleBook, remoteBook]);
+    getPreferencesMock.mockResolvedValue(
+      new Map([
+        [
+          'serverIdentityBinding',
+          JSON.stringify({
+            serverId: 'server-1',
+            accountKey: '1:reader',
+            libraryFingerprint: '1:2:books',
+            libraries: [{ id: 1, name: 'Books', type: 2 }],
+            verifiedAt: '2026-01-01T00:00:00.000Z',
+          }),
+        ],
+      ]),
+    );
     getSyncStatusMock.mockResolvedValue({
       pendingCount: 1,
       failedCount: 1,

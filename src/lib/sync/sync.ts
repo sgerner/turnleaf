@@ -1,680 +1,552 @@
 import {
-  clearAnnotationCreateAttempt,
-  confirmAnnotationSync,
-  confirmBookmarkSync,
   confirmSync,
-  getBookAnnotations,
-  getBookBookmarks,
-  getBookClaimedAnnotationRemoteIds,
-  getBooks,
-  getPendingAnnotationSync,
-  getPendingBookmarkSync,
+  getActivePendingSyncItem,
   getPendingSync,
-  getServerAnnotations,
-  isBookSyncEligible,
-  markAnnotationSyncFailure,
-  markBookmarkSyncFailure,
   markSyncFailure,
-  recordAnnotationCreateAttempt,
-  reconcileBookAnnotations,
-  reconcileBookBookmarks,
-  reconcileSeriesAnnotations,
-  type BookAnnotationsGroup,
-  type BookRecord,
-  type PendingAnnotationSyncItem,
-  type PendingBookmarkSyncItem,
   type PendingSyncItem,
 } from '../database/database';
-import {
-  matchAmbiguousRemoteAnnotation,
-  type AmbiguousAnnotationCreateAttempt,
-} from '../database/study-records';
 import { KavitaError, type KavitaClient } from '../kavita/client';
-import type { KavitaAnnotation, KavitaProgress } from '../kavita/types';
-import type { StoredAnnotation } from '../reader/annotations';
-import type { StoredReaderLocation } from '../reader/bookmarks';
+import type { KavitaProgress } from '../kavita/types';
+import { EMPTY_DATE, normalizeKavitaUtcTimestamp } from '../kavita/validation';
+import {
+  clearUnconfirmedUploads,
+  deleteUnconfirmedUpload,
+  getSyncStorageEpoch,
+  getUnconfirmedUpload,
+  isAcceptedUnconfirmedUpload,
+  isSyncStorageEpochCurrent,
+  recordUnconfirmedUpload,
+  type SyncStorageEpoch,
+  type UnconfirmedUpload,
+  UNCONFIRMED_SYNC_DIRECTORY,
+  UNCONFIRMED_SYNC_FILE_PATH,
+  UNCONFIRMED_SYNC_STORAGE_KEY,
+} from './unconfirmed-uploads';
 
-const flushing = new Map<string, Promise<void>>();
-const flushingStudy = new Map<string, Promise<void>>();
+export {
+  clearUnconfirmedUploads,
+  UNCONFIRMED_SYNC_DIRECTORY,
+  UNCONFIRMED_SYNC_FILE_PATH,
+  UNCONFIRMED_SYNC_STORAGE_KEY,
+};
 
+interface ActiveFlush {
+  client: KavitaClient;
+  controller: AbortController;
+  epoch: SyncStorageEpoch;
+  outcome: Promise<void>;
+  settlement: Promise<void>;
+  subscribers: Set<symbol>;
+}
+
+const flushing = new Map<string, ActiveFlush>();
+
+function normalizeScrollId(value: string | null | undefined): string | null {
+  return value ? value : null;
+}
+
+function isEmptyRemoteDate(value: string | undefined): boolean {
+  return value !== undefined && (value === EMPTY_DATE || value.startsWith('0001-01-01'));
+}
+
+function validRemoteTimestamp(value: string | undefined): string | null {
+  return normalizeKavitaUtcTimestamp(value);
+}
+
+function resolveReconciledServerTimestamp(
+  payload: KavitaProgress,
+  remote: KavitaProgress,
+): string | null {
+  if (remote.chapterId !== payload.chapterId) return null;
+  if (isEmptyRemoteDate(remote.lastModifiedUtc)) return null;
+  const payloadScrollId = normalizeScrollId(payload.bookScrollId);
+  const remoteScrollId = normalizeScrollId(remote.bookScrollId);
+  if (remote.pageNum !== payload.pageNum || remoteScrollId !== payloadScrollId) {
+    return null;
+  }
+  const remoteTimestamp = validRemoteTimestamp(remote.lastModifiedUtc);
+  const hasRemoteLocation = remote.pageNum > 0 || remoteScrollId !== null;
+  if (!hasRemoteLocation && remoteTimestamp === null) {
+    return null;
+  }
+  return remoteTimestamp ?? new Date().toISOString();
+}
+
+function isDefiniteUploadRejection(error: unknown): boolean {
+  if (error instanceof DOMException && error.name === 'AbortError') {
+    return true;
+  }
+  if (!(error instanceof KavitaError)) return false;
+  if (error.transportDenied || error.kind === 'authentication') return true;
+  return (
+    error.kind === 'server' &&
+    error.status !== undefined &&
+    error.status >= 400 &&
+    error.status < 500
+  );
+}
+
+function attachCaller(entry: ActiveFlush, signal?: AbortSignal): Promise<void> {
+  const subscriber = Symbol('flush-caller');
+  entry.subscribers.add(subscriber);
+  if (!signal) {
+    return entry.outcome.finally(() => {
+      entry.subscribers.delete(subscriber);
+    });
+  }
+  if (signal.aborted) {
+    entry.subscribers.delete(subscriber);
+    if (entry.subscribers.size === 0) entry.controller.abort();
+    return Promise.resolve();
+  }
+  return new Promise<void>((resolve, reject) => {
+    let settled = false;
+    const onAbort = () => {
+      if (settled) return;
+      settled = true;
+      entry.subscribers.delete(subscriber);
+      // Caller-local cancellation: only abort the shared transport controller
+      // when no other caller is still awaiting this flush.
+      if (entry.subscribers.size === 0) {
+        entry.controller.abort();
+      }
+      resolve();
+    };
+    signal.addEventListener('abort', onAbort, { once: true });
+    entry.outcome.then(
+      () => {
+        signal.removeEventListener('abort', onAbort);
+        entry.subscribers.delete(subscriber);
+        if (!settled) {
+          settled = true;
+          resolve();
+        }
+      },
+      (error: unknown) => {
+        signal.removeEventListener('abort', onAbort);
+        entry.subscribers.delete(subscriber);
+        if (!settled) {
+          settled = true;
+          reject(error);
+        }
+      },
+    );
+  });
+}
+
+/**
+ * Explicitly cancel the shared progress flush for `serverId` (or all servers),
+ * such as on network disconnect, credential replacement, or Library teardown.
+ */
+export function cancelProgressFlush(serverId?: string): void {
+  if (serverId !== undefined) {
+    flushing.get(serverId)?.controller.abort();
+    return;
+  }
+  for (const active of flushing.values()) {
+    active.controller.abort();
+  }
+}
+
+/**
+ * Flush queued reading progress for `serverId`.
+ *
+ * Cancellation and recovery policy:
+ * - Passing `signal` provides caller-local cancellation: aborting `signal`
+ *   resolves that caller's returned promise immediately, and only aborts the
+ *   underlying flush if no other callers remain subscribed to the shared run.
+ * - `cancelProgressFlush` or supplying a new `KavitaClient` instance explicitly
+ *   aborts the shared run, while keeping replacement uploads serialized behind
+ *   the real transport settlement of any in-flight request.
+ * - Before dispatching `saveProgress`, Turnleaf persists a durable upload
+ *   intent, upgrades it to a durable receipt once Kavita accepts the write (or
+ *   after authoritative `getProgress` reconciliation of an interrupted intent),
+ *   and gates SQLite `confirmSync` on that durable receipt so retries across
+ *   journal faults, `SQLITE_BUSY`, or app restarts never re-POST an accepted
+ *   revision.
+ */
 export function flushProgress(
   client: KavitaClient,
   serverId: string,
-  canSync?: () => boolean | Promise<boolean>,
+  signal?: AbortSignal,
 ): Promise<void> {
-  const pending = flushing.get(serverId);
-  if (pending) return pending;
-  const current = run(client, serverId, canSync, true).finally(() => {
-    if (flushing.get(serverId) === current) flushing.delete(serverId);
-  });
-  flushing.set(serverId, current);
-  return current;
-}
-
-function flushStudyItems(
-  client: KavitaClient,
-  serverId: string,
-  canSync?: () => boolean | Promise<boolean>,
-): Promise<void> {
-  const active = flushing.get(serverId) ?? flushingStudy.get(serverId);
-  if (active) return active;
-  const current = run(client, serverId, canSync, false).finally(() => {
-    if (flushingStudy.get(serverId) === current) flushingStudy.delete(serverId);
-  });
-  flushingStudy.set(serverId, current);
-  return current;
-}
-
-function isNotFoundOrAbsentError(error: unknown): error is KavitaError {
-  return error instanceof KavitaError && (error.status === 404 || error.status === 400);
-}
-
-interface AnnotationFlushContext {
-  chapterAnnotations: Map<number, KavitaAnnotation[]>;
-  claimedRemoteIdsByBook: Map<string, Set<number>>;
-}
-
-async function loadChapterAnnotationsForCreate(
-  client: KavitaClient,
-  chapterId: number,
-  context: AnnotationFlushContext,
-): Promise<KavitaAnnotation[]> {
-  const cached = context.chapterAnnotations.get(chapterId);
-  if (cached) return cached;
-  if (typeof client.getAnnotations !== 'function') return [];
-  const fetched = await client.getAnnotations(chapterId);
-  const copy = [...fetched];
-  context.chapterAnnotations.set(chapterId, copy);
-  return copy;
-}
-
-async function loadClaimedRemoteIdsForBook(
-  bookId: string,
-  context: AnnotationFlushContext,
-): Promise<Set<number>> {
-  const cached = context.claimedRemoteIdsByBook.get(bookId);
-  if (cached) return cached;
-  const claimed = await getBookClaimedAnnotationRemoteIds(bookId);
-  context.claimedRemoteIdsByBook.set(bookId, claimed);
-  return claimed;
-}
-
-async function finalizeCreatedOrAdoptedAnnotation(
-  client: KavitaClient,
-  item: PendingAnnotationSyncItem,
-  remote: KavitaAnnotation,
-  context: AnnotationFlushContext,
-): Promise<void> {
-  const confirmation = await confirmAnnotationSync({
-    id: item.id,
-    bookId: item.bookId,
-    expectedState: item.syncState,
-    expectedRevision: item.syncRevision,
-    remote,
-  });
-  if (confirmation.deletedDuringCreate && remote.id > 0) {
-    context.claimedRemoteIdsByBook.get(item.bookId)?.delete(remote.id);
-    const cachedChapter = context.chapterAnnotations.get(item.chapterId);
-    if (cachedChapter) {
-      context.chapterAnnotations.set(
-        item.chapterId,
-        cachedChapter.filter((entry) => entry.id !== remote.id),
-      );
-    }
-    try {
-      await client.deleteAnnotation(remote.id);
-    } catch {
-      // Best-effort orphan cleanup; next reconciliation will stay clean locally.
-    }
+  if (signal?.aborted) return Promise.resolve();
+  const epoch = getSyncStorageEpoch(serverId);
+  const existing = flushing.get(serverId);
+  if (
+    existing &&
+    existing.client === client &&
+    !existing.controller.signal.aborted &&
+    isSyncStorageEpochCurrent(serverId, existing.epoch)
+  ) {
+    return attachCaller(existing, signal);
   }
-}
+  existing?.controller.abort();
+  const controller = new AbortController();
+  const subscribers = new Set<symbol>();
 
-async function syncPendingAnnotation(
-  client: KavitaClient,
-  item: PendingAnnotationSyncItem,
-  context: AnnotationFlushContext,
-): Promise<void> {
-  if (item.syncState === 'pending_delete') {
-    let remoteIdToDelete = item.remoteId;
-    if (remoteIdToDelete === null && item.ambiguousCreate) {
-      const [existingRemote, claimedRemoteIds] = await Promise.all([
-        loadChapterAnnotationsForCreate(client, item.chapterId, context),
-        loadClaimedRemoteIdsForBook(item.bookId, context),
-      ]);
-      const matched = matchAmbiguousRemoteAnnotation(
-        item.ambiguousCreate,
-        existingRemote,
-        claimedRemoteIds,
-      );
-      if (matched) {
-        remoteIdToDelete = matched.id;
-      }
-    }
-    if (remoteIdToDelete !== null) {
-      try {
-        await client.deleteAnnotation(remoteIdToDelete);
-      } catch (error) {
-        if (!isNotFoundOrAbsentError(error)) throw error;
-        const remaining = await client.getAnnotations(item.chapterId);
-        context.chapterAnnotations.set(item.chapterId, [...remaining]);
-        if (remaining.some((remote) => remote.id === remoteIdToDelete)) throw error;
-      }
-      context.claimedRemoteIdsByBook.get(item.bookId)?.delete(remoteIdToDelete);
-      const cachedChapter = context.chapterAnnotations.get(item.chapterId);
-      if (cachedChapter) {
-        context.chapterAnnotations.set(
-          item.chapterId,
-          cachedChapter.filter((entry) => entry.id !== remoteIdToDelete),
-        );
-      }
-    }
-    await confirmAnnotationSync({
-      id: item.id,
-      bookId: item.bookId,
-      expectedState: 'pending_delete',
-      expectedRevision: item.syncRevision,
-    });
-    return;
-  }
-
-  let unclaimStaleRemoteId: number | null = null;
-  let adoptableAttempt: AmbiguousAnnotationCreateAttempt | null = item.ambiguousCreate ?? null;
-  if (item.syncState === 'pending_update' && item.remoteId !== null) {
-    try {
-      const updated = await client.updateAnnotation({
-        id: item.remoteId,
-        libraryId: item.libraryId,
-        seriesId: item.seriesId,
-        volumeId: item.volumeId,
-        chapterId: item.chapterId,
-        xPath: item.xpath,
-        endingXPath: item.endingXPath ?? item.xpath,
-        selectedText: item.excerpt,
-        note: item.note,
-        context: item.context,
-        chapterTitle: item.chapterTitle,
-        pageNumber: item.pageNumber,
-        selectedSlotIndex: item.slotIndex,
-        containsSpoiler: item.containsSpoiler,
-      });
-      await confirmAnnotationSync({
-        id: item.id,
-        bookId: item.bookId,
-        expectedState: 'pending_update',
-        expectedRevision: item.syncRevision,
-        remote: updated,
-      });
-      return;
-    } catch (error) {
-      if (!isNotFoundOrAbsentError(error)) throw error;
-      const remoteList = await client.getAnnotations(item.chapterId);
-      context.chapterAnnotations.set(item.chapterId, [...remoteList]);
-      if (remoteList.some((remote) => remote.id === item.remoteId)) throw error;
-      unclaimStaleRemoteId = item.remoteId;
-      adoptableAttempt = null;
-      // Annotation was deleted remotely; fall through to re-create so local edits aren't lost.
-    }
-  }
-
-  const [existingRemote, claimedRemoteIds] = await Promise.all([
-    loadChapterAnnotationsForCreate(client, item.chapterId, context),
-    loadClaimedRemoteIdsForBook(item.bookId, context),
-  ]);
-  if (unclaimStaleRemoteId !== null) {
-    claimedRemoteIds.delete(unclaimStaleRemoteId);
-  }
-  const matched = matchAmbiguousRemoteAnnotation(
-    adoptableAttempt,
-    existingRemote,
-    claimedRemoteIds,
-  );
-  if (matched) {
-    claimedRemoteIds.add(matched.id);
-    const remoteMatchesPayload =
-      matched.commentPlainText.trim() === item.note.trim() &&
-      matched.selectedSlotIndex === item.slotIndex &&
-      matched.containsSpoiler === item.containsSpoiler;
-    if (remoteMatchesPayload) {
-      await finalizeCreatedOrAdoptedAnnotation(client, item, matched, context);
-      return;
-    }
-    const updated = await client.updateAnnotation({
-      id: matched.id,
-      libraryId: item.libraryId,
-      seriesId: item.seriesId,
-      volumeId: item.volumeId,
-      chapterId: item.chapterId,
-      xPath: item.xpath,
-      endingXPath: item.endingXPath ?? item.xpath,
-      selectedText: item.excerpt,
-      note: item.note,
-      context: item.context,
-      chapterTitle: item.chapterTitle,
-      pageNumber: item.pageNumber,
-      selectedSlotIndex: item.slotIndex,
-      containsSpoiler: item.containsSpoiler,
-    });
-    const cachedChapter = context.chapterAnnotations.get(item.chapterId);
-    if (cachedChapter) {
-      context.chapterAnnotations.set(
-        item.chapterId,
-        cachedChapter.map((entry) => (entry.id === updated.id ? updated : entry)),
-      );
-    }
-    await finalizeCreatedOrAdoptedAnnotation(client, item, updated, context);
-    return;
-  }
-
-  const createAttempt: AmbiguousAnnotationCreateAttempt = {
-    xpath: item.xpath,
-    endingXPath: item.endingXPath ?? item.xpath,
-    excerpt: item.excerpt,
-    pageNumber: item.pageNumber,
-    note: item.note,
-    slotIndex: item.slotIndex,
-    containsSpoiler: item.containsSpoiler,
-    preExistingRemoteIds: existingRemote.map((entry) => entry.id),
-    startedAt: new Date().toISOString(),
+  const entry: ActiveFlush = {
+    client,
+    controller,
+    epoch,
+    outcome: Promise.resolve(),
+    settlement: Promise.resolve(),
+    subscribers,
   };
-  await recordAnnotationCreateAttempt(item.bookId, item.id, createAttempt);
-
-  let created: KavitaAnnotation;
-  try {
-    created = await client.createAnnotation({
-      libraryId: item.libraryId,
-      seriesId: item.seriesId,
-      volumeId: item.volumeId,
-      chapterId: item.chapterId,
-      xPath: item.xpath,
-      endingXPath: item.endingXPath ?? item.xpath,
-      selectedText: item.excerpt,
-      note: item.note,
-      context: item.context,
-      chapterTitle: item.chapterTitle,
-      pageNumber: item.pageNumber,
-      selectedSlotIndex: item.slotIndex,
-      containsSpoiler: item.containsSpoiler,
-    });
-  } catch (error) {
-    context.chapterAnnotations.delete(item.chapterId);
-    const definitelyNotCommitted =
-      error instanceof KavitaError &&
-      (error.transportDenied ||
-        (error.status !== undefined &&
-          error.status >= 400 &&
-          error.status < 500 &&
-          error.status !== 408 &&
-          error.status !== 429));
-    if (definitelyNotCommitted) {
-      await clearAnnotationCreateAttempt(item.bookId, item.id).catch(() => {});
+  const outcome = (async () => {
+    if (existing) {
+      await existing.settlement;
     }
-    throw error;
-  }
-  claimedRemoteIds.add(created.id);
-  context.chapterAnnotations.get(item.chapterId)?.push(created);
-  await finalizeCreatedOrAdoptedAnnotation(client, item, created, context);
-}
-
-async function deleteRemoteBookmarkIdempotent(
-  client: KavitaClient,
-  chapterId: number,
-  pageNumber: number,
-  title: string,
-): Promise<void> {
-  try {
-    await client.deletePersonalToc(chapterId, pageNumber, title);
-  } catch (error) {
-    if (!isNotFoundOrAbsentError(error)) throw error;
-    const remaining = await client.getPersonalToc(chapterId);
-    const stillPresent = remaining.some(
-      (entry) => entry.pageNumber === pageNumber && entry.title.trim() === title.trim(),
-    );
-    if (stillPresent) throw error;
-  }
-}
-
-async function createRemoteBookmarkIdempotent(
-  client: KavitaClient,
-  item: PendingBookmarkSyncItem,
-): Promise<number | null> {
-  try {
-    await client.createPersonalToc({
-      libraryId: item.libraryId,
-      seriesId: item.seriesId,
-      volumeId: item.volumeId,
-      chapterId: item.chapterId,
-      pageNumber: item.pageNumber,
-      title: item.label,
-      bookScrollId: item.xpath,
-      selectedText: item.excerpt || null,
-    });
-    return item.remoteId;
-  } catch (error) {
-    if (!(error instanceof KavitaError) || error.status !== 400) throw error;
-    const existing = await client.getPersonalToc(item.chapterId);
-    const match = existing.find(
-      (entry) => entry.pageNumber === item.pageNumber && entry.title.trim() === item.label.trim(),
-    );
-    if (!match) throw error;
-    return match.id;
-  }
-}
-
-async function syncPendingBookmark(
-  client: KavitaClient,
-  item: PendingBookmarkSyncItem,
-): Promise<void> {
-  if (item.syncState === 'pending_delete') {
-    const targetTitle = item.remoteTitle ?? item.label;
-    const targetPage = item.remotePageNumber ?? item.pageNumber;
-    await deleteRemoteBookmarkIdempotent(client, item.chapterId, targetPage, targetTitle);
-    await confirmBookmarkSync({
-      id: item.id,
-      bookId: item.bookId,
-      expectedState: 'pending_delete',
-      expectedRevision: item.syncRevision,
-    });
-    return;
-  }
-
-  if (item.syncState === 'pending_update' && item.remoteTitle !== null) {
-    const oldPage = item.remotePageNumber ?? item.pageNumber;
-    await deleteRemoteBookmarkIdempotent(client, item.chapterId, oldPage, item.remoteTitle);
-  }
-
-  const remoteId = await createRemoteBookmarkIdempotent(client, item);
-  const confirmation = await confirmBookmarkSync({
-    id: item.id,
-    bookId: item.bookId,
-    expectedState: item.syncState,
-    expectedRevision: item.syncRevision,
-    syncedTitle: item.label,
-    syncedPageNumber: item.pageNumber,
-    remoteId,
+    if (controller.signal.aborted || !isSyncStorageEpochCurrent(serverId, epoch)) return;
+    await run(client, serverId, controller.signal, epoch);
+  })();
+  const settlement = outcome.then(
+    () => undefined,
+    () => undefined,
+  );
+  void settlement.finally(() => {
+    if (flushing.get(serverId) === entry) flushing.delete(serverId);
   });
-  if (confirmation.deletedDuringSync) {
-    try {
-      await deleteRemoteBookmarkIdempotent(client, item.chapterId, item.pageNumber, item.label);
-    } catch {
-      // Best-effort cleanup if deleted locally during flight.
-    }
-  }
+  entry.outcome = outcome;
+  entry.settlement = settlement;
+  flushing.set(serverId, entry);
+  return attachCaller(entry, signal);
 }
 
 async function run(
   client: KavitaClient,
   serverId: string,
-  canSync?: () => boolean | Promise<boolean>,
-  includeProgress = true,
+  signal: AbortSignal,
+  epoch: SyncStorageEpoch,
 ): Promise<void> {
-  const failures: unknown[] = [];
-  let progressFailureCount = 0;
-  let studyFailureCount = 0;
-  const attemptedProgress = new Map<string, PendingSyncItem>();
-  const attemptedAnnotations = new Map<string, string>();
-  const attemptedBookmarks = new Map<string, string>();
-  const checkOnline = (): boolean | Promise<boolean> => (canSync ? canSync() : true);
+  const failures = new Map<string, unknown>();
+  const attempted = new Map<string, PendingSyncItem>();
+  let stoppedByTransport = false;
+  while (!signal.aborted && !stoppedByTransport && isSyncStorageEpochCurrent(serverId, epoch)) {
+    let pendingRows: PendingSyncItem[];
+    try {
+      pendingRows = await getPendingSync(serverId);
+    } catch (readError) {
+      if (signal.aborted || !isSyncStorageEpochCurrent(serverId, epoch)) return;
+      throw readError;
+    }
+    const pending = pendingRows.filter((item) => {
+      const previous = attempted.get(item.bookId);
+      return previous?.revision !== item.revision || previous.updatedAt !== item.updatedAt;
+    });
+    if (signal.aborted || !isSyncStorageEpochCurrent(serverId, epoch) || pending.length === 0) {
+      break;
+    }
+    for (const item of pending) {
+      if (signal.aborted || !isSyncStorageEpochCurrent(serverId, epoch)) break;
 
-  while (true) {
-    let stoppedOffline = false;
-    let stoppedByTransport = false;
-    let nextProgress: PendingSyncItem[] = [];
+      let payload: KavitaProgress;
+      try {
+        payload = JSON.parse(item.payload) as KavitaProgress;
+      } catch (parseError) {
+        attempted.set(item.bookId, item);
+        failures.set(item.bookId, parseError);
+        continue;
+      }
 
-    if (includeProgress) {
-      const pendingProgress = await getPendingSync(serverId);
-      nextProgress = pendingProgress.filter((item) => {
-        const previous = attemptedProgress.get(item.bookId);
-        return previous?.revision !== item.revision || previous.updatedAt !== item.updatedAt;
-      });
+      let cached: UnconfirmedUpload | undefined;
+      try {
+        const cachedOrPromise = getUnconfirmedUpload(serverId, item.bookId);
+        cached = cachedOrPromise instanceof Promise ? await cachedOrPromise : cachedOrPromise;
+      } catch (journalReadError) {
+        if (!isSyncStorageEpochCurrent(serverId, epoch)) return;
+        if (signal.aborted) break;
+        attempted.set(item.bookId, item);
+        failures.set(item.bookId, journalReadError);
+        continue;
+      }
+      if (!isSyncStorageEpochCurrent(serverId, epoch)) return;
 
-      for (const item of nextProgress) {
-        const online = checkOnline();
-        if (!(typeof online === 'boolean' ? online : await online)) {
-          stoppedOffline = true;
-          break;
-        }
-        attemptedProgress.set(item.bookId, item);
+      const matchingUpload =
+        cached !== undefined &&
+        cached.revision === item.revision &&
+        cached.updatedAt === item.updatedAt &&
+        cached.payload === item.payload
+          ? cached
+          : undefined;
+      if (cached && !matchingUpload) {
         try {
-          await client.saveProgress(JSON.parse(item.payload) as KavitaProgress);
-          await confirmSync(item.bookId, new Date().toISOString(), item.revision, item.updatedAt);
-        } catch (error) {
-          if (error instanceof KavitaError && error.transportDenied) {
-            stoppedByTransport = true;
-            break;
+          await deleteUnconfirmedUpload(serverId, item.bookId, epoch);
+        } catch (journalDeleteError) {
+          if (!isSyncStorageEpochCurrent(serverId, epoch)) return;
+          if (signal.aborted) break;
+          attempted.set(item.bookId, item);
+          failures.set(item.bookId, journalDeleteError);
+          continue;
+        }
+        if (!isSyncStorageEpochCurrent(serverId, epoch)) return;
+      }
+
+      let serverUpdatedAt =
+        matchingUpload && isAcceptedUnconfirmedUpload(matchingUpload)
+          ? matchingUpload.serverUpdatedAt
+          : undefined;
+
+      if (!serverUpdatedAt && matchingUpload?.status === 'intent') {
+        if (signal.aborted || !isSyncStorageEpochCurrent(serverId, epoch)) break;
+        if (typeof client.getProgress === 'function' && typeof payload.chapterId === 'number') {
+          try {
+            const remote = await client.getProgress(payload.chapterId, signal);
+            if (!isSyncStorageEpochCurrent(serverId, epoch)) return;
+            const reconciledAt = resolveReconciledServerTimestamp(payload, remote);
+            if (reconciledAt !== null) {
+              try {
+                await recordUnconfirmedUpload(
+                  serverId,
+                  item.bookId,
+                  {
+                    status: 'accepted',
+                    revision: item.revision,
+                    updatedAt: item.updatedAt,
+                    payload: item.payload,
+                    serverUpdatedAt: reconciledAt,
+                  },
+                  epoch,
+                );
+                if (!isSyncStorageEpochCurrent(serverId, epoch)) return;
+                serverUpdatedAt = reconciledAt;
+                attempted.set(item.bookId, item);
+              } catch (receiptError) {
+                if (!isSyncStorageEpochCurrent(serverId, epoch)) return;
+                if (signal.aborted) break;
+                attempted.set(item.bookId, item);
+                failures.set(item.bookId, receiptError);
+                continue;
+              }
+            }
+          } catch (reconcileError) {
+            if (!isSyncStorageEpochCurrent(serverId, epoch)) return;
+            if (signal.aborted) break;
+            if (reconcileError instanceof KavitaError && reconcileError.transportDenied) {
+              stoppedByTransport = true;
+              break;
+            }
+            attempted.set(item.bookId, item);
+            try {
+              await markSyncFailure(
+                item.bookId,
+                reconcileError instanceof Error ? reconcileError.message : 'Sync failed',
+                item.revision,
+                item.updatedAt,
+                { serverId, epoch },
+              );
+            } catch {
+              // Keep syncing remaining books even if SQLite cannot record this failure yet.
+            }
+            if (!isSyncStorageEpochCurrent(serverId, epoch)) return;
+            failures.set(item.bookId, reconcileError);
+            continue;
           }
-          await markSyncFailure(
+        }
+      }
+
+      if (!serverUpdatedAt) {
+        if (signal.aborted || !isSyncStorageEpochCurrent(serverId, epoch)) break;
+
+        let activeItem: PendingSyncItem | null;
+        try {
+          activeItem = await getActivePendingSyncItem(
+            serverId,
             item.bookId,
-            error instanceof Error ? error.message : 'Sync failed',
             item.revision,
             item.updatedAt,
           );
-          progressFailureCount += 1;
-          failures.push(error);
+        } catch (verifyError) {
+          if (!isSyncStorageEpochCurrent(serverId, epoch)) return;
+          if (signal.aborted) break;
+          attempted.set(item.bookId, item);
+          failures.set(item.bookId, verifyError);
+          continue;
         }
-      }
-    }
-
-    if (stoppedByTransport) break;
-
-    if (stoppedOffline) {
-      if (failures.length > 0) break;
-      throw new KavitaError(
-        'Kavita could not be reached. Check the address and network.',
-        'network',
-      );
-    }
-
-    if (includeProgress) {
-      await flushingStudy.get(serverId)?.catch(() => {});
-    }
-
-    const [pendingAnnotations, pendingBookmarks] = await Promise.all([
-      getPendingAnnotationSync(serverId),
-      getPendingBookmarkSync(serverId),
-    ]);
-
-    const nextAnnotations = pendingAnnotations.filter((item) => {
-      const key = `${item.syncState}:${item.syncRevision}:${item.updatedAt}`;
-      return attemptedAnnotations.get(item.id) !== key;
-    });
-    const nextBookmarks = pendingBookmarks.filter((item) => {
-      const key = `${item.syncState}:${item.syncRevision}:${item.updatedAt}`;
-      return attemptedBookmarks.get(item.id) !== key;
-    });
-
-    if (nextProgress.length === 0 && nextAnnotations.length === 0 && nextBookmarks.length === 0) {
-      break;
-    }
-
-    const annotationContext: AnnotationFlushContext = {
-      chapterAnnotations: new Map(),
-      claimedRemoteIdsByBook: new Map(),
-    };
-
-    for (const item of nextAnnotations) {
-      const online = checkOnline();
-      if (!(typeof online === 'boolean' ? online : await online)) {
-        stoppedOffline = true;
-        break;
-      }
-      attemptedAnnotations.set(item.id, `${item.syncState}:${item.syncRevision}:${item.updatedAt}`);
-      try {
-        await syncPendingAnnotation(client, item, annotationContext);
-      } catch (error) {
-        if (error instanceof KavitaError && error.transportDenied) {
-          stoppedByTransport = true;
-          break;
+        if (!isSyncStorageEpochCurrent(serverId, epoch)) return;
+        if (signal.aborted) break;
+        if (!activeItem) {
+          await deleteUnconfirmedUpload(serverId, item.bookId, epoch).catch(() => {});
+          continue;
         }
-        await markAnnotationSyncFailure(
-          item.id,
-          item.bookId,
-          error instanceof Error ? error.message : 'Annotation sync failed',
-          item.syncRevision,
-        );
-        studyFailureCount += 1;
-        failures.push(error);
-      }
-    }
 
-    if (stoppedByTransport) break;
-
-    if (!stoppedOffline) {
-      for (const item of nextBookmarks) {
-        const online = checkOnline();
-        if (!(typeof online === 'boolean' ? online : await online)) {
-          stoppedOffline = true;
-          break;
-        }
-        attemptedBookmarks.set(item.id, `${item.syncState}:${item.syncRevision}:${item.updatedAt}`);
+        let activePayloadJson = activeItem.payload;
         try {
-          await syncPendingBookmark(client, item);
-        } catch (error) {
-          if (error instanceof KavitaError && error.transportDenied) {
+          payload = JSON.parse(activePayloadJson) as KavitaProgress;
+        } catch (parseError) {
+          attempted.set(item.bookId, item);
+          failures.set(item.bookId, parseError);
+          continue;
+        }
+
+        const hadExistingIntent =
+          matchingUpload?.status === 'intent' && matchingUpload.payload === activePayloadJson;
+        if (!hadExistingIntent) {
+          try {
+            await recordUnconfirmedUpload(
+              serverId,
+              item.bookId,
+              {
+                status: 'intent',
+                revision: item.revision,
+                updatedAt: item.updatedAt,
+                payload: activePayloadJson,
+                intentRecordedAt: new Date().toISOString(),
+              },
+              epoch,
+            );
+          } catch (intentError) {
+            if (!isSyncStorageEpochCurrent(serverId, epoch)) return;
+            if (signal.aborted) break;
+            attempted.set(item.bookId, item);
+            failures.set(item.bookId, intentError);
+            continue;
+          }
+          if (!isSyncStorageEpochCurrent(serverId, epoch)) return;
+          if (signal.aborted) {
+            await deleteUnconfirmedUpload(serverId, item.bookId, epoch).catch(() => {});
+            break;
+          }
+
+          try {
+            activeItem = await getActivePendingSyncItem(
+              serverId,
+              item.bookId,
+              item.revision,
+              item.updatedAt,
+            );
+          } catch (verifyError) {
+            if (!isSyncStorageEpochCurrent(serverId, epoch)) return;
+            if (signal.aborted) {
+              await deleteUnconfirmedUpload(serverId, item.bookId, epoch).catch(() => {});
+              break;
+            }
+            attempted.set(item.bookId, item);
+            failures.set(item.bookId, verifyError);
+            continue;
+          }
+          if (!isSyncStorageEpochCurrent(serverId, epoch)) return;
+          if (signal.aborted) {
+            await deleteUnconfirmedUpload(serverId, item.bookId, epoch).catch(() => {});
+            break;
+          }
+          if (!activeItem) {
+            await deleteUnconfirmedUpload(serverId, item.bookId, epoch).catch(() => {});
+            continue;
+          }
+          if (activeItem.payload !== activePayloadJson) {
+            activePayloadJson = activeItem.payload;
+            try {
+              payload = JSON.parse(activePayloadJson) as KavitaProgress;
+            } catch (parseError) {
+              await deleteUnconfirmedUpload(serverId, item.bookId, epoch).catch(() => {});
+              attempted.set(item.bookId, item);
+              failures.set(item.bookId, parseError);
+              continue;
+            }
+          }
+        } else if (signal.aborted) {
+          break;
+        }
+        attempted.set(item.bookId, item);
+
+        try {
+          await client.saveProgress(payload, signal);
+        } catch (uploadError) {
+          if (!isSyncStorageEpochCurrent(serverId, epoch)) return;
+          if (isDefiniteUploadRejection(uploadError)) {
+            await deleteUnconfirmedUpload(serverId, item.bookId, epoch).catch(() => {});
+          }
+          if (!isSyncStorageEpochCurrent(serverId, epoch)) return;
+          if (signal.aborted) break;
+          if (uploadError instanceof KavitaError && uploadError.transportDenied) {
             stoppedByTransport = true;
             break;
           }
-          await markBookmarkSyncFailure(
-            item.id,
-            item.bookId,
-            error instanceof Error ? error.message : 'Bookmark sync failed',
-            item.syncRevision,
-          );
-          studyFailureCount += 1;
-          failures.push(error);
-        }
-      }
-    }
-
-    if (stoppedByTransport) break;
-
-    if (stoppedOffline) {
-      if (failures.length > 0) break;
-      throw new KavitaError(
-        'Kavita could not be reached. Check the address and network.',
-        'network',
-      );
-    }
-  }
-
-  if (failures.length > 0) {
-    const message =
-      studyFailureCount === 0
-        ? `${progressFailureCount} reading progress item${progressFailureCount === 1 ? '' : 's'} failed to sync.`
-        : progressFailureCount === 0
-          ? `${studyFailureCount} study item${studyFailureCount === 1 ? '' : 's'} failed to sync.`
-          : `${failures.length} sync items failed to sync.`;
-    throw new AggregateError(failures, message);
-  }
-}
-
-export async function syncBookStudyData(
-  client: KavitaClient,
-  book: BookRecord,
-  signal?: AbortSignal,
-  canSync?: () => boolean | Promise<boolean>,
-): Promise<{ annotations: StoredAnnotation[]; bookmarks: StoredReaderLocation[] }> {
-  const loadLocalStudyData = async () => {
-    const [annotations, bookmarks] = await Promise.all([
-      getBookAnnotations(book.id),
-      getBookBookmarks(book.id),
-    ]);
-    return { annotations, bookmarks };
-  };
-
-  if (book.remoteAvailable === false || book.syncProgress === false) {
-    return loadLocalStudyData();
-  }
-
-  if (!(await isBookSyncEligible(book.id))) {
-    return loadLocalStudyData();
-  }
-
-  if (signal?.aborted || (canSync && !(await canSync()))) {
-    throw new DOMException('Aborted', 'AbortError');
-  }
-
-  try {
-    await flushStudyItems(client, book.serverId, canSync);
-  } catch {
-    // Reconcile preserves still-pending local items if a flush item failed.
-  }
-
-  if (signal?.aborted || (canSync && !(await canSync()))) {
-    throw new DOMException('Aborted', 'AbortError');
-  }
-
-  const [remoteAnnotations, remoteBookmarks] = await Promise.all([
-    client.getAnnotations(book.chapterId, signal),
-    client.getPersonalToc(book.chapterId, signal),
-  ]);
-  const [annotations, bookmarks] = await Promise.all([
-    reconcileBookAnnotations(book.id, remoteAnnotations),
-    reconcileBookBookmarks(book.id, remoteBookmarks),
-  ]);
-  return { annotations, bookmarks };
-}
-
-export async function syncLibraryAnnotations(
-  client: KavitaClient,
-  serverId: string,
-  books?: readonly BookRecord[],
-  signal?: AbortSignal,
-  canSync?: () => boolean | Promise<boolean>,
-): Promise<BookAnnotationsGroup[]> {
-  if (signal?.aborted || (canSync && !(await canSync()))) {
-    throw new DOMException('Aborted', 'AbortError');
-  }
-
-  try {
-    await flushStudyItems(client, serverId, canSync);
-  } catch {
-    // Continue pulling remote annotations even if an unrelated queue item failed.
-  }
-
-  if (signal?.aborted || (canSync && !(await canSync()))) {
-    throw new DOMException('Aborted', 'AbortError');
-  }
-
-  const storedBooks = await getBooks(serverId, { includeDescription: false });
-  const storedById = new Map(storedBooks.map((item) => [item.id, item]));
-  const catalog = books ?? storedBooks;
-  if (signal?.aborted || (canSync && !(await canSync()))) {
-    throw new DOMException('Aborted', 'AbortError');
-  }
-
-  const seriesIds = [
-    ...new Set(
-      catalog
-        .filter((book) => {
-          if (
-            book.serverId !== serverId ||
-            book.remoteAvailable === false ||
-            book.syncProgress === false
-          ) {
-            return false;
+          try {
+            await markSyncFailure(
+              item.bookId,
+              uploadError instanceof Error ? uploadError.message : 'Sync failed',
+              item.revision,
+              item.updatedAt,
+              { serverId, epoch },
+            );
+          } catch {
+            // Keep syncing remaining books even if SQLite cannot record this failure yet.
           }
-          const stored = storedById.get(book.id);
-          return !stored || (stored.remoteAvailable !== false && stored.syncProgress !== false);
-        })
-        .map((book) => book.seriesId),
-    ),
-  ];
+          if (!isSyncStorageEpochCurrent(serverId, epoch)) return;
+          failures.set(item.bookId, uploadError);
+          continue;
+        }
 
-  const concurrency = 4;
-  let cursor = 0;
-  const workers = Array.from({ length: Math.min(concurrency, seriesIds.length) }, async () => {
-    while (cursor < seriesIds.length) {
-      if (signal?.aborted || (canSync && !(await canSync()))) {
-        throw new DOMException('Aborted', 'AbortError');
+        if (!isSyncStorageEpochCurrent(serverId, epoch)) {
+          return;
+        }
+
+        // Even if `signal` aborted while a non-cancellable native POST was in
+        // flight, resolving here while the storage/server epoch is still
+        // current means Kavita accepted the write: require a durable receipt
+        // before local SQLite confirmation.
+        const acceptedAt = new Date().toISOString();
+        try {
+          await recordUnconfirmedUpload(
+            serverId,
+            item.bookId,
+            {
+              status: 'accepted',
+              revision: item.revision,
+              updatedAt: item.updatedAt,
+              payload: activePayloadJson,
+              serverUpdatedAt: acceptedAt,
+            },
+            epoch,
+          );
+          if (!isSyncStorageEpochCurrent(serverId, epoch)) return;
+          serverUpdatedAt = acceptedAt;
+        } catch (receiptError) {
+          if (!isSyncStorageEpochCurrent(serverId, epoch)) return;
+          if (signal.aborted) break;
+          failures.set(item.bookId, receiptError);
+          continue;
+        }
+      } else {
+        attempted.set(item.bookId, item);
       }
-      const index = cursor;
-      cursor += 1;
-      const seriesId = seriesIds[index]!;
-      const remote = await client.getSeriesAnnotations(seriesId, signal);
-      await reconcileSeriesAnnotations(serverId, seriesId, remote);
-    }
-  });
-  await Promise.all(workers);
 
-  return getServerAnnotations(serverId);
+      if (!isSyncStorageEpochCurrent(serverId, epoch)) {
+        return;
+      }
+      try {
+        await confirmSync(
+          item.bookId,
+          serverUpdatedAt,
+          item.revision,
+          item.updatedAt,
+          {
+            serverId,
+            epoch,
+          },
+          {
+            pageNum: typeof payload.pageNum === 'number' ? payload.pageNum : null,
+            bookScrollId: normalizeScrollId(payload.bookScrollId),
+          },
+        );
+        if (!isSyncStorageEpochCurrent(serverId, epoch)) return;
+        await deleteUnconfirmedUpload(serverId, item.bookId, epoch).catch(() => {});
+        failures.delete(item.bookId);
+      } catch (confirmError) {
+        if (!isSyncStorageEpochCurrent(serverId, epoch)) return;
+        failures.set(item.bookId, confirmError);
+      }
+      if (signal.aborted || !isSyncStorageEpochCurrent(serverId, epoch)) break;
+    }
+  }
+  if (signal.aborted || !isSyncStorageEpochCurrent(serverId, epoch)) return;
+  if (failures.size > 0) {
+    const errors = [...failures.values()];
+    throw new AggregateError(
+      errors,
+      `${errors.length} reading progress item${errors.length === 1 ? '' : 's'} failed to sync.`,
+    );
+  }
 }

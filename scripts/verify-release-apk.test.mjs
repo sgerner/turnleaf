@@ -837,12 +837,16 @@ describe('Android release APK verification', () => {
   it('keeps release preflight deduplication, revision guards, shared verifier sparse-checkout, and provenance attestation gates wired in android-release.yml', () => {
     const workflowPath = join(projectRoot, '.github', 'workflows', 'android-release.yml');
     const workflow = readFileSync(workflowPath, 'utf8');
-    const [buildSection, publishSection] = workflow.split('\n  publish-github-release:\n');
+    const [beforePublish, publishSection] = workflow.split('\n  publish-github-release:\n');
+    const [buildSection, attestSection] = (beforePublish ?? '').split('\n  attest-release-apk:\n');
     expect(buildSection).toBeTruthy();
+    expect(attestSection).toBeTruthy();
     expect(publishSection).toBeTruthy();
 
-    expect(buildSection).toContain('id-token: write');
-    expect(buildSection).toContain('attestations: write');
+    expect(buildSection).toContain('permissions:\n      contents: read');
+    expect(buildSection).not.toContain('id-token: write');
+    expect(buildSection).not.toContain('attestations: write');
+    expect(buildSection).not.toContain('bundle_sha256');
     expect(buildSection).toContain(
       'already_released: ${{ steps.release_preflight.outputs.already_released }}',
     );
@@ -853,9 +857,6 @@ describe('Android release APK verification', () => {
       'version_name: ${{ steps.release_version.outputs.version_name }}',
     );
     expect(buildSection).toContain('apk_sha256: ${{ steps.stage_release.outputs.apk_sha256 }}');
-    expect(buildSection).toContain(
-      'bundle_sha256: ${{ steps.stage_bundle.outputs.bundle_sha256 }}',
-    );
     expect(buildSection).toContain('notes_sha256: ${{ steps.stage_release.outputs.notes_sha256 }}');
     expect(buildSection).toContain(
       'min_sdk_version: ${{ steps.stage_release.outputs.min_sdk_version }}',
@@ -888,11 +889,9 @@ describe('Android release APK verification', () => {
     expect(buildSteps[preSigningMasterCheckIndex].body).toContain(
       'CURRENT_MASTER="$(gh api "repos/${GITHUB_REPOSITORY}/git/ref/heads/master" --jq \'.object.sha\')"',
     );
-    expect(buildStepNames.slice(-4)).toEqual([
+    expect(buildStepNames.slice(-2)).toEqual([
       'Stage release artifacts and notes',
-      'Attest release APK build provenance',
-      'Stage provenance attestation bundle',
-      'Upload release artifacts',
+      'Upload staged release artifacts',
     ]);
     const stageReleaseStep = buildSteps.find(
       (step) => step.name === 'Stage release artifacts and notes',
@@ -915,7 +914,36 @@ describe('Android release APK verification', () => {
       ).toContain("steps.release_preflight.outputs.already_released != 'true'");
     }
 
+    expect(attestSection).toContain("needs.build-release-apk.outputs.already_released != 'true'");
+    expect(attestSection).toContain('contents: read');
+    expect(attestSection).toContain('id-token: write');
+    expect(attestSection).toContain('attestations: write');
+    expect(attestSection).toContain(
+      'bundle_sha256: ${{ steps.stage_bundle.outputs.bundle_sha256 }}',
+    );
+    expect(attestSection).not.toContain('actions/checkout');
+
+    const attestStepEntries = attestSection
+      .split(/\n {6}- name: /)
+      .slice(1)
+      .map((chunk) => {
+        const [name, ...rest] = chunk.split('\n');
+        return { name: name.trim(), body: rest.join('\n') };
+      });
+    expect(attestStepEntries.map((step) => step.name)).toEqual([
+      'Download staged release artifacts',
+      'Verify staged release artifacts',
+      'Confirm release revision is current before attestation',
+      'Attest release APK build provenance',
+      'Stage provenance attestation bundle',
+      'Upload release artifacts',
+    ]);
+
     expect(publishSection).toContain("needs.build-release-apk.outputs.already_released != 'true'");
+    expect(publishSection).toContain("needs.attest-release-apk.outputs.should_publish == 'true'");
+    expect(publishSection).toContain(
+      'EXPECTED_BUNDLE_SHA256: ${{ needs.attest-release-apk.outputs.bundle_sha256 }}',
+    );
     expect(publishSection).toContain('contents: write');
     expect(publishSection).toContain('attestations: read');
 
