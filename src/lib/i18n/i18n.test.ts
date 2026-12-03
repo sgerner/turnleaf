@@ -381,6 +381,11 @@ describe('i18n locale resolution and fallback', () => {
       'library.msg.downloadValidationFailed',
       'settings.error.credentialSaveFailed',
       'settings.error.deleteServerCredentialFailed',
+      'settings.updatesErrorRateLimited',
+      'settings.updatesErrorTimeout',
+      'settings.updatesErrorHttpStatus',
+      'settings.updatesErrorHttp',
+      'settings.updatesErrorNetwork',
     ];
     const bundles: Array<[string, PartialMessages]> = [
       ['zh-Hans', zhHans],
