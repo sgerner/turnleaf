@@ -9,11 +9,13 @@ export const en = {
   'common.back': 'Back',
   'common.light': 'Light',
   'common.dark': 'Dark',
+  'common.eink': 'E-ink',
   'common.opensInNewTab': '(opens in a new tab)',
   'confirm.errorFailed': 'The action could not be completed. Try again.',
 
   // App shell, startup & release banner
   'app.openingAriaLabel': 'Opening Turnleaf',
+  'app.setupToolbarAriaLabel': 'Setup appearance and language',
   'app.openingLibrary': 'Opening your library...',
   'app.startupErrorTitle': 'Unable to open Turnleaf',
   'app.updateAvailable': 'Update available',

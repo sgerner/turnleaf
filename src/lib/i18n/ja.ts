@@ -11,11 +11,13 @@ export const ja: PartialMessages = {
   'common.back': '戻る',
   'common.light': 'ライト',
   'common.dark': 'ダーク',
+  'common.eink': '電子ペーパー',
   'common.opensInNewTab': '（新しいタブで開きます）',
   'confirm.errorFailed': '操作を完了できませんでした。もう一度お試しください。',
 
   // App shell, startup & release banner
   'app.openingAriaLabel': 'Turnleaf を開いています',
+  'app.setupToolbarAriaLabel': 'セットアップの外観と言語',
   'app.openingLibrary': 'ライブラリを開いています…',
   'app.startupErrorTitle': 'Turnleaf を開けません',
   'app.updateAvailable': 'アップデートがあります',

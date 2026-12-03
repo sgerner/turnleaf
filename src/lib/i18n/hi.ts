@@ -11,11 +11,13 @@ export const hi: PartialMessages = {
   'common.back': 'वापस',
   'common.light': 'हल्का',
   'common.dark': 'गहरा',
+  'common.eink': 'ई-इंक',
   'common.opensInNewTab': '(नए टैब में खुलता है)',
   'confirm.errorFailed': 'यह क्रिया पूरी नहीं की जा सकी। पुनः प्रयास करें।',
 
   // App shell, startup & release banner
   'app.openingAriaLabel': 'Turnleaf खुल रहा है',
+  'app.setupToolbarAriaLabel': 'सेटअप दिखावट और भाषा',
   'app.openingLibrary': 'आपकी लाइब्रेरी खुल रही है…',
   'app.startupErrorTitle': 'Turnleaf नहीं खोला जा सका',
   'app.updateAvailable': 'अपडेट उपलब्ध है',

@@ -11,11 +11,13 @@ export const pt: PartialMessages = {
   'common.back': 'Voltar',
   'common.light': 'Claro',
   'common.dark': 'Escuro',
+  'common.eink': 'Tinta eletrônica',
   'common.opensInNewTab': '(abre em uma nova aba)',
   'confirm.errorFailed': 'Não foi possível concluir a ação. Tente novamente.',
 
   // App shell, startup & release banner
   'app.openingAriaLabel': 'Abrindo o Turnleaf',
+  'app.setupToolbarAriaLabel': 'Aparência e idioma de configuração',
   'app.openingLibrary': 'Abrindo sua biblioteca…',
   'app.startupErrorTitle': 'Não foi possível abrir o Turnleaf',
   'app.updateAvailable': 'Atualização disponível',

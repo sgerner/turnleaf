@@ -63,8 +63,10 @@ describe('i18n locale resolution and fallback', () => {
     expect(resolveSystemLocale(['ja-JP'])).toBe('ja');
     expect(resolveSystemLocale(['en-US', 'zh-CN'])).toBe('en');
     expect(resolveSystemLocale(['ko-KR', 'zh-CN'])).toBe('zh-Hans');
-    expect(resolveSystemLocale(['zh-TW'])).toBe('en');
-    expect(resolveSystemLocale(['zh-Hant-HK'])).toBe('en');
+    expect(resolveSystemLocale(['zh-TW'])).toBe('zh-Hans');
+    expect(resolveSystemLocale(['zh-HK'])).toBe('zh-Hans');
+    expect(resolveSystemLocale(['zh-Hant'])).toBe('zh-Hans');
+    expect(resolveSystemLocale(['zh-Hant-HK'])).toBe('zh-Hans');
     expect(resolveSystemLocale(['ko-KR'])).toBe('en');
     expect(resolveSystemLocale([])).toBe('en');
   });

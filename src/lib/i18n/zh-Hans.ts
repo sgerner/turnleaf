@@ -11,11 +11,13 @@ export const zhHans: PartialMessages = {
   'common.back': '返回',
   'common.light': '浅色',
   'common.dark': '深色',
+  'common.eink': '墨水屏',
   'common.opensInNewTab': '（在新标签页中打开）',
   'confirm.errorFailed': '无法完成该操作，请重试。',
 
   // App shell, startup & release banner
   'app.openingAriaLabel': '正在打开 Turnleaf',
+  'app.setupToolbarAriaLabel': '设置外观与语言',
   'app.openingLibrary': '正在打开书库…',
   'app.startupErrorTitle': '无法打开 Turnleaf',
   'app.updateAvailable': '发现新版本',
