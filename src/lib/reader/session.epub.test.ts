@@ -53,9 +53,12 @@ const PASSAGE_BLOCK_SELECTOR = 'p, li, blockquote, pre, h1, h2, h3, h4, h5, h6, 
 
 const {
   book: mockBook,
-  rendition: mockRendition,
+  rendition: baseMockRendition,
   reset: resetMockEpubHarness,
 } = createMockEpubHarness({ createBook: createBookMock });
+const mockRendition: typeof baseMockRendition & {
+  currentLocation?: () => unknown;
+} = baseMockRendition;
 
 if (typeof Element.prototype.animate !== 'function') {
   Element.prototype.animate = function animateStub() {
@@ -107,14 +110,14 @@ function getRenditionListener(
   return listener;
 }
 
-function location(cfi: string, href = 'chapter.xhtml', index = 0): Location {
+function location(cfi: string, href = 'chapter.xhtml', index = 0, page = 2): Location {
   return {
     start: {
       cfi,
       href,
       index,
       percentage: 0.2,
-      displayed: { page: 2, total: 10 },
+      displayed: { page, total: 10 },
     },
   } as Location;
 }
@@ -123,6 +126,7 @@ describe('ReaderSession', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     resetMockEpubHarness();
+    delete mockRendition.currentLocation;
   });
 
   afterEach(() => {
@@ -360,8 +364,13 @@ describe('ReaderSession', () => {
     }
   });
 
-  it('forwards EPUB iframe key events to the reader and removes the listener on destroy', async () => {
-    const onKeyboardNavigation = vi.fn();
+  it('registers a non-passive EPUB iframe keydown listener so preventDefault works and removes it on destroy', async () => {
+    const onKeyboardNavigation = vi.fn((event: KeyboardEvent) => {
+      if (event.key === 'ArrowDown' || event.key === 'PageDown') {
+        event.preventDefault();
+      }
+    });
+    const onContentFocusChange = vi.fn();
     const session = new ReaderSession('book.epub');
 
     await session.open(
@@ -374,19 +383,70 @@ describe('ReaderSession', () => {
       vi.fn(),
       undefined,
       onKeyboardNavigation,
+      undefined,
+      onContentFocusChange,
     );
 
-    expect(mockRendition.on).toHaveBeenCalledWith('keydown', onKeyboardNavigation);
+    expect(mockRendition.on).not.toHaveBeenCalledWith('keydown', expect.anything());
+    const registerKeydown = mockRendition.hooks.content.register.mock.calls[1]?.[0] as
+      ((contents: { document: Document }) => void) | undefined;
+    expect(registerKeydown).toBeTypeOf('function');
+
+    const iframe = document.createElement('iframe');
+    document.body.append(iframe);
+    const iframeDoc = iframe.contentDocument!;
+    const addListenerSpy = vi.spyOn(iframeDoc, 'addEventListener');
+    const removeListenerSpy = vi.spyOn(iframeDoc, 'removeEventListener');
+
+    registerKeydown!({ document: iframeDoc });
+    expect(addListenerSpy).toHaveBeenCalledWith('keydown', onKeyboardNavigation, {
+      passive: false,
+    });
+    expect(addListenerSpy).toHaveBeenCalledWith('focusin', onContentFocusChange);
+    expect(addListenerSpy).toHaveBeenCalledWith('focusout', onContentFocusChange);
+
+    iframeDoc.body.dispatchEvent(new FocusEvent('focusin', { bubbles: true }));
+    expect(onContentFocusChange).toHaveBeenCalledOnce();
+
+    const arrowDown = new KeyboardEvent('keydown', {
+      key: 'ArrowDown',
+      bubbles: true,
+      cancelable: true,
+      view: iframe.contentWindow,
+    });
+    iframeDoc.body.dispatchEvent(arrowDown);
+    expect(onKeyboardNavigation).toHaveBeenCalledOnce();
+    expect(arrowDown.defaultPrevented).toBe(true);
+
     session.destroy();
-    expect(mockRendition.off).toHaveBeenCalledWith('keydown', onKeyboardNavigation);
+    expect(removeListenerSpy).toHaveBeenCalledWith('keydown', onKeyboardNavigation);
+    expect(removeListenerSpy).toHaveBeenCalledWith('focusin', onContentFocusChange);
+    expect(removeListenerSpy).toHaveBeenCalledWith('focusout', onContentFocusChange);
     expect(mockBook.destroy).toHaveBeenCalledOnce();
+
+    onKeyboardNavigation.mockClear();
+    const afterDestroy = new KeyboardEvent('keydown', {
+      key: 'PageDown',
+      bubbles: true,
+      cancelable: true,
+      view: iframe.contentWindow,
+    });
+    iframeDoc.body.dispatchEvent(afterDestroy);
+    expect(onKeyboardNavigation).not.toHaveBeenCalled();
+    iframe.remove();
   });
 
-  it('ignores Shift+Arrow selection keys and open panels while clearing selection on Escape', () => {
+  it('ignores Shift+Arrow selection keys and open panels while mapping Up/Down/Shift+Space and clearing selection on Escape', () => {
     expect(resolveReaderKeyboardAction(new KeyboardEvent('keydown', { key: 'ArrowRight' }))).toBe(
       'next',
     );
+    expect(resolveReaderKeyboardAction(new KeyboardEvent('keydown', { key: 'ArrowDown' }))).toBe(
+      'next',
+    );
     expect(resolveReaderKeyboardAction(new KeyboardEvent('keydown', { key: 'ArrowLeft' }))).toBe(
+      'previous',
+    );
+    expect(resolveReaderKeyboardAction(new KeyboardEvent('keydown', { key: 'ArrowUp' }))).toBe(
       'previous',
     );
     expect(
@@ -400,8 +460,16 @@ describe('ReaderSession', () => {
       ),
     ).toBeNull();
     expect(
-      resolveReaderKeyboardAction(new KeyboardEvent('keydown', { key: ' ', shiftKey: true })),
+      resolveReaderKeyboardAction(new KeyboardEvent('keydown', { key: 'ArrowUp', shiftKey: true })),
     ).toBeNull();
+    expect(
+      resolveReaderKeyboardAction(
+        new KeyboardEvent('keydown', { key: 'ArrowDown', shiftKey: true }),
+      ),
+    ).toBeNull();
+    expect(
+      resolveReaderKeyboardAction(new KeyboardEvent('keydown', { key: ' ', shiftKey: true })),
+    ).toBe('previous');
     expect(
       resolveReaderKeyboardAction(new KeyboardEvent('keydown', { key: 'ArrowRight' }), {
         hasOpenPanel: true,
@@ -423,6 +491,22 @@ describe('ReaderSession', () => {
     );
     expect(resolveReaderKeyboardAction(escapeOnButton, { hasSelection: false })).toBeNull();
     actionButton.remove();
+
+    const container = document.createElement('div');
+    const frame = document.createElement('iframe');
+    container.append(frame);
+    document.body.append(container);
+    const link = frame.contentDocument!.createElement('a');
+    link.href = '#note-1';
+    frame.contentDocument!.body.append(link);
+    link.focus();
+    expect(
+      resolveReaderKeyboardAction(new KeyboardEvent('keydown', { key: 'PageDown' }), { container }),
+    ).toBeNull();
+    expect(
+      resolveReaderKeyboardAction(new KeyboardEvent('keydown', { key: 'PageUp' }), { container }),
+    ).toBeNull();
+    container.remove();
 
     for (const mediaTag of ['audio', 'video'] as const) {
       const mediaElement = document.createElement(mediaTag);
@@ -2251,6 +2335,180 @@ describe('ReaderSession', () => {
         percentage: 0.25,
       }),
       'restore',
+    );
+    session.destroy();
+  });
+
+  it('flushes the final page turn synchronously before detaching EPUB iframe key/focus listeners on destroy()', async () => {
+    mockBook.spine.sections = [{ href: 'chapter.xhtml', index: 0 }];
+    const contentCallbacks: Array<(contents: Contents) => void> = [];
+    mockRendition.hooks.content.register.mockImplementation((cb: (contents: Contents) => void) => {
+      contentCallbacks.push(cb);
+    });
+
+    let activeLocation: unknown = location('page-2-cfi', 'chapter.xhtml', 0, 2);
+    mockRendition.currentLocation = vi.fn(() => activeLocation);
+    let resolveNext!: () => void;
+    mockRendition.next.mockImplementationOnce(() => {
+      activeLocation = location('page-3-cfi', 'chapter.xhtml', 0, 3);
+      return new Promise<void>((resolve) => {
+        resolveNext = resolve;
+      });
+    });
+
+    const onLocation = vi.fn();
+    const session = new ReaderSession('book.epub');
+    const onKeyboardNavigation = vi.fn((event: KeyboardEvent) => {
+      const action = resolveReaderKeyboardAction(event, {
+        hasOpenPanel: false,
+        hasSelection: false,
+      });
+      if (action === 'next') {
+        event.preventDefault();
+        void session.next();
+      }
+    });
+    const onContentFocusChange = vi.fn();
+
+    await session.open(
+      document.createElement('div'),
+      null,
+      null,
+      null,
+      defaultAppearance,
+      onLocation,
+      vi.fn(),
+      undefined,
+      onKeyboardNavigation,
+      undefined,
+      onContentFocusChange,
+    );
+
+    const chapterDoc = document.implementation.createHTMLDocument('chapter');
+    const contents = {
+      document: chapterDoc,
+      window: {
+        getSelection: () => ({ isCollapsed: true, toString: () => '' }),
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+      },
+      on: vi.fn(),
+    } as unknown as Contents;
+    for (const cb of contentCallbacks) cb(contents);
+
+    const relocated = getRenditionListener('relocated');
+    relocated(location('page-2-cfi', 'chapter.xhtml', 0, 2));
+    onLocation.mockClear();
+    onContentFocusChange.mockClear();
+
+    const turnKey = new KeyboardEvent('keydown', {
+      key: 'PageDown',
+      bubbles: true,
+      cancelable: true,
+    });
+    chapterDoc.dispatchEvent(turnKey);
+    expect(turnKey.defaultPrevented).toBe(true);
+    expect(onLocation).not.toHaveBeenCalled();
+
+    // Teardown runs synchronously before rendition.next() or RAF relocated resolves.
+    session.destroy();
+    expect(onLocation).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ cfi: 'page-3-cfi', pageIndex: 2 }),
+      'navigation',
+    );
+
+    // Post-destroy keydowns and focus transitions on the EPUB iframe document are completely detached.
+    onKeyboardNavigation.mockClear();
+    onContentFocusChange.mockClear();
+    const postDestroyKey = new KeyboardEvent('keydown', {
+      key: 'PageDown',
+      bubbles: true,
+      cancelable: true,
+    });
+    chapterDoc.dispatchEvent(postDestroyKey);
+    chapterDoc.dispatchEvent(new FocusEvent('focusin', { bubbles: true }));
+    chapterDoc.dispatchEvent(new FocusEvent('focusout', { bubbles: true }));
+    expect(postDestroyKey.defaultPrevented).toBe(false);
+    expect(onKeyboardNavigation).not.toHaveBeenCalled();
+    expect(onContentFocusChange).not.toHaveBeenCalled();
+
+    resolveNext();
+    await Promise.resolve();
+    expect(onLocation).toHaveBeenCalledOnce();
+  });
+
+  it('reports awaited page turns before animation-frame relocated events without duplicating navigation origin', async () => {
+    mockBook.spine.sections = [{ href: 'chapter.xhtml', index: 0 }];
+    let activeLocation: unknown = location('page-2-cfi', 'chapter.xhtml', 0, 2);
+    mockRendition.currentLocation = vi.fn(() => activeLocation);
+    mockRendition.next.mockImplementationOnce(async () => {
+      activeLocation = location('page-3-cfi', 'chapter.xhtml', 0, 3);
+    });
+
+    const onLocation = vi.fn();
+    const session = new ReaderSession('book.epub');
+    await session.open(
+      document.createElement('div'),
+      null,
+      null,
+      null,
+      defaultAppearance,
+      onLocation,
+      vi.fn(),
+    );
+    const relocated = getRenditionListener('relocated');
+    relocated(location('page-2-cfi', 'chapter.xhtml', 0, 2));
+    onLocation.mockClear();
+
+    await session.next();
+    expect(onLocation).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ cfi: 'page-3-cfi', pageIndex: 2 }),
+      'navigation',
+    );
+
+    relocated(location('page-3-cfi', 'chapter.xhtml', 0, 3));
+    expect(onLocation).toHaveBeenCalledTimes(2);
+    expect(onLocation).toHaveBeenLastCalledWith(
+      expect.objectContaining({ cfi: 'page-3-cfi', pageIndex: 2 }),
+      'restore',
+    );
+
+    session.destroy();
+    expect(onLocation).toHaveBeenCalledTimes(2);
+  });
+
+  it('ignores undefined and promise currentLocation() results until rendition is ready', async () => {
+    mockBook.spine.sections = [{ href: 'chapter.xhtml', index: 0 }];
+    const currentLocationMock = vi.fn<() => unknown>().mockReturnValueOnce(undefined);
+    mockRendition.currentLocation = currentLocationMock;
+    mockRendition.next.mockImplementationOnce(async () => {
+      currentLocationMock.mockReturnValueOnce(
+        Promise.resolve(location('async-cfi', 'chapter.xhtml', 0, 3)),
+      );
+    });
+
+    const onLocation = vi.fn();
+    const session = new ReaderSession('book.epub');
+    await session.open(
+      document.createElement('div'),
+      null,
+      null,
+      null,
+      defaultAppearance,
+      onLocation,
+      vi.fn(),
+    );
+    const relocated = getRenditionListener('relocated');
+    relocated(location('page-2-cfi', 'chapter.xhtml', 0, 2));
+    onLocation.mockClear();
+
+    await session.next();
+    expect(onLocation).not.toHaveBeenCalled();
+
+    relocated(location('async-cfi', 'chapter.xhtml', 0, 3));
+    expect(onLocation).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ cfi: 'async-cfi', pageIndex: 2 }),
+      'navigation',
     );
     session.destroy();
   });

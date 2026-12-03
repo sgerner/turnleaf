@@ -28,6 +28,7 @@ import {
   type ReaderSearchResult,
   type ReaderSearchStepDirection,
 } from './search';
+import { hasInteractiveReaderFocus } from './interactive-focus';
 import { parseKavitaXPath, resolveContentXPath, toKavitaXPath } from './kavita-xpath';
 import {
   canonicalSectionHref,
@@ -102,6 +103,8 @@ export interface ReaderSelection {
   cfi: string;
   text: string;
 }
+
+export { hasInteractiveReaderFocus } from './interactive-focus';
 
 export interface ReaderIllustration {
   src: string;
@@ -178,24 +181,38 @@ export function resolveReaderTapZone(
 
 export function resolveReaderKeyboardAction(
   event: KeyboardEvent,
-  options: { hasOpenPanel?: boolean; hasSelection?: boolean } = {},
+  options: {
+    hasOpenPanel?: boolean;
+    hasSelection?: boolean;
+    container?: ParentNode | null | undefined;
+  } = {},
 ): ReaderKeyboardAction {
-  if (event.defaultPrevented) return null;
-  if (event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return null;
+  if (event.defaultPrevented || event.isComposing) return null;
+  if (event.ctrlKey || event.metaKey || event.altKey) return null;
   if (options.hasOpenPanel) return null;
   if (event.key === 'Escape') {
-    return options.hasSelection ? 'clear-selection' : null;
+    return !event.shiftKey && options.hasSelection ? 'clear-selection' : null;
   }
-  const target = event.target as Element | null;
-  if (
-    target?.closest?.(
-      'button, a, area[href], input, select, textarea, audio, video, [contenteditable="true"]',
-    )
-  ) {
+  if (event.shiftKey && event.key !== ' ') return null;
+  if (hasInteractiveReaderFocus(event, options.container)) {
     return null;
   }
-  if (event.key === 'ArrowLeft' || event.key === 'PageUp') return 'previous';
-  if (event.key === 'ArrowRight' || event.key === 'PageDown' || event.key === ' ') return 'next';
+  if (
+    event.key === 'ArrowLeft' ||
+    event.key === 'ArrowUp' ||
+    event.key === 'PageUp' ||
+    (event.key === ' ' && event.shiftKey)
+  ) {
+    return 'previous';
+  }
+  if (
+    event.key === 'ArrowRight' ||
+    event.key === 'ArrowDown' ||
+    event.key === 'PageDown' ||
+    event.key === ' '
+  ) {
+    return 'next';
+  }
   return null;
 }
 
@@ -4282,6 +4299,8 @@ export class ReaderSession {
   private contentMouseMove: ((event: MouseEvent, contents: Contents) => void) | null = null;
   private contentMouseUp: ((event: MouseEvent, contents: Contents) => void) | null = null;
   private keyboardNavigation: ((event: KeyboardEvent) => void) | null = null;
+  private contentFocusChange: (() => void) | null = null;
+  private readonly keydownDocuments = new Set<Document>();
   private touchGesture: {
     identifier: number | null;
     startX: number;
@@ -4302,6 +4321,7 @@ export class ReaderSession {
   private cancelMouseClickUntil = 0;
   private readonly suppressedClicks = new WeakSet<object>();
   private current: Location | null = null;
+  private applyRelocation: ((location: Location, allowReflow?: boolean) => void) | null = null;
   private spine: {
     sections: SpineSection[];
     indexes: Map<string, number>;
@@ -4730,6 +4750,7 @@ export class ReaderSession {
     onSelection?: (selection: ReaderSelection | null) => void,
     onKeyboardNavigation?: (event: KeyboardEvent) => void,
     onIllustration?: (illustration: ReaderIllustration, opener: HTMLElement | null) => void,
+    onContentFocusChange?: () => void,
   ): Promise<void> {
     try {
       this.assertSpineSanitizerReady();
@@ -4909,7 +4930,7 @@ export class ReaderSession {
       });
     }
     this.onLocation = onLocation;
-    this.relocated = (location) => {
+    this.applyRelocation = (location, allowReflow = true) => {
       const prevStart = this.current?.start ?? null;
       const isSyntheticInitialCatchup =
         !this.inResizeExecution &&
@@ -4975,9 +4996,14 @@ export class ReaderSession {
       }
       if (this.reflowPending && !this.hasPendingNavigation()) {
         this.reflowPending = false;
-        this.reflowAnchorCfi = location.start.cfi;
-        this.preserveCfi(this.reflowAnchorCfi, this.locationGeneration);
+        if (allowReflow) {
+          this.reflowAnchorCfi = location.start.cfi;
+          this.preserveCfi(this.reflowAnchorCfi, this.locationGeneration);
+        }
       }
+    };
+    this.relocated = (location) => {
+      this.applyRelocation?.(location, true);
     };
     this.rendition.on('relocated', this.relocated);
 
@@ -5269,9 +5295,43 @@ export class ReaderSession {
     this.rendition.on('mousemove', this.contentMouseMove);
     this.rendition.on('mouseup', this.contentMouseUp);
     this.rendition.on('click', this.contentClick);
-    if (onKeyboardNavigation) {
-      this.keyboardNavigation = onKeyboardNavigation;
-      this.rendition.on('keydown', this.keyboardNavigation);
+    if (onKeyboardNavigation || onContentFocusChange) {
+      this.keyboardNavigation = onKeyboardNavigation ?? null;
+      this.contentFocusChange = onContentFocusChange ?? null;
+      this.rendition.hooks.content.register((contents: Contents) => {
+        if (!this.isContentsAlive(contents)) return;
+        const frame = contents.window?.frameElement as Node | null | undefined;
+        if (frame) this.contentsFrames.set(contents, frame);
+        const listener = this.keyboardNavigation;
+        const focusListener = this.contentFocusChange;
+        const doc = contents.document;
+        if (!doc || (!listener && !focusListener)) return;
+        for (const existing of this.keydownDocuments) {
+          if (!existing.defaultView) {
+            if (listener) existing.removeEventListener('keydown', listener);
+            if (focusListener) {
+              existing.removeEventListener('focusin', focusListener);
+              existing.removeEventListener('focusout', focusListener);
+            }
+            this.keydownDocuments.delete(existing);
+          }
+        }
+        if (listener) doc.addEventListener('keydown', listener, { passive: false });
+        if (focusListener) {
+          doc.addEventListener('focusin', focusListener);
+          doc.addEventListener('focusout', focusListener);
+        }
+        this.keydownDocuments.add(doc);
+        this.addContentCleanup(contents, () => {
+          if (listener) doc.removeEventListener('keydown', listener);
+          if (focusListener) {
+            doc.removeEventListener('focusin', focusListener);
+            doc.removeEventListener('focusout', focusListener);
+          }
+          this.keydownDocuments.delete(doc);
+          focusListener?.();
+        });
+      });
     }
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
@@ -6230,6 +6290,9 @@ export class ReaderSession {
   }
 
   destroy(): void {
+    if (!this.destroyed) {
+      this.flushPendingNavigation(false);
+    }
     this.destroyed = true;
     this.detachBookOpenError();
     this.activeSearchAbort?.abort();
@@ -6282,8 +6345,18 @@ export class ReaderSession {
       this.rendition.off('mousemove', this.contentMouseMove);
     if (this.rendition && this.contentMouseUp) this.rendition.off('mouseup', this.contentMouseUp);
     if (this.rendition && this.contentClick) this.rendition.off('click', this.contentClick);
-    if (this.rendition && this.keyboardNavigation)
-      this.rendition.off('keydown', this.keyboardNavigation);
+    if (this.keyboardNavigation || this.contentFocusChange) {
+      for (const doc of this.keydownDocuments) {
+        if (this.keyboardNavigation) {
+          doc.removeEventListener('keydown', this.keyboardNavigation);
+        }
+        if (this.contentFocusChange) {
+          doc.removeEventListener('focusin', this.contentFocusChange);
+          doc.removeEventListener('focusout', this.contentFocusChange);
+        }
+      }
+    }
+    this.keydownDocuments.clear();
     for (const view of [...this.activeViews.keys()]) {
       this.disposeHighlightView(view);
     }
@@ -6305,6 +6378,7 @@ export class ReaderSession {
     this.unloadedHookRegistered = false;
     this.rendition = null;
     this.relocated = null;
+    this.applyRelocation = null;
     this.renderedListener = null;
     this.displayedListener = null;
     this.removedListener = null;
@@ -6317,6 +6391,7 @@ export class ReaderSession {
     this.contentMouseUp = null;
     this.contentClick = null;
     this.keyboardNavigation = null;
+    this.contentFocusChange = null;
     this.touchGesture = null;
     this.mouseGesture = null;
     this.selectionActive = false;
@@ -8382,7 +8457,9 @@ export class ReaderSession {
       if (
         !located.start?.cfi ||
         typeof located.start.href !== 'string' ||
-        !located.start.displayed
+        !located.start.displayed ||
+        typeof located.start.displayed.page !== 'number' ||
+        typeof located.start.displayed.total !== 'number'
       ) {
         return null;
       }
@@ -8868,6 +8945,17 @@ export class ReaderSession {
     }
   }
 
+  private flushPendingNavigation(allowReflow = true): void {
+    if (!this.userNavigationPending || !this.applyRelocation) return;
+    const location = this.readCurrentRenditionLocation();
+    if (!location) return;
+    const startCfi = this.userNavigationStartCfi ?? this.current?.start.cfi ?? null;
+    const moved = startCfi ? startCfi !== location.start.cfi : !this.reflowPending;
+    if (!moved) return;
+    this.userNavigationDispatched = true;
+    this.applyRelocation(location, allowReflow);
+  }
+
   private enqueueNavigationDispatchMarker(generation: number): void {
     const queue = (
       this.rendition as
@@ -8896,10 +8984,7 @@ export class ReaderSession {
   private finishImmediateUserNavigation(generation: number): void {
     if (this.isCurrentLocationOperation(generation) && this.userNavigationPending) {
       this.userNavigationDispatched = true;
-      const immediateLocation = this.readCurrentRenditionLocation();
-      if (immediateLocation && immediateLocation.start.cfi !== this.userNavigationStartCfi) {
-        this.relocated?.(immediateLocation);
-      }
+      this.flushPendingNavigation();
     }
   }
 
