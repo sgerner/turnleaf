@@ -883,6 +883,33 @@ const retryDownloadReady = `Array.from(document.querySelectorAll('button')).some
   button => !button.disabled && button.textContent?.trim() === 'Retry download'
 )`;
 
+export const launchAppearanceProbe = `(() => {
+  const expectedMode =
+    typeof window.matchMedia === 'function' &&
+    window.matchMedia('(prefers-color-scheme: light)').matches
+      ? 'light'
+      : 'dark';
+  const actualMode = document.documentElement.dataset.mode ?? null;
+  const setupTogglePressed =
+    document
+      .querySelector(\`[data-setup-mode="\${expectedMode}"]\`)
+      ?.getAttribute('aria-pressed') ?? null;
+  return { expectedMode, actualMode, setupTogglePressed };
+})()`;
+
+export function assertLaunchAppearance(launchAppearance) {
+  if (
+    !launchAppearance ||
+    (launchAppearance.expectedMode !== 'light' && launchAppearance.expectedMode !== 'dark') ||
+    launchAppearance.actualMode !== launchAppearance.expectedMode ||
+    launchAppearance.setupTogglePressed !== 'true'
+  ) {
+    throw new Error(
+      `Expected ${launchAppearance?.expectedMode ?? 'system'} launch mode with matching setup toggle, received ${JSON.stringify(launchAppearance)}.`,
+    );
+  }
+}
+
 let receivedSignal;
 
 function throwIfInterrupted() {
@@ -936,10 +963,7 @@ async function run() {
     web = await connectWebView();
     await web.evaluate(installCspMonitor);
     await waitFor('onboarding', () => web.evaluate("!!document.querySelector('input[type=url]')"));
-    const launchMode = await web.evaluate('document.documentElement.dataset.mode');
-    if (launchMode !== 'dark') {
-      throw new Error(`Expected dark launch mode, received ${String(launchMode)}.`);
-    }
+    assertLaunchAppearance(await web.evaluate(launchAppearanceProbe));
     await web.evaluate(`(() => {
       const fill = (selector, value) => {
         const input = document.querySelector(selector);

@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createCdpClient } from './android-cdp.mjs';
 import { validateEpubArchive } from '../src/lib/downloads/epub-validation';
 import {
+  assertLaunchAppearance,
   attachNetworkMonitor,
   chapterIsolated,
   chapterPosition,
@@ -11,6 +12,7 @@ import {
   isLaterChapterPosition,
   isSameChapterPosition,
   isOutboundWebViewRequest,
+  launchAppearanceProbe,
   startFixture,
   styledChapter,
   turnUntilChapter,
@@ -566,5 +568,48 @@ describe('Android reading journey styledChapter and chapterIsolated probes', () 
     await expect(window.eval(styledChapter(1))).rejects.toThrow(
       'CSP violations: style-src-elem:blob',
     );
+  });
+
+  it('verifies cold-launch appearance matches prefers-color-scheme and setup toggle state', () => {
+    const lightWindow = new JSDOM(
+      '<!doctype html><html data-mode="light"><body><button data-setup-mode="light" aria-pressed="true"></button><button data-setup-mode="dark" aria-pressed="false"></button></body></html>',
+      { runScripts: 'outside-only' },
+    ).window;
+    lightWindow.matchMedia = (query) => ({ matches: query === '(prefers-color-scheme: light)' });
+
+    const lightProbe = lightWindow.eval(launchAppearanceProbe);
+    expect(lightProbe).toEqual({
+      expectedMode: 'light',
+      actualMode: 'light',
+      setupTogglePressed: 'true',
+    });
+    expect(() => assertLaunchAppearance(lightProbe)).not.toThrow();
+
+    const darkWindow = new JSDOM(
+      '<!doctype html><html data-mode="dark"><body><button data-setup-mode="light" aria-pressed="false"></button><button data-setup-mode="dark" aria-pressed="true"></button></body></html>',
+      { runScripts: 'outside-only' },
+    ).window;
+    darkWindow.matchMedia = () => ({ matches: false });
+
+    const darkProbe = darkWindow.eval(launchAppearanceProbe);
+    expect(darkProbe).toEqual({
+      expectedMode: 'dark',
+      actualMode: 'dark',
+      setupTogglePressed: 'true',
+    });
+    expect(() => assertLaunchAppearance(darkProbe)).not.toThrow();
+
+    lightWindow.document.documentElement.dataset.mode = 'dark';
+    const mismatchedMode = lightWindow.eval(launchAppearanceProbe);
+    expect(() => assertLaunchAppearance(mismatchedMode)).toThrow(/Expected light launch mode/);
+
+    darkWindow.document
+      .querySelector('[data-setup-mode="dark"]')
+      .setAttribute('aria-pressed', 'false');
+    const mismatchedToggle = darkWindow.eval(launchAppearanceProbe);
+    expect(() => assertLaunchAppearance(mismatchedToggle)).toThrow(/Expected dark launch mode/);
+
+    lightWindow.close();
+    darkWindow.close();
   });
 });

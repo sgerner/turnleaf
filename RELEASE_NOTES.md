@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- test: align Android journey launch appearance check with system theme
 - feat: filter the library by series or author from book actions
 
 - feat: choose theme and language during setup
