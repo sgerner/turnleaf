@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- feat: enable automatic EPUB spreads and keep a comfortable text width
+
 - perf: virtualize long Reader notes and bookmarks panels
 
 - fix: release detached EPUB contents and preserve selection during clipboard writes
