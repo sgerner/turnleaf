@@ -2,6 +2,7 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { evaluateReleaseInputs } from './check-release-inputs.mjs';
 import { readReleaseNotes } from './release-notes-source.mjs';
 
 const SEMVER_PATTERN = /^(\d+)\.(\d+)\.(\d+)$/;
@@ -12,6 +13,7 @@ const FIX_BULLET_PATTERN = /^-\s+fix(?:\([^)\r\n]+\))?!?\s*:/i;
 const RELEASE_CHORE_BULLET_PATTERN = /^-\s+chore\(release\):/i;
 const RELEASE_MANAGED_PATHS = [
   'package.json',
+  'package-lock.json',
   'RELEASE_NOTES.md',
   'ios/App/App.xcodeproj/project.pbxproj',
   'ios/App/CapApp-SPM/Package.swift',
@@ -741,23 +743,58 @@ export function run(command, args, options = {}) {
   });
 }
 
-export function main(
+function readValidatedPackageLock(packageLockPath) {
+  if (!existsSync(packageLockPath)) {
+    throw new Error('Missing package-lock.json in repository root.');
+  }
+  let packageLock;
+  try {
+    packageLock = JSON.parse(readFileSync(packageLockPath, 'utf8'));
+  } catch (error) {
+    throw new Error(
+      `Invalid JSON in package-lock.json: ${error instanceof Error ? error.message : String(error)}`,
+      { cause: error },
+    );
+  }
+  if (!packageLock || typeof packageLock !== 'object' || Array.isArray(packageLock)) {
+    throw new Error('Expected package-lock.json root to be a JSON object.');
+  }
+  if (
+    !packageLock.packages ||
+    typeof packageLock.packages !== 'object' ||
+    Array.isArray(packageLock.packages) ||
+    !packageLock.packages[''] ||
+    typeof packageLock.packages[''] !== 'object' ||
+    Array.isArray(packageLock.packages[''])
+  ) {
+    throw new Error('Expected package-lock.json to contain a packages[""] root entry.');
+  }
+  return packageLock;
+}
+
+export async function main(
   argv = process.argv.slice(2),
   {
     root: rootOption = defaultRoot,
     env = process.env,
     execFileSyncImpl = execFileSync,
+    spawnImpl,
     stdio = 'inherit',
     log = console.log,
   } = {},
 ) {
   const dryRun = argv.includes('--dry-run');
-  const unknownFlags = argv.filter((arg) => arg.startsWith('-') && arg !== '--dry-run');
+  const allowNonShipping = argv.includes('--allow-non-shipping');
+  const unknownFlags = argv.filter(
+    (arg) => arg.startsWith('-') && arg !== '--dry-run' && arg !== '--allow-non-shipping',
+  );
   const positional = argv.filter((arg) => !arg.startsWith('-'));
   const bump = positional[0];
 
   if (unknownFlags.length > 0 || !bump || positional.length > 1) {
-    throw new Error('Usage: npm run release:cut -- <patch|minor|major|X.Y.Z> [--dry-run]');
+    throw new Error(
+      'Usage: npm run release:cut -- <patch|minor|major|X.Y.Z> [--dry-run] [--allow-non-shipping]',
+    );
   }
 
   const root = resolve(rootOption);
@@ -774,6 +811,8 @@ export function main(
 
   const packageJsonPath = resolve(root, 'package.json');
   const pkg = JSON.parse(readFileSync(packageJsonPath, 'utf8'));
+  const packageLockPath = resolve(root, 'package-lock.json');
+  const packageLock = readValidatedPackageLock(packageLockPath);
   const currentVersion = pkg.version;
   const nextVersion = bumpSemver(currentVersion, bump);
   const tag = `v${nextVersion}`;
@@ -831,6 +870,43 @@ export function main(
   validateUnreleasedNotes({ rootDir: root, currentVersion, nextVersion, bump });
 
   assertPreflightMasterAndClean(exec);
+  const preCheckHeadSha = assertValidObjectSha(
+    exec('git', ['rev-parse', '--verify', 'HEAD'], { capture: true }).trim(),
+    'post-preflight HEAD',
+  );
+  const preCheckMasterSha = assertValidObjectSha(
+    exec('git', ['rev-parse', '--verify', 'refs/heads/master'], {
+      capture: true,
+    }).trim(),
+    'post-preflight refs/heads/master',
+  );
+  if (preCheckHeadSha !== initialHeadSha || preCheckMasterSha !== initialHeadSha) {
+    throw new Error(
+      `Local master moved during preflight (${initialHeadSha.slice(0, 7)} -> ${preCheckMasterSha.slice(0, 7)}). Re-run from a stable worktree.`,
+    );
+  }
+
+  const releaseInputs = await evaluateReleaseInputs({
+    argv: ['--head', preCheckHeadSha],
+    cwd: root,
+    env: {
+      ...env,
+      GITHUB_EVENT_NAME: '',
+      GITHUB_OUTPUT: '',
+      GITHUB_REF_NAME: '',
+      GITHUB_REF_TYPE: '',
+      GITHUB_REPOSITORY: '',
+      TESTED_REVISION: '',
+    },
+    ...(spawnImpl ? { spawnImpl } : {}),
+  });
+  if (!releaseInputs.shouldRelease && !allowNonShipping) {
+    throw new Error(
+      `Cannot cut release ${tag} without Android shipping changes (${releaseInputs.reason}). Pass --allow-non-shipping to cut an intentional non-shipping or iOS release.`,
+    );
+  }
+
+  assertPreflightMasterAndClean(exec);
   const baseHeadSha = assertValidObjectSha(
     exec('git', ['rev-parse', '--verify', 'HEAD'], { capture: true }).trim(),
     'post-preflight HEAD',
@@ -868,6 +944,9 @@ export function main(
   try {
     pkg.version = nextVersion;
     writeFileSync(packageJsonPath, `${JSON.stringify(pkg, null, 2)}\n`);
+    packageLock.version = nextVersion;
+    packageLock.packages[''].version = nextVersion;
+    writeFileSync(packageLockPath, `${JSON.stringify(packageLock, null, 2)}\n`);
 
     exec('npm', ['run', 'release:finalize']);
     exec('npm', ['run', 'ios:sync']);
@@ -1105,10 +1184,8 @@ export function main(
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  try {
-    main();
-  } catch (error) {
+  await main().catch((error) => {
     console.error(error instanceof Error ? error.message : String(error));
     process.exitCode = 1;
-  }
+  });
 }

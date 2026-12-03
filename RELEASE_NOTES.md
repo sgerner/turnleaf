@@ -4,6 +4,12 @@
 
 - Add semantic EPUB marks, full-chapter search, and jump targets
 
+- fix: retry failed local reading progress writes and show persistent save failures
+
+- fix: report Android update check errors and release details
+
+- fix: preserve progress checks while recovering missing EPUB downloads
+
 - feat: turn EPUB pages with swipes and jump within chapters
 
 - feat: bundle reading and accessible font presets with a publisher font option
