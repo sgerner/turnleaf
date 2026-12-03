@@ -575,6 +575,7 @@ export const de: PartialMessages = {
   'reader.appearance.paragraphSpacing': 'Absatzabstand',
   'reader.appearance.letterSpacing': 'Zeichenabstand',
   'reader.appearance.wordSpacing': 'Wortabstand',
+  'reader.appearance.textIndent': 'Absatzeinzug',
   'reader.appearance.em': '{value} em',
   'reader.appearance.alignment': 'Ausrichtung',
   'reader.appearance.alignmentNatural': 'Natürlich',
@@ -775,4 +776,19 @@ export const de: PartialMessages = {
   'bookLabels.downloadedForOffline': 'für Offline-Lesen heruntergeladen',
   'bookLabels.percentComplete': '{percent}% abgeschlossen',
   'bookLabels.bookActionsFor': 'Buchaktionen für {title}',
+
+  // Server continuity confirmation dialogs
+  'continuity.differentAccount.title': 'Lokale Bibliothek für dieses Konto zurücksetzen?',
+  'continuity.differentAccount.body':
+    'Diese Zugangsdaten gehören zu einem anderen Kavita-Konto. Durch das Zurücksetzen werden gespeicherte Bücher, Downloads, Lesezeichen, Markierungen, Notizen und nicht synchronisierter Lesefortschritt auf diesem Gerät gelöscht.',
+  'continuity.incompatibleLibraries.title': 'Lokale Bibliothek für diesen Server zurücksetzen?',
+  'continuity.incompatibleLibraries.body':
+    'Die Buchbibliotheken dieses Servers stimmen nicht mit deiner gespeicherten Bibliothek überein. Durch das Zurücksetzen werden gespeicherte Bücher, Downloads, Lesezeichen, Markierungen, Notizen und nicht synchronisierter Lesefortschritt auf diesem Gerät gelöscht.',
+  'continuity.unverified.title': 'Gespeicherte Bibliothek behalten oder lokale Daten zurücksetzen?',
+  'continuity.unverified.body':
+    'Turnleaf konnte nicht automatisch prüfen, ob diese Verbindung dasselbe Kavita-Konto verwendet. Behalte deine gespeicherte Bibliothek, wenn es dasselbe Konto ist, oder setze die lokalen Daten zurück, wenn du das Konto wechselst.',
+  'continuity.keepAction': 'Gespeicherte Bibliothek behalten',
+  'continuity.keepingAction': 'Bibliothek wird behalten…',
+  'continuity.resetAction': 'Lokale Daten zurücksetzen',
+  'continuity.resettingAction': 'Wird zurückgesetzt…',
 };
