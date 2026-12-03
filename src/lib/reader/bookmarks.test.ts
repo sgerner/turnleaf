@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   MAX_BOOKMARKS,
   findBookmark,
+  hasCustomBookmarkLabel,
   parseBookmarks,
   parseLocationHistory,
   recordLocation,
@@ -17,8 +18,10 @@ describe('reader bookmarks and history', () => {
   it('toggles a CFI bookmark and preserves a custom name', () => {
     const added = toggleBookmark([], location, '2026-01-01T00:00:00.000Z');
     expect(added).toHaveLength(1);
+    expect(hasCustomBookmarkLabel(added[0]!)).toBe(false);
     const renamed = renameBookmark(added, added[0]!.id, 'Chapter one');
     expect(renamed[0]?.label).toBe('Chapter one');
+    expect(hasCustomBookmarkLabel(renamed[0]!)).toBe(true);
     expect(toggleBookmark(renamed, location)).toEqual([]);
   });
 
@@ -120,5 +123,34 @@ describe('reader bookmarks and history', () => {
     expect(parseBookmarks(JSON.stringify([{ ...location, id: 'x' }]))).toEqual([]);
     expect(parseLocationHistory(null)).toEqual([]);
     expect(parseLocationHistory('')).toEqual([]);
+  });
+
+  it('uses optional localized currentPageLabel when href has no chapter filename', () => {
+    const emptyHref = { cfi: 'epubcfi(/6/2!/4/8)', href: '', percentage: 0.25 };
+    const defaultAdded = toggleBookmark([], emptyHref, '2026-01-01T00:00:00.000Z');
+    expect(defaultAdded[0]?.label).toBe('25% · current page');
+
+    const localizedAdded = toggleBookmark(
+      [],
+      emptyHref,
+      '2026-01-01T00:00:00.000Z',
+      'aktuelle Seite',
+    );
+    expect(localizedAdded[0]?.label).toBe('25% · aktuelle Seite');
+    expect(hasCustomBookmarkLabel(localizedAdded[0]!, 'aktuelle Seite')).toBe(false);
+    expect(
+      hasCustomBookmarkLabel(
+        renameBookmark(localizedAdded, localizedAdded[0]!.id, 'Lieblingsstelle')[0]!,
+        'aktuelle Seite',
+      ),
+    ).toBe(true);
+
+    const recorded = recordLocation(
+      [],
+      { cfi: 'epubcfi(/6/2!/4/10)', href: '#top', percentage: 0.5 },
+      '2026-01-01T00:00:00.000Z',
+      'page actuelle',
+    );
+    expect(recorded[0]?.label).toBe('50% · page actuelle');
   });
 });

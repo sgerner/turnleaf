@@ -73,6 +73,7 @@ vi.mock('../database/database', () => ({
     return env.savedServer;
   }),
   getPreferences: vi.fn(async () => new Map<string, string>()),
+  getBooks: vi.fn(async () => []),
   setPreference: vi.fn(async () => undefined),
   saveServer: vi.fn(async (server) => {
     if (env.failSaveServer) throw new Error('SQLite write error');
@@ -85,6 +86,7 @@ vi.mock('../database/database', () => ({
 }));
 
 vi.mock('../native/credentials', () => ({
+  prepare: vi.fn(async () => undefined),
   getApiKey: vi.fn(async () => {
     if (env.failGetApiKey) throw new Error('Keystore locked');
     return env.savedApiKey;
@@ -473,6 +475,7 @@ describe('shared diagnostics across onboarding and startup', () => {
       ),
     ).toBe(false);
 
+    await waitForUi(() => expect(resolveFetch).toBeTypeOf('function'));
     resolveFetch({
       ok: true,
       status: 200,
@@ -666,7 +669,7 @@ describe('shared diagnostics across onboarding and startup', () => {
     });
 
     expect(compactRoot.firstElementChild?.className).toBe(
-      'min-w-0 rounded-xl border border-surface-500/25 p-3 text-left',
+      'min-w-0 rounded-xl border border-[var(--control-border)] p-3 text-left',
     );
 
     const compactButtonsClosed = Array.from(compactRoot.querySelectorAll('button')).map((b) =>
@@ -746,7 +749,7 @@ describe('shared diagnostics across onboarding and startup', () => {
       'Diagnostics',
     );
     expect(buttonByText(settingsRoot, 'Copy diagnostics').parentElement?.className).toBe(
-      'mt-3 grid grid-cols-[repeat(auto-fit,minmax(min(100%,8rem),1fr))] gap-2',
+      'mt-3 grid grid-cols-1 gap-2 sm:grid-cols-2',
     );
 
     const settingsButtonsClosed = Array.from(settingsRoot.querySelectorAll('button')).map((b) =>

@@ -6,7 +6,6 @@ import { afterEach, describe, expect, it } from 'vitest';
 import {
   migrateDatabase,
   reconcileBooksInTransaction,
-  removeDownloadsInTransaction,
   replaceBooksInTransaction,
   type BookRecord,
 } from './database';
@@ -276,57 +275,39 @@ describe('native metadata transactions against SQLite', () => {
     expect([readBook(db, baseBook.id), readBook(db, unmatched.id)]).toEqual(before);
   });
 
-  it('clears batched downloads in one SQLite transaction with bounded SQL parameters', async () => {
+  it('persists and updates per-book coverKey in cover_path while preserving local download state', async () => {
     const { db, adapter } = await setupDatabase();
-    const catalog = Array.from({ length: 1_100 }, (_, index) => ({
+    const initial = {
       ...baseBook,
-      id: `server:1:${index}`,
-      chapterId: index,
-      downloadPath: `books/book-${index}.epub`,
-      downloadStatus: 'available',
-      fileSize: 1_000 + index,
-      remoteFileSize: index === 0 ? null : 500 + index,
-      remoteAvailable: index !== 2,
-    }));
-    await replaceBooksInTransaction(adapter, 'server', catalog);
+      coverKey: 's1-v10-c10.cvs--rev1',
+    };
+    await replaceBooksInTransaction(adapter, 'server', [initial], '2026-09-08T00:00:00.000Z');
+    expect(readBook(db, baseBook.id)).toMatchObject({
+      cover_path: 's1-v10-c10.cvs--rev1',
+      download_path: baseBook.downloadPath,
+      download_status: baseBook.downloadStatus,
+    });
 
-    let transactionCalls = 0;
-    const removedIds = catalog.slice(0, 1_050).map((book) => book.id);
-    await removeDownloadsInTransaction(
-      {
-        executeSet(tasks) {
-          transactionCalls += 1;
-          expect(Math.max(...tasks.map((task) => task.values?.length ?? 0))).toBeLessThan(999);
-          return adapter.executeSet(tasks);
+    await reconcileBooksInTransaction(
+      adapter,
+      'server',
+      [
+        {
+          ...initial,
+          coverKey: 's1-v10-c10.vs--rev2',
+          downloadPath: null,
+          downloadStatus: 'none',
+          fileSize: null,
         },
-      },
-      removedIds,
+      ],
+      '2026-09-09T00:00:00.000Z',
     );
 
-    expect(transactionCalls).toBe(1);
-    expect(
-      db.prepare('SELECT COUNT(*) AS remaining FROM books WHERE download_path IS NOT NULL').get(),
-    ).toEqual({ remaining: 50 });
-    expect(readBook(db, 'server:1:0')).toMatchObject({
-      download_path: null,
-      download_status: 'none',
-      file_size: null,
-      downloaded_bytes: null,
-      downloaded_pages: null,
-      pages_read: baseBook.pagesRead,
-    });
-    expect(readBook(db, 'server:1:1')).toMatchObject({
-      download_path: null,
-      download_status: 'none',
-      file_size: 501,
-      downloaded_bytes: null,
-      downloaded_pages: null,
-    });
-    expect(readBook(db, 'server:1:2')).toBeUndefined();
-    expect(readBook(db, 'server:1:1099')).toMatchObject({
-      download_path: 'books/book-1099.epub',
-      download_status: 'available',
-      file_size: 2099,
+    expect(readBook(db, baseBook.id)).toMatchObject({
+      cover_path: 's1-v10-c10.vs--rev2',
+      download_path: baseBook.downloadPath,
+      download_status: baseBook.downloadStatus,
+      file_size: baseBook.fileSize,
     });
   });
 
@@ -1037,6 +1018,102 @@ describe('native metadata transactions against SQLite', () => {
       .prepare('EXPLAIN QUERY PLAN SELECT * FROM books WHERE server_id=? ORDER BY title')
       .all(testServer.id) as Array<{ detail: string }>;
     expect(plan.some((row) => row.detail.includes('books_server_title_idx'))).toBe(true);
+  });
+
+  it('removes only the target server preferences and filters for the active server', async () => {
+    const { db, adapter } = await setupDatabase();
+    await replaceBooksInTransaction(adapter, testServer.id, [baseBook], '2026-09-08T00:00:00.000Z');
+    db.prepare('UPDATE server_config SET last_connected_at=? WHERE id=?').run(
+      '2026-09-08T00:00:00.000Z',
+      testServer.id,
+    );
+    await adapter.run(
+      `INSERT INTO server_config
+        (id, display_name, base_url, credential_ref, kavita_version, last_connected_at)
+       VALUES (?, ?, ?, ?, ?, ?)`,
+      [
+        'serverX',
+        'Active server',
+        'https://active.example.com',
+        'active-credential',
+        '0.8.4',
+        '2026-09-09T00:00:00.000Z',
+      ],
+    );
+
+    const insertPref = db.prepare(
+      'INSERT INTO preferences (key, value, updated_at) VALUES (?, ?, ?)',
+    );
+    const now = '2026-09-10T00:00:00.000Z';
+    insertPref.run('libraryAuthor', 'Author', now);
+    insertPref.run('librarySeries', 'Series', now);
+    insertPref.run(`readerBookmarks:${testServer.id}:1:10`, '[]', now);
+    insertPref.run('readerBookmarks:serverX:1:10', '[]', now);
+    insertPref.run('uiTheme', 'eink', now);
+
+    const removeServerFromSqlite = async (serverId: string) => {
+      const bookmarksPrefix = `readerBookmarks:${serverId}:`;
+      const annotationsPrefix = `readerAnnotations:${serverId}:`;
+      const historyPrefix = `readerHistory:${serverId}:`;
+      await adapter.executeSet([
+        {
+          statement: `DELETE FROM preferences
+            WHERE (
+                key IN (?, ?)
+                AND (
+                  ? = (SELECT id FROM server_config ORDER BY last_connected_at DESC LIMIT 1)
+                  OR NOT EXISTS (SELECT 1 FROM server_config)
+                )
+              )
+              OR substr(key, 1, length(?)) = ?
+              OR substr(key, 1, length(?)) = ?
+              OR substr(key, 1, length(?)) = ?
+              OR key IN (
+                SELECT 'readerBookmarks:' || id FROM books WHERE server_id=?
+                UNION ALL
+                SELECT 'readerAnnotations:' || id FROM books WHERE server_id=?
+                UNION ALL
+                SELECT 'readerHistory:' || id FROM books WHERE server_id=?
+              )`,
+          values: [
+            'libraryAuthor',
+            'librarySeries',
+            serverId,
+            bookmarksPrefix,
+            bookmarksPrefix,
+            annotationsPrefix,
+            annotationsPrefix,
+            historyPrefix,
+            historyPrefix,
+            serverId,
+            serverId,
+            serverId,
+          ],
+        },
+        {
+          statement: 'DELETE FROM server_config WHERE id=?',
+          values: [serverId],
+        },
+      ]);
+    };
+
+    await removeServerFromSqlite(testServer.id);
+
+    expect(db.prepare('SELECT COUNT(*) AS total FROM server_config').get()).toEqual({ total: 1 });
+    expect(db.prepare('SELECT COUNT(*) AS total FROM books').get()).toEqual({ total: 0 });
+    expect(db.prepare('SELECT key FROM preferences ORDER BY key ASC').all()).toEqual([
+      { key: 'libraryAuthor' },
+      { key: 'librarySeries' },
+      { key: 'readerBookmarks:serverX:1:10' },
+      { key: 'uiTheme' },
+    ]);
+
+    await removeServerFromSqlite('serverX');
+
+    expect(db.prepare('SELECT COUNT(*) AS total FROM server_config').get()).toEqual({ total: 0 });
+    expect(db.prepare('SELECT key FROM preferences ORDER BY key ASC').all()).toEqual([
+      { key: 'uiTheme' },
+    ]);
   });
 });
 

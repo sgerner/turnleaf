@@ -46,14 +46,12 @@ vi.mock('../downloads/native-download', () => ({
   EPUB_DOWNLOAD_ENDPOINT: '/api/Download/chapter',
   EpubTransferError: class EpubTransferError extends Error {},
   bookDownloadPath: (bookId: string) => `books/${bookId.replaceAll(':', '-')}.epub`,
+  isServerBookDownloadPath: (path: string, serverId: string) =>
+    path.startsWith(`books/${serverId.replaceAll(':', '-')}-`),
   cacheCover: vi.fn(async () => 'cover'),
   clearCoverCache: vi.fn(async () => {}),
   clearDownloadedBooks: vi.fn(async () => {}),
   cleanupInterruptedEpubDownloads: vi.fn(async () => {}),
-  deleteAllDownloadedEpubs: vi.fn(async (paths: readonly string[] = []) => ({
-    removedPaths: [...paths],
-    failedPaths: [],
-  })),
   deleteDownloadedEpub: (...args: unknown[]) => deleteDownloadedEpubMock(...args),
   downloadEpub: (...args: unknown[]) => downloadEpubMock(...args),
   listDownloadedEpubs: vi.fn(async () => null),
@@ -213,7 +211,7 @@ async function mountLibrary() {
       onModeChange: vi.fn(),
       onApiKeyChange: vi.fn(),
       onServerDeleted: vi.fn(),
-      onChangeServerAddress: vi.fn(),
+      onServerChange: vi.fn(),
     },
   });
   mountedInstances.push(instance);

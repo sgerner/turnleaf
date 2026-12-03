@@ -12,6 +12,7 @@ export const de: PartialMessages = {
   'common.light': 'Hell',
   'common.dark': 'Dunkel',
   'common.opensInNewTab': '(öffnet in einem neuen Tab)',
+  'confirm.errorFailed': 'Die Aktion konnte nicht abgeschlossen werden. Versuche es erneut.',
 
   // App shell, startup & release banner
   'app.openingAriaLabel': 'Turnleaf wird geöffnet',
@@ -19,6 +20,7 @@ export const de: PartialMessages = {
   'app.startupErrorTitle': 'Turnleaf kann nicht geöffnet werden',
   'app.updateAvailable': 'Update verfügbar',
   'app.updateFoundAtStartup': 'Beim Start wurde eine neuere GitHub-Version gefunden.',
+  'app.updateFoundManual': 'Eine neuere GitHub-Version ist verfügbar.',
   'app.downloadApk': 'APK herunterladen',
   'app.releaseNotes': 'Versionshinweise',
   'app.enterAuthKey': 'Auth-Schlüssel eingeben',
@@ -75,6 +77,8 @@ export const de: PartialMessages = {
   'onboarding.error.missingAuthKey': 'Gib einen Kavita-Auth-Schlüssel ein.',
   'onboarding.error.noBookLibraries':
     'Dieses Konto hat keine Buch- oder Light-Novel-Bibliotheken. Andere Medientypen werden nicht unterstützt.',
+  'onboarding.error.apiNotFound404':
+    'Unter dieser Adresse wurde keine Kavita-API gefunden (404). Prüfe die Serveradresse oder den Reverse-Proxy-Unterpfad oder füge deine Kavita-OPDS-URL ein.',
   'onboarding.error.reconnectSaveFailed':
     'Die neue Adresse wurde erfolgreich getestet, aber die lokale Einrichtung konnte nicht gespeichert werden. Verbindung und Schlüssel blieben erhalten; versuche es erneut.',
   'onboarding.error.reconnectCleanupFailed':
@@ -84,6 +88,34 @@ export const de: PartialMessages = {
   'onboarding.error.setupCleanupFailed':
     'Die Verbindung hat funktioniert, aber die lokale Einrichtung konnte nicht gespeichert und der Schlüssel nicht bereinigt werden. Versuche es erneut oder entferne den Server in den Einstellungen.',
   'onboarding.error.setupFailed': 'Turnleaf konnte die Einrichtung nicht abschließen.',
+  'onboarding.error.invalidServerUrl': 'Gib eine gültige HTTP- oder HTTPS-Kavita-Server-URL ein.',
+  'onboarding.error.credentialSaveFailed':
+    'Turnleaf konnte den Kavita-Auth-Schlüssel nicht im sicheren Speicher ablegen.',
+  'kavita.error.authRejected': 'Kavita hat diesen Auth-Schlüssel abgelehnt.',
+  'kavita.error.network':
+    'Der Kavita-Server ist nicht erreichbar. Prüfe die Adresse und deine Netzwerkverbindung.',
+  'kavita.error.serverStatus': 'Kavita hat HTTP {status} zurückgegeben.',
+  'kavita.error.server': 'Kavita hat einen Serverfehler zurückgegeben.',
+  'kavita.error.invalidResponse': 'Kavita hat eine unerwartete Antwort zurückgegeben.',
+  'kavita.error.redirectHttpsToHttp':
+    'Kavita hat von HTTPS auf unsicheres HTTP weitergeleitet. Prüfe die Proxy-Konfiguration des Servers.',
+  'kavita.error.redirectHttpToHttps':
+    'Kavita hat von HTTP auf HTTPS weitergeleitet. Aktualisiere die gespeicherte Adresse auf die endgültige HTTPS-Adresse.',
+  'kavita.error.redirectDifferentServer':
+    'Kavita hat auf einen anderen Server weitergeleitet. Aktualisiere die gespeicherte Adresse auf die endgültige Adresse.',
+  'kavita.error.redirectOpaque':
+    'Kavita hat weitergeleitet, aber der Browser konnte das Ziel nicht sicher prüfen. Aktualisiere die gespeicherte Adresse auf die endgültige Adresse von Kavita.',
+  'kavita.error.redirectUnsupportedStatus':
+    'Kavita hat einen Weiterleitungstyp zurückgegeben, dem Turnleaf nicht folgen kann. Aktualisiere die gespeicherte Adresse auf die endgültige API-Adresse.',
+  'kavita.error.redirectMissingLocation': 'Kavita hat ohne Zieladresse weitergeleitet.',
+  'kavita.error.redirectInvalidLocation':
+    'Kavita hat eine ungültige Weiterleitungsadresse zurückgegeben.',
+  'kavita.error.redirectPostMethodChanged':
+    'Kavita hat eine POST-Anfrage mit einem Status weitergeleitet, der die Methode ändert. Aktualisiere die gespeicherte Adresse auf die endgültige API-Adresse.',
+  'kavita.error.redirectTooMany':
+    'Kavita hat zu oft weitergeleitet. Prüfe die gespeicherte Serveradresse.',
+  'kavita.error.redirectLoop':
+    'Kavita hat in einer Schleife weitergeleitet. Prüfe die gespeicherte Serveradresse.',
 
   // Diagnostics panel
   'diagnostics.title': 'Diagnose',
@@ -151,6 +183,10 @@ export const de: PartialMessages = {
   'library.allAuthors': 'Alle Autoren',
   'library.series': 'Reihe',
   'library.allSeries': 'Alle Reihen',
+  'library.clearFilterValue': 'Filter {label} zurücksetzen',
+  'library.filterSelectedAnnouncement': '{label}: {value}',
+  'library.filterMatchesShown': '{shown} Optionen verfügbar.',
+  'library.filterNoMatches': 'Keine passenden Optionen.',
   'library.viewAriaLabel': 'Bibliotheksansicht',
   'library.viewGrid': 'Raster',
   'library.viewList': 'Liste',
@@ -184,6 +220,8 @@ export const de: PartialMessages = {
   'library.syncPendingOther':
     '{count} Lesefortschritt-Aktualisierungen warten auf Synchronisierung.',
   'library.lastError': 'Letzter Fehler: {error}',
+  'library.syncErrorHint':
+    'Prüfe deine Kavita-Verbindung oder öffne die Einstellungen, um die Diagnose zu kopieren.',
   'library.retrying': 'Wird wiederholt…',
   'library.retrySync': 'Synchronisierung wiederholen',
 
@@ -208,22 +246,33 @@ export const de: PartialMessages = {
     'Kavita hat unvollständige Details zurückgegeben. Verfügbare Bücher wurden aktualisiert und gespeicherte Einträge behalten. Öffne die Einstellungen, um die Diagnose zu kopieren, falls Bücher fehlen.',
   'library.msg.refreshAuthRejected':
     'Kavita hat den gespeicherten Auth-Schlüssel abgelehnt. Aktualisiere ihn in den Einstellungen. {savedBooks}',
+  'library.msg.refreshInvalidUrl':
+    'Die gespeicherte Kavita-Server-URL ist ungültig. Aktualisiere sie in den Einstellungen. {savedBooks}',
+  'library.msg.refreshNetworkFailed': 'Der Kavita-Server ist nicht erreichbar. {savedBooks}',
+  'library.msg.refreshHttpStatus':
+    'Kavita hat beim Aktualisieren HTTP {status} zurückgegeben. {savedBooks}',
   'library.msg.refreshInvalidResponse':
-    '{message} Öffne die Einstellungen, um die Diagnose zu kopieren. {savedBooks}',
+    'Kavita hat eine unerwartete Katalogantwort zurückgegeben. Öffne die Einstellungen, um die Diagnose zu kopieren. {savedBooks}',
   'library.msg.refreshFailed':
     'Die Kavita-Bibliothek konnte nicht aktualisiert werden. {savedBooks}',
   'library.msg.downloadBusy':
     'Ein Buch wird bereits heruntergeladen oder bereinigt. Versuche es danach erneut.',
   'library.msg.downloadOffline':
     'Keine Netzwerkverbindung. Verbinde dich mit Kavita, um dieses Buch herunterzuladen.',
+  'library.msg.downloadCancelled': 'Download für {title} abgebrochen.',
   'library.msg.downloadingBook': '{title} wird heruntergeladen…',
   'library.msg.downloadAuthRejected':
     'Kavita hat die Authentifizierung für diesen Download abgelehnt. Prüfe deinen API-Schlüssel.',
   'library.msg.downloadDenied':
     'Kavita hat den Download verweigert. Prüfe die Download-Berechtigungen deines Kontos.',
+  'library.msg.downloadInvalidUrl': 'Die Kavita-Download-URL ist ungültig.',
   'library.msg.downloadHttpStatus': 'Kavita hat während des Downloads HTTP {status} zurückgegeben.',
   'library.msg.downloadConnectionFailed':
     'Turnleaf konnte keine Verbindung zu Kavita herstellen, um dieses Buch herunterzuladen.',
+  'library.msg.downloadInvalidResponse':
+    'Kavita hat während des Downloads eine unerwartete Antwort zurückgegeben.',
+  'library.msg.downloadValidationFailed':
+    'Die heruntergeladene Datei ist kein gültiges EPUB-Archiv.',
   'library.msg.downloadTransferFailed': 'Die Dateiübertragung ist fehlgeschlagen.',
   'library.msg.downloadSaveFailed': 'Turnleaf konnte das Buch nicht auf diesem Gerät speichern.',
   'library.msg.downloadCleanupFailed':
@@ -242,8 +291,6 @@ export const de: PartialMessages = {
   'library.msg.removeStatusFailed':
     'Die Datei von {title} wurde entfernt, aber Turnleaf konnte den Speicherstatus nicht aktualisieren. Versuche es erneut.',
   'library.msg.removeFailed': '{title} konnte nicht entfernt werden: {detail}',
-  'library.msg.openBusy':
-    'Warte, bis die aktuelle Bereinigung abgeschlossen ist, bevor du ein Buch öffnest.',
   'library.msg.openReadFailed':
     'Turnleaf konnte das heruntergeladene Buch nicht lesen. Die Datei wurde behalten. Versuche es erneut zu öffnen.',
   'library.msg.openProgressFailed':
@@ -267,6 +314,7 @@ export const de: PartialMessages = {
   'library.msg.savedPositionChangedResync':
     'Die gespeicherte Leseposition hat sich geändert. Synchronisiere erneut.',
   'library.msg.markedAsRead': '{title} als gelesen markiert.',
+  'library.msg.removedBook': '{title} von diesem Gerät entfernt.',
   'library.msg.removeAllConfirmOne': '{count} heruntergeladenes Buch von diesem Gerät entfernen?',
   'library.msg.removeAllConfirmOther':
     '{count} heruntergeladene Bücher von diesem Gerät entfernen?',
@@ -274,17 +322,17 @@ export const de: PartialMessages = {
     '{count} heruntergeladenes Buch entfernt. Kavita wurde nicht verändert.',
   'library.msg.removedAllOther':
     '{count} heruntergeladene Bücher entfernt. Kavita wurde nicht verändert.',
-  'library.msg.noDownloadsToRemove': 'Keine heruntergeladenen Bücher zum Entfernen vorhanden.',
   'library.msg.removedPartialOne':
     '{succeeded} Download entfernt; {failed} konnten nicht entfernt werden ({names}). Erneut versuchen.',
   'library.msg.removedPartialOther':
     '{succeeded} Downloads entfernt; {failed} konnten nicht entfernt werden ({names}). Erneut versuchen.',
-  'library.msg.removeAllStatusFailed':
-    'Die heruntergeladenen Dateien wurden entfernt, aber Turnleaf konnte den gespeicherten Download-Status nicht aktualisieren. Versuche erneut, die Downloads zu entfernen.',
   'library.msg.removeAllCleanupFailed':
     'Nicht alle lokalen Buchdateien konnten gelöscht werden: {detail}. Erneut versuchen.',
   'library.msg.coverCacheCleared': 'Cover-Cache geleert.',
   'library.msg.apiKeyUpdated': 'API-Schlüssel aktualisiert.',
+  'library.msg.serverAddressUpdated': 'Serveradresse aktualisiert.',
+  'library.msg.previousAuthKeyRemoved':
+    'Vorheriger Auth-Schlüssel wurde von diesem Gerät entfernt.',
   'library.msg.serverRemoved':
     'Server entfernt. Füge ihn erneut hinzu, um die Bibliothek zu durchsuchen.',
 
@@ -304,6 +352,38 @@ export const de: PartialMessages = {
   'bookActions.syncFurthestRead': 'Weitesten Lesestand synchronisieren',
   'bookActions.markAsRead': 'Als gelesen markieren',
   'bookActions.removeDownload': 'Download entfernen',
+
+  // Library destructive action confirmations
+  'library.confirm.markDoneTitle': '„{title}“ als gelesen markieren?',
+  'library.confirm.markDoneReplaceProgressHideOn':
+    'Dadurch wird deine gespeicherte Leseposition ({percent}% abgeschlossen) durch 100% ersetzt und mit Kavita synchronisiert. „Abgeschlossene ausblenden“ ist aktiv, daher wird dieses Buch in der aktuellen Bibliotheksansicht ausgeblendet.',
+  'library.confirm.markDoneReplaceProgressHideOff':
+    'Dadurch wird deine gespeicherte Leseposition ({percent}% abgeschlossen) durch 100% ersetzt und mit Kavita synchronisiert. „Abgeschlossene ausblenden“ ist deaktiviert, daher bleibt dieses Buch in deiner Bibliothek sichtbar.',
+  'library.confirm.markDoneOverwriteProgressHideOn':
+    'Dadurch wird jede gespeicherte Leseposition mit 100% überschrieben und mit Kavita synchronisiert. „Abgeschlossene ausblenden“ ist aktiv, daher wird dieses Buch in der aktuellen Bibliotheksansicht ausgeblendet.',
+  'library.confirm.markDoneOverwriteProgressHideOff':
+    'Dadurch wird jede gespeicherte Leseposition mit 100% überschrieben und mit Kavita synchronisiert. „Abgeschlossene ausblenden“ ist deaktiviert, daher bleibt dieses Buch in deiner Bibliothek sichtbar.',
+  'library.confirm.removePermanentTitle': '„{title}“ dauerhaft entfernen?',
+  'library.confirm.removePermanentBody':
+    'Kavita stellt dieses Buch nicht mehr bereit, sodass Turnleaf dieses EPUB nicht erneut herunterladen kann. Das Entfernen der einzigen lokalen Kopie entfernt dieses Buch dauerhaft aus deiner Bibliothek.',
+  'library.confirm.removePermanentAction': 'Dauerhaft entfernen',
+  'library.confirm.removeFailedRetry':
+    '{title} konnte nicht entfernt werden: {detail}. Versuche es erneut.',
+  'library.confirm.removeAllTitleOne': '{count} heruntergeladenes Buch entfernen?',
+  'library.confirm.removeAllTitleOther': '{count} heruntergeladene Bücher entfernen?',
+  'library.confirm.removeAllBodyOne':
+    'Dadurch wird {count} lokale EPUB-Datei von diesem Gerät gelöscht. Dein Lesefortschritt bleibt gespeichert und Kavita wird nicht verändert.',
+  'library.confirm.removeAllBodyOther':
+    'Dadurch werden {count} lokale EPUB-Dateien von diesem Gerät gelöscht. Dein Lesefortschritt bleibt gespeichert und Kavita wird nicht verändert.',
+  'library.confirm.removeAllMissingOneOfOne':
+    'Dadurch wird {count} lokale EPUB-Datei von diesem Gerät gelöscht. {missing} Buch ist bei Kavita nicht mehr verfügbar und wird dauerhaft aus deiner Bibliothek entfernt.',
+  'library.confirm.removeAllMissingOneOfOther':
+    'Dadurch werden {count} lokale EPUB-Dateien von diesem Gerät gelöscht. {missing} Buch ist bei Kavita nicht mehr verfügbar und wird dauerhaft aus deiner Bibliothek entfernt.',
+  'library.confirm.removeAllMissingOtherOfOther':
+    'Dadurch werden {count} lokale EPUB-Dateien von diesem Gerät gelöscht. {missing} Bücher sind bei Kavita nicht mehr verfügbar und werden dauerhaft aus deiner Bibliothek entfernt.',
+  'library.confirm.removeAllChanged':
+    'Die heruntergeladenen Bücher haben sich geändert, während diese Bestätigung geöffnet war. Prüfe den aktualisierten Hinweis und bestätige erneut.',
+  'library.confirm.removeAllAction': 'Downloads entfernen',
 
   // Sync conflict modal
   'conflict.title': 'Weiterleseposition wählen',
@@ -345,6 +425,9 @@ export const de: PartialMessages = {
   'settings.serverLabel': 'Server',
   'settings.addressLabel': 'Adresse',
   'settings.changeServerAddress': 'Serveradresse ändern',
+  'settings.changeAddressHelp':
+    'Nur verwenden, wenn die neue Adresse denselben Kavita-Server und dieselben Bibliotheken erreicht. Lass „API-Schlüssel ersetzen“ leer, um deinen aktuellen Schlüssel zu behalten, oder füge eine Kavita-OPDS-URL ein.',
+  'settings.saveAddress': 'Adresse speichern',
   'settings.plainHttpWarning':
     'Unverschlüsseltes HTTP ist aktiv. Andere in diesem Netzwerk könnten deinen Leseverkehr und deinen Kavita-Auth-Schlüssel mitlesen. HTTPS wird dringend empfohlen.',
   'settings.replaceApiKey': 'API-Schlüssel ersetzen',
@@ -356,7 +439,20 @@ export const de: PartialMessages = {
     'Keine Netzwerkverbindung. Verbinde dich mit Kavita, um den API-Schlüssel zu aktualisieren.',
   'settings.error.noBookLibraries':
     'Dieses Konto hat keine Buch- oder Light-Novel-Bibliotheken. Es werden nur EPUB-Bücher unterstützt.',
+  'settings.error.credentialSaveFailed':
+    'Der neue Schlüssel hat funktioniert, konnte aber nicht im sicheren Speicher abgelegt werden.',
+  'settings.error.updateAddressFailed': 'Turnleaf konnte die Serveradresse nicht aktualisieren.',
   'settings.error.updateApiKeyFailed': 'Turnleaf konnte den API-Schlüssel nicht aktualisieren.',
+  'settings.warning.staleCredentialCleanup':
+    'Die Serveradresse wurde aktualisiert, aber der vorherige Auth-Schlüssel konnte nicht von diesem Gerät entfernt werden. Wiederhole die Bereinigung, um ihn zu entfernen.',
+  'settings.warning.staleCredentialPersistFailed':
+    'Die Serveradresse wurde aktualisiert, aber der vorherige Auth-Schlüssel konnte weder entfernt noch für eine spätere Bereinigung vorgemerkt werden. Wiederhole die Bereinigung vor dem Schließen von Turnleaf.',
+  'settings.warning.staleCredentialRetryFailed':
+    'Turnleaf konnte den vorherigen Auth-Schlüssel weiterhin nicht von diesem Gerät entfernen. Versuche die Bereinigung später erneut.',
+  'settings.warning.staleCredentialRetryPersistFailed':
+    'Turnleaf konnte weiterhin weder den vorherigen Auth-Schlüssel entfernen noch den lokalen Bereinigungsstatus speichern. Wiederhole die Bereinigung vor dem Schließen von Turnleaf.',
+  'settings.warning.staleCredentialStatusPersistFailed':
+    'Der vorherige Auth-Schlüssel wurde entfernt, aber der lokale Bereinigungsstatus konnte nicht gespeichert werden. Wiederhole die Bereinigung, um diese Warnung auszublenden.',
   'settings.deleteServer': 'Server löschen',
   'settings.storageTitle': 'Speicher und Wartung',
   'settings.storageDescription':
@@ -364,19 +460,23 @@ export const de: PartialMessages = {
   'settings.clearCoverCache': 'Cover-Cache leeren',
   'settings.removeAllDownloads': 'Alle heruntergeladenen Bücher entfernen',
   'settings.downloadedStorage': 'Download-Speicher',
+  'settings.megabytes': '{value} MB',
+  'settings.updatesTitle': 'App-Updates',
+  'settings.updatesDescription':
+    'Installierte Version: {version}. Auf GitHub Releases nach einer neueren signierten Android-APK suchen.',
+  'settings.checkForUpdates': 'Nach Updates suchen',
+  'settings.checkingForUpdates': 'Suche nach Updates…',
+  'settings.noUpdatesFound': 'Keine neuere Version für Turnleaf {version} gefunden.',
+  'settings.updatesOffline': 'Verbinde dich mit dem Internet, um nach Updates zu suchen.',
   'settings.deleteServerConfirmTitle': 'Diesen Server löschen?',
   'settings.deleteServerConfirmBody':
     'Dadurch werden Serververbindung, heruntergeladene Bücher, zwischengespeicherte Cover und lokaler Fortschritt von diesem Gerät entfernt.',
   'settings.deleting': 'Wird gelöscht…',
   'settings.deleteNow': 'Jetzt löschen',
-  'settings.error.deleteServerBusy':
-    'Warte, bis der aktuelle Download oder die Bereinigung abgeschlossen ist, bevor du den Server löschst.',
-  'settings.error.deleteServerCleanupFailedOne':
-    '{count} lokaler Download konnte nicht entfernt werden. Wiederhole die Bereinigung, bevor du diesen Server löschst.',
-  'settings.error.deleteServerCleanupFailedOther':
-    '{count} lokale Downloads konnten nicht entfernt werden. Wiederhole die Bereinigung, bevor du diesen Server löschst.',
   'settings.error.deleteServerPartial':
     'Der Auth-Schlüssel wurde entfernt, aber die lokale Serverkonfiguration konnte nicht gelöscht werden. Versuche Server löschen erneut.',
+  'settings.error.deleteServerCredentialFailed':
+    'Der gespeicherte Kavita-Auth-Schlüssel konnte nicht aus dem sicheren Speicher entfernt werden. Die Verbindung blieb bestehen; versuche Server löschen erneut.',
   'settings.error.deleteServerDetail':
     'Server konnte nicht sicher entfernt werden: {detail} Die Verbindung blieb bestehen; versuche Server löschen erneut.',
   'settings.error.deleteServerGeneric':
@@ -384,6 +484,7 @@ export const de: PartialMessages = {
 
   // Reader shell, toolbar & navigation
   'reader.openingBook': 'Buch wird geöffnet…',
+  'reader.sectionFallback': 'Abschnitt {index}',
   'reader.documentTitlePage': 'Seite {page}',
   'reader.selectedTextAriaLabel': 'Ausgewählter Text',
   'reader.highlight': 'Markieren',
@@ -391,13 +492,13 @@ export const de: PartialMessages = {
   'reader.copyText': 'Text kopieren',
   'reader.liveLocation': '{section}, Seite {page} von {total}, {progress} abgeschlossen.',
   'reader.keyboardHelp':
-    'Links oder Bild auf für die vorherige Seite. Rechts, Bild ab oder Leertaste für die nächste Seite. Escape schließt ein offenes Panel oder hebt die Textauswahl auf.',
+    'Links, Oben, Bild auf oder Umschalt+Leertaste für die vorherige Seite. Rechts, Unten, Bild ab oder Leertaste für die nächste Seite. Escape schließt ein offenes Panel oder hebt die Textauswahl auf.',
   'reader.pageNavigationAriaLabel': 'Seitennavigation',
   'reader.previousPage': 'Vorherige Seite',
   'reader.nextPage': 'Nächste Seite',
   'reader.showControls': 'Lesesteuerung anzeigen',
   'reader.hideControls': 'Lesesteuerung ausblenden',
-  'reader.returnToLinkAriaLabel': 'Zur Position vor diesem Link zurückkehren',
+  'reader.returnToLinkAriaLabel': 'Zurück zum Link, Ursprungsposition',
   'reader.returnToLink': 'Zurück zum Link',
   'reader.bookProgressAriaLabel': 'Buch-Lesefortschritt',
   'reader.toolbar.backAriaLabel': 'Zurück zur Bibliothek',
@@ -415,7 +516,6 @@ export const de: PartialMessages = {
   'reader.toolbar.search': 'Suche',
   'reader.toolbar.syncTitle': 'Neueste Leseposition synchronisieren',
   'reader.toolbar.sync': 'Sync',
-  'reader.closePanelAriaLabel': 'Reader-Panel schließen',
   'reader.showReadingDetails': 'Lesedetails anzeigen',
   'reader.hideReadingDetails': 'Lesedetails ausblenden',
   'reader.showReadingDetailsAriaLabel': 'Lesedetails anzeigen, {progress} abgeschlossen',
@@ -464,6 +564,28 @@ export const de: PartialMessages = {
   'reader.search.failed': 'Die Suche konnte nicht abgeschlossen werden.',
   'reader.search.resultUnavailable':
     'Dieses Suchergebnis ist im aktuellen EPUB nicht mehr verfügbar.',
+  'reader.search.findAll': 'Alle Treffer',
+  'reader.search.continueResults': 'Weitere Ergebnisse',
+  'reader.search.allResultsAriaLabel': 'Alle Suchergebnisse anzeigen',
+  'reader.search.scanningProgress': 'Kapitel {current} von {total} wird durchsucht…',
+  'reader.search.scanningProgressWithMatches':
+    'Kapitel {current} von {total} wird durchsucht ({count} gefunden)…',
+  'reader.search.limitWarning':
+    'Es werden bis zu {max} Treffer pro Durchgang angezeigt. Laden Sie weitere oder verfeinern Sie die Suche.',
+  'reader.search.matchBarAriaLabel': 'Navigation durch Suchtreffer',
+  'reader.search.previousMatch': 'Zurück',
+  'reader.search.previousMatchAriaLabel': 'Vorheriger Suchtreffer',
+  'reader.search.nextMatch': 'Weiter',
+  'reader.search.nextMatchAriaLabel': 'Nächster Suchtreffer',
+  'reader.search.returnBeforeSearch': 'Rückkehr',
+  'reader.search.returnBeforeSearchAriaLabel': 'Zur Seite vor der Suche zurückkehren',
+  'reader.search.closeMatchBar': 'Schließen',
+  'reader.search.closeMatchBarAriaLabel': 'Suchtrefferleiste schließen',
+  'reader.search.matchPositionInSection': '{section} · {index} von {total}',
+  'reader.search.matchWrappedStart': 'Am Buchanfang fortgesetzt.',
+  'reader.search.matchWrappedEnd': 'Am Buchende fortgesetzt.',
+  'reader.search.returnLocationUnavailable':
+    'Die Seite vor dieser Suche ist im aktuellen EPUB nicht mehr verfügbar.',
 
   // Reader bookmarks & history panel
   'reader.bookmarks.title': 'Lesezeichen und Verlauf',
@@ -477,10 +599,16 @@ export const de: PartialMessages = {
   'reader.bookmarks.nameAriaLabel': 'Lesezeichenname',
   'reader.bookmarks.renameAriaLabel': '{label} umbenennen',
   'reader.bookmarks.deleteAriaLabel': '{label} löschen',
+  'reader.bookmarks.deleteConfirmTitle': 'Lesezeichen löschen?',
+  'reader.bookmarks.deleteConfirmBody':
+    'Lesezeichen „{label}“ von diesem Gerät löschen? Dies kann nicht rückgängig gemacht werden.',
+  'reader.bookmarks.deleteConfirmAction': 'Lesezeichen löschen',
+  'reader.bookmarks.deleted': 'Lesezeichen „{label}“ gelöscht.',
   'reader.bookmarks.limitReached':
     'Du kannst bis zu {max} Lesezeichen pro Buch speichern. Lösche eines, um ein weiteres hinzuzufügen.',
   'reader.bookmarks.recentTitle': 'Letzte Positionen',
   'reader.bookmarks.recentEmpty': 'Kürzlich gelesene Seiten erscheinen hier.',
+  'reader.bookmarks.currentPage': 'aktuelle Seite',
 
   // Reader highlights & notes panel
   'reader.annotations.title': 'Markierungen und Notizen',
@@ -493,6 +621,20 @@ export const de: PartialMessages = {
   'reader.annotations.passageOnPage': 'Passage auf dieser Seite',
   'reader.annotations.passageOption': 'Passage {index}: {preview}',
   'reader.annotations.savedTitle': 'Gespeicherte Markierungen',
+  'reader.annotations.searchLabel': 'Markierungen und Notizen durchsuchen',
+  'reader.annotations.searchPlaceholder': 'Passagen, Notizen oder Kapitel suchen',
+  'reader.annotations.sortLabel': 'Sortierung',
+  'reader.annotations.sortReadingOrder': 'Lesereihenfolge',
+  'reader.annotations.sortNewest': 'Neueste zuerst',
+  'reader.annotations.chapterFilterLabel': 'Kapitel',
+  'reader.annotations.allChapters': 'Alle Kapitel',
+  'reader.annotations.noteFilterLabel': 'Filter',
+  'reader.annotations.filterAll': 'Alle Markierungen',
+  'reader.annotations.filterWithNotes': 'Mit Notizen',
+  'reader.annotations.filterWithoutNotes': 'Nur Markierungen',
+  'reader.annotations.filteredCount': '{visible} von {total} angezeigt',
+  'reader.annotations.noMatches': 'Keine Markierungen entsprechen deinen Filtern.',
+  'reader.annotations.clearFilters': 'Filter zurücksetzen',
   'reader.annotations.exportMarkdown': 'Markdown exportieren',
   'reader.annotations.copyMarkdown': 'Markdown kopieren',
   'reader.annotations.exportedMarkdown': 'Exportiertes Markdown',
@@ -500,6 +642,17 @@ export const de: PartialMessages = {
   'reader.annotations.editNote': 'Notiz bearbeiten',
   'reader.annotations.editNoteAriaLabel': 'Notiz für {excerpt} bearbeiten',
   'reader.annotations.deleteHighlightAriaLabel': 'Markierung {excerpt} löschen',
+  'reader.annotations.deleteHighlightTitle': 'Markierung löschen?',
+  'reader.annotations.deleteHighlightAndNoteTitle': 'Markierung und Notiz löschen?',
+  'reader.annotations.deleteHighlightBody':
+    'Dadurch wird deine gespeicherte Markierung dauerhaft von diesem Gerät gelöscht.',
+  'reader.annotations.deleteHighlightAndNoteBody':
+    'Dadurch werden deine gespeicherte Markierung und Notiz dauerhaft von diesem Gerät gelöscht.',
+  'reader.annotations.deleteHighlightConfirm': 'Markierung löschen',
+  'reader.annotations.previewExcerpt': '„{excerpt}“',
+  'reader.annotations.previewNote': 'Notiz: {note}',
+  'reader.annotations.highlightDeleted': 'Markierung gelöscht.',
+  'reader.annotations.highlightAndNoteDeleted': 'Markierung und Notiz gelöscht.',
   'reader.annotations.highlightSaved': 'Markierung gespeichert.',
   'reader.annotations.highlightAndNoteSaved': 'Markierung und Notiz gespeichert.',
   'reader.annotations.limitReached':
@@ -507,8 +660,10 @@ export const de: PartialMessages = {
   'reader.annotations.selectionCopied': 'Ausgewählter Text kopiert.',
   'reader.annotations.selectionCopyFailed': 'Turnleaf konnte die Auswahl nicht kopieren.',
   'reader.annotations.markdownCopied': 'Markdown kopiert.',
+  'reader.annotations.savedMarkdown': 'Markdown als {filename} gespeichert.',
   'reader.annotations.savedToDocuments': 'In Dokumente als {filename} gespeichert.',
   'reader.annotations.copyFallback': 'Kopiere das Markdown aus dem Feld unten.',
+  'reader.annotations.markdownHeading': 'Notizen zu {title}',
 
   // Reader sync & errors
   'reader.sync.confirmTitle': 'Zur neuesten Kavita-Position wechseln?',
@@ -534,10 +689,26 @@ export const de: PartialMessages = {
   'reader.error.pageDisplayFailed':
     'Diese Seite konnte nicht angezeigt werden. Versuche das Buch erneut zu öffnen.',
 
+  // Reader illustration viewer
+  'reader.imageViewer.title': 'Abbildungsansicht',
+  'reader.imageViewer.closeAriaLabel': 'Abbildungsansicht schließen',
+  'reader.imageViewer.zoomOut': 'Verkleinern',
+  'reader.imageViewer.zoomIn': 'Vergrößern',
+  'reader.imageViewer.fit': 'Einpassen',
+  'reader.imageViewer.fitAriaLabel': 'Abbildung an Bildschirm anpassen',
+  'reader.imageViewer.actualSize': '100%',
+  'reader.imageViewer.actualSizeAriaLabel': 'Abbildung in 100 % Originalgröße anzeigen',
+  'reader.imageViewer.zoomLevel': '{percent}%',
+  'reader.imageViewer.canvasAriaLabel': 'Interaktive Abbildungsfläche',
+  'reader.imageViewer.keyboardHelp':
+    'Verwende Plus und Minus oder die Schaltflächen zum Zoomen, Pfeiltasten oder Ziehen zum Verschieben und Escape zum Schließen.',
+  'reader.imageViewer.illustrationAlt': 'Buchabbildung',
+
   // Book accessibility labels
   'bookLabels.byAuthor': 'von {author}',
   'bookLabels.removedFromServer': 'vom Server entfernt',
   'bookLabels.updateAvailable': 'Update verfügbar',
+  'bookLabels.cancelDownloadFor': 'Download für {title} abbrechen',
   'bookLabels.downloadProgressFor': 'Download-Fortschritt für {title}',
   'bookLabels.downloadInProgress': 'Download läuft',
   'bookLabels.percentDownloaded': '{percent}% heruntergeladen',

@@ -32,7 +32,7 @@ describe('appearance serialization', () => {
     });
   });
 
-  it('falls back to defaults for non-numeric and non-finite inputs', () => {
+  it('falls back to defaults for non-numeric, null, NaN, and non-finite inputs', () => {
     expect(
       parseAppearance(
         '{"fontSize":"wide","lineHeight":"","paragraphSpacing":null,"margin":[],"bottomMargin":{}}',
@@ -55,6 +55,38 @@ describe('appearance serialization', () => {
       margin: defaultAppearance.margin,
       bottomMargin: defaultAppearance.bottomMargin,
     });
+    expect(
+      parseAppearance(
+        JSON.stringify({
+          mode: 'sepia',
+          fontFamily: 'cursive',
+          fontSize: null,
+          lineHeight: 'invalid',
+          paragraphSpacing: null,
+          margin: 'NaN',
+          bottomMargin: '',
+          alignment: 'center',
+          publisherStyles: 'no',
+          hyphenation: 'yes',
+          progressBar: null,
+          keepAwake: 1,
+          volumeButtons: 'true',
+        }),
+      ),
+    ).toEqual(defaultAppearance);
+
+    const parsedWithRawNaN = parseAppearance('{"margin":null,"paragraphSpacing":null}');
+    expect(parsedWithRawNaN.margin).toBe(defaultAppearance.margin);
+    expect(parsedWithRawNaN.paragraphSpacing).toBe(defaultAppearance.paragraphSpacing);
+    expect(() => parsedWithRawNaN.paragraphSpacing.toFixed(1)).not.toThrow();
+
+    expect(parseAppearance('null')).toEqual(defaultAppearance);
+    expect(parseAppearance('{corrupt')).toEqual(defaultAppearance);
+  });
+
+  it('rounds saved page margins to a whole CSS pixel', () => {
+    expect(parseAppearance('{"margin":24.6}').margin).toBe(25);
+    expect(parseAppearance('{"margin":"42.4"}').margin).toBe(42);
   });
 
   it('defaults the bottom margin for older saved appearances', () => {
@@ -76,6 +108,7 @@ describe('appearance serialization', () => {
     expect(defaultAppearance.publisherStyles).toBe(true);
     expect(parseAppearance('{}').publisherStyles).toBe(true);
     expect(parseAppearance('{"publisherStyles":true}').publisherStyles).toBe(true);
+    expect(parseAppearance('{"publisherStyles":null}').publisherStyles).toBe(true);
     expect(parseAppearance('{"publisherStyles":false}').publisherStyles).toBe(false);
   });
 

@@ -6,54 +6,99 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { flushSync, mount, tick, unmount } from 'svelte';
 import type * as CapacitorCoreModule from '@capacitor/core';
 import type { BookRecord, ServerConfig } from './lib/database/database';
+import type * as NativeDownloadModule from './lib/downloads/native-download';
 import type * as ReleasesModule from './lib/github/releases';
 import type * as ThemesModule from './lib/themes/themes';
 
+import { clearDiagnostics, exportDiagnostics } from './lib/diagnostics/log';
+
 const {
   runtimeState,
+  networkListeners,
   networkGetStatusMock,
+  networkAddListenerMock,
+  capacitorHttpRequestMock,
+  prepareCredentialsMock,
   fetchLatestGithubReleaseMock,
   getServerMock,
+  saveServerMock,
   getPreferencesMock,
   setPreferenceMock,
   setPreferencesMock,
   getBooksMock,
   getReadingStateMock,
   getSyncStatusMock,
+  markDownloadedMock,
   removeServerMock,
   resetLocalDatabaseMock,
   getApiKeyMock,
   removeApiKeyMock,
   loadThemeMock,
+  listDownloadedEpubsMock,
   verifyDownloadedEpubMock,
   cleanupInterruptedEpubDownloadsMock,
   clearCoverCacheMock,
   openSessionMock,
   destroySessionMock,
-} = vi.hoisted(() => ({
-  runtimeState: {
-    platform: 'web' as 'web' | 'ios' | 'android',
-  },
-  networkGetStatusMock: vi.fn().mockResolvedValue({ connected: false, connectionType: 'none' }),
-  fetchLatestGithubReleaseMock: vi.fn(),
-  getServerMock: vi.fn(),
-  getPreferencesMock: vi.fn(),
-  setPreferenceMock: vi.fn(),
-  setPreferencesMock: vi.fn(),
-  getBooksMock: vi.fn(),
-  getReadingStateMock: vi.fn(),
-  getSyncStatusMock: vi.fn(),
-  removeServerMock: vi.fn(),
-  resetLocalDatabaseMock: vi.fn(),
-  getApiKeyMock: vi.fn(),
-  removeApiKeyMock: vi.fn(),
-  loadThemeMock: vi.fn(),
-  verifyDownloadedEpubMock: vi.fn(),
-  cleanupInterruptedEpubDownloadsMock: vi.fn(),
-  clearCoverCacheMock: vi.fn(),
-  openSessionMock: vi.fn(),
-  destroySessionMock: vi.fn(),
-}));
+} = vi.hoisted(() => {
+  const listeners = new Set<(status: { connected: boolean; connectionType: string }) => void>();
+  return {
+    runtimeState: {
+      platform: 'web' as 'web' | 'ios' | 'android',
+    },
+    networkListeners: listeners,
+    networkGetStatusMock: vi
+      .fn()
+      .mockResolvedValue({ connected: false, connectionType: 'none' as string }),
+    networkAddListenerMock: vi.fn(
+      async (
+        _event: string,
+        listener: (status: { connected: boolean; connectionType: string }) => void,
+      ) => {
+        listeners.add(listener);
+        return {
+          remove: async () => {
+            listeners.delete(listener);
+          },
+        };
+      },
+    ),
+    capacitorHttpRequestMock: vi.fn().mockImplementation(async (options?: { url?: string }) => {
+      const url = options?.url ?? 'https://books.example.com/api/Series/v2';
+      const data = url.includes('/api/Reader/get-progress')
+        ? { pagesRead: 0, bookScrollId: null }
+        : [];
+      return {
+        status: 200,
+        headers: {},
+        url,
+        data,
+      };
+    }),
+    prepareCredentialsMock: vi.fn().mockResolvedValue(undefined),
+    fetchLatestGithubReleaseMock: vi.fn(),
+    getServerMock: vi.fn(),
+    saveServerMock: vi.fn().mockResolvedValue(undefined),
+    getPreferencesMock: vi.fn(),
+    setPreferenceMock: vi.fn(),
+    setPreferencesMock: vi.fn(),
+    getBooksMock: vi.fn(),
+    getReadingStateMock: vi.fn(),
+    getSyncStatusMock: vi.fn(),
+    markDownloadedMock: vi.fn().mockResolvedValue(undefined),
+    removeServerMock: vi.fn(),
+    resetLocalDatabaseMock: vi.fn(),
+    getApiKeyMock: vi.fn(),
+    removeApiKeyMock: vi.fn(),
+    loadThemeMock: vi.fn(),
+    listDownloadedEpubsMock: vi.fn().mockResolvedValue(null),
+    verifyDownloadedEpubMock: vi.fn(),
+    cleanupInterruptedEpubDownloadsMock: vi.fn(),
+    clearCoverCacheMock: vi.fn(),
+    openSessionMock: vi.fn(),
+    destroySessionMock: vi.fn(),
+  };
+});
 
 vi.mock('@capacitor/core', async (importOriginal) => {
   const actual = await importOriginal<typeof CapacitorCoreModule>();
@@ -63,6 +108,11 @@ vi.mock('@capacitor/core', async (importOriginal) => {
       ...actual.Capacitor,
       isNativePlatform: () => runtimeState.platform !== 'web',
       getPlatform: () => runtimeState.platform,
+      convertFileSrc: (uri: string) => uri,
+    },
+    CapacitorHttp: {
+      ...actual.CapacitorHttp,
+      request: capacitorHttpRequestMock,
     },
   };
 });
@@ -84,14 +134,27 @@ vi.mock('./lib/themes/themes', async (importOriginal) => {
   };
 });
 
+vi.mock('@capacitor/filesystem', () => ({
+  Directory: { Data: 'DATA', Documents: 'DOCUMENTS' },
+  Encoding: { UTF8: 'utf8' },
+  Filesystem: {
+    readFile: vi.fn().mockRejectedValue(new Error('File not found')),
+    writeFile: vi.fn().mockResolvedValue({ uri: 'file://DATA/diagnostics.json' }),
+    deleteFile: vi.fn().mockResolvedValue(undefined),
+  },
+}));
+
 vi.mock('./lib/native/credentials', () => ({
+  prepare: prepareCredentialsMock,
   getApiKey: getApiKeyMock,
   removeApiKey: removeApiKeyMock,
   saveApiKey: vi.fn().mockResolvedValue(undefined),
 }));
 
 vi.mock('./lib/database/database', () => ({
+  ServerCasMismatchError: class ServerCasMismatchError extends Error {},
   getServer: getServerMock,
+  saveServer: saveServerMock,
   getPreferences: getPreferencesMock,
   setPreference: setPreferenceMock,
   setPreferences: setPreferencesMock,
@@ -103,38 +166,38 @@ vi.mock('./lib/database/database', () => ({
   resetLocalDatabase: resetLocalDatabaseMock,
   acceptRemoteProgress: vi.fn(),
   isBookDownloadOutdated: vi.fn(() => false),
-  markDownloaded: vi.fn(),
+  markDownloaded: markDownloadedMock,
   markBookCompleted: vi.fn(),
   removeDownload: vi.fn(),
-  removeDownloads: vi.fn().mockResolvedValue(undefined),
   reconcileBooks: vi.fn(),
   saveLocalProgress: vi.fn(),
   saveRemoteProgress: vi.fn(),
-  saveServer: vi.fn(),
 }));
 
-vi.mock('./lib/downloads/native-download', () => ({
-  bookDownloadPath: (bookId: string) => `books/${bookId.replaceAll(':', '-')}.epub`,
-  cacheCover: vi.fn(),
-  clearCoverCache: clearCoverCacheMock,
-  clearDownloadedBooks: vi.fn().mockResolvedValue(undefined),
-  cleanupInterruptedEpubDownloads: cleanupInterruptedEpubDownloadsMock,
-  deleteAllDownloadedEpubs: vi.fn(async (paths: readonly string[] = []) => ({
-    removedPaths: [...paths],
-    failedPaths: [],
-  })),
-  deleteDownloadedEpub: vi.fn().mockResolvedValue(undefined),
-  downloadEpub: vi.fn(),
-  EPUB_DOWNLOAD_ENDPOINT: '/api/Download/chapter',
-  EpubTransferError: class EpubTransferError extends Error {},
-  listDownloadedEpubs: vi.fn().mockResolvedValue(null),
-  verifyDownloadedEpub: verifyDownloadedEpubMock,
-}));
+vi.mock('./lib/downloads/native-download', async (importOriginal) => {
+  const actual = await importOriginal<typeof NativeDownloadModule>();
+  return {
+    ...actual,
+    bookDownloadPath: (bookId: string) => `books/${bookId.replaceAll(':', '-')}.epub`,
+    isServerBookDownloadPath: (path: string, serverId: string) =>
+      path.startsWith(`books/${serverId.replaceAll(':', '-')}-`),
+    cacheCover: vi.fn(),
+    clearCoverCache: clearCoverCacheMock,
+    clearDownloadedBooks: vi.fn().mockResolvedValue(undefined),
+    cleanupInterruptedEpubDownloads: cleanupInterruptedEpubDownloadsMock,
+    deleteDownloadedEpub: vi.fn().mockResolvedValue(undefined),
+    downloadEpub: vi.fn(),
+    EPUB_DOWNLOAD_ENDPOINT: '/api/Download/chapter',
+    EpubTransferError: class EpubTransferError extends Error {},
+    listDownloadedEpubs: listDownloadedEpubsMock,
+    verifyDownloadedEpub: verifyDownloadedEpubMock,
+  };
+});
 
 vi.mock('@capacitor/network', () => ({
   Network: {
     getStatus: networkGetStatusMock,
-    addListener: vi.fn().mockResolvedValue({ remove: async () => {} }),
+    addListener: networkAddListenerMock,
   },
 }));
 
@@ -200,6 +263,8 @@ describe('App shell releaseBanner layout', () => {
     });
     networkGetStatusMock.mockReset();
     networkGetStatusMock.mockResolvedValue({ connected: true, connectionType: 'wifi' });
+    networkAddListenerMock.mockReset();
+    networkAddListenerMock.mockResolvedValue({ remove: async () => {} });
     persistedPreferences = new Map();
     fetchLatestGithubReleaseMock.mockReset();
     fetchLatestGithubReleaseMock.mockResolvedValue({
@@ -210,7 +275,9 @@ describe('App shell releaseBanner layout', () => {
       downloadUrl:
         'https://github.com/sgerner/turnleaf/releases/download/v0.3.5%2B271/turnleaf.apk',
     });
+    getServerMock.mockReset();
     getServerMock.mockResolvedValue(null);
+    getPreferencesMock.mockReset();
     getPreferencesMock.mockImplementation(async (keys: readonly string[]) => {
       const result = new Map<string, string>();
       for (const key of keys) {
@@ -219,13 +286,25 @@ describe('App shell releaseBanner layout', () => {
       }
       return result;
     });
+    setPreferenceMock.mockReset();
     setPreferenceMock.mockImplementation(async (key: string, value: string) => {
       persistedPreferences.set(key, value);
     });
+    getBooksMock.mockReset();
+    getBooksMock.mockResolvedValue([]);
+    getSyncStatusMock.mockReset();
+    getSyncStatusMock.mockResolvedValue({ pendingCount: 0, failedCount: 0 });
+    cleanupInterruptedEpubDownloadsMock.mockReset();
+    cleanupInterruptedEpubDownloadsMock.mockResolvedValue(undefined);
+    resetLocalDatabaseMock.mockReset();
     resetLocalDatabaseMock.mockResolvedValue(undefined);
+    getApiKeyMock.mockReset();
     getApiKeyMock.mockResolvedValue(null);
+    removeApiKeyMock.mockReset();
     removeApiKeyMock.mockResolvedValue(undefined);
+    loadThemeMock.mockReset();
     loadThemeMock.mockResolvedValue(true);
+    listDownloadedEpubsMock.mockReset().mockResolvedValue(null);
 
     host = document.createElement('div');
     document.body.append(host);
@@ -367,6 +446,7 @@ describe('App shell releaseBanner layout', () => {
   });
 
   it('marks .release-banner inert while Reader.svelte is open and restores it on close', async () => {
+    await import('./lib/components/Reader.svelte');
     getServerMock.mockResolvedValue(savedServer);
     getApiKeyMock.mockResolvedValue('secret-api-key');
     getBooksMock.mockResolvedValue([downloadedBook]);
@@ -405,9 +485,12 @@ describe('App shell releaseBanner layout', () => {
     )!;
     continueButton.click();
 
-    await vi.waitFor(() => {
-      expect(host.querySelector('.reader-shell')).not.toBeNull();
-    });
+    await vi.waitFor(
+      () => {
+        expect(host.querySelector('.reader-shell')).not.toBeNull();
+      },
+      { timeout: 3_000 },
+    );
     await tick();
     expect(banner.inert).toBe(true);
 
@@ -420,6 +503,214 @@ describe('App shell releaseBanner layout', () => {
     });
     await tick();
     expect(banner.inert).toBe(false);
+  });
+
+  it('keeps .release-banner inert across Library Settings and destructive ConfirmDialog transitions', async () => {
+    getServerMock.mockResolvedValue(savedServer);
+    getApiKeyMock.mockResolvedValue('secret-api-key');
+    getBooksMock.mockResolvedValue([downloadedBook]);
+    getSyncStatusMock.mockResolvedValue({ pendingCount: 0, failedCount: 0 });
+    cleanupInterruptedEpubDownloadsMock.mockResolvedValue(undefined);
+
+    instance = mount(App, { target: host });
+    await vi.waitFor(() => {
+      expect(host.querySelector('.release-banner')).not.toBeNull();
+      expect(host.querySelector('button[aria-label="Open settings"]')).not.toBeNull();
+    });
+
+    const banner = host.querySelector<HTMLElement>('.release-banner')!;
+    expect(banner.inert).toBe(false);
+
+    flushSync(() => {
+      host.querySelector<HTMLButtonElement>('button[aria-label="Open settings"]')!.click();
+    });
+    expect(banner.inert).toBe(true);
+
+    const deleteServerButton = Array.from(host.querySelectorAll<HTMLButtonElement>('button')).find(
+      (button) => button.textContent?.trim() === 'Delete server',
+    )!;
+    flushSync(() => {
+      deleteServerButton.click();
+    });
+
+    const confirmDialog = host.querySelector<HTMLElement>('[role="alertdialog"]');
+    const settingsDialog = host.querySelector<HTMLElement>(
+      '[aria-labelledby="library-settings-title"]',
+    )!;
+    expect(confirmDialog).not.toBeNull();
+    expect(banner.inert).toBe(true);
+    expect(settingsDialog.parentElement?.inert).toBe(true);
+    expect(confirmDialog!.closest('[inert]')).toBeNull();
+
+    flushSync(() => {
+      confirmDialog!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    });
+    expect(host.querySelector('[role="alertdialog"]')).toBeNull();
+    expect(banner.inert).toBe(true);
+    expect(settingsDialog.parentElement?.inert).toBe(false);
+
+    flushSync(() => {
+      host.querySelector<HTMLButtonElement>('button[aria-label="Close settings"]')!.click();
+    });
+    expect(banner.inert).toBe(false);
+    await vi.waitFor(() => {
+      expect(host.querySelector('[aria-labelledby="library-settings-title"]')).toBeNull();
+    });
+  });
+
+  it('hides dismissed versions across restarts, marks .release-banner inert during overlays, and supports manual Check for updates in Android Settings', async () => {
+    getServerMock.mockResolvedValue(savedServer);
+    getApiKeyMock.mockResolvedValue('secret-api-key');
+    networkGetStatusMock.mockResolvedValue({ connected: true, connectionType: 'wifi' });
+    persistedPreferences.set('dismissedReleaseVersion', '0.5.0');
+    fetchLatestGithubReleaseMock.mockResolvedValue({
+      version: '0.5.0+12',
+      title: 'Turnleaf 0.5.0',
+      releaseUrl: 'https://github.com/sgerner/turnleaf/releases/tag/v0.5.0%2B12',
+      downloadUrl:
+        'https://github.com/sgerner/turnleaf/releases/download/v0.5.0%2B12/app-release.apk',
+    });
+
+    // Capture networkStatusChange listener before mounting so we can toggle offline live
+    const activeListeners = new Set<
+      (status: { connected: boolean; connectionType: string }) => void
+    >();
+    networkAddListenerMock.mockImplementation(
+      async (
+        event: string,
+        cb: (status: { connected: boolean; connectionType: string }) => void,
+      ) => {
+        if (event === 'networkStatusChange') activeListeners.add(cb);
+        return {
+          remove: async () => {
+            activeListeners.delete(cb);
+          },
+        };
+      },
+    );
+
+    instance = mount(App, { target: host });
+    await vi.waitFor(() => {
+      expect(host.querySelector('button[aria-label="Open settings"]')).not.toBeNull();
+    });
+    await vi.waitFor(() => {
+      expect(fetchLatestGithubReleaseMock).toHaveBeenCalledTimes(1);
+    });
+    await tick();
+
+    // Dismissed 0.5.0 suppresses 0.5.0+12 at startup
+    expect(host.querySelector('.release-banner')).toBeNull();
+
+    // Open Android Settings and click Check for updates online
+    host.querySelector<HTMLButtonElement>('button[aria-label="Open settings"]')!.click();
+    flushSync();
+
+    const findCheckButton = () =>
+      Array.from(host.querySelectorAll<HTMLButtonElement>('button')).find((button) =>
+        button.textContent?.includes('Check for updates'),
+      ) ?? null;
+
+    const checkButton = findCheckButton();
+    expect(checkButton).not.toBeNull();
+    expect(checkButton?.disabled).toBe(false);
+
+    checkButton!.click();
+
+    await vi.waitFor(() => {
+      expect(setPreferenceMock).toHaveBeenCalledWith('dismissedReleaseVersion', '');
+      expect(fetchLatestGithubReleaseMock).toHaveBeenCalledTimes(2);
+      expect(host.querySelector('.release-banner')).not.toBeNull();
+    });
+    await tick();
+
+    const banner = host.querySelector<HTMLElement>('.release-banner')!;
+    expect(banner.textContent).toContain('Turnleaf 0.5.0');
+    expect(banner.textContent).not.toContain('Turnleaf 0.5.0 · Turnleaf 0.5.0');
+    expect(banner.textContent).toContain('A newer GitHub release is available.');
+    expect(banner.inert).toBe(false);
+
+    // Opening Settings overlay marks .release-banner inert; dropping offline or onto LAN-only Wi-Fi disables Check for updates
+    host.querySelector<HTMLButtonElement>('button[aria-label="Open settings"]')!.click();
+    flushSync();
+    await tick();
+    expect(banner.inert).toBe(true);
+
+    expect(activeListeners.size).toBeGreaterThan(0);
+    networkGetStatusMock.mockResolvedValue({ connected: false, connectionType: 'wifi' });
+    for (const cb of activeListeners) cb({ connected: false, connectionType: 'wifi' });
+    await vi.waitFor(() => {
+      expect(findCheckButton()?.disabled).toBe(true);
+    });
+
+    networkGetStatusMock.mockResolvedValue({ connected: false, connectionType: 'none' });
+    for (const cb of activeListeners) cb({ connected: false, connectionType: 'none' });
+    await vi.waitFor(() => {
+      expect(findCheckButton()?.disabled).toBe(true);
+    });
+
+    // Reconnect and verify focus stays inside Settings when no newer release is found
+    networkGetStatusMock.mockResolvedValue({ connected: true, connectionType: 'wifi' });
+    fetchLatestGithubReleaseMock.mockResolvedValueOnce(null);
+    flushSync(() => {
+      for (const cb of activeListeners) cb({ connected: true, connectionType: 'wifi' });
+    });
+    await vi.waitFor(() => {
+      expect(findCheckButton()?.disabled).toBe(false);
+    });
+    const reenabledButton = findCheckButton()!;
+    reenabledButton.focus();
+    reenabledButton.click();
+
+    await vi.waitFor(() => {
+      expect(host.querySelector('[role="dialog"]')?.textContent).toContain(
+        'No newer release was found',
+      );
+    });
+    await tick();
+    expect(host.querySelector('[role="dialog"]')?.contains(document.activeElement)).toBe(true);
+
+    // Non-Android Settings (web and iOS) omit Check for updates and never render Download APK
+    for (const nonAndroidPlatform of ['web', 'ios'] as const) {
+      await unmount(instance!);
+      instance = null;
+      runtimeState.platform = nonAndroidPlatform;
+      instance = mount(App, { target: host });
+      await vi.waitFor(() => {
+        expect(host.querySelector('button[aria-label="Open settings"]')).not.toBeNull();
+      });
+      expect(host.textContent).not.toContain('Download APK');
+      host.querySelector<HTMLButtonElement>('button[aria-label="Open settings"]')!.click();
+      flushSync();
+      expect(findCheckButton()).toBeNull();
+    }
+  });
+
+  it('drops an in-flight Android startup release check if connectivity is lost before resolution', async () => {
+    let resolveRelease!: (value: unknown) => void;
+    fetchLatestGithubReleaseMock.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveRelease = resolve;
+        }),
+    );
+
+    instance = mount(App, { target: host });
+    await vi.waitFor(() => {
+      expect(fetchLatestGithubReleaseMock).toHaveBeenCalledTimes(1);
+    });
+
+    networkGetStatusMock.mockResolvedValue({ connected: false, connectionType: 'none' });
+    resolveRelease({
+      version: '0.6.0',
+      title: null,
+      releaseUrl: 'https://github.com/sgerner/turnleaf/releases/tag/v0.6.0',
+      downloadUrl: 'https://github.com/sgerner/turnleaf/releases/download/v0.6.0/app-release.apk',
+    });
+    await tick();
+    await Promise.resolve();
+    await tick();
+
+    expect(host.querySelector('.release-banner')).toBeNull();
   });
 });
 
@@ -464,6 +755,8 @@ describe('App.svelte static ambient glows and reader unmount behavior', () => {
     runtimeState.platform = 'web';
     networkGetStatusMock.mockReset();
     networkGetStatusMock.mockResolvedValue({ connected: false, connectionType: 'none' });
+    networkAddListenerMock.mockReset();
+    networkAddListenerMock.mockResolvedValue({ remove: async () => {} });
     window.localStorage.clear();
     document.documentElement.removeAttribute('data-theme');
     document.documentElement.removeAttribute('data-mode');
@@ -492,6 +785,7 @@ describe('App.svelte static ambient glows and reader unmount behavior', () => {
     });
     cleanupInterruptedEpubDownloadsMock.mockResolvedValue(undefined);
     clearCoverCacheMock.mockResolvedValue(undefined);
+    listDownloadedEpubsMock.mockReset().mockResolvedValue(null);
     openSessionMock.mockResolvedValue(undefined);
 
     target = document.createElement('div');
@@ -547,9 +841,12 @@ describe('App.svelte static ambient glows and reader unmount behavior', () => {
     const continueButton = findContinueButton();
     continueButton?.click();
 
-    await vi.waitFor(() => {
-      expect(target.querySelector('.reader-shell')).not.toBeNull();
-    });
+    await vi.waitFor(
+      () => {
+        expect(target.querySelector('.reader-shell')).not.toBeNull();
+      },
+      { timeout: 5000 },
+    );
     flushSync();
 
     expect(target.querySelector('.app-ambient')).toBeNull();
@@ -679,5 +976,836 @@ describe('App.svelte static ambient glows and reader unmount behavior', () => {
     } finally {
       confirmSpy.mockRestore();
     }
+  });
+
+  it('hydrates Library from a single concurrent startup pass and discards stale loadLocalData generations', async () => {
+    let resolveSlowBooks!: (books: BookRecord[]) => void;
+    const slowBooksPromise = new Promise<BookRecord[]>((res) => {
+      resolveSlowBooks = res;
+    });
+
+    getApiKeyMock
+      .mockRejectedValueOnce(new Error('keystore locked'))
+      .mockResolvedValueOnce('secret-api-key');
+    getBooksMock.mockResolvedValueOnce([downloadedBook]).mockReturnValueOnce(slowBooksPromise);
+
+    mounted = mount(App, { target });
+
+    await vi.waitFor(() => {
+      expect(target.querySelector('[role="alert"]')?.textContent).toContain(
+        'Turnleaf could not read the saved Kavita key.',
+      );
+    });
+    expect(getPreferencesMock).toHaveBeenCalledTimes(1);
+    expect(getBooksMock).toHaveBeenCalledTimes(1);
+
+    const retryButton = [...target.querySelectorAll<HTMLButtonElement>('.alert button')].find(
+      (btn) => btn.textContent?.trim() === 'Retry',
+    );
+    retryButton?.click();
+    await vi.waitFor(() => {
+      expect(getBooksMock).toHaveBeenCalledTimes(2);
+    });
+
+    // Start a third generation via unmount + remount check or overlapping Retry:
+    // here, unmounting while generation 2 is still awaiting slowBooksPromise ensures
+    // resolving slowBooksPromise afterwards does not mutate DOM or throw.
+    await unmount(mounted);
+    mounted = null;
+    resolveSlowBooks([
+      {
+        ...downloadedBook,
+        id: 'stale-book',
+        title: 'Stale Generation Book',
+      },
+    ]);
+    await tick();
+    expect(target.textContent).not.toContain('Stale Generation Book');
+  });
+});
+
+function deferred<T>() {
+  let resolve!: (value: T | PromiseLike<T>) => void;
+  let reject!: (reason?: unknown) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
+async function flushMicrotasks(turns = 8): Promise<void> {
+  for (let index = 0; index < turns; index += 1) {
+    await Promise.resolve();
+  }
+  flushSync();
+}
+
+describe('App cold-launch parallel hydration', () => {
+  let container: HTMLDivElement;
+  let mounted: Record<string, unknown> | null = null;
+
+  beforeEach(async () => {
+    vi.clearAllMocks();
+    await clearDiagnostics();
+    ensureElementAnimate();
+    runtimeState.platform = 'android';
+    Object.defineProperty(window.navigator, 'onLine', { configurable: true, value: true });
+    networkListeners.clear();
+    document.documentElement.dataset.theme = 'fennec';
+    document.documentElement.dataset.mode = 'dark';
+    container = document.createElement('div');
+    document.body.append(container);
+
+    networkGetStatusMock
+      .mockReset()
+      .mockResolvedValue({ connected: false, connectionType: 'none' });
+    networkAddListenerMock
+      .mockReset()
+      .mockImplementation(
+        async (
+          _event: string,
+          listener: (status: { connected: boolean; connectionType: string }) => void,
+        ) => {
+          networkListeners.add(listener);
+          return {
+            remove: async () => {
+              networkListeners.delete(listener);
+            },
+          };
+        },
+      );
+    capacitorHttpRequestMock.mockReset().mockImplementation(async (options?: { url?: string }) => {
+      const url = options?.url ?? 'https://books.example.com/api/Series/v2';
+      const data = url.includes('/api/Reader/get-progress')
+        ? { pagesRead: 0, bookScrollId: null }
+        : [];
+      return {
+        status: 200,
+        headers: {},
+        url,
+        data,
+      };
+    });
+    prepareCredentialsMock.mockReset().mockResolvedValue(undefined);
+    fetchLatestGithubReleaseMock.mockReset().mockResolvedValue(null);
+    getServerMock.mockReset().mockResolvedValue(savedServer);
+    getPreferencesMock.mockReset().mockResolvedValue(new Map());
+    getBooksMock.mockReset().mockResolvedValue([downloadedBook]);
+    getSyncStatusMock.mockReset().mockResolvedValue({ pendingCount: 0, failedCount: 0 });
+    markDownloadedMock.mockReset().mockResolvedValue(undefined);
+    resetLocalDatabaseMock.mockReset().mockResolvedValue(undefined);
+    getApiKeyMock.mockReset().mockResolvedValue('secret-api-key');
+    loadThemeMock.mockReset().mockResolvedValue(true);
+    listDownloadedEpubsMock.mockReset().mockResolvedValue(null);
+    verifyDownloadedEpubMock.mockReset().mockResolvedValue({
+      relativePath: downloadedBook.downloadPath,
+      size: 524_288,
+      uri: 'file:///books/book-1.epub',
+      webViewUrl: 'blob:book-1',
+    });
+    cleanupInterruptedEpubDownloadsMock.mockReset().mockResolvedValue(undefined);
+  });
+
+  afterEach(async () => {
+    if (mounted) {
+      await unmount(mounted);
+      mounted = null;
+    }
+    runtimeState.platform = 'web';
+    Object.defineProperty(window.navigator, 'onLine', { configurable: true, value: true });
+    networkListeners.clear();
+    container.remove();
+  });
+
+  it('merges preference reads, overlaps hydration work, skips duplicate Library reads, and shares initial connectivity with online Android release checks', async () => {
+    const serverDeferred = deferred<ServerConfig | null>();
+    const preferencesDeferred = deferred<Map<string, string>>();
+    const networkDeferred = deferred<{ connected: boolean; connectionType: string }>();
+    const themeDeferred = deferred<boolean>();
+    const apiKeyDeferred = deferred<string | null>();
+    const booksDeferred = deferred<BookRecord[]>();
+
+    getServerMock.mockReturnValueOnce(serverDeferred.promise);
+    getPreferencesMock.mockReturnValueOnce(preferencesDeferred.promise);
+    networkGetStatusMock.mockReturnValueOnce(networkDeferred.promise);
+    loadThemeMock.mockReturnValueOnce(themeDeferred.promise);
+    getApiKeyMock.mockReturnValueOnce(apiKeyDeferred.promise);
+    getBooksMock.mockReturnValueOnce(booksDeferred.promise);
+
+    mounted = mount(App, { target: container });
+    await flushMicrotasks(2);
+
+    expect(prepareCredentialsMock).toHaveBeenCalledOnce();
+    expect(getServerMock).toHaveBeenCalledOnce();
+    expect(getPreferencesMock).toHaveBeenCalledExactlyOnceWith([
+      'uiTheme',
+      'uiMode',
+      'uiLocale',
+      'dismissedReleaseVersion',
+      'staleCredentialRefs',
+      'pendingCleanupJournal',
+      'pendingServerIdentityGate',
+      'serverIdentityBinding',
+      'syncFurthest',
+      'librarySort',
+      'libraryAuthor',
+      'librarySeries',
+      'libraryView',
+      'libraryDownloadedOnly',
+      'libraryHideCompleted',
+    ]);
+    expect(networkGetStatusMock).toHaveBeenCalledOnce();
+    expect(fetchLatestGithubReleaseMock).not.toHaveBeenCalled();
+    expect(cleanupInterruptedEpubDownloadsMock).not.toHaveBeenCalled();
+
+    serverDeferred.resolve(savedServer);
+    preferencesDeferred.resolve(
+      new Map([
+        ['uiTheme', 'catppuccin'],
+        ['uiMode', 'dark'],
+        ['librarySort', 'recent'],
+        ['libraryDownloadedOnly', 'true'],
+        ['libraryHideCompleted', 'false'],
+      ]),
+    );
+    await flushMicrotasks(4);
+
+    expect(loadThemeMock).toHaveBeenCalledExactlyOnceWith('catppuccin');
+    expect(getApiKeyMock).toHaveBeenCalledExactlyOnceWith('cred-1');
+    expect(getBooksMock).toHaveBeenCalledExactlyOnceWith('server-1', {
+      includeDescription: false,
+    });
+    expect(fetchLatestGithubReleaseMock).not.toHaveBeenCalled();
+    expect(cleanupInterruptedEpubDownloadsMock).not.toHaveBeenCalled();
+
+    themeDeferred.resolve(true);
+    apiKeyDeferred.resolve('secret-api-key');
+    booksDeferred.resolve([downloadedBook]);
+    networkDeferred.resolve({ connected: false, connectionType: 'none' });
+    await vi.waitFor(() => {
+      expect(container.textContent).toContain('Static Glows Handbook');
+    });
+    await flushMicrotasks(8);
+
+    expect(document.documentElement.dataset.mode).toBe('dark');
+    expect(document.documentElement.dataset.theme).toBe('catppuccin');
+    expect(container.textContent).toContain('Static Glows Handbook');
+    expect(container.textContent).toContain('No network connection. Showing your saved library.');
+    const filterButtons = [
+      ...container.querySelectorAll<HTMLButtonElement>(
+        '[role="group"][aria-label="Library filters"] button',
+      ),
+    ];
+    expect(
+      filterButtons
+        .find((btn) => btn.textContent?.includes('Downloaded Only'))
+        ?.getAttribute('aria-pressed'),
+    ).toBe('true');
+    expect(
+      filterButtons
+        .find((btn) => btn.textContent?.includes('Hide completed'))
+        ?.getAttribute('aria-pressed'),
+    ).toBe('false');
+    expect(getPreferencesMock).toHaveBeenCalledOnce();
+    expect(getBooksMock).toHaveBeenCalledOnce();
+    expect(networkGetStatusMock).toHaveBeenCalledOnce();
+    expect(fetchLatestGithubReleaseMock).not.toHaveBeenCalled();
+    expect(cleanupInterruptedEpubDownloadsMock).toHaveBeenCalled();
+
+    await unmount(mounted);
+    mounted = null;
+    container.innerHTML = '';
+    const onlineBooksDeferred = deferred<BookRecord[]>();
+    getBooksMock.mockReturnValueOnce(onlineBooksDeferred.promise);
+    networkGetStatusMock.mockReset().mockResolvedValue({ connected: true, connectionType: 'wifi' });
+
+    mounted = mount(App, { target: container });
+    await vi.waitFor(() => {
+      expect(fetchLatestGithubReleaseMock).toHaveBeenCalledOnce();
+    });
+    expect(networkGetStatusMock).toHaveBeenCalledOnce();
+    onlineBooksDeferred.resolve([downloadedBook]);
+    await vi.waitFor(() => {
+      expect(container.textContent).toContain('Static Glows Handbook');
+    });
+  });
+
+  it('preserves Retry, Enter auth key, Reset local data, and post-unmount diagnostic guards', async () => {
+    getApiKeyMock.mockRejectedValueOnce(new Error('keystore locked'));
+    mounted = mount(App, { target: container });
+    await vi.waitFor(() => {
+      expect(container.querySelector('[role="alert"]')?.textContent).toContain(
+        'Turnleaf could not read the saved Kavita key. Retry or enter the key again.',
+      );
+    });
+    expect(exportDiagnostics({ appVersion: '0.3.5', platform: 'android' })).toContain(
+      'startup endpoint=local/credentials detail=credential-read-failed',
+    );
+    const enterKeyBtn = [...container.querySelectorAll<HTMLButtonElement>('.alert button')].find(
+      (btn) => btn.textContent?.trim() === 'Enter auth key',
+    );
+    enterKeyBtn?.click();
+    flushSync();
+    expect(container.textContent).toContain('Reconnect to Kavita');
+
+    await unmount(mounted);
+    container.innerHTML = '';
+    await clearDiagnostics();
+
+    getServerMock.mockRejectedValueOnce(new Error('sqlite corrupt')).mockResolvedValueOnce(null);
+    const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(true);
+    try {
+      mounted = mount(App, { target: container });
+      await vi.waitFor(() => {
+        expect(container.querySelector('[role="alert"]')?.textContent ?? '').toContain(
+          'Turnleaf could not open its local data.',
+        );
+      });
+      const resetBtn = [...container.querySelectorAll<HTMLButtonElement>('.alert button')].find(
+        (btn) => btn.textContent?.includes('Reset local data'),
+      );
+      resetBtn?.click();
+      await vi.waitFor(() => {
+        expect(resetLocalDatabaseMock).toHaveBeenCalledOnce();
+        expect(container.textContent).toContain('Your books,');
+      });
+    } finally {
+      confirmSpy.mockRestore();
+    }
+
+    await unmount(mounted);
+    container.innerHTML = '';
+    await clearDiagnostics();
+
+    const staleBooks = deferred<BookRecord[]>();
+    getBooksMock.mockReturnValueOnce(staleBooks.promise);
+    mounted = mount(App, { target: container });
+    await flushMicrotasks(4);
+    await unmount(mounted);
+    mounted = null;
+    staleBooks.reject(new Error('late sqlite failure'));
+    await flushMicrotasks(4);
+    expect(exportDiagnostics({ appVersion: '0.3.5', platform: 'android' })).not.toContain(
+      'database-open-failed',
+    );
+  });
+
+  it('reconciles WebView offline state, unvalidated LAN Wi-Fi, and stale startup Network.getStatus', async () => {
+    Object.defineProperty(window.navigator, 'onLine', { configurable: true, value: false });
+    networkGetStatusMock.mockResolvedValue({ connected: true, connectionType: 'wifi' });
+
+    mounted = mount(App, { target: container });
+    await vi.waitFor(() => {
+      expect(container.textContent).toContain('No network connection. Showing your saved library.');
+    });
+    await flushMicrotasks(6);
+    expect(capacitorHttpRequestMock).not.toHaveBeenCalled();
+
+    Object.defineProperty(window.navigator, 'onLine', { configurable: true, value: true });
+    window.dispatchEvent(new Event('online'));
+    await vi.waitFor(() => {
+      expect(capacitorHttpRequestMock).toHaveBeenCalled();
+    });
+
+    await unmount(mounted);
+    mounted = null;
+    container.innerHTML = '';
+    capacitorHttpRequestMock.mockClear();
+
+    networkGetStatusMock
+      .mockResolvedValueOnce({ connected: true, connectionType: 'wifi' })
+      .mockResolvedValue({ connected: false, connectionType: 'none' });
+
+    mounted = mount(App, { target: container });
+    await vi.waitFor(() => {
+      expect(container.textContent).toContain('No network connection. Showing your saved library.');
+    });
+    expect(capacitorHttpRequestMock).not.toHaveBeenCalled();
+
+    networkGetStatusMock.mockResolvedValue({ connected: true, connectionType: 'wifi' });
+    for (const listener of networkListeners) {
+      listener({ connected: true, connectionType: 'wifi' });
+    }
+    await vi.waitFor(() => {
+      expect(capacitorHttpRequestMock).toHaveBeenCalled();
+    });
+
+    await unmount(mounted);
+    mounted = null;
+    container.innerHTML = '';
+    capacitorHttpRequestMock.mockClear();
+
+    networkGetStatusMock.mockResolvedValue({ connected: false, connectionType: 'wifi' });
+    mounted = mount(App, { target: container });
+    await vi.waitFor(() => {
+      expect(capacitorHttpRequestMock).toHaveBeenCalled();
+    });
+  });
+
+  it('preserves reconnect/disconnect ordering against stale async Network.getStatus reads during startup', async () => {
+    // 1. Slow initial Network.getStatus() resolving online AFTER a disconnect event must not overwrite disconnect.
+    const slowInitialStatus = deferred<{ connected: boolean; connectionType: string }>();
+    networkGetStatusMock.mockReturnValueOnce(slowInitialStatus.promise);
+
+    mounted = mount(App, { target: container });
+    await flushMicrotasks(4);
+    expect(networkListeners.size).toBe(1);
+
+    for (const listener of networkListeners) {
+      listener({ connected: false, connectionType: 'none' });
+    }
+    slowInitialStatus.resolve({ connected: true, connectionType: 'wifi' });
+
+    await vi.waitFor(() => {
+      expect(container.textContent).toContain('No network connection. Showing your saved library.');
+    });
+    await flushMicrotasks(8);
+    expect(capacitorHttpRequestMock).not.toHaveBeenCalled();
+    expect(networkListeners.size).toBe(1);
+
+    await unmount(mounted);
+    mounted = null;
+    expect(networkListeners.size).toBe(0);
+    container.innerHTML = '';
+
+    // 2. Slow native confirmation Network.getStatus() superseded by a newer disconnect must not overwrite disconnect.
+    const slowConfirmStatus = deferred<{ connected: boolean; connectionType: string }>();
+    const booksHold = deferred<BookRecord[]>();
+    getBooksMock.mockReturnValueOnce(booksHold.promise);
+    networkGetStatusMock
+      .mockResolvedValueOnce({ connected: false, connectionType: 'none' })
+      .mockReturnValueOnce(slowConfirmStatus.promise)
+      .mockResolvedValue({ connected: false, connectionType: 'none' });
+
+    mounted = mount(App, { target: container });
+    await flushMicrotasks(4);
+
+    for (const listener of networkListeners) {
+      listener({ connected: true, connectionType: 'wifi' });
+    }
+    for (const listener of networkListeners) {
+      listener({ connected: false, connectionType: 'none' });
+    }
+    slowConfirmStatus.resolve({ connected: true, connectionType: 'wifi' });
+    booksHold.resolve([downloadedBook]);
+
+    await vi.waitFor(() => {
+      expect(container.textContent).toContain('No network connection. Showing your saved library.');
+    });
+    await flushMicrotasks(8);
+    expect(capacitorHttpRequestMock).not.toHaveBeenCalled();
+
+    await unmount(mounted);
+    mounted = null;
+    expect(networkListeners.size).toBe(0);
+    container.innerHTML = '';
+
+    // 3. Disconnect followed by confirmed reconnect during startup comes online and refreshes catalog.
+    const booksHoldReconnect = deferred<BookRecord[]>();
+    getBooksMock.mockReturnValueOnce(booksHoldReconnect.promise);
+    networkGetStatusMock
+      .mockResolvedValueOnce({ connected: false, connectionType: 'none' })
+      .mockResolvedValue({ connected: true, connectionType: 'wifi' });
+
+    mounted = mount(App, { target: container });
+    await flushMicrotasks(4);
+
+    for (const listener of networkListeners) {
+      listener({ connected: false, connectionType: 'none' });
+    }
+    for (const listener of networkListeners) {
+      listener({ connected: true, connectionType: 'wifi' });
+    }
+    booksHoldReconnect.resolve([downloadedBook]);
+
+    await vi.waitFor(() => {
+      expect(capacitorHttpRequestMock).toHaveBeenCalled();
+    });
+  });
+
+  it('delivers networkStatusChange events arriving before Library finishes subscribing without loss or duplication', async () => {
+    // Case A: Disconnect arrives while Library's own Network.addListener is still pending on the bridge.
+    let libraryListenerCallback:
+      ((status: { connected: boolean; connectionType: string }) => void) | null = null;
+    const libraryAddListenerDeferred = deferred<{ remove: () => Promise<void> }>();
+    let addListenerCalls = 0;
+    networkAddListenerMock.mockImplementation(
+      (
+        _event: string,
+        listener: (status: { connected: boolean; connectionType: string }) => void,
+      ) => {
+        addListenerCalls += 1;
+        if (addListenerCalls === 1) {
+          networkListeners.add(listener);
+          return Promise.resolve({
+            remove: async () => {
+              networkListeners.delete(listener);
+            },
+          });
+        }
+        libraryListenerCallback = listener;
+        return libraryAddListenerDeferred.promise;
+      },
+    );
+    networkGetStatusMock.mockResolvedValue({ connected: true, connectionType: 'wifi' });
+
+    mounted = mount(App, { target: container });
+    await vi.waitFor(() => {
+      expect(addListenerCalls).toBe(2);
+    });
+    // Library has not registered its listener yet; emit disconnect now!
+    networkGetStatusMock.mockResolvedValue({ connected: false, connectionType: 'none' });
+    for (const listener of networkListeners) {
+      listener({ connected: false, connectionType: 'none' });
+    }
+
+    networkListeners.add(libraryListenerCallback!);
+    libraryAddListenerDeferred.resolve({
+      remove: async () => {
+        networkListeners.delete(libraryListenerCallback!);
+      },
+    });
+
+    await vi.waitFor(() => {
+      expect(container.textContent).toContain('No network connection. Showing your saved library.');
+    });
+    await flushMicrotasks(8);
+    expect(capacitorHttpRequestMock).not.toHaveBeenCalled();
+    expect(networkListeners.size).toBe(1);
+
+    await unmount(mounted);
+    mounted = null;
+    expect(networkListeners.size).toBe(0);
+    container.innerHTML = '';
+    capacitorHttpRequestMock.mockClear();
+
+    // Case B: Reconnect arrives after offline boot while Library's Network.addListener is still pending.
+    let secondLibraryCallback:
+      ((status: { connected: boolean; connectionType: string }) => void) | null = null;
+    const secondLibraryAddListenerDeferred = deferred<{ remove: () => Promise<void> }>();
+    addListenerCalls = 0;
+    networkAddListenerMock.mockImplementation(
+      (
+        _event: string,
+        listener: (status: { connected: boolean; connectionType: string }) => void,
+      ) => {
+        addListenerCalls += 1;
+        if (addListenerCalls === 1) {
+          networkListeners.add(listener);
+          return Promise.resolve({
+            remove: async () => {
+              networkListeners.delete(listener);
+            },
+          });
+        }
+        secondLibraryCallback = listener;
+        return secondLibraryAddListenerDeferred.promise;
+      },
+    );
+    networkGetStatusMock.mockResolvedValue({ connected: false, connectionType: 'none' });
+
+    mounted = mount(App, { target: container });
+    await vi.waitFor(() => {
+      expect(addListenerCalls).toBe(2);
+    });
+    expect(container.textContent).toContain('No network connection. Showing your saved library.');
+
+    networkGetStatusMock.mockResolvedValue({ connected: true, connectionType: 'wifi' });
+    for (const listener of networkListeners) {
+      listener({ connected: true, connectionType: 'wifi' });
+    }
+
+    networkListeners.add(secondLibraryCallback!);
+    secondLibraryAddListenerDeferred.resolve({
+      remove: async () => {
+        networkListeners.delete(secondLibraryCallback!);
+      },
+    });
+
+    await vi.waitFor(() => {
+      expect(capacitorHttpRequestMock).toHaveBeenCalledOnce();
+    });
+    expect(networkListeners.size).toBe(1);
+
+    await unmount(mounted);
+    mounted = null;
+    expect(networkListeners.size).toBe(0);
+    container.innerHTML = '';
+    capacitorHttpRequestMock.mockClear();
+
+    // Case C: Disconnect arrives after App finishes loadLocalData(), while Library is still running
+    // reconcileLocalDownloads() before calling Network.addListener at all.
+    addListenerCalls = 0;
+    networkAddListenerMock.mockImplementation(
+      async (
+        _event: string,
+        listener: (status: { connected: boolean; connectionType: string }) => void,
+      ) => {
+        addListenerCalls += 1;
+        networkListeners.add(listener);
+        return {
+          remove: async () => {
+            networkListeners.delete(listener);
+          },
+        };
+      },
+    );
+    const reconcileHold = deferred<Array<{ relativePath: string; size: number }> | null>();
+    listDownloadedEpubsMock.mockReturnValueOnce(reconcileHold.promise);
+    networkGetStatusMock.mockResolvedValue({ connected: true, connectionType: 'wifi' });
+
+    mounted = mount(App, { target: container });
+    await vi.waitFor(() => {
+      expect(cleanupInterruptedEpubDownloadsMock).toHaveBeenCalled();
+    });
+    // Library is mounted and awaiting listDownloadedEpubs, so it has NOT called Network.addListener yet.
+    expect(addListenerCalls).toBe(1);
+
+    networkGetStatusMock.mockResolvedValue({ connected: false, connectionType: 'none' });
+    for (const listener of networkListeners) {
+      listener({ connected: false, connectionType: 'none' });
+    }
+    reconcileHold.resolve(null);
+
+    await vi.waitFor(() => {
+      expect(container.textContent).toContain('No network connection. Showing your saved library.');
+    });
+    await flushMicrotasks(8);
+    expect(addListenerCalls).toBe(2);
+    expect(capacitorHttpRequestMock).not.toHaveBeenCalled();
+    expect(networkListeners.size).toBe(1);
+  });
+
+  it('cleans up startup Network.addListener across unmount during hydration, missing keys, errors, and Retry', async () => {
+    // 1. Unmount while App's Network.addListener promise itself is still pending.
+    const pendingHandleRemove = vi.fn().mockResolvedValue(undefined);
+    const appAddListenerDeferred = deferred<{ remove: () => Promise<void> }>();
+    const pendingBooks = deferred<BookRecord[]>();
+    networkAddListenerMock.mockReturnValueOnce(appAddListenerDeferred.promise);
+    getBooksMock.mockReturnValueOnce(pendingBooks.promise);
+
+    mounted = mount(App, { target: container });
+    await flushMicrotasks(4);
+    await unmount(mounted);
+    mounted = null;
+
+    appAddListenerDeferred.resolve({ remove: pendingHandleRemove });
+    pendingBooks.resolve([downloadedBook]);
+    await flushMicrotasks(6);
+    expect(pendingHandleRemove).toHaveBeenCalledOnce();
+    expect(networkListeners.size).toBe(0);
+
+    // 2. Credential failure disposes startup listener, and Retry cleanly re-subscribes and hands off to Library.
+    getApiKeyMock
+      .mockRejectedValueOnce(new Error('keystore locked'))
+      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce('secret-api-key');
+
+    mounted = mount(App, { target: container });
+    await vi.waitFor(() => {
+      expect(container.querySelector('[role="alert"]')?.textContent).toContain(
+        'Turnleaf could not read the saved Kavita key.',
+      );
+    });
+    expect(networkListeners.size).toBe(0);
+
+    // Retry #1 returns null key -> lands on Onboarding, listener must still be disposed!
+    const retryBtn = [...container.querySelectorAll<HTMLButtonElement>('.alert button')].find(
+      (btn) => btn.textContent?.trim() === 'Retry',
+    );
+    retryBtn?.click();
+    await vi.waitFor(() => {
+      expect(container.textContent).toContain('Reconnect to Kavita');
+    });
+    expect(networkListeners.size).toBe(0);
+
+    await unmount(mounted);
+    mounted = null;
+    container.innerHTML = '';
+
+    // Mount again with valid key -> hands off to Library (1 active listener) -> unmount cleans up to 0.
+    mounted = mount(App, { target: container });
+    await vi.waitFor(() => {
+      expect(container.textContent).toContain('Static Glows Handbook');
+    });
+    expect(networkListeners.size).toBe(1);
+
+    await unmount(mounted);
+    mounted = null;
+    expect(networkListeners.size).toBe(0);
+  });
+
+  it('completes local download file reconciliation before publishing cached Library rows on startup', async () => {
+    const unadoptedBook: BookRecord = {
+      ...downloadedBook,
+      downloadPath: null,
+      downloadStatus: 'none',
+    };
+    const epubScanDeferred = deferred<Array<{ relativePath: string; size: number }> | null>();
+    getBooksMock.mockResolvedValueOnce([unadoptedBook]);
+    getPreferencesMock.mockResolvedValueOnce(new Map([['libraryDownloadedOnly', 'true']]));
+    listDownloadedEpubsMock.mockReturnValueOnce(epubScanDeferred.promise);
+
+    mounted = mount(App, { target: container });
+    await flushMicrotasks(8);
+
+    // Before listDownloadedEpubs / reconcileLocalDownloads finishes, Library stays in loading state
+    // rather than publishing stale unadopted rows or an empty filtered state.
+    expect(container.querySelector('[data-book-open]')).toBeNull();
+    expect(markDownloadedMock).not.toHaveBeenCalled();
+
+    epubScanDeferred.resolve([{ relativePath: 'books/book-1.epub', size: 524_288 }]);
+
+    await vi.waitFor(() => {
+      expect(markDownloadedMock).toHaveBeenCalledWith('book-1', 'books/book-1.epub', 524_288);
+      expect(
+        container.querySelector('[aria-label*="downloaded for offline reading"]'),
+      ).not.toBeNull();
+    });
+  });
+
+  it('keeps cached catalog, covers, and sync fail-closed during parallel startup when pendingServerIdentityGate is set', async () => {
+    const requestedUrls: string[] = [];
+    const persistedPrefs = new Map<string, string>([
+      [
+        'serverIdentityBinding',
+        JSON.stringify({
+          serverId: 'server-1',
+          accountKey: '1:reader',
+          libraryFingerprint: '1:2:books',
+          libraries: [{ id: 1, name: 'Books', type: 2 }],
+          verifiedAt: '2026-09-01T00:00:00.000Z',
+        }),
+      ],
+      [
+        'pendingServerIdentityGate',
+        JSON.stringify({
+          serverId: 'server-1',
+          expectedAccountKey: '1:reader',
+          libraryFingerprint: '1:2:books',
+          createdAt: '2026-09-02T00:00:00.000Z',
+          reason: 'verify-continuity',
+        }),
+      ],
+    ]);
+
+    getPreferencesMock.mockImplementation(async (keys: readonly string[]) => {
+      const result = new Map<string, string>();
+      for (const key of keys) {
+        const value = persistedPrefs.get(key);
+        if (value !== undefined) result.set(key, value);
+      }
+      return result;
+    });
+    setPreferenceMock.mockImplementation(async (key: string, value: string) => {
+      persistedPrefs.set(key, value);
+    });
+
+    const accountDeferred = deferred<{ id: number; username: string }>();
+    capacitorHttpRequestMock.mockImplementation(async (options?: { url?: string }) => {
+      const url = options?.url ?? '';
+      requestedUrls.push(url);
+      if (url.endsWith('/api/Library/libraries')) {
+        return { status: 200, headers: {}, url, data: [{ id: 1, name: 'Books', type: 2 }] };
+      }
+      if (url.endsWith('/api/Health')) {
+        return { status: 200, headers: {}, url, data: { version: '0.8.8' } };
+      }
+      if (url.endsWith('/api/Account/refresh-account')) {
+        return { status: 200, headers: {}, url, data: await accountDeferred.promise };
+      }
+      if (url.includes('/api/Series/series-detail')) {
+        return {
+          status: 200,
+          headers: {},
+          url,
+          data: {
+            chapters: [],
+            specials: [],
+            storylineChapters: [],
+            volumes: [
+              {
+                id: 100,
+                number: 1,
+                name: '1',
+                pages: 200,
+                pagesRead: 40,
+                chapters: [
+                  {
+                    id: 1000,
+                    range: '1',
+                    number: '1',
+                    titleName: 'Static Glows Handbook',
+                    pages: 200,
+                    pagesRead: 40,
+                    files: [{ id: 1, format: 3, bytes: 524_288 }],
+                    writers: [{ name: 'Ada Lovelace' }],
+                  },
+                ],
+              },
+            ],
+          },
+        };
+      }
+      if (url.includes('/api/Series/v2')) {
+        return {
+          status: 200,
+          headers: {},
+          url,
+          data: [
+            {
+              id: 10,
+              libraryId: 1,
+              name: 'Performance Notes',
+              format: 3,
+              pages: 200,
+              pagesRead: 40,
+            },
+          ],
+        };
+      }
+      if (url.includes('/api/Reader/get-progress')) {
+        return { status: 200, headers: {}, url, data: { pagesRead: 40, bookScrollId: null } };
+      }
+      return { status: 200, headers: {}, url, data: [] };
+    });
+
+    // Offline cold launch with pendingServerIdentityGate: cached book rows, download adoption,
+    // cover requests, and progress uploads stay fail-closed.
+    networkGetStatusMock.mockResolvedValue({ connected: false, connectionType: 'none' });
+    mounted = mount(App, { target: container });
+    await flushMicrotasks(8);
+
+    expect(container.textContent).not.toContain('Static Glows Handbook');
+    expect(listDownloadedEpubsMock).not.toHaveBeenCalled();
+    expect(requestedUrls).toEqual([]);
+
+    // Reconnect starts refresh + account probe; before /api/Account/refresh-account resolves,
+    // cached rows, covers, and progress uploads remain blocked.
+    networkGetStatusMock.mockResolvedValue({ connected: true, connectionType: 'wifi' });
+    for (const listener of networkListeners) {
+      listener({ connected: true, connectionType: 'wifi' });
+    }
+
+    await vi.waitFor(() => {
+      expect(requestedUrls.some((url) => url.endsWith('/api/Account/refresh-account'))).toBe(true);
+    });
+    expect(container.textContent).not.toContain('Static Glows Handbook');
+    expect(requestedUrls.some((url) => url.includes('/api/Image/'))).toBe(false);
+    expect(requestedUrls.some((url) => url.includes('/api/Reader/save-progress'))).toBe(false);
+
+    // Once account + catalog continuity verify, the gate clears and Library publishes the verified book.
+    accountDeferred.resolve({ id: 1, username: 'reader' });
+    await vi.waitFor(() => {
+      expect(container.textContent).toContain('Static Glows Handbook');
+    });
+    expect(saveServerMock).toHaveBeenCalledWith(
+      expect.objectContaining({ id: 'server-1' }),
+      expect.objectContaining({
+        pendingIdentityGate: null,
+        expectedCurrentServerId: 'server-1',
+      }),
+    );
   });
 });

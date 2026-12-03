@@ -1,10 +1,22 @@
-import type { ConnectionStatus, ConnectionType } from '@capacitor/network';
+import { Capacitor } from '@capacitor/core';
+import { Network, type ConnectionStatus, type ConnectionType } from '@capacitor/network';
 import { EpubTransferError } from '../downloads/native-download';
 import { KavitaError } from './client';
 
 export interface TransportCheckOptions {
   native?: boolean;
   browserOnline?: boolean;
+}
+
+const STARTUP_NATIVE_SETTLE_WINDOW_MS = 300;
+
+export interface StartupNetworkHandoff {
+  readInitialStatus(): Promise<ConnectionStatus | null>;
+  consumeForLibrary(
+    onEventBeforeSubscribe: (status: ConnectionStatus) => void,
+  ): Promise<ConnectionStatus | null>;
+  hasUnsettledNativeDisconnect?(): boolean;
+  dispose(): void;
 }
 
 export interface ReachabilityState {
@@ -18,6 +30,27 @@ export interface ReachabilityTransition {
   state: ReachabilityState;
   disconnected: boolean;
   shouldReconnect: boolean;
+}
+
+export type BannerCause =
+  'offline' | 'network' | 'server' | 'authentication' | 'invalid-response' | 'refresh-error' | null;
+
+export function isStickyBannerCause(cause: BannerCause): boolean {
+  return cause === 'authentication' || cause === 'invalid-response';
+}
+
+export function isOutageBannerCause(cause: BannerCause): boolean {
+  return cause === 'offline' || cause === 'network' || cause === 'server';
+}
+
+export function didReachabilityTransportChange(
+  previous: ReachabilityState,
+  next: ReachabilityState,
+): boolean {
+  if (previous.offline || next.offline) {
+    return false;
+  }
+  return previous.connectionType !== next.connectionType || (!previous.validated && next.validated);
 }
 
 export function hasActiveTransport(
@@ -145,4 +178,144 @@ export function canAttemptKavitaRequest(
     return false;
   }
   return true;
+}
+
+export function createStartupNetworkHandoff(): StartupNetworkHandoff {
+  let disposed = false;
+  let removed = false;
+  let sequence = 0;
+  let latestAppliedSeq = 0;
+  let currentStatus: ConnectionStatus | null = null;
+  let forwarder: ((status: ConnectionStatus) => void) | null = null;
+  let pendingConfirm: Promise<void> | null = null;
+  let lastNativeDisconnectAtMs: number | null = null;
+
+  function removeHandle(handle: { remove: () => Promise<void> } | null): void {
+    if (!handle || removed) return;
+    removed = true;
+    void handle.remove().catch(() => {});
+  }
+
+  function handleStatusEvent(nextStatus: ConnectionStatus): void {
+    if (disposed) return;
+    if (forwarder) {
+      forwarder(nextStatus);
+      return;
+    }
+    const seq = ++sequence;
+    if (
+      Capacitor.isNativePlatform() &&
+      (nextStatus.connectionType === 'none' ||
+        !hasActiveTransport(nextStatus, { native: true, browserOnline: true }))
+    ) {
+      lastNativeDisconnectAtMs = Date.now();
+    }
+    if (!Capacitor.isNativePlatform() || nextStatus.connectionType === 'none') {
+      latestAppliedSeq = seq;
+      currentStatus = nextStatus;
+      pendingConfirm = null;
+      return;
+    }
+    let work: Promise<void>;
+    try {
+      work = Promise.resolve(Network.getStatus()).then(
+        (liveStatus) => {
+          if (disposed || forwarder || seq <= latestAppliedSeq) return;
+          latestAppliedSeq = seq;
+          currentStatus = liveStatus;
+        },
+        () => {
+          if (disposed || forwarder || seq <= latestAppliedSeq) return;
+          latestAppliedSeq = seq;
+          currentStatus = null;
+        },
+      );
+    } catch {
+      if (seq > latestAppliedSeq) {
+        latestAppliedSeq = seq;
+        currentStatus = null;
+      }
+      pendingConfirm = null;
+      return;
+    }
+    const tracked = work.finally(() => {
+      if (pendingConfirm === tracked) {
+        pendingConfirm = null;
+      }
+    });
+    pendingConfirm = tracked;
+  }
+
+  let listenerPromise: Promise<{ remove: () => Promise<void> } | null>;
+  try {
+    listenerPromise = Promise.resolve(
+      Network.addListener('networkStatusChange', handleStatusEvent),
+    ).catch(() => null);
+  } catch {
+    listenerPromise = Promise.resolve(null);
+  }
+  void listenerPromise.then((handle) => {
+    if (disposed) {
+      removeHandle(handle);
+    }
+  });
+
+  const initialSeq = ++sequence;
+  let initialRead: Promise<void>;
+  try {
+    initialRead = Promise.resolve(Network.getStatus()).then(
+      (status) => {
+        if (forwarder || initialSeq <= latestAppliedSeq) return;
+        latestAppliedSeq = initialSeq;
+        currentStatus = status;
+      },
+      () => {
+        if (forwarder || initialSeq <= latestAppliedSeq) return;
+        latestAppliedSeq = initialSeq;
+        currentStatus = null;
+      },
+    );
+  } catch {
+    if (initialSeq > latestAppliedSeq) {
+      latestAppliedSeq = initialSeq;
+      currentStatus = null;
+    }
+    initialRead = Promise.resolve();
+  }
+
+  async function settle(): Promise<ConnectionStatus | null> {
+    await initialRead;
+    while (!disposed && !forwarder && pendingConfirm) {
+      await pendingConfirm;
+    }
+    return currentStatus;
+  }
+
+  return {
+    readInitialStatus(): Promise<ConnectionStatus | null> {
+      return settle();
+    },
+    async consumeForLibrary(
+      onEventBeforeSubscribe: (status: ConnectionStatus) => void,
+    ): Promise<ConnectionStatus | null> {
+      const status = await settle();
+      if (!disposed) {
+        forwarder = onEventBeforeSubscribe;
+      }
+      return status;
+    },
+    hasUnsettledNativeDisconnect(): boolean {
+      return (
+        lastNativeDisconnectAtMs !== null &&
+        Date.now() - lastNativeDisconnectAtMs < STARTUP_NATIVE_SETTLE_WINDOW_MS
+      );
+    },
+    dispose(): void {
+      if (disposed) return;
+      disposed = true;
+      forwarder = null;
+      pendingConfirm = null;
+      void listenerPromise.then((handle) => removeHandle(handle));
+    },
+  };
 }

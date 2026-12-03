@@ -6,8 +6,9 @@
 - EPUBs and SQLite live in app-private storage.
 - Android backup and device-transfer extraction are disabled for app data so downloaded books, cached covers, and local reading state are not copied into Android cloud backup.
 - The Android `FileProvider` is not exported and is limited to a private cache subdirectory.
-- The application CSP disallows inline scripts, objects, forms, and arbitrary script origins.
-- EPUB rendition iframes omit `allow-scripts`; content hooks remove scripts, nested frames, objects, embeds, and forms and block external link activation.
+- The application CSP disallows inline scripts, objects, forms, arbitrary script origins, and remote HTTP/HTTPS image, media, style, and font sources, scoping `blob:`, `data:` media/image/style/font sources, and `base-uri 'self'` to same-origin app and unpacked EPUB resources (`https://localhost` on Android and `capacitor://localhost` on iOS).
+- EPUB rendition iframes omit `allow-scripts`; spine hooks sanitize chapter markup, subresource attributes, inline styles, and packaged stylesheets (after normalizing CSS tokens and escapes) and prepend a local-only chapter CSP before `iframe.srcdoc` serialization, with rendition content hooks kept as idempotent defense in depth and external link activation blocked.
+- The chapter CSP retains `default-src 'none'`, `script-src 'none'`, `connect-src 'none'`, `frame-src 'none'`, `object-src 'none'`, `form-action 'none'`, `manifest-src 'none'`, and `worker-src 'none'` (while `<iframe sandbox="allow-same-origin">` omits `allow-forms` and pre-render sanitization removes `<form>` elements, covering `<meta>` CSP delivery where `form-action` is ignored), permitting only the local capabilities sanitized EPUBs require: `base-uri 'self'` for `epub.js` section base resolution; `style-src 'self' 'unsafe-inline' data: blob:` for sanitized `<style>` blocks, author inline `style` attributes, `epub.js` theme/column pagination styles, and sanitized `blob:`/`data:` stylesheets; and `font-src`, `img-src`, and `media-src` `'self' data: blob:` for packaged archive fonts, images, and audio/video unpacked into same-origin `blob:` or allowlisted `data:` URLs while blocking all remote `http:`/`https:` targets.
 - `allow-same-origin` is required for semantic range/CFI access. With scripts disabled, book content cannot execute code through that origin.
 - External navigation must pass an explicit `http:`/`https:` validator and user action before a system browser is added.
 - Kavita HTML descriptions must be passed through DOMPurify before rendering. No component currently renders server HTML.
@@ -19,18 +20,39 @@ Browser preview stores its development-only auth key and local database in local
 
 Use a dedicated non-administrator Kavita user for Turnleaf. Grant that user access only to the book libraries needed on the device, then create the auth key from that account. A Kavita auth key lets third-party apps act as that Kavita user, so an administrator key has administrator-level blast radius if it is stolen.
 
-Pull requests run formatting, linting, type checking, unit tests, production build, iOS Capacitor sync, manifest, and `Package.resolved` lockfile verification (`npm run ios:check` on Linux), Android debug build, Android lint (`npm run android:lint`), Android emulator reading journey, production and build dependency audits, and dependency review, while `master` pull requests (including stacked branches when GitHub retargets their base branch to `master`), `master` pushes, manual `workflow_dispatch`, and weekly scheduled runs execute CodeQL analysis for JavaScript/TypeScript and Java/Kotlin; when `ios/`, `capacitor.config.ts`, iOS scripts, workflows, or Capacitor versions change (as well as on manual `workflow_dispatch` and weekly scheduled CodeQL runs), CI and `master` CodeQL also run the unsigned macOS iOS Simulator build with frozen SwiftPM resolution and Swift CodeQL analysis (`analyze (swift)` under `/language:swift`). Dependabot monitors npm, GitHub Actions, Android Gradle, and iOS Swift Package Manager pins in `ios/App/App.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved`.
+Pull requests run formatting, linting, type checking, unit tests, production build, iOS Capacitor sync and manifest checks (`npm run ios:check` on Linux), Gradle Wrapper validation (the pinned wrapper-validation action plus `scripts/android-build.mjs` checks of the official binary distribution checksum and wrapper JAR SHA-256), Gradle dependency lockfile verification (`npm run android:check` across settings, buildscript, app, and Capacitor subproject lockfiles), Android debug build and lint, emulator reading journey, production/build dependency audits, and dependency review. CI creates Gradle dependency graph artifacts with `contents: read`; the privileged `workflow_run` submit workflow accepts only successful CI runs caused by pushes to this repository's `master` branch. Always-evaluated `ci-gate` and `codeql-gate` checks enforce these required results. JavaScript/TypeScript and Java/Kotlin CodeQL run on pull requests and master pushes. Swift CodeQL uses a stub web directory with `TURNLEAF_REUSE_WEB_BUILD=true` on every `master` push, weekly schedule, and manual dispatch; pull-request Swift analysis and the unsigned iOS Simulator build run when iOS-related paths, workflows, or Capacitor packages change. Dependabot monitors npm, GitHub Actions, Android Gradle (CI fails closed until `npm run android:lock` refreshes lockfiles after manifest updates), and iOS Swift Package Manager pins in `Package.resolved`.
 
-Android release APKs are verified in CI with `scripts/verify-release-apk.mjs` (`apksigner` against `minSdkVersion` 24 explicitly pinned via `--cert-sha256` in both CI verifier steps to Turnleaf's production signing certificate SHA-256 `062acb01b22c972bdfe81f224131eb0ea186c1493d046f6dff1ae64f77903e6c`, plus `aapt2 dump badging` checks for `package: name='app.turnleaf.reader'`, non-debuggable manifest flags, and release `versionCode`/`versionName`), bound to immutable SHA-256 and version workflow outputs, and signed with OIDC-backed GitHub Artifact Attestations before publication. Verify a downloaded `app-release.apk` before installing and confirm the signer `certificate SHA-256 digest` (`Signer #1` or `V2 Signer:`) matches `062acb01b22c972bdfe81f224131eb0ea186c1493d046f6dff1ae64f77903e6c`:
+Android release APKs are verified in CI with `scripts/verify-release-apk.mjs` (`apksigner` against `minSdkVersion` 24 explicitly pinned via `--cert-sha256` in both CI verifier steps to Turnleaf's production signing certificate SHA-256 `062acb01b22c972bdfe81f224131eb0ea186c1493d046f6dff1ae64f77903e6c`, plus `aapt2 dump badging` checks for `package: name='app.turnleaf.reader'`, non-debuggable manifest flags, and release `versionCode`/`versionName`), bound to immutable SHA-256 and version workflow outputs, signed with OIDC-backed GitHub Artifact Attestations, and published alongside `app-release.apk.sha256` and `app-release.apk.intoto.jsonl`. Verify a downloaded `app-release.apk` before installing using the 40-character `Tested revision` SHA from the GitHub release notes (set `SOURCE_REF="refs/tags/<tag>"` for SemVer tag releases such as `refs/tags/v0.4.2`, or `SOURCE_REF="refs/heads/master"` for manual `master` dispatches such as `v0.3.5+282`) and confirm the signer `certificate SHA-256 digest` (`Signer #1` or `V2 Signer:`) matches `062acb01b22c972bdfe81f224131eb0ea186c1493d046f6dff1ae64f77903e6c`:
 
 ```bash
 sha256sum --check app-release.apk.sha256
+
+TESTED_REVISION="<40-char-tested-revision-sha>"
+SOURCE_REF="refs/heads/master"
+
+# Online check (confirms current repository ownership via the GitHub API):
 gh attestation verify app-release.apk \
   --repo sgerner/turnleaf \
-  --signer-workflow sgerner/turnleaf/.github/workflows/android-release.yml \
+  --signer-workflow "sgerner/turnleaf/.github/workflows/android-release.yml@${SOURCE_REF}" \
+  --source-ref "$SOURCE_REF" \
+  --source-digest "$TESTED_REVISION" \
   --deny-self-hosted-runners
+
+# Local-bundle check using the attached Sigstore bundle instead of fetching the attestation from GitHub:
+gh attestation verify app-release.apk \
+  --bundle app-release.apk.intoto.jsonl \
+  --repo sgerner/turnleaf \
+  --signer-workflow "sgerner/turnleaf/.github/workflows/android-release.yml@${SOURCE_REF}" \
+  --source-ref "$SOURCE_REF" \
+  --source-digest "$TESTED_REVISION" \
+  --deny-self-hosted-runners
+
 apksigner verify --min-sdk-version 24 --print-certs app-release.apk
 ```
+
+For air-gapped verification, export the trust roots on a connected machine with `gh attestation trusted-root > trusted_root.jsonl`, transfer that file alongside the APK and bundle, and add `--custom-trusted-root trusted_root.jsonl` to the local-bundle command above. Refresh the trusted-root file when importing new signed material, as described in [GitHub's offline verification guide](https://docs.github.com/en/actions/how-tos/secure-your-work/use-artifact-attestations/verify-attestations-offline).
+
+Pinning `--signer-workflow` (`@refs/heads/master` or `@refs/tags/<tag>`), `--source-ref`, and `--source-digest` rejects feature-branch OIDC certificates and mismatched commit digests. Per the `gh attestation verify` manual, `--bundle` validates `--repo` only against the repository and owner names recorded at signing time and cannot detect later renames or name reuse; run the online check (without `--bundle`) when network access is available to confirm current ownership. Releases through `v0.3.5+271` predate provenance attestations (`sha256sum` and `apksigner` only), and `v0.3.5+282` through `v0.4.0` support online attestation verification only because `app-release.apk.intoto.jsonl` was not attached to those releases.
 
 From a local checkout, `npm run android:verify-release -- app-release.apk` runs the same pinned certificate and manifest badging checks (pass `--version-name <X.Y.Z>` when verifying a clean SemVer tag release; `--cert-sha256` / `ANDROID_EXPECTED_CERT_SHA256` and `--allow-any-cert` / `ANDROID_ALLOW_ANY_CERT=true` are for local test keystores only).
 

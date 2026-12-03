@@ -12,6 +12,7 @@ export const zhHans: PartialMessages = {
   'common.light': '浅色',
   'common.dark': '深色',
   'common.opensInNewTab': '（在新标签页中打开）',
+  'confirm.errorFailed': '无法完成该操作，请重试。',
 
   // App shell, startup & release banner
   'app.openingAriaLabel': '正在打开 Turnleaf',
@@ -19,6 +20,7 @@ export const zhHans: PartialMessages = {
   'app.startupErrorTitle': '无法打开 Turnleaf',
   'app.updateAvailable': '发现新版本',
   'app.updateFoundAtStartup': '启动时检测到更新的 GitHub 版本。',
+  'app.updateFoundManual': '有更新的 GitHub 版本可用。',
   'app.downloadApk': '下载 APK',
   'app.releaseNotes': '更新日志',
   'app.enterAuthKey': '输入认证密钥',
@@ -67,6 +69,8 @@ export const zhHans: PartialMessages = {
   'onboarding.error.acceptHttp': '请确认您接受未加密的 HTTP 连接。',
   'onboarding.error.missingAuthKey': '请输入 Kavita 认证密钥。',
   'onboarding.error.noBookLibraries': '此账号没有书籍或轻小说书库。不支持其他媒体类型。',
+  'onboarding.error.apiNotFound404':
+    '在此地址未找到 Kavita API (404)。请检查服务器地址或反向代理子路径，或直接粘贴您的 Kavita OPDS 链接。',
   'onboarding.error.reconnectSaveFailed':
     '新地址测试成功，但无法保存本地配置。原连接和认证密钥已保留；请重试重新连接。',
   'onboarding.error.reconnectCleanupFailed':
@@ -75,6 +79,29 @@ export const zhHans: PartialMessages = {
   'onboarding.error.setupCleanupFailed':
     '连接成功，但无法保存本地配置，且未能清理认证密钥。请重试设置或在设置中删除服务器。',
   'onboarding.error.setupFailed': 'Turnleaf 无法完成设置。',
+  'onboarding.error.invalidServerUrl': '请输入有效的 HTTP 或 HTTPS Kavita 服务器地址。',
+  'onboarding.error.credentialSaveFailed': 'Turnleaf 无法将 Kavita 认证密钥保存到安全存储。',
+  'kavita.error.authRejected': 'Kavita 拒绝了此认证密钥。',
+  'kavita.error.network': '无法连接到 Kavita 服务器。请检查服务器地址和网络连接。',
+  'kavita.error.serverStatus': 'Kavita 返回了 HTTP {status}。',
+  'kavita.error.server': 'Kavita 返回了服务器错误。',
+  'kavita.error.invalidResponse': 'Kavita 返回了意外的响应。',
+  'kavita.error.redirectHttpsToHttp':
+    'Kavita 从 HTTPS 重定向到了不安全的 HTTP。请检查服务器的代理配置。',
+  'kavita.error.redirectHttpToHttps':
+    'Kavita 从 HTTP 重定向到了 HTTPS。请将已保存的地址更新为最终的 HTTPS 地址。',
+  'kavita.error.redirectDifferentServer':
+    'Kavita 重定向到了另一台服务器。请将已保存的地址更新为最终地址。',
+  'kavita.error.redirectOpaque':
+    'Kavita 发生了重定向，但浏览器无法安全验证目标地址。请将已保存的地址更新为 Kavita 的最终地址。',
+  'kavita.error.redirectUnsupportedStatus':
+    'Kavita 返回了 Turnleaf 无法跟随的重定向类型。请将已保存的地址更新为最终的 API 地址。',
+  'kavita.error.redirectMissingLocation': 'Kavita 重定向时未提供目标地址。',
+  'kavita.error.redirectInvalidLocation': 'Kavita 返回了无效的重定向地址。',
+  'kavita.error.redirectPostMethodChanged':
+    'Kavita 对 POST 请求返回了会改变请求方法的重定向状态码。请将已保存的地址更新为最终的 API 地址。',
+  'kavita.error.redirectTooMany': 'Kavita 重定向次数过多。请检查已保存的服务器地址。',
+  'kavita.error.redirectLoop': 'Kavita 发生了循环重定向。请检查已保存的服务器地址。',
 
   // Diagnostics panel
   'diagnostics.title': '诊断信息',
@@ -136,6 +163,10 @@ export const zhHans: PartialMessages = {
   'library.allAuthors': '全部作者',
   'library.series': '系列',
   'library.allSeries': '全部系列',
+  'library.clearFilterValue': '清除{label}筛选',
+  'library.filterSelectedAnnouncement': '{label}：{value}',
+  'library.filterMatchesShown': '有 {shown} 个可选项。',
+  'library.filterNoMatches': '没有匹配的选项。',
   'library.viewAriaLabel': '书库视图',
   'library.viewGrid': '网格',
   'library.viewList': '列表',
@@ -166,6 +197,7 @@ export const zhHans: PartialMessages = {
   'library.syncPendingOne': '{count} 条阅读进度等待同步。',
   'library.syncPendingOther': '{count} 条阅读进度等待同步。',
   'library.lastError': '最近错误：{error}',
+  'library.syncErrorHint': '请检查 Kavita 连接，或打开设置复制诊断信息。',
   'library.retrying': '正在重试…',
   'library.retrySync': '重试同步',
 
@@ -183,15 +215,23 @@ export const zhHans: PartialMessages = {
   'library.msg.incompleteDetails':
     'Kavita 返回了部分不完整的详情。可用书籍已更新，先前保存的条目已保留。如有缺失书籍，请打开设置复制诊断信息。',
   'library.msg.refreshAuthRejected': 'Kavita 拒绝了已保存的认证密钥。请在设置中更新。{savedBooks}',
-  'library.msg.refreshInvalidResponse': '{message} 请打开设置复制诊断信息。{savedBooks}',
+  'library.msg.refreshInvalidUrl': '已保存的 Kavita 服务器地址无效。请在设置中更新。{savedBooks}',
+  'library.msg.refreshNetworkFailed': '无法连接到 Kavita 服务器。{savedBooks}',
+  'library.msg.refreshHttpStatus': '刷新时 Kavita 返回了 HTTP {status}。{savedBooks}',
+  'library.msg.refreshInvalidResponse':
+    'Kavita 返回了意外的书库响应。请打开设置复制诊断信息。{savedBooks}',
   'library.msg.refreshFailed': '无法刷新 Kavita 书库。{savedBooks}',
   'library.msg.downloadBusy': '已有书籍正在下载或清理中。请等待完成后重试。',
   'library.msg.downloadOffline': '无网络连接。请连接到 Kavita 以下载此书。',
+  'library.msg.downloadCancelled': '已取消《{title}》的下载。',
   'library.msg.downloadingBook': '正在下载《{title}》…',
   'library.msg.downloadAuthRejected': 'Kavita 拒绝了此次下载的认证。请检查您的 API 密钥。',
   'library.msg.downloadDenied': 'Kavita 拒绝了下载请求。请检查账号的下载权限。',
+  'library.msg.downloadInvalidUrl': 'Kavita 下载地址无效。',
   'library.msg.downloadHttpStatus': '下载时 Kavita 返回了 HTTP {status}。',
   'library.msg.downloadConnectionFailed': 'Turnleaf 无法连接到 Kavita 以下载此书。',
+  'library.msg.downloadInvalidResponse': '下载期间 Kavita 返回了意外的响应。',
+  'library.msg.downloadValidationFailed': '下载的文件不是有效的 EPUB 归档文件。',
   'library.msg.downloadTransferFailed': '文件传输失败。',
   'library.msg.downloadSaveFailed': 'Turnleaf 无法将此书保存到本设备。',
   'library.msg.downloadCleanupFailed': 'Turnleaf 无法保存此书，也未能删除其本地文件。请重试清理。',
@@ -205,7 +245,6 @@ export const zhHans: PartialMessages = {
   'library.msg.removeStatusFailed':
     '《{title}》的文件已删除，但 Turnleaf 无法更新保存状态。请重试移除。',
   'library.msg.removeFailed': '无法移除《{title}》：{detail}',
-  'library.msg.openBusy': '请等待当前清理完成后再打开书籍。',
   'library.msg.openReadFailed': 'Turnleaf 无法读取已下载的书籍。文件已保留，请重试打开。',
   'library.msg.openProgressFailed': 'Turnleaf 无法加载已保存的阅读位置。请重试打开此书。',
   'library.msg.downloadedFileMissing': '已下载的文件丢失。请重新下载。',
@@ -220,20 +259,20 @@ export const zhHans: PartialMessages = {
   'library.msg.newerPositionSavedHere': '本设备已保存更新的阅读位置。请再次同步以上传。',
   'library.msg.savedPositionChangedResync': '已保存的阅读位置发生了变化。请再次同步重试。',
   'library.msg.markedAsRead': '已将《{title}》标记为已读。',
+  'library.msg.removedBook': '已从本设备移除《{title}》。',
   'library.msg.removeAllConfirmOne': '确定要从本设备移除 {count} 本已下载的书籍吗？',
   'library.msg.removeAllConfirmOther': '确定要从本设备移除 {count} 本已下载的书籍吗？',
   'library.msg.removedAllOne': '已移除 {count} 本已下载的书籍。Kavita 服务器未受影响。',
   'library.msg.removedAllOther': '已移除 {count} 本已下载的书籍。Kavita 服务器未受影响。',
-  'library.msg.noDownloadsToRemove': '没有可移除的已下载书籍。',
   'library.msg.removedPartialOne':
     '已移除 {succeeded} 个下载；{failed} 个无法移除（{names}）。请重试。',
   'library.msg.removedPartialOther':
     '已移除 {succeeded} 个下载；{failed} 个无法移除（{names}）。请重试。',
-  'library.msg.removeAllStatusFailed':
-    '已删除已下载的文件，但 Turnleaf 无法更新保存的下载状态。请重试移除下载。',
   'library.msg.removeAllCleanupFailed': '无法清除全部本地书籍文件：{detail}。请重试。',
   'library.msg.coverCacheCleared': '已清除封面缓存。',
   'library.msg.apiKeyUpdated': 'API 密钥已更新。',
+  'library.msg.serverAddressUpdated': '服务器地址已更新。',
+  'library.msg.previousAuthKeyRemoved': '已从本设备移除旧的认证密钥。',
   'library.msg.serverRemoved': '服务器已移除。重新添加后即可浏览书库。',
 
   // Book actions modal
@@ -252,6 +291,37 @@ export const zhHans: PartialMessages = {
   'bookActions.syncFurthestRead': '同步至最远阅读进度',
   'bookActions.markAsRead': '标记为已读',
   'bookActions.removeDownload': '移除下载',
+
+  // Library destructive action confirmations
+  'library.confirm.markDoneTitle': '将《{title}》标记为已读？',
+  'library.confirm.markDoneReplaceProgressHideOn':
+    '这将把已保存的阅读位置（已完成 {percent}%）替换为 100% 已读完，并将 100% 进度同步至 Kavita。当前已开启“隐藏已读完”，因此此书将从当前书库视图中隐藏。',
+  'library.confirm.markDoneReplaceProgressHideOff':
+    '这将把已保存的阅读位置（已完成 {percent}%）替换为 100% 已读完，并将 100% 进度同步至 Kavita。当前未开启“隐藏已读完”，因此此书仍会显示在书库中。',
+  'library.confirm.markDoneOverwriteProgressHideOn':
+    '这将把任何已保存的阅读位置覆盖为 100% 已读完，并将 100% 进度同步至 Kavita。当前已开启“隐藏已读完”，因此此书将从当前书库视图中隐藏。',
+  'library.confirm.markDoneOverwriteProgressHideOff':
+    '这将把任何已保存的阅读位置覆盖为 100% 已读完，并将 100% 进度同步至 Kavita。当前未开启“隐藏已读完”，因此此书仍会显示在书库中。',
+  'library.confirm.removePermanentTitle': '永久移除《{title}》？',
+  'library.confirm.removePermanentBody':
+    'Kavita 已不再提供此书，Turnleaf 无法重新下载该 EPUB。移除唯一的本地副本会将此书从您的书库中永久移除。',
+  'library.confirm.removePermanentAction': '永久移除',
+  'library.confirm.removeFailedRetry': '无法移除《{title}》：{detail}。请重试。',
+  'library.confirm.removeAllTitleOne': '移除 {count} 本已下载的书籍？',
+  'library.confirm.removeAllTitleOther': '移除 {count} 本已下载的书籍？',
+  'library.confirm.removeAllBodyOne':
+    '这将从本设备删除 {count} 个本地 EPUB 文件。您的阅读进度仍会保留，Kavita 服务器不受影响。',
+  'library.confirm.removeAllBodyOther':
+    '这将从本设备删除 {count} 个本地 EPUB 文件。您的阅读进度仍会保留，Kavita 服务器不受影响。',
+  'library.confirm.removeAllMissingOneOfOne':
+    '这将从本设备删除 {count} 个本地 EPUB 文件。其中 {missing} 本书在 Kavita 上已不可用，将从您的书库中永久移除。',
+  'library.confirm.removeAllMissingOneOfOther':
+    '这将从本设备删除 {count} 个本地 EPUB 文件。其中 {missing} 本书在 Kavita 上已不可用，将从您的书库中永久移除。',
+  'library.confirm.removeAllMissingOtherOfOther':
+    '这将从本设备删除 {count} 个本地 EPUB 文件。其中 {missing} 本书在 Kavita 上已不可用，将从您的书库中永久移除。',
+  'library.confirm.removeAllChanged':
+    '在此确认窗口打开期间，已下载的书籍发生了变化。请查看更新后的提示并再次确认。',
+  'library.confirm.removeAllAction': '移除下载',
 
   // Sync conflict modal
   'conflict.title': '选择续读位置',
@@ -287,6 +357,9 @@ export const zhHans: PartialMessages = {
   'settings.serverLabel': '服务器',
   'settings.addressLabel': '地址',
   'settings.changeServerAddress': '更改服务器地址',
+  'settings.changeAddressHelp':
+    '仅当新地址指向同一个 Kavita 服务器和书库时使用此选项。“替换 API 密钥”留空即可保留当前密钥，也可直接粘贴 Kavita OPDS 链接。',
+  'settings.saveAddress': '保存地址',
   'settings.plainHttpWarning':
     '当前已启用明文 HTTP。同一网络中的其他人可能会看到您的阅读流量和 Kavita 认证密钥。强烈建议使用 HTTPS。',
   'settings.replaceApiKey': '替换 API 密钥',
@@ -296,7 +369,19 @@ export const zhHans: PartialMessages = {
   'settings.error.enterNewKey': '请输入新的 Kavita 认证密钥。',
   'settings.error.updateApiKeyOffline': '无网络连接。请连接到 Kavita 以更新 API 密钥。',
   'settings.error.noBookLibraries': '此账号没有书籍或轻小说书库。仅支持 EPUB 书籍。',
+  'settings.error.credentialSaveFailed': '新密钥验证成功，但 Turnleaf 无法将其保存到安全存储。',
+  'settings.error.updateAddressFailed': 'Turnleaf 无法更新服务器地址。',
   'settings.error.updateApiKeyFailed': 'Turnleaf 无法更新 API 密钥。',
+  'settings.warning.staleCredentialCleanup':
+    '服务器地址已更新，但无法从本设备移除旧的认证密钥。请重试清理以将其移除。',
+  'settings.warning.staleCredentialPersistFailed':
+    '服务器地址已更新，但无法移除旧的认证密钥，也无法记录待清理状态。请在关闭 Turnleaf 前重试清理。',
+  'settings.warning.staleCredentialRetryFailed':
+    'Turnleaf 仍无法从本设备移除旧的认证密钥。请稍后再次重试清理。',
+  'settings.warning.staleCredentialRetryPersistFailed':
+    'Turnleaf 仍无法移除旧的认证密钥或保存本地清理状态。请在关闭 Turnleaf 前重试清理。',
+  'settings.warning.staleCredentialStatusPersistFailed':
+    '旧的认证密钥已移除，但无法保存本地清理状态。请重试清理以消除此提示。',
   'settings.deleteServer': '删除服务器',
   'settings.storageTitle': '存储与维护',
   'settings.storageDescription':
@@ -304,24 +389,30 @@ export const zhHans: PartialMessages = {
   'settings.clearCoverCache': '清除封面缓存',
   'settings.removeAllDownloads': '移除全部已下载书籍',
   'settings.downloadedStorage': '已下载占用空间',
+  'settings.megabytes': '{value} MB',
+  'settings.updatesTitle': '应用更新',
+  'settings.updatesDescription':
+    '当前版本：{version}。检查 GitHub Releases 是否有更新的已签名 Android APK。',
+  'settings.checkForUpdates': '检查更新',
+  'settings.checkingForUpdates': '正在检查更新…',
+  'settings.noUpdatesFound': '未发现比 Turnleaf {version} 更新的版本。',
+  'settings.updatesOffline': '请连接网络后再检查更新。',
   'settings.deleteServerConfirmTitle': '确定要删除此服务器吗？',
   'settings.deleteServerConfirmBody':
     '这将从本设备移除服务器连接、已下载的书籍、缓存的封面以及本地阅读进度。',
   'settings.deleting': '正在删除…',
   'settings.deleteNow': '立即删除',
-  'settings.error.deleteServerBusy': '请等待当前下载或清理完成后再删除服务器。',
-  'settings.error.deleteServerCleanupFailedOne':
-    '无法移除 {count} 个本地下载。请在删除此服务器前重试清理。',
-  'settings.error.deleteServerCleanupFailedOther':
-    '无法移除 {count} 个本地下载。请在删除此服务器前重试清理。',
   'settings.error.deleteServerPartial':
     '认证密钥已移除，但无法清除本地服务器配置。请重试“删除服务器”以完成清理。',
+  'settings.error.deleteServerCredentialFailed':
+    '无法从安全存储中移除已保存的 Kavita 认证密钥。连接已保留；请重试“删除服务器”。',
   'settings.error.deleteServerDetail':
     '无法安全移除服务器：{detail} 连接已保留；请重试“删除服务器”。',
   'settings.error.deleteServerGeneric': '无法安全移除服务器。连接已保留；请重试“删除服务器”。',
 
   // Reader shell, toolbar & navigation
   'reader.openingBook': '正在打开书籍…',
+  'reader.sectionFallback': '第 {index} 节',
   'reader.documentTitlePage': '第 {page} 页',
   'reader.selectedTextAriaLabel': '已选文本',
   'reader.highlight': '高亮',
@@ -329,13 +420,13 @@ export const zhHans: PartialMessages = {
   'reader.copyText': '复制文本',
   'reader.liveLocation': '{section}，第 {page} / {total} 页，已完成 {progress}。',
   'reader.keyboardHelp':
-    '使用左方向键或 Page Up 翻到上一页，使用右方向键、Page Down 或空格键翻到下一页。按 Escape 关闭已打开的阅读器面板或清除选中文本。',
+    '使用左方向键、上方向键、Page Up 或 Shift+空格键翻到上一页，使用右方向键、下方向键、Page Down 或空格键翻到下一页。按 Escape 关闭已打开的阅读器面板或清除选中文本。',
   'reader.pageNavigationAriaLabel': '页面导航',
   'reader.previousPage': '上一页',
   'reader.nextPage': '下一页',
   'reader.showControls': '显示阅读控件',
   'reader.hideControls': '隐藏阅读控件',
-  'reader.returnToLinkAriaLabel': '返回跳转链接前的位置',
+  'reader.returnToLinkAriaLabel': '返回链接前的位置',
   'reader.returnToLink': '返回链接前',
   'reader.bookProgressAriaLabel': '书籍阅读进度',
   'reader.toolbar.backAriaLabel': '返回书库',
@@ -353,7 +444,6 @@ export const zhHans: PartialMessages = {
   'reader.toolbar.search': '搜索',
   'reader.toolbar.syncTitle': '同步最新阅读位置',
   'reader.toolbar.sync': '同步',
-  'reader.closePanelAriaLabel': '关闭阅读器面板',
   'reader.showReadingDetails': '显示阅读详情',
   'reader.hideReadingDetails': '隐藏阅读详情',
   'reader.showReadingDetailsAriaLabel': '显示阅读详情，已完成 {progress}',
@@ -401,6 +491,26 @@ export const zhHans: PartialMessages = {
   'reader.search.stillOpening': '阅读器仍在打开中。',
   'reader.search.failed': '无法完成搜索。',
   'reader.search.resultUnavailable': '当前 EPUB 中已无法找到该搜索结果。',
+  'reader.search.findAll': '全部结果',
+  'reader.search.continueResults': '继续显示结果',
+  'reader.search.allResultsAriaLabel': '显示全部搜索结果',
+  'reader.search.scanningProgress': '正在搜索第 {current} / {total} 章…',
+  'reader.search.scanningProgressWithMatches':
+    '正在搜索第 {current} / {total} 章（已找到 {count} 处）…',
+  'reader.search.limitWarning': '每批最多显示 {max} 个匹配项。继续加载更多结果，或缩小搜索范围。',
+  'reader.search.matchBarAriaLabel': '搜索匹配导航',
+  'reader.search.previousMatch': '上一个',
+  'reader.search.previousMatchAriaLabel': '上一个搜索匹配',
+  'reader.search.nextMatch': '下一个',
+  'reader.search.nextMatchAriaLabel': '下一个搜索匹配',
+  'reader.search.returnBeforeSearch': '返回原页',
+  'reader.search.returnBeforeSearchAriaLabel': '返回搜索前的页面',
+  'reader.search.closeMatchBar': '关闭',
+  'reader.search.closeMatchBarAriaLabel': '关闭搜索匹配栏',
+  'reader.search.matchPositionInSection': '{section} · 第 {index} / {total} 处',
+  'reader.search.matchWrappedStart': '已从全书开头继续查找。',
+  'reader.search.matchWrappedEnd': '已从全书末尾继续查找。',
+  'reader.search.returnLocationUnavailable': '当前 EPUB 中已无法找到此次搜索前的页面。',
 
   // Reader bookmarks & history panel
   'reader.bookmarks.title': '书签与历史',
@@ -413,9 +523,14 @@ export const zhHans: PartialMessages = {
   'reader.bookmarks.nameAriaLabel': '书签名称',
   'reader.bookmarks.renameAriaLabel': '重命名 {label}',
   'reader.bookmarks.deleteAriaLabel': '删除 {label}',
+  'reader.bookmarks.deleteConfirmTitle': '删除书签？',
+  'reader.bookmarks.deleteConfirmBody': '从本设备删除书签“{label}”？此操作无法撤销。',
+  'reader.bookmarks.deleteConfirmAction': '删除书签',
+  'reader.bookmarks.deleted': '已删除书签“{label}”。',
   'reader.bookmarks.limitReached': '每本书最多保存 {max} 个书签。请先删除一个书签再添加。',
   'reader.bookmarks.recentTitle': '最近位置',
   'reader.bookmarks.recentEmpty': '最近的翻页位置会显示在这里。',
+  'reader.bookmarks.currentPage': '当前页',
 
   // Reader highlights & notes panel
   'reader.annotations.title': '高亮与笔记',
@@ -428,6 +543,20 @@ export const zhHans: PartialMessages = {
   'reader.annotations.passageOnPage': '当前页段落',
   'reader.annotations.passageOption': '段落 {index}：{preview}',
   'reader.annotations.savedTitle': '已保存的高亮',
+  'reader.annotations.searchLabel': '搜索高亮与笔记',
+  'reader.annotations.searchPlaceholder': '搜索段落、笔记或章节',
+  'reader.annotations.sortLabel': '排序方式',
+  'reader.annotations.sortReadingOrder': '阅读顺序',
+  'reader.annotations.sortNewest': '最新优先',
+  'reader.annotations.chapterFilterLabel': '章节',
+  'reader.annotations.allChapters': '全部章节',
+  'reader.annotations.noteFilterLabel': '筛选',
+  'reader.annotations.filterAll': '全部高亮',
+  'reader.annotations.filterWithNotes': '含笔记',
+  'reader.annotations.filterWithoutNotes': '仅高亮',
+  'reader.annotations.filteredCount': '显示 {visible} / {total} 条',
+  'reader.annotations.noMatches': '没有符合筛选条件的高亮。',
+  'reader.annotations.clearFilters': '清除筛选',
   'reader.annotations.exportMarkdown': '导出 Markdown',
   'reader.annotations.copyMarkdown': '复制 Markdown',
   'reader.annotations.exportedMarkdown': '已导出的 Markdown',
@@ -435,14 +564,25 @@ export const zhHans: PartialMessages = {
   'reader.annotations.editNote': '编辑笔记',
   'reader.annotations.editNoteAriaLabel': '编辑“{excerpt}”的笔记',
   'reader.annotations.deleteHighlightAriaLabel': '删除高亮“{excerpt}”',
+  'reader.annotations.deleteHighlightTitle': '删除高亮？',
+  'reader.annotations.deleteHighlightAndNoteTitle': '删除高亮和笔记？',
+  'reader.annotations.deleteHighlightBody': '这将从本设备永久删除已保存的高亮。',
+  'reader.annotations.deleteHighlightAndNoteBody': '这将从本设备永久删除已保存的高亮和笔记。',
+  'reader.annotations.deleteHighlightConfirm': '删除高亮',
+  'reader.annotations.previewExcerpt': '“{excerpt}”',
+  'reader.annotations.previewNote': '笔记：{note}',
+  'reader.annotations.highlightDeleted': '高亮已删除。',
+  'reader.annotations.highlightAndNoteDeleted': '高亮和笔记已删除。',
   'reader.annotations.highlightSaved': '高亮已保存。',
   'reader.annotations.highlightAndNoteSaved': '高亮和笔记已保存。',
   'reader.annotations.limitReached': '每本书最多保存 {max} 条高亮。请先删除一条再添加。',
   'reader.annotations.selectionCopied': '已复制选中文本。',
   'reader.annotations.selectionCopyFailed': 'Turnleaf 无法复制所选内容。',
   'reader.annotations.markdownCopied': '已复制 Markdown。',
+  'reader.annotations.savedMarkdown': '已将 Markdown 保存为 {filename}。',
   'reader.annotations.savedToDocuments': '已保存到文档目录：{filename}。',
   'reader.annotations.copyFallback': '请从下方文本框复制 Markdown。',
+  'reader.annotations.markdownHeading': '《{title}》的笔记',
 
   // Reader sync & errors
   'reader.sync.confirmTitle': '跳转到 Kavita 的最新位置？',
@@ -462,10 +602,26 @@ export const zhHans: PartialMessages = {
   'reader.error.linkLocationUnavailable': '当前 EPUB 中已无法找到跳转链接前的位置。',
   'reader.error.pageDisplayFailed': '无法显示此页。请尝试重新打开书籍。',
 
+  // Reader illustration viewer
+  'reader.imageViewer.title': '插图查看器',
+  'reader.imageViewer.closeAriaLabel': '关闭插图查看器',
+  'reader.imageViewer.zoomOut': '缩小',
+  'reader.imageViewer.zoomIn': '放大',
+  'reader.imageViewer.fit': '适应屏幕',
+  'reader.imageViewer.fitAriaLabel': '将插图适应屏幕大小',
+  'reader.imageViewer.actualSize': '100%',
+  'reader.imageViewer.actualSizeAriaLabel': '按 100% 原始尺寸显示插图',
+  'reader.imageViewer.zoomLevel': '{percent}%',
+  'reader.imageViewer.canvasAriaLabel': '可交互插图画布',
+  'reader.imageViewer.keyboardHelp':
+    '使用加减键或工具栏按钮缩放，放大后使用方向键或拖动平移，按 Escape 关闭。',
+  'reader.imageViewer.illustrationAlt': '书籍插图',
+
   // Book accessibility labels
   'bookLabels.byAuthor': '作者 {author}',
   'bookLabels.removedFromServer': '已从服务器移除',
   'bookLabels.updateAvailable': '有可用更新',
+  'bookLabels.cancelDownloadFor': '取消《{title}》的下载',
   'bookLabels.downloadProgressFor': '《{title}》的下载进度',
   'bookLabels.downloadInProgress': '正在下载',
   'bookLabels.percentDownloaded': '已下载 {percent}%',

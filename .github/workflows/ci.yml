@@ -17,6 +17,7 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
+  actions: read
   contents: read
 
 jobs:
@@ -42,6 +43,12 @@ jobs:
       - name: Detect iOS changes
         id: ios_changes
         env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_API_URL: ${{ github.api_url }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          GITHUB_WORKFLOW_FILE: ci.yml
+          GITHUB_BRANCH: ${{ github.ref_name }}
+          GITHUB_RUN_ID: ${{ github.run_id }}
           GITHUB_EVENT_NAME: ${{ github.event_name }}
           PULL_REQUEST_BASE_SHA: ${{ github.event.pull_request.base.sha }}
           PULL_REQUEST_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
@@ -57,11 +64,26 @@ jobs:
           cache: gradle
           cache-read-only: ${{ github.event_name == 'pull_request' }}
 
+      - name: Validate Gradle Wrapper
+        uses: gradle/actions/wrapper-validation@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+
       - name: Set up Android SDK
         uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4.0.4
 
       - name: Install dependencies
         run: npm ci
+
+      - name: Derive build version
+        run: |
+          set -eu
+          BASE_VERSION="$(node -p "require('./package.json').version")"
+          if [ "${GITHUB_REF_TYPE}" = "tag" ]; then
+            VERSION_NAME="${BASE_VERSION}"
+          else
+            VERSION_NAME="${BASE_VERSION}+${GITHUB_RUN_NUMBER}"
+          fi
+          echo "TURNLEAF_VERSION_NAME=${VERSION_NAME}" >> "$GITHUB_ENV"
+          echo "TURNLEAF_VERSION_CODE=${GITHUB_RUN_NUMBER}" >> "$GITHUB_ENV"
 
       - name: Run web quality gates
         run: npm run verify
@@ -78,6 +100,11 @@ jobs:
           path: dist
           if-no-files-found: error
 
+      - name: Verify Android Gradle lockfiles and wrapper
+        env:
+          TURNLEAF_REUSE_WEB_BUILD: 'true'
+        run: npm run android:check
+
       - name: Build Android debug APK
         env:
           TURNLEAF_REUSE_WEB_BUILD: 'true'
@@ -87,6 +114,15 @@ jobs:
         env:
           TURNLEAF_REUSE_WEB_BUILD: 'true'
         run: npm run android:lint
+
+      - name: Generate and upload Gradle dependency graph
+        if: github.event_name == 'push' && github.ref == 'refs/heads/master'
+        uses: gradle/actions/dependency-submission@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+        with:
+          build-root-directory: android
+          dependency-graph: generate-and-upload
+          cache-disabled: true
+          artifact-retention-days: 1
 
       - name: Verify Android Capacitor sync and manifests
         run: |
