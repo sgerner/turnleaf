@@ -3,6 +3,7 @@
 ## Unreleased
 
 - fix: run reader chrome concurrently and reflow EPUB columns in place
+- fix: preserve keyboard focus when switching views or clearing library filters
 - fix: keep Kavita EPUB catalogs scoped to book and light novel libraries
 - feat: retain Kavita volume order and show book synopses and continuation
 - feat: adjust EPUB letter spacing and word spacing

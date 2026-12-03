@@ -4019,8 +4019,11 @@ describe('Reader mount lifecycle and TOC accessibility', () => {
     });
 
     const nextBtn = matchBar!.querySelector<HTMLButtonElement>('[aria-label="Next search match"]')!;
-    nextBtn.click();
+    nextBtn.focus();
+    flushSync(() => nextBtn.click());
+    nextBtn.blur();
     await settle();
+    expect(document.activeElement).toBe(nextBtn);
 
     expect(stepSearchMock).toHaveBeenLastCalledWith(
       'lantern',
