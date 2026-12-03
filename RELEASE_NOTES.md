@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- fix: settle canceled Kavita reads during native requests and transport checks
+
 - feat: follow Android per-app languages and preserve scripts in library search
 
 - fix: verify SQLite locks and handle closure during cold reset
