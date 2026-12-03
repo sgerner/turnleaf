@@ -320,7 +320,10 @@ export function normalizeLibraries(payload: unknown): KavitaLibrary[] {
   });
 }
 
-export function normalizeSeriesPage(payload: unknown): KavitaSeries[] {
+export function normalizeSeriesPage(
+  payload: unknown,
+  allowedLibraryIds?: ReadonlySet<number>,
+): KavitaSeries[] {
   if (!Array.isArray(payload)) throw new KavitaPayloadError('$', 'array', payload);
   const result: KavitaSeries[] = [];
   for (let index = 0; index < payload.length; index += 1) {
@@ -328,11 +331,12 @@ export function normalizeSeriesPage(payload: unknown): KavitaSeries[] {
     const format = integer(row.format);
     // Other Kavita media are irrelevant to an EPUB reader; their metadata must not block it.
     if (format !== undefined && NON_EPUB_FORMATS.has(format)) continue;
+    const libraryId = id(row.libraryId, '$', index, 'libraryId');
+    if (allowedLibraryIds && !allowedLibraryIds.has(libraryId)) continue;
     if (format !== 3) {
       fallback(SERIES_ENDPOINT, formatPath('$', index, 'format'), row.format, 'known format');
     }
     const idValue = id(row.id, '$', index, 'id');
-    const libraryId = id(row.libraryId, '$', index, 'libraryId');
     const hasCoverImage = optionalBoolean(row.hasCoverImage);
     const coverImageLocked = optionalBoolean(row.coverImageLocked);
     const lastModifiedUtc = optionalDate(row.lastModifiedUtc);
