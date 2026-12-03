@@ -2179,6 +2179,9 @@ describe('ReaderSession', () => {
 
     // Also verify an in-flight multi-step server display superseded during a resize settles on the final CFI.
     mockRendition.display.mockClear();
+    const secondChapter = document.implementation.createHTMLDocument('second-chapter');
+    secondChapter.body.append(secondChapter.createElement('p'));
+    mockRendition.setContents([{ document: secondChapter, sectionIndex: 1 }]);
     let resolveInFlightSection: (() => void) | undefined;
     mockRendition.display.mockImplementationOnce(
       () =>
@@ -2204,7 +2207,7 @@ describe('ReaderSession', () => {
     expect(onLocation.mock.calls.at(-1)?.[0]).toEqual(
       expect.objectContaining({ cfi: finalCfi, href: 'second.xhtml' }),
     );
-    expect(onLocation.mock.calls.at(-1)?.[1]).toBe('jump');
+    expect(onLocation.mock.calls.at(-1)?.[1]).toBe('navigation');
 
     mockRendition.display.mockClear();
     session.applyAppearance({ ...defaultAppearance, fontSize: 24 });
@@ -2292,198 +2295,6 @@ describe('ReaderSession', () => {
 
     expect(onLocation.mock.calls.at(-1)?.[1]).toBe('restore');
     expect(onLocation.mock.calls.at(-1)).toHaveLength(2);
-    session.destroy();
-  });
-
-  it('distinguishes page turns from explicit display and CFI jumps', async () => {
-    mockBook.spine.sections = [{ href: 'chapter.xhtml', index: 0 }];
-    const onLocation = vi.fn();
-    const session = new ReaderSession('book.epub');
-    await session.open(
-      document.createElement('div'),
-      null,
-      null,
-      null,
-      defaultAppearance,
-      onLocation,
-      vi.fn(),
-    );
-    const relocated = getRenditionListener('relocated');
-
-    relocated(location('page-1'));
-    expect(onLocation.mock.calls.at(-1)?.[1]).toBe('restore');
-
-    mockRendition.next.mockImplementationOnce(async () => {
-      relocated(location('page-2'));
-    });
-    await session.next();
-    expect(onLocation.mock.calls.at(-1)?.[1]).toBe('navigation');
-
-    mockRendition.prev.mockImplementationOnce(async () => {
-      relocated(location('page-1'));
-    });
-    await session.previous();
-    expect(onLocation.mock.calls.at(-1)?.[1]).toBe('navigation');
-
-    mockRendition.display.mockImplementationOnce(async () => {
-      relocated(location('chapter-start'));
-    });
-    await session.display('chapter.xhtml');
-    expect(onLocation.mock.calls.at(-1)?.[1]).toBe('jump');
-
-    mockRendition.display.mockImplementationOnce(async () => {
-      relocated(location('chapter-start'));
-    });
-    await expect(session.displayCfi('chapter-start')).resolves.toBe(true);
-    expect(onLocation.mock.calls.at(-1)?.[1]).toBe('jump');
-
-    mockRendition.display.mockImplementationOnce(async () => {
-      relocated(location('search-hit'));
-    });
-    await expect(session.displayCfi('search-hit', 'search')).resolves.toBe(true);
-    expect(onLocation.mock.calls.at(-1)?.[1]).toBe('search');
-
-    relocated(location('reflow-cfi'));
-    expect(onLocation.mock.calls.at(-1)?.[1]).toBe('restore');
-    session.destroy();
-  });
-
-  it('binds deferred prior relocations to their originating operations so only the jump destination is reported as jump', async () => {
-    mockBook.spine.sections = [
-      { href: 'first.xhtml', index: 0 },
-      { href: 'second.xhtml', index: 1 },
-    ];
-    const onLocation = vi.fn();
-    const session = new ReaderSession('book.epub');
-    await session.open(
-      document.createElement('div'),
-      null,
-      null,
-      null,
-      defaultAppearance,
-      onLocation,
-      vi.fn(),
-    );
-    const relocated = getRenditionListener('relocated');
-    const click = getRenditionListener('click');
-    const contents = {
-      window: { getSelection: () => ({ isCollapsed: true }) },
-    };
-
-    relocated(location('page-1'));
-    onLocation.mockClear();
-
-    // 1. Deferred same-CFI appearance reflow relocation arrives while an async jump is pending.
-    session.applyAppearance({ ...defaultAppearance, fontSize: defaultAppearance.fontSize + 2 });
-
-    let finishFirstJump!: () => void;
-    mockRendition.display.mockImplementationOnce(
-      () =>
-        new Promise<void>((resolve) => {
-          finishFirstJump = () => {
-            relocated(location('jump-dest-1'));
-            resolve();
-          };
-        }),
-    );
-    const firstJump = session.displayCfi('jump-dest-1');
-
-    relocated(location('page-1'));
-    finishFirstJump();
-    await expect(firstJump).resolves.toBe(true);
-
-    expect(onLocation.mock.calls.map(([loc, origin]) => [loc.cfi, origin])).toEqual([
-      ['page-1', 'restore'],
-      ['jump-dest-1', 'jump'],
-    ]);
-    onLocation.mockClear();
-
-    // 2. Deferred boundary previous() same-CFI relocation arrives after display() is queued.
-    await session.previous();
-    await session.display('second.xhtml');
-
-    relocated(location('jump-dest-1'));
-    relocated(location('chapter-2-start'));
-
-    expect(onLocation.mock.calls.map(([loc, origin]) => [loc.cfi, origin])).toEqual([
-      ['jump-dest-1', 'restore'],
-      ['chapter-2-start', 'jump'],
-    ]);
-    onLocation.mockClear();
-
-    // 3. Deferred page-turn next() relocation arrives after displayCfi() is queued.
-    await session.next();
-    await expect(session.displayCfi('jump-dest-3')).resolves.toBe(true);
-
-    relocated(location('chapter-2-page-2'));
-    relocated(location('jump-dest-3'));
-
-    expect(onLocation.mock.calls.map(([loc, origin]) => [loc.cfi, origin])).toEqual([
-      ['chapter-2-page-2', 'navigation'],
-      ['jump-dest-3', 'jump'],
-    ]);
-    onLocation.mockClear();
-
-    // 4. Deferred internal link relocation and superseded jump relocation before final destination.
-    const internalLink = document.createElement('a');
-    internalLink.setAttribute('href', '#footnote-1');
-    click({ target: internalLink, clientX: 100 }, contents);
-    await session.display('first.xhtml');
-    await expect(session.displayCfi('final-jump-dest')).resolves.toBe(true);
-
-    relocated(location('footnote-1-cfi'));
-    relocated(location('superseded-first-chapter'));
-    relocated(location('final-jump-dest'));
-
-    expect(
-      onLocation.mock.calls.map(([loc, origin, returnTarget]) => [loc.cfi, origin, returnTarget]),
-    ).toEqual([
-      [
-        'footnote-1-cfi',
-        'link',
-        { cfi: 'jump-dest-3', href: 'chapter.xhtml', linkHref: '#footnote-1' },
-      ],
-      ['superseded-first-chapter', 'restore', undefined],
-      ['final-jump-dest', 'jump', undefined],
-    ]);
-    expect(onLocation.mock.calls.filter(([, origin]) => origin === 'jump')).toHaveLength(1);
-
-    session.destroy();
-  });
-
-  it('collapses active iframe selection ranges on clearSelection', async () => {
-    const removeHookRanges = vi.fn();
-    const removeRenditionRanges = vi.fn();
-
-    const session = new ReaderSession('book.epub');
-    await session.open(
-      document.createElement('div'),
-      null,
-      null,
-      null,
-      defaultAppearance,
-      vi.fn(),
-      vi.fn(),
-      vi.fn(),
-    );
-    const registerSelection = mockRendition.hooks.content.register.mock.calls[1]?.[0];
-    registerSelection({
-      window: { closed: false, getSelection: () => ({ removeAllRanges: removeHookRanges }) },
-      document: new Document(),
-      cfiFromRange: () => 'cfi-1',
-    });
-    mockRendition.getContents.mockReturnValueOnce([
-      {
-        window: {
-          closed: false,
-          getSelection: () => ({ removeAllRanges: removeRenditionRanges }),
-        },
-      },
-    ]);
-
-    session.clearSelection();
-    expect(removeHookRanges).toHaveBeenCalledOnce();
-    expect(removeRenditionRanges).toHaveBeenCalledOnce();
     session.destroy();
   });
 
@@ -3364,107 +3175,6 @@ describe('ReaderSession', () => {
     expect(onTap.mock.calls).toEqual(
       Array.from({ length: 4 }, () => [['previous'], ['center'], ['next']]).flat(),
     );
-    session.destroy();
-  });
-
-  it('aborts a display that is in flight during a resize and preserves the final CFI', async () => {
-    const resizeCallbacks: ResizeObserverCallback[] = [];
-    class TestResizeObserver {
-      constructor(callback: ResizeObserverCallback) {
-        resizeCallbacks.push(callback);
-      }
-      observe(): void {}
-      disconnect(): void {}
-    }
-    vi.stubGlobal('ResizeObserver', TestResizeObserver);
-
-    const viewport = document.createElement('div');
-    vi.spyOn(viewport, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 412, 826));
-
-    const onLocation = vi.fn();
-    const session = new ReaderSession('book.epub');
-    await session.open(viewport, null, null, null, defaultAppearance, onLocation, vi.fn());
-    const relocated = getRenditionListener('relocated');
-    relocated(location('epubcfi(/6/6!/4/2/1:0)'));
-    mockRendition.display.mockClear();
-
-    // 1. In-flight display aborts during a viewport resize with no replacement jump:
-    //    navigation state resets cleanly and post-resize relocation keeps the prior CFI as restore.
-    let abortFirstDisplay!: (reason?: unknown) => void;
-    mockRendition.display.mockImplementationOnce(
-      () =>
-        new Promise<void>((_resolve, reject) => {
-          abortFirstDisplay = reject;
-        }),
-    );
-
-    const abortedJump = session.displayCfi('epubcfi(/6/8!/4/2/1:0)');
-    await Promise.resolve();
-    expect(mockRendition.display).toHaveBeenCalledExactlyOnceWith('epubcfi(/6/8!/4/2/1:0)');
-
-    resizeCallbacks[0]?.(
-      [{ contentRect: { width: 412, height: 891 } } as ResizeObserverEntry],
-      {} as ResizeObserver,
-    );
-    expect(mockRendition.resize).toHaveBeenCalledExactlyOnceWith(412, 891);
-
-    abortFirstDisplay(new DOMException('Display aborted during resize', 'AbortError'));
-    await expect(abortedJump).resolves.toBe(false);
-
-    relocated(location('epubcfi(/6/6!/4/2/1:0)'));
-    expect(onLocation.mock.calls.at(-1)?.[0].cfi).toBe('epubcfi(/6/6!/4/2/1:0)');
-    expect(onLocation.mock.calls.at(-1)?.[1]).toBe('restore');
-
-    mockRendition.display.mockClear();
-    session.applyAppearance({ ...defaultAppearance, fontSize: defaultAppearance.fontSize + 2 });
-    expect(mockRendition.display).toHaveBeenCalledExactlyOnceWith('epubcfi(/6/6!/4/2/1:0)');
-
-    // 2. In-flight display aborts during a resize after a newer jump supersedes it:
-    //    stale abort does not clear the newer jump and final CFI settles on the replacement target.
-    mockRendition.display.mockClear();
-    let abortSupersededDisplay!: (reason?: unknown) => void;
-    let resolveFinalDisplay!: () => void;
-    mockRendition.display
-      .mockImplementationOnce(
-        () =>
-          new Promise<void>((_resolve, reject) => {
-            abortSupersededDisplay = reject;
-          }),
-      )
-      .mockImplementationOnce(
-        () =>
-          new Promise<void>((resolve) => {
-            resolveFinalDisplay = () => {
-              relocated(location('epubcfi(/6/10!/4/2/1:0)'));
-              resolve();
-            };
-          }),
-      );
-
-    const supersededJump = session.displayCfi('epubcfi(/6/8!/4/2/1:0)');
-    await Promise.resolve();
-
-    resizeCallbacks[0]?.(
-      [{ contentRect: { width: 891, height: 412 } } as ResizeObserverEntry],
-      {} as ResizeObserver,
-    );
-    expect(mockRendition.resize).toHaveBeenLastCalledWith(891, 412);
-
-    const finalJump = session.displayCfi('epubcfi(/6/10!/4/2/1:0)');
-    await Promise.resolve();
-
-    abortSupersededDisplay(new DOMException('Display aborted during resize', 'AbortError'));
-    await expect(supersededJump).resolves.toBe(false);
-
-    resolveFinalDisplay();
-    await expect(finalJump).resolves.toBe(true);
-
-    expect(onLocation.mock.calls.at(-1)?.[0].cfi).toBe('epubcfi(/6/10!/4/2/1:0)');
-    expect(onLocation.mock.calls.at(-1)?.[1]).toBe('jump');
-
-    mockRendition.display.mockClear();
-    session.applyAppearance({ ...defaultAppearance, fontSize: defaultAppearance.fontSize + 4 });
-    expect(mockRendition.display).toHaveBeenCalledExactlyOnceWith('epubcfi(/6/10!/4/2/1:0)');
     session.destroy();
   });
 
@@ -5202,6 +4912,10 @@ describe('ReaderSession', () => {
     );
     mockRendition.display.mockClear();
 
+    const resolvedCfi = 'epubcfi(/6/4!/4/2/1:0)';
+    Object.assign(mockRendition, {
+      currentLocation: () => location(resolvedCfi, 'second.xhtml', 1),
+    });
     await expect(session.displayServerLocation('//body/DocFragment[2]/body/p[1]')).resolves.toBe(
       true,
     );
@@ -5217,6 +4931,7 @@ describe('ReaderSession', () => {
         false,
       );
     } finally {
+      Reflect.deleteProperty(mockRendition, 'currentLocation');
       mockRendition.getContents = originalGetContents;
     }
 

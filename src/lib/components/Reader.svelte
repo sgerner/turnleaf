@@ -8,6 +8,7 @@
   import { Animation, StatusBar } from '@capacitor/status-bar';
   import { getPreferences, setPreferences } from '../database/database';
   import { KeepAwake } from '../native/keep-awake';
+  import { AppPrivateTransfer } from '../native/private-transfer';
   import { ReaderChrome } from '../native/reader-chrome';
   import { VolumeButtons } from '../native/volume-buttons';
   import { createReaderNativeFeatures } from '../native/reader-native-features';
@@ -23,6 +24,7 @@
   } from '../reader/appearance';
   import {
     ReaderSession,
+    resolveReaderKeyboardAction,
     resolveReaderTapZone,
     resolveReaderSwipeAction,
     type ReaderIllustration,
@@ -112,7 +114,7 @@
   type SyncedLocation = {
     xpath: string | null;
     percentage: number | null;
-    accept?: () => Promise<void>;
+    accept?: (resolvedCfi?: string) => Promise<void>;
   };
 
   type TocSelectionOperation = {
@@ -174,8 +176,6 @@
   let marginPointer: { id: number; x: number; y: number; dragged: boolean } | null = null;
   let readerToolbar = $state<HTMLElement | null>(null);
   let topRevealButton = $state<HTMLButtonElement | null>(null);
-  let nextPageButton = $state<HTMLButtonElement | null>(null);
-  let selectionToolbar = $state<HTMLElement | null>(null);
   let returnToLinkButton = $state<HTMLButtonElement | null>(null);
   let searchMatchBar = $state<HTMLElement | null>(null);
   let nextMatchButton = $state<HTMLButtonElement | null>(null);
@@ -232,12 +232,13 @@
   let bookmarkMessage = $state('');
   let bookmarkLimitMessage = $state('');
   let annotations = $state<StoredAnnotation[]>([]);
-  const androidReader = Capacitor.getPlatform() === 'android';
+  const androidReader = Capacitor.getPlatform?.() === 'android';
   let exportMessage = $state('');
   let exportFallback = $state('');
   let exporting = $state(false);
   let selectionMessage = $state('');
   let selectedText = $state<ReaderSelection | null>(null);
+  let selectedTextGroup = $state<HTMLElement | null>(null);
   let visiblePassages = $state<ReaderSelection[]>([]);
   let selectedPassageIndex = $state(0);
   let visiblePassagesStale = false;
@@ -433,7 +434,7 @@
           }
         }
         const activePendingToc =
-          (origin === 'jump' || origin === 'navigation') &&
+          origin === 'navigation' &&
           pendingTocSelection &&
           ownsTocSelection(pendingTocSelection) &&
           matchesPendingTocSection(pendingTocSelection.href, next.href)
@@ -452,7 +453,7 @@
           activePendingToc.settled = true;
           awaitingPostDisplayRelocation = false;
         } else if (
-          (origin === 'jump' || origin === 'navigation') &&
+          origin === 'navigation' &&
           awaitingPostDisplayRelocation &&
           selectedTocHref !== null &&
           canonicalSectionHref(next.href) === canonicalSectionHref(selectedTocHref)
@@ -485,21 +486,12 @@
           if (activeReturnRevision === 0) {
             linkReturnRevision += 1;
           }
-        } else if (origin === 'jump' || origin === 'search') {
-          if (activeReturnRevision === 0) {
-            linkReturnRevision += 1;
-          }
           linkReturnTarget = null;
         }
-        if (
-          origin === 'navigation' ||
-          origin === 'jump' ||
-          origin === 'link' ||
-          origin === 'search'
-        ) {
+        if (origin === 'navigation' || origin === 'link' || origin === 'search') {
           localNavigationDuringSession = true;
         }
-        if (origin === 'navigation' || origin === 'jump' || origin === 'link') {
+        if (origin === 'navigation' || origin === 'link') {
           onRelocated(next);
           locationHistory = recordLocation(
             locationHistory,
@@ -508,6 +500,7 @@
             t('reader.bookmarks.currentPage'),
           );
           queuePreference(preferenceKeys.history, serializeLocations(locationHistory));
+          if (origin === 'link') showControls();
         }
       },
       handleReaderTap,
@@ -715,86 +708,6 @@
         ) ?? null
       );
     });
-  }
-
-  function focusReaderFallback(): void {
-    void tick().then(() => {
-      if (controlsVisible) focusFirstElement(readerToolbar);
-      else topRevealButton?.focus();
-    });
-  }
-
-  function clearSessionSelection(): void {
-    if (typeof session?.clearSelection === 'function') {
-      session.clearSelection();
-    } else {
-      session?.clearTextSelection?.();
-    }
-  }
-
-  function closeActiveReaderPanel(): boolean {
-    if (error) {
-      handleErrorDialogClose();
-      return true;
-    }
-    if (pendingSyncLocation) {
-      closeSyncConfirmation();
-      return true;
-    }
-    if (readerConfirm) {
-      cancelReaderConfirm();
-      return true;
-    }
-    if (activeIllustration) {
-      closeImageViewer();
-      return true;
-    }
-    if (settingsVisible) {
-      closeSettings();
-      return true;
-    }
-    if (tocVisible) {
-      closeToc();
-      return true;
-    }
-    if (bookmarksVisible) {
-      closeBookmarks();
-      return true;
-    }
-    if (annotationsVisible) {
-      closeAnnotations();
-      return true;
-    }
-    if (searchVisible) {
-      closeSearch();
-      return true;
-    }
-    return false;
-  }
-
-  function dismissSelectedText(): void {
-    const active = activeElement();
-    const restoreFallback =
-      !active || active === document.body || Boolean(selectionToolbar?.contains(active));
-    selectedText = null;
-    clearSessionSelection();
-    if (restoreFallback) focusReaderFallback();
-  }
-
-  function dismissReaderChrome(moveFocus = false): void {
-    const active = activeElement();
-    const toolbarFocused = Boolean(active && readerToolbar?.contains(active));
-    const wasControlsVisible = controlsVisible;
-    controlsVisible = false;
-    footerVisible = false;
-    readerSyncMessage = '';
-    pauseChromeHide();
-    if (
-      toolbarFocused ||
-      (moveFocus && (wasControlsVisible || !active || active === document.body))
-    ) {
-      void tick().then(() => topRevealButton?.focus());
-    }
   }
 
   function hasOpenReaderPanel(): boolean {
@@ -1101,6 +1014,13 @@
     return t('reader.annotations.passageOption', { index: index + 1, preview });
   }
 
+  function restoreViewportFrameFocus(): void {
+    void tick().then(() => {
+      const frame = viewport?.querySelector<HTMLElement>('iframe') ?? null;
+      restoreFocus(frame, readerToolbar ?? topRevealButton);
+    });
+  }
+
   function openAnnotations(focusAnnotationId?: string): void {
     flushPendingAppearance();
     controlsVisible = true;
@@ -1140,10 +1060,7 @@
     annotationsPanelGeneration += 1;
     annotationsVisible = false;
     if (!hasSelectionDraft()) {
-      if (selectedText) {
-        selectedText = null;
-        clearSessionSelection();
-      }
+      selectedText = null;
       selectedPassage = null;
       annotationDraft = '';
     }
@@ -1215,10 +1132,7 @@
     bookmarkMessage = '';
     bookmarkLimitMessage = '';
     if (!hasSelectionDraft()) {
-      if (selectedText) {
-        selectedText = null;
-        clearSessionSelection();
-      }
+      selectedText = null;
       annotationDraft = '';
     }
     visiblePassages = [];
@@ -1610,7 +1524,6 @@
         selectedTocCfi = null;
         awaitingPostDisplayRelocation = false;
       }
-      linkReturnTarget = null;
       closeToc();
     } catch (cause) {
       if (!ownsTocSelection(operation)) return;
@@ -1731,7 +1644,6 @@
       );
       controlsVisible = false;
       footerVisible = false;
-      readerSyncMessage = '';
       if (restoreToolbarFocus) void tick().then(() => topRevealButton?.focus());
     }, 5_000);
   }
@@ -2078,10 +1990,7 @@
     session?.updateHighlights(annotations);
     const unmountedSelection = annotationsVisible && selectedText !== null;
     annotationDraft = '';
-    if (selectedText) {
-      selectedText = null;
-      clearSessionSelection();
-    }
+    selectedText = null;
     if (unmountedSelection && visiblePassagesStale) {
       refreshVisiblePassages();
     }
@@ -2090,7 +1999,7 @@
       ? t('reader.annotations.highlightAndNoteSaved')
       : t('reader.annotations.highlightSaved');
     queuePreference(preferenceKeys.annotations, serializeAnnotations(annotations));
-    if (annotationsVisible) {
+    if (unmountedSelection) {
       if (!filteredAnnotations.some((entry) => entry.id === saved.id)) {
         clearAnnotationFilters();
       }
@@ -2104,9 +2013,14 @@
   }
 
   function highlightSelection(): void {
+    const restoreFrameFocus = Boolean(
+      selectedTextGroup &&
+      document.activeElement &&
+      selectedTextGroup.contains(document.activeElement),
+    );
     if (saveAnnotation(selectedText, true)) {
       selectionMessage = t('reader.annotations.highlightSaved');
-      focusReaderFallback();
+      if (restoreFrameFocus) restoreViewportFrameFocus();
     }
   }
 
@@ -2234,7 +2148,6 @@
       }
       if (!ownsAnnotationJump()) return;
     }
-    linkReturnTarget = null;
     closeAnnotations();
     showControls();
   }
@@ -2242,14 +2155,16 @@
   async function copySelection(): Promise<void> {
     const selection = selectedText;
     if (!selection) return;
+    const restoreFrameFocus = Boolean(
+      selectedTextGroup &&
+      document.activeElement &&
+      selectedTextGroup.contains(document.activeElement),
+    );
     try {
       await navigator.clipboard.writeText(selection.text);
-      if (!hasSelectionDraft()) {
-        selectedText = null;
-        clearSessionSelection();
-        focusReaderFallback();
-      }
+      if (!hasSelectionDraft()) selectedText = null;
       selectionMessage = t('reader.annotations.selectionCopied');
+      if (restoreFrameFocus) restoreViewportFrameFocus();
     } catch {
       selectionMessage = t('reader.annotations.selectionCopyFailed');
     }
@@ -2271,6 +2186,17 @@
       if (copy) {
         await navigator.clipboard.writeText(markdown);
         exportMessage = t('reader.annotations.markdownCopied');
+      } else if (Capacitor.isNativePlatform() && androidReader) {
+        const filename = `${name}-notes-${Date.now()}.md`;
+        const result = await AppPrivateTransfer.exportMarkdown({
+          fileName: filename,
+          content: markdown,
+        });
+        if (result.exported) {
+          exportMessage = t('reader.annotations.savedMarkdown', {
+            filename: result.fileName || filename,
+          });
+        }
       } else if (Capacitor.isNativePlatform()) {
         const filename = `${name}-notes-${Date.now()}.md`;
         await Filesystem.writeFile({
@@ -2513,7 +2439,6 @@
       if (!searchReturnTarget && candidateReturn) {
         searchReturnTarget = candidateReturn;
       }
-      linkReturnTarget = null;
 
       applySearchHighlight(outcome.match.cfi);
       activeSearchQuery = trimmed;
@@ -2691,7 +2616,6 @@
       if (!searchReturnTarget && candidateReturn) {
         searchReturnTarget = candidateReturn;
       }
-      linkReturnTarget = null;
 
       applySearchHighlight(outcome.match.cfi);
       activeSearchQuery = query;
@@ -2754,7 +2678,6 @@
       if (!searchReturnTarget && candidateReturn) {
         searchReturnTarget = candidateReturn;
       }
-      linkReturnTarget = null;
       applySearchHighlight(result.cfi);
       activeSearchQuery = searchQuery.trim() || activeSearchQuery;
       activeSearchMatch = result;
@@ -2773,9 +2696,9 @@
   }
 
   function closeSearchMatchBar(): void {
-    const active = activeElement();
-    const restoreFallback =
-      !active || active === document.body || Boolean(searchMatchBar?.contains(active));
+    const restoreFocus = Boolean(
+      searchMatchBar && document.activeElement && searchMatchBar.contains(document.activeElement),
+    );
     searchController?.abort();
     searchController = null;
     searching = false;
@@ -2787,8 +2710,8 @@
     searchReturnTarget = null;
     searchStatusAnnouncement = '';
     applySearchHighlight(null);
-    if (restoreFallback) {
-      focusReaderFallback();
+    if (restoreFocus) {
+      void tick().then(() => topRevealButton?.focus());
     }
   }
 
@@ -2816,7 +2739,6 @@
         await reader.display(target.href, 'search');
         if (!isCurrentNavigationAttempt(reader, attempt)) return;
       }
-      linkReturnTarget = null;
       searchReturnTarget = null;
       searchMatchBarVisible = false;
       activeSearchMatch = null;
@@ -2849,7 +2771,6 @@
         await reader.display(saved.href);
         if (!isCurrentNavigationAttempt(reader, attempt)) return;
       }
-      linkReturnTarget = null;
       closeBookmarks();
       showControls();
     } catch {
@@ -2881,6 +2802,7 @@
         if (!isCurrentNavigationAttempt(reader, attempt) || linkReturnRevision !== revision) return;
       }
       linkReturnTarget = null;
+      showControls();
       await tick();
       const canFocusReturnTarget = () =>
         isCurrentNavigationAttempt(reader, attempt) &&
@@ -2889,15 +2811,12 @@
         linkReturnTarget === null;
       if (!canFocusReturnTarget()) return;
       const focusedOrigin =
-        typeof reader.focusLinkReturnTarget === 'function'
-          ? await reader.focusLinkReturnTarget(target, canFocusReturnTarget)
-          : false;
+        (await reader.focusLinkReturnTarget?.(target, canFocusReturnTarget)) ?? false;
       if (!canFocusReturnTarget()) return;
       if (!focusedOrigin) {
         const frame = viewport?.querySelector<HTMLElement>('iframe') ?? null;
         if (!frame || document.activeElement !== frame) {
-          if (controlsVisible) focusFirstElement(readerToolbar);
-          else topRevealButton?.focus();
+          restoreFocus(frame, readerToolbar ?? topRevealButton);
         }
       }
     } catch {
@@ -2971,28 +2890,31 @@
     reader: ReaderSession,
     progress: { xpath: string | null; percentage: number | null },
     attempt: number,
-  ): Promise<void> {
+  ): Promise<'restored' | 'failed' | 'superseded'> {
     linkReturnRevision += 1;
+    const linkRevision = linkReturnRevision;
     awaitingPostDisplayRelocation = false;
+    const superseded = () =>
+      !isCurrentNavigationAttempt(reader, attempt) ||
+      linkReturnRevision !== linkRevision ||
+      reader.hasPendingUserNavigation?.() === true;
+    if (superseded()) return 'superseded';
     if (progress.xpath) {
       const restored = await reader.displayServerLocation(progress.xpath);
-      if (!isCurrentNavigationAttempt(reader, attempt)) return;
-      if (restored) {
-        linkReturnTarget = null;
-        return;
-      }
+      if (superseded()) return 'superseded';
+      if (restored) return 'restored';
     }
+    if (superseded()) return 'superseded';
     if (
       typeof progress.percentage === 'number' &&
       Number.isFinite(progress.percentage) &&
       progress.percentage > 0
     ) {
-      const restoredPercentage = await reader.displayServerPercentage(progress.percentage);
-      if (!isCurrentNavigationAttempt(reader, attempt)) return;
-      if (restoredPercentage) {
-        linkReturnTarget = null;
-      }
+      const restored = await reader.displayServerPercentage(progress.percentage);
+      if (superseded()) return 'superseded';
+      return restored ? 'restored' : 'failed';
     }
+    return 'failed';
   }
 
   async function confirmSyncLocation(): Promise<void> {
@@ -3006,10 +2928,24 @@
     const attempt = ++navigationGeneration;
     closeSyncConfirmation(false);
     try {
-      await progress.accept?.();
-      if (!isCurrentNavigationAttempt(reader, attempt)) return;
-      await displaySyncedLocation(reader, progress, attempt);
-      if (!isCurrentNavigationAttempt(reader, attempt)) return;
+      flushPendingAppearance();
+      const priorLocation = location;
+      const restored = await displaySyncedLocation(reader, progress, attempt);
+      if (!isCurrentNavigationAttempt(reader, attempt) || restored === 'superseded') return;
+      if (restored !== 'restored') throw new Error(t('reader.sync.latestOpenFailed'));
+      const restoreLinkRevision = linkReturnRevision;
+      const stillOwnsRestore = () =>
+        isCurrentNavigationAttempt(reader, attempt) &&
+        linkReturnRevision === restoreLinkRevision &&
+        reader.hasPendingUserNavigation?.() !== true;
+      try {
+        await progress.accept?.(location !== priorLocation ? location?.cfi : undefined);
+      } catch (cause) {
+        if (!stillOwnsRestore()) return;
+        if (priorLocation) await reader.displayCfi(priorLocation.cfi, 'search').catch(() => false);
+        throw cause;
+      }
+      if (!stillOwnsRestore()) return;
       showControls();
       restoreModalFocus(opener, () => readerToolbar ?? topRevealButton);
     } catch (cause) {
@@ -3038,11 +2974,17 @@
         return;
       }
       if (progress && !showFeedback && hasDivergentSyncLocation(progress)) {
-        await progress.accept?.();
-        if (destroyed || session !== reader || localNavigationDuringSession) return;
         const attempt = ++navigationGeneration;
-        await displaySyncedLocation(reader, progress, attempt);
-        if (!isCurrentNavigationAttempt(reader, attempt)) return;
+        flushPendingAppearance();
+        const priorLocation = location;
+        const restored = await displaySyncedLocation(reader, progress, attempt);
+        if (
+          restored !== 'restored' ||
+          localNavigationDuringSession ||
+          !isCurrentNavigationAttempt(reader, attempt)
+        )
+          return;
+        await progress.accept?.(location !== priorLocation ? location?.cfi : undefined);
       }
       if (showFeedback) {
         readerSyncMessage = t('reader.sync.synced');
@@ -3091,10 +3033,70 @@
     return null;
   }
 
+  function closeActiveReaderLayer(): boolean {
+    const modal = activeReaderModal();
+    if (modal) {
+      modal.close();
+      return true;
+    }
+    if (selectedText !== null) {
+      const restoreFrameFocus = selectedTextGroup?.contains(document.activeElement) ?? false;
+      session?.clearTextSelection();
+      if (!hasSelectionDraft()) selectedText = null;
+      if (restoreFrameFocus) restoreViewportFrameFocus();
+      return true;
+    }
+    if (searchMatchBarVisible) {
+      closeSearchMatchBar();
+      return true;
+    }
+    if (controlsVisible || footerVisible) {
+      const opener = document.activeElement;
+      const shouldRestoreFocus =
+        readerToolbar?.contains(opener) || opener?.closest('.reader-bottom');
+      controlsVisible = false;
+      footerVisible = false;
+      pauseChromeHide();
+      if (shouldRestoreFocus) {
+        void tick().then(() => {
+          if (
+            !destroyed &&
+            !hasOpenReaderPanel() &&
+            !controlsVisible &&
+            (document.activeElement === document.body || document.activeElement === opener)
+          ) {
+            topRevealButton?.focus({ preventScroll: true });
+          }
+        });
+      }
+      return true;
+    }
+    if (linkReturnTarget) {
+      void returnToLink();
+      return true;
+    }
+    return false;
+  }
+
   function handleKeyboardNavigation(event: KeyboardEvent): void {
     if (destroyed || event.defaultPrevented) return;
-    if (event.ctrlKey || event.metaKey || event.altKey) return;
-    if (event.key === 'Tab' && hasOpenReaderPanel()) {
+    if (
+      !event.ctrlKey &&
+      !event.metaKey &&
+      !event.altKey &&
+      !event.shiftKey &&
+      event.key === 'Escape'
+    ) {
+      if (closeActiveReaderLayer()) event.preventDefault();
+      return;
+    }
+    if (
+      !event.ctrlKey &&
+      !event.metaKey &&
+      !event.altKey &&
+      event.key === 'Tab' &&
+      hasOpenReaderPanel()
+    ) {
       const modal = activeReaderModal();
       if (modal?.panel && !modal.panel.contains(document.activeElement)) {
         if (modal.panel === tocPanel && event.shiftKey && tocVirtualized && tocRows.length > 0) {
@@ -3106,80 +3108,25 @@
       }
       return;
     }
-    if (event.shiftKey) return;
-    if (event.key === 'Escape') {
-      if (closeActiveReaderPanel()) {
-        event.preventDefault();
-        return;
-      }
-      if (selectedText && !hasSelectionDraft()) {
-        event.preventDefault();
-        dismissSelectedText();
-        return;
-      }
-      if (selectedText) {
-        event.preventDefault();
-        clearSessionSelection();
-      }
-      if (searchMatchBarVisible) {
-        event.preventDefault();
-        closeSearchMatchBar();
-        return;
-      }
-      if (controlsVisible || footerVisible) {
-        event.preventDefault();
-        dismissReaderChrome(true);
-      }
-      return;
-    }
-    if (hasOpenReaderPanel() || error) return;
-    const target = event.target as Element | null;
-    if (target?.closest?.('a, input, select, textarea, audio, video, [contenteditable="true"]')) {
-      return;
-    }
-    const button = target?.closest?.('button');
-    if (event.key === 'ArrowLeft' || event.key === 'PageUp') {
-      event.preventDefault();
-      void turn('previous');
-      return;
-    }
-    if (event.key === 'ArrowRight' || event.key === 'PageDown') {
-      event.preventDefault();
-      void turn('next');
-      return;
-    }
-    if (event.key === ' ' && (!button || button === nextPageButton)) {
-      event.preventDefault();
-      void turn('next');
-    }
+    const action = resolveReaderKeyboardAction(event, {
+      hasOpenPanel: hasOpenReaderPanel(),
+      hasSelection: selectedText !== null,
+    });
+    if (!action) return;
+    event.preventDefault();
+    if (action === 'clear-selection') return;
+    void turn(action);
   }
 
   function handleBackButton(): boolean {
-    if (closeActiveReaderPanel()) return true;
-    if (selectedText && !hasSelectionDraft()) {
-      dismissSelectedText();
-      return true;
-    }
-    if (searchMatchBarVisible) {
-      closeSearchMatchBar();
-      return true;
-    }
-    if (controlsVisible || footerVisible) {
-      dismissReaderChrome(true);
-      return true;
-    }
-    if (linkReturnTarget) {
-      void returnToLink();
-      return true;
-    }
-    onBack();
+    if (!closeActiveReaderLayer()) onBack();
     return true;
   }
 
   function handleReaderTap(zone: ReaderTapZone): void {
     if (destroyed || hasOpenReaderPanel()) return;
     if (zone === 'center') {
-      if (controlsVisible) dismissReaderChrome();
+      if (controlsVisible) controlsVisible = false;
       else showControls();
     } else {
       void turn(zone);
@@ -3233,7 +3180,8 @@
       return;
 
     if (selectedText && !hasSelectionDraft()) {
-      dismissSelectedText();
+      session?.clearTextSelection();
+      selectedText = null;
       return;
     }
     handleReaderTap(
@@ -3543,140 +3491,6 @@
   <div class="reader-viewport" bind:this={viewport} inert={hasOpenReaderPanel()}></div>
 
   <p class="sr-only" role="status" inert={hasOpenReaderPanel()}>{selectionMessage}</p>
-  {#if (readerSyncMessage && controlsVisible) || searchMatchBarVisible || ((selectedText || linkReturnTarget) && !hasOpenReaderPanel())}
-    <div
-      class="reader-bottom-overlays"
-      class:reader-bottom-overlays-lifted={footerVisible}
-      inert={hasOpenReaderPanel()}
-    >
-      {#if readerSyncMessage && controlsVisible}
-        <p
-          class="reader-sync-banner mx-auto w-fit max-w-full rounded-md preset-filled-surface-50-950 preset-outlined-surface-300-700 px-3 py-2 text-sm shadow"
-          role="status"
-        >
-          {readerSyncMessage}
-        </p>
-      {/if}
-      {#if selectedText && !hasOpenReaderPanel()}
-        <div
-          bind:this={selectionToolbar}
-          class="reader-selection-banner mx-auto flex w-fit max-w-full flex-wrap justify-center gap-1 rounded-lg preset-filled-surface-50-950 preset-outlined-surface-300-700 p-2 shadow-lg"
-          role="group"
-          aria-label={t('reader.selectedTextAriaLabel')}
-        >
-          <button
-            class="btn btn-sm preset-tonal-surface active-mode min-h-11"
-            type="button"
-            onpointerdown={(event) => event.preventDefault()}
-            onclick={highlightSelection}
-          >
-            {t('reader.highlight')}
-          </button>
-          <button
-            class="btn btn-sm preset-tonal-surface preset-outlined-surface-300-700 min-h-11"
-            type="button"
-            onpointerdown={(event) => event.preventDefault()}
-            onclick={startSelectionNote}
-          >
-            {t('reader.addNote')}
-          </button>
-          <button
-            class="btn btn-sm preset-tonal-surface preset-outlined-surface-300-700 min-h-11"
-            type="button"
-            onpointerdown={(event) => event.preventDefault()}
-            onclick={() => void copySelection()}
-          >
-            {t('reader.copyText')}
-          </button>
-        </div>
-      {/if}
-      {#if linkReturnTarget && !hasOpenReaderPanel()}
-        <button
-          bind:this={returnToLinkButton}
-          class="reader-link-return btn min-h-11 self-end preset-filled-surface-50-950 preset-outlined-surface-300-700 shadow"
-          type="button"
-          aria-label={t('reader.returnToLinkAriaLabel')}
-          onclick={() => void returnToLink()}
-        >
-          {t('reader.returnToLink')}
-        </button>
-      {/if}
-      {#if searchMatchBarVisible}
-        <div
-          bind:this={searchMatchBar}
-          id="reader-search-match-bar"
-          class="reader-search-bar card preset-filled-surface-50-950 preset-outlined-surface-300-700 shadow-lg"
-          role="region"
-          aria-label={t('reader.search.matchBarAriaLabel')}
-        >
-          <div class="reader-search-bar-status">
-            <span class="reader-search-bar-query">{activeSearchQuery}</span>
-            {#if activeSearchMatch}
-              <span class="reader-search-bar-meta">
-                {formatActiveSearchSummary(activeSearchMatch, activeSearchStep)}
-              </span>
-            {/if}
-          </div>
-          <p class="sr-only" role="status" aria-live="polite" aria-atomic="true">
-            {searchStatusAnnouncement}
-          </p>
-          <div class="reader-search-bar-actions">
-            <button
-              class="btn btn-sm preset-tonal-surface preset-outlined-surface-300-700 min-h-11 min-w-11"
-              type="button"
-              disabled={searchStepping}
-              aria-label={t('reader.search.previousMatchAriaLabel')}
-              title={t('reader.search.previousMatchAriaLabel')}
-              onclick={() => void stepActiveSearch('prev')}
-            >
-              {t('reader.search.previousMatch')}
-            </button>
-            <button
-              class="btn btn-sm preset-tonal-surface preset-outlined-surface-300-700 min-h-11 min-w-11"
-              type="button"
-              aria-label={t('reader.search.allResultsAriaLabel')}
-              title={t('reader.search.allResultsAriaLabel')}
-              aria-controls="reader-search"
-              onclick={openAllSearchResults}
-            >
-              {t('reader.search.findAll')}
-            </button>
-            <button
-              bind:this={nextMatchButton}
-              class="btn btn-sm preset-tonal-surface active-mode min-h-11 min-w-11"
-              type="button"
-              disabled={searchStepping}
-              aria-label={t('reader.search.nextMatchAriaLabel')}
-              title={t('reader.search.nextMatchAriaLabel')}
-              onclick={() => void stepActiveSearch('next')}
-            >
-              {t('reader.search.nextMatch')}
-            </button>
-            <button
-              class="btn btn-sm preset-tonal-surface preset-outlined-surface-300-700 min-h-11 min-w-11"
-              type="button"
-              disabled={!searchReturnTarget}
-              aria-label={t('reader.search.returnBeforeSearchAriaLabel')}
-              title={t('reader.search.returnBeforeSearchAriaLabel')}
-              onclick={() => void returnBeforeSearch()}
-            >
-              {t('reader.search.returnBeforeSearch')}
-            </button>
-            <button
-              class="btn btn-sm preset-tonal-surface preset-outlined-surface-300-700 min-h-11 min-w-11"
-              type="button"
-              aria-label={t('reader.search.closeMatchBarAriaLabel')}
-              title={t('reader.search.closeMatchBarAriaLabel')}
-              onclick={closeSearchMatchBar}
-            >
-              {t('reader.search.closeMatchBar')}
-            </button>
-          </div>
-        </div>
-      {/if}
-    </div>
-  {/if}
-
   <p class="sr-only" aria-live="polite" aria-atomic="true" inert={hasOpenReaderPanel()}>
     {#if location}
       {t('reader.liveLocation', {
@@ -3708,10 +3522,9 @@
       type="button"
       aria-label={controlsVisible ? t('reader.hideControls') : t('reader.showControls')}
       aria-keyshortcuts="Escape"
-      onclick={() => (controlsVisible ? dismissReaderChrome() : showControls())}
+      onclick={() => (controlsVisible ? (controlsVisible = false) : showControls())}
     ></button>
     <button
-      bind:this={nextPageButton}
       type="button"
       aria-label={t('reader.nextPage')}
       aria-keyshortcuts="ArrowRight PageDown Space"
@@ -3902,9 +3715,16 @@
           class="reader-panel-backdrop"
           role="presentation"
           aria-hidden="true"
-          onclick={() => {
-            closeActiveReaderPanel();
-          }}
+          onclick={() =>
+            settingsVisible
+              ? closeSettings()
+              : tocVisible
+                ? closeToc()
+                : bookmarksVisible
+                  ? closeBookmarks()
+                  : annotationsVisible
+                    ? closeAnnotations()
+                    : closeSearch()}
         ></div>
       {/if}
 
@@ -4623,7 +4443,6 @@
                       visiblePassages[selectedPassageIndex] ?? visiblePassages[0] ?? null;
                     annotationDraft = '';
                     annotationLimitMessage = '';
-                    clearSessionSelection();
                     if (visiblePassagesStale) refreshVisiblePassages();
                     focusReaderTarget(() => annotationsPanel, 'passage-select');
                   }}
@@ -4916,20 +4735,143 @@
     </div>
   {/if}
 
-  {#if footerVisible}
-    <footer
-      class="reader-bar reader-bottom"
-      inert={hasOpenReaderPanel()}
-      transition:fly={{ y: 8, duration: 140 }}
-    >
-      <span class="truncate rounded-md preset-filled-surface-50-950 px-2.5 py-1 text-xs">
-        {activeSectionLabel}
-      </span>
-      <span class="rounded-md preset-filled-surface-50-950 px-2.5 py-1 text-xs tabular-nums">
-        {currentProgressLabel()}
-      </span>
-    </footer>
-  {/if}
+  <div class="reader-bottom-overlays" inert={hasOpenReaderPanel()}>
+    {#if readerSyncMessage && controlsVisible}
+      <p
+        class="reader-banner reader-sync-banner z-30 mx-auto w-fit rounded-md preset-filled-surface-50-950 preset-outlined-surface-300-700 px-3 py-2 text-sm shadow"
+        role="status"
+      >
+        {readerSyncMessage}
+      </p>
+    {/if}
+    {#if selectedText && !hasOpenReaderPanel()}
+      <div
+        bind:this={selectedTextGroup}
+        class="reader-banner reader-selection-banner z-30 mx-auto flex w-fit flex-wrap justify-center gap-1 rounded-lg preset-filled-surface-50-950 preset-outlined-surface-300-700 p-2 shadow-lg"
+        role="group"
+        aria-label={t('reader.selectedTextAriaLabel')}
+      >
+        <button
+          class="btn btn-sm preset-tonal-surface active-mode min-h-11"
+          type="button"
+          onpointerdown={(event) => event.preventDefault()}
+          onclick={highlightSelection}
+        >
+          {t('reader.highlight')}
+        </button>
+        <button
+          class="btn btn-sm preset-tonal-surface preset-outlined-surface-300-700 min-h-11"
+          type="button"
+          onpointerdown={(event) => event.preventDefault()}
+          onclick={startSelectionNote}
+        >
+          {t('reader.addNote')}
+        </button>
+        <button
+          class="btn btn-sm preset-tonal-surface preset-outlined-surface-300-700 min-h-11"
+          type="button"
+          onpointerdown={(event) => event.preventDefault()}
+          onclick={() => void copySelection()}
+        >
+          {t('reader.copyText')}
+        </button>
+      </div>
+    {/if}
+    {#if linkReturnTarget && !hasOpenReaderPanel()}
+      <button
+        bind:this={returnToLinkButton}
+        class="reader-link-return z-30 btn min-h-11 preset-filled-surface-50-950 preset-outlined-surface-300-700 shadow"
+        type="button"
+        aria-label={t('reader.returnToLinkAriaLabel')}
+        onclick={() => void returnToLink()}
+      >
+        {t('reader.returnToLink')}
+      </button>
+    {/if}
+    {#if searchMatchBarVisible}
+      <div
+        bind:this={searchMatchBar}
+        id="reader-search-match-bar"
+        class="reader-search-bar z-30 card preset-filled-surface-50-950 preset-outlined-surface-300-700 shadow-lg"
+        role="region"
+        aria-label={t('reader.search.matchBarAriaLabel')}
+      >
+        <div class="reader-search-bar-status">
+          <span class="reader-search-bar-query">{activeSearchQuery}</span>
+          {#if activeSearchMatch}
+            <span class="reader-search-bar-meta">
+              {formatActiveSearchSummary(activeSearchMatch, activeSearchStep)}
+            </span>
+          {/if}
+        </div>
+        <p class="sr-only" role="status" aria-live="polite" aria-atomic="true">
+          {searchStatusAnnouncement}
+        </p>
+        <div class="reader-search-bar-actions">
+          <button
+            class="btn btn-sm preset-tonal-surface preset-outlined-surface-300-700 min-h-11 min-w-11"
+            type="button"
+            disabled={searchStepping}
+            aria-label={t('reader.search.previousMatchAriaLabel')}
+            title={t('reader.search.previousMatchAriaLabel')}
+            onclick={() => void stepActiveSearch('prev')}
+          >
+            {t('reader.search.previousMatch')}
+          </button>
+          <button
+            class="btn btn-sm preset-tonal-surface preset-outlined-surface-300-700 min-h-11 min-w-11"
+            type="button"
+            aria-label={t('reader.search.allResultsAriaLabel')}
+            title={t('reader.search.allResultsAriaLabel')}
+            aria-controls="reader-search"
+            onclick={openAllSearchResults}
+          >
+            {t('reader.search.findAll')}
+          </button>
+          <button
+            bind:this={nextMatchButton}
+            class="btn btn-sm preset-tonal-surface active-mode min-h-11 min-w-11"
+            type="button"
+            disabled={searchStepping}
+            aria-label={t('reader.search.nextMatchAriaLabel')}
+            title={t('reader.search.nextMatchAriaLabel')}
+            onclick={() => void stepActiveSearch('next')}
+          >
+            {t('reader.search.nextMatch')}
+          </button>
+          <button
+            class="btn btn-sm preset-tonal-surface preset-outlined-surface-300-700 min-h-11 min-w-11"
+            type="button"
+            disabled={!searchReturnTarget}
+            aria-label={t('reader.search.returnBeforeSearchAriaLabel')}
+            title={t('reader.search.returnBeforeSearchAriaLabel')}
+            onclick={() => void returnBeforeSearch()}
+          >
+            {t('reader.search.returnBeforeSearch')}
+          </button>
+          <button
+            class="btn btn-sm preset-tonal-surface preset-outlined-surface-300-700 min-h-11 min-w-11"
+            type="button"
+            aria-label={t('reader.search.closeMatchBarAriaLabel')}
+            title={t('reader.search.closeMatchBarAriaLabel')}
+            onclick={closeSearchMatchBar}
+          >
+            {t('reader.search.closeMatchBar')}
+          </button>
+        </div>
+      </div>
+    {/if}
+    {#if footerVisible}
+      <footer class="reader-bar reader-bottom" transition:fly={{ y: 8, duration: 140 }}>
+        <span class="truncate rounded-md preset-filled-surface-50-950 px-2.5 py-1 text-xs">
+          {activeSectionLabel}
+        </span>
+        <span class="rounded-md preset-filled-surface-50-950 px-2.5 py-1 text-xs tabular-nums">
+          {currentProgressLabel()}
+        </span>
+      </footer>
+    {/if}
+  </div>
 
   <button
     class="reader-progress-reveal btn btn-sm preset-tonal-surface"
@@ -5440,38 +5382,16 @@
     }
   }
 
-  .reader-bottom {
-    bottom: calc(
-      var(--reader-progress-height) + max(3rem, var(--reader-inset-bottom) + max(44px, 2.75rem))
-    );
-    z-index: 19;
-    justify-content: space-between;
-    padding-block: 0.25rem;
-    border-top: 1px solid var(--control-border);
-  }
-
   .reader-bottom-overlays {
     position: absolute;
-    left: 0;
-    right: 0;
-    bottom: calc(
-      var(--reader-progress-height) + max(3rem, var(--reader-inset-bottom) + max(44px, 2.75rem))
-    );
+    inset-inline: 0;
+    bottom: calc(var(--reader-progress-height) + max(3rem, var(--reader-inset-bottom) + 2.75rem));
     z-index: 30;
     display: flex;
     flex-direction: column;
     align-items: center;
     gap: 0.5rem;
-    padding-inline-start: var(--reader-safe-left);
-    padding-inline-end: var(--reader-safe-right);
     pointer-events: none;
-  }
-
-  .reader-bottom-overlays-lifted {
-    bottom: calc(
-      var(--reader-progress-height) + max(3rem, var(--reader-inset-bottom) + max(44px, 2.75rem)) +
-        2.25rem
-    );
   }
 
   .reader-bottom-overlays > * {
@@ -5479,19 +5399,25 @@
   }
 
   .reader-bottom-overlays[inert] {
-    z-index: 12;
-    opacity: 0;
-    pointer-events: none;
+    visibility: hidden;
   }
 
-  .reader-bottom-overlays[inert] > * {
-    pointer-events: none;
+  .reader-bottom {
+    position: relative;
+    width: 100%;
+    justify-content: space-between;
+    padding-block: 0.25rem;
+    border-top: 1px solid var(--control-border);
+  }
+
+  .reader-link-return {
+    align-self: flex-end;
+    margin-inline-end: var(--reader-safe-right);
+    max-width: calc(100% - var(--reader-safe-left) - var(--reader-safe-right));
   }
 
   .reader-search-bar {
-    margin-inline: auto;
-    width: min(38rem, 100%);
-    max-width: 100%;
+    width: min(38rem, calc(100% - var(--reader-safe-left) - var(--reader-safe-right)));
     padding: 0.5rem 0.625rem;
   }
 
@@ -5548,6 +5474,10 @@
     background: color-mix(in oklab, var(--color-warning-500) 28%, transparent);
     color: inherit;
     box-shadow: inset 0 -2px 0 0 var(--color-warning-600-400, currentColor);
+  }
+
+  .reader-banner {
+    max-width: calc(100% - var(--reader-safe-left) - var(--reader-safe-right));
   }
 
   .reader-alert-backdrop {
