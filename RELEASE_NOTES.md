@@ -4,6 +4,8 @@
 
 - fix: standardize native system bars on Capacitor SystemBars
 
+- fix: preserve keyboard focus when switching views or clearing library filters
+
 - fix: keep Kavita EPUB catalogs scoped to book and light novel libraries
 
 - feat: retain Kavita volume order and show book synopses and continuation

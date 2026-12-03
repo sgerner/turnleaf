@@ -19,16 +19,37 @@ function readStdout(result) {
   return (typeof result === 'string' ? result : (result?.stdout ?? '')).trim();
 }
 
-export async function readPid(adb, packageName) {
+export function redactDiagnostics(value) {
+  return String(value ?? '')
+    .replace(/\\"x-api-key\\"[ \t]*:[ \t]*\\"[^\\"]*\\"/gi, '\\"x-api-key\\":\\"[REDACTED]\\"')
+    .replace(/"x-api-key"[ \t]*:[ \t]*"[^"]*"/gi, '"x-api-key":"[REDACTED]"')
+    .replace(/'x-api-key'[ \t]*:[ \t]*'[^']*'/gi, "'x-api-key':'[REDACTED]'")
+    .replace(/(\bx-api-key\b[ \t]*[:=][ \t]*)(?!\[REDACTED\])([^\s"',;}\]]+)/gi, '$1[REDACTED]')
+    .replace(
+      /(\bauthorization\b[ \t]*:[ \t]*bearer[ \t]+)(?!\[REDACTED\])([^\s"',;}\]]+)/gi,
+      '$1[REDACTED]',
+    )
+    .replace(/([?&]apiKey=)(?!\[REDACTED\])([^&\s"'#]+)/gi, '$1[REDACTED]')
+    .replace(/turnleaf-ci-only/gi, '[REDACTED]');
+}
+
+export async function readProcessPid(adb, packageName) {
   try {
     return readStdout(await adb('shell', 'pidof', packageName));
   } catch (error) {
-    if (error?.code === 1 && !error.stderr?.trim()) {
+    if (
+      (error?.code === 1 || error?.code === '1') &&
+      !error?.killed &&
+      !error?.signal &&
+      !String(error?.stderr ?? '').trim()
+    ) {
       return '';
     }
     throw error;
   }
 }
+
+export const readPid = readProcessPid;
 
 export async function collectProcessDiagnostics(adb, packageName) {
   const [exitInfo, crashes, processEvents] = await Promise.all([
@@ -60,13 +81,15 @@ export async function collectProcessDiagnostics(adb, packageName) {
       )
       .catch(() => ''),
   ]);
-  return [
-    exitInfo ? `Exit info:\n${exitInfo}` : '',
-    crashes ? `Crash log:\n${crashes}` : '',
-    processEvents ? `Process log:\n${processEvents}` : '',
-  ]
-    .filter(Boolean)
-    .join('\n\n');
+  return redactDiagnostics(
+    [
+      exitInfo ? `Exit info:\n${exitInfo}` : '',
+      crashes ? `Crash log:\n${crashes}` : '',
+      processEvents ? `Process log:\n${processEvents}` : '',
+    ]
+      .filter(Boolean)
+      .join('\n\n'),
+  );
 }
 
 export async function main({
@@ -91,11 +114,13 @@ export async function main({
   if (resetData) await adb('shell', 'pm', 'clear', packageName);
   const launch = await adb('shell', 'am', 'start', '-S', '-W', '-n', activity);
   if (!/^Status: ok\s*$/m.test(launch.stdout) || /^(Error|Exception):/m.test(launch.stdout)) {
-    throw new Error(`Android failed to launch ${activity}: ${launch.stdout.trim()}`);
+    throw new Error(
+      `Android failed to launch ${activity}: ${redactDiagnostics(launch.stdout).trim()}`,
+    );
   }
-  const firstPid = await readPid(adb, packageName);
+  const firstPid = await readProcessPid(adb, packageName);
   await wait(3_000);
-  const appProcess = await readPid(adb, packageName);
+  const appProcess = await readProcessPid(adb, packageName);
   const { stdout: activities } = await adb('shell', 'dumpsys', 'activity', 'activities');
   const resumedLines = activities
     .split('\n')
@@ -107,7 +132,7 @@ export async function main({
     const activeSummary =
       !resumed && resumedLines.length > 0 ? ` active=${resumedLines.join(' | ')}` : '';
     const summary = `firstPid=${firstPid || 'none'} currentPid=${appProcess || 'none'} resumed=${resumed}${activeSummary}`;
-    const details = [summary, processDiagnostics].filter(Boolean).join('\n\n');
+    const details = redactDiagnostics([summary, processDiagnostics].filter(Boolean).join('\n\n'));
     throw new Error(`Android app ${packageName} did not stay in the foreground.\n${details}`);
   }
   log(`Android smoke check passed for ${packageName} (pid ${appProcess}).`);

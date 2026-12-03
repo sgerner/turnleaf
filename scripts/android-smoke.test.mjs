@@ -1,5 +1,11 @@
 import { describe, expect, it, vi } from 'vitest';
-import { collectProcessDiagnostics, main, readPid } from './android-smoke.mjs';
+import {
+  collectProcessDiagnostics,
+  main,
+  readPid,
+  readProcessPid,
+  redactDiagnostics,
+} from './android-smoke.mjs';
 
 function pidofMissingError() {
   const error = new Error('Command failed: adb -s emulator-5554 shell pidof app.turnleaf.reader');
@@ -47,6 +53,26 @@ describe('Android smoke check', () => {
 
     expect(log).toHaveBeenCalledWith(
       'Android smoke check passed for app.turnleaf.reader.debug (pid 4242).',
+    );
+  });
+
+  it('treats an absent Android process as a crash candidate', async () => {
+    const adb = vi.fn().mockRejectedValue({ code: 1, stderr: '' });
+    await expect(readProcessPid(adb, 'app.turnleaf.reader.debug')).resolves.toBe('');
+    expect(adb).toHaveBeenCalledWith('shell', 'pidof', 'app.turnleaf.reader.debug');
+  });
+
+  it('preserves adb failures when stderr indicates a transport error', async () => {
+    const failure = { code: 1, stderr: 'adb: device offline' };
+    await expect(
+      readProcessPid(vi.fn().mockRejectedValue(failure), 'app.turnleaf.reader.debug'),
+    ).rejects.toBe(failure);
+  });
+
+  it('redacts API credentials from smoke diagnostics', () => {
+    expect(redactDiagnostics('x-api-key: example-key')).toBe('x-api-key: [REDACTED]');
+    expect(redactDiagnostics('Authorization: Bearer example-token')).toBe(
+      'Authorization: Bearer [REDACTED]',
     );
   });
 
@@ -106,7 +132,7 @@ describe('Android smoke check', () => {
     );
   });
 
-  it('supports string-returning adb helpers in readPid and collectProcessDiagnostics and rethrows transport errors', async () => {
+  it('supports string-returning adb helpers in readPid and collectProcessDiagnostics, redacts credentials, and rethrows transport errors', async () => {
     const stringAdb = vi.fn(async (...args) => {
       const joined = args.join(' ');
       if (joined === 'shell pidof app.turnleaf.reader.debug') {
@@ -116,17 +142,17 @@ describe('Android smoke check', () => {
         return 'ApplicationExitInfo #0: reason=REASON_CRASH_NATIVE (5)';
       }
       if (joined === 'logcat -d -b crash -t 80') {
-        return 'Fatal signal 11 (SIGSEGV)';
+        return 'Fatal signal 11 (SIGSEGV) x-api-key: example-key';
       }
-      return '12-01 08:00:21.000  1000  1200 E chromium: Render process gone';
+      return '12-01 08:00:21.000  1000  1200 E chromium: Render process gone Authorization: Bearer example-token';
     });
 
     await expect(readPid(stringAdb, 'app.turnleaf.reader.debug')).resolves.toBe('');
     await expect(collectProcessDiagnostics(stringAdb, 'app.turnleaf.reader.debug')).resolves.toBe(
       [
         'Exit info:\nApplicationExitInfo #0: reason=REASON_CRASH_NATIVE (5)',
-        'Crash log:\nFatal signal 11 (SIGSEGV)',
-        'Process log:\n12-01 08:00:21.000  1000  1200 E chromium: Render process gone',
+        'Crash log:\nFatal signal 11 (SIGSEGV) x-api-key: [REDACTED]',
+        'Process log:\n12-01 08:00:21.000  1000  1200 E chromium: Render process gone Authorization: Bearer [REDACTED]',
       ].join('\n\n'),
     );
 

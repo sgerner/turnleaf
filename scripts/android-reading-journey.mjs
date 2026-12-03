@@ -10,7 +10,12 @@ import { crc32 } from 'node:zlib';
 import { createCdpClient } from './android-cdp.mjs';
 import { runCleanup } from './android-cleanup.mjs';
 import { resolveDeviceSerial } from './android-device.mjs';
-import { collectProcessDiagnostics, main as smoke, readPid } from './android-smoke.mjs';
+import {
+  collectProcessDiagnostics,
+  main as smoke,
+  readPid,
+  redactDiagnostics,
+} from './android-smoke.mjs';
 
 const packageName = process.env.ANDROID_PACKAGE_NAME || 'app.turnleaf.reader.debug';
 const title = 'Turnleaf CI EPUB';
@@ -1065,7 +1070,7 @@ async function run() {
     );
     if (!/^Status: ok\s*$/m.test(restartLaunch) || /^(Error|Exception):/m.test(restartLaunch)) {
       throw new Error(
-        `Android failed to relaunch ${packageName}/app.turnleaf.reader.MainActivity: ${restartLaunch}`,
+        `Android failed to relaunch ${packageName}/app.turnleaf.reader.MainActivity: ${redactDiagnostics(restartLaunch).trim()}`,
       );
     }
     web = await connectWebView();
