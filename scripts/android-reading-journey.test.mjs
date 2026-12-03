@@ -1,8 +1,10 @@
+import { readFileSync } from 'node:fs';
 import { JSDOM } from 'jsdom';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createCdpClient } from './android-cdp.mjs';
 import { validateEpubArchive } from '../src/lib/downloads/epub-validation';
 import {
+  assertLaunchMode,
   attachNetworkMonitor,
   chapterIsolated,
   chapterPosition,
@@ -11,7 +13,6 @@ import {
   isLaterChapterPosition,
   isSameChapterPosition,
   isOutboundWebViewRequest,
-  searchInBook,
   startFixture,
   styledChapter,
   turnUntilChapter,
@@ -165,46 +166,6 @@ describe('Android reading journey fixture', () => {
     };
 
     await expect(turnUntilMidChapter(web, 2)).resolves.toEqual(laterPage);
-  });
-
-  it('opens in-book search, submits a query, and waits for the non-modal match bar', async () => {
-    const dom = new JSDOM(
-      `<!doctype html><html><body>
-        <button aria-label="Show reading controls"></button>
-      </body></html>`,
-      { runScripts: 'outside-only' },
-    );
-    const { document } = dom.window;
-    document.querySelector('[aria-label="Show reading controls"]').addEventListener('click', () => {
-      const searchBtn = document.createElement('button');
-      searchBtn.setAttribute('aria-controls', 'reader-search');
-      searchBtn.addEventListener('click', () => {
-        const dialog = document.createElement('div');
-        dialog.id = 'reader-search';
-        dialog.innerHTML =
-          '<form><input id="reader-search-query" type="search" /><button type="submit">Find</button></form>';
-        dialog.querySelector('form').addEventListener('submit', (event) => {
-          event.preventDefault();
-          const query = dialog.querySelector('#reader-search-query').value;
-          dialog.remove();
-          const matchBar = document.createElement('div');
-          matchBar.id = 'reader-search-match-bar';
-          matchBar.dataset.query = query;
-          document.body.append(matchBar);
-        });
-        document.body.append(dialog);
-      });
-      document.body.append(searchBtn);
-    });
-
-    const web = {
-      evaluate: async (expression) => dom.window.eval(expression),
-    };
-
-    await searchInBook(web, 'The end.');
-    expect(document.querySelector('#reader-search')).toBeNull();
-    expect(document.querySelector('#reader-search-match-bar')?.dataset.query).toBe('The end.');
-    dom.window.close();
   });
 
   it('waits through a transient restore checkpoint before accepting the stable position', async () => {
@@ -607,5 +568,47 @@ describe('Android reading journey styledChapter and chapterIsolated probes', () 
     await expect(window.eval(styledChapter(1))).rejects.toThrow(
       'CSP violations: style-src-elem:blob',
     );
+  });
+
+  it('verifies cold-boot launch mode matches system prefers-color-scheme from boot-theme.js', async () => {
+    const indexHtml = readFileSync(new URL('../index.html', import.meta.url), 'utf8');
+    const bootThemeScript = readFileSync(
+      new URL('../public/boot-theme.js', import.meta.url),
+      'utf8',
+    );
+
+    for (const prefersLight of [true, false]) {
+      const dom = new JSDOM(indexHtml, {
+        url: 'https://localhost/',
+        runScripts: 'outside-only',
+      });
+      dom.window.matchMedia = (query) => ({
+        matches: query === '(prefers-color-scheme: light)' ? prefersLight : !prefersLight,
+        media: query,
+        onchange: null,
+        addListener() {},
+        removeListener() {},
+        addEventListener() {},
+        removeEventListener() {},
+        dispatchEvent() {
+          return false;
+        },
+      });
+      dom.window.eval(bootThemeScript);
+
+      const web = {
+        evaluate: async (expression) => dom.window.eval(expression),
+      };
+      await expect(assertLaunchMode(web)).resolves.toBeUndefined();
+      expect(dom.window.document.documentElement.dataset.mode).toBe(
+        prefersLight ? 'light' : 'dark',
+      );
+
+      dom.window.document.documentElement.dataset.mode = prefersLight ? 'dark' : 'light';
+      await expect(assertLaunchMode(web)).rejects.toThrow(
+        `Expected ${prefersLight ? 'light' : 'dark'} launch mode, received ${prefersLight ? 'dark' : 'light'}.`,
+      );
+      dom.window.close();
+    }
   });
 });

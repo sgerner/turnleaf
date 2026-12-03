@@ -1,8 +1,25 @@
 # Release Notes
 
 ## Unreleased
+- fix: save accepted search locations before reader sync and exit
 
-- fix: commit accepted search locations and flush reader lifecycle hooks
+- test: align Android journey cold-boot launch mode check with system preference
+- fix: preserve offline reading progress when a downloaded EPUB changes on Kavita
+
+- feat: adjust paragraph indent and spacing in the EPUB reader
+
+- feat: adapt EPUB reading controls to right-to-left and vertical books
+
+- feat: filter the library by series or author from book actions
+
+- feat: choose theme and language during setup
+
+- fix: scroll virtualized library cards into view when they receive keyboard focus
+
+- fix: keep reader and library dialog actions reachable while scrolling
+
+- fix: reconcile Kavita progress against its last confirmed position
+- fix: verify work identity across overlapping chapter IDs and isolate downloaded EPUB filenames
 
 - fix: recover Kavita connectivity after returning to Turnleaf or switching networks
 

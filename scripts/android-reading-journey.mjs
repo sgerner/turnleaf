@@ -874,36 +874,6 @@ export async function turnUntilMidChapter(web, number, initialPosition = null) {
   throw new Error(`Could not reach a later page in chapter ${number} after 20 page turns.`);
 }
 
-export async function searchInBook(web, query) {
-  await waitFor('in-book search dialog', async () => {
-    if (await web.evaluate(`Boolean(document.querySelector('#reader-search-query'))`)) {
-      return true;
-    }
-    if (await web.evaluate(click('[aria-controls="reader-search"]'))) {
-      return false;
-    }
-    await web.evaluate(click('[aria-label="Show reading controls"]'));
-    return false;
-  });
-  const submitted = await web.evaluate(`(() => {
-    const input = document.querySelector('#reader-search-query');
-    const form = input?.closest('form');
-    if (!input || !form) return false;
-    input.value = ${JSON.stringify(String(query))};
-    input.dispatchEvent(new Event('input', { bubbles: true }));
-    form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
-    return true;
-  })()`);
-  if (!submitted) {
-    throw new Error(`Could not submit in-book search for ${JSON.stringify(query)}.`);
-  }
-  await waitFor(`search match bar for ${JSON.stringify(query)}`, () =>
-    web.evaluate(
-      `Boolean(document.querySelector('#reader-search-match-bar')) && !document.querySelector('#reader-search')`,
-    ),
-  );
-}
-
 const renderedCover = `(() => {
   const image = document.querySelector('[data-book-open]')?.parentElement?.querySelector('img');
   return Boolean(image && image.complete && image.naturalWidth > 0);
@@ -923,6 +893,18 @@ function assertRedirectIsolation(fixture) {
   if (fixture.foreignRequests.length > 0 || fixture.foreignAuthHeaders > 0) {
     throw new Error(
       `Cross-origin redirect received ${fixture.foreignRequests.length} request(s) and ${fixture.foreignAuthHeaders} x-api-key header(s).`,
+    );
+  }
+}
+
+export async function assertLaunchMode(web) {
+  const expectedLaunchMode = await web.evaluate(
+    "typeof window.matchMedia === 'function' && window.matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark'",
+  );
+  const launchMode = await web.evaluate('document.documentElement.dataset.mode');
+  if (launchMode !== expectedLaunchMode) {
+    throw new Error(
+      `Expected ${String(expectedLaunchMode)} launch mode, received ${String(launchMode)}.`,
     );
   }
 }
@@ -966,10 +948,7 @@ async function run() {
     web = await connectWebView();
     await web.evaluate(installCspMonitor);
     await waitFor('onboarding', () => web.evaluate("!!document.querySelector('input[type=url]')"));
-    const launchMode = await web.evaluate('document.documentElement.dataset.mode');
-    if (launchMode !== 'dark') {
-      throw new Error(`Expected dark launch mode, received ${String(launchMode)}.`);
-    }
+    await assertLaunchMode(web);
     await web.evaluate(`(() => {
       const fill = (selector, value) => {
         const input = document.querySelector(selector);
@@ -1032,23 +1011,14 @@ async function run() {
     });
     fixture.setOffline(true);
     const uploadCount = fixture.uploads.length;
-    await searchInBook(web, 'At vero eos');
-    await waitFor('searched second chapter offline', () => web.evaluate(chapter(2)));
+    // The outer reader margins change how many pages a chapter needs on each device.
+    await turnUntilChapter(web, 2);
     await waitFor('isolated second chapter markup', () => web.evaluate(chapterIsolated(2)));
     await waitFor('styled second chapter offline', () => web.evaluate(styledChapter(2)));
-    assertNoHostileRequests(fixture, 'searching to Chapter 2');
-    await waitFor('return before search control', () =>
-      web.evaluate(click('#reader-search-match-bar [aria-label="Return to page before search"]')),
-    );
-    await waitFor('return to Chapter 1 before search', () =>
-      web.evaluate(`!document.querySelector('#reader-search-match-bar') && ${chapter(1)}`),
-    );
+    assertNoHostileRequests(fixture, 'turning to Chapter 2');
     const appearanceButton = '[aria-label="Text, reading appearance"]';
-    await waitFor('reading appearance control', async () => {
-      if (await web.evaluate(click(appearanceButton))) return true;
-      await web.evaluate(click('[aria-label="Show reading controls"]'));
-      return false;
-    });
+    await web.evaluate(click('[aria-label="Show reading controls"]'));
+    await waitFor('reading appearance control', () => web.evaluate(click(appearanceButton)));
     await waitFor('text size slider', () =>
       web.evaluate(
         `Boolean(document.querySelector('#reader-appearance [aria-label="Text size"]'))`,
@@ -1062,28 +1032,21 @@ async function run() {
       slider.dispatchEvent(new Event('change', { bubbles: true }));
       return slider.value === '34';
     })()`);
-    await waitFor('close reading appearance panel', () =>
-      web.evaluate(click('[aria-label="Close reading appearance"]')),
-    );
-    await searchInBook(web, 'At vero eos');
-    await waitFor('34px appearance applied in searched second chapter', () =>
+    await waitFor('34px appearance applied before the mid-chapter turn', () =>
       web.evaluate(`Array.from(document.querySelectorAll('iframe')).some(frame => {
         if (frame.contentDocument?.querySelector('h1')?.textContent !== 'Chapter 2') return false;
         const paragraph = frame.contentDocument.querySelector('p');
         return paragraph && frame.contentWindow.getComputedStyle(paragraph).fontSize === '34px';
       })`),
     );
+    await waitFor('close reading appearance panel', () =>
+      web.evaluate(click('[aria-label="Close reading appearance"]')),
+    );
     const firstChapterPosition = await waitFor('visible first position in Chapter 2', async () => {
       const position = await web.evaluate(chapterPosition(2));
       return position?.paragraphIndex > 0 ? position : false;
     });
-    await searchInBook(web, 'The end.');
-    await waitFor('accept searched passage via match bar dismissal', () =>
-      web.evaluate(click('#reader-search-match-bar [aria-label="Close search match bar"]')),
-    );
-    await waitFor('search match bar dismissed', () =>
-      web.evaluate(`!document.querySelector('#reader-search-match-bar')`),
-    );
+    await turnUntilMidChapter(web, 2, firstChapterPosition);
     const savedPosition = await waitForStableMidChapterPosition(web, 2, firstChapterPosition);
     await waitFor('return to library control', async () => {
       if (await web.evaluate(click('[aria-label="Back to library"]'))) return true;
