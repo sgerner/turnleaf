@@ -45,7 +45,7 @@ const mocks = vi.hoisted(() => {
     executeSet: vi.fn(async (_tasks: capSQLiteSet[] = [], _transaction = true) => ({
       changes: { changes: 0 },
     })),
-    getVersion: vi.fn(async () => ({ version: 9 })),
+    getVersion: vi.fn(async () => ({ version: 10 })),
     open: vi.fn(async () => {
       events.push('db.open');
       if (openShouldFail) {
@@ -118,7 +118,7 @@ const mocks = vi.hoisted(() => {
       });
       db.execute.mockImplementation(async () => ({ changes: { changes: 0 } }));
       db.executeSet.mockImplementation(async () => ({ changes: { changes: 0 } }));
-      db.getVersion.mockImplementation(async () => ({ version: 9 }));
+      db.getVersion.mockImplementation(async () => ({ version: 10 }));
       db.open.mockImplementation(async () => {
         events.push('db.open');
         if (openShouldFail) {

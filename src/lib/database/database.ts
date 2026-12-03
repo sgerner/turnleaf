@@ -39,6 +39,7 @@ import {
   migrations,
   V8_BOOK_COLUMNS,
   V9_BOOK_COLUMNS,
+  V10_BOOK_COLUMNS,
 } from './schema';
 
 export { mergeReaderPreferenceValue, READER_PREFERENCE_PREFIXES, type ReaderPreferencePrefix };
@@ -79,6 +80,9 @@ export interface BookRecord {
   multiFileChapter?: boolean;
   /** False keeps progress local when Kavita shares chapter progress with another primary file. */
   syncProgress?: boolean;
+  sortOrder?: number | null;
+  minNumber?: number | null;
+  volumeNumber?: number | null;
   downloadedBytes?: number | null;
   downloadedPages?: number | null;
   downloadOutdated?: boolean;
@@ -1581,7 +1585,11 @@ export type MigrationConnection = Pick<SQLiteDBConnection, 'execute' | 'getVersi
   Partial<Pick<SQLiteDBConnection, 'query'>>;
 
 const LATEST_SCHEMA_VERSION = migrations[migrations.length - 1]!.version;
-const REQUIRED_BOOK_COLUMNS = [...V8_BOOK_COLUMNS, ...V9_BOOK_COLUMNS] as const;
+const REQUIRED_BOOK_COLUMNS = [
+  ...V8_BOOK_COLUMNS,
+  ...V9_BOOK_COLUMNS,
+  ...V10_BOOK_COLUMNS,
+] as const;
 const ALTER_TABLE_ADD_COLUMN_PATTERN =
   /^ALTER\s+TABLE\s+["'`]?([A-Za-z_][A-Za-z0-9_]*)["'`]?\s+ADD\s+(?:COLUMN\s+)?["'`]?([A-Za-z_][A-Za-z0-9_]*)["'`]?\s+[\s\S]+$/i;
 
@@ -1688,16 +1696,35 @@ async function buildIdempotentMigrationSql(
     staged.add(column);
   };
 
-  const missingV8PrefixStatements =
-    migration.version === 9 && booksColumns && booksColumns.size > 0
-      ? V8_BOOK_COLUMNS.filter((column) => !hasColumn('books', column.name)).map((column) => {
+  const predecessorBookColumns =
+    migration.version === 9
+      ? V8_BOOK_COLUMNS
+      : migration.version === 10
+        ? [...V8_BOOK_COLUMNS, ...V9_BOOK_COLUMNS]
+        : [];
+  let addedMissingV9Column = false;
+  const predecessorStatements =
+    booksColumns && booksColumns.size > 0
+      ? predecessorBookColumns.flatMap((column) => {
+          if (hasColumn('books', column.name)) return [];
           stageColumn('books', column.name);
-          return `ALTER TABLE books ADD COLUMN ${column.name} ${column.definition};`;
+          if (V9_BOOK_COLUMNS.some((v9Column) => v9Column.name === column.name)) {
+            addedMissingV9Column = true;
+          }
+          return [`ALTER TABLE books ADD COLUMN ${column.name} ${column.definition};`];
         })
+      : [];
+  const missingV9Index =
+    migration.version === 10 &&
+    booksColumns &&
+    booksColumns.size > 0 &&
+    (addedMissingV9Column || !(await hasBooksServerFileIndex({ query: db.query.bind(db) })))
+      ? [BOOKS_SERVER_FILE_INDEX_SQL]
       : [];
 
   let skippedColumn = false;
-  const kept: string[] = [...missingV8PrefixStatements];
+  const prefixStatements = [...predecessorStatements, ...missingV9Index];
+  const kept: string[] = [...prefixStatements];
   for (const item of parsed) {
     if (item.table && item.column) {
       if (hasColumn(item.table, item.column)) {
@@ -1709,9 +1736,7 @@ async function buildIdempotentMigrationSql(
     kept.push(`${item.statement};`);
   }
   const sql =
-    !skippedColumn && missingV8PrefixStatements.length === 0
-      ? migration.statements.trim()
-      : kept.join('\n');
+    !skippedColumn && prefixStatements.length === 0 ? migration.statements.trim() : kept.join('\n');
   return {
     sql,
     commitStagedColumns() {
@@ -2448,6 +2473,9 @@ export async function reconcileBooks(
             remoteFileSize: incomingRemoteSize,
             syncProgress: book.syncProgress !== false,
             remoteAvailable: true,
+            sortOrder: book.sortOrder ?? null,
+            minNumber: book.minNumber ?? null,
+            volumeNumber: book.volumeNumber ?? null,
             ...(hasDownload
               ? {
                   downloadedBytes: book.downloadedBytes ?? book.fileSize,
@@ -2513,6 +2541,9 @@ export async function reconcileBooks(
             : {}),
           pagesRead: preserveProgress ? preservedPagesRead : book.pagesRead,
           lastReadAt: preserveReadDate ? previous.lastReadAt : book.lastReadAt,
+          sortOrder: book.sortOrder ?? null,
+          minNumber: book.minNumber ?? null,
+          volumeNumber: book.volumeNumber ?? null,
         };
       });
       state.books = [
@@ -2557,8 +2588,9 @@ const replaceBookStatement = `INSERT INTO books
    description_html, format, metadata_refreshed_at, download_path, download_status, file_size,
    pages, pages_read, created_at, last_read_at, remote_available,
    remote_file_size, downloaded_bytes, downloaded_pages, chapter_key, cover_path,
-   file_id, file_name, chapter_epub_index, multi_file_chapter, sync_progress)
-  VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+   file_id, file_name, chapter_epub_index, multi_file_chapter, sync_progress,
+   sort_order, min_number, volume_number)
+  VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   ON CONFLICT(id) DO UPDATE SET
    library_id=excluded.library_id, series_id=excluded.series_id,
    volume_id=excluded.volume_id, chapter_id=excluded.chapter_id,
@@ -2597,7 +2629,10 @@ const replaceBookStatement = `INSERT INTO books
    file_id=COALESCE(excluded.file_id, books.file_id), file_name=excluded.file_name,
    chapter_epub_index=excluded.chapter_epub_index,
    multi_file_chapter=excluded.multi_file_chapter,
-   sync_progress=excluded.sync_progress`;
+   sync_progress=excluded.sync_progress,
+   sort_order=excluded.sort_order,
+   min_number=excluded.min_number,
+   volume_number=excluded.volume_number`;
 
 const BASE_BOOK_COLUMNS_WITHOUT_ID = [
   'server_id',
@@ -2629,6 +2664,9 @@ const BASE_BOOK_COLUMNS_WITHOUT_ID = [
   'chapter_epub_index',
   'multi_file_chapter',
   'sync_progress',
+  'sort_order',
+  'min_number',
+  'volume_number',
 ] as const;
 
 const bookColumnsWithoutId = BASE_BOOK_COLUMNS_WITHOUT_ID.join(', ');
@@ -2858,6 +2896,12 @@ function parseNullableInteger(value: unknown): number | null {
   return Number.isInteger(parsed) ? parsed : null;
 }
 
+function parseNullableNumber(value: unknown): number | null {
+  if (value == null || value === '') return null;
+  const parsed = Number(value);
+  return Number.isFinite(parsed) ? parsed : null;
+}
+
 async function queryExistingBookIdentities(
   db: Pick<SQLiteDBConnection, 'query'>,
   serverId: string,
@@ -2926,6 +2970,9 @@ function replaceBookTask(
       book.chapterEpubIndex ?? 0,
       book.multiFileChapter ? 1 : 0,
       book.syncProgress === false ? 0 : 1,
+      book.sortOrder ?? null,
+      book.minNumber ?? null,
+      book.volumeNumber ?? null,
       book.remoteProgressKnown === false ? 0 : 1,
       normalizedSnapshotStartedAt,
       normalizedSnapshotStartedAt,
@@ -3540,7 +3587,7 @@ function bookSelectColumns(includeDescription: boolean): string {
       title, author, series, cover_path, format, pages, pages_read, created_at, last_read_at,
       download_path, download_status, file_size, remote_file_size, downloaded_bytes,
       downloaded_pages, chapter_key, chapter_epub_index, multi_file_chapter, sync_progress,
-      remote_available,
+      remote_available, sort_order, min_number, volume_number,
       CASE WHEN ${retainedBookCondition} THEN 1 ELSE 0 END AS has_local_data${includeDescription ? ', description_html' : ''}`;
 }
 
@@ -3598,6 +3645,9 @@ function parseBookRow(row: Record<string, unknown>): BookRecord {
     hasLocalData: row.has_local_data == null ? hasDownload : Number(row.has_local_data) !== 0,
     ...(row.chapter_key ? { chapterKey: String(row.chapter_key) } : {}),
     remoteAvailable: Number(row.remote_available ?? 1) !== 0,
+    sortOrder: parseNullableNumber(row.sort_order),
+    minNumber: parseNullableNumber(row.min_number),
+    volumeNumber: parseNullableNumber(row.volume_number),
   };
 }
 
