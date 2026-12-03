@@ -72,6 +72,7 @@ import { FileTransfer } from '@capacitor/file-transfer';
 import { Filesystem } from '@capacitor/filesystem';
 import { Network } from '@capacitor/network';
 import { clearDiagnostics, exportDiagnostics } from '../diagnostics/log';
+import { beginEpubDownloadSession } from './download-session';
 import {
   bookDownloadPath,
   cacheCover,
@@ -202,6 +203,105 @@ describe('native EPUB download boundary', () => {
     expect(FileTransfer.downloadFile).toHaveBeenCalledTimes(attempts);
     expect(native.deleted).toHaveLength(attempts);
     expect(native.renamed).toBe(false);
+  });
+
+  it('uses a fresh partial path for a retry and cancels during the retry delay', async () => {
+    vi.useFakeTimers();
+    vi.mocked(FileTransfer.downloadFile).mockRejectedValueOnce({
+      code: 'OS-PLUG-FLTR-0010',
+      data: { httpStatus: 503 },
+    });
+    const session = beginEpubDownloadSession({
+      downloadUrl: 'https://books.example.com/download',
+      apiKey: 'secret',
+      bookId: 'retry-cancel-book',
+    });
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(FileTransfer.downloadFile).toHaveBeenCalledOnce();
+    const firstPath = vi.mocked(FileTransfer.downloadFile).mock.calls[0]?.[0].path;
+    expect(firstPath).toContain(`${session.runId}.epub.partial`);
+
+    session.abort();
+    await expect(session.result).rejects.toMatchObject({ name: 'AbortError' });
+    await vi.advanceTimersByTimeAsync(1_000);
+
+    expect(FileTransfer.downloadFile).toHaveBeenCalledOnce();
+    expect(session.committed).toBe(false);
+  });
+
+  it('keeps a cancelled transfer isolated from a new session when the native request settles late', async () => {
+    let resolveFirstTransfer!: () => void;
+    let firstTransferStarted!: () => void;
+    const started = new Promise<void>((resolve) => {
+      firstTransferStarted = resolve;
+    });
+    vi.mocked(FileTransfer.downloadFile)
+      .mockImplementationOnce(() => {
+        firstTransferStarted();
+        return new Promise((resolve) => {
+          resolveFirstTransfer = () => resolve({} as never);
+        });
+      })
+      .mockImplementationOnce(async () => {
+        native.body = readFileSync('dev/kavita/data/Books/lorem-ipsum.epub');
+        return {} as never;
+      });
+
+    const first = beginEpubDownloadSession({
+      downloadUrl: 'https://books.example.com/download',
+      apiKey: 'secret',
+      bookId: 'same-book',
+    });
+    await started;
+    first.abort();
+    await expect(first.result).rejects.toMatchObject({ name: 'AbortError' });
+
+    const second = beginEpubDownloadSession({
+      downloadUrl: 'https://books.example.com/download',
+      apiKey: 'secret',
+      bookId: 'same-book',
+    });
+    expect(second.temporaryPath).not.toBe(first.temporaryPath);
+    await expect(second.result).resolves.toMatchObject({
+      relativePath: 'books/same-book.epub',
+    });
+
+    resolveFirstTransfer();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(native.deleted).toContain(first.temporaryPath);
+    expect(native.deleted).not.toContain('books/same-book.epub');
+  });
+
+  it('completes publication if cancellation arrives after the final rename starts', async () => {
+    native.body = readFileSync('dev/kavita/data/Books/lorem-ipsum.epub');
+    let beginRename!: () => void;
+    let finishRename!: () => void;
+    const renameStarted = new Promise<void>((resolve) => {
+      beginRename = resolve;
+    });
+    vi.mocked(Filesystem.rename).mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          finishRename = resolve;
+          beginRename();
+        }),
+    );
+
+    const session = beginEpubDownloadSession({
+      downloadUrl: 'https://books.example.com/download',
+      apiKey: 'secret',
+      bookId: 'publish-race-book',
+    });
+    await renameStarted;
+    expect(session.committed).toBe(true);
+
+    session.abort();
+    expect(session.signal.aborted).toBe(false);
+    finishRename();
+    await expect(session.result).resolves.toMatchObject({
+      relativePath: 'books/publish-race-book.epub',
+    });
   });
 
   it('removes an HTML/error body from the partial path before rename', async () => {
@@ -1562,9 +1662,12 @@ describe('Android private transfer boundary and manifest permissions', () => {
     expect(FileTransfer.downloadFile).not.toHaveBeenCalled();
     expect(FileTransfer.addListener).not.toHaveBeenCalled();
     expect(native.privateDownloadFile).toHaveBeenCalledTimes(3);
+    const firstAttemptPath = native.privateDownloadFile.mock.calls[0]?.[0].path;
+    const retryPath = native.privateDownloadFile.mock.calls[1]?.[0].path;
+    expect(retryPath).not.toBe(firstAttemptPath);
+    expect(native.privateDownloadFile.mock.calls[2]?.[0].path).toBe(retryPath);
     expect(native.privateDownloadFile.mock.calls[2]?.[0]).toMatchObject({
       url: 'https://books.example.com/kavita/download/final?chapterId=9',
-      path: 'file://books/android-book.epub.partial',
       headers: { 'x-api-key': 'secret' },
       disableRedirects: true,
       progress: true,
@@ -1974,6 +2077,34 @@ describe('local EPUB directory listing and bulk cleanup', () => {
 
     vi.mocked(Filesystem.rmdir).mockRejectedValueOnce(new Error('Permission denied'));
     await expect(clearDownloadedBooks()).rejects.toThrow('Permission denied');
+  });
+
+  it('checks beforeTransfer before every redirect hop and fails with transportDenied without retrying', async () => {
+    vi.mocked(FileTransfer.downloadFile).mockRejectedValueOnce({
+      code: 'OS-PLUG-FLTR-0010',
+      data: {
+        httpStatus: 302,
+        headers: { Location: 'https://kavita.example/api/Download/chapter?chapterId=2' },
+      },
+    });
+    const beforeTransfer = vi.fn().mockResolvedValueOnce(true).mockResolvedValueOnce(false);
+
+    const downloadPromise = downloadEpub(
+      'https://kavita.example/api/Download/chapter?chapterId=1',
+      'secret',
+      'server-book',
+      undefined,
+      'https://kavita.example',
+      beforeTransfer,
+    );
+    await expect(downloadPromise).rejects.toBeInstanceOf(EpubTransferError);
+    await expect(downloadPromise).rejects.toMatchObject({
+      status: undefined,
+      connectionFailed: true,
+      transportDenied: true,
+    });
+    expect(beforeTransfer).toHaveBeenCalledTimes(2);
+    expect(FileTransfer.downloadFile).toHaveBeenCalledTimes(1);
   });
 
   it('scopes clearDownloadedBooks(serverId) and clearCoverCache(serverId) to exact server namespaces without deleting sibling or prefix-similar namespaces', async () => {

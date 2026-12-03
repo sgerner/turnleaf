@@ -63,6 +63,7 @@ interface PatchedRendition extends InternalRendition {
   _nextDisplayIsResizeRestore?: boolean | undefined;
   _resizeDisplayEpoch?: number | undefined;
   _lastStepMoved?: boolean | undefined;
+  _abortedInFlightDisplayOnResize?: boolean | undefined;
 }
 
 const renditionResizeTargetCfis = new WeakMap<object, string>();
@@ -273,6 +274,7 @@ export function cleanupEpubjsRendition(
     internal._nextDisplayIsResizeRestore = false;
     internal._resizeDisplayEpoch = undefined;
     internal._lastStepMoved = undefined;
+    internal._abortedInFlightDisplayOnResize = false;
     internal._settleReportLocationFrame?.();
     internal._settleReportLocationFrame = undefined;
     internal._reportLocationFramePromise = undefined;
@@ -566,6 +568,16 @@ export function installEpubjsPatches(): void {
 
     this._stageSize = stageSize;
     this._bounds = this.bounds();
+    const hadUndisplayedViews = displayedBefore.length === 0 && (this.views?.length ?? 0) > 0;
+    if (hadUndisplayedViews) {
+      const pendingViews = Array.isArray(this.views._views)
+        ? [...(this.views._views as IframeView[])]
+        : [];
+      this.clear();
+      for (const pendingView of pendingViews) {
+        pendingView?.destroy?.();
+      }
+    }
     this.viewSettings.width = this._stageSize.width;
     this.viewSettings.height = this._stageSize.height;
 
@@ -588,14 +600,24 @@ export function installEpubjsPatches(): void {
       }
     }
 
-    this.emit(
-      EVENTS.MANAGERS.RESIZED,
-      {
-        width: this._stageSize.width,
-        height: this._stageSize.height,
-      },
-      targetCfi,
-    );
+    const markAbortedInFlight = Boolean(hadUndisplayedViews && isBusy && rendition);
+    if (markAbortedInFlight && rendition) {
+      rendition._abortedInFlightDisplayOnResize = true;
+    }
+    try {
+      this.emit(
+        EVENTS.MANAGERS.RESIZED,
+        {
+          width: this._stageSize.width,
+          height: this._stageSize.height,
+        },
+        targetCfi,
+      );
+    } finally {
+      if (markAbortedInFlight && rendition) {
+        rendition._abortedInFlightDisplayOnResize = false;
+      }
+    }
   };
 
   const requestReportLocation = (
@@ -754,7 +776,14 @@ export function installEpubjsPatches(): void {
       epubcfi,
     );
 
-    const isBusy = Boolean(this.displaying) || (this._navigationCount ?? 0) > 0;
+    const queuedLength = Array.isArray((this.q as SettleableQueue | undefined)?._q)
+      ? ((this.q as SettleableQueue)._q?.length ?? 0)
+      : 0;
+    const isBusy =
+      Boolean(this.displaying) ||
+      Boolean(this._abortedInFlightDisplayOnResize) ||
+      (this._navigationCount ?? 0) > 0 ||
+      queuedLength > 0;
     if (isBusy) return;
 
     const hasFreshLocation = (this._reportedLocationEpoch ?? 0) === (this._locationEpoch ?? 0);

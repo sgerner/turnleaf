@@ -1,12 +1,14 @@
 export interface ReaderNativeFeatureActions {
   setReaderChrome: (enabled: boolean) => Promise<void>;
+  setPageButtons?: ((enabled: boolean) => Promise<void>) | undefined;
   setVolumeButtons: (enabled: boolean) => Promise<void>;
   setKeepAwake: (enabled: boolean) => Promise<void>;
 }
 
 export interface ReaderNativeFeatures {
-  enable: (keepAwake: boolean, volumeButtons?: boolean) => Promise<void>;
+  enable: (keepAwake: boolean, volumeButtons?: boolean, pageButtons?: boolean) => Promise<void>;
   setKeepAwake: (enabled: boolean) => Promise<void>;
+  setPageButtons: (enabled: boolean) => Promise<void>;
   setVolumeButtons: (enabled: boolean) => Promise<void>;
   restore: () => Promise<void>;
   disable: () => Promise<void>;
@@ -19,11 +21,17 @@ type AppliedToggleState = boolean | 'unknown';
 let queue = Promise.resolve();
 let activeOwner: symbol | null = null;
 let readerChromeState: AppliedToggleState = false;
+let pageButtonsState: AppliedToggleState = false;
 let volumeButtonsState: AppliedToggleState = false;
 let keepAwakeState: AppliedToggleState = false;
 
 function hasPendingTeardown(): boolean {
-  return readerChromeState !== false || volumeButtonsState !== false || keepAwakeState !== false;
+  return (
+    readerChromeState !== false ||
+    pageButtonsState !== false ||
+    volumeButtonsState !== false ||
+    keepAwakeState !== false
+  );
 }
 
 export function enqueueNativeWindowAction(operation: () => Promise<void>): Promise<void> {
@@ -47,6 +55,9 @@ export function createReaderNativeFeatures(
 ): ReaderNativeFeatures {
   const owner = Symbol('reader-native-features');
   let active = true;
+  let chromeEnabled = false;
+  let desiredPageButtons = true;
+  let appliedPageButtons: boolean | null = null;
   let teardownInFlight: Promise<void> | null = null;
 
   function enqueue(operation: () => Promise<void>): Promise<void> {
@@ -56,6 +67,13 @@ export function createReaderNativeFeatures(
   async function applyReaderChrome(enabled: boolean): Promise<boolean> {
     const applied = await attempt(() => actions.setReaderChrome(enabled));
     readerChromeState = applied ? enabled : 'unknown';
+    return applied;
+  }
+
+  async function applyPageButtons(enabled: boolean): Promise<boolean> {
+    if (!actions.setPageButtons) return true;
+    const applied = await attempt(() => actions.setPageButtons!(enabled));
+    pageButtonsState = applied ? enabled : 'unknown';
     return applied;
   }
 
@@ -71,13 +89,29 @@ export function createReaderNativeFeatures(
     return applied;
   }
 
-  function enable(keepAwake: boolean, volumeButtons = false): Promise<void> {
+  function enable(keepAwake: boolean, volumeButtons = false, pageButtons = true): Promise<void> {
+    desiredPageButtons = pageButtons;
     return enqueue(async () => {
       if (!active) return;
 
       activeOwner = owner;
+      if (actions.setPageButtons) {
+        do {
+          const target = desiredPageButtons;
+          appliedPageButtons = target;
+          await applyPageButtons(target);
+          if (!active) return;
+        } while (appliedPageButtons !== desiredPageButtons);
+      }
+      chromeEnabled = true;
       await applyReaderChrome(true);
       if (!active) return;
+      while (actions.setPageButtons && appliedPageButtons !== desiredPageButtons) {
+        const target = desiredPageButtons;
+        appliedPageButtons = target;
+        await applyPageButtons(target);
+        if (!active) return;
+      }
       if (volumeButtons !== volumeButtonsState) {
         await applyVolumeButtons(volumeButtons);
       }
@@ -95,6 +129,23 @@ export function createReaderNativeFeatures(
         activeOwner = owner;
       }
       await applyKeepAwake(enabled);
+    });
+  }
+
+  function setPageButtons(enabled: boolean): Promise<void> {
+    desiredPageButtons = enabled;
+    const immediateDisable =
+      !enabled && active && chromeEnabled && appliedPageButtons !== false && actions.setPageButtons
+        ? ((appliedPageButtons = false), applyPageButtons(false))
+        : null;
+    return enqueue(async () => {
+      if (immediateDisable) await immediateDisable;
+      if (!active || !chromeEnabled || !actions.setPageButtons) return;
+      if (appliedPageButtons !== desiredPageButtons) {
+        const target = desiredPageButtons;
+        appliedPageButtons = target;
+        await applyPageButtons(target);
+      }
     });
   }
 
@@ -116,8 +167,13 @@ export function createReaderNativeFeatures(
       if (!forceAll && !hasPendingTeardown()) {
         return;
       }
+      chromeEnabled = false;
+      appliedPageButtons = false;
       if (activeOwner === owner) {
         activeOwner = null;
+      }
+      if (actions.setPageButtons && (forceAll || pageButtonsState !== false)) {
+        await applyPageButtons(false);
       }
       if (forceAll || readerChromeState !== false) {
         await applyReaderChrome(false);
@@ -132,12 +188,16 @@ export function createReaderNativeFeatures(
   }
 
   function restore(): Promise<void> {
+    chromeEnabled = false;
+    appliedPageButtons = false;
     return runTeardown(active);
   }
 
   function disable(): Promise<void> {
     const wasActive = active;
     active = false;
+    chromeEnabled = false;
+    appliedPageButtons = false;
     if (teardownInFlight) return teardownInFlight;
     if (!wasActive && ((activeOwner !== null && activeOwner !== owner) || !hasPendingTeardown())) {
       return queue;
@@ -149,5 +209,5 @@ export function createReaderNativeFeatures(
     return pending;
   }
 
-  return { enable, setKeepAwake, setVolumeButtons, restore, disable };
+  return { enable, setKeepAwake, setPageButtons, setVolumeButtons, restore, disable };
 }

@@ -2,13 +2,16 @@
 
 ## Unreleased
 
-- fix(reader): guard cross-instance native teardown state and startup ordering
-- fix(reader): track failed native feature teardown across reader instances
-- fix(reader): settle Queue.clear/stop promises and preserve pre-relocated targets
-- fix(reader): address PR #446 review findings and reconcile viewport reflow
-- fix(reader): reconcile viewport/CFI reflow, wide-column prose sizing, resource caching, and reader lifecycle teardown
-- fix(reader): merge master and guard concurrent ReaderChrome resize races
 - fix: run reader chrome concurrently and reflow EPUB columns in place
+- feat: cancel EPUB downloads and retry failed downloads from the Library
+- feat: enable automatic EPUB spreads and keep a comfortable text width
+- perf: virtualize long Reader notes and bookmarks panels
+- fix: release detached EPUB contents and preserve selection during clipboard writes
+- perf: index chapter links and refresh them after late layout changes
+- fix: keep a single reconnect retry queued while sync and refresh finish
+- fix: route Page Up and Page Down to the active reading surface
+- fix: wait for Android network handoffs before sending Kavita requests
+- fix: stack reader controls and unify Back and Escape dismissal
 - fix: remove saved reader preferences with deleted servers
 - fix: validate cover image formats and truncate overwritten note exports
 - fix(sync): keep saved progress until a remote XPath target is restored
