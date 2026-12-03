@@ -1436,7 +1436,7 @@ describe('Library first-open download reuse, banner visibility, and probe lifecy
     const conflictDialog = target.querySelector('#sync-conflict-title')!.parentElement!;
     const cancelConflictButton = [
       ...conflictDialog.querySelectorAll<HTMLButtonElement>('button'),
-    ].find((btn) => btn.textContent?.trim() === 'Cancel')!;
+    ].find((btn) => btn.getAttribute('aria-label') === 'Close')!;
     cancelConflictButton.click();
     flushSync();
     await waitForCondition(() => target.querySelector('#sync-conflict-title') === null);
@@ -1691,7 +1691,7 @@ describe('Library first-open download reuse, banner visibility, and probe lifecy
     chapter20CoverGate.resolve(coverResponse());
 
     await waitForCondition(() => Boolean(target.querySelector('#sync-conflict-title')));
-    expect(target.textContent).toContain('Page 60 of 100');
+    expect(target.textContent).toContain('60% (Section 61 of 100)');
     expect(openedBookUrls).toEqual([]);
     expect(progressUploads).toBe(0);
 
@@ -1700,7 +1700,7 @@ describe('Library first-open download reuse, banner visibility, and probe lifecy
     const conflictDialog2 = target.querySelector('#sync-conflict-title')!.parentElement!;
     const cancelConflictButton = [
       ...conflictDialog2.querySelectorAll<HTMLButtonElement>('button'),
-    ].find((btn) => btn.textContent?.trim() === 'Cancel')!;
+    ].find((btn) => btn.getAttribute('aria-label') === 'Close')!;
     cancelConflictButton.click();
     flushSync();
     await waitForCondition(() => target.querySelector('#sync-conflict-title') === null);

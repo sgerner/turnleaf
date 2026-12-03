@@ -3525,6 +3525,8 @@ describe('Library concurrent progress uploads and catalog refreshes', () => {
     const previousTz = process.env.TZ;
     process.env.TZ = 'America/Los_Angeles';
     try {
+      let remotePageNum = 62;
+      let remoteScrollId = '//body/p[62]';
       let remoteTimestamp = '2026-09-08T14:30:00.1234567';
       vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
         const url = new URL(String(input));
@@ -3534,8 +3536,8 @@ describe('Library concurrent progress uploads and catalog refreshes', () => {
             seriesId: 1,
             volumeId: 1,
             chapterId: 10,
-            pageNum: 62,
-            bookScrollId: '//body/p[62]',
+            pageNum: remotePageNum,
+            bookScrollId: remoteScrollId,
             lastModifiedUtc: remoteTimestamp,
           });
         }
@@ -3567,7 +3569,7 @@ describe('Library concurrent progress uploads and catalog refreshes', () => {
       );
       const expectedFormatted = new Date('2026-09-08T14:30:00.123Z').toLocaleString();
       const dialog = firstMount.target.querySelector('[role="dialog"]');
-      expect(dialog?.textContent).toContain(`Page 62 of 100 · ${expectedFormatted}`);
+      expect(dialog?.textContent).toContain(`62% (Section 63 of 100) · ${expectedFormatted}`);
 
       const continueKavitaButton = [...dialog!.querySelectorAll('button')].find((b) =>
         b.textContent?.includes('Continue from Kavita'),
@@ -3585,7 +3587,9 @@ describe('Library concurrent progress uploads and catalog refreshes', () => {
       firstMount.target.remove();
       containers.pop();
 
-      // Reopen with a 0001-01-01 sentinel timestamp: separator and date must be hidden.
+      // Reopen with a diverged remote locator and 0001-01-01 sentinel timestamp: separator and date must be hidden.
+      remotePageNum = 64;
+      remoteScrollId = '//body/p[64]';
       remoteTimestamp = '0001-01-01T00:00:00';
       const secondMount = await mountLibrary();
       await waitForCondition(() => Boolean(secondMount.target.querySelector('[data-book-open]')));
@@ -3603,7 +3607,7 @@ describe('Library concurrent progress uploads and catalog refreshes', () => {
         (dt) => dt.textContent?.trim() === 'Kavita',
       );
       const kavitaDetail = kavitaTerm?.nextElementSibling?.textContent?.trim();
-      expect(kavitaDetail).toBe('Page 62 of 100');
+      expect(kavitaDetail).toBe('64% (Section 65 of 100)');
       expect(kavitaDetail).not.toContain('·');
     } finally {
       if (previousTz === undefined) delete process.env.TZ;
@@ -4760,5 +4764,277 @@ describe('Library concurrent progress uploads and catalog refreshes', () => {
     const afterDeltaBooks = await getBooks(server.id);
     expect(afterDeltaBooks.map((item) => item.id)).toHaveLength(10);
     expect(afterDeltaBooks.find((item) => item.id === 'server-1:1:10:2115')?.pagesRead).toBe(2);
+  });
+
+  it.each([false, true])(
+    'flushes on reader close when online, sends zero requests when offline, and reopens single-device unsent pages without conflict prompts (autoSyncFurthest=%s)',
+    async (autoSyncFurthest) => {
+      await setPreference('autoSyncFurthest', String(autoSyncFurthest));
+      let remoteProgress = {
+        libraryId: 1,
+        seriesId: 1,
+        volumeId: 1,
+        chapterId: 10,
+        pageNum: 0,
+        bookScrollId: null as string | null,
+        lastModifiedUtc: '2026-09-08T10:00:00Z',
+      };
+      let failProgressSaves = false;
+      const requestedPaths: string[] = [];
+
+      vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+        const url = new URL(String(input));
+        requestedPaths.push(url.pathname);
+        if (url.pathname === '/api/Reader/get-progress') {
+          return jsonResponse(remoteProgress);
+        }
+        if (url.pathname === '/api/Reader/progress') {
+          if (failProgressSaves) {
+            return new Response('Service Unavailable', { status: 503 });
+          }
+          const body = JSON.parse(String(init?.body ?? '{}')) as {
+            pageNum?: number;
+            bookScrollId?: string | null;
+          };
+          remoteProgress = {
+            ...remoteProgress,
+            pageNum: body.pageNum ?? 0,
+            bookScrollId: body.bookScrollId ?? null,
+            lastModifiedUtc: '2026-09-08T10:05:00Z',
+          };
+          return new Response(null, { status: 204 });
+        }
+        if (url.pathname === '/api/Library/libraries') {
+          return jsonResponse([{ id: 1, name: 'Books', type: 2 }]);
+        }
+        if (url.pathname === '/api/Series/v2') {
+          return jsonResponse([seriesListItem(remoteProgress.pageNum)]);
+        }
+        if (url.pathname === '/api/Series/series-detail') {
+          return jsonResponse(seriesDetailPayload(remoteProgress.pageNum));
+        }
+        if (url.pathname === '/api/Image/series-cover') {
+          return new Response(new Blob(['cover']), { status: 200 });
+        }
+        return jsonResponse({});
+      });
+
+      const { target } = await mountLibrary();
+      await waitForCondition(() => Boolean(target.querySelector('[data-book-open]')));
+      await new Promise((resolve) => setTimeout(resolve, 20));
+
+      // 1. Open book, relocate, and immediately close BEFORE the 2,500 ms debounce elapses:
+      // closeReader clears syncTimer and flushes progress immediately while online.
+      target.querySelector<HTMLButtonElement>('[data-book-open]')!.click();
+      flushSync();
+      await waitForCondition(() => Boolean(target.querySelector('[data-mock-reader="true"]')));
+      const firstReaderProps = latestMockReaderProps!;
+
+      firstReaderProps.onRelocated({
+        cfi: 'epubcfi(/6/4!/4/2)',
+        xpath: '//body/DocFragment[2]/body/p[3]',
+        percentage: 0.2,
+        href: 'ch2.xhtml',
+        spineIndex: 1,
+        pageIndex: 0,
+        pageCount: 5,
+        chapterLabel: 'Chapter 2: Morning',
+      });
+      await waitForCondition(async () => (await getPendingSync(server.id)).length === 1);
+
+      const postCountBeforeClose = requestedPaths.filter(
+        (p) => p === '/api/Reader/progress',
+      ).length;
+      expect(postCountBeforeClose).toBe(0);
+
+      firstReaderProps.onBack();
+      flushSync();
+      await waitForCondition(() => target.querySelector('[data-mock-reader="true"]') === null);
+      await waitForCondition(() => Boolean(target.querySelector('[data-book-open]')));
+
+      await waitForCondition(async () => (await getPendingSync(server.id)).length === 0);
+      expect(requestedPaths.filter((p) => p === '/api/Reader/progress').length).toBe(1);
+      await expect(getReadingState(seededBook.id)).resolves.toMatchObject({
+        chapterLabel: 'Chapter 2: Morning',
+        serverPageNum: 2,
+        serverXpath: '//body/DocFragment[2]/body/p[3]',
+        pendingSync: false,
+      });
+
+      // 2. Simulate an HTTP 503 upload failure during close, then reopen online:
+      // baseline still matches Kavita, so Turnleaf opens locally with zero conflict dialog and flushes the queued upload.
+      failProgressSaves = true;
+      target.querySelector<HTMLButtonElement>('[data-book-open]')!.click();
+      flushSync();
+      await waitForCondition(
+        () =>
+          Boolean(target.querySelector('[data-mock-reader="true"]')) &&
+          latestMockReaderProps !== firstReaderProps,
+      );
+      expect(target.querySelector('#sync-conflict-title')).toBeNull();
+      const secondReaderProps = latestMockReaderProps!;
+
+      secondReaderProps.onRelocated({
+        cfi: 'epubcfi(/6/6!/4/6)',
+        xpath: '//body/DocFragment[3]/body/p[8]',
+        percentage: 0.35,
+        href: 'ch3.xhtml',
+        spineIndex: 2,
+        pageIndex: 1,
+        pageCount: 5,
+        chapterLabel: 'Chapter 3: Noon',
+      });
+      await waitForCondition(async () => (await getPendingSync(server.id)).length === 1);
+
+      secondReaderProps.onBack();
+      flushSync();
+      await waitForCondition(() => target.querySelector('[data-mock-reader="true"]') === null);
+      await waitForCondition(() => Boolean(target.querySelector('[data-book-open]')));
+      await waitForCondition(async () => (await getSyncStatus(server.id)).failedCount === 1);
+
+      // Recover server and reopen: baseline (pageNum: 2, xpath: DocFragment[2]/body/p[3]) matches Kavita,
+      // so reopening chooses 'local' without #sync-conflict-title and flushes the pending 35% position.
+      failProgressSaves = false;
+      target.querySelector<HTMLButtonElement>('[data-book-open]')!.click();
+      flushSync();
+      await waitForCondition(
+        () =>
+          Boolean(target.querySelector('[data-mock-reader="true"]')) &&
+          latestMockReaderProps !== secondReaderProps,
+      );
+      expect(target.querySelector('#sync-conflict-title')).toBeNull();
+      const thirdReaderProps = latestMockReaderProps!;
+      expect(thirdReaderProps.initialCfi).toBe('epubcfi(/6/6!/4/6)');
+      await waitForCondition(async () => (await getPendingSync(server.id)).length === 0);
+      await expect(getReadingState(seededBook.id)).resolves.toMatchObject({
+        chapterLabel: 'Chapter 3: Noon',
+        serverPageNum: 3,
+        serverXpath: '//body/DocFragment[3]/body/p[8]',
+        pendingSync: false,
+      });
+
+      // 3. Go offline while reading, relocate, and close reader: zero outbound network requests during offline close.
+      networkConnected = false;
+      Object.defineProperty(navigator, 'onLine', { configurable: true, value: false });
+      for (const listener of [...networkListeners]) {
+        listener({ connected: false, connectionType: 'none' });
+      }
+      window.dispatchEvent(new Event('offline'));
+      flushSync();
+
+      requestedPaths.length = 0;
+      thirdReaderProps.onRelocated({
+        cfi: 'epubcfi(/6/8!/4/4)',
+        xpath: '//body/DocFragment[4]/body/p[2]',
+        percentage: 0.5,
+        href: 'ch4.xhtml',
+        spineIndex: 3,
+        pageIndex: 2,
+        pageCount: 5,
+        chapterLabel: 'Chapter 4: Evening',
+      });
+      await waitForCondition(async () => (await getPendingSync(server.id)).length === 1);
+
+      thirdReaderProps.onBack();
+      flushSync();
+      await waitForCondition(() => target.querySelector('[data-mock-reader="true"]') === null);
+      await new Promise((resolve) => setTimeout(resolve, 40));
+      expect(requestedPaths).toEqual([]);
+    },
+  );
+
+  it('renders 0% with 1-based section instead of Page 0 of 20 and preserves unsent local pages on conflict cancel', async () => {
+    const twentySectionBook: BookRecord = {
+      ...seededBook,
+      pages: 20,
+      pagesRead: 4,
+    };
+    await reconcileBooks(server.id, [twentySectionBook]);
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = new URL(String(input));
+      if (url.pathname === '/api/Reader/progress') {
+        return new Response(null, { status: 204 });
+      }
+      if (url.pathname === '/api/Reader/get-progress') {
+        return jsonResponse({
+          libraryId: 1,
+          seriesId: 1,
+          volumeId: 1,
+          chapterId: 10,
+          pageNum: 0,
+          bookScrollId: '//body/DocFragment[1]/body/p[2]',
+          lastModifiedUtc: '2026-09-08T16:00:00Z',
+        });
+      }
+      if (url.pathname === '/api/Library/libraries') {
+        return jsonResponse([{ id: 1, name: 'Books', type: 2 }]);
+      }
+      if (url.pathname === '/api/Series/v2') {
+        return jsonResponse([
+          {
+            ...seriesListItem(0),
+            pages: 20,
+          },
+        ]);
+      }
+      if (url.pathname === '/api/Series/series-detail') {
+        const detail = seriesDetailPayload(0);
+        detail.volumes[0]!.chapters[0]!.pages = 20;
+        return jsonResponse(detail);
+      }
+      if (url.pathname === '/api/Image/series-cover') {
+        return new Response(new Blob(['cover']), { status: 200 });
+      }
+      return jsonResponse({});
+    });
+
+    const { target } = await mountLibrary();
+    await waitForCondition(() => Boolean(target.querySelector('[data-book-open]')));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+
+    // Confirm initial baseline at section 2, then advance locally to 45% in Chapter 9 while another device moved Kavita to pageNum = 0 with DocFragment[1]
+    await saveLocalProgress(
+      twentySectionBook,
+      'epubcfi(/6/4!/4/2)',
+      '//body/DocFragment[2]/body/p[3]',
+      0.1,
+      1,
+      'Chapter 2: Baseline',
+    );
+    const { flushProgress } = await import('../sync/sync');
+    await flushProgress({ saveProgress: vi.fn().mockResolvedValue(undefined) } as never, server.id);
+    await saveLocalProgress(
+      twentySectionBook,
+      'epubcfi(/6/18!/4/6)',
+      '//body/DocFragment[9]/body/p[4]',
+      0.45,
+      8,
+      'Chapter 9: The Summit',
+    );
+
+    target.querySelector<HTMLButtonElement>('[data-book-open]')!.click();
+    flushSync();
+
+    await waitForCondition(() => Boolean(target.querySelector('#sync-conflict-title')));
+    const dialog = target.querySelector('[role="dialog"]')!;
+    expect(dialog.textContent).toContain('45% (Chapter 9: The Summit)');
+    expect(dialog.textContent).toContain('0% (Section 1 of 20)');
+    expect(dialog.textContent).not.toContain('Page 0 of 20');
+
+    // Cancel keeps unsent local pages intact in reading_state and sync_queue
+    const cancelButton = [...dialog.querySelectorAll('button')].find(
+      (btn) => btn.textContent?.trim() === 'Cancel',
+    )!;
+    cancelButton.click();
+    flushSync();
+
+    await waitForCondition(() => target.querySelector('#sync-conflict-title') === null);
+    await expect(getReadingState(twentySectionBook.id)).resolves.toMatchObject({
+      cfi: 'epubcfi(/6/18!/4/6)',
+      chapterLabel: 'Chapter 9: The Summit',
+      pendingSync: true,
+    });
+    expect(await getPendingSync(server.id)).toHaveLength(1);
   });
 });

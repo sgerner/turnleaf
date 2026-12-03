@@ -1304,7 +1304,7 @@ describe('Reader and .app-stage keyboard and hardware button behavior', () => {
       expect(mocks.setPageButtonsSpy).toHaveBeenLastCalledWith({ enabled: false });
 
       const tocDialog = host.querySelector<HTMLElement>('#reader-contents')!;
-      const tocScroll = tocDialog.querySelector<HTMLElement>('.overflow-auto')!;
+      const tocScroll = tocDialog.querySelector<HTMLElement>('.dialog-body')!;
       Object.defineProperty(tocScroll, 'clientHeight', { value: 240, configurable: true });
       Object.defineProperty(tocScroll, 'scrollHeight', { value: 1200, configurable: true });
       tocScroll.scrollTop = 0;

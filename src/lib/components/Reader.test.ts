@@ -755,7 +755,7 @@ describe('Reader mount lifecycle and TOC accessibility', () => {
     const closeBtn = panel.querySelector<HTMLButtonElement>(
       '[aria-label="Close table of contents"]',
     )!;
-    const scrollContainer = panel.querySelector<HTMLElement>('.overflow-auto')!;
+    const scrollContainer = panel.querySelector<HTMLElement>('.dialog-body')!;
 
     expect(document.activeElement).toBe(
       panel.querySelector<HTMLButtonElement>('[data-toc-index="79"]'),
@@ -1041,7 +1041,7 @@ describe('Reader mount lifecycle and TOC accessibility', () => {
     await settle();
 
     let panel = await openContentsDialog();
-    const nestedButtons = Array.from(panel.querySelectorAll('.overflow-auto button')).map((btn) =>
+    const nestedButtons = Array.from(panel.querySelectorAll('.dialog-body button')).map((btn) =>
       btn.textContent?.trim(),
     );
     expect(nestedButtons).toEqual(['Section 2', 'Section 2', 'Chapter 1']);
@@ -2355,11 +2355,13 @@ describe('Reader mount lifecycle and TOC accessibility', () => {
         expect(isInertOrInsideInert(dialogStatus)).toBe(false);
       }
 
-      const backdrop = target.querySelector<HTMLElement>('.reader-panel-backdrop');
+      expect(target.querySelector('.reader-panel-backdrop')).toBeNull();
+      const backdrop = panel!.parentElement as HTMLElement | null;
       expect(backdrop).not.toBeNull();
+      expect(backdrop!.classList.contains('dialog-backdrop-reader-sheet')).toBe(true);
       expect(backdrop!.tagName).toBe('DIV');
       expect(backdrop!.getAttribute('role')).toBe('presentation');
-      expect(backdrop!.getAttribute('aria-hidden')).toBe('true');
+      expect(backdrop!.getAttribute('aria-hidden')).toBeNull();
 
       // Clicking the presentation backdrop still closes the active panel
       backdrop!.click();
@@ -2696,7 +2698,7 @@ describe('Reader mount lifecycle and TOC accessibility', () => {
     expect(activeButtons[0]!.textContent?.trim()).toBe('Chapter 1');
     expect(document.activeElement).toBe(activeButtons[0]);
 
-    const scrollContainer = target.querySelector<HTMLElement>('#reader-contents .overflow-auto')!;
+    const scrollContainer = target.querySelector<HTMLElement>('#reader-contents .dialog-body')!;
     const expectedCenterOffset = Math.floor(
       (TOC_FALLBACK_VIEWPORT_HEIGHT_PX - TOC_ROW_HEIGHT_PX) / 2,
     );
@@ -2829,7 +2831,7 @@ describe('Reader mount lifecycle and TOC accessibility', () => {
     target.querySelector<HTMLButtonElement>('[aria-controls="reader-contents"]')!.click();
     await settle();
 
-    const scrollContainer = target.querySelector<HTMLElement>('#reader-contents .overflow-auto')!;
+    const scrollContainer = target.querySelector<HTMLElement>('#reader-contents .dialog-body')!;
     const activeRowBtn = target.querySelector<HTMLButtonElement>(
       '#reader-contents [data-toc-index="120"]',
     );
@@ -4487,12 +4489,13 @@ describe('Reader virtualized Marks and Notes dialogs', () => {
 
     const notesPanel = target.querySelector<HTMLElement>('#reader-annotations')!;
     expect(notesPanel).not.toBeNull();
-    Object.defineProperty(notesPanel, 'clientHeight', { configurable: true, value: 400 });
+    const notesBody = notesPanel.querySelector<HTMLElement>('.dialog-body')!;
+    Object.defineProperty(notesBody, 'clientHeight', { configurable: true, value: 400 });
     const notesList = notesPanel.querySelector<HTMLUListElement>('ul')!;
     Object.defineProperty(notesList, 'offsetTop', { configurable: true, value: 220 });
 
-    notesPanel.scrollTop = 0;
-    notesPanel.dispatchEvent(new Event('scroll'));
+    notesBody.scrollTop = 0;
+    notesBody.dispatchEvent(new Event('scroll'));
     await settle();
 
     const initialCards = [...notesList.querySelectorAll<HTMLElement>('[data-annotation-index]')];
@@ -4527,8 +4530,8 @@ describe('Reader virtualized Marks and Notes dialogs', () => {
     expect(spacerAfter).toBe(spacerBefore + 140);
 
     // Scrolling past listOffsetTop (220px) into the middle of the list mounts mid-list cards with two spacers
-    notesPanel.scrollTop = 220 + 70 * 140;
-    notesPanel.dispatchEvent(new Event('scroll'));
+    notesBody.scrollTop = 220 + 70 * 140;
+    notesBody.dispatchEvent(new Event('scroll'));
     await settle();
 
     const midIndices = [...notesList.querySelectorAll<HTMLElement>('[data-annotation-index]')].map(
@@ -4544,12 +4547,13 @@ describe('Reader virtualized Marks and Notes dialogs', () => {
     await settle();
 
     const marksPanel = target.querySelector<HTMLElement>('#reader-bookmarks')!;
-    Object.defineProperty(marksPanel, 'clientHeight', { configurable: true, value: 360 });
+    const marksBody = marksPanel.querySelector<HTMLElement>('.dialog-body')!;
+    Object.defineProperty(marksBody, 'clientHeight', { configurable: true, value: 360 });
     const marksList = marksPanel.querySelector<HTMLUListElement>('ul')!;
     Object.defineProperty(marksList, 'offsetTop', { configurable: true, value: 180 });
 
-    marksPanel.scrollTop = 180 + 45 * 68;
-    marksPanel.dispatchEvent(new Event('scroll'));
+    marksBody.scrollTop = 180 + 45 * 68;
+    marksBody.dispatchEvent(new Event('scroll'));
     await settle();
 
     const markCards = [...marksList.querySelectorAll<HTMLElement>('[data-bookmark-index]')];
@@ -4594,9 +4598,10 @@ describe('Reader virtualized Marks and Notes dialogs', () => {
     await settle();
 
     const notesPanel = target.querySelector<HTMLElement>('#reader-annotations')!;
-    Object.defineProperty(notesPanel, 'clientHeight', { configurable: true, value: 300 });
-    notesPanel.scrollTop = 0;
-    notesPanel.dispatchEvent(new Event('scroll'));
+    const notesBody = notesPanel.querySelector<HTMLElement>('.dialog-body')!;
+    Object.defineProperty(notesBody, 'clientHeight', { configurable: true, value: 300 });
+    notesBody.scrollTop = 0;
+    notesBody.dispatchEvent(new Event('scroll'));
     await settle();
 
     const closeBtn = notesPanel.querySelector<HTMLButtonElement>(
@@ -4623,8 +4628,8 @@ describe('Reader virtualized Marks and Notes dialogs', () => {
     expect(document.activeElement).toBe(closeBtn);
 
     // Reset scroll to top so cards 0..N are mounted and N+1 is unmounted across the spacer
-    notesPanel.scrollTop = 0;
-    notesPanel.dispatchEvent(new Event('scroll'));
+    notesBody.scrollTop = 0;
+    notesBody.dispatchEvent(new Event('scroll'));
     await settle();
 
     const mountedIndices = [
@@ -4657,8 +4662,8 @@ describe('Reader virtualized Marks and Notes dialogs', () => {
     expect(document.activeElement).toBe(newlyMountedNext!.querySelector('button'));
 
     // Also test Shift+Tab bridging backward from boundary card 49 when card 48 is unmounted
-    notesPanel.scrollTop = 0;
-    notesPanel.dispatchEvent(new Event('scroll'));
+    notesBody.scrollTop = 0;
+    notesBody.dispatchEvent(new Event('scroll'));
     await settle();
     // Move focus out first so card 48 is unmounted
     closeBtn.focus();
@@ -4746,7 +4751,8 @@ describe('Reader virtualized Marks and Notes dialogs', () => {
 
     const notesPanel = target.querySelector<HTMLElement>('#reader-annotations')!;
     expect(notesPanel).not.toBeNull();
-    expect(notesPanel.scrollTop).toBeGreaterThan(0);
+    const notesBody = notesPanel.querySelector<HTMLElement>('.dialog-body')!;
+    expect(notesBody.scrollTop).toBeGreaterThan(0);
 
     // Offscreen card #95 with special selector characters is mounted and its textarea has focus
     const editor = notesPanel.querySelector<HTMLTextAreaElement>(
@@ -4790,5 +4796,92 @@ describe('Reader virtualized Marks and Notes dialogs', () => {
     const exportedMarkdown = String(writeTextMock.mock.calls[0]?.[0] ?? '');
     expect(exportedMarkdown).toContain('Saved passage 50');
     expect(exportedMarkdown).toContain('Saved passage 120');
+  });
+
+  it('includes the active TOC chapterLabel in onRelocated payloads for navigation and link relocations', async () => {
+    const Reader = (await import('./Reader.svelte')).default;
+    tocMock.mockReturnValue([
+      { label: 'Chapter 1: Dawn', href: 'ch1.xhtml', children: [] },
+      { label: 'Chapter 2: Dusk', href: 'ch2.xhtml#sec-1', children: [] },
+    ]);
+    sessionConfig.spineHrefs = ['cover.xhtml', 'ch1.xhtml', 'ch2.xhtml', 'ch2-part2.xhtml'];
+
+    const relocatedCalls: ReaderLocation[] = [];
+    const target = document.createElement('div');
+    document.body.appendChild(target);
+    const reader = mount(Reader, {
+      target,
+      props: {
+        bookUrl: 'blob:toc-labels',
+        bookId: 'book-toc-labels',
+        title: 'TOC Labels Book',
+        onBack: vi.fn(),
+        onRelocated: (loc: ReaderLocation) => {
+          relocatedCalls.push(loc);
+        },
+      },
+    });
+    await vi.waitFor(() => expect(openSessionMock).toHaveBeenCalledOnce());
+    await settle();
+
+    sessionHooks.onLocation?.(
+      {
+        cfi: 'epubcfi(/6/2!/4/2)',
+        xpath: '//body/DocFragment[1]/body/p[1]',
+        percentage: 0.02,
+        href: 'cover.xhtml',
+        spineIndex: 0,
+        pageIndex: 0,
+        pageCount: 1,
+      },
+      'navigation',
+    );
+    await settle();
+
+    sessionHooks.onLocation?.(
+      {
+        cfi: 'epubcfi(/6/6!/4/2)',
+        xpath: '//body/DocFragment[3]/body/p[1]',
+        percentage: 0.35,
+        href: 'ch2.xhtml#sec-1',
+        spineIndex: 2,
+        pageIndex: 0,
+        pageCount: 4,
+      },
+      'navigation',
+    );
+    await settle();
+
+    sessionHooks.onLocation?.(
+      {
+        cfi: 'epubcfi(/6/8!/4/2)',
+        xpath: '//body/DocFragment[4]/body/p[1]',
+        percentage: 0.85,
+        href: 'ch2-part2.xhtml',
+        spineIndex: 3,
+        pageIndex: 2,
+        pageCount: 4,
+      },
+      'link',
+    );
+    await settle();
+
+    expect(relocatedCalls).toEqual([
+      expect.objectContaining({
+        cfi: 'epubcfi(/6/2!/4/2)',
+        chapterLabel: null,
+      }),
+      expect.objectContaining({
+        cfi: 'epubcfi(/6/6!/4/2)',
+        chapterLabel: 'Chapter 2: Dusk',
+      }),
+      expect.objectContaining({
+        cfi: 'epubcfi(/6/8!/4/2)',
+        chapterLabel: 'Chapter 2: Dusk',
+      }),
+    ]);
+
+    await unmount(reader);
+    target.remove();
   });
 });

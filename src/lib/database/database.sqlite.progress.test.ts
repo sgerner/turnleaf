@@ -4345,4 +4345,77 @@ describe('native progress transactions against SQLite', () => {
     expect(await database.getBooks(replacementServer.id)).toEqual([]);
     expect((await database.getPreferences(['staleEpochPref'])).has('staleEpochPref')).toBe(false);
   });
+
+  it('persists chapterLabel, serverPageNum, and serverXpath across flushProgress, saveLocalProgress, and acceptRemoteProgress in SQLite', async () => {
+    const database = await importDatabase();
+    const { flushProgress } = await import('../sync/sync');
+    await database.saveServer(server);
+    await database.reconcileBooks(server.id, [book]);
+
+    await database.saveLocalProgress(
+      book,
+      'epubcfi(/6/4!/4/2)',
+      '//body/DocFragment[2]/body/p[4]',
+      0.24,
+      1,
+      'Chapter 2: Harbor',
+    );
+    expect(await database.getReadingState(book.id)).toMatchObject({
+      chapterLabel: 'Chapter 2: Harbor',
+      serverPageNum: null,
+      serverXpath: null,
+      pendingSync: true,
+    });
+
+    const saveProgress = vi.fn().mockResolvedValue(undefined);
+    await flushProgress({ saveProgress } as unknown as KavitaClient, server.id);
+
+    const reopened = await reopenDatabase(database);
+    const confirmed = await reopened.getReadingState(book.id);
+    expect(confirmed).toMatchObject({
+      chapterLabel: 'Chapter 2: Harbor',
+      serverPageNum: 2,
+      serverXpath: '//body/DocFragment[2]/body/p[4]',
+      pendingSync: false,
+    });
+
+    await reopened.saveLocalProgress(
+      book,
+      'epubcfi(/6/6!/4/8)',
+      '//body/DocFragment[3]/body/p[9]',
+      0.41,
+      2,
+      'Chapter 3: Beacon',
+    );
+    const pendingAfterConfirm = await reopened.getReadingState(book.id);
+    expect(pendingAfterConfirm).toMatchObject({
+      chapterLabel: 'Chapter 3: Beacon',
+      serverPageNum: 2,
+      serverXpath: '//body/DocFragment[2]/body/p[4]',
+      pendingSync: true,
+    });
+
+    const accepted = await reopened.acceptRemoteProgress(
+      book,
+      {
+        libraryId: book.libraryId,
+        seriesId: book.seriesId,
+        volumeId: book.volumeId,
+        chapterId: book.chapterId,
+        pageNum: 68,
+        bookScrollId: '//body/DocFragment[7]/body/p[2]',
+        lastModifiedUtc: '2026-09-08T15:00:00Z',
+      },
+      pendingAfterConfirm!.syncRevision!,
+      pendingAfterConfirm!.localUpdatedAt,
+    );
+    expect(accepted).toBe(true);
+    expect(await reopened.getReadingState(book.id)).toMatchObject({
+      cfi: '',
+      chapterLabel: null,
+      serverPageNum: 68,
+      serverXpath: '//body/DocFragment[7]/body/p[2]',
+      pendingSync: false,
+    });
+  });
 });
