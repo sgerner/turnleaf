@@ -92,7 +92,7 @@ window.requestAnimationFrame = (callback: FrameRequestCallback): number =>
 window.cancelAnimationFrame = (id: number): void => activeCancelAnimationFrame(id);
 
 import Reader from '../components/Reader.svelte';
-import { clampPageMargin, defaultAppearance, serializeAppearance } from './appearance';
+import { defaultAppearance, serializeAppearance } from './appearance';
 import { parseLocationHistory } from './bookmarks';
 import { readerPreferenceKeys } from './preferences';
 import { ReaderSession, type ReaderLocation } from './session';
@@ -117,15 +117,7 @@ interface LayoutState {
   safeLeft: number;
 }
 
-function computeReaderViewportRect(viewport: HTMLElement, state: LayoutState): DOMRect {
-  const shell = viewport.closest<HTMLElement>('.reader-shell');
-  const rawMargin =
-    Number.parseFloat(
-      shell?.style.getPropertyValue('--reader-margin') ||
-        viewport.style.getPropertyValue('--reader-margin'),
-    ) || defaultAppearance.margin;
-  const margin = clampPageMargin(rawMargin);
-
+function computeReaderViewportRect(_viewport: HTMLElement, state: LayoutState): DOMRect {
   const rootStyle = document.documentElement.style;
   const insetLeft = Math.max(
     state.safeLeft,
@@ -144,23 +136,9 @@ function computeReaderViewportRect(viewport: HTMLElement, state: LayoutState): D
     Number.parseFloat(rootStyle.getPropertyValue('--safe-area-inset-bottom')) || 0,
   );
 
-  // Matches Reader.svelte .reader-viewport outer inset geometry:
-  const left = Math.max(
-    insetLeft,
-    Math.min(
-      margin,
-      Math.max(0, (state.shellWidth - 120) / 2),
-      Math.max(0, state.shellWidth - 120 - insetRight),
-    ),
-  );
-  const right = Math.max(
-    insetRight,
-    Math.min(
-      margin,
-      Math.max(0, (state.shellWidth - 120) / 2),
-      Math.max(0, state.shellWidth - 120 - insetLeft),
-    ),
-  );
+  // Matches Reader.svelte .reader-viewport outer safe-area inset geometry:
+  const left = insetLeft;
+  const right = insetRight;
   const width = Math.max(0, state.shellWidth - left - right);
   const top = Math.max(8, insetTop);
   const bottom = Math.max(16, insetBottom) + 48;
@@ -172,6 +150,9 @@ function computeReaderViewportRect(viewport: HTMLElement, state: LayoutState): D
 function installRealEpubJsDomHarness(
   epubBytes: Uint8Array,
   initialLayout: LayoutState,
+  options: {
+    onBeforeIframeLoad?: (iframe: HTMLIFrameElement) => boolean | void;
+  } = {},
 ): {
   epubUrl: string;
   layout: LayoutState;
@@ -380,12 +361,16 @@ function installRealEpubJsDomHarness(
           polyfillFrameGeometry(node.contentWindow as Window & typeof globalThis);
         }
         if (savedOnload) {
-          node.onload = savedOnload;
-          setTimeout(() => {
-            if (node.isConnected && node.onload === savedOnload) {
-              savedOnload.call(node, new Event('load'));
-            }
-          }, 0);
+          if (options.onBeforeIframeLoad?.(node) === false) {
+            node.onload = null;
+          } else {
+            node.onload = savedOnload;
+            setTimeout(() => {
+              if (node.isConnected && node.onload === savedOnload) {
+                savedOnload.call(node, new Event('load'));
+              }
+            }, 0);
+          }
         }
       } else {
         node.onload = savedOnload;
@@ -553,12 +538,14 @@ describe('Real epub.js landscape cutout columns, CFI preservation, and deferred 
       await cutoutReady;
       expect(readerChromeSetEnabledMock).toHaveBeenCalledWith({ enabled: true });
 
-      // Wait for Chapter 2 iframe to mount before delayed insets arrive (915 - 24 - 24 = 867px),
-      // then inject delayed Android cutout insets (--safe-area-inset-left: 48px -> 915 - 48 - 24 = 843px)
+      // Wait for Chapter 2 iframe to mount before delayed insets arrive
+      // (single-column stageWidth = 915px with 24px inline padding -> 867px prose column),
+      // then inject delayed Android cutout insets (--safe-area-inset-left: 48px -> stageWidth 867px, 819px prose column)
       // immediately in the post-open / pre-relocated window:
       await vi.waitFor(() => {
         const body = getActiveIframeBody(host);
-        expect(body?.style.columnWidth).toBe('867px');
+        expect(body?.style.columnWidth).toBe('915px');
+        expect(body?.style.columnGap).toBe('48px');
       });
 
       deliverDelayedCutoutInsets();
@@ -566,20 +553,20 @@ describe('Real epub.js landscape cutout columns, CFI preservation, and deferred 
       await vi.waitFor(() => {
         const body = getActiveIframeBody(host);
         expect(body).not.toBeNull();
-        expect(body?.style.columnWidth).toBe('843px');
-        expect(body?.style.columnGap).toBe('0px');
+        expect(body?.style.columnWidth).toBe('867px');
+        expect(body?.style.columnGap).toBe('48px');
         expect(body?.textContent).toContain('Chapter 2');
       });
 
       const cutoutBody = getActiveIframeBody(host)!;
       const cutoutComputed = cutoutBody.ownerDocument.defaultView!.getComputedStyle(cutoutBody);
-      expect(cutoutComputed.paddingLeft).toBe('0px');
-      expect(cutoutComputed.paddingRight).toBe('0px');
+      expect(cutoutComputed.paddingLeft).toBe('24px');
+      expect(cutoutComputed.paddingRight).toBe('24px');
       expect(cutoutBody.style.getPropertyPriority('padding-left')).toBe('important');
       expect(cutoutBody.style.getPropertyPriority('padding-right')).toBe('important');
       expect(navigationRelocations).toEqual([]);
 
-      // Verify exact requested Chapter 2 CFI is preserved by opening bookmarks and adding one at current location:
+      // Verify exact requested Chapter 2 CFI is preserved across live Page margins updates:
       host.querySelector<HTMLButtonElement>('.reader-top-reveal')?.click();
       await tick();
       flushSync();
@@ -592,33 +579,36 @@ describe('Real epub.js landscape cutout columns, CFI preservation, and deferred 
       );
       expect(marginSlider).not.toBeNull();
 
-      // Margin 8px on right side while left cutout stays 48px -> 915 - 48 - 8 = 859px:
+      // Margin 8px (gap = 16px, inline padding 8px each side -> 851px prose column inside 867px stage):
       marginSlider!.value = '8';
       marginSlider!.dispatchEvent(new Event('input', { bubbles: true }));
       await new Promise((r) => requestAnimationFrame(() => r(undefined)));
-      notifyViewportResize();
 
       await vi.waitFor(() => {
         const body = getActiveIframeBody(host);
-        expect(body?.style.columnWidth).toBe('859px');
-        expect(body?.style.columnGap).toBe('0px');
+        expect(body?.style.columnWidth).toBe('867px');
+        expect(body?.style.columnGap).toBe('16px');
+        expect(body?.ownerDocument.defaultView?.getComputedStyle(body).paddingLeft).toBe('8px');
+        expect(body?.ownerDocument.defaultView?.getComputedStyle(body).paddingRight).toBe('8px');
         expect(body?.textContent).toContain('Chapter 2');
       });
 
-      // Margin 56px > 48px left cutout -> 915 - 56 - 56 = 803px:
+      // Margin 56px (gap = 112px, inline padding 56px each side -> 755px prose column inside 867px stage):
       marginSlider!.value = '56';
       marginSlider!.dispatchEvent(new Event('input', { bubbles: true }));
       await new Promise((r) => requestAnimationFrame(() => r(undefined)));
-      notifyViewportResize();
 
       await vi.waitFor(() => {
         const body = getActiveIframeBody(host);
-        expect(body?.style.columnWidth).toBe('803px');
-        expect(body?.style.columnGap).toBe('0px');
+        expect(body?.style.columnWidth).toBe('867px');
+        expect(body?.style.columnGap).toBe('112px');
+        expect(body?.ownerDocument.defaultView?.getComputedStyle(body).paddingLeft).toBe('56px');
+        expect(body?.ownerDocument.defaultView?.getComputedStyle(body).paddingRight).toBe('56px');
         expect(body?.textContent).toContain('Chapter 2');
       });
 
-      // Also verify ReaderSession directly reports and preserves the exact requested CFI across delayed pre-rAF resize:
+      // Also verify ReaderSession directly reports and preserves the exact requested CFI across delayed pre-rAF resize
+      // in 2-column spread mode (867px -> even stageWidth 866px, pageWidth 433px - gap 48px = 385px):
       const directShell = document.createElement('div');
       directShell.className = 'reader-shell';
       const directViewport = document.createElement('div');
@@ -645,7 +635,8 @@ describe('Real epub.js landscape cutout columns, CFI preservation, and deferred 
         notifyViewportResize();
 
         await vi.waitFor(() => {
-          expect(getActiveIframeBody(directViewport)?.style.columnWidth).toBe('843px');
+          expect(getActiveIframeBody(directViewport)?.style.columnWidth).toBe('385px');
+          expect(getActiveIframeBody(directViewport)?.style.columnGap).toBe('48px');
           expect(latestReported?.cfi).toBe(requestedChapter2Cfi);
           expect(latestReported?.href).toBe('text/chapter2.xhtml');
         });
@@ -825,6 +816,88 @@ describe('Real epub.js landscape cutout columns, CFI preservation, and deferred 
       expect(savedHistoryAfterClose.map((item) => item.cfi)).toEqual([currentChapter2Cfi]);
     } finally {
       releaseHeldFrames?.();
+      if (mounted) await unmount(mounted);
+      host.remove();
+      cleanup();
+    }
+  });
+
+  it('awaits final startup display retries and surfaces a recoverable error when resizes abort all startup attempts', async () => {
+    let abortRemainingFrames = 4;
+    let frameAttempt = 0;
+    const { epubUrl, layout, notifyViewportResize, cleanup } = installRealEpubJsDomHarness(
+      epubBytes,
+      {
+        shellWidth: 412,
+        shellHeight: 867,
+        safeTop: 0,
+        safeRight: 0,
+        safeBottom: 0,
+        safeLeft: 0,
+      },
+      {
+        onBeforeIframeLoad: () => {
+          frameAttempt += 1;
+          if (abortRemainingFrames > 0) {
+            abortRemainingFrames -= 1;
+            queueMicrotask(() => {
+              layout.shellHeight = 867 + frameAttempt * 12;
+              notifyViewportResize();
+            });
+            return false;
+          }
+          return true;
+        },
+      },
+    );
+
+    const host = document.createElement('div');
+    document.body.append(host);
+    let mounted: ReturnType<typeof mount> | null = null;
+    try {
+      let retryCalls = 0;
+      const onRetryDownload = vi.fn(async () => {
+        retryCalls += 1;
+        // On retry, abort the first final-display attempt once, then allow the retry attempt to render.
+        abortRemainingFrames = 1;
+      });
+
+      mounted = mount(Reader, {
+        target: host,
+        props: {
+          bookUrl: epubUrl,
+          bookId: 'lorem-startup-abort',
+          title: 'Lorem Ipsum',
+          // Invalid CFI forces restoreInitialLocation through to the final startup display fallback.
+          initialCfi: 'epubcfi(/6/999!/4/2/1:0)',
+          onBack: vi.fn(),
+          onRelocated: vi.fn(),
+          onRetryDownload,
+        },
+      });
+
+      await vi.waitFor(() => {
+        const dialog = host.querySelector('[role="alertdialog"]');
+        expect(dialog).not.toBeNull();
+        expect(dialog?.textContent).toContain('Unable to open book');
+      });
+      expect(frameAttempt).toBe(4);
+      expect(host.querySelectorAll('.epub-view iframe')).toHaveLength(0);
+
+      // Recoverable retry survives a single resize abort on the final display and renders Chapter 1 visibly.
+      const retryButton = [
+        ...host.querySelectorAll<HTMLButtonElement>('[role="alertdialog"] button'),
+      ].find((button) => button.textContent?.includes('Retry'));
+      expect(retryButton).toBeDefined();
+      retryButton!.click();
+
+      await vi.waitFor(() => {
+        expect(retryCalls).toBe(1);
+        expect(host.querySelector('[role="alertdialog"]')).toBeNull();
+        expect(getActiveIframeBody(host)?.textContent).toContain('Chapter 1');
+      });
+      expect(frameAttempt).toBe(6);
+    } finally {
       if (mounted) await unmount(mounted);
       host.remove();
       cleanup();

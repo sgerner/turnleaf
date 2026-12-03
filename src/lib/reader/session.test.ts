@@ -23,7 +23,11 @@ import {
   createMockSpineContentHook,
   stubResizeObserver,
 } from './fixtures/session-test-helpers';
-import { measureClampedContentsTextWidth, ReaderSession } from './session';
+import {
+  measureClampedContentsTextWidth,
+  ReaderSession,
+  resolveReaderPaginationLayout,
+} from './session';
 
 const testState = {
   sections: [] as Array<{ href: string; index: number; contents: EpubContents }>,
@@ -1267,6 +1271,71 @@ describe('ReaderSession publisher formatting cascade', () => {
       expect(styleOf('jp-body').fontFamily).toContain('Noto Sans CJK JP');
       expect(styleOf('jp-body').fontFamily).toContain('Noto Sans Arabic');
       expect(styleOf('ar-callout').fontFamily).toContain('Noto Sans Arabic');
+
+      session.destroy();
+    } finally {
+      mockRendition.themes = originalThemes;
+      testState.sections = [];
+      frame.remove();
+    }
+  });
+
+  it('applies live horizontal margins (8, 24, 56 px) to document.body via epub.js Layout and Contents', async () => {
+    const frame = document.createElement('iframe');
+    document.body.appendChild(frame);
+    const originalThemes = mockRendition.themes;
+    try {
+      const chapterDoc = frame.contentDocument!;
+      chapterDoc.open();
+      chapterDoc.write('<!doctype html><html><head></head><body><p>Margin test</p></body></html>');
+      chapterDoc.close();
+
+      const contents = Object.assign(Object.create(Contents.prototype) as Contents, {
+        document: chapterDoc,
+        documentElement: chapterDoc.documentElement,
+        content: chapterDoc.body,
+        window: frame.contentWindow,
+        locationOf: vi.fn(async () => ({ left: 0, top: 0 })),
+      });
+      testState.activeSectionIndex = 0;
+      testState.sections = [{ href: 'chapter-one.xhtml', index: 0, contents }];
+
+      const realThemes = new Rendition(new Book(), {})
+        .themes as unknown as typeof mockRendition.themes & {
+        rendition: unknown;
+      };
+      realThemes.rendition = mockRendition;
+      mockRendition.themes = realThemes;
+
+      const layout = new Layout({
+        layout: 'reflowable',
+        spread: 'auto',
+        minSpreadWidth: 800,
+        evenSpreads: false,
+      });
+      layout.flow('paginated');
+
+      const viewport = document.createElement('div');
+      vi.spyOn(viewport, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 1024, 768));
+
+      const session = new ReaderSession('book.epub');
+      await session.open(viewport, null, null, null, defaultAppearance, vi.fn(), vi.fn());
+
+      for (const margin of [8, 24, 56]) {
+        const pagination = resolveReaderPaginationLayout(1024, 768, {
+          fontSize: defaultAppearance.fontSize,
+          margin,
+        });
+        session.applyAppearance({ ...defaultAppearance, margin });
+        layout.spread('auto', pagination.minSpreadWidth);
+        layout.calculate(pagination.stageWidth, pagination.stageHeight, pagination.gap);
+        layout.format(contents);
+
+        const bodyStyle = frame.contentWindow!.getComputedStyle(chapterDoc.body);
+        expect(bodyStyle.paddingLeft).toBe(`${margin}px`);
+        expect(bodyStyle.paddingRight).toBe(`${margin}px`);
+        expect(bodyStyle.columnGap).toBe(`${margin * 2}px`);
+      }
 
       session.destroy();
     } finally {
@@ -3204,7 +3273,7 @@ describe('ReaderSession styled iframe expansion before CFI positioning', () => {
     session.destroy();
   });
 
-  it('releases pending view readiness waits when DefaultViewManager.clear or session.destroy tears down an in-flight view', async () => {
+  it('releases pending view readiness waits when clearing the initial view aborts EPUB open', async () => {
     const neverSettledFetch = new Promise<Response>(() => {});
     vi.stubGlobal(
       'fetch',
@@ -3240,7 +3309,7 @@ describe('ReaderSession styled iframe expansion before CFI positioning', () => {
     pendingView.expand.mockClear();
 
     harness.manager.clear();
-    await expect(openPromise).resolves.toBeUndefined();
+    await expect(openPromise).rejects.toThrow('EPUB startup display did not complete.');
     expect(pendingView.expand).not.toHaveBeenCalled();
     expect(onLocation).not.toHaveBeenCalled();
 
@@ -3295,7 +3364,8 @@ describe('ReaderSession real epub.js delayed vertical display superseding', () =
       if (isVertical) {
         return new DOMRect(20, pageIdx * currentHeight + 24, currentWidth - 40, 120);
       }
-      const frameContainer = el.ownerDocument.defaultView?.frameElement?.parentElement?.parentElement;
+      const frameContainer =
+        el.ownerDocument.defaultView?.frameElement?.parentElement?.parentElement;
       const isRtlHorizontal =
         el.ownerDocument.documentElement.style.direction === 'rtl' ||
         el.ownerDocument.body?.style.direction === 'rtl' ||
@@ -3434,7 +3504,9 @@ describe('ReaderSession real epub.js delayed vertical display superseding', () =
         const scrollTop = container?.scrollTop ?? 0;
         const w = Number.parseFloat(this.style.width) || currentWidth;
         const h = Number.parseFloat(this.style.height) || currentHeight;
-        const containerWidth = container ? resolveContainerLength(container, 'width') : currentWidth;
+        const containerWidth = container
+          ? resolveContainerLength(container, 'width')
+          : currentWidth;
         const isRtlContainer = container?.dir === 'rtl' || container?.style.direction === 'rtl';
         const left = isRtlContainer ? containerWidth - w - scrollLeft : -scrollLeft;
         return new DOMRect(left, -scrollTop, w, h);
