@@ -8,11 +8,14 @@ export interface TransportCheckOptions {
   browserOnline?: boolean;
 }
 
+const STARTUP_NATIVE_SETTLE_WINDOW_MS = 300;
+
 export interface StartupNetworkHandoff {
   readInitialStatus(): Promise<ConnectionStatus | null>;
   consumeForLibrary(
     onEventBeforeSubscribe: (status: ConnectionStatus) => void,
   ): Promise<ConnectionStatus | null>;
+  hasUnsettledNativeDisconnect?(): boolean;
   dispose(): void;
 }
 
@@ -27,6 +30,27 @@ export interface ReachabilityTransition {
   state: ReachabilityState;
   disconnected: boolean;
   shouldReconnect: boolean;
+}
+
+export type BannerCause =
+  'offline' | 'network' | 'server' | 'authentication' | 'invalid-response' | 'refresh-error' | null;
+
+export function isStickyBannerCause(cause: BannerCause): boolean {
+  return cause === 'authentication' || cause === 'invalid-response';
+}
+
+export function isOutageBannerCause(cause: BannerCause): boolean {
+  return cause === 'offline' || cause === 'network' || cause === 'server';
+}
+
+export function didReachabilityTransportChange(
+  previous: ReachabilityState,
+  next: ReachabilityState,
+): boolean {
+  if (previous.offline || next.offline) {
+    return false;
+  }
+  return previous.connectionType !== next.connectionType || (!previous.validated && next.validated);
 }
 
 export function hasActiveTransport(
@@ -164,6 +188,7 @@ export function createStartupNetworkHandoff(): StartupNetworkHandoff {
   let currentStatus: ConnectionStatus | null = null;
   let forwarder: ((status: ConnectionStatus) => void) | null = null;
   let pendingConfirm: Promise<void> | null = null;
+  let lastNativeDisconnectAtMs: number | null = null;
 
   function removeHandle(handle: { remove: () => Promise<void> } | null): void {
     if (!handle || removed) return;
@@ -178,6 +203,13 @@ export function createStartupNetworkHandoff(): StartupNetworkHandoff {
       return;
     }
     const seq = ++sequence;
+    if (
+      Capacitor.isNativePlatform() &&
+      (nextStatus.connectionType === 'none' ||
+        !hasActiveTransport(nextStatus, { native: true, browserOnline: true }))
+    ) {
+      lastNativeDisconnectAtMs = Date.now();
+    }
     if (!Capacitor.isNativePlatform() || nextStatus.connectionType === 'none') {
       latestAppliedSeq = seq;
       currentStatus = nextStatus;
@@ -271,6 +303,12 @@ export function createStartupNetworkHandoff(): StartupNetworkHandoff {
         forwarder = onEventBeforeSubscribe;
       }
       return status;
+    },
+    hasUnsettledNativeDisconnect(): boolean {
+      return (
+        lastNativeDisconnectAtMs !== null &&
+        Date.now() - lastNativeDisconnectAtMs < STARTUP_NATIVE_SETTLE_WINDOW_MS
+      );
     },
     dispose(): void {
       if (disposed) return;
