@@ -458,6 +458,10 @@ export const zhHans: PartialMessages = {
   'reader.hideControls': '隐藏阅读控件',
   'reader.returnToLinkAriaLabel': '返回链接前的位置',
   'reader.returnToLink': '返回链接前',
+  'reader.returnToPreviousAriaLabel': '返回之前的阅读位置',
+  'reader.returnToPreviousPage': '返回上一页位置',
+  'reader.pageOfProgress': '第 {page} / {total} 页 · {progress}',
+  'reader.scrubBookProgressAriaLabel': '拖动调节书籍阅读进度',
   'reader.bookProgressAriaLabel': '书籍阅读进度',
   'reader.toolbar.backAriaLabel': '返回书库',
   'reader.toolbar.contents': '目录',
@@ -488,6 +492,8 @@ export const zhHans: PartialMessages = {
   'reader.appearance.fontBook': '书籍衬线',
   'reader.appearance.fontSans': '现代无衬线',
   'reader.appearance.fontAccessible': '易读字体',
+  'reader.appearance.fontDyslexic': 'OpenDyslexic',
+  'reader.appearance.fontPublisher': '出版商默认',
   'reader.appearance.textSize': '字号',
   'reader.appearance.pixels': '{value} 像素',
   'reader.appearance.lineHeight': '行高',
@@ -510,6 +516,23 @@ export const zhHans: PartialMessages = {
   'reader.toc.title': '目录',
   'reader.toc.closeAriaLabel': '关闭目录',
   'reader.toc.empty': '此 EPUB 不包含目录。',
+
+  // Reader jump panel
+  'reader.jump.title': '跳转到页码或百分比',
+  'reader.jump.closeAriaLabel': '关闭跳转到页码或百分比',
+  'reader.jump.openWithLocationAriaLabel':
+    '跳转到页码或百分比，第 {page} / {total} 页，已完成 {percent}%',
+  'reader.jump.locationSummary': '{section} · 第 {page} / {total} 页 · {percent}%',
+  'reader.jump.bookProgressLabel': '全书进度：',
+  'reader.jump.bookProgressAriaLabel': '全书进度百分比',
+  'reader.jump.chapterPageLabel': '本章页码（1–{max}）',
+  'reader.jump.goToPage': '跳转页码',
+  'reader.jump.bookPercentLabel': '全书百分比（0–100%）',
+  'reader.jump.goToPercent': '跳转百分比',
+  'reader.jump.error.positionUnavailable': '无法打开该书籍位置。',
+  'reader.jump.error.pageRange': '请输入 1 到 {max} 之间的页码。',
+  'reader.jump.error.pageUnavailable': '无法打开该页。',
+  'reader.jump.error.percentRange': '请输入 0 到 100 之间的百分比。',
 
   // Reader search panel
   'reader.search.title': '搜索本书',
@@ -634,6 +657,7 @@ export const zhHans: PartialMessages = {
   'reader.error.retryDownload': '重试下载',
   'reader.error.savedLocationUnavailable': '当前 EPUB 中已无法找到此已保存位置。',
   'reader.error.linkLocationUnavailable': '当前 EPUB 中已无法找到跳转链接前的位置。',
+  'reader.error.previousLocationUnavailable': '当前 EPUB 中已无法找到之前的阅读位置。',
   'reader.error.pageDisplayFailed': '无法显示此页。请尝试重新打开书籍。',
   'reader.error.savedNotesAvailable': '本书已保存的书签或笔记仍存储在本设备中。',
 
