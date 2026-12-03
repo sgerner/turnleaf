@@ -646,6 +646,7 @@ export const pt: PartialMessages = {
   'reader.annotations.selectionCopied': 'Texto selecionado copiado.',
   'reader.annotations.selectionCopyFailed': 'O Turnleaf não conseguiu copiar a seleção.',
   'reader.annotations.markdownCopied': 'Markdown copiado.',
+  'reader.annotations.savedMarkdown': 'Markdown salvo como {filename}.',
   'reader.annotations.savedToDocuments': 'Salvo em Documentos como {filename}.',
   'reader.annotations.copyFallback': 'Copie o Markdown do campo abaixo.',
   'reader.annotations.markdownHeading': 'Notas de {title}',

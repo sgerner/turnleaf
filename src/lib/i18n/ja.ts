@@ -641,6 +641,7 @@ export const ja: PartialMessages = {
   'reader.annotations.selectionCopied': '選択テキストをコピーしました。',
   'reader.annotations.selectionCopyFailed': '選択テキストをコピーできませんでした。',
   'reader.annotations.markdownCopied': 'Markdown をコピーしました。',
+  'reader.annotations.savedMarkdown': 'Markdown を {filename} として保存しました。',
   'reader.annotations.savedToDocuments': 'ドキュメントに {filename} として保存しました。',
   'reader.annotations.copyFallback': '下の欄から Markdown をコピーしてください。',
   'reader.annotations.markdownHeading': '{title} のメモ',

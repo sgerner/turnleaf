@@ -612,6 +612,7 @@ export const hi: PartialMessages = {
   'reader.annotations.selectionCopied': 'चयनित टेक्स्ट कॉपी हो गया।',
   'reader.annotations.selectionCopyFailed': 'Turnleaf चयन कॉपी नहीं कर सका।',
   'reader.annotations.markdownCopied': 'Markdown कॉपी हो गया।',
+  'reader.annotations.savedMarkdown': 'Markdown को {filename} के रूप में सहेजा गया।',
   'reader.annotations.savedToDocuments': 'दस्तावेज़ में {filename} के रूप में सहेजा गया।',
   'reader.annotations.copyFallback': 'नीचे दिए गए फ़ील्ड से Markdown कॉपी करें।',
   'reader.annotations.markdownHeading': '{title} के नोट्स',

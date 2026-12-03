@@ -574,6 +574,7 @@ export const zhHans: PartialMessages = {
   'reader.annotations.selectionCopied': '已复制选中文本。',
   'reader.annotations.selectionCopyFailed': 'Turnleaf 无法复制所选内容。',
   'reader.annotations.markdownCopied': '已复制 Markdown。',
+  'reader.annotations.savedMarkdown': '已将 Markdown 保存为 {filename}。',
   'reader.annotations.savedToDocuments': '已保存到文档目录：{filename}。',
   'reader.annotations.copyFallback': '请从下方文本框复制 Markdown。',
   'reader.annotations.markdownHeading': '《{title}》的笔记',

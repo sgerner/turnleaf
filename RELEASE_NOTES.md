@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- fix: stream Android transfers into private storage and export notes through the system picker
+
 - fix: settle canceled Kavita reads during native requests and transport checks
 
 - feat: follow Android per-app languages and preserve scripts in library search
