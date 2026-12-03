@@ -56,17 +56,27 @@ export function serializeAppearance(value: Appearance): string {
 }
 
 export function parseAppearance(value: string): Appearance {
-  const parsed = JSON.parse(value) as Partial<Appearance>;
-  const mode = parsed.mode === 'dark' ? 'dark' : 'light';
-  const fontFamily =
-    parsed.fontFamily === 'sans' || parsed.fontFamily === 'accessible' ? parsed.fontFamily : 'book';
-  const alignment = parsed.alignment === 'justify' ? 'justify' : 'start';
+  let raw: unknown;
+  try {
+    raw = JSON.parse(value);
+  } catch {
+    return { ...defaultAppearance };
+  }
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return { ...defaultAppearance };
+  }
+  const parsed = raw as Record<string, unknown>;
+  const mode: ReadingMode = parsed.mode === 'dark' ? 'dark' : 'light';
+  const fontFamily: Appearance['fontFamily'] =
+    parsed.fontFamily === 'book' ||
+    parsed.fontFamily === 'sans' ||
+    parsed.fontFamily === 'accessible'
+      ? parsed.fontFamily
+      : defaultAppearance.fontFamily;
+  const alignment: Appearance['alignment'] = parsed.alignment === 'justify' ? 'justify' : 'start';
   return {
-    ...defaultAppearance,
-    ...parsed,
     mode,
     fontFamily,
-    alignment,
     fontSize: clampNumber(parsed.fontSize, 14, 40, defaultAppearance.fontSize),
     lineHeight: clampNumber(parsed.lineHeight, 1.2, 2, defaultAppearance.lineHeight),
     paragraphSpacing: clampNumber(
@@ -79,9 +89,14 @@ export function parseAppearance(value: string): Appearance {
     wordSpacing: clampNumber(parsed.wordSpacing, 0, 0.25, defaultAppearance.wordSpacing),
     margin: clampPageMargin(parsed.margin),
     bottomMargin: clampNumber(parsed.bottomMargin, 0, 64, defaultAppearance.bottomMargin),
-    publisherStyles: parsed.publisherStyles !== false,
+    alignment,
+    publisherStyles:
+      typeof parsed.publisherStyles === 'boolean'
+        ? parsed.publisherStyles
+        : defaultAppearance.publisherStyles,
     hyphenation: parsed.hyphenation === true,
-    progressBar: parsed.progressBar !== false,
+    progressBar:
+      typeof parsed.progressBar === 'boolean' ? parsed.progressBar : defaultAppearance.progressBar,
     keepAwake: parsed.keepAwake === true,
     volumeButtons: parsed.volumeButtons === true,
   };

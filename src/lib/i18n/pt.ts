@@ -254,6 +254,7 @@ export const pt: PartialMessages = {
     'Um livro já está sendo baixado ou limpo. Tente novamente quando terminar.',
   'library.msg.downloadOffline':
     'Sem conexão de rede. Conecte-se ao Kavita para baixar este livro.',
+  'library.msg.downloadCancelled': 'Download de {title} cancelado.',
   'library.msg.downloadingBook': 'Baixando {title}…',
   'library.msg.downloadAuthRejected':
     'O Kavita rejeitou a autenticação para este download. Verifique sua chave de API.',
@@ -698,6 +699,7 @@ export const pt: PartialMessages = {
   'bookLabels.byAuthor': 'por {author}',
   'bookLabels.removedFromServer': 'removido do servidor',
   'bookLabels.updateAvailable': 'atualização disponível',
+  'bookLabels.cancelDownloadFor': 'Cancelar download de {title}',
   'bookLabels.downloadProgressFor': 'Progresso de download de {title}',
   'bookLabels.downloadInProgress': 'Download em andamento',
   'bookLabels.percentDownloaded': '{percent}% baixado',
