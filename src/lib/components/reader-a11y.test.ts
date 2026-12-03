@@ -219,10 +219,14 @@ describe('Reader modal isolation and focus restoration across panels and selecti
     });
     await settle();
 
-    // Reveal controls and footer so every reader chrome element is mounted simultaneously.
-    stage.querySelector<HTMLButtonElement>('.reader-top-reveal')!.click();
+    // Verify progress-reveal is interactive before controls open, then reveal footer and controls.
+    const progressReveal = stage.querySelector<HTMLElement>('.reader-progress-reveal')!;
+    expect(progressReveal.inert).toBe(false);
+    progressReveal.click();
     await settle();
-    stage.querySelector<HTMLButtonElement>('.reader-progress-reveal')!.click();
+    expect(stage.querySelector('.reader-bottom-overlays footer')).not.toBeNull();
+
+    stage.querySelector<HTMLButtonElement>('.reader-top-reveal')!.click();
     await settle();
 
     const viewport = stage.querySelector<HTMLElement>('.reader-viewport')!;
@@ -230,8 +234,7 @@ describe('Reader modal isolation and focus restoration across panels and selecti
     const cornerBookmark = stage.querySelector<HTMLButtonElement>('.reader-bookmark-corner')!;
     const progress = stage.querySelector<HTMLElement>('.reader-progress')!;
     const bottomOverlays = stage.querySelector<HTMLElement>('.reader-bottom-overlays')!;
-    const footer = stage.querySelector<HTMLElement>('footer')!;
-    const progressReveal = stage.querySelector<HTMLElement>('.reader-progress-reveal')!;
+    const footer = stage.querySelector<HTMLElement>('.reader-controls-bottom')!;
     const tapZones = stage.querySelector<HTMLElement>('.tap-zones')!;
     const overlay = stage.querySelector<HTMLElement>('.reader-overlay')!;
     const toolbar = stage.querySelector<HTMLElement>('.reader-bar.reader-top')!;
@@ -243,6 +246,8 @@ describe('Reader modal isolation and focus restoration across panels and selecti
     expect(bottomOverlays).not.toBeNull();
     expect(footer).not.toBeNull();
     expect(progressReveal).not.toBeNull();
+    // While controlsVisible is true (#333), progressReveal is already inert and snapshotModalBackground preserves that pre-modal state.
+    expect(progressReveal.inert).toBe(true);
 
     const assertBackgroundIsolated = (expectOverlayBackdrop = true) => {
       expect(releaseBanner.hasAttribute('inert')).toBe(true);
@@ -261,7 +266,7 @@ describe('Reader modal isolation and focus restoration across panels and selecti
       expect(bottomOverlays.inert).toBe(true);
       expect(bottomOverlays.hasAttribute('inert')).toBe(true);
       expect(bottomOverlays.getAttribute('aria-hidden')).toBe('true');
-      expect(footer.closest('[inert]')).toBe(bottomOverlays);
+      expect(footer.inert).toBe(true);
       expect(progressReveal.inert).toBe(true);
       expect(progressReveal.hasAttribute('inert')).toBe(true);
       expect(progressReveal.getAttribute('aria-hidden')).toBe('true');
@@ -271,6 +276,8 @@ describe('Reader modal isolation and focus restoration across panels and selecti
       if (expectOverlayBackdrop) {
         expect(toolbar.inert).toBe(true);
         expect(toolbar.hasAttribute('inert')).toBe(true);
+        expect(footer.hasAttribute('inert')).toBe(true);
+        expect(footer.getAttribute('aria-hidden')).toBe('true');
         const backdrop = stage.querySelector<HTMLElement>('.reader-panel-backdrop');
         expect(backdrop).not.toBeNull();
         expect(backdrop?.getAttribute('aria-hidden')).toBe('true');
@@ -279,6 +286,7 @@ describe('Reader modal isolation and focus restoration across panels and selecti
         expect(overlay.inert).toBe(true);
         expect(overlay.hasAttribute('inert')).toBe(true);
         expect(overlay.getAttribute('aria-hidden')).toBe('true');
+        expect(footer.closest('[inert]')).toBe(overlay);
       }
     };
 
@@ -294,9 +302,12 @@ describe('Reader modal isolation and focus restoration across panels and selecti
       expect(progress.hasAttribute('inert')).toBe(false);
       expect(bottomOverlays.inert).toBe(false);
       expect(bottomOverlays.hasAttribute('inert')).toBe(false);
+      expect(footer.inert).toBe(false);
+      expect(footer.hasAttribute('inert')).toBe(false);
       expect(footer.closest('[inert]')).toBeNull();
-      expect(progressReveal.inert).toBe(false);
+      expect(progressReveal.inert).toBe(true);
       expect(progressReveal.hasAttribute('inert')).toBe(false);
+      expect(progressReveal.hasAttribute('aria-hidden')).toBe(false);
       expect(tapZones.inert).toBe(false);
       expect(tapZones.hasAttribute('inert')).toBe(false);
       expect(overlay.inert).toBe(false);
@@ -327,6 +338,11 @@ describe('Reader modal isolation and focus restoration across panels and selecti
         '[aria-label="Close highlights and notes"]',
       ],
       ['[aria-controls="reader-search"]', '#reader-search', '[aria-label="Close book search"]'],
+      [
+        '[aria-controls="reader-jump"]',
+        '#reader-jump',
+        '[aria-label="Close go to page or percentage"]',
+      ],
     ] as const;
 
     for (const [openerSelector, panelSelector, closeSelector] of panelSpecs) {
@@ -423,6 +439,12 @@ describe('Reader modal isolation and focus restoration across panels and selecti
     await settle();
     assertBackgroundReleased();
     expect(document.activeElement).toBe(nextPageBtn);
+
+    // Hiding reading controls restores progressReveal to interactive (inert === false) while keeping footer details visible.
+    stage.querySelector<HTMLButtonElement>('[aria-label="Hide reading controls"]')!.click();
+    await settle();
+    expect(progressReveal.inert).toBe(false);
+    expect(stage.querySelector('.reader-bottom-overlays footer')?.closest('[inert]')).toBeNull();
   });
 
   it('restores focus to the EPUB iframe when active selection clears and preserves annotationDrafts across panel close', async () => {
