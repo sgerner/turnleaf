@@ -905,4 +905,108 @@ describe('Real epub.js landscape cutout columns, CFI preservation, and deferred 
       cleanup();
     }
   });
+
+  it('opens a 10-chapter local EPUB at section 8 via displayPercentage when remote 22/25 omits incompatible xpath', async () => {
+    const { crc32: zipCrc32 } = await import('node:zlib');
+    const chapters = Array.from({ length: 10 }, (_, idx) => ({
+      id: `ch${idx + 1}`,
+      href: `text/chapter${idx + 1}.xhtml`,
+      body: `<?xml version="1.0" encoding="utf-8"?><html xmlns="http://www.w3.org/1999/xhtml"><head><title>Section ${idx}</title></head><body><h1>Section ${idx}</h1><p>Content for section ${idx}.</p></body></html>`,
+    }));
+    const opf =
+      '<?xml version="1.0" encoding="UTF-8"?>' +
+      '<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="pub-id">' +
+      '<metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:identifier id="pub-id">urn:uuid:ten-sections</dc:identifier><dc:title>Ten Sections</dc:title><dc:language>en</dc:language></metadata>' +
+      `<manifest>${chapters.map((c) => `<item id="${c.id}" href="${c.href}" media-type="application/xhtml+xml"/>`).join('')}</manifest>` +
+      `<spine>${chapters.map((c) => `<itemref idref="${c.id}"/>`).join('')}</spine>` +
+      '</package>';
+    const containerXml =
+      '<?xml version="1.0" encoding="UTF-8"?>' +
+      '<container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">' +
+      '<rootfiles><rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/></rootfiles>' +
+      '</container>';
+    const entries: Array<[string, Uint8Array]> = [
+      ['mimetype', new TextEncoder().encode('application/epub+zip')],
+      ['META-INF/container.xml', new TextEncoder().encode(containerXml)],
+      ['OEBPS/content.opf', new TextEncoder().encode(opf)],
+      ...chapters.map((c): [string, Uint8Array] => [
+        `OEBPS/${c.href}`,
+        new TextEncoder().encode(c.body),
+      ]),
+    ];
+    const localParts: Buffer[] = [];
+    const centralParts: Buffer[] = [];
+    let offset = 0;
+    for (const [name, raw] of entries) {
+      const nameBuf = Buffer.from(name, 'utf8');
+      const dataBuf = Buffer.from(raw);
+      const crc = zipCrc32(dataBuf);
+      const local = Buffer.alloc(30);
+      local.writeUInt32LE(0x04034b50, 0);
+      local.writeUInt16LE(20, 4);
+      local.writeUInt32LE(crc, 14);
+      local.writeUInt32LE(dataBuf.length, 18);
+      local.writeUInt32LE(dataBuf.length, 22);
+      local.writeUInt16LE(nameBuf.length, 26);
+      localParts.push(local, nameBuf, dataBuf);
+      const central = Buffer.alloc(46);
+      central.writeUInt32LE(0x02014b50, 0);
+      central.writeUInt16LE(20, 4);
+      central.writeUInt16LE(20, 6);
+      central.writeUInt32LE(crc, 16);
+      central.writeUInt32LE(dataBuf.length, 20);
+      central.writeUInt32LE(dataBuf.length, 24);
+      central.writeUInt16LE(nameBuf.length, 28);
+      central.writeUInt32LE(offset, 42);
+      centralParts.push(central, nameBuf);
+      offset += 30 + nameBuf.length + dataBuf.length;
+    }
+    const centralDir = Buffer.concat(centralParts);
+    const eocd = Buffer.alloc(22);
+    eocd.writeUInt32LE(0x06054b50, 0);
+    eocd.writeUInt16LE(entries.length, 8);
+    eocd.writeUInt16LE(entries.length, 10);
+    eocd.writeUInt32LE(centralDir.length, 12);
+    eocd.writeUInt32LE(offset, 16);
+    const tenChapterBytes = new Uint8Array(Buffer.concat([...localParts, centralDir, eocd]));
+
+    const { epubUrl, cleanup } = installRealEpubJsDomHarness(tenChapterBytes, {
+      shellWidth: 800,
+      shellHeight: 600,
+      safeTop: 0,
+      safeRight: 0,
+      safeBottom: 0,
+      safeLeft: 0,
+    });
+    const shell = document.createElement('div');
+    shell.className = 'reader-shell';
+    const viewport = document.createElement('div');
+    viewport.className = 'reader-viewport';
+    shell.append(viewport);
+    document.body.append(shell);
+
+    let lastLocation: ReaderLocation | null = null;
+    const session = new ReaderSession(epubUrl);
+    try {
+      await session.open(
+        viewport,
+        null,
+        null,
+        22 / 25,
+        defaultAppearance,
+        (loc) => {
+          lastLocation = loc;
+        },
+        vi.fn(),
+      );
+      await vi.waitFor(() => {
+        expect(lastLocation?.spineIndex).toBe(8);
+        expect(lastLocation?.href).toBe('text/chapter9.xhtml');
+      });
+    } finally {
+      session.destroy();
+      shell.remove();
+      cleanup();
+    }
+  });
 });

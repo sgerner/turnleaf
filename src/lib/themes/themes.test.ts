@@ -31,12 +31,14 @@ import {
   resolveCssVar,
 } from './fixtures/theme-css';
 import {
+  BOOT_COLOR_THEME_STORAGE_KEY,
   BOOT_THEME_STORAGE_KEY,
   bootstrapBootTheme,
   clearBootThemeCache,
   cssColorToHex,
   mirrorBootThemePreferences,
   readBootThemeCache,
+  readLastColorThemeCache,
   skeletonThemes,
   syncShellAppearanceChrome,
   themeSwatches,
@@ -136,6 +138,58 @@ describe('boot theme cache and pre-paint script', () => {
     expect(document.querySelector<HTMLMetaElement>('meta[name="theme-color"]')?.content).toBe(
       'oklch(1 0 0)',
     );
+  });
+
+  it('defaults uncached boots to light fennec surfaces when prefers-color-scheme: light matches', async () => {
+    const originalMatchMedia = window.matchMedia;
+    try {
+      window.matchMedia = vi.fn().mockImplementation((query: string) => ({
+        matches: query === '(prefers-color-scheme: light)',
+        media: query,
+        onchange: null,
+        addListener: vi.fn(),
+        removeListener: vi.fn(),
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+        dispatchEvent: vi.fn(),
+      }));
+
+      const bootScript = readFileSync(join(repoRoot, 'public/boot-theme.js'), 'utf8');
+      new Function(bootScript)();
+
+      expect(document.documentElement.dataset.theme).toBe('fennec');
+      expect(document.documentElement.dataset.mode).toBe('light');
+      expect(document.documentElement.style.colorScheme).toBe('light');
+      expect(document.documentElement.style.getPropertyValue('--color-root-bg-light')).toBe(
+        themeTokens.fennec.rootBgLight,
+      );
+      expect(document.querySelector<HTMLMetaElement>('meta[name="theme-color"]')?.content).toBe(
+        themeTokens.fennec.rootBgLight,
+      );
+
+      document.documentElement.removeAttribute('style');
+      document.documentElement.dataset.mode = 'dark';
+
+      const resolved = await bootstrapBootTheme(async () => true);
+      expect(resolved).toEqual({ theme: 'fennec', mode: 'light' });
+      expect(document.documentElement.dataset.theme).toBe('fennec');
+      expect(document.documentElement.dataset.mode).toBe('light');
+    } finally {
+      window.matchMedia = originalMatchMedia;
+    }
+  });
+
+  it('preserves last non-eink color theme across eink switches and clears it on reset', () => {
+    writeBootThemeCache('catppuccin', 'dark');
+    expect(readLastColorThemeCache()).toBe('catppuccin');
+
+    writeBootThemeCache('eink', 'light');
+    expect(readBootThemeCache()?.theme).toBe('eink');
+    expect(readLastColorThemeCache()).toBe('catppuccin');
+
+    clearBootThemeCache();
+    expect(window.localStorage.getItem(BOOT_COLOR_THEME_STORAGE_KEY)).toBeNull();
+    expect(readLastColorThemeCache()).toBeNull();
   });
 
   it('mirrors partial preference updates and clears the cache on reset', () => {

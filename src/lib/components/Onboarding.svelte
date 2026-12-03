@@ -80,6 +80,8 @@
   let {
     savedServer = null,
     autoFocus = false,
+    eink = false,
+    showLanguageSelect = true,
     previousStaleCredentialRefs = [],
     previousCleanupJournal = createEmptyPendingCleanupJournal(),
     registerBackHandler,
@@ -87,6 +89,8 @@
   }: {
     savedServer?: ServerConfig | null;
     autoFocus?: boolean;
+    eink?: boolean;
+    showLanguageSelect?: boolean;
     previousStaleCredentialRefs?: readonly string[];
     previousCleanupJournal?: PendingCleanupJournal;
     registerBackHandler?: RegisterBackHandler | undefined;
@@ -625,14 +629,21 @@
 <svelte:window onkeydown={handleAddressEditEscape} />
 
 <main
-  class="mx-auto flex min-h-full max-w-5xl flex-col px-4 pb-[calc(2.5rem+max(env(safe-area-inset-bottom,0px),var(--safe-area-inset-bottom,0px)))] pt-[max(3rem,env(safe-area-inset-top,0px),var(--safe-area-inset-top,0px))] sm:px-8 lg:grid lg:min-h-full lg:grid-cols-2 lg:items-center lg:gap-16 lg:py-16 xl:gap-24"
+  class="mx-auto flex max-w-5xl flex-col px-4 pb-[calc(2.5rem+max(env(safe-area-inset-bottom,0px),var(--safe-area-inset-bottom,0px)))] sm:px-8 lg:grid lg:grid-cols-2 lg:items-center lg:gap-16 xl:gap-24 {showLanguageSelect
+    ? 'min-h-full pt-[max(3rem,env(safe-area-inset-top,0px),var(--safe-area-inset-top,0px))] lg:min-h-full lg:py-16'
+    : 'w-full flex-1 pt-4 lg:py-10'}"
 >
-  <header class="flex min-w-0 flex-col lg:pr-4" in:fly={{ y: 12, duration: 280 }}>
+  <header
+    class="flex min-w-0 flex-col lg:pr-4"
+    in:fly={{ y: eink ? 0 : 12, duration: eink ? 0 : 280 }}
+  >
     <div class="flex flex-wrap items-start justify-between gap-4">
       <TurnleafLogo size={80} />
-      <div class="max-w-full sm:w-52">
-        <LanguageSelect id="onboarding-language" onchange={(event) => void updateLocale(event)} />
-      </div>
+      {#if showLanguageSelect}
+        <div class="max-w-full sm:w-52">
+          <LanguageSelect id="onboarding-language" onchange={(event) => void updateLocale(event)} />
+        </div>
+      {/if}
     </div>
     <h1
       tabindex="-1"
@@ -663,7 +674,7 @@
 
   <div
     class="mt-10 flex min-w-0 flex-col gap-5 lg:mt-0"
-    in:fly={{ y: 12, duration: 280, delay: 80 }}
+    in:fly={{ y: eink ? 0 : 12, duration: eink ? 0 : 280, delay: eink ? 0 : 80 }}
   >
     <form
       bind:this={formElement}
@@ -699,7 +710,7 @@
         {#if serverUrl.trim().toLowerCase().startsWith('http://')}
           <label
             class="card preset-tonal-warning flex min-h-12 items-start gap-3 p-3 text-sm"
-            transition:fade
+            transition:fade={{ duration: eink ? 0 : 150 }}
           >
             <input class="checkbox mt-0.5" type="checkbox" bind:checked={allowHttp} />
             <span>{t('onboarding.allowHttp')}</span>

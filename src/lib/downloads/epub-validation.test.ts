@@ -3,7 +3,7 @@
 import { Blob as NodeBlob } from 'node:buffer';
 import { readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
-import { deflateRawSync } from 'node:zlib';
+import { crc32, deflateRawSync } from 'node:zlib';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   EpubValidationError,
@@ -11,6 +11,7 @@ import {
   MAX_EPUB_ENTRIES,
   MAX_EPUB_EXPANDED_SIZE,
   MAX_EPUB_FILE_SIZE,
+  prepareDownloadedEpub,
   validateEpubArchive,
 } from './epub-validation';
 
@@ -1684,5 +1685,189 @@ describe('EPUB container validation', () => {
         code: 'corrupted-archive',
       });
     }
+  });
+
+  it('parses OPF spine item counts across standard, repaired, missing-mimetype, Node fallback, CBZ, and oversized OPF archives', async () => {
+    vi.stubGlobal('Blob', NodeBlob);
+    const fixture = new Uint8Array(
+      await readFile(resolve(process.cwd(), 'dev/kavita/data/Books/lorem-ipsum.epub')),
+    );
+    await expect(
+      validateEpubArchive(
+        fixture.length,
+        async (offset, length) => fixture.slice(offset, offset + length),
+        { includeMetadata: true },
+      ),
+    ).resolves.toEqual({ spineCount: 2 });
+
+    // Build a 25-chapter standard EPUB, missing-mimetype EPUB, and missing-container repairable EPUB.
+    const containerXml = new TextEncoder().encode(
+      '<?xml version="1.0" encoding="UTF-8"?>' +
+        '<container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">' +
+        '<rootfiles><rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/></rootfiles>' +
+        '</container>',
+    );
+    const chapterEntries: ZipTestEntry[] = Array.from({ length: 25 }, (_, i) => ({
+      name: `OEBPS/text/ch${i + 1}.xhtml`,
+      data: new TextEncoder().encode(`<html xmlns="http://www.w3.org/1999/xhtml"><body/></html>`),
+    }));
+    const opf25 = new TextEncoder().encode(
+      '<package xmlns="http://www.idpf.org/2007/opf" version="3.0">' +
+        '<metadata><dc:title xmlns:dc="http://purl.org/dc/elements/1.1/">25 Chapters</dc:title></metadata>' +
+        `<manifest>${chapterEntries
+          .map(
+            (_, i) =>
+              `<item id="c${i + 1}" href="text/ch${i + 1}.xhtml" media-type="application/xhtml+xml"/>`,
+          )
+          .join('')}</manifest>` +
+        `<spine>${chapterEntries.map((_, i) => `<itemref idref="c${i + 1}"/>`).join('')}</spine>` +
+        '</package>',
+    );
+    const mimetypeEntry: ZipTestEntry = {
+      name: 'mimetype',
+      data: new TextEncoder().encode('application/epub+zip'),
+    };
+
+    const standard25 = makeZip([
+      mimetypeEntry,
+      { name: 'META-INF/container.xml', data: containerXml },
+      { name: 'OEBPS/content.opf', data: opf25 },
+      ...chapterEntries,
+    ]);
+    await expect(
+      validateEpubArchive(
+        standard25.length,
+        async (offset, length) => standard25.slice(offset, offset + length),
+        { includeMetadata: true },
+      ),
+    ).resolves.toEqual({ spineCount: 25 });
+
+    // Node fallback without DOMParser still parses 25 spine itemrefs.
+    vi.stubGlobal('DOMParser', undefined);
+    await expect(
+      validateEpubArchive(
+        standard25.length,
+        async (offset, length) => standard25.slice(offset, offset + length),
+        { includeMetadata: true },
+      ),
+    ).resolves.toEqual({ spineCount: 25 });
+
+    const missingMimetype25 = makeZip([
+      { name: 'META-INF/container.xml', data: containerXml },
+      { name: 'OEBPS/content.opf', data: opf25 },
+      ...chapterEntries,
+    ]);
+    await expect(
+      validateEpubArchive(
+        missingMimetype25.length,
+        async (offset, length) => missingMimetype25.slice(offset, offset + length),
+        { includeMetadata: true },
+      ),
+    ).resolves.toEqual({ spineCount: 25 });
+    vi.unstubAllGlobals();
+    vi.stubGlobal('Blob', NodeBlob);
+
+    // Repairable archive missing container.xml returns repaired bytes and spineCount = 25.
+    const repairable25 = makeZip([
+      mimetypeEntry,
+      { name: 'OEBPS/content.opf', data: opf25 },
+      ...chapterEntries,
+    ]);
+    const repairedResult = await validateEpubArchive(
+      repairable25.length,
+      async (offset, length) => repairable25.slice(offset, offset + length),
+      { allowContainerRecovery: true, includeMetadata: true },
+    );
+    expect(repairedResult.repaired).toBeInstanceOf(Uint8Array);
+    expect(repairedResult.spineCount).toBe(25);
+
+    // Multi-file outer CBZ reports inner EPUB transferredSize and spineCount = 25.
+    const makeStoredArchiveWithCrc = (items: Array<{ name: string; data: Uint8Array }>) => {
+      const encodedItems = items.map((item) => ({
+        name: new TextEncoder().encode(item.name),
+        data: item.data,
+        crc: crc32(item.data) >>> 0,
+      }));
+      const localBytes = encodedItems.reduce(
+        (sum, item) => sum + 30 + item.name.length + item.data.length,
+        0,
+      );
+      const centralBytes = encodedItems.reduce((sum, item) => sum + 46 + item.name.length, 0);
+      const zip = new Uint8Array(localBytes + centralBytes + 22);
+      let pos = 0;
+      const offsets: number[] = [];
+      for (const item of encodedItems) {
+        offsets.push(pos);
+        write32(zip, pos, 0x04034b50);
+        write16(zip, pos + 4, 20);
+        write32(zip, pos + 14, item.crc);
+        write32(zip, pos + 18, item.data.length);
+        write32(zip, pos + 22, item.data.length);
+        write16(zip, pos + 26, item.name.length);
+        pos += 30;
+        zip.set(item.name, pos);
+        pos += item.name.length;
+        zip.set(item.data, pos);
+        pos += item.data.length;
+      }
+      const centralPos = pos;
+      encodedItems.forEach((item, idx) => {
+        write32(zip, pos, 0x02014b50);
+        write16(zip, pos + 4, 20);
+        write16(zip, pos + 6, 20);
+        write32(zip, pos + 16, item.crc);
+        write32(zip, pos + 20, item.data.length);
+        write32(zip, pos + 24, item.data.length);
+        write16(zip, pos + 28, item.name.length);
+        write32(zip, pos + 42, offsets[idx]!);
+        pos += 46;
+        zip.set(item.name, pos);
+        pos += item.name.length;
+      });
+      write32(zip, pos, 0x06054b50);
+      write16(zip, pos + 8, encodedItems.length);
+      write16(zip, pos + 10, encodedItems.length);
+      write32(zip, pos + 12, centralBytes);
+      write32(zip, pos + 16, centralPos);
+      return zip;
+    };
+    const outerCbz = makeStoredArchiveWithCrc([
+      { name: 'vol1.epub', data: standard25 },
+      { name: 'notes.txt', data: new Uint8Array(4096) },
+    ]);
+    const preparedCbz = await prepareDownloadedEpub(
+      outerCbz.length,
+      async (offset, length) => outerCbz.slice(offset, offset + length),
+      { fileName: 'vol1.epub', expectedByteSize: standard25.length },
+      { includeMetadata: true },
+    );
+    expect(preparedCbz.transferredSize).toBe(standard25.length);
+    expect(preparedCbz.spineCount).toBe(25);
+    expect(preparedCbz.bytes?.length).toBe(standard25.length);
+
+    // Oversized OPF (> MAX_CONTAINER_XML_SIZE = 1 MiB) is never read into memory during spine inspection.
+    const oversizedOpfPadding = ' '.repeat(1024 * 1024 + 64);
+    const oversizedOpf = new TextEncoder().encode(
+      `<package xmlns="http://www.idpf.org/2007/opf" version="3.0"><metadata>${oversizedOpfPadding}</metadata><manifest><item id="c1" href="text/ch1.xhtml" media-type="application/xhtml+xml"/></manifest><spine><itemref idref="c1"/></spine></package>`,
+    );
+    const largeChapter = new Uint8Array(128 * 1024);
+    const oversizedOpfArchive = makeZip([
+      mimetypeEntry,
+      { name: 'META-INF/container.xml', data: containerXml },
+      { name: 'OEBPS/big-pre.bin', data: largeChapter },
+      { name: 'OEBPS/content.opf', data: oversizedOpf },
+      { name: 'OEBPS/big-post.bin', data: largeChapter },
+    ]);
+    const readOffsets: Array<{ offset: number; length: number }> = [];
+    const oversizedResult = await validateEpubArchive(
+      oversizedOpfArchive.length,
+      async (offset, length) => {
+        readOffsets.push({ offset, length });
+        return oversizedOpfArchive.slice(offset, offset + length);
+      },
+      { includeMetadata: true },
+    );
+    expect(oversizedResult).toEqual({ spineCount: null });
+    expect(readOffsets.every((r) => r.length <= 66_000)).toBe(true);
   });
 });
