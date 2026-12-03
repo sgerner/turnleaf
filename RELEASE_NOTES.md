@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- perf: index chapter links and refresh them after late layout changes
+
 - fix: keep a single reconnect retry queued while sync and refresh finish
 
 - fix: route Page Up and Page Down to the active reading surface
