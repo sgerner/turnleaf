@@ -181,6 +181,10 @@ export const ja: PartialMessages = {
   'library.allAuthors': 'すべての著者',
   'library.series': 'シリーズ',
   'library.allSeries': 'すべてのシリーズ',
+  'library.clearFilterValue': '{label}フィルターをクリア',
+  'library.filterSelectedAnnouncement': '{label}: {value}',
+  'library.filterMatchesShown': '{shown} 件の候補があります。',
+  'library.filterNoMatches': '一致する候補がありません。',
   'library.viewAriaLabel': 'ライブラリ表示',
   'library.viewGrid': 'グリッド',
   'library.viewList': 'リスト',
@@ -244,24 +248,16 @@ export const ja: PartialMessages = {
   'library.msg.refreshFailed': 'Kavita ライブラリを更新できませんでした。{savedBooks}',
   'library.msg.downloadBusy':
     '別の書籍をダウンロードまたはクリーンアップ中です。完了してから再試行してください。',
-  'library.msg.bookNoLongerAvailable': 'この書籍は Kavita から利用できなくなりました。',
   'library.msg.downloadOffline':
     'ネットワーク接続がありません。この書籍をダウンロードするには Kavita に接続してください。',
+  'library.msg.downloadCancelled': '{title} のダウンロードをキャンセルしました。',
   'library.msg.downloadingBook': '{title} をダウンロード中…',
-  'library.msg.downloadCancelledFor': '{title} のダウンロードをキャンセルしました。',
-  'library.msg.downloadCancelled': 'ダウンロードをキャンセルしました。',
-  'library.msg.downloadLostConnection':
-    '{title} のダウンロード中に接続が切断されました。Kavita が利用可能なときに再試行してください。',
-  'library.msg.downloadInterrupted':
-    '{title} のダウンロードが中断されました。準備ができたらダウンロードを再試行してください。',
   'library.msg.downloadAuthRejected':
     'このダウンロードの認証が Kavita に拒否されました。API キーを確認してください。',
   'library.msg.downloadDenied':
     'Kavita によりダウンロードが拒否されました。アカウントのダウンロード権限を確認してください。',
   'library.msg.downloadInvalidUrl': 'Kavita のダウンロード URL が無効です。',
   'library.msg.downloadHttpStatus': 'ダウンロード中に Kavita が HTTP {status} を返しました。',
-  'library.msg.downloadTimedOut':
-    'Kavita の応答が完了する前に書籍のダウンロードがタイムアウトしました。',
   'library.msg.downloadConnectionFailed':
     'この書籍をダウンロードするため Kavita に接続できませんでした。',
   'library.msg.downloadInvalidResponse':
@@ -290,14 +286,10 @@ export const ja: PartialMessages = {
     'ダウンロード済みの書籍を読み取れませんでした。ファイルは保持されています。もう一度開いてみてください。',
   'library.msg.openProgressFailed':
     '保存された読書位置を読み込めませんでした。もう一度書籍を開いてみてください。',
-  'library.msg.downloadedFileMissing':
-    'ダウンロード済みファイルが見つかりません。再ダウンロードしてください。',
-  'library.msg.downloadedFileMissingUnavailable':
-    'ダウンロード済みファイルが見つからず、この書籍は Kavita から利用できなくなりました。',
   'library.msg.downloadedFileMissingOffline':
     'ダウンロード済みファイルが見つかりません。再ダウンロードするには Kavita に接続してください。',
-  'library.msg.downloadedFileMissingRedownloading':
-    'ダウンロード済みファイルが見つかりません。再ダウンロードしています…',
+  'library.msg.downloadedFileMissing':
+    'ダウンロード済みファイルが見つかりません。再ダウンロードしてください。',
   'library.msg.savedPositionChangedReopen':
     '保存された読書位置が変更されました。書籍を開き直してください。',
   'library.msg.saveRemotePositionFailed':
@@ -349,6 +341,7 @@ export const ja: PartialMessages = {
   'bookActions.downloadAndOpen': 'ダウンロードして開く',
   'bookActions.updateDownload': 'ダウンロードを更新',
   'bookActions.downloadForOffline': 'オフライン用にダウンロード',
+  'bookActions.savedOnThisDevice': 'この端末に保存済み',
   'bookActions.syncFurthestRead': '最も進んだ位置に同期',
   'bookActions.markAsRead': '既読にする',
   'bookActions.removeDownload': 'ダウンロードを削除',
@@ -491,7 +484,7 @@ export const ja: PartialMessages = {
   'reader.copyText': 'テキストをコピー',
   'reader.liveLocation': '{section}、{page} / {total} ページ、{progress} 完了。',
   'reader.keyboardHelp':
-    '左矢印または Page Up で前のページへ、右矢印・Page Down・スペースで次のページへ移動します。Escape で開いているパネルを閉じるかテキスト選択を解除します。',
+    '左矢印・上矢印・Page Up・Shift+スペースで前のページへ、右矢印・下矢印・Page Down・スペースで次のページへ移動します。Escape で開いているパネルを閉じるかテキスト選択を解除します。',
   'reader.pageNavigationAriaLabel': 'ページナビゲーション',
   'reader.previousPage': '前のページ',
   'reader.nextPage': '次のページ',
@@ -505,6 +498,7 @@ export const ja: PartialMessages = {
   'reader.toolbar.textAriaLabel': '文字と読書外観',
   'reader.toolbar.textTitle': '読書外観',
   'reader.toolbar.text': '文字',
+  'reader.toolbar.marksActiveAriaLabel': 'しおり（このページにしおりあり）、しおりと履歴',
   'reader.toolbar.marksAriaLabel': 'しおりと履歴',
   'reader.toolbar.marksTitle': 'しおりと履歴を開く',
   'reader.toolbar.marks': 'しおり',
@@ -656,6 +650,7 @@ export const ja: PartialMessages = {
   'reader.annotations.selectionCopied': '選択テキストをコピーしました。',
   'reader.annotations.selectionCopyFailed': '選択テキストをコピーできませんでした。',
   'reader.annotations.markdownCopied': 'Markdown をコピーしました。',
+  'reader.annotations.savedMarkdown': 'Markdown を {filename} として保存しました。',
   'reader.annotations.savedToDocuments': 'ドキュメントに {filename} として保存しました。',
   'reader.annotations.copyFallback': '下の欄から Markdown をコピーしてください。',
   'reader.annotations.markdownHeading': '{title} のメモ',
@@ -702,6 +697,7 @@ export const ja: PartialMessages = {
   'bookLabels.byAuthor': '著者 {author}',
   'bookLabels.removedFromServer': 'サーバーから削除済み',
   'bookLabels.updateAvailable': '更新あり',
+  'bookLabels.cancelDownloadFor': '{title} のダウンロードをキャンセル',
   'bookLabels.downloadProgressFor': '{title} のダウンロード進捗',
   'bookLabels.downloadInProgress': 'ダウンロード中',
   'bookLabels.percentDownloaded': '{percent}% ダウンロード済み',

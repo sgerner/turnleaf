@@ -183,6 +183,10 @@ export const de: PartialMessages = {
   'library.allAuthors': 'Alle Autoren',
   'library.series': 'Reihe',
   'library.allSeries': 'Alle Reihen',
+  'library.clearFilterValue': 'Filter {label} zurücksetzen',
+  'library.filterSelectedAnnouncement': '{label}: {value}',
+  'library.filterMatchesShown': '{shown} Optionen verfügbar.',
+  'library.filterNoMatches': 'Keine passenden Optionen.',
   'library.viewAriaLabel': 'Bibliotheksansicht',
   'library.viewGrid': 'Raster',
   'library.viewList': 'Liste',
@@ -253,24 +257,16 @@ export const de: PartialMessages = {
     'Die Kavita-Bibliothek konnte nicht aktualisiert werden. {savedBooks}',
   'library.msg.downloadBusy':
     'Ein Buch wird bereits heruntergeladen oder bereinigt. Versuche es danach erneut.',
-  'library.msg.bookNoLongerAvailable': 'Dieses Buch ist nicht mehr bei Kavita verfügbar.',
   'library.msg.downloadOffline':
     'Keine Netzwerkverbindung. Verbinde dich mit Kavita, um dieses Buch herunterzuladen.',
+  'library.msg.downloadCancelled': 'Download für {title} abgebrochen.',
   'library.msg.downloadingBook': '{title} wird heruntergeladen…',
-  'library.msg.downloadCancelledFor': 'Download für {title} abgebrochen.',
-  'library.msg.downloadCancelled': 'Download abgebrochen.',
-  'library.msg.downloadLostConnection':
-    'Verbindung beim Herunterladen von {title} verloren. Versuche es erneut, wenn Kavita erreichbar ist.',
-  'library.msg.downloadInterrupted':
-    'Download von {title} wurde unterbrochen. Wiederhole den Download, wenn du bereit bist.',
   'library.msg.downloadAuthRejected':
     'Kavita hat die Authentifizierung für diesen Download abgelehnt. Prüfe deinen API-Schlüssel.',
   'library.msg.downloadDenied':
     'Kavita hat den Download verweigert. Prüfe die Download-Berechtigungen deines Kontos.',
   'library.msg.downloadInvalidUrl': 'Die Kavita-Download-URL ist ungültig.',
   'library.msg.downloadHttpStatus': 'Kavita hat während des Downloads HTTP {status} zurückgegeben.',
-  'library.msg.downloadTimedOut':
-    'Zeitüberschreitung beim Buch-Download, bevor Kavita vollständig geantwortet hat.',
   'library.msg.downloadConnectionFailed':
     'Turnleaf konnte keine Verbindung zu Kavita herstellen, um dieses Buch herunterzuladen.',
   'library.msg.downloadInvalidResponse':
@@ -299,14 +295,10 @@ export const de: PartialMessages = {
     'Turnleaf konnte das heruntergeladene Buch nicht lesen. Die Datei wurde behalten. Versuche es erneut zu öffnen.',
   'library.msg.openProgressFailed':
     'Turnleaf konnte die gespeicherte Leseposition nicht laden. Versuche das Buch erneut zu öffnen.',
-  'library.msg.downloadedFileMissing':
-    'Die heruntergeladene Datei fehlt. Lade sie erneut herunter.',
-  'library.msg.downloadedFileMissingUnavailable':
-    'Die heruntergeladene Datei fehlt und dieses Buch ist nicht mehr bei Kavita verfügbar.',
   'library.msg.downloadedFileMissingOffline':
     'Die heruntergeladene Datei fehlt. Verbinde dich mit Kavita, um sie erneut herunterzuladen.',
-  'library.msg.downloadedFileMissingRedownloading':
-    'Die heruntergeladene Datei fehlt. Sie wird erneut heruntergeladen…',
+  'library.msg.downloadedFileMissing':
+    'Die heruntergeladene Datei fehlt. Lade sie erneut herunter.',
   'library.msg.savedPositionChangedReopen':
     'Die gespeicherte Leseposition hat sich geändert. Öffne das Buch erneut.',
   'library.msg.saveRemotePositionFailed':
@@ -359,6 +351,7 @@ export const de: PartialMessages = {
   'bookActions.downloadAndOpen': 'Herunterladen und öffnen',
   'bookActions.updateDownload': 'Download aktualisieren',
   'bookActions.downloadForOffline': 'Für Offline-Lesen herunterladen',
+  'bookActions.savedOnThisDevice': 'Auf diesem Gerät gespeichert',
   'bookActions.syncFurthestRead': 'Weitesten Lesestand synchronisieren',
   'bookActions.markAsRead': 'Als gelesen markieren',
   'bookActions.removeDownload': 'Download entfernen',
@@ -502,7 +495,7 @@ export const de: PartialMessages = {
   'reader.copyText': 'Text kopieren',
   'reader.liveLocation': '{section}, Seite {page} von {total}, {progress} abgeschlossen.',
   'reader.keyboardHelp':
-    'Links oder Bild auf für die vorherige Seite. Rechts, Bild ab oder Leertaste für die nächste Seite. Escape schließt ein offenes Panel oder hebt die Textauswahl auf.',
+    'Links, Oben, Bild auf oder Umschalt+Leertaste für die vorherige Seite. Rechts, Unten, Bild ab oder Leertaste für die nächste Seite. Escape schließt ein offenes Panel oder hebt die Textauswahl auf.',
   'reader.pageNavigationAriaLabel': 'Seitennavigation',
   'reader.previousPage': 'Vorherige Seite',
   'reader.nextPage': 'Nächste Seite',
@@ -516,6 +509,7 @@ export const de: PartialMessages = {
   'reader.toolbar.textAriaLabel': 'Text, Leseansicht',
   'reader.toolbar.textTitle': 'Leseansicht',
   'reader.toolbar.text': 'Text',
+  'reader.toolbar.marksActiveAriaLabel': 'Lesezeichen aktiv, Lesezeichen und Verlauf',
   'reader.toolbar.marksAriaLabel': 'Lesezeichen und Verlauf',
   'reader.toolbar.marksTitle': 'Lesezeichen und Verlauf öffnen',
   'reader.toolbar.marks': 'Zeichen',
@@ -670,6 +664,7 @@ export const de: PartialMessages = {
   'reader.annotations.selectionCopied': 'Ausgewählter Text kopiert.',
   'reader.annotations.selectionCopyFailed': 'Turnleaf konnte die Auswahl nicht kopieren.',
   'reader.annotations.markdownCopied': 'Markdown kopiert.',
+  'reader.annotations.savedMarkdown': 'Markdown als {filename} gespeichert.',
   'reader.annotations.savedToDocuments': 'In Dokumente als {filename} gespeichert.',
   'reader.annotations.copyFallback': 'Kopiere das Markdown aus dem Feld unten.',
   'reader.annotations.markdownHeading': 'Notizen zu {title}',
@@ -717,6 +712,7 @@ export const de: PartialMessages = {
   'bookLabels.byAuthor': 'von {author}',
   'bookLabels.removedFromServer': 'vom Server entfernt',
   'bookLabels.updateAvailable': 'Update verfügbar',
+  'bookLabels.cancelDownloadFor': 'Download für {title} abbrechen',
   'bookLabels.downloadProgressFor': 'Download-Fortschritt für {title}',
   'bookLabels.downloadInProgress': 'Download läuft',
   'bookLabels.percentDownloaded': '{percent}% heruntergeladen',

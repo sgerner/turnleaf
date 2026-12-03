@@ -175,6 +175,10 @@ export const hi: PartialMessages = {
   'library.allAuthors': 'सभी लेखक',
   'library.series': 'श्रृंखला',
   'library.allSeries': 'सभी श्रृंखलाएं',
+  'library.clearFilterValue': '{label} फ़िल्टर साफ करें',
+  'library.filterSelectedAnnouncement': '{label}: {value}',
+  'library.filterMatchesShown': '{shown} विकल्प उपलब्ध हैं।',
+  'library.filterNoMatches': 'कोई मेल खाता विकल्प नहीं।',
   'library.viewAriaLabel': 'लाइब्रेरी दृश्य',
   'library.viewGrid': 'ग्रिड',
   'library.viewList': 'सूची',
@@ -233,21 +237,14 @@ export const hi: PartialMessages = {
     'Kavita ने अनपेक्षित कैटलॉग प्रतिक्रिया लौटाई। निदान कॉपी करने के लिए सेटिंग्स खोलें। {savedBooks}',
   'library.msg.refreshFailed': 'Kavita लाइब्रेरी रीफ़्रेश नहीं हो सकी। {savedBooks}',
   'library.msg.downloadBusy': 'एक पुस्तक पहले से डाउनलोड या साफ हो रही है। इसके पूरा होने के बाद प्रयास करें।',
-  'library.msg.bookNoLongerAvailable': 'यह पुस्तक अब Kavita से उपलब्ध नहीं है।',
   'library.msg.downloadOffline': 'नेटवर्क कनेक्शन नहीं है। इस पुस्तक को डाउनलोड करने के लिए Kavita से जुड़ें।',
+  'library.msg.downloadCancelled': '{title} का डाउनलोड रद्द किया गया।',
   'library.msg.downloadingBook': '{title} डाउनलोड हो रही है…',
-  'library.msg.downloadCancelledFor': '{title} का डाउनलोड रद्द किया गया।',
-  'library.msg.downloadCancelled': 'डाउनलोड रद्द किया गया।',
-  'library.msg.downloadLostConnection':
-    '{title} डाउनलोड करते समय कनेक्शन टूट गया। Kavita उपलब्ध होने पर पुनः प्रयास करें।',
-  'library.msg.downloadInterrupted':
-    '{title} का डाउनलोड बाधित हो गया। तैयार होने पर डाउनलोड पुनः प्रयास करें।',
   'library.msg.downloadAuthRejected':
     'Kavita ने इस डाउनलोड के लिए प्रमाणीकरण अस्वीकार कर दिया। अपनी API कुंजी जांचें।',
   'library.msg.downloadDenied': 'Kavita ने डाउनलोड अस्वीकार कर दिया। अपने खाते की डाउनलोड अनुमतियां जांचें।',
   'library.msg.downloadInvalidUrl': 'Kavita डाउनलोड URL अमान्य है।',
   'library.msg.downloadHttpStatus': 'डाउनलोड के दौरान Kavita ने HTTP {status} लौटाया।',
-  'library.msg.downloadTimedOut': 'Kavita का उत्तर पूरा होने से पहले पुस्तक डाउनलोड का समय समाप्त हो गया।',
   'library.msg.downloadConnectionFailed':
     'Turnleaf इस पुस्तक को डाउनलोड करने के लिए Kavita से जुड़ नहीं सका।',
   'library.msg.downloadInvalidResponse': 'डाउनलोड के दौरान Kavita ने अनपेक्षित प्रतिक्रिया लौटाई।',
@@ -272,13 +269,9 @@ export const hi: PartialMessages = {
     'Turnleaf डाउनलोड की गई पुस्तक नहीं पढ़ सका। फ़ाइल सुरक्षित रखी गई है। इसे फिर से खोलने का प्रयास करें।',
   'library.msg.openProgressFailed':
     'Turnleaf सहेजी गई पठन स्थिति लोड नहीं कर सका। पुस्तक फिर से खोलने का प्रयास करें।',
-  'library.msg.downloadedFileMissing': 'डाउनलोड की गई फ़ाइल गायब है। इसे फिर से डाउनलोड करें।',
-  'library.msg.downloadedFileMissingUnavailable':
-    'डाउनलोड की गई फ़ाइल गायब है और यह पुस्तक अब Kavita से उपलब्ध नहीं है।',
   'library.msg.downloadedFileMissingOffline':
     'डाउनलोड की गई फ़ाइल गायब है। इसे फिर से डाउनलोड करने के लिए Kavita से जुड़ें।',
-  'library.msg.downloadedFileMissingRedownloading':
-    'डाउनलोड की गई फ़ाइल गायब है। इसे फिर से डाउनलोड किया जा रहा है…',
+  'library.msg.downloadedFileMissing': 'डाउनलोड की गई फ़ाइल गायब है। इसे फिर से डाउनलोड करें।',
   'library.msg.savedPositionChangedReopen': 'सहेजी गई पठन स्थिति बदल गई। पुस्तक फिर से खोलें।',
   'library.msg.saveRemotePositionFailed':
     'Turnleaf Kavita की पठन स्थिति सहेज नहीं सका। पुस्तक फिर से खोलें।',
@@ -323,6 +316,7 @@ export const hi: PartialMessages = {
   'bookActions.downloadAndOpen': 'डाउनलोड करें और खोलें',
   'bookActions.updateDownload': 'डाउनलोड अपडेट करें',
   'bookActions.downloadForOffline': 'ऑफ़लाइन पढ़ने के लिए डाउनलोड करें',
+  'bookActions.savedOnThisDevice': 'इस डिवाइस पर सहेजा गया',
   'bookActions.syncFurthestRead': 'सबसे आगे की पठन स्थिति सिंक करें',
   'bookActions.markAsRead': 'पढ़ा हुआ चिह्नित करें',
   'bookActions.removeDownload': 'डाउनलोड हटाएं',
@@ -460,7 +454,7 @@ export const hi: PartialMessages = {
   'reader.copyText': 'टेक्स्ट कॉपी करें',
   'reader.liveLocation': '{section}, पृष्ठ {page} / {total}, {progress} पूर्ण।',
   'reader.keyboardHelp':
-    'पिछले पृष्ठ के लिए बायां तीर या Page Up उपयोग करें। अगले पृष्ठ के लिए दायां तीर, Page Down या Space उपयोग करें। खुले पैनल को बंद करने या चयन हटाने के लिए Escape दबाएं।',
+    'पिछले पृष्ठ के लिए बायां तीर, ऊपर तीर, Page Up या Shift+Space उपयोग करें। अगले पृष्ठ के लिए दायां तीर, नीचे तीर, Page Down या Space उपयोग करें। खुले पैनल को बंद करने या चयन हटाने के लिए Escape दबाएं।',
   'reader.pageNavigationAriaLabel': 'पृष्ठ नेविगेशन',
   'reader.previousPage': 'पिछला पृष्ठ',
   'reader.nextPage': 'अगला पृष्ठ',
@@ -474,6 +468,7 @@ export const hi: PartialMessages = {
   'reader.toolbar.textAriaLabel': 'टेक्स्ट, पठन रूप-रंग',
   'reader.toolbar.textTitle': 'पठन रूप-रंग',
   'reader.toolbar.text': 'टेक्स्ट',
+  'reader.toolbar.marksActiveAriaLabel': 'बुकमार्क, पृष्ठ बुकमार्क किया गया, बुकमार्क और इतिहास',
   'reader.toolbar.marksAriaLabel': 'बुकमार्क और इतिहास',
   'reader.toolbar.marksTitle': 'बुकमार्क और इतिहास खोलें',
   'reader.toolbar.marks': 'बुकमार्क',
@@ -626,6 +621,7 @@ export const hi: PartialMessages = {
   'reader.annotations.selectionCopied': 'चयनित टेक्स्ट कॉपी हो गया।',
   'reader.annotations.selectionCopyFailed': 'Turnleaf चयन कॉपी नहीं कर सका।',
   'reader.annotations.markdownCopied': 'Markdown कॉपी हो गया।',
+  'reader.annotations.savedMarkdown': 'Markdown को {filename} के रूप में सहेजा गया।',
   'reader.annotations.savedToDocuments': 'दस्तावेज़ में {filename} के रूप में सहेजा गया।',
   'reader.annotations.copyFallback': 'नीचे दिए गए फ़ील्ड से Markdown कॉपी करें।',
   'reader.annotations.markdownHeading': '{title} के नोट्स',
@@ -668,6 +664,7 @@ export const hi: PartialMessages = {
   'bookLabels.byAuthor': 'लेखक {author}',
   'bookLabels.removedFromServer': 'सर्वर से हटाया गया',
   'bookLabels.updateAvailable': 'अपडेट उपलब्ध',
+  'bookLabels.cancelDownloadFor': '{title} का डाउनलोड रद्द करें',
   'bookLabels.downloadProgressFor': '{title} की डाउनलोड प्रगति',
   'bookLabels.downloadInProgress': 'डाउनलोड प्रगति पर है',
   'bookLabels.percentDownloaded': '{percent}% डाउनलोड हुआ',

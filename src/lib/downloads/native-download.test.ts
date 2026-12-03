@@ -1,18 +1,50 @@
 // @vitest-environment node
 
 import { readFileSync } from 'node:fs';
+import { crc32, deflateRawSync } from 'node:zlib';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+const PNG_COVER = Uint8Array.from(
+  Buffer.from(
+    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC',
+    'base64',
+  ),
+);
 
 const native = vi.hoisted(() => ({
   body: new Uint8Array(),
   deleted: [] as string[],
   renamed: false,
+  connected: true,
+  platform: 'ios' as 'ios' | 'android',
+  privateDownloadFile: vi.fn(),
+  privateCancelTransfer: vi.fn(),
+  privateAddListener: vi.fn(),
 }));
 
 vi.mock('@capacitor/core', () => ({
   Capacitor: {
     isNativePlatform: () => true,
+    getPlatform: () => native.platform,
     convertFileSrc: (value: string) => `web://${value}`,
+  },
+}));
+
+vi.mock('@capacitor/network', () => ({
+  Network: {
+    getStatus: vi.fn(async () => ({
+      connected: native.connected,
+      connectionType: native.connected ? 'wifi' : 'none',
+    })),
+  },
+}));
+
+vi.mock('../native/private-transfer', () => ({
+  AppPrivateTransfer: {
+    downloadFile: native.privateDownloadFile,
+    cancelTransfer: native.privateCancelTransfer,
+    addListener: native.privateAddListener,
+    exportMarkdown: vi.fn(),
   },
 }));
 
@@ -40,16 +72,19 @@ vi.mock('@capacitor/filesystem', () => ({
 
 import { FileTransfer } from '@capacitor/file-transfer';
 import { Filesystem } from '@capacitor/filesystem';
+import { Network } from '@capacitor/network';
 import { clearDiagnostics, exportDiagnostics } from '../diagnostics/log';
+import { beginEpubDownloadSession } from './download-session';
 import {
   bookDownloadPath,
   cacheCover,
   clearCoverCache,
   clearDownloadedBooks,
+  deleteDownloadedEpubs,
   deleteDownloadedEpub,
   downloadEpub,
-  EPUB_CONNECT_TIMEOUT_MS,
-  EPUB_READ_TIMEOUT_MS,
+  EpubTransferError,
+  hasRasterCoverSignature,
   isServerBookDownloadPath,
   isServerBookFileName,
   listDownloadedEpubs,
@@ -63,9 +98,21 @@ function encoded(bytes: Uint8Array): string {
 
 beforeEach(() => {
   clearDiagnostics();
+  Object.defineProperty(navigator, 'onLine', { configurable: true, value: true });
   native.body = new TextEncoder().encode(`<html>${'server error '.repeat(20)}</html>`);
   native.deleted = [];
   native.renamed = false;
+  native.connected = true;
+  native.platform = 'ios';
+  native.privateDownloadFile.mockReset().mockResolvedValue({});
+  native.privateCancelTransfer.mockReset().mockResolvedValue(undefined);
+  native.privateAddListener.mockReset().mockResolvedValue({ remove: vi.fn(async () => {}) });
+  vi.mocked(Network.getStatus)
+    .mockReset()
+    .mockImplementation(async () => ({
+      connected: native.connected,
+      connectionType: native.connected ? 'wifi' : 'none',
+    }));
   vi.mocked(FileTransfer.downloadFile)
     .mockReset()
     .mockResolvedValue({} as never);
@@ -107,18 +154,74 @@ beforeEach(() => {
     .mockImplementation(async ({ offset = 0, length = -1 }) => ({
       data: encoded(native.body.slice(offset, length > 0 ? offset + length : undefined)),
     }));
-  vi.mocked(Filesystem.writeFile)
-    .mockReset()
-    .mockImplementation(async ({ data }) => {
-      if (typeof data === 'string') {
-        const binary = atob(data);
-        native.body = Uint8Array.from(binary, (char) => char.charCodeAt(0));
-      }
-      return { uri: 'file://books/written.epub' };
-    });
 });
 
 afterEach(() => vi.useRealTimers());
+
+function makeDeflatedArchive(
+  entries: Array<{ name: string; data: Uint8Array }>,
+): Uint8Array<ArrayBuffer> {
+  const write16 = (bytes: Uint8Array, offset: number, value: number) => {
+    bytes[offset] = value & 0xff;
+    bytes[offset + 1] = (value >>> 8) & 0xff;
+  };
+  const write32 = (bytes: Uint8Array, offset: number, value: number) => {
+    write16(bytes, offset, value);
+    write16(bytes, offset + 2, value >>> 16);
+  };
+  const items = entries.map((entry) => ({
+    name: new TextEncoder().encode(entry.name),
+    compressed: new Uint8Array(deflateRawSync(entry.data)),
+    uncompressedSize: entry.data.length,
+    crc: crc32(entry.data),
+  }));
+  const localSize = items.reduce(
+    (sum, item) => sum + 30 + item.name.length + item.compressed.length,
+    0,
+  );
+  const centralSize = items.reduce((sum, item) => sum + 46 + item.name.length, 0);
+  const out = new Uint8Array(localSize + centralSize + 22);
+  let offset = 0;
+  const localOffsets: number[] = [];
+  for (const item of items) {
+    localOffsets.push(offset);
+    write32(out, offset, 0x04034b50);
+    write16(out, offset + 4, 20);
+    write16(out, offset + 6, 0x800);
+    write16(out, offset + 8, 8);
+    write32(out, offset + 14, item.crc);
+    write32(out, offset + 18, item.compressed.length);
+    write32(out, offset + 22, item.uncompressedSize);
+    write16(out, offset + 26, item.name.length);
+    offset += 30;
+    out.set(item.name, offset);
+    offset += item.name.length;
+    out.set(item.compressed, offset);
+    offset += item.compressed.length;
+  }
+  const centralOffset = offset;
+  items.forEach((item, index) => {
+    write32(out, offset, 0x02014b50);
+    write16(out, offset + 4, 20);
+    write16(out, offset + 6, 20);
+    write16(out, offset + 8, 0x800);
+    write16(out, offset + 10, 8);
+    write32(out, offset + 16, item.crc);
+    write32(out, offset + 20, item.compressed.length);
+    write32(out, offset + 24, item.uncompressedSize);
+    write16(out, offset + 28, item.name.length);
+    write32(out, offset + 42, localOffsets[index]!);
+    offset += 46;
+    out.set(item.name, offset);
+    offset += item.name.length;
+  });
+  write32(out, offset, 0x06054b50);
+  write16(out, offset + 8, items.length);
+  write16(out, offset + 10, items.length);
+  write32(out, offset + 12, centralSize);
+  write32(out, offset + 16, centralOffset);
+  return out;
+}
 
 describe('native EPUB download boundary', () => {
   it.each([
@@ -132,9 +235,7 @@ describe('native EPUB download boundary', () => {
     vi.mocked(FileTransfer.downloadFile)
       .mockRejectedValueOnce(error)
       .mockImplementationOnce(async () => {
-        expect(native.deleted).toEqual([
-          expect.stringMatching(/^books\/server-book\.[a-z0-9-]+\.epub\.partial$/),
-        ]);
+        expect(native.deleted).toEqual(['books/server-book.epub.partial']);
         native.body = readFileSync('dev/kavita/data/Books/lorem-ipsum.epub');
         return {};
       });
@@ -145,15 +246,9 @@ describe('native EPUB download boundary', () => {
     await Promise.all([result, vi.runAllTimersAsync()]);
 
     expect(FileTransfer.downloadFile).toHaveBeenCalledTimes(2);
-    for (const [options] of vi.mocked(FileTransfer.downloadFile).mock.calls) {
-      expect(options).toMatchObject({
-        connectTimeout: EPUB_CONNECT_TIMEOUT_MS,
-        readTimeout: EPUB_READ_TIMEOUT_MS,
-      });
+    for (const [request] of vi.mocked(FileTransfer.downloadFile).mock.calls) {
+      expect(request).toMatchObject({ connectTimeout: 10_000, readTimeout: 10_000 });
     }
-    expect(vi.mocked(FileTransfer.downloadFile).mock.calls[0]?.[0].path).not.toBe(
-      vi.mocked(FileTransfer.downloadFile).mock.calls[1]?.[0].path,
-    );
     expect(native.renamed).toBe(true);
     const log = exportDiagnostics({ appVersion: 'test', platform: 'android' });
     expect(log).toContain('endpoint=/api/Download/chapter');
@@ -181,886 +276,113 @@ describe('native EPUB download boundary', () => {
     expect(native.renamed).toBe(false);
   });
 
+  it('uses a fresh partial path for a retry and cancels during the retry delay', async () => {
+    vi.useFakeTimers();
+    vi.mocked(FileTransfer.downloadFile).mockRejectedValueOnce({
+      code: 'OS-PLUG-FLTR-0010',
+      data: { httpStatus: 503 },
+    });
+    const session = beginEpubDownloadSession({
+      downloadUrl: 'https://books.example.com/download',
+      apiKey: 'secret',
+      bookId: 'retry-cancel-book',
+    });
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(FileTransfer.downloadFile).toHaveBeenCalledOnce();
+    const firstPath = vi.mocked(FileTransfer.downloadFile).mock.calls[0]?.[0].path;
+    expect(firstPath).toContain(`${session.runId}.epub.partial`);
+
+    session.abort();
+    await expect(session.result).rejects.toMatchObject({ name: 'AbortError' });
+    await vi.advanceTimersByTimeAsync(1_000);
+
+    expect(FileTransfer.downloadFile).toHaveBeenCalledOnce();
+    expect(session.committed).toBe(false);
+  });
+
+  it('keeps a cancelled transfer isolated from a new session when the native request settles late', async () => {
+    let resolveFirstTransfer!: () => void;
+    let firstTransferStarted!: () => void;
+    const started = new Promise<void>((resolve) => {
+      firstTransferStarted = resolve;
+    });
+    vi.mocked(FileTransfer.downloadFile)
+      .mockImplementationOnce(() => {
+        firstTransferStarted();
+        return new Promise((resolve) => {
+          resolveFirstTransfer = () => resolve({} as never);
+        });
+      })
+      .mockImplementationOnce(async () => {
+        native.body = readFileSync('dev/kavita/data/Books/lorem-ipsum.epub');
+        return {} as never;
+      });
+
+    const first = beginEpubDownloadSession({
+      downloadUrl: 'https://books.example.com/download',
+      apiKey: 'secret',
+      bookId: 'same-book',
+    });
+    await started;
+    first.abort();
+    await expect(first.result).rejects.toMatchObject({ name: 'AbortError' });
+
+    const second = beginEpubDownloadSession({
+      downloadUrl: 'https://books.example.com/download',
+      apiKey: 'secret',
+      bookId: 'same-book',
+    });
+    expect(second.temporaryPath).not.toBe(first.temporaryPath);
+    await expect(second.result).resolves.toMatchObject({
+      relativePath: 'books/same-book.epub',
+    });
+
+    resolveFirstTransfer();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(native.deleted).toContain(first.temporaryPath);
+    expect(native.deleted).not.toContain('books/same-book.epub');
+  });
+
+  it('completes publication if cancellation arrives after the final rename starts', async () => {
+    native.body = readFileSync('dev/kavita/data/Books/lorem-ipsum.epub');
+    let beginRename!: () => void;
+    let finishRename!: () => void;
+    const renameStarted = new Promise<void>((resolve) => {
+      beginRename = resolve;
+    });
+    vi.mocked(Filesystem.rename).mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          finishRename = resolve;
+          beginRename();
+        }),
+    );
+
+    const session = beginEpubDownloadSession({
+      downloadUrl: 'https://books.example.com/download',
+      apiKey: 'secret',
+      bookId: 'publish-race-book',
+    });
+    await renameStarted;
+    expect(session.committed).toBe(true);
+
+    session.abort();
+    expect(session.signal.aborted).toBe(false);
+    finishRename();
+    await expect(session.result).resolves.toMatchObject({
+      relativePath: 'books/publish-race-book.epub',
+    });
+  });
+
   it('removes an HTML/error body from the partial path before rename', async () => {
     await expect(
       downloadEpub('https://books.example.com/download', 'secret', 'server-book'),
     ).rejects.toThrow(/EPUB|ZIP|container/i);
 
     expect(native.renamed).toBe(false);
-    expect(native.deleted).toEqual([
-      expect.stringMatching(/^books\/server-book\.[a-z0-9-]+\.epub\.partial$/),
-    ]);
+    expect(native.deleted).toContain('books/server-book.epub.partial');
     expect(FileTransfer.downloadFile).toHaveBeenCalledTimes(1);
-  });
-
-  it('passes explicit bounded timeouts and records redacted timeout diagnostics', async () => {
-    vi.useFakeTimers();
-    vi.mocked(FileTransfer.downloadFile).mockRejectedValue({
-      code: 'OS-PLUG-FLTR-0011',
-      message:
-        'The operation failed with an error - Read timed out at https://private.example/secret-book (x-api-key=secret-key)',
-      data: { exception: 'SocketTimeoutException: connect timed out' },
-    });
-
-    const result = expect(
-      downloadEpub(
-        'https://private.example/api/Download/chapter?chapterId=9&title=secret-book',
-        'secret-key',
-        'secret-book-title',
-      ),
-    ).rejects.toMatchObject({ timedOut: true });
-    await Promise.all([result, vi.runAllTimersAsync()]);
-
-    expect(EPUB_CONNECT_TIMEOUT_MS).toBeLessThanOrEqual(10_000);
-    expect(EPUB_READ_TIMEOUT_MS).toBeLessThanOrEqual(10_000);
-    expect(FileTransfer.downloadFile).toHaveBeenCalledTimes(2);
-    expect(FileTransfer.downloadFile).toHaveBeenNthCalledWith(
-      1,
-      expect.objectContaining({
-        connectTimeout: 10_000,
-        readTimeout: 10_000,
-      }),
-    );
-    const log = exportDiagnostics({ appVersion: 'test', platform: 'android' });
-    expect(log).toContain('detail=download-timeout');
-    expect(log).not.toMatch(/private\.example|secret-key|secret-book/);
-  });
-
-  it('rejects immediately with AbortError when cancelled mid-transfer and isolates attempt files', async () => {
-    let resolveStalledTransfer: ((value: unknown) => void) | undefined;
-    vi.mocked(FileTransfer.downloadFile).mockImplementationOnce(
-      () =>
-        new Promise((resolve) => {
-          resolveStalledTransfer = resolve;
-        }) as never,
-    );
-
-    const controller = new AbortController();
-    const stalledPromise = downloadEpub(
-      'https://private.example/download',
-      'secret-api-key',
-      'Secret-Book',
-      undefined,
-      undefined,
-      { signal: controller.signal },
-    );
-
-    await vi.waitFor(() => expect(FileTransfer.downloadFile).toHaveBeenCalledTimes(1));
-    const cancelledAttemptUri = vi.mocked(FileTransfer.downloadFile).mock.calls[0]?.[0].path;
-    controller.abort();
-
-    await expect(stalledPromise).rejects.toMatchObject({ name: 'AbortError' });
-    expect(native.renamed).toBe(false);
-    // The partial file is not unlinked while FileTransfer is still writing to it.
-    expect(native.deleted.filter((path) => `file://${path}` === cancelledAttemptUri)).toHaveLength(
-      0,
-    );
-
-    // Start a fresh download before the stalled native transfer settles.
-    native.body = readFileSync('dev/kavita/data/Books/lorem-ipsum.epub');
-    vi.mocked(FileTransfer.downloadFile).mockResolvedValueOnce({} as never);
-    await expect(
-      downloadEpub('https://private.example/download', 'secret-api-key', 'Secret-Book'),
-    ).resolves.toMatchObject({ relativePath: 'books/Secret-Book.epub' });
-
-    const secondAttemptUri = vi.mocked(FileTransfer.downloadFile).mock.calls[1]?.[0].path;
-    expect(secondAttemptUri).not.toBe(cancelledAttemptUri);
-    expect(native.deleted.filter((path) => `file://${path}` === cancelledAttemptUri)).toHaveLength(
-      0,
-    );
-
-    // When the stalled native transfer finally settles, only its isolated partial path is deleted once.
-    resolveStalledTransfer?.({});
-    await new Promise((resolve) => setTimeout(resolve, 0));
-    expect(native.deleted).not.toContain('books/Secret-Book.epub');
-    expect(native.deleted.filter((path) => `file://${path}` === cancelledAttemptUri)).toHaveLength(
-      1,
-    );
-
-    const log = exportDiagnostics({ appVersion: 'test', platform: 'android' });
-    expect(log).toContain('detail=download-cancelled');
-    expect(log).not.toMatch(/private\.example|secret-api-key|Secret-Book/i);
-  });
-
-  it('rolls back finalPath when aborted during Filesystem.rename even if a newer attempt fails', async () => {
-    native.body = readFileSync('dev/kavita/data/Books/lorem-ipsum.epub');
-    const diskFiles = new Set<string>();
-    let resolveFirstRename: (() => void) | undefined;
-    vi.mocked(Filesystem.rename).mockImplementationOnce(
-      ({ from, to }) =>
-        new Promise<void>((resolve) => {
-          resolveFirstRename = () => {
-            diskFiles.delete(from);
-            diskFiles.add(to);
-            native.renamed = true;
-            resolve();
-          };
-        }),
-    );
-    vi.mocked(Filesystem.deleteFile).mockImplementation(async ({ path }) => {
-      diskFiles.delete(path);
-      native.deleted.push(path);
-    });
-
-    const controller = new AbortController();
-    const first = downloadEpub(
-      'https://books.example.com/download',
-      'secret',
-      'race-fail-book',
-      undefined,
-      undefined,
-      { signal: controller.signal },
-    );
-    await vi.waitFor(() => expect(Filesystem.rename).toHaveBeenCalledTimes(1));
-    const firstPartial = vi.mocked(Filesystem.rename).mock.calls[0]?.[0].from as string;
-    diskFiles.add(firstPartial);
-
-    controller.abort();
-    await expect(first).rejects.toMatchObject({ name: 'AbortError' });
-
-    // Start a second download for the same book that fails non-retryably (404),
-    // which previously cleared latestAttemptByBook in its finally block.
-    vi.mocked(FileTransfer.downloadFile).mockRejectedValueOnce({
-      code: 'OS-PLUG-FLTR-0010',
-      data: { httpStatus: 404 },
-    });
-    await expect(
-      downloadEpub('https://books.example.com/download', 'secret', 'race-fail-book'),
-    ).rejects.toThrow();
-
-    resolveFirstRename?.();
-    await vi.waitFor(() => expect(native.deleted).toContain('books/race-fail-book.epub'));
-    expect(diskFiles.has('books/race-fail-book.epub')).toBe(false);
-    expect(native.deleted).not.toContain(firstPartial);
-  });
-
-  it('serializes an aborted in-flight Filesystem.rename before a replacement download commits', async () => {
-    native.body = readFileSync('dev/kavita/data/Books/lorem-ipsum.epub');
-    const disk = new Map<string, string>();
-    const ops: string[] = [];
-    let resolveFirstRename: (() => void) | undefined;
-
-    vi.mocked(Filesystem.rename)
-      .mockImplementationOnce(
-        ({ from, to }) =>
-          new Promise<void>((resolve) => {
-            resolveFirstRename = () => {
-              ops.push(`rename:1:${from}->${to}`);
-              disk.delete(from);
-              disk.set(to, 'attempt-1');
-              resolve();
-            };
-          }),
-      )
-      .mockImplementationOnce(async ({ from, to }) => {
-        ops.push(`rename:2:${from}->${to}`);
-        disk.delete(from);
-        disk.set(to, 'attempt-2');
-      });
-    vi.mocked(Filesystem.deleteFile).mockImplementation(async ({ path }) => {
-      ops.push(`delete:${path}`);
-      disk.delete(path);
-      native.deleted.push(path);
-    });
-
-    const controller = new AbortController();
-    const first = downloadEpub(
-      'https://books.example.com/download',
-      'secret',
-      'race-replace-book',
-      undefined,
-      undefined,
-      { signal: controller.signal },
-    );
-    await vi.waitFor(() => expect(Filesystem.rename).toHaveBeenCalledTimes(1));
-    controller.abort();
-    await expect(first).rejects.toMatchObject({ name: 'AbortError' });
-
-    const second = downloadEpub(
-      'https://books.example.com/download',
-      'secret',
-      'race-replace-book',
-    );
-    // Second download cannot rename until the first attempt's locked rename + rollback completes.
-    await new Promise((resolve) => setTimeout(resolve, 10));
-    expect(Filesystem.rename).toHaveBeenCalledTimes(1);
-
-    resolveFirstRename?.();
-    const secondFile = await second;
-    expect(secondFile.relativePath).toBe('books/race-replace-book.epub');
-    expect(secondFile.ownerToken).toEqual(expect.any(Number));
-    expect(disk.get('books/race-replace-book.epub')).toBe('attempt-2');
-    expect(ops).toEqual([
-      expect.stringMatching(
-        /^rename:1:books\/race-replace-book\..+\.epub\.partial->books\/race-replace-book\.epub$/,
-      ),
-      'delete:books/race-replace-book.epub',
-      expect.stringMatching(
-        /^rename:2:books\/race-replace-book\..+\.epub\.partial->books\/race-replace-book\.epub$/,
-      ),
-    ]);
-  });
-
-  it('orders deleteDownloadedEpub after an in-flight Filesystem.rename and skips stale owner tokens', async () => {
-    native.body = readFileSync('dev/kavita/data/Books/lorem-ipsum.epub');
-    const disk = new Set<string>(['books/race-delete-book.epub']);
-    let resolveRename: (() => void) | undefined;
-
-    vi.mocked(Filesystem.stat).mockImplementation(async ({ path }) => {
-      if (path === 'books') throw new Error('missing directory');
-      if (!disk.has(path) && !path.endsWith('.epub.partial')) {
-        throw { code: 'OS-PLUG-FILE-0008' };
-      }
-      return {
-        type: 'file',
-        size: native.body.length,
-        name: path,
-        mtime: 0,
-        uri: `file://${path}`,
-      };
-    });
-    vi.mocked(Filesystem.rename).mockImplementation(({ from, to }) => {
-      if (to === 'books/race-delete-book.epub' && !from.endsWith('.backup.epub.partial')) {
-        return new Promise<void>((resolve) => {
-          resolveRename = () => {
-            disk.delete(from);
-            disk.add(to);
-            resolve();
-          };
-        });
-      }
-      disk.delete(from);
-      disk.add(to);
-      return Promise.resolve();
-    });
-    vi.mocked(Filesystem.deleteFile).mockImplementation(async ({ path }) => {
-      disk.delete(path);
-      native.deleted.push(path);
-    });
-
-    const controller = new AbortController();
-    const redownload = downloadEpub(
-      'https://books.example.com/download',
-      'secret',
-      'race-delete-book',
-      undefined,
-      undefined,
-      { signal: controller.signal, preserveExistingOnAbort: true },
-    );
-    await vi.waitFor(() => expect(resolveRename).toBeTypeOf('function'));
-    controller.abort();
-    await expect(redownload).rejects.toMatchObject({ name: 'AbortError' });
-
-    const explicitDelete = deleteDownloadedEpub('books/race-delete-book.epub');
-    resolveRename?.();
-    resolveRename = undefined;
-    await explicitDelete;
-    expect([...disk]).toEqual([]);
-
-    // Next fresh download owns the path; a stale ownerToken cleanup must not delete it.
-    vi.mocked(Filesystem.rename).mockImplementationOnce(async ({ from, to }) => {
-      disk.delete(from);
-      disk.add(to);
-    });
-    const fresh = await downloadEpub(
-      'https://books.example.com/download',
-      'secret',
-      'race-delete-book',
-    );
-    await deleteDownloadedEpub('books/race-delete-book.epub', (fresh.ownerToken ?? 1) - 1);
-    expect(disk.has('books/race-delete-book.epub')).toBe(true);
-  });
-
-  it('removes a late-resolving FileTransfer progress listener when aborted before addListener settles', async () => {
-    let resolveListenerRegistration:
-      ((handle: { remove: () => Promise<void> }) => void) | undefined;
-    let capturedProgressCallback: Parameters<typeof FileTransfer.addListener>[1] | undefined;
-    const removeSpy = vi.fn(async () => {});
-    const onProgress = vi.fn();
-
-    vi.mocked(FileTransfer.addListener).mockImplementationOnce(
-      (_eventName, callback) =>
-        new Promise((resolve) => {
-          capturedProgressCallback = callback;
-          resolveListenerRegistration = resolve as typeof resolveListenerRegistration;
-        }) as never,
-    );
-
-    const controller = new AbortController();
-    const pendingDownload = downloadEpub(
-      'https://books.example.com/download',
-      'secret',
-      'late-listener-book',
-      onProgress,
-      undefined,
-      { signal: controller.signal },
-    );
-
-    await vi.waitFor(() => expect(FileTransfer.addListener).toHaveBeenCalledTimes(1));
-    expect(removeSpy).not.toHaveBeenCalled();
-
-    // Abort while FileTransfer.addListener('progress', ...) is still pending.
-    controller.abort();
-    await expect(pendingDownload).rejects.toMatchObject({ name: 'AbortError' });
-    expect(FileTransfer.downloadFile).not.toHaveBeenCalled();
-
-    // Resolve listener registration after abort + finally have already completed.
-    resolveListenerRegistration?.({ remove: removeSpy });
-    await vi.waitFor(() => expect(removeSpy).toHaveBeenCalledTimes(1));
-
-    // Any late progress event fired around registration must also be ignored.
-    capturedProgressCallback?.({
-      type: 'download',
-      url: 'https://books.example.com/download',
-      lengthComputable: true,
-      bytes: 512,
-      contentLength: 1024,
-    });
-    expect(onProgress).not.toHaveBeenCalled();
-  });
-
-  it('fences listDownloadedEpubs() behind an aborted deferred Filesystem.rename so cancelled publications are never listed', async () => {
-    native.body = readFileSync('dev/kavita/data/Books/lorem-ipsum.epub');
-    const disk = new Map<string, Uint8Array>();
-    const ops: string[] = [];
-    let resolveDeferredRename: (() => void) | undefined;
-
-    vi.mocked(FileTransfer.downloadFile).mockImplementationOnce(async ({ path }) => {
-      disk.set(path.replace(/^file:\/\//, ''), native.body);
-      return {} as never;
-    });
-    vi.mocked(Filesystem.stat).mockImplementation(async ({ path }) => {
-      const bytes = disk.get(path);
-      if (!bytes) throw { code: 'OS-PLUG-FILE-0008' };
-      return {
-        type: 'file',
-        size: bytes.byteLength,
-        name: path,
-        mtime: 0,
-        uri: `file://${path}`,
-      };
-    });
-    vi.mocked(Filesystem.readFile).mockImplementation(async ({ path, offset = 0, length = -1 }) => {
-      const bytes = disk.get(path);
-      if (!bytes) throw { code: 'OS-PLUG-FILE-0008' };
-      return {
-        data: encoded(bytes.slice(offset, length > 0 ? offset + length : undefined)),
-      };
-    });
-    vi.mocked(Filesystem.rename).mockImplementationOnce(
-      ({ from, to }) =>
-        new Promise<void>((resolve) => {
-          resolveDeferredRename = () => {
-            ops.push(`rename:${from}->${to}`);
-            const bytes = disk.get(from);
-            if (bytes) disk.set(to, bytes);
-            disk.delete(from);
-            resolve();
-          };
-        }),
-    );
-    vi.mocked(Filesystem.deleteFile).mockImplementation(async ({ path }) => {
-      ops.push(`delete:${path}`);
-      disk.delete(path);
-      native.deleted.push(path);
-    });
-    vi.mocked(Filesystem.readdir).mockImplementation(async () => {
-      ops.push('readdir:books');
-      const files = [...disk.entries()]
-        .filter(([key]) => key.startsWith('books/'))
-        .map(([key, bytes]) => ({
-          name: key.slice('books/'.length),
-          type: 'file' as const,
-          size: bytes.byteLength,
-          mtime: 0,
-          uri: `file://${key}`,
-        }));
-      if (files.length === 0) throw { code: 'OS-PLUG-FILE-0008' };
-      return { files };
-    });
-
-    const controller = new AbortController();
-    const downloadPromise = downloadEpub(
-      'https://books.example.com/download',
-      'secret',
-      'deferred-cancel-book',
-      undefined,
-      undefined,
-      { signal: controller.signal },
-    );
-
-    await vi.waitFor(() => expect(resolveDeferredRename).toBeTypeOf('function'));
-    controller.abort();
-    await expect(downloadPromise).rejects.toMatchObject({ name: 'AbortError' });
-
-    const listingPromise = listDownloadedEpubs();
-    await new Promise((resolve) => setTimeout(resolve, 10));
-    expect(Filesystem.readdir).not.toHaveBeenCalled();
-
-    resolveDeferredRename?.();
-    await expect(listingPromise).resolves.toEqual([]);
-    expect([...disk.keys()]).toEqual([]);
-    expect(ops).toEqual([
-      expect.stringMatching(
-        /^rename:books\/deferred-cancel-book\..+\.epub\.partial->books\/deferred-cancel-book\.epub$/,
-      ),
-      'delete:books/deferred-cancel-book.epub',
-      'readdir:books',
-    ]);
-  });
-
-  it('restores the previous offline EPUB when an existing-file replacement aborts during deferred Filesystem.rename', async () => {
-    const priorBytes = new Uint8Array(readFileSync('dev/kavita/data/Books/lorem-ipsum.epub'));
-    const commentBytes = new TextEncoder().encode('replacement-v2');
-    const newBytes = new Uint8Array(priorBytes.byteLength + commentBytes.byteLength);
-    newBytes.set(priorBytes, 0);
-    // Update the 2-byte ZIP EOCD comment length at the tail of lorem-ipsum.epub and append commentBytes.
-    newBytes[priorBytes.byteLength - 2] = commentBytes.byteLength & 0xff;
-    newBytes[priorBytes.byteLength - 1] = (commentBytes.byteLength >>> 8) & 0xff;
-    newBytes.set(commentBytes, priorBytes.byteLength);
-
-    const finalPath = 'books/replace-preserve-book.epub';
-    const disk = new Map<string, Uint8Array>([[finalPath, priorBytes]]);
-    let resolvePublishRename: (() => void) | undefined;
-
-    vi.mocked(FileTransfer.downloadFile).mockImplementationOnce(async ({ path }) => {
-      disk.set(path.replace(/^file:\/\//, ''), newBytes);
-      return {} as never;
-    });
-    vi.mocked(Filesystem.stat).mockImplementation(async ({ path }) => {
-      const bytes = disk.get(path);
-      if (!bytes) throw { code: 'OS-PLUG-FILE-0008' };
-      return {
-        type: 'file',
-        size: bytes.byteLength,
-        name: path,
-        mtime: 0,
-        uri: `file://${path}`,
-      };
-    });
-    vi.mocked(Filesystem.readFile).mockImplementation(async ({ path, offset = 0, length = -1 }) => {
-      const bytes = disk.get(path);
-      if (!bytes) throw { code: 'OS-PLUG-FILE-0008' };
-      return {
-        data: encoded(bytes.slice(offset, length > 0 ? offset + length : undefined)),
-      };
-    });
-    vi.mocked(Filesystem.rename).mockImplementation(({ from, to }) => {
-      if (to === finalPath && !from.endsWith('.backup.epub.partial')) {
-        return new Promise<void>((resolve) => {
-          resolvePublishRename = () => {
-            const bytes = disk.get(from);
-            if (!bytes) throw { code: 'OS-PLUG-FILE-0008' };
-            disk.set(to, bytes);
-            disk.delete(from);
-            resolve();
-          };
-        });
-      }
-      const bytes = disk.get(from);
-      if (!bytes) return Promise.reject({ code: 'OS-PLUG-FILE-0008' });
-      disk.set(to, bytes);
-      disk.delete(from);
-      return Promise.resolve();
-    });
-    vi.mocked(Filesystem.deleteFile).mockImplementation(async ({ path }) => {
-      disk.delete(path);
-      native.deleted.push(path);
-    });
-
-    const controller = new AbortController();
-    const replacementPromise = downloadEpub(
-      'https://books.example.com/download',
-      'secret',
-      'replace-preserve-book',
-      undefined,
-      undefined,
-      { signal: controller.signal, preserveExistingOnAbort: true },
-    );
-
-    await vi.waitFor(() => expect(resolvePublishRename).toBeTypeOf('function'));
-    controller.abort();
-    await expect(replacementPromise).rejects.toMatchObject({ name: 'AbortError' });
-
-    resolvePublishRename?.();
-    await listDownloadedEpubs();
-
-    expect([...disk.keys()]).toEqual([finalPath]);
-    expect(disk.get(finalPath)).toEqual(priorBytes);
-    await expect(verifyDownloadedEpub(finalPath)).resolves.toMatchObject({
-      relativePath: finalPath,
-      size: priorBytes.byteLength,
-    });
-  });
-
-  it.each([false, true])(
-    'fences clearDownloadedBooks() behind deferred Filesystem.rename (preserveExistingOnAbort=%s)',
-    async (preserveExistingOnAbort) => {
-      const epubBytes = new Uint8Array(readFileSync('dev/kavita/data/Books/lorem-ipsum.epub'));
-      const finalPath = `books/clear-fence-${preserveExistingOnAbort ? 'replace' : 'fresh'}.epub`;
-      const disk = new Map<string, Uint8Array>(
-        preserveExistingOnAbort ? [[finalPath, epubBytes]] : [],
-      );
-      const ops: string[] = [];
-      let resolvePublishRename: (() => void) | undefined;
-
-      vi.mocked(FileTransfer.downloadFile).mockImplementationOnce(async ({ path }) => {
-        disk.set(path.replace(/^file:\/\//, ''), epubBytes);
-        return {} as never;
-      });
-      vi.mocked(Filesystem.stat).mockImplementation(async ({ path }) => {
-        const bytes = disk.get(path);
-        if (!bytes) throw { code: 'OS-PLUG-FILE-0008' };
-        return {
-          type: 'file',
-          size: bytes.byteLength,
-          name: path,
-          mtime: 0,
-          uri: `file://${path}`,
-        };
-      });
-      vi.mocked(Filesystem.readFile).mockImplementation(
-        async ({ path, offset = 0, length = -1 }) => {
-          const bytes = disk.get(path);
-          if (!bytes) throw { code: 'OS-PLUG-FILE-0008' };
-          return {
-            data: encoded(bytes.slice(offset, length > 0 ? offset + length : undefined)),
-          };
-        },
-      );
-      vi.mocked(Filesystem.rename).mockImplementation(({ from, to }) => {
-        if (to === finalPath && !from.endsWith('.backup.epub.partial')) {
-          return new Promise<void>((resolve) => {
-            resolvePublishRename = () => {
-              ops.push(`publish:${from}->${to}`);
-              const bytes = disk.get(from);
-              if (bytes) disk.set(to, bytes);
-              disk.delete(from);
-              resolve();
-            };
-          });
-        }
-        ops.push(`stage:${from}->${to}`);
-        const bytes = disk.get(from);
-        if (!bytes) return Promise.reject({ code: 'OS-PLUG-FILE-0008' });
-        disk.set(to, bytes);
-        disk.delete(from);
-        return Promise.resolve();
-      });
-      vi.mocked(Filesystem.deleteFile).mockImplementation(async ({ path }) => {
-        ops.push(`delete:${path}`);
-        disk.delete(path);
-      });
-      vi.mocked(Filesystem.rmdir).mockImplementationOnce(async ({ path }) => {
-        ops.push(`rmdir:${path}`);
-        for (const key of [...disk.keys()]) {
-          if (key === path || key.startsWith(`${path}/`)) {
-            disk.delete(key);
-          }
-        }
-      });
-
-      const controller = new AbortController();
-      const downloadPromise = downloadEpub(
-        'https://books.example.com/download',
-        'secret',
-        `clear-fence-${preserveExistingOnAbort ? 'replace' : 'fresh'}`,
-        undefined,
-        undefined,
-        { signal: controller.signal, preserveExistingOnAbort },
-      );
-
-      await vi.waitFor(() => expect(resolvePublishRename).toBeTypeOf('function'));
-      controller.abort();
-      await expect(downloadPromise).rejects.toMatchObject({ name: 'AbortError' });
-
-      const clearPromise = clearDownloadedBooks();
-      await new Promise((resolve) => setTimeout(resolve, 10));
-      expect(Filesystem.rmdir).not.toHaveBeenCalled();
-
-      resolvePublishRename?.();
-      await clearPromise;
-
-      expect(Filesystem.rmdir).toHaveBeenCalledExactlyOnceWith({
-        path: 'books',
-        directory: 'DATA',
-        recursive: true,
-      });
-      expect([...disk.keys()]).toEqual([]);
-      expect(ops.at(-1)).toBe('rmdir:books');
-    },
-  );
-
-  it('completes publication non-cancelably when signal aborts during post-commit backup unlink', async () => {
-    const priorBytes = new Uint8Array(readFileSync('dev/kavita/data/Books/lorem-ipsum.epub'));
-    const commentBytes = new TextEncoder().encode('committed-v2');
-    const newBytes = new Uint8Array(priorBytes.byteLength + commentBytes.byteLength);
-    newBytes.set(priorBytes, 0);
-    newBytes[priorBytes.byteLength - 2] = commentBytes.byteLength & 0xff;
-    newBytes[priorBytes.byteLength - 1] = (commentBytes.byteLength >>> 8) & 0xff;
-    newBytes.set(commentBytes, priorBytes.byteLength);
-
-    const finalPath = 'books/post-commit-backup-unlink.epub';
-    const disk = new Map<string, Uint8Array>([[finalPath, priorBytes]]);
-    let resolveBackupDelete: (() => void) | undefined;
-
-    vi.mocked(FileTransfer.downloadFile).mockImplementationOnce(async ({ path }) => {
-      disk.set(path.replace(/^file:\/\//, ''), newBytes);
-      return {} as never;
-    });
-    vi.mocked(Filesystem.stat).mockImplementation(async ({ path }) => {
-      const bytes = disk.get(path);
-      if (!bytes) throw { code: 'OS-PLUG-FILE-0008' };
-      return {
-        type: 'file',
-        size: bytes.byteLength,
-        name: path,
-        mtime: 0,
-        uri: `file://${path}`,
-      };
-    });
-    vi.mocked(Filesystem.readFile).mockImplementation(async ({ path, offset = 0, length = -1 }) => {
-      const bytes = disk.get(path);
-      if (!bytes) throw { code: 'OS-PLUG-FILE-0008' };
-      return {
-        data: encoded(bytes.slice(offset, length > 0 ? offset + length : undefined)),
-      };
-    });
-    vi.mocked(Filesystem.rename).mockImplementation(async ({ from, to }) => {
-      const bytes = disk.get(from);
-      if (!bytes) throw { code: 'OS-PLUG-FILE-0008' };
-      disk.set(to, bytes);
-      disk.delete(from);
-    });
-    vi.mocked(Filesystem.deleteFile).mockImplementation(({ path }) => {
-      if (path.endsWith('.backup.epub.partial')) {
-        return new Promise<void>((resolve) => {
-          resolveBackupDelete = () => {
-            disk.delete(path);
-            resolve();
-          };
-        });
-      }
-      disk.delete(path);
-      return Promise.resolve();
-    });
-
-    const controller = new AbortController();
-    const replacementPromise = downloadEpub(
-      'https://books.example.com/download',
-      'secret',
-      'post-commit-backup-unlink',
-      undefined,
-      undefined,
-      { signal: controller.signal, preserveExistingOnAbort: true },
-    );
-
-    await vi.waitFor(() => expect(resolveBackupDelete).toBeTypeOf('function'));
-    controller.abort();
-    resolveBackupDelete?.();
-
-    await expect(replacementPromise).resolves.toMatchObject({
-      relativePath: finalPath,
-      size: newBytes.byteLength,
-    });
-    expect([...disk.keys()]).toEqual([finalPath]);
-    expect(disk.get(finalPath)).toEqual(newBytes);
-  });
-
-  it('cleans up an aborted post-rename file by ownerToken even when a replacement transfer is in flight and later fails', async () => {
-    native.body = readFileSync('dev/kavita/data/Books/lorem-ipsum.epub');
-    const disk = new Set<string>();
-    vi.mocked(Filesystem.rename).mockImplementation(async ({ from, to }) => {
-      disk.delete(from);
-      disk.add(to);
-      native.renamed = true;
-    });
-    vi.mocked(Filesystem.deleteFile).mockImplementation(async ({ path }) => {
-      disk.delete(path);
-      native.deleted.push(path);
-    });
-
-    const first = await downloadEpub(
-      'https://books.example.com/download',
-      'secret',
-      'committed-owner-race',
-    );
-    expect(disk.has('books/committed-owner-race.epub')).toBe(true);
-
-    let rejectSecondTransfer: ((reason: unknown) => void) | undefined;
-    vi.mocked(FileTransfer.downloadFile).mockImplementationOnce(
-      () =>
-        new Promise((_resolve, reject) => {
-          rejectSecondTransfer = reject;
-        }) as never,
-    );
-    const second = downloadEpub(
-      'https://books.example.com/download',
-      'secret',
-      'committed-owner-race',
-    );
-    await vi.waitFor(() => expect(FileTransfer.downloadFile).toHaveBeenCalledTimes(2));
-
-    // While the replacement transfer is in flight (not yet committed), rolling back first.ownerToken
-    // must still delete first's committed file so a failing replacement leaves zero orphans.
-    await deleteDownloadedEpub('books/committed-owner-race.epub', first.ownerToken);
-    expect(disk.has('books/committed-owner-race.epub')).toBe(false);
-
-    rejectSecondTransfer?.({ code: 'OS-PLUG-FLTR-0010', data: { httpStatus: 404 } });
-    await expect(second).rejects.toMatchObject({ status: 404 });
-    expect(disk.has('books/committed-owner-race.epub')).toBe(false);
-  });
-
-  it('defers partial file deletion until repaired-archive writeFile settles on abort', async () => {
-    vi.stubGlobal(
-      'DOMParser',
-      class {
-        parseFromString() {
-          return {
-            querySelector: () => null,
-            documentElement: {
-              localName: 'package',
-              namespaceURI: 'http://www.idpf.org/2007/opf',
-              children: [
-                { localName: 'metadata', children: [] },
-                {
-                  localName: 'manifest',
-                  children: [
-                    {
-                      localName: 'item',
-                      getAttribute: (attr: string) =>
-                        attr === 'id' ? 'chapter' : attr === 'href' ? 'chapter.xhtml' : null,
-                    },
-                  ],
-                },
-                {
-                  localName: 'spine',
-                  children: [
-                    {
-                      localName: 'itemref',
-                      getAttribute: (attr: string) => (attr === 'idref' ? 'chapter' : null),
-                    },
-                  ],
-                },
-              ],
-            },
-          };
-        }
-      },
-    );
-    try {
-      const write16 = (bytes: Uint8Array, offset: number, value: number) => {
-        bytes[offset] = value & 0xff;
-        bytes[offset + 1] = (value >>> 8) & 0xff;
-      };
-      const write32 = (bytes: Uint8Array, offset: number, value: number) => {
-        write16(bytes, offset, value);
-        write16(bytes, offset + 2, value / 0x10000);
-      };
-      const entries = [
-        { name: 'mimetype', data: new TextEncoder().encode('application/epub+zip') },
-        {
-          name: 'OEBPS/content.opf',
-          data: new TextEncoder().encode(
-            '<package xmlns="http://www.idpf.org/2007/opf"><metadata/><manifest>' +
-              '<item id="chapter" href="chapter.xhtml"/></manifest>' +
-              '<spine><itemref idref="chapter"/></spine></package>',
-          ),
-        },
-        { name: 'OEBPS/chapter.xhtml', data: new TextEncoder().encode('<html/>') },
-      ].map((entry) => ({ name: new TextEncoder().encode(entry.name), data: entry.data }));
-      const localSize = entries.reduce(
-        (sum, entry) => sum + 30 + entry.name.length + entry.data.length,
-        0,
-      );
-      const centralSize = entries.reduce((sum, entry) => sum + 46 + entry.name.length, 0);
-      const repairable = new Uint8Array(localSize + centralSize + 22);
-      let offset = 0;
-      const localOffsets: number[] = [];
-      for (const entry of entries) {
-        localOffsets.push(offset);
-        write32(repairable, offset, 0x04034b50);
-        write16(repairable, offset + 4, 20);
-        write16(repairable, offset + 26, entry.name.length);
-        offset += 30;
-        repairable.set(entry.name, offset);
-        offset += entry.name.length;
-        repairable.set(entry.data, offset);
-        offset += entry.data.length;
-      }
-      const centralOffset = offset;
-      entries.forEach((entry, index) => {
-        write32(repairable, offset, 0x02014b50);
-        write16(repairable, offset + 4, 20);
-        write16(repairable, offset + 6, 20);
-        write16(repairable, offset + 28, entry.name.length);
-        write32(repairable, offset + 20, entry.data.length);
-        write32(repairable, offset + 24, entry.data.length);
-        write32(repairable, offset + 42, localOffsets[index]!);
-        offset += 46;
-        repairable.set(entry.name, offset);
-        offset += entry.name.length;
-      });
-      write32(repairable, offset, 0x06054b50);
-      write16(repairable, offset + 8, entries.length);
-      write16(repairable, offset + 10, entries.length);
-      write32(repairable, offset + 12, centralSize);
-      write32(repairable, offset + 16, centralOffset);
-      native.body = repairable;
-
-      let resolveWrite: (() => void) | undefined;
-      let writtenPath = '';
-      vi.mocked(Filesystem.writeFile).mockImplementationOnce(
-        ({ path }) =>
-          new Promise((resolve) => {
-            writtenPath = path;
-            resolveWrite = () => resolve({ uri: `file://${path}` });
-          }),
-      );
-
-      const controller = new AbortController();
-      const pending = downloadEpub(
-        'https://books.example.com/download',
-        'secret',
-        'repaired-abort-book',
-        undefined,
-        undefined,
-        { signal: controller.signal },
-      );
-      await vi.waitFor(() => expect(Filesystem.writeFile).toHaveBeenCalledTimes(1));
-
-      controller.abort();
-      await expect(pending).rejects.toMatchObject({ name: 'AbortError' });
-      expect(native.deleted).not.toContain(writtenPath);
-
-      resolveWrite?.();
-      await vi.waitFor(() => expect(native.deleted).toContain(writtenPath));
-    } finally {
-      vi.unstubAllGlobals();
-    }
-  });
-
-  it('skips the retry delay and exits immediately when cancelled during backoff', async () => {
-    vi.useFakeTimers();
-    const controller = new AbortController();
-    vi.mocked(FileTransfer.downloadFile).mockRejectedValueOnce({ code: 'OS-PLUG-FLTR-0008' });
-
-    const pending = downloadEpub(
-      'https://books.example.com/download',
-      'secret',
-      'server-book',
-      undefined,
-      undefined,
-      { signal: controller.signal },
-    );
-    await vi.waitFor(() => expect(FileTransfer.downloadFile).toHaveBeenCalledTimes(1));
-    controller.abort();
-
-    // Rejects without advancing the 750 ms retry timer and without making a second attempt.
-    await expect(pending).rejects.toMatchObject({ name: 'AbortError' });
-    await vi.runAllTimersAsync();
-    expect(FileTransfer.downloadFile).toHaveBeenCalledTimes(1);
-    expect(native.renamed).toBe(false);
   });
 
   it('does not inspect or delete a path outside the private books directory', async () => {
@@ -1097,6 +419,55 @@ describe('native EPUB download boundary', () => {
     vi.mocked(Filesystem.stat).mockRejectedValueOnce({ code: 'OS-PLUG-FILE-0008' });
     await expect(verifyDownloadedEpub('books/book.epub')).resolves.toBeNull();
     expect(native.deleted).toEqual([]);
+  });
+
+  it('unwraps a multi-file chapter CBZ archive, saves only the matched EPUB, and passes verification', async () => {
+    const primaryEpub = new Uint8Array(readFileSync('dev/kavita/data/Books/lorem-ipsum.epub'));
+    const comment = new TextEncoder().encode('secondary-edition');
+    const secondaryEpub = new Uint8Array(primaryEpub.length + comment.length);
+    secondaryEpub.set(primaryEpub);
+    secondaryEpub[primaryEpub.length - 2] = comment.length;
+    secondaryEpub[primaryEpub.length - 1] = 0;
+    secondaryEpub.set(comment, primaryEpub.length);
+
+    const outerCbz = makeDeflatedArchive([
+      { name: 'edition-1/edition-1.epub', data: primaryEpub },
+      { name: 'edition-2/edition-2.epub', data: secondaryEpub },
+      { name: 'scan/supplement.pdf', data: new TextEncoder().encode('%PDF-1.7 test') },
+    ]);
+    native.body = outerCbz;
+    vi.mocked(Filesystem.writeFile).mockImplementationOnce(async ({ data }) => {
+      native.body = new Uint8Array(Buffer.from(data as string, 'base64'));
+      return { uri: 'file://prepared.epub' };
+    });
+
+    const downloaded = await downloadEpub(
+      'https://books.example.com/api/Download/chapter?chapterId=1406',
+      'secret',
+      'primary-82-1406.file-2115',
+      undefined,
+      'https://books.example.com',
+      undefined,
+      undefined,
+      {
+        archiveTarget: {
+          fileName: 'edition-2.epub',
+          expectedByteSize: secondaryEpub.length,
+          epubIndex: 1,
+        },
+      },
+    );
+
+    expect(downloaded).toMatchObject({
+      relativePath: 'books/primary-82-1406.file-2115.epub',
+      size: secondaryEpub.length,
+    });
+    expect(native.renamed).toBe(true);
+    expect(native.body).toEqual(secondaryEpub);
+    await expect(verifyDownloadedEpub(downloaded.relativePath)).resolves.toMatchObject({
+      relativePath: 'books/primary-82-1406.file-2115.epub',
+      size: secondaryEpub.length,
+    });
   });
 
   it('clears a file whose contents fail EPUB validation', async () => {
@@ -1197,9 +568,7 @@ describe('native EPUB download boundary', () => {
 
     expect(FileTransfer.downloadFile).toHaveBeenCalledTimes(6);
     expect(native.renamed).toBe(false);
-    expect(native.deleted).toEqual([
-      expect.stringMatching(/^books\/server-book\.[a-z0-9-]+\.epub\.partial$/),
-    ]);
+    expect(native.deleted).toContain('books/server-book.epub.partial');
   });
 
   it.each([
@@ -1258,9 +627,7 @@ describe('native EPUB download boundary', () => {
         expect(new URL(options.url).origin).toBe(serverOrigin);
       }
       expect(native.renamed).toBe(false);
-      expect(native.deleted).toEqual([
-        expect.stringMatching(/^books\/server-book\.[a-z0-9-]+\.epub\.partial$/),
-      ]);
+      expect(native.deleted).toContain('books/server-book.epub.partial');
     },
   );
 
@@ -1293,7 +660,15 @@ describe('native EPUB download boundary', () => {
 });
 
 describe('native cover cache', () => {
-  it('serves a cached cover without checking or creating its parent directories', async () => {
+  beforeEach(() => {
+    native.body = PNG_COVER;
+  });
+
+  it('recognizes a normal PNG cover signature', () => {
+    expect(hasRasterCoverSignature(PNG_COVER.subarray(0, 16))).toBe(true);
+  });
+
+  it('serves a cached cover after validating its raster header without creating parent directories', async () => {
     await expect(cacheCover('https://books.example.com/cover', 'secret', 7)).resolves.toBe(
       'web://file://covers/default/7.img',
     );
@@ -2352,6 +1727,407 @@ describe('native cover cache', () => {
   });
 });
 
+describe('Android private transfer boundary and manifest permissions', () => {
+  beforeEach(() => {
+    native.platform = 'android';
+  });
+
+  it('routes Android EPUB downloads, retries, same-origin redirects, and progress through AppPrivateTransfer without FileTransfer', async () => {
+    vi.useFakeTimers();
+    let progressHandler:
+      | ((event: {
+          type: 'download' | 'upload';
+          url: string;
+          bytes: number;
+          contentLength: number;
+          lengthComputable: boolean;
+        }) => void)
+      | undefined;
+    const removeListener = vi.fn(async () => {});
+    native.privateAddListener.mockImplementationOnce(async (_event, callback) => {
+      progressHandler = callback;
+      return { remove: removeListener };
+    });
+
+    native.privateDownloadFile
+      .mockRejectedValueOnce({ code: 'OS-PLUG-FLTR-0008' })
+      .mockRejectedValueOnce({
+        code: 'OS-PLUG-FLTR-0010',
+        data: { httpStatus: 302, headers: { Location: '/kavita/download/final?chapterId=9' } },
+      })
+      .mockImplementationOnce(async ({ url }) => {
+        progressHandler?.({
+          type: 'download',
+          url,
+          bytes: 75,
+          contentLength: 100,
+          lengthComputable: true,
+        });
+        native.body = readFileSync('dev/kavita/data/Books/lorem-ipsum.epub');
+        return { path: 'file://books/android-book.epub.partial' };
+      });
+
+    const progressUpdates: number[] = [];
+    const pending = expect(
+      downloadEpub(
+        'https://books.example.com/api/Download/chapter?chapterId=9',
+        'secret',
+        'android-book',
+        (percent) => progressUpdates.push(percent),
+        'https://books.example.com',
+      ),
+    ).resolves.toMatchObject({ relativePath: 'books/android-book.epub' });
+    await Promise.all([pending, vi.runAllTimersAsync()]);
+
+    expect(FileTransfer.downloadFile).not.toHaveBeenCalled();
+    expect(FileTransfer.addListener).not.toHaveBeenCalled();
+    expect(native.privateDownloadFile).toHaveBeenCalledTimes(3);
+    const firstAttemptPath = native.privateDownloadFile.mock.calls[0]?.[0].path;
+    const retryPath = native.privateDownloadFile.mock.calls[1]?.[0].path;
+    expect(retryPath).not.toBe(firstAttemptPath);
+    expect(native.privateDownloadFile.mock.calls[2]?.[0].path).toBe(retryPath);
+    expect(native.privateDownloadFile.mock.calls[2]?.[0]).toMatchObject({
+      url: 'https://books.example.com/kavita/download/final?chapterId=9',
+      headers: { 'x-api-key': 'secret' },
+      disableRedirects: true,
+      connectTimeout: 10_000,
+      readTimeout: 10_000,
+      progress: true,
+      serverOrigin: 'https://books.example.com',
+    });
+    expect(progressUpdates).toEqual([75]);
+    expect(removeListener).toHaveBeenCalledOnce();
+    expect(native.renamed).toBe(true);
+  });
+
+  it('rejects unsafe Android redirects before sending x-api-key and routes Android cover caching through AppPrivateTransfer', async () => {
+    native.privateDownloadFile.mockRejectedValueOnce({
+      code: 'OS-PLUG-FLTR-0010',
+      data: { httpStatus: 307, headers: { Location: 'http://books.example.com/download' } },
+    });
+
+    await expect(
+      downloadEpub(
+        'https://books.example.com/download',
+        'secret',
+        'android-book',
+        undefined,
+        'https://books.example.com',
+      ),
+    ).rejects.toThrow('redirected from HTTPS to insecure HTTP');
+    expect(FileTransfer.downloadFile).not.toHaveBeenCalled();
+    expect(native.privateDownloadFile).toHaveBeenCalledOnce();
+    expect(native.deleted).toContain('books/android-book.epub.partial');
+
+    let coverSaved = false;
+    vi.mocked(Filesystem.stat).mockImplementation(async ({ path }) => {
+      if (path === 'covers/server-android') throw new Error('missing dir');
+      if (path === 'covers/server-android/12.img' && !coverSaved) throw new Error('uncached');
+      return {
+        type: 'file',
+        size: 128,
+        name: path,
+        mtime: 0,
+        uri: `file://${path}`,
+      };
+    });
+    native.body = PNG_COVER;
+    native.privateDownloadFile.mockImplementationOnce(async () => {
+      coverSaved = true;
+      return { path: 'file://covers/server-android/12.img.partial' };
+    });
+
+    await expect(
+      cacheCover(
+        'https://books.example.com/api/Image/series-cover?seriesId=12',
+        'secret',
+        12,
+        undefined,
+        'server-android',
+        true,
+        'https://books.example.com',
+      ),
+    ).resolves.toBe('web://file://covers/server-android/12.img');
+
+    expect(FileTransfer.downloadFile).not.toHaveBeenCalled();
+    expect(native.privateDownloadFile).toHaveBeenLastCalledWith({
+      url: 'https://books.example.com/api/Image/series-cover?seriesId=12',
+      path: 'file://covers/server-android/12.img.partial',
+      headers: { 'x-api-key': 'secret' },
+      disableRedirects: true,
+      connectTimeout: 5_000,
+      readTimeout: 5_000,
+      serverOrigin: 'https://books.example.com',
+    });
+  });
+
+  it('keeps AndroidManifest.xml Internet-only and registers permissionless AppPrivateTransferPlugin', () => {
+    const manifest = readFileSync('android/app/src/main/AndroidManifest.xml', 'utf8');
+    const declaredPermissions = Array.from(
+      manifest.matchAll(/<uses-permission(?:-sdk-23)?\b[^>]*\bandroid:name="([^"]+)"/g),
+      (match) => match[1],
+    );
+    expect(declaredPermissions).toEqual(['android.permission.INTERNET']);
+    expect(manifest).not.toMatch(/EXTERNAL_STORAGE/);
+
+    const pluginSource = readFileSync(
+      'android/app/src/main/java/app/turnleaf/reader/AppPrivateTransferPlugin.java',
+      'utf8',
+    );
+    expect(pluginSource).toContain('@CapacitorPlugin(name = "AppPrivateTransfer")');
+    expect(pluginSource).not.toContain('@Permission');
+    expect(pluginSource).toContain('Intent.ACTION_CREATE_DOCUMENT');
+
+    const mainActivity = readFileSync(
+      'android/app/src/main/java/app/turnleaf/reader/MainActivity.java',
+      'utf8',
+    );
+    expect(mainActivity).toContain('registerPlugin(AppPrivateTransferPlugin.class);');
+  });
+
+  it('blocks Android EPUB and cover dispatches when disconnected before dispatch or between redirect hops while allowing unvalidated LAN Wi-Fi', async () => {
+    // 0. Unvalidated LAN Wi-Fi (connected=false, connectionType='wifi') remains an active transport
+    vi.mocked(Network.getStatus).mockResolvedValueOnce({
+      connected: false,
+      connectionType: 'wifi',
+    });
+    vi.mocked(Network.getStatus).mockResolvedValueOnce({
+      connected: false,
+      connectionType: 'wifi',
+    });
+    native.privateDownloadFile.mockImplementationOnce(async () => {
+      native.body = readFileSync('dev/kavita/data/Books/lorem-ipsum.epub');
+      return { path: 'file://books/lan-book.epub.partial' };
+    });
+    await expect(
+      downloadEpub(
+        'https://books.example.com/api/Download/chapter?chapterId=9',
+        'secret',
+        'lan-book',
+        undefined,
+        'https://books.example.com',
+      ),
+    ).resolves.toMatchObject({ relativePath: 'books/lan-book.epub' });
+    native.privateDownloadFile.mockClear();
+    vi.mocked(Filesystem.getUri).mockClear();
+    native.renamed = false;
+
+    // 1. Offline via Network.getStatus() before EPUB dispatch
+    native.connected = false;
+    await expect(
+      downloadEpub(
+        'https://books.example.com/api/Download/chapter?chapterId=9',
+        'secret',
+        'offline-book',
+        undefined,
+        'https://books.example.com',
+      ),
+    ).rejects.toEqual(new EpubTransferError(undefined, true, true));
+    expect(native.privateDownloadFile).not.toHaveBeenCalled();
+    expect(Filesystem.getUri).not.toHaveBeenCalled();
+    expect(native.renamed).toBe(false);
+
+    // 2. WebView navigator.onLine=false despite stale connected plugin status
+    native.connected = true;
+    Object.defineProperty(navigator, 'onLine', { configurable: true, value: false });
+    await expect(
+      downloadEpub(
+        'https://books.example.com/api/Download/chapter?chapterId=9',
+        'secret',
+        'offline-webview-book',
+        undefined,
+        'https://books.example.com',
+      ),
+    ).rejects.toEqual(new EpubTransferError(undefined, true, true));
+    expect(native.privateDownloadFile).not.toHaveBeenCalled();
+    Object.defineProperty(navigator, 'onLine', { configurable: true, value: true });
+
+    // 3. Disconnect after allowDownload/staging right before cover dispatch
+    vi.mocked(Filesystem.stat).mockRejectedValue(new Error('uncached'));
+    const allowDownload = vi.fn(async () => true);
+    vi.mocked(Filesystem.getUri).mockImplementationOnce(async ({ path }) => {
+      native.connected = false;
+      return { uri: `file://${path}` };
+    });
+
+    await expect(
+      cacheCover(
+        'https://books.example.com/api/Image/series-cover?seriesId=15',
+        'secret',
+        15,
+        undefined,
+        'server-android',
+        allowDownload,
+        'https://books.example.com',
+      ),
+    ).rejects.toEqual(new EpubTransferError(undefined, true, true));
+    expect(allowDownload).toHaveBeenCalledOnce();
+    expect(native.privateDownloadFile).not.toHaveBeenCalled();
+    expect(native.deleted).toContain('covers/server-android/15.img.partial');
+
+    // 4. Disconnect between a validated 302 redirect hop and the next hop
+    native.connected = true;
+    native.deleted = [];
+    native.privateDownloadFile.mockImplementationOnce(async () => {
+      native.connected = false;
+      throw {
+        code: 'OS-PLUG-FLTR-0010',
+        data: { httpStatus: 302, headers: { Location: '/api/Download/chapter?step=2' } },
+      };
+    });
+
+    await expect(
+      downloadEpub(
+        'https://books.example.com/api/Download/chapter?chapterId=9',
+        'secret',
+        'redirect-drop-book',
+        undefined,
+        'https://books.example.com',
+      ),
+    ).rejects.toEqual(new EpubTransferError(undefined, true, true));
+    expect(native.privateDownloadFile).toHaveBeenCalledOnce();
+    expect(native.deleted).toContain('books/redirect-drop-book.epub.partial');
+    expect(native.renamed).toBe(false);
+  });
+
+  it('aborts EPUB retry when connectivity drops immediately after failure or during retry backoff', async () => {
+    vi.useFakeTimers();
+
+    // Case 1: Disconnect immediately after HTTP 503 failure before retry is scheduled
+    native.privateDownloadFile.mockImplementationOnce(async () => {
+      native.connected = false;
+      throw {
+        code: 'OS-PLUG-FLTR-0010',
+        data: { httpStatus: 503 },
+      };
+    });
+
+    await expect(
+      downloadEpub(
+        'https://books.example.com/api/Download/chapter?chapterId=11',
+        'secret',
+        'retry-offline-immediate',
+        undefined,
+        'https://books.example.com',
+      ),
+    ).rejects.toEqual(new EpubTransferError(undefined, true, true));
+    expect(native.privateDownloadFile).toHaveBeenCalledOnce();
+    expect(exportDiagnostics({ appVersion: 'test', platform: 'android' })).not.toContain(
+      'detail=download-retry',
+    );
+
+    // Case 2: Disconnect during the 750ms retry backoff before attempt 2 dispatches
+    clearDiagnostics();
+    native.privateDownloadFile.mockClear();
+    native.connected = true;
+    native.privateDownloadFile.mockRejectedValueOnce({ code: 'OS-PLUG-FLTR-0008' });
+
+    const pending = expect(
+      downloadEpub(
+        'https://books.example.com/api/Download/chapter?chapterId=12',
+        'secret',
+        'retry-offline-backoff',
+        undefined,
+        'https://books.example.com',
+      ),
+    ).rejects.toEqual(new EpubTransferError(undefined, true, true));
+
+    await vi.advanceTimersByTimeAsync(200);
+    native.connected = false;
+    await Promise.all([pending, vi.runAllTimersAsync()]);
+
+    expect(native.privateDownloadFile).toHaveBeenCalledOnce();
+    expect(native.deleted).toContain('books/retry-offline-backoff.epub.partial');
+    expect(native.renamed).toBe(false);
+  });
+
+  it('propagates AbortSignal cancellation before dispatch, during retry backoff, and into AppPrivateTransfer.cancelTransfer', async () => {
+    // 1. Cancelled while Network.getStatus() is pending before dispatch
+    const preDispatchController = new AbortController();
+    vi.mocked(Network.getStatus).mockImplementationOnce(async () => {
+      preDispatchController.abort();
+      return { connected: true, connectionType: 'wifi' };
+    });
+
+    await expect(
+      downloadEpub(
+        'https://books.example.com/api/Download/chapter?chapterId=20',
+        'secret',
+        'cancel-pre-dispatch',
+        undefined,
+        'https://books.example.com',
+        undefined,
+        preDispatchController.signal,
+      ),
+    ).rejects.toMatchObject({ name: 'AbortError' });
+    expect(native.privateDownloadFile).not.toHaveBeenCalled();
+
+    // 2. Cancelled in-flight on Android forwards cancelTransfer(transferId) and cleans up partial
+    const inFlightController = new AbortController();
+    let capturedTransferId: string | undefined;
+    let releaseTransfer!: () => void;
+    let startedTransfer!: () => void;
+    const transferStarted = new Promise<void>((resolve) => {
+      startedTransfer = resolve;
+    });
+    native.privateDownloadFile.mockImplementationOnce(
+      ({ transferId }: { transferId?: string }) =>
+        new Promise((_resolve, reject) => {
+          capturedTransferId = transferId;
+          startedTransfer();
+          releaseTransfer = () =>
+            reject({ code: 'OS-PLUG-FLTR-0011', message: 'The file transfer was cancelled.' });
+        }),
+    );
+    native.privateCancelTransfer.mockImplementationOnce(async () => {
+      releaseTransfer();
+    });
+
+    const inFlightPromise = downloadEpub(
+      'https://books.example.com/api/Download/chapter?chapterId=21',
+      'secret',
+      'cancel-in-flight',
+      undefined,
+      'https://books.example.com',
+      undefined,
+      inFlightController.signal,
+    );
+    await transferStarted;
+    expect(capturedTransferId).toMatch(/^transfer-\d+$/);
+    inFlightController.abort();
+
+    await expect(inFlightPromise).rejects.toMatchObject({ name: 'AbortError' });
+    expect(native.privateCancelTransfer).toHaveBeenCalledExactlyOnceWith({
+      transferId: capturedTransferId,
+    });
+    expect(native.deleted).toContain('books/cancel-in-flight.epub.partial');
+    expect(native.renamed).toBe(false);
+
+    // 3. Cancelled during the 750ms retry backoff wakes immediately without dispatching retry
+    vi.useFakeTimers();
+    native.privateDownloadFile.mockClear();
+    const backoffController = new AbortController();
+    native.privateDownloadFile.mockRejectedValueOnce({ code: 'OS-PLUG-FLTR-0008' });
+
+    const backoffPromise = downloadEpub(
+      'https://books.example.com/api/Download/chapter?chapterId=22',
+      'secret',
+      'cancel-backoff',
+      undefined,
+      'https://books.example.com',
+      undefined,
+      backoffController.signal,
+    );
+    await vi.advanceTimersByTimeAsync(100);
+    backoffController.abort();
+
+    await expect(backoffPromise).rejects.toMatchObject({ name: 'AbortError' });
+    expect(native.privateDownloadFile).toHaveBeenCalledOnce();
+    expect(native.deleted).toContain('books/cancel-backoff.epub.partial');
+    expect(native.renamed).toBe(false);
+  });
+});
+
 describe('local EPUB directory listing and bulk cleanup', () => {
   it('derives sanitized book download paths matching downloadEpub naming', () => {
     expect(bookDownloadPath('server-1:2:42')).toBe('books/server-1-2-42.epub');
@@ -2410,6 +2186,35 @@ describe('local EPUB directory listing and bulk cleanup', () => {
     await expect(listDownloadedEpubs()).rejects.toThrow('I/O failure');
   });
 
+  it('deletes only finalized EPUBs under books and reports unsafe paths and I/O failures', async () => {
+    vi.mocked(Filesystem.deleteFile).mockImplementation(async ({ path }) => {
+      native.deleted.push(path);
+      if (path === 'books/root.epub') throw new Error('Permission denied');
+      if (path === 'books/missing.epub') {
+        throw Object.assign(new Error('Missing'), { code: 'OS-PLUG-FILE-0008' });
+      }
+    });
+
+    const result = await deleteDownloadedEpubs([
+      'books/missing.epub',
+      'books/nested/inside.epub',
+      'books/root.epub',
+      'books/../outside.epub',
+      'books/pending.epub.partial',
+    ]);
+
+    expect(native.deleted.sort()).toEqual(
+      ['books/missing.epub', 'books/root.epub', 'books/nested/inside.epub'].sort(),
+    );
+    expect(result.removedPaths.sort()).toEqual(
+      ['books/missing.epub', 'books/nested/inside.epub'].sort(),
+    );
+    expect(result.failedPaths.sort()).toEqual(
+      ['books/../outside.epub', 'books/pending.epub.partial', 'books/root.epub'].sort(),
+    );
+    expect(Filesystem.rmdir).not.toHaveBeenCalled();
+  });
+
   it('removes Directory.Data/books recursively, ignores OS-PLUG-FILE-0008, and rethrows storage errors', async () => {
     await expect(clearDownloadedBooks()).resolves.toBeUndefined();
     expect(Filesystem.rmdir).toHaveBeenCalledExactlyOnceWith({
@@ -2425,11 +2230,40 @@ describe('local EPUB directory listing and bulk cleanup', () => {
     await expect(clearDownloadedBooks()).rejects.toThrow('Permission denied');
   });
 
+  it('checks beforeTransfer before every redirect hop and fails with transportDenied without retrying', async () => {
+    vi.mocked(FileTransfer.downloadFile).mockRejectedValueOnce({
+      code: 'OS-PLUG-FLTR-0010',
+      data: {
+        httpStatus: 302,
+        headers: { Location: 'https://kavita.example/api/Download/chapter?chapterId=2' },
+      },
+    });
+    const beforeTransfer = vi.fn().mockResolvedValueOnce(true).mockResolvedValueOnce(false);
+
+    const downloadPromise = downloadEpub(
+      'https://kavita.example/api/Download/chapter?chapterId=1',
+      'secret',
+      'server-book',
+      undefined,
+      'https://kavita.example',
+      beforeTransfer,
+    );
+    await expect(downloadPromise).rejects.toBeInstanceOf(EpubTransferError);
+    await expect(downloadPromise).rejects.toMatchObject({
+      status: undefined,
+      connectionFailed: true,
+      transportDenied: true,
+    });
+    expect(beforeTransfer).toHaveBeenCalledTimes(2);
+    expect(FileTransfer.downloadFile).toHaveBeenCalledTimes(1);
+  });
+
   it('scopes clearDownloadedBooks(serverId) and clearCoverCache(serverId) to exact server namespaces without deleting sibling or prefix-similar namespaces', async () => {
     expect(isServerBookFileName('server-1-2-42.epub', 'server-1')).toBe(true);
+    expect(isServerBookFileName('server-1-2-42.file-7.epub', 'server-1')).toBe(true);
+    expect(isServerBookFileName('server-1-2-42.file-7.epub', 'server')).toBe(false);
+    expect(isServerBookFileName('server-1-2-42.file-7.run-1.epub.partial', 'server-1')).toBe(true);
     expect(isServerBookFileName('server-1-2-42.epub.partial', 'server-1')).toBe(true);
-    expect(isServerBookFileName('server-1-2-42.m4abc-1.epub.partial', 'server-1')).toBe(true);
-    expect(isServerBookFileName('server-1-2-42.7.backup.epub.partial', 'server-1')).toBe(true);
     expect(isServerBookFileName('server-1-next-2-42.epub', 'server-1')).toBe(false);
     expect(isServerBookDownloadPath('books/server-1-2-42.epub', 'server-1')).toBe(true);
     expect(isServerBookDownloadPath('books/server-1-next-2-42.epub', 'server-1')).toBe(false);

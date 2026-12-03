@@ -184,6 +184,10 @@ export const pt: PartialMessages = {
   'library.allAuthors': 'Todos os autores',
   'library.series': 'Série',
   'library.allSeries': 'Todas as séries',
+  'library.clearFilterValue': 'Limpar filtro de {label}',
+  'library.filterSelectedAnnouncement': '{label}: {value}',
+  'library.filterMatchesShown': '{shown} opções disponíveis.',
+  'library.filterNoMatches': 'Nenhuma opção correspondente.',
   'library.viewAriaLabel': 'Visualização da biblioteca',
   'library.viewGrid': 'Grade',
   'library.viewList': 'Lista',
@@ -248,24 +252,16 @@ export const pt: PartialMessages = {
   'library.msg.refreshFailed': 'Não foi possível atualizar a biblioteca do Kavita. {savedBooks}',
   'library.msg.downloadBusy':
     'Um livro já está sendo baixado ou limpo. Tente novamente quando terminar.',
-  'library.msg.bookNoLongerAvailable': 'Este livro não está mais disponível no Kavita.',
   'library.msg.downloadOffline':
     'Sem conexão de rede. Conecte-se ao Kavita para baixar este livro.',
+  'library.msg.downloadCancelled': 'Download de {title} cancelado.',
   'library.msg.downloadingBook': 'Baixando {title}…',
-  'library.msg.downloadCancelledFor': 'Download de {title} cancelado.',
-  'library.msg.downloadCancelled': 'Download cancelado.',
-  'library.msg.downloadLostConnection':
-    'Conexão perdida ao baixar {title}. Tente novamente quando o Kavita estiver disponível.',
-  'library.msg.downloadInterrupted':
-    'O download de {title} foi interrompido. Tente baixar novamente quando estiver pronto.',
   'library.msg.downloadAuthRejected':
     'O Kavita rejeitou a autenticação para este download. Verifique sua chave de API.',
   'library.msg.downloadDenied':
     'O Kavita negou o download. Verifique as permissões de download da sua conta.',
   'library.msg.downloadInvalidUrl': 'A URL de download do Kavita é inválida.',
   'library.msg.downloadHttpStatus': 'O Kavita retornou HTTP {status} durante o download.',
-  'library.msg.downloadTimedOut':
-    'O download do livro atingiu o tempo limite antes de o Kavita terminar de responder.',
   'library.msg.downloadConnectionFailed':
     'O Turnleaf não conseguiu se conectar ao Kavita para baixar este livro.',
   'library.msg.downloadInvalidResponse':
@@ -293,13 +289,9 @@ export const pt: PartialMessages = {
     'O Turnleaf não conseguiu ler o livro baixado. O arquivo foi mantido. Tente abri-lo novamente.',
   'library.msg.openProgressFailed':
     'O Turnleaf não conseguiu carregar a posição de leitura salva. Tente abrir o livro novamente.',
-  'library.msg.downloadedFileMissing': 'O arquivo baixado está ausente. Baixe-o novamente.',
-  'library.msg.downloadedFileMissingUnavailable':
-    'O arquivo baixado está ausente e este livro não está mais disponível no Kavita.',
   'library.msg.downloadedFileMissingOffline':
     'O arquivo baixado está ausente. Conecte-se ao Kavita para baixá-lo novamente.',
-  'library.msg.downloadedFileMissingRedownloading':
-    'O arquivo baixado está ausente. Baixando novamente…',
+  'library.msg.downloadedFileMissing': 'O arquivo baixado está ausente. Baixe-o novamente.',
   'library.msg.savedPositionChangedReopen':
     'A posição de leitura salva mudou. Abra o livro novamente.',
   'library.msg.saveRemotePositionFailed':
@@ -349,6 +341,7 @@ export const pt: PartialMessages = {
   'bookActions.downloadAndOpen': 'Baixar e abrir',
   'bookActions.updateDownload': 'Atualizar download',
   'bookActions.downloadForOffline': 'Baixar para leitura offline',
+  'bookActions.savedOnThisDevice': 'Salvo neste dispositivo',
   'bookActions.syncFurthestRead': 'Sincronizar leitura mais avançada',
   'bookActions.markAsRead': 'Marcar como lido',
   'bookActions.removeDownload': 'Remover download',
@@ -493,7 +486,7 @@ export const pt: PartialMessages = {
   'reader.copyText': 'Copiar texto',
   'reader.liveLocation': '{section}, página {page} de {total}, {progress} concluído.',
   'reader.keyboardHelp':
-    'Use Seta esquerda ou Page Up para a página anterior. Use Seta direita, Page Down ou Espaço para a próxima página. Pressione Escape para fechar um painel ou limpar a seleção.',
+    'Use Seta esquerda, Seta para cima, Page Up ou Shift+Espaço para a página anterior. Use Seta direita, Seta para baixo, Page Down ou Espaço para a próxima página. Pressione Escape para fechar um painel ou limpar a seleção.',
   'reader.pageNavigationAriaLabel': 'Navegação de páginas',
   'reader.previousPage': 'Página anterior',
   'reader.nextPage': 'Próxima página',
@@ -507,6 +500,7 @@ export const pt: PartialMessages = {
   'reader.toolbar.textAriaLabel': 'Texto, aparência de leitura',
   'reader.toolbar.textTitle': 'Aparência de leitura',
   'reader.toolbar.text': 'Texto',
+  'reader.toolbar.marksActiveAriaLabel': 'Marcadores, página marcada, marcadores e histórico',
   'reader.toolbar.marksAriaLabel': 'Marcadores e histórico',
   'reader.toolbar.marksTitle': 'Abrir marcadores e histórico',
   'reader.toolbar.marks': 'Marcas',
@@ -661,6 +655,7 @@ export const pt: PartialMessages = {
   'reader.annotations.selectionCopied': 'Texto selecionado copiado.',
   'reader.annotations.selectionCopyFailed': 'O Turnleaf não conseguiu copiar a seleção.',
   'reader.annotations.markdownCopied': 'Markdown copiado.',
+  'reader.annotations.savedMarkdown': 'Markdown salvo como {filename}.',
   'reader.annotations.savedToDocuments': 'Salvo em Documentos como {filename}.',
   'reader.annotations.copyFallback': 'Copie o Markdown do campo abaixo.',
   'reader.annotations.markdownHeading': 'Notas de {title}',
@@ -706,6 +701,7 @@ export const pt: PartialMessages = {
   'bookLabels.byAuthor': 'por {author}',
   'bookLabels.removedFromServer': 'removido do servidor',
   'bookLabels.updateAvailable': 'atualização disponível',
+  'bookLabels.cancelDownloadFor': 'Cancelar download de {title}',
   'bookLabels.downloadProgressFor': 'Progresso de download de {title}',
   'bookLabels.downloadInProgress': 'Download em andamento',
   'bookLabels.percentDownloaded': '{percent}% baixado',

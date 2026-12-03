@@ -76,7 +76,6 @@ export function createSharedCoverLoader<T, K extends CoverLoadKey = number>(
   const requestedConcurrency = options.concurrency ?? 6;
   const readCached = options.readCached;
   const requests = new Map<K, Request>();
-  const settling = new Map<K, Promise<void>>();
   const pending: Request[] = [];
   const inFlight = new Set<Promise<void>>();
   const maxConcurrency = Math.max(
@@ -112,21 +111,13 @@ export function createSharedCoverLoader<T, K extends CoverLoadKey = number>(
         continue;
       }
       active += 1;
-      const prior = settling.get(request.key);
-      const run = Promise.resolve().then(async () => {
-        if (prior) await prior;
-        if (request.controller.signal.aborted) throw new DOMException('Aborted', 'AbortError');
-        return load(request.key, request.controller.signal);
-      });
-      const settled = run.then(
-        () => undefined,
-        () => undefined,
-      );
-      settling.set(request.key, settled);
-      const remoteWork = run.then(request.resolve, request.reject).finally(() => {
-        if (settling.get(request.key) === settled) settling.delete(request.key);
-        finish(request, remoteWork);
-      });
+      const remoteWork = Promise.resolve()
+        .then(() => {
+          if (request.controller.signal.aborted) throw new DOMException('Aborted', 'AbortError');
+          return load(request.key, request.controller.signal);
+        })
+        .then(request.resolve, request.reject)
+        .finally(() => finish(request, remoteWork));
       inFlight.add(remoteWork);
     }
   }
@@ -188,10 +179,9 @@ export function createSharedCoverLoader<T, K extends CoverLoadKey = number>(
       return promise;
     },
     async waitForIdle() {
-      while (inFlight.size > 0 || pending.length > 0 || settling.size > 0) {
+      while (inFlight.size > 0 || pending.length > 0) {
         await Promise.allSettled([
           ...inFlight,
-          ...settling.values(),
           ...Array.from(requests.values(), ({ promise }) => promise),
         ]);
       }

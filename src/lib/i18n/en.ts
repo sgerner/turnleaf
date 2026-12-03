@@ -175,6 +175,10 @@ export const en = {
   'library.allAuthors': 'All authors',
   'library.series': 'Series',
   'library.allSeries': 'All series',
+  'library.clearFilterValue': 'Clear {label} filter',
+  'library.filterSelectedAnnouncement': '{label}: {value}',
+  'library.filterMatchesShown': '{shown} options available.',
+  'library.filterNoMatches': 'No matching options.',
   'library.viewAriaLabel': 'Library view',
   'library.viewGrid': 'Grid',
   'library.viewList': 'List',
@@ -237,22 +241,15 @@ export const en = {
   'library.msg.refreshFailed': 'The Kavita library could not be refreshed. {savedBooks}',
   'library.msg.downloadBusy':
     'A book is already downloading or being cleaned up. Try again when it finishes.',
-  'library.msg.bookNoLongerAvailable': 'This book is no longer available from Kavita.',
   'library.msg.downloadOffline': 'No network connection. Connect to Kavita to download this book.',
+  'library.msg.downloadCancelled': 'Download cancelled for {title}.',
   'library.msg.downloadingBook': 'Downloading {title}...',
-  'library.msg.downloadCancelledFor': 'Cancelled download for {title}.',
-  'library.msg.downloadCancelled': 'Download cancelled.',
-  'library.msg.downloadLostConnection':
-    'Connection lost while downloading {title}. Retry when Kavita is available.',
-  'library.msg.downloadInterrupted':
-    'Download of {title} was interrupted. Retry download when ready.',
   'library.msg.downloadAuthRejected':
     'Kavita rejected authentication for this download. Check your API key.',
   'library.msg.downloadDenied':
     'Kavita denied the download. Check your account’s download permissions.',
   'library.msg.downloadInvalidUrl': 'The Kavita download URL is invalid.',
   'library.msg.downloadHttpStatus': 'Kavita returned HTTP {status} during the download.',
-  'library.msg.downloadTimedOut': 'The book download timed out before Kavita finished responding.',
   'library.msg.downloadConnectionFailed':
     'Turnleaf could not connect to Kavita to download this book.',
   'library.msg.downloadInvalidResponse':
@@ -279,13 +276,9 @@ export const en = {
     'Turnleaf could not read the downloaded book. The file was kept. Try opening it again.',
   'library.msg.openProgressFailed':
     'Turnleaf could not load the saved reading position. Try opening the book again.',
-  'library.msg.downloadedFileMissing': 'The downloaded file is missing. Download it again.',
-  'library.msg.downloadedFileMissingUnavailable':
-    'The downloaded file is missing and this book is no longer available from Kavita.',
   'library.msg.downloadedFileMissingOffline':
     'The downloaded file is missing. Connect to Kavita to download it again.',
-  'library.msg.downloadedFileMissingRedownloading':
-    'The downloaded file is missing. Downloading it again…',
+  'library.msg.downloadedFileMissing': 'The downloaded file is missing. Download it again.',
   'library.msg.savedPositionChangedReopen':
     'The saved reading position changed. Open the book again.',
   'library.msg.saveRemotePositionFailed':
@@ -332,6 +325,7 @@ export const en = {
   'bookActions.downloadAndOpen': 'Download and open',
   'bookActions.updateDownload': 'Update download',
   'bookActions.downloadForOffline': 'Download for offline',
+  'bookActions.savedOnThisDevice': 'Saved on this device',
   'bookActions.syncFurthestRead': 'Sync furthest read',
   'bookActions.markAsRead': 'Mark as read',
   'bookActions.removeDownload': 'Remove download',
@@ -473,7 +467,7 @@ export const en = {
   'reader.copyText': 'Copy text',
   'reader.liveLocation': '{section}, page {page} of {total}, {progress} complete.',
   'reader.keyboardHelp':
-    'Use Left or Page Up for the previous page. Use Right, Page Down, or Space for the next page. Press Escape to close an open reader panel or clear selected text.',
+    'Use Left, Up, Page Up, or Shift+Space for the previous page. Use Right, Down, Page Down, or Space for the next page. Press Escape to close an open reader panel or clear selected text.',
   'reader.pageNavigationAriaLabel': 'Page navigation',
   'reader.previousPage': 'Previous page',
   'reader.nextPage': 'Next page',
@@ -487,6 +481,7 @@ export const en = {
   'reader.toolbar.textAriaLabel': 'Text, reading appearance',
   'reader.toolbar.textTitle': 'Reading appearance',
   'reader.toolbar.text': 'Text',
+  'reader.toolbar.marksActiveAriaLabel': 'Marks, page bookmarked, bookmarks and history',
   'reader.toolbar.marksAriaLabel': 'Marks, bookmarks and history',
   'reader.toolbar.marksTitle': 'Open bookmarks and history',
   'reader.toolbar.marks': 'Marks',
@@ -641,6 +636,7 @@ export const en = {
   'reader.annotations.selectionCopied': 'Selected text copied.',
   'reader.annotations.selectionCopyFailed': 'Turnleaf could not copy the selection.',
   'reader.annotations.markdownCopied': 'Markdown copied.',
+  'reader.annotations.savedMarkdown': 'Saved Markdown as {filename}.',
   'reader.annotations.savedToDocuments': 'Saved to Documents as {filename}.',
   'reader.annotations.copyFallback': 'Copy the Markdown from the field below.',
   'reader.annotations.markdownHeading': 'Notes for {title}',
@@ -686,6 +682,7 @@ export const en = {
   'bookLabels.byAuthor': 'by {author}',
   'bookLabels.removedFromServer': 'removed from server',
   'bookLabels.updateAvailable': 'update available',
+  'bookLabels.cancelDownloadFor': 'Cancel download for {title}',
   'bookLabels.downloadProgressFor': 'Download progress for {title}',
   'bookLabels.downloadInProgress': 'Download in progress',
   'bookLabels.percentDownloaded': '{percent}% downloaded',
