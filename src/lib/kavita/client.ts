@@ -8,6 +8,7 @@ import {
 import type {
   ConnectedServer,
   KavitaAccountIdentity,
+  KavitaLibrary,
   KavitaProgress,
   KavitaSeries,
   KavitaSeriesDetail,
@@ -125,12 +126,18 @@ interface ClientRequestInit extends RequestInit {
 }
 
 export class KavitaClient {
+  private lastBookLibraries: KavitaLibrary[] | null = null;
+
   constructor(
     private readonly baseUrl: string,
     private readonly apiKey: string,
     private readonly beforeNativeRequest?:
       ((signal?: AbortSignal) => Promise<boolean> | boolean) | undefined,
   ) {}
+
+  getLastBookLibraries(): KavitaLibrary[] | null {
+    return this.lastBookLibraries ? [...this.lastBookLibraries] : null;
+  }
 
   async testConnection(signal?: AbortSignal): Promise<ConnectedServer> {
     const options = signal ? { signal } : {};
@@ -140,12 +147,19 @@ export class KavitaClient {
       ),
       this.request<unknown>('/api/Health', options).catch(() => null),
     ]);
+    if (signal?.aborted) throw abortError();
+    const version =
+      typeof health === 'string' && health.trim().toLowerCase() === 'ok'
+        ? ((await this.getAccountIdentity(signal))?.kavitaVersion ?? null)
+        : readHealthVersion(health);
+    if (signal?.aborted) throw abortError();
+    const bookLibraries = libraries.filter(
+      (library) => library.type === BOOK_LIBRARY_TYPE || library.type === LIGHT_NOVEL_LIBRARY_TYPE,
+    );
+    this.lastBookLibraries = [...bookLibraries];
     return {
-      version: readHealthVersion(health),
-      bookLibraries: libraries.filter(
-        (library) =>
-          library.type === BOOK_LIBRARY_TYPE || library.type === LIGHT_NOVEL_LIBRARY_TYPE,
-      ),
+      version,
+      bookLibraries,
     };
   }
 
@@ -173,12 +187,11 @@ export class KavitaClient {
     const libraries = normalizePayload('/api/Library/libraries', () =>
       normalizeLibraries(librariesPayload),
     );
-    const bookLibraryIds = libraries
-      .filter(
-        (library) =>
-          library.type === BOOK_LIBRARY_TYPE || library.type === LIGHT_NOVEL_LIBRARY_TYPE,
-      )
-      .map((library) => library.id);
+    const bookLibraries = libraries.filter(
+      (library) => library.type === BOOK_LIBRARY_TYPE || library.type === LIGHT_NOVEL_LIBRARY_TYPE,
+    );
+    this.lastBookLibraries = [...bookLibraries];
+    const bookLibraryIds = bookLibraries.map((library) => library.id);
     if (bookLibraryIds.length === 0) return [];
     if (signal?.aborted) throw abortError();
     const allowedLibraryIds = new Set(bookLibraryIds);
@@ -545,11 +558,21 @@ export class KavitaClient {
           if (response.status === 204 || getHeader('content-length') === '0') {
             return { data: undefined as T, getHeader };
           }
-          const data = await this.parseJsonPayload<T>(path, () => response.json() as Promise<T>, {
-            recordErrors,
-            callerSignal: canSettleInFlight ? callerSignal : undefined,
-            timeoutSignal,
-          });
+          const data = await this.parseJsonPayload<T>(
+            path,
+            async () => {
+              if (path === '/api/Health' && getHeader('content-type')?.startsWith('text/plain')) {
+                const body = await response.text();
+                return (body.trim().toLowerCase() === 'ok' ? body : JSON.parse(body)) as T;
+              }
+              return (await response.json()) as T;
+            },
+            {
+              recordErrors,
+              callerSignal: canSettleInFlight ? callerSignal : undefined,
+              timeoutSignal,
+            },
+          );
           return { data, getHeader };
         } catch (error) {
           if (error instanceof KavitaError) throw error;
@@ -702,6 +725,9 @@ export class KavitaClient {
       const getHeader = (name: string): string | null => nativeHeader(headers, name);
       if (typeof response.data === 'string') {
         if (!response.data.trim()) return { data: undefined as T, getHeader };
+        if (path === '/api/Health' && response.data.trim().toLowerCase() === 'ok') {
+          return { data: response.data as T, getHeader };
+        }
         const data = await this.parseJsonPayload<T>(path, () => JSON.parse(response.data) as T, {
           recordErrors,
           callerSignal: canSettleInFlight ? init.signal : undefined,

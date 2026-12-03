@@ -634,6 +634,44 @@ const UNSAFE_CSS_CONTROL_CHARACTER = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u0
 const CSS_REQUIRES_TOKENIZATION = /[@(<>\\\u0000-\u0008\u000b-\u001f\u007f]|\/\*/;
 const EPUB_ARCHIVE_ORIGIN = 'https://epub.turnleaf.invalid';
 const EPUBJS_THEME_STYLE_PREFIX = 'epubjs-inserted-css-';
+function buildProseOverrideSelector(tag: 'p' | 'li' | 'dd'): string {
+  return [
+    tag,
+    `:not(blockquote ${tag})`,
+    `:not(aside ${tag})`,
+    `:not(pre ${tag})`,
+    `:not(figcaption ${tag})`,
+    ':not([align="center"])',
+    ':not([align="right"])',
+    ':not([style*="text-align: center"])',
+    ':not([style*="text-align:center"])',
+    ':not([style*="text-align: right"])',
+    ':not([style*="text-align:right"])',
+    ':not([class*="center" i])',
+    ':not([class*="centred" i])',
+    ':not([class*="right" i])',
+    ':not([class*="scene-break" i])',
+    ':not([class*="scenebreak" i])',
+    ':not([class*="thought-break" i])',
+    ':not([class*="epigraph" i])',
+    ':not([class*="ornament" i])',
+    ':not([class*="dinkus" i])',
+    ':not([class*="asterism" i])',
+    ':not([class*="dedication" i])',
+    ':not([class*="heading" i])',
+    ':not([class*="title" i])',
+    ':not([class*="subtitle" i])',
+    ':not([class*="signature" i])',
+    ':not([class*="attribution" i])',
+  ].join('');
+}
+
+const PUBLISHER_PROSE_OVERRIDE_SELECTOR = [
+  buildProseOverrideSelector('p'),
+  buildProseOverrideSelector('li'),
+  buildProseOverrideSelector('dd'),
+].join(', ');
+
 const AUTHOR_COLOR_PROPERTIES = new Set([
   'color',
   'background',
@@ -13091,6 +13129,7 @@ export class ReaderSession {
       value.paragraphSpacing,
       value.letterSpacing,
       value.wordSpacing,
+      value.textIndent,
       value.alignment,
       value.publisherStyles ? 1 : 0,
       value.hyphenation ? 1 : 0,
@@ -14255,9 +14294,11 @@ export class ReaderSession {
       value.publisherStyles || !family ? '' : ` font-family: ${family} !important;`;
     const paragraphFontRule = family ? 'font-family: inherit !important; ' : '';
     const bodyTextAlign = value.publisherStyles ? value.alignment : `${value.alignment} !important`;
+    const indentDeclaration =
+      value.textIndent > 0 ? ` text-indent: ${value.textIndent}em !important;` : '';
     const paragraphRule = value.publisherStyles
-      ? `p { margin-block-end: ${value.paragraphSpacing}em; hyphens: ${hyphens}; }`
-      : `p { ${paragraphFontRule}margin-block-end: ${value.paragraphSpacing}em !important; text-align: ${value.alignment} !important; hyphens: ${hyphens} !important; }`;
+      ? `${PUBLISHER_PROSE_OVERRIDE_SELECTOR} { line-height: ${value.lineHeight} !important; letter-spacing: ${value.letterSpacing}em !important; word-spacing: ${value.wordSpacing}em !important; margin-block-end: ${value.paragraphSpacing}em !important; text-align: ${value.alignment} !important; hyphens: ${hyphens} !important;${indentDeclaration} }`
+      : `p { ${paragraphFontRule}margin-block-end: ${value.paragraphSpacing}em !important; text-align: ${value.alignment} !important; hyphens: ${hyphens} !important;${indentDeclaration} }`;
     const linkStyles = `color: ${palette.link} !important; text-decoration: underline !important; text-decoration-line: underline !important;`;
     const linkSubtreeRule = `a[href], a[href] * { color: ${palette.link} !important; background-color: transparent !important; background-image: none !important; }`;
     const rules = [

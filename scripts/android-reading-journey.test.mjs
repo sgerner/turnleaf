@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createCdpClient } from './android-cdp.mjs';
 import { validateEpubArchive } from '../src/lib/downloads/epub-validation';
 import {
-  assertExpectedLaunchMode,
+  assertLaunchMode,
   attachNetworkMonitor,
   chapterIsolated,
   chapterPosition,
@@ -20,9 +20,6 @@ import {
   waitForStableChapterPosition,
   waitForStablePassageUpload,
 } from './android-reading-journey.mjs';
-
-const indexHtml = readFileSync(new URL('../index.html', import.meta.url), 'utf8');
-const bootThemeScript = readFileSync(new URL('../public/boot-theme.js', import.meta.url), 'utf8');
 
 const fixtures = [];
 
@@ -572,54 +569,46 @@ describe('Android reading journey styledChapter and chapterIsolated probes', () 
       'CSP violations: style-src-elem:blob',
     );
   });
-});
 
-describe('Android reading journey cold-launch mode assertion', () => {
-  function bootColdWindow(prefersLight) {
-    const dom = new JSDOM(indexHtml, {
-      url: 'https://localhost/index.html',
-      runScripts: 'outside-only',
-    });
-    const { window } = dom;
-    window.matchMedia = (query) => ({
-      matches: query === '(prefers-color-scheme: light)' ? prefersLight : !prefersLight,
-      media: query,
-      onchange: null,
-      addListener: () => {},
-      removeListener: () => {},
-      addEventListener: () => {},
-      removeEventListener: () => {},
-      dispatchEvent: () => false,
-    });
-    window.eval(bootThemeScript);
-    return window;
-  }
-
-  it('accepts light launch mode when the device prefers a light color scheme', async () => {
-    const window = bootColdWindow(true);
-    const web = { evaluate: async (expression) => window.eval(expression) };
-
-    await expect(assertExpectedLaunchMode(web)).resolves.toBeUndefined();
-    expect(window.document.documentElement.dataset.mode).toBe('light');
-
-    window.document.documentElement.dataset.mode = 'dark';
-    await expect(assertExpectedLaunchMode(web)).rejects.toThrow(
-      'Expected light launch mode, received dark.',
+  it('verifies cold-boot launch mode matches system prefers-color-scheme from boot-theme.js', async () => {
+    const indexHtml = readFileSync(new URL('../index.html', import.meta.url), 'utf8');
+    const bootThemeScript = readFileSync(
+      new URL('../public/boot-theme.js', import.meta.url),
+      'utf8',
     );
-    window.close();
-  });
 
-  it('accepts dark launch mode when the device prefers a dark color scheme', async () => {
-    const window = bootColdWindow(false);
-    const web = { evaluate: async (expression) => window.eval(expression) };
+    for (const prefersLight of [true, false]) {
+      const dom = new JSDOM(indexHtml, {
+        url: 'https://localhost/',
+        runScripts: 'outside-only',
+      });
+      dom.window.matchMedia = (query) => ({
+        matches: query === '(prefers-color-scheme: light)' ? prefersLight : !prefersLight,
+        media: query,
+        onchange: null,
+        addListener() {},
+        removeListener() {},
+        addEventListener() {},
+        removeEventListener() {},
+        dispatchEvent() {
+          return false;
+        },
+      });
+      dom.window.eval(bootThemeScript);
 
-    await expect(assertExpectedLaunchMode(web)).resolves.toBeUndefined();
-    expect(window.document.documentElement.dataset.mode).toBe('dark');
+      const web = {
+        evaluate: async (expression) => dom.window.eval(expression),
+      };
+      await expect(assertLaunchMode(web)).resolves.toBeUndefined();
+      expect(dom.window.document.documentElement.dataset.mode).toBe(
+        prefersLight ? 'light' : 'dark',
+      );
 
-    window.document.documentElement.dataset.mode = 'light';
-    await expect(assertExpectedLaunchMode(web)).rejects.toThrow(
-      'Expected dark launch mode, received light.',
-    );
-    window.close();
+      dom.window.document.documentElement.dataset.mode = prefersLight ? 'dark' : 'light';
+      await expect(assertLaunchMode(web)).rejects.toThrow(
+        `Expected ${prefersLight ? 'light' : 'dark'} launch mode, received ${prefersLight ? 'dark' : 'light'}.`,
+      );
+      dom.window.close();
+    }
   });
 });

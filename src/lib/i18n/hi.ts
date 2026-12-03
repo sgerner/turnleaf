@@ -534,6 +534,7 @@ export const hi: PartialMessages = {
   'reader.appearance.paragraphSpacing': 'अनुच्छेद अंतराल',
   'reader.appearance.letterSpacing': 'अक्षरों के बीच अंतर',
   'reader.appearance.wordSpacing': 'शब्दों के बीच अंतर',
+  'reader.appearance.textIndent': 'अनुच्छेद इंडेंट',
   'reader.appearance.em': '{value} em',
   'reader.appearance.alignment': 'संरेखण',
   'reader.appearance.alignmentNatural': 'स्वाभाविक',
@@ -726,4 +727,19 @@ export const hi: PartialMessages = {
   'bookLabels.downloadedForOffline': 'ऑफ़लाइन पढ़ने के लिए डाउनलोड किया गया',
   'bookLabels.percentComplete': '{percent}% पूर्ण',
   'bookLabels.bookActionsFor': '{title} की पुस्तक क्रियाएं',
+
+  // Server continuity confirmation dialogs
+  'continuity.differentAccount.title': 'इस खाते के लिए स्थानीय लाइब्रेरी रीसेट करें?',
+  'continuity.differentAccount.body':
+    'ये क्रेडेंशियल किसी अलग Kavita खाते के हैं। रीसेट करने से इस डिवाइस से आपकी सहेजी गई किताबें, डाउनलोड, बुकमार्क, हाइलाइट, नोट्स और बिना सिंक की गई पढ़ने की प्रगति हट जाएगी।',
+  'continuity.incompatibleLibraries.title': 'इस सर्वर के लिए स्थानीय लाइब्रेरी रीसेट करें?',
+  'continuity.incompatibleLibraries.body':
+    'इस सर्वर की पुस्तक लाइब्रेरी आपकी सहेजी गई लाइब्रेरी से मेल नहीं खाती हैं। रीसेट करने से इस डिवाइस से आपकी सहेजी गई किताबें, डाउनलोड, बुकमार्क, हाइलाइट, नोट्स और बिना सिंक की गई पढ़ने की प्रगति हट जाएगी।',
+  'continuity.unverified.title': 'सहेजी गई लाइब्रेरी रखें या स्थानीय डेटा रीसेट करें?',
+  'continuity.unverified.body':
+    'Turnleaf स्वतः सत्यापित नहीं कर सका कि यह कनेक्शन उसी Kavita खाते का उपयोग करता है। यदि यह वही खाता है तो सहेजी गई लाइब्रेरी रखें, या यदि आप खाता बदल रहे हैं तो स्थानीय डेटा रीसेट करें।',
+  'continuity.keepAction': 'सहेजी गई लाइब्रेरी रखें',
+  'continuity.keepingAction': 'लाइब्रेरी रखी जा रही है…',
+  'continuity.resetAction': 'स्थानीय डेटा रीसेट करें',
+  'continuity.resettingAction': 'रीसेट हो रहा है…',
 };
