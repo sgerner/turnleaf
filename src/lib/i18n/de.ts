@@ -506,6 +506,7 @@ export const de: PartialMessages = {
   'reader.toolbar.textAriaLabel': 'Text, Leseansicht',
   'reader.toolbar.textTitle': 'Leseansicht',
   'reader.toolbar.text': 'Text',
+  'reader.toolbar.marksActiveAriaLabel': 'Lesezeichen aktiv, Lesezeichen und Verlauf',
   'reader.toolbar.marksAriaLabel': 'Lesezeichen und Verlauf',
   'reader.toolbar.marksTitle': 'Lesezeichen und Verlauf öffnen',
   'reader.toolbar.marks': 'Zeichen',

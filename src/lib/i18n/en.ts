@@ -478,6 +478,7 @@ export const en = {
   'reader.toolbar.textAriaLabel': 'Text, reading appearance',
   'reader.toolbar.textTitle': 'Reading appearance',
   'reader.toolbar.text': 'Text',
+  'reader.toolbar.marksActiveAriaLabel': 'Marks, page bookmarked, bookmarks and history',
   'reader.toolbar.marksAriaLabel': 'Marks, bookmarks and history',
   'reader.toolbar.marksTitle': 'Open bookmarks and history',
   'reader.toolbar.marks': 'Marks',

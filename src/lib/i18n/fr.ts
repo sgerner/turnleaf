@@ -497,6 +497,7 @@ export const fr: PartialMessages = {
   'reader.toolbar.textAriaLabel': 'Texte, apparence de lecture',
   'reader.toolbar.textTitle': 'Apparence de lecture',
   'reader.toolbar.text': 'Texte',
+  'reader.toolbar.marksActiveAriaLabel': 'Marque-pages, page marquée, marque-pages et historique',
   'reader.toolbar.marksAriaLabel': 'Marque-pages et historique',
   'reader.toolbar.marksTitle': 'Ouvrir les marque-pages et l’historique',
   'reader.toolbar.marks': 'Repères',

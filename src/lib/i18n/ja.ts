@@ -495,6 +495,7 @@ export const ja: PartialMessages = {
   'reader.toolbar.textAriaLabel': '文字と読書外観',
   'reader.toolbar.textTitle': '読書外観',
   'reader.toolbar.text': '文字',
+  'reader.toolbar.marksActiveAriaLabel': 'しおり（このページにしおりあり）、しおりと履歴',
   'reader.toolbar.marksAriaLabel': 'しおりと履歴',
   'reader.toolbar.marksTitle': 'しおりと履歴を開く',
   'reader.toolbar.marks': 'しおり',

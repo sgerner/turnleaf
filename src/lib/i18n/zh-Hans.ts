@@ -434,6 +434,7 @@ export const zhHans: PartialMessages = {
   'reader.toolbar.textAriaLabel': '排版与阅读外观',
   'reader.toolbar.textTitle': '阅读外观',
   'reader.toolbar.text': '排版',
+  'reader.toolbar.marksActiveAriaLabel': '书签（当前页已加书签），书签与历史记录',
   'reader.toolbar.marksAriaLabel': '书签与历史记录',
   'reader.toolbar.marksTitle': '打开书签与历史记录',
   'reader.toolbar.marks': '书签',
