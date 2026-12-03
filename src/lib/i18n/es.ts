@@ -286,6 +286,8 @@ export const es: PartialMessages = {
     'Turnleaf no pudo leer el libro descargado. El archivo se conservó. Intenta abrirlo de nuevo.',
   'library.msg.openProgressFailed':
     'Turnleaf no pudo cargar la posición de lectura guardada. Intenta abrir el libro de nuevo.',
+  'library.msg.downloadedFileMissingOffline':
+    'Falta el archivo descargado. Conéctate a Kavita para descargarlo de nuevo.',
   'library.msg.downloadedFileMissing': 'Falta el archivo descargado. Descárgalo de nuevo.',
   'library.msg.savedPositionChangedReopen':
     'La posición de lectura guardada cambió. Abre el libro de nuevo.',
@@ -335,6 +337,7 @@ export const es: PartialMessages = {
   'bookActions.downloadAndOpen': 'Descargar y abrir',
   'bookActions.updateDownload': 'Actualizar descarga',
   'bookActions.downloadForOffline': 'Descargar para leer sin conexión',
+  'bookActions.savedOnThisDevice': 'Guardado en este dispositivo',
   'bookActions.syncFurthestRead': 'Sincronizar lectura más avanzada',
   'bookActions.markAsRead': 'Marcar como leído',
   'bookActions.removeDownload': 'Eliminar descarga',
@@ -490,6 +493,7 @@ export const es: PartialMessages = {
   'reader.toolbar.textAriaLabel': 'Texto, apariencia de lectura',
   'reader.toolbar.textTitle': 'Apariencia de lectura',
   'reader.toolbar.text': 'Texto',
+  'reader.toolbar.marksActiveAriaLabel': 'Marcadores, página marcada, marcadores e historial',
   'reader.toolbar.marksAriaLabel': 'Marcadores e historial',
   'reader.toolbar.marksTitle': 'Abrir marcadores e historial',
   'reader.toolbar.marks': 'Marcas',
@@ -519,6 +523,8 @@ export const es: PartialMessages = {
   'reader.appearance.pageMargins': 'Márgenes de página',
   'reader.appearance.bottomMargin': 'Margen inferior',
   'reader.appearance.paragraphSpacing': 'Espaciado de párrafos',
+  'reader.appearance.letterSpacing': 'Espaciado entre letras',
+  'reader.appearance.wordSpacing': 'Espaciado entre palabras',
   'reader.appearance.em': '{value} em',
   'reader.appearance.alignment': 'Alineación',
   'reader.appearance.alignmentNatural': 'Natural',

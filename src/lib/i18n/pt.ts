@@ -289,6 +289,8 @@ export const pt: PartialMessages = {
     'O Turnleaf não conseguiu ler o livro baixado. O arquivo foi mantido. Tente abri-lo novamente.',
   'library.msg.openProgressFailed':
     'O Turnleaf não conseguiu carregar a posição de leitura salva. Tente abrir o livro novamente.',
+  'library.msg.downloadedFileMissingOffline':
+    'O arquivo baixado está ausente. Conecte-se ao Kavita para baixá-lo novamente.',
   'library.msg.downloadedFileMissing': 'O arquivo baixado está ausente. Baixe-o novamente.',
   'library.msg.savedPositionChangedReopen':
     'A posição de leitura salva mudou. Abra o livro novamente.',
@@ -339,6 +341,7 @@ export const pt: PartialMessages = {
   'bookActions.downloadAndOpen': 'Baixar e abrir',
   'bookActions.updateDownload': 'Atualizar download',
   'bookActions.downloadForOffline': 'Baixar para leitura offline',
+  'bookActions.savedOnThisDevice': 'Salvo neste dispositivo',
   'bookActions.syncFurthestRead': 'Sincronizar leitura mais avançada',
   'bookActions.markAsRead': 'Marcar como lido',
   'bookActions.removeDownload': 'Remover download',
@@ -497,6 +500,7 @@ export const pt: PartialMessages = {
   'reader.toolbar.textAriaLabel': 'Texto, aparência de leitura',
   'reader.toolbar.textTitle': 'Aparência de leitura',
   'reader.toolbar.text': 'Texto',
+  'reader.toolbar.marksActiveAriaLabel': 'Marcadores, página marcada, marcadores e histórico',
   'reader.toolbar.marksAriaLabel': 'Marcadores e histórico',
   'reader.toolbar.marksTitle': 'Abrir marcadores e histórico',
   'reader.toolbar.marks': 'Marcas',
@@ -526,6 +530,8 @@ export const pt: PartialMessages = {
   'reader.appearance.pageMargins': 'Margens da página',
   'reader.appearance.bottomMargin': 'Margem inferior',
   'reader.appearance.paragraphSpacing': 'Espaçamento de parágrafos',
+  'reader.appearance.letterSpacing': 'Espaçamento entre letras',
+  'reader.appearance.wordSpacing': 'Espaçamento entre palavras',
   'reader.appearance.em': '{value} em',
   'reader.appearance.alignment': 'Alinhamento',
   'reader.appearance.alignmentNatural': 'Natural',

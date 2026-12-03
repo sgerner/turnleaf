@@ -457,13 +457,13 @@ export class KavitaClient {
    * allowing an already-dispatched final write hop to settle without mid-write
    * cancellation.
    */
-  saveProgress(progress: KavitaProgress, signal?: AbortSignal): Promise<void> {
+  async saveProgress(progress: KavitaProgress, signal?: AbortSignal): Promise<void> {
     const options: RequestInit = {
       method: 'POST',
       body: JSON.stringify(progress),
     };
     if (signal) options.signal = signal;
-    return this.request('/api/Reader/progress', options);
+    await this.request('/api/Reader/progress', options);
   }
 
   private async request<T>(path: string, init: ClientRequestInit = {}): Promise<T> {
@@ -519,11 +519,11 @@ export class KavitaClient {
           if (response.status === 204 || getHeader('content-length') === '0') {
             return { data: undefined as T, getHeader };
           }
-          const data = await this.parseJsonPayload<T>(
-            path,
-            () => response.json() as Promise<T>,
+          const data = await this.parseJsonPayload<T>(path, () => response.json() as Promise<T>, {
             recordErrors,
-          );
+            callerSignal: canSettleInFlight ? callerSignal : undefined,
+            timeoutSignal,
+          });
           return { data, getHeader };
         } catch (error) {
           if (error instanceof KavitaError) throw error;
@@ -676,11 +676,10 @@ export class KavitaClient {
       const getHeader = (name: string): string | null => nativeHeader(headers, name);
       if (typeof response.data === 'string') {
         if (!response.data.trim()) return { data: undefined as T, getHeader };
-        const data = await this.parseJsonPayload<T>(
-          path,
-          () => JSON.parse(response.data) as T,
+        const data = await this.parseJsonPayload<T>(path, () => JSON.parse(response.data) as T, {
           recordErrors,
-        );
+          callerSignal: canSettleInFlight ? init.signal : undefined,
+        });
         return { data, getHeader };
       }
       return { data: response.data as T, getHeader };
@@ -801,11 +800,20 @@ export class KavitaClient {
   private async parseJsonPayload<T>(
     endpoint: string,
     parse: () => T | Promise<T>,
-    recordErrors = true,
+    options: {
+      recordErrors?: boolean;
+      callerSignal?: AbortSignal | null | undefined;
+      timeoutSignal?: AbortSignal | undefined;
+    } = {},
   ): Promise<T> {
+    const { recordErrors = true, callerSignal, timeoutSignal } = options;
     try {
       return await parse();
-    } catch {
+    } catch (error) {
+      if (callerSignal?.aborted) {
+        throw error instanceof DOMException && error.name === 'AbortError' ? error : abortError();
+      }
+      if (timeoutSignal?.aborted) throw error;
       if (endpoint === '/api/Health' || !recordErrors) return undefined as T;
       recordDiagnostic({ category: 'validation', endpoint, detail: 'invalid-json' });
       throw new KavitaError(

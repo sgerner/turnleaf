@@ -1816,6 +1816,83 @@ it('continues trailing sequential fetches past short pages until advertised tota
   expect(series[329]?.id).toBe(1530);
 });
 
+it('preserves REQUEST_TIMEOUT_MS timeout errors for active saveProgress requests', async () => {
+  vi.useFakeTimers();
+  try {
+    const controller = new AbortController();
+    vi.mocked(fetch).mockImplementationOnce(
+      (_input, init) =>
+        new Promise((_resolve, reject) => {
+          init?.signal?.addEventListener(
+            'abort',
+            () => reject(new DOMException('Timed out', 'AbortError')),
+            { once: true },
+          );
+        }),
+    );
+
+    const client = new KavitaClient('https://books.example.com', 'abc123');
+    const pending = expect(
+      client.saveProgress(
+        { libraryId: 1, seriesId: 2, volumeId: 3, chapterId: 4, pageNum: 10 },
+        controller.signal,
+      ),
+    ).rejects.toMatchObject({
+      kind: 'network',
+      message: 'Kavita did not respond in time.',
+    });
+
+    await vi.advanceTimersByTimeAsync(12_000);
+    await pending;
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it('resolves an already-dispatched native saveProgress write when it finishes with 2xx after caller abort', async () => {
+  capacitorRuntime.native = true;
+  const client = new KavitaClient('https://books.example.com', 'abc123');
+
+  let resolvePost!: (response: {
+    status: number;
+    headers: Record<string, string>;
+    url: string;
+    data: string;
+  }) => void;
+  let markDispatched!: () => void;
+  const postDispatched = new Promise<void>((resolve) => {
+    markDispatched = resolve;
+  });
+  vi.mocked(CapacitorHttp.request).mockImplementationOnce(() => {
+    markDispatched();
+    return new Promise((resolve) => {
+      resolvePost = resolve;
+    });
+  });
+
+  const firstAbort = new AbortController();
+  let firstSettled = false;
+  const firstUpload = client
+    .saveProgress(
+      { libraryId: 1, seriesId: 2, volumeId: 3, chapterId: 4, pageNum: 10 },
+      firstAbort.signal,
+    )
+    .then(() => {
+      firstSettled = true;
+    });
+
+  await postDispatched;
+  firstAbort.abort();
+  await Promise.resolve();
+  await Promise.resolve();
+  // Must not settle early while the native HTTP request is still in flight.
+  expect(firstSettled).toBe(false);
+
+  resolvePost({ status: 200, headers: {}, url: '', data: '' });
+  await expect(firstUpload).resolves.toBeUndefined();
+  expect(firstSettled).toBe(true);
+});
+
 it('gates every native hop through beforeNativeRequest and settles aborts during transport checks', async () => {
   capacitorRuntime.native = true;
   let allowed = false;
