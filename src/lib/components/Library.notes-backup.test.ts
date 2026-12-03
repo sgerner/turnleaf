@@ -123,6 +123,10 @@ vi.mock('../downloads/native-download', () => ({
   clearCoverCache: vi.fn(async () => undefined),
   clearDownloadedBooks: mocks.clearDownloadedBooks,
   deleteDownloadedEpub: mocks.deleteDownloadedEpub,
+  deleteDownloadedEpubs: vi.fn(async (paths: readonly string[]) => {
+    for (const path of paths) await mocks.deleteDownloadedEpub(path);
+    return { removedPaths: [...paths], failedPaths: [] };
+  }),
   downloadEpub: vi.fn(async () => ({ relativePath: 'books/test.epub', size: 1024 })),
   listDownloadedEpubs: mocks.listDownloadedEpubs,
   resolveCoverCacheKey: vi.fn(async (key: string) => key),
@@ -197,6 +201,16 @@ vi.mock('../database/database', () => ({
           b.id === bookId
             ? { ...b, downloadPath: null, downloadStatus: 'none', fileSize: null }
             : b,
+        ),
+    );
+  }),
+  removeDownloads: vi.fn(async (bookIds: readonly string[]) => {
+    const ids = new Set(bookIds);
+    mocks.setBooks(
+      mocks
+        .getBooks()
+        .map((b) =>
+          ids.has(b.id) ? { ...b, downloadPath: null, downloadStatus: 'none', fileSize: null } : b,
         ),
     );
   }),
