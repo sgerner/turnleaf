@@ -1,5 +1,4 @@
 import { Capacitor } from '@capacitor/core';
-import { Network } from '@capacitor/network';
 import {
   confirmSync,
   getPendingSync,
@@ -7,8 +6,8 @@ import {
   type PendingSyncItem,
 } from '../database/database';
 import { KavitaError, type KavitaClient } from '../kavita/client';
-import { hasActiveTransport } from '../kavita/reachability';
 import type { KavitaProgress } from '../kavita/types';
+import { isNativeNetworkConnected } from '../native/network';
 
 export type SyncStopReason = 'paused' | 'canceled';
 
@@ -44,8 +43,7 @@ function isBrowserOnline(): boolean {
 async function isNativeOnline(): Promise<boolean> {
   if (!isBrowserOnline()) return false;
   if (typeof window === 'undefined') return true;
-  const status = await Network.getStatus().catch(() => null);
-  return hasActiveTransport(status, { native: true, browserOnline: isBrowserOnline() });
+  return isNativeNetworkConnected();
 }
 
 export function rotateCredentialRef(previousCredentialRef: string): string {
