@@ -20,6 +20,7 @@
     markDownloaded,
     markBookCompleted,
     removeDownload,
+    removeDownloads,
     removeServer,
     reconcileBooks,
     saveLocalProgress,
@@ -32,7 +33,7 @@
     type SyncStatus,
     type StoredReadingState,
   } from '../database/database';
-  import { isServerBookDownloadPath } from '../downloads/book-paths';
+  import { bookFileId, isServerBookDownloadPath } from '../downloads/book-paths';
   import {
     bookDownloadPath,
     cacheCover,
@@ -40,6 +41,7 @@
     clearDownloadedBooks,
     cleanupInterruptedEpubDownloads,
     deleteDownloadedEpub,
+    deleteDownloadedEpubs,
     EPUB_DOWNLOAD_ENDPOINT,
     EpubTransferError,
     listDownloadedEpubs,
@@ -52,7 +54,7 @@
     beginEpubDownloadSession,
     type EpubDownloadSession,
   } from '../downloads/download-session';
-  import { EpubValidationError } from '../downloads/epub-validation';
+  import { buildBookArchiveTarget, EpubValidationError } from '../downloads/epub-validation';
   import {
     createSharedCoverLoader,
     loadCoversWithConcurrency,
@@ -760,6 +762,7 @@
     count: number;
     unavailableCount: number;
     items: readonly string[];
+    paths: readonly string[];
   };
 
   type LibraryConfirmation =
@@ -1938,11 +1941,18 @@
       (book) => `book:${book.id}:${book.remoteAvailable === false ? 'unavailable' : 'available'}`,
     );
     const unavailableCount = candidateBooks.filter((book) => book.remoteAvailable === false).length;
+    const paths = [
+      ...new Set([
+        ...candidateBooks.flatMap((book) => (book.downloadPath ? [book.downloadPath] : [])),
+        ...(diskFiles ?? []).map((file) => file.relativePath),
+      ]),
+    ].sort();
     if (diskFiles === null) {
       return {
         count: bookItems.length,
         unavailableCount,
         items: [...bookItems].sort(),
+        paths,
       };
     }
     const claimedPaths: ReadonlySet<string> = new Set(
@@ -1959,6 +1969,7 @@
       count: items.length,
       unavailableCount,
       items,
+      paths,
     };
   }
 
@@ -1970,7 +1981,11 @@
       return false;
     }
     if (left.items.length !== right.items.length) return false;
-    return left.items.every((item, index) => item === right.items[index]);
+    return (
+      left.items.every((item, index) => item === right.items[index]) &&
+      left.paths.length === right.paths.length &&
+      left.paths.every((path, index) => path === right.paths[index])
+    );
   }
 
   async function collectCleanupCandidates(): Promise<BookRecord[]> {
@@ -3068,22 +3083,35 @@
       }
       const queuedBookIds = new Set(pendingItems.map((item) => item.bookId));
       let extraHeldCount = 0;
+      let syncableHeldError: unknown = null;
       for (const heldId of heldIds) {
-        if (queuedBookIds.has(heldId)) continue;
         const heldBook = books.find((item) => item.id === heldId);
-        if (heldBook && heldBook.serverId !== expectedServerId) continue;
-        if (heldBook?.remoteAvailable === false) continue;
-        extraHeldCount += 1;
+        if (heldBook) {
+          if (
+            heldBook.serverId !== expectedServerId ||
+            heldBook.remoteAvailable === false ||
+            heldBook.syncProgress === false
+          ) {
+            continue;
+          }
+        } else if (!coordinator.isHeldBookSyncable(heldId)) {
+          continue;
+        }
+        syncableHeldError ??= coordinator.getHeldWriteError(heldId);
+        if (!queuedBookIds.has(heldId)) {
+          extraHeldCount += 1;
+        }
       }
-      const heldError = coordinator.getHeldWriteError();
       const nextStatus =
-        extraHeldCount > 0 || (heldError && !status.lastError)
+        extraHeldCount > 0 || (syncableHeldError && !status.lastError)
           ? {
               ...status,
               pendingCount: status.pendingCount + extraHeldCount,
               lastError:
                 status.lastError ??
-                (heldError instanceof Error ? heldError.message : 'Local progress save failed'),
+                (syncableHeldError instanceof Error
+                  ? syncableHeldError.message
+                  : 'Local progress save failed'),
             }
           : status;
       syncStatus = nextStatus;
@@ -3517,8 +3545,20 @@
       ) {
         markKavitaReachable();
       }
-      if (coordinator.heldBookIds.size > 0) {
-        throw coordinator.getHeldWriteError() ?? new Error('Local progress save failed.');
+      for (const heldId of coordinator.heldBookIds) {
+        const heldBook = books.find((item) => item.id === heldId);
+        if (heldBook) {
+          if (
+            heldBook.serverId !== flushServerId ||
+            heldBook.remoteAvailable === false ||
+            heldBook.syncProgress === false
+          ) {
+            continue;
+          }
+        } else if (!coordinator.isHeldBookSyncable(heldId)) {
+          continue;
+        }
+        throw coordinator.getHeldWriteError(heldId) ?? new Error('Local progress save failed.');
       }
       const remaining = await getSyncStatus(flushServerId).catch(() => null);
       if (!destroyed && isCurrentConnection(syncGeneration, flushServerId, flushCredentialRef)) {
@@ -4266,7 +4306,10 @@
           return;
         }
       }
-      books = mergeConcurrentDownloads(reconciledBooks, remapped);
+      const cleanedDuringRefresh = cleanupRevision !== refreshCleanupRevision;
+      books = cleanedDuringRefresh
+        ? reconciledBooks
+        : mergeConcurrentDownloads(reconciledBooks, remapped);
       const resolveRefreshedBook = (id: string) => {
         const targetId = remapped?.get(id) ?? coordinator.resolveBookId(id);
         return books.find((item) => item.id === targetId) ?? null;
@@ -4620,11 +4663,12 @@
       const session = beginEpubDownloadSession({
         downloadUrl: downloadClient.downloadUrl(book.chapterId),
         apiKey: downloadApiKey,
-        bookId: book.id.replaceAll(':', '-'),
+        bookId: bookFileId(book.id),
         onProgress: (percent) => {
           if (!isCancelled() && downloadingBookId === book.id) downloadPercent = percent;
         },
         serverOrigin: downloadOrigin,
+        archiveTarget: buildBookArchiveTarget(book, books),
         beforeTransfer: ensureDownloadTransport,
         signal: downloadController.signal,
         onCommit: () => {
@@ -5270,7 +5314,10 @@
       let probeSucceeded = false;
       if (
         !probe.signal.aborted &&
+        targetBook.syncProgress !== false &&
+        book.syncProgress !== false &&
         targetBook.remoteAvailable !== false &&
+        book.remoteAvailable !== false &&
         canAttemptKavitaRequest(reachability, { manual: Boolean(force) })
       ) {
         const probeGeneration = disconnectRevision;
@@ -5494,11 +5541,15 @@
               () => null,
             );
             refreshed =
-              savedBooks?.find(
-                (item) =>
+              savedBooks?.find((item) => {
+                if (missingBook.fileId != null) return item.fileId === missingBook.fileId;
+                return (
+                  !missingBook.multiFileChapter &&
+                  !item.multiFileChapter &&
                   item.chapterId === missingBook.chapterId &&
-                  item.seriesId === missingBook.seriesId,
-              ) ?? null;
+                  item.seriesId === missingBook.seriesId
+                );
+              }) ?? null;
           }
           if (isOpenCancelled()) return null;
           if (refreshed && openingBookId) {
@@ -5753,6 +5804,7 @@
     accept?: (resolvedCfi?: string) => Promise<void>;
   } | null> {
     const expectedReaderSession = readingSessionSeq;
+    if (book.syncProgress === false) return null;
     if (!manual && !pendingAutoSync) return null;
     if (
       localAccessBlocked ||
@@ -5764,6 +5816,7 @@
     readerFlushHandler?.();
     await waitForPendingReaderAndWrites();
     const activeBook = resolveActiveBook(book);
+    if (activeBook.syncProgress === false) return null;
     if (activeBook.remoteAvailable === false || activeBook.serverId !== expectedServerId) {
       if (manual) throw new Error(t('library.msg.kavitaUnavailableSavedHere'));
       return null;
@@ -6053,7 +6106,7 @@
             await markBookCompleted(targetBook);
             return true;
           },
-          { clearHoldWhen: Boolean, queuesUpload: true },
+          { clearHoldWhen: Boolean, queuesUpload: targetBook.syncProgress !== false },
         );
       } catch (error) {
         if (!destroyed && isCurrentConnection(doneGeneration, doneServerId, doneCredentialRef)) {
@@ -6089,7 +6142,9 @@
       ) {
         return false;
       }
-      void syncProgress(false);
+      if (targetBook.syncProgress !== false || syncStatus.pendingCount > 0) {
+        void syncProgress(false);
+      }
       message = t('library.msg.markedAsRead', { title: targetBook.title });
       if (libraryConfirm?.id === initiatingConfirm.id) {
         libraryConfirm = null;
@@ -6108,6 +6163,7 @@
   }
 
   async function syncFurthest(book: BookRecord): Promise<void> {
+    if (book.syncProgress === false) return;
     if (actionMenuBusy) return;
     closeMenu();
     await open(book, { preferFurthest: true });
@@ -6858,6 +6914,7 @@
             localEpubFiles = currentDiskFiles;
           }
           await enqueueCatalogMutationWork(async () => {
+            await waitForPendingReaderAndWrites();
             if (!isCurrentCleanup()) return;
             let persistedBooks: BookRecord[];
             try {
@@ -6926,49 +6983,57 @@
               outcome = false;
               return;
             }
-            const candidates = mergedCatalog.filter((item) => Boolean(item.downloadPath));
-            const failed: string[] = [];
-            for (const book of candidates) {
-              if (!isCurrentCleanup()) return;
-              if (!(await remove(book, { confirmed: true, allowDuringCleanup: true }))) {
-                failed.push(book.title);
-              }
-            }
+            const candidates = mergedCatalog.filter(
+              (book): book is BookRecord & { downloadPath: string } => Boolean(book.downloadPath),
+            );
+            const { removedPaths, failedPaths } = await deleteDownloadedEpubs(freshSnapshot.paths);
             if (!isCurrentCleanup()) return;
-            if (failed.length === 0) {
-              try {
-                await clearDownloadedBooks();
-                failedDownloadCleanupPath = null;
-                if (localEpubFiles !== null) localEpubFiles = [];
-                const removedCount = Math.max(freshSnapshot.count, candidates.length);
+            const removed = new Set(removedPaths);
+            for (const path of removed) forgetLocalEpubFile(path);
+            if (failedDownloadCleanupPath && removed.has(failedDownloadCleanupPath)) {
+              failedDownloadCleanupPath = null;
+            }
+            try {
+              await removeDownloads(
+                candidates.filter((book) => removed.has(book.downloadPath)).map((book) => book.id),
+              );
+              const latestBooks = await getBooks(cleanupServerId, { includeDescription: false });
+              if (!destroyed && isCurrentCleanup()) {
+                books = latestBooks;
+                if (reachability.offline && bannerCause === 'offline') {
+                  offlineState = disconnectedLibraryState();
+                }
+              }
+              if (failedPaths.length === 0) {
+                const removedCount = freshSnapshot.count;
                 message = t(
                   removedCount === 1 ? 'library.msg.removedAllOne' : 'library.msg.removedAllOther',
                   { count: removedCount },
                 );
-              } catch (error) {
-                await refreshDownloadedStorage();
-                const detail =
-                  getResolvedLocale() === 'en' && error instanceof Error && error.message
-                    ? error.message
-                    : t('library.msg.storageError');
-                message = t('library.msg.removeAllCleanupFailed', { detail });
+              } else {
+                const titlesByPath = new Map(
+                  candidates.map((book) => [book.downloadPath, book.title]),
+                );
+                const names = failedPaths.slice(0, 2).map((path) => titlesByPath.get(path) ?? path);
+                const succeeded = Math.max(0, freshSnapshot.count - failedPaths.length);
+                message = t(
+                  succeeded === 1
+                    ? 'library.msg.removedPartialOne'
+                    : 'library.msg.removedPartialOther',
+                  {
+                    succeeded,
+                    failed: failedPaths.length,
+                    names: `${names.join(', ')}${failedPaths.length > 2 ? ', …' : ''}`,
+                  },
+                );
               }
-            } else {
-              const latestBooks = await getBooks(cleanupServerId, {
-                includeDescription: false,
-              }).catch(() => null);
-              if (latestBooks && !destroyed) {
-                books = mergeConcurrentDownloads(latestBooks);
-              }
+            } catch (error) {
               await refreshDownloadedStorage();
-              const succeeded = candidates.length - failed.length;
-              const names = `${failed.slice(0, 2).join(', ')}${failed.length > 2 ? ', …' : ''}`;
-              message = t(
-                succeeded === 1
-                  ? 'library.msg.removedPartialOne'
-                  : 'library.msg.removedPartialOther',
-                { succeeded, failed: failed.length, names },
-              );
+              const detail =
+                getResolvedLocale() === 'en' && error instanceof Error && error.message
+                  ? error.message
+                  : t('library.msg.storageError');
+              message = t('library.msg.removeAllCleanupFailed', { detail });
             }
             if (libraryConfirm?.id === initiatingConfirm.id) libraryConfirm = null;
             if (
@@ -7447,7 +7512,9 @@
           readerCredentialRef,
           readerOpenGeneration,
         )}
-        onSyncLatest={offline || readerBook.remoteAvailable === false
+        onSyncLatest={offline ||
+        readerBook.remoteAvailable === false ||
+        readerBook.syncProgress === false
           ? undefined
           : createReaderSyncLatestHandler(
               readerBook,
@@ -8475,22 +8542,29 @@
           <span>{t('bookActions.downloadForOffline')}</span>
         </button>
       {/if}
-      <button
-        class="btn btn-multiline min-h-11 preset-tonal-primary justify-start text-left"
-        type="button"
-        disabled={actionMenuBusy || offline || actionMenuBook.remoteAvailable === false}
-        onclick={() => {
-          if (actionMenuBusy) return;
-          const book = actionMenuBook;
-          closeMenu();
-          if (book) void syncFurthest(book);
-        }}
-      >
-        <svg aria-hidden="true" viewBox="0 0 24 24" class="h-5 w-5">
-          <path fill="currentColor" d="M12 4V2a10 10 0 0 0-7.07 17.07l1.42-1.42A8 8 0 1 1 12 4Z" />
-        </svg>
-        <span>{t('bookActions.syncFurthestRead')}</span>
-      </button>
+      {#if actionMenuBook.syncProgress === false}
+        <p class="px-2 text-sm">{t('bookActions.savedOnThisDevice')}</p>
+      {:else}
+        <button
+          class="btn btn-multiline min-h-11 preset-tonal-primary justify-start text-left"
+          type="button"
+          disabled={actionMenuBusy || offline || actionMenuBook.remoteAvailable === false}
+          onclick={() => {
+            if (actionMenuBusy) return;
+            const book = actionMenuBook;
+            closeMenu();
+            if (book) void syncFurthest(book);
+          }}
+        >
+          <svg aria-hidden="true" viewBox="0 0 24 24" class="h-5 w-5">
+            <path
+              fill="currentColor"
+              d="M12 4V2a10 10 0 0 0-7.07 17.07l1.42-1.42A8 8 0 1 1 12 4Z"
+            />
+          </svg>
+          <span>{t('bookActions.syncFurthestRead')}</span>
+        </button>
+      {/if}
       <button
         class="btn btn-multiline min-h-11 preset-tonal-tertiary justify-start text-left"
         type="button"

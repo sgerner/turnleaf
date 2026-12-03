@@ -452,4 +452,42 @@ describe('ProgressSyncCoordinator', () => {
 
     expect(runSync).not.toHaveBeenCalled();
   });
+
+  it('serializes and retries local-only books (syncProgress: false) without scheduling network syncs', async () => {
+    vi.useFakeTimers();
+    const localOnlyBook = { id: 'secondary-epub', syncProgress: false };
+    const saved: string[] = [];
+    let failOnce = false;
+    const runSync = vi.fn(async () => {});
+
+    const coordinator = new ProgressSyncCoordinator({
+      saveLocal: async (_book, location) => {
+        if (failOnce) {
+          failOnce = false;
+          throw new Error('Transient local storage busy');
+        }
+        saved.push(location.cfi);
+      },
+      hasUnheldUploads: () => false,
+      runSync,
+    });
+
+    await coordinator.recordRelocation(localOnlyBook, pos('sec-ch1', 0, 0.2));
+    expect(coordinator.hasIdleTimer).toBe(false);
+    await coordinator.recordRelocation(localOnlyBook, pos('sec-ch2', 1, 0.5));
+    expect(runSync).not.toHaveBeenCalled();
+
+    failOnce = true;
+    await expect(
+      coordinator.recordRelocation(localOnlyBook, pos('sec-ch3', 2, 0.8)),
+    ).rejects.toThrow('Transient local storage busy');
+    expect(coordinator.isBookHeld(localOnlyBook.id)).toBe(true);
+    expect(coordinator.isHeldBookSyncable(localOnlyBook.id)).toBe(false);
+
+    await coordinator.flushOnExit(localOnlyBook.id);
+    expect(coordinator.isBookHeld(localOnlyBook.id)).toBe(false);
+    expect(saved).toEqual(['sec-ch1', 'sec-ch2', 'sec-ch3']);
+    await vi.advanceTimersByTimeAsync(IDLE_SYNC_DELAY_MS * 2);
+    expect(runSync).not.toHaveBeenCalled();
+  });
 });

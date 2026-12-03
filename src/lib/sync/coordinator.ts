@@ -14,7 +14,7 @@ export interface RelocationWriteContext {
   generation: number;
 }
 
-interface HeldRelocation<TBook extends { id: string }> {
+interface HeldRelocation<TBook extends { id: string; syncProgress?: boolean }> {
   book: TBook;
   location: RelocationPosition;
   seq: number;
@@ -22,7 +22,9 @@ interface HeldRelocation<TBook extends { id: string }> {
   error: unknown;
 }
 
-export interface ProgressSyncCoordinatorOptions<TBook extends { id: string }> {
+export interface ProgressSyncCoordinatorOptions<
+  TBook extends { id: string; syncProgress?: boolean },
+> {
   idleDelayMs?: number;
   getGeneration?: () => number;
   saveLocal: (
@@ -35,7 +37,7 @@ export interface ProgressSyncCoordinatorOptions<TBook extends { id: string }> {
   onStatusChanged?: () => Promise<void> | void;
 }
 
-export class ProgressSyncCoordinator<TBook extends { id: string }> {
+export class ProgressSyncCoordinator<TBook extends { id: string; syncProgress?: boolean }> {
   private readonly idleDelayMs: number;
   private readonly guards = new Set<SyncGuard>();
   private readonly lastSpineByBook = new Map<string, number>();
@@ -82,6 +84,12 @@ export class ProgressSyncCoordinator<TBook extends { id: string }> {
   isBookHeld(bookId: string): boolean {
     this.pruneInvalidatedHeldBooks();
     return this.heldBooks.has(bookId) || this.heldBooks.has(this.resolveBookId(bookId));
+  }
+
+  isHeldBookSyncable(bookId: string): boolean {
+    this.pruneInvalidatedHeldBooks();
+    const held = this.heldBooks.get(this.resolveBookId(bookId)) ?? this.heldBooks.get(bookId);
+    return held ? this.shouldSyncBook(held.book) : false;
   }
 
   getHeldWriteError(bookId?: string): unknown {
@@ -305,6 +313,10 @@ export class ProgressSyncCoordinator<TBook extends { id: string }> {
     return this.options.getGeneration?.() ?? 0;
   }
 
+  private shouldSyncBook(book: TBook): boolean {
+    return book.syncProgress !== false;
+  }
+
   private pruneInvalidatedHeldBooks(): void {
     if (!this.options.getGeneration || this.heldBooks.size === 0) return;
     const currentGen = this.options.getGeneration();
@@ -390,7 +402,11 @@ export class ProgressSyncCoordinator<TBook extends { id: string }> {
             generation,
             error,
           });
-          this.pendingUploadBooks.add(failedId);
+          if (this.shouldSyncBook(book)) {
+            this.pendingUploadBooks.add(failedId);
+          } else {
+            this.pendingUploadBooks.delete(failedId);
+          }
         } else {
           this.pruneInvalidatedHeldBooks();
         }
@@ -408,7 +424,11 @@ export class ProgressSyncCoordinator<TBook extends { id: string }> {
       if (isCurrent()) {
         const committedId = this.resolveBookId(book.id);
         this.persistedSpineByBook.set(committedId, location.spineIndex);
-        this.pendingUploadBooks.add(committedId);
+        if (this.shouldSyncBook(book)) {
+          this.pendingUploadBooks.add(committedId);
+        } else {
+          this.pendingUploadBooks.delete(committedId);
+        }
         this.latestWriteRevisionByBook.set(committedId, this.writeRevision);
         const held = this.heldBooks.get(committedId);
         if (held && held.seq <= seq) {
@@ -424,6 +444,13 @@ export class ProgressSyncCoordinator<TBook extends { id: string }> {
     if (this.destroyed) return Promise.resolve();
     this.pruneInvalidatedHeldBooks();
     const resolvedId = this.resolveBookId(book.id);
+    if (!this.shouldSyncBook(book)) {
+      this.lastSpineByBook.set(resolvedId, location.spineIndex);
+      const seq = (this.latestRelocationSeqByBook.get(resolvedId) ?? 0) + 1;
+      this.latestRelocationSeqByBook.set(resolvedId, seq);
+      const generation = this.currentGeneration();
+      return this.enqueueRelocationSave(book, location, seq, generation);
+    }
     const previousSpine =
       this.persistedSpineByBook.get(resolvedId) ?? this.lastSpineByBook.get(resolvedId);
     const shouldFlushImmediately =
@@ -560,10 +587,14 @@ export class ProgressSyncCoordinator<TBook extends { id: string }> {
         const syncedRevision = this.writeRevision;
         this.replayAfterActive = false;
         this.replayShowFeedback = false;
-        for (const heldId of this.heldBooks.keys()) {
-          this.overdueHeldBooks.add(heldId);
+        let hasSyncableHeldBooks = false;
+        for (const [heldId, held] of this.heldBooks) {
+          if (this.shouldSyncBook(held.book)) {
+            hasSyncableHeldBooks = true;
+            this.overdueHeldBooks.add(heldId);
+          }
         }
-        if (this.heldBooks.size > 0 && !showFeedback && !(await this.hasUnheldPendingUploads())) {
+        if (hasSyncableHeldBooks && !showFeedback && !(await this.hasUnheldPendingUploads())) {
           await this.options.onStatusChanged?.();
           if (this.destroyed) return;
           if (!this.replayAfterActive && this.requestedWriteRevision <= syncedRevision) {
