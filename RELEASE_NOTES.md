@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- test: align Android journey cold-boot launch mode check with system preference
 - fix: preserve offline reading progress when a downloaded EPUB changes on Kavita
 
 - feat: adjust paragraph indent and spacing in the EPUB reader
