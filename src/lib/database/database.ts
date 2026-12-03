@@ -9,7 +9,15 @@ import {
   type SQLiteDBConnection,
 } from '@capacitor-community/sqlite';
 import { toKavitaPageNumber } from '../sync/conflict';
+import { parseKavitaXPath } from '../reader/kavita-xpath';
 import { normalizeKavitaUtcTimestamp, sanitizeEpubFileName } from '../kavita/normalization';
+import {
+  extractNormalizedWorkIsbn,
+  hasSameChapterWorkIdentity,
+  hasSameWorkIdentity,
+  normalizeWorkChapterKey,
+  normalizeWorkIdentityText,
+} from '../kavita/work-identity';
 import {
   advanceSyncStorageEpoch,
   clearUnconfirmedUploads,
@@ -112,8 +120,55 @@ export function isBookDownloadOutdated(book: {
   return sizeMismatch || pagesMismatch;
 }
 
+function hasOutdatedLocalDownload(book: {
+  downloadPath: string | null;
+  downloadStatus: string;
+  pages: number;
+  remoteFileSize?: number | null;
+  downloadedBytes?: number | null;
+  downloadedPages?: number | null;
+  downloadOutdated?: boolean;
+}): boolean {
+  const hasDownload = Boolean(book.downloadPath) || book.downloadStatus === 'available';
+  if (!hasDownload) return false;
+  return Boolean(book.downloadOutdated) || isBookDownloadOutdated(book);
+}
+
+function scaleInProgressPageNumber(
+  pageNum: number,
+  sourcePages: number,
+  targetPages: number,
+): number {
+  if (pageNum <= 0 || sourcePages <= 0 || targetPages <= 0) return Math.max(0, pageNum);
+  if (sourcePages === targetPages) {
+    return Math.min(Math.max(0, targetPages - 1), pageNum);
+  }
+  const scaled = Math.max(1, Math.round((pageNum / sourcePages) * targetPages));
+  return Math.min(Math.max(0, targetPages - 1), scaled);
+}
+
+function scalePreservedPagesRead(
+  oldPages: number,
+  oldPagesRead: number,
+  newPages: number,
+  readingPercentage?: number | null,
+): number {
+  if (newPages <= 0) return oldPagesRead;
+  const completed =
+    (oldPages > 0 && oldPagesRead >= oldPages) ||
+    (typeof readingPercentage === 'number' && readingPercentage >= 1);
+  if (completed) {
+    return oldPages > 0 && newPages !== oldPages ? newPages : Math.max(oldPagesRead, newPages);
+  }
+  if (oldPages > 0 && oldPagesRead > 0 && oldPagesRead < oldPages && newPages !== oldPages) {
+    return scaleInProgressPageNumber(oldPagesRead, oldPages, newPages);
+  }
+  return oldPagesRead;
+}
+
 interface LineageCandidate {
   id: string;
+  libraryId: number;
   seriesId: number;
   chapterId: number;
   title: string;
@@ -123,9 +178,7 @@ interface LineageCandidate {
   syncProgress?: boolean;
 }
 
-function normalizeLineageText(value: string | null | undefined): string {
-  return (value ?? '').normalize('NFKC').trim().toLowerCase().replace(/\s+/g, ' ');
-}
+const normalizeLineageText = normalizeWorkIdentityText;
 
 function semanticLineageTitle(book: Pick<LineageCandidate, 'title' | 'chapterId'>): string {
   const trimmed = book.title.trim();
@@ -134,18 +187,11 @@ function semanticLineageTitle(book: Pick<LineageCandidate, 'title' | 'chapterId'
 }
 
 function normalizedChapterMarker(book: Pick<LineageCandidate, 'chapterKey'>): string | null {
-  const raw = book.chapterKey?.trim().toLowerCase();
-  if (!raw) return null;
-  if (raw.startsWith('isbn:')) {
-    const isbn = raw.slice('isbn:'.length).replace(/[\s-]+/g, '');
-    return isbn ? `isbn:${isbn}` : null;
-  }
-  return raw;
+  return normalizeWorkChapterKey(book.chapterKey);
 }
 
 function extractNormalizedIsbn(book: Pick<LineageCandidate, 'chapterKey'>): string | null {
-  const marker = normalizedChapterMarker(book);
-  return marker?.startsWith('isbn:') ? marker.slice('isbn:'.length) : null;
+  return extractNormalizedWorkIsbn(book.chapterKey);
 }
 
 function hasConflictingChapterIdentity(a: LineageCandidate, b: LineageCandidate): boolean {
@@ -176,7 +222,8 @@ const LINEAGE_KEY_TIERS: ReadonlyArray<(book: LineageCandidate) => string | null
   },
   (book) => {
     const marker = normalizedChapterMarker(book);
-    return marker ? `series-marker|${book.seriesId}|${marker}` : null;
+    if (!marker || marker.startsWith('isbn:')) return null;
+    return `series-marker|${book.seriesId}|${marker}|${semanticLineageTitle(book)}|${normalizeLineageText(book.author)}`;
   },
   (book) => {
     const title = semanticLineageTitle(book);
@@ -197,25 +244,37 @@ const LINEAGE_KEY_TIERS: ReadonlyArray<(book: LineageCandidate) => string | null
   },
 ];
 
+interface BookLineageMatchResult {
+  remapped: Map<string, string>;
+  sameIdMatchedIds: Set<string>;
+}
+
 function matchBookLineage(
   existing: readonly LineageCandidate[],
   incoming: readonly LineageCandidate[],
   preMatchedOldIds?: ReadonlySet<string>,
   preMatchedNewIds?: ReadonlySet<string>,
-): Map<string, string> {
-  const existingIds = new Set(existing.map((book) => book.id));
-  const incomingIds = new Set(incoming.map((book) => book.id));
+): BookLineageMatchResult {
+  const incomingById = new Map(incoming.map((book) => [book.id, book]));
   const matchedOld = new Set<string>(preMatchedOldIds);
   const matchedNew = new Set<string>(preMatchedNewIds);
-  for (const id of existingIds) {
-    if (incomingIds.has(id)) {
-      matchedOld.add(id);
-      matchedNew.add(id);
+  const sameIdMatchedIds = new Set<string>();
+  for (const oldBook of existing) {
+    if (matchedOld.has(oldBook.id)) continue;
+    const sameIdNew = incomingById.get(oldBook.id);
+    if (
+      sameIdNew &&
+      !matchedNew.has(sameIdNew.id) &&
+      hasSameChapterWorkIdentity(oldBook, sameIdNew)
+    ) {
+      matchedOld.add(oldBook.id);
+      matchedNew.add(sameIdNew.id);
+      sameIdMatchedIds.add(oldBook.id);
     }
   }
   const remapped = new Map<string, string>();
   if (matchedOld.size >= existing.length || matchedNew.size >= incoming.length) {
-    return remapped;
+    return { remapped, sameIdMatchedIds };
   }
 
   for (const tierKey of LINEAGE_KEY_TIERS) {
@@ -244,12 +303,31 @@ function matchBookLineage(
       if (matchedOld.has(oldBook.id) || matchedNew.has(newBook.id)) continue;
       if (oldBook.syncProgress === false || newBook.syncProgress === false) continue;
       if (hasConflictingChapterIdentity(oldBook, newBook)) continue;
+      if (oldBook.id === newBook.id) {
+        if (!hasSameWorkIdentity(oldBook, newBook)) continue;
+        matchedOld.add(oldBook.id);
+        matchedNew.add(newBook.id);
+        sameIdMatchedIds.add(oldBook.id);
+        continue;
+      }
       matchedOld.add(oldBook.id);
       matchedNew.add(newBook.id);
       remapped.set(oldBook.id, newBook.id);
     }
   }
-  return remapped;
+  return { remapped, sameIdMatchedIds };
+}
+
+function allocateRetainedOfflineBookId(oldId: string, occupiedIds: Set<string>): string {
+  const baseId = oldId.replace(/:offline(?:-\d+)?$/, '');
+  let candidate = `${baseId}:offline`;
+  let suffix = 2;
+  while (occupiedIds.has(candidate)) {
+    candidate = `${baseId}:offline-${suffix}`;
+    suffix += 1;
+  }
+  occupiedIds.add(candidate);
+  return candidate;
 }
 
 function hasBrowserReaderPreferences(
@@ -296,25 +374,47 @@ function recordLineageRemaps(
   serverId: string,
   incomingBooks: readonly Pick<BookRecord, 'id'>[],
   remapped: ReadonlyMap<string, string>,
+  displacedRetainedMoves?: ReadonlyMap<string, string>,
+  invalidatedIds?: ReadonlySet<string>,
 ): void {
-  for (const book of incomingBooks) {
-    recentLineageRemaps.delete(book.id);
-  }
+  const incomingIds = new Set(incomingBooks.map((book) => book.id));
+  const stepMoves = new Map<string, string>();
   for (const [oldId, newId] of remapped) {
-    if (oldId !== newId) {
-      recentLineageRemaps.set(oldId, newId);
+    if (oldId !== newId) stepMoves.set(oldId, newId);
+  }
+  if (displacedRetainedMoves) {
+    for (const [oldId, retainedId] of displacedRetainedMoves) {
+      if (oldId !== retainedId) stepMoves.set(oldId, retainedId);
     }
   }
   const prefix = `${serverId}:`;
-  for (const [oldId, targetId] of recentLineageRemaps) {
-    if (!oldId.startsWith(prefix)) continue;
-    let current = targetId;
-    const seen = new Set([oldId]);
-    while (recentLineageRemaps.has(current) && !seen.has(current)) {
-      seen.add(current);
-      current = recentLineageRemaps.get(current)!;
+  for (const [historicalId, currentId] of [...recentLineageRemaps.entries()]) {
+    if (!historicalId.startsWith(prefix) && !currentId.startsWith(prefix)) continue;
+    if (invalidatedIds?.has(currentId)) {
+      recentLineageRemaps.delete(historicalId);
+      continue;
     }
-    if (current !== targetId) recentLineageRemaps.set(oldId, current);
+    const nextId = stepMoves.get(currentId);
+    if (nextId !== undefined) {
+      if (nextId === historicalId) {
+        recentLineageRemaps.delete(historicalId);
+      } else {
+        recentLineageRemaps.set(historicalId, nextId);
+      }
+    }
+  }
+  for (const id of incomingIds) {
+    recentLineageRemaps.delete(id);
+  }
+  if (displacedRetainedMoves) {
+    for (const retainedId of displacedRetainedMoves.values()) {
+      recentLineageRemaps.delete(retainedId);
+    }
+  }
+  for (const [oldId, newId] of remapped) {
+    if (oldId !== newId && !incomingIds.has(oldId)) {
+      recentLineageRemaps.set(oldId, newId);
+    }
   }
 }
 
@@ -332,13 +432,7 @@ function clearServerLineageRemaps(serverId?: string): void {
 }
 
 function resolveRemappedBookId(bookId: string): string {
-  let current = bookId;
-  const seen = new Set<string>();
-  while (recentLineageRemaps.has(current) && !seen.has(current)) {
-    seen.add(current);
-    current = recentLineageRemaps.get(current)!;
-  }
-  return current;
+  return recentLineageRemaps.get(bookId) ?? bookId;
 }
 
 interface PendingPreferenceEntry {
@@ -409,8 +503,15 @@ function readerPreferenceKeys(bookId: string): [string, string, string] {
 
 interface ExistingBookIdentity {
   id: string;
+  libraryId: number;
+  seriesId: number;
   chapterId: number;
+  title: string;
+  author: string | null;
+  series: string | null;
+  chapterKey?: string | null;
   fileId?: number | null;
+  multiFileChapter?: boolean;
 }
 
 interface BookReconciliationPlan {
@@ -432,10 +533,23 @@ function findMatchingExistingBook<T extends ExistingBookIdentity>(
   existingRows: readonly T[],
   claimedExistingIds: ReadonlySet<string>,
   book: BookRecord,
+  verifyWorkIdentity: boolean,
 ): T | undefined {
   const candidates = existingRows.filter((row) => !claimedExistingIds.has(row.id));
   if (book.fileId != null) {
-    const exactMatches = candidates.filter((row) => row.fileId === book.fileId);
+    const exactMatches = candidates.filter((row) => {
+      if (row.fileId !== book.fileId) return false;
+      if (!verifyWorkIdentity) return true;
+      if (
+        (row.multiFileChapter || book.multiFileChapter) &&
+        row.libraryId === book.libraryId &&
+        row.seriesId === book.seriesId &&
+        row.chapterId === book.chapterId
+      ) {
+        return true;
+      }
+      return hasSameWorkIdentity(row, book);
+    });
     if (exactMatches.length > 0) {
       return [...exactMatches].sort((left, right) => {
         const leftChapter = left.chapterId === book.chapterId ? 0 : 1;
@@ -448,9 +562,22 @@ function findMatchingExistingBook<T extends ExistingBookIdentity>(
     }
     if (book.syncProgress !== false) {
       const legacyId = legacyChapterBookId(serverId, book);
-      const nullMatches = candidates.filter(
-        (row) => row.fileId == null && (row.id === book.id || row.id === legacyId),
-      );
+      const nullMatches = candidates.filter((row) => {
+        if (row.fileId != null) return false;
+        if (!verifyWorkIdentity) {
+          return row.id === book.id || row.id === legacyId;
+        }
+        if (book.multiFileChapter && (book.chapterEpubIndex ?? 0) === 0) {
+          if (row.id !== book.id && row.id !== legacyId) return false;
+          const rowAuthor = normalizeLineageText(row.author);
+          const bookAuthor = normalizeLineageText(book.author);
+          if (rowAuthor && bookAuthor && rowAuthor !== bookAuthor) return false;
+          const rowSeries = normalizeLineageText(row.series);
+          const bookSeries = normalizeLineageText(book.series);
+          return !rowSeries || !bookSeries || rowSeries === bookSeries;
+        }
+        return row.id === book.id && hasSameWorkIdentity(row, book);
+      });
       if (nullMatches.length > 0) {
         return [...nullMatches].sort((left, right) => {
           const leftId = left.id === book.id ? 0 : 1;
@@ -461,21 +588,34 @@ function findMatchingExistingBook<T extends ExistingBookIdentity>(
     }
     return undefined;
   }
-  return candidates.find((row) => row.id === book.id && row.fileId == null);
+  return candidates.find(
+    (row) =>
+      row.id === book.id &&
+      row.fileId == null &&
+      (!verifyWorkIdentity || hasSameWorkIdentity(row, book)),
+  );
 }
 
 function planBookFileReconciliation<T extends ExistingBookIdentity>(
   serverId: string,
   existingRows: readonly T[],
   incomingBooks: readonly BookRecord[],
+  options?: { verifyWorkIdentity?: boolean },
 ): BookReconciliationPlan {
+  const verifyWorkIdentity = options?.verifyWorkIdentity ?? true;
   const incomingById = new Map(incomingBooks.map((book) => [book.id, book]));
   const matchedOldIdByIncomingId = new Map<string, string>();
   const claimedExistingIds = new Set<string>();
   const rekeys: Array<{ oldId: string; newId: string }> = [];
 
   for (const book of incomingById.values()) {
-    const matched = findMatchingExistingBook(serverId, existingRows, claimedExistingIds, book);
+    const matched = findMatchingExistingBook(
+      serverId,
+      existingRows,
+      claimedExistingIds,
+      book,
+      verifyWorkIdentity,
+    );
     if (!matched) continue;
     claimedExistingIds.add(matched.id);
     matchedOldIdByIncomingId.set(book.id, matched.id);
@@ -485,7 +625,17 @@ function planBookFileReconciliation<T extends ExistingBookIdentity>(
   }
 
   const evictedIds = existingRows
-    .filter((row) => !claimedExistingIds.has(row.id) && incomingById.has(row.id))
+    .filter((row) => {
+      if (claimedExistingIds.has(row.id)) return false;
+      const incomingBook = incomingById.get(row.id);
+      if (!incomingBook) return false;
+      if (!verifyWorkIdentity) return true;
+      return (
+        hasSameWorkIdentity(row, incomingBook) &&
+        (row.fileId != null || incomingBook.fileId != null) &&
+        row.fileId !== incomingBook.fileId
+      );
+    })
     .map((row) => row.id);
 
   return {
@@ -540,14 +690,23 @@ async function executeNativeQuery(
   );
 }
 
+function normalizeChapterLabel(value: unknown): string | null {
+  if (typeof value !== 'string') return null;
+  const trimmed = value.trim();
+  return trimmed ? trimmed : null;
+}
+
 function parseReadingStateRow(row: Record<string, unknown> | undefined): StoredReadingState | null {
   if (!row) return null;
   return {
     cfi: String(row.cfi),
     xpath: row.kavita_xpath ? String(row.kavita_xpath) : null,
     percentage: Number(row.percentage),
+    chapterLabel: normalizeChapterLabel(row.chapter_label),
     localUpdatedAt: String(row.local_updated_at),
     syncedLocalUpdatedAt: row.synced_local_updated_at ? String(row.synced_local_updated_at) : null,
+    serverPageNum: parseNullableInteger(row.server_page_num),
+    serverXpath: row.server_xpath ? String(row.server_xpath) : null,
     serverUpdatedAt: row.server_updated_at
       ? normalizeKavitaUtcTimestamp(String(row.server_updated_at))
       : null,
@@ -598,6 +757,10 @@ function readBrowserState(): BrowserDatabaseState {
                 bookId,
                 {
                   ...row,
+                  chapterLabel: normalizeChapterLabel(row.chapterLabel),
+                  serverPageNum: parseNullableInteger(row.serverPageNum),
+                  serverXpath:
+                    typeof row.serverXpath === 'string' && row.serverXpath ? row.serverXpath : null,
                   serverUpdatedAt: normalizeKavitaUtcTimestamp(row.serverUpdatedAt),
                 },
               ] as const,
@@ -691,16 +854,6 @@ async function withNativeWrite<T>(
       ? operation(db, targetEpoch)
       : fallback,
   );
-}
-
-async function runNativeWriteTransaction(
-  tasks: readonly capTask[],
-  shouldRun?: () => boolean,
-): Promise<void> {
-  await withNativeWrite(undefined, async (db) => {
-    if (shouldRun && !shouldRun()) return;
-    await runNativeStatementSet(db, tasks);
-  });
 }
 
 async function runNativeWriteStatement(
@@ -1365,6 +1518,12 @@ export type MigrationConnection = Pick<SQLiteDBConnection, 'execute' | 'getVersi
   Partial<Pick<SQLiteDBConnection, 'query'>>;
 
 const LATEST_SCHEMA_VERSION = migrations[migrations.length - 1]!.version;
+const V1_READING_STATE_COLUMNS = [
+  { name: 'chapter_label', definition: 'TEXT' },
+  { name: 'server_page_num', definition: 'INTEGER' },
+  { name: 'server_xpath', definition: 'TEXT' },
+  { name: 'server_updated_at', definition: 'TEXT' },
+] as const;
 const REQUIRED_BOOK_COLUMNS = [
   ...V8_BOOK_COLUMNS,
   ...V9_BOOK_COLUMNS,
@@ -1462,6 +1621,7 @@ async function buildIdempotentMigrationSql(
   }
 
   const booksColumns = columnsByTable.get('books');
+  const readingStateColumns = columnsByTable.get('reading_state');
   const pendingColumnsByTable = new Map<string, Set<string>>();
   const hasColumn = (table: string, column: string): boolean =>
     Boolean(
@@ -1476,6 +1636,14 @@ async function buildIdempotentMigrationSql(
     staged.add(column);
   };
 
+  const predecessorReadingStateStatements =
+    migration.version === 7 && readingStateColumns && readingStateColumns.size > 0
+      ? V1_READING_STATE_COLUMNS.flatMap((column) => {
+          if (hasColumn('reading_state', column.name)) return [];
+          stageColumn('reading_state', column.name);
+          return [`ALTER TABLE reading_state ADD COLUMN ${column.name} ${column.definition};`];
+        })
+      : [];
   const predecessorBookColumns =
     migration.version === 9
       ? V8_BOOK_COLUMNS
@@ -1483,8 +1651,9 @@ async function buildIdempotentMigrationSql(
         ? [...V8_BOOK_COLUMNS, ...V9_BOOK_COLUMNS]
         : [];
   let addedMissingV9Column = false;
-  const predecessorStatements =
-    booksColumns && booksColumns.size > 0
+  const predecessorStatements = [
+    ...predecessorReadingStateStatements,
+    ...(booksColumns && booksColumns.size > 0
       ? predecessorBookColumns.flatMap((column) => {
           if (hasColumn('books', column.name)) return [];
           stageColumn('books', column.name);
@@ -1493,7 +1662,8 @@ async function buildIdempotentMigrationSql(
           }
           return [`ALTER TABLE books ADD COLUMN ${column.name} ${column.definition};`];
         })
-      : [];
+      : []),
+  ];
   const missingV9Index =
     migration.version === 10 &&
     booksColumns &&
@@ -2083,29 +2253,74 @@ export async function reconcileBooks(
       const incomingList = [...incoming.values()];
       const existing = state.books.filter((book) => book.serverId === serverId);
       const existingById = new Map(existing.map((book) => [book.id, book]));
-      const plan = planBookFileReconciliation(serverId, existing, incomingList);
+      const plan = planBookFileReconciliation(serverId, existing, incomingList, {
+        verifyWorkIdentity: !preserveMissing,
+      });
       const preMatchedOldIds = new Set<string>([...plan.claimedExistingIds, ...plan.evictedIds]);
       const preMatchedNewIds = new Set<string>([
         ...plan.matchedOldIdByIncomingId.keys(),
         ...plan.evictedIds,
       ]);
-      const lineageRemapped = preserveMissing
-        ? new Map<string, string>()
+      const lineageResult = preserveMissing
+        ? { remapped: new Map<string, string>(), sameIdMatchedIds: new Set<string>() }
         : matchBookLineage(existing, incomingList, preMatchedOldIds, preMatchedNewIds);
+      const lineageRemapped = lineageResult.remapped;
+      const sameIdMatchedIds = lineageResult.sameIdMatchedIds;
 
-      remapped = new Map<string, string>();
+      const remappedResult = new Map<string, string>();
       for (const { oldId, newId } of plan.rekeys) {
-        if (oldId !== newId) remapped.set(oldId, newId);
+        if (oldId !== newId) remappedResult.set(oldId, newId);
       }
       for (const [oldId, newId] of lineageRemapped) {
-        remapped.set(oldId, newId);
+        remappedResult.set(oldId, newId);
       }
+      remapped = remappedResult;
       const lineageRemappedFromNewId = new Map<string, string>();
       for (const [oldId, newId] of lineageRemapped) lineageRemappedFromNewId.set(newId, oldId);
+      const remappedFromNewId = new Map<string, string>();
+      for (const [oldId, newId] of remapped) remappedFromNewId.set(newId, oldId);
 
       const previousReadingState = { ...state.readingState };
       const previousSyncQueue = { ...state.syncQueue };
       const previousPreferences = { ...state.preferences };
+      const snapshotStateForLocalCheck: BrowserDatabaseState = {
+        ...state,
+        readingState: previousReadingState,
+        syncQueue: previousSyncQueue,
+        preferences: previousPreferences,
+      };
+
+      const evictedSet = new Set<string>(plan.evictedIds);
+      const displacedRetainedMoves = new Map<string, string>();
+      const displacedRetainedBooks: BookRecord[] = [];
+      const displacedEvictedIds: string[] = [];
+      if (!preserveMissing) {
+        const occupiedIds = new Set<string>([...existingById.keys(), ...incoming.keys()]);
+        for (const book of existing) {
+          if (
+            !incoming.has(book.id) ||
+            plan.claimedExistingIds.has(book.id) ||
+            evictedSet.has(book.id) ||
+            sameIdMatchedIds.has(book.id) ||
+            remapped.has(book.id)
+          ) {
+            continue;
+          }
+          if (hasBrowserLocalData(snapshotStateForLocalCheck, book)) {
+            const retainedId = allocateRetainedOfflineBookId(book.id, occupiedIds);
+            displacedRetainedMoves.set(book.id, retainedId);
+            displacedRetainedBooks.push({
+              ...withoutRemoteProgressMarkers(book),
+              id: retainedId,
+              remoteAvailable: false,
+            });
+          } else {
+            displacedEvictedIds.push(book.id);
+          }
+        }
+      }
+
+      const recordedInvalidatedIds = new Set<string>([...plan.evictedIds, ...displacedEvictedIds]);
 
       const clearBookLocalArtifacts = (bookId: string): void => {
         delete state.readingState[bookId];
@@ -2115,59 +2330,109 @@ export async function reconcileBooks(
         }
       };
 
-      for (const evictedId of plan.evictedIds) {
+      for (const evictedId of [...plan.evictedIds, ...displacedEvictedIds]) {
         clearBookLocalArtifacts(evictedId);
       }
+      // Phase 1: vacate all moving and displaced-retained source slots first so swaps/shifts never clobber.
+      for (const oldId of [...remapped.keys(), ...displacedRetainedMoves.keys()]) {
+        clearBookLocalArtifacts(oldId);
+      }
 
+      // Phase 2A: populate displaced-retained offline slots with their original local artifacts.
+      for (const [oldId, retainedId] of displacedRetainedMoves) {
+        const retainedReading = previousReadingState[oldId];
+        if (retainedReading) {
+          state.readingState[retainedId] = { ...retainedReading };
+        }
+        const retainedQueue = previousSyncQueue[oldId];
+        if (retainedQueue) {
+          state.syncQueue[retainedId] = {
+            ...retainedQueue,
+            bookId: retainedId,
+          };
+        }
+        for (const prefix of READER_PREFERENCE_PREFIXES) {
+          const oldVal = previousPreferences[`${prefix}${oldId}`];
+          if (oldVal !== undefined) {
+            state.preferences[`${prefix}${retainedId}`] = oldVal;
+          }
+        }
+      }
+
+      // Phase 2B: populate active remapped target slots cleanly without mixing another book's prior artifacts.
       for (const [oldId, newId] of remapped) {
         const newBook = incoming.get(newId);
         const oldBook = existingById.get(oldId);
         if (!newBook || !oldBook) continue;
-        if (!incoming.has(oldId)) {
-          clearBookLocalArtifacts(oldId);
-        }
         const migratedReading = previousReadingState[oldId];
         if (migratedReading) {
           state.readingState[newId] = {
             ...migratedReading,
             ...(newBook.syncProgress === false ? { pendingSync: false } : {}),
           };
+        } else if (existingById.has(newId)) {
+          delete state.readingState[newId];
         }
         const oldQueue = previousSyncQueue[oldId];
         if (oldQueue) {
           if (newBook.syncProgress === false) {
             delete state.syncQueue[newId];
           } else {
-            const oldCompleted = oldBook.pages > 0 && oldBook.pagesRead >= oldBook.pages;
-            const nextPagesRead =
-              oldCompleted && newBook.pages > oldBook.pages ? newBook.pages : oldBook.pagesRead;
+            const oldHasDownload =
+              Boolean(oldBook.downloadPath) || oldBook.downloadStatus === 'available';
+            const oldDownloadedPages = oldHasDownload
+              ? (oldBook.downloadedPages ?? (oldBook.pages > 0 ? oldBook.pages : null))
+              : null;
+            const nextPagesRead = scalePreservedPagesRead(
+              oldBook.pages,
+              oldBook.pagesRead,
+              newBook.pages,
+              migratedReading?.percentage ?? null,
+            );
             state.syncQueue[newId] = {
               ...oldQueue,
               bookId: newId,
               serverId,
-              payloadJson: updatePendingProgressRouting(oldQueue.payloadJson, {
-                libraryId: newBook.libraryId,
-                seriesId: newBook.seriesId,
-                volumeId: newBook.volumeId,
-                chapterId: newBook.chapterId,
-                pages: newBook.pages,
-                pagesRead: nextPagesRead,
-              }),
+              payloadJson: updatePendingProgressRouting(
+                oldQueue.payloadJson,
+                {
+                  libraryId: newBook.libraryId,
+                  seriesId: newBook.seriesId,
+                  volumeId: newBook.volumeId,
+                  chapterId: newBook.chapterId,
+                  pages: newBook.pages,
+                  pagesRead: nextPagesRead,
+                  downloadedPages: oldDownloadedPages,
+                  downloadPath: oldBook.downloadPath,
+                  downloadStatus: oldBook.downloadStatus,
+                  percentage: migratedReading?.percentage ?? null,
+                },
+                { sourcePages: oldBook.pages, persistBaseline: true },
+              ),
               attemptCount: 0,
               lastAttemptAt: null,
               lastError: null,
             };
           }
+        } else if (existingById.has(newId)) {
+          delete state.syncQueue[newId];
         }
         for (const prefix of READER_PREFERENCE_PREFIXES) {
           const oldKey = `${prefix}${oldId}`;
           const newKey = `${prefix}${newId}`;
+          const unclaimedTargetPref = existingById.has(newId)
+            ? undefined
+            : previousPreferences[newKey];
           const mergedPref = mergeReaderPreferenceValue(
             prefix,
             previousPreferences[oldKey],
-            state.preferences[newKey],
+            unclaimedTargetPref,
           );
-          if (mergedPref !== undefined) state.preferences[newKey] = mergedPref;
+          if (mergedPref !== undefined) {
+            state.preferences[newKey] = mergedPref;
+          } else if (existingById.has(newId)) {
+            delete state.preferences[newKey];
+          }
         }
       }
 
@@ -2177,9 +2442,12 @@ export async function reconcileBooks(
       );
       const retained = preserveMissing
         ? unmatched
-        : unmatched
-            .filter((book) => hasBrowserLocalData(state, book))
-            .map((book) => ({ ...withoutRemoteProgressMarkers(book), remoteAvailable: false }));
+        : [
+            ...displacedRetainedBooks,
+            ...unmatched
+              .filter((book) => hasBrowserLocalData(snapshotStateForLocalCheck, book))
+              .map((book) => ({ ...withoutRemoteProgressMarkers(book), remoteAvailable: false })),
+          ];
       if (!preserveMissing) {
         const retainedIds = new Set(retained.map((book) => book.id));
         for (const book of unmatched) {
@@ -2193,7 +2461,9 @@ export async function reconcileBooks(
       const began = snapshotStartedAt ? Date.parse(snapshotStartedAt) : Infinity;
       const merged = incomingList.map((book) => {
         const sourceOldId =
-          lineageRemappedFromNewId.get(book.id) ?? plan.matchedOldIdByIncomingId.get(book.id);
+          remappedFromNewId.get(book.id) ??
+          plan.matchedOldIdByIncomingId.get(book.id) ??
+          (sameIdMatchedIds.has(book.id) ? book.id : undefined);
         const previous = sourceOldId ? existingById.get(sourceOldId) : undefined;
         const incomingRemoteSize = book.remoteFileSize ?? book.fileSize;
         if (!previous) {
@@ -2228,8 +2498,12 @@ export async function reconcileBooks(
           ((localUpdatedAt !== null && Date.parse(localUpdatedAt) >= began) ||
             (serverUpdatedAt !== null && Date.parse(serverUpdatedAt) >= began));
         const localOnlyProgress = book.syncProgress === false || previous.syncProgress === false;
+        const remappedChapterChanged =
+          lineageRemappedFromNewId.has(book.id) ||
+          (remappedFromNewId.has(book.id) &&
+            (previous.chapterId !== book.chapterId || previous.seriesId !== book.seriesId));
         const remappedWithLocalProgress =
-          lineageRemappedFromNewId.has(book.id) &&
+          remappedChapterChanged &&
           book.pagesRead === 0 &&
           !book.lastReadAt &&
           (previous.pagesRead > 0 || Boolean(reading));
@@ -2249,10 +2523,46 @@ export async function reconcileBooks(
           ? (previous.downloadedPages ?? (previous.pages > 0 ? previous.pages : null))
           : null;
         const remoteFileSize = incomingRemoteSize ?? previous.remoteFileSize ?? null;
-        const preservedPagesRead =
-          previous.pages > 0 && previous.pagesRead >= previous.pages && book.pages > previous.pages
-            ? book.pages
-            : previous.pagesRead;
+        const isLegacyMultiFileSplit =
+          previous.fileId == null && !previous.multiFileChapter && Boolean(book.multiFileChapter);
+        const preservedPagesRead = isLegacyMultiFileSplit
+          ? previous.pagesRead
+          : scalePreservedPagesRead(
+              previous.pages,
+              previous.pagesRead,
+              book.pages,
+              reading?.percentage ?? null,
+            );
+        const nextPagesRead = preserveProgress ? preservedPagesRead : book.pagesRead;
+        if (!remapped.has(previous.id) && state.syncQueue[book.id]) {
+          if (book.syncProgress === false) {
+            delete state.syncQueue[book.id];
+          } else {
+            const currentQueue = state.syncQueue[book.id]!;
+            state.syncQueue[book.id] = {
+              ...currentQueue,
+              payloadJson: updatePendingProgressRouting(
+                currentQueue.payloadJson,
+                {
+                  libraryId: book.libraryId,
+                  seriesId: book.seriesId,
+                  volumeId: book.volumeId,
+                  chapterId: book.chapterId,
+                  pages: book.pages,
+                  pagesRead: nextPagesRead,
+                  downloadedPages: isLegacyMultiFileSplit ? null : downloadedPages,
+                  downloadPath: previous.downloadPath,
+                  downloadStatus: previous.downloadStatus,
+                  percentage: reading?.percentage ?? null,
+                },
+                {
+                  sourcePages: isLegacyMultiFileSplit ? book.pages : previous.pages,
+                  persistBaseline: !isLegacyMultiFileSplit,
+                },
+              ),
+            };
+          }
+        }
         return {
           ...withoutRemoteProgressMarkers(previous),
           ...book,
@@ -2271,7 +2581,7 @@ export async function reconcileBooks(
           ...(sourceOldId && sourceOldId !== book.id && book.coverKey === undefined
             ? { coverKey: null }
             : {}),
-          pagesRead: preserveProgress ? preservedPagesRead : book.pagesRead,
+          pagesRead: nextPagesRead,
           lastReadAt: preserveReadDate ? previous.lastReadAt : book.lastReadAt,
           sortOrder: book.sortOrder ?? null,
           minNumber: book.minNumber ?? null,
@@ -2283,9 +2593,26 @@ export async function reconcileBooks(
         ...merged,
         ...retained,
       ];
+      recordLineageRemaps(
+        serverId,
+        books,
+        remapped,
+        displacedRetainedMoves,
+        recordedInvalidatedIds,
+      );
     });
-    recordLineageRemaps(serverId, books, remapped);
-    for (const oldId of remapped.keys()) {
+    const staleJournalIds = new Set<string>(remapped.keys());
+    const postState = readBrowserState();
+    for (const book of postState.books) {
+      if (
+        book.serverId === serverId &&
+        book.remoteAvailable === false &&
+        book.id.includes(':offline')
+      ) {
+        staleJournalIds.add(book.id.replace(/:offline(?:-\d+)?$/, ''));
+      }
+    }
+    for (const oldId of staleJournalIds) {
       await deleteUnconfirmedUpload(serverId, oldId);
     }
     return remapped;
@@ -2346,7 +2673,16 @@ const replaceBookStatement = `INSERT INTO books
    pages_read=CASE
      WHEN books.sync_progress=0 OR excluded.sync_progress=0 OR ?=0 OR ${preserveReadingProgress} THEN
        CASE
-         WHEN books.pages>0 AND books.pages_read>=books.pages AND excluded.pages>books.pages THEN excluded.pages
+         WHEN books.pages>0 AND books.pages_read>=books.pages AND excluded.pages>0
+           AND NOT (books.file_id IS NULL AND books.multi_file_chapter=0 AND excluded.multi_file_chapter=1)
+           THEN excluded.pages
+         WHEN books.pages>0 AND books.pages_read>0 AND books.pages_read<books.pages AND excluded.pages>0 AND excluded.pages<>books.pages
+           AND NOT (books.file_id IS NULL AND books.multi_file_chapter=0 AND excluded.multi_file_chapter=1)
+           THEN
+           MIN(
+             MAX(0, excluded.pages - 1),
+             MAX(1, CAST((CAST(books.pages_read AS REAL) * excluded.pages) / books.pages + 0.5 AS INTEGER))
+           )
          ELSE books.pages_read
        END
      ELSE excluded.pages_read
@@ -2635,13 +2971,23 @@ async function queryExistingBookIdentities(
   db: Pick<SQLiteDBConnection, 'query'>,
   serverId: string,
 ): Promise<ExistingBookIdentity[]> {
-  const result = await db.query('SELECT id, chapter_id, file_id FROM books WHERE server_id = ?', [
-    serverId,
-  ]);
+  const result = await db.query(
+    `SELECT id, library_id, series_id, chapter_id, file_id, multi_file_chapter,
+       title, author, series, chapter_key
+     FROM books WHERE server_id = ?`,
+    [serverId],
+  );
   return (result.values ?? []).map((row) => ({
     id: String(row.id),
+    libraryId: Number(row.library_id ?? 0),
+    seriesId: Number(row.series_id ?? 0),
     chapterId: Number(row.chapter_id),
+    title: row.title == null ? '' : String(row.title),
+    author: row.author ? String(row.author) : null,
+    series: row.series ? String(row.series) : null,
+    chapterKey: row.chapter_key ? String(row.chapter_key) : null,
     fileId: parseNullableInteger(row.file_id),
+    multiFileChapter: Number(row.multi_file_chapter ?? 0) !== 0,
   }));
 }
 
@@ -2740,6 +3086,7 @@ export async function replaceBooksInTransaction(
         serverId,
         await queryExistingBookIdentities(queryDb, serverId),
         books,
+        { verifyWorkIdentity: false },
       );
       const schema =
         plan.rekeys.length > 0
@@ -2790,6 +3137,7 @@ interface ExistingBookSnapshot extends LineageCandidate {
   libraryId: number;
   volumeId: number;
   fileId: number | null;
+  multiFileChapter: boolean;
   pages: number;
   pagesRead: number;
   createdAt: string;
@@ -2829,15 +3177,25 @@ export async function reconcileBooksInTransaction(
     }
     const remapped = new Map<string, string>();
     let lineageRemapped = new Map<string, string>();
-    let identityTasks: capTask[] = [];
+    let matchedOldIdByIncomingId: ReadonlyMap<string, string> | undefined;
+    const displacedRetainedMoves = new Map<string, string>();
+    const displacedEvictedIds: string[] = [];
+    let evictedIds: string[] = [];
+    let sqlFallbackIdentityTasks: capTask[] = [];
     let schema = DEFAULT_IDENTITY_MIGRATION_SCHEMA;
     const existingById = new Map<string, ExistingBookSnapshot>();
     const readingByBookId = new Map<
       string,
-      { localUpdatedAt: string; serverUpdatedAt: string | null; pendingSync: boolean }
+      {
+        localUpdatedAt: string;
+        serverUpdatedAt: string | null;
+        pendingSync: boolean;
+        percentage: number | null;
+      }
     >();
     const syncPayloadByBookId = new Map<string, string>();
     const readerPreferences = new Map<string, string>();
+    const studyBookIds = new Set<string>();
 
     if (typeof db.query === 'function') {
       const queryDb = { query: db.query.bind(db) };
@@ -2845,7 +3203,7 @@ export async function reconcileBooksInTransaction(
         const existingRows =
           (
             await queryDb.query(
-              `SELECT id, library_id, series_id, volume_id, chapter_id, file_id, sync_progress,
+              `SELECT id, library_id, series_id, volume_id, chapter_id, file_id, multi_file_chapter, sync_progress,
                 title, author, series, pages, pages_read, created_at, last_read_at,
                 download_path, download_status, file_size, remote_file_size,
                 downloaded_bytes, downloaded_pages, chapter_key
@@ -2861,6 +3219,7 @@ export async function reconcileBooksInTransaction(
             volumeId: Number(row.volume_id ?? 0),
             chapterId: Number(row.chapter_id ?? 0),
             fileId: parseNullableInteger(row.file_id),
+            multiFileChapter: Number(row.multi_file_chapter ?? 0) !== 0,
             syncProgress: Number(row.sync_progress ?? 1) !== 0,
             title: row.title == null ? '' : String(row.title),
             author: row.author ? String(row.author) : null,
@@ -2884,43 +3243,70 @@ export async function reconcileBooksInTransaction(
       }
 
       const existingSnapshots = [...existingById.values()];
-      const plan = hasFileIds
-        ? planBookFileReconciliation(serverId, existingSnapshots, books)
-        : null;
+      const plan =
+        !preserveMissing || hasFileIds
+          ? planBookFileReconciliation(serverId, existingSnapshots, books, {
+              verifyWorkIdentity: !preserveMissing,
+            })
+          : null;
       if ((plan && plan.rekeys.length > 0) || !preserveMissing) {
         schema = await queryIdentityMigrationSchema(queryDb);
       }
       if (plan) {
-        identityTasks = plannedNativeIdentityTasks(serverId, plan, schema);
+        matchedOldIdByIncomingId = plan.matchedOldIdByIncomingId;
+        evictedIds = plan.evictedIds;
         for (const { oldId, newId } of plan.rekeys) {
           if (oldId !== newId) remapped.set(oldId, newId);
         }
       }
 
-      if (!preserveMissing) {
+      if (!preserveMissing || hasFileIds) {
         const preMatchedOldIds = plan
           ? new Set<string>([...plan.claimedExistingIds, ...plan.evictedIds])
           : undefined;
         const preMatchedNewIds = plan
           ? new Set<string>([...plan.matchedOldIdByIncomingId.keys(), ...plan.evictedIds])
           : undefined;
-        lineageRemapped = matchBookLineage(
-          existingSnapshots,
-          books,
-          preMatchedOldIds,
-          preMatchedNewIds,
-        );
+        const lineageResult = preserveMissing
+          ? { remapped: new Map<string, string>(), sameIdMatchedIds: new Set<string>() }
+          : matchBookLineage(existingSnapshots, books, preMatchedOldIds, preMatchedNewIds);
+        lineageRemapped = lineageResult.remapped;
         for (const [oldId, newId] of lineageRemapped) {
           remapped.set(oldId, newId);
         }
 
-        const prefKeysToLoad: string[] = [];
-        if (lineageRemapped.size > 0) {
-          for (const [oldId, newId] of lineageRemapped) {
-            for (const prefix of READER_PREFERENCE_PREFIXES) {
-              prefKeysToLoad.push(`${prefix}${oldId}`, `${prefix}${newId}`);
-            }
+        const incomingIds = new Set(books.map((book) => book.id));
+        const evictedSet = new Set(evictedIds);
+        const displacedCandidates = preserveMissing
+          ? []
+          : existingSnapshots.filter(
+              (row) =>
+                incomingIds.has(row.id) &&
+                !(plan?.claimedExistingIds.has(row.id) ?? false) &&
+                !evictedSet.has(row.id) &&
+                !lineageResult.sameIdMatchedIds.has(row.id) &&
+                !remapped.has(row.id),
+            );
+
+        const prefKeysToLoadSet = new Set<string>();
+        for (const [oldId, newId] of remapped) {
+          for (const prefix of READER_PREFERENCE_PREFIXES) {
+            prefKeysToLoadSet.add(`${prefix}${oldId}`);
+            prefKeysToLoadSet.add(`${prefix}${newId}`);
           }
+        }
+        for (const candidate of displacedCandidates) {
+          for (const prefix of READER_PREFERENCE_PREFIXES) {
+            prefKeysToLoadSet.add(`${prefix}${candidate.id}`);
+          }
+        }
+        const prefKeysToLoad = [...prefKeysToLoadSet];
+
+        const hasInPlacePageChange = books.some((book) => {
+          const prior = existingById.get(plan?.matchedOldIdByIncomingId.get(book.id) ?? book.id);
+          return prior && prior.pages > 0 && book.pages > 0 && prior.pages !== book.pages;
+        });
+        if (remapped.size > 0 || displacedCandidates.length > 0 || hasInPlacePageChange) {
           const prefChunks: Promise<DBSQLiteValues>[] = [];
           for (let offset = 0; offset < prefKeysToLoad.length; offset += 450) {
             const chunk = prefKeysToLoad.slice(offset, offset + 450);
@@ -2931,9 +3317,32 @@ export async function reconcileBooksInTransaction(
               ),
             );
           }
-          const [readingRows, queueRows, ...prefResults] = await Promise.all([
+          const studyQueries: Promise<DBSQLiteValues>[] = [];
+          if (displacedCandidates.length > 0) {
+            if (schema.studyTables.has('annotations')) {
+              studyQueries.push(
+                queryDb.query(
+                  `SELECT DISTINCT book_id FROM annotations
+                   WHERE book_id IN (SELECT id FROM books WHERE server_id=?)
+                     AND sync_state != 'pending_delete'`,
+                  [serverId],
+                ),
+              );
+            }
+            if (schema.studyTables.has('bookmarks')) {
+              studyQueries.push(
+                queryDb.query(
+                  `SELECT DISTINCT book_id FROM bookmarks
+                   WHERE book_id IN (SELECT id FROM books WHERE server_id=?)
+                     AND sync_state != 'pending_delete'`,
+                  [serverId],
+                ),
+              );
+            }
+          }
+          const [readingRows, queueRows, ...restResults] = await Promise.all([
             queryDb.query(
-              `SELECT book_id, local_updated_at, server_updated_at, pending_sync
+              `SELECT book_id, local_updated_at, server_updated_at, pending_sync, percentage
               FROM reading_state WHERE book_id IN (SELECT id FROM books WHERE server_id=?)`,
               [serverId],
             ),
@@ -2943,7 +3352,10 @@ export async function reconcileBooksInTransaction(
               [serverId],
             ),
             ...prefChunks,
+            ...studyQueries,
           ]);
+          const prefResults = restResults.slice(0, prefChunks.length);
+          const studyResults = restResults.slice(prefChunks.length);
           for (const row of readingRows.values ?? []) {
             readingByBookId.set(String(row.book_id), {
               localUpdatedAt: String(row.local_updated_at),
@@ -2951,6 +3363,7 @@ export async function reconcileBooksInTransaction(
                 ? normalizeKavitaUtcTimestamp(String(row.server_updated_at))
                 : null,
               pendingSync: Number(row.pending_sync) === 1,
+              percentage: row.percentage == null ? null : Number(row.percentage),
             });
           }
           for (const row of queueRows.values ?? []) {
@@ -2959,6 +3372,11 @@ export async function reconcileBooksInTransaction(
           for (const prefRows of prefResults) {
             for (const row of prefRows.values ?? []) {
               readerPreferences.set(String(row.key), String(row.value));
+            }
+          }
+          for (const studyRows of studyResults) {
+            for (const row of studyRows.values ?? []) {
+              studyBookIds.add(String(row.book_id));
             }
           }
         }
@@ -2977,9 +3395,32 @@ export async function reconcileBooksInTransaction(
             );
           }
         }
+
+        if (displacedCandidates.length > 0) {
+          const occupiedIds = new Set<string>([...existingById.keys(), ...incomingIds]);
+          for (const candidate of displacedCandidates) {
+            const hasDownload =
+              Boolean(candidate.downloadPath) || candidate.downloadStatus === 'available';
+            const hasPrefs = READER_PREFERENCE_PREFIXES.some((prefix) =>
+              hasNonEmptyReaderPreferenceValue(readerPreferences.get(`${prefix}${candidate.id}`)),
+            );
+            const hasLocalData =
+              hasDownload ||
+              readingByBookId.has(candidate.id) ||
+              syncPayloadByBookId.has(candidate.id) ||
+              hasPrefs ||
+              studyBookIds.has(candidate.id);
+            if (hasLocalData) {
+              const retainedId = allocateRetainedOfflineBookId(candidate.id, occupiedIds);
+              displacedRetainedMoves.set(candidate.id, retainedId);
+            } else {
+              displacedEvictedIds.push(candidate.id);
+            }
+          }
+        }
       }
     } else if (hasFileIds) {
-      identityTasks = sqlOnlyIdentityTasks(serverId, books);
+      sqlFallbackIdentityTasks = sqlOnlyIdentityTasks(serverId, books);
     }
     if (
       retiredConnections.has(db) ||
@@ -2994,7 +3435,10 @@ export async function reconcileBooksInTransaction(
 
     const lineageRemappedFromNewId = new Map<string, string>();
     for (const [oldId, newId] of lineageRemapped) lineageRemappedFromNewId.set(newId, oldId);
+    const remappedFromNewId = new Map<string, string>();
+    for (const [oldId, newId] of remapped) remappedFromNewId.set(newId, oldId);
     const incomingById = new Map<string, BookRecord>();
+    for (const book of books) incomingById.set(book.id, book);
     const began = normalizedSnapshotStartedAt ? Date.parse(normalizedSnapshotStartedAt) : Infinity;
 
     const tasks: capTask[] = [];
@@ -3004,13 +3448,139 @@ export async function reconcileBooksInTransaction(
         values: [serverId],
       });
     }
-    tasks.push(...identityTasks);
+    if (sqlFallbackIdentityTasks.length > 0) {
+      tasks.push(...sqlFallbackIdentityTasks);
+    }
 
-    const mergedPagesReadByNewId = new Map<string, number>();
+    // Two-phase cycle-safe identity rotation across rekeys, lineage remaps, and displaced-retained rows.
+    const allIdentityMoves: Array<{
+      sourceId: string;
+      targetId: string;
+      displacedRetained: boolean;
+    }> = [
+      ...[...remapped.entries()].map(([sourceId, targetId]) => ({
+        sourceId,
+        targetId,
+        displacedRetained: false,
+      })),
+      ...[...displacedRetainedMoves.entries()].map(([sourceId, targetId]) => ({
+        sourceId,
+        targetId,
+        displacedRetained: true,
+      })),
+    ];
+
+    allIdentityMoves.forEach(({ sourceId }, index) => {
+      tasks.push(...moveBookIdentityTasks(sourceId, `${REKEY_TEMP_PREFIX}${index}`, false, schema));
+    });
+
+    for (const evictedId of [...evictedIds, ...displacedEvictedIds]) {
+      for (const studyTable of OPTIONAL_STUDY_TABLES) {
+        if (schema.studyTables.has(studyTable)) {
+          tasks.push({
+            statement: `DELETE FROM ${studyTable} WHERE book_id = ?`,
+            values: [evictedId],
+          });
+        }
+      }
+      tasks.push(...evictBookIdentityTasks(serverId, evictedId));
+    }
+
+    allIdentityMoves.forEach(({ sourceId, targetId, displacedRetained }, index) => {
+      tasks.push(...moveBookIdentityTasks(`${REKEY_TEMP_PREFIX}${index}`, targetId, true, schema));
+      if (displacedRetained) {
+        tasks.push({
+          statement: 'UPDATE books SET remote_available=0 WHERE id=?',
+          values: [targetId],
+        });
+        return;
+      }
+      const newBook = incomingById.get(targetId);
+      const oldRow = existingById.get(sourceId);
+      if (
+        schema.extraBookColumns.includes('has_cover_image') &&
+        oldRow &&
+        newBook &&
+        oldRow.seriesId !== newBook.seriesId
+      ) {
+        tasks.push({
+          statement: 'UPDATE books SET has_cover_image=NULL WHERE id=?',
+          values: [targetId],
+        });
+      }
+      if (newBook?.syncProgress === false) {
+        tasks.push({
+          statement: 'UPDATE reading_state SET pending_sync=0 WHERE book_id=?',
+          values: [targetId],
+        });
+        tasks.push({
+          statement: 'DELETE FROM sync_queue WHERE book_id=?',
+          values: [targetId],
+        });
+      } else if (newBook && oldRow && syncPayloadByBookId.has(sourceId)) {
+        const oldPayloadJson = syncPayloadByBookId.get(sourceId)!;
+        const percentage = readingByBookId.get(sourceId)?.percentage ?? null;
+        const oldHasDownload =
+          Boolean(oldRow.downloadPath) || oldRow.downloadStatus === 'available';
+        const downloadedPages = oldHasDownload
+          ? (oldRow.downloadedPages ?? (oldRow.pages > 0 ? oldRow.pages : null))
+          : null;
+        const rewrittenPayload = updatePendingProgressRouting(
+          oldPayloadJson,
+          {
+            libraryId: newBook.libraryId,
+            seriesId: newBook.seriesId,
+            volumeId: newBook.volumeId,
+            chapterId: newBook.chapterId,
+            pages: newBook.pages,
+            pagesRead: scalePreservedPagesRead(
+              oldRow.pages,
+              oldRow.pagesRead,
+              newBook.pages,
+              percentage,
+            ),
+            downloadedPages,
+            downloadPath: oldRow.downloadPath,
+            downloadStatus: oldRow.downloadStatus,
+            percentage,
+          },
+          { sourcePages: oldRow.pages, persistBaseline: true },
+        );
+        const clearErrorKeys = schema.hasSyncQueueErrorKeys
+          ? ', last_error_key=NULL, last_error_params=NULL'
+          : '';
+        tasks.push({
+          statement: `UPDATE sync_queue
+            SET payload_json=?, attempt_count=0, last_attempt_at=NULL, last_error=NULL${clearErrorKeys}
+            WHERE book_id=?`,
+          values: [rewrittenPayload, targetId],
+        });
+      }
+      if (!existingById.has(targetId)) {
+        for (const prefix of READER_PREFERENCE_PREFIXES) {
+          const oldKey = `${prefix}${sourceId}`;
+          const newKey = `${prefix}${targetId}`;
+          if (!readerPreferences.has(oldKey) || !readerPreferences.has(newKey)) continue;
+          const mergedPref = mergeReaderPreferenceValue(
+            prefix,
+            readerPreferences.get(oldKey),
+            readerPreferences.get(newKey),
+          );
+          if (mergedPref !== undefined) {
+            tasks.push({
+              statement: `INSERT INTO preferences (key, value, updated_at)
+                VALUES (?, ?, ?)
+                ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at`,
+              values: [newKey, mergedPref, refreshedAt],
+            });
+          }
+        }
+      }
+    });
+
     for (const book of books) {
       const normalizedBookLastReadAt = normalizeKavitaUtcTimestamp(book.lastReadAt);
-      incomingById.set(book.id, book);
-      const oldId = lineageRemappedFromNewId.get(book.id);
+      const oldId = remappedFromNewId.get(book.id);
       const oldRow = oldId ? existingById.get(oldId) : undefined;
       if (!oldRow || !oldId) {
         tasks.push(
@@ -3021,6 +3591,63 @@ export async function reconcileBooksInTransaction(
             normalizedSnapshotStartedAt,
           ),
         );
+        const matchedOldId = matchedOldIdByIncomingId?.get(book.id) ?? book.id;
+        const matchedOldRow =
+          displacedRetainedMoves.has(matchedOldId) || displacedEvictedIds.includes(matchedOldId)
+            ? undefined
+            : existingById.get(matchedOldId);
+        const matchedPayloadJson = syncPayloadByBookId.get(matchedOldId);
+        if (matchedOldRow && matchedPayloadJson !== undefined) {
+          if (book.syncProgress === false) {
+            tasks.push({
+              statement: 'DELETE FROM sync_queue WHERE book_id=?',
+              values: [book.id],
+            });
+          } else {
+            const isLegacyMultiFileSplit =
+              matchedOldRow.fileId == null && Boolean(book.multiFileChapter);
+            const matchedReading = readingByBookId.get(matchedOldId);
+            const matchedHasDownload =
+              Boolean(matchedOldRow.downloadPath) || matchedOldRow.downloadStatus === 'available';
+            const matchedDownloadedPages = matchedHasDownload
+              ? (matchedOldRow.downloadedPages ??
+                (matchedOldRow.pages > 0 ? matchedOldRow.pages : null))
+              : null;
+            const scaledPagesRead = isLegacyMultiFileSplit
+              ? matchedOldRow.pagesRead
+              : scalePreservedPagesRead(
+                  matchedOldRow.pages,
+                  matchedOldRow.pagesRead,
+                  book.pages,
+                  matchedReading?.percentage ?? null,
+                );
+            const rewrittenPayload = updatePendingProgressRouting(
+              matchedPayloadJson,
+              {
+                libraryId: book.libraryId,
+                seriesId: book.seriesId,
+                volumeId: book.volumeId,
+                chapterId: book.chapterId,
+                pages: book.pages,
+                pagesRead: scaledPagesRead,
+                downloadedPages: isLegacyMultiFileSplit ? null : matchedDownloadedPages,
+                downloadPath: book.downloadPath ?? matchedOldRow.downloadPath,
+                downloadStatus: matchedHasDownload ? 'available' : book.downloadStatus,
+                percentage: matchedReading?.percentage ?? null,
+              },
+              {
+                sourcePages: isLegacyMultiFileSplit ? book.pages : matchedOldRow.pages,
+                persistBaseline: !isLegacyMultiFileSplit,
+              },
+            );
+            if (rewrittenPayload !== matchedPayloadJson) {
+              tasks.push({
+                statement: 'UPDATE sync_queue SET payload_json=? WHERE book_id=?',
+                values: [rewrittenPayload, book.id],
+              });
+            }
+          }
+        }
         continue;
       }
       const oldReading = readingByBookId.get(oldId);
@@ -3032,7 +3659,12 @@ export async function reconcileBooksInTransaction(
         ((localUpdatedAt !== null && Date.parse(localUpdatedAt) >= began) ||
           (serverUpdatedAt !== null && Date.parse(serverUpdatedAt) >= began));
       const localOnlyProgress = book.syncProgress === false || oldRow.syncProgress === false;
+      const remappedChapterChanged =
+        lineageRemappedFromNewId.has(book.id) ||
+        (remappedFromNewId.has(book.id) &&
+          (oldRow.chapterId !== book.chapterId || oldRow.seriesId !== book.seriesId));
       const remappedWithLocalProgress =
+        remappedChapterChanged &&
         book.pagesRead === 0 &&
         !normalizedBookLastReadAt &&
         (oldRow.pagesRead > 0 || Boolean(oldReading));
@@ -3049,12 +3681,13 @@ export async function reconcileBooksInTransaction(
         ? (oldRow.downloadedPages ?? (oldRow.pages > 0 ? oldRow.pages : null))
         : null;
       const remoteFileSize = book.remoteFileSize ?? book.fileSize ?? oldRow.remoteFileSize ?? null;
-      const scaledOldPagesRead =
-        oldRow.pages > 0 && oldRow.pagesRead >= oldRow.pages && book.pages > oldRow.pages
-          ? book.pages
-          : oldRow.pagesRead;
+      const scaledOldPagesRead = scalePreservedPagesRead(
+        oldRow.pages,
+        oldRow.pagesRead,
+        book.pages,
+        oldReading?.percentage ?? null,
+      );
       const nextPagesRead = preserveProgress ? scaledOldPagesRead : book.pagesRead;
-      mergedPagesReadByNewId.set(book.id, nextPagesRead);
       tasks.push(
         replaceBookTask(
           serverId,
@@ -3076,104 +3709,6 @@ export async function reconcileBooksInTransaction(
           normalizedSnapshotStartedAt,
         ),
       );
-    }
-
-    for (const [oldId, newId] of lineageRemapped) {
-      const newBook = incomingById.get(newId);
-      if (!newBook) continue;
-      if (schema.extraBookColumns.length > 0) {
-        const oldRow = existingById.get(oldId);
-        const columnsToPreserve = schema.extraBookColumns.filter(
-          (col) => col !== 'has_cover_image' || oldRow?.seriesId === newBook.seriesId,
-        );
-        if (columnsToPreserve.length > 0) {
-          const assignments = columnsToPreserve
-            .map(
-              (col) =>
-                `${col} = COALESCE(books.${col}, (SELECT old.${col} FROM books AS old WHERE old.id = ?))`,
-            )
-            .join(', ');
-          tasks.push({
-            statement: `UPDATE books SET ${assignments} WHERE id=?`,
-            values: [...columnsToPreserve.map(() => oldId), newId],
-          });
-        }
-      }
-      if (readingByBookId.has(oldId)) {
-        tasks.push({
-          statement: 'UPDATE OR REPLACE reading_state SET book_id=? WHERE book_id=?',
-          values: [newId, oldId],
-        });
-      }
-      const oldPayloadJson = syncPayloadByBookId.get(oldId);
-      if (oldPayloadJson !== undefined) {
-        if (newBook.syncProgress === false) {
-          tasks.push({
-            statement: 'DELETE FROM sync_queue WHERE book_id=?',
-            values: [oldId],
-          });
-        } else {
-          const rewrittenPayload = updatePendingProgressRouting(oldPayloadJson, {
-            libraryId: newBook.libraryId,
-            seriesId: newBook.seriesId,
-            volumeId: newBook.volumeId,
-            chapterId: newBook.chapterId,
-            pages: newBook.pages,
-            pagesRead: mergedPagesReadByNewId.get(newId) ?? newBook.pagesRead,
-          });
-          const clearErrorKeys = schema.hasSyncQueueErrorKeys
-            ? ', last_error_key=NULL, last_error_params=NULL'
-            : '';
-          tasks.push({
-            statement: `UPDATE OR REPLACE sync_queue
-              SET book_id=?, payload_json=?, attempt_count=0, last_attempt_at=NULL, last_error=NULL${clearErrorKeys}
-              WHERE book_id=?`,
-            values: [newId, rewrittenPayload, oldId],
-          });
-        }
-      }
-      let hadOldPreference = false;
-      for (const prefix of READER_PREFERENCE_PREFIXES) {
-        const oldKey = `${prefix}${oldId}`;
-        const newKey = `${prefix}${newId}`;
-        if (readerPreferences.has(oldKey)) hadOldPreference = true;
-        const mergedPref = mergeReaderPreferenceValue(
-          prefix,
-          readerPreferences.get(oldKey),
-          readerPreferences.get(newKey),
-        );
-        if (mergedPref !== undefined && readerPreferences.has(oldKey)) {
-          readerPreferences.set(newKey, mergedPref);
-          tasks.push({
-            statement: `INSERT INTO preferences (key, value, updated_at)
-              VALUES (?, ?, ?)
-              ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at`,
-            values: [newKey, mergedPref, refreshedAt],
-          });
-        }
-      }
-      if (hadOldPreference) {
-        tasks.push({
-          statement: 'DELETE FROM preferences WHERE key IN (?, ?, ?)',
-          values: [
-            `readerBookmarks:${oldId}`,
-            `readerAnnotations:${oldId}`,
-            `readerHistory:${oldId}`,
-          ],
-        });
-      }
-      for (const studyTable of OPTIONAL_STUDY_TABLES) {
-        if (schema.studyTables.has(studyTable)) {
-          tasks.push({
-            statement: `UPDATE OR IGNORE ${studyTable} SET book_id = ? WHERE book_id = ?`,
-            values: [newId, oldId],
-          });
-        }
-      }
-      tasks.push({
-        statement: 'DELETE FROM books WHERE id=?',
-        values: [oldId],
-      });
     }
 
     if (!preserveMissing) {
@@ -3205,21 +3740,41 @@ export async function reconcileBooksInTransaction(
       !resetting &&
       reconcileGeneration === databaseResetGeneration &&
       (targetEpoch === undefined || (connection === db && connectionGeneration === targetEpoch));
-    if (epochStillActive && remapped.size > 0 && pendingNativePreferences.size > 0) {
-      for (const [oldId, newId] of remapped) {
+    if (epochStillActive && allIdentityMoves.length > 0 && pendingNativePreferences.size > 0) {
+      const stagedPending = new Map<string, PendingPreferenceEntry>();
+      for (const { sourceId } of allIdentityMoves) {
         for (const prefix of READER_PREFERENCE_PREFIXES) {
-          const oldKey = `${prefix}${oldId}`;
+          const oldKey = `${prefix}${sourceId}`;
           const pendingOld = pendingNativePreferences.get(oldKey);
+          if (pendingOld) {
+            stagedPending.set(oldKey, pendingOld);
+            pendingNativePreferences.delete(oldKey);
+          }
+        }
+      }
+      for (const { sourceId, targetId, displacedRetained } of allIdentityMoves) {
+        for (const prefix of READER_PREFERENCE_PREFIXES) {
+          const oldKey = `${prefix}${sourceId}`;
+          const pendingOld = stagedPending.get(oldKey);
           if (!pendingOld) continue;
-          const newKey = `${prefix}${newId}`;
-          const pendingNew = pendingNativePreferences.get(newKey);
+          const newKey = `${prefix}${targetId}`;
+          const movedFromOld = readerPreferences.get(oldKey);
+          const pendingNew =
+            displacedRetained || existingById.has(targetId)
+              ? undefined
+              : pendingNativePreferences.get(newKey);
+          const unclaimedTarget =
+            displacedRetained || existingById.has(targetId)
+              ? undefined
+              : (pendingNew?.value ?? readerPreferences.get(newKey));
+          const baseTargetValue =
+            movedFromOld !== undefined && unclaimedTarget !== undefined
+              ? (mergeReaderPreferenceValue(prefix, movedFromOld, unclaimedTarget) ??
+                unclaimedTarget)
+              : (unclaimedTarget ?? movedFromOld);
           const merged =
-            mergeReaderPreferenceValue(
-              prefix,
-              pendingNew?.value ?? readerPreferences.get(newKey),
-              pendingOld.value,
-            ) ?? pendingOld.value;
-          pendingNativePreferences.delete(oldKey);
+            mergeReaderPreferenceValue(prefix, baseTargetValue, pendingOld.value) ??
+            pendingOld.value;
           pendingNativePreferences.set(newKey, {
             value: merged,
             minRevision:
@@ -3236,8 +3791,15 @@ export async function reconcileBooksInTransaction(
       }
     }
     if (epochStillActive) {
-      recordLineageRemaps(serverId, books, remapped);
-      for (const oldId of remapped.keys()) {
+      const invalidatedIds = new Set<string>([...evictedIds, ...displacedEvictedIds]);
+      recordLineageRemaps(serverId, books, remapped, displacedRetainedMoves, invalidatedIds);
+      const staleJournalIds = new Set<string>([
+        ...remapped.keys(),
+        ...displacedRetainedMoves.keys(),
+        ...displacedEvictedIds,
+        ...evictedIds,
+      ]);
+      for (const oldId of staleJournalIds) {
         await deleteUnconfirmedUpload(serverId, oldId);
       }
     }
@@ -3386,45 +3948,56 @@ export async function getBookById(
   return row ? parseBookRow(row) : null;
 }
 
+export interface MarkDownloadedBaseline {
+  downloadedBytes?: number | null | undefined;
+  downloadedPages?: number | null | undefined;
+  preserveCatalogBaseline?: boolean | undefined;
+}
+
 export async function markDownloaded(
   bookId: string,
   path: string,
   size: number,
-  baseline?: { downloadedBytes?: number | null; downloadedPages?: number | null },
+  baseline?: MarkDownloadedBaseline,
 ): Promise<void> {
   const baselineBytes = baseline?.downloadedBytes ?? size;
+  const validBaselinePages =
+    baseline?.downloadedPages != null && baseline.downloadedPages > 0
+      ? baseline.downloadedPages
+      : null;
   if (!Capacitor.isNativePlatform()) {
     updateBrowserState((state) => {
       const targetId = state.books.some((item) => item.id === bookId)
         ? bookId
         : resolveRemappedBookId(bookId);
+      const syncCatalogBaseline =
+        baseline !== undefined && !baseline.preserveCatalogBaseline && targetId === bookId;
       state.books = state.books.map((book) => {
         if (book.id !== targetId) return book;
         const previouslyUndownloaded = !book.downloadPath && book.downloadStatus === 'none';
-        const remoteFileSize =
-          book.remoteFileSize !== undefined
+        const downloadedPages = validBaselinePages ?? (book.pages > 0 ? book.pages : null);
+        const nextPages =
+          syncCatalogBaseline && validBaselinePages !== null ? validBaselinePages : book.pages;
+        const remoteFileSize = syncCatalogBaseline
+          ? baselineBytes
+          : book.remoteFileSize !== undefined
             ? book.remoteFileSize
             : previouslyUndownloaded
               ? (book.fileSize ?? null)
-              : null;
-        const downloadedPages =
-          baseline?.downloadedPages !== undefined
-            ? baseline.downloadedPages
-            : book.pages > 0
-              ? book.pages
               : null;
         return {
           ...book,
           downloadPath: path,
           downloadStatus: 'available',
           fileSize: size,
+          pages: nextPages,
           remoteFileSize,
           downloadedBytes: baselineBytes,
           downloadedPages,
           downloadOutdated: isBookDownloadOutdated({
             downloadPath: path,
             downloadStatus: 'available',
-            pages: book.pages,
+            pages: nextPages,
             remoteFileSize,
             downloadedBytes: baselineBytes,
             downloadedPages,
@@ -3436,6 +4009,31 @@ export async function markDownloaded(
   }
   await withNativeWrite(undefined, async (db) => {
     const effectiveId = await resolveNativeRemappedBookId(db, bookId);
+    const syncCatalogBaseline =
+      baseline !== undefined && !baseline.preserveCatalogBaseline && effectiveId === bookId;
+    if (syncCatalogBaseline) {
+      await db.run(
+        `UPDATE books SET
+          download_path=?,
+          download_status='available',
+          file_size=?,
+          remote_file_size=?,
+          pages=COALESCE(?, pages),
+          downloaded_bytes=?,
+          downloaded_pages=COALESCE(?, CASE WHEN pages>0 THEN pages ELSE NULL END)
+        WHERE id=?`,
+        [
+          path,
+          size,
+          baselineBytes,
+          validBaselinePages,
+          baselineBytes,
+          validBaselinePages,
+          effectiveId,
+        ],
+      );
+      return;
+    }
     await db.run(
       `UPDATE books SET
         download_path=?,
@@ -3448,7 +4046,7 @@ export async function markDownloaded(
         downloaded_bytes=?,
         downloaded_pages=COALESCE(?, CASE WHEN pages>0 THEN pages ELSE NULL END)
       WHERE id=?`,
-      [path, size, baselineBytes, baseline?.downloadedPages ?? null, effectiveId],
+      [path, size, baselineBytes, validBaselinePages, effectiveId],
     );
   });
 }
@@ -3457,12 +4055,20 @@ export interface StoredReadingState {
   cfi: string;
   xpath: string | null;
   percentage: number;
+  chapterLabel?: string | null;
   localUpdatedAt: string;
   syncedLocalUpdatedAt: string | null;
+  serverPageNum?: number | null;
+  serverXpath?: string | null;
   serverUpdatedAt: string | null;
   pendingSync: boolean;
   /** Monotonic reading revision, retained after the queue row is acknowledged. */
   syncRevision?: number | null;
+}
+
+export interface ConfirmedSyncBaseline {
+  pageNum: number | null;
+  bookScrollId: string | null;
 }
 
 export interface PendingProgressPayload {
@@ -3475,18 +4081,20 @@ export interface PendingProgressPayload {
 }
 
 const readingStateUpsertStatement = `INSERT INTO reading_state
-  (book_id,cfi,kavita_xpath,percentage,local_updated_at,pending_sync,sync_revision)
-  SELECT ?,?,?,?,?,1,1 WHERE EXISTS (SELECT 1 FROM books WHERE id=?)
+  (book_id,cfi,kavita_xpath,percentage,chapter_label,local_updated_at,pending_sync,sync_revision)
+  SELECT ?,?,?,?,?,?,1,1 WHERE EXISTS (SELECT 1 FROM books WHERE id=?)
   ON CONFLICT(book_id) DO UPDATE SET cfi=excluded.cfi,
   kavita_xpath=excluded.kavita_xpath,percentage=excluded.percentage,
+  chapter_label=excluded.chapter_label,
   local_updated_at=excluded.local_updated_at,pending_sync=1,
   sync_revision=reading_state.sync_revision+1`;
 
 const localOnlyReadingStateUpsertStatement = `INSERT INTO reading_state
-  (book_id,cfi,kavita_xpath,percentage,local_updated_at,pending_sync,sync_revision)
-  SELECT ?,?,?,?,?,0,1 WHERE EXISTS (SELECT 1 FROM books WHERE id=?)
+  (book_id,cfi,kavita_xpath,percentage,chapter_label,local_updated_at,pending_sync,sync_revision)
+  SELECT ?,?,?,?,?,?,0,1 WHERE EXISTS (SELECT 1 FROM books WHERE id=?)
   ON CONFLICT(book_id) DO UPDATE SET cfi=excluded.cfi,
   kavita_xpath=excluded.kavita_xpath,percentage=excluded.percentage,
+  chapter_label=excluded.chapter_label,
   local_updated_at=excluded.local_updated_at,pending_sync=0,
   sync_revision=reading_state.sync_revision+1`;
 
@@ -3503,12 +4111,13 @@ function createReadingStateTask(
   cfi: string,
   xpath: string | null,
   percentage: number,
+  chapterLabel: string | null,
   updatedAt: string,
   pendingSync = true,
 ): capTask {
   return {
     statement: pendingSync ? readingStateUpsertStatement : localOnlyReadingStateUpsertStatement,
-    values: [bookId, cfi, xpath, percentage, updatedAt, bookId],
+    values: [bookId, cfi, xpath, percentage, chapterLabel, updatedAt, bookId],
   };
 }
 
@@ -3530,6 +4139,12 @@ export async function getReadingState(bookId: string): Promise<StoredReadingStat
     if (!readingState) return null;
     return {
       ...readingState,
+      chapterLabel: normalizeChapterLabel(readingState.chapterLabel),
+      serverPageNum: parseNullableInteger(readingState.serverPageNum),
+      serverXpath:
+        typeof readingState.serverXpath === 'string' && readingState.serverXpath
+          ? readingState.serverXpath
+          : null,
       serverUpdatedAt: normalizeKavitaUtcTimestamp(readingState.serverUpdatedAt),
       syncRevision: Math.max(
         Number(readingState.syncRevision ?? 0),
@@ -3612,8 +4227,10 @@ export async function saveLocalProgress(
   xpath: string | null,
   percentage: number,
   spineIndex?: number,
+  chapterLabel?: string | null,
 ): Promise<void> {
   const now = new Date().toISOString();
+  const normalizedChapterLabel = normalizeChapterLabel(chapterLabel);
   if (!Capacitor.isNativePlatform()) {
     updateBrowserState((state) => {
       const candidateId = state.books.some((item) => item.id === book.id)
@@ -3628,24 +4245,29 @@ export async function saveLocalProgress(
       const downloadedPages = hasDownload
         ? (book.downloadedPages ?? stored.downloadedPages ?? null)
         : null;
-      const pagesRead = toKavitaPageNumber(
-        percentage,
-        target.pages || book.pages,
-        spineIndex,
-        downloadedPages,
-      );
+      const totalPages = target.pages || book.pages;
+      const incompatibleSpine =
+        downloadedPages != null &&
+        downloadedPages > 0 &&
+        totalPages > 0 &&
+        downloadedPages !== totalPages;
+      const pagesRead = toKavitaPageNumber(percentage, totalPages, spineIndex, downloadedPages);
+      const previousReadingState = state.readingState[effectiveId];
       const syncRevision =
         Math.max(
-          Number(state.readingState[effectiveId]?.syncRevision ?? 0),
+          Number(previousReadingState?.syncRevision ?? 0),
           Number(state.syncQueue[effectiveId]?.revision ?? 0),
         ) + 1;
       state.readingState[effectiveId] = {
         cfi,
         xpath,
         percentage,
+        chapterLabel: normalizedChapterLabel,
         localUpdatedAt: now,
-        syncedLocalUpdatedAt: state.readingState[effectiveId]?.syncedLocalUpdatedAt ?? null,
-        serverUpdatedAt: state.readingState[effectiveId]?.serverUpdatedAt ?? null,
+        syncedLocalUpdatedAt: previousReadingState?.syncedLocalUpdatedAt ?? null,
+        serverPageNum: previousReadingState?.serverPageNum ?? null,
+        serverXpath: previousReadingState?.serverXpath ?? null,
+        serverUpdatedAt: previousReadingState?.serverUpdatedAt ?? null,
         pendingSync: shouldSync,
         syncRevision,
       };
@@ -3658,7 +4280,8 @@ export async function saveLocalProgress(
             volumeId: target.volumeId,
             chapterId: target.chapterId,
             pageNum: pagesRead,
-            bookScrollId: xpath,
+            bookScrollId: incompatibleSpine ? null : xpath,
+            ...(totalPages > 0 ? { pageCount: totalPages } : {}),
           }),
           serverId: target.serverId,
           attemptCount: 0,
@@ -3698,10 +4321,23 @@ export async function saveLocalProgress(
             : null;
       }
     }
+    const incompatibleSpine =
+      downloadedPages != null &&
+      downloadedPages > 0 &&
+      totalPages > 0 &&
+      downloadedPages !== totalPages;
     const pagesRead = toKavitaPageNumber(percentage, totalPages, spineIndex, downloadedPages);
     if (!shouldSync) {
       await runNativeStatementSet(db, [
-        createReadingStateTask(targetBook.id, cfi, xpath, percentage, now, false),
+        createReadingStateTask(
+          targetBook.id,
+          cfi,
+          xpath,
+          percentage,
+          normalizedChapterLabel,
+          now,
+          false,
+        ),
         {
           statement: 'DELETE FROM sync_queue WHERE book_id=?',
           values: [targetBook.id],
@@ -3719,10 +4355,11 @@ export async function saveLocalProgress(
       volumeId: targetBook.volumeId,
       chapterId: targetBook.chapterId,
       pageNum: pagesRead,
-      bookScrollId: xpath,
+      bookScrollId: incompatibleSpine ? null : xpath,
+      ...(totalPages > 0 ? { pageCount: totalPages } : {}),
     };
     await runNativeStatementSet(db, [
-      createReadingStateTask(targetBook.id, cfi, xpath, percentage, now),
+      createReadingStateTask(targetBook.id, cfi, xpath, percentage, normalizedChapterLabel, now),
       createSyncQueueTask(targetBook.id, payload, now),
       {
         statement: 'UPDATE books SET pages_read=?, last_read_at=? WHERE id=?',
@@ -3753,9 +4390,10 @@ export async function markBookCompleted(book: BookRecord): Promise<void> {
         pageNum: completedPages,
         bookScrollId: null,
       };
+      const previousReadingState = state.readingState[effectiveId];
       const syncRevision =
         Math.max(
-          Number(state.readingState[effectiveId]?.syncRevision ?? 0),
+          Number(previousReadingState?.syncRevision ?? 0),
           Number(state.syncQueue[effectiveId]?.revision ?? 0),
         ) + 1;
       updateBrowserBookProgress(state, effectiveId, completedPages, now);
@@ -3763,9 +4401,12 @@ export async function markBookCompleted(book: BookRecord): Promise<void> {
         cfi: '',
         xpath: null,
         percentage: 1,
+        chapterLabel: null,
         localUpdatedAt: now,
-        syncedLocalUpdatedAt: state.readingState[effectiveId]?.syncedLocalUpdatedAt ?? null,
-        serverUpdatedAt: state.readingState[effectiveId]?.serverUpdatedAt ?? null,
+        syncedLocalUpdatedAt: previousReadingState?.syncedLocalUpdatedAt ?? null,
+        serverPageNum: previousReadingState?.serverPageNum ?? null,
+        serverXpath: previousReadingState?.serverXpath ?? null,
+        serverUpdatedAt: previousReadingState?.serverUpdatedAt ?? null,
         pendingSync: shouldSync,
         syncRevision,
       };
@@ -3803,7 +4444,7 @@ export async function markBookCompleted(book: BookRecord): Promise<void> {
         statement: 'UPDATE books SET pages_read=MAX(pages, ?), last_read_at=? WHERE id=?',
         values: [targetBook.pages, now, targetBook.id],
       },
-      createReadingStateTask(targetBook.id, '', null, 1, now, shouldSync),
+      createReadingStateTask(targetBook.id, '', null, 1, null, now, shouldSync),
     ];
     if (shouldSync) {
       tasks.push(createSyncQueueTask(targetBook.id, payload, now));
@@ -3824,31 +4465,139 @@ export interface PendingSyncItem {
   revision: number;
 }
 
-type BookProgressRouting = Pick<BookRecord, 'libraryId' | 'seriesId' | 'volumeId' | 'chapterId'> &
-  Partial<Pick<BookRecord, 'pages' | 'pagesRead'>>;
+type BookProgressRouting = Pick<BookRecord, 'libraryId' | 'seriesId' | 'volumeId' | 'chapterId'> & {
+  pages?: number | undefined;
+  pagesRead?: number | undefined;
+  downloadedPages?: number | null | undefined;
+  downloadPath?: string | null | undefined;
+  downloadStatus?: string | undefined;
+  percentage?: number | null | undefined;
+};
 
-function updatePendingProgressRouting(payloadJson: string, book: BookProgressRouting): string {
+function updatePendingProgressRouting(
+  payloadJson: string,
+  book: BookProgressRouting,
+  options?: { sourcePages?: number | undefined; persistBaseline?: boolean },
+): string {
   try {
     const payload: unknown = JSON.parse(payloadJson);
     if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return payloadJson;
     const record = payload as Record<string, unknown>;
+    const totalPages = typeof book.pages === 'number' && book.pages > 0 ? book.pages : 0;
+    const hasDownload = Boolean(book.downloadPath) || book.downloadStatus === 'available';
+    const downloadedPages =
+      hasDownload && typeof book.downloadedPages === 'number' && book.downloadedPages > 0
+        ? book.downloadedPages
+        : null;
+    const incompatibleSpine =
+      downloadedPages !== null && totalPages > 0 && downloadedPages !== totalPages;
+    const rawPageNum =
+      typeof record.pageNum === 'number' && Number.isFinite(record.pageNum) ? record.pageNum : null;
+    const rawScrollId =
+      typeof record.bookScrollId === 'string' && record.bookScrollId.length > 0
+        ? record.bookScrollId
+        : null;
+    const recordedPageCount =
+      typeof record.pageCount === 'number' &&
+      Number.isFinite(record.pageCount) &&
+      record.pageCount > 0
+        ? record.pageCount
+        : null;
+    const explicitSourcePages =
+      typeof options?.sourcePages === 'number' &&
+      Number.isFinite(options.sourcePages) &&
+      options.sourcePages > 0
+        ? options.sourcePages
+        : null;
+    const effectiveSourcePages = recordedPageCount ?? explicitSourcePages;
+
     const completed =
-      typeof book.pages === 'number' &&
-      book.pages > 0 &&
-      typeof book.pagesRead === 'number' &&
-      book.pagesRead >= book.pages &&
-      !record.bookScrollId &&
-      typeof record.pageNum === 'number' &&
-      record.pageNum > 0 &&
-      record.pageNum < book.pages;
-    return JSON.stringify({
+      totalPages > 0 &&
+      rawPageNum !== null &&
+      rawPageNum > 0 &&
+      ((rawScrollId === null &&
+        ((typeof book.pagesRead === 'number' && book.pagesRead >= totalPages) ||
+          (typeof book.percentage === 'number' && book.percentage >= 1) ||
+          (effectiveSourcePages !== null && rawPageNum >= effectiveSourcePages) ||
+          (incompatibleSpine &&
+            downloadedPages !== null &&
+            rawPageNum === downloadedPages &&
+            (book.percentage == null || book.percentage >= 1) &&
+            (book.pagesRead == null ||
+              book.pagesRead === downloadedPages ||
+              book.pagesRead >= totalPages)))) ||
+        (incompatibleSpine && typeof book.pagesRead === 'number' && book.pagesRead >= totalPages));
+
+    let nextPageNum = rawPageNum;
+    if (completed) {
+      nextPageNum = totalPages;
+    } else if (
+      rawPageNum !== null &&
+      rawPageNum > 0 &&
+      totalPages > 0 &&
+      effectiveSourcePages !== null
+    ) {
+      if (effectiveSourcePages !== totalPages) {
+        const parsedXPath =
+          incompatibleSpine &&
+          downloadedPages !== null &&
+          effectiveSourcePages === downloadedPages &&
+          rawScrollId
+            ? parseKavitaXPath(rawScrollId)
+            : null;
+        nextPageNum = parsedXPath
+          ? toKavitaPageNumber(
+              typeof book.percentage === 'number' && Number.isFinite(book.percentage)
+                ? book.percentage
+                : rawPageNum / downloadedPages!,
+              totalPages,
+              parsedXPath.spineIndex,
+              downloadedPages,
+            )
+          : scaleInProgressPageNumber(rawPageNum, effectiveSourcePages, totalPages);
+      }
+    } else if (
+      incompatibleSpine &&
+      downloadedPages !== null &&
+      rawPageNum !== null &&
+      rawPageNum > 0
+    ) {
+      const parsedXPath = rawScrollId ? parseKavitaXPath(rawScrollId) : null;
+      if (parsedXPath) {
+        nextPageNum = toKavitaPageNumber(
+          typeof book.percentage === 'number' && Number.isFinite(book.percentage)
+            ? book.percentage
+            : rawPageNum / downloadedPages,
+          totalPages,
+          parsedXPath.spineIndex,
+          downloadedPages,
+        );
+      } else if (rawPageNum < downloadedPages) {
+        nextPageNum = scaleInProgressPageNumber(rawPageNum, downloadedPages, totalPages);
+      } else {
+        nextPageNum = Math.min(Math.max(0, totalPages - 1), rawPageNum);
+      }
+    }
+
+    const nextRecord: Record<string, unknown> = {
       ...record,
       libraryId: book.libraryId,
       seriesId: book.seriesId,
       volumeId: book.volumeId,
       chapterId: book.chapterId,
-      ...(completed ? { pageNum: book.pages } : {}),
-    });
+      ...(nextPageNum !== null ? { pageNum: nextPageNum } : {}),
+    };
+    if (completed || incompatibleSpine) {
+      if (incompatibleSpine || 'bookScrollId' in nextRecord) {
+        nextRecord.bookScrollId = null;
+      }
+    }
+    if (options?.persistBaseline && totalPages > 0) {
+      nextRecord.pageCount = totalPages;
+    } else {
+      delete nextRecord.pageCount;
+    }
+    return JSON.stringify(nextRecord);
   } catch {
     return payloadJson;
   }
@@ -3886,27 +4635,55 @@ export async function getPendingSync(serverId: string): Promise<PendingSyncItem[
     const state = readBrowserState();
     return getBrowserSyncRows(state, serverId)
       .sort((a, b) => a.row.updatedAt.localeCompare(b.row.updatedAt))
-      .map(({ bookId, row, book }) => ({
-        bookId,
-        payload: updatePendingProgressRouting(row.payloadJson, book),
-        updatedAt: row.updatedAt,
-        revision: row.revision,
-      }));
+      .map(({ bookId, row, book }) => {
+        const formatted = formatBrowserBook(state, book, false);
+        return {
+          bookId,
+          payload: updatePendingProgressRouting(row.payloadJson, {
+            libraryId: formatted.libraryId,
+            seriesId: formatted.seriesId,
+            volumeId: formatted.volumeId,
+            chapterId: formatted.chapterId,
+            pages: formatted.pages,
+            pagesRead: formatted.pagesRead,
+            downloadedPages: formatted.downloadedPages,
+            downloadPath: formatted.downloadPath,
+            downloadStatus: formatted.downloadStatus,
+            percentage: state.readingState[bookId]?.percentage ?? null,
+          }),
+          updatedAt: row.updatedAt,
+          revision: row.revision,
+        };
+      });
   }
   const db = await openDatabase();
-  const result = await executeNativeQuery(
-    db,
-    `SELECT sync_queue.book_id,sync_queue.payload_json,sync_queue.updated_at,sync_queue.revision,
-      books.library_id,books.series_id,books.volume_id,books.chapter_id
-    FROM sync_queue CROSS JOIN books ON books.id=sync_queue.book_id
-    WHERE books.server_id=? AND books.remote_available=1 AND books.sync_progress=1
-    ORDER BY sync_queue.updated_at`,
-    [serverId],
-  );
-  return (result.values ?? []).map((row) => {
-    const bookId = String(row.book_id);
-    return {
-      bookId,
+  let result: DBSQLiteValues;
+  try {
+    result = await executeNativeQuery(
+      db,
+      `SELECT sync_queue.book_id,sync_queue.payload_json,sync_queue.updated_at,sync_queue.revision,
+        books.library_id,books.series_id,books.volume_id,books.chapter_id,
+        books.pages,books.pages_read,books.downloaded_pages,books.download_path,books.download_status,
+        reading_state.percentage
+      FROM sync_queue CROSS JOIN books ON books.id=sync_queue.book_id
+      LEFT JOIN reading_state ON reading_state.book_id=sync_queue.book_id
+      WHERE books.server_id=? AND books.remote_available=1 AND books.sync_progress=1
+      ORDER BY sync_queue.updated_at`,
+      [serverId],
+    );
+  } catch (error) {
+    if (!(error instanceof Error) || !/no such column/i.test(error.message)) throw error;
+    const fallback = await executeNativeQuery(
+      db,
+      `SELECT sync_queue.book_id,sync_queue.payload_json,sync_queue.updated_at,sync_queue.revision,
+        books.library_id,books.series_id,books.volume_id,books.chapter_id
+      FROM sync_queue CROSS JOIN books ON books.id=sync_queue.book_id
+      WHERE books.server_id=? AND books.remote_available=1 AND books.sync_progress=1
+      ORDER BY sync_queue.updated_at`,
+      [serverId],
+    );
+    return (fallback.values ?? []).map((row) => ({
+      bookId: String(row.book_id),
       payload: updatePendingProgressRouting(String(row.payload_json), {
         libraryId: Number(row.library_id),
         seriesId: Number(row.series_id),
@@ -3915,8 +4692,82 @@ export async function getPendingSync(serverId: string): Promise<PendingSyncItem[
       }),
       updatedAt: String(row.updated_at),
       revision: Number(row.revision),
+    }));
+  }
+  return (result.values ?? []).map((row) => {
+    const bookId = String(row.book_id);
+    const pages = Number(row.pages ?? 0);
+    const downloadPath = row.download_path ? String(row.download_path) : null;
+    const downloadStatus = String(row.download_status ?? 'none');
+    const hasDownload = Boolean(downloadPath) || downloadStatus === 'available';
+    const rawDownloadedPages = parseNullableInteger(row.downloaded_pages);
+    const downloadedPages =
+      rawDownloadedPages == null ? (hasDownload && pages > 0 ? pages : null) : rawDownloadedPages;
+    return {
+      bookId,
+      payload: updatePendingProgressRouting(String(row.payload_json), {
+        libraryId: Number(row.library_id),
+        seriesId: Number(row.series_id),
+        volumeId: Number(row.volume_id),
+        chapterId: Number(row.chapter_id),
+        pages,
+        pagesRead: Number(row.pages_read ?? 0),
+        downloadedPages,
+        downloadPath,
+        downloadStatus,
+        percentage: row.percentage == null ? null : Number(row.percentage),
+      }),
+      updatedAt: String(row.updated_at),
+      revision: Number(row.revision),
     };
   });
+}
+
+export async function getActivePendingSyncItem(
+  serverId: string,
+  bookId: string,
+  expectedRevision: number,
+  expectedUpdatedAt: string,
+): Promise<PendingSyncItem | null> {
+  if (!Capacitor.isNativePlatform()) {
+    const state = readBrowserState();
+    const match = getBrowserSyncRows(state, serverId).find(
+      (entry) =>
+        entry.bookId === bookId &&
+        entry.row.revision === expectedRevision &&
+        entry.row.updatedAt === expectedUpdatedAt,
+    );
+    if (!match) return null;
+    return {
+      bookId: match.bookId,
+      payload: updatePendingProgressRouting(match.row.payloadJson, match.book),
+      updatedAt: match.row.updatedAt,
+      revision: match.row.revision,
+    };
+  }
+  const db = await openDatabase();
+  const result = await executeNativeQuery(
+    db,
+    `SELECT sync_queue.book_id,sync_queue.payload_json,sync_queue.updated_at,sync_queue.revision,
+      books.library_id,books.series_id,books.volume_id,books.chapter_id
+    FROM sync_queue CROSS JOIN books ON books.id=sync_queue.book_id
+    WHERE sync_queue.book_id=? AND sync_queue.revision=? AND sync_queue.updated_at=?
+      AND books.server_id=? AND books.remote_available=1 AND books.sync_progress=1`,
+    [bookId, expectedRevision, expectedUpdatedAt, serverId],
+  );
+  const row = result.values?.[0];
+  if (!row) return null;
+  return {
+    bookId: String(row.book_id),
+    payload: updatePendingProgressRouting(String(row.payload_json), {
+      libraryId: Number(row.library_id),
+      seriesId: Number(row.series_id),
+      volumeId: Number(row.volume_id),
+      chapterId: Number(row.chapter_id),
+    }),
+    updatedAt: String(row.updated_at),
+    revision: Number(row.revision),
+  };
 }
 
 function summarizeSyncRows(
@@ -3974,14 +4825,16 @@ function normalizeRemoteProgress(
   book: BookRecord,
   remote: KavitaProgress,
   syncRevision: number,
+  stripXpathForOutdated = false,
 ): NormalizedRemoteProgress {
   const now = new Date().toISOString();
   const remoteUpdatedAt = normalizeKavitaUtcTimestamp(remote.lastModifiedUtc);
   const serverUpdatedAt = remoteUpdatedAt ?? now;
   const pagesRead = Math.max(0, Math.min(book.pages, remote.pageNum));
   const percentage = book.pages > 0 ? Math.min(0.999, pagesRead / book.pages) : 0;
-  const xpath = remote.bookScrollId ?? null;
-  const hasRemoteProgress = remote.pageNum > 0 || Boolean(xpath);
+  const rawXpath = remote.bookScrollId ?? null;
+  const hasRemoteProgress = remote.pageNum > 0 || Boolean(rawXpath);
+  const xpath = stripXpathForOutdated || hasOutdatedLocalDownload(book) ? null : rawXpath;
   const lastReadAt = remoteUpdatedAt ?? (hasRemoteProgress ? now : null);
   return {
     now,
@@ -3994,8 +4847,11 @@ function normalizeRemoteProgress(
       cfi: '',
       xpath,
       percentage,
+      chapterLabel: null,
       localUpdatedAt: now,
       syncedLocalUpdatedAt: now,
+      serverPageNum: remote.pageNum,
+      serverXpath: rawXpath,
       serverUpdatedAt,
       pendingSync: false,
       syncRevision,
@@ -4012,14 +4868,17 @@ function applyBrowserRemoteProgress(
   updateBrowserBookProgress(state, bookId, normalized.pagesRead, normalized.lastReadAt);
 }
 
+const OUTDATED_LOCAL_DOWNLOAD_SQL = `((books.download_path IS NOT NULL OR books.download_status='available') AND (
+  (books.downloaded_pages IS NOT NULL AND books.downloaded_pages>0 AND books.pages>0 AND books.downloaded_pages<>books.pages)
+  OR (books.downloaded_bytes IS NOT NULL AND books.downloaded_bytes>0 AND books.remote_file_size IS NOT NULL AND books.remote_file_size>0 AND books.downloaded_bytes<>books.remote_file_size)
+))`;
+
 export async function saveRemoteProgress(
   book: BookRecord,
   remote: KavitaProgress,
   expected: StoredReadingState | null,
   resolvedCfi = '',
 ): Promise<boolean> {
-  const normalized = normalizeRemoteProgress(book, remote, (expected?.syncRevision ?? 0) + 1);
-  normalized.readingState.cfi = resolvedCfi;
   const matches = (current: StoredReadingState | null) =>
     !expected?.pendingSync &&
     !current?.pendingSync &&
@@ -4028,12 +4887,17 @@ export async function saveRemoteProgress(
 
   if (!Capacitor.isNativePlatform()) {
     return updateBrowserState((state) => {
-      if (
-        state.syncQueue[book.id] ||
-        !state.books.some((item) => item.id === book.id) ||
-        !matches(state.readingState[book.id] ?? null)
-      )
+      const storedBook = state.books.find((item) => item.id === book.id);
+      if (state.syncQueue[book.id] || !storedBook || !matches(state.readingState[book.id] ?? null))
         return false;
+      const formattedStored = formatBrowserBook(state, storedBook, false);
+      const normalized = normalizeRemoteProgress(
+        book,
+        remote,
+        (expected?.syncRevision ?? 0) + 1,
+        hasOutdatedLocalDownload(formattedStored),
+      );
+      normalized.readingState.cfi = resolvedCfi;
       applyBrowserRemoteProgress(state, book.id, normalized);
     });
   }
@@ -4042,26 +4906,32 @@ export async function saveRemoteProgress(
     if (!matches(await queryNativeReadingState(db, book.id))) return false;
     const queue = await db.query('SELECT 1 FROM sync_queue WHERE book_id=?', [book.id]);
     if (queue.values?.length) return false;
+    const normalized = normalizeRemoteProgress(book, remote, (expected?.syncRevision ?? 0) + 1);
+    normalized.readingState.cfi = resolvedCfi;
     const changes = await runNativeStatementSet(db, [
       {
         statement: `INSERT INTO reading_state
-          (book_id,cfi,kavita_xpath,percentage,local_updated_at,synced_local_updated_at,
+          (book_id,cfi,kavita_xpath,percentage,chapter_label,local_updated_at,synced_local_updated_at,
           server_page_num,server_xpath,server_updated_at,pending_sync,sync_revision)
-          SELECT ?,?,?,?,?,?,?,?,?,0,? WHERE EXISTS (SELECT 1 FROM books WHERE id=?)
+          SELECT books.id,?,
+            CASE WHEN ${OUTDATED_LOCAL_DOWNLOAD_SQL} THEN NULL ELSE ? END,
+            ?,NULL,?,?,?,
+            ?,
+            ?,0,?
+          FROM books WHERE books.id=?
           ON CONFLICT(book_id) DO UPDATE SET cfi=excluded.cfi,
-          kavita_xpath=excluded.kavita_xpath,percentage=excluded.percentage,
+          kavita_xpath=excluded.kavita_xpath,percentage=excluded.percentage,chapter_label=NULL,
           local_updated_at=excluded.local_updated_at,synced_local_updated_at=excluded.synced_local_updated_at,
           server_page_num=excluded.server_page_num,server_xpath=excluded.server_xpath,
           server_updated_at=excluded.server_updated_at,pending_sync=0,sync_revision=excluded.sync_revision`,
         values: [
-          book.id,
           normalized.readingState.cfi,
           normalized.xpath,
           normalized.percentage,
           normalized.now,
           normalized.now,
           remote.pageNum,
-          normalized.xpath,
+          normalized.readingState.serverXpath,
           normalized.serverUpdatedAt,
           normalized.readingState.syncRevision,
           book.id,
@@ -4086,8 +4956,6 @@ export async function acceptRemoteProgress(
   expectedRevision: number,
   expectedUpdatedAt: string,
 ): Promise<boolean> {
-  const normalized = normalizeRemoteProgress(book, remote, expectedRevision);
-
   if (!Capacitor.isNativePlatform()) {
     const adopted = updateBrowserState((state) => {
       const queue = state.syncQueue[book.id];
@@ -4103,6 +4971,11 @@ export async function acceptRemoteProgress(
       ) {
         return false;
       }
+      const storedBook = state.books.find((item) => item.id === book.id);
+      const stripXpath = storedBook
+        ? hasOutdatedLocalDownload(formatBrowserBook(state, storedBook, false))
+        : false;
+      const normalized = normalizeRemoteProgress(book, remote, expectedRevision, stripXpath);
       delete state.syncQueue[book.id];
       applyBrowserRemoteProgress(state, book.id, normalized);
     });
@@ -4111,10 +4984,14 @@ export async function acceptRemoteProgress(
   }
 
   const adoptedNative = await withNativeWrite(false, async (db) => {
+    const normalized = normalizeRemoteProgress(book, remote, expectedRevision);
     await runNativeStatementSet(db, [
       {
-        statement: `UPDATE reading_state SET cfi='',kavita_xpath=?,percentage=?,local_updated_at=?,
-          synced_local_updated_at=?,server_page_num=?,server_xpath=?,server_updated_at=?,pending_sync=0
+        statement: `UPDATE reading_state SET cfi='',
+          kavita_xpath=CASE WHEN EXISTS (SELECT 1 FROM books WHERE books.id=reading_state.book_id AND ${OUTDATED_LOCAL_DOWNLOAD_SQL}) THEN NULL ELSE ? END,
+          percentage=?,chapter_label=NULL,local_updated_at=?,synced_local_updated_at=?,server_page_num=?,
+          server_xpath=?,
+          server_updated_at=?,pending_sync=0
           WHERE book_id=? AND pending_sync=1 AND local_updated_at=? AND sync_revision=?
           AND EXISTS (SELECT 1 FROM sync_queue WHERE book_id=? AND revision=? AND updated_at=?)`,
         values: [
@@ -4123,7 +5000,7 @@ export async function acceptRemoteProgress(
           normalized.now,
           normalized.now,
           remote.pageNum,
-          normalized.xpath,
+          normalized.readingState.serverXpath,
           normalized.serverUpdatedAt,
           book.id,
           expectedUpdatedAt,
@@ -4167,12 +5044,31 @@ export async function acceptRemoteProgress(
   return adoptedNative;
 }
 
+function parseSyncPayloadBaseline(payloadJson: string | null | undefined): ConfirmedSyncBaseline {
+  if (!payloadJson) return { pageNum: null, bookScrollId: null };
+  try {
+    const parsed: unknown = JSON.parse(payloadJson);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return { pageNum: null, bookScrollId: null };
+    }
+    const record = parsed as Record<string, unknown>;
+    const rawScrollId = typeof record.bookScrollId === 'string' ? record.bookScrollId.trim() : '';
+    return {
+      pageNum: parseNullableInteger(record.pageNum),
+      bookScrollId: rawScrollId ? rawScrollId : null,
+    };
+  } catch {
+    return { pageNum: null, bookScrollId: null };
+  }
+}
+
 export async function confirmSync(
   bookId: string,
   serverUpdatedAt: string,
   expectedRevision: number,
   expectedUpdatedAt: string,
   expectedEpoch?: { serverId: string; epoch: SyncStorageEpoch },
+  uploadedBaseline?: ConfirmedSyncBaseline,
 ): Promise<void> {
   if (expectedEpoch && !isSyncStorageEpochCurrent(expectedEpoch.serverId, expectedEpoch.epoch)) {
     return;
@@ -4181,18 +5077,21 @@ export async function confirmSync(
     normalizeKavitaUtcTimestamp(serverUpdatedAt) ?? new Date().toISOString();
   if (!Capacitor.isNativePlatform()) {
     updateBrowserState((state) => {
-      if (
-        state.syncQueue[bookId]?.revision !== expectedRevision ||
-        state.syncQueue[bookId]?.updatedAt !== expectedUpdatedAt
-      ) {
+      const queued = state.syncQueue[bookId];
+      if (queued?.revision !== expectedRevision || queued?.updatedAt !== expectedUpdatedAt) {
         return false;
       }
+      const baseline = uploadedBaseline ?? parseSyncPayloadBaseline(queued.payloadJson);
       delete state.syncQueue[bookId];
       if (state.readingState[bookId]) {
+        const current = state.readingState[bookId];
+        const hasBaselineUpdate = baseline.pageNum !== null || baseline.bookScrollId !== null;
         state.readingState[bookId] = {
-          ...state.readingState[bookId],
+          ...current,
           pendingSync: false,
           syncedLocalUpdatedAt: expectedUpdatedAt,
+          serverPageNum: hasBaselineUpdate ? baseline.pageNum : (current.serverPageNum ?? null),
+          serverXpath: hasBaselineUpdate ? baseline.bookScrollId : (current.serverXpath ?? null),
           serverUpdatedAt: normalizedServerUpdatedAt,
           syncRevision: expectedRevision,
         };
@@ -4200,14 +5099,36 @@ export async function confirmSync(
     });
     return;
   }
-  await runNativeWriteTransaction(
-    [
+  await withNativeWrite(undefined, async (db) => {
+    if (expectedEpoch && !isSyncStorageEpochCurrent(expectedEpoch.serverId, expectedEpoch.epoch)) {
+      return;
+    }
+    let baseline = uploadedBaseline;
+    if (!baseline) {
+      const queueRow = (
+        await db.query(
+          'SELECT payload_json FROM sync_queue WHERE book_id=? AND updated_at=? AND revision=?',
+          [bookId, expectedUpdatedAt, expectedRevision],
+        )
+      ).values?.[0];
+      baseline = parseSyncPayloadBaseline(
+        queueRow?.payload_json ? String(queueRow.payload_json) : null,
+      );
+    }
+    const hasBaselineUpdate = baseline.pageNum !== null || baseline.bookScrollId !== null;
+    await runNativeStatementSet(db, [
       {
         statement: `UPDATE reading_state SET pending_sync=0,synced_local_updated_at=?,
+          server_page_num=CASE WHEN ? THEN ? ELSE server_page_num END,
+          server_xpath=CASE WHEN ? THEN ? ELSE server_xpath END,
           server_updated_at=? WHERE book_id=? AND local_updated_at=?
           AND EXISTS (SELECT 1 FROM sync_queue WHERE book_id=? AND updated_at=? AND revision=?)`,
         values: [
           expectedUpdatedAt,
+          hasBaselineUpdate ? 1 : 0,
+          baseline.pageNum,
+          hasBaselineUpdate ? 1 : 0,
+          baseline.bookScrollId,
           normalizedServerUpdatedAt,
           bookId,
           expectedUpdatedAt,
@@ -4220,9 +5141,8 @@ export async function confirmSync(
         statement: 'DELETE FROM sync_queue WHERE book_id=? AND updated_at=? AND revision=?',
         values: [bookId, expectedUpdatedAt, expectedRevision],
       },
-    ],
-    () => !expectedEpoch || isSyncStorageEpochCurrent(expectedEpoch.serverId, expectedEpoch.epoch),
-  );
+    ]);
+  });
 }
 
 export async function markSyncFailure(
