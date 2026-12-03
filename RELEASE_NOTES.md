@@ -4,6 +4,24 @@
 
 - Add semantic EPUB marks, full-chapter search, and jump targets
 
+- fix: keep saved sync errors translated after restarting Turnleaf
+
+- fix: narrow author and series filter choices to books matching the current library view
+
+- feat: save Kavita shelves for offline browsing and filter by individual writers
+
+- fix: sync reading progress promptly when moving to another EPUB chapter
+
+- fix: detect remote reading progress changes that keep the same EPUB locator
+
+- fix: keep downloaded books available when the saved Kavita key is missing or unreadable
+
+- fix: preserve reader bookmarks, annotations, and history during SQLite upgrades
+
+- feat: confirm server changes before keeping or resetting the saved library
+
+- fix: save accepted search locations before reader sync and exit
+
 - test: align Android journey cold-boot launch mode check with system preference
 - fix: preserve offline reading progress when a downloaded EPUB changes on Kavita
 

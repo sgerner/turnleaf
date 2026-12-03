@@ -462,6 +462,11 @@ export async function startFixture({ crossOriginRedirects = false } = {}) {
       case '/api/Library/libraries':
         body = [{ id: 1, name: 'Books', type: 2 }];
         break;
+      case '/api/Collection':
+      case '/api/want-to-read/v2':
+      case '/api/ReadingList/lists':
+        body = [];
+        break;
       case '/api/Series/v2':
         body = [{ id: 1, libraryId: 1, name: title, format: 3, pages: 2, pagesRead }];
         break;
