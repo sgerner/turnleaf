@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- fix: report Android update check errors and release details
+
 - fix: preserve progress checks while recovering missing EPUB downloads
 
 - feat: turn EPUB pages with swipes and jump within chapters
