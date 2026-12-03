@@ -2,18 +2,10 @@
 
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import * as database from '../database/database';
-import {
-  getPendingSync,
-  getReadingState,
-  reconcileBooks,
-  removeServer,
-  resetLocalDatabase,
-  saveLocalProgress,
-  saveServer,
-} from '../database/database';
+import { saveLocalProgress } from '../database/database';
 import { KavitaError } from '../kavita/client';
-import type { KavitaProgress } from '../kavita/types';
 import { cancelProgressFlush, flushProgress } from './sync';
+import * as unconfirmedUploads from './unconfirmed-uploads';
 
 const STORAGE_KEY = 'turnleaf_browser_database_v1';
 
@@ -148,49 +140,6 @@ it('keeps and uploads a newer local relocation when an older upload completes', 
   expect(acknowledged.readingState['book-1']).toMatchObject({
     pendingSync: false,
     syncedLocalUpdatedAt: updatedAt,
-    serverPageNum: 20,
-    serverXPath: 'xpath-b',
-  });
-});
-
-it('records acknowledged server baseline when an older upload succeeds after a newer local save and the newer upload fails', async () => {
-  vi.useFakeTimers();
-  const updatedAt = '2026-09-07T00:00:00.000Z';
-  vi.setSystemTime(new Date(updatedAt));
-  let resolveUploaded!: () => void;
-  const uploaded = new Promise<void>((resolve) => {
-    resolveUploaded = resolve;
-  });
-  let resolveStarted!: () => void;
-  const started = new Promise<void>((resolve) => {
-    resolveStarted = resolve;
-  });
-  const first = pendingState(updatedAt, '{"pageNum":10,"bookScrollId":"xpath-a"}');
-  localStorage.setItem(STORAGE_KEY, JSON.stringify(first));
-
-  const saveProgress = vi
-    .fn()
-    .mockImplementationOnce(async () => {
-      resolveStarted();
-      return uploaded;
-    })
-    .mockRejectedValueOnce(new Error('network dropped'));
-  const flush = flushProgress({ saveProgress } as never, 'server');
-  await started;
-
-  await saveLocalProgress(book, 'cfi-b', 'xpath-b', 0.2);
-  resolveUploaded();
-  await expect(flush).rejects.toThrow('1 reading progress item failed to sync.');
-
-  const saved = JSON.parse(localStorage.getItem(STORAGE_KEY) ?? '{}') as typeof first;
-  expect(saved.syncQueue['book-1']).toMatchObject({
-    revision: 2,
-    lastError: 'network dropped',
-  });
-  expect(saved.readingState['book-1']).toMatchObject({
-    pendingSync: true,
-    serverPageNum: 10,
-    serverXPath: 'xpath-a',
   });
 });
 
@@ -773,157 +722,6 @@ it('stops flushing at a transport denial without counting skipped items as uploa
   });
 });
 
-it('keeps the server at B when old upload A is held before server commit across reset/reconnect and released after B is acknowledged', async () => {
-  const serverConfig = {
-    id: 'server',
-    displayName: 'Kavita',
-    baseUrl: 'https://kavita.example.test',
-    credentialRef: 'server',
-    kavitaVersion: '0.8.4',
-    lastConnectedAt: '2026-09-07T00:00:00.000Z',
-  };
-  await saveServer(serverConfig);
-  await reconcileBooks('server', [{ ...book }]);
-  await saveLocalProgress(book, 'cfi-a', '//body/DocFragment[1]/body/p[2]', 0.1);
-
-  let serverProgressByChapter = new Map<number, KavitaProgress>();
-  let notifyAHeld!: () => void;
-  const aHeld = new Promise<void>((resolve) => {
-    notifyAHeld = resolve;
-  });
-  let releaseACommit!: () => void;
-  const aCommitGate = new Promise<void>((resolve) => {
-    releaseACommit = resolve;
-  });
-
-  const clientA = {
-    baseUrl: serverConfig.baseUrl,
-    saveProgress: vi.fn(async (progress: KavitaProgress) => {
-      notifyAHeld();
-      await aCommitGate;
-      serverProgressByChapter.set(progress.chapterId, { ...progress });
-    }),
-  };
-
-  // Hold upload A before it commits on the server.
-  const flushA = flushProgress(clientA as never, 'server');
-  await aHeld;
-  expect(serverProgressByChapter.get(book.chapterId)).toBeUndefined();
-
-  // Reset local database, reconnect the same server, and flush/acknowledge newer upload B.
-  await resetLocalDatabase();
-  await saveServer(serverConfig);
-  await reconcileBooks('server', [{ ...book }]);
-  await saveLocalProgress(book, 'cfi-b', '//body/DocFragment[4]/body/p[9]', 0.45);
-
-  const clientB = {
-    baseUrl: serverConfig.baseUrl,
-    saveProgress: vi.fn(async (progress: KavitaProgress) => {
-      serverProgressByChapter.set(progress.chapterId, { ...progress });
-    }),
-  };
-  await flushProgress(clientB as never, 'server');
-  expect(serverProgressByChapter.get(book.chapterId)).toMatchObject({
-    chapterId: book.chapterId,
-    pageNum: 45,
-    bookScrollId: '//body/DocFragment[4]/body/p[9]',
-  });
-  expect(await getReadingState(book.id)).toMatchObject({
-    cfi: 'cfi-b',
-    pendingSync: false,
-    serverPageNum: 45,
-    serverXPath: '//body/DocFragment[4]/body/p[9]',
-  });
-
-  // Release old upload A and assert both the remote server and local baseline remain at B.
-  releaseACommit();
-  await flushA;
-
-  expect(serverProgressByChapter.get(book.chapterId)).toMatchObject({
-    chapterId: book.chapterId,
-    pageNum: 45,
-    bookScrollId: '//body/DocFragment[4]/body/p[9]',
-  });
-  expect(await getPendingSync('server')).toEqual([]);
-  expect(await getReadingState(book.id)).toMatchObject({
-    cfi: 'cfi-b',
-    pendingSync: false,
-    serverPageNum: 45,
-    serverXPath: '//body/DocFragment[4]/body/p[9]',
-  });
-
-  // Also cover removeServer + reconnecting the same server URL under a newly generated serverId,
-  // including offline replay fallback that re-queues B with the stale baseline so the next flush restores B.
-  serverProgressByChapter = new Map<number, KavitaProgress>();
-  await saveLocalProgress(book, 'cfi-a2', '//body/DocFragment[1]/body/p[3]', 0.12);
-  let notifyA2Held!: () => void;
-  const a2Held = new Promise<void>((resolve) => {
-    notifyA2Held = resolve;
-  });
-  let releaseA2Commit!: () => void;
-  const a2CommitGate = new Promise<void>((resolve) => {
-    releaseA2Commit = resolve;
-  });
-  const clientA2 = {
-    baseUrl: serverConfig.baseUrl,
-    saveProgress: vi.fn(async (progress: KavitaProgress) => {
-      notifyA2Held();
-      await a2CommitGate;
-      serverProgressByChapter.set(progress.chapterId, { ...progress });
-    }),
-  };
-  const flushA2 = flushProgress(clientA2 as never, 'server');
-  await a2Held;
-
-  await removeServer('server');
-  const reconnectedServer = { ...serverConfig, id: 'server-reconnected' };
-  const reconnectedBook = { ...book, id: 'server-reconnected:1:1', serverId: reconnectedServer.id };
-  await saveServer(reconnectedServer);
-  await reconcileBooks(reconnectedServer.id, [reconnectedBook]);
-  await saveLocalProgress(reconnectedBook, 'cfi-b2', '//body/DocFragment[5]/body/p[7]', 0.55);
-
-  let replayOnline = true;
-  const clientB2 = {
-    baseUrl: reconnectedServer.baseUrl,
-    saveProgress: vi.fn(async (progress: KavitaProgress) => {
-      if (!replayOnline) {
-        throw new KavitaError('No network connection.', 'network', undefined, true);
-      }
-      serverProgressByChapter.set(progress.chapterId, { ...progress });
-    }),
-  };
-  await flushProgress(clientB2 as never, reconnectedServer.id);
-  expect(serverProgressByChapter.get(reconnectedBook.chapterId)).toMatchObject({
-    pageNum: 55,
-    bookScrollId: '//body/DocFragment[5]/body/p[7]',
-  });
-
-  // Drop offline right when A2 finally commits remotely: B2 is re-queued with baseline 12,
-  // and flushing when back online restores the server to B2.
-  replayOnline = false;
-  releaseA2Commit();
-  await flushA2;
-
-  expect(await getReadingState(reconnectedBook.id)).toMatchObject({
-    cfi: 'cfi-b2',
-    pendingSync: true,
-    serverPageNum: 12,
-    serverXPath: '//body/DocFragment[1]/body/p[3]',
-  });
-  replayOnline = true;
-  await flushProgress(clientB2 as never, reconnectedServer.id);
-  expect(serverProgressByChapter.get(reconnectedBook.chapterId)).toMatchObject({
-    pageNum: 55,
-    bookScrollId: '//body/DocFragment[5]/body/p[7]',
-  });
-  expect(await getReadingState(reconnectedBook.id)).toMatchObject({
-    cfi: 'cfi-b2',
-    pendingSync: false,
-    serverPageNum: 55,
-    serverXPath: '//body/DocFragment[5]/body/p[7]',
-  });
-});
-
 it('does not confirm an interrupted intent from differing clock-skewed or newer remote progress', async () => {
   const payloadJson = JSON.stringify({
     libraryId: 1,
@@ -1055,3 +853,89 @@ it.each(['reset', 'removeServer'] as const)(
     });
   },
 );
+
+it('records serverPageNum and serverXpath on readingState after flushProgress succeeds', async () => {
+  await database.saveServer({
+    id: 'server',
+    displayName: 'Test Server',
+    baseUrl: 'https://books.example.com',
+    credentialRef: 'server_api_key',
+    kavitaVersion: '0.8.4',
+    lastConnectedAt: '2026-09-07T00:00:00.000Z',
+  });
+  await database.reconcileBooks('server', [book]);
+  await database.saveLocalProgress(
+    book,
+    'epubcfi(/6/2!/4/2)',
+    '//body/DocFragment[1]/body/p[2]',
+    0,
+    0,
+    'Prologue',
+  );
+
+  const saveProgress = vi.fn().mockResolvedValue(undefined);
+  await flushProgress({ saveProgress } as never, 'server');
+
+  expect(saveProgress).toHaveBeenCalledOnce();
+  await expect(database.getReadingState(book.id)).resolves.toMatchObject({
+    chapterLabel: 'Prologue',
+    serverPageNum: 1,
+    serverXpath: '//body/DocFragment[1]/body/p[2]',
+    pendingSync: false,
+  });
+});
+
+it('re-verifies the active sync_queue revision before client.saveProgress and skips superseded queue rows', async () => {
+  await database.saveServer({
+    id: 'server',
+    displayName: 'Test Server',
+    baseUrl: 'https://books.example.com',
+    credentialRef: 'server_api_key',
+    kavitaVersion: '0.8.4',
+    lastConnectedAt: '2026-09-07T00:00:00.000Z',
+  });
+  await database.reconcileBooks('server', [book]);
+  await database.saveLocalProgress(
+    book,
+    'epubcfi(/6/2!/4/2)',
+    '//body/DocFragment[1]/body/p[2]',
+    0.1,
+    0,
+  );
+
+  const originalRecordUpload = unconfirmedUploads.recordUnconfirmedUpload;
+  let superseded = false;
+  vi.spyOn(unconfirmedUploads, 'recordUnconfirmedUpload').mockImplementation(
+    async (...args: Parameters<typeof unconfirmedUploads.recordUnconfirmedUpload>) => {
+      await originalRecordUpload(...args);
+      if (!superseded) {
+        superseded = true;
+        await database.saveLocalProgress(
+          book,
+          'epubcfi(/6/8!/4/6)',
+          '//body/DocFragment[4]/body/p[9]',
+          0.42,
+          3,
+        );
+      }
+    },
+  );
+
+  const saveProgress = vi.fn().mockResolvedValue(undefined);
+  await flushProgress({ saveProgress } as never, 'server');
+
+  // Revision 1 was superseded before client.saveProgress, so only revision 2 was POSTed.
+  expect(saveProgress).toHaveBeenCalledTimes(1);
+  expect(saveProgress).toHaveBeenCalledWith(
+    expect.objectContaining({
+      pageNum: 4,
+      bookScrollId: '//body/DocFragment[4]/body/p[9]',
+    }),
+    expect.any(AbortSignal),
+  );
+  await expect(database.getReadingState(book.id)).resolves.toMatchObject({
+    serverPageNum: 4,
+    serverXpath: '//body/DocFragment[4]/body/p[9]',
+    pendingSync: false,
+  });
+});

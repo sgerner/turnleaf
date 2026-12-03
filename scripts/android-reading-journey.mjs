@@ -897,6 +897,18 @@ function assertRedirectIsolation(fixture) {
   }
 }
 
+export async function assertLaunchMode(web) {
+  const expectedLaunchMode = await web.evaluate(
+    "typeof window.matchMedia === 'function' && window.matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark'",
+  );
+  const launchMode = await web.evaluate('document.documentElement.dataset.mode');
+  if (launchMode !== expectedLaunchMode) {
+    throw new Error(
+      `Expected ${String(expectedLaunchMode)} launch mode, received ${String(launchMode)}.`,
+    );
+  }
+}
+
 async function run() {
   const onSignal = (signal) => {
     receivedSignal = signal;
@@ -936,10 +948,7 @@ async function run() {
     web = await connectWebView();
     await web.evaluate(installCspMonitor);
     await waitFor('onboarding', () => web.evaluate("!!document.querySelector('input[type=url]')"));
-    const launchMode = await web.evaluate('document.documentElement.dataset.mode');
-    if (launchMode !== 'dark') {
-      throw new Error(`Expected dark launch mode, received ${String(launchMode)}.`);
-    }
+    await assertLaunchMode(web);
     await web.evaluate(`(() => {
       const fill = (selector, value) => {
         const input = document.querySelector(selector);
@@ -1050,11 +1059,6 @@ async function run() {
       ),
     );
     await waitFor('rendered offline cover before restart', () => web.evaluate(renderedCover));
-    await waitFor('settled SQLite writes', () =>
-      web.evaluate(
-        `Capacitor.Plugins.CapacitorSQLite.isTransactionActive({ database: 'turnleaf' }).then(res => res?.result === false)`,
-      ),
-    );
 
     const offlineRequestsBeforeRestart = fixture.offlineRequests.length;
     await web.close();

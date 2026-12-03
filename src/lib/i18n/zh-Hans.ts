@@ -11,11 +11,13 @@ export const zhHans: PartialMessages = {
   'common.back': '返回',
   'common.light': '浅色',
   'common.dark': '深色',
+  'common.eink': '墨水屏',
   'common.opensInNewTab': '（在新标签页中打开）',
   'confirm.errorFailed': '无法完成该操作，请重试。',
 
   // App shell, startup & release banner
   'app.openingAriaLabel': '正在打开 Turnleaf',
+  'app.setupToolbarAriaLabel': '设置外观与语言',
   'app.openingLibrary': '正在打开书库…',
   'app.startupErrorTitle': '无法打开 Turnleaf',
   'app.updateAvailable': '发现新版本',
@@ -167,6 +169,10 @@ export const zhHans: PartialMessages = {
   'library.allAuthors': '全部作者',
   'library.series': '系列',
   'library.allSeries': '全部系列',
+  'library.activeAuthorChip': '作者：{author}',
+  'library.clearAuthorChipAriaLabel': '作者：{author}，清除筛选',
+  'library.activeSeriesChip': '系列：{series}',
+  'library.clearSeriesChipAriaLabel': '系列：{series}，清除筛选',
   'library.clearFilterValue': '清除{label}筛选',
   'library.filterSelectedAnnouncement': '{label}：{value}',
   'library.filterMatchesShown': '有 {shown} 个可选项。',
@@ -295,6 +301,8 @@ export const zhHans: PartialMessages = {
   'bookActions.downloadForOffline': '下载以离线阅读',
   'bookActions.savedOnThisDevice': '保存在本设备',
   'bookActions.syncFurthestRead': '同步至最远阅读进度',
+  'bookActions.filterBySeries': '按系列筛选：{series}',
+  'bookActions.filterByAuthor': '按作者筛选：{author}',
   'bookActions.markAsRead': '标记为已读',
   'bookActions.removeDownload': '移除下载',
 
@@ -335,8 +343,11 @@ export const zhHans: PartialMessages = {
   'conflict.descriptionSuffix': '》的阅读位置不一致。',
   'conflict.thisDevice': '本设备',
   'conflict.kavita': 'Kavita',
-  'conflict.pageOf': '第 {page} 页，共 {total} 页',
-  'conflict.page': '第 {page} 页',
+  'conflict.percentWithChapter': '{percent}%（{chapter}）',
+  'conflict.percentSectionOf': '{percent}%（第 {section} 节，共 {total} 节）',
+  'conflict.percentSection': '{percent}%（第 {section} 节）',
+  'conflict.percentOnly': '{percent}%',
+  'conflict.section': '第 {section} 节',
   'conflict.continueLocal': '从本设备位置继续',
   'conflict.continueKavita': '从 Kavita 位置继续',
   'conflict.savingChoice': '正在保存选择…',
@@ -437,6 +448,8 @@ export const zhHans: PartialMessages = {
   'reader.liveLocation': '{section}，第 {page} / {total} 页，已完成 {progress}。',
   'reader.keyboardHelp':
     '使用左方向键、上方向键、Page Up 或 Shift+空格键翻到上一页，使用右方向键、下方向键、Page Down 或空格键翻到下一页。按 Escape 关闭已打开的阅读器面板或清除选中文本。',
+  'reader.keyboardHelpRtl':
+    '使用右方向键、上方向键、Page Up 或 Shift+空格键翻到上一页，使用左方向键、下方向键、Page Down 或空格键翻到下一页。按 Escape 关闭已打开的阅读器面板或清除选中文本。',
   'reader.pageNavigationAriaLabel': '页面导航',
   'reader.previousPage': '上一页',
   'reader.nextPage': '下一页',
@@ -488,6 +501,7 @@ export const zhHans: PartialMessages = {
   'reader.appearance.paragraphSpacing': '段间距',
   'reader.appearance.letterSpacing': '字间距',
   'reader.appearance.wordSpacing': '词间距',
+  'reader.appearance.textIndent': '首行缩进',
   'reader.appearance.em': '{value} 倍字宽',
   'reader.appearance.alignment': '对齐方式',
   'reader.appearance.alignmentNatural': '默认对齐',
@@ -672,4 +686,19 @@ export const zhHans: PartialMessages = {
   'bookLabels.downloadedForOffline': '已下载供离线阅读',
   'bookLabels.percentComplete': '已完成 {percent}%',
   'bookLabels.bookActionsFor': '《{title}》的书籍操作',
+
+  // Server continuity confirmation dialogs
+  'continuity.differentAccount.title': '要为此账户重置本地书库吗？',
+  'continuity.differentAccount.body':
+    '此凭据属于另一个 Kavita 账户。重置将从此设备清除已保存的书籍、下载内容、书签、高亮、笔记以及未同步的阅读进度。',
+  'continuity.incompatibleLibraries.title': '要为此服务器重置本地书库吗？',
+  'continuity.incompatibleLibraries.body':
+    '此服务器的书籍库与您已保存的书库不匹配。重置将从此设备清除已保存的书籍、下载内容、书签、高亮、笔记以及未同步的阅读进度。',
+  'continuity.unverified.title': '保留已保存的书库还是重置本地数据？',
+  'continuity.unverified.body':
+    'Turnleaf 无法自动验证此连接是否使用同一个 Kavita 账户。如果是同一账户，请保留已保存的书库；如果正在切换账户，请重置本地数据。',
+  'continuity.keepAction': '保留已保存的书库',
+  'continuity.keepingAction': '正在保留书库…',
+  'continuity.resetAction': '重置本地数据',
+  'continuity.resettingAction': '正在重置…',
 };

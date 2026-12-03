@@ -58,7 +58,7 @@ export interface OpenLocalProgress {
   pendingSync: boolean;
   xpath: string | null;
   serverPageNum?: number | null;
-  serverXPath?: string | null;
+  serverXpath?: string | null;
 }
 
 export interface OpenRemoteProgress {
@@ -68,17 +68,25 @@ export interface OpenRemoteProgress {
 
 export type OpenProgressDecision = 'local' | 'remote' | 'conflict' | 'none';
 
-function normalizeXPath(xpath?: string | null): string | null {
-  return xpath?.trim() || null;
+function normalizeLocatorXPath(xpath: string | null | undefined): string | null {
+  const trimmed = xpath?.trim().replace(/\/+$/, '');
+  return trimmed ? trimmed : null;
 }
 
-function remoteMatchesBaseline(local: OpenLocalProgress, remote: OpenRemoteProgress): boolean {
-  return (
-    typeof local.serverPageNum === 'number' &&
-    Number.isFinite(local.serverPageNum) &&
-    remote.pageNum === local.serverPageNum &&
-    normalizeXPath(local.serverXPath) === normalizeXPath(remote.bookScrollId)
-  );
+function remoteMatchesServerBaseline(
+  local: OpenLocalProgress,
+  remote: OpenRemoteProgress,
+): boolean {
+  const baselinePageNum = local.serverPageNum ?? null;
+  const baselineXpath = normalizeLocatorXPath(local.serverXpath);
+  if (baselinePageNum === null && baselineXpath === null) {
+    return false;
+  }
+  const remoteXpath = normalizeLocatorXPath(remote.bookScrollId);
+  if (baselinePageNum !== null && remote.pageNum !== baselinePageNum) {
+    return false;
+  }
+  return remoteXpath === baselineXpath;
 }
 
 export function chooseOpenProgress(
@@ -86,24 +94,29 @@ export function chooseOpenProgress(
   remote: OpenRemoteProgress | null,
   bookPages: number,
   preferFurthest: boolean,
+  downloadedPages?: number | null,
 ): OpenProgressDecision {
-  const hasRemoteLocation = Boolean(
-    normalizeXPath(remote?.bookScrollId) || (remote && remote.pageNum > 0),
-  );
+  const hasRemoteLocation = Boolean(remote?.bookScrollId || (remote && remote.pageNum > 0));
   if (!local && hasRemoteLocation) return 'remote';
   if (!local) return 'none';
   if (!remote) return 'local';
 
+  const incompatibleSpine = Boolean(
+    downloadedPages && downloadedPages > 0 && bookPages > 0 && downloadedPages !== bookPages,
+  );
+
   const hasBaseline =
     typeof local.serverPageNum === 'number' && Number.isFinite(local.serverPageNum);
-  const remoteUnchanged = hasBaseline ? remoteMatchesBaseline(local, remote) : !hasRemoteLocation;
+  const remoteUnchanged = hasBaseline
+    ? remoteMatchesServerBaseline(local, remote)
+    : !hasRemoteLocation;
 
   if (local.pendingSync) {
     if (remoteUnchanged) return 'local';
     if (
-      !normalizeXPath(local.xpath) &&
+      !normalizeLocatorXPath(local.xpath) &&
       local.percentage >= 1 &&
-      !normalizeXPath(remote.bookScrollId) &&
+      !normalizeLocatorXPath(remote.bookScrollId) &&
       bookPages > 0 &&
       remote.pageNum >= bookPages
     ) {
@@ -112,31 +125,36 @@ export function chooseOpenProgress(
     return 'conflict';
   }
 
-  if (hasBaseline) {
+  if (hasBaseline && !incompatibleSpine) {
     return remoteUnchanged ? 'local' : 'remote';
   }
 
   if (!hasRemoteLocation || !preferFurthest) return 'local';
 
-  if (bookPages > 0 && remote.pageNum >= bookPages) {
+  if (preferFurthest && remote && bookPages > 0 && remote.pageNum >= bookPages) {
     return local.percentage < 1 ? 'remote' : 'local';
   }
-  if (local.percentage >= 1) return 'local';
 
-  const normalizedLocalXPath = normalizeXPath(local.xpath);
-  const normalizedRemoteXPath = normalizeXPath(remote.bookScrollId);
-  if (normalizedLocalXPath && normalizedRemoteXPath) {
-    if (normalizedLocalXPath === normalizedRemoteXPath) {
-      if (bookPages > 0 && toKavitaPageNumber(local.percentage, bookPages) === remote.pageNum) {
-        return 'local';
+  if (preferFurthest && remote) {
+    if (local.percentage >= 1) return 'local';
+    if (!incompatibleSpine && local.xpath && remote.bookScrollId) {
+      if (normalizeLocatorXPath(local.xpath) === normalizeLocatorXPath(remote.bookScrollId)) {
+        const localPageNum = toKavitaPageNumber(
+          local.percentage,
+          bookPages,
+          undefined,
+          downloadedPages,
+        );
+        if (localPageNum === remote.pageNum) return 'local';
+        const remotePercentage = bookPages > 0 ? remote.pageNum / bookPages : 0;
+        return chooseFurthestProgress(local.percentage, remotePercentage);
       }
-      const remotePercentage = bookPages > 0 ? remote.pageNum / bookPages : 0;
-      return chooseFurthestProgress(local.percentage, remotePercentage);
+      const location = compareKavitaLocations(local.xpath, remote.bookScrollId);
+      return location === 'remote' ? 'remote' : 'local';
     }
-    const location = compareKavitaLocations(normalizedLocalXPath, normalizedRemoteXPath);
-    return location === 'remote' ? 'remote' : 'local';
+    const remotePercentage = bookPages > 0 ? remote.pageNum / bookPages : 0;
+    return chooseFurthestProgress(local.percentage, remotePercentage);
   }
 
-  const remotePercentage = bookPages > 0 ? remote.pageNum / bookPages : 0;
-  return chooseFurthestProgress(local.percentage, remotePercentage);
+  return 'local';
 }
