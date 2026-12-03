@@ -1163,6 +1163,51 @@ describe('Library concurrent progress uploads and catalog refreshes', () => {
     ).toBe('45');
   });
 
+  it('uploads promptly after settling a move into another EPUB chapter', async () => {
+    const uploads: number[] = [];
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = new URL(String(input));
+      if (url.pathname === '/api/Reader/progress') {
+        const { pageNum } = JSON.parse(String(init?.body)) as { pageNum: number };
+        uploads.push(pageNum);
+        return new Response(null, { status: 204 });
+      }
+      if (url.pathname === '/api/Series/v2') return jsonResponse([seriesListItem()]);
+      if (url.pathname === '/api/Series/series-detail') return jsonResponse(seriesDetailPayload());
+      return jsonResponse({});
+    });
+    const { target } = await mountLibrary();
+    await waitForCondition(() => Boolean(target.querySelector('[data-book-open]')));
+    target.querySelector<HTMLButtonElement>('[data-book-open]')!.click();
+    await waitForCondition(() => Boolean(latestMockReaderProps));
+
+    const firstLocation = {
+      cfi: 'epubcfi(/6/4!/4/2)',
+      xpath: '//body/DocFragment[2]/body/p[1]',
+      href: 'chapter2.xhtml',
+      percentage: 0.1,
+      spineIndex: 1,
+      pageIndex: 0,
+      pageCount: 4,
+    };
+    latestMockReaderProps!.onRelocated(firstLocation);
+    await waitForCondition(
+      async () => (await getReadingState(seededBook.id))?.cfi === firstLocation.cfi,
+    );
+    expect(uploads).toEqual([]);
+
+    latestMockReaderProps!.onRelocated({
+      ...firstLocation,
+      cfi: 'epubcfi(/6/6!/4/2)',
+      xpath: '//body/DocFragment[3]/body/p[1]',
+      href: 'chapter3.xhtml',
+      percentage: 0.15,
+      spineIndex: 2,
+    });
+    await waitForCondition(() => uploads.length > 0);
+    expect(uploads).toEqual([3]);
+  });
+
   it('persists the final queued reader location through close and reopen, then ignores a stale reader after a connection switch', async () => {
     networkConnected = false;
     Object.defineProperty(navigator, 'onLine', { configurable: true, value: false });

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- fix: sync reading progress promptly when moving to another EPUB chapter
+
 - fix: detect remote reading progress changes that keep the same EPUB locator
 
 - fix: keep downloaded books available when the saved Kavita key is missing or unreadable
