@@ -7,6 +7,9 @@
 - fix(reader): preserve navigation origin across deferred font reflow and bound font decode waits
 - fix(reader): synchronize font readiness, resize recovery, and navigation origin
 - Bundle curated reading and accessible WOFF2 fonts
+- feat: map and download EPUB files individually in multi-file Kavita chapters
+- feat: show a bookmark toggle for the visible EPUB page
+- perf: batch confirmed EPUB cleanup and reconcile the affected Library rows
 - feat: cancel EPUB downloads and retry failed downloads from the Library
 - feat: enable automatic EPUB spreads and keep a comfortable text width
 - perf: virtualize long Reader notes and bookmarks panels

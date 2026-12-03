@@ -7,6 +7,20 @@ export const V8_BOOK_COLUMNS = [
   { name: 'chapter_key', definition: 'TEXT' },
 ] as const;
 
+export const V9_MIGRATION_VERSION = 9;
+
+export const V9_BOOK_COLUMNS = [
+  { name: 'file_id', definition: 'INTEGER' },
+  { name: 'file_name', definition: 'TEXT' },
+  { name: 'chapter_epub_index', definition: 'INTEGER NOT NULL DEFAULT 0' },
+  { name: 'multi_file_chapter', definition: 'INTEGER NOT NULL DEFAULT 0' },
+  { name: 'sync_progress', definition: 'INTEGER NOT NULL DEFAULT 1' },
+] as const;
+
+export const BOOKS_SERVER_FILE_INDEX_NAME = 'books_server_file_idx';
+
+export const BOOKS_SERVER_FILE_INDEX_SQL = `CREATE INDEX IF NOT EXISTS ${BOOKS_SERVER_FILE_INDEX_NAME} ON books(server_id, file_id);`;
+
 export const migrations = [
   {
     version: 1,
@@ -121,6 +135,17 @@ export const migrations = [
       ALTER TABLE books ADD COLUMN downloaded_bytes INTEGER;
       ALTER TABLE books ADD COLUMN downloaded_pages INTEGER;
       ALTER TABLE books ADD COLUMN chapter_key TEXT;
+    `,
+  },
+  {
+    version: V9_MIGRATION_VERSION,
+    statements: `
+      ALTER TABLE books ADD COLUMN file_id INTEGER;
+      ALTER TABLE books ADD COLUMN file_name TEXT;
+      ALTER TABLE books ADD COLUMN chapter_epub_index INTEGER NOT NULL DEFAULT 0;
+      ALTER TABLE books ADD COLUMN multi_file_chapter INTEGER NOT NULL DEFAULT 0;
+      ALTER TABLE books ADD COLUMN sync_progress INTEGER NOT NULL DEFAULT 1;
+      CREATE INDEX IF NOT EXISTS books_server_file_idx ON books(server_id, file_id);
     `,
   },
 ] as const;
