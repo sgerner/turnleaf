@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- feat: adjust EPUB letter spacing and word spacing
+
 - perf: preload the Reader while preparing a book to open
 
 - perf: cache EPUB pagination geometry and preserve rapid page turns
