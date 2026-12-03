@@ -155,12 +155,12 @@ export class KavitaClient {
     const bookLibraries = libraries.filter(
       (library) => library.type === BOOK_LIBRARY_TYPE || library.type === LIGHT_NOVEL_LIBRARY_TYPE,
     );
-    this.lastBookLibraries = bookLibraries;
+    this.lastBookLibraries = [...bookLibraries];
     return bookLibraries;
   }
 
   getLastBookLibraries(): KavitaLibrary[] | null {
-    return this.lastBookLibraries;
+    return this.lastBookLibraries ? [...this.lastBookLibraries] : null;
   }
 
   async testConnection(signal?: AbortSignal): Promise<ConnectedServer> {
@@ -169,8 +169,14 @@ export class KavitaClient {
       this.getBookLibraries(signal),
       this.request<unknown>('/api/Health', options).catch(() => null),
     ]);
+    if (signal?.aborted) throw abortError();
+    const version =
+      typeof health === 'string' && health.trim().toLowerCase() === 'ok'
+        ? ((await this.getAccountIdentity(signal))?.kavitaVersion ?? null)
+        : readHealthVersion(health);
+    if (signal?.aborted) throw abortError();
     return {
-      version: readHealthVersion(health),
+      version,
       bookLibraries,
     };
   }
@@ -571,6 +577,9 @@ export class KavitaClient {
   }
 
   private async fetchCoverUrls(urls: readonly string[], signal?: AbortSignal): Promise<Blob> {
+    if (!this.apiKey.trim()) {
+      throw new KavitaError('Enter a Kavita auth key.', 'authentication');
+    }
     if (urls.length === 0) {
       throw new KavitaError('Kavita returned an error (404).', 'server', 404);
     }
@@ -652,6 +661,9 @@ export class KavitaClient {
     init: ClientRequestInit = {},
     recordErrors = true,
   ): Promise<KavitaResponse<T>> {
+    if (!this.apiKey.trim()) {
+      throw new KavitaError('Enter a Kavita auth key.', 'authentication');
+    }
     if (Capacitor.isNativePlatform()) return this.nativeRequest<T>(path, init, recordErrors);
     const method = init.method ?? 'GET';
     const upperMethod = method.toUpperCase();
@@ -687,11 +699,21 @@ export class KavitaClient {
           if (response.status === 204 || getHeader('content-length') === '0') {
             return { data: undefined as T, getHeader };
           }
-          const data = await this.parseJsonPayload<T>(path, () => response.json() as Promise<T>, {
-            recordErrors,
-            callerSignal: canSettleInFlight ? callerSignal : undefined,
-            timeoutSignal,
-          });
+          const data = await this.parseJsonPayload<T>(
+            path,
+            async () => {
+              if (path === '/api/Health' && getHeader('content-type')?.startsWith('text/plain')) {
+                const body = await response.text();
+                return (body.trim().toLowerCase() === 'ok' ? body : JSON.parse(body)) as T;
+              }
+              return (await response.json()) as T;
+            },
+            {
+              recordErrors,
+              callerSignal: canSettleInFlight ? callerSignal : undefined,
+              timeoutSignal,
+            },
+          );
           return { data, getHeader };
         } catch (error) {
           if (error instanceof KavitaError) throw error;
@@ -844,6 +866,9 @@ export class KavitaClient {
       const getHeader = (name: string): string | null => nativeHeader(headers, name);
       if (typeof response.data === 'string') {
         if (!response.data.trim()) return { data: undefined as T, getHeader };
+        if (path === '/api/Health' && response.data.trim().toLowerCase() === 'ok') {
+          return { data: response.data as T, getHeader };
+        }
         const data = await this.parseJsonPayload<T>(path, () => JSON.parse(response.data) as T, {
           recordErrors,
           callerSignal: canSettleInFlight ? init.signal : undefined,

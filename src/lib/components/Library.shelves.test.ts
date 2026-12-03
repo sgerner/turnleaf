@@ -659,26 +659,26 @@ describe('Library offline shelves, filter chips, comboboxes, co-authors, and scr
 
     await mountLibrary();
 
-    // Open Book actions on Leviathan Wakes and tap "Filter by Ty Franck"
+    // Open Book actions on Leviathan Wakes and tap "Filter by author: Ty Franck"
     const leviathanCard = target.querySelector('article[data-book-id="server-1:10:100"]')!;
     leviathanCard.querySelector<HTMLButtonElement>('[data-book-actions]')!.click();
     flushSync();
 
     const dialog = document.querySelector('[role="dialog"][aria-labelledby="book-actions-title"]')!;
     const writerButtons = [...dialog.querySelectorAll('button')].map((b) => b.textContent?.trim());
-    expect(writerButtons).toContain('Filter by Daniel Abraham');
-    expect(writerButtons).toContain('Filter by Ty Franck');
+    expect(writerButtons).toContain('Filter by author: Daniel Abraham');
+    expect(writerButtons).toContain('Filter by author: Ty Franck');
     expect(writerButtons).toContain('Filter by series: The Expanse');
 
     const filterTyBtn = [...dialog.querySelectorAll('button')].find((b) =>
-      b.textContent?.includes('Filter by Ty Franck'),
+      b.textContent?.includes('Filter by author: Ty Franck'),
     )!;
     filterTyBtn.click();
     flushSync();
 
     expect(renderedTitles()).toEqual(['Leviathan Wakes']);
 
-    // Now open Book actions again and tap "Filter by Daniel Abraham" -> matches both solo and co-authored books
+    // Now open Book actions again and tap "Filter by author: Daniel Abraham" -> matches both solo and co-authored books
     target
       .querySelector('article[data-book-id="server-1:10:100"] [data-book-actions]')!
       .dispatchEvent(new MouseEvent('click', { bubbles: true }));
@@ -688,7 +688,7 @@ describe('Library offline shelves, filter chips, comboboxes, co-authors, and scr
       '[role="dialog"][aria-labelledby="book-actions-title"]',
     )!;
     [...dialog2.querySelectorAll('button')]
-      .find((b) => b.textContent?.includes('Filter by Daniel Abraham'))!
+      .find((b) => b.textContent?.includes('Filter by author: Daniel Abraham'))!
       .click();
     flushSync();
 

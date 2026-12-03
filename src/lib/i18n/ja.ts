@@ -11,11 +11,13 @@ export const ja: PartialMessages = {
   'common.back': '戻る',
   'common.light': 'ライト',
   'common.dark': 'ダーク',
+  'common.eink': '電子ペーパー',
   'common.opensInNewTab': '（新しいタブで開きます）',
   'confirm.errorFailed': '操作を完了できませんでした。もう一度お試しください。',
 
   // App shell, startup & release banner
   'app.openingAriaLabel': 'Turnleaf を開いています',
+  'app.setupToolbarAriaLabel': 'セットアップの外観と言語',
   'app.openingLibrary': 'ライブラリを開いています…',
   'app.startupErrorTitle': 'Turnleaf を開けません',
   'app.updateAvailable': 'アップデートがあります',
@@ -193,6 +195,10 @@ export const ja: PartialMessages = {
   'library.allAuthors': 'すべての著者',
   'library.series': 'シリーズ',
   'library.allSeries': 'すべてのシリーズ',
+  'library.activeAuthorChip': '著者: {author}',
+  'library.clearAuthorChipAriaLabel': '著者: {author}、フィルターをクリア',
+  'library.activeSeriesChip': 'シリーズ: {series}',
+  'library.clearSeriesChipAriaLabel': 'シリーズ: {series}、フィルターをクリア',
   'library.clearFilterValue': '{label}フィルターをクリア',
   'library.filterSelectedAnnouncement': '{label}: {value}',
   'library.filterMatchesShown': '{shown} 件の候補があります。',
@@ -371,10 +377,10 @@ export const ja: PartialMessages = {
   'bookActions.downloadForOffline': 'オフライン用にダウンロード',
   'bookActions.savedOnThisDevice': 'この端末に保存済み',
   'bookActions.syncFurthestRead': '最も進んだ位置に同期',
+  'bookActions.filterBySeries': 'シリーズで絞り込む: {series}',
+  'bookActions.filterByAuthor': '著者で絞り込む: {author}',
   'bookActions.markAsRead': '既読にする',
   'bookActions.removeDownload': 'ダウンロードを削除',
-  'bookActions.filterByAuthor': '{author} で絞り込む',
-  'bookActions.filterBySeries': 'シリーズで絞り込む: {series}',
 
   // Library destructive action confirmations
   'library.confirm.markDoneTitle': '「{title}」を既読にしますか？',
@@ -414,8 +420,11 @@ export const ja: PartialMessages = {
   'conflict.descriptionSuffix': '」の読書位置が異なります。',
   'conflict.thisDevice': 'この端末',
   'conflict.kavita': 'Kavita',
-  'conflict.pageOf': '{page} / {total} ページ',
-  'conflict.page': '{page} ページ',
+  'conflict.percentWithChapter': '{percent}%（{chapter}）',
+  'conflict.percentSectionOf': '{percent}%（セクション {section} / {total}）',
+  'conflict.percentSection': '{percent}%（セクション {section}）',
+  'conflict.percentOnly': '{percent}%',
+  'conflict.section': 'セクション {section}',
   'conflict.continueLocal': 'この端末の位置から続ける',
   'conflict.continueKavita': 'Kavita の位置から続ける',
   'conflict.savingChoice': '選択を保存中…',
@@ -527,6 +536,8 @@ export const ja: PartialMessages = {
   'reader.liveLocation': '{section}、{page} / {total} ページ、{progress} 完了。',
   'reader.keyboardHelp':
     '左矢印・上矢印・Page Up・Shift+スペースで前のページへ、右矢印・下矢印・Page Down・スペースで次のページへ移動します。Escape で開いているパネルを閉じるかテキスト選択を解除します。',
+  'reader.keyboardHelpRtl':
+    '右矢印・上矢印・Page Up・Shift+スペースで前のページへ、左矢印・下矢印・Page Down・スペースで次のページへ移動します。Escape で開いているパネルを閉じるかテキスト選択を解除します。',
   'reader.pageNavigationAriaLabel': 'ページナビゲーション',
   'reader.previousPage': '前のページ',
   'reader.nextPage': '次のページ',
@@ -578,6 +589,7 @@ export const ja: PartialMessages = {
   'reader.appearance.paragraphSpacing': '段落間隔',
   'reader.appearance.letterSpacing': '文字間隔',
   'reader.appearance.wordSpacing': '単語間隔',
+  'reader.appearance.textIndent': '字下げ',
   'reader.appearance.em': '{value} em',
   'reader.appearance.alignment': '文字揃え',
   'reader.appearance.alignmentNatural': '標準',
@@ -774,4 +786,21 @@ export const ja: PartialMessages = {
   'bookLabels.downloadedForOffline': 'オフライン読書用にダウンロード済み',
   'bookLabels.percentComplete': '{percent}% 完了',
   'bookLabels.bookActionsFor': '{title} の書籍操作',
+
+  // Server continuity confirmation dialogs
+  'continuity.differentAccount.title': 'このアカウント用にローカルライブラリをリセットしますか？',
+  'continuity.differentAccount.body':
+    'この認証情報は別の Kavita アカウントのものです。リセットすると、保存済みの書籍、ダウンロード、しおり、ハイライト、メモ、未同期の読書進捗がこの端末から消去されます。',
+  'continuity.incompatibleLibraries.title':
+    'このサーバー用にローカルライブラリをリセットしますか？',
+  'continuity.incompatibleLibraries.body':
+    'このサーバーの書籍ライブラリは保存済みのライブラリと一致しません。リセットすると、保存済みの書籍、ダウンロード、しおり、ハイライト、メモ、未同期の読書進捗がこの端末から消去されます。',
+  'continuity.unverified.title':
+    '保存済みのライブラリを保持しますか、ローカルデータをリセットしますか？',
+  'continuity.unverified.body':
+    'この接続が同じ Kavita アカウントを使用しているか自動で確認できませんでした。同じアカウントの場合は保存済みのライブラリを保持し、アカウントを切り替える場合はローカルデータをリセットしてください。',
+  'continuity.keepAction': '保存済みのライブラリを保持',
+  'continuity.keepingAction': '保持しています…',
+  'continuity.resetAction': 'ローカルデータをリセット',
+  'continuity.resettingAction': 'リセット中…',
 };

@@ -11,11 +11,13 @@ export const es: PartialMessages = {
   'common.back': 'Volver',
   'common.light': 'Claro',
   'common.dark': 'Oscuro',
+  'common.eink': 'Tinta electrónica',
   'common.opensInNewTab': '(se abre en una nueva pestaña)',
   'confirm.errorFailed': 'No se pudo completar la acción. Inténtalo de nuevo.',
 
   // App shell, startup & release banner
   'app.openingAriaLabel': 'Abriendo Turnleaf',
+  'app.setupToolbarAriaLabel': 'Apariencia e idioma de configuración',
   'app.openingLibrary': 'Abriendo tu biblioteca…',
   'app.startupErrorTitle': 'No se puede abrir Turnleaf',
   'app.updateAvailable': 'Actualización disponible',
@@ -193,6 +195,10 @@ export const es: PartialMessages = {
   'library.allAuthors': 'Todos los autores',
   'library.series': 'Serie',
   'library.allSeries': 'Todas las series',
+  'library.activeAuthorChip': 'Autor: {author}',
+  'library.clearAuthorChipAriaLabel': 'Autor: {author}, borrar filtro',
+  'library.activeSeriesChip': 'Serie: {series}',
+  'library.clearSeriesChipAriaLabel': 'Serie: {series}, borrar filtro',
   'library.clearFilterValue': 'Borrar filtro de {label}',
   'library.filterSelectedAnnouncement': '{label}: {value}',
   'library.filterMatchesShown': '{shown} opciones disponibles.',
@@ -367,10 +373,10 @@ export const es: PartialMessages = {
   'bookActions.downloadForOffline': 'Descargar para leer sin conexión',
   'bookActions.savedOnThisDevice': 'Guardado en este dispositivo',
   'bookActions.syncFurthestRead': 'Sincronizar lectura más avanzada',
+  'bookActions.filterBySeries': 'Filtrar por serie: {series}',
+  'bookActions.filterByAuthor': 'Filtrar por autor: {author}',
   'bookActions.markAsRead': 'Marcar como leído',
   'bookActions.removeDownload': 'Eliminar descarga',
-  'bookActions.filterByAuthor': 'Filtrar por {author}',
-  'bookActions.filterBySeries': 'Filtrar por serie: {series}',
 
   // Library destructive action confirmations
   'library.confirm.markDoneTitle': '¿Marcar «{title}» como leído?',
@@ -409,8 +415,11 @@ export const es: PartialMessages = {
   'conflict.descriptionSuffix': '.',
   'conflict.thisDevice': 'Este dispositivo',
   'conflict.kavita': 'Kavita',
-  'conflict.pageOf': 'Página {page} de {total}',
-  'conflict.page': 'Página {page}',
+  'conflict.percentWithChapter': '{percent}% ({chapter})',
+  'conflict.percentSectionOf': '{percent}% (Sección {section} de {total})',
+  'conflict.percentSection': '{percent}% (Sección {section})',
+  'conflict.percentOnly': '{percent}%',
+  'conflict.section': 'Sección {section}',
   'conflict.continueLocal': 'Continuar desde este dispositivo',
   'conflict.continueKavita': 'Continuar desde Kavita',
   'conflict.savingChoice': 'Guardando elección…',
@@ -522,6 +531,8 @@ export const es: PartialMessages = {
   'reader.liveLocation': '{section}, página {page} de {total}, {progress} completado.',
   'reader.keyboardHelp':
     'Usa Izquierda, Arriba, Re Pág o Mayús+Espacio para la página anterior. Usa Derecha, Abajo, Av Pág o Espacio para la página siguiente. Pulsa Escape para cerrar un panel del lector o quitar la selección.',
+  'reader.keyboardHelpRtl':
+    'Usa Derecha, Arriba, Re Pág o Mayús+Espacio para la página anterior. Usa Izquierda, Abajo, Av Pág o Espacio para la página siguiente. Pulsa Escape para cerrar un panel del lector o quitar la selección.',
   'reader.pageNavigationAriaLabel': 'Navegación de páginas',
   'reader.previousPage': 'Página anterior',
   'reader.nextPage': 'Página siguiente',
@@ -573,6 +584,7 @@ export const es: PartialMessages = {
   'reader.appearance.paragraphSpacing': 'Espaciado de párrafos',
   'reader.appearance.letterSpacing': 'Espaciado entre letras',
   'reader.appearance.wordSpacing': 'Espaciado entre palabras',
+  'reader.appearance.textIndent': 'Sangría de párrafo',
   'reader.appearance.em': '{value} em',
   'reader.appearance.alignment': 'Alineación',
   'reader.appearance.alignmentNatural': 'Natural',
@@ -772,4 +784,20 @@ export const es: PartialMessages = {
   'bookLabels.downloadedForOffline': 'descargado para leer sin conexión',
   'bookLabels.percentComplete': '{percent}% completado',
   'bookLabels.bookActionsFor': 'Acciones del libro {title}',
+
+  // Server continuity confirmation dialogs
+  'continuity.differentAccount.title': '¿Restablecer la biblioteca local para esta cuenta?',
+  'continuity.differentAccount.body':
+    'Estas credenciales pertenecen a otra cuenta de Kavita. Restablecer borrará tus libros guardados, descargas, marcadores, resaltados, notas y el progreso de lectura sin sincronizar de este dispositivo.',
+  'continuity.incompatibleLibraries.title': '¿Restablecer la biblioteca local para este servidor?',
+  'continuity.incompatibleLibraries.body':
+    'Las bibliotecas de libros de este servidor no coinciden con tu biblioteca guardada. Restablecer borrará tus libros guardados, descargas, marcadores, resaltados, notas y el progreso de lectura sin sincronizar de este dispositivo.',
+  'continuity.unverified.title':
+    '¿Conservar tu biblioteca guardada o restablecer los datos locales?',
+  'continuity.unverified.body':
+    'Turnleaf no pudo verificar automáticamente si esta conexión usa la misma cuenta de Kavita. Conserva tu biblioteca guardada si es la misma cuenta o restablece los datos locales si estás cambiando de cuenta.',
+  'continuity.keepAction': 'Conservar biblioteca guardada',
+  'continuity.keepingAction': 'Conservando biblioteca…',
+  'continuity.resetAction': 'Restablecer datos locales',
+  'continuity.resettingAction': 'Restableciendo…',
 };
