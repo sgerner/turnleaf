@@ -175,6 +175,10 @@ export const en = {
   'library.allAuthors': 'All authors',
   'library.series': 'Series',
   'library.allSeries': 'All series',
+  'library.clearFilterValue': 'Clear {label} filter',
+  'library.filterSelectedAnnouncement': '{label}: {value}',
+  'library.filterMatchesShown': '{shown} options available.',
+  'library.filterNoMatches': 'No matching options.',
   'library.viewAriaLabel': 'Library view',
   'library.viewGrid': 'Grid',
   'library.viewList': 'List',
@@ -238,6 +242,7 @@ export const en = {
   'library.msg.downloadBusy':
     'A book is already downloading or being cleaned up. Try again when it finishes.',
   'library.msg.downloadOffline': 'No network connection. Connect to Kavita to download this book.',
+  'library.msg.downloadCancelled': 'Download cancelled for {title}.',
   'library.msg.downloadingBook': 'Downloading {title}...',
   'library.msg.downloadAuthRejected':
     'Kavita rejected authentication for this download. Check your API key.',
@@ -459,7 +464,7 @@ export const en = {
   'reader.copyText': 'Copy text',
   'reader.liveLocation': '{section}, page {page} of {total}, {progress} complete.',
   'reader.keyboardHelp':
-    'Use Left or Page Up for the previous page. Use Right, Page Down, or Space for the next page. Press Escape to close an open reader panel or clear selected text.',
+    'Use Left, Up, Page Up, or Shift+Space for the previous page. Use Right, Down, Page Down, or Space for the next page. Press Escape to close an open reader panel or clear selected text.',
   'reader.pageNavigationAriaLabel': 'Page navigation',
   'reader.previousPage': 'Previous page',
   'reader.nextPage': 'Next page',
@@ -473,8 +478,8 @@ export const en = {
   'reader.toolbar.textAriaLabel': 'Text, reading appearance',
   'reader.toolbar.textTitle': 'Reading appearance',
   'reader.toolbar.text': 'Text',
-  'reader.toolbar.marksAriaLabel': 'Marks, bookmarks and history',
   'reader.toolbar.marksActiveAriaLabel': 'Marks, page bookmarked, bookmarks and history',
+  'reader.toolbar.marksAriaLabel': 'Marks, bookmarks and history',
   'reader.toolbar.marksTitle': 'Open bookmarks and history',
   'reader.toolbar.marks': 'Marks',
   'reader.toolbar.notesAriaLabel': 'Notes: highlights and annotations',
@@ -575,7 +580,7 @@ export const en = {
   'reader.bookmarks.limitReached':
     'You can save up to {max} bookmarks per book. Delete a bookmark to add another.',
   'reader.bookmarks.recentTitle': 'Recent locations',
-  'reader.bookmarks.recentEmpty': 'Recent jumps will appear here.',
+  'reader.bookmarks.recentEmpty': 'Recent page turns will appear here.',
   'reader.bookmarks.currentPage': 'current page',
 
   // Reader highlights & notes panel
@@ -628,6 +633,7 @@ export const en = {
   'reader.annotations.selectionCopied': 'Selected text copied.',
   'reader.annotations.selectionCopyFailed': 'Turnleaf could not copy the selection.',
   'reader.annotations.markdownCopied': 'Markdown copied.',
+  'reader.annotations.savedMarkdown': 'Saved Markdown as {filename}.',
   'reader.annotations.savedToDocuments': 'Saved to Documents as {filename}.',
   'reader.annotations.copyFallback': 'Copy the Markdown from the field below.',
   'reader.annotations.markdownHeading': 'Notes for {title}',
@@ -673,6 +679,7 @@ export const en = {
   'bookLabels.byAuthor': 'by {author}',
   'bookLabels.removedFromServer': 'removed from server',
   'bookLabels.updateAvailable': 'update available',
+  'bookLabels.cancelDownloadFor': 'Cancel download for {title}',
   'bookLabels.downloadProgressFor': 'Download progress for {title}',
   'bookLabels.downloadInProgress': 'Download in progress',
   'bookLabels.percentDownloaded': '{percent}% downloaded',

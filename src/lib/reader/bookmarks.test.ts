@@ -2,19 +2,21 @@ import { describe, expect, it } from 'vitest';
 import {
   MAX_BOOKMARKS,
   findBookmark,
-  findBookmarksInRange,
   hasCustomBookmarkLabel,
-  isBookmarkInRange,
-  isValidEpubCfi,
   parseBookmarks,
   parseLocationHistory,
-  recordJump,
   recordLocation,
   removeBookmark,
   renameBookmark,
   serializeLocations,
   toggleBookmark,
 } from './bookmarks';
+import {
+  findBookmarksInRange,
+  isBookmarkInRange,
+  isValidEpubCfi,
+  togglePageBookmark,
+} from './bookmark-range';
 
 const location = { cfi: 'epubcfi(/6/2!/4/2)', href: 'chapter.xhtml', percentage: 0.25 };
 
@@ -129,6 +131,35 @@ describe('reader bookmarks and history', () => {
     expect(parseLocationHistory('')).toEqual([]);
   });
 
+  it('uses optional localized currentPageLabel when href has no chapter filename', () => {
+    const emptyHref = { cfi: 'epubcfi(/6/2!/4/8)', href: '', percentage: 0.25 };
+    const defaultAdded = toggleBookmark([], emptyHref, '2026-01-01T00:00:00.000Z');
+    expect(defaultAdded[0]?.label).toBe('25% · current page');
+
+    const localizedAdded = toggleBookmark(
+      [],
+      emptyHref,
+      '2026-01-01T00:00:00.000Z',
+      'aktuelle Seite',
+    );
+    expect(localizedAdded[0]?.label).toBe('25% · aktuelle Seite');
+    expect(hasCustomBookmarkLabel(localizedAdded[0]!, 'aktuelle Seite')).toBe(false);
+    expect(
+      hasCustomBookmarkLabel(
+        renameBookmark(localizedAdded, localizedAdded[0]!.id, 'Lieblingsstelle')[0]!,
+        'aktuelle Seite',
+      ),
+    ).toBe(true);
+
+    const recorded = recordLocation(
+      [],
+      { cfi: 'epubcfi(/6/2!/4/10)', href: '#top', percentage: 0.5 },
+      '2026-01-01T00:00:00.000Z',
+      'page actuelle',
+    );
+    expect(recorded[0]?.label).toBe('50% · page actuelle');
+  });
+
   it('matches bookmarks anywhere inside a visible page CFI range across reflows', () => {
     let bookmarks = toggleBookmark(
       [],
@@ -160,7 +191,11 @@ describe('reader bookmarks and history', () => {
     ]);
 
     // Toggling the reflowed page removes both visible bookmarks without adding a duplicate.
-    const afterRemoval = toggleBookmark(bookmarks, reflowedFirstPage, '2026-01-01T00:05:00.000Z');
+    const afterRemoval = togglePageBookmark(
+      bookmarks,
+      reflowedFirstPage,
+      '2026-01-01T00:05:00.000Z',
+    );
     expect(afterRemoval.map((item) => item.cfi)).toEqual(['epubcfi(/6/2!/4/8/1:5)']);
 
     // Element-level saved bookmark matches page starting at character offset 0 of that element,
@@ -215,106 +250,12 @@ describe('reader bookmarks and history', () => {
       }),
     ).toHaveLength(1);
     expect(
-      toggleBookmark(malformedBookmarks, {
+      togglePageBookmark(malformedBookmarks, {
         cfi: 'epubcfi(/6/2)',
         endCfi: 'not-a-valid-cfi',
         href: 'chapter.xhtml',
         percentage: 0.1,
       }),
     ).toEqual([]);
-  });
-
-  it('records both departure and destination on discontinuous jumps and caps jump history at 12', () => {
-    const departure = {
-      cfi: 'epubcfi(/6/2!/4/6/1:0)',
-      endCfi: 'epubcfi(/6/2!/4/8/1:40)',
-      href: 'chapter-1.xhtml',
-      percentage: 0.12,
-    };
-    const destination = {
-      cfi: 'epubcfi(/6/10!/4/2/1:0)',
-      endCfi: 'epubcfi(/6/10!/4/4/1:35)',
-      href: 'chapter-5.xhtml',
-      percentage: 0.64,
-    };
-
-    const afterFirstJump = recordJump([], departure, destination, '2026-01-01T00:00:00.000Z');
-    expect(afterFirstJump.map((entry) => entry.href)).toEqual([
-      'chapter-5.xhtml',
-      'chapter-1.xhtml',
-    ]);
-    expect('endCfi' in afterFirstJump[0]!).toBe(false);
-
-    // Jumping back from a later page in chapter 5 promotes chapter-1 to top and keeps the new departure.
-    const laterInChapterFive = {
-      cfi: 'epubcfi(/6/10!/4/40/1:0)',
-      href: 'chapter-5.xhtml',
-      percentage: 0.72,
-    };
-    const afterReturnJump = recordJump(
-      afterFirstJump,
-      laterInChapterFive,
-      departure,
-      '2026-01-01T00:10:00.000Z',
-    );
-    expect(afterReturnJump.map((entry) => entry.cfi)).toEqual([
-      'epubcfi(/6/2!/4/6/1:0)',
-      'epubcfi(/6/10!/4/40/1:0)',
-      'epubcfi(/6/10!/4/2/1:0)',
-    ]);
-
-    let capped = afterReturnJump;
-    for (let index = 1; index <= 10; index += 1) {
-      capped = recordJump(
-        capped,
-        { cfi: `epubcfi(/6/2!/4/${index * 2}/1:0)`, href: `dep-${index}.xhtml`, percentage: 0.2 },
-        { cfi: `epubcfi(/6/4!/4/${index * 2}/1:0)`, href: `dst-${index}.xhtml`, percentage: 0.8 },
-        `2026-01-02T00:${String(index).padStart(2, '0')}:00.000Z`,
-      );
-    }
-    expect(capped).toHaveLength(12);
-    expect(capped[0]?.href).toBe('dst-10.xhtml');
-    expect(capped[1]?.href).toBe('dep-10.xhtml');
-  });
-
-  it('uses optional localized currentPageLabel when href has no chapter filename', () => {
-    const emptyHref = { cfi: 'epubcfi(/6/2!/4/8)', href: '', percentage: 0.25 };
-    const defaultAdded = toggleBookmark([], emptyHref, '2026-01-01T00:00:00.000Z');
-    expect(defaultAdded[0]?.label).toBe('25% · current page');
-
-    const localizedAdded = toggleBookmark(
-      [],
-      emptyHref,
-      '2026-01-01T00:00:00.000Z',
-      'aktuelle Seite',
-    );
-    expect(localizedAdded[0]?.label).toBe('25% · aktuelle Seite');
-    expect(hasCustomBookmarkLabel(localizedAdded[0]!, 'aktuelle Seite')).toBe(false);
-    expect(
-      hasCustomBookmarkLabel(
-        renameBookmark(localizedAdded, localizedAdded[0]!.id, 'Lieblingsstelle')[0]!,
-        'aktuelle Seite',
-      ),
-    ).toBe(true);
-
-    const recorded = recordLocation(
-      [],
-      { cfi: 'epubcfi(/6/2!/4/10)', href: '#top', percentage: 0.5 },
-      '2026-01-01T00:00:00.000Z',
-      'page actuelle',
-    );
-    expect(recorded[0]?.label).toBe('50% · page actuelle');
-
-    const jumped = recordJump(
-      [],
-      emptyHref,
-      { cfi: 'epubcfi(/6/2!/4/10)', href: '#top', percentage: 0.5 },
-      '2026-01-01T00:00:00.000Z',
-      'page actuelle',
-    );
-    expect(jumped.map((entry) => entry.label)).toEqual([
-      '50% · page actuelle',
-      '25% · page actuelle',
-    ]);
   });
 });

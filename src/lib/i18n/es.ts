@@ -181,6 +181,10 @@ export const es: PartialMessages = {
   'library.allAuthors': 'Todos los autores',
   'library.series': 'Serie',
   'library.allSeries': 'Todas las series',
+  'library.clearFilterValue': 'Borrar filtro de {label}',
+  'library.filterSelectedAnnouncement': '{label}: {value}',
+  'library.filterMatchesShown': '{shown} opciones disponibles.',
+  'library.filterNoMatches': 'No hay opciones coincidentes.',
   'library.viewAriaLabel': 'Vista de biblioteca',
   'library.viewGrid': 'Cuadrícula',
   'library.viewList': 'Lista',
@@ -247,6 +251,7 @@ export const es: PartialMessages = {
     'Ya hay un libro descargándose o limpiándose. Inténtalo de nuevo cuando termine.',
   'library.msg.downloadOffline':
     'Sin conexión de red. Conéctate a Kavita para descargar este libro.',
+  'library.msg.downloadCancelled': 'Descarga de {title} cancelada.',
   'library.msg.downloadingBook': 'Descargando {title}…',
   'library.msg.downloadAuthRejected':
     'Kavita rechazó la autenticación para esta descarga. Comprueba tu clave de API.',
@@ -471,7 +476,7 @@ export const es: PartialMessages = {
   'reader.copyText': 'Copiar texto',
   'reader.liveLocation': '{section}, página {page} de {total}, {progress} completado.',
   'reader.keyboardHelp':
-    'Usa Izquierda o Re Pág para la página anterior. Usa Derecha, Av Pág o Espacio para la página siguiente. Pulsa Escape para cerrar un panel del lector o quitar la selección.',
+    'Usa Izquierda, Arriba, Re Pág o Mayús+Espacio para la página anterior. Usa Derecha, Abajo, Av Pág o Espacio para la página siguiente. Pulsa Escape para cerrar un panel del lector o quitar la selección.',
   'reader.pageNavigationAriaLabel': 'Navegación de páginas',
   'reader.previousPage': 'Página anterior',
   'reader.nextPage': 'Página siguiente',
@@ -485,8 +490,8 @@ export const es: PartialMessages = {
   'reader.toolbar.textAriaLabel': 'Texto, apariencia de lectura',
   'reader.toolbar.textTitle': 'Apariencia de lectura',
   'reader.toolbar.text': 'Texto',
-  'reader.toolbar.marksAriaLabel': 'Marcadores e historial',
   'reader.toolbar.marksActiveAriaLabel': 'Marcadores, página marcada, marcadores e historial',
+  'reader.toolbar.marksAriaLabel': 'Marcadores e historial',
   'reader.toolbar.marksTitle': 'Abrir marcadores e historial',
   'reader.toolbar.marks': 'Marcas',
   'reader.toolbar.notesAriaLabel': 'Notas: resaltados y anotaciones',
@@ -587,7 +592,7 @@ export const es: PartialMessages = {
   'reader.bookmarks.limitReached':
     'Puedes guardar hasta {max} marcadores por libro. Elimina uno para añadir otro.',
   'reader.bookmarks.recentTitle': 'Ubicaciones recientes',
-  'reader.bookmarks.recentEmpty': 'Los saltos recientes aparecerán aquí.',
+  'reader.bookmarks.recentEmpty': 'Los cambios de página recientes aparecerán aquí.',
   'reader.bookmarks.currentPage': 'página actual',
 
   // Reader highlights & notes panel
@@ -640,6 +645,7 @@ export const es: PartialMessages = {
   'reader.annotations.selectionCopied': 'Texto seleccionado copiado.',
   'reader.annotations.selectionCopyFailed': 'Turnleaf no pudo copiar la selección.',
   'reader.annotations.markdownCopied': 'Markdown copiado.',
+  'reader.annotations.savedMarkdown': 'Markdown guardado como {filename}.',
   'reader.annotations.savedToDocuments': 'Guardado en Documentos como {filename}.',
   'reader.annotations.copyFallback': 'Copia el Markdown del campo de abajo.',
   'reader.annotations.markdownHeading': 'Notas de {title}',
@@ -686,6 +692,7 @@ export const es: PartialMessages = {
   'bookLabels.byAuthor': 'por {author}',
   'bookLabels.removedFromServer': 'eliminado del servidor',
   'bookLabels.updateAvailable': 'actualización disponible',
+  'bookLabels.cancelDownloadFor': 'Cancelar descarga de {title}',
   'bookLabels.downloadProgressFor': 'Progreso de descarga de {title}',
   'bookLabels.downloadInProgress': 'Descarga en curso',
   'bookLabels.percentDownloaded': '{percent}% descargado',

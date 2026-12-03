@@ -399,12 +399,9 @@ export async function startFixture({ crossOriginRedirects = false } = {}) {
   let requestCount = 0;
   let inFlightRequests = 0;
   let offline = false;
-  let offlineSince = 0;
-  let phase = 'startup';
   let redirectCrossOrigin = crossOriginRedirects;
   let epub = Buffer.alloc(0);
   const offlineRequests = [];
-  const offlineRequestTrace = [];
   const hostileRequests = [];
   const notFoundPaths = [];
   const foreignRequests = [];
@@ -449,14 +446,7 @@ export async function startFixture({ crossOriginRedirects = false } = {}) {
       return;
     }
     if (offline) {
-      const elapsedMs = offlineSince > 0 ? Math.max(0, Date.now() - offlineSince) : 0;
       offlineRequests.push(path);
-      offlineRequestTrace.push({
-        method: request.method || 'GET',
-        path,
-        phase,
-        elapsedMs,
-      });
       response.writeHead(503).end();
       return;
     }
@@ -587,19 +577,10 @@ export async function startFixture({ crossOriginRedirects = false } = {}) {
       return inFlightRequests;
     },
     offlineRequests,
-    offlineRequestTrace,
     hostileRequests,
     notFoundPaths,
     foreignRequests,
-    setPhase(nextPhase) {
-      phase = nextPhase;
-    },
     setOffline(value) {
-      if (value && !offline) {
-        offlineSince = Date.now();
-      } else if (!value) {
-        offlineSince = 0;
-      }
       offline = value;
     },
     setCrossOriginRedirects(value) {
@@ -1003,8 +984,7 @@ async function run() {
     disabledNetwork = true;
     await adb('shell', 'svc', 'data', 'disable');
     await adb('shell', 'svc', 'wifi', 'disable');
-    let disconnectedSince = 0;
-    let settledRequestCount = -1;
+    let previousRequestCount = -1;
     await waitFor('disconnected state', async () => {
       const status = await web.evaluate('Capacitor.Plugins.Network.getStatus()');
       if (
@@ -1012,23 +992,17 @@ async function run() {
         status?.connectionType !== 'none' ||
         fixture.inFlightRequests > 0
       ) {
-        disconnectedSince = 0;
-        settledRequestCount = -1;
+        previousRequestCount = -1;
         return false;
       }
-      const now = Date.now();
-      if (settledRequestCount !== fixture.requestCount) {
-        disconnectedSince = now;
-        settledRequestCount = fixture.requestCount;
-        return false;
-      }
-      return now - disconnectedSince >= 500;
+      const currentRequestCount = fixture.requestCount;
+      const settled = currentRequestCount === previousRequestCount;
+      previousRequestCount = currentRequestCount;
+      return settled;
     });
-    fixture.setPhase('offline-settled');
     fixture.setOffline(true);
     const uploadCount = fixture.uploads.length;
     // The outer reader margins change how many pages a chapter needs on each device.
-    fixture.setPhase('offline-reading');
     await turnUntilChapter(web, 2);
     await waitFor('isolated second chapter markup', () => web.evaluate(chapterIsolated(2)));
     await waitFor('styled second chapter offline', () => web.evaluate(styledChapter(2)));
@@ -1065,7 +1039,6 @@ async function run() {
     });
     await turnUntilMidChapter(web, 2, firstChapterPosition);
     const savedPosition = await waitForStableMidChapterPosition(web, 2, firstChapterPosition);
-    fixture.setPhase('offline-library-return');
     await waitFor('return to library control', async () => {
       if (await web.evaluate(click('[aria-label="Back to library"]'))) return true;
       await web.evaluate(click('[aria-label="Show reading controls"]'));
@@ -1079,7 +1052,6 @@ async function run() {
     await waitFor('rendered offline cover before restart', () => web.evaluate(renderedCover));
 
     const offlineRequestsBeforeRestart = fixture.offlineRequests.length;
-    fixture.setPhase('offline-restart');
     await web.close();
     web = undefined;
     await adb('shell', 'am', 'force-stop', packageName);
@@ -1096,7 +1068,6 @@ async function run() {
     await waitFor('rendered offline cover after restart', () => web.evaluate(renderedCover));
     web.assertNoOfflineRequests('offline restart');
     web.clearOutboundRequests();
-    fixture.setPhase('offline-reload');
     await web.evaluate(
       'window.__turnleafOfflineReloadMarker = true; window.location.reload(); true',
     );
@@ -1104,7 +1075,6 @@ async function run() {
       web.evaluate('window.__turnleafOfflineReloadMarker !== true'),
     );
     await waitFor('rendered offline cover after reload', () => web.evaluate(renderedCover));
-    fixture.setPhase('offline-reopen');
     await waitFor('offline catalog book', () => web.evaluate(click('[data-book-open]')));
     await waitFor('offline passage restored after restart', () => web.evaluate(chapter(2)));
     await waitFor('isolated offline chapter after restart', () => web.evaluate(chapterIsolated(2)));
@@ -1113,11 +1083,8 @@ async function run() {
     web.assertNoOfflineRequests('offline reload');
     assertNoHostileRequests(fixture, 'reopening offline after restart');
     if (fixture.offlineRequests.length > 0) {
-      const traceSummary = fixture.offlineRequestTrace
-        .map((entry) => `${entry.method} ${entry.path} [${entry.phase} +${entry.elapsedMs}ms]`)
-        .join(', ');
       throw new Error(
-        `Turnleaf sent authenticated requests offline (${offlineRequestsBeforeRestart} before restart): ${traceSummary}.`,
+        `Turnleaf sent authenticated requests offline (${offlineRequestsBeforeRestart} before restart): ${fixture.offlineRequests.join(', ')}.`,
       );
     }
 

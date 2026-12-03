@@ -134,6 +134,9 @@ vi.mock('../database/database', () => ({
   markDownloaded: markDownloadedMock,
   markBookCompleted: markBookCompletedMock,
   removeDownload: removeDownloadMock,
+  removeDownloads: async (bookIds: readonly string[]) => {
+    for (const bookId of bookIds) await removeDownloadMock(bookId);
+  },
   removeServer: removeServerMock,
   reconcileBooks: reconcileBooksMock,
   saveLocalProgress: saveLocalProgressMock,
@@ -164,6 +167,15 @@ vi.mock('../downloads/native-download', async (importOriginal) => {
     clearDownloadedBooks: clearDownloadedBooksMock,
     cleanupInterruptedEpubDownloads: cleanupInterruptedEpubDownloadsMock,
     deleteDownloadedEpub: deleteDownloadedEpubMock,
+    deleteDownloadedEpubs: async (paths: readonly string[]) => {
+      const outcomes = await Promise.allSettled(
+        paths.map((path) => deleteDownloadedEpubMock(path)),
+      );
+      return {
+        removedPaths: paths.filter((_, index) => outcomes[index]?.status === 'fulfilled'),
+        failedPaths: paths.filter((_, index) => outcomes[index]?.status === 'rejected'),
+      };
+    },
     downloadEpub: downloadEpubMock,
     EPUB_DOWNLOAD_ENDPOINT: '/api/Download/chapter',
     EpubTransferError: MockEpubTransferError,
@@ -1038,7 +1050,7 @@ describe('Library card snippets', () => {
       });
       expect(deleteDownloadedEpubMock).toHaveBeenCalledExactlyOnceWith('books/book-1.epub');
       expect(removeDownloadMock).toHaveBeenCalledExactlyOnceWith('book-1');
-      expect(clearDownloadedBooksMock).toHaveBeenCalledOnce();
+      expect(clearDownloadedBooksMock).not.toHaveBeenCalled();
 
       flushSync(() => {
         root.querySelector<HTMLButtonElement>('button[aria-label="Open settings"]')?.click();
@@ -1106,7 +1118,7 @@ describe('Library card snippets', () => {
       expect(deleteDownloadedEpubMock).toHaveBeenNthCalledWith(1, 'books/book-1.epub');
       expect(deleteDownloadedEpubMock).toHaveBeenNthCalledWith(2, 'books/book-2.epub');
       expect(removeDownloadMock).toHaveBeenCalledTimes(2);
-      expect(clearDownloadedBooksMock).toHaveBeenCalledOnce();
+      expect(clearDownloadedBooksMock).not.toHaveBeenCalled();
     } finally {
       confirmSpy.mockRestore();
     }
@@ -1362,7 +1374,7 @@ describe('Library reading progress helpers and reconciliation flows', () => {
 
     openSessionMock.mockResolvedValue(undefined);
     displayServerLocationMock.mockResolvedValue(true);
-    displayServerPercentageMock.mockResolvedValue(undefined);
+    displayServerPercentageMock.mockResolvedValue(true);
     resizeSessionMock.mockResolvedValue(undefined);
 
     target = document.createElement('div');
@@ -1875,6 +1887,12 @@ describe('Library reading progress helpers and reconciliation flows', () => {
 
       await vi.waitFor(() => {
         expect(displayServerPercentageMock).toHaveBeenCalledWith(0.999);
+        expect(saveRemoteProgressMock).toHaveBeenCalledWith(
+          expect.objectContaining({ id: 'book-1' }),
+          expect.objectContaining({ pageNum: 210 }),
+          localState,
+          undefined,
+        );
       });
 
       await closeReaderView();

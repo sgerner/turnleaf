@@ -239,10 +239,15 @@ describe('native progress transactions against SQLite', () => {
     await database.reconcileBooks(server.id, [book]);
     const remote = { ...book, pageNum: 41, bookScrollId: '/remote' };
 
-    expect(await database.saveRemoteProgress(book, remote, null)).toBe(true);
+    expect(await database.saveRemoteProgress(book, remote, null, 'resolved-cfi')).toBe(true);
     const reopened = await reopenDatabase(database);
     const saved = await reopened.getReadingState(book.id);
-    expect(saved).toMatchObject({ xpath: '/remote', percentage: 0.41, pendingSync: false });
+    expect(saved).toMatchObject({
+      cfi: 'resolved-cfi',
+      xpath: '/remote',
+      percentage: 0.41,
+      pendingSync: false,
+    });
     expect((await reopened.getBooks(server.id))[0]?.pagesRead).toBe(41);
     expect(await reopened.getPendingSync(server.id)).toEqual([]);
 
@@ -2568,8 +2573,7 @@ describe('native progress transactions against SQLite', () => {
 
     // Make primary:42:101 vanish remotely as well (retained only by its download), then remove both downloads
     await database.reconcileBooks('primary', []);
-    await database.removeDownload('primary:42:101');
-    await database.removeDownload(annotatedVanished.id);
+    await database.removeDownloads(['primary:42:101', annotatedVanished.id]);
 
     const remaining = await database.getBooks('primary');
     expect(remaining.map((b) => b.id)).toEqual([annotatedVanished.id]);

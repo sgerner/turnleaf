@@ -118,7 +118,7 @@ describe('ReaderSession in-flight display retry and recovery during viewport res
     expect(mockRendition.display.mock.calls).toEqual([[targetCfi], [targetCfi]]);
     expect(onLocation).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({ cfi: targetCfi, href: 'second.xhtml' }),
-      'jump',
+      'navigation',
     );
 
     // 2. display(href) retries TurnleafViewDisplayAborted at resized viewport.
@@ -148,7 +148,7 @@ describe('ReaderSession in-flight display retry and recovery during viewport res
     expect(mockRendition.display.mock.calls).toEqual([['first.xhtml'], ['first.xhtml']]);
     expect(onLocation).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({ cfi: initialCfi, href: 'first.xhtml' }),
-      'jump',
+      'navigation',
     );
 
     // 3. displayServerLocation (displayXPath) retries across resizes during both section.href and passage CFI display.
@@ -168,6 +168,8 @@ describe('ReaderSession in-flight display retry and recovery during viewport res
         range: () => doc.createRange(),
       },
     ]);
+    const liveLocation = makeLocation(xpathResolvedCfi, 'second.xhtml', 1);
+    Object.assign(mockRendition, { currentLocation: () => liveLocation });
     let abortXPathSection!: (reason?: unknown) => void;
     let abortXPathCfi!: (reason?: unknown) => void;
     mockRendition.display
@@ -187,7 +189,7 @@ describe('ReaderSession in-flight display retry and recovery during viewport res
       .mockImplementationOnce(async (target?: string) => {
         expect(target).toBe(xpathResolvedCfi);
         mockRendition.location = { start: { cfi: xpathResolvedCfi } };
-        relocated(makeLocation(xpathResolvedCfi, 'second.xhtml', 1));
+        relocated(liveLocation);
       });
     mockRendition.resize
       .mockImplementationOnce(() => {
@@ -205,6 +207,7 @@ describe('ReaderSession in-flight display retry and recovery during viewport res
     triggerResize(520, 780);
 
     await expect(serverXPathPromise).resolves.toBe(true);
+    Reflect.deleteProperty(mockRendition, 'currentLocation');
     expect(mockRendition.display.mock.calls).toEqual([
       ['second.xhtml'],
       ['second.xhtml'],

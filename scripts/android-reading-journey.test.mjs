@@ -444,44 +444,15 @@ describe('Android reading journey fixture', () => {
     expect(page).toBe(2);
   });
 
-  it('records phase-stamped dispatch timing for authenticated requests received while offline', async () => {
+  it('serves unauthenticated 503 connectivity checks without recording offline or 404 requests', async () => {
     const fixture = await startFixture();
     fixtures.push(fixture);
 
-    fixture.setPhase('offline-reading');
     fixture.setOffline(true);
-
-    const seriesResponse = await fetch(`http://127.0.0.1:${fixture.port}/api/Series/v2`, {
-      headers: { 'x-api-key': 'turnleaf-ci-only' },
-    });
-    expect(seriesResponse.status).toBe(503);
-
-    fixture.setPhase('offline-library-return');
-    const progressResponse = await fetch(`http://127.0.0.1:${fixture.port}/api/Reader/progress`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'x-api-key': 'turnleaf-ci-only',
-      },
-      body: JSON.stringify({ chapterId: 1, pageNum: 2 }),
-    });
-    expect(progressResponse.status).toBe(503);
-
-    expect(fixture.offlineRequests).toEqual(['/api/Series/v2', '/api/Reader/progress']);
-    expect(fixture.offlineRequestTrace).toEqual([
-      expect.objectContaining({
-        method: 'GET',
-        path: '/api/Series/v2',
-        phase: 'offline-reading',
-        elapsedMs: expect.any(Number),
-      }),
-      expect.objectContaining({
-        method: 'POST',
-        path: '/api/Reader/progress',
-        phase: 'offline-library-return',
-        elapsedMs: expect.any(Number),
-      }),
-    ]);
+    const check = await fetch(`http://127.0.0.1:${fixture.port}/connectivity-check`);
+    expect(check.status).toBe(503);
+    expect(fixture.offlineRequests).toEqual([]);
+    expect(fixture.notFoundPaths).toEqual([]);
   });
 });
 
