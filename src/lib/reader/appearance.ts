@@ -61,7 +61,7 @@ export function parseAppearance(value: string): Appearance {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
     return { ...defaultAppearance };
   }
-  const parsed = raw as Partial<Record<keyof Appearance, unknown>>;
+  const parsed = raw as Record<string, unknown>;
   const mode: ReadingMode = parsed.mode === 'dark' ? 'dark' : 'light';
   const fontFamily: Appearance['fontFamily'] =
     parsed.fontFamily === 'book' ||
@@ -69,10 +69,7 @@ export function parseAppearance(value: string): Appearance {
     parsed.fontFamily === 'accessible'
       ? parsed.fontFamily
       : defaultAppearance.fontFamily;
-  const alignment: Appearance['alignment'] =
-    parsed.alignment === 'start' || parsed.alignment === 'justify'
-      ? parsed.alignment
-      : defaultAppearance.alignment;
+  const alignment: Appearance['alignment'] = parsed.alignment === 'justify' ? 'justify' : 'start';
   return {
     mode,
     fontFamily,
@@ -87,9 +84,13 @@ export function parseAppearance(value: string): Appearance {
     margin: clampPageMargin(parsed.margin),
     bottomMargin: clampNumber(parsed.bottomMargin, 0, 64, defaultAppearance.bottomMargin),
     alignment,
-    publisherStyles: parsed.publisherStyles !== false,
+    publisherStyles:
+      typeof parsed.publisherStyles === 'boolean'
+        ? parsed.publisherStyles
+        : defaultAppearance.publisherStyles,
     hyphenation: parsed.hyphenation === true,
-    progressBar: parsed.progressBar !== false,
+    progressBar:
+      typeof parsed.progressBar === 'boolean' ? parsed.progressBar : defaultAppearance.progressBar,
     keepAwake: parsed.keepAwake === true,
     volumeButtons: parsed.volumeButtons === true,
   };
