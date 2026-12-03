@@ -1,4 +1,3 @@
-import type { Location } from 'epubjs';
 import { vi, type Mock } from 'vitest';
 
 export interface MockTocItem {
@@ -76,7 +75,7 @@ export function createMockEpubHarness(options: MockEpubHarnessOptions = {}) {
 
   const defaultDisplay = options.display ?? (async () => {});
   const defaultGetContents = options.getContents ?? ((): unknown[] => loadedContents);
-  const defaultCurrentLocation = vi.fn((): Location | undefined => undefined);
+  const defaultCurrentLocation = vi.fn((): unknown => undefined);
 
   const rendition = {
     hooks: { content: { register: vi.fn() }, unloaded: { register: vi.fn() } },
@@ -144,7 +143,7 @@ export function createMockEpubHarness(options: MockEpubHarnessOptions = {}) {
     rendition.next = vi.fn(async () => {});
     rendition.prev = vi.fn(async () => {});
     defaultCurrentLocation.mockReset();
-    defaultCurrentLocation.mockImplementation((): Location | undefined => undefined);
+    defaultCurrentLocation.mockImplementation((): unknown => undefined);
     if (
       !('currentLocation' in rendition) ||
       typeof rendition.currentLocation !== 'function' ||

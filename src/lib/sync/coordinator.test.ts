@@ -425,4 +425,27 @@ describe('ProgressSyncCoordinator', () => {
     await coordinator.retryHeldWrites();
     expect(persistedQueue.size).toBe(0);
   });
+
+  it('skips background sync in flushOnExit when no uploads are pending at exit', async () => {
+    const statusGate = deferred<void>();
+    const runSync = vi.fn(async () => {});
+    let externalQueuedCount = 0;
+
+    const coordinator = new ProgressSyncCoordinator({
+      saveLocal: async () => {},
+      hasUnheldUploads: () => externalQueuedCount > 0,
+      onStatusChanged: () => statusGate.promise,
+      runSync,
+    });
+
+    const exitPromise = coordinator.flushOnExit(book.id);
+    await Promise.resolve();
+    // Simulate a subsequent external write happening while onStatusChanged is still unwinding.
+    externalQueuedCount = 1;
+    statusGate.resolve();
+    await exitPromise;
+    await Promise.resolve();
+
+    expect(runSync).not.toHaveBeenCalled();
+  });
 });

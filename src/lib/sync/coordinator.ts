@@ -437,6 +437,7 @@ export class ProgressSyncCoordinator<TBook extends { id: string }> {
   }
 
   async flushOnExit(bookId?: string): Promise<void> {
+    const hadIdleTimer = this.idleTimer !== null;
     this.cancelIdleTimer();
     const preExistingHeld = this.snapshotHeldSeqs(bookId);
     if (bookId !== undefined) this.clearBookSpine(bookId);
@@ -446,8 +447,13 @@ export class ProgressSyncCoordinator<TBook extends { id: string }> {
       await this.retrySnapshotHeldWrites(preExistingHeld);
       if (this.destroyed) return;
     }
+    const shouldSync =
+      hadIdleTimer ||
+      this.pendingUploadBooks.size > 0 ||
+      this.deferredSync ||
+      (await this.hasUnheldPendingUploads());
     await this.options.onStatusChanged?.();
-    if (this.destroyed) return;
+    if (this.destroyed || !shouldSync) return;
     void this.sync(false);
   }
 
