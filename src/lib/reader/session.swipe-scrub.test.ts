@@ -11,11 +11,13 @@ const state = vi.hoisted(() => {
   let sectionIndex = 0;
   let page = 1;
   let pageWidth = 400;
+  let spreadDivisor = 1;
   const listeners = new Map<string, Set<(...args: unknown[]) => void>>();
 
   function locationAt(targetSectionIndex: number, targetPage: number): Location {
     const section = sections[targetSectionIndex] ?? sections[0]!;
     const cfi = `epubcfi(/6/${(section.index + 1) * 2}!/4/2:${targetPage})`;
+    const endPage = Math.min(section.pageCount, targetPage + spreadDivisor - 1);
     return {
       start: {
         cfi,
@@ -26,15 +28,15 @@ const state = vi.hoisted(() => {
         displayed: { page: targetPage, total: section.pageCount },
       },
       end: {
-        cfi,
+        cfi: `epubcfi(/6/${(section.index + 1) * 2}!/4/2:${endPage})`,
         href: section.href,
         index: section.index,
-        location: targetPage,
-        percentage: targetPage / Math.max(1, section.pageCount),
-        displayed: { page: targetPage, total: section.pageCount },
+        location: endPage,
+        percentage: endPage / Math.max(1, section.pageCount),
+        displayed: { page: endPage, total: section.pageCount },
       },
       atStart: targetSectionIndex === 0 && targetPage === 1,
-      atEnd: targetSectionIndex === sections.length - 1 && targetPage >= section.pageCount,
+      atEnd: targetSectionIndex === sections.length - 1 && endPage >= section.pageCount,
     } as Location;
   }
 
@@ -60,11 +62,20 @@ const state = vi.hoisted(() => {
       },
     },
     views: {
-      first: () => ({ width: () => (sections[sectionIndex]?.pageCount ?? 1) * pageWidth }),
+      first: () => ({
+        width: () =>
+          Math.max(1, Math.ceil((sections[sectionIndex]?.pageCount ?? 1) / spreadDivisor)) *
+          pageWidth,
+      }),
     },
     moveTo: vi.fn((offset: { left: number; top: number }) => {
       const total = sections[sectionIndex]?.pageCount ?? 1;
-      page = Math.max(0, Math.min(total - 1, Math.floor(offset.left / pageWidth))) + 1;
+      const spreadCount = Math.max(1, Math.ceil(total / spreadDivisor));
+      const spreadIndex = Math.max(
+        0,
+        Math.min(spreadCount - 1, Math.floor(offset.left / pageWidth)),
+      );
+      page = spreadIndex * spreadDivisor + 1;
       rendition.location = locationObject();
     }),
   };
@@ -82,6 +93,11 @@ const state = vi.hoisted(() => {
     themes: { register: vi.fn(), select: vi.fn() },
     annotations: { highlight: vi.fn(), remove: vi.fn() },
     location: undefined as Location | undefined,
+    _layout: {
+      get divisor() {
+        return spreadDivisor;
+      },
+    },
     manager,
     currentLocation: vi.fn(() => rendition.location),
     reportLocation: vi.fn(async () => {
@@ -199,7 +215,7 @@ const state = vi.hoisted(() => {
       rendition.location = loc;
       return loc;
     },
-    reset(nextSections?: MockSection[]) {
+    reset(nextSections?: MockSection[], nextDivisor = 1) {
       sections = nextSections ?? [
         { href: 'chapter-1.xhtml', index: 0, pageCount: 40 },
         { href: 'chapter-2.xhtml', index: 1, pageCount: 100 },
@@ -207,6 +223,7 @@ const state = vi.hoisted(() => {
       sectionIndex = 0;
       page = 1;
       pageWidth = 400;
+      spreadDivisor = nextDivisor;
       listeners.clear();
       spineContentHook.clear();
       rendition.location = undefined;
@@ -452,6 +469,46 @@ describe('ReaderSession swipe navigation and intra-chapter percentage targeting'
     expect(await session.jumpToPage(5)).toBe(true);
     expect(userJumpPendingUserNav).toBe(true);
     expect(session.hasPendingUserNavigation()).toBe(false);
+
+    session.destroy();
+  });
+
+  it('targets spread indices consistently during 2-column spread percentage and page jumps', async () => {
+    state.reset(
+      [
+        { href: 'chapter-1.xhtml', index: 0, pageCount: 8 },
+        { href: 'chapter-2.xhtml', index: 1, pageCount: 12 },
+      ],
+      2,
+    );
+    const viewport = document.createElement('div');
+    vi.spyOn(viewport, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 1280, 800));
+    const onLocation = vi.fn();
+    const session = new ReaderSession('book.epub');
+    await session.open(viewport, null, null, 0.75, defaultAppearance, onLocation, vi.fn());
+
+    // 0.75 across 2 chapters -> chapter 2 (6 spreads from 12 columns), spreadIndex 3 (columns 7-8)
+    expect(state.manager.moveTo).toHaveBeenCalledWith({ left: 3 * 400, top: 0 }, 6 * 400);
+    expect(onLocation.mock.calls.at(-1)?.[0]).toMatchObject({
+      href: 'chapter-2.xhtml',
+      pageIndex: 3,
+      pageCount: 6,
+    });
+
+    onLocation.mockClear();
+    state.manager.moveTo.mockClear();
+    expect(await session.jumpToPage(5)).toBe(true);
+    expect(state.manager.moveTo).toHaveBeenCalledWith({ left: 4 * 400, top: 0 }, 6 * 400);
+    expect(onLocation).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        href: 'chapter-2.xhtml',
+        cfi: 'epubcfi(/6/4!/4/2:9)',
+        pageIndex: 4,
+        pageCount: 6,
+      }),
+      'jump',
+      { cfi: 'epubcfi(/6/4!/4/2:7)', href: 'chapter-2.xhtml' },
+    );
 
     session.destroy();
   });

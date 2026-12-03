@@ -443,6 +443,17 @@ describe('Android reading journey fixture', () => {
     await turnUntilChapter({ evaluate }, 2);
     expect(page).toBe(2);
   });
+
+  it('serves unauthenticated 503 connectivity checks without recording offline or 404 requests', async () => {
+    const fixture = await startFixture();
+    fixtures.push(fixture);
+
+    fixture.setOffline(true);
+    const check = await fetch(`http://127.0.0.1:${fixture.port}/connectivity-check`);
+    expect(check.status).toBe(503);
+    expect(fixture.offlineRequests).toEqual([]);
+    expect(fixture.notFoundPaths).toEqual([]);
+  });
 });
 
 describe('Android reading journey styledChapter and chapterIsolated probes', () => {

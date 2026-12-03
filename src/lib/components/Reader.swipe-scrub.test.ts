@@ -290,6 +290,11 @@ describe('Reader.svelte scrubbing, page jumps, empty TOC controls, and one-tap r
     const returnBtn = host.querySelector<HTMLButtonElement>(
       '[aria-label="Return to previous reading position"]',
     )!;
+    expect(
+      returnBtn
+        .closest('.reader-bottom-overlays')
+        ?.classList.contains('reader-bottom-overlays-with-controls'),
+    ).toBe(true);
     flushSync(() => returnBtn.click());
     await flushAsync();
 
