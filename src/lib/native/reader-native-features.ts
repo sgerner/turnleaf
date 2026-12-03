@@ -5,6 +5,7 @@ export interface ReaderNativeFeatureActions {
   showSystemBars: () => Promise<void>;
   setSystemBarsStyle: (mode: NativeSystemBarMode) => Promise<void>;
   setReaderChrome: (enabled: boolean) => Promise<void>;
+  setPageButtons?: ((enabled: boolean) => Promise<void>) | undefined;
   setVolumeButtons: (enabled: boolean) => Promise<void>;
   setKeepAwake: (enabled: boolean) => Promise<void>;
 }
@@ -13,10 +14,13 @@ export interface ReaderNativeFeatures {
   enable: (
     keepAwake: boolean,
     volumeButtons?: boolean,
+    pageButtons?: boolean,
     mode?: NativeSystemBarMode,
   ) => Promise<void>;
+  isSuperseded: () => boolean;
   setSystemBarsStyle: (mode: NativeSystemBarMode) => Promise<void>;
   setKeepAwake: (enabled: boolean) => Promise<void>;
+  setPageButtons: (enabled: boolean) => Promise<void>;
   setVolumeButtons: (enabled: boolean) => Promise<void>;
   restore: (mode?: NativeSystemBarMode) => Promise<void>;
   disable: (mode?: NativeSystemBarMode) => Promise<void>;
@@ -48,6 +52,9 @@ export function createReaderNativeFeatures(
   const readerOrder = ++nextReaderOrder;
   let active = true;
   let lastClaimToken = 0;
+  let chromeEnabled = false;
+  let desiredPageButtons = true;
+  let appliedPageButtons: boolean | null = null;
 
   function enqueue(operation: () => Promise<void>): Promise<void> {
     return enqueueNativeWindowAction(operation);
@@ -80,8 +87,10 @@ export function createReaderNativeFeatures(
   function enable(
     keepAwake: boolean,
     volumeButtons = false,
+    pageButtons = true,
     mode: NativeSystemBarMode = 'light',
   ): Promise<void> {
+    desiredPageButtons = pageButtons;
     if (!active || isSuperseded()) {
       return enqueue(async () => undefined);
     }
@@ -97,8 +106,26 @@ export function createReaderNativeFeatures(
       if (!canApplyClaim(token)) return;
       await attempt(actions.hideSystemBars);
       if (!canApplyClaim(token)) return;
+      if (actions.setPageButtons) {
+        do {
+          const target = desiredPageButtons;
+          appliedPageButtons = target;
+          await attempt(() => actions.setPageButtons!(target));
+          if (!canApplyClaim(token)) return;
+        } while (appliedPageButtons !== desiredPageButtons);
+      }
+      chromeEnabled = true;
       await attempt(() => actions.setReaderChrome(true));
-      if (!canApplyClaim(token)) return;
+      if (!canApplyClaim(token)) {
+        chromeEnabled = false;
+        return;
+      }
+      while (actions.setPageButtons && appliedPageButtons !== desiredPageButtons) {
+        const target = desiredPageButtons;
+        appliedPageButtons = target;
+        await attempt(() => actions.setPageButtons!(target));
+        if (!canApplyClaim(token)) return;
+      }
       await attempt(() => actions.setVolumeButtons(volumeButtons));
       if (!canApplyClaim(token)) return;
       await attempt(() => actions.setKeepAwake(keepAwake));
@@ -119,6 +146,27 @@ export function createReaderNativeFeatures(
     });
   }
 
+  function setPageButtons(enabled: boolean): Promise<void> {
+    desiredPageButtons = enabled;
+    const immediateDisable =
+      !enabled &&
+      canUpdateWindow() &&
+      chromeEnabled &&
+      appliedPageButtons !== false &&
+      actions.setPageButtons
+        ? ((appliedPageButtons = false), attempt(() => actions.setPageButtons!(false)))
+        : null;
+    return enqueue(async () => {
+      if (immediateDisable) await immediateDisable;
+      if (!canUpdateWindow() || !chromeEnabled || !actions.setPageButtons) return;
+      if (appliedPageButtons !== desiredPageButtons) {
+        const target = desiredPageButtons;
+        appliedPageButtons = target;
+        await attempt(() => actions.setPageButtons!(target));
+      }
+    });
+  }
+
   function setVolumeButtons(enabled: boolean): Promise<void> {
     return enqueue(async () => {
       if (!canUpdateWindow()) return;
@@ -127,10 +175,14 @@ export function createReaderNativeFeatures(
   }
 
   function restoreInternal(mode?: NativeSystemBarMode): Promise<void> {
+    chromeEnabled = false;
+    appliedPageButtons = false;
     if (isSuperseded()) {
       return enqueue(async () => undefined);
     }
     return enqueue(async () => {
+      chromeEnabled = false;
+      appliedPageButtons = false;
       if ((windowOwner !== null && windowOwner !== id) || (windowOwner !== id && isSuperseded())) {
         return;
       }
@@ -139,6 +191,9 @@ export function createReaderNativeFeatures(
         await attempt(() => actions.setSystemBarsStyle(mode));
       }
       await attempt(actions.showSystemBars);
+      if (actions.setPageButtons) {
+        await attempt(() => actions.setPageButtons!(false));
+      }
       await attempt(() => actions.setReaderChrome(false));
       await attempt(() => actions.setVolumeButtons(false));
       await attempt(() => actions.setKeepAwake(false));
@@ -156,5 +211,14 @@ export function createReaderNativeFeatures(
     return restoreInternal(mode);
   }
 
-  return { enable, setSystemBarsStyle, setKeepAwake, setVolumeButtons, restore, disable };
+  return {
+    enable,
+    isSuperseded,
+    setSystemBarsStyle,
+    setKeepAwake,
+    setPageButtons,
+    setVolumeButtons,
+    restore,
+    disable,
+  };
 }

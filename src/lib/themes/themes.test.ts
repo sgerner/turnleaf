@@ -291,7 +291,7 @@ describe('reactive browser theme-color and native SystemBars synchronization', (
       setKeepAwake: async () => undefined,
     });
 
-    await readerFeatures.enable(false, false, 'dark');
+    await readerFeatures.enable(false, false, true, 'dark');
     order.length = 0;
 
     syncShellAppearanceChrome('eink', 'light', { readerActive: true });
@@ -324,7 +324,7 @@ describe('reactive browser theme-color and native SystemBars synchronization', (
       setVolumeButtons: async () => undefined,
       setKeepAwake: async () => undefined,
     });
-    await replacementReader.enable(false, false, 'light');
+    await replacementReader.enable(false, false, true, 'light');
     order.length = 0;
 
     syncShellAppearanceChrome('fennec', 'dark', { readerActive: false });

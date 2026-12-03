@@ -6,6 +6,8 @@ export interface Appearance {
   fontSize: number;
   lineHeight: number;
   paragraphSpacing: number;
+  letterSpacing: number;
+  wordSpacing: number;
   margin: number;
   bottomMargin: number;
   alignment: 'start' | 'justify';
@@ -25,6 +27,8 @@ export const defaultAppearance: Appearance = {
   fontSize: 18,
   lineHeight: 1.55,
   paragraphSpacing: 0.6,
+  letterSpacing: 0,
+  wordSpacing: 0,
   margin: 24,
   bottomMargin: 0,
   alignment: 'start',
@@ -52,12 +56,27 @@ export function serializeAppearance(value: Appearance): string {
 }
 
 export function parseAppearance(value: string): Appearance {
-  const parsed = JSON.parse(value) as Partial<Appearance>;
-  const mode = parsed.mode === 'dark' ? 'dark' : 'light';
+  let raw: unknown;
+  try {
+    raw = JSON.parse(value);
+  } catch {
+    return { ...defaultAppearance };
+  }
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return { ...defaultAppearance };
+  }
+  const parsed = raw as Record<string, unknown>;
+  const mode: ReadingMode = parsed.mode === 'dark' ? 'dark' : 'light';
+  const fontFamily: Appearance['fontFamily'] =
+    parsed.fontFamily === 'book' ||
+    parsed.fontFamily === 'sans' ||
+    parsed.fontFamily === 'accessible'
+      ? parsed.fontFamily
+      : defaultAppearance.fontFamily;
+  const alignment: Appearance['alignment'] = parsed.alignment === 'justify' ? 'justify' : 'start';
   return {
-    ...defaultAppearance,
-    ...parsed,
     mode,
+    fontFamily,
     fontSize: clampNumber(parsed.fontSize, 14, 34, defaultAppearance.fontSize),
     lineHeight: clampNumber(parsed.lineHeight, 1.2, 2, defaultAppearance.lineHeight),
     paragraphSpacing: clampNumber(
@@ -66,10 +85,19 @@ export function parseAppearance(value: string): Appearance {
       1.5,
       defaultAppearance.paragraphSpacing,
     ),
+    letterSpacing: clampNumber(parsed.letterSpacing, 0, 0.2, defaultAppearance.letterSpacing),
+    wordSpacing: clampNumber(parsed.wordSpacing, 0, 0.25, defaultAppearance.wordSpacing),
     margin: clampPageMargin(parsed.margin),
     bottomMargin: clampNumber(parsed.bottomMargin, 0, 64, defaultAppearance.bottomMargin),
-    publisherStyles: parsed.publisherStyles !== false,
-    progressBar: parsed.progressBar !== false,
+    alignment,
+    publisherStyles:
+      typeof parsed.publisherStyles === 'boolean'
+        ? parsed.publisherStyles
+        : defaultAppearance.publisherStyles,
+    hyphenation: parsed.hyphenation === true,
+    progressBar:
+      typeof parsed.progressBar === 'boolean' ? parsed.progressBar : defaultAppearance.progressBar,
+    keepAwake: parsed.keepAwake === true,
     volumeButtons: parsed.volumeButtons === true,
   };
 }

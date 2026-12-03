@@ -39,9 +39,9 @@ describe('reader native features', () => {
     });
     const features = createReaderNativeFeatures(nativeActions);
 
-    await features.enable(true, true, 'light');
+    await features.enable(true, true, true, 'light');
     await features.restore('dark');
-    await features.enable(false, true, 'dark');
+    await features.enable(false, true, true, 'dark');
     await features.disable('light');
 
     expect(calls).toEqual([
@@ -72,7 +72,7 @@ describe('reader native features', () => {
     const nativeActions = actions();
     const features = createReaderNativeFeatures(nativeActions);
 
-    await features.enable(false, false, 'light');
+    await features.enable(false, false, true, 'light');
     await features.setSystemBarsStyle('dark');
     await features.disable('light');
     await features.setSystemBarsStyle('dark');
@@ -140,7 +140,7 @@ describe('reader native features', () => {
     const nativeActions = actions({ hideSystemBars });
     const features = createReaderNativeFeatures(nativeActions);
 
-    const enabling = features.enable(true, false, 'dark');
+    const enabling = features.enable(true, false, true, 'dark');
     await vi.waitFor(() => expect(hideSystemBars).toHaveBeenCalledOnce());
     const disabling = features.disable('light');
     releaseHide();
@@ -175,7 +175,7 @@ describe('reader native features', () => {
     });
     const features = createReaderNativeFeatures(nativeActions);
 
-    await expect(features.enable(true, true, 'dark')).resolves.toBeUndefined();
+    await expect(features.enable(true, true, true, 'dark')).resolves.toBeUndefined();
     await expect(features.setSystemBarsStyle('light')).resolves.toBeUndefined();
     await expect(features.disable('dark')).resolves.toBeUndefined();
     expect(nativeActions.setKeepAwake).toHaveBeenCalledWith(true);
@@ -223,17 +223,19 @@ describe('reader native features', () => {
       showSystemBars: async () => void calls.push('show'),
       setSystemBarsStyle: async (mode) => void calls.push(`style:${mode}`),
       setReaderChrome: async (enabled) => void calls.push(`chrome:${enabled}`),
+      setPageButtons: async (enabled) => void calls.push(`pageButtons:${enabled}`),
       setVolumeButtons: async (enabled) => void calls.push(`volume:${enabled}`),
       setKeepAwake: async (enabled) => void calls.push(`awake:${enabled}`),
     });
 
     const oldReader = createReaderNativeFeatures(sharedActions);
-    await oldReader.enable(true, true, 'dark');
+    await oldReader.enable(true, true, true, 'dark');
 
     const newReader = createReaderNativeFeatures(sharedActions);
-    await newReader.enable(true, false, 'light');
+    await newReader.enable(true, false, true, 'light');
     calls.length = 0;
 
+    await oldReader.setPageButtons(false);
     await oldReader.restore('dark');
     await oldReader.disable('dark');
     expect(calls).toEqual([]);
@@ -244,6 +246,7 @@ describe('reader native features', () => {
       'style:dark',
       'style:light',
       'show',
+      'pageButtons:false',
       'chrome:false',
       'volume:false',
       'awake:false',
@@ -278,10 +281,10 @@ describe('reader native features', () => {
       }),
     );
 
-    const oldSetup = oldReader.enable(true, true, 'dark');
+    const oldSetup = oldReader.enable(true, true, true, 'dark');
     await vi.waitFor(() => expect(calls).toEqual(['old:style:dark', 'old:hide']));
 
-    const newSetup = newReader.enable(false, false, 'light');
+    const newSetup = newReader.enable(false, false, true, 'light');
     const staleUpdate = oldReader.setKeepAwake(true);
     releaseOldHide();
     await Promise.all([oldSetup, newSetup, staleUpdate]);
@@ -315,10 +318,10 @@ describe('reader native features', () => {
     const delayedOldReader = createReaderNativeFeatures(sharedActions);
     const replacementReader = createReaderNativeFeatures(sharedActions);
 
-    await replacementReader.enable(true, false, 'light');
+    await replacementReader.enable(true, false, true, 'light');
     calls.length = 0;
 
-    await delayedOldReader.enable(false, true, 'dark');
+    await delayedOldReader.enable(false, true, true, 'dark');
     await delayedOldReader.setSystemBarsStyle('dark');
     await delayedOldReader.setVolumeButtons(true);
     await delayedOldReader.disable('dark');
@@ -345,7 +348,7 @@ describe('reader native features', () => {
     await features.setSystemBarsStyle('dark');
     expect(calls).toEqual([]);
 
-    await features.enable(false, true, 'light');
+    await features.enable(false, true, true, 'light');
     await features.restore('dark');
     calls.length = 0;
 
@@ -398,7 +401,7 @@ describe('reader native features', () => {
     });
 
     const firstReader = createReaderNativeFeatures(sharedActions);
-    await firstReader.enable(true, false, 'dark');
+    await firstReader.enable(true, false, true, 'dark');
     calls.length = 0;
 
     const firstRestore = firstReader.restore('dark');
@@ -406,7 +409,7 @@ describe('reader native features', () => {
 
     const firstDisable = firstReader.disable('dark');
     const secondReader = createReaderNativeFeatures(sharedActions);
-    const secondEnable = secondReader.enable(false, true, 'light');
+    const secondEnable = secondReader.enable(false, true, true, 'light');
 
     releaseRestore();
     await Promise.all([firstRestore, firstDisable, secondEnable]);
@@ -425,5 +428,128 @@ describe('reader native features', () => {
     ]);
 
     await secondReader.disable('dark');
+  });
+
+  it('coordinates setPageButtons across enable, focus/dialog updates, restore, and teardown', async () => {
+    const setPageButtons = vi.fn<(enabled: boolean) => Promise<void>>(async () => undefined);
+    const nativeActions = actions({ setPageButtons });
+    const features = createReaderNativeFeatures(nativeActions);
+
+    await features.enable(false, false, true);
+    await features.setPageButtons(false);
+    await features.setPageButtons(true);
+    await features.restore();
+    await features.enable(false, false, false);
+    await features.disable();
+    await features.setPageButtons(true);
+
+    expect(setPageButtons.mock.calls.map(([enabled]) => enabled)).toEqual([
+      true,
+      false,
+      true,
+      false,
+      false,
+      false,
+    ]);
+  });
+
+  it('dispatches setPageButtons(false) immediately during in-flight window actions and never clobbers dialog disable during enable()', async () => {
+    let releaseHide!: () => void;
+    const hideSystemBars = vi.fn(
+      () =>
+        new Promise<void>((resolve) => {
+          releaseHide = resolve;
+        }),
+    );
+    let releaseKeepAwake!: () => void;
+    const setKeepAwake = vi.fn((enabled: boolean) =>
+      enabled
+        ? new Promise<void>((resolve) => {
+            releaseKeepAwake = resolve;
+          })
+        : Promise.resolve(),
+    );
+    const setPageButtons = vi.fn<(enabled: boolean) => Promise<void>>(async () => undefined);
+    const features = createReaderNativeFeatures(
+      actions({ hideSystemBars, setKeepAwake, setPageButtons }),
+    );
+
+    // 1. Dialog opens while enable(true, false, true) is awaiting hideSystemBars:
+    // enable() must apply false rather than clobbering with stale true.
+    const enabling = features.enable(true, false, true);
+    const disabledDuringEnable = features.setPageButtons(false);
+    await vi.waitFor(() => expect(hideSystemBars).toHaveBeenCalledOnce());
+    releaseHide();
+    await vi.waitFor(() => {
+      expect(setPageButtons).toHaveBeenCalledExactlyOnceWith(false);
+      expect(setKeepAwake).toHaveBeenCalledWith(true);
+    });
+
+    // Re-enable page buttons while setKeepAwake(true) is still in flight, then immediately
+    // disable again before setKeepAwake(true) resolves: setPageButtons(true) must not fire.
+    const pendingReenable = features.setPageButtons(true);
+    const pendingRedisable = features.setPageButtons(false);
+    releaseKeepAwake();
+    await Promise.all([enabling, disabledDuringEnable, pendingReenable, pendingRedisable]);
+    expect(setPageButtons.mock.calls.map(([enabled]) => enabled)).toEqual([false]);
+
+    // 2. Once enabled, setPageButtons(true) enables interception, and setPageButtons(false)
+    // dispatches synchronously even while another window action (setKeepAwake(true)) is blocked.
+    await features.setPageButtons(true);
+    expect(setPageButtons.mock.calls.map(([enabled]) => enabled)).toEqual([false, true]);
+
+    const blockedKeepAwake = features.setKeepAwake(true);
+    await vi.waitFor(() => expect(setKeepAwake).toHaveBeenCalledTimes(2));
+    const immediateDialogDisable = features.setPageButtons(false);
+    expect(setPageButtons).toHaveBeenLastCalledWith(false);
+
+    releaseKeepAwake();
+    await Promise.all([blockedKeepAwake, immediateDialogDisable]);
+    expect(setPageButtons.mock.calls.map(([enabled]) => enabled)).toEqual([false, true, false]);
+
+    await features.disable();
+  });
+
+  it('reconciles setPageButtons(false) before setReaderChrome(true) and immediately during delayed chrome layout', async () => {
+    const events: string[] = [];
+    let releaseInitialPageButtons!: () => void;
+    let releaseChrome!: () => void;
+    let firstPageButtonsCall = true;
+    const features = createReaderNativeFeatures(
+      actions({
+        setPageButtons: async (enabled) => {
+          events.push(`pageButtons:${enabled}`);
+          if (firstPageButtonsCall && enabled) {
+            firstPageButtonsCall = false;
+            await new Promise<void>((resolve) => {
+              releaseInitialPageButtons = resolve;
+            });
+          }
+        },
+        setReaderChrome: async (enabled) => {
+          events.push(`chrome:${enabled}`);
+          if (enabled) {
+            await new Promise<void>((resolve) => {
+              releaseChrome = resolve;
+            });
+          }
+        },
+      }),
+    );
+
+    const enabling = features.enable(false, false, true);
+    await vi.waitFor(() => expect(events).toEqual(['pageButtons:true']));
+
+    // Dialog opens while initial setPageButtons(true) is still in flight:
+    // setPageButtons(false) must run before setReaderChrome(true) begins.
+    const disableBeforeChrome = features.setPageButtons(false);
+    releaseInitialPageButtons();
+    await vi.waitFor(() =>
+      expect(events).toEqual(['pageButtons:true', 'pageButtons:false', 'chrome:true']),
+    );
+
+    releaseChrome();
+    await Promise.all([enabling, disableBeforeChrome]);
+    await features.disable();
   });
 });
