@@ -907,7 +907,7 @@ describe('Library local EPUB reconciliation and server deletion gating', () => {
     await vi.waitFor(async () => {
       expect((await getBooks(server.id))[0]).toMatchObject({
         id: activeBook.id,
-        downloadPath: activePath,
+        downloadPath: expect.stringMatching(/^books\/server-1-1-10\.dl-[a-z0-9-]+\.epub$/i),
         downloadStatus: 'available',
       });
     });
