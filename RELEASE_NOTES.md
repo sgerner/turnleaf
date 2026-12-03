@@ -7,6 +7,12 @@
 - fix(reader): index visual page order for CFI mapping and drain queued progress writes
 - fix(reader): defer viewport resize across pending page turns
 - fix(reader): optimize pagination hooks, binary-search CFI mapping, and burst turns
+- fix: remove saved reader preferences with deleted servers
+- fix: validate cover image formats and truncate overwritten note exports
+- fix(sync): keep saved progress until a remote XPath target is restored
+- feat: add searchable, bounded author and series filters
+- fix: stream Android transfers into private storage and export notes through the system picker
+- fix: settle canceled Kavita reads during native requests and transport checks
 - feat: follow Android per-app languages and preserve scripts in library search
 
 - fix: verify SQLite locks and handle closure during cold reset
