@@ -856,6 +856,7 @@ async function runNativeWriteStatement(statement: string, values: unknown[] = []
 
 const SQLITE_DB_NAME = 'turnleaf';
 const SQLITE_DB_FILENAME = 'turnleafSQLite.db';
+const SERVER_SCOPED_PREFERENCE_KEYS = ['libraryAuthor', 'librarySeries'] as const;
 const SQLITE_SIDECAR_SUFFIXES = ['-wal', '-shm', '-journal'] as const;
 const WAL_TEARDOWN_MAX_ATTEMPTS = 3;
 const WAL_TEARDOWN_RETRY_BASE_MS = 25;
@@ -1787,12 +1788,63 @@ export interface SaveServerOptions {
   expectedCurrentCredentialRef?: string;
 }
 
+function serverScopedPreferencePrefixes(serverId: string): [string, string, string] {
+  return [
+    `${READER_PREFERENCE_PREFIXES[0]}${serverId}:`,
+    `${READER_PREFERENCE_PREFIXES[1]}${serverId}:`,
+    `${READER_PREFERENCE_PREFIXES[2]}${serverId}:`,
+  ];
+}
+
+function purgePendingNativeServerPreferences(
+  serverId: string,
+  clearFilterPrefs: boolean,
+  clearIdentityState: boolean,
+): void {
+  const [bookmarksPrefix, annotationsPrefix, historyPrefix] =
+    serverScopedPreferencePrefixes(serverId);
+  let purgedThroughRevision = preferenceFlushedRevision;
+  const removePendingPreference = (key: string) => {
+    const pending = pendingNativePreferences.get(key);
+    if (pending) {
+      purgedThroughRevision = Math.max(purgedThroughRevision, pending.revision);
+      pendingNativePreferences.delete(key);
+    }
+  };
+  if (clearFilterPrefs) {
+    for (const key of SERVER_SCOPED_PREFERENCE_KEYS) {
+      removePendingPreference(key);
+    }
+  }
+  if (clearIdentityState) {
+    removePendingPreference('serverIdentityBinding');
+    removePendingPreference('pendingServerIdentityGate');
+  }
+  for (const key of [...pendingNativePreferences.keys()]) {
+    if (
+      key.startsWith(bookmarksPrefix) ||
+      key.startsWith(annotationsPrefix) ||
+      key.startsWith(historyPrefix) ||
+      isServerAnnotationCreateAttemptKey(key, serverId)
+    ) {
+      removePendingPreference(key);
+    }
+  }
+  if (purgedThroughRevision > preferenceFlushedRevision) {
+    preferenceFlushedRevision = purgedThroughRevision;
+    if (pendingNativePreferences.size === 0) {
+      resolvePreferenceWaitersThrough(databaseResetGeneration, preferenceFlushedRevision);
+    }
+  }
+}
+
 function purgeBrowserServerData(
   state: BrowserDatabaseState,
   serverId: string,
   clearActiveServer: boolean,
 ): boolean {
   const matchesActiveServer = clearActiveServer && state.serverConfig?.id === serverId;
+  const canClearFilterPrefs = !state.serverConfig || state.serverConfig.id === serverId;
   const serverPrefix = `${serverId}:`;
   const matchingBookIds = new Set(
     state.books.filter((book) => book.serverId === serverId).map((book) => book.id),
@@ -1806,11 +1858,14 @@ function purgeBrowserServerData(
     Object.keys(state.readingHistory).some((id) => id.startsWith(serverPrefix)) ||
     Object.keys(state.readingState).some((id) => id.startsWith(serverPrefix)) ||
     Object.keys(state.syncQueue).some((id) => id.startsWith(serverPrefix));
-  const hasServerLegacyPrefs = Object.keys(state.preferences).some(
-    (key) =>
-      isServerLegacyStudyPreferenceKey(key, serverId, matchingBookIds) ||
-      isServerAnnotationCreateAttemptKey(key, serverId, matchingBookIds),
-  );
+  const hasMatchingPrefs =
+    (canClearFilterPrefs &&
+      SERVER_SCOPED_PREFERENCE_KEYS.some((key) => Object.hasOwn(state.preferences, key))) ||
+    Object.keys(state.preferences).some(
+      (key) =>
+        isServerLegacyStudyPreferenceKey(key, serverId, matchingBookIds) ||
+        isServerAnnotationCreateAttemptKey(key, serverId, matchingBookIds),
+    );
   const shouldClearIdentity =
     clearActiveServer && (matchesActiveServer || state.serverConfig === null);
   const hadIdentityState =
@@ -1822,7 +1877,7 @@ function purgeBrowserServerData(
     matchingBookIds.size === 0 &&
     !hasMatchingQueue &&
     !hasPrefixedRecords &&
-    !hasServerLegacyPrefs &&
+    !hasMatchingPrefs &&
     !hadIdentityState
   ) {
     return false;
@@ -1879,6 +1934,11 @@ function purgeBrowserServerData(
       delete state.readingHistory[bookId];
     }
   }
+  if (canClearFilterPrefs) {
+    for (const key of SERVER_SCOPED_PREFERENCE_KEYS) {
+      delete state.preferences[key];
+    }
+  }
   for (const key of Object.keys(state.preferences)) {
     if (
       isServerLegacyStudyPreferenceKey(key, serverId, matchingBookIds) ||
@@ -1895,52 +1955,67 @@ function purgeBrowserServerData(
 }
 
 function removeServerTasks(serverId: string, clearIdentityPreferences = false): capTask[] {
-  const annPrefix = `readerAnnotations:${serverId}:`;
-  const bmPrefix = `readerBookmarks:${serverId}:`;
-  const histPrefix = `readerHistory:${serverId}:`;
+  const [bookmarksPrefix, annotationsPrefix, historyPrefix] =
+    serverScopedPreferencePrefixes(serverId);
   const attemptServerPrefix = `${ANNOTATION_CREATE_ATTEMPT_PREFIX}${serverId}:`;
   return [
     {
       statement: `DELETE FROM preferences
-        WHERE key IN (
-          SELECT 'readerAnnotations:' || id FROM books WHERE server_id=?
-          UNION ALL
-          SELECT 'readerBookmarks:' || id FROM books WHERE server_id=?
-          UNION ALL
-          SELECT 'readerHistory:' || id FROM books WHERE server_id=?
-        )
-           OR EXISTS (
-             SELECT 1 FROM books
-             WHERE books.server_id=?
-               AND substr(preferences.key, 1, length(? || books.id || ?)) = (? || books.id || ?)
-           )
-           OR substr(key, 1, ?) = ?
-           OR substr(key, 1, ?) = ?
-           OR substr(key, 1, ?) = ?
-           OR substr(key, 1, ?) = ?${
-             clearIdentityPreferences
-               ? '\n           OR (NOT EXISTS (SELECT 1 FROM server_config WHERE id != ?) AND key IN (?, ?))'
-               : ''
-           }`,
+        WHERE (
+            key IN (?, ?)
+            AND (
+              ? = (SELECT id FROM server_config ORDER BY last_connected_at DESC LIMIT 1)
+              OR NOT EXISTS (SELECT 1 FROM server_config)
+            )
+          )
+          OR substr(key, 1, length(?)) = ?
+          OR substr(key, 1, length(?)) = ?
+          OR substr(key, 1, length(?)) = ?
+          OR substr(key, 1, length(?)) = ?
+          OR key IN (
+            SELECT 'readerBookmarks:' || id FROM books WHERE server_id=?
+            UNION ALL
+            SELECT 'readerAnnotations:' || id FROM books WHERE server_id=?
+            UNION ALL
+            SELECT 'readerHistory:' || id FROM books WHERE server_id=?
+          )
+          OR EXISTS (
+            SELECT 1 FROM books
+            WHERE books.server_id=?
+              AND substr(preferences.key, 1, length(? || books.id || ?)) = (? || books.id || ?)
+          )${
+            clearIdentityPreferences
+              ? `\n          OR (
+            key IN (?, ?)
+            AND (
+              ? = (SELECT id FROM server_config ORDER BY last_connected_at DESC LIMIT 1)
+              OR NOT EXISTS (SELECT 1 FROM server_config WHERE id != ?)
+            )
+          )`
+              : ''
+          }`,
       values: [
+        SERVER_SCOPED_PREFERENCE_KEYS[0],
+        SERVER_SCOPED_PREFERENCE_KEYS[1],
         serverId,
-        serverId,
-        serverId,
-        serverId,
-        ANNOTATION_CREATE_ATTEMPT_PREFIX,
-        '\t',
-        ANNOTATION_CREATE_ATTEMPT_PREFIX,
-        '\t',
-        annPrefix.length,
-        annPrefix,
-        bmPrefix.length,
-        bmPrefix,
-        histPrefix.length,
-        histPrefix,
-        attemptServerPrefix.length,
+        bookmarksPrefix,
+        bookmarksPrefix,
+        annotationsPrefix,
+        annotationsPrefix,
+        historyPrefix,
+        historyPrefix,
         attemptServerPrefix,
+        attemptServerPrefix,
+        serverId,
+        serverId,
+        serverId,
+        serverId,
+        ANNOTATION_CREATE_ATTEMPT_PREFIX,
+        '\t',
+        ANNOTATION_CREATE_ATTEMPT_PREFIX,
+        '\t',
         ...(clearIdentityPreferences
-          ? [serverId, 'serverIdentityBinding', 'pendingServerIdentityGate']
+          ? ['serverIdentityBinding', 'pendingServerIdentityGate', serverId, serverId]
           : []),
       ],
     },
@@ -2101,29 +2176,36 @@ export async function saveServer(config: ServerConfig, options?: SaveServerOptio
     }
   }
   const committed = await withNativeWrite(false, async (db, targetEpoch) => {
-    if (hasCasExpectation) {
+    let replacedServerWasActive = false;
+    if (hasCasExpectation || replacedServerId) {
       const currentResult = await db.query(
         `SELECT id, credential_ref
          FROM server_config ORDER BY last_connected_at DESC LIMIT 1`,
       );
       const currentRow = currentResult.values?.[0] as Record<string, unknown> | undefined;
-      if (
-        !currentRow ||
-        (expectedCurrentServerId !== undefined &&
-          String(currentRow.id) !== expectedCurrentServerId) ||
-        (expectedCurrentCredentialRef !== undefined &&
-          String(currentRow.credential_ref) !== expectedCurrentCredentialRef)
-      ) {
-        throw new ServerCasMismatchError();
-      }
-      if (
-        resetting ||
-        retiredConnections.has(db) ||
-        databaseResetGeneration !== targetEpoch ||
-        connection !== db ||
-        connectionGeneration !== targetEpoch
-      ) {
-        return false;
+      const activeServerId = currentRow ? String(currentRow.id) : undefined;
+      replacedServerWasActive =
+        replacedServerId !== undefined &&
+        (activeServerId === undefined || activeServerId === replacedServerId);
+      if (hasCasExpectation) {
+        if (
+          !currentRow ||
+          (expectedCurrentServerId !== undefined &&
+            String(currentRow.id) !== expectedCurrentServerId) ||
+          (expectedCurrentCredentialRef !== undefined &&
+            String(currentRow.credential_ref) !== expectedCurrentCredentialRef)
+        ) {
+          throw new ServerCasMismatchError();
+        }
+        if (
+          resetting ||
+          retiredConnections.has(db) ||
+          databaseResetGeneration !== targetEpoch ||
+          connection !== db ||
+          connectionGeneration !== targetEpoch
+        ) {
+          return false;
+        }
       }
     }
     await runNativeStatementSet(db, tasks);
@@ -2134,6 +2216,7 @@ export async function saveServer(config: ServerConfig, options?: SaveServerOptio
       connection === db &&
       connectionGeneration === targetEpoch
     ) {
+      purgePendingNativeServerPreferences(replacedServerId, replacedServerWasActive, false);
       clearServerLineageRemaps(replacedServerId);
     }
     return true;
@@ -2150,6 +2233,11 @@ export async function removeServer(serverId: string): Promise<void> {
     return;
   }
   await withNativeWrite(undefined, async (db, targetEpoch) => {
+    const activeServerResult = await db.query(
+      'SELECT id FROM server_config ORDER BY last_connected_at DESC LIMIT 1',
+    );
+    const activeServerId = activeServerResult.values?.[0]?.id;
+    const clearFilterPrefs = activeServerId === undefined || String(activeServerId) === serverId;
     await runNativeStatementSet(db, removeServerTasks(serverId, true));
     if (
       !resetting &&
@@ -2157,6 +2245,7 @@ export async function removeServer(serverId: string): Promise<void> {
       connection === db &&
       connectionGeneration === targetEpoch
     ) {
+      purgePendingNativeServerPreferences(serverId, clearFilterPrefs, clearFilterPrefs);
       clearServerLineageRemaps(serverId);
     }
   });
@@ -3931,8 +4020,10 @@ export async function saveRemoteProgress(
   book: BookRecord,
   remote: KavitaProgress,
   expected: StoredReadingState | null,
+  resolvedCfi = '',
 ): Promise<boolean> {
   const normalized = normalizeRemoteProgress(book, remote, (expected?.syncRevision ?? 0) + 1);
+  normalized.readingState.cfi = resolvedCfi;
   const matches = (current: StoredReadingState | null) =>
     !expected?.pendingSync &&
     !current?.pendingSync &&
@@ -3960,14 +4051,15 @@ export async function saveRemoteProgress(
         statement: `INSERT INTO reading_state
           (book_id,cfi,kavita_xpath,percentage,local_updated_at,synced_local_updated_at,
           server_page_num,server_xpath,server_updated_at,pending_sync,sync_revision)
-          SELECT ?,'',?,?,?,?,?,?,?,0,? WHERE EXISTS (SELECT 1 FROM books WHERE id=?)
-          ON CONFLICT(book_id) DO UPDATE SET cfi='',
+          SELECT ?,?,?,?,?,?,?,?,?,0,? WHERE EXISTS (SELECT 1 FROM books WHERE id=?)
+          ON CONFLICT(book_id) DO UPDATE SET cfi=excluded.cfi,
           kavita_xpath=excluded.kavita_xpath,percentage=excluded.percentage,
           local_updated_at=excluded.local_updated_at,synced_local_updated_at=excluded.synced_local_updated_at,
           server_page_num=excluded.server_page_num,server_xpath=excluded.server_xpath,
           server_updated_at=excluded.server_updated_at,pending_sync=0,sync_revision=excluded.sync_revision`,
         values: [
           book.id,
+          normalized.readingState.cfi,
           normalized.xpath,
           normalized.percentage,
           normalized.now,
