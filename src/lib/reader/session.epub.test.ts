@@ -2211,6 +2211,9 @@ describe('ReaderSession', () => {
 
     // Also verify an in-flight multi-step server display superseded during a resize settles on the final CFI.
     mockRendition.display.mockClear();
+    const secondChapter = document.implementation.createHTMLDocument('second-chapter');
+    secondChapter.body.append(secondChapter.createElement('p'));
+    mockRendition.setContents([{ document: secondChapter, sectionIndex: 1 }]);
     let resolveInFlightSection: (() => void) | undefined;
     mockRendition.display.mockImplementationOnce(
       () =>
@@ -5056,6 +5059,10 @@ describe('ReaderSession', () => {
     );
     mockRendition.display.mockClear();
 
+    const resolvedCfi = 'epubcfi(/6/4!/4/2/1:0)';
+    Object.assign(mockRendition, {
+      currentLocation: () => location(resolvedCfi, 'second.xhtml', 1),
+    });
     await expect(session.displayServerLocation('//body/DocFragment[2]/body/p[1]')).resolves.toBe(
       true,
     );
@@ -5071,6 +5078,7 @@ describe('ReaderSession', () => {
         false,
       );
     } finally {
+      Reflect.deleteProperty(mockRendition, 'currentLocation');
       mockRendition.getContents = originalGetContents;
     }
 
@@ -5243,7 +5251,7 @@ describe('Reader return stack and excursion gating integration', () => {
       onSyncLatest?: (manual: boolean) => Promise<{
         xpath: string | null;
         percentage: number | null;
-        accept?: () => Promise<void>;
+        accept?: (resolvedCfi?: string) => Promise<void>;
       } | null>;
       registerBackHandler?: (handler: () => boolean) => () => void;
     } = {},
@@ -6083,10 +6091,13 @@ describe('Reader return stack and excursion gating integration', () => {
         return {
           xpath: adoptedRemote.bookScrollId,
           percentage: adoptedRemote.pageNum / testBook.pages,
-          accept: async () => {
+          accept: async (resolvedCfi) => {
+            expect(resolvedCfi).toBe('epubcfi(/6/4!/4/2)');
             notifyAcceptPaused();
             await acceptGate;
-            expect(await saveRemoteProgress(testBook, adoptedRemote, localSnapshot)).toBe(true);
+            expect(
+              await saveRemoteProgress(testBook, adoptedRemote, localSnapshot, resolvedCfi),
+            ).toBe(true);
           },
         };
       },
@@ -6095,16 +6106,16 @@ describe('Reader return stack and excursion gating integration', () => {
     await settle();
     expect(appStateListeners).toHaveLength(1);
 
-    // 1. Start background syncLatestLocation(false); pause inside progress.accept() after initial checks
+    // 1. Start background syncLatestLocation(false); restore remote target first, then pause inside progress.accept(resolvedCfi)
     appStateListeners[0]!({ isActive: true });
     await acceptPaused;
 
-    // Establish a gated excursion while remote acceptance is paused
+    // Establish a gated excursion from the restored remote position while remote acceptance is paused
     clickInternalLink('endnotes.xhtml#fn1');
     await mockRendition.display('epubcfi(/6/6!/4/2)');
     await settle();
     expect(await savedReturnStack()).toEqual([
-      { cfi: 'epubcfi(/6/2!/4/2)', href: 'chapter-1.xhtml' },
+      { cfi: 'epubcfi(/6/4!/4/2)', href: 'chapter-2.xhtml' },
     ]);
 
     // Release remote acceptance, then turn a page inside the excursion
@@ -6117,18 +6128,18 @@ describe('Reader return stack and excursion gating integration', () => {
     expect(state.cfi).toBe('epubcfi(/6/6!/4/6)');
     expect(host.querySelector('[aria-label="Reading excursion controls"]')).not.toBeNull();
     expect(await savedReturnStack()).toEqual([
-      { cfi: 'epubcfi(/6/2!/4/2)', href: 'chapter-1.xhtml' },
+      { cfi: 'epubcfi(/6/4!/4/2)', href: 'chapter-2.xhtml' },
     ]);
     const readingStateAfterPageTurn = await getReadingState(testBook.id);
     expect(readingStateAfterPageTurn?.xpath).toBe(adoptedRemote.bookScrollId);
     expect(readingStateAfterPageTurn?.percentage).toBeCloseTo(0.5, 5);
-    expect(readingStateAfterPageTurn?.cfi).toBe('');
+    expect(readingStateAfterPageTurn?.cfi).toBe('epubcfi(/6/4!/4/2)');
     expect(readingStateAfterPageTurn?.pendingSync).toBe(false);
     expect(await getPendingSync('server')).toEqual([]);
 
     await unmount(reader);
 
-    // 2. Also verify teardown during remote acceptance preserves persisted returnStack without clearing before navigation
+    // 2. Also verify teardown during remote acceptance preserves persisted returnStack without clearing before acceptance completes
     let notifyTeardownAcceptPaused!: () => void;
     const teardownAcceptPaused = new Promise<void>((resolve) => {
       notifyTeardownAcceptPaused = resolve;
@@ -6151,7 +6162,7 @@ describe('Reader return stack and excursion gating integration', () => {
     });
     await settle();
     expect(await savedReturnStack()).toEqual([
-      { cfi: 'epubcfi(/6/2!/4/2)', href: 'chapter-1.xhtml' },
+      { cfi: 'epubcfi(/6/4!/4/2)', href: 'chapter-2.xhtml' },
     ]);
 
     host.querySelector<HTMLButtonElement>('[aria-label="Show reading controls"]')?.click();
@@ -6168,10 +6179,10 @@ describe('Reader return stack and excursion gating integration', () => {
     await settle();
 
     expect(await savedReturnStack()).toEqual([
-      { cfi: 'epubcfi(/6/2!/4/2)', href: 'chapter-1.xhtml' },
+      { cfi: 'epubcfi(/6/4!/4/2)', href: 'chapter-2.xhtml' },
     ]);
 
-    // 3. Also verify manual confirmSyncLocation paused after initial check keeps a concurrent excursion gated across page turns
+    // 3. Also verify manual confirmSyncLocation paused inside accept(resolvedCfi) keeps a concurrent excursion gated across page turns
     await setPreference(returnStackPreferenceKey(testBook.id), '[]');
     const manualAdoptedRemote = {
       ...initialRemote,
@@ -6195,12 +6206,13 @@ describe('Reader return stack and excursion gating integration', () => {
         return {
           xpath: manualAdoptedRemote.bookScrollId,
           percentage: manualAdoptedRemote.pageNum / testBook.pages,
-          accept: async () => {
+          accept: async (resolvedCfi) => {
+            expect(resolvedCfi).toBe('epubcfi(/6/6!/4/2)');
             notifyManualAcceptPaused();
             await manualAcceptGate;
-            expect(await saveRemoteProgress(testBook, manualAdoptedRemote, localSnapshot)).toBe(
-              true,
-            );
+            expect(
+              await saveRemoteProgress(testBook, manualAdoptedRemote, localSnapshot, resolvedCfi),
+            ).toBe(true);
           },
         };
       },
@@ -6216,11 +6228,11 @@ describe('Reader return stack and excursion gating integration', () => {
       ?.click();
     await manualAcceptPaused;
 
-    clickInternalLink('endnotes.xhtml#fn1');
-    await mockRendition.display('epubcfi(/6/6!/4/2)');
+    clickInternalLink('chapter-1.xhtml#ref1');
+    await mockRendition.display('epubcfi(/6/2!/4/2)');
     await settle();
     expect(await savedReturnStack()).toEqual([
-      { cfi: 'epubcfi(/6/4!/4/2)', href: 'chapter-2.xhtml' },
+      { cfi: 'epubcfi(/6/6!/4/2)', href: 'endnotes.xhtml' },
     ]);
 
     releaseManualAccept();
@@ -6229,14 +6241,14 @@ describe('Reader return stack and excursion gating integration', () => {
     host.querySelector<HTMLButtonElement>('[aria-label="Next page"]')?.click();
     await settle();
 
-    expect(state.cfi).toBe('epubcfi(/6/6!/4/6)');
+    expect(state.cfi).toBe('epubcfi(/6/2!/4/6)');
     expect(await savedReturnStack()).toEqual([
-      { cfi: 'epubcfi(/6/4!/4/2)', href: 'chapter-2.xhtml' },
+      { cfi: 'epubcfi(/6/6!/4/2)', href: 'endnotes.xhtml' },
     ]);
     const stateAfterManualAcceptExcursion = await getReadingState(testBook.id);
     expect(stateAfterManualAcceptExcursion?.xpath).toBe(manualAdoptedRemote.bookScrollId);
     expect(stateAfterManualAcceptExcursion?.percentage).toBeCloseTo(80 / testBook.pages, 5);
-    expect(stateAfterManualAcceptExcursion?.cfi).toBe('');
+    expect(stateAfterManualAcceptExcursion?.cfi).toBe('epubcfi(/6/6!/4/2)');
     expect(stateAfterManualAcceptExcursion?.pendingSync).toBe(false);
     expect(await getPendingSync('server')).toEqual([]);
 

@@ -8,6 +8,7 @@
   import { Animation, StatusBar } from '@capacitor/status-bar';
   import { getPreferences, setPreferences } from '../database/database';
   import { KeepAwake } from '../native/keep-awake';
+  import { AppPrivateTransfer } from '../native/private-transfer';
   import { ReaderChrome } from '../native/reader-chrome';
   import { VolumeButtons } from '../native/volume-buttons';
   import { createReaderNativeFeatures } from '../native/reader-native-features';
@@ -119,7 +120,7 @@
   type SyncedLocation = {
     xpath: string | null;
     percentage: number | null;
-    accept?: () => Promise<void>;
+    accept?: (resolvedCfi?: string) => Promise<void>;
   };
 
   type TocSelectionOperation = {
@@ -237,7 +238,7 @@
   let bookmarkMessage = $state('');
   let bookmarkLimitMessage = $state('');
   let annotations = $state<StoredAnnotation[]>([]);
-  const androidReader = Capacitor.getPlatform() === 'android';
+  const androidReader = Capacitor.getPlatform?.() === 'android';
   let exportMessage = $state('');
   let exportFallback = $state('');
   let exporting = $state(false);
@@ -2383,6 +2384,17 @@
       if (copy) {
         await navigator.clipboard.writeText(markdown);
         exportMessage = t('reader.annotations.markdownCopied');
+      } else if (Capacitor.isNativePlatform() && androidReader) {
+        const filename = `${name}-notes-${Date.now()}.md`;
+        const result = await AppPrivateTransfer.exportMarkdown({
+          fileName: filename,
+          content: markdown,
+        });
+        if (result.exported) {
+          exportMessage = t('reader.annotations.savedMarkdown', {
+            filename: result.fileName || filename,
+          });
+        }
       } else if (Capacitor.isNativePlatform()) {
         const filename = `${name}-notes-${Date.now()}.md`;
         await Filesystem.writeFile({
@@ -3203,28 +3215,41 @@
     return true;
   }
 
+  function hasPendingReaderNavigation(reader: ReaderSession): boolean {
+    return reader.hasPendingNavigation?.() === true || reader.hasPendingUserNavigation?.() === true;
+  }
+
   async function displaySyncedLocation(
     reader: ReaderSession,
     progress: { xpath: string | null; percentage: number | null },
-    canContinue: () => boolean,
-  ): Promise<boolean> {
-    if (!canContinue()) return false;
+    attempt: number,
+    canContinue: () => boolean = () => true,
+  ): Promise<'restored' | 'failed' | 'superseded'> {
     linkReturnRevision += 1;
+    const linkRevision = linkReturnRevision;
     awaitingPostDisplayRelocation = false;
+    const superseded = () =>
+      !canContinue() ||
+      !isCurrentNavigationAttempt(reader, attempt) ||
+      linkReturnRevision !== linkRevision ||
+      hasPendingReaderNavigation(reader);
+    if (superseded()) return 'superseded';
     if (progress.xpath) {
       const restored = await reader.displayServerLocation(progress.xpath);
-      if (!canContinue()) return false;
-      if (restored) return true;
+      if (superseded()) return 'superseded';
+      if (restored) return 'restored';
     }
+    if (superseded()) return 'superseded';
     if (
       typeof progress.percentage === 'number' &&
       Number.isFinite(progress.percentage) &&
       progress.percentage > 0
     ) {
       const restored = await reader.displayServerPercentage(progress.percentage);
-      return restored !== false && canContinue();
+      if (superseded()) return 'superseded';
+      return restored ? 'restored' : 'failed';
     }
-    return false;
+    return 'failed';
   }
 
   async function confirmSyncLocation(): Promise<void> {
@@ -3235,39 +3260,45 @@
       closeSyncConfirmation();
       return;
     }
-    const navigationRevisionBeforeAccept = localNavigationRevision;
-    let attempt = 0;
+    const attempt = ++navigationGeneration;
+    const navigationRevisionBeforeRestore = localNavigationRevision;
     const canAdoptSyncLocation = () =>
-      !destroyed &&
-      session === reader &&
-      (attempt === 0 || attempt === navigationGeneration) &&
-      localNavigationRevision === navigationRevisionBeforeAccept &&
-      !reader.hasPendingNavigation?.();
+      isCurrentNavigationAttempt(reader, attempt) &&
+      localNavigationRevision === navigationRevisionBeforeRestore &&
+      !hasPendingReaderNavigation(reader);
     closeSyncConfirmation(false);
+    let rollingBackFailedAccept = false;
     try {
-      await progress.accept?.();
-      if (!canAdoptSyncLocation()) return;
-      attempt = ++navigationGeneration;
-      const displayed = await displaySyncedLocation(reader, progress, canAdoptSyncLocation);
-      if (!displayed) {
-        if (canAdoptSyncLocation()) {
-          showControls();
-          restoreModalFocus(opener, () => readerToolbar ?? topRevealButton);
-        }
-        return;
+      flushPendingAppearance();
+      const priorLocation = location;
+      const restored = await displaySyncedLocation(reader, progress, attempt, canAdoptSyncLocation);
+      if (!canAdoptSyncLocation() || restored === 'superseded') return;
+      if (restored !== 'restored') throw new Error(t('reader.sync.latestOpenFailed'));
+      const restoreLinkRevision = linkReturnRevision;
+      const stillOwnsRestore = () =>
+        canAdoptSyncLocation() && linkReturnRevision === restoreLinkRevision;
+      try {
+        await progress.accept?.(location !== priorLocation ? location?.cfi : undefined);
+      } catch (cause) {
+        if (!stillOwnsRestore()) return;
+        rollingBackFailedAccept = true;
+        if (priorLocation) await reader.displayCfi(priorLocation.cfi, 'search').catch(() => false);
+        throw cause;
       }
+      if (!stillOwnsRestore()) return;
       pendingReturn = null;
       staySupersededReturn = false;
       setReturnStack([]);
       if (hasSyncedLocation(progress)) {
         hasCommittedPosition = true;
-        recordSyncedLocationOnRestore = true;
+        recordSyncedLocationOnRestore = location === priorLocation;
         if (location) recordHistoryLocation(location);
       }
       showControls();
       restoreModalFocus(opener, () => readerToolbar ?? topRevealButton);
     } catch (cause) {
-      if (!canAdoptSyncLocation()) return;
+      if (!isCurrentNavigationAttempt(reader, attempt)) return;
+      if (!rollingBackFailedAccept && !canAdoptSyncLocation()) return;
       openReaderError(
         cause instanceof Error ? cause.message : t('reader.sync.latestOpenFailed'),
         opener,
@@ -3279,7 +3310,7 @@
     if (!session || !onSyncLatest || syncingLatest) return;
     if (
       !showFeedback &&
-      (initialCfi || localNavigationDuringSession || Boolean(session.hasPendingNavigation?.()))
+      (initialCfi || localNavigationDuringSession || hasPendingReaderNavigation(session))
     ) {
       return;
     }
@@ -3293,8 +3324,7 @@
       if (
         destroyed ||
         session !== reader ||
-        (!showFeedback &&
-          (localNavigationDuringSession || Boolean(reader.hasPendingNavigation?.())))
+        (!showFeedback && (localNavigationDuringSession || hasPendingReaderNavigation(reader)))
       ) {
         return;
       }
@@ -3303,24 +3333,33 @@
         return;
       }
       if (progress && !showFeedback && hasDivergentSyncLocation(progress)) {
-        let attempt = 0;
+        const attempt = ++navigationGeneration;
+        const navigationRevisionBeforeRestore = localNavigationRevision;
         const canAdoptSyncLocation = () =>
-          !destroyed &&
-          session === reader &&
-          (attempt === 0 || attempt === navigationGeneration) &&
+          isCurrentNavigationAttempt(reader, attempt) &&
           !localNavigationDuringSession &&
-          !reader.hasPendingNavigation?.();
-        await progress.accept?.();
-        if (!canAdoptSyncLocation()) return;
-        attempt = ++navigationGeneration;
-        const displayed = await displaySyncedLocation(reader, progress, canAdoptSyncLocation);
-        if (!displayed) return;
+          localNavigationRevision === navigationRevisionBeforeRestore &&
+          !hasPendingReaderNavigation(reader);
+        flushPendingAppearance();
+        const priorLocation = location;
+        const restored = await displaySyncedLocation(
+          reader,
+          progress,
+          attempt,
+          canAdoptSyncLocation,
+        );
+        if (restored !== 'restored' || !canAdoptSyncLocation()) return;
+        const restoreLinkRevision = linkReturnRevision;
+        const stillOwnsRestore = () =>
+          canAdoptSyncLocation() && linkReturnRevision === restoreLinkRevision;
+        await progress.accept?.(location !== priorLocation ? location?.cfi : undefined);
+        if (!stillOwnsRestore()) return;
         pendingReturn = null;
         staySupersededReturn = false;
         setReturnStack([]);
         if (hasSyncedLocation(progress)) {
           hasCommittedPosition = true;
-          recordSyncedLocationOnRestore = true;
+          recordSyncedLocationOnRestore = location === priorLocation;
           if (location) recordHistoryLocation(location);
         }
       }
