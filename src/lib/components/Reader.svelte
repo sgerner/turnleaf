@@ -663,14 +663,21 @@
     if (!nativeFeatures || destroyed || resumeHandle) return;
 
     try {
+      let backgrounded = false;
       const handle = await App.addListener('appStateChange', ({ isActive }) => {
         if (destroyed) return;
-        if (isActive) void syncLatestLocation(false);
-        else {
+        if (!isActive) {
+          backgrounded = true;
           session?.flushPendingNavigation?.();
           flushPendingAppearance();
           flushPendingPreferences();
+          return;
         }
+        if (!backgrounded) return;
+        backgrounded = false;
+        queueMicrotask(() => {
+          if (!destroyed) void syncLatestLocation(false);
+        });
       });
       if (destroyed) {
         await handle.remove();
@@ -3680,7 +3687,7 @@
 
   async function syncLatestLocation(showFeedback = true): Promise<void> {
     if (!session || !onSyncLatest || syncingLatest) return;
-    if (!showFeedback && (initialCfi || localNavigationDuringSession)) return;
+    if (!showFeedback && localNavigationDuringSession) return;
     const reader = session;
     const opener = showFeedback ? activeElement() : null;
     if (showFeedback) pauseChromeHide();
@@ -3702,6 +3709,7 @@
         if (
           restored !== 'restored' ||
           localNavigationDuringSession ||
+          reader.hasPendingUserNavigation?.() === true ||
           !isCurrentNavigationAttempt(reader, attempt)
         )
           return;
