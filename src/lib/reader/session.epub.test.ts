@@ -2206,6 +2206,9 @@ describe('ReaderSession', () => {
 
     // Also verify an in-flight multi-step server display superseded during a resize settles on the final CFI.
     mockRendition.display.mockClear();
+    const secondChapter = document.implementation.createHTMLDocument('second-chapter');
+    secondChapter.body.append(secondChapter.createElement('p'));
+    mockRendition.setContents([{ document: secondChapter, sectionIndex: 1 }]);
     let resolveInFlightSection: (() => void) | undefined;
     mockRendition.display.mockImplementationOnce(
       () =>
@@ -2402,29 +2405,35 @@ describe('ReaderSession', () => {
     mockRendition.display.mockClear();
     mockRendition.resize.mockClear();
 
+    mockRendition.getContents.mockReturnValue([
+      {
+        sectionIndex: 1,
+        document: doc,
+        cfiFromRange: () => paragraphCfi,
+        cfiFromNode: () => paragraphCfi,
+        range: () => doc.createRange(),
+      },
+    ]);
+    const liveLocation = location(paragraphCfi, 'second.xhtml', 1);
+    Object.assign(mockRendition, { currentLocation: () => liveLocation });
+
     mockRendition.display
       .mockImplementationOnce(async () => {
         resizeObserver.trigger(412, 915);
         throw abortedError;
       })
-      .mockImplementationOnce(async () => {
-        mockRendition.getContents.mockReturnValue([
-          {
-            sectionIndex: 1,
-            document: doc,
-            cfiFromRange: () => paragraphCfi,
-            cfiFromNode: () => paragraphCfi,
-            range: () => doc.createRange(),
-          },
-        ]);
-      })
+      .mockImplementationOnce(async () => {})
       .mockImplementationOnce(async () => {
         mockRendition.location = { start: { cfi: paragraphCfi } };
       });
 
-    await expect(session.displayServerLocation('//body/DocFragment[2]/body/p[1]')).resolves.toBe(
-      true,
-    );
+    try {
+      await expect(session.displayServerLocation('//body/DocFragment[2]/body/p[1]')).resolves.toBe(
+        true,
+      );
+    } finally {
+      Reflect.deleteProperty(mockRendition, 'currentLocation');
+    }
     expect(mockRendition.display.mock.calls).toEqual([
       ['second.xhtml'],
       ['second.xhtml'],
@@ -5315,6 +5324,10 @@ describe('ReaderSession', () => {
     );
     mockRendition.display.mockClear();
 
+    const resolvedCfi = 'epubcfi(/6/4!/4/2/1:0)';
+    Object.assign(mockRendition, {
+      currentLocation: () => location(resolvedCfi, 'second.xhtml', 1),
+    });
     await expect(session.displayServerLocation('//body/DocFragment[2]/body/p[1]')).resolves.toBe(
       true,
     );
@@ -5330,6 +5343,7 @@ describe('ReaderSession', () => {
         false,
       );
     } finally {
+      Reflect.deleteProperty(mockRendition, 'currentLocation');
       mockRendition.getContents = originalGetContents;
     }
 
