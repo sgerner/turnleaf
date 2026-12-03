@@ -428,13 +428,30 @@ describe('ReaderSession swipe navigation and intra-chapter percentage targeting'
       { cfi: beforePageJumpCfi, href: 'chapter-1.xhtml' },
     );
 
-    // Server percentage sync within the open book
+    // Server percentage sync within the open book (does not flag pending user navigation)
     onLocation.mockClear();
+    let serverSyncPendingUserNav = true;
+    const origReport = state.rendition.reportLocation.getMockImplementation();
+    state.rendition.reportLocation.mockImplementationOnce(async () => {
+      serverSyncPendingUserNav = session.hasPendingUserNavigation();
+      await origReport?.();
+    });
     expect(await session.displayServerPercentage(0.2)).toBe(true);
+    expect(serverSyncPendingUserNav).toBe(false);
+    expect(session.hasPendingUserNavigation()).toBe(false);
     expect(onLocation).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({ href: 'chapter-1.xhtml', pageIndex: 16, pageCount: 40 }),
       'restore',
     );
+
+    let userJumpPendingUserNav = false;
+    state.rendition.reportLocation.mockImplementationOnce(async () => {
+      userJumpPendingUserNav = session.hasPendingUserNavigation();
+      await origReport?.();
+    });
+    expect(await session.jumpToPage(5)).toBe(true);
+    expect(userJumpPendingUserNav).toBe(true);
+    expect(session.hasPendingUserNavigation()).toBe(false);
 
     session.destroy();
   });
