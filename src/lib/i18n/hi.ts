@@ -269,6 +269,8 @@ export const hi: PartialMessages = {
     'Turnleaf डाउनलोड की गई पुस्तक नहीं पढ़ सका। फ़ाइल सुरक्षित रखी गई है। इसे फिर से खोलने का प्रयास करें।',
   'library.msg.openProgressFailed':
     'Turnleaf सहेजी गई पठन स्थिति लोड नहीं कर सका। पुस्तक फिर से खोलने का प्रयास करें।',
+  'library.msg.downloadedFileMissingOffline':
+    'डाउनलोड की गई फ़ाइल गायब है। इसे फिर से डाउनलोड करने के लिए Kavita से जुड़ें।',
   'library.msg.downloadedFileMissing': 'डाउनलोड की गई फ़ाइल गायब है। इसे फिर से डाउनलोड करें।',
   'library.msg.savedPositionChangedReopen': 'सहेजी गई पठन स्थिति बदल गई। पुस्तक फिर से खोलें।',
   'library.msg.saveRemotePositionFailed':
@@ -314,6 +316,7 @@ export const hi: PartialMessages = {
   'bookActions.downloadAndOpen': 'डाउनलोड करें और खोलें',
   'bookActions.updateDownload': 'डाउनलोड अपडेट करें',
   'bookActions.downloadForOffline': 'ऑफ़लाइन पढ़ने के लिए डाउनलोड करें',
+  'bookActions.savedOnThisDevice': 'इस डिवाइस पर सहेजा गया',
   'bookActions.syncFurthestRead': 'सबसे आगे की पठन स्थिति सिंक करें',
   'bookActions.markAsRead': 'पढ़ा हुआ चिह्नित करें',
   'bookActions.removeDownload': 'डाउनलोड हटाएं',
@@ -465,6 +468,7 @@ export const hi: PartialMessages = {
   'reader.toolbar.textAriaLabel': 'टेक्स्ट, पठन रूप-रंग',
   'reader.toolbar.textTitle': 'पठन रूप-रंग',
   'reader.toolbar.text': 'टेक्स्ट',
+  'reader.toolbar.marksActiveAriaLabel': 'बुकमार्क, पृष्ठ बुकमार्क किया गया, बुकमार्क और इतिहास',
   'reader.toolbar.marksAriaLabel': 'बुकमार्क और इतिहास',
   'reader.toolbar.marksTitle': 'बुकमार्क और इतिहास खोलें',
   'reader.toolbar.marks': 'बुकमार्क',
