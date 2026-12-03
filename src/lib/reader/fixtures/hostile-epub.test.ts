@@ -16,6 +16,7 @@ import {
   registerEpubSpineSanitizer,
   sanitizeCss,
   sanitizeEpubDocument,
+  syncDocumentFontStyles,
   type StylesheetCache,
 } from '../session';
 import fixture from './hostile-epub.xhtml?raw';
@@ -289,6 +290,9 @@ it('keeps local EPUB content while removing network and executable references', 
   expect(
     document.querySelector('meta[http-equiv="Content-Security-Policy"]')?.getAttribute('content'),
   ).toContain("connect-src 'none'");
+  expect(
+    document.querySelector('meta[http-equiv="Content-Security-Policy"]')?.getAttribute('content'),
+  ).toContain("font-src 'self' data: blob:");
   expect(document.body?.getAttribute('onload')).toBeNull();
   expect(document.querySelector('#internal')?.getAttribute('href')).toBe('chapter-2.xhtml#section');
   expect(document.querySelector('#fragment')?.getAttribute('href')).toBe('#section');
@@ -1065,6 +1069,11 @@ it('opens a zipped EPUB in ReaderSession with zero outbound requests, aligned se
     vi.fn(async (input: RequestInfo | URL) => {
       const target =
         typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+      if (
+        /^\/node_modules\/@fontsource(?:-variable)?\/[^?#]+\/files\/[^/?#]+\.woff2$/.test(target)
+      ) {
+        return new Response(null, { status: 404 });
+      }
       outboundRequests.push(target);
       throw new Error(`Unexpected outbound fetch: ${target}`);
     }),
@@ -1779,6 +1788,11 @@ it('unpacks, sanitizes, and plays packaged blob and data media under the effecti
     vi.fn(async (input: RequestInfo | URL) => {
       const target =
         typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+      if (
+        /^\/node_modules\/@fontsource(?:-variable)?\/[^?#]+\/files\/[^/?#]+\.woff2$/.test(target)
+      ) {
+        return new Response(null, { status: 404 });
+      }
       outboundRequests.push(target);
       throw new Error(`Unexpected network fetch: ${target}`);
     }),
@@ -3409,4 +3423,60 @@ it('keeps the spine sanitizer completion guard active across abort and destroy b
   } finally {
     tracker.restore();
   }
+});
+
+it('strips untrusted data-turnleaf-fonts hooks while preserving safe embedded @font-face and post-sanitization blob: font styles', async () => {
+  const document = new DOMParser().parseFromString(
+    `<html xmlns="http://www.w3.org/1999/xhtml"><head>
+      <base href="http://localhost/_capacitor_file/books/book.epub/OEBPS/" />
+      <style data-turnleaf-fonts="">@font-face { font-family: 'Spoof'; src: url('https://attacker.example/spoof.woff2'); }</style>
+      <style>
+        @font-face { font-family: 'PublisherSerif'; src: url('../Fonts/publisher.woff2') format('woff2'); }
+        @font-face { font-family: 'RemoteFont'; src: url('https://attacker.example/evil.woff2') format('woff2'); }
+      </style>
+    </head><body data-turnleaf-fonts="spoof"><p>Chapter body</p></body></html>`,
+    'application/xhtml+xml',
+  );
+
+  await sanitizeEpubDocument(document);
+
+  expect(document.querySelector('style[data-turnleaf-fonts]')).toBeNull();
+  expect(document.body?.hasAttribute('data-turnleaf-fonts')).toBe(false);
+  const sanitizedBookStyle = document.querySelector('style')?.textContent ?? '';
+  expect(sanitizedBookStyle).toContain('../Fonts/publisher.woff2');
+  expect(sanitizedBookStyle).not.toContain('attacker.example');
+
+  const injected = syncDocumentFontStyles(
+    document,
+    "@font-face { font-family: 'Atkinson Hyperlegible'; src: url('blob:http://localhost/font-1') format('woff2'); }",
+  );
+  expect(injected?.getAttribute('data-turnleaf-fonts')).toBe('');
+  expect(document.querySelector('base')?.getAttribute('href')).toBe(
+    'http://localhost/_capacitor_file/books/book.epub/OEBPS/',
+  );
+  expect(
+    new URL(
+      'blob:http://localhost/font-1',
+      document.querySelector('base')?.getAttribute('href') ?? undefined,
+    ).href,
+  ).toBe('blob:http://localhost/font-1');
+
+  syncDocumentFontStyles(document, '');
+  expect(document.querySelector('style[data-turnleaf-fonts]')).toBeNull();
+});
+
+it('keeps shell index.html font-src aligned with chapter blob: fonts while blocking remote font origins', () => {
+  const parsed = new DOMParser().parseFromString(indexHtml, 'text/html');
+  const csp =
+    parsed.querySelector('meta[http-equiv="Content-Security-Policy"]')?.getAttribute('content') ??
+    '';
+  const fontSrcDirective =
+    csp
+      .split(';')
+      .map((part) => part.trim())
+      .find((part) => part.startsWith('font-src ')) ?? '';
+
+  expect(fontSrcDirective).toBe("font-src 'self' data: blob:");
+  expect(fontSrcDirective).not.toContain('http:');
+  expect(fontSrcDirective).not.toContain('https:');
 });
