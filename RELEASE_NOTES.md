@@ -3,6 +3,8 @@
 ## Unreleased
 
 - fix: run reader chrome concurrently and reflow EPUB columns in place
+- fix: recover Kavita connectivity after returning to Turnleaf or switching networks
+- fix: cancel stale Kavita probes when the reader or connection closes
 - fix: retry failed local reading progress writes and show persistent save failures
 - fix: report Android update check errors and release details
 - fix: preserve progress checks while recovering missing EPUB downloads
