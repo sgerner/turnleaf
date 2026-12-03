@@ -1,0 +1,54 @@
+<html xmlns="http://www.w3.org/1999/xhtml">
+  <head>
+    <title>Fixed-Dimension Late Layout Chapter</title>
+    <style>
+      @font-face {
+        font-family: 'ChapterDisplay';
+        src: url('../Fonts/chapter-display.woff2') format('woff2');
+        font-display: swap;
+      }
+      body {
+        margin: 0;
+        font-family: 'ChapterDisplay', serif;
+        line-height: 1.5;
+      }
+      figure {
+        margin: 0 0 1rem 0;
+      }
+      img#fixed-hero {
+        display: block;
+        width: 260px;
+        height: 220px;
+      }
+    </style>
+  </head>
+  <body>
+    <article id="chapter-root">
+      <figure>
+        <img
+          id="fixed-hero"
+          width="260"
+          height="220"
+          alt="Fixed-size astronomical chart"
+          src="../Images/chart.png"
+        />
+        <figcaption>
+          <a id="link-caption" href="notes.xhtml#chart">Chart source</a>
+        </figcaption>
+      </figure>
+      <p>
+        Introductory commentary referencing
+        <a id="link-priority" href="notes.xhtml#priority" tabindex="2">priority footnote</a>
+        before main body links.
+      </p>
+      <p>
+        Mid-column citation with explicit zero tab stop:
+        <a id="link-mid" href="notes.xhtml#mid" tabindex="0">mid-page reference</a>.
+      </p>
+      <p>
+        Trailing citation initially in the second column:
+        <a id="link-trailing" href="notes.xhtml#trailing" tabindex="1">trailing index entry</a>.
+      </p>
+    </article>
+  </body>
+</html>

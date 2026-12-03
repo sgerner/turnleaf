@@ -1,5 +1,11 @@
 import { Capacitor, CapacitorHttp, type HttpOptions, type HttpResponse } from '@capacitor/core';
 import { Network, type ConnectionStatus } from '@capacitor/network';
+import {
+  getSettledNativeTransportGeneration,
+  isNativeNetworkConnected,
+  isNativeNetworkTrackingActive,
+  notifyNativeWebViewOffline,
+} from '../native/network';
 import type {
   ConnectedServer,
   KavitaAccountIdentity,
@@ -649,12 +655,16 @@ export class KavitaClient {
     try {
       const redirects = createRedirectState(options.url, new URL(this.baseUrl).origin, method);
       let response: HttpResponse;
+      let lockedTransportGeneration: number | null = null;
+      let lockTransportGeneration = false;
+      let isInitialHop = true;
       while (true) {
         hopInFlight = false;
         if (init.signal?.aborted) throw abortError();
         this.assertCredentialReady(probe);
         if (typeof navigator !== 'undefined' && navigator.onLine === false) {
           recordTransportDisconnect();
+          notifyNativeWebViewOffline();
           throw new KavitaError(
             'Kavita could not be reached while offline.',
             'network',
@@ -663,8 +673,6 @@ export class KavitaClient {
           );
         }
         const epochBeforeGate = getTransportDisconnectEpoch();
-        let epochAtDispatchProbe: number;
-        let networkStatus: ConnectionStatus | null;
         if (this.beforeNativeRequest) {
           const allowed = await settleOnAbort(
             Promise.resolve(this.beforeNativeRequest(init.signal ?? undefined)),
@@ -685,33 +693,83 @@ export class KavitaClient {
               true,
             );
           }
-          epochAtDispatchProbe = getTransportDisconnectEpoch();
-          networkStatus = await Network.getStatus().catch(() => null);
         } else {
-          epochAtDispatchProbe = getTransportDisconnectEpoch();
-          networkStatus = await settleOnAbort(
-            Network.getStatus().catch(() => null),
-            init.signal,
-          );
+          const connected = await settleOnAbort(isNativeNetworkConnected(), init.signal);
+          if (init.signal?.aborted) throw abortError();
+          this.assertCredentialReady(probe);
+          if (!connected || getTransportDisconnectEpoch() !== epochBeforeGate) {
+            throw new KavitaError(
+              'Kavita could not be reached while offline.',
+              'network',
+              undefined,
+              true,
+            );
+          }
         }
         if (init.signal?.aborted) throw abortError();
-        this.assertCredentialReady(probe);
-        const browserOnline = typeof navigator === 'undefined' || navigator.onLine !== false;
-        const transportActive = hasActiveTransport(networkStatus, {
-          native: true,
-          browserOnline,
-        });
-        if (
-          !transportActive ||
-          getTransportDisconnectEpoch() !== epochBeforeGate ||
-          getTransportDisconnectEpoch() !== epochAtDispatchProbe
-        ) {
-          if (!transportActive) {
-            recordTransportDisconnect();
-            this.onNativeTransportDenied?.(networkStatus);
-          }
+        if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+          recordTransportDisconnect();
+          notifyNativeWebViewOffline();
           throw new KavitaError(
             'Kavita could not be reached while offline.',
+            'network',
+            undefined,
+            true,
+          );
+        }
+        if (!isNativeNetworkTrackingActive() && this.onNativeTransportDenied) {
+          const epochAtDispatchProbe = getTransportDisconnectEpoch();
+          const networkStatus: ConnectionStatus | null = await Network.getStatus().catch(
+            () => null,
+          );
+          if (init.signal?.aborted) throw abortError();
+          this.assertCredentialReady(probe);
+          const browserOnline = typeof navigator === 'undefined' || navigator.onLine !== false;
+          const transportActive = hasActiveTransport(networkStatus, {
+            native: true,
+            browserOnline,
+          });
+          if (
+            !transportActive ||
+            getTransportDisconnectEpoch() !== epochBeforeGate ||
+            getTransportDisconnectEpoch() !== epochAtDispatchProbe
+          ) {
+            if (!transportActive) {
+              recordTransportDisconnect();
+              this.onNativeTransportDenied(networkStatus);
+            }
+            throw new KavitaError(
+              'Kavita could not be reached while offline.',
+              'network',
+              undefined,
+              true,
+            );
+          }
+        }
+        if (isInitialHop) {
+          isInitialHop = false;
+          lockTransportGeneration = isNativeNetworkTrackingActive();
+          if (lockTransportGeneration) {
+            lockedTransportGeneration = getSettledNativeTransportGeneration();
+            if (lockedTransportGeneration === null) {
+              throw new KavitaError(
+                this.beforeNativeRequest
+                  ? 'No network connection.'
+                  : 'Kavita could not be reached while offline.',
+                'network',
+                undefined,
+                true,
+              );
+            }
+          }
+        } else if (
+          lockTransportGeneration &&
+          getSettledNativeTransportGeneration() !== lockedTransportGeneration
+        ) {
+          throw new KavitaError(
+            this.beforeNativeRequest
+              ? 'No network connection.'
+              : 'Kavita could not be reached while offline.',
             'network',
             undefined,
             true,

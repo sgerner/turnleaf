@@ -128,6 +128,8 @@ vi.mock('../database/database', async (importOriginal) => {
   };
 });
 
+let commitDownloadBeforeMockResult = false;
+
 vi.mock('../downloads/native-download', () => ({
   EPUB_DOWNLOAD_ENDPOINT: '/api/Download/chapter',
   EpubTransferError: class EpubTransferError extends Error {
@@ -152,7 +154,15 @@ vi.mock('../downloads/native-download', () => ({
     onProgress?: (percent: number) => void,
     serverOrigin?: string,
     beforeTransfer?: (signal?: AbortSignal) => Promise<boolean> | boolean,
-  ) => downloadEpubMock(downloadUrl, apiKey, bookId, onProgress, serverOrigin, beforeTransfer),
+    _signal?: AbortSignal,
+    options?: { onIrreversibleCommit?: () => void },
+  ) => {
+    if (commitDownloadBeforeMockResult) {
+      commitDownloadBeforeMockResult = false;
+      options?.onIrreversibleCommit?.();
+    }
+    return downloadEpubMock(downloadUrl, apiKey, bookId, onProgress, serverOrigin, beforeTransfer);
+  },
   listDownloadedEpubs: vi.fn(async () => null),
   verifyDownloadedEpub: (path: string) => verifyDownloadedEpubMock(path),
 }));
@@ -1407,6 +1417,7 @@ describe('Library first-open download reuse, banner visibility, and probe lifecy
     const progressResponseGate1A = deferred<Response>();
     const progressSignals1A: AbortSignal[] = [];
 
+    commitDownloadBeforeMockResult = true;
     downloadEpubMock.mockImplementationOnce(async () => {
       downloadStarted1A.resolve();
       return downloadGate1A.promise;
@@ -1459,6 +1470,7 @@ describe('Library first-open download reuse, banner visibility, and probe lifecy
     const progressStarted1B = deferred<void>();
     const progressResponseGate1B = deferred<Response>();
 
+    commitDownloadBeforeMockResult = true;
     downloadEpubMock.mockImplementationOnce(async () => {
       downloadStarted1B.resolve();
       return downloadGate1B.promise;

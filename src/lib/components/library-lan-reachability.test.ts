@@ -1345,17 +1345,12 @@ describe('LAN transport and Kavita reachability component journeys', { timeout: 
     );
     fixture.requests.length = 0;
 
-    let statusCallCount = 0;
-    vi.mocked(Network.getStatus).mockImplementation(async () => {
-      statusCallCount += 1;
-      if (statusCallCount === 1) {
-        return { connected: false, connectionType: 'wifi' };
-      }
-      harness.networkStatus = { connected: false, connectionType: 'none' };
-      return { connected: false, connectionType: 'none' };
-    });
-
+    vi.mocked(Network.getStatus).mockClear();
     container!.querySelector<HTMLButtonElement>('button[aria-label="Refresh library"]')!.click();
+    expect(Network.getStatus).not.toHaveBeenCalled();
+    queueMicrotask(() => {
+      harness.emitNetworkChange({ connected: false, connectionType: 'none' });
+    });
     await waitForCondition(
       () => Boolean(container!.textContent?.includes('No network connection')),
       2_000,
@@ -1366,7 +1361,6 @@ describe('LAN transport and Kavita reachability component journeys', { timeout: 
     expect(
       container!.querySelector<HTMLButtonElement>('button[aria-label="Refresh library"]')!.disabled,
     ).toBe(true);
-    vi.mocked(Network.getStatus).mockImplementation(async () => ({ ...harness.networkStatus }));
   });
 
   it('claims download ownership synchronously after deferred status probes across concurrent opens and cleanup interleavings', async () => {
@@ -2584,23 +2578,26 @@ describe('LAN transport and Kavita reachability component journeys', { timeout: 
       expect(container!.textContent).toContain('No network connection');
 
       // 2. disconnect-at-dispatch:
-      // Allow confirmNativeNetworkStatus() and ensureClientTransport() to observe active Wi-Fi,
-      // then drop Network.getStatus() to 'none' right as client.ts revalidates dispatch for
-      // /api/Reader/progress and /api/Series/v2.
+      // Allow the 300ms settle probe and initial transport checks to observe active Wi-Fi, then
+      // emit a native transport disconnect right before client.ts dispatches /api/Reader/progress
+      // and /api/Series/v2.
       let reconnectProbes = 0;
       vi.mocked(Network.getStatus).mockImplementation(async () => {
         reconnectProbes += 1;
-        // Probe 1: confirmNativeNetworkStatus after 250ms settle
-        // Probes 2 & 3: networkAvailable + ensureClientTransport
-        if (reconnectProbes <= 3) {
+        if (reconnectProbes === 1) {
+          queueMicrotask(() => {
+            queueMicrotask(() => {
+              harness.networkStatus = { connected: false, connectionType: 'none' };
+              harness.emitNetworkChange({ connected: false, connectionType: 'none' });
+            });
+          });
           return { connected: false, connectionType: 'wifi' };
         }
-        harness.networkStatus = { connected: false, connectionType: 'none' };
-        return { connected: false, connectionType: 'none' };
+        return { ...harness.networkStatus };
       });
 
       harness.emitNetworkChange({ connected: false, connectionType: 'wifi' });
-      await waitForCondition(() => reconnectProbes >= 4);
+      await waitForCondition(() => reconnectProbes >= 1 && harness.networkStatus.connectionType === 'none');
       await waitForCondition(
         () => container!.textContent?.includes('No network connection') === true,
       );

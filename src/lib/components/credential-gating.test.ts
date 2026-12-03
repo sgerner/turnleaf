@@ -227,14 +227,33 @@ vi.mock('../downloads/native-download', async (importOriginal) => {
         _onProgress?: (percent: number | null) => void,
         _serverOrigin?: string,
         beforeTransfer?: (signal?: AbortSignal) => Promise<boolean> | boolean,
-        credentialEpoch?: number,
-        signal?: AbortSignal,
+        credentialEpochOrSignal?: number | AbortSignal,
+        signalOrOptions?: AbortSignal | NativeDownloadModule.EpubDownloadOptions,
       ) => {
+        const isSignal = (v: unknown): v is AbortSignal =>
+          typeof v === 'object' && v !== null && 'aborted' in v;
+        const options = !isSignal(signalOrOptions) ? signalOrOptions : undefined;
+        const credentialEpoch =
+          typeof credentialEpochOrSignal === 'number'
+            ? credentialEpochOrSignal
+            : options?.credentialEpoch;
+        const signal = isSignal(credentialEpochOrSignal)
+          ? credentialEpochOrSignal
+          : isSignal(signalOrOptions)
+            ? signalOrOptions
+            : undefined;
         if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
         if (!canSendCredential(apiKey, credentialEpoch)) {
           throw new actual.EpubTransferError(401, false);
         }
         if (beforeTransfer && !(await beforeTransfer(signal))) {
+          if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
+          if (!canSendCredential(apiKey, credentialEpoch)) {
+            throw new actual.EpubTransferError(401, false);
+          }
+          throw new actual.EpubTransferError(undefined, true, true);
+        }
+        if (options?.canDispatch && !options.canDispatch()) {
           if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
           if (!canSendCredential(apiKey, credentialEpoch)) {
             throw new actual.EpubTransferError(401, false);
@@ -1189,7 +1208,7 @@ describe('credential state and 401 gating across App, Library, Onboarding, and R
     let networkCheckCalls = 0;
     vi.mocked(Network.getStatus).mockImplementation(() => {
       networkCheckCalls += 1;
-      if (networkCheckCalls <= 2) {
+      if (networkCheckCalls === 1) {
         return Promise.resolve({ connected: true, connectionType: 'wifi' as const });
       }
       return new Promise((resolve) => {
@@ -1201,16 +1220,16 @@ describe('credential state and 401 gating across App, Library, Onboarding, and R
     await waitForCondition(
       () =>
         target.querySelectorAll('[data-book-open]').length === 2 &&
-        pendingNetworkChecks.length >= 2,
+        pendingNetworkChecks.length >= 1,
     );
 
-    // Queue a download attempt while Network.getStatus() is also suspended
+    // Attempt a download while startup seedNativeNetworkStatus() is still suspended
     const remoteBookOpenButton = [
       ...target.querySelectorAll<HTMLButtonElement>('[data-book-open]'),
     ].find((btn) => btn.getAttribute('aria-label')?.includes('Remote Novel'));
     expect(remoteBookOpenButton).toBeDefined();
     remoteBookOpenButton!.click();
-    await waitForCondition(() => pendingNetworkChecks.length >= 3);
+    await Promise.resolve();
 
     // Clear the credential before any in-flight Network.getStatus() promise resolves
     secureStorageMock.values.delete('server_primary_api_key');

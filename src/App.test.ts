@@ -1240,7 +1240,7 @@ describe('App cold-launch parallel hydration', () => {
   });
 
   it('preserves degraded unreadable-key recovery, Reset local data, and post-unmount diagnostic guards', async () => {
-    networkGetStatusMock.mockResolvedValueOnce({ connected: true, connectionType: 'wifi' });
+    networkGetStatusMock.mockResolvedValue({ connected: true, connectionType: 'wifi' });
     getApiKeyMock.mockRejectedValueOnce(new Error('keystore locked'));
     mounted = mount(App, { target: container });
     await vi.waitFor(() => {
@@ -1261,6 +1261,7 @@ describe('App cold-launch parallel hydration', () => {
     expect(container.textContent).toContain('Reconnect to Kavita');
 
     await unmount(mounted);
+    networkGetStatusMock.mockReset().mockResolvedValue({ connected: false, connectionType: 'none' });
     container.innerHTML = '';
     await clearDiagnostics();
 
