@@ -4,6 +4,10 @@
 
 - feat: preserve saved libraries for verified accounts across origins and confirm local resets
 
+- fix: recover Kavita connectivity after returning to Turnleaf or switching networks
+
+- fix: cancel stale Kavita probes when the reader or connection closes
+
 - fix: retry failed local reading progress writes and show persistent save failures
 
 - fix: report Android update check errors and release details
