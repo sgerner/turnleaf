@@ -138,6 +138,24 @@ describe('ReaderSession', () => {
     vi.unstubAllGlobals();
   });
 
+  it('rejects startup when the final EPUB display aborts before showing a page', async () => {
+    const abort = new Error('EPUB view destroyed before display completed.');
+    abort.name = 'TurnleafViewDisplayAborted';
+    mockRendition.display.mockRejectedValue(abort);
+    const session = new ReaderSession('book.epub');
+    await expect(
+      session.open(
+        document.createElement('div'),
+        null,
+        null,
+        null,
+        defaultAppearance,
+        vi.fn(),
+        vi.fn(),
+      ),
+    ).rejects.toThrow('EPUB startup display did not complete.');
+  });
+
   it('cleans up offscreen links and selection when live contents are destroyed', async () => {
     const session = new ReaderSession('book.epub');
     const viewport = document.createElement('div');
@@ -2073,9 +2091,9 @@ describe('ReaderSession', () => {
     expect(mockBook.renderTo).toHaveBeenCalledWith(
       viewport,
       expect.objectContaining({
-        gap: 0,
+        gap: 48,
         flow: 'paginated',
-        spread: 'none',
+        spread: 'auto',
         allowScriptedContent: false,
       }),
     );
@@ -3839,9 +3857,13 @@ describe('ReaderSession', () => {
     col2Rects.mockClear();
     col2SetAttr.mockClear();
 
-    // Outer-viewport margin toggle in applyAppearance skips theme re-registration and link re-measurement.
+    // Live margin layout invalidates cached link measurements once.
     session.applyAppearance({ ...defaultAppearance, margin: 40 });
-    expect(col0Rects).not.toHaveBeenCalled();
+    expect(col0Rects).toHaveBeenCalledOnce();
+    col0Rects.mockClear();
+    col1Rects.mockClear();
+    col2Rects.mockClear();
+    col2SetAttr.mockClear();
 
     // Fractional-DPR subpixel scrollLeft (e.g. 2.625 DPR Android WebView) updates visible column incrementally
     // without calling getClientRects or rewriting offscreen column-2 tabindex.
@@ -4658,7 +4680,7 @@ describe('ReaderSession', () => {
       'html { background: transparent !important; background-color: transparent !important; color-scheme: light; box-sizing: border-box; touch-action: pan-y; }',
     );
     expect(styleEl?.textContent).toContain(
-      'padding: 0.5rem 0 0px 0 !important; box-sizing: border-box; touch-action: pan-y;',
+      'padding-top: 0.5rem !important; padding-bottom: 0px !important; box-sizing: border-box; touch-action: pan-y;',
     );
     expect(styleEl?.textContent).toContain(
       'a[href] { color: #1943ba !important; text-decoration: underline !important; text-decoration-line: underline !important; text-underline-offset: 0.15em; }',
@@ -4771,7 +4793,7 @@ describe('ReaderSession', () => {
     session.destroy();
   });
 
-  it('skips theme updates and CFI reflow for non-theme and outer-viewport appearance toggles', async () => {
+  it('skips theme updates and CFI reflow for non-layout appearance toggles', async () => {
     const chapterDoc = document.implementation.createHTMLDocument('chapter');
     mockRendition.setContents([{ document: chapterDoc }]);
     const session = new ReaderSession('book.epub');
@@ -4798,7 +4820,6 @@ describe('ReaderSession', () => {
     let current = { ...defaultAppearance };
     for (const patch of [
       {},
-      { margin: 32 },
       { progressBar: false },
       { keepAwake: true },
       { volumeButtons: true },
