@@ -181,6 +181,10 @@ export const ja: PartialMessages = {
   'library.allAuthors': 'すべての著者',
   'library.series': 'シリーズ',
   'library.allSeries': 'すべてのシリーズ',
+  'library.clearFilterValue': '{label}フィルターをクリア',
+  'library.filterSelectedAnnouncement': '{label}: {value}',
+  'library.filterMatchesShown': '{shown} 件の候補があります。',
+  'library.filterNoMatches': '一致する候補がありません。',
   'library.viewAriaLabel': 'ライブラリ表示',
   'library.viewGrid': 'グリッド',
   'library.viewList': 'リスト',
@@ -246,6 +250,7 @@ export const ja: PartialMessages = {
     '別の書籍をダウンロードまたはクリーンアップ中です。完了してから再試行してください。',
   'library.msg.downloadOffline':
     'ネットワーク接続がありません。この書籍をダウンロードするには Kavita に接続してください。',
+  'library.msg.downloadCancelled': '{title} のダウンロードをキャンセルしました。',
   'library.msg.downloadingBook': '{title} をダウンロード中…',
   'library.msg.downloadAuthRejected':
     'このダウンロードの認証が Kavita に拒否されました。API キーを確認してください。',
@@ -324,9 +329,6 @@ export const ja: PartialMessages = {
   // Book actions modal
   'bookActions.eyebrow': '書籍の操作',
   'bookActions.closeAriaLabel': '書籍の操作を閉じる',
-  'bookActions.pagesOne': '{count} ページ',
-  'bookActions.pagesOther': '{count} ページ',
-  'bookActions.savedOnThisDevice': 'この端末に保存済み',
   'bookActions.removedWarning':
     'サーバーから削除済みです。このダウンロードを削除するとローカルコピーが消去され、Kavita から再ダウンロードできません。',
   'bookActions.removedNotesWarning':
@@ -337,6 +339,7 @@ export const ja: PartialMessages = {
   'bookActions.downloadAndOpen': 'ダウンロードして開く',
   'bookActions.updateDownload': 'ダウンロードを更新',
   'bookActions.downloadForOffline': 'オフライン用にダウンロード',
+  'bookActions.savedOnThisDevice': 'この端末に保存済み',
   'bookActions.syncFurthestRead': '最も進んだ位置に同期',
   'bookActions.markAsRead': '既読にする',
   'bookActions.removeDownload': 'ダウンロードを削除',
@@ -479,7 +482,7 @@ export const ja: PartialMessages = {
   'reader.copyText': 'テキストをコピー',
   'reader.liveLocation': '{section}、{page} / {total} ページ、{progress} 完了。',
   'reader.keyboardHelp':
-    '左矢印または Page Up で前のページへ、右矢印・Page Down・スペースで次のページへ移動します。Escape で開いているパネルを閉じるかテキスト選択を解除します。',
+    '左矢印・上矢印・Page Up・Shift+スペースで前のページへ、右矢印・下矢印・Page Down・スペースで次のページへ移動します。Escape で開いているパネルを閉じるかテキスト選択を解除します。',
   'reader.pageNavigationAriaLabel': 'ページナビゲーション',
   'reader.previousPage': '前のページ',
   'reader.nextPage': '次のページ',
@@ -493,6 +496,7 @@ export const ja: PartialMessages = {
   'reader.toolbar.textAriaLabel': '文字と読書外観',
   'reader.toolbar.textTitle': '読書外観',
   'reader.toolbar.text': '文字',
+  'reader.toolbar.marksActiveAriaLabel': 'しおり（このページにしおりあり）、しおりと履歴',
   'reader.toolbar.marksAriaLabel': 'しおりと履歴',
   'reader.toolbar.marksTitle': 'しおりと履歴を開く',
   'reader.toolbar.marks': 'しおり',
@@ -644,6 +648,7 @@ export const ja: PartialMessages = {
   'reader.annotations.selectionCopied': '選択テキストをコピーしました。',
   'reader.annotations.selectionCopyFailed': '選択テキストをコピーできませんでした。',
   'reader.annotations.markdownCopied': 'Markdown をコピーしました。',
+  'reader.annotations.savedMarkdown': 'Markdown を {filename} として保存しました。',
   'reader.annotations.savedToDocuments': 'ドキュメントに {filename} として保存しました。',
   'reader.annotations.copyFallback': '下の欄から Markdown をコピーしてください。',
   'reader.annotations.markdownHeading': '{title} のメモ',
@@ -690,6 +695,7 @@ export const ja: PartialMessages = {
   'bookLabels.byAuthor': '著者 {author}',
   'bookLabels.removedFromServer': 'サーバーから削除済み',
   'bookLabels.updateAvailable': '更新あり',
+  'bookLabels.cancelDownloadFor': '{title} のダウンロードをキャンセル',
   'bookLabels.downloadProgressFor': '{title} のダウンロード進捗',
   'bookLabels.downloadInProgress': 'ダウンロード中',
   'bookLabels.percentDownloaded': '{percent}% ダウンロード済み',

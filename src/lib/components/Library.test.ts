@@ -53,8 +53,6 @@ const {
   saveProgressMock,
   testConnectionMock,
   openSessionMock,
-  nextSessionMock,
-  flushPendingNavigationSessionMock,
   displayServerLocationMock,
   displayServerPercentageMock,
   resizeSessionMock,
@@ -106,8 +104,6 @@ const {
   saveProgressMock: vi.fn(),
   testConnectionMock: vi.fn(),
   openSessionMock: vi.fn(),
-  nextSessionMock: vi.fn(),
-  flushPendingNavigationSessionMock: vi.fn(),
   displayServerLocationMock: vi.fn(),
   displayServerPercentageMock: vi.fn(),
   resizeSessionMock: vi.fn(),
@@ -138,6 +134,9 @@ vi.mock('../database/database', () => ({
   markDownloaded: markDownloadedMock,
   markBookCompleted: markBookCompletedMock,
   removeDownload: removeDownloadMock,
+  removeDownloads: async (bookIds: readonly string[]) => {
+    for (const bookId of bookIds) await removeDownloadMock(bookId);
+  },
   removeServer: removeServerMock,
   reconcileBooks: reconcileBooksMock,
   saveLocalProgress: saveLocalProgressMock,
@@ -168,6 +167,15 @@ vi.mock('../downloads/native-download', async (importOriginal) => {
     clearDownloadedBooks: clearDownloadedBooksMock,
     cleanupInterruptedEpubDownloads: cleanupInterruptedEpubDownloadsMock,
     deleteDownloadedEpub: deleteDownloadedEpubMock,
+    deleteDownloadedEpubs: async (paths: readonly string[]) => {
+      const outcomes = await Promise.allSettled(
+        paths.map((path) => deleteDownloadedEpubMock(path)),
+      );
+      return {
+        removedPaths: paths.filter((_, index) => outcomes[index]?.status === 'fulfilled'),
+        failedPaths: paths.filter((_, index) => outcomes[index]?.status === 'rejected'),
+      };
+    },
     downloadEpub: downloadEpubMock,
     EPUB_DOWNLOAD_ENDPOINT: '/api/Download/chapter',
     EpubTransferError: MockEpubTransferError,
@@ -231,8 +239,6 @@ vi.mock('../reader/session', async (importOriginal) => {
     ...actual,
     ReaderSession: class MockReaderSession {
       open = openSessionMock;
-      next = nextSessionMock;
-      flushPendingNavigation = flushPendingNavigationSessionMock;
       displayServerLocation = displayServerLocationMock;
       displayServerPercentage = displayServerPercentageMock;
       resize = resizeSessionMock;
@@ -317,8 +323,6 @@ function resetAllMocks(): void {
     saveProgressMock,
     testConnectionMock,
     openSessionMock,
-    nextSessionMock,
-    flushPendingNavigationSessionMock,
     displayServerLocationMock,
     displayServerPercentageMock,
     resizeSessionMock,
@@ -1046,7 +1050,7 @@ describe('Library card snippets', () => {
       });
       expect(deleteDownloadedEpubMock).toHaveBeenCalledExactlyOnceWith('books/book-1.epub');
       expect(removeDownloadMock).toHaveBeenCalledExactlyOnceWith('book-1');
-      expect(clearDownloadedBooksMock).toHaveBeenCalledOnce();
+      expect(clearDownloadedBooksMock).not.toHaveBeenCalled();
 
       flushSync(() => {
         root.querySelector<HTMLButtonElement>('button[aria-label="Open settings"]')?.click();
@@ -1114,7 +1118,7 @@ describe('Library card snippets', () => {
       expect(deleteDownloadedEpubMock).toHaveBeenNthCalledWith(1, 'books/book-1.epub');
       expect(deleteDownloadedEpubMock).toHaveBeenNthCalledWith(2, 'books/book-2.epub');
       expect(removeDownloadMock).toHaveBeenCalledTimes(2);
-      expect(clearDownloadedBooksMock).toHaveBeenCalledOnce();
+      expect(clearDownloadedBooksMock).not.toHaveBeenCalled();
     } finally {
       confirmSpy.mockRestore();
     }
@@ -1370,7 +1374,7 @@ describe('Library reading progress helpers and reconciliation flows', () => {
 
     openSessionMock.mockResolvedValue(undefined);
     displayServerLocationMock.mockResolvedValue(true);
-    displayServerPercentageMock.mockResolvedValue(undefined);
+    displayServerPercentageMock.mockResolvedValue(true);
     resizeSessionMock.mockResolvedValue(undefined);
 
     target = document.createElement('div');
@@ -1883,6 +1887,12 @@ describe('Library reading progress helpers and reconciliation flows', () => {
 
       await vi.waitFor(() => {
         expect(displayServerPercentageMock).toHaveBeenCalledWith(0.999);
+        expect(saveRemoteProgressMock).toHaveBeenCalledWith(
+          expect.objectContaining({ id: 'book-1' }),
+          expect.objectContaining({ pageNum: 210 }),
+          localState,
+          undefined,
+        );
       });
 
       await closeReaderView();
@@ -1894,164 +1904,6 @@ describe('Library reading progress helpers and reconciliation flows', () => {
         pagesRead: 200,
         lastReadAt: '2026-04-20T08:00:00.000Z',
       });
-    });
-
-    it('flushes pending user relocation while closing Reader owns progress, ignores stale callbacks after teardown, and orders immediate reopen behind saveLocalProgress', async () => {
-      currentBooks = [
-        makeBook({ pages: 200, pagesRead: 20, lastReadAt: '2026-01-02T00:00:00.000Z' }),
-      ];
-      let storedLocalState: StoredReadingState | null = makeLocalState({
-        cfi: 'epubcfi(/6/2!/4/2)',
-        xpath: '//body/DocFragment[1]/body/p[1]',
-        percentage: 0.1,
-        pendingSync: false,
-      });
-      getReadingStateMock.mockImplementation(async () =>
-        storedLocalState ? { ...storedLocalState } : null,
-      );
-
-      type SessionLocationCallback = Parameters<SessionModule.ReaderSession['open']>[5];
-      const sessionCallbacks: { firstOnLocation?: SessionLocationCallback } = {};
-      let pendingNavigationLocation: SessionModule.ReaderLocation | null = null;
-
-      openSessionMock.mockImplementation(
-        async (
-          _element: HTMLElement,
-          initialCfi: string | null,
-          initialXPath: string | null,
-          initialPercentage: number | null,
-          _appearance: unknown,
-          onLocation: SessionLocationCallback,
-        ) => {
-          if (openSessionMock.mock.calls.length === 1) {
-            sessionCallbacks.firstOnLocation = onLocation;
-            onLocation(
-              {
-                cfi: initialCfi ?? 'epubcfi(/6/2!/4/2)',
-                xpath: initialXPath ?? '//body/DocFragment[1]/body/p[1]',
-                href: 'chapter-1.xhtml',
-                spineIndex: 0,
-                pageIndex: 0,
-                pageCount: 2,
-                percentage: initialPercentage ?? 0.1,
-              },
-              'restore',
-            );
-          }
-        },
-      );
-
-      nextSessionMock.mockImplementation(async () => {
-        pendingNavigationLocation = {
-          cfi: 'epubcfi(/6/4!/4/2)',
-          xpath: '//body/DocFragment[2]/body/p[1]',
-          href: 'chapter-2.xhtml',
-          spineIndex: 1,
-          pageIndex: 0,
-          pageCount: 2,
-          percentage: 0.55,
-        };
-      });
-
-      flushPendingNavigationSessionMock.mockImplementation(() => {
-        if (pendingNavigationLocation && sessionCallbacks.firstOnLocation) {
-          const toFlush = pendingNavigationLocation;
-          pendingNavigationLocation = null;
-          sessionCallbacks.firstOnLocation(toFlush, 'navigation');
-        }
-      });
-
-      let resolveSaveLocalProgress!: () => void;
-      const saveGate = new Promise<void>((resolve) => {
-        resolveSaveLocalProgress = resolve;
-      });
-      saveLocalProgressMock.mockImplementation(
-        async (_book: BookRecord, cfi: string, xpath: string | null, percentage: number | null) => {
-          await saveGate;
-          storedLocalState = makeLocalState({
-            cfi,
-            xpath,
-            percentage: percentage ?? 0,
-            localUpdatedAt: '2026-04-21T10:00:00.000Z',
-            pendingSync: true,
-            syncRevision: 2,
-          });
-        },
-      );
-
-      await mountLibrary();
-      await openFirstVisibleBook();
-      expectLastReaderOpen('epubcfi(/6/2!/4/2)', '//body/DocFragment[1]/body/p[1]', 0.1);
-
-      // User turns page to Chapter 2; epub.js has not fired relocated yet.
-      const nextPageButton = target.querySelector<HTMLButtonElement>(
-        'button[aria-label="Next page"]',
-      );
-      expect(nextPageButton).not.toBeNull();
-      expect(nextPageButton!.disabled).toBe(false);
-      nextPageButton!.click();
-      await vi.waitFor(() => {
-        expect(nextSessionMock).toHaveBeenCalledTimes(1);
-      });
-      expect(saveLocalProgressMock).not.toHaveBeenCalled();
-
-      // Close Reader while the relocation is still pending and saveLocalProgress is held open:
-      // readerFlushHandler flushes immediately and closeReader keeps the reader mounted until the save drains.
-      const showControls = target.querySelector<HTMLButtonElement>(
-        'button[aria-label="Show reading controls"]',
-      );
-      if (showControls) {
-        showControls.click();
-        flushSync();
-      }
-      const backButton = target.querySelector<HTMLButtonElement>(
-        'button[aria-label="Back to library"]',
-      );
-      expect(backButton).not.toBeNull();
-      backButton!.click();
-
-      await vi.waitFor(() => {
-        expect(flushPendingNavigationSessionMock).toHaveBeenCalled();
-        expect(saveLocalProgressMock).toHaveBeenCalledExactlyOnceWith(
-          expect.objectContaining({ id: 'book-1' }),
-          'epubcfi(/6/4!/4/2)',
-          '//body/DocFragment[2]/body/p[1]',
-          0.55,
-          1,
-        );
-      });
-      expect(target.querySelector('.reader-shell')).not.toBeNull();
-
-      resolveSaveLocalProgress();
-      await vi.waitFor(() => {
-        expect(target.querySelector('.reader-shell')).toBeNull();
-      });
-      flushSync();
-
-      // Any late callback emitted by the closed session after teardown must be ignored.
-      sessionCallbacks.firstOnLocation?.(
-        {
-          cfi: 'epubcfi(/6/6!/4/2)',
-          xpath: '//body/DocFragment[3]/body/p[1]',
-          href: 'chapter-3.xhtml',
-          spineIndex: 2,
-          pageIndex: 0,
-          pageCount: 1,
-          percentage: 0.9,
-        },
-        'navigation',
-      );
-      await tick();
-      expect(saveLocalProgressMock).toHaveBeenCalledTimes(1);
-
-      // Reopen the book and verify it restores the flushed Chapter 2 position.
-      const reopenButton = target.querySelector<HTMLButtonElement>('[data-book-open]');
-      expect(reopenButton).not.toBeNull();
-      reopenButton!.click();
-      await vi.waitFor(() => {
-        expect(openSessionMock).toHaveBeenCalledTimes(2);
-      });
-      expectLastReaderOpen('epubcfi(/6/4!/4/2)', '//body/DocFragment[2]/body/p[1]', 0.55);
     });
   });
 });

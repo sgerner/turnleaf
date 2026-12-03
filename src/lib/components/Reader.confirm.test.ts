@@ -312,9 +312,15 @@ describe('Reader destructive action confirmations', () => {
     });
     await flushUi();
 
+    const corner = host.querySelector<HTMLButtonElement>('.reader-bookmark-corner')!;
+    expect(corner.getAttribute('aria-pressed')).toBe('true');
     host.querySelector<HTMLButtonElement>('[aria-label="Show reading controls"]')!.click();
     await flushUi();
-    host.querySelector<HTMLButtonElement>('[aria-label="Marks, bookmarks and history"]')!.click();
+    host
+      .querySelector<HTMLButtonElement>(
+        '[aria-label="Marks, page bookmarked, bookmarks and history"]',
+      )!
+      .click();
     await flushUi();
 
     // Toggling off a custom-labeled bookmark at the current page opens ConfirmDialog
@@ -434,7 +440,7 @@ describe('Reader destructive action confirmations', () => {
     expect(accept).not.toHaveBeenCalled();
     expect(document.activeElement).toBe(syncButton);
 
-    // Re-trigger sync and confirm: closes dialog immediately, awaits async accept(), then navigates and restores focus
+    // Re-trigger sync and confirm: closes dialog immediately, navigates, awaits async accept(), then restores focus
     syncButton.click();
     await flushUi();
     const confirmButtons = Array.from(
@@ -444,7 +450,7 @@ describe('Reader destructive action confirmations', () => {
     await flushUi();
     expect(host.querySelector('[role="alertdialog"]')).toBeNull();
     expect(accept).toHaveBeenCalledOnce();
-    expect(mockDisplayServerLocation).not.toHaveBeenCalled();
+    expect(mockDisplayServerLocation).toHaveBeenCalledExactlyOnceWith('/body/div/p[9]');
 
     resolveAccept!();
     await flushUi();
@@ -461,7 +467,7 @@ describe('Reader destructive action confirmations', () => {
     resolveAccept!();
     await flushUi();
 
-    expect(mockDisplayServerLocation).not.toHaveBeenCalled();
+    expect(mockDisplayServerLocation).toHaveBeenCalledExactlyOnceWith('/body/div/p[9]');
     const errorDialog = host.querySelector<HTMLElement>('[aria-labelledby="reader-error-title"]');
     expect(errorDialog).not.toBeNull();
     expect(errorDialog?.parentElement?.classList.contains('z-40')).toBe(true);

@@ -11,11 +11,18 @@ export function assertSafeBookFileId(bookId: string): void {
   }
 }
 
+export function bookFileId(bookId: string): string {
+  const qualified = /^(.*):(\d+):(\d+):(\d+)$/.exec(bookId);
+  if (!qualified) return bookId.replaceAll(':', '-');
+  const [, serverId, seriesId, chapterId, fileId] = qualified;
+  return `${serverId!.replaceAll(':', '-')}-${seriesId}-${chapterId}.file-${fileId}`;
+}
+
 export function isServerBookFileName(fileName: string, serverId: string): boolean {
   const namespacePrefix = serverId.replaceAll(':', '-');
   assertSafeBookFileId(namespacePrefix);
   const pattern = new RegExp(
-    `^${escapeRegExp(namespacePrefix)}-\\d+-\\d+\\.epub(?:${escapeRegExp(PARTIAL_SUFFIX)})?$`,
+    `^${escapeRegExp(namespacePrefix)}-\\d+-\\d+(?:\\.file-\\d+)?(?:\\.[a-z0-9-]+(?=\\.epub\\.partial$))?\\.epub(?:${escapeRegExp(PARTIAL_SUFFIX)})?$`,
     'i',
   );
   return pattern.test(fileName);

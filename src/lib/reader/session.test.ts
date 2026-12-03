@@ -17,18 +17,23 @@ vi.mock('epubjs', async (importOriginal) => {
   };
 });
 
-import { Book, Contents, Rendition } from 'epubjs';
+import { Book, Contents, Layout, Rendition } from 'epubjs';
 import {
   createMockEpubHarness,
   createMockSpineContentHook,
   stubResizeObserver,
 } from './fixtures/session-test-helpers';
-import { measureClampedContentsTextWidth, ReaderSession } from './session';
+import {
+  measureClampedContentsTextWidth,
+  ReaderSession,
+  resolveReaderPaginationLayout,
+} from './session';
 
 const testState = {
   sections: [] as Array<{ href: string; index: number; contents: EpubContents }>,
   activeSectionIndex: 0,
   displayedPage: 1,
+  currentCfi: null as string | null,
 };
 
 const {
@@ -45,6 +50,7 @@ const {
     if (!target) {
       testState.activeSectionIndex = 0;
       testState.displayedPage = 1;
+      testState.currentCfi = null;
       return;
     }
     if (target.startsWith('epubcfi(')) {
@@ -52,21 +58,59 @@ const {
       if (!active) throw new Error('No active section');
       const offset = await active.contents.locationOf(target);
       testState.displayedPage = Math.floor(offset.left / PAGE_WIDTH) + 1;
+      testState.currentCfi = target;
       return;
     }
     const found = testState.sections.find((section) => section.href === target);
     if (!found) throw new Error(`Unknown section: ${target}`);
     testState.activeSectionIndex = found.index;
     testState.displayedPage = 1;
+    testState.currentCfi = null;
   },
   spine: {
     each: (visit) => {
       for (const section of testState.sections) {
-        visit({ href: section.href, index: section.index });
+        visit({
+          href: section.href,
+          index: section.index,
+          document: section.contents.document,
+          contents: section.contents.document.documentElement,
+          load: async () => section.contents.document.documentElement,
+          cfiFromRange: (range: Range) => section.contents.cfiFromRange(range),
+          unload: vi.fn(),
+        } as unknown as Parameters<typeof visit>[0]);
       }
     },
   },
 });
+
+const mockCurrentLocation = vi.fn<() => Location | null>(() => {
+  const section = testState.sections[testState.activeSectionIndex];
+  if (!section) return null;
+  const cfi =
+    testState.currentCfi ??
+    mockRendition.location?.start.cfi ??
+    section.contents.cfiFromNode(section.contents.document.body);
+  const position = {
+    href: section.href,
+    index: section.index,
+    cfi,
+    displayed: { page: testState.displayedPage, total: Math.max(testState.displayedPage, 1) },
+  };
+  return { start: position, end: position } as unknown as Location;
+});
+Object.assign(mockRendition, { currentLocation: mockCurrentLocation });
+
+function mockLocationForSection(sectionIndex: number, cfi: string): Location {
+  const section = testState.sections[sectionIndex]!;
+  const position = {
+    href: section.href,
+    index: section.index,
+    cfi,
+    displayed: { page: testState.displayedPage, total: Math.max(testState.displayedPage, 1) },
+  };
+  return { start: position, end: position } as unknown as Location;
+}
 
 function createSectionContents(
   xhtml: string,
@@ -497,6 +541,31 @@ function createSimulatedEpubHarness(sections: SimulatedSection[]) {
       manager.clear();
     }),
   };
+  Object.assign(rendition, {
+    currentLocation: vi.fn(() => rendition.location ?? null),
+  });
+
+  const spineSections = sections.map((section) => {
+    const spineSection = {
+      href: section.href,
+      index: section.index,
+      document: undefined as Document | undefined,
+      contents: undefined as Element | undefined,
+      load: async () => {
+        spineSection.document = new DOMParser().parseFromString(
+          section.html,
+          'application/xhtml+xml',
+        );
+        spineSection.contents = spineSection.document.documentElement;
+        return spineSection.document.documentElement;
+      },
+      unload: () => {
+        spineSection.document = undefined;
+        spineSection.contents = undefined;
+      },
+    };
+    return spineSection;
+  });
 
   const book = {
     renderTo: vi.fn((target?: HTMLElement) => {
@@ -507,12 +576,13 @@ function createSimulatedEpubHarness(sections: SimulatedSection[]) {
       }
       return rendition;
     }),
+    load: vi.fn(async () => undefined),
     destroy: vi.fn(),
     spine: {
       hooks: { content: createMockSpineContentHook() },
       each: vi.fn((visit: (section: { href: string; index: number }) => void) => {
-        for (const section of sections) {
-          visit({ href: section.href, index: section.index });
+        for (const section of spineSections) {
+          visit(section);
         }
       }),
     },
@@ -641,6 +711,22 @@ describe('ReaderSession XPath restoration', () => {
     resetMockEpubHarness();
     testState.activeSectionIndex = 0;
     testState.displayedPage = 1;
+    testState.currentCfi = null;
+    mockCurrentLocation.mockReset().mockImplementation(() => {
+      const section = testState.sections[testState.activeSectionIndex];
+      if (!section) return null;
+      const cfi =
+        testState.currentCfi ??
+        mockRendition.location?.start.cfi ??
+        section.contents.cfiFromNode(section.contents.document.body);
+      const position = {
+        href: section.href,
+        index: section.index,
+        cfi,
+        displayed: { page: testState.displayedPage, total: Math.max(testState.displayedPage, 1) },
+      };
+      return { start: position, end: position } as unknown as Location;
+    });
     Range.prototype.getBoundingClientRect = function (this: Range): DOMRect {
       const container =
         this.startContainer.nodeType === Node.ELEMENT_NODE
@@ -816,6 +902,87 @@ describe('ReaderSession XPath restoration', () => {
     },
   );
 
+  it.each([
+    ['missing live location', () => null],
+    ['wrong live section', () => mockLocationForSection(1, 'epubcfi(/6/4!/4/2:0)')],
+  ])(
+    'rejects XPath restoration when the displayed section is %s',
+    async (_label, getLiveLocation) => {
+      const session = new ReaderSession('book.epub');
+      await session.open(
+        document.createElement('div'),
+        null,
+        null,
+        null,
+        defaultAppearance,
+        vi.fn(),
+        vi.fn(),
+      );
+      mockRendition.display.mockClear();
+      mockCurrentLocation.mockReturnValueOnce(getLiveLocation() as Location | null);
+
+      await expect(
+        session.displayServerLocation('//body/DocFragment[1]/body/section[1]/p[2]'),
+      ).resolves.toBe(false);
+      expect(mockRendition.display).toHaveBeenCalledExactlyOnceWith('chapter-one.xhtml');
+      session.destroy();
+    },
+  );
+
+  it('rejects a displayed XPath CFI when the live page does not contain that CFI', async () => {
+    const session = new ReaderSession('book.epub');
+    await session.open(
+      document.createElement('div'),
+      null,
+      null,
+      null,
+      defaultAppearance,
+      vi.fn(),
+      vi.fn(),
+    );
+    mockRendition.display.mockClear();
+    const laterCfi = testState.sections[0]!.contents.cfiFromNode(
+      testState.sections[0]!.contents.document.querySelector('#quote-p')!,
+    );
+    mockCurrentLocation
+      .mockReturnValueOnce(mockLocationForSection(0, testState.currentCfi ?? 'epubcfi(/6/2!/4/2)'))
+      .mockReturnValueOnce(mockLocationForSection(0, laterCfi));
+
+    await expect(
+      session.displayServerLocation('//body/DocFragment[1]/body/section[1]/p[2]'),
+    ).resolves.toBe(false);
+    expect(mockRendition.display).toHaveBeenCalledTimes(2);
+    session.destroy();
+  });
+
+  it('does not continue an XPath restore after a linked navigation supersedes it', async () => {
+    const session = new ReaderSession('book.epub');
+    await session.open(
+      document.createElement('div'),
+      null,
+      null,
+      null,
+      defaultAppearance,
+      vi.fn(),
+      vi.fn(),
+    );
+    mockRendition.display.mockClear();
+    const pendingRestore = session.displayServerLocation(
+      '//body/DocFragment[1]/body/section[1]/p[2]',
+    );
+    const activateContentLink = (
+      session as unknown as {
+        activateContentLink: (link: Element, contents: EpubContents, driveDisplay: boolean) => void;
+      }
+    ).activateContentLink;
+    const link = testState.sections[0]!.contents.document.createElement('a');
+    link.href = 'chapter-two.xhtml#after-hero';
+    activateContentLink.call(session, link, testState.sections[0]!.contents, true);
+    expect(session.hasPendingUserNavigation()).toBe(true);
+    await expect(pendingRestore).resolves.toBe(false);
+    session.destroy();
+  });
+
   it('restores multi-page XPath targets during open without falling back to serverPercentage', async () => {
     const session = new ReaderSession('book.epub');
     await session.open(
@@ -877,7 +1044,7 @@ describe('ReaderSession XPath restoration', () => {
     await expect(
       session.displayServerLocation('//body/DocFragment[1]/body/section[1]/p[99]'),
     ).resolves.toBe(false);
-    expect(mockRendition.display).toHaveBeenCalledExactlyOnceWith('chapter-one.xhtml');
+    expect(mockRendition.display).not.toHaveBeenCalled();
 
     session.destroy();
   });
@@ -1028,6 +1195,71 @@ describe('ReaderSession publisher formatting cascade', () => {
       document.documentElement.style.removeProperty('--color-primary-700');
       mockRendition.themes = originalThemes;
       mockRendition.location = undefined;
+      testState.sections = [];
+      frame.remove();
+    }
+  });
+
+  it('applies live horizontal margins (8, 24, 56 px) to document.body via epub.js Layout and Contents', async () => {
+    const frame = document.createElement('iframe');
+    document.body.appendChild(frame);
+    const originalThemes = mockRendition.themes;
+    try {
+      const chapterDoc = frame.contentDocument!;
+      chapterDoc.open();
+      chapterDoc.write('<!doctype html><html><head></head><body><p>Margin test</p></body></html>');
+      chapterDoc.close();
+
+      const contents = Object.assign(Object.create(Contents.prototype) as Contents, {
+        document: chapterDoc,
+        documentElement: chapterDoc.documentElement,
+        content: chapterDoc.body,
+        window: frame.contentWindow,
+        locationOf: vi.fn(async () => ({ left: 0, top: 0 })),
+      });
+      testState.activeSectionIndex = 0;
+      testState.sections = [{ href: 'chapter-one.xhtml', index: 0, contents }];
+
+      const realThemes = new Rendition(new Book(), {})
+        .themes as unknown as typeof mockRendition.themes & {
+        rendition: unknown;
+      };
+      realThemes.rendition = mockRendition;
+      mockRendition.themes = realThemes;
+
+      const layout = new Layout({
+        layout: 'reflowable',
+        spread: 'auto',
+        minSpreadWidth: 800,
+        evenSpreads: false,
+      });
+      layout.flow('paginated');
+
+      const viewport = document.createElement('div');
+      vi.spyOn(viewport, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 1024, 768));
+
+      const session = new ReaderSession('book.epub');
+      await session.open(viewport, null, null, null, defaultAppearance, vi.fn(), vi.fn());
+
+      for (const margin of [8, 24, 56]) {
+        const pagination = resolveReaderPaginationLayout(1024, 768, {
+          fontSize: defaultAppearance.fontSize,
+          margin,
+        });
+        session.applyAppearance({ ...defaultAppearance, margin });
+        layout.spread('auto', pagination.minSpreadWidth);
+        layout.calculate(pagination.stageWidth, pagination.stageHeight, pagination.gap);
+        layout.format(contents);
+
+        const bodyStyle = frame.contentWindow!.getComputedStyle(chapterDoc.body);
+        expect(bodyStyle.paddingLeft).toBe(`${margin}px`);
+        expect(bodyStyle.paddingRight).toBe(`${margin}px`);
+        expect(bodyStyle.columnGap).toBe(`${margin * 2}px`);
+      }
+
+      session.destroy();
+    } finally {
+      mockRendition.themes = originalThemes;
       testState.sections = [];
       frame.remove();
     }
@@ -2763,7 +2995,7 @@ describe('ReaderSession styled iframe expansion before CFI positioning', () => {
     session.destroy();
   });
 
-  it('releases pending view readiness waits when DefaultViewManager.clear or session.destroy tears down an in-flight view', async () => {
+  it('releases pending view readiness waits when clearing the initial view aborts EPUB open', async () => {
     const neverSettledFetch = new Promise<Response>(() => {});
     vi.stubGlobal(
       'fetch',
@@ -2799,335 +3031,9 @@ describe('ReaderSession styled iframe expansion before CFI positioning', () => {
     pendingView.expand.mockClear();
 
     harness.manager.clear();
-    await expect(openPromise).resolves.toBeUndefined();
+    await expect(openPromise).rejects.toThrow('EPUB startup display did not complete.');
     expect(pendingView.expand).not.toHaveBeenCalled();
     expect(onLocation).not.toHaveBeenCalled();
-
-    session.destroy();
-  });
-});
-
-describe('ReaderSession pending navigation flush and early resize resilience', () => {
-  const originalRangeRect = Range.prototype.getBoundingClientRect;
-  let createdContents: EpubContents[] = [];
-
-  function textStartCfi(contents: EpubContents, selector: string): string {
-    const el = contents.document.querySelector(selector);
-    if (!el || !el.firstChild) throw new Error(`Missing text node for ${selector}`);
-    const range = contents.document.createRange();
-    range.setStart(el.firstChild, 0);
-    range.collapse(true);
-    return contents.cfiFromRange(range);
-  }
-
-  beforeEach(() => {
-    resetMockEpubHarness();
-    testState.sections = [];
-    testState.activeSectionIndex = 0;
-    testState.displayedPage = 1;
-    createdContents = [];
-    Range.prototype.getBoundingClientRect = function (this: Range): DOMRect {
-      const container =
-        this.startContainer.nodeType === Node.ELEMENT_NODE
-          ? (this.startContainer as Element)
-          : this.startContainer.parentElement;
-      return container?.getBoundingClientRect() ?? new DOMRect(0, 0, 0, 0);
-    };
-  });
-
-  afterEach(() => {
-    for (const contents of createdContents) {
-      contents.destroy();
-    }
-    createdContents = [];
-    testState.sections = [];
-    if (originalRangeRect) {
-      Range.prototype.getBoundingClientRect = originalRangeRect;
-    } else {
-      Reflect.deleteProperty(Range.prototype, 'getBoundingClientRect');
-    }
-    vi.restoreAllMocks();
-    vi.useRealTimers();
-    delete (mockRendition as Record<string, unknown>).currentLocation;
-  });
-
-  it('flushes pending user navigation on flushPendingNavigation and destroy before delayed relocated fires, and deduplicates late relocated', async () => {
-    const chapter1 = createSectionContents(
-      '<html xmlns="http://www.w3.org/1999/xhtml"><body><p id="p1">Chapter one</p></body></html>',
-      0,
-      { '#p1': 1 },
-    );
-    const chapter2 = createSectionContents(
-      '<html xmlns="http://www.w3.org/1999/xhtml"><body><p id="c2p1">Chapter two page one</p><p id="c2p2">Chapter two page two</p></body></html>',
-      1,
-      { '#c2p1': 1, '#c2p2': 2 },
-    );
-    createdContents = [chapter1, chapter2];
-    testState.sections = [
-      { href: 'chapter-1.xhtml', index: 0, contents: chapter1 },
-      { href: 'chapter-2.xhtml', index: 1, contents: chapter2 },
-    ];
-
-    const c1p1Cfi = textStartCfi(chapter1, '#p1');
-    const c2p1Cfi = textStartCfi(chapter2, '#c2p1');
-    const c2p2Cfi = textStartCfi(chapter2, '#c2p2');
-
-    const relocatedHandlers = new Set<(location: Location) => void>();
-    mockRendition.on.mockImplementation((event: string, handler: (...args: unknown[]) => void) => {
-      if (event === 'relocated') {
-        relocatedHandlers.add(handler as (location: Location) => void);
-      }
-    });
-    mockRendition.off.mockImplementation((event: string, handler: (...args: unknown[]) => void) => {
-      if (event === 'relocated') {
-        relocatedHandlers.delete(handler as (location: Location) => void);
-      }
-    });
-
-    const emitRelocated = (location: Location) => {
-      mockRendition.location = location;
-      for (const handler of relocatedHandlers) {
-        handler(location);
-      }
-    };
-
-    const initialLocation = {
-      start: {
-        index: 0,
-        href: 'chapter-1.xhtml',
-        cfi: c1p1Cfi,
-        displayed: { page: 1, total: 1 },
-        location: 0,
-        percentage: 0,
-      },
-      end: {
-        index: 0,
-        href: 'chapter-1.xhtml',
-        cfi: c1p1Cfi,
-        displayed: { page: 1, total: 1 },
-        location: 0,
-        percentage: 0,
-      },
-      atStart: true,
-      atEnd: false,
-    } as Location;
-
-    const chapter2Page1Location = {
-      start: {
-        index: 1,
-        href: 'chapter-2.xhtml',
-        cfi: c2p1Cfi,
-        displayed: { page: 1, total: 2 },
-        location: 1,
-        percentage: 0.5,
-      },
-      end: {
-        index: 1,
-        href: 'chapter-2.xhtml',
-        cfi: c2p1Cfi,
-        displayed: { page: 1, total: 2 },
-        location: 1,
-        percentage: 0.5,
-      },
-      atStart: false,
-      atEnd: false,
-    } as Location;
-
-    const chapter2Page2Location = {
-      start: {
-        index: 1,
-        href: 'chapter-2.xhtml',
-        cfi: c2p2Cfi,
-        displayed: { page: 2, total: 2 },
-        location: 2,
-        percentage: 0.9,
-      },
-      end: {
-        index: 1,
-        href: 'chapter-2.xhtml',
-        cfi: c2p2Cfi,
-        displayed: { page: 2, total: 2 },
-        location: 2,
-        percentage: 0.9,
-      },
-      atStart: false,
-      atEnd: true,
-    } as Location;
-
-    let liveLocation: Location = initialLocation;
-    let deferredLocation: Location | null = null;
-    mockRendition.display.mockImplementation(async () => {
-      testState.activeSectionIndex = 0;
-      testState.displayedPage = 1;
-      liveLocation = initialLocation;
-      deferredLocation = null;
-      emitRelocated(initialLocation);
-    });
-    (mockRendition as Record<string, unknown>).next = vi.fn(async () => {
-      if (testState.activeSectionIndex === 0) {
-        testState.activeSectionIndex = 1;
-        testState.displayedPage = 1;
-        deferredLocation = chapter2Page1Location;
-      } else {
-        testState.displayedPage = 2;
-        deferredLocation = chapter2Page2Location;
-      }
-    });
-    (mockRendition as Record<string, unknown>).currentLocation = vi.fn(() => liveLocation);
-
-    const onLocation = vi.fn();
-    const session = new ReaderSession('book.epub');
-    await session.open(
-      document.createElement('div'),
-      null,
-      null,
-      null,
-      defaultAppearance,
-      onLocation,
-      vi.fn(),
-    );
-    expect(onLocation).toHaveBeenCalledTimes(1);
-    onLocation.mockClear();
-
-    // Advance to Chapter 2 while epub.js's requestAnimationFrame relocated callback is still pending.
-    await session.next();
-    expect(onLocation).not.toHaveBeenCalled();
-
-    liveLocation = deferredLocation!;
-    session.flushPendingNavigation();
-    expect(onLocation).toHaveBeenCalledExactlyOnceWith(
-      expect.objectContaining({
-        cfi: c2p1Cfi,
-        xpath: '//body/DocFragment[2]/body/p[1]',
-        spineIndex: 1,
-        pageIndex: 0,
-        pageCount: 2,
-        percentage: 0.5,
-      }),
-      'navigation',
-    );
-
-    // Late epub.js relocated event for the same target is deduplicated.
-    onLocation.mockClear();
-    emitRelocated(chapter2Page1Location);
-    expect(onLocation).not.toHaveBeenCalled();
-
-    // Advance to page 2 and immediately destroy() without an explicit flushPendingNavigation call.
-    await session.next();
-    expect(onLocation).not.toHaveBeenCalled();
-
-    liveLocation = deferredLocation!;
-    session.destroy();
-    expect(onLocation).toHaveBeenCalledExactlyOnceWith(
-      expect.objectContaining({
-        cfi: c2p2Cfi,
-        xpath: '//body/DocFragment[2]/body/p[2]',
-        spineIndex: 1,
-        pageIndex: 1,
-        pageCount: 2,
-        percentage: 0.75,
-      }),
-      'navigation',
-    );
-  });
-
-  it('clears initialDisplayTarget on user navigation before initial relocated fires so resized events do not snap back to chapter 1', async () => {
-    vi.useFakeTimers();
-    const chapter1 = createSectionContents(
-      '<html xmlns="http://www.w3.org/1999/xhtml"><body><p id="p1">Chapter one</p></body></html>',
-      0,
-      { '#p1': 1 },
-    );
-    const chapter2 = createSectionContents(
-      '<html xmlns="http://www.w3.org/1999/xhtml"><body><p id="c2p1">Chapter two</p></body></html>',
-      1,
-      { '#c2p1': 1 },
-    );
-    createdContents = [chapter1, chapter2];
-    testState.sections = [
-      { href: 'chapter-1.xhtml', index: 0, contents: chapter1 },
-      { href: 'chapter-2.xhtml', index: 1, contents: chapter2 },
-    ];
-    const c2p1Cfi = textStartCfi(chapter2, '#c2p1');
-
-    const listeners = new Map<string, Set<(...args: unknown[]) => void>>();
-    mockRendition.on.mockImplementation((event: string, handler: (...args: unknown[]) => void) => {
-      if (!listeners.has(event)) listeners.set(event, new Set());
-      listeners.get(event)!.add(handler);
-    });
-    mockRendition.off.mockImplementation((event: string, handler: (...args: unknown[]) => void) => {
-      listeners.get(event)?.delete(handler);
-    });
-    const emit = (event: string, ...args: unknown[]) => {
-      for (const handler of listeners.get(event) ?? []) {
-        handler(...args);
-      }
-    };
-
-    const chapter2Location = {
-      start: {
-        index: 1,
-        href: 'chapter-2.xhtml',
-        cfi: c2p1Cfi,
-        displayed: { page: 1, total: 1 },
-        location: 1,
-        percentage: 0.5,
-      },
-      end: {
-        index: 1,
-        href: 'chapter-2.xhtml',
-        cfi: c2p1Cfi,
-        displayed: { page: 1, total: 1 },
-        location: 1,
-        percentage: 0.5,
-      },
-      atStart: false,
-      atEnd: true,
-    } as Location;
-
-    // Initial display() resolves before requestAnimationFrame populates rendition.location.
-    let liveLocation: Location | undefined = undefined;
-    mockRendition.display.mockImplementation(async () => {
-      testState.activeSectionIndex = 0;
-      testState.displayedPage = 1;
-    });
-    (mockRendition as Record<string, unknown>).next = vi.fn(async () => {
-      testState.activeSectionIndex = 1;
-      testState.displayedPage = 1;
-    });
-    (mockRendition as Record<string, unknown>).currentLocation = vi.fn(() => liveLocation);
-
-    const onLocation = vi.fn();
-    const session = new ReaderSession('book.epub');
-    await session.open(
-      document.createElement('div'),
-      null,
-      null,
-      null,
-      defaultAppearance,
-      onLocation,
-      vi.fn(),
-    );
-    expect(mockRendition.display).toHaveBeenCalledTimes(1);
-    expect(mockRendition.location).toBeUndefined();
-
-    await session.next();
-    // Emit resized while rendition.location is still undefined: must NOT redisplay chapter 1.
-    emit('resized', { width: 411, height: 842 });
-    expect(mockRendition.display).toHaveBeenCalledTimes(1);
-
-    // 100ms fallback timer flushes live Chapter 2 location even if epub.js rAF never fired.
-    liveLocation = chapter2Location;
-    await vi.advanceTimersByTimeAsync(100);
-    expect(onLocation).toHaveBeenCalledExactlyOnceWith(
-      expect.objectContaining({
-        cfi: c2p1Cfi,
-        xpath: '//body/DocFragment[2]/body/p[1]',
-        spineIndex: 1,
-        percentage: 0.5,
-      }),
-      'navigation',
-    );
 
     session.destroy();
   });

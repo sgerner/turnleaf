@@ -30,7 +30,7 @@ const {
     connectionType: 'none',
   })),
   mockDownloadEpub: vi.fn(),
-  mockDeleteDownloadedEpub: vi.fn(async () => {}),
+  mockDeleteDownloadedEpub: vi.fn(async (_path: string) => {}),
   mockClearDownloadedBooks: vi.fn(async () => {}),
   mockListDownloadedEpubs: vi.fn<typeof NativeDownloadModule.listDownloadedEpubs>(async () => null),
   mockClearCoverCache: vi.fn(async () => {}),
@@ -91,6 +91,11 @@ vi.mock('../downloads/native-download', async (importOriginal) => {
     clearDownloadedBooks: mockClearDownloadedBooks,
     cleanupInterruptedEpubDownloads: vi.fn(async () => {}),
     deleteDownloadedEpub: mockDeleteDownloadedEpub,
+    deleteDownloadedEpubs: async (paths: readonly string[]) => {
+      const removedPaths = [...new Set(paths)];
+      await Promise.all(removedPaths.map((path) => mockDeleteDownloadedEpub(path)));
+      return { removedPaths, failedPaths: [] };
+    },
     downloadEpub: mockDownloadEpub,
     listDownloadedEpubs: mockListDownloadedEpubs,
     verifyDownloadedEpub: vi.fn(),
@@ -1009,7 +1014,7 @@ describe('Library destructive action confirmations', () => {
     await vi.waitFor(() => expect(host.querySelector('[role="alertdialog"]')).toBeNull());
     await flushUi();
     expect(mockDeleteDownloadedEpub).toHaveBeenCalledTimes(2);
-    expect(mockClearDownloadedBooks).toHaveBeenCalledOnce();
+    expect(mockClearDownloadedBooks).not.toHaveBeenCalled();
     expect(host.querySelector('[aria-label="Close settings"]')).toBeNull();
   });
 
@@ -1482,7 +1487,7 @@ describe('Library destructive action confirmations', () => {
     await flushUi();
 
     expect(mockDeleteDownloadedEpub).toHaveBeenCalledTimes(2);
-    expect(mockClearDownloadedBooks).toHaveBeenCalledOnce();
+    expect(mockClearDownloadedBooks).not.toHaveBeenCalled();
     expect((await getBooks(server.id)).every((item) => item.downloadPath === null)).toBe(true);
   });
 });

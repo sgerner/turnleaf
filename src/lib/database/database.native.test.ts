@@ -426,6 +426,131 @@ async function openAndClearMocks(): Promise<void> {
   vi.clearAllMocks();
 }
 
+it('clears multiple native downloads in one SQLite statement set', async () => {
+  const { removeDownloads } = await import('./database');
+  await openAndClearMocks();
+
+  await removeDownloads(['primary:1:10', 'primary:1:11']);
+
+  expect(mocks.executeSet).toHaveBeenCalledOnce();
+  const [tasks] = mocks.executeSet.mock.calls[0] ?? [];
+  expect(tasks).toHaveLength(6);
+  expect(tasks?.map((task) => task.values?.[0])).toEqual([
+    'primary:1:10',
+    'primary:1:10',
+    'primary:1:10',
+    'primary:1:11',
+    'primary:1:11',
+    'primary:1:11',
+  ]);
+  expect(tasks?.[0]?.statement).toContain('UPDATE books SET');
+  expect(tasks?.[1]?.statement).toContain('DELETE FROM preferences');
+  expect(tasks?.[2]?.statement).toContain('DELETE FROM books');
+});
+
+it('purges server-scoped preferences atomically on native removeServer', async () => {
+  const { removeServer } = await import('./database');
+  await openAndClearMocks();
+
+  await removeServer('primary');
+
+  expect(mocks.db.query).toHaveBeenCalledExactlyOnceWith(
+    'SELECT id FROM server_config ORDER BY last_connected_at DESC LIMIT 1',
+  );
+  expect(mocks.executeSet).toHaveBeenCalledOnce();
+  const [tasks] = mocks.executeSet.mock.calls[0] ?? [];
+  expect(tasks).toHaveLength(3);
+  expect(tasks?.[0]?.statement).toContain('DELETE FROM preferences');
+  expect(tasks?.[0]?.statement).toContain('ORDER BY last_connected_at DESC LIMIT 1');
+  expect(tasks?.[0]?.statement).toContain('substr(key, 1, length(?)) = ?');
+  expect(tasks?.[0]?.values).toEqual([
+    'libraryAuthor',
+    'librarySeries',
+    'primary',
+    'readerBookmarks:primary:',
+    'readerBookmarks:primary:',
+    'readerAnnotations:primary:',
+    'readerAnnotations:primary:',
+    'readerHistory:primary:',
+    'readerHistory:primary:',
+    'primary',
+    'primary',
+    'primary',
+  ]);
+  expect(tasks?.[1]).toEqual({
+    statement: 'DELETE FROM server_config WHERE id=?',
+    values: ['primary'],
+  });
+  expect(tasks?.[2]).toEqual({
+    statement: 'DELETE FROM preferences WHERE key IN (?, ?)',
+    values: ['serverIdentityBinding', 'pendingServerIdentityGate'],
+  });
+});
+
+it('preserves pending global filters while removing a non-active native server', async () => {
+  const { removeServer, setPreferences } = await import('./database');
+  await openAndClearMocks();
+  mocks.db.query.mockResolvedValueOnce({ values: [{ id: 'active-server' }] });
+
+  let releaseRemoval!: () => void;
+  const removalGate = new Promise<void>((resolve) => {
+    releaseRemoval = resolve;
+  });
+  mocks.executeSet.mockImplementationOnce(async () => {
+    await removalGate;
+    return { changes: { changes: 0 } };
+  });
+
+  const removal = removeServer('old-server');
+  await vi.waitFor(() => expect(mocks.executeSet).toHaveBeenCalledOnce());
+  const pendingPreference = setPreferences(
+    new Map([
+      ['libraryAuthor', 'Ursula K. Le Guin'],
+      ['readerBookmarks:old-server:1:10', '[{"cfi":"epubcfi(/6/2)"}]'],
+    ]),
+  );
+  releaseRemoval();
+
+  await removal;
+  await pendingPreference;
+
+  expect(mocks.db.run).toHaveBeenCalledOnce();
+  const runValues = mocks.db.run.mock.calls[0]?.[1] ?? [];
+  expect(runValues).toContain('libraryAuthor');
+  expect(runValues).toContain('Ursula K. Le Guin');
+  expect(runValues).not.toContain('readerBookmarks:old-server:1:10');
+});
+
+it('settles pending filter writes when replacing the active native server', async () => {
+  const { saveServer, setPreference } = await import('./database');
+  await openAndClearMocks();
+  mocks.db.query.mockResolvedValueOnce({
+    values: [{ id: 'old-server', credential_ref: 'old-key' }],
+  });
+
+  let releaseReplacement!: () => void;
+  const replacementGate = new Promise<void>((resolve) => {
+    releaseReplacement = resolve;
+  });
+  mocks.executeSet.mockImplementationOnce(async () => {
+    await replacementGate;
+    return { changes: { changes: 0 } };
+  });
+
+  const replacement = saveServer(
+    { ...testServer, id: 'new-server', credentialRef: 'new-key' },
+    { replaceServerId: 'old-server' },
+  );
+  await vi.waitFor(() => expect(mocks.executeSet).toHaveBeenCalledOnce());
+  const pendingPreference = setPreference('libraryAuthor', 'Old server author');
+  releaseReplacement();
+
+  await replacement;
+  await pendingPreference;
+
+  expect(mocks.db.run).not.toHaveBeenCalled();
+});
+
 it('queries single books by id and skips redundant server-scoped title sorting', async () => {
   const { getBookById, getBooks } = await import('./database');
   await openAndClearMocks();
