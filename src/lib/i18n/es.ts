@@ -286,6 +286,8 @@ export const es: PartialMessages = {
     'Turnleaf no pudo leer el libro descargado. El archivo se conservó. Intenta abrirlo de nuevo.',
   'library.msg.openProgressFailed':
     'Turnleaf no pudo cargar la posición de lectura guardada. Intenta abrir el libro de nuevo.',
+  'library.msg.downloadedFileMissingOffline':
+    'Falta el archivo descargado. Conéctate a Kavita para descargarlo de nuevo.',
   'library.msg.downloadedFileMissing': 'Falta el archivo descargado. Descárgalo de nuevo.',
   'library.msg.savedPositionChangedReopen':
     'La posición de lectura guardada cambió. Abre el libro de nuevo.',

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- fix: bound EPUB transfer attempts and keep offline download retries visible
+
 - feat: map and download EPUB files individually in multi-file Kavita chapters
 
 - feat: show a bookmark toggle for the visible EPUB page

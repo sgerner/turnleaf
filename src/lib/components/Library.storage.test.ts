@@ -904,6 +904,38 @@ describe('Library local EPUB reconciliation and server deletion gating', () => {
     });
   });
 
+  it('offers retry when an offline file disappears without starting a remote transfer', async () => {
+    const book = createCatalogBook(1, 'The Other Wind');
+    const path = `books/${book.id.replaceAll(':', '-')}.epub`;
+    await saveServer(server);
+    await reconcileBooks(server.id, [book]);
+    await markDownloaded(book.id, path, validEpubBytes.byteLength);
+    harness.files.set(path, validEpubBytes);
+    installCatalogHttp([book]);
+
+    const { target } = await mountLibrary();
+    await vi.waitFor(() => expect(target.querySelector('[data-book-open]')).not.toBeNull());
+    harness.files.delete(path);
+    harness.setNetworkStatusSilent(false);
+    for (const listener of harness.networkListeners) {
+      listener({ connected: false, connectionType: 'none' });
+    }
+    await vi.waitFor(() => expect(target.textContent).toContain('No network connection'));
+    target.querySelector<HTMLButtonElement>('[data-book-open]')!.click();
+
+    await vi.waitFor(() => {
+      const alert = target.querySelector('[data-banner="download-failure"]');
+      expect(alert?.textContent).toContain('Connect to Kavita to download it again.');
+      expect(alert?.querySelector<HTMLButtonElement>('button')?.disabled).toBe(true);
+    });
+    expect((await getBooks(server.id))[0]?.downloadPath).toBeNull();
+    expect(
+      vi
+        .mocked(AppPrivateTransfer.downloadFile)
+        .mock.calls.some(([request]) => request.path.includes('books/')),
+    ).toBe(false);
+  });
+
   it('cancels a card download before finalization and cleans up a late transfer', async () => {
     const book = createCatalogBook(1, 'The Other Wind');
     await saveServer(server);

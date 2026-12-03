@@ -247,6 +247,7 @@ export const zhHans: PartialMessages = {
   'library.msg.removeFailed': '无法移除《{title}》：{detail}',
   'library.msg.openReadFailed': 'Turnleaf 无法读取已下载的书籍。文件已保留，请重试打开。',
   'library.msg.openProgressFailed': 'Turnleaf 无法加载已保存的阅读位置。请重试打开此书。',
+  'library.msg.downloadedFileMissingOffline': '已下载的文件丢失。请连接到 Kavita 以重新下载。',
   'library.msg.downloadedFileMissing': '已下载的文件丢失。请重新下载。',
   'library.msg.savedPositionChangedReopen': '已保存的阅读位置发生了变化。请重新打开此书。',
   'library.msg.saveRemotePositionFailed': 'Turnleaf 无法保存 Kavita 阅读位置。请重新打开此书。',
