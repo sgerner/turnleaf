@@ -2573,8 +2573,7 @@ describe('native progress transactions against SQLite', () => {
 
     // Make primary:42:101 vanish remotely as well (retained only by its download), then remove both downloads
     await database.reconcileBooks('primary', []);
-    await database.removeDownload('primary:42:101');
-    await database.removeDownload(annotatedVanished.id);
+    await database.removeDownloads(['primary:42:101', annotatedVanished.id]);
 
     const remaining = await database.getBooks('primary');
     expect(remaining.map((b) => b.id)).toEqual([annotatedVanished.id]);

@@ -425,6 +425,28 @@ async function openAndClearMocks(): Promise<void> {
   vi.clearAllMocks();
 }
 
+it('clears multiple native downloads in one SQLite statement set', async () => {
+  const { removeDownloads } = await import('./database');
+  await openAndClearMocks();
+
+  await removeDownloads(['primary:1:10', 'primary:1:11']);
+
+  expect(mocks.executeSet).toHaveBeenCalledOnce();
+  const [tasks] = mocks.executeSet.mock.calls[0] ?? [];
+  expect(tasks).toHaveLength(6);
+  expect(tasks?.map((task) => task.values?.[0])).toEqual([
+    'primary:1:10',
+    'primary:1:10',
+    'primary:1:10',
+    'primary:1:11',
+    'primary:1:11',
+    'primary:1:11',
+  ]);
+  expect(tasks?.[0]?.statement).toContain('UPDATE books SET');
+  expect(tasks?.[1]?.statement).toContain('DELETE FROM preferences');
+  expect(tasks?.[2]?.statement).toContain('DELETE FROM books');
+});
+
 it('purges server-scoped preferences atomically on native removeServer', async () => {
   const { removeServer } = await import('./database');
   await openAndClearMocks();

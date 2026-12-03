@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- perf: batch confirmed EPUB cleanup and reconcile the affected Library rows
+
 - feat: cancel EPUB downloads and retry failed downloads from the Library
 
 - feat: enable automatic EPUB spreads and keep a comfortable text width

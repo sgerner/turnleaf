@@ -78,6 +78,7 @@ import {
   cacheCover,
   clearCoverCache,
   clearDownloadedBooks,
+  deleteDownloadedEpubs,
   deleteDownloadedEpub,
   downloadEpub,
   EpubTransferError,
@@ -2062,6 +2063,35 @@ describe('local EPUB directory listing and bulk cleanup', () => {
 
     vi.mocked(Filesystem.readdir).mockRejectedValueOnce(new Error('I/O failure'));
     await expect(listDownloadedEpubs()).rejects.toThrow('I/O failure');
+  });
+
+  it('deletes only finalized EPUBs under books and reports unsafe paths and I/O failures', async () => {
+    vi.mocked(Filesystem.deleteFile).mockImplementation(async ({ path }) => {
+      native.deleted.push(path);
+      if (path === 'books/root.epub') throw new Error('Permission denied');
+      if (path === 'books/missing.epub') {
+        throw Object.assign(new Error('Missing'), { code: 'OS-PLUG-FILE-0008' });
+      }
+    });
+
+    const result = await deleteDownloadedEpubs([
+      'books/missing.epub',
+      'books/nested/inside.epub',
+      'books/root.epub',
+      'books/../outside.epub',
+      'books/pending.epub.partial',
+    ]);
+
+    expect(native.deleted.sort()).toEqual(
+      ['books/missing.epub', 'books/root.epub', 'books/nested/inside.epub'].sort(),
+    );
+    expect(result.removedPaths.sort()).toEqual(
+      ['books/missing.epub', 'books/nested/inside.epub'].sort(),
+    );
+    expect(result.failedPaths.sort()).toEqual(
+      ['books/../outside.epub', 'books/pending.epub.partial', 'books/root.epub'].sort(),
+    );
+    expect(Filesystem.rmdir).not.toHaveBeenCalled();
   });
 
   it('removes Directory.Data/books recursively, ignores OS-PLUG-FILE-0008, and rethrows storage errors', async () => {

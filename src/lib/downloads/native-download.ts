@@ -388,6 +388,53 @@ export async function listDownloadedEpubs(): Promise<LocalBookFile[] | null> {
   }
 }
 
+export interface DeleteDownloadedEpubsResult {
+  removedPaths: string[];
+  failedPaths: string[];
+}
+
+export async function deleteDownloadedEpubs(
+  trackedPaths: readonly string[],
+): Promise<DeleteDownloadedEpubsResult> {
+  const targets = new Set<string>();
+  const failedPaths = new Set<string>();
+  for (const path of trackedPaths) {
+    try {
+      assertSafeBookPath(path);
+      targets.add(path);
+    } catch {
+      failedPaths.add(path);
+    }
+  }
+
+  const paths = [...targets];
+  const removedPaths: string[] = [];
+  if (!Capacitor.isNativePlatform()) {
+    removedPaths.push(...paths);
+  } else {
+    let nextIndex = 0;
+    const worker = async () => {
+      while (nextIndex < paths.length) {
+        const path = paths[nextIndex++];
+        if (!path) continue;
+        try {
+          await deleteDataFile(path);
+          removedPaths.push(path);
+        } catch (error) {
+          if ((error as { code?: unknown } | null)?.code === 'OS-PLUG-FILE-0008') {
+            removedPaths.push(path);
+          } else {
+            failedPaths.add(path);
+          }
+        }
+      }
+    };
+    await Promise.all(Array.from({ length: Math.min(8, paths.length) }, () => worker()));
+  }
+
+  return { removedPaths, failedPaths: [...failedPaths] };
+}
+
 async function ensureDataDirectory(path: string): Promise<void> {
   const existing = await statDataPath(path).catch(() => null);
   if (existing?.type === 'directory') return;

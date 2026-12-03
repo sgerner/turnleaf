@@ -3410,14 +3410,17 @@ export async function markSyncFailure(
   );
 }
 
-export async function removeDownload(bookId: string): Promise<void> {
+export async function removeDownloads(bookIds: readonly string[]): Promise<void> {
+  if (bookIds.length === 0) return;
   if (!Capacitor.isNativePlatform()) {
     updateBrowserState((state) => {
-      const targetId = state.books.some((item) => item.id === bookId)
-        ? bookId
-        : resolveRemappedBookId(bookId);
+      const targetIds = new Set(
+        bookIds.map((bookId) =>
+          state.books.some((item) => item.id === bookId) ? bookId : resolveRemappedBookId(bookId),
+        ),
+      );
       state.books = state.books.flatMap((book) => {
-        if (book.id !== targetId) return [book];
+        if (!targetIds.has(book.id)) return [book];
         const updated: BookRecord = {
           ...book,
           downloadPath: null,
@@ -3439,34 +3442,45 @@ export async function removeDownload(bookId: string): Promise<void> {
     return;
   }
   await withNativeWrite(undefined, async (db) => {
-    const effectiveId = await resolveNativeRemappedBookId(db, bookId);
-    await runNativeStatementSet(db, [
-      {
-        statement: `UPDATE books SET
-          download_path=NULL,
-          download_status='none',
-          file_size=remote_file_size,
-          downloaded_bytes=NULL,
-          downloaded_pages=NULL
-        WHERE id=?`,
-        values: [effectiveId],
-      },
-      {
-        statement: `DELETE FROM preferences WHERE key IN (
-          'readerBookmarks:' || ?,
-          'readerAnnotations:' || ?,
-          'readerHistory:' || ?
-        ) AND EXISTS (
-          SELECT 1 FROM books WHERE id=? AND remote_available=0 AND NOT ${retainedBookCondition}
-        )`,
-        values: [effectiveId, effectiveId, effectiveId, effectiveId],
-      },
-      {
-        statement: `DELETE FROM books WHERE id=? AND remote_available=0 AND NOT ${retainedBookCondition}`,
-        values: [effectiveId],
-      },
-    ]);
+    const effectiveIds = new Set<string>();
+    for (const bookId of bookIds) {
+      effectiveIds.add(await resolveNativeRemappedBookId(db, bookId));
+    }
+    const tasks: capTask[] = [];
+    for (const effectiveId of effectiveIds) {
+      tasks.push(
+        {
+          statement: `UPDATE books SET
+            download_path=NULL,
+            download_status='none',
+            file_size=remote_file_size,
+            downloaded_bytes=NULL,
+            downloaded_pages=NULL
+          WHERE id=?`,
+          values: [effectiveId],
+        },
+        {
+          statement: `DELETE FROM preferences WHERE key IN (
+            'readerBookmarks:' || ?,
+            'readerAnnotations:' || ?,
+            'readerHistory:' || ?
+          ) AND EXISTS (
+            SELECT 1 FROM books WHERE id=? AND remote_available=0 AND NOT ${retainedBookCondition}
+          )`,
+          values: [effectiveId, effectiveId, effectiveId, effectiveId],
+        },
+        {
+          statement: `DELETE FROM books WHERE id=? AND remote_available=0 AND NOT ${retainedBookCondition}`,
+          values: [effectiveId],
+        },
+      );
+    }
+    if (tasks.length > 0) await runNativeStatementSet(db, tasks);
   });
+}
+
+export async function removeDownload(bookId: string): Promise<void> {
+  return removeDownloads([bookId]);
 }
 
 function isTransientSqliteLockError(error: unknown): boolean {
