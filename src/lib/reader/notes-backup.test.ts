@@ -1,0 +1,151 @@
+import { describe, expect, it } from 'vitest';
+import {
+  annotationsPreferenceKey,
+  bookmarksPreferenceKey,
+  buildRestorePreferencesUpdate,
+  collectLibraryReadingNotes,
+  createReadingNotesServerFingerprint,
+  filterReadingNotesBackupForServer,
+  parseReadingNotesBackup,
+  serializeReadingNotesBackup,
+} from './notes-backup';
+
+const bookmark = {
+  id: 'cfi-a|chapter.xhtml',
+  cfi: 'cfi-a',
+  href: 'chapter.xhtml',
+  percentage: 0.25,
+  label: 'Current bookmark',
+  savedAt: '2026-10-01T00:00:00.000Z',
+};
+const annotation = {
+  id: 'annotation-a',
+  cfi: 'cfi-a',
+  excerpt: 'Saved passage',
+  note: 'My note',
+  createdAt: '2026-10-01T00:00:00.000Z',
+};
+
+function backup(books: Array<Record<string, unknown>>) {
+  return serializeReadingNotesBackup(books as never, 'a'.repeat(64), '2026-10-02T00:00:00.000Z');
+}
+
+describe('reading notes backup', () => {
+  it('uses a private stable fingerprint for the saved account and libraries', async () => {
+    const identity = { accountKey: '7:reader', libraryFingerprint: '1:books:book' };
+    const first = await createReadingNotesServerFingerprint(
+      'https://user:pass@example.com/kavita/',
+      identity,
+    );
+    const sameAccount = await createReadingNotesServerFingerprint(
+      'http://lan.example/kavita',
+      identity,
+    );
+    const otherAccount = await createReadingNotesServerFingerprint('https://example.com/kavita', {
+      accountKey: '8:reader',
+      libraryFingerprint: '1:books:book',
+    });
+    expect(first).toMatch(/^[a-f0-9]{64}$/);
+    expect(first).toBe(sameAccount);
+    expect(first).not.toBe(otherAccount);
+  });
+
+  it('exports only non-empty saved notes and includes available book metadata', () => {
+    const preferences = new Map([
+      [bookmarksPreferenceKey('server:1:2'), JSON.stringify([bookmark])],
+      [annotationsPreferenceKey('server:1:2'), JSON.stringify([annotation])],
+      [bookmarksPreferenceKey('server:1:3'), '[]'],
+    ]);
+    const books = collectLibraryReadingNotes(preferences, [
+      { id: 'server:1:2', title: 'A Book', author: 'A Writer', series: 'A Series' },
+    ]);
+    expect(books).toEqual([
+      {
+        bookId: 'server:1:2',
+        title: 'A Book',
+        author: 'A Writer',
+        series: 'A Series',
+        bookmarks: [bookmark],
+        annotations: [annotation],
+      },
+    ]);
+  });
+
+  it('rejects malformed or unsupported backup input before producing restore updates', () => {
+    expect(() => parseReadingNotesBackup('{')).toThrow('not valid JSON');
+    expect(() => parseReadingNotesBackup('{"format":"other","version":1,"books":[]}')).toThrow(
+      'Unsupported backup format',
+    );
+    expect(() =>
+      parseReadingNotesBackup(
+        `{"format":"turnleaf-reading-notes","version":2,"serverFingerprint":"${'a'.repeat(64)}","books":[{"bookId":"bad\\nID"}]}`,
+      ),
+    ).toThrow('invalid book identifier');
+  });
+
+  it('keeps only entries in the connected server namespace', () => {
+    const parsed = parseReadingNotesBackup(
+      backup([
+        {
+          bookId: 'server-a:1:2',
+          title: 'A Book',
+          author: null,
+          series: null,
+          bookmarks: [bookmark],
+          annotations: [],
+        },
+        {
+          bookId: 'server-b:1:2',
+          title: 'Another server book',
+          author: null,
+          series: null,
+          bookmarks: [bookmark],
+          annotations: [],
+        },
+      ]),
+    );
+    expect(
+      filterReadingNotesBackupForServer(parsed, 'server-a').books.map((book) => book.bookId),
+    ).toEqual(['server-a:1:2']);
+  });
+
+  it('merges backup notes without replacing existing notes or unrelated preferences', () => {
+    const incomingBookmark = { ...bookmark, label: 'Older backup label' };
+    const incomingAnnotation = { ...annotation, note: '', createdAt: '2026-09-01T00:00:00.000Z' };
+    const input = parseReadingNotesBackup(
+      backup([
+        {
+          bookId: 'server:1:2',
+          title: 'Stale title',
+          author: 'Backup author',
+          series: null,
+          bookmarks: [incomingBookmark],
+          annotations: [incomingAnnotation, { ...annotation, id: 'annotation-b', cfi: 'cfi-b' }],
+        },
+      ]),
+    );
+    const existing = new Map([
+      [bookmarksPreferenceKey('server:1:2'), JSON.stringify([bookmark])],
+      [annotationsPreferenceKey('server:1:2'), JSON.stringify([annotation])],
+      ['librarySort', 'title'],
+      ['readerNoteMeta:server:1:2', JSON.stringify({ title: 'Current title' })],
+    ]);
+    const result = buildRestorePreferencesUpdate(input, existing);
+    expect(result.restoredBookCount).toBe(1);
+    expect(JSON.parse(result.updates.get(bookmarksPreferenceKey('server:1:2'))!)).toEqual([
+      bookmark,
+    ]);
+    const mergedAnnotations = JSON.parse(
+      result.updates.get(annotationsPreferenceKey('server:1:2'))!,
+    );
+    expect(mergedAnnotations).toHaveLength(2);
+    expect(mergedAnnotations.find((item: { cfi: string }) => item.cfi === 'cfi-a')).toMatchObject({
+      note: 'My note',
+      excerpt: 'Saved passage',
+    });
+    expect(JSON.parse(result.updates.get('readerNoteMeta:server:1:2')!).title).toBe(
+      'Current title',
+    );
+    expect(result.updates.has('librarySort')).toBe(false);
+  });
+});

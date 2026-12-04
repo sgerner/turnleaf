@@ -1,6 +1,55 @@
 import type { PartialMessages } from './en';
 
 export const pt: PartialMessages = {
+  'settings.notesBackupTitle': 'Backup das notas de leitura',
+  'settings.notesBackupDescription':
+    'Exporte marcadores e destaques como JSON. Na web, um arquivo é baixado; no celular, o backup é copiado. A restauração adiciona notas e mantém os itens salvos.',
+  'notesBackup.exportJsonBackup': 'Exportar backup JSON',
+  'notesBackup.copyJson': 'Copiar JSON',
+  'notesBackup.copyJsonBackup': 'Copiar backup JSON',
+  'notesBackup.restoreJsonBackup': 'Restaurar backup JSON',
+  'notesBackup.pasteJsonBackup': 'Colar backup JSON',
+  'notesBackup.hidePasteRestore': 'Ocultar restauração do JSON colado',
+  'notesBackup.pasteJsonLabel': 'Cole o JSON das notas de leitura do Turnleaf',
+  'notesBackup.restorePastedJson': 'Restaurar JSON colado',
+  'notesBackup.exportedReadingNotes': 'Notas de leitura exportadas',
+  'notesBackup.selectAll': 'Selecionar tudo',
+  'notesBackup.copied': 'O JSON das notas de leitura foi copiado para a área de transferência.',
+  'notesBackup.downloaded': 'O backup JSON das notas de leitura foi baixado.',
+  'notesBackup.copyFallback':
+    'A área de transferência não está disponível. Selecione e copie o texto do campo abaixo.',
+  'notesBackup.emptyLibrary': 'Ainda não há marcadores ou destaques salvos para exportar.',
+  'notesBackup.emptyBackup': 'O arquivo de backup não continha marcadores ou destaques.',
+  'notesBackup.restoredOne': 'Marcadores e notas restaurados para {count} livro.',
+  'notesBackup.restoredOther': 'Marcadores e notas restaurados para {count} livros.',
+  'notesBackup.readFailed': 'O Turnleaf não conseguiu ler os marcadores e notas salvos.',
+  'notesBackup.restoreFailed': 'O Turnleaf não conseguiu restaurar o backup das notas de leitura.',
+  'notesBackup.fileReadFailed': 'Não foi possível ler o arquivo de backup selecionado.',
+  'notesBackup.error.tooLarge': 'O arquivo de backup é grande demais para importar com segurança.',
+  'notesBackup.error.invalidJson': 'O arquivo de backup não contém JSON válido.',
+  'notesBackup.error.notObject':
+    'O arquivo não contém um objeto de backup de notas de leitura do Turnleaf.',
+  'notesBackup.error.unsupportedFormat':
+    'Formato não compatível. Selecione um backup JSON de notas de leitura do Turnleaf.',
+  'notesBackup.error.missingBooks': 'A lista de livros está ausente no arquivo de backup.',
+  'notesBackup.error.tooManyBooks': 'O arquivo de backup contém livros demais.',
+  'notesBackup.error.invalidBookEntry': 'O arquivo de backup contém uma entrada de livro inválida.',
+  'notesBackup.error.invalidBookId':
+    'O arquivo de backup contém um identificador de livro inválido.',
+  'notesBackup.error.bookmarksNotArray':
+    'Os marcadores de "{bookId}" precisam ser uma matriz JSON.',
+  'notesBackup.error.annotationsNotArray':
+    'As anotações de "{bookId}" precisam ser uma matriz JSON.',
+  'notesBackup.error.tooManyBookmarks': 'O backup contém marcadores demais para "{bookId}".',
+  'notesBackup.error.tooManyAnnotations': 'O backup contém anotações demais para "{bookId}".',
+  'notesBackup.error.invalidServerFingerprint':
+    'O arquivo de backup não contém uma identidade de servidor válida.',
+  'notesBackup.error.serverIdentityUnavailable':
+    'O Turnleaf não conseguiu verificar a identidade do servidor salvo. Conecte-se novamente e tente outra vez.',
+  'notesBackup.error.serverMismatch':
+    'Este backup pertence a outro servidor ou conta Kavita. Nenhuma nota foi alterada.',
+  'notesBackup.error.noMatchingBooks': 'Este backup não contém notas para o servidor conectado.',
+
   // Common actions
   'common.cancel': 'Cancelar',
   'common.close': 'Fechar',

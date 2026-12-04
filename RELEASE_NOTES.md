@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- feat: export and restore reading notes and bookmarks from Library settings.
+
+- feat: refresh changed series incrementally and show books as each catalog batch is saved.
+
 - fix: keep confirmation dialogs clear of device cutouts and system bars.
 
 - fix: restore chapter-scoped EPUB body locations saved by Kavita Web.
