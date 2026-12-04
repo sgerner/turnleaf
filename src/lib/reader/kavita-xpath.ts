@@ -47,6 +47,29 @@ export function toKavitaXPath(contentXPath: string, spineIndex: number): string 
   return `//body/DocFragment[${spineIndex + 1}]/body${content.startsWith('/') ? content : `/${content}`}`;
 }
 
+// Kavita Web sends the spine index separately from a chapter-scoped body locator.
+export function scopeKavitaXPath(
+  xpath: string | null | undefined,
+  pageNum: number | null | undefined,
+  totalPages: number,
+): string | null {
+  if (!xpath) return null;
+  if (matchKavitaXPath(xpath.trim())) return xpath;
+  if (pageNum == null || !Number.isSafeInteger(pageNum) || pageNum < 0 || pageNum >= totalPages) {
+    return xpath;
+  }
+  const body = xpath.trim().match(/^\/{1,2}(?:html(?:\[1\])?\/)?body(?:\[1\])?(?<content>\/.*)?$/i);
+  if (!body) return xpath;
+  const tail = (body.groups?.content ?? '').replace(/\/text\(\)(?:\[1\])?(?:\.\d+)?$/i, '');
+  const steps: string[] = [];
+  for (const part of tail.split('/').slice(1)) {
+    const match = part.match(/^([A-Za-z0-9:_-]+)(?:\[([1-9]\d*)\])?$/);
+    if (!match || !Number.isSafeInteger(Number(match[2] ?? 1))) return xpath;
+    steps.push(`${match[1]}[${match[2] ?? 1}]`);
+  }
+  return toKavitaXPath(`/html/body${steps.length > 0 ? '/' + steps.join('/') : ''}`, pageNum);
+}
+
 export function resolveContentXPath(document: Document, xpath: string): Element | null {
   const parts = xpath
     .replace(/^\/html(?:\[1])?\/body(?:\[1])?/i, '')

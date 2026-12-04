@@ -2,9 +2,33 @@
 
 ## Unreleased
 
+- fix: resolve local EPUB artwork and stylesheet URLs without altering chapter text.
+
+- feat: honor iOS Dynamic Type for the default EPUB font size.
+
+- fix: recover reading position when a saved EPUB location no longer resolves.
+
+- fix: start opening EPUBs while native reading controls initialize.
+
+- feat: save reading notes through the system document picker on iOS.
+
+- feat: export and restore reading notes and bookmarks from Library settings.
+
+- feat: refresh changed series incrementally and show books as each catalog batch is saved.
+
+- fix: keep confirmation dialogs clear of device cutouts and system bars.
+
+- fix: restore chapter-scoped EPUB body locations saved by Kavita Web.
+
+- feat: return from nested EPUB jumps or choose to stay and save the new reading position.
+
 - fix: use client sync timestamps when reconciling reading progress with refreshed catalogs.
 
 - fix: persist cover presence in SQLite and cache 404 cover misses
+
+- fix(reader): restore reserved-gutter top reveal without intercepting EPUB text
+
+- fix: standardize native system bars on Capacitor SystemBars
 
 - fix: keep saved sync errors translated after restarting Turnleaf
 
@@ -23,8 +47,6 @@
 - feat: confirm server changes before keeping or resetting the saved library
 
 - fix: save accepted search locations before reader sync and exit
-
-- fix: rewrite local EPUB assets in DOM and CSS over canonical index
 
 - test: align Android journey cold-boot launch mode check with system preference
 - fix: preserve offline reading progress when a downloaded EPUB changes on Kavita

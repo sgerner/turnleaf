@@ -76,7 +76,21 @@ export interface ReaderLinkReturnTarget extends Pick<ReaderLocation, 'cfi' | 'hr
   linkHref?: string;
 }
 
-export type ReaderLocationOrigin = 'jump' | 'link' | 'navigation' | 'restore' | 'search';
+export type ReaderLocationOrigin = 'restore' | 'page' | 'jump' | 'link' | 'return' | 'search';
+
+interface PendingNavigationOperation {
+  generation: number;
+  origin: Exclude<ReaderLocationOrigin, 'restore'>;
+  initialStart: ReaderLinkReturnTarget | null;
+  targetCfi: string | null;
+  dispatched: boolean;
+  completed: boolean;
+  completedResizeRevision: number | null;
+  sawPostCompleteSameCfi: boolean;
+  reportQueued: boolean;
+  aborted: boolean;
+  coalescedCfi: string | null;
+}
 
 export type ReaderSearchDirection = ReaderSearchStepDirection;
 
@@ -289,8 +303,6 @@ interface EpubSpineSerializeHook {
   register?:
     | ((callback: (output: string, section: SpineSection) => Promise<void> | void) => void)
     | undefined;
-  deregister?: ((callback: (...args: unknown[]) => unknown) => void) | undefined;
-  list?: (() => unknown) | undefined;
   trigger?: ((...args: unknown[]) => Promise<unknown> | unknown) | undefined;
 }
 
@@ -299,38 +311,18 @@ interface EpubSpineHooks {
   serialize?: EpubSpineSerializeHook | undefined;
 }
 
-interface EpubZipEntryLike {
-  name: string;
-  dir?: boolean | undefined;
-}
-
 interface EpubArchiveLike {
-  zip?:
-    | {
-        files?: Record<string, EpubZipEntryLike> | undefined;
-        file?: ((name: string) => unknown) | undefined;
-      }
-    | undefined;
   urlCache?: Record<string, string> | undefined;
-  getBlob?: ((url: string, mimeType?: string | undefined) => Promise<Blob> | undefined) | undefined;
-  getText?:
-    ((url: string, encoding?: string | undefined) => Promise<string> | undefined) | undefined;
-  getBase64?:
-    ((url: string, mimeType?: string | undefined) => Promise<string> | undefined) | undefined;
+  getText?: ((url: string) => Promise<string> | undefined) | undefined;
   createUrl?:
     ((url: string, options?: { base64?: boolean | undefined }) => Promise<string>) | undefined;
 }
 
-interface EpubManifestItemLike {
-  href?: string | undefined;
-  type?: string | undefined;
-}
-
 interface EpubResourcesLike {
-  manifest?: Record<string, EpubManifestItemLike | undefined> | undefined;
   urls?: unknown;
   cssUrls?: unknown;
   replacementUrls?: unknown;
+  replacements?: (() => Promise<unknown>) | undefined;
   settings?:
     | {
         replacements?: string | undefined;
@@ -339,8 +331,6 @@ interface EpubResourcesLike {
         request?: ((path: string, type: string) => Promise<string> | undefined) | undefined;
       }
     | undefined;
-  substitute?: ((content: string, url?: string) => string) | undefined;
-  replacements?: (() => Promise<unknown>) | undefined;
   createUrl?: ((url: string) => Promise<string>) | undefined;
   replaceCss?: ((archive?: unknown, resolver?: unknown) => Promise<unknown>) | undefined;
   createCssFile?:
@@ -351,17 +341,6 @@ interface EpubResourcesLike {
 export interface EpubBookLike {
   archived?: boolean | undefined;
   archive?: EpubArchiveLike | undefined;
-  packaging?:
-    | {
-        manifest?: Record<string, EpubManifestItemLike | undefined> | undefined;
-      }
-    | undefined;
-  path?:
-    | {
-        directory?: string | undefined;
-        resolve?: ((href: string) => string) | undefined;
-      }
-    | undefined;
   loaded?:
     | {
         resources?: Promise<unknown> | undefined;
@@ -369,7 +348,6 @@ export interface EpubBookLike {
       }
     | undefined;
   resources?: EpubResourcesLike | undefined;
-  replacements?: (() => Promise<unknown>) | undefined;
   spine?:
     | {
         hooks?: EpubSpineHooks | undefined;
@@ -385,6 +363,18 @@ interface EpubTocItem {
   href: string;
   subitems?: EpubTocItem[];
 }
+
+interface EpubCfiRuntime {
+  isCfiString: (cfi: string) => boolean;
+  spinePos: number;
+  range: boolean;
+  path: {
+    steps: Array<{ type: 'element' | 'text'; index: number; id: string | null } | undefined>;
+    terminal: { offset: number | null } | null;
+  };
+}
+
+type EpubCfiRuntimeConstructor = new (cfi?: string) => EpubCfiRuntime;
 
 const TURNLEAF_STYLE_ID = 'epubjs-inserted-css-turnleaf';
 const MAX_RESIZE_DISPLAY_ATTEMPTS = 4;
@@ -1086,7 +1076,7 @@ interface AppliedLayoutState {
 
 interface PendingReportEntry {
   id: number;
-  turnSequence: number;
+  operation: PendingNavigationOperation | null;
 }
 
 function isZeroRect(rect: DOMRect): boolean {
@@ -1976,164 +1966,6 @@ const REWRITABLE_DOM_ASSET_ATTRIBUTES = new Set([
   'src',
   'xlink:href',
 ]);
-
-const MAX_INLINE_SVG_IMAGE_DEPTH = 4;
-
-const EPUB_EXTENSION_MIMES: Record<string, string> = {
-  '.avif': 'image/avif',
-  '.css': 'text/css',
-  '.flac': 'audio/flac',
-  '.gif': 'image/gif',
-  '.jpeg': 'image/jpeg',
-  '.jpg': 'image/jpeg',
-  '.m4a': 'audio/mp4',
-  '.m4v': 'video/mp4',
-  '.mp3': 'audio/mpeg',
-  '.mp4': 'video/mp4',
-  '.oga': 'audio/ogg',
-  '.ogg': 'audio/ogg',
-  '.opus': 'audio/opus',
-  '.otf': 'font/otf',
-  '.png': 'image/png',
-  '.sfnt': 'font/sfnt',
-  '.svg': 'image/svg+xml',
-  '.ttf': 'font/ttf',
-  '.webm': 'video/webm',
-  '.webp': 'image/webp',
-  '.woff': 'font/woff',
-  '.woff2': 'font/woff2',
-};
-
-function splitEpubResourceReference(raw: string): {
-  path: string;
-  query: string;
-  fragment: string;
-} {
-  const trimmed = raw.trim();
-  const hashIndex = trimmed.indexOf('#');
-  const beforeHash = hashIndex >= 0 ? trimmed.slice(0, hashIndex) : trimmed;
-  const fragment = hashIndex >= 0 ? trimmed.slice(hashIndex) : '';
-  const queryIndex = beforeHash.indexOf('?');
-  if (queryIndex < 0) {
-    return { path: beforeHash, query: '', fragment };
-  }
-  return {
-    path: beforeHash.slice(0, queryIndex),
-    query: beforeHash.slice(queryIndex),
-    fragment,
-  };
-}
-
-function resolveEpubArchivePath(
-  rawPath: string,
-  baseFilePath = '/',
-  allowRootLeading = false,
-): string | null {
-  const { path } = splitEpubResourceReference(rawPath);
-  const trimmed = path.trim();
-  if (!trimmed || hasUnsafeControl(trimmed) || trimmed.includes('\\')) return null;
-  if (/^[a-z][a-z\d+.-]*:/i.test(trimmed)) return null;
-  const startsAtRoot = trimmed.startsWith('/');
-  if (startsAtRoot && !allowRootLeading) return null;
-
-  const baseSegments = startsAtRoot ? [] : directorySegments(baseFilePath);
-  const decodedBaseSegments = baseSegments.map((segment) =>
-    safeDecodeEpubPath(segment).normalize('NFC'),
-  );
-  const segments = [...decodedBaseSegments];
-  for (const rawSegment of trimmed.split('/')) {
-    if (!rawSegment) continue;
-    const decodedSegment = safeDecodeEpubPath(rawSegment);
-    if (
-      hasUnsafeControl(decodedSegment) ||
-      decodedSegment.includes('/') ||
-      decodedSegment.includes('\\')
-    ) {
-      return null;
-    }
-    if (decodedSegment === '.') continue;
-    if (decodedSegment === '..') {
-      if (segments.length === 0) return null;
-      segments.pop();
-      continue;
-    }
-    segments.push(decodedSegment.normalize('NFC'));
-  }
-  if (segments.length === 0) return null;
-  return `/${segments.join('/')}`;
-}
-
-function epubArchiveLookupKeys(rawPath: string): string[] {
-  const { path } = splitEpubResourceReference(rawPath);
-  const trimmed = path.trim().replace(/\\/g, '/');
-  if (!trimmed) return [];
-
-  const keys = new Set<string>();
-  const addWithSlashVariants = (candidate: string): void => {
-    if (!candidate) return;
-    const withoutLeadingSlash = candidate.replace(/^\/+/, '');
-    if (!withoutLeadingSlash) return;
-    keys.add(withoutLeadingSlash);
-    keys.add(`/${withoutLeadingSlash}`);
-  };
-
-  addWithSlashVariants(trimmed);
-  const normalized = normalizeEpubPath(trimmed);
-  if (!normalized) return [...keys];
-  addWithSlashVariants(normalized);
-
-  const decoded = normalized
-    .split('/')
-    .map((segment) => safeDecodeEpubPath(segment))
-    .join('/');
-  addWithSlashVariants(decoded);
-
-  for (const form of [decoded.normalize('NFC'), decoded.normalize('NFD')]) {
-    addWithSlashVariants(form);
-    try {
-      addWithSlashVariants(encodeURI(form));
-    } catch {
-      // Malformed surrogate sequences retain their raw and decoded keys.
-    }
-    try {
-      addWithSlashVariants(
-        form
-          .split('/')
-          .map((segment) => encodeURIComponent(segment))
-          .join('/'),
-      );
-    } catch {
-      // Malformed surrogate sequences retain their raw and decoded keys.
-    }
-  }
-
-  return [...keys];
-}
-
-function inferEpubArchiveMimeType(
-  entryPath: string,
-  manifestMediaType?: string | undefined,
-): string | undefined {
-  const cleanDeclared = manifestMediaType?.split(';', 1)[0]?.trim().toLowerCase();
-  if (
-    cleanDeclared &&
-    /^[a-z0-9][a-z0-9!#$&^_.+-]*\/[a-z0-9][a-z0-9!#$&^_.+-]*$/.test(cleanDeclared)
-  ) {
-    return cleanDeclared;
-  }
-  const { path } = splitEpubResourceReference(entryPath);
-  const dotIndex = path.lastIndexOf('.');
-  if (dotIndex < 0) return undefined;
-  return EPUB_EXTENSION_MIMES[path.slice(dotIndex).toLowerCase()];
-}
-
-const blobByObjectUrl = new Map<string, Blob>();
-const archivePathByObjectUrl = new Map<string, string>();
-
-function forgetTrackedObjectUrlPayload(url: string): void {
-  blobByObjectUrl.delete(url);
-  archivePathByObjectUrl.delete(url);
-}
 
 function sanitizeSrcset(
   value: string,
@@ -3544,10 +3376,16 @@ function sanitizePlainOrTokenizedCss(
   );
 }
 
-export function sanitizeCss(value: string, baseURI?: string | undefined): string {
+export function sanitizeCss(
+  value: string,
+  baseURI?: string | undefined,
+  resolveResource?: CssResourceResolver | undefined,
+): string {
   try {
-    return sanitizePlainOrTokenizedCss(value, baseURI, (reference) =>
-      defaultCssResourceResolver(reference, baseURI),
+    return sanitizePlainOrTokenizedCss(
+      value,
+      baseURI,
+      resolveResource ?? ((reference) => defaultCssResourceResolver(reference, baseURI)),
     );
   } catch (error) {
     if (error instanceof CssComplexityLimitError) return '';
@@ -3666,218 +3504,44 @@ function blobToDataUrl(blob: Blob): Promise<string | null> {
   });
 }
 
-function blobToUtf8Text(blob: Blob): Promise<string | null> {
-  if (typeof blob.text === 'function') {
-    return blob.text().catch(() => null);
-  }
-  return new Promise((resolve) => {
-    const reader = new FileReader();
-    reader.onload = () => resolve(typeof reader.result === 'string' ? reader.result : null);
-    reader.onerror = () => resolve(null);
-    reader.readAsText(blob, 'utf-8');
-  });
-}
-
-function utf8ToBase64(value: string): string {
-  const bytes = new TextEncoder().encode(value);
-  let binary = '';
-  const chunkSize = 0x8000;
-  for (let offset = 0; offset < bytes.length; offset += chunkSize) {
-    binary += String.fromCharCode(...bytes.subarray(offset, offset + chunkSize));
-  }
-  return btoa(binary);
-}
-
-async function readLocalSvgSubresourceBlob(resolvedUrl: URL): Promise<Blob | null> {
-  const withoutHash = splitEpubResourceReference(resolvedUrl.href).path;
-  const trackedBlob = blobByObjectUrl.get(withoutHash) ?? blobByObjectUrl.get(resolvedUrl.href);
-  if (trackedBlob) return trackedBlob;
-  const response = await fetch(resolvedUrl);
-  if (!response.ok) return null;
-  return response.blob();
-}
-
-const XLINK_NAMESPACE = 'http://www.w3.org/1999/xlink';
-
-function removeSvgImageXlinkHref(image: Element): void {
-  image.removeAttribute('xlink:href');
-  image.removeAttributeNS(XLINK_NAMESPACE, 'href');
-}
-
-function removeSvgImageAllHrefs(image: Element): void {
-  image.removeAttribute('href');
-  removeSvgImageXlinkHref(image);
-}
-
-function getSvgImageRawHref(image: Element): string {
-  return (
-    image.getAttribute('href') ??
-    image.getAttribute('xlink:href') ??
-    image.getAttributeNS(XLINK_NAMESPACE, 'href') ??
-    ''
-  );
-}
-
-async function sanitizeNestedSvgBlobToDataUrl(
-  blob: Blob,
-  resolvedUrl: string,
-  sourceDoc: Document,
-  sourceWindow: Window | null | undefined,
-  stylesheetCache: StylesheetCache,
-  lookupArchiveAssetUrl: ((archivePathname: string) => string | undefined) | undefined,
-  depth: number,
-  visitedUrls: ReadonlySet<string>,
-): Promise<string | null> {
-  if (depth > MAX_INLINE_SVG_IMAGE_DEPTH || blob.size > MAX_CSS_INPUT_LENGTH) {
-    return null;
-  }
-  const rawSvg = await blobToUtf8Text(blob);
-  if (!rawSvg || !rawSvg.trim() || UNSAFE_CSS_CONTROL_CHARACTER.test(rawSvg)) {
-    return null;
-  }
-  const parsedSvgDoc = new DOMParser().parseFromString(rawSvg, 'image/svg+xml');
-  if (
-    hasDocumentParserError(parsedSvgDoc) ||
-    !parsedSvgDoc.documentElement ||
-    parsedSvgDoc.documentElement.localName.toLowerCase() !== 'svg'
-  ) {
-    return null;
-  }
-
-  const scratchDoc = new DOMParser().parseFromString(
-    '<html xmlns="http://www.w3.org/1999/xhtml"><head></head><body></body></html>',
-    'application/xhtml+xml',
-  );
-  const nestedSvg = scratchDoc.importNode(parsedSvgDoc.documentElement, true) as Element;
-  [...nestedSvg.querySelectorAll('*')]
-    .filter((node) => node.localName.toLowerCase() === 'foreignobject')
-    .forEach((node) => node.remove());
-  scratchDoc.body.appendChild(nestedSvg);
-
-  const withoutHash = splitEpubResourceReference(resolvedUrl).path;
-  const nestedArchivePath =
-    archivePathByObjectUrl.get(withoutHash) ?? archivePathByObjectUrl.get(resolvedUrl);
-  await sanitizeEpubDocument(
-    scratchDoc,
-    stylesheetCache,
-    undefined,
-    nestedArchivePath && lookupArchiveAssetUrl
-      ? {
-          resolveAssetUrl: (reference) => {
-            const targetPath = resolveEpubArchivePath(reference, nestedArchivePath, false);
-            return targetPath ? lookupArchiveAssetUrl(targetPath) : undefined;
-          },
-        }
-      : undefined,
-  );
-  if (!nestedSvg.isConnected) return null;
-
-  await inlineLocalSvgImages(
-    nestedSvg,
-    sourceDoc,
-    sourceWindow,
-    stylesheetCache,
-    lookupArchiveAssetUrl,
-    depth,
-    visitedUrls,
-  );
-
-  for (const nestedImage of [...nestedSvg.querySelectorAll('image')]) {
-    const nestedHref = getSvgImageRawHref(nestedImage);
-    if (!nestedHref.trim().toLowerCase().startsWith('data:image/')) {
-      removeSvgImageAllHrefs(nestedImage);
-    }
-  }
-
-  const { naturalWidth, naturalHeight } = measureSvgDimensions(nestedSvg);
-  nestedSvg.setAttribute('xmlns', 'http://www.w3.org/2000/svg');
-  const hasXlinkHref =
-    nestedSvg.hasAttribute('xlink:href') ||
-    [...nestedSvg.querySelectorAll('*')].some((node) => node.hasAttribute('xlink:href'));
-  if (!nestedSvg.hasAttribute('xmlns:xlink') && hasXlinkHref) {
-    nestedSvg.setAttribute('xmlns:xlink', 'http://www.w3.org/1999/xlink');
-  }
-  if (!nestedSvg.hasAttribute('viewBox')) {
-    nestedSvg.setAttribute('viewBox', `0 0 ${naturalWidth} ${naturalHeight}`);
-  }
-  if (!nestedSvg.hasAttribute('width')) {
-    nestedSvg.setAttribute('width', String(naturalWidth));
-  }
-  if (!nestedSvg.hasAttribute('height')) {
-    nestedSvg.setAttribute('height', String(naturalHeight));
-  }
-
-  const serialized = new XMLSerializer().serializeToString(nestedSvg);
-  return `data:image/svg+xml;base64,${utf8ToBase64(serialized)}`;
-}
-
 async function inlineLocalSvgImages(
   svg: Element,
   sourceDoc: Document,
   sourceWindow?: Window | null,
-  stylesheetCache: StylesheetCache = new Map(),
-  lookupArchiveAssetUrl?: ((archivePathname: string) => string | undefined) | undefined,
-  depth = 0,
-  visitedUrls: ReadonlySet<string> = new Set(),
 ): Promise<void> {
-  if (depth > MAX_INLINE_SVG_IMAGE_DEPTH) return;
   const images = [...svg.querySelectorAll('image')];
   await Promise.all(
     images.map(async (image) => {
-      const rawHref = getSvgImageRawHref(image);
-      if (!rawHref || SAFE_DATA_IMAGE.test(rawHref.trim())) {
-        if (rawHref && SAFE_DATA_IMAGE.test(rawHref.trim()) && !image.hasAttribute('href')) {
-          image.setAttribute('href', rawHref.trim());
-          removeSvgImageXlinkHref(image);
-        }
-        return;
-      }
+      const hrefAttr = image.hasAttribute('href')
+        ? 'href'
+        : image.hasAttribute('xlink:href')
+          ? 'xlink:href'
+          : null;
+      if (!hrefAttr) return;
+      const rawHref = image.getAttribute(hrefAttr) ?? '';
+      if (!rawHref || SAFE_DATA_IMAGE.test(rawHref.trim())) return;
       if (
         !isSafeEpubReference(rawHref, 'resource') ||
         !isLocalContentUrl(rawHref, sourceDoc, sourceWindow)
       ) {
-        removeSvgImageAllHrefs(image);
+        image.removeAttribute('href');
+        image.removeAttribute('xlink:href');
         return;
       }
       try {
         const resolved = new URL(rawHref, resolveDocumentBaseUri(sourceDoc, sourceWindow));
-        const normalizedUrlKey = splitEpubResourceReference(resolved.href).path;
-        if (visitedUrls.has(normalizedUrlKey)) {
-          removeSvgImageAllHrefs(image);
-          return;
-        }
-        const blob = await readLocalSvgSubresourceBlob(resolved);
-        if (!blob) return;
-        const mimeType = blob.type.toLowerCase().split(';', 1)[0]?.trim() ?? '';
-        if (!mimeType.startsWith('image/')) {
-          removeSvgImageAllHrefs(image);
-          return;
-        }
-        if (mimeType === 'image/svg+xml') {
-          const nextVisited = new Set(visitedUrls);
-          nextVisited.add(normalizedUrlKey);
-          const sanitizedSvgDataUrl = await sanitizeNestedSvgBlobToDataUrl(
-            blob,
-            resolved.href,
-            sourceDoc,
-            sourceWindow,
-            stylesheetCache,
-            lookupArchiveAssetUrl,
-            depth + 1,
-            nextVisited,
-          );
-          if (sanitizedSvgDataUrl) {
-            image.setAttribute('href', sanitizedSvgDataUrl);
-            removeSvgImageXlinkHref(image);
-          } else {
-            removeSvgImageAllHrefs(image);
-          }
+        const response = await fetch(resolved);
+        if (!response.ok) return;
+        const blob = await response.blob();
+        if (!blob.type.toLowerCase().startsWith('image/')) {
+          image.removeAttribute('href');
+          image.removeAttribute('xlink:href');
           return;
         }
         const dataUrl = await blobToDataUrl(blob);
         if (dataUrl && SAFE_DATA_IMAGE.test(dataUrl)) {
           image.setAttribute('href', dataUrl);
-          removeSvgImageXlinkHref(image);
+          if (image.hasAttribute('xlink:href')) image.setAttribute('xlink:href', dataUrl);
         }
       } catch {
         // Keep safe local reference if fetch is unavailable in test environments.
@@ -4068,23 +3732,62 @@ function resolveArchiveUrl(reference: string, basePath: string): URL | null {
   }
 }
 
+function buildManifestAssetLookup(
+  resources: EpubResourcesLike | undefined,
+  resolveHref: ((path: string) => string) | undefined,
+): { lookup: (archivePathname: string) => string | undefined; cacheKey: string } | undefined {
+  if (
+    !resources ||
+    typeof resolveHref !== 'function' ||
+    !Array.isArray(resources.urls) ||
+    !Array.isArray(resources.replacementUrls)
+  ) {
+    return undefined;
+  }
+  const cssSet = new Set(
+    Array.isArray(resources.cssUrls)
+      ? resources.cssUrls.filter((entry): entry is string => typeof entry === 'string')
+      : [],
+  );
+  const map = new Map<string, string>();
+  const replacementList = resources.replacementUrls as Array<string | undefined>;
+  resources.urls.forEach((assetHref, index) => {
+    if (typeof assetHref !== 'string' || cssSet.has(assetHref)) return;
+    const replacement = replacementList[index];
+    if (typeof replacement !== 'string' || !replacement) return;
+    try {
+      const resolved = resolveHref(assetHref);
+      if (typeof resolved !== 'string' || !resolved) return;
+      const normalized = resolveArchiveUrl(resolved, '/')?.pathname;
+      if (normalized) map.set(normalized, replacement);
+    } catch {
+      // Ignore malformed manifest entries.
+    }
+  });
+  const entries = [...map.entries()];
+  return {
+    lookup: (pathname: string) => map.get(pathname),
+    cacheKey: JSON.stringify(entries),
+  };
+}
+
+function resolveResourceManifestHref(
+  rawHref: string,
+  resolver: ((href: string) => string) | undefined,
+): string | null {
+  try {
+    const resolved = typeof resolver === 'function' ? resolver(rawHref) : rawHref;
+    return typeof resolved === 'string' && resolved ? resolved : null;
+  } catch {
+    return null;
+  }
+}
+
 interface ArchivedStylesheetOptions {
   baseURI?: string | undefined;
   lookupAssetUrl?: ((archivePathname: string) => string | undefined) | undefined;
   assetUrlCacheKey?: string | undefined;
   isAborted?: (() => boolean) | undefined;
-}
-
-function lookupArchiveUrlCacheEntry(
-  urlCache: Record<string, string> | undefined,
-  archivePathname: string,
-): string | undefined {
-  if (!urlCache) return undefined;
-  for (const key of epubArchiveLookupKeys(archivePathname)) {
-    const hit = urlCache[key];
-    if (typeof hit === 'string' && hit) return hit;
-  }
-  return undefined;
 }
 
 function rewriteArchivedCssResource(
@@ -4101,19 +3804,17 @@ function rewriteArchivedCssResource(
   const decoded = decodedReference(trimmed);
   if (!decoded) return null;
   if (decoded.startsWith('#') || /^[a-z][a-z\d+.-]*:/i.test(decoded)) return decoded;
-  const canonicalAssetPath =
-    resolveEpubArchivePath(trimmed, stylesheetPath, false) ??
-    resolveArchiveUrl(decoded, stylesheetPath)?.pathname ??
-    null;
-  if (!canonicalAssetPath) return null;
+  const assetUrl = resolveArchiveUrl(decoded, stylesheetPath);
+  if (!assetUrl) return null;
   const cachedUrl =
-    options?.lookupAssetUrl?.(canonicalAssetPath) ??
-    lookupArchiveUrlCacheEntry(archive.urlCache, canonicalAssetPath);
+    options?.lookupAssetUrl?.(assetUrl.pathname) ??
+    archive.urlCache?.[assetUrl.pathname] ??
+    archive.urlCache?.[assetUrl.pathname.slice(1)];
   if (cachedUrl !== undefined) {
     return isSafeEpubReference(cachedUrl, 'resource', baseURI) ? cachedUrl : null;
   }
   return sectionDirectory !== null
-    ? relativeArchivePath(sectionDirectory, canonicalAssetPath)
+    ? relativeArchivePath(sectionDirectory, assetUrl.pathname)
     : null;
 }
 
@@ -4161,18 +3862,15 @@ async function resolveArchivedStylesheet(
       ) {
         throw new CssComplexityLimitError();
       }
-      const importedPath =
-        resolveEpubArchivePath(safeTarget, stylesheetPath, false) ??
-        resolveArchiveUrl(safeTarget, stylesheetPath)?.pathname ??
-        null;
-      if (!importedPath || visited.has(importedPath)) {
+      const importedUrl = resolveArchiveUrl(safeTarget, stylesheetPath);
+      if (!importedUrl || visited.has(importedUrl.pathname)) {
         return null;
       }
       return resolveArchivedStylesheet(
         archive,
-        importedPath,
+        importedUrl.pathname,
         sectionDirectory,
-        new Set([...visited, importedPath]),
+        new Set([...visited, importedUrl.pathname]),
         nextDepth,
         options,
         nextBudget,
@@ -4409,7 +4107,6 @@ function isStylesheetLink(element: Element): element is HTMLLinkElement {
 async function sanitizeStylesheets(
   document: Document,
   resolveStylesheet: StylesheetResolver,
-  cssResourceResolver?: CssResourceResolver | undefined,
 ): Promise<void> {
   const links = [...document.querySelectorAll('*')].filter(isStylesheetLink);
   await Promise.all(
@@ -4432,8 +4129,7 @@ async function sanitizeStylesheets(
             ? await sanitizeCssWithImports(
                 embedded,
                 document.baseURI,
-                cssResourceResolver ??
-                  ((reference) => defaultCssResourceResolver(reference, document.baseURI)),
+                (reference) => defaultCssResourceResolver(reference, document.baseURI),
                 (safeTarget, nextDepth, nextBudget) =>
                   resolveStylesheet(safeTarget, document, {
                     depth: nextDepth,
@@ -4620,7 +4316,7 @@ function assertSafeHtmlReparse(document: Document): void {
       }
       if (!RESOURCE_ATTRIBUTES.has(name) && !RESOURCE_ATTRIBUTES.has(localName)) continue;
       if (tag === 'base') continue;
-      const isHref = name === 'href' || localName === 'href' || name === 'xlink:href';
+      const isHref = name === 'href' || localName === 'href';
       const isSrc = name === 'src' || localName === 'src';
       const isMediaSource =
         isSrc &&
@@ -4670,7 +4366,8 @@ export async function sanitizeEpubDocument(
     }
     const replacement = options.resolveAssetUrl(trimmed, kind);
     if (!replacement) return rawValue;
-    const { fragment } = splitEpubResourceReference(trimmed);
+    const fragmentIndex = trimmed.indexOf('#');
+    const fragment = fragmentIndex >= 0 ? trimmed.slice(fragmentIndex) : '';
     const candidate =
       fragment && replacement.toLowerCase().startsWith('blob:') && !replacement.includes('#')
         ? `${replacement}${fragment}`
@@ -4804,23 +4501,17 @@ export async function sanitizeEpubDocument(
         continue;
       }
       if (name === 'style' || localName === 'style') {
-        let safeStyle: string;
-        try {
-          safeStyle = sanitizePlainOrTokenizedCss(
-            attribute.value,
-            document.baseURI,
-            documentCssResourceResolver,
-          );
-        } catch (error) {
-          if (!(error instanceof CssComplexityLimitError)) throw error;
-          safeStyle = '';
-        }
+        const safeStyle = sanitizeCss(
+          attribute.value,
+          document.baseURI,
+          documentCssResourceResolver,
+        );
         if (!safeStyle) element.removeAttribute(attribute.name);
         else if (safeStyle !== attribute.value) element.setAttribute(attribute.name, safeStyle);
         continue;
       }
       if (!RESOURCE_ATTRIBUTES.has(name) && !RESOURCE_ATTRIBUTES.has(localName)) continue;
-      const isHref = name === 'href' || localName === 'href' || name === 'xlink:href';
+      const isHref = name === 'href' || localName === 'href';
       const isSrc = name === 'src' || localName === 'src';
       const isStylesheet = isHref && tag === 'link';
       const isMediaSource =
@@ -4853,9 +4544,7 @@ export async function sanitizeEpubDocument(
           REWRITABLE_DOM_ASSET_ATTRIBUTES.has(localName))
       ) {
         const rewritten = rewriteAssetReference(attribute.value, kind);
-        if (rewritten !== attribute.value) {
-          attribute.value = rewritten;
-        }
+        if (rewritten !== attribute.value) attribute.value = rewritten;
       }
     }
     if (
@@ -4877,11 +4566,7 @@ export async function sanitizeEpubDocument(
   const inlineStyles = [...document.querySelectorAll('*')].filter(
     (element): element is HTMLElement => element.localName.toLowerCase() === 'style',
   );
-  const stylesheetsTask = sanitizeStylesheets(
-    document,
-    effectiveResolver,
-    documentCssResourceResolver,
-  );
+  const stylesheetsTask = sanitizeStylesheets(document, effectiveResolver);
   if (inlineStyles.length > 0) {
     await Promise.all(
       inlineStyles.map(async (style) => {
@@ -4899,7 +4584,7 @@ export async function sanitizeEpubDocument(
             safeThemeStyle = sanitizePlainOrTokenizedCss(
               currentStyle,
               document.baseURI,
-              (reference) => defaultCssResourceResolver(reference, document.baseURI),
+              documentCssResourceResolver,
               false,
             );
           } catch (error) {
@@ -4937,7 +4622,7 @@ export async function sanitizeEpubDocument(
             (await sanitizeCssWithImports(
               stylesheetText,
               document.baseURI,
-              documentCssResourceResolver,
+              (reference) => defaultCssResourceResolver(reference, document.baseURI),
               (safeTarget, nextDepth, nextBudget) =>
                 effectiveResolver(safeTarget, document, {
                   depth: nextDepth,
@@ -5273,554 +4958,6 @@ function guardBookSpineSections(
   }
 }
 
-interface CanonicalArchiveHooks {
-  isDestroyed?: (() => boolean) | undefined;
-  trackBlobUrl?: ((url: string, onRevoked?: () => void) => string | null) | undefined;
-}
-
-interface CanonicalArchiveState {
-  hooks?: CanonicalArchiveHooks | undefined;
-  manifestMimeLookup?: ((archivePathname: string) => string | undefined) | undefined;
-  zipFilesRef?: Record<string, EpubZipEntryLike> | undefined;
-  zipFilesCount: number;
-  zipKeyMap: Map<string, string>;
-}
-
-const canonicalArchiveStates = new WeakMap<object, CanonicalArchiveState>();
-const nonShiftingReplacementResources = new WeakSet<object>();
-const readerSessionManagedBooks = new WeakSet<object>();
-const standalonePatchedBooks = new WeakSet<object>();
-
-function toEpubjsSafeZipRequestUrl(entryName: string): string {
-  return `/${entryName.replace(/%/g, '%25')}`;
-}
-
-function buildManifestMimeLookup(
-  manifest: Record<string, EpubManifestItemLike | undefined> | undefined,
-  resolveHref: ((href: string) => string) | undefined,
-  packageDirectory?: string | undefined,
-): ((archivePathname: string) => string | undefined) | undefined {
-  if (!manifest || typeof manifest !== 'object') return undefined;
-  const mimeMap = new Map<string, string>();
-  const basePath = packageDirectory || '/';
-  for (const item of Object.values(manifest)) {
-    const rawHref = item?.href?.trim();
-    const rawType = item?.type?.trim();
-    if (!rawHref || !rawType) continue;
-    const cleanType = inferEpubArchiveMimeType(rawHref, rawType);
-    if (!cleanType) continue;
-    const candidates = new Set<string>();
-    const fromBase = resolveEpubArchivePath(rawHref, basePath, true);
-    if (fromBase) candidates.add(fromBase);
-    if (typeof resolveHref === 'function') {
-      try {
-        const resolved = resolveHref(rawHref);
-        if (typeof resolved === 'string' && resolved) {
-          candidates.add(resolveEpubArchivePath(resolved, '/', true) ?? resolved);
-        }
-      } catch {
-        // Ignore malformed manifest hrefs.
-      }
-    }
-    for (const candidate of candidates) {
-      for (const key of epubArchiveLookupKeys(candidate)) {
-        if (!mimeMap.has(key)) mimeMap.set(key, cleanType);
-      }
-    }
-  }
-  if (mimeMap.size === 0) return undefined;
-  return (archivePathname: string) => {
-    for (const key of epubArchiveLookupKeys(archivePathname)) {
-      const hit = mimeMap.get(key);
-      if (hit) return hit;
-    }
-    return undefined;
-  };
-}
-
-function installCanonicalArchiveNormalization(
-  target: unknown,
-  hooks?: CanonicalArchiveHooks | undefined,
-  manifestMimeLookup?: ((archivePathname: string) => string | undefined) | undefined,
-): void {
-  const archive = target as EpubArchiveLike | null;
-  if (!archive || typeof archive !== 'object') return;
-  const existing = canonicalArchiveStates.get(archive);
-  if (existing) {
-    if (hooks) existing.hooks = hooks;
-    if (manifestMimeLookup) existing.manifestMimeLookup = manifestMimeLookup;
-    return;
-  }
-
-  const state: CanonicalArchiveState = {
-    hooks,
-    manifestMimeLookup,
-    zipFilesRef: undefined,
-    zipFilesCount: -1,
-    zipKeyMap: new Map(),
-  };
-  canonicalArchiveStates.set(archive, state);
-
-  const resolveZipEntry = (
-    rawUrl: string,
-  ): { entryName: string | null; hasZipEntries: boolean; canonicalKey: string } => {
-    const { path } = splitEpubResourceReference(rawUrl);
-    const fallbackCanonical =
-      resolveEpubArchivePath(path, '/', true) ?? (path.startsWith('/') ? path : `/${path}`);
-    const files = archive.zip?.files;
-    if (files && typeof files === 'object') {
-      const fileKeys = Object.keys(files);
-      if (fileKeys.length > 0) {
-        if (state.zipFilesRef !== files || state.zipFilesCount !== fileKeys.length) {
-          state.zipFilesRef = files;
-          state.zipFilesCount = fileKeys.length;
-          state.zipKeyMap.clear();
-          for (const [key, entry] of Object.entries(files)) {
-            if (entry?.dir === true || key.endsWith('/')) continue;
-            const actualName = typeof entry?.name === 'string' && entry.name ? entry.name : key;
-            for (const lookupKey of epubArchiveLookupKeys(actualName)) {
-              if (!state.zipKeyMap.has(lookupKey)) {
-                state.zipKeyMap.set(lookupKey, actualName);
-              }
-            }
-          }
-        }
-        for (const lookupKey of epubArchiveLookupKeys(path)) {
-          const matched = state.zipKeyMap.get(lookupKey);
-          if (matched !== undefined) {
-            const canonicalKey = resolveEpubArchivePath(matched, '/', true) ?? `/${matched}`;
-            return { entryName: matched, hasZipEntries: true, canonicalKey };
-          }
-        }
-        return { entryName: null, hasZipEntries: true, canonicalKey: fallbackCanonical };
-      }
-    }
-    return { entryName: null, hasZipEntries: false, canonicalKey: fallbackCanonical };
-  };
-
-  const capturedBlobsByCanonicalKey = new Map<string, Blob>();
-
-  const isMockFunction = (fn: unknown): boolean =>
-    Boolean((fn as { _isMockFunction?: boolean } | null | undefined)?._isMockFunction);
-
-  const originalGetBlob = archive.getBlob;
-  if (typeof originalGetBlob === 'function' && (archive.zip || !isMockFunction(originalGetBlob))) {
-    archive.getBlob = (url: string, mimeType?: string | undefined) => {
-      if (typeof url !== 'string' || !url) return undefined;
-      const { entryName, hasZipEntries, canonicalKey } = resolveZipEntry(url);
-      if (hasZipEntries) {
-        if (!entryName) return undefined;
-        const effectiveMime =
-          mimeType || inferEpubArchiveMimeType(entryName, state.manifestMimeLookup?.(canonicalKey));
-        const pending = originalGetBlob.call(
-          archive,
-          toEpubjsSafeZipRequestUrl(entryName),
-          effectiveMime,
-        );
-        return pending?.then((blob) => {
-          if (blob instanceof Blob) {
-            capturedBlobsByCanonicalKey.set(canonicalKey, blob);
-          }
-          return blob;
-        });
-      }
-      const effectiveMime =
-        mimeType ||
-        inferEpubArchiveMimeType(canonicalKey, state.manifestMimeLookup?.(canonicalKey));
-      const pending = originalGetBlob.call(archive, url, effectiveMime);
-      return pending?.then((blob) => {
-        if (blob instanceof Blob) {
-          capturedBlobsByCanonicalKey.set(canonicalKey, blob);
-        }
-        return blob;
-      });
-    };
-  }
-
-  const originalGetText = archive.getText;
-  if (typeof originalGetText === 'function' && (archive.zip || !isMockFunction(originalGetText))) {
-    archive.getText = (url: string, encoding?: string | undefined) => {
-      if (typeof url !== 'string' || !url) return undefined;
-      const { entryName, hasZipEntries } = resolveZipEntry(url);
-      if (hasZipEntries) {
-        if (!entryName) return undefined;
-        return originalGetText.call(archive, toEpubjsSafeZipRequestUrl(entryName), encoding);
-      }
-      return originalGetText.call(archive, url, encoding);
-    };
-  }
-
-  const originalGetBase64 = archive.getBase64;
-  if (
-    typeof originalGetBase64 === 'function' &&
-    (archive.zip || !isMockFunction(originalGetBase64))
-  ) {
-    archive.getBase64 = (url: string, mimeType?: string | undefined) => {
-      if (typeof url !== 'string' || !url) return undefined;
-      const { entryName, hasZipEntries, canonicalKey } = resolveZipEntry(url);
-      if (hasZipEntries) {
-        if (!entryName) return undefined;
-        const effectiveMime =
-          mimeType || inferEpubArchiveMimeType(entryName, state.manifestMimeLookup?.(canonicalKey));
-        return originalGetBase64.call(archive, toEpubjsSafeZipRequestUrl(entryName), effectiveMime);
-      }
-      const effectiveMime =
-        mimeType ||
-        inferEpubArchiveMimeType(canonicalKey, state.manifestMimeLookup?.(canonicalKey));
-      return originalGetBase64.call(archive, url, effectiveMime);
-    };
-  }
-
-  const originalCreateUrl = archive.createUrl;
-  if (typeof originalCreateUrl === 'function') {
-    archive.createUrl = async (url: string, options?: { base64?: boolean | undefined }) => {
-      if (state.hooks?.isDestroyed?.()) return '';
-      if (typeof url !== 'string' || !url) return '';
-      const { entryName, hasZipEntries, canonicalKey } = resolveZipEntry(url);
-      const useBase64 = Boolean(options?.base64);
-
-      if (archive.urlCache) {
-        const candidateKeys = new Set<string>([
-          url,
-          canonicalKey,
-          ...epubArchiveLookupKeys(canonicalKey),
-          ...epubArchiveLookupKeys(url),
-        ]);
-        for (const candidateKey of candidateKeys) {
-          const cached = archive.urlCache[candidateKey];
-          if (
-            typeof cached === 'string' &&
-            cached &&
-            (useBase64 ? cached.startsWith('data:') : !cached.startsWith('data:'))
-          ) {
-            if (cached.startsWith('blob:') && state.hooks?.trackBlobUrl) {
-              const tracked = state.hooks.trackBlobUrl(cached, () => {
-                forgetTrackedObjectUrlPayload(cached);
-                if (archive.urlCache) {
-                  for (const [k, v] of Object.entries(archive.urlCache)) {
-                    if (v === cached) delete archive.urlCache[k];
-                  }
-                }
-              });
-              if (!tracked) return '';
-            }
-            archive.urlCache[canonicalKey] = cached;
-            archive.urlCache[url] = cached;
-            return cached;
-          }
-        }
-      }
-
-      if (hasZipEntries && !entryName) {
-        throw new Error(`File not found in the epub: ${url}`);
-      }
-
-      const delegatedUrl = hasZipEntries && entryName ? toEpubjsSafeZipRequestUrl(entryName) : url;
-      const created = await originalCreateUrl.call(archive, delegatedUrl, options);
-      const capturedBlob = capturedBlobsByCanonicalKey.get(canonicalKey);
-      capturedBlobsByCanonicalKey.delete(canonicalKey);
-
-      if (typeof created === 'string' && created.startsWith('blob:')) {
-        if (capturedBlob) {
-          blobByObjectUrl.set(created, capturedBlob);
-        }
-        archivePathByObjectUrl.set(created, canonicalKey);
-        if (archive.urlCache) {
-          archive.urlCache[canonicalKey] = created;
-          archive.urlCache[url] = created;
-        }
-        if (state.hooks?.trackBlobUrl) {
-          const tracked = state.hooks.trackBlobUrl(created, () => {
-            forgetTrackedObjectUrlPayload(created);
-            if (archive.urlCache) {
-              for (const [k, v] of Object.entries(archive.urlCache)) {
-                if (v === created) delete archive.urlCache[k];
-              }
-            }
-          });
-          if (!tracked) return '';
-        }
-      } else if (typeof created === 'string' && created && archive.urlCache) {
-        archive.urlCache[canonicalKey] = created;
-        archive.urlCache[url] = created;
-      }
-
-      return created;
-    };
-  }
-}
-
-function resolveResourceManifestHref(
-  rawHref: string,
-  resolver: ((href: string) => string) | undefined,
-  packageDirectory?: string | undefined,
-): string | null {
-  if (typeof resolver === 'function') {
-    try {
-      const resolved = resolver(rawHref);
-      if (typeof resolved === 'string' && resolved) {
-        return resolveEpubArchivePath(resolved, '/', true) ?? resolved;
-      }
-    } catch {
-      // Fall back to package-relative resolution below when available.
-    }
-  }
-  if (packageDirectory) {
-    return resolveEpubArchivePath(rawHref, packageDirectory, true);
-  }
-  return null;
-}
-
-function installNonShiftingResourceReplacements(
-  resources: EpubResourcesLike,
-  isAborted?: (() => boolean) | undefined,
-  packageDirectory?: string | undefined,
-): void {
-  if (nonShiftingReplacementResources.has(resources)) return;
-  nonShiftingReplacementResources.add(resources);
-
-  const manifestMimeLookup = buildManifestMimeLookup(
-    resources.manifest,
-    resources.settings?.resolver,
-    packageDirectory,
-  );
-  if (resources.settings?.archive) {
-    installCanonicalArchiveNormalization(resources.settings.archive, undefined, manifestMimeLookup);
-  }
-
-  resources.replacements = async () => {
-    if (isAborted?.()) return [];
-    if (resources.settings?.replacements === 'none') {
-      return Array.isArray(resources.urls) ? resources.urls : [];
-    }
-    if (!Array.isArray(resources.urls)) {
-      resources.replacementUrls = [];
-      return [];
-    }
-    const cssSet = new Set(
-      Array.isArray(resources.cssUrls)
-        ? resources.cssUrls.filter((entry): entry is string => typeof entry === 'string')
-        : [],
-    );
-    const resolver = resources.settings?.resolver;
-    const aligned = await Promise.all(
-      resources.urls.map(async (rawHref) => {
-        if (isAborted?.()) return '';
-        if (
-          typeof rawHref !== 'string' ||
-          !rawHref ||
-          cssSet.has(rawHref) ||
-          /\.css(?:[?#]|$)/i.test(rawHref)
-        ) {
-          return '';
-        }
-        if (typeof resources.createUrl !== 'function') return '';
-        const resolved = resolveResourceManifestHref(rawHref, resolver, packageDirectory);
-        if (!resolved) return '';
-        try {
-          const created = await resources.createUrl(resolved);
-          return typeof created === 'string' ? created : '';
-        } catch {
-          return '';
-        }
-      }),
-    );
-    resources.replacementUrls = aligned;
-    return aligned;
-  };
-}
-
-interface CanonicalBookAssetIndex {
-  lookup: (archivePathname: string) => string | undefined;
-  cacheKey: string;
-}
-
-function buildCanonicalBookAssetIndex(
-  resources: EpubResourcesLike | undefined,
-  archive: EpubArchiveLike | undefined,
-  resolverOverride?: ((href: string) => string) | undefined,
-  packageDirectory?: string | undefined,
-): CanonicalBookAssetIndex {
-  const map = new Map<string, string>();
-  const canonicalPairs: Array<[string, string]> = [];
-  const seenCanonicalKeys = new Set<string>();
-  const registerAssetEntry = (rawPath: string, replacementUrl: string): void => {
-    const canonical =
-      resolveEpubArchivePath(rawPath, '/', true) ??
-      resolveArchiveUrl(rawPath, '/')?.pathname ??
-      rawPath;
-    if (!seenCanonicalKeys.has(canonical)) {
-      seenCanonicalKeys.add(canonical);
-      canonicalPairs.push([canonical, replacementUrl]);
-    }
-    for (const lookupKey of epubArchiveLookupKeys(canonical)) {
-      if (!map.has(lookupKey)) {
-        map.set(lookupKey, replacementUrl);
-      }
-    }
-    for (const lookupKey of epubArchiveLookupKeys(rawPath)) {
-      if (!map.has(lookupKey)) {
-        map.set(lookupKey, replacementUrl);
-      }
-    }
-  };
-
-  const resolveHref = resolverOverride ?? resources?.settings?.resolver;
-  if (resources && Array.isArray(resources.urls) && Array.isArray(resources.replacementUrls)) {
-    const cssSet = new Set(
-      Array.isArray(resources.cssUrls)
-        ? resources.cssUrls.filter((entry): entry is string => typeof entry === 'string')
-        : [],
-    );
-    const replacementList = resources.replacementUrls as Array<string | undefined>;
-    resources.urls.forEach((assetHref, index) => {
-      if (
-        typeof assetHref !== 'string' ||
-        !assetHref ||
-        cssSet.has(assetHref) ||
-        /\.css(?:[?#]|$)/i.test(assetHref)
-      ) {
-        return;
-      }
-      const replacement = replacementList[index];
-      if (typeof replacement !== 'string' || !replacement) return;
-      const resolved = resolveResourceManifestHref(assetHref, resolveHref, packageDirectory);
-      if (resolved) {
-        registerAssetEntry(resolved, replacement);
-      }
-      if (packageDirectory) {
-        const fromPkg = resolveEpubArchivePath(assetHref, packageDirectory, true);
-        if (fromPkg) registerAssetEntry(fromPkg, replacement);
-      }
-    });
-  }
-
-  if (archive?.urlCache) {
-    for (const [cacheKey, cachedUrl] of Object.entries(archive.urlCache)) {
-      if (typeof cachedUrl !== 'string' || !cachedUrl || /\.css(?:[?#]|$)/i.test(cacheKey)) {
-        continue;
-      }
-      registerAssetEntry(cacheKey, cachedUrl);
-    }
-  }
-
-  return {
-    lookup: (archivePathname: string) => {
-      for (const key of epubArchiveLookupKeys(archivePathname)) {
-        const hit = map.get(key);
-        if (hit) return hit;
-      }
-      return undefined;
-    },
-    cacheKey: JSON.stringify(canonicalPairs),
-  };
-}
-
-function installStandaloneBookCanonicalReplacements(
-  book: EpubBookLike,
-  isAborted?: (() => boolean) | undefined,
-): void {
-  if (readerSessionManagedBooks.has(book) || standalonePatchedBooks.has(book)) return;
-  standalonePatchedBooks.add(book);
-
-  const wireArchive = (archive: unknown): void => {
-    const manifestMimeLookup = buildManifestMimeLookup(
-      book.packaging?.manifest ?? book.resources?.manifest,
-      book.path?.resolve?.bind(book.path) ?? book.resources?.settings?.resolver,
-      book.path?.directory,
-    );
-    installCanonicalArchiveNormalization(archive, undefined, manifestMimeLookup);
-  };
-  const wireResources = (targetResources: unknown): void => {
-    const res = targetResources as EpubResourcesLike | null;
-    if (!res || typeof res !== 'object') return;
-    if (res.settings?.archive) wireArchive(res.settings.archive);
-    installNonShiftingResourceReplacements(res, isAborted, book.path?.directory);
-    if (
-      Array.isArray(res.urls) &&
-      Array.isArray(res.replacementUrls) &&
-      res.replacementUrls.length > 0 &&
-      res.replacementUrls.length !== res.urls.length
-    ) {
-      const urlCache = res.settings?.archive?.urlCache ?? book.archive?.urlCache;
-      const cssSet = new Set(
-        Array.isArray(res.cssUrls)
-          ? res.cssUrls.filter((entry): entry is string => typeof entry === 'string')
-          : [],
-      );
-      res.replacementUrls = res.urls.map((rawHref) => {
-        if (
-          typeof rawHref !== 'string' ||
-          !rawHref ||
-          cssSet.has(rawHref) ||
-          /\.css(?:[?#]|$)/i.test(rawHref)
-        ) {
-          return '';
-        }
-        const resolved = resolveResourceManifestHref(
-          rawHref,
-          res.settings?.resolver,
-          book.path?.directory,
-        );
-        return (resolved && lookupArchiveUrlCacheEntry(urlCache, resolved)) ?? '';
-      });
-    }
-  };
-
-  const stripSubstituteSerializeHooks = (): void => {
-    const serializeHook = book.spine?.hooks?.serialize;
-    if (
-      !serializeHook ||
-      typeof serializeHook.list !== 'function' ||
-      typeof serializeHook.deregister !== 'function'
-    ) {
-      return;
-    }
-    const entries = serializeHook.list();
-    if (!Array.isArray(entries)) return;
-    for (const entry of [...entries]) {
-      if (
-        typeof entry === 'function' &&
-        Function.prototype.toString.call(entry).includes('resources.substitute')
-      ) {
-        serializeHook.deregister(entry as (...args: unknown[]) => unknown);
-      }
-    }
-  };
-
-  stripSubstituteSerializeHooks();
-  if (book.archive) wireArchive(book.archive);
-  if (book.resources) wireResources(book.resources);
-  interceptBookProperty(book as object, 'archive', (archive) => {
-    wireArchive(archive);
-  });
-  interceptBookProperty(book as object, 'resources', (resources) => {
-    wireResources(resources);
-  });
-  void book.loaded?.resources?.then(
-    (loadedResources) => {
-      wireArchive(book.archive);
-      wireResources(loadedResources ?? book.resources);
-    },
-    () => {},
-  );
-
-  if (typeof book.replacements === 'function') {
-    book.replacements = async () => {
-      if (isAborted?.() || !book.resources) return [];
-      wireArchive(book.archive);
-      wireResources(book.resources);
-      if (typeof book.resources.replacements === 'function') {
-        await book.resources.replacements();
-      }
-      if (isAborted?.() || typeof book.resources.replaceCss !== 'function') {
-        return [];
-      }
-      return book.resources.replaceCss();
-    };
-  }
-}
-
 export interface EpubSpineSanitizerOptions {
   beforeSerialize?: ((document: Document) => void) | undefined;
   isAborted?: (() => boolean) | undefined;
@@ -5951,8 +5088,6 @@ export function registerEpubSpineSanitizer(
     };
   }
 
-  installStandaloneBookCanonicalReplacements(book, options?.isAborted);
-
   const sanitizedDocuments = options?.sanitizedDocuments ?? new WeakSet<Document>();
 
   const sanitizeSpineContent = async (document: Document, section: SpineSection): Promise<void> => {
@@ -5960,25 +5095,12 @@ export function registerEpubSpineSanitizer(
       clearSpineSectionState(section);
       throw createAbortedSpineSanitizeError();
     }
+    const resources = book.resources;
+    const manifestAssets = buildManifestAssetLookup(resources, resources?.settings?.resolver);
+    const sectionPath = section?.url ?? section?.href;
+    const archiveSectionUrl = sectionPath ? resolveArchiveUrl(sectionPath, '/') : null;
     try {
       stripReservedEpubStyleIds(document);
-      const sectionPath = section?.url ?? section?.href;
-      const canonicalSectionPath = sectionPath
-        ? (resolveEpubArchivePath(sectionPath, '/', true) ??
-          resolveArchiveUrl(sectionPath, '/')?.pathname ??
-          null)
-        : null;
-      const hasBookAssetSources = Boolean(book.resources || book.archive?.urlCache);
-      const assetIndex = hasBookAssetSources
-        ? buildCanonicalBookAssetIndex(
-            book.resources,
-            book.archive,
-            book.resources?.settings?.resolver ?? book.path?.resolve?.bind(book.path),
-            book.path?.directory,
-          )
-        : null;
-      const hasResolvedAssets = Boolean(assetIndex && assetIndex.cacheKey !== '[]');
-
       await sanitizeEpubDocument(
         document,
         stylesheetCache,
@@ -5999,34 +5121,35 @@ export function registerEpubSpineSanitizer(
                 )
               : loadLocalStylesheet(blobUrl, stylesheetCache);
           }
-          if (book.archive?.getText && canonicalSectionPath) {
-            const stylesheetPathname =
-              resolveEpubArchivePath(href, canonicalSectionPath, false) ??
-              resolveArchiveUrl(href, canonicalSectionPath)?.pathname ??
-              null;
-            if (!stylesheetPathname) return null;
-            const archivedOptions: ArchivedStylesheetOptions = {
-              baseURI: currentDocument.baseURI,
-              lookupAssetUrl: hasResolvedAssets ? assetIndex?.lookup : undefined,
-              assetUrlCacheKey: hasResolvedAssets ? assetIndex?.cacheKey : undefined,
-              isAborted: options?.isAborted,
-            };
+          if (book.archive?.getText && archiveSectionUrl) {
+            const stylesheetUrl = resolveArchiveUrl(href, archiveSectionUrl.pathname);
+            if (!stylesheetUrl) return null;
             return isNestedImport
               ? resolveArchivedStylesheet(
                   book.archive,
-                  stylesheetPathname,
-                  archiveDirectoryOf(canonicalSectionPath),
-                  new Set([stylesheetPathname]),
+                  stylesheetUrl.pathname,
+                  archiveDirectoryOf(archiveSectionUrl.pathname),
+                  new Set([stylesheetUrl.pathname]),
                   context.depth ?? 0,
-                  archivedOptions,
+                  {
+                    baseURI: currentDocument.baseURI,
+                    lookupAssetUrl: manifestAssets?.lookup,
+                    assetUrlCacheKey: manifestAssets?.cacheKey,
+                    isAborted: options?.isAborted,
+                  },
                   context.budget,
                 )
               : loadArchivedStylesheet(
                   book.archive,
-                  stylesheetPathname,
-                  archiveDirectoryOf(canonicalSectionPath),
+                  stylesheetUrl.pathname,
+                  archiveDirectoryOf(archiveSectionUrl.pathname),
                   stylesheetCache,
-                  archivedOptions,
+                  {
+                    baseURI: currentDocument.baseURI,
+                    lookupAssetUrl: manifestAssets?.lookup,
+                    assetUrlCacheKey: manifestAssets?.cacheKey,
+                    isAborted: options?.isAborted,
+                  },
                 );
           }
           if (book.archived) {
@@ -6045,11 +5168,11 @@ export function registerEpubSpineSanitizer(
           }
           return null;
         },
-        canonicalSectionPath && assetIndex
+        manifestAssets && archiveSectionUrl
           ? {
               resolveAssetUrl: (reference) => {
-                const targetPath = resolveEpubArchivePath(reference, canonicalSectionPath, false);
-                return targetPath ? assetIndex.lookup(targetPath) : undefined;
+                const assetUrl = resolveArchiveUrl(reference, archiveSectionUrl.pathname);
+                return assetUrl ? manifestAssets.lookup(assetUrl.pathname) : undefined;
               },
             }
           : undefined,
@@ -6314,21 +5437,17 @@ export class ReaderSession {
     bySection: Map<string, string[]>;
   } | null = null;
   private locationGeneration = 0;
+  private lastRestoreGeneration = 0;
   private activeNavigationGeneration: number | null = null;
   private synchronousNavigationDepth = 0;
   private fontGeneration = 0;
-  private turnSequence = 0;
-  private dispatchedTurnSequence = 0;
-  private resolvedTurnSequence = 0;
-  private queuedReportTurnSequence = 0;
-  private pageTurnTargetSequence = 0;
+  private readonly pendingNavigations: PendingNavigationOperation[] = [];
+  private readonly displayingGenerations = new WeakMap<object, number>();
+  private lastDisplayAborted = false;
   private nextReportId = 0;
-  private readonly inFlightTurnSequences: number[] = [];
   private readonly pendingReports: PendingReportEntry[] = [];
-  private userNavigationStartCfi: string | null = null;
-  private lastReportedUserCfi: string | null = null;
   private initialRestoreReportedCfi: string | null = null;
-  private userNavigationOrigin: 'navigation' | 'search' = 'navigation';
+  private suppressUserReportBindingCount = 0;
   private nextLinkOperationId = 0;
   private pendingLinkOperation: PendingLinkOperation | null = null;
   private inResizeExecution = false;
@@ -6438,28 +5557,19 @@ export class ReaderSession {
     this.restoreLockedScrollLeft(container);
   };
 
-  constructor(private readonly bookUrl: string | ArrayBuffer) {
+  constructor(
+    private readonly bookUrl: string | ArrayBuffer,
+    private readonly title = 'Book content',
+  ) {
     this.spineSanitizerFailedPromise = new Promise<never>((_, reject) => {
       this.rejectSpineSanitizerFailed = reject;
     });
     this.spineSanitizerFailedPromise.catch(() => {});
 
     this.bookOpenFailed.catch(() => {});
-    const normalizedBookInput =
-      typeof bookUrl === 'string' || bookUrl instanceof ArrayBuffer
-        ? bookUrl
-        : Object.prototype.toString.call(bookUrl) === '[object ArrayBuffer]'
-          ? (() => {
-              const source = new Uint8Array(bookUrl);
-              const copy = new Uint8Array(source.byteLength);
-              copy.set(source);
-              return copy.buffer;
-            })()
-          : bookUrl;
-    this.book = ePub(normalizedBookInput);
+    this.book = ePub(bookUrl);
     this.book.on?.('openFailed', this.handleBookOpenFailed);
     const book = this.book as unknown as EpubBookLike & object;
-    readerSessionManagedBooks.add(book);
     interceptBookProperty(book, 'archive', (archive) => {
       this.installArchiveUrlTracker(archive);
     });
@@ -6468,22 +5578,19 @@ export class ReaderSession {
     });
     void book.loaded?.resources?.then(
       (loadedResources) => {
-        this.installArchiveUrlTracker(book.archive);
         this.installResourceCssSanitizer(loadedResources ?? book.resources);
       },
       () => {},
     );
     const bookWithReplacements = book as {
       replacements?: () => Promise<unknown>;
-      resources?: EpubResourcesLike & { replacements?: () => Promise<unknown> };
+      resources?: EpubResourcesLike;
     };
     if (typeof bookWithReplacements.replacements === 'function') {
       bookWithReplacements.replacements = async () => {
         if (this.destroyed || this.spineSanitizerError || !bookWithReplacements.resources) {
           return [];
         }
-        this.installArchiveUrlTracker(book.archive);
-        this.installResourceCssSanitizer(bookWithReplacements.resources);
         if (typeof bookWithReplacements.resources.replacements === 'function') {
           await bookWithReplacements.resources.replacements();
         }
@@ -6768,10 +5875,10 @@ export class ReaderSession {
     onKeyboardNavigation?: (event: KeyboardEvent) => void,
     onIllustration?: (illustration: ReaderIllustration, opener: HTMLElement | null) => void,
     onContentFocusChange?: () => void,
-  ): Promise<void> {
+  ): Promise<boolean> {
     try {
       this.assertSpineSanitizerReady();
-      if (this.destroyed) return;
+      if (this.destroyed) return false;
       this.onIllustration = onIllustration ?? null;
       this.viewportTarget = target;
       this.tapBoundsTarget = target.closest<HTMLElement>('.reader-shell') ?? target;
@@ -6974,6 +6081,11 @@ export class ReaderSession {
         reflowToken !== undefined &&
         this.activeNavigationGeneration !== null &&
         this.activeNavigationGeneration === this.locationGeneration;
+      const consumeNonUserReport = () => {
+        if (this.pendingReports[0]?.operation === null) {
+          this.pendingReports.shift();
+        }
+      };
       const pendingJump = this.pendingJumpOperation;
       if (pendingJump) {
         if (
@@ -6982,6 +6094,7 @@ export class ReaderSession {
         ) {
           this.pendingJumpOperation = null;
         } else if (this.matchesPendingJump(location, pendingJump)) {
+          consumeNonUserReport();
           this.pendingJumpOperation = null;
           this.settledJumpLocation = {
             generation: pendingJump.generation,
@@ -7003,7 +6116,9 @@ export class ReaderSession {
           if (this.rendition && 'manager' in this.rendition) {
             (this.rendition as { location?: Location }).location = location;
           }
-          this.syncViewportScrollAndLinks();
+          this.syncScrollLock();
+          this.flushPreReflowCaptures();
+          this.syncVisibleColumnLinks();
           this.reportLocation(location, origin, returnTarget);
           if (this.reflowPending && !this.hasPendingNavigation()) {
             this.reflowPending = false;
@@ -7014,6 +6129,7 @@ export class ReaderSession {
           }
           return;
         } else {
+          consumeNonUserReport();
           return;
         }
       }
@@ -7026,6 +6142,7 @@ export class ReaderSession {
         ) {
           this.activeJump = null;
         } else if (activeJump.suppressIntermediate) {
+          consumeNonUserReport();
           if (
             this.displayOperationCount > 0 &&
             activeJump.targetHref !== null &&
@@ -7052,6 +6169,7 @@ export class ReaderSession {
         } else if (location.start.cfi !== settledJump.cfi) {
           const liveLocation = this.readCurrentRenditionLocation();
           if (liveLocation === null || liveLocation.start.cfi === settledJump.cfi) {
+            consumeNonUserReport();
             return;
           }
           this.settledJumpLocation = null;
@@ -7060,6 +6178,7 @@ export class ReaderSession {
           this.current.start.displayed.page === location.start.displayed.page &&
           this.current.start.displayed.total === location.start.displayed.total
         ) {
+          consumeNonUserReport();
           return;
         }
       }
@@ -7067,13 +6186,13 @@ export class ReaderSession {
       const prevStart = this.current?.start ?? null;
       const reportEntry = this.pendingReports.length > 0 ? this.pendingReports.shift()! : undefined;
       const matchedLink = this.matchPendingLinkRelocation(location);
-      const hadPendingTurn = this.hasPendingTurnSequence();
-      const hasDispatchedTurn =
-        reportEntry !== undefined
-          ? reportEntry.turnSequence > 0
-          : this.dispatchedTurnSequence > this.resolvedTurnSequence;
-      let origin: ReaderLocationOrigin = 'restore';
-      let returnTarget: ReaderLinkReturnTarget | null = null;
+      const isNonUserReport = reportEntry !== undefined && reportEntry.operation === null;
+      const isAbortedUserReport =
+        reportEntry?.operation !== null &&
+        reportEntry?.operation !== undefined &&
+        reportEntry.operation.aborted;
+      let origin: ReaderLocationOrigin;
+      let returnTarget: ReaderLinkReturnTarget | null;
       let isUserNavigation = false;
 
       if (matchedLink) {
@@ -7086,19 +6205,44 @@ export class ReaderSession {
           onSelection?.(null);
         }
       } else {
-        const previousCfi =
-          hadPendingTurn && hasDispatchedTurn
-            ? (this.lastReportedUserCfi ?? this.userNavigationStartCfi ?? prevStart?.cfi ?? null)
-            : (prevStart?.cfi ?? null);
-        const moved = previousCfi ? previousCfi !== location.start.cfi : !this.reflowPending;
-        const isInitialRestoreReport =
-          reportEntry !== undefined && reportEntry.turnSequence === 0 && this.current === null;
+        if (isInFlightNavigationReflow && reportEntry?.operation) {
+          reportEntry.operation.reportQueued = false;
+        }
+        const rawHead =
+          isNonUserReport || isAbortedUserReport || isInFlightNavigationReflow
+            ? null
+            : (this.pendingNavigations[0] ?? null);
+        const head = rawHead?.dispatched ? rawHead : null;
+        const previousStart = prevStart
+          ? { cfi: prevStart.cfi, href: prevStart.href }
+          : (head?.initialStart ?? null);
+        const startCfi = previousStart?.cfi ?? null;
+        const cfiChanged = startCfi ? startCfi !== location.start.cfi : !this.reflowPending;
+        const sameResizeSinceCompletion =
+          head !== null &&
+          ((head.completed && head.completedResizeRevision === this.resizeRevision) ||
+            (reportEntry?.operation === head && !this.inResizeExecution));
+        const exactReturnTarget =
+          head !== null &&
+          head.origin === 'return' &&
+          sameResizeSinceCompletion &&
+          (head.targetCfi === null || head.targetCfi === location.start.cfi);
+        const coalescedFollowUp =
+          head !== null &&
+          sameResizeSinceCompletion &&
+          head.coalescedCfi !== null &&
+          head.coalescedCfi === location.start.cfi;
+        const coalescedOvershoot =
+          head !== null &&
+          head.origin === 'return' &&
+          !cfiChanged &&
+          sameResizeSinceCompletion &&
+          this.pendingNavigations.length > 1 &&
+          this.pendingNavigations[1]!.completed &&
+          this.pendingNavigations[1]!.completedResizeRevision === this.resizeRevision;
         isUserNavigation =
-          !isInFlightNavigationReflow &&
-          hadPendingTurn &&
-          hasDispatchedTurn &&
-          moved &&
-          !isInitialRestoreReport;
+          head !== null &&
+          (cfiChanged || exactReturnTarget || coalescedFollowUp || coalescedOvershoot);
         if (
           isUserNavigation ||
           (prevStart !== null &&
@@ -7108,12 +6252,47 @@ export class ReaderSession {
         ) {
           this.illustrationGeneration += 1;
         }
-        if (isUserNavigation) {
-          origin = this.userNavigationOrigin;
-        }
-        if (previousCfi !== location.start.cfi) {
+        origin = isUserNavigation && head ? head.origin : 'restore';
+        returnTarget =
+          isUserNavigation && (origin === 'link' || origin === 'jump') ? previousStart : null;
+        if (startCfi !== location.start.cfi) {
           this.cancelPendingSelections();
           onSelection?.(null);
+        }
+        const settledOwnSameCfiReport =
+          head !== null &&
+          reportEntry?.operation === head &&
+          sameResizeSinceCompletion &&
+          !cfiChanged;
+        if (
+          head &&
+          (isUserNavigation ||
+            settledOwnSameCfiReport ||
+            (head.origin === 'link' && this.displayOperationCount === 0))
+        ) {
+          this.pendingNavigations.shift();
+          const nextOp = this.pendingNavigations[0];
+          if (
+            isUserNavigation &&
+            nextOp &&
+            nextOp.completed &&
+            (head.targetCfi === null ||
+              location.start.cfi !== head.targetCfi ||
+              nextOp.targetCfi === location.start.cfi)
+          ) {
+            nextOp.coalescedCfi = location.start.cfi;
+          }
+        } else if (head && sameResizeSinceCompletion && !cfiChanged) {
+          head.sawPostCompleteSameCfi = true;
+        } else if (
+          !isUserNavigation &&
+          this.pendingNavigations[0] &&
+          !this.pendingNavigations[0].initialStart
+        ) {
+          this.pendingNavigations[0].initialStart = {
+            cfi: location.start.cfi,
+            href: location.start.href,
+          };
         }
       }
 
@@ -7121,50 +6300,6 @@ export class ReaderSession {
       this.initialDisplayTarget = null;
       if (this.rendition && 'manager' in this.rendition) {
         (this.rendition as { location?: Location }).location = location;
-      }
-      if (matchedLink) {
-        if (reportEntry !== undefined && reportEntry.turnSequence > 0) {
-          if (reportEntry.turnSequence > this.dispatchedTurnSequence) {
-            this.dispatchedTurnSequence = reportEntry.turnSequence;
-          }
-          this.advanceResolvedTurnSequence(reportEntry.turnSequence);
-        }
-      } else if (isInFlightNavigationReflow) {
-        if (hadPendingTurn) {
-          this.userNavigationStartCfi = location.start.cfi;
-        }
-        if (
-          reportEntry !== undefined &&
-          reportEntry.turnSequence > 0 &&
-          this.queuedReportTurnSequence === reportEntry.turnSequence
-        ) {
-          this.queuedReportTurnSequence = Math.max(
-            this.resolvedTurnSequence,
-            reportEntry.turnSequence - 1,
-          );
-        }
-      } else {
-        if (isUserNavigation) {
-          this.lastReportedUserCfi = location.start.cfi;
-        } else if (hadPendingTurn && !this.userNavigationStartCfi) {
-          this.userNavigationStartCfi = location.start.cfi;
-        }
-        if (reportEntry !== undefined) {
-          if (reportEntry.turnSequence > this.dispatchedTurnSequence) {
-            this.dispatchedTurnSequence = reportEntry.turnSequence;
-          }
-          this.advanceResolvedTurnSequence(reportEntry.turnSequence);
-        } else if (
-          hadPendingTurn &&
-          hasDispatchedTurn &&
-          (!this.rendition || !this.patchedRenditions.has(this.rendition)) &&
-          (isUserNavigation || !this.reflowPending) &&
-          (isUserNavigation || this.activeNavigationGeneration === null)
-        ) {
-          this.advanceResolvedTurnSequence(
-            Math.min(this.turnSequence, this.resolvedTurnSequence + 1),
-          );
-        }
       }
       this.syncScrollLock();
       this.flushPreReflowCaptures();
@@ -7174,8 +6309,7 @@ export class ReaderSession {
       }
       const suppressDuplicateInitialRestore =
         !matchedLink &&
-        reportEntry !== undefined &&
-        reportEntry.turnSequence === 0 &&
+        isNonUserReport &&
         !isUserNavigation &&
         this.initialRestoreReportedCfi !== null &&
         this.initialRestoreReportedCfi === location.start.cfi;
@@ -7578,11 +6712,11 @@ export class ReaderSession {
     this.tapBoundsTarget.addEventListener('click', this.viewportClick);
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
-      await Promise.race([
+      return await Promise.race([
         this.restoreInitialPosition(cfi, serverXPath, serverPercentage, appearance),
         this.bookOpenFailed,
         this.spineSanitizerFailedPromise,
-        this.destroyedPromise,
+        this.destroyedPromise.then(() => false),
         new Promise<never>((_, reject) => {
           timer = setTimeout(() => reject(new Error('Opening this EPUB timed out.')), 15000);
         }),
@@ -7607,26 +6741,26 @@ export class ReaderSession {
     serverXPath: string | null,
     serverPercentage: number | null,
     appearance: Appearance,
-  ): Promise<void> {
+  ): Promise<boolean> {
     const rendition = this.rendition;
-    if (!rendition) return;
+    if (!rendition) return false;
     this.applyAppearance(appearance);
-    const restoreGeneration = this.beginLocationOperation(false);
+    const restoreGeneration = this.beginRestoreOperation();
     await rendition.started;
     if (this.spineSanitizerError) throw this.spineSanitizerError;
-    if (this.destroyed || !this.rendition) return;
+    if (this.destroyed || !this.rendition) return false;
     this.renditionStarted = true;
     this.assertSpineSanitizerReady();
     this.instrumentRenditionManager();
     this.installViewExpansion(rendition);
     this.installRenditionHooks();
     this.bindEpubContainer();
-    if (!this.isCurrentLocationOperation(restoreGeneration)) return;
+    if (!this.isCurrentLocationOperation(restoreGeneration)) return false;
     this.applyPreDisplayStageSettings(this.appearance ?? appearance);
-    let restored: boolean;
+    let outcome: { displayed: boolean; restoredSaved: boolean };
     this.activeTargetOperations += 1;
     try {
-      restored = await this.restoreInitialLocation(
+      outcome = await this.restoreInitialLocation(
         cfi,
         serverXPath,
         serverPercentage,
@@ -7636,11 +6770,14 @@ export class ReaderSession {
       this.activeTargetOperations = Math.max(0, this.activeTargetOperations - 1);
       if (this.activeTargetOperations === 0) this.flushPreReflowCaptures();
     }
-    if (this.destroyed || !this.isCurrentLocationOperation(restoreGeneration)) return;
-    if (!restored) {
+    if (this.destroyed || !this.isCurrentLocationOperation(restoreGeneration)) return false;
+    if (!outcome.displayed) {
       throw new Error('EPUB startup display did not complete.');
     }
     await this.finishInitialOpen(restoreGeneration);
+    return !this.destroyed && this.isCurrentLocationOperation(restoreGeneration)
+      ? outcome.restoredSaved
+      : false;
   }
 
   private reportLocation(
@@ -8390,15 +7527,136 @@ export class ReaderSession {
     });
   }
 
-  async display(href: string, origin: 'navigation' | 'search' = 'navigation'): Promise<void> {
+  wasLastDisplayAborted(): boolean {
+    return this.lastDisplayAborted;
+  }
+
+  hasPendingNavigation(origin?: Exclude<ReaderLocationOrigin, 'restore'>): boolean {
+    const hasPendingLink =
+      this.pendingLinkOperation !== null &&
+      this.isCurrentLocationOperation(this.pendingLinkOperation.generation);
+    const hasActiveJump =
+      this.activeJump !== null && this.isCurrentLocationOperation(this.activeJump.generation);
+    const hasPendingJumpOp =
+      this.pendingJumpOperation !== null &&
+      this.isCurrentLocationOperation(this.pendingJumpOperation.generation);
+    if (!origin) {
+      return (
+        this.pendingNavigations.some((operation) => !operation.aborted) ||
+        hasPendingLink ||
+        hasActiveJump ||
+        hasPendingJumpOp
+      );
+    }
+    if (origin === 'link') {
+      return (
+        hasPendingLink ||
+        this.pendingNavigations.some(
+          (operation) => !operation.aborted && operation.origin === 'link',
+        )
+      );
+    }
+    if (origin === 'jump') {
+      return (
+        (hasActiveJump && this.activeJump!.suppressIntermediate) ||
+        (hasPendingJumpOp && this.pendingJumpOperation!.origin === 'jump') ||
+        this.pendingNavigations.some(
+          (operation) => !operation.aborted && operation.origin === 'jump',
+        )
+      );
+    }
+    return this.pendingNavigations.some(
+      (operation) => !operation.aborted && operation.origin === origin,
+    );
+  }
+
+  async display(href: string, origin: 'jump' | 'return' | 'search' = 'jump'): Promise<void> {
     if (!this.rendition) throw new Error('Reader is not open.');
+    this.lastDisplayAborted = false;
     const target = this.resolveDisplayTarget(href);
+    const activeLocation =
+      this.current ?? this.rendition.location ?? this.readCurrentRenditionLocation() ?? null;
+    const activeStart = activeLocation?.start ?? null;
+    const activeDivisor = activeLocation ? this.activeSpreadDivisor(activeLocation) : 1;
+    const activePageCount = activeStart
+      ? Math.max(1, Math.ceil(activeStart.displayed.total / activeDivisor))
+      : 1;
+    const sameFirstPageJump =
+      origin === 'jump' &&
+      !this.hasPendingNavigation() &&
+      !target.includes('#') &&
+      activeStart !== null &&
+      activeStart.href === target &&
+      this.pageIndex(activeStart.displayed.page, activePageCount, activeDivisor) === 0;
+    if (sameFirstPageJump) {
+      const priorLocation = this.snapshotTargetLocation();
+      const restoreGeneration = this.beginRestoreOperation();
+      try {
+        const completed = await this.runTargetOperation(
+          restoreGeneration,
+          priorLocation,
+          true,
+          () => this.displayAtGeneration(target, restoreGeneration),
+        );
+        if (!completed) {
+          this.lastDisplayAborted = true;
+        }
+        return;
+      } catch (error) {
+        if (this.spineSanitizerError) throw this.spineSanitizerError;
+        if (
+          isAbortedViewDisplayError(error) ||
+          (error instanceof DOMException && error.name === 'AbortError')
+        ) {
+          this.lastDisplayAborted = true;
+        }
+        throw error;
+      }
+    }
     await this.navigateToTarget(target, true, origin);
   }
 
-  async displayCfi(cfi: string, origin: 'navigation' | 'search' = 'navigation'): Promise<boolean> {
-    if (!this.rendition) return false;
-    return this.navigateToTarget(cfi, false, origin);
+  async displayCfi(cfi: string, origin: 'jump' | 'return' | 'search' = 'jump'): Promise<boolean> {
+    if (!this.rendition) {
+      this.lastDisplayAborted = true;
+      return false;
+    }
+    this.lastDisplayAborted = false;
+    const currentCfi =
+      this.current?.start.cfi ??
+      this.rendition.location?.start.cfi ??
+      this.readCurrentRenditionLocation()?.start.cfi ??
+      null;
+    if (
+      origin !== 'return' &&
+      origin !== 'search' &&
+      !this.hasPendingUserNavigation() &&
+      cfi === currentCfi
+    ) {
+      const priorLocation = this.snapshotTargetLocation();
+      const restoreGeneration = this.beginRestoreOperation();
+      try {
+        const completed = await this.runTargetOperation(
+          restoreGeneration,
+          priorLocation,
+          true,
+          () => this.displayAtGeneration(cfi, restoreGeneration),
+        );
+        if (!completed) this.lastDisplayAborted = true;
+        return completed;
+      } catch (error) {
+        if (this.spineSanitizerError) throw this.spineSanitizerError;
+        if (
+          isAbortedViewDisplayError(error) ||
+          (error instanceof DOMException && error.name === 'AbortError') ||
+          !this.isCurrentLocationOperation(restoreGeneration)
+        ) {
+          this.lastDisplayAborted = true;
+        }
+        return false;
+      }
+    }
+    return this.navigateToTarget(cfi, false, origin, cfi);
   }
 
   async focusLinkReturnTarget(
@@ -8476,7 +7734,7 @@ export class ReaderSession {
 
   displayServerLocation(xpath: string): Promise<boolean> {
     const priorLocation = this.snapshotTargetLocation();
-    const generation = this.beginLocationOperation(false);
+    const generation = this.beginRestoreOperation();
     return this.runTargetOperation(generation, priorLocation, true, async () => {
       const restored = await this.displayXPath(xpath, generation);
       if (restored) this.syncImmediateRestoreLocation(generation);
@@ -8486,7 +7744,7 @@ export class ReaderSession {
 
   displayServerPercentage(percentage: number): Promise<boolean> {
     const priorLocation = this.snapshotTargetLocation();
-    const generation = this.beginLocationOperation(false);
+    const generation = this.beginRestoreOperation();
     return this.runTargetOperation(generation, priorLocation, true, async () => {
       const restored = await this.displayPercentage(percentage, generation);
       if (restored) this.syncImmediateRestoreLocation(generation);
@@ -8496,10 +7754,16 @@ export class ReaderSession {
 
   async jumpToPercentage(percentage: number): Promise<boolean> {
     if (!this.rendition || !Number.isFinite(percentage)) return false;
+    const unsettledJumpStart =
+      this.pendingNavigations[0] &&
+      !this.pendingNavigations[0].aborted &&
+      this.pendingNavigations[0].origin === 'jump'
+        ? this.pendingNavigations[0].initialStart
+        : null;
     const inheritedReturnTarget =
       this.pendingJumpOperation?.origin === 'jump'
         ? this.pendingJumpOperation.returnTarget
-        : (this.activeJump?.returnTarget ?? null);
+        : (this.activeJump?.returnTarget ?? unsettledJumpStart);
     const start =
       this.readCurrentRenditionLocation()?.start ??
       this.current?.start ??
@@ -8507,7 +7771,7 @@ export class ReaderSession {
       null;
     const jumpTarget =
       inheritedReturnTarget ?? (start ? { cfi: start.cfi, href: start.href } : null);
-    const generation = this.beginLocationOperation(false);
+    const generation = this.beginJumpOperation();
     try {
       return await this.displayPercentage(percentage, generation, jumpTarget);
     } finally {
@@ -8518,10 +7782,16 @@ export class ReaderSession {
 
   async jumpToPage(pageNumber: number): Promise<boolean> {
     if (!this.rendition || !Number.isFinite(pageNumber) || pageNumber < 1) return false;
+    const unsettledJumpStart =
+      this.pendingNavigations[0] &&
+      !this.pendingNavigations[0].aborted &&
+      this.pendingNavigations[0].origin === 'jump'
+        ? this.pendingNavigations[0].initialStart
+        : null;
     const inheritedReturnTarget =
       this.pendingJumpOperation?.origin === 'jump'
         ? this.pendingJumpOperation.returnTarget
-        : (this.activeJump?.returnTarget ?? null);
+        : (this.activeJump?.returnTarget ?? unsettledJumpStart);
     const start =
       this.readCurrentRenditionLocation()?.start ??
       this.current?.start ??
@@ -8529,7 +7799,7 @@ export class ReaderSession {
       null;
     const jumpTarget =
       inheritedReturnTarget ?? (start ? { cfi: start.cfi, href: start.href } : null);
-    const generation = this.beginLocationOperation(false);
+    const generation = this.beginJumpOperation();
     const initialViewport = this.viewportSize;
     const initialResizeRevision = this.resizeRevision;
     this.activeJump = {
@@ -8583,10 +7853,15 @@ export class ReaderSession {
 
   hasPendingUserNavigation(): boolean {
     return (
-      this.hasPendingTurnSequence() ||
-      this.pendingLinkOperation !== null ||
-      this.activeJump?.suppressIntermediate === true ||
-      this.pendingJumpOperation?.origin === 'jump'
+      this.pendingNavigations.some((operation) => !operation.aborted) ||
+      (this.pendingLinkOperation !== null &&
+        this.isCurrentLocationOperation(this.pendingLinkOperation.generation)) ||
+      (this.activeJump !== null &&
+        this.activeJump.suppressIntermediate &&
+        this.isCurrentLocationOperation(this.activeJump.generation)) ||
+      (this.pendingJumpOperation !== null &&
+        this.pendingJumpOperation.origin === 'jump' &&
+        this.isCurrentLocationOperation(this.pendingJumpOperation.generation))
     );
   }
 
@@ -8750,7 +8025,8 @@ export class ReaderSession {
   }
 
   flushPendingNavigation(allowReflow = true): void {
-    if (!this.hasPendingTurnSequence() || !this.rendition || !this.applyRelocation) return;
+    const activeOps = this.pendingNavigations.filter((operation) => !operation.aborted);
+    if (activeOps.length === 0 || !this.rendition || !this.applyRelocation) return;
     let located: Location | undefined = this.readCurrentRenditionLocation() ?? undefined;
     if (!located) {
       const renditionWithInternals = this.rendition as Rendition & {
@@ -8776,16 +8052,40 @@ export class ReaderSession {
       }
     }
     if (!located?.start?.cfi) return;
-    const compareCfi =
-      this.lastReportedUserCfi ?? this.userNavigationStartCfi ?? this.current?.start.cfi ?? null;
+    const firstOp = activeOps[0]!;
+    const settledOps = activeOps.filter((operation) => operation.completed || operation.dispatched);
+    const effectiveOp = settledOps.at(-1) ?? firstOp;
+    const excursionOp = settledOps.find(
+      (operation) => operation.origin === 'jump' || operation.origin === 'link',
+    );
+    const baselineStart =
+      (this.current?.start
+        ? { cfi: this.current.start.cfi, href: this.current.start.href }
+        : null) ?? firstOp.initialStart;
+    const compareCfi = baselineStart?.cfi ?? null;
     const moved = compareCfi ? compareCfi !== located.start.cfi : !this.reflowPending;
-    if (!moved) return;
+    const exactReturn =
+      effectiveOp.origin === 'return' &&
+      effectiveOp.completed &&
+      (effectiveOp.targetCfi === null || effectiveOp.targetCfi === located.start.cfi);
+    if (!moved && !exactReturn) return;
     try {
+      const flushedOp: PendingNavigationOperation = {
+        ...effectiveOp,
+        origin: excursionOp ? excursionOp.origin : effectiveOp.origin,
+        initialStart: baselineStart,
+        dispatched: true,
+        completed: true,
+        completedResizeRevision: this.resizeRevision,
+        reportQueued: true,
+      };
+      const unsettledOps = activeOps.filter(
+        (operation) => !operation.completed && !operation.dispatched,
+      );
       this.pendingReports.length = 0;
-      this.inFlightTurnSequences.length = 0;
-      this.dispatchedTurnSequence = this.turnSequence;
-      this.queuedReportTurnSequence = this.turnSequence;
-      this.pendingReports.push({ id: ++this.nextReportId, turnSequence: this.turnSequence });
+      this.pendingNavigations.length = 0;
+      this.pendingNavigations.push(flushedOp, ...unsettledOps);
+      this.pendingReports.push({ id: ++this.nextReportId, operation: flushedOp });
       this.applyRelocation(located, allowReflow);
     } catch {
       // Ignore flush errors when tearing down an incomplete rendition.
@@ -8816,11 +8116,6 @@ export class ReaderSession {
     this.handlingResizedEvent = false;
     this.pendingStageRecoveryPromise = null;
     this.illustrationGeneration += 1;
-    this.dispatchedTurnSequence = this.turnSequence;
-    this.resolvedTurnSequence = this.turnSequence;
-    this.queuedReportTurnSequence = this.turnSequence;
-    this.pageTurnTargetSequence = this.turnSequence;
-    this.inFlightTurnSequences.length = 0;
     this.pendingReports.length = 0;
     this.appliedLayoutState = null;
     this.invalidateTextNodeCache();
@@ -8897,7 +8192,12 @@ export class ReaderSession {
     }
     this.resizingViews.clear();
     this.pendingSelectionCancels.clear();
-    this.rendition?.destroy();
+    try {
+      this.rendition?.destroy();
+    } catch {
+      // EPUB.js can throw when teardown precedes attachment of its view manager.
+      // Continue releasing application state and preserve the original open failure.
+    }
     this.resizeObserver?.disconnect();
     this.resizeObserver = null;
     this.viewportSize = null;
@@ -8939,13 +8239,15 @@ export class ReaderSession {
     this.onLocation = null;
     this.onSelection = undefined;
     this.current = null;
+    this.lastDisplayAborted = false;
     this.initialRestoreReportedCfi = null;
-    this.resetUserNavigationMetadata();
+    this.suppressUserReportBindingCount = 0;
     this.pendingLinkOperation = null;
     this.inResizeExecution = false;
     this.activeJump = null;
     this.pendingJumpOperation = null;
     this.settledJumpLocation = null;
+    this.clearPendingUserNavigation(true);
     this.appearance = null;
     this.themeCss = '';
     this.appliedThemeKey = null;
@@ -8977,10 +8279,7 @@ export class ReaderSession {
     ]);
     this.createdBlobUrls.clear();
     for (const url of urls) {
-      if (typeof url === 'string' && url.startsWith('blob:')) {
-        forgetTrackedObjectUrlPayload(url);
-        URL.revokeObjectURL(url);
-      }
+      if (typeof url === 'string' && url.startsWith('blob:')) URL.revokeObjectURL(url);
     }
     if (!this.bookDestroyed) {
       this.bookDestroyed = true;
@@ -9357,9 +8656,13 @@ export class ReaderSession {
     if (view.contents) this.cleanupContents(view.contents as unknown as Contents);
   }
 
+  private frameTitle(): string {
+    return this.title.trim() || 'Book content';
+  }
+
   private async prepareContents(contents: Contents): Promise<void> {
     const readiness = this.getContentReadiness(contents);
-    const frame = contents.window?.frameElement as Node | null | undefined;
+    const frame = contents.window?.frameElement;
     if (frame) this.contentsFrames.set(contents, frame);
     disableEpubSelectionListeners(contents as unknown as EpubRuntimeContents);
     const preHardeningLinks = this.contentLinkStates.get(contents);
@@ -9372,6 +8675,7 @@ export class ReaderSession {
     this.wrapContentsDestroy(contents);
     this.hardeningContents.add(contents);
     try {
+      if (frame) frame.setAttribute('title', this.frameTitle());
       this.instrumentContentsWritingMode(contents as EpubContentsInternal);
       const mutableContents = contents as Contents & {
         textWidth?: (() => number) & { _isMockFunction?: boolean };
@@ -9470,31 +8774,34 @@ export class ReaderSession {
 
   private async loadArchiveStylesheet(url: URL): Promise<string | null> {
     if (url.protocol !== 'blob:') return null;
-    const book = this.book as typeof this.book & {
-      archive?: { getText?: (path: string) => Promise<string> | undefined };
-      resources?: {
-        urls?: string[];
-        replacementUrls?: string[];
-        substitute?: (content: string, path?: string) => string;
-      };
+    const book = this.book as unknown as EpubBookLike & {
       resolve?: (path: string, absolute?: boolean) => string;
     };
-    const urls = book.resources?.urls;
-    const replacements = book.resources?.replacementUrls;
-    if (!urls || !replacements || typeof book.archive?.getText !== 'function') return null;
-    const index = replacements.indexOf(url.href);
-    const assetHref = index >= 0 ? urls[index] : undefined;
-    if (!assetHref) return null;
+    const resources = book.resources;
+    const archive = book.archive;
+    if (
+      !Array.isArray(resources?.urls) ||
+      !Array.isArray(resources.replacementUrls) ||
+      typeof archive?.getText !== 'function'
+    )
+      return null;
+    const index = resources.replacementUrls.indexOf(url.href);
+    const assetHref = resources.urls[index];
+    if (typeof assetHref !== 'string' || !assetHref) return null;
     const archivePath =
       typeof book.resolve === 'function' ? book.resolve(assetHref, false) : assetHref;
     try {
-      const raw = await book.archive.getText(archivePath);
+      const raw = await archive.getText(archivePath);
       if (typeof raw !== 'string') return null;
-      const substituted =
-        typeof book.resources?.substitute === 'function'
-          ? book.resources.substitute(raw, archivePath)
-          : raw;
-      return sanitizeCss(substituted);
+      const manifest = buildManifestAssetLookup(book.resources, (href) =>
+        typeof book.resolve === 'function' ? book.resolve(href, false) : href,
+      );
+      return sanitizeCss(raw, url.href, (reference) =>
+        rewriteArchivedCssResource(reference, archive, archivePath, null, {
+          baseURI: url.href,
+          lookupAssetUrl: manifest?.lookup,
+        }),
+      );
     } catch {
       return null;
     }
@@ -9944,7 +9251,6 @@ export class ReaderSession {
   private trackCreatedBlobUrl(url: unknown, onRevoked?: () => void): string | null {
     if (typeof url !== 'string' || !url.startsWith('blob:')) return null;
     if (this.destroyed) {
-      forgetTrackedObjectUrlPayload(url);
       URL.revokeObjectURL(url);
       this.createdBlobUrls.delete(url);
       this.stylesheetCache.delete(url);
@@ -9957,31 +9263,29 @@ export class ReaderSession {
 
   private installArchiveUrlTracker(target: unknown): void {
     const archive = target as EpubArchiveLike | null;
-    if (!archive || typeof archive !== 'object') return;
-    const book = this.book as unknown as EpubBookLike | undefined;
-    const manifestMimeLookup = buildManifestMimeLookup(
-      book?.packaging?.manifest ?? book?.resources?.manifest,
-      book?.path?.resolve?.bind(book.path) ?? book?.resources?.settings?.resolver,
-      book?.path?.directory,
-    );
-    installCanonicalArchiveNormalization(
-      archive,
-      {
-        isDestroyed: () => this.destroyed,
-        trackBlobUrl: (url, onRevoked) => this.trackCreatedBlobUrl(url, onRevoked),
-      },
-      manifestMimeLookup,
-    );
+    if (!archive || typeof archive !== 'object' || this.patchedArchives.has(archive)) return;
     this.patchedArchives.add(archive);
+    const originalCreateUrl = archive.createUrl;
+    if (typeof originalCreateUrl !== 'function') return;
+    archive.createUrl = async (url: string, options?: { base64?: boolean | undefined }) => {
+      if (this.destroyed) return '';
+      const created = await originalCreateUrl.call(archive, url, options);
+      if (typeof created === 'string' && created.startsWith('blob:')) {
+        const tracked = this.trackCreatedBlobUrl(created, () => {
+          if (archive.urlCache && archive.urlCache[url] === created) {
+            delete archive.urlCache[url];
+          }
+        });
+        if (!tracked) return '';
+      }
+      return created;
+    };
   }
 
   private installResourceCssSanitizer(target: unknown): void {
     const resources = target as EpubResourcesLike | null;
     if (!resources || typeof resources !== 'object' || this.patchedResources.has(resources)) return;
     this.patchedResources.add(resources);
-
-    const book = this.book as unknown as EpubBookLike | undefined;
-    const packageDirectory = book?.path?.directory;
 
     if (resources.settings?.archive) {
       this.installArchiveUrlTracker(resources.settings.archive);
@@ -9992,7 +9296,6 @@ export class ReaderSession {
 
     const revokeBlobUrl = (url: unknown, archiveCache?: Record<string, string>): void => {
       if (typeof url !== 'string' || !url.startsWith('blob:')) return;
-      forgetTrackedObjectUrlPayload(url);
       URL.revokeObjectURL(url);
       this.createdBlobUrls.delete(url);
       this.stylesheetCache.delete(url);
@@ -10012,9 +9315,6 @@ export class ReaderSession {
         : null;
       if (Array.isArray(resources.urls) && Array.isArray(resources.replacementUrls)) {
         const replacementList = resources.replacementUrls as Array<string | undefined>;
-        while (replacementList.length < resources.urls.length) {
-          replacementList.push('');
-        }
         resources.urls.forEach((href, index) => {
           const isCssEntry =
             typeof href === 'string' && (cssSet ? cssSet.has(href) : /\.css(?:[?#]|$)/i.test(href));
@@ -10043,27 +9343,14 @@ export class ReaderSession {
     if (typeof originalResourceCreateUrl === 'function') {
       resources.createUrl = async (url: string) => {
         if (this.destroyed) return '';
-        const canonicalRequested =
-          typeof url === 'string' ? (resolveEpubArchivePath(url, '/', true) ?? url) : '';
         const isCssResource =
           typeof url === 'string' &&
           (/\.css(?:[?#]|$)/i.test(url) ||
             (Array.isArray(resources.cssUrls) &&
               typeof resources.settings?.resolver === 'function' &&
-              resources.cssUrls.some((href) => {
-                if (typeof href !== 'string') return false;
-                try {
-                  const resolvedCss = resources.settings?.resolver?.(href);
-                  if (!resolvedCss) return false;
-                  return (
-                    resolvedCss === url ||
-                    (resolveEpubArchivePath(resolvedCss, '/', true) ?? resolvedCss) ===
-                      canonicalRequested
-                  );
-                } catch {
-                  return false;
-                }
-              })));
+              resources.cssUrls.some(
+                (href) => typeof href === 'string' && resources.settings?.resolver?.(href) === url,
+              )));
         if (isCssResource) return '';
         const created = await originalResourceCreateUrl.call(resources, url);
         if (typeof created === 'string' && created.startsWith('blob:')) {
@@ -10074,7 +9361,42 @@ export class ReaderSession {
       };
     }
 
-    installNonShiftingResourceReplacements(resources, () => this.destroyed, packageDirectory);
+    resources.replacements = async () => {
+      const urls = Array.isArray(resources.urls) ? resources.urls : [];
+      if (this.destroyed) return [];
+      if (resources.settings?.replacements === 'none') return urls;
+      const cssUrls = new Set(
+        Array.isArray(resources.cssUrls)
+          ? resources.cssUrls.filter((entry): entry is string => typeof entry === 'string')
+          : [],
+      );
+      const resolveHref = resources.settings?.resolver;
+      const replacementUrls = await Promise.all(
+        urls.map(async (href) => {
+          if (
+            this.destroyed ||
+            typeof href !== 'string' ||
+            !href ||
+            cssUrls.has(href) ||
+            /\.css(?:[?#]|$)/i.test(href) ||
+            typeof resources.createUrl !== 'function'
+          ) {
+            return '';
+          }
+          const resolved = resolveResourceManifestHref(href, resolveHref);
+          if (!resolved) return '';
+          try {
+            const replacement = await resources.createUrl(resolved);
+            return typeof replacement === 'string' ? replacement : '';
+          } catch {
+            return '';
+          }
+        }),
+      );
+      if (this.destroyed) return [];
+      resources.replacementUrls = replacementUrls;
+      return replacementUrls;
+    };
 
     const mintCssUrl = (sanitized: string): string | undefined => {
       if (this.destroyed) return undefined;
@@ -10089,23 +9411,6 @@ export class ReaderSession {
         this.stylesheetCache,
       );
       return sanitizedUrl;
-    };
-
-    const buildManifestAssetLookup = (
-      resolveHref: (path: string) => string,
-      archiveSource?: EpubArchiveLike | undefined,
-    ):
-      { lookup: (archivePathname: string) => string | undefined; cacheKey: string } | undefined => {
-      if (!Array.isArray(resources.urls) || !Array.isArray(resources.replacementUrls)) {
-        return undefined;
-      }
-      const index = buildCanonicalBookAssetIndex(
-        resources,
-        archiveSource,
-        resolveHref,
-        packageDirectory,
-      );
-      return index;
     };
 
     const loadSanitizedResourceCss = async (
@@ -10138,16 +9443,13 @@ export class ReaderSession {
       const archiveSource =
         (archiveOverride as EpubArchiveLike | undefined) ?? resources.settings?.archive;
       if (archiveSource && typeof archiveSource.getText === 'function') {
-        const stylesheetPathname =
-          resolveEpubArchivePath(absolute, '/', true) ??
-          resolveArchiveUrl(absolute, '/')?.pathname ??
-          null;
-        if (!stylesheetPathname) return null;
+        const archiveUrl = resolveArchiveUrl(absolute, '/');
+        if (!archiveUrl) return null;
         try {
-          const manifestAssets = buildManifestAssetLookup(resolveHref, archiveSource);
+          const manifestAssets = buildManifestAssetLookup(resources, resolveHref);
           return await loadArchivedStylesheet(
             archiveSource,
-            stylesheetPathname,
+            archiveUrl.pathname,
             null,
             this.stylesheetCache,
             {
@@ -10166,11 +9468,10 @@ export class ReaderSession {
       }
 
       if (typeof resources.settings?.request !== 'function') return null;
-      if (typeof resources.substitute !== 'function') return null;
-      const substituteFn = resources.substitute.bind(resources);
+      const manifest = buildManifestAssetLookup(resources, resolveHref);
       try {
         return await rememberCachedStylesheet(
-          `resource:${absolute}`,
+          `resource:${absolute}:${manifest?.cacheKey ?? ''}`,
           async () => {
             if (this.destroyed) {
               throw createAbortedSpineSanitizeError();
@@ -10185,9 +9486,11 @@ export class ReaderSession {
             if (rawText.length > MAX_CSS_INPUT_LENGTH) {
               throw new CssComplexityLimitError();
             }
-            const substituted = substituteFn(rawText, absolute);
-            return sanitizePlainOrTokenizedCss(substituted, baseOrigin(), (reference) =>
-              defaultCssResourceResolver(reference, baseOrigin()),
+            return sanitizePlainOrTokenizedCss(rawText, baseOrigin(), (reference) =>
+              rewriteArchivedCssResource(reference, {}, absolute, null, {
+                baseURI: baseOrigin(),
+                lookupAssetUrl: manifest?.lookup,
+              }),
             );
           },
           this.stylesheetCache,
@@ -10796,6 +10099,7 @@ export class ReaderSession {
     let destroyed = false;
     let displayInFlight = false;
     let callerAwaitsDisplay = false;
+    let viewGeneration = 0;
     let owningTurn: ReaderSession['activeTurn'] = null;
     let activeDisplaying: ExpandableRendition['displaying'] = undefined;
     let rejectDestroyed: (reason?: unknown) => void = () => {};
@@ -10821,6 +10125,16 @@ export class ReaderSession {
       destroyed = true;
       if (!displayInFlight) return;
       recordTurnAbort();
+      if (!callerAwaitsDisplay) {
+        this.cancelNavigationOperation(viewGeneration, true);
+        if (
+          this.pendingLinkOperation &&
+          !this.pendingLinkOperation.displayControlled &&
+          this.pendingLinkOperation.generation === viewGeneration
+        ) {
+          this.pendingLinkOperation = null;
+        }
+      }
       const error = createAbortedViewDisplayError();
       const expandableRendition = this.rendition as unknown as ExpandableRendition | null;
       if (expandableRendition && expandableRendition.displaying === activeDisplaying) {
@@ -10853,6 +10167,12 @@ export class ReaderSession {
           createdDisplayOwned ??
           this.displayOperationCount > 0;
         activeDisplaying = (this.rendition as unknown as ExpandableRendition | null)?.displaying;
+        viewGeneration =
+          (activeDisplaying && typeof activeDisplaying === 'object'
+            ? this.displayingGenerations.get(activeDisplaying)
+            : undefined) ??
+          this.pendingNavigations[0]?.generation ??
+          this.locationGeneration;
         let awaitedReadiness: ContentReadiness | undefined;
         displayInFlight = true;
         this.pendingViewWaits.add(abortPendingDisplay);
@@ -11367,7 +10687,6 @@ export class ReaderSession {
     ) {
       if (illustration.revokeOnClose && illustration.src.startsWith('blob:')) {
         URL.revokeObjectURL(illustration.src);
-        this.createdBlobUrls.delete(illustration.src);
       }
       return;
     }
@@ -11376,10 +10695,10 @@ export class ReaderSession {
 
   private async extractIllustration(
     element: Element,
-    contents?: Contents,
+    contents: Contents,
   ): Promise<ReaderIllustration | null> {
-    const doc = contents?.document ?? element.ownerDocument;
-    const win = contents?.window ?? doc?.defaultView ?? null;
+    const doc = contents.document ?? element.ownerDocument;
+    const win = contents.window ?? doc?.defaultView ?? null;
     if (!doc) return null;
 
     if (element.localName === 'img') {
@@ -11435,18 +10754,8 @@ export class ReaderSession {
       const clonedSvg = scratchDoc.importNode(rootSvg, true) as Element;
       clonedSvg.querySelectorAll('foreignObject').forEach((node) => node.remove());
       scratchDoc.body.appendChild(clonedSvg);
-      const book = this.book as unknown as EpubBookLike | undefined;
-      const assetIndex =
-        book?.resources || book?.archive?.urlCache
-          ? buildCanonicalBookAssetIndex(
-              book.resources,
-              book.archive,
-              book.resources?.settings?.resolver ?? book.path?.resolve?.bind(book.path),
-              book.path?.directory,
-            )
-          : null;
       await sanitizeEpubDocument(scratchDoc, this.stylesheetCache);
-      await inlineLocalSvgImages(clonedSvg, doc, win, this.stylesheetCache, assetIndex?.lookup);
+      await inlineLocalSvgImages(clonedSvg, doc, win);
 
       clonedSvg.setAttribute('xmlns', 'http://www.w3.org/2000/svg');
       const hasXlinkHref =
@@ -11467,7 +10776,6 @@ export class ReaderSession {
       const serialized = new XMLSerializer().serializeToString(clonedSvg);
       const blob = new Blob([serialized], { type: 'image/svg+xml;charset=utf-8' });
       const src = URL.createObjectURL(blob);
-      if (!this.trackCreatedBlobUrl(src)) return null;
       return {
         src,
         alt,
@@ -11766,7 +11074,7 @@ export class ReaderSession {
   ): Promise<void> {
     if (!this.rendition) return;
     try {
-      const pending = this.navigateToTarget(cfi, false);
+      const pending = this.navigateToTarget(cfi, false, 'page', cfi);
       const generation = this.locationGeneration;
       if (!(await pending) || !this.isCurrentLocationOperation(generation)) return;
       this.syncViewportScrollAndLinks(contents);
@@ -11810,15 +11118,6 @@ export class ReaderSession {
     return this.epubContainer;
   }
 
-  private hasPendingNavigation(): boolean {
-    return (
-      this.hasPendingTurnSequence() ||
-      this.pendingLinkOperation !== null ||
-      this.activeJump !== null ||
-      this.pendingJumpOperation !== null
-    );
-  }
-
   private syncScrollLock(contents?: Contents): void {
     const container = this.bindEpubContainer(contents);
     if (container) {
@@ -11852,7 +11151,7 @@ export class ReaderSession {
 
   private isProgrammaticScrollAllowed(): boolean {
     const displaying = (this.rendition as unknown as ExpandableRendition | null)?.displaying;
-    return this.displayOperationCount > 0 || this.hasPendingNavigation() || Boolean(displaying);
+    return this.displayOperationCount > 0 || this.hasPendingUserNavigation() || Boolean(displaying);
   }
 
   private async runDisplayOperation<T>(operation: () => Promise<T>): Promise<T> {
@@ -12373,19 +11672,19 @@ export class ReaderSession {
     this.syncImmediateRestoreLocation(generation);
   }
 
-  private shouldDeferViewportResize(): boolean {
+  private shouldDeferViewportResize(ignorePendingPageTurn = false): boolean {
     return (
       !this.isRenditionManagerReady() ||
-      (this.activeTargetOperations === 0 && this.hasPendingPageTurn())
+      (!ignorePendingPageTurn && this.activeTargetOperations === 0 && this.hasPendingPageTurn())
     );
   }
 
-  private flushPendingViewportResize(): boolean {
-    if (this.shouldDeferViewportResize()) return false;
+  private flushPendingViewportResize(ignorePendingPageTurn = false): boolean {
+    if (this.shouldDeferViewportResize(ignorePendingPageTurn)) return false;
     const revisionBefore = this.resizeRevision;
     if (this.pendingLayoutSync && this.rendition) {
       this.pendingManagerResize = null;
-      this.flushPendingLayoutSync();
+      this.flushPendingLayoutSync(ignorePendingPageTurn);
       return this.resizeRevision !== revisionBefore;
     }
     if (this.pendingManagerResize) {
@@ -12400,10 +11699,15 @@ export class ReaderSession {
       const height = Math.floor(rect?.height ?? 0);
       if (width > 0 && height > 0 && this.rendition) {
         this.viewportSize = { width, height };
-        this.syncPaginationLayout(this.appearance ?? defaultAppearance);
+        this.syncPaginationLayout(this.appearance ?? defaultAppearance, ignorePendingPageTurn);
         return this.resizeRevision !== revisionBefore;
       }
-      this.getManager()?.resize?.();
+      this.inResizeExecution = true;
+      try {
+        this.getManager()?.resize?.();
+      } finally {
+        this.inResizeExecution = false;
+      }
       return true;
     }
     return false;
@@ -12464,7 +11768,7 @@ export class ReaderSession {
     }
   }
 
-  private syncPaginationLayout(appearance: Appearance): void {
+  private syncPaginationLayout(appearance: Appearance, ignorePendingPageTurn = false): void {
     const viewportWidth = this.viewportSize?.width ?? 0;
     const viewportHeight = this.viewportSize?.height ?? 0;
     const nextLayout = resolveReaderPaginationLayout(viewportWidth, viewportHeight, appearance);
@@ -12484,7 +11788,7 @@ export class ReaderSession {
       this.applyPreDisplayStageSettings(appearance);
       return;
     }
-    if (this.shouldDeferViewportResize()) {
+    if (this.shouldDeferViewportResize(ignorePendingPageTurn)) {
       this.pendingLayoutSync = true;
       return;
     }
@@ -12492,9 +11796,9 @@ export class ReaderSession {
     this.resizeStage(nextLayout.stageWidth, nextLayout.stageHeight);
   }
 
-  private flushPendingLayoutSync(): void {
+  private flushPendingLayoutSync(ignorePendingPageTurn = false): void {
     if (!this.pendingLayoutSync || !this.rendition) return;
-    this.syncPaginationLayout(this.appearance ?? defaultAppearance);
+    this.syncPaginationLayout(this.appearance ?? defaultAppearance, ignorePendingPageTurn);
   }
 
   private applyRenditionGapAndSpread(gap: number, minSpreadWidth: number): void {
@@ -12653,25 +11957,105 @@ export class ReaderSession {
     serverXPath: string | null,
     serverPercentage: number | null,
     restoreGeneration: number,
-  ): Promise<boolean> {
+  ): Promise<{ displayed: boolean; restoredSaved: boolean }> {
     if (cfi) {
       try {
-        if (await this.displayAtGeneration(cfi, restoreGeneration)) return true;
+        if (
+          (await this.validateSavedCfi(cfi, restoreGeneration)) &&
+          (await this.displayAtGeneration(cfi, restoreGeneration))
+        ) {
+          return { displayed: true, restoredSaved: true };
+        }
       } catch (error) {
         if (this.spineSanitizerError) throw this.spineSanitizerError;
         void error;
         // A saved CFI can name a section removed in a newer copy of the EPUB.
       }
     }
-    if (serverXPath && (await this.displayXPath(serverXPath, restoreGeneration))) return true;
+    if (serverXPath && (await this.displayXPath(serverXPath, restoreGeneration))) {
+      return { displayed: true, restoredSaved: true };
+    }
     if (
       serverPercentage &&
       serverPercentage > 0 &&
       (await this.displayPercentage(serverPercentage, restoreGeneration))
     ) {
-      return true;
+      return { displayed: true, restoredSaved: true };
     }
-    return this.displayAtGeneration(undefined, restoreGeneration);
+    return {
+      displayed: await this.displayAtGeneration(undefined, restoreGeneration),
+      restoredSaved: false,
+    };
+  }
+
+  private async validateSavedCfi(cfi: string, generation: number): Promise<boolean> {
+    const cfiIndex = parseCfiSpineIndex(cfi);
+    if (cfiIndex === null) return false;
+    const section = this.getSpine().sections[cfiIndex];
+    if (!section) return false;
+
+    const CfiClass = (ePub as unknown as { CFI?: EpubCfiRuntimeConstructor }).CFI;
+    if (typeof CfiClass !== 'function') return true;
+
+    const wasLoaded = Boolean(section.contents && section.document);
+    try {
+      if (!wasLoaded) {
+        const request = this.book.load.bind(this.book) as (url: string) => Promise<Document>;
+        await section.load(request);
+      }
+      if (!this.isCurrentLocationOperation(generation) || !section.document) return false;
+      const parsed = new CfiClass(cfi);
+      if (
+        !parsed.isCfiString(cfi) ||
+        parsed.range ||
+        parsed.spinePos !== section.index ||
+        !Array.isArray(parsed.path?.steps)
+      ) {
+        return false;
+      }
+      const root = section.document.documentElement;
+      if (!root) return false;
+      let current: Node | null = root;
+      for (let index = 0; index < parsed.path.steps.length; index += 1) {
+        const step = parsed.path.steps[index];
+        if (!step || !Number.isInteger(step.index) || step.index < 0 || !current) return false;
+        if (step.type === 'element') {
+          if (current.nodeType !== Node.ELEMENT_NODE) return false;
+          const parent = current as Element;
+          if (step.id) {
+            const indexed = parent.children[step.index];
+            const byId =
+              indexed?.getAttribute('id') === step.id
+                ? indexed
+                : root.ownerDocument.getElementById(step.id);
+            if (!byId || !root.contains(byId)) return false;
+            current = byId;
+          } else {
+            current = parent.children[step.index] ?? null;
+          }
+        } else {
+          if (index !== parsed.path.steps.length - 1 || current.nodeType !== Node.ELEMENT_NODE) {
+            return false;
+          }
+          const textNodes: Text[] = [];
+          for (const child of current.childNodes) {
+            if (child.nodeType === Node.TEXT_NODE) textNodes.push(child as Text);
+          }
+          current = textNodes[step.index] ?? null;
+        }
+      }
+      if (!current) return false;
+      const offset = parsed.path.terminal?.offset ?? null;
+      if (offset === null) return true;
+      if (!Number.isInteger(offset) || offset < 0) return false;
+      return current.nodeType === Node.TEXT_NODE
+        ? offset <= (current as Text).data.length
+        : current.nodeType === Node.ELEMENT_NODE && offset <= current.childNodes.length;
+    } catch {
+      return false;
+    } finally {
+      if (!wasLoaded) section.unload();
+    }
   }
 
   private snapshotTargetLocation(): Location | null {
@@ -12695,16 +12079,6 @@ export class ReaderSession {
     } as Location;
   }
 
-  private clearUserNavigationState(): void {
-    this.dispatchedTurnSequence = this.turnSequence;
-    this.resolvedTurnSequence = this.turnSequence;
-    this.queuedReportTurnSequence = this.turnSequence;
-    this.pageTurnTargetSequence = this.turnSequence;
-    this.inFlightTurnSequences.length = 0;
-    this.pendingReports.length = 0;
-    this.resetUserNavigationMetadata();
-  }
-
   private async restoreSnapshotAfterResize(
     priorLocation: Location | null,
     generation: number,
@@ -12719,7 +12093,7 @@ export class ReaderSession {
     ) {
       return;
     }
-    this.clearUserNavigationState();
+    this.cancelNavigationOperation(generation, false);
     this.current = priorLocation;
     if ('manager' in rendition || 'location' in rendition) {
       setWritableRenditionLocation(rendition, priorLocation);
@@ -12901,6 +12275,7 @@ export class ReaderSession {
       }
       const resizeRevisionBefore = this.resizeRevision;
       this.activeTargetOperations += 1;
+      this.suppressUserReportBindingCount += 1;
       try {
         const isSyncNav = this.activeNavigationGeneration === generation;
         if (isSyncNav) this.synchronousNavigationDepth += 1;
@@ -12942,6 +12317,7 @@ export class ReaderSession {
         }
         throw error;
       } finally {
+        this.suppressUserReportBindingCount = Math.max(0, this.suppressUserReportBindingCount - 1);
         this.activeTargetOperations = Math.max(0, this.activeTargetOperations - 1);
         if (this.activeTargetOperations === 0) this.flushPreReflowCaptures();
       }
@@ -13215,7 +12591,18 @@ export class ReaderSession {
           const currentPageIndex = renderedPosition.pageIndex;
           const targetPageIndex = resolveSectionPageIndex(target.sectionProgress, totalPages);
           if (targetPageIndex !== currentPageIndex) {
+            const manager = (
+              this.rendition as unknown as {
+                manager?: {
+                  layout?: { delta?: number };
+                  moveTo?: (offset: { left: number; top: number }, width?: number) => void;
+                };
+              }
+            )?.manager;
+            const canMoveIntraSection =
+              (manager?.layout?.delta ?? 0) > 0 && typeof manager?.moveTo === 'function';
             if (
+              canMoveIntraSection &&
               !(await this.moveToSectionPage(targetPageIndex, totalPages, generation, section.href))
             ) {
               if (this.resizeRevision !== revisionAtAttemptStart) continue;
@@ -13392,7 +12779,7 @@ export class ReaderSession {
     }
   }
 
-  private enqueueNavigationDispatchMarker(generation: number, sequence: number): void {
+  private enqueueNavigationDispatchMarker(operation: PendingNavigationOperation): void {
     const queue = (
       this.rendition as
         | (Rendition & {
@@ -13403,89 +12790,189 @@ export class ReaderSession {
     if (typeof queue?.enqueue === 'function') {
       void queue
         .enqueue(() => {
-          if (!this.isCurrentLocationOperation(generation) || !this.hasPendingTurnSequence()) {
-            return;
+          if (operation.aborted || !this.pendingNavigations.includes(operation)) return;
+          const latestStart =
+            this.readCurrentRenditionLocation()?.start ??
+            this.current?.start ??
+            this.rendition?.location?.start;
+          if (latestStart && this.pendingNavigations[0] === operation) {
+            operation.initialStart = { cfi: latestStart.cfi, href: latestStart.href };
           }
-          if (!this.lastReportedUserCfi) {
-            this.userNavigationStartCfi =
-              this.readCurrentRenditionLocation()?.start.cfi ??
-              this.current?.start.cfi ??
-              this.rendition?.location?.start.cfi ??
-              this.userNavigationStartCfi;
-          }
-          if (sequence > this.dispatchedTurnSequence) {
-            this.dispatchedTurnSequence = sequence;
-          }
+          operation.dispatched = true;
         })
         .catch(() => {});
       return;
     }
-    if (sequence > this.dispatchedTurnSequence) {
-      this.dispatchedTurnSequence = sequence;
+    operation.dispatched = true;
+  }
+
+  private isOperationActive(operation: PendingNavigationOperation): boolean {
+    return (
+      !this.destroyed &&
+      this.rendition !== null &&
+      !operation.aborted &&
+      operation.generation > this.lastRestoreGeneration
+    );
+  }
+
+  private runTrackedDisplayOperation<T>(generation: number, display: () => Promise<T>): Promise<T> {
+    const isSyncNav = this.activeNavigationGeneration === generation;
+    if (isSyncNav) this.synchronousNavigationDepth += 1;
+    let operationPromise: Promise<T>;
+    try {
+      operationPromise = this.runDisplayOperation(() => {
+        const expandable = this.rendition as unknown as ExpandableRendition | null;
+        const previousDisplaying = expandable?.displaying;
+        const pending = display();
+        const currentDisplaying = expandable?.displaying;
+        if (
+          currentDisplaying &&
+          typeof currentDisplaying === 'object' &&
+          currentDisplaying !== previousDisplaying
+        ) {
+          this.displayingGenerations.set(currentDisplaying, generation);
+        }
+        return pending;
+      });
+    } finally {
+      if (isSyncNav) {
+        this.synchronousNavigationDepth = Math.max(0, this.synchronousNavigationDepth - 1);
+      }
+    }
+    return operationPromise;
+  }
+
+  private completeNavigationOperation(operation: PendingNavigationOperation): void {
+    operation.dispatched = true;
+    operation.completed = true;
+    operation.completedResizeRevision = this.resizeRevision;
+    if (!operation.aborted && !operation.reportQueued && this.pendingNavigations[0] === operation) {
+      const immediateLocation = this.readCurrentRenditionLocation();
+      const baselineCfi = this.current?.start.cfi ?? operation.initialStart?.cfi ?? null;
+      if (
+        immediateLocation &&
+        (immediateLocation.start.cfi !== baselineCfi ||
+          (operation.origin === 'return' &&
+            operation.targetCfi !== null &&
+            immediateLocation.start.cfi === operation.targetCfi))
+      ) {
+        this.applyRelocation?.(immediateLocation, true);
+      }
     }
   }
 
-  private finishImmediateUserNavigation(generation: number, sequence: number): void {
-    if (this.isCurrentLocationOperation(generation) && this.resolvedTurnSequence < sequence) {
-      if (sequence > this.dispatchedTurnSequence) {
-        this.dispatchedTurnSequence = sequence;
+  private async displayOperationAtGeneration(
+    target: string,
+    operation: PendingNavigationOperation,
+  ): Promise<boolean> {
+    for (
+      let attempt = 0;
+      attempt < MAX_RESIZE_DISPLAY_ATTEMPTS && this.isOperationActive(operation);
+      attempt += 1
+    ) {
+      const rendition = this.rendition;
+      if (!rendition) return false;
+      if (attempt > 0) {
+        operation.reportQueued = false;
       }
-      if (!this.rendition || !this.patchedRenditions.has(this.rendition)) {
-        const immediateLocation = this.readCurrentRenditionLocation();
-        const compareCfi =
-          this.lastReportedUserCfi ??
-          this.userNavigationStartCfi ??
-          this.current?.start.cfi ??
-          null;
-        const moved = compareCfi
-          ? immediateLocation?.start.cfi !== compareCfi
-          : !this.reflowPending;
-        if (immediateLocation && moved) {
-          this.applyRelocation?.(immediateLocation, true);
+      if (!this.current?.start?.cfi && !rendition.location?.start?.cfi) {
+        this.initialDisplayTarget = target;
+      }
+      const resizeRevisionBefore = this.resizeRevision;
+      this.activeTargetOperations += 1;
+      try {
+        await this.runTrackedDisplayOperation(operation.generation, () => {
+          const prevEnqueuing = this.enqueuingAwaitedDisplay;
+          this.enqueuingAwaitedDisplay = true;
+          try {
+            return rendition.display(target);
+          } finally {
+            this.enqueuingAwaitedDisplay = prevEnqueuing;
+          }
+        });
+        if (!this.isOperationActive(operation)) {
+          this.lastDisplayAborted = true;
+          return false;
         }
+        if (this.resizeRevision !== resizeRevisionBefore) {
+          if (!this.isCurrentLocationOperation(operation.generation)) {
+            this.lastDisplayAborted = true;
+            return false;
+          }
+          continue;
+        }
+        if (!this.hasDisplayedManagerView(rendition)) {
+          this.lastDisplayAborted = true;
+          return false;
+        }
+        return true;
+      } catch (error) {
+        if (this.spineSanitizerError) throw this.spineSanitizerError;
+        if (!this.isOperationActive(operation)) {
+          this.lastDisplayAborted = true;
+          return false;
+        }
+        if (isAbortedViewDisplayError(error)) {
+          if (
+            this.isCurrentLocationOperation(operation.generation) &&
+            this.resizeRevision !== resizeRevisionBefore
+          ) {
+            continue;
+          }
+          this.lastDisplayAborted = true;
+          return false;
+        }
+        if (error instanceof DOMException && error.name === 'AbortError') {
+          this.lastDisplayAborted = true;
+        }
+        throw error;
+      } finally {
+        this.activeTargetOperations = Math.max(0, this.activeTargetOperations - 1);
+        if (this.activeTargetOperations === 0) this.flushPreReflowCaptures();
       }
     }
+    this.lastDisplayAborted = true;
+    return false;
   }
 
   private async navigateToTarget(
     target: string,
     rethrowErrors: boolean,
-    origin: 'navigation' | 'search' = 'navigation',
+    origin: 'page' | 'jump' | 'return' | 'search' = 'jump',
+    targetCfi: string | null = null,
   ): Promise<boolean> {
     if (this.pendingLayoutSync || this.pendingManagerResize) {
-      this.pageTurnTargetSequence = this.resolvedTurnSequence;
-      this.flushPendingViewportResize();
+      this.flushPendingViewportResize(true);
     }
     const priorLocation = this.snapshotTargetLocation();
-    const generation = this.beginLocationOperation(true, false);
-    this.activeNavigationGeneration = generation;
-    const sequence = this.turnSequence;
-    this.inFlightTurnSequences.push(sequence);
-    this.userNavigationOrigin = origin;
-    this.enqueueNavigationDispatchMarker(generation, sequence);
+    const operation = this.enqueueNavigationOperation(origin, targetCfi);
+    this.activeNavigationGeneration = operation.generation;
     try {
-      return await this.runTargetOperation(generation, priorLocation, true, async () => {
-        const completed = await this.displayAtGeneration(target, generation);
+      return await this.runTargetOperation(operation.generation, priorLocation, true, async () => {
+        const completed = await this.displayOperationAtGeneration(target, operation);
         if (completed) {
-          this.finishImmediateUserNavigation(generation, sequence);
-        } else if (this.isCurrentLocationOperation(generation) && sequence === this.turnSequence) {
-          this.clearUserNavigationState();
+          this.completeNavigationOperation(operation);
+        } else {
+          this.cancelNavigationOperation(operation.generation, true);
+          this.lastDisplayAborted = true;
         }
         return completed;
       });
     } catch (error) {
-      this.removeSequence(this.inFlightTurnSequences, sequence);
-      if (this.isCurrentLocationOperation(generation) && sequence === this.turnSequence) {
-        this.clearUserNavigationState();
+      const aborted =
+        isAbortedViewDisplayError(error) ||
+        (error instanceof DOMException && error.name === 'AbortError');
+      this.cancelNavigationOperation(operation.generation, aborted);
+      if (aborted) {
+        this.lastDisplayAborted = true;
       }
       if (this.spineSanitizerError) throw this.spineSanitizerError;
       if (rethrowErrors) throw error;
       return false;
     } finally {
-      if (this.activeNavigationGeneration === generation) {
+      if (this.activeNavigationGeneration === operation.generation) {
         this.activeNavigationGeneration = null;
       }
-      this.removeSequence(this.inFlightTurnSequences, sequence);
       if (!this.hasPendingPageTurn()) {
         this.flushPendingViewportResize();
       }
@@ -13494,83 +12981,74 @@ export class ReaderSession {
 
   private async turnByDirection(direction: 'next' | 'previous'): Promise<void> {
     const priorLocation = this.snapshotTargetLocation();
-    const generation = this.beginLocationOperation(true, true);
+    const operation = this.enqueueNavigationOperation('page');
+    const generation = operation.generation;
     this.activeNavigationGeneration = generation;
-    let sequence = this.turnSequence;
-    this.inFlightTurnSequences.push(sequence);
-    this.enqueueNavigationDispatchMarker(generation, sequence);
     try {
       await this.runTargetOperation(generation, priorLocation, false, async () => {
         for (
           let attempt = 0;
-          attempt < MAX_RESIZE_DISPLAY_ATTEMPTS && this.isCurrentLocationOperation(generation);
+          attempt < MAX_RESIZE_DISPLAY_ATTEMPTS && this.isOperationActive(operation);
           attempt += 1
         ) {
           const rendition = this.rendition;
-          if (!rendition) return;
+          if (!rendition) {
+            this.cancelNavigationOperation(generation, true);
+            return;
+          }
+          if (attempt > 0) {
+            operation.reportQueued = false;
+          }
 
           if (priorLocation?.start?.cfi && this.areManagerViewsCleared(rendition)) {
-            this.removeSequence(this.inFlightTurnSequences, sequence);
-            this.clearUserNavigationState();
+            if (!this.isCurrentLocationOperation(generation)) {
+              this.cancelNavigationOperation(generation, true);
+              return;
+            }
+            operation.dispatched = false;
+            operation.reportQueued = false;
             this.current ??= priorLocation;
             setWritableRenditionLocation(rendition, priorLocation);
             const restored = await this.displayAtGeneration(priorLocation.start.cfi, generation);
-            if (!restored || !this.isCurrentLocationOperation(generation)) {
+            if (!restored || !this.isOperationActive(operation)) {
+              this.cancelNavigationOperation(generation, true);
               return;
             }
-            this.turnSequence += 1;
-            sequence = this.turnSequence;
-            this.pageTurnTargetSequence = sequence;
-            this.inFlightTurnSequences.push(sequence);
-            this.userNavigationOrigin = 'navigation';
-            this.pendingLinkOperation = null;
-            this.userNavigationStartCfi =
-              this.current?.start.cfi ??
-              this.rendition?.location?.start.cfi ??
-              priorLocation.start.cfi;
-            this.lastReportedUserCfi = null;
-            this.enqueueNavigationDispatchMarker(generation, sequence);
+            const restoredStart =
+              this.current?.start ?? this.rendition?.location?.start ?? priorLocation.start;
+            operation.initialStart = { cfi: restoredStart.cfi, href: restoredStart.href };
+            this.enqueueNavigationDispatchMarker(operation);
           }
 
           const attemptRevision = this.resizeRevision;
           const turn: NonNullable<ReaderSession['activeTurn']> = { abortedSection: null };
           this.activeTurn = turn;
           try {
-            this.synchronousNavigationDepth += 1;
-            let turnPromise: Promise<unknown>;
-            try {
-              turnPromise = this.runDisplayOperation(() =>
-                direction === 'next' ? rendition.next() : rendition.prev(),
-              );
-            } finally {
-              this.synchronousNavigationDepth = Math.max(0, this.synchronousNavigationDepth - 1);
-            }
-            await turnPromise;
+            await this.runTrackedDisplayOperation(generation, () =>
+              direction === 'next' ? rendition.next() : rendition.prev(),
+            );
           } finally {
             if (this.activeTurn === turn) this.activeTurn = null;
           }
-          if (!this.isCurrentLocationOperation(generation)) return;
+          if (!this.isOperationActive(operation)) {
+            this.cancelNavigationOperation(generation, true);
+            return;
+          }
 
           const abortedSection = turn.abortedSection;
           if (abortedSection) {
-            if (this.resizeRevision === attemptRevision) {
-              if (sequence === this.turnSequence) {
-                this.clearUserNavigationState();
-              }
+            if (
+              this.resizeRevision === attemptRevision ||
+              !this.isCurrentLocationOperation(generation)
+            ) {
+              this.cancelNavigationOperation(generation, true);
               return;
             }
-            if (this.resolvedTurnSequence >= sequence) {
-              this.removeSequence(this.inFlightTurnSequences, sequence);
-              this.turnSequence += 1;
-              sequence = this.turnSequence;
-              this.pageTurnTargetSequence = sequence;
-              this.inFlightTurnSequences.push(sequence);
-            }
-            if (sequence > this.dispatchedTurnSequence) {
-              this.dispatchedTurnSequence = sequence;
-            }
-            this.userNavigationOrigin = 'navigation';
-            this.userNavigationStartCfi ??= priorLocation?.start?.cfi ?? null;
+            operation.dispatched = true;
+            operation.reportQueued = false;
+            operation.initialStart ??= priorLocation?.start
+              ? { cfi: priorLocation.start.cfi, href: priorLocation.start.href }
+              : null;
             if (direction === 'previous') {
               this.pendingPreviousRetry = {
                 generation,
@@ -13579,14 +13057,14 @@ export class ReaderSession {
               };
             }
             try {
-              const completed = await this.displayAtGeneration(abortedSection.href, generation);
+              const completed = await this.displayOperationAtGeneration(
+                abortedSection.href,
+                operation,
+              );
               if (completed) {
-                this.finishImmediateUserNavigation(generation, sequence);
-              } else if (
-                this.isCurrentLocationOperation(generation) &&
-                sequence === this.turnSequence
-              ) {
-                this.clearUserNavigationState();
+                this.completeNavigationOperation(operation);
+              } else {
+                this.cancelNavigationOperation(generation, true);
               }
             } finally {
               if (this.pendingPreviousRetry?.generation === generation) {
@@ -13601,27 +13079,31 @@ export class ReaderSession {
             priorLocation?.start?.cfi &&
             this.areManagerViewsCleared(rendition)
           ) {
+            if (!this.isCurrentLocationOperation(generation)) {
+              this.cancelNavigationOperation(generation, true);
+              return;
+            }
             continue;
           }
 
-          this.finishImmediateUserNavigation(generation, sequence);
+          this.completeNavigationOperation(operation);
           return;
         }
-        if (this.isCurrentLocationOperation(generation) && sequence === this.turnSequence) {
-          this.clearUserNavigationState();
-        }
+        this.cancelNavigationOperation(generation, true);
       });
     } catch (error) {
-      this.removeSequence(this.inFlightTurnSequences, sequence);
-      if (this.isCurrentLocationOperation(generation) && sequence === this.turnSequence) {
-        this.clearUserNavigationState();
+      const aborted =
+        isAbortedViewDisplayError(error) ||
+        (error instanceof DOMException && error.name === 'AbortError');
+      this.cancelNavigationOperation(generation, aborted);
+      if (aborted) {
+        this.lastDisplayAborted = true;
       }
       throw error;
     } finally {
       if (this.activeNavigationGeneration === generation) {
         this.activeNavigationGeneration = null;
       }
-      this.removeSequence(this.inFlightTurnSequences, sequence);
       if (!this.hasPendingPageTurn()) {
         this.flushPendingViewportResize();
       }
@@ -13798,7 +13280,23 @@ export class ReaderSession {
       : !element.closest('[hidden], [inert], [aria-hidden="true"]');
   }
 
-  private beginLocationOperation(userNavigation: boolean, isPageTurn = false): number {
+  private beginRestoreOperation(): number {
+    this.cancelPendingSelections();
+    this.locationGeneration += 1;
+    this.lastRestoreGeneration = this.locationGeneration;
+    this.reflowAnchorCfi = null;
+    this.illustrationGeneration += 1;
+    this.activeJump = null;
+    this.pendingJumpOperation = null;
+    this.settledJumpLocation = null;
+    this.pendingLinkOperation = null;
+    this.pendingReports.length = 0;
+    this.clearPendingUserNavigation(true);
+    this.flushPendingViewportResize();
+    return this.locationGeneration;
+  }
+
+  private beginJumpOperation(): number {
     this.cancelPendingSelections();
     this.locationGeneration += 1;
     this.reflowAnchorCfi = null;
@@ -13807,26 +13305,71 @@ export class ReaderSession {
     this.pendingJumpOperation = null;
     this.settledJumpLocation = null;
     this.pendingLinkOperation = null;
-    if (userNavigation) {
-      const hadPending = this.hasPendingTurnSequence();
-      this.turnSequence += 1;
-      if (isPageTurn) {
-        this.pageTurnTargetSequence = this.turnSequence;
-      }
-      this.userNavigationOrigin = 'navigation';
-      if (!hadPending || !this.userNavigationStartCfi) {
-        this.userNavigationStartCfi = this.resolveCurrentLocation()?.start.cfi ?? null;
-      }
-    } else {
-      this.dispatchedTurnSequence = this.turnSequence;
-      this.resolvedTurnSequence = this.turnSequence;
-      this.queuedReportTurnSequence = this.turnSequence;
-      this.pageTurnTargetSequence = this.turnSequence;
-      this.pendingReports.length = 0;
-      this.resetUserNavigationMetadata();
-      this.flushPendingViewportResize();
-    }
+    this.pendingReports.length = 0;
+    this.clearPendingUserNavigation(true);
+    this.flushPendingViewportResize();
     return this.locationGeneration;
+  }
+
+  private enqueueNavigationOperation(
+    origin: Exclude<ReaderLocationOrigin, 'restore'>,
+    targetCfi: string | null = null,
+  ): PendingNavigationOperation {
+    this.cancelPendingSelections();
+    this.illustrationGeneration += 1;
+    while (
+      this.pendingNavigations.length > 0 &&
+      this.pendingNavigations[0]!.completed &&
+      this.pendingNavigations[0]!.sawPostCompleteSameCfi
+    ) {
+      this.pendingNavigations.shift();
+    }
+    const start =
+      this.current?.start ??
+      this.rendition?.location?.start ??
+      this.readCurrentRenditionLocation()?.start;
+    this.locationGeneration += 1;
+    this.reflowAnchorCfi = null;
+    this.activeJump = null;
+    this.pendingJumpOperation = null;
+    this.settledJumpLocation = null;
+    this.pendingLinkOperation = null;
+    const operation: PendingNavigationOperation = {
+      generation: this.locationGeneration,
+      origin,
+      initialStart: start ? { cfi: start.cfi, href: start.href } : null,
+      targetCfi,
+      dispatched: false,
+      completed: false,
+      completedResizeRevision: null,
+      sawPostCompleteSameCfi: false,
+      reportQueued: false,
+      aborted: false,
+      coalescedCfi: null,
+    };
+    this.pendingNavigations.push(operation);
+    this.enqueueNavigationDispatchMarker(operation);
+    return operation;
+  }
+
+  private cancelNavigationOperation(generation: number, aborted = false): void {
+    const index = this.pendingNavigations.findIndex(
+      (operation) => operation.generation === generation,
+    );
+    if (index < 0) return;
+    const [removed] = this.pendingNavigations.splice(index, 1);
+    if (removed && aborted) {
+      removed.aborted = true;
+    }
+  }
+
+  private clearPendingUserNavigation(aborted = false): void {
+    if (aborted) {
+      for (const operation of this.pendingNavigations) {
+        operation.aborted = true;
+      }
+    }
+    this.pendingNavigations.length = 0;
   }
 
   private sectionHrefForContents(contents?: Contents): string | null {
@@ -13941,7 +13484,7 @@ export class ReaderSession {
     this.activeJump = null;
     this.pendingJumpOperation = null;
     this.settledJumpLocation = null;
-    this.clearUserNavigationState();
+    this.clearPendingUserNavigation(true);
     if (driveDisplay) {
       this.flushPendingViewportResize();
     }
@@ -14099,34 +13642,10 @@ export class ReaderSession {
     return operation;
   }
 
-  private hasPendingTurnSequence(): boolean {
-    return this.resolvedTurnSequence < this.turnSequence;
-  }
-
   private hasPendingPageTurn(): boolean {
-    return this.resolvedTurnSequence < this.pageTurnTargetSequence;
-  }
-
-  private resetUserNavigationMetadata(): void {
-    this.userNavigationStartCfi = null;
-    this.lastReportedUserCfi = null;
-    this.userNavigationOrigin = 'navigation';
-  }
-
-  private advanceResolvedTurnSequence(sequence: number): void {
-    if (sequence > this.resolvedTurnSequence) {
-      this.resolvedTurnSequence = sequence;
-    }
-    if (!this.hasPendingTurnSequence()) {
-      this.queuedReportTurnSequence = this.turnSequence;
-      this.pageTurnTargetSequence = this.resolvedTurnSequence;
-      this.resetUserNavigationMetadata();
-    }
-  }
-
-  private removeSequence(list: number[], sequence: number): void {
-    const index = list.indexOf(sequence);
-    if (index !== -1) list.splice(index, 1);
+    return this.pendingNavigations.some(
+      (operation) => !operation.aborted && operation.origin === 'page',
+    );
   }
 
   private isCurrentLocationOperation(generation: number): boolean {
@@ -14162,7 +13681,11 @@ export class ReaderSession {
 
   private preserveCfi(cfi: string, generation: number): void {
     const rendition = this.rendition;
-    if (!rendition || !this.isCurrentLocationOperation(generation) || this.hasPendingNavigation()) {
+    if (
+      !rendition ||
+      !this.isCurrentLocationOperation(generation) ||
+      this.hasPendingUserNavigation()
+    ) {
       return;
     }
     this.settledJumpLocation = null;
@@ -14256,29 +13779,31 @@ export class ReaderSession {
       this.patchedRenditions.add(rendition);
       const originalReportLocation = rendition.reportLocation.bind(rendition);
       rendition.reportLocation = () => {
-        let sequence = 0;
-        if (this.queuedReportTurnSequence < this.turnSequence) {
-          const nextUnqueued =
-            Math.max(this.resolvedTurnSequence, this.queuedReportTurnSequence) + 1;
-          sequence =
-            this.inFlightTurnSequences.length > 1
-              ? Math.min(this.turnSequence, nextUnqueued)
-              : this.turnSequence;
-          if (sequence > this.queuedReportTurnSequence) {
-            this.queuedReportTurnSequence = sequence;
+        let operation: PendingNavigationOperation | null = null;
+        if (!this.inResizeExecution && this.suppressUserReportBindingCount === 0) {
+          operation =
+            this.pendingNavigations.find((item) => !item.aborted && !item.reportQueued) ?? null;
+          if (operation) {
+            operation.reportQueued = true;
+            operation.dispatched = true;
           }
         }
         const reportId = ++this.nextReportId;
-        this.pendingReports.push({ id: reportId, turnSequence: sequence });
+        this.pendingReports.push({ id: reportId, operation });
         const result = originalReportLocation();
         void Promise.resolve(result).then(() => {
           const finalize = () => {
             const index = this.pendingReports.findIndex((item) => item.id === reportId);
             if (index !== -1) {
               const [removed] = this.pendingReports.splice(index, 1);
-              if (removed && removed.turnSequence > 0) {
-                this.advanceResolvedTurnSequence(removed.turnSequence);
-                this.flushPendingViewportResize();
+              if (removed?.operation) {
+                const navIndex = this.pendingNavigations.indexOf(removed.operation);
+                if (navIndex !== -1 && removed.operation.completed) {
+                  this.pendingNavigations.splice(navIndex, 1);
+                }
+                if (!this.hasPendingPageTurn()) {
+                  this.flushPendingViewportResize();
+                }
               }
             }
           };

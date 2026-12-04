@@ -116,7 +116,12 @@ vi.mock('./lib/database/database', () => ({
   getPreferences: mocks.getPreferences,
   setPreference: mocks.setPreference,
   getBooks: mocks.getBooks,
+  getBookById: vi.fn(async () => null),
   getReadingState: mocks.getReadingState,
+  getSeriesSyncState: vi.fn(async () => ({
+    fingerprints: new Map(),
+    seriesIdsWithBooks: new Set(),
+  })),
   getSyncStatus: mocks.getSyncStatus,
   acceptRemoteProgress: vi.fn(async () => {}),
   isBookDownloadOutdated: vi.fn(() => false),

@@ -15,6 +15,10 @@ const defaultPackageName = process.env.ANDROID_PACKAGE_NAME || 'app.turnleaf.rea
 
 const run = promisify(execFile);
 
+function readStdout(result) {
+  return (typeof result === 'string' ? result : (result?.stdout ?? '')).trim();
+}
+
 export function redactDiagnostics(value) {
   return String(value ?? '')
     .replace(/\\"x-api-key\\"[ \t]*:[ \t]*\\"[^\\"]*\\"/gi, '\\"x-api-key\\":\\"[REDACTED]\\"')
@@ -31,7 +35,7 @@ export function redactDiagnostics(value) {
 
 export async function readProcessPid(adb, packageName) {
   try {
-    return (await adb('shell', 'pidof', packageName)).stdout.trim();
+    return readStdout(await adb('shell', 'pidof', packageName));
   } catch (error) {
     if (
       (error?.code === 1 || error?.code === '1') &&
@@ -45,18 +49,66 @@ export async function readProcessPid(adb, packageName) {
   }
 }
 
+export const readPid = readProcessPid;
+
+export async function collectProcessDiagnostics(adb, packageName) {
+  const [exitInfo, crashes, processEvents] = await Promise.all([
+    adb('shell', 'dumpsys', 'activity', 'exit-info', packageName)
+      .then(readStdout)
+      .catch(() => ''),
+    adb('logcat', '-d', '-b', 'crash', '-t', '80')
+      .then(readStdout)
+      .catch(() => ''),
+    adb('logcat', '-d', '-b', 'main,system', '-t', '500')
+      .then((result) =>
+        readStdout(result)
+          .split('\n')
+          .filter(
+            (line) =>
+              line.includes(packageName) ||
+              line.includes('ActivityManager') ||
+              line.includes('AndroidRuntime') ||
+              line.includes('WindowManager') ||
+              line.includes('Capacitor') ||
+              line.includes('WebView') ||
+              line.includes('chromium') ||
+              line.includes('lowmemorykiller') ||
+              line.includes('lmkd'),
+          )
+          .slice(-40)
+          .join('\n')
+          .trim(),
+      )
+      .catch(() => ''),
+  ]);
+  return redactDiagnostics(
+    [
+      exitInfo ? `Exit info:\n${exitInfo}` : '',
+      crashes ? `Crash log:\n${crashes}` : '',
+      processEvents ? `Process log:\n${processEvents}` : '',
+    ]
+      .filter(Boolean)
+      .join('\n\n'),
+  );
+}
+
 export async function main({
   apkPath = defaultApkPath,
   packageName = defaultPackageName,
   resetData = false,
   serial = process.env.ANDROID_SERIAL,
+  exec = run,
+  resolveSerial = resolveDeviceSerial,
+  wait = delay,
+  checkAccess = access,
+  log = console.log,
 } = {}) {
   const targetApkPath = resolve(apkPath);
   const activity = `${packageName}/app.turnleaf.reader.MainActivity`;
-  const targetSerial = await resolveDeviceSerial({ requestedSerial: serial });
-  const adb = (...args) => run('adb', ['-s', targetSerial, ...args], { timeout: 90_000 });
+  const targetSerial = await resolveSerial({ requestedSerial: serial });
+  const adb = (...args) => exec('adb', ['-s', targetSerial, ...args], { timeout: 90_000 });
 
-  await access(targetApkPath);
+  await checkAccess(targetApkPath);
   await adb('wait-for-device');
   await adb('install', '-r', targetApkPath);
   if (resetData) await adb('shell', 'pm', 'clear', packageName);
@@ -67,24 +119,23 @@ export async function main({
     );
   }
   const firstPid = await readProcessPid(adb, packageName);
-  await delay(3_000);
+  await wait(3_000);
   const appProcess = await readProcessPid(adb, packageName);
   const { stdout: activities } = await adb('shell', 'dumpsys', 'activity', 'activities');
-  const resumed = activities
+  const resumedLines = activities
     .split('\n')
-    .some(
-      (line) =>
-        /(?:topResumedActivity|mResumedActivity)/.test(line) && line.includes(packageName + '/'),
-    );
-  if (!appProcess || firstPid !== appProcess || !resumed) {
-    const { stdout: crashes } = await adb('logcat', '-d', '-b', 'crash', '-t', '60').catch(() => ({
-      stdout: '',
-    }));
-    throw new Error(
-      `Android app ${packageName} did not stay in the foreground.\n${redactDiagnostics(crashes).trim()}`,
-    );
+    .map((line) => line.trim())
+    .filter((line) => /(?:topResumedActivity|mResumedActivity)/.test(line));
+  const resumed = resumedLines.some((line) => line.includes(packageName + '/'));
+  if (!firstPid || !appProcess || firstPid !== appProcess || !resumed) {
+    const processDiagnostics = await collectProcessDiagnostics(adb, packageName);
+    const activeSummary =
+      !resumed && resumedLines.length > 0 ? ` active=${resumedLines.join(' | ')}` : '';
+    const summary = `firstPid=${firstPid || 'none'} currentPid=${appProcess || 'none'} resumed=${resumed}${activeSummary}`;
+    const details = redactDiagnostics([summary, processDiagnostics].filter(Boolean).join('\n\n'));
+    throw new Error(`Android app ${packageName} did not stay in the foreground.\n${details}`);
   }
-  console.log(`Android smoke check passed for ${packageName} (pid ${appProcess}).`);
+  log(`Android smoke check passed for ${packageName} (pid ${appProcess}).`);
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
