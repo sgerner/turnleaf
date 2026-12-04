@@ -732,8 +732,8 @@
 <svelte:window onkeydown={handleAddressEditEscape} />
 
 <main
-  class="mx-auto flex max-w-5xl flex-col px-4 pb-10 sm:px-8 lg:grid lg:grid-cols-2 lg:items-center lg:gap-16 xl:gap-24 {showLanguageSelect
-    ? 'min-h-full pt-[max(3rem,env(safe-area-inset-top))] lg:min-h-full lg:py-16'
+  class="mx-auto flex max-w-5xl flex-col px-4 pb-[calc(2.5rem+max(env(safe-area-inset-bottom,0px),var(--safe-area-inset-bottom,0px)))] sm:px-8 lg:grid lg:grid-cols-2 lg:items-center lg:gap-16 xl:gap-24 {showLanguageSelect
+    ? 'min-h-full pt-[max(3rem,env(safe-area-inset-top,0px),var(--safe-area-inset-top,0px))] lg:min-h-full lg:py-16'
     : 'w-full flex-1 pt-4 lg:py-10'}"
   inert={Boolean(pendingContinuityConfirm)}
 >

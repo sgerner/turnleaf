@@ -74,6 +74,10 @@ vi.mock('../database/database', () => ({
   }),
   getPreferences: vi.fn(async () => new Map<string, string>()),
   getBooks: vi.fn(async () => []),
+  getSeriesSyncState: vi.fn(async () => ({
+    fingerprints: new Map(),
+    seriesIdsWithBooks: new Set(),
+  })),
   setPreference: vi.fn(async () => undefined),
   saveServer: vi.fn(async (server) => {
     if (env.failSaveServer) throw new Error('SQLite write error');

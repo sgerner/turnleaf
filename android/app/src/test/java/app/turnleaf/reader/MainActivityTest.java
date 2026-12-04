@@ -6,6 +6,7 @@ import static org.junit.Assert.assertTrue;
 
 import android.view.KeyEvent;
 import android.view.WindowManager;
+import androidx.core.view.WindowInsetsControllerCompat;
 import java.util.ArrayList;
 import java.util.List;
 import org.junit.Test;
@@ -347,5 +348,29 @@ public class MainActivityTest {
             WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_DEFAULT,
             MainActivity.displayCutoutModeForReaderChrome(false)
         );
+    }
+
+    @Test
+    public void systemBarsBehaviorUsesTransientSwipeOnlyWhileReaderChromeIsEnabled() {
+        assertEquals(
+            WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE,
+            MainActivity.systemBarsBehaviorForReaderChrome(true)
+        );
+        assertEquals(
+            WindowInsetsControllerCompat.BEHAVIOR_DEFAULT,
+            MainActivity.systemBarsBehaviorForReaderChrome(false)
+        );
+    }
+
+    @Test
+    public void resetReaderSessionStateClearsStaticPluginFlags() {
+        ReaderChromePlugin.updateEnabled(true, true);
+        VolumeButtonsPlugin.enabled = true;
+
+        MainActivity.resetReaderSessionState();
+
+        assertFalse(ReaderChromePlugin.enabled);
+        assertFalse(ReaderChromePlugin.pageButtonsEnabled);
+        assertFalse(VolumeButtonsPlugin.enabled);
     }
 }

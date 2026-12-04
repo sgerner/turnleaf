@@ -1,6 +1,47 @@
 import type { PartialMessages } from './en';
 
 export const zhHans: PartialMessages = {
+  'settings.notesBackupTitle': '阅读笔记备份',
+  'settings.notesBackupDescription':
+    '将书签和高亮导出为 JSON。网页端会下载文件；移动端会复制备份。恢复时会添加笔记并保留已保存的条目。',
+  'notesBackup.exportJsonBackup': '导出 JSON 备份',
+  'notesBackup.copyJson': '复制 JSON',
+  'notesBackup.copyJsonBackup': '复制 JSON 备份',
+  'notesBackup.restoreJsonBackup': '恢复 JSON 备份',
+  'notesBackup.pasteJsonBackup': '粘贴 JSON 备份',
+  'notesBackup.hidePasteRestore': '隐藏粘贴 JSON 恢复区',
+  'notesBackup.pasteJsonLabel': '粘贴 Turnleaf 阅读笔记 JSON',
+  'notesBackup.restorePastedJson': '恢复已粘贴的 JSON',
+  'notesBackup.exportedReadingNotes': '已导出的阅读笔记',
+  'notesBackup.selectAll': '全选',
+  'notesBackup.copied': '阅读笔记 JSON 已复制到剪贴板。',
+  'notesBackup.downloaded': '阅读笔记 JSON 备份已下载。',
+  'notesBackup.copyFallback': '剪贴板不可用。请在下方文本框中选择并复制内容。',
+  'notesBackup.emptyLibrary': '目前没有可导出的已保存书签或高亮。',
+  'notesBackup.emptyBackup': '备份文件中没有书签或高亮。',
+  'notesBackup.restoredOne': '已恢复 {count} 本书的书签和笔记。',
+  'notesBackup.restoredOther': '已恢复 {count} 本书的书签和笔记。',
+  'notesBackup.readFailed': 'Turnleaf 无法读取已保存的书签和笔记。',
+  'notesBackup.restoreFailed': 'Turnleaf 无法恢复阅读笔记备份。',
+  'notesBackup.fileReadFailed': '无法读取所选备份文件。',
+  'notesBackup.error.tooLarge': '备份文件过大，无法安全导入。',
+  'notesBackup.error.invalidJson': '备份文件不是有效的 JSON。',
+  'notesBackup.error.notObject': '文件中没有 Turnleaf 阅读笔记备份对象。',
+  'notesBackup.error.unsupportedFormat': '不支持此备份格式。请选择 Turnleaf 阅读笔记 JSON 备份。',
+  'notesBackup.error.missingBooks': '备份文件缺少书籍列表。',
+  'notesBackup.error.tooManyBooks': '备份文件包含的书籍过多。',
+  'notesBackup.error.invalidBookEntry': '备份文件包含无效的书籍条目。',
+  'notesBackup.error.invalidBookId': '备份文件包含无效的书籍标识。',
+  'notesBackup.error.bookmarksNotArray': '“{bookId}”的书签必须是 JSON 数组。',
+  'notesBackup.error.annotationsNotArray': '“{bookId}”的批注必须是 JSON 数组。',
+  'notesBackup.error.tooManyBookmarks': '备份中“{bookId}”的书签过多。',
+  'notesBackup.error.tooManyAnnotations': '备份中“{bookId}”的批注过多。',
+  'notesBackup.error.invalidServerFingerprint': '备份文件缺少有效的服务器身份信息。',
+  'notesBackup.error.serverIdentityUnavailable':
+    'Turnleaf 无法验证已保存的服务器身份。请重新连接后再试。',
+  'notesBackup.error.serverMismatch': '此备份属于其他 Kavita 服务器或账户。没有更改任何笔记。',
+  'notesBackup.error.noMatchingBooks': '此备份不包含当前连接服务器的笔记。',
+
   // Common actions
   'common.cancel': '取消',
   'common.close': '关闭',
@@ -480,6 +521,13 @@ export const zhHans: PartialMessages = {
   'reader.nextPage': '下一页',
   'reader.showControls': '显示阅读控件',
   'reader.hideControls': '隐藏阅读控件',
+  'reader.excursionControlsAriaLabel': '阅读跳转控件',
+  'reader.excursionReturn': '返回',
+  'reader.excursionReturnCount': '返回 ({count})',
+  'reader.excursionReturnAriaLabel': '返回上一处阅读位置',
+  'reader.excursionReturnCountAriaLabel': '返回 ({count}) 上一处阅读位置',
+  'reader.excursionStay': '留在此页',
+  'reader.excursionStayAriaLabel': '留在此页并保存阅读位置',
   'reader.returnToLinkAriaLabel': '返回链接前的位置',
   'reader.returnToLink': '返回链接前',
   'reader.returnToPreviousAriaLabel': '返回之前的阅读位置',
@@ -665,17 +713,6 @@ export const zhHans: PartialMessages = {
   'reader.annotations.copyFallback': '请从下方文本框复制 Markdown。',
   'reader.annotations.markdownHeading': '《{title}》的笔记',
 
-  // Reader external link & footnote inspectors
-  'reader.externalLink.title': '外部链接',
-  'reader.externalLink.emailTitle': '外部邮件链接',
-  'reader.externalLink.copy': '复制链接',
-  'reader.externalLink.copied': '已复制链接。',
-  'reader.externalLink.copyFailed': 'Turnleaf 无法复制此链接。',
-  'reader.externalLink.unsafe': '此外部链接不安全，无法打开。',
-  'reader.externalLink.openBrowser': '在浏览器中打开',
-  'reader.externalLink.openEmail': '打开邮件',
-  'reader.footnote.closeAriaLabel': '关闭脚注',
-
   // Reader sync & errors
   'reader.sync.confirmTitle': '跳转到 Kavita 的最新位置？',
   'reader.sync.confirmDescription': 'Kavita 保存了不同的阅读位置。是否将阅读器跳转到该位置？',
@@ -692,7 +729,7 @@ export const zhHans: PartialMessages = {
   'reader.error.retryDownload': '重试下载',
   'reader.error.savedLocationUnavailable': '当前 EPUB 中已无法找到此已保存位置。',
   'reader.error.linkLocationUnavailable': '当前 EPUB 中已无法找到跳转链接前的位置。',
-  'reader.error.previousLocationUnavailable': '当前 EPUB 中已无法找到之前的阅读位置。',
+  'reader.error.previousLocationUnavailable': '当前 EPUB 中已无法找到上一处阅读位置。',
   'reader.error.pageDisplayFailed': '无法显示此页。请尝试重新打开书籍。',
 
   // Reader illustration viewer

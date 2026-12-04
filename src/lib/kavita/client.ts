@@ -35,13 +35,7 @@ import {
 import { recordDiagnostic } from '../diagnostics/log';
 import { abortError, settleOnAbort } from './abort';
 import { parseCoverKey } from './mapper';
-import {
-  advanceRedirect,
-  createRedirectState,
-  KavitaError,
-  nativeHeader,
-  type NativeTransportGate,
-} from './redirects';
+import { advanceRedirect, createRedirectState, KavitaError, nativeHeader } from './redirects';
 
 export { KavitaError, settleOnAbort };
 
@@ -150,7 +144,8 @@ export class KavitaClient {
   constructor(
     private readonly baseUrl: string,
     private readonly apiKey: string,
-    private readonly beforeNativeRequest?: NativeTransportGate | undefined,
+    private readonly beforeNativeRequest?:
+      ((signal?: AbortSignal) => Promise<boolean> | boolean) | undefined,
   ) {}
 
   async getBookLibraries(signal?: AbortSignal): Promise<KavitaLibrary[]> {
@@ -781,18 +776,14 @@ export class KavitaClient {
             true,
           );
         }
-        let dispatchGate: (() => boolean) | null = null;
         if (this.beforeNativeRequest) {
           const allowed = await settleOnAbort(
             Promise.resolve(this.beforeNativeRequest(init.signal ?? undefined)),
             init.signal,
           );
-          if (!allowed || (typeof allowed === 'function' && !allowed())) {
+          if (!allowed) {
             if (init.signal?.aborted) throw abortError();
             throw new KavitaError('No network connection.', 'network', undefined, true);
-          }
-          if (typeof allowed === 'function') {
-            dispatchGate = allowed;
           }
         } else {
           const connected = await settleOnAbort(isNativeNetworkConnected(), init.signal);
@@ -844,9 +835,6 @@ export class KavitaClient {
             undefined,
             true,
           );
-        }
-        if (dispatchGate && !dispatchGate()) {
-          throw new KavitaError('No network connection.', 'network', undefined, true);
         }
         hopInFlight = true;
         const pendingHop = CapacitorHttp.request({
@@ -955,7 +943,7 @@ export class KavitaClient {
           Promise.resolve(this.beforeNativeRequest(callerSignal ?? init.signal ?? undefined)),
           gateSignal,
         );
-        if (!allowed || (typeof allowed === 'function' && !allowed())) {
+        if (!allowed) {
           if (callerSignal?.aborted || init.signal?.aborted) throw abortError();
           throw new KavitaError('No network connection.', 'network', undefined, true);
         }

@@ -508,6 +508,10 @@ export const en = {
   'settings.error.deleteServerGeneric':
     'Could not remove the server safely. The connection was left in place; retry Delete server.',
 
+  'settings.notesBackupTitle': 'Reading notes backup',
+  'settings.notesBackupDescription':
+    'Export bookmarks and highlights as JSON. Web downloads a file; mobile copies the backup. Restore adds notes and keeps saved entries.',
+
   // Reader shell, toolbar & navigation
   'reader.openingBook': 'Opening book...',
   'reader.sectionFallback': 'Section {index}',
@@ -526,6 +530,13 @@ export const en = {
   'reader.nextPage': 'Next page',
   'reader.showControls': 'Show reading controls',
   'reader.hideControls': 'Hide reading controls',
+  'reader.excursionControlsAriaLabel': 'Reading excursion controls',
+  'reader.excursionReturn': 'Return',
+  'reader.excursionReturnCount': 'Return ({count})',
+  'reader.excursionReturnAriaLabel': 'Return to previous reading location',
+  'reader.excursionReturnCountAriaLabel': 'Return ({count}) to previous reading location',
+  'reader.excursionStay': 'Stay',
+  'reader.excursionStayAriaLabel': 'Stay at this page and save reading position',
   'reader.returnToLinkAriaLabel': 'Return to link origin',
   'reader.returnToLink': 'Return to link',
   'reader.returnToPreviousAriaLabel': 'Return to previous reading position',
@@ -720,17 +731,6 @@ export const en = {
   'reader.annotations.copyFallback': 'Copy the Markdown from the field below.',
   'reader.annotations.markdownHeading': 'Notes for {title}',
 
-  // Reader external link & footnote inspectors
-  'reader.externalLink.title': 'External link',
-  'reader.externalLink.emailTitle': 'External email link',
-  'reader.externalLink.copy': 'Copy link',
-  'reader.externalLink.copied': 'Link copied.',
-  'reader.externalLink.copyFailed': 'Turnleaf could not copy the link.',
-  'reader.externalLink.unsafe': 'This external link is not safe to open.',
-  'reader.externalLink.openBrowser': 'Open in browser',
-  'reader.externalLink.openEmail': 'Open email',
-  'reader.footnote.closeAriaLabel': 'Close footnote',
-
   // Reader sync & errors
   'reader.sync.confirmTitle': 'Move to Kavita’s latest position?',
   'reader.sync.confirmDescription':
@@ -752,7 +752,7 @@ export const en = {
   'reader.error.linkLocationUnavailable':
     'The location before this link is no longer available in the current EPUB.',
   'reader.error.previousLocationUnavailable':
-    'The previous reading position is no longer available in the current EPUB.',
+    'The previous reading location is no longer available in the current EPUB.',
   'reader.error.pageDisplayFailed': 'This page could not be displayed. Try reopening the book.',
 
   // Reader illustration viewer
@@ -782,6 +782,51 @@ export const en = {
   'bookLabels.downloadedForOffline': 'downloaded for offline reading',
   'bookLabels.percentComplete': '{percent}% complete',
   'bookLabels.bookActionsFor': 'Book actions for {title}',
+
+  // Reading notes backup and restore
+  'notesBackup.exportJsonBackup': 'Export JSON backup',
+  'notesBackup.copyJson': 'Copy JSON',
+  'notesBackup.copyJsonBackup': 'Copy JSON backup',
+  'notesBackup.restoreJsonBackup': 'Restore JSON backup',
+  'notesBackup.pasteJsonBackup': 'Paste JSON backup',
+  'notesBackup.hidePasteRestore': 'Hide JSON paste restore',
+  'notesBackup.pasteJsonLabel': 'Paste Turnleaf reading notes JSON',
+  'notesBackup.restorePastedJson': 'Restore pasted JSON',
+  'notesBackup.exportedReadingNotes': 'Exported reading notes',
+  'notesBackup.selectAll': 'Select all',
+  'notesBackup.copied': 'Reading notes JSON copied to clipboard.',
+  'notesBackup.downloaded': 'Downloaded reading notes JSON backup.',
+  'notesBackup.copyFallback':
+    'Clipboard is unavailable. Select and copy the text from the field below.',
+  'notesBackup.emptyLibrary': 'No saved bookmarks or highlights to export yet.',
+  'notesBackup.emptyBackup': 'The backup file did not contain any bookmarks or highlights.',
+  'notesBackup.restoredOne': 'Restored bookmarks and notes for {count} book.',
+  'notesBackup.restoredOther': 'Restored bookmarks and notes for {count} books.',
+  'notesBackup.readFailed': 'Turnleaf could not read saved bookmarks and notes.',
+  'notesBackup.restoreFailed': 'Turnleaf could not restore the reading notes backup.',
+  'notesBackup.fileReadFailed': 'Could not read the selected backup file.',
+  'notesBackup.error.tooLarge': 'The backup file is too large to import safely.',
+  'notesBackup.error.invalidJson': 'The backup file is not valid JSON.',
+  'notesBackup.error.notObject': 'The backup file does not contain a Turnleaf notes backup object.',
+  'notesBackup.error.unsupportedFormat':
+    'Unsupported backup format. Select a Turnleaf reading notes JSON backup.',
+  'notesBackup.error.missingBooks': 'The backup file is missing its books list.',
+  'notesBackup.error.tooManyBooks': 'The backup file contains too many books.',
+  'notesBackup.error.invalidBookEntry': 'The backup file contains an invalid book entry.',
+  'notesBackup.error.invalidBookId': 'The backup file contains an invalid book identifier.',
+  'notesBackup.error.bookmarksNotArray': 'Bookmarks for "{bookId}" must be a JSON array.',
+  'notesBackup.error.annotationsNotArray': 'Annotations for "{bookId}" must be a JSON array.',
+  'notesBackup.error.tooManyBookmarks': 'The backup contains too many bookmarks for "{bookId}".',
+  'notesBackup.error.tooManyAnnotations':
+    'The backup contains too many annotations for "{bookId}".',
+  'notesBackup.error.invalidServerFingerprint':
+    'The backup file is missing a valid server identity.',
+  'notesBackup.error.serverIdentityUnavailable':
+    'Turnleaf could not verify the saved server identity. Reconnect and try again.',
+  'notesBackup.error.serverMismatch':
+    'This backup belongs to a different Kavita server or account. No notes were changed.',
+  'notesBackup.error.noMatchingBooks':
+    'This backup does not contain notes for the connected server.',
 
   // Server continuity confirmation dialogs
   'continuity.differentAccount.title': 'Reset local library for this account?',

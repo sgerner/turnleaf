@@ -164,6 +164,10 @@ vi.mock('./lib/database/database', () => ({
   getBooks: getBooksMock,
   getBookById: vi.fn(),
   getReadingState: getReadingStateMock,
+  getSeriesSyncState: vi.fn().mockResolvedValue({
+    fingerprints: new Map(),
+    seriesIdsWithBooks: new Set(),
+  }),
   getSyncStatus: getSyncStatusMock,
   removeServer: removeServerMock,
   resetLocalDatabase: resetLocalDatabaseMock,
@@ -217,8 +221,6 @@ vi.mock('@capacitor/app', () => ({
 
 vi.mock('./lib/reader/session', () => ({
   resolveReaderKeyboardAction: vi.fn(() => null),
-  validateExternalBrowserUrl: vi.fn((url: string) => url),
-  validateExternalLaunchUrl: vi.fn((url: string) => url),
   ReaderSession: class MockReaderSession {
     open = openSessionMock;
     tableOfContents = () => [];

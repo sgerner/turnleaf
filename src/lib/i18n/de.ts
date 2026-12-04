@@ -1,6 +1,56 @@
 import type { PartialMessages } from './en';
 
 export const de: PartialMessages = {
+  'settings.notesBackupTitle': 'Sicherung für Lesenotizen',
+  'settings.notesBackupDescription':
+    'Lesezeichen und Markierungen als JSON exportieren. Im Web wird eine Datei heruntergeladen; auf Mobilgeräten wird die Sicherung kopiert. Beim Wiederherstellen werden Notizen hinzugefügt und gespeicherte Einträge beibehalten.',
+  'notesBackup.exportJsonBackup': 'JSON-Sicherung exportieren',
+  'notesBackup.copyJson': 'JSON kopieren',
+  'notesBackup.copyJsonBackup': 'JSON-Sicherung kopieren',
+  'notesBackup.restoreJsonBackup': 'JSON-Sicherung wiederherstellen',
+  'notesBackup.pasteJsonBackup': 'JSON-Sicherung einfügen',
+  'notesBackup.hidePasteRestore': 'JSON-Wiederherstellung ausblenden',
+  'notesBackup.pasteJsonLabel': 'Turnleaf-Lesenotizen-JSON einfügen',
+  'notesBackup.restorePastedJson': 'Eingefügtes JSON wiederherstellen',
+  'notesBackup.exportedReadingNotes': 'Exportierte Lesenotizen',
+  'notesBackup.selectAll': 'Alles auswählen',
+  'notesBackup.copied': 'Lesenotizen-JSON in die Zwischenablage kopiert.',
+  'notesBackup.downloaded': 'JSON-Sicherung der Lesenotizen heruntergeladen.',
+  'notesBackup.copyFallback':
+    'Die Zwischenablage ist nicht verfügbar. Wähle den Text im Feld unten aus und kopiere ihn.',
+  'notesBackup.emptyLibrary':
+    'Es gibt noch keine gespeicherten Lesezeichen oder Markierungen zum Exportieren.',
+  'notesBackup.emptyBackup': 'Die Sicherungsdatei enthält keine Lesezeichen oder Markierungen.',
+  'notesBackup.restoredOne': 'Lesezeichen und Notizen für {count} Buch wiederhergestellt.',
+  'notesBackup.restoredOther': 'Lesezeichen und Notizen für {count} Bücher wiederhergestellt.',
+  'notesBackup.readFailed': 'Turnleaf konnte gespeicherte Lesezeichen und Notizen nicht lesen.',
+  'notesBackup.restoreFailed': 'Turnleaf konnte die Lesenotizen-Sicherung nicht wiederherstellen.',
+  'notesBackup.fileReadFailed': 'Die ausgewählte Sicherungsdatei konnte nicht gelesen werden.',
+  'notesBackup.error.tooLarge': 'Die Sicherungsdatei ist zu groß, um sie sicher zu importieren.',
+  'notesBackup.error.invalidJson': 'Die Sicherungsdatei ist kein gültiges JSON.',
+  'notesBackup.error.notObject': 'Die Datei enthält kein Turnleaf-Lesenotizen-Sicherungsobjekt.',
+  'notesBackup.error.unsupportedFormat':
+    'Nicht unterstütztes Format. Wähle eine Turnleaf-JSON-Sicherung der Lesenotizen aus.',
+  'notesBackup.error.missingBooks': 'In der Sicherungsdatei fehlt die Bücherliste.',
+  'notesBackup.error.tooManyBooks': 'Die Sicherungsdatei enthält zu viele Bücher.',
+  'notesBackup.error.invalidBookEntry': 'Die Sicherungsdatei enthält einen ungültigen Bucheintrag.',
+  'notesBackup.error.invalidBookId': 'Die Sicherungsdatei enthält eine ungültige Buchkennung.',
+  'notesBackup.error.bookmarksNotArray': 'Lesezeichen für "{bookId}" müssen ein JSON-Array sein.',
+  'notesBackup.error.annotationsNotArray':
+    'Markierungen für "{bookId}" müssen ein JSON-Array sein.',
+  'notesBackup.error.tooManyBookmarks':
+    'Die Sicherung enthält zu viele Lesezeichen für "{bookId}".',
+  'notesBackup.error.tooManyAnnotations':
+    'Die Sicherung enthält zu viele Markierungen für "{bookId}".',
+  'notesBackup.error.invalidServerFingerprint':
+    'In der Sicherungsdatei fehlt eine gültige Serveridentität.',
+  'notesBackup.error.serverIdentityUnavailable':
+    'Turnleaf konnte die gespeicherte Serveridentität nicht prüfen. Verbinde dich erneut und versuche es noch einmal.',
+  'notesBackup.error.serverMismatch':
+    'Diese Sicherung gehört zu einem anderen Kavita-Server oder Konto. Es wurden keine Notizen geändert.',
+  'notesBackup.error.noMatchingBooks':
+    'Diese Sicherung enthält keine Notizen für den verbundenen Server.',
+
   // Common actions
   'common.cancel': 'Abbrechen',
   'common.close': 'Schließen',
@@ -554,6 +604,13 @@ export const de: PartialMessages = {
   'reader.nextPage': 'Nächste Seite',
   'reader.showControls': 'Lesesteuerung anzeigen',
   'reader.hideControls': 'Lesesteuerung ausblenden',
+  'reader.excursionControlsAriaLabel': 'Steuerung für Lesesprünge',
+  'reader.excursionReturn': 'Zurück',
+  'reader.excursionReturnCount': 'Zurück ({count})',
+  'reader.excursionReturnAriaLabel': 'Zur vorherigen Leseposition zurückkehren',
+  'reader.excursionReturnCountAriaLabel': 'Zurück ({count}) zur vorherigen Leseposition',
+  'reader.excursionStay': 'Bleiben',
+  'reader.excursionStayAriaLabel': 'Auf dieser Seite bleiben und Leseposition speichern',
   'reader.returnToLinkAriaLabel': 'Zurück zum Link, Ursprungsposition',
   'reader.returnToLink': 'Zurück zum Link',
   'reader.returnToPreviousAriaLabel': 'Zur vorherigen Leseposition zurückkehren',
@@ -747,17 +804,6 @@ export const de: PartialMessages = {
   'reader.annotations.savedToDocuments': 'In Dokumente als {filename} gespeichert.',
   'reader.annotations.copyFallback': 'Kopiere das Markdown aus dem Feld unten.',
   'reader.annotations.markdownHeading': 'Notizen zu {title}',
-
-  // Reader external link & footnote inspectors
-  'reader.externalLink.title': 'Externer Link',
-  'reader.externalLink.emailTitle': 'Externer E-Mail-Link',
-  'reader.externalLink.copy': 'Link kopieren',
-  'reader.externalLink.copied': 'Link kopiert.',
-  'reader.externalLink.copyFailed': 'Turnleaf konnte den Link nicht kopieren.',
-  'reader.externalLink.unsafe': 'Dieser externe Link kann nicht sicher geöffnet werden.',
-  'reader.externalLink.openBrowser': 'Im Browser öffnen',
-  'reader.externalLink.openEmail': 'E-Mail öffnen',
-  'reader.footnote.closeAriaLabel': 'Fußnote schließen',
 
   // Reader sync & errors
   'reader.sync.confirmTitle': 'Zur neuesten Kavita-Position wechseln?',

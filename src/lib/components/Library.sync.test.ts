@@ -23,6 +23,7 @@ import {
   getPendingSync,
   getPreferences,
   getReadingState,
+  getSeriesSyncState,
   getSyncStatus,
   markDownloaded,
   reconcileBooks,
@@ -33,6 +34,7 @@ import {
   type BookRecord,
   type ServerConfig,
 } from '../database/database';
+import { clearDiagnostics, exportDiagnostics } from '../diagnostics/log';
 import { cacheCover } from '../downloads/native-download';
 import {
   NATIVE_NETWORK_SETTLE_DELAY_MS,
@@ -265,8 +267,9 @@ vi.mock('../reader/session', async (importOriginal) => {
     ReaderSession: class MockReaderSession {
       open = vi.fn(async (...args: Parameters<SessionModule.ReaderSession['open']>) => {
         realReaderSessionHandlers.onRelocated = args[5];
+        return false;
       });
-      displayCfi = vi.fn(async (_cfi: string, origin: 'navigation' | 'search' = 'navigation') => {
+      displayCfi = vi.fn(async (_cfi: string, origin: 'jump' | 'return' | 'search' = 'jump') => {
         if (realReaderSessionHandlers.displayCfiLocation) {
           realReaderSessionHandlers.onRelocated?.(
             realReaderSessionHandlers.displayCfiLocation,
@@ -597,6 +600,7 @@ afterEach(async () => {
   for (const container of containers.splice(0)) {
     container.remove();
   }
+  clearDiagnostics();
   nativeRuntime.getSyncStatusGate = null;
   nativeRuntime.enabled = false;
   nativeRuntime.inDatabase = false;
@@ -1025,6 +1029,759 @@ describe('Library concurrent progress uploads and catalog refreshes', () => {
     for (const listener of networkListeners) listener({ connected: true, connectionType: 'wifi' });
     await new Promise((resolve) => setTimeout(resolve, 20));
     expect(progressSaveCount).toBe(0);
+  });
+
+  it('hides No EPUB books found while cold sync is active and renders progressive batches before later batches finish', async () => {
+    window.localStorage.clear();
+    await saveServer(server);
+
+    const releaseSeriesList = deferred<void>();
+    const releaseSecondBatch = deferred<void>();
+    const totalSeries = 12; // Batch 1: series 1..8, Batch 2: series 9..12
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = new URL(String(input));
+      if (url.pathname === '/api/Library/libraries') {
+        return jsonResponse([{ id: 1, name: 'Books', type: 2 }]);
+      }
+      if (url.pathname === '/api/Series/v2') {
+        await releaseSeriesList.promise;
+        return jsonResponse(
+          Array.from({ length: totalSeries }, (_, idx) => ({
+            id: idx + 1,
+            libraryId: 1,
+            name: `Progressive Book ${String(idx + 1).padStart(2, '0')}`,
+            format: 3,
+            pages: 100,
+            pagesRead: 0,
+            created: '2026-09-01T00:00:00Z',
+            latestReadDate: '0001-01-01T00:00:00',
+            lastChapterAddedUtc: '2026-09-01T00:00:00Z',
+          })),
+        );
+      }
+      if (url.pathname === '/api/Series/series-detail') {
+        const seriesId = Number(url.searchParams.get('seriesId'));
+        if (seriesId > 8) {
+          await releaseSecondBatch.promise;
+        }
+        return jsonResponse({
+          volumes: [
+            {
+              id: seriesId,
+              chapters: [
+                {
+                  id: seriesId * 10,
+                  volumeId: seriesId,
+                  title: `Progressive Book ${String(seriesId).padStart(2, '0')}`,
+                  titleName: `Progressive Book ${String(seriesId).padStart(2, '0')}`,
+                  pages: 100,
+                  pagesRead: 0,
+                  format: 3,
+                  files: [{ id: seriesId, format: 3, extension: '.epub', bytes: 1024 }],
+                },
+              ],
+            },
+          ],
+        });
+      }
+      if (url.pathname === '/api/Image/series-cover') {
+        return new Response(new Blob(['cover']), { status: 200 });
+      }
+      return jsonResponse({});
+    });
+
+    const { target } = await mountLibrary();
+
+    // Once local savedBooks ([]) finish loading, active sync indicator shows instead of "No EPUB books found."
+    await waitForCondition(() => Boolean(target.textContent?.includes('Refreshing library')));
+    expect(target.textContent).not.toContain('No EPUB books found.');
+
+    // Release /api/Series/v2 so Batch 1 (series 1..8) resolves while Batch 2 (series 9..12) stalls
+    releaseSeriesList.resolve();
+    await waitForCondition(() => Boolean(target.textContent?.includes('Progressive Book 01')));
+
+    expect(target.textContent).toContain('8 of 8 books');
+    expect(target.textContent).not.toContain('12 of 12 books');
+    expect((await getBooks(server.id)).length).toBe(8);
+
+    // Release Batch 2 and verify all 12 books and fingerprints complete
+    releaseSecondBatch.resolve();
+    await waitForCondition(() => Boolean(target.textContent?.includes('12 of 12 books')));
+    expect((await getBooks(server.id)).length).toBe(12);
+    expect((await getSeriesSyncState(server.id)).fingerprints.size).toBe(12);
+  });
+
+  it('shows No EPUB books found once refresh finishes on an empty remote catalog', async () => {
+    window.localStorage.clear();
+    await saveServer(server);
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = new URL(String(input));
+      if (url.pathname === '/api/Library/libraries') {
+        return jsonResponse([{ id: 1, name: 'Books', type: 2 }]);
+      }
+      if (url.pathname === '/api/Series/v2') {
+        return jsonResponse([]);
+      }
+      return jsonResponse({});
+    });
+
+    const { target } = await mountLibrary();
+    await waitForCondition(() => Boolean(target.textContent?.includes('No EPUB books found.')));
+  });
+
+  it('calls getSeriesDetail zero times on an unchanged repeat launch across a multi-page 5,000-series catalog', async () => {
+    const catalogSize = 5_000;
+    const pageSize = 500;
+    const remoteCatalog = Array.from({ length: catalogSize }, (_, idx) => ({
+      id: idx + 1,
+      libraryId: 1,
+      name: `Series ${idx + 1}`,
+      format: 3,
+      pages: 200,
+      pagesRead: 0,
+      created: '2026-01-01T00:00:00Z',
+      latestReadDate: '0001-01-01T00:00:00',
+      lastChapterAddedUtc: '2026-01-10T00:00:00Z',
+    }));
+
+    await reconcileBooks(
+      server.id,
+      remoteCatalog.map((item) => ({
+        ...seededBook,
+        id: `${server.id}:${item.id}:${item.id * 10}`,
+        seriesId: item.id,
+        volumeId: item.id,
+        chapterId: item.id * 10,
+        title: item.name,
+        downloadPath: null,
+        downloadStatus: 'none',
+        fileSize: 1024,
+      })),
+      {
+        preserveMissing: false,
+        seriesFingerprints: remoteCatalog.map((item) => ({
+          seriesId: item.id,
+          libraryId: item.libraryId,
+          name: item.name,
+          format: item.format,
+          pages: item.pages,
+          pagesRead: item.pagesRead,
+          created: item.created,
+          latestReadDate: item.latestReadDate,
+          lastChapterAddedUtc: item.lastChapterAddedUtc,
+        })),
+      },
+    );
+
+    let seriesPageCalls = 0;
+    let detailCalls = 0;
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = new URL(String(input));
+      if (url.pathname === '/api/Library/libraries') {
+        return jsonResponse([{ id: 1, name: 'Books', type: 2 }]);
+      }
+      if (url.pathname === '/api/Series/v2') {
+        seriesPageCalls += 1;
+        const pageNumber = Number(url.searchParams.get('PageNumber') ?? '1');
+        const start = (pageNumber - 1) * pageSize;
+        return jsonResponse(remoteCatalog.slice(start, start + pageSize));
+      }
+      if (url.pathname === '/api/Series/series-detail') {
+        detailCalls += 1;
+        return jsonResponse(seriesDetailPayload(0));
+      }
+      if (url.pathname === '/api/Image/series-cover') {
+        return new Response(new Blob(['cover']), { status: 200 });
+      }
+      return jsonResponse({});
+    });
+
+    const { target } = await mountLibrary();
+    // 5,000 series requires 10 full pages of 500 + 1 final empty page = 11 /api/Series/v2 requests
+    await waitForCondition(() => seriesPageCalls === 11);
+    await waitForCondition(() => {
+      const refreshBtn = target.querySelector<HTMLButtonElement>('[aria-label="Refresh library"]');
+      return Boolean(refreshBtn && !refreshBtn.disabled);
+    });
+
+    expect(detailCalls).toBe(0);
+  });
+
+  it('fetches series details only for series that changed pages, pagesRead, latestReadDate, or lastChapterAddedUtc', async () => {
+    const initialSeries = [1, 2, 3, 4, 5].map((id) => ({
+      id,
+      libraryId: 1,
+      name: `Delta Series ${id}`,
+      format: 3,
+      pages: 100,
+      pagesRead: 10,
+      created: '2026-01-01T00:00:00Z',
+      latestReadDate: '2026-02-01T00:00:00Z',
+      lastChapterAddedUtc: '2026-01-15T00:00:00Z',
+    }));
+
+    let currentRemoteSeries = initialSeries.map((item) => ({ ...item }));
+    const fetchedSeriesIds: number[] = [];
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = new URL(String(input));
+      if (url.pathname === '/api/Library/libraries') {
+        return jsonResponse([{ id: 1, name: 'Books', type: 2 }]);
+      }
+      if (url.pathname === '/api/Series/v2') {
+        return jsonResponse(currentRemoteSeries);
+      }
+      if (url.pathname === '/api/Series/series-detail') {
+        const seriesId = Number(url.searchParams.get('seriesId'));
+        fetchedSeriesIds.push(seriesId);
+        const seriesMeta = currentRemoteSeries.find((s) => s.id === seriesId)!;
+        return jsonResponse({
+          volumes: [
+            {
+              id: seriesId,
+              chapters: [
+                {
+                  id: seriesId * 10,
+                  volumeId: seriesId,
+                  title: `${seriesMeta.name} (${seriesMeta.pages}p)`,
+                  titleName: `${seriesMeta.name} (${seriesMeta.pages}p)`,
+                  pages: seriesMeta.pages,
+                  pagesRead: seriesMeta.pagesRead,
+                  lastReadingProgressUtc: seriesMeta.latestReadDate,
+                  format: 3,
+                  files: [{ id: seriesId, format: 3, extension: '.epub', bytes: 1024 }],
+                },
+              ],
+            },
+          ],
+        });
+      }
+      if (url.pathname === '/api/Image/series-cover') {
+        return new Response(new Blob(['cover']), { status: 200 });
+      }
+      return jsonResponse({});
+    });
+
+    const { target } = await mountLibrary();
+    await waitForCondition(() => fetchedSeriesIds.length === 5);
+    await waitForCondition(() => {
+      const refreshBtn = target.querySelector<HTMLButtonElement>('[aria-label="Refresh library"]');
+      return Boolean(refreshBtn && !refreshBtn.disabled);
+    });
+
+    // Unchanged manual refresh calls getSeriesDetail zero times
+    fetchedSeriesIds.length = 0;
+    target.querySelector<HTMLButtonElement>('[aria-label="Refresh library"]')!.click();
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    expect(fetchedSeriesIds).toEqual([]);
+
+    // Mutate pages (series 2), pagesRead (series 3), latestReadDate (series 4), and lastChapterAddedUtc (series 5); keep series 1 unchanged
+    currentRemoteSeries = [
+      { ...initialSeries[0]! },
+      { ...initialSeries[1]!, pages: 140 },
+      { ...initialSeries[2]!, pagesRead: 25 },
+      { ...initialSeries[3]!, latestReadDate: '2026-03-10T00:00:00Z' },
+      { ...initialSeries[4]!, lastChapterAddedUtc: '2026-03-12T00:00:00Z' },
+    ];
+
+    target.querySelector<HTMLButtonElement>('[aria-label="Refresh library"]')!.click();
+    await waitForCondition(() => fetchedSeriesIds.length === 4);
+    await waitForCondition(() => Boolean(target.textContent?.includes('Delta Series 2 (140p)')));
+
+    expect(fetchedSeriesIds.sort((a, b) => a - b)).toEqual([2, 3, 4, 5]);
+    const updatedBooks = await getBooks(server.id);
+    expect(updatedBooks.find((b) => b.seriesId === 2)?.pages).toBe(140);
+    expect(updatedBooks.find((b) => b.seriesId === 3)?.pagesRead).toBe(25);
+  });
+
+  it('isolates HTTP 404 on a missing series while updating healthy series, retaining downloaded books, and redacting diagnostics', async () => {
+    window.localStorage.clear();
+    await saveServer(server);
+    const s1Downloaded: BookRecord = {
+      ...seededBook,
+      id: 'server-1:1:10',
+      seriesId: 1,
+      title: 'Secret Downloaded Title',
+      downloadPath: 'books/secret-1.epub',
+      downloadStatus: 'available',
+    };
+    const s1Unretained: BookRecord = {
+      ...seededBook,
+      id: 'server-1:1:11',
+      seriesId: 1,
+      chapterId: 11,
+      title: 'Secret Unretained Title',
+      downloadPath: null,
+      downloadStatus: 'none',
+      fileSize: null,
+    };
+    await reconcileBooks(server.id, [s1Downloaded, s1Unretained]);
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = new URL(String(input));
+      if (url.pathname === '/api/Library/libraries') {
+        return jsonResponse([{ id: 1, name: 'Books', type: 2 }]);
+      }
+      if (url.pathname === '/api/Series/v2') {
+        return jsonResponse([
+          {
+            id: 1,
+            libraryId: 1,
+            name: 'Secret Missing Series',
+            format: 3,
+            pages: 100,
+            pagesRead: 0,
+            created: '2026-01-01T00:00:00Z',
+            latestReadDate: '0001-01-01T00:00:00',
+          },
+          {
+            id: 2,
+            libraryId: 1,
+            name: 'Healthy Series Two',
+            format: 3,
+            pages: 150,
+            pagesRead: 0,
+            created: '2026-01-01T00:00:00Z',
+            latestReadDate: '0001-01-01T00:00:00',
+          },
+        ]);
+      }
+      if (url.pathname === '/api/Series/series-detail') {
+        const seriesId = Number(url.searchParams.get('seriesId'));
+        if (seriesId === 1) {
+          return jsonResponse({ message: 'Series Secret Missing Series not found' }, 404);
+        }
+        return jsonResponse({
+          volumes: [
+            {
+              id: 2,
+              chapters: [
+                {
+                  id: 20,
+                  volumeId: 2,
+                  title: 'Healthy Series Two',
+                  titleName: 'Healthy Series Two',
+                  pages: 150,
+                  pagesRead: 0,
+                  format: 3,
+                  files: [{ id: 20, format: 3, extension: '.epub', bytes: 2048 }],
+                },
+              ],
+            },
+          ],
+        });
+      }
+      if (url.pathname === '/api/Image/series-cover') {
+        return new Response(new Blob(['cover']), { status: 200 });
+      }
+      return jsonResponse({});
+    });
+
+    const { target } = await mountLibrary({ apiKey: 'secret-api-key-777' });
+    await waitForCondition(() => Boolean(target.textContent?.includes('Healthy Series Two')));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+
+    const saved = await getBooks(server.id);
+    expect(saved.find((b) => b.id === s1Unretained.id)).toBeUndefined();
+    expect(saved.find((b) => b.id === s1Downloaded.id)).toMatchObject({
+      remoteAvailable: false,
+      downloadPath: 'books/secret-1.epub',
+    });
+    expect(saved.find((b) => b.seriesId === 2)).toMatchObject({
+      title: 'Healthy Series Two',
+      remoteAvailable: true,
+    });
+
+    const diag = exportDiagnostics({ appVersion: '0.4.0', platform: 'web' });
+    expect(diag).toContain('request endpoint=/api/Series/series-detail status=404');
+    expect(diag).not.toContain('kavita.example');
+    expect(diag).not.toContain('secret-api-key-777');
+    expect(diag).not.toContain('Secret Missing Series');
+    expect(diag).not.toContain('Secret Downloaded Title');
+  });
+
+  it('preserves existing local books and skips global deletion when one series fails with 503 or invalid-response', async () => {
+    const vanishedUnretained: BookRecord = {
+      ...seededBook,
+      id: 'server-1:99:990',
+      seriesId: 99,
+      chapterId: 990,
+      title: 'Vanished Series Kept Because Sweep Incomplete',
+      downloadPath: null,
+      downloadStatus: 'none',
+      fileSize: null,
+    };
+    const brokenSeriesBook: BookRecord = {
+      ...seededBook,
+      id: 'server-1:1:10',
+      seriesId: 1,
+      title: 'Preserved Local Entry For Broken Series',
+      downloadPath: null,
+      downloadStatus: 'none',
+      fileSize: null,
+    };
+    await reconcileBooks(server.id, [brokenSeriesBook, vanishedUnretained]);
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = new URL(String(input));
+      if (url.pathname === '/api/Library/libraries') {
+        return jsonResponse([{ id: 1, name: 'Books', type: 2 }]);
+      }
+      if (url.pathname === '/api/Series/v2') {
+        return jsonResponse([
+          {
+            id: 1,
+            libraryId: 1,
+            name: 'Broken 503 Series',
+            format: 3,
+            pages: 100,
+            pagesRead: 0,
+            created: '2026-01-01T00:00:00Z',
+            latestReadDate: '0001-01-01T00:00:00',
+          },
+          {
+            id: 2,
+            libraryId: 1,
+            name: 'Malformed Detail Series',
+            format: 3,
+            pages: 100,
+            pagesRead: 0,
+            created: '2026-01-01T00:00:00Z',
+            latestReadDate: '0001-01-01T00:00:00',
+          },
+          {
+            id: 3,
+            libraryId: 1,
+            name: 'Healthy Updated Series',
+            format: 3,
+            pages: 180,
+            pagesRead: 0,
+            created: '2026-01-01T00:00:00Z',
+            latestReadDate: '0001-01-01T00:00:00',
+          },
+        ]);
+      }
+      if (url.pathname === '/api/Series/series-detail') {
+        const seriesId = Number(url.searchParams.get('seriesId'));
+        if (seriesId === 1) {
+          return jsonResponse({ message: 'Gateway timeout' }, 503);
+        }
+        if (seriesId === 2) {
+          return jsonResponse({ volumes: 'not-an-array' }, 200);
+        }
+        return jsonResponse({
+          volumes: [
+            {
+              id: 3,
+              chapters: [
+                {
+                  id: 30,
+                  volumeId: 3,
+                  title: 'Healthy Updated Series',
+                  titleName: 'Healthy Updated Series',
+                  pages: 180,
+                  pagesRead: 0,
+                  format: 3,
+                  files: [{ id: 30, format: 3, extension: '.epub', bytes: 2048 }],
+                },
+              ],
+            },
+          ],
+        });
+      }
+      if (url.pathname === '/api/Image/series-cover') {
+        return new Response(new Blob(['cover']), { status: 200 });
+      }
+      return jsonResponse({});
+    });
+
+    const { target } = await mountLibrary({ apiKey: 'secret-token-503' });
+    await waitForCondition(() => Boolean(target.textContent?.includes('Healthy Updated Series')));
+    await waitForCondition(() =>
+      Boolean(
+        target.textContent?.includes(
+          'Kavita returned some incomplete details. Available books were updated and previously saved entries were kept.',
+        ),
+      ),
+    );
+
+    const saved = await getBooks(server.id);
+    expect(saved.map((b) => b.title)).toEqual(
+      expect.arrayContaining([
+        'Preserved Local Entry For Broken Series',
+        'Vanished Series Kept Because Sweep Incomplete',
+        'Healthy Updated Series',
+      ]),
+    );
+
+    const diag = exportDiagnostics({ appVersion: '0.4.0', platform: 'web' });
+    expect(diag).toContain('request endpoint=/api/Series/series-detail status=503');
+    expect(diag).toContain('response endpoint=/api/Series/series-detail');
+    expect(diag).not.toContain('kavita.example');
+    expect(diag).not.toContain('secret-token-503');
+    expect(diag).not.toContain('Broken 503 Series');
+  });
+
+  it('aborts refreshCatalog immediately on HTTP 401/403 or mid-run disconnect without deleting saved or progressive books', async () => {
+    window.localStorage.clear();
+    await saveServer(server);
+    const preExistingUnretained: BookRecord = {
+      ...seededBook,
+      id: 'server-1:90:900',
+      seriesId: 90,
+      chapterId: 900,
+      title: 'Saved Unretained Book Kept On Auth Or Abort',
+      downloadPath: null,
+      downloadStatus: 'none',
+      fileSize: null,
+    };
+    await reconcileBooks(server.id, [preExistingUnretained]);
+
+    let failSecondBatchWith403 = true;
+    const totalSeries = 10; // Batch 1: 1..8, Batch 2: 9..10
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = new URL(String(input));
+      if (url.pathname === '/api/Library/libraries') {
+        return jsonResponse([{ id: 1, name: 'Books', type: 2 }]);
+      }
+      if (url.pathname === '/api/Series/v2') {
+        return jsonResponse(
+          Array.from({ length: totalSeries }, (_, idx) => ({
+            id: idx + 1,
+            libraryId: 1,
+            name: `Batch Book ${idx + 1}`,
+            format: 3,
+            pages: 100,
+            pagesRead: 0,
+            created: '2026-01-01T00:00:00Z',
+            latestReadDate: '0001-01-01T00:00:00',
+          })),
+        );
+      }
+      if (url.pathname === '/api/Series/series-detail') {
+        const seriesId = Number(url.searchParams.get('seriesId'));
+        if (seriesId === 9 && failSecondBatchWith403) {
+          return jsonResponse({}, 403);
+        }
+        return jsonResponse({
+          volumes: [
+            {
+              id: seriesId,
+              chapters: [
+                {
+                  id: seriesId * 10,
+                  volumeId: seriesId,
+                  title: `Batch Book ${seriesId}`,
+                  titleName: `Batch Book ${seriesId}`,
+                  pages: 100,
+                  pagesRead: 0,
+                  format: 3,
+                  files: [{ id: seriesId, format: 3, extension: '.epub', bytes: 1024 }],
+                },
+              ],
+            },
+          ],
+        });
+      }
+      if (url.pathname === '/api/Image/series-cover') {
+        return new Response(new Blob(['cover']), { status: 200 });
+      }
+      return jsonResponse({});
+    });
+
+    const { target } = await mountLibrary({ apiKey: 'expiring-token' });
+    await waitForCondition(() =>
+      Boolean(target.textContent?.includes('Kavita rejected the saved auth key.')),
+    );
+
+    // Batch 1 (8 books) AND pre-existing unretained book (series 90) remain intact!
+    const booksAfter403 = await getBooks(server.id);
+    expect(booksAfter403.some((b) => b.id === preExistingUnretained.id)).toBe(true);
+    expect(booksAfter403.filter((b) => b.seriesId >= 1 && b.seriesId <= 8)).toHaveLength(8);
+    expect(booksAfter403.some((b) => b.seriesId === 9 || b.seriesId === 10)).toBe(false);
+
+    // When auth is fixed and refresh completes cleanly, Batch 1 is skipped via saved fingerprints,
+    // Batch 2 (9..10) finishes, and missing series 90 is cleaned up!
+    failSecondBatchWith403 = false;
+    target.querySelector<HTMLButtonElement>('[aria-label="Refresh library"]')!.click();
+    await waitForCondition(() => Boolean(target.textContent?.includes('10 of 10 books')));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+
+    const booksAfterRecovery = await getBooks(server.id);
+    expect(booksAfterRecovery).toHaveLength(10);
+    expect(booksAfterRecovery.some((b) => b.title === 'Batch Book 10')).toBe(true);
+    expect(booksAfterRecovery.some((b) => b.id === preExistingUnretained.id)).toBe(false);
+  });
+
+  it('skips unchanged series details during delta refresh while remapping rescanned series lineage and retrying pending progress upload', async () => {
+    window.localStorage.clear();
+    await saveServer(server);
+
+    const unchangedSeries = {
+      id: 1,
+      libraryId: 1,
+      name: 'Unchanged Saga',
+      format: 3,
+      pages: 300,
+      pagesRead: 0,
+      created: '2026-01-01T00:00:00Z',
+      latestReadDate: '0001-01-01T00:00:00',
+      lastChapterAddedUtc: '2026-01-05T00:00:00Z',
+    };
+    const unchangedBook: BookRecord = {
+      ...seededBook,
+      id: `${server.id}:1:10`,
+      seriesId: 1,
+      volumeId: 10,
+      chapterId: 10,
+      title: 'Unchanged Saga',
+      pages: 300,
+      pagesRead: 0,
+      downloadPath: null,
+      downloadStatus: 'none',
+      fileSize: 100_000,
+      remoteFileSize: 100_000,
+    };
+    const oldRescannedBook: BookRecord = {
+      ...seededBook,
+      id: `${server.id}:42:100`,
+      seriesId: 42,
+      volumeId: 420,
+      chapterId: 100,
+      title: 'Hyperion',
+      author: 'Dan Simmons',
+      pages: 480,
+      pagesRead: 120,
+      downloadPath: 'epubs/hyperion-v1.epub',
+      downloadStatus: 'available',
+      fileSize: 200_000,
+      remoteFileSize: 200_000,
+      downloadedBytes: 200_000,
+      downloadedPages: 480,
+      chapterKey: 'isbn:9780553283686',
+    };
+
+    await reconcileBooks(server.id, [unchangedBook, oldRescannedBook], {
+      preserveMissing: false,
+      seriesFingerprints: [
+        {
+          seriesId: 1,
+          libraryId: 1,
+          name: 'Unchanged Saga',
+          format: 3,
+          pages: 300,
+          pagesRead: 0,
+          created: '2026-01-01T00:00:00Z',
+          latestReadDate: '0001-01-01T00:00:00',
+          lastChapterAddedUtc: '2026-01-05T00:00:00Z',
+        },
+        {
+          seriesId: 42,
+          libraryId: 1,
+          name: 'Hyperion',
+          format: 3,
+          pages: 480,
+          pagesRead: 120,
+          created: '2026-01-01T00:00:00Z',
+          latestReadDate: '2026-01-02T00:00:00Z',
+          lastChapterAddedUtc: '2026-01-05T00:00:00Z',
+        },
+      ],
+    });
+    await saveLocalProgress(oldRescannedBook, 'epubcfi(/6/6)', '/body/p[1]', 0.25);
+
+    const fetchedDetailSeriesIds: number[] = [];
+    const uploadedProgressPayloads: Array<Record<string, unknown>> = [];
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = new URL(String(input));
+      if (url.pathname === '/api/Reader/progress') {
+        const body = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
+        uploadedProgressPayloads.push(body);
+        if (body.chapterId === 100) {
+          // Stale chapter ID before refresh returns 500/404 on Kavita
+          return jsonResponse({ message: 'Chapter not found' }, 500);
+        }
+        return jsonResponse({});
+      }
+      if (url.pathname === '/api/Library/libraries') {
+        return jsonResponse([{ id: 1, name: 'Books', type: 2 }]);
+      }
+      if (url.pathname === '/api/Series/v2') {
+        return jsonResponse([
+          unchangedSeries,
+          {
+            id: 43,
+            libraryId: 1,
+            name: 'Hyperion',
+            format: 3,
+            pages: 510,
+            pagesRead: 0,
+            created: '2026-03-01T00:00:00Z',
+            latestReadDate: '0001-01-01T00:00:00',
+            lastChapterAddedUtc: '2026-03-01T00:00:00Z',
+          },
+        ]);
+      }
+      if (url.pathname === '/api/Series/series-detail') {
+        const seriesId = Number(url.searchParams.get('seriesId'));
+        fetchedDetailSeriesIds.push(seriesId);
+        return jsonResponse({
+          volumes: [
+            {
+              id: 430,
+              chapters: [
+                {
+                  id: 102,
+                  volumeId: 430,
+                  title: 'Hyperion',
+                  titleName: 'Hyperion',
+                  pages: 510,
+                  pagesRead: 0,
+                  isbn: '978-0-553-28368-6',
+                  writers: [{ name: 'Dan Simmons' }],
+                  format: 3,
+                  files: [{ id: 102, format: 3, extension: '.epub', bytes: 240_000 }],
+                },
+              ],
+            },
+          ],
+        });
+      }
+      if (url.pathname === '/api/Image/series-cover') {
+        return new Response(new Blob(['cover']), { status: 200 });
+      }
+      return jsonResponse({});
+    });
+
+    await mountLibrary();
+    await waitForCondition(() =>
+      uploadedProgressPayloads.some((payload) => payload.chapterId === 102),
+    );
+
+    // Unchanged series 1 was skipped via delta fingerprint; only series 43 was fetched
+    expect(fetchedDetailSeriesIds).toEqual([43]);
+    // Post-refresh retry uploaded remapped progress to series 43 / chapter 102
+    expect(uploadedProgressPayloads.at(-1)).toMatchObject({
+      seriesId: 43,
+      volumeId: 430,
+      chapterId: 102,
+      pageNum: 128,
+      bookScrollId: null,
+    });
+    const finalBooks = await getBooks(server.id);
+    expect(finalBooks.map((b) => b.id).sort()).toEqual([
+      `${server.id}:1:10`,
+      `${server.id}:43:102`,
+    ]);
+    expect(finalBooks.find((b) => b.id === `${server.id}:43:102`)).toMatchObject({
+      downloadPath: 'epubs/hyperion-v1.epub',
+      downloadOutdated: true,
+      pagesRead: 128,
+    });
   });
 
   it('adopts a same-XPath Kavita page move for a legacy row without a stored baseline', async () => {
@@ -1990,6 +2747,77 @@ describe('Library concurrent progress uploads and catalog refreshes', () => {
     releaseUnwind.resolve();
     await waitForCondition(() => uploaded);
     await waitForCondition(async () => (await getPendingSync(server.id)).length === 0);
+  });
+
+  it('fences /api/Reader/progress and /api/Series/v2 during native cellular-then-wifi teardown and offline backgrounding before restart', async () => {
+    nativeRuntime.enabled = true;
+    const nativePaths: string[] = [];
+
+    vi.mocked(CapacitorHttp.request).mockImplementation(
+      async (options: HttpOptions): Promise<HttpResponse> => {
+        const url = new URL(options.url);
+        nativePaths.push(url.pathname);
+        if (url.pathname === '/api/Library/libraries') {
+          return {
+            data: [{ id: 1, name: 'Books', type: 2 }],
+            status: 200,
+            headers: {},
+            url: options.url,
+          };
+        }
+        if (url.pathname === '/api/Series/v2') {
+          return { data: [seriesListItem(0)], status: 200, headers: {}, url: options.url };
+        }
+        if (url.pathname === '/api/Series/series-detail') {
+          return { data: seriesDetailPayload(0), status: 200, headers: {}, url: options.url };
+        }
+        if (url.pathname === '/api/Reader/progress') {
+          return { data: {}, status: 204, headers: {}, url: options.url };
+        }
+        return { data: {}, status: 200, headers: {}, url: options.url };
+      },
+    );
+
+    const { target } = await mountLibrary();
+    await waitForCondition(() => nativePaths.includes('/api/Series/series-detail'));
+    await new Promise((resolve) => setTimeout(resolve, 30));
+
+    // Queue pending progress right before Android disables cellular then Wi-Fi
+    await saveLocalProgress(seededBook, 'epubcfi(/6/4!/4/10)', '//body/p[10]', 0.65, 1);
+    nativePaths.length = 0;
+
+    // 1. svc data disable fires an untyped loss hint + cellular event while Wi-Fi is still momentarily reported by getStatus()
+    networkConnected = true;
+    for (const listener of networkListeners) {
+      listener({ connected: false } as unknown as { connected: boolean; connectionType: string });
+      listener({ connected: false, connectionType: 'cellular' });
+    }
+    // Backgrounding during delayed-disconnect confirmation must defer rather than send /api/Reader/progress
+    for (const listener of appStateListeners) {
+      listener({ isActive: false });
+    }
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(nativePaths).toEqual([]);
+
+    // 2. svc wifi disable completes radio teardown before the 300ms recheck settles
+    networkConnected = false;
+    Object.defineProperty(navigator, 'onLine', { configurable: true, value: false });
+    window.dispatchEvent(new Event('offline'));
+    for (const listener of networkListeners) {
+      listener({ connected: false, connectionType: 'none' });
+    }
+    for (const listener of appStateListeners) {
+      listener({ isActive: false });
+    }
+
+    await waitForCondition(() =>
+      Boolean(target.textContent?.includes('No network connection. Showing your saved library.')),
+    );
+    await new Promise((resolve) => setTimeout(resolve, 360));
+
+    // Zero authenticated Kavita requests were sent during radio teardown or while offline
+    expect(nativePaths).toEqual([]);
+    expect((await getPendingSync(server.id)).length).toBe(1);
   });
 
   it('coalesces cold-start native connectivity checks into a single Network.getStatus seed', async () => {
@@ -3919,6 +4747,153 @@ describe('Library concurrent progress uploads and catalog refreshes', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it('rekeys multi-file EPUB chapters cleanly during progressive batch persistence without duplicate cards and skips unchanged series on repeat refresh', async () => {
+    const batch2Gate = deferred<void>();
+    const detailSeriesCalls: number[] = [];
+
+    const seriesCatalog = Array.from({ length: 9 }, (_, idx) => {
+      const seriesId = idx + 1;
+      return {
+        id: seriesId,
+        libraryId: 1,
+        name: seriesId === 1 ? seededBook.title : `Series ${seriesId}`,
+        format: 3,
+        pages: seriesId === 1 ? 9 : 100,
+        pagesRead: seriesId === 1 ? 3 : 0,
+        created: '2026-09-01T00:00:00.000Z',
+        latestReadDate: '2026-09-02T00:00:00.000Z',
+        lastChapterAddedUtc: '2026-09-01T00:00:00.000Z',
+      };
+    });
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = new URL(String(input));
+      if (url.pathname === '/api/Library/libraries') {
+        return jsonResponse([{ id: 1, name: 'Books', type: 2 }]);
+      }
+      if (url.pathname === '/api/Series/v2') {
+        const pageNumber = Number(
+          url.searchParams.get('PageNumber') ?? url.searchParams.get('pageNumber') ?? '1',
+        );
+        return jsonResponse(pageNumber === 1 ? seriesCatalog : []);
+      }
+      if (url.pathname === '/api/Series/series-detail') {
+        const seriesId = Number(url.searchParams.get('seriesId'));
+        detailSeriesCalls.push(seriesId);
+        if (seriesId === 9) {
+          await batch2Gate.promise;
+        }
+        if (seriesId === 1) {
+          return jsonResponse({
+            volumes: [
+              {
+                id: 1,
+                chapters: [
+                  {
+                    id: 10,
+                    volumeId: 1,
+                    title: seededBook.title,
+                    titleName: seededBook.title,
+                    pages: 9,
+                    pagesRead: 3,
+                    format: 3,
+                    hasMultipleFiles: true,
+                    files: [
+                      {
+                        id: 2114,
+                        fileName: '/library/part-1.epub',
+                        pages: 5,
+                        bytes: 2048,
+                        format: 3,
+                        extension: '.epub',
+                      },
+                      {
+                        id: 2115,
+                        fileName: '/library/part-2.epub',
+                        pages: 4,
+                        bytes: 4096,
+                        format: 3,
+                        extension: '.epub',
+                      },
+                    ],
+                  },
+                ],
+              },
+            ],
+          });
+        }
+        return jsonResponse({
+          volumes: [
+            {
+              id: seriesId,
+              chapters: [
+                {
+                  id: seriesId * 10,
+                  volumeId: seriesId,
+                  title: `Series ${seriesId}`,
+                  titleName: `Series ${seriesId}`,
+                  pages: 100,
+                  pagesRead: 0,
+                  format: 3,
+                  files: [{ id: seriesId * 100, format: 3, extension: '.epub', bytes: 2048 }],
+                },
+              ],
+            },
+          ],
+        });
+      }
+      if (url.pathname.endsWith('/api/Image/series-cover')) {
+        return new Response(new Blob(['cover']), { status: 200 });
+      }
+      return jsonResponse({});
+    });
+
+    const { target } = await mountLibrary();
+
+    // Batch 1 (series 1..8) persists progressively while batch 2 (series 9) is held open:
+    // legacy server-1:1:10 is rekeyed to server-1:1:10:2114 + sibling server-1:1:10:2115 with no stale duplicate card.
+    await waitForCondition(async () => {
+      const current = await getBooks(server.id);
+      return (
+        current.some((item) => item.id === 'server-1:1:10:2114') &&
+        current.some((item) => item.id === 'server-1:1:10:2115')
+      );
+    });
+    await waitForCondition(() => Boolean(target.textContent?.includes('9 of 9 books')));
+    expect(target.querySelector('[data-book-open="server-1:1:10"]')).toBeNull();
+
+    const midSweepIds = (await getBooks(server.id)).map((item) => item.id);
+    expect(midSweepIds).toHaveLength(9);
+    expect(midSweepIds).not.toContain('server-1:1:10');
+    expect(midSweepIds).toEqual(
+      expect.arrayContaining(['server-1:1:10:2114', 'server-1:1:10:2115']),
+    );
+
+    batch2Gate.resolve();
+    await waitForCondition(() => Boolean(target.textContent?.includes('10 of 10 books')));
+
+    const secondaryBook = (await getBooks(server.id)).find(
+      (item) => item.id === 'server-1:1:10:2115',
+    )!;
+    expect(secondaryBook.syncProgress).toBe(false);
+    await saveLocalProgress(secondaryBook, 'epubcfi(/6/4!/4/2)', '//body/p[2]', 0.5, 1);
+    await expect(getPendingSync(server.id)).resolves.toEqual([]);
+
+    // Trigger manual refresh with identical series summaries: zero getSeriesDetail calls, secondary progress preserved.
+    detailSeriesCalls.length = 0;
+    target.querySelector<HTMLButtonElement>('[aria-label="Refresh library"]')!.click();
+    flushSync();
+    await waitForCondition(
+      () => !target.querySelector<HTMLButtonElement>('[aria-label="Refresh library"]')?.disabled,
+    );
+    await new Promise((resolve) => setTimeout(resolve, 25));
+
+    expect(detailSeriesCalls).toEqual([]);
+    const afterDeltaBooks = await getBooks(server.id);
+    expect(afterDeltaBooks.map((item) => item.id)).toHaveLength(10);
+    expect(afterDeltaBooks.find((item) => item.id === 'server-1:1:10:2115')?.pagesRead).toBe(2);
   });
 
   it.each([false, true])(

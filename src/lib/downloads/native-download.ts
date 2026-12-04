@@ -17,12 +17,7 @@ import {
   createRedirectState,
   KavitaError,
   nativeHeader,
-  type NativeTransportGate,
 } from '../kavita/redirects';
-import {
-  getSettledNativeTransportGeneration,
-  isNativeNetworkTrackingActive,
-} from '../native/network';
 import { AppPrivateTransfer } from '../native/private-transfer';
 import {
   EpubValidationError,
@@ -83,7 +78,7 @@ function throwIfAborted(signal?: AbortSignal): void {
 
 async function hasLiveTransferTransport(
   signal?: AbortSignal,
-  beforeTransfer?: NativeTransportGate | undefined,
+  beforeTransfer?: ((signal?: AbortSignal) => Promise<boolean> | boolean) | undefined,
   isAborted?: (() => boolean) | undefined,
 ): Promise<boolean> {
   const checkAborted = () => {
@@ -98,10 +93,7 @@ async function hasLiveTransferTransport(
   if (beforeTransfer) {
     const allowed = await beforeTransfer(signal);
     checkAborted();
-    if (!allowed || (typeof allowed === 'function' && !allowed())) {
-      return false;
-    }
-    if (isNativeNetworkTrackingActive() && getSettledNativeTransportGeneration() === null) {
+    if (!allowed) {
       return false;
     }
     return typeof navigator === 'undefined' || navigator.onLine !== false;
@@ -625,7 +617,7 @@ async function downloadFileWithRedirects(options: {
   signal?: AbortSignal | undefined;
   isAborted?: (() => boolean) | undefined;
   onHop?: ((url: string) => void) | undefined;
-  beforeTransfer?: NativeTransportGate | undefined;
+  beforeTransfer?: ((signal?: AbortSignal) => Promise<boolean> | boolean) | undefined;
   onTransferSpawned?: ((transfer: SpawnedTransferHandle) => void) | undefined;
 }): Promise<void> {
   if (!options.apiKey.trim()) throw new Error('Enter a Kavita auth key.');
@@ -639,9 +631,6 @@ async function downloadFileWithRedirects(options: {
   );
   while (true) {
     if (!(await hasLiveTransferTransport(options.signal, options.beforeTransfer, aborted))) {
-      throw new EpubTransferError(undefined, true, true);
-    }
-    if (isNativeNetworkTrackingActive() && getSettledNativeTransportGeneration() === null) {
       throw new EpubTransferError(undefined, true, true);
     }
     options.onHop?.(redirects.currentUrl);
@@ -714,7 +703,7 @@ export async function downloadEpub(
   bookId: string,
   onProgress?: (percent: number) => void,
   serverOrigin?: string,
-  beforeTransfer?: NativeTransportGate | undefined,
+  beforeTransfer?: ((signal?: AbortSignal) => Promise<boolean> | boolean) | undefined,
   signal?: AbortSignal,
   options?: EpubDownloadOptions | undefined,
 ): Promise<DownloadedBookFile> {
@@ -923,7 +912,7 @@ export interface ResolvedCoverCacheKey {
   seriesId: number | null;
 }
 
-export type BeforeTransferCallback = NativeTransportGate;
+export type BeforeTransferCallback = (signal?: AbortSignal) => Promise<boolean> | boolean;
 export type ResolveCurrentCoverKeyCallback = (
   slotPrefix: string,
 ) => number | string | null | undefined;

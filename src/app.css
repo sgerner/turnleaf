@@ -5,15 +5,11 @@
 @custom-variant dark (&:where([data-mode='dark'], [data-mode='dark'] *:not([data-mode='light'], [data-mode='dark'] [data-mode='light'] *)));
 
 :root {
-  --turnleaf-text-scale: 1;
   --turnleaf-font-sans: 'Avenir Next', Avenir, 'Segoe UI', sans-serif;
   --typo-base--font-family: var(--turnleaf-font-sans);
   --typo-base--font-size: inherit;
   --typo-base--line-height: inherit;
-  font-size: calc(100% * var(--turnleaf-text-scale, 1));
   font-family: var(--turnleaf-font-sans);
-  -webkit-text-size-adjust: 100%;
-  text-size-adjust: 100%;
   font-synthesis: none;
   text-rendering: optimizeLegibility;
 }

@@ -12,7 +12,6 @@ import { en } from '../i18n/en';
 import { t } from '../i18n/index.svelte';
 import { removeApiKey, saveApiKey } from '../native/credentials';
 import { KavitaClient, KavitaError } from './client';
-import type { NativeTransportGate } from './redirects';
 import type { ConnectedServer, KavitaAccountIdentity, KavitaLibrary } from './types';
 import { hasSameServerOrigin, ServerUrlError } from './url';
 import { isInteger, isRecord } from './validation';
@@ -664,7 +663,7 @@ export async function probeKavitaAccountIdentity(
   baseUrl: string,
   key: string,
   signal?: AbortSignal,
-  beforeNativeRequest?: NativeTransportGate | undefined,
+  beforeNativeRequest?: ((signal?: AbortSignal) => Promise<boolean> | boolean) | undefined,
 ): Promise<KavitaAccountIdentity | null> {
   const client = new KavitaClient(baseUrl, key, beforeNativeRequest) as Partial<
     Pick<KavitaClient, 'getAccountIdentity'>
@@ -964,7 +963,7 @@ export async function verifyKavitaConnection(
   key: string,
   signal?: AbortSignal,
   noBookLibrariesMessage = t('onboarding.error.noBookLibraries'),
-  beforeNativeRequest?: NativeTransportGate | undefined,
+  beforeNativeRequest?: ((signal?: AbortSignal) => Promise<boolean> | boolean) | undefined,
 ): Promise<ConnectedServer> {
   let result: ConnectedServer;
   try {

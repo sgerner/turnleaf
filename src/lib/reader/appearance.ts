@@ -54,6 +54,25 @@ export const defaultAppearance: Appearance = {
   volumeButtons: false,
 };
 
+const MIN_FONT_SIZE = 14;
+const MAX_FONT_SIZE = 34;
+
+export function resolveDynamicTypeScale(
+  value: unknown =
+    typeof document !== 'undefined' && typeof getComputedStyle === 'function'
+      ? getComputedStyle(document.documentElement).getPropertyValue('--turnleaf-text-scale')
+      : 1,
+): number {
+  const scale = Number(value);
+  if (!Number.isFinite(scale) || scale <= 0) return 1;
+  return Math.min(2, Math.max(0.85, scale));
+}
+
+export function defaultReaderFontSize(scale?: unknown): number {
+  const scaled = Math.round(defaultAppearance.fontSize * resolveDynamicTypeScale(scale));
+  return Math.min(MAX_FONT_SIZE, Math.max(MIN_FONT_SIZE, scaled));
+}
+
 function readOwnField(record: Record<string, unknown>, key: keyof Appearance): unknown {
   return Object.hasOwn(record, key) ? record[key] : undefined;
 }
@@ -72,33 +91,6 @@ export function clampPageMargin(value: unknown): number {
 
 export function serializeAppearance(value: Appearance): string {
   return JSON.stringify(value);
-}
-
-const MIN_FONT_SIZE = 14;
-const MAX_FONT_SIZE = 34;
-
-export function resolveDynamicTypeScale(
-  root: Element | null = typeof document !== 'undefined' ? document.documentElement : null,
-): number {
-  if (!root) return 1;
-  const inlineValue =
-    'style' in root && root.style && typeof root.style === 'object'
-      ? (root as HTMLElement).style.getPropertyValue('--turnleaf-text-scale').trim()
-      : '';
-  const computedValue =
-    !inlineValue && typeof getComputedStyle === 'function'
-      ? getComputedStyle(root).getPropertyValue('--turnleaf-text-scale').trim()
-      : inlineValue;
-  const parsed = Number(computedValue);
-  if (!Number.isFinite(parsed) || parsed <= 0) return 1;
-  return Math.min(2, Math.max(0.85, parsed));
-}
-
-export function defaultReaderFontSize(
-  root: Element | null = typeof document !== 'undefined' ? document.documentElement : null,
-): number {
-  const scaled = Math.round(defaultAppearance.fontSize * resolveDynamicTypeScale(root));
-  return Math.min(MAX_FONT_SIZE, Math.max(MIN_FONT_SIZE, scaled));
 }
 
 export function parseAppearance(value: string): Appearance {
@@ -125,12 +117,7 @@ export function parseAppearance(value: string): Appearance {
   return {
     mode,
     fontFamily,
-    fontSize: clampNumber(
-      readOwnField(parsed, 'fontSize'),
-      MIN_FONT_SIZE,
-      MAX_FONT_SIZE,
-      defaultAppearance.fontSize,
-    ),
+    fontSize: clampNumber(readOwnField(parsed, 'fontSize'), 14, 34, defaultAppearance.fontSize),
     lineHeight: clampNumber(
       readOwnField(parsed, 'lineHeight'),
       1.2,

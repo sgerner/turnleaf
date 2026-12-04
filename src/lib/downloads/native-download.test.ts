@@ -2355,55 +2355,6 @@ describe('local EPUB directory listing and bulk cleanup', () => {
     await expect(clearDownloadedBooks()).rejects.toThrow('Permission denied');
   });
 
-  it('rejects EPUB and cover transfers at dispatch when a synchronous NativeTransportGate flips false', async () => {
-    let epubTransportLive = true;
-    await expect(
-      downloadEpub(
-        'https://books.example.com/api/Download/chapter?chapterId=42',
-        'example-key',
-        'book-42',
-        undefined,
-        'https://books.example.com',
-        async () => {
-          queueMicrotask(() => {
-            epubTransportLive = false;
-          });
-          return () => epubTransportLive;
-        },
-      ),
-    ).rejects.toMatchObject({
-      connectionFailed: true,
-      transportDenied: true,
-    });
-
-    let coverTransportLive = true;
-    vi.mocked(Filesystem.stat).mockImplementationOnce(async () => {
-      throw { code: 'OS-PLUG-FILE-0008' };
-    });
-    await expect(
-      cacheCover(
-        'https://books.example.com/api/Image/series-cover?seriesId=4',
-        'example-key',
-        4,
-        undefined,
-        'primary',
-        true,
-        'https://books.example.com',
-        async () => {
-          queueMicrotask(() => {
-            coverTransportLive = false;
-          });
-          return () => coverTransportLive;
-        },
-      ),
-    ).rejects.toMatchObject({
-      connectionFailed: true,
-      transportDenied: true,
-    });
-
-    expect(FileTransfer.downloadFile).not.toHaveBeenCalled();
-  });
-
   it('checks beforeTransfer before every redirect hop and fails with transportDenied without retrying', async () => {
     vi.mocked(FileTransfer.downloadFile).mockRejectedValueOnce({
       code: 'OS-PLUG-FLTR-0010',

@@ -1,6 +1,49 @@
 import type { PartialMessages } from './en';
 
 export const hi: PartialMessages = {
+  'settings.notesBackupTitle': 'पठन नोट्स का बैकअप',
+  'settings.notesBackupDescription':
+    'बुकमार्क और हाइलाइट को JSON के रूप में निर्यात करें। वेब पर फ़ाइल डाउनलोड होती है; मोबाइल पर बैकअप कॉपी होता है। पुनर्स्थापित करने पर नोट्स जुड़ते हैं और मौजूदा प्रविष्टियाँ बनी रहती हैं।',
+  'notesBackup.exportJsonBackup': 'JSON बैकअप निर्यात करें',
+  'notesBackup.copyJson': 'JSON कॉपी करें',
+  'notesBackup.copyJsonBackup': 'JSON बैकअप कॉपी करें',
+  'notesBackup.restoreJsonBackup': 'JSON बैकअप पुनर्स्थापित करें',
+  'notesBackup.pasteJsonBackup': 'JSON बैकअप पेस्ट करें',
+  'notesBackup.hidePasteRestore': 'पेस्ट किए गए JSON की पुनर्स्थापना छिपाएँ',
+  'notesBackup.pasteJsonLabel': 'Turnleaf पठन नोट्स JSON पेस्ट करें',
+  'notesBackup.restorePastedJson': 'पेस्ट किया गया JSON पुनर्स्थापित करें',
+  'notesBackup.exportedReadingNotes': 'निर्यात किए गए पठन नोट्स',
+  'notesBackup.selectAll': 'सभी चुनें',
+  'notesBackup.copied': 'पठन नोट्स JSON क्लिपबोर्ड पर कॉपी किया गया।',
+  'notesBackup.downloaded': 'पठन नोट्स JSON बैकअप डाउनलोड किया गया।',
+  'notesBackup.copyFallback': 'क्लिपबोर्ड उपलब्ध नहीं है। नीचे दिए गए फ़ील्ड का पाठ चुनें और कॉपी करें।',
+  'notesBackup.emptyLibrary': 'निर्यात करने के लिए अभी कोई सहेजे गए बुकमार्क या हाइलाइट नहीं हैं।',
+  'notesBackup.emptyBackup': 'बैकअप फ़ाइल में कोई बुकमार्क या हाइलाइट नहीं था।',
+  'notesBackup.restoredOne': '{count} पुस्तक के बुकमार्क और नोट्स पुनर्स्थापित किए गए।',
+  'notesBackup.restoredOther': '{count} पुस्तकों के बुकमार्क और नोट्स पुनर्स्थापित किए गए।',
+  'notesBackup.readFailed': 'Turnleaf सहेजे गए बुकमार्क और नोट्स पढ़ नहीं सका।',
+  'notesBackup.restoreFailed': 'Turnleaf पठन नोट्स बैकअप पुनर्स्थापित नहीं कर सका।',
+  'notesBackup.fileReadFailed': 'चुनी गई बैकअप फ़ाइल पढ़ी नहीं जा सकी।',
+  'notesBackup.error.tooLarge': 'बैकअप फ़ाइल सुरक्षित रूप से आयात करने के लिए बहुत बड़ी है।',
+  'notesBackup.error.invalidJson': 'बैकअप फ़ाइल मान्य JSON नहीं है।',
+  'notesBackup.error.notObject': 'फ़ाइल में Turnleaf पठन नोट्स बैकअप ऑब्जेक्ट नहीं है।',
+  'notesBackup.error.unsupportedFormat':
+    'यह बैकअप फ़ॉर्मैट समर्थित नहीं है। Turnleaf पठन नोट्स JSON बैकअप चुनें।',
+  'notesBackup.error.missingBooks': 'बैकअप फ़ाइल में पुस्तकों की सूची नहीं है।',
+  'notesBackup.error.tooManyBooks': 'बैकअप फ़ाइल में बहुत अधिक पुस्तकें हैं।',
+  'notesBackup.error.invalidBookEntry': 'बैकअप फ़ाइल में पुस्तक की प्रविष्टि अमान्य है।',
+  'notesBackup.error.invalidBookId': 'बैकअप फ़ाइल में पुस्तक पहचानकर्ता अमान्य है।',
+  'notesBackup.error.bookmarksNotArray': '"{bookId}" के बुकमार्क JSON ऐरे में होने चाहिए।',
+  'notesBackup.error.annotationsNotArray': '"{bookId}" के एनोटेशन JSON ऐरे में होने चाहिए।',
+  'notesBackup.error.tooManyBookmarks': 'बैकअप में "{bookId}" के लिए बहुत अधिक बुकमार्क हैं।',
+  'notesBackup.error.tooManyAnnotations': 'बैकअप में "{bookId}" के लिए बहुत अधिक एनोटेशन हैं।',
+  'notesBackup.error.invalidServerFingerprint': 'बैकअप फ़ाइल में मान्य सर्वर पहचान नहीं है।',
+  'notesBackup.error.serverIdentityUnavailable':
+    'Turnleaf सहेजे गए सर्वर की पहचान सत्यापित नहीं कर सका। फिर से कनेक्ट करके प्रयास करें।',
+  'notesBackup.error.serverMismatch':
+    'यह बैकअप किसी दूसरे Kavita सर्वर या खाते का है। कोई नोट नहीं बदला गया।',
+  'notesBackup.error.noMatchingBooks': 'इस बैकअप में जुड़े हुए सर्वर के लिए नोट्स नहीं हैं।',
+
   // Common actions
   'common.cancel': 'रद्द करें',
   'common.close': 'बंद करें',
@@ -513,6 +556,13 @@ export const hi: PartialMessages = {
   'reader.nextPage': 'अगला पृष्ठ',
   'reader.showControls': 'पठन नियंत्रण दिखाएं',
   'reader.hideControls': 'पठन नियंत्रण छिपाएं',
+  'reader.excursionControlsAriaLabel': 'पठन भ्रमण नियंत्रण',
+  'reader.excursionReturn': 'लौटें',
+  'reader.excursionReturnCount': 'लौटें ({count})',
+  'reader.excursionReturnAriaLabel': 'पिछले पठन स्थान पर लौटें',
+  'reader.excursionReturnCountAriaLabel': 'पिछले पठन स्थान पर लौटें ({count})',
+  'reader.excursionStay': 'यहीं रहें',
+  'reader.excursionStayAriaLabel': 'इस पृष्ठ पर रहें और पठन स्थिति सहेजें',
   'reader.returnToLinkAriaLabel': 'लिंक पर लौटें, मूल स्थान',
   'reader.returnToLink': 'लिंक पर लौटें',
   'reader.returnToPreviousAriaLabel': 'पिछली पठन स्थिति पर लौटें',
@@ -705,17 +755,6 @@ export const hi: PartialMessages = {
   'reader.annotations.copyFallback': 'नीचे दिए गए फ़ील्ड से Markdown कॉपी करें।',
   'reader.annotations.markdownHeading': '{title} के नोट्स',
 
-  // Reader external link & footnote inspectors
-  'reader.externalLink.title': 'बाहरी लिंक',
-  'reader.externalLink.emailTitle': 'बाहरी ईमेल लिंक',
-  'reader.externalLink.copy': 'लिंक कॉपी करें',
-  'reader.externalLink.copied': 'लिंक कॉपी हो गया।',
-  'reader.externalLink.copyFailed': 'Turnleaf लिंक कॉपी नहीं कर सका।',
-  'reader.externalLink.unsafe': 'यह बाहरी लिंक खोलने के लिए सुरक्षित नहीं है।',
-  'reader.externalLink.openBrowser': 'ब्राउज़र में खोलें',
-  'reader.externalLink.openEmail': 'ईमेल खोलें',
-  'reader.footnote.closeAriaLabel': 'पादटिप्पणी बंद करें',
-
   // Reader sync & errors
   'reader.sync.confirmTitle': 'Kavita की नवीनतम स्थिति पर जाएं?',
   'reader.sync.confirmDescription':
@@ -733,7 +772,7 @@ export const hi: PartialMessages = {
   'reader.error.retryDownload': 'डाउनलोड पुनः प्रयास करें',
   'reader.error.savedLocationUnavailable': 'यह सहेजा गया स्थान वर्तमान EPUB में अब उपलब्ध नहीं है।',
   'reader.error.linkLocationUnavailable': 'इस लिंक से पहले का स्थान वर्तमान EPUB में अब उपलब्ध नहीं है।',
-  'reader.error.previousLocationUnavailable': 'पिछली पठन स्थिति वर्तमान EPUB में अब उपलब्ध नहीं है।',
+  'reader.error.previousLocationUnavailable': 'पिछला पठन स्थान वर्तमान EPUB में अब उपलब्ध नहीं है।',
   'reader.error.pageDisplayFailed': 'यह पृष्ठ प्रदर्शित नहीं किया जा सका। पुस्तक फिर से खोलने का प्रयास करें।',
 
   // Reader illustration viewer

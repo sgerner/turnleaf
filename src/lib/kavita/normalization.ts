@@ -361,6 +361,15 @@ export function normalizeSeriesPage(
       latestReadDate: date(row.latestReadDate, endpoint, '$', index, 'latestReadDate', true),
     };
     if (pagesRead !== undefined) series.pagesRead = pagesRead;
+    const lastChapterAddedUtc = date(
+      row.lastChapterAddedUtc,
+      SERIES_ENDPOINT,
+      '$',
+      index,
+      'lastChapterAddedUtc',
+      true,
+    );
+    if (lastChapterAddedUtc) series.lastChapterAddedUtc = lastChapterAddedUtc;
     if (hasCoverImage !== undefined) series.hasCoverImage = hasCoverImage;
     if (coverImageLocked !== undefined) series.coverImageLocked = coverImageLocked;
     if (lastModifiedUtc !== undefined) series.lastModifiedUtc = lastModifiedUtc;

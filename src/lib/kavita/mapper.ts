@@ -1,4 +1,4 @@
-import type { BookRecord } from '../database/database';
+import type { BookRecord, SeriesFingerprint, SeriesSyncState } from '../database/database';
 import {
   normalizeKavitaUtcTimestamp,
   sanitizeEpubFileName,
@@ -31,6 +31,130 @@ interface MappedBookCandidate {
   book: BookRecord;
   titleName: string | undefined;
   distinctVolumeLabel: string | undefined;
+}
+
+function seriesCoverToken(series: KavitaSeries): string {
+  const parts = [
+    optionalFlagToken(series.hasCoverImage),
+    optionalFlagToken(series.coverImageLocked),
+    coverTextToken(series.coverImage),
+    coverDateToken(series.lastModifiedUtc),
+    coverDateToken(series.lastFolderScanned),
+  ];
+  if (!parts.some((part) => part.length > 0)) return '';
+  return hashCoverRevision(parts.join('\u001f'));
+}
+
+export function hasCompleteSeriesSummary(series: KavitaSeries): boolean {
+  return series.format === 3 && series.pagesRead !== undefined && series.created !== '';
+}
+
+export function toSeriesFingerprint(series: KavitaSeries): SeriesFingerprint {
+  const coverToken = seriesCoverToken(series);
+  return {
+    seriesId: series.id,
+    libraryId: series.libraryId,
+    name: series.name ?? null,
+    format: series.format,
+    pages: series.pages,
+    pagesRead: series.pagesRead ?? null,
+    created: series.created,
+    latestReadDate: series.latestReadDate,
+    lastChapterAddedUtc: series.lastChapterAddedUtc ?? '',
+    ...(coverToken ? { coverToken } : {}),
+  };
+}
+
+export function matchesSeriesFingerprint(a: SeriesFingerprint, b: SeriesFingerprint): boolean {
+  return (
+    a.format === 3 &&
+    a.pagesRead !== null &&
+    a.created !== '' &&
+    a.seriesId === b.seriesId &&
+    a.libraryId === b.libraryId &&
+    a.name === b.name &&
+    a.format === b.format &&
+    a.pages === b.pages &&
+    a.pagesRead === b.pagesRead &&
+    a.created === b.created &&
+    a.latestReadDate === b.latestReadDate &&
+    a.lastChapterAddedUtc === b.lastChapterAddedUtc &&
+    (a.coverToken ?? '') === (b.coverToken ?? '')
+  );
+}
+
+export interface CatalogDeltaPartition {
+  unchangedSeriesIds: ReadonlySet<number>;
+  seriesToFetch: KavitaSeries[];
+  allLocalSeriesUnchanged: boolean;
+}
+
+export function partitionSeriesDelta(
+  remoteSeries: readonly KavitaSeries[],
+  syncState: SeriesSyncState,
+): CatalogDeltaPartition {
+  const unchangedSeriesIds = new Set<number>();
+  const seriesToFetch: KavitaSeries[] = [];
+  for (const item of remoteSeries) {
+    const incomingFingerprint = toSeriesFingerprint(item);
+    const savedFingerprint = syncState.fingerprints.get(item.id);
+    if (
+      savedFingerprint &&
+      syncState.seriesIdsWithBooks.has(item.id) &&
+      matchesSeriesFingerprint(savedFingerprint, incomingFingerprint)
+    ) {
+      unchangedSeriesIds.add(item.id);
+    } else {
+      seriesToFetch.push(item);
+    }
+  }
+  const allLocalSeriesUnchanged =
+    seriesToFetch.length === 0 &&
+    unchangedSeriesIds.size === syncState.seriesIdsWithBooks.size &&
+    [...syncState.seriesIdsWithBooks].every((id) => unchangedSeriesIds.has(id)) &&
+    unchangedSeriesIds.size === syncState.fingerprints.size &&
+    [...syncState.fingerprints.keys()].every((id) => unchangedSeriesIds.has(id));
+  return {
+    unchangedSeriesIds,
+    seriesToFetch,
+    allLocalSeriesUnchanged,
+  };
+}
+
+export interface CatalogSweepTracker {
+  readonly fetchedBookIds: Set<string>;
+  readonly keptFingerprintSeriesIds: Set<number>;
+  readonly missingSeriesIds: Set<number>;
+  readonly failedSeriesIds: Set<number>;
+  activeFingerprintSeriesIds(unchangedSeriesIds: ReadonlySet<number>): ReadonlySet<number>;
+}
+
+export function createCatalogSweepTracker(): CatalogSweepTracker {
+  const fetchedBookIds = new Set<string>();
+  const keptFingerprintSeriesIds = new Set<number>();
+  const missingSeriesIds = new Set<number>();
+  const failedSeriesIds = new Set<number>();
+  return {
+    fetchedBookIds,
+    keptFingerprintSeriesIds,
+    missingSeriesIds,
+    failedSeriesIds,
+    activeFingerprintSeriesIds(unchangedSeriesIds: ReadonlySet<number>): ReadonlySet<number> {
+      return new Set<number>([...unchangedSeriesIds, ...keptFingerprintSeriesIds]);
+    },
+  };
+}
+
+export function mergeBooksBatch(
+  current: readonly BookRecord[],
+  incoming: readonly BookRecord[],
+): BookRecord[] {
+  if (incoming.length === 0) return [...current];
+  const merged = new Map(current.map((item) => [item.id, item]));
+  for (const item of incoming) {
+    merged.set(item.id, item);
+  }
+  return [...merged.values()];
 }
 
 export function mapSeriesToBooks(
