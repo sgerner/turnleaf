@@ -1,4 +1,5 @@
 import { Capacitor } from '@capacitor/core';
+import { FileTransfer } from '@capacitor/file-transfer';
 import {
   Directory,
   Filesystem,
@@ -41,6 +42,10 @@ export {
   isServerBookDownloadPath,
   isServerBookFileName,
 };
+
+function isAndroidNative(): boolean {
+  return Capacitor.getPlatform?.() === 'android';
+}
 
 const BOOK_DIRECTORY = 'books';
 const PARTIAL_SUFFIX = '.partial';
@@ -284,24 +289,15 @@ async function hasValidCoverHeader(path: string, fileSize: number): Promise<bool
 
 function assertSafeBookId(bookId: string): void {
   assertSafeBookFileId(bookId);
-  if (
-    bookId.startsWith('.') ||
-    bookId.endsWith('.') ||
-    bookId.includes('..') ||
-    !/^[A-Za-z0-9._-]+$/.test(bookId)
-  ) {
-    throw new Error('Invalid EPUB file name.');
-  }
 }
 
 function assertSafeBookPath(path: string): void {
   const segments = path.split('/');
-  const leaf = segments[segments.length - 1];
   if (
     !path.startsWith(`${BOOK_DIRECTORY}/`) ||
     segments.some((segment) => !segment || segment === '.' || segment === '..') ||
     path.includes('\\') ||
-    leaf?.toLowerCase().endsWith('.epub') !== true
+    segments.at(-1)?.toLowerCase().endsWith('.epub') !== true
   ) {
     throw new Error('Invalid downloaded EPUB path.');
   }
@@ -619,60 +615,72 @@ async function downloadFileWithRedirects(options: {
   connectTimeout?: number;
   readTimeout?: number;
   signal?: AbortSignal | undefined;
-  cancelSignal?: AbortSignal | undefined;
   isAborted?: (() => boolean) | undefined;
-  onHop?: ((url: string, transferId: string) => void) | undefined;
+  onHop?: ((url: string) => void) | undefined;
   beforeTransfer?: ((signal?: AbortSignal) => Promise<boolean> | boolean) | undefined;
   onTransferSpawned?: ((transfer: SpawnedTransferHandle) => void) | undefined;
 }): Promise<void> {
   if (!options.apiKey.trim()) throw new Error('Enter a Kavita auth key.');
   const aborted = () =>
-    options.isAborted
-      ? options.isAborted()
-      : Boolean(options.signal?.aborted || options.cancelSignal?.aborted);
+    options.isAborted ? options.isAborted() : Boolean(options.signal?.aborted);
   const redirects = createRedirectState(
     options.initialUrl,
     options.serverOrigin,
     'GET',
     options.normalizedInitialUrl,
   );
-  const abortTrigger = options.signal ?? options.cancelSignal;
   while (true) {
     if (!(await hasLiveTransferTransport(options.signal, options.beforeTransfer, aborted))) {
       throw new EpubTransferError(undefined, true, true);
     }
-    nextTransferSequence += 1;
-    const transferId = `transfer-${nextTransferSequence}`;
-    options.onHop?.(redirects.currentUrl, transferId);
+    options.onHop?.(redirects.currentUrl);
     try {
       const transferRequest = {
         url: redirects.currentUrl,
         path: options.path,
         headers: { 'x-api-key': options.apiKey },
         disableRedirects: true,
-        serverOrigin: options.serverOrigin,
-        transferId,
         ...(options.progress ? { progress: true } : {}),
         ...(options.connectTimeout !== undefined ? { connectTimeout: options.connectTimeout } : {}),
         ...(options.readTimeout !== undefined ? { readTimeout: options.readTimeout } : {}),
       };
-      if (abortTrigger) {
-        const onAbort = () => {
-          void AppPrivateTransfer.cancelTransfer?.({ transferId }).catch(() => {});
-        };
-        abortTrigger.addEventListener('abort', onAbort, { once: true });
-        try {
-          if (aborted()) throw new DOMException('Aborted', 'AbortError');
-          const transfer = trackNativeTransfer(AppPrivateTransfer.downloadFile(transferRequest));
+      if (isAndroidNative()) {
+        const signal = options.signal;
+        if (signal) {
+          nextTransferSequence += 1;
+          const transferId = `transfer-${nextTransferSequence}`;
+          const onAbort = () => {
+            void AppPrivateTransfer.cancelTransfer?.({ transferId }).catch(() => {});
+          };
+          signal.addEventListener('abort', onAbort, { once: true });
+          try {
+            if (aborted()) throw new DOMException('Aborted', 'AbortError');
+            const transfer = trackNativeTransfer(
+              AppPrivateTransfer.downloadFile({
+                ...transferRequest,
+                serverOrigin: options.serverOrigin,
+                transferId,
+              }),
+            );
+            options.onTransferSpawned?.(transfer);
+            await awaitNativeTransfer(transfer, signal);
+          } finally {
+            signal.removeEventListener('abort', onAbort);
+          }
+        } else {
+          const transfer = trackNativeTransfer(
+            AppPrivateTransfer.downloadFile({
+              ...transferRequest,
+              serverOrigin: options.serverOrigin,
+            }),
+          );
           options.onTransferSpawned?.(transfer);
-          await awaitNativeTransfer(transfer, options.signal);
-        } finally {
-          abortTrigger.removeEventListener('abort', onAbort);
+          await awaitNativeTransfer(transfer);
         }
       } else {
-        const transfer = trackNativeTransfer(AppPrivateTransfer.downloadFile(transferRequest));
+        const transfer = trackNativeTransfer(FileTransfer.downloadFile(transferRequest));
         options.onTransferSpawned?.(transfer);
-        await awaitNativeTransfer(transfer);
+        await awaitNativeTransfer(transfer, options.signal);
       }
       if (aborted()) throw new DOMException('Aborted', 'AbortError');
       return;
@@ -688,6 +696,7 @@ async function downloadFileWithRedirects(options: {
     }
   }
 }
+
 export async function downloadEpub(
   downloadUrl: string,
   apiKey: string,
@@ -725,26 +734,24 @@ export async function downloadEpub(
   const runId = options?.runId ?? createEpubRunId();
   assertSafeDownloadRunId(runId);
   let activeHopUrl = target.url;
-  let activeHopTransferId = '';
+  const progressSource = isAndroidNative() ? AppPrivateTransfer : FileTransfer;
   const listener = onProgress
-    ? await AppPrivateTransfer.addListener('progress', (event) => {
-        const isDownloadEvent = event.type === undefined || event.type === 'download';
-        const matchesActiveHop = event.transferId
-          ? event.transferId === activeHopTransferId
-          : event.url === activeHopUrl;
-        if (
-          !signal?.aborted &&
-          isDownloadEvent &&
-          matchesActiveHop &&
-          event.lengthComputable &&
-          event.contentLength > 0 &&
-          Number.isFinite(event.bytes)
-        ) {
-          onProgress(
-            Math.max(0, Math.min(100, Math.floor((event.bytes / event.contentLength) * 100))),
-          );
-        }
-      }).catch(() => null)
+    ? await progressSource
+        .addListener('progress', (event) => {
+          if (
+            !signal?.aborted &&
+            event.type === 'download' &&
+            event.url === activeHopUrl &&
+            event.lengthComputable &&
+            event.contentLength > 0 &&
+            Number.isFinite(event.bytes)
+          ) {
+            onProgress(
+              Math.max(0, Math.min(100, Math.floor((event.bytes / event.contentLength) * 100))),
+            );
+          }
+        })
+        .catch(() => null)
     : null;
 
   try {
@@ -764,7 +771,6 @@ export async function downloadEpub(
           signal,
           transfer: async (temporaryUri) => {
             activeHopUrl = target.url;
-            activeHopTransferId = '';
             try {
               await downloadFileWithRedirects({
                 initialUrl: target.url,
@@ -776,9 +782,8 @@ export async function downloadEpub(
                 connectTimeout: EPUB_TRANSFER_TIMEOUT_MS,
                 readTimeout: EPUB_TRANSFER_TIMEOUT_MS,
                 signal,
-                onHop: (url, hopTransferId) => {
+                onHop: (url) => {
                   activeHopUrl = url;
-                  activeHopTransferId = hopTransferId;
                 },
                 beforeTransfer,
                 onTransferSpawned: (transfer) => transfers.push(transfer),
@@ -1014,7 +1019,6 @@ interface CoverTransferEntry {
   slotRevision: number;
   resolveCurrentCoverKey: ResolveCurrentCoverKeyCallback | undefined;
   subscribers: Set<CoverTransferSubscriber>;
-  abortController: AbortController;
   started: boolean;
   closing: boolean;
   aborted: boolean;
@@ -1524,13 +1528,11 @@ export async function cacheCover(
     }
   }
   if (!entry || entry.closing) {
-    const entryAbortController = new AbortController();
     const created: CoverTransferEntry = {
       path,
       slotRevision,
       resolveCurrentCoverKey,
       subscribers: new Set(),
-      abortController: entryAbortController,
       started: false,
       closing: false,
       aborted: false,
@@ -1557,7 +1559,6 @@ export async function cacheCover(
                     apiKey,
                     connectTimeout: 5_000,
                     readTimeout: 5_000,
-                    cancelSignal: entryAbortController.signal,
                     isAborted,
                     beforeTransfer: beforeTransfer
                       ? (transferSignal) =>
@@ -1812,10 +1813,7 @@ export async function clearCoverCache(serverId?: string): Promise<void> {
 
   const activeEntries = (): CoverTransferEntry[] =>
     [...coverTransfers.values()].filter((entry) => isTarget(entry.path));
-  for (const activeEntry of activeEntries()) {
-    activeEntry.aborted = true;
-    activeEntry.abortController.abort();
-  }
+  for (const activeEntry of activeEntries()) activeEntry.aborted = true;
 
   const pendingSlots = (): CoverSlotState[] =>
     [...coverSlots.entries()]

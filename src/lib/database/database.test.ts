@@ -11,6 +11,7 @@ import {
   getPendingSync,
   getPreferences,
   getReadingState,
+  getSeriesSyncState,
   getServer,
   getSyncStatus,
   markBookCompleted,
@@ -27,6 +28,7 @@ import {
   setPreference,
   setPreferences,
   type BookRecord,
+  type SeriesFingerprint,
 } from './database';
 import { BOOT_THEME_STORAGE_KEY, themeTokens } from '../themes/themes';
 import { mapSeriesToBooks } from '../kavita/mapper';
@@ -1915,6 +1917,145 @@ it('saves normalized browser remote progress and guards against concurrent local
   expect(setItemSpy).not.toHaveBeenCalled();
 });
 
+it('persists browser progressive batches and fingerprints atomically, cleans up delta removals, and isolates 404 series cleanup', async () => {
+  const storage = new MemoryStorage();
+  Object.defineProperty(window, 'localStorage', {
+    configurable: true,
+    value: storage,
+  });
+  await saveServer({
+    id: 'server',
+    displayName: 'Kavita',
+    baseUrl: 'https://kavita.example',
+    credentialRef: 'cred',
+    kavitaVersion: '0.8.4',
+    lastConnectedAt: '2026-09-01T00:00:00.000Z',
+  });
+
+  const fp1: SeriesFingerprint = {
+    seriesId: 1,
+    libraryId: 1,
+    name: 'Series One',
+    format: 3,
+    pages: 100,
+    pagesRead: 10,
+    created: '2026-01-01T00:00:00Z',
+    latestReadDate: '2026-01-02T00:00:00Z',
+    lastChapterAddedUtc: '2026-01-01T00:00:00Z',
+  };
+  const fp2: SeriesFingerprint = {
+    ...fp1,
+    seriesId: 2,
+    name: 'Series Two',
+  };
+  const fp3: SeriesFingerprint = {
+    ...fp1,
+    seriesId: 3,
+    name: 'Series Three',
+  };
+
+  const bookS1Downloaded: BookRecord = { ...existingBook, id: 'server:1:10', seriesId: 1 };
+  const bookS1RemovedDownloaded: BookRecord = {
+    ...existingBook,
+    id: 'server:1:99',
+    seriesId: 1,
+    chapterId: 99,
+    remoteAvailable: false,
+  };
+  const bookS2Unretained: BookRecord = {
+    ...existingBook,
+    id: 'server:2:20',
+    seriesId: 2,
+    chapterId: 20,
+    downloadPath: null,
+    downloadStatus: 'none',
+    fileSize: null,
+  };
+  const bookS2Downloaded: BookRecord = {
+    ...existingBook,
+    id: 'server:2:21',
+    seriesId: 2,
+    chapterId: 21,
+  };
+  const bookS3Unretained: BookRecord = {
+    ...existingBook,
+    id: 'server:3:30',
+    seriesId: 3,
+    chapterId: 30,
+    downloadPath: null,
+    downloadStatus: 'none',
+    fileSize: null,
+  };
+
+  // Seed series 1 with two downloaded chapters, then mark chapter 99 unavailable on a prior sync
+  await reconcileBooks('server', [bookS1Downloaded, bookS1RemovedDownloaded], {
+    preserveMissing: false,
+  });
+  await reconcileBooks('server', [bookS1Downloaded], {
+    preserveMissing: false,
+    seriesFingerprints: [fp1],
+  });
+
+  // Progressive batch persistence for series 2 & 3
+  await reconcileBooks('server', [bookS2Unretained, bookS2Downloaded, bookS3Unretained], {
+    preserveMissing: true,
+    seriesFingerprints: [fp2, fp3],
+  });
+
+  // Filtered getBooks({ ids }) returns only requested IDs without descriptions
+  const subset = await getBooks('server', {
+    includeDescription: false,
+    ids: ['server:2:20', 'server:3:30'],
+  });
+  expect(subset.map((item) => item.id)).toEqual(['server:2:20', 'server:3:30']);
+  expect(subset.every((item) => item.descriptionHtml === null)).toBe(true);
+
+  const initialSyncState = await getSeriesSyncState('server');
+  expect(initialSyncState.seriesIdsWithBooks).toEqual(new Set([1, 2, 3]));
+  expect([...initialSyncState.fingerprints.keys()]).toEqual([1, 2, 3]);
+
+  // Targeted 404 cleanup under preserveMissing: true (e.g. series 2 returned 404 while series 3 failed transiently)
+  await reconcileBooks('server', [], {
+    preserveMissing: true,
+    missingSeriesIds: new Set([2]),
+  });
+
+  const after404Books = await getBooks('server');
+  expect(after404Books.find((b) => b.id === bookS2Unretained.id)).toBeUndefined();
+  expect(after404Books.find((b) => b.id === bookS2Downloaded.id)).toMatchObject({
+    remoteAvailable: false,
+  });
+  expect(after404Books.find((b) => b.id === bookS3Unretained.id)).toMatchObject({
+    remoteAvailable: true,
+  });
+  const after404SyncState = await getSeriesSyncState('server');
+  expect(after404SyncState.fingerprints.has(2)).toBe(false);
+  expect(after404SyncState.fingerprints.has(1)).toBe(true);
+  expect(after404SyncState.fingerprints.has(3)).toBe(true);
+  expect(after404SyncState.seriesIdsWithBooks).toEqual(new Set([1, 3]));
+
+  // Complete delta sweep where series 1 is unchanged and series 3 disappeared from /api/Series/v2
+  await reconcileBooks('server', [], {
+    preserveMissing: false,
+    retainedSeriesIds: new Set([1]),
+    retainedBookIds: new Set(),
+    keptFingerprintSeriesIds: new Set([1]),
+  });
+
+  const afterSweepBooks = await getBooks('server');
+  expect(afterSweepBooks.find((b) => b.id === bookS3Unretained.id)).toBeUndefined();
+  expect(afterSweepBooks.find((b) => b.id === bookS1Downloaded.id)).toMatchObject({
+    remoteAvailable: true,
+  });
+  // Previously unavailable downloaded chapter in unchanged series 1 stays remoteAvailable: false
+  expect(afterSweepBooks.find((b) => b.id === bookS1RemovedDownloaded.id)).toMatchObject({
+    remoteAvailable: false,
+  });
+  const finalSyncState = await getSeriesSyncState('server');
+  expect([...finalSyncState.fingerprints.keys()]).toEqual([1]);
+  expect(finalSyncState.seriesIdsWithBooks).toEqual(new Set([1]));
+});
+
 it('persists browser hasCoverImage across refreshes, partial snapshots, and cover additions', async () => {
   const storage = new MemoryStorage();
   Object.defineProperty(window, 'localStorage', {
@@ -2133,6 +2274,88 @@ it('disqualifies title fallback for conflicting chapter numbers, redirects stale
 
   await removeDownload('primary:99:900');
   expect((await getBooks('primary')).some((b) => b.id === 'primary:99:900')).toBe(false);
+});
+
+it('remaps browser lineage across progressive batch persistence followed by a complete delta sweep', async () => {
+  const storage = new MemoryStorage();
+  Object.defineProperty(window, 'localStorage', {
+    configurable: true,
+    value: storage,
+  });
+  const unchangedBook: BookRecord = {
+    ...existingBook,
+    id: 'primary:1:10',
+    serverId: 'primary',
+    seriesId: 1,
+    chapterId: 10,
+    title: 'Unchanged Series Book',
+  };
+  const replacedBook: BookRecord = {
+    ...existingBook,
+    id: 'primary:42:100',
+    serverId: 'primary',
+    seriesId: 42,
+    chapterId: 100,
+    title: 'Hyperion',
+    author: 'Dan Simmons',
+    pages: 480,
+    pagesRead: 120,
+    downloadPath: 'epubs/hyperion-v1.epub',
+    downloadStatus: 'available',
+    fileSize: 200_000,
+    remoteFileSize: 200_000,
+    downloadedBytes: 200_000,
+    downloadedPages: 480,
+    chapterKey: 'isbn:9780553283686',
+  };
+  await reconcileBooks('primary', [unchangedBook, replacedBook]);
+  await saveLocalProgress(replacedBook, 'epubcfi(/6/6)', '/body/p[1]', 0.25);
+
+  const preSweepBookIds = new Set(['primary:1:10', 'primary:42:100']);
+  const incomingReplacement: BookRecord = {
+    ...replacedBook,
+    id: 'primary:43:102',
+    seriesId: 43,
+    volumeId: 430,
+    chapterId: 102,
+    pages: 510,
+    pagesRead: 0,
+    lastReadAt: null,
+    downloadPath: null,
+    downloadStatus: 'none',
+    fileSize: 240_000,
+    remoteFileSize: 240_000,
+    downloadedBytes: null,
+    downloadedPages: null,
+  };
+
+  // Progressive batch writes the incoming replacement with preserveMissing: true
+  await reconcileBooks('primary', [incomingReplacement], {
+    preserveMissing: true,
+    snapshotStartedAt: '2026-09-10T00:00:00.000Z',
+  });
+
+  // Final complete delta sweep remaps primary:42:100 -> primary:43:102 while keeping unchanged series 1
+  const remapped = await reconcileBooks('primary', [incomingReplacement], {
+    preserveMissing: false,
+    snapshotStartedAt: '2026-09-10T00:00:00.000Z',
+    retainedSeriesIds: new Set([1]),
+    retainedBookIds: new Set(['primary:43:102']),
+    keptFingerprintSeriesIds: new Set([1, 43]),
+    preSweepBookIds,
+  });
+
+  expect(remapped).toEqual(new Map([['primary:42:100', 'primary:43:102']]));
+  const finalBooks = await getBooks('primary');
+  expect(finalBooks.map((b) => b.id).sort()).toEqual(['primary:1:10', 'primary:43:102']);
+  expect(finalBooks.find((b) => b.id === 'primary:43:102')).toMatchObject({
+    downloadPath: 'epubs/hyperion-v1.epub',
+    downloadedBytes: 200_000,
+    downloadedPages: 480,
+    remoteFileSize: 240_000,
+    downloadOutdated: true,
+    pagesRead: 128,
+  });
 });
 
 it.each(['America/Los_Angeles', 'Asia/Tokyo'])(

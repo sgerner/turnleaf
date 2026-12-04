@@ -35,6 +35,7 @@ export interface KavitaSeries {
   pagesRead?: number;
   created: string;
   latestReadDate: string;
+  lastChapterAddedUtc?: string;
   coverImage?: string | null;
   hasCoverImage?: boolean | null;
   coverImageLocked?: boolean | null;

@@ -1,6 +1,54 @@
 import type { PartialMessages } from './en';
 
 export const ja: PartialMessages = {
+  'settings.notesBackupTitle': '読書メモのバックアップ',
+  'settings.notesBackupDescription':
+    'ブックマークとハイライトを JSON としてエクスポートします。Web ではファイルをダウンロードし、モバイルではバックアップをコピーします。復元するとメモが追加され、保存済みの項目は保持されます。',
+  'notesBackup.exportJsonBackup': 'JSON バックアップをエクスポート',
+  'notesBackup.copyJson': 'JSON をコピー',
+  'notesBackup.copyJsonBackup': 'JSON バックアップをコピー',
+  'notesBackup.restoreJsonBackup': 'JSON バックアップを復元',
+  'notesBackup.pasteJsonBackup': 'JSON バックアップを貼り付け',
+  'notesBackup.hidePasteRestore': '貼り付けた JSON の復元を隠す',
+  'notesBackup.pasteJsonLabel': 'Turnleaf の読書メモ JSON を貼り付け',
+  'notesBackup.restorePastedJson': '貼り付けた JSON を復元',
+  'notesBackup.exportedReadingNotes': 'エクスポートした読書メモ',
+  'notesBackup.selectAll': 'すべて選択',
+  'notesBackup.copied': '読書メモの JSON をクリップボードにコピーしました。',
+  'notesBackup.downloaded': '読書メモの JSON バックアップをダウンロードしました。',
+  'notesBackup.copyFallback':
+    'クリップボードを利用できません。下の欄のテキストを選択してコピーしてください。',
+  'notesBackup.emptyLibrary': 'エクスポートできる保存済みのブックマークやハイライトはありません。',
+  'notesBackup.emptyBackup': 'バックアップファイルにブックマークやハイライトがありませんでした。',
+  'notesBackup.restoredOne': '{count} 冊のブックマークとメモを復元しました。',
+  'notesBackup.restoredOther': '{count} 冊のブックマークとメモを復元しました。',
+  'notesBackup.readFailed': '保存済みのブックマークとメモを読み込めませんでした。',
+  'notesBackup.restoreFailed': '読書メモのバックアップを復元できませんでした。',
+  'notesBackup.fileReadFailed': '選択したバックアップファイルを読み込めませんでした。',
+  'notesBackup.error.tooLarge':
+    'バックアップファイルが大きすぎるため、安全にインポートできません。',
+  'notesBackup.error.invalidJson': 'バックアップファイルは有効な JSON ではありません。',
+  'notesBackup.error.notObject':
+    'Turnleaf の読書メモバックアップオブジェクトがファイルにありません。',
+  'notesBackup.error.unsupportedFormat':
+    '未対応の形式です。Turnleaf の読書メモ JSON バックアップを選択してください。',
+  'notesBackup.error.missingBooks': 'バックアップファイルに本の一覧がありません。',
+  'notesBackup.error.tooManyBooks': 'バックアップファイルに本が多すぎます。',
+  'notesBackup.error.invalidBookEntry': 'バックアップファイルに無効な本の項目があります。',
+  'notesBackup.error.invalidBookId': 'バックアップファイルに無効な本の識別子があります。',
+  'notesBackup.error.bookmarksNotArray':
+    '「{bookId}」のブックマークは JSON 配列である必要があります。',
+  'notesBackup.error.annotationsNotArray': '「{bookId}」の注釈は JSON 配列である必要があります。',
+  'notesBackup.error.tooManyBookmarks': '「{bookId}」のブックマークがバックアップに多すぎます。',
+  'notesBackup.error.tooManyAnnotations': '「{bookId}」の注釈がバックアップに多すぎます。',
+  'notesBackup.error.invalidServerFingerprint':
+    'バックアップファイルに有効なサーバー識別情報がありません。',
+  'notesBackup.error.serverIdentityUnavailable':
+    '保存済みサーバーの識別情報を確認できませんでした。再接続してもう一度お試しください。',
+  'notesBackup.error.serverMismatch':
+    'このバックアップは別の Kavita サーバーまたはアカウントのものです。メモは変更されませんでした。',
+  'notesBackup.error.noMatchingBooks': 'このバックアップには、接続中のサーバーのメモがありません。',
+
   // Common actions
   'common.cancel': 'キャンセル',
   'common.close': '閉じる',
@@ -713,7 +761,6 @@ export const ja: PartialMessages = {
   'reader.annotations.noMatches': '条件に一致するハイライトはありません。',
   'reader.annotations.clearFilters': '絞り込みを解除',
   'reader.annotations.exportMarkdown': 'Markdown を書き出す',
-  'reader.annotations.shareMarkdown': 'Markdown を共有',
   'reader.annotations.copyMarkdown': 'Markdown をコピー',
   'reader.annotations.exportedMarkdown': '書き出された Markdown',
   'reader.annotations.empty': 'ハイライトはまだありません。',
@@ -737,12 +784,8 @@ export const ja: PartialMessages = {
   'reader.annotations.selectionCopied': '選択テキストをコピーしました。',
   'reader.annotations.selectionCopyFailed': '選択テキストをコピーできませんでした。',
   'reader.annotations.markdownCopied': 'Markdown をコピーしました。',
-  'reader.annotations.notesForTitle': '「{title}」のメモ',
-  'reader.annotations.savedNotesAs': 'メモを {filename} として保存しました。',
-  'reader.annotations.sharedAs': '{filename} を共有しました。',
-  'reader.annotations.exportedAs': '{filename} を書き出しました。',
-  'reader.annotations.exportCanceled':
-    '書き出しをキャンセルしました。下の欄から Markdown をコピーしてください。',
+  'reader.annotations.savedMarkdown': 'Markdown を {filename} として保存しました。',
+  'reader.annotations.savedToDocuments': 'ドキュメントに {filename} として保存しました。',
   'reader.annotations.copyFallback': '下の欄から Markdown をコピーしてください。',
   'reader.annotations.markdownHeading': '{title} のメモ',
 

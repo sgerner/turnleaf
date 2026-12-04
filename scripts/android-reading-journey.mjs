@@ -20,7 +20,6 @@ import {
 const packageName = process.env.ANDROID_PACKAGE_NAME || 'app.turnleaf.reader.debug';
 const title = 'Turnleaf CI EPUB';
 const key = 'turnleaf-ci-only';
-const uiDumpRemotePath = '/data/local/tmp/turnleaf-ui.xml';
 const ONE_PIXEL_PNG = Buffer.from(
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg==',
   'base64',
@@ -315,111 +314,6 @@ async function waitFor(label, check) {
   throw new Error(`Timed out waiting for ${label}.`, { cause: lastError });
 }
 
-async function isAppResumed() {
-  const activities = await adb('shell', 'dumpsys', 'activity', 'activities');
-  return activities
-    .split('\n')
-    .some(
-      (line) =>
-        /(?:topResumedActivity|mResumedActivity)/.test(line) && line.includes(`${packageName}/`),
-    );
-}
-
-export function parseUiNodes(xml) {
-  const nodes = [];
-  const nodePattern = /<node\b([^>]*?)\/?>/g;
-  for (const match of xml.matchAll(nodePattern)) {
-    const attrs = match[1] ?? '';
-    const readAttr = (name) => new RegExp(`\\b${name}="([^"]*)"`).exec(attrs)?.[1] ?? '';
-    const boundsMatch = /^\[(\d+),(\d+)\]\[(\d+),(\d+)\]$/.exec(readAttr('bounds'));
-    if (!boundsMatch) continue;
-    const x1 = Number(boundsMatch[1]);
-    const y1 = Number(boundsMatch[2]);
-    const x2 = Number(boundsMatch[3]);
-    const y2 = Number(boundsMatch[4]);
-    if (x2 <= x1 || y2 <= y1) continue;
-    nodes.push({
-      resourceId: readAttr('resource-id'),
-      text: readAttr('text'),
-      contentDesc: readAttr('content-desc'),
-      enabled: readAttr('enabled') !== 'false',
-      centerX: Math.round((x1 + x2) / 2),
-      centerY: Math.round((y1 + y2) / 2),
-    });
-  }
-  return nodes;
-}
-
-async function tapNode(node) {
-  await adb('shell', 'input', 'tap', String(node.centerX), String(node.centerY));
-}
-
-export async function waitBrieflyForAppResume(
-  checkResumed = isAppResumed,
-  { attempts = 8, intervalMs = 250 } = {},
-) {
-  for (let attempt = 0; attempt < attempts; attempt += 1) {
-    await delay(intervalMs);
-    if (await checkResumed()) return true;
-  }
-  return false;
-}
-
-export async function cancelSystemExportSheet({
-  checkResumed = isAppResumed,
-  sendBack = () => adb('shell', 'input', 'keyevent', 'KEYCODE_BACK'),
-  settleAttempts = 8,
-  settleIntervalMs = 250,
-} = {}) {
-  await waitFor('system export sheet to open', async () => !(await checkResumed()));
-  await waitFor('system export sheet cancellation', async () => {
-    if (await checkResumed()) return true;
-    await sendBack();
-    return waitBrieflyForAppResume(checkResumed, {
-      attempts: settleAttempts,
-      intervalMs: settleIntervalMs,
-    });
-  });
-}
-
-export async function completeSystemExportSheet({
-  checkResumed = isAppResumed,
-  readUiXml = async () => {
-    await adb('shell', 'uiautomator', 'dump', uiDumpRemotePath);
-    return adb('shell', 'cat', uiDumpRemotePath);
-  },
-  tap = tapNode,
-  settleAttempts = 8,
-  settleIntervalMs = 250,
-} = {}) {
-  await waitFor('system export sheet to open', async () => !(await checkResumed()));
-  await waitFor('system export completion', async () => {
-    if (await checkResumed()) return true;
-    const xml = await readUiXml();
-    const nodes = parseUiNodes(xml).filter((node) => node.enabled);
-    const saveButton = nodes.find(
-      (node) => node.resourceId === 'android:id/button1' || /^save$/i.test(node.text.trim()),
-    );
-    if (saveButton) {
-      await tap(saveButton);
-      return waitBrieflyForAppResume(checkResumed, {
-        attempts: settleAttempts,
-        intervalMs: settleIntervalMs,
-      });
-    }
-    const downloadsRoot = nodes.find((node) => /^downloads?$/i.test(node.text.trim()));
-    if (downloadsRoot) {
-      await tap(downloadsRoot);
-      return false;
-    }
-    const showRoots = nodes.find((node) => /show roots/i.test(node.contentDesc));
-    if (showRoots) {
-      await tap(showRoots);
-    }
-    return false;
-  });
-}
-
 export function isOutboundWebViewRequest(rawUrl, appOrigin = 'https://localhost') {
   if (typeof rawUrl !== 'string' || !rawUrl) return false;
   try {
@@ -663,10 +557,6 @@ export async function startFixture({ crossOriginRedirects = false } = {}) {
     response.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(body));
   });
   const titleName = title;
-  server.keepAliveTimeout = 60_000;
-  server.headersTimeout = 65_000;
-  foreignServer.keepAliveTimeout = 60_000;
-  foreignServer.headersTimeout = 65_000;
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
   const port = server.address().port;
@@ -709,153 +599,30 @@ export async function startFixture({ crossOriginRedirects = false } = {}) {
     close() {
       server.close();
       foreignServer.close();
-      server.closeAllConnections?.();
-      foreignServer.closeAllConnections?.();
     },
   };
 }
 
-// Expressions passed to WebView Runtime.evaluate run untranspiled inside Android's
-// system WebView (Chrome 74 / V8 7.4 on API 29), so they must stay ES2019-compatible
-// (no optional chaining `?.`, nullish coalescing `??`, or logical assignment).
-export const journeyExpressions = {
-  hasOnboardingUrlInput: () => "!!document.querySelector('input[type=url]')",
-  fillOnboardingCredentials: (origin, authKey) => `(() => {
-    const fill = (selector, value) => {
-      const input = document.querySelector(selector);
-      input.value = value;
-      input.dispatchEvent(new Event('input', { bubbles: true }));
-    };
-    fill('input[type=url]', ${JSON.stringify(origin)});
-    fill('#kavita-auth-key', ${JSON.stringify(authKey)});
-  })()`,
-  click: (selector) => `(() => {
-    const button = document.querySelector(${JSON.stringify(selector)});
-    if (!button || button.disabled || (button.closest && button.closest('[inert]'))) return false;
-    button.click();
-    return true;
-  })()`,
-  clickByText: (containerSelector, label) => `(() => {
-    const root = document.querySelector(${JSON.stringify(containerSelector)});
-    if (!root) return false;
-    const button = Array.from(root.querySelectorAll('button')).find(
-      item =>
-        !item.disabled &&
-        !(item.closest && item.closest('[inert]')) &&
-        item.textContent.trim() === ${JSON.stringify(label)}
-    );
-    if (!button) return false;
-    button.click();
-    return true;
-  })()`,
-  hasCachedCoverImage: () =>
-    "Array.from(document.querySelectorAll('img')).some(img => img.src.includes('_capacitor_file_') && img.complete && img.naturalWidth > 0)",
-  hasCatalogBookCard: () => "Boolean(document.querySelector('[data-book-open]'))",
-  renderedCover: () => `(() => {
-    const trigger = document.querySelector('[data-book-open]');
-    const parent = trigger && trigger.parentElement;
-    const image = parent && parent.querySelector('img');
-    return Boolean(image && image.complete && image.naturalWidth > 0);
-  })()`,
-  retryDownloadReady: () => `Array.from(document.querySelectorAll('button')).some(
-    button =>
-      !button.disabled &&
-      !(button.closest && button.closest('[inert]')) &&
-      button.textContent &&
-      button.textContent.trim() === 'Retry download'
-  )`,
-  chapter: (number) => `Array.from(document.querySelectorAll('iframe')).some(frame => {
-    const doc = frame.contentDocument;
-    const heading = doc && doc.querySelector('h1');
-    return Boolean(heading && heading.textContent === 'Chapter ${number}');
-  })`,
-  selectChapterHeading: (number) => `(() => {
-    const frame = Array.from(document.querySelectorAll('iframe')).find(item => {
-      const doc = item.contentDocument;
-      const heading = doc && doc.querySelector('h1');
-      return Boolean(heading && heading.textContent === 'Chapter ${number}');
-    });
-    const doc = frame && frame.contentDocument;
-    const heading = doc && doc.querySelector('h1');
-    if (!frame || !doc || !heading || !frame.contentWindow) return false;
-    const range = doc.createRange();
-    range.selectNodeContents(heading);
-    const selection = frame.contentWindow.getSelection();
-    if (!selection) return false;
-    selection.removeAllRanges();
-    selection.addRange(range);
-    doc.dispatchEvent(new Event('selectionchange'));
-    return true;
-  })()`,
-  hasMarkdownCopyFallback: (bookTitle) => `(() => {
-    const field = document.querySelector('#reader-annotations textarea[readonly]');
-    return Boolean(
-      field && field.value && field.value.includes(${JSON.stringify(`# Notes for ${bookTitle}`)})
-    );
-  })()`,
-  hasSavedNoteExportConfirmation: () => `(() => {
-    const statuses = Array.from(document.querySelectorAll('#reader-annotations [role="status"]'));
-    return Boolean(
-      statuses.some(status => status.textContent && status.textContent.includes('Saved notes as')) &&
-        !document.querySelector('#reader-annotations textarea[readonly]')
-    );
-  })()`,
-  networkStatus: () => 'Capacitor.Plugins.Network.getStatus()',
-  readerProgressValue: () => `(() => {
-    const bar = document.querySelector('.reader-progress');
-    return bar ? Number(bar.getAttribute('aria-valuenow')) : NaN;
-  })()`,
-  hasReaderProgressAtLeast: (minimumPercent) => `(() => {
-    const bar = document.querySelector('.reader-progress');
-    return Boolean(bar && Number(bar.getAttribute('aria-valuenow')) >= ${Number(minimumPercent)});
-  })()`,
-  hasDownloadedBookProgress: (bookTitle, percent) =>
-    `Boolean(document.querySelector(${JSON.stringify(`[aria-label="Open ${bookTitle}, downloaded for offline reading, ${percent}% complete"]`)}))`,
-  hasDownloadedBookAnyProgress: (bookTitle) =>
-    `Boolean(document.querySelector(${JSON.stringify(`[aria-label^="Open ${bookTitle}, downloaded for offline reading, "]`)}))`,
-  hasTextSizeSlider: () =>
-    `Boolean(document.querySelector('#reader-appearance [aria-label="Text size"]'))`,
-  setTextSizeSlider: (sizePx) => `(() => {
-    const slider = document.querySelector('#reader-appearance [aria-label="Text size"]');
-    if (!slider) return false;
-    slider.value = ${JSON.stringify(String(sizePx))};
-    slider.dispatchEvent(new Event('input', { bubbles: true }));
-    slider.dispatchEvent(new Event('change', { bubbles: true }));
-    return slider.value === ${JSON.stringify(String(sizePx))};
-  })()`,
-  hasChapterParagraphFontSize: (
-    number,
-    fontSize,
-  ) => `Array.from(document.querySelectorAll('iframe')).some(frame => {
-    const doc = frame.contentDocument;
-    const heading = doc && doc.querySelector('h1');
-    if (!doc || !heading || heading.textContent !== 'Chapter ${number}') return false;
-    const paragraph = doc.querySelector('p');
-    return Boolean(
-      paragraph &&
-        frame.contentWindow &&
-        frame.contentWindow.getComputedStyle(paragraph).fontSize === ${JSON.stringify(fontSize)}
-    );
-  })`,
-};
+const click = (selector) => `(() => {
+  const button = document.querySelector(${JSON.stringify(selector)});
+  if (!button || button.disabled) return false;
+  button.click();
+  return true;
+})()`;
 
-const { click, clickByText, chapter } = journeyExpressions;
-const renderedCover = journeyExpressions.renderedCover();
-const retryDownloadReady = journeyExpressions.retryDownloadReady();
-const networkStatus = journeyExpressions.networkStatus();
-const readerProgressValue = journeyExpressions.readerProgressValue();
+const chapter = (number) => `Array.from(document.querySelectorAll('iframe')).some(
+  frame => frame.contentDocument?.querySelector('h1')?.textContent === 'Chapter ${number}'
+)`;
 
 export const chapterPosition = (number) => `(() => {
-  const frame = Array.from(document.querySelectorAll('iframe')).find(candidate => {
-    const candidateDoc = candidate.contentDocument;
-    const heading = candidateDoc ? candidateDoc.querySelector('h1') : null;
-    return Boolean(heading && heading.textContent === 'Chapter ${number}');
-  });
-  const doc = frame ? frame.contentDocument : null;
-  const win = frame ? frame.contentWindow : null;
+  const frame = Array.from(document.querySelectorAll('iframe')).find(
+    candidate => candidate.contentDocument?.querySelector('h1')?.textContent === 'Chapter ${number}'
+  );
+  const doc = frame?.contentDocument;
+  const win = frame?.contentWindow;
   if (!doc || !win) return null;
-  const container = frame.closest ? frame.closest('.epub-container') : null;
-  const containerRect = container ? container.getBoundingClientRect() : null;
+  const container = frame.closest('.epub-container');
+  const containerRect = container?.getBoundingClientRect();
   const frameRect = frame.getBoundingClientRect();
   const width = Math.max(
     1,
@@ -863,45 +630,34 @@ export const chapterPosition = (number) => `(() => {
   );
   const height = Math.max(
     1,
-    (container ? container.clientHeight : 0) ||
-      doc.documentElement.clientHeight ||
-      frame.clientHeight ||
-      win.innerHeight,
+    container?.clientHeight || doc.documentElement.clientHeight || frame.clientHeight || win.innerHeight,
   );
-  const viewportLeft = containerRect ? containerRect.left : 0;
-  const viewportTop = containerRect ? containerRect.top : 0;
-  const viewportRight = containerRect ? containerRect.right : width;
-  const viewportBottom = containerRect ? containerRect.bottom : height;
-  const scrollingLeft = doc.scrollingElement ? doc.scrollingElement.scrollLeft : 0;
+  const viewportLeft = containerRect?.left ?? 0;
+  const viewportTop = containerRect?.top ?? 0;
+  const viewportRight = containerRect?.right ?? width;
+  const viewportBottom = containerRect?.bottom ?? height;
   const contentOffset = Math.max(
-    container ? container.scrollLeft : 0,
+    container?.scrollLeft ?? 0,
     containerRect ? containerRect.left - frameRect.left : 0,
     win.scrollX,
-    scrollingLeft,
+    doc.scrollingElement?.scrollLeft ?? 0,
     doc.body.scrollLeft,
   );
   const paragraphs = Array.from(doc.body.children).filter(element => element.localName === 'p');
-  const visibleParagraphIndex =
-    paragraphs.findIndex(paragraph =>
-      Array.from(paragraph.getClientRects()).some(
-        rect =>
-          frameRect.left + rect.right > viewportLeft &&
-          frameRect.left + rect.left < viewportRight &&
-          frameRect.top + rect.bottom > viewportTop &&
-          frameRect.top + rect.top < viewportBottom,
-      ),
-    ) + 1;
-  const progressBar = document.querySelector('.reader-progress');
-  const progress = Number(progressBar ? progressBar.getAttribute('aria-valuenow') : NaN);
-  const visibleParagraph =
-    visibleParagraphIndex > 0 ? paragraphs[visibleParagraphIndex - 1] : null;
-  const rawPassage =
-    visibleParagraph && visibleParagraph.textContent ? visibleParagraph.textContent : '';
+  const visibleParagraphIndex = paragraphs.findIndex(paragraph =>
+    Array.from(paragraph.getClientRects()).some(rect =>
+      frameRect.left + rect.right > viewportLeft &&
+      frameRect.left + rect.left < viewportRight &&
+      frameRect.top + rect.bottom > viewportTop &&
+      frameRect.top + rect.top < viewportBottom
+    )
+  ) + 1;
+  const progress = Number(document.querySelector('.reader-progress')?.getAttribute('aria-valuenow'));
   return {
     chapter: ${number},
     pageIndex: Math.max(0, Math.round(contentOffset / width)),
     paragraphIndex: visibleParagraphIndex,
-    passage: rawPassage.trim().replace(/\\s+/g, ' ').slice(0, 80),
+    passage: paragraphs[visibleParagraphIndex - 1]?.textContent?.trim().replace(/\\s+/g, ' ').slice(0, 80) ?? '',
     progress: Number.isFinite(progress) ? progress : null,
   };
 })()`;
@@ -982,16 +738,12 @@ export async function waitForStablePassageUpload(uploads, startIndex, expectedPa
 }
 
 export const chapterIsolated = (number) => `(() => {
-  const frame = Array.from(document.querySelectorAll('iframe')).find((candidate) => {
-    const doc = candidate.contentDocument;
-    const heading = doc ? doc.querySelector('h1') : null;
-    return Boolean(heading && heading.textContent === 'Chapter ${number}');
-  });
+  const frame = Array.from(document.querySelectorAll('iframe')).find(
+    candidate => candidate.contentDocument?.querySelector('h1')?.textContent === 'Chapter ${number}'
+  );
   if (!frame || frame.getAttribute('sandbox') !== 'allow-same-origin') return false;
   const doc = frame.contentDocument;
-  const cspMeta = doc ? doc.querySelector('meta[http-equiv="Content-Security-Policy"]') : null;
-  const cspRaw = cspMeta ? cspMeta.getAttribute('content') : null;
-  const csp = cspRaw ? cspRaw : '';
+  const csp = doc?.querySelector('meta[http-equiv="Content-Security-Policy"]')?.getAttribute('content') ?? '';
   if (
     !csp.includes("connect-src 'none'") ||
     !csp.includes("script-src 'none'") ||
@@ -1017,20 +769,10 @@ export const installCspMonitor = `(() => {
     window.__turnleafCspViolations = [];
     window.__turnleafBlockedHostileCsp = [];
     document.addEventListener('securitypolicyviolation', (event) => {
-      const directive = String(
-        event.effectiveDirective === null || event.effectiveDirective === undefined
-          ? ''
-          : event.effectiveDirective,
-      );
-      const blocked = String(
-        event.blockedURI === null || event.blockedURI === undefined ? '' : event.blockedURI,
-      );
+      const directive = String(event.effectiveDirective ?? '');
+      const blocked = String(event.blockedURI ?? '');
       const entry = \`\${directive}:\${blocked}\`;
-      if (
-        blocked.includes('/hostile/') ||
-        entry === 'script-src-attr:inline' ||
-        entry === 'script-src:inline'
-      ) {
+      if (blocked.includes('/hostile/') || entry === 'script-src-attr:inline') {
         window.__turnleafBlockedHostileCsp.push(entry);
         return;
       }
@@ -1041,9 +783,8 @@ export const installCspMonitor = `(() => {
 })()`;
 
 export const styledChapter = (number) => `(async () => {
-  const violations = window.__turnleafCspViolations;
-  if (Array.isArray(violations) && violations.length > 0) {
-    throw new Error('CSP violations: ' + violations.join(', '));
+  if ((window.__turnleafCspViolations?.length ?? 0) > 0) {
+    throw new Error('CSP violations: ' + window.__turnleafCspViolations.join(', '));
   }
   const matchesBorderPx = (value, expected, dpr) => {
     const parsed = Number.parseFloat(value);
@@ -1059,9 +800,9 @@ export const styledChapter = (number) => `(async () => {
   for (const frame of document.querySelectorAll('iframe')) {
     const doc = frame.contentDocument;
     const win = frame.contentWindow;
-    const heading = doc ? doc.querySelector('h1') : null;
-    const lead = doc ? doc.querySelector('p.lead') : null;
-    if (!doc || !win || !heading || heading.textContent !== 'Chapter ${number}' || !lead) continue;
+    const heading = doc?.querySelector('h1');
+    const lead = doc?.querySelector('p.lead');
+    if (!doc || !win || heading?.textContent !== 'Chapter ${number}' || !lead) continue;
     const headingStyle = win.getComputedStyle(heading);
     const leadStyle = win.getComputedStyle(lead);
     if (
@@ -1083,15 +824,11 @@ export const styledChapter = (number) => `(async () => {
     const localAudio = doc.querySelector('#local-audio');
     const embeddedAudio = doc.querySelector('#embedded-audio');
     if (localAudio || embeddedAudio) {
-      const localSrc = localAudio ? localAudio.getAttribute('src') : null;
-      const embeddedSrc = embeddedAudio ? embeddedAudio.getAttribute('src') : null;
       if (
         !localAudio ||
         !embeddedAudio ||
-        !localSrc ||
-        !localSrc.startsWith('blob:') ||
-        !embeddedSrc ||
-        !embeddedSrc.startsWith('data:audio/wav;base64,') ||
+        !localAudio.getAttribute('src')?.startsWith('blob:') ||
+        !embeddedAudio.getAttribute('src')?.startsWith('data:audio/wav;base64,') ||
         localAudio.error !== null ||
         embeddedAudio.error !== null ||
         localAudio.readyState < 1 ||
@@ -1109,13 +846,17 @@ export async function turnUntilChapter(web, number) {
   const targetChapter = chapter(number);
   for (let turn = 0; turn < 20; turn += 1) {
     if (await web.evaluate(targetChapter)) return;
-    const previousProgress = await web.evaluate(readerProgressValue);
+    const previousProgress = await web.evaluate(
+      "Number(document.querySelector('.reader-progress')?.getAttribute('aria-valuenow'))",
+    );
     if (!(await web.evaluate(click('[aria-label="Next page"]')))) {
       throw new Error('The next-page control is unavailable.');
     }
     await waitFor(`chapter ${number} page turn`, async () => {
       if (await web.evaluate(targetChapter)) return true;
-      const nextProgress = await web.evaluate(readerProgressValue);
+      const nextProgress = await web.evaluate(
+        "Number(document.querySelector('.reader-progress')?.getAttribute('aria-valuenow'))",
+      );
       return Number.isFinite(previousProgress) && nextProgress > previousProgress;
     });
   }
@@ -1142,6 +883,15 @@ export async function turnUntilMidChapter(web, number, initialPosition = null) {
   }
   throw new Error(`Could not reach a later page in chapter ${number} after 20 page turns.`);
 }
+
+const renderedCover = `(() => {
+  const image = document.querySelector('[data-book-open]')?.parentElement?.querySelector('img');
+  return Boolean(image && image.complete && image.naturalWidth > 0);
+})()`;
+
+const retryDownloadReady = `Array.from(document.querySelectorAll('button')).some(
+  button => !button.disabled && button.textContent?.trim() === 'Retry download'
+)`;
 
 let receivedSignal;
 
@@ -1205,22 +955,25 @@ async function run() {
       serial: deviceSerial,
     });
     throwIfInterrupted();
-
-    const packageInfo = await adb('shell', 'dumpsys', 'package', packageName);
-    if (/android\.permission\.(?:READ|WRITE|MANAGE)_EXTERNAL_STORAGE/.test(packageInfo)) {
-      throw new Error(`${packageName} declared forbidden external storage permissions.`);
-    }
-
     web = await connectWebView();
     await web.evaluate(installCspMonitor);
-    await waitFor('onboarding', () => web.evaluate(journeyExpressions.hasOnboardingUrlInput()));
+    await waitFor('onboarding', () => web.evaluate("!!document.querySelector('input[type=url]')"));
     await assertLaunchMode(web);
-    await web.evaluate(
-      journeyExpressions.fillOnboardingCredentials(`http://127.0.0.1:${fixture.port}`, key),
-    );
+    await web.evaluate(`(() => {
+      const fill = (selector, value) => {
+        const input = document.querySelector(selector);
+        input.value = value;
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+      };
+      fill('input[type=url]', 'http://127.0.0.1:${fixture.port}');
+      fill('#kavita-auth-key', ${JSON.stringify(key)});
+    })()`);
     await waitFor('HTTP consent control', () => web.evaluate(click('input[type=checkbox]')));
     await waitFor('submit onboarding', () => web.evaluate(click('button[type=submit]')));
-    await waitFor('catalog book card', () => web.evaluate(journeyExpressions.hasCatalogBookCard()));
+
+    await waitFor('catalog book card', () =>
+      web.evaluate("Boolean(document.querySelector('[data-book-open]'))"),
+    );
     await waitFor('blocked cross-origin cover redirect', () => fixture.coverRedirects >= 1);
     await waitFor('attempt redirected EPUB download', () =>
       web.evaluate(click('[data-book-open]')),
@@ -1238,12 +991,7 @@ async function run() {
     await waitFor('refresh library for online cover', () =>
       web.evaluate(click('[aria-label="Refresh library"]')),
     );
-    await waitFor(
-      'rendered online cached cover',
-      async () =>
-        (await web.evaluate(renderedCover)) &&
-        (await web.evaluate(journeyExpressions.hasCachedCoverImage())),
-    );
+    await waitFor('rendered online cover', () => web.evaluate(renderedCover));
     if (fixture.covers !== 1) throw new Error('Expected one cached cover transfer.');
     await waitFor('catalog book', () => web.evaluate(click('[data-book-open]')));
     await waitFor('downloaded first chapter', () => web.evaluate(chapter(1)));
@@ -1252,40 +1000,12 @@ async function run() {
     if (fixture.downloads !== 1) throw new Error('Expected one EPUB transfer.');
     assertNoHostileRequests(fixture, 'opening Chapter 1');
 
-    await waitFor('selected passage in first chapter', () =>
-      web.evaluate(journeyExpressions.selectChapterHeading(1)),
-    );
-    await waitFor('add-note action', () =>
-      web.evaluate(clickByText('[aria-label="Selected text"]', 'Add note')),
-    );
-    await waitFor('save highlight button', () =>
-      web.evaluate(click('#reader-annotations button[type="submit"]')),
-    );
-    await waitFor('export markdown trigger (cancel check)', () =>
-      web.evaluate(clickByText('#reader-annotations', 'Export Markdown')),
-    );
-    await cancelSystemExportSheet();
-    await waitFor('markdown copy fallback after cancel', () =>
-      web.evaluate(journeyExpressions.hasMarkdownCopyFallback(title)),
-    );
-
-    await waitFor('export markdown trigger (save check)', () =>
-      web.evaluate(clickByText('#reader-annotations', 'Export Markdown')),
-    );
-    await completeSystemExportSheet();
-    await waitFor('saved note export confirmation', () =>
-      web.evaluate(journeyExpressions.hasSavedNoteExportConfirmation()),
-    );
-    await waitFor('close highlights and notes panel', () =>
-      web.evaluate(click('[aria-label="Close highlights and notes"]')),
-    );
-
     disabledNetwork = true;
     await adb('shell', 'svc', 'data', 'disable');
     await adb('shell', 'svc', 'wifi', 'disable');
     let previousRequestCount = -1;
     await waitFor('disconnected state', async () => {
-      const status = await web.evaluate(networkStatus);
+      const status = await web.evaluate('Capacitor.Plugins.Network.getStatus()');
       if (
         status?.connected !== false ||
         status?.connectionType !== 'none' ||
@@ -1306,16 +1026,28 @@ async function run() {
     await waitFor('isolated second chapter markup', () => web.evaluate(chapterIsolated(2)));
     await waitFor('styled second chapter offline', () => web.evaluate(styledChapter(2)));
     assertNoHostileRequests(fixture, 'turning to Chapter 2');
-    await waitFor('reader position in the second chapter', () =>
-      web.evaluate(journeyExpressions.hasReaderProgressAtLeast(50)),
-    );
     const appearanceButton = '[aria-label="Text, reading appearance"]';
     await web.evaluate(click('[aria-label="Show reading controls"]'));
     await waitFor('reading appearance control', () => web.evaluate(click(appearanceButton)));
-    await waitFor('text size slider', () => web.evaluate(journeyExpressions.hasTextSizeSlider()));
-    await web.evaluate(journeyExpressions.setTextSizeSlider(34));
+    await waitFor('text size slider', () =>
+      web.evaluate(
+        `Boolean(document.querySelector('#reader-appearance [aria-label="Text size"]'))`,
+      ),
+    );
+    await web.evaluate(`(() => {
+      const slider = document.querySelector('#reader-appearance [aria-label="Text size"]');
+      if (!slider) return false;
+      slider.value = '34';
+      slider.dispatchEvent(new Event('input', { bubbles: true }));
+      slider.dispatchEvent(new Event('change', { bubbles: true }));
+      return slider.value === '34';
+    })()`);
     await waitFor('34px appearance applied before the mid-chapter turn', () =>
-      web.evaluate(journeyExpressions.hasChapterParagraphFontSize(2, '34px')),
+      web.evaluate(`Array.from(document.querySelectorAll('iframe')).some(frame => {
+        if (frame.contentDocument?.querySelector('h1')?.textContent !== 'Chapter 2') return false;
+        const paragraph = frame.contentDocument.querySelector('p');
+        return paragraph && frame.contentWindow.getComputedStyle(paragraph).fontSize === '34px';
+      })`),
     );
     await waitFor('close reading appearance panel', () =>
       web.evaluate(click('[aria-label="Close reading appearance"]')),
@@ -1332,7 +1064,9 @@ async function run() {
       return false;
     });
     await waitFor('saved offline progress', () =>
-      web.evaluate(journeyExpressions.hasDownloadedBookAnyProgress(title)),
+      web.evaluate(
+        `Boolean(document.querySelector('[aria-label^="Open ${title}, downloaded for offline reading, "]'))`,
+      ),
     );
     await waitFor('rendered offline cover before restart', () => web.evaluate(renderedCover));
 
@@ -1355,12 +1089,7 @@ async function run() {
     }
     web = await connectWebView();
     await web.evaluate(installCspMonitor);
-    await waitFor(
-      'rendered offline cached cover after restart',
-      async () =>
-        (await web.evaluate(renderedCover)) &&
-        (await web.evaluate(journeyExpressions.hasCachedCoverImage())),
-    );
+    await waitFor('rendered offline cover after restart', () => web.evaluate(renderedCover));
     web.assertNoOfflineRequests('offline restart');
     web.clearOutboundRequests();
     await web.evaluate(
@@ -1369,13 +1098,7 @@ async function run() {
     await waitFor('offline reload navigation', () =>
       web.evaluate('window.__turnleafOfflineReloadMarker !== true'),
     );
-    await web.evaluate(installCspMonitor);
-    await waitFor(
-      'rendered offline cached cover after reload',
-      async () =>
-        (await web.evaluate(renderedCover)) &&
-        (await web.evaluate(journeyExpressions.hasCachedCoverImage())),
-    );
+    await waitFor('rendered offline cover after reload', () => web.evaluate(renderedCover));
     await waitFor('offline catalog book', () => web.evaluate(click('[data-book-open]')));
     await waitFor('offline passage restored after restart', () => web.evaluate(chapter(2)));
     await waitFor('isolated offline chapter after restart', () => web.evaluate(chapterIsolated(2)));
@@ -1427,12 +1150,12 @@ async function run() {
     fixture.setOffline(false);
     await adb('shell', 'svc', 'wifi', 'enable');
     await waitFor('unvalidated Wi-Fi state', async () => {
-      const status = await web.evaluate(networkStatus);
+      const status = await web.evaluate('Capacitor.Plugins.Network.getStatus()');
       return status?.connectionType === 'wifi' && status?.connected === false;
     });
     const expectedPassagePath = `/DocFragment[${restoredPosition.chapter}]/body/p[${restoredPosition.paragraphIndex}]`;
     await waitForStablePassageUpload(fixture.uploads, uploadCount, expectedPassagePath);
-    const syncNetworkStatus = await web.evaluate(networkStatus);
+    const syncNetworkStatus = await web.evaluate('Capacitor.Plugins.Network.getStatus()');
     if (syncNetworkStatus?.connectionType !== 'wifi' || syncNetworkStatus?.connected !== false) {
       throw new Error(
         `Expected unvalidated Wi-Fi during reconnect sync, got ${JSON.stringify(syncNetworkStatus)}.`,
@@ -1444,7 +1167,9 @@ async function run() {
       return false;
     });
     await waitFor('saved passage after reconnect', () =>
-      web.evaluate(journeyExpressions.hasDownloadedBookProgress(title, 50)),
+      web.evaluate(
+        `Boolean(document.querySelector('[aria-label="Open ${title}, downloaded for offline reading, 50% complete"]'))`,
+      ),
     );
     await waitFor('rendered cover after reconnect', () => web.evaluate(renderedCover));
     assertNoHostileRequests(fixture, 'completing reconnect sync');
@@ -1464,9 +1189,6 @@ async function run() {
     }
   } finally {
     const cleanup = [];
-    if (deviceSerial) {
-      cleanup.push(['remove temporary UI dump', () => adb('shell', 'rm', '-f', uiDumpRemotePath)]);
-    }
     if (previousCaptivePortalSettings) {
       cleanup.push([
         'restore captive portal settings',
@@ -1511,9 +1233,7 @@ async function run() {
     throw journeyError;
   }
   if (cleanupError) throw cleanupError;
-  console.log(
-    'Android reading journey passed: connect, cache cover, download, export notes, read, restart offline, sync.',
-  );
+  console.log('Android reading journey passed: connect, download, read, restart offline, sync.');
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

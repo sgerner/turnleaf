@@ -1,6 +1,57 @@
 import type { PartialMessages } from './en';
 
 export const es: PartialMessages = {
+  'settings.notesBackupTitle': 'Copia de seguridad de notas de lectura',
+  'settings.notesBackupDescription':
+    'Exporta marcadores y resaltados como JSON. En la web se descarga un archivo; en el móvil se copia la copia de seguridad. Al restaurar, se añaden notas y se conservan las entradas guardadas.',
+  'notesBackup.exportJsonBackup': 'Exportar copia JSON',
+  'notesBackup.copyJson': 'Copiar JSON',
+  'notesBackup.copyJsonBackup': 'Copiar copia JSON',
+  'notesBackup.restoreJsonBackup': 'Restaurar copia JSON',
+  'notesBackup.pasteJsonBackup': 'Pegar copia JSON',
+  'notesBackup.hidePasteRestore': 'Ocultar restauración de JSON pegado',
+  'notesBackup.pasteJsonLabel': 'Pegar JSON de notas de lectura de Turnleaf',
+  'notesBackup.restorePastedJson': 'Restaurar JSON pegado',
+  'notesBackup.exportedReadingNotes': 'Notas de lectura exportadas',
+  'notesBackup.selectAll': 'Seleccionar todo',
+  'notesBackup.copied': 'Se copió el JSON de las notas de lectura al portapapeles.',
+  'notesBackup.downloaded': 'Se descargó la copia JSON de las notas de lectura.',
+  'notesBackup.copyFallback':
+    'El portapapeles no está disponible. Selecciona y copia el texto del campo siguiente.',
+  'notesBackup.emptyLibrary': 'Aún no hay marcadores ni resaltados guardados para exportar.',
+  'notesBackup.emptyBackup': 'El archivo de copia no contiene marcadores ni resaltados.',
+  'notesBackup.restoredOne': 'Se restauraron marcadores y notas de {count} libro.',
+  'notesBackup.restoredOther': 'Se restauraron marcadores y notas de {count} libros.',
+  'notesBackup.readFailed': 'Turnleaf no pudo leer los marcadores y notas guardados.',
+  'notesBackup.restoreFailed': 'Turnleaf no pudo restaurar la copia de las notas de lectura.',
+  'notesBackup.fileReadFailed': 'No se pudo leer el archivo de copia seleccionado.',
+  'notesBackup.error.tooLarge':
+    'El archivo de copia es demasiado grande para importarlo de forma segura.',
+  'notesBackup.error.invalidJson': 'El archivo de copia no contiene JSON válido.',
+  'notesBackup.error.notObject':
+    'El archivo no contiene un objeto de copia de notas de lectura de Turnleaf.',
+  'notesBackup.error.unsupportedFormat':
+    'Formato no compatible. Selecciona una copia JSON de notas de lectura de Turnleaf.',
+  'notesBackup.error.missingBooks': 'Falta la lista de libros en el archivo de copia.',
+  'notesBackup.error.tooManyBooks': 'El archivo de copia contiene demasiados libros.',
+  'notesBackup.error.invalidBookEntry':
+    'El archivo de copia contiene una entrada de libro no válida.',
+  'notesBackup.error.invalidBookId':
+    'El archivo de copia contiene un identificador de libro no válido.',
+  'notesBackup.error.bookmarksNotArray': 'Los marcadores de "{bookId}" deben ser una matriz JSON.',
+  'notesBackup.error.annotationsNotArray':
+    'Las anotaciones de "{bookId}" deben ser una matriz JSON.',
+  'notesBackup.error.tooManyBookmarks': 'La copia contiene demasiados marcadores para "{bookId}".',
+  'notesBackup.error.tooManyAnnotations':
+    'La copia contiene demasiadas anotaciones para "{bookId}".',
+  'notesBackup.error.invalidServerFingerprint':
+    'El archivo de copia no incluye una identidad de servidor válida.',
+  'notesBackup.error.serverIdentityUnavailable':
+    'Turnleaf no pudo verificar la identidad del servidor guardado. Vuelve a conectarte e inténtalo de nuevo.',
+  'notesBackup.error.serverMismatch':
+    'Esta copia pertenece a otro servidor o cuenta de Kavita. No se modificó ninguna nota.',
+  'notesBackup.error.noMatchingBooks': 'Esta copia no contiene notas para el servidor conectado.',
+
   // Common actions
   'common.cancel': 'Cancelar',
   'common.close': 'Cerrar',
@@ -710,7 +761,6 @@ export const es: PartialMessages = {
   'reader.annotations.noMatches': 'Ningún resaltado coincide con tus filtros.',
   'reader.annotations.clearFilters': 'Limpiar filtros',
   'reader.annotations.exportMarkdown': 'Exportar Markdown',
-  'reader.annotations.shareMarkdown': 'Compartir Markdown',
   'reader.annotations.copyMarkdown': 'Copiar Markdown',
   'reader.annotations.exportedMarkdown': 'Markdown exportado',
   'reader.annotations.empty': 'Aún no hay resaltados.',
@@ -735,12 +785,8 @@ export const es: PartialMessages = {
   'reader.annotations.selectionCopied': 'Texto seleccionado copiado.',
   'reader.annotations.selectionCopyFailed': 'Turnleaf no pudo copiar la selección.',
   'reader.annotations.markdownCopied': 'Markdown copiado.',
-  'reader.annotations.notesForTitle': 'Notas de {title}',
-  'reader.annotations.savedNotesAs': 'Notas guardadas como {filename}.',
-  'reader.annotations.sharedAs': 'Se compartió {filename}.',
-  'reader.annotations.exportedAs': 'Se exportó {filename}.',
-  'reader.annotations.exportCanceled':
-    'Exportación cancelada. Copia el Markdown del campo de abajo.',
+  'reader.annotations.savedMarkdown': 'Markdown guardado como {filename}.',
+  'reader.annotations.savedToDocuments': 'Guardado en Documentos como {filename}.',
   'reader.annotations.copyFallback': 'Copia el Markdown del campo de abajo.',
   'reader.annotations.markdownHeading': 'Notas de {title}',
 

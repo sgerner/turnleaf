@@ -236,9 +236,6 @@ public class AppPrivateTransferPluginTest {
             NodeList nodes = document.getElementsByTagName(tag);
             for (int index = 0; index < nodes.getLength(); index += 1) {
                 Element element = (Element) nodes.item(index);
-                if ("remove".equals(element.getAttribute("tools:node"))) {
-                    continue;
-                }
                 permissions.add(element.getAttribute("android:name"));
             }
         }

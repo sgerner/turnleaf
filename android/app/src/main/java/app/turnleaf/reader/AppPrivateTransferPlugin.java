@@ -497,17 +497,11 @@ public class AppPrivateTransferPlugin extends Plugin {
             readTimeoutOpt != null && readTimeoutOpt > 0 ? readTimeoutOpt : DEFAULT_TIMEOUT_MS;
         Map<String, String> requestHeaders = extractHeaders(call.getObject("headers"));
 
-        final String normalizedTransferId =
-            transferId != null && !transferId.trim().isEmpty() ? transferId.trim() : null;
         ProgressListener progressListener = emitProgress
             ? (activeUrl, bytes, contentLength, lengthComputable) -> {
                 JSObject event = new JSObject();
                 event.put("type", "download");
-                if (normalizedTransferId != null) {
-                    event.put("transferId", normalizedTransferId);
-                } else {
-                    event.put("url", activeUrl);
-                }
+                event.put("url", activeUrl);
                 event.put("bytes", bytes);
                 event.put("contentLength", contentLength);
                 event.put("lengthComputable", lengthComputable);

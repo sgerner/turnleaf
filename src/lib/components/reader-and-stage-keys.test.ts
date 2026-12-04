@@ -187,6 +187,10 @@ vi.mock('../database/database', async (importOriginal) => {
     getServer: vi.fn(async () => dbMocks.server),
     getBooks: vi.fn(async () => dbMocks.books),
     getBookById: vi.fn(async (id: string) => dbMocks.books.find((book) => book.id === id) ?? null),
+    getSeriesSyncState: vi.fn(async () => ({
+      fingerprints: new Map(),
+      seriesIdsWithBooks: new Set(),
+    })),
     getSyncStatus: vi.fn(async () => ({
       pendingCount: 0,
       failedCount: 0,

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { Directory, Encoding, Filesystem } from '@capacitor/filesystem';
   import { App } from '@capacitor/app';
   import {
     Capacitor,
@@ -11,7 +12,8 @@
   import { fade, fly } from 'svelte/transition';
   import { getPreferences, setPreferences } from '../database/database';
   import { KeepAwake } from '../native/keep-awake';
-  import { exportAnnotationsMarkdown, type AnnotationExportMode } from '../native/note-export';
+  import { IOSNoteExport } from '../native/ios-note-export';
+  import { AppPrivateTransfer } from '../native/private-transfer';
   import { ReaderChrome } from '../native/reader-chrome';
   import { VolumeButtons } from '../native/volume-buttons';
   import { createReaderNativeFeatures } from '../native/reader-native-features';
@@ -3419,10 +3421,10 @@
     }
   }
 
-  async function exportAnnotations(mode: AnnotationExportMode = 'save'): Promise<void> {
+  async function exportAnnotations(copy = false): Promise<void> {
     if (!annotations.length || exporting) return;
     exportMessage = '';
-    if (mode === 'copy') exportFallback = '';
+    exportFallback = '';
     exporting = true;
     const cleanExportTitle = title.replace(/\s+/g, ' ').trim() || 'Book';
     const markdown = annotationsMarkdown(title, annotations, {
@@ -3430,10 +3432,53 @@
       defaultChapter: t('reader.annotations.savedTitle'),
       heading: t('reader.annotations.markdownHeading', { title: cleanExportTitle }),
     });
+    const name = title.replace(/[^a-z0-9]+/gi, '-').replace(/^-|-$/g, '') || 'book';
     try {
-      const outcome = await exportAnnotationsMarkdown(title, markdown, mode);
-      exportMessage = outcome.message;
-      exportFallback = outcome.fallback;
+      if (copy) {
+        await navigator.clipboard.writeText(markdown);
+        exportMessage = t('reader.annotations.markdownCopied');
+      } else if (Capacitor.isNativePlatform() && androidReader) {
+        const filename = `${name}-notes-${Date.now()}.md`;
+        const result = await AppPrivateTransfer.exportMarkdown({
+          fileName: filename,
+          content: markdown,
+        });
+        if (result.exported) {
+          exportMessage = t('reader.annotations.savedMarkdown', {
+            filename: result.fileName || filename,
+          });
+        }
+      } else if (Capacitor.getPlatform() === 'ios') {
+        const filename = `${name}-notes-${Date.now()}.md`;
+        const result = await IOSNoteExport.exportMarkdown({ filename, markdown });
+        if (result.exported) {
+          exportMessage = t('reader.annotations.savedMarkdown', {
+            filename: result.fileName || filename,
+          });
+        } else {
+          exportFallback = markdown;
+          exportMessage = t('reader.annotations.copyFallback');
+        }
+      } else if (Capacitor.isNativePlatform()) {
+        const filename = `${name}-notes-${Date.now()}.md`;
+        await Filesystem.writeFile({
+          path: filename,
+          data: markdown,
+          directory: Directory.Documents,
+          encoding: Encoding.UTF8,
+        });
+        exportMessage = t('reader.annotations.savedToDocuments', { filename });
+      } else {
+        const blob = new Blob([markdown], { type: 'text/markdown' });
+        const url = URL.createObjectURL(blob);
+        const link = document.createElement('a');
+        link.href = url;
+        link.download = `${name}-notes.md`;
+        document.body.append(link);
+        link.click();
+        link.remove();
+        window.setTimeout(() => URL.revokeObjectURL(url), 30_000);
+      }
     } catch {
       exportFallback = markdown;
       exportMessage = t('reader.annotations.copyFallback');
@@ -6698,25 +6743,15 @@
             <button
               class="btn btn-sm btn-multiline preset-tonal-surface preset-outlined-surface-300-700"
               type="button"
-              onclick={() => void exportAnnotations('save')}
+              onclick={() => void exportAnnotations()}
               disabled={annotations.length === 0 || exporting}
             >
               {t('reader.annotations.exportMarkdown')}
             </button>
-            {#if Capacitor.isNativePlatform()}
-              <button
-                class="btn btn-sm btn-multiline preset-tonal-surface preset-outlined-surface-300-700"
-                type="button"
-                onclick={() => void exportAnnotations('share')}
-                disabled={annotations.length === 0 || exporting}
-              >
-                {t('reader.annotations.shareMarkdown')}
-              </button>
-            {/if}
             <button
               class="btn btn-sm btn-multiline preset-tonal-surface preset-outlined-surface-300-700"
               type="button"
-              onclick={() => void exportAnnotations('copy')}
+              onclick={() => void exportAnnotations(true)}
               disabled={annotations.length === 0 || exporting}
             >
               {t('reader.annotations.copyMarkdown')}
@@ -7363,14 +7398,17 @@
     --reader-overlay-top: color-mix(in oklab, var(--reader-background) 92%, transparent);
     --reader-overlay-bottom: color-mix(in oklab, var(--reader-background) 92%, transparent);
     --reader-bar-text: color-mix(in oklab, var(--color-surface-950) 50%, oklch(0 0 0));
-    --reader-inset-top: env(safe-area-inset-top, 0px);
-    --reader-inset-right: env(safe-area-inset-right, 0px);
-    --reader-inset-bottom: env(safe-area-inset-bottom, 0px);
-    --reader-inset-left: env(safe-area-inset-left, 0px);
-    --reader-safe-top: 0.5rem;
-    --reader-safe-right: 1rem;
-    --reader-safe-bottom: 1rem;
-    --reader-safe-left: 1rem;
+    --reader-inset-top: max(env(safe-area-inset-top, 0px), var(--safe-area-inset-top, 0px));
+    --reader-inset-right: max(env(safe-area-inset-right, 0px), var(--safe-area-inset-right, 0px));
+    --reader-inset-bottom: max(
+      env(safe-area-inset-bottom, 0px),
+      var(--safe-area-inset-bottom, 0px)
+    );
+    --reader-inset-left: max(env(safe-area-inset-left, 0px), var(--safe-area-inset-left, 0px));
+    --reader-safe-top: max(0.5rem, var(--reader-inset-top));
+    --reader-safe-right: max(1rem, var(--reader-inset-right));
+    --reader-safe-bottom: max(1rem, var(--reader-inset-bottom));
+    --reader-safe-left: max(1rem, var(--reader-inset-left));
     --reader-bottom-gutter: 3rem;
     --reader-progress-height: 0.375rem;
   }
@@ -7446,10 +7484,6 @@
   .tap-zones {
     position: absolute;
     z-index: 10;
-    top: var(--reader-safe-top);
-    right: 0;
-    bottom: var(--reader-safe-bottom);
-    left: 0;
     inset: var(--reader-safe-top) 0 var(--reader-safe-bottom) 0;
     display: grid;
     grid-template-columns: 25fr 33fr 42fr;
@@ -7492,7 +7526,6 @@
     top: 0;
     left: 0;
     right: 0;
-    height: 2.75rem;
     height: max(var(--reader-safe-top), 2.75rem);
     pointer-events: none;
     outline: 3px solid var(--focus-ring-outer, currentColor);
@@ -7503,7 +7536,7 @@
   .reader-bookmark-corner {
     position: absolute;
     top: var(--reader-safe-top);
-    right: 0.75rem;
+    inset-inline-end: max(0.75rem, var(--reader-inset-right));
     z-index: 19;
     display: inline-flex;
     align-items: center;
@@ -7513,7 +7546,6 @@
     padding: 0.5rem;
     border-radius: var(--radius-base, 0.5rem);
     border: 1px solid var(--control-border);
-    background: var(--reader-background);
     background: color-mix(in oklab, var(--reader-background) 86%, transparent);
     color: var(--reader-text);
     cursor: pointer;
@@ -7567,7 +7599,7 @@
     left: 0;
     right: 0;
     bottom: 0;
-    height: 2.5rem;
+    height: max(2.5rem, calc(var(--reader-inset-bottom) + 1.5rem));
     border: 0;
     background: transparent;
     -webkit-tap-highlight-color: transparent;
@@ -7609,7 +7641,6 @@
 
   .reader-top {
     top: 0;
-    padding-top: 0.375rem;
     padding-top: max(0.375rem, var(--reader-inset-top));
     padding-bottom: 0.375rem;
     border-bottom: 1px solid var(--control-border);
@@ -7706,12 +7737,10 @@
 
   @media (max-height: 28rem) {
     .reader-toolbar-actions {
-      grid-template-columns: repeat(auto-fit, minmax(48px, 1fr));
       grid-template-columns: repeat(auto-fit, minmax(min(100%, 48px), 1fr));
     }
 
     .reader-toolbar-actions :global(button) {
-      min-width: 48px;
       min-width: min(100%, 48px);
       min-height: 48px;
       padding-block: 0.25rem;
@@ -7755,10 +7784,8 @@
 
   .reader-bottom-overlays {
     position: absolute;
-    left: 0;
-    right: 0;
     inset-inline: 0;
-    bottom: calc(var(--reader-progress-height) + 3rem);
+    bottom: calc(var(--reader-progress-height) + max(3rem, var(--reader-inset-bottom) + 2.75rem));
     z-index: 30;
     display: flex;
     flex-direction: column;
@@ -7768,7 +7795,9 @@
   }
 
   .reader-bottom-overlays-with-controls {
-    bottom: calc(var(--reader-progress-height) + 7.125rem);
+    bottom: calc(
+      var(--reader-progress-height) + max(0.375rem, var(--reader-inset-bottom)) + 6.75rem
+    );
   }
 
   .reader-bottom-overlays > * {
@@ -7783,8 +7812,6 @@
     position: relative;
     width: 100%;
     justify-content: space-between;
-    padding-top: 0.25rem;
-    padding-bottom: 0.25rem;
     padding-block: 0.25rem;
     border-top: 1px solid var(--control-border);
   }
@@ -7792,9 +7819,7 @@
   .reader-controls-bottom {
     position: absolute;
     width: auto;
-    bottom: calc(var(--reader-progress-height) + 0.375rem);
-    padding-top: 0.5rem;
-    padding-bottom: 0.5rem;
+    bottom: calc(var(--reader-progress-height) + max(0.375rem, var(--reader-inset-bottom)));
     padding-block: 0.5rem;
   }
 
@@ -7805,8 +7830,7 @@
   }
 
   .reader-search-bar {
-    width: calc(100% - var(--reader-safe-left) - var(--reader-safe-right));
-    max-width: 38rem;
+    width: min(38rem, calc(100% - var(--reader-safe-left) - var(--reader-safe-right)));
     padding: 0.5rem 0.625rem;
   }
 
@@ -7870,7 +7894,8 @@
   }
 
   .reader-alert-backdrop {
-    padding: 1rem var(--reader-safe-right) var(--reader-safe-bottom) var(--reader-safe-left);
+    padding: max(1rem, var(--reader-inset-top)) var(--reader-safe-right) var(--reader-safe-bottom)
+      var(--reader-safe-left);
   }
 
   .reader-progress {
@@ -7905,10 +7930,10 @@
   .reader-progress-reveal {
     position: absolute;
     right: var(--reader-safe-right);
-    bottom: 0.25rem;
+    bottom: max(0.25rem, var(--reader-inset-bottom));
     z-index: 19;
     min-width: 3rem;
-    min-height: 44px;
+    min-height: max(44px, 2.75rem);
     padding-block: 0.25rem;
     line-height: 1;
   }
@@ -7916,62 +7941,6 @@
   .reader-shell[data-direction='rtl'] .reader-progress-reveal {
     right: auto;
     left: var(--reader-safe-left);
-  }
-
-  @supports (inset-inline-end: max(1px, 2px)) {
-    .reader-bookmark-corner {
-      right: auto;
-      inset-inline-end: max(0.75rem, var(--reader-inset-right));
-    }
-  }
-
-  @supports (top: max(1px, 2px)) {
-    .reader-shell {
-      --reader-inset-top: max(env(safe-area-inset-top, 0px), var(--safe-area-inset-top, 0px));
-      --reader-inset-right: max(env(safe-area-inset-right, 0px), var(--safe-area-inset-right, 0px));
-      --reader-inset-bottom: max(
-        env(safe-area-inset-bottom, 0px),
-        var(--safe-area-inset-bottom, 0px)
-      );
-      --reader-inset-left: max(env(safe-area-inset-left, 0px), var(--safe-area-inset-left, 0px));
-      --reader-safe-top: max(0.5rem, var(--reader-inset-top));
-      --reader-safe-right: max(1rem, var(--reader-inset-right));
-      --reader-safe-bottom: max(1rem, var(--reader-inset-bottom));
-      --reader-safe-left: max(1rem, var(--reader-inset-left));
-    }
-
-    .reader-bottom-reveal {
-      height: max(2.5rem, calc(var(--reader-inset-bottom) + 1.5rem));
-    }
-
-    .reader-bottom-overlays {
-      bottom: calc(var(--reader-progress-height) + max(3rem, var(--reader-inset-bottom) + 2.75rem));
-    }
-
-    .reader-bottom-overlays-with-controls {
-      bottom: calc(
-        var(--reader-progress-height) + max(0.375rem, var(--reader-inset-bottom)) + 6.75rem
-      );
-    }
-
-    .reader-controls-bottom {
-      bottom: calc(var(--reader-progress-height) + max(0.375rem, var(--reader-inset-bottom)));
-    }
-
-    .reader-search-bar {
-      width: min(38rem, calc(100% - var(--reader-safe-left) - var(--reader-safe-right)));
-      max-width: calc(100% - var(--reader-safe-left) - var(--reader-safe-right));
-    }
-
-    .reader-alert-backdrop {
-      padding: max(1rem, var(--reader-inset-top)) var(--reader-safe-right) var(--reader-safe-bottom)
-        var(--reader-safe-left);
-    }
-
-    .reader-progress-reveal {
-      bottom: max(0.25rem, var(--reader-inset-bottom));
-      min-height: max(44px, 2.75rem);
-    }
   }
 
   .active-mode {
@@ -7982,7 +7951,6 @@
   .reader-annotations-filters {
     display: grid;
     gap: 0.5rem;
-    grid-template-columns: repeat(auto-fit, minmax(9.5rem, 1fr));
     grid-template-columns: repeat(auto-fit, minmax(min(100%, 9.5rem), 1fr));
   }
 

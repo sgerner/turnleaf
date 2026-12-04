@@ -328,6 +328,13 @@ vi.mock('../native/private-transfer', () => ({
   },
 }));
 
+vi.mock('@capacitor/file-transfer', () => ({
+  FileTransfer: {
+    downloadFile: vi.fn(),
+    addListener: vi.fn(async () => ({ remove: async () => {} })),
+  },
+}));
+
 vi.mock('@capacitor/filesystem', () => ({
   Directory: { Data: 'DATA' },
   Filesystem: {
@@ -475,6 +482,7 @@ vi.mock('../themes/themes', async (importOriginal) => {
   };
 });
 
+import { FileTransfer } from '@capacitor/file-transfer';
 import { Filesystem } from '@capacitor/filesystem';
 import { AppPrivateTransfer } from '../native/private-transfer';
 import {
@@ -704,6 +712,7 @@ beforeEach(async () => {
   await resetLocalDatabase().catch(() => {});
   harness.resetAll();
   vi.mocked(AppPrivateTransfer.downloadFile).mockReset().mockResolvedValue({});
+  vi.mocked(FileTransfer.downloadFile).mockReset();
   ensureElementAnimate();
   vi.stubGlobal('Blob', NodeBlob);
   Object.defineProperty(window.navigator, 'onLine', {
@@ -760,6 +769,7 @@ describe('Library local EPUB reconciliation and server deletion gating', () => {
       .mocked(AppPrivateTransfer.downloadFile)
       .mock.calls.filter(([opts]) => opts.url.includes('/api/Download/chapter'));
     expect(epubTransfers).toHaveLength(0);
+    expect(FileTransfer.downloadFile).not.toHaveBeenCalled();
     await vi.waitFor(() => {
       expect(
         target.querySelector('button[aria-label*="downloaded for offline reading"]'),

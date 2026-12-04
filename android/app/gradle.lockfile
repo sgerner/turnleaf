@@ -170,6 +170,7 @@ io.grpc:grpc-stub:1.57.2=unified-test-platform-core
 io.grpc:grpc-stub:1.69.1=unified-test-platform-android-test-plugin-host-emulator-control
 io.grpc:grpc-util:1.69.1=unified-test-platform-android-test-plugin-host-emulator-control
 io.ionic.libs:ionfilesystem-android:2.0.0=debugAndroidTestLintChecksClasspath,debugLintChecksClasspath,debugRuntimeClasspath,debugUnitTestLintChecksClasspath,debugUnitTestRuntimeClasspath,releaseLintChecksClasspath,releaseRuntimeClasspath
+io.ionic.libs:ionfiletransfer-android:2.0.0=debugAndroidTestLintChecksClasspath,debugLintChecksClasspath,debugRuntimeClasspath,debugUnitTestLintChecksClasspath,debugUnitTestRuntimeClasspath,releaseLintChecksClasspath,releaseRuntimeClasspath
 io.netty:netty-buffer:4.1.110.Final=unified-test-platform-android-test-plugin-host-emulator-control
 io.netty:netty-buffer:4.1.93.Final=unified-test-platform-core
 io.netty:netty-codec-http2:4.1.110.Final=unified-test-platform-android-test-plugin-host-emulator-control

@@ -102,9 +102,8 @@ const harness = vi.hoisted(() => {
   type NetworkListener = (status: ConnectionStatus) => void;
   type AppStateListener = (state: { isActive: boolean }) => void;
   type TransferProgressListener = (event: {
-    type?: 'download' | 'upload';
-    url?: string;
-    transferId?: string;
+    type: 'download';
+    url: string;
     bytes: number;
     contentLength: number;
     lengthComputable: boolean;
@@ -179,6 +178,10 @@ function fromBase64(encoded: string): Uint8Array {
     bytes[index] = binary.charCodeAt(index);
   }
   return bytes;
+}
+
+function stripFileUri(uri: string): string {
+  return uri.startsWith('file://') ? uri.slice('file://'.length) : uri;
 }
 
 vi.mock('@capacitor/core', async (importOriginal) => {
@@ -377,9 +380,8 @@ vi.mock('../native/private-transfer', () => ({
       async (
         eventName: string,
         listener: (event: {
-          type?: 'download' | 'upload';
-          url?: string;
-          transferId?: string;
+          type: 'download';
+          url: string;
           bytes: number;
           contentLength: number;
           lengthComputable: boolean;
@@ -402,42 +404,35 @@ vi.mock('../native/private-transfer', () => ({
         url: string;
         path: string;
         headers?: Record<string, string>;
-        transferId?: string;
-        serverOrigin?: string;
-        disableRedirects?: boolean;
-        progress?: boolean;
-        connectTimeout?: number;
-        readTimeout?: number;
       }) => {
         let response: Response;
         try {
-          const init: RequestInit = { redirect: 'manual' };
+          const init: RequestInit = {};
           if (headers) init.headers = headers;
           response = await fetch(url, init);
         } catch {
-          throw { code: 'OS-PLUG-FLTR-0008', data: { code: 'OS-PLUG-FLTR-0008' } };
+          throw { code: 'OS-PLUG-FLTR-0008' };
         }
         if (!response.ok) {
-          const responseHeaders: Record<string, string> = {};
-          response.headers.forEach((value, key) => {
-            responseHeaders[key] = value;
-          });
           throw {
             code: 'OS-PLUG-FLTR-0010',
-            data: {
-              code: 'OS-PLUG-FLTR-0010',
-              httpStatus: response.status,
-              headers: responseHeaders,
-            },
+            data: { httpStatus: response.status },
           };
         }
         const bytes = new Uint8Array(await response.arrayBuffer());
-        const relativePath = path.startsWith('file://') ? path.slice('file://'.length) : path;
-        harness.files.set(relativePath, bytes);
+        harness.files.set(stripFileUri(path), bytes);
         return { path };
       },
     ),
     cancelTransfer: vi.fn(async () => undefined),
+    exportMarkdown: vi.fn(),
+  },
+}));
+
+vi.mock('@capacitor/file-transfer', () => ({
+  FileTransfer: {
+    addListener: vi.fn(async () => ({ remove: async () => undefined })),
+    downloadFile: vi.fn(),
   },
 }));
 
@@ -1730,10 +1725,10 @@ describe('LAN transport and Kavita reachability component journeys', () => {
     });
 
     const defaultDownloadFile = vi.mocked(AppPrivateTransfer.downloadFile).getMockImplementation()!;
-    const transferStarted = createDeferred<string | undefined>();
+    const transferStarted = createDeferred<string>();
     const transferGate = createDeferred<void>();
     vi.mocked(AppPrivateTransfer.downloadFile).mockImplementationOnce(async (options) => {
-      transferStarted.resolve(options.transferId);
+      transferStarted.resolve(options.url);
       await transferGate.promise;
       return defaultDownloadFile(options);
     });
@@ -1750,10 +1745,11 @@ describe('LAN transport and Kavita reachability component journeys', () => {
     await waitForCondition(() => deferredProbeCalls === 2);
 
     firstOpenProbe.resolve({ connected: false, connectionType: 'wifi' });
-    const activeTransferId = await transferStarted.promise;
+    const activeDownloadUrl = await transferStarted.promise;
     for (const listener of harness.transferProgressListeners) {
       listener({
-        ...(activeTransferId ? { transferId: activeTransferId } : {}),
+        type: 'download',
+        url: activeDownloadUrl,
         bytes: 45,
         contentLength: 100,
         lengthComputable: true,

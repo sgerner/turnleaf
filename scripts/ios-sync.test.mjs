@@ -201,7 +201,7 @@ describe('iOS sync and manifest validation', () => {
     ]);
     expect(state.packageLockExists).toBe(true);
     expect(state.packageResolvedExists).toBe(true);
-    expect(state.localPackageManifests).toHaveLength(5);
+    expect(state.localPackageManifests).toHaveLength(6);
     for (const manifest of state.localPackageManifests) {
       expect(Object.keys(manifest)).toEqual(['name', 'path', 'relativePath', 'exists', 'content']);
     }
@@ -538,7 +538,7 @@ describe('iOS sync and manifest validation', () => {
 
   it('fails when any resolved plugin package or product is removed from Package.swift', () => {
     const state = readIosManifestState();
-    expect(state.iosPlugins.length).toBeGreaterThanOrEqual(5);
+    expect(state.iosPlugins.length).toBeGreaterThanOrEqual(6);
 
     for (const plugin of state.iosPlugins) {
       const withoutPackage = validateIosManifests({

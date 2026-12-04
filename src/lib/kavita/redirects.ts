@@ -52,14 +52,6 @@ export class KavitaError extends Error {
   }
 }
 
-function hasControlChars(value: string): boolean {
-  for (let index = 0; index < value.length; index += 1) {
-    const code = value.charCodeAt(index);
-    if (code <= 0x1f || code === 0x7f) return true;
-  }
-  return false;
-}
-
 export function hasSensitiveAuthQuery(url: URL): boolean {
   return [...url.searchParams.keys()].some((key) => SENSITIVE_AUTH_QUERY.test(key));
 }
@@ -81,9 +73,6 @@ export function assertSafeTransferTarget(
   serverOrigin?: string,
   invalidAddressMessage = 'Invalid Kavita download address.',
 ): { url: string; normalizedUrl: string; serverOrigin: string } {
-  if (hasControlChars(rawUrl)) {
-    throw new Error(invalidAddressMessage);
-  }
   let parsed: URL;
   try {
     parsed = new URL(rawUrl);
@@ -122,12 +111,9 @@ export function assertSafeTransferTarget(
     throw new KavitaError(key, 'server');
   }
 
-  const hadFragment = rawUrl.includes('#');
-  parsed.hash = '';
-  const normalizedUrl = parsed.toString();
   return {
-    url: hadFragment ? normalizedUrl : rawUrl,
-    normalizedUrl,
+    url: rawUrl,
+    normalizedUrl: parsed.toString(),
     serverOrigin: resolvedOrigin,
   };
 }
@@ -150,9 +136,6 @@ export function redirectTarget(
   if (!location) {
     throw new KavitaError('kavita.error.redirectMissingLocation', 'server', status);
   }
-  if (hasControlChars(location)) {
-    throw new KavitaError('kavita.error.redirectInvalidLocation', 'server', status);
-  }
 
   let current: URL;
   let destination: URL;
@@ -162,7 +145,6 @@ export function redirectTarget(
   } catch {
     throw new KavitaError('kavita.error.redirectInvalidLocation', 'server', status);
   }
-  destination.hash = '';
 
   if (
     (destination.protocol !== 'http:' && destination.protocol !== 'https:') ||

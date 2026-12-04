@@ -33,7 +33,6 @@ public class MainActivity extends BridgeActivity {
         registerPlugin(VolumeButtonsPlugin.class);
         registerPlugin(KeepAwakePlugin.class);
         registerPlugin(AppPrivateTransferPlugin.class);
-        registerPlugin(NoteExportPlugin.class);
         super.onCreate(savedInstanceState);
         Window window = getWindow();
         if (window != null) {

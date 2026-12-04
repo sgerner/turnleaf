@@ -403,7 +403,6 @@ export async function main(
     verifyLockfiles = verifyTrackedLockfiles,
     pruneLocks = pruneStaleSubprojectLocks,
     run = runCommand,
-    verifyManifests = run === runCommand,
     verifyAndroidGitClean = verifyGitCleanAndroid,
     log = console.log,
     errorLog = console.error,
@@ -482,34 +481,12 @@ export async function main(
     let buildError;
     let stopError;
     try {
-      const shouldVerifyManifests =
-        verifyManifests && (mode === 'debug' || mode === 'release' || mode === 'lint');
-      const manifestTasks =
-        mode === 'lint'
-          ? ['processDebugMainManifest', 'processReleaseMainManifest']
-          : [mode === 'debug' ? 'processReleaseMainManifest' : 'processDebugMainManifest'];
-      const effectiveArgs = shouldVerifyManifests
-        ? [args[0], ...manifestTasks, ...args.slice(1)]
-        : args;
-      await run(gradle, effectiveArgs, {
+      await run(gradle, args, {
         cwd: androidDir,
         env: gradleEnv,
         label: `${gradle} ${args[0]}`,
         timeoutMs: ANDROID_GRADLE_TIMEOUT_MS,
       });
-      if (shouldVerifyManifests) {
-        const { mergedManifestPath, verifyMergedManifestFile } =
-          await import('./check-android-manifest.mjs');
-        for (const variant of ['debug', 'release']) {
-          const permissions = verifyMergedManifestFile(
-            mergedManifestPath(variant, rootDir),
-            `${variant} merged AndroidManifest.xml`,
-          );
-          log(
-            `Verified ${variant} merged AndroidManifest.xml permissions: ${permissions.join(', ')}.`,
-          );
-        }
-      }
     } catch (error) {
       buildError = error;
     } finally {

@@ -27,7 +27,7 @@ const cliScriptPath = resolve(
 );
 
 describe('Capacitor plugin resolution and XML plist parsing', () => {
-  it('resolves appId and all 5 installed Capacitor plugins for iOS and Android', () => {
+  it('resolves appId and all 6 installed Capacitor plugins for iOS and Android', () => {
     const resolved = resolveInstalledCapacitorPlugins(projectRoot);
     expect(resolved.errors).toEqual([]);
     expect(resolved.appId).toBe('app.turnleaf.reader');
@@ -35,6 +35,7 @@ describe('Capacitor plugin resolution and XML plist parsing', () => {
       'AparajitaCapacitorSecureStorage',
       'CapacitorCommunitySqlite',
       'CapacitorApp',
+      'CapacitorFileTransfer',
       'CapacitorFilesystem',
       'CapacitorNetwork',
     ]);
@@ -42,6 +43,7 @@ describe('Capacitor plugin resolution and XML plist parsing', () => {
       ':aparajita-capacitor-secure-storage',
       ':capacitor-community-sqlite',
       ':capacitor-app',
+      ':capacitor-file-transfer',
       ':capacitor-filesystem',
       ':capacitor-network',
     ]);
@@ -121,7 +123,7 @@ describe('Android Capacitor Gradle manifest validation', () => {
 
   it('fails when any plugin is removed from capacitor.build.gradle or capacitor.settings.gradle', () => {
     const state = readAndroidManifestState(projectRoot);
-    expect(state.androidPlugins.length).toBeGreaterThanOrEqual(5);
+    expect(state.androidPlugins.length).toBeGreaterThanOrEqual(6);
 
     for (const plugin of state.androidPlugins) {
       const escapedProject = plugin.gradleProject.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');

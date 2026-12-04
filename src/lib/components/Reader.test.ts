@@ -71,6 +71,7 @@ const {
   setPreferencesMock,
   openSessionMock,
   writeFileMock,
+  iosNoteExportMock,
   sessionHooks,
   nextSessionMock,
   previousSessionMock,
@@ -229,6 +230,7 @@ const {
     setPreferencesMock: vi.fn(),
     openSessionMock,
     writeFileMock: vi.fn(),
+    iosNoteExportMock: vi.fn(),
     sessionHooks,
     nextSessionMock,
     previousSessionMock,
@@ -306,6 +308,12 @@ vi.mock('../native/keep-awake', () => ({
   },
 }));
 
+vi.mock('../native/ios-note-export', () => ({
+  IOSNoteExport: {
+    exportMarkdown: iosNoteExportMock,
+  },
+}));
+
 vi.mock('../native/volume-buttons', () => ({
   VolumeButtons: {
     setEnabled: volumeButtonsSetEnabledMock,
@@ -335,7 +343,8 @@ vi.mock('../reader/session', async (importOriginal) => {
 });
 
 import { Capacitor } from '@capacitor/core';
-import { NoteExport } from '../native/note-export';
+import { AppPrivateTransfer } from '../native/private-transfer';
+import { IOSNoteExport } from '../native/ios-note-export';
 import { enqueueNativeWindowAction } from '../native/reader-native-features';
 import Reader from './Reader.svelte';
 import readerSource from './Reader.svelte?raw';
@@ -1640,12 +1649,11 @@ describe('Reader mount lifecycle and TOC accessibility', () => {
       return exportButton!;
     }
 
-    it('exports Android Markdown notes via NoteExport system picker without touching Directory.Documents', async () => {
+    it('exports Android Markdown notes via AppPrivateTransfer SAF picker without touching Directory.Documents', async () => {
       writeFileMock.mockReset();
-      const exportSpy = trackSpy(vi.spyOn(NoteExport, 'exportMarkdown')).mockResolvedValueOnce({
-        status: 'saved',
-        filename: 'Turnleaf-Notes-picked.md',
-      });
+      const exportSpy = trackSpy(
+        vi.spyOn(AppPrivateTransfer, 'exportMarkdown'),
+      ).mockResolvedValueOnce({ exported: true, fileName: 'Turnleaf-Notes-picked.md' });
 
       const exportButton = await openNotesPanel('android');
       exportButton.click();
@@ -1655,24 +1663,23 @@ describe('Reader mount lifecycle and TOC accessibility', () => {
       });
       expect(writeFileMock).not.toHaveBeenCalled();
       expect(exportSpy.mock.calls[0]?.[0]).toMatchObject({
-        filename: expect.stringMatching(/^Turnleaf-Notes-notes-\d+\.md$/),
-        title: 'Notes for Turnleaf Notes',
-        markdown: expect.stringContaining('Highlighted Android passage'),
+        fileName: expect.stringMatching(/^Turnleaf-Notes-notes-\d+\.md$/),
+        content: expect.stringContaining('Highlighted Android passage'),
       });
 
       await vi.waitFor(() => {
         const statuses = Array.from(target.querySelectorAll('[role="status"]')).map(
           (node) => node.textContent?.trim() ?? '',
         );
-        expect(statuses).toContain('Saved notes as Turnleaf-Notes-picked.md.');
+        expect(statuses).toContain('Saved Markdown as Turnleaf-Notes-picked.md.');
       });
       expect(target.querySelector('textarea[readonly]')).toBeNull();
     });
 
-    it('populates the manual Markdown fallback when the Android document picker is canceled', async () => {
-      const exportSpy = trackSpy(vi.spyOn(NoteExport, 'exportMarkdown')).mockResolvedValueOnce({
-        status: 'canceled',
-      });
+    it('ignores RESULT_CANCELED when the Android document picker is dismissed', async () => {
+      const exportSpy = trackSpy(
+        vi.spyOn(AppPrivateTransfer, 'exportMarkdown'),
+      ).mockResolvedValueOnce({ exported: false });
 
       const exportButton = await openNotesPanel('android');
       exportButton.click();
@@ -1680,19 +1687,17 @@ describe('Reader mount lifecycle and TOC accessibility', () => {
       await vi.waitFor(() => {
         expect(exportSpy).toHaveBeenCalledOnce();
         expect(exportButton.disabled).toBe(false);
-        const fallback = target.querySelector<HTMLTextAreaElement>('textarea[readonly]');
-        expect(fallback).not.toBeNull();
-        expect(fallback!.value).toContain('Highlighted Android passage');
       });
       const statuses = Array.from(target.querySelectorAll('[role="status"]')).map(
         (node) => node.textContent?.trim() ?? '',
       );
-      expect(statuses).toContain('Export canceled. Copy the Markdown from the field below.');
-      expect(statuses.some((text) => text.startsWith('Saved notes'))).toBe(false);
+      expect(statuses).not.toContain('Copy the Markdown from the field below.');
+      expect(statuses.some((text) => text.startsWith('Saved Markdown'))).toBe(false);
+      expect(target.querySelector('textarea[readonly]')).toBeNull();
     });
 
     it('falls back to manual Markdown copy when no Android document picker is available', async () => {
-      trackSpy(vi.spyOn(NoteExport, 'exportMarkdown')).mockRejectedValueOnce(
+      trackSpy(vi.spyOn(AppPrivateTransfer, 'exportMarkdown')).mockRejectedValueOnce(
         new Error('No document picker is available on this device.'),
       );
 
@@ -1710,16 +1715,9 @@ describe('Reader mount lifecycle and TOC accessibility', () => {
       expect(statuses).toContain('Copy the Markdown from the field below.');
     });
 
-    it('exports and shares iOS Markdown notes via NoteExport without touching Directory.Documents', async () => {
-      writeFileMock.mockReset();
-      const exportSpy = trackSpy(vi.spyOn(NoteExport, 'exportMarkdown')).mockResolvedValueOnce({
-        status: 'saved',
-        filename: 'Turnleaf-Notes-ios.md',
-      });
-      const shareSpy = trackSpy(vi.spyOn(NoteExport, 'shareMarkdown')).mockResolvedValueOnce({
-        status: 'shared',
-        filename: 'Turnleaf-Notes-ios.md',
-      });
+    it('exports iOS Markdown notes through the system document picker', async () => {
+      const exportSpy = trackSpy(vi.spyOn(IOSNoteExport, 'exportMarkdown'));
+      exportSpy.mockResolvedValueOnce({ exported: true, fileName: 'Turnleaf-Notes-picked.md' });
 
       const exportButton = await openNotesPanel('ios');
       exportButton.click();
@@ -1730,22 +1728,34 @@ describe('Reader mount lifecycle and TOC accessibility', () => {
       expect(writeFileMock).not.toHaveBeenCalled();
       expect(exportSpy.mock.calls[0]?.[0]).toMatchObject({
         filename: expect.stringMatching(/^Turnleaf-Notes-notes-\d+\.md$/),
-        title: 'Notes for Turnleaf Notes',
         markdown: expect.stringContaining('Highlighted Android passage'),
       });
+      await vi.waitFor(() => {
+        const statuses = Array.from(target.querySelectorAll('[role="status"]')).map(
+          (node) => node.textContent?.trim() ?? '',
+        );
+        expect(statuses).toContain('Saved Markdown as Turnleaf-Notes-picked.md.');
+      });
+      expect(target.querySelector('textarea[readonly]')).toBeNull();
+    });
 
-      const shareButton = Array.from(target.querySelectorAll<HTMLButtonElement>('button')).find(
-        (button) => button.textContent?.trim() === 'Share Markdown',
+    it('keeps the Markdown copy field available when the iOS picker is canceled', async () => {
+      const exportSpy = trackSpy(vi.spyOn(IOSNoteExport, 'exportMarkdown'));
+      exportSpy.mockResolvedValueOnce({ exported: false });
+
+      const exportButton = await openNotesPanel('ios');
+      exportButton.click();
+
+      await vi.waitFor(() => {
+        const fallback = target.querySelector<HTMLTextAreaElement>('textarea[readonly]');
+        expect(fallback).not.toBeNull();
+        expect(fallback!.value).toContain('Highlighted Android passage');
+      });
+      const statuses = Array.from(target.querySelectorAll('[role="status"]')).map(
+        (node) => node.textContent?.trim() ?? '',
       );
-      expect(shareButton).not.toBeUndefined();
-      await vi.waitFor(() => {
-        expect(shareButton!.disabled).toBe(false);
-      });
-      shareButton!.click();
-
-      await vi.waitFor(() => {
-        expect(shareSpy).toHaveBeenCalledOnce();
-      });
+      expect(statuses).toContain('Copy the Markdown from the field below.');
+      expect(exportButton.disabled).toBe(false);
       expect(writeFileMock).not.toHaveBeenCalled();
     });
   });

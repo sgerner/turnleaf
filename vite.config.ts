@@ -76,7 +76,7 @@ export default defineConfig({
     __APP_VERSION__: JSON.stringify(appVersion),
   },
   build: {
-    target: ['chrome74', 'safari15'],
+    target: 'es2022',
     sourcemap: false,
   },
 });

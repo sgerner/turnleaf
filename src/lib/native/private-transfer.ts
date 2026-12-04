@@ -1,5 +1,6 @@
 import * as CapacitorCore from '@capacitor/core';
 import type { PluginListenerHandle } from '@capacitor/core';
+import type { ProgressStatus } from '@capacitor/file-transfer';
 
 export interface PrivateTransferDownloadOptions {
   url: string;
@@ -18,15 +19,6 @@ export interface PrivateTransferExportResult {
   fileName?: string;
 }
 
-export interface PrivateTransferProgressStatus {
-  type: 'download';
-  url?: string;
-  transferId?: string;
-  bytes: number;
-  contentLength: number;
-  lengthComputable: boolean;
-}
-
 export interface AppPrivateTransferPlugin {
   downloadFile(options: PrivateTransferDownloadOptions): Promise<{ path?: string }>;
   cancelTransfer(options: { transferId: string }): Promise<void>;
@@ -36,7 +28,7 @@ export interface AppPrivateTransferPlugin {
   }): Promise<PrivateTransferExportResult>;
   addListener(
     eventName: 'progress',
-    listenerFunc: (progress: PrivateTransferProgressStatus) => void,
+    listenerFunc: (progress: ProgressStatus) => void,
   ): Promise<PluginListenerHandle>;
 }
 

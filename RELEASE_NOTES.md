@@ -2,7 +2,11 @@
 
 ## Unreleased
 
-- Stream EPUB downloads and cover caches directly into app-private storage without external storage permissions and export Markdown notes via system file and share sheets.
+- feat: save reading notes through the system document picker on iOS.
+
+- feat: export and restore reading notes and bookmarks from Library settings.
+
+- feat: refresh changed series incrementally and show books as each catalog batch is saved.
 
 - fix: keep confirmation dialogs clear of device cutouts and system bars.
 
