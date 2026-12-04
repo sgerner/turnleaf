@@ -513,6 +513,13 @@ export const hi: PartialMessages = {
   'reader.nextPage': 'अगला पृष्ठ',
   'reader.showControls': 'पठन नियंत्रण दिखाएं',
   'reader.hideControls': 'पठन नियंत्रण छिपाएं',
+  'reader.excursionControlsAriaLabel': 'पठन भ्रमण नियंत्रण',
+  'reader.excursionReturn': 'लौटें',
+  'reader.excursionReturnCount': 'लौटें ({count})',
+  'reader.excursionReturnAriaLabel': 'पिछले पठन स्थान पर लौटें',
+  'reader.excursionReturnCountAriaLabel': 'पिछले पठन स्थान पर लौटें ({count})',
+  'reader.excursionStay': 'यहीं रहें',
+  'reader.excursionStayAriaLabel': 'इस पृष्ठ पर रहें और पठन स्थिति सहेजें',
   'reader.returnToLinkAriaLabel': 'लिंक पर लौटें, मूल स्थान',
   'reader.returnToLink': 'लिंक पर लौटें',
   'reader.returnToPreviousAriaLabel': 'पिछली पठन स्थिति पर लौटें',
@@ -726,7 +733,7 @@ export const hi: PartialMessages = {
   'reader.error.retryDownload': 'डाउनलोड पुनः प्रयास करें',
   'reader.error.savedLocationUnavailable': 'यह सहेजा गया स्थान वर्तमान EPUB में अब उपलब्ध नहीं है।',
   'reader.error.linkLocationUnavailable': 'इस लिंक से पहले का स्थान वर्तमान EPUB में अब उपलब्ध नहीं है।',
-  'reader.error.previousLocationUnavailable': 'पिछली पठन स्थिति वर्तमान EPUB में अब उपलब्ध नहीं है।',
+  'reader.error.previousLocationUnavailable': 'पिछला पठन स्थान वर्तमान EPUB में अब उपलब्ध नहीं है।',
   'reader.error.pageDisplayFailed': 'यह पृष्ठ प्रदर्शित नहीं किया जा सका। पुस्तक फिर से खोलने का प्रयास करें।',
 
   // Reader illustration viewer

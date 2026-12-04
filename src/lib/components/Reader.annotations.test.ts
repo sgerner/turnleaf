@@ -296,7 +296,7 @@ describe('Reader sortable chapter notes panel and structured exports', () => {
         pageIndex: 1,
         pageCount: 4,
       },
-      'navigation',
+      'page',
     );
     mocks.getHandlers()?.onSelection({
       cfi: 'epubcfi(/6/4!/4/4/1:0,/1:0,/1:32)',

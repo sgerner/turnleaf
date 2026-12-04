@@ -28,25 +28,37 @@ public class MainActivity extends BridgeActivity {
     @Override
     public void onCreate(Bundle savedInstanceState) {
         SplashScreen.installSplashScreen(this);
+        resetReaderSessionState();
         registerPlugin(ReaderChromePlugin.class);
         registerPlugin(VolumeButtonsPlugin.class);
         registerPlugin(KeepAwakePlugin.class);
         registerPlugin(AppPrivateTransferPlugin.class);
         registerPlugin(NoteExportPlugin.class);
         super.onCreate(savedInstanceState);
+        Window window = getWindow();
+        if (window != null) {
+            WindowCompat.setDecorFitsSystemWindows(window, false);
+        }
+    }
+
+    static void resetReaderSessionState() {
+        ReaderChromePlugin.updateEnabled(false);
+        VolumeButtonsPlugin.enabled = false;
     }
 
     @Override
     public void onResume() {
         super.onResume();
-        applyReaderChrome(ReaderChromePlugin.enabled);
+        if (ReaderChromePlugin.enabled) {
+            applyReaderChrome(true);
+        }
     }
 
     @Override
     public void onWindowFocusChanged(boolean hasFocus) {
         super.onWindowFocusChanged(hasFocus);
-        if (hasFocus) {
-            applyReaderChrome(ReaderChromePlugin.enabled);
+        if (hasFocus && ReaderChromePlugin.enabled) {
+            applyReaderChrome(true);
         }
     }
 
@@ -75,23 +87,21 @@ public class MainActivity extends BridgeActivity {
                     return;
                 }
 
-                WindowCompat.setDecorFitsSystemWindows(window, !enabled);
+                WindowCompat.setDecorFitsSystemWindows(window, false);
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
                     applyDisplayCutoutMode(window, enabled);
                 }
                 WindowInsetsControllerCompat controller =
                     WindowCompat.getInsetsController(window, decorView);
                 if (controller != null) {
+                    controller.setSystemBarsBehavior(systemBarsBehaviorForReaderChrome(enabled));
                     if (enabled) {
                         controller.hide(WindowInsetsCompat.Type.systemBars());
-                        controller.setSystemBarsBehavior(
-                            WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-                        );
                     } else {
                         controller.show(WindowInsetsCompat.Type.systemBars());
                     }
                 }
-                decorView.requestApplyInsets();
+                ViewCompat.requestApplyInsets(decorView);
 
                 if (
                     hasPendingChromeTarget
@@ -125,6 +135,12 @@ public class MainActivity extends BridgeActivity {
                 );
             }
         );
+    }
+
+    static int systemBarsBehaviorForReaderChrome(boolean enabled) {
+        return enabled
+            ? WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            : WindowInsetsControllerCompat.BEHAVIOR_DEFAULT;
     }
 
     private void flushPendingChromeCallbacks() {

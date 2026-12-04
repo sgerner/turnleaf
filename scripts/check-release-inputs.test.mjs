@@ -147,7 +147,6 @@ describe('check-release-inputs', () => {
         'android/gradle/dependency-locks/capacitor-cordova-android-plugins.lockfile',
         'android/gradle/dependency-locks/capacitor-filesystem.lockfile',
         'android/gradle/dependency-locks/capacitor-network.lockfile',
-        'android/gradle/dependency-locks/capacitor-status-bar.lockfile',
         'android/gradle/wrapper/gradle-wrapper.jar',
         'android/gradle/wrapper/gradle-wrapper.properties',
         'android/settings-gradle.lockfile',

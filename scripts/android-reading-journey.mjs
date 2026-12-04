@@ -10,7 +10,12 @@ import { crc32 } from 'node:zlib';
 import { createCdpClient } from './android-cdp.mjs';
 import { runCleanup } from './android-cleanup.mjs';
 import { resolveDeviceSerial } from './android-device.mjs';
-import { main as smoke } from './android-smoke.mjs';
+import {
+  collectProcessDiagnostics,
+  main as smoke,
+  readPid,
+  redactDiagnostics,
+} from './android-smoke.mjs';
 
 const packageName = process.env.ANDROID_PACKAGE_NAME || 'app.turnleaf.reader.debug';
 const title = 'Turnleaf CI EPUB';
@@ -459,7 +464,7 @@ export async function attachNetworkMonitor(cdp, { appOrigin = 'https://localhost
 }
 
 async function connectWebView() {
-  const pid = await waitFor('app process', () => adb('shell', 'pidof', packageName));
+  const pid = await waitFor('app process', () => readPid(adb, packageName));
   const port = await adb('forward', 'tcp:0', `localabstract:webview_devtools_remote_${pid}`);
   try {
     const endpoint = await waitFor('debug WebView', async () => {
@@ -1335,7 +1340,7 @@ async function run() {
     await web.close();
     web = undefined;
     await adb('shell', 'am', 'force-stop', packageName);
-    await adb(
+    const restartLaunch = await adb(
       'shell',
       'am',
       'start',
@@ -1343,6 +1348,11 @@ async function run() {
       '-n',
       `${packageName}/app.turnleaf.reader.MainActivity`,
     );
+    if (!/^Status: ok\s*$/m.test(restartLaunch) || /^(Error|Exception):/m.test(restartLaunch)) {
+      throw new Error(
+        `Android failed to relaunch ${packageName}/app.turnleaf.reader.MainActivity: ${redactDiagnostics(restartLaunch).trim()}`,
+      );
+    }
     web = await connectWebView();
     await web.evaluate(installCspMonitor);
     await waitFor(
@@ -1449,8 +1459,8 @@ async function run() {
   } catch (error) {
     journeyError = error;
     if (deviceSerial) {
-      const crashes = await adb('logcat', '-d', '-b', 'crash', '-t', '80').catch(() => '');
-      if (crashes) console.error(crashes);
+      const diagnostics = await collectProcessDiagnostics(adb, packageName);
+      if (diagnostics) console.error(diagnostics);
     }
   } finally {
     const cleanup = [];

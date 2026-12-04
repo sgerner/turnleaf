@@ -19,6 +19,11 @@ const config: CapacitorConfig = {
       androidIsEncryption: false,
       iosIsEncryption: false,
     },
+    SystemBars: {
+      style: 'DARK',
+      animation: 'NONE',
+      initialViewportFitValueHint: 'cover',
+    },
   },
 };
 

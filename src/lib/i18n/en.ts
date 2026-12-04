@@ -526,6 +526,13 @@ export const en = {
   'reader.nextPage': 'Next page',
   'reader.showControls': 'Show reading controls',
   'reader.hideControls': 'Hide reading controls',
+  'reader.excursionControlsAriaLabel': 'Reading excursion controls',
+  'reader.excursionReturn': 'Return',
+  'reader.excursionReturnCount': 'Return ({count})',
+  'reader.excursionReturnAriaLabel': 'Return to previous reading location',
+  'reader.excursionReturnCountAriaLabel': 'Return ({count}) to previous reading location',
+  'reader.excursionStay': 'Stay',
+  'reader.excursionStayAriaLabel': 'Stay at this page and save reading position',
   'reader.returnToLinkAriaLabel': 'Return to link origin',
   'reader.returnToLink': 'Return to link',
   'reader.returnToPreviousAriaLabel': 'Return to previous reading position',
@@ -745,7 +752,7 @@ export const en = {
   'reader.error.linkLocationUnavailable':
     'The location before this link is no longer available in the current EPUB.',
   'reader.error.previousLocationUnavailable':
-    'The previous reading position is no longer available in the current EPUB.',
+    'The previous reading location is no longer available in the current EPUB.',
   'reader.error.pageDisplayFailed': 'This page could not be displayed. Try reopening the book.',
 
   // Reader illustration viewer

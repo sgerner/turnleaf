@@ -4,9 +4,15 @@
 
 - Stream EPUB downloads and cover caches directly into app-private storage without external storage permissions and export Markdown notes via system file and share sheets.
 
+- feat: return from nested EPUB jumps or choose to stay and save the new reading position.
+
 - fix: use client sync timestamps when reconciling reading progress with refreshed catalogs.
 
 - fix: persist cover presence in SQLite and cache 404 cover misses
+
+- fix(reader): restore reserved-gutter top reveal without intercepting EPUB text
+
+- fix: standardize native system bars on Capacitor SystemBars
 
 - fix: keep saved sync errors translated after restarting Turnleaf
 
