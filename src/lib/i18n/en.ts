@@ -36,12 +36,6 @@ export const en = {
     'Turnleaf could not open its local data. Retry first; resetting is a last resort and clears saved reading progress and settings.',
   'app.error.databaseResetFailed':
     'Local data could not be reset. Your downloaded EPUB files were left in place; try again or reinstall the app.',
-  'app.error.notesRestoreFailed':
-    'Local data was reset, but Turnleaf could not restore your saved bookmarks and notes. Export or copy a backup below, or retry restoring them.',
-  'app.salvagedHeldInMemory':
-    'Your salvaged bookmarks and notes are still held in memory. Export or copy a backup before closing Turnleaf, or retry saving them.',
-  'app.salvagedFoundBeforeReset':
-    'Readable bookmarks or notes were found and will be kept if possible. Export a backup before resetting local data.',
 
   // Onboarding & reconnect
   'onboarding.defaultLibraryName': 'Books',
@@ -351,19 +345,12 @@ export const en = {
   'library.msg.serverAddressUpdated': 'Server address updated.',
   'library.msg.previousAuthKeyRemoved': 'Previous auth key removed from this device.',
   'library.msg.serverRemoved': 'Server removed. Add it again to browse the library.',
-  'library.msg.serverRemovedLeftoverFiles':
-    'Server removed. Some downloaded EPUB files remained on device storage.',
-  'library.msg.unavailableExportNotes':
-    '{title} is no longer available on Kavita. Export your saved bookmarks and notes from Book actions.',
-  'library.msg.unavailableNoNotes': '{title} is no longer available on Kavita.',
 
   // Book actions modal
   'bookActions.eyebrow': 'Book actions',
   'bookActions.closeAriaLabel': 'Close book actions',
   'bookActions.removedWarning':
     'Removed from server. Removing this download deletes your saved copy, and it cannot be downloaded again from Kavita.',
-  'bookActions.removedWarningRetainedNotes':
-    'Removed from server. Your local download was removed, and it cannot be downloaded again from Kavita. Saved bookmarks and notes can still be exported below.',
   'bookActions.removedNotesWarning':
     'Removed from server. Local bookmarks, notes, and reading history remain saved on this device, and it cannot be downloaded again from Kavita.',
   'bookActions.outdatedWarning':
@@ -372,9 +359,6 @@ export const en = {
   'bookActions.downloadAndOpen': 'Download and open',
   'bookActions.updateDownload': 'Update download',
   'bookActions.downloadForOffline': 'Download for offline',
-  'bookActions.exportNotesMarkdown': 'Export notes (Markdown)',
-  'bookActions.exportNotesJson': 'Export notes (JSON)',
-  'bookActions.copyNotes': 'Copy notes',
   'bookActions.savedOnThisDevice': 'Saved on this device',
   'bookActions.syncFurthestRead': 'Sync furthest read',
   'bookActions.filterBySeries': 'Filter by series: {series}',
@@ -492,11 +476,6 @@ export const en = {
   'settings.removeAllDownloads': 'Remove all downloaded books',
   'settings.downloadedStorage': 'Downloaded storage',
   'settings.megabytes': '{value} MB',
-  'settings.continueToOnboarding': 'Continue to onboarding',
-  'settings.notesBackupTitle': 'Reading notes backup',
-  'settings.notesBackupDescription':
-    'Bookmarks, highlights, and notes stay on this device and are not sent to Kavita. Export them as JSON or Markdown, or restore a JSON backup.',
-  'settings.importNotesBackupAriaLabel': 'Import reading notes JSON backup',
   'settings.updatesTitle': 'App updates',
   'settings.updatesDescription':
     'Installed version: {version}. Check GitHub Releases for a newer signed Android APK.',
@@ -517,15 +496,9 @@ export const en = {
     'Could not reach GitHub Releases. Check your internet connection or open GitHub Releases.',
   'settings.deleteServerConfirmTitle': 'Delete this server?',
   'settings.deleteServerConfirmBody':
-    'This removes the server connection, downloaded books, cached covers, and local progress from this device. Export your bookmarks and reading notes first if you want a backup copy.',
+    'This removes the server connection, downloaded books, cached covers, and local progress from this device.',
   'settings.deleting': 'Deleting...',
   'settings.deleteNow': 'Delete now',
-  'settings.error.deleteServerBusy':
-    'Wait for the current download or cleanup to finish before deleting the server.',
-  'settings.error.deleteServerFilesRemainingOne':
-    'Server connection removed, but {count} downloaded EPUB file could not be deleted ({names}). Retry Delete server to remove the remaining files, or continue to Onboarding.',
-  'settings.error.deleteServerFilesRemainingOther':
-    'Server connection removed, but {count} downloaded EPUB files could not be deleted ({names}). Retry Delete server to remove the remaining files, or continue to Onboarding.',
   'settings.error.deleteServerPartial':
     'The auth key was removed, but the local server configuration could not be cleared. Retry Delete server to finish cleanup.',
   'settings.error.deleteServerCredentialFailed':
@@ -534,6 +507,10 @@ export const en = {
     'Could not remove the server safely: {detail} The connection was left in place; retry Delete server.',
   'settings.error.deleteServerGeneric':
     'Could not remove the server safely. The connection was left in place; retry Delete server.',
+
+  'settings.notesBackupTitle': 'Reading notes backup',
+  'settings.notesBackupDescription':
+    'Export bookmarks and highlights as JSON. Web downloads a file; mobile copies the backup. Restore adds notes and keeps saved entries.',
 
   // Reader shell, toolbar & navigation
   'reader.openingBook': 'Opening book...',
@@ -698,7 +675,6 @@ export const en = {
   'reader.bookmarks.recentTitle': 'Recent locations',
   'reader.bookmarks.recentEmpty': 'Recent page turns will appear here.',
   'reader.bookmarks.currentPage': 'current page',
-  'reader.bookmarks.exportedMarkdown': 'Exported bookmarks Markdown',
 
   // Reader highlights & notes panel
   'reader.annotations.title': 'Highlights and notes',
@@ -778,49 +754,6 @@ export const en = {
   'reader.error.previousLocationUnavailable':
     'The previous reading location is no longer available in the current EPUB.',
   'reader.error.pageDisplayFailed': 'This page could not be displayed. Try reopening the book.',
-  'reader.error.savedNotesAvailable':
-    'Saved bookmarks or notes for this book are still stored on this device.',
-
-  // Reading notes backup & export
-  'notesBackup.exportJsonBackup': 'Export JSON backup',
-  'notesBackup.exportJson': 'Export JSON',
-  'notesBackup.copyJson': 'Copy JSON',
-  'notesBackup.restoreJsonBackup': 'Restore JSON backup',
-  'notesBackup.pasteJsonBackup': 'Paste JSON backup',
-  'notesBackup.hidePasteRestore': 'Hide JSON paste restore',
-  'notesBackup.pasteJsonLabel': 'Paste Turnleaf reading notes JSON',
-  'notesBackup.restorePastedJson': 'Restore pasted JSON',
-  'notesBackup.exportedReadingNotes': 'Exported reading notes',
-  'notesBackup.copiedToClipboard': 'Copied to clipboard.',
-  'notesBackup.copiedBackup': 'Reading notes backup copied to clipboard.',
-  'notesBackup.jsonCopied': 'JSON copied.',
-  'notesBackup.jsonBackupCopied': 'Reading notes JSON copied to clipboard.',
-  'notesBackup.markdownBackupCopied': 'Reading notes Markdown copied to clipboard.',
-  'notesBackup.clipboardUnavailable':
-    'Clipboard is unavailable. Select and copy the text from the field below.',
-  'notesBackup.downloadedFile': 'Downloaded {filename}.',
-  'notesBackup.documentsFailedCopied':
-    'Could not write to Documents; copied to clipboard instead. You can also copy from the field below.',
-  'notesBackup.documentsFailedFallback':
-    'Could not write to Documents. Copy the exported text from the field below.',
-  'notesBackup.emptyForBook': 'No saved bookmarks or highlights for this book.',
-  'notesBackup.emptyLibrary': 'No saved bookmarks or highlights to export yet.',
-  'notesBackup.backupEmpty': 'The backup file did not contain any bookmarks or highlights.',
-  'notesBackup.restoredCountOne': 'Restored bookmarks and notes for {count} book.',
-  'notesBackup.restoredCountOther': 'Restored bookmarks and notes for {count} books.',
-  'notesBackup.exportFailed': 'Could not export bookmarks and notes.',
-  'notesBackup.readFailed': 'Turnleaf could not read saved bookmarks and notes.',
-  'notesBackup.restoreFailed': 'Turnleaf could not restore the reading notes backup.',
-  'notesBackup.fileReadFailed': 'Could not read the selected backup file.',
-  'notesBackup.error.invalidJson': 'The backup file is not valid JSON.',
-  'notesBackup.error.notObject': 'The backup file does not contain a Turnleaf notes backup object.',
-  'notesBackup.error.unsupportedFormat':
-    'Unsupported backup format. Select a Turnleaf reading notes JSON backup.',
-  'notesBackup.error.missingBooks': 'The backup file is missing its books list.',
-  'notesBackup.error.invalidBookEntry': 'The backup file contains an invalid book entry.',
-  'notesBackup.error.invalidBookId': 'The backup file contains an invalid book identifier.',
-  'notesBackup.error.bookmarksNotArray': 'Bookmarks for "{bookId}" must be a JSON array.',
-  'notesBackup.error.annotationsNotArray': 'Annotations for "{bookId}" must be a JSON array.',
 
   // Reader illustration viewer
   'reader.imageViewer.title': 'Illustration viewer',
@@ -849,6 +782,51 @@ export const en = {
   'bookLabels.downloadedForOffline': 'downloaded for offline reading',
   'bookLabels.percentComplete': '{percent}% complete',
   'bookLabels.bookActionsFor': 'Book actions for {title}',
+
+  // Reading notes backup and restore
+  'notesBackup.exportJsonBackup': 'Export JSON backup',
+  'notesBackup.copyJson': 'Copy JSON',
+  'notesBackup.copyJsonBackup': 'Copy JSON backup',
+  'notesBackup.restoreJsonBackup': 'Restore JSON backup',
+  'notesBackup.pasteJsonBackup': 'Paste JSON backup',
+  'notesBackup.hidePasteRestore': 'Hide JSON paste restore',
+  'notesBackup.pasteJsonLabel': 'Paste Turnleaf reading notes JSON',
+  'notesBackup.restorePastedJson': 'Restore pasted JSON',
+  'notesBackup.exportedReadingNotes': 'Exported reading notes',
+  'notesBackup.selectAll': 'Select all',
+  'notesBackup.copied': 'Reading notes JSON copied to clipboard.',
+  'notesBackup.downloaded': 'Downloaded reading notes JSON backup.',
+  'notesBackup.copyFallback':
+    'Clipboard is unavailable. Select and copy the text from the field below.',
+  'notesBackup.emptyLibrary': 'No saved bookmarks or highlights to export yet.',
+  'notesBackup.emptyBackup': 'The backup file did not contain any bookmarks or highlights.',
+  'notesBackup.restoredOne': 'Restored bookmarks and notes for {count} book.',
+  'notesBackup.restoredOther': 'Restored bookmarks and notes for {count} books.',
+  'notesBackup.readFailed': 'Turnleaf could not read saved bookmarks and notes.',
+  'notesBackup.restoreFailed': 'Turnleaf could not restore the reading notes backup.',
+  'notesBackup.fileReadFailed': 'Could not read the selected backup file.',
+  'notesBackup.error.tooLarge': 'The backup file is too large to import safely.',
+  'notesBackup.error.invalidJson': 'The backup file is not valid JSON.',
+  'notesBackup.error.notObject': 'The backup file does not contain a Turnleaf notes backup object.',
+  'notesBackup.error.unsupportedFormat':
+    'Unsupported backup format. Select a Turnleaf reading notes JSON backup.',
+  'notesBackup.error.missingBooks': 'The backup file is missing its books list.',
+  'notesBackup.error.tooManyBooks': 'The backup file contains too many books.',
+  'notesBackup.error.invalidBookEntry': 'The backup file contains an invalid book entry.',
+  'notesBackup.error.invalidBookId': 'The backup file contains an invalid book identifier.',
+  'notesBackup.error.bookmarksNotArray': 'Bookmarks for "{bookId}" must be a JSON array.',
+  'notesBackup.error.annotationsNotArray': 'Annotations for "{bookId}" must be a JSON array.',
+  'notesBackup.error.tooManyBookmarks': 'The backup contains too many bookmarks for "{bookId}".',
+  'notesBackup.error.tooManyAnnotations':
+    'The backup contains too many annotations for "{bookId}".',
+  'notesBackup.error.invalidServerFingerprint':
+    'The backup file is missing a valid server identity.',
+  'notesBackup.error.serverIdentityUnavailable':
+    'Turnleaf could not verify the saved server identity. Reconnect and try again.',
+  'notesBackup.error.serverMismatch':
+    'This backup belongs to a different Kavita server or account. No notes were changed.',
+  'notesBackup.error.noMatchingBooks':
+    'This backup does not contain notes for the connected server.',
 
   // Server continuity confirmation dialogs
   'continuity.differentAccount.title': 'Reset local library for this account?',

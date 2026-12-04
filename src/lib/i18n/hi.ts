@@ -1,6 +1,49 @@
 import type { PartialMessages } from './en';
 
 export const hi: PartialMessages = {
+  'settings.notesBackupTitle': 'पठन नोट्स का बैकअप',
+  'settings.notesBackupDescription':
+    'बुकमार्क और हाइलाइट को JSON के रूप में निर्यात करें। वेब पर फ़ाइल डाउनलोड होती है; मोबाइल पर बैकअप कॉपी होता है। पुनर्स्थापित करने पर नोट्स जुड़ते हैं और मौजूदा प्रविष्टियाँ बनी रहती हैं।',
+  'notesBackup.exportJsonBackup': 'JSON बैकअप निर्यात करें',
+  'notesBackup.copyJson': 'JSON कॉपी करें',
+  'notesBackup.copyJsonBackup': 'JSON बैकअप कॉपी करें',
+  'notesBackup.restoreJsonBackup': 'JSON बैकअप पुनर्स्थापित करें',
+  'notesBackup.pasteJsonBackup': 'JSON बैकअप पेस्ट करें',
+  'notesBackup.hidePasteRestore': 'पेस्ट किए गए JSON की पुनर्स्थापना छिपाएँ',
+  'notesBackup.pasteJsonLabel': 'Turnleaf पठन नोट्स JSON पेस्ट करें',
+  'notesBackup.restorePastedJson': 'पेस्ट किया गया JSON पुनर्स्थापित करें',
+  'notesBackup.exportedReadingNotes': 'निर्यात किए गए पठन नोट्स',
+  'notesBackup.selectAll': 'सभी चुनें',
+  'notesBackup.copied': 'पठन नोट्स JSON क्लिपबोर्ड पर कॉपी किया गया।',
+  'notesBackup.downloaded': 'पठन नोट्स JSON बैकअप डाउनलोड किया गया।',
+  'notesBackup.copyFallback': 'क्लिपबोर्ड उपलब्ध नहीं है। नीचे दिए गए फ़ील्ड का पाठ चुनें और कॉपी करें।',
+  'notesBackup.emptyLibrary': 'निर्यात करने के लिए अभी कोई सहेजे गए बुकमार्क या हाइलाइट नहीं हैं।',
+  'notesBackup.emptyBackup': 'बैकअप फ़ाइल में कोई बुकमार्क या हाइलाइट नहीं था।',
+  'notesBackup.restoredOne': '{count} पुस्तक के बुकमार्क और नोट्स पुनर्स्थापित किए गए।',
+  'notesBackup.restoredOther': '{count} पुस्तकों के बुकमार्क और नोट्स पुनर्स्थापित किए गए।',
+  'notesBackup.readFailed': 'Turnleaf सहेजे गए बुकमार्क और नोट्स पढ़ नहीं सका।',
+  'notesBackup.restoreFailed': 'Turnleaf पठन नोट्स बैकअप पुनर्स्थापित नहीं कर सका।',
+  'notesBackup.fileReadFailed': 'चुनी गई बैकअप फ़ाइल पढ़ी नहीं जा सकी।',
+  'notesBackup.error.tooLarge': 'बैकअप फ़ाइल सुरक्षित रूप से आयात करने के लिए बहुत बड़ी है।',
+  'notesBackup.error.invalidJson': 'बैकअप फ़ाइल मान्य JSON नहीं है।',
+  'notesBackup.error.notObject': 'फ़ाइल में Turnleaf पठन नोट्स बैकअप ऑब्जेक्ट नहीं है।',
+  'notesBackup.error.unsupportedFormat':
+    'यह बैकअप फ़ॉर्मैट समर्थित नहीं है। Turnleaf पठन नोट्स JSON बैकअप चुनें।',
+  'notesBackup.error.missingBooks': 'बैकअप फ़ाइल में पुस्तकों की सूची नहीं है।',
+  'notesBackup.error.tooManyBooks': 'बैकअप फ़ाइल में बहुत अधिक पुस्तकें हैं।',
+  'notesBackup.error.invalidBookEntry': 'बैकअप फ़ाइल में पुस्तक की प्रविष्टि अमान्य है।',
+  'notesBackup.error.invalidBookId': 'बैकअप फ़ाइल में पुस्तक पहचानकर्ता अमान्य है।',
+  'notesBackup.error.bookmarksNotArray': '"{bookId}" के बुकमार्क JSON ऐरे में होने चाहिए।',
+  'notesBackup.error.annotationsNotArray': '"{bookId}" के एनोटेशन JSON ऐरे में होने चाहिए।',
+  'notesBackup.error.tooManyBookmarks': 'बैकअप में "{bookId}" के लिए बहुत अधिक बुकमार्क हैं।',
+  'notesBackup.error.tooManyAnnotations': 'बैकअप में "{bookId}" के लिए बहुत अधिक एनोटेशन हैं।',
+  'notesBackup.error.invalidServerFingerprint': 'बैकअप फ़ाइल में मान्य सर्वर पहचान नहीं है।',
+  'notesBackup.error.serverIdentityUnavailable':
+    'Turnleaf सहेजे गए सर्वर की पहचान सत्यापित नहीं कर सका। फिर से कनेक्ट करके प्रयास करें।',
+  'notesBackup.error.serverMismatch':
+    'यह बैकअप किसी दूसरे Kavita सर्वर या खाते का है। कोई नोट नहीं बदला गया।',
+  'notesBackup.error.noMatchingBooks': 'इस बैकअप में जुड़े हुए सर्वर के लिए नोट्स नहीं हैं।',
+
   // Common actions
   'common.cancel': 'रद्द करें',
   'common.close': 'बंद करें',
@@ -38,12 +81,6 @@ export const hi: PartialMessages = {
     'Turnleaf अपना स्थानीय डेटा नहीं खोल सका। पहले पुनः प्रयास करें; रीसेट अंतिम विकल्प है और इससे सहेजी गई पठन प्रगति व सेटिंग्स हट जाती हैं।',
   'app.error.databaseResetFailed':
     'स्थानीय डेटा रीसेट नहीं किया जा सका। आपकी डाउनलोड की गई EPUB फ़ाइलें सुरक्षित हैं; पुनः प्रयास करें या ऐप पुनः इंस्टॉल करें।',
-  'app.error.notesRestoreFailed':
-    'स्थानीय डेटा रीसेट हो गया, लेकिन Turnleaf आपके सहेजे गए बुकमार्क और नोट्स पुनर्स्थापित नहीं कर सका। नीचे बैकअप निर्यात या कॉपी करें, या उन्हें पुनर्स्थापित करने का पुनः प्रयास करें।',
-  'app.salvagedHeldInMemory':
-    'आपके बचाए गए बुकमार्क और नोट्स अभी भी मेमोरी में हैं। Turnleaf बंद करने से पहले बैकअप निर्यात या कॉपी करें, या उन्हें सहेजने का पुनः प्रयास करें।',
-  'app.salvagedFoundBeforeReset':
-    'पठनीय बुकमार्क या नोट्स मिले हैं और संभव होने पर सुरक्षित रखे जाएंगे। स्थानीय डेटा रीसेट करने से पहले बैकअप निर्यात करें।',
 
   // Onboarding & reconnect
   'onboarding.defaultLibraryName': 'पुस्तकें',
@@ -342,19 +379,12 @@ export const hi: PartialMessages = {
   'library.msg.serverAddressUpdated': 'सर्वर पता अपडेट हो गया।',
   'library.msg.previousAuthKeyRemoved': 'इस डिवाइस से पुरानी ऑथ कुंजी हटा दी गई।',
   'library.msg.serverRemoved': 'सर्वर हटा दिया गया। लाइब्रेरी ब्राउज़ करने के लिए इसे फिर से जोड़ें।',
-  'library.msg.serverRemovedLeftoverFiles':
-    'सर्वर हटा दिया गया। कुछ डाउनलोड की गई EPUB फ़ाइलें डिवाइस स्टोरेज पर रह गईं।',
-  'library.msg.unavailableExportNotes':
-    '{title} अब Kavita पर उपलब्ध नहीं है। पुस्तक क्रियाओं से अपने सहेजे गए बुकमार्क और नोट्स निर्यात करें।',
-  'library.msg.unavailableNoNotes': '{title} अब Kavita पर उपलब्ध नहीं है।',
 
   // Book actions modal
   'bookActions.eyebrow': 'पुस्तक क्रियाएं',
   'bookActions.closeAriaLabel': 'पुस्तक क्रियाएं बंद करें',
   'bookActions.removedWarning':
     'सर्वर से हटाया गया। इस डाउनलोड को हटाने से आपकी स्थानीय प्रति हट जाएगी और इसे Kavita से दोबारा डाउनलोड नहीं किया जा सकेगा।',
-  'bookActions.removedWarningRetainedNotes':
-    'सर्वर से हटाया गया। आपका स्थानीय डाउनलोड हटा दिया गया है और इसे Kavita से दोबारा डाउनलोड नहीं किया जा सकता। सहेजे गए बुकमार्क और नोट्स नीचे से अभी भी निर्यात किए जा सकते हैं।',
   'bookActions.removedNotesWarning':
     'सर्वर से हटाया गया। स्थानीय बुकमार्क, नोट्स और पठन इतिहास इस डिवाइस पर सहेजे रहते हैं, और इसे Kavita से दोबारा डाउनलोड नहीं किया जा सकेगा।',
   'bookActions.outdatedWarning':
@@ -363,9 +393,6 @@ export const hi: PartialMessages = {
   'bookActions.downloadAndOpen': 'डाउनलोड करें और खोलें',
   'bookActions.updateDownload': 'डाउनलोड अपडेट करें',
   'bookActions.downloadForOffline': 'ऑफ़लाइन पढ़ने के लिए डाउनलोड करें',
-  'bookActions.exportNotesMarkdown': 'नोट्स निर्यात करें (Markdown)',
-  'bookActions.exportNotesJson': 'नोट्स निर्यात करें (JSON)',
-  'bookActions.copyNotes': 'नोट्स कॉपी करें',
   'bookActions.savedOnThisDevice': 'इस डिवाइस पर सहेजा गया',
   'bookActions.syncFurthestRead': 'सबसे आगे की पठन स्थिति सिंक करें',
   'bookActions.filterBySeries': 'श्रृंखला के अनुसार फ़िल्टर करें: {series}',
@@ -479,11 +506,6 @@ export const hi: PartialMessages = {
   'settings.removeAllDownloads': 'सभी डाउनलोड की गई पुस्तकें हटाएं',
   'settings.downloadedStorage': 'डाउनलोड स्टोरेज',
   'settings.megabytes': '{value} MB',
-  'settings.continueToOnboarding': 'प्रारंभिक सेटअप पर जारी रखें',
-  'settings.notesBackupTitle': 'पठन नोट्स बैकअप',
-  'settings.notesBackupDescription':
-    'बुकमार्क, हाइलाइट और नोट्स इसी डिवाइस पर रहते हैं और Kavita पर नहीं भेजे जाते। इन्हें JSON या Markdown के रूप में निर्यात करें, या JSON बैकअप पुनर्स्थापित करें।',
-  'settings.importNotesBackupAriaLabel': 'पठन नोट्स JSON बैकअप आयात करें',
   'settings.updatesTitle': 'ऐप अपडेट',
   'settings.updatesDescription':
     'इंस्टॉल किया गया संस्करण: {version}। नए साइन किए गए Android APK के लिए GitHub Releases जांचें।',
@@ -504,15 +526,9 @@ export const hi: PartialMessages = {
     'GitHub Releases से संपर्क नहीं हो सका। अपना इंटरनेट कनेक्शन जांचें या GitHub Releases खोलें।',
   'settings.deleteServerConfirmTitle': 'क्या यह सर्वर हटाएं?',
   'settings.deleteServerConfirmBody':
-    'इससे इस डिवाइस से सर्वर कनेक्शन, डाउनलोड की गई पुस्तकें, कैश किए गए कवर और स्थानीय प्रगति हट जाएगी। यदि आप बैकअप रखना चाहते हैं तो पहले अपने बुकमार्क और पठन नोट्स निर्यात करें।',
+    'इससे इस डिवाइस से सर्वर कनेक्शन, डाउनलोड की गई पुस्तकें, कैश किए गए कवर और स्थानीय प्रगति हट जाएगी।',
   'settings.deleting': 'हटाया जा रहा है…',
   'settings.deleteNow': 'अभी हटाएं',
-  'settings.error.deleteServerBusy':
-    'सर्वर हटाने से पहले वर्तमान डाउनलोड या सफाई पूरी होने की प्रतीक्षा करें।',
-  'settings.error.deleteServerFilesRemainingOne':
-    'सर्वर कनेक्शन हटा दिया गया, लेकिन {count} डाउनलोड की गई EPUB फ़ाइल हटाई नहीं जा सकी ({names})। शेष फ़ाइलें हटाने के लिए सर्वर हटाएं पुनः प्रयास करें, या प्रारंभिक सेटअप पर जारी रखें।',
-  'settings.error.deleteServerFilesRemainingOther':
-    'सर्वर कनेक्शन हटा दिया गया, लेकिन {count} डाउनलोड की गई EPUB फ़ाइलें हटाई नहीं जा सकीं ({names})। शेष फ़ाइलें हटाने के लिए सर्वर हटाएं पुनः प्रयास करें, या प्रारंभिक सेटअप पर जारी रखें।',
   'settings.error.deleteServerPartial':
     'ऑथ कुंजी हटा दी गई, लेकिन स्थानीय सर्वर कॉन्फ़िगरेशन साफ नहीं हो सका। सफाई पूरी करने के लिए सर्वर हटाएं पुनः प्रयास करें।',
   'settings.error.deleteServerCredentialFailed':
@@ -683,7 +699,6 @@ export const hi: PartialMessages = {
   'reader.bookmarks.recentTitle': 'हाल के स्थान',
   'reader.bookmarks.recentEmpty': 'हाल के पृष्ठ परिवर्तन यहां दिखाई देंगे।',
   'reader.bookmarks.currentPage': 'वर्तमान पृष्ठ',
-  'reader.bookmarks.exportedMarkdown': 'निर्यातित बुकमार्क Markdown',
 
   // Reader highlights & notes panel
   'reader.annotations.title': 'हाइलाइट और नोट्स',
@@ -759,47 +774,6 @@ export const hi: PartialMessages = {
   'reader.error.linkLocationUnavailable': 'इस लिंक से पहले का स्थान वर्तमान EPUB में अब उपलब्ध नहीं है।',
   'reader.error.previousLocationUnavailable': 'पिछला पठन स्थान वर्तमान EPUB में अब उपलब्ध नहीं है।',
   'reader.error.pageDisplayFailed': 'यह पृष्ठ प्रदर्शित नहीं किया जा सका। पुस्तक फिर से खोलने का प्रयास करें।',
-  'reader.error.savedNotesAvailable':
-    'इस पुस्तक के सहेजे गए बुकमार्क या नोट्स अभी भी इस डिवाइस पर संग्रहीत हैं।',
-
-  // Reading notes backup & export
-  'notesBackup.exportJsonBackup': 'JSON बैकअप निर्यात करें',
-  'notesBackup.exportJson': 'JSON निर्यात करें',
-  'notesBackup.copyJson': 'JSON कॉपी करें',
-  'notesBackup.restoreJsonBackup': 'JSON बैकअप पुनर्स्थापित करें',
-  'notesBackup.pasteJsonBackup': 'JSON बैकअप पेस्ट करें',
-  'notesBackup.hidePasteRestore': 'JSON पेस्ट पुनर्स्थापना छिपाएं',
-  'notesBackup.pasteJsonLabel': 'Turnleaf पठन नोट्स JSON पेस्ट करें',
-  'notesBackup.restorePastedJson': 'पेस्ट किया गया JSON पुनर्स्थापित करें',
-  'notesBackup.exportedReadingNotes': 'निर्यातित पठन नोट्स',
-  'notesBackup.copiedToClipboard': 'क्लिपबोर्ड पर कॉपी किया गया।',
-  'notesBackup.copiedBackup': 'पठन नोट्स बैकअप क्लिपबोर्ड पर कॉपी किया गया।',
-  'notesBackup.jsonCopied': 'JSON कॉपी किया गया।',
-  'notesBackup.jsonBackupCopied': 'पठन नोट्स JSON क्लिपबोर्ड पर कॉपी किया गया।',
-  'notesBackup.markdownBackupCopied': 'पठन नोट्स Markdown क्लिपबोर्ड पर कॉपी किया गया।',
-  'notesBackup.clipboardUnavailable': 'क्लिपबोर्ड उपलब्ध नहीं है। नीचे दिए गए फ़ील्ड से टेक्स्ट चुनें और कॉपी करें।',
-  'notesBackup.downloadedFile': '{filename} डाउनलोड किया गया।',
-  'notesBackup.documentsFailedCopied':
-    'दस्तावेज़ में लिखा नहीं जा सका; इसके बजाय क्लिपबोर्ड पर कॉपी किया गया। आप नीचे दिए गए फ़ील्ड से भी कॉपी कर सकते हैं।',
-  'notesBackup.documentsFailedFallback':
-    'दस्तावेज़ में लिखा नहीं जा सका। नीचे दिए गए फ़ील्ड से निर्यातित टेक्स्ट कॉपी करें।',
-  'notesBackup.emptyForBook': 'इस पुस्तक के लिए कोई सहेजा गया बुकमार्क या हाइलाइट नहीं है।',
-  'notesBackup.emptyLibrary': 'निर्यात करने के लिए अभी कोई सहेजा गया बुकमार्क या हाइलाइट नहीं है।',
-  'notesBackup.backupEmpty': 'बैकअप फ़ाइल में कोई बुकमार्क या हाइलाइट नहीं था।',
-  'notesBackup.restoredCountOne': '{count} पुस्तक के बुकमार्क और नोट्स पुनर्स्थापित किए गए।',
-  'notesBackup.restoredCountOther': '{count} पुस्तकों के बुकमार्क और नोट्स पुनर्स्थापित किए गए।',
-  'notesBackup.exportFailed': 'बुकमार्क और नोट्स निर्यात नहीं किए जा सके।',
-  'notesBackup.readFailed': 'Turnleaf सहेजे गए बुकमार्क और नोट्स नहीं पढ़ सका।',
-  'notesBackup.restoreFailed': 'Turnleaf पठन नोट्स बैकअप पुनर्स्थापित नहीं कर सका।',
-  'notesBackup.fileReadFailed': 'चयनित बैकअप फ़ाइल पढ़ी नहीं जा सकी।',
-  'notesBackup.error.invalidJson': 'बैकअप फ़ाइल मान्य JSON नहीं है।',
-  'notesBackup.error.notObject': 'बैकअप फ़ाइल में मान्य Turnleaf नोट्स बैकअप ऑब्जेक्ट नहीं है।',
-  'notesBackup.error.unsupportedFormat': 'असमर्थित बैकअप प्रारूप। कृपया Turnleaf पठन नोट्स JSON बैकअप चुनें।',
-  'notesBackup.error.missingBooks': 'बैकअप फ़ाइल में पुस्तकों की सूची गायब है।',
-  'notesBackup.error.invalidBookEntry': 'बैकअप फ़ाइल में अमान्य पुस्तक प्रविष्टि है।',
-  'notesBackup.error.invalidBookId': 'बैकअप फ़ाइल में अमान्य पुस्तक पहचानकर्ता है।',
-  'notesBackup.error.bookmarksNotArray': '"{bookId}" के बुकमार्क JSON सरणी होने चाहिए।',
-  'notesBackup.error.annotationsNotArray': '"{bookId}" की टिप्पणियां JSON सरणी होनी चाहिए।',
 
   // Reader illustration viewer
   'reader.imageViewer.title': 'चित्र दर्शक',

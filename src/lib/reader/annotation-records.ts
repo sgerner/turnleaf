@@ -14,28 +14,7 @@ export interface StoredAnnotation extends AnnotationLocationMetadata {
   createdAt: string;
 }
 
-export function clampAnnotationPercentage(value: number): number {
-  return Math.max(0, Math.min(1, value));
-}
-
-export function normalizeAnnotationLocationMetadata(
-  metadata?: AnnotationLocationMetadata | null,
-): AnnotationLocationMetadata {
-  if (!metadata || typeof metadata !== 'object') return {};
-  const result: AnnotationLocationMetadata = {};
-  if (typeof metadata.href === 'string') {
-    const href = metadata.href.trim();
-    if (href) result.href = href;
-  }
-  if (typeof metadata.chapter === 'string') {
-    const chapter = metadata.chapter.replace(/\s+/g, ' ').trim();
-    if (chapter) result.chapter = chapter;
-  }
-  if (typeof metadata.percentage === 'number' && Number.isFinite(metadata.percentage)) {
-    result.percentage = clampAnnotationPercentage(metadata.percentage);
-  }
-  return result;
-}
+export const MAX_ANNOTATIONS = 200;
 
 interface RawAnnotationRecord {
   id: string;
@@ -60,11 +39,26 @@ function isRawAnnotation(value: unknown): value is RawAnnotationRecord {
   );
 }
 
-export function serializeAnnotations(annotations: readonly StoredAnnotation[]): string {
-  return JSON.stringify(annotations);
+export function normalizeAnnotationLocationMetadata(
+  metadata?: AnnotationLocationMetadata | null,
+): AnnotationLocationMetadata {
+  if (!metadata || typeof metadata !== 'object') return {};
+  const result: AnnotationLocationMetadata = {};
+  if (typeof metadata.href === 'string') {
+    const href = metadata.href.trim();
+    if (href) result.href = href;
+  }
+  if (typeof metadata.chapter === 'string') {
+    const chapter = metadata.chapter.replace(/\s+/g, ' ').trim();
+    if (chapter) result.chapter = chapter;
+  }
+  if (typeof metadata.percentage === 'number' && Number.isFinite(metadata.percentage)) {
+    result.percentage = Math.max(0, Math.min(1, metadata.percentage));
+  }
+  return result;
 }
 
-export function parseAnnotations(raw: string | null): StoredAnnotation[] {
+export function parseStoredAnnotations(raw: string | null): StoredAnnotation[] {
   return parseStoredArray(raw, isRawAnnotation).map((candidate) => ({
     id: candidate.id,
     cfi: candidate.cfi,

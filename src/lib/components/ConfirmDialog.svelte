@@ -34,7 +34,6 @@
     onSecondary = undefined,
     onCancel,
     children,
-    footer,
   }: {
     title: string;
     description: string;
@@ -59,7 +58,6 @@
     onSecondary?: (() => boolean | void | Promise<boolean | void>) | undefined;
     onCancel: () => void;
     children?: Snippet | undefined;
-    footer?: Snippet | undefined;
   } = $props();
 
   const dialogId = $props.id();
@@ -224,9 +222,6 @@
           : confirmLabel}
       </button>
     </div>
-    {#if footer}
-      {@render footer()}
-    {/if}
   </div>
 </div>
 

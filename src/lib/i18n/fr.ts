@@ -1,6 +1,59 @@
 import type { PartialMessages } from './en';
 
 export const fr: PartialMessages = {
+  'settings.notesBackupTitle': 'Sauvegarde des notes de lecture',
+  'settings.notesBackupDescription':
+    'Exportez les signets et les surlignages au format JSON. Sur le Web, un fichier est téléchargé ; sur mobile, la sauvegarde est copiée. La restauration ajoute les notes et conserve les éléments enregistrés.',
+  'notesBackup.exportJsonBackup': 'Exporter la sauvegarde JSON',
+  'notesBackup.copyJson': 'Copier le JSON',
+  'notesBackup.copyJsonBackup': 'Copier la sauvegarde JSON',
+  'notesBackup.restoreJsonBackup': 'Restaurer la sauvegarde JSON',
+  'notesBackup.pasteJsonBackup': 'Coller la sauvegarde JSON',
+  'notesBackup.hidePasteRestore': 'Masquer la restauration du JSON collé',
+  'notesBackup.pasteJsonLabel': 'Coller le JSON des notes de lecture Turnleaf',
+  'notesBackup.restorePastedJson': 'Restaurer le JSON collé',
+  'notesBackup.exportedReadingNotes': 'Notes de lecture exportées',
+  'notesBackup.selectAll': 'Tout sélectionner',
+  'notesBackup.copied': 'Le JSON des notes de lecture a été copié dans le presse-papiers.',
+  'notesBackup.downloaded': 'La sauvegarde JSON des notes de lecture a été téléchargée.',
+  'notesBackup.copyFallback':
+    'Le presse-papiers est indisponible. Sélectionnez et copiez le texte du champ ci-dessous.',
+  'notesBackup.emptyLibrary': 'Aucun signet ni surlignage enregistré à exporter pour le moment.',
+  'notesBackup.emptyBackup': 'Le fichier de sauvegarde ne contient aucun signet ni surlignage.',
+  'notesBackup.restoredOne': 'Signets et notes restaurés pour {count} livre.',
+  'notesBackup.restoredOther': 'Signets et notes restaurés pour {count} livres.',
+  'notesBackup.readFailed': 'Turnleaf n’a pas pu lire les signets et notes enregistrés.',
+  'notesBackup.restoreFailed': 'Turnleaf n’a pas pu restaurer la sauvegarde des notes de lecture.',
+  'notesBackup.fileReadFailed': 'Impossible de lire le fichier de sauvegarde sélectionné.',
+  'notesBackup.error.tooLarge':
+    'Le fichier de sauvegarde est trop volumineux pour être importé en toute sécurité.',
+  'notesBackup.error.invalidJson': 'Le fichier de sauvegarde ne contient pas de JSON valide.',
+  'notesBackup.error.notObject':
+    'Le fichier ne contient pas d’objet de sauvegarde des notes de lecture Turnleaf.',
+  'notesBackup.error.unsupportedFormat':
+    'Format non pris en charge. Sélectionnez une sauvegarde JSON des notes de lecture Turnleaf.',
+  'notesBackup.error.missingBooks': 'La liste des livres manque dans le fichier de sauvegarde.',
+  'notesBackup.error.tooManyBooks': 'Le fichier de sauvegarde contient trop de livres.',
+  'notesBackup.error.invalidBookEntry':
+    'Le fichier de sauvegarde contient une entrée de livre invalide.',
+  'notesBackup.error.invalidBookId':
+    'Le fichier de sauvegarde contient un identifiant de livre invalide.',
+  'notesBackup.error.bookmarksNotArray':
+    'Les signets de « {bookId} » doivent être un tableau JSON.',
+  'notesBackup.error.annotationsNotArray':
+    'Les annotations de « {bookId} » doivent être un tableau JSON.',
+  'notesBackup.error.tooManyBookmarks': 'La sauvegarde contient trop de signets pour « {bookId} ».',
+  'notesBackup.error.tooManyAnnotations':
+    'La sauvegarde contient trop d’annotations pour « {bookId} ».',
+  'notesBackup.error.invalidServerFingerprint':
+    'Le fichier de sauvegarde ne contient pas d’identité de serveur valide.',
+  'notesBackup.error.serverIdentityUnavailable':
+    'Turnleaf n’a pas pu vérifier l’identité du serveur enregistré. Reconnectez-vous et réessayez.',
+  'notesBackup.error.serverMismatch':
+    'Cette sauvegarde appartient à un autre serveur ou compte Kavita. Aucune note n’a été modifiée.',
+  'notesBackup.error.noMatchingBooks':
+    'Cette sauvegarde ne contient pas de notes pour le serveur connecté.',
+
   // Common actions
   'common.cancel': 'Annuler',
   'common.close': 'Fermer',
@@ -38,12 +91,6 @@ export const fr: PartialMessages = {
     'Turnleaf n’a pas pu ouvrir ses données locales. Réessayez d’abord ; la réinitialisation est un dernier recours qui efface la progression et les paramètres enregistrés.',
   'app.error.databaseResetFailed':
     'Impossible de réinitialiser les données locales. Vos fichiers EPUB téléchargés ont été conservés ; réessayez ou réinstallez l’application.',
-  'app.error.notesRestoreFailed':
-    'Les données locales ont été réinitialisées, mais Turnleaf n’a pas pu restaurer vos marque-pages et notes enregistrés. Exportez ou copiez une sauvegarde ci-dessous, ou réessayez la restauration.',
-  'app.salvagedHeldInMemory':
-    'Vos marque-pages et notes récupérés sont toujours en mémoire. Exportez ou copiez une sauvegarde avant de fermer Turnleaf, ou réessayez de les enregistrer.',
-  'app.salvagedFoundBeforeReset':
-    'Des marque-pages ou notes lisibles ont été trouvés et seront conservés si possible. Exportez une sauvegarde avant de réinitialiser les données locales.',
 
   // Onboarding & reconnect
   'onboarding.defaultLibraryName': 'Livres',
@@ -370,19 +417,12 @@ export const fr: PartialMessages = {
     'L’ancienne clé d’authentification a été supprimée de cet appareil.',
   'library.msg.serverRemoved':
     'Serveur supprimé. Ajoutez-le à nouveau pour parcourir la bibliothèque.',
-  'library.msg.serverRemovedLeftoverFiles':
-    'Serveur supprimé. Certains fichiers EPUB téléchargés sont restés sur l’appareil.',
-  'library.msg.unavailableExportNotes':
-    '{title} n’est plus disponible sur Kavita. Exportez vos marque-pages et notes enregistrés depuis Actions du livre.',
-  'library.msg.unavailableNoNotes': '{title} n’est plus disponible sur Kavita.',
 
   // Book actions modal
   'bookActions.eyebrow': 'Actions du livre',
   'bookActions.closeAriaLabel': 'Fermer les actions du livre',
   'bookActions.removedWarning':
     'Retiré du serveur. Supprimer ce téléchargement efface votre copie locale, et il ne pourra plus être téléchargé depuis Kavita.',
-  'bookActions.removedWarningRetainedNotes':
-    'Retiré du serveur. Votre téléchargement local a été supprimé et ne peut plus être téléchargé depuis Kavita. Vos marque-pages et notes enregistrés peuvent toujours être exportés ci-dessous.',
   'bookActions.removedNotesWarning':
     'Retiré du serveur. Les marque-pages, notes et l’historique de lecture locaux restent enregistrés sur cet appareil, et il ne pourra plus être téléchargé depuis Kavita.',
   'bookActions.outdatedWarning':
@@ -391,9 +431,6 @@ export const fr: PartialMessages = {
   'bookActions.downloadAndOpen': 'Télécharger et ouvrir',
   'bookActions.updateDownload': 'Mettre à jour le téléchargement',
   'bookActions.downloadForOffline': 'Télécharger pour lecture hors ligne',
-  'bookActions.exportNotesMarkdown': 'Exporter les notes (Markdown)',
-  'bookActions.exportNotesJson': 'Exporter les notes (JSON)',
-  'bookActions.copyNotes': 'Copier les notes',
   'bookActions.savedOnThisDevice': 'Enregistré sur cet appareil',
   'bookActions.syncFurthestRead': 'Synchroniser la lecture la plus avancée',
   'bookActions.filterBySeries': 'Filtrer par série : {series}',
@@ -511,11 +548,6 @@ export const fr: PartialMessages = {
   'settings.removeAllDownloads': 'Supprimer tous les livres téléchargés',
   'settings.downloadedStorage': 'Stockage téléchargé',
   'settings.megabytes': '{value} Mo',
-  'settings.continueToOnboarding': 'Continuer vers la configuration initiale',
-  'settings.notesBackupTitle': 'Sauvegarde des notes de lecture',
-  'settings.notesBackupDescription':
-    'Les marque-pages, surlignages et notes restent sur cet appareil et ne sont pas envoyés à Kavita. Exportez-les en JSON ou Markdown, ou restaurez une sauvegarde JSON.',
-  'settings.importNotesBackupAriaLabel': 'Importer une sauvegarde JSON des notes de lecture',
   'settings.updatesTitle': 'Mises à jour de l’application',
   'settings.updatesDescription':
     'Version installée : {version}. Vérifiez sur GitHub Releases si un APK Android signé plus récent est disponible.',
@@ -536,15 +568,9 @@ export const fr: PartialMessages = {
     'Impossible de joindre GitHub Releases. Vérifiez votre connexion Internet ou ouvrez GitHub Releases.',
   'settings.deleteServerConfirmTitle': 'Supprimer ce serveur ?',
   'settings.deleteServerConfirmBody':
-    'Cela supprime la connexion au serveur, les livres téléchargés, les couvertures en cache et la progression locale de cet appareil. Exportez d’abord vos marque-pages et notes de lecture si vous souhaitez conserver une sauvegarde.',
+    'Cela supprime la connexion au serveur, les livres téléchargés, les couvertures en cache et la progression locale de cet appareil.',
   'settings.deleting': 'Suppression…',
   'settings.deleteNow': 'Supprimer maintenant',
-  'settings.error.deleteServerBusy':
-    'Attendez la fin du téléchargement ou du nettoyage en cours avant de supprimer le serveur.',
-  'settings.error.deleteServerFilesRemainingOne':
-    'Connexion au serveur supprimée, mais {count} fichier EPUB téléchargé n’a pas pu être supprimé ({names}). Réessayez Supprimer le serveur pour retirer les fichiers restants, ou continuez vers la configuration initiale.',
-  'settings.error.deleteServerFilesRemainingOther':
-    'Connexion au serveur supprimée, mais {count} fichiers EPUB téléchargés n’ont pas pu être supprimés ({names}). Réessayez Supprimer le serveur pour retirer les fichiers restants, ou continuez vers la configuration initiale.',
   'settings.error.deleteServerPartial':
     'La clé d’authentification a été supprimée, mais la configuration locale du serveur n’a pas pu être effacée. Réessayez Supprimer le serveur.',
   'settings.error.deleteServerCredentialFailed':
@@ -717,7 +743,6 @@ export const fr: PartialMessages = {
   'reader.bookmarks.recentTitle': 'Emplacements récents',
   'reader.bookmarks.recentEmpty': 'Vos pages récentes apparaîtront ici.',
   'reader.bookmarks.currentPage': 'page actuelle',
-  'reader.bookmarks.exportedMarkdown': 'Markdown des marque-pages exporté',
 
   // Reader highlights & notes panel
   'reader.annotations.title': 'Surlignages et notes',
@@ -799,56 +824,6 @@ export const fr: PartialMessages = {
     'L’emplacement de lecture précédent n’est plus disponible dans l’EPUB actuel.',
   'reader.error.pageDisplayFailed':
     'Impossible d’afficher cette page. Essayez de rouvrir le livre.',
-  'reader.error.savedNotesAvailable':
-    'Les marque-pages ou notes enregistrés pour ce livre sont toujours stockés sur cet appareil.',
-
-  // Reading notes backup & export
-  'notesBackup.exportJsonBackup': 'Exporter la sauvegarde JSON',
-  'notesBackup.exportJson': 'Exporter en JSON',
-  'notesBackup.copyJson': 'Copier le JSON',
-  'notesBackup.restoreJsonBackup': 'Restaurer une sauvegarde JSON',
-  'notesBackup.pasteJsonBackup': 'Coller une sauvegarde JSON',
-  'notesBackup.hidePasteRestore': 'Masquer le collage JSON',
-  'notesBackup.pasteJsonLabel': 'Coller le JSON des notes de lecture Turnleaf',
-  'notesBackup.restorePastedJson': 'Restaurer le JSON collé',
-  'notesBackup.exportedReadingNotes': 'Notes de lecture exportées',
-  'notesBackup.copiedToClipboard': 'Copié dans le presse-papiers.',
-  'notesBackup.copiedBackup': 'Sauvegarde des notes de lecture copiée dans le presse-papiers.',
-  'notesBackup.jsonCopied': 'JSON copié.',
-  'notesBackup.jsonBackupCopied': 'JSON des notes de lecture copié dans le presse-papiers.',
-  'notesBackup.markdownBackupCopied': 'Markdown des notes de lecture copié dans le presse-papiers.',
-  'notesBackup.clipboardUnavailable':
-    'Le presse-papiers est indisponible. Sélectionnez et copiez le texte depuis le champ ci-dessous.',
-  'notesBackup.downloadedFile': '{filename} téléchargé.',
-  'notesBackup.documentsFailedCopied':
-    'Impossible d’écrire dans Documents ; copié dans le presse-papiers à la place. Vous pouvez aussi copier depuis le champ ci-dessous.',
-  'notesBackup.documentsFailedFallback':
-    'Impossible d’écrire dans Documents. Copiez le texte exporté depuis le champ ci-dessous.',
-  'notesBackup.emptyForBook': 'Aucun marque-page ni surlignage enregistré pour ce livre.',
-  'notesBackup.emptyLibrary':
-    'Aucun marque-page ni surlignage enregistré à exporter pour l’instant.',
-  'notesBackup.backupEmpty':
-    'Le fichier de sauvegarde ne contenait aucun marque-page ni surlignage.',
-  'notesBackup.restoredCountOne': 'Marque-pages et notes restaurés pour {count} livre.',
-  'notesBackup.restoredCountOther': 'Marque-pages et notes restaurés pour {count} livres.',
-  'notesBackup.exportFailed': 'Impossible d’exporter les marque-pages et notes.',
-  'notesBackup.readFailed': 'Turnleaf n’a pas pu lire les marque-pages et notes enregistrés.',
-  'notesBackup.restoreFailed': 'Turnleaf n’a pas pu restaurer la sauvegarde des notes de lecture.',
-  'notesBackup.fileReadFailed': 'Impossible de lire le fichier de sauvegarde sélectionné.',
-  'notesBackup.error.invalidJson': 'Le fichier de sauvegarde n’est pas un JSON valide.',
-  'notesBackup.error.notObject':
-    'Le fichier de sauvegarde ne contient pas d’objet de sauvegarde Turnleaf valide.',
-  'notesBackup.error.unsupportedFormat':
-    'Format de sauvegarde non pris en charge. Sélectionnez une sauvegarde JSON de notes Turnleaf.',
-  'notesBackup.error.missingBooks': 'La liste des livres est absente du fichier de sauvegarde.',
-  'notesBackup.error.invalidBookEntry':
-    'Le fichier de sauvegarde contient une entrée de livre non valide.',
-  'notesBackup.error.invalidBookId':
-    'Le fichier de sauvegarde contient un identifiant de livre non valide.',
-  'notesBackup.error.bookmarksNotArray':
-    'Les marque-pages pour « {bookId} » doivent être un tableau JSON.',
-  'notesBackup.error.annotationsNotArray':
-    'Les annotations pour « {bookId} » doivent être un tableau JSON.',
 
   // Reader illustration viewer
   'reader.imageViewer.title': 'Visionneuse d’illustrations',

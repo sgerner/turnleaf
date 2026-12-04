@@ -1,19 +1,14 @@
 import { EpubCFI } from 'epubjs';
 import {
-  clampAnnotationPercentage as clampPercentage,
+  MAX_ANNOTATIONS,
   normalizeAnnotationLocationMetadata as normalizeLocationMetadata,
-  parseAnnotations,
-  serializeAnnotations,
+  parseStoredAnnotations,
   type AnnotationLocationMetadata,
   type StoredAnnotation,
-} from './annotation-storage';
+} from './annotation-records';
 
-export {
-  parseAnnotations,
-  serializeAnnotations,
-  type AnnotationLocationMetadata,
-  type StoredAnnotation,
-};
+export { MAX_ANNOTATIONS };
+export type { AnnotationLocationMetadata, StoredAnnotation } from './annotation-records';
 
 export type AnnotationSortOrder = 'reading' | 'newest';
 export type AnnotationNoteFilter = 'all' | 'with-notes' | 'without-notes';
@@ -30,8 +25,6 @@ export interface AnnotationsMarkdownOptions {
   defaultChapter?: string;
   heading?: string;
 }
-
-export const MAX_ANNOTATIONS = 200;
 
 interface InternalCfiStep {
   index?: unknown;
@@ -54,6 +47,18 @@ type InternalEpubCfi = EpubCFI & {
 const sharedEpubCfi = new EpubCFI();
 const ISO_DATE_ONLY_PATTERN = /^(\d{4})-(\d{2})-(\d{2})$/;
 const ISO_DATE_TIME_PATTERN = /^\d{4}-\d{2}-\d{2}[T\s]/;
+
+function clampPercentage(value: number): number {
+  return Math.max(0, Math.min(1, value));
+}
+
+export function serializeAnnotations(annotations: readonly StoredAnnotation[]): string {
+  return JSON.stringify(annotations);
+}
+
+export function parseAnnotations(raw: string | null): StoredAnnotation[] {
+  return parseStoredAnnotations(raw);
+}
 
 export function addAnnotation(
   annotations: StoredAnnotation[],

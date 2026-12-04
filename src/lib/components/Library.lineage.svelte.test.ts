@@ -207,6 +207,12 @@ vi.mock('../database/database', async (importOriginal) => {
       const found = mocks.books.find((item) => item.id === bookId);
       return found ? { ...found } : null;
     }),
+    getSeriesSyncState: vi.fn(async () => ({
+      fingerprints: new Map(),
+      seriesIdsWithBooks: new Set(
+        mocks.books.filter((item) => item.remoteAvailable !== false).map((item) => item.seriesId),
+      ),
+    })),
     getPreferences: vi.fn(async (keys: readonly string[]) => {
       const map = new SvelteMap<string, string>();
       for (const key of keys) {

@@ -1,6 +1,54 @@
 import type { PartialMessages } from './en';
 
 export const ja: PartialMessages = {
+  'settings.notesBackupTitle': '読書メモのバックアップ',
+  'settings.notesBackupDescription':
+    'ブックマークとハイライトを JSON としてエクスポートします。Web ではファイルをダウンロードし、モバイルではバックアップをコピーします。復元するとメモが追加され、保存済みの項目は保持されます。',
+  'notesBackup.exportJsonBackup': 'JSON バックアップをエクスポート',
+  'notesBackup.copyJson': 'JSON をコピー',
+  'notesBackup.copyJsonBackup': 'JSON バックアップをコピー',
+  'notesBackup.restoreJsonBackup': 'JSON バックアップを復元',
+  'notesBackup.pasteJsonBackup': 'JSON バックアップを貼り付け',
+  'notesBackup.hidePasteRestore': '貼り付けた JSON の復元を隠す',
+  'notesBackup.pasteJsonLabel': 'Turnleaf の読書メモ JSON を貼り付け',
+  'notesBackup.restorePastedJson': '貼り付けた JSON を復元',
+  'notesBackup.exportedReadingNotes': 'エクスポートした読書メモ',
+  'notesBackup.selectAll': 'すべて選択',
+  'notesBackup.copied': '読書メモの JSON をクリップボードにコピーしました。',
+  'notesBackup.downloaded': '読書メモの JSON バックアップをダウンロードしました。',
+  'notesBackup.copyFallback':
+    'クリップボードを利用できません。下の欄のテキストを選択してコピーしてください。',
+  'notesBackup.emptyLibrary': 'エクスポートできる保存済みのブックマークやハイライトはありません。',
+  'notesBackup.emptyBackup': 'バックアップファイルにブックマークやハイライトがありませんでした。',
+  'notesBackup.restoredOne': '{count} 冊のブックマークとメモを復元しました。',
+  'notesBackup.restoredOther': '{count} 冊のブックマークとメモを復元しました。',
+  'notesBackup.readFailed': '保存済みのブックマークとメモを読み込めませんでした。',
+  'notesBackup.restoreFailed': '読書メモのバックアップを復元できませんでした。',
+  'notesBackup.fileReadFailed': '選択したバックアップファイルを読み込めませんでした。',
+  'notesBackup.error.tooLarge':
+    'バックアップファイルが大きすぎるため、安全にインポートできません。',
+  'notesBackup.error.invalidJson': 'バックアップファイルは有効な JSON ではありません。',
+  'notesBackup.error.notObject':
+    'Turnleaf の読書メモバックアップオブジェクトがファイルにありません。',
+  'notesBackup.error.unsupportedFormat':
+    '未対応の形式です。Turnleaf の読書メモ JSON バックアップを選択してください。',
+  'notesBackup.error.missingBooks': 'バックアップファイルに本の一覧がありません。',
+  'notesBackup.error.tooManyBooks': 'バックアップファイルに本が多すぎます。',
+  'notesBackup.error.invalidBookEntry': 'バックアップファイルに無効な本の項目があります。',
+  'notesBackup.error.invalidBookId': 'バックアップファイルに無効な本の識別子があります。',
+  'notesBackup.error.bookmarksNotArray':
+    '「{bookId}」のブックマークは JSON 配列である必要があります。',
+  'notesBackup.error.annotationsNotArray': '「{bookId}」の注釈は JSON 配列である必要があります。',
+  'notesBackup.error.tooManyBookmarks': '「{bookId}」のブックマークがバックアップに多すぎます。',
+  'notesBackup.error.tooManyAnnotations': '「{bookId}」の注釈がバックアップに多すぎます。',
+  'notesBackup.error.invalidServerFingerprint':
+    'バックアップファイルに有効なサーバー識別情報がありません。',
+  'notesBackup.error.serverIdentityUnavailable':
+    '保存済みサーバーの識別情報を確認できませんでした。再接続してもう一度お試しください。',
+  'notesBackup.error.serverMismatch':
+    'このバックアップは別の Kavita サーバーまたはアカウントのものです。メモは変更されませんでした。',
+  'notesBackup.error.noMatchingBooks': 'このバックアップには、接続中のサーバーのメモがありません。',
+
   // Common actions
   'common.cancel': 'キャンセル',
   'common.close': '閉じる',
@@ -38,12 +86,6 @@ export const ja: PartialMessages = {
     'ローカルデータを開けませんでした。まず再試行してください。リセットは最終手段であり、保存された読書進捗と設定が消去されます。',
   'app.error.databaseResetFailed':
     'ローカルデータをリセットできませんでした。ダウンロード済みの EPUB ファイルは残っています。再試行するか、アプリを再インストールしてください。',
-  'app.error.notesRestoreFailed':
-    'ローカルデータはリセットされましたが、保存されたしおりとメモを復元できませんでした。下からバックアップを書き出すかコピーするか、復元を再試行してください。',
-  'app.salvagedHeldInMemory':
-    '救出されたしおりとメモはメモリ内に保持されています。Turnleaf を閉じる前にバックアップを書き出すかコピーするか、保存を再試行してください。',
-  'app.salvagedFoundBeforeReset':
-    '読み取り可能なしおりまたはメモが見つかりました。可能な限り保持されますが、ローカルデータをリセットする前にバックアップを書き出してください。',
 
   // Onboarding & reconnect
   'onboarding.defaultLibraryName': '書籍',
@@ -367,19 +409,12 @@ export const ja: PartialMessages = {
   'library.msg.serverAddressUpdated': 'サーバーアドレスを更新しました。',
   'library.msg.previousAuthKeyRemoved': '以前の認証キーをこの端末から削除しました。',
   'library.msg.serverRemoved': 'サーバーを削除しました。ライブラリを見るには再追加してください。',
-  'library.msg.serverRemovedLeftoverFiles':
-    'サーバーを削除しました。一部のダウンロード済み EPUB ファイルが端末ストレージに残っています。',
-  'library.msg.unavailableExportNotes':
-    '「{title}」は Kavita から取得できなくなりました。「書籍の操作」から保存済みのしおりとメモを書き出してください。',
-  'library.msg.unavailableNoNotes': '「{title}」は Kavita から取得できなくなりました。',
 
   // Book actions modal
   'bookActions.eyebrow': '書籍の操作',
   'bookActions.closeAriaLabel': '書籍の操作を閉じる',
   'bookActions.removedWarning':
     'サーバーから削除済みです。このダウンロードを削除するとローカルコピーが消去され、Kavita から再ダウンロードできません。',
-  'bookActions.removedWarningRetainedNotes':
-    'サーバーから削除済みです。ローカルのダウンロードは削除されており、Kavita から再ダウンロードできません。保存済みのしおりとメモは下から書き出せます。',
   'bookActions.removedNotesWarning':
     'サーバーから削除済みです。ローカルのしおり、メモ、読書履歴はこの端末に保存されたままですが、Kavita から再ダウンロードできません。',
   'bookActions.outdatedWarning':
@@ -388,9 +423,6 @@ export const ja: PartialMessages = {
   'bookActions.downloadAndOpen': 'ダウンロードして開く',
   'bookActions.updateDownload': 'ダウンロードを更新',
   'bookActions.downloadForOffline': 'オフライン用にダウンロード',
-  'bookActions.exportNotesMarkdown': 'メモを書き出す (Markdown)',
-  'bookActions.exportNotesJson': 'メモを書き出す (JSON)',
-  'bookActions.copyNotes': 'メモをコピー',
   'bookActions.savedOnThisDevice': 'この端末に保存済み',
   'bookActions.syncFurthestRead': '最も進んだ位置に同期',
   'bookActions.filterBySeries': 'シリーズで絞り込む: {series}',
@@ -509,11 +541,6 @@ export const ja: PartialMessages = {
   'settings.removeAllDownloads': 'ダウンロード済みの書籍をすべて削除',
   'settings.downloadedStorage': 'ダウンロード使用量',
   'settings.megabytes': '{value} MB',
-  'settings.continueToOnboarding': '初期設定へ進む',
-  'settings.notesBackupTitle': '読書メモのバックアップ',
-  'settings.notesBackupDescription':
-    'しおり、ハイライト、メモはこの端末に保存され、Kavita には送信されません。JSON または Markdown として書き出すか、JSON バックアップを復元できます。',
-  'settings.importNotesBackupAriaLabel': '読書メモの JSON バックアップを読み込む',
   'settings.updatesTitle': 'アプリのアップデート',
   'settings.updatesDescription':
     'インストール済みバージョン: {version}。GitHub Releases で新しい署名済み Android APK を確認します。',
@@ -534,15 +561,9 @@ export const ja: PartialMessages = {
     'GitHub Releases に接続できませんでした。インターネット接続を確認するか、GitHub Releases を開いてください。',
   'settings.deleteServerConfirmTitle': 'このサーバーを削除しますか？',
   'settings.deleteServerConfirmBody':
-    'サーバー接続、ダウンロード済みの書籍、表紙キャッシュ、ローカル進捗がこの端末から削除されます。バックアップを残したい場合は、先にしおりと読書メモを書き出してください。',
+    'サーバー接続、ダウンロード済みの書籍、表紙キャッシュ、ローカル進捗がこの端末から削除されます。',
   'settings.deleting': '削除中…',
   'settings.deleteNow': '今すぐ削除',
-  'settings.error.deleteServerBusy':
-    'サーバーを削除する前に、現在のダウンロードまたはクリーンアップの完了を待ってください。',
-  'settings.error.deleteServerFilesRemainingOne':
-    'サーバー接続は削除されましたが、ダウンロード済みの EPUB ファイル {count} 件を削除できませんでした（{names}）。もう一度「サーバーを削除」を実行して残りのファイルを削除するか、初期設定へ進んでください。',
-  'settings.error.deleteServerFilesRemainingOther':
-    'サーバー接続は削除されましたが、ダウンロード済みの EPUB ファイル {count} 件を削除できませんでした（{names}）。もう一度「サーバーを削除」を実行して残りのファイルを削除するか、初期設定へ進んでください。',
   'settings.error.deleteServerPartial':
     '認証キーは削除されましたが、ローカルのサーバー設定を消去できませんでした。もう一度「サーバーを削除」を実行してください。',
   'settings.error.deleteServerCredentialFailed':
@@ -713,7 +734,6 @@ export const ja: PartialMessages = {
   'reader.bookmarks.recentTitle': '最近の履歴',
   'reader.bookmarks.recentEmpty': '最近のページ移動がここに表示されます。',
   'reader.bookmarks.currentPage': '現在のページ',
-  'reader.bookmarks.exportedMarkdown': '書き出されたしおり Markdown',
 
   // Reader highlights & notes panel
   'reader.annotations.title': 'ハイライトとメモ',
@@ -793,49 +813,6 @@ export const ja: PartialMessages = {
     '前の読書位置は現在の EPUB では利用できなくなっています。',
   'reader.error.pageDisplayFailed':
     'このページを表示できませんでした。書籍を開き直してみてください。',
-  'reader.error.savedNotesAvailable': 'この書籍の保存済みのしおりやメモはこの端末に残っています。',
-
-  // Reading notes backup & export
-  'notesBackup.exportJsonBackup': 'JSON バックアップを書き出す',
-  'notesBackup.exportJson': 'JSON を書き出す',
-  'notesBackup.copyJson': 'JSON をコピー',
-  'notesBackup.restoreJsonBackup': 'JSON バックアップを復元',
-  'notesBackup.pasteJsonBackup': 'JSON バックアップを貼り付け',
-  'notesBackup.hidePasteRestore': 'JSON 貼り付け復元を隠す',
-  'notesBackup.pasteJsonLabel': 'Turnleaf 読書メモの JSON を貼り付け',
-  'notesBackup.restorePastedJson': '貼り付けた JSON を復元',
-  'notesBackup.exportedReadingNotes': '書き出された読書メモ',
-  'notesBackup.copiedToClipboard': 'クリップボードにコピーしました。',
-  'notesBackup.copiedBackup': '読書メモのバックアップをクリップボードにコピーしました。',
-  'notesBackup.jsonCopied': 'JSON をコピーしました。',
-  'notesBackup.jsonBackupCopied': '読書メモの JSON をクリップボードにコピーしました。',
-  'notesBackup.markdownBackupCopied': '読書メモの Markdown をクリップボードにコピーしました。',
-  'notesBackup.clipboardUnavailable':
-    'クリップボードを利用できません。下の欄からテキストを選択してコピーしてください。',
-  'notesBackup.downloadedFile': '{filename} をダウンロードしました。',
-  'notesBackup.documentsFailedCopied':
-    'ドキュメントに書き込めなかったため、代わりにクリップボードへコピーしました。下の欄からもコピーできます。',
-  'notesBackup.documentsFailedFallback':
-    'ドキュメントに書き込めませんでした。下の欄から書き出されたテキストをコピーしてください。',
-  'notesBackup.emptyForBook': 'この書籍に保存されたしおりやハイライトはありません。',
-  'notesBackup.emptyLibrary': '書き出せる保存済みのしおりやハイライトがまだありません。',
-  'notesBackup.backupEmpty': 'バックアップファイルにしおりやハイライトが含まれていませんでした。',
-  'notesBackup.restoredCountOne': '{count} 冊分のしおりとメモを復元しました。',
-  'notesBackup.restoredCountOther': '{count} 冊分のしおりとメモを復元しました。',
-  'notesBackup.exportFailed': 'しおりとメモを書き出せませんでした。',
-  'notesBackup.readFailed': '保存されたしおりとメモを読み取れませんでした。',
-  'notesBackup.restoreFailed': '読書メモのバックアップを復元できませんでした。',
-  'notesBackup.fileReadFailed': '選択したバックアップファイルを読み取れませんでした。',
-  'notesBackup.error.invalidJson': 'バックアップファイルが有効な JSON ではありません。',
-  'notesBackup.error.notObject':
-    'バックアップファイルに有効な Turnleaf メモバックアップオブジェクトが含まれていません。',
-  'notesBackup.error.unsupportedFormat':
-    '未対応のバックアップ形式です。Turnleaf 読書メモの JSON バックアップを選択してください。',
-  'notesBackup.error.missingBooks': 'バックアップファイルに書籍リストがありません。',
-  'notesBackup.error.invalidBookEntry': 'バックアップファイルに無効な書籍項目が含まれています。',
-  'notesBackup.error.invalidBookId': 'バックアップファイルに無効な書籍 ID が含まれています。',
-  'notesBackup.error.bookmarksNotArray': '「{bookId}」のしおりは JSON 配列である必要があります。',
-  'notesBackup.error.annotationsNotArray': '「{bookId}」の注釈は JSON 配列である必要があります。',
 
   // Reader illustration viewer
   'reader.imageViewer.title': '挿絵ビューアー',

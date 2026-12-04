@@ -1,20 +1,14 @@
-import { Capacitor } from '@capacitor/core';
-import { Directory, Encoding, Filesystem } from '@capacitor/filesystem';
 import { t } from '../i18n/index.svelte';
 import {
-  clampAnnotationPercentage,
-  normalizeAnnotationLocationMetadata,
-  parseAnnotations,
-  type AnnotationLocationMetadata,
+  MAX_ANNOTATIONS,
+  parseStoredAnnotations,
   type StoredAnnotation,
-} from './annotation-storage';
-import { parseBookmarks, type StoredReaderLocation } from './bookmarks';
+} from './annotation-records';
+import { MAX_BOOKMARKS, parseBookmarks, type StoredReaderLocation } from './bookmarks';
 
 export const BOOKMARKS_PREFERENCE_PREFIX = 'readerBookmarks:';
 export const ANNOTATIONS_PREFERENCE_PREFIX = 'readerAnnotations:';
 export const NOTE_META_PREFERENCE_PREFIX = 'readerNoteMeta:';
-export const SALVAGED_NOTES_RECOVERY_FILE = 'salvaged-reading-notes-recovery.json';
-export const SALVAGED_NOTES_RECOVERY_STORAGE_KEY = 'turnleaf_salvaged_notes_recovery_v1';
 
 export const READING_NOTE_PREFERENCE_PREFIXES = [
   BOOKMARKS_PREFERENCE_PREFIX,
@@ -40,16 +34,15 @@ export interface ReadingNotesBookBackup {
 
 export interface ReadingNotesBackup {
   format: 'turnleaf-reading-notes';
-  version: 1;
+  version: 2;
+  serverFingerprint: string;
   exportedAt: string;
   books: ReadingNotesBookBackup[];
 }
 
-export interface ExportDocumentResult {
-  ok: boolean;
-  message: string;
-  fallbackText: string;
-}
+const MAX_BACKUP_CHARACTERS = 5 * 1024 * 1024;
+const MAX_BACKUP_BOOKS = 10_000;
+const SERVER_FINGERPRINT_PATTERN = /^[a-f0-9]{64}$/;
 
 export function bookmarksPreferenceKey(bookId: string): string {
   return `${BOOKMARKS_PREFERENCE_PREFIX}${bookId}`;
@@ -72,251 +65,154 @@ function isValidBookId(value: unknown): value is string {
   );
 }
 
+function getPrefValue(
+  preferences: ReadonlyMap<string, string> | Record<string, string>,
+  key: string,
+): string | undefined {
+  if (preferences instanceof Map) return preferences.get(key);
+  const record = preferences as Record<string, string>;
+  return typeof record[key] === 'string' ? record[key] : undefined;
+}
+
+function prefEntries(
+  preferences: ReadonlyMap<string, string> | Record<string, string>,
+): Iterable<[string, string]> {
+  return preferences instanceof Map
+    ? preferences.entries()
+    : Object.entries(preferences).filter(
+        (entry): entry is [string, string] => typeof entry[1] === 'string',
+      );
+}
+
 function parseNoteMeta(raw: string | undefined): Omit<BookNoteMetadata, 'id'> | null {
   if (!raw) return null;
   try {
-    const parsed: unknown = JSON.parse(raw);
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
-    const record = parsed as Record<string, unknown>;
+    const value: unknown = JSON.parse(raw);
+    if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+    const record = value as Record<string, unknown>;
     if (typeof record.title !== 'string' || !record.title.trim()) return null;
     return {
       title: record.title.trim(),
-      author: typeof record.author === 'string' && record.author.trim() ? record.author : null,
-      series: typeof record.series === 'string' && record.series.trim() ? record.series : null,
+      author:
+        typeof record.author === 'string' && record.author.trim() ? record.author.trim() : null,
+      series:
+        typeof record.series === 'string' && record.series.trim() ? record.series.trim() : null,
     };
   } catch {
     return null;
   }
 }
 
-function getPrefValue(
-  preferences: ReadonlyMap<string, string> | Record<string, string>,
-  key: string,
-): string | undefined {
-  if (preferences instanceof Map) {
-    return (preferences as ReadonlyMap<string, string>).get(key);
-  }
-  const value = (preferences as Record<string, string>)[key];
-  return typeof value === 'string' ? value : undefined;
-}
-
-function prefEntries(
-  preferences: ReadonlyMap<string, string> | Record<string, string>,
-): Iterable<[string, string]> {
-  if (preferences instanceof Map) {
-    return (preferences as ReadonlyMap<string, string>).entries();
-  }
-  return Object.entries(preferences).filter(
-    (entry): entry is [string, string] => typeof entry[1] === 'string',
-  );
-}
-
 export function hasSavedNotesInPreferences(
   preferences: ReadonlyMap<string, string> | Record<string, string>,
   bookId: string,
 ): boolean {
-  const bookmarks = parseBookmarks(
-    getPrefValue(preferences, bookmarksPreferenceKey(bookId)) ?? null,
+  return (
+    parseBookmarks(getPrefValue(preferences, bookmarksPreferenceKey(bookId)) ?? null).length > 0 ||
+    parseStoredAnnotations(getPrefValue(preferences, annotationsPreferenceKey(bookId)) ?? null)
+      .length > 0
   );
-  if (bookmarks.length > 0) return true;
-  const annotations = parseAnnotations(
-    getPrefValue(preferences, annotationsPreferenceKey(bookId)) ?? null,
-  );
-  return annotations.length > 0;
 }
 
 export function bookIdsWithSavedNotes(
   preferences: ReadonlyMap<string, string> | Record<string, string>,
 ): Set<string> {
-  const candidateIds = new Set<string>();
+  const candidates = new Set<string>();
   for (const [key] of prefEntries(preferences)) {
     if (key.startsWith(BOOKMARKS_PREFERENCE_PREFIX)) {
-      const id = key.slice(BOOKMARKS_PREFERENCE_PREFIX.length);
-      if (id) candidateIds.add(id);
+      candidates.add(key.slice(BOOKMARKS_PREFERENCE_PREFIX.length));
     } else if (key.startsWith(ANNOTATIONS_PREFERENCE_PREFIX)) {
-      const id = key.slice(ANNOTATIONS_PREFERENCE_PREFIX.length);
-      if (id) candidateIds.add(id);
+      candidates.add(key.slice(ANNOTATIONS_PREFERENCE_PREFIX.length));
     }
   }
-  const retained = new Set<string>();
-  for (const id of candidateIds) {
-    if (hasSavedNotesInPreferences(preferences, id)) {
-      retained.add(id);
-    }
-  }
-  return retained;
+  return new Set(
+    [...candidates].filter((bookId) => hasSavedNotesInPreferences(preferences, bookId)),
+  );
 }
 
 export function collectLibraryReadingNotes(
   preferences: ReadonlyMap<string, string> | Record<string, string>,
   knownBooks: readonly BookNoteMetadata[],
+  serverId?: string,
 ): ReadingNotesBookBackup[] {
-  const metadataById = new Map<string, BookNoteMetadata>();
-  for (const book of knownBooks) {
-    metadataById.set(book.id, book);
-  }
-
-  const ids = bookIdsWithSavedNotes(preferences);
+  const metadataById = new Map(knownBooks.map((book) => [book.id, book]));
   const items: ReadingNotesBookBackup[] = [];
-  for (const bookId of ids) {
+  for (const bookId of bookIdsWithSavedNotes(preferences)) {
+    if (serverId !== undefined && !bookId.startsWith(`${serverId}:`)) continue;
     const bookmarks = parseBookmarks(
       getPrefValue(preferences, bookmarksPreferenceKey(bookId)) ?? null,
     );
-    const annotations = parseAnnotations(
+    const annotations = parseStoredAnnotations(
       getPrefValue(preferences, annotationsPreferenceKey(bookId)) ?? null,
     );
-    if (bookmarks.length === 0 && annotations.length === 0) continue;
     const known = metadataById.get(bookId);
-    const savedMeta = parseNoteMeta(getPrefValue(preferences, noteMetaPreferenceKey(bookId)));
+    const saved = parseNoteMeta(getPrefValue(preferences, noteMetaPreferenceKey(bookId)));
     items.push({
       bookId,
-      title: known?.title || savedMeta?.title || bookId,
-      author: known?.author ?? savedMeta?.author ?? null,
-      series: known?.series ?? savedMeta?.series ?? null,
+      title: known?.title || saved?.title || bookId,
+      author: known?.author ?? saved?.author ?? null,
+      series: known?.series ?? saved?.series ?? null,
       bookmarks,
       annotations,
     });
   }
-
   return items.sort((a, b) => a.title.localeCompare(b.title) || a.bookId.localeCompare(b.bookId));
-}
-
-function formatAnnotationBackupHeading(annotation: StoredAnnotation): string {
-  const details: string[] = [];
-  if (annotation.chapter) details.push(annotation.chapter);
-  if (typeof annotation.percentage === 'number' && Number.isFinite(annotation.percentage)) {
-    details.push(`${Math.round(clampAnnotationPercentage(annotation.percentage) * 100)}%`);
-  }
-  details.push(annotation.createdAt);
-  return details.join(' · ');
-}
-
-export function bookReadingNotesMarkdown(
-  title: string,
-  bookmarks: readonly StoredReaderLocation[],
-  annotations: readonly StoredAnnotation[],
-  metadata?: { author?: string | null; series?: string | null },
-): string {
-  const lines = [`# Reading notes for ${title}`, ''];
-  if (metadata?.author) lines.push(`Author: ${metadata.author}`);
-  if (metadata?.series) lines.push(`Series: ${metadata.series}`);
-  if (metadata?.author || metadata?.series) lines.push('');
-
-  if (bookmarks.length > 0) {
-    lines.push('## Bookmarks', '');
-    for (const bookmark of bookmarks) {
-      const percent = Math.round(Math.max(0, Math.min(1, bookmark.percentage)) * 100);
-      const label = bookmark.label.replaceAll('\n', ' ').trim() || `${percent}%`;
-      lines.push(`- **${label}** (${percent}% · ${bookmark.savedAt}) — \`${bookmark.cfi}\``);
-    }
-    lines.push('');
-  }
-
-  if (annotations.length > 0) {
-    lines.push('## Highlights and notes', '');
-    for (const annotation of annotations) {
-      lines.push(
-        `### ${formatAnnotationBackupHeading(annotation)}`,
-        '',
-        `> ${annotation.excerpt.replaceAll('\n', ' ')}`,
-        '',
-      );
-      if (annotation.note) lines.push(annotation.note, '');
-    }
-  }
-
-  if (bookmarks.length === 0 && annotations.length === 0) {
-    lines.push('No saved bookmarks or highlights.', '');
-  }
-
-  return `${lines.join('\n').trim()}\n`;
 }
 
 export function serializeReadingNotesBackup(
   books: readonly ReadingNotesBookBackup[],
+  serverFingerprint: string,
   exportedAt = new Date().toISOString(),
 ): string {
+  if (!SERVER_FINGERPRINT_PATTERN.test(serverFingerprint)) {
+    throw new Error(t('notesBackup.error.invalidServerFingerprint'));
+  }
   const payload: ReadingNotesBackup = {
     format: 'turnleaf-reading-notes',
-    version: 1,
+    version: 2,
+    serverFingerprint,
     exportedAt,
     books: [...books],
   };
-  return `${JSON.stringify(payload, null, 2)}\n`;
-}
-
-export function readingNotesBackupMarkdown(
-  books: readonly ReadingNotesBookBackup[],
-  exportedAt = new Date().toISOString(),
-): string {
-  const lines = ['# Turnleaf Reading Notes', '', `Exported: ${exportedAt}`, ''];
-  if (books.length === 0) {
-    lines.push('No saved bookmarks or highlights.', '');
-    return `${lines.join('\n').trim()}\n`;
+  const serialized = `${JSON.stringify(payload, null, 2)}\n`;
+  if (serialized.length > MAX_BACKUP_CHARACTERS) {
+    throw new Error(t('notesBackup.error.tooLarge'));
   }
-
-  for (const book of books) {
-    lines.push(`## ${book.title}`, '');
-    if (book.author) lines.push(`Author: ${book.author}`);
-    if (book.series) lines.push(`Series: ${book.series}`);
-    if (book.author || book.series) lines.push('');
-
-    if (book.bookmarks.length > 0) {
-      lines.push('### Bookmarks', '');
-      for (const bookmark of book.bookmarks) {
-        const percent = Math.round(Math.max(0, Math.min(1, bookmark.percentage)) * 100);
-        const label = bookmark.label.replaceAll('\n', ' ').trim() || `${percent}%`;
-        lines.push(`- **${label}** (${percent}% · ${bookmark.savedAt}) — \`${bookmark.cfi}\``);
-      }
-      lines.push('');
-    }
-
-    if (book.annotations.length > 0) {
-      lines.push('### Highlights and notes', '');
-      for (const annotation of book.annotations) {
-        lines.push(
-          `#### ${formatAnnotationBackupHeading(annotation)}`,
-          '',
-          `> ${annotation.excerpt.replaceAll('\n', ' ')}`,
-          '',
-        );
-        if (annotation.note) lines.push(annotation.note, '');
-      }
-    }
-  }
-
-  return `${lines.join('\n').trim()}\n`;
+  return serialized;
 }
 
 export function parseReadingNotesBackup(raw: string): ReadingNotesBackup {
+  if (raw.length > MAX_BACKUP_CHARACTERS) throw new Error(t('notesBackup.error.tooLarge'));
   let parsed: unknown;
   try {
     parsed = JSON.parse(raw);
   } catch {
     throw new Error(t('notesBackup.error.invalidJson'));
   }
-
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
     throw new Error(t('notesBackup.error.notObject'));
   }
 
   const root = parsed as Record<string, unknown>;
-  if (root.format !== 'turnleaf-reading-notes' || root.version !== 1) {
+  if (root.format !== 'turnleaf-reading-notes' || root.version !== 2) {
     throw new Error(t('notesBackup.error.unsupportedFormat'));
   }
-  if (!Array.isArray(root.books)) {
-    throw new Error(t('notesBackup.error.missingBooks'));
+  if (
+    typeof root.serverFingerprint !== 'string' ||
+    !SERVER_FINGERPRINT_PATTERN.test(root.serverFingerprint)
+  ) {
+    throw new Error(t('notesBackup.error.invalidServerFingerprint'));
   }
+  if (!Array.isArray(root.books)) throw new Error(t('notesBackup.error.missingBooks'));
+  if (root.books.length > MAX_BACKUP_BOOKS) throw new Error(t('notesBackup.error.tooManyBooks'));
 
   const byId = new Map<string, ReadingNotesBookBackup>();
-  for (const item of root.books) {
-    if (!item || typeof item !== 'object' || Array.isArray(item)) {
+  for (const value of root.books) {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) {
       throw new Error(t('notesBackup.error.invalidBookEntry'));
     }
-    const entry = item as Record<string, unknown>;
-    if (!isValidBookId(entry.bookId)) {
-      throw new Error(t('notesBackup.error.invalidBookId'));
-    }
+    const entry = value as Record<string, unknown>;
+    if (!isValidBookId(entry.bookId)) throw new Error(t('notesBackup.error.invalidBookId'));
     const bookId = entry.bookId.trim();
     if (entry.bookmarks !== undefined && !Array.isArray(entry.bookmarks)) {
       throw new Error(t('notesBackup.error.bookmarksNotArray', { bookId }));
@@ -324,43 +220,42 @@ export function parseReadingNotesBackup(raw: string): ReadingNotesBackup {
     if (entry.annotations !== undefined && !Array.isArray(entry.annotations)) {
       throw new Error(t('notesBackup.error.annotationsNotArray', { bookId }));
     }
+    if ((entry.bookmarks?.length ?? 0) > MAX_BOOKMARKS) {
+      throw new Error(t('notesBackup.error.tooManyBookmarks', { bookId }));
+    }
+    if ((entry.annotations?.length ?? 0) > MAX_ANNOTATIONS) {
+      throw new Error(t('notesBackup.error.tooManyAnnotations', { bookId }));
+    }
 
     const bookmarks = parseBookmarks(JSON.stringify(entry.bookmarks ?? []));
-    const annotations = parseAnnotations(JSON.stringify(entry.annotations ?? []));
+    const annotations = parseStoredAnnotations(JSON.stringify(entry.annotations ?? []));
     if (bookmarks.length === 0 && annotations.length === 0) continue;
-
     const title =
       typeof entry.title === 'string' && entry.title.trim() ? entry.title.trim() : bookId;
     const author =
       typeof entry.author === 'string' && entry.author.trim() ? entry.author.trim() : null;
     const series =
       typeof entry.series === 'string' && entry.series.trim() ? entry.series.trim() : null;
-
     const existing = byId.get(bookId);
-    if (existing) {
-      byId.set(bookId, {
-        bookId,
-        title: existing.title !== bookId ? existing.title : title,
-        author: existing.author ?? author,
-        series: existing.series ?? series,
-        bookmarks: mergeBookmarks(existing.bookmarks, bookmarks),
-        annotations: mergeAnnotations(existing.annotations, annotations),
-      });
-    } else {
-      byId.set(bookId, {
-        bookId,
-        title,
-        author,
-        series,
-        bookmarks,
-        annotations,
-      });
-    }
+    byId.set(
+      bookId,
+      existing
+        ? {
+            bookId,
+            title: existing.title !== bookId ? existing.title : title,
+            author: existing.author ?? author,
+            series: existing.series ?? series,
+            bookmarks: mergeBookmarks(existing.bookmarks, bookmarks),
+            annotations: mergeAnnotations(existing.annotations, annotations),
+          }
+        : { bookId, title, author, series, bookmarks, annotations },
+    );
   }
 
   return {
     format: 'turnleaf-reading-notes',
-    version: 1,
+    version: 2,
+    serverFingerprint: root.serverFingerprint,
     exportedAt:
       typeof root.exportedAt === 'string' && root.exportedAt.trim()
         ? root.exportedAt
@@ -369,13 +264,50 @@ export function parseReadingNotesBackup(raw: string): ReadingNotesBackup {
   };
 }
 
+export function filterReadingNotesBackupForServer(
+  backup: ReadingNotesBackup,
+  serverId: string,
+): ReadingNotesBackup {
+  const bookIdPrefix = `${serverId}:`;
+  return {
+    ...backup,
+    books: backup.books.filter((book) => book.bookId.startsWith(bookIdPrefix)),
+  };
+}
+
+export async function createReadingNotesServerFingerprint(
+  baseUrl: string,
+  identity?: { accountKey: string | null; libraryFingerprint: string },
+): Promise<string> {
+  let normalizedUrl: string;
+  try {
+    const url = new URL(baseUrl);
+    if (url.protocol !== 'http:' && url.protocol !== 'https:') throw new Error();
+    url.username = '';
+    url.password = '';
+    url.search = '';
+    url.hash = '';
+    normalizedUrl = url.href.replace(/\/+$/, '');
+  } catch {
+    throw new Error(t('notesBackup.error.serverIdentityUnavailable'));
+  }
+
+  const identityValue =
+    identity?.accountKey?.trim() || identity?.libraryFingerprint.trim()
+      ? `account-libraries\0${identity.accountKey ?? ''}\0${identity.libraryFingerprint}`
+      : `url\0${normalizedUrl}`;
+  const subtle = globalThis.crypto?.subtle;
+  if (!subtle) throw new Error(t('notesBackup.error.serverIdentityUnavailable'));
+  const digest = await subtle.digest('SHA-256', new TextEncoder().encode(identityValue));
+  return [...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, '0')).join('');
+}
+
 export function mergeBookmarks(
   existing: readonly StoredReaderLocation[],
   incoming: readonly StoredReaderLocation[],
 ): StoredReaderLocation[] {
-  const merged = new Map<string, StoredReaderLocation>();
-  for (const item of incoming) merged.set(item.id, item);
-  for (const item of existing) {
+  const merged = new Map(existing.map((item) => [item.id, item]));
+  for (const item of incoming) {
     if (!merged.has(item.id)) merged.set(item.id, item);
   }
   return [...merged.values()].sort((a, b) => b.savedAt.localeCompare(a.savedAt));
@@ -385,31 +317,27 @@ export function mergeAnnotations(
   existing: readonly StoredAnnotation[],
   incoming: readonly StoredAnnotation[],
 ): StoredAnnotation[] {
-  const byCfi = new Map<string, StoredAnnotation>();
-  for (const item of existing) byCfi.set(item.cfi, item);
+  const byCfi = new Map(existing.map((item) => [item.cfi, item]));
   for (const item of incoming) {
-    const prev = byCfi.get(item.cfi);
-    if (!prev) {
+    const previous = byCfi.get(item.cfi);
+    if (!previous) {
       byCfi.set(item.cfi, item);
       continue;
     }
-    const prevHasNote = prev.note.trim().length > 0;
-    const itemHasNote = item.note.trim().length > 0;
-    const incomingNewerOrEqual = item.createdAt >= prev.createdAt;
-    const primary = incomingNewerOrEqual ? item : prev;
-    const secondary = incomingNewerOrEqual ? prev : item;
-    const note = itemHasNote && prevHasNote ? primary.note : itemHasNote ? item.note : prev.note;
-    const mergedMeta: AnnotationLocationMetadata = {
-      ...normalizeAnnotationLocationMetadata(secondary),
-      ...normalizeAnnotationLocationMetadata(primary),
-    };
+    const href = previous.href ?? item.href;
+    const chapter = previous.chapter ?? item.chapter;
+    const percentage = previous.percentage ?? item.percentage;
     byCfi.set(item.cfi, {
-      id: primary.id,
-      cfi: primary.cfi,
-      excerpt: primary.excerpt,
-      note,
-      createdAt: primary.createdAt,
-      ...mergedMeta,
+      ...item,
+      ...previous,
+      id: previous.id,
+      cfi: previous.cfi,
+      excerpt: previous.excerpt || item.excerpt,
+      note: previous.note.trim() ? previous.note : item.note,
+      createdAt: previous.createdAt,
+      ...(href === undefined ? {} : { href }),
+      ...(chapter === undefined ? {} : { chapter }),
+      ...(percentage === undefined ? {} : { percentage }),
     });
   }
   return [...byCfi.values()].sort((a, b) => a.createdAt.localeCompare(b.createdAt));
@@ -421,42 +349,37 @@ export function buildRestorePreferencesUpdate(
 ): { updates: Map<string, string>; restoredBookCount: number } {
   const updates = new Map<string, string>();
   let restoredBookCount = 0;
-
   for (const book of backup.books) {
     const currentBookmarks = parseBookmarks(
       getPrefValue(existingPreferences, bookmarksPreferenceKey(book.bookId)) ?? null,
     );
-    const currentAnnotations = parseAnnotations(
+    const currentAnnotations = parseStoredAnnotations(
       getPrefValue(existingPreferences, annotationsPreferenceKey(book.bookId)) ?? null,
     );
-    const nextBookmarks = mergeBookmarks(currentBookmarks, book.bookmarks);
-    const nextAnnotations = mergeAnnotations(currentAnnotations, book.annotations);
-    if (nextBookmarks.length === 0 && nextAnnotations.length === 0) continue;
-
+    const bookmarks = mergeBookmarks(currentBookmarks, book.bookmarks);
+    const annotations = mergeAnnotations(currentAnnotations, book.annotations);
+    if (bookmarks.length === 0 && annotations.length === 0) continue;
     restoredBookCount += 1;
-    if (nextBookmarks.length > 0) {
-      updates.set(bookmarksPreferenceKey(book.bookId), JSON.stringify(nextBookmarks));
+    if (bookmarks.length > 0) {
+      updates.set(bookmarksPreferenceKey(book.bookId), JSON.stringify(bookmarks));
     }
-    if (nextAnnotations.length > 0) {
-      updates.set(annotationsPreferenceKey(book.bookId), JSON.stringify(nextAnnotations));
+    if (annotations.length > 0) {
+      updates.set(annotationsPreferenceKey(book.bookId), JSON.stringify(annotations));
     }
-    if ((book.title && book.title !== book.bookId) || book.author || book.series) {
-      updates.set(
-        noteMetaPreferenceKey(book.bookId),
-        JSON.stringify({
-          title: book.title || book.bookId,
-          author: book.author,
-          series: book.series,
-        }),
-      );
+
+    const currentMeta = parseNoteMeta(
+      getPrefValue(existingPreferences, noteMetaPreferenceKey(book.bookId)),
+    );
+    const meta = {
+      title: currentMeta?.title ?? book.title,
+      author: currentMeta?.author ?? book.author,
+      series: currentMeta?.series ?? book.series,
+    };
+    if ((meta.title && meta.title !== book.bookId) || meta.author || meta.series) {
+      updates.set(noteMetaPreferenceKey(book.bookId), JSON.stringify(meta));
     }
   }
-
   return { updates, restoredBookCount };
-}
-
-export function safeExportSlug(title: string): string {
-  return title.replace(/[^a-z0-9]+/gi, '-').replace(/^-|-$/g, '') || 'book';
 }
 
 export async function copyTextWithExecFallback(text: string): Promise<boolean> {
@@ -466,13 +389,9 @@ export async function copyTextWithExecFallback(text: string): Promise<boolean> {
       return true;
     }
   } catch {
-    // Fall through to execCommand fallback below.
+    // Fall through to the readonly field fallback.
   }
-
-  if (typeof document === 'undefined' || typeof document.execCommand !== 'function') {
-    return false;
-  }
-
+  if (typeof document === 'undefined' || typeof document.execCommand !== 'function') return false;
   const field = document.createElement('textarea');
   field.value = text;
   field.setAttribute('readonly', '');
@@ -486,233 +405,5 @@ export async function copyTextWithExecFallback(text: string): Promise<boolean> {
     return false;
   } finally {
     field.remove();
-  }
-}
-
-export async function exportTextDocument(options: {
-  filename: string;
-  content: string;
-  mimeType: string;
-  copy?: boolean;
-  copiedLabel?: string;
-}): Promise<ExportDocumentResult> {
-  const {
-    filename,
-    content,
-    mimeType,
-    copy = false,
-    copiedLabel = t('notesBackup.copiedToClipboard'),
-  } = options;
-
-  if (copy) {
-    const copied = await copyTextWithExecFallback(content);
-    if (copied) {
-      return { ok: true, message: copiedLabel, fallbackText: '' };
-    }
-    return {
-      ok: false,
-      message: t('notesBackup.clipboardUnavailable'),
-      fallbackText: content,
-    };
-  }
-
-  try {
-    if (Capacitor.isNativePlatform()) {
-      await Filesystem.writeFile({
-        path: filename,
-        data: content,
-        directory: Directory.Documents,
-        encoding: Encoding.UTF8,
-      });
-      return {
-        ok: true,
-        message: t('reader.annotations.savedToDocuments', { filename }),
-        fallbackText: '',
-      };
-    }
-
-    const blob = new Blob([content], { type: mimeType });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement('a');
-    link.href = url;
-    link.download = filename;
-    document.body.append(link);
-    link.click();
-    link.remove();
-    window.setTimeout(() => URL.revokeObjectURL(url), 30_000);
-    return {
-      ok: true,
-      message: t('notesBackup.downloadedFile', { filename }),
-      fallbackText: '',
-    };
-  } catch {
-    const copied = await copyTextWithExecFallback(content);
-    return {
-      ok: false,
-      message: copied
-        ? t('notesBackup.documentsFailedCopied')
-        : t('notesBackup.documentsFailedFallback'),
-      fallbackText: content,
-    };
-  }
-}
-
-export function mergeReadingNotesBookBackups(
-  existing: readonly ReadingNotesBookBackup[],
-  incoming: readonly ReadingNotesBookBackup[],
-): ReadingNotesBookBackup[] {
-  const byId = new Map<string, ReadingNotesBookBackup>();
-  for (const item of existing) {
-    if (item.bookmarks.length === 0 && item.annotations.length === 0) continue;
-    byId.set(item.bookId, {
-      ...item,
-      bookmarks: [...item.bookmarks],
-      annotations: [...item.annotations],
-    });
-  }
-  for (const item of incoming) {
-    if (item.bookmarks.length === 0 && item.annotations.length === 0) continue;
-    const prev = byId.get(item.bookId);
-    if (!prev) {
-      byId.set(item.bookId, {
-        ...item,
-        bookmarks: [...item.bookmarks],
-        annotations: [...item.annotations],
-      });
-      continue;
-    }
-    byId.set(item.bookId, {
-      bookId: item.bookId,
-      title: item.title && item.title !== item.bookId ? item.title : prev.title,
-      author: item.author ?? prev.author,
-      series: item.series ?? prev.series,
-      bookmarks: mergeBookmarks(prev.bookmarks, item.bookmarks),
-      annotations: mergeAnnotations(prev.annotations, item.annotations),
-    });
-  }
-  return [...byId.values()].sort(
-    (a, b) => a.title.localeCompare(b.title) || a.bookId.localeCompare(b.bookId),
-  );
-}
-
-let stubbedNativeRecoveryFallback: string | null = null;
-
-function isUnavailableWebFilesystemError(error: unknown): boolean {
-  if (
-    error &&
-    typeof error === 'object' &&
-    'code' in error &&
-    (error as { code?: unknown }).code === 'UNAVAILABLE'
-  ) {
-    return true;
-  }
-  const message = error instanceof Error ? error.message : String(error);
-  return /doesn't support IndexedDB|not implemented on/i.test(message);
-}
-
-function hasNativeFilesystemRecovery(): boolean {
-  return (
-    Capacitor.isNativePlatform() &&
-    typeof Filesystem?.writeFile === 'function' &&
-    typeof Filesystem?.readFile === 'function'
-  );
-}
-
-function hasBrowserLocalStorage(): boolean {
-  return (
-    typeof window !== 'undefined' &&
-    typeof window.localStorage?.setItem === 'function' &&
-    typeof window.localStorage?.getItem === 'function'
-  );
-}
-
-export async function writeDurableReadingNotesRecovery(
-  books: readonly ReadingNotesBookBackup[],
-  exportedAt = new Date().toISOString(),
-): Promise<ReadingNotesBackup> {
-  const serialized = serializeReadingNotesBackup(books, exportedAt);
-  const backup = parseReadingNotesBackup(serialized);
-  if (backup.books.length === 0) {
-    return backup;
-  }
-  if (Capacitor.isNativePlatform()) {
-    if (hasNativeFilesystemRecovery()) {
-      try {
-        await Filesystem.writeFile({
-          path: SALVAGED_NOTES_RECOVERY_FILE,
-          data: serialized,
-          directory: Directory.Data,
-          encoding: Encoding.UTF8,
-        });
-        return backup;
-      } catch (error) {
-        if (!isUnavailableWebFilesystemError(error)) {
-          throw error;
-        }
-      }
-    }
-    if (hasBrowserLocalStorage()) {
-      window.localStorage.setItem(SALVAGED_NOTES_RECOVERY_STORAGE_KEY, serialized);
-      return backup;
-    }
-    stubbedNativeRecoveryFallback = serialized;
-    return backup;
-  }
-  if (hasBrowserLocalStorage()) {
-    window.localStorage.setItem(SALVAGED_NOTES_RECOVERY_STORAGE_KEY, serialized);
-    return backup;
-  }
-  throw new Error('Durable recovery storage is unavailable.');
-}
-
-export async function readDurableReadingNotesRecovery(): Promise<ReadingNotesBackup | null> {
-  try {
-    let raw: string | null = null;
-    if (Capacitor.isNativePlatform()) {
-      if (hasNativeFilesystemRecovery()) {
-        try {
-          const result = await Filesystem.readFile({
-            path: SALVAGED_NOTES_RECOVERY_FILE,
-            directory: Directory.Data,
-            encoding: Encoding.UTF8,
-          });
-          raw = typeof result.data === 'string' ? result.data : null;
-        } catch (error) {
-          if (isUnavailableWebFilesystemError(error) && hasBrowserLocalStorage()) {
-            raw = window.localStorage.getItem(SALVAGED_NOTES_RECOVERY_STORAGE_KEY);
-          } else {
-            return null;
-          }
-        }
-      } else if (hasBrowserLocalStorage()) {
-        raw = window.localStorage.getItem(SALVAGED_NOTES_RECOVERY_STORAGE_KEY);
-      } else {
-        raw = stubbedNativeRecoveryFallback;
-      }
-    } else if (hasBrowserLocalStorage()) {
-      raw = window.localStorage.getItem(SALVAGED_NOTES_RECOVERY_STORAGE_KEY);
-    }
-    if (!raw || !raw.trim()) return null;
-    const backup = parseReadingNotesBackup(raw);
-    return backup.books.length > 0 ? backup : null;
-  } catch {
-    return null;
-  }
-}
-
-export async function clearDurableReadingNotesRecovery(): Promise<void> {
-  stubbedNativeRecoveryFallback = null;
-  if (hasNativeFilesystemRecovery() && typeof Filesystem?.deleteFile === 'function') {
-    await Filesystem.deleteFile({
-      path: SALVAGED_NOTES_RECOVERY_FILE,
-      directory: Directory.Data,
-    }).catch(() => undefined);
-  }
-  if (typeof window !== 'undefined' && typeof window.localStorage?.removeItem === 'function') {
-    try {
-      window.localStorage.removeItem(SALVAGED_NOTES_RECOVERY_STORAGE_KEY);
-    } catch {
-      // Ignore unavailable storage during cleanup.
-    }
   }
 }

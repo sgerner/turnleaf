@@ -118,6 +118,39 @@ describe('reader search helpers', () => {
     expect(closingMatch[0]?.excerpt.length).toBeLessThanOrEqual(180);
   });
 
+  it('drains trailing paragraphs, spans inline tags, respects block breaks, and skips UI chrome', () => {
+    const doc = parseXhtml(
+      `<html xmlns="http://www.w3.org/1999/xhtml"><body>
+        <script>harbor lantern</script>
+        <style>.note::before { content: "harbor lantern"; }</style>
+        <p>First paragraph with a Harbor Lantern on the pier.</p>
+        <p>Second paragraph without query.</p>
+        <p>Third paragraph without query.</p>
+        <p>Fourth paragraph without query.</p>
+        <p>Fifth paragraph with <em>harbor</em> <span>lantern</span> across inline tags.</p>
+        <p>Sixth paragraph<span class="turnleaf-dom-mark turnleaf-inline-note" role="note" aria-label="Note: harbor lantern">harbor lantern</span><button type="button" class="turnleaf-dom-mark turnleaf-note-trigger">harbor lantern</button> with <mark class="turnleaf-dom-mark">harbor</mark><br/>lantern after a line break.</p>
+        <p>Harbor</p>
+        <p>Lantern in separate block must not glue across paragraphs, except trailing Harbor Lantern one and Harbor Lantern two.</p>
+      </body></html>`,
+    );
+
+    const matchedRanges: string[] = [];
+    const results = searchSectionDocument(doc, '  harbor   lantern ', (range) => {
+      matchedRanges.push(range.toString());
+      return new EpubCFI(range, '/6/2[ch1]', 'turnleaf-dom-mark').toString();
+    });
+
+    expect(results).toHaveLength(5);
+    expect(matchedRanges).toEqual([
+      'Harbor Lantern',
+      'harbor lantern',
+      'harborlantern',
+      'Harbor Lantern',
+      'Harbor Lantern',
+    ]);
+    expect(results.at(-1)?.excerpt).toContain('Harbor Lantern two.');
+  });
+
   it('falls back to querySelector("body") or documentElement for XML documents and maps Unicode lowercase expansions safely', () => {
     const xmlWithBody = new DOMParser().parseFromString(
       '<book><head><title>istanbul</title></head><body><p>İİİ İstanbul harbor</p></body></book>',
@@ -156,6 +189,41 @@ describe('reader search helpers', () => {
       { cfi: 'cfi:compass:9', excerpt: 'Northern compass' },
       { cfi: 'cfi:compass:9', excerpt: 'Southern compass' },
     ]);
+  });
+
+  it('maps case-folded UTF-16 code units accurately for surrogate pairs and İ case-expansion', () => {
+    const doc = new DOMParser().parseFromString(
+      `<!doctype html><html><body>
+        <p>🧭 Starlight before emoji and 🧭 compass needle after surrogate pair.</p>
+        <p>İstanbul café lantern and İSTANBUL pier.</p>
+      </body></html>`,
+      'text/html',
+    );
+
+    const compassSlices: string[] = [];
+    const compassMatches = searchSectionDocument(doc, 'compass needle', (range) => {
+      compassSlices.push(range.toString());
+      return `cfi:${range.startOffset}-${range.endOffset}`;
+    });
+    expect(compassMatches).toHaveLength(1);
+    expect(compassSlices).toEqual(['compass needle']);
+
+    const emojiSlices: string[] = [];
+    const emojiMatches = searchSectionDocument(doc, '🧭', (range) => {
+      emojiSlices.push(range.toString());
+      return `cfi:${range.startOffset}-${range.endOffset}`;
+    });
+    expect(emojiMatches).toHaveLength(2);
+    expect(emojiSlices).toEqual(['🧭', '🧭']);
+
+    // U+0130 ('İ') lowercases to two UTF-16 code units ('i\u0307'); offsets after it must stay exact.
+    const cafeSlices: string[] = [];
+    const cafeMatches = searchSectionDocument(doc, 'café lantern', (range) => {
+      cafeSlices.push(range.toString());
+      return `cfi:${range.startOffset}-${range.endOffset}`;
+    });
+    expect(cafeMatches).toHaveLength(1);
+    expect(cafeSlices).toEqual(['café lantern']);
   });
 
   it('caps cfiFromRange calls at limit while ignoring empty CFIs', () => {

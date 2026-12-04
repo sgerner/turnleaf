@@ -23,6 +23,7 @@ const {
   getBooksMock,
   getReadingStateMock,
   getPreferencesMock,
+  getSeriesSyncStateMock,
   getSyncStatusMock,
   acceptRemoteProgressMock,
   markDownloadedMock,
@@ -66,6 +67,7 @@ const {
   getBooksMock: vi.fn(),
   getReadingStateMock: vi.fn(),
   getPreferencesMock: vi.fn(),
+  getSeriesSyncStateMock: vi.fn(),
   getSyncStatusMock: vi.fn(),
   acceptRemoteProgressMock: vi.fn(),
   markDownloadedMock: vi.fn<(bookId: string, path: string, size: number) => Promise<void>>(),
@@ -129,8 +131,10 @@ vi.mock('../database/database', () => ({
   getBooks: getBooksMock,
   getReadingState: getReadingStateMock,
   getPreferences: getPreferencesMock,
+  getSeriesSyncState: getSeriesSyncStateMock,
   getSyncStatus: getSyncStatusMock,
   acceptRemoteProgress: acceptRemoteProgressMock,
+  isBookDownloadOutdated: vi.fn(() => false),
   markDownloaded: markDownloadedMock,
   markBookCompleted: markBookCompletedMock,
   removeDownload: removeDownloadMock,
@@ -294,6 +298,7 @@ function resetAllMocks(): void {
     getBooksMock,
     getReadingStateMock,
     getPreferencesMock,
+    getSeriesSyncStateMock,
     getSyncStatusMock,
     acceptRemoteProgressMock,
     markDownloadedMock,
@@ -485,6 +490,10 @@ describe('Library card snippets', () => {
     getBooksMock.mockImplementation(async () => mocks.books.map((book) => ({ ...book })));
     getReadingStateMock.mockResolvedValue(null);
     getPreferencesMock.mockImplementation(async () => new Map(mocks.preferences));
+    getSeriesSyncStateMock.mockResolvedValue({
+      fingerprints: new Map(),
+      seriesIdsWithBooks: new Set(),
+    });
     getSyncStatusMock.mockImplementation(async () => ({ ...mocks.syncStatus }));
     acceptRemoteProgressMock.mockResolvedValue(true);
     markDownloadedMock.mockResolvedValue(undefined);
@@ -1375,6 +1384,10 @@ describe('Library reading progress helpers and reconciliation flows', () => {
     });
     getBooksMock.mockImplementation(async () => currentBooks.map((book) => ({ ...book })));
     getReadingStateMock.mockResolvedValue(null);
+    getSeriesSyncStateMock.mockResolvedValue({
+      fingerprints: new Map(),
+      seriesIdsWithBooks: new Set(),
+    });
     getSyncStatusMock.mockResolvedValue({
       pendingCount: 0,
       failedCount: 0,

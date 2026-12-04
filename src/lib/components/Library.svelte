@@ -10,14 +10,16 @@
   import { tick, onDestroy, onMount, untrack } from 'svelte';
   import { SvelteMap, SvelteSet } from 'svelte/reactivity';
   import { fade, fly } from 'svelte/transition';
-  import * as database from '../database/database';
   import {
     getBookById,
     getBooks,
     getReadingState,
     getPreferences,
+    getPreferencesByPrefix,
+    getSeriesSyncState,
     getServer,
     getSyncStatus,
+    restoreReadingNotesBackup,
     acceptRemoteProgress,
     bootstrapReadingBaseline,
     isBookDownloadOutdated,
@@ -33,6 +35,7 @@
     ServerCasMismatchError,
     setPreference,
     type BookRecord,
+    type SeriesFingerprint,
     type ServerConfig,
     type SyncStatus,
     type StoredReadingState,
@@ -72,6 +75,16 @@
     type EpubDownloadSession,
   } from '../downloads/download-session';
   import { buildBookArchiveTarget, EpubValidationError } from '../downloads/epub-validation';
+  import {
+    collectLibraryReadingNotes,
+    createReadingNotesServerFingerprint,
+    copyTextWithExecFallback,
+    filterReadingNotesBackupForServer,
+    parseReadingNotesBackup,
+    READING_NOTE_PREFERENCE_PREFIXES,
+    serializeReadingNotesBackup,
+    type ReadingNotesBookBackup,
+  } from '../reader/notes-backup';
   import {
     createSharedCoverLoader,
     loadCoversWithConcurrency,
@@ -128,7 +141,16 @@
     type ReachabilityState,
     type StartupNetworkHandoff,
   } from '../kavita/reachability';
-  import { bookCoverKey, coverSlotKey, mapSeriesToBooks } from '../kavita/mapper';
+  import {
+    bookCoverKey,
+    coverSlotKey,
+    createCatalogSweepTracker,
+    hasCompleteSeriesSummary,
+    mapSeriesToBooks,
+    mergeBooksBatch,
+    partitionSeriesDelta,
+    toSeriesFingerprint,
+  } from '../kavita/mapper';
   import { normalizeKavitaUtcTimestamp } from '../kavita/normalization';
   import { sortLibraryBooks, type LibrarySortOrder } from '../library/series-metadata';
   import type { KavitaAccountIdentity, KavitaLibrary, KavitaProgress } from '../kavita/types';
@@ -227,22 +249,6 @@
     restoreFocus,
     restoreModalFocus,
   } from '../a11y/modal-focus';
-  import { parseAnnotations } from '../reader/annotation-storage';
-  import { parseBookmarks } from '../reader/bookmarks';
-  import {
-    annotationsPreferenceKey,
-    bookIdsWithSavedNotes,
-    bookmarksPreferenceKey,
-    bookReadingNotesMarkdown,
-    buildRestorePreferencesUpdate,
-    collectLibraryReadingNotes,
-    exportTextDocument,
-    parseReadingNotesBackup,
-    READING_NOTE_PREFERENCE_PREFIXES,
-    readingNotesBackupMarkdown,
-    safeExportSlug,
-    serializeReadingNotesBackup,
-  } from '../reader/notes-backup';
 
   class SettingsMessageError extends Error {
     readonly key: MessageKey;
@@ -339,7 +345,6 @@
     mode,
     initialBooks,
     initialPreferences,
-    initialNotePreferences,
     initialShelves,
     initialNetworkStatus,
     initialNetworkHandoff,
@@ -369,7 +374,6 @@
     mode: 'light' | 'dark';
     initialBooks?: BookRecord[] | undefined;
     initialPreferences?: ReadonlyMap<string, string> | undefined;
-    initialNotePreferences?: ReadonlyMap<string, string> | undefined;
     initialShelves?: ServerShelvesSnapshot | undefined;
     initialNetworkStatus?: ConnectionStatus | null | undefined;
     initialNetworkHandoff?: StartupNetworkHandoff | undefined;
@@ -655,7 +659,6 @@
   );
   let books = $state.raw<BookRecord[]>([]);
   let seededBooks = $state.raw<BookRecord[]>([]);
-  let booksWithSavedNotes = $state<ReadonlySet<string>>(new Set());
   let shelvesSnapshot = $state<ServerShelvesSnapshot>(emptyServerShelves());
   const effectiveShelves = $derived(localAccessBlocked ? emptyServerShelves() : shelvesSnapshot);
   let displayableBooks = $derived(
@@ -665,8 +668,7 @@
           (book) =>
             book.remoteAvailable !== false ||
             Boolean(book.downloadPath) ||
-            Boolean(book.hasLocalData) ||
-            booksWithSavedNotes.has(book.id),
+            Boolean(book.hasLocalData),
         ),
   );
   type OfflineBannerState =
@@ -1058,6 +1060,19 @@
     | { kind: 'error'; reason: ReleaseCheckErrorReason; httpStatus?: number | undefined }
     | null;
   let settingsVisible = $state(false);
+  let notesBackupBusy = $state(false);
+  let notesBackupMessage = $state('');
+  let notesBackupError = $state('');
+  let notesBackupFallback = $state('');
+  let pasteRestoreText = $state('');
+  let showPasteRestore = $state(false);
+  let notesBackupFileInput = $state<HTMLInputElement | null>(null);
+  type NotesBackupSettingsSession = {
+    sequence: number;
+    serverId: string;
+    baseUrl: string;
+    credentialRef: string;
+  };
   let checkingForUpdates = $state(false);
   let updateCheckState = $state<UpdateCheckState>(null);
   let updateCheckSequence = 0;
@@ -1156,26 +1171,15 @@
   let libraryConfirmSequence = 0;
   let actionMenuSequence = 0;
   let settingsSequence = 0;
-  let notesBackupBusy = $state(false);
   const actionMenuBusy = $derived(markingDone || removingBook);
   const libraryConfirmBusy = $derived(
     confirmSubmitting ||
       markingDone ||
       removingBook ||
       deletingServer ||
-      (notesBackupBusy && libraryConfirm?.kind === 'delete-server') ||
       (cleanupInProgress && libraryConfirm?.kind === 'remove-all-downloads'),
   );
   let credentialCleanupComplete = false;
-  let notesBackupMessage = $state('');
-  let notesBackupError = $state('');
-  let notesBackupFallback = $state('');
-  let showPasteRestore = $state(false);
-  let pasteRestoreText = $state('');
-  let restoreFileInput = $state<HTMLInputElement | null>(null);
-  let bookExportBusy = $state(false);
-  let bookExportMessage = $state('');
-  let bookExportFallback = $state('');
   let actionMenuBook = $state<BookRecord | null>(null);
   let actionMenuSynopsis = $state('');
   let actionMenuDialog = $state<HTMLElement | null>(null);
@@ -2286,7 +2290,11 @@
     nextBooks: BookRecord[],
     remapped?: ReadonlyMap<string, string>,
   ): BookRecord[] {
-    const currentById = new Map(books.map((item) => [remapped?.get(item.id) ?? item.id, item]));
+    const currentById = new Map(
+      books
+        .filter((item) => Boolean(item.downloadPath))
+        .map((item) => [remapped?.get(item.id) ?? item.id, item]),
+    );
     return nextBooks.map((item) => {
       if (item.downloadPath) return item;
       const live = currentById.get(item.id);
@@ -2811,53 +2819,39 @@
     const initialCleanupRevision = cleanupRevision;
     let preferences: ReadonlyMap<string, string> = new Map<string, string>();
     let savedBooks: BookRecord[] = [];
-    let savedNotePreferences: ReadonlyMap<string, string> = new Map<string, string>();
     let preferencesLoaded = false;
     try {
-      const loadNotePreferences = () =>
-        Promise.resolve(
-          'getPreferencesByPrefix' in database &&
-            typeof database.getPreferencesByPrefix === 'function'
-            ? database.getPreferencesByPrefix(READING_NOTE_PREFERENCE_PREFIXES)
-            : undefined,
-        )
-          .then((map) => map ?? new Map<string, string>())
-          .catch(() => new Map<string, string>());
-      const [loadedPreferences, loadedBooks, loadedNotePreferences, loadedShelves] =
-        preloadedStartup
-          ? [
-              initialPreferences!,
-              initialBooks!,
-              initialNotePreferences ?? (await loadNotePreferences()),
-              initialShelves ??
-                (await getServerShelves(mountServerId).catch(() => emptyServerShelves())),
-            ]
-          : await Promise.all([
-              getPreferences([
-                'syncFurthest',
-                'libraryShelf',
-                'librarySort',
-                'libraryAuthor',
-                'librarySeries',
-                'libraryView',
-                'libraryDownloadedOnly',
-                'libraryHideCompleted',
-                STALE_CREDENTIAL_REFS_PREFERENCE_KEY,
-                PENDING_CLEANUP_JOURNAL_PREFERENCE_KEY,
-                SERVER_IDENTITY_BINDING_PREFERENCE_KEY,
-                PENDING_SERVER_IDENTITY_GATE_PREFERENCE_KEY,
-              ]),
-              getBooks(mountServerId, { includeDescription: false }),
-              loadNotePreferences(),
-              getServerShelves(mountServerId).catch(() => emptyServerShelves()),
-            ]);
+      const [loadedPreferences, loadedBooks, loadedShelves] = preloadedStartup
+        ? [
+            initialPreferences!,
+            initialBooks!,
+            initialShelves ??
+              (await getServerShelves(mountServerId).catch(() => emptyServerShelves())),
+          ]
+        : await Promise.all([
+            getPreferences([
+              'syncFurthest',
+              'libraryShelf',
+              'librarySort',
+              'libraryAuthor',
+              'librarySeries',
+              'libraryView',
+              'libraryDownloadedOnly',
+              'libraryHideCompleted',
+              STALE_CREDENTIAL_REFS_PREFERENCE_KEY,
+              PENDING_CLEANUP_JOURNAL_PREFERENCE_KEY,
+              SERVER_IDENTITY_BINDING_PREFERENCE_KEY,
+              PENDING_SERVER_IDENTITY_GATE_PREFERENCE_KEY,
+            ]),
+            getBooks(mountServerId, { includeDescription: false }),
+            getServerShelves(mountServerId).catch(() => emptyServerShelves()),
+          ]);
       if (!(loadedPreferences instanceof Map) || !Array.isArray(loadedBooks)) {
         throw new Error('Invalid local startup state response');
       }
       preferences = loadedPreferences;
       preferencesLoaded = true;
       savedBooks = loadedBooks;
-      savedNotePreferences = loadedNotePreferences;
       shelvesSnapshot = loadedShelves;
       currentIdentityBinding = parseServerIdentityBinding(
         preferences.get(SERVER_IDENTITY_BINDING_PREFERENCE_KEY),
@@ -2981,7 +2975,7 @@
       seededBooks = savedBooks;
     }
     let reconciledBooks = await reconcileLocalDownloads(savedBooks);
-    if (destroyed || !isCurrentConnection(mountGeneration, mountServerId, mountCredentialRef)) {
+    if (destroyed) {
       initialNetworkHandoff?.dispose();
       return;
     }
@@ -3058,12 +3052,14 @@
     if (books.length > 0) clearUnavailableFacets();
     seededBooks = [];
     retainCoversFor(books);
-    booksWithSavedNotes = bookIdsWithSavedNotes(savedNotePreferences);
     reachability = createReachabilityState(lastKnownNativeStatus, transportOptions());
     if (hasNativeOsTransport(lastKnownNativeStatus) && reachability.offline) {
       scheduleWebViewOnlineCheck();
     }
     initialRefreshPending = !reachability.offline;
+    if (!reachability.offline) {
+      refreshing = true;
+    }
     loading = false;
     void refreshSyncStatus();
     if (reachability.offline) {
@@ -3074,6 +3070,8 @@
       offlineState = null;
     }
     if (destroyed || !isCurrentConnection(mountGeneration, mountServerId, mountCredentialRef)) {
+      initialRefreshPending = false;
+      if (!refreshWork) refreshing = false;
       initialNetworkHandoff?.dispose();
       return;
     }
@@ -3132,6 +3130,7 @@
       }
     } else {
       initialRefreshPending = false;
+      if (!refreshWork) refreshing = false;
     }
   });
 
@@ -3152,7 +3151,7 @@
       appBackgroundSequence += 1;
       void waitForPendingLocalProgress()
         .then(() => {
-          if (!destroyed && !isNativeTransportUnsettled()) {
+          if (!destroyed && !offline && !isNativeTransportUnsettled()) {
             void syncProgress(false);
           }
         })
@@ -3418,6 +3417,7 @@
     if (!wasOffline) {
       abortActiveNetworkProbes();
     }
+    if (!refreshWork) refreshing = false;
     if (!isStickyBannerCause(bannerCause)) {
       bannerCause = 'offline';
       offlineState = disconnectedLibraryState();
@@ -3602,25 +3602,6 @@
     return available && !destroyed && !signal?.aborted && !isNativeTransportUnsettled();
   }
 
-  async function refreshSavedNotesIndex(): Promise<void> {
-    try {
-      if (
-        !('getPreferencesByPrefix' in database) ||
-        typeof database.getPreferencesByPrefix !== 'function'
-      ) {
-        return;
-      }
-      const notePreferences =
-        (await database.getPreferencesByPrefix(READING_NOTE_PREFERENCE_PREFIXES)) ??
-        new Map<string, string>();
-      if (!destroyed) {
-        booksWithSavedNotes = bookIdsWithSavedNotes(notePreferences);
-      }
-    } catch {
-      // A note-index read must not block library interactions.
-    }
-  }
-
   async function refreshSyncStatus(): Promise<void> {
     const expectedGeneration = connectionGeneration;
     const expectedServerId = activeServer.id;
@@ -3725,7 +3706,6 @@
     cancelProgressFlush(previousServerId);
     books = [];
     seededBooks = [];
-    booksWithSavedNotes = new Set();
     shelvesSnapshot = emptyServerShelves();
     if (activeShelf !== 'all') {
       activeShelf = 'all';
@@ -3779,7 +3759,6 @@
       activeServer.id,
       activeServer.credentialRef,
     );
-    await refreshSavedNotesIndex();
   }
   function hasSyncAuthFailure(error: unknown): boolean {
     return (
@@ -4282,9 +4261,13 @@
   ): Promise<boolean> {
     if (credentialMissing) {
       initialRefreshPending = false;
+      if (!refreshWork) refreshing = false;
       return Promise.resolve(false);
     }
-    if (destroyed || transitioningConnection || offline) return Promise.resolve(false);
+    if (destroyed || transitioningConnection || offline) {
+      if (!refreshWork) refreshing = false;
+      return Promise.resolve(false);
+    }
     if (refreshWork && refreshController?.signal.aborted) {
       return refreshWork.then(() =>
         startRefresh(preserveMessage, requestedRevision, requestedMessage),
@@ -4304,6 +4287,22 @@
       refreshWork = work;
     }
     return refreshWork;
+  }
+
+  function recordRefreshDiagnostic(endpoint: string, cause: unknown): void {
+    recordDiagnostic({
+      category:
+        cause instanceof KavitaError
+          ? cause.kind === 'invalid-response'
+            ? 'response'
+            : 'request'
+          : 'mapping',
+      endpoint,
+      ...(cause instanceof KavitaError && cause.status ? { status: cause.status } : {}),
+      actualType: cause instanceof Error ? 'object' : typeof cause,
+      detail:
+        cause instanceof KavitaError ? cause.kind.replace('_', '-') : 'library-refresh-failed',
+    });
   }
 
   async function refreshCatalog(
@@ -4340,38 +4339,265 @@
         return false;
       }
       diagnosticEndpoint = '/api/Series/v2';
-      const series = await refreshClient.getBookSeries(controller.signal);
-      const mapped: BookRecord[] = [];
-      let incomplete = false;
-      for (let index = 0; index < series.length; index += SERIES_DETAIL_BATCH_SIZE) {
-        if (
-          controller.signal.aborted ||
-          !isCurrentConnection(refreshGeneration, targetServerId, refreshCredentialRef)
-        ) {
-          return false;
-        }
-        const batch = series.slice(index, index + SERIES_DETAIL_BATCH_SIZE);
-        diagnosticEndpoint = '/api/Series/series-detail';
-        mapped.push(
-          ...(
-            await Promise.all(
-              batch.map(async (item) => {
-                const detail = await refreshClient.getSeriesDetail(item.id, controller.signal);
-                if (detail.incomplete) incomplete = true;
-                return mapSeriesToBooks(targetServerId, item, detail);
-              }),
-            )
-          ).flat(),
-        );
-      }
+      const gateActiveAtStart = pendingServerIdentityVerification;
+      const [remoteSeries, syncState] = await Promise.all([
+        refreshClient.getBookSeries(controller.signal),
+        gateActiveAtStart
+          ? Promise.resolve({
+              fingerprints: new Map<number, SeriesFingerprint>(),
+              seriesIdsWithBooks: new Set<number>(),
+            })
+          : getSeriesSyncState(targetServerId),
+      ]);
       if (
         controller.signal.aborted ||
         !isCurrentConnection(refreshGeneration, targetServerId, refreshCredentialRef)
       ) {
         return false;
       }
-      // Reconcile only after every series page and detail batch completed.
-      // Errors and lifecycle cancellation leave the last known local library intact.
+
+      const { unchangedSeriesIds, seriesToFetch, allLocalSeriesUnchanged } = gateActiveAtStart
+        ? {
+            unchangedSeriesIds: new Set<number>(),
+            seriesToFetch: [...remoteSeries],
+            allLocalSeriesUnchanged: false,
+          }
+        : partitionSeriesDelta(remoteSeries, syncState);
+      const preSweepBookIds = new SvelteSet(books.map((book) => book.id));
+      const progressiveRemapped = new SvelteMap<string, string>();
+      const allFetchedBooks: BookRecord[] = [];
+      const allFetchedFingerprints: SeriesFingerprint[] = [];
+      const unpersistedFingerprints: SeriesFingerprint[] = [];
+      const sweep = createCatalogSweepTracker();
+      let incomplete = false;
+
+      for (let index = 0; index < seriesToFetch.length; index += SERIES_DETAIL_BATCH_SIZE) {
+        if (
+          controller.signal.aborted ||
+          !isCurrentConnection(refreshGeneration, targetServerId, refreshCredentialRef)
+        ) {
+          return false;
+        }
+        if (!(await refreshTransportGuard(controller.signal))) {
+          throw new KavitaError('No network connection.', 'network', undefined, true);
+        }
+        const batch = seriesToFetch.slice(index, index + SERIES_DETAIL_BATCH_SIZE);
+        diagnosticEndpoint = '/api/Series/series-detail';
+
+        const batchController = new AbortController();
+        const forwardAbort = () => batchController.abort();
+        if (controller.signal.aborted) {
+          batchController.abort();
+        } else {
+          controller.signal.addEventListener('abort', forwardAbort, { once: true });
+        }
+
+        const batchBooks: BookRecord[] = [];
+        const batchFingerprints: SeriesFingerprint[] = [];
+
+        try {
+          const batchResults = await Promise.all(
+            batch.map(async (item) => {
+              try {
+                const detail = await refreshClient.getSeriesDetail(item.id, batchController.signal);
+                const mappedBooks = mapSeriesToBooks(targetServerId, item, detail);
+                return {
+                  kind: 'ok' as const,
+                  item,
+                  incomplete: Boolean(detail.incomplete),
+                  books: mappedBooks,
+                };
+              } catch (cause) {
+                if (
+                  controller.signal.aborted ||
+                  !isCurrentConnection(refreshGeneration, targetServerId, refreshCredentialRef)
+                ) {
+                  return { kind: 'aborted' as const };
+                }
+                if (cause instanceof KavitaError && cause.transportDenied) {
+                  batchController.abort();
+                  throw cause;
+                }
+                if (batchController.signal.aborted) {
+                  return { kind: 'aborted' as const };
+                }
+                if (
+                  gateActiveAtStart ||
+                  pendingServerIdentityVerification ||
+                  (cause instanceof KavitaError && cause.kind === 'authentication')
+                ) {
+                  batchController.abort();
+                  throw cause;
+                }
+                if (cause instanceof KavitaError && cause.status === 404) {
+                  recordRefreshDiagnostic('/api/Series/series-detail', cause);
+                  return { kind: 'missing' as const, seriesId: item.id };
+                }
+                if (
+                  !(await refreshTransportGuard(batchController.signal)) ||
+                  controller.signal.aborted ||
+                  !isCurrentConnection(refreshGeneration, targetServerId, refreshCredentialRef)
+                ) {
+                  if (
+                    !controller.signal.aborted &&
+                    !batchController.signal.aborted &&
+                    isCurrentConnection(refreshGeneration, targetServerId, refreshCredentialRef)
+                  ) {
+                    batchController.abort();
+                    throw new KavitaError('No network connection.', 'network', undefined, true);
+                  }
+                  return { kind: 'aborted' as const };
+                }
+                recordRefreshDiagnostic('/api/Series/series-detail', cause);
+                return { kind: 'failed' as const, seriesId: item.id };
+              }
+            }),
+          );
+
+          if (
+            controller.signal.aborted ||
+            !isCurrentConnection(refreshGeneration, targetServerId, refreshCredentialRef)
+          ) {
+            return false;
+          }
+
+          for (const result of batchResults) {
+            if (result.kind === 'aborted') return false;
+            if (result.kind === 'missing') {
+              sweep.missingSeriesIds.add(result.seriesId);
+              continue;
+            }
+            if (result.kind === 'failed') {
+              sweep.failedSeriesIds.add(result.seriesId);
+              continue;
+            }
+            if (result.incomplete) {
+              incomplete = true;
+            } else if (result.books.length > 0 && hasCompleteSeriesSummary(result.item)) {
+              const fingerprint = toSeriesFingerprint(result.item);
+              batchFingerprints.push(fingerprint);
+              allFetchedFingerprints.push(fingerprint);
+              sweep.keptFingerprintSeriesIds.add(result.item.id);
+            }
+            for (const book of result.books) {
+              batchBooks.push(book);
+              allFetchedBooks.push(book);
+              sweep.fetchedBookIds.add(book.id);
+            }
+          }
+        } finally {
+          controller.signal.removeEventListener('abort', forwardAbort);
+        }
+
+        if (
+          controller.signal.aborted ||
+          !isCurrentConnection(refreshGeneration, targetServerId, refreshCredentialRef)
+        ) {
+          return false;
+        }
+
+        const hasMoreBatches = index + SERIES_DETAIL_BATCH_SIZE < seriesToFetch.length;
+        const persistBatchProgressively =
+          hasMoreBatches || incomplete || sweep.failedSeriesIds.size > 0;
+        if (
+          !gateActiveAtStart &&
+          !pendingServerIdentityVerification &&
+          (batchBooks.length > 0 || batchFingerprints.length > 0)
+        ) {
+          if (!persistBatchProgressively) {
+            unpersistedFingerprints.push(...batchFingerprints);
+          } else {
+            diagnosticEndpoint = '/api/unknown';
+            let skippedBatchReconcile = false;
+            const batchRemapped = await enqueueCatalogMutationWork(async () => {
+              if (
+                controller.signal.aborted ||
+                destroyed ||
+                !isCurrentConnection(refreshGeneration, targetServerId, refreshCredentialRef)
+              ) {
+                skippedBatchReconcile = true;
+                return undefined;
+              }
+              return reconcileBooks(targetServerId, batchBooks, {
+                preserveMissing: true,
+                snapshotStartedAt,
+                ...(batchFingerprints.length > 0 ? { seriesFingerprints: batchFingerprints } : {}),
+              });
+            });
+            if (
+              skippedBatchReconcile ||
+              controller.signal.aborted ||
+              destroyed ||
+              !isCurrentConnection(refreshGeneration, targetServerId, refreshCredentialRef)
+            ) {
+              return false;
+            }
+            if (batchRemapped) {
+              for (const [oldId, newId] of batchRemapped) {
+                progressiveRemapped.set(oldId, newId);
+                if (preSweepBookIds.has(oldId)) {
+                  preSweepBookIds.delete(oldId);
+                  preSweepBookIds.add(newId);
+                }
+              }
+            }
+            if (batchBooks.length > 0) {
+              const persistedBatch = await getBooks(targetServerId, {
+                includeDescription: false,
+                ids: batchBooks.map((book) => book.id),
+              });
+              if (
+                controller.signal.aborted ||
+                destroyed ||
+                !isCurrentConnection(refreshGeneration, targetServerId, refreshCredentialRef)
+              ) {
+                return false;
+              }
+              initialRefreshPending = false;
+              reachability = applyKavitaSuccess(reachability);
+              bannerCause = null;
+              offlineState = null;
+              const mergedBatch = mergeConcurrentDownloads(persistedBatch, batchRemapped);
+              const priorBooks =
+                batchRemapped && batchRemapped.size > 0
+                  ? books.filter((item) => !batchRemapped.has(item.id))
+                  : books;
+              books = mergeBooksBatch(priorBooks, mergedBatch);
+              if (batchRemapped && batchRemapped.size > 0) {
+                const resolveBatchBook = (id: string) => {
+                  const targetId = batchRemapped.get(id);
+                  if (!targetId) return null;
+                  return books.find((item) => item.id === targetId) ?? null;
+                };
+                if (openingBookId) {
+                  openingBookId = batchRemapped.get(openingBookId) ?? openingBookId;
+                }
+                if (reading) {
+                  const nextReading = resolveBatchBook(reading.book.id);
+                  if (nextReading) reading = { ...reading, book: nextReading };
+                }
+                if (conflict) {
+                  const nextConflict = resolveBatchBook(conflict.book.id);
+                  if (nextConflict) conflict = { ...conflict, book: nextConflict };
+                }
+                if (actionMenuBook) {
+                  const nextActionBook = resolveBatchBook(actionMenuBook.id);
+                  if (nextActionBook) actionMenuBook = nextActionBook;
+                }
+              }
+              retainCoversFor(books);
+            }
+          }
+        }
+      }
+
+      if (
+        controller.signal.aborted ||
+        !isCurrentConnection(refreshGeneration, targetServerId, refreshCredentialRef)
+      ) {
+        return false;
+      }
+
       diagnosticEndpoint = '/api/unknown';
       if (pendingServerIdentityVerification) {
         if (
@@ -4488,6 +4714,8 @@
             Boolean(storedGate && !storedGate.corrupted && storedGate.libraryFingerprint) &&
             createLibraryFingerprint(verifiedLibraries) !== storedGate!.libraryFingerprint);
 
+        const gateIncomplete =
+          incomplete || sweep.failedSeriesIds.size > 0 || sweep.missingSeriesIds.size > 0;
         type GateResolution = 'verified' | 'mismatch' | 'indeterminate';
         let resolution: GateResolution = 'indeterminate';
         let gateReason: ContinuityReason = 'unverified-account';
@@ -4519,7 +4747,7 @@
           } else if (librariesIncompatible) {
             resolution = 'mismatch';
             gateReason = 'incompatible-libraries';
-          } else if (incomplete) {
+          } else if (gateIncomplete) {
             resolution = 'indeterminate';
             gateReason = 'unverified-account';
           } else {
@@ -4530,7 +4758,7 @@
           resolution = 'mismatch';
           gateReason = 'incompatible-libraries';
         } else if (storedGate === null && startupStateReadFailed && expectedAccountKey === null) {
-          if (!incomplete && !hasConflictingSavedChapters(persistedBooks, mapped)) {
+          if (!gateIncomplete && !hasConflictingSavedChapters(persistedBooks, allFetchedBooks)) {
             resolution = 'verified';
             verifiedAccountKey = probedAccountKey;
             skipBindingPersist = probedAccountKey === null && storedBinding === null;
@@ -4547,7 +4775,7 @@
         }
 
         if (resolution === 'indeterminate') {
-          if (incomplete) {
+          if (gateIncomplete) {
             initialRefreshPending = false;
             bannerCause = 'refresh-error';
             offlineState = { kind: 'incomplete-details' };
@@ -4567,7 +4795,7 @@
             apiKey: refreshApiKey,
             probedAccountKey,
             verifiedLibraries: [...verifiedLibraries],
-            mapped,
+            mapped: allFetchedBooks,
             snapshotStartedAt,
             opener: activeElement(),
           };
@@ -4594,7 +4822,7 @@
             apiKey: refreshApiKey,
             probedAccountKey,
             verifiedLibraries: [...verifiedLibraries],
-            mapped,
+            mapped: allFetchedBooks,
             snapshotStartedAt,
             opener: activeElement(),
           };
@@ -4610,10 +4838,23 @@
           refreshGeneration,
           targetServerId,
           refreshCredentialRef,
-          mapped,
-          incomplete,
+          mapped: allFetchedBooks,
+          incomplete: gateIncomplete,
           snapshotStartedAt,
           signal: controller.signal,
+          reconcileRun: () =>
+            reconcileBooks(targetServerId, allFetchedBooks, {
+              preserveMissing: gateIncomplete,
+              snapshotStartedAt,
+              ...(allFetchedFingerprints.length > 0
+                ? { seriesFingerprints: allFetchedFingerprints }
+                : {}),
+              ...(!gateIncomplete
+                ? { keptFingerprintSeriesIds: sweep.keptFingerprintSeriesIds }
+                : sweep.missingSeriesIds.size > 0
+                  ? { missingSeriesIds: sweep.missingSeriesIds }
+                  : {}),
+            }),
         });
         if (!gateCatalogApplied) return false;
 
@@ -4662,6 +4903,13 @@
         return false;
       }
 
+      const completeSweep = !incomplete && sweep.failedSeriesIds.size === 0;
+      const unchangedCatalog =
+        !gateActiveAtStart &&
+        completeSweep &&
+        allLocalSeriesUnchanged &&
+        unchangedSeriesIds.size > 0;
+
       // Automatically record missing serverIdentityBinding on complete catalog refreshes
       // when saved v0.4.1 books (or an initially unbound namespace) match the fetched
       // library signatures and chapter structure without conflicts.
@@ -4675,7 +4923,7 @@
       let allowAutomaticBindingBackfill = false;
       if (
         !pendingServerIdentityVerification &&
-        !incomplete &&
+        completeSweep &&
         (currentIdentityBinding === null ||
           (!currentIdentityBinding.corrupted &&
             currentIdentityBinding.serverId === targetServerId &&
@@ -4688,11 +4936,19 @@
           currentIdentityBinding && !currentIdentityBinding.corrupted
             ? currentIdentityBinding.libraries
             : null;
+        const effectiveCatalogBooks = Array.isArray(preBooks)
+          ? [
+              ...preBooks.filter(
+                (item) => unchangedSeriesIds.has(item.seriesId) && item.remoteAvailable !== false,
+              ),
+              ...allFetchedBooks,
+            ]
+          : allFetchedBooks;
         allowAutomaticBindingBackfill =
           Array.isArray(preBooks) &&
           refreshedLibraries.length > 0 &&
           !hasIncompatibleLibraries(preBooks, refreshedLibraries, baselineLibraries) &&
-          !hasConflictingSavedChapters(preBooks, mapped);
+          !hasConflictingSavedChapters(preBooks, effectiveCatalogBooks);
       }
       if (
         controller.signal.aborted ||
@@ -4705,7 +4961,6 @@
         await syncWork;
       }
       if (
-        destroyed ||
         controller.signal.aborted ||
         !isCurrentConnection(refreshGeneration, targetServerId, refreshCredentialRef)
       ) {
@@ -4718,10 +4973,34 @@
           refreshGeneration,
           targetServerId,
           refreshCredentialRef,
-          mapped,
-          incomplete,
+          mapped: allFetchedBooks,
+          incomplete: !completeSweep,
           snapshotStartedAt,
           signal: controller.signal,
+          priorRemapped: progressiveRemapped,
+          reconcileRun: async () => {
+            if (completeSweep && !unchangedCatalog) {
+              return reconcileBooks(targetServerId, allFetchedBooks, {
+                preserveMissing: false,
+                snapshotStartedAt,
+                ...(unpersistedFingerprints.length > 0
+                  ? { seriesFingerprints: unpersistedFingerprints }
+                  : {}),
+                retainedSeriesIds: unchangedSeriesIds,
+                retainedBookIds: sweep.fetchedBookIds,
+                keptFingerprintSeriesIds: sweep.activeFingerprintSeriesIds(unchangedSeriesIds),
+                preSweepBookIds,
+              });
+            }
+            if (!completeSweep && sweep.missingSeriesIds.size > 0) {
+              return reconcileBooks(targetServerId, [], {
+                preserveMissing: true,
+                snapshotStartedAt,
+                missingSeriesIds: sweep.missingSeriesIds,
+              });
+            }
+            return undefined;
+          },
         }));
       if (!applied) return false;
 
@@ -4791,7 +5070,11 @@
           }
         }
       }
-      if (incomplete) message = t('library.msg.incompleteDetails');
+      if (incomplete) {
+        message = t('library.msg.incompleteDetails');
+      } else if (sweep.failedSeriesIds.size > 0 && !message) {
+        message = t('library.msg.incompleteDetails');
+      }
       await syncOptionalShelves(
         controller.signal,
         refreshClient,
@@ -4799,7 +5082,7 @@
         targetServerId,
         refreshCredentialRef,
       );
-      return !incomplete;
+      return completeSweep;
     } catch (cause) {
       if (
         controller.signal.aborted ||
@@ -4821,19 +5104,7 @@
         return false;
       }
       initialRefreshPending = false;
-      recordDiagnostic({
-        category:
-          cause instanceof KavitaError
-            ? cause.kind === 'invalid-response'
-              ? 'response'
-              : 'request'
-            : 'mapping',
-        endpoint: diagnosticEndpoint,
-        ...(cause instanceof KavitaError && cause.status ? { status: cause.status } : {}),
-        actualType: cause instanceof Error ? 'object' : typeof cause,
-        detail:
-          cause instanceof KavitaError ? cause.kind.replace('_', '-') : 'library-refresh-failed',
-      });
+      recordRefreshDiagnostic(diagnosticEndpoint, cause);
       offlineState = {
         kind: 'refresh-error',
         cause,
@@ -4865,6 +5136,8 @@
     incomplete: boolean;
     snapshotStartedAt: string;
     signal?: AbortSignal | undefined;
+    priorRemapped?: ReadonlyMap<string, string> | undefined;
+    reconcileRun?: (() => Promise<Map<string, string> | undefined>) | undefined;
   }): Promise<boolean> {
     const {
       refreshGeneration,
@@ -4874,9 +5147,11 @@
       incomplete,
       snapshotStartedAt,
       signal,
+      priorRemapped,
+      reconcileRun,
     } = params;
     let skippedReconcile = false;
-    const remapped = await enqueueCatalogMutationWork(async () => {
+    const finalRemapped = await enqueueCatalogMutationWork(async () => {
       if (
         signal?.aborted ||
         destroyed ||
@@ -4884,6 +5159,9 @@
       ) {
         skippedReconcile = true;
         return undefined;
+      }
+      if (reconcileRun) {
+        return reconcileRun();
       }
       return reconcileBooks(targetServerId, mapped, {
         preserveMissing: incomplete,
@@ -4898,6 +5176,19 @@
     ) {
       return false;
     }
+    const remapped: ReadonlyMap<string, string> | undefined = (() => {
+      if (!priorRemapped || priorRemapped.size === 0) return finalRemapped;
+      const combined = new SvelteMap<string, string>();
+      for (const [oldId, midId] of priorRemapped) {
+        combined.set(oldId, finalRemapped?.get(midId) ?? midId);
+      }
+      if (finalRemapped) {
+        for (const [oldId, newId] of finalRemapped) {
+          if (!combined.has(oldId)) combined.set(oldId, newId);
+        }
+      }
+      return combined;
+    })();
     const refreshCleanupRevision = cleanupRevision;
     const savedBooks = await getBooks(targetServerId, { includeDescription: false });
     if (
@@ -4922,15 +5213,6 @@
         return false;
       }
       reconciledBooks = await getBooks(targetServerId, { includeDescription: false });
-      if (
-        destroyed ||
-        !isCurrentConnection(refreshGeneration, targetServerId, refreshCredentialRef)
-      ) {
-        return false;
-      }
-    }
-    if (remapped && remapped.size > 0) {
-      await refreshSavedNotesIndex();
       if (
         destroyed ||
         !isCurrentConnection(refreshGeneration, targetServerId, refreshCredentialRef)
@@ -5885,7 +6167,6 @@
             retryMessage: t('library.confirm.removeFailedRetry', { title: book.title, detail }),
           };
         }
-        await refreshSavedNotesIndex();
         const savedBooks =
           book.remoteAvailable === false
             ? await getBooks(activeServer.id, { includeDescription: false }).catch(() => null)
@@ -5895,7 +6176,7 @@
         } else {
           books = books.flatMap((item) => {
             if (item.id !== book.id) return [item];
-            if (item.remoteAvailable === false && !booksWithSavedNotes.has(item.id)) return [];
+            if (item.remoteAvailable === false) return [];
             return [
               {
                 ...item,
@@ -6235,16 +6516,7 @@
       }
       if (!book.downloadPath) {
         if (book.remoteAvailable === false) {
-          if (booksWithSavedNotes.has(book.id)) {
-            message = t('library.msg.unavailableExportNotes', { title: book.title });
-            delegatedHandoff = true;
-            handoff.dispose();
-            openMenu(book);
-          } else if (book.hasLocalData) {
-            message = t('library.msg.removedNotesRetained', { title: book.title });
-          } else {
-            message = t('library.msg.unavailableNoNotes', { title: book.title });
-          }
+          message = t('library.msg.removedNotesRetained', { title: book.title });
           return;
         }
         if (downloadActive || cleanupInProgress) {
@@ -7348,7 +7620,6 @@
       } catch {
         message = t('library.msg.storageError');
       }
-      await refreshSavedNotesIndex();
       clearProgressSyncTimer();
       return currentBookId;
     })();
@@ -7473,8 +7744,6 @@
     const sequence = ++actionMenuSequence;
     pendingMenuCloseFilterFocus = null;
     actionMenuError = '';
-    bookExportMessage = '';
-    bookExportFallback = '';
     actionMenuSynopsis = '';
     actionMenuOpener = activeElement();
     actionMenuBook = book;
@@ -7493,8 +7762,6 @@
     actionMenuError = '';
     actionMenuSynopsis = '';
     actionMenuBook = null;
-    bookExportMessage = '';
-    bookExportFallback = '';
     actionMenuOpener = null;
     return handoff;
   }
@@ -7683,6 +7950,11 @@
       }
     }
     settingsVisible = false;
+    notesBackupMessage = '';
+    notesBackupError = '';
+    notesBackupFallback = '';
+    pasteRestoreText = '';
+    showPasteRestore = false;
     editingServerAddress = false;
     nextServerUrl = '';
     allowInsecureServerUrl = false;
@@ -8416,7 +8688,6 @@
               await removeDownloads(
                 candidates.filter((book) => removed.has(book.downloadPath)).map((book) => book.id),
               );
-              await refreshSavedNotesIndex();
               const latestBooks = await getBooks(cleanupServerId, { includeDescription: false });
               if (!destroyed && isCurrentCleanup()) {
                 books = latestBooks;
@@ -8481,6 +8752,179 @@
         });
     }
     return outcome;
+  }
+
+  function captureNotesBackupSettingsSession(): NotesBackupSettingsSession {
+    return {
+      sequence: settingsSequence,
+      serverId: activeServer.id,
+      baseUrl: activeServer.baseUrl,
+      credentialRef: activeServer.credentialRef,
+    };
+  }
+
+  function isCurrentNotesBackupSettingsSession(session: NotesBackupSettingsSession): boolean {
+    return (
+      settingsVisible &&
+      !destroyed &&
+      settingsSequence === session.sequence &&
+      activeServer.id === session.serverId &&
+      activeServer.baseUrl === session.baseUrl &&
+      activeServer.credentialRef === session.credentialRef
+    );
+  }
+
+  async function getNotesBackupServerFingerprint(
+    session: NotesBackupSettingsSession,
+  ): Promise<string | null> {
+    if (!isCurrentNotesBackupSettingsSession(session)) return null;
+    const preferences = await getPreferences([SERVER_IDENTITY_BINDING_PREFERENCE_KEY]);
+    if (!isCurrentNotesBackupSettingsSession(session)) return null;
+    const binding = parseServerIdentityBinding(
+      preferences.get(SERVER_IDENTITY_BINDING_PREFERENCE_KEY),
+      session.serverId,
+    );
+    if (binding?.corrupted) {
+      throw new Error(t('notesBackup.error.serverIdentityUnavailable'));
+    }
+    const identity =
+      binding && (binding.accountKey || binding.libraryFingerprint.trim())
+        ? { accountKey: binding.accountKey, libraryFingerprint: binding.libraryFingerprint }
+        : undefined;
+    const fingerprint = await createReadingNotesServerFingerprint(session.baseUrl, identity);
+    return isCurrentNotesBackupSettingsSession(session) ? fingerprint : null;
+  }
+
+  async function loadLibraryNotesBackupItems(
+    session: NotesBackupSettingsSession,
+  ): Promise<ReadingNotesBookBackup[] | null> {
+    if (!isCurrentNotesBackupSettingsSession(session)) return null;
+    const [preferences, books] = await Promise.all([
+      getPreferencesByPrefix(READING_NOTE_PREFERENCE_PREFIXES),
+      getBooks(session.serverId, { includeDescription: false }),
+    ]);
+    if (!isCurrentNotesBackupSettingsSession(session)) return null;
+    return collectLibraryReadingNotes(preferences, books, session.serverId);
+  }
+
+  async function exportLibraryNotesBackup(copy = false): Promise<void> {
+    if (notesBackupBusy) return;
+    const session = captureNotesBackupSettingsSession();
+    notesBackupBusy = true;
+    notesBackupMessage = '';
+    notesBackupError = '';
+    notesBackupFallback = '';
+    try {
+      const items = await loadLibraryNotesBackupItems(session);
+      if (!items || !isCurrentNotesBackupSettingsSession(session)) return;
+      if (items.length === 0) {
+        notesBackupMessage = t('notesBackup.emptyLibrary');
+        return;
+      }
+      const serverFingerprint = await getNotesBackupServerFingerprint(session);
+      if (!serverFingerprint || !isCurrentNotesBackupSettingsSession(session)) return;
+      const content = serializeReadingNotesBackup(items, serverFingerprint);
+      if (!copy && !Capacitor.isNativePlatform()) {
+        const blob = new Blob([content], { type: 'application/json' });
+        const url = URL.createObjectURL(blob);
+        const link = document.createElement('a');
+        link.href = url;
+        link.download = `turnleaf-reading-notes-${new Date().toISOString().slice(0, 10)}.json`;
+        document.body.append(link);
+        link.click();
+        link.remove();
+        window.setTimeout(() => URL.revokeObjectURL(url), 30_000);
+        notesBackupMessage = t('notesBackup.downloaded');
+      } else {
+        const copied = await copyTextWithExecFallback(content);
+        if (!isCurrentNotesBackupSettingsSession(session)) return;
+        if (copied) {
+          notesBackupMessage = t('notesBackup.copied');
+        } else {
+          notesBackupMessage = t('notesBackup.copyFallback');
+          notesBackupFallback = content;
+        }
+      }
+    } catch (cause) {
+      if (isCurrentNotesBackupSettingsSession(session)) {
+        notesBackupError =
+          cause instanceof Error &&
+          (cause.message === t('notesBackup.error.tooLarge') ||
+            cause.message === t('notesBackup.error.serverIdentityUnavailable'))
+            ? cause.message
+            : t('notesBackup.readFailed');
+      }
+    } finally {
+      notesBackupBusy = false;
+    }
+  }
+
+  function selectNotesBackupOutput(): void {
+    const field = document.querySelector<HTMLTextAreaElement>('#turnleaf-notes-backup-output');
+    field?.focus();
+    field?.select();
+  }
+
+  async function restoreNotesFromRawJson(
+    raw: string,
+    session = captureNotesBackupSettingsSession(),
+  ): Promise<void> {
+    if (notesBackupBusy) return;
+    if (!isCurrentNotesBackupSettingsSession(session)) return;
+    notesBackupBusy = true;
+    notesBackupMessage = '';
+    notesBackupError = '';
+    try {
+      const backup = parseReadingNotesBackup(raw);
+      if (backup.books.length === 0) {
+        notesBackupMessage = t('notesBackup.emptyBackup');
+        return;
+      }
+      const currentServerFingerprint = await getNotesBackupServerFingerprint(session);
+      if (!currentServerFingerprint || !isCurrentNotesBackupSettingsSession(session)) return;
+      if (backup.serverFingerprint !== currentServerFingerprint) {
+        notesBackupError = t('notesBackup.error.serverMismatch');
+        return;
+      }
+      const serverBackup = filterReadingNotesBackupForServer(backup, session.serverId);
+      if (serverBackup.books.length === 0) {
+        notesBackupError = t('notesBackup.error.noMatchingBooks');
+        return;
+      }
+      const count = await restoreReadingNotesBackup(serverBackup, session.serverId, () =>
+        isCurrentNotesBackupSettingsSession(session),
+      );
+      if (!isCurrentNotesBackupSettingsSession(session)) return;
+      notesBackupMessage =
+        count === 1
+          ? t('notesBackup.restoredOne', { count })
+          : t('notesBackup.restoredOther', { count });
+      pasteRestoreText = '';
+      showPasteRestore = false;
+    } catch (cause) {
+      if (isCurrentNotesBackupSettingsSession(session)) {
+        notesBackupError = cause instanceof Error ? cause.message : t('notesBackup.restoreFailed');
+      }
+    } finally {
+      notesBackupBusy = false;
+    }
+  }
+
+  async function handleNotesBackupFileSelected(event: Event): Promise<void> {
+    const input = event.currentTarget as HTMLInputElement;
+    const file = input.files?.[0];
+    const session = captureNotesBackupSettingsSession();
+    input.value = '';
+    if (!file) return;
+    try {
+      const raw = await file.text();
+      if (!isCurrentNotesBackupSettingsSession(session)) return;
+      await restoreNotesFromRawJson(raw, session);
+    } catch {
+      if (isCurrentNotesBackupSettingsSession(session)) {
+        notesBackupError = t('notesBackup.fileReadFailed');
+      }
+    }
   }
 
   async function clearCache(): Promise<void> {
@@ -8775,200 +9219,6 @@
           await refreshConnectionBeforeSync();
         }
       }
-    }
-  }
-
-  async function exportSingleBookNotes(
-    book: BookRecord,
-    format: 'markdown' | 'json',
-    copy = false,
-  ): Promise<void> {
-    if (bookExportBusy) return;
-    bookExportBusy = true;
-    bookExportMessage = '';
-    bookExportFallback = '';
-    try {
-      const prefs = await getPreferences([
-        bookmarksPreferenceKey(book.id),
-        annotationsPreferenceKey(book.id),
-      ]);
-      const bookmarks = parseBookmarks(prefs.get(bookmarksPreferenceKey(book.id)) ?? null);
-      const annotations = parseAnnotations(prefs.get(annotationsPreferenceKey(book.id)) ?? null);
-      if (!bookmarks.length && !annotations.length) {
-        bookExportMessage = t('notesBackup.emptyForBook');
-        return;
-      }
-      const name = safeExportSlug(book.title);
-      const content =
-        format === 'json'
-          ? serializeReadingNotesBackup([
-              {
-                bookId: book.id,
-                title: book.title,
-                author: book.author,
-                series: book.series,
-                bookmarks,
-                annotations,
-              },
-            ])
-          : bookReadingNotesMarkdown(book.title, bookmarks, annotations, {
-              author: book.author,
-              series: book.series,
-            });
-      const ext = format === 'json' ? 'json' : 'md';
-      const mimeType = format === 'json' ? 'application/json' : 'text/markdown';
-      const filename = Capacitor.isNativePlatform()
-        ? `${name}-reading-notes-${Date.now()}.${ext}`
-        : `${name}-reading-notes.${ext}`;
-      const result = await exportTextDocument({
-        filename,
-        content,
-        mimeType,
-        copy,
-        copiedLabel:
-          format === 'json' ? t('notesBackup.jsonCopied') : t('reader.annotations.markdownCopied'),
-      });
-      bookExportMessage = result.message;
-      bookExportFallback = result.fallbackText;
-    } catch (cause) {
-      bookExportMessage = cause instanceof Error ? cause.message : t('notesBackup.exportFailed');
-    } finally {
-      bookExportBusy = false;
-    }
-  }
-
-  async function loadLibraryNotesBackupItems() {
-    const [notePreferences, metadata] = await Promise.all([
-      Promise.resolve(
-        'getPreferencesByPrefix' in database &&
-          typeof database.getPreferencesByPrefix === 'function'
-          ? database.getPreferencesByPrefix(READING_NOTE_PREFERENCE_PREFIXES)
-          : undefined,
-      ).then((map) => map ?? new Map<string, string>()),
-      Promise.resolve(
-        'getAllBookNoteMetadata' in database &&
-          typeof database.getAllBookNoteMetadata === 'function'
-          ? database.getAllBookNoteMetadata()
-          : undefined,
-      ).then((items) => items ?? []),
-    ]);
-    const combinedBooks = new SvelteMap(metadata.map((item) => [item.id, item]));
-    for (const book of books) {
-      if (!combinedBooks.has(book.id)) {
-        combinedBooks.set(book.id, {
-          id: book.id,
-          title: book.title,
-          author: book.author,
-          series: book.series,
-        });
-      }
-    }
-    return collectLibraryReadingNotes(notePreferences, [...combinedBooks.values()]);
-  }
-
-  async function exportLibraryNotes(format: 'json' | 'markdown', copy = false): Promise<void> {
-    if (notesBackupBusy) return;
-    notesBackupBusy = true;
-    notesBackupMessage = '';
-    notesBackupError = '';
-    notesBackupFallback = '';
-    try {
-      const items = await loadLibraryNotesBackupItems();
-      if (items.length === 0) {
-        notesBackupMessage = t('notesBackup.emptyLibrary');
-        return;
-      }
-      const content =
-        format === 'json' ? serializeReadingNotesBackup(items) : readingNotesBackupMarkdown(items);
-      const ext = format === 'json' ? 'json' : 'md';
-      const mimeType = format === 'json' ? 'application/json' : 'text/markdown';
-      const stamp = new Date().toISOString().slice(0, 10);
-      const filename = Capacitor.isNativePlatform()
-        ? `turnleaf-reading-notes-${Date.now()}.${ext}`
-        : `turnleaf-reading-notes-${stamp}.${ext}`;
-      const result = await exportTextDocument({
-        filename,
-        content,
-        mimeType,
-        copy,
-        copiedLabel:
-          format === 'json'
-            ? t('notesBackup.jsonBackupCopied')
-            : t('notesBackup.markdownBackupCopied'),
-      });
-      notesBackupMessage = result.message;
-      notesBackupFallback = result.fallbackText;
-    } catch (cause) {
-      notesBackupError = cause instanceof Error ? cause.message : t('notesBackup.readFailed');
-    } finally {
-      notesBackupBusy = false;
-    }
-  }
-
-  function selectNotesBackupOutput(): void {
-    const field = document.querySelector<HTMLTextAreaElement>('#turnleaf-notes-backup-output');
-    field?.focus();
-    field?.select();
-  }
-
-  async function restoreNotesFromRawJson(raw: string): Promise<void> {
-    if (notesBackupBusy) return;
-    notesBackupBusy = true;
-    notesBackupMessage = '';
-    notesBackupError = '';
-    try {
-      const parsed = parseReadingNotesBackup(raw);
-      if (parsed.books.length === 0) {
-        notesBackupMessage = t('notesBackup.backupEmpty');
-        return;
-      }
-      let restoredBookCount: number;
-      if (
-        'restoreReadingNotesBackup' in database &&
-        typeof database.restoreReadingNotesBackup === 'function'
-      ) {
-        restoredBookCount = await database.restoreReadingNotesBackup(parsed);
-      } else {
-        const existingPreferences =
-          'getPreferencesByPrefix' in database &&
-          typeof database.getPreferencesByPrefix === 'function'
-            ? ((await database.getPreferencesByPrefix(READING_NOTE_PREFERENCE_PREFIXES)) ??
-              new Map<string, string>())
-            : new Map<string, string>();
-        const restored = buildRestorePreferencesUpdate(parsed, existingPreferences);
-        restoredBookCount = restored.restoredBookCount;
-        if (
-          restored.updates.size > 0 &&
-          'setPreferences' in database &&
-          typeof database.setPreferences === 'function'
-        ) {
-          await database.setPreferences(restored.updates);
-        }
-      }
-      await refreshSavedNotesIndex();
-      notesBackupMessage =
-        restoredBookCount === 1
-          ? t('notesBackup.restoredCountOne', { count: restoredBookCount })
-          : t('notesBackup.restoredCountOther', { count: restoredBookCount });
-      pasteRestoreText = '';
-      showPasteRestore = false;
-    } catch (cause) {
-      notesBackupError = cause instanceof Error ? cause.message : t('notesBackup.restoreFailed');
-    } finally {
-      notesBackupBusy = false;
-    }
-  }
-
-  async function handleRestoreFileSelected(event: Event): Promise<void> {
-    const input = event.currentTarget as HTMLInputElement;
-    const file = input.files?.[0];
-    input.value = '';
-    if (!file) return;
-    try {
-      const text = await file.text();
-      await restoreNotesFromRawJson(text);
-    } catch {
-      notesBackupError = t('notesBackup.fileReadFailed');
     }
   }
 
@@ -9601,8 +9851,6 @@
         bookUrl={reading.url}
         bookId={reading.book.id}
         title={reading.book.title}
-        author={reading.book.author}
-        series={reading.book.series}
         defaultMode={mode}
         initialCfi={reading.cfi}
         initialXPath={reading.xpath}
@@ -10410,7 +10658,7 @@
       {/if}
     </div>
 
-    {#if loading}
+    {#if loading || (displayableBooks.length === 0 && refreshing)}
       <div
         id="library-results"
         role="region"
@@ -10426,7 +10674,9 @@
         >
           <path fill="currentColor" d="M12 4V2a10 10 0 0 0-7.07 17.07l1.42-1.42A8 8 0 1 1 12 4Z" />
         </svg>
-        <p class="text-sm">{t('library.openingSavedLibrary')}</p>
+        <p class="text-sm">
+          {loading ? t('library.openingSavedLibrary') : t('library.refreshing')}
+        </p>
       </div>
     {:else if displayableBooks.length === 0}
       <div
@@ -10752,9 +11002,7 @@
         <p class="min-w-0 break-words">
           {actionMenuBook.downloadPath
             ? t('bookActions.removedWarning')
-            : booksWithSavedNotes.has(actionMenuBook.id)
-              ? t('bookActions.removedWarningRetainedNotes')
-              : t('bookActions.removedNotesWarning')}
+            : t('bookActions.removedNotesWarning')}
         </p>
       </div>
     {:else if actionMenuBook.downloadPath && actionMenuBook.downloadOutdated}
@@ -10847,43 +11095,6 @@
           </svg>
           <span>{t('bookActions.downloadForOffline')}</span>
         </button>
-      {/if}
-      {#if booksWithSavedNotes.has(actionMenuBook.id)}
-        <button
-          class="btn btn-multiline min-h-11 preset-tonal-surface justify-start text-left"
-          type="button"
-          disabled={bookExportBusy}
-          onclick={() => actionMenuBook && void exportSingleBookNotes(actionMenuBook, 'markdown')}
-        >
-          <span>{t('bookActions.exportNotesMarkdown')}</span>
-        </button>
-        <button
-          class="btn btn-multiline min-h-11 preset-tonal-surface justify-start text-left"
-          type="button"
-          disabled={bookExportBusy}
-          onclick={() => actionMenuBook && void exportSingleBookNotes(actionMenuBook, 'json')}
-        >
-          <span>{t('bookActions.exportNotesJson')}</span>
-        </button>
-        <button
-          class="btn btn-multiline min-h-11 preset-tonal-surface justify-start text-left"
-          type="button"
-          disabled={bookExportBusy}
-          onclick={() =>
-            actionMenuBook && void exportSingleBookNotes(actionMenuBook, 'markdown', true)}
-        >
-          <span>{t('bookActions.copyNotes')}</span>
-        </button>
-        {#if bookExportMessage}
-          <p class="break-words text-sm text-surface-700-300" role="status">{bookExportMessage}</p>
-        {/if}
-        {#if bookExportFallback}
-          <label class="label">
-            <span class="label-text text-xs">{t('notesBackup.exportedReadingNotes')}</span>
-            <textarea class="textarea min-h-24 text-xs" readonly value={bookExportFallback}
-            ></textarea>
-          </label>
-        {/if}
       {/if}
       {#if actionMenuBook.syncProgress === false}
         <p class="px-2 text-sm">{t('bookActions.savedOnThisDevice')}</p>
@@ -11523,112 +11734,108 @@
           </dd>
         </div>
       </dl>
-
-      <div class="mt-5 rounded-xl preset-tonal-surface p-4">
-        <h4 class="text-sm font-medium">{t('settings.notesBackupTitle')}</h4>
-        <p class="mt-1 text-sm text-surface-700-300">
-          {t('settings.notesBackupDescription')}
-        </p>
-        <input
-          bind:this={restoreFileInput}
-          class="sr-only"
-          type="file"
-          accept=".json,application/json"
-          aria-label={t('settings.importNotesBackupAriaLabel')}
-          onchange={(event) => void handleRestoreFileSelected(event)}
-        />
-        <div class="mt-3 grid gap-2 sm:grid-cols-2">
-          <button
-            class="btn btn-multiline min-h-11 preset-tonal-primary"
-            type="button"
-            disabled={notesBackupBusy}
-            onclick={() => void exportLibraryNotes('json')}
-          >
-            {t('notesBackup.exportJsonBackup')}
-          </button>
+    </section>
+    <section class="mt-7" aria-labelledby="library-settings-notes-backup-title">
+      <h3 id="library-settings-notes-backup-title" class="text-lg font-medium">
+        {t('settings.notesBackupTitle')}
+      </h3>
+      <p class="mt-1 text-sm text-surface-700-300">
+        {t('settings.notesBackupDescription')}
+      </p>
+      <div class="mt-3 grid grid-cols-1 gap-2 sm:grid-cols-2">
+        <button
+          class="btn btn-multiline min-h-11 preset-tonal-surface"
+          type="button"
+          disabled={notesBackupBusy}
+          onclick={() => void exportLibraryNotesBackup(Capacitor.isNativePlatform())}
+        >
+          {Capacitor.isNativePlatform()
+            ? t('notesBackup.copyJsonBackup')
+            : t('notesBackup.exportJsonBackup')}
+        </button>
+        {#if !Capacitor.isNativePlatform()}
           <button
             class="btn btn-multiline min-h-11 preset-tonal-surface"
             type="button"
             disabled={notesBackupBusy}
-            onclick={() => void exportLibraryNotes('markdown')}
-          >
-            {t('reader.annotations.exportMarkdown')}
-          </button>
-          <button
-            class="btn btn-multiline min-h-11 preset-tonal-surface"
-            type="button"
-            disabled={notesBackupBusy}
-            onclick={() => void exportLibraryNotes('json', true)}
+            onclick={() => void exportLibraryNotesBackup(true)}
           >
             {t('notesBackup.copyJson')}
           </button>
-          <button
-            class="btn btn-multiline min-h-11 preset-tonal-surface"
-            type="button"
-            disabled={notesBackupBusy}
-            onclick={() => restoreFileInput?.click()}
-          >
-            {t('notesBackup.restoreJsonBackup')}
-          </button>
-        </div>
+        {/if}
+        <input
+          bind:this={notesBackupFileInput}
+          class="sr-only"
+          type="file"
+          accept=".json,application/json"
+          onchange={handleNotesBackupFileSelected}
+          tabindex="-1"
+        />
         <button
-          class="btn btn-multiline min-h-11 preset-tonal-surface mt-2 w-full"
+          class="btn btn-multiline min-h-11 preset-tonal-surface"
+          type="button"
+          disabled={notesBackupBusy}
+          onclick={() => notesBackupFileInput?.click()}
+        >
+          {t('notesBackup.restoreJsonBackup')}
+        </button>
+        <button
+          class="btn btn-multiline min-h-11 preset-tonal-surface"
           type="button"
           disabled={notesBackupBusy}
           onclick={() => (showPasteRestore = !showPasteRestore)}
         >
           {showPasteRestore ? t('notesBackup.hidePasteRestore') : t('notesBackup.pasteJsonBackup')}
         </button>
-        {#if showPasteRestore}
-          <div class="mt-3 grid gap-2">
-            <label class="label">
-              <span class="label-text text-xs">{t('notesBackup.pasteJsonLabel')}</span>
-              <textarea
-                class="textarea min-h-28 font-mono text-xs"
-                bind:value={pasteRestoreText}
-                placeholder={'{"format":"turnleaf-reading-notes","version":1,"books":[]}'}
-              ></textarea>
-            </label>
-            <button
-              class="btn btn-multiline min-h-11 preset-filled-primary-700-300"
-              type="button"
-              disabled={notesBackupBusy || !pasteRestoreText.trim()}
-              onclick={() => void restoreNotesFromRawJson(pasteRestoreText)}
-            >
-              {t('notesBackup.restorePastedJson')}
-            </button>
-          </div>
-        {/if}
-        {#if notesBackupMessage}
-          <p class="mt-2 break-words text-sm text-surface-700-300" role="status">
-            {notesBackupMessage}
-          </p>
-        {/if}
-        {#if notesBackupError}
-          <p class="mt-2 break-words text-sm text-error-700-300" role="alert">{notesBackupError}</p>
-        {/if}
-        {#if notesBackupFallback}
-          <div class="mt-3 grid gap-2">
-            <label class="label">
-              <span class="label-text text-xs">{t('notesBackup.exportedReadingNotes')}</span>
-              <textarea
-                id="turnleaf-notes-backup-output"
-                class="input min-h-36 w-full font-mono text-xs"
-                readonly
-                rows="8"
-                value={notesBackupFallback}
-                onclick={selectNotesBackupOutput}></textarea>
-            </label>
-            <button
-              class="btn btn-multiline min-h-11 preset-tonal-surface"
-              type="button"
-              onclick={selectNotesBackupOutput}
-            >
-              {t('diagnostics.selectAll')}
-            </button>
-          </div>
-        {/if}
       </div>
+      {#if showPasteRestore}
+        <div class="mt-3 grid gap-2">
+          <label class="label">
+            <span class="label-text text-xs">{t('notesBackup.pasteJsonLabel')}</span>
+            <textarea
+              class="textarea min-h-28 font-mono text-xs"
+              bind:value={pasteRestoreText}
+              placeholder={'{"format":"turnleaf-reading-notes","version":1,"books":[]}'}></textarea>
+          </label>
+          <button
+            class="btn btn-multiline min-h-11 preset-filled-primary-700-300"
+            type="button"
+            disabled={notesBackupBusy || !pasteRestoreText.trim()}
+            onclick={() => void restoreNotesFromRawJson(pasteRestoreText)}
+          >
+            {t('notesBackup.restorePastedJson')}
+          </button>
+        </div>
+      {/if}
+      {#if notesBackupMessage}
+        <p class="mt-2 break-words text-sm text-surface-700-300" role="status">
+          {notesBackupMessage}
+        </p>
+      {/if}
+      {#if notesBackupError}
+        <p class="mt-2 break-words text-sm text-error-700-300" role="alert">{notesBackupError}</p>
+      {/if}
+      {#if notesBackupFallback}
+        <div class="mt-3 grid gap-2">
+          <label class="label">
+            <span class="label-text text-xs">{t('notesBackup.exportedReadingNotes')}</span>
+            <textarea
+              id="turnleaf-notes-backup-output"
+              class="textarea min-h-36 w-full font-mono text-xs"
+              readonly
+              rows="8"
+              value={notesBackupFallback}
+              onclick={selectNotesBackupOutput}></textarea>
+          </label>
+          <button
+            class="btn btn-multiline min-h-11 preset-tonal-surface"
+            type="button"
+            onclick={selectNotesBackupOutput}
+          >
+            {t('notesBackup.selectAll')}
+          </button>
+        </div>
+      {/if}
     </section>
     {#if isAndroid}
       <section class="mt-7" aria-labelledby="library-settings-updates-title">
@@ -11842,7 +12049,6 @@
       confirmDisabled={downloadActive ||
         cleanupInProgress ||
         removingBook ||
-        notesBackupBusy ||
         savingServerAddress ||
         replacingApiKey ||
         transitioningConnection ||
@@ -11851,47 +12057,7 @@
       opener={activeConfirm.opener}
       onCancel={cancelLibraryConfirm}
       onConfirm={() => deleteServer(activeConfirm)}
-    >
-      {#snippet footer()}
-        <div class="mt-4 border-t border-surface-300-700 pt-4">
-          <div class="flex flex-wrap gap-2">
-            <button
-              class="btn btn-sm btn-multiline min-h-11 preset-tonal-primary"
-              type="button"
-              disabled={downloadActive || cleanupInProgress || deletingServer || notesBackupBusy}
-              onclick={() => void exportLibraryNotes('json')}
-            >
-              {t('notesBackup.exportJsonBackup')}
-            </button>
-            <button
-              class="btn btn-sm btn-multiline min-h-11 preset-tonal-surface"
-              type="button"
-              disabled={downloadActive || cleanupInProgress || deletingServer || notesBackupBusy}
-              onclick={() => void exportLibraryNotes('markdown')}
-            >
-              {t('reader.annotations.exportMarkdown')}
-            </button>
-          </div>
-          {#if notesBackupMessage}
-            <p class="mt-2 break-words text-sm text-surface-700-300" role="status">
-              {notesBackupMessage}
-            </p>
-          {/if}
-          {#if notesBackupError}
-            <p class="mt-2 break-words text-sm text-error-700-300" role="alert">
-              {notesBackupError}
-            </p>
-          {/if}
-          {#if notesBackupFallback}
-            <label class="label mt-2">
-              <span class="label-text text-xs">{t('notesBackup.exportedReadingNotes')}</span>
-              <textarea class="textarea min-h-24 text-xs" readonly value={notesBackupFallback}
-              ></textarea>
-            </label>
-          {/if}
-        </div>
-      {/snippet}
-    </ConfirmDialog>
+    />
   {/if}
 {/if}
 

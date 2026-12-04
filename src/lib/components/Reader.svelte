@@ -70,7 +70,6 @@
   } from '../reader/annotations';
   import {
     MAX_BOOKMARKS,
-    bookmarksMarkdown,
     hasCustomBookmarkLabel,
     mergeReaderPreferenceValue,
     parseBookmarks,
@@ -94,13 +93,6 @@
     type CurrentReaderLocation,
   } from '../reader/bookmark-range';
   import { readerPreferenceKeys } from '../reader/preferences';
-  import {
-    bookReadingNotesMarkdown,
-    exportTextDocument,
-    noteMetaPreferenceKey,
-    safeExportSlug,
-    serializeReadingNotesBackup,
-  } from '../reader/notes-backup';
   import {
     activeElement,
     focusFirstElement,
@@ -187,8 +179,6 @@
     bookUrl,
     bookId,
     title,
-    author = null,
-    series = null,
     defaultMode = defaultAppearance.mode,
     initialCfi = null,
     initialXPath = null,
@@ -205,8 +195,6 @@
     bookUrl: string;
     bookId: string;
     title: string;
-    author?: string | null;
-    series?: string | null;
     defaultMode?: Appearance['mode'];
     initialCfi?: string | null;
     initialXPath?: string | null;
@@ -297,12 +285,6 @@
   let exportMessage = $state('');
   let exportFallback = $state('');
   let exporting = $state(false);
-  let bookmarkExportMessage = $state('');
-  let bookmarkExportFallback = $state('');
-  let exportingBookmarks = $state(false);
-  let errorExportMessage = $state('');
-  let errorExportFallback = $state('');
-  let exportingErrorNotes = $state(false);
   let selectionMessage = $state('');
   let selectedText = $state<ReaderSelection | null>(null);
   let selectedTextGroup = $state<HTMLElement | null>(null);
@@ -999,8 +981,6 @@
   $effect(() => {
     if (!bookmarksVisible || !bookmarksScrollContainer) return;
     void bookmarkLimitMessage;
-    void bookmarkExportMessage;
-    void bookmarkExportFallback;
     void bookmarks.length;
     const scrollContainer = bookmarksScrollContainer;
     const listElement = bookmarksListElement;
@@ -1039,8 +1019,6 @@
       await tick();
       if (destroyed) return;
       error = '';
-      errorExportMessage = '';
-      errorExportFallback = '';
       await enableNativeReaderChrome();
       await openReaderSession();
       if (destroyed) return;
@@ -1351,8 +1329,6 @@
   function dismissError(): void {
     if (!canDismissError()) return;
     error = '';
-    errorExportMessage = '';
-    errorExportFallback = '';
     const opener = errorOpener;
     errorOpener = null;
     blurIfFocusedInside(errorPanel);
@@ -1528,8 +1504,6 @@
     focusedBookmarkIndex = -1;
     editingBookmarkId = null;
     bookmarkMessage = '';
-    bookmarkExportMessage = '';
-    bookmarkExportFallback = '';
     bookmarkLimitMessage = '';
     const opener = bookmarksOpener;
     bookmarksOpener = null;
@@ -1760,8 +1734,6 @@
     resetScrubberInteraction();
     editingBookmarkId = null;
     bookmarkMessage = '';
-    bookmarkExportMessage = '';
-    bookmarkExportFallback = '';
     bookmarkLimitMessage = '';
     if (!hasSelectionDraft()) {
       selectedText = null;
@@ -3021,11 +2993,6 @@
   );
   const pageBookmarked = $derived(visibleBookmarks.length > 0);
 
-  function queueNoteMetadata(): void {
-    if (!bookmarks.length && !annotations.length) return;
-    queuePreference(noteMetaPreferenceKey(bookId), JSON.stringify({ title, author, series }));
-  }
-
   function toggleCurrentBookmark(): void {
     if (!location) return;
     const current = readerLocation(location);
@@ -3063,7 +3030,6 @@
     bookmarkMessage = '';
     bookmarkLimitMessage = '';
     queuePreference(preferenceKeys.bookmarks, serializeLocations(bookmarks));
-    queueNoteMetadata();
     if (controlsVisible) resumeChromeHide();
   }
 
@@ -3077,7 +3043,6 @@
     bookmarks = renameBookmark(bookmarks, bookmark.id, bookmarkDraft);
     editingBookmarkId = null;
     queuePreference(preferenceKeys.bookmarks, serializeLocations(bookmarks));
-    queueNoteMetadata();
     focusReaderTarget(() => bookmarksPanel, 'bookmark-rename', bookmark.id);
   }
 
@@ -3256,7 +3221,6 @@
       ? t('reader.annotations.highlightAndNoteSaved')
       : t('reader.annotations.highlightSaved');
     queuePreference(preferenceKeys.annotations, serializeAnnotations(annotations));
-    queueNoteMetadata();
     if (unmountedSelection) {
       if (!filteredAnnotations.some((entry) => entry.id === saved.id)) {
         clearAnnotationFilters();
@@ -3300,7 +3264,6 @@
     editingAnnotationId = null;
     annotationLimitMessage = '';
     queuePreference(preferenceKeys.annotations, serializeAnnotations(annotations));
-    queueNoteMetadata();
     const stillVisible = filteredAnnotations.some((entry) => entry.id === annotation.id);
     focusReaderTarget(
       () => annotationsPanel,
@@ -3468,7 +3431,7 @@
       defaultChapter: t('reader.annotations.savedTitle'),
       heading: t('reader.annotations.markdownHeading', { title: cleanExportTitle }),
     });
-    const name = safeExportSlug(title);
+    const name = title.replace(/[^a-z0-9]+/gi, '-').replace(/^-|-$/g, '') || 'book';
     try {
       if (copy) {
         await navigator.clipboard.writeText(markdown);
@@ -3509,71 +3472,6 @@
       exportMessage = t('reader.annotations.copyFallback');
     } finally {
       exporting = false;
-    }
-  }
-
-  async function exportBookmarks(copy = false): Promise<void> {
-    if (!bookmarks.length || exportingBookmarks) return;
-    bookmarkExportMessage = '';
-    bookmarkExportFallback = '';
-    exportingBookmarks = true;
-    const markdown = bookmarksMarkdown(title, bookmarks);
-    const name = safeExportSlug(title);
-    try {
-      const filename = Capacitor.isNativePlatform()
-        ? `${name}-bookmarks-${Date.now()}.md`
-        : `${name}-bookmarks.md`;
-      const result = await exportTextDocument({
-        filename,
-        content: markdown,
-        mimeType: 'text/markdown',
-        copy,
-        copiedLabel: t('reader.annotations.markdownCopied'),
-      });
-      bookmarkExportMessage = result.message;
-      bookmarkExportFallback = result.fallbackText;
-    } finally {
-      exportingBookmarks = false;
-    }
-  }
-
-  async function exportReaderErrorNotes(format: 'markdown' | 'json', copy = false): Promise<void> {
-    if ((!bookmarks.length && !annotations.length) || exportingErrorNotes) return;
-    errorExportMessage = '';
-    errorExportFallback = '';
-    exportingErrorNotes = true;
-    const name = safeExportSlug(title);
-    const content =
-      format === 'json'
-        ? serializeReadingNotesBackup([
-            {
-              bookId,
-              title,
-              author,
-              series,
-              bookmarks,
-              annotations,
-            },
-          ])
-        : bookReadingNotesMarkdown(title, bookmarks, annotations, { author, series });
-    const ext = format === 'json' ? 'json' : 'md';
-    const mimeType = format === 'json' ? 'application/json' : 'text/markdown';
-    try {
-      const filename = Capacitor.isNativePlatform()
-        ? `${name}-reading-notes-${Date.now()}.${ext}`
-        : `${name}-reading-notes.${ext}`;
-      const result = await exportTextDocument({
-        filename,
-        content,
-        mimeType,
-        copy,
-        copiedLabel:
-          format === 'json' ? t('notesBackup.jsonCopied') : t('reader.annotations.markdownCopied'),
-      });
-      errorExportMessage = result.message;
-      errorExportFallback = result.fallbackText;
-    } finally {
-      exportingErrorNotes = false;
     }
   }
 
@@ -6567,40 +6465,12 @@
           <p class="sr-only" role="status">{bookmarkMessage}</p>
 
           <section class="mt-5" aria-labelledby="reader-bookmark-list-title">
-            <div class="flex flex-wrap items-center gap-2">
-              <h3
-                id="reader-bookmark-list-title"
-                class="text-sm font-semibold uppercase tracking-wide"
-              >
-                {t('reader.bookmarks.listTitle')}
-              </h3>
-              <button
-                class="btn btn-sm btn-multiline preset-tonal-surface preset-outlined-surface-300-700"
-                type="button"
-                onclick={() => void exportBookmarks()}
-                disabled={bookmarks.length === 0 || exportingBookmarks}
-              >
-                {t('reader.annotations.exportMarkdown')}
-              </button>
-              <button
-                class="btn btn-sm btn-multiline preset-tonal-surface preset-outlined-surface-300-700"
-                type="button"
-                onclick={() => void exportBookmarks(true)}
-                disabled={bookmarks.length === 0 || exportingBookmarks}
-              >
-                {t('reader.annotations.copyMarkdown')}
-              </button>
-            </div>
-            {#if bookmarkExportMessage}
-              <p class="mt-1 text-sm" role="status">{bookmarkExportMessage}</p>
-            {/if}
-            {#if bookmarkExportFallback}
-              <label class="label mt-2">
-                <span class="label-text">{t('reader.bookmarks.exportedMarkdown')}</span>
-                <textarea class="textarea min-h-24" readonly value={bookmarkExportFallback}
-                ></textarea>
-              </label>
-            {/if}
+            <h3
+              id="reader-bookmark-list-title"
+              class="text-sm font-semibold uppercase tracking-wide"
+            >
+              {t('reader.bookmarks.listTitle')}
+            </h3>
             {#if bookmarks.length === 0}
               <p class="mt-2 text-sm">{t('reader.bookmarks.empty')}</p>
             {:else}
@@ -7494,48 +7364,6 @@
             {t('common.back')}
           </button>
         </div>
-        {#if startupOpenFailed && (bookmarks.length > 0 || annotations.length > 0)}
-          <div class="mt-4 rounded-lg preset-tonal-surface p-3 text-left">
-            <p class="text-sm text-surface-950-50">
-              {t('reader.error.savedNotesAvailable')}
-            </p>
-            <div class="mt-2 flex flex-wrap gap-2">
-              <button
-                class="btn btn-sm preset-tonal-primary"
-                type="button"
-                disabled={exportingErrorNotes}
-                onclick={() => void exportReaderErrorNotes('markdown')}
-              >
-                {t('reader.annotations.exportMarkdown')}
-              </button>
-              <button
-                class="btn btn-sm preset-tonal-surface"
-                type="button"
-                disabled={exportingErrorNotes}
-                onclick={() => void exportReaderErrorNotes('json')}
-              >
-                {t('notesBackup.exportJson')}
-              </button>
-              <button
-                class="btn btn-sm preset-tonal-surface"
-                type="button"
-                disabled={exportingErrorNotes}
-                onclick={() => void exportReaderErrorNotes('markdown', true)}
-              >
-                {t('reader.annotations.copyMarkdown')}
-              </button>
-            </div>
-            {#if errorExportMessage}
-              <p class="mt-2 text-sm" role="status">{errorExportMessage}</p>
-            {/if}
-            {#if errorExportFallback}
-              <label class="label mt-2">
-                <span class="label-text">{t('notesBackup.exportedReadingNotes')}</span>
-                <textarea class="textarea min-h-24" readonly value={errorExportFallback}></textarea>
-              </label>
-            {/if}
-          </div>
-        {/if}
       </div>
     </div>
   {/if}

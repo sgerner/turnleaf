@@ -1,6 +1,57 @@
 import type { PartialMessages } from './en';
 
 export const es: PartialMessages = {
+  'settings.notesBackupTitle': 'Copia de seguridad de notas de lectura',
+  'settings.notesBackupDescription':
+    'Exporta marcadores y resaltados como JSON. En la web se descarga un archivo; en el móvil se copia la copia de seguridad. Al restaurar, se añaden notas y se conservan las entradas guardadas.',
+  'notesBackup.exportJsonBackup': 'Exportar copia JSON',
+  'notesBackup.copyJson': 'Copiar JSON',
+  'notesBackup.copyJsonBackup': 'Copiar copia JSON',
+  'notesBackup.restoreJsonBackup': 'Restaurar copia JSON',
+  'notesBackup.pasteJsonBackup': 'Pegar copia JSON',
+  'notesBackup.hidePasteRestore': 'Ocultar restauración de JSON pegado',
+  'notesBackup.pasteJsonLabel': 'Pegar JSON de notas de lectura de Turnleaf',
+  'notesBackup.restorePastedJson': 'Restaurar JSON pegado',
+  'notesBackup.exportedReadingNotes': 'Notas de lectura exportadas',
+  'notesBackup.selectAll': 'Seleccionar todo',
+  'notesBackup.copied': 'Se copió el JSON de las notas de lectura al portapapeles.',
+  'notesBackup.downloaded': 'Se descargó la copia JSON de las notas de lectura.',
+  'notesBackup.copyFallback':
+    'El portapapeles no está disponible. Selecciona y copia el texto del campo siguiente.',
+  'notesBackup.emptyLibrary': 'Aún no hay marcadores ni resaltados guardados para exportar.',
+  'notesBackup.emptyBackup': 'El archivo de copia no contiene marcadores ni resaltados.',
+  'notesBackup.restoredOne': 'Se restauraron marcadores y notas de {count} libro.',
+  'notesBackup.restoredOther': 'Se restauraron marcadores y notas de {count} libros.',
+  'notesBackup.readFailed': 'Turnleaf no pudo leer los marcadores y notas guardados.',
+  'notesBackup.restoreFailed': 'Turnleaf no pudo restaurar la copia de las notas de lectura.',
+  'notesBackup.fileReadFailed': 'No se pudo leer el archivo de copia seleccionado.',
+  'notesBackup.error.tooLarge':
+    'El archivo de copia es demasiado grande para importarlo de forma segura.',
+  'notesBackup.error.invalidJson': 'El archivo de copia no contiene JSON válido.',
+  'notesBackup.error.notObject':
+    'El archivo no contiene un objeto de copia de notas de lectura de Turnleaf.',
+  'notesBackup.error.unsupportedFormat':
+    'Formato no compatible. Selecciona una copia JSON de notas de lectura de Turnleaf.',
+  'notesBackup.error.missingBooks': 'Falta la lista de libros en el archivo de copia.',
+  'notesBackup.error.tooManyBooks': 'El archivo de copia contiene demasiados libros.',
+  'notesBackup.error.invalidBookEntry':
+    'El archivo de copia contiene una entrada de libro no válida.',
+  'notesBackup.error.invalidBookId':
+    'El archivo de copia contiene un identificador de libro no válido.',
+  'notesBackup.error.bookmarksNotArray': 'Los marcadores de "{bookId}" deben ser una matriz JSON.',
+  'notesBackup.error.annotationsNotArray':
+    'Las anotaciones de "{bookId}" deben ser una matriz JSON.',
+  'notesBackup.error.tooManyBookmarks': 'La copia contiene demasiados marcadores para "{bookId}".',
+  'notesBackup.error.tooManyAnnotations':
+    'La copia contiene demasiadas anotaciones para "{bookId}".',
+  'notesBackup.error.invalidServerFingerprint':
+    'El archivo de copia no incluye una identidad de servidor válida.',
+  'notesBackup.error.serverIdentityUnavailable':
+    'Turnleaf no pudo verificar la identidad del servidor guardado. Vuelve a conectarte e inténtalo de nuevo.',
+  'notesBackup.error.serverMismatch':
+    'Esta copia pertenece a otro servidor o cuenta de Kavita. No se modificó ninguna nota.',
+  'notesBackup.error.noMatchingBooks': 'Esta copia no contiene notas para el servidor conectado.',
+
   // Common actions
   'common.cancel': 'Cancelar',
   'common.close': 'Cerrar',
@@ -38,12 +89,6 @@ export const es: PartialMessages = {
     'Turnleaf no pudo abrir sus datos locales. Reintenta primero; restablecer es el último recurso y borra el progreso de lectura y la configuración guardados.',
   'app.error.databaseResetFailed':
     'No se pudieron restablecer los datos locales. Tus archivos EPUB descargados se mantuvieron; inténtalo de nuevo o reinstala la aplicación.',
-  'app.error.notesRestoreFailed':
-    'Se restablecieron los datos locales, pero Turnleaf no pudo restaurar tus marcadores y notas guardados. Exporta o copia una copia de seguridad abajo, o reintenta restaurarlos.',
-  'app.salvagedHeldInMemory':
-    'Tus marcadores y notas recuperados siguen en memoria. Exporta o copia una copia de seguridad antes de cerrar Turnleaf, o reintenta guardarlos.',
-  'app.salvagedFoundBeforeReset':
-    'Se encontraron marcadores o notas legibles y se conservarán si es posible. Exporta una copia de seguridad antes de restablecer los datos locales.',
 
   // Onboarding & reconnect
   'onboarding.defaultLibraryName': 'Libros',
@@ -363,19 +408,12 @@ export const es: PartialMessages = {
   'library.msg.previousAuthKeyRemoved':
     'Se eliminó la clave de autenticación anterior de este dispositivo.',
   'library.msg.serverRemoved': 'Servidor eliminado. Añádelo de nuevo para explorar la biblioteca.',
-  'library.msg.serverRemovedLeftoverFiles':
-    'Servidor eliminado. Algunos archivos EPUB descargados permanecieron en el almacenamiento del dispositivo.',
-  'library.msg.unavailableExportNotes':
-    '{title} ya no está disponible en Kavita. Exporta tus marcadores y notas guardados desde Acciones del libro.',
-  'library.msg.unavailableNoNotes': '{title} ya no está disponible en Kavita.',
 
   // Book actions modal
   'bookActions.eyebrow': 'Acciones del libro',
   'bookActions.closeAriaLabel': 'Cerrar acciones del libro',
   'bookActions.removedWarning':
     'Eliminado del servidor. Eliminar esta descarga borra tu copia guardada y no podrá descargarse de nuevo desde Kavita.',
-  'bookActions.removedWarningRetainedNotes':
-    'Eliminado del servidor. Tu descarga local se eliminó y no podrá descargarse de nuevo desde Kavita. Los marcadores y notas guardados aún pueden exportarse abajo.',
   'bookActions.removedNotesWarning':
     'Eliminado del servidor. Los marcadores, notas y el historial de lectura locales siguen guardados en este dispositivo y no podrá descargarse de nuevo desde Kavita.',
   'bookActions.outdatedWarning':
@@ -384,9 +422,6 @@ export const es: PartialMessages = {
   'bookActions.downloadAndOpen': 'Descargar y abrir',
   'bookActions.updateDownload': 'Actualizar descarga',
   'bookActions.downloadForOffline': 'Descargar para leer sin conexión',
-  'bookActions.exportNotesMarkdown': 'Exportar notas (Markdown)',
-  'bookActions.exportNotesJson': 'Exportar notas (JSON)',
-  'bookActions.copyNotes': 'Copiar notas',
   'bookActions.savedOnThisDevice': 'Guardado en este dispositivo',
   'bookActions.syncFurthestRead': 'Sincronizar lectura más avanzada',
   'bookActions.filterBySeries': 'Filtrar por serie: {series}',
@@ -504,11 +539,6 @@ export const es: PartialMessages = {
   'settings.removeAllDownloads': 'Eliminar todos los libros descargados',
   'settings.downloadedStorage': 'Espacio de descargas',
   'settings.megabytes': '{value} MB',
-  'settings.continueToOnboarding': 'Continuar a la configuración inicial',
-  'settings.notesBackupTitle': 'Copia de seguridad de notas de lectura',
-  'settings.notesBackupDescription':
-    'Los marcadores, resaltados y notas permanecen en este dispositivo y no se envían a Kavita. Expórtalos como JSON o Markdown, o restaura una copia de seguridad JSON.',
-  'settings.importNotesBackupAriaLabel': 'Importar copia de seguridad JSON de notas de lectura',
   'settings.updatesTitle': 'Actualizaciones de la aplicación',
   'settings.updatesDescription':
     'Versión instalada: {version}. Comprueba GitHub Releases para buscar un APK de Android firmado más reciente.',
@@ -529,15 +559,9 @@ export const es: PartialMessages = {
     'No se pudo conectar con GitHub Releases. Comprueba tu conexión a internet o abre GitHub Releases.',
   'settings.deleteServerConfirmTitle': '¿Eliminar este servidor?',
   'settings.deleteServerConfirmBody':
-    'Esto elimina la conexión del servidor, los libros descargados, las portadas en caché y el progreso local de este dispositivo. Exporta primero tus marcadores y notas de lectura si quieres conservar una copia de seguridad.',
+    'Esto elimina la conexión del servidor, los libros descargados, las portadas en caché y el progreso local de este dispositivo.',
   'settings.deleting': 'Eliminando…',
   'settings.deleteNow': 'Eliminar ahora',
-  'settings.error.deleteServerBusy':
-    'Espera a que termine la descarga o limpieza actual antes de eliminar el servidor.',
-  'settings.error.deleteServerFilesRemainingOne':
-    'Se eliminó la conexión del servidor, pero no se pudo eliminar {count} archivo EPUB descargado ({names}). Reintenta Eliminar servidor para borrar los archivos restantes o continúa a la configuración inicial.',
-  'settings.error.deleteServerFilesRemainingOther':
-    'Se eliminó la conexión del servidor, pero no se pudieron eliminar {count} archivos EPUB descargados ({names}). Reintenta Eliminar servidor para borrar los archivos restantes o continúa a la configuración inicial.',
   'settings.error.deleteServerPartial':
     'Se eliminó la clave de autenticación, pero no se pudo borrar la configuración local del servidor. Reintenta Eliminar servidor para terminar.',
   'settings.error.deleteServerCredentialFailed':
@@ -710,7 +734,6 @@ export const es: PartialMessages = {
   'reader.bookmarks.recentTitle': 'Ubicaciones recientes',
   'reader.bookmarks.recentEmpty': 'Los cambios de página recientes aparecerán aquí.',
   'reader.bookmarks.currentPage': 'página actual',
-  'reader.bookmarks.exportedMarkdown': 'Markdown de marcadores exportado',
 
   // Reader highlights & notes panel
   'reader.annotations.title': 'Resaltados y notas',
@@ -791,55 +814,6 @@ export const es: PartialMessages = {
     'La ubicación de lectura anterior ya no está disponible en el EPUB actual.',
   'reader.error.pageDisplayFailed':
     'No se pudo mostrar esta página. Intenta volver a abrir el libro.',
-  'reader.error.savedNotesAvailable':
-    'Los marcadores o notas guardados de este libro siguen almacenados en este dispositivo.',
-
-  // Reading notes backup & export
-  'notesBackup.exportJsonBackup': 'Exportar copia JSON',
-  'notesBackup.exportJson': 'Exportar JSON',
-  'notesBackup.copyJson': 'Copiar JSON',
-  'notesBackup.restoreJsonBackup': 'Restaurar copia JSON',
-  'notesBackup.pasteJsonBackup': 'Pegar copia JSON',
-  'notesBackup.hidePasteRestore': 'Ocultar restauración por pegado JSON',
-  'notesBackup.pasteJsonLabel': 'Pegar JSON de notas de lectura de Turnleaf',
-  'notesBackup.restorePastedJson': 'Restaurar JSON pegado',
-  'notesBackup.exportedReadingNotes': 'Notas de lectura exportadas',
-  'notesBackup.copiedToClipboard': 'Copiado al portapapeles.',
-  'notesBackup.copiedBackup': 'Copia de seguridad de notas de lectura copiada al portapapeles.',
-  'notesBackup.jsonCopied': 'JSON copiado.',
-  'notesBackup.jsonBackupCopied': 'JSON de notas de lectura copiado al portapapeles.',
-  'notesBackup.markdownBackupCopied': 'Markdown de notas de lectura copiado al portapapeles.',
-  'notesBackup.clipboardUnavailable':
-    'El portapapeles no está disponible. Selecciona y copia el texto del campo de abajo.',
-  'notesBackup.downloadedFile': 'Se descargó {filename}.',
-  'notesBackup.documentsFailedCopied':
-    'No se pudo escribir en Documentos; se copió al portapapeles en su lugar. También puedes copiarlo desde el campo de abajo.',
-  'notesBackup.documentsFailedFallback':
-    'No se pudo escribir en Documentos. Copia el texto exportado desde el campo de abajo.',
-  'notesBackup.emptyForBook': 'No hay marcadores ni resaltados guardados para este libro.',
-  'notesBackup.emptyLibrary': 'Aún no hay marcadores ni resaltados guardados para exportar.',
-  'notesBackup.backupEmpty':
-    'El archivo de copia de seguridad no contenía marcadores ni resaltados.',
-  'notesBackup.restoredCountOne': 'Se restauraron los marcadores y notas de {count} libro.',
-  'notesBackup.restoredCountOther': 'Se restauraron los marcadores y notas de {count} libros.',
-  'notesBackup.exportFailed': 'No se pudieron exportar los marcadores y notas.',
-  'notesBackup.readFailed': 'Turnleaf no pudo leer los marcadores y notas guardados.',
-  'notesBackup.restoreFailed':
-    'Turnleaf no pudo restaurar la copia de seguridad de notas de lectura.',
-  'notesBackup.fileReadFailed': 'No se pudo leer el archivo de copia de seguridad seleccionado.',
-  'notesBackup.error.invalidJson': 'El archivo de copia de seguridad no es un JSON válido.',
-  'notesBackup.error.notObject':
-    'El archivo de copia de seguridad no contiene un objeto válido de notas de Turnleaf.',
-  'notesBackup.error.unsupportedFormat':
-    'Formato de copia no compatible. Selecciona una copia JSON de notas de lectura de Turnleaf.',
-  'notesBackup.error.missingBooks': 'Al archivo de copia de seguridad le falta la lista de libros.',
-  'notesBackup.error.invalidBookEntry':
-    'El archivo de copia de seguridad contiene una entrada de libro no válida.',
-  'notesBackup.error.invalidBookId':
-    'El archivo de copia de seguridad contiene un identificador de libro no válido.',
-  'notesBackup.error.bookmarksNotArray': 'Los marcadores de "{bookId}" deben ser un arreglo JSON.',
-  'notesBackup.error.annotationsNotArray':
-    'Las anotaciones de "{bookId}" deben ser un arreglo JSON.',
 
   // Reader illustration viewer
   'reader.imageViewer.title': 'Visor de ilustraciones',

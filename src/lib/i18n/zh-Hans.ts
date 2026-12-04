@@ -1,6 +1,47 @@
 import type { PartialMessages } from './en';
 
 export const zhHans: PartialMessages = {
+  'settings.notesBackupTitle': '阅读笔记备份',
+  'settings.notesBackupDescription':
+    '将书签和高亮导出为 JSON。网页端会下载文件；移动端会复制备份。恢复时会添加笔记并保留已保存的条目。',
+  'notesBackup.exportJsonBackup': '导出 JSON 备份',
+  'notesBackup.copyJson': '复制 JSON',
+  'notesBackup.copyJsonBackup': '复制 JSON 备份',
+  'notesBackup.restoreJsonBackup': '恢复 JSON 备份',
+  'notesBackup.pasteJsonBackup': '粘贴 JSON 备份',
+  'notesBackup.hidePasteRestore': '隐藏粘贴 JSON 恢复区',
+  'notesBackup.pasteJsonLabel': '粘贴 Turnleaf 阅读笔记 JSON',
+  'notesBackup.restorePastedJson': '恢复已粘贴的 JSON',
+  'notesBackup.exportedReadingNotes': '已导出的阅读笔记',
+  'notesBackup.selectAll': '全选',
+  'notesBackup.copied': '阅读笔记 JSON 已复制到剪贴板。',
+  'notesBackup.downloaded': '阅读笔记 JSON 备份已下载。',
+  'notesBackup.copyFallback': '剪贴板不可用。请在下方文本框中选择并复制内容。',
+  'notesBackup.emptyLibrary': '目前没有可导出的已保存书签或高亮。',
+  'notesBackup.emptyBackup': '备份文件中没有书签或高亮。',
+  'notesBackup.restoredOne': '已恢复 {count} 本书的书签和笔记。',
+  'notesBackup.restoredOther': '已恢复 {count} 本书的书签和笔记。',
+  'notesBackup.readFailed': 'Turnleaf 无法读取已保存的书签和笔记。',
+  'notesBackup.restoreFailed': 'Turnleaf 无法恢复阅读笔记备份。',
+  'notesBackup.fileReadFailed': '无法读取所选备份文件。',
+  'notesBackup.error.tooLarge': '备份文件过大，无法安全导入。',
+  'notesBackup.error.invalidJson': '备份文件不是有效的 JSON。',
+  'notesBackup.error.notObject': '文件中没有 Turnleaf 阅读笔记备份对象。',
+  'notesBackup.error.unsupportedFormat': '不支持此备份格式。请选择 Turnleaf 阅读笔记 JSON 备份。',
+  'notesBackup.error.missingBooks': '备份文件缺少书籍列表。',
+  'notesBackup.error.tooManyBooks': '备份文件包含的书籍过多。',
+  'notesBackup.error.invalidBookEntry': '备份文件包含无效的书籍条目。',
+  'notesBackup.error.invalidBookId': '备份文件包含无效的书籍标识。',
+  'notesBackup.error.bookmarksNotArray': '“{bookId}”的书签必须是 JSON 数组。',
+  'notesBackup.error.annotationsNotArray': '“{bookId}”的批注必须是 JSON 数组。',
+  'notesBackup.error.tooManyBookmarks': '备份中“{bookId}”的书签过多。',
+  'notesBackup.error.tooManyAnnotations': '备份中“{bookId}”的批注过多。',
+  'notesBackup.error.invalidServerFingerprint': '备份文件缺少有效的服务器身份信息。',
+  'notesBackup.error.serverIdentityUnavailable':
+    'Turnleaf 无法验证已保存的服务器身份。请重新连接后再试。',
+  'notesBackup.error.serverMismatch': '此备份属于其他 Kavita 服务器或账户。没有更改任何笔记。',
+  'notesBackup.error.noMatchingBooks': '此备份不包含当前连接服务器的笔记。',
+
   // Common actions
   'common.cancel': '取消',
   'common.close': '关闭',
@@ -37,12 +78,6 @@ export const zhHans: PartialMessages = {
     'Turnleaf 无法打开本地数据。请先重试；重置为最后手段，会清除已保存的阅读进度和设置。',
   'app.error.databaseResetFailed':
     '无法重置本地数据。您已下载的 EPUB 文件仍保留在原位；请重试或重新安装应用。',
-  'app.error.notesRestoreFailed':
-    '本地数据已重置，但 Turnleaf 无法恢复已保存的书签和笔记。请在下方导出或复制备份，或重试恢复。',
-  'app.salvagedHeldInMemory':
-    '已挽救的书签和笔记仍保留在内存中。关闭 Turnleaf 前请先导出或复制备份，或重试保存。',
-  'app.salvagedFoundBeforeReset':
-    '检测到可读取的书签或笔记，系统将尽力保留。重置本地数据前请先导出备份。',
 
   // Onboarding & reconnect
   'onboarding.defaultLibraryName': '书籍',
@@ -315,19 +350,12 @@ export const zhHans: PartialMessages = {
   'library.msg.serverAddressUpdated': '服务器地址已更新。',
   'library.msg.previousAuthKeyRemoved': '已从本设备移除旧的认证密钥。',
   'library.msg.serverRemoved': '服务器已移除。重新添加后即可浏览书库。',
-  'library.msg.serverRemovedLeftoverFiles':
-    '服务器已移除。部分已下载的 EPUB 文件仍留在设备存储中。',
-  'library.msg.unavailableExportNotes':
-    '《{title}》已无法从 Kavita 获取。请在“书籍操作”中导出已保存的书签和笔记。',
-  'library.msg.unavailableNoNotes': '《{title}》已无法从 Kavita 获取。',
 
   // Book actions modal
   'bookActions.eyebrow': '书籍操作',
   'bookActions.closeAriaLabel': '关闭书籍操作',
   'bookActions.removedWarning':
     '已从服务器移除。移除此下载将删除您的本地副本，且无法再次从 Kavita 下载。',
-  'bookActions.removedWarningRetainedNotes':
-    '已从服务器移除。本地下载已删除，且无法再次从 Kavita 下载。已保存的书签和笔记仍可在下方导出。',
   'bookActions.removedNotesWarning':
     '已从服务器移除。本地书签、笔记和阅读历史仍保存在本设备，且无法再次从 Kavita 下载。',
   'bookActions.outdatedWarning':
@@ -336,9 +364,6 @@ export const zhHans: PartialMessages = {
   'bookActions.downloadAndOpen': '下载并打开',
   'bookActions.updateDownload': '更新下载',
   'bookActions.downloadForOffline': '下载以离线阅读',
-  'bookActions.exportNotesMarkdown': '导出笔记 (Markdown)',
-  'bookActions.exportNotesJson': '导出笔记 (JSON)',
-  'bookActions.copyNotes': '复制笔记',
   'bookActions.savedOnThisDevice': '保存在本设备',
   'bookActions.syncFurthestRead': '同步至最远阅读进度',
   'bookActions.filterBySeries': '按系列筛选：{series}',
@@ -448,11 +473,6 @@ export const zhHans: PartialMessages = {
   'settings.removeAllDownloads': '移除全部已下载书籍',
   'settings.downloadedStorage': '已下载占用空间',
   'settings.megabytes': '{value} MB',
-  'settings.continueToOnboarding': '继续前往引导页',
-  'settings.notesBackupTitle': '阅读笔记备份',
-  'settings.notesBackupDescription':
-    '书签、高亮和笔记仅保存在本设备，不会发送至 Kavita。可将其导出为 JSON 或 Markdown，或恢复 JSON 备份。',
-  'settings.importNotesBackupAriaLabel': '导入阅读笔记 JSON 备份',
   'settings.updatesTitle': '应用更新',
   'settings.updatesDescription':
     '当前版本：{version}。检查 GitHub Releases 是否有更新的已签名 Android APK。',
@@ -472,14 +492,9 @@ export const zhHans: PartialMessages = {
     '无法连接到 GitHub Releases。请检查互联网连接或打开 GitHub Releases。',
   'settings.deleteServerConfirmTitle': '确定要删除此服务器吗？',
   'settings.deleteServerConfirmBody':
-    '这将从本设备移除服务器连接、已下载的书籍、缓存的封面以及本地阅读进度。如需保留备份，请先导出书签和阅读笔记。',
+    '这将从本设备移除服务器连接、已下载的书籍、缓存的封面以及本地阅读进度。',
   'settings.deleting': '正在删除…',
   'settings.deleteNow': '立即删除',
-  'settings.error.deleteServerBusy': '请等待当前下载或清理完成后再删除服务器。',
-  'settings.error.deleteServerFilesRemainingOne':
-    '服务器连接已移除，但有 {count} 个已下载的 EPUB 文件无法删除（{names}）。请重试“删除服务器”以清理剩余文件，或继续前往引导页。',
-  'settings.error.deleteServerFilesRemainingOther':
-    '服务器连接已移除，但有 {count} 个已下载的 EPUB 文件无法删除（{names}）。请重试“删除服务器”以清理剩余文件，或继续前往引导页。',
   'settings.error.deleteServerPartial':
     '认证密钥已移除，但无法清除本地服务器配置。请重试“删除服务器”以完成清理。',
   'settings.error.deleteServerCredentialFailed':
@@ -645,7 +660,6 @@ export const zhHans: PartialMessages = {
   'reader.bookmarks.recentTitle': '最近位置',
   'reader.bookmarks.recentEmpty': '最近的翻页位置会显示在这里。',
   'reader.bookmarks.currentPage': '当前页',
-  'reader.bookmarks.exportedMarkdown': '已导出的书签 Markdown',
 
   // Reader highlights & notes panel
   'reader.annotations.title': '高亮与笔记',
@@ -717,46 +731,6 @@ export const zhHans: PartialMessages = {
   'reader.error.linkLocationUnavailable': '当前 EPUB 中已无法找到跳转链接前的位置。',
   'reader.error.previousLocationUnavailable': '当前 EPUB 中已无法找到上一处阅读位置。',
   'reader.error.pageDisplayFailed': '无法显示此页。请尝试重新打开书籍。',
-  'reader.error.savedNotesAvailable': '本书已保存的书签或笔记仍存储在本设备中。',
-
-  // Reading notes backup & export
-  'notesBackup.exportJsonBackup': '导出 JSON 备份',
-  'notesBackup.exportJson': '导出 JSON',
-  'notesBackup.copyJson': '复制 JSON',
-  'notesBackup.restoreJsonBackup': '恢复 JSON 备份',
-  'notesBackup.pasteJsonBackup': '粘贴 JSON 备份',
-  'notesBackup.hidePasteRestore': '隐藏 JSON 粘贴恢复',
-  'notesBackup.pasteJsonLabel': '粘贴 Turnleaf 阅读笔记 JSON',
-  'notesBackup.restorePastedJson': '恢复粘贴的 JSON',
-  'notesBackup.exportedReadingNotes': '已导出的阅读笔记',
-  'notesBackup.copiedToClipboard': '已复制到剪贴板。',
-  'notesBackup.copiedBackup': '阅读笔记备份已复制到剪贴板。',
-  'notesBackup.jsonCopied': '已复制 JSON。',
-  'notesBackup.jsonBackupCopied': '阅读笔记 JSON 已复制到剪贴板。',
-  'notesBackup.markdownBackupCopied': '阅读笔记 Markdown 已复制到剪贴板。',
-  'notesBackup.clipboardUnavailable': '剪贴板不可用。请在下方文本框中选择并复制文本。',
-  'notesBackup.downloadedFile': '已下载 {filename}。',
-  'notesBackup.documentsFailedCopied':
-    '无法写入文档目录；已改为复制到剪贴板。您也可以从下方文本框复制。',
-  'notesBackup.documentsFailedFallback': '无法写入文档目录。请从下方文本框复制导出的文本。',
-  'notesBackup.emptyForBook': '本书暂无已保存的书签或高亮。',
-  'notesBackup.emptyLibrary': '暂无可导出的已保存书签或高亮。',
-  'notesBackup.backupEmpty': '该备份文件未包含任何书签或高亮。',
-  'notesBackup.restoredCountOne': '已恢复 {count} 本书的书签和笔记。',
-  'notesBackup.restoredCountOther': '已恢复 {count} 本书的书签和笔记。',
-  'notesBackup.exportFailed': '无法导出书签和笔记。',
-  'notesBackup.readFailed': 'Turnleaf 无法读取已保存的书签和笔记。',
-  'notesBackup.restoreFailed': 'Turnleaf 无法恢复阅读笔记备份。',
-  'notesBackup.fileReadFailed': '无法读取所选的备份文件。',
-  'notesBackup.error.invalidJson': '备份文件不是有效的 JSON。',
-  'notesBackup.error.notObject': '备份文件不包含有效的 Turnleaf 笔记备份对象。',
-  'notesBackup.error.unsupportedFormat':
-    '不支持的备份格式。请选择 Turnleaf 阅读笔记 JSON 备份文件。',
-  'notesBackup.error.missingBooks': '备份文件缺少书籍列表。',
-  'notesBackup.error.invalidBookEntry': '备份文件包含无效的书籍条目。',
-  'notesBackup.error.invalidBookId': '备份文件包含无效的书籍标识符。',
-  'notesBackup.error.bookmarksNotArray': '“{bookId}”的书签必须是 JSON 数组。',
-  'notesBackup.error.annotationsNotArray': '“{bookId}”的批注必须是 JSON 数组。',
 
   // Reader illustration viewer
   'reader.imageViewer.title': '插图查看器',

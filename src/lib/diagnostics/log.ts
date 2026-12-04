@@ -154,7 +154,6 @@ const ALLOWED = new Set([
   'network',
   'network-error',
   'no-book-libraries',
-  'notes-restore-failed',
   'rate-limited',
   'server',
   'server-save-failed',

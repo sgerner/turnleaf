@@ -21,7 +21,15 @@
     type ReleaseCheckResult,
   } from './lib/github/releases';
   import * as database from './lib/database/database';
-  import type { BookRecord, ServerConfig } from './lib/database/database';
+  import {
+    getBooks,
+    getPreferences,
+    getServer,
+    resetLocalDatabase,
+    setPreference,
+    type BookRecord,
+    type ServerConfig,
+  } from './lib/database/database';
   import {
     emptyServerShelves,
     getServerShelves,
@@ -68,21 +76,6 @@
   import { createBackButtonStack } from './lib/native/back-button';
   import { getApiKey, prepare as prepareCredentials } from './lib/native/credentials';
   import { forwardStageScrollKey } from './lib/a11y/stage-scroll';
-  import {
-    buildRestorePreferencesUpdate,
-    clearDurableReadingNotesRecovery,
-    collectLibraryReadingNotes,
-    exportTextDocument,
-    mergeReadingNotesBookBackups,
-    readDurableReadingNotesRecovery,
-    READING_NOTE_PREFERENCE_PREFIXES,
-    readingNotesBackupMarkdown,
-    serializeReadingNotesBackup,
-    writeDurableReadingNotesRecovery,
-    type BookNoteMetadata,
-    type ReadingNotesBackup,
-    type ReadingNotesBookBackup,
-  } from './lib/reader/notes-backup';
   import {
     DEFAULT_THEME,
     isNonEinkSkeletonTheme,
@@ -163,7 +156,6 @@
     credentialRef: string;
     books: BookRecord[];
     preferences: ReadonlyMap<string, string>;
-    notePreferences: ReadonlyMap<string, string>;
     shelves: ServerShelvesSnapshot;
     networkStatus: ConnectionStatus | null;
     networkHandoff: StartupNetworkHandoff;
@@ -173,11 +165,6 @@
   let booting = $state(Capacitor.isNativePlatform());
   let startupError = $state<MessageKey | null>(null);
   let repairing = $state(false);
-  let salvagedNotes = $state<ReadingNotesBookBackup[]>([]);
-  let salvagedRestorePending = $state(false);
-  let startupExportMessage = $state('');
-  let startupExportFallback = $state('');
-  let exportingStartupNotes = $state(false);
   let autoFocusOnboarding = $state(false);
   let apiKey = $state<string | null>(null);
   let savedCredentialUnreadable = $state(false);
@@ -229,41 +216,7 @@
     activeNetworkHandoff = null;
   }
 
-  async function trySalvageReadingNotes(): Promise<{
-    preferences: Map<string, string>;
-    books: BookNoteMetadata[];
-  } | null> {
-    try {
-      if (!('salvageOpenReadingNotePreferences' in database)) return null;
-      return await database.salvageOpenReadingNotePreferences();
-    } catch {
-      return null;
-    }
-  }
-
-  async function restoreSalvagedNotesBackup(backup: ReadingNotesBackup): Promise<void> {
-    const expectedNonEmpty = backup.books.some(
-      (book) => book.bookmarks.length > 0 || book.annotations.length > 0,
-    );
-    if (
-      'restoreReadingNotesBackup' in database &&
-      typeof database.restoreReadingNotesBackup === 'function'
-    ) {
-      const restoredCount = await database.restoreReadingNotesBackup(backup);
-      if (expectedNonEmpty && restoredCount === 0) {
-        throw new Error('Reading notes restore was interrupted before committing.');
-      }
-      return;
-    }
-    if ('setPreferences' in database && typeof database.setPreferences === 'function') {
-      const { updates } = buildRestorePreferencesUpdate(backup, new Map());
-      if (updates.size > 0) {
-        await database.setPreferences(updates);
-      }
-    }
-  }
-
-  async function loadLocalData(options?: { skipRecoveryReplay?: boolean }): Promise<void> {
+  async function loadLocalData(): Promise<void> {
     const generation = ++loadGeneration;
     disposeActiveNetworkHandoff();
     booting = true;
@@ -278,28 +231,20 @@
     stageOverlayActive = false;
     startupLibrary = null;
     const checkRevision = ++releaseCheckRevision;
+
     const credentialsReady = prepareCredentials();
     void credentialsReady.catch(() => {});
     const networkHandoff = createStartupNetworkHandoff();
     activeNetworkHandoff = networkHandoff;
     const initialStatusPromise = networkHandoff.readInitialStatus();
     let handedOffToLibrary = false;
-    const recoveryPromise = options?.skipRecoveryReplay
-      ? Promise.resolve(null)
-      : readDurableReadingNotesRecovery();
+
+    const preferencesPromise = getPreferences(startupPreferenceKeys);
+    void preferencesPromise.catch(() => {});
+    void checkForRelease(preferencesPromise, initialStatusPromise, checkRevision);
 
     try {
-      const preferencesPromise = Promise.resolve(
-        database.getPreferences(startupPreferenceKeys),
-      ).then((map) => map ?? new Map<string, string>());
-      void preferencesPromise.catch(() => {});
-      void checkForRelease(preferencesPromise, initialStatusPromise, checkRevision);
-
-      const [saved, preferences, pendingRecovery] = await Promise.all([
-        database.getServer(),
-        preferencesPromise,
-        recoveryPromise,
-      ]);
+      const [saved, preferences] = await Promise.all([getServer(), preferencesPromise]);
       if (destroyed || !mounted || generation !== loadGeneration) return;
 
       const savedDismissedRelease = preferences.get(dismissedReleasePreferenceKey);
@@ -309,26 +254,6 @@
         !dismissedReleaseVersion
       ) {
         dismissedReleaseVersion = savedDismissedRelease;
-      }
-      if (pendingRecovery && pendingRecovery.books.length > 0) {
-        try {
-          await restoreSalvagedNotesBackup(pendingRecovery);
-          await clearDurableReadingNotesRecovery();
-          if (destroyed || !mounted || generation !== loadGeneration) return;
-          salvagedRestorePending = false;
-          salvagedNotes = [];
-        } catch {
-          if (destroyed || !mounted || generation !== loadGeneration) return;
-          recordDiagnostic({
-            category: 'startup',
-            endpoint: 'local/database',
-            detail: 'notes-restore-failed',
-          });
-          salvagedNotes = pendingRecovery.books;
-          salvagedRestorePending = true;
-          startupError = 'app.error.notesRestoreFailed';
-          return;
-        }
       }
       const rawSavedLocale = preferences.get(LOCALE_PREFERENCE_KEY);
       if (rawSavedLocale) {
@@ -430,14 +355,7 @@
           : preferences;
 
       let credentialFailed = false;
-      const [
-        themeLoaded,
-        loadedKey,
-        savedBooks,
-        savedNotePreferences,
-        savedShelves,
-        networkStatus,
-      ] = await Promise.all([
+      const [themeLoaded, loadedKey, savedBooks, savedShelves, networkStatus] = await Promise.all([
         themePromise,
         saved
           ? credentialsReady
@@ -447,18 +365,7 @@
                 return null;
               })
           : Promise.resolve(null),
-        saved
-          ? Promise.resolve(database.getBooks(saved.id, { includeDescription: false })).then(
-              (books) => books ?? [],
-            )
-          : Promise.resolve([]),
-        saved &&
-        'getPreferencesByPrefix' in database &&
-        typeof database.getPreferencesByPrefix === 'function'
-          ? Promise.resolve(database.getPreferencesByPrefix(READING_NOTE_PREFERENCE_PREFIXES))
-              .then((map) => map ?? new Map<string, string>())
-              .catch(() => new Map<string, string>())
-          : Promise.resolve(new Map<string, string>()),
+        saved ? getBooks(saved.id, { includeDescription: false }) : Promise.resolve([]),
         saved
           ? getServerShelves(saved.id).catch(() => emptyServerShelves())
           : Promise.resolve(emptyServerShelves()),
@@ -504,7 +411,6 @@
           credentialRef: saved.credentialRef,
           books: savedBooks,
           preferences: hydratedPreferences,
-          notePreferences: savedNotePreferences,
           shelves: savedShelves,
           networkStatus,
           networkHandoff,
@@ -517,25 +423,6 @@
         endpoint: 'local/database',
         detail: 'database-open-failed',
       });
-      const [durableRecovery, salvaged] = await Promise.all([
-        recoveryPromise,
-        trySalvageReadingNotes(),
-      ]);
-      if (destroyed || !mounted || generation !== loadGeneration) return;
-      const freshlySalvaged =
-        salvaged && salvaged.preferences.size > 0
-          ? collectLibraryReadingNotes(salvaged.preferences, salvaged.books)
-          : [];
-      const merged = mergeReadingNotesBookBackups(
-        mergeReadingNotesBookBackups(durableRecovery?.books ?? [], salvagedNotes),
-        freshlySalvaged,
-      );
-      if (merged.length > 0) {
-        salvagedNotes = merged;
-        if (freshlySalvaged.length > 0) {
-          await writeDurableReadingNotesRecovery(merged).catch(() => undefined);
-        }
-      }
       startupError = 'app.error.databaseOpenFailed';
     } finally {
       if (!handedOffToLibrary || destroyed || !mounted || generation !== loadGeneration) {
@@ -594,38 +481,6 @@
     backListenerHandle = null;
   });
 
-  async function exportSalvagedStartupNotes(
-    format: 'json' | 'markdown',
-    copy = false,
-  ): Promise<void> {
-    if (!salvagedNotes.length || exportingStartupNotes) return;
-    exportingStartupNotes = true;
-    startupExportMessage = '';
-    startupExportFallback = '';
-    try {
-      const content =
-        format === 'json'
-          ? serializeReadingNotesBackup(salvagedNotes)
-          : readingNotesBackupMarkdown(salvagedNotes);
-      const ext = format === 'json' ? 'json' : 'md';
-      const mimeType = format === 'json' ? 'application/json' : 'text/markdown';
-      const filename = Capacitor.isNativePlatform()
-        ? `turnleaf-reading-notes-${Date.now()}.${ext}`
-        : `turnleaf-reading-notes.${ext}`;
-      const result = await exportTextDocument({
-        filename,
-        content,
-        mimeType,
-        copy,
-        copiedLabel: t('notesBackup.copiedBackup'),
-      });
-      startupExportMessage = result.message;
-      startupExportFallback = result.fallbackText;
-    } finally {
-      exportingStartupNotes = false;
-    }
-  }
-
   async function repairLocalData(): Promise<void> {
     const preservedTheme = uiTheme;
     const preservedLastColorTheme = lastColorTheme;
@@ -633,74 +488,18 @@
     const preservedLocale = setupLocaleOverride ?? hydratedLocalePreference;
     repairing = true;
     try {
-      const durableBeforeReset = await readDurableReadingNotesRecovery();
-      const salvaged = salvagedRestorePending ? null : await trySalvageReadingNotes();
-      const freshlySalvaged =
-        salvaged && salvaged.preferences.size > 0
-          ? collectLibraryReadingNotes(salvaged.preferences, salvaged.books)
-          : [];
-      const mergedNotes = mergeReadingNotesBookBackups(
-        mergeReadingNotesBookBackups(durableBeforeReset?.books ?? [], salvagedNotes),
-        freshlySalvaged,
-      );
-      if (mergedNotes.length > 0) {
-        salvagedNotes = mergedNotes;
+      await resetLocalDatabase();
+      clearBootLocaleCache();
+      setupThemeOverride = preservedTheme;
+      setupModeOverride = preservedMode;
+      setupLocaleOverride = preservedLocale;
+      hydratedLocalePreference = preservedLocale;
+      if (preservedLastColorTheme !== DEFAULT_THEME) {
+        writeLastColorThemeCache(preservedLastColorTheme);
       }
-
-      let recoveryBackup: ReadingNotesBackup | null = durableBeforeReset;
-      if (!salvagedRestorePending) {
-        if (salvagedNotes.length > 0) {
-          recoveryBackup = await writeDurableReadingNotesRecovery(salvagedNotes);
-        }
-        await database.resetLocalDatabase();
-        clearBootLocaleCache();
-        setupThemeOverride = preservedTheme;
-        setupModeOverride = preservedMode;
-        setupLocaleOverride = preservedLocale;
-        hydratedLocalePreference = preservedLocale;
-        if (preservedLastColorTheme !== DEFAULT_THEME) {
-          writeLastColorThemeCache(preservedLastColorTheme);
-        }
-        writeBootThemeCache(preservedTheme, preservedMode);
-        if (preservedLocale && preservedLocale !== 'system') {
-          writeBootLocaleCache(preservedLocale);
-        }
-        releaseCheckRevision += 1;
-        dismissedReleaseVersion = null;
-        releaseBanner = null;
-        releaseBannerManual = false;
-        staleCredentialRefs = [];
-        pendingCleanupJournal = createEmptyPendingCleanupJournal();
-        credentialCleanupWarning = null;
-        verifyServerIdentity = false;
-        await clearDiagnostics();
-        if (salvagedNotes.length > 0) {
-          salvagedRestorePending = true;
-        }
-      } else if (!recoveryBackup && salvagedNotes.length > 0) {
-        recoveryBackup = await writeDurableReadingNotesRecovery(salvagedNotes);
-      }
-
-      if (salvagedNotes.length > 0) {
-        const backupToRestore: ReadingNotesBackup = recoveryBackup ?? {
-          format: 'turnleaf-reading-notes',
-          version: 1,
-          exportedAt: new Date().toISOString(),
-          books: salvagedNotes,
-        };
-        try {
-          await restoreSalvagedNotesBackup(backupToRestore);
-        } catch {
-          recordDiagnostic({
-            category: 'startup',
-            endpoint: 'local/database',
-            detail: 'notes-restore-failed',
-          });
-          server = null;
-          apiKey = null;
-          startupError = 'app.error.notesRestoreFailed';
-          return;
-        }
+      writeBootThemeCache(preservedTheme, preservedMode);
+      if (preservedLocale && preservedLocale !== 'system') {
+        writeBootLocaleCache(preservedLocale);
       }
       if ('setPreference' in database && typeof database.setPreference === 'function') {
         await Promise.all([
@@ -711,14 +510,12 @@
             : []),
         ]);
       }
-      await loadLocalData({ skipRecoveryReplay: true });
-      if (!startupError) {
-        await clearDurableReadingNotesRecovery();
-        salvagedRestorePending = false;
-        salvagedNotes = [];
-        startupExportMessage = '';
-        startupExportFallback = '';
-      }
+      releaseCheckRevision += 1;
+      dismissedReleaseVersion = null;
+      releaseBanner = null;
+      releaseBannerManual = false;
+      await clearDiagnostics();
+      await loadLocalData();
     } catch {
       recordDiagnostic({
         category: 'startup',
@@ -730,14 +527,6 @@
     } finally {
       repairing = false;
     }
-  }
-
-  function retryStartupAction(): void {
-    if (salvagedRestorePending) {
-      void repairLocalData();
-      return;
-    }
-    void loadLocalData();
   }
 
   async function canCheckForAndroidRelease(
@@ -828,11 +617,7 @@
         if (entry) focusViewEntry(entry);
       });
     }
-    if ('setPreference' in database && typeof database.setPreference === 'function') {
-      void Promise.resolve(database.setPreference(dismissedReleasePreferenceKey, version)).catch(
-        () => undefined,
-      );
-    }
+    void setPreference(dismissedReleasePreferenceKey, version).catch(() => undefined);
   }
 
   function displayVersion(version: string): string {
@@ -1044,7 +829,6 @@
         mode={uiMode}
         initialBooks={preloaded?.books}
         initialPreferences={preloaded?.preferences}
-        initialNotePreferences={preloaded?.notePreferences}
         initialShelves={preloaded?.shelves}
         initialNetworkStatus={preloaded?.networkStatus}
         initialNetworkHandoff={preloaded?.networkHandoff}
@@ -1188,60 +972,11 @@
                 {t('app.startupErrorTitle')}
               </h1>
               <p class="break-words" role="alert">{t(startupError)}</p>
-              {#if salvagedNotes.length > 0 && !server}
-                <div class="rounded-lg preset-tonal-surface p-3">
-                  <p class="break-words text-sm text-surface-950-50">
-                    {salvagedRestorePending
-                      ? t('app.salvagedHeldInMemory')
-                      : t('app.salvagedFoundBeforeReset')}
-                  </p>
-                  <div class="mt-2 flex flex-wrap gap-2">
-                    <button
-                      class="btn btn-sm btn-multiline min-h-11 preset-tonal-primary !text-sm"
-                      type="button"
-                      disabled={repairing || exportingStartupNotes}
-                      onclick={() => void exportSalvagedStartupNotes('json')}
-                    >
-                      {t('notesBackup.exportJsonBackup')}
-                    </button>
-                    <button
-                      class="btn btn-sm btn-multiline min-h-11 preset-tonal-surface !text-sm"
-                      type="button"
-                      disabled={repairing || exportingStartupNotes}
-                      onclick={() => void exportSalvagedStartupNotes('markdown')}
-                    >
-                      {t('reader.annotations.exportMarkdown')}
-                    </button>
-                    <button
-                      class="btn btn-sm btn-multiline min-h-11 preset-tonal-surface !text-sm"
-                      type="button"
-                      disabled={repairing || exportingStartupNotes}
-                      onclick={() => void exportSalvagedStartupNotes('json', true)}
-                    >
-                      {t('notesBackup.copyJson')}
-                    </button>
-                  </div>
-                  {#if startupExportMessage}
-                    <p class="mt-2 break-words text-sm" role="status">{startupExportMessage}</p>
-                  {/if}
-                  {#if startupExportFallback}
-                    <label class="label mt-2">
-                      <span class="label-text text-xs">
-                        {t('notesBackup.exportedReadingNotes')}
-                      </span>
-                      <textarea
-                        class="textarea min-h-24 text-xs"
-                        readonly
-                        value={startupExportFallback}></textarea>
-                    </label>
-                  {/if}
-                </div>
-              {/if}
               <div class="flex flex-wrap gap-2">
                 <button
                   class="btn btn-sm btn-multiline min-h-11 preset-filled-error-500 !text-sm"
                   type="button"
-                  onclick={retryStartupAction}
+                  onclick={() => void loadLocalData()}
                   disabled={repairing}
                 >
                   {t('common.retry')}
@@ -1254,7 +989,7 @@
                   >
                     {t('app.enterAuthKey')}
                   </button>
-                {:else if !salvagedRestorePending}
+                {:else}
                   <button
                     class="btn btn-sm btn-multiline min-h-11 preset-tonal-error !text-sm"
                     type="button"

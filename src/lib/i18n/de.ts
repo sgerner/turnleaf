@@ -1,6 +1,56 @@
 import type { PartialMessages } from './en';
 
 export const de: PartialMessages = {
+  'settings.notesBackupTitle': 'Sicherung für Lesenotizen',
+  'settings.notesBackupDescription':
+    'Lesezeichen und Markierungen als JSON exportieren. Im Web wird eine Datei heruntergeladen; auf Mobilgeräten wird die Sicherung kopiert. Beim Wiederherstellen werden Notizen hinzugefügt und gespeicherte Einträge beibehalten.',
+  'notesBackup.exportJsonBackup': 'JSON-Sicherung exportieren',
+  'notesBackup.copyJson': 'JSON kopieren',
+  'notesBackup.copyJsonBackup': 'JSON-Sicherung kopieren',
+  'notesBackup.restoreJsonBackup': 'JSON-Sicherung wiederherstellen',
+  'notesBackup.pasteJsonBackup': 'JSON-Sicherung einfügen',
+  'notesBackup.hidePasteRestore': 'JSON-Wiederherstellung ausblenden',
+  'notesBackup.pasteJsonLabel': 'Turnleaf-Lesenotizen-JSON einfügen',
+  'notesBackup.restorePastedJson': 'Eingefügtes JSON wiederherstellen',
+  'notesBackup.exportedReadingNotes': 'Exportierte Lesenotizen',
+  'notesBackup.selectAll': 'Alles auswählen',
+  'notesBackup.copied': 'Lesenotizen-JSON in die Zwischenablage kopiert.',
+  'notesBackup.downloaded': 'JSON-Sicherung der Lesenotizen heruntergeladen.',
+  'notesBackup.copyFallback':
+    'Die Zwischenablage ist nicht verfügbar. Wähle den Text im Feld unten aus und kopiere ihn.',
+  'notesBackup.emptyLibrary':
+    'Es gibt noch keine gespeicherten Lesezeichen oder Markierungen zum Exportieren.',
+  'notesBackup.emptyBackup': 'Die Sicherungsdatei enthält keine Lesezeichen oder Markierungen.',
+  'notesBackup.restoredOne': 'Lesezeichen und Notizen für {count} Buch wiederhergestellt.',
+  'notesBackup.restoredOther': 'Lesezeichen und Notizen für {count} Bücher wiederhergestellt.',
+  'notesBackup.readFailed': 'Turnleaf konnte gespeicherte Lesezeichen und Notizen nicht lesen.',
+  'notesBackup.restoreFailed': 'Turnleaf konnte die Lesenotizen-Sicherung nicht wiederherstellen.',
+  'notesBackup.fileReadFailed': 'Die ausgewählte Sicherungsdatei konnte nicht gelesen werden.',
+  'notesBackup.error.tooLarge': 'Die Sicherungsdatei ist zu groß, um sie sicher zu importieren.',
+  'notesBackup.error.invalidJson': 'Die Sicherungsdatei ist kein gültiges JSON.',
+  'notesBackup.error.notObject': 'Die Datei enthält kein Turnleaf-Lesenotizen-Sicherungsobjekt.',
+  'notesBackup.error.unsupportedFormat':
+    'Nicht unterstütztes Format. Wähle eine Turnleaf-JSON-Sicherung der Lesenotizen aus.',
+  'notesBackup.error.missingBooks': 'In der Sicherungsdatei fehlt die Bücherliste.',
+  'notesBackup.error.tooManyBooks': 'Die Sicherungsdatei enthält zu viele Bücher.',
+  'notesBackup.error.invalidBookEntry': 'Die Sicherungsdatei enthält einen ungültigen Bucheintrag.',
+  'notesBackup.error.invalidBookId': 'Die Sicherungsdatei enthält eine ungültige Buchkennung.',
+  'notesBackup.error.bookmarksNotArray': 'Lesezeichen für "{bookId}" müssen ein JSON-Array sein.',
+  'notesBackup.error.annotationsNotArray':
+    'Markierungen für "{bookId}" müssen ein JSON-Array sein.',
+  'notesBackup.error.tooManyBookmarks':
+    'Die Sicherung enthält zu viele Lesezeichen für "{bookId}".',
+  'notesBackup.error.tooManyAnnotations':
+    'Die Sicherung enthält zu viele Markierungen für "{bookId}".',
+  'notesBackup.error.invalidServerFingerprint':
+    'In der Sicherungsdatei fehlt eine gültige Serveridentität.',
+  'notesBackup.error.serverIdentityUnavailable':
+    'Turnleaf konnte die gespeicherte Serveridentität nicht prüfen. Verbinde dich erneut und versuche es noch einmal.',
+  'notesBackup.error.serverMismatch':
+    'Diese Sicherung gehört zu einem anderen Kavita-Server oder Konto. Es wurden keine Notizen geändert.',
+  'notesBackup.error.noMatchingBooks':
+    'Diese Sicherung enthält keine Notizen für den verbundenen Server.',
+
   // Common actions
   'common.cancel': 'Abbrechen',
   'common.close': 'Schließen',
@@ -38,12 +88,6 @@ export const de: PartialMessages = {
     'Turnleaf konnte lokale Daten nicht öffnen. Versuche es zuerst erneut; Zurücksetzen ist der letzte Ausweg und löscht Lesefortschritt und Einstellungen.',
   'app.error.databaseResetFailed':
     'Lokale Daten konnten nicht zurückgesetzt werden. Deine heruntergeladenen EPUB-Dateien wurden belassen; versuche es erneut oder installiere die App neu.',
-  'app.error.notesRestoreFailed':
-    'Lokale Daten wurden zurückgesetzt, aber Turnleaf konnte deine gespeicherten Lesezeichen und Notizen nicht wiederherstellen. Exportiere oder kopiere unten ein Backup oder versuche die Wiederherstellung erneut.',
-  'app.salvagedHeldInMemory':
-    'Deine geretteten Lesezeichen und Notizen befinden sich noch im Arbeitsspeicher. Exportiere oder kopiere ein Backup vor dem Schließen von Turnleaf oder versuche das Speichern erneut.',
-  'app.salvagedFoundBeforeReset':
-    'Lesbare Lesezeichen oder Notizen wurden gefunden und werden nach Möglichkeit behalten. Exportiere ein Backup, bevor du die lokalen Daten zurücksetzt.',
 
   // Onboarding & reconnect
   'onboarding.defaultLibraryName': 'Bücher',
@@ -377,19 +421,12 @@ export const de: PartialMessages = {
     'Vorheriger Auth-Schlüssel wurde von diesem Gerät entfernt.',
   'library.msg.serverRemoved':
     'Server entfernt. Füge ihn erneut hinzu, um die Bibliothek zu durchsuchen.',
-  'library.msg.serverRemovedLeftoverFiles':
-    'Server entfernt. Einige heruntergeladene EPUB-Dateien blieben im Gerätespeicher zurück.',
-  'library.msg.unavailableExportNotes':
-    '{title} ist auf Kavita nicht mehr verfügbar. Exportiere deine gespeicherten Lesezeichen und Notizen über Buchaktionen.',
-  'library.msg.unavailableNoNotes': '{title} ist auf Kavita nicht mehr verfügbar.',
 
   // Book actions modal
   'bookActions.eyebrow': 'Buchaktionen',
   'bookActions.closeAriaLabel': 'Buchaktionen schließen',
   'bookActions.removedWarning':
     'Vom Server entfernt. Das Entfernen dieses Downloads löscht deine lokale Kopie, und das Buch kann nicht erneut von Kavita heruntergeladen werden.',
-  'bookActions.removedWarningRetainedNotes':
-    'Vom Server entfernt. Dein lokaler Download wurde entfernt und kann nicht erneut von Kavita heruntergeladen werden. Gespeicherte Lesezeichen und Notizen können unten weiterhin exportiert werden.',
   'bookActions.removedNotesWarning':
     'Vom Server entfernt. Lokale Lesezeichen, Notizen und der Leseverlauf bleiben auf diesem Gerät gespeichert, und das Buch kann nicht erneut von Kavita heruntergeladen werden.',
   'bookActions.outdatedWarning':
@@ -398,9 +435,6 @@ export const de: PartialMessages = {
   'bookActions.downloadAndOpen': 'Herunterladen und öffnen',
   'bookActions.updateDownload': 'Download aktualisieren',
   'bookActions.downloadForOffline': 'Für Offline-Lesen herunterladen',
-  'bookActions.exportNotesMarkdown': 'Notizen exportieren (Markdown)',
-  'bookActions.exportNotesJson': 'Notizen exportieren (JSON)',
-  'bookActions.copyNotes': 'Notizen kopieren',
   'bookActions.savedOnThisDevice': 'Auf diesem Gerät gespeichert',
   'bookActions.syncFurthestRead': 'Weitesten Lesestand synchronisieren',
   'bookActions.filterBySeries': 'Nach Reihe filtern: {series}',
@@ -520,11 +554,6 @@ export const de: PartialMessages = {
   'settings.removeAllDownloads': 'Alle heruntergeladenen Bücher entfernen',
   'settings.downloadedStorage': 'Download-Speicher',
   'settings.megabytes': '{value} MB',
-  'settings.continueToOnboarding': 'Weiter zur Einrichtung',
-  'settings.notesBackupTitle': 'Lesenotizen-Backup',
-  'settings.notesBackupDescription':
-    'Lesezeichen, Markierungen und Notizen bleiben auf diesem Gerät und werden nicht an Kavita gesendet. Exportiere sie als JSON oder Markdown oder stelle ein JSON-Backup wieder her.',
-  'settings.importNotesBackupAriaLabel': 'Lesenotizen-JSON-Backup importieren',
   'settings.updatesTitle': 'App-Updates',
   'settings.updatesDescription':
     'Installierte Version: {version}. Auf GitHub Releases nach einer neueren signierten Android-APK suchen.',
@@ -545,15 +574,9 @@ export const de: PartialMessages = {
     'GitHub Releases konnte nicht erreicht werden. Prüfe deine Internetverbindung oder öffne GitHub Releases.',
   'settings.deleteServerConfirmTitle': 'Diesen Server löschen?',
   'settings.deleteServerConfirmBody':
-    'Dadurch werden Serververbindung, heruntergeladene Bücher, zwischengespeicherte Cover und lokaler Fortschritt von diesem Gerät entfernt. Exportiere zuerst deine Lesezeichen und Lesenotizen, wenn du eine Sicherungskopie behalten möchtest.',
+    'Dadurch werden Serververbindung, heruntergeladene Bücher, zwischengespeicherte Cover und lokaler Fortschritt von diesem Gerät entfernt.',
   'settings.deleting': 'Wird gelöscht…',
   'settings.deleteNow': 'Jetzt löschen',
-  'settings.error.deleteServerBusy':
-    'Warte, bis der aktuelle Download oder die Bereinigung abgeschlossen ist, bevor du den Server löschst.',
-  'settings.error.deleteServerFilesRemainingOne':
-    'Serververbindung entfernt, aber {count} heruntergeladene EPUB-Datei konnte nicht gelöscht werden ({names}). Versuche Server löschen erneut, um die verbleibenden Dateien zu entfernen, oder fahre mit der Einrichtung fort.',
-  'settings.error.deleteServerFilesRemainingOther':
-    'Serververbindung entfernt, aber {count} heruntergeladene EPUB-Dateien konnten nicht gelöscht werden ({names}). Versuche Server löschen erneut, um die verbleibenden Dateien zu entfernen, oder fahre mit der Einrichtung fort.',
   'settings.error.deleteServerPartial':
     'Der Auth-Schlüssel wurde entfernt, aber die lokale Serverkonfiguration konnte nicht gelöscht werden. Versuche Server löschen erneut.',
   'settings.error.deleteServerCredentialFailed':
@@ -726,7 +749,6 @@ export const de: PartialMessages = {
   'reader.bookmarks.recentTitle': 'Letzte Positionen',
   'reader.bookmarks.recentEmpty': 'Kürzlich gelesene Seiten erscheinen hier.',
   'reader.bookmarks.currentPage': 'aktuelle Seite',
-  'reader.bookmarks.exportedMarkdown': 'Exportiertes Lesezeichen-Markdown',
 
   // Reader highlights & notes panel
   'reader.annotations.title': 'Markierungen und Notizen',
@@ -808,51 +830,6 @@ export const de: PartialMessages = {
     'Die vorherige Leseposition ist im aktuellen EPUB nicht mehr verfügbar.',
   'reader.error.pageDisplayFailed':
     'Diese Seite konnte nicht angezeigt werden. Versuche das Buch erneut zu öffnen.',
-  'reader.error.savedNotesAvailable':
-    'Gespeicherte Lesezeichen oder Notizen für dieses Buch sind weiterhin auf diesem Gerät gespeichert.',
-
-  // Reading notes backup & export
-  'notesBackup.exportJsonBackup': 'JSON-Backup exportieren',
-  'notesBackup.exportJson': 'JSON exportieren',
-  'notesBackup.copyJson': 'JSON kopieren',
-  'notesBackup.restoreJsonBackup': 'JSON-Backup wiederherstellen',
-  'notesBackup.pasteJsonBackup': 'JSON-Backup einfügen',
-  'notesBackup.hidePasteRestore': 'JSON-Einfügen ausblenden',
-  'notesBackup.pasteJsonLabel': 'Turnleaf-Lesenotizen-JSON einfügen',
-  'notesBackup.restorePastedJson': 'Eingefügtes JSON wiederherstellen',
-  'notesBackup.exportedReadingNotes': 'Exportierte Lesenotizen',
-  'notesBackup.copiedToClipboard': 'In die Zwischenablage kopiert.',
-  'notesBackup.copiedBackup': 'Lesenotizen-Backup in die Zwischenablage kopiert.',
-  'notesBackup.jsonCopied': 'JSON kopiert.',
-  'notesBackup.jsonBackupCopied': 'Lesenotizen-JSON in die Zwischenablage kopiert.',
-  'notesBackup.markdownBackupCopied': 'Lesenotizen-Markdown in die Zwischenablage kopiert.',
-  'notesBackup.clipboardUnavailable':
-    'Zwischenablage ist nicht verfügbar. Markiere und kopiere den Text aus dem Feld unten.',
-  'notesBackup.downloadedFile': '{filename} heruntergeladen.',
-  'notesBackup.documentsFailedCopied':
-    'Konnte nicht in Dokumente schreiben; stattdessen in die Zwischenablage kopiert. Du kannst auch aus dem Feld unten kopieren.',
-  'notesBackup.documentsFailedFallback':
-    'Konnte nicht in Dokumente schreiben. Kopiere den exportierten Text aus dem Feld unten.',
-  'notesBackup.emptyForBook': 'Keine gespeicherten Lesezeichen oder Markierungen für dieses Buch.',
-  'notesBackup.emptyLibrary':
-    'Noch keine gespeicherten Lesezeichen oder Markierungen zum Exportieren vorhanden.',
-  'notesBackup.backupEmpty': 'Die Backup-Datei enthielt keine Lesezeichen oder Markierungen.',
-  'notesBackup.restoredCountOne': 'Lesezeichen und Notizen für {count} Buch wiederhergestellt.',
-  'notesBackup.restoredCountOther': 'Lesezeichen und Notizen für {count} Bücher wiederhergestellt.',
-  'notesBackup.exportFailed': 'Lesezeichen und Notizen konnten nicht exportiert werden.',
-  'notesBackup.readFailed': 'Turnleaf konnte gespeicherte Lesezeichen und Notizen nicht lesen.',
-  'notesBackup.restoreFailed': 'Turnleaf konnte das Lesenotizen-Backup nicht wiederherstellen.',
-  'notesBackup.fileReadFailed': 'Die ausgewählte Backup-Datei konnte nicht gelesen werden.',
-  'notesBackup.error.invalidJson': 'Die Backup-Datei ist kein gültiges JSON.',
-  'notesBackup.error.notObject':
-    'Die Backup-Datei enthält kein gültiges Turnleaf-Notizen-Backup-Objekt.',
-  'notesBackup.error.unsupportedFormat':
-    'Nicht unterstütztes Backup-Format. Wähle ein Turnleaf-Lesenotizen-JSON-Backup.',
-  'notesBackup.error.missingBooks': 'In der Backup-Datei fehlt die Bücherliste.',
-  'notesBackup.error.invalidBookEntry': 'Die Backup-Datei enthält einen ungültigen Bucheintrag.',
-  'notesBackup.error.invalidBookId': 'Die Backup-Datei enthält eine ungültige Buchkennung.',
-  'notesBackup.error.bookmarksNotArray': 'Lesezeichen für „{bookId}“ müssen ein JSON-Array sein.',
-  'notesBackup.error.annotationsNotArray': 'Anmerkungen für „{bookId}“ müssen ein JSON-Array sein.',
 
   // Reader illustration viewer
   'reader.imageViewer.title': 'Abbildungsansicht',

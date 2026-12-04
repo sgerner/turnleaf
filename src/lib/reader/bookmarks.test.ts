@@ -2,7 +2,6 @@ import { describe, expect, it } from 'vitest';
 import {
   MAX_BOOKMARKS,
   MAX_RETURN_STACK,
-  bookmarksMarkdown,
   findBookmark,
   hasCustomBookmarkLabel,
   parseBookmarks,
@@ -208,19 +207,6 @@ describe('reader bookmarks and history', () => {
       'page actuelle',
     );
     expect(recorded[0]?.label).toBe('50% · page actuelle');
-  });
-
-  it('formats bookmarks as Markdown', () => {
-    const saved = renameBookmark(
-      toggleBookmark([], location, '2026-01-01T00:00:00.000Z'),
-      `${location.cfi}|${location.href}`,
-      'Key scene',
-    );
-    const markdown = bookmarksMarkdown('Dune', saved);
-    expect(markdown).toContain('# Bookmarks for Dune');
-    expect(markdown).toContain('## Key scene');
-    expect(markdown).toContain('- Progress: 25%');
-    expect(markdown).toContain('`epubcfi(/6/2!/4/2)`');
   });
 
   it('matches bookmarks anywhere inside a visible page CFI range across reflows', () => {

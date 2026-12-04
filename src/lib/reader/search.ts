@@ -50,11 +50,13 @@ export interface ReaderSectionSearchOptions {
 export type ReaderSearchStepDirection = 'next' | 'prev';
 
 const DEFAULT_EXCERPT_LIMIT = 180;
+const SHOW_ELEMENT_NODES = 1;
 const SHOW_TEXT_NODES = 4;
 const BLOCK_SEPARATOR = '\0';
 const epubCfiComparator = new EpubCFI();
 
-const IGNORED_TAGS = new Set(['head', 'script', 'style']);
+const IGNORED_TAGS = new Set(['head', 'script', 'style', 'noscript', 'template']);
+const IGNORED_CLASSES = ['turnleaf-inline-note', 'turnleaf-note-trigger'] as const;
 
 const BLOCK_TAGS = new Set([
   'address',
@@ -108,6 +110,8 @@ interface TextSegment {
   lowerEnd: number;
   blockIndex: number;
   rawOffsetInBlock: number;
+  skipLeadingSpace: boolean;
+  collapsedWhitespace: boolean;
 }
 
 function throwIfAborted(signal: AbortSignal | undefined): void {
@@ -122,17 +126,62 @@ function elementTagName(element: Element): string {
   return (separator >= 0 ? rawName.slice(separator + 1) : rawName).toLowerCase();
 }
 
-function resolveTextBlock(node: Text, root: Element): Element | null {
+function isIgnoredElement(element: Element, tag: string): boolean {
+  if (IGNORED_TAGS.has(tag)) return true;
+  const classList = element.classList;
+  if (!classList) return false;
+  for (const className of IGNORED_CLASSES) {
+    if (classList.contains(className)) return true;
+  }
+  return false;
+}
+
+function resolveAncestorBlock(start: Element | null, root: Element): Element | null {
   let block: Element | null = null;
-  for (let current = node.parentElement; current; current = current.parentElement) {
+  for (let current = start; current; current = current.parentElement) {
     const tag = elementTagName(current);
-    if (IGNORED_TAGS.has(tag)) return null;
+    if (isIgnoredElement(current, tag)) return null;
     if (!block && BLOCK_TAGS.has(tag)) {
       block = current;
     }
     if (current === root) break;
   }
   return block ?? root;
+}
+
+function foldSegmentText(
+  raw: string,
+  skipLeadingSpace: boolean,
+): { lower: string; endsWithSpace: boolean; collapsedWhitespace: boolean } {
+  const hasLeadingSpaceAfterSpace = skipLeadingSpace && /^\s/.test(raw);
+  const hasSpecialWhitespace = /[^\S ]| {2}/.test(raw);
+  if (!hasLeadingSpaceAfterSpace && !hasSpecialWhitespace) {
+    const lower = raw.toLowerCase();
+    return {
+      lower,
+      endsWithSpace: lower.endsWith(' '),
+      collapsedWhitespace: false,
+    };
+  }
+
+  let out = '';
+  let inSpace = skipLeadingSpace;
+  for (const symbol of raw) {
+    if (/\s/.test(symbol)) {
+      if (!inSpace) {
+        out += ' ';
+        inSpace = true;
+      }
+    } else {
+      out += symbol.toLowerCase();
+      inSpace = false;
+    }
+  }
+  return {
+    lower: out,
+    endsWithSpace: inSpace,
+    collapsedWhitespace: true,
+  };
 }
 
 function findSegmentIndex(
@@ -157,24 +206,35 @@ function findSegmentIndex(
   return -1;
 }
 
-function mapLowerOffsetToRaw(
-  raw: string,
-  lower: string,
-  lowerOffset: number,
-  isEnd: boolean,
-): number {
-  if (lowerOffset <= 0) return 0;
-  if (lowerOffset >= lower.length) return raw.length;
-  if (raw.length === lower.length) return lowerOffset;
+function mapSegmentOffsetToRaw(segment: TextSegment, lowerOffset: number, isEnd: boolean): number {
+  const { raw, lower, skipLeadingSpace, collapsedWhitespace } = segment;
+  if (!collapsedWhitespace) {
+    if (lowerOffset <= 0) return 0;
+    if (lowerOffset >= lower.length) return raw.length;
+    if (raw.length === lower.length) return lowerOffset;
+  }
 
   let rawIndex = 0;
   let lowerIndex = 0;
+  let inSpace = skipLeadingSpace;
   for (const symbol of raw) {
     const nextRawIndex = rawIndex + symbol.length;
-    const nextLowerIndex = lowerIndex + symbol.toLowerCase().length;
-    if (lowerOffset <= nextLowerIndex) {
-      if (lowerOffset === nextLowerIndex) return nextRawIndex;
-      return isEnd ? nextRawIndex : rawIndex;
+    let emittedLength = 0;
+    if (collapsedWhitespace && /\s/.test(symbol)) {
+      if (!inSpace) {
+        emittedLength = 1;
+        inSpace = true;
+      }
+    } else {
+      emittedLength = symbol.toLowerCase().length;
+      inSpace = false;
+    }
+    const nextLowerIndex = lowerIndex + emittedLength;
+    if (isEnd ? nextLowerIndex >= lowerOffset : nextLowerIndex > lowerOffset) {
+      if (isEnd) {
+        return lowerOffset <= lowerIndex ? rawIndex : nextRawIndex;
+      }
+      return rawIndex;
     }
     rawIndex = nextRawIndex;
     lowerIndex = nextLowerIndex;
@@ -417,7 +477,7 @@ export function searchSectionMatches(
   }
 
   const root = document.body ?? document.querySelector?.('body') ?? document.documentElement;
-  if (!root || root.localName?.toLowerCase() === 'head') {
+  if (!root || elementTagName(root) === 'head') {
     return { matches: [], hasMore: false, nextCursor: null };
   }
 
@@ -432,10 +492,30 @@ export function searchSectionMatches(
   let currentBlockIndex = -1;
   let lastParent: Element | null = null;
   let lastResolvedBlock: Element | null = null;
+  let prevEndedWithSpace = false;
 
-  const walker = document.createTreeWalker(root, SHOW_TEXT_NODES);
+  const hasLineBreaks =
+    typeof root.querySelector === 'function' ? root.querySelector('br') !== null : true;
+  const whatToShow = hasLineBreaks ? SHOW_TEXT_NODES | SHOW_ELEMENT_NODES : SHOW_TEXT_NODES;
+
+  const walker = document.createTreeWalker(root, whatToShow);
   for (let current = walker.nextNode(); current; current = walker.nextNode()) {
     throwIfAborted(signal);
+
+    if (current.nodeType === 1) {
+      const element = current as Element;
+      if (elementTagName(element) === 'br') {
+        const block = resolveAncestorBlock(element.parentElement, root);
+        if (block && block === currentBlock && !prevEndedWithSpace && segments.length > 0) {
+          lowerChunks.push(' ');
+          lowerCursor += 1;
+          blocks[currentBlockIndex] = `${blocks[currentBlockIndex] ?? ''} `;
+          prevEndedWithSpace = true;
+        }
+      }
+      continue;
+    }
+
     const textNode = current as Text;
     const raw = textNode.data;
     if (!raw) continue;
@@ -445,7 +525,7 @@ export function searchSectionMatches(
     if (parent && parent === lastParent) {
       block = lastResolvedBlock;
     } else {
-      block = resolveTextBlock(textNode, root);
+      block = resolveAncestorBlock(parent, root);
       lastParent = parent;
       lastResolvedBlock = block;
     }
@@ -459,14 +539,17 @@ export function searchSectionMatches(
       currentBlock = block;
       currentBlockIndex = blocks.length;
       blocks.push('');
+      prevEndedWithSpace = false;
     }
-
-    const lower = raw.toLowerCase();
-    if (!lower) continue;
 
     const existingBlockText = blocks[currentBlockIndex] ?? '';
     const rawOffsetInBlock = existingBlockText.length;
     blocks[currentBlockIndex] = existingBlockText + raw;
+
+    const skipLeadingSpace = prevEndedWithSpace;
+    const { lower, endsWithSpace, collapsedWhitespace } = foldSegmentText(raw, skipLeadingSpace);
+    prevEndedWithSpace = endsWithSpace;
+    if (!lower) continue;
 
     const lowerStart = lowerCursor;
     const lowerEnd = lowerStart + lower.length;
@@ -481,6 +564,8 @@ export function searchSectionMatches(
       lowerEnd,
       blockIndex: currentBlockIndex,
       rawOffsetInBlock,
+      skipLeadingSpace,
+      collapsedWhitespace,
     });
   }
 
@@ -523,27 +608,25 @@ export function searchSectionMatches(
     const endSegment = segments[endSegmentIndex];
     if (!endSegment) continue;
 
-    const rawStartOffset = mapLowerOffsetToRaw(
-      startSegment.raw,
-      startSegment.lower,
+    const rawStartOffset = mapSegmentOffsetToRaw(
+      startSegment,
       matchStart - startSegment.lowerStart,
       false,
     );
-    const rawEndOffset = mapLowerOffsetToRaw(
-      endSegment.raw,
-      endSegment.lower,
-      matchEnd - endSegment.lowerStart,
-      true,
-    );
+    const rawEndOffset = mapSegmentOffsetToRaw(endSegment, matchEnd - endSegment.lowerStart, true);
 
-    const range = document.createRange();
-    range.setStart(
-      startSegment.node,
-      Math.min(startSegment.node.length, Math.max(0, rawStartOffset)),
-    );
-    range.setEnd(endSegment.node, Math.min(endSegment.node.length, Math.max(0, rawEndOffset)));
-
-    const cfi = cfiFromRange(range);
+    let cfi: string;
+    try {
+      const range = document.createRange();
+      range.setStart(
+        startSegment.node,
+        Math.min(startSegment.node.length, Math.max(0, rawStartOffset)),
+      );
+      range.setEnd(endSegment.node, Math.min(endSegment.node.length, Math.max(0, rawEndOffset)));
+      cfi = cfiFromRange(range);
+    } catch {
+      continue;
+    }
     throwIfAborted(signal);
     if (!cfi) continue;
 
