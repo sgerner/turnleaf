@@ -18,7 +18,7 @@ vi.mock('epubjs', async (importOriginal) => {
   };
 });
 
-import { Book, Contents, Layout, Rendition } from 'epubjs';
+import epub, { Book, Contents, EpubCFI, Layout, Rendition } from 'epubjs';
 import {
   createMockEpubHarness,
   createMockSpineContentHook,
@@ -685,6 +685,26 @@ describe('ReaderSession startup failures', () => {
     }
   });
 
+  it('preserves the original open failure when rendition cleanup also fails', async () => {
+    const on = vi.fn<(event: string, listener: (error: Error) => void) => void>();
+    createBookMock.mockReturnValueOnce({ ...mockBook, on });
+    const originalStarted = mockRendition.started;
+    mockRendition.started = new Promise<void>(() => {});
+    vi.mocked(mockRendition.destroy).mockImplementationOnce(() => {
+      throw new Error('Rendition did not attach');
+    });
+    const session = new ReaderSession('book.epub');
+    try {
+      const pending = open(session);
+      on.mock.calls.find(([event]) => event === 'openFailed')?.[1](new Error('Book open failed'));
+      await expect(pending).rejects.toThrow('Book open failed');
+      expect(mockBook.destroy).toHaveBeenCalled();
+    } finally {
+      mockRendition.started = originalStarted;
+      session.destroy();
+    }
+  });
+
   it('times out when EPUB.js never settles its startup queue', async () => {
     vi.useFakeTimers();
     const originalStarted = mockRendition.started;
@@ -1081,6 +1101,74 @@ describe('ReaderSession XPath restoration', () => {
     expect(mockRendition.display).toHaveBeenCalledExactlyOnceWith('chapter-one.xhtml');
 
     session.destroy();
+  });
+
+  it('rejects an out-of-range saved CFI offset and falls back to serverPercentage', async () => {
+    const paragraph = testState.sections[0]!.contents.document.querySelector('#opening')!;
+    const point = document.createRange();
+    point.setStart(paragraph.firstChild!, 0);
+    point.collapse(true);
+    const validCfi = testState.sections[0]!.contents.cfiFromRange(point);
+    const missingCfi = validCfi.replace(/:\d+\)$/, ':999)');
+    const display = mockRendition.display.getMockImplementation();
+    const epubRuntime = epub as unknown as { CFI?: typeof EpubCFI };
+    const previousCfiClass = epubRuntime.CFI;
+    epubRuntime.CFI = EpubCFI;
+    mockRendition.display.mockImplementation(async (target?: string) => {
+      if (target === missingCfi) {
+        await display?.();
+        return;
+      }
+      await display?.(target);
+    });
+
+    const session = new ReaderSession('book.epub');
+    try {
+      await session.open(
+        document.createElement('div'),
+        missingCfi,
+        null,
+        0.85,
+        defaultAppearance,
+        vi.fn(),
+        vi.fn(),
+      );
+
+      expect(mockRendition.display.mock.calls).toEqual([['chapter-four.xhtml']]);
+      expect(testState.activeSectionIndex).toBe(3);
+    } finally {
+      session.destroy();
+      if (previousCfiClass) epubRuntime.CFI = previousCfiClass;
+      else delete epubRuntime.CFI;
+    }
+  });
+
+  it('displays a saved CFI when its spine path resolves in the chapter document', async () => {
+    const validCfi = testState.sections[0]!.contents.cfiFromNode(
+      testState.sections[0]!.contents.document.querySelector('#plain-p')!,
+    );
+    const epubRuntime = epub as unknown as { CFI?: typeof EpubCFI };
+    const previousCfiClass = epubRuntime.CFI;
+    epubRuntime.CFI = EpubCFI;
+    const session = new ReaderSession('book.epub');
+    try {
+      await session.open(
+        document.createElement('div'),
+        validCfi,
+        null,
+        null,
+        defaultAppearance,
+        vi.fn(),
+        vi.fn(),
+      );
+
+      expect(mockRendition.display).toHaveBeenCalledExactlyOnceWith(validCfi);
+      expect(testState.activeSectionIndex).toBe(0);
+    } finally {
+      session.destroy();
+      if (previousCfiClass) epubRuntime.CFI = previousCfiClass;
+      else delete epubRuntime.CFI;
+    }
   });
 });
 

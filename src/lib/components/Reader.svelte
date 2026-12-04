@@ -20,9 +20,11 @@
   import {
     clampPageMargin,
     defaultAppearance,
+    defaultReaderFontSize,
     MAX_PAGE_MARGIN,
     MIN_PAGE_MARGIN,
     parseAppearance,
+    resolveDynamicTypeScale,
     serializeAppearance,
     type Appearance,
     type ReadingMode,
@@ -398,6 +400,11 @@
   let searchError = $state('');
   let searchController: AbortController | null = null;
   let appearance = $state<Appearance>({ ...defaultAppearance });
+  let hasCustomFontSize = $state(false);
+  let systemTextScale = $state(resolveDynamicTypeScale());
+  const readerFontSize = $derived(
+    hasCustomFontSize ? appearance.fontSize : defaultReaderFontSize(systemTextScale),
+  );
   let location = $state<ReaderLocation | null>(null);
   let sessionDirection = $state<ReaderDirection>('ltr');
   let sessionAxis = $state<ReaderAxis>('horizontal');
@@ -534,6 +541,8 @@
     if (registerBackHandler) removeBackHandler = registerBackHandler(handleBackButton);
     if (registerBeforeFlush) removeBeforeFlush = registerBeforeFlush(flushPendingReaderState);
     window.addEventListener('keydown', handleKeyboardNavigation);
+    window.addEventListener('turnleafDynamicType', handleDynamicTypeChange);
+    systemTextScale = resolveDynamicTypeScale();
     document.addEventListener('visibilitychange', handleVisibilityChange);
     window.addEventListener('focusin', handleFocusTransition);
     window.addEventListener('focusout', handleFocusTransition);
@@ -558,6 +567,7 @@
     if (destroyed) return;
     const saved = preferences.get('appearance');
     appearance = saved ? parseAppearance(saved) : { ...defaultAppearance, mode: defaultMode };
+    hasCustomFontSize = saved ? appearance.fontSize !== defaultAppearance.fontSize : false;
     bookmarks = parseBookmarks(preferences.get(requestedKeys.bookmarks) ?? null);
     locationHistory = parseLocationHistory(preferences.get(requestedKeys.history) ?? null);
     annotations = parseAnnotations(preferences.get(requestedKeys.annotations) ?? null);
@@ -612,7 +622,7 @@
       initialCfi,
       initialXPath,
       initialPercentage,
-      appearance,
+      readerAppearance(),
       (next, origin, returnTarget) => {
         if (destroyed || session !== nextSession) return;
         const previous = location;
@@ -1064,6 +1074,7 @@
     removeBeforeFlush?.();
     removeBeforeFlush = null;
     window.removeEventListener('keydown', handleKeyboardNavigation);
+    window.removeEventListener('turnleafDynamicType', handleDynamicTypeChange);
     document.removeEventListener('visibilitychange', handleVisibilityChange);
     window.removeEventListener('focusin', handleFocusTransition);
     window.removeEventListener('focusout', handleFocusTransition);
@@ -2717,10 +2728,21 @@
     if (appearanceFrame === null) return;
     window.cancelAnimationFrame(appearanceFrame);
     appearanceFrame = null;
-    if (!destroyed) session?.applyAppearance(appearance);
+    if (!destroyed) session?.applyAppearance(readerAppearance());
+  }
+
+  function readerAppearance(): Appearance {
+    return { ...appearance, fontSize: readerFontSize };
+  }
+
+  function handleDynamicTypeChange(): void {
+    if (destroyed) return;
+    systemTextScale = resolveDynamicTypeScale();
+    if (!hasCustomFontSize) session?.applyAppearance(readerAppearance());
   }
 
   function updateAppearance(patch: Partial<Appearance>, deferSessionUpdate = false): void {
+    if (patch.fontSize !== undefined) hasCustomFontSize = true;
     appearance = {
       ...appearance,
       ...patch,
@@ -2730,7 +2752,7 @@
       if (appearanceFrame === null) {
         appearanceFrame = window.requestAnimationFrame(() => {
           appearanceFrame = null;
-          if (!destroyed) session?.applyAppearance(appearance);
+          if (!destroyed) session?.applyAppearance(readerAppearance());
         });
       }
     } else {
@@ -2738,7 +2760,7 @@
         window.cancelAnimationFrame(appearanceFrame);
         appearanceFrame = null;
       }
-      session?.applyAppearance(appearance);
+      session?.applyAppearance(readerAppearance());
     }
     if (patch.mode !== undefined) {
       void nativeFeatures?.setSystemBarsStyle(appearance.mode);
@@ -5359,7 +5381,7 @@
   data-direction={activeDirection}
   data-axis={activeAxis}
   style:color-scheme={appearance.mode}
-  style:--reader-font-size={`${appearance.fontSize}px`}
+  style:--reader-font-size={`${readerFontSize}px`}
   style:--reader-margin={`${appearance.margin}px`}
   aria-describedby={hasOpenReaderPanel() ? undefined : 'reader-keyboard-help'}
 >
@@ -5919,17 +5941,17 @@
             <span class="label-text">
               {t('reader.appearance.textSize')}:
               <span aria-hidden="true">
-                {t('reader.appearance.pixels', { value: appearance.fontSize })}
+                {t('reader.appearance.pixels', { value: readerFontSize })}
               </span>
             </span>
             <input
               class="range"
               type="range"
               aria-label={t('reader.appearance.textSize')}
-              aria-valuetext={t('reader.appearance.pixels', { value: appearance.fontSize })}
+              aria-valuetext={t('reader.appearance.pixels', { value: readerFontSize })}
               min="14"
               max="34"
-              value={appearance.fontSize}
+              value={readerFontSize}
               oninput={(event) =>
                 updateAppearance({ fontSize: Number(event.currentTarget.value) }, true)}
               onchange={(event) =>

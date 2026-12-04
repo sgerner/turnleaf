@@ -364,6 +364,18 @@ interface EpubTocItem {
   subitems?: EpubTocItem[];
 }
 
+interface EpubCfiRuntime {
+  isCfiString: (cfi: string) => boolean;
+  spinePos: number;
+  range: boolean;
+  path: {
+    steps: Array<{ type: 'element' | 'text'; index: number; id: string | null } | undefined>;
+    terminal: { offset: number | null } | null;
+  };
+}
+
+type EpubCfiRuntimeConstructor = new (cfi?: string) => EpubCfiRuntime;
+
 const TURNLEAF_STYLE_ID = 'epubjs-inserted-css-turnleaf';
 const MAX_RESIZE_DISPLAY_ATTEMPTS = 4;
 
@@ -8057,7 +8069,12 @@ export class ReaderSession {
     }
     this.resizingViews.clear();
     this.pendingSelectionCancels.clear();
-    this.rendition?.destroy();
+    try {
+      this.rendition?.destroy();
+    } catch {
+      // EPUB.js can throw when teardown precedes attachment of its view manager.
+      // Continue releasing application state and preserve the original open failure.
+    }
     this.resizeObserver?.disconnect();
     this.resizeObserver = null;
     this.viewportSize = null;
@@ -11812,7 +11829,10 @@ export class ReaderSession {
   ): Promise<{ displayed: boolean; restoredSaved: boolean }> {
     if (cfi) {
       try {
-        if (await this.displayAtGeneration(cfi, restoreGeneration)) {
+        if (
+          (await this.validateSavedCfi(cfi, restoreGeneration)) &&
+          (await this.displayAtGeneration(cfi, restoreGeneration))
+        ) {
           return { displayed: true, restoredSaved: true };
         }
       } catch (error) {
@@ -11835,6 +11855,76 @@ export class ReaderSession {
       displayed: await this.displayAtGeneration(undefined, restoreGeneration),
       restoredSaved: false,
     };
+  }
+
+  private async validateSavedCfi(cfi: string, generation: number): Promise<boolean> {
+    const cfiIndex = parseCfiSpineIndex(cfi);
+    if (cfiIndex === null) return false;
+    const section = this.getSpine().sections[cfiIndex];
+    if (!section) return false;
+
+    const CfiClass = (ePub as unknown as { CFI?: EpubCfiRuntimeConstructor }).CFI;
+    if (typeof CfiClass !== 'function') return true;
+
+    const wasLoaded = Boolean(section.contents && section.document);
+    try {
+      if (!wasLoaded) {
+        const request = this.book.load.bind(this.book) as (url: string) => Promise<Document>;
+        await section.load(request);
+      }
+      if (!this.isCurrentLocationOperation(generation) || !section.document) return false;
+      const parsed = new CfiClass(cfi);
+      if (
+        !parsed.isCfiString(cfi) ||
+        parsed.range ||
+        parsed.spinePos !== section.index ||
+        !Array.isArray(parsed.path?.steps)
+      ) {
+        return false;
+      }
+      const root = section.document.documentElement;
+      if (!root) return false;
+      let current: Node | null = root;
+      for (let index = 0; index < parsed.path.steps.length; index += 1) {
+        const step = parsed.path.steps[index];
+        if (!step || !Number.isInteger(step.index) || step.index < 0 || !current) return false;
+        if (step.type === 'element') {
+          if (current.nodeType !== Node.ELEMENT_NODE) return false;
+          const parent = current as Element;
+          if (step.id) {
+            const indexed = parent.children[step.index];
+            const byId =
+              indexed?.getAttribute('id') === step.id
+                ? indexed
+                : root.ownerDocument.getElementById(step.id);
+            if (!byId || !root.contains(byId)) return false;
+            current = byId;
+          } else {
+            current = parent.children[step.index] ?? null;
+          }
+        } else {
+          if (index !== parsed.path.steps.length - 1 || current.nodeType !== Node.ELEMENT_NODE) {
+            return false;
+          }
+          const textNodes: Text[] = [];
+          for (const child of current.childNodes) {
+            if (child.nodeType === Node.TEXT_NODE) textNodes.push(child as Text);
+          }
+          current = textNodes[step.index] ?? null;
+        }
+      }
+      if (!current) return false;
+      const offset = parsed.path.terminal?.offset ?? null;
+      if (offset === null) return true;
+      if (!Number.isInteger(offset) || offset < 0) return false;
+      return current.nodeType === Node.TEXT_NODE
+        ? offset <= (current as Text).data.length
+        : current.nodeType === Node.ELEMENT_NODE && offset <= current.childNodes.length;
+    } catch {
+      return false;
+    } finally {
+      if (!wasLoaded) section.unload();
+    }
   }
 
   private snapshotTargetLocation(): Location | null {

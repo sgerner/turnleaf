@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- feat: honor iOS Dynamic Type for the default EPUB font size.
+
+- fix: recover reading position when a saved EPUB location no longer resolves.
+
 - fix: start opening EPUBs while native reading controls initialize.
 
 - feat: save reading notes through the system document picker on iOS.

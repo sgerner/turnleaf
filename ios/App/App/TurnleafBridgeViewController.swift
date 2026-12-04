@@ -2,9 +2,25 @@ import AVFoundation
 import Capacitor
 import MediaPlayer
 import UIKit
+import WebKit
 
 @objc(TurnleafBridgeViewController)
 final class TurnleafBridgeViewController: CAPBridgeViewController {
+    private var contentSizeObserver: NSObjectProtocol?
+
+    override func webViewConfiguration(
+        for instanceConfiguration: InstanceConfiguration
+    ) -> WKWebViewConfiguration {
+        let configuration = super.webViewConfiguration(for: instanceConfiguration)
+        let script = WKUserScript(
+            source: Self.dynamicTypeScript(for: resolvedContentSizeCategory()),
+            injectionTime: .atDocumentStart,
+            forMainFrameOnly: true
+        )
+        configuration.userContentController.addUserScript(script)
+        return configuration
+    }
+
     override func viewDidLoad() {
         TurnleafReaderChromeController.shared.setEnabled(false)
         TurnleafVolumeButtonsController.shared.setEnabled(false)
@@ -20,6 +36,60 @@ final class TurnleafBridgeViewController: CAPBridgeViewController {
         }
         if bridge?.plugin(withName: "IOSNoteExport") == nil {
             bridge?.registerPluginInstance(TurnleafIOSNoteExportPlugin())
+        }
+        contentSizeObserver = NotificationCenter.default.addObserver(
+            forName: UIContentSizeCategory.didChangeNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            self?.applyDynamicTypeScale()
+        }
+        applyDynamicTypeScale()
+    }
+
+    deinit {
+        if let contentSizeObserver {
+            NotificationCenter.default.removeObserver(contentSizeObserver)
+        }
+    }
+
+    private func resolvedContentSizeCategory() -> UIContentSizeCategory {
+        let category = traitCollection.preferredContentSizeCategory
+        if category != .unspecified {
+            return category
+        }
+        return UIApplication.shared.preferredContentSizeCategory
+    }
+
+    private static func dynamicTypeScale(for category: UIContentSizeCategory) -> CGFloat {
+        let resolved = category == .unspecified ? .large : category
+        let basePoints: CGFloat = 17
+        let scaledPoints = UIFontMetrics(forTextStyle: .body).scaledValue(
+            for: basePoints,
+            compatibleWith: UITraitCollection(preferredContentSizeCategory: resolved)
+        )
+        return min(2, max(0.85, scaledPoints / basePoints))
+    }
+
+    private static func dynamicTypeScript(for category: UIContentSizeCategory) -> String {
+        let resolved = category == .unspecified ? .large : category
+        let scale = String(Double(dynamicTypeScale(for: resolved)))
+        return """
+        (() => {
+          const applyScale = () =>
+            document.documentElement?.style.setProperty('--turnleaf-text-scale', '\(scale)');
+          if (document.documentElement) applyScale();
+          else document.addEventListener('DOMContentLoaded', applyScale, { once: true });
+        })();
+        """
+    }
+
+    private func applyDynamicTypeScale() {
+        let category = resolvedContentSizeCategory()
+        webView?.evaluateJavaScript(Self.dynamicTypeScript(for: category)) { [weak self] _, error in
+            if error == nil {
+                self?.bridge?.triggerWindowJSEvent(eventName: "turnleafDynamicType")
+            }
         }
     }
 

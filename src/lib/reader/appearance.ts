@@ -54,6 +54,24 @@ export const defaultAppearance: Appearance = {
   volumeButtons: false,
 };
 
+const MIN_FONT_SIZE = 14;
+const MAX_FONT_SIZE = 34;
+
+export function resolveDynamicTypeScale(
+  value: unknown = typeof document !== 'undefined' && typeof getComputedStyle === 'function'
+    ? getComputedStyle(document.documentElement).getPropertyValue('--turnleaf-text-scale')
+    : 1,
+): number {
+  const scale = Number(value);
+  if (!Number.isFinite(scale) || scale <= 0) return 1;
+  return Math.min(2, Math.max(0.85, scale));
+}
+
+export function defaultReaderFontSize(scale?: unknown): number {
+  const scaled = Math.round(defaultAppearance.fontSize * resolveDynamicTypeScale(scale));
+  return Math.min(MAX_FONT_SIZE, Math.max(MIN_FONT_SIZE, scaled));
+}
+
 function readOwnField(record: Record<string, unknown>, key: keyof Appearance): unknown {
   return Object.hasOwn(record, key) ? record[key] : undefined;
 }
