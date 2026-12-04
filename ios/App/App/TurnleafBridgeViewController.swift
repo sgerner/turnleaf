@@ -18,6 +18,9 @@ final class TurnleafBridgeViewController: CAPBridgeViewController {
         if bridge?.plugin(withName: "KeepAwake") == nil {
             bridge?.registerPluginInstance(TurnleafKeepAwakePlugin())
         }
+        if bridge?.plugin(withName: "IOSNoteExport") == nil {
+            bridge?.registerPluginInstance(TurnleafIOSNoteExportPlugin())
+        }
     }
 
     override var preferredScreenEdgesDeferringSystemGestures: UIRectEdge {
@@ -220,6 +223,160 @@ final class TurnleafReaderChromeController {
             apply()
         } else {
             DispatchQueue.main.async(execute: apply)
+        }
+    }
+}
+
+@objc(TurnleafIOSNoteExportPlugin)
+public final class TurnleafIOSNoteExportPlugin: CAPPlugin, CAPBridgedPlugin {
+    public let identifier = "TurnleafIOSNoteExportPlugin"
+    public let jsName = "IOSNoteExport"
+    public let pluginMethods: [CAPPluginMethod] = [
+        CAPPluginMethod(name: "exportMarkdown", returnType: CAPPluginReturnPromise),
+    ]
+
+    private static let maxMarkdownBytes = 10 * 1_024 * 1_024
+    private var exportInFlight = false
+    private var activeExport: IOSDocumentExportCoordinator?
+
+    override public func load() {
+        Self.cleanupStagedNotes()
+    }
+
+    @objc func exportMarkdown(_ call: CAPPluginCall) {
+        guard let markdown = call.getString("markdown") else {
+            call.reject("Markdown content is required.")
+            return
+        }
+
+        let data = Data(markdown.utf8)
+        guard data.count <= Self.maxMarkdownBytes else {
+            call.reject("Markdown notes exceed maximum export size.")
+            return
+        }
+
+        let filename = Self.sanitizeFilename(call.getString("filename") ?? "book-notes.md")
+        DispatchQueue.main.async { [weak self] in
+            guard
+                let self,
+                !self.exportInFlight,
+                let viewController = self.bridge?.viewController,
+                viewController.viewIfLoaded?.window != nil,
+                viewController.presentedViewController == nil
+            else {
+                call.reject("Note export is unavailable.")
+                return
+            }
+
+            self.exportInFlight = true
+            do {
+                let stagedFile = try Self.stageMarkdown(data, filename: filename)
+                let coordinator = IOSDocumentExportCoordinator(
+                    stagedFile: stagedFile,
+                    filename: filename,
+                    call: call
+                ) { [weak self] in
+                    self?.activeExport = nil
+                    self?.exportInFlight = false
+                }
+                self.activeExport = coordinator
+
+                let picker = UIDocumentPickerViewController(forExporting: [stagedFile], asCopy: true)
+                picker.delegate = coordinator
+                viewController.present(picker, animated: true) {
+                    picker.presentationController?.delegate = coordinator
+                }
+            } catch {
+                self.exportInFlight = false
+                call.reject("Could not stage Markdown notes.")
+            }
+        }
+    }
+
+    private static func stageMarkdown(_ data: Data, filename: String) throws -> URL {
+        let stagingRoot = FileManager.default.temporaryDirectory
+            .appendingPathComponent("turnleaf-note-export", isDirectory: true)
+        try FileManager.default.createDirectory(at: stagingRoot, withIntermediateDirectories: true)
+
+        let requestDirectory = stagingRoot.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: requestDirectory, withIntermediateDirectories: true)
+        let stagedFile = requestDirectory.appendingPathComponent(filename, isDirectory: false)
+        try data.write(to: stagedFile, options: .atomic)
+        return stagedFile
+    }
+
+    private static func cleanupStagedNotes() {
+        let stagingRoot = FileManager.default.temporaryDirectory
+            .appendingPathComponent("turnleaf-note-export", isDirectory: true)
+        try? FileManager.default.removeItem(at: stagingRoot)
+    }
+
+    private static func sanitizeFilename(_ raw: String) -> String {
+        var stem = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if stem.lowercased().hasSuffix(".md") {
+            stem.removeLast(3)
+        }
+
+        var safeStem = ""
+        var previousSeparator = false
+        for character in stem {
+            if character.isLetter || character.isNumber || character == "-" || character == "_" {
+                safeStem.append(character)
+                previousSeparator = false
+            } else if !safeStem.isEmpty && !previousSeparator {
+                safeStem.append("-")
+                previousSeparator = true
+            }
+        }
+        safeStem = String(safeStem.trimmingCharacters(in: CharacterSet(charactersIn: "-_")).prefix(80))
+        return (safeStem.isEmpty ? "book-notes" : safeStem) + ".md"
+    }
+}
+
+private final class IOSDocumentExportCoordinator: NSObject, UIDocumentPickerDelegate,
+    UIAdaptivePresentationControllerDelegate {
+    private let stagedFile: URL
+    private let filename: String
+    private let call: CAPPluginCall
+    private let onFinish: () -> Void
+    private var completed = false
+
+    init(
+        stagedFile: URL,
+        filename: String,
+        call: CAPPluginCall,
+        onFinish: @escaping () -> Void
+    ) {
+        self.stagedFile = stagedFile
+        self.filename = filename
+        self.call = call
+        self.onFinish = onFinish
+    }
+
+    func documentPicker(
+        _ controller: UIDocumentPickerViewController,
+        didPickDocumentsAt urls: [URL]
+    ) {
+        finish(exported: !urls.isEmpty)
+    }
+
+    func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {
+        finish(exported: false)
+    }
+
+    func presentationControllerDidDismiss(_ presentationController: UIPresentationController) {
+        finish(exported: false)
+    }
+
+    private func finish(exported: Bool) {
+        guard !completed else { return }
+        completed = true
+        try? FileManager.default.removeItem(at: stagedFile.deletingLastPathComponent())
+        onFinish()
+        if exported {
+            call.resolve(["exported": true, "fileName": filename])
+        } else {
+            call.resolve(["exported": false])
         }
     }
 }

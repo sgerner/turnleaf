@@ -12,6 +12,7 @@
   import { fade, fly } from 'svelte/transition';
   import { getPreferences, setPreferences } from '../database/database';
   import { KeepAwake } from '../native/keep-awake';
+  import { IOSNoteExport } from '../native/ios-note-export';
   import { AppPrivateTransfer } from '../native/private-transfer';
   import { ReaderChrome } from '../native/reader-chrome';
   import { VolumeButtons } from '../native/volume-buttons';
@@ -3446,6 +3447,17 @@
           exportMessage = t('reader.annotations.savedMarkdown', {
             filename: result.fileName || filename,
           });
+        }
+      } else if (Capacitor.getPlatform() === 'ios') {
+        const filename = `${name}-notes-${Date.now()}.md`;
+        const result = await IOSNoteExport.exportMarkdown({ filename, markdown });
+        if (result.exported) {
+          exportMessage = t('reader.annotations.savedMarkdown', {
+            filename: result.fileName || filename,
+          });
+        } else {
+          exportFallback = markdown;
+          exportMessage = t('reader.annotations.copyFallback');
         }
       } else if (Capacitor.isNativePlatform()) {
         const filename = `${name}-notes-${Date.now()}.md`;
