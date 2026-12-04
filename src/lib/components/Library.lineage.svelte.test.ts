@@ -370,7 +370,7 @@ describe('Library and Reader lineage UX', () => {
     target.remove();
   });
 
-  it('flushes pending progress before refresh on startup, reconnect, and API key updates, then retries afterward', async () => {
+  it('flushes at startup and reconnect, and reconciles the catalog before uploading with replacement credentials', async () => {
     const { default: Library } = await import('./Library.svelte');
     instance = mount(Library, {
       target,
@@ -416,7 +416,7 @@ describe('Library and Reader lineage UX', () => {
     form!.dispatchEvent(new SubmitEvent('submit', { bubbles: true, cancelable: true }));
     await settle();
 
-    expect(events).toEqual(['flushProgress', 'getBookSeries', 'reconcileBooks', 'flushProgress']);
+    expect(events).toEqual(['getBookSeries', 'reconcileBooks', 'flushProgress']);
   });
 
   it('displays retained non-downloaded annotated books and offers one-tap Update download for outdated books', async () => {
