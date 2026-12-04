@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- fix: use client sync timestamps when reconciling reading progress with refreshed catalogs.
+
+- fix: persist cover presence in SQLite and cache 404 cover misses
+
 - fix(reader): restore reserved-gutter top reveal without intercepting EPUB text
 
 - fix: keep saved sync errors translated after restarting Turnleaf
