@@ -30,6 +30,7 @@ export const STUDY_STORAGE_MIGRATION_VERSION = 11;
 export const V12_MIGRATION_VERSION = 12;
 export const V13_MIGRATION_VERSION = 13;
 export const V14_MIGRATION_VERSION = 14;
+export const V15_MIGRATION_VERSION = 15;
 
 export const V12_BOOK_COLUMNS = [{ name: 'writers_json', definition: 'TEXT' }] as const;
 
@@ -310,6 +311,14 @@ export const migrations = [
     version: V14_MIGRATION_VERSION,
     statements: `
       ALTER TABLE books ADD COLUMN has_cover_image INTEGER;
+    `,
+  },
+  {
+    version: V15_MIGRATION_VERSION,
+    statements: `
+      ALTER TABLE reading_state ADD COLUMN local_synced_at TEXT;
+      UPDATE reading_state SET local_synced_at=synced_local_updated_at
+        WHERE local_synced_at IS NULL AND synced_local_updated_at IS NOT NULL;
     `,
   },
 ] as const;
