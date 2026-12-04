@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- fix: restore chapter-scoped EPUB body locations saved by Kavita Web.
+
 - feat: return from nested EPUB jumps or choose to stay and save the new reading position.
 
 - fix: use client sync timestamps when reconciling reading progress with refreshed catalogs.
