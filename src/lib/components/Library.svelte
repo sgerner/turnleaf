@@ -137,6 +137,7 @@
     normalizeServerUrl,
     ServerUrlError,
   } from '../kavita/url';
+  import { returnStackPreferenceKey } from '../reader/bookmarks';
   import type { ReaderLocation } from '../reader/session';
   import {
     createBackButtonStack,
@@ -165,7 +166,7 @@
     type ReleaseCheckErrorReason,
     type ReleaseCheckResult,
   } from '../github/releases';
-  import { parseKavitaXPath } from '../reader/kavita-xpath';
+  import { parseKavitaXPath, scopeKavitaXPath } from '../reader/kavita-xpath';
   import { chooseOpenProgress, shouldPreferFurthest, toKavitaPageNumber } from '../sync/conflict';
   import { cancelProgressFlush, flushProgress } from '../sync/sync';
   import DiagnosticsPanel from './DiagnosticsPanel.svelte';
@@ -6310,6 +6311,7 @@
             }
             return;
           }
+          await setPreference(returnStackPreferenceKey(resolvedBook.id), '[]');
           if (isOpenCancelled() || reading || conflict || deletingServer) return;
           updatedBook = updateRemoteBookProgress(resolvedBook, remote);
         } catch {
@@ -6366,7 +6368,10 @@
         book: resolvedBook,
         url: file.webViewUrl,
         cfi: local?.cfi ?? null,
-        xpath: local || hasOutdatedLocalCopy(resolvedBook) ? null : (remote?.bookScrollId ?? null),
+        xpath:
+          local || hasOutdatedLocalCopy(resolvedBook)
+            ? null
+            : scopeKavitaXPath(remote?.bookScrollId, remote?.pageNum, resolvedBook.pages),
         percentage:
           !local && remote
             ? pageRatio(resolvedBook, remote.pageNum)
@@ -6568,7 +6573,9 @@
       book,
       url,
       cfi: null,
-      xpath: hasOutdatedLocalCopy(book) ? null : (remote.bookScrollId ?? null),
+      xpath: hasOutdatedLocalCopy(book)
+        ? null
+        : scopeKavitaXPath(remote.bookScrollId, remote.pageNum, book.pages),
       percentage: pageRatio(book, remote.pageNum),
     };
   }
@@ -6582,7 +6589,9 @@
       book,
       url,
       cfi: local?.cfi || null,
-      xpath: local?.xpath ?? null,
+      xpath: hasOutdatedLocalCopy(book)
+        ? (local?.xpath ?? null)
+        : scopeKavitaXPath(local?.xpath, local?.serverPageNum, book.pages),
       percentage: local?.percentage ?? null,
     };
   }
@@ -7037,7 +7046,9 @@
       return null;
     }
     return {
-      xpath: hasOutdatedLocalCopy(targetBook) ? null : (remote.bookScrollId ?? null),
+      xpath: hasOutdatedLocalCopy(targetBook)
+        ? null
+        : scopeKavitaXPath(remote.bookScrollId, remote.pageNum, targetBook.pages),
       percentage: pageRatio(targetBook, remote.pageNum),
       accept: async (resolvedCfi) => {
         acceptingRemoteProgress = true;
@@ -7160,6 +7171,14 @@
       });
       if (
         !completed ||
+        destroyed ||
+        localAccessBlocked ||
+        !isCurrentConnection(doneGeneration, doneServerId, doneCredentialRef)
+      ) {
+        return false;
+      }
+      await setPreference(returnStackPreferenceKey(targetBook.id), '[]');
+      if (
         destroyed ||
         localAccessBlocked ||
         !isCurrentConnection(doneGeneration, doneServerId, doneCredentialRef)
@@ -7527,6 +7546,7 @@
         await open(current.book, { handoff });
         return;
       }
+      await setPreference(returnStackPreferenceKey(current.book.id), '[]');
 
       const updatedBook = updateRemoteBookProgress(current.book, current.remote);
       reading = buildRemoteReading(updatedBook, current.url, current.remote);
@@ -9320,7 +9340,7 @@
 {:else}
   <main
     bind:this={libraryMain}
-    class="library-main mx-auto min-h-full w-full max-w-6xl"
+    class="mx-auto min-h-full max-w-6xl px-4 pb-[calc(4rem+max(env(safe-area-inset-bottom,0px),var(--safe-area-inset-bottom,0px)))] pt-[max(1.5rem,env(safe-area-inset-top,0px),var(--safe-area-inset-top,0px))] sm:px-6"
     inert={Boolean(actionMenuBook || conflict || settingsVisible || libraryConfirm)}
   >
     {#snippet downloadProgressBar(book: BookRecord | undefined, trackClass: string)}
@@ -9474,7 +9494,7 @@
     <div bind:this={libraryChrome}>
       <a
         href="#library-results"
-        class="library-skip-link sr-only focus:not-sr-only focus:fixed focus:z-50 focus:rounded-md focus:p-3 preset-filled-surface-50-950"
+        class="sr-only focus:not-sr-only focus:fixed focus:left-4 focus:top-4 focus:z-50 focus:rounded-md focus:p-3 preset-filled-surface-50-950"
       >
         {t('library.skipToBooks')}
       </a>
@@ -11400,23 +11420,6 @@
 {/if}
 
 <style>
-  .library-main {
-    padding-top: max(1.5rem, calc(var(--safe-top, 0px) + 0.5rem));
-    padding-inline: max(1rem, var(--safe-left, 0px)) max(1rem, var(--safe-right, 0px));
-    padding-bottom: max(4rem, calc(var(--safe-bottom, 0px) + 2rem));
-  }
-
-  @media (min-width: 40rem) {
-    .library-main {
-      padding-inline: max(1.5rem, var(--safe-left, 0px)) max(1.5rem, var(--safe-right, 0px));
-    }
-  }
-
-  .library-skip-link:focus {
-    top: max(1rem, var(--safe-top, 0px));
-    left: max(1rem, var(--safe-left, 0px));
-  }
-
   .switch-track {
     position: relative;
     display: inline-flex;

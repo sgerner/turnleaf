@@ -732,9 +732,9 @@
 <svelte:window onkeydown={handleAddressEditEscape} />
 
 <main
-  class="onboarding-main mx-auto flex max-w-5xl flex-col lg:grid lg:grid-cols-2 lg:items-center lg:gap-16 xl:gap-24 {showLanguageSelect
-    ? 'onboarding-main-standalone min-h-full lg:min-h-full'
-    : 'w-full flex-1'}"
+  class="mx-auto flex max-w-5xl flex-col px-4 pb-[calc(2.5rem+max(env(safe-area-inset-bottom,0px),var(--safe-area-inset-bottom,0px)))] sm:px-8 lg:grid lg:grid-cols-2 lg:items-center lg:gap-16 xl:gap-24 {showLanguageSelect
+    ? 'min-h-full pt-[max(3rem,env(safe-area-inset-top,0px),var(--safe-area-inset-top,0px))] lg:min-h-full lg:py-16'
+    : 'w-full flex-1 pt-4 lg:py-10'}"
   inert={Boolean(pendingContinuityConfirm)}
 >
   <header
@@ -1001,32 +1001,3 @@
     />
   {/if}
 {/if}
-
-<style>
-  .onboarding-main {
-    padding-top: 1rem;
-    padding-inline: max(1rem, var(--safe-left, 0px)) max(1rem, var(--safe-right, 0px));
-    padding-bottom: max(2.5rem, calc(var(--safe-bottom, 0px) + 1rem));
-  }
-
-  .onboarding-main-standalone {
-    padding-top: max(3rem, calc(var(--safe-top, 0px) + 0.5rem));
-  }
-
-  @media (min-width: 40rem) {
-    .onboarding-main {
-      padding-inline: max(2rem, var(--safe-left, 0px)) max(2rem, var(--safe-right, 0px));
-    }
-  }
-
-  @media (min-width: 64rem) {
-    .onboarding-main {
-      padding-block: 2.5rem max(2.5rem, calc(var(--safe-bottom, 0px) + 1rem));
-    }
-
-    .onboarding-main-standalone {
-      padding-top: max(4rem, calc(var(--safe-top, 0px) + 1rem));
-      padding-bottom: max(4rem, calc(var(--safe-bottom, 0px) + 1rem));
-    }
-  }
-</style>

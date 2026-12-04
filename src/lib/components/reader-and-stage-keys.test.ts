@@ -20,9 +20,11 @@ const mocks = vi.hoisted(() => {
   const nextSpy = vi.fn(async () => undefined);
   const previousSpy = vi.fn(async () => undefined);
   const clearTextSelectionSpy = vi.fn();
-  const hideStatusBarSpy = vi.fn(async () => undefined);
-  const showStatusBarSpy = vi.fn(async () => undefined);
-  const setStyleStatusBarSpy = vi.fn(async (_options: { style: string }) => undefined);
+  const hideSystemBarsSpy = vi.fn(async () => undefined);
+  const showSystemBarsSpy = vi.fn(async () => undefined);
+  const setSystemBarsStyleSpy = vi.fn<(options: { style: string }) => Promise<void>>(
+    async () => undefined,
+  );
   const setVolumeButtonsSpy = vi.fn(async () => undefined);
   const setReaderChromeSpy = vi.fn<
     (options: { enabled: boolean; pageButtons?: boolean }) => Promise<void>
@@ -77,9 +79,9 @@ const mocks = vi.hoisted(() => {
     nextSpy,
     previousSpy,
     clearTextSelectionSpy,
-    hideStatusBarSpy,
-    showStatusBarSpy,
-    setStyleStatusBarSpy,
+    hideSystemBarsSpy,
+    showSystemBarsSpy,
+    setSystemBarsStyleSpy,
     setVolumeButtonsSpy,
     setReaderChromeSpy,
     setPageButtonsSpy,
@@ -95,15 +97,16 @@ vi.mock('@capacitor/core', () => ({
     getPlatform: () => mocks.getPlatform(),
     isNativePlatform: () => mocks.isNativePlatform(),
   },
-  SystemBars: {
-    hide: () => mocks.hideStatusBarSpy(),
-    show: () => mocks.showStatusBarSpy(),
-    setStyle: (options: { style: string }) => mocks.setStyleStatusBarSpy(options),
-  },
   SystemBarsStyle: {
     Dark: 'DARK',
     Light: 'LIGHT',
     Default: 'DEFAULT',
+  },
+  SystemBars: {
+    hide: () => mocks.hideSystemBarsSpy(),
+    show: () => mocks.showSystemBarsSpy(),
+    setStyle: (options: { style: string }) => mocks.setSystemBarsStyleSpy(options),
+    setAnimation: vi.fn(async () => undefined),
   },
   registerPlugin: vi.fn((name: string) => {
     if (name === 'VolumeButtons') return { setEnabled: mocks.setVolumeButtonsSpy };
@@ -500,9 +503,9 @@ describe('Reader and .app-stage keyboard and hardware button behavior', () => {
     mocks.realEpubMocks.listeners.clear();
     mocks.realEpubMocks.nextImpl.mockReset();
     mocks.realEpubMocks.nextImpl.mockImplementation(async () => undefined);
-    mocks.hideStatusBarSpy.mockImplementation(async () => undefined);
-    mocks.showStatusBarSpy.mockImplementation(async () => undefined);
-    mocks.setStyleStatusBarSpy.mockImplementation(async () => undefined);
+    mocks.hideSystemBarsSpy.mockImplementation(async () => undefined);
+    mocks.showSystemBarsSpy.mockImplementation(async () => undefined);
+    mocks.setSystemBarsStyleSpy.mockImplementation(async () => undefined);
     mocks.setPageButtonsSpy.mockImplementation(async () => undefined);
     mocks.setKeepAwakeSpy.mockImplementation(async () => undefined);
     mocks.saveLocalProgressSpy.mockImplementation(async () => undefined);
@@ -1467,73 +1470,5 @@ describe('Reader and .app-stage keyboard and hardware button behavior', () => {
     resolveNext();
     await flushAll();
     expect(events).toEqual(['saveLocalProgress:epubcfi(/6/2!/4/2/9:0)', 'readerOpen:false']);
-  });
-
-  it('preserves new Reader meta theme-color and serializes SystemBars across immediate teardown and reopen', async () => {
-    const prevTheme = document.documentElement.dataset.theme;
-    const prevMode = document.documentElement.dataset.mode;
-    document.head.innerHTML = '<meta name="theme-color" content="#000000" />';
-    document.documentElement.dataset.theme = 'eink';
-    document.documentElement.dataset.mode = 'light';
-    document.body.removeAttribute('style');
-    try {
-      const styleCalls: string[] = [];
-      mocks.setStyleStatusBarSpy.mockImplementation(async ({ style }) => {
-        styleCalls.push(style);
-      });
-
-      mounted = mount(Reader, {
-        target: host,
-        props: {
-          bookUrl: 'book.epub',
-          bookId: 'book-reopen-1',
-          title: 'First Book',
-          defaultMode: 'dark',
-          onBack: vi.fn(),
-          onRelocated: vi.fn(),
-        },
-      });
-      await flushAll();
-
-      expect(document.querySelector<HTMLMetaElement>('meta[name="theme-color"]')?.content).toBe(
-        '#000000',
-      );
-      expect(styleCalls).toContain('DARK');
-
-      styleCalls.length = 0;
-      unmount(mounted);
-      mounted = mount(Reader, {
-        target: host,
-        props: {
-          bookUrl: 'book.epub',
-          bookId: 'book-reopen-2',
-          title: 'Second Book',
-          defaultMode: 'dark',
-          onBack: vi.fn(),
-          onRelocated: vi.fn(),
-        },
-      });
-      flushSync();
-      await flushAll();
-
-      expect(document.querySelector<HTMLMetaElement>('meta[name="theme-color"]')?.content).toBe(
-        '#000000',
-      );
-      expect(styleCalls[0]).toBe('LIGHT');
-      expect(styleCalls.at(-1)).toBe('DARK');
-
-      styleCalls.length = 0;
-      unmount(mounted);
-      mounted = null;
-
-      expect(document.querySelector<HTMLMetaElement>('meta[name="theme-color"]')?.content).toBe(
-        'oklch(1 0 0)',
-      );
-      await flushAll();
-      expect(styleCalls).toEqual(['LIGHT']);
-    } finally {
-      document.documentElement.dataset.theme = prevTheme ?? 'fennec';
-      document.documentElement.dataset.mode = prevMode ?? 'dark';
-    }
   });
 });

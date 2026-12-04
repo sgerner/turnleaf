@@ -2,13 +2,19 @@
 
 ## Unreleased
 
-- ci: wait for active CodeQL runs on non-base PR edits
+- fix: keep confirmation dialogs clear of device cutouts and system bars.
 
-- test: await catalog refresh settle before LAN reachability assertions
+- fix: restore chapter-scoped EPUB body locations saved by Kavita Web.
+
+- feat: return from nested EPUB jumps or choose to stay and save the new reading position.
 
 - fix: use client sync timestamps when reconciling reading progress with refreshed catalogs.
 
 - fix: persist cover presence in SQLite and cache 404 cover misses
+
+- fix(reader): restore reserved-gutter top reveal without intercepting EPUB text
+
+- fix: standardize native system bars on Capacitor SystemBars
 
 - fix: keep saved sync errors translated after restarting Turnleaf
 
@@ -81,8 +87,6 @@
 - feat: show a bookmark toggle for the visible EPUB page
 
 - perf: batch confirmed EPUB cleanup and reconcile the affected Library rows
-
-- fix: use native SystemBars and keep reader controls inside safe areas
 
 - feat: cancel EPUB downloads and retry failed downloads from the Library
 

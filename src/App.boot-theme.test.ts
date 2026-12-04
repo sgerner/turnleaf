@@ -33,13 +33,13 @@ vi.mock('@capacitor/core', () => ({
     isNativePlatform: () => mocks.isNative,
     getPlatform: () => (mocks.isNative ? 'android' : 'web'),
   },
-  SystemBars: {
-    setStyle: mocks.setStyle,
-  },
   SystemBarsStyle: {
     Dark: 'DARK',
     Light: 'LIGHT',
     Default: 'DEFAULT',
+  },
+  SystemBars: {
+    setStyle: mocks.setStyle,
   },
 }));
 

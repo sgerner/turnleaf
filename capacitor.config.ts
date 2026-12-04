@@ -20,7 +20,8 @@ const config: CapacitorConfig = {
       iosIsEncryption: false,
     },
     SystemBars: {
-      insetsHandling: 'css',
+      style: 'DARK',
+      animation: 'NONE',
       initialViewportFitValueHint: 'cover',
     },
   },

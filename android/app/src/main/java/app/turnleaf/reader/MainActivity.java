@@ -1,7 +1,6 @@
 package app.turnleaf.reader;
 
 import com.getcapacitor.BridgeActivity;
-import android.graphics.Color;
 import android.os.Build;
 import android.os.Bundle;
 import android.view.KeyEvent;
@@ -29,45 +28,37 @@ public class MainActivity extends BridgeActivity {
     @Override
     public void onCreate(Bundle savedInstanceState) {
         SplashScreen.installSplashScreen(this);
+        resetReaderSessionState();
         registerPlugin(ReaderChromePlugin.class);
         registerPlugin(VolumeButtonsPlugin.class);
         registerPlugin(KeepAwakePlugin.class);
         registerPlugin(AppPrivateTransferPlugin.class);
         super.onCreate(savedInstanceState);
-        configureEdgeToEdgeWindow(getWindow(), ReaderChromePlugin.enabled);
+        Window window = getWindow();
+        if (window != null) {
+            WindowCompat.setDecorFitsSystemWindows(window, false);
+        }
+    }
+
+    static void resetReaderSessionState() {
+        ReaderChromePlugin.updateEnabled(false);
+        VolumeButtonsPlugin.enabled = false;
     }
 
     @Override
     public void onResume() {
         super.onResume();
-        applyReaderChrome(ReaderChromePlugin.enabled);
+        if (ReaderChromePlugin.enabled) {
+            applyReaderChrome(true);
+        }
     }
 
     @Override
     public void onWindowFocusChanged(boolean hasFocus) {
         super.onWindowFocusChanged(hasFocus);
-        if (hasFocus) {
-            applyReaderChrome(ReaderChromePlugin.enabled);
+        if (hasFocus && ReaderChromePlugin.enabled) {
+            applyReaderChrome(true);
         }
-    }
-
-    private void configureEdgeToEdgeWindow(Window window, boolean readerChromeEnabled) {
-        if (window == null) {
-            return;
-        }
-        WindowCompat.setDecorFitsSystemWindows(window, false);
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) {
-            applyLegacyNavigationBarScrim(window);
-        }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-            applyDisplayCutoutMode(window, readerChromeEnabled);
-        }
-    }
-
-    @SuppressWarnings("deprecation")
-    private static void applyLegacyNavigationBarScrim(Window window) {
-        // Light navigation bar icons require API 26+, so retain a dark scrim on API 24-25.
-        window.setNavigationBarColor(Color.argb(0x80, 0x1b, 0x1b, 0x1b));
     }
 
     @Override
@@ -95,20 +86,21 @@ public class MainActivity extends BridgeActivity {
                     return;
                 }
 
-                configureEdgeToEdgeWindow(window, enabled);
+                WindowCompat.setDecorFitsSystemWindows(window, false);
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                    applyDisplayCutoutMode(window, enabled);
+                }
                 WindowInsetsControllerCompat controller =
                     WindowCompat.getInsetsController(window, decorView);
                 if (controller != null) {
-                    controller.setSystemBarsBehavior(
-                        WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-                    );
+                    controller.setSystemBarsBehavior(systemBarsBehaviorForReaderChrome(enabled));
                     if (enabled) {
                         controller.hide(WindowInsetsCompat.Type.systemBars());
                     } else {
                         controller.show(WindowInsetsCompat.Type.systemBars());
                     }
                 }
-                decorView.requestApplyInsets();
+                ViewCompat.requestApplyInsets(decorView);
 
                 if (
                     hasPendingChromeTarget
@@ -142,6 +134,12 @@ public class MainActivity extends BridgeActivity {
                 );
             }
         );
+    }
+
+    static int systemBarsBehaviorForReaderChrome(boolean enabled) {
+        return enabled
+            ? WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            : WindowInsetsControllerCompat.BEHAVIOR_DEFAULT;
     }
 
     private void flushPendingChromeCallbacks() {

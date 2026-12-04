@@ -1,11 +1,5 @@
-import type { SystemBarsStyle } from '@capacitor/core';
-import { enqueueNativeWindowAction } from '../native/reader-native-features';
-import {
-  applySystemBarsStyle,
-  applyThemeColorMeta,
-  hasNativeSystemBarsBridge,
-  systemBarsStyleForHex,
-} from '../native/system-bars';
+import { Capacitor, SystemBars, type SystemBarsStyle } from '@capacitor/core';
+import { enqueueNativeWindowAction, hasActiveReaderWindow } from '../native/reader-native-features';
 import { cssColorToHex } from './color';
 
 export { cssColorToHex };
@@ -485,48 +479,6 @@ function isUsableCssColor(value: string): boolean {
   );
 }
 
-export function resolveShellAppearanceChrome(
-  theme: string,
-  mode: UiMode,
-): { metaColor: string; hexColor: string; style: SystemBarsStyle; luminance: number } {
-  const fallbackColor = getThemeRootBackground(theme, mode);
-  let resolvedColor = fallbackColor;
-
-  if (typeof document !== 'undefined') {
-    const bodyColor = document.body ? getComputedStyle(document.body).backgroundColor : '';
-    if (isUsableCssColor(bodyColor)) {
-      resolvedColor = bodyColor;
-    }
-  }
-
-  const fallbackHex = cssColorToHex(fallbackColor) ?? (mode === 'light' ? '#ffffff' : '#212227');
-  const hexColor = cssColorToHex(resolvedColor) ?? fallbackHex;
-  const { style, luminance } = systemBarsStyleForHex(hexColor, mode);
-
-  return {
-    metaColor: resolvedColor,
-    hexColor,
-    style,
-    luminance,
-  };
-}
-
-export function resolveReaderAppearanceChrome(
-  theme: string,
-  mode: UiMode,
-  readerElement?: Element | null,
-): { hexColor: string; style: SystemBarsStyle; luminance: number } {
-  const tokens = isSkeletonTheme(theme) ? themeTokens[theme] : themeTokens[DEFAULT_THEME];
-  const fallbackColor = mode === 'dark' ? tokens.surfaceDark : tokens.surfaceLight;
-  const fallbackHex = cssColorToHex(fallbackColor) ?? (mode === 'light' ? '#ffffff' : '#212227');
-  const elementColor = readerElement ? getComputedStyle(readerElement).backgroundColor : '';
-  const hexColor =
-    (isUsableCssColor(elementColor) ? cssColorToHex(elementColor) : null) ?? fallbackHex;
-  const { style, luminance } = systemBarsStyleForHex(hexColor, mode);
-
-  return { hexColor, style, luminance };
-}
-
 let shellChromeGeneration = 0;
 
 export function syncShellAppearanceChrome(
@@ -537,16 +489,30 @@ export function syncShellAppearanceChrome(
   const generation = ++shellChromeGeneration;
   if (options?.readerActive) return;
 
-  const { metaColor, style } = resolveShellAppearanceChrome(theme, mode);
+  const fallbackColor = getThemeRootBackground(theme, mode);
+  let resolvedColor = fallbackColor;
 
   if (typeof document !== 'undefined') {
-    applyThemeColorMeta(metaColor, document);
+    const bodyColor = document.body ? getComputedStyle(document.body).backgroundColor : '';
+    if (isUsableCssColor(bodyColor)) {
+      resolvedColor = bodyColor;
+    }
+    const themeColorMeta = document.querySelector<HTMLMetaElement>('meta[name="theme-color"]');
+    if (themeColorMeta) {
+      themeColorMeta.content = resolvedColor;
+    }
   }
 
-  if (!hasNativeSystemBarsBridge()) return;
+  if (!Capacitor.isNativePlatform()) return;
+
+  const style = (mode === 'dark' ? 'DARK' : 'LIGHT') as SystemBarsStyle;
 
   void enqueueNativeWindowAction(async () => {
-    if (generation !== shellChromeGeneration) return;
-    await applySystemBarsStyle(style);
+    if (generation !== shellChromeGeneration || hasActiveReaderWindow()) return;
+    try {
+      await SystemBars.setStyle({ style });
+    } catch {
+      // SystemBars is unavailable on web previews and partial test mocks.
+    }
   });
 }

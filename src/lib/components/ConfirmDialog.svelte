@@ -160,7 +160,7 @@
 >
   <div
     bind:this={dialogElement}
-    class="confirm-dialog-panel card preset-filled-surface-50-950 preset-outlined-surface-300-700 w-full max-w-sm min-w-0 overflow-y-auto p-5 break-words shadow-2xl"
+    class="card preset-filled-surface-50-950 preset-outlined-surface-300-700 max-h-full w-full max-w-sm min-w-0 overflow-y-auto p-5 break-words shadow-2xl"
     role="alertdialog"
     aria-modal="true"
     aria-labelledby={titleId}
@@ -227,11 +227,10 @@
 
 <style>
   .confirm-dialog-backdrop {
-    padding: max(1rem, var(--safe-top, 0px)) max(1rem, var(--safe-right, 0px))
-      max(1rem, var(--safe-bottom, 0px)) max(1rem, var(--safe-left, 0px));
-  }
-
-  .confirm-dialog-panel {
-    max-height: min(calc(100dvh - 2rem), 100%);
+    grid-template-rows: minmax(0, 1fr);
+    padding-top: max(1rem, env(safe-area-inset-top, 0px), var(--safe-area-inset-top, 0px));
+    padding-right: max(1rem, env(safe-area-inset-right, 0px), var(--safe-area-inset-right, 0px));
+    padding-bottom: max(1rem, env(safe-area-inset-bottom, 0px), var(--safe-area-inset-bottom, 0px));
+    padding-left: max(1rem, env(safe-area-inset-left, 0px), var(--safe-area-inset-left, 0px));
   }
 </style>
