@@ -972,6 +972,59 @@ it('populates deduplicated credited writers while preserving joined author displ
   expect(book?.writers).toEqual(['Daniel Abraham', 'Ty Franck']);
 });
 
+it('propagates known hasCoverImage flags from SeriesDto, honors sub-covers, and leaves omitted values undefined', () => {
+  const detail = normalizeSeriesDetail({
+    volumes: [
+      {
+        id: 1,
+        chapters: [
+          { id: 101, files: [{ id: 101, format: 3, bytes: 512, extension: '.epub' }] },
+          { id: 102, files: [{ id: 102, format: 3, bytes: 512, extension: '.epub' }] },
+        ],
+      },
+    ],
+  });
+  const [withCover, withoutCover, unknownCover] = normalizeSeriesPage([
+    { id: 1, libraryId: 1, format: 3, hasCoverImage: true },
+    { id: 2, libraryId: 1, format: 3, hasCoverImage: false },
+    { id: 3, libraryId: 1, format: 3 },
+  ]);
+
+  expect(mapSeriesToBooks('primary', withCover!, detail).map((book) => book.hasCoverImage)).toEqual(
+    [true, true],
+  );
+  const coverlessBooks = mapSeriesToBooks('primary', withoutCover!, detail);
+  expect(coverlessBooks.map((book) => book.hasCoverImage)).toEqual([false, false]);
+  expect(coverlessBooks.map((book) => bookCoverKey(book))).toEqual([null, null]);
+  expect(
+    bookCoverKey({ seriesId: 2, volumeId: 1, chapterId: 101, hasCoverImage: false }),
+  ).toBeNull();
+
+  const subCoverDetail = normalizeSeriesDetail({
+    volumes: [
+      {
+        id: 1,
+        chapters: [
+          {
+            id: 101,
+            hasCoverImage: true,
+            files: [{ id: 101, format: 3, bytes: 512, extension: '.epub' }],
+          },
+          { id: 102, files: [{ id: 102, format: 3, bytes: 512, extension: '.epub' }] },
+        ],
+      },
+    ],
+  });
+  const mixedBooks = mapSeriesToBooks('primary', withoutCover!, subCoverDetail);
+  expect(mixedBooks.map((book) => book.hasCoverImage)).toEqual([true, false]);
+  expect(bookCoverKey(mixedBooks[0]!)).toMatch(/^s2-v1-c101\.cv--/);
+  expect(bookCoverKey(mixedBooks[1]!)).toBeNull();
+
+  const unknownBooks = mapSeriesToBooks('primary', unknownCover!, detail);
+  expect(unknownBooks.map((book) => book.hasCoverImage)).toEqual([undefined, undefined]);
+  expect(unknownBooks.every((book) => !('hasCoverImage' in book))).toBe(true);
+});
+
 it('maps mixed EPUB-plus-PDF chapters using per-file pages and keeps sibling EPUB progress local', () => {
   const series = normalizeSeriesPage([
     {

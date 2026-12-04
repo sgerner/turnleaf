@@ -1,11 +1,15 @@
 <script lang="ts">
   import { Directory, Encoding, Filesystem } from '@capacitor/filesystem';
   import { App } from '@capacitor/app';
-  import { Capacitor, type PluginListenerHandle } from '@capacitor/core';
+  import {
+    Capacitor,
+    SystemBars,
+    type PluginListenerHandle,
+    type SystemBarsStyle,
+  } from '@capacitor/core';
   import { tick, onDestroy, onMount, untrack } from 'svelte';
   import { SvelteMap } from 'svelte/reactivity';
   import { fade, fly } from 'svelte/transition';
-  import { Animation, StatusBar } from '@capacitor/status-bar';
   import { getPreferences, setPreferences } from '../database/database';
   import { KeepAwake } from '../native/keep-awake';
   import { AppPrivateTransfer } from '../native/private-transfer';
@@ -267,6 +271,7 @@
   let focusedTocIndex = $state(-1);
   let tocVirtualizationFrame: number | null = null;
   let previousDocumentTitle = '';
+  let appliedDocumentTitle = '';
   let bookmarks = $state<StoredReaderLocation[]>([]);
   let locationHistory = $state<StoredReaderLocation[]>([]);
   let editingBookmarkId = $state<string | null>(null);
@@ -437,6 +442,7 @@
   let removeBeforeFlush: (() => void) | null = null;
   let syncingLatest = $state(false);
   let interactiveReaderFocus = $state(false);
+  let shellHeldFocus = false;
   let destroyed = false;
   let localNavigationDuringSession = false;
   let localNavigationRevision = 0;
@@ -464,10 +470,16 @@
   let tocPanelGeneration = 0;
   let chromeGeneration = 0;
   let activeBookId = untrack(() => bookId);
+
+  function systemBarsStyleForMode(mode: ReadingMode): SystemBarsStyle {
+    return (mode === 'dark' ? 'DARK' : 'LIGHT') as SystemBarsStyle;
+  }
+
   const nativeFeatures = nativeReader
     ? createReaderNativeFeatures({
-        hideStatusBar: () => StatusBar.hide({ animation: Animation.None }),
-        showStatusBar: () => StatusBar.show({ animation: Animation.None }),
+        hideSystemBars: () => SystemBars.hide({ animation: 'NONE' }),
+        showSystemBars: () => SystemBars.show({ animation: 'NONE' }),
+        setSystemBarsStyle: (mode) => SystemBars.setStyle({ style: systemBarsStyleForMode(mode) }),
         setReaderChrome: (enabled) => ReaderChrome.setEnabled({ enabled }),
         setPageButtons:
           platform === 'android'
@@ -485,6 +497,12 @@
 
   function syncInteractiveReaderFocus(): void {
     if (destroyed) return;
+    shellHeldFocus = Boolean(
+      readerShell &&
+      typeof document !== 'undefined' &&
+      document.activeElement instanceof Node &&
+      readerShell.contains(document.activeElement),
+    );
     interactiveReaderFocus = hasInteractiveReaderFocus(null, viewport);
   }
 
@@ -510,7 +528,8 @@
   onMount(async () => {
     onMountChange?.(true);
     previousDocumentTitle = document.title;
-    document.title = `${title} · Turnleaf`;
+    appliedDocumentTitle = `${title} · Turnleaf`;
+    document.title = appliedDocumentTitle;
     if (registerBackHandler) removeBackHandler = registerBackHandler(handleBackButton);
     if (registerBeforeFlush) removeBeforeFlush = registerBeforeFlush(flushPendingReaderState);
     window.addEventListener('keydown', handleKeyboardNavigation);
@@ -550,7 +569,7 @@
     try {
       await openReaderSession();
     } catch {
-      if (destroyed) return;
+      if (destroyed || nativeFeatures?.isSuperseded()) return;
       startupOpenFailed = true;
       session?.destroy();
       session = null;
@@ -571,7 +590,7 @@
     sessionDirection = 'ltr';
     sessionAxis = 'horizontal';
     readingDirection = 'ltr';
-    const nextSession = new ReaderSession(bookUrl);
+    const nextSession = new ReaderSession(bookUrl, title);
     session = nextSession;
     spineHrefs = [];
     selectedTocHref = null;
@@ -843,6 +862,7 @@
         appearance.keepAwake,
         appearance.volumeButtons && !hasOpenReaderPanel(),
         nativePageButtonsEnabled,
+        appearance.mode,
       );
     } catch {
       // Native reader chrome is optional; the reader itself should keep working.
@@ -850,7 +870,7 @@
   }
 
   async function restoreNativeReaderChrome(): Promise<void> {
-    await nativeFeatures?.restore();
+    await nativeFeatures?.restore(defaultMode);
   }
 
   async function listenForReaderResume(): Promise<void> {
@@ -1049,11 +1069,31 @@
     window.removeEventListener('blur', handleFocusTransition);
     window.removeEventListener('turnleafVolumeButton', handleVolumeButton);
     window.removeEventListener('turnleafPageButton', handlePageButton);
+    const hadShellFocus =
+      shellHeldFocus ||
+      Boolean(
+        readerShell &&
+        typeof document !== 'undefined' &&
+        document.activeElement instanceof Node &&
+        readerShell.contains(document.activeElement),
+      );
+    shellHeldFocus = false;
+    blurIfFocusedInside(readerShell);
+    if (
+      hadShellFocus &&
+      typeof window !== 'undefined' &&
+      typeof document !== 'undefined' &&
+      document.activeElement === document.body
+    ) {
+      window.dispatchEvent(new FocusEvent('focusout'));
+    }
     readerShell?.removeEventListener('pointerdown', trackMarginPointer);
     readerShell?.removeEventListener('pointermove', trackMarginDrag);
     readerShell?.removeEventListener('pointercancel', trackMarginDrag);
     readerShell?.removeEventListener('click', handleMarginClick);
-    document.title = previousDocumentTitle;
+    if (document.title === appliedDocumentTitle) {
+      document.title = previousDocumentTitle;
+    }
     if (hideTimer !== null) window.clearTimeout(hideTimer);
     if (tocVirtualizationFrame !== null) window.cancelAnimationFrame(tocVirtualizationFrame);
     bookmarkSizeTracker.disconnect();
@@ -1069,14 +1109,36 @@
     const handle = resumeHandle;
     resumeHandle = null;
     void handle?.remove();
-    void nativeFeatures?.disable();
+    void nativeFeatures?.disable(defaultMode);
   });
 
-  function showControls(): void {
-    const restoreToolbarFocus = document.activeElement === topRevealButton;
+  function showControls(restoreToolbarFocus = document.activeElement === topRevealButton): void {
     controlsVisible = true;
     scheduleChromeHide();
-    if (restoreToolbarFocus) void tick().then(() => focusFirstElement(readerToolbar));
+    if (restoreToolbarFocus) {
+      void tick().then(() => {
+        if (!destroyed && controlsVisible && !hasOpenReaderPanel()) {
+          focusFirstElement(readerToolbar);
+        }
+      });
+    }
+  }
+
+  function restorePanelFocus(
+    opener: HTMLElement | null,
+    fallback?: string | (() => HTMLElement | null),
+  ): void {
+    void tick().then(() => {
+      if (destroyed || hasOpenReaderPanel()) return;
+      const target = opener !== null && isFocusableElement(opener) ? opener : null;
+      const resolvedFallback =
+        typeof fallback === 'string'
+          ? (readerToolbar?.querySelector<HTMLElement>(fallback) ??
+            readerToolbar ??
+            topRevealButton)
+          : fallback?.();
+      restoreFocus(target, resolvedFallback);
+    });
   }
 
   function resetScrubberInteraction(): void {
@@ -1235,6 +1297,7 @@
 
   function errorFallbackTarget(): HTMLElement | null {
     if (errorRestoreReturnControl && returnExcursionButton) return returnExcursionButton;
+    if (pendingSyncLocation) return syncConfirmationPanel;
     if (settingsVisible) return settingsPanel;
     if (tocVisible) return tocPanel;
     if (bookmarksVisible) return bookmarksPanel;
@@ -1356,10 +1419,12 @@
     searchVisible = false;
     if (jumpVisible) jumpPanelGeneration += 1;
     jumpVisible = false;
+    pendingSyncLocation = null;
     bookmarksOpener = null;
     annotationsOpener = null;
     searchOpener = null;
     jumpOpener = null;
+    syncConfirmationOpener = null;
     focusModal(() => settingsPanel);
   }
 
@@ -1369,7 +1434,7 @@
     const opener = settingsOpener;
     settingsOpener = null;
     blurIfFocusedInside(settingsPanel);
-    restoreModalFocus(opener);
+    restorePanelFocus(opener);
     resumeChromeHide();
   }
 
@@ -1389,11 +1454,13 @@
     searchVisible = false;
     if (jumpVisible) jumpPanelGeneration += 1;
     jumpVisible = false;
+    pendingSyncLocation = null;
     settingsOpener = null;
     bookmarksOpener = null;
     annotationsOpener = null;
     searchOpener = null;
     jumpOpener = null;
+    syncConfirmationOpener = null;
     tocTypographyDirty = true;
     void initializeTocDialog(tocDialogId, tocFocusRequestId);
   }
@@ -1404,7 +1471,7 @@
     resetScrubberInteraction();
     blurIfFocusedInside(tocPanel);
     resetTocDialogState();
-    restoreModalFocus(opener);
+    restorePanelFocus(opener);
     resumeChromeHide();
   }
 
@@ -1421,10 +1488,12 @@
     searchVisible = false;
     if (jumpVisible) jumpPanelGeneration += 1;
     jumpVisible = false;
+    pendingSyncLocation = null;
     settingsOpener = null;
     annotationsOpener = null;
     searchOpener = null;
     jumpOpener = null;
+    syncConfirmationOpener = null;
     focusedBookmarkIndex = -1;
     bookmarksScrollTop = 0;
     focusModal(() => bookmarksPanel);
@@ -1439,7 +1508,7 @@
     const opener = bookmarksOpener;
     bookmarksOpener = null;
     blurIfFocusedInside(bookmarksPanel);
-    restoreModalFocus(opener);
+    restorePanelFocus(opener);
     resumeChromeHide();
   }
 
@@ -1514,10 +1583,12 @@
     searchVisible = false;
     if (jumpVisible) jumpPanelGeneration += 1;
     jumpVisible = false;
+    pendingSyncLocation = null;
     settingsOpener = null;
     bookmarksOpener = null;
     searchOpener = null;
     jumpOpener = null;
+    syncConfirmationOpener = null;
     searchController?.abort();
     searchController = null;
     searching = false;
@@ -1552,13 +1623,7 @@
     const opener = annotationsOpener;
     annotationsOpener = null;
     blurIfFocusedInside(annotationsPanel);
-    restoreModalFocus(
-      opener,
-      () =>
-        readerToolbar?.querySelector<HTMLElement>('[aria-controls="reader-annotations"]') ??
-        readerToolbar ??
-        topRevealButton,
-    );
+    restorePanelFocus(opener, '[aria-controls="reader-annotations"]');
     resumeChromeHide();
   }
 
@@ -1578,10 +1643,12 @@
     annotationsVisible = false;
     if (jumpVisible) jumpPanelGeneration += 1;
     jumpVisible = false;
+    pendingSyncLocation = null;
     settingsOpener = null;
     bookmarksOpener = null;
     annotationsOpener = null;
     jumpOpener = null;
+    syncConfirmationOpener = null;
     searchError = '';
     focusModal(() => searchPanel);
   }
@@ -1595,7 +1662,7 @@
     const opener = searchOpener;
     searchOpener = null;
     blurIfFocusedInside(searchPanel);
-    restoreModalFocus(opener);
+    restorePanelFocus(opener);
     resumeChromeHide();
   }
 
@@ -1615,10 +1682,12 @@
     focusedBookmarkIndex = -1;
     focusedAnnotationIndex = -1;
     searchVisible = false;
+    pendingSyncLocation = null;
     settingsOpener = null;
     bookmarksOpener = null;
     annotationsOpener = null;
     searchOpener = null;
+    syncConfirmationOpener = null;
     searchController?.abort();
     searchController = null;
     searching = false;
@@ -1634,7 +1703,7 @@
     const opener = jumpOpener;
     jumpOpener = null;
     blurIfFocusedInside(jumpPanel);
-    restoreModalFocus(opener, () => readerToolbar ?? topRevealButton);
+    restorePanelFocus(opener, () => readerToolbar ?? topRevealButton);
     resumeChromeHide();
   }
 
@@ -1698,7 +1767,7 @@
     syncConfirmationOpener = opener;
     closeOpenSubpanels();
     pendingSyncLocation = progress;
-    focusModal(() => syncConfirmationPanel);
+    if (!error) focusModal(() => syncConfirmationPanel);
   }
 
   function closeSyncConfirmation(restore = true): void {
@@ -1706,9 +1775,7 @@
     const opener = syncConfirmationOpener;
     syncConfirmationOpener = null;
     blurIfFocusedInside(syncConfirmationPanel);
-    if (restore) {
-      restoreModalFocus(opener, () => readerToolbar ?? topRevealButton);
-    }
+    if (restore) restorePanelFocus(opener, '[data-reader-focus="sync-latest"]');
     resumeChromeHide();
   }
 
@@ -2619,7 +2686,8 @@
     const section = location
       ? ` · ${activeSectionLabel} · ${t('reader.documentTitlePage', { page: location.pageIndex + 1 })}`
       : '';
-    document.title = `${title}${section} · Turnleaf`;
+    appliedDocumentTitle = `${title}${section} · Turnleaf`;
+    document.title = appliedDocumentTitle;
   }
 
   function currentProgressLabel(): string {
@@ -2670,6 +2738,9 @@
         appearanceFrame = null;
       }
       session?.applyAppearance(appearance);
+    }
+    if (patch.mode !== undefined) {
+      void nativeFeatures?.setSystemBarsStyle(appearance.mode);
     }
     if (patch.keepAwake !== undefined) {
       void nativeFeatures?.setKeepAwake(patch.keepAwake);
@@ -5250,13 +5321,18 @@
     }
   }
 
-  function handleTopRevealClick(): void {
+  function handleTopRevealClick(event: MouseEvent): void {
     if (Date.now() < suppressTopRevealClickUntil) {
       suppressTopRevealClickUntil = 0;
       return;
     }
     if (hasOpenReaderPanel()) return;
-    showControls();
+    showControls(
+      event.detail === 0 &&
+        (event.isTrusted ||
+          document.activeElement === topRevealButton ||
+          Boolean(viewport?.contains(document.activeElement))),
+    );
   }
 </script>
 
@@ -5349,6 +5425,7 @@
       bind:this={topRevealButton}
       inert={hasOpenReaderPanel()}
       aria-label={t('reader.showControls')}
+      onmousedown={(event) => event.preventDefault()}
       onpointerdown={handleTopSwipeStart}
       onpointermove={handleTopSwipeMove}
       onpointerup={handleTopSwipeEnd}
@@ -5530,6 +5607,7 @@
             <button
               class="btn preset-tonal-surface min-h-12"
               type="button"
+              data-reader-focus="sync-latest"
               onclick={() => syncLatestLocation()}
               aria-label={t('reader.toolbar.syncTitle')}
               title={t('reader.toolbar.syncTitle')}
@@ -7059,10 +7137,12 @@
     {/if}
     {#if footerVisible && !controlsVisible}
       <footer class="reader-bar reader-bottom" transition:fly={{ y: 8, duration: 140 }}>
-        <span class="truncate rounded-md preset-filled-surface-50-950 px-2.5 py-1 text-xs">
+        <span class="min-w-0 truncate rounded-md preset-filled-surface-50-950 px-2.5 py-1 text-xs">
           {activeSectionLabel}
         </span>
-        <span class="rounded-md preset-filled-surface-50-950 px-2.5 py-1 text-xs tabular-nums">
+        <span
+          class="shrink-0 whitespace-nowrap rounded-md preset-filled-surface-50-950 px-2.5 py-1 text-xs tabular-nums"
+        >
           {#if location}
             {t('reader.pageOfProgress', {
               page: location.pageIndex + 1,
@@ -7413,11 +7493,32 @@
     top: 0;
     left: 0;
     right: 0;
-    height: max(4rem, calc(var(--reader-inset-top) + 3rem));
+    height: var(--reader-safe-top);
+    min-height: 0;
+    padding: 0;
     border: 0;
     background: transparent;
+    pointer-events: auto;
     -webkit-tap-highlight-color: transparent;
     touch-action: pan-y;
+  }
+
+  .reader-top-reveal:focus-visible {
+    outline: none;
+    box-shadow: none;
+  }
+
+  .reader-top-reveal:focus-visible::after {
+    content: '';
+    position: absolute;
+    top: 0;
+    left: 0;
+    right: 0;
+    height: max(var(--reader-safe-top), 2.75rem);
+    pointer-events: none;
+    outline: 3px solid var(--focus-ring-outer, currentColor);
+    outline-offset: -5px;
+    box-shadow: inset 0 0 0 2px var(--focus-ring-inner, transparent);
   }
 
   .reader-bookmark-corner {
@@ -7499,8 +7600,7 @@
     -webkit-tap-highlight-color: transparent;
   }
 
-  .tap-zones button:focus-visible,
-  .reader-top-reveal:focus-visible {
+  .tap-zones button:focus-visible {
     outline-offset: -5px;
     box-shadow: inset 0 0 0 2px var(--focus-ring-inner, transparent);
   }
@@ -7621,6 +7721,18 @@
     font-size: 0.875rem;
     font-weight: 700;
     color: var(--reader-bar-text);
+  }
+
+  @media (max-height: 28rem) {
+    .reader-toolbar-actions {
+      grid-template-columns: repeat(auto-fit, minmax(min(100%, 48px), 1fr));
+    }
+
+    .reader-toolbar-actions :global(button) {
+      min-width: min(100%, 48px);
+      min-height: 48px;
+      padding-block: 0.25rem;
+    }
   }
 
   @container (min-width: 64rem) {

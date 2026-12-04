@@ -201,7 +201,7 @@ describe('iOS sync and manifest validation', () => {
     ]);
     expect(state.packageLockExists).toBe(true);
     expect(state.packageResolvedExists).toBe(true);
-    expect(state.localPackageManifests).toHaveLength(7);
+    expect(state.localPackageManifests).toHaveLength(6);
     for (const manifest of state.localPackageManifests) {
       expect(Object.keys(manifest)).toEqual(['name', 'path', 'relativePath', 'exists', 'content']);
     }
@@ -538,7 +538,7 @@ describe('iOS sync and manifest validation', () => {
 
   it('fails when any resolved plugin package or product is removed from Package.swift', () => {
     const state = readIosManifestState();
-    expect(state.iosPlugins.length).toBeGreaterThanOrEqual(7);
+    expect(state.iosPlugins.length).toBeGreaterThanOrEqual(6);
 
     for (const plugin of state.iosPlugins) {
       const withoutPackage = validateIosManifests({
@@ -590,8 +590,8 @@ describe('iOS sync and manifest validation', () => {
     expect(wrongPathResult.errors.join('\n')).toContain('maps Swift package "CapacitorApp"');
 
     const extraPlugin = state.packageSwiftContent.replace(
-      '.package(name: "CapacitorStatusBar", path: "../../../node_modules/@capacitor/status-bar")',
-      '.package(name: "CapacitorStatusBar", path: "../../../node_modules/@capacitor/status-bar"),\n        .package(name: "CapacitorCamera", path: "../../../node_modules/@capacitor/camera")',
+      '.package(name: "CapacitorNetwork", path: "../../../node_modules/@capacitor/network")',
+      '.package(name: "CapacitorNetwork", path: "../../../node_modules/@capacitor/network"),\n        .package(name: "CapacitorCamera", path: "../../../node_modules/@capacitor/camera")',
     );
     const extraResult = validateIosManifests({
       ...state,

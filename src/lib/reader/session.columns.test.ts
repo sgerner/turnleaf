@@ -9,8 +9,9 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 const {
   isNativePlatformMock,
   readerChromeSetEnabledMock,
-  statusBarHideMock,
-  statusBarShowMock,
+  systemBarsSetStyleMock,
+  systemBarsHideMock,
+  systemBarsShowMock,
   volumeButtonsSetEnabledMock,
   keepAwakeSetEnabledMock,
   getPreferencesMock,
@@ -18,8 +19,9 @@ const {
 } = vi.hoisted(() => ({
   isNativePlatformMock: vi.fn(() => false),
   readerChromeSetEnabledMock: vi.fn(async (_options: { enabled: boolean }) => undefined),
-  statusBarHideMock: vi.fn(async () => undefined),
-  statusBarShowMock: vi.fn(async () => undefined),
+  systemBarsSetStyleMock: vi.fn(async () => undefined),
+  systemBarsHideMock: vi.fn(async () => undefined),
+  systemBarsShowMock: vi.fn(async () => undefined),
   volumeButtonsSetEnabledMock: vi.fn(async () => undefined),
   keepAwakeSetEnabledMock: vi.fn(async () => undefined),
   getPreferencesMock: vi.fn<() => Promise<Map<string, string>>>(async () => new Map()),
@@ -37,20 +39,18 @@ vi.mock('@capacitor/core', async (importOriginal) => {
       isNativePlatform: () => isNativePlatformMock(),
       getPlatform: () => (isNativePlatformMock() ? 'android' : 'web'),
     },
+    SystemBars: {
+      setStyle: () => systemBarsSetStyleMock(),
+      hide: () => systemBarsHideMock(),
+      show: () => systemBarsShowMock(),
+      setAnimation: async () => undefined,
+    },
   };
 });
 
 vi.mock('@capacitor/app', () => ({
   App: {
     addListener: async () => ({ remove: async () => undefined }),
-  },
-}));
-
-vi.mock('@capacitor/status-bar', () => ({
-  Animation: { None: 'NONE' },
-  StatusBar: {
-    hide: () => statusBarHideMock(),
-    show: () => statusBarShowMock(),
   },
 }));
 
@@ -437,10 +437,12 @@ afterEach(() => {
   isNativePlatformMock.mockReturnValue(false);
   readerChromeSetEnabledMock.mockReset();
   readerChromeSetEnabledMock.mockResolvedValue(undefined);
-  statusBarHideMock.mockReset();
-  statusBarHideMock.mockResolvedValue(undefined);
-  statusBarShowMock.mockReset();
-  statusBarShowMock.mockResolvedValue(undefined);
+  systemBarsSetStyleMock.mockReset();
+  systemBarsSetStyleMock.mockResolvedValue(undefined);
+  systemBarsHideMock.mockReset();
+  systemBarsHideMock.mockResolvedValue(undefined);
+  systemBarsShowMock.mockReset();
+  systemBarsShowMock.mockResolvedValue(undefined);
   volumeButtonsSetEnabledMock.mockReset();
   volumeButtonsSetEnabledMock.mockResolvedValue(undefined);
   keepAwakeSetEnabledMock.mockReset();

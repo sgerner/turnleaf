@@ -26,6 +26,7 @@ export const READER_PREFERENCE_PREFIXES = [
   'readerBookmarks:',
   'readerAnnotations:',
   'readerHistory:',
+  'readerReturnStack:',
 ] as const;
 
 export type ReaderPreferencePrefix = (typeof READER_PREFERENCE_PREFIXES)[number];
@@ -48,6 +49,7 @@ export function mergeReaderPreferenceValue(
   oldRaw: string | undefined,
   newRaw: string | undefined,
 ): string | undefined {
+  if (prefix === 'readerReturnStack:') return newRaw ?? oldRaw;
   if (oldRaw === undefined) return newRaw;
   if (newRaw === undefined) return oldRaw;
   if (!hasNonEmptyReaderPreferenceValue(oldRaw)) return newRaw;
