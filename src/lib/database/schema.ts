@@ -30,6 +30,8 @@ export const V10_BOOK_COLUMNS = [
   { name: 'volume_number', definition: 'REAL' },
 ] as const;
 
+export const V12_BOOK_COLUMNS = [{ name: 'writers_json', definition: 'TEXT' }] as const;
+
 export const BOOKS_SERVER_FILE_INDEX_NAME = 'books_server_file_idx';
 
 export const BOOKS_SERVER_FILE_INDEX_SQL = `CREATE INDEX IF NOT EXISTS ${BOOKS_SERVER_FILE_INDEX_NAME} ON books(server_id, file_id);`;
@@ -40,8 +42,6 @@ export const DELETE_LEGACY_STUDY_PREFERENCES_SQL = `
        OR key LIKE 'readerBookmarks:%'
        OR key LIKE 'readerHistory:%';
 `;
-
-export const V12_BOOK_COLUMNS = [{ name: 'writers_json', definition: 'TEXT' }] as const;
 
 export const SHELVES_SERVER_KIND_INDEX_SQL =
   'CREATE INDEX IF NOT EXISTS shelves_server_kind_idx ON shelves(server_id, kind, sort_order);';
@@ -205,6 +205,8 @@ export const migrations = [
         contains_spoiler INTEGER NOT NULL DEFAULT 0,
         context TEXT,
         chapter_title TEXT,
+        href TEXT,
+        percentage REAL,
         excerpt TEXT NOT NULL,
         note TEXT NOT NULL DEFAULT '',
         created_at TEXT NOT NULL,
@@ -265,12 +267,6 @@ export const migrations = [
 
       CREATE INDEX IF NOT EXISTS reading_history_book_saved_idx
         ON reading_history(book_id, saved_at DESC);
-
-      CREATE TABLE IF NOT EXISTS preferences (
-        key TEXT PRIMARY KEY NOT NULL,
-        value TEXT NOT NULL,
-        updated_at TEXT NOT NULL
-      );
     `,
   },
   {

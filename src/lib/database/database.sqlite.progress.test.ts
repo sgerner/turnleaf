@@ -414,14 +414,17 @@ describe('native progress transactions against SQLite', () => {
 
   it('keeps pending SQLite progress ahead of a known remote snapshot', async () => {
     const database = await importDatabase();
-    await seedDatabase(database);
-    await database.saveLocalProgress(book, 'local-cfi', '/local', 0.4);
+    const sharedIsbn = 'isbn:9780000000010';
+    const isbnBook = { ...book, chapterKey: sharedIsbn };
+    await database.saveServer(server);
+    await database.reconcileBooks(server.id, [isbnBook]);
+    await database.saveLocalProgress(isbnBook, 'local-cfi', '/local', 0.4);
     const localProgress = (await database.getBooks(server.id))[0];
     expect(localProgress).toBeDefined();
 
     await database.reconcileBooks(server.id, [
       {
-        ...book,
+        ...isbnBook,
         title: 'Updated metadata',
         pagesRead: 0,
         lastReadAt: null,
@@ -1404,7 +1407,10 @@ describe('native progress transactions against SQLite', () => {
 
   it('serializes reads behind reconcileBooks so mid-transaction remote_available=0 is hidden', async () => {
     const database = await importDatabase();
-    await seedDatabase(database);
+    const isbnBook = { ...book, chapterKey: 'isbn:9780000000010' };
+    await database.saveServer(server);
+    await database.reconcileBooks(server.id, [isbnBook]);
+    await database.saveLocalProgress(isbnBook, 'old-cfi', '/old', 0.25);
 
     const captured: {
       pending?: ReturnType<typeof database.getPendingSync>;
@@ -1420,7 +1426,7 @@ describe('native progress transactions against SQLite', () => {
       await new Promise((resolve) => setTimeout(resolve, 0));
     };
 
-    await database.reconcileBooks(server.id, [{ ...book, title: 'Refreshed during sync' }]);
+    await database.reconcileBooks(server.id, [{ ...isbnBook, title: 'Refreshed during sync' }]);
 
     expect(captured.pending).toBeDefined();
     expect(await captured.pending).toMatchObject([{ bookId: book.id, revision: 1 }]);
@@ -5021,6 +5027,49 @@ describe('native progress transactions against SQLite', () => {
       chapterLabel: null,
       serverPageNum: 68,
       serverXpath: '//body/DocFragment[7]/body/p[2]',
+      pendingSync: false,
+    });
+  });
+
+  it('bootstraps a legacy SQLite baseline only while the probed reading revision is unchanged', async () => {
+    const database = await importDatabase();
+    await database.saveServer(server);
+    await database.reconcileBooks(server.id, [book]);
+
+    const xpath = '//body/DocFragment[2]/body/p[4]';
+    const remote = {
+      libraryId: book.libraryId,
+      seriesId: book.seriesId,
+      volumeId: book.volumeId,
+      chapterId: book.chapterId,
+      pageNum: 20,
+      bookScrollId: xpath,
+      lastModifiedUtc: '2026-09-08T15:00:00Z',
+    };
+    await database.saveRemoteProgress(book, remote, null, 'epubcfi(/6/4!/4/2/1:12)');
+    native.database
+      ?.prepare('UPDATE reading_state SET server_page_num=NULL, server_xpath=NULL WHERE book_id=?')
+      .run(book.id);
+
+    const legacy = await database.getReadingState(book.id);
+    expect(legacy).toMatchObject({ serverPageNum: null, serverXpath: null, pendingSync: false });
+    expect(
+      await database.bootstrapReadingBaseline(book, remote, {
+        ...legacy!,
+        localUpdatedAt: 'stale-read-revision',
+      }),
+    ).toBe(false);
+    expect(await database.getReadingState(book.id)).toMatchObject({
+      serverPageNum: null,
+      serverXpath: null,
+    });
+
+    expect(await database.bootstrapReadingBaseline(book, remote, legacy!)).toBe(true);
+    expect(await database.getReadingState(book.id)).toMatchObject({
+      cfi: 'epubcfi(/6/4!/4/2/1:12)',
+      serverPageNum: 20,
+      serverXpath: xpath,
+      serverUpdatedAt: '2026-09-08T15:00:00.000Z',
       pendingSync: false,
     });
   });

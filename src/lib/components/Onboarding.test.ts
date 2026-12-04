@@ -140,4 +140,11 @@ describe('Onboarding autocomplete attributes', () => {
     expect(changeAddressButton?.textContent?.trim()).toBe('Change server address');
     expect(doc.activeElement).toBe(changeAddressButton);
   });
+
+  it('retains non-administrator key guidance and explains in-app book library switching', () => {
+    const doc = renderOnboarding();
+    const text = (doc.body.textContent ?? '').replace(/\s+/g, ' ');
+    expect(text).toContain('non-administrator account');
+    expect(text).toContain('switch between book and light novel libraries inside the library view');
+  });
 });
