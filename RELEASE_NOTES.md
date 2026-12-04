@@ -4,6 +4,10 @@
 
 - fix: align EPUB reading progress sync with Kavita's zero-based ProgressDto contract and guard chapter-zero bootstrap across storage resets
 
+- fix: use client sync timestamps when reconciling reading progress with refreshed catalogs.
+
+- fix: persist cover presence in SQLite and cache 404 cover misses
+
 - fix: keep saved sync errors translated after restarting Turnleaf
 
 - fix: narrow author and series filter choices to books matching the current library view

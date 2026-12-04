@@ -1518,8 +1518,8 @@ describe('LAN transport and Kavita reachability component journeys', () => {
 
     await waitForCondition(
       () =>
-        !container!.querySelector<HTMLButtonElement>('button[aria-label="Refresh library"]')
-          ?.disabled &&
+        !container!.querySelector<HTMLButtonElement>('button[aria-label="Refresh library"]')!
+          .disabled &&
         Boolean(container!.querySelector('img[src*="covers/primary/s1-v10-c101.img"]')) &&
         Boolean(container!.querySelector('img[src*="covers/primary/s2-v20-c202.img"]')),
       2_000,
