@@ -1,4 +1,15 @@
 export const V8_MIGRATION_VERSION = 8;
+export const V9_MIGRATION_VERSION = 9;
+export const V10_MIGRATION_VERSION = 10;
+export const STUDY_STORAGE_MIGRATION_VERSION = 11;
+export const V11_MIGRATION_VERSION = STUDY_STORAGE_MIGRATION_VERSION;
+export const V12_MIGRATION_VERSION = 12;
+export const SHELVES_MIGRATION_VERSION = V12_MIGRATION_VERSION;
+export const V13_MIGRATION_VERSION = 13;
+export const V14_MIGRATION_VERSION = 14;
+export const V15_MIGRATION_VERSION = 15;
+export const V16_MIGRATION_VERSION = 16;
+export const SERIES_FINGERPRINTS_MIGRATION_VERSION = V16_MIGRATION_VERSION;
 
 export const V8_BOOK_COLUMNS = [
   { name: 'remote_file_size', definition: 'INTEGER' },
@@ -6,8 +17,6 @@ export const V8_BOOK_COLUMNS = [
   { name: 'downloaded_pages', definition: 'INTEGER' },
   { name: 'chapter_key', definition: 'TEXT' },
 ] as const;
-
-export const V9_MIGRATION_VERSION = 9;
 
 export const V9_BOOK_COLUMNS = [
   { name: 'file_id', definition: 'INTEGER' },
@@ -17,7 +26,9 @@ export const V9_BOOK_COLUMNS = [
   { name: 'sync_progress', definition: 'INTEGER NOT NULL DEFAULT 1' },
 ] as const;
 
-export const V10_MIGRATION_VERSION = 10;
+export const BOOKS_SERVER_FILE_INDEX_NAME = 'books_server_file_idx';
+
+export const BOOKS_SERVER_FILE_INDEX_SQL = `CREATE INDEX IF NOT EXISTS ${BOOKS_SERVER_FILE_INDEX_NAME} ON books(server_id, file_id);`;
 
 export const V10_BOOK_COLUMNS = [
   { name: 'sort_order', definition: 'REAL' },
@@ -25,11 +36,12 @@ export const V10_BOOK_COLUMNS = [
   { name: 'volume_number', definition: 'REAL' },
 ] as const;
 
-export const STUDY_STORAGE_MIGRATION_VERSION = 11;
-
-export const V12_MIGRATION_VERSION = 12;
-export const V13_MIGRATION_VERSION = 13;
-export const V14_MIGRATION_VERSION = 14;
+export const DELETE_LEGACY_STUDY_PREFERENCES_SQL = `
+  DELETE FROM preferences
+    WHERE key LIKE 'readerAnnotations:%'
+       OR key LIKE 'readerBookmarks:%'
+       OR key LIKE 'readerHistory:%';
+`;
 
 export const V12_BOOK_COLUMNS = [{ name: 'writers_json', definition: 'TEXT' }] as const;
 
@@ -43,9 +55,11 @@ export const V13_SYNC_QUEUE_COLUMNS = [
 
 export const V14_BOOK_COLUMNS = [{ name: 'has_cover_image', definition: 'INTEGER' }] as const;
 
-export const BOOKS_SERVER_FILE_INDEX_NAME = 'books_server_file_idx';
+export const V15_READING_STATE_COLUMNS = [{ name: 'local_synced_at', definition: 'TEXT' }] as const;
 
-export const BOOKS_SERVER_FILE_INDEX_SQL = `CREATE INDEX IF NOT EXISTS ${BOOKS_SERVER_FILE_INDEX_NAME} ON books(server_id, file_id);`;
+export const BOOKS_SERIES_SERVER_INDEX_NAME = 'books_series_server_idx';
+
+export const BOOKS_SERIES_SERVER_INDEX_SQL = `CREATE INDEX IF NOT EXISTS ${BOOKS_SERIES_SERVER_INDEX_NAME} ON books(series_id, server_id, remote_available);`;
 
 export const migrations = [
   {
@@ -259,6 +273,12 @@ export const migrations = [
 
       CREATE INDEX IF NOT EXISTS reading_history_book_saved_idx
         ON reading_history(book_id, saved_at DESC);
+
+      CREATE TABLE IF NOT EXISTS preferences (
+        key TEXT PRIMARY KEY NOT NULL,
+        value TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
     `,
   },
   {
@@ -310,6 +330,37 @@ export const migrations = [
     version: V14_MIGRATION_VERSION,
     statements: `
       ALTER TABLE books ADD COLUMN has_cover_image INTEGER;
+    `,
+  },
+  {
+    version: V15_MIGRATION_VERSION,
+    statements: `
+      ALTER TABLE reading_state ADD COLUMN local_synced_at TEXT;
+      UPDATE reading_state SET local_synced_at=synced_local_updated_at
+        WHERE local_synced_at IS NULL AND synced_local_updated_at IS NOT NULL;
+    `,
+  },
+  {
+    version: V16_MIGRATION_VERSION,
+    statements: `
+      CREATE TABLE IF NOT EXISTS series_fingerprints (
+        server_id TEXT NOT NULL,
+        series_id INTEGER NOT NULL,
+        library_id INTEGER NOT NULL,
+        name TEXT,
+        format INTEGER NOT NULL,
+        pages INTEGER NOT NULL DEFAULT 0,
+        pages_read INTEGER,
+        created TEXT NOT NULL DEFAULT '',
+        latest_read_date TEXT NOT NULL DEFAULT '',
+        last_chapter_added_utc TEXT NOT NULL DEFAULT '',
+        cover_token TEXT NOT NULL DEFAULT '',
+        updated_at TEXT NOT NULL,
+        PRIMARY KEY (server_id, series_id),
+        FOREIGN KEY(server_id) REFERENCES server_config(id) ON DELETE CASCADE
+      );
+
+      ${BOOKS_SERIES_SERVER_INDEX_SQL}
     `,
   },
 ] as const;

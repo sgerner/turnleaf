@@ -1,0 +1,195 @@
+// @vitest-environment jsdom
+
+import { expect, it, vi } from 'vitest';
+import {
+  annotationsPreferenceKey,
+  bookmarksPreferenceKey,
+  parseReadingNotesBackup,
+  serializeReadingNotesBackup,
+} from '../reader/notes-backup';
+
+vi.mock('@capacitor/core', () => ({
+  Capacitor: {
+    isNativePlatform: () => false,
+  },
+}));
+
+const BROWSER_STORAGE_KEY = 'turnleaf_browser_database_v1';
+
+class MemoryStorage implements Storage {
+  private readonly values = new Map<string, string>();
+  failWrites = false;
+
+  get length(): number {
+    return this.values.size;
+  }
+  clear(): void {
+    this.values.clear();
+  }
+  getItem(key: string): string | null {
+    return this.values.get(key) ?? null;
+  }
+  key(index: number): string | null {
+    return [...this.values.keys()][index] ?? null;
+  }
+  removeItem(key: string): void {
+    this.values.delete(key);
+  }
+  setItem(key: string, value: string): void {
+    if (this.failWrites) throw new Error('browser storage write failed');
+    this.values.set(key, value);
+  }
+}
+
+function installState(storage: MemoryStorage): void {
+  Object.defineProperty(window, 'localStorage', { configurable: true, value: storage });
+  storage.setItem(
+    BROWSER_STORAGE_KEY,
+    JSON.stringify({
+      serverConfig: null,
+      books: [],
+      readingState: {},
+      syncQueue: {},
+      preferences: {
+        [bookmarksPreferenceKey('server:1:2')]:
+          '[{"id":"existing","cfi":"cfi-existing","href":"chapter.xhtml","percentage":0.2,"label":"Existing","savedAt":"2026-10-01T00:00:00.000Z"}]',
+        'readerReturnStack:server:1:2': '[{"href":"chapter.xhtml","cfi":"cfi-return"}]',
+        librarySort: 'title',
+      },
+    }),
+  );
+}
+
+const importedBookmark = {
+  id: 'imported',
+  cfi: 'cfi-imported',
+  href: 'chapter.xhtml',
+  percentage: 0.4,
+  label: 'Imported bookmark',
+  savedAt: '2026-10-02T00:00:00.000Z',
+};
+const importedAnnotation = {
+  id: 'annotation-imported',
+  cfi: 'cfi-annotation',
+  excerpt: 'A saved passage',
+  note: 'A note',
+  createdAt: '2026-10-02T00:00:00.000Z',
+};
+
+it('reads all note preference prefixes and merges imported notes without clearing local or unrelated data', async () => {
+  const storage = new MemoryStorage();
+  installState(storage);
+  vi.resetModules();
+  const database = await import('./database');
+  const backup = parseReadingNotesBackup(
+    serializeReadingNotesBackup(
+      [
+        {
+          bookId: 'server:1:2',
+          title: 'A Book',
+          author: null,
+          series: null,
+          bookmarks: [importedBookmark],
+          annotations: [importedAnnotation],
+        },
+      ],
+      'a'.repeat(64),
+    ),
+  );
+
+  const before = await database.getPreferencesByPrefix(['readerBookmarks:', 'readerAnnotations:']);
+  expect(before.has(bookmarksPreferenceKey('server:1:2'))).toBe(true);
+  expect(await database.restoreReadingNotesBackup(backup, 'server')).toBe(1);
+  const restored = await database.getPreferences([
+    bookmarksPreferenceKey('server:1:2'),
+    annotationsPreferenceKey('server:1:2'),
+    'readerReturnStack:server:1:2',
+    'librarySort',
+  ]);
+  expect(JSON.parse(restored.get(bookmarksPreferenceKey('server:1:2')) ?? '[]')).toHaveLength(2);
+  expect(JSON.parse(restored.get(annotationsPreferenceKey('server:1:2')) ?? '[]')).toEqual([
+    importedAnnotation,
+  ]);
+  expect(restored.get('librarySort')).toBe('title');
+  expect(restored.get('readerReturnStack:server:1:2')).toBe(
+    '[{"href":"chapter.xhtml","cfi":"cfi-return"}]',
+  );
+});
+
+it('leaves the existing browser database snapshot intact when the restore write fails', async () => {
+  const storage = new MemoryStorage();
+  installState(storage);
+  const before = storage.getItem(BROWSER_STORAGE_KEY);
+  vi.resetModules();
+  const database = await import('./database');
+  const backup = parseReadingNotesBackup(
+    serializeReadingNotesBackup(
+      [
+        {
+          bookId: 'server:1:2',
+          title: 'A Book',
+          author: null,
+          series: null,
+          bookmarks: [importedBookmark],
+          annotations: [],
+        },
+      ],
+      'a'.repeat(64),
+    ),
+  );
+  storage.failWrites = true;
+  await expect(database.restoreReadingNotesBackup(backup, 'server')).rejects.toThrow(
+    'browser storage write failed',
+  );
+  expect(storage.getItem(BROWSER_STORAGE_KEY)).toBe(before);
+});
+
+it('does not restore when the settings session has expired', async () => {
+  const storage = new MemoryStorage();
+  installState(storage);
+  const before = storage.getItem(BROWSER_STORAGE_KEY);
+  vi.resetModules();
+  const database = await import('./database');
+  const backup = parseReadingNotesBackup(
+    serializeReadingNotesBackup(
+      [
+        {
+          bookId: 'server:1:2',
+          title: 'A Book',
+          author: null,
+          series: null,
+          bookmarks: [importedBookmark],
+          annotations: [],
+        },
+      ],
+      'a'.repeat(64),
+    ),
+  );
+  expect(await database.restoreReadingNotesBackup(backup, 'server', () => false)).toBe(0);
+  expect(storage.getItem(BROWSER_STORAGE_KEY)).toBe(before);
+});
+
+it('does not restore entries outside the selected server namespace', async () => {
+  const storage = new MemoryStorage();
+  installState(storage);
+  const before = storage.getItem(BROWSER_STORAGE_KEY);
+  vi.resetModules();
+  const database = await import('./database');
+  const backup = parseReadingNotesBackup(
+    serializeReadingNotesBackup(
+      [
+        {
+          bookId: 'other-server:1:2',
+          title: 'A Book',
+          author: null,
+          series: null,
+          bookmarks: [importedBookmark],
+          annotations: [],
+        },
+      ],
+      'a'.repeat(64),
+    ),
+  );
+  expect(await database.restoreReadingNotesBackup(backup, 'server')).toBe(0);
+  expect(storage.getItem(BROWSER_STORAGE_KEY)).toBe(before);
+});

@@ -1,50 +1,14 @@
 import { EpubCFI } from 'epubjs';
-import { parseStoredArray } from './preferences';
+import {
+  MAX_ANNOTATIONS,
+  normalizeAnnotationLocationMetadata as normalizeLocationMetadata,
+  parseStoredAnnotations,
+  type AnnotationLocationMetadata,
+  type StoredAnnotation,
+} from './annotation-records';
 
-export interface AnnotationLocationMetadata {
-  href?: string | undefined;
-  chapter?: string | undefined;
-  percentage?: number | undefined;
-  prefix?: string | undefined;
-  suffix?: string | undefined;
-}
-
-export type AnnotationMetadata = AnnotationLocationMetadata;
-
-export interface AnnotationRepair {
-  id: string;
-  cfi: string;
-  href?: string | undefined;
-}
-
-export interface StoredAnnotation {
-  id: string;
-  cfi: string;
-  excerpt: string;
-  note: string;
-  createdAt: string;
-  href?: string;
-  chapter?: string;
-  percentage?: number;
-  prefix?: string;
-  suffix?: string;
-}
-
-const MAX_CONTEXT_LENGTH = 120;
-
-function optionalText(value: string | undefined, maxLength?: number): string | undefined {
-  if (typeof value !== 'string') return undefined;
-  const normalized = value.replace(/\s+/g, ' ').trim();
-  if (!normalized) return undefined;
-  return maxLength !== undefined ? normalized.slice(0, maxLength) : normalized;
-}
-
-function optionalPrefix(value: string | undefined): string | undefined {
-  if (typeof value !== 'string') return undefined;
-  const normalized = value.replace(/\s+/g, ' ').trim();
-  if (!normalized) return undefined;
-  return normalized.slice(-MAX_CONTEXT_LENGTH);
-}
+export { MAX_ANNOTATIONS };
+export type { AnnotationLocationMetadata, StoredAnnotation } from './annotation-records';
 
 export type AnnotationSortOrder = 'reading' | 'newest';
 export type AnnotationNoteFilter = 'all' | 'with-notes' | 'without-notes';
@@ -61,8 +25,6 @@ export interface AnnotationsMarkdownOptions {
   defaultChapter?: string;
   heading?: string;
 }
-
-export const MAX_ANNOTATIONS = 200;
 
 interface InternalCfiStep {
   index?: unknown;
@@ -90,85 +52,12 @@ function clampPercentage(value: number): number {
   return Math.max(0, Math.min(1, value));
 }
 
-type NormalizedAnnotationMetadata = Partial<
-  Pick<StoredAnnotation, 'href' | 'chapter' | 'percentage' | 'prefix' | 'suffix'>
->;
-
-function normalizeLocationMetadata(
-  metadata?: AnnotationLocationMetadata | null,
-): NormalizedAnnotationMetadata {
-  if (!metadata || typeof metadata !== 'object') return {};
-  const result: NormalizedAnnotationMetadata = {};
-  if (typeof metadata.href === 'string') {
-    const href = optionalText(metadata.href.split('#', 1)[0]);
-    if (href) result.href = href;
-  }
-  if (typeof metadata.chapter === 'string') {
-    const chapter = optionalText(metadata.chapter);
-    if (chapter) result.chapter = chapter;
-  }
-  if (typeof metadata.percentage === 'number' && Number.isFinite(metadata.percentage)) {
-    result.percentage = clampPercentage(metadata.percentage);
-  }
-  if (typeof metadata.prefix === 'string') {
-    const prefix = optionalPrefix(metadata.prefix);
-    if (prefix) result.prefix = prefix;
-  }
-  if (typeof metadata.suffix === 'string') {
-    const suffix = optionalText(metadata.suffix, MAX_CONTEXT_LENGTH);
-    if (suffix) result.suffix = suffix;
-  }
-  return result;
-}
-
-interface RawAnnotationRecord {
-  id: string;
-  cfi: string;
-  excerpt: string;
-  note: string;
-  createdAt: string;
-  href?: unknown;
-  chapter?: unknown;
-  percentage?: unknown;
-  prefix?: unknown;
-  suffix?: unknown;
-}
-
-function isRawAnnotation(value: unknown): value is RawAnnotationRecord {
-  if (!value || typeof value !== 'object') return false;
-  const candidate = value as Partial<RawAnnotationRecord>;
-  return (
-    typeof candidate.id === 'string' &&
-    typeof candidate.cfi === 'string' &&
-    typeof candidate.excerpt === 'string' &&
-    typeof candidate.note === 'string' &&
-    typeof candidate.createdAt === 'string'
-  );
-}
-
 export function serializeAnnotations(annotations: readonly StoredAnnotation[]): string {
   return JSON.stringify(annotations);
 }
 
 export function parseAnnotations(raw: string | null): StoredAnnotation[] {
-  return parseStoredArray(raw, isRawAnnotation).map((candidate) => ({
-    id: candidate.id,
-    cfi: candidate.cfi,
-    excerpt: candidate.excerpt,
-    note: candidate.note,
-    createdAt: candidate.createdAt,
-    ...normalizeLocationMetadata({
-      ...(typeof candidate.href === 'string' ? { href: candidate.href } : {}),
-      ...(typeof candidate.chapter === 'string' ? { chapter: candidate.chapter } : {}),
-      ...(typeof candidate.percentage === 'number' ? { percentage: candidate.percentage } : {}),
-    }),
-    ...(typeof candidate.prefix === 'string' && candidate.prefix.length > 0
-      ? { prefix: candidate.prefix }
-      : {}),
-    ...(typeof candidate.suffix === 'string' && candidate.suffix.length > 0
-      ? { suffix: candidate.suffix }
-      : {}),
-  }));
+  return parseStoredAnnotations(raw);
 }
 
 export function addAnnotation(
@@ -184,7 +73,7 @@ export function addAnnotation(
   cfi: string,
   excerpt: string,
   note: string,
-  metadata: AnnotationLocationMetadata & { createdAt?: string | undefined },
+  metadata: AnnotationLocationMetadata & { createdAt?: string },
 ): StoredAnnotation[];
 export function addAnnotation(
   annotations: StoredAnnotation[],
@@ -192,8 +81,7 @@ export function addAnnotation(
   excerpt: string,
   note: string,
   createdAtOrMetadata:
-    | string
-    | (AnnotationLocationMetadata & { createdAt?: string | undefined }) = new Date().toISOString(),
+    string | (AnnotationLocationMetadata & { createdAt?: string }) = new Date().toISOString(),
   metadataArg?: AnnotationLocationMetadata,
 ): StoredAnnotation[] {
   const trimmedCfi = cfi.trim();
@@ -232,65 +120,6 @@ export function addAnnotation(
       ...normalizedMetadata,
     },
   ];
-}
-
-export function repairAnnotations(
-  annotations: StoredAnnotation[],
-  repairs: readonly AnnotationRepair[],
-): StoredAnnotation[] {
-  if (!repairs.length) return annotations;
-  const byId = new Map(repairs.map((repair) => [repair.id, repair]));
-  const occupiedAnchors: Array<{ id: string; cfi: string; href: string | undefined }> = [];
-  for (const annotation of annotations) {
-    if (!byId.has(annotation.id)) {
-      occupiedAnchors.push({
-        id: annotation.id,
-        cfi: annotation.cfi.trim(),
-        href: annotation.href,
-      });
-    }
-  }
-  const hasAnchorCollision = (id: string, cfi: string, href: string | undefined): boolean =>
-    occupiedAnchors.some(
-      (anchor) =>
-        anchor.id !== id && anchor.cfi === cfi && (!href || !anchor.href || href === anchor.href),
-    );
-
-  let changed = false;
-  const next = annotations.map((annotation) => {
-    const repair = byId.get(annotation.id);
-    if (!repair) return annotation;
-    const trimmedCfi = repair.cfi.trim();
-    if (!trimmedCfi) {
-      occupiedAnchors.push({
-        id: annotation.id,
-        cfi: annotation.cfi.trim(),
-        href: annotation.href,
-      });
-      return annotation;
-    }
-    const href = optionalText(repair.href?.split('#', 1)[0]) ?? annotation.href;
-    if (trimmedCfi === annotation.cfi && href === annotation.href) {
-      occupiedAnchors.push({ id: annotation.id, cfi: trimmedCfi, href });
-      return annotation;
-    }
-    if (hasAnchorCollision(annotation.id, trimmedCfi, href)) {
-      occupiedAnchors.push({
-        id: annotation.id,
-        cfi: annotation.cfi.trim(),
-        href: annotation.href,
-      });
-      return annotation;
-    }
-    occupiedAnchors.push({ id: annotation.id, cfi: trimmedCfi, href });
-    changed = true;
-    return {
-      ...annotation,
-      cfi: trimmedCfi,
-      ...(href ? { href } : {}),
-    };
-  });
-  return changed ? next : annotations;
 }
 
 export function updateAnnotation(

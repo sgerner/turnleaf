@@ -9,8 +9,9 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 const {
   isNativePlatformMock,
   readerChromeSetEnabledMock,
-  statusBarHideMock,
-  statusBarShowMock,
+  systemBarsSetStyleMock,
+  systemBarsHideMock,
+  systemBarsShowMock,
   volumeButtonsSetEnabledMock,
   keepAwakeSetEnabledMock,
   getPreferencesMock,
@@ -18,8 +19,9 @@ const {
 } = vi.hoisted(() => ({
   isNativePlatformMock: vi.fn(() => false),
   readerChromeSetEnabledMock: vi.fn(async (_options: { enabled: boolean }) => undefined),
-  statusBarHideMock: vi.fn(async () => undefined),
-  statusBarShowMock: vi.fn(async () => undefined),
+  systemBarsSetStyleMock: vi.fn(async () => undefined),
+  systemBarsHideMock: vi.fn(async () => undefined),
+  systemBarsShowMock: vi.fn(async () => undefined),
   volumeButtonsSetEnabledMock: vi.fn(async () => undefined),
   keepAwakeSetEnabledMock: vi.fn(async () => undefined),
   getPreferencesMock: vi.fn<() => Promise<Map<string, string>>>(async () => new Map()),
@@ -37,20 +39,18 @@ vi.mock('@capacitor/core', async (importOriginal) => {
       isNativePlatform: () => isNativePlatformMock(),
       getPlatform: () => (isNativePlatformMock() ? 'android' : 'web'),
     },
+    SystemBars: {
+      setStyle: () => systemBarsSetStyleMock(),
+      hide: () => systemBarsHideMock(),
+      show: () => systemBarsShowMock(),
+      setAnimation: async () => undefined,
+    },
   };
 });
 
 vi.mock('@capacitor/app', () => ({
   App: {
     addListener: async () => ({ remove: async () => undefined }),
-  },
-}));
-
-vi.mock('@capacitor/status-bar', () => ({
-  Animation: { None: 'NONE' },
-  StatusBar: {
-    hide: () => statusBarHideMock(),
-    show: () => statusBarShowMock(),
   },
 }));
 
@@ -437,10 +437,12 @@ afterEach(() => {
   isNativePlatformMock.mockReturnValue(false);
   readerChromeSetEnabledMock.mockReset();
   readerChromeSetEnabledMock.mockResolvedValue(undefined);
-  statusBarHideMock.mockReset();
-  statusBarHideMock.mockResolvedValue(undefined);
-  statusBarShowMock.mockReset();
-  statusBarShowMock.mockResolvedValue(undefined);
+  systemBarsSetStyleMock.mockReset();
+  systemBarsSetStyleMock.mockResolvedValue(undefined);
+  systemBarsHideMock.mockReset();
+  systemBarsHideMock.mockResolvedValue(undefined);
+  systemBarsShowMock.mockReset();
+  systemBarsShowMock.mockResolvedValue(undefined);
   volumeButtonsSetEnabledMock.mockReset();
   volumeButtonsSetEnabledMock.mockResolvedValue(undefined);
   keepAwakeSetEnabledMock.mockReset();
@@ -748,8 +750,21 @@ describe('Real epub.js landscape cutout columns, CFI preservation, and deferred 
 
       await vi.waitFor(() => {
         expect(getActiveIframeBody(host)?.textContent).toContain('Chapter 2');
-        expect(persistedRelocations.at(-1)?.href).toBe('text/chapter2.xhtml');
+        expect(
+          host.querySelector<HTMLButtonElement>(
+            '[aria-label="Stay at this page and save reading position"]',
+          ),
+        ).not.toBeNull();
       });
+      expect(persistedRelocations).toEqual([]);
+      flushSync(() => {
+        host
+          .querySelector<HTMLButtonElement>(
+            '[aria-label="Stay at this page and save reading position"]',
+          )
+          ?.click();
+      });
+      expect(persistedRelocations.at(-1)?.href).toBe('text/chapter2.xhtml');
 
       // Flush extra microtasks and animation frames to confirm no stale Chapter 1 recovery replays:
       await new Promise((r) => requestAnimationFrame(() => r(undefined)));
@@ -767,7 +782,7 @@ describe('Real epub.js landscape cutout columns, CFI preservation, and deferred 
       await new Promise((r) => requestAnimationFrame(() => r(undefined)));
       expect(persistedRelocations.map((loc) => loc.cfi)).toEqual([currentChapter2Cfi]);
       const savedHistory = parseLocationHistory(persistedPreferences.get(prefKeys.history) ?? '');
-      expect(savedHistory.map((item) => item.cfi)).toEqual([currentChapter2Cfi]);
+      expect(savedHistory.map((item) => item.cfi)).toEqual([currentChapter2Cfi, startupCfi]);
 
       // Reopen and close during the delayed cutout resize without overwriting Chapter 2.
       document.documentElement.style.setProperty('--safe-area-inset-left', '0px');
@@ -813,7 +828,10 @@ describe('Real epub.js landscape cutout columns, CFI preservation, and deferred 
       const savedHistoryAfterClose = parseLocationHistory(
         persistedPreferences.get(prefKeys.history) ?? '',
       );
-      expect(savedHistoryAfterClose.map((item) => item.cfi)).toEqual([currentChapter2Cfi]);
+      expect(savedHistoryAfterClose.map((item) => item.cfi)).toEqual([
+        startupCfi,
+        currentChapter2Cfi,
+      ]);
     } finally {
       releaseHeldFrames?.();
       if (mounted) await unmount(mounted);
