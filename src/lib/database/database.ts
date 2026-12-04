@@ -774,6 +774,9 @@ function parseReadingStateRow(row: Record<string, unknown> | undefined): StoredR
     chapterLabel: normalizeChapterLabel(row.chapter_label),
     localUpdatedAt: String(row.local_updated_at),
     syncedLocalUpdatedAt: row.synced_local_updated_at ? String(row.synced_local_updated_at) : null,
+    localSyncedAt: normalizeKavitaUtcTimestamp(
+      row.local_synced_at == null ? null : String(row.local_synced_at),
+    ),
     serverPageNum: parseNullableInteger(row.server_page_num),
     serverXpath: row.server_xpath ? String(row.server_xpath) : null,
     serverUpdatedAt: row.server_updated_at
@@ -2997,11 +3000,13 @@ export async function reconcileBooks(
           Boolean(previousSyncQueue[previous.id] && book.syncProgress !== false) ||
           reading?.pendingSync === true;
         const localUpdatedAt = normalizeKavitaUtcTimestamp(reading?.localUpdatedAt);
-        const serverUpdatedAt = normalizeKavitaUtcTimestamp(reading?.serverUpdatedAt);
+        const localSyncedAt = normalizeKavitaUtcTimestamp(
+          reading?.localSyncedAt ?? reading?.syncedLocalUpdatedAt,
+        );
         const changedDuringRefresh =
           Boolean(reading) &&
           ((localUpdatedAt !== null && Date.parse(localUpdatedAt) >= began) ||
-            (serverUpdatedAt !== null && Date.parse(serverUpdatedAt) >= began));
+            (localSyncedAt !== null && Date.parse(localSyncedAt) >= began));
         const localOnlyProgress = book.syncProgress === false || previous.syncProgress === false;
         const remappedChapterChanged =
           lineageRemappedFromNewId.has(book.id) ||
@@ -3153,7 +3158,7 @@ export async function reconcileBooks(
 const preserveReadingProgress = `EXISTS (
   SELECT 1 FROM reading_state WHERE book_id=excluded.id AND (
     pending_sync=1 OR julianday(local_updated_at)>=julianday(?) OR
-    julianday(server_updated_at)>=julianday(?)
+    julianday(local_synced_at)>=julianday(?)
   )
 ) OR EXISTS (SELECT 1 FROM sync_queue WHERE book_id=excluded.id)`;
 
@@ -3715,7 +3720,7 @@ export async function reconcileBooksInTransaction(
       string,
       {
         localUpdatedAt: string;
-        serverUpdatedAt: string | null;
+        localSyncedAt: string | null;
         pendingSync: boolean;
         percentage: number | null;
       }
@@ -3872,7 +3877,7 @@ export async function reconcileBooksInTransaction(
           }
           const [readingRows, queueRows, ...restResults] = await Promise.all([
             queryDb.query(
-              `SELECT book_id, local_updated_at, server_updated_at, pending_sync, percentage
+              `SELECT book_id, local_updated_at, local_synced_at, pending_sync, percentage
               FROM reading_state WHERE book_id IN (SELECT id FROM books WHERE server_id=?)`,
               [serverId],
             ),
@@ -3889,8 +3894,8 @@ export async function reconcileBooksInTransaction(
           for (const row of readingRows.values ?? []) {
             readingByBookId.set(String(row.book_id), {
               localUpdatedAt: String(row.local_updated_at),
-              serverUpdatedAt: row.server_updated_at
-                ? normalizeKavitaUtcTimestamp(String(row.server_updated_at))
+              localSyncedAt: row.local_synced_at
+                ? normalizeKavitaUtcTimestamp(String(row.local_synced_at))
                 : null,
               pendingSync: Number(row.pending_sync) === 1,
               percentage: row.percentage == null ? null : Number(row.percentage),
@@ -4178,11 +4183,11 @@ export async function reconcileBooksInTransaction(
       const oldReading = readingByBookId.get(oldId);
       const pending = syncPayloadByBookId.has(oldId) || oldReading?.pendingSync === true;
       const localUpdatedAt = normalizeKavitaUtcTimestamp(oldReading?.localUpdatedAt);
-      const serverUpdatedAt = normalizeKavitaUtcTimestamp(oldReading?.serverUpdatedAt);
+      const localSyncedAt = oldReading?.localSyncedAt ?? null;
       const changedDuringRefresh =
         Boolean(oldReading) &&
         ((localUpdatedAt !== null && Date.parse(localUpdatedAt) >= began) ||
-          (serverUpdatedAt !== null && Date.parse(serverUpdatedAt) >= began));
+          (localSyncedAt !== null && Date.parse(localSyncedAt) >= began));
       const localOnlyProgress = book.syncProgress === false || oldRow.syncProgress === false;
       const remappedChapterChanged =
         lineageRemappedFromNewId.has(book.id) ||
@@ -4591,6 +4596,7 @@ export interface StoredReadingState {
   chapterLabel?: string | null;
   localUpdatedAt: string;
   syncedLocalUpdatedAt: string | null;
+  localSyncedAt?: string | null;
   serverPageNum?: number | null;
   serverXpath?: string | null;
   serverUpdatedAt: string | null;
@@ -4798,6 +4804,8 @@ export async function saveLocalProgress(
         chapterLabel: normalizedChapterLabel,
         localUpdatedAt: now,
         syncedLocalUpdatedAt: previousReadingState?.syncedLocalUpdatedAt ?? null,
+        localSyncedAt:
+          previousReadingState?.localSyncedAt ?? previousReadingState?.syncedLocalUpdatedAt ?? null,
         serverPageNum: previousReadingState?.serverPageNum ?? null,
         serverXpath: previousReadingState?.serverXpath ?? null,
         serverUpdatedAt: previousReadingState?.serverUpdatedAt ?? null,
@@ -4937,6 +4945,8 @@ export async function markBookCompleted(book: BookRecord): Promise<void> {
         chapterLabel: null,
         localUpdatedAt: now,
         syncedLocalUpdatedAt: previousReadingState?.syncedLocalUpdatedAt ?? null,
+        localSyncedAt:
+          previousReadingState?.localSyncedAt ?? previousReadingState?.syncedLocalUpdatedAt ?? null,
         serverPageNum: previousReadingState?.serverPageNum ?? null,
         serverXpath: previousReadingState?.serverXpath ?? null,
         serverUpdatedAt: previousReadingState?.serverUpdatedAt ?? null,
@@ -5412,6 +5422,7 @@ function normalizeRemoteProgress(
       chapterLabel: null,
       localUpdatedAt: now,
       syncedLocalUpdatedAt: now,
+      localSyncedAt: now,
       serverPageNum: remote.pageNum,
       serverXpath: rawXpath,
       serverUpdatedAt,
@@ -5473,23 +5484,25 @@ export async function saveRemoteProgress(
     const changes = await runNativeStatementSet(db, [
       {
         statement: `INSERT INTO reading_state
-          (book_id,cfi,kavita_xpath,percentage,chapter_label,local_updated_at,synced_local_updated_at,
+          (book_id,cfi,kavita_xpath,percentage,chapter_label,local_updated_at,synced_local_updated_at,local_synced_at,
           server_page_num,server_xpath,server_updated_at,pending_sync,sync_revision)
           SELECT books.id,?,
             CASE WHEN ${OUTDATED_LOCAL_DOWNLOAD_SQL} THEN NULL ELSE ? END,
-            ?,NULL,?,?,?,
+            ?,NULL,?,?,?,?,
             ?,
             ?,0,?
           FROM books WHERE books.id=?
           ON CONFLICT(book_id) DO UPDATE SET cfi=excluded.cfi,
           kavita_xpath=excluded.kavita_xpath,percentage=excluded.percentage,chapter_label=NULL,
           local_updated_at=excluded.local_updated_at,synced_local_updated_at=excluded.synced_local_updated_at,
+          local_synced_at=excluded.local_synced_at,
           server_page_num=excluded.server_page_num,server_xpath=excluded.server_xpath,
           server_updated_at=excluded.server_updated_at,pending_sync=0,sync_revision=excluded.sync_revision`,
         values: [
           normalized.readingState.cfi,
           normalized.xpath,
           normalized.percentage,
+          normalized.now,
           normalized.now,
           normalized.now,
           remote.pageNum,
@@ -5613,7 +5626,7 @@ export async function acceptRemoteProgress(
       {
         statement: `UPDATE reading_state SET cfi='',
           kavita_xpath=CASE WHEN EXISTS (SELECT 1 FROM books WHERE books.id=reading_state.book_id AND ${OUTDATED_LOCAL_DOWNLOAD_SQL}) THEN NULL ELSE ? END,
-          percentage=?,chapter_label=NULL,local_updated_at=?,synced_local_updated_at=?,server_page_num=?,
+          percentage=?,chapter_label=NULL,local_updated_at=?,synced_local_updated_at=?,local_synced_at=?,server_page_num=?,
           server_xpath=?,
           server_updated_at=?,pending_sync=0
           WHERE book_id=? AND pending_sync=1 AND local_updated_at=? AND sync_revision=?
@@ -5621,6 +5634,7 @@ export async function acceptRemoteProgress(
         values: [
           normalized.xpath,
           normalized.percentage,
+          normalized.now,
           normalized.now,
           normalized.now,
           remote.pageNum,
@@ -5697,8 +5711,8 @@ export async function confirmSync(
   if (expectedEpoch && !isSyncStorageEpochCurrent(expectedEpoch.serverId, expectedEpoch.epoch)) {
     return;
   }
-  const normalizedServerUpdatedAt =
-    normalizeKavitaUtcTimestamp(serverUpdatedAt) ?? new Date().toISOString();
+  const localSyncedAt = new Date().toISOString();
+  const normalizedServerUpdatedAt = normalizeKavitaUtcTimestamp(serverUpdatedAt) ?? localSyncedAt;
   if (!Capacitor.isNativePlatform()) {
     updateBrowserState((state) => {
       const queued = state.syncQueue[bookId];
@@ -5714,6 +5728,7 @@ export async function confirmSync(
           ...current,
           pendingSync: false,
           syncedLocalUpdatedAt: expectedUpdatedAt,
+          localSyncedAt,
           serverPageNum: hasBaselineUpdate ? baseline.pageNum : (current.serverPageNum ?? null),
           serverXpath: hasBaselineUpdate ? baseline.bookScrollId : (current.serverXpath ?? null),
           serverUpdatedAt: normalizedServerUpdatedAt,
@@ -5742,13 +5757,14 @@ export async function confirmSync(
     const hasBaselineUpdate = baseline.pageNum !== null || baseline.bookScrollId !== null;
     await runNativeStatementSet(db, [
       {
-        statement: `UPDATE reading_state SET pending_sync=0,synced_local_updated_at=?,
+        statement: `UPDATE reading_state SET pending_sync=0,synced_local_updated_at=?,local_synced_at=?,
           server_page_num=CASE WHEN ? THEN ? ELSE server_page_num END,
           server_xpath=CASE WHEN ? THEN ? ELSE server_xpath END,
           server_updated_at=? WHERE book_id=? AND local_updated_at=?
           AND EXISTS (SELECT 1 FROM sync_queue WHERE book_id=? AND updated_at=? AND revision=?)`,
         values: [
           expectedUpdatedAt,
+          localSyncedAt,
           hasBaselineUpdate ? 1 : 0,
           baseline.pageNum,
           hasBaselineUpdate ? 1 : 0,
