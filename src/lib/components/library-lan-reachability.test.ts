@@ -1524,6 +1524,8 @@ describe('LAN transport and Kavita reachability component journeys', () => {
 
     await waitForCondition(
       () =>
+        !container!.querySelector<HTMLButtonElement>('button[aria-label="Refresh library"]')!
+          .disabled &&
         Boolean(container!.querySelector('img[src*="covers/primary/s1-v10-c101.img"]')) &&
         Boolean(container!.querySelector('img[src*="covers/primary/s2-v20-c202.img"]')),
       2_000,
@@ -1623,6 +1625,8 @@ describe('LAN transport and Kavita reachability component journeys', () => {
 
     await waitForCondition(
       () =>
+        !container!.querySelector<HTMLButtonElement>('button[aria-label="Refresh library"]')!
+          .disabled &&
         Boolean(container!.querySelector('[data-book-id="primary:1:101"] [data-book-open]')) &&
         Boolean(container!.querySelector('[data-book-id="primary:2:202"] [data-book-open]')) &&
         Boolean(container!.querySelector('img[src*="covers/primary/s1-v10-c101.img"]')) &&
@@ -1849,9 +1853,12 @@ describe('LAN transport and Kavita reachability component journeys', () => {
 
     await waitForCondition(
       () =>
+        !container!.querySelector<HTMLButtonElement>('button[aria-label="Refresh library"]')!
+          .disabled &&
         Boolean(container!.querySelector('img[src*="covers/primary/s1-v10-c101.img"]')) &&
         Boolean(container!.querySelector('img[src*="covers/primary/s2-v20-c202.img"]')) &&
-        Boolean(container!.querySelector('img[src*="covers/primary/s3-v30-c303.img"]')),
+        Boolean(container!.querySelector('img[src*="covers/primary/s3-v30-c303.img"]')) &&
+        Boolean(container!.querySelector('img[src*="covers/primary/s4-v40-c404.img"]')),
     );
 
     // Order 1: Mark Kavita unreachable on Wi-Fi with queued progress, hold listener confirmation for
@@ -1906,7 +1913,12 @@ describe('LAN transport and Kavita reachability component journeys', () => {
     expect(fixture.requests.filter((item) => item.path === '/api/Series/v2')).toHaveLength(1);
 
     container!.querySelector<HTMLButtonElement>('[aria-label="Back to library"]')!.click();
-    await waitForCondition(() => harness.readerProps === null);
+    await waitForCondition(
+      () =>
+        harness.readerProps === null &&
+        !container!.querySelector<HTMLButtonElement>('button[aria-label="Refresh library"]')!
+          .disabled,
+    );
 
     // Order 2: Mark Kavita unreachable on cellular with queued progress, hold listener confirmation
     // for cellular -> unvalidated Wi-Fi handover, resolve listener confirmation FIRST, then release
@@ -1960,7 +1972,12 @@ describe('LAN transport and Kavita reachability component journeys', () => {
 
     // Return to library and test a request probe spanning disconnect and completed reconnect.
     container!.querySelector<HTMLButtonElement>('[aria-label="Back to library"]')!.click();
-    await waitForCondition(() => harness.readerProps === null);
+    await waitForCondition(
+      () =>
+        harness.readerProps === null &&
+        !container!.querySelector<HTMLButtonElement>('button[aria-label="Refresh library"]')!
+          .disabled,
+    );
 
     vi.mocked(AppPrivateTransfer.downloadFile).mockClear();
     const spanningProbe = createDeferred<ConnectionStatus>();
@@ -2281,10 +2298,18 @@ describe('LAN transport and Kavita reachability component journeys', () => {
       },
     });
 
-    await waitForCondition(() =>
-      Boolean(container!.querySelector('[data-book-id="primary:1:101"] [data-book-open]')),
+    await waitForCondition(
+      () =>
+        Boolean(container!.querySelector('[data-book-id="primary:1:101"] [data-book-open]')) &&
+        !container!.querySelector<HTMLButtonElement>('button[aria-label="Refresh library"]')!
+          .disabled,
     );
-    await waitForCondition(() => harness.files.has('covers/primary/s1-v10-c101.img'));
+    await waitForCondition(
+      () =>
+        harness.files.has('covers/primary/s1-v10-c101.img') &&
+        harness.files.has('covers/primary/s2-v20-c202.img') &&
+        harness.files.has('covers/primary/s3-v30-c303.img'),
+    );
 
     container!
       .querySelector<HTMLButtonElement>('[data-book-id="primary:1:101"] [data-book-open]')!
