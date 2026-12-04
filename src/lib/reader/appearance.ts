@@ -58,10 +58,9 @@ const MIN_FONT_SIZE = 14;
 const MAX_FONT_SIZE = 34;
 
 export function resolveDynamicTypeScale(
-  value: unknown =
-    typeof document !== 'undefined' && typeof getComputedStyle === 'function'
-      ? getComputedStyle(document.documentElement).getPropertyValue('--turnleaf-text-scale')
-      : 1,
+  value: unknown = typeof document !== 'undefined' && typeof getComputedStyle === 'function'
+    ? getComputedStyle(document.documentElement).getPropertyValue('--turnleaf-text-scale')
+    : 1,
 ): number {
   const scale = Number(value);
   if (!Number.isFinite(scale) || scale <= 0) return 1;
