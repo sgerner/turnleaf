@@ -461,12 +461,14 @@
   let chromeGeneration = 0;
   let activeBookId = untrack(() => bookId);
 
-  async function restoreShellSystemBars(): Promise<void> {
+  function currentShellAppearanceChrome() {
     const shellTheme = document.documentElement.dataset.theme || DEFAULT_THEME;
     const shellMode = document.documentElement.dataset.mode === 'light' ? 'light' : 'dark';
-    const { metaColor, style } = resolveShellAppearanceChrome(shellTheme, shellMode);
-    applyThemeColorMeta(metaColor);
-    await applySystemBarsStyle(style);
+    return resolveShellAppearanceChrome(shellTheme, shellMode);
+  }
+
+  async function restoreShellSystemBars(): Promise<void> {
+    await applySystemBarsStyle(currentShellAppearanceChrome().style);
   }
 
   const nativeFeatures = nativeReader
@@ -1037,9 +1039,10 @@
     const handle = resumeHandle;
     resumeHandle = null;
     void handle?.remove();
+    applyThemeColorMeta(currentShellAppearanceChrome().metaColor);
     if (nativeFeatures) {
       void nativeFeatures.disable();
-    } else {
+    } else if (hasNativeSystemBarsBridge()) {
       void enqueueNativeWindowAction(restoreShellSystemBars);
     }
     onMountChange?.(false);
