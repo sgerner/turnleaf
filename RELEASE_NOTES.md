@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- ci: wait for active CodeQL runs on non-base PR edits
 - test: await catalog refresh settle before LAN reachability assertions
 
 - fix: persist cover presence in SQLite and cache 404 cover misses

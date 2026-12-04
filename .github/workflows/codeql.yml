@@ -229,7 +229,7 @@ jobs:
       - analyze-swift
     if: always() && github.event.action != 'closed'
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 55
     permissions:
       actions: read
 
@@ -263,34 +263,68 @@ jobs:
               const headSha = (process.env.PULL_REQUEST_HEAD_SHA || "").trim();
               const runId = String(process.env.GITHUB_RUN_ID || "").trim();
               const apiUrl = (process.env.GITHUB_API_URL || "https://api.github.com").replace(/\/+$/, "");
+              const pollMs = Math.max(10, Number(process.env.CODEQL_GATE_POLL_MS || 15000));
+              const maxWaitMs = Math.max(0, Number(process.env.CODEQL_GATE_MAX_WAIT_MS || 48 * 60 * 1000));
               if (!token || !repo || !/^[0-9a-f]{40}$/i.test(headSha)) {
                 console.error("Missing token, repository, or head SHA for non-base PR edit CodeQL check.");
                 process.exit(1);
               }
-              const url = `${apiUrl}/repos/${repo}/actions/workflows/codeql.yml/runs?head_sha=${headSha}&status=completed&per_page=20`;
-              (async () => {
-                const res = await fetch(url, {
-                  headers: {
-                    Accept: "application/vnd.github+json",
-                    Authorization: `Bearer ${token}`,
-                    "X-GitHub-Api-Version": "2022-11-28",
-                  },
+              const headers = {
+                Accept: "application/vnd.github+json",
+                Authorization: `Bearer ${token}`,
+                "X-GitHub-Api-Version": "2022-11-28",
+              };
+              const isDone = (item) => (item.status ? item.status === "completed" : Boolean(item.conclusion));
+              const isGateOnlyRun = async (candidateId) => {
+                const jobsRes = await fetch(`${apiUrl}/repos/${repo}/actions/runs/${candidateId}/jobs?per_page=20`, {
+                  headers,
                   signal: AbortSignal.timeout(10000),
                 });
-                if (!res.ok) {
-                  console.error(`CodeQL history lookup returned HTTP ${res.status}.`);
-                  process.exit(1);
+                if (!jobsRes.ok) return false;
+                const jobsData = await jobsRes.json();
+                const jobs = Array.isArray(jobsData.jobs) ? jobsData.jobs : [];
+                const upstream = jobs.filter((j) => j && j.name !== "codeql-gate");
+                return upstream.length > 0 && upstream.every((j) => isDone(j) && j.conclusion === "skipped");
+              };
+              const runsUrl = `${apiUrl}/repos/${repo}/actions/workflows/codeql.yml/runs?head_sha=${headSha}&per_page=20`;
+              const deadline = Date.now() + maxWaitMs;
+              (async () => {
+                for (;;) {
+                  const res = await fetch(runsUrl, {
+                    headers,
+                    signal: AbortSignal.timeout(10000),
+                  });
+                  if (!res.ok) {
+                    console.error(`CodeQL history lookup returned HTTP ${res.status}.`);
+                    process.exit(1);
+                  }
+                  const data = await res.json();
+                  const runs = Array.isArray(data.workflow_runs) ? data.workflow_runs : [];
+                  let latest = null;
+                  for (const r of runs) {
+                    if (!r || String(r.id) === runId) continue;
+                    if (isDone(r) && r.conclusion === "skipped") continue;
+                    if (await isGateOnlyRun(r.id)) continue;
+                    latest = r;
+                    break;
+                  }
+                  if (latest && !isDone(latest)) {
+                    const remaining = deadline - Date.now();
+                    if (remaining > 0) {
+                      console.log(`Waiting for active CodeQL run ${latest.id} (status=${latest.status || "in_progress"}) on ${headSha}...`);
+                      await new Promise((resolve) => setTimeout(resolve, Math.min(pollMs, remaining)));
+                      continue;
+                    }
+                    console.error(`Timed out waiting for active CodeQL run ${latest.id} on ${headSha} (status=${latest.status || "in_progress"}).`);
+                    process.exit(1);
+                  }
+                  if (!latest || latest.conclusion !== "success") {
+                    console.error(`No prior passing CodeQL run found for ${headSha} (latest=${latest ? latest.conclusion : "none"}).`);
+                    process.exit(1);
+                  }
+                  console.log(`Preserved prior passing CodeQL run ${latest.id} for non-base PR edit.`);
+                  break;
                 }
-                const data = await res.json();
-                const runs = Array.isArray(data.workflow_runs) ? data.workflow_runs : [];
-                const latest = runs.find(
-                  (r) => r && String(r.id) !== runId && r.conclusion && r.conclusion !== "skipped"
-                );
-                if (!latest || latest.conclusion !== "success") {
-                  console.error(`No prior passing CodeQL run found for ${headSha} (latest=${latest ? latest.conclusion : "none"}).`);
-                  process.exit(1);
-                }
-                console.log(`Preserved prior passing CodeQL run ${latest.id} for non-base PR edit.`);
               })().catch((err) => {
                 console.error("Failed to verify prior CodeQL run:", err && err.message ? err.message : String(err));
                 process.exit(1);

@@ -314,7 +314,7 @@ describe('workflow concurrency, timeout-minutes, and CodeQL retarget guards', ()
       [ciYaml, 4, [25, 25, 25, 5]],
       [depReviewYaml, 1, [10]],
       [gradleSubmissionYaml, 1, [5]],
-      [codeqlYaml, 4, [5, 45, 45, 5]],
+      [codeqlYaml, 4, [5, 45, 45, 55]],
       [releaseYaml, 3, [35, 10, 10]],
     ];
 
