@@ -45,6 +45,8 @@ import {
   V10_MIGRATION_VERSION,
   V12_BOOK_COLUMNS,
   V12_MIGRATION_VERSION,
+  V14_BOOK_COLUMNS,
+  V14_MIGRATION_VERSION,
 } from './schema';
 import {
   isStrictLegacyPreferenceArray,
@@ -101,6 +103,8 @@ export interface BookRecord {
   downloadOutdated?: boolean;
   hasLocalData?: boolean;
   chapterKey?: string | null;
+  /** False means Kavita reported the series has no cover image; omitted means unknown. */
+  hasCoverImage?: boolean;
   /** False means Kavita no longer advertises the book; local retention may keep it. */
   remoteAvailable?: boolean;
   /** False means Kavita omitted usable progress fields from this metadata snapshot. */
@@ -414,6 +418,9 @@ function withoutRemoteProgressMarkers(book: BookRecord): BookRecord {
   };
   delete record.remoteProgressKnown;
   delete record.remoteReadDateKnown;
+  if (typeof record.hasCoverImage !== 'boolean') {
+    delete record.hasCoverImage;
+  }
   return record;
 }
 
@@ -804,13 +811,23 @@ function readBrowserState(): BrowserDatabaseState {
   try {
     const parsed = JSON.parse(raw) as Partial<BrowserDatabaseState>;
     const books = Array.isArray(parsed.books)
-      ? (parsed.books as BookRecord[]).map((book) => ({
-          ...book,
-          ...(book.fileName !== undefined ? { fileName: sanitizeEpubFileName(book.fileName) } : {}),
-          ...(book.syncProgress !== undefined ? { syncProgress: book.syncProgress !== false } : {}),
-          lastReadAt: normalizeKavitaUtcTimestamp(book.lastReadAt),
-          remoteAvailable: book.remoteAvailable !== false,
-        }))
+      ? (parsed.books as BookRecord[]).map((book) => {
+          const normalized: BookRecord = {
+            ...book,
+            ...(book.fileName !== undefined
+              ? { fileName: sanitizeEpubFileName(book.fileName) }
+              : {}),
+            ...(book.syncProgress !== undefined
+              ? { syncProgress: book.syncProgress !== false }
+              : {}),
+            lastReadAt: normalizeKavitaUtcTimestamp(book.lastReadAt),
+            remoteAvailable: book.remoteAvailable !== false,
+          };
+          if (typeof normalized.hasCoverImage !== 'boolean') {
+            delete normalized.hasCoverImage;
+          }
+          return normalized;
+        })
       : [];
     const booksById = new Map(books.map((book) => [book.id, book]));
     const readingState = Object.fromEntries(
@@ -1595,6 +1612,7 @@ const REQUIRED_BOOK_COLUMNS = [
   ...V9_BOOK_COLUMNS,
   ...V10_BOOK_COLUMNS,
   ...V12_BOOK_COLUMNS,
+  ...V14_BOOK_COLUMNS,
 ] as const;
 const COORDINATED_PREDECESSOR_BOOK_COLUMNS = [
   ...V8_BOOK_COLUMNS,
@@ -1726,7 +1744,9 @@ async function buildIdempotentMigrationSql(
             currentVersion >= V10_MIGRATION_VERSION &&
             booksColumns?.has('server_id')
           ? COORDINATED_PREDECESSOR_BOOK_COLUMNS
-          : [];
+          : migration.version === V14_MIGRATION_VERSION
+            ? [...COORDINATED_PREDECESSOR_BOOK_COLUMNS, ...V12_BOOK_COLUMNS]
+            : [];
   let addedMissingV9Column = false;
   const predecessorStatements = [
     ...predecessorReadingStateStatements,
@@ -1742,11 +1762,12 @@ async function buildIdempotentMigrationSql(
       : []),
   ];
   const missingV9Index =
-    (migration.version === V10_MIGRATION_VERSION ||
-      (migration.version === V12_MIGRATION_VERSION && currentVersion >= V10_MIGRATION_VERSION)) &&
     booksColumns &&
     booksColumns.size > 0 &&
-    (addedMissingV9Column || !(await hasBooksServerFileIndex({ query: db.query.bind(db) })))
+    (((migration.version === V10_MIGRATION_VERSION ||
+      (migration.version === V12_MIGRATION_VERSION && currentVersion >= V10_MIGRATION_VERSION)) &&
+      (addedMissingV9Column || !(await hasBooksServerFileIndex({ query: db.query.bind(db) })))) ||
+      (migration.version === V14_MIGRATION_VERSION && addedMissingV9Column))
       ? [BOOKS_SERVER_FILE_INDEX_SQL]
       : [];
 
@@ -3047,7 +3068,13 @@ export async function reconcileBooks(
             };
           }
         }
-        return {
+        const preservedCoverPresence =
+          typeof book.hasCoverImage === 'boolean'
+            ? book.hasCoverImage
+            : previous.seriesId === book.seriesId
+              ? previous.hasCoverImage
+              : undefined;
+        const mergedRecord: BookRecord = {
           ...withoutRemoteProgressMarkers(previous),
           ...book,
           id: book.id,
@@ -3071,6 +3098,12 @@ export async function reconcileBooks(
           minNumber: book.minNumber ?? null,
           volumeNumber: book.volumeNumber ?? null,
         };
+        if (typeof preservedCoverPresence === 'boolean') {
+          mergedRecord.hasCoverImage = preservedCoverPresence;
+        } else {
+          delete mergedRecord.hasCoverImage;
+        }
+        return mergedRecord;
       });
       state.books = [
         ...state.books.filter((book) => book.serverId !== serverId),
@@ -3128,10 +3161,10 @@ const replaceBookStatement = `INSERT INTO books
   (id, server_id, library_id, series_id, volume_id, chapter_id, title, author, writers_json, series,
    description_html, format, metadata_refreshed_at, download_path, download_status, file_size,
    pages, pages_read, created_at, last_read_at, remote_available,
-   remote_file_size, downloaded_bytes, downloaded_pages, chapter_key, cover_path,
+   remote_file_size, downloaded_bytes, downloaded_pages, chapter_key, cover_path, has_cover_image,
    file_id, file_name, chapter_epub_index, multi_file_chapter, sync_progress,
    sort_order, min_number, volume_number)
-  VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   ON CONFLICT(id) DO UPDATE SET
    library_id=excluded.library_id, series_id=excluded.series_id,
    volume_id=excluded.volume_id, chapter_id=excluded.chapter_id,
@@ -3177,6 +3210,10 @@ const replaceBookStatement = `INSERT INTO books
      THEN books.last_read_at ELSE excluded.last_read_at END,
    remote_available=excluded.remote_available,
    cover_path=excluded.cover_path,
+   has_cover_image=CASE
+     WHEN books.series_id=excluded.series_id THEN COALESCE(excluded.has_cover_image, books.has_cover_image)
+     ELSE excluded.has_cover_image
+   END,
    file_id=COALESCE(excluded.file_id, books.file_id), file_name=excluded.file_name,
    chapter_epub_index=excluded.chapter_epub_index,
    multi_file_chapter=excluded.multi_file_chapter,
@@ -3197,6 +3234,7 @@ const BASE_BOOK_COLUMNS_WITHOUT_ID = [
   'series',
   'description_html',
   'cover_path',
+  'has_cover_image',
   'format',
   'metadata_refreshed_at',
   'download_path',
@@ -3527,6 +3565,7 @@ function replaceBookTask(
       downloadedPages,
       book.chapterKey ?? null,
       book.coverKey ?? null,
+      typeof book.hasCoverImage === 'boolean' ? (book.hasCoverImage ? 1 : 0) : null,
       book.fileId ?? null,
       sanitizeEpubFileName(book.fileName),
       book.chapterEpubIndex ?? 0,
@@ -3635,6 +3674,7 @@ interface ExistingBookSnapshot extends LineageCandidate {
   remoteFileSize: number | null;
   downloadedBytes: number | null;
   downloadedPages: number | null;
+  hasCoverImage?: boolean;
 }
 
 /** Apply metadata and optional removal reconciliation atomically on native SQLite. */
@@ -3693,7 +3733,7 @@ export async function reconcileBooksInTransaction(
               `SELECT id, library_id, series_id, volume_id, chapter_id, file_id, multi_file_chapter, sync_progress,
                 title, author, series, pages, pages_read, created_at, last_read_at,
                 download_path, download_status, file_size, remote_file_size,
-                downloaded_bytes, downloaded_pages, chapter_key
+                downloaded_bytes, downloaded_pages, chapter_key, has_cover_image
               FROM books WHERE server_id=?`,
               [serverId],
             )
@@ -3724,6 +3764,9 @@ export async function reconcileBooksInTransaction(
             downloadedBytes: parseNullableInteger(row.downloaded_bytes),
             downloadedPages: parseNullableInteger(row.downloaded_pages),
             chapterKey: row.chapter_key ? String(row.chapter_key) : null,
+            ...(row.has_cover_image == null
+              ? {}
+              : { hasCoverImage: Number(row.has_cover_image) !== 0 }),
           };
           existingById.set(snapshot.id, snapshot);
         }
@@ -3984,12 +4027,7 @@ export async function reconcileBooksInTransaction(
       }
       const newBook = incomingById.get(targetId);
       const oldRow = existingById.get(sourceId);
-      if (
-        schema.extraBookColumns.includes('has_cover_image') &&
-        oldRow &&
-        newBook &&
-        oldRow.seriesId !== newBook.seriesId
-      ) {
+      if (oldRow && newBook && oldRow.seriesId !== newBook.seriesId) {
         tasks.push({
           statement: 'UPDATE books SET has_cover_image=NULL WHERE id=?',
           values: [targetId],
@@ -4175,27 +4213,32 @@ export async function reconcileBooksInTransaction(
         oldReading?.percentage ?? null,
       );
       const nextPagesRead = preserveProgress ? scaledOldPagesRead : book.pagesRead;
-      tasks.push(
-        replaceBookTask(
-          serverId,
-          {
-            ...book,
-            fileId: book.fileId ?? oldRow.fileId ?? null,
-            remoteAvailable: true,
-            downloadPath: book.downloadPath ?? oldRow.downloadPath,
-            downloadStatus: oldHasDownload ? 'available' : book.downloadStatus,
-            fileSize: oldHasDownload ? (downloadedBytes ?? oldRow.fileSize) : remoteFileSize,
-            remoteFileSize,
-            downloadedBytes,
-            downloadedPages,
-            chapterKey: book.chapterKey ?? oldRow.chapterKey ?? null,
-            pagesRead: nextPagesRead,
-            lastReadAt: preserveReadDate ? oldRow.lastReadAt : normalizedBookLastReadAt,
-          },
-          refreshedAt,
-          normalizedSnapshotStartedAt,
-        ),
-      );
+      const preservedCoverPresence =
+        typeof book.hasCoverImage === 'boolean'
+          ? book.hasCoverImage
+          : oldRow.seriesId === book.seriesId
+            ? oldRow.hasCoverImage
+            : undefined;
+      const remappedBook: BookRecord = {
+        ...book,
+        fileId: book.fileId ?? oldRow.fileId ?? null,
+        remoteAvailable: true,
+        downloadPath: book.downloadPath ?? oldRow.downloadPath,
+        downloadStatus: oldHasDownload ? 'available' : book.downloadStatus,
+        fileSize: oldHasDownload ? (downloadedBytes ?? oldRow.fileSize) : remoteFileSize,
+        remoteFileSize,
+        downloadedBytes,
+        downloadedPages,
+        chapterKey: book.chapterKey ?? oldRow.chapterKey ?? null,
+        pagesRead: nextPagesRead,
+        lastReadAt: preserveReadDate ? oldRow.lastReadAt : normalizedBookLastReadAt,
+      };
+      if (typeof preservedCoverPresence === 'boolean') {
+        remappedBook.hasCoverImage = preservedCoverPresence;
+      } else {
+        delete remappedBook.hasCoverImage;
+      }
+      tasks.push(replaceBookTask(serverId, remappedBook, refreshedAt, normalizedSnapshotStartedAt));
     }
 
     if (!preserveMissing) {
@@ -4331,7 +4374,7 @@ function bookSelectColumns(includeDescription: boolean): string {
       title, author, writers_json, series, cover_path, format, pages, pages_read, created_at, last_read_at,
       download_path, download_status, file_size, remote_file_size, downloaded_bytes,
       downloaded_pages, chapter_key, chapter_epub_index, multi_file_chapter, sync_progress,
-      remote_available, sort_order, min_number, volume_number,
+      remote_available, has_cover_image, sort_order, min_number, volume_number,
       CASE WHEN ${retainedBookCondition} THEN 1 ELSE 0 END AS has_local_data${includeDescription ? ', description_html' : ''}`;
 }
 
@@ -4366,6 +4409,7 @@ function parseBookRow(row: Record<string, unknown>): BookRecord {
     series: row.series ? String(row.series) : null,
     descriptionHtml: row.description_html ? String(row.description_html) : null,
     coverKey: row.cover_path ? String(row.cover_path) : null,
+    ...(row.has_cover_image == null ? {} : { hasCoverImage: Number(row.has_cover_image) !== 0 }),
     format: String(row.format),
     pages,
     pagesRead: Number(row.pages_read ?? 0),
