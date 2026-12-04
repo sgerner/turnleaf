@@ -141,6 +141,11 @@ function sameKavitaLocation(
   return (local.pageNum == null || local.pageNum === remote.pageNum) && localXPath === remoteXPath;
 }
 
+function isLegacyDocFragmentXPath(xpath: string | null | undefined): boolean {
+  const trimmed = xpath?.trim() ?? '';
+  return /^\/{1,2}body\/DocFragment\[\d+]\/body(?=\/|$)/i.test(trimmed);
+}
+
 export function chooseOpenProgress(
   local: OpenLocalProgress | null,
   remote: OpenRemoteProgress | null,
@@ -151,7 +156,7 @@ export function chooseOpenProgress(
   const hasRemoteLocation = Boolean(remote?.bookScrollId?.trim() || (remote && remote.pageNum > 0));
   if (!local && hasRemoteLocation) return 'remote';
   if (!local) return 'none';
-  if (!hasRemoteLocation || !remote) return 'local';
+  if (!remote) return 'local';
 
   if (local.chapterZeroBootstrap && remote.pageNum === 1 && !remote.bookScrollId?.trim()) {
     return 'local';
@@ -161,63 +166,94 @@ export function chooseOpenProgress(
     downloadedPages && downloadedPages > 0 && bookPages > 0 && downloadedPages !== bookPages,
   );
 
+  const hasBaseline =
+    typeof local.serverPageNum === 'number' && Number.isFinite(local.serverPageNum);
+  const remoteUnchanged = hasBaseline
+    ? remoteMatchesServerBaseline(local, remote)
+    : !hasRemoteLocation;
+
   if (local.pendingSync) {
-    if (!incompatibleSpine && sameKavitaLocation(local, remote, bookPages)) {
-      return 'local';
-    }
+    if (remoteUnchanged) return 'local';
     if (
-      incompatibleSpine &&
       !normalizeLocatorXPath(local.xpath) &&
-      local.percentage >= 1 &&
+      ((local.pageNum != null && bookPages > 0 && local.pageNum >= bookPages) ||
+        local.percentage >= 1) &&
       !normalizeLocatorXPath(remote.bookScrollId) &&
       bookPages > 0 &&
       remote.pageNum >= bookPages
     ) {
       return 'local';
     }
-    if (remoteMatchesServerBaseline(local, remote)) {
-      return 'local';
-    }
     return 'conflict';
   }
 
-  if (preferFurthest && bookPages > 0 && remote.pageNum >= bookPages) {
+  if (hasBaseline && !incompatibleSpine) {
+    return remoteUnchanged ? 'local' : 'remote';
+  }
+
+  if (!hasRemoteLocation) return 'local';
+
+  // Kavita's XPath does not retain EPUB.js's exact CFI. When both snapshots
+  // point at the same element (and a legacy DocFragment locator has not moved
+  // to a different Kavita page), keep the finer local locator even with
+  // automatic furthest selection turned off.
+  if (
+    !incompatibleSpine &&
+    sameKavitaLocation(local, remote, bookPages) &&
+    !(
+      isLegacyDocFragmentXPath(local.xpath) &&
+      normalizeLocatorXPath(local.xpath) === normalizeLocatorXPath(remote.bookScrollId) &&
+      toKavitaPageNumber(local.percentage, bookPages, undefined, downloadedPages) !== remote.pageNum
+    )
+  ) {
+    return 'local';
+  }
+
+  if (!preferFurthest) return 'local';
+
+  if (bookPages > 0 && remote.pageNum >= bookPages) {
     return local.percentage < 1 ? 'remote' : 'local';
   }
 
-  // Kavita's XPath does not retain EPUB.js's exact CFI. When both snapshots
-  // point at the same element, keep the finer local locator even with
-  // automatic furthest selection turned off.
-  if (!incompatibleSpine && sameKavitaLocation(local, remote, bookPages)) return 'local';
+  if (local.percentage >= 1) return 'local';
 
-  if (preferFurthest) {
-    if (local.percentage >= 1) return 'local';
-    if (!incompatibleSpine) {
-      if (local.xpath && remote.bookScrollId) {
-        const location = compareKavitaLocations(
-          local.xpath,
-          remote.bookScrollId,
-          local.pageNum,
-          remote.pageNum,
+  if (!incompatibleSpine) {
+    if (local.xpath && remote.bookScrollId) {
+      if (
+        isLegacyDocFragmentXPath(local.xpath) &&
+        normalizeLocatorXPath(local.xpath) === normalizeLocatorXPath(remote.bookScrollId)
+      ) {
+        const localPageNum = toKavitaPageNumber(
+          local.percentage,
+          bookPages,
+          undefined,
+          downloadedPages,
         );
-        return location === 'remote' ? 'remote' : 'local';
+        if (localPageNum === remote.pageNum) return 'local';
+        const remotePercentage = bookPages > 0 ? remote.pageNum / bookPages : 0;
+        return chooseFurthestProgress(local.percentage, remotePercentage);
       }
-      const remotePage =
-        resolveKavitaPageNumber(remote.pageNum, remote.bookScrollId, bookPages) ?? 0;
-      const localPage = local.xpath?.trim()
-        ? resolveKavitaPageNumber(local.pageNum, local.xpath, bookPages)
-        : null;
-      if (localPage !== null) {
-        if (remotePage > localPage) return 'remote';
-        if (localPage > remotePage) return 'local';
-        if (!remote.bookScrollId?.trim()) return 'local';
-      }
-      const remotePercentage = bookPages > 0 ? remotePage / bookPages : 0;
-      return chooseFurthestProgress(local.percentage, remotePercentage);
+      const location = compareKavitaLocations(
+        local.xpath,
+        remote.bookScrollId,
+        local.pageNum,
+        remote.pageNum,
+      );
+      return location === 'remote' ? 'remote' : 'local';
     }
-    const remotePercentage = bookPages > 0 ? remote.pageNum / bookPages : 0;
+    const remotePage = resolveKavitaPageNumber(remote.pageNum, remote.bookScrollId, bookPages) ?? 0;
+    const localPage = local.xpath?.trim()
+      ? resolveKavitaPageNumber(local.pageNum, local.xpath, bookPages)
+      : null;
+    if (localPage !== null) {
+      if (remotePage > localPage) return 'remote';
+      if (localPage > remotePage) return 'local';
+      if (!remote.bookScrollId?.trim()) return 'local';
+    }
+    const remotePercentage = bookPages > 0 ? remotePage / bookPages : 0;
     return chooseFurthestProgress(local.percentage, remotePercentage);
   }
 
-  return 'local';
+  const remotePercentage = bookPages > 0 ? remote.pageNum / bookPages : 0;
+  return chooseFurthestProgress(local.percentage, remotePercentage);
 }

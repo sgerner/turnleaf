@@ -65,7 +65,16 @@ export function resolveKavitaPageNumber(
   if (totalPages > 0 && isValidSpineIndex(pageNum) && pageNum >= totalPages) return pageNum;
   const legacy = xpath ? matchDocFragmentXPath(xpath.trim()) : null;
   if (legacy) {
-    return Number.isInteger(legacy.fragment) && legacy.fragment >= 1 ? legacy.fragment - 1 : null;
+    if (!Number.isInteger(legacy.fragment) || legacy.fragment < 1) return null;
+    if (
+      !isValidSpineIndex(pageNum) ||
+      pageNum === 0 ||
+      pageNum === legacy.fragment ||
+      pageNum === legacy.fragment - 1
+    ) {
+      return legacy.fragment - 1;
+    }
+    return pageNum;
   }
   return isValidSpineIndex(pageNum) ? pageNum : null;
 }

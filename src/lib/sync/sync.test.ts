@@ -1372,10 +1372,10 @@ it('records serverPageNum and serverXpath on readingState after flushProgress su
   const saveProgress = vi.fn().mockResolvedValue(undefined);
   await flushProgress({ saveProgress } as never, 'server');
 
-  expect(saveProgress).toHaveBeenCalledOnce();
+  expect(saveProgress).toHaveBeenCalledTimes(2);
   await expect(database.getReadingState(book.id)).resolves.toMatchObject({
     chapterLabel: 'Prologue',
-    serverPageNum: 1,
+    serverPageNum: 0,
     serverXpath: '//body/DocFragment[1]/body/p[2]',
     pendingSync: false,
   });
@@ -1424,13 +1424,13 @@ it('re-verifies the active sync_queue revision before client.saveProgress and sk
   expect(saveProgress).toHaveBeenCalledTimes(1);
   expect(saveProgress).toHaveBeenCalledWith(
     expect.objectContaining({
-      pageNum: 4,
+      pageNum: 3,
       bookScrollId: '//body/DocFragment[4]/body/p[9]',
     }),
     expect.any(AbortSignal),
   );
   await expect(database.getReadingState(book.id)).resolves.toMatchObject({
-    serverPageNum: 4,
+    serverPageNum: 3,
     serverXpath: '//body/DocFragment[4]/body/p[9]',
     pendingSync: false,
   });

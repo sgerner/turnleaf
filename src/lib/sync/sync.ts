@@ -1,3 +1,4 @@
+import { type MessageDescriptor } from '../i18n/index.svelte';
 import {
   confirmSync,
   getActivePendingSyncItem,
@@ -81,6 +82,22 @@ function resolveReconciledServerTimestamp(
     return null;
   }
   return remoteTimestamp ?? new Date().toISOString();
+}
+
+function describeSyncFailure(error: unknown): MessageDescriptor | undefined {
+  if (!(error instanceof KavitaError)) return undefined;
+  switch (error.kind) {
+    case 'network':
+      return { key: 'kavita.error.network' };
+    case 'authentication':
+      return { key: 'kavita.error.authRejected' };
+    case 'invalid-response':
+      return { key: 'kavita.error.invalidResponse' };
+    case 'server':
+      return error.status === undefined
+        ? { key: 'kavita.error.server' }
+        : { key: 'kavita.error.serverStatus', params: { status: error.status } };
+  }
 }
 
 function isDefiniteUploadRejection(error: unknown): boolean {
@@ -454,6 +471,7 @@ async function run(
                 item.revision,
                 item.updatedAt,
                 fence,
+                describeSyncFailure(reconcileError),
               );
             } catch {
               // Keep syncing remaining books even if SQLite cannot record this failure yet.
@@ -611,6 +629,7 @@ async function run(
               item.revision,
               item.updatedAt,
               fence,
+              describeSyncFailure(bootstrapError),
             );
           } catch {
             // Keep syncing remaining books even if SQLite cannot record this failure yet.
@@ -640,6 +659,7 @@ async function run(
               item.revision,
               item.updatedAt,
               fence,
+              describeSyncFailure(uploadError),
             );
           } catch {
             // Keep syncing remaining books even if SQLite cannot record this failure yet.

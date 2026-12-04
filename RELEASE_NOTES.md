@@ -2,10 +2,25 @@
 
 ## Unreleased
 
-- fix(sync): serialize prior-generation flushes before replacement dispatch
-- fix(sync): require readable book and fence chapter-zero bootstrap
-- Harden Kavita progress sync across clear/reset and cross-device edge cases
-- Align EPUB reading progress sync with Kavita's zero-based ProgressDto contract and guard queued progress across storage resets
+- fix: align EPUB reading progress sync with Kavita's zero-based ProgressDto contract and guard chapter-zero bootstrap across storage resets
+
+- fix: keep saved sync errors translated after restarting Turnleaf
+
+- fix: narrow author and series filter choices to books matching the current library view
+
+- feat: save Kavita shelves for offline browsing and filter by individual writers
+
+- fix: sync reading progress promptly when moving to another EPUB chapter
+
+- fix: detect remote reading progress changes that keep the same EPUB locator
+
+- fix: keep downloaded books available when the saved Kavita key is missing or unreadable
+
+- fix: preserve reader bookmarks, annotations, and history during SQLite upgrades
+
+- feat: confirm server changes before keeping or resetting the saved library
+
+- fix: save accepted search locations before reader sync and exit
 
 - test: align Android journey cold-boot launch mode check with system preference
 - fix: preserve offline reading progress when a downloaded EPUB changes on Kavita
@@ -23,6 +38,7 @@
 - fix: keep reader and library dialog actions reachable while scrolling
 
 - fix: reconcile Kavita progress against its last confirmed position
+- fix: verify work identity across overlapping chapter IDs and isolate downloaded EPUB filenames
 
 - fix: recover Kavita connectivity after returning to Turnleaf or switching networks
 
