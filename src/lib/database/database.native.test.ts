@@ -1084,6 +1084,119 @@ it('reads native series fingerprints and active series book presence behind the 
   });
 });
 
+it('upgrades a v13 database with migrations v14..v16 and maps has_cover_image in getBooks and getBookById', async () => {
+  const { getBookById, getBooks, openDatabase, resetLocalDatabase } = await import('./database');
+  await resetLocalDatabase();
+  mocks.setDatabaseVersion(13);
+  mocks.db.execute.mockClear();
+  mocks.db.query.mockClear();
+  mocks.executeSet.mockClear();
+
+  await openDatabase();
+
+  expect(mocks.executeSet).not.toHaveBeenCalled();
+  expect(mocks.db.execute).toHaveBeenCalledTimes(4);
+  expect(mocks.db.execute).toHaveBeenNthCalledWith(1, 'PRAGMA synchronous = NORMAL;', false);
+  expect(mocks.db.execute).toHaveBeenNthCalledWith(
+    2,
+    'ALTER TABLE books ADD COLUMN has_cover_image INTEGER;\nPRAGMA user_version = 14;',
+    true,
+  );
+  expect(mocks.db.execute).toHaveBeenNthCalledWith(
+    3,
+    expect.stringContaining('PRAGMA user_version = 15;'),
+    true,
+  );
+  expect(mocks.db.execute).toHaveBeenNthCalledWith(
+    4,
+    expect.stringContaining('PRAGMA user_version = 16;'),
+    true,
+  );
+
+  const missingCoverRow = {
+    id: 'server:2:20',
+    server_id: 'server',
+    library_id: 1,
+    series_id: 2,
+    volume_id: 20,
+    chapter_id: 20,
+    title: 'Missing Cover',
+    author: null,
+    series: null,
+    description_html: null,
+    format: 'epub',
+    pages: 100,
+    pages_read: 0,
+    created_at: '2026-01-01T00:00:00.000Z',
+    last_read_at: null,
+    download_path: null,
+    download_status: 'none',
+    file_size: null,
+    remote_available: 1,
+    has_cover_image: 0,
+  };
+  mocks.db.query
+    .mockResolvedValueOnce({
+      values: [
+        {
+          id: 'server:1:10',
+          server_id: 'server',
+          library_id: 1,
+          series_id: 1,
+          volume_id: 10,
+          chapter_id: 10,
+          title: 'Unknown Cover',
+          author: null,
+          series: null,
+          description_html: null,
+          format: 'epub',
+          pages: 100,
+          pages_read: 0,
+          created_at: '2026-01-01T00:00:00.000Z',
+          last_read_at: null,
+          download_path: null,
+          download_status: 'none',
+          file_size: null,
+          remote_available: 1,
+          has_cover_image: null,
+        },
+        missingCoverRow,
+        {
+          id: 'server:3:30',
+          server_id: 'server',
+          library_id: 1,
+          series_id: 3,
+          volume_id: 30,
+          chapter_id: 30,
+          title: 'Present Cover',
+          author: null,
+          series: null,
+          description_html: null,
+          format: 'epub',
+          pages: 100,
+          pages_read: 0,
+          created_at: '2026-01-01T00:00:00.000Z',
+          last_read_at: null,
+          download_path: null,
+          download_status: 'none',
+          file_size: null,
+          remote_available: 1,
+          has_cover_image: 1,
+        },
+      ],
+    })
+    .mockResolvedValueOnce({ values: [missingCoverRow] });
+
+  const rows = await getBooks('server');
+  expect(rows.map((row) => [row.seriesId, row.hasCoverImage])).toEqual([
+    [1, undefined],
+    [2, false],
+    [3, true],
+  ]);
+  const single = await getBookById('server:2:20');
+  expect(single?.hasCoverImage).toBe(false);
+});
+
 function createGate() {
   let markEntered!: () => void;
   let release!: () => void;
@@ -1374,12 +1487,17 @@ it('checks PRAGMA table_info before ALTER TABLE ADD COLUMN and skips already-exi
   await migrateDatabase(mocks.db);
 
   expect(mocks.db.query).toHaveBeenCalledWith("PRAGMA table_info('books');");
-  expect(mocks.executeSet).toHaveBeenCalledTimes(2);
+  expect(mocks.executeSet.mock.calls.map(([tasks]) => tasks.at(-1)?.statement)).toEqual([
+    'PRAGMA user_version = 11;',
+    'PRAGMA user_version = 12;',
+  ]);
   expect(mocks.db.execute).toHaveBeenCalledTimes(7);
-  const [v8Call, v9Call, v10Call] = mocks.db.execute.mock.calls;
+  const [v8Call, v9Call, v10Call, , v14Call, , v16Call] = mocks.db.execute.mock.calls;
   const [v8Statement = '', v8Tx] = v8Call ?? [];
   const [v9Statement = '', v9Tx] = v9Call ?? [];
   const [v10Statement = '', v10Tx] = v10Call ?? [];
+  const [v14Statement = '', v14Tx] = v14Call ?? [];
+  const [v16Statement = '', v16Tx] = v16Call ?? [];
 
   expect(v8Tx).toBe(true);
   expect(v8Statement).not.toContain('remote_file_size');
@@ -1409,9 +1527,14 @@ it('checks PRAGMA table_info before ALTER TABLE ADD COLUMN and skips already-exi
   expect(v10Statement).toContain('ALTER TABLE books ADD COLUMN min_number REAL;');
   expect(v10Statement).toContain('ALTER TABLE books ADD COLUMN volume_number REAL;');
   expect(v10Statement.trim().split('\n').at(-1)).toBe('PRAGMA user_version = 10;');
-  expect(mocks.db.execute.mock.calls[6]?.[0]?.trim().split('\n').at(-1)).toBe(
-    'PRAGMA user_version = 16;',
+
+  expect(v14Tx).toBe(true);
+  expect(v14Statement).toBe(
+    'ALTER TABLE books ADD COLUMN has_cover_image INTEGER;\nPRAGMA user_version = 14;',
   );
+
+  expect(v16Tx).toBe(true);
+  expect(v16Statement.trim().split('\n').at(-1)).toBe('PRAGMA user_version = 16;');
 });
 
 it('gates concurrent openDatabase, reads, and writes until resetLocalDatabase finishes deleting', async () => {
@@ -2741,6 +2864,11 @@ it('checks PRAGMA table_info before ALTER TABLE ADD COLUMN and skips pre-existin
   expect(mocks.db.execute).toHaveBeenNthCalledWith(
     4,
     expect.stringContaining('ALTER TABLE books ADD COLUMN sort_order REAL;'),
+    true,
+  );
+  expect(mocks.db.execute).toHaveBeenNthCalledWith(
+    6,
+    'ALTER TABLE books ADD COLUMN has_cover_image INTEGER;\nPRAGMA user_version = 14;',
     true,
   );
   expect(mocks.db.execute).toHaveBeenNthCalledWith(

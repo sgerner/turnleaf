@@ -4,6 +4,8 @@
 
 - feat(sync): add incremental delta sync with progressive batch persistence
 
+- fix: persist cover presence in SQLite and cache 404 cover misses
+
 - fix: keep saved sync errors translated after restarting Turnleaf
 
 - fix: narrow author and series filter choices to books matching the current library view

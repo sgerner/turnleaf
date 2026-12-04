@@ -1,61 +1,28 @@
 // @vitest-environment jsdom
 
-import { flushSync, mount, unmount } from 'svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { flushSync, mount, unmount } from 'svelte';
+import type * as ThemesModule from '../themes/themes';
+import type * as DatabaseModule from '../database/database';
+import type * as NativeDownloadModule from '../downloads/native-download';
 import {
   reconcileBooks,
   saveServer,
   type BookRecord,
   type ServerConfig,
 } from '../database/database';
-import Library from './Library.svelte';
 
-const runtime = vi.hoisted(() => ({
-  native: false,
-  connected: true,
-  books: [] as BookRecord[],
-}));
-
-const nativeMocks = vi.hoisted(() => ({
-  cacheCover: vi.fn(),
-  clearCoverCache: vi.fn(),
-}));
-
-vi.mock('../database/database', () => ({
-  getBookById: vi.fn(async (id: string) => runtime.books.find((book) => book.id === id) ?? null),
-  getBooks: vi.fn(async () => runtime.books),
-  getPendingSync: vi.fn(async () => []),
-  getReadingState: vi.fn(async () => null),
-  getPreferences: vi.fn(async () => new Map()),
-  getSeriesSyncState: vi.fn(async () => ({
-    fingerprints: new Map(),
-    seriesIdsWithBooks: new Set(),
-  })),
-  getSyncStatus: vi.fn(async () => ({
-    pendingCount: 0,
-    failedCount: 0,
-    lastError: null,
-    lastUpdatedAt: null,
-  })),
-  acceptRemoteProgress: vi.fn(),
-  isBookDownloadOutdated: vi.fn(() => false),
-  markDownloaded: vi.fn(),
-  markBookCompleted: vi.fn(),
-  removeDownload: vi.fn(),
-  removeServer: vi.fn(),
-  reconcileBooks: vi.fn(async (_serverId: string, nextBooks: BookRecord[]) => {
-    runtime.books = nextBooks;
-  }),
-  saveLocalProgress: vi.fn(),
-  saveRemoteProgress: vi.fn(),
-  saveServer: vi.fn(async () => undefined),
-  setPreference: vi.fn(async () => undefined),
-}));
+const networkListeners = new Set<
+  (status: { connected: boolean; connectionType: string }) => void
+>();
+let networkConnected = true;
+let isNativePlatform = false;
+let inDatabaseCallDepth = 0;
 
 vi.mock('@capacitor/core', () => ({
   Capacitor: {
-    isNativePlatform: () => runtime.native,
-    getPlatform: () => (runtime.native ? 'android' : 'web'),
+    isNativePlatform: () => isNativePlatform && inDatabaseCallDepth === 0,
+    getPlatform: () => (isNativePlatform ? 'android' : 'web'),
     convertFileSrc: (value: string) => value,
   },
   CapacitorHttp: {
@@ -69,44 +36,134 @@ vi.mock('@capacitor/core', () => ({
   },
 }));
 
+vi.mock('../database/database', async (importOriginal) => {
+  const actual = await importOriginal<typeof DatabaseModule>();
+  const wrap = <T extends (...args: never[]) => unknown>(fn: T): T =>
+    ((...args: Parameters<T>) => {
+      inDatabaseCallDepth += 1;
+      try {
+        return fn(...args);
+      } finally {
+        inDatabaseCallDepth -= 1;
+      }
+    }) as T;
+  const mocked: Record<string, unknown> = { ...actual };
+  for (const [key, value] of Object.entries(actual)) {
+    if (typeof value === 'function' && !/^[A-Z]/.test(key)) {
+      mocked[key] = wrap(value as (...args: never[]) => unknown);
+    }
+  }
+  return mocked;
+});
+
 vi.mock('@capacitor/network', () => ({
   Network: {
     getStatus: vi.fn(async () => ({
-      connected: runtime.connected,
-      connectionType: runtime.connected ? 'wifi' : 'none',
+      connected: networkConnected,
+      connectionType: networkConnected ? 'wifi' : 'none',
     })),
-    addListener: vi.fn(async () => ({ remove: async () => undefined })),
+    addListener: vi.fn(
+      async (
+        event: string,
+        listener: (status: { connected: boolean; connectionType: string }) => void,
+      ) => {
+        if (event === 'networkStatusChange') networkListeners.add(listener);
+        return {
+          remove: async () => {
+            networkListeners.delete(listener);
+          },
+        };
+      },
+    ),
   },
 }));
 
 vi.mock('@capacitor/app', () => ({
   App: {
-    addListener: vi.fn(async () => ({ remove: async () => undefined })),
-    exitApp: vi.fn(async () => undefined),
+    addListener: vi.fn(async () => ({
+      remove: async () => {},
+    })),
+    exitApp: vi.fn(async () => {}),
   },
 }));
 
-vi.mock('../downloads/native-download', () => ({
-  EPUB_DOWNLOAD_ENDPOINT: '/api/Download/chapter',
-  EpubTransferError: class EpubTransferError extends Error {
-    constructor(
-      readonly status: number | undefined,
-      readonly connectionFailed: boolean,
-      readonly transportDenied = false,
-    ) {
-      super('The EPUB transfer failed.');
-    }
-  },
-  bookDownloadPath: (bookId: string) => `books/${bookId.replaceAll(':', '-')}.epub`,
-  cacheCover: (...args: unknown[]) => nativeMocks.cacheCover(...args),
-  clearCoverCache: (...args: unknown[]) => nativeMocks.clearCoverCache(...args),
-  clearDownloadedBooks: vi.fn(async () => undefined),
-  cleanupInterruptedEpubDownloads: vi.fn(async () => undefined),
-  deleteDownloadedEpub: vi.fn(async () => undefined),
-  downloadEpub: vi.fn(),
-  listDownloadedEpubs: vi.fn(async () => null),
-  verifyDownloadedEpub: vi.fn(),
+const cacheCoverMock = vi.fn<
+  (
+    urls: string | readonly string[],
+    apiKey: string,
+    coverKey: string,
+    signal?: AbortSignal,
+    serverId?: string,
+    allowNetwork?: boolean | (() => boolean | Promise<boolean>),
+    serverOrigin?: string,
+    options?: {
+      offlineFallback?: boolean;
+      beforeTransfer?: (signal?: AbortSignal) => Promise<boolean> | boolean;
+    },
+    resolveCurrentCoverKey?: (slotPrefix: string) => string | null,
+  ) => Promise<string>
+>(
+  async (_urls, _apiKey, coverKey) =>
+    `web://covers/server/${coverKey.replace(/\.[a-z]+(--[a-z0-9]+)?$/, '$1.img')}`,
+);
+const clearCoverCacheMock = vi.fn(async () => {});
+
+vi.mock('../downloads/native-download', async (importOriginal) => {
+  const actual = await importOriginal<typeof NativeDownloadModule>();
+  return {
+    ...actual,
+    EPUB_DOWNLOAD_ENDPOINT: '/api/Download/chapter',
+    cacheCover: (
+      urls: string | readonly string[],
+      apiKey: string,
+      coverKey: string,
+      signal?: AbortSignal,
+      serverId?: string,
+      allowNetwork?: boolean | (() => boolean | Promise<boolean>),
+      serverOrigin?: string,
+      options?: {
+        offlineFallback?: boolean;
+        beforeTransfer?: (signal?: AbortSignal) => Promise<boolean> | boolean;
+      },
+      resolveCurrentCoverKey?: (slotPrefix: string) => string | null,
+    ) =>
+      cacheCoverMock(
+        urls,
+        apiKey,
+        coverKey,
+        signal,
+        serverId,
+        allowNetwork,
+        serverOrigin,
+        options,
+        resolveCurrentCoverKey,
+      ),
+    clearCoverCache: () => clearCoverCacheMock(),
+    clearDownloadedBooks: vi.fn(async () => {}),
+    cleanupInterruptedEpubDownloads: vi.fn(async () => {}),
+    deleteDownloadedEpub: vi.fn(async () => {}),
+    downloadEpub: vi.fn(async () => ({ relativePath: 'books/book-1.epub', size: 1024 })),
+    listDownloadedEpubs: vi.fn(async () => null),
+    verifyDownloadedEpub: vi.fn(async (path: string) => ({
+      relativePath: path,
+      webViewUrl: `blob:${path}`,
+    })),
+  };
+});
+
+vi.mock('../native/credentials', () => ({
+  saveApiKey: vi.fn(async () => {}),
+  removeApiKey: vi.fn(async () => {}),
 }));
+
+vi.mock('../themes/themes', async (importOriginal) => {
+  const actual = await importOriginal<typeof ThemesModule>();
+  return {
+    ...actual,
+    skeletonThemes: ['fennec', 'vintage'],
+    loadTheme: vi.fn(async () => true),
+  };
+});
 
 class MemoryStorage implements Storage {
   private readonly values = new Map<string, string>();
@@ -137,21 +194,45 @@ class MemoryStorage implements Storage {
 }
 
 const server: ServerConfig = {
-  id: 'server',
+  id: 'server-1',
   displayName: 'Kavita',
-  baseUrl: 'https://kavita.example.com',
+  baseUrl: 'https://kavita.example',
   credentialRef: 'cred-1',
-  kavitaVersion: '0.8.0',
-  lastConnectedAt: '2026-01-01T00:00:00.000Z',
+  kavitaVersion: '0.8.4',
+  lastConnectedAt: '2026-09-01T00:00:00.000Z',
 };
+
+function makeBook(seriesId: number, overrides: Partial<BookRecord> = {}): BookRecord {
+  return {
+    id: `${server.id}:${seriesId}:${seriesId * 10}`,
+    serverId: server.id,
+    libraryId: 1,
+    seriesId,
+    volumeId: seriesId,
+    chapterId: seriesId * 10,
+    title: `Book ${String(seriesId).padStart(4, '0')}`,
+    author: 'Author',
+    series: `Series ${seriesId}`,
+    descriptionHtml: null,
+    format: 'epub',
+    pages: 100,
+    pagesRead: 0,
+    createdAt: '2026-09-01T00:00:00.000Z',
+    lastReadAt: null,
+    downloadPath: null,
+    downloadStatus: 'none',
+    fileSize: 1024,
+    ...overrides,
+  };
+}
 
 function createCatalog(count: number): BookRecord[] {
   return Array.from({ length: count }, (_, index) => {
     const id = index + 1;
     const padded = String(id).padStart(5, '0');
     return {
-      id: `server:1:${id}`,
-      serverId: 'server',
+      id: `${server.id}:1:${id}`,
+      serverId: server.id,
       libraryId: 1,
       seriesId: id,
       volumeId: id,
@@ -172,108 +253,451 @@ function createCatalog(count: number): BookRecord[] {
   });
 }
 
-describe('Library scroll cover loading and cache clearing', () => {
-  let stage: HTMLDivElement;
-  let instance: Record<string, unknown> | null = null;
-  const originalCreateObjectURL = URL.createObjectURL;
-  const originalRevokeObjectURL = URL.revokeObjectURL;
+function deferred<T = void>() {
+  let resolve!: (value: T | PromiseLike<T>) => void;
+  let reject!: (reason?: unknown) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
 
-  beforeEach(async () => {
-    runtime.native = false;
-    runtime.connected = false;
-    nativeMocks.cacheCover.mockReset();
-    nativeMocks.clearCoverCache.mockReset().mockResolvedValue(undefined);
+function jsonResponse(body: unknown, status = 200): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { 'Content-Type': 'application/json' },
+  });
+}
 
-    Object.defineProperty(window, 'localStorage', {
-      configurable: true,
-      value: new MemoryStorage(),
-    });
-    if (!window.matchMedia) {
-      Object.defineProperty(window, 'matchMedia', {
-        configurable: true,
-        value: vi.fn(() => ({
-          matches: false,
-          media: '',
-          onchange: null,
-          addListener: vi.fn(),
-          removeListener: vi.fn(),
-          addEventListener: vi.fn(),
-          removeEventListener: vi.fn(),
-          dispatchEvent: vi.fn(),
-        })),
-      });
-    }
-    if (!Element.prototype.animate) {
-      Element.prototype.animate = vi.fn(() => {
-        const animation = {
-          currentTime: 0,
-          effect: null,
-          playState: 'finished' as AnimationPlayState,
-          onfinish: null as ((this: Animation, ev: AnimationPlaybackEvent) => unknown) | null,
-          cancel: () => {
-            animation.playState = 'idle';
+function seriesItem(id: number, hasCoverImage?: boolean) {
+  return {
+    id,
+    libraryId: 1,
+    name: `Book ${String(id).padStart(4, '0')}`,
+    format: 3,
+    pages: 100,
+    pagesRead: 0,
+    ...(typeof hasCoverImage === 'boolean' ? { hasCoverImage } : {}),
+  };
+}
+
+function seriesDetail(id: number) {
+  return {
+    volumes: [
+      {
+        id,
+        chapters: [
+          {
+            id: id * 10,
+            volumeId: id,
+            title: `Book ${String(id).padStart(4, '0')}`,
+            titleName: `Book ${String(id).padStart(4, '0')}`,
+            pages: 100,
+            pagesRead: 0,
+            format: 3,
+            files: [{ id: id * 10, format: 3, extension: '.epub', bytes: 1024 }],
           },
-          finish: () => undefined,
-        };
-        queueMicrotask(() => {
-          animation.onfinish?.call(
-            animation as unknown as Animation,
-            new Event('finish') as AnimationPlaybackEvent,
-          );
-        });
-        return animation as unknown as Animation;
-      });
-    }
-
-    stage = document.createElement('div');
-    stage.className = 'app-stage';
-    Object.defineProperty(stage, 'clientWidth', { configurable: true, value: 420 });
-    Object.defineProperty(stage, 'clientHeight', { configurable: true, value: 400 });
-    document.body.appendChild(stage);
-
-    await saveServer(server);
-  });
-
-  afterEach(async () => {
-    if (instance) {
-      await unmount(instance);
-      instance = null;
-    }
-    stage.remove();
-    URL.createObjectURL = originalCreateObjectURL;
-    URL.revokeObjectURL = originalRevokeObjectURL;
-  });
-
-  async function mountLibrary(): Promise<void> {
-    instance = mount(Library, {
-      target: stage,
-      props: {
-        server,
-        apiKey: 'test-key',
-        theme: 'fennec',
-        mode: 'dark',
-        onThemeChange: vi.fn(),
-        onModeChange: vi.fn(),
-        onApiKeyChange: vi.fn(),
-        onServerDeleted: vi.fn(),
-        onServerChange: vi.fn(),
+        ],
       },
-    });
-    await vi.waitFor(() => {
-      expect(stage.textContent).not.toContain('Opening your saved library...');
-    });
-    flushSync();
-  }
+    ],
+  };
+}
 
+function seriesIdFromCoverUrl(url: URL): number {
+  const seriesId = url.searchParams.get('seriesId');
+  if (seriesId !== null) return Number(seriesId);
+  const volumeId = url.searchParams.get('volumeId');
+  if (volumeId !== null) return Number(volumeId);
+  const chapterId = url.searchParams.get('chapterId');
+  if (chapterId !== null) return Number(chapterId) / 10;
+  return NaN;
+}
+
+async function waitForCondition(check: () => boolean | Promise<boolean>, timeoutMs = 2_000) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (await check()) return;
+    await new Promise((resolve) => setTimeout(resolve, 5));
+  }
+  expect(await check()).toBe(true);
+}
+
+const mountedInstances: Array<Record<string, unknown>> = [];
+const containers: HTMLElement[] = [];
+const originalFetch = globalThis.fetch;
+
+async function mountLibrary(onServerDeleted = vi.fn(), sizedStage = false) {
+  const Library = (await import('./Library.svelte')).default;
+  const target = document.createElement('div');
+  target.className = 'app-stage';
+  if (sizedStage) {
+    Object.defineProperty(target, 'clientWidth', { configurable: true, value: 420 });
+    Object.defineProperty(target, 'clientHeight', { configurable: true, value: 400 });
+  }
+  document.body.appendChild(target);
+  containers.push(target);
+  const instance = mount(Library, {
+    target,
+    props: {
+      server,
+      apiKey: 'initial-key',
+      theme: 'fennec',
+      mode: 'dark',
+      onThemeChange: vi.fn(),
+      onModeChange: vi.fn(),
+      onApiKeyChange: vi.fn(),
+      onServerDeleted,
+      onServerChange: vi.fn(),
+    },
+  });
+  mountedInstances.push(instance);
+  return { target, instance, onServerDeleted };
+}
+
+beforeEach(async () => {
+  const { resetNativeNetworkTracker } = await import('../native/network');
+  resetNativeNetworkTracker();
+  networkConnected = true;
+  isNativePlatform = false;
+  networkListeners.clear();
+  const { resolveCoverCacheKey } = await import('../downloads/native-download');
+  cacheCoverMock
+    .mockReset()
+    .mockImplementation(
+      async (_urls, _key, coverKey) =>
+        `web://covers/server/${resolveCoverCacheKey(coverKey).fileName}`,
+    );
+  clearCoverCacheMock.mockReset().mockResolvedValue(undefined);
+  Object.defineProperty(window, 'localStorage', {
+    configurable: true,
+    value: new MemoryStorage(),
+  });
+  Object.defineProperty(URL, 'createObjectURL', {
+    configurable: true,
+    writable: true,
+    value: vi.fn(() => 'blob:cover'),
+  });
+  Object.defineProperty(URL, 'revokeObjectURL', {
+    configurable: true,
+    writable: true,
+    value: vi.fn(),
+  });
+  if (!window.matchMedia) {
+    Object.defineProperty(window, 'matchMedia', {
+      configurable: true,
+      value: vi.fn(() => ({
+        matches: false,
+        media: '',
+        onchange: null,
+        addListener: vi.fn(),
+        removeListener: vi.fn(),
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+        dispatchEvent: vi.fn(),
+      })),
+    });
+  }
+  if (!Element.prototype.animate) {
+    Element.prototype.animate = vi.fn(() => {
+      const animation = {
+        currentTime: 0,
+        effect: null,
+        playState: 'finished' as AnimationPlayState,
+        onfinish: null as ((this: Animation, ev: AnimationPlaybackEvent) => unknown) | null,
+        finished: Promise.resolve(),
+        cancel: () => {
+          animation.playState = 'idle';
+        },
+        finish: () => undefined,
+      };
+      queueMicrotask(() => {
+        animation.onfinish?.call(
+          animation as unknown as Animation,
+          new Event('finish') as AnimationPlaybackEvent,
+        );
+      });
+      return animation as unknown as Animation;
+    });
+  }
+  await saveServer(server);
+});
+
+afterEach(async () => {
+  for (const instance of mountedInstances.splice(0)) {
+    await unmount(instance);
+  }
+  for (const container of containers.splice(0)) {
+    container.remove();
+  }
+  vi.unstubAllGlobals();
+  globalThis.fetch = originalFetch;
+});
+
+describe('Library cover presence persistence and HTTP 404 negative caching', () => {
+  it('skips cover requests on cold start for persisted coverless series including continueBook, then loads when Kavita adds a cover', async () => {
+    await reconcileBooks(server.id, [
+      makeBook(1, {
+        hasCoverImage: false,
+        pagesRead: 40,
+        lastReadAt: '2026-09-02T00:00:00.000Z',
+        downloadPath: 'books/book-1.epub',
+        downloadStatus: 'available',
+      }),
+      makeBook(2, { hasCoverImage: false }),
+      makeBook(3, { hasCoverImage: true }),
+      makeBook(4),
+    ]);
+
+    let failCatalogOnce = true;
+    let series1HasCover = false;
+    const coverRequests: number[] = [];
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = new URL(String(input));
+      if (url.pathname === '/api/Library/libraries') {
+        return jsonResponse([{ id: 1, name: 'Books', type: 2 }]);
+      }
+      if (url.pathname === '/api/Series/v2') {
+        if (failCatalogOnce) {
+          failCatalogOnce = false;
+          return new Response(null, { status: 503 });
+        }
+        return jsonResponse([
+          seriesItem(1, series1HasCover),
+          seriesItem(2, false),
+          seriesItem(3, true),
+          seriesItem(4),
+        ]);
+      }
+      if (url.pathname === '/api/Series/series-detail') {
+        const seriesId = Number(url.searchParams.get('seriesId'));
+        return jsonResponse(seriesDetail(seriesId));
+      }
+      if (
+        url.pathname === '/api/Image/chapter-cover' ||
+        url.pathname === '/api/Image/volume-cover'
+      ) {
+        const seriesId = seriesIdFromCoverUrl(url);
+        if (seriesId === 1 || seriesId === 2) {
+          coverRequests.push(seriesId);
+        }
+        return new Response(null, { status: 404 });
+      }
+      if (url.pathname === '/api/Image/series-cover') {
+        const seriesId = Number(url.searchParams.get('seriesId'));
+        coverRequests.push(seriesId);
+        return new Response(new Blob(['cover']), { status: 200 });
+      }
+      return jsonResponse({});
+    });
+
+    const { target } = await mountLibrary();
+    await waitForCondition(() => coverRequests.includes(3) && coverRequests.includes(4));
+    await new Promise((resolve) => setTimeout(resolve, 25));
+
+    // Verify continueBook banner rendered for series 1 from persisted storage without triggering any cover request for series 1 or 2.
+    expect(target.textContent).toContain('Continue reading');
+    expect([...new Set(coverRequests)].sort((a, b) => a - b)).toEqual([3, 4]);
+
+    target.querySelector<HTMLButtonElement>('button[aria-label="Refresh library"]')?.click();
+    flushSync();
+    await waitForCondition(
+      () => !target.querySelector('button[aria-label="Refresh library"]')?.hasAttribute('disabled'),
+    );
+    await new Promise((resolve) => setTimeout(resolve, 25));
+    expect(coverRequests.filter((id) => id === 1 || id === 2)).toEqual([]);
+
+    // When a subsequent refresh reports hasCoverImage: true for series 1, its cover loads immediately.
+    series1HasCover = true;
+    target.querySelector<HTMLButtonElement>('button[aria-label="Refresh library"]')?.click();
+    flushSync();
+
+    await waitForCondition(() => coverRequests.includes(1));
+    expect(coverRequests).not.toContain(2);
+  });
+
+  it('caches HTTP 404 misses across virtualized scroll passes without wasting native bridge calls', async () => {
+    isNativePlatform = true;
+    const { CoverTransferError, resolveCoverCacheKey } =
+      await import('../downloads/native-download');
+    const totalBooks = 120;
+    const seeded = Array.from({ length: totalBooks }, (_, index) => {
+      const seriesId = index + 1;
+      const hasCoverImage = seriesId % 3 === 0 ? false : undefined;
+      return makeBook(seriesId, {
+        ...(hasCoverImage === false ? { hasCoverImage: false } : {}),
+      });
+    });
+    await reconcileBooks(server.id, seeded);
+
+    const bridgeCalls = new Map<number, number>();
+    cacheCoverMock.mockImplementation(
+      async (_urls, _key, coverKey, signal, _serverId, allowNetwork, _origin, options) => {
+        const canDownload =
+          typeof allowNetwork === 'function' ? await allowNetwork() : (allowNetwork ?? true);
+        if (!canDownload) throw new Error('Offline');
+        if (options?.beforeTransfer && !(await options.beforeTransfer(signal))) {
+          throw new CoverTransferError(undefined, true, true);
+        }
+        const seriesId = Number(/^s(\d+)/.exec(coverKey)?.[1]);
+        bridgeCalls.set(seriesId, (bridgeCalls.get(seriesId) ?? 0) + 1);
+        if (seriesId % 5 === 0) {
+          throw new CoverTransferError(404);
+        }
+        return `web://covers/server/${resolveCoverCacheKey(coverKey).fileName}`;
+      },
+    );
+
+    const { target } = await mountLibrary(vi.fn(), true);
+    await waitForCondition(() => bridgeCalls.size > 0);
+    await new Promise((resolve) => setTimeout(resolve, 30));
+
+    // Scroll down and back up across the virtualized library grid.
+    for (const scrollY of [900, 1800, 2700, 0, 900, 1800]) {
+      target.scrollTop = scrollY;
+      target.dispatchEvent(new Event('scroll'));
+      flushSync();
+      await new Promise((resolve) => setTimeout(resolve, 25));
+    }
+    expect(target.querySelector('#library-results')).toBeTruthy();
+
+    // Series with persisted hasCoverImage === false never invoke cacheCover.
+    for (const [seriesId, count] of bridgeCalls) {
+      expect(seriesId % 3).not.toBe(0);
+      if (seriesId % 5 === 0) {
+        // Legacy unknown series that returned HTTP 404 are negative-cached after 1 attempt: 0 repeated 404s.
+        expect(count).toBe(1);
+      }
+    }
+    expect([...bridgeCalls.keys()].some((id) => id % 5 === 0)).toBe(true);
+  });
+
+  it('keeps offline and HTTP 503 cover misses uncached for reconnect retries, and clears 404 cache on refresh, clearCache, and deleteServer', async () => {
+    await reconcileBooks(server.id, [
+      makeBook(10), // returns 404 initially, then 200 after refresh/clearCache
+      makeBook(20), // returns 503 initially, then 200 on reconnect
+      makeBook(30), // fails offline initially, then 200 on reconnect
+    ]);
+
+    let catalogAttempt = 0;
+    let allow404SeriesToLoad = false;
+    let transientHealthy = false;
+    const firstTwoCoversSettled = deferred<void>();
+    const coverCalls = new Map<number, number>();
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = new URL(String(input));
+      if (url.pathname === '/api/Library/libraries') {
+        return jsonResponse([{ id: 1, name: 'Books', type: 2 }]);
+      }
+      if (url.pathname === '/api/Series/v2') {
+        catalogAttempt += 1;
+        if (catalogAttempt === 2) {
+          // On reconnect, return 503 so cover retries run before any successful catalog refresh clears missing covers.
+          return new Response(null, { status: 503 });
+        }
+        return jsonResponse([seriesItem(10), seriesItem(20), seriesItem(30)]);
+      }
+      if (url.pathname === '/api/Series/series-detail') {
+        const seriesId = Number(url.searchParams.get('seriesId'));
+        return jsonResponse(seriesDetail(seriesId));
+      }
+      if (
+        url.pathname === '/api/Image/chapter-cover' ||
+        url.pathname === '/api/Image/volume-cover'
+      ) {
+        return new Response(null, { status: 404 });
+      }
+      if (url.pathname === '/api/Image/series-cover') {
+        const seriesId = Number(url.searchParams.get('seriesId'));
+        coverCalls.set(seriesId, (coverCalls.get(seriesId) ?? 0) + 1);
+        if (seriesId === 10 && !allow404SeriesToLoad) {
+          if (coverCalls.get(20) === 1) firstTwoCoversSettled.resolve();
+          return new Response(null, { status: 404 });
+        }
+        if (seriesId === 20 && !transientHealthy) {
+          if (coverCalls.get(10) === 1) firstTwoCoversSettled.resolve();
+          return new Response(null, { status: 503 });
+        }
+        if (seriesId === 30 && !transientHealthy) {
+          await firstTwoCoversSettled.promise;
+          await new Promise((resolve) => setTimeout(resolve, 10));
+          throw new TypeError('Failed to fetch');
+        }
+        return new Response(new Blob(['cover']), { status: 200 });
+      }
+      return jsonResponse({});
+    });
+
+    const { target, onServerDeleted } = await mountLibrary();
+    await waitForCondition(
+      () => coverCalls.get(10) === 1 && coverCalls.get(20) === 1 && coverCalls.get(30) === 1,
+    );
+
+    // Simulate offline -> online reconnect.
+    networkConnected = false;
+    for (const listener of networkListeners) {
+      listener({ connected: false, connectionType: 'none' });
+    }
+    await new Promise((resolve) => setTimeout(resolve, 15));
+
+    transientHealthy = true;
+    networkConnected = true;
+    for (const listener of networkListeners) {
+      listener({ connected: true, connectionType: 'wifi' });
+    }
+
+    // Series 20 (HTTP 503) and 30 (network error) retry on reconnect, while series 10 (HTTP 404) stays negative-cached!
+    await waitForCondition(() => coverCalls.get(20) === 2 && coverCalls.get(30) === 2);
+    expect(coverCalls.get(10)).toBe(1);
+
+    // Manual catalog refresh succeeds and clears the 404 negative cache so series 10 retries.
+    target.querySelector<HTMLButtonElement>('button[aria-label="Refresh library"]')?.click();
+    flushSync();
+    await waitForCondition(() => (coverCalls.get(10) ?? 0) >= 2);
+    const countAfterRefresh404 = coverCalls.get(10)!;
+
+    allow404SeriesToLoad = true;
+    target.querySelector<HTMLButtonElement>('button[aria-label="Open settings"]')?.click();
+    flushSync();
+
+    const clearCacheButton = [...document.body.querySelectorAll<HTMLButtonElement>('button')].find(
+      (button) => button.textContent?.includes('Clear cover cache'),
+    );
+    expect(clearCacheButton).toBeTruthy();
+    clearCacheButton?.click();
+    flushSync();
+
+    await waitForCondition(() => (coverCalls.get(10) ?? 0) > countAfterRefresh404);
+    expect(clearCoverCacheMock).toHaveBeenCalledOnce();
+
+    // Deleting server also runs clearCovers() / clearMissing() cleanly without errors.
+    target.querySelector<HTMLButtonElement>('button[aria-label="Open settings"]')?.click();
+    flushSync();
+    const deleteServerButton = [
+      ...document.body.querySelectorAll<HTMLButtonElement>('button'),
+    ].find((button) => button.textContent?.trim() === 'Delete server');
+    deleteServerButton?.click();
+    flushSync();
+    const confirmDeleteButton = [
+      ...document.body.querySelectorAll<HTMLButtonElement>('button'),
+    ].find((button) => button.textContent?.trim() === 'Delete now');
+    confirmDeleteButton?.click();
+    await waitForCondition(() => onServerDeleted.mock.calls.length === 1);
+  });
+});
+
+describe('Library scroll cover loading and cache clearing', () => {
   it('displays locally cached native covers immediately while six remote transfers remain active and settles before clearing cache', async () => {
-    runtime.native = true;
-    runtime.connected = true;
+    isNativePlatform = true;
+    networkConnected = true;
     await reconcileBooks(server.id, createCatalog(500));
 
     const remoteReleases: Array<() => void> = [];
     const cachedSeries = new Set([491, 492, 493, 494, 495, 496, 497, 498, 499, 500]);
 
-    nativeMocks.cacheCover.mockImplementation(
+    cacheCoverMock.mockImplementation(
       async (
         _urls: string | readonly string[],
         _apiKey: string,
@@ -299,17 +723,11 @@ describe('Library scroll cover loading and cache clearing', () => {
       },
     );
 
-    vi.stubGlobal(
-      'fetch',
-      vi.fn(async () => ({
-        ok: true,
-        status: 200,
-        headers: { get: () => null },
-        json: async () => [],
-      })) as unknown as typeof fetch,
-    );
-
-    await mountLibrary();
+    const { target: stage } = await mountLibrary(vi.fn(), true);
+    await vi.waitFor(() => {
+      expect(stage.textContent).not.toContain('Opening your saved library...');
+    });
+    flushSync();
 
     await vi.waitFor(() => {
       expect(remoteReleases.length).toBe(6);
@@ -348,17 +766,17 @@ describe('Library scroll cover loading and cache clearing', () => {
     });
 
     await new Promise((resolve) => setTimeout(resolve, 10));
-    expect(nativeMocks.clearCoverCache).not.toHaveBeenCalled();
+    expect(clearCoverCacheMock).not.toHaveBeenCalled();
 
     while (remoteReleases.length > 0) remoteReleases.shift()?.();
     await vi.waitFor(() => {
-      expect(nativeMocks.clearCoverCache).toHaveBeenCalledTimes(1);
+      expect(clearCoverCacheMock).toHaveBeenCalledTimes(1);
     });
   });
 
   it('aborts active offscreen browser cover fetches on window change and revokes object URLs past 48 offscreen covers', async () => {
-    runtime.native = false;
-    runtime.connected = true;
+    isNativePlatform = false;
+    networkConnected = true;
     await reconcileBooks(server.id, createCatalog(120));
 
     let blobCounter = 0;
@@ -417,7 +835,11 @@ describe('Library scroll cover loading and cache clearing', () => {
       }) as typeof fetch),
     );
 
-    await mountLibrary();
+    const { target: stage } = await mountLibrary(vi.fn(), true);
+    await vi.waitFor(() => {
+      expect(stage.textContent).not.toContain('Opening your saved library...');
+    });
+    flushSync();
 
     await vi.waitFor(() => {
       expect(coverFetchSignals.size).toBe(6);

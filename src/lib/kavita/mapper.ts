@@ -347,6 +347,14 @@ function mapFileToBook(
   };
   if (writerNames.length > 0) book.writers = writerNames;
   if (chapterKey) book.chapterKey = chapterKey;
+  if (typeof series.hasCoverImage === 'boolean') {
+    const hasSubCover =
+      chapter.hasCoverImage === true ||
+      Boolean(chapter.coverImage?.trim()) ||
+      coverVolume?.hasCoverImage === true ||
+      Boolean(coverVolume?.coverImage?.trim());
+    book.hasCoverImage = series.hasCoverImage || hasSubCover;
+  }
   if (!isPrimary) {
     book.remoteProgressKnown = false;
     book.remoteReadDateKnown = false;
@@ -538,8 +546,9 @@ export function coverSlotKey(coverKey: string): string {
 }
 
 export function bookCoverKey(
-  book: Pick<BookRecord, 'seriesId' | 'volumeId' | 'chapterId' | 'coverKey'>,
+  book: Pick<BookRecord, 'seriesId' | 'volumeId' | 'chapterId' | 'coverKey' | 'hasCoverImage'>,
 ): string | null {
+  if (book.hasCoverImage === false) return null;
   if (book.coverKey) {
     const parsed = parseCoverKey(book.coverKey);
     if (parsed && !parsed.chapterAllowed && !parsed.volumeAllowed && !parsed.seriesAllowed) {

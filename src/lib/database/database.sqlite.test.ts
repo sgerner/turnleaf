@@ -612,6 +612,199 @@ describe('native metadata transactions against SQLite', () => {
     });
   });
 
+  it('upgrades a v7 SQLite database through v8..v16 preserving downloads and reading_state while defaulting has_cover_image to NULL', async () => {
+    const db = new DatabaseSync(':memory:');
+    activeDb = db;
+    db.exec('PRAGMA foreign_keys = ON;');
+    const v7Migrations = migrations.filter((migration) => migration.version <= 7);
+    for (const migration of v7Migrations) db.exec(migration.statements);
+    db.exec('PRAGMA user_version = 7;');
+
+    db.prepare(
+      `INSERT INTO server_config
+        (id, display_name, base_url, credential_ref, kavita_version, last_connected_at)
+        VALUES (?, ?, ?, ?, ?, ?)`,
+    ).run(
+      testServer.id,
+      testServer.displayName,
+      testServer.baseUrl,
+      testServer.credentialRef,
+      testServer.kavitaVersion,
+      baseBook.createdAt,
+    );
+
+    db.prepare(
+      `INSERT INTO books
+        (id, server_id, library_id, series_id, volume_id, chapter_id, title, author, series,
+         description_html, format, pages, pages_read, created_at, last_read_at, download_path,
+         download_status, file_size, metadata_refreshed_at, remote_available)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)`,
+    ).run(
+      baseBook.id,
+      baseBook.serverId,
+      baseBook.libraryId,
+      baseBook.seriesId,
+      baseBook.volumeId,
+      baseBook.chapterId,
+      baseBook.title,
+      baseBook.author,
+      baseBook.series,
+      baseBook.descriptionHtml,
+      baseBook.format,
+      baseBook.pages,
+      baseBook.pagesRead,
+      baseBook.createdAt,
+      baseBook.lastReadAt,
+      baseBook.downloadPath,
+      baseBook.downloadStatus,
+      baseBook.fileSize,
+      '2026-09-01T00:00:00.000Z',
+    );
+    db.prepare(
+      `INSERT INTO reading_state
+        (book_id, cfi, kavita_xpath, percentage, local_updated_at, synced_local_updated_at,
+         server_updated_at, pending_sync, sync_revision)
+        VALUES (?, 'epubcfi(/6/2)', '/body/p[1]', 0.5, '2026-09-02T00:00:00.000Z', NULL, NULL, 1, 2)`,
+    ).run(baseBook.id);
+
+    const adapter = createSqliteTestAdapter(db);
+    expect((await adapter.getVersion()).version).toBe(7);
+    await migrateDatabase(adapter);
+    expect((await adapter.getVersion()).version).toBe(V16_MIGRATION_VERSION);
+
+    expect(readBook(db, baseBook.id)).toMatchObject({
+      download_path: baseBook.downloadPath,
+      download_status: baseBook.downloadStatus,
+      file_size: baseBook.fileSize,
+      pages_read: baseBook.pagesRead,
+      has_cover_image: null,
+    });
+    expect(
+      db.prepare('SELECT cfi, sync_revision FROM reading_state WHERE book_id=?').get(baseBook.id),
+    ).toEqual({
+      cfi: 'epubcfi(/6/2)',
+      sync_revision: 2,
+    });
+
+    // Refreshing with hasCoverImage: false persists 0 while keeping local download columns intact.
+    await reconcileBooksInTransaction(
+      adapter,
+      'server',
+      [
+        {
+          ...baseBook,
+          downloadPath: null,
+          downloadStatus: 'none',
+          fileSize: null,
+          hasCoverImage: false,
+        },
+      ],
+      '2026-09-03T00:00:00.000Z',
+    );
+    expect(readBook(db, baseBook.id)).toMatchObject({
+      download_path: baseBook.downloadPath,
+      download_status: baseBook.downloadStatus,
+      file_size: baseBook.fileSize,
+      has_cover_image: 0,
+    });
+
+    // An omitted hasCoverImage keeps the saved 0 rather than erasing it.
+    await reconcileBooksInTransaction(
+      adapter,
+      'server',
+      [{ ...baseBook, downloadPath: null, downloadStatus: 'none', fileSize: null }],
+      '2026-09-04T00:00:00.000Z',
+      true,
+    );
+    expect(readBook(db, baseBook.id)).toMatchObject({
+      has_cover_image: 0,
+    });
+
+    // Adding a cover on Kavita flips has_cover_image from 0 to 1.
+    await reconcileBooksInTransaction(
+      adapter,
+      'server',
+      [
+        {
+          ...baseBook,
+          downloadPath: null,
+          downloadStatus: 'none',
+          fileSize: null,
+          chapterKey: 'isbn:9780000000001',
+          hasCoverImage: false,
+        },
+      ],
+      '2026-09-05T00:00:00.000Z',
+    );
+    // Same-series chapter remap with omitted hasCoverImage keeps saved cover presence (0).
+    await reconcileBooksInTransaction(
+      adapter,
+      'server',
+      [
+        {
+          ...baseBook,
+          id: 'server:1:11',
+          chapterId: 11,
+          downloadPath: null,
+          downloadStatus: 'none',
+          fileSize: null,
+          chapterKey: 'isbn:9780000000001',
+        },
+      ],
+      '2026-09-06T00:00:00.000Z',
+    );
+    expect(readBook(db, 'server:1:11')).toMatchObject({
+      download_path: baseBook.downloadPath,
+      has_cover_image: 0,
+    });
+
+    // Cross-series remap with omitted hasCoverImage resets cover presence to NULL for the new seriesId.
+    await reconcileBooksInTransaction(
+      adapter,
+      'server',
+      [
+        {
+          ...baseBook,
+          id: 'server:2:12',
+          seriesId: 2,
+          chapterId: 12,
+          downloadPath: null,
+          downloadStatus: 'none',
+          fileSize: null,
+          chapterKey: 'isbn:9780000000001',
+        },
+      ],
+      '2026-09-07T00:00:00.000Z',
+    );
+    expect(readBook(db, 'server:2:12')).toMatchObject({
+      download_path: baseBook.downloadPath,
+      has_cover_image: null,
+    });
+
+    await reconcileBooksInTransaction(
+      adapter,
+      'server',
+      [
+        {
+          ...baseBook,
+          id: 'server:2:12',
+          seriesId: 2,
+          chapterId: 12,
+          downloadPath: null,
+          downloadStatus: 'none',
+          fileSize: null,
+          chapterKey: 'isbn:9780000000001',
+          hasCoverImage: true,
+        },
+      ],
+      '2026-09-08T00:00:00.000Z',
+    );
+    expect(readBook(db, 'server:2:12')).toMatchObject({
+      download_path: baseBook.downloadPath,
+      has_cover_image: 1,
+    });
+  });
+
   it('persists per-file EPUB columns, strips server paths, and preserves secondary EPUB progress on refresh', async () => {
     const { db, adapter } = await setupDatabase();
     await replaceBooksInTransaction(adapter, 'server', [baseBook], '2026-09-08T00:00:00.000Z');
@@ -2369,7 +2562,7 @@ describe('idempotent v1-to-v16 SQLite schema upgrades and final column set', () 
     },
   );
 
-  it('checks PRAGMA table_info before ALTER TABLE ADD COLUMN when columns already exist in v1..v9', async () => {
+  it('checks PRAGMA table_info before ALTER TABLE ADD COLUMN when columns already exist in v1..v10', async () => {
     db = createLegacyMultiFileDatabaseAtVersion(1);
     // Pre-add a subset of columns from v2, v4, v6, v7, v8, v9, and v10 before running migrations.
     db.exec(`
@@ -2574,7 +2767,10 @@ describe('idempotent v16 schema upgrades, rollback, retry, and restart across ea
       .sort();
   }
 
-  function assertExactV16Schema(target: DatabaseSync): void {
+  function assertExactV16Schema(
+    target: DatabaseSync,
+    options?: { allowOutOfOrderBookColumns?: boolean },
+  ): void {
     expect(STUDY_STORAGE_MIGRATION_VERSION).toBe(V11_MIGRATION_VERSION);
     expect(SHELVES_MIGRATION_VERSION).toBe(V12_MIGRATION_VERSION);
     expect(SERIES_FINGERPRINTS_MIGRATION_VERSION).toBe(V16_MIGRATION_VERSION);
@@ -2601,7 +2797,12 @@ describe('idempotent v16 schema upgrades, rollback, retry, and restart across ea
     ]);
 
     const booksColumns = readTableColumnNames(target, 'books');
-    expect(booksColumns).toEqual(EXPECTED_FINAL_BOOK_COLUMNS);
+    if (options?.allowOutOfOrderBookColumns) {
+      expect(booksColumns).toHaveLength(EXPECTED_FINAL_BOOK_COLUMNS.length);
+      expect(new Set(booksColumns)).toEqual(new Set(EXPECTED_FINAL_BOOK_COLUMNS));
+    } else {
+      expect(booksColumns).toEqual(EXPECTED_FINAL_BOOK_COLUMNS);
+    }
     expect(new Set(booksColumns).size).toBe(EXPECTED_FINAL_BOOK_COLUMNS.length);
     for (const col of [
       ...V8_BOOK_COLUMNS,
@@ -2916,22 +3117,66 @@ describe('idempotent v16 schema upgrades, rollback, retry, and restart across ea
     return target;
   }
 
+  it('coordinates sequential migrations v1..v16 with has_cover_image exclusively in v14 and zero duplicate column additions', () => {
+    expect(migrations.map((migration) => migration.version)).toEqual([
+      1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16,
+    ]);
+    expect({
+      V8_MIGRATION_VERSION,
+      V9_MIGRATION_VERSION,
+      V10_MIGRATION_VERSION,
+      STUDY_STORAGE_MIGRATION_VERSION,
+      V12_MIGRATION_VERSION,
+      V13_MIGRATION_VERSION,
+      V14_MIGRATION_VERSION,
+      V15_MIGRATION_VERSION,
+      V16_MIGRATION_VERSION,
+    }).toEqual({
+      V8_MIGRATION_VERSION: 8,
+      V9_MIGRATION_VERSION: 9,
+      V10_MIGRATION_VERSION: 10,
+      STUDY_STORAGE_MIGRATION_VERSION: 11,
+      V12_MIGRATION_VERSION: 12,
+      V13_MIGRATION_VERSION: 13,
+      V14_MIGRATION_VERSION: 14,
+      V15_MIGRATION_VERSION: 15,
+      V16_MIGRATION_VERSION: 16,
+    });
+
+    const seenColumns = new Set<string>();
+    const hasCoverMigrations: number[] = [];
+    const alterRegex =
+      /ALTER\s+TABLE\s+([A-Za-z_][A-Za-z0-9_]*)\s+ADD\s+COLUMN\s+([A-Za-z_][A-Za-z0-9_]*)/gi;
+    for (const migration of migrations) {
+      for (const match of migration.statements.matchAll(alterRegex)) {
+        const key = `${match[1]!.toLowerCase()}.${match[2]!.toLowerCase()}`;
+        expect(seenColumns.has(key)).toBe(false);
+        seenColumns.add(key);
+        if (key === 'books.has_cover_image') {
+          hasCoverMigrations.push(migration.version);
+        }
+      }
+    }
+    expect(hasCoverMigrations).toEqual([14]);
+  });
+
   it('upgrades populated v9 books idempotently and repairs the #328 file index', async () => {
-    db = createDatabaseAtVersion(9);
-    db.exec(`
+    const target = createDatabaseAtVersion(9);
+    db = target;
+    target.exec(`
       ALTER TABLE books ADD COLUMN sort_order REAL;
       ALTER TABLE books ADD COLUMN min_number REAL;
       UPDATE books SET sort_order = 4.5, min_number = 4 WHERE id = 'primary:42:100';
       DROP INDEX books_server_file_idx;
     `);
-    const adapter = createSqliteTestAdapter(db);
+    const adapter = createSqliteTestAdapter(target);
 
     await migrateDatabase(adapter);
 
     expect(await adapter.getVersion()).toEqual({ version: V16_MIGRATION_VERSION });
     expect(readTableColumnNames(db, 'books')).toEqual(EXPECTED_FINAL_BOOK_COLUMNS);
     expect(
-      db
+      target
         .prepare(
           `SELECT sort_order, min_number, volume_number, pages_read, download_path
            FROM books WHERE id = 'primary:42:100'`,
@@ -2956,15 +3201,16 @@ describe('idempotent v16 schema upgrades, rollback, retry, and restart across ea
     expect(await adapter.getVersion()).toEqual({ version: V16_MIGRATION_VERSION });
     expect(readTableColumnNames(db, 'books')).toEqual(EXPECTED_FINAL_BOOK_COLUMNS);
     expect(
-      listIndexNames(db, 'books').filter((name) => name === 'books_server_file_idx'),
+      readIndexNames(target, 'books').filter((name) => name === 'books_server_file_idx'),
     ).toHaveLength(1);
   });
 
   it.each([0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16])(
     'upgrades a populated database from v%i to v16, preserves predecessor rows (including #328 v9 installations), and produces the exact final schema',
     async (startVersion) => {
-      db = createDatabaseAtVersion(startVersion);
-      const baseAdapter = createSqliteTestAdapter(db);
+      const target = createDatabaseAtVersion(startVersion);
+      db = target;
+      const baseAdapter = createSqliteTestAdapter(target);
       const queriedStatements: string[] = [];
       const adapter: Parameters<typeof migrateDatabase>[0] &
         Parameters<typeof reconcileBooksInTransaction>[0] = {
@@ -2982,7 +3228,7 @@ describe('idempotent v16 schema upgrades, rollback, retry, and restart across ea
       expect(queriedStatements.length).toBe(queriesBeforeNoop);
 
       const userVersion = Number(
-        (db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version,
+        (target.prepare('PRAGMA user_version').get() as { user_version: number }).user_version,
       );
       expect(userVersion).toBe(V16_MIGRATION_VERSION);
       if (startVersion < V14_MIGRATION_VERSION) {
@@ -3223,13 +3469,14 @@ describe('idempotent v16 schema upgrades, rollback, retry, and restart across ea
         }
       }
 
-      expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
+      expect(target.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
     },
   );
 
   it('rolls back failed v9 migration atomically at v8 and upgrades cleanly on retry', async () => {
-    db = createDatabaseAtVersion(8);
-    const baseAdapter = createSqliteTestAdapter(db);
+    const target = createDatabaseAtVersion(8);
+    db = target;
+    const baseAdapter = createSqliteTestAdapter(target);
     let failNextV9Execute = true;
     const flakyAdapter: Parameters<typeof migrateDatabase>[0] = {
       ...baseAdapter,
@@ -3249,13 +3496,13 @@ describe('idempotent v16 schema upgrades, rollback, retry, and restart across ea
     await expect(migrateDatabase(flakyAdapter)).rejects.toThrow(/no such table: missing_v9_table/i);
 
     const rolledBackVersion = Number(
-      (db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version,
+      (target.prepare('PRAGMA user_version').get() as { user_version: number }).user_version,
     );
     expect(rolledBackVersion).toBe(8);
-    expect(readTableColumnNames(db, 'books')).not.toContain('file_id');
-    expect(readTableColumnNames(db, 'books')).not.toContain('sync_progress');
-    expect(listIndexNames(db, 'books')).not.toContain('books_server_file_idx');
-    expect(readBook(db, 'primary:42:100')).toMatchObject({
+    expect(readTableColumnNames(target, 'books')).not.toContain('file_id');
+    expect(readTableColumnNames(target, 'books')).not.toContain('sync_progress');
+    expect(readIndexNames(target, 'books')).not.toContain('books_server_file_idx');
+    expect(readBook(target, 'primary:42:100')).toMatchObject({
       download_path: 'books/dune-1.epub',
       remote_file_size: 512000,
       downloaded_bytes: 512000,
@@ -3267,7 +3514,7 @@ describe('idempotent v16 schema upgrades, rollback, retry, and restart across ea
     await migrateDatabase(flakyAdapter);
 
     const retriedVersion = Number(
-      (db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version,
+      (target.prepare('PRAGMA user_version').get() as { user_version: number }).user_version,
     );
     expect(retriedVersion).toBe(V16_MIGRATION_VERSION);
     expect(readTableColumnNames(db, 'books')).toEqual(EXPECTED_FINAL_BOOK_COLUMNS);
@@ -3278,7 +3525,7 @@ describe('idempotent v16 schema upgrades, rollback, retry, and restart across ea
         BOOKS_SERIES_SERVER_INDEX_NAME,
       ]),
     );
-    expect(readBook(db, 'primary:42:100')).toMatchObject({
+    expect(readBook(target, 'primary:42:100')).toMatchObject({
       download_path: 'books/dune-1.epub',
       remote_file_size: 512000,
       downloaded_bytes: 512000,
@@ -3286,13 +3533,15 @@ describe('idempotent v16 schema upgrades, rollback, retry, and restart across ea
       chapter_key: 'isbn:9780441172719',
       pages_read: 120,
       sync_progress: 1,
+      has_cover_image: null,
     });
   });
 
   it('rolls back a partial v10 upgrade on populated v9 storage and retries cleanly', async () => {
-    db = createDatabaseAtVersion(9);
-    const adapter = createSqliteTestAdapter(db);
-    const savedBook = readBook(db, 'primary:42:100');
+    const target = createDatabaseAtVersion(9);
+    db = target;
+    const adapter = createSqliteTestAdapter(target);
+    const savedBook = readBook(target, 'primary:42:100');
     expect(savedBook).toBeDefined();
     const failingAdapter: Parameters<typeof migrateDatabase>[0] = {
       ...adapter,
@@ -3309,8 +3558,8 @@ describe('idempotent v16 schema upgrades, rollback, retry, and restart across ea
 
     await expect(migrateDatabase(failingAdapter)).rejects.toThrow(/missing_v10_table/i);
     expect(await adapter.getVersion()).toEqual({ version: 9 });
-    expect(readTableColumnNames(db, 'books')).not.toContain('sort_order');
-    expect(readBook(db, 'primary:42:100')).toEqual(savedBook);
+    expect(readTableColumnNames(target, 'books')).not.toContain('sort_order');
+    expect(readBook(target, 'primary:42:100')).toEqual(savedBook);
 
     await migrateDatabase(adapter);
     expect(await adapter.getVersion()).toEqual({ version: V16_MIGRATION_VERSION });
@@ -3319,6 +3568,22 @@ describe('idempotent v16 schema upgrades, rollback, retry, and restart across ea
   });
 
   it.each([
+    {
+      name: 'v1 with subset of v2..v9 columns already present',
+      startVersion: 1,
+      setup: (target: DatabaseSync) => {
+        target.exec(`
+          ALTER TABLE books ADD COLUMN pages INTEGER NOT NULL DEFAULT 0;
+          ALTER TABLE books ADD COLUMN remote_available INTEGER NOT NULL DEFAULT 1;
+          ALTER TABLE sync_queue ADD COLUMN revision INTEGER NOT NULL DEFAULT 0;
+          ALTER TABLE reading_state ADD COLUMN sync_revision INTEGER NOT NULL DEFAULT 0;
+          ALTER TABLE books ADD COLUMN remote_file_size INTEGER;
+          ALTER TABLE books ADD COLUMN file_id INTEGER;
+          ALTER TABLE books ADD COLUMN sync_progress INTEGER NOT NULL DEFAULT 1;
+        `);
+        target.prepare("UPDATE books SET remote_file_size=512000 WHERE id='primary:42:100'").run();
+      },
+    },
     {
       name: 'v7 with pre-existing remote_file_size',
       startVersion: 7,
@@ -3379,6 +3644,29 @@ describe('idempotent v16 schema upgrades, rollback, retry, and restart across ea
       },
     },
     {
+      name: 'v8 with v9 file_id and has_cover_image already present',
+      startVersion: 8,
+      setup: (target: DatabaseSync) => {
+        target.exec(`
+          ALTER TABLE books ADD COLUMN file_id INTEGER;
+          ALTER TABLE books ADD COLUMN has_cover_image INTEGER;
+        `);
+        target
+          .prepare("UPDATE books SET file_id=777, has_cover_image=0 WHERE id='primary:42:100'")
+          .run();
+      },
+      verify: (target: DatabaseSync) => {
+        expect(
+          target
+            .prepare("SELECT file_id, has_cover_image FROM books WHERE id='primary:42:100'")
+            .get(),
+        ).toEqual({
+          file_id: 777,
+          has_cover_image: 0,
+        });
+      },
+    },
+    {
       name: 'v12 with pre-existing last_error_key on sync_queue',
       startVersion: 12,
       setup: (target: DatabaseSync) => {
@@ -3400,6 +3688,23 @@ describe('idempotent v16 schema upgrades, rollback, retry, and restart across ea
           last_error_key: 'sync.error.network',
           last_error_params: null,
         });
+      },
+    },
+    {
+      name: 'v12 with v13 sync_queue error columns and v14 has_cover_image already present',
+      startVersion: 12,
+      setup: (target: DatabaseSync) => {
+        target.exec(`
+          ALTER TABLE sync_queue ADD COLUMN last_error_key TEXT;
+          ALTER TABLE sync_queue ADD COLUMN last_error_params TEXT;
+          ALTER TABLE books ADD COLUMN has_cover_image INTEGER;
+        `);
+        target.prepare("UPDATE books SET has_cover_image=1 WHERE id='primary:42:100'").run();
+      },
+      verify: (target: DatabaseSync) => {
+        expect(
+          target.prepare("SELECT has_cover_image FROM books WHERE id='primary:42:100'").get(),
+        ).toEqual({ has_cover_image: 1 });
       },
     },
     {
@@ -3446,8 +3751,8 @@ describe('idempotent v16 schema upgrades, rollback, retry, and restart across ea
         (db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version,
       );
       expect(userVersion).toBe(V16_MIGRATION_VERSION);
-      assertExactV16Schema(db);
-      verify(db);
+      assertExactV16Schema(db, { allowOutOfOrderBookColumns: true });
+      verify?.(db);
       expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
     },
   );
@@ -3670,6 +3975,86 @@ describe('idempotent v16 schema upgrades, rollback, retry, and restart across ea
     });
     expect(state.database!.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
     await baseAdapter.close();
+  });
+
+  it('rolls back a failed v14 migration step atomically and completes cleanly to v16 on retry', async () => {
+    const target = createDatabaseAtVersion(13);
+    db = target;
+    const baseAdapter = createSqliteTestAdapter(target);
+    let failOnce = true;
+    const flakyAdapter: Parameters<typeof migrateDatabase>[0] = {
+      ...baseAdapter,
+      execute(statements, transaction) {
+        if (failOnce && statements.includes('has_cover_image')) {
+          failOnce = false;
+          target.exec('BEGIN');
+          try {
+            target.exec('ALTER TABLE books ADD COLUMN has_cover_image INTEGER;');
+            throw new Error('simulated v14 disk full');
+          } catch (error) {
+            target.exec('ROLLBACK');
+            throw error;
+          }
+        }
+        return baseAdapter.execute(statements, transaction);
+      },
+    };
+
+    await expect(migrateDatabase(flakyAdapter)).rejects.toThrow('simulated v14 disk full');
+    expect(
+      (target.prepare('PRAGMA user_version').get() as { user_version: number }).user_version,
+    ).toBe(13);
+    expect(readTableColumnNames(target, 'books')).not.toContain('has_cover_image');
+
+    await migrateDatabase(flakyAdapter);
+    expect(
+      (target.prepare('PRAGMA user_version').get() as { user_version: number }).user_version,
+    ).toBe(V16_MIGRATION_VERSION);
+    expect(readTableColumnNames(target, 'books')).toEqual(EXPECTED_FINAL_BOOK_COLUMNS);
+    expect(readBook(target, 'primary:77:200')).toMatchObject({
+      has_cover_image: null,
+      writers_json: '["Ursula K. Le Guin"]',
+    });
+    expect(target.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
+  });
+
+  it('rolls back a multi-ALTER predecessor step without poisoning staged column tracking and completes to v16 on retry', async () => {
+    const target = createDatabaseAtVersion(12);
+    db = target;
+    const baseAdapter = createSqliteTestAdapter(target);
+    let failSecondAlterOnce = true;
+    const flakyAdapter: Parameters<typeof migrateDatabase>[0] = {
+      ...baseAdapter,
+      execute(statements, transaction) {
+        if (failSecondAlterOnce && statements.includes('last_error_params')) {
+          failSecondAlterOnce = false;
+          target.exec('BEGIN');
+          try {
+            target.exec('ALTER TABLE sync_queue ADD COLUMN last_error_key TEXT;');
+            throw new Error('simulated second ALTER failure');
+          } catch (error) {
+            target.exec('ROLLBACK');
+            throw error;
+          }
+        }
+        return baseAdapter.execute(statements, transaction);
+      },
+    };
+
+    await expect(migrateDatabase(flakyAdapter)).rejects.toThrow('simulated second ALTER failure');
+    expect(
+      (target.prepare('PRAGMA user_version').get() as { user_version: number }).user_version,
+    ).toBe(12);
+    expect(readTableColumnNames(target, 'sync_queue')).not.toContain('last_error_key');
+    expect(readTableColumnNames(target, 'books')).not.toContain('has_cover_image');
+
+    await migrateDatabase(flakyAdapter);
+    expect(
+      (target.prepare('PRAGMA user_version').get() as { user_version: number }).user_version,
+    ).toBe(V16_MIGRATION_VERSION);
+    expect(readTableColumnNames(target, 'sync_queue')).toEqual(EXPECTED_SYNC_QUEUE_COLUMNS);
+    expect(readTableColumnNames(target, 'books')).toEqual(EXPECTED_FINAL_BOOK_COLUMNS);
+    expect(target.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
   });
 
   it('rolls back v13 when the second column fails, then retries without changing queued progress', async () => {
