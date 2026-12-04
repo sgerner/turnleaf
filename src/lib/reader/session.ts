@@ -322,6 +322,7 @@ interface EpubResourcesLike {
   urls?: unknown;
   cssUrls?: unknown;
   replacementUrls?: unknown;
+  replacements?: (() => Promise<unknown>) | undefined;
   settings?:
     | {
         replacements?: string | undefined;
@@ -330,7 +331,6 @@ interface EpubResourcesLike {
         request?: ((path: string, type: string) => Promise<string> | undefined) | undefined;
       }
     | undefined;
-  substitute?: ((content: string, url?: string) => string) | undefined;
   createUrl?: ((url: string) => Promise<string>) | undefined;
   replaceCss?: ((archive?: unknown, resolver?: unknown) => Promise<unknown>) | undefined;
   createCssFile?:
@@ -1958,7 +1958,20 @@ function isSafeEpubReference(
   return true;
 }
 
-function sanitizeSrcset(value: string, baseURI?: string | undefined): string | null {
+const REWRITABLE_DOM_ASSET_ATTRIBUTES = new Set([
+  'background',
+  'data',
+  'href',
+  'poster',
+  'src',
+  'xlink:href',
+]);
+
+function sanitizeSrcset(
+  value: string,
+  baseURI?: string | undefined,
+  rewriteUrl?: ((url: string) => string) | undefined,
+): string | null {
   const candidates = value
     .split(',')
     .map((candidate) => candidate.trim())
@@ -1966,7 +1979,9 @@ function sanitizeSrcset(value: string, baseURI?: string | undefined): string | n
     .map((candidate) => {
       const match = candidate.match(/^(\S+)(?:\s+(.+))?$/);
       if (!match?.[1] || !isSafeEpubReference(match[1], 'resource', baseURI)) return null;
-      return match[2] ? `${match[1]} ${match[2]}` : match[1];
+      const resolvedUrl = rewriteUrl ? rewriteUrl(match[1]) : match[1];
+      if (!isSafeEpubReference(resolvedUrl, 'resource', baseURI)) return null;
+      return match[2] ? `${resolvedUrl} ${match[2]}` : resolvedUrl;
     })
     .filter((candidate): candidate is string => candidate !== null);
   return candidates.length ? candidates.join(', ') : null;
@@ -3361,10 +3376,16 @@ function sanitizePlainOrTokenizedCss(
   );
 }
 
-export function sanitizeCss(value: string, baseURI?: string | undefined): string {
+export function sanitizeCss(
+  value: string,
+  baseURI?: string | undefined,
+  resolveResource?: CssResourceResolver | undefined,
+): string {
   try {
-    return sanitizePlainOrTokenizedCss(value, baseURI, (reference) =>
-      defaultCssResourceResolver(reference, baseURI),
+    return sanitizePlainOrTokenizedCss(
+      value,
+      baseURI,
+      resolveResource ?? ((reference) => defaultCssResourceResolver(reference, baseURI)),
     );
   } catch (error) {
     if (error instanceof CssComplexityLimitError) return '';
@@ -3706,6 +3727,57 @@ function resolveArchiveUrl(reference: string, basePath: string): URL | null {
     const base = new URL(basePath.startsWith('/') ? basePath : `/${basePath}`, EPUB_ARCHIVE_ORIGIN);
     const resolved = new URL(reference, base);
     return resolved.origin === EPUB_ARCHIVE_ORIGIN ? resolved : null;
+  } catch {
+    return null;
+  }
+}
+
+function buildManifestAssetLookup(
+  resources: EpubResourcesLike | undefined,
+  resolveHref: ((path: string) => string) | undefined,
+): { lookup: (archivePathname: string) => string | undefined; cacheKey: string } | undefined {
+  if (
+    !resources ||
+    typeof resolveHref !== 'function' ||
+    !Array.isArray(resources.urls) ||
+    !Array.isArray(resources.replacementUrls)
+  ) {
+    return undefined;
+  }
+  const cssSet = new Set(
+    Array.isArray(resources.cssUrls)
+      ? resources.cssUrls.filter((entry): entry is string => typeof entry === 'string')
+      : [],
+  );
+  const map = new Map<string, string>();
+  const replacementList = resources.replacementUrls as Array<string | undefined>;
+  resources.urls.forEach((assetHref, index) => {
+    if (typeof assetHref !== 'string' || cssSet.has(assetHref)) return;
+    const replacement = replacementList[index];
+    if (typeof replacement !== 'string' || !replacement) return;
+    try {
+      const resolved = resolveHref(assetHref);
+      if (typeof resolved !== 'string' || !resolved) return;
+      const normalized = resolveArchiveUrl(resolved, '/')?.pathname;
+      if (normalized) map.set(normalized, replacement);
+    } catch {
+      // Ignore malformed manifest entries.
+    }
+  });
+  const entries = [...map.entries()];
+  return {
+    lookup: (pathname: string) => map.get(pathname),
+    cacheKey: JSON.stringify(entries),
+  };
+}
+
+function resolveResourceManifestHref(
+  rawHref: string,
+  resolver: ((href: string) => string) | undefined,
+): string | null {
+  try {
+    const resolved = typeof resolver === 'function' ? resolver(rawHref) : rawHref;
+    return typeof resolved === 'string' && resolved ? resolved : null;
   } catch {
     return null;
   }
@@ -4266,10 +4338,16 @@ function assertSafeHtmlReparse(document: Document): void {
   }
 }
 
+export interface SanitizeEpubDocumentOptions {
+  resolveAssetUrl?:
+    ((reference: string, kind: 'resource' | 'media') => string | undefined) | undefined;
+}
+
 export async function sanitizeEpubDocument(
   document: Document,
   stylesheetCache: StylesheetCache = new Map(),
   resolveStylesheet?: StylesheetResolver | undefined,
+  options?: SanitizeEpubDocumentOptions | undefined,
 ): Promise<void> {
   if (hasDocumentParserError(document)) {
     resetDocumentToEmptyShell(document);
@@ -4280,6 +4358,32 @@ export async function sanitizeEpubDocument(
     resetDocumentToEmptyShell(document);
     throw new Error('EPUB document root element is missing.');
   }
+  const rewriteAssetReference = (rawValue: string, kind: 'resource' | 'media'): string => {
+    if (!options?.resolveAssetUrl) return rawValue;
+    const trimmed = rawValue.trim();
+    if (!trimmed || trimmed.startsWith('#') || /^[a-z][a-z\d+.-]*:/i.test(trimmed)) {
+      return rawValue;
+    }
+    const replacement = options.resolveAssetUrl(trimmed, kind);
+    if (!replacement) return rawValue;
+    const fragmentIndex = trimmed.indexOf('#');
+    const fragment = fragmentIndex >= 0 ? trimmed.slice(fragmentIndex) : '';
+    const candidate =
+      fragment && replacement.toLowerCase().startsWith('blob:') && !replacement.includes('#')
+        ? `${replacement}${fragment}`
+        : replacement;
+    return isSafeEpubReference(candidate, kind, document.baseURI) ? candidate : rawValue;
+  };
+  const documentCssResourceResolver: CssResourceResolver = (reference) => {
+    const safeDefault = defaultCssResourceResolver(reference, document.baseURI);
+    if (!safeDefault || !options?.resolveAssetUrl) return safeDefault;
+    if (safeDefault.startsWith('#') || /^[a-z][a-z\d+.-]*:/i.test(safeDefault)) {
+      return safeDefault;
+    }
+    const rewritten = rewriteAssetReference(reference, 'resource');
+    if (rewritten === reference) return safeDefault;
+    return defaultCssResourceResolver(rewritten, document.baseURI) ?? safeDefault;
+  };
   const effectiveResolver: StylesheetResolver =
     resolveStylesheet ??
     ((href, currentDocument, context) => {
@@ -4387,13 +4491,21 @@ export async function sanitizeEpubDocument(
         name === 'imagesrcset' ||
         localName === 'imagesrcset'
       ) {
-        const safeSrcset = sanitizeSrcset(attribute.value, document.baseURI);
+        const safeSrcset = sanitizeSrcset(
+          attribute.value,
+          document.baseURI,
+          options?.resolveAssetUrl ? (url) => rewriteAssetReference(url, 'resource') : undefined,
+        );
         if (!safeSrcset) element.removeAttribute(attribute.name);
         else if (safeSrcset !== attribute.value) element.setAttribute(attribute.name, safeSrcset);
         continue;
       }
       if (name === 'style' || localName === 'style') {
-        const safeStyle = sanitizeCss(attribute.value, document.baseURI);
+        const safeStyle = sanitizeCss(
+          attribute.value,
+          document.baseURI,
+          documentCssResourceResolver,
+        );
         if (!safeStyle) element.removeAttribute(attribute.name);
         else if (safeStyle !== attribute.value) element.setAttribute(attribute.name, safeStyle);
         continue;
@@ -4419,6 +4531,20 @@ export async function sanitizeEpubDocument(
       if (!isSafeEpubReference(attribute.value, kind, document.baseURI)) {
         element.removeAttribute(attribute.name);
         if (isStylesheet) element.remove();
+        continue;
+      }
+      if (
+        options?.resolveAssetUrl &&
+        (kind === 'resource' || kind === 'media') &&
+        tag !== 'a' &&
+        tag !== 'area' &&
+        tag !== 'base' &&
+        !isStylesheet &&
+        (REWRITABLE_DOM_ASSET_ATTRIBUTES.has(name) ||
+          REWRITABLE_DOM_ASSET_ATTRIBUTES.has(localName))
+      ) {
+        const rewritten = rewriteAssetReference(attribute.value, kind);
+        if (rewritten !== attribute.value) attribute.value = rewritten;
       }
     }
     if (
@@ -4458,7 +4584,7 @@ export async function sanitizeEpubDocument(
             safeThemeStyle = sanitizePlainOrTokenizedCss(
               currentStyle,
               document.baseURI,
-              (reference) => defaultCssResourceResolver(reference, document.baseURI),
+              documentCssResourceResolver,
               false,
             );
           } catch (error) {
@@ -4969,6 +5095,10 @@ export function registerEpubSpineSanitizer(
       clearSpineSectionState(section);
       throw createAbortedSpineSanitizeError();
     }
+    const resources = book.resources;
+    const manifestAssets = buildManifestAssetLookup(resources, resources?.settings?.resolver);
+    const sectionPath = section?.url ?? section?.href;
+    const archiveSectionUrl = sectionPath ? resolveArchiveUrl(sectionPath, '/') : null;
     try {
       stripReservedEpubStyleIds(document);
       await sanitizeEpubDocument(
@@ -4991,27 +5121,35 @@ export function registerEpubSpineSanitizer(
                 )
               : loadLocalStylesheet(blobUrl, stylesheetCache);
           }
-          const sectionPath = section?.url ?? section?.href;
-          if (book.archive?.getText && sectionPath) {
-            const sectionUrl = resolveArchiveUrl(sectionPath, '/');
-            const stylesheetUrl = sectionUrl ? resolveArchiveUrl(href, sectionUrl.pathname) : null;
-            if (!stylesheetUrl || !sectionUrl) return null;
+          if (book.archive?.getText && archiveSectionUrl) {
+            const stylesheetUrl = resolveArchiveUrl(href, archiveSectionUrl.pathname);
+            if (!stylesheetUrl) return null;
             return isNestedImport
               ? resolveArchivedStylesheet(
                   book.archive,
                   stylesheetUrl.pathname,
-                  archiveDirectoryOf(sectionUrl.pathname),
+                  archiveDirectoryOf(archiveSectionUrl.pathname),
                   new Set([stylesheetUrl.pathname]),
                   context.depth ?? 0,
-                  { baseURI: currentDocument.baseURI, isAborted: options?.isAborted },
+                  {
+                    baseURI: currentDocument.baseURI,
+                    lookupAssetUrl: manifestAssets?.lookup,
+                    assetUrlCacheKey: manifestAssets?.cacheKey,
+                    isAborted: options?.isAborted,
+                  },
                   context.budget,
                 )
               : loadArchivedStylesheet(
                   book.archive,
                   stylesheetUrl.pathname,
-                  archiveDirectoryOf(sectionUrl.pathname),
+                  archiveDirectoryOf(archiveSectionUrl.pathname),
                   stylesheetCache,
-                  { baseURI: currentDocument.baseURI, isAborted: options?.isAborted },
+                  {
+                    baseURI: currentDocument.baseURI,
+                    lookupAssetUrl: manifestAssets?.lookup,
+                    assetUrlCacheKey: manifestAssets?.cacheKey,
+                    isAborted: options?.isAborted,
+                  },
                 );
           }
           if (book.archived) {
@@ -5030,6 +5168,14 @@ export function registerEpubSpineSanitizer(
           }
           return null;
         },
+        manifestAssets && archiveSectionUrl
+          ? {
+              resolveAssetUrl: (reference) => {
+                const assetUrl = resolveArchiveUrl(reference, archiveSectionUrl.pathname);
+                return assetUrl ? manifestAssets.lookup(assetUrl.pathname) : undefined;
+              },
+            }
+          : undefined,
       );
     } catch (error) {
       clearSpineSectionState(section);
@@ -5438,36 +5584,13 @@ export class ReaderSession {
     );
     const bookWithReplacements = book as {
       replacements?: () => Promise<unknown>;
-      spine?: {
-        hooks?: {
-          serialize?: {
-            register?: (
-              fn: (output: string, section: { output?: string; url?: string }) => void,
-            ) => void;
-          };
-        };
-      };
-      resources?: EpubResourcesLike & { replacements?: () => Promise<unknown> };
+      resources?: EpubResourcesLike;
     };
     if (typeof bookWithReplacements.replacements === 'function') {
       bookWithReplacements.replacements = async () => {
         if (this.destroyed || this.spineSanitizerError || !bookWithReplacements.resources) {
           return [];
         }
-        bookWithReplacements.spine?.hooks?.serialize?.register?.((output, section) => {
-          if (this.spineSanitizerError) {
-            clearSpineSectionState(section);
-            throw this.spineSanitizerError;
-          }
-          if (this.destroyed) {
-            clearSpineSectionState(section);
-            throw createAbortedSpineSanitizeError();
-          }
-          if (typeof bookWithReplacements.resources?.substitute !== 'function') {
-            return;
-          }
-          section.output = bookWithReplacements.resources.substitute(output, section.url ?? '');
-        });
         if (typeof bookWithReplacements.resources.replacements === 'function') {
           await bookWithReplacements.resources.replacements();
         }
@@ -8651,31 +8774,34 @@ export class ReaderSession {
 
   private async loadArchiveStylesheet(url: URL): Promise<string | null> {
     if (url.protocol !== 'blob:') return null;
-    const book = this.book as typeof this.book & {
-      archive?: { getText?: (path: string) => Promise<string> | undefined };
-      resources?: {
-        urls?: string[];
-        replacementUrls?: string[];
-        substitute?: (content: string, path?: string) => string;
-      };
+    const book = this.book as unknown as EpubBookLike & {
       resolve?: (path: string, absolute?: boolean) => string;
     };
-    const urls = book.resources?.urls;
-    const replacements = book.resources?.replacementUrls;
-    if (!urls || !replacements || typeof book.archive?.getText !== 'function') return null;
-    const index = replacements.indexOf(url.href);
-    const assetHref = index >= 0 ? urls[index] : undefined;
-    if (!assetHref) return null;
+    const resources = book.resources;
+    const archive = book.archive;
+    if (
+      !Array.isArray(resources?.urls) ||
+      !Array.isArray(resources.replacementUrls) ||
+      typeof archive?.getText !== 'function'
+    )
+      return null;
+    const index = resources.replacementUrls.indexOf(url.href);
+    const assetHref = resources.urls[index];
+    if (typeof assetHref !== 'string' || !assetHref) return null;
     const archivePath =
       typeof book.resolve === 'function' ? book.resolve(assetHref, false) : assetHref;
     try {
-      const raw = await book.archive.getText(archivePath);
+      const raw = await archive.getText(archivePath);
       if (typeof raw !== 'string') return null;
-      const substituted =
-        typeof book.resources?.substitute === 'function'
-          ? book.resources.substitute(raw, archivePath)
-          : raw;
-      return sanitizeCss(substituted);
+      const manifest = buildManifestAssetLookup(book.resources, (href) =>
+        typeof book.resolve === 'function' ? book.resolve(href, false) : href,
+      );
+      return sanitizeCss(raw, url.href, (reference) =>
+        rewriteArchivedCssResource(reference, archive, archivePath, null, {
+          baseURI: url.href,
+          lookupAssetUrl: manifest?.lookup,
+        }),
+      );
     } catch {
       return null;
     }
@@ -9235,6 +9361,43 @@ export class ReaderSession {
       };
     }
 
+    resources.replacements = async () => {
+      const urls = Array.isArray(resources.urls) ? resources.urls : [];
+      if (this.destroyed) return [];
+      if (resources.settings?.replacements === 'none') return urls;
+      const cssUrls = new Set(
+        Array.isArray(resources.cssUrls)
+          ? resources.cssUrls.filter((entry): entry is string => typeof entry === 'string')
+          : [],
+      );
+      const resolveHref = resources.settings?.resolver;
+      const replacementUrls = await Promise.all(
+        urls.map(async (href) => {
+          if (
+            this.destroyed ||
+            typeof href !== 'string' ||
+            !href ||
+            cssUrls.has(href) ||
+            /\.css(?:[?#]|$)/i.test(href) ||
+            typeof resources.createUrl !== 'function'
+          ) {
+            return '';
+          }
+          const resolved = resolveResourceManifestHref(href, resolveHref);
+          if (!resolved) return '';
+          try {
+            const replacement = await resources.createUrl(resolved);
+            return typeof replacement === 'string' ? replacement : '';
+          } catch {
+            return '';
+          }
+        }),
+      );
+      if (this.destroyed) return [];
+      resources.replacementUrls = replacementUrls;
+      return replacementUrls;
+    };
+
     const mintCssUrl = (sanitized: string): string | undefined => {
       if (this.destroyed) return undefined;
       if (resources.settings?.replacements === 'base64') {
@@ -9248,39 +9411,6 @@ export class ReaderSession {
         this.stylesheetCache,
       );
       return sanitizedUrl;
-    };
-
-    const buildManifestAssetLookup = (
-      resolveHref: (path: string) => string,
-    ):
-      { lookup: (archivePathname: string) => string | undefined; cacheKey: string } | undefined => {
-      if (!Array.isArray(resources.urls) || !Array.isArray(resources.replacementUrls)) {
-        return undefined;
-      }
-      const cssSet = new Set(
-        Array.isArray(resources.cssUrls)
-          ? resources.cssUrls.filter((entry): entry is string => typeof entry === 'string')
-          : [],
-      );
-      const map = new Map<string, string>();
-      const replacementList = resources.replacementUrls as Array<string | undefined>;
-      resources.urls.forEach((assetHref, index) => {
-        if (typeof assetHref !== 'string' || cssSet.has(assetHref)) return;
-        const replacement = replacementList[index];
-        if (typeof replacement !== 'string' || !replacement) return;
-        try {
-          const resolved = resolveHref(assetHref);
-          const normalized = resolveArchiveUrl(resolved, '/');
-          if (normalized) map.set(normalized.pathname, replacement);
-        } catch {
-          // Ignore malformed manifest entries.
-        }
-      });
-      const entries = [...map.entries()];
-      return {
-        lookup: (pathname: string) => map.get(pathname),
-        cacheKey: JSON.stringify(entries),
-      };
     };
 
     const loadSanitizedResourceCss = async (
@@ -9316,7 +9446,7 @@ export class ReaderSession {
         const archiveUrl = resolveArchiveUrl(absolute, '/');
         if (!archiveUrl) return null;
         try {
-          const manifestAssets = buildManifestAssetLookup(resolveHref);
+          const manifestAssets = buildManifestAssetLookup(resources, resolveHref);
           return await loadArchivedStylesheet(
             archiveSource,
             archiveUrl.pathname,
@@ -9338,11 +9468,10 @@ export class ReaderSession {
       }
 
       if (typeof resources.settings?.request !== 'function') return null;
-      if (typeof resources.substitute !== 'function') return null;
-      const substituteFn = resources.substitute.bind(resources);
+      const manifest = buildManifestAssetLookup(resources, resolveHref);
       try {
         return await rememberCachedStylesheet(
-          `resource:${absolute}`,
+          `resource:${absolute}:${manifest?.cacheKey ?? ''}`,
           async () => {
             if (this.destroyed) {
               throw createAbortedSpineSanitizeError();
@@ -9357,9 +9486,11 @@ export class ReaderSession {
             if (rawText.length > MAX_CSS_INPUT_LENGTH) {
               throw new CssComplexityLimitError();
             }
-            const substituted = substituteFn(rawText, absolute);
-            return sanitizePlainOrTokenizedCss(substituted, baseOrigin(), (reference) =>
-              defaultCssResourceResolver(reference, baseOrigin()),
+            return sanitizePlainOrTokenizedCss(rawText, baseOrigin(), (reference) =>
+              rewriteArchivedCssResource(reference, {}, absolute, null, {
+                baseURI: baseOrigin(),
+                lookupAssetUrl: manifest?.lookup,
+              }),
             );
           },
           this.stylesheetCache,
