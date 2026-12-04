@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- fix: keep confirmation dialogs clear of device cutouts and system bars.
+
 - fix: restore chapter-scoped EPUB body locations saved by Kavita Web.
 
 - feat: return from nested EPUB jumps or choose to stay and save the new reading position.
