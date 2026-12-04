@@ -2170,6 +2170,7 @@ it.each(['America/Los_Angeles', 'Asia/Tokyo'])(
               percentage: 0.25,
               localUpdatedAt: '2026-09-07T09:59:00.000Z',
               syncedLocalUpdatedAt: '2026-09-07T09:59:00.000Z',
+              localSyncedAt: '2026-09-07T10:00:00.000Z',
               serverUpdatedAt: '2026-09-07T10:00:00',
               pendingSync: false,
               syncRevision: 1,

@@ -7,7 +7,7 @@ import {
   createSqliteTestAdapter,
   type SqliteTestConnectionState,
 } from './fixtures/sqlite-test-adapter';
-import { migrations, V10_MIGRATION_VERSION, V14_MIGRATION_VERSION } from './schema';
+import { migrations, V10_MIGRATION_VERSION, V15_MIGRATION_VERSION } from './schema';
 
 const activeServerId = 'srv_active';
 const activeBookId = `${activeServerId}:82:1406`;
@@ -95,7 +95,7 @@ describe('SQLite v10 to v11 study-record migration', () => {
 
     await migrateDatabase(adapter);
 
-    expect(currentVersion(db)).toBe(V14_MIGRATION_VERSION);
+    expect(currentVersion(db)).toBe(V15_MIGRATION_VERSION);
     expect(
       db
         .prepare('SELECT id, book_id, href, percentage, chapter_title, sync_state FROM annotations')
@@ -131,7 +131,7 @@ describe('SQLite v10 to v11 study-record migration', () => {
     expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
 
     await migrateDatabase(adapter);
-    expect(currentVersion(db)).toBe(V14_MIGRATION_VERSION);
+    expect(currentVersion(db)).toBe(V15_MIGRATION_VERSION);
     expect(db.prepare('SELECT COUNT(*) AS count FROM annotations').get()).toEqual({ count: 1 });
     expect(db.prepare('SELECT COUNT(*) AS count FROM bookmarks').get()).toEqual({ count: 1 });
     expect(db.prepare('SELECT COUNT(*) AS count FROM reading_history').get()).toEqual({ count: 1 });
@@ -156,7 +156,7 @@ describe('SQLite v10 to v11 study-record migration', () => {
 
     await migrateDatabase(adapter);
 
-    expect(currentVersion(db)).toBe(V14_MIGRATION_VERSION);
+    expect(currentVersion(db)).toBe(V15_MIGRATION_VERSION);
     expect(db.prepare('SELECT COUNT(*) AS count FROM annotations').get()).toEqual({ count: 0 });
     expect(db.prepare('SELECT COUNT(*) AS count FROM bookmarks').get()).toEqual({ count: 0 });
     expect(db.prepare('SELECT COUNT(*) AS count FROM reading_history').get()).toEqual({ count: 0 });
@@ -183,7 +183,7 @@ describe('SQLite v10 to v11 study-record migration', () => {
 
     await migrateDatabase(adapter);
 
-    expect(currentVersion(db)).toBe(V14_MIGRATION_VERSION);
+    expect(currentVersion(db)).toBe(V15_MIGRATION_VERSION);
     expect(db.prepare('SELECT COUNT(*) AS count FROM annotations').get()).toEqual({ count: 0 });
     expect(db.prepare('SELECT key FROM preferences ORDER BY key').all()).toEqual([
       { key: `readerAnnotations:${activeBookId}` },
@@ -358,7 +358,7 @@ describe('SQLite v10 to v11 study-record migration', () => {
     ]);
 
     await migrateDatabase(adapter);
-    expect(currentVersion(db)).toBe(V14_MIGRATION_VERSION);
+    expect(currentVersion(db)).toBe(V15_MIGRATION_VERSION);
     expect(db.prepare('SELECT COUNT(*) AS count FROM annotations').get()).toEqual({ count: 1 });
     expect(db.prepare('SELECT key FROM preferences').all()).toEqual([
       { key: `readerAnnotations:${activeBookId}` },
