@@ -4,6 +4,8 @@
 
 - Stream EPUB downloads and cover caches directly into app-private storage without external storage permissions and export Markdown notes via system file and share sheets.
 
+- fix: persist cover presence in SQLite and cache 404 cover misses
+
 - fix: keep saved sync errors translated after restarting Turnleaf
 
 - fix: narrow author and series filter choices to books matching the current library view

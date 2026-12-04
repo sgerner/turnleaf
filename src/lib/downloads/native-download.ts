@@ -135,6 +135,21 @@ export class EpubTransferError extends Error {
 
 class RetryableEpubTransferError extends EpubTransferError {}
 
+export class CoverTransferError extends Error {
+  constructor(
+    readonly status: number | undefined,
+    readonly connectionFailed = false,
+    readonly transportDenied = false,
+  ) {
+    super(
+      status === undefined
+        ? 'The cover transfer failed.'
+        : `The cover transfer failed (${status}).`,
+    );
+    this.name = 'CoverTransferError';
+  }
+}
+
 function statDataPath(path: string): Promise<StatResult> {
   return Filesystem.stat({ path, directory: Directory.Data });
 }
@@ -1522,7 +1537,7 @@ export async function cacheCover(
       execute: async (isAborted) => {
         if (isAborted()) throw new DOMException('Aborted', 'AbortError');
         if (!beforeTransfer && !(await hasLiveTransferTransport(undefined, undefined, isAborted))) {
-          throw new EpubTransferError(undefined, true, true);
+          throw new CoverTransferError(undefined, true, true);
         }
         try {
           return await stagePartialFile<string>({
@@ -1553,16 +1568,21 @@ export async function cacheCover(
                   break;
                 } catch (error) {
                   if (isAborted()) throw new DOMException('Aborted', 'AbortError');
-                  if (error instanceof KavitaError || error instanceof EpubTransferError) {
-                    throw error;
-                  }
-                  const { status } = readTransferFailure(error);
+                  const { code, status } = readTransferFailure(error);
                   if (status === 404 && index + 1 < targets.length) {
                     await deleteDataFileQuietly(temporaryPath);
                     continue;
                   }
-                  if (status !== undefined && (status < 200 || status >= 300)) {
-                    throw new EpubTransferError(status, false);
+                  if (error instanceof KavitaError || error instanceof DOMException) throw error;
+                  if (error instanceof EpubTransferError) {
+                    throw new CoverTransferError(
+                      error.status,
+                      error.connectionFailed,
+                      error.transportDenied,
+                    );
+                  }
+                  if (status !== undefined || code !== undefined) {
+                    throw new CoverTransferError(status, code === 'OS-PLUG-FLTR-0008');
                   }
                   throw error;
                 }
