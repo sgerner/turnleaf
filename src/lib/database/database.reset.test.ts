@@ -45,7 +45,7 @@ const mocks = vi.hoisted(() => {
     executeSet: vi.fn(async (_tasks: capSQLiteSet[] = [], _transaction = true) => ({
       changes: { changes: 0 },
     })),
-    getVersion: vi.fn(async () => ({ version: 10 })),
+    getVersion: vi.fn(async () => ({ version: 13 })),
     open: vi.fn(async () => {
       events.push('db.open');
       if (openShouldFail) {
@@ -118,7 +118,7 @@ const mocks = vi.hoisted(() => {
       });
       db.execute.mockImplementation(async () => ({ changes: { changes: 0 } }));
       db.executeSet.mockImplementation(async () => ({ changes: { changes: 0 } }));
-      db.getVersion.mockImplementation(async () => ({ version: 10 }));
+      db.getVersion.mockImplementation(async () => ({ version: 13 }));
       db.open.mockImplementation(async () => {
         events.push('db.open');
         if (openShouldFail) {
@@ -1019,6 +1019,143 @@ describe('native SQLite reset without opening corrupt database files', () => {
 
       await resetLocalDatabase();
       expect(getResetEpoch()).toBeGreaterThan(epochBefore);
+    });
+
+    it('reads table-only v11+ study rows in getPreferencesByPrefix and syncs existing books on restoreReadingNotesBackup', async () => {
+      const {
+        getPreferencesByPrefix,
+        openDatabase,
+        reconcileBooks,
+        restoreReadingNotesBackup,
+        saveServer,
+      } = await import('./database');
+
+      const server = {
+        id: 'study-srv',
+        displayName: 'Study Kavita',
+        baseUrl: 'https://study.example.com',
+        credentialRef: 'ref',
+        kavitaVersion: '0.8.8',
+        lastConnectedAt: '2026-04-01T00:00:00.000Z',
+      };
+      const syncedBook = {
+        id: 'study-srv:1:10',
+        serverId: server.id,
+        libraryId: 1,
+        seriesId: 1,
+        volumeId: 10,
+        chapterId: 10,
+        title: 'Synced Study Book',
+        author: 'Author',
+        series: null,
+        descriptionHtml: null,
+        format: 'epub',
+        pages: 100,
+        pagesRead: 0,
+        createdAt: '2026-04-01T00:00:00.000Z',
+        lastReadAt: null,
+        downloadPath: null,
+        downloadStatus: 'none',
+        fileSize: null,
+      };
+
+      await saveServer(server);
+      await reconcileBooks(server.id, [syncedBook]);
+      await openDatabase();
+
+      // Seed table-only annotation & bookmark rows directly in SQLite (no preferences rows yet).
+      activeSqlite!
+        .prepare(
+          `INSERT INTO bookmarks (id, book_id, cfi, xpath, href, percentage, page_number, label, saved_at, updated_at, sync_state)
+           VALUES (?, ?, 'epubcfi(/6/2!/4/2)', '//body', 'ch1.xhtml', 0.2, 1, 'Table-only bookmark', '2026-04-01T00:00:00.000Z', '2026-04-01T00:00:00.000Z', 'synced')`,
+        )
+        .run(`${syncedBook.id}:tbl-bm`, syncedBook.id);
+      activeSqlite!
+        .prepare(
+          `INSERT INTO annotations (id, book_id, cfi, xpath, ending_xpath, page_number, excerpt, note, created_at, updated_at, sync_state)
+           VALUES (?, ?, 'epubcfi(/6/2!/4/4)', '//body', '//body', 1, 'Table excerpt', 'Table-only note', '2026-04-01T00:00:00.000Z', '2026-04-01T00:00:00.000Z', 'synced')`,
+        )
+        .run(`${syncedBook.id}:tbl-ann`, syncedBook.id);
+
+      const exportedPrefs = await getPreferencesByPrefix([
+        'readerBookmarks:',
+        'readerAnnotations:',
+      ]);
+      expect(exportedPrefs.get(`readerBookmarks:${syncedBook.id}`)).toContain(
+        'Table-only bookmark',
+      );
+      expect(exportedPrefs.get(`readerAnnotations:${syncedBook.id}`)).toContain('Table-only note');
+
+      // Restore backup containing both the existing syncedBook and an unsynced future book ID.
+      const backup = parseReadingNotesBackup(
+        serializeReadingNotesBackup([
+          {
+            bookId: syncedBook.id,
+            title: syncedBook.title,
+            author: syncedBook.author,
+            series: null,
+            bookmarks: [
+              {
+                id: 'restored-bm',
+                cfi: 'epubcfi(/6/4!/4/2)',
+                href: 'ch2.xhtml',
+                percentage: 0.5,
+                label: 'Restored bookmark',
+                savedAt: '2026-04-02T00:00:00.000Z',
+              },
+            ],
+            annotations: [
+              {
+                id: 'restored-ann',
+                cfi: 'epubcfi(/6/4!/4/8)',
+                excerpt: 'Restored excerpt',
+                note: 'Restored note',
+                createdAt: '2026-04-02T00:00:00.000Z',
+              },
+            ],
+          },
+          {
+            bookId: 'study-srv:1:999',
+            title: 'Unsynced Restored Book',
+            author: 'Future Author',
+            series: null,
+            bookmarks: [
+              {
+                id: 'future-bm',
+                cfi: 'epubcfi(/6/6!/4/2)',
+                href: 'ch3.xhtml',
+                percentage: 0.75,
+                label: 'Future bookmark',
+                savedAt: '2026-04-02T00:00:00.000Z',
+              },
+            ],
+            annotations: [],
+          },
+        ]),
+      );
+
+      const count = await restoreReadingNotesBackup(backup);
+      expect(count).toBe(2);
+
+      // Existing table-only records + restored records are merged in both preferences and study tables!
+      const bookmarkRows = activeSqlite!
+        .prepare('SELECT id, label FROM bookmarks WHERE book_id = ? ORDER BY id')
+        .all(syncedBook.id);
+      expect(bookmarkRows).toEqual([
+        { id: `${syncedBook.id}:restored-bm`, label: 'Restored bookmark' },
+        { id: `${syncedBook.id}:tbl-bm`, label: 'Table-only bookmark' },
+      ]);
+      const annotationRows = activeSqlite!
+        .prepare('SELECT id, note FROM annotations WHERE book_id = ? ORDER BY id')
+        .all(syncedBook.id);
+      expect(annotationRows).toEqual([
+        { id: `${syncedBook.id}:restored-ann`, note: 'Restored note' },
+        { id: `${syncedBook.id}:tbl-ann`, note: 'Table-only note' },
+      ]);
+      // Unsynced book notes are safely stored in preferences without violating foreign keys.
+      expect(activeSqlite!.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
+      const postRestorePrefs = await getPreferencesByPrefix(['readerBookmarks:']);
+      expect(postRestorePrefs.get('readerBookmarks:study-srv:1:999')).toContain('Future bookmark');
     });
   });
 

@@ -31,8 +31,15 @@ const mocks = vi.hoisted(() => {
   const db = {
     close: vi.fn(async () => undefined),
     execute: vi.fn(async () => ({ changes: { changes: 0 } })),
-    executeSet: vi.fn(async () => ({ changes: { changes: 0 } })),
-    getVersion: vi.fn(async () => ({ version: 10 })),
+    executeSet: vi.fn(async (tasks: Array<{ statement?: string; values?: unknown[] }> = []) => {
+      for (const task of tasks) {
+        if (task.statement) {
+          await db.run(task.statement, task.values ?? []);
+        }
+      }
+      return { changes: { changes: tasks.length } };
+    }),
+    getVersion: vi.fn(async () => ({ version: 13 })),
     open: vi.fn(async () => {
       if (corrupt) {
         throw new Error('SQLiteDatabaseCorruptException: database disk image is malformed');
@@ -102,7 +109,17 @@ const mocks = vi.hoisted(() => {
       dataFiles.set('turnleafSQLite.db', 'corrupt-sqlite-bytes');
       vi.clearAllMocks();
       db.execute.mockImplementation(async () => ({ changes: { changes: 0 } }));
-      db.getVersion.mockImplementation(async () => ({ version: 10 }));
+      db.executeSet.mockImplementation(
+        async (tasks: Array<{ statement?: string; values?: unknown[] }> = []) => {
+          for (const task of tasks) {
+            if (task.statement) {
+              await db.run(task.statement, task.values ?? []);
+            }
+          }
+          return { changes: { changes: tasks.length } };
+        },
+      );
+      db.getVersion.mockImplementation(async () => ({ version: 13 }));
       db.query.mockImplementation(async (sql = '') => ({ values: defaultPragmaRows(sql) }));
       db.run.mockImplementation(async () => ({ changes: { changes: 1 } }));
       writeDataFile.mockImplementation(async ({ path, data }: { path: string; data: string }) => {
@@ -183,7 +200,7 @@ vi.mock('./lib/themes/themes', async (importOriginal) => {
 import App from './App.svelte';
 
 async function settle(): Promise<void> {
-  for (let i = 0; i < 6; i += 1) {
+  for (let i = 0; i < 10; i += 1) {
     await new Promise((resolve) => setTimeout(resolve, 0));
   }
   flushSync();
@@ -406,7 +423,7 @@ describe('App.svelte repairLocalData on corrupt native SQLite', () => {
     });
 
     let failMigration = true;
-    mocks.db.getVersion.mockImplementation(async () => ({ version: failMigration ? 7 : 10 }));
+    mocks.db.getVersion.mockImplementation(async () => ({ version: failMigration ? 7 : 13 }));
     mocks.db.execute.mockImplementation(async (sql = '') => {
       if (failMigration && sql.includes('ALTER TABLE books ADD COLUMN chapter_key')) {
         throw new Error('SQLiteCorruptException: v8 migration failed after db.open()');
@@ -651,7 +668,7 @@ describe('App.svelte repairLocalData on corrupt native SQLite', () => {
       const { default: ColdApp } = await import('./App.svelte');
       const instance = svelte.mount(ColdApp, { target: document.body });
       unmountCold = () => svelte.unmount(instance);
-      for (let i = 0; i < 8; i += 1) {
+      for (let i = 0; i < 12; i += 1) {
         await new Promise((resolve) => setTimeout(resolve, 0));
       }
       svelte.flushSync();

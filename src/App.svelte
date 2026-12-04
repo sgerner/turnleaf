@@ -23,6 +23,11 @@
   import * as database from './lib/database/database';
   import type { BookRecord, ServerConfig } from './lib/database/database';
   import {
+    emptyServerShelves,
+    getServerShelves,
+    type ServerShelvesSnapshot,
+  } from './lib/database/shelves';
+  import {
     clearBootLocaleCache,
     getLocalePreference,
     getResolvedLocale,
@@ -108,6 +113,7 @@
     PENDING_SERVER_IDENTITY_GATE_PREFERENCE_KEY,
     SERVER_IDENTITY_BINDING_PREFERENCE_KEY,
     'syncFurthest',
+    'libraryShelf',
     'librarySort',
     'libraryAuthor',
     'librarySeries',
@@ -158,6 +164,7 @@
     books: BookRecord[];
     preferences: ReadonlyMap<string, string>;
     notePreferences: ReadonlyMap<string, string>;
+    shelves: ServerShelvesSnapshot;
     networkStatus: ConnectionStatus | null;
     networkHandoff: StartupNetworkHandoff;
   };
@@ -173,6 +180,8 @@
   let exportingStartupNotes = $state(false);
   let autoFocusOnboarding = $state(false);
   let apiKey = $state<string | null>(null);
+  let savedCredentialUnreadable = $state(false);
+  let editingSavedCredential = $state(false);
   let staleCredentialRefs = $state<string[]>([]);
   let pendingCleanupJournal = $state<PendingCleanupJournal>(createEmptyPendingCleanupJournal());
   let credentialCleanupWarning = $state<string | null>(null);
@@ -203,6 +212,10 @@
   let dismissedReleaseVersion: string | null = null;
   const backStack = createBackButtonStack({
     exitApp: () => {
+      if (editingSavedCredential) {
+        editingSavedCredential = false;
+        return;
+      }
       void Promise.resolve()
         .then(() => App.exitApp())
         .catch(() => {});
@@ -416,32 +429,41 @@
           : preferences;
 
       let credentialFailed = false;
-      const [themeLoaded, loadedKey, savedBooks, savedNotePreferences, networkStatus] =
-        await Promise.all([
-          themePromise,
-          saved
-            ? credentialsReady
-                .then(() => getApiKey(saved.credentialRef))
-                .catch(() => {
-                  credentialFailed = true;
-                  return null;
-                })
-            : Promise.resolve(null),
-          saved
-            ? Promise.resolve(database.getBooks(saved.id, { includeDescription: false })).then(
-                (books) => books ?? [],
-              )
-            : Promise.resolve([]),
-          saved &&
-          'getPreferencesByPrefix' in database &&
-          typeof database.getPreferencesByPrefix === 'function'
-            ? Promise.resolve(database.getPreferencesByPrefix(READING_NOTE_PREFERENCE_PREFIXES))
-                .then((map) => map ?? new Map<string, string>())
-                .catch(() => new Map<string, string>())
-            : Promise.resolve(new Map<string, string>()),
-          saved ? initialStatusPromise : Promise.resolve(null),
-          localePromise,
-        ]);
+      const [
+        themeLoaded,
+        loadedKey,
+        savedBooks,
+        savedNotePreferences,
+        savedShelves,
+        networkStatus,
+      ] = await Promise.all([
+        themePromise,
+        saved
+          ? credentialsReady
+              .then(() => getApiKey(saved.credentialRef))
+              .catch(() => {
+                credentialFailed = true;
+                return null;
+              })
+          : Promise.resolve(null),
+        saved
+          ? Promise.resolve(database.getBooks(saved.id, { includeDescription: false })).then(
+              (books) => books ?? [],
+            )
+          : Promise.resolve([]),
+        saved &&
+        'getPreferencesByPrefix' in database &&
+        typeof database.getPreferencesByPrefix === 'function'
+          ? Promise.resolve(database.getPreferencesByPrefix(READING_NOTE_PREFERENCE_PREFIXES))
+              .then((map) => map ?? new Map<string, string>())
+              .catch(() => new Map<string, string>())
+          : Promise.resolve(new Map<string, string>()),
+        saved
+          ? getServerShelves(saved.id).catch(() => emptyServerShelves())
+          : Promise.resolve(emptyServerShelves()),
+        saved ? initialStatusPromise : Promise.resolve(null),
+        localePromise,
+      ]);
       if (destroyed || !mounted || generation !== loadGeneration) return;
 
       const resolvedTheme: SkeletonTheme = themeLoaded ? requestedTheme : DEFAULT_THEME;
@@ -466,26 +488,26 @@
           saved.id,
           hydratedPreferences.get(SERVER_IDENTITY_BINDING_PREFERENCE_KEY),
         );
-        apiKey = loadedKey;
+        apiKey = loadedKey?.trim() ? loadedKey : null;
+        savedCredentialUnreadable = credentialFailed;
         if (credentialFailed) {
           recordDiagnostic({
             category: 'startup',
             endpoint: 'local/credentials',
             detail: 'credential-read-failed',
           });
-          startupError = 'app.error.credentialReadFailed';
-        } else if (loadedKey) {
-          handedOffToLibrary = true;
-          startupLibrary = {
-            serverId: saved.id,
-            credentialRef: saved.credentialRef,
-            books: savedBooks,
-            preferences: hydratedPreferences,
-            notePreferences: savedNotePreferences,
-            networkStatus,
-            networkHandoff,
-          };
         }
+        handedOffToLibrary = true;
+        startupLibrary = {
+          serverId: saved.id,
+          credentialRef: saved.credentialRef,
+          books: savedBooks,
+          preferences: hydratedPreferences,
+          notePreferences: savedNotePreferences,
+          shelves: savedShelves,
+          networkStatus,
+          networkHandoff,
+        };
       }
     } catch {
       if (destroyed || !mounted || generation !== loadGeneration) return;
@@ -998,7 +1020,7 @@
           <p class="text-sm tracking-wide text-surface-700-300">{t('app.openingLibrary')}</p>
         </div>
       </main>
-    {:else if server && apiKey}
+    {:else if server && !startupError && !editingSavedCredential}
       {@const preloaded =
         startupLibrary?.serverId === server.id &&
         startupLibrary.credentialRef === server.credentialRef
@@ -1006,12 +1028,21 @@
           : undefined}
       <Library
         {server}
-        {apiKey}
+        apiKey={apiKey ?? ''}
+        {savedCredentialUnreadable}
+        onRetrySavedCredential={() => void loadLocalData()}
+        onEnterSavedCredential={() => {
+          disposeActiveNetworkHandoff();
+          startupLibrary = null;
+          autoFocusOnboarding = true;
+          editingSavedCredential = true;
+        }}
         theme={uiTheme}
         mode={uiMode}
         initialBooks={preloaded?.books}
         initialPreferences={preloaded?.preferences}
         initialNotePreferences={preloaded?.notePreferences}
+        initialShelves={preloaded?.shelves}
         initialNetworkStatus={preloaded?.networkStatus}
         initialNetworkHandoff={preloaded?.networkHandoff}
         onThemeChange={(value) => {
@@ -1235,6 +1266,17 @@
             </div>
           </main>
         {:else}
+          {#if editingSavedCredential}
+            <button
+              type="button"
+              class="btn btn-sm min-h-11 self-start {uiTheme === 'eink'
+                ? 'preset-tonal-surface'
+                : 'preset-tonal-primary'}"
+              onclick={() => (editingSavedCredential = false)}
+            >
+              {t('common.back')}
+            </button>
+          {/if}
           <Onboarding
             savedServer={server}
             autoFocus={autoFocusOnboarding}
@@ -1254,6 +1296,7 @@
               disposeActiveNetworkHandoff();
               startupLibrary = null;
               autoFocusOnboarding = false;
+              editingSavedCredential = false;
               staleCredentialRefs = [...nextStaleRefs];
               pendingCleanupJournal = nextCleanupJournal;
               credentialCleanupWarning = nextCleanupWarning;
