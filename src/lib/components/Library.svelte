@@ -167,7 +167,7 @@
     type ReleaseCheckErrorReason,
     type ReleaseCheckResult,
   } from '../github/releases';
-  import { parseKavitaXPath } from '../reader/kavita-xpath';
+  import { parseKavitaXPath, scopeKavitaXPath } from '../reader/kavita-xpath';
   import { chooseOpenProgress, shouldPreferFurthest, toKavitaPageNumber } from '../sync/conflict';
   import { cancelProgressFlush, flushProgress } from '../sync/sync';
   import DiagnosticsPanel from './DiagnosticsPanel.svelte';
@@ -6456,7 +6456,10 @@
         book: resolvedBook,
         url: file.webViewUrl,
         cfi: local?.cfi ?? null,
-        xpath: local || hasOutdatedLocalCopy(resolvedBook) ? null : (remote?.bookScrollId ?? null),
+        xpath:
+          local || hasOutdatedLocalCopy(resolvedBook)
+            ? null
+            : scopeKavitaXPath(remote?.bookScrollId, remote?.pageNum, resolvedBook.pages),
         percentage:
           !local && remote
             ? pageRatio(resolvedBook, remote.pageNum)
@@ -6658,7 +6661,9 @@
       book,
       url,
       cfi: null,
-      xpath: hasOutdatedLocalCopy(book) ? null : (remote.bookScrollId ?? null),
+      xpath: hasOutdatedLocalCopy(book)
+        ? null
+        : scopeKavitaXPath(remote.bookScrollId, remote.pageNum, book.pages),
       percentage: pageRatio(book, remote.pageNum),
     };
   }
@@ -6672,7 +6677,9 @@
       book,
       url,
       cfi: local?.cfi || null,
-      xpath: local?.xpath ?? null,
+      xpath: hasOutdatedLocalCopy(book)
+        ? (local?.xpath ?? null)
+        : scopeKavitaXPath(local?.xpath, local?.serverPageNum, book.pages),
       percentage: local?.percentage ?? null,
     };
   }
@@ -7127,7 +7134,9 @@
       return null;
     }
     return {
-      xpath: hasOutdatedLocalCopy(targetBook) ? null : (remote.bookScrollId ?? null),
+      xpath: hasOutdatedLocalCopy(targetBook)
+        ? null
+        : scopeKavitaXPath(remote.bookScrollId, remote.pageNum, targetBook.pages),
       percentage: pageRatio(targetBook, remote.pageNum),
       accept: async (resolvedCfi) => {
         acceptingRemoteProgress = true;

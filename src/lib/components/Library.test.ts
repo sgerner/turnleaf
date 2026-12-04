@@ -1552,7 +1552,7 @@ describe('Library reading progress helpers and reconciliation flows', () => {
         expect.objectContaining({ pageNum: 50, bookScrollId: '//body/div[1]/p[5]' }),
         null,
       );
-      expectLastReaderOpen(null, '//body/div[1]/p[5]', 0.25);
+      expectLastReaderOpen(null, '//body/DocFragment[51]/body/div[1]/p[5]', 0.25);
 
       await closeReaderView();
       const progressBar = target.querySelector('[data-book-id="book-1"] [role="progressbar"]');

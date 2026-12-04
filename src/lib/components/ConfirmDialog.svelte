@@ -152,7 +152,7 @@
 </script>
 
 <div
-  class="pointer-events-auto fixed inset-0 {zIndexClass} grid place-items-center bg-black/55 p-4"
+  class="confirm-dialog-backdrop pointer-events-auto fixed inset-0 {zIndexClass} grid place-items-center bg-black/55"
   role="presentation"
   {inert}
   in:fade={{ duration: 120 }}
@@ -162,7 +162,7 @@
 >
   <div
     bind:this={dialogElement}
-    class="card preset-filled-surface-50-950 preset-outlined-surface-300-700 max-h-[calc(100dvh-2rem)] w-full max-w-sm min-w-0 overflow-y-auto p-5 break-words shadow-2xl"
+    class="card preset-filled-surface-50-950 preset-outlined-surface-300-700 max-h-full w-full max-w-sm min-w-0 overflow-y-auto p-5 break-words shadow-2xl"
     role="alertdialog"
     aria-modal="true"
     aria-labelledby={titleId}
@@ -229,3 +229,13 @@
     {/if}
   </div>
 </div>
+
+<style>
+  .confirm-dialog-backdrop {
+    grid-template-rows: minmax(0, 1fr);
+    padding-top: max(1rem, env(safe-area-inset-top, 0px), var(--safe-area-inset-top, 0px));
+    padding-right: max(1rem, env(safe-area-inset-right, 0px), var(--safe-area-inset-right, 0px));
+    padding-bottom: max(1rem, env(safe-area-inset-bottom, 0px), var(--safe-area-inset-bottom, 0px));
+    padding-left: max(1rem, env(safe-area-inset-left, 0px), var(--safe-area-inset-left, 0px));
+  }
+</style>
