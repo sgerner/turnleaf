@@ -685,6 +685,26 @@ describe('ReaderSession startup failures', () => {
     }
   });
 
+  it('preserves the original open failure when rendition cleanup also fails', async () => {
+    const on = vi.fn<(event: string, listener: (error: Error) => void) => void>();
+    createBookMock.mockReturnValueOnce({ ...mockBook, on });
+    const originalStarted = mockRendition.started;
+    mockRendition.started = new Promise<void>(() => {});
+    vi.mocked(mockRendition.destroy).mockImplementationOnce(() => {
+      throw new Error('Rendition did not attach');
+    });
+    const session = new ReaderSession('book.epub');
+    try {
+      const pending = open(session);
+      on.mock.calls.find(([event]) => event === 'openFailed')?.[1](new Error('Book open failed'));
+      await expect(pending).rejects.toThrow('Book open failed');
+      expect(mockBook.destroy).toHaveBeenCalled();
+    } finally {
+      mockRendition.started = originalStarted;
+      session.destroy();
+    }
+  });
+
   it('times out when EPUB.js never settles its startup queue', async () => {
     vi.useFakeTimers();
     const originalStarted = mockRendition.started;

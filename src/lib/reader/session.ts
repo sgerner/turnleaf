@@ -8069,7 +8069,12 @@ export class ReaderSession {
     }
     this.resizingViews.clear();
     this.pendingSelectionCancels.clear();
-    this.rendition?.destroy();
+    try {
+      this.rendition?.destroy();
+    } catch {
+      // EPUB.js can throw when teardown precedes attachment of its view manager.
+      // Continue releasing application state and preserve the original open failure.
+    }
     this.resizeObserver?.disconnect();
     this.resizeObserver = null;
     this.viewportSize = null;
