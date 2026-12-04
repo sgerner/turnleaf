@@ -431,7 +431,18 @@ describe('native progress transactions against SQLite', () => {
     const pending = (await database.getPendingSync(server.id))[0]!;
     const startedAt = new Date(Date.parse(pending.updatedAt) + 1000).toISOString();
     const acknowledgedAt = new Date(Date.parse(startedAt) + 1000).toISOString();
-    await database.confirmSync(book.id, acknowledgedAt, pending.revision, pending.updatedAt);
+    const fastServerTime = '2099-01-01T00:00:00.000Z';
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      vi.setSystemTime(acknowledgedAt);
+      await database.confirmSync(book.id, fastServerTime, pending.revision, pending.updatedAt);
+    } finally {
+      vi.useRealTimers();
+    }
+    expect(await database.getReadingState(book.id)).toMatchObject({
+      localSyncedAt: acknowledgedAt,
+      serverUpdatedAt: fastServerTime,
+    });
     expect(await database.getPendingSync(server.id)).toEqual([]);
 
     await database.reconcileBooks(server.id, [{ ...book, pagesRead: 0 }], {
@@ -1574,7 +1585,7 @@ describe('native progress transactions against SQLite', () => {
       'pr330-v8-then-open-then-v15',
       'pr330-v8-then-v11-then-pr328',
       'pr328-only-v8-then-open-then-v15',
-      'pr330-v8-then-v15-then-pr328-and-pr393',
+      'pr330-v8-then-v17-then-pr328-and-pr393',
     ] as const) {
       const modePath = join(directory, `${mode}.sqlite`);
       native.databasePath = modePath;
@@ -1595,7 +1606,7 @@ describe('native progress transactions against SQLite', () => {
         `);
       } else if (
         mode === 'pr330-v8-then-v11-then-pr328' ||
-        mode === 'pr330-v8-then-v15-then-pr328-and-pr393'
+        mode === 'pr330-v8-then-v17-then-pr328-and-pr393'
       ) {
         native.database.exec(`
           ALTER TABLE books ADD COLUMN remote_file_size INTEGER;
@@ -1642,7 +1653,8 @@ describe('native progress transactions against SQLite', () => {
             PRIMARY KEY(book_id, id),
             FOREIGN KEY(book_id) REFERENCES books(id) ON DELETE CASCADE
           );
-          PRAGMA user_version = ${mode === 'pr330-v8-then-v15-then-pr328-and-pr393' ? 15 : 11};
+          ${mode === 'pr330-v8-then-v17-then-pr328-and-pr393' ? 'ALTER TABLE reading_state ADD COLUMN local_synced_at TEXT;' : ''}
+          PRAGMA user_version = ${mode === 'pr330-v8-then-v17-then-pr328-and-pr393' ? 17 : 11};
         `);
       } else {
         native.database.exec(`
@@ -1691,7 +1703,7 @@ describe('native progress transactions against SQLite', () => {
 
       if (
         mode === 'pr330-v8-then-v11-then-pr328' ||
-        mode === 'pr330-v8-then-v15-then-pr328-and-pr393'
+        mode === 'pr330-v8-then-v17-then-pr328-and-pr393'
       ) {
         native.database
           .prepare(
@@ -1729,9 +1741,11 @@ describe('native progress transactions against SQLite', () => {
 
       if (
         mode === 'pr330-v8-then-v11-then-pr328' ||
-        mode === 'pr330-v8-then-v15-then-pr328-and-pr393'
+        mode === 'pr330-v8-then-v17-then-pr328-and-pr393'
       ) {
-        expect(native.database!.prepare('PRAGMA user_version').get()).toEqual({ user_version: 16 });
+        expect(native.database!.prepare('PRAGMA user_version').get()).toEqual({
+          user_version: mode === 'pr330-v8-then-v17-then-pr328-and-pr393' ? 17 : 16,
+        });
         await database.reconcileBooks(server.id, [
           {
             ...book,
@@ -4244,11 +4258,14 @@ describe('native progress transactions against SQLite', () => {
           lastReadAt: '2026-09-07T11:00:00.765Z',
         });
 
+        const accepted = await database.getReadingState(book.id);
+        const acceptedAt = Date.parse(accepted!.localSyncedAt!);
+
         // Older in-flight snapshot keeps 48; newer snapshot applies 65 in both UTC-8 and UTC+9.
         await database.reconcileBooks(
           server.id,
           [{ ...book, pagesRead: 10, lastReadAt: '2026-09-07T09:00:00' }],
-          { preserveMissing: true, snapshotStartedAt: '2026-09-07T10:59:00.000Z' },
+          { preserveMissing: true, snapshotStartedAt: new Date(acceptedAt - 1000).toISOString() },
         );
         expect((await database.getBooks(server.id)).find((b) => b.id === book.id)?.pagesRead).toBe(
           48,
@@ -4257,7 +4274,7 @@ describe('native progress transactions against SQLite', () => {
         await database.reconcileBooks(
           server.id,
           [{ ...book, pagesRead: 65, lastReadAt: '2026-09-07T12:00:00' }],
-          { preserveMissing: true, snapshotStartedAt: '2026-09-07T11:05:00.000Z' },
+          { preserveMissing: true, snapshotStartedAt: new Date(acceptedAt + 1000).toISOString() },
         );
         expect((await database.getBooks(server.id)).find((b) => b.id === book.id)).toMatchObject({
           pagesRead: 65,

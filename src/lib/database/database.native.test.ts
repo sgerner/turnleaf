@@ -1758,7 +1758,16 @@ it('cleans up partially opened connections and avoids returning deleted handles 
   expect(setupEvents.slice(-3)).toEqual(['close', 'closeConnection', 'deleteDatabase:start']);
   setupDelete.release();
   await Promise.all([setupReset, gatedAfterSetupOpen]);
-  expect(setupEvents.slice(-3)).toEqual([
+  expect(setupEvents.slice(-12)).toEqual([
+    'query:PRAGMA busy_timeout = 5000;',
+    "query:PRAGMA table_info('books');",
+    'migrate:ok',
+    "query:PRAGMA index_list('books');",
+    'migrate:ok',
+    expect.stringContaining('query:SELECT key, value FROM preferences'),
+    "query:PRAGMA table_info('sync_queue');",
+    'migrate:ok',
+    'migrate:ok',
     "query:PRAGMA table_info('reading_state');",
     'migrate:ok',
     'migrate:ok',
@@ -1813,7 +1822,16 @@ it('cleans up partially opened connections and avoids returning deleted handles 
   expect(migrateEvents.slice(-3)).toEqual(['close', 'closeConnection', 'deleteDatabase:start']);
   migrateDelete.release();
   await Promise.all([concurrentReset, gatedOpen]);
-  expect(migrateEvents.slice(-3)).toEqual([
+  expect(migrateEvents.slice(-12)).toEqual([
+    'query:PRAGMA busy_timeout = 5000;',
+    "query:PRAGMA table_info('books');",
+    'migrate:ok',
+    "query:PRAGMA index_list('books');",
+    'migrate:ok',
+    expect.stringContaining('query:SELECT key, value FROM preferences'),
+    "query:PRAGMA table_info('sync_queue');",
+    'migrate:ok',
+    'migrate:ok',
     "query:PRAGMA table_info('reading_state');",
     'migrate:ok',
     'migrate:ok',
@@ -2969,7 +2987,7 @@ it('skips all ALTER TABLE ADD COLUMN statements and advances user_version when v
   expect(mocks.db.execute).toHaveBeenNthCalledWith(
     7,
     [
-      'UPDATE reading_state SET local_synced_at=synced_local_updated_at\n        WHERE synced_local_updated_at IS NOT NULL AND local_synced_at IS NULL;',
+      'UPDATE reading_state SET local_synced_at=synced_local_updated_at\n        WHERE local_synced_at IS NULL AND synced_local_updated_at IS NOT NULL;',
       'PRAGMA user_version = 15;',
     ].join('\n'),
     true,

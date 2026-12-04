@@ -3222,6 +3222,7 @@ describe('idempotent v16 schema upgrades, rollback, retry, and restart across ea
       };
 
       await migrateDatabase(adapter);
+      const firstRunQueries = [...queriedStatements];
       // Re-running migrateDatabase at v16 must be a zero-query no-op.
       const queriesBeforeNoop = queriedStatements.length;
       await migrateDatabase(adapter);
@@ -3235,6 +3236,8 @@ describe('idempotent v16 schema upgrades, rollback, retry, and restart across ea
         expect(queriedStatements.some((sql) => sql.includes("PRAGMA table_info('books')"))).toBe(
           true,
         );
+      } else if (startVersion === V14_MIGRATION_VERSION) {
+        expect(firstRunQueries).toEqual(["PRAGMA table_info('reading_state');"]);
       } else {
         expect(queriedStatements.some((sql) => sql.includes("PRAGMA table_info('books')"))).toBe(
           false,

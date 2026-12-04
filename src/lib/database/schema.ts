@@ -337,7 +337,7 @@ export const migrations = [
     statements: `
       ALTER TABLE reading_state ADD COLUMN local_synced_at TEXT;
       UPDATE reading_state SET local_synced_at=synced_local_updated_at
-        WHERE synced_local_updated_at IS NOT NULL AND local_synced_at IS NULL;
+        WHERE local_synced_at IS NULL AND synced_local_updated_at IS NOT NULL;
     `,
   },
   {
