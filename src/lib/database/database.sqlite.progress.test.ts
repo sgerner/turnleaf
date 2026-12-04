@@ -1056,6 +1056,23 @@ describe('native progress transactions against SQLite', () => {
     expect(await database.getPendingSync(server.id)).toEqual([]);
   });
 
+  it('moves an excursion stack with the book and purges it when removing the server', async () => {
+    const database = await importDatabase();
+    const original = { ...book, fileId: 123 };
+    const remapped = { ...original, id: 'server:1:11', chapterId: 11 };
+    const oldKey = `readerReturnStack:${original.id}`;
+    const newKey = `readerReturnStack:${remapped.id}`;
+    const stack = JSON.stringify([{ cfi: 'epubcfi(/6/2!/4/4)', href: 'chapter.xhtml' }]);
+    await database.saveServer(server);
+    await database.reconcileBooks(server.id, [original]);
+    await database.setPreference(oldKey, stack);
+    await database.reconcileBooks(server.id, [remapped]);
+
+    expect(await database.getPreferences([oldKey, newKey])).toEqual(new Map([[newKey, stack]]));
+    await database.removeServer(server.id);
+    expect(await database.getPreferences([oldKey, newKey])).toEqual(new Map());
+  });
+
   it('allows concurrent getBooks, getReadingState, and getPreferences reads during writes without SQLITE_BUSY', async () => {
     const database = await importDatabase();
     await seedDatabase(database);

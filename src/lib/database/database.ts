@@ -601,8 +601,8 @@ interface BrowserSyncQueueRow {
 const BROWSER_STORAGE_KEY = 'turnleaf_browser_database_v1';
 const REKEY_TEMP_PREFIX = '__turnleaf_rekey__:';
 
-function readerPreferenceKeys(bookId: string): [string, string, string] {
-  return [`readerBookmarks:${bookId}`, `readerHistory:${bookId}`, `readerAnnotations:${bookId}`];
+function readerPreferenceKeys(bookId: string): string[] {
+  return READER_PREFERENCE_PREFIXES.map((prefix) => `${prefix}${bookId}`);
 }
 
 interface ExistingBookIdentity {
@@ -2043,7 +2043,7 @@ async function mergeNativeStudyPreferences(
   const requested = new Map<string, Set<ReaderPreferencePrefix>>();
   for (const key of keys) {
     if (values.has(key)) continue;
-    const matched = matchReaderPreferenceKey(key);
+    const matched = matchStudyPreferenceKey(key);
     if (!matched) continue;
     const prefixes = requested.get(matched.bookId) ?? new Set<ReaderPreferencePrefix>();
     prefixes.add(matched.prefix);
@@ -2095,7 +2095,7 @@ async function mergeNativeStudyPreferences(
 
   for (const key of keys) {
     if (values.has(key)) continue;
-    const matched = matchReaderPreferenceKey(key);
+    const matched = matchStudyPreferenceKey(key);
     if (!matched) continue;
     const relationalValue = preferenceRowsToRawValue(
       matched.prefix,
@@ -2159,7 +2159,7 @@ function buildReaderStudyPreferenceTasks(
 ): capTask[] {
   const tasks: capTask[] = [];
   for (const [key, raw] of preferences) {
-    const matched = matchReaderPreferenceKey(key);
+    const matched = matchStudyPreferenceKey(key);
     if (!matched || !isStrictLegacyPreferenceArray(matched.prefix, raw)) continue;
     const migrated = migrateLegacyPreferenceEntries([[key, raw]], new Set([matched.bookId]));
     const previousRaw = previousValues.get(key);
@@ -2375,12 +2375,8 @@ export interface SaveServerOptions {
   expectedCurrentCredentialRef?: string;
 }
 
-function serverScopedPreferencePrefixes(serverId: string): [string, string, string] {
-  return [
-    `${READER_PREFERENCE_PREFIXES[0]}${serverId}:`,
-    `${READER_PREFERENCE_PREFIXES[1]}${serverId}:`,
-    `${READER_PREFERENCE_PREFIXES[2]}${serverId}:`,
-  ];
+function serverScopedPreferencePrefixes(serverId: string): string[] {
+  return READER_PREFERENCE_PREFIXES.map((prefix) => `${prefix}${serverId}:`);
 }
 
 function purgePendingNativeServerPreferences(
@@ -2388,8 +2384,7 @@ function purgePendingNativeServerPreferences(
   clearFilterPrefs: boolean,
   clearIdentityState: boolean,
 ): void {
-  const [bookmarksPrefix, annotationsPrefix, historyPrefix] =
-    serverScopedPreferencePrefixes(serverId);
+  const prefixes = serverScopedPreferencePrefixes(serverId);
   let purgedThroughRevision = preferenceFlushedRevision;
   const removePendingPreference = (key: string) => {
     const pending = pendingNativePreferences.get(key);
@@ -2408,11 +2403,7 @@ function purgePendingNativeServerPreferences(
     removePendingPreference('pendingServerIdentityGate');
   }
   for (const key of [...pendingNativePreferences.keys()]) {
-    if (
-      key.startsWith(bookmarksPrefix) ||
-      key.startsWith(annotationsPrefix) ||
-      key.startsWith(historyPrefix)
-    ) {
+    if (prefixes.some((prefix) => key.startsWith(prefix))) {
       removePendingPreference(key);
     }
   }
@@ -2429,8 +2420,7 @@ function purgeBrowserServerData(
   serverId: string,
   clearActiveServer: boolean,
 ): boolean {
-  const [bookmarksPrefix, annotationsPrefix, historyPrefix] =
-    serverScopedPreferencePrefixes(serverId);
+  const prefixes = serverScopedPreferencePrefixes(serverId);
   const matchesActiveServer = clearActiveServer && state.serverConfig?.id === serverId;
   const canClearFilterPrefs = !state.serverConfig || state.serverConfig.id === serverId;
   const matchingBookIds = new Set(
@@ -2445,12 +2435,7 @@ function purgeBrowserServerData(
   const hasMatchingPrefs =
     (canClearFilterPrefs &&
       SERVER_SCOPED_PREFERENCE_KEYS.some((key) => Object.hasOwn(state.preferences, key))) ||
-    Object.keys(state.preferences).some(
-      (key) =>
-        key.startsWith(bookmarksPrefix) ||
-        key.startsWith(annotationsPrefix) ||
-        key.startsWith(historyPrefix),
-    );
+    Object.keys(state.preferences).some((key) => prefixes.some((prefix) => key.startsWith(prefix)));
   const hasMatchingShelves =
     Object.hasOwn(state.serverLibraries, serverId) || Object.hasOwn(state.shelves, serverId);
   if (
@@ -2486,11 +2471,7 @@ function purgeBrowserServerData(
     }
   }
   for (const key of Object.keys(state.preferences)) {
-    if (
-      key.startsWith(bookmarksPrefix) ||
-      key.startsWith(annotationsPrefix) ||
-      key.startsWith(historyPrefix)
-    ) {
+    if (prefixes.some((prefix) => key.startsWith(prefix))) {
       delete state.preferences[key];
     }
   }
@@ -2509,8 +2490,7 @@ function purgeBrowserServerData(
 }
 
 function removeServerTasks(serverId: string): capTask[] {
-  const [bookmarksPrefix, annotationsPrefix, historyPrefix] =
-    serverScopedPreferencePrefixes(serverId);
+  const prefixes = serverScopedPreferencePrefixes(serverId);
   return [
     {
       statement: `DELETE FROM preferences
@@ -2521,29 +2501,22 @@ function removeServerTasks(serverId: string): capTask[] {
               OR NOT EXISTS (SELECT 1 FROM server_config)
             )
           )
-          OR substr(key, 1, length(?)) = ?
-          OR substr(key, 1, length(?)) = ?
-          OR substr(key, 1, length(?)) = ?
+          ${prefixes.map(() => 'OR substr(key, 1, length(?)) = ?').join(' ')}
           OR key IN (
             SELECT 'readerBookmarks:' || id FROM books WHERE server_id=?
             UNION ALL
             SELECT 'readerAnnotations:' || id FROM books WHERE server_id=?
             UNION ALL
             SELECT 'readerHistory:' || id FROM books WHERE server_id=?
+            UNION ALL
+            SELECT 'readerReturnStack:' || id FROM books WHERE server_id=?
           )`,
       values: [
         SERVER_SCOPED_PREFERENCE_KEYS[0],
         SERVER_SCOPED_PREFERENCE_KEYS[1],
         serverId,
-        bookmarksPrefix,
-        bookmarksPrefix,
-        annotationsPrefix,
-        annotationsPrefix,
-        historyPrefix,
-        historyPrefix,
-        serverId,
-        serverId,
-        serverId,
+        ...prefixes.flatMap((prefix) => [prefix, prefix]),
+        ...prefixes.map(() => serverId),
       ],
     },
     {
@@ -3609,7 +3582,7 @@ function moveBookIdentityTasks(
   const tasks: capTask[] = [];
   if (clearTargetPreferences) {
     tasks.push({
-      statement: `DELETE FROM preferences WHERE key IN (?, ?, ?)
+      statement: `DELETE FROM preferences WHERE key IN (?, ?, ?, ?)
         AND EXISTS (SELECT 1 FROM books WHERE id = ?)`,
       values: [...readerPreferenceKeys(targetId), sourceId],
     });
@@ -3631,7 +3604,7 @@ function moveBookIdentityTasks(
     {
       statement: `UPDATE OR REPLACE preferences
         SET key = substr(key, 1, instr(key, ':')) || ?
-        WHERE key IN (?, ?, ?)`,
+        WHERE key IN (?, ?, ?, ?)`,
       values: [targetId, ...readerPreferenceKeys(sourceId)],
     },
   );
@@ -3653,7 +3626,7 @@ function moveBookIdentityTasks(
 function evictBookIdentityTasks(serverId: string, bookId: string): capTask[] {
   return [
     {
-      statement: `DELETE FROM preferences WHERE key IN (?, ?, ?)
+      statement: `DELETE FROM preferences WHERE key IN (?, ?, ?, ?)
         AND EXISTS (SELECT 1 FROM books WHERE id = ? AND server_id = ?)`,
       values: [...readerPreferenceKeys(bookId), bookId, serverId],
     },
@@ -3741,6 +3714,7 @@ function sqlOnlyIdentityTasks(serverId: string, incomingBooks: readonly BookReco
               SELECT 'readerBookmarks:' AS prefix
               UNION ALL SELECT 'readerHistory:'
               UNION ALL SELECT 'readerAnnotations:'
+              UNION ALL SELECT 'readerReturnStack:'
             )
             JOIN (SELECT id FROM books WHERE id = ${matchSubquery}) AS matched
           )`,
@@ -3960,7 +3934,8 @@ const retainedBookCondition = `(download_path IS NOT NULL OR download_status='av
     WHERE preferences.key IN (
       'readerBookmarks:' || books.id,
       'readerAnnotations:' || books.id,
-      'readerHistory:' || books.id
+      'readerHistory:' || books.id,
+      'readerReturnStack:' || books.id
     )
     AND TRIM(preferences.value) NOT IN ('', '[]')
   ))`;
@@ -4705,8 +4680,11 @@ export async function reconcileBooksInTransaction(
           UNION ALL
           SELECT 'readerHistory:' || id FROM books
             WHERE server_id=? AND remote_available=0 AND NOT ${effectiveRetainedCondition}
+          UNION ALL
+          SELECT 'readerReturnStack:' || id FROM books
+            WHERE server_id=? AND remote_available=0 AND NOT ${effectiveRetainedCondition}
         )`,
-        values: [serverId, serverId, serverId],
+        values: [serverId, serverId, serverId, serverId],
       });
       tasks.push({
         statement: `DELETE FROM books WHERE server_id=? AND remote_available=0
@@ -6442,11 +6420,12 @@ export async function removeDownloads(bookIds: readonly string[]): Promise<void>
           statement: `DELETE FROM preferences WHERE key IN (
             'readerBookmarks:' || ?,
             'readerAnnotations:' || ?,
-            'readerHistory:' || ?
+            'readerHistory:' || ?,
+            'readerReturnStack:' || ?
           ) AND EXISTS (
             SELECT 1 FROM books WHERE id=? AND remote_available=0 AND NOT ${effectiveRetainedCondition}
           )`,
-          values: [effectiveId, effectiveId, effectiveId, effectiveId],
+          values: [effectiveId, effectiveId, effectiveId, effectiveId, effectiveId],
         },
         {
           statement: `DELETE FROM books WHERE id=? AND remote_available=0 AND NOT ${effectiveRetainedCondition}`,
@@ -6590,6 +6569,13 @@ function matchReaderPreferenceKey(
   return null;
 }
 
+function matchStudyPreferenceKey(key: string) {
+  const match = matchReaderPreferenceKey(key);
+  return match && match.prefix !== 'readerReturnStack:'
+    ? { prefix: match.prefix, bookId: match.bookId }
+    : null;
+}
+
 function enqueuePreferenceFlushOnConnection(db: SQLiteDBConnection, generation: number): void {
   void enqueueNativeWrite(async () => {
     if (scheduledPreferenceFlushGeneration === generation) {
@@ -6619,9 +6605,9 @@ function enqueuePreferenceFlushOnConnection(db: SQLiteDBConnection, generation: 
     try {
       const batchValues = new Map<string, string>();
       const previousValues = new Map<string, string | undefined>();
-      const hasReaderPreference = [...snapshot.keys()].some((key) => matchReaderPreferenceKey(key));
+      const hasStudyPreference = [...snapshot.keys()].some((key) => matchStudyPreferenceKey(key));
       const studyStorageEnabled =
-        hasReaderPreference &&
+        hasStudyPreference &&
         ((await db.getVersion()).version ?? 0) >= STUDY_STORAGE_MIGRATION_VERSION;
       for (const [key, entry] of snapshot) {
         const parsed = recentLineageRemaps.size > 0 ? matchReaderPreferenceKey(key) : null;
@@ -6650,7 +6636,7 @@ function enqueuePreferenceFlushOnConnection(db: SQLiteDBConnection, generation: 
         }
         if (
           studyStorageEnabled &&
-          matchReaderPreferenceKey(resolvedKey) &&
+          matchStudyPreferenceKey(resolvedKey) &&
           !previousValues.has(resolvedKey)
         ) {
           const existingRows = await db.query('SELECT value FROM preferences WHERE key=?', [

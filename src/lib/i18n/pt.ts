@@ -545,6 +545,13 @@ export const pt: PartialMessages = {
   'reader.nextPage': 'Próxima página',
   'reader.showControls': 'Mostrar controles de leitura',
   'reader.hideControls': 'Ocultar controles de leitura',
+  'reader.excursionControlsAriaLabel': 'Controles de salto de leitura',
+  'reader.excursionReturn': 'Voltar',
+  'reader.excursionReturnCount': 'Voltar ({count})',
+  'reader.excursionReturnAriaLabel': 'Voltar ao local de leitura anterior',
+  'reader.excursionReturnCountAriaLabel': 'Voltar ({count}) ao local de leitura anterior',
+  'reader.excursionStay': 'Ficar',
+  'reader.excursionStayAriaLabel': 'Ficar nesta página e salvar a posição de leitura',
   'reader.returnToLinkAriaLabel': 'Voltar ao link de origem',
   'reader.returnToLink': 'Voltar ao link',
   'reader.returnToPreviousAriaLabel': 'Voltar à posição de leitura anterior',
@@ -760,7 +767,7 @@ export const pt: PartialMessages = {
   'reader.error.linkLocationUnavailable':
     'O local anterior a este link não está mais disponível no EPUB atual.',
   'reader.error.previousLocationUnavailable':
-    'A posição de leitura anterior não está mais disponível no EPUB atual.',
+    'O local de leitura anterior não está mais disponível no EPUB atual.',
   'reader.error.pageDisplayFailed': 'Esta página não pôde ser exibida. Tente reabrir o livro.',
 
   // Reader illustration viewer

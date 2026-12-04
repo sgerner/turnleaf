@@ -267,8 +267,9 @@ vi.mock('../reader/session', async (importOriginal) => {
     ReaderSession: class MockReaderSession {
       open = vi.fn(async (...args: Parameters<SessionModule.ReaderSession['open']>) => {
         realReaderSessionHandlers.onRelocated = args[5];
+        return false;
       });
-      displayCfi = vi.fn(async (_cfi: string, origin: 'navigation' | 'search' = 'navigation') => {
+      displayCfi = vi.fn(async (_cfi: string, origin: 'jump' | 'return' | 'search' = 'jump') => {
         if (realReaderSessionHandlers.displayCfiLocation) {
           realReaderSessionHandlers.onRelocated?.(
             realReaderSessionHandlers.displayCfiLocation,
