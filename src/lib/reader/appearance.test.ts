@@ -43,7 +43,7 @@ describe('appearance serialization', () => {
     ).toMatchObject({
       fontSize: 34,
       lineHeight: 1.2,
-      paragraphSpacing: 1.5,
+      paragraphSpacing: 2,
       letterSpacing: 0.2,
       wordSpacing: 0.25,
       margin: 56,
@@ -188,4 +188,9 @@ describe('appearance serialization', () => {
     expect(parseAppearance('{"volumeButtons":true}').volumeButtons).toBe(true);
     expect(parseAppearance('{"volumeButtons":false}').volumeButtons).toBe(false);
   });
+});
+
+it('preserves paragraph indent and clamps it at two em', () => {
+  expect(parseAppearance('{"textIndent":1.25}').textIndent).toBe(1.25);
+  expect(parseAppearance('{"textIndent":8}').textIndent).toBe(2);
 });

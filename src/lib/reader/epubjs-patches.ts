@@ -122,13 +122,15 @@ export function expandRenditionViewForContents(
   const matchingView = views.find((view) => view?.contents === contents);
   if (!matchingView || !matchingView.iframe || matchingView.stopExpanding) return;
 
-  const previousWidth = matchingView.width();
+  const axis = matchingView.settings?.axis ?? matchingView.axis;
+  const previousSize = axis === 'vertical' ? matchingView.height() : matchingView.width();
   matchingView.expand();
+  const nextSize = axis === 'vertical' ? matchingView.height() : matchingView.width();
 
   if (
     targetCfi &&
     matchingView.displayed &&
-    matchingView.width() !== previousWidth &&
+    nextSize !== previousSize &&
     targetMatchesSection(targetCfi, matchingView.section)
   ) {
     const manager = (rendition as { manager?: DefaultViewManager }).manager;
@@ -156,6 +158,7 @@ function updateLockedDimensions(view: IframeView, width: number, height: number)
     if (isNumber(width)) view.lockedWidth = width - elBorders.width - iframeBorders.width;
   } else if (isNumber(width)) {
     view.lockedWidth = width - elBorders.width - iframeBorders.width;
+    view.lockedHeight = undefined;
   }
 }
 
@@ -525,11 +528,19 @@ export function installEpubjsPatches(): void {
 
     if (!this.contents) return;
 
-    if (this.iframe && isNumber(this.lockedHeight) && this.lockedHeight > 0) {
-      this.iframe.style.height = `${this.lockedHeight}px`;
-      this.element.style.height = `${this.lockedHeight}px`;
+    const axis = this.settings.axis ?? this.axis;
+    if (this.iframe) {
+      if (axis === 'vertical' && this.layout?.name !== 'pre-paginated') {
+        if (isNumber(this.lockedWidth) && this.lockedWidth > 0) {
+          this.iframe.style.width = `${this.lockedWidth}px`;
+          this.element.style.width = `${this.lockedWidth}px`;
+        }
+      } else if (isNumber(this.lockedHeight) && this.lockedHeight > 0) {
+        this.iframe.style.height = `${this.lockedHeight}px`;
+        this.element.style.height = `${this.lockedHeight}px`;
+      }
     }
-    this.layout.format(this.contents, this.section, this.settings.axis ?? this.axis);
+    this.layout.format(this.contents, this.section, axis);
     this._needsReframe = true;
     this.expand();
   };
@@ -584,8 +595,10 @@ export function installEpubjsPatches(): void {
 
     this._stageSize = stageSize;
     this._bounds = this.bounds();
-    const hadUndisplayedViews = displayedBefore.length === 0 && (this.views?.length ?? 0) > 0;
-    if (hadUndisplayedViews) {
+    const shouldClearInFlightViews =
+      (displayedBefore.length === 0 || Boolean(rendition?.displaying)) &&
+      (this.views?.length ?? 0) > 0;
+    if (shouldClearInFlightViews) {
       const pendingViews = Array.isArray(this.views._views)
         ? [...(this.views._views as IframeView[])]
         : [];
@@ -616,7 +629,7 @@ export function installEpubjsPatches(): void {
       }
     }
 
-    const markAbortedInFlight = Boolean(hadUndisplayedViews && isBusy && rendition);
+    const markAbortedInFlight = Boolean(shouldClearInFlightViews && isBusy && rendition);
     if (markAbortedInFlight && rendition) {
       rendition._abortedInFlightDisplayOnResize = true;
     }
@@ -795,18 +808,23 @@ export function installEpubjsPatches(): void {
     const queuedLength = Array.isArray((this.q as SettleableQueue | undefined)?._q)
       ? ((this.q as SettleableQueue)._q?.length ?? 0)
       : 0;
-    const isBusy =
-      Boolean(this.displaying) ||
-      Boolean(this._abortedInFlightDisplayOnResize) ||
-      (this._navigationCount ?? 0) > 0 ||
-      queuedLength > 0;
-    if (isBusy) return;
+    if ((this._navigationCount ?? 0) > 0 || queuedLength > 0) return;
+
+    const manager = this.manager as DefaultViewManager | undefined;
+    const displayedViews = (manager?.views?.displayed?.() ?? []) as IframeView[];
+
+    if (Boolean(this.displaying) || Boolean(this._abortedInFlightDisplayOnResize)) {
+      if (displayedViews.length === 0 && this.location?.start?.cfi) {
+        const restoreCfi = epubcfi || getRenditionResizeTargetCfi(this) || this.location.start.cfi;
+        this._nextDisplayIsResizeRestore = true;
+        void this.display(restoreCfi);
+      }
+      return;
+    }
 
     const hasFreshLocation = (this._reportedLocationEpoch ?? 0) === (this._locationEpoch ?? 0);
     const fallbackLocationCfi = hasFreshLocation ? this.location?.start?.cfi : undefined;
     const targetCfi = epubcfi || getRenditionResizeTargetCfi(this) || fallbackLocationCfi;
-    const manager = this.manager as DefaultViewManager | undefined;
-    const displayedViews = (manager?.views?.displayed?.() ?? []) as IframeView[];
 
     if (displayedViews.length > 0) {
       const matchesMountedSection =

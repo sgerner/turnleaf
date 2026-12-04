@@ -249,8 +249,8 @@ declare module 'epubjs/src/managers/views/iframe' {
     stopExpanding?: boolean;
     _expanding?: boolean;
     _needsReframe?: boolean;
-    lockedWidth?: number;
-    lockedHeight?: number;
+    lockedWidth?: number | undefined;
+    lockedHeight?: number | undefined;
     _width?: number | null;
     _height?: number | null;
     _textWidth?: number | null;
