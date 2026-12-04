@@ -9,8 +9,12 @@ export interface MockTocItem {
 export interface MockSpineSection {
   href: string;
   index: number;
-  load?: (() => void) | undefined;
-  unload?: (() => void) | undefined;
+  document?: Document;
+  contents?: Element;
+  load?: () => Promise<unknown>;
+  render?: () => Promise<string>;
+  unload?: () => void;
+  cfiFromRange?: (range: Range) => string;
 }
 
 type HookTask = (...args: unknown[]) => unknown;
@@ -88,7 +92,7 @@ export function createMockEpubHarness(options: MockEpubHarnessOptions = {}) {
     location: undefined as { start: { cfi: string } } | undefined,
     themes: { register: vi.fn(), select: vi.fn() },
     annotations: { highlight: vi.fn(), remove: vi.fn() },
-    getRange: vi.fn<(...args: unknown[]) => unknown>(),
+    getRange: vi.fn(),
     getContents: vi.fn(defaultGetContents),
     setContents(next: unknown[]) {
       loadedContents = next;
@@ -168,7 +172,7 @@ export function createMockEpubHarness(options: MockEpubHarnessOptions = {}) {
     rendition.destroy.mockReset();
     delete (rendition as { views?: unknown }).views;
 
-    spine.hooks.content = createMockSpineContentHook();
+    spine.hooks = { content: createMockSpineContentHook() };
     spine.sections = [...initialSections];
     spine.each.mockReset();
     spine.each.mockImplementation(defaultSpineEach);

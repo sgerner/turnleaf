@@ -1552,7 +1552,7 @@ describe('Library reading progress helpers and reconciliation flows', () => {
         expect.objectContaining({ pageNum: 50, bookScrollId: '//body/div[1]/p[5]' }),
         null,
       );
-      expectLastReaderOpen(null, '//body/div[1]/p[5]', 0.25);
+      expectLastReaderOpen(null, '//body/DocFragment[51]/body/div[1]/p[5]', 0.25);
 
       await closeReaderView();
       const progressBar = target.querySelector('[data-book-id="book-1"] [role="progressbar"]');
@@ -1565,7 +1565,7 @@ describe('Library reading progress helpers and reconciliation flows', () => {
       });
     });
 
-    it('resolves completed remote progress to ratio 1, clamps pagesRead to book.pages, and falls back when lastModifiedUtc is omitted', async () => {
+    it('clamps remote ratio to 0.999, clamps pagesRead to book.pages, and falls back when lastModifiedUtc is omitted', async () => {
       currentBooks = [makeBook({ pages: 200, pagesRead: 20, lastReadAt: null })];
       getReadingStateMock.mockResolvedValue(null);
       const remoteWithoutTimestamp: KavitaProgress = {
@@ -1583,7 +1583,7 @@ describe('Library reading progress helpers and reconciliation flows', () => {
       await openFirstVisibleBook();
       const afterIso = new Date().toISOString();
 
-      expectLastReaderOpen(null, null, 1);
+      expectLastReaderOpen(null, null, 0.999);
 
       // Completed book (pagesRead clamped to 200) is hidden by hideCompleted until toggled
       await closeReaderView();
@@ -1746,7 +1746,7 @@ describe('Library reading progress helpers and reconciliation flows', () => {
       await closeReaderView();
       openSessionMock.mockClear();
 
-      // Toggle hideCompleted off so the completed book (pagesRead >= pages) can be opened -> resolves to 1
+      // Toggle hideCompleted off so the completed book (pagesRead >= pages) can be opened -> clamped to 0.999
       toggleHideCompletedFilter();
       const completedOpen = target.querySelector<HTMLButtonElement>(
         '[data-book-id="book-done"] [data-book-open]',
@@ -1757,7 +1757,7 @@ describe('Library reading progress helpers and reconciliation flows', () => {
       await vi.waitFor(() => {
         expect(openSessionMock).toHaveBeenCalledTimes(1);
       });
-      expectLastReaderOpen(null, null, 1);
+      expectLastReaderOpen(null, null, 0.999);
     });
   });
 
@@ -1855,7 +1855,7 @@ describe('Library reading progress helpers and reconciliation flows', () => {
         1,
         '2026-04-14T10:00:00.000Z',
       );
-      expectLastReaderOpen(null, null, 1);
+      expectLastReaderOpen(null, '//body/div[1]/p[120]', 0.999);
 
       // Closing Reader reflects reactive completion state in Library (hidden until hideCompleted is toggled)
       await closeReaderView();
@@ -1869,7 +1869,7 @@ describe('Library reading progress helpers and reconciliation flows', () => {
       expect(state.lastReadAt! >= beforeIso && state.lastReadAt! <= afterIso).toBe(true);
     });
 
-    it('resolves completed remote ratio to 1 and updates book progress when syncing latest inside Reader', async () => {
+    it('clamps remote ratio and updates book progress when syncing latest inside Reader', async () => {
       currentBooks = [
         makeBook({ pages: 200, pagesRead: 40, lastReadAt: '2026-01-02T00:00:00.000Z' }),
       ];
@@ -1921,7 +1921,7 @@ describe('Library reading progress helpers and reconciliation flows', () => {
       confirmButton.click();
 
       await vi.waitFor(() => {
-        expect(displayServerPercentageMock).toHaveBeenCalledWith(1);
+        expect(displayServerPercentageMock).toHaveBeenCalledWith(0.999);
         expect(saveRemoteProgressMock).toHaveBeenCalledWith(
           expect.objectContaining({ id: 'book-1' }),
           expect.objectContaining({ pageNum: 210 }),

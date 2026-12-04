@@ -2,11 +2,17 @@
 
 ## Unreleased
 
-- fix: align EPUB reading progress sync with Kavita's zero-based ProgressDto contract and guard chapter-zero bootstrap across storage resets
+- fix: restore chapter-scoped EPUB body locations saved by Kavita Web.
+
+- feat: return from nested EPUB jumps or choose to stay and save the new reading position.
 
 - fix: use client sync timestamps when reconciling reading progress with refreshed catalogs.
 
 - fix: persist cover presence in SQLite and cache 404 cover misses
+
+- fix(reader): restore reserved-gutter top reveal without intercepting EPUB text
+
+- fix: standardize native system bars on Capacitor SystemBars
 
 - fix: keep saved sync errors translated after restarting Turnleaf
 
@@ -111,6 +117,7 @@
 - fix: settle canceled Kavita reads during native requests and transport checks
 
 - feat: follow Android per-app languages and preserve scripts in library search
+
 - fix: verify SQLite locks and handle closure during cold reset
 - feat: continue EPUB search results in bounded batches
 - feat: share the language selector and follow system language changes
@@ -123,6 +130,7 @@
 - feat: track the active EPUB chapter and focus it when opening Contents
 - fix: round reader page margins and cover delayed cutout inset reflows
 - perf(i18n): lazy-load non-English locale dictionaries at startup
+
 - fix: retain the reading anchor across appearance changes and bound resize retries
 - fix: apply EPUB appearance before layout and preserve final queued reading progress
 - fix: speed up startup and use dark-aware native splash screens

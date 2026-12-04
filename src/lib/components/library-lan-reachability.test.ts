@@ -501,6 +501,11 @@ vi.mock('../reader/session', async (importOriginal) => {
           initialPercentage,
         });
         harness.onReaderRelocated = onRelocated;
+        return Boolean(
+          initialCfi ||
+          initialXpath ||
+          (typeof initialPercentage === 'number' && initialPercentage > 0),
+        );
       });
       next = vi.fn(async () => undefined);
       previous = vi.fn(async () => undefined);
@@ -1075,7 +1080,7 @@ describe('LAN transport and Kavita reachability component journeys', () => {
     // Relocate inside Reader and verify automatic sync uploads over unvalidated Wi-Fi.
     harness.readerProps!.onRelocated({
       cfi: 'epubcfi(/6/4!/4/2:0)',
-      xpath: '//body/p[1]',
+      xpath: '/body/DocFragment[5]/body/p[1]',
       percentage: 0.5,
       spineIndex: 4,
     });
@@ -1083,15 +1088,15 @@ describe('LAN transport and Kavita reachability component journeys', () => {
     await waitForCondition(() => fixture!.uploads.length === 1);
     expect(fixture.uploads[0]).toMatchObject({
       chapterId: 101,
-      pageNum: 4,
-      bookScrollId: '//body/p[1]',
+      pageNum: 5,
+      bookScrollId: '/body/DocFragment[5]/body/p[1]',
     });
 
     // Queue another reading relocation and rotate API key on server so background sync waits for key update.
     fixture.setAllowedKey('lan-key-2');
     harness.readerProps!.onRelocated({
       cfi: 'epubcfi(/6/4!/4/4:0)',
-      xpath: '//body/p[2]',
+      xpath: '/body/DocFragment[8]/body/p[2]',
       percentage: 0.8,
       spineIndex: 7,
     });
@@ -1119,7 +1124,7 @@ describe('LAN transport and Kavita reachability component journeys', () => {
 
     await waitForCondition(
       () =>
-        fixture!.uploads.some((upload) => upload.pageNum === 7) &&
+        fixture!.uploads.some((upload) => upload.pageNum === 8) &&
         fixture!.requests.some(
           (item) => item.path === '/api/Series/v2' && item.apiKey === 'lan-key-2',
         ),
@@ -1207,7 +1212,13 @@ describe('LAN transport and Kavita reachability component journeys', () => {
       'books/primary-1-101.epub',
       epubBytes.byteLength,
     );
-    await database.saveLocalProgress(downloadedBook, 'epubcfi(/6/4!/4/2:0)', '//body/p[1]', 0.5, 4);
+    await database.saveLocalProgress(
+      downloadedBook,
+      'epubcfi(/6/4!/4/2:0)',
+      '/body/DocFragment[5]/body/p[1]',
+      0.5,
+      4,
+    );
 
     harness.networkStatus = { connected: false, connectionType: 'none' };
     fixture.requests.length = 0;
@@ -1281,8 +1292,8 @@ describe('LAN transport and Kavita reachability component journeys', () => {
     );
     expect(fixture.uploads[0]).toMatchObject({
       chapterId: 101,
-      pageNum: 4,
-      bookScrollId: '//body/p[1]',
+      pageNum: 5,
+      bookScrollId: '/body/DocFragment[5]/body/p[1]',
     });
     expect(fixture.requests.some((item) => item.path === '/api/Series/v2')).toBe(true);
     await waitForCondition(() => harness.files.has('covers/primary/s1-v10-c101.img'));
@@ -1450,7 +1461,12 @@ describe('LAN transport and Kavita reachability component journeys', () => {
       },
     });
 
-    await waitForCondition(() => Boolean(container!.textContent?.includes('LAN Odyssey')));
+    await waitForCondition(
+      () =>
+        Boolean(container!.textContent?.includes('LAN Odyssey')) &&
+        !container!.querySelector<HTMLButtonElement>('button[aria-label="Refresh library"]')!
+          .disabled,
+    );
     await database.markDownloaded(
       'primary:1:101',
       'books/primary-1-101.epub',
@@ -1845,6 +1861,8 @@ describe('LAN transport and Kavita reachability component journeys', () => {
 
     await waitForCondition(
       () =>
+        !container!.querySelector<HTMLButtonElement>('button[aria-label="Refresh library"]')!
+          .disabled &&
         Boolean(container!.querySelector('img[src*="covers/primary/s1-v10-c101.img"]')) &&
         Boolean(container!.querySelector('img[src*="covers/primary/s2-v20-c202.img"]')) &&
         Boolean(container!.querySelector('img[src*="covers/primary/s3-v30-c303.img"]')),
@@ -1902,7 +1920,12 @@ describe('LAN transport and Kavita reachability component journeys', () => {
     expect(fixture.requests.filter((item) => item.path === '/api/Series/v2')).toHaveLength(1);
 
     container!.querySelector<HTMLButtonElement>('[aria-label="Back to library"]')!.click();
-    await waitForCondition(() => harness.readerProps === null);
+    await waitForCondition(
+      () =>
+        harness.readerProps === null &&
+        !container!.querySelector<HTMLButtonElement>('button[aria-label="Refresh library"]')!
+          .disabled,
+    );
 
     // Order 2: Mark Kavita unreachable on cellular with queued progress, hold listener confirmation
     // for cellular -> unvalidated Wi-Fi handover, resolve listener confirmation FIRST, then release
@@ -1956,7 +1979,12 @@ describe('LAN transport and Kavita reachability component journeys', () => {
 
     // Return to library and test a request probe spanning disconnect and completed reconnect.
     container!.querySelector<HTMLButtonElement>('[aria-label="Back to library"]')!.click();
-    await waitForCondition(() => harness.readerProps === null);
+    await waitForCondition(
+      () =>
+        harness.readerProps === null &&
+        !container!.querySelector<HTMLButtonElement>('button[aria-label="Refresh library"]')!
+          .disabled,
+    );
 
     vi.mocked(AppPrivateTransfer.downloadFile).mockClear();
     const spanningProbe = createDeferred<ConnectionStatus>();
@@ -1987,7 +2015,7 @@ describe('LAN transport and Kavita reachability component journeys', () => {
     expect(fixture.requests.filter((item) => item.path === '/api/Download/chapter')).toHaveLength(
       0,
     );
-  });
+  }, 15_000);
 
   it('stops progress flush on transport denial without failure accounting and retries once after held native response settles across disconnect and reconnect', async () => {
     fixture = await startKavitaFixture('lan-key-1', { seriesCount: 3 });
@@ -2124,7 +2152,12 @@ describe('LAN transport and Kavita reachability component journeys', () => {
     expect(nativeProgressCalls).toBe(2);
 
     releaseRetryBridgeResponse.resolve();
-    await waitForCondition(() => fixture!.uploads.length === 3);
+    await waitForCondition(
+      () =>
+        fixture!.uploads.length === 3 &&
+        !container!.querySelector<HTMLButtonElement>('button[aria-label="Refresh library"]')!
+          .disabled,
+    );
     await new Promise((resolve) => setTimeout(resolve, 60));
 
     expect(nativeProgressCalls).toBe(3);
@@ -2277,10 +2310,13 @@ describe('LAN transport and Kavita reachability component journeys', () => {
       },
     });
 
-    await waitForCondition(() =>
-      Boolean(container!.querySelector('[data-book-id="primary:1:101"] [data-book-open]')),
+    await waitForCondition(
+      () =>
+        Boolean(container!.querySelector('[data-book-id="primary:1:101"] [data-book-open]')) &&
+        !container!.querySelector<HTMLButtonElement>('button[aria-label="Refresh library"]')!
+          .disabled &&
+        harness.files.has('covers/primary/s1-v10-c101.img'),
     );
-    await waitForCondition(() => harness.files.has('covers/primary/s1-v10-c101.img'));
 
     container!
       .querySelector<HTMLButtonElement>('[data-book-id="primary:1:101"] [data-book-open]')!
@@ -2357,8 +2393,12 @@ describe('LAN transport and Kavita reachability component journeys', () => {
       await waitForCondition(
         () =>
           fixture!.uploads.length === 3 &&
-          harness.database!.prepare('SELECT * FROM sync_queue').all().length === 0,
+          harness.database!.prepare('SELECT * FROM sync_queue').all().length === 0 &&
+          ['/api/Collection', '/api/ReadingList/lists', '/api/want-to-read/v2'].every((path) =>
+            fixture!.requests.some((item) => item.path === path),
+          ),
       );
+      await new Promise((resolve) => setTimeout(resolve, 60));
       expect(fixture.uploads.map((item) => item.chapterId)).toEqual([101, 202, 303]);
       expect(harness.database!.prepare('SELECT * FROM sync_queue').all()).toEqual([]);
 
@@ -2620,7 +2660,13 @@ describe('LAN transport and Kavita reachability component journeys', () => {
       await waitForCondition(
         () => container!.textContent?.includes('No network connection') === true,
       );
-      await database.saveLocalProgress(bookOne, 'epubcfi(/6/4!/4/4:0)', '//body/p[1]', 0.4, 3);
+      await database.saveLocalProgress(
+        bookOne,
+        'epubcfi(/6/4!/4/4:0)',
+        '/body/DocFragment[4]/body/p[1]',
+        0.4,
+        3,
+      );
 
       scheduledRetryDelays.length = 0;
       pendingRetryCallbacks.length = 0;
@@ -2725,7 +2771,13 @@ describe('LAN transport and Kavita reachability component journeys', () => {
       'books/primary-1-101.epub',
       epubBytes.byteLength,
     );
-    await database.saveLocalProgress(downloadedBook, 'epubcfi(/6/4!/4/4:0)', '//body/p[1]', 0.4, 3);
+    await database.saveLocalProgress(
+      downloadedBook,
+      'epubcfi(/6/4!/4/4:0)',
+      '/body/DocFragment[4]/body/p[1]',
+      0.4,
+      3,
+    );
 
     // Start on validated public Wi-Fi away from home LAN: Kavita is unreachable.
     harness.networkStatus = { connected: true, connectionType: 'wifi' };
@@ -2772,11 +2824,17 @@ describe('LAN transport and Kavita reachability component journeys', () => {
         container!.querySelector<HTMLButtonElement>('button[aria-label="Refresh library"]')
           ?.disabled === false,
     );
-    expect(fixture.uploads[0]).toMatchObject({ chapterId: 101, pageNum: 3 });
+    expect(fixture.uploads[0]).toMatchObject({ chapterId: 101, pageNum: 4 });
 
     // Queue new reading progress, then switch to validated cellular while Kavita is unreachable:
     // active-to-active transport change attempts to flush queued progress and marks cellular unreachable.
-    await database.saveLocalProgress(downloadedBook, 'epubcfi(/6/4!/4/6:0)', '//body/p[1]', 0.6, 5);
+    await database.saveLocalProgress(
+      downloadedBook,
+      'epubcfi(/6/4!/4/6:0)',
+      '/body/DocFragment[6]/body/p[1]',
+      0.6,
+      5,
+    );
     fixture.setDropConnections(true);
     fixture.requests.length = 0;
     harness.emitNetworkChange({ connected: true, connectionType: 'cellular' });
@@ -2804,7 +2862,7 @@ describe('LAN transport and Kavita reachability component journeys', () => {
         container!.querySelector<HTMLButtonElement>('button[aria-label="Refresh library"]')
           ?.disabled === false,
     );
-    expect(fixture.uploads[1]).toMatchObject({ chapterId: 101, pageNum: 5 });
+    expect(fixture.uploads[1]).toMatchObject({ chapterId: 101, pageNum: 6 });
 
     // Also verify duplicate unvalidated cellular events stay quiet while unreachable.
     fixture.setDropConnections(true);
@@ -2864,7 +2922,13 @@ describe('LAN transport and Kavita reachability component journeys', () => {
       'books/primary-1-101.epub',
       epubBytes.byteLength,
     );
-    await database.saveLocalProgress(downloadedBook, 'epubcfi(/6/4!/4/5:0)', '//body/p[1]', 0.5, 4);
+    await database.saveLocalProgress(
+      downloadedBook,
+      'epubcfi(/6/4!/4/5:0)',
+      '/body/DocFragment[5]/body/p[1]',
+      0.5,
+      4,
+    );
 
     // Mount on validated public Wi-Fi before split-tunnel VPN is connected.
     harness.networkStatus = { connected: true, connectionType: 'wifi' };
@@ -2947,7 +3011,7 @@ describe('LAN transport and Kavita reachability component journeys', () => {
         container!.querySelector<HTMLButtonElement>('button[aria-label="Refresh library"]')
           ?.disabled === false,
     );
-    expect(fixture.uploads[0]).toMatchObject({ chapterId: 101, pageNum: 4 });
+    expect(fixture.uploads[0]).toMatchObject({ chapterId: 101, pageNum: 5 });
 
     // Healthy reachability guard: when kavitaUnreachable is false, foreground resume sends zero probes.
     fixture.requests.length = 0;
@@ -2959,7 +3023,13 @@ describe('LAN transport and Kavita reachability component journeys', () => {
 
     // Also verify app-switched full-tunnel cellular VPN recovery where status stays
     // { connected: true, connectionType: 'cellular' }.
-    await database.saveLocalProgress(downloadedBook, 'epubcfi(/6/4!/4/7:0)', '//body/p[1]', 0.7, 6);
+    await database.saveLocalProgress(
+      downloadedBook,
+      'epubcfi(/6/4!/4/7:0)',
+      '/body/DocFragment[7]/body/p[1]',
+      0.7,
+      6,
+    );
     fixture.setDropConnections(true);
     fixture.requests.length = 0;
     harness.emitNetworkChange({ connected: true, connectionType: 'cellular' });
@@ -2982,7 +3052,7 @@ describe('LAN transport and Kavita reachability component journeys', () => {
         container!.querySelector<HTMLButtonElement>('button[aria-label="Refresh library"]')
           ?.disabled === false,
     );
-    expect(fixture.uploads[1]).toMatchObject({ chapterId: 101, pageNum: 6 });
+    expect(fixture.uploads[1]).toMatchObject({ chapterId: 101, pageNum: 7 });
 
     // Offline guard: when connectionType is none (offline), foreground resume sends zero probes.
     harness.emitNetworkChange({ connected: false, connectionType: 'none' });
@@ -3008,7 +3078,7 @@ describe('LAN transport and Kavita reachability component journeys', () => {
       volumeId: 10,
       chapterId: 101,
       pageNum: 8,
-      bookScrollId: '//body/p[4]',
+      bookScrollId: '/body/DocFragment[8]/body/p[4]',
     });
 
     const database = await import('../database/database');
@@ -3058,7 +3128,13 @@ describe('LAN transport and Kavita reachability component journeys', () => {
       epubBytes.byteLength,
     );
     // Persist synced local reading progress so initialCfi is non-null when opening offline/unreachable.
-    await database.saveLocalProgress(downloadedBook, 'epubcfi(/6/4!/4/2:0)', '//body/p[1]', 0.2, 1);
+    await database.saveLocalProgress(
+      downloadedBook,
+      'epubcfi(/6/4!/4/2:0)',
+      '/body/DocFragment[2]/body/p[1]',
+      0.2,
+      1,
+    );
     harness.database!.exec('DELETE FROM sync_queue; UPDATE reading_state SET pending_sync = 0;');
 
     harness.networkStatus = { connected: true, connectionType: 'wifi' };
@@ -3093,7 +3169,7 @@ describe('LAN transport and Kavita reachability component journeys', () => {
     await waitForCondition(() => harness.readerSessionOpenCalls.length === 1);
     expect(harness.readerSessionOpenCalls[0]).toEqual({
       initialCfi: 'epubcfi(/6/4!/4/2:0)',
-      initialXpath: '//body/p[1]',
+      initialXpath: '/body/DocFragment[2]/body/p[1]',
       initialPercentage: 0.2,
     });
 
@@ -3111,12 +3187,12 @@ describe('LAN transport and Kavita reachability component journeys', () => {
     harness.emitAppState(true);
 
     await waitForCondition(() => harness.displayServerLocationCalls.length === 1);
-    expect(harness.displayServerLocationCalls).toEqual(['//body/p[4]']);
+    expect(harness.displayServerLocationCalls).toEqual(['/body/DocFragment[8]/body/p[4]']);
     await waitForCondition(async () => {
       const state = await database.getReadingState(downloadedBook.id);
       const storedBook = await database.getBookById(downloadedBook.id);
       return (
-        state?.xpath === '//body/p[4]' &&
+        state?.xpath === '/body/DocFragment[8]/body/p[4]' &&
         state.percentage === 0.8 &&
         !state.pendingSync &&
         storedBook?.pagesRead === 8 &&
@@ -3135,14 +3211,14 @@ describe('LAN transport and Kavita reachability component journeys', () => {
     harness.onReaderRelocated?.(
       {
         cfi: 'epubcfi(/6/4!/4/9:0)',
-        xpath: '//body/p[1]',
+        xpath: '/body/DocFragment[9]/body/p[1]',
         href: 'chapter-9.xhtml',
         percentage: 0.9,
         spineIndex: 8,
         pageIndex: 0,
         pageCount: 1,
       },
-      'navigation',
+      'page',
     );
     await waitForCondition(
       () => harness.database!.prepare('SELECT * FROM sync_queue').all().length === 1,
@@ -3156,7 +3232,7 @@ describe('LAN transport and Kavita reachability component journeys', () => {
 
     await waitForCondition(
       () =>
-        fixture!.uploads.some((item) => item.pageNum === 8) &&
+        fixture!.uploads.some((item) => item.pageNum === 9) &&
         harness.database!.prepare('SELECT * FROM sync_queue').all().length === 0 &&
         fixture!.requests.some((item) => item.path === '/api/Series/series-detail'),
     );

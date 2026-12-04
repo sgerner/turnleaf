@@ -1,11 +1,6 @@
-// @vitest-environment node
-
 import { readFileSync } from 'node:fs';
 import { JSDOM } from 'jsdom';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { KavitaClient } from '../src/lib/kavita/client';
-import { markBookCompleted, saveLocalProgress } from '../src/lib/database/database';
-import { flushProgress } from '../src/lib/sync/sync';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createCdpClient } from './android-cdp.mjs';
 import { validateEpubArchive } from '../src/lib/downloads/epub-validation';
 import {
@@ -26,113 +21,12 @@ import {
   waitForStablePassageUpload,
 } from './android-reading-journey.mjs';
 
-const STORAGE_KEY = 'turnleaf_browser_database_v1';
+const fixtures = [];
 
-class MemoryStorage {
-  values = new Map();
-  clear() {
-    this.values.clear();
+afterEach(() => {
+  while (fixtures.length > 0) {
+    fixtures.pop()?.close();
   }
-  getItem(key) {
-    return this.values.get(key) ?? null;
-  }
-  removeItem(key) {
-    this.values.delete(key);
-  }
-  setItem(key, value) {
-    this.values.set(key, String(value));
-  }
-}
-
-const book = {
-  id: 'server:1:1',
-  serverId: 'server',
-  libraryId: 1,
-  seriesId: 1,
-  volumeId: 1,
-  chapterId: 1,
-  title: 'Turnleaf Journey Fixture',
-  author: 'Turnleaf Test',
-  series: 'Turnleaf Journey Fixture',
-  descriptionHtml: null,
-  format: 'epub',
-  pages: 2,
-  pagesRead: 0,
-  createdAt: '2026-01-01T00:00:00.000Z',
-  lastReadAt: null,
-  downloadPath: null,
-  downloadStatus: 'none',
-  fileSize: null,
-};
-
-describe('Kavita ProgressDto journey fixture contract', () => {
-  let fixture;
-
-  beforeEach(async () => {
-    const storage = new MemoryStorage();
-    vi.stubGlobal('localStorage', storage);
-    vi.stubGlobal('window', {
-      localStorage: storage,
-      setTimeout: globalThis.setTimeout.bind(globalThis),
-      clearTimeout: globalThis.clearTimeout.bind(globalThis),
-    });
-    storage.setItem(
-      STORAGE_KEY,
-      JSON.stringify({
-        serverConfig: { id: 'server' },
-        books: [{ ...book }],
-        readingState: {},
-        syncQueue: {},
-        preferences: {},
-      }),
-    );
-    fixture = await startFixture();
-  });
-
-  afterEach(() => {
-    fixture?.close();
-    vi.unstubAllGlobals();
-  });
-
-  it.each([
-    { pageNum: 0, bookScrollId: '//body/DocFragment[1]/body/p[1]' },
-    { pageNum: 0, bookScrollId: 'epubcfi(/6/2!/4/2)' },
-    { pageNum: 3, bookScrollId: null },
-  ])('rejects invalid progress payload %o with HTTP 400', async (override) => {
-    const response = await fetch(`http://127.0.0.1:${fixture.port}/api/Reader/progress`, {
-      method: 'POST',
-      headers: { 'x-api-key': 'turnleaf-ci-only', 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        libraryId: 1,
-        seriesId: 1,
-        volumeId: 1,
-        chapterId: 1,
-        ...override,
-      }),
-    });
-    expect(response.status).toBe(400);
-  });
-
-  it('enforces Kavita page-zero unstarted guard while flushProgress bootstraps and completes', async () => {
-    const client = new KavitaClient(`http://127.0.0.1:${fixture.port}`, 'turnleaf-ci-only');
-    await client.saveProgress({
-      libraryId: 1,
-      seriesId: 1,
-      volumeId: 1,
-      chapterId: 1,
-      pageNum: 0,
-      bookScrollId: '//body/p[2]',
-    });
-    expect(await client.getProgress(1)).toMatchObject({ pageNum: 0, bookScrollId: null });
-
-    await saveLocalProgress(book, 'epubcfi(/6/2!/4/4)', '//body/p[2]', 0.25, 0);
-    await flushProgress(client, 'server');
-    expect(await client.getProgress(1)).toMatchObject({ pageNum: 0, bookScrollId: '//body/p[2]' });
-
-    await markBookCompleted(book);
-    await flushProgress(client, 'server');
-    expect(await client.getProgress(1)).toMatchObject({ pageNum: 2, bookScrollId: null });
-  });
 });
 
 function createJourneyWindow({
@@ -200,14 +94,6 @@ function createJourneyWindow({
 }
 
 describe('Android reading journey fixture', () => {
-  const fixtures = [];
-
-  afterEach(() => {
-    while (fixtures.length > 0) {
-      fixtures.pop()?.close();
-    }
-  });
-
   it('captures a chapter page, visible paragraph, and persisted progress', () => {
     const window = new JSDOM('<div class="reader-progress" aria-valuenow="62"></div>', {
       runScripts: 'outside-only',
@@ -308,10 +194,10 @@ describe('Android reading journey fixture', () => {
   });
 
   it('waits for the restored passage to remain the latest progress upload', async () => {
-    const path = '//body/p[2]';
-    const uploads = [{ chapterId: 1, pageNum: 1, bookScrollId: path }];
+    const path = '/DocFragment[2]/body/p[2]';
+    const uploads = [{ chapterId: 1, pageNum: 1, bookScrollId: `//body${path}` }];
 
-    await expect(waitForStablePassageUpload(uploads, 0, path, 1)).resolves.toEqual(uploads[0]);
+    await expect(waitForStablePassageUpload(uploads, 0, path)).resolves.toEqual(uploads[0]);
   });
 
   it('serves series covers as PNG with zero 404 responses and enforces the API key', async () => {

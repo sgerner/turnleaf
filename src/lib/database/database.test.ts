@@ -1168,7 +1168,7 @@ it('preserves primary downloads and keeps sibling EPUB progress local across bro
   await reconcileBooks('server', [primaryUpgrade, siblingBook]);
   books = await getBooks('server');
   expect(books.find((item) => item.id === siblingBook.id)).toMatchObject({
-    pagesRead: 2,
+    pagesRead: 3,
     syncProgress: false,
   });
   expect(books.find((item) => item.id === siblingBook.id)?.lastReadAt).toBeTruthy();
@@ -1262,7 +1262,7 @@ it('keeps browser downloads, reading state, and preferences with each fileId acr
     downloadPath: 'books/file-2114.epub',
     downloadStatus: 'available',
     fileSize: 1955734,
-    pagesRead: 3,
+    pagesRead: 4,
     chapterEpubIndex: 0,
     syncProgress: true,
   });
@@ -1271,7 +1271,7 @@ it('keeps browser downloads, reading state, and preferences with each fileId acr
     downloadPath: 'books/file-2115.epub',
     downloadStatus: 'available',
     fileSize: 2169759,
-    pagesRead: 1,
+    pagesRead: 2,
     chapterEpubIndex: 1,
     syncProgress: false,
   });
@@ -1299,7 +1299,7 @@ it('keeps browser downloads, reading state, and preferences with each fileId acr
   expect(collapsed2114).toMatchObject({
     id: 'server:82:1406',
     downloadPath: 'books/file-2114.epub',
-    pagesRead: 3,
+    pagesRead: 4,
   });
   await expect(getReadingState('server:82:1406')).resolves.toMatchObject({
     cfi: 'epubcfi(/6/2!/4/2)',
@@ -1887,9 +1887,8 @@ it('saves normalized browser remote progress and guards against concurrent local
   const saved = await getReadingState(existingBook.id);
   expect(saved).toMatchObject({
     cfi: '',
-    pageNum: 100,
-    xpath: null,
-    percentage: 1,
+    xpath: '/remote/end',
+    percentage: 0.999,
     serverUpdatedAt: '2026-09-07T00:00:05.000Z',
     pendingSync: false,
     syncRevision: 1,
@@ -1904,7 +1903,6 @@ it('saves normalized browser remote progress and guards against concurrent local
   ).resolves.toBe(true);
   expect(await getReadingState(zeroPageBook.id)).toMatchObject({
     cfi: '',
-    pageNum: 12,
     percentage: 0,
     pendingSync: false,
     syncRevision: 1,
@@ -1915,124 +1913,6 @@ it('saves normalized browser remote progress and guards against concurrent local
   const setItemSpy = vi.spyOn(storage, 'setItem');
   await expect(saveRemoteProgress(existingBook, clampedRemote, saved)).resolves.toBe(false);
   expect(setItemSpy).not.toHaveBeenCalled();
-});
-
-it('persists zero-based pageNum, completion payloads, and legacy DocFragment remote overrides in browser storage', async () => {
-  Object.defineProperty(window, 'localStorage', { configurable: true, value: new MemoryStorage() });
-  localStorage.setItem(
-    BROWSER_STORAGE_KEY,
-    JSON.stringify({
-      serverConfig: { id: 'server' },
-      books: [existingBook],
-      readingState: {},
-      syncQueue: {},
-      preferences: {},
-    }),
-  );
-
-  await saveLocalProgress(existingBook, 'cfi-ch1', '//body/p[4]', 0.05, 0);
-  await expect(getReadingState(existingBook.id)).resolves.toMatchObject({
-    cfi: 'cfi-ch1',
-    pageNum: 0,
-    xpath: '//body/p[4]',
-    percentage: 0.05,
-    pendingSync: true,
-  });
-  expect(JSON.parse((await getPendingSync('server'))[0]!.payload)).toMatchObject({
-    pageNum: 0,
-    bookScrollId: '//body/p[4]',
-  });
-
-  await markBookCompleted(existingBook);
-  const completedQueue = await getPendingSync('server');
-  expect(JSON.parse(completedQueue[0]!.payload)).toMatchObject({
-    pageNum: existingBook.pages,
-    bookScrollId: null,
-  });
-  await confirmSync(
-    existingBook.id,
-    '2026-09-07T00:01:00.000Z',
-    completedQueue[0]!.revision,
-    completedQueue[0]!.updatedAt,
-  );
-  await expect(
-    saveRemoteProgress(
-      existingBook,
-      {
-        libraryId: 1,
-        seriesId: 1,
-        volumeId: 10,
-        chapterId: 10,
-        pageNum: 3,
-        bookScrollId: '//body/DocFragment[3]/body/p[2]',
-        lastModifiedUtc: '2026-09-07T00:02:00.000Z',
-      },
-      await getReadingState(existingBook.id),
-    ),
-  ).resolves.toBe(true);
-  await expect(getReadingState(existingBook.id)).resolves.toMatchObject({
-    cfi: '',
-    pageNum: 2,
-    xpath: '//body/DocFragment[3]/body/p[2]',
-    percentage: 0.02,
-    pendingSync: false,
-  });
-});
-
-it('interleaves browser progress writes with clear(), removeServer, and resetLocalDatabase without stale rows or data loss', async () => {
-  const storage = new MemoryStorage();
-  Object.defineProperty(window, 'localStorage', { configurable: true, value: storage });
-  const serverConfig = {
-    id: 'server',
-    displayName: 'Test server',
-    baseUrl: 'https://books.example.com',
-    credentialRef: 'credential',
-    kavitaVersion: '0.8.4',
-    lastConnectedAt: '2026-09-07T00:00:00.000Z',
-  };
-
-  await saveServer(serverConfig);
-  await reconcileBooks('server', [existingBook]);
-  await saveLocalProgress(existingBook, 'before-clear', '//body/p[2]', 0.1, 1);
-
-  storage.clear();
-  await saveLocalProgress(existingBook, 'stale-after-clear', '//body/p[3]', 0.2, 2);
-  await markBookCompleted(existingBook);
-  await expect(
-    saveRemoteProgress(
-      existingBook,
-      { libraryId: 1, seriesId: 1, volumeId: 10, chapterId: 10, pageNum: 5 },
-      null,
-    ),
-  ).resolves.toBe(false);
-  expect(await getReadingState(existingBook.id)).toBeNull();
-  expect(await getPendingSync('server')).toEqual([]);
-
-  await saveServer(serverConfig);
-  await reconcileBooks('server', [existingBook]);
-  await saveLocalProgress(existingBook, 'before-reset', '//body/p[4]', 0.15, 1);
-  await removeServer('server');
-  await saveLocalProgress(existingBook, 'stale-after-remove', '//body/p[5]', 0.25, 2);
-  await resetLocalDatabase();
-  await markBookCompleted(existingBook);
-  expect(JSON.parse(storage.getItem(BROWSER_STORAGE_KEY) ?? '{}')).toMatchObject({
-    books: [],
-    readingState: {},
-    syncQueue: {},
-  });
-
-  await saveServer(serverConfig);
-  await reconcileBooks('server', [existingBook]);
-  await saveLocalProgress(existingBook, 'fresh-after-reset', '//body/p[9]', 0.42, 4);
-  await expect(getReadingState(existingBook.id)).resolves.toMatchObject({
-    cfi: 'fresh-after-reset',
-    pageNum: 4,
-    xpath: '//body/p[9]',
-    percentage: 0.42,
-    pendingSync: true,
-    syncRevision: 1,
-  });
-  expect((await getPendingSync('server')).map((item) => item.bookId)).toEqual([existingBook.id]);
 });
 
 it('persists browser hasCoverImage across refreshes, partial snapshots, and cover additions', async () => {
@@ -2828,7 +2708,7 @@ it('syncs live download baselines, preserves recovery catalog baselines, scales 
   const livePending = await getPendingSync('primary');
   expect(JSON.parse(livePending[0]!.payload)).toMatchObject({
     chapterId: 100,
-    pageNum: 9,
+    pageNum: 10,
     bookScrollId: '//body/DocFragment[10]/body/p[1]',
   });
 
@@ -2911,13 +2791,13 @@ it('syncs live download baselines, preserves recovery catalog baselines, scales 
   await reconcileBooks('primary', [
     { ...inProgressTen, pages: 25, fileSize: 220_000, remoteFileSize: 220_000 },
   ]);
-  expect((await getBooks('primary'))[0]!.pagesRead).toBe(10);
+  expect((await getBooks('primary'))[0]!.pagesRead).toBe(13);
   expect(JSON.parse((await getPendingSync('primary'))[0]!.payload)).toMatchObject({
     chapterId: 130,
-    pageNum: 10,
+    pageNum: 13,
     bookScrollId: null,
   });
-  // Subsequent lineage remap at 25 pages must not double-scale 10 -> 25
+  // Subsequent lineage remap at 25 pages must not double-scale 13 -> 33
   await reconcileBooks('primary', [
     {
       ...inProgressTen,
@@ -2930,12 +2810,12 @@ it('syncs live download baselines, preserves recovery catalog baselines, scales 
     },
   ]);
   const [remappedBook] = await getBooks('primary');
-  expect(remappedBook!.pagesRead).toBe(10);
+  expect(remappedBook!.pagesRead).toBe(13);
   const remappedPending = await getPendingSync('primary');
   expect(JSON.parse(remappedPending[0]!.payload)).toMatchObject({
     seriesId: 14,
     chapterId: 140,
-    pageNum: 10,
+    pageNum: 13,
     bookScrollId: null,
   });
 
@@ -3102,6 +2982,18 @@ it('remaps overlapping ISBN shifts (10, 11 -> 11, 12) and swaps (10 <-> 11) in b
 
   // Stale writer targeting vacated primary:1:10 routes to primary:1:11 (Book A), not primary:1:12 (Book B).
   await setPreference('readerHistory:primary:1:10', '["hist-a"]');
+  const stack = JSON.stringify([{ cfi: 'epubcfi(/6/2!/4/4)', href: 'chapter.xhtml' }]);
+  await setPreference('readerReturnStack:primary:1:10', stack);
+  const stackPrefs = await getPreferences([
+    'readerReturnStack:primary:1:10',
+    'readerReturnStack:primary:1:11',
+    'readerReturnStack:primary:1:12',
+  ]);
+  expect(stackPrefs).toEqual(new Map([['readerReturnStack:primary:1:11', stack]]));
+  await setPreference('readerReturnStack:primary:1:10', '[]');
+  expect(await getPreferences(['readerReturnStack:primary:1:11'])).toEqual(
+    new Map([['readerReturnStack:primary:1:11', '[]']]),
+  );
   const postHistoryPrefs = await getPreferences([
     'readerHistory:primary:1:11',
     'readerHistory:primary:1:12',

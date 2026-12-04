@@ -143,7 +143,7 @@ vi.mock('../reader/session', async (importOriginal) => {
             pageIndex: page,
             pageCount: 100,
           },
-          'navigation',
+          'page',
         );
       }
 
@@ -155,7 +155,7 @@ vi.mock('../reader/session', async (importOriginal) => {
         if (sessionHarness.pendingFlushLocation) {
           const flushed = sessionHarness.pendingFlushLocation;
           sessionHarness.pendingFlushLocation = null;
-          sessionHarness.onLocation?.(flushed, 'navigation');
+          sessionHarness.onLocation?.(flushed, 'page');
         }
       }
 
@@ -339,7 +339,7 @@ describe('Library + Reader burst turn local progress persistence', () => {
     expect(pendingSync).toHaveLength(1);
     expect(JSON.parse(pendingSync[0]!.payload)).toMatchObject({
       chapterId: seededBook.chapterId,
-      pageNum: 0,
+      pageNum: 1,
       bookScrollId: '//body/DocFragment[1]/body/p[15]',
     });
   });

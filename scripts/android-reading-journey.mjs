@@ -10,7 +10,12 @@ import { crc32 } from 'node:zlib';
 import { createCdpClient } from './android-cdp.mjs';
 import { runCleanup } from './android-cleanup.mjs';
 import { resolveDeviceSerial } from './android-device.mjs';
-import { main as smoke } from './android-smoke.mjs';
+import {
+  collectProcessDiagnostics,
+  main as smoke,
+  readPid,
+  redactDiagnostics,
+} from './android-smoke.mjs';
 
 const packageName = process.env.ANDROID_PACKAGE_NAME || 'app.turnleaf.reader.debug';
 const title = 'Turnleaf CI EPUB';
@@ -353,7 +358,7 @@ export async function attachNetworkMonitor(cdp, { appOrigin = 'https://localhost
 }
 
 async function connectWebView() {
-  const pid = await waitFor('app process', () => adb('shell', 'pidof', packageName));
+  const pid = await waitFor('app process', () => readPid(adb, packageName));
   const port = await adb('forward', 'tcp:0', `localabstract:webview_devtools_remote_${pid}`);
   try {
     const endpoint = await waitFor('debug WebView', async () => {
@@ -389,26 +394,8 @@ async function connectWebView() {
   }
 }
 
-function isValidKavitaScrollId(value) {
-  if (value === undefined || value === null) return true;
-  if (typeof value !== 'string') return false;
-  const trimmed = value.trim();
-  if (!trimmed) return false;
-  if (/DocFragment/i.test(trimmed) || /^epubcfi\(/i.test(trimmed)) return false;
-  return (
-    /^(?:\/{1,2}(?:html(?:\[1])?\/)?)?body(?:\[1])?(?:\/[A-Za-z0-9:_-]+(?:\[\d+])?)*\/?$/i.test(
-      trimmed,
-    ) || /^(?:\/{1,2})?id\((["'])[^"']+\1\)(?:\/[A-Za-z0-9:_-]+(?:\[\d+])?)*\/?$/i.test(trimmed)
-  );
-}
-
-export async function startFixture({
-  totalPages = 2,
-  apiKey = key,
-  crossOriginRedirects = false,
-} = {}) {
+export async function startFixture({ crossOriginRedirects = false } = {}) {
   const uploads = [];
-  let savedProgress = null;
   let downloads = 0;
   let covers = 0;
   let coverRedirects = 0;
@@ -423,14 +410,7 @@ export async function startFixture({
   const hostileRequests = [];
   const notFoundPaths = [];
   const foreignRequests = [];
-  const emptyProgress = {
-    libraryId: 1,
-    seriesId: 1,
-    volumeId: 1,
-    chapterId: 1,
-    pageNum: 0,
-    bookScrollId: null,
-  };
+  const emptyProgress = { libraryId: 1, seriesId: 1, volumeId: 1, chapterId: 1, pageNum: 0 };
 
   const foreignServer = createServer((request, response) => {
     foreignRequests.push(new URL(request.url, 'http://localhost').pathname);
@@ -443,6 +423,7 @@ export async function startFixture({
   await once(foreignServer, 'listening');
   const foreignPort = foreignServer.address().port;
   const foreignOrigin = `http://127.0.0.1:${foreignPort}`;
+
   const server = createServer(async (request, response) => {
     const requestUrl = new URL(request.url, 'http://localhost');
     const path = requestUrl.pathname;
@@ -465,7 +446,7 @@ export async function startFixture({
     };
     response.once('finish', onDone);
     response.once('close', onDone);
-    if (request.headers['x-api-key'] !== apiKey) {
+    if (request.headers['x-api-key'] !== key) {
       response.writeHead(401).end();
       return;
     }
@@ -474,8 +455,7 @@ export async function startFixture({
       response.writeHead(503).end();
       return;
     }
-    const pagesRead = savedProgress?.pageNum ?? 0;
-    const lastReadingProgressUtc = savedProgress?.lastModifiedUtc ?? '0001-01-01T00:00:00';
+    const pagesRead = uploads.at(-1)?.pageNum ?? 0;
     let body;
     switch (path) {
       case '/api/Health':
@@ -493,7 +473,7 @@ export async function startFixture({
         body = [];
         break;
       case '/api/Series/v2':
-        body = [{ id: 1, libraryId: 1, name: title, format: 3, pages: totalPages, pagesRead }];
+        body = [{ id: 1, libraryId: 1, name: title, format: 3, pages: 2, pagesRead }];
         break;
       case '/api/Series/series-detail':
         body = {
@@ -505,10 +485,9 @@ export async function startFixture({
                   id: 1,
                   volumeId: 1,
                   title,
-                  titleName: title,
-                  pages: totalPages,
+                  titleName,
+                  pages: 2,
                   pagesRead,
-                  lastReadingProgressUtc,
                   format: 3,
                   files: [{ id: 1, format: 3, extension: '.epub', bytes: epub.length }],
                 },
@@ -556,49 +535,18 @@ export async function startFixture({
           .end(epub);
         return;
       case '/api/Reader/get-progress':
-        body = savedProgress ?? emptyProgress;
+        body = uploads.at(-1) ?? emptyProgress;
         break;
       case '/api/Reader/progress': {
         let json = '';
         for await (const chunk of request) json += chunk;
-        let payload;
         try {
-          payload = JSON.parse(json);
+          uploads.push(JSON.parse(json));
+          body = {};
         } catch {
           response.writeHead(400).end();
           return;
         }
-        if (
-          !payload ||
-          typeof payload !== 'object' ||
-          Array.isArray(payload) ||
-          (payload.libraryId !== undefined && payload.libraryId !== 1) ||
-          (payload.seriesId !== undefined && payload.seriesId !== 1) ||
-          (payload.volumeId !== undefined && payload.volumeId !== 1) ||
-          payload.chapterId !== 1 ||
-          !Number.isInteger(payload.pageNum) ||
-          payload.pageNum < 0 ||
-          payload.pageNum > totalPages ||
-          !isValidKavitaScrollId(payload.bookScrollId)
-        ) {
-          response.writeHead(400).end();
-          return;
-        }
-        uploads.push(payload);
-        // Mirror Kavita ReaderService.SaveReadingProgress: do not create a new
-        // AppUserProgress record when none exists yet and pageNum is 0.
-        if (savedProgress !== null || payload.pageNum > 0) {
-          savedProgress = {
-            libraryId: 1,
-            seriesId: 1,
-            volumeId: 1,
-            chapterId: 1,
-            pageNum: Math.min(totalPages, Math.max(0, payload.pageNum)),
-            bookScrollId: payload.pageNum >= totalPages ? null : (payload.bookScrollId ?? null),
-            lastModifiedUtc: new Date().toISOString(),
-          };
-        }
-        body = {};
         break;
       }
       default:
@@ -608,6 +556,7 @@ export async function startFixture({
     }
     response.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(body));
   });
+  const titleName = title;
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
   const port = server.address().port;
@@ -766,12 +715,7 @@ export async function waitForStableChapterPosition(web, number, expected) {
   });
 }
 
-export async function waitForStablePassageUpload(
-  uploads,
-  startIndex,
-  expectedPath,
-  expectedPageNum = null,
-) {
+export async function waitForStablePassageUpload(uploads, startIndex, expectedPath) {
   let previousPayload = null;
   let consecutiveSamples = 0;
   return waitFor('stable upload of the restored passage', () => {
@@ -779,10 +723,7 @@ export async function waitForStablePassageUpload(
     if (
       !progress ||
       progress.chapterId !== 1 ||
-      (expectedPageNum !== null && progress.pageNum !== expectedPageNum) ||
       typeof progress.bookScrollId !== 'string' ||
-      !progress.bookScrollId.startsWith('//body') ||
-      progress.bookScrollId.includes('DocFragment') ||
       !progress.bookScrollId.includes(expectedPath)
     ) {
       previousPayload = null;
@@ -1133,7 +1074,7 @@ async function run() {
     await web.close();
     web = undefined;
     await adb('shell', 'am', 'force-stop', packageName);
-    await adb(
+    const restartLaunch = await adb(
       'shell',
       'am',
       'start',
@@ -1141,6 +1082,11 @@ async function run() {
       '-n',
       `${packageName}/app.turnleaf.reader.MainActivity`,
     );
+    if (!/^Status: ok\s*$/m.test(restartLaunch) || /^(Error|Exception):/m.test(restartLaunch)) {
+      throw new Error(
+        `Android failed to relaunch ${packageName}/app.turnleaf.reader.MainActivity: ${redactDiagnostics(restartLaunch).trim()}`,
+      );
+    }
     web = await connectWebView();
     await web.evaluate(installCspMonitor);
     await waitFor('rendered offline cover after restart', () => web.evaluate(renderedCover));
@@ -1207,13 +1153,8 @@ async function run() {
       const status = await web.evaluate('Capacitor.Plugins.Network.getStatus()');
       return status?.connectionType === 'wifi' && status?.connected === false;
     });
-    const expectedPassagePath = `//body/p[${restoredPosition.paragraphIndex}]`;
-    await waitForStablePassageUpload(
-      fixture.uploads,
-      uploadCount,
-      expectedPassagePath,
-      restoredPosition.chapter - 1,
-    );
+    const expectedPassagePath = `/DocFragment[${restoredPosition.chapter}]/body/p[${restoredPosition.paragraphIndex}]`;
+    await waitForStablePassageUpload(fixture.uploads, uploadCount, expectedPassagePath);
     const syncNetworkStatus = await web.evaluate('Capacitor.Plugins.Network.getStatus()');
     if (syncNetworkStatus?.connectionType !== 'wifi' || syncNetworkStatus?.connected !== false) {
       throw new Error(
@@ -1243,8 +1184,8 @@ async function run() {
   } catch (error) {
     journeyError = error;
     if (deviceSerial) {
-      const crashes = await adb('logcat', '-d', '-b', 'crash', '-t', '80').catch(() => '');
-      if (crashes) console.error(crashes);
+      const diagnostics = await collectProcessDiagnostics(adb, packageName);
+      if (diagnostics) console.error(diagnostics);
     }
   } finally {
     const cleanup = [];

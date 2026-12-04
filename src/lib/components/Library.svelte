@@ -137,6 +137,7 @@
     normalizeServerUrl,
     ServerUrlError,
   } from '../kavita/url';
+  import { returnStackPreferenceKey } from '../reader/bookmarks';
   import type { ReaderLocation } from '../reader/session';
   import {
     createBackButtonStack,
@@ -165,7 +166,7 @@
     type ReleaseCheckErrorReason,
     type ReleaseCheckResult,
   } from '../github/releases';
-  import { parseKavitaXPath, resolveKavitaPageNumber } from '../reader/kavita-xpath';
+  import { parseKavitaXPath, scopeKavitaXPath } from '../reader/kavita-xpath';
   import { chooseOpenProgress, shouldPreferFurthest, toKavitaPageNumber } from '../sync/conflict';
   import { cancelProgressFlush, flushProgress } from '../sync/sync';
   import DiagnosticsPanel from './DiagnosticsPanel.svelte';
@@ -906,7 +907,6 @@
     book: BookRecord;
     url: string;
     cfi: string | null;
-    pageNum: number | null;
     xpath: string | null;
     percentage: number | null;
   } | null>(null);
@@ -6311,6 +6311,7 @@
             }
             return;
           }
+          await setPreference(returnStackPreferenceKey(resolvedBook.id), '[]');
           if (isOpenCancelled() || reading || conflict || deletingServer) return;
           updatedBook = updateRemoteBookProgress(resolvedBook, remote);
         } catch {
@@ -6344,7 +6345,7 @@
         }
         resolvingOpenProgress = false;
         if (
-          (local?.pendingSync || local?.chapterZeroBootstrap || preferFurthest) &&
+          (local?.pendingSync || preferFurthest) &&
           probeSucceeded &&
           !offline &&
           !isNativeTransportUnsettled() &&
@@ -6362,31 +6363,20 @@
         openConflict({ book: resolvedBook, url: file.webViewUrl, local, remote }, nextOpener);
         return;
       }
-      const remoteCompleted = Boolean(
-        remote && resolvedBook.pages > 0 && remote.pageNum >= resolvedBook.pages,
-      );
-      const outdatedLocalCopy = hasOutdatedLocalCopy(resolvedBook);
       readingSessionSeq += 1;
       reading = {
         book: resolvedBook,
         url: file.webViewUrl,
         cfi: local?.cfi ?? null,
-        pageNum: local
-          ? (local.pageNum ?? null)
-          : remote
-            ? outdatedLocalCopy
-              ? null
-              : resolveKavitaPageNumber(remote.pageNum, remote.bookScrollId, resolvedBook.pages)
-            : resolvedBook.pagesRead > 0
-              ? resolvedBook.pagesRead
-              : null,
         xpath:
-          local || remoteCompleted || outdatedLocalCopy ? null : (remote?.bookScrollId ?? null),
+          local || hasOutdatedLocalCopy(resolvedBook)
+            ? null
+            : scopeKavitaXPath(remote?.bookScrollId, remote?.pageNum, resolvedBook.pages),
         percentage:
           !local && remote
-            ? remotePercentage(remote, resolvedBook, outdatedLocalCopy)
+            ? pageRatio(resolvedBook, remote.pageNum)
             : !local
-              ? metadataPercentage(resolvedBook)
+              ? pageRatio(resolvedBook, resolvedBook.pagesRead)
               : null,
       };
     } catch {
@@ -6477,27 +6467,6 @@
     reading = { ...reading, book: downloaded.book, url: url.href };
   }
 
-  function remotePercentage(
-    remote: KavitaProgress,
-    book: BookRecord,
-    ignoreXpath = false,
-  ): number | null {
-    if (!book.pages) return null;
-    if (remote.pageNum >= book.pages) return 1;
-    const pageNum = resolveKavitaPageNumber(
-      remote.pageNum,
-      ignoreXpath ? null : remote.bookScrollId,
-      book.pages,
-    );
-    if (pageNum === null || (pageNum === 0 && !remote.bookScrollId?.trim())) return null;
-    return Math.max(0, pageNum / book.pages);
-  }
-
-  function metadataPercentage(book: BookRecord): number | null {
-    if (!book.pages || book.pagesRead <= 0) return null;
-    return book.pagesRead >= book.pages ? 1 : Math.max(0, book.pagesRead / book.pages);
-  }
-
   function localDownloadedPagesForBook(book: BookRecord): number | null {
     return book.downloadPath || book.downloadStatus === 'available'
       ? (book.downloadedPages ?? null)
@@ -6524,14 +6493,12 @@
     return (
       localXPath === remoteXPath &&
       book.pages > 0 &&
-      (local.pageNum === remote.pageNum ||
-        (local.pageNum == null &&
-          toKavitaPageNumber(
-            local.percentage,
-            book.pages,
-            undefined,
-            localDownloadedPagesForBook(book),
-          ) === remote.pageNum))
+      toKavitaPageNumber(
+        local.percentage,
+        book.pages,
+        undefined,
+        localDownloadedPagesForBook(book),
+      ) === remote.pageNum
     );
   }
 
@@ -6553,13 +6520,18 @@
     return sizeMismatch || pagesMismatch;
   }
 
+  function pageRatio(book: BookRecord, page: number): number | null {
+    if (!book.pages || page <= 0) return null;
+    return Math.max(0, Math.min(0.999, page / book.pages));
+  }
+
   function formatConflictLocalPosition(book: BookRecord, local: StoredReadingState): string {
     const percent = Math.round(Math.max(0, Math.min(1, local.percentage)) * 100);
     const chapter = local.chapterLabel?.trim() || '';
     if (chapter) {
       return t('conflict.percentWithChapter', { percent, chapter });
     }
-    const parsed = local.xpath ? parseKavitaXPath(local.xpath, local.pageNum) : null;
+    const parsed = local.xpath ? parseKavitaXPath(local.xpath) : null;
     if (parsed) {
       const rawSection = Math.max(1, parsed.spineIndex + 1);
       if (book.pages > 0) {
@@ -6575,19 +6547,12 @@
   }
 
   function formatConflictRemotePosition(book: BookRecord, remote: KavitaProgress): string {
-    const completed = book.pages > 0 && remote.pageNum >= book.pages;
-    const resolvedChapter = resolveKavitaPageNumber(
-      remote.pageNum,
-      remote.bookScrollId,
-      book.pages,
-    );
-    const rawSection = completed
-      ? book.pages
-      : resolvedChapter !== null
-        ? Math.max(1, resolvedChapter + 1)
-        : Math.max(1, Math.trunc(remote.pageNum) + 1);
+    const parsed = remote.bookScrollId ? parseKavitaXPath(remote.bookScrollId) : null;
+    const rawSection = parsed
+      ? Math.max(1, parsed.spineIndex + 1)
+      : Math.max(1, Math.trunc(remote.pageNum) + 1);
     if (book.pages > 0) {
-      const ratio = remotePercentage(remote, book) ?? 0;
+      const ratio = pageRatio(book, remote.pageNum) ?? 0;
       const percent = Math.round(ratio * 100);
       const section = Math.min(book.pages, rawSection);
       return t('conflict.percentSectionOf', {
@@ -6604,17 +6569,14 @@
     url: string,
     remote: KavitaProgress,
   ): NonNullable<typeof reading> {
-    const completed = book.pages > 0 && remote.pageNum >= book.pages;
-    const outdated = hasOutdatedLocalCopy(book);
     return {
       book,
       url,
       cfi: null,
-      pageNum: outdated
+      xpath: hasOutdatedLocalCopy(book)
         ? null
-        : resolveKavitaPageNumber(remote.pageNum, remote.bookScrollId, book.pages),
-      xpath: completed || outdated ? null : (remote.bookScrollId ?? null),
-      percentage: remotePercentage(remote, book, outdated),
+        : scopeKavitaXPath(remote.bookScrollId, remote.pageNum, book.pages),
+      percentage: pageRatio(book, remote.pageNum),
     };
   }
 
@@ -6627,8 +6589,9 @@
       book,
       url,
       cfi: local?.cfi || null,
-      pageNum: local?.pageNum ?? null,
-      xpath: local?.xpath ?? null,
+      xpath: hasOutdatedLocalCopy(book)
+        ? (local?.xpath ?? null)
+        : scopeKavitaXPath(local?.xpath, local?.serverPageNum, book.pages),
       percentage: local?.percentage ?? null,
     };
   }
@@ -6887,10 +6850,8 @@
     expectedServerId = activeServer.id,
     expectedCredentialRef = activeServer.credentialRef,
   ): Promise<{
-    pageNum: number | null;
     xpath: string | null;
     percentage: number | null;
-    completed: boolean;
     accept?: (resolvedCfi?: string) => Promise<void>;
   } | null> {
     const expectedReaderSession = readingSessionSeq;
@@ -7064,7 +7025,6 @@
         (controller) => controller !== readerSyncController,
       );
     }
-    if (!remote.bookScrollId?.trim() && remote.pageNum <= 0) return null;
     if (
       !manual &&
       chooseOpenProgress(
@@ -7085,15 +7045,11 @@
       }
       return null;
     }
-    const completed = targetBook.pages > 0 && remote.pageNum >= targetBook.pages;
-    const outdated = hasOutdatedLocalCopy(targetBook);
     return {
-      pageNum: outdated
+      xpath: hasOutdatedLocalCopy(targetBook)
         ? null
-        : resolveKavitaPageNumber(remote.pageNum, remote.bookScrollId, targetBook.pages),
-      xpath: completed || outdated ? null : (remote.bookScrollId ?? null),
-      percentage: remotePercentage(remote, targetBook, outdated),
-      completed,
+        : scopeKavitaXPath(remote.bookScrollId, remote.pageNum, targetBook.pages),
+      percentage: pageRatio(targetBook, remote.pageNum),
       accept: async (resolvedCfi) => {
         acceptingRemoteProgress = true;
         try {
@@ -7144,12 +7100,8 @@
   }
 
   function updateRemoteBookProgress(book: BookRecord, remote: KavitaProgress): BookRecord {
-    const resolvedPage =
-      resolveKavitaPageNumber(remote.pageNum, remote.bookScrollId, book.pages) ??
-      Math.max(0, remote.pageNum);
-    const hasRemoteProgress =
-      resolvedPage > 0 || remote.pageNum > 0 || Boolean(remote.bookScrollId?.trim());
-    const pagesRead = Math.max(0, Math.min(book.pages, resolvedPage));
+    const hasRemoteProgress = remote.pageNum > 0 || Boolean(remote.bookScrollId);
+    const pagesRead = Math.max(0, Math.min(book.pages, remote.pageNum));
     const lastReadAt =
       normalizeKavitaUtcTimestamp(remote.lastModifiedUtc) ??
       (hasRemoteProgress ? new Date().toISOString() : null);
@@ -7219,6 +7171,14 @@
       });
       if (
         !completed ||
+        destroyed ||
+        localAccessBlocked ||
+        !isCurrentConnection(doneGeneration, doneServerId, doneCredentialRef)
+      ) {
+        return false;
+      }
+      await setPreference(returnStackPreferenceKey(targetBook.id), '[]');
+      if (
         destroyed ||
         localAccessBlocked ||
         !isCurrentConnection(doneGeneration, doneServerId, doneCredentialRef)
@@ -7586,6 +7546,7 @@
         await open(current.book, { handoff });
         return;
       }
+      await setPreference(returnStackPreferenceKey(current.book.id), '[]');
 
       const updatedBook = updateRemoteBookProgress(current.book, current.remote);
       reading = buildRemoteReading(updatedBook, current.url, current.remote);
@@ -9354,7 +9315,6 @@
         title={reading.book.title}
         defaultMode={mode}
         initialCfi={reading.cfi}
-        initialPageNum={reading.pageNum}
         initialXPath={reading.xpath}
         initialPercentage={reading.percentage}
         onBack={() => void closeReader()}
@@ -9380,7 +9340,7 @@
 {:else}
   <main
     bind:this={libraryMain}
-    class="mx-auto min-h-full max-w-6xl px-4 pb-16 pt-[max(1.5rem,env(safe-area-inset-top))] sm:px-6"
+    class="mx-auto min-h-full max-w-6xl px-4 pb-[calc(4rem+max(env(safe-area-inset-bottom,0px),var(--safe-area-inset-bottom,0px)))] pt-[max(1.5rem,env(safe-area-inset-top,0px),var(--safe-area-inset-top,0px))] sm:px-6"
     inert={Boolean(actionMenuBook || conflict || settingsVisible || libraryConfirm)}
   >
     {#snippet downloadProgressBar(book: BookRecord | undefined, trackClass: string)}

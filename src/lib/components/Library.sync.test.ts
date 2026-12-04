@@ -265,8 +265,9 @@ vi.mock('../reader/session', async (importOriginal) => {
     ReaderSession: class MockReaderSession {
       open = vi.fn(async (...args: Parameters<SessionModule.ReaderSession['open']>) => {
         realReaderSessionHandlers.onRelocated = args[5];
+        return false;
       });
-      displayCfi = vi.fn(async (_cfi: string, origin: 'navigation' | 'search' = 'navigation') => {
+      displayCfi = vi.fn(async (_cfi: string, origin: 'jump' | 'return' | 'search' = 'jump') => {
         if (realReaderSessionHandlers.displayCfiLocation) {
           realReaderSessionHandlers.onRelocated?.(
             realReaderSessionHandlers.displayCfiLocation,
@@ -1119,20 +1120,20 @@ describe('Library concurrent progress uploads and catalog refreshes', () => {
 
     latestMockReaderProps!.onRelocated({
       cfi: 'epubcfi(/6/4!/4/12)',
-      xpath: '//body/p[12]',
+      xpath: '//body/DocFragment[2]/body/p[12]',
       href: 'OEBPS/text/chapter2.xhtml',
       percentage: 0.65,
       spineIndex: 64,
       pageIndex: 2,
       pageCount: 5,
     });
-    await waitForCondition(async () => (await getBooks(server.id))[0]?.pagesRead === 64);
+    await waitForCondition(async () => (await getBooks(server.id))[0]?.pagesRead === 65);
     expect(latestMockReaderProps?.onRetryDownload).toBeDefined();
 
     await latestMockReaderProps!.onRetryDownload!();
 
     await expect(getBooks(server.id)).resolves.toMatchObject([
-      expect.objectContaining({ id: seededBook.id, pagesRead: 64 }),
+      expect.objectContaining({ id: seededBook.id, pagesRead: 65 }),
     ]);
   });
 
@@ -1152,15 +1153,15 @@ describe('Library concurrent progress uploads and catalog refreshes', () => {
       pageIndex: 1,
       pageCount: 4,
     });
-    await waitForCondition(async () => (await getBooks(server.id))[0]?.pagesRead === 44);
+    await waitForCondition(async () => (await getBooks(server.id))[0]?.pagesRead === 45);
     latestMockReaderProps!.onBack();
     await waitForCondition(() => Boolean(target.querySelector('[data-book-open]')));
 
     expect(target.textContent).toContain('Continue reading');
-    expect(target.textContent).toContain('44%');
+    expect(target.textContent).toContain('45%');
     expect(
       target.querySelector('article [role="progressbar"]')?.getAttribute('aria-valuenow'),
-    ).toBe('44');
+    ).toBe('45');
   });
 
   it('uploads promptly after settling a move into another EPUB chapter', async () => {
@@ -1205,7 +1206,7 @@ describe('Library concurrent progress uploads and catalog refreshes', () => {
       spineIndex: 2,
     });
     await waitForCondition(() => uploads.length > 0);
-    expect(uploads).toEqual([2]);
+    expect(uploads).toEqual([3]);
   });
 
   it('persists the final queued reader location through close and reopen, then ignores a stale reader after a connection switch', async () => {
@@ -2728,8 +2729,8 @@ describe('Library concurrent progress uploads and catalog refreshes', () => {
     await expect(latestReaderProps!.onSyncLatest!(true)).rejects.toThrow(
       'Reading progress is saved here and still waiting to upload.',
     );
-    // Hop 1 ran (after chapter-zero getProgress probe), hop 2 was blocked before sending an authenticated follow-up request, and attempt_count stayed 0.
-    expect(seenPaths).toEqual(['/api/Reader/get-progress', '/api/Reader/progress']);
+    // Hop 1 ran, hop 2 was blocked before sending an authenticated follow-up request, and attempt_count stayed 0.
+    expect(seenPaths).toEqual(['/api/Reader/progress']);
     expect(await getPendingSync(server.id)).toHaveLength(1);
     expect(await getSyncStatus(server.id)).toMatchObject({
       pendingCount: 1,
@@ -2875,11 +2876,7 @@ describe('Library concurrent progress uploads and catalog refreshes', () => {
       listener({ connected: true, connectionType: 'cellular' });
     }
     await waitForCondition(async () => (await getPendingSync(server.id)).length === 0, 2_000);
-    expect(seenPaths).toEqual([
-      '/api/Reader/get-progress',
-      '/api/Reader/progress',
-      '/api/Reader/progress',
-    ]);
+    expect(seenPaths).toEqual(['/api/Reader/progress']);
 
     // 2) Sticky authentication banner survives a successful open getProgress probe (markKavitaReachable).
     const refreshButton = () =>
@@ -3991,7 +3988,7 @@ describe('Library concurrent progress uploads and catalog refreshes', () => {
 
       firstReaderProps.onRelocated({
         cfi: 'epubcfi(/6/4!/4/2)',
-        xpath: '//body/p[3]',
+        xpath: '//body/DocFragment[2]/body/p[3]',
         percentage: 0.2,
         href: 'ch2.xhtml',
         spineIndex: 1,
@@ -4015,8 +4012,8 @@ describe('Library concurrent progress uploads and catalog refreshes', () => {
       expect(requestedPaths.filter((p) => p === '/api/Reader/progress').length).toBe(1);
       await expect(getReadingState(seededBook.id)).resolves.toMatchObject({
         chapterLabel: 'Chapter 2: Morning',
-        serverPageNum: 1,
-        serverXpath: '//body/p[3]',
+        serverPageNum: 2,
+        serverXpath: '//body/DocFragment[2]/body/p[3]',
         pendingSync: false,
       });
 
@@ -4035,7 +4032,7 @@ describe('Library concurrent progress uploads and catalog refreshes', () => {
 
       secondReaderProps.onRelocated({
         cfi: 'epubcfi(/6/6!/4/6)',
-        xpath: '//body/p[8]',
+        xpath: '//body/DocFragment[3]/body/p[8]',
         percentage: 0.35,
         href: 'ch3.xhtml',
         spineIndex: 2,
@@ -4051,7 +4048,7 @@ describe('Library concurrent progress uploads and catalog refreshes', () => {
       await waitForCondition(() => Boolean(target.querySelector('[data-book-open]')));
       await waitForCondition(async () => (await getSyncStatus(server.id)).failedCount === 1);
 
-      // Recover server and reopen: baseline (pageNum: 1, xpath: //body/p[3]) matches Kavita,
+      // Recover server and reopen: baseline (pageNum: 2, xpath: DocFragment[2]/body/p[3]) matches Kavita,
       // so reopening chooses 'local' without #sync-conflict-title and flushes the pending 35% position.
       failProgressSaves = false;
       target.querySelector<HTMLButtonElement>('[data-book-open]')!.click();
@@ -4067,8 +4064,8 @@ describe('Library concurrent progress uploads and catalog refreshes', () => {
       await waitForCondition(async () => (await getPendingSync(server.id)).length === 0);
       await expect(getReadingState(seededBook.id)).resolves.toMatchObject({
         chapterLabel: 'Chapter 3: Noon',
-        serverPageNum: 2,
-        serverXpath: '//body/p[8]',
+        serverPageNum: 3,
+        serverXpath: '//body/DocFragment[3]/body/p[8]',
         pendingSync: false,
       });
 

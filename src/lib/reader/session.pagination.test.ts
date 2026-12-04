@@ -766,7 +766,7 @@ describe('ReaderSession pagination hooks, binary-search CFI mapping, margins, an
     expect(columnsSpy).toHaveBeenCalledTimes(0);
     expect(textWidthSpy).toHaveBeenCalledTimes(0);
     expect(locations.at(-1)?.location.pageIndex).toBe(2);
-    expect(locations.at(-1)?.origin).toBe('navigation');
+    expect(locations.at(-1)?.origin).toBe('page');
 
     // Mode-only change (light <-> dark) should not trigger layout reflow
     session.applyAppearance({ ...defaultAppearance, mode: 'dark' });
@@ -1102,7 +1102,7 @@ describe('ReaderSession pagination hooks, binary-search CFI mapping, margins, an
     );
     await settleQueueAndFrames();
 
-    const navEventsBurst5 = events.filter((item) => item.origin === 'navigation');
+    const navEventsBurst5 = events.filter((item) => item.origin === 'page');
     expect(navEventsBurst5.length).toBeGreaterThanOrEqual(1);
     expect(navEventsBurst5.at(-1)?.pageIndex).toBe(5);
 
@@ -1116,11 +1116,11 @@ describe('ReaderSession pagination hooks, binary-search CFI mapping, margins, an
     }
     await settleQueueAndFrames();
 
-    const navEventsBurst10 = events.filter((item) => item.origin === 'navigation');
+    const navEventsBurst10 = events.filter((item) => item.origin === 'page');
     expect(navEventsBurst10.at(-1)).toMatchObject({
       spineIndex: 1,
       pageIndex: 0,
-      origin: 'navigation',
+      origin: 'page',
     });
 
     // Burst 3: 3 rapid turns followed by immediate flushPendingNavigation() BEFORE final rAF fires
@@ -1129,10 +1129,10 @@ describe('ReaderSession pagination hooks, binary-search CFI mapping, margins, an
     expect(rafQueue.length).toBeGreaterThan(0);
 
     session.flushPendingNavigation();
-    expect(events.filter((item) => item.origin === 'navigation').at(-1)).toMatchObject({
+    expect(events.filter((item) => item.origin === 'page').at(-1)).toMatchObject({
       spineIndex: 1,
       pageIndex: 3,
-      origin: 'navigation',
+      origin: 'page',
     });
 
     session.destroy();
@@ -1165,7 +1165,7 @@ describe('ReaderSession pagination hooks, binary-search CFI mapping, margins, an
     await settleQueueAndFrames();
 
     const initialLocation = events[0]!.location;
-    expect(initialLocation.xpath).toMatch(/^\/\/body\/p\[\d+\]$/);
+    expect(initialLocation.xpath).toMatch(/^\/\/body\/DocFragment\[1\]\/body\/p\[\d+\]$/);
 
     // Verify iframe stays sandboxed without allow-scripts
     const iframe = viewport.querySelector('iframe');
@@ -1297,8 +1297,8 @@ describe('ReaderSession pagination hooks, binary-search CFI mapping, margins, an
       await runWithFrames(nextPromise);
       await settleQueueAndFrames();
 
-      const navEvent = events.find((entry) => entry.origin === 'navigation');
-      expect(navEvent).toEqual({ spineIndex: 1, origin: 'navigation' });
+      const navEvent = events.find((entry) => entry.origin === 'page');
+      expect(navEvent).toEqual({ spineIndex: 1, origin: 'page' });
       expect(events.at(-1)?.spineIndex).toBe(1);
       expect(rendition.manager._stageSize).toEqual({ width: VIEWPORT_WIDTH, height: 915 });
 
