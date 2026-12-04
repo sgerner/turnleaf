@@ -2,7 +2,7 @@ import { beforeEach, expect, it, vi } from 'vitest';
 import type { capSQLiteChanges, capSQLiteSet } from '@capacitor-community/sqlite';
 import capacitorConfig from '../../../capacitor.config';
 import { createTestBook, testServer } from './fixtures/test-records';
-import { STUDY_STORAGE_MIGRATION_VERSION, V12_MIGRATION_VERSION } from './schema';
+import { migrations, STUDY_STORAGE_MIGRATION_VERSION, V12_MIGRATION_VERSION } from './schema';
 
 const mocks = vi.hoisted(() => {
   let databaseVersion = 15;
@@ -2709,13 +2709,18 @@ it('checks PRAGMA table_info before ALTER TABLE ADD COLUMN and skips pre-existin
     true,
   );
   expect(mocks.db.execute).toHaveBeenNthCalledWith(
-    7,
-    expect.stringContaining('PRAGMA user_version = 15;'),
+    3,
+    `${migrations[8]!.statements.trim()}\nPRAGMA user_version = 9;`,
     true,
   );
   expect(mocks.db.execute).toHaveBeenNthCalledWith(
     4,
     expect.stringContaining('ALTER TABLE books ADD COLUMN sort_order REAL;'),
+    true,
+  );
+  expect(mocks.db.execute).toHaveBeenNthCalledWith(
+    7,
+    expect.stringContaining('PRAGMA user_version = 15;'),
     true,
   );
 });

@@ -2010,7 +2010,10 @@ describe('Library concurrent progress uploads and catalog refreshes', () => {
     expect(target.textContent).toContain('2 reading progress updates waiting to sync.');
 
     // Part 2: When unpaused, returning book flushes automatically on catalog reconciliation
-    await reconcileBooks(server.id, [seededBook]);
+    const currentSeededBook = (await getBooks(server.id)).find(
+      (item) => item.id === seededBook.id,
+    )!;
+    await reconcileBooks(server.id, [currentSeededBook]);
     expect((await getSyncStatus(server.id)).pendingCount).toBe(1);
 
     const refreshButton = target.querySelector<HTMLButtonElement>(

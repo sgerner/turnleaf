@@ -673,7 +673,10 @@ function findMatchingExistingBook<T extends ExistingBookIdentity>(
     return undefined;
   }
   return candidates.find(
-    (row) => row.id === book.id && (!verifyWorkIdentity || hasSameWorkIdentity(row, book)),
+    (row) =>
+      row.id === book.id &&
+      row.fileId == null &&
+      (!verifyWorkIdentity || hasSameWorkIdentity(row, book)),
   );
 }
 
