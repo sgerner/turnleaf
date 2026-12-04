@@ -4,6 +4,10 @@
 
 - Stream EPUB downloads and cover caches directly into app-private storage without external storage permissions and export Markdown notes via system file and share sheets.
 
+- fix: keep confirmation dialogs clear of device cutouts and system bars.
+
+- fix: restore chapter-scoped EPUB body locations saved by Kavita Web.
+
 - feat: return from nested EPUB jumps or choose to stay and save the new reading position.
 
 - fix: use client sync timestamps when reconciling reading progress with refreshed catalogs.
