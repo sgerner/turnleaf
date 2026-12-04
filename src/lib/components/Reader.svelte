@@ -566,7 +566,7 @@
     sessionDirection = 'ltr';
     sessionAxis = 'horizontal';
     readingDirection = 'ltr';
-    const nextSession = new ReaderSession(bookUrl);
+    const nextSession = new ReaderSession(bookUrl, title);
     session = nextSession;
     spineHrefs = [];
     selectedTocHref = null;
@@ -1042,11 +1042,33 @@
     void nativeFeatures?.disable(defaultMode);
   });
 
-  function showControls(): void {
-    const restoreToolbarFocus = document.activeElement === topRevealButton;
+  function showControls(restoreToolbarFocus = document.activeElement === topRevealButton): void {
     controlsVisible = true;
     scheduleChromeHide();
-    if (restoreToolbarFocus) void tick().then(() => focusFirstElement(readerToolbar));
+    if (restoreToolbarFocus) {
+      void tick().then(() => {
+        if (!destroyed && controlsVisible && !hasOpenReaderPanel()) {
+          focusFirstElement(readerToolbar);
+        }
+      });
+    }
+  }
+
+  function restorePanelFocus(
+    opener: HTMLElement | null,
+    fallback?: string | (() => HTMLElement | null),
+  ): void {
+    void tick().then(() => {
+      if (destroyed || hasOpenReaderPanel()) return;
+      const target = opener !== null && isFocusableElement(opener) ? opener : null;
+      const resolvedFallback =
+        typeof fallback === 'string'
+          ? (readerToolbar?.querySelector<HTMLElement>(fallback) ??
+            readerToolbar ??
+            topRevealButton)
+          : fallback?.();
+      restoreFocus(target, resolvedFallback);
+    });
   }
 
   function resetScrubberInteraction(): void {
@@ -1205,6 +1227,7 @@
 
   function errorFallbackTarget(): HTMLElement | null {
     if (errorRestoreReturnLink && returnToLinkButton) return returnToLinkButton;
+    if (pendingSyncLocation) return syncConfirmationPanel;
     if (settingsVisible) return settingsPanel;
     if (tocVisible) return tocPanel;
     if (bookmarksVisible) return bookmarksPanel;
@@ -1326,10 +1349,12 @@
     searchVisible = false;
     if (jumpVisible) jumpPanelGeneration += 1;
     jumpVisible = false;
+    pendingSyncLocation = null;
     bookmarksOpener = null;
     annotationsOpener = null;
     searchOpener = null;
     jumpOpener = null;
+    syncConfirmationOpener = null;
     focusModal(() => settingsPanel);
   }
 
@@ -1339,7 +1364,7 @@
     const opener = settingsOpener;
     settingsOpener = null;
     blurIfFocusedInside(settingsPanel);
-    restoreModalFocus(opener);
+    restorePanelFocus(opener);
     resumeChromeHide();
   }
 
@@ -1359,11 +1384,13 @@
     searchVisible = false;
     if (jumpVisible) jumpPanelGeneration += 1;
     jumpVisible = false;
+    pendingSyncLocation = null;
     settingsOpener = null;
     bookmarksOpener = null;
     annotationsOpener = null;
     searchOpener = null;
     jumpOpener = null;
+    syncConfirmationOpener = null;
     tocTypographyDirty = true;
     void initializeTocDialog(tocDialogId, tocFocusRequestId);
   }
@@ -1374,7 +1401,7 @@
     resetScrubberInteraction();
     blurIfFocusedInside(tocPanel);
     resetTocDialogState();
-    restoreModalFocus(opener);
+    restorePanelFocus(opener);
     resumeChromeHide();
   }
 
@@ -1391,10 +1418,12 @@
     searchVisible = false;
     if (jumpVisible) jumpPanelGeneration += 1;
     jumpVisible = false;
+    pendingSyncLocation = null;
     settingsOpener = null;
     annotationsOpener = null;
     searchOpener = null;
     jumpOpener = null;
+    syncConfirmationOpener = null;
     focusedBookmarkIndex = -1;
     bookmarksScrollTop = 0;
     focusModal(() => bookmarksPanel);
@@ -1409,7 +1438,7 @@
     const opener = bookmarksOpener;
     bookmarksOpener = null;
     blurIfFocusedInside(bookmarksPanel);
-    restoreModalFocus(opener);
+    restorePanelFocus(opener);
     resumeChromeHide();
   }
 
@@ -1484,10 +1513,12 @@
     searchVisible = false;
     if (jumpVisible) jumpPanelGeneration += 1;
     jumpVisible = false;
+    pendingSyncLocation = null;
     settingsOpener = null;
     bookmarksOpener = null;
     searchOpener = null;
     jumpOpener = null;
+    syncConfirmationOpener = null;
     searchController?.abort();
     searchController = null;
     searching = false;
@@ -1522,13 +1553,7 @@
     const opener = annotationsOpener;
     annotationsOpener = null;
     blurIfFocusedInside(annotationsPanel);
-    restoreModalFocus(
-      opener,
-      () =>
-        readerToolbar?.querySelector<HTMLElement>('[aria-controls="reader-annotations"]') ??
-        readerToolbar ??
-        topRevealButton,
-    );
+    restorePanelFocus(opener, '[aria-controls="reader-annotations"]');
     resumeChromeHide();
   }
 
@@ -1548,10 +1573,12 @@
     annotationsVisible = false;
     if (jumpVisible) jumpPanelGeneration += 1;
     jumpVisible = false;
+    pendingSyncLocation = null;
     settingsOpener = null;
     bookmarksOpener = null;
     annotationsOpener = null;
     jumpOpener = null;
+    syncConfirmationOpener = null;
     searchError = '';
     focusModal(() => searchPanel);
   }
@@ -1565,7 +1592,7 @@
     const opener = searchOpener;
     searchOpener = null;
     blurIfFocusedInside(searchPanel);
-    restoreModalFocus(opener);
+    restorePanelFocus(opener);
     resumeChromeHide();
   }
 
@@ -1585,10 +1612,12 @@
     focusedBookmarkIndex = -1;
     focusedAnnotationIndex = -1;
     searchVisible = false;
+    pendingSyncLocation = null;
     settingsOpener = null;
     bookmarksOpener = null;
     annotationsOpener = null;
     searchOpener = null;
+    syncConfirmationOpener = null;
     searchController?.abort();
     searchController = null;
     searching = false;
@@ -1604,7 +1633,7 @@
     const opener = jumpOpener;
     jumpOpener = null;
     blurIfFocusedInside(jumpPanel);
-    restoreModalFocus(opener, () => readerToolbar ?? topRevealButton);
+    restorePanelFocus(opener, () => readerToolbar ?? topRevealButton);
     resumeChromeHide();
   }
 
@@ -1668,7 +1697,7 @@
     syncConfirmationOpener = opener;
     closeOpenSubpanels();
     pendingSyncLocation = progress;
-    focusModal(() => syncConfirmationPanel);
+    if (!error) focusModal(() => syncConfirmationPanel);
   }
 
   function closeSyncConfirmation(restore = true): void {
@@ -1676,9 +1705,7 @@
     const opener = syncConfirmationOpener;
     syncConfirmationOpener = null;
     blurIfFocusedInside(syncConfirmationPanel);
-    if (restore) {
-      restoreModalFocus(opener, () => readerToolbar ?? topRevealButton);
-    }
+    if (restore) restorePanelFocus(opener, '[data-reader-focus="sync-latest"]');
     resumeChromeHide();
   }
 
@@ -4907,13 +4934,18 @@
     }
   }
 
-  function handleTopRevealClick(): void {
+  function handleTopRevealClick(event: MouseEvent): void {
     if (Date.now() < suppressTopRevealClickUntil) {
       suppressTopRevealClickUntil = 0;
       return;
     }
     if (hasOpenReaderPanel()) return;
-    showControls();
+    showControls(
+      event.detail === 0 &&
+        (event.isTrusted ||
+          document.activeElement === topRevealButton ||
+          Boolean(viewport?.contains(document.activeElement))),
+    );
   }
 </script>
 
@@ -5006,6 +5038,7 @@
       bind:this={topRevealButton}
       inert={hasOpenReaderPanel()}
       aria-label={t('reader.showControls')}
+      onmousedown={(event) => event.preventDefault()}
       onpointerdown={handleTopSwipeStart}
       onpointermove={handleTopSwipeMove}
       onpointerup={handleTopSwipeEnd}
@@ -5187,6 +5220,7 @@
             <button
               class="btn preset-tonal-surface min-h-12"
               type="button"
+              data-reader-focus="sync-latest"
               onclick={() => syncLatestLocation()}
               aria-label={t('reader.toolbar.syncTitle')}
               title={t('reader.toolbar.syncTitle')}
@@ -6701,10 +6735,12 @@
     {/if}
     {#if footerVisible && !controlsVisible}
       <footer class="reader-bar reader-bottom" transition:fly={{ y: 8, duration: 140 }}>
-        <span class="truncate rounded-md preset-filled-surface-50-950 px-2.5 py-1 text-xs">
+        <span class="min-w-0 truncate rounded-md preset-filled-surface-50-950 px-2.5 py-1 text-xs">
           {activeSectionLabel}
         </span>
-        <span class="rounded-md preset-filled-surface-50-950 px-2.5 py-1 text-xs tabular-nums">
+        <span
+          class="shrink-0 whitespace-nowrap rounded-md preset-filled-surface-50-950 px-2.5 py-1 text-xs tabular-nums"
+        >
           {#if location}
             {t('reader.pageOfProgress', {
               page: location.pageIndex + 1,
@@ -7055,11 +7091,32 @@
     top: 0;
     left: 0;
     right: 0;
-    height: max(4rem, calc(var(--reader-inset-top) + 3rem));
+    height: var(--reader-safe-top);
+    min-height: 0;
+    padding: 0;
     border: 0;
     background: transparent;
+    pointer-events: auto;
     -webkit-tap-highlight-color: transparent;
     touch-action: pan-y;
+  }
+
+  .reader-top-reveal:focus-visible {
+    outline: none;
+    box-shadow: none;
+  }
+
+  .reader-top-reveal:focus-visible::after {
+    content: '';
+    position: absolute;
+    top: 0;
+    left: 0;
+    right: 0;
+    height: max(var(--reader-safe-top), 2.75rem);
+    pointer-events: none;
+    outline: 3px solid var(--focus-ring-outer, currentColor);
+    outline-offset: -5px;
+    box-shadow: inset 0 0 0 2px var(--focus-ring-inner, transparent);
   }
 
   .reader-bookmark-corner {
@@ -7141,8 +7198,7 @@
     -webkit-tap-highlight-color: transparent;
   }
 
-  .tap-zones button:focus-visible,
-  .reader-top-reveal:focus-visible {
+  .tap-zones button:focus-visible {
     outline-offset: -5px;
     box-shadow: inset 0 0 0 2px var(--focus-ring-inner, transparent);
   }
@@ -7263,6 +7319,18 @@
     font-size: 0.875rem;
     font-weight: 700;
     color: var(--reader-bar-text);
+  }
+
+  @media (max-height: 28rem) {
+    .reader-toolbar-actions {
+      grid-template-columns: repeat(auto-fit, minmax(min(100%, 48px), 1fr));
+    }
+
+    .reader-toolbar-actions :global(button) {
+      min-width: min(100%, 48px);
+      min-height: 48px;
+      padding-block: 0.25rem;
+    }
   }
 
   @container (min-width: 64rem) {

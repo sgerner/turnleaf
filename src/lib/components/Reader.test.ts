@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { flushSync, mount, tick, unmount } from 'svelte';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type * as CapacitorCoreModule from '@capacitor/core';
 import type * as FilesystemModule from '@capacitor/filesystem';
 import {
@@ -57,6 +57,7 @@ type CapturedSessionCallbacks = {
 
 const {
   MockReaderSession,
+  sessionInstances,
   nativeState,
   systemBarsSetStyleMock,
   systemBarsHideMock,
@@ -137,6 +138,7 @@ const {
   const visiblePassagesMock = vi.fn<() => ReaderSelection[]>(() => []);
   const destroySessionMock = vi.fn();
   const updateHighlightsMock = vi.fn();
+  const sessionInstances: InstanceType<typeof MockReaderSession>[] = [];
   const sessionHooks = {
     onLocation: null as OpenHandlers['onRelocated'] | null,
     onSelection: null as OpenHandlers['onSelection'] | null,
@@ -151,14 +153,27 @@ const {
   };
 
   class MockReaderSession {
-    constructor(bookUrl: string) {
+    onLocation: OpenHandlers['onRelocated'] | null = null;
+    onTap: OpenHandlers['onZoneTap'] | null = null;
+    onSelection: OpenHandlers['onSelection'] | null = null;
+    onKeyboardNavigation: OpenHandlers['onKeydown'] | null = null;
+
+    constructor(
+      public readonly bookUrl = '',
+      public readonly title?: string,
+    ) {
       sessionState.bookUrls.push(bookUrl);
+      sessionInstances.push(this);
     }
 
     open = async (...args: Parameters<SessionModule.ReaderSession['open']>) => {
       const [container, , , , , onRelocated, onZoneTap, onSelection, onKeydown] = args;
       const frame = document.createElement('iframe');
       container.replaceChildren(frame);
+      this.onLocation = onRelocated;
+      this.onTap = onZoneTap;
+      this.onSelection = onSelection ?? null;
+      this.onKeyboardNavigation = onKeydown ?? null;
       latestHandlers = {
         onRelocated,
         onZoneTap,
@@ -200,6 +215,7 @@ const {
 
   return {
     MockReaderSession,
+    sessionInstances,
     nativeState: { isNative: false, platform: 'android' as 'android' | 'ios' },
     systemBarsSetStyleMock: vi.fn(async () => undefined),
     systemBarsHideMock: vi.fn(async () => undefined),
@@ -322,6 +338,7 @@ import { Directory, Encoding } from '@capacitor/filesystem';
 import { AppPrivateTransfer } from '../native/private-transfer';
 import { enqueueNativeWindowAction } from '../native/reader-native-features';
 import Reader from './Reader.svelte';
+import readerSource from './Reader.svelte?raw';
 
 function makeLocation(overrides: Partial<ReaderLocation> = {}): ReaderLocation {
   return {
@@ -367,6 +384,7 @@ describe('Reader mount lifecycle and TOC accessibility', () => {
     nativeState.isNative = false;
     nativeState.platform = 'android';
     vi.clearAllMocks();
+    sessionInstances.length = 0;
     document.documentElement.removeAttribute('style');
     resetHandlers();
     visiblePassagesMock.mockReturnValue([]);
@@ -3997,6 +4015,335 @@ describe('Reader mount lifecycle and TOC accessibility', () => {
     );
     expect(passageSelect).not.toBeNull();
     expect(document.activeElement).toBe(passageSelect);
+  });
+
+  it('passes book title to ReaderSession and persists navigation relocations while skipping restore', async () => {
+    const onRelocated = vi.fn();
+    mounted = mount(Reader, {
+      target,
+      props: {
+        bookUrl: 'blob:test-book',
+        bookId: 'book-title-reloc',
+        title: 'Parable of the Sower',
+        onBack: vi.fn(),
+        onRelocated,
+      },
+    });
+    await settle();
+
+    const session = sessionInstances[0]!;
+    expect(session.title).toBe('Parable of the Sower');
+    session.onLocation?.(makeLocation(), 'restore');
+    flushSync();
+    expect(onRelocated).not.toHaveBeenCalled();
+
+    const nextLocation = makeLocation({
+      cfi: 'epubcfi(/6/2!/4/4/1:0)',
+      xpath: '//body/DocFragment[1]/body/p[2]',
+      percentage: 0.5,
+      pageIndex: 1,
+      pageCount: 4,
+    });
+    session.onLocation?.(nextLocation, 'navigation');
+    flushSync();
+    expect(onRelocated).toHaveBeenCalledExactlyOnceWith({
+      ...nextLocation,
+      chapterLabel: null,
+    });
+  });
+
+  it('guards panel close focus against stealing focus, restores on Escape, and keeps sync alert inert behind error', async () => {
+    let resolveSync!: (value: { xpath: string | null; percentage: number | null }) => void;
+    const onSyncLatest = vi.fn(
+      () =>
+        new Promise<{ xpath: string | null; percentage: number | null }>((resolve) => {
+          resolveSync = resolve;
+        }),
+    );
+
+    mounted = mount(Reader, {
+      target,
+      props: {
+        bookUrl: 'blob:test-book',
+        bookId: 'book-focus-guards',
+        title: 'Wild Seed',
+        onBack: vi.fn(),
+        onRelocated: vi.fn(),
+        onSyncLatest,
+      },
+    });
+    await settle();
+    sessionInstances[0]!.onLocation?.(makeLocation(), 'restore');
+    flushSync();
+
+    target
+      .querySelector<HTMLButtonElement>('.tap-zones [aria-label="Show reading controls"]')!
+      .click();
+    flushSync();
+
+    // Pressing Escape from an open modal clears inert and restores focus to its opener.
+    const contentsButton = target.querySelector<HTMLButtonElement>(
+      '[aria-controls="reader-contents"]',
+    )!;
+    contentsButton.focus();
+    contentsButton.click();
+    await settle();
+    expect((target.querySelector('.reader-viewport') as HTMLElement).inert).toBe(true);
+
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    await settle();
+    expect((target.querySelector('.reader-viewport') as HTMLElement).inert).toBe(false);
+    expect(document.activeElement).toBe(contentsButton);
+
+    // Closing Appearance and opening Notes in the same turn does not steal focus back to Appearance.
+    (document.activeElement as HTMLElement | null)?.blur();
+    target.querySelector<HTMLButtonElement>('[aria-controls="reader-appearance"]')!.click();
+    await settle();
+    const appearanceDialog = target.querySelector<HTMLElement>('#reader-appearance')!;
+    appearanceDialog
+      .querySelector<HTMLButtonElement>('[aria-label="Close reading appearance"]')!
+      .click();
+    target.querySelector<HTMLButtonElement>('[aria-controls="reader-annotations"]')!.click();
+    await settle();
+
+    const annotationsDialog = target.querySelector<HTMLElement>('#reader-annotations')!;
+    expect(annotationsDialog.contains(document.activeElement)).toBe(true);
+    expect((target.querySelector('.reader-top') as HTMLElement).inert).toBe(true);
+    annotationsDialog
+      .querySelector<HTMLButtonElement>('[aria-label="Close highlights and notes"]')!
+      .click();
+    await settle();
+
+    // Sync confirmation stays inert behind a runtime error alertdialog and regains focus on dismiss.
+    (document.activeElement as HTMLElement | null)?.blur();
+    target.querySelector<HTMLButtonElement>('[aria-label="Sync latest reading position"]')!.click();
+    flushSync();
+
+    sessionInstances[0]!.next.mockRejectedValueOnce(new Error('Chapter unavailable.'));
+    target.querySelector<HTMLButtonElement>('.tap-zones [aria-label="Next page"]')!.click();
+    await settle();
+
+    resolveSync({ xpath: '//body/DocFragment[2]/body/p[2]', percentage: 0.6 });
+    await settle();
+
+    const dialogs = target.querySelectorAll<HTMLElement>('[role="alertdialog"]');
+    expect(dialogs).toHaveLength(2);
+    expect((dialogs[0]!.parentElement as HTMLElement).inert).toBe(true);
+    expect(dialogs[1]!.contains(document.activeElement)).toBe(true);
+
+    Array.from(dialogs[1]!.querySelectorAll('button'))
+      .find((btn) => btn.textContent?.trim() === 'Dismiss')!
+      .click();
+    await settle();
+
+    const remainingDialog = target.querySelector<HTMLElement>('[role="alertdialog"]')!;
+    expect((remainingDialog.parentElement as HTMLElement).inert).toBe(false);
+    expect(remainingDialog.contains(document.activeElement)).toBe(true);
+
+    Array.from(remainingDialog.querySelectorAll('button'))
+      .find((btn) => btn.textContent?.includes('Stay here'))!
+      .click();
+    await settle();
+    expect(document.activeElement).toBe(target.querySelector('[data-reader-focus="sync-latest"]'));
+  });
+
+  it('confines top-reveal tap strip to the reserved gutter and supports touch, keyboard, and TalkBack activation without intercepting EPUB content', async () => {
+    expect(readerSource).toMatch(/--reader-bottom-gutter:\s*3rem;/);
+    expect(readerSource).toMatch(
+      /\.reader-viewport\s*\{[^}]*top:\s*var\(--reader-safe-top\);[^}]*bottom:\s*calc\(var\(--reader-safe-bottom\)\s*\+\s*var\(--reader-bottom-gutter\)\);/s,
+    );
+    expect(readerSource).toMatch(
+      /\.reader-top-reveal\s*\{[^}]*height:\s*var\(--reader-safe-top\);[^}]*pointer-events:\s*auto;/s,
+    );
+    expect(readerSource).not.toMatch(/\.reader-top-reveal\s*\{[^}]*pointer-events:\s*none;/s);
+    expect(readerSource).not.toMatch(/\.reader-top-reveal:focus(?![-\w])[^{]*\{[^}]*height:/s);
+    expect(readerSource).toMatch(
+      /\.reader-top-reveal:focus-visible::after\s*\{[^}]*height:\s*max\(var\(--reader-safe-top\),\s*2\.75rem\);[^}]*pointer-events:\s*none;/s,
+    );
+    expect(readerSource).toMatch(
+      /\.reader-bottom-reveal\s*\{[^}]*height:\s*max\(2\.5rem,\s*calc\(var\(--reader-inset-bottom\)\s*\+\s*1\.5rem\)\);/s,
+    );
+    expect(readerSource).toMatch(
+      /@media\s*\(max-height:\s*28rem\)\s*\{[\s\S]*?\.reader-toolbar-actions\s*:global\(button\)\s*\{[^}]*min-height:\s*48px;/,
+    );
+
+    mounted = mount(Reader, {
+      target,
+      props: {
+        bookUrl: 'blob:test-book',
+        bookId: 'book-top-reveal',
+        title: 'Dawn',
+        onBack: vi.fn(),
+        onRelocated: vi.fn(),
+      },
+    });
+    await settle();
+
+    const session = sessionInstances[0]!;
+    session.onLocation?.(makeLocation(), 'restore');
+    flushSync();
+
+    const frame = target.querySelector<HTMLIFrameElement>('.reader-viewport iframe')!;
+    frame.setAttribute('tabindex', '-1');
+
+    // 1. Touch tap in the reserved top gutter (detail: 1, unfocused) reveals controls without stealing EPUB frame focus,
+    // and even if pointerdown focuses the button before click, toolbar focus is not forced so auto-hide keeps .reader-top-reveal unfocused.
+    vi.useFakeTimers();
+    try {
+      frame.focus();
+      const touchReveal = target.querySelector<HTMLButtonElement>('.reader-top-reveal')!;
+      touchReveal.dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 1 }));
+      await settle();
+      expect(target.querySelector('.reader-top')).not.toBeNull();
+      expect(document.activeElement).toBe(frame);
+
+      session.onTap?.('next');
+      await settle();
+      expect(session.next).toHaveBeenCalledOnce();
+
+      session.onTap?.('center');
+      await settle();
+      expect(target.querySelector('.reader-top')).toBeNull();
+
+      const mouseReveal = target.querySelector<HTMLButtonElement>('.reader-top-reveal')!;
+      mouseReveal.focus();
+      mouseReveal.dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 1 }));
+      await settle();
+      expect(target.querySelector('.reader-top')).not.toBeNull();
+      expect(target.querySelector('.reader-top')!.contains(document.activeElement)).toBe(false);
+
+      await vi.advanceTimersByTimeAsync(5_000);
+      await settle();
+      expect(target.querySelector('.reader-top')).toBeNull();
+      expect(document.activeElement).not.toBe(target.querySelector('.reader-top-reveal'));
+    } finally {
+      vi.useRealTimers();
+    }
+
+    // 2. Keyboard activation (focused top-reveal + Enter/Space detail: 0 click) reveals controls and focuses the toolbar.
+    const keyboardReveal = target.querySelector<HTMLButtonElement>('.reader-top-reveal')!;
+    keyboardReveal.focus();
+    expect(document.activeElement).toBe(keyboardReveal);
+    keyboardReveal.dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 0 }));
+    await settle();
+    expect(target.querySelector('.reader-top')).not.toBeNull();
+    expect(document.activeElement).toBe(
+      target.querySelector<HTMLButtonElement>('[aria-label="Back to library"]'),
+    );
+
+    session.onTap?.('center');
+    await settle();
+    expect(target.querySelector('.reader-top')).toBeNull();
+
+    // 3. TalkBack ACTION_CLICK (detail: 0 click without prior DOM focus on topRevealButton) reveals controls
+    // and transfers focus to the toolbar instead of stranding focus when .reader-top-reveal unmounts.
+    frame.focus();
+    const talkBackReveal = target.querySelector<HTMLButtonElement>('.reader-top-reveal')!;
+    talkBackReveal.dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 0 }));
+    await settle();
+    expect(target.querySelector('.reader-top')).not.toBeNull();
+    expect(document.activeElement).toBe(
+      target.querySelector<HTMLButtonElement>('[aria-label="Back to library"]'),
+    );
+  });
+
+  it('keeps one ordered Back handler chain across alerts, panels, controls, footer, link returns, and exit', async () => {
+    const onBack = vi.fn();
+    let backHandler: (() => boolean) | null = null;
+    const unregisterBack = vi.fn(() => {
+      backHandler = null;
+    });
+
+    mounted = mount(Reader, {
+      target,
+      props: {
+        bookUrl: 'blob:test-book',
+        bookId: 'book-back',
+        title: 'Imago',
+        onBack,
+        onRelocated: vi.fn(),
+        onSyncLatest: vi.fn(async () => ({
+          xpath: '//body/DocFragment[2]/body/p[3]',
+          percentage: 0.8,
+        })),
+        registerBackHandler: (handler: () => boolean) => {
+          backHandler = handler;
+          return unregisterBack;
+        },
+      },
+    });
+    await settle();
+    const session = sessionInstances[0]!;
+    session.onLocation?.(makeLocation(), 'restore');
+    flushSync();
+
+    target
+      .querySelector<HTMLButtonElement>('.tap-zones [aria-label="Show reading controls"]')!
+      .click();
+    flushSync();
+
+    // 1. Sync confirmation dialog closes on Back without exiting reader.
+    target.querySelector<HTMLButtonElement>('[aria-label="Sync latest reading position"]')!.click();
+    await settle();
+    expect(target.querySelector('[role="alertdialog"]')).not.toBeNull();
+    expect(backHandler!()).toBe(true);
+    await settle();
+    expect(target.querySelector('[role="alertdialog"]')).toBeNull();
+    expect((target.querySelector('.reader-viewport') as HTMLElement).inert).toBe(false);
+
+    // 2. Reader modal panel closes on Back before controls or reader exit.
+    target.querySelector<HTMLButtonElement>('[aria-controls="reader-appearance"]')!.click();
+    await settle();
+    expect(backHandler!()).toBe(true);
+    await settle();
+    expect(target.querySelector('#reader-appearance')).toBeNull();
+    expect(target.querySelector('[data-controls]')).not.toBeNull();
+
+    // 3. Visible controls hide on Back and focus topRevealButton before link return; footer-only hides without stealing focus.
+    session.onLocation?.(
+      makeLocation({
+        cfi: 'epubcfi(/6/4!/4/2/1:0)',
+        href: 'chapter-2.xhtml',
+        spineIndex: 1,
+      }),
+      'link',
+      { cfi: 'epubcfi(/6/2!/4/2/1:0)', href: 'chapter-1.xhtml' },
+    );
+    flushSync();
+    expect(backHandler!()).toBe(true);
+    await settle();
+    expect(target.querySelector('[data-controls]')).toBeNull();
+    expect(document.activeElement).toBe(target.querySelector('.reader-top-reveal'));
+    expect(session.displayCfi).not.toHaveBeenCalled();
+
+    const progressChip = target.querySelector<HTMLButtonElement>('.reader-progress-reveal')!;
+    progressChip.focus();
+    progressChip.click();
+    flushSync();
+    expect(target.querySelector('.reader-bottom')).not.toBeNull();
+    expect(backHandler!()).toBe(true);
+    await settle();
+    expect(target.querySelector('.reader-bottom')).toBeNull();
+    expect(document.activeElement).toBe(progressChip);
+    expect(session.displayCfi).not.toHaveBeenCalled();
+
+    // 4. Link return target returns to origin location (and hides any revealed chrome on next Back) before exiting.
+    expect(backHandler!()).toBe(true);
+    await settle();
+    expect(session.displayCfi).toHaveBeenCalledWith('epubcfi(/6/2!/4/2/1:0)');
+    expect(target.querySelector('[data-controls]')).not.toBeNull();
+    expect(backHandler!()).toBe(true);
+    await settle();
+    expect(target.querySelector('[data-controls]')).toBeNull();
+    expect(onBack).not.toHaveBeenCalled();
+
+    // 5. With panels closed, no link return target, and controls/footer hidden, Back exits reader.
+    expect(backHandler!()).toBe(true);
+    expect(onBack).toHaveBeenCalledOnce();
+
+    await unmount(mounted);
+    mounted = null;
+    expect(unregisterBack).toHaveBeenCalledOnce();
   });
 
   it('applies reader color-scheme on .reader-shell independently of app mode across mixed-mode combinations', async () => {

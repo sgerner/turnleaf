@@ -5389,7 +5389,10 @@ export class ReaderSession {
     this.restoreLockedScrollLeft(container);
   };
 
-  constructor(private readonly bookUrl: string | ArrayBuffer) {
+  constructor(
+    private readonly bookUrl: string | ArrayBuffer,
+    private readonly title = 'Book content',
+  ) {
     this.spineSanitizerFailedPromise = new Promise<never>((_, reject) => {
       this.rejectSpineSanitizerFailed = reject;
     });
@@ -8313,9 +8316,13 @@ export class ReaderSession {
     if (view.contents) this.cleanupContents(view.contents as unknown as Contents);
   }
 
+  private frameTitle(): string {
+    return this.title.trim() || 'Book content';
+  }
+
   private async prepareContents(contents: Contents): Promise<void> {
     const readiness = this.getContentReadiness(contents);
-    const frame = contents.window?.frameElement as Node | null | undefined;
+    const frame = contents.window?.frameElement;
     if (frame) this.contentsFrames.set(contents, frame);
     disableEpubSelectionListeners(contents as unknown as EpubRuntimeContents);
     const preHardeningLinks = this.contentLinkStates.get(contents);
@@ -8328,6 +8335,7 @@ export class ReaderSession {
     this.wrapContentsDestroy(contents);
     this.hardeningContents.add(contents);
     try {
+      if (frame) frame.setAttribute('title', this.frameTitle());
       this.instrumentContentsWritingMode(contents as EpubContentsInternal);
       const mutableContents = contents as Contents & {
         textWidth?: (() => number) & { _isMockFunction?: boolean };
