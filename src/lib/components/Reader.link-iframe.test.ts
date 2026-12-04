@@ -634,10 +634,10 @@ describe('Reader real-iframe EPUB link keyboard activation, reordered relocation
     harness.triggerViewportResize(412, 680);
     await flushReader();
 
-    // Intermediate relocations must NOT steal focus from the link or expose/consume Return to link.
+    // Intermediate relocations must NOT steal focus from the link or expose/consume excursion controls.
     expect(document.activeElement).toBe(chapterFrame);
     expect(chapterDoc.activeElement).toBe(originLink);
-    expect(host.querySelector('[aria-label="Return to link origin"]')).toBeNull();
+    expect(host.querySelector('[aria-label="Reading excursion controls"]')).toBeNull();
     expect(onRelocated).not.toHaveBeenCalled();
 
     // Release the notes chapter display so the true destination relocation arrives.
@@ -651,25 +651,26 @@ describe('Reader real-iframe EPUB link keyboard activation, reordered relocation
     expect(document.activeElement).toBe(notesFrame);
     expect(notesDoc.activeElement).toBe(footnoteTarget);
     expect(footnoteTarget.getAttribute('tabindex')).toBe('-1');
-    expect(onRelocated).toHaveBeenCalledTimes(1);
+    // Progress remains gated while the link excursion is active on the return stack.
+    expect(onRelocated).not.toHaveBeenCalled();
 
     const returnButton = host.querySelector<HTMLButtonElement>(
-      '[aria-label="Return to link origin"]',
+      '[aria-label="Return to previous reading location"]',
     );
     expect(returnButton).not.toBeNull();
-    expect(returnButton!.textContent?.trim()).toBe('Return to link');
+    expect(returnButton!.textContent?.trim()).toBe('Return');
 
     // Blurring the destination #fn-1 inside the real iframe cleans up temporary tabindex="-1".
     const nestedLink = notesDoc.getElementById('nested-back-note') as HTMLAnchorElement;
     nestedLink.focus();
     expect(footnoteTarget.hasAttribute('tabindex')).toBe(false);
 
-    // Activate Return to link: navigates back to chapter-1 in a fresh real iframe and restores focus to #fn-ref-1.
+    // Activate Return: navigates back to chapter-1 in a fresh real iframe and restores focus to #fn-ref-1.
     returnButton!.focus();
     returnButton!.click();
     await flushReader();
 
-    expect(host.querySelector('[aria-label="Return to link origin"]')).toBeNull();
+    expect(host.querySelector('[aria-label="Reading excursion controls"]')).toBeNull();
     const restoredChapterFrame = harness.getCurrentFrame()!;
     const restoredChapterDoc = restoredChapterFrame.contentDocument!;
     const restoredOriginLink = restoredChapterDoc.getElementById('fn-ref-1') as HTMLAnchorElement;
@@ -687,7 +688,7 @@ describe('Reader real-iframe EPUB link keyboard activation, reordered relocation
     await flushReader();
     const secondNotesFrame = harness.getCurrentFrame()!;
     expect(secondNotesFrame.contentDocument?.activeElement?.id).toBe('fn-1');
-    expect(host.querySelector('[aria-label="Return to link origin"]')).not.toBeNull();
+    expect(host.querySelector('[aria-label="Return to previous reading location"]')).not.toBeNull();
   });
 
   it('preserves existing Return to link state during delayed relocations before a nested link destination settles', async () => {
@@ -727,7 +728,7 @@ describe('Reader real-iframe EPUB link keyboard activation, reordered relocation
     const notesFrame = harness.getCurrentFrame()!;
     const notesDoc = notesFrame.contentDocument!;
     expect(notesDoc.activeElement?.id).toBe('fn-1');
-    expect(host.querySelector('[aria-label="Return to link origin"]')).not.toBeNull();
+    expect(host.querySelector('[aria-label="Return to previous reading location"]')).not.toBeNull();
 
     // Jump 2: Focus nested link in Footnotes and press Enter while gating display.
     const nestedLink = notesDoc.getElementById('nested-back-note') as HTMLAnchorElement;
@@ -773,9 +774,9 @@ describe('Reader real-iframe EPUB link keyboard activation, reordered relocation
     await flushReader();
 
     expect(notesDoc.activeElement).toBe(nestedLink);
-    expect(host.querySelector('[aria-label="Return to link origin"]')).not.toBeNull();
+    expect(host.querySelector('[aria-label="Return to previous reading location"]')).not.toBeNull();
 
-    // Once chapter-1#local-note settles, focus moves to #local-note and Return to link now returns to #nested-back-note!
+    // Once chapter-1#local-note settles, focus moves to #local-note and Return (2) unwinds to #nested-back-note then #fn-ref-1!
     releaseNestedDisplay();
     await flushReader();
 
@@ -783,7 +784,7 @@ describe('Reader real-iframe EPUB link keyboard activation, reordered relocation
     const localNote = targetChapterFrame.contentDocument!.getElementById('local-note')!;
     expect(targetChapterFrame.contentDocument!.activeElement).toBe(localNote);
     const updatedReturnBtn = host.querySelector<HTMLButtonElement>(
-      '[aria-label="Return to link origin"]',
+      '[aria-label="Return (2) to previous reading location"]',
     );
     expect(updatedReturnBtn).not.toBeNull();
 
@@ -795,7 +796,19 @@ describe('Reader real-iframe EPUB link keyboard activation, reordered relocation
       returnedNotesFrame.contentDocument!.getElementById('nested-back-note')!;
     expect(document.activeElement).toBe(returnedNotesFrame);
     expect(returnedNotesFrame.contentDocument!.activeElement).toBe(returnedNestedLink);
-    expect(host.querySelector('[aria-label="Return to link origin"]')).toBeNull();
+
+    const remainingReturnBtn = host.querySelector<HTMLButtonElement>(
+      '[aria-label="Return to previous reading location"]',
+    );
+    expect(remainingReturnBtn).not.toBeNull();
+    remainingReturnBtn!.click();
+    await flushReader();
+
+    const finalChapterFrame = harness.getCurrentFrame()!;
+    const finalOriginLink = finalChapterFrame.contentDocument!.getElementById('fn-ref-1')!;
+    expect(document.activeElement).toBe(finalChapterFrame);
+    expect(finalChapterFrame.contentDocument!.activeElement).toBe(finalOriginLink);
+    expect(host.querySelector('[aria-label="Reading excursion controls"]')).toBeNull();
   });
 
   it('activates same-chapter #fragment links via Enter in a real iframe, ignores stale column-1 relocations, and returns focus to the origin anchor', async () => {
@@ -863,7 +876,7 @@ describe('Reader real-iframe EPUB link keyboard activation, reordered relocation
     });
     await flushReader();
     expect(doc.activeElement).toBe(localRef);
-    expect(host.querySelector('[aria-label="Return to link origin"]')).toBeNull();
+    expect(host.querySelector('[aria-label="Reading excursion controls"]')).toBeNull();
 
     releaseLocalDisplay();
     await flushReader();
@@ -871,14 +884,16 @@ describe('Reader real-iframe EPUB link keyboard activation, reordered relocation
     expect(doc.activeElement).toBe(localNote);
     expect(localNote.getAttribute('tabindex')).toBe('-1');
 
-    const returnBtn = host.querySelector<HTMLButtonElement>('[aria-label="Return to link origin"]');
+    const returnBtn = host.querySelector<HTMLButtonElement>(
+      '[aria-label="Return to previous reading location"]',
+    );
     expect(returnBtn).not.toBeNull();
     returnBtn!.focus();
     expect(localNote.hasAttribute('tabindex')).toBe(false);
     returnBtn!.click();
     await flushReader();
 
-    expect(host.querySelector('[aria-label="Return to link origin"]')).toBeNull();
+    expect(host.querySelector('[aria-label="Reading excursion controls"]')).toBeNull();
     expect(document.activeElement).toBe(frame);
     expect(doc.activeElement).toBe(localRef);
   });

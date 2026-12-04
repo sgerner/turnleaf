@@ -2,11 +2,27 @@
 
 ## Unreleased
 
-- fix: run reader chrome concurrently and reflow EPUB columns in place
+- fix: start opening EPUBs while native reading controls initialize.
+
+- feat: save reading notes through the system document picker on iOS.
+
+- feat: export and restore reading notes and bookmarks from Library settings.
+
+- feat: refresh changed series incrementally and show books as each catalog batch is saved.
+
+- fix: keep confirmation dialogs clear of device cutouts and system bars.
+
+- fix: restore chapter-scoped EPUB body locations saved by Kavita Web.
+
+- feat: return from nested EPUB jumps or choose to stay and save the new reading position.
 
 - fix: use client sync timestamps when reconciling reading progress with refreshed catalogs.
 
 - fix: persist cover presence in SQLite and cache 404 cover misses
+
+- fix(reader): restore reserved-gutter top reveal without intercepting EPUB text
+
+- fix: standardize native system bars on Capacitor SystemBars
 
 - fix: keep saved sync errors translated after restarting Turnleaf
 
@@ -45,39 +61,73 @@
 - fix: verify work identity across overlapping chapter IDs and isolate downloaded EPUB filenames
 
 - fix: recover Kavita connectivity after returning to Turnleaf or switching networks
+
 - fix: cancel stale Kavita probes when the reader or connection closes
+
 - fix: retry failed local reading progress writes and show persistent save failures
+
 - fix: report Android update check errors and release details
+
 - fix: preserve progress checks while recovering missing EPUB downloads
+
 - feat: turn EPUB pages with swipes and jump within chapters
+
 - feat: bundle reading and accessible font presets with a publisher font option
+
 - fix: preserve keyboard focus when switching views or clearing library filters
+
 - fix: keep Kavita EPUB catalogs scoped to book and light novel libraries
+
 - feat: retain Kavita volume order and show book synopses and continuation
+
 - feat: adjust EPUB letter spacing and word spacing
+
 - perf: preload the Reader while preparing a book to open
+
 - perf: cache EPUB pagination geometry and preserve rapid page turns
+
 - fix: retain durable queued progress receipts and retry stalled syncs
+
 - fix: bound EPUB transfer attempts and keep offline download retries visible
+
 - feat: map and download EPUB files individually in multi-file Kavita chapters
+
 - feat: show a bookmark toggle for the visible EPUB page
+
 - perf: batch confirmed EPUB cleanup and reconcile the affected Library rows
+
 - feat: cancel EPUB downloads and retry failed downloads from the Library
+
 - feat: enable automatic EPUB spreads and keep a comfortable text width
+
 - perf: virtualize long Reader notes and bookmarks panels
+
 - fix: release detached EPUB contents and preserve selection during clipboard writes
+
 - perf: index chapter links and refresh them after late layout changes
+
 - fix: keep a single reconnect retry queued while sync and refresh finish
+
 - fix: route Page Up and Page Down to the active reading surface
+
 - fix: wait for Android network handoffs before sending Kavita requests
+
 - fix: stack reader controls and unify Back and Escape dismissal
+
 - fix: remove saved reader preferences with deleted servers
+
 - fix: validate cover image formats and truncate overwritten note exports
+
 - fix(sync): keep saved progress until a remote XPath target is restored
+
 - feat: add searchable, bounded author and series filters
+
 - fix: stream Android transfers into private storage and export notes through the system picker
+
 - fix: settle canceled Kavita reads during native requests and transport checks
+
 - feat: follow Android per-app languages and preserve scripts in library search
+
 - fix: verify SQLite locks and handle closure during cold reset
 - feat: continue EPUB search results in bounded batches
 - feat: share the language selector and follow system language changes
@@ -90,6 +140,7 @@
 - feat: track the active EPUB chapter and focus it when opening Contents
 - fix: round reader page margins and cover delayed cutout inset reflows
 - perf(i18n): lazy-load non-English locale dictionaries at startup
+
 - fix: retain the reading anchor across appearance changes and bound resize retries
 - fix: apply EPUB appearance before layout and preserve final queued reading progress
 - fix: speed up startup and use dark-aware native splash screens

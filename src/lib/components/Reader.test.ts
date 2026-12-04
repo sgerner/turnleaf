@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { flushSync, mount, tick, unmount } from 'svelte';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type * as CapacitorCoreModule from '@capacitor/core';
 import type * as FilesystemModule from '@capacitor/filesystem';
 import {
@@ -16,6 +16,7 @@ import {
   MAX_BOOKMARKS,
   parseBookmarks,
   parseLocationHistory,
+  returnStackPreferenceKey,
   serializeLocations,
   type StoredReaderLocation,
 } from '../reader/bookmarks';
@@ -57,16 +58,20 @@ type CapturedSessionCallbacks = {
 
 const {
   MockReaderSession,
+  sessionInstances,
+  nativeState,
+  systemBarsSetStyleMock,
+  systemBarsHideMock,
+  systemBarsShowMock,
+  readerChromeSetEnabledMock,
+  readerChromeSetPageButtonsMock,
+  keepAwakeSetEnabledMock,
+  volumeButtonsSetEnabledMock,
   getPreferencesMock,
   setPreferencesMock,
   openSessionMock,
-  nativeState,
-  setReaderChromeMock,
-  setVolumeButtonsMock,
-  setKeepAwakeMock,
-  statusBarHideMock,
-  statusBarShowMock,
   writeFileMock,
+  iosNoteExportMock,
   sessionHooks,
   nextSessionMock,
   previousSessionMock,
@@ -135,6 +140,7 @@ const {
   const visiblePassagesMock = vi.fn<() => ReaderSelection[]>(() => []);
   const destroySessionMock = vi.fn();
   const updateHighlightsMock = vi.fn();
+  const sessionInstances: InstanceType<typeof MockReaderSession>[] = [];
   const sessionHooks = {
     onLocation: null as OpenHandlers['onRelocated'] | null,
     onSelection: null as OpenHandlers['onSelection'] | null,
@@ -149,14 +155,27 @@ const {
   };
 
   class MockReaderSession {
-    constructor(bookUrl: string) {
+    onLocation: OpenHandlers['onRelocated'] | null = null;
+    onTap: OpenHandlers['onZoneTap'] | null = null;
+    onSelection: OpenHandlers['onSelection'] | null = null;
+    onKeyboardNavigation: OpenHandlers['onKeydown'] | null = null;
+
+    constructor(
+      public readonly bookUrl = '',
+      public readonly title?: string,
+    ) {
       sessionState.bookUrls.push(bookUrl);
+      sessionInstances.push(this);
     }
 
     open = async (...args: Parameters<SessionModule.ReaderSession['open']>) => {
       const [container, , , , , onRelocated, onZoneTap, onSelection, onKeydown] = args;
       const frame = document.createElement('iframe');
       container.replaceChildren(frame);
+      this.onLocation = onRelocated;
+      this.onTap = onZoneTap;
+      this.onSelection = onSelection ?? null;
+      this.onKeyboardNavigation = onKeydown ?? null;
       latestHandlers = {
         onRelocated,
         onZoneTap,
@@ -198,22 +217,20 @@ const {
 
   return {
     MockReaderSession,
+    sessionInstances,
+    nativeState: { isNative: false, platform: 'android' as 'android' | 'ios' },
+    systemBarsSetStyleMock: vi.fn(async () => undefined),
+    systemBarsHideMock: vi.fn(async () => undefined),
+    systemBarsShowMock: vi.fn(async () => undefined),
+    readerChromeSetEnabledMock: vi.fn(async () => undefined),
+    readerChromeSetPageButtonsMock: vi.fn(async () => undefined),
+    keepAwakeSetEnabledMock: vi.fn(async () => undefined),
+    volumeButtonsSetEnabledMock: vi.fn(async () => undefined),
     getPreferencesMock: vi.fn(),
     setPreferencesMock: vi.fn(),
     openSessionMock,
-    nativeState: { isNative: false, platform: 'web' },
-    setReaderChromeMock: vi.fn<(_options: { enabled: boolean }) => Promise<void>>(
-      async () => undefined,
-    ),
-    setVolumeButtonsMock: vi.fn<(_options: { enabled: boolean }) => Promise<void>>(
-      async () => undefined,
-    ),
-    setKeepAwakeMock: vi.fn<(_options: { enabled: boolean }) => Promise<void>>(
-      async () => undefined,
-    ),
-    statusBarHideMock: vi.fn(async () => undefined),
-    statusBarShowMock: vi.fn(async () => undefined),
     writeFileMock: vi.fn(),
+    iosNoteExportMock: vi.fn(),
     sessionHooks,
     nextSessionMock,
     previousSessionMock,
@@ -249,7 +266,13 @@ vi.mock('@capacitor/core', async (importOriginal) => {
     Capacitor: {
       ...actual.Capacitor,
       isNativePlatform: () => nativeState.isNative,
-      getPlatform: () => nativeState.platform,
+      getPlatform: () => (nativeState.isNative ? nativeState.platform : 'web'),
+    },
+    SystemBars: {
+      setStyle: systemBarsSetStyleMock,
+      hide: systemBarsHideMock,
+      show: systemBarsShowMock,
+      setAnimation: vi.fn(async () => undefined),
     },
   };
 });
@@ -265,17 +288,6 @@ vi.mock('@capacitor/filesystem', async (importOriginal) => {
   };
 });
 
-vi.mock('@capacitor/status-bar', () => ({
-  Animation: { None: 'NONE', Slide: 'SLIDE', Fade: 'FADE' },
-  Style: { Dark: 'DARK', Light: 'LIGHT', Default: 'DEFAULT' },
-  StatusBar: {
-    hide: statusBarHideMock,
-    show: statusBarShowMock,
-    setStyle: vi.fn(async () => undefined),
-    setBackgroundColor: vi.fn(async () => undefined),
-  },
-}));
-
 vi.mock('@capacitor/app', () => ({
   App: {
     addListener: appAddListenerMock,
@@ -285,19 +297,26 @@ vi.mock('@capacitor/app', () => ({
 
 vi.mock('../native/reader-chrome', () => ({
   ReaderChrome: {
-    setEnabled: setReaderChromeMock,
-  },
-}));
-
-vi.mock('../native/volume-buttons', () => ({
-  VolumeButtons: {
-    setEnabled: setVolumeButtonsMock,
+    setEnabled: readerChromeSetEnabledMock,
+    setPageButtons: readerChromeSetPageButtonsMock,
   },
 }));
 
 vi.mock('../native/keep-awake', () => ({
   KeepAwake: {
-    setEnabled: setKeepAwakeMock,
+    setEnabled: keepAwakeSetEnabledMock,
+  },
+}));
+
+vi.mock('../native/ios-note-export', () => ({
+  IOSNoteExport: {
+    exportMarkdown: iosNoteExportMock,
+  },
+}));
+
+vi.mock('../native/volume-buttons', () => ({
+  VolumeButtons: {
+    setEnabled: volumeButtonsSetEnabledMock,
   },
 }));
 
@@ -324,9 +343,11 @@ vi.mock('../reader/session', async (importOriginal) => {
 });
 
 import { Capacitor } from '@capacitor/core';
-import { Directory, Encoding } from '@capacitor/filesystem';
 import { AppPrivateTransfer } from '../native/private-transfer';
+import { IOSNoteExport } from '../native/ios-note-export';
+import { enqueueNativeWindowAction } from '../native/reader-native-features';
 import Reader from './Reader.svelte';
+import readerSource from './Reader.svelte?raw';
 
 function makeLocation(overrides: Partial<ReaderLocation> = {}): ReaderLocation {
   return {
@@ -369,9 +390,10 @@ describe('Reader mount lifecycle and TOC accessibility', () => {
   let mounted: Record<string, unknown> | null = null;
 
   beforeEach(() => {
-    vi.clearAllMocks();
     nativeState.isNative = false;
-    nativeState.platform = 'web';
+    nativeState.platform = 'android';
+    vi.clearAllMocks();
+    sessionInstances.length = 0;
     document.documentElement.removeAttribute('style');
     resetHandlers();
     visiblePassagesMock.mockReturnValue([]);
@@ -441,6 +463,7 @@ describe('Reader mount lifecycle and TOC accessibility', () => {
       await unmount(mounted);
       mounted = null;
     }
+    await enqueueNativeWindowAction(async () => undefined);
     document.documentElement.removeAttribute('style');
     target.remove();
   });
@@ -709,156 +732,6 @@ describe('Reader mount lifecycle and TOC accessibility', () => {
     await unmount(mounted);
     mounted = null;
     expect(destroySessionMock).toHaveBeenCalledOnce();
-  });
-
-  it('starts openReaderSession concurrently with ReaderChrome.setEnabled and sends zero StatusBar or disabled toggle IPCs on open', async () => {
-    nativeState.isNative = true;
-    nativeState.platform = 'android';
-
-    let resolveChromeEnable!: () => void;
-    setReaderChromeMock.mockImplementationOnce(
-      () =>
-        new Promise<void>((resolve) => {
-          resolveChromeEnable = resolve;
-        }),
-    );
-
-    mounted = mount(Reader, {
-      target,
-      props: {
-        bookUrl: 'blob:native-book',
-        bookId: 'book-native-1',
-        title: 'Native Book',
-        onBack: vi.fn(),
-        onRelocated: vi.fn(),
-      },
-    });
-    flushSync();
-
-    // openReaderSession starts while ReaderChrome.setEnabled({ enabled: true }) is still in flight.
-    await vi.waitFor(() => {
-      expect(setReaderChromeMock).toHaveBeenCalledWith({ enabled: true });
-      expect(openSessionMock).toHaveBeenCalledOnce();
-    });
-
-    expect(statusBarHideMock).not.toHaveBeenCalled();
-    expect(statusBarShowMock).not.toHaveBeenCalled();
-    expect(setVolumeButtonsMock).not.toHaveBeenCalled();
-    expect(setKeepAwakeMock).not.toHaveBeenCalled();
-
-    resolveChromeEnable();
-    await unmount(mounted);
-    mounted = null;
-
-    await vi.waitFor(() => {
-      expect(setReaderChromeMock).toHaveBeenLastCalledWith({ enabled: false });
-    });
-    expect(statusBarHideMock).not.toHaveBeenCalled();
-    expect(statusBarShowMock).not.toHaveBeenCalled();
-  });
-
-  it('explicitly disables keep-awake and volume buttons on reopen when the previous Reader teardown failed', async () => {
-    nativeState.isNative = true;
-    nativeState.platform = 'android';
-
-    getPreferencesMock.mockResolvedValueOnce(
-      new Map([
-        [
-          'appearance',
-          serializeAppearance({
-            ...defaultAppearance,
-            keepAwake: true,
-            volumeButtons: true,
-          }),
-        ],
-      ]),
-    );
-
-    mounted = mount(Reader, {
-      target,
-      props: {
-        bookUrl: 'blob:native-book-1',
-        bookId: 'book-native-1',
-        title: 'First Native Book',
-        onBack: vi.fn(),
-        onRelocated: vi.fn(),
-      },
-    });
-    flushSync();
-
-    await vi.waitFor(() => {
-      expect(setVolumeButtonsMock).toHaveBeenCalledWith({ enabled: true });
-      expect(setKeepAwakeMock).toHaveBeenCalledWith({ enabled: true });
-    });
-
-    setVolumeButtonsMock.mockRejectedValueOnce(new Error('teardown volume failure'));
-    setKeepAwakeMock.mockRejectedValueOnce(new Error('teardown keep-awake failure'));
-
-    await unmount(mounted);
-    mounted = null;
-
-    await vi.waitFor(() => {
-      expect(setVolumeButtonsMock).toHaveBeenLastCalledWith({ enabled: false });
-      expect(setKeepAwakeMock).toHaveBeenLastCalledWith({ enabled: false });
-    });
-
-    setReaderChromeMock.mockClear();
-    setVolumeButtonsMock.mockClear();
-    setKeepAwakeMock.mockClear();
-
-    const reopenOrder: string[] = [];
-    setReaderChromeMock.mockImplementation(async ({ enabled }) => {
-      reopenOrder.push(`chrome:${enabled}`);
-    });
-    setVolumeButtonsMock.mockImplementation(async ({ enabled }) => {
-      reopenOrder.push(`volume:${enabled}`);
-    });
-    setKeepAwakeMock.mockImplementation(async ({ enabled }) => {
-      reopenOrder.push(`awake:${enabled}`);
-    });
-
-    getPreferencesMock.mockResolvedValueOnce(
-      new Map([
-        [
-          'appearance',
-          serializeAppearance({
-            ...defaultAppearance,
-            keepAwake: false,
-            volumeButtons: false,
-          }),
-        ],
-      ]),
-    );
-
-    mounted = mount(Reader, {
-      target,
-      props: {
-        bookUrl: 'blob:native-book-2',
-        bookId: 'book-native-2',
-        title: 'Second Native Book',
-        onBack: vi.fn(),
-        onRelocated: vi.fn(),
-      },
-    });
-    flushSync();
-
-    await vi.waitFor(() => {
-      expect(reopenOrder).toEqual(['chrome:true', 'volume:false', 'awake:false']);
-    });
-
-    await unmount(mounted);
-    mounted = null;
-
-    await vi.waitFor(() => {
-      expect(reopenOrder).toEqual([
-        'chrome:true',
-        'volume:false',
-        'awake:false',
-        'chrome:false',
-        'volume:false',
-        'awake:false',
-      ]);
-    });
   });
 
   it('scales virtualized TOC row height at 32px root font and --text-scaling and updates live', async () => {
@@ -1640,9 +1513,6 @@ describe('Reader mount lifecycle and TOC accessibility', () => {
       flushSync();
 
       // Labels and aria-valuetext update immediately while session.applyAppearance is deferred to one rAF
-      const shell = target.querySelector<HTMLElement>('.reader-shell');
-      expect(shell?.style.getPropertyValue('--reader-font-size')).toBe('19px');
-      expect(shell?.style.getPropertyValue('--reader-margin')).toBe('46px');
       expect(fontSizeInput!.getAttribute('aria-valuetext')).toBe('19 pixels');
       expect(lineHeightInput!.getAttribute('aria-valuetext')).toBe('2.0');
       expect(marginInput!.getAttribute('aria-valuetext')).toBe('46 pixels');
@@ -1845,26 +1715,48 @@ describe('Reader mount lifecycle and TOC accessibility', () => {
       expect(statuses).toContain('Copy the Markdown from the field below.');
     });
 
-    it('preserves Directory.Documents Markdown export on iOS', async () => {
-      const exportSpy = trackSpy(vi.spyOn(AppPrivateTransfer, 'exportMarkdown'));
-      writeFileMock.mockReset().mockResolvedValueOnce({
-        uri: 'file:///Documents/notes.md',
-      });
+    it('exports iOS Markdown notes through the system document picker', async () => {
+      const exportSpy = trackSpy(vi.spyOn(IOSNoteExport, 'exportMarkdown'));
+      exportSpy.mockResolvedValueOnce({ exported: true, fileName: 'Turnleaf-Notes-picked.md' });
 
       const exportButton = await openNotesPanel('ios');
       exportButton.click();
 
       await vi.waitFor(() => {
-        expect(writeFileMock).toHaveBeenCalledOnce();
+        expect(exportSpy).toHaveBeenCalledOnce();
       });
-      expect(exportSpy).not.toHaveBeenCalled();
-      expect(writeFileMock).toHaveBeenCalledWith(
-        expect.objectContaining({
-          directory: Directory.Documents,
-          encoding: Encoding.UTF8,
-          data: expect.stringContaining('Highlighted Android passage'),
-        }),
+      expect(writeFileMock).not.toHaveBeenCalled();
+      expect(exportSpy.mock.calls[0]?.[0]).toMatchObject({
+        filename: expect.stringMatching(/^Turnleaf-Notes-notes-\d+\.md$/),
+        markdown: expect.stringContaining('Highlighted Android passage'),
+      });
+      await vi.waitFor(() => {
+        const statuses = Array.from(target.querySelectorAll('[role="status"]')).map(
+          (node) => node.textContent?.trim() ?? '',
+        );
+        expect(statuses).toContain('Saved Markdown as Turnleaf-Notes-picked.md.');
+      });
+      expect(target.querySelector('textarea[readonly]')).toBeNull();
+    });
+
+    it('keeps the Markdown copy field available when the iOS picker is canceled', async () => {
+      const exportSpy = trackSpy(vi.spyOn(IOSNoteExport, 'exportMarkdown'));
+      exportSpy.mockResolvedValueOnce({ exported: false });
+
+      const exportButton = await openNotesPanel('ios');
+      exportButton.click();
+
+      await vi.waitFor(() => {
+        const fallback = target.querySelector<HTMLTextAreaElement>('textarea[readonly]');
+        expect(fallback).not.toBeNull();
+        expect(fallback!.value).toContain('Highlighted Android passage');
+      });
+      const statuses = Array.from(target.querySelectorAll('[role="status"]')).map(
+        (node) => node.textContent?.trim() ?? '',
       );
+      expect(statuses).toContain('Copy the Markdown from the field below.');
+      expect(exportButton.disabled).toBe(false);
+      expect(writeFileMock).not.toHaveBeenCalled();
     });
   });
 
@@ -1896,7 +1788,7 @@ describe('Reader mount lifecycle and TOC accessibility', () => {
     let onLocationChange:
       | ((
           location: SessionModule.ReaderLocation,
-          origin: 'initial' | 'navigation' | 'link',
+          origin: SessionModule.ReaderLocationOrigin,
         ) => void)
       | undefined;
     let onSelectionChange: ((selection: SessionModule.ReaderSelection | null) => void) | undefined;
@@ -1945,6 +1837,7 @@ describe('Reader mount lifecycle and TOC accessibility', () => {
       keys.bookmarks,
       keys.history,
       keys.annotations,
+      returnStackPreferenceKey('book-prefs'),
     ]);
     expect(updateHighlightsMock).toHaveBeenCalledWith([initialAnnotation]);
 
@@ -1958,7 +1851,7 @@ describe('Reader mount lifecycle and TOC accessibility', () => {
         spineIndex: 0,
         xpath: '/body/p[1]',
       },
-      'navigation',
+      'page',
     );
     flushSync();
 
@@ -2106,7 +1999,7 @@ describe('Reader mount lifecycle and TOC accessibility', () => {
         direction: 'rtl',
         axis: 'vertical',
       },
-      'navigation',
+      'page',
     );
     flushSync();
 
@@ -2224,7 +2117,7 @@ describe('Reader mount lifecycle and TOC accessibility', () => {
           pageIndex: 98,
           pageCount: 100,
         },
-        'navigation',
+        'page',
       );
     });
 
@@ -2299,7 +2192,7 @@ describe('Reader mount lifecycle and TOC accessibility', () => {
         pageIndex: 1,
         pageCount: 100,
       },
-      'navigation',
+      'page',
     );
     flushSync();
     expect(target.textContent).toContain('Important passage');
@@ -2318,6 +2211,284 @@ describe('Reader mount lifecycle and TOC accessibility', () => {
     expect(parseLocationHistory(savedPreferences.get(keys.history) ?? null)[0]?.cfi).toBe(
       'epubcfi(/6/2!/4/2/99:0)',
     );
+  });
+
+  it('syncs SystemBars style with reading mode and restores shell style on exit', async () => {
+    nativeState.isNative = true;
+    getPreferencesMock.mockResolvedValue(
+      new Map([['appearance', JSON.stringify({ mode: 'light' })]]),
+    );
+
+    mounted = mount(Reader, {
+      target,
+      props: {
+        bookUrl: 'blob:native-book',
+        bookId: 'book-4',
+        title: 'Native Book',
+        defaultMode: 'dark',
+        onBack: vi.fn(),
+        onRelocated: vi.fn(),
+      },
+    });
+    flushSync();
+
+    await vi.waitFor(() => {
+      expect(openSessionMock).toHaveBeenCalledOnce();
+      expect(systemBarsSetStyleMock).toHaveBeenCalledWith({ style: 'LIGHT' });
+      expect(systemBarsHideMock).toHaveBeenCalledWith({ animation: 'NONE' });
+      expect(readerChromeSetEnabledMock).toHaveBeenCalledWith({ enabled: true });
+    });
+
+    const showControlsButton = target.querySelector<HTMLButtonElement>('.reader-top-reveal');
+    expect(showControlsButton).not.toBeNull();
+    showControlsButton?.click();
+    flushSync();
+
+    const textButton = target.querySelector<HTMLButtonElement>(
+      'button[aria-controls="reader-appearance"]',
+    );
+    expect(textButton).not.toBeNull();
+    textButton?.click();
+    flushSync();
+
+    const darkButton = Array.from(target.querySelectorAll('#reader-appearance button')).find(
+      (btn) => btn.textContent?.trim() === 'Dark',
+    ) as HTMLButtonElement | undefined;
+    expect(darkButton).toBeDefined();
+    systemBarsSetStyleMock.mockClear();
+    darkButton?.click();
+    flushSync();
+
+    await vi.waitFor(() => {
+      expect(systemBarsSetStyleMock).toHaveBeenCalledWith({ style: 'DARK' });
+    });
+
+    const lightButton = Array.from(target.querySelectorAll('#reader-appearance button')).find(
+      (btn) => btn.textContent?.trim() === 'Light',
+    ) as HTMLButtonElement | undefined;
+    systemBarsSetStyleMock.mockClear();
+    lightButton?.click();
+    flushSync();
+
+    await vi.waitFor(() => {
+      expect(systemBarsSetStyleMock).toHaveBeenCalledWith({ style: 'LIGHT' });
+    });
+
+    systemBarsSetStyleMock.mockClear();
+    systemBarsShowMock.mockClear();
+    readerChromeSetEnabledMock.mockClear();
+
+    await unmount(mounted);
+    mounted = null;
+
+    await vi.waitFor(() => {
+      expect(systemBarsSetStyleMock).toHaveBeenCalledWith({ style: 'DARK' });
+      expect(systemBarsShowMock).toHaveBeenCalledWith({ animation: 'NONE' });
+      expect(readerChromeSetEnabledMock).toHaveBeenCalledWith({ enabled: false });
+    });
+  });
+
+  it('opens the EPUB while native chrome setup is pending', async () => {
+    nativeState.isNative = true;
+    let releaseChrome!: () => void;
+    const heldChrome = new Promise<undefined>((resolve) => {
+      releaseChrome = () => resolve(undefined);
+    });
+    readerChromeSetEnabledMock.mockImplementationOnce(() => heldChrome);
+    try {
+      mounted = mount(Reader, {
+        target,
+        props: {
+          bookUrl: 'blob:native-book',
+          bookId: 'book-chrome',
+          title: 'Native Book',
+          defaultMode: 'dark',
+          onBack: vi.fn(),
+          onRelocated: vi.fn(),
+        },
+      });
+      await vi.waitFor(() => {
+        expect(readerChromeSetEnabledMock).toHaveBeenCalledWith({ enabled: true });
+        expect(openSessionMock).toHaveBeenCalledOnce();
+      });
+    } finally {
+      releaseChrome();
+    }
+  });
+
+  it('restores shell SystemBars style and shows bars when opening a book fails', async () => {
+    nativeState.isNative = true;
+    getPreferencesMock.mockResolvedValue(
+      new Map([['appearance', JSON.stringify({ mode: 'light' })]]),
+    );
+    openSessionMock.mockRejectedValueOnce(new Error('corrupt epub'));
+
+    mounted = mount(Reader, {
+      target,
+      props: {
+        bookUrl: 'blob:broken-native-book',
+        bookId: 'book-5',
+        title: 'Broken Native Book',
+        defaultMode: 'dark',
+        onBack: vi.fn(),
+        onRelocated: vi.fn(),
+      },
+    });
+    flushSync();
+
+    await vi.waitFor(() => {
+      expect(target.querySelector('[role="alertdialog"]')).not.toBeNull();
+      expect(systemBarsSetStyleMock.mock.calls).toEqual([
+        [{ style: 'LIGHT' }],
+        [{ style: 'DARK' }],
+      ]);
+      expect(systemBarsHideMock).toHaveBeenCalledWith({ animation: 'NONE' });
+      expect(systemBarsShowMock).toHaveBeenCalledWith({ animation: 'NONE' });
+      expect(readerChromeSetEnabledMock).toHaveBeenLastCalledWith({ enabled: false });
+    });
+  });
+
+  it('keeps replacement Reader bars, insets chrome, and window settings intact across delayed teardown on Android and iOS', async () => {
+    for (const platform of ['android', 'ios'] as const) {
+      nativeState.isNative = true;
+      nativeState.platform = platform;
+      vi.clearAllMocks();
+
+      getPreferencesMock
+        .mockResolvedValueOnce(
+          new Map([
+            ['appearance', JSON.stringify({ mode: 'dark', keepAwake: false, volumeButtons: true })],
+          ]),
+        )
+        .mockResolvedValueOnce(
+          new Map([
+            ['appearance', JSON.stringify({ mode: 'light', keepAwake: true, volumeButtons: true })],
+          ]),
+        );
+
+      let rejectFirstOpen!: (reason?: unknown) => void;
+      openSessionMock
+        .mockImplementationOnce(
+          () =>
+            new Promise<void>((_resolve, reject) => {
+              rejectFirstOpen = reject;
+            }),
+        )
+        .mockResolvedValueOnce(undefined);
+
+      const firstTarget = document.createElement('div');
+      const secondTarget = document.createElement('div');
+      document.body.append(firstTarget, secondTarget);
+
+      document.documentElement.style.setProperty(
+        '--safe-area-inset-top',
+        platform === 'android' ? '24px' : '59px',
+      );
+      document.documentElement.style.setProperty(
+        '--safe-area-inset-bottom',
+        platform === 'android' ? '16px' : '34px',
+      );
+
+      let firstReader: Record<string, unknown> | null = null;
+      let secondReader: Record<string, unknown> | null = null;
+      try {
+        firstReader = mount(Reader, {
+          target: firstTarget,
+          props: {
+            bookUrl: `blob:first-${platform}`,
+            bookId: `book-first-${platform}`,
+            title: 'First Book',
+            defaultMode: 'dark',
+            onBack: vi.fn(),
+            onRelocated: vi.fn(),
+          },
+        });
+        flushSync();
+
+        await vi.waitFor(() => {
+          expect(systemBarsSetStyleMock).toHaveBeenCalledWith({ style: 'DARK' });
+          expect(systemBarsHideMock).toHaveBeenCalledWith({ animation: 'NONE' });
+          expect(readerChromeSetEnabledMock).toHaveBeenCalledWith({ enabled: true });
+        });
+
+        secondReader = mount(Reader, {
+          target: secondTarget,
+          props: {
+            bookUrl: `blob:second-${platform}`,
+            bookId: `book-second-${platform}`,
+            title: 'Second Book',
+            defaultMode: 'dark',
+            onBack: vi.fn(),
+            onRelocated: vi.fn(),
+          },
+        });
+        flushSync();
+
+        await vi.waitFor(() => {
+          expect(openSessionMock).toHaveBeenCalledTimes(2);
+          expect(systemBarsSetStyleMock).toHaveBeenLastCalledWith({ style: 'LIGHT' });
+          expect(keepAwakeSetEnabledMock).toHaveBeenLastCalledWith({ enabled: true });
+          expect(volumeButtonsSetEnabledMock).toHaveBeenLastCalledWith({
+            enabled: true,
+          });
+          if (platform === 'android') {
+            expect(readerChromeSetPageButtonsMock).toHaveBeenLastCalledWith({ enabled: true });
+          }
+        });
+
+        systemBarsSetStyleMock.mockClear();
+        systemBarsHideMock.mockClear();
+        systemBarsShowMock.mockClear();
+        readerChromeSetEnabledMock.mockClear();
+        readerChromeSetPageButtonsMock.mockClear();
+        keepAwakeSetEnabledMock.mockClear();
+        volumeButtonsSetEnabledMock.mockClear();
+
+        rejectFirstOpen(new Error('delayed open failure'));
+        await settle();
+        await unmount(firstReader);
+        firstReader = null;
+        await settle();
+
+        expect(systemBarsShowMock).not.toHaveBeenCalled();
+        expect(systemBarsSetStyleMock).not.toHaveBeenCalled();
+        expect(readerChromeSetEnabledMock).not.toHaveBeenCalledWith({ enabled: false });
+        expect(readerChromeSetPageButtonsMock).not.toHaveBeenCalledWith({ enabled: false });
+        expect(keepAwakeSetEnabledMock).not.toHaveBeenCalledWith({ enabled: false });
+        expect(volumeButtonsSetEnabledMock).not.toHaveBeenCalledWith({ enabled: false });
+        expect(secondTarget.querySelector('.reader-shell')?.getAttribute('data-mode')).toBe(
+          'light',
+        );
+        expect(document.title).toContain('Second Book');
+        expect(document.documentElement.style.getPropertyValue('--safe-area-inset-top')).toBe(
+          platform === 'android' ? '24px' : '59px',
+        );
+        expect(document.documentElement.style.getPropertyValue('--safe-area-inset-bottom')).toBe(
+          platform === 'android' ? '16px' : '34px',
+        );
+
+        await unmount(secondReader);
+        secondReader = null;
+
+        await vi.waitFor(() => {
+          expect(systemBarsSetStyleMock).toHaveBeenCalledWith({ style: 'DARK' });
+          expect(systemBarsShowMock).toHaveBeenCalledWith({ animation: 'NONE' });
+          expect(readerChromeSetEnabledMock).toHaveBeenCalledWith({ enabled: false });
+          if (platform === 'android') {
+            expect(readerChromeSetPageButtonsMock).toHaveBeenCalledWith({ enabled: false });
+          }
+          expect(keepAwakeSetEnabledMock).toHaveBeenCalledWith({ enabled: false });
+          expect(volumeButtonsSetEnabledMock).toHaveBeenCalledWith({ enabled: false });
+        });
+      } finally {
+        if (firstReader) await unmount(firstReader);
+        if (secondReader) await unmount(secondReader);
+        document.documentElement.style.removeProperty('--safe-area-inset-top');
+        document.documentElement.style.removeProperty('--safe-area-inset-bottom');
+        firstTarget.remove();
+        secondTarget.remove();
+      }
+    }
   });
 
   it('preserves selection and note drafts across close, navigation, and resize/reflow while clearing unedited selections on navigation', async () => {
@@ -2352,7 +2523,7 @@ describe('Reader mount lifecycle and TOC accessibility', () => {
     // Without a draft, navigation clears selectedText.
     sessionState.callbacks!.onLocation(
       makeLocation({ cfi: 'epubcfi(/6/2!/4/4/1:0)', pageIndex: 1 }),
-      'navigation',
+      'page',
     );
     flushSync();
     expect(target.querySelector('.reader-selection-banner')).toBeNull();
@@ -2401,7 +2572,7 @@ describe('Reader mount lifecycle and TOC accessibility', () => {
     );
     sessionState.callbacks!.onLocation(
       makeLocation({ cfi: 'epubcfi(/6/4!/4/2/1:0)', href: 'chapter-2.xhtml', percentage: 0.6 }),
-      'navigation',
+      'page',
     );
     flushSync();
 
@@ -2576,7 +2747,7 @@ describe('Reader mount lifecycle and TOC accessibility', () => {
     );
     sessionState.callbacks!.onLocation(
       makeLocation({ cfi: 'epubcfi(/6/4!/4/2/1:0)', href: 'chapter-2.xhtml' }),
-      'navigation',
+      'page',
     );
     flushSync();
 
@@ -3035,7 +3206,7 @@ describe('Reader mount lifecycle and TOC accessibility', () => {
         pageCount: 1,
         passedAnchors: ['part-1', 'ch-1'],
       },
-      'navigation',
+      'page',
     );
     await settle();
     await openContents();
@@ -3070,7 +3241,7 @@ describe('Reader mount lifecycle and TOC accessibility', () => {
           pageCount: 1,
           passedAnchors: ['part-1'],
         },
-        'navigation',
+        'jump',
       );
     });
     sceneBtn.click();
@@ -3100,7 +3271,7 @@ describe('Reader mount lifecycle and TOC accessibility', () => {
         pageIndex: 0,
         pageCount: 2,
       },
-      'navigation',
+      'page',
     );
     await settle();
     await openContents();
@@ -3120,7 +3291,7 @@ describe('Reader mount lifecycle and TOC accessibility', () => {
         pageIndex: 0,
         pageCount: 1,
       },
-      'navigation',
+      'page',
     );
     await settle();
     await openContents();
@@ -3169,7 +3340,7 @@ describe('Reader mount lifecycle and TOC accessibility', () => {
         pageCount: 4,
         passedAnchors: ['start'],
       },
-      'navigation',
+      'page',
     );
     await settle();
 
@@ -3329,7 +3500,7 @@ describe('Reader mount lifecycle and TOC accessibility', () => {
     expect(target.querySelector('#reader-contents')).not.toBeNull();
 
     // Newer selection relocates on same single-page CFI and resolves -> closes TOC and retains Scene 1.2
-    currentHandlers()?.onRelocated(samePageLocation, 'navigation');
+    currentHandlers()?.onRelocated(samePageLocation, 'jump');
     secondSelection.resolve();
     await settle();
     expect(target.querySelector('#reader-contents')).toBeNull();
@@ -3344,7 +3515,7 @@ describe('Reader mount lifecycle and TOC accessibility', () => {
     displayMock
       .mockImplementationOnce(() => staleBareSelection.promise)
       .mockImplementationOnce(async () => {
-        currentHandlers()?.onRelocated(samePageLocation, 'navigation');
+        currentHandlers()?.onRelocated(samePageLocation, 'jump');
       });
 
     findTocButton('Epilogue').click();
@@ -3375,7 +3546,7 @@ describe('Reader mount lifecycle and TOC accessibility', () => {
     displayMock
       .mockImplementationOnce(() => staleFailingSelection.promise)
       .mockImplementationOnce(async () => {
-        currentHandlers()?.onRelocated(samePageLocation, 'navigation');
+        currentHandlers()?.onRelocated(samePageLocation, 'jump');
       });
 
     findTocButton('Chapter 1').click();
@@ -3713,7 +3884,7 @@ describe('Reader mount lifecycle and TOC accessibility', () => {
         pageIndex: 1,
         pageCount: 5,
       },
-      'navigation',
+      'page',
     );
     await tick();
     flushSync();
@@ -3904,6 +4075,340 @@ describe('Reader mount lifecycle and TOC accessibility', () => {
     );
     expect(passageSelect).not.toBeNull();
     expect(document.activeElement).toBe(passageSelect);
+  });
+
+  it('passes book title to ReaderSession and persists navigation relocations while skipping restore', async () => {
+    const onRelocated = vi.fn();
+    mounted = mount(Reader, {
+      target,
+      props: {
+        bookUrl: 'blob:test-book',
+        bookId: 'book-title-reloc',
+        title: 'Parable of the Sower',
+        onBack: vi.fn(),
+        onRelocated,
+      },
+    });
+    await settle();
+
+    const session = sessionInstances[0]!;
+    expect(session.title).toBe('Parable of the Sower');
+    session.onLocation?.(makeLocation(), 'restore');
+    flushSync();
+    expect(onRelocated).not.toHaveBeenCalled();
+
+    const nextLocation = makeLocation({
+      cfi: 'epubcfi(/6/2!/4/4/1:0)',
+      xpath: '//body/DocFragment[1]/body/p[2]',
+      percentage: 0.5,
+      pageIndex: 1,
+      pageCount: 4,
+    });
+    session.onLocation?.(nextLocation, 'page');
+    flushSync();
+    expect(onRelocated).toHaveBeenCalledExactlyOnceWith({
+      ...nextLocation,
+      chapterLabel: null,
+    });
+  });
+
+  it('guards panel close focus against stealing focus, restores on Escape, and keeps sync alert inert behind error', async () => {
+    let resolveSync!: (value: { xpath: string | null; percentage: number | null }) => void;
+    const onSyncLatest = vi.fn(
+      () =>
+        new Promise<{ xpath: string | null; percentage: number | null }>((resolve) => {
+          resolveSync = resolve;
+        }),
+    );
+
+    mounted = mount(Reader, {
+      target,
+      props: {
+        bookUrl: 'blob:test-book',
+        bookId: 'book-focus-guards',
+        title: 'Wild Seed',
+        onBack: vi.fn(),
+        onRelocated: vi.fn(),
+        onSyncLatest,
+      },
+    });
+    await settle();
+    sessionInstances[0]!.onLocation?.(makeLocation(), 'restore');
+    flushSync();
+
+    target
+      .querySelector<HTMLButtonElement>('.tap-zones [aria-label="Show reading controls"]')!
+      .click();
+    flushSync();
+
+    // Pressing Escape from an open modal clears inert and restores focus to its opener.
+    const contentsButton = target.querySelector<HTMLButtonElement>(
+      '[aria-controls="reader-contents"]',
+    )!;
+    contentsButton.focus();
+    contentsButton.click();
+    await settle();
+    expect((target.querySelector('.reader-viewport') as HTMLElement).inert).toBe(true);
+
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    await settle();
+    expect((target.querySelector('.reader-viewport') as HTMLElement).inert).toBe(false);
+    expect(document.activeElement).toBe(contentsButton);
+
+    // Closing Appearance and opening Notes in the same turn does not steal focus back to Appearance.
+    (document.activeElement as HTMLElement | null)?.blur();
+    target.querySelector<HTMLButtonElement>('[aria-controls="reader-appearance"]')!.click();
+    await settle();
+    const appearanceDialog = target.querySelector<HTMLElement>('#reader-appearance')!;
+    appearanceDialog
+      .querySelector<HTMLButtonElement>('[aria-label="Close reading appearance"]')!
+      .click();
+    target.querySelector<HTMLButtonElement>('[aria-controls="reader-annotations"]')!.click();
+    await settle();
+
+    const annotationsDialog = target.querySelector<HTMLElement>('#reader-annotations')!;
+    expect(annotationsDialog.contains(document.activeElement)).toBe(true);
+    expect((target.querySelector('.reader-top') as HTMLElement).inert).toBe(true);
+    annotationsDialog
+      .querySelector<HTMLButtonElement>('[aria-label="Close highlights and notes"]')!
+      .click();
+    await settle();
+
+    // Sync confirmation stays inert behind a runtime error alertdialog and regains focus on dismiss.
+    (document.activeElement as HTMLElement | null)?.blur();
+    target.querySelector<HTMLButtonElement>('[aria-label="Sync latest reading position"]')!.click();
+    flushSync();
+
+    sessionInstances[0]!.next.mockRejectedValueOnce(new Error('Chapter unavailable.'));
+    target.querySelector<HTMLButtonElement>('.tap-zones [aria-label="Next page"]')!.click();
+    await settle();
+
+    resolveSync({ xpath: '//body/DocFragment[2]/body/p[2]', percentage: 0.6 });
+    await settle();
+
+    const dialogs = target.querySelectorAll<HTMLElement>('[role="alertdialog"]');
+    expect(dialogs).toHaveLength(2);
+    expect((dialogs[0]!.parentElement as HTMLElement).inert).toBe(true);
+    expect(dialogs[1]!.contains(document.activeElement)).toBe(true);
+
+    Array.from(dialogs[1]!.querySelectorAll('button'))
+      .find((btn) => btn.textContent?.trim() === 'Dismiss')!
+      .click();
+    await settle();
+
+    const remainingDialog = target.querySelector<HTMLElement>('[role="alertdialog"]')!;
+    expect((remainingDialog.parentElement as HTMLElement).inert).toBe(false);
+    expect(remainingDialog.contains(document.activeElement)).toBe(true);
+
+    Array.from(remainingDialog.querySelectorAll('button'))
+      .find((btn) => btn.textContent?.includes('Stay here'))!
+      .click();
+    await settle();
+    expect(document.activeElement).toBe(target.querySelector('[data-reader-focus="sync-latest"]'));
+  });
+
+  it('confines top-reveal tap strip to the reserved gutter and supports touch, keyboard, and TalkBack activation without intercepting EPUB content', async () => {
+    expect(readerSource).toMatch(/--reader-bottom-gutter:\s*3rem;/);
+    expect(readerSource).toMatch(
+      /\.reader-viewport\s*\{[^}]*top:\s*var\(--reader-safe-top\);[^}]*bottom:\s*calc\(var\(--reader-safe-bottom\)\s*\+\s*var\(--reader-bottom-gutter\)\);/s,
+    );
+    expect(readerSource).toMatch(
+      /\.reader-top-reveal\s*\{[^}]*height:\s*var\(--reader-safe-top\);[^}]*pointer-events:\s*auto;/s,
+    );
+    expect(readerSource).not.toMatch(/\.reader-top-reveal\s*\{[^}]*pointer-events:\s*none;/s);
+    expect(readerSource).not.toMatch(/\.reader-top-reveal:focus(?![-\w])[^{]*\{[^}]*height:/s);
+    expect(readerSource).toMatch(
+      /\.reader-top-reveal:focus-visible::after\s*\{[^}]*height:\s*max\(var\(--reader-safe-top\),\s*2\.75rem\);[^}]*pointer-events:\s*none;/s,
+    );
+    expect(readerSource).toMatch(
+      /\.reader-bottom-reveal\s*\{[^}]*height:\s*max\(2\.5rem,\s*calc\(var\(--reader-inset-bottom\)\s*\+\s*1\.5rem\)\);/s,
+    );
+    expect(readerSource).toMatch(
+      /@media\s*\(max-height:\s*28rem\)\s*\{[\s\S]*?\.reader-toolbar-actions\s*:global\(button\)\s*\{[^}]*min-height:\s*48px;/,
+    );
+
+    mounted = mount(Reader, {
+      target,
+      props: {
+        bookUrl: 'blob:test-book',
+        bookId: 'book-top-reveal',
+        title: 'Dawn',
+        onBack: vi.fn(),
+        onRelocated: vi.fn(),
+      },
+    });
+    await settle();
+
+    const session = sessionInstances[0]!;
+    session.onLocation?.(makeLocation(), 'restore');
+    flushSync();
+
+    const frame = target.querySelector<HTMLIFrameElement>('.reader-viewport iframe')!;
+    frame.setAttribute('tabindex', '-1');
+
+    // 1. Touch tap in the reserved top gutter (detail: 1, unfocused) reveals controls without stealing EPUB frame focus,
+    // and even if pointerdown focuses the button before click, toolbar focus is not forced so auto-hide keeps .reader-top-reveal unfocused.
+    vi.useFakeTimers();
+    try {
+      frame.focus();
+      const touchReveal = target.querySelector<HTMLButtonElement>('.reader-top-reveal')!;
+      touchReveal.dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 1 }));
+      await settle();
+      expect(target.querySelector('.reader-top')).not.toBeNull();
+      expect(document.activeElement).toBe(frame);
+
+      session.onTap?.('next');
+      await settle();
+      expect(session.next).toHaveBeenCalledOnce();
+
+      session.onTap?.('center');
+      await settle();
+      expect(target.querySelector('.reader-top')).toBeNull();
+
+      const mouseReveal = target.querySelector<HTMLButtonElement>('.reader-top-reveal')!;
+      mouseReveal.focus();
+      mouseReveal.dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 1 }));
+      await settle();
+      expect(target.querySelector('.reader-top')).not.toBeNull();
+      expect(target.querySelector('.reader-top')!.contains(document.activeElement)).toBe(false);
+
+      await vi.advanceTimersByTimeAsync(5_000);
+      await settle();
+      expect(target.querySelector('.reader-top')).toBeNull();
+      expect(document.activeElement).not.toBe(target.querySelector('.reader-top-reveal'));
+    } finally {
+      vi.useRealTimers();
+    }
+
+    // 2. Keyboard activation (focused top-reveal + Enter/Space detail: 0 click) reveals controls and focuses the toolbar.
+    const keyboardReveal = target.querySelector<HTMLButtonElement>('.reader-top-reveal')!;
+    keyboardReveal.focus();
+    expect(document.activeElement).toBe(keyboardReveal);
+    keyboardReveal.dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 0 }));
+    await settle();
+    expect(target.querySelector('.reader-top')).not.toBeNull();
+    expect(document.activeElement).toBe(
+      target.querySelector<HTMLButtonElement>('[aria-label="Back to library"]'),
+    );
+
+    session.onTap?.('center');
+    await settle();
+    expect(target.querySelector('.reader-top')).toBeNull();
+
+    // 3. TalkBack ACTION_CLICK (detail: 0 click without prior DOM focus on topRevealButton) reveals controls
+    // and transfers focus to the toolbar instead of stranding focus when .reader-top-reveal unmounts.
+    frame.focus();
+    const talkBackReveal = target.querySelector<HTMLButtonElement>('.reader-top-reveal')!;
+    talkBackReveal.dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 0 }));
+    await settle();
+    expect(target.querySelector('.reader-top')).not.toBeNull();
+    expect(document.activeElement).toBe(
+      target.querySelector<HTMLButtonElement>('[aria-label="Back to library"]'),
+    );
+  });
+
+  it('keeps one ordered Back handler chain across alerts, panels, controls, footer, link returns, and exit', async () => {
+    const onBack = vi.fn();
+    let backHandler: (() => boolean) | null = null;
+    const unregisterBack = vi.fn(() => {
+      backHandler = null;
+    });
+
+    mounted = mount(Reader, {
+      target,
+      props: {
+        bookUrl: 'blob:test-book',
+        bookId: 'book-back',
+        title: 'Imago',
+        onBack,
+        onRelocated: vi.fn(),
+        onSyncLatest: vi.fn(async () => ({
+          xpath: '//body/DocFragment[2]/body/p[3]',
+          percentage: 0.8,
+        })),
+        registerBackHandler: (handler: () => boolean) => {
+          backHandler = handler;
+          return unregisterBack;
+        },
+      },
+    });
+    await settle();
+    const session = sessionInstances[0]!;
+    session.onLocation?.(makeLocation(), 'restore');
+    flushSync();
+
+    target
+      .querySelector<HTMLButtonElement>('.tap-zones [aria-label="Show reading controls"]')!
+      .click();
+    flushSync();
+
+    // 1. Sync confirmation dialog closes on Back without exiting reader.
+    target.querySelector<HTMLButtonElement>('[aria-label="Sync latest reading position"]')!.click();
+    await settle();
+    expect(target.querySelector('[role="alertdialog"]')).not.toBeNull();
+    expect(backHandler!()).toBe(true);
+    await settle();
+    expect(target.querySelector('[role="alertdialog"]')).toBeNull();
+    expect((target.querySelector('.reader-viewport') as HTMLElement).inert).toBe(false);
+
+    // 2. Reader modal panel closes on Back before controls or reader exit.
+    target.querySelector<HTMLButtonElement>('[aria-controls="reader-appearance"]')!.click();
+    await settle();
+    expect(backHandler!()).toBe(true);
+    await settle();
+    expect(target.querySelector('#reader-appearance')).toBeNull();
+    expect(target.querySelector('[data-controls]')).not.toBeNull();
+
+    // 3. Visible controls hide on Back and focus topRevealButton before link return; footer-only hides without stealing focus.
+    session.onLocation?.(
+      makeLocation({
+        cfi: 'epubcfi(/6/4!/4/2/1:0)',
+        href: 'chapter-2.xhtml',
+        spineIndex: 1,
+      }),
+      'link',
+      { cfi: 'epubcfi(/6/2!/4/2/1:0)', href: 'chapter-1.xhtml' },
+    );
+    flushSync();
+    expect(backHandler!()).toBe(true);
+    await settle();
+    expect(target.querySelector('[data-controls]')).toBeNull();
+    expect(document.activeElement).toBe(target.querySelector('.reader-top-reveal'));
+    expect(session.displayCfi).not.toHaveBeenCalled();
+
+    const progressChip = target.querySelector<HTMLButtonElement>('.reader-progress-reveal')!;
+    progressChip.focus();
+    progressChip.click();
+    flushSync();
+    expect(target.querySelector('.reader-bottom')).not.toBeNull();
+    expect(backHandler!()).toBe(true);
+    await settle();
+    expect(target.querySelector('.reader-bottom')).toBeNull();
+    expect(document.activeElement).toBe(progressChip);
+    expect(session.displayCfi).not.toHaveBeenCalled();
+
+    // 4. Link return target returns to origin location (and hides any revealed chrome on next Back) before exiting.
+    expect(backHandler!()).toBe(true);
+    await settle();
+    expect(session.displayCfi).toHaveBeenCalledWith('epubcfi(/6/2!/4/2/1:0)', 'return');
+    session.onLocation?.(
+      makeLocation({ cfi: 'epubcfi(/6/2!/4/2/1:0)', href: 'chapter-1.xhtml', spineIndex: 0 }),
+      'return',
+    );
+    await settle();
+    expect(target.querySelector('[data-controls]')).not.toBeNull();
+    expect(backHandler!()).toBe(true);
+    await settle();
+    expect(target.querySelector('[data-controls]')).toBeNull();
+    expect(onBack).not.toHaveBeenCalled();
+
+    // 5. With panels closed, no link return target, and controls/footer hidden, Back exits reader.
+    expect(backHandler!()).toBe(true);
+    expect(onBack).toHaveBeenCalledOnce();
+
+    await unmount(mounted);
+    mounted = null;
+    expect(unregisterBack).toHaveBeenCalledOnce();
   });
 
   it('applies reader color-scheme on .reader-shell independently of app mode across mixed-mode combinations', async () => {
@@ -4223,7 +4728,7 @@ describe('Reader mount lifecycle and TOC accessibility', () => {
         href: 'chapter-10.xhtml',
         spineIndex: 9,
       }),
-      'navigation',
+      'page',
     );
     await settle();
 
@@ -5147,7 +5652,9 @@ describe('Reader mount lifecycle and TOC accessibility', () => {
     );
     displayMock.mockClear();
 
-    target.querySelector<HTMLButtonElement>('[aria-label="Return to link origin"]')!.click();
+    target
+      .querySelector<HTMLButtonElement>('[aria-label="Return to previous reading location"]')!
+      .click();
     await settle();
 
     // User turns to next page while Return-to-link CFI jump is in flight.
@@ -5655,7 +6162,7 @@ describe('Reader virtualized Marks and Notes dialogs', () => {
         pageIndex: 0,
         pageCount: 1,
       },
-      'navigation',
+      'page',
     );
     await settle();
 
@@ -5669,7 +6176,7 @@ describe('Reader virtualized Marks and Notes dialogs', () => {
         pageIndex: 0,
         pageCount: 4,
       },
-      'navigation',
+      'page',
     );
     await settle();
 
@@ -5685,6 +6192,12 @@ describe('Reader virtualized Marks and Notes dialogs', () => {
       },
       'link',
     );
+    await settle();
+    expect(relocatedCalls).toHaveLength(2);
+
+    const stayButton = target.querySelectorAll<HTMLButtonElement>('.reader-link-return button')[1];
+    expect(stayButton).toBeDefined();
+    stayButton?.click();
     await settle();
 
     expect(relocatedCalls).toEqual([

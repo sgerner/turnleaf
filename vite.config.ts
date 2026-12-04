@@ -1,7 +1,6 @@
 import tailwindcss from '@tailwindcss/vite';
 import { svelte } from '@sveltejs/vite-plugin-svelte';
 import { readFileSync } from 'node:fs';
-import { fileURLToPath } from 'node:url';
 import type { Plugin } from 'vite';
 import { defineConfig } from 'vitest/config';
 import {
@@ -72,35 +71,7 @@ function kavitaDevProxy(): Plugin {
 
 export default defineConfig({
   plugins: [tailwindcss(), svelte(), kavitaDevProxy(), epubjsBundleStubs()],
-  resolve: {
-    alias: [
-      {
-        find: /^epubjs$/,
-        replacement: fileURLToPath(new URL('./node_modules/epubjs/src/index.js', import.meta.url)),
-      },
-    ],
-    ...(process.env.VITEST ? { conditions: ['browser'] } : {}),
-  },
-  optimizeDeps: {
-    exclude: ['epubjs'],
-    include: [
-      '@xmldom/xmldom',
-      'event-emitter',
-      'jszip/dist/jszip',
-      'localforage',
-      'lodash/debounce',
-      'lodash/throttle',
-      'marks-pane',
-      'path-webpack',
-    ],
-  },
-  test: {
-    server: {
-      deps: {
-        inline: ['epubjs'],
-      },
-    },
-  },
+  ...(process.env.VITEST ? { resolve: { conditions: ['browser'] } } : {}),
   define: {
     __APP_VERSION__: JSON.stringify(appVersion),
   },

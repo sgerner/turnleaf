@@ -20,8 +20,11 @@ const mocks = vi.hoisted(() => {
   const nextSpy = vi.fn(async () => undefined);
   const previousSpy = vi.fn(async () => undefined);
   const clearTextSelectionSpy = vi.fn();
-  const hideStatusBarSpy = vi.fn(async () => undefined);
-  const showStatusBarSpy = vi.fn(async () => undefined);
+  const hideSystemBarsSpy = vi.fn(async () => undefined);
+  const showSystemBarsSpy = vi.fn(async () => undefined);
+  const setSystemBarsStyleSpy = vi.fn<(options: { style: string }) => Promise<void>>(
+    async () => undefined,
+  );
   const setVolumeButtonsSpy = vi.fn(async () => undefined);
   const setReaderChromeSpy = vi.fn<
     (options: { enabled: boolean; pageButtons?: boolean }) => Promise<void>
@@ -76,8 +79,9 @@ const mocks = vi.hoisted(() => {
     nextSpy,
     previousSpy,
     clearTextSelectionSpy,
-    hideStatusBarSpy,
-    showStatusBarSpy,
+    hideSystemBarsSpy,
+    showSystemBarsSpy,
+    setSystemBarsStyleSpy,
     setVolumeButtonsSpy,
     setReaderChromeSpy,
     setPageButtonsSpy,
@@ -93,6 +97,17 @@ vi.mock('@capacitor/core', () => ({
     getPlatform: () => mocks.getPlatform(),
     isNativePlatform: () => mocks.isNativePlatform(),
   },
+  SystemBarsStyle: {
+    Dark: 'DARK',
+    Light: 'LIGHT',
+    Default: 'DEFAULT',
+  },
+  SystemBars: {
+    hide: () => mocks.hideSystemBarsSpy(),
+    show: () => mocks.showSystemBarsSpy(),
+    setStyle: (options: { style: string }) => mocks.setSystemBarsStyleSpy(options),
+    setAnimation: vi.fn(async () => undefined),
+  },
   registerPlugin: vi.fn((name: string) => {
     if (name === 'VolumeButtons') return { setEnabled: mocks.setVolumeButtonsSpy };
     if (name === 'ReaderChrome') {
@@ -104,21 +119,6 @@ vi.mock('@capacitor/core', () => ({
     if (name === 'KeepAwake') return { setEnabled: mocks.setKeepAwakeSpy };
     return { setEnabled: vi.fn(async () => undefined) };
   }),
-}));
-
-vi.mock('@capacitor/status-bar', () => ({
-  Animation: { None: 'NONE' },
-  Style: {
-    Dark: 'DARK',
-    Light: 'LIGHT',
-    Default: 'DEFAULT',
-  },
-  StatusBar: {
-    hide: () => mocks.hideStatusBarSpy(),
-    show: () => mocks.showStatusBarSpy(),
-    setStyle: vi.fn(async () => undefined),
-    setBackgroundColor: vi.fn(async () => undefined),
-  },
 }));
 
 vi.mock('@capacitor/app', () => ({
@@ -187,6 +187,10 @@ vi.mock('../database/database', async (importOriginal) => {
     getServer: vi.fn(async () => dbMocks.server),
     getBooks: vi.fn(async () => dbMocks.books),
     getBookById: vi.fn(async (id: string) => dbMocks.books.find((book) => book.id === id) ?? null),
+    getSeriesSyncState: vi.fn(async () => ({
+      fingerprints: new Map(),
+      seriesIdsWithBooks: new Set(),
+    })),
     getSyncStatus: vi.fn(async () => ({
       pendingCount: 0,
       failedCount: 0,
@@ -503,8 +507,9 @@ describe('Reader and .app-stage keyboard and hardware button behavior', () => {
     mocks.realEpubMocks.listeners.clear();
     mocks.realEpubMocks.nextImpl.mockReset();
     mocks.realEpubMocks.nextImpl.mockImplementation(async () => undefined);
-    mocks.hideStatusBarSpy.mockImplementation(async () => undefined);
-    mocks.showStatusBarSpy.mockImplementation(async () => undefined);
+    mocks.hideSystemBarsSpy.mockImplementation(async () => undefined);
+    mocks.showSystemBarsSpy.mockImplementation(async () => undefined);
+    mocks.setSystemBarsStyleSpy.mockImplementation(async () => undefined);
     mocks.setPageButtonsSpy.mockImplementation(async () => undefined);
     mocks.setKeepAwakeSpy.mockImplementation(async () => undefined);
     mocks.saveLocalProgressSpy.mockImplementation(async () => undefined);
@@ -1007,8 +1012,8 @@ describe('Reader and .app-stage keyboard and hardware button behavior', () => {
       checkbox.dispatchEvent(new Event('change', { bubbles: true }));
       await flushAll();
 
-      // While appearance dialog is still open, volume interception stays paused without sending true
-      expect(mocks.setVolumeButtonsSpy).not.toHaveBeenCalled();
+      // While appearance dialog is still open, volume interception stays paused (false)
+      expect(mocks.setVolumeButtonsSpy).toHaveBeenLastCalledWith({ enabled: false });
 
       // Closing the appearance dialog activates VolumeButtons.setEnabled({ enabled: true })
       host.querySelector<HTMLButtonElement>('[aria-label="Close reading appearance"]')!.click();

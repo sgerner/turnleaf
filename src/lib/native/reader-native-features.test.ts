@@ -1,12 +1,14 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
   createReaderNativeFeatures,
-  enqueueNativeWindowAction,
   type ReaderNativeFeatureActions,
 } from './reader-native-features';
 
 function actions(overrides: Partial<ReaderNativeFeatureActions> = {}): ReaderNativeFeatureActions {
   return {
+    hideSystemBars: vi.fn(async () => undefined),
+    showSystemBars: vi.fn(async () => undefined),
+    setSystemBarsStyle: vi.fn(async () => undefined),
     setReaderChrome: vi.fn(async () => undefined),
     setVolumeButtons: vi.fn(async () => undefined),
     setKeepAwake: vi.fn(async () => undefined),
@@ -15,51 +17,70 @@ function actions(overrides: Partial<ReaderNativeFeatureActions> = {}): ReaderNat
 }
 
 describe('reader native features', () => {
-  it('leaves volume buttons and keep-awake off without sending disabled startup IPCs', async () => {
+  it('leaves volume buttons off unless enabled by preference', async () => {
     const nativeActions = actions();
     const features = createReaderNativeFeatures(nativeActions);
 
     await features.enable(false);
-    await features.setVolumeButtons(false);
-    await features.setKeepAwake(false);
-
-    expect(nativeActions.setReaderChrome).toHaveBeenCalledTimes(1);
-    expect(nativeActions.setReaderChrome).toHaveBeenCalledWith(true);
-    expect(nativeActions.setVolumeButtons).not.toHaveBeenCalled();
-    expect(nativeActions.setKeepAwake).not.toHaveBeenCalled();
-
     await features.disable();
 
-    expect(vi.mocked(nativeActions.setVolumeButtons).mock.calls).toEqual([[false]]);
-    expect(vi.mocked(nativeActions.setKeepAwake).mock.calls).toEqual([[false]]);
+    expect(vi.mocked(nativeActions.setVolumeButtons).mock.calls).toEqual([[false], [false]]);
   });
 
-  it('restores native UI after a failed open without blocking a retry', async () => {
+  it('restores native UI and shell icon style after a failed open without blocking a retry', async () => {
     const calls: string[] = [];
     const nativeActions = actions({
+      hideSystemBars: async () => void calls.push('hide'),
+      showSystemBars: async () => void calls.push('show'),
+      setSystemBarsStyle: async (mode) => void calls.push(`style:${mode}`),
       setReaderChrome: async (enabled) => void calls.push(`chrome:${enabled}`),
       setVolumeButtons: async (enabled) => void calls.push(`volume:${enabled}`),
       setKeepAwake: async (enabled) => void calls.push(`awake:${enabled}`),
     });
     const features = createReaderNativeFeatures(nativeActions);
 
-    await features.enable(true, true);
-    await features.restore();
-    await features.enable(false, true);
-    await features.disable();
+    await features.enable(true, true, true, 'light');
+    await features.restore('dark');
+    await features.enable(false, true, true, 'dark');
+    await features.disable('light');
 
     expect(calls).toEqual([
+      'style:light',
+      'hide',
       'chrome:true',
       'volume:true',
       'awake:true',
+      'style:dark',
+      'show',
       'chrome:false',
       'volume:false',
       'awake:false',
+      'style:dark',
+      'hide',
       'chrome:true',
       'volume:true',
+      'awake:false',
+      'style:light',
+      'show',
       'chrome:false',
       'volume:false',
       'awake:false',
+    ]);
+  });
+
+  it('syncs system bar style updates while reading and ignores updates after teardown', async () => {
+    const nativeActions = actions();
+    const features = createReaderNativeFeatures(nativeActions);
+
+    await features.enable(false, false, true, 'light');
+    await features.setSystemBarsStyle('dark');
+    await features.disable('light');
+    await features.setSystemBarsStyle('dark');
+
+    expect(vi.mocked(nativeActions.setSystemBarsStyle).mock.calls).toEqual([
+      ['light'],
+      ['dark'],
+      ['light'],
     ]);
   });
 
@@ -68,13 +89,11 @@ describe('reader native features', () => {
     const features = createReaderNativeFeatures(nativeActions);
     await features.enable(false, false);
     await features.setVolumeButtons(true);
-    await features.setVolumeButtons(true);
-    await features.setVolumeButtons(false);
     await features.disable();
     await features.setVolumeButtons(true);
     expect(vi.mocked(nativeActions.setVolumeButtons).mock.calls).toEqual([
-      [true],
       [false],
+      [true],
       [false],
     ]);
   });
@@ -111,29 +130,56 @@ describe('reader native features', () => {
   });
 
   it('queues teardown after an in-flight enable and skips stale setup', async () => {
-    let releaseEnableChrome!: () => void;
-    const setReaderChrome = vi.fn((enabled: boolean) =>
-      enabled
-        ? new Promise<void>((resolve) => {
-            releaseEnableChrome = resolve;
-          })
-        : Promise.resolve(),
+    let releaseHide!: () => void;
+    const hideSystemBars = vi.fn(
+      () =>
+        new Promise<void>((resolve) => {
+          releaseHide = resolve;
+        }),
     );
-    const nativeActions = actions({ setReaderChrome });
+    const nativeActions = actions({ hideSystemBars });
     const features = createReaderNativeFeatures(nativeActions);
 
-    const enabling = features.enable(true, true);
-    await Promise.resolve();
-    const disabling = features.disable();
-    releaseEnableChrome();
+    const enabling = features.enable(true, false, true, 'dark');
+    await vi.waitFor(() => expect(hideSystemBars).toHaveBeenCalledOnce());
+    const disabling = features.disable('light');
+    releaseHide();
 
     await Promise.all([enabling, disabling]);
 
-    expect(setReaderChrome.mock.calls.map(([enabled]) => enabled)).toEqual([true, false]);
+    expect(nativeActions.hideSystemBars).toHaveBeenCalledOnce();
+    expect(nativeActions.showSystemBars).toHaveBeenCalledOnce();
+    expect(vi.mocked(nativeActions.setSystemBarsStyle).mock.calls).toEqual([['dark'], ['light']]);
+    expect(nativeActions.setReaderChrome).toHaveBeenCalledWith(false);
     expect(nativeActions.setVolumeButtons).toHaveBeenCalledWith(false);
     expect(nativeActions.setKeepAwake).toHaveBeenCalledWith(false);
+    expect(nativeActions.setReaderChrome).not.toHaveBeenCalledWith(true);
     expect(nativeActions.setVolumeButtons).not.toHaveBeenCalledWith(true);
     expect(nativeActions.setKeepAwake).not.toHaveBeenCalledWith(true);
+  });
+
+  it('ignores errors on web previews without rejecting queued operations', async () => {
+    const nativeActions = actions({
+      setSystemBarsStyle: vi.fn(async () => {
+        throw new Error('unimplemented on web');
+      }),
+      hideSystemBars: vi.fn(async () => {
+        throw new Error('unimplemented on web');
+      }),
+      showSystemBars: vi.fn(async () => {
+        throw new Error('unimplemented on web');
+      }),
+      setReaderChrome: vi.fn(async () => {
+        throw new Error('unimplemented on web');
+      }),
+    });
+    const features = createReaderNativeFeatures(nativeActions);
+
+    await expect(features.enable(true, true, true, 'dark')).resolves.toBeUndefined();
+    await expect(features.setSystemBarsStyle('light')).resolves.toBeUndefined();
+    await expect(features.disable('dark')).resolves.toBeUndefined();
+    expect(nativeActions.setKeepAwake).toHaveBeenCalledWith(true);
+    expect(nativeActions.setKeepAwake).toHaveBeenCalledWith(false);
   });
 
   it('ignores preference changes after teardown', async () => {
@@ -170,405 +216,218 @@ describe('reader native features', () => {
     expect(setKeepAwake.mock.calls.map(([enabled]) => enabled)).toEqual([true, false]);
   });
 
-  it('retries failed native feature calls until they succeed instead of caching unapplied states', async () => {
-    let failVolumeOnce = true;
-    let failKeepAwakeEnableOnce = true;
-    let failKeepAwakeDisableOnce = true;
+  it('prevents delayed teardown from an old reader from overriding a replacement reader', async () => {
     const calls: string[] = [];
-
-    const nativeActions = actions({
-      setReaderChrome: async (enabled) => {
-        calls.push(`chrome:${enabled}`);
-      },
-      setVolumeButtons: async (enabled) => {
-        calls.push(`volume:${enabled}`);
-        if (enabled && failVolumeOnce) {
-          failVolumeOnce = false;
-          throw new Error('transient volume bridge error');
-        }
-      },
-      setKeepAwake: async (enabled) => {
-        calls.push(`awake:${enabled}`);
-        if (enabled && failKeepAwakeEnableOnce) {
-          failKeepAwakeEnableOnce = false;
-          throw new Error('transient keep-awake enable error');
-        }
-        if (!enabled && failKeepAwakeDisableOnce) {
-          failKeepAwakeDisableOnce = false;
-          throw new Error('transient keep-awake disable error');
-        }
-      },
+    const sharedActions = actions({
+      hideSystemBars: async () => void calls.push('hide'),
+      showSystemBars: async () => void calls.push('show'),
+      setSystemBarsStyle: async (mode) => void calls.push(`style:${mode}`),
+      setReaderChrome: async (enabled) => void calls.push(`chrome:${enabled}`),
+      setPageButtons: async (enabled) => void calls.push(`pageButtons:${enabled}`),
+      setVolumeButtons: async (enabled) => void calls.push(`volume:${enabled}`),
+      setKeepAwake: async (enabled) => void calls.push(`awake:${enabled}`),
     });
 
-    const features = createReaderNativeFeatures(nativeActions);
+    const oldReader = createReaderNativeFeatures(sharedActions);
+    await oldReader.enable(true, true, true, 'dark');
 
-    // Initial enable fails both volumeButtons(true) and keepAwake(true); state must remain false.
-    await features.enable(true, true);
-    // Retrying via setVolumeButtons(true) and enable(true, true) must re-invoke both actions.
-    await features.setVolumeButtons(true);
-    await features.enable(true, true);
+    const newReader = createReaderNativeFeatures(sharedActions);
+    await newReader.enable(true, false, true, 'light');
+    calls.length = 0;
 
-    // Disabling keep-awake fails once, so keepAwakeEnabled stays true and retries on next false call.
-    await features.setKeepAwake(false);
-    await features.setKeepAwake(false);
+    await oldReader.setPageButtons(false);
+    await oldReader.restore('dark');
+    await oldReader.disable('dark');
+    expect(calls).toEqual([]);
 
+    await newReader.setSystemBarsStyle('dark');
+    await newReader.disable('light');
     expect(calls).toEqual([
-      'chrome:true',
-      'volume:true',
-      'awake:true',
-      'volume:true',
-      'chrome:true',
-      'awake:true',
-      'awake:false',
+      'style:dark',
+      'style:light',
+      'show',
+      'pageButtons:false',
+      'chrome:false',
+      'volume:false',
       'awake:false',
     ]);
-    await features.disable();
   });
 
-  it('honors false in enable() when keep-awake or volume buttons were previously enabled', async () => {
+  it('stops an in-flight old reader setup and ignores its delayed teardown when superseded', async () => {
+    let releaseOldHide!: () => void;
+    const calls: string[] = [];
+    const oldReader = createReaderNativeFeatures(
+      actions({
+        setSystemBarsStyle: async (mode) => void calls.push(`old:style:${mode}`),
+        hideSystemBars: () =>
+          new Promise<void>((resolve) => {
+            calls.push('old:hide');
+            releaseOldHide = resolve;
+          }),
+        showSystemBars: async () => void calls.push('old:show'),
+        setReaderChrome: async (enabled) => void calls.push(`old:chrome:${enabled}`),
+        setVolumeButtons: async (enabled) => void calls.push(`old:volume:${enabled}`),
+        setKeepAwake: async (enabled) => void calls.push(`old:awake:${enabled}`),
+      }),
+    );
+    const newReader = createReaderNativeFeatures(
+      actions({
+        setSystemBarsStyle: async (mode) => void calls.push(`new:style:${mode}`),
+        hideSystemBars: async () => void calls.push('new:hide'),
+        showSystemBars: async () => void calls.push('new:show'),
+        setReaderChrome: async (enabled) => void calls.push(`new:chrome:${enabled}`),
+        setVolumeButtons: async (enabled) => void calls.push(`new:volume:${enabled}`),
+        setKeepAwake: async (enabled) => void calls.push(`new:awake:${enabled}`),
+      }),
+    );
+
+    const oldSetup = oldReader.enable(true, true, true, 'dark');
+    await vi.waitFor(() => expect(calls).toEqual(['old:style:dark', 'old:hide']));
+
+    const newSetup = newReader.enable(false, false, true, 'light');
+    const staleUpdate = oldReader.setKeepAwake(true);
+    releaseOldHide();
+    await Promise.all([oldSetup, newSetup, staleUpdate]);
+
+    await oldReader.disable('dark');
+
+    expect(calls).toEqual([
+      'old:style:dark',
+      'old:hide',
+      'new:style:light',
+      'new:hide',
+      'new:chrome:true',
+      'new:volume:false',
+      'new:awake:false',
+    ]);
+
+    await newReader.disable('dark');
+  });
+
+  it('ignores delayed initial setup and teardown from an older reader after a newer reader enables', async () => {
+    const calls: string[] = [];
+    const sharedActions = actions({
+      hideSystemBars: async () => void calls.push('hide'),
+      showSystemBars: async () => void calls.push('show'),
+      setSystemBarsStyle: async (mode) => void calls.push(`style:${mode}`),
+      setReaderChrome: async (enabled) => void calls.push(`chrome:${enabled}`),
+      setVolumeButtons: async (enabled) => void calls.push(`volume:${enabled}`),
+      setKeepAwake: async (enabled) => void calls.push(`awake:${enabled}`),
+    });
+
+    const delayedOldReader = createReaderNativeFeatures(sharedActions);
+    const replacementReader = createReaderNativeFeatures(sharedActions);
+
+    await replacementReader.enable(true, false, true, 'light');
+    calls.length = 0;
+
+    await delayedOldReader.enable(false, true, true, 'dark');
+    await delayedOldReader.setSystemBarsStyle('dark');
+    await delayedOldReader.setVolumeButtons(true);
+    await delayedOldReader.disable('dark');
+
+    expect(calls).toEqual([]);
+
+    await replacementReader.disable('dark');
+  });
+
+  it('ignores window updates before enable, after failed-open restore, and after disable', async () => {
     const calls: string[] = [];
     const nativeActions = actions({
+      hideSystemBars: async () => void calls.push('hide'),
+      showSystemBars: async () => void calls.push('show'),
+      setSystemBarsStyle: async (mode) => void calls.push(`style:${mode}`),
       setReaderChrome: async (enabled) => void calls.push(`chrome:${enabled}`),
       setVolumeButtons: async (enabled) => void calls.push(`volume:${enabled}`),
       setKeepAwake: async (enabled) => void calls.push(`awake:${enabled}`),
     });
     const features = createReaderNativeFeatures(nativeActions);
 
-    await features.enable(true, true);
-    await features.enable(false, false);
-
-    // Also verify reactive toggle -> enable(false, false) turns active states off.
-    await features.setKeepAwake(true);
     await features.setVolumeButtons(true);
-    await features.enable(false, false);
+    await features.setKeepAwake(true);
+    await features.setSystemBarsStyle('dark');
+    expect(calls).toEqual([]);
 
-    expect(calls).toEqual([
-      'chrome:true',
-      'volume:true',
-      'awake:true',
-      'chrome:true',
-      'volume:false',
-      'awake:false',
-      'awake:true',
-      'volume:true',
-      'chrome:true',
-      'volume:false',
-      'awake:false',
-    ]);
-    await features.disable();
+    await features.enable(false, true, true, 'light');
+    await features.restore('dark');
+    calls.length = 0;
+
+    await features.setVolumeButtons(true);
+    await features.setKeepAwake(true);
+    await features.setSystemBarsStyle('light');
+    expect(calls).toEqual([]);
+
+    await features.disable('dark');
+    calls.length = 0;
+
+    await features.restore('light');
+    expect(calls).toEqual([]);
   });
 
-  it('retries failed restore() calls until volume buttons and keep-awake actually turn off', async () => {
-    let failRestoreVolumeOnce = true;
-    let failRestoreAwakeOnce = true;
+  it('does not overwrite shell SystemBars style when an un-enabled reader tears down', async () => {
     const calls: string[] = [];
+    const nativeActions = actions({
+      showSystemBars: async () => void calls.push('show'),
+      setSystemBarsStyle: async (mode) => void calls.push(`style:${mode}`),
+      setReaderChrome: async (enabled) => void calls.push(`chrome:${enabled}`),
+      setVolumeButtons: async (enabled) => void calls.push(`volume:${enabled}`),
+      setKeepAwake: async (enabled) => void calls.push(`awake:${enabled}`),
+    });
+    const features = createReaderNativeFeatures(nativeActions);
 
-    const features = createReaderNativeFeatures(
-      actions({
-        setReaderChrome: async (enabled) => void calls.push(`chrome:${enabled}`),
-        setVolumeButtons: async (enabled) => {
-          calls.push(`volume:${enabled}`);
-          if (!enabled && failRestoreVolumeOnce) {
-            failRestoreVolumeOnce = false;
-            throw new Error('restore volume error');
-          }
-        },
-        setKeepAwake: async (enabled) => {
-          calls.push(`awake:${enabled}`);
-          if (!enabled && failRestoreAwakeOnce) {
-            failRestoreAwakeOnce = false;
-            throw new Error('restore awake error');
-          }
-        },
-      }),
-    );
+    await features.disable('dark');
 
-    await features.enable(true, true);
-    await features.restore();
-    // Because restore() failed to turn off volume/awake, enable(false, false) must still turn them off.
-    await features.enable(false, false);
+    expect(calls).toEqual(['show', 'chrome:false', 'volume:false', 'awake:false']);
+  });
+
+  it('skips queued post-restore disable when superseded before the queued callback runs', async () => {
+    let releaseRestore!: () => void;
+    const calls: string[] = [];
+    const sharedActions = actions({
+      hideSystemBars: async () => void calls.push('hide'),
+      showSystemBars: () =>
+        new Promise<void>((resolve) => {
+          calls.push('show');
+          if (!releaseRestore) {
+            releaseRestore = resolve;
+          } else {
+            resolve();
+          }
+        }),
+      setSystemBarsStyle: async (mode) => void calls.push(`style:${mode}`),
+      setReaderChrome: async (enabled) => void calls.push(`chrome:${enabled}`),
+      setVolumeButtons: async (enabled) => void calls.push(`volume:${enabled}`),
+      setKeepAwake: async (enabled) => void calls.push(`awake:${enabled}`),
+    });
+
+    const firstReader = createReaderNativeFeatures(sharedActions);
+    await firstReader.enable(true, false, true, 'dark');
+    calls.length = 0;
+
+    const firstRestore = firstReader.restore('dark');
+    await vi.waitFor(() => expect(releaseRestore).toBeTypeOf('function'));
+
+    const firstDisable = firstReader.disable('dark');
+    const secondReader = createReaderNativeFeatures(sharedActions);
+    const secondEnable = secondReader.enable(false, true, true, 'light');
+
+    releaseRestore();
+    await Promise.all([firstRestore, firstDisable, secondEnable]);
 
     expect(calls).toEqual([
-      'chrome:true',
-      'volume:true',
-      'awake:true',
+      'style:dark',
+      'show',
       'chrome:false',
       'volume:false',
       'awake:false',
+      'style:light',
+      'hide',
       'chrome:true',
-      'volume:false',
+      'volume:true',
       'awake:false',
     ]);
-    await features.disable();
-  });
 
-  it('tracks failed teardown across instances and explicitly applies false when reopening with both options disabled', async () => {
-    let failOldTeardownVolume = true;
-    let failOldTeardownAwake = true;
-    let failReopenAwakeDisableOnce = true;
-    const calls: string[] = [];
-
-    const oldReader = createReaderNativeFeatures(
-      actions({
-        setReaderChrome: async (enabled) => void calls.push(`old:chrome:${enabled}`),
-        setVolumeButtons: async (enabled) => {
-          calls.push(`old:volume:${enabled}`);
-          if (!enabled && failOldTeardownVolume) {
-            failOldTeardownVolume = false;
-            throw new Error('old teardown volume error');
-          }
-        },
-        setKeepAwake: async (enabled) => {
-          calls.push(`old:awake:${enabled}`);
-          if (!enabled && failOldTeardownAwake) {
-            failOldTeardownAwake = false;
-            throw new Error('old teardown awake error');
-          }
-        },
-      }),
-    );
-
-    await oldReader.enable(true, true);
-    await oldReader.disable();
-
-    const reopenedReader = createReaderNativeFeatures(
-      actions({
-        setReaderChrome: async (enabled) => void calls.push(`reopen:chrome:${enabled}`),
-        setVolumeButtons: async (enabled) => void calls.push(`reopen:volume:${enabled}`),
-        setKeepAwake: async (enabled) => {
-          calls.push(`reopen:awake:${enabled}`);
-          if (!enabled && failReopenAwakeDisableOnce) {
-            failReopenAwakeDisableOnce = false;
-            throw new Error('reopen awake disable error');
-          }
-        },
-      }),
-    );
-
-    // Reopening with both options disabled must NOT assume off after failed teardown.
-    await reopenedReader.enable(false, false);
-    // Because reopen's first awake:false failed, keepAwake remains unknown and retries on setKeepAwake(false).
-    await reopenedReader.setKeepAwake(false);
-    // Volume already succeeded with false during enable(false, false), so setVolumeButtons(false) is now a no-op.
-    await reopenedReader.setVolumeButtons(false);
-    await reopenedReader.disable();
-
-    // Once cleanly disabled, a subsequent reader with both options disabled skips redundant false startup IPCs.
-    const cleanReader = createReaderNativeFeatures(
-      actions({
-        setReaderChrome: async (enabled) => void calls.push(`clean:chrome:${enabled}`),
-        setVolumeButtons: async (enabled) => void calls.push(`clean:volume:${enabled}`),
-        setKeepAwake: async (enabled) => void calls.push(`clean:awake:${enabled}`),
-      }),
-    );
-    await cleanReader.enable(false, false);
-    await cleanReader.disable();
-
-    expect(calls).toEqual([
-      'old:chrome:true',
-      'old:volume:true',
-      'old:awake:true',
-      'old:chrome:false',
-      'old:volume:false',
-      'old:awake:false',
-      'reopen:chrome:true',
-      'reopen:volume:false',
-      'reopen:awake:false',
-      'reopen:awake:false',
-      'reopen:chrome:false',
-      'reopen:volume:false',
-      'reopen:awake:false',
-      'clean:chrome:true',
-      'clean:chrome:false',
-      'clean:volume:false',
-      'clean:awake:false',
-    ]);
-  });
-
-  it('allows retrying a failed disable() teardown while preventing stale instances from clobbering a newer reader', async () => {
-    let failDisableOnce = true;
-    const calls: string[] = [];
-
-    const firstReader = createReaderNativeFeatures(
-      actions({
-        setReaderChrome: async (enabled) => void calls.push(`first:chrome:${enabled}`),
-        setVolumeButtons: async (enabled) => void calls.push(`first:volume:${enabled}`),
-        setKeepAwake: async (enabled) => {
-          calls.push(`first:awake:${enabled}`);
-          if (!enabled && failDisableOnce) {
-            failDisableOnce = false;
-            throw new Error('first disable awake error');
-          }
-        },
-      }),
-    );
-
-    await firstReader.enable(true, false);
-    await firstReader.disable();
-    // Retrying disable() when no newer reader has opened retries only the still-unknown capability.
-    await firstReader.disable();
-    // Subsequent disable() after clean teardown is a no-op.
-    await firstReader.disable();
-
-    let failSecondDisableOnce = true;
-    const secondReader = createReaderNativeFeatures(
-      actions({
-        setReaderChrome: async (enabled) => void calls.push(`second:chrome:${enabled}`),
-        setVolumeButtons: async (enabled) => void calls.push(`second:volume:${enabled}`),
-        setKeepAwake: async (enabled) => {
-          calls.push(`second:awake:${enabled}`);
-          if (!enabled && failSecondDisableOnce) {
-            failSecondDisableOnce = false;
-            throw new Error('second disable awake error');
-          }
-        },
-      }),
-    );
-    const thirdReader = createReaderNativeFeatures(
-      actions({
-        setReaderChrome: async (enabled) => void calls.push(`third:chrome:${enabled}`),
-        setVolumeButtons: async (enabled) => void calls.push(`third:volume:${enabled}`),
-        setKeepAwake: async (enabled) => void calls.push(`third:awake:${enabled}`),
-      }),
-    );
-
-    await secondReader.enable(true, false);
-    await secondReader.disable();
-    // Third reader opens with keepAwake=false (cleaning up unknown keepAwake) while stale secondReader
-    // concurrently attempts disable() and restore() before and after thirdReader resolves.
-    const thirdEnabling = thirdReader.enable(false, false);
-    const concurrentStaleDisable = secondReader.disable();
-    const concurrentStaleRestore = secondReader.restore();
-    await Promise.all([thirdEnabling, concurrentStaleDisable, concurrentStaleRestore]);
-
-    // Stale secondReader.disable()/restore() must not tear down thirdReader's active chrome,
-    // nor emit spurious teardown calls after thirdReader cleanly disables.
-    await secondReader.disable();
-    await thirdReader.disable();
-    await secondReader.disable();
-    await secondReader.restore();
-
-    expect(calls).toEqual([
-      'first:chrome:true',
-      'first:awake:true',
-      'first:chrome:false',
-      'first:volume:false',
-      'first:awake:false',
-      'first:awake:false',
-      'second:chrome:true',
-      'second:awake:true',
-      'second:chrome:false',
-      'second:volume:false',
-      'second:awake:false',
-      'third:chrome:true',
-      'third:awake:false',
-      'third:chrome:false',
-      'third:volume:false',
-      'third:awake:false',
-    ]);
-  });
-
-  it('retries only the failed toggle on partial teardown failure and retries cross-instance teardown when a new reader aborts before enable', async () => {
-    let failVolumeDisableOnce = true;
-    const calls: string[] = [];
-
-    const readerA = createReaderNativeFeatures(
-      actions({
-        setReaderChrome: async (enabled) => void calls.push(`a:chrome:${enabled}`),
-        setVolumeButtons: async (enabled) => {
-          calls.push(`a:volume:${enabled}`);
-          if (!enabled && failVolumeDisableOnce) {
-            failVolumeDisableOnce = false;
-            throw new Error('volume disable error');
-          }
-        },
-        setKeepAwake: async (enabled) => void calls.push(`a:awake:${enabled}`),
-      }),
-    );
-
-    await readerA.enable(true, true);
-    // Volume disable fails while chrome:false and awake:false succeed.
-    await readerA.disable();
-
-    const readerB = createReaderNativeFeatures(
-      actions({
-        setReaderChrome: async (enabled) => void calls.push(`b:chrome:${enabled}`),
-        setVolumeButtons: async (enabled) => void calls.push(`b:volume:${enabled}`),
-        setKeepAwake: async (enabled) => void calls.push(`b:awake:${enabled}`),
-      }),
-    );
-
-    // Reopening with both disabled explicitly applies volume:false while skipping already-false keepAwake.
-    await readerB.enable(false, false);
-
-    let failAllDisableOnce = true;
-    const readerC = createReaderNativeFeatures(
-      actions({
-        setReaderChrome: async (enabled) => {
-          calls.push(`c:chrome:${enabled}`);
-          if (!enabled && failAllDisableOnce) throw new Error('chrome disable error');
-        },
-        setVolumeButtons: async (enabled) => {
-          calls.push(`c:volume:${enabled}`);
-          if (!enabled && failAllDisableOnce) throw new Error('volume disable error');
-        },
-        setKeepAwake: async (enabled) => {
-          calls.push(`c:awake:${enabled}`);
-          if (!enabled && failAllDisableOnce) {
-            failAllDisableOnce = false;
-            throw new Error('awake disable error');
-          }
-        },
-      }),
-    );
-
-    await readerB.disable();
-    await readerC.enable(true, true);
-    // readerC fails all three teardown calls and is discarded; readerD aborts before enable() and retries teardown.
-    await readerC.disable();
-
-    let failReaderDAwakeOnce = true;
-    const readerD = createReaderNativeFeatures(
-      actions({
-        setReaderChrome: async (enabled) => void calls.push(`d:chrome:${enabled}`),
-        setVolumeButtons: async (enabled) => void calls.push(`d:volume:${enabled}`),
-        setKeepAwake: async (enabled) => {
-          calls.push(`d:awake:${enabled}`);
-          if (!enabled && failReaderDAwakeOnce) {
-            failReaderDAwakeOnce = false;
-            throw new Error('d awake disable error');
-          }
-        },
-      }),
-    );
-
-    await readerD.disable();
-    // Second disable() on readerD retries only the still-unknown awake:false state.
-    await readerD.disable();
-
-    expect(calls).toEqual([
-      'a:chrome:true',
-      'a:volume:true',
-      'a:awake:true',
-      'a:chrome:false',
-      'a:volume:false',
-      'a:awake:false',
-      'b:chrome:true',
-      'b:volume:false',
-      'b:chrome:false',
-      'b:volume:false',
-      'b:awake:false',
-      'c:chrome:true',
-      'c:volume:true',
-      'c:awake:true',
-      'c:chrome:false',
-      'c:volume:false',
-      'c:awake:false',
-      'd:chrome:false',
-      'd:volume:false',
-      'd:awake:false',
-      'd:awake:false',
-    ]);
+    await secondReader.disable('dark');
   });
 
   it('coordinates setPageButtons across enable, focus/dialog updates, restore, and teardown', async () => {
@@ -595,11 +454,11 @@ describe('reader native features', () => {
   });
 
   it('dispatches setPageButtons(false) immediately during in-flight window actions and never clobbers dialog disable during enable()', async () => {
-    let releaseWindowAction!: () => void;
-    const inFlightWindowAction = vi.fn(
+    let releaseHide!: () => void;
+    const hideSystemBars = vi.fn(
       () =>
         new Promise<void>((resolve) => {
-          releaseWindowAction = resolve;
+          releaseHide = resolve;
         }),
     );
     let releaseKeepAwake!: () => void;
@@ -611,16 +470,16 @@ describe('reader native features', () => {
         : Promise.resolve(),
     );
     const setPageButtons = vi.fn<(enabled: boolean) => Promise<void>>(async () => undefined);
-    const features = createReaderNativeFeatures(actions({ setKeepAwake, setPageButtons }));
+    const features = createReaderNativeFeatures(
+      actions({ hideSystemBars, setKeepAwake, setPageButtons }),
+    );
 
-    // 1. Dialog opens while enable(true, false, true) is queued behind an in-flight window action:
+    // 1. Dialog opens while enable(true, false, true) is awaiting hideSystemBars:
     // enable() must apply false rather than clobbering with stale true.
-    const priorWindowAction = enqueueNativeWindowAction(inFlightWindowAction);
     const enabling = features.enable(true, false, true);
     const disabledDuringEnable = features.setPageButtons(false);
-    await vi.waitFor(() => expect(inFlightWindowAction).toHaveBeenCalledOnce());
-    releaseWindowAction();
-    await priorWindowAction;
+    await vi.waitFor(() => expect(hideSystemBars).toHaveBeenCalledOnce());
+    releaseHide();
     await vi.waitFor(() => {
       expect(setPageButtons).toHaveBeenCalledExactlyOnceWith(false);
       expect(setKeepAwake).toHaveBeenCalledWith(true);
@@ -639,9 +498,8 @@ describe('reader native features', () => {
     await features.setPageButtons(true);
     expect(setPageButtons.mock.calls.map(([enabled]) => enabled)).toEqual([false, true]);
 
-    await features.setKeepAwake(false);
     const blockedKeepAwake = features.setKeepAwake(true);
-    await vi.waitFor(() => expect(setKeepAwake).toHaveBeenCalledTimes(3));
+    await vi.waitFor(() => expect(setKeepAwake).toHaveBeenCalledTimes(2));
     const immediateDialogDisable = features.setPageButtons(false);
     expect(setPageButtons).toHaveBeenLastCalledWith(false);
 
