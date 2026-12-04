@@ -2288,6 +2288,34 @@ describe('Reader mount lifecycle and TOC accessibility', () => {
     });
   });
 
+  it('opens the EPUB while native chrome setup is pending', async () => {
+    nativeState.isNative = true;
+    let releaseChrome!: () => void;
+    const heldChrome = new Promise<undefined>((resolve) => {
+      releaseChrome = () => resolve(undefined);
+    });
+    readerChromeSetEnabledMock.mockImplementationOnce(() => heldChrome);
+    try {
+      mounted = mount(Reader, {
+        target,
+        props: {
+          bookUrl: 'blob:native-book',
+          bookId: 'book-chrome',
+          title: 'Native Book',
+          defaultMode: 'dark',
+          onBack: vi.fn(),
+          onRelocated: vi.fn(),
+        },
+      });
+      await vi.waitFor(() => {
+        expect(readerChromeSetEnabledMock).toHaveBeenCalledWith({ enabled: true });
+        expect(openSessionMock).toHaveBeenCalledOnce();
+      });
+    } finally {
+      releaseChrome();
+    }
+  });
+
   it('restores shell SystemBars style and shows bars when opening a book fails', async () => {
     nativeState.isNative = true;
     getPreferencesMock.mockResolvedValue(

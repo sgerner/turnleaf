@@ -566,7 +566,7 @@
       await syncReaderPreferencesForBook(bookId);
       if (destroyed) return;
     }
-    await enableNativeReaderChrome();
+    const chromeEnabling = enableNativeReaderChrome();
     try {
       await openReaderSession();
     } catch {
@@ -580,7 +580,7 @@
       return;
     }
 
-    await listenForReaderResume();
+    await Promise.all([chromeEnabling, listenForReaderResume()]);
   });
 
   async function openReaderSession(): Promise<void> {
@@ -1020,12 +1020,12 @@
       await tick();
       if (destroyed) return;
       error = '';
-      await enableNativeReaderChrome();
+      const chromeEnabling = enableNativeReaderChrome();
       await openReaderSession();
       if (destroyed) return;
       startupOpenFailed = false;
       restoreModalFocus(null, () => readerToolbar ?? topRevealButton);
-      await listenForReaderResume();
+      await Promise.all([chromeEnabling, listenForReaderResume()]);
     } catch (cause) {
       if (destroyed) return;
       session?.destroy();

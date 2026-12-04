@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- fix: start opening EPUBs while native reading controls initialize.
+
 - feat: save reading notes through the system document picker on iOS.
 
 - feat: export and restore reading notes and bookmarks from Library settings.
