@@ -1,7 +1,7 @@
 // @vitest-environment node
 
 import { describe, expect, it } from 'vitest';
-import { EpubTransferError } from '../downloads/native-download';
+import { CoverTransferError, EpubTransferError } from '../downloads/native-download';
 import { didSettledTransportChange } from '../native/network';
 import { KavitaError } from './client';
 import {
@@ -175,6 +175,9 @@ describe('active transport detection and reachability transitions', () => {
   it('detects network failures wrapped in EpubTransferError, FileTransfer codes, and AggregateError', () => {
     expect(isKavitaNetworkFailure(new EpubTransferError(undefined, true))).toBe(true);
     expect(isKavitaNetworkFailure(new EpubTransferError(undefined, true, true))).toBe(false);
+    expect(isKavitaNetworkFailure(new CoverTransferError(undefined, true))).toBe(true);
+    expect(isKavitaNetworkFailure(new CoverTransferError(undefined, true, true))).toBe(false);
+    expect(isKavitaNetworkFailure(new CoverTransferError(404, false))).toBe(false);
     expect(
       isKavitaNetworkFailure(new KavitaError('No network connection.', 'network', undefined, true)),
     ).toBe(false);

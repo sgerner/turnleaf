@@ -4864,6 +4864,7 @@
       ? reconciledBooks
       : mergeConcurrentDownloads(reconciledBooks, remapped);
     if (!incomplete) clearUnavailableFacets();
+    sharedCoverLoader.clearMissing();
     const resolveRefreshedBook = (id: string) => {
       const targetId = remapped?.get(id) ?? id;
       return books.find((item) => item.id === targetId) ?? null;
@@ -5039,6 +5040,7 @@
   }
 
   function clearCovers(): void {
+    sharedCoverLoader.clearMissing();
     for (const cover of covers.values()) revokeBrowserCover(cover);
     covers.clear();
   }
@@ -5088,7 +5090,8 @@
       await loadCoversWithConcurrency(items, {
         signal: controller.signal,
         concurrency: Math.max(COVER_LOAD_CONCURRENCY, items.length),
-        hasCover: (coverKey) => Boolean(covers.get(coverKey)),
+        hasCover: (coverKey) =>
+          Boolean(covers.get(coverKey)) || sharedCoverLoader.hasMissing(coverKey),
         load: (coverKey) => sharedCoverLoader.load(coverKey),
         onLoaded: (coverKey, cover) => {
           if (
