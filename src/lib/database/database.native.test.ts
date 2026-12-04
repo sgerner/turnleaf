@@ -634,8 +634,6 @@ it('serializes public native reads behind transactions and direct writes', async
 
   expect(peakOperations).toBe(1);
   expect(order).toEqual([
-    'query:start',
-    'query:end',
     'transaction:start',
     'transaction:end',
     'query:start',
@@ -1044,6 +1042,109 @@ it('saves secondary EPUB progress locally without inserting into sync_queue', as
   ]);
 });
 
+it('upgrades a v13 database through migrations v14 and v15 and maps has_cover_image in getBooks and getBookById', async () => {
+  const { getBookById, getBooks, openDatabase, resetLocalDatabase } = await import('./database');
+  await resetLocalDatabase();
+  mocks.setDatabaseVersion(13);
+  mocks.db.execute.mockClear();
+  mocks.db.query.mockClear();
+  mocks.executeSet.mockClear();
+
+  await openDatabase();
+
+  expect(mocks.executeSet).not.toHaveBeenCalled();
+  expect(mocks.db.execute).toHaveBeenCalledTimes(3);
+  expect(mocks.db.execute).toHaveBeenNthCalledWith(1, 'PRAGMA synchronous = NORMAL;', false);
+  expect(mocks.db.execute).toHaveBeenNthCalledWith(
+    2,
+    'ALTER TABLE books ADD COLUMN has_cover_image INTEGER;\nPRAGMA user_version = 14;',
+    true,
+  );
+
+  const missingCoverRow = {
+    id: 'server:2:20',
+    server_id: 'server',
+    library_id: 1,
+    series_id: 2,
+    volume_id: 20,
+    chapter_id: 20,
+    title: 'Missing Cover',
+    author: null,
+    series: null,
+    description_html: null,
+    format: 'epub',
+    pages: 100,
+    pages_read: 0,
+    created_at: '2026-01-01T00:00:00.000Z',
+    last_read_at: null,
+    download_path: null,
+    download_status: 'none',
+    file_size: null,
+    remote_available: 1,
+    has_cover_image: 0,
+  };
+  mocks.db.query
+    .mockResolvedValueOnce({
+      values: [
+        {
+          id: 'server:1:10',
+          server_id: 'server',
+          library_id: 1,
+          series_id: 1,
+          volume_id: 10,
+          chapter_id: 10,
+          title: 'Unknown Cover',
+          author: null,
+          series: null,
+          description_html: null,
+          format: 'epub',
+          pages: 100,
+          pages_read: 0,
+          created_at: '2026-01-01T00:00:00.000Z',
+          last_read_at: null,
+          download_path: null,
+          download_status: 'none',
+          file_size: null,
+          remote_available: 1,
+          has_cover_image: null,
+        },
+        missingCoverRow,
+        {
+          id: 'server:3:30',
+          server_id: 'server',
+          library_id: 1,
+          series_id: 3,
+          volume_id: 30,
+          chapter_id: 30,
+          title: 'Present Cover',
+          author: null,
+          series: null,
+          description_html: null,
+          format: 'epub',
+          pages: 100,
+          pages_read: 0,
+          created_at: '2026-01-01T00:00:00.000Z',
+          last_read_at: null,
+          download_path: null,
+          download_status: 'none',
+          file_size: null,
+          remote_available: 1,
+          has_cover_image: 1,
+        },
+      ],
+    })
+    .mockResolvedValueOnce({ values: [missingCoverRow] });
+
+  const rows = await getBooks('server');
+  expect(rows.map((row) => [row.seriesId, row.hasCoverImage])).toEqual([
+    [1, undefined],
+    [2, false],
+    [3, true],
+  ]);
+  const single = await getBookById('server:2:20');
+  expect(single?.hasCoverImage).toBe(false);
+});
+
 function createGate() {
   let markEntered!: () => void;
   let release!: () => void;
@@ -1138,13 +1239,12 @@ it('drains queued writes and reverts WAL mode before closing and deleting on res
   await write.entered;
   const resetting = resetLocalDatabase();
   await Promise.resolve();
-  expect(events).toEqual(['query:SELECT * FROM books WHERE id=? LIMIT 1', 'write:start']);
+  expect(events).toEqual(['write:start']);
 
   write.release();
   await Promise.all([pendingWrite, resetting]);
 
   expect(events).toEqual([
-    'query:SELECT * FROM books WHERE id=? LIMIT 1',
     'write:start',
     'write:done',
     'query:PRAGMA busy_timeout = 100;',
@@ -1335,11 +1435,16 @@ it('checks PRAGMA table_info before ALTER TABLE ADD COLUMN and skips already-exi
   await migrateDatabase(mocks.db);
 
   expect(mocks.db.query).toHaveBeenCalledWith("PRAGMA table_info('books');");
+  expect(mocks.executeSet.mock.calls.map(([tasks]) => tasks.at(-1)?.statement)).toEqual([
+    'PRAGMA user_version = 11;',
+    'PRAGMA user_version = 12;',
+  ]);
   expect(mocks.db.execute).toHaveBeenCalledTimes(6);
-  const [v8Call, v9Call, v10Call] = mocks.db.execute.mock.calls;
+  const [v8Call, v9Call, v10Call, , v14Call] = mocks.db.execute.mock.calls;
   const [v8Statement = '', v8Tx] = v8Call ?? [];
   const [v9Statement = '', v9Tx] = v9Call ?? [];
   const [v10Statement = '', v10Tx] = v10Call ?? [];
+  const [v14Statement = '', v14Tx] = v14Call ?? [];
 
   expect(v8Tx).toBe(true);
   expect(v8Statement).not.toContain('remote_file_size');
@@ -1369,6 +1474,11 @@ it('checks PRAGMA table_info before ALTER TABLE ADD COLUMN and skips already-exi
   expect(v10Statement).toContain('ALTER TABLE books ADD COLUMN min_number REAL;');
   expect(v10Statement).toContain('ALTER TABLE books ADD COLUMN volume_number REAL;');
   expect(v10Statement.trim().split('\n').at(-1)).toBe('PRAGMA user_version = 10;');
+
+  expect(v14Tx).toBe(true);
+  expect(v14Statement).toBe(
+    'ALTER TABLE books ADD COLUMN has_cover_image INTEGER;\nPRAGMA user_version = 14;',
+  );
 });
 
 it('gates concurrent openDatabase, reads, and writes until resetLocalDatabase finishes deleting', async () => {
@@ -1484,7 +1594,6 @@ it('gates concurrent openDatabase, reads, and writes until resetLocalDatabase fi
     'migrate',
     "query:PRAGMA table_info('reading_state');",
     'migrate',
-    'query:SELECT * FROM books WHERE id=? LIMIT 1',
     'write',
     'query:SELECT key, value FROM preferences WHERE key IN (?)',
   ]);
@@ -1799,14 +1908,13 @@ it('serializes resetLocalDatabase and new-generation opens/writes through one li
   await writeStarted;
   const resetting = resetLocalDatabase();
   await Promise.resolve();
-  expect(events).toEqual(['old:query:SELECT * FROM books WHERE id=? LIMIT 1', 'old:write:start']);
+  expect(events).toEqual(['old:write:start']);
 
   releaseWrite();
   await inFlightPreResetWrite;
   await deleteStarted;
 
   expect(events).toEqual([
-    'old:query:SELECT * FROM books WHERE id=? LIMIT 1',
     'old:write:start',
     'old:write:done',
     'old:query:PRAGMA busy_timeout = 100;',
@@ -1873,7 +1981,7 @@ it('serializes resetLocalDatabase and new-generation opens/writes through one li
       ['uiMode', 'db:uiMode'],
     ]),
   );
-  expect(events.slice(8)).toEqual([
+  expect(events.slice(7)).toEqual([
     'deleteDatabase:done',
     'recreated:createConnection',
     'recreated:open',
@@ -1882,7 +1990,6 @@ it('serializes resetLocalDatabase and new-generation opens/writes through one li
     'recreated:query:PRAGMA busy_timeout = 5000;',
     'recreated:getVersion',
     'recreated:run:["uiTheme","fennec","uiMode","dark"]',
-    'recreated:query:SELECT * FROM books WHERE id=? LIMIT 1',
     'recreated:executeSet',
     'recreated:query:SELECT key, value FROM preferences WHERE key IN (?, ?)',
   ]);
@@ -2719,13 +2826,13 @@ it('checks PRAGMA table_info before ALTER TABLE ADD COLUMN and skips pre-existin
     true,
   );
   expect(mocks.db.execute).toHaveBeenNthCalledWith(
-    7,
-    expect.stringContaining('PRAGMA user_version = 15;'),
+    6,
+    'ALTER TABLE books ADD COLUMN has_cover_image INTEGER;\nPRAGMA user_version = 14;',
     true,
   );
 });
 
-it('skips all ALTER TABLE ADD COLUMN statements and advances user_version when v8 through v15 columns already exist at v7', async () => {
+it('skips all v8 ALTER TABLE ADD COLUMN statements and advances user_version through v14 when all v8 columns already exist at v7', async () => {
   const { openDatabase, resetLocalDatabase } = await import('./database');
   await resetLocalDatabase();
   mocks.setDatabaseVersion(7);
@@ -2742,35 +2849,6 @@ it('skips all ALTER TABLE ADD COLUMN statements and advances user_version when v
         { cid: 22, name: 'downloaded_bytes', type: 'INTEGER' },
         { cid: 23, name: 'downloaded_pages', type: 'INTEGER' },
         { cid: 24, name: 'chapter_key', type: 'TEXT' },
-        { cid: 25, name: 'file_id', type: 'INTEGER' },
-        { cid: 26, name: 'file_name', type: 'TEXT' },
-        { cid: 27, name: 'chapter_epub_index', type: 'INTEGER' },
-        { cid: 28, name: 'multi_file_chapter', type: 'INTEGER' },
-        { cid: 29, name: 'sync_progress', type: 'INTEGER' },
-        { cid: 30, name: 'sort_order', type: 'REAL' },
-        { cid: 31, name: 'min_number', type: 'REAL' },
-        { cid: 32, name: 'volume_number', type: 'REAL' },
-        { cid: 33, name: 'writers_json', type: 'TEXT' },
-        { cid: 34, name: 'has_cover_image', type: 'INTEGER' },
-      ],
-    })
-    .mockResolvedValueOnce({
-      values: [{ name: 'books_server_file_idx' }],
-    })
-    .mockResolvedValueOnce({
-      values: [],
-    })
-    .mockResolvedValueOnce({
-      values: [
-        { cid: 0, name: 'book_id', type: 'TEXT' },
-        { cid: 8, name: 'last_error_key', type: 'TEXT' },
-        { cid: 9, name: 'last_error_params', type: 'TEXT' },
-      ],
-    })
-    .mockResolvedValueOnce({
-      values: [
-        { cid: 0, name: 'book_id', type: 'TEXT' },
-        { cid: 13, name: 'local_synced_at', type: 'TEXT' },
       ],
     });
 
@@ -2794,56 +2872,17 @@ it('skips all ALTER TABLE ADD COLUMN statements and advances user_version when v
   expect(mocks.db.execute).toHaveBeenNthCalledWith(2, 'PRAGMA user_version = 8;', true);
   expect(mocks.db.execute).toHaveBeenNthCalledWith(
     3,
-    [
-      'CREATE INDEX IF NOT EXISTS books_server_file_idx ON books(server_id, file_id);',
-      'PRAGMA user_version = 9;',
-    ].join('\n'),
+    `${migrations[8]!.statements.trim()}\nPRAGMA user_version = 9;`,
     true,
   );
-  expect(mocks.db.execute).toHaveBeenNthCalledWith(4, 'PRAGMA user_version = 10;', true);
-  expect(mocks.db.execute).toHaveBeenNthCalledWith(5, 'PRAGMA user_version = 13;', true);
-  expect(mocks.db.execute).toHaveBeenNthCalledWith(6, 'PRAGMA user_version = 14;', true);
   expect(mocks.db.execute).toHaveBeenNthCalledWith(
-    7,
-    [
-      'UPDATE reading_state SET local_synced_at=synced_local_updated_at\n        WHERE synced_local_updated_at IS NOT NULL AND local_synced_at IS NULL;',
-      'PRAGMA user_version = 15;',
-    ].join('\n'),
+    4,
+    expect.stringContaining('ALTER TABLE books ADD COLUMN sort_order REAL;'),
     true,
   );
-});
-
-it('upgrades v14 to v15 transactionally and retries cleanly if the v15 execute call fails', async () => {
-  const { openDatabase, resetLocalDatabase } = await import('./database');
-  await resetLocalDatabase();
-  mocks.setDatabaseVersion(14);
-  mocks.db.execute.mockClear();
-  mocks.db.query.mockClear();
-  mocks.db.execute
-    .mockResolvedValueOnce({ changes: { changes: 0 } })
-    .mockRejectedValueOnce(new Error('SQLITE_BUSY: database is locked'));
-
-  await expect(openDatabase()).rejects.toThrow('SQLITE_BUSY: database is locked');
-  expect(mocks.db.execute).toHaveBeenCalledTimes(2);
   expect(mocks.db.execute).toHaveBeenNthCalledWith(
-    2,
-    expect.stringContaining('ALTER TABLE reading_state ADD COLUMN local_synced_at TEXT;'),
-    true,
-  );
-
-  mocks.db.execute.mockClear();
-  mocks.db.query.mockClear();
-
-  await expect(openDatabase()).resolves.toBe(mocks.db);
-  expect(mocks.db.query.mock.calls.map(([sql]) => sql)).toEqual([
-    'PRAGMA journal_mode = WAL;',
-    'PRAGMA busy_timeout = 5000;',
-    "PRAGMA table_info('reading_state');",
-  ]);
-  expect(mocks.db.execute).toHaveBeenCalledTimes(2);
-  expect(mocks.db.execute).toHaveBeenNthCalledWith(
-    2,
-    expect.stringContaining('PRAGMA user_version = 15;'),
+    6,
+    'ALTER TABLE books ADD COLUMN has_cover_image INTEGER;\nPRAGMA user_version = 14;',
     true,
   );
 });

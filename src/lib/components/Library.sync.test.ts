@@ -7,8 +7,8 @@ import { Network } from '@capacitor/network';
 import { flushSync, mount, unmount } from 'svelte';
 import type * as DatabaseModule from '../database/database';
 import type * as NativeDownloadModule from '../downloads/native-download';
+import type * as SessionModule from '../reader/session';
 import type * as ThemesModule from '../themes/themes';
-import type * as ReaderSessionModule from '../reader/session';
 import type { ReaderLocation } from '../reader/session';
 import {
   createLibraryFingerprint,
@@ -105,7 +105,6 @@ vi.mock('../database/database', async (importOriginal) => {
   return wrapped;
 });
 
-let useMockReader = true;
 let useRealReader = false;
 let latestMockReaderProps: {
   initialCfi: string | null;
@@ -113,62 +112,6 @@ let latestMockReaderProps: {
   onRelocated: (location: ReaderLocation) => void;
   onRetryDownload?: (() => Promise<void>) | undefined;
 } | null = null;
-
-interface CapturedReaderProps {
-  initialCfi?: string | null;
-  onBack: () => void;
-  onRelocated?: (location: {
-    cfi: string;
-    xpath: string | null;
-    percentage: number;
-    spineIndex: number;
-  }) => void;
-  onSyncLatest?: (manual: boolean) => Promise<{
-    xpath: string | null;
-    percentage: number | null;
-    accept?: (resolvedCfi?: string) => Promise<void>;
-  } | null>;
-}
-
-let latestReaderProps: CapturedReaderProps | null = null;
-
-vi.mock('./Reader.svelte', async (importOriginal) => {
-  const actual = await importOriginal<{
-    default: (anchor: unknown, props: unknown) => unknown;
-  }>();
-  return {
-    default: function MockOrRealReader(
-      anchor: Comment,
-      props: CapturedReaderProps & {
-        initialCfi: string | null;
-        onRelocated: (location: ReaderLocation) => void;
-        onRetryDownload?: (() => Promise<void>) | undefined;
-      },
-    ) {
-      if (!useMockReader || useRealReader) {
-        return actual.default(anchor, props);
-      }
-      const capturedProps = {
-        initialCfi: props.initialCfi,
-        onBack: props.onBack,
-        onRelocated: props.onRelocated,
-        onRetryDownload: props.onRetryDownload,
-      };
-      latestReaderProps = props;
-      latestMockReaderProps = capturedProps;
-      const marker = document.createElement('div');
-      marker.dataset.mockReader = 'true';
-      anchor.before(marker);
-      return {
-        $destroy() {
-          marker.remove();
-          if (latestReaderProps === props) latestReaderProps = null;
-          if (latestMockReaderProps === capturedProps) latestMockReaderProps = null;
-        },
-      };
-    },
-  };
-});
 
 const networkListeners = new Set<
   (status: { connected: boolean; connectionType: string }) => void
@@ -240,11 +183,74 @@ vi.mock('../native/credentials', () => ({
   removeApiKey: vi.fn(async () => {}),
 }));
 
-let latestReaderRelocate: Parameters<ReaderSessionModule.ReaderSession['open']>[5] | null = null;
+interface CapturedReaderProps {
+  initialCfi?: string | null;
+  onBack: () => void;
+  onRelocated?: (location: {
+    cfi: string;
+    xpath: string | null;
+    percentage: number;
+    spineIndex: number;
+  }) => void;
+  onSyncLatest?: (manual: boolean) => Promise<{
+    xpath: string | null;
+    percentage: number | null;
+    accept?: () => Promise<void>;
+  } | null>;
+}
+
+let latestReaderProps: CapturedReaderProps | null = null;
+
+vi.mock('./Reader.svelte', async (importOriginal) => {
+  const actual = await importOriginal<{
+    default: (anchor: Comment, props: unknown) => unknown;
+  }>();
+  return {
+    default: function MockReader(
+      anchor: Comment,
+      props: CapturedReaderProps & {
+        initialCfi: string | null;
+        onRelocated: (location: ReaderLocation) => void;
+        onRetryDownload?: (() => Promise<void>) | undefined;
+      },
+    ) {
+      if (useRealReader) {
+        return actual.default(anchor, props);
+      }
+      const capturedMockProps = {
+        initialCfi: props.initialCfi,
+        onBack: props.onBack,
+        onRelocated: (location: ReaderLocation) => props.onRelocated(location),
+        onRetryDownload: props.onRetryDownload,
+      };
+      latestReaderProps = props;
+      latestMockReaderProps = capturedMockProps;
+      const marker = document.createElement('div');
+      marker.dataset.mockReader = 'true';
+      anchor.before(marker);
+      return {
+        $destroy() {
+          marker.remove();
+          if (latestReaderProps === props) latestReaderProps = null;
+          if (latestMockReaderProps === capturedMockProps) latestMockReaderProps = null;
+        },
+      };
+    },
+  };
+});
+
+vi.mock('../themes/themes', async (importOriginal) => {
+  const actual = await importOriginal<typeof ThemesModule>();
+  return {
+    ...actual,
+    skeletonThemes: ['fennec', 'vintage'],
+    loadTheme: vi.fn(async () => true),
+  };
+});
 
 let realReaderSessionHandlers: {
-  onRelocated: Parameters<ReaderSessionModule.ReaderSession['open']>[5] | null;
-  stepSearchOutcome: ReaderSessionModule.ReaderSearchStepOutcome | null;
+  onRelocated: Parameters<SessionModule.ReaderSession['open']>[5] | null;
+  stepSearchOutcome: SessionModule.ReaderSearchStepOutcome | null;
   displayCfiLocation: ReaderLocation | null;
 } = {
   onRelocated: null,
@@ -253,13 +259,11 @@ let realReaderSessionHandlers: {
 };
 
 vi.mock('../reader/session', async (importOriginal) => {
-  const actual = await importOriginal<typeof ReaderSessionModule>();
+  const actual = await importOriginal<typeof SessionModule>();
   return {
     ...actual,
-    resolveReaderKeyboardAction: vi.fn(() => null),
     ReaderSession: class MockReaderSession {
-      open = vi.fn(async (...args: Parameters<ReaderSessionModule.ReaderSession['open']>) => {
-        latestReaderRelocate = args[5];
+      open = vi.fn(async (...args: Parameters<SessionModule.ReaderSession['open']>) => {
         realReaderSessionHandlers.onRelocated = args[5];
       });
       displayCfi = vi.fn(async (_cfi: string, origin: 'navigation' | 'search' = 'navigation') => {
@@ -292,8 +296,6 @@ vi.mock('../reader/session', async (importOriginal) => {
         { label: 'Chapter 2', href: 'ch2.xhtml', children: [] },
       ];
       getVisiblePassages = () => [];
-      readingDirection = () => 'ltr' as const;
-      applyAppearance = vi.fn();
       clearTextSelection = vi.fn();
       updateHighlights = vi.fn();
       destroy = vi.fn();
@@ -301,14 +303,6 @@ vi.mock('../reader/session', async (importOriginal) => {
   };
 });
 
-vi.mock('../themes/themes', async (importOriginal) => {
-  const actual = await importOriginal<typeof ThemesModule>();
-  return {
-    ...actual,
-    skeletonThemes: ['fennec', 'vintage'],
-    loadTheme: vi.fn(async () => true),
-  };
-});
 class MemoryStorage implements Storage {
   private readonly values = new Map<string, string>();
 
@@ -521,7 +515,6 @@ beforeEach(async () => {
   nativeRuntime.enabled = false;
   nativeRuntime.getSyncStatusGate = null;
   networkConnected = true;
-  useMockReader = true;
   useRealReader = false;
   realReaderSessionHandlers = {
     onRelocated: null,
@@ -534,7 +527,6 @@ beforeEach(async () => {
   latestMockReaderProps = null;
   networkListeners.clear();
   appStateListeners.clear();
-  latestReaderRelocate = null;
   vi.mocked(CapacitorHttp.request).mockReset();
   vi.mocked(CapacitorHttp.get).mockReset();
   vi.mocked(Network.getStatus).mockReset();
@@ -1092,7 +1084,6 @@ describe('Library concurrent progress uploads and catalog refreshes', () => {
   });
 
   it('keeps the latest reading progress when retrying a reader download', async () => {
-    useMockReader = true;
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
       const url = new URL(String(input));
       if (url.pathname === '/api/Reader/progress') return new Response(null, { status: 204 });
@@ -1146,7 +1137,6 @@ describe('Library concurrent progress uploads and catalog refreshes', () => {
   });
 
   it('recomputes visible catalog progress from reader updates after close', async () => {
-    useMockReader = true;
     networkConnected = false;
     const { target } = await mountLibrary();
     await waitForCondition(() => Boolean(target.querySelector('[data-book-open]')));
@@ -1219,7 +1209,6 @@ describe('Library concurrent progress uploads and catalog refreshes', () => {
   });
 
   it('persists the final queued reader location through close and reopen, then ignores a stale reader after a connection switch', async () => {
-    useMockReader = true;
     networkConnected = false;
     Object.defineProperty(navigator, 'onLine', { configurable: true, value: false });
     const firstWriteStarted = deferred<void>();
@@ -1805,712 +1794,6 @@ describe('Library concurrent progress uploads and catalog refreshes', () => {
     const preservedDownloaded = remainingBooks.find((item) => item.id === seededBook.id);
     expect(preservedDownloaded?.downloadPath).toBe('books/book-1.epub');
     expect(clearDownloadedBooksMock).not.toHaveBeenCalled();
-  });
-
-  it('retries queued progress with updated libraryId and volumeId after catalog reconciliation and clears last_error', async () => {
-    await saveLocalProgress(seededBook, 'epubcfi(/6/4!/4/4)', '//body/p[4]', 0.4);
-
-    const releaseDetail = deferred<void>();
-    const initialRejected = deferred<void>();
-    const retriedPayloads: Array<{ libraryId: number; volumeId: number; pageNum: number }> = [];
-
-    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
-      const url = new URL(String(input));
-      if (url.pathname === '/api/Reader/progress') {
-        const body = JSON.parse(String(init?.body ?? '{}')) as {
-          libraryId: number;
-          volumeId: number;
-          pageNum: number;
-        };
-        retriedPayloads.push(body);
-        if (body.libraryId === 1 || body.volumeId === 1) {
-          initialRejected.resolve();
-          return jsonResponse({ message: 'Stale routing IDs' }, 400);
-        }
-        return new Response(null, { status: 204 });
-      }
-      if (url.pathname === '/api/Library/libraries') {
-        return jsonResponse([
-          { id: 1, name: 'Books', type: 2 },
-          { id: 2, name: 'Books 2', type: 2 },
-        ]);
-      }
-      if (url.pathname === '/api/Series/v2') {
-        return jsonResponse([{ ...seriesListItem(0), libraryId: 2 }]);
-      }
-      if (url.pathname === '/api/Series/series-detail') {
-        await releaseDetail.promise;
-        return jsonResponse({
-          volumes: [
-            {
-              id: 22,
-              chapters: [
-                {
-                  id: 10,
-                  volumeId: 22,
-                  title: seededBook.title,
-                  titleName: seededBook.title,
-                  pages: 100,
-                  pagesRead: 0,
-                  format: 3,
-                  files: [{ id: 1, format: 3, extension: '.epub', bytes: 2048 }],
-                },
-              ],
-            },
-          ],
-        });
-      }
-      if (url.pathname === '/api/Image/series-cover') {
-        return new Response(new Blob(['cover']), { status: 200 });
-      }
-      return jsonResponse({});
-    });
-
-    const { target } = await mountLibrary();
-    await initialRejected.promise;
-    await waitForCondition(async () => (await getSyncStatus(server.id)).failedCount === 1);
-
-    // Let catalog refresh finish with updated libraryId=2, volumeId=22
-    releaseDetail.resolve();
-    await waitForCondition(async () => (await getPendingSync(server.id)).length === 0);
-    await waitForCondition(() => !target.textContent?.includes('reading position failed to sync'));
-
-    expect(retriedPayloads).toEqual([
-      expect.objectContaining({ libraryId: 1, volumeId: 1, pageNum: 40 }),
-      expect.objectContaining({ libraryId: 2, volumeId: 22, pageNum: 40 }),
-    ]);
-    await expect(getSyncStatus(server.id)).resolves.toMatchObject({
-      pendingCount: 0,
-      failedCount: 0,
-      lastError: null,
-    });
-  });
-
-  it('flushes returning books when remote_available transitions 0 to 1 and updates syncStatus even while conflict pauses uploads', async () => {
-    const returningBook: BookRecord = {
-      ...seededBook,
-      id: 'server-1:2:20',
-      seriesId: 2,
-      chapterId: 20,
-      title: 'Returning Book',
-      remoteAvailable: false,
-    };
-    await reconcileBooks(server.id, [seededBook, returningBook]);
-    await reconcileBooks(server.id, [seededBook]);
-    await saveLocalProgress(returningBook, 'epubcfi(/6/6!/4/2)', '//body/p[6]', 0.6);
-    expect(await getPendingSync(server.id)).toEqual([]);
-
-    // Part 1: While conflict dialog pauses automatic uploads, returning book still updates syncStatus immediately
-    networkConnected = false;
-    await saveLocalProgress(seededBook, 'epubcfi(/6/4!/4/2)', '//body/p[2]', 0.2);
-
-    const releaseDetail = deferred<void>();
-    const uploadedChapterIds: number[] = [];
-
-    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
-      const url = new URL(String(input));
-      if (url.pathname === '/api/Reader/progress') {
-        const body = JSON.parse(String(init?.body ?? '{}')) as { chapterId: number };
-        uploadedChapterIds.push(body.chapterId);
-        return new Response(null, { status: 204 });
-      }
-      if (url.pathname === '/api/Reader/get-progress') {
-        return jsonResponse({
-          libraryId: 1,
-          seriesId: 1,
-          volumeId: 1,
-          chapterId: 10,
-          pageNum: 80,
-          bookScrollId: '//body/p[80]',
-          lastModifiedUtc: '2026-09-08T00:00:00.000Z',
-        });
-      }
-      if (url.pathname === '/api/Library/libraries') {
-        return jsonResponse([{ id: 1, name: 'Books', type: 2 }]);
-      }
-      if (url.pathname === '/api/Series/v2') {
-        return jsonResponse([
-          seriesListItem(0),
-          {
-            id: 2,
-            libraryId: 1,
-            name: returningBook.title,
-            format: 3,
-            pages: 100,
-            pagesRead: 0,
-          },
-        ]);
-      }
-      if (url.pathname === '/api/Series/series-detail') {
-        await releaseDetail.promise;
-        const seriesId = Number(url.searchParams.get('seriesId'));
-        if (seriesId === 2) {
-          return jsonResponse({
-            volumes: [
-              {
-                id: 1,
-                chapters: [
-                  {
-                    id: 20,
-                    volumeId: 1,
-                    title: returningBook.title,
-                    titleName: returningBook.title,
-                    pages: 100,
-                    pagesRead: 0,
-                    format: 3,
-                    files: [{ id: 2, format: 3, extension: '.epub', bytes: 2048 }],
-                  },
-                ],
-              },
-            ],
-          });
-        }
-        return jsonResponse(seriesDetailPayload(0));
-      }
-      if (url.pathname === '/api/Image/series-cover') {
-        return new Response(new Blob(['cover']), { status: 200 });
-      }
-      return jsonResponse({});
-    });
-
-    const { target } = await mountLibrary();
-    await waitForCondition(() => Boolean(target.querySelector('[data-book-open]')));
-
-    // Switch online via networkStatus only on get-progress by opening conflict before reconnect listener fires
-    networkConnected = true;
-    // Set offline=false via reconnect while verifyGate/open holds conflict: first open seededBook
-    for (const listener of networkListeners) {
-      listener({ connected: true, connectionType: 'wifi' });
-    }
-    // Note: seededBook already synced on reconnect, so re-queue local progress on seededBook and open conflict
-    await waitForCondition(() => uploadedChapterIds.includes(10));
-    uploadedChapterIds.length = 0;
-
-    await saveLocalProgress(seededBook, 'epubcfi(/6/4!/4/6)', '//body/p[6]', 0.3);
-    const seededOpenButton = target.querySelector<HTMLButtonElement>(
-      `[data-book-id="${seededBook.id}"] [data-book-open]`,
-    );
-    expect(seededOpenButton).not.toBeNull();
-    seededOpenButton!.click();
-    flushSync();
-    await waitForCondition(() => Boolean(target.textContent?.includes('Continue from Kavita')));
-
-    // Now finish catalog reconciliation that restores returningBook while conflict dialog is open
-    releaseDetail.resolve();
-    await waitForCondition(async () => (await getSyncStatus(server.id)).pendingCount === 2);
-    expect(uploadedChapterIds).toEqual([]);
-
-    // Dismiss conflict via Cancel: pending banner immediately reflects both items (including returningBook)
-    const cancelButton = [...target.querySelectorAll<HTMLButtonElement>('button')].find(
-      (btn) => btn.textContent?.trim() === 'Cancel',
-    );
-    expect(cancelButton).not.toBeUndefined();
-    cancelButton!.click();
-    flushSync();
-    expect(target.textContent).toContain('2 reading progress updates waiting to sync.');
-
-    // Part 2: When unpaused, returning book flushes automatically on catalog reconciliation
-    const currentSeededBook = (await getBooks(server.id)).find(
-      (item) => item.id === seededBook.id,
-    )!;
-    await reconcileBooks(server.id, [currentSeededBook]);
-    expect((await getSyncStatus(server.id)).pendingCount).toBe(1);
-
-    const refreshButton = target.querySelector<HTMLButtonElement>(
-      'button[aria-label="Refresh library"]',
-    );
-    expect(refreshButton).not.toBeNull();
-    refreshButton!.click();
-    await waitForCondition(async () => (await getPendingSync(server.id)).length === 0);
-    expect(uploadedChapterIds).toEqual(expect.arrayContaining([10, 20]));
-  });
-
-  it('rebinds reading.book during open Reader.svelte refreshes and preserves non-zero pages_read on page turns', async () => {
-    useMockReader = false;
-    networkConnected = false;
-    window.localStorage.clear();
-    const initialLibraries = [{ id: 1, name: 'Books', type: 2 }];
-    await saveServer(server, {
-      serverIdentityBinding: serializeServerIdentityBinding({
-        serverId: server.id,
-        accountKey: '1:reader',
-        libraryFingerprint: createLibraryFingerprint(initialLibraries),
-        libraries: initialLibraries,
-        verifiedAt: '2026-09-01T00:00:00.000Z',
-      }),
-      pendingIdentityGate: null,
-    });
-    const zeroPageUnavailableBook: BookRecord = {
-      ...seededBook,
-      pages: 0,
-      pagesRead: 0,
-      libraryId: 1,
-      volumeId: 1,
-      remoteAvailable: false,
-    };
-    await reconcileBooks(server.id, [zeroPageUnavailableBook]);
-    await reconcileBooks(server.id, []);
-
-    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
-      const url = new URL(String(input));
-      if (url.pathname === '/api/Library/libraries') {
-        return jsonResponse([
-          { id: 1, name: 'Books', type: 2 },
-          { id: 3, name: 'Books 3', type: 2 },
-        ]);
-      }
-      if (url.pathname === '/api/Series/v2') {
-        return jsonResponse([{ ...seriesListItem(0), libraryId: 3, pages: 200 }]);
-      }
-      if (url.pathname === '/api/Series/series-detail') {
-        return jsonResponse({
-          volumes: [
-            {
-              id: 33,
-              chapters: [
-                {
-                  id: 10,
-                  volumeId: 33,
-                  title: 'Refreshed Reader Title',
-                  titleName: 'Refreshed Reader Title',
-                  pages: 200,
-                  pagesRead: 0,
-                  format: 3,
-                  files: [{ id: 1, format: 3, extension: '.epub', bytes: 2048 }],
-                },
-              ],
-            },
-          ],
-        });
-      }
-      if (url.pathname === '/api/Reader/progress') {
-        return jsonResponse({}, 500);
-      }
-      if (url.pathname === '/api/Image/series-cover') {
-        return new Response(new Blob(['cover']), { status: 200 });
-      }
-      return jsonResponse({});
-    });
-
-    const { target } = await mountLibrary();
-    await waitForCondition(() => Boolean(target.querySelector('[data-book-open]')));
-
-    // Open the book while offline with pages=0, remoteAvailable=false, libraryId=1, volumeId=1
-    target.querySelector<HTMLButtonElement>('[data-book-open]')!.click();
-    await waitForCondition(() => latestReaderRelocate !== null);
-
-    // Reconnect while Reader.svelte stays open: catalog refresh updates pages=200, libraryId=3, volumeId=33, remoteAvailable=true
-    networkConnected = true;
-    for (const listener of networkListeners) {
-      listener({ connected: true, connectionType: 'wifi' });
-    }
-    await waitForCondition(async () => {
-      const current = (await getBooks(server.id))[0];
-      return current?.pages === 200 && current.remoteAvailable === true;
-    });
-    await waitForCondition(
-      () => target.querySelector('h1.sr-only')?.textContent === 'Refreshed Reader Title',
-    );
-
-    // Turn page inside open Reader.svelte
-    latestReaderRelocate!(
-      {
-        cfi: 'epubcfi(/6/8!/4/2)',
-        xpath: '//body/p[12]',
-        href: 'ch1.xhtml',
-        percentage: 0.45,
-        spineIndex: 8,
-        pageIndex: 1,
-        pageCount: 10,
-      },
-      'navigation',
-    );
-
-    await waitForCondition(async () => (await getPendingSync(server.id)).length === 1);
-    const savedBooks = await getBooks(server.id);
-    expect(savedBooks[0]).toMatchObject({
-      pages: 200,
-      pagesRead: 9,
-      libraryId: 3,
-      volumeId: 33,
-      remoteAvailable: true,
-    });
-    const pending = (await getPendingSync(server.id))[0]!;
-    expect(JSON.parse(pending.payload)).toMatchObject({
-      libraryId: 3,
-      volumeId: 33,
-      pageNum: 9,
-      bookScrollId: '//body/p[12]',
-    });
-  });
-
-  it('rebinds conflict.book and actionMenuBook on refreshCatalog and preserves auth notices across post-reconcile sync', async () => {
-    networkConnected = false;
-    const initialZeroPageBook: BookRecord = {
-      ...seededBook,
-      pages: 0,
-      pagesRead: 0,
-      libraryId: 1,
-      volumeId: 1,
-      chapterKey: 'isbn:9780441478125',
-    };
-    await reconcileBooks(server.id, [initialZeroPageBook]);
-    await saveLocalProgress(initialZeroPageBook, 'epubcfi(/6/4!/4/2)', '//body/p[2]', 0.2);
-
-    const releaseDetail = deferred<void>();
-    let authRejected = false;
-    const uploadedBodies: Array<{ libraryId: number; volumeId: number; pageNum: number }> = [];
-
-    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
-      const url = new URL(String(input));
-      if (url.pathname === '/api/Reader/progress') {
-        const body = JSON.parse(String(init?.body ?? '{}')) as {
-          libraryId: number;
-          volumeId: number;
-          pageNum: number;
-        };
-        uploadedBodies.push(body);
-        if (authRejected) return jsonResponse({}, 401);
-        return new Response(null, { status: 204 });
-      }
-      if (url.pathname === '/api/Reader/get-progress') {
-        return jsonResponse({
-          libraryId: 2,
-          seriesId: 1,
-          volumeId: 22,
-          chapterId: 10,
-          pageNum: 150,
-          bookScrollId: '//body/p[150]',
-          lastModifiedUtc: '2026-09-08T00:00:00.000Z',
-        });
-      }
-      if (url.pathname === '/api/Library/libraries') {
-        return jsonResponse([
-          { id: 1, name: 'Books', type: 2 },
-          { id: 2, name: 'Books 2', type: 2 },
-        ]);
-      }
-      if (url.pathname === '/api/Series/v2') {
-        return jsonResponse([{ ...seriesListItem(0), libraryId: 2, pages: 200 }]);
-      }
-      if (url.pathname === '/api/Series/series-detail') {
-        await releaseDetail.promise;
-        return jsonResponse({
-          volumes: [
-            {
-              id: 22,
-              chapters: [
-                {
-                  id: 10,
-                  volumeId: 22,
-                  isbn: '9780441478125',
-                  title: 'Live Conflict & Menu Title',
-                  titleName: 'Live Conflict & Menu Title',
-                  pages: 200,
-                  pagesRead: 0,
-                  format: 3,
-                  files: [{ id: 1, format: 3, extension: '.epub', bytes: 2048 }],
-                },
-              ],
-            },
-          ],
-        });
-      }
-      if (url.pathname === '/api/Image/series-cover') {
-        return new Response(new Blob(['cover']), { status: 200 });
-      }
-      return jsonResponse({});
-    });
-
-    const { target } = await mountLibrary();
-    await waitForCondition(() => Boolean(target.querySelector('[data-book-actions]')));
-
-    // Open action menu before catalog refresh finishes, then reconnect with authRejected=true
-    target.querySelector<HTMLButtonElement>('[data-book-actions]')!.click();
-    flushSync();
-    expect(target.querySelector('#book-actions-title')?.textContent).toBe(seededBook.title);
-
-    authRejected = true;
-    networkConnected = true;
-    for (const listener of networkListeners) {
-      listener({ connected: true, connectionType: 'wifi' });
-    }
-    await waitForCondition(() =>
-      Boolean(
-        target.textContent?.includes(
-          'Kavita rejected the saved auth key. Update it in Settings to sync reading progress.',
-        ),
-      ),
-    );
-
-    // Finish catalog refresh with updated title, pages=200, libraryId=2, volumeId=22
-    authRejected = false;
-    releaseDetail.resolve();
-    await waitForCondition(
-      () =>
-        target.querySelector('#book-actions-title')?.textContent === 'Live Conflict & Menu Title',
-    );
-    await waitForCondition(async () => (await getPendingSync(server.id)).length === 0);
-
-    // Silent post-reconcile sync flushed updated routing while preserving the auth warning notice
-    expect(uploadedBodies).toContainEqual(expect.objectContaining({ libraryId: 2, volumeId: 22 }));
-    expect(target.textContent).toContain(
-      'Kavita rejected the saved auth key. Update it in Settings to sync reading progress.',
-    );
-
-    // Mark as read from the rebound actionMenuBook uses live pages=200 and updated routing
-    const markAsReadButton = [...target.querySelectorAll<HTMLButtonElement>('button')].find((btn) =>
-      btn.textContent?.includes('Mark as read'),
-    );
-    expect(markAsReadButton).not.toBeUndefined();
-    markAsReadButton!.click();
-    flushSync();
-    const confirmDialog = target.querySelector<HTMLElement>('[role="alertdialog"]');
-    expect(confirmDialog).not.toBeNull();
-    expect(confirmDialog?.textContent).toContain('Live Conflict & Menu Title');
-    const confirmMarkAsReadButton = [
-      ...confirmDialog!.querySelectorAll<HTMLButtonElement>('button'),
-    ].find((btn) => btn.textContent?.trim() === 'Mark as read');
-    expect(confirmMarkAsReadButton).not.toBeUndefined();
-    confirmMarkAsReadButton!.click();
-    await waitForCondition(async () => (await getBooks(server.id))[0]?.pagesRead === 200);
-    await waitForCondition(async () => (await getPendingSync(server.id)).length === 0);
-    expect(uploadedBodies).toContainEqual(
-      expect.objectContaining({ libraryId: 2, volumeId: 22, pageNum: 200 }),
-    );
-  });
-
-  it('preserves and sends progress to the updated target when a paused 204 upload finishes after refreshCatalog changes routing IDs', async () => {
-    await saveLocalProgress(seededBook, 'epubcfi(/6/4!/4/4)', '//body/p[4]', 0.4);
-
-    const initialUploadStarted = deferred<void>();
-    const releaseInitialUpload = deferred<void>();
-    const catalogDetailCompleted = deferred<void>();
-    const uploadedPayloads: Array<{ libraryId: number; volumeId: number; pageNum: number }> = [];
-
-    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
-      const url = new URL(String(input));
-      if (url.pathname === '/api/Reader/progress') {
-        const body = JSON.parse(String(init?.body ?? '{}')) as {
-          libraryId: number;
-          volumeId: number;
-          pageNum: number;
-        };
-        uploadedPayloads.push(body);
-        if (body.libraryId === 1 && body.volumeId === 1) {
-          initialUploadStarted.resolve();
-          await releaseInitialUpload.promise;
-        }
-        return new Response(null, { status: 204 });
-      }
-      if (url.pathname === '/api/Library/libraries') {
-        return jsonResponse([
-          { id: 1, name: 'Books', type: 2 },
-          { id: 2, name: 'Books 2', type: 2 },
-        ]);
-      }
-      if (url.pathname === '/api/Series/v2') {
-        return jsonResponse([{ ...seriesListItem(0), libraryId: 2 }]);
-      }
-      if (url.pathname === '/api/Series/series-detail') {
-        const response = jsonResponse({
-          volumes: [
-            {
-              id: 22,
-              chapters: [
-                {
-                  id: 10,
-                  volumeId: 22,
-                  title: seededBook.title,
-                  titleName: seededBook.title,
-                  pages: 100,
-                  pagesRead: 0,
-                  format: 3,
-                  files: [{ id: 1, format: 3, extension: '.epub', bytes: 2048 }],
-                },
-              ],
-            },
-          ],
-        });
-        catalogDetailCompleted.resolve();
-        return response;
-      }
-      if (url.pathname === '/api/Image/series-cover') {
-        return new Response(new Blob(['cover']), { status: 200 });
-      }
-      return jsonResponse({});
-    });
-
-    try {
-      await mountLibrary();
-      await initialUploadStarted.promise;
-      await catalogDetailCompleted.promise;
-      await waitForCondition(async () => (await getBooks(server.id))[0]?.volumeId === 22);
-
-      // Complete the paused stale upload with HTTP 204 after reconciliation updated libraryId=2, volumeId=22
-      releaseInitialUpload.resolve();
-      await waitForCondition(
-        () =>
-          uploadedPayloads.some((item) => item.libraryId === 2 && item.volumeId === 22) &&
-          uploadedPayloads.length === 2,
-      );
-      await waitForCondition(async () => (await getPendingSync(server.id)).length === 0);
-
-      expect(uploadedPayloads).toEqual([
-        expect.objectContaining({ libraryId: 1, volumeId: 1, pageNum: 40 }),
-        expect.objectContaining({ libraryId: 2, volumeId: 22, pageNum: 40 }),
-      ]);
-      await expect(getSyncStatus(server.id)).resolves.toMatchObject({
-        pendingCount: 0,
-        failedCount: 0,
-        lastError: null,
-      });
-    } finally {
-      releaseInitialUpload.resolve();
-    }
-  });
-
-  it('cancels debounced reader sync and stops subsequent queued uploads when connectivity drops', async () => {
-    useMockReader = false;
-    const secondBook: BookRecord = {
-      ...seededBook,
-      id: 'server-1:1:11',
-      chapterId: 11,
-      title: 'The Dispossessed',
-    };
-    await reconcileBooks(server.id, [seededBook, secondBook]);
-
-    const firstUploadStarted = deferred<void>();
-    const releaseFirstUpload = deferred<void>();
-    let blockNextUpload = false;
-    let offlineProgressRequests = 0;
-    const uploadedChapters: number[] = [];
-
-    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
-      const url = new URL(String(input));
-      if (!networkConnected && url.pathname === '/api/Reader/progress') {
-        offlineProgressRequests += 1;
-        return new Response(null, { status: 503 });
-      }
-      if (url.pathname === '/api/Reader/progress') {
-        const body = JSON.parse(String(init?.body ?? '{}')) as { chapterId: number };
-        uploadedChapters.push(body.chapterId);
-        if (blockNextUpload) {
-          blockNextUpload = false;
-          firstUploadStarted.resolve();
-          await releaseFirstUpload.promise;
-        }
-        return new Response(null, { status: 204 });
-      }
-      if (url.pathname === '/api/Reader/get-progress') {
-        return jsonResponse({
-          libraryId: 1,
-          seriesId: 1,
-          volumeId: 1,
-          chapterId: Number(url.searchParams.get('chapterId') ?? 10),
-          pageNum: 0,
-        });
-      }
-      if (url.pathname === '/api/Library/libraries') {
-        return jsonResponse([{ id: 1, name: 'Books', type: 2 }]);
-      }
-      if (url.pathname === '/api/Series/v2') {
-        return jsonResponse([seriesListItem(0)]);
-      }
-      if (url.pathname === '/api/Series/series-detail') {
-        return jsonResponse({
-          volumes: [
-            {
-              id: 1,
-              chapters: [
-                {
-                  id: 10,
-                  volumeId: 1,
-                  title: seededBook.title,
-                  titleName: seededBook.title,
-                  pages: 100,
-                  pagesRead: 0,
-                  format: 3,
-                  files: [{ id: 1, format: 3, extension: '.epub', bytes: 2048 }],
-                },
-                {
-                  id: 11,
-                  volumeId: 1,
-                  title: secondBook.title,
-                  titleName: secondBook.title,
-                  pages: 100,
-                  pagesRead: 0,
-                  format: 3,
-                  files: [{ id: 2, format: 3, extension: '.epub', bytes: 2048 }],
-                },
-              ],
-            },
-          ],
-        });
-      }
-      if (url.pathname === '/api/Image/series-cover') {
-        return new Response(new Blob(['cover']), { status: 200 });
-      }
-      return jsonResponse({});
-    });
-
-    const { target } = await mountLibrary();
-    await waitForCondition(() => Boolean(target.querySelector('[data-book-open]')));
-
-    // Open book while online and trigger a debounced relocation timer
-    target.querySelector<HTMLButtonElement>('[data-book-open]')!.click();
-    await waitForCondition(() => latestReaderRelocate !== null);
-    latestReaderRelocate!(
-      {
-        cfi: 'epubcfi(/6/4!/4/5)',
-        xpath: '//body/p[5]',
-        href: 'ch1.xhtml',
-        percentage: 0.5,
-        spineIndex: 2,
-        pageIndex: 0,
-        pageCount: 1,
-      },
-      'navigation',
-    );
-    await waitForCondition(async () => (await getPendingSync(server.id)).length === 1);
-
-    try {
-      // Queue both books so a second item remains after the first blocked upload finishes offline
-      await saveLocalProgress(seededBook, 'epubcfi(/6/4!/4/6)', '//body/p[6]', 0.6);
-      await saveLocalProgress(secondBook, 'epubcfi(/6/6!/4/3)', '//body/p[3]', 0.3);
-      blockNextUpload = true;
-      for (const listener of appStateListeners) {
-        listener({ isActive: false });
-      }
-      await firstUploadStarted.promise;
-
-      // Drop connectivity before the debounced timer fires and before secondBook upload starts
-      networkConnected = false;
-      for (const listener of networkListeners) {
-        listener({ connected: false, connectionType: 'none' });
-      }
-      releaseFirstUpload.resolve();
-      await new Promise((resolve) => setTimeout(resolve, 30));
-
-      // No new progress requests may start while offline (secondBook remains queued without failure)
-      expect(offlineProgressRequests).toBe(0);
-      await expect(getSyncStatus(server.id)).resolves.toMatchObject({
-        pendingCount: 1,
-        failedCount: 0,
-        lastError: null,
-      });
-
-      // Reconnect and verify the remaining queued item uploads cleanly
-      networkConnected = true;
-      for (const listener of networkListeners) {
-        listener({ connected: true, connectionType: 'wifi' });
-      }
-      await waitForCondition(async () => (await getPendingSync(server.id)).length === 0);
-      expect(offlineProgressRequests).toBe(0);
-      expect(uploadedChapters).toContain(11);
-    } finally {
-      releaseFirstUpload.resolve();
-    }
   });
 
   it('waits for WebView online state when native Network reconnects before navigator.onLine flips', async () => {

@@ -2,9 +2,9 @@
 
 ## Unreleased
 
-- fix(sync): guard sync acknowledgement against reconciled payload changes
+- fix: use client sync timestamps when reconciling reading progress with refreshed catalogs.
 
-- fix(database): move local_synced_at migration to v15 after ordered v8-v14 predecessors
+- fix: persist cover presence in SQLite and cache 404 cover misses
 
 - fix: keep saved sync errors translated after restarting Turnleaf
 

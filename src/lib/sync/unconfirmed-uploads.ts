@@ -20,7 +20,6 @@ export interface UnconfirmedUploadReceipt {
   updatedAt: string;
   payload: string;
   serverUpdatedAt: string;
-  localSyncedAt?: string;
 }
 
 export type UnconfirmedUpload = UnconfirmedUploadIntent | UnconfirmedUploadReceipt;
@@ -86,10 +85,7 @@ function isUnconfirmedUpload(value: unknown): value is UnconfirmedUpload {
     );
   }
   if (candidate.status === undefined || candidate.status === 'accepted') {
-    return (
-      typeof candidate.serverUpdatedAt === 'string' &&
-      (candidate.localSyncedAt === undefined || typeof candidate.localSyncedAt === 'string')
-    );
+    return typeof candidate.serverUpdatedAt === 'string';
   }
   return false;
 }
