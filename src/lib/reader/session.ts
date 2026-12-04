@@ -1,7 +1,5 @@
 import ePub, { type Contents, type Location, type Rendition } from 'epubjs';
 import { activeElement } from '../a11y/modal-focus';
-import { t } from '../i18n/index.svelte';
-import type { StoredAnnotation } from './annotations';
 import { defaultAppearance, type Appearance, type ReadingMode } from './appearance';
 import {
   LIGHT_PUBLISHER_MAX_TINT_ALPHA,
@@ -36,12 +34,7 @@ import {
   type ReaderSearchStepDirection,
 } from './search';
 import { hasInteractiveReaderFocus } from './interactive-focus';
-import {
-  TURNLEAF_DOM_MARK_CLASS,
-  parseKavitaXPath,
-  resolveContentXPath,
-  toKavitaXPath,
-} from './kavita-xpath';
+import { parseKavitaXPath, resolveContentXPath, toKavitaXPath } from './kavita-xpath';
 import {
   canonicalSectionHref,
   createSpineHrefLookup,
@@ -83,7 +76,21 @@ export interface ReaderLinkReturnTarget extends Pick<ReaderLocation, 'cfi' | 'hr
   linkHref?: string;
 }
 
-export type ReaderLocationOrigin = 'jump' | 'link' | 'navigation' | 'restore' | 'search';
+export type ReaderLocationOrigin = 'restore' | 'page' | 'jump' | 'link' | 'return' | 'search';
+
+interface PendingNavigationOperation {
+  generation: number;
+  origin: Exclude<ReaderLocationOrigin, 'restore'>;
+  initialStart: ReaderLinkReturnTarget | null;
+  targetCfi: string | null;
+  dispatched: boolean;
+  completed: boolean;
+  completedResizeRevision: number | null;
+  sawPostCompleteSameCfi: boolean;
+  reportQueued: boolean;
+  aborted: boolean;
+  coalescedCfi: string | null;
+}
 
 export type ReaderSearchDirection = ReaderSearchStepDirection;
 
@@ -145,9 +152,6 @@ export interface ReaderSelection {
   cfi: string;
   text: string;
 }
-
-export type ReaderHighlight = Pick<StoredAnnotation, 'cfi'> &
-  Partial<Pick<StoredAnnotation, 'id' | 'excerpt' | 'note' | 'createdAt'>>;
 
 export { hasInteractiveReaderFocus } from './interactive-focus';
 
@@ -361,8 +365,9 @@ interface EpubTocItem {
 }
 
 const TURNLEAF_STYLE_ID = 'epubjs-inserted-css-turnleaf';
-const TURNLEAF_MARKS_STYLE_ID = 'epubjs-inserted-css-turnleaf-marks';
 const MAX_RESIZE_DISPLAY_ATTEMPTS = 4;
+
+const SVG_NS = 'http://www.w3.org/2000/svg';
 const SELECTION_DEBOUNCE_MS = 120;
 
 interface EpubRuntimeContents {
@@ -376,36 +381,50 @@ interface EpubRuntimeContents {
   selectionEndTimeout?: ReturnType<typeof setTimeout> | undefined;
 }
 
-interface EpubLifecycleView {
+interface EpubHighlightView {
   index?: number;
   displayed?: boolean;
-  section?: SpineSection;
+  section?: { index?: number };
   element?: HTMLElement;
   iframe?: HTMLIFrameElement;
   contents?: EpubRuntimeContents;
-  expand?: ((force?: boolean) => void) | undefined;
-  width?: (() => unknown) | undefined;
+  on?: (event: string, listener: () => void) => void;
+  off?: (event: string, listener: () => void) => void;
 }
 
-function sameHighlightList(
-  left: readonly ReaderHighlight[],
-  right: readonly ReaderHighlight[],
-): boolean {
+interface ActiveHighlightViewState {
+  sectionIndex: number | null;
+  overlay: SVGSVGElement | null;
+  contents: Contents | null;
+  onResize: (() => void) | null;
+}
+
+function sameStringList(left: readonly string[], right: readonly string[]): boolean {
   if (left.length !== right.length) return false;
   for (let index = 0; index < left.length; index += 1) {
-    const a = left[index]!;
-    const b = right[index]!;
-    if (
-      a.cfi !== b.cfi ||
-      a.id !== b.id ||
-      a.excerpt !== b.excerpt ||
-      a.note !== b.note ||
-      a.createdAt !== b.createdAt
-    ) {
-      return false;
-    }
+    if (left[index] !== right[index]) return false;
   }
   return true;
+}
+
+function filterClientRects(rects: DOMRect[]): DOMRect[] {
+  const nonEmpty = rects.filter((rect) => rect.width > 0 && rect.height > 0);
+  return nonEmpty.filter(
+    (box, boxIndex) =>
+      !nonEmpty.some(
+        (other, otherIndex) =>
+          otherIndex !== boxIndex &&
+          box.left >= other.left &&
+          box.right <= other.right &&
+          box.top >= other.top &&
+          box.bottom <= other.bottom &&
+          (otherIndex < boxIndex ||
+            box.left > other.left ||
+            box.right < other.right ||
+            box.top > other.top ||
+            box.bottom < other.bottom),
+      ),
+  );
 }
 
 function disableEpubSelectionListeners(contents: EpubRuntimeContents): void {
@@ -422,24 +441,9 @@ interface ContentReadiness {
   awaitingExpansion: boolean;
 }
 
-type LeaseableSpineSection = SpineSection & {
-  contents?: unknown;
-  document?: Document | undefined;
-  cfiFromRange?: ((range: Range, ignoreClass?: string) => string) | undefined;
-  unload?: (() => void) | undefined;
-};
-
-interface SectionLeaseState {
-  transientCount: number;
-  displayCount: number;
-  viewCount: number;
-  transientOwned: boolean;
-  loadPromise: Promise<unknown> | null;
-}
-
 interface PendingLinkOperation {
   readonly id: number;
-  generation: number;
+  readonly generation: number;
   readonly startCfi: string | null;
   readonly destinationHref: string;
   readonly resolvedTarget: string;
@@ -458,7 +462,7 @@ interface ExpandableContents {
 }
 
 interface ExpandableView {
-  section?: (SpineSection | { href?: string | undefined; index?: number | undefined }) | undefined;
+  section?: { href?: string | undefined; index?: number | undefined } | undefined;
   contents?: Contents | undefined;
   displayed?: boolean | undefined;
   iframe?: HTMLIFrameElement | null | undefined;
@@ -689,7 +693,7 @@ const AUTHOR_COLOR_PROPERTIES = new Set([
   'background-image',
 ]);
 const DESCENDANT_COLOR_RESET_SELECTOR =
-  ':where(body *:not(a[href]):not(a[href] *):not(svg):not(svg *):not(img):not(video):not(canvas):not(.turnleaf-dom-mark))';
+  ':where(body *:not(a[href]):not(a[href] *):not(svg):not(svg *):not(img):not(video):not(canvas))';
 
 /**
  * Local-only Content Security Policy prepended into every sanitized EPUB chapter `<head>`
@@ -737,7 +741,6 @@ const PASSAGE_BLOCK_TAGS = new Set([
   'figcaption',
 ]);
 const FOCUSABLE_LINK_SELECTOR = 'a[href], area[href]';
-const COLUMN_FOCUSABLE_SELECTOR = 'a[href], area[href], button.turnleaf-note-trigger';
 const LATE_LAYOUT_RESOURCE_TAGS = new Set([
   'img',
   'image',
@@ -933,387 +936,6 @@ const POINTER_DRAG_THRESHOLD_PX = 8;
 const RECENT_SCROLL_GUARD_MS = 200;
 const HORIZONTAL_CLIP_OVERFLOWS = new Set(['auto', 'scroll', 'hidden', 'clip']);
 const SVG_DIMENSION_PATTERN = /^\s*(\d+(?:\.\d+)?)\s*(?:px)?\s*$/i;
-const INLINE_NOTE_CLASS = 'turnleaf-inline-note';
-const NOTE_TRIGGER_CLASS = 'turnleaf-note-trigger';
-const JUMP_TARGET_ATTR = 'data-turnleaf-target';
-const IGNORED_TEXT_ANCESTOR_SELECTOR = `script, style, noscript, template, .${INLINE_NOTE_CLASS}, .${NOTE_TRIGGER_CLASS}`;
-const BLOCK_CONTAINERS = new Set([
-  'address',
-  'article',
-  'aside',
-  'blockquote',
-  'body',
-  'dd',
-  'div',
-  'dl',
-  'dt',
-  'figcaption',
-  'figure',
-  'footer',
-  'h1',
-  'h2',
-  'h3',
-  'h4',
-  'h5',
-  'h6',
-  'header',
-  'li',
-  'main',
-  'nav',
-  'ol',
-  'p',
-  'pre',
-  'section',
-  'table',
-  'tbody',
-  'td',
-  'tfoot',
-  'th',
-  'thead',
-  'tr',
-  'ul',
-]);
-
-function findDocumentBody(doc: Document | null | undefined): Element | null {
-  if (!doc) return null;
-  if (doc.body) return doc.body;
-  const root = doc.documentElement;
-  if (!root) return null;
-  return [...root.children].find((child) => child.localName.toLowerCase() === 'body') ?? null;
-}
-
-function parseCfiParts(cfi: string): {
-  spineIndex: number | null;
-  startPath: string;
-  endPath: string | null;
-} | null {
-  const trimmed = cfi.trim();
-  if (!trimmed.startsWith('epubcfi(') || !trimmed.endsWith(')')) return null;
-  const inner = trimmed.slice(8, -1);
-  const bangIndex = inner.indexOf('!');
-  if (bangIndex <= 0 || bangIndex >= inner.length - 1) return null;
-  const base = inner.slice(0, bangIndex);
-  const local = inner.slice(bangIndex + 1);
-  const spineMatch = base.match(/^\/6\/(\d+)/);
-  if (!spineMatch?.[1]) return null;
-  const rawSpineStep = Number(spineMatch[1]);
-  if (!Number.isInteger(rawSpineStep) || rawSpineStep < 2 || rawSpineStep % 2 !== 0) {
-    return null;
-  }
-  const spineIndex = rawSpineStep / 2 - 1;
-
-  const rangeParts = splitTopLevelCfiRange(local);
-  if (rangeParts) {
-    return {
-      spineIndex,
-      startPath: `${rangeParts.common}${rangeParts.start}`,
-      endPath: `${rangeParts.common}${rangeParts.end}`,
-    };
-  }
-  return { spineIndex, startPath: local, endPath: null };
-}
-
-function splitTopLevelCfiRange(
-  local: string,
-): { common: string; start: string; end: string } | null {
-  const commas: number[] = [];
-  let bracketDepth = 0;
-  for (let i = 0; i < local.length; i += 1) {
-    const ch = local[i];
-    if (ch === '^') {
-      i += 1;
-      continue;
-    }
-    if (ch === '[') bracketDepth += 1;
-    else if (ch === ']' && bracketDepth > 0) bracketDepth -= 1;
-    else if (ch === ',' && bracketDepth === 0) commas.push(i);
-  }
-  if (commas.length !== 2) return null;
-  const [first, second] = commas as [number, number];
-  const common = local.slice(0, first);
-  const start = local.slice(first + 1, second);
-  const end = local.slice(second + 1);
-  if (!start || !end) return null;
-  return { common, start, end };
-}
-
-function collectTextNodesInSubtree(node: Node): Text[] {
-  if (node.nodeType === Node.TEXT_NODE) {
-    return [node as Text];
-  }
-  if (node.nodeType !== Node.ELEMENT_NODE) return [];
-  const el = node as Element;
-  if (el.classList.contains(INLINE_NOTE_CLASS) || el.classList.contains(NOTE_TRIGGER_CLASS)) {
-    return [];
-  }
-  const texts: Text[] = [];
-  for (const child of el.childNodes) {
-    texts.push(...collectTextNodesInSubtree(child));
-  }
-  return texts;
-}
-
-function resolveCfiEndpoint(
-  doc: Document,
-  path: string,
-  ignoreDomMarks: boolean,
-): { container: Node; offset: number | null } | null {
-  if (!doc.documentElement || !path.startsWith('/')) return null;
-  const stepPattern = /\/(\d+)(?:\[([^\]]*)\])?(?::(\d+))?(?:\[[^\]]*\])?/g;
-  let current: Node = doc.documentElement;
-  let matchedLength = 0;
-  let match: RegExpExecArray | null;
-
-  while ((match = stepPattern.exec(path)) !== null) {
-    if (match.index !== matchedLength) return null;
-    matchedLength = stepPattern.lastIndex;
-    const stepNum = Number(match[1]);
-    if (!Number.isInteger(stepNum) || stepNum < 1) return null;
-    const assertion = match[2] ?? '';
-    const offsetStr = match[3];
-    const hasOffset = offsetStr !== undefined;
-    const offset = hasOffset ? Number(offsetStr) : null;
-
-    if (stepNum % 2 === 0) {
-      if (current.nodeType !== Node.ELEMENT_NODE) return null;
-      const rawId = assertion.split(';')[0]?.split(',')[0] ?? '';
-      let targetElement: Element | null;
-      if (rawId) {
-        const byId =
-          (typeof doc.getElementById === 'function' ? doc.getElementById(rawId) : null) ??
-          [...(current as Element).children].find((child) => child.getAttribute('id') === rawId) ??
-          null;
-        if (!byId || (ignoreDomMarks && byId.classList.contains(TURNLEAF_DOM_MARK_CLASS))) {
-          return null;
-        }
-        targetElement = byId;
-      } else {
-        const index = stepNum / 2 - 1;
-        const children = [...(current as Element).children].filter(
-          (child) => !ignoreDomMarks || !child.classList.contains(TURNLEAF_DOM_MARK_CLASS),
-        );
-        targetElement = children[index] ?? null;
-      }
-      if (!targetElement) return null;
-      current = targetElement;
-      if (hasOffset) {
-        if (offset === null || offset < 0) return null;
-        if (matchedLength !== path.length) return null;
-        const firstGroup = collectLogicalTextGroups(targetElement, ignoreDomMarks).find(
-          (group) => group.length > 0,
-        );
-        if (!firstGroup) {
-          if (offset === 0) return { container: targetElement, offset: 0 };
-          return null;
-        }
-        return resolveOffsetInTextGroup(firstGroup, offset);
-      }
-    } else {
-      if (current.nodeType !== Node.ELEMENT_NODE) return null;
-      const groupIndex = (stepNum - 1) / 2;
-      const groups = collectLogicalTextGroups(current as Element, ignoreDomMarks);
-      const group = groups[groupIndex];
-      if (!group || group.length === 0) return null;
-      const resolvedOffset = offset ?? 0;
-      if (resolvedOffset < 0) return null;
-      return resolveOffsetInTextGroup(group, resolvedOffset);
-    }
-  }
-
-  if (matchedLength === 0 || matchedLength !== path.length) return null;
-  return { container: current, offset: null };
-}
-
-function collectLogicalTextGroups(parent: Element, ignoreDomMarks: boolean): Text[][] {
-  const groups: Text[][] = [[]];
-  for (const child of parent.childNodes) {
-    if (child.nodeType === Node.TEXT_NODE) {
-      groups[groups.length - 1]!.push(child as Text);
-    } else if (
-      ignoreDomMarks &&
-      child.nodeType === Node.ELEMENT_NODE &&
-      (child as Element).classList.contains(TURNLEAF_DOM_MARK_CLASS)
-    ) {
-      groups[groups.length - 1]!.push(...collectTextNodesInSubtree(child));
-    } else if (child.nodeType === Node.ELEMENT_NODE) {
-      groups.push([]);
-    }
-  }
-  return groups;
-}
-
-function resolveOffsetInTextGroup(
-  group: Text[],
-  offset: number,
-): { container: Text; offset: number } | null {
-  let remaining = offset;
-  for (let i = 0; i < group.length; i += 1) {
-    const node = group[i]!;
-    const len = node.data.length;
-    if (remaining < len || (remaining === len && i === group.length - 1)) {
-      return { container: node, offset: remaining };
-    }
-    remaining -= len;
-  }
-  return null;
-}
-
-function resolveEpubCfiInDocument(
-  doc: Document,
-  cfi: string,
-  ignoreDomMarks: boolean,
-): Range | null {
-  const parsed = parseCfiParts(cfi);
-  if (!parsed || typeof doc.createRange !== 'function') return null;
-  const start = resolveCfiEndpoint(doc, parsed.startPath, ignoreDomMarks);
-  if (!start) return null;
-  try {
-    const range = doc.createRange();
-    if (start.offset === null) {
-      range.setStart(start.container, 0);
-    } else {
-      range.setStart(start.container, start.offset);
-    }
-    if (parsed.endPath !== null) {
-      const end = resolveCfiEndpoint(doc, parsed.endPath, ignoreDomMarks);
-      if (!end) return null;
-      if (end.offset === null) {
-        range.setEnd(end.container, 0);
-      } else {
-        range.setEnd(end.container, end.offset);
-      }
-    } else {
-      range.collapse(true);
-    }
-    return range;
-  } catch {
-    return null;
-  }
-}
-
-interface TextSliceSpec {
-  node: Text;
-  start: number;
-  end: number;
-  highlightIndex: number | null;
-  isLastHighlightSegment: boolean;
-  isJumpTarget: boolean;
-  isSearchMatch: boolean;
-}
-
-function collectRangeTextSlices(
-  doc: Document,
-  range: Range,
-): Array<{ node: Text; start: number; end: number }> {
-  if (range.collapsed) return [];
-  if (
-    range.startContainer === range.endContainer &&
-    range.startContainer.nodeType === Node.TEXT_NODE
-  ) {
-    const node = range.startContainer as Text;
-    if (
-      range.endOffset > range.startOffset &&
-      !node.parentElement?.closest(IGNORED_TEXT_ANCESTOR_SELECTOR)
-    ) {
-      return [{ node, start: range.startOffset, end: range.endOffset }];
-    }
-    return [];
-  }
-
-  const root =
-    range.commonAncestorContainer.nodeType === Node.TEXT_NODE
-      ? (range.commonAncestorContainer.parentNode ?? findDocumentBody(doc))
-      : range.commonAncestorContainer;
-  if (!root) return [];
-
-  const slices: Array<{ node: Text; start: number; end: number }> = [];
-  const walker = doc.createTreeWalker(root, NodeFilter.SHOW_TEXT);
-  for (let current = walker.nextNode(); current; current = walker.nextNode()) {
-    const textNode = current as Text;
-    const len = textNode.data.length;
-    if (len === 0) continue;
-    if (textNode.parentElement?.closest(IGNORED_TEXT_ANCESTOR_SELECTOR)) continue;
-    try {
-      if (typeof range.intersectsNode === 'function' && !range.intersectsNode(textNode)) continue;
-    } catch {
-      continue;
-    }
-    const start = textNode === range.startContainer ? range.startOffset : 0;
-    const end = textNode === range.endContainer ? range.endOffset : len;
-    if (end <= start) continue;
-    const sliceText = textNode.data.slice(start, end);
-    if (
-      !/\S/.test(sliceText) &&
-      start === 0 &&
-      end === len &&
-      textNode.parentElement &&
-      BLOCK_CONTAINERS.has(textNode.parentElement.localName.toLowerCase())
-    ) {
-      continue;
-    }
-    slices.push({ node: textNode, start, end });
-  }
-  return slices;
-}
-
-function expandCollapsedTargetSlice(
-  doc: Document,
-  range: Range,
-): { node: Text; start: number; end: number } | null {
-  if (range.startContainer.nodeType === Node.TEXT_NODE) {
-    const textNode = range.startContainer as Text;
-    const text = textNode.data;
-    if (text.length > 0 && !textNode.parentElement?.closest(IGNORED_TEXT_ANCESTOR_SELECTOR)) {
-      let start = Math.min(Math.max(0, range.startOffset), text.length);
-      while (start < text.length && /\s/.test(text[start]!)) start += 1;
-      if (start < text.length) {
-        let end = start + 1;
-        while (end < text.length && !/\s/.test(text[end]!)) end += 1;
-        return { node: textNode, start, end };
-      }
-      let end = Math.min(range.startOffset, text.length);
-      while (end > 0 && /\s/.test(text[end - 1]!)) end -= 1;
-      if (end > 0) {
-        let wordStart = end - 1;
-        while (wordStart > 0 && !/\s/.test(text[wordStart - 1]!)) wordStart -= 1;
-        return { node: textNode, start: wordStart, end };
-      }
-    }
-  }
-  const container =
-    range.startContainer.nodeType === Node.ELEMENT_NODE
-      ? (range.startContainer as Element)
-      : range.startContainer.parentElement;
-  if (!container) return null;
-  const walker = doc.createTreeWalker(container, NodeFilter.SHOW_TEXT);
-  for (let current = walker.nextNode(); current; current = walker.nextNode()) {
-    const textNode = current as Text;
-    if (textNode.parentElement?.closest(IGNORED_TEXT_ANCESTOR_SELECTOR)) continue;
-    const nonSpace = textNode.data.search(/\S/);
-    if (nonSpace >= 0) {
-      let end = nonSpace + 1;
-      while (end < textNode.data.length && !/\s/.test(textNode.data[end]!)) end += 1;
-      return { node: textNode, start: nonSpace, end };
-    }
-  }
-  return null;
-}
-
-function unwrapTurnleafMarks(body: Element): void {
-  for (const uiNode of body.querySelectorAll(`.${INLINE_NOTE_CLASS}, .${NOTE_TRIGGER_CLASS}`)) {
-    uiNode.remove();
-  }
-  for (const mark of body.querySelectorAll(`.${TURNLEAF_DOM_MARK_CLASS}`)) {
-    const parent = mark.parentNode;
-    if (!parent) continue;
-    while (mark.firstChild) {
-      parent.insertBefore(mark.firstChild, mark);
-    }
-    mark.remove();
-  }
-  body.normalize();
-}
-
 const SKIPPED_TEXT_PARENTS = new Set([
   'defs',
   'desc',
@@ -1442,7 +1064,7 @@ interface AppliedLayoutState {
 
 interface PendingReportEntry {
   id: number;
-  turnSequence: number;
+  operation: PendingNavigationOperation | null;
 }
 
 function isZeroRect(rect: DOMRect): boolean {
@@ -1870,9 +1492,7 @@ function collectEligibleSectionTextNodes(doc: Document, root: Element): Text[] {
         const element = node as Element;
         if (
           SKIPPED_TEXT_PARENTS.has(element.localName.toLowerCase()) ||
-          element.hasAttribute('hidden') ||
-          element.classList.contains(INLINE_NOTE_CLASS) ||
-          element.classList.contains(NOTE_TRIGGER_CLASS)
+          element.hasAttribute('hidden')
         ) {
           return NodeFilter.FILTER_REJECT;
         }
@@ -5597,9 +5217,6 @@ export class ReaderSession {
     this.resolveDestroyed = resolve;
   });
   private readonly contentReadiness = new WeakMap<Contents, ContentReadiness>();
-  private readonly sectionLeases = new WeakMap<object, SectionLeaseState>();
-  private readonly viewSectionReleases = new WeakMap<object, () => void>();
-  private readonly deferredSectionUnloads = new Set<LeaseableSpineSection>();
   private readonly expandedManagers = new WeakSet<object>();
   private readonly patchedRenditionQueues = new WeakSet<object>();
   private readonly pendingViewWaits = new Set<() => void>();
@@ -5630,7 +5247,6 @@ export class ReaderSession {
   private keyboardNavigation: ((event: KeyboardEvent) => void) | null = null;
   private contentFocusChange: (() => void) | null = null;
   private readonly keydownDocuments = new Set<Document>();
-  private readonly renderedViews = new Set<EpubLifecycleView>();
   private touchGesture: {
     identifier: number | null;
     startX: number;
@@ -5663,22 +5279,17 @@ export class ReaderSession {
     bySection: Map<string, string[]>;
   } | null = null;
   private locationGeneration = 0;
-  private navigationIntentSeq = 0;
+  private lastRestoreGeneration = 0;
   private activeNavigationGeneration: number | null = null;
   private synchronousNavigationDepth = 0;
   private fontGeneration = 0;
-  private turnSequence = 0;
-  private dispatchedTurnSequence = 0;
-  private resolvedTurnSequence = 0;
-  private queuedReportTurnSequence = 0;
-  private pageTurnTargetSequence = 0;
+  private readonly pendingNavigations: PendingNavigationOperation[] = [];
+  private readonly displayingGenerations = new WeakMap<object, number>();
+  private lastDisplayAborted = false;
   private nextReportId = 0;
-  private readonly inFlightTurnSequences: number[] = [];
   private readonly pendingReports: PendingReportEntry[] = [];
-  private userNavigationStartCfi: string | null = null;
-  private lastReportedUserCfi: string | null = null;
   private initialRestoreReportedCfi: string | null = null;
-  private userNavigationOrigin: 'navigation' | 'search' = 'navigation';
+  private suppressUserReportBindingCount = 0;
   private nextLinkOperationId = 0;
   private pendingLinkOperation: PendingLinkOperation | null = null;
   private inResizeExecution = false;
@@ -5706,11 +5317,11 @@ export class ReaderSession {
   } | null = null;
   private readonly paletteCache = new Map<string, ResolvedReaderPalette>();
   private themeCss = '';
-  private marksCss = '';
   private reflowPending = false;
   private reflowAnchorCfi: string | null = null;
   private appearance: Appearance | null = null;
   private appliedLayoutState: AppliedLayoutState | null = null;
+  private highlightStyleKey: string | null = null;
   private resizeObserver: ResizeObserver | null = null;
   private viewportSize: { width: number; height: number } | null = null;
   private appliedStageSize: { width: number; height: number } | null = null;
@@ -5731,18 +5342,10 @@ export class ReaderSession {
   private aligningFocusTarget: Element | null = null;
   private startedListener: (() => void) | null = null;
   private renderedListener:
-    | ((
-        section?: SpineSection | { href?: string; index?: number },
-        view?: EpubLifecycleView,
-      ) => void)
-    | null = null;
+    ((section?: { href?: string; index?: number }, view?: EpubHighlightView) => void) | null = null;
   private displayedListener:
-    | ((
-        section?: SpineSection | { href?: string; index?: number },
-        view?: EpubLifecycleView,
-      ) => void)
-    | null = null;
-  private removedListener: ((section?: unknown, view?: EpubLifecycleView) => void) | null = null;
+    ((section?: { href?: string; index?: number }, view?: EpubHighlightView) => void) | null = null;
+  private removedListener: ((section?: unknown, view?: EpubHighlightView) => void) | null = null;
   private resizedListener: ((size?: { width?: number; height?: number }) => void) | null = null;
   private unloadedHookRegistered = false;
   private layoutGeneration = 0;
@@ -5757,16 +5360,15 @@ export class ReaderSession {
   private readonly patchedContents = new WeakSet<Contents>();
   private readonly patchedRenditions = new WeakSet<object>();
   private readonly contentLinkStates = new Map<Contents, ContentLinkState>();
-  private readonly handledNoteEvents = new WeakSet<Event>();
-  private highlights: ReaderHighlight[] = [];
-  private highlightsBySection = new Map<number, ReaderHighlight[]>();
-  private unscopedHighlights: ReaderHighlight[] = [];
-  private activeTargetCfi: string | null = null;
-  private searchHighlight: { cfi: string; sectionIndex: number | null } | null = null;
+  private highlightsBySection = new Map<number, string[]>();
+  private unscopedHighlightCfis: string[] = [];
+  private searchHighlight: { cfi: string; sectionIndex: number } | null = null;
   private activeSearchAbort: AbortController | null = null;
   private searchTaskChain: Promise<void> = Promise.resolve();
   private appliedThemeKey: string | null = null;
-  private onOpenAnnotation: ((annotationId: string) => void) | null = null;
+
+  private readonly activeViews = new Map<EpubHighlightView, ActiveHighlightViewState>();
+  private readonly resizingViews = new Set<EpubHighlightView>();
   private readonly pendingSelectionCancels = new Set<() => void>();
   private readonly unloadedContents = new WeakSet<Contents>();
   private readonly contentsFrames = new WeakMap<Contents, Node>();
@@ -5776,6 +5378,7 @@ export class ReaderSession {
   private illustrationGeneration = 0;
   private onIllustration:
     ((illustration: ReaderIllustration, opener: HTMLElement | null) => void) | null = null;
+
   private onLocation:
     | ((
         location: ReaderLocation,
@@ -5796,7 +5399,10 @@ export class ReaderSession {
     this.restoreLockedScrollLeft(container);
   };
 
-  constructor(private readonly bookUrl: string | ArrayBuffer) {
+  constructor(
+    private readonly bookUrl: string | ArrayBuffer,
+    private readonly title = 'Book content',
+  ) {
     this.spineSanitizerFailedPromise = new Promise<never>((_, reject) => {
       this.rejectSpineSanitizerFailed = reject;
     });
@@ -5932,9 +5538,7 @@ export class ReaderSession {
     try {
       const installed = registerEpubSpineSanitizer(targetBook, this.stylesheetCache, {
         beforeSerialize: (document) => {
-          if (this.themeCss || this.marksCss) {
-            this.applyThemeCssToDocument(document, this.themeCss, this.marksCss);
-          }
+          if (this.themeCss) this.applyThemeCssToDocument(document, this.themeCss);
         },
         isAborted: () => this.destroyed,
         sanitizedDocuments: this.sanitizedDocuments,
@@ -6136,13 +5740,11 @@ export class ReaderSession {
     onKeyboardNavigation?: (event: KeyboardEvent) => void,
     onIllustration?: (illustration: ReaderIllustration, opener: HTMLElement | null) => void,
     onContentFocusChange?: () => void,
-    onOpenAnnotation?: (annotationId: string) => void,
-  ): Promise<void> {
+  ): Promise<boolean> {
     try {
       this.assertSpineSanitizerReady();
-      if (this.destroyed) return;
+      if (this.destroyed) return false;
       this.onIllustration = onIllustration ?? null;
-      this.onOpenAnnotation = onOpenAnnotation ?? null;
       this.viewportTarget = target;
       this.tapBoundsTarget = target.closest<HTMLElement>('.reader-shell') ?? target;
       const initialRect = target.getBoundingClientRect();
@@ -6166,7 +5768,6 @@ export class ReaderSession {
         manager: 'default',
         flow: 'paginated',
         spread: 'auto',
-        ignoreClass: TURNLEAF_DOM_MARK_CLASS,
         resizeOnOrientationChange: typeof ResizeObserver === 'undefined',
         allowScriptedContent: false,
       };
@@ -6184,8 +5785,8 @@ export class ReaderSession {
     this.rendition.hooks.content.register((contents: Contents) => this.prepareContents(contents));
     if (!this.unloadedHookRegistered && this.rendition.hooks.unloaded?.register) {
       this.unloadedHookRegistered = true;
-      this.rendition.hooks.unloaded.register((view: EpubLifecycleView | undefined) => {
-        this.disposeLifecycleView(view);
+      this.rendition.hooks.unloaded.register((view: EpubHighlightView | undefined) => {
+        this.disposeHighlightView(view);
       });
     }
     if (onSelection) {
@@ -6250,10 +5851,7 @@ export class ReaderSession {
           }
           blurredByTab = false;
           try {
-            onSelection({
-              cfi: this.canonicalCfiFromRange(contents, selection!.getRangeAt(0)),
-              text,
-            });
+            onSelection({ cfi: contents.cfiFromRange(selection!.getRangeAt(0)), text });
           } catch {
             // Selection can change while a section is being replaced.
           }
@@ -6336,14 +5934,7 @@ export class ReaderSession {
     }
     this.onLocation = onLocation;
     this.onSelection = onSelection;
-    this.applyRelocation = (rawLocation, allowReflow = true) => {
-      const location = this.normalizeLocation(rawLocation);
-      if (typeof location.start?.index === 'number') {
-        const relocatedSection = this.getSpine().sections[location.start.index];
-        if (relocatedSection) {
-          this.getSectionLease(relocatedSection).transientOwned = false;
-        }
-      }
+    this.applyRelocation = (location, allowReflow = true) => {
       const reflowToken =
         this.synchronousNavigationDepth === 0
           ? this.activeReflowTokens.values().next().value
@@ -6355,6 +5946,11 @@ export class ReaderSession {
         reflowToken !== undefined &&
         this.activeNavigationGeneration !== null &&
         this.activeNavigationGeneration === this.locationGeneration;
+      const consumeNonUserReport = () => {
+        if (this.pendingReports[0]?.operation === null) {
+          this.pendingReports.shift();
+        }
+      };
       const pendingJump = this.pendingJumpOperation;
       if (pendingJump) {
         if (
@@ -6363,6 +5959,7 @@ export class ReaderSession {
         ) {
           this.pendingJumpOperation = null;
         } else if (this.matchesPendingJump(location, pendingJump)) {
+          consumeNonUserReport();
           this.pendingJumpOperation = null;
           this.settledJumpLocation = {
             generation: pendingJump.generation,
@@ -6384,7 +5981,9 @@ export class ReaderSession {
           if (this.rendition && 'manager' in this.rendition) {
             (this.rendition as { location?: Location }).location = location;
           }
-          this.syncViewportScrollAndLinks();
+          this.syncScrollLock();
+          this.flushPreReflowCaptures();
+          this.syncVisibleColumnLinks();
           this.reportLocation(location, origin, returnTarget);
           if (this.reflowPending && !this.hasPendingNavigation()) {
             this.reflowPending = false;
@@ -6395,6 +5994,7 @@ export class ReaderSession {
           }
           return;
         } else {
+          consumeNonUserReport();
           return;
         }
       }
@@ -6407,6 +6007,7 @@ export class ReaderSession {
         ) {
           this.activeJump = null;
         } else if (activeJump.suppressIntermediate) {
+          consumeNonUserReport();
           if (
             this.displayOperationCount > 0 &&
             activeJump.targetHref !== null &&
@@ -6433,6 +6034,7 @@ export class ReaderSession {
         } else if (location.start.cfi !== settledJump.cfi) {
           const liveLocation = this.readCurrentRenditionLocation();
           if (liveLocation === null || liveLocation.start.cfi === settledJump.cfi) {
+            consumeNonUserReport();
             return;
           }
           this.settledJumpLocation = null;
@@ -6441,6 +6043,7 @@ export class ReaderSession {
           this.current.start.displayed.page === location.start.displayed.page &&
           this.current.start.displayed.total === location.start.displayed.total
         ) {
+          consumeNonUserReport();
           return;
         }
       }
@@ -6448,13 +6051,13 @@ export class ReaderSession {
       const prevStart = this.current?.start ?? null;
       const reportEntry = this.pendingReports.length > 0 ? this.pendingReports.shift()! : undefined;
       const matchedLink = this.matchPendingLinkRelocation(location);
-      const hadPendingTurn = this.hasPendingTurnSequence();
-      const hasDispatchedTurn =
-        reportEntry !== undefined
-          ? reportEntry.turnSequence > 0
-          : this.dispatchedTurnSequence > this.resolvedTurnSequence;
-      let origin: ReaderLocationOrigin = 'restore';
-      let returnTarget: ReaderLinkReturnTarget | null = null;
+      const isNonUserReport = reportEntry !== undefined && reportEntry.operation === null;
+      const isAbortedUserReport =
+        reportEntry?.operation !== null &&
+        reportEntry?.operation !== undefined &&
+        reportEntry.operation.aborted;
+      let origin: ReaderLocationOrigin;
+      let returnTarget: ReaderLinkReturnTarget | null;
       let isUserNavigation = false;
 
       if (matchedLink) {
@@ -6467,19 +6070,44 @@ export class ReaderSession {
           onSelection?.(null);
         }
       } else {
-        const previousCfi =
-          hadPendingTurn && hasDispatchedTurn
-            ? (this.lastReportedUserCfi ?? this.userNavigationStartCfi ?? prevStart?.cfi ?? null)
-            : (prevStart?.cfi ?? null);
-        const moved = previousCfi ? previousCfi !== location.start.cfi : !this.reflowPending;
-        const isInitialRestoreReport =
-          reportEntry !== undefined && reportEntry.turnSequence === 0 && this.current === null;
+        if (isInFlightNavigationReflow && reportEntry?.operation) {
+          reportEntry.operation.reportQueued = false;
+        }
+        const rawHead =
+          isNonUserReport || isAbortedUserReport || isInFlightNavigationReflow
+            ? null
+            : (this.pendingNavigations[0] ?? null);
+        const head = rawHead?.dispatched ? rawHead : null;
+        const previousStart = prevStart
+          ? { cfi: prevStart.cfi, href: prevStart.href }
+          : (head?.initialStart ?? null);
+        const startCfi = previousStart?.cfi ?? null;
+        const cfiChanged = startCfi ? startCfi !== location.start.cfi : !this.reflowPending;
+        const sameResizeSinceCompletion =
+          head !== null &&
+          ((head.completed && head.completedResizeRevision === this.resizeRevision) ||
+            (reportEntry?.operation === head && !this.inResizeExecution));
+        const exactReturnTarget =
+          head !== null &&
+          head.origin === 'return' &&
+          sameResizeSinceCompletion &&
+          (head.targetCfi === null || head.targetCfi === location.start.cfi);
+        const coalescedFollowUp =
+          head !== null &&
+          sameResizeSinceCompletion &&
+          head.coalescedCfi !== null &&
+          head.coalescedCfi === location.start.cfi;
+        const coalescedOvershoot =
+          head !== null &&
+          head.origin === 'return' &&
+          !cfiChanged &&
+          sameResizeSinceCompletion &&
+          this.pendingNavigations.length > 1 &&
+          this.pendingNavigations[1]!.completed &&
+          this.pendingNavigations[1]!.completedResizeRevision === this.resizeRevision;
         isUserNavigation =
-          !isInFlightNavigationReflow &&
-          hadPendingTurn &&
-          hasDispatchedTurn &&
-          moved &&
-          !isInitialRestoreReport;
+          head !== null &&
+          (cfiChanged || exactReturnTarget || coalescedFollowUp || coalescedOvershoot);
         if (
           isUserNavigation ||
           (prevStart !== null &&
@@ -6489,12 +6117,47 @@ export class ReaderSession {
         ) {
           this.illustrationGeneration += 1;
         }
-        if (isUserNavigation) {
-          origin = this.userNavigationOrigin;
-        }
-        if (previousCfi !== location.start.cfi) {
+        origin = isUserNavigation && head ? head.origin : 'restore';
+        returnTarget =
+          isUserNavigation && (origin === 'link' || origin === 'jump') ? previousStart : null;
+        if (startCfi !== location.start.cfi) {
           this.cancelPendingSelections();
           onSelection?.(null);
+        }
+        const settledOwnSameCfiReport =
+          head !== null &&
+          reportEntry?.operation === head &&
+          sameResizeSinceCompletion &&
+          !cfiChanged;
+        if (
+          head &&
+          (isUserNavigation ||
+            settledOwnSameCfiReport ||
+            (head.origin === 'link' && this.displayOperationCount === 0))
+        ) {
+          this.pendingNavigations.shift();
+          const nextOp = this.pendingNavigations[0];
+          if (
+            isUserNavigation &&
+            nextOp &&
+            nextOp.completed &&
+            (head.targetCfi === null ||
+              location.start.cfi !== head.targetCfi ||
+              nextOp.targetCfi === location.start.cfi)
+          ) {
+            nextOp.coalescedCfi = location.start.cfi;
+          }
+        } else if (head && sameResizeSinceCompletion && !cfiChanged) {
+          head.sawPostCompleteSameCfi = true;
+        } else if (
+          !isUserNavigation &&
+          this.pendingNavigations[0] &&
+          !this.pendingNavigations[0].initialStart
+        ) {
+          this.pendingNavigations[0].initialStart = {
+            cfi: location.start.cfi,
+            href: location.start.href,
+          };
         }
       }
 
@@ -6502,50 +6165,6 @@ export class ReaderSession {
       this.initialDisplayTarget = null;
       if (this.rendition && 'manager' in this.rendition) {
         (this.rendition as { location?: Location }).location = location;
-      }
-      if (matchedLink) {
-        if (reportEntry !== undefined && reportEntry.turnSequence > 0) {
-          if (reportEntry.turnSequence > this.dispatchedTurnSequence) {
-            this.dispatchedTurnSequence = reportEntry.turnSequence;
-          }
-          this.advanceResolvedTurnSequence(reportEntry.turnSequence);
-        }
-      } else if (isInFlightNavigationReflow) {
-        if (hadPendingTurn) {
-          this.userNavigationStartCfi = location.start.cfi;
-        }
-        if (
-          reportEntry !== undefined &&
-          reportEntry.turnSequence > 0 &&
-          this.queuedReportTurnSequence === reportEntry.turnSequence
-        ) {
-          this.queuedReportTurnSequence = Math.max(
-            this.resolvedTurnSequence,
-            reportEntry.turnSequence - 1,
-          );
-        }
-      } else {
-        if (isUserNavigation) {
-          this.lastReportedUserCfi = location.start.cfi;
-        } else if (hadPendingTurn && !this.userNavigationStartCfi) {
-          this.userNavigationStartCfi = location.start.cfi;
-        }
-        if (reportEntry !== undefined) {
-          if (reportEntry.turnSequence > this.dispatchedTurnSequence) {
-            this.dispatchedTurnSequence = reportEntry.turnSequence;
-          }
-          this.advanceResolvedTurnSequence(reportEntry.turnSequence);
-        } else if (
-          hadPendingTurn &&
-          hasDispatchedTurn &&
-          (!this.rendition || !this.patchedRenditions.has(this.rendition)) &&
-          (isUserNavigation || !this.reflowPending) &&
-          (isUserNavigation || this.activeNavigationGeneration === null)
-        ) {
-          this.advanceResolvedTurnSequence(
-            Math.min(this.turnSequence, this.resolvedTurnSequence + 1),
-          );
-        }
       }
       this.syncScrollLock();
       this.flushPreReflowCaptures();
@@ -6555,8 +6174,7 @@ export class ReaderSession {
       }
       const suppressDuplicateInitialRestore =
         !matchedLink &&
-        reportEntry !== undefined &&
-        reportEntry.turnSequence === 0 &&
+        isNonUserReport &&
         !isUserNavigation &&
         this.initialRestoreReportedCfi !== null &&
         this.initialRestoreReportedCfi === location.start.cfi;
@@ -6581,56 +6199,10 @@ export class ReaderSession {
       this.applyRelocation?.(location, true);
     };
     this.rendition.on('relocated', this.relocated);
+
     this.renderedListener = (section, view) => {
-      if (section && typeof section === 'object') {
-        this.getSectionLease(section).transientOwned = false;
-      }
-      for (const trackedView of [...this.renderedViews]) {
-        if (!this.isViewAlive(trackedView)) {
-          this.renderedViews.delete(trackedView);
-        }
-      }
-      this.cleanupDetachedContents();
-      let hadRenderedView = false;
-      const viewAlive = Boolean(view && this.isViewAlive(view));
-      if (view && viewAlive && view.contents) {
-        hadRenderedView = this.renderedViews.has(view);
-        this.renderedViews.add(view);
-        const contents = view.contents as unknown as Contents;
-        if (contents.sectionIndex === undefined) {
-          const resolvedIndex =
-            typeof view.index === 'number'
-              ? view.index
-              : typeof section?.index === 'number'
-                ? section.index
-                : undefined;
-          if (resolvedIndex !== undefined) {
-            (contents as { sectionIndex?: number }).sectionIndex = resolvedIndex;
-          }
-        }
-        this.unloadedContents.delete(contents);
-        const frame = contents.window?.frameElement as Node | null | undefined;
-        if (frame) this.contentsFrames.set(contents, frame);
-        const doc = contents.document;
-        if (
-          doc &&
-          !this.savedLightInlineStyles.has(doc) &&
-          (this.appearance?.mode ?? 'light') === 'light' &&
-          this.appearance?.publisherStyles !== false
-        ) {
-          this.syncLightPublisherSurfaces(doc, this.resolvePalette('light'));
-        }
-        if (!this.trackedContents.has(contents)) {
-          this.registerContentFocusAndLinks(contents);
-          if (doc && (this.themeCss || this.marksCss)) {
-            this.applyThemeCssToDocument(doc, this.themeCss, this.marksCss);
-          }
-          this.renderContentsMarks(contents);
-        }
-      }
-      if (view && (!view.contents || viewAlive)) {
-        this.syncViewExpansion(view, viewAlive && !hadRenderedView);
-      }
+      this.handleViewRendered(section, view);
+      this.syncViewExpansion(view);
       this.syncScrollLock();
       this.syncHighlightUnderlayStacking();
       this.syncVisibleColumnLinks();
@@ -6641,7 +6213,7 @@ export class ReaderSession {
       this.applyPendingPreviousColumnScroll(section);
     };
     this.removedListener = (_section, view) => {
-      this.disposeLifecycleView(view);
+      this.disposeHighlightView(view);
     };
     this.resizedListener = (size) => {
       this.layoutGeneration += 1;
@@ -6670,6 +6242,7 @@ export class ReaderSession {
       } else {
         this.appliedLayoutState = null;
       }
+      this.syncActiveHighlights(true);
       this.syncViewportScrollAndLinks();
       const pendingLink = this.pendingLinkOperation;
       if (pendingLink && pendingLink.displayControlled && this.rendition) {
@@ -6697,10 +6270,8 @@ export class ReaderSession {
         this.initialDisplayTarget !== null
       ) {
         const fallbackTarget = this.initialDisplayTarget;
-        void this.runDisplayOperation(
-          () =>
-            fallbackTarget ? this.rendition!.display(fallbackTarget) : this.rendition!.display(),
-          fallbackTarget,
+        void this.runDisplayOperation(() =>
+          fallbackTarget ? this.rendition!.display(fallbackTarget) : this.rendition!.display(),
         ).catch(() => {});
       }
     };
@@ -6889,9 +6460,8 @@ export class ReaderSession {
       if (this.consumeSuppressedClick(event)) return;
       const gestureMoved = this.pointerGesture?.moved ?? false;
       this.pointerGesture = null;
-      if (gestureMoved || Date.now() - this.lastContentScrollAt < RECENT_SCROLL_GUARD_MS) return;
-      if (this.handleNoteActivation(event, contents)) return;
       if (this.hasNonCollapsedSelection(contents)) return;
+      if (gestureMoved || Date.now() - this.lastContentScrollAt < RECENT_SCROLL_GUARD_MS) return;
       const eventTarget = event.target as Element | null;
       if (this.isScrollbarClick(event, eventTarget)) return;
       const link = eventTarget?.closest?.(FOCUSABLE_LINK_SELECTOR) ?? null;
@@ -6909,7 +6479,7 @@ export class ReaderSession {
       if (
         event.defaultPrevented ||
         eventTarget?.closest?.(
-          'button, input, select, textarea, audio, video, [contenteditable="true"], mark.turnleaf-dom-mark[data-has-note="true"]',
+          'button, input, select, textarea, audio, video, [contenteditable="true"]',
         )
       ) {
         return;
@@ -7007,11 +6577,11 @@ export class ReaderSession {
     this.tapBoundsTarget.addEventListener('click', this.viewportClick);
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
-      await Promise.race([
+      return await Promise.race([
         this.restoreInitialPosition(cfi, serverXPath, serverPercentage, appearance),
         this.bookOpenFailed,
         this.spineSanitizerFailedPromise,
-        this.destroyedPromise,
+        this.destroyedPromise.then(() => false),
         new Promise<never>((_, reject) => {
           timer = setTimeout(() => reject(new Error('Opening this EPUB timed out.')), 15000);
         }),
@@ -7036,26 +6606,26 @@ export class ReaderSession {
     serverXPath: string | null,
     serverPercentage: number | null,
     appearance: Appearance,
-  ): Promise<void> {
+  ): Promise<boolean> {
     const rendition = this.rendition;
-    if (!rendition) return;
+    if (!rendition) return false;
     this.applyAppearance(appearance);
-    const restoreGeneration = this.beginLocationOperation(false);
+    const restoreGeneration = this.beginRestoreOperation();
     await rendition.started;
     if (this.spineSanitizerError) throw this.spineSanitizerError;
-    if (this.destroyed || !this.rendition) return;
+    if (this.destroyed || !this.rendition) return false;
     this.renditionStarted = true;
     this.assertSpineSanitizerReady();
     this.instrumentRenditionManager();
     this.installViewExpansion(rendition);
     this.installRenditionHooks();
     this.bindEpubContainer();
-    if (!this.isCurrentLocationOperation(restoreGeneration)) return;
+    if (!this.isCurrentLocationOperation(restoreGeneration)) return false;
     this.applyPreDisplayStageSettings(this.appearance ?? appearance);
-    let restored: boolean;
+    let outcome: { displayed: boolean; restoredSaved: boolean };
     this.activeTargetOperations += 1;
     try {
-      restored = await this.restoreInitialLocation(
+      outcome = await this.restoreInitialLocation(
         cfi,
         serverXPath,
         serverPercentage,
@@ -7065,11 +6635,14 @@ export class ReaderSession {
       this.activeTargetOperations = Math.max(0, this.activeTargetOperations - 1);
       if (this.activeTargetOperations === 0) this.flushPreReflowCaptures();
     }
-    if (this.destroyed || !this.isCurrentLocationOperation(restoreGeneration)) return;
-    if (!restored) {
+    if (this.destroyed || !this.isCurrentLocationOperation(restoreGeneration)) return false;
+    if (!outcome.displayed) {
       throw new Error('EPUB startup display did not complete.');
     }
     await this.finishInitialOpen(restoreGeneration);
+    return !this.destroyed && this.isCurrentLocationOperation(restoreGeneration)
+      ? outcome.restoredSaved
+      : false;
   }
 
   private reportLocation(
@@ -7078,8 +6651,7 @@ export class ReaderSession {
     returnTarget: ReaderLinkReturnTarget | null = null,
   ): void {
     if (!this.onLocation) return;
-    const normalized = this.normalizeLocation(location);
-    const start = normalized.start;
+    const start = location.start;
     const { sections, indexes, hrefs } = this.getSpine();
     const sectionCount = Math.max(1, sections.length);
     const matchedHref = indexes.has(start.href)
@@ -7101,8 +6673,8 @@ export class ReaderSession {
       xpath: this.cfiToXPath(start.cfi, start.index),
       direction: this.getDirection(),
       axis: this.getAxis(),
-      ...(normalized.end?.index === start.index && normalized.end.cfi
-        ? { endCfi: normalized.end.cfi }
+      ...(location.end?.index === start.index && location.end.cfi
+        ? { endCfi: location.end.cfi }
         : {}),
       ...(passedAnchors !== undefined ? { passedAnchors } : {}),
     };
@@ -7234,107 +6806,117 @@ export class ReaderSession {
     return [...this.getSpine().spineHrefs];
   }
 
-  updateHighlights(annotations: ReadonlyArray<ReaderHighlight>): void {
-    const previousCfis = new Set(this.highlights.map((entry) => entry.cfi));
-    const nextHighlights: ReaderHighlight[] = [];
-    const nextBySection = new Map<number, ReaderHighlight[]>();
-    const nextUnscoped: ReaderHighlight[] = [];
-    const seenCfis = new Set<string>();
+  updateHighlights(annotations: Array<{ cfi: string }>): void {
+    const nextBySection = new Map<number, string[]>();
+    const nextUnscoped: string[] = [];
+    const seen = new Set<string>();
     for (const annotation of annotations) {
       const cfi = annotation.cfi.trim();
-      if (!cfi || seenCfis.has(cfi)) continue;
-      seenCfis.add(cfi);
-      const entry: ReaderHighlight = {
-        cfi,
-        ...(annotation.id !== undefined ? { id: annotation.id } : {}),
-        ...(annotation.excerpt !== undefined ? { excerpt: annotation.excerpt } : {}),
-        ...(annotation.note !== undefined ? { note: annotation.note } : {}),
-        ...(annotation.createdAt !== undefined ? { createdAt: annotation.createdAt } : {}),
-      };
-      nextHighlights.push(entry);
+      if (!cfi || seen.has(cfi)) continue;
+      seen.add(cfi);
       const sectionIndex = parseCfiSpineIndex(cfi);
       if (sectionIndex === null) {
-        nextUnscoped.push(entry);
+        nextUnscoped.push(cfi);
         continue;
       }
       const bucket = nextBySection.get(sectionIndex);
-      if (bucket) bucket.push(entry);
-      else nextBySection.set(sectionIndex, [entry]);
+      if (bucket) bucket.push(cfi);
+      else nextBySection.set(sectionIndex, [cfi]);
     }
 
-    let unscopedChanged = !sameHighlightList(this.unscopedHighlights, nextUnscoped);
+    const unscopedChanged = !sameStringList(this.unscopedHighlightCfis, nextUnscoped);
     const changedSections = new Set<number>();
-    if (
-      this.activeTargetCfi &&
-      previousCfis.has(this.activeTargetCfi) &&
-      !seenCfis.has(this.activeTargetCfi)
-    ) {
-      const targetSection = parseCfiSpineIndex(this.activeTargetCfi);
-      if (targetSection === null) unscopedChanged = true;
-      else changedSections.add(targetSection);
-      this.activeTargetCfi = null;
-    }
-
     for (const [sectionIndex, prevList] of this.highlightsBySection) {
       const nextList = nextBySection.get(sectionIndex);
-      if (!nextList || !sameHighlightList(prevList, nextList)) {
+      if (!nextList || !sameStringList(prevList, nextList)) {
         changedSections.add(sectionIndex);
       }
     }
     for (const [sectionIndex, nextList] of nextBySection) {
       const prevList = this.highlightsBySection.get(sectionIndex);
-      if (!prevList || !sameHighlightList(prevList, nextList)) {
+      if (!prevList || !sameStringList(prevList, nextList)) {
         changedSections.add(sectionIndex);
       }
     }
 
-    this.highlights = nextHighlights;
     this.highlightsBySection = nextBySection;
-    this.unscopedHighlights = nextUnscoped;
-    if (!this.rendition || (changedSections.size === 0 && !unscopedChanged)) return;
+    this.unscopedHighlightCfis = nextUnscoped;
+    const hasHighlights =
+      nextBySection.size > 0 || nextUnscoped.length > 0 || this.searchHighlight !== null;
+    if (!hasHighlights) {
+      this.highlightStyleKey = null;
+    }
+    if (!this.rendition) return;
 
-    for (const contents of this.getAllLoadedContents()) {
-      const sectionIndex = this.resolveContentsSectionIndex(contents);
-      if (unscopedChanged || sectionIndex === null || changedSections.has(sectionIndex)) {
-        this.renderContentsMarks(contents);
+    const palette = hasHighlights ? this.resolvePalette(this.appearance?.mode ?? 'light') : null;
+    const styleKey = palette
+      ? JSON.stringify({ highlight: palette.highlight, searchHighlight: palette.searchHighlight })
+      : null;
+    const styleChanged =
+      styleKey !== null && this.highlightStyleKey !== null && this.highlightStyleKey !== styleKey;
+    if (styleKey !== null) {
+      this.highlightStyleKey = styleKey;
+    }
+    if (changedSections.size === 0 && !unscopedChanged && !styleChanged) return;
+
+    this.collectActiveViews();
+    for (const [view, state] of this.activeViews) {
+      if (!this.isViewAlive(view)) {
+        this.disposeHighlightView(view);
+        continue;
+      }
+      const sectionChanged =
+        unscopedChanged || (state.sectionIndex !== null && changedSections.has(state.sectionIndex));
+      const viewHasHighlights =
+        nextUnscoped.length > 0 ||
+        (state.sectionIndex !== null &&
+          (nextBySection.has(state.sectionIndex) ||
+            this.searchHighlight?.sectionIndex === state.sectionIndex));
+      if (sectionChanged) {
+        this.syncViewHighlights(view, state, true);
+      } else if (styleChanged && viewHasHighlights) {
+        this.syncViewHighlights(view, state, false);
       }
     }
     this.syncHighlightUnderlayStacking();
-    this.syncVisibleColumnLinks();
   }
 
   setSearchHighlight(cfi: string | null): void {
     const trimmed = cfi?.trim() ?? '';
-    const next = trimmed ? { cfi: trimmed, sectionIndex: parseCfiSpineIndex(trimmed) } : null;
+    const nextSectionIndex = trimmed ? parseCfiSpineIndex(trimmed) : null;
+    const next =
+      trimmed && nextSectionIndex !== null
+        ? { cfi: trimmed, sectionIndex: nextSectionIndex }
+        : null;
     const previous = this.searchHighlight;
     if (previous?.cfi === next?.cfi && previous?.sectionIndex === next?.sectionIndex) {
       return;
     }
-    let unscopedChanged =
-      (previous !== null && previous.sectionIndex === null) ||
-      (next !== null && next.sectionIndex === null);
+
     const changedSections = new Set<number>();
-    if (previous && this.activeTargetCfi === previous.cfi && next?.cfi !== previous.cfi) {
-      if (previous.sectionIndex === null) unscopedChanged = true;
-      else changedSections.add(previous.sectionIndex);
-      this.activeTargetCfi = null;
-    }
-    if (previous?.sectionIndex !== null && previous?.sectionIndex !== undefined) {
-      changedSections.add(previous.sectionIndex);
-    }
-    if (next?.sectionIndex !== null && next?.sectionIndex !== undefined) {
-      changedSections.add(next.sectionIndex);
-    }
+    if (previous) changedSections.add(previous.sectionIndex);
+    if (next) changedSections.add(next.sectionIndex);
     this.searchHighlight = next;
-    if (!this.rendition || (!unscopedChanged && changedSections.size === 0)) return;
-    for (const contents of this.getAllLoadedContents()) {
-      const sectionIndex = this.resolveContentsSectionIndex(contents);
-      if (unscopedChanged || sectionIndex === null || changedSections.has(sectionIndex)) {
-        this.renderContentsMarks(contents);
+    if (
+      this.highlightsBySection.size === 0 &&
+      this.unscopedHighlightCfis.length === 0 &&
+      next === null
+    ) {
+      this.highlightStyleKey = null;
+    }
+    if (!this.rendition || changedSections.size === 0) return;
+
+    this.collectActiveViews();
+    for (const [view, state] of this.activeViews) {
+      if (!this.isViewAlive(view)) {
+        this.disposeHighlightView(view);
+        continue;
+      }
+      if (state.sectionIndex !== null && changedSections.has(state.sectionIndex)) {
+        this.syncViewHighlights(view, state, true);
       }
     }
     this.syncHighlightUnderlayStacking();
-    this.syncVisibleColumnLinks();
   }
 
   getSearchHighlight(): string | null {
@@ -7408,6 +6990,25 @@ export class ReaderSession {
     this.syncVisibleColumnLinks();
   }
 
+  private isSectionRendered(sectionIndex: number): boolean {
+    for (const [view, state] of this.activeViews) {
+      if (this.isViewAlive(view) && state.sectionIndex === sectionIndex) {
+        return true;
+      }
+    }
+    for (const contents of this.getActiveContents()) {
+      if ((contents as unknown as { sectionIndex?: number }).sectionIndex === sectionIndex) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  private unloadTemporarySection(section: SpineSection, wasLoaded: boolean): void {
+    if (wasLoaded || this.isSectionRendered(section.index)) return;
+    section.unload();
+  }
+
   private runSpineSearchTask<T>(
     externalSignal: AbortSignal | undefined,
     task: (signal: AbortSignal) => Promise<T>,
@@ -7457,7 +7058,9 @@ export class ReaderSession {
     onNextCursor?: (cursor: ReaderSectionSearchCursor | null) => void,
   ): Promise<ReaderSearchResult[]> {
     if (signal.aborted || this.destroyed) throw new DOMException('Aborted', 'AbortError');
-    return this.withTransientSection(section as LeaseableSpineSection, request, () => {
+    const wasLoaded = Boolean(section.contents);
+    try {
+      await section.load(request);
       if (signal.aborted || this.destroyed) throw new DOMException('Aborted', 'AbortError');
       if (!section.document) {
         onHasMore?.(false);
@@ -7466,7 +7069,7 @@ export class ReaderSession {
       const batch = searchSectionMatches(
         section.document,
         normalizedQuery,
-        (range) => this.sectionCfiFromRange(section, range),
+        (range) => section.cfiFromRange(range),
         { limit, signal, includeSegments: true, cursor },
       );
       onHasMore?.(batch.hasMore);
@@ -7483,7 +7086,9 @@ export class ReaderSession {
           spineIndex: section.index,
         };
       });
-    });
+    } finally {
+      this.unloadTemporarySection(section, wasLoaded);
+    }
   }
 
   async streamSearch(
@@ -7787,249 +7392,136 @@ export class ReaderSession {
     });
   }
 
-  async display(
-    href: string,
-    originOrUserNavigation: 'navigation' | 'search' | boolean = 'navigation',
-  ): Promise<void> {
-    if (!this.rendition) throw new Error('Reader is not open.');
-    if (this.activeTargetCfi !== null) {
-      this.activeTargetCfi = null;
-      this.renderAllLoadedMarks();
+  wasLastDisplayAborted(): boolean {
+    return this.lastDisplayAborted;
+  }
+
+  hasPendingNavigation(origin?: Exclude<ReaderLocationOrigin, 'restore'>): boolean {
+    const hasPendingLink =
+      this.pendingLinkOperation !== null &&
+      this.isCurrentLocationOperation(this.pendingLinkOperation.generation);
+    const hasActiveJump =
+      this.activeJump !== null && this.isCurrentLocationOperation(this.activeJump.generation);
+    const hasPendingJumpOp =
+      this.pendingJumpOperation !== null &&
+      this.isCurrentLocationOperation(this.pendingJumpOperation.generation);
+    if (!origin) {
+      return (
+        this.pendingNavigations.some((operation) => !operation.aborted) ||
+        hasPendingLink ||
+        hasActiveJump ||
+        hasPendingJumpOp
+      );
     }
-    const target = this.resolveDisplayTarget(href);
-    const userNavigation =
-      typeof originOrUserNavigation === 'boolean' ? originOrUserNavigation : true;
-    const origin =
-      typeof originOrUserNavigation === 'boolean' ? 'navigation' : originOrUserNavigation;
-    if (userNavigation) {
-      await this.navigateToTarget(target, true, origin);
-      return;
+    if (origin === 'link') {
+      return (
+        hasPendingLink ||
+        this.pendingNavigations.some(
+          (operation) => !operation.aborted && operation.origin === 'link',
+        )
+      );
     }
-    const priorLocation = this.snapshotTargetLocation();
-    const generation = this.beginLocationOperation(false);
-    await this.runTargetOperation(generation, priorLocation, true, () =>
-      this.displayAtGeneration(target, generation),
+    if (origin === 'jump') {
+      return (
+        (hasActiveJump && this.activeJump!.suppressIntermediate) ||
+        (hasPendingJumpOp && this.pendingJumpOperation!.origin === 'jump') ||
+        this.pendingNavigations.some(
+          (operation) => !operation.aborted && operation.origin === 'jump',
+        )
+      );
+    }
+    return this.pendingNavigations.some(
+      (operation) => !operation.aborted && operation.origin === origin,
     );
   }
 
-  async displayCfi(
-    cfi: string,
-    originOrUserNavigation: 'navigation' | 'search' | boolean = 'navigation',
-  ): Promise<boolean> {
-    const rendition = this.rendition;
-    if (!rendition) return false;
-    if (this.spineSanitizerError) throw this.spineSanitizerError;
-    const trimmed = cfi.trim();
-    if (!trimmed) return false;
-    const parsed = parseCfiParts(trimmed);
-    if (!parsed) return false;
-
-    const { sections } = this.getSpine();
-    if (
-      parsed.spineIndex !== null &&
-      sections.length > 0 &&
-      (parsed.spineIndex < 0 || parsed.spineIndex >= sections.length)
-    ) {
-      return false;
-    }
-
-    const preloadedContents = this.findContentsForSpineIndex(parsed.spineIndex);
-    if (preloadedContents?.document && !this.canResolvePreloadedCfi(trimmed, preloadedContents)) {
-      return false;
-    }
-
-    const userNavigation =
-      typeof originOrUserNavigation === 'boolean' ? originOrUserNavigation : true;
-    const origin =
-      typeof originOrUserNavigation === 'boolean' ? 'navigation' : originOrUserNavigation;
-    const precheckIntent = ++this.navigationIntentSeq;
-    let retainedDisplaySection: LeaseableSpineSection | null = null;
-    let navGeneration: number | null = null;
-    let navSequence: number | null = null;
-    let savedNavigationState: {
-      origin: 'navigation' | 'search';
-      linkOperation: PendingLinkOperation | null;
-    } | null = null;
-    try {
-      if (preloadedContents?.document) {
-        if (parsed.spineIndex !== null) {
-          const existingSection = sections[parsed.spineIndex] as LeaseableSpineSection | undefined;
-          if (existingSection) {
-            this.retainDisplaySection(existingSection);
-            retainedDisplaySection = existingSection;
-          }
-        }
-      } else if (parsed.spineIndex !== null) {
-        const targetSection = sections[parsed.spineIndex] as LeaseableSpineSection | undefined;
-        const bookLoader = (this.book as { load?: (url: string) => Promise<Document> }).load;
-        if (
-          targetSection &&
-          typeof targetSection.load === 'function' &&
-          typeof targetSection.cfiFromRange === 'function' &&
-          typeof bookLoader === 'function'
-        ) {
-          let validPrecheck = false;
-          try {
-            validPrecheck = await this.withTransientSection(
-              targetSection,
-              bookLoader.bind(this.book),
-              () => {
-                if (
-                  this.destroyed ||
-                  !this.rendition ||
-                  this.navigationIntentSeq !== precheckIntent
-                ) {
-                  return false;
-                }
-                const liveContents = this.findContentsForSpineIndex(parsed.spineIndex);
-                if (liveContents?.document) {
-                  if (!this.canResolvePreloadedCfi(trimmed, liveContents)) {
-                    return false;
-                  }
-                } else if (
-                  targetSection.document &&
-                  !resolveEpubCfiInDocument(targetSection.document, trimmed, true)
-                ) {
-                  return false;
-                }
-                this.retainDisplaySection(targetSection);
-                retainedDisplaySection = targetSection;
-                return true;
-              },
-            );
-          } catch {
-            if (this.spineSanitizerError) throw this.spineSanitizerError;
-            validPrecheck = false;
-          }
-          if (!validPrecheck) {
-            return false;
-          }
-        }
-      }
-
-      if (this.destroyed || !this.rendition || this.navigationIntentSeq !== precheckIntent) {
-        return false;
-      }
-
-      if (userNavigation && (this.pendingLayoutSync || this.pendingManagerResize)) {
-        this.pageTurnTargetSequence = this.resolvedTurnSequence;
-        this.flushPendingViewportResize();
-      }
+  async display(href: string, origin: 'jump' | 'return' | 'search' = 'jump'): Promise<void> {
+    if (!this.rendition) throw new Error('Reader is not open.');
+    this.lastDisplayAborted = false;
+    const target = this.resolveDisplayTarget(href);
+    const activeLocation =
+      this.current ?? this.rendition.location ?? this.readCurrentRenditionLocation() ?? null;
+    const activeStart = activeLocation?.start ?? null;
+    const activeDivisor = activeLocation ? this.activeSpreadDivisor(activeLocation) : 1;
+    const activePageCount = activeStart
+      ? Math.max(1, Math.ceil(activeStart.displayed.total / activeDivisor))
+      : 1;
+    const sameFirstPageJump =
+      origin === 'jump' &&
+      !this.hasPendingNavigation() &&
+      !target.includes('#') &&
+      activeStart !== null &&
+      activeStart.href === target &&
+      this.pageIndex(activeStart.displayed.page, activePageCount, activeDivisor) === 0;
+    if (sameFirstPageJump) {
       const priorLocation = this.snapshotTargetLocation();
-      savedNavigationState = {
-        origin: this.userNavigationOrigin,
-        linkOperation: this.pendingLinkOperation,
-      };
-      navGeneration = this.beginLocationOperation(userNavigation, false);
-      if (userNavigation) {
-        this.activeNavigationGeneration = navGeneration;
-        navSequence = this.turnSequence;
-        this.inFlightTurnSequences.push(navSequence);
-        this.userNavigationOrigin = origin;
-        this.enqueueNavigationDispatchMarker(navGeneration, navSequence);
-      }
-
-      return await this.runTargetOperation(navGeneration, priorLocation, true, async () => {
-        const completed = await this.displayAtGeneration(trimmed, navGeneration!);
-        if (!completed || !this.isCurrentLocationOperation(navGeneration!)) {
-          this.clearPendingNavigationIfCurrent(
-            navGeneration!,
-            navSequence,
-            savedNavigationState?.origin,
-            savedNavigationState?.linkOperation,
-          );
-          return false;
-        }
-        if (userNavigation && navSequence !== null) {
-          this.finishImmediateUserNavigation(navGeneration!, navSequence);
-        }
-        const activeContents =
-          this.findContentsForSpineIndex(parsed.spineIndex) ??
-          (parsed.spineIndex === null ? this.getActiveContents()[0] : null);
-        if (activeContents?.document) {
-          const cleanRange = this.resolveCleanCfiRange(trimmed, activeContents);
-          const confirmedByRendition =
-            this.current?.start.cfi === trimmed || rendition.location?.start?.cfi === trimmed;
-          if (!cleanRange && !confirmedByRendition) {
-            this.clearPendingNavigationIfCurrent(
-              navGeneration!,
-              navSequence,
-              savedNavigationState?.origin,
-              savedNavigationState?.linkOperation,
-            );
-            return false;
-          }
-          if (cleanRange) {
-            this.activeTargetCfi = trimmed;
-            this.clearTextSelection();
-            this.renderAllLoadedMarks();
-            this.syncVisibleColumnLinks();
-            this.focusJumpTarget();
-          } else {
-            this.clearTextSelection();
-          }
-        } else {
-          this.clearTextSelection();
-        }
-        return true;
-      });
-    } catch {
-      if (navGeneration !== null) {
-        this.clearPendingNavigationIfCurrent(
-          navGeneration,
-          navSequence,
-          savedNavigationState?.origin,
-          savedNavigationState?.linkOperation,
+      const restoreGeneration = this.beginRestoreOperation();
+      try {
+        const completed = await this.runTargetOperation(
+          restoreGeneration,
+          priorLocation,
+          true,
+          () => this.displayAtGeneration(target, restoreGeneration),
         );
-      }
-      if (this.spineSanitizerError) throw this.spineSanitizerError;
-      return false;
-    } finally {
-      if (navGeneration !== null && this.activeNavigationGeneration === navGeneration) {
-        this.activeNavigationGeneration = null;
-      }
-      if (navSequence !== null) {
-        this.removeSequence(this.inFlightTurnSequences, navSequence);
-      }
-      if (!this.hasPendingPageTurn()) {
-        this.flushPendingViewportResize();
-      }
-      if (retainedDisplaySection) {
-        this.releaseDisplaySection(retainedDisplaySection);
+        if (!completed) {
+          this.lastDisplayAborted = true;
+        }
+        return;
+      } catch (error) {
+        if (this.spineSanitizerError) throw this.spineSanitizerError;
+        if (
+          isAbortedViewDisplayError(error) ||
+          (error instanceof DOMException && error.name === 'AbortError')
+        ) {
+          this.lastDisplayAborted = true;
+        }
+        throw error;
       }
     }
+    await this.navigateToTarget(target, true, origin);
   }
 
-  focusJumpTarget(): boolean {
-    if (!this.rendition) return false;
-    for (const contents of this.getActiveContents()) {
-      const doc = contents.document;
-      const targetMark = doc?.querySelector<HTMLElement>(`[${JUMP_TARGET_ATTR}]`) ?? null;
-      if (!targetMark) continue;
-      const container = this.bindEpubContainer(contents);
-      const savedScrollLeft = this.lockedScrollLeft;
-      const savedScrollTop = this.lockedScrollTop;
-      this.clearTextSelection();
-      this.aligningFocusTarget = targetMark;
-      try {
-        const frame = contents.window?.frameElement as HTMLElement | null | undefined;
-        frame?.focus?.({ preventScroll: true });
-        targetMark.focus({ preventScroll: true });
-        this.clearTextSelection();
-      } finally {
-        this.aligningFocusTarget = null;
-      }
-      if (container && !this.isProgrammaticScrollAllowed()) {
-        if (container.scrollLeft !== savedScrollLeft) {
-          container.scrollLeft = savedScrollLeft;
-        }
-        if (container.scrollTop !== savedScrollTop) {
-          container.scrollTop = savedScrollTop;
-        }
-      }
-      return true;
+  async displayCfi(cfi: string, origin: 'jump' | 'return' | 'search' = 'jump'): Promise<boolean> {
+    if (!this.rendition) {
+      this.lastDisplayAborted = true;
+      return false;
     }
-    return false;
+    this.lastDisplayAborted = false;
+    const currentCfi =
+      this.current?.start.cfi ??
+      this.rendition.location?.start.cfi ??
+      this.readCurrentRenditionLocation()?.start.cfi ??
+      null;
+    if (
+      origin !== 'return' &&
+      origin !== 'search' &&
+      !this.hasPendingUserNavigation() &&
+      cfi === currentCfi
+    ) {
+      const priorLocation = this.snapshotTargetLocation();
+      const restoreGeneration = this.beginRestoreOperation();
+      try {
+        const completed = await this.runTargetOperation(
+          restoreGeneration,
+          priorLocation,
+          true,
+          () => this.displayAtGeneration(cfi, restoreGeneration),
+        );
+        if (!completed) this.lastDisplayAborted = true;
+        return completed;
+      } catch (error) {
+        if (this.spineSanitizerError) throw this.spineSanitizerError;
+        if (
+          isAbortedViewDisplayError(error) ||
+          (error instanceof DOMException && error.name === 'AbortError') ||
+          !this.isCurrentLocationOperation(restoreGeneration)
+        ) {
+          this.lastDisplayAborted = true;
+        }
+        return false;
+      }
+    }
+    return this.navigateToTarget(cfi, false, origin, cfi);
   }
 
   async focusLinkReturnTarget(
@@ -8037,10 +7529,6 @@ export class ReaderSession {
     canFocus: () => boolean = () => true,
   ): Promise<boolean> {
     if (!this.rendition || !canFocus()) return false;
-    if (this.activeTargetCfi !== null) {
-      this.activeTargetCfi = null;
-      this.renderAllLoadedMarks();
-    }
     const generation = this.locationGeneration;
     const canonicalReturnHref = this.canonicalizeLocationHref(target.href);
     const prioritizedContents = () =>
@@ -8111,7 +7599,7 @@ export class ReaderSession {
 
   displayServerLocation(xpath: string): Promise<boolean> {
     const priorLocation = this.snapshotTargetLocation();
-    const generation = this.beginLocationOperation(false);
+    const generation = this.beginRestoreOperation();
     return this.runTargetOperation(generation, priorLocation, true, async () => {
       const restored = await this.displayXPath(xpath, generation);
       if (restored) this.syncImmediateRestoreLocation(generation);
@@ -8121,7 +7609,7 @@ export class ReaderSession {
 
   displayServerPercentage(percentage: number): Promise<boolean> {
     const priorLocation = this.snapshotTargetLocation();
-    const generation = this.beginLocationOperation(false);
+    const generation = this.beginRestoreOperation();
     return this.runTargetOperation(generation, priorLocation, true, async () => {
       const restored = await this.displayPercentage(percentage, generation);
       if (restored) this.syncImmediateRestoreLocation(generation);
@@ -8131,22 +7619,24 @@ export class ReaderSession {
 
   async jumpToPercentage(percentage: number): Promise<boolean> {
     if (!this.rendition || !Number.isFinite(percentage)) return false;
-    if (this.activeTargetCfi !== null) {
-      this.activeTargetCfi = null;
-      this.renderAllLoadedMarks();
-    }
+    const unsettledJumpStart =
+      this.pendingNavigations[0] &&
+      !this.pendingNavigations[0].aborted &&
+      this.pendingNavigations[0].origin === 'jump'
+        ? this.pendingNavigations[0].initialStart
+        : null;
     const inheritedReturnTarget =
       this.pendingJumpOperation?.origin === 'jump'
         ? this.pendingJumpOperation.returnTarget
-        : (this.activeJump?.returnTarget ?? null);
+        : (this.activeJump?.returnTarget ?? unsettledJumpStart);
     const start =
       this.readCurrentRenditionLocation()?.start ??
       this.current?.start ??
-      (this.rendition.location ? this.normalizeLocation(this.rendition.location).start : null) ??
+      this.rendition.location?.start ??
       null;
     const jumpTarget =
       inheritedReturnTarget ?? (start ? { cfi: start.cfi, href: start.href } : null);
-    const generation = this.beginLocationOperation(false);
+    const generation = this.beginJumpOperation();
     try {
       return await this.displayPercentage(percentage, generation, jumpTarget);
     } finally {
@@ -8157,22 +7647,24 @@ export class ReaderSession {
 
   async jumpToPage(pageNumber: number): Promise<boolean> {
     if (!this.rendition || !Number.isFinite(pageNumber) || pageNumber < 1) return false;
-    if (this.activeTargetCfi !== null) {
-      this.activeTargetCfi = null;
-      this.renderAllLoadedMarks();
-    }
+    const unsettledJumpStart =
+      this.pendingNavigations[0] &&
+      !this.pendingNavigations[0].aborted &&
+      this.pendingNavigations[0].origin === 'jump'
+        ? this.pendingNavigations[0].initialStart
+        : null;
     const inheritedReturnTarget =
       this.pendingJumpOperation?.origin === 'jump'
         ? this.pendingJumpOperation.returnTarget
-        : (this.activeJump?.returnTarget ?? null);
+        : (this.activeJump?.returnTarget ?? unsettledJumpStart);
     const start =
       this.readCurrentRenditionLocation()?.start ??
       this.current?.start ??
-      (this.rendition.location ? this.normalizeLocation(this.rendition.location).start : null) ??
+      this.rendition.location?.start ??
       null;
     const jumpTarget =
       inheritedReturnTarget ?? (start ? { cfi: start.cfi, href: start.href } : null);
-    const generation = this.beginLocationOperation(false);
+    const generation = this.beginJumpOperation();
     const initialViewport = this.viewportSize;
     const initialResizeRevision = this.resizeRevision;
     this.activeJump = {
@@ -8226,10 +7718,15 @@ export class ReaderSession {
 
   hasPendingUserNavigation(): boolean {
     return (
-      this.hasPendingTurnSequence() ||
-      this.pendingLinkOperation !== null ||
-      this.activeJump?.suppressIntermediate === true ||
-      this.pendingJumpOperation?.origin === 'jump'
+      this.pendingNavigations.some((operation) => !operation.aborted) ||
+      (this.pendingLinkOperation !== null &&
+        this.isCurrentLocationOperation(this.pendingLinkOperation.generation)) ||
+      (this.activeJump !== null &&
+        this.activeJump.suppressIntermediate &&
+        this.isCurrentLocationOperation(this.activeJump.generation)) ||
+      (this.pendingJumpOperation !== null &&
+        this.pendingJumpOperation.origin === 'jump' &&
+        this.isCurrentLocationOperation(this.pendingJumpOperation.generation))
     );
   }
 
@@ -8267,15 +7764,25 @@ export class ReaderSession {
         previous.hyphenation !== value.hyphenation);
     const tokensChanged = this.appliedThemeKey !== null && this.appliedThemeKey !== nextThemeKey;
     const nextCss = this.buildThemeCss(value, palette);
-    const nextMarksCss = this.buildMarksCss(palette);
+    const nextHighlightStyleKey = JSON.stringify({
+      highlight: palette.highlight,
+      searchHighlight: palette.searchHighlight,
+    });
+    const highlightsNeedUpdate =
+      previous !== null &&
+      (this.highlightsBySection.size > 0 ||
+        this.unscopedHighlightCfis.length > 0 ||
+        this.searchHighlight !== null) &&
+      (previous.mode !== value.mode ||
+        tokensChanged ||
+        this.highlightStyleKey !== nextHighlightStyleKey);
     const themeChanged =
       !previous ||
       previous.mode !== value.mode ||
       tokensChanged ||
       layoutChanged ||
-      nextCss !== this.themeCss ||
-      nextMarksCss !== this.marksCss;
-    if (!themeChanged) return;
+      nextCss !== this.themeCss;
+    if (!themeChanged && !highlightsNeedUpdate) return;
     const fontChanged = !previous || previous.fontFamily !== value.fontFamily;
     const deferToPendingNavigation = this.hasPendingNavigation();
     const preReflowGeneration = this.locationGeneration;
@@ -8293,8 +7800,9 @@ export class ReaderSession {
     }
 
     this.themeCss = nextCss;
-    this.marksCss = nextMarksCss;
-    this.syncThemeCss(nextCss, nextMarksCss, value.publisherStyles, layoutChanged);
+    if (themeChanged) {
+      this.syncThemeCss(nextCss, value.publisherStyles, layoutChanged);
+    }
     this.syncHighlightUnderlayStacking();
 
     if (fontChanged) {
@@ -8332,12 +7840,20 @@ export class ReaderSession {
             this.invalidateTextNodeCache();
             this.syncPaginationLayout(value);
           }
+          if (highlightsNeedUpdate) {
+            this.syncActiveHighlights(false);
+          }
           return;
         }
       }
     }
 
-    if (!layoutChanged) return;
+    if (!layoutChanged) {
+      if (highlightsNeedUpdate) {
+        this.syncActiveHighlights(false);
+      }
+      return;
+    }
     this.layoutGeneration += 1;
     this.appliedLayoutState = null;
     this.invalidateTextNodeCache();
@@ -8356,6 +7872,8 @@ export class ReaderSession {
     if (deferToPendingNavigation || !preReflowCfi || this.activeTargetOperations > 0) {
       if (!updatedManagerLayout) {
         this.expandActiveViews(rendition);
+      } else {
+        this.syncActiveHighlights(true);
       }
       this.syncVisibleColumnLinks();
       if (deferToPendingNavigation && this.resolveCurrentLocation()?.start.cfi) {
@@ -8363,13 +7881,17 @@ export class ReaderSession {
       }
       return;
     }
+    if (updatedManagerLayout) {
+      this.syncActiveHighlights(true);
+    }
     this.reflowAnchorCfi ??= preReflowCfi;
     this.preserveCfi(this.reflowAnchorCfi, preReflowGeneration);
     this.syncVisibleColumnLinks();
   }
 
   flushPendingNavigation(allowReflow = true): void {
-    if (!this.hasPendingTurnSequence() || !this.rendition || !this.applyRelocation) return;
+    const activeOps = this.pendingNavigations.filter((operation) => !operation.aborted);
+    if (activeOps.length === 0 || !this.rendition || !this.applyRelocation) return;
     let located: Location | undefined = this.readCurrentRenditionLocation() ?? undefined;
     if (!located) {
       const renditionWithInternals = this.rendition as Rendition & {
@@ -8395,16 +7917,40 @@ export class ReaderSession {
       }
     }
     if (!located?.start?.cfi) return;
-    const compareCfi =
-      this.lastReportedUserCfi ?? this.userNavigationStartCfi ?? this.current?.start.cfi ?? null;
+    const firstOp = activeOps[0]!;
+    const settledOps = activeOps.filter((operation) => operation.completed || operation.dispatched);
+    const effectiveOp = settledOps.at(-1) ?? firstOp;
+    const excursionOp = settledOps.find(
+      (operation) => operation.origin === 'jump' || operation.origin === 'link',
+    );
+    const baselineStart =
+      (this.current?.start
+        ? { cfi: this.current.start.cfi, href: this.current.start.href }
+        : null) ?? firstOp.initialStart;
+    const compareCfi = baselineStart?.cfi ?? null;
     const moved = compareCfi ? compareCfi !== located.start.cfi : !this.reflowPending;
-    if (!moved) return;
+    const exactReturn =
+      effectiveOp.origin === 'return' &&
+      effectiveOp.completed &&
+      (effectiveOp.targetCfi === null || effectiveOp.targetCfi === located.start.cfi);
+    if (!moved && !exactReturn) return;
     try {
+      const flushedOp: PendingNavigationOperation = {
+        ...effectiveOp,
+        origin: excursionOp ? excursionOp.origin : effectiveOp.origin,
+        initialStart: baselineStart,
+        dispatched: true,
+        completed: true,
+        completedResizeRevision: this.resizeRevision,
+        reportQueued: true,
+      };
+      const unsettledOps = activeOps.filter(
+        (operation) => !operation.completed && !operation.dispatched,
+      );
       this.pendingReports.length = 0;
-      this.inFlightTurnSequences.length = 0;
-      this.dispatchedTurnSequence = this.turnSequence;
-      this.queuedReportTurnSequence = this.turnSequence;
-      this.pendingReports.push({ id: ++this.nextReportId, turnSequence: this.turnSequence });
+      this.pendingNavigations.length = 0;
+      this.pendingNavigations.push(flushedOp, ...unsettledOps);
+      this.pendingReports.push({ id: ++this.nextReportId, operation: flushedOp });
       this.applyRelocation(located, allowReflow);
     } catch {
       // Ignore flush errors when tearing down an incomplete rendition.
@@ -8424,8 +7970,6 @@ export class ReaderSession {
       this.rendition as unknown as { starting?: { resolve?: () => void } } | null
     )?.starting?.resolve?.();
     this.locationGeneration += 1;
-    this.navigationIntentSeq += 1;
-    this.deferredSectionUnloads.clear();
     this.activeNavigationGeneration = null;
     this.synchronousNavigationDepth = 0;
     this.fontGeneration += 1;
@@ -8437,11 +7981,6 @@ export class ReaderSession {
     this.handlingResizedEvent = false;
     this.pendingStageRecoveryPromise = null;
     this.illustrationGeneration += 1;
-    this.dispatchedTurnSequence = this.turnSequence;
-    this.resolvedTurnSequence = this.turnSequence;
-    this.queuedReportTurnSequence = this.turnSequence;
-    this.pageTurnTargetSequence = this.turnSequence;
-    this.inFlightTurnSequences.length = 0;
     this.pendingReports.length = 0;
     this.appliedLayoutState = null;
     this.invalidateTextNodeCache();
@@ -8513,7 +8052,10 @@ export class ReaderSession {
       }
     }
     this.keydownDocuments.clear();
-    this.renderedViews.clear();
+    for (const view of [...this.activeViews.keys()]) {
+      this.disposeHighlightView(view);
+    }
+    this.resizingViews.clear();
     this.pendingSelectionCancels.clear();
     this.rendition?.destroy();
     this.resizeObserver?.disconnect();
@@ -8555,25 +8097,24 @@ export class ReaderSession {
     this.suppressClickUntil = 0;
     this.cancelMouseClickUntil = 0;
     this.onLocation = null;
-    this.onOpenAnnotation = null;
     this.onSelection = undefined;
     this.current = null;
+    this.lastDisplayAborted = false;
     this.initialRestoreReportedCfi = null;
-    this.resetUserNavigationMetadata();
+    this.suppressUserReportBindingCount = 0;
     this.pendingLinkOperation = null;
     this.inResizeExecution = false;
     this.activeJump = null;
     this.pendingJumpOperation = null;
     this.settledJumpLocation = null;
+    this.clearPendingUserNavigation(true);
     this.appearance = null;
     this.themeCss = '';
-    this.marksCss = '';
     this.appliedThemeKey = null;
     this.paletteCache.clear();
-    this.highlights = [];
+    this.highlightStyleKey = null;
     this.highlightsBySection.clear();
-    this.unscopedHighlights = [];
-    this.activeTargetCfi = null;
+    this.unscopedHighlightCfis = [];
     this.searchHighlight = null;
     this.reflowPending = false;
     this.reflowAnchorCfi = null;
@@ -8651,20 +8192,6 @@ export class ReaderSession {
     }
   }
 
-  private isContentsMountedInRendition(contents: Contents): boolean {
-    const rendition = this.rendition as
-      (Rendition & { getContents?: () => Contents | Contents[] }) | null;
-    if (!rendition || typeof rendition.getContents !== 'function') return false;
-    const raw = rendition.getContents();
-    const list = Array.isArray(raw) ? raw : raw ? [raw] : [];
-    if (!list.includes(contents)) return false;
-    const frame =
-      (contents.window?.frameElement as Node | null | undefined) ??
-      this.contentsFrames.get(contents);
-    const container = this.bindEpubContainer(contents);
-    return !container || !frame || container.contains(frame);
-  }
-
   private isContentsAlive(contents: Contents): boolean {
     if (!this.rendition || this.unloadedContents.has(contents)) return false;
     const frame =
@@ -8682,24 +8209,18 @@ export class ReaderSession {
     }
   }
 
-  private isViewAlive(view: EpubLifecycleView): boolean {
-    if (
-      !this.rendition ||
-      !view.element ||
-      !view.contents ||
-      view.displayed === false ||
-      this.viewLiveness.get(view)?.() === false
-    ) {
+  private isViewAlive(view: EpubHighlightView): boolean {
+    if (!this.rendition || !view.element || !view.contents || view.displayed === false) {
       return false;
     }
     const container = this.bindEpubContainer(view.contents as unknown as Contents);
     if (container && !container.contains(view.element)) return false;
     const rendition = this.rendition as unknown as {
       views?: () =>
-        | EpubLifecycleView[]
+        | EpubHighlightView[]
         | {
-            indexOf?: (item: EpubLifecycleView) => number;
-            forEach?: (callback: (item: EpubLifecycleView) => void) => void;
+            indexOf?: (item: EpubHighlightView) => number;
+            forEach?: (callback: (item: EpubHighlightView) => void) => void;
           };
     };
     if (typeof rendition.views === 'function') {
@@ -8717,27 +8238,291 @@ export class ReaderSession {
     return true;
   }
 
-  private disposeLifecycleView(view: EpubLifecycleView | undefined): void {
-    if (!view || typeof view !== 'object') return;
-    this.renderedViews.delete(view);
-    this.viewSectionReleases.get(view)?.();
-    if (view.contents) {
-      this.cleanupContents(view.contents as unknown as Contents);
+  private resolveViewSectionIndex(
+    view: EpubHighlightView,
+    section?: { index?: number },
+  ): number | null {
+    const index =
+      view.index ?? section?.index ?? view.section?.index ?? view.contents?.sectionIndex;
+    return typeof index === 'number' && Number.isFinite(index) ? index : null;
+  }
+
+  private registerHighlightView(
+    view: EpubHighlightView,
+    section?: { index?: number },
+  ): ActiveHighlightViewState {
+    const sectionIndex = this.resolveViewSectionIndex(view, section);
+    const contents = (view.contents as unknown as Contents | undefined) ?? null;
+    if (contents) {
+      this.unloadedContents.delete(contents);
+      const frame = contents.window?.frameElement as Node | null | undefined;
+      if (frame) this.contentsFrames.set(contents, frame);
+    }
+    const existing = this.activeViews.get(view);
+    if (existing) {
+      if (sectionIndex !== null) existing.sectionIndex = sectionIndex;
+      if (contents) existing.contents = contents;
+      return existing;
+    }
+    const onResize =
+      typeof view.on === 'function'
+        ? () => {
+            if (this.resizingViews.has(view) || !this.isViewAlive(view)) return;
+            const currentState = this.activeViews.get(view);
+            if (currentState) this.syncViewHighlights(view, currentState, false);
+          }
+        : null;
+    const state: ActiveHighlightViewState = {
+      sectionIndex,
+      overlay: null,
+      contents,
+      onResize,
+    };
+    this.activeViews.set(view, state);
+    if (onResize) view.on?.('resized', onResize);
+    return state;
+  }
+
+  private collectActiveViews(): void {
+    const rendition = this.rendition as unknown as {
+      views?: () =>
+        EpubHighlightView[] | { forEach?: (callback: (view: EpubHighlightView) => void) => void };
+    } | null;
+    const views = rendition?.views?.();
+    if (!views) return;
+    if (Array.isArray(views)) {
+      for (const view of views) {
+        if (view && this.isViewAlive(view)) this.registerHighlightView(view);
+      }
+      return;
+    }
+    views.forEach?.((view: EpubHighlightView) => {
+      if (view && this.isViewAlive(view)) this.registerHighlightView(view);
+    });
+  }
+
+  private handleViewRendered(
+    section: { index?: number } | undefined,
+    view: EpubHighlightView | undefined,
+  ): void {
+    this.cleanupDetachedContents();
+    for (const existingView of [...this.activeViews.keys()]) {
+      if (existingView !== view && !this.isViewAlive(existingView)) {
+        this.disposeHighlightView(existingView);
+      }
+    }
+    if (!view || !this.isViewAlive(view)) return;
+    const doc = view.contents?.document;
+    if (
+      doc &&
+      !this.savedLightInlineStyles.has(doc) &&
+      (this.appearance?.mode ?? 'light') === 'light' &&
+      this.appearance?.publisherStyles !== false
+    ) {
+      this.syncLightPublisherSurfaces(doc, this.resolvePalette('light'));
+    }
+    const state = this.registerHighlightView(view, section);
+    this.syncViewHighlights(view, state, true);
+  }
+
+  private syncActiveHighlights(checkResize: boolean): void {
+    this.collectActiveViews();
+    for (const [view, state] of [...this.activeViews.entries()]) {
+      if (!this.isViewAlive(view)) {
+        this.disposeHighlightView(view);
+        continue;
+      }
+      this.syncViewHighlights(view, state, checkResize);
     }
   }
 
-  private async prepareContents(contents: Contents): Promise<void> {
-    if (this.unloadedContents.has(contents) && this.isContentsMountedInRendition(contents)) {
-      this.unloadedContents.delete(contents);
+  private getHighlightCfisForSection(sectionIndex: number | null): readonly string[] {
+    const scoped = sectionIndex !== null ? this.highlightsBySection.get(sectionIndex) : undefined;
+    if (!scoped || scoped.length === 0) return this.unscopedHighlightCfis;
+    if (this.unscopedHighlightCfis.length === 0) return scoped;
+    return [...scoped, ...this.unscopedHighlightCfis];
+  }
+
+  private syncViewHighlights(
+    view: EpubHighlightView,
+    state: ActiveHighlightViewState,
+    checkResize: boolean,
+  ): void {
+    const cfis = this.getHighlightCfisForSection(state.sectionIndex);
+    const activeSearchCfi =
+      state.sectionIndex !== null && this.searchHighlight?.sectionIndex === state.sectionIndex
+        ? this.searchHighlight.cfi
+        : null;
+    if (!view.element || !view.contents || (cfis.length === 0 && activeSearchCfi === null)) {
+      state.overlay?.remove();
+      state.overlay = null;
+      return;
     }
-    if (typeof contents.sectionIndex === 'number') {
-      const section = this.getSpine().sections[contents.sectionIndex];
-      if (section) {
-        this.getSectionLease(section).transientOwned = false;
+    if (checkResize && view.contents.resizeCheck) {
+      this.resizingViews.add(view);
+      try {
+        view.contents.resizeCheck();
+      } catch {
+        // Contents.resizeCheck can throw when a document is unloading or lacks Range layout metrics.
+      } finally {
+        this.resizingViews.delete(view);
+      }
+      if (!this.isViewAlive(view)) {
+        this.disposeHighlightView(view);
+        return;
       }
     }
+    this.renderViewHighlights(view, state, cfis, activeSearchCfi);
+  }
+
+  private renderViewHighlights(
+    view: EpubHighlightView,
+    state: ActiveHighlightViewState,
+    cfis: readonly string[],
+    activeSearchCfi: string | null = null,
+  ): void {
+    const container = view.element;
+    const contents = view.contents;
+    if (!container || !contents) return;
+
+    const containerRect = container.getBoundingClientRect?.();
+    const iframeRect = view.iframe?.getBoundingClientRect?.();
+    const offsetLeft = iframeRect && containerRect ? iframeRect.left - containerRect.left : 0;
+    const offsetTop = iframeRect && containerRect ? iframeRect.top - containerRect.top : 0;
+    const overlayWidth = Math.max(
+      iframeRect?.width ?? 0,
+      view.iframe?.scrollWidth ?? 0,
+      container.scrollWidth ?? 0,
+      Number.parseFloat(view.iframe?.style.width ?? '') || 0,
+      Number.parseFloat(container.style.width ?? '') || 0,
+    );
+    const overlayHeight = Math.max(
+      iframeRect?.height ?? 0,
+      view.iframe?.scrollHeight ?? 0,
+      container.scrollHeight ?? 0,
+      Number.parseFloat(view.iframe?.style.height ?? '') || 0,
+      Number.parseFloat(container.style.height ?? '') || 0,
+    );
+    const scrollX = contents.window?.scrollX ?? 0;
+    const scrollY = contents.window?.scrollY ?? 0;
+
+    const resolveMarkRects = (cfi: string): DOMRect[] | null => {
+      let range: Range | null | undefined;
+      try {
+        range = contents.range(cfi);
+      } catch {
+        return null;
+      }
+      if (!range) return null;
+      let rects: DOMRect[];
+      try {
+        rects = filterClientRects(Array.from(range.getClientRects()));
+      } catch {
+        return null;
+      }
+      return rects.length > 0 ? rects : null;
+    };
+
+    const marks: Array<{ cfi: string; rects: DOMRect[]; searchMatch: boolean }> = [];
+    for (const cfi of cfis) {
+      const rects = resolveMarkRects(cfi);
+      if (rects) {
+        marks.push({ cfi, rects, searchMatch: false });
+      }
+    }
+    if (activeSearchCfi) {
+      const searchRects = resolveMarkRects(activeSearchCfi);
+      if (searchRects) {
+        marks.push({ cfi: activeSearchCfi, rects: searchRects, searchMatch: true });
+      }
+    }
+
+    if (marks.length === 0) {
+      state.overlay?.remove();
+      state.overlay = null;
+      return;
+    }
+
+    const doc = container.ownerDocument;
+    const overlay = state.overlay ?? doc.createElementNS(SVG_NS, 'svg');
+    overlay.classList.add('turnleaf-highlight-layer');
+    overlay.setAttribute('aria-hidden', 'true');
+    overlay.setAttribute('focusable', 'false');
+    overlay.setAttribute('pointer-events', 'none');
+    overlay.style.position = 'absolute';
+    overlay.style.top = `${offsetTop}px`;
+    overlay.style.left = `${offsetLeft}px`;
+    overlay.style.width = overlayWidth > 0 ? `${overlayWidth}px` : '100%';
+    overlay.style.height = overlayHeight > 0 ? `${overlayHeight}px` : '100%';
+    overlay.style.pointerEvents = 'none';
+    overlay.style.zIndex = '0';
+    if (view.iframe) {
+      view.iframe.style.position = 'relative';
+      view.iframe.style.zIndex = '1';
+      view.iframe.style.backgroundColor = 'transparent';
+    }
+
+    const palette = this.resolvePalette(this.appearance?.mode ?? 'light');
+    const highlightStyles = palette.highlight;
+    const searchHighlightStyles = palette.searchHighlight;
+    this.highlightStyleKey = JSON.stringify({
+      highlight: highlightStyles,
+      searchHighlight: searchHighlightStyles,
+    });
+
+    const fragment = doc.createDocumentFragment();
+    for (const mark of marks) {
+      const group = doc.createElementNS(SVG_NS, 'g');
+      group.classList.add('turnleaf-highlight');
+      if (mark.searchMatch) {
+        group.classList.add('turnleaf-search-highlight');
+        group.dataset.searchMatch = 'true';
+      }
+      group.dataset.epubcfi = mark.cfi;
+      const styles = mark.searchMatch ? searchHighlightStyles : highlightStyles;
+      for (const [attr, attrValue] of Object.entries(styles)) {
+        group.setAttribute(attr, attrValue);
+      }
+      group.style.mixBlendMode = styles['mix-blend-mode'];
+      for (const rect of mark.rects) {
+        const node = doc.createElementNS(SVG_NS, 'rect');
+        node.setAttribute('x', String(rect.left + scrollX));
+        node.setAttribute('y', String(rect.top + scrollY));
+        node.setAttribute('width', String(rect.width));
+        node.setAttribute('height', String(rect.height));
+        group.appendChild(node);
+      }
+      fragment.appendChild(group);
+    }
+
+    overlay.replaceChildren(fragment);
+    if (overlay.parentNode !== container) {
+      container.appendChild(overlay);
+    }
+    state.overlay = overlay;
+  }
+
+  private disposeHighlightView(view: EpubHighlightView | undefined): void {
+    if (!view) return;
+    this.resizingViews.delete(view);
+    const state = this.activeViews.get(view);
+    if (state) {
+      if (state.onResize) view.off?.('resized', state.onResize);
+      state.overlay?.remove();
+      state.overlay = null;
+      this.activeViews.delete(view);
+      if (state.contents) this.cleanupContents(state.contents);
+    }
+    if (view.contents) this.cleanupContents(view.contents as unknown as Contents);
+  }
+
+  private frameTitle(): string {
+    return this.title.trim() || 'Book content';
+  }
+
+  private async prepareContents(contents: Contents): Promise<void> {
     const readiness = this.getContentReadiness(contents);
-    const frame = contents.window?.frameElement as Node | null | undefined;
+    const frame = contents.window?.frameElement;
     if (frame) this.contentsFrames.set(contents, frame);
     disableEpubSelectionListeners(contents as unknown as EpubRuntimeContents);
     const preHardeningLinks = this.contentLinkStates.get(contents);
@@ -8750,6 +8535,7 @@ export class ReaderSession {
     this.wrapContentsDestroy(contents);
     this.hardeningContents.add(contents);
     try {
+      if (frame) frame.setAttribute('title', this.frameTitle());
       this.instrumentContentsWritingMode(contents as EpubContentsInternal);
       const mutableContents = contents as Contents & {
         textWidth?: (() => number) & { _isMockFunction?: boolean };
@@ -8779,7 +8565,6 @@ export class ReaderSession {
       this.syncRenderedViewWritingMode(contents);
       this.refreshViewForContents(contents);
       this.registerContentFocusAndLinks(contents);
-      this.renderContentsMarks(contents);
       this.clearDefaultLinkHandlers(contents);
       await this.applyFontsToDocumentBeforeDisplay(contents);
       if (!this.isContentsAlive(contents)) return;
@@ -8797,7 +8582,7 @@ export class ReaderSession {
     if (!state) return;
     for (let i = 0; i < state.links.length; i += 1) {
       const link = state.links[i]!;
-      if (link.localName !== 'button' && 'onclick' in link) {
+      if ('onclick' in link) {
         link.onclick = null;
       }
     }
@@ -8832,8 +8617,8 @@ export class ReaderSession {
       if (this.destroyed || !this.isContentsAlive(contents)) return;
       this.sanitizedDocuments.add(doc);
     }
-    if (this.themeCss || this.marksCss) {
-      this.applyThemeCssToDocument(doc, this.themeCss, this.marksCss);
+    if (this.themeCss) {
+      this.applyThemeCssToDocument(doc, this.themeCss);
     }
     const publisherStyles = this.appearance?.publisherStyles !== false;
     this.restoreLightPublisherSurfaces(doc);
@@ -8939,12 +8724,11 @@ export class ReaderSession {
       const originalFormat = layout.format.bind(layout);
       layout.format = (contents: Contents, section?: unknown, axis?: string) => {
         if (
-          (this.themeCss || this.marksCss) &&
+          this.themeCss &&
           contents?.document &&
-          (!contents.document.getElementById(TURNLEAF_STYLE_ID) ||
-            (this.marksCss && !contents.document.getElementById(TURNLEAF_MARKS_STYLE_ID)))
+          !contents.document.getElementById(TURNLEAF_STYLE_ID)
         ) {
-          this.applyThemeCssToDocument(contents.document, this.themeCss, this.marksCss);
+          this.applyThemeCssToDocument(contents.document, this.themeCss);
         }
         this.wrapContentsColumns(contents);
         const mode = syncDocumentWritingMode(contents?.document);
@@ -9636,7 +9420,6 @@ export class ReaderSession {
     });
 
     document.body?.querySelectorAll<HTMLElement>('*').forEach((element) => {
-      if (element.classList.contains(TURNLEAF_DOM_MARK_CLASS)) return;
       if (!enabled) {
         const inlineStyle = element.getAttribute('style');
         if (inlineStyle !== null) {
@@ -10007,7 +9790,6 @@ export class ReaderSession {
     for (const element of body.querySelectorAll<HTMLElement>('*')) {
       const tag = element.localName.toLowerCase();
       if (LIGHT_NON_SURFACE_TAGS.has(tag)) continue;
-      if (element.classList.contains(TURNLEAF_DOM_MARK_CLASS)) continue;
       if (element.closest('svg, img, video, canvas, audio, a[href]')) continue;
 
       const parentState =
@@ -10156,26 +9938,20 @@ export class ReaderSession {
     }
     const createView = manager.createView.bind(manager);
     manager.createView = (...args: unknown[]) => {
-      const candidateSection = args[0];
       const view = createView(...args);
       if (view && typeof view === 'object') {
-        const ownedSection =
-          view.section ??
-          (candidateSection && typeof candidateSection === 'object'
-            ? (candidateSection as ExpandableView['section'])
-            : undefined);
-        this.wrapViewLifecycle(view, ownedSection);
+        this.wrapViewLifecycle(view, args[0]);
       }
       return view;
     };
   }
 
-  private wrapViewLifecycle(view: ExpandableView, ownedSection?: ExpandableView['section']): void {
+  private wrapViewLifecycle(view: ExpandableView, createdSection?: unknown): void {
     const createdDisplayOwned = this.currentDisplayOwnedBySession;
     let destroyed = false;
-    let sectionReleased = false;
     let displayInFlight = false;
     let callerAwaitsDisplay = false;
+    let viewGeneration = 0;
     let owningTurn: ReaderSession['activeTurn'] = null;
     let activeDisplaying: ExpandableRendition['displaying'] = undefined;
     let rejectDestroyed: (reason?: unknown) => void = () => {};
@@ -10184,26 +9960,13 @@ export class ReaderSession {
     });
     destroyedPromise.catch(() => {});
 
-    if (ownedSection) {
-      const lease = this.getSectionLease(ownedSection);
-      lease.viewCount += 1;
-      lease.transientOwned = false;
-    }
-    const releaseViewSection = () => {
-      if (sectionReleased) return;
-      sectionReleased = true;
-      if (ownedSection) {
-        const sectionWithContents = ownedSection as LeaseableSpineSection;
-        const lease = this.getSectionLease(sectionWithContents);
-        lease.viewCount = Math.max(0, lease.viewCount - 1);
-        this.maybeUnloadSection(sectionWithContents, lease);
-      }
-    };
-    this.viewSectionReleases.set(view, releaseViewSection);
-
     const recordTurnAbort = () => {
       if (!owningTurn || this.activeTurn !== owningTurn) return;
-      const candidate = view.section ?? ownedSection;
+      const candidate =
+        view.section ??
+        (createdSection && typeof createdSection === 'object'
+          ? (createdSection as ExpandableView['section'])
+          : undefined);
       if (typeof candidate?.href === 'string' && candidate.href) {
         owningTurn.abortedSection = { href: candidate.href, index: candidate.index };
       }
@@ -10214,6 +9977,16 @@ export class ReaderSession {
       destroyed = true;
       if (!displayInFlight) return;
       recordTurnAbort();
+      if (!callerAwaitsDisplay) {
+        this.cancelNavigationOperation(viewGeneration, true);
+        if (
+          this.pendingLinkOperation &&
+          !this.pendingLinkOperation.displayControlled &&
+          this.pendingLinkOperation.generation === viewGeneration
+        ) {
+          this.pendingLinkOperation = null;
+        }
+      }
       const error = createAbortedViewDisplayError();
       const expandableRendition = this.rendition as unknown as ExpandableRendition | null;
       if (expandableRendition && expandableRendition.displaying === activeDisplaying) {
@@ -10231,13 +10004,9 @@ export class ReaderSession {
     if (typeof view.destroy === 'function') {
       const destroy = view.destroy.bind(view);
       view.destroy = (...args: unknown[]) => {
-        try {
-          abortPendingDisplay();
-          if (view.contents) this.cleanupContents(view.contents);
-          return destroy(...args);
-        } finally {
-          releaseViewSection();
-        }
+        abortPendingDisplay();
+        if (view.contents) this.cleanupContents(view.contents);
+        return destroy(...args);
       };
     }
 
@@ -10250,6 +10019,12 @@ export class ReaderSession {
           createdDisplayOwned ??
           this.displayOperationCount > 0;
         activeDisplaying = (this.rendition as unknown as ExpandableRendition | null)?.displaying;
+        viewGeneration =
+          (activeDisplaying && typeof activeDisplaying === 'object'
+            ? this.displayingGenerations.get(activeDisplaying)
+            : undefined) ??
+          this.pendingNavigations[0]?.generation ??
+          this.locationGeneration;
         let awaitedReadiness: ContentReadiness | undefined;
         displayInFlight = true;
         this.pendingViewWaits.add(abortPendingDisplay);
@@ -10284,30 +10059,31 @@ export class ReaderSession {
   }
 
   private expandStyledView(view: ExpandableView): void {
-    if (view.displayed === false) return;
-    if (view.displayed === true && !view.contents) return;
-    if (view.contents?.document) {
-      syncDocumentWritingMode(view.contents.document);
-    }
+    if (!view.contents || view.displayed === false) return;
+    syncDocumentWritingMode(view.contents.document);
     const manager = (this.rendition as (Rendition & { manager?: EpubManagerInternal }) | null)
       ?.manager;
     if (manager?.layout) {
       this.syncVerticalLayoutMetrics(manager.layout, manager);
     }
+    const highlightView = view as unknown as EpubHighlightView;
+    this.resizingViews.add(highlightView);
     try {
-      (view.contents as unknown as ExpandableContents | undefined)?.resizeCheck?.();
-    } catch {
-      // Contents.resizeCheck can throw when a document is unloading or lacks Range layout metrics.
+      (view.contents as unknown as ExpandableContents).resizeCheck?.();
+      view.expand?.();
+      this.invalidateVisualIndex(view.contents.document);
+      view.pane?.render?.();
+    } finally {
+      this.resizingViews.delete(highlightView);
     }
-    view.expand?.();
-    this.invalidateVisualIndex(view.contents?.document);
-    view.pane?.render?.();
-    if (view.contents) {
-      const state = this.contentLinkStates.get(view.contents);
-      if (state) {
-        state.layoutRevision += 1;
-        state.hasSynced = false;
-      }
+    const state = this.contentLinkStates.get(view.contents);
+    if (state) {
+      state.layoutRevision += 1;
+      state.hasSynced = false;
+    }
+    const highlightState = this.activeViews.get(highlightView);
+    if (highlightState && this.isViewAlive(highlightView)) {
+      this.syncViewHighlights(highlightView, highlightState, false);
     }
   }
 
@@ -10335,30 +10111,20 @@ export class ReaderSession {
   }
 
   private expandActiveViews(rendition: Rendition): void {
+    this.collectActiveViews();
     const expandable = rendition as unknown as ExpandableRendition & {
       manager?: EpubManagerInternal;
     };
     const views = expandable.views?.() ?? expandable.manager?.views;
-    if (views && typeof views.forEach === 'function') {
-      views.forEach((view) => {
-        if (
-          view &&
-          typeof view === 'object' &&
-          view.displayed !== false &&
-          this.viewLiveness.get(view as EpubViewInternal)?.() !== false
-        ) {
-          this.expandStyledView(view as ExpandableView);
-        }
-      });
+    if (!views || typeof views.forEach !== 'function') {
+      this.syncActiveHighlights(true);
       return;
     }
-    for (const view of [...this.renderedViews]) {
-      if (!this.isViewAlive(view)) {
-        this.renderedViews.delete(view);
-        continue;
+    views.forEach((view) => {
+      if (view && typeof view === 'object' && view.displayed !== false) {
+        this.expandStyledView(view as ExpandableView);
       }
-      this.expandStyledView(view as unknown as ExpandableView);
-    }
+    });
   }
 
   private wrapContentsDestroy(contents: Contents): void {
@@ -10507,16 +10273,6 @@ export class ReaderSession {
       this.consumeSuppressedClick(event);
     };
 
-    const handleClick = (event: MouseEvent) => {
-      if (
-        this.pointerGesture?.moved ||
-        Date.now() - this.lastContentScrollAt < RECENT_SCROLL_GUARD_MS
-      ) {
-        return;
-      }
-      this.handleNoteActivation(event, contents);
-    };
-
     const handleDragStart = () => {
       if (this.mouseGesture) {
         this.mouseGesture.aborted = true;
@@ -10553,7 +10309,6 @@ export class ReaderSession {
       if (typeof event.button === 'number' && event.button !== 0) return;
       if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
       const rawTarget = event.target as Element | null;
-      if (rawTarget?.closest?.(`.${NOTE_TRIGGER_CLASS}`)) return;
       const link = rawTarget?.closest?.(FOCUSABLE_LINK_SELECTOR) as HTMLElement | null;
       if (!link) return;
       if (this.hasNonCollapsedSelection(contents)) return;
@@ -10579,7 +10334,6 @@ export class ReaderSession {
       if (event.key !== 'Enter' || event.defaultPrevented || event.repeat) return;
       if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
       const rawTarget = event.target as Element | null;
-      if (rawTarget?.closest?.(`.${NOTE_TRIGGER_CLASS}`)) return;
       const link = rawTarget?.closest?.(FOCUSABLE_LINK_SELECTOR) as HTMLElement | null;
       if (!link) return;
       if (this.hasNonCollapsedSelection(contents)) return;
@@ -10605,7 +10359,6 @@ export class ReaderSession {
 
     doc.addEventListener('click', handleCaptureClick, true);
     doc.addEventListener('click', handleLinkClick, true);
-    doc.addEventListener('click', handleClick);
     doc.addEventListener('dragstart', handleDragStart);
     doc.addEventListener('dragend', handleDragEnd);
     doc.addEventListener('keydown', handleActivationKeyDown, true);
@@ -10637,7 +10390,6 @@ export class ReaderSession {
       clearKeyboardActivation();
       doc.removeEventListener('click', handleCaptureClick, true);
       doc.removeEventListener('click', handleLinkClick, true);
-      doc.removeEventListener('click', handleClick);
       doc.removeEventListener('dragstart', handleDragStart);
       doc.removeEventListener('dragend', handleDragEnd);
       doc.removeEventListener('keydown', handleActivationKeyDown, true);
@@ -10655,533 +10407,6 @@ export class ReaderSession {
         fonts.removeEventListener('loadingerror', handleFontLayout);
       }
     });
-  }
-
-  private handleNoteActivation(event: Event, contents?: Contents): boolean {
-    const target = event.target as Element | null;
-    const noteControl = target?.closest?.(
-      `.${NOTE_TRIGGER_CLASS}, mark.${TURNLEAF_DOM_MARK_CLASS}[data-has-note="true"]`,
-    );
-    if (!noteControl) return false;
-    if (!noteControl.classList.contains(NOTE_TRIGGER_CLASS)) {
-      if (this.hasNonCollapsedSelection(contents)) return true;
-      const inlineLink = target?.closest?.('a, area') ?? null;
-      if (
-        inlineLink &&
-        (inlineLink.hasAttribute('href') || inlineLink.hasAttribute('xlink:href'))
-      ) {
-        return false;
-      }
-    }
-    if (!this.handledNoteEvents.has(event)) {
-      this.handledNoteEvents.add(event);
-      const annotationId = noteControl.getAttribute('data-annotation-id') ?? '';
-      if (annotationId) this.onOpenAnnotation?.(annotationId);
-    }
-    return true;
-  }
-
-  private getAllLoadedContents(): Contents[] {
-    const seen = new Set<Contents>();
-    const list: Contents[] = [];
-    for (const item of [...this.getActiveContents(), ...this.trackedContents]) {
-      if (item && !seen.has(item) && this.isContentsAlive(item)) {
-        seen.add(item);
-        list.push(item);
-      }
-    }
-    return list;
-  }
-
-  private findContentsForSpineIndex(spineIndex: number | null): Contents | null {
-    const all = this.getAllLoadedContents();
-    if (spineIndex !== null) {
-      const exact = all.find((item) => item.sectionIndex === spineIndex);
-      if (exact) return exact;
-      const currentIndex =
-        this.current?.start?.index ??
-        (this.rendition?.location?.start as { index?: number } | undefined)?.index;
-      if (currentIndex === undefined ? spineIndex === 0 : currentIndex === spineIndex) {
-        const untagged = all.find((item) => item.sectionIndex === undefined);
-        return untagged ?? null;
-      }
-      return null;
-    }
-    return this.getActiveContents()[0] ?? all[0] ?? null;
-  }
-
-  private resolveContentsSectionIndex(contents: Contents): number | null {
-    if (typeof contents.sectionIndex === 'number') return contents.sectionIndex;
-    const views = (this.rendition as unknown as { views?: () => unknown } | null)?.views?.();
-    let matchedIndex: number | null = null;
-    const visit = (view: EpubLifecycleView | undefined) => {
-      if (!view || matchedIndex !== null) return;
-      if ((view.contents as unknown) === contents) {
-        if (typeof view.index === 'number') matchedIndex = view.index;
-        else if (typeof view.section?.index === 'number') matchedIndex = view.section.index;
-      }
-    };
-    if (Array.isArray(views)) {
-      for (const view of views) visit(view as EpubLifecycleView);
-    } else if (views && typeof (views as { forEach?: unknown }).forEach === 'function') {
-      (views as { forEach: (cb: (view: EpubLifecycleView) => void) => void }).forEach(visit);
-    }
-    return matchedIndex;
-  }
-
-  private renderAllLoadedMarks(): void {
-    for (const contents of this.getAllLoadedContents()) {
-      this.renderContentsMarks(contents);
-    }
-  }
-
-  private renderContentsMarks(contents: Contents): void {
-    const doc = contents.document;
-    const body = findDocumentBody(doc);
-    if (!doc || !body) return;
-
-    const sectionIndex = this.resolveContentsSectionIndex(contents);
-    const candidateHighlights =
-      sectionIndex === null
-        ? this.highlights
-        : [...(this.highlightsBySection.get(sectionIndex) ?? []), ...this.unscopedHighlights];
-    const hasActiveTargetForSection =
-      this.activeTargetCfi !== null &&
-      (sectionIndex === null ||
-        (() => {
-          const parsedTarget = parseCfiSpineIndex(this.activeTargetCfi!);
-          return parsedTarget === null || parsedTarget === sectionIndex;
-        })());
-    const hasSearchForSection =
-      this.searchHighlight !== null &&
-      (sectionIndex === null ||
-        this.searchHighlight.sectionIndex === null ||
-        this.searchHighlight.sectionIndex === sectionIndex);
-
-    const hadExistingMarks =
-      typeof body.querySelector === 'function' &&
-      body.querySelector(`.${TURNLEAF_DOM_MARK_CLASS}`) !== null;
-    if (
-      !hadExistingMarks &&
-      candidateHighlights.length === 0 &&
-      !hasActiveTargetForSection &&
-      !hasSearchForSection
-    ) {
-      return;
-    }
-
-    const activeEl = doc.activeElement as Element | null;
-    const focusedTriggerId = activeEl?.classList?.contains(NOTE_TRIGGER_CLASS)
-      ? (activeEl.getAttribute('data-annotation-id') ?? null)
-      : null;
-    const hadTargetFocus = Boolean(activeEl?.hasAttribute?.(JUMP_TARGET_ATTR));
-    const hadNoteTriggers =
-      hadExistingMarks &&
-      typeof body.querySelector === 'function' &&
-      body.querySelector(`.${NOTE_TRIGGER_CLASS}`) !== null;
-
-    unwrapTurnleafMarks(body);
-
-    const sliceSpecsByNode = new Map<Text, TextSliceSpec[]>();
-    const noteIdsByHighlight = new Map<number, string>();
-    let matchedJumpHighlightIndex: number | null = null;
-    let noteCounter = 0;
-
-    const addSlice = (spec: TextSliceSpec): void => {
-      const list = sliceSpecsByNode.get(spec.node);
-      if (list) list.push(spec);
-      else sliceSpecsByNode.set(spec.node, [spec]);
-    };
-
-    const nextUniqueNoteId = (): string => {
-      let candidate = `turnleaf-note-${noteCounter}`;
-      noteCounter += 1;
-      while (typeof doc.getElementById === 'function' && doc.getElementById(candidate)) {
-        candidate = `turnleaf-note-${noteCounter}`;
-        noteCounter += 1;
-      }
-      return candidate;
-    };
-
-    for (let index = 0; index < candidateHighlights.length; index += 1) {
-      const highlight = candidateHighlights[index]!;
-      const parsed = parseCfiParts(highlight.cfi);
-      if (
-        sectionIndex !== null &&
-        parsed?.spineIndex !== null &&
-        parsed !== null &&
-        parsed.spineIndex !== sectionIndex
-      ) {
-        continue;
-      }
-      const range = this.resolveCleanCfiRange(highlight.cfi, contents);
-      if (!range || range.collapsed) continue;
-      const slices = collectRangeTextSlices(doc, range);
-      if (slices.length === 0) continue;
-
-      if (highlight.note?.trim()) {
-        noteIdsByHighlight.set(index, nextUniqueNoteId());
-      }
-      const isJumpTargetHighlight = this.activeTargetCfi === highlight.cfi;
-      if (isJumpTargetHighlight) matchedJumpHighlightIndex = index;
-
-      for (let s = 0; s < slices.length; s += 1) {
-        const slice = slices[s]!;
-        addSlice({
-          node: slice.node,
-          start: slice.start,
-          end: slice.end,
-          highlightIndex: index,
-          isLastHighlightSegment: s === slices.length - 1,
-          isJumpTarget: isJumpTargetHighlight && s === 0,
-          isSearchMatch: false,
-        });
-      }
-    }
-
-    let standaloneEmptyTargetContainer: Element | null = null;
-    if (this.activeTargetCfi && matchedJumpHighlightIndex === null) {
-      const parsedTarget = parseCfiParts(this.activeTargetCfi);
-      const inThisSection =
-        sectionIndex === null ||
-        parsedTarget === null ||
-        parsedTarget.spineIndex === null ||
-        parsedTarget.spineIndex === sectionIndex;
-      if (inThisSection) {
-        const targetRange = this.resolveCleanCfiRange(this.activeTargetCfi, contents);
-        if (targetRange) {
-          const targetSlices = targetRange.collapsed
-            ? (() => {
-                const single = expandCollapsedTargetSlice(doc, targetRange);
-                return single ? [single] : [];
-              })()
-            : collectRangeTextSlices(doc, targetRange);
-          if (targetSlices.length > 0) {
-            for (let s = 0; s < targetSlices.length; s += 1) {
-              const slice = targetSlices[s]!;
-              addSlice({
-                node: slice.node,
-                start: slice.start,
-                end: slice.end,
-                highlightIndex: null,
-                isLastHighlightSegment: false,
-                isJumpTarget: s === 0,
-                isSearchMatch: false,
-              });
-            }
-          } else {
-            standaloneEmptyTargetContainer =
-              targetRange.startContainer.nodeType === Node.ELEMENT_NODE
-                ? (targetRange.startContainer as Element)
-                : targetRange.startContainer.parentElement;
-          }
-        }
-      }
-    }
-
-    if (this.searchHighlight) {
-      const inThisSection =
-        sectionIndex === null ||
-        this.searchHighlight.sectionIndex === null ||
-        this.searchHighlight.sectionIndex === sectionIndex;
-      if (inThisSection) {
-        const searchRange = this.resolveCleanCfiRange(this.searchHighlight.cfi, contents);
-        if (searchRange) {
-          const searchSlices = searchRange.collapsed
-            ? (() => {
-                const single = expandCollapsedTargetSlice(doc, searchRange);
-                return single ? [single] : [];
-              })()
-            : collectRangeTextSlices(doc, searchRange);
-          for (const slice of searchSlices) {
-            addSlice({
-              node: slice.node,
-              start: slice.start,
-              end: slice.end,
-              highlightIndex: null,
-              isLastHighlightSegment: false,
-              isJumpTarget: false,
-              isSearchMatch: true,
-            });
-          }
-        }
-      }
-    }
-
-    const sortedNodes = [...sliceSpecsByNode.keys()].sort((a, b) =>
-      a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING ? 1 : -1,
-    );
-
-    let jumpTargetApplied = false;
-    for (const textNode of sortedNodes) {
-      const specs = sliceSpecsByNode.get(textNode);
-      if (!specs?.length || !textNode.parentNode) continue;
-
-      const boundaries = [...new Set(specs.flatMap((spec) => [spec.start, spec.end]))].sort(
-        (a, b) => a - b,
-      );
-      const atomicSegments: Array<{
-        start: number;
-        end: number;
-        highlightIndex: number | null;
-        endingHighlights: number[];
-        isJumpTarget: boolean;
-        isSearchMatch: boolean;
-      }> = [];
-
-      for (let b = 0; b < boundaries.length - 1; b += 1) {
-        const segStart = boundaries[b]!;
-        const segEnd = boundaries[b + 1]!;
-        if (segEnd <= segStart) continue;
-        const covering = specs.filter((spec) => spec.start <= segStart && spec.end >= segEnd);
-        if (covering.length === 0) continue;
-        let primaryHighlight: number | null = null;
-        const endingHighlights: number[] = [];
-        let segIsJump = false;
-        let segIsSearchMatch = false;
-        for (const spec of covering) {
-          if (spec.highlightIndex !== null) {
-            primaryHighlight = spec.highlightIndex;
-            if (spec.isLastHighlightSegment && spec.end === segEnd) {
-              endingHighlights.push(spec.highlightIndex);
-            }
-          }
-          if (spec.isJumpTarget && spec.start === segStart) {
-            segIsJump = true;
-          }
-          if (spec.isSearchMatch) {
-            segIsSearchMatch = true;
-          }
-        }
-        atomicSegments.push({
-          start: segStart,
-          end: segEnd,
-          highlightIndex: primaryHighlight,
-          endingHighlights,
-          isJumpTarget: segIsJump,
-          isSearchMatch: segIsSearchMatch,
-        });
-      }
-
-      for (let i = atomicSegments.length - 1; i >= 0; i -= 1) {
-        const seg = atomicSegments[i]!;
-        if (seg.end < textNode.data.length) {
-          textNode.splitText(seg.end);
-        }
-        const targetSlice = seg.start > 0 ? textNode.splitText(seg.start) : textNode;
-        const parent = targetSlice.parentNode;
-        if (!parent) continue;
-
-        const mark = createEpubElement(doc, 'mark');
-        mark.className = seg.isSearchMatch
-          ? `${TURNLEAF_DOM_MARK_CLASS} turnleaf-search-highlight`
-          : TURNLEAF_DOM_MARK_CLASS;
-        if (seg.isSearchMatch && this.searchHighlight) {
-          mark.setAttribute('data-search-match', 'true');
-          mark.setAttribute('data-epubcfi', this.searchHighlight.cfi);
-        }
-
-        if (seg.highlightIndex !== null) {
-          const highlight = candidateHighlights[seg.highlightIndex]!;
-          mark.setAttribute('data-annotation-cfi', highlight.cfi);
-          if (highlight.id) mark.setAttribute('data-annotation-id', highlight.id);
-          const noteId = noteIdsByHighlight.get(seg.highlightIndex);
-          if (noteId) {
-            mark.setAttribute('data-has-note', 'true');
-            mark.setAttribute('aria-details', noteId);
-          }
-        }
-
-        if (seg.isJumpTarget && !jumpTargetApplied) {
-          jumpTargetApplied = true;
-          mark.setAttribute('tabindex', '-1');
-          mark.setAttribute(JUMP_TARGET_ATTR, '');
-          if (this.activeTargetCfi && !mark.hasAttribute('data-annotation-cfi')) {
-            mark.setAttribute('data-annotation-cfi', this.activeTargetCfi);
-          }
-        }
-
-        parent.insertBefore(mark, targetSlice);
-        mark.appendChild(targetSlice);
-
-        let insertAfter: Node = mark;
-        for (const endingIdx of seg.endingHighlights) {
-          const highlight = candidateHighlights[endingIdx]!;
-          const noteText = highlight.note?.trim() ?? '';
-          const noteId = noteIdsByHighlight.get(endingIdx);
-          if (!noteText || !noteId) continue;
-
-          const noteSpan = createEpubElement(doc, 'span');
-          noteSpan.id = noteId;
-          noteSpan.className = `${TURNLEAF_DOM_MARK_CLASS} ${INLINE_NOTE_CLASS}`;
-          noteSpan.setAttribute('role', 'note');
-          noteSpan.setAttribute('aria-label', `${t('reader.annotations.note')}: ${noteText}`);
-          if (highlight.id) noteSpan.setAttribute('data-annotation-id', highlight.id);
-
-          const triggerBtn = createEpubElement(doc, 'button');
-          triggerBtn.type = 'button';
-          triggerBtn.className = `${TURNLEAF_DOM_MARK_CLASS} ${NOTE_TRIGGER_CLASS}`;
-          triggerBtn.setAttribute('aria-details', noteId);
-          const excerptText = highlight.excerpt?.trim() ?? '';
-          triggerBtn.setAttribute(
-            'aria-label',
-            excerptText
-              ? t('reader.annotations.editNoteAriaLabel', { excerpt: excerptText })
-              : `${t('reader.annotations.editNote')}: ${noteText}`,
-          );
-          triggerBtn.setAttribute('data-annotation-cfi', highlight.cfi);
-          if (highlight.id) triggerBtn.setAttribute('data-annotation-id', highlight.id);
-
-          parent.insertBefore(noteSpan, insertAfter.nextSibling);
-          parent.insertBefore(triggerBtn, noteSpan.nextSibling);
-          insertAfter = triggerBtn;
-        }
-      }
-    }
-
-    if (!jumpTargetApplied && standaloneEmptyTargetContainer && this.activeTargetCfi) {
-      const mark = createEpubElement(doc, 'mark');
-      mark.className = TURNLEAF_DOM_MARK_CLASS;
-      mark.setAttribute('tabindex', '-1');
-      mark.setAttribute(JUMP_TARGET_ATTR, '');
-      mark.setAttribute('data-annotation-cfi', this.activeTargetCfi);
-      standaloneEmptyTargetContainer.insertBefore(mark, standaloneEmptyTargetContainer.firstChild);
-    }
-
-    const hasNoteTriggers =
-      noteIdsByHighlight.size > 0 &&
-      typeof body.querySelector === 'function' &&
-      body.querySelector(`.${NOTE_TRIGGER_CLASS}`) !== null;
-    if (hadNoteTriggers || hasNoteTriggers) {
-      const existingLinkState = this.contentLinkStates.get(contents);
-      if (existingLinkState) {
-        for (const link of existingLinkState.links) {
-          this.restoreSavedTabIndex(link);
-        }
-        this.contentLinkStates.delete(contents);
-      }
-    }
-
-    const cachedTextNodes = this.sectionTextNodeCache.get(doc);
-    if (cachedTextNodes) {
-      cachedTextNodes.nodesDirty = true;
-      cachedTextNodes.visualIndex = null;
-    }
-
-    if (focusedTriggerId) {
-      const restoredTrigger = [
-        ...body.querySelectorAll<HTMLElement>(`.${NOTE_TRIGGER_CLASS}`),
-      ].find((btn) => btn.getAttribute('data-annotation-id') === focusedTriggerId);
-      restoredTrigger?.focus({ preventScroll: true });
-    } else if (hadTargetFocus) {
-      body.querySelector<HTMLElement>(`[${JUMP_TARGET_ATTR}]`)?.focus({ preventScroll: true });
-    }
-  }
-
-  private normalizeLocation(location: Location): Location {
-    if (!location?.start?.cfi) return location;
-    const normalizedStartCfi = this.normalizeLocationCfi(location.start.cfi, location.start.index);
-    const normalizedEndCfi = location.end?.cfi
-      ? this.normalizeLocationCfi(location.end.cfi, location.end.index)
-      : undefined;
-    if (
-      normalizedStartCfi === location.start.cfi &&
-      (normalizedEndCfi === undefined || normalizedEndCfi === location.end.cfi)
-    ) {
-      return location;
-    }
-    return {
-      ...location,
-      start: {
-        ...location.start,
-        cfi: normalizedStartCfi,
-      },
-      ...(location.end
-        ? {
-            end: {
-              ...location.end,
-              ...(normalizedEndCfi !== undefined ? { cfi: normalizedEndCfi } : {}),
-            },
-          }
-        : {}),
-    };
-  }
-
-  private normalizeLocationCfi(cfi: string, spineIndex: number): string {
-    if (!cfi || !cfi.startsWith('epubcfi(')) return cfi;
-    const contents = this.findContentsForSpineIndex(spineIndex);
-    const doc = contents?.document;
-    if (!contents || !doc?.querySelector?.(`.${TURNLEAF_DOM_MARK_CLASS}`)) {
-      return cfi;
-    }
-    const rawRange =
-      resolveEpubCfiInDocument(doc, cfi, false) ??
-      (() => {
-        try {
-          return contents.range?.(cfi) ?? null;
-        } catch {
-          return null;
-        }
-      })();
-    if (!rawRange) return cfi;
-    try {
-      return this.canonicalCfiFromRange(contents, rawRange) || cfi;
-    } catch {
-      return cfi;
-    }
-  }
-
-  private canonicalCfiFromRange(contents: Contents, range: Range): string {
-    const doc = contents.document;
-    if (!doc) return contents.cfiFromRange(range, TURNLEAF_DOM_MARK_CLASS);
-    const hasDomMarks =
-      typeof doc.querySelector === 'function' &&
-      doc.querySelector(`.${TURNLEAF_DOM_MARK_CLASS}`) !== null;
-    if (
-      !hasDomMarks ||
-      (range.startContainer.nodeType === Node.TEXT_NODE &&
-        range.endContainer.nodeType === Node.TEXT_NODE)
-    ) {
-      return contents.cfiFromRange(range, TURNLEAF_DOM_MARK_CLASS);
-    }
-
-    if (range.collapsed) {
-      const container =
-        range.startContainer.nodeType === Node.ELEMENT_NODE
-          ? (range.startContainer as Element)
-          : range.startContainer.parentElement;
-      if (container) {
-        const walker = doc.createTreeWalker(container, NodeFilter.SHOW_TEXT);
-        for (let node = walker.nextNode(); node; node = walker.nextNode()) {
-          if ((node as Text).parentElement?.closest(IGNORED_TEXT_ANCESTOR_SELECTOR)) continue;
-          const textRange = doc.createRange();
-          textRange.setStart(node, 0);
-          textRange.collapse(true);
-          return contents.cfiFromRange(textRange, TURNLEAF_DOM_MARK_CLASS);
-        }
-        if (typeof contents.cfiFromNode === 'function') {
-          return contents.cfiFromNode(container, TURNLEAF_DOM_MARK_CLASS);
-        }
-      }
-      return contents.cfiFromRange(range, TURNLEAF_DOM_MARK_CLASS);
-    }
-
-    const slices = collectRangeTextSlices(doc, range);
-    if (slices.length > 0) {
-      const first = slices[0]!;
-      const last = slices[slices.length - 1]!;
-      const textRange = doc.createRange();
-      textRange.setStart(first.node, first.start);
-      textRange.setEnd(last.node, last.end);
-      return contents.cfiFromRange(textRange, TURNLEAF_DOM_MARK_CLASS);
-    }
-    if (
-      range.startContainer.nodeType === Node.ELEMENT_NODE &&
-      typeof contents.cfiFromNode === 'function'
-    ) {
-      return contents.cfiFromNode(range.startContainer, TURNLEAF_DOM_MARK_CLASS);
-    }
-    return contents.cfiFromRange(range, TURNLEAF_DOM_MARK_CLASS);
   }
 
   private consumeSuppressedClick(event?: Partial<Event> | null): boolean {
@@ -11250,26 +10475,12 @@ export class ReaderSession {
     );
   }
 
-  private syncViewExpansion(
-    view?: {
-      displayed?: boolean;
-      contents?: unknown;
-      expand?: ((force?: boolean) => void) | undefined;
-      width?: (() => unknown) | undefined;
-    },
-    checkContentsResize = false,
-  ): void {
-    if (!view || view.displayed === false) return;
-    if (typeof view.expand !== 'function') {
-      if (checkContentsResize) {
-        try {
-          (view.contents as ExpandableContents | undefined)?.resizeCheck?.();
-        } catch {
-          // Contents.resizeCheck can throw when a document is unloading or lacks Range layout metrics.
-        }
-      }
-      return;
-    }
+  private syncViewExpansion(view?: {
+    displayed?: boolean;
+    expand?: ((force?: boolean) => void) | undefined;
+    width?: (() => unknown) | undefined;
+  }): void {
+    if (!view || view.displayed === false || typeof view.expand !== 'function') return;
     const before = typeof view.width === 'function' ? Number(view.width()) : undefined;
     this.displayOperationCount += 1;
     try {
@@ -11432,14 +10643,6 @@ export class ReaderSession {
 
   private cleanupContents(contents: Contents): void {
     this.unloadedContents.add(contents);
-    const body = findDocumentBody(contents.document);
-    if (
-      body &&
-      typeof body.querySelector === 'function' &&
-      body.querySelector(`.${TURNLEAF_DOM_MARK_CLASS}`) !== null
-    ) {
-      unwrapTurnleafMarks(body);
-    }
     this.invalidateTextNodeCache(contents.document);
     this.contentReadiness.get(contents)?.resolve();
     this.contentReadiness.delete(contents);
@@ -11458,11 +10661,6 @@ export class ReaderSession {
     }
     this.hardeningContents.delete(contents);
     this.trackedContents.delete(contents);
-    for (const trackedView of [...this.renderedViews]) {
-      if ((trackedView.contents as unknown) === contents) {
-        this.renderedViews.delete(trackedView);
-      }
-    }
   }
 
   private disableOffscreenLink(element: HTMLElement): void {
@@ -11491,7 +10689,7 @@ export class ReaderSession {
     if (!doc || typeof doc.querySelectorAll !== 'function') return null;
     let state = this.contentLinkStates.get(contents);
     if (!state) {
-      const queried = doc.querySelectorAll<HTMLElement>(COLUMN_FOCUSABLE_SELECTOR);
+      const queried = doc.querySelectorAll<HTMLElement>(FOCUSABLE_LINK_SELECTOR);
       const links: HTMLElement[] = [];
       for (let i = 0; i < queried.length; i += 1) {
         const link = queried[i];
@@ -11706,18 +10904,16 @@ export class ReaderSession {
   }
 
   private cfiForElement(element: Element, contents: Contents): string | null {
-    const annotationCfi = element.getAttribute('data-annotation-cfi');
-    if (annotationCfi) return annotationCfi;
     try {
       const range = contents.document.createRange();
       range.selectNodeContents(element);
-      const cfi = this.canonicalCfiFromRange(contents, range);
+      const cfi = contents.cfiFromRange(range);
       if (cfi) return cfi;
     } catch {
       // Fall back to node CFI when element contents cannot form a range.
     }
     try {
-      return contents.cfiFromNode?.(element, TURNLEAF_DOM_MARK_CLASS) ?? null;
+      return contents.cfiFromNode?.(element) ?? null;
     } catch {
       return null;
     }
@@ -11730,7 +10926,7 @@ export class ReaderSession {
   ): Promise<void> {
     if (!this.rendition) return;
     try {
-      const pending = this.navigateToTarget(cfi, false);
+      const pending = this.navigateToTarget(cfi, false, 'page', cfi);
       const generation = this.locationGeneration;
       if (!(await pending) || !this.isCurrentLocationOperation(generation)) return;
       this.syncViewportScrollAndLinks(contents);
@@ -11774,15 +10970,6 @@ export class ReaderSession {
     return this.epubContainer;
   }
 
-  private hasPendingNavigation(): boolean {
-    return (
-      this.hasPendingTurnSequence() ||
-      this.pendingLinkOperation !== null ||
-      this.activeJump !== null ||
-      this.pendingJumpOperation !== null
-    );
-  }
-
   private syncScrollLock(contents?: Contents): void {
     const container = this.bindEpubContainer(contents);
     if (container) {
@@ -11796,21 +10983,9 @@ export class ReaderSession {
     this.syncVisibleColumnLinks();
   }
 
-  private finishDisplayOperation(
-    targetSection?: LeaseableSpineSection | null,
-    flushPreReflow = false,
-  ): void {
+  private finishDisplayOperation(flushPreReflow = false): void {
     this.syncScrollLock();
     this.displayOperationCount = Math.max(0, this.displayOperationCount - 1);
-    if (targetSection) {
-      this.releaseDisplaySection(targetSection);
-    }
-    if (this.displayOperationCount === 0 && this.deferredSectionUnloads.size > 0) {
-      this.markActiveSpineSectionOwned();
-      for (const pendingSection of [...this.deferredSectionUnloads]) {
-        this.maybeUnloadSection(pendingSection);
-      }
-    }
     if (flushPreReflow) this.flushPreReflowCaptures();
     this.syncVisibleColumnLinks();
   }
@@ -11828,181 +11003,14 @@ export class ReaderSession {
 
   private isProgrammaticScrollAllowed(): boolean {
     const displaying = (this.rendition as unknown as ExpandableRendition | null)?.displaying;
-    return this.displayOperationCount > 0 || this.hasPendingNavigation() || Boolean(displaying);
+    return this.displayOperationCount > 0 || this.hasPendingUserNavigation() || Boolean(displaying);
   }
 
-  private getSectionLease(section: object): SectionLeaseState {
-    const existing = this.sectionLeases.get(section);
-    if (existing) return existing;
-    const created: SectionLeaseState = {
-      transientCount: 0,
-      displayCount: 0,
-      viewCount: 0,
-      transientOwned: false,
-      loadPromise: null,
-    };
-    this.sectionLeases.set(section, created);
-    return created;
-  }
-
-  private resolveTargetSpineSection(
-    target?: string | LeaseableSpineSection,
-  ): LeaseableSpineSection | null {
-    if (target === undefined) return null;
-    if (target && typeof target === 'object') return target;
-    const { sections, indexes, hrefs } = this.getSpine();
-    if (sections.length === 0) return null;
-    if (target === '') {
-      return sections[0] ?? null;
-    }
-    if (target.startsWith('epubcfi(')) {
-      const parsed = parseCfiParts(target);
-      if (parsed?.spineIndex !== null && parsed !== null) {
-        return sections[parsed.spineIndex] ?? null;
-      }
-      return null;
-    }
-    if (target.startsWith('#')) {
-      const spineById = (
-        this.book.spine as typeof this.book.spine & {
-          spineById?: Record<string, number | undefined>;
-        }
-      ).spineById;
-      const byId = spineById?.[target.slice(1)];
-      if (typeof byId === 'number') return sections[byId] ?? null;
-      const currentIndex = this.current?.start?.index;
-      return typeof currentIndex === 'number' ? (sections[currentIndex] ?? null) : null;
-    }
-    const hashIndex = target.indexOf('#');
-    const rawHref = hashIndex >= 0 ? target.slice(0, hashIndex) : target;
-    const directIndex = indexes.get(rawHref);
-    if (directIndex !== undefined) return sections[directIndex] ?? null;
-    const matched = matchSpineHref(rawHref, hrefs);
-    if (matched !== null) {
-      const matchedIndex = indexes.get(matched);
-      if (matchedIndex !== undefined) return sections[matchedIndex] ?? null;
-    }
-    return null;
-  }
-
-  private retainDisplaySection(section: LeaseableSpineSection): void {
-    this.getSectionLease(section).displayCount += 1;
-  }
-
-  private releaseDisplaySection(section: LeaseableSpineSection): void {
-    const lease = this.getSectionLease(section);
-    lease.displayCount = Math.max(0, lease.displayCount - 1);
-    this.maybeUnloadSection(section, lease);
-  }
-
-  private sectionCfiFromRange(section: SpineSection, range: Range): string {
-    if (section.document?.querySelector?.(`.${TURNLEAF_DOM_MARK_CLASS}`)) {
-      const liveContents = this.findContentsForSpineIndex(section.index);
-      if (liveContents?.document === section.document) {
-        return this.canonicalCfiFromRange(liveContents, range);
-      }
-    }
-    return (section.cfiFromRange as (targetRange: Range, ignoreClass?: string) => string)(
-      range,
-      TURNLEAF_DOM_MARK_CLASS,
-    );
-  }
-
-  private markActiveSpineSectionOwned(): void {
-    const { sections } = this.getSpine();
-    const activeIndex =
-      this.current?.start?.index ??
-      (this.rendition?.location?.start as { index?: number } | undefined)?.index;
-    if (typeof activeIndex === 'number') {
-      const activeSection = sections[activeIndex];
-      if (activeSection?.contents) {
-        this.getSectionLease(activeSection).transientOwned = false;
-      }
-    }
-    for (const contents of this.getAllLoadedContents()) {
-      if (typeof contents.sectionIndex === 'number') {
-        const loadedSection = sections[contents.sectionIndex];
-        if (loadedSection?.contents) {
-          this.getSectionLease(loadedSection).transientOwned = false;
-        }
-      }
-    }
-  }
-
-  private maybeUnloadSection(
-    section: LeaseableSpineSection,
-    lease = this.getSectionLease(section),
-  ): void {
-    if (!lease.transientOwned) return;
-    if (
-      lease.transientCount > 0 ||
-      lease.loadPromise !== null ||
-      lease.displayCount > 0 ||
-      lease.viewCount > 0
-    ) {
-      return;
-    }
-    if (this.displayOperationCount > 0) {
-      this.deferredSectionUnloads.add(section);
-      return;
-    }
-    lease.transientOwned = false;
-    this.deferredSectionUnloads.delete(section);
-    section.unload?.();
-  }
-
-  private async withTransientSection<T>(
-    section: LeaseableSpineSection,
-    request: (url: string) => Promise<Document>,
-    fn: () => T | Promise<T>,
-  ): Promise<T> {
-    const lease = this.getSectionLease(section);
-    if (
-      !section.contents &&
-      lease.transientCount === 0 &&
-      lease.loadPromise === null &&
-      lease.displayCount === 0 &&
-      lease.viewCount === 0
-    ) {
-      lease.transientOwned = true;
-    }
-    lease.transientCount += 1;
-    try {
-      if (!section.contents) {
-        let pending = lease.loadPromise;
-        if (!pending) {
-          const guardedRequest = async (url: string): Promise<Document> => {
-            const loadedDoc = await request(url);
-            return section.contents && section.document ? section.document : loadedDoc;
-          };
-          const started = Promise.resolve(section.load(guardedRequest)).finally(() => {
-            if (lease.loadPromise === started) {
-              lease.loadPromise = null;
-            }
-          });
-          lease.loadPromise = started;
-          pending = started;
-        }
-        await pending;
-      }
-      return await fn();
-    } finally {
-      lease.transientCount = Math.max(0, lease.transientCount - 1);
-      this.maybeUnloadSection(section, lease);
-    }
-  }
-
-  private async runDisplayOperation<T>(
-    operation: () => Promise<T>,
-    target?: string | LeaseableSpineSection,
-    generation?: number,
-  ): Promise<T> {
+  private async runDisplayOperation<T>(operation: () => Promise<T>): Promise<T> {
     this.assertSpineSanitizerReady();
     if (this.destroyed) {
       return undefined as T;
     }
-    const targetSection = target !== undefined ? this.resolveTargetSpineSection(target) : null;
-    if (targetSection) this.retainDisplaySection(targetSection);
     this.displayOperationCount += 1;
     const rendition = this.rendition;
     let onDisplayError: ((error: unknown) => void) | null = null;
@@ -12034,13 +11042,6 @@ export class ReaderSession {
         this.destroyedPromise.then(() => undefined as T),
       ]);
       if (this.spineSanitizerError) throw this.spineSanitizerError;
-      if (
-        targetSection &&
-        (generation === undefined || this.isCurrentLocationOperation(generation))
-      ) {
-        this.getSectionLease(targetSection).transientOwned = false;
-      }
-      this.markActiveSpineSectionOwned();
       return result;
     } catch (error) {
       if (this.spineSanitizerError) throw this.spineSanitizerError;
@@ -12053,7 +11054,7 @@ export class ReaderSession {
         rendition.off('displayerror', onDisplayError);
         rendition.off('displayError', onDisplayError);
       }
-      this.finishDisplayOperation(targetSection, true);
+      this.finishDisplayOperation(true);
     }
   }
 
@@ -12067,9 +11068,7 @@ export class ReaderSession {
 
   private getRenderedContents(): Contents[] {
     const list = this.getLoadedContents();
-    return (list.length > 0 ? list : [...this.trackedContents]).filter((item) =>
-      this.isContentsAlive(item),
-    );
+    return list.length > 0 ? list : [...this.trackedContents];
   }
 
   private getContentsForSection(
@@ -12315,7 +11314,7 @@ export class ReaderSession {
     try {
       const range = doc.createRange();
       range.selectNodeContents(block);
-      const cfi = this.canonicalCfiFromRange(contents, range);
+      const cfi = contents.cfiFromRange(range);
       if (cfi && !seenCfis.has(cfi)) {
         seenCfis.add(cfi);
         passages.push({ cfi, text });
@@ -12325,59 +11324,19 @@ export class ReaderSession {
     }
   }
 
-  private canResolvePreloadedCfi(cfi: string, contents: Contents): boolean {
-    if (typeof contents.range !== 'function') {
-      return true;
-    }
-    if (this.resolveCleanCfiRange(cfi, contents)) {
-      return true;
-    }
-    try {
-      const fallback = contents.range(cfi, TURNLEAF_DOM_MARK_CLASS);
-      return Boolean(fallback && fallback.startContainer === contents.document);
-    } catch {
-      return false;
-    }
-  }
-
-  private resolveCleanCfiRange(cfi: string, contents?: Contents): Range | null {
-    const doc = contents?.document;
-    if (doc && typeof doc.createRange === 'function' && cfi.startsWith('epubcfi(')) {
-      if (parseCfiParts(cfi)) {
-        return resolveEpubCfiInDocument(doc, cfi, true);
-      }
-    }
-    return this.resolveSingleCfiRange(cfi, contents);
-  }
-
   private resolveSingleCfiRange(cfi: string, contents?: Contents): Range | null {
     if (!cfi) return null;
-    const doc = contents?.document;
-    if (
-      doc &&
-      cfi.startsWith('epubcfi(') &&
-      typeof doc.querySelector === 'function' &&
-      doc.querySelector(`.${TURNLEAF_DOM_MARK_CLASS}`) !== null
-    ) {
-      const resolved = resolveEpubCfiInDocument(doc, cfi, true);
-      if (resolved) return resolved;
-    }
     try {
-      const fromContents = contents?.range?.(cfi, TURNLEAF_DOM_MARK_CLASS);
+      const fromContents = contents?.range?.(cfi);
       if (fromContents) return fromContents;
     } catch {
       // Try rendition range lookup next.
     }
     try {
-      const fromRendition = this.rendition?.getRange?.(cfi, TURNLEAF_DOM_MARK_CLASS) ?? null;
-      if (fromRendition) return fromRendition;
+      return this.rendition?.getRange?.(cfi) ?? null;
     } catch {
-      // Fall back to document CFI step resolution below.
+      return null;
     }
-    if (doc && cfi.startsWith('epubcfi(')) {
-      return resolveEpubCfiInDocument(doc, cfi, true);
-    }
-    return null;
   }
 
   private resolveLocationRange(contents?: Contents): Range | null {
@@ -12415,7 +11374,7 @@ export class ReaderSession {
       text = normalizePassageText(pageRange.toString());
       if (primaryContents?.cfiFromRange) {
         try {
-          cfi = this.canonicalCfiFromRange(primaryContents, pageRange) || cfi;
+          cfi = primaryContents.cfiFromRange(pageRange) || cfi;
         } catch {
           // Keep merged start..end CFI range fallback.
         }
@@ -12471,7 +11430,7 @@ export class ReaderSession {
       ) {
         return null;
       }
-      return this.normalizeLocation(located as Location);
+      return located as Location;
     } catch {
       return null;
     }
@@ -12565,19 +11524,19 @@ export class ReaderSession {
     this.syncImmediateRestoreLocation(generation);
   }
 
-  private shouldDeferViewportResize(): boolean {
+  private shouldDeferViewportResize(ignorePendingPageTurn = false): boolean {
     return (
       !this.isRenditionManagerReady() ||
-      (this.activeTargetOperations === 0 && this.hasPendingPageTurn())
+      (!ignorePendingPageTurn && this.activeTargetOperations === 0 && this.hasPendingPageTurn())
     );
   }
 
-  private flushPendingViewportResize(): boolean {
-    if (this.shouldDeferViewportResize()) return false;
+  private flushPendingViewportResize(ignorePendingPageTurn = false): boolean {
+    if (this.shouldDeferViewportResize(ignorePendingPageTurn)) return false;
     const revisionBefore = this.resizeRevision;
     if (this.pendingLayoutSync && this.rendition) {
       this.pendingManagerResize = null;
-      this.flushPendingLayoutSync();
+      this.flushPendingLayoutSync(ignorePendingPageTurn);
       return this.resizeRevision !== revisionBefore;
     }
     if (this.pendingManagerResize) {
@@ -12592,10 +11551,15 @@ export class ReaderSession {
       const height = Math.floor(rect?.height ?? 0);
       if (width > 0 && height > 0 && this.rendition) {
         this.viewportSize = { width, height };
-        this.syncPaginationLayout(this.appearance ?? defaultAppearance);
+        this.syncPaginationLayout(this.appearance ?? defaultAppearance, ignorePendingPageTurn);
         return this.resizeRevision !== revisionBefore;
       }
-      this.getManager()?.resize?.();
+      this.inResizeExecution = true;
+      try {
+        this.getManager()?.resize?.();
+      } finally {
+        this.inResizeExecution = false;
+      }
       return true;
     }
     return false;
@@ -12656,7 +11620,7 @@ export class ReaderSession {
     }
   }
 
-  private syncPaginationLayout(appearance: Appearance): void {
+  private syncPaginationLayout(appearance: Appearance, ignorePendingPageTurn = false): void {
     const viewportWidth = this.viewportSize?.width ?? 0;
     const viewportHeight = this.viewportSize?.height ?? 0;
     const nextLayout = resolveReaderPaginationLayout(viewportWidth, viewportHeight, appearance);
@@ -12676,7 +11640,7 @@ export class ReaderSession {
       this.applyPreDisplayStageSettings(appearance);
       return;
     }
-    if (this.shouldDeferViewportResize()) {
+    if (this.shouldDeferViewportResize(ignorePendingPageTurn)) {
       this.pendingLayoutSync = true;
       return;
     }
@@ -12684,9 +11648,9 @@ export class ReaderSession {
     this.resizeStage(nextLayout.stageWidth, nextLayout.stageHeight);
   }
 
-  private flushPendingLayoutSync(): void {
+  private flushPendingLayoutSync(ignorePendingPageTurn = false): void {
     if (!this.pendingLayoutSync || !this.rendition) return;
-    this.syncPaginationLayout(this.appearance ?? defaultAppearance);
+    this.syncPaginationLayout(this.appearance ?? defaultAppearance, ignorePendingPageTurn);
   }
 
   private applyRenditionGapAndSpread(gap: number, minSpreadWidth: number): void {
@@ -12814,35 +11778,24 @@ export class ReaderSession {
   private cfiToXPath(cfi: string, spineIndex: number): string | null {
     try {
       if (!this.rendition) return null;
-      const contents = this.findContentsForSpineIndex(spineIndex) ?? undefined;
-      const range =
-        this.resolveSingleCfiRange(cfi, contents) ??
-        this.rendition.getRange?.(cfi, TURNLEAF_DOM_MARK_CLASS) ??
-        null;
-      if (!range) return null;
+      const range = this.rendition.getRange(cfi);
       let element =
         range.startContainer.nodeType === Node.ELEMENT_NODE
           ? (range.startContainer as Element)
           : range.startContainer.parentElement;
-      while (element?.classList?.contains(TURNLEAF_DOM_MARK_CLASS)) {
-        element = element.parentElement;
-      }
       if (!element) return null;
       const parts: string[] = [];
       while (element && element.localName !== 'body' && element.localName !== 'html') {
-        if (!element.classList?.contains(TURNLEAF_DOM_MARK_CLASS)) {
-          const tag = element.localName;
-          let index = 1;
-          for (
-            let sibling = element.previousElementSibling;
-            sibling;
-            sibling = sibling.previousElementSibling
-          ) {
-            if (sibling.classList?.contains(TURNLEAF_DOM_MARK_CLASS)) continue;
-            if (sibling.localName === tag) index += 1;
-          }
-          parts.push(`${tag}[${index}]`);
+        const tag = element.localName;
+        let index = 1;
+        for (
+          let sibling = element.previousElementSibling;
+          sibling;
+          sibling = sibling.previousElementSibling
+        ) {
+          if (sibling.localName === tag) index += 1;
         }
+        parts.push(`${tag}[${index}]`);
         element = element.parentElement;
       }
       return toKavitaXPath(`/${parts.reverse().join('/')}`, spineIndex);
@@ -12856,25 +11809,32 @@ export class ReaderSession {
     serverXPath: string | null,
     serverPercentage: number | null,
     restoreGeneration: number,
-  ): Promise<boolean> {
+  ): Promise<{ displayed: boolean; restoredSaved: boolean }> {
     if (cfi) {
       try {
-        if (await this.displayAtGeneration(cfi, restoreGeneration)) return true;
+        if (await this.displayAtGeneration(cfi, restoreGeneration)) {
+          return { displayed: true, restoredSaved: true };
+        }
       } catch (error) {
         if (this.spineSanitizerError) throw this.spineSanitizerError;
         void error;
         // A saved CFI can name a section removed in a newer copy of the EPUB.
       }
     }
-    if (serverXPath && (await this.displayXPath(serverXPath, restoreGeneration))) return true;
+    if (serverXPath && (await this.displayXPath(serverXPath, restoreGeneration))) {
+      return { displayed: true, restoredSaved: true };
+    }
     if (
       serverPercentage &&
       serverPercentage > 0 &&
       (await this.displayPercentage(serverPercentage, restoreGeneration))
     ) {
-      return true;
+      return { displayed: true, restoredSaved: true };
     }
-    return this.displayAtGeneration(undefined, restoreGeneration);
+    return {
+      displayed: await this.displayAtGeneration(undefined, restoreGeneration),
+      restoredSaved: false,
+    };
   }
 
   private snapshotTargetLocation(): Location | null {
@@ -12898,16 +11858,6 @@ export class ReaderSession {
     } as Location;
   }
 
-  private clearUserNavigationState(): void {
-    this.dispatchedTurnSequence = this.turnSequence;
-    this.resolvedTurnSequence = this.turnSequence;
-    this.queuedReportTurnSequence = this.turnSequence;
-    this.pageTurnTargetSequence = this.turnSequence;
-    this.inFlightTurnSequences.length = 0;
-    this.pendingReports.length = 0;
-    this.resetUserNavigationMetadata();
-  }
-
   private async restoreSnapshotAfterResize(
     priorLocation: Location | null,
     generation: number,
@@ -12922,7 +11872,7 @@ export class ReaderSession {
     ) {
       return;
     }
-    this.clearUserNavigationState();
+    this.cancelNavigationOperation(generation, false);
     this.current = priorLocation;
     if ('manager' in rendition || 'location' in rendition) {
       setWritableRenditionLocation(rendition, priorLocation);
@@ -13104,26 +12054,23 @@ export class ReaderSession {
       }
       const resizeRevisionBefore = this.resizeRevision;
       this.activeTargetOperations += 1;
+      this.suppressUserReportBindingCount += 1;
       try {
         const isSyncNav = this.activeNavigationGeneration === generation;
         if (isSyncNav) this.synchronousNavigationDepth += 1;
         let displayPromise: Promise<void>;
         try {
-          displayPromise = this.runDisplayOperation(
-            async () => {
-              const prevEnqueuing = this.enqueuingAwaitedDisplay;
-              this.enqueuingAwaitedDisplay = true;
-              let displayed: Promise<unknown>;
-              try {
-                displayed = target === undefined ? rendition.display() : rendition.display(target);
-              } finally {
-                this.enqueuingAwaitedDisplay = prevEnqueuing;
-              }
-              await displayed;
-            },
-            target ?? '',
-            generation,
-          );
+          displayPromise = this.runDisplayOperation(async () => {
+            const prevEnqueuing = this.enqueuingAwaitedDisplay;
+            this.enqueuingAwaitedDisplay = true;
+            let displayed: Promise<unknown>;
+            try {
+              displayed = target === undefined ? rendition.display() : rendition.display(target);
+            } finally {
+              this.enqueuingAwaitedDisplay = prevEnqueuing;
+            }
+            await displayed;
+          });
         } finally {
           if (isSyncNav) {
             this.synchronousNavigationDepth = Math.max(0, this.synchronousNavigationDepth - 1);
@@ -13149,6 +12096,7 @@ export class ReaderSession {
         }
         throw error;
       } finally {
+        this.suppressUserReportBindingCount = Math.max(0, this.suppressUserReportBindingCount - 1);
         this.activeTargetOperations = Math.max(0, this.activeTargetOperations - 1);
         if (this.activeTargetOperations === 0) this.flushPreReflowCaptures();
       }
@@ -13163,8 +12111,6 @@ export class ReaderSession {
     const section = this.getSpine().sections[target.spineIndex];
     if (!section) return false;
 
-    const leaseSection = section as LeaseableSpineSection;
-    this.retainDisplaySection(leaseSection);
     this.activeTargetOperations += 1;
     try {
       for (
@@ -13222,12 +12168,7 @@ export class ReaderSession {
           const node = resolveContentXPath(contents.document, target.contentXPath);
           if (!node) return false;
           const cfi = this.cfiFromXPathNode(contents, node);
-          const resolvedRange =
-            (contents.range(cfi, TURNLEAF_DOM_MARK_CLASS) as Range | null) ??
-            (contents.document.querySelector?.(`.${TURNLEAF_DOM_MARK_CLASS}`)
-              ? resolveEpubCfiInDocument(contents.document, cfi, true)
-              : null);
-          if (!resolvedRange) return false;
+          if (!(contents.range(cfi) as Range | null)) return false;
           const displayedTarget = await this.displayAtGeneration(cfi, generation);
           if (displayedTarget) {
             const live = this.readCurrentRenditionLocation();
@@ -13260,7 +12201,6 @@ export class ReaderSession {
       return false;
     } finally {
       this.activeTargetOperations = Math.max(0, this.activeTargetOperations - 1);
-      this.releaseDisplaySection(leaseSection);
       if (this.activeTargetOperations === 0) this.flushPreReflowCaptures();
     }
   }
@@ -13268,16 +12208,16 @@ export class ReaderSession {
   private cfiFromXPathNode(contents: Contents, node: Element): string {
     const walker = contents.document.createTreeWalker(node, NodeFilter.SHOW_TEXT);
     for (let current = walker.nextNode(); current; current = walker.nextNode()) {
-      if ((current as Text).parentElement?.closest(IGNORED_TEXT_ANCESTOR_SELECTOR)) continue;
+      if (current.parentElement?.localName === 'style') continue;
       const offset = current.textContent?.search(/\S/) ?? -1;
       if (offset >= 0) {
         const range = contents.document.createRange();
         range.setStart(current, offset);
         range.collapse(true);
-        return contents.cfiFromRange(range, TURNLEAF_DOM_MARK_CLASS);
+        return contents.cfiFromRange(range);
       }
     }
-    return contents.cfiFromNode(node, TURNLEAF_DOM_MARK_CLASS);
+    return contents.cfiFromNode(node);
   }
 
   private async displayPercentage(
@@ -13312,22 +12252,9 @@ export class ReaderSession {
           return false;
         }
         if (!rendered || !this.matchesSpineHref(rendered.start.href, section.href)) {
-          await this.runDisplayOperation(
-            async () => {
-              if (!this.rendition) return;
-              const prevEnqueuing = this.enqueuingAwaitedDisplay;
-              this.enqueuingAwaitedDisplay = true;
-              let displayed: Promise<unknown>;
-              try {
-                displayed = this.rendition.display(section.href);
-              } finally {
-                this.enqueuingAwaitedDisplay = prevEnqueuing;
-              }
-              await displayed;
-            },
-            section as LeaseableSpineSection,
-            generation,
-          );
+          await this.runDisplayOperation(async () => {
+            await this.rendition?.display(section.href);
+          });
           if (
             !this.isCurrentLocationOperation(generation) ||
             this.viewportSize !== initialViewport ||
@@ -13443,7 +12370,18 @@ export class ReaderSession {
           const currentPageIndex = renderedPosition.pageIndex;
           const targetPageIndex = resolveSectionPageIndex(target.sectionProgress, totalPages);
           if (targetPageIndex !== currentPageIndex) {
+            const manager = (
+              this.rendition as unknown as {
+                manager?: {
+                  layout?: { delta?: number };
+                  moveTo?: (offset: { left: number; top: number }, width?: number) => void;
+                };
+              }
+            )?.manager;
+            const canMoveIntraSection =
+              (manager?.layout?.delta ?? 0) > 0 && typeof manager?.moveTo === 'function';
             if (
+              canMoveIntraSection &&
               !(await this.moveToSectionPage(targetPageIndex, totalPages, generation, section.href))
             ) {
               if (this.resizeRevision !== revisionAtAttemptStart) continue;
@@ -13469,7 +12407,6 @@ export class ReaderSession {
       return false;
     } finally {
       this.activeTargetOperations = Math.max(0, this.activeTargetOperations - 1);
-      if (this.activeTargetOperations === 0) this.flushPreReflowCaptures();
     }
   }
 
@@ -13505,11 +12442,11 @@ export class ReaderSession {
     if (!rendition) return null;
     try {
       const located = await Promise.resolve(rendition.currentLocation?.());
-      if (located?.start) return this.normalizeLocation(located);
+      if (located?.start) return located;
     } catch {
       // Fall back to the rendition's cached location if currentLocation fails.
     }
-    if (rendition.location?.start) return this.normalizeLocation(rendition.location);
+    if (rendition.location?.start) return rendition.location;
     return this.current?.start ? this.current : null;
   }
 
@@ -13621,7 +12558,7 @@ export class ReaderSession {
     }
   }
 
-  private enqueueNavigationDispatchMarker(generation: number, sequence: number): void {
+  private enqueueNavigationDispatchMarker(operation: PendingNavigationOperation): void {
     const queue = (
       this.rendition as
         | (Rendition & {
@@ -13632,89 +12569,189 @@ export class ReaderSession {
     if (typeof queue?.enqueue === 'function') {
       void queue
         .enqueue(() => {
-          if (!this.isCurrentLocationOperation(generation) || !this.hasPendingTurnSequence()) {
-            return;
+          if (operation.aborted || !this.pendingNavigations.includes(operation)) return;
+          const latestStart =
+            this.readCurrentRenditionLocation()?.start ??
+            this.current?.start ??
+            this.rendition?.location?.start;
+          if (latestStart && this.pendingNavigations[0] === operation) {
+            operation.initialStart = { cfi: latestStart.cfi, href: latestStart.href };
           }
-          if (!this.lastReportedUserCfi) {
-            this.userNavigationStartCfi =
-              this.readCurrentRenditionLocation()?.start.cfi ??
-              this.current?.start.cfi ??
-              this.rendition?.location?.start.cfi ??
-              this.userNavigationStartCfi;
-          }
-          if (sequence > this.dispatchedTurnSequence) {
-            this.dispatchedTurnSequence = sequence;
-          }
+          operation.dispatched = true;
         })
         .catch(() => {});
       return;
     }
-    if (sequence > this.dispatchedTurnSequence) {
-      this.dispatchedTurnSequence = sequence;
+    operation.dispatched = true;
+  }
+
+  private isOperationActive(operation: PendingNavigationOperation): boolean {
+    return (
+      !this.destroyed &&
+      this.rendition !== null &&
+      !operation.aborted &&
+      operation.generation > this.lastRestoreGeneration
+    );
+  }
+
+  private runTrackedDisplayOperation<T>(generation: number, display: () => Promise<T>): Promise<T> {
+    const isSyncNav = this.activeNavigationGeneration === generation;
+    if (isSyncNav) this.synchronousNavigationDepth += 1;
+    let operationPromise: Promise<T>;
+    try {
+      operationPromise = this.runDisplayOperation(() => {
+        const expandable = this.rendition as unknown as ExpandableRendition | null;
+        const previousDisplaying = expandable?.displaying;
+        const pending = display();
+        const currentDisplaying = expandable?.displaying;
+        if (
+          currentDisplaying &&
+          typeof currentDisplaying === 'object' &&
+          currentDisplaying !== previousDisplaying
+        ) {
+          this.displayingGenerations.set(currentDisplaying, generation);
+        }
+        return pending;
+      });
+    } finally {
+      if (isSyncNav) {
+        this.synchronousNavigationDepth = Math.max(0, this.synchronousNavigationDepth - 1);
+      }
+    }
+    return operationPromise;
+  }
+
+  private completeNavigationOperation(operation: PendingNavigationOperation): void {
+    operation.dispatched = true;
+    operation.completed = true;
+    operation.completedResizeRevision = this.resizeRevision;
+    if (!operation.aborted && !operation.reportQueued && this.pendingNavigations[0] === operation) {
+      const immediateLocation = this.readCurrentRenditionLocation();
+      const baselineCfi = this.current?.start.cfi ?? operation.initialStart?.cfi ?? null;
+      if (
+        immediateLocation &&
+        (immediateLocation.start.cfi !== baselineCfi ||
+          (operation.origin === 'return' &&
+            operation.targetCfi !== null &&
+            immediateLocation.start.cfi === operation.targetCfi))
+      ) {
+        this.applyRelocation?.(immediateLocation, true);
+      }
     }
   }
 
-  private finishImmediateUserNavigation(generation: number, sequence: number): void {
-    if (this.isCurrentLocationOperation(generation) && this.resolvedTurnSequence < sequence) {
-      if (sequence > this.dispatchedTurnSequence) {
-        this.dispatchedTurnSequence = sequence;
+  private async displayOperationAtGeneration(
+    target: string,
+    operation: PendingNavigationOperation,
+  ): Promise<boolean> {
+    for (
+      let attempt = 0;
+      attempt < MAX_RESIZE_DISPLAY_ATTEMPTS && this.isOperationActive(operation);
+      attempt += 1
+    ) {
+      const rendition = this.rendition;
+      if (!rendition) return false;
+      if (attempt > 0) {
+        operation.reportQueued = false;
       }
-      if (!this.rendition || !this.patchedRenditions.has(this.rendition)) {
-        const immediateLocation = this.readCurrentRenditionLocation();
-        const compareCfi =
-          this.lastReportedUserCfi ??
-          this.userNavigationStartCfi ??
-          this.current?.start.cfi ??
-          null;
-        const moved = compareCfi
-          ? immediateLocation?.start.cfi !== compareCfi
-          : !this.reflowPending;
-        if (immediateLocation && moved) {
-          this.applyRelocation?.(immediateLocation, true);
+      if (!this.current?.start?.cfi && !rendition.location?.start?.cfi) {
+        this.initialDisplayTarget = target;
+      }
+      const resizeRevisionBefore = this.resizeRevision;
+      this.activeTargetOperations += 1;
+      try {
+        await this.runTrackedDisplayOperation(operation.generation, () => {
+          const prevEnqueuing = this.enqueuingAwaitedDisplay;
+          this.enqueuingAwaitedDisplay = true;
+          try {
+            return rendition.display(target);
+          } finally {
+            this.enqueuingAwaitedDisplay = prevEnqueuing;
+          }
+        });
+        if (!this.isOperationActive(operation)) {
+          this.lastDisplayAborted = true;
+          return false;
         }
+        if (this.resizeRevision !== resizeRevisionBefore) {
+          if (!this.isCurrentLocationOperation(operation.generation)) {
+            this.lastDisplayAborted = true;
+            return false;
+          }
+          continue;
+        }
+        if (!this.hasDisplayedManagerView(rendition)) {
+          this.lastDisplayAborted = true;
+          return false;
+        }
+        return true;
+      } catch (error) {
+        if (this.spineSanitizerError) throw this.spineSanitizerError;
+        if (!this.isOperationActive(operation)) {
+          this.lastDisplayAborted = true;
+          return false;
+        }
+        if (isAbortedViewDisplayError(error)) {
+          if (
+            this.isCurrentLocationOperation(operation.generation) &&
+            this.resizeRevision !== resizeRevisionBefore
+          ) {
+            continue;
+          }
+          this.lastDisplayAborted = true;
+          return false;
+        }
+        if (error instanceof DOMException && error.name === 'AbortError') {
+          this.lastDisplayAborted = true;
+        }
+        throw error;
+      } finally {
+        this.activeTargetOperations = Math.max(0, this.activeTargetOperations - 1);
+        if (this.activeTargetOperations === 0) this.flushPreReflowCaptures();
       }
     }
+    this.lastDisplayAborted = true;
+    return false;
   }
 
   private async navigateToTarget(
     target: string,
     rethrowErrors: boolean,
-    origin: 'navigation' | 'search' = 'navigation',
+    origin: 'page' | 'jump' | 'return' | 'search' = 'jump',
+    targetCfi: string | null = null,
   ): Promise<boolean> {
     if (this.pendingLayoutSync || this.pendingManagerResize) {
-      this.pageTurnTargetSequence = this.resolvedTurnSequence;
-      this.flushPendingViewportResize();
+      this.flushPendingViewportResize(true);
     }
     const priorLocation = this.snapshotTargetLocation();
-    const generation = this.beginLocationOperation(true, false);
-    this.activeNavigationGeneration = generation;
-    const sequence = this.turnSequence;
-    this.inFlightTurnSequences.push(sequence);
-    this.userNavigationOrigin = origin;
-    this.enqueueNavigationDispatchMarker(generation, sequence);
+    const operation = this.enqueueNavigationOperation(origin, targetCfi);
+    this.activeNavigationGeneration = operation.generation;
     try {
-      return await this.runTargetOperation(generation, priorLocation, true, async () => {
-        const completed = await this.displayAtGeneration(target, generation);
+      return await this.runTargetOperation(operation.generation, priorLocation, true, async () => {
+        const completed = await this.displayOperationAtGeneration(target, operation);
         if (completed) {
-          this.finishImmediateUserNavigation(generation, sequence);
-        } else if (this.isCurrentLocationOperation(generation) && sequence === this.turnSequence) {
-          this.clearUserNavigationState();
+          this.completeNavigationOperation(operation);
+        } else {
+          this.cancelNavigationOperation(operation.generation, true);
+          this.lastDisplayAborted = true;
         }
         return completed;
       });
     } catch (error) {
-      this.removeSequence(this.inFlightTurnSequences, sequence);
-      if (this.isCurrentLocationOperation(generation) && sequence === this.turnSequence) {
-        this.clearUserNavigationState();
+      const aborted =
+        isAbortedViewDisplayError(error) ||
+        (error instanceof DOMException && error.name === 'AbortError');
+      this.cancelNavigationOperation(operation.generation, aborted);
+      if (aborted) {
+        this.lastDisplayAborted = true;
       }
       if (this.spineSanitizerError) throw this.spineSanitizerError;
       if (rethrowErrors) throw error;
       return false;
     } finally {
-      if (this.activeNavigationGeneration === generation) {
+      if (this.activeNavigationGeneration === operation.generation) {
         this.activeNavigationGeneration = null;
       }
-      this.removeSequence(this.inFlightTurnSequences, sequence);
       if (!this.hasPendingPageTurn()) {
         this.flushPendingViewportResize();
       }
@@ -13723,83 +12760,74 @@ export class ReaderSession {
 
   private async turnByDirection(direction: 'next' | 'previous'): Promise<void> {
     const priorLocation = this.snapshotTargetLocation();
-    const generation = this.beginLocationOperation(true, true);
+    const operation = this.enqueueNavigationOperation('page');
+    const generation = operation.generation;
     this.activeNavigationGeneration = generation;
-    let sequence = this.turnSequence;
-    this.inFlightTurnSequences.push(sequence);
-    this.enqueueNavigationDispatchMarker(generation, sequence);
     try {
       await this.runTargetOperation(generation, priorLocation, false, async () => {
         for (
           let attempt = 0;
-          attempt < MAX_RESIZE_DISPLAY_ATTEMPTS && this.isCurrentLocationOperation(generation);
+          attempt < MAX_RESIZE_DISPLAY_ATTEMPTS && this.isOperationActive(operation);
           attempt += 1
         ) {
           const rendition = this.rendition;
-          if (!rendition) return;
+          if (!rendition) {
+            this.cancelNavigationOperation(generation, true);
+            return;
+          }
+          if (attempt > 0) {
+            operation.reportQueued = false;
+          }
 
           if (priorLocation?.start?.cfi && this.areManagerViewsCleared(rendition)) {
-            this.removeSequence(this.inFlightTurnSequences, sequence);
-            this.clearUserNavigationState();
+            if (!this.isCurrentLocationOperation(generation)) {
+              this.cancelNavigationOperation(generation, true);
+              return;
+            }
+            operation.dispatched = false;
+            operation.reportQueued = false;
             this.current ??= priorLocation;
             setWritableRenditionLocation(rendition, priorLocation);
             const restored = await this.displayAtGeneration(priorLocation.start.cfi, generation);
-            if (!restored || !this.isCurrentLocationOperation(generation)) {
+            if (!restored || !this.isOperationActive(operation)) {
+              this.cancelNavigationOperation(generation, true);
               return;
             }
-            this.turnSequence += 1;
-            sequence = this.turnSequence;
-            this.pageTurnTargetSequence = sequence;
-            this.inFlightTurnSequences.push(sequence);
-            this.userNavigationOrigin = 'navigation';
-            this.pendingLinkOperation = null;
-            this.userNavigationStartCfi =
-              this.current?.start.cfi ??
-              this.rendition?.location?.start.cfi ??
-              priorLocation.start.cfi;
-            this.lastReportedUserCfi = null;
-            this.enqueueNavigationDispatchMarker(generation, sequence);
+            const restoredStart =
+              this.current?.start ?? this.rendition?.location?.start ?? priorLocation.start;
+            operation.initialStart = { cfi: restoredStart.cfi, href: restoredStart.href };
+            this.enqueueNavigationDispatchMarker(operation);
           }
 
           const attemptRevision = this.resizeRevision;
           const turn: NonNullable<ReaderSession['activeTurn']> = { abortedSection: null };
           this.activeTurn = turn;
           try {
-            this.synchronousNavigationDepth += 1;
-            let turnPromise: Promise<unknown>;
-            try {
-              turnPromise = this.runDisplayOperation(() =>
-                direction === 'next' ? rendition.next() : rendition.prev(),
-              );
-            } finally {
-              this.synchronousNavigationDepth = Math.max(0, this.synchronousNavigationDepth - 1);
-            }
-            await turnPromise;
+            await this.runTrackedDisplayOperation(generation, () =>
+              direction === 'next' ? rendition.next() : rendition.prev(),
+            );
           } finally {
             if (this.activeTurn === turn) this.activeTurn = null;
           }
-          if (!this.isCurrentLocationOperation(generation)) return;
+          if (!this.isOperationActive(operation)) {
+            this.cancelNavigationOperation(generation, true);
+            return;
+          }
 
           const abortedSection = turn.abortedSection;
           if (abortedSection) {
-            if (this.resizeRevision === attemptRevision) {
-              if (sequence === this.turnSequence) {
-                this.clearUserNavigationState();
-              }
+            if (
+              this.resizeRevision === attemptRevision ||
+              !this.isCurrentLocationOperation(generation)
+            ) {
+              this.cancelNavigationOperation(generation, true);
               return;
             }
-            if (this.resolvedTurnSequence >= sequence) {
-              this.removeSequence(this.inFlightTurnSequences, sequence);
-              this.turnSequence += 1;
-              sequence = this.turnSequence;
-              this.pageTurnTargetSequence = sequence;
-              this.inFlightTurnSequences.push(sequence);
-            }
-            if (sequence > this.dispatchedTurnSequence) {
-              this.dispatchedTurnSequence = sequence;
-            }
-            this.userNavigationOrigin = 'navigation';
-            this.userNavigationStartCfi ??= priorLocation?.start?.cfi ?? null;
+            operation.dispatched = true;
+            operation.reportQueued = false;
+            operation.initialStart ??= priorLocation?.start
+              ? { cfi: priorLocation.start.cfi, href: priorLocation.start.href }
+              : null;
             if (direction === 'previous') {
               this.pendingPreviousRetry = {
                 generation,
@@ -13808,14 +12836,14 @@ export class ReaderSession {
               };
             }
             try {
-              const completed = await this.displayAtGeneration(abortedSection.href, generation);
+              const completed = await this.displayOperationAtGeneration(
+                abortedSection.href,
+                operation,
+              );
               if (completed) {
-                this.finishImmediateUserNavigation(generation, sequence);
-              } else if (
-                this.isCurrentLocationOperation(generation) &&
-                sequence === this.turnSequence
-              ) {
-                this.clearUserNavigationState();
+                this.completeNavigationOperation(operation);
+              } else {
+                this.cancelNavigationOperation(generation, true);
               }
             } finally {
               if (this.pendingPreviousRetry?.generation === generation) {
@@ -13830,61 +12858,40 @@ export class ReaderSession {
             priorLocation?.start?.cfi &&
             this.areManagerViewsCleared(rendition)
           ) {
+            if (!this.isCurrentLocationOperation(generation)) {
+              this.cancelNavigationOperation(generation, true);
+              return;
+            }
             continue;
           }
 
-          this.finishImmediateUserNavigation(generation, sequence);
+          this.completeNavigationOperation(operation);
           return;
         }
-        if (this.isCurrentLocationOperation(generation) && sequence === this.turnSequence) {
-          this.clearUserNavigationState();
-        }
+        this.cancelNavigationOperation(generation, true);
       });
     } catch (error) {
-      this.removeSequence(this.inFlightTurnSequences, sequence);
-      if (this.isCurrentLocationOperation(generation) && sequence === this.turnSequence) {
-        this.clearUserNavigationState();
+      const aborted =
+        isAbortedViewDisplayError(error) ||
+        (error instanceof DOMException && error.name === 'AbortError');
+      this.cancelNavigationOperation(generation, aborted);
+      if (aborted) {
+        this.lastDisplayAborted = true;
       }
       throw error;
     } finally {
       if (this.activeNavigationGeneration === generation) {
         this.activeNavigationGeneration = null;
       }
-      this.removeSequence(this.inFlightTurnSequences, sequence);
       if (!this.hasPendingPageTurn()) {
         this.flushPendingViewportResize();
       }
     }
   }
 
-  private clearPendingNavigationIfCurrent(
-    generation: number,
-    sequence: number | null,
-    restoreOrigin?: 'navigation' | 'search',
-    restoreLinkOperation?: PendingLinkOperation | null,
-  ): void {
-    if (this.isCurrentLocationOperation(generation)) {
-      if (sequence !== null) {
-        this.removeSequence(this.inFlightTurnSequences, sequence);
-      }
-      if (sequence === null || sequence === this.turnSequence) {
-        this.clearUserNavigationState();
-      }
-      if (restoreOrigin !== undefined) {
-        this.userNavigationOrigin = restoreOrigin;
-      }
-      if (restoreLinkOperation !== undefined) {
-        if (restoreLinkOperation) {
-          restoreLinkOperation.generation = generation;
-        }
-        this.pendingLinkOperation = restoreLinkOperation;
-      }
-    }
-  }
-
   private resolveCurrentLocation(): Location | null {
     const known = this.current ?? this.rendition?.location ?? null;
-    if (known?.start?.cfi) return this.normalizeLocation(known);
+    if (known?.start?.cfi) return known;
     const readyLocation = this.readCurrentRenditionLocation();
     if (readyLocation) return readyLocation;
     if (!this.isRenditionManagerReady()) return null;
@@ -13903,7 +12910,7 @@ export class ReaderSession {
         typeof live.start.cfi === 'string' &&
         live.start.cfi.length > 0
       ) {
-        return this.normalizeLocation(live as unknown as Location);
+        return live as unknown as Location;
       }
     } catch {
       // Ignore live location lookup errors while views are mid-transition.
@@ -13983,9 +12990,7 @@ export class ReaderSession {
         ? linkState.links
         : Array.from(doc.querySelectorAll<HTMLElement>(FOCUSABLE_LINK_SELECTOR));
       const candidates = sourceLinks.filter(
-        (candidate) =>
-          candidate.localName !== 'button' &&
-          (candidate.getAttribute('href') ?? '').trim() === target.linkHref,
+        (candidate) => (candidate.getAttribute('href') ?? '').trim() === target.linkHref,
       );
       if (candidates.length > 0) {
         const metrics = this.getViewportMetrics(contents);
@@ -14054,36 +13059,96 @@ export class ReaderSession {
       : !element.closest('[hidden], [inert], [aria-hidden="true"]');
   }
 
-  private beginLocationOperation(userNavigation: boolean, isPageTurn = false): number {
+  private beginRestoreOperation(): number {
     this.cancelPendingSelections();
     this.locationGeneration += 1;
-    this.navigationIntentSeq += 1;
+    this.lastRestoreGeneration = this.locationGeneration;
     this.reflowAnchorCfi = null;
     this.illustrationGeneration += 1;
     this.activeJump = null;
     this.pendingJumpOperation = null;
     this.settledJumpLocation = null;
     this.pendingLinkOperation = null;
-    if (userNavigation) {
-      const hadPending = this.hasPendingTurnSequence();
-      this.turnSequence += 1;
-      if (isPageTurn) {
-        this.pageTurnTargetSequence = this.turnSequence;
-      }
-      this.userNavigationOrigin = 'navigation';
-      if (!hadPending || !this.userNavigationStartCfi) {
-        this.userNavigationStartCfi = this.resolveCurrentLocation()?.start.cfi ?? null;
-      }
-    } else {
-      this.dispatchedTurnSequence = this.turnSequence;
-      this.resolvedTurnSequence = this.turnSequence;
-      this.queuedReportTurnSequence = this.turnSequence;
-      this.pageTurnTargetSequence = this.turnSequence;
-      this.pendingReports.length = 0;
-      this.resetUserNavigationMetadata();
-      this.flushPendingViewportResize();
-    }
+    this.pendingReports.length = 0;
+    this.clearPendingUserNavigation(true);
+    this.flushPendingViewportResize();
     return this.locationGeneration;
+  }
+
+  private beginJumpOperation(): number {
+    this.cancelPendingSelections();
+    this.locationGeneration += 1;
+    this.reflowAnchorCfi = null;
+    this.illustrationGeneration += 1;
+    this.activeJump = null;
+    this.pendingJumpOperation = null;
+    this.settledJumpLocation = null;
+    this.pendingLinkOperation = null;
+    this.pendingReports.length = 0;
+    this.clearPendingUserNavigation(true);
+    this.flushPendingViewportResize();
+    return this.locationGeneration;
+  }
+
+  private enqueueNavigationOperation(
+    origin: Exclude<ReaderLocationOrigin, 'restore'>,
+    targetCfi: string | null = null,
+  ): PendingNavigationOperation {
+    this.cancelPendingSelections();
+    this.illustrationGeneration += 1;
+    while (
+      this.pendingNavigations.length > 0 &&
+      this.pendingNavigations[0]!.completed &&
+      this.pendingNavigations[0]!.sawPostCompleteSameCfi
+    ) {
+      this.pendingNavigations.shift();
+    }
+    const start =
+      this.current?.start ??
+      this.rendition?.location?.start ??
+      this.readCurrentRenditionLocation()?.start;
+    this.locationGeneration += 1;
+    this.reflowAnchorCfi = null;
+    this.activeJump = null;
+    this.pendingJumpOperation = null;
+    this.settledJumpLocation = null;
+    this.pendingLinkOperation = null;
+    const operation: PendingNavigationOperation = {
+      generation: this.locationGeneration,
+      origin,
+      initialStart: start ? { cfi: start.cfi, href: start.href } : null,
+      targetCfi,
+      dispatched: false,
+      completed: false,
+      completedResizeRevision: null,
+      sawPostCompleteSameCfi: false,
+      reportQueued: false,
+      aborted: false,
+      coalescedCfi: null,
+    };
+    this.pendingNavigations.push(operation);
+    this.enqueueNavigationDispatchMarker(operation);
+    return operation;
+  }
+
+  private cancelNavigationOperation(generation: number, aborted = false): void {
+    const index = this.pendingNavigations.findIndex(
+      (operation) => operation.generation === generation,
+    );
+    if (index < 0) return;
+    const [removed] = this.pendingNavigations.splice(index, 1);
+    if (removed && aborted) {
+      removed.aborted = true;
+    }
+  }
+
+  private clearPendingUserNavigation(aborted = false): void {
+    if (aborted) {
+      for (const operation of this.pendingNavigations) {
+        operation.aborted = true;
+      }
+    }
+    this.pendingNavigations.length = 0;
   }
 
   private sectionHrefForContents(contents?: Contents): string | null {
@@ -14190,26 +13255,15 @@ export class ReaderSession {
     const linkId = link.getAttribute('id')?.trim() ?? '';
     const { resolvedTarget, targetSectionHref } = this.resolveLinkDisplayTarget(linkHref, contents);
     const targetFragment = extractFragmentParts(linkHref) ?? extractFragmentParts(resolvedTarget);
-    const targetSection =
-      this.resolveTargetSpineSection(resolvedTarget) ??
-      (targetSectionHref ? this.resolveTargetSpineSection(targetSectionHref) : null);
-    if (targetSection) {
-      this.getSectionLease(targetSection).transientOwned = false;
-    }
-    if (this.activeTargetCfi !== null) {
-      this.activeTargetCfi = null;
-      this.renderAllLoadedMarks();
-    }
 
     this.cancelPendingSelections();
     this.locationGeneration += 1;
-    this.navigationIntentSeq += 1;
     this.illustrationGeneration += 1;
     this.reflowAnchorCfi = null;
     this.activeJump = null;
     this.pendingJumpOperation = null;
     this.settledJumpLocation = null;
-    this.clearUserNavigationState();
+    this.clearPendingUserNavigation(true);
     if (driveDisplay) {
       this.flushPendingViewportResize();
     }
@@ -14255,33 +13309,29 @@ export class ReaderSession {
       if (!rendition) return;
       const resizeRevisionBefore = this.resizeRevision;
       try {
-        await this.runDisplayOperation(
-          async () => {
-            operation.startedAttemptId = currentAttemptId;
-            operation.invokingAttemptId = currentAttemptId;
-            const prevEnqueuing = this.enqueuingAwaitedDisplay;
-            this.enqueuingAwaitedDisplay = true;
-            let displayPromise: Promise<unknown>;
-            try {
-              displayPromise = rendition.display(operation.resolvedTarget);
-            } finally {
-              this.enqueuingAwaitedDisplay = prevEnqueuing;
-              if (operation.invokingAttemptId === currentAttemptId) {
-                operation.invokingAttemptId = 0;
-              }
+        await this.runDisplayOperation(async () => {
+          operation.startedAttemptId = currentAttemptId;
+          operation.invokingAttemptId = currentAttemptId;
+          const prevEnqueuing = this.enqueuingAwaitedDisplay;
+          this.enqueuingAwaitedDisplay = true;
+          let displayPromise: Promise<unknown>;
+          try {
+            displayPromise = rendition.display(operation.resolvedTarget);
+          } finally {
+            this.enqueuingAwaitedDisplay = prevEnqueuing;
+            if (operation.invokingAttemptId === currentAttemptId) {
+              operation.invokingAttemptId = 0;
             }
-            await displayPromise;
-            if (
-              this.pendingLinkOperation === operation &&
-              operation.activeAttemptId === currentAttemptId &&
-              this.isCurrentLocationOperation(operation.generation)
-            ) {
-              operation.settledAttemptId = currentAttemptId;
-            }
-          },
-          operation.resolvedTarget,
-          operation.generation,
-        );
+          }
+          await displayPromise;
+          if (
+            this.pendingLinkOperation === operation &&
+            operation.activeAttemptId === currentAttemptId &&
+            this.isCurrentLocationOperation(operation.generation)
+          ) {
+            operation.settledAttemptId = currentAttemptId;
+          }
+        });
         return;
       } catch (error) {
         if (
@@ -14371,34 +13421,10 @@ export class ReaderSession {
     return operation;
   }
 
-  private hasPendingTurnSequence(): boolean {
-    return this.resolvedTurnSequence < this.turnSequence;
-  }
-
   private hasPendingPageTurn(): boolean {
-    return this.resolvedTurnSequence < this.pageTurnTargetSequence;
-  }
-
-  private resetUserNavigationMetadata(): void {
-    this.userNavigationStartCfi = null;
-    this.lastReportedUserCfi = null;
-    this.userNavigationOrigin = 'navigation';
-  }
-
-  private advanceResolvedTurnSequence(sequence: number): void {
-    if (sequence > this.resolvedTurnSequence) {
-      this.resolvedTurnSequence = sequence;
-    }
-    if (!this.hasPendingTurnSequence()) {
-      this.queuedReportTurnSequence = this.turnSequence;
-      this.pageTurnTargetSequence = this.resolvedTurnSequence;
-      this.resetUserNavigationMetadata();
-    }
-  }
-
-  private removeSequence(list: number[], sequence: number): void {
-    const index = list.indexOf(sequence);
-    if (index !== -1) list.splice(index, 1);
+    return this.pendingNavigations.some(
+      (operation) => !operation.aborted && operation.origin === 'page',
+    );
   }
 
   private isCurrentLocationOperation(generation: number): boolean {
@@ -14432,18 +13458,22 @@ export class ReaderSession {
     promise.then(scheduleRelease, release);
   }
 
-  private preserveCfi(cfi: string, generation: number, alreadyExpanded = false): void {
+  private preserveCfi(cfi: string, generation: number): void {
     const rendition = this.rendition;
-    if (!rendition || !this.isCurrentLocationOperation(generation) || this.hasPendingNavigation()) {
+    if (
+      !rendition ||
+      !this.isCurrentLocationOperation(generation) ||
+      this.hasPendingUserNavigation()
+    ) {
       return;
     }
     this.settledJumpLocation = null;
     const manager = this.getManager();
-    if (!alreadyExpanded && (!manager || !this.isLayoutUpToDate(manager))) {
+    if (!manager || !this.isLayoutUpToDate(manager)) {
       this.expandActiveViews(rendition);
     }
     this.syncVisibleColumnLinks();
-    const displayPromise = this.runDisplayOperation(() => rendition.display(cfi), cfi);
+    const displayPromise = this.runDisplayOperation(() => rendition.display(cfi));
     this.trackReflowDisplayPromise(rendition, displayPromise);
     void displayPromise.catch(() => {
       // The current passage may disappear while a reflow is being applied.
@@ -14528,29 +13558,31 @@ export class ReaderSession {
       this.patchedRenditions.add(rendition);
       const originalReportLocation = rendition.reportLocation.bind(rendition);
       rendition.reportLocation = () => {
-        let sequence = 0;
-        if (this.queuedReportTurnSequence < this.turnSequence) {
-          const nextUnqueued =
-            Math.max(this.resolvedTurnSequence, this.queuedReportTurnSequence) + 1;
-          sequence =
-            this.inFlightTurnSequences.length > 1
-              ? Math.min(this.turnSequence, nextUnqueued)
-              : this.turnSequence;
-          if (sequence > this.queuedReportTurnSequence) {
-            this.queuedReportTurnSequence = sequence;
+        let operation: PendingNavigationOperation | null = null;
+        if (!this.inResizeExecution && this.suppressUserReportBindingCount === 0) {
+          operation =
+            this.pendingNavigations.find((item) => !item.aborted && !item.reportQueued) ?? null;
+          if (operation) {
+            operation.reportQueued = true;
+            operation.dispatched = true;
           }
         }
         const reportId = ++this.nextReportId;
-        this.pendingReports.push({ id: reportId, turnSequence: sequence });
+        this.pendingReports.push({ id: reportId, operation });
         const result = originalReportLocation();
         void Promise.resolve(result).then(() => {
           const finalize = () => {
             const index = this.pendingReports.findIndex((item) => item.id === reportId);
             if (index !== -1) {
               const [removed] = this.pendingReports.splice(index, 1);
-              if (removed && removed.turnSequence > 0) {
-                this.advanceResolvedTurnSequence(removed.turnSequence);
-                this.flushPendingViewportResize();
+              if (removed?.operation) {
+                const navIndex = this.pendingNavigations.indexOf(removed.operation);
+                if (navIndex !== -1 && removed.operation.completed) {
+                  this.pendingNavigations.splice(navIndex, 1);
+                }
+                if (!this.hasPendingPageTurn()) {
+                  this.flushPendingViewportResize();
+                }
               }
             }
           };
@@ -14661,12 +13693,11 @@ export class ReaderSession {
     const originalFormat = layout.format.bind(layout);
     layout.format = (contents: Contents, section?: unknown, axis?: string) => {
       if (
-        (this.themeCss || this.marksCss) &&
+        this.themeCss &&
         contents?.document &&
-        (!contents.document.getElementById(TURNLEAF_STYLE_ID) ||
-          (this.marksCss && !contents.document.getElementById(TURNLEAF_MARKS_STYLE_ID)))
+        !contents.document.getElementById(TURNLEAF_STYLE_ID)
       ) {
-        this.applyThemeCssToDocument(contents.document, this.themeCss, this.marksCss);
+        this.applyThemeCssToDocument(contents.document, this.themeCss);
       }
       this.wrapContentsColumns(contents);
       const formatted = originalFormat(contents, section, axis);
@@ -14764,11 +13795,21 @@ export class ReaderSession {
       ) {
         return;
       }
-      const axis = view.axis ?? (view as unknown as EpubViewInternal).settings?.axis;
-      manager.layout!.format!(contents, view.section, axis);
-      view.expand?.();
-      this.invalidateVisualIndex(contents.document);
-      view.pane?.render?.();
+      const highlightView = view as unknown as EpubHighlightView;
+      this.resizingViews.add(highlightView);
+      try {
+        const axis = view.axis ?? (view as unknown as EpubViewInternal).settings?.axis;
+        manager.layout!.format!(contents, view.section, axis);
+        view.expand?.();
+        this.invalidateVisualIndex(contents.document);
+        view.pane?.render?.();
+      } finally {
+        this.resizingViews.delete(highlightView);
+      }
+      const highlightState = this.activeViews.get(highlightView);
+      if (highlightState && this.isViewAlive(highlightView)) {
+        this.syncViewHighlights(highlightView, highlightState, true);
+      }
     });
   }
 
@@ -14886,35 +13927,15 @@ export class ReaderSession {
         resolvePageSpan(start, end, horizontal),
         'both',
       );
-      const toCanonicalPair = (pair: { start: Range; end: Range }): EpubCfiPair => {
-        const hasMarks =
-          typeof doc.querySelector === 'function' &&
-          doc.querySelector(`.${TURNLEAF_DOM_MARK_CLASS}`) !== null;
-        const contentsCfiBase = (contents as { cfiBase?: string }).cfiBase;
-        if (
-          hasMarks &&
-          typeof contents.cfiFromRange === 'function' &&
-          (!cfiBase || !contentsCfiBase || contentsCfiBase === cfiBase)
-        ) {
-          pair.start.collapse(true);
-          pair.end.collapse(false);
-          return {
-            start: this.canonicalCfiFromRange(contents, pair.start),
-            end: this.canonicalCfiFromRange(contents, pair.end),
-          };
-        }
-        return mapping.rangePairToCfiPair(cfiBase, pair);
-      };
-
       if (!pageRanges) {
         const startRange = doc.createRange();
         startRange.selectNodeContents(root);
         const endRange = doc.createRange();
         endRange.selectNodeContents(root);
-        return toCanonicalPair({ start: startRange, end: endRange });
+        return mapping.rangePairToCfiPair(cfiBase, { start: startRange, end: endRange });
       }
 
-      return toCanonicalPair(pageRanges);
+      return mapping.rangePairToCfiPair(cfiBase, pageRanges);
     };
   }
 
@@ -15683,27 +14704,8 @@ export class ReaderSession {
     return rules.join('\n');
   }
 
-  private buildMarksCss(palette: ResolvedReaderPalette): string {
-    const highlightFillRgb = parseCssColor(palette.highlight.fill) ?? [250, 204, 21];
-    const highlightBackground = `rgba(${highlightFillRgb[0]}, ${highlightFillRgb[1]}, ${highlightFillRgb[2]}, ${palette.highlight['fill-opacity']})`;
-    const searchFillRgb = parseCssColor(palette.searchHighlight.fill) ?? [249, 115, 22];
-    const searchBackground = `rgba(${searchFillRgb[0]}, ${searchFillRgb[1]}, ${searchFillRgb[2]}, ${palette.searchHighlight['fill-opacity']})`;
-    return [
-      `mark.turnleaf-dom-mark { background: ${highlightBackground} !important; background-color: ${highlightBackground} !important; color: ${palette.text} !important; box-shadow: inset 0 0 0 1px ${palette.highlight.stroke}; border-radius: 0.125em; padding: 0; }`,
-      `mark.turnleaf-dom-mark.turnleaf-search-highlight { background: ${searchBackground} !important; background-color: ${searchBackground} !important; box-shadow: inset 0 0 0 2px ${palette.searchHighlight.stroke}; }`,
-      `a[href] mark.turnleaf-dom-mark { color: ${palette.link} !important; }`,
-      `mark.turnleaf-dom-mark[data-has-note="true"] { text-decoration-line: underline !important; text-decoration-style: dashed !important; text-decoration-color: ${palette.highlight.stroke} !important; text-decoration-thickness: 2px !important; text-underline-offset: 0.16em !important; }`,
-      `.turnleaf-inline-note { display: inline-block !important; width: 0 !important; height: 0 !important; overflow: hidden !important; padding: 0 !important; margin: 0 !important; border: 0 !important; background: transparent !important; }`,
-      `.turnleaf-note-trigger { appearance: none; display: inline-flex; align-items: center; justify-content: center; vertical-align: middle; min-width: 1.5rem; min-height: 1.5rem; padding: 0 0.2em; margin-inline-start: 0.15em; border: 1px solid ${palette.text}; border-radius: 9999px; background: ${palette.background} !important; background-color: ${palette.background} !important; color: ${palette.text} !important; font: inherit; font-size: 0.75em; line-height: 1; cursor: pointer; }`,
-      `.turnleaf-note-trigger::before { content: "✎"; content: "✎" / ""; }`,
-      `.turnleaf-note-trigger:focus-visible { outline: 3px solid ${palette.focusOuter} !important; outline-width: 3px !important; outline-style: solid !important; outline-color: ${palette.focusOuter} !important; outline-offset: 2px !important; box-shadow: 0 0 0 2px ${palette.focusInner} !important; }`,
-      `[data-turnleaf-target] { outline: 3px solid ${palette.focusOuter} !important; outline-width: 3px !important; outline-style: solid !important; outline-color: ${palette.focusOuter} !important; outline-offset: 2px !important; box-shadow: inset 0 0 0 1px ${palette.highlight.stroke}, 0 0 0 2px ${palette.focusInner} !important; border-radius: 0.125em; }`,
-    ].join('\n');
-  }
-
   private syncThemeCss(
     css: string,
-    marksCss: string,
     publisherStyles = this.appearance?.publisherStyles !== false,
     expandContents = false,
   ): void {
@@ -15716,7 +14718,7 @@ export class ReaderSession {
       if (item && (this.hardeningContents.has(item) || this.unloadedContents.has(item))) return;
       if (doc && !documents.has(doc)) {
         documents.add(doc);
-        this.applyThemeCssToDocument(doc, css, marksCss);
+        this.applyThemeCssToDocument(doc, css);
         this.restoreLightPublisherSurfaces(doc);
         this.syncPublisherStyles(doc, publisherStyles);
         if (lightPalette) {
@@ -15738,43 +14740,21 @@ export class ReaderSession {
     });
   }
 
-  private applyThemeCssToDocument(
-    document: Document | null | undefined,
-    css: string,
-    marksCss: string,
-  ): void {
+  private applyThemeCssToDocument(document: Document | null | undefined, css: string): void {
     if (!document) return;
-    if (css) {
-      this.upsertStyleElement(document, TURNLEAF_STYLE_ID, css);
-    }
-    if (marksCss) {
-      this.upsertStyleElement(document, TURNLEAF_MARKS_STYLE_ID, marksCss);
-    }
-  }
-
-  private upsertStyleElement(document: Document, id: string, css: string): void {
     const head =
       document.head ??
-      (document.documentElement
-        ? document.documentElement.insertBefore(
-            document.documentElement.namespaceURI
-              ? document.createElementNS(document.documentElement.namespaceURI, 'head')
-              : document.createElement('head'),
-            document.documentElement.firstChild,
-          )
-        : null);
+      document.documentElement?.insertBefore(
+        document.createElementNS(document.documentElement.namespaceURI, 'head'),
+        document.documentElement.firstChild,
+      );
     if (!head) return;
-    let style =
-      (typeof document.getElementById === 'function' ? document.getElementById(id) : null) ??
-      Array.from(head.children).find(
-        (element) => element.localName === 'style' && element.id === id,
-      ) ??
-      null;
+    let style = Array.from(head.children).find(
+      (element) => element.localName === 'style' && element.id === TURNLEAF_STYLE_ID,
+    );
     if (!style) {
-      style = head.namespaceURI
-        ? document.createElementNS(head.namespaceURI, 'style')
-        : document.createElement('style');
-      style.id = id;
+      style = document.createElementNS(head.namespaceURI, 'style');
+      style.id = TURNLEAF_STYLE_ID;
       head.appendChild(style);
     }
     if (style.textContent !== css) {

@@ -449,7 +449,7 @@ describe('ReaderSession theme CSS replacement, palette caching, and resize inter
       [resizedAfterNavAbortCfi],
     ]);
 
-    const navigationCfi = 'epubcfi(/6/2!/4/2/1:10)';
+    const navigationCfi = 'epubcfi(/6/2!/4/2/10:0)';
     await session.displayCfi(navigationCfi);
     mockRendition.emit('relocated', makeLocation(navigationCfi, 4, 8));
     mockRendition.display.mockClear();
@@ -484,13 +484,15 @@ describe('ReaderSession theme CSS replacement, palette caching, and resize inter
     }
   });
 
-  it('renders dark-safe active search match semantic marks, refreshes on mode switches, and preserves overlapping user highlights', async () => {
+  it('renders dark-safe active search match SVG highlights, refreshes on mode switches, and preserves overlapping user highlights', async () => {
     const doc = createChapterDocument();
-    const matchCfi = 'epubcfi(/6/2!/4/2,/1:0,/1:7)';
+    const contents = { document: doc };
+    mockRendition.setContents([contents]);
+    const matchCfi = 'epubcfi(/6/2!/4/2/1:0)';
 
     const viewContainer = document.createElement('div');
     viewContainer.className = 'epub-view';
-    const iframe = doc.defaultView?.frameElement as HTMLIFrameElement;
+    const iframe = document.createElement('iframe');
     viewContainer.appendChild(iframe);
     const viewport = document.createElement('div');
     const epubContainer = document.createElement('div');
@@ -499,15 +501,27 @@ describe('ReaderSession theme CSS replacement, palette caching, and resize inter
     viewport.appendChild(epubContainer);
     document.body.appendChild(viewport);
 
+    const mockRange = {
+      getClientRects: () => [new DOMRect(12, 24, 96, 18)],
+    } as unknown as Range;
     const viewContents = {
+      ...contents,
       document: doc,
-      window: doc.defaultView ?? window,
+      window: window,
       sectionIndex: 0,
-      range: vi.fn(() => null),
-      cfiFromRange: vi.fn(() => matchCfi),
+      range: vi.fn((cfi: string) => (cfi === matchCfi ? mockRange : null)),
       resizeCheck: vi.fn(),
-    } as unknown as Contents;
-    mockRendition.setContents([viewContents as unknown as { document: Document }]);
+    };
+    const mockView = {
+      index: 0,
+      displayed: true,
+      element: viewContainer,
+      iframe,
+      contents: viewContents,
+      on: vi.fn(),
+      off: vi.fn(),
+    };
+    (mockRendition as unknown as { views?: () => unknown[] }).views = () => [mockView];
 
     const session = new ReaderSession('book.epub');
     try {
@@ -520,49 +534,44 @@ describe('ReaderSession theme CSS replacement, palette caching, and resize inter
         vi.fn(),
         vi.fn(),
       );
-      await mockRendition.runContentHooks(viewContents);
 
       // 1. Highlight active search match with 0 user annotations and verify mode switch refreshes styles
       session.setSearchHighlight(matchCfi);
       expect(session.getSearchHighlight()).toBe(matchCfi);
-      expect(viewContainer.querySelector('svg')).toBeNull();
-      const lightSearchMark = doc.querySelector<HTMLElement>(
-        'mark.turnleaf-dom-mark.turnleaf-search-highlight[data-search-match="true"]',
+      const lightSearchGroup = viewContainer.querySelector<SVGGElement>(
+        'svg.turnleaf-highlight-layer g.turnleaf-search-highlight[data-search-match="true"]',
       );
-      expect(lightSearchMark).not.toBeNull();
-      expect(lightSearchMark?.textContent).toBe('Opening');
-      expect(lightSearchMark?.getAttribute('data-epubcfi')).toBe(matchCfi);
-      const lightMarksCss = doc.getElementById('epubjs-inserted-css-turnleaf-marks')?.textContent;
-      expect(lightMarksCss).toContain('mark.turnleaf-dom-mark.turnleaf-search-highlight');
+      expect(lightSearchGroup).not.toBeNull();
+      expect(lightSearchGroup?.dataset.epubcfi).toBe(matchCfi);
+      expect(lightSearchGroup?.getAttribute('stroke-width')).toBe('2');
+      const lightStroke = lightSearchGroup?.getAttribute('stroke');
 
       document.documentElement.dataset.mode = 'dark';
       session.applyAppearance({ ...defaultAppearance, mode: 'dark' });
-      const darkMarksCss = doc.getElementById('epubjs-inserted-css-turnleaf-marks')?.textContent;
-      expect(darkMarksCss).not.toBe(lightMarksCss);
-      const darkSearchMark = doc.querySelector<HTMLElement>(
-        'mark.turnleaf-dom-mark.turnleaf-search-highlight[data-search-match="true"]',
+      const darkSearchGroup = viewContainer.querySelector<SVGGElement>(
+        'svg.turnleaf-highlight-layer g.turnleaf-search-highlight[data-search-match="true"]',
       );
-      expect(darkSearchMark).not.toBeNull();
+      expect(darkSearchGroup).not.toBeNull();
+      expect(darkSearchGroup?.getAttribute('stroke')).not.toBe(lightStroke);
 
       // 2. Add an overlapping saved user annotation at the exact same CFI, then clear search highlight
-      session.updateHighlights([{ id: 'ann-overlap', cfi: matchCfi }]);
-      const combinedMark = doc.querySelector<HTMLElement>(
-        'mark.turnleaf-dom-mark.turnleaf-search-highlight[data-search-match="true"]',
-      );
-      expect(combinedMark).not.toBeNull();
-      expect(combinedMark?.getAttribute('data-annotation-cfi')).toBe(matchCfi);
-      expect(combinedMark?.getAttribute('data-annotation-id')).toBe('ann-overlap');
+      session.updateHighlights([{ cfi: matchCfi }]);
+      expect(
+        viewContainer.querySelectorAll('svg.turnleaf-highlight-layer g.turnleaf-highlight'),
+      ).toHaveLength(2);
 
       session.setSearchHighlight(null);
       expect(session.getSearchHighlight()).toBeNull();
-      expect(doc.querySelector('.turnleaf-search-highlight')).toBeNull();
-      const preservedUserMark = doc.querySelectorAll<HTMLElement>('mark.turnleaf-dom-mark');
-      expect(preservedUserMark).toHaveLength(1);
-      expect(preservedUserMark[0]?.getAttribute('data-annotation-cfi')).toBe(matchCfi);
-      expect(preservedUserMark[0]?.getAttribute('data-annotation-id')).toBe('ann-overlap');
-      expect(preservedUserMark[0]?.textContent).toBe('Opening');
+      expect(viewContainer.querySelector('g.turnleaf-search-highlight')).toBeNull();
+      const preservedUserGroup = viewContainer.querySelectorAll<SVGGElement>(
+        'svg.turnleaf-highlight-layer g.turnleaf-highlight',
+      );
+      expect(preservedUserGroup).toHaveLength(1);
+      expect(preservedUserGroup[0]?.dataset.epubcfi).toBe(matchCfi);
+      expect(preservedUserGroup[0]?.getAttribute('stroke-width')).toBe('1.5');
     } finally {
       session.destroy();
+      (mockRendition as unknown as { views?: unknown }).views = undefined;
       viewport.remove();
     }
   });

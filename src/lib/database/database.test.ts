@@ -2982,6 +2982,18 @@ it('remaps overlapping ISBN shifts (10, 11 -> 11, 12) and swaps (10 <-> 11) in b
 
   // Stale writer targeting vacated primary:1:10 routes to primary:1:11 (Book A), not primary:1:12 (Book B).
   await setPreference('readerHistory:primary:1:10', '["hist-a"]');
+  const stack = JSON.stringify([{ cfi: 'epubcfi(/6/2!/4/4)', href: 'chapter.xhtml' }]);
+  await setPreference('readerReturnStack:primary:1:10', stack);
+  const stackPrefs = await getPreferences([
+    'readerReturnStack:primary:1:10',
+    'readerReturnStack:primary:1:11',
+    'readerReturnStack:primary:1:12',
+  ]);
+  expect(stackPrefs).toEqual(new Map([['readerReturnStack:primary:1:11', stack]]));
+  await setPreference('readerReturnStack:primary:1:10', '[]');
+  expect(await getPreferences(['readerReturnStack:primary:1:11'])).toEqual(
+    new Map([['readerReturnStack:primary:1:11', '[]']]),
+  );
   const postHistoryPrefs = await getPreferences([
     'readerHistory:primary:1:11',
     'readerHistory:primary:1:12',

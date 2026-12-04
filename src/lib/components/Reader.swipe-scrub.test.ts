@@ -53,6 +53,7 @@ const mockState = vi.hoisted(() => {
         onSelectionCallback = onSelection ?? null;
         onKeyboardCallback = onKeyboard ?? null;
         onLocation?.(currentLocation, 'restore');
+        return false;
       },
     ),
     tableOfContents: vi.fn(() => toc),
@@ -68,7 +69,7 @@ const mockState = vi.hoisted(() => {
         pageIndex: currentLocation.pageIndex + 1,
         percentage: (currentLocation.pageIndex + 1) / currentLocation.pageCount,
       };
-      onLocationCallback?.(currentLocation, 'navigation');
+      onLocationCallback?.(currentLocation, 'page');
     }),
     previous: vi.fn(async () => {}),
     jumpToPercentage: vi.fn(async (percentage: number) => {
@@ -98,7 +99,8 @@ const mockState = vi.hoisted(() => {
       onLocationCallback?.(currentLocation, 'jump', { cfi: prev.cfi, href: prev.href });
       return true;
     }),
-    displayCfi: vi.fn(async (cfi: string) => {
+    displayCfi: vi.fn(async (cfi: string, origin: 'jump' | 'return' | 'search' = 'jump') => {
+      const prev = currentLocation;
       const pageNumber = Number(cfi.match(/:(\d+)\)$/)?.[1] ?? 1);
       currentLocation = {
         ...currentLocation,
@@ -106,7 +108,11 @@ const mockState = vi.hoisted(() => {
         pageIndex: pageNumber - 1,
         percentage: (pageNumber - 1) / currentLocation.pageCount,
       };
-      onLocationCallback?.(currentLocation, 'navigation');
+      if (origin === 'jump') {
+        onLocationCallback?.(currentLocation, 'jump', { cfi: prev.cfi, href: prev.href });
+      } else {
+        onLocationCallback?.(currentLocation, origin);
+      }
       return true;
     }),
     display: vi.fn(async () => {}),
@@ -275,11 +281,7 @@ describe('Reader.svelte scrubbing, page jumps, empty TOC controls, and one-tap r
 
     expect(mockState.sessionInstance.jumpToPercentage).toHaveBeenCalledWith(0.6);
     expect(pageIndicator.textContent).toContain('Page 13 of 20 · 60%');
-    expect(onRelocatedMock.mock.calls.at(-1)?.[0]).toMatchObject({
-      cfi: 'epubcfi(/6/2!/4/2:13)',
-      pageIndex: 12,
-      percentage: 0.6,
-    });
+    expect(onRelocatedMock).not.toHaveBeenCalled();
 
     const savedHistory = JSON.parse(mockState.preferences.get('readerHistory:book-1') ?? '[]');
     expect(savedHistory.map((item: { cfi: string }) => item.cfi)).toEqual([
@@ -288,7 +290,7 @@ describe('Reader.svelte scrubbing, page jumps, empty TOC controls, and one-tap r
     ]);
 
     const returnBtn = host.querySelector<HTMLButtonElement>(
-      '[aria-label="Return to previous reading position"]',
+      '[aria-label="Return to previous reading location"]',
     )!;
     expect(
       returnBtn
@@ -298,8 +300,11 @@ describe('Reader.svelte scrubbing, page jumps, empty TOC controls, and one-tap r
     flushSync(() => returnBtn.click());
     await flushAsync();
 
-    expect(mockState.sessionInstance.displayCfi).toHaveBeenCalledWith('epubcfi(/6/2!/4/2:2)');
-    expect(host.querySelector('[aria-label="Return to previous reading position"]')).toBeNull();
+    expect(mockState.sessionInstance.displayCfi).toHaveBeenCalledWith(
+      'epubcfi(/6/2!/4/2:2)',
+      'return',
+    );
+    expect(host.querySelector('[aria-label="Return to previous reading location"]')).toBeNull();
   });
 
   it('validates and jumps to pages and percentages from both #reader-jump and empty TOC', async () => {
@@ -379,7 +384,7 @@ describe('Reader.svelte scrubbing, page jumps, empty TOC controls, and one-tap r
     });
     await flushAsync();
     expect(mockState.sessionInstance.jumpToPage).toHaveBeenCalledWith(9);
-    expect(host.querySelector('[aria-label="Return to previous reading position"]')).not.toBeNull();
+    expect(host.querySelector('[aria-label="Return to previous reading location"]')).not.toBeNull();
   });
 
   it('guards jump UI completion across overlapping keyboard scrubs/page jumps, panel dismissal/reopening, and Back navigation', async () => {
@@ -429,6 +434,14 @@ describe('Reader.svelte scrubbing, page jumps, empty TOC controls, and one-tap r
     secondScrub.resolve(true);
     await flushAsync();
     expect(host.querySelector('#reader-jump')).toBeNull();
+    expect(onRelocatedMock).not.toHaveBeenCalled();
+    flushSync(() => {
+      host
+        .querySelector<HTMLButtonElement>(
+          '[aria-label="Stay at this page and save reading position"]',
+        )!
+        .click();
+    });
     expect(onRelocatedMock.mock.calls.at(-1)?.[0].cfi).toBe('epubcfi(/6/2!/4/2:14)');
 
     // 2. Pending page jump superseded by newer validation error: stale completion cannot clear error or close #reader-jump.

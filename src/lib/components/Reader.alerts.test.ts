@@ -24,23 +24,14 @@ const mocks = vi.hoisted(() => {
     onSelection: (selection: ReaderSelection | null) => void;
     onKeydown: (event: KeyboardEvent) => void;
     onIllustration?: (illustration: ReaderIllustration, opener: HTMLElement | null) => void;
-    onContentFocusChange?: () => void;
-    onOpenAnnotation?: (annotationId: string) => void;
   };
 
   let latestHandlers: OpenHandlers | null = null;
-  const openImpl = vi.fn<() => Promise<void>>(() => Promise.resolve());
+  const openImpl = vi.fn<() => Promise<boolean>>(() => Promise.resolve(false));
   const nextImpl = vi.fn<() => Promise<void>>(() => Promise.resolve());
   const previousImpl = vi.fn<() => Promise<void>>(() => Promise.resolve());
   const displayImpl = vi.fn<(target?: string) => Promise<void>>(() => Promise.resolve());
   const displayCfiImpl = vi.fn<(cfi: string) => Promise<boolean>>(() => Promise.resolve(true));
-  const focusJumpTargetImpl = vi.fn<() => boolean>(() => true);
-  const updateHighlightsImpl = vi.fn<(annotations: unknown) => void>();
-  const searchImpl = vi.fn(() =>
-    Promise.resolve(
-      [] as Array<{ cfi: string; excerpt: string; href: string; spineIndex: number }>,
-    ),
-  );
   const displayServerLocationImpl = vi.fn<(xpath: string) => Promise<boolean>>(() =>
     Promise.resolve(true),
   );
@@ -76,8 +67,6 @@ const mocks = vi.hoisted(() => {
         onSelection: OpenHandlers['onSelection'],
         onKeydown: OpenHandlers['onKeydown'],
         onIllustration?: OpenHandlers['onIllustration'],
-        onContentFocusChange?: OpenHandlers['onContentFocusChange'],
-        onOpenAnnotation?: OpenHandlers['onOpenAnnotation'],
       ) => {
         latestHandlers = {
           onRelocated,
@@ -85,10 +74,8 @@ const mocks = vi.hoisted(() => {
           onSelection,
           onKeydown,
           ...(onIllustration ? { onIllustration } : {}),
-          ...(onContentFocusChange ? { onContentFocusChange } : {}),
-          ...(onOpenAnnotation ? { onOpenAnnotation } : {}),
         };
-        await openImpl();
+        return openImpl();
       },
     );
     destroy = vi.fn();
@@ -96,18 +83,17 @@ const mocks = vi.hoisted(() => {
     previous = () => previousImpl();
     display = (target?: string) => displayImpl(target);
     displayCfi = (cfi: string) => displayCfiImpl(cfi);
-    focusJumpTarget = () => focusJumpTargetImpl();
     displayServerLocation = (xpath: string) => displayServerLocationImpl(xpath);
     displayServerPercentage = (pct: number) => displayServerPercentageImpl(pct);
     hasPendingUserNavigation = () => hasPendingUserNavigationImpl();
     focusLinkReturnTarget = (target: ReaderLinkReturnTarget, canFocus?: () => boolean) =>
       focusLinkReturnTargetImpl(target, canFocus);
     applyAppearance = vi.fn();
-    updateHighlights = (annotations: unknown) => updateHighlightsImpl(annotations);
+    updateHighlights = vi.fn();
     clearTextSelection = vi.fn();
     getVisiblePassages = getVisiblePassagesMock;
     tableOfContents = tableOfContentsMock;
-    search = () => searchImpl();
+    search = vi.fn(() => Promise.resolve([]));
     stepSearch = vi.fn(() =>
       Promise.resolve({
         match: null,
@@ -118,40 +104,14 @@ const mocks = vi.hoisted(() => {
         totalChapters: 0,
       }),
     );
-    streamSearch = vi.fn(
-      async (
-        _query: string,
-        options?: {
-          onProgress?: (progress: {
-            results: Array<{
-              cfi: string;
-              excerpt: string;
-              segments: Array<{ text: string; match: boolean }>;
-              href: string;
-              spineIndex: number;
-            }>;
-            scannedChapters: number;
-            totalChapters: number;
-            truncated: boolean;
-            limit: number;
-          }) => void;
-        },
-      ) => {
-        const rawResults = await searchImpl();
-        const results = rawResults.map((item) => ({
-          ...item,
-          segments: item.excerpt ? [{ text: item.excerpt, match: false }] : [],
-        }));
-        const progress = {
-          results,
-          scannedChapters: 1,
-          totalChapters: 1,
-          truncated: false,
-          limit: 1000,
-        };
-        options?.onProgress?.(progress);
-        return progress;
-      },
+    streamSearch = vi.fn(() =>
+      Promise.resolve({
+        results: [],
+        scannedChapters: 0,
+        totalChapters: 0,
+        truncated: false,
+        limit: 1000,
+      }),
     );
     setSearchHighlight = vi.fn();
   }
@@ -163,9 +123,6 @@ const mocks = vi.hoisted(() => {
     previousImpl,
     displayImpl,
     displayCfiImpl,
-    focusJumpTargetImpl,
-    updateHighlightsImpl,
-    searchImpl,
     displayServerLocationImpl,
     displayServerPercentageImpl,
     hasPendingUserNavigationImpl,
@@ -250,14 +207,11 @@ describe('Reader alert modals and focus containment', () => {
   beforeEach(() => {
     vi.useFakeTimers();
     mocks.resetHandlers();
-    mocks.openImpl.mockReset().mockResolvedValue(undefined);
+    mocks.openImpl.mockReset().mockResolvedValue(false);
     mocks.nextImpl.mockReset().mockResolvedValue(undefined);
     mocks.previousImpl.mockReset().mockResolvedValue(undefined);
     mocks.displayImpl.mockReset().mockResolvedValue(undefined);
     mocks.displayCfiImpl.mockReset().mockResolvedValue(true);
-    mocks.focusJumpTargetImpl.mockReset().mockReturnValue(true);
-    mocks.updateHighlightsImpl.mockReset();
-    mocks.searchImpl.mockReset().mockResolvedValue([]);
     mocks.displayServerLocationImpl.mockReset().mockResolvedValue(true);
     mocks.displayServerPercentageImpl.mockReset().mockResolvedValue(true);
     mocks.hasPendingUserNavigationImpl.mockReset().mockReturnValue(false);
@@ -862,7 +816,7 @@ describe('Reader alert modals and focus containment', () => {
     expect(isMarkedInert(target.querySelector('.reader-overlay'))).toBe(false);
     expect(document.activeElement).toBe(bookmarkBtn);
 
-    // Close bookmarks, trigger link jump, and verify Return to link runtime error restores focus on Back
+    // Close bookmarks, trigger link jump, and verify excursion Return runtime error restores focus on Back
     target.querySelector<HTMLButtonElement>('[aria-label="Close bookmarks and history"]')!.click();
     await settle();
 
@@ -888,20 +842,20 @@ describe('Reader alert modals and focus containment', () => {
     await settle();
 
     const returnLinkBtn = target.querySelector<HTMLButtonElement>(
-      '[aria-label="Return to link origin"]',
+      '[aria-label="Return to previous reading location"]',
     );
     expect(returnLinkBtn).not.toBeNull();
-    expect(returnLinkBtn!.textContent?.trim()).toBe('Return to link');
-    expect(returnLinkBtn!.getAttribute('aria-label')?.startsWith('Return to link')).toBe(true);
+    expect(returnLinkBtn!.textContent?.trim()).toBe('Return');
+    expect(returnLinkBtn!.getAttribute('aria-label')?.startsWith('Return')).toBe(true);
     mocks.displayCfiImpl.mockRejectedValueOnce(new Error('Link target gone'));
     returnLinkBtn!.focus();
     returnLinkBtn!.click();
     await settle();
 
     expect(target.querySelector('[role="alertdialog"]')?.textContent).toContain(
-      'The location before this link is no longer available in the current EPUB.',
+      'The previous reading location is no longer available in the current EPUB.',
     );
-    expect(target.querySelector('[aria-label="Return to link origin"]')).toBeNull();
+    expect(target.querySelector('[aria-label="Reading excursion controls"]')).toBeNull();
 
     backHandler?.();
     await settle();
@@ -909,12 +863,12 @@ describe('Reader alert modals and focus containment', () => {
     expect(target.querySelector('[role="alertdialog"]')).toBeNull();
     expect(onBack).not.toHaveBeenCalled();
     const remountedReturnLinkBtn = target.querySelector<HTMLButtonElement>(
-      '[aria-label="Return to link origin"]',
+      '[aria-label="Return to previous reading location"]',
     );
     expect(remountedReturnLinkBtn).not.toBeNull();
     expect(document.activeElement).toBe(remountedReturnLinkBtn);
 
-    // Successful Return to link restores focus via focusLinkReturnTarget or falls back to toolbar when missing
+    // Successful excursion Return restores focus via focusLinkReturnTarget or falls back to toolbar when missing
     mocks.focusLinkReturnTargetImpl.mockResolvedValueOnce(false);
     remountedReturnLinkBtn!.click();
     await settle();
@@ -929,10 +883,10 @@ describe('Reader alert modals and focus containment', () => {
       },
       expect.any(Function),
     );
-    expect(target.querySelector('[aria-label="Return to link origin"]')).toBeNull();
+    expect(target.querySelector('[aria-label="Reading excursion controls"]')).toBeNull();
     expect(document.activeElement).toBe(target.querySelector('[aria-label="Back to library"]'));
 
-    // Deferred returnToLink suppresses focus side effects when a sync conflict modal opens before display resolves
+    // Deferred returnFromExcursion suppresses focus side effects when a sync conflict modal opens before display resolves
     const readerFrame = document.createElement('iframe');
     readerFrame.tabIndex = -1;
     target.querySelector('.reader-viewport')!.append(readerFrame);
@@ -960,7 +914,9 @@ describe('Reader alert modals and focus containment', () => {
       { cfi: 'epubcfi(/6/2!/4/2)', href: 'ch1.xhtml', linkHref: 'ch2.xhtml#fn-1' },
     );
     await settle();
-    target.querySelector<HTMLButtonElement>('[aria-label="Return to link origin"]')!.click();
+    target
+      .querySelector<HTMLButtonElement>('[aria-label="Return to previous reading location"]')!
+      .click();
     await settle();
 
     // Open sync conflict alertdialog before display inside focusLinkReturnTarget resolves
@@ -1015,171 +971,6 @@ describe('Reader alert modals and focus containment', () => {
     expect(target.querySelector('[role="alertdialog"]')).toBeNull();
     expect(target.querySelector('.reader-overlay')).toBeNull();
     expect(document.activeElement).toBe(target.querySelector('.reader-top-reveal'));
-  });
-
-  it('syncs edited notes to session.updateHighlights, opens annotations on inline note activation, focuses jump targets without restoring toolbar focus, and alerts on stale CFIs', async () => {
-    const savedAnnotations = JSON.stringify([
-      {
-        id: 'ann-1',
-        cfi: 'epubcfi(/6/2!/4/2,/1:0,/1:14)',
-        excerpt: 'Silver compass',
-        note: 'Original note',
-        createdAt: '2026-11-28T00:00:00.000Z',
-      },
-    ]);
-    mocks.getPreferencesMock.mockResolvedValue(
-      new Map([['readerAnnotations:book-jumps', savedAnnotations]]),
-    );
-    mocks.searchImpl.mockResolvedValue([
-      {
-        cfi: 'epubcfi(/6/2!/4/12,/1:0,/1:14)',
-        excerpt: 'Trailing silver compass match',
-        href: 'ch1.xhtml',
-        spineIndex: 0,
-      },
-    ]);
-
-    mounted = mount(Reader, {
-      target,
-      props: {
-        bookUrl: 'blob:test-book',
-        bookId: 'book-jumps',
-        title: 'Jump Book',
-        onBack: vi.fn(),
-        onRelocated: vi.fn(),
-      },
-    });
-    await settle();
-
-    // Activate inline note trigger from ReaderSession -> opens #reader-annotations and focuses annotation-edit button
-    mocks.getHandlers()?.onOpenAnnotation?.('ann-1');
-    await settle();
-
-    const annotationsDialog = target.querySelector<HTMLElement>('#reader-annotations');
-    expect(annotationsDialog).not.toBeNull();
-    const editNoteBtn = annotationsDialog!.querySelector<HTMLButtonElement>(
-      '[data-reader-focus="annotation-edit"][data-reader-focus-id="ann-1"]',
-    );
-    expect(editNoteBtn).not.toBeNull();
-    expect(document.activeElement).toBe(editNoteBtn);
-
-    // Editing the note calls session.updateHighlights with the updated StoredAnnotation array
-    editNoteBtn!.click();
-    await settle();
-    const editor = annotationsDialog!.querySelector<HTMLTextAreaElement>(
-      '[data-reader-focus="annotation-editor"][data-reader-focus-id="ann-1"]',
-    );
-    expect(editor).not.toBeNull();
-    editor!.value = 'Edited note text';
-    editor!.dispatchEvent(new Event('input', { bubbles: true }));
-    await settle();
-
-    mocks.updateHighlightsImpl.mockClear();
-    editor!
-      .closest('form')!
-      .dispatchEvent(new SubmitEvent('submit', { bubbles: true, cancelable: true }));
-    await settle();
-
-    expect(mocks.updateHighlightsImpl).toHaveBeenCalledWith([
-      expect.objectContaining({
-        id: 'ann-1',
-        cfi: 'epubcfi(/6/2!/4/2,/1:0,/1:14)',
-        note: 'Edited note text',
-      }),
-    ]);
-
-    // Stale highlight CFI (displayCfi -> false) keeps #reader-annotations mounted behind z-40 alertdialog
-    const highlightJumpBtn = annotationsDialog!.querySelector<HTMLButtonElement>(
-      '[data-reader-focus="annotation-jump"][data-reader-focus-id="ann-1"]',
-    )!;
-    mocks.displayCfiImpl.mockResolvedValueOnce(false);
-    highlightJumpBtn.focus();
-    highlightJumpBtn.click();
-    await settle();
-
-    expect(target.querySelector('#reader-annotations')).not.toBeNull();
-    const annotationAlert = target.querySelector<HTMLElement>(
-      '[role="alertdialog"][aria-modal="true"]',
-    );
-    expect(annotationAlert?.textContent).toContain(
-      'This saved location is no longer available in the current EPUB.',
-    );
-    expect(mocks.focusJumpTargetImpl).not.toHaveBeenCalled();
-
-    const dismissAlertBtn = Array.from(
-      annotationAlert!.querySelectorAll<HTMLButtonElement>('button'),
-    ).find((btn) => btn.textContent?.trim() === 'Dismiss')!;
-    dismissAlertBtn.click();
-    await settle();
-    expect(target.querySelector('[role="alertdialog"]')).toBeNull();
-
-    // Close via Close button restores opener; reopen from toolbar button so annotationsOpener is the toolbar button
-    target.querySelector<HTMLButtonElement>('[aria-label="Close highlights and notes"]')!.click();
-    await settle();
-    const notesToolbarBtn = target.querySelector<HTMLButtonElement>(
-      '[aria-controls="reader-annotations"]',
-    )!;
-    notesToolbarBtn.focus();
-    notesToolbarBtn.click();
-    await settle();
-
-    // Valid highlight jump closes #reader-annotations, skips toolbar restoreFocus, unmarks inert, and focuses jump target
-    const validHighlightJumpBtn = target.querySelector<HTMLButtonElement>(
-      '#reader-annotations [data-reader-focus="annotation-jump"][data-reader-focus-id="ann-1"]',
-    )!;
-    mocks.displayCfiImpl.mockResolvedValueOnce(true);
-    validHighlightJumpBtn.click();
-    await settle();
-
-    expect(target.querySelector('#reader-annotations')).toBeNull();
-    expect(isMarkedInert(target.querySelector('.reader-viewport'))).toBe(false);
-    expect(document.activeElement).not.toBe(notesToolbarBtn);
-    expect(mocks.focusJumpTargetImpl).toHaveBeenCalledOnce();
-
-    // Open Search from toolbar button, run search, test stale search CFI alert then valid jump focus
-    const searchToolbarBtn = target.querySelector<HTMLButtonElement>(
-      '[aria-controls="reader-search"]',
-    )!;
-    searchToolbarBtn.focus();
-    searchToolbarBtn.click();
-    await settle();
-
-    const searchInput = target.querySelector<HTMLInputElement>(
-      '#reader-search input[type="search"]',
-    )!;
-    searchInput.value = 'silver compass';
-    searchInput.dispatchEvent(new Event('input', { bubbles: true }));
-    await settle();
-    target.querySelector<HTMLButtonElement>('#reader-search [data-search-find-all]')!.click();
-    await settle();
-
-    const resultBtn = Array.from(
-      target.querySelectorAll<HTMLButtonElement>('#reader-search button'),
-    ).find((btn) => btn.textContent?.includes('Trailing silver compass match'))!;
-    expect(resultBtn).toBeDefined();
-
-    // Stale search CFI keeps #reader-search open and shows role="alert"
-    mocks.focusJumpTargetImpl.mockClear();
-    mocks.displayCfiImpl.mockResolvedValueOnce(false);
-    resultBtn.click();
-    await settle();
-
-    expect(target.querySelector('#reader-search')).not.toBeNull();
-    const searchAlert = target.querySelector<HTMLElement>('#reader-search [role="alert"]');
-    expect(searchAlert?.textContent).toContain(
-      'This search result is no longer available in the current EPUB.',
-    );
-    expect(mocks.focusJumpTargetImpl).not.toHaveBeenCalled();
-
-    // Valid search jump closes #reader-search, skips toolbar restoreFocus, and calls focusJumpTarget
-    mocks.displayCfiImpl.mockResolvedValueOnce(true);
-    resultBtn.click();
-    await settle();
-
-    expect(target.querySelector('#reader-search')).toBeNull();
-    expect(isMarkedInert(target.querySelector('.reader-viewport'))).toBe(false);
-    expect(document.activeElement).not.toBe(searchToolbarBtn);
-    expect(mocks.focusJumpTargetImpl).toHaveBeenCalledOnce();
   });
 
   it('closes the full-screen illustration viewer on Escape and Android Back, revokes blob URLs, restores focus, and keeps CFI unchanged', async () => {
@@ -1629,7 +1420,7 @@ describe('Reader alert modals and focus containment', () => {
         pageIndex: 1,
         pageCount: 4,
       },
-      'navigation',
+      'page',
     );
     await settle();
 
@@ -1731,7 +1522,7 @@ describe('Reader alert modals and focus containment', () => {
         pageIndex: 1,
         pageCount: 5,
       },
-      'navigation',
+      'page',
     );
     await settle();
 

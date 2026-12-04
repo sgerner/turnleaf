@@ -184,7 +184,6 @@ describe('color-contrast utilities', () => {
             expect(tint.alpha).toBeLessThanOrEqual(LIGHT_PUBLISHER_MAX_TINT_ALPHA);
             const compositedCallout = blendRgb(tint.rgb, bg, tint.alpha);
             const compositedCalloutHighlight = blendRgb(tint.rgb, compositedPage, tint.alpha);
-            const semanticMarkCalloutHighlight = blendRgb(fill, compositedCallout, fillOpacity);
             const compositedCalloutStroke = blendRgb(tint.rgb, stroke, tint.alpha);
             expect(
               contrastRatio(text, compositedCallout),
@@ -195,10 +194,6 @@ describe('color-contrast utilities', () => {
               `${theme} (${mode}) highlighted light callout text contrast`,
             ).toBeGreaterThanOrEqual(4.5);
             expect(
-              contrastRatio(text, semanticMarkCalloutHighlight),
-              `${theme} (${mode}) semantic mark light callout text contrast`,
-            ).toBeGreaterThanOrEqual(4.5);
-            expect(
               contrastRatio(link, compositedCallout),
               `${theme} (${mode}) light callout link contrast`,
             ).toBeGreaterThanOrEqual(4.5);
@@ -206,18 +201,6 @@ describe('color-contrast utilities', () => {
               contrastRatio(link, compositedCalloutHighlight),
               `${theme} (${mode}) highlighted light callout link contrast`,
             ).toBeGreaterThanOrEqual(4.5);
-            expect(
-              contrastRatio(link, semanticMarkCalloutHighlight),
-              `${theme} (${mode}) semantic mark light callout link contrast`,
-            ).toBeGreaterThanOrEqual(4.5);
-            expect(
-              contrastRatio(stroke, compositedCallout),
-              `${theme} (${mode}) semantic mark light callout stroke outer contrast`,
-            ).toBeGreaterThanOrEqual(3);
-            expect(
-              contrastRatio(stroke, semanticMarkCalloutHighlight),
-              `${theme} (${mode}) semantic mark light callout stroke inner contrast`,
-            ).toBeGreaterThanOrEqual(3);
             expect(
               contrastRatio(compositedCalloutStroke, compositedCallout),
               `${theme} (${mode}) light callout highlight stroke outer boundary contrast`,

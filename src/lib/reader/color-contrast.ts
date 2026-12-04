@@ -246,7 +246,6 @@ function clampLightHighlightStroke(
   compositedPage: RgbColor,
   tintBackgrounds: readonly RgbColor[],
   tintCompositedPages: readonly RgbColor[],
-  markOnTintPages: readonly RgbColor[],
 ): RgbColor {
   const satisfies = (candidate: RgbColor): boolean =>
     contrastRatio(candidate, background) >= 4.6 &&
@@ -254,8 +253,6 @@ function clampLightHighlightStroke(
     LIGHT_TINT_CORNERS.every((corner, index) => {
       const tintedStroke = blendRgb(corner, candidate, LIGHT_PUBLISHER_MAX_TINT_ALPHA);
       return (
-        contrastRatio(candidate, tintBackgrounds[index]!) >= 3.08 &&
-        contrastRatio(candidate, markOnTintPages[index]!) >= 3.08 &&
         contrastRatio(tintedStroke, tintBackgrounds[index]!) >= 3.08 &&
         contrastRatio(tintedStroke, tintCompositedPages[index]!) >= 3.08
       );
@@ -323,7 +320,6 @@ function resolveHighlightMetrics(
     blendRgb(fill, background, chosenOpacity),
     tintBackgrounds,
     buildLightTintedSurfaces(blendRgb(fill, background, chosenOpacity)),
-    tintBackgrounds.map((surface) => blendRgb(fill, surface, chosenOpacity)),
   );
   for (
     let candidate = 0.2;
@@ -332,18 +328,16 @@ function resolveHighlightMetrics(
   ) {
     const compositedPage = blendRgb(fill, background, candidate);
     const tintCompositedPages = buildLightTintedSurfaces(compositedPage);
-    const markOnTintPages = tintBackgrounds.map((surface) => blendRgb(fill, surface, candidate));
     const candidateStroke = clampLightHighlightStroke(
       accent,
       background,
       compositedPage,
       tintBackgrounds,
       tintCompositedPages,
-      markOnTintPages,
     );
     const effectiveText = clampRgbContrastAgainstSurfaces(
       clampedText,
-      [background, compositedPage, ...tintBackgrounds, ...tintCompositedPages, ...markOnTintPages],
+      [background, compositedPage, ...tintBackgrounds, ...tintCompositedPages],
       4.6,
     );
     const compositedText = blendRgb(fill, text, candidate);
@@ -356,8 +350,6 @@ function resolveHighlightMetrics(
       LIGHT_TINT_CORNERS.every((corner, index) => {
         const tintedStroke = blendRgb(corner, candidateStroke, LIGHT_PUBLISHER_MAX_TINT_ALPHA);
         return (
-          contrastRatio(candidateStroke, tintBackgrounds[index]!) >= 3.05 &&
-          contrastRatio(candidateStroke, markOnTintPages[index]!) >= 3.05 &&
           contrastRatio(tintedStroke, tintBackgrounds[index]!) >= 3.05 &&
           contrastRatio(tintedStroke, tintCompositedPages[index]!) >= 3.05
         );

@@ -766,7 +766,7 @@ describe('ReaderSession pagination hooks, binary-search CFI mapping, margins, an
     expect(columnsSpy).toHaveBeenCalledTimes(0);
     expect(textWidthSpy).toHaveBeenCalledTimes(0);
     expect(locations.at(-1)?.location.pageIndex).toBe(2);
-    expect(locations.at(-1)?.origin).toBe('navigation');
+    expect(locations.at(-1)?.origin).toBe('page');
 
     // Mode-only change (light <-> dark) should not trigger layout reflow
     session.applyAppearance({ ...defaultAppearance, mode: 'dark' });
@@ -1102,7 +1102,7 @@ describe('ReaderSession pagination hooks, binary-search CFI mapping, margins, an
     );
     await settleQueueAndFrames();
 
-    const navEventsBurst5 = events.filter((item) => item.origin === 'navigation');
+    const navEventsBurst5 = events.filter((item) => item.origin === 'page');
     expect(navEventsBurst5.length).toBeGreaterThanOrEqual(1);
     expect(navEventsBurst5.at(-1)?.pageIndex).toBe(5);
 
@@ -1116,11 +1116,11 @@ describe('ReaderSession pagination hooks, binary-search CFI mapping, margins, an
     }
     await settleQueueAndFrames();
 
-    const navEventsBurst10 = events.filter((item) => item.origin === 'navigation');
+    const navEventsBurst10 = events.filter((item) => item.origin === 'page');
     expect(navEventsBurst10.at(-1)).toMatchObject({
       spineIndex: 1,
       pageIndex: 0,
-      origin: 'navigation',
+      origin: 'page',
     });
 
     // Burst 3: 3 rapid turns followed by immediate flushPendingNavigation() BEFORE final rAF fires
@@ -1129,10 +1129,10 @@ describe('ReaderSession pagination hooks, binary-search CFI mapping, margins, an
     expect(rafQueue.length).toBeGreaterThan(0);
 
     session.flushPendingNavigation();
-    expect(events.filter((item) => item.origin === 'navigation').at(-1)).toMatchObject({
+    expect(events.filter((item) => item.origin === 'page').at(-1)).toMatchObject({
       spineIndex: 1,
       pageIndex: 3,
-      origin: 'navigation',
+      origin: 'page',
     });
 
     session.destroy();
@@ -1172,7 +1172,7 @@ describe('ReaderSession pagination hooks, binary-search CFI mapping, margins, an
     expect(iframe?.getAttribute('sandbox')).toBe('allow-same-origin');
     expect(iframe?.getAttribute('sandbox')).not.toContain('allow-scripts');
 
-    // Verify semantic DOM marks integrate cleanly with untrimmed CFIs and preserve canonical page CFIs across reflow
+    // Verify post-theme SVG highlight underlays integrate cleanly with untrimmed CFIs
     const rendition = (
       session as unknown as {
         rendition: Rendition;
@@ -1183,58 +1183,27 @@ describe('ReaderSession pagination hooks, binary-search CFI mapping, margins, an
     ).getContents()[0]!;
     const highlightSpy = vi.spyOn(rendition.annotations, 'highlight');
     const para0Text = activeContents.document.getElementById('para-0')!.firstChild as Text;
-    const para0Entry = layoutRegistry.get(para0Text)!;
     const firstWordMatch = para0Text.data.match(/\S+/)!;
     const highlightRange = activeContents.document.createRange();
     highlightRange.setStart(para0Text, firstWordMatch.index!);
     highlightRange.setEnd(para0Text, firstWordMatch.index! + firstWordMatch[0].length);
-    const highlightCfi = activeContents.cfiFromRange(highlightRange, 'turnleaf-dom-mark');
+    const highlightCfi = activeContents.cfiFromRange(highlightRange);
     session.updateHighlights([{ cfi: highlightCfi }]);
     expect(highlightSpy).not.toHaveBeenCalled();
-    const highlightMark = activeContents.document.querySelector<HTMLElement>(
-      'mark.turnleaf-dom-mark[data-annotation-cfi]',
+    const highlightGroup = viewport.querySelector<SVGGElement>(
+      'svg.turnleaf-highlight-layer g.turnleaf-highlight',
     );
-    expect(highlightMark?.dataset.annotationCfi).toBe(highlightCfi);
-    expect(highlightMark?.textContent).toBe(firstWordMatch[0]);
-    const markTextNode = highlightMark?.firstChild as Text;
-    const movedFirstWordRect = { left: 24, right: 96, top: 28, bottom: 56 };
-    layoutRegistry.set(markTextNode, {
-      words: [{ start: 0, end: markTextNode.data.length, rect: movedFirstWordRect }],
-      union: movedFirstWordRect,
-    });
-    const trailingTextNode = highlightMark?.nextSibling;
-    if (trailingTextNode?.nodeType === Node.TEXT_NODE && para0Entry.words.length > 1) {
-      const shift = firstWordMatch.index! + firstWordMatch[0].length;
-      const trailingWords = para0Entry.words.slice(1).map((w) => ({
-        start: Math.max(0, w.start - shift),
-        end: Math.max(0, w.end - shift),
-        rect: {
-          left: w.rect.left,
-          right: w.rect.right,
-          top: w.rect.top + 20,
-          bottom: w.rect.bottom + 28,
-        },
-      }));
-      layoutRegistry.set(trailingTextNode as Text, {
-        words: trailingWords,
-        union: {
-          left: para0Entry.union.left,
-          right: para0Entry.union.right,
-          top: para0Entry.union.top + 20,
-          bottom: para0Entry.union.bottom + 28,
-        },
-      });
-    }
-    session.applyAppearance({ ...defaultAppearance, fontSize: 28, mode: 'dark' });
+    expect(highlightGroup?.dataset.epubcfi).toBe(highlightCfi);
+    expect(highlightGroup?.querySelectorAll('rect').length).toBeGreaterThan(0);
+    const para0Entry = layoutRegistry.get(para0Text)!;
+    para0Entry.words[0]!.rect = { left: 24, right: 96, top: 28, bottom: 56 };
+    session.applyAppearance({ ...defaultAppearance, fontSize: 28 });
     await settleQueueAndFrames();
     expect(
-      activeContents.document.querySelector<HTMLElement>(
-        'mark.turnleaf-dom-mark[data-annotation-cfi]',
-      )?.dataset.annotationCfi,
-    ).toBe(highlightCfi);
-    expect(
-      activeContents.document.getElementById('epubjs-inserted-css-turnleaf-marks')?.textContent,
-    ).toContain('mark.turnleaf-dom-mark');
+      viewport
+        .querySelector('svg.turnleaf-highlight-layer g.turnleaf-highlight rect')
+        ?.getAttribute('y'),
+    ).toBe('28');
 
     // Click an internal link inside chapter 1 jumping to chapter 2 and verify 'link' origin + returnTarget
     const anchor = sections[0]!.doc.createElement('a');
@@ -1328,8 +1297,8 @@ describe('ReaderSession pagination hooks, binary-search CFI mapping, margins, an
       await runWithFrames(nextPromise);
       await settleQueueAndFrames();
 
-      const navEvent = events.find((entry) => entry.origin === 'navigation');
-      expect(navEvent).toEqual({ spineIndex: 1, origin: 'navigation' });
+      const navEvent = events.find((entry) => entry.origin === 'page');
+      expect(navEvent).toEqual({ spineIndex: 1, origin: 'page' });
       expect(events.at(-1)?.spineIndex).toBe(1);
       expect(rendition.manager._stageSize).toEqual({ width: VIEWPORT_WIDTH, height: 915 });
 
