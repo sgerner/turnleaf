@@ -3270,6 +3270,9 @@ describe('LAN transport and Kavita reachability component journeys', () => {
 
       await waitForCondition(
         () =>
+          Boolean(
+            container!.querySelector('button[aria-label="Refresh library"]:not(:disabled)'),
+          ) &&
           Boolean(container!.querySelector('img[src*="covers/primary/s1-v10-c101.img"]')) &&
           Boolean(container!.querySelector('img[src*="covers/primary/s2-v20-c202.img"]')),
       );
@@ -3471,6 +3474,9 @@ describe('LAN transport and Kavita reachability component journeys', () => {
 
       await waitForCondition(
         () =>
+          Boolean(
+            container!.querySelector('button[aria-label="Refresh library"]:not(:disabled)'),
+          ) &&
           Boolean(container!.querySelector('[data-book-id="primary:2:202"] [data-book-open]')) &&
           Boolean(container!.querySelector('img[src*="covers/primary/s1-v10-c101.img"]')) &&
           Boolean(container!.querySelector('img[src*="covers/primary/s2-v20-c202.img"]')),
