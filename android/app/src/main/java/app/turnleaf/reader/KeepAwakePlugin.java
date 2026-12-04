@@ -1,6 +1,7 @@
 package app.turnleaf.reader;
 
 import android.app.Activity;
+import android.view.Window;
 import android.view.WindowManager;
 import com.getcapacitor.Plugin;
 import com.getcapacitor.PluginCall;
@@ -14,17 +15,25 @@ public class KeepAwakePlugin extends Plugin {
         Boolean value = call.getBoolean("enabled", false);
         boolean enabled = value != null && value;
         Activity activity = getActivity();
-        if (activity != null) {
-            activity.runOnUiThread(
-                () -> {
-                    if (enabled) {
-                        activity.getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
-                    } else {
-                        activity.getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
-                    }
-                }
-            );
+        if (activity == null) {
+            call.resolve();
+            return;
         }
-        call.resolve();
+        activity.runOnUiThread(
+            () -> {
+                try {
+                    Window window = activity.getWindow();
+                    if (window != null) {
+                        if (enabled) {
+                            window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+                        } else {
+                            window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+                        }
+                    }
+                } finally {
+                    call.resolve();
+                }
+            }
+        );
     }
 }

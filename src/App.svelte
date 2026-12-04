@@ -198,7 +198,8 @@
     const cached = readBootLocaleCache();
     return cached && cached === getLocalePreference() ? cached : null;
   });
-  let readerOpen = $state(false);
+  let mountedReaderCount = $state(0);
+  const readerOpen = $derived(mountedReaderCount > 0);
   let releaseBanner = $state<ReleaseBanner | null>(null);
   let releaseBannerManual = $state(false);
   let appStage = $state<HTMLDivElement | null>(null);
@@ -273,7 +274,7 @@
     pendingCleanupJournal = createEmptyPendingCleanupJournal();
     credentialCleanupWarning = null;
     verifyServerIdentity = false;
-    readerOpen = false;
+    mountedReaderCount = 0;
     stageOverlayActive = false;
     startupLibrary = null;
     const checkRevision = ++releaseCheckRevision;
@@ -947,7 +948,9 @@
       .join(' · ')}
     {@const bannerNotes = summarizeReleaseNotes(releaseBanner.notesSummary, releaseBanner.version)}
     <div class="release-banner" inert={stageOverlayActive} transition:fade>
-      <div class="mx-auto w-full max-w-4xl px-4 pb-2 pt-[max(1rem,env(safe-area-inset-top))]">
+      <div
+        class="mx-auto w-full max-w-4xl px-4 pb-2 pt-[max(1rem,env(safe-area-inset-top,0px),var(--safe-area-inset-top,0px))]"
+      >
         <div
           class="flex flex-col gap-3 rounded-2xl preset-filled-surface-50-950 px-4 py-3 shadow-2xl sm:flex-row sm:items-center sm:justify-between"
         >
@@ -1059,9 +1062,11 @@
           server = updatedServer;
           apiKey = nextKey;
         }}
-        onReaderOpenChange={(open) => (readerOpen = open)}
+        onReaderOpenChange={(open) => {
+          mountedReaderCount = open ? mountedReaderCount + 1 : Math.max(0, mountedReaderCount - 1);
+        }}
         onServerDeleted={() => {
-          readerOpen = false;
+          mountedReaderCount = 0;
           disposeActiveNetworkHandoff();
           startupLibrary = null;
           autoFocusOnboarding = true;
@@ -1088,7 +1093,7 @@
         <section
           data-setup-toolbar
           aria-label={t('app.setupToolbarAriaLabel')}
-          class="mx-auto w-full max-w-5xl shrink-0 px-4 pt-[max(0.75rem,env(safe-area-inset-top))] sm:px-8"
+          class="mx-auto w-full max-w-5xl shrink-0 px-4 pt-[max(0.75rem,env(safe-area-inset-top,0px),var(--safe-area-inset-top,0px))] sm:px-8"
         >
           <div
             class="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--control-border)] preset-filled-surface-50-950 p-2"
@@ -1170,7 +1175,9 @@
         </section>
 
         {#if startupError}
-          <main class="px-4 pb-6 pt-4">
+          <main
+            class="px-4 pb-[calc(1.5rem+max(env(safe-area-inset-bottom,0px),var(--safe-area-inset-bottom,0px)))] pt-4"
+          >
             <div class="alert preset-tonal-error mx-auto flex max-w-lg flex-col gap-3">
               <h1
                 class="break-words font-serif text-xl"

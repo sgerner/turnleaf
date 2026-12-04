@@ -5,7 +5,7 @@ import { createTestBook, testServer } from './fixtures/test-records';
 import { migrations, STUDY_STORAGE_MIGRATION_VERSION, V12_MIGRATION_VERSION } from './schema';
 
 const mocks = vi.hoisted(() => {
-  let databaseVersion = 13;
+  let databaseVersion = 15;
   let nativePlatform = true;
   let platform: 'android' | 'ios' | 'web' = 'android';
   function defaultPragmaRows(statement: string): Record<string, unknown>[] {
@@ -59,7 +59,7 @@ const mocks = vi.hoisted(() => {
     getPlatform: () => platform,
     isNativePlatform: () => nativePlatform,
     reset() {
-      databaseVersion = 13;
+      databaseVersion = 15;
       nativePlatform = true;
       platform = 'android';
       vi.clearAllMocks();
@@ -762,6 +762,9 @@ it('purges server-scoped preferences atomically on native removeServer', async (
     'readerAnnotations:primary:',
     'readerHistory:primary:',
     'readerHistory:primary:',
+    'readerReturnStack:primary:',
+    'readerReturnStack:primary:',
+    'primary',
     'primary',
     'primary',
     'primary',
@@ -965,11 +968,11 @@ it('records v1-to-v11 migrations and commits v12 in one transactional executeSet
     "PRAGMA table_info('reading_state');",
     "PRAGMA index_list('books');",
   ]);
-  expect(mocks.db.execute).toHaveBeenCalledTimes(13);
+  expect(mocks.db.execute).toHaveBeenCalledTimes(15);
   expect(mocks.db.execute).toHaveBeenNthCalledWith(1, 'PRAGMA synchronous = NORMAL;', false);
   const migrationCalls = mocks.db.execute.mock.calls.slice(1);
-  expect(migrationCalls).toHaveLength(12);
-  expect(migrationCalls.map(([, transaction]) => transaction)).toEqual(Array(12).fill(true));
+  expect(migrationCalls).toHaveLength(14);
+  expect(migrationCalls.map(([, transaction]) => transaction)).toEqual(Array(14).fill(true));
   expect(migrationCalls.map(([sql]) => sql)).toEqual([
     expect.stringContaining('CREATE TABLE IF NOT EXISTS server_config'),
     expect.stringContaining('ALTER TABLE books ADD COLUMN pages'),
@@ -983,6 +986,8 @@ it('records v1-to-v11 migrations and commits v12 in one transactional executeSet
     expect.stringContaining('ALTER TABLE books ADD COLUMN sort_order'),
     expect.stringContaining('CREATE TABLE IF NOT EXISTS annotations'),
     expect.stringContaining('ALTER TABLE sync_queue ADD COLUMN last_error_key'),
+    expect.stringContaining('ALTER TABLE books ADD COLUMN has_cover_image'),
+    expect.stringContaining('ALTER TABLE reading_state ADD COLUMN local_synced_at'),
   ]);
   expect(migrationCalls.map(([sql]) => sql.trim().split('\n').at(-1))).toEqual([
     'PRAGMA user_version = 1;',
@@ -997,6 +1002,8 @@ it('records v1-to-v11 migrations and commits v12 in one transactional executeSet
     'PRAGMA user_version = 10;',
     'PRAGMA user_version = 11;',
     'PRAGMA user_version = 13;',
+    'PRAGMA user_version = 14;',
+    'PRAGMA user_version = 15;',
   ]);
   const v12Tasks = mocks.executeSet.mock.calls[0]?.[0] ?? [];
   expect(v12Tasks.map((task) => task.statement)).toEqual([
@@ -1036,6 +1043,109 @@ it('saves secondary EPUB progress locally without inserting into sync_queue', as
     expect.stringContaining('pending_sync=0'),
     'DELETE FROM sync_queue WHERE book_id=?',
   ]);
+});
+
+it('upgrades a v13 database through migrations v14 and v15 and maps has_cover_image in getBooks and getBookById', async () => {
+  const { getBookById, getBooks, openDatabase, resetLocalDatabase } = await import('./database');
+  await resetLocalDatabase();
+  mocks.setDatabaseVersion(13);
+  mocks.db.execute.mockClear();
+  mocks.db.query.mockClear();
+  mocks.executeSet.mockClear();
+
+  await openDatabase();
+
+  expect(mocks.executeSet).not.toHaveBeenCalled();
+  expect(mocks.db.execute).toHaveBeenCalledTimes(3);
+  expect(mocks.db.execute).toHaveBeenNthCalledWith(1, 'PRAGMA synchronous = NORMAL;', false);
+  expect(mocks.db.execute).toHaveBeenNthCalledWith(
+    2,
+    'ALTER TABLE books ADD COLUMN has_cover_image INTEGER;\nPRAGMA user_version = 14;',
+    true,
+  );
+
+  const missingCoverRow = {
+    id: 'server:2:20',
+    server_id: 'server',
+    library_id: 1,
+    series_id: 2,
+    volume_id: 20,
+    chapter_id: 20,
+    title: 'Missing Cover',
+    author: null,
+    series: null,
+    description_html: null,
+    format: 'epub',
+    pages: 100,
+    pages_read: 0,
+    created_at: '2026-01-01T00:00:00.000Z',
+    last_read_at: null,
+    download_path: null,
+    download_status: 'none',
+    file_size: null,
+    remote_available: 1,
+    has_cover_image: 0,
+  };
+  mocks.db.query
+    .mockResolvedValueOnce({
+      values: [
+        {
+          id: 'server:1:10',
+          server_id: 'server',
+          library_id: 1,
+          series_id: 1,
+          volume_id: 10,
+          chapter_id: 10,
+          title: 'Unknown Cover',
+          author: null,
+          series: null,
+          description_html: null,
+          format: 'epub',
+          pages: 100,
+          pages_read: 0,
+          created_at: '2026-01-01T00:00:00.000Z',
+          last_read_at: null,
+          download_path: null,
+          download_status: 'none',
+          file_size: null,
+          remote_available: 1,
+          has_cover_image: null,
+        },
+        missingCoverRow,
+        {
+          id: 'server:3:30',
+          server_id: 'server',
+          library_id: 1,
+          series_id: 3,
+          volume_id: 30,
+          chapter_id: 30,
+          title: 'Present Cover',
+          author: null,
+          series: null,
+          description_html: null,
+          format: 'epub',
+          pages: 100,
+          pages_read: 0,
+          created_at: '2026-01-01T00:00:00.000Z',
+          last_read_at: null,
+          download_path: null,
+          download_status: 'none',
+          file_size: null,
+          remote_available: 1,
+          has_cover_image: 1,
+        },
+      ],
+    })
+    .mockResolvedValueOnce({ values: [missingCoverRow] });
+
+  const rows = await getBooks('server');
+  expect(rows.map((row) => [row.seriesId, row.hasCoverImage])).toEqual([
+    [1, undefined],
+    [2, false],
+    [3, true],
+  ]);
+  const single = await getBookById('server:2:20');
+  expect(single?.hasCoverImage).toBe(false);
 });
 
 function createGate() {
@@ -1328,11 +1438,16 @@ it('checks PRAGMA table_info before ALTER TABLE ADD COLUMN and skips already-exi
   await migrateDatabase(mocks.db);
 
   expect(mocks.db.query).toHaveBeenCalledWith("PRAGMA table_info('books');");
-  expect(mocks.db.execute).toHaveBeenCalledTimes(4);
-  const [v8Call, v9Call, v10Call] = mocks.db.execute.mock.calls;
+  expect(mocks.executeSet.mock.calls.map(([tasks]) => tasks.at(-1)?.statement)).toEqual([
+    'PRAGMA user_version = 11;',
+    'PRAGMA user_version = 12;',
+  ]);
+  expect(mocks.db.execute).toHaveBeenCalledTimes(6);
+  const [v8Call, v9Call, v10Call, , v14Call] = mocks.db.execute.mock.calls;
   const [v8Statement = '', v8Tx] = v8Call ?? [];
   const [v9Statement = '', v9Tx] = v9Call ?? [];
   const [v10Statement = '', v10Tx] = v10Call ?? [];
+  const [v14Statement = '', v14Tx] = v14Call ?? [];
 
   expect(v8Tx).toBe(true);
   expect(v8Statement).not.toContain('remote_file_size');
@@ -1362,6 +1477,11 @@ it('checks PRAGMA table_info before ALTER TABLE ADD COLUMN and skips already-exi
   expect(v10Statement).toContain('ALTER TABLE books ADD COLUMN min_number REAL;');
   expect(v10Statement).toContain('ALTER TABLE books ADD COLUMN volume_number REAL;');
   expect(v10Statement.trim().split('\n').at(-1)).toBe('PRAGMA user_version = 10;');
+
+  expect(v14Tx).toBe(true);
+  expect(v14Statement).toBe(
+    'ALTER TABLE books ADD COLUMN has_cover_image INTEGER;\nPRAGMA user_version = 14;',
+  );
 });
 
 it('gates concurrent openDatabase, reads, and writes until resetLocalDatabase finishes deleting', async () => {
@@ -1474,6 +1594,9 @@ it('gates concurrent openDatabase, reads, and writes until resetLocalDatabase fi
     'shelf-migration',
     "query:PRAGMA table_info('sync_queue');",
     'migrate',
+    'migrate',
+    "query:PRAGMA table_info('reading_state');",
+    'migrate',
     'write',
     'query:SELECT key, value FROM preferences WHERE key IN (?)',
   ]);
@@ -1581,7 +1704,7 @@ it('cleans up partially opened connections and avoids returning deleted handles 
   expect(setupEvents.slice(-3)).toEqual(['close', 'closeConnection', 'deleteDatabase:start']);
   setupDelete.release();
   await Promise.all([setupReset, gatedAfterSetupOpen]);
-  expect(setupEvents.slice(-8)).toEqual([
+  expect(setupEvents.slice(-11)).toEqual([
     'query:PRAGMA busy_timeout = 5000;',
     "query:PRAGMA table_info('books');",
     'migrate:ok',
@@ -1589,6 +1712,9 @@ it('cleans up partially opened connections and avoids returning deleted handles 
     'migrate:ok',
     expect.stringContaining('query:SELECT key, value FROM preferences'),
     "query:PRAGMA table_info('sync_queue');",
+    'migrate:ok',
+    'migrate:ok',
+    "query:PRAGMA table_info('reading_state');",
     'migrate:ok',
   ]);
 
@@ -1641,7 +1767,7 @@ it('cleans up partially opened connections and avoids returning deleted handles 
   expect(migrateEvents.slice(-3)).toEqual(['close', 'closeConnection', 'deleteDatabase:start']);
   migrateDelete.release();
   await Promise.all([concurrentReset, gatedOpen]);
-  expect(migrateEvents.slice(-8)).toEqual([
+  expect(migrateEvents.slice(-11)).toEqual([
     'query:PRAGMA busy_timeout = 5000;',
     "query:PRAGMA table_info('books');",
     'migrate:ok',
@@ -1649,6 +1775,9 @@ it('cleans up partially opened connections and avoids returning deleted handles 
     'migrate:ok',
     expect.stringContaining('query:SELECT key, value FROM preferences'),
     "query:PRAGMA table_info('sync_queue');",
+    'migrate:ok',
+    'migrate:ok',
+    "query:PRAGMA table_info('reading_state');",
     'migrate:ok',
   ]);
 
@@ -1664,7 +1793,7 @@ it('cleans up partially opened connections and avoids returning deleted handles 
     executeSet: vi.fn(async (tasks: capSQLiteSet[]) => ({ changes: { changes: tasks.length } })),
     getVersion: vi.fn(async () => {
       await onVersion?.();
-      return { version: 13 };
+      return { version: 15 };
     }),
     open: vi.fn(async () => undefined),
     query: vi.fn(async (statement: string) => ({ values: mocks.defaultPragmaRows(statement) })),
@@ -1726,7 +1855,7 @@ it('serializes resetLocalDatabase and new-generation opens/writes through one li
     }),
     getVersion: vi.fn(async () => {
       events.push(`${label}:getVersion`);
-      return { version: 13 };
+      return { version: 15 };
     }),
     open: vi.fn(async () => void events.push(`${label}:open`)),
     query: vi.fn<
@@ -2006,7 +2135,7 @@ it('holds pre-reset non-preference writes awaiting the old database across reset
           pauseVersionGate.markEntered();
           await pauseVersionGate.gate;
         }
-        return { version: 13 };
+        return { version: 15 };
       }),
       open: vi.fn(async () => undefined),
       query: vi.fn<
@@ -2236,7 +2365,7 @@ it('holds pre-reset non-preference writes awaiting the old database across reset
     mocks.db.getVersion.mockImplementationOnce(async () => {
       sharedOldOpen.markEntered();
       await sharedOldOpen.gate;
-      return { version: 13 };
+      return { version: 15 };
     });
     mocks.db.run.mockImplementation(async (statement: string, values?: unknown[]) => {
       if (statement.includes('INSERT INTO server_config') && Array.isArray(values)) {
@@ -2443,7 +2572,7 @@ it('keeps deferred open continuations isolated across reset without mutating the
   mocks.db.getVersion.mockImplementationOnce(
     () =>
       new Promise<{ version: number }>((resolve) => {
-        resolveGetVersion = () => resolve({ version: 9 });
+        resolveGetVersion = () => resolve({ version: 15 });
       }),
   );
   mocks.db.open
@@ -2676,8 +2805,9 @@ it('checks PRAGMA table_info before ALTER TABLE ADD COLUMN and skips pre-existin
     "PRAGMA index_list('books');",
     expect.stringContaining("WHERE key LIKE 'readerAnnotations:%'"),
     "PRAGMA table_info('sync_queue');",
+    "PRAGMA table_info('reading_state');",
   ]);
-  expect(mocks.db.execute).toHaveBeenCalledTimes(5);
+  expect(mocks.db.execute).toHaveBeenCalledTimes(7);
   expect(mocks.db.execute).toHaveBeenNthCalledWith(1, 'PRAGMA synchronous = NORMAL;', false);
   expect(mocks.db.execute).toHaveBeenNthCalledWith(
     2,
@@ -2698,9 +2828,14 @@ it('checks PRAGMA table_info before ALTER TABLE ADD COLUMN and skips pre-existin
     expect.stringContaining('ALTER TABLE books ADD COLUMN sort_order REAL;'),
     true,
   );
+  expect(mocks.db.execute).toHaveBeenNthCalledWith(
+    6,
+    'ALTER TABLE books ADD COLUMN has_cover_image INTEGER;\nPRAGMA user_version = 14;',
+    true,
+  );
 });
 
-it('skips all v8 ALTER TABLE ADD COLUMN statements and advances user_version through v13 when all v8 columns already exist at v7', async () => {
+it('skips all v8 ALTER TABLE ADD COLUMN statements and advances user_version through v14 when all v8 columns already exist at v7', async () => {
   const { openDatabase, resetLocalDatabase } = await import('./database');
   await resetLocalDatabase();
   mocks.setDatabaseVersion(7);
@@ -2733,8 +2868,9 @@ it('skips all v8 ALTER TABLE ADD COLUMN statements and advances user_version thr
     "PRAGMA index_list('books');",
     expect.stringContaining("WHERE key LIKE 'readerAnnotations:%'"),
     "PRAGMA table_info('sync_queue');",
+    "PRAGMA table_info('reading_state');",
   ]);
-  expect(mocks.db.execute).toHaveBeenCalledTimes(5);
+  expect(mocks.db.execute).toHaveBeenCalledTimes(7);
   expect(mocks.db.execute).toHaveBeenNthCalledWith(1, 'PRAGMA synchronous = NORMAL;', false);
   expect(mocks.db.execute).toHaveBeenNthCalledWith(2, 'PRAGMA user_version = 8;', true);
   expect(mocks.db.execute).toHaveBeenNthCalledWith(
@@ -2745,6 +2881,11 @@ it('skips all v8 ALTER TABLE ADD COLUMN statements and advances user_version thr
   expect(mocks.db.execute).toHaveBeenNthCalledWith(
     4,
     expect.stringContaining('ALTER TABLE books ADD COLUMN sort_order REAL;'),
+    true,
+  );
+  expect(mocks.db.execute).toHaveBeenNthCalledWith(
+    6,
+    'ALTER TABLE books ADD COLUMN has_cover_image INTEGER;\nPRAGMA user_version = 14;',
     true,
   );
 });

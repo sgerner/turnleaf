@@ -94,6 +94,17 @@ vi.mock('@capacitor/core', () => ({
     getPlatform: () => (mocks.isNative() ? 'android' : 'web'),
     isNativePlatform: () => mocks.isNative(),
   },
+  SystemBars: {
+    hide: vi.fn(async () => undefined),
+    setAnimation: vi.fn(async () => undefined),
+    setStyle: vi.fn(async () => undefined),
+    show: vi.fn(async () => undefined),
+  },
+  SystemBarsStyle: {
+    Dark: 'DARK',
+    Default: 'DEFAULT',
+    Light: 'LIGHT',
+  },
 }));
 
 vi.mock('@capacitor/filesystem', () => ({
@@ -115,20 +126,15 @@ vi.mock('@capacitor/app', () => ({
   },
 }));
 
-vi.mock('@capacitor/status-bar', () => ({
-  Animation: { None: 'NONE' },
-  StatusBar: {
-    hide: vi.fn(async () => undefined),
-    show: vi.fn(async () => undefined),
-  },
-}));
-
 vi.mock('../native/keep-awake', () => ({
   KeepAwake: { setEnabled: vi.fn(async () => undefined) },
 }));
 
 vi.mock('../native/reader-chrome', () => ({
-  ReaderChrome: { setEnabled: vi.fn(async () => undefined) },
+  ReaderChrome: {
+    setEnabled: vi.fn(async () => undefined),
+    setPageButtons: vi.fn(async () => undefined),
+  },
 }));
 
 vi.mock('../native/volume-buttons', () => ({

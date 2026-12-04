@@ -115,6 +115,7 @@ vi.mock('@capacitor/filesystem', () => ({
 }));
 
 vi.mock('../downloads/native-download', () => ({
+  CoverTransferError: class extends Error {},
   EPUB_DOWNLOAD_ENDPOINT: '/api/Download/chapter',
   EpubTransferError: class extends Error {},
   bookDownloadPath: (bookId: string) => `books/${bookId.replaceAll(':', '-')}.epub`,

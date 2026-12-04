@@ -9,13 +9,24 @@ export interface StoredReaderLocation {
   savedAt: string;
 }
 
+export interface StoredReturnLocation {
+  cfi: string;
+  href: string;
+}
+
 export const MAX_BOOKMARKS = 100;
 const MAX_HISTORY = 12;
+export const MAX_RETURN_STACK = 12;
+
+export function returnStackPreferenceKey(bookId: string): string {
+  return `readerReturnStack:${bookId}`;
+}
 
 export const READER_PREFERENCE_PREFIXES = [
   'readerBookmarks:',
   'readerAnnotations:',
   'readerHistory:',
+  'readerReturnStack:',
 ] as const;
 
 export type ReaderPreferencePrefix = (typeof READER_PREFERENCE_PREFIXES)[number];
@@ -38,6 +49,7 @@ export function mergeReaderPreferenceValue(
   oldRaw: string | undefined,
   newRaw: string | undefined,
 ): string | undefined {
+  if (prefix === 'readerReturnStack:') return newRaw ?? oldRaw;
   if (oldRaw === undefined) return newRaw;
   if (newRaw === undefined) return oldRaw;
   if (!hasNonEmptyReaderPreferenceValue(oldRaw)) return newRaw;
@@ -240,4 +252,52 @@ export function bookmarksMarkdown(
     lines.push(`- Location: \`${bookmark.cfi}\``, '');
   }
   return `${lines.join('\n').trim()}\n`;
+}
+
+function validReturnLocation(value: unknown): value is StoredReturnLocation {
+  if (!value || typeof value !== 'object') return false;
+  const location = value as Partial<StoredReturnLocation>;
+  return (
+    typeof location.cfi === 'string' &&
+    location.cfi.trim().length > 0 &&
+    typeof location.href === 'string'
+  );
+}
+
+export function parseReturnStack(value: string | null): StoredReturnLocation[] {
+  return parseStoredArray(value, validReturnLocation, MAX_RETURN_STACK).map((entry) => ({
+    cfi: entry.cfi,
+    href: entry.href,
+  }));
+}
+
+export function pushReturnLocation(
+  stack: readonly StoredReturnLocation[],
+  origin: StoredReturnLocation,
+): StoredReturnLocation[] {
+  if (!origin.cfi.trim()) return [...stack].slice(0, MAX_RETURN_STACK);
+  const entry: StoredReturnLocation = { cfi: origin.cfi, href: origin.href };
+  if (stack[0]?.cfi === entry.cfi) {
+    return [...stack].slice(0, MAX_RETURN_STACK);
+  }
+  return [entry, ...stack].slice(0, MAX_RETURN_STACK);
+}
+
+export function popReturnLocation(stack: readonly StoredReturnLocation[]): {
+  target: StoredReturnLocation | null;
+  remaining: StoredReturnLocation[];
+} {
+  if (stack.length === 0) return { target: null, remaining: [] };
+  const [target, ...remaining] = stack;
+  return { target: target ?? null, remaining };
+}
+
+export function reconcileRestoredReturnStack(
+  stack: readonly StoredReturnLocation[],
+  restoredCfi: string | null,
+): StoredReturnLocation[] {
+  if (!restoredCfi) return [...stack].slice(0, MAX_RETURN_STACK);
+  const matchIndex = stack.findIndex((entry) => entry.cfi === restoredCfi);
+  if (matchIndex < 0) return [...stack].slice(0, MAX_RETURN_STACK);
+  return stack.slice(matchIndex + 1, matchIndex + 1 + MAX_RETURN_STACK);
 }
