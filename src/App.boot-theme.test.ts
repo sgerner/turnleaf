@@ -26,7 +26,6 @@ const mocks = vi.hoisted(() => ({
   resetLocalDatabase: vi.fn(async () => undefined),
   getApiKey: vi.fn<(ref: string) => Promise<string | null>>(async () => null),
   setStyle: vi.fn(async () => undefined),
-  setBackgroundColor: vi.fn(async () => undefined),
 }));
 
 vi.mock('@capacitor/core', () => ({
@@ -34,17 +33,13 @@ vi.mock('@capacitor/core', () => ({
     isNativePlatform: () => mocks.isNative,
     getPlatform: () => (mocks.isNative ? 'android' : 'web'),
   },
-}));
-
-vi.mock('@capacitor/status-bar', () => ({
-  Style: {
+  SystemBarsStyle: {
     Dark: 'DARK',
     Light: 'LIGHT',
     Default: 'DEFAULT',
   },
-  StatusBar: {
+  SystemBars: {
     setStyle: mocks.setStyle,
-    setBackgroundColor: mocks.setBackgroundColor,
   },
 }));
 
@@ -137,7 +132,6 @@ beforeEach(() => {
   mocks.getApiKey.mockReset();
   mocks.getApiKey.mockResolvedValue(null);
   mocks.setStyle.mockClear();
-  mocks.setBackgroundColor.mockClear();
   window.localStorage.clear();
   document.documentElement.dataset.theme = 'fennec';
   document.documentElement.dataset.mode = 'dark';
@@ -178,7 +172,6 @@ describe('App cold boot appearance and reconciliation', () => {
     );
     await vi.waitFor(() => {
       expect(mocks.setStyle).toHaveBeenCalledWith({ style: 'LIGHT' });
-      expect(mocks.setBackgroundColor).toHaveBeenCalledWith({ color: '#ffffff' });
     });
 
     resolvePreferences(

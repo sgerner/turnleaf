@@ -137,6 +137,7 @@
     normalizeServerUrl,
     ServerUrlError,
   } from '../kavita/url';
+  import { returnStackPreferenceKey } from '../reader/bookmarks';
   import type { ReaderLocation } from '../reader/session';
   import {
     createBackButtonStack,
@@ -6310,6 +6311,7 @@
             }
             return;
           }
+          await setPreference(returnStackPreferenceKey(resolvedBook.id), '[]');
           if (isOpenCancelled() || reading || conflict || deletingServer) return;
           updatedBook = updateRemoteBookProgress(resolvedBook, remote);
         } catch {
@@ -7166,6 +7168,14 @@
       ) {
         return false;
       }
+      await setPreference(returnStackPreferenceKey(targetBook.id), '[]');
+      if (
+        destroyed ||
+        localAccessBlocked ||
+        !isCurrentConnection(doneGeneration, doneServerId, doneCredentialRef)
+      ) {
+        return false;
+      }
       void refreshSyncStatus();
       const lastReadAt = new Date().toISOString();
       replaceBookById(targetBook.id, (savedBook) => ({
@@ -7527,6 +7537,7 @@
         await open(current.book, { handoff });
         return;
       }
+      await setPreference(returnStackPreferenceKey(current.book.id), '[]');
 
       const updatedBook = updateRemoteBookProgress(current.book, current.remote);
       reading = buildRemoteReading(updatedBook, current.url, current.remote);
@@ -9320,7 +9331,7 @@
 {:else}
   <main
     bind:this={libraryMain}
-    class="mx-auto min-h-full max-w-6xl px-4 pb-16 pt-[max(1.5rem,env(safe-area-inset-top))] sm:px-6"
+    class="mx-auto min-h-full max-w-6xl px-4 pb-[calc(4rem+max(env(safe-area-inset-bottom,0px),var(--safe-area-inset-bottom,0px)))] pt-[max(1.5rem,env(safe-area-inset-top,0px),var(--safe-area-inset-top,0px))] sm:px-6"
     inert={Boolean(actionMenuBook || conflict || settingsVisible || libraryConfirm)}
   >
     {#snippet downloadProgressBar(book: BookRecord | undefined, trackClass: string)}

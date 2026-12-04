@@ -143,7 +143,7 @@ vi.mock('../reader/session', async (importOriginal) => {
             pageIndex: page,
             pageCount: 100,
           },
-          'navigation',
+          'page',
         );
       }
 
@@ -155,7 +155,7 @@ vi.mock('../reader/session', async (importOriginal) => {
         if (sessionHarness.pendingFlushLocation) {
           const flushed = sessionHarness.pendingFlushLocation;
           sessionHarness.pendingFlushLocation = null;
-          sessionHarness.onLocation?.(flushed, 'navigation');
+          sessionHarness.onLocation?.(flushed, 'page');
         }
       }
 

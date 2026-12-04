@@ -118,7 +118,8 @@ describe('ReaderSession in-flight display retry and recovery during viewport res
     expect(mockRendition.display.mock.calls).toEqual([[targetCfi], [targetCfi]]);
     expect(onLocation).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({ cfi: targetCfi, href: 'second.xhtml' }),
-      'navigation',
+      'jump',
+      { cfi: initialCfi, href: 'first.xhtml' },
     );
 
     // 2. display(href) retries TurnleafViewDisplayAborted at resized viewport.
@@ -148,7 +149,8 @@ describe('ReaderSession in-flight display retry and recovery during viewport res
     expect(mockRendition.display.mock.calls).toEqual([['first.xhtml'], ['first.xhtml']]);
     expect(onLocation).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({ cfi: initialCfi, href: 'first.xhtml' }),
-      'navigation',
+      'jump',
+      { cfi: targetCfi, href: 'second.xhtml' },
     );
 
     // 3. displayServerLocation (displayXPath) retries across resizes during both section.href and passage CFI display.
