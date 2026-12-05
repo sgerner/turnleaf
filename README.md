@@ -22,27 +22,29 @@ development.
 
 ## Recent release notes
 
+### 0.5.0
+
+- Add swipe page turns, chapter scrubbing, inline image viewer, automatic spreads, and RTL/vertical book controls.
+- Bundle reading and accessible fonts (Inter, Literata, Atkinson Hyperlegible, OpenDyslexic) with paragraph, letter, and word spacing controls plus iOS Dynamic Type support.
+- Add offline Kavita shelves, searchable author/series filters, incremental catalog refreshes, and multi-file EPUB downloads with cancel/retry.
+- Add sortable chapter notes, structured Markdown export, and library note/bookmark backup and restore.
+- Improve EPUB search streaming, active chapter tracking, link jump history, offline recovery, and progress sync reliability.
+
+### 0.4.1
+
+- Gate Android update notifications to online SemVer checks with persistent dismissals.
+- Harden download ownership, offline sync retries, local EPUB reconciliation, and dark-mode highlight rendering.
+
+### 0.4.0
+
+- Add localization for Simplified Chinese, Spanish, French, Hindi, Portuguese, German, and Japanese.
+- Block authenticated Kavita requests when offline and improve startup, diagnostics, and release verification.
+
 ### 0.3.3
 
 - Improve mobile library filtering, view controls, and large-library performance.
 - Add reader appearance panels, bookmarks, highlights, notes, and in-book search.
 - Make native metadata refreshes transactional and cover loading cancellable.
-
-### 0.3.2
-
-- Generate clean GitHub release notes without npm command output.
-
-### 0.3.1
-
-- Guard library startup teardown and limit concurrent Kavita detail requests for large libraries.
-
-### 0.3.0
-
-- Read with a monochrome e-ink theme and an optional keep-awake setting.
-- Discover EPUBs in numbered series volumes and Light Novel libraries.
-- Keep reader text clear of Android navigation bars and refresh progress when returning to the library.
-- Develop against a local Kavita Docker Compose instance.
-- Include patched production dependencies and updated Android tooling.
 
 ## Screenshots
 
@@ -81,17 +83,15 @@ Turnleaf is the small, direct answer to those problems.
 ## What Turnleaf does
 
 - Connects directly to a Kavita server with the Kavita REST API.
-- Browses only book-oriented library content.
-- Downloads EPUBs into app-private storage for offline reading.
-- Opens downloaded EPUBs instantly and reads them as paginated pages.
-- Turns pages with left and right taps.
-- Shows reader controls with a center tap.
-- Synchronizes reading progress back to Kavita.
-- Restores the correct semantic EPUB location after reopening.
-- Lets you tune the reading experience with font, size, margin, line-height, and theme controls.
-- Supports light and dark modes plus a theme selector.
-- Keeps credentials in native secure storage instead of localStorage.
-- Stores durable app data in SQLite.
+- Browses book-oriented library content with offline Kavita shelves, searchable author/series filters, and incremental catalog refreshes.
+- Downloads EPUBs into app-private storage for offline reading with cancel and retry support.
+- Opens downloaded EPUBs instantly and reads them as paginated pages, with automatic spreads and RTL/vertical book support.
+- Turns pages with left/right taps or swipes, scrubs within chapters, and shows reader controls with a center tap.
+- Synchronizes reading progress back to Kavita and restores the semantic EPUB location after reopening.
+- Supports bookmarks, highlights, notes, in-book search, Markdown note export, and library backup/restore.
+- Tunes the reading experience with bundled and publisher fonts, size, margins, line height, paragraph/letter/word spacing, light/dark modes, and themes.
+- Localizes the interface across English, Simplified Chinese, Spanish, French, Hindi, Portuguese, German, and Japanese.
+- Keeps credentials in native secure storage instead of localStorage and stores durable app data in SQLite.
 
 ## Supported content
 

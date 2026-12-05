@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- docs: update README for 0.5.0 release
 - fix: resolve local EPUB artwork and stylesheet URLs without altering chapter text.
 
 - feat: honor iOS Dynamic Type for the default EPUB font size.
