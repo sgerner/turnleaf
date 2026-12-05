@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.5.0
+
 - docs: update README for 0.5.0 release
 - fix: resolve local EPUB artwork and stylesheet URLs without altering chapter text.
 
