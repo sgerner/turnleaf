@@ -3,6 +3,7 @@
 ## Unreleased
 
 - perf: coalesce progressive sync batches and compact web storage
+- test: replace obsolete Svelte teardown shims in Library tests
 
 ## 0.5.0
 
