@@ -1,7 +1,24 @@
 import { appendFileSync } from 'node:fs';
 import { posix, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import {
+  extractNodeModulesPackageChain,
+  extractNodeModulesPackageName,
+  extractOverridePackageName,
+  extractPackageSwiftNodeModuleKeys,
+  normalizeRepoPath,
+  resolveLockPackagePath,
+} from './capacitor-plugins.mjs';
 import { runPipedCommand } from './run-command.mjs';
+
+export {
+  extractNodeModulesPackageChain,
+  extractNodeModulesPackageName,
+  extractOverridePackageName,
+  extractPackageSwiftNodeModuleKeys,
+  normalizeRepoPath,
+  resolveLockPackagePath,
+};
 
 export const RELEASE_INPUTS_COMMAND_TIMEOUT_MS = 30_000;
 
@@ -43,13 +60,6 @@ const CLEAN_SEMVER_TAG_PATTERN = /^v\d+\.\d+\.\d+$/;
 
 export function isCleanSemverTag(tagName) {
   return CLEAN_SEMVER_TAG_PATTERN.test(String(tagName ?? '').trim());
-}
-
-export function normalizeRepoPath(filePath) {
-  return String(filePath ?? '')
-    .replace(/\\/g, '/')
-    .replace(/^(?:\.\/)+/, '')
-    .replace(/^\/+/, '');
 }
 
 export function isBuildDevDependency(packageName) {
@@ -166,44 +176,6 @@ function isIosOnlyPackageName(packageName) {
   );
 }
 
-function extractNodeModulesPackageChain(lockfileKey) {
-  const normalized = normalizeRepoPath(lockfileKey);
-  if (!normalized) {
-    return [];
-  }
-  const firstMarker = normalized.startsWith('node_modules/')
-    ? 0
-    : normalized.indexOf('/node_modules/');
-  if (firstMarker === -1) {
-    return [];
-  }
-  const tail =
-    firstMarker === 0
-      ? normalized.slice('node_modules/'.length)
-      : normalized.slice(firstMarker + '/node_modules/'.length);
-  return tail
-    .split('/node_modules/')
-    .map((segment) => segment.trim())
-    .filter(Boolean);
-}
-
-function extractNodeModulesPackageName(lockfileKey) {
-  const chain = extractNodeModulesPackageChain(lockfileKey);
-  if (chain.length > 0) {
-    return chain[chain.length - 1];
-  }
-  const normalized = normalizeRepoPath(lockfileKey);
-  if (!normalized) {
-    return '';
-  }
-  const marker = 'node_modules/';
-  const lastIndex = normalized.lastIndexOf(marker);
-  if (lastIndex === -1) {
-    return '';
-  }
-  return normalized.slice(lastIndex + marker.length);
-}
-
 function collectShippingOverridePackageNames(
   overrides,
   { names = new Set(), nonShippingDevRoots = new Set(), ancestorExcluded = false } = {},
@@ -229,34 +201,6 @@ function collectShippingOverridePackageNames(
     }
   }
   return names;
-}
-
-function extractOverridePackageName(spec) {
-  const trimmed = String(spec ?? '').trim();
-  if (!trimmed || trimmed === '.') return null;
-  if (trimmed.startsWith('@')) {
-    const secondAt = trimmed.indexOf('@', 1);
-    return secondAt === -1 ? trimmed : trimmed.slice(0, secondAt);
-  }
-  const atIndex = trimmed.indexOf('@');
-  return atIndex === -1 ? trimmed : trimmed.slice(0, atIndex);
-}
-
-function resolveLockPackagePath(packages, fromDir, dependencyName) {
-  let current = fromDir;
-  while (true) {
-    const candidate = current
-      ? `${current}/node_modules/${dependencyName}`
-      : `node_modules/${dependencyName}`;
-    if (Object.hasOwn(packages, candidate)) {
-      return candidate;
-    }
-    if (!current) {
-      return null;
-    }
-    const nestedIndex = current.lastIndexOf('/node_modules/');
-    current = nestedIndex === -1 ? '' : current.slice(0, nestedIndex);
-  }
 }
 
 export function extractShippingLockSnapshot(lockJson, packageJson = null) {

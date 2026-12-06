@@ -274,20 +274,25 @@ describe('android-build helpers', () => {
     const subprojects = discoverGradleSubprojects(androidDir);
     expect(subprojects).toEqual([':app', ':capacitor-android', ':capacitor-app']);
 
-    writeFileSync(join(androidDir, 'settings-gradle.lockfile'), 'locked\n');
-    writeFileSync(join(androidDir, 'buildscript-gradle.lockfile'), 'locked\n');
-    writeFileSync(join(androidDir, 'app', 'gradle.lockfile'), 'locked\n');
+    const validModuleLock =
+      '# This is a Gradle generated file for dependency locking.\norg.example:demo:1.0.0=compileClasspath\nempty=\n';
+    const validEmptyOnlyLock =
+      '# This is a Gradle generated file for dependency locking.\nempty=compileClasspath\n';
+
+    writeFileSync(join(androidDir, 'settings-gradle.lockfile'), validModuleLock);
+    writeFileSync(join(androidDir, 'buildscript-gradle.lockfile'), validModuleLock);
+    writeFileSync(join(androidDir, 'app', 'gradle.lockfile'), validModuleLock);
     writeFileSync(
       join(androidDir, 'gradle', 'dependency-locks', 'capacitor-android.lockfile'),
-      'locked\n',
+      validModuleLock,
     );
     writeFileSync(
       join(androidDir, 'gradle', 'dependency-locks', 'capacitor-app.lockfile'),
-      'locked\n',
+      validEmptyOnlyLock,
     );
     writeFileSync(
       join(androidDir, 'gradle', 'dependency-locks', 'removed-plugin.lockfile'),
-      'stale\n',
+      validModuleLock,
     );
 
     expect(() => verifyTrackedLockfiles(androidDir, subprojects)).toThrow(
@@ -297,13 +302,36 @@ describe('android-build helpers', () => {
     expect(pruneStaleSubprojectLocks(androidDir, subprojects)).toEqual(['removed-plugin.lockfile']);
     expect(() => verifyTrackedLockfiles(androidDir, subprojects)).not.toThrow();
 
+    writeFileSync(join(androidDir, 'settings-gradle.lockfile'), '# header\nempty=\n');
+    expect(() => verifyTrackedLockfiles(androidDir, subprojects)).not.toThrow();
+
+    writeFileSync(
+      join(androidDir, 'gradle', 'dependency-locks', 'capacitor-app.lockfile'),
+      '# This is a Gradle generated file for dependency locking.\n# Manual edits are not advised.\n',
+    );
+    expect(() => verifyTrackedLockfiles(androidDir, subprojects)).toThrow(
+      'invalid or unlocked: android/gradle/dependency-locks/capacitor-app.lockfile',
+    );
+
+    writeFileSync(
+      join(androidDir, 'gradle', 'dependency-locks', 'capacitor-app.lockfile'),
+      'locked\n',
+    );
+    expect(() => verifyTrackedLockfiles(androidDir, subprojects)).toThrow(
+      'invalid or unlocked: android/gradle/dependency-locks/capacitor-app.lockfile',
+    );
+
+    writeFileSync(
+      join(androidDir, 'gradle', 'dependency-locks', 'capacitor-app.lockfile'),
+      validEmptyOnlyLock,
+    );
     writeFileSync(join(androidDir, 'app', 'gradle.lockfile'), '');
     expect(() => verifyTrackedLockfiles(androidDir, subprojects)).toThrow(
       'missing or empty: android/app/gradle.lockfile',
     );
   });
 
-  it('runs lock and check modes with expected Gradle lock arguments and git-clean guards', async () => {
+  it('runs lock and check modes with expected Gradle lock arguments and git-clean guards, and preflights lockfiles in non-lock modes', async () => {
     const previousExitCode = process.exitCode;
     process.exitCode = undefined;
     const subprojects = [':app', ':capacitor-android'];
@@ -311,6 +339,7 @@ describe('android-build helpers', () => {
     try {
       const lockCalls = [];
       const pruneSpy = vi.fn();
+      const lockVerifySpy = vi.fn();
       const gitCleanSpy = vi.fn();
 
       await main('lock', ['--', '--no-daemon'], {
@@ -321,6 +350,7 @@ describe('android-build helpers', () => {
         verifyWrapper: async () => ({}),
         discoverSubprojects: () => subprojects,
         pruneLocks: pruneSpy,
+        verifyLockfiles: lockVerifySpy,
         verifyAndroidGitClean: gitCleanSpy,
         run: vi.fn(async (cmd, args) => {
           lockCalls.push([cmd, ...args].join(' '));
@@ -330,6 +360,7 @@ describe('android-build helpers', () => {
       });
 
       expect(pruneSpy).toHaveBeenCalledWith(expect.any(String), subprojects);
+      expect(lockVerifySpy).not.toHaveBeenCalled();
       expect(gitCleanSpy).not.toHaveBeenCalled();
       expect(lockCalls).toEqual([
         'npm exec -- cap sync android',
@@ -364,6 +395,39 @@ describe('android-build helpers', () => {
         './gradlew buildEnvironment :app:verifyDependencyLocks :capacitor-android:verifyDependencyLocks --no-daemon',
       ]);
       expect(process.exitCode).toBeUndefined();
+
+      for (const nonLockMode of ['debug', 'lint', 'release']) {
+        process.exitCode = undefined;
+        const modeCalls = [];
+        const modeErrors = [];
+        const discoverSpy = vi.fn(() => subprojects);
+        const failLocksSpy = vi.fn(() => {
+          throw new Error(`comment-only lockfile in ${nonLockMode}`);
+        });
+
+        await main(nonLockMode, ['--', '--no-daemon'], {
+          environment: { TURNLEAF_REUSE_WEB_BUILD: 'true' },
+          platform: 'linux',
+          validateSdk: () => ({ ok: true, sdk: { path: '/opt/android-sdk' } }),
+          detectJava: () => ({ ok: true, major: 21 }),
+          verifyWrapper: async () => ({}),
+          discoverSubprojects: discoverSpy,
+          verifyLockfiles: failLocksSpy,
+          verifyAndroidGitClean: () => {},
+          run: vi.fn(async (cmd, args) => {
+            modeCalls.push([cmd, ...args].join(' '));
+          }),
+          log: () => {},
+          errorLog: (msg) => modeErrors.push(msg),
+        });
+
+        expect(discoverSpy).toHaveBeenCalledTimes(1);
+        expect(failLocksSpy).toHaveBeenCalledWith(expect.any(String), subprojects);
+        expect(modeCalls).toEqual(['npm exec -- cap sync android']);
+        expect(modeErrors).toEqual([`comment-only lockfile in ${nonLockMode}`]);
+        expect(process.exitCode).toBe(1);
+      }
+      process.exitCode = undefined;
     } finally {
       process.exitCode = previousExitCode;
     }
