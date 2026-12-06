@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- refactor(i18n): prune orphaned locale keys and update chip tests
+
 ## 0.5.0
 
 - docs: update README for 0.5.0 release
