@@ -52,6 +52,7 @@ vi.mock('epubjs', async (importOriginal) => ({
   default: (...args: unknown[]) => createBookMock(...args),
 }));
 
+import epub, { EpubCFI } from 'epubjs';
 import Reader from '../components/Reader.svelte';
 import {
   createMockEpubHarness,
@@ -467,6 +468,83 @@ describe('ReaderSession', () => {
     } finally {
       session.destroy();
       Reflect.deleteProperty(mockBook.spine, 'spineItems');
+    }
+  });
+
+  it('reuses the validated section and sanitizes once when displaying a saved CFI', async () => {
+    const rawXhtml =
+      '<html xmlns="http://www.w3.org/1999/xhtml"><head></head><body><script>window.__xss = 1</script><p id="saved-target" onclick="evil()">Original passage</p></body></html>';
+    const savedCfi = 'epubcfi(/6/2[first]!/4/2[saved-target]/1:0)';
+    let uncachedSectionLoads = 0;
+    const unloadSpy = vi.fn(() => {
+      section.document = undefined;
+      section.contents = undefined;
+    });
+    const section = {
+      href: 'first.xhtml',
+      url: 'first.xhtml',
+      index: 0,
+      document: undefined as Document | undefined,
+      contents: undefined as Element | undefined,
+      hooks: mockBook.spine.hooks,
+      async load(request: (url: string) => Promise<Document>) {
+        if (section.contents) return section.contents;
+        uncachedSectionLoads += 1;
+        const xml = await request(section.url);
+        section.document = xml;
+        section.contents = xml.documentElement;
+        await mockBook.spine.hooks.content.trigger(xml, section);
+        return section.contents;
+      },
+      render: async (_request?: (url: string) => Promise<Document>) => '',
+      unload: unloadSpy,
+    };
+    mockBook.load.mockImplementation(async () =>
+      new DOMParser().parseFromString(rawXhtml, 'application/xhtml+xml'),
+    );
+    mockBook.spine.sections = [section as unknown as MockSpineSection];
+    Object.defineProperty(mockBook.spine, 'spineItems', { value: [section], configurable: true });
+    const contentTriggerSpy = vi.spyOn(mockBook.spine.hooks.content, 'trigger');
+    let serializedOutput = '';
+    mockRendition.display.mockImplementation(async () => {
+      serializedOutput = await section.render(
+        mockBook.load as unknown as (url: string) => Promise<Document>,
+      );
+    });
+    const epubRuntime = epub as unknown as { CFI?: typeof EpubCFI };
+    const previousCfiClass = epubRuntime.CFI;
+    epubRuntime.CFI = EpubCFI;
+    const session = new ReaderSession('book.epub');
+
+    try {
+      const restored = await session.open(
+        document.createElement('div'),
+        savedCfi,
+        null,
+        null,
+        defaultAppearance,
+        vi.fn(),
+        vi.fn(),
+      );
+
+      expect(restored).toBe(true);
+      expect(mockRendition.display).toHaveBeenCalledExactlyOnceWith(savedCfi);
+      expect(uncachedSectionLoads).toBe(1);
+      expect(mockBook.load).toHaveBeenCalledOnce();
+      expect(contentTriggerSpy).toHaveBeenCalledOnce();
+      expect(unloadSpy).not.toHaveBeenCalled();
+      expect(serializedOutput).toContain(`font-size: ${defaultAppearance.fontSize}px !important;`);
+      expect(serializedOutput).not.toContain('<script');
+      expect(serializedOutput).not.toContain('onclick');
+      expect(serializedOutput).toContain('Original passage');
+    } finally {
+      session.destroy();
+      expect(unloadSpy).toHaveBeenCalled();
+      expect(section.contents).toBeUndefined();
+      expect(section.document).toBeUndefined();
+      Reflect.deleteProperty(mockBook.spine, 'spineItems');
+      if (previousCfiClass) epubRuntime.CFI = previousCfiClass;
+      else delete epubRuntime.CFI;
     }
   });
 

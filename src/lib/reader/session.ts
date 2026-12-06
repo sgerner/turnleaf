@@ -11959,17 +11959,27 @@ export class ReaderSession {
     restoreGeneration: number,
   ): Promise<{ displayed: boolean; restoredSaved: boolean }> {
     if (cfi) {
+      let validatedSection: SpineSection | null = null;
+      let wasLoaded = false;
+      let displayed = false;
       try {
-        if (
-          (await this.validateSavedCfi(cfi, restoreGeneration)) &&
-          (await this.displayAtGeneration(cfi, restoreGeneration))
-        ) {
-          return { displayed: true, restoredSaved: true };
+        const validation = await this.validateSavedCfi(cfi, restoreGeneration);
+        if (validation.valid) {
+          validatedSection = validation.section;
+          wasLoaded = validation.wasLoaded;
+          displayed = await this.displayAtGeneration(cfi, restoreGeneration);
+          if (displayed) {
+            return { displayed: true, restoredSaved: true };
+          }
         }
       } catch (error) {
         if (this.spineSanitizerError) throw this.spineSanitizerError;
         void error;
         // A saved CFI can name a section removed in a newer copy of the EPUB.
+      } finally {
+        if (!displayed && validatedSection) {
+          this.unloadTemporarySection(validatedSection, wasLoaded);
+        }
       }
     }
     if (serverXPath && (await this.displayXPath(serverXPath, restoreGeneration))) {
@@ -11988,39 +11998,70 @@ export class ReaderSession {
     };
   }
 
-  private async validateSavedCfi(cfi: string, generation: number): Promise<boolean> {
+  private async validateSavedCfi(
+    cfi: string,
+    generation: number,
+  ): Promise<{ valid: boolean; section: SpineSection | null; wasLoaded: boolean }> {
     const cfiIndex = parseCfiSpineIndex(cfi);
-    if (cfiIndex === null) return false;
+    if (cfiIndex === null) return { valid: false, section: null, wasLoaded: false };
     const section = this.getSpine().sections[cfiIndex];
-    if (!section) return false;
+    if (!section) return { valid: false, section: null, wasLoaded: false };
 
     const CfiClass = (ePub as unknown as { CFI?: EpubCfiRuntimeConstructor }).CFI;
-    if (typeof CfiClass !== 'function') return true;
+    if (typeof CfiClass !== 'function') {
+      return { valid: true, section: null, wasLoaded: false };
+    }
+
+    if (!this.isCurrentLocationOperation(generation)) {
+      return { valid: false, section: null, wasLoaded: false };
+    }
+
+    let parsed: EpubCfiRuntime;
+    try {
+      parsed = new CfiClass(cfi);
+      const offset = parsed.path?.terminal?.offset ?? null;
+      if (
+        !parsed.isCfiString(cfi) ||
+        parsed.range ||
+        parsed.spinePos !== section.index ||
+        !Array.isArray(parsed.path?.steps) ||
+        parsed.path.steps.some(
+          (step, index) =>
+            !step ||
+            !Number.isInteger(step.index) ||
+            step.index < 0 ||
+            (step.type !== 'element' && index !== parsed.path.steps.length - 1),
+        ) ||
+        (offset !== null && (!Number.isInteger(offset) || offset < 0))
+      ) {
+        return { valid: false, section: null, wasLoaded: false };
+      }
+    } catch {
+      return { valid: false, section: null, wasLoaded: false };
+    }
 
     const wasLoaded = Boolean(section.contents && section.document);
+    let valid = false;
     try {
       if (!wasLoaded) {
         const request = this.book.load.bind(this.book) as (url: string) => Promise<Document>;
         await section.load(request);
       }
-      if (!this.isCurrentLocationOperation(generation) || !section.document) return false;
-      const parsed = new CfiClass(cfi);
-      if (
-        !parsed.isCfiString(cfi) ||
-        parsed.range ||
-        parsed.spinePos !== section.index ||
-        !Array.isArray(parsed.path?.steps)
-      ) {
-        return false;
+      if (!this.isCurrentLocationOperation(generation) || !section.document) {
+        return { valid: false, section, wasLoaded };
       }
       const root = section.document.documentElement;
-      if (!root) return false;
+      if (!root) return { valid: false, section, wasLoaded };
       let current: Node | null = root;
       for (let index = 0; index < parsed.path.steps.length; index += 1) {
         const step = parsed.path.steps[index];
-        if (!step || !Number.isInteger(step.index) || step.index < 0 || !current) return false;
+        if (!step || !Number.isInteger(step.index) || step.index < 0 || !current) {
+          return { valid: false, section, wasLoaded };
+        }
         if (step.type === 'element') {
-          if (current.nodeType !== Node.ELEMENT_NODE) return false;
+          if (current.nodeType !== Node.ELEMENT_NODE) {
+            return { valid: false, section, wasLoaded };
+          }
           const parent = current as Element;
           if (step.id) {
             const indexed = parent.children[step.index];
@@ -12028,14 +12069,14 @@ export class ReaderSession {
               indexed?.getAttribute('id') === step.id
                 ? indexed
                 : root.ownerDocument.getElementById(step.id);
-            if (!byId || !root.contains(byId)) return false;
+            if (!byId || !root.contains(byId)) return { valid: false, section, wasLoaded };
             current = byId;
           } else {
             current = parent.children[step.index] ?? null;
           }
         } else {
           if (index !== parsed.path.steps.length - 1 || current.nodeType !== Node.ELEMENT_NODE) {
-            return false;
+            return { valid: false, section, wasLoaded };
           }
           const textNodes: Text[] = [];
           for (const child of current.childNodes) {
@@ -12044,17 +12085,25 @@ export class ReaderSession {
           current = textNodes[step.index] ?? null;
         }
       }
-      if (!current) return false;
+      if (!current) return { valid: false, section, wasLoaded };
       const offset = parsed.path.terminal?.offset ?? null;
-      if (offset === null) return true;
-      if (!Number.isInteger(offset) || offset < 0) return false;
-      return current.nodeType === Node.TEXT_NODE
-        ? offset <= (current as Text).data.length
-        : current.nodeType === Node.ELEMENT_NODE && offset <= current.childNodes.length;
-    } catch {
-      return false;
+      if (offset === null) {
+        valid = true;
+      } else if (Number.isInteger(offset) && offset >= 0) {
+        valid =
+          current.nodeType === Node.TEXT_NODE
+            ? offset <= (current as Text).data.length
+            : current.nodeType === Node.ELEMENT_NODE && offset <= current.childNodes.length;
+      }
+      return { valid, section, wasLoaded };
+    } catch (error) {
+      if (this.spineSanitizerError) throw this.spineSanitizerError;
+      void error;
+      return { valid: false, section, wasLoaded };
     } finally {
-      if (!wasLoaded) section.unload();
+      if (!valid) {
+        this.unloadTemporarySection(section, wasLoaded);
+      }
     }
   }
 
