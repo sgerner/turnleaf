@@ -24,6 +24,7 @@ import {
   readHealthVersion,
 } from './validation';
 import {
+  hasKnownShelfItemCount,
   KavitaPayloadError,
   normalizeCollections,
   normalizeLibraries,
@@ -37,7 +38,7 @@ import { abortError, settleOnAbort } from './abort';
 import { parseCoverKey } from './mapper';
 import { advanceRedirect, createRedirectState, KavitaError, nativeHeader } from './redirects';
 
-export { KavitaError, settleOnAbort };
+export { hasKnownShelfItemCount, KavitaError, settleOnAbort };
 
 export interface CoverTarget {
   seriesId: number;
@@ -83,16 +84,44 @@ const WANT_TO_READ_QUERY_BODY = JSON.stringify({
   limitTo: 0,
 });
 
+function buildWantToReadQueryBody(bookLibraryIds?: readonly number[]): string {
+  if (!bookLibraryIds) return WANT_TO_READ_QUERY_BODY;
+  return JSON.stringify({
+    statements: [
+      { field: 19, comparison: 5, value: bookLibraryIds.join(',') },
+      { field: 21, comparison: 5, value: '3' },
+    ],
+    combination: 1,
+    sortOptions: { sortField: 1, isAscending: true },
+    limitTo: 0,
+  });
+}
+
 interface KavitaResponse<T> {
   data: T;
   getHeader: (name: string) => string | null;
 }
 
-interface SeriesPageResult {
-  page: KavitaSeries[];
+interface PaginatedPageResult<T> {
+  page: T[];
   rawPageLength: number;
   totalPages: number | null;
 }
+
+interface PaginatedFetchLabels {
+  singular: string;
+  plural: string;
+}
+
+const SERIES_PAGINATION_LABELS: PaginatedFetchLabels = {
+  singular: 'series',
+  plural: 'series',
+};
+
+const READING_LIST_PAGINATION_LABELS: PaginatedFetchLabels = {
+  singular: 'reading list',
+  plural: 'reading lists',
+};
 
 function normalizePayload<T>(endpoint: string, read: () => T, context = ''): T {
   try {
@@ -114,7 +143,10 @@ function normalizePayload<T>(endpoint: string, read: () => T, context = ''): T {
   }
 }
 
-function parsePaginationTotalPages(rawHeader: string | null): number | null {
+function parsePaginationTotalPages(
+  rawHeader: string | null,
+  labels: PaginatedFetchLabels = SERIES_PAGINATION_LABELS,
+): number | null {
   if (!rawHeader) return null;
   let parsed: unknown;
   try {
@@ -124,7 +156,7 @@ function parsePaginationTotalPages(rawHeader: string | null): number | null {
   }
   if (!isRecord(parsed) || !isInteger(parsed.totalPages)) return null;
   if (parsed.totalPages > MAX_SERIES_PAGES) {
-    throw new KavitaError('Kavita returned too many series pages.', 'invalid-response');
+    throw new KavitaError(`Kavita returned too many ${labels.singular} pages.`, 'invalid-response');
   }
   return parsed.totalPages;
 }
@@ -221,7 +253,13 @@ export class KavitaClient {
     );
   }
 
-  async getWantToReadSeriesIds(signal?: AbortSignal): Promise<number[]> {
+  async getWantToReadSeriesIds(
+    signal?: AbortSignal,
+    bookLibraryIds?: readonly number[],
+  ): Promise<number[]> {
+    const effectiveIds = bookLibraryIds ?? this.lastBookLibraries?.map((library) => library.id);
+    if (effectiveIds && effectiveIds.length === 0) return [];
+    const allowedLibraryIds = effectiveIds ? new Set(effectiveIds) : undefined;
     // /api/want-to-read/v2 uses POST for its filter payload, not a server mutation.
     const series = await this.fetchPaginatedSeries(
       '/api/want-to-read/v2',
@@ -229,56 +267,29 @@ export class KavitaClient {
       {
         method: 'POST',
         settleOnAbort: true,
-        body: WANT_TO_READ_QUERY_BODY,
+        body: buildWantToReadQueryBody(effectiveIds),
       },
-      undefined,
+      allowedLibraryIds,
       signal,
     );
     return series.map((item) => item.id);
   }
 
   async getReadingLists(signal?: AbortSignal): Promise<KavitaReadingList[]> {
-    if (signal?.aborted) throw abortError();
-    const lists: KavitaReadingList[] = [];
-    const seenIds = new Set<number>();
-    for (let pageNumber = 1; pageNumber <= MAX_SERIES_PAGES; pageNumber += 1) {
-      // /api/ReadingList/lists uses POST for pagination, not a server mutation.
-      const options: ClientRequestInit = {
+    // /api/ReadingList/lists uses POST for pagination, not a server mutation.
+    return this.fetchPaginated(
+      '/api/ReadingList/lists',
+      (pageNumber) =>
+        `/api/ReadingList/lists?includePromoted=true&sortByLastModified=false&PageNumber=${pageNumber}&PageSize=${SERIES_PAGE_SIZE}`,
+      {
         method: 'POST',
         settleOnAbort: true,
         body: '{}',
-      };
-      if (signal) options.signal = signal;
-      const payload = await this.request<unknown>(
-        `/api/ReadingList/lists?includePromoted=true&sortByLastModified=false&PageNumber=${pageNumber}&PageSize=${SERIES_PAGE_SIZE}`,
-        options,
-      );
-      const page = normalizePayload('/api/ReadingList/lists', () => normalizeReadingLists(payload));
-      const rawPageLength = (payload as unknown[]).length;
-      if (rawPageLength > SERIES_PAGE_SIZE) {
-        throw new KavitaError(
-          'Kavita returned an oversized reading list page.',
-          'invalid-response',
-        );
-      }
-      const pageIds = new Set<number>();
-      for (const item of page) {
-        if (pageIds.has(item.id) || seenIds.has(item.id)) {
-          throw new KavitaError(
-            'Kavita returned a repeated reading list page.',
-            'invalid-response',
-          );
-        }
-        pageIds.add(item.id);
-        seenIds.add(item.id);
-      }
-      lists.push(...page);
-      if (lists.length > MAX_SERIES_RESULTS) {
-        throw new KavitaError('Kavita returned too many reading lists.', 'invalid-response');
-      }
-      if (rawPageLength < SERIES_PAGE_SIZE) return lists;
-    }
-    throw new KavitaError('Kavita returned too many reading list pages.', 'invalid-response');
+      },
+      (payload) => normalizeReadingLists(payload),
+      READING_LIST_PAGINATION_LABELS,
+      signal,
+    );
   }
 
   async getReadingListItems(
@@ -304,13 +315,20 @@ export class KavitaClient {
     return normalizePayload('/api/Collection', () => normalizeCollections(payload));
   }
 
-  async getCollectionSeriesIds(collectionId: number, signal?: AbortSignal): Promise<number[]> {
+  async getCollectionSeriesIds(
+    collectionId: number,
+    signal?: AbortSignal,
+    bookLibraryIds?: readonly number[],
+  ): Promise<number[]> {
+    const effectiveIds = bookLibraryIds ?? this.lastBookLibraries?.map((library) => library.id);
+    if (effectiveIds && effectiveIds.length === 0) return [];
+    const allowedLibraryIds = effectiveIds ? new Set(effectiveIds) : undefined;
     const series = await this.fetchPaginatedSeries(
       '/api/Series/series-by-collection',
       (pageNumber) =>
         `/api/Series/series-by-collection?collectionId=${collectionId}&PageNumber=${pageNumber}&PageSize=${SERIES_PAGE_SIZE}`,
       {},
-      undefined,
+      allowedLibraryIds,
       signal,
     );
     return series.map((item) => item.id);
@@ -323,31 +341,53 @@ export class KavitaClient {
     allowedLibraryIds?: ReadonlySet<number>,
     signal?: AbortSignal,
   ): Promise<KavitaSeries[]> {
-    if (signal?.aborted) throw abortError();
-    const series: KavitaSeries[] = [];
-    const seenSeriesIds = new Set<number>();
+    return this.fetchPaginated(
+      endpoint,
+      buildPath,
+      baseOptions,
+      (payload) => normalizeSeriesPage(payload, allowedLibraryIds, endpoint),
+      SERIES_PAGINATION_LABELS,
+      signal,
+    );
+  }
 
-    const appendPage = (page: KavitaSeries[]): void => {
+  private async fetchPaginated<T extends { id: number }>(
+    endpoint: string,
+    buildPath: (pageNumber: number) => string,
+    baseOptions: ClientRequestInit,
+    parseItems: (payload: unknown) => T[],
+    labels: PaginatedFetchLabels,
+    signal?: AbortSignal,
+  ): Promise<T[]> {
+    if (signal?.aborted) throw abortError();
+    const items: T[] = [];
+    const seenIds = new Set<number>();
+
+    const appendPage = (page: T[]): void => {
       const pageIds = new Set<number>();
       for (const item of page) {
-        if (pageIds.has(item.id) || seenSeriesIds.has(item.id)) {
-          throw new KavitaError('Kavita returned a repeated series page.', 'invalid-response');
+        if (pageIds.has(item.id) || seenIds.has(item.id)) {
+          throw new KavitaError(
+            `Kavita returned a repeated ${labels.singular} page.`,
+            'invalid-response',
+          );
         }
         pageIds.add(item.id);
-        seenSeriesIds.add(item.id);
+        seenIds.add(item.id);
       }
-      series.push(...page);
-      if (series.length > MAX_SERIES_RESULTS) {
-        throw new KavitaError('Kavita returned too many series.', 'invalid-response');
+      items.push(...page);
+      if (items.length > MAX_SERIES_RESULTS) {
+        throw new KavitaError(`Kavita returned too many ${labels.plural}.`, 'invalid-response');
       }
     };
 
-    const firstPage = await this.fetchSeriesPage(
+    const firstPage = await this.fetchPaginatedPage(
       endpoint,
       buildPath,
       baseOptions,
       1,
-      allowedLibraryIds,
+      parseItems,
+      labels,
       signal,
     );
     appendPage(firstPage.page);
@@ -356,14 +396,14 @@ export class KavitaClient {
         ? firstPage.totalPages <= 1
         : firstPage.rawPageLength < SERIES_PAGE_SIZE
     ) {
-      return series;
+      return items;
     }
 
     let nextSequentialPage = 2;
     let advertisedTotalPages = firstPage.totalPages;
     if (firstPage.totalPages !== null && firstPage.totalPages > 1) {
       const initialTotalPages = firstPage.totalPages;
-      const pages = new Array<SeriesPageResult>(initialTotalPages);
+      const pages = new Array<PaginatedPageResult<T>>(initialTotalPages);
       pages[0] = firstPage;
 
       const batchController = new AbortController();
@@ -389,12 +429,13 @@ export class KavitaClient {
               if (pageNumber > initialTotalPages) break;
               nextPageNumber += 1;
               try {
-                pages[pageNumber - 1] = await this.fetchSeriesPage(
+                pages[pageNumber - 1] = await this.fetchPaginatedPage(
                   endpoint,
                   buildPath,
                   baseOptions,
                   pageNumber,
-                  allowedLibraryIds,
+                  parseItems,
+                  labels,
                   batchController.signal,
                 );
               } catch (error) {
@@ -422,7 +463,10 @@ export class KavitaClient {
       for (let pageNumber = 2; pageNumber <= initialTotalPages; pageNumber += 1) {
         const result = pages[pageNumber - 1];
         if (!result) {
-          throw new KavitaError('Kavita returned an incomplete series page.', 'invalid-response');
+          throw new KavitaError(
+            `Kavita returned an incomplete ${labels.singular} page.`,
+            'invalid-response',
+          );
         }
         appendPage(result.page);
         if (result.totalPages !== null && result.totalPages > maxTotalPages) {
@@ -431,29 +475,30 @@ export class KavitaClient {
       }
 
       const lastPage = pages[initialTotalPages - 1];
-      if (!lastPage) return series;
+      if (!lastPage) return items;
       const needsTrailingPages =
         maxTotalPages > initialTotalPages ||
         (lastPage.totalPages === null && lastPage.rawPageLength === SERIES_PAGE_SIZE);
-      if (!needsTrailingPages) return series;
+      if (!needsTrailingPages) return items;
       nextSequentialPage = initialTotalPages + 1;
       advertisedTotalPages = maxTotalPages;
     }
 
     for (let pageNumber = nextSequentialPage; pageNumber <= MAX_SERIES_PAGES; pageNumber += 1) {
-      const trailingPage = await this.fetchSeriesPage(
+      const trailingPage = await this.fetchPaginatedPage(
         endpoint,
         buildPath,
         baseOptions,
         pageNumber,
-        allowedLibraryIds,
+        parseItems,
+        labels,
         signal,
       );
       appendPage(trailingPage.page);
       if (trailingPage.totalPages !== null) {
         advertisedTotalPages = trailingPage.totalPages;
         if (pageNumber >= trailingPage.totalPages) {
-          return series;
+          return items;
         }
         continue;
       }
@@ -463,20 +508,21 @@ export class KavitaClient {
           pageNumber >= advertisedTotalPages ||
           trailingPage.rawPageLength === 0)
       ) {
-        return series;
+        return items;
       }
     }
-    throw new KavitaError('Kavita returned too many series pages.', 'invalid-response');
+    throw new KavitaError(`Kavita returned too many ${labels.singular} pages.`, 'invalid-response');
   }
 
-  private async fetchSeriesPage(
+  private async fetchPaginatedPage<T>(
     endpoint: string,
     buildPath: (pageNumber: number) => string,
     baseOptions: ClientRequestInit,
     pageNumber: number,
-    allowedLibraryIds?: ReadonlySet<number>,
+    parseItems: (payload: unknown) => T[],
+    labels: PaginatedFetchLabels,
     signal?: AbortSignal,
-  ): Promise<SeriesPageResult> {
+  ): Promise<PaginatedPageResult<T>> {
     if (signal?.aborted) throw abortError();
     const options: ClientRequestInit = { ...baseOptions };
     if (signal) options.signal = signal;
@@ -484,14 +530,15 @@ export class KavitaClient {
       buildPath(pageNumber),
       options,
     );
-    const page = normalizePayload(endpoint, () =>
-      normalizeSeriesPage(payload, allowedLibraryIds, endpoint),
-    );
+    const page = normalizePayload(endpoint, () => parseItems(payload));
     const rawPageLength = (payload as unknown[]).length;
     if (rawPageLength > SERIES_PAGE_SIZE) {
-      throw new KavitaError('Kavita returned an oversized series page.', 'invalid-response');
+      throw new KavitaError(
+        `Kavita returned an oversized ${labels.singular} page.`,
+        'invalid-response',
+      );
     }
-    const totalPages = parsePaginationTotalPages(getHeader('Pagination'));
+    const totalPages = parsePaginationTotalPages(getHeader('Pagination'), labels);
     return { page, rawPageLength, totalPages };
   }
 

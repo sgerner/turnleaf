@@ -122,6 +122,10 @@
   const panY = $derived(userPan.src === illustration.src ? clampPanValue(userPan.y, maxPanY) : 0);
 
   const canPan = $derived(maxPanX > 0.5 || maxPanY > 0.5);
+  const canPanLeft = $derived(maxPanX > 0.5 && panX < maxPanX - 0.5);
+  const canPanUp = $derived(maxPanY > 0.5 && panY < maxPanY - 0.5);
+  const canPanDown = $derived(maxPanY > 0.5 && panY > -maxPanY + 0.5);
+  const canPanRight = $derived(maxPanX > 0.5 && panX > -maxPanX + 0.5);
   const isFit = $derived(Math.abs(scale - fitScale) < 0.005);
   const isActualSize = $derived(Math.abs(scale - 1) < 0.005);
   const canZoomOut = $derived(scale > minScale + 0.002);
@@ -265,6 +269,26 @@
       x: clampPanValue(panX + deltaX, maxPanX),
       y: clampPanValue(panY + deltaY, maxPanY),
     };
+  }
+
+  function panLeft(): void {
+    if (!canPanLeft) return;
+    panBy(KEYBOARD_PAN_STEP_PX, 0);
+  }
+
+  function panUp(): void {
+    if (!canPanUp) return;
+    panBy(0, KEYBOARD_PAN_STEP_PX);
+  }
+
+  function panDown(): void {
+    if (!canPanDown) return;
+    panBy(0, -KEYBOARD_PAN_STEP_PX);
+  }
+
+  function panRight(): void {
+    if (!canPanRight) return;
+    panBy(-KEYBOARD_PAN_STEP_PX, 0);
   }
 
   function stageFocusOffset(clientX: number, clientY: number): { x: number; y: number } {
@@ -692,6 +716,74 @@
       >
         {t('reader.imageViewer.paper')}
       </button>
+
+      <button
+        class="btn preset-tonal-surface preset-outlined-surface-300-700 viewer-btn"
+        class:viewer-btn-limit={!canPanLeft}
+        type="button"
+        aria-label={t('reader.imageViewer.panLeft')}
+        aria-disabled={!canPanLeft}
+        title={t('reader.imageViewer.panLeft')}
+        onclick={panLeft}
+      >
+        <svg class="viewer-icon" aria-hidden="true" viewBox="0 0 24 24">
+          <path
+            fill="currentColor"
+            d="M20 11H7.83l5.59-5.59L12 4l-8 8 8 8 1.41-1.41L7.83 13H20v-2Z"
+          />
+        </svg>
+      </button>
+
+      <button
+        class="btn preset-tonal-surface preset-outlined-surface-300-700 viewer-btn"
+        class:viewer-btn-limit={!canPanUp}
+        type="button"
+        aria-label={t('reader.imageViewer.panUp')}
+        aria-disabled={!canPanUp}
+        title={t('reader.imageViewer.panUp')}
+        onclick={panUp}
+      >
+        <svg class="viewer-icon" aria-hidden="true" viewBox="0 0 24 24">
+          <path
+            fill="currentColor"
+            d="M4 12l1.41 1.41L11 7.83V20h2V7.83l5.58 5.59L20 12l-8-8-8 8Z"
+          />
+        </svg>
+      </button>
+
+      <button
+        class="btn preset-tonal-surface preset-outlined-surface-300-700 viewer-btn"
+        class:viewer-btn-limit={!canPanDown}
+        type="button"
+        aria-label={t('reader.imageViewer.panDown')}
+        aria-disabled={!canPanDown}
+        title={t('reader.imageViewer.panDown')}
+        onclick={panDown}
+      >
+        <svg class="viewer-icon" aria-hidden="true" viewBox="0 0 24 24">
+          <path
+            fill="currentColor"
+            d="M20 12l-1.41-1.41L13 16.17V4h-2v12.17l-5.58-5.59L4 12l8 8 8-8Z"
+          />
+        </svg>
+      </button>
+
+      <button
+        class="btn preset-tonal-surface preset-outlined-surface-300-700 viewer-btn"
+        class:viewer-btn-limit={!canPanRight}
+        type="button"
+        aria-label={t('reader.imageViewer.panRight')}
+        aria-disabled={!canPanRight}
+        title={t('reader.imageViewer.panRight')}
+        onclick={panRight}
+      >
+        <svg class="viewer-icon" aria-hidden="true" viewBox="0 0 24 24">
+          <path
+            fill="currentColor"
+            d="M12 4l-1.41 1.41L16.17 11H4v2h12.17l-5.58 5.59L12 20l8-8-8-8Z"
+          />
+        </svg>
+      </button>
     </div>
 
     <button
@@ -770,8 +862,7 @@
 
   .viewer-toolbar {
     display: flex;
-    flex-wrap: wrap;
-    align-items: center;
+    align-items: flex-start;
     justify-content: space-between;
     gap: 0.375rem;
     padding-top: max(0.5rem, env(safe-area-inset-top, 0px), var(--safe-area-inset-top, 0px));
@@ -785,15 +876,18 @@
 
   .viewer-controls {
     display: flex;
+    flex: 1 1 0%;
+    min-width: 0;
     flex-wrap: wrap;
     align-items: center;
     gap: 0.375rem;
   }
 
   .viewer-btn {
-    min-width: 2.75rem;
-    min-height: 2.75rem;
-    padding-inline: 0.5rem;
+    flex: 0 0 auto;
+    min-width: 3rem;
+    min-height: 3rem;
+    padding-inline: 0.625rem;
     display: inline-flex;
     align-items: center;
     justify-content: center;
@@ -804,7 +898,8 @@
     font-weight: 600;
   }
 
-  .viewer-btn:disabled {
+  .viewer-btn:disabled,
+  .viewer-btn-limit {
     opacity: 0.45;
     cursor: default;
   }

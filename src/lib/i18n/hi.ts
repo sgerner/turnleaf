@@ -11,6 +11,8 @@ export const hi: PartialMessages = {
   'notesBackup.pasteJsonBackup': 'JSON बैकअप पेस्ट करें',
   'notesBackup.hidePasteRestore': 'पेस्ट किए गए JSON की पुनर्स्थापना छिपाएँ',
   'notesBackup.pasteJsonLabel': 'Turnleaf पठन नोट्स JSON पेस्ट करें',
+  'notesBackup.pasteJsonHint':
+    'इस Kavita सर्वर से निर्यात किया गया संस्करण 2 Turnleaf बैकअप JSON ऑब्जेक्ट पेस्ट करें (जिसमें serverFingerprint और books शामिल हों)।',
   'notesBackup.restorePastedJson': 'पेस्ट किया गया JSON पुनर्स्थापित करें',
   'notesBackup.exportedReadingNotes': 'निर्यात किए गए पठन नोट्स',
   'notesBackup.selectAll': 'सभी चुनें',
@@ -134,7 +136,9 @@ export const hi: PartialMessages = {
   'onboarding.error.setupCleanupFailed':
     'कनेक्शन सफल रहा, लेकिन स्थानीय सेटअप सहेजा नहीं जा सका और ऑथ कुंजी साफ नहीं हो सकी। सेटअप पुनः करें या सेटिंग्स से सर्वर हटाएं।',
   'onboarding.error.setupFailed': 'Turnleaf सेटअप पूरा नहीं कर सका।',
+  'onboarding.error.emptyServerUrl': 'अपना Kavita सर्वर पता दर्ज करें।',
   'onboarding.error.invalidServerUrl': 'एक मान्य HTTP या HTTPS Kavita सर्वर URL दर्ज करें।',
+  'onboarding.error.serverUrlCredentialsOrQuery': 'सर्वर पते से क्रेडेंशियल और क्वेरी पैरामीटर हटाएं।',
   'onboarding.error.credentialSaveFailed': 'Turnleaf सुरक्षित स्टोरेज में Kavita ऑथ कुंजी सहेज नहीं सका।',
   'kavita.error.authRejected': 'Kavita ने इस ऑथ कुंजी को अस्वीकार कर दिया।',
   'kavita.error.network': 'Kavita सर्वर से संपर्क नहीं हो सका। पता और अपना नेटवर्क कनेक्शन जांचें।',
@@ -176,7 +180,7 @@ export const hi: PartialMessages = {
   'diagnostics.copied': 'निदान कॉपी हो गया। साझा करने से पहले जांचें।',
   'diagnostics.copyUnavailable':
     'यहां कॉपी उपलब्ध नहीं है। चुनने और कॉपी करने के लिए नीचे लॉग खोलें, या इसे डाउनलोड करें।',
-  'diagnostics.savedToDocuments': 'दस्तावेज़ में {filename} के रूप में सहेजा गया। साझा करने से पहले जांचें।',
+  'diagnostics.savedToDocuments': '{filename} के रूप में सहेजा गया। साझा करने से पहले जांचें।',
   'diagnostics.downloadReviewHint':
     'साझा करने से पहले लॉग जांचें। यदि फ़ाइल डाउनलोड नहीं हुई, तो नीचे चुनें और कॉपी करें।',
   'diagnostics.downloadUnavailable':
@@ -184,6 +188,7 @@ export const hi: PartialMessages = {
   'diagnostics.cleared': 'निदान साफ किया गया।',
 
   // Library header, search, filters & views
+  'library.skipToSearch': 'लाइब्रेरी खोज पर जाएं',
   'library.skipToBooks': 'लाइब्रेरी की पुस्तकों पर जाएं',
   'library.openingReader': 'रीडर खुल रहा है…',
   'library.readerLoadError': 'Turnleaf रीडर लोड नहीं कर सका। पुनः प्रयास करने के लिए ऐप रीलोड करें।',
@@ -196,7 +201,10 @@ export const hi: PartialMessages = {
   'library.refreshLibraryAriaLabel': 'लाइब्रेरी रीफ़्रेश करें',
   'library.refreshTitle': 'रीफ़्रेश करें',
   'library.continueReadingNextVolume': 'पढ़ना जारी रखें · अगला खंड',
+  'library.continueReadingNextPart': 'पढ़ना जारी रखें · अगला भाग',
+  'library.continueReadingNextInList': 'पढ़ना जारी रखें · सूची में अगला',
   'library.downloadToResumeSuffix': '· जारी रखने के लिए डाउनलोड करें',
+  'library.unavailableOfflineSuffix': '· ऑफ़लाइन उपलब्ध नहीं',
   'library.continueReading': 'पढ़ना जारी रखें',
   'library.unknownAuthor': 'अज्ञात लेखक',
   'library.complete': 'पूर्ण',
@@ -228,17 +236,19 @@ export const hi: PartialMessages = {
   'library.shelfReadingListLabel': 'सूची: {title}',
   'library.shelfCollectionLabel': 'संग्रह: {title}',
   'library.fallbackLibraryName': 'लाइब्रेरी {id}',
+  'library.moreShelvesAriaLabel': 'अधिक लाइब्रेरी शेल्फ़',
+  'library.moreShelvesPlaceholder': 'अधिक शेल्फ़ ({count})',
   'library.author': 'लेखक',
   'library.allAuthors': 'सभी लेखक',
   'library.series': 'श्रृंखला',
   'library.allSeries': 'सभी श्रृंखलाएं',
-  'library.activeAuthorChip': 'लेखक: {author}',
   'library.clearAuthorChipAriaLabel': 'लेखक: {author}, फ़िल्टर साफ करें',
-  'library.activeSeriesChip': 'श्रृंखला: {series}',
   'library.clearSeriesChipAriaLabel': 'श्रृंखला: {series}, फ़िल्टर साफ करें',
   'library.clearFilterValue': '{label} फ़िल्टर साफ करें',
   'library.filterSelectedAnnouncement': '{label}: {value}',
   'library.filterMatchesShown': '{shown} विकल्प उपलब्ध हैं।',
+  'library.filterMatchesTruncated':
+    '{total} में से {shown} विकल्प दिखाए जा रहे हैं। सीमित करने के लिए टाइप करें।',
   'library.filterNoMatches': 'कोई मेल खाता विकल्प नहीं।',
   'library.activeFiltersAriaLabel': 'सक्रिय फ़िल्टर',
   'library.activeFiltersCountNone': 'कोई सक्रिय फ़िल्टर नहीं।',
@@ -249,9 +259,7 @@ export const hi: PartialMessages = {
   'library.chipSort': 'क्रम: {sort}',
   'library.removeSortFilter': 'क्रम हटाएं: {sort}',
   'library.chipAuthor': 'लेखक: {author}',
-  'library.removeAuthorFilter': 'लेखक फ़िल्टर हटाएं: {author}',
   'library.chipSeries': 'श्रृंखला: {series}',
-  'library.removeSeriesFilter': 'श्रृंखला फ़िल्टर हटाएं: {series}',
   'library.viewAriaLabel': 'लाइब्रेरी दृश्य',
   'library.viewGrid': 'ग्रिड',
   'library.viewList': 'सूची',
@@ -363,9 +371,6 @@ export const hi: PartialMessages = {
   'library.msg.savedPositionChangedResync':
     'सहेजी गई पठन स्थिति बदल गई। पुनः प्रयास के लिए फिर से सिंक करें।',
   'library.msg.markedAsRead': '{title} को पढ़ा हुआ चिह्नित किया गया।',
-  'library.msg.removedBook': '{title} को इस डिवाइस से हटा दिया गया।',
-  'library.msg.removeAllConfirmOne': 'क्या इस डिवाइस से {count} डाउनलोड की गई पुस्तक हटाएं?',
-  'library.msg.removeAllConfirmOther': 'क्या इस डिवाइस से {count} डाउनलोड की गई पुस्तकें हटाएं?',
   'library.msg.removedAllOne': '{count} डाउनलोड की गई पुस्तक हटाई गई। Kavita में कोई बदलाव नहीं हुआ।',
   'library.msg.removedAllOther': '{count} डाउनलोड की गई पुस्तकें हटाई गईं। Kavita में कोई बदलाव नहीं हुआ।',
   'library.msg.removedPartialOne':
@@ -399,6 +404,8 @@ export const hi: PartialMessages = {
   'bookActions.filterByAuthor': 'लेखक के अनुसार फ़िल्टर करें: {author}',
   'bookActions.markAsRead': 'पढ़ा हुआ चिह्नित करें',
   'bookActions.removeDownload': 'डाउनलोड हटाएं',
+  'bookActions.showMoreSynopsis': 'पूरा सारांश दिखाएं',
+  'bookActions.showLessSynopsis': 'कम सारांश दिखाएं',
 
   // Library destructive action confirmations
   'library.confirm.markDoneTitle': 'क्या “{title}” को पढ़ा हुआ चिह्नित करें?',
@@ -563,10 +570,6 @@ export const hi: PartialMessages = {
   'reader.excursionReturnCountAriaLabel': 'पिछले पठन स्थान पर लौटें ({count})',
   'reader.excursionStay': 'यहीं रहें',
   'reader.excursionStayAriaLabel': 'इस पृष्ठ पर रहें और पठन स्थिति सहेजें',
-  'reader.returnToLinkAriaLabel': 'लिंक पर लौटें, मूल स्थान',
-  'reader.returnToLink': 'लिंक पर लौटें',
-  'reader.returnToPreviousAriaLabel': 'पिछली पठन स्थिति पर लौटें',
-  'reader.returnToPreviousPage': 'पिछले पृष्ठ पर लौटें',
   'reader.pageOfProgress': 'पृष्ठ {page} / {total} · {progress}',
   'reader.scrubBookProgressAriaLabel': 'पुस्तक पठन प्रगति स्क्रब करें',
   'reader.bookProgressAriaLabel': 'पुस्तक पठन प्रगति',
@@ -699,6 +702,7 @@ export const hi: PartialMessages = {
   'reader.bookmarks.recentTitle': 'हाल के स्थान',
   'reader.bookmarks.recentEmpty': 'हाल के पृष्ठ परिवर्तन यहां दिखाई देंगे।',
   'reader.bookmarks.currentPage': 'वर्तमान पृष्ठ',
+  'reader.bookmarks.markdownHeading': '{title} के बुकमार्क',
 
   // Reader highlights & notes panel
   'reader.annotations.title': 'हाइलाइट और नोट्स',
@@ -726,7 +730,10 @@ export const hi: PartialMessages = {
   'reader.annotations.noMatches': 'कोई हाइलाइट आपके फ़िल्टर से मेल नहीं खाता।',
   'reader.annotations.clearFilters': 'फ़िल्टर साफ़ करें',
   'reader.annotations.exportMarkdown': 'Markdown निर्यात करें',
+  'reader.annotations.exportFilteredMarkdown': 'फ़िल्टर किया गया Markdown निर्यात करें ({count})',
   'reader.annotations.copyMarkdown': 'Markdown कॉपी करें',
+  'reader.annotations.copyFilteredMarkdown': 'फ़िल्टर किया गया Markdown कॉपी करें ({count})',
+  'reader.annotations.includeBookmarks': 'बुकमार्क शामिल करें ({count})',
   'reader.annotations.exportedMarkdown': 'निर्यातित Markdown',
   'reader.annotations.empty': 'अभी कोई हाइलाइट नहीं है।',
   'reader.annotations.editNote': 'नोट संपादित करें',
@@ -744,7 +751,10 @@ export const hi: PartialMessages = {
   'reader.annotations.highlightDeleted': 'हाइलाइट हटाया गया।',
   'reader.annotations.highlightAndNoteDeleted': 'हाइलाइट और नोट हटाए गए।',
   'reader.annotations.highlightSaved': 'हाइलाइट सहेजा गया।',
+  'reader.annotations.highlightSavedTruncated': 'हाइलाइट सहेजा गया ({max} अक्षरों तक संक्षिप्त)।',
   'reader.annotations.highlightAndNoteSaved': 'हाइलाइट और नोट सहेजे गए।',
+  'reader.annotations.highlightAndNoteSavedTruncated':
+    'हाइलाइट और नोट सहेजे गए ({max} अक्षरों तक संक्षिप्त)।',
   'reader.annotations.limitReached':
     'आप प्रति पुस्तक अधिकतम {max} हाइलाइट सहेज सकते हैं। नया जोड़ने के लिए कोई हाइलाइट हटाएं।',
   'reader.annotations.selectionCopied': 'चयनित टेक्स्ट कॉपी हो गया।',
@@ -754,6 +764,8 @@ export const hi: PartialMessages = {
   'reader.annotations.savedToDocuments': 'दस्तावेज़ में {filename} के रूप में सहेजा गया।',
   'reader.annotations.copyFallback': 'नीचे दिए गए फ़ील्ड से Markdown कॉपी करें।',
   'reader.annotations.markdownHeading': '{title} के नोट्स',
+  'reader.annotations.markdownAuthor': 'लेखक: {author}',
+  'reader.annotations.markdownSeries': 'श्रृंखला: {series}',
 
   // Reader sync & errors
   'reader.sync.confirmTitle': 'Kavita की नवीनतम स्थिति पर जाएं?',
@@ -771,7 +783,6 @@ export const hi: PartialMessages = {
   'reader.error.retryingDownload': 'डाउनलोड पुनः प्रयास हो रहा है…',
   'reader.error.retryDownload': 'डाउनलोड पुनः प्रयास करें',
   'reader.error.savedLocationUnavailable': 'यह सहेजा गया स्थान वर्तमान EPUB में अब उपलब्ध नहीं है।',
-  'reader.error.linkLocationUnavailable': 'इस लिंक से पहले का स्थान वर्तमान EPUB में अब उपलब्ध नहीं है।',
   'reader.error.previousLocationUnavailable': 'पिछला पठन स्थान वर्तमान EPUB में अब उपलब्ध नहीं है।',
   'reader.error.pageDisplayFailed': 'यह पृष्ठ प्रदर्शित नहीं किया जा सका। पुस्तक फिर से खोलने का प्रयास करें।',
 
@@ -787,9 +798,13 @@ export const hi: PartialMessages = {
   'reader.imageViewer.paper': 'काग़ज़',
   'reader.imageViewer.paperAriaLabel': 'काग़ज़ जैसी हल्की पृष्ठभूमि पारदर्शी चित्रों के लिए',
   'reader.imageViewer.zoomLevel': '{percent}%',
+  'reader.imageViewer.panLeft': 'बाएं खिसकाएं',
+  'reader.imageViewer.panUp': 'ऊपर खिसकाएं',
+  'reader.imageViewer.panDown': 'नीचे खिसकाएं',
+  'reader.imageViewer.panRight': 'दाएं खिसकाएं',
   'reader.imageViewer.canvasAriaLabel': 'इंटरैक्टिव चित्र क्षेत्र',
   'reader.imageViewer.keyboardHelp':
-    'ज़ूम करने के लिए प्लस और माइनस या टूलबार बटन का उपयोग करें, ज़ूम होने पर खिसकाने के लिए तीर कुंजियों या ड्रैग का उपयोग करें, और बंद करने के लिए Escape दबाएं।',
+    'ज़ूम करने के लिए प्लस और माइनस या टूलबार बटन का उपयोग करें, ज़ूम होने पर खिसकाने के लिए तीर कुंजियों, पैन बटन या ड्रैग का उपयोग करें, और बंद करने के लिए Escape दबाएं।',
   'reader.imageViewer.illustrationAlt': 'पुस्तक चित्र',
 
   // Book accessibility labels
@@ -819,4 +834,15 @@ export const hi: PartialMessages = {
   'continuity.keepingAction': 'लाइब्रेरी रखी जा रही है…',
   'continuity.resetAction': 'स्थानीय डेटा रीसेट करें',
   'continuity.resettingAction': 'रीसेट हो रहा है…',
+  'continuity.detail.server': 'सर्वर',
+  'continuity.detail.account': 'Kavita खाता',
+  'continuity.detail.accountUnverified': 'असत्यापित',
+  'continuity.detail.libraries': 'लाइब्रेरी',
+  'continuity.detail.localData': 'इस डिवाइस पर',
+  'continuity.detail.booksOne': '{count} सहेजी गई पुस्तक',
+  'continuity.detail.booksOther': '{count} सहेजी गई पुस्तकें',
+  'continuity.detail.downloadsOne': '{count} डाउनलोड',
+  'continuity.detail.downloadsOther': '{count} डाउनलोड्स',
+  'continuity.detail.pendingSyncOne': '{count} लंबित सिंक',
+  'continuity.detail.pendingSyncOther': '{count} लंबित सिंक अपडेट',
 };

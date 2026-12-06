@@ -1,8 +1,13 @@
-import { registerPlugin } from '@capacitor/core';
+import * as CapacitorCore from '@capacitor/core';
 
 export interface IOSNoteExportOptions {
   filename: string;
   markdown: string;
+}
+
+export interface IOSTextExportOptions {
+  filename: string;
+  content: string;
 }
 
 export interface IOSNoteExportResult {
@@ -12,6 +17,17 @@ export interface IOSNoteExportResult {
 
 export interface IOSNoteExportPlugin {
   exportMarkdown(options: IOSNoteExportOptions): Promise<IOSNoteExportResult>;
+  exportText(options: IOSTextExportOptions): Promise<IOSNoteExportResult>;
 }
 
-export const IOSNoteExport = registerPlugin<IOSNoteExportPlugin>('IOSNoteExport');
+let registeredPlugin: IOSNoteExportPlugin | undefined;
+
+function resolvePlugin(): IOSNoteExportPlugin {
+  registeredPlugin ??= CapacitorCore.registerPlugin<IOSNoteExportPlugin>('IOSNoteExport');
+  return registeredPlugin;
+}
+
+export const IOSNoteExport: IOSNoteExportPlugin = {
+  exportMarkdown: (options) => resolvePlugin().exportMarkdown(options),
+  exportText: (options) => resolvePlugin().exportText(options),
+};

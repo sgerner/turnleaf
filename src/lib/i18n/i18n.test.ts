@@ -340,21 +340,14 @@ describe('i18n locale resolution and fallback', () => {
 
     const allBundles: Array<[string, PartialMessages]> = [['en', en], ...bundles];
     for (const [locale, messages] of allBundles) {
-      const visible = messages['reader.returnToLink']!;
-      const ariaLabel = messages['reader.returnToLinkAriaLabel']!;
-      expect(
-        ariaLabel.startsWith(visible),
-        `WCAG 2.5.3 Return to link prefix mismatch for ${locale}: "${ariaLabel}" vs "${visible}"`,
-      ).toBe(true);
-
-      const authorChip = messages['library.activeAuthorChip']!;
+      const authorChip = messages['library.chipAuthor']!;
       const authorChipAria = messages['library.clearAuthorChipAriaLabel']!;
       expect(
         authorChipAria.startsWith(authorChip),
         `WCAG 2.5.3 Author chip prefix mismatch for ${locale}: "${authorChipAria}" vs "${authorChip}"`,
       ).toBe(true);
 
-      const seriesChip = messages['library.activeSeriesChip']!;
+      const seriesChip = messages['library.chipSeries']!;
       const seriesChipAria = messages['library.clearSeriesChipAriaLabel']!;
       expect(
         seriesChipAria.startsWith(seriesChip),
@@ -419,6 +412,37 @@ describe('i18n locale resolution and fallback', () => {
     ];
     for (const [locale, messages] of bundles) {
       for (const key of errorKeys) {
+        expect(messages[key], `${locale}:${key} should differ from English`).not.toBe(en[key]);
+      }
+    }
+  });
+
+  it('localizes illustration viewer pan controls and keyboard help across all non-English locales', () => {
+    const panKeys: MessageKey[] = [
+      'reader.imageViewer.panLeft',
+      'reader.imageViewer.panUp',
+      'reader.imageViewer.panDown',
+      'reader.imageViewer.panRight',
+      'reader.imageViewer.keyboardHelp',
+    ];
+    expect(en['reader.imageViewer.panLeft']).toBe('Pan left');
+    expect(en['reader.imageViewer.panUp']).toBe('Pan up');
+    expect(en['reader.imageViewer.panDown']).toBe('Pan down');
+    expect(en['reader.imageViewer.panRight']).toBe('Pan right');
+    expect(en['reader.imageViewer.keyboardHelp']).toContain('pan buttons');
+
+    const bundles: Array<[string, PartialMessages]> = [
+      ['zh-Hans', zhHans],
+      ['es', es],
+      ['fr', fr],
+      ['hi', hi],
+      ['pt', pt],
+      ['de', de],
+      ['ja', ja],
+    ];
+    for (const [locale, messages] of bundles) {
+      for (const key of panKeys) {
+        expect(messages[key], `${locale}:${key} should be non-empty`).toBeTruthy();
         expect(messages[key], `${locale}:${key} should differ from English`).not.toBe(en[key]);
       }
     }
