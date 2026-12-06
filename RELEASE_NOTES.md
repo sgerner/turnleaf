@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- fix: keep reading progress local for all EPUBs in multi-file Kavita chapters.
+
 ## 0.5.0
 
 - docs: update README for 0.5.0 release

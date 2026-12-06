@@ -35,10 +35,7 @@ export function selectContinueBook(
     peers
       .slice(after + 1)
       .find(
-        (book) =>
-          book.chapterId !== completed.chapterId &&
-          book.pagesRead === 0 &&
-          isAvailable(book, offline),
+        (book) => book.id !== completed.id && book.pagesRead === 0 && isAvailable(book, offline),
       ) ?? inProgress
   );
 }

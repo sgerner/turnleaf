@@ -5407,4 +5407,147 @@ describe('Library concurrent progress uploads and catalog refreshes', () => {
     });
     expect(await getPendingSync(server.id)).toHaveLength(1);
   });
+
+  it('completes File 2114 locally with zero /api/Reader/progress requests, shows Saved on this device, and selects sibling File 2115 in Continue reading', async () => {
+    const progressRequests: string[] = [];
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = new URL(String(input));
+      if (url.pathname === '/api/Reader/progress') {
+        progressRequests.push(url.pathname);
+        return new Response(null, { status: 204 });
+      }
+      if (url.pathname === '/api/Library/libraries') {
+        return jsonResponse([{ id: 1, name: 'Books', type: 2 }]);
+      }
+      if (url.pathname === '/api/Plugin/version') {
+        return new Response('0.8.8', { status: 200 });
+      }
+      if (url.pathname === '/api/Series/v2') {
+        return jsonResponse([
+          {
+            id: 82,
+            libraryId: 1,
+            name: 'Monarchies',
+            format: 3,
+            pages: 25,
+            pagesRead: 3,
+          },
+        ]);
+      }
+      if (url.pathname === '/api/Series/series-detail') {
+        return jsonResponse({
+          volumes: [
+            {
+              id: 188,
+              number: 3,
+              chapters: [
+                {
+                  id: 1406,
+                  volumeId: 188,
+                  title: 'Vol 3',
+                  titleName: 'Vol 3',
+                  pages: 9,
+                  pagesRead: 3,
+                  format: 3,
+                  hasMultipleFiles: true,
+                  files: [
+                    {
+                      id: 2114,
+                      filePath: '/books/File-2114.epub',
+                      pages: 5,
+                      bytes: 1955734,
+                      format: 3,
+                      extension: '.epub',
+                    },
+                    {
+                      id: 2115,
+                      filePath: '/books/File-2115.epub',
+                      pages: 4,
+                      bytes: 2169759,
+                      format: 3,
+                      extension: '.epub',
+                    },
+                  ],
+                },
+                {
+                  id: 1407,
+                  volumeId: 188,
+                  title: 'Vol 5',
+                  titleName: 'Vol 5',
+                  pages: 16,
+                  pagesRead: 0,
+                  format: 3,
+                  files: [
+                    {
+                      id: 2116,
+                      filePath: '/books/Vol-5.epub',
+                      pages: 16,
+                      bytes: 10039970,
+                      format: 3,
+                      extension: '.epub',
+                    },
+                  ],
+                },
+              ],
+            },
+          ],
+        });
+      }
+      return jsonResponse({});
+    });
+
+    await reconcileBooks(server.id, []);
+    const { target } = await mountLibrary();
+    await waitForCondition(() => Boolean(target.textContent?.includes('Vol 3 (File-2114)')));
+
+    const menuTrigger = target.querySelector<HTMLButtonElement>(
+      '[aria-label^="Book actions for Vol 3 (File-2114)"]',
+    )!;
+    menuTrigger.click();
+    flushSync();
+
+    expect(target.textContent).toContain('Saved on this device');
+
+    const markAsReadAction = Array.from(target.querySelectorAll<HTMLButtonElement>('button')).find(
+      (btn) => btn.textContent?.trim() === 'Mark as read',
+    )!;
+    markAsReadAction.click();
+    flushSync();
+
+    const confirmDialog = target.querySelector<HTMLElement>('[role="alertdialog"]')!;
+    const confirmButton = Array.from(
+      confirmDialog.querySelectorAll<HTMLButtonElement>('button'),
+    ).find((btn) => btn.textContent?.trim() === 'Mark as read')!;
+    confirmButton.click();
+    flushSync();
+
+    await waitForCondition(async () => {
+      const books = await getBooks(server.id);
+      const file2114 = books.find((b) => b.fileId === 2114);
+      return file2114?.pagesRead === 5;
+    });
+
+    const booksAfter = await getBooks(server.id);
+    const file2114After = booksAfter.find((b) => b.fileId === 2114)!;
+    const file2115After = booksAfter.find((b) => b.fileId === 2115)!;
+    expect(file2114After).toMatchObject({
+      id: `${server.id}:82:1406:2114`,
+      pages: 5,
+      pagesRead: 5,
+      syncProgress: false,
+    });
+    expect(file2115After).toMatchObject({
+      id: `${server.id}:82:1406:2115`,
+      pages: 4,
+      pagesRead: 0,
+      syncProgress: false,
+    });
+    expect(progressRequests).toEqual([]);
+    await expect(getPendingSync(server.id)).resolves.toEqual([]);
+
+    await waitForCondition(() => {
+      const continueHeading = target.querySelector('h2');
+      return continueHeading?.textContent?.trim() === 'Vol 3 (File-2115)';
+    });
+  });
 });

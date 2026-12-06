@@ -931,7 +931,7 @@ describe('native progress transactions against SQLite', () => {
       downloadStatus: 'available',
       fileSize: 1955734,
       pagesRead: 3,
-      syncProgress: true,
+      syncProgress: false,
     });
     expect(upgraded2115).toMatchObject({
       id: 'server:82:1406:2115',
@@ -943,12 +943,10 @@ describe('native progress transactions against SQLite', () => {
     });
     expect(await database.getReadingState(upgraded2114.id)).toMatchObject({
       cfi: 'epubcfi(/6/2!/4/8)',
-      pendingSync: true,
+      pendingSync: false,
       syncRevision: 3,
     });
-    expect(await database.getPendingSync(server.id)).toMatchObject([
-      { bookId: upgraded2114.id, revision: 3 },
-    ]);
+    expect(await database.getPendingSync(server.id)).toEqual([]);
     expect(
       await database.getPreferences([
         'readerBookmarks:server:82:1406',
@@ -970,7 +968,7 @@ describe('native progress transactions against SQLite', () => {
       downloadPath: 'books/legacy-vol3.epub',
       pagesRead: 3,
       chapterEpubIndex: 0,
-      syncProgress: true,
+      syncProgress: false,
     });
     expect(saved.find((item) => item.fileId === 2115)).toMatchObject({
       id: 'server:82:1406:2115',
@@ -3478,7 +3476,7 @@ describe('native progress transactions against SQLite', () => {
     await v16Db.removeDownload('server:77:700');
 
     const pending = await v16Db.getPendingSync(server.id);
-    expect(pending.map((item) => item.bookId)).toEqual(['server:82:1406:2114']);
+    expect(pending.map((item) => item.bookId)).toEqual([]);
     expect(
       native
         .database!.prepare(
@@ -3491,7 +3489,7 @@ describe('native progress transactions against SQLite', () => {
       has_cover_image: 0,
       download_path: 'books/legacy-vol3.epub',
       chapter_epub_index: 0,
-      sync_progress: 1,
+      sync_progress: 0,
     });
     expect(
       native
@@ -5032,5 +5030,148 @@ describe('native progress transactions against SQLite', () => {
       user_version: number;
     };
     expect(versionRow.user_version).toBe(16);
+  });
+
+  it('reconciles an upgraded v0.5.0 SQLite database in-place by deleting pending sync_queue rows for multi-file chapters while keeping local CFIs, bookmarks, and notes', async () => {
+    const database = await importDatabase();
+    await database.saveServer(server);
+
+    const v050MultiEpubPrimary = createTestBook({
+      id: 'server:82:1406:2114',
+      serverId: server.id,
+      libraryId: 1,
+      seriesId: 82,
+      volumeId: 188,
+      chapterId: 1406,
+      fileId: 2114,
+      fileName: 'pg16163-images-3.epub',
+      title: 'Vol 3 (pg16163-images-3)',
+      author: 'George Rawlinson',
+      series: 'Monarchies',
+      pages: 5,
+      pagesRead: 0,
+      chapterEpubIndex: 0,
+      multiFileChapter: true,
+      syncProgress: true,
+    });
+    const v050MixedDune = createTestBook({
+      id: 'server:77:7001',
+      serverId: server.id,
+      libraryId: 1,
+      seriesId: 77,
+      volumeId: 700,
+      chapterId: 7001,
+      fileId: 8002,
+      fileName: 'Dune.epub',
+      title: 'Dune',
+      author: 'Frank Herbert',
+      series: 'Dune',
+      pages: 200,
+      pagesRead: 0,
+      chapterEpubIndex: 0,
+      multiFileChapter: true,
+      syncProgress: true,
+    });
+    const singleFileBook = createTestBook({
+      id: 'server:90:900',
+      serverId: server.id,
+      libraryId: 1,
+      seriesId: 90,
+      volumeId: 90,
+      chapterId: 900,
+      fileId: 9000,
+      fileName: 'LeftHand.epub',
+      title: 'The Left Hand of Darkness',
+      author: 'Ursula K. Le Guin',
+      series: 'Hainish Cycle',
+      pages: 100,
+      pagesRead: 0,
+      syncProgress: true,
+    });
+
+    await database.reconcileBooks(server.id, [v050MultiEpubPrimary, v050MixedDune, singleFileBook]);
+    await database.saveLocalProgress(
+      v050MultiEpubPrimary,
+      'epubcfi(/6/2!/4/6)',
+      '/body/p[3]',
+      0.6,
+      3,
+    );
+    await database.saveLocalProgress(v050MixedDune, 'epubcfi(/6/8!/4/10)', '/body/p[50]', 0.25, 50);
+    await database.saveLocalProgress(singleFileBook, 'epubcfi(/6/4!/4/2)', '/body/p[20]', 0.2, 20);
+    await database.setPreferences(
+      new Map([
+        [`readerBookmarks:${v050MultiEpubPrimary.id}`, '[{"id":"bm-2114"}]'],
+        [`readerAnnotations:${v050MultiEpubPrimary.id}`, '[{"id":"note-2114","note":"Assyria"}]'],
+        [`readerBookmarks:${v050MixedDune.id}`, '[{"id":"bm-dune"}]'],
+        [`readerAnnotations:${v050MixedDune.id}`, '[{"id":"note-dune","note":"Arrakis"}]'],
+      ]),
+    );
+    expect(await database.getPendingSync(server.id)).toHaveLength(3);
+
+    // Reconcile in-place (remapped.size === 0, identical page counts) after upgrading to local-only multi-file policy
+    await database.reconcileBooks(server.id, [
+      {
+        ...v050MultiEpubPrimary,
+        syncProgress: false,
+        pagesRead: 0,
+        lastReadAt: null,
+        remoteProgressKnown: false,
+        remoteReadDateKnown: false,
+      },
+      {
+        ...v050MixedDune,
+        syncProgress: false,
+        pagesRead: 0,
+        lastReadAt: null,
+        remoteProgressKnown: false,
+        remoteReadDateKnown: false,
+      },
+      {
+        ...singleFileBook,
+        syncProgress: true,
+        pagesRead: 10,
+      },
+    ]);
+
+    const pendingAfter = await database.getPendingSync(server.id);
+    expect(pendingAfter.map((entry) => entry.bookId)).toEqual([singleFileBook.id]);
+
+    expect(await database.getReadingState(v050MultiEpubPrimary.id)).toMatchObject({
+      cfi: 'epubcfi(/6/2!/4/6)',
+      xpath: '/body/p[3]',
+      percentage: 0.6,
+      pendingSync: false,
+    });
+    expect(await database.getReadingState(v050MixedDune.id)).toMatchObject({
+      cfi: 'epubcfi(/6/8!/4/10)',
+      xpath: '/body/p[50]',
+      percentage: 0.25,
+      pendingSync: false,
+    });
+    const booksAfter = await database.getBooks(server.id);
+    expect(booksAfter.find((b) => b.id === v050MultiEpubPrimary.id)).toMatchObject({
+      syncProgress: false,
+      pagesRead: 4,
+    });
+    expect(booksAfter.find((b) => b.id === v050MixedDune.id)).toMatchObject({
+      syncProgress: false,
+      pagesRead: 51,
+    });
+    expect(
+      await database.getPreferences([
+        `readerBookmarks:${v050MultiEpubPrimary.id}`,
+        `readerAnnotations:${v050MultiEpubPrimary.id}`,
+        `readerBookmarks:${v050MixedDune.id}`,
+        `readerAnnotations:${v050MixedDune.id}`,
+      ]),
+    ).toEqual(
+      new Map([
+        [`readerBookmarks:${v050MultiEpubPrimary.id}`, '[{"id":"bm-2114"}]'],
+        [`readerAnnotations:${v050MultiEpubPrimary.id}`, '[{"id":"note-2114","note":"Assyria"}]'],
+        [`readerBookmarks:${v050MixedDune.id}`, '[{"id":"bm-dune"}]'],
+        [`readerAnnotations:${v050MixedDune.id}`, '[{"id":"note-dune","note":"Arrakis"}]'],
+      ]),
+    );
   });
 });

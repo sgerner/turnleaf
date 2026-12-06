@@ -23,40 +23,56 @@ describe('Continue reading', () => {
     expect(selectContinueBook([local, remote], true)).toBe(local);
   });
 
-  it('follows stored volume order and skips sibling editions and other series', () => {
+  it('selects unread sibling EPUBs in the same chapter before advancing to later chapters while skipping other series', () => {
     const completed = createTestBook({
-      id: 'completed',
-      seriesId: 2,
-      chapterId: 1,
-      volumeNumber: 1,
-      pages: 10,
-      pagesRead: 10,
+      id: 'server:82:1406:2114',
+      seriesId: 82,
+      chapterId: 1406,
+      fileId: 2114,
+      volumeNumber: 3,
+      pages: 5,
+      pagesRead: 5,
+      syncProgress: false,
       lastReadAt: '2026-01-02T00:00:00Z',
     });
-    const volumeTwo = createTestBook({
-      id: 'volume-two',
-      seriesId: 2,
-      chapterId: 2,
-      volumeNumber: 2,
-      pages: 10,
+    const siblingFile2115 = createTestBook({
+      id: 'server:82:1406:2115',
+      seriesId: 82,
+      chapterId: 1406,
+      fileId: 2115,
+      volumeNumber: 3,
+      pages: 4,
+      pagesRead: 0,
+      syncProgress: false,
+    });
+    const chapter1407 = createTestBook({
+      id: 'server:82:1407',
+      seriesId: 82,
+      chapterId: 1407,
+      fileId: 2116,
+      volumeNumber: 5,
+      pages: 16,
       pagesRead: 0,
     });
     const volumeTen = createTestBook({
-      ...volumeTwo,
-      id: 'volume-ten',
-      chapterId: 3,
+      ...chapter1407,
+      id: 'server:82:1410',
+      chapterId: 1410,
       volumeNumber: 10,
     });
-    const siblingEdition = createTestBook({
-      ...volumeTwo,
-      id: 'edition',
-      chapterId: 1,
-      volumeNumber: 1,
-    });
-    const otherSeries = createTestBook({ ...volumeTwo, id: 'other-series', seriesId: 3 });
+    const otherSeries = createTestBook({ ...chapter1407, id: 'other-series', seriesId: 3 });
 
     expect(
-      selectContinueBook([volumeTen, otherSeries, siblingEdition, completed, volumeTwo], false),
-    ).toBe(volumeTwo);
+      selectContinueBook([volumeTen, otherSeries, chapter1407, completed, siblingFile2115], false),
+    ).toBe(siblingFile2115);
+
+    const completedSibling = {
+      ...siblingFile2115,
+      pagesRead: 4,
+      lastReadAt: '2026-01-03T00:00:00Z',
+    };
+    expect(
+      selectContinueBook([volumeTen, otherSeries, completedSibling, completed, chapter1407], false),
+    ).toBe(chapter1407);
   });
 });

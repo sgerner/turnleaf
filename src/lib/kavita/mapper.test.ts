@@ -536,11 +536,15 @@ it('maps the minimized volume-only payload reported in issue #51', () => {
     fileName: 'pg16163-images-3.epub',
     title: 'The Seven Great Monarchies Of The Ancient Eastern World, Vol 3 (pg16163-images-3)',
     pages: 5,
+    pagesRead: 0,
+    lastReadAt: null,
     fileSize: 1955734,
     remoteFileSize: 1955734,
     chapterEpubIndex: 0,
     multiFileChapter: true,
-    syncProgress: true,
+    syncProgress: false,
+    remoteProgressKnown: false,
+    remoteReadDateKnown: false,
   });
   expect(books[1]).toMatchObject({
     id: 'primary:82:1406:2115',
@@ -560,6 +564,7 @@ it('maps the minimized volume-only payload reported in issue #51', () => {
     remoteReadDateKnown: false,
   });
   expect(books[2]?.title).toBe('The Seven Great Monarchies Of The Ancient Eastern World, Vol 5');
+  expect(books.slice(2).every((book) => book.syncProgress === true)).toBe(true);
   expect(books.map((book) => book.series)).toEqual(Array(5).fill(series.name));
   expect(distinctBookSeries(books[0]!)).toBe(series.name);
   expect(openBookLabel(books[0]!)).toBe(
@@ -1241,19 +1246,24 @@ it('maps mixed EPUB-plus-PDF chapters using per-file pages and keeps sibling EPU
     fileName: 'Volume-One-Text.epub',
     title: 'Volume One',
     pages: 12,
-    pagesRead: 12,
+    pagesRead: 0,
+    lastReadAt: null,
     fileSize: 512000,
     multiFileChapter: true,
-    syncProgress: true,
+    syncProgress: false,
+    remoteProgressKnown: false,
+    remoteReadDateKnown: false,
   });
   expect(books[1]).toMatchObject({
     id: 'primary:55:5002:9003',
     fileId: 9003,
     title: 'Volume Two (File 1)',
     pages: 10,
-    pagesRead: 9,
-    lastReadAt: '2026-09-06T12:00:00.000Z',
-    syncProgress: true,
+    pagesRead: 0,
+    lastReadAt: null,
+    syncProgress: false,
+    remoteProgressKnown: false,
+    remoteReadDateKnown: false,
   });
   expect(books[2]).toMatchObject({
     id: 'primary:55:5002:9004',
@@ -1285,10 +1295,10 @@ it('maps mixed EPUB-plus-PDF chapters using per-file pages and keeps sibling EPU
     fileId: 9003,
     title: 'Volume Two (File 1)',
     pages: 10,
-    pagesRead: 9,
-    lastReadAt: '2026-09-06T12:00:00.000Z',
+    pagesRead: 0,
+    lastReadAt: null,
     chapterEpubIndex: 0,
-    syncProgress: true,
+    syncProgress: false,
   });
 });
 
@@ -1768,4 +1778,90 @@ it('normalizes 7-tick zoneless, leap-day, and offset chapter dates to canonical 
   expect(books[0]?.remoteReadDateKnown).toBeUndefined();
   expect(books[1]?.remoteReadDateKnown).toBeUndefined();
   expect(books[2]?.remoteReadDateKnown).toBeUndefined();
+});
+
+it('maps mixed [Dune.pdf, Dune.epub] chapters with local-only progress even when raw chapter format is PDF', () => {
+  const series = normalizeSeriesPage([{ id: 77, libraryId: 1, format: 3, name: 'Dune' }])[0]!;
+  const detail = normalizeSeriesDetail({
+    volumes: [
+      {
+        id: 700,
+        chapters: [
+          {
+            id: 7001,
+            volumeId: 700,
+            title: 'Dune',
+            titleName: 'Dune',
+            pages: 612,
+            pagesRead: 412,
+            format: 4,
+            lastReadingProgressUtc: '2026-09-10T12:00:00Z',
+            files: [
+              {
+                id: 8001,
+                format: 4,
+                bytes: 25_000_000,
+                pages: 412,
+                extension: '.pdf',
+                filePath: '/books/Frank Herbert/Dune/Dune.pdf',
+              },
+              {
+                id: 8002,
+                format: 3,
+                bytes: 1_200_000,
+                pages: 200,
+                extension: '.epub',
+                filePath: '/books/Frank Herbert/Dune/Dune.epub',
+              },
+            ],
+          },
+          {
+            id: 7002,
+            volumeId: 700,
+            title: 'Dune Messiah',
+            titleName: 'Dune Messiah',
+            pages: 180,
+            pagesRead: 45,
+            format: 3,
+            lastReadingProgressUtc: '2026-09-11T12:00:00Z',
+            files: [
+              {
+                id: 8003,
+                format: 3,
+                bytes: 900_000,
+                pages: 180,
+                extension: '.epub',
+                filePath: '/books/Frank Herbert/Dune Messiah/Dune Messiah.epub',
+              },
+            ],
+          },
+        ],
+      },
+    ],
+  });
+
+  const books = mapSeriesToBooks('primary', series, detail);
+  expect(books).toHaveLength(2);
+  expect(books[0]).toMatchObject({
+    id: 'primary:77:7001',
+    fileId: 8002,
+    fileName: 'Dune.epub',
+    pages: 200,
+    pagesRead: 0,
+    lastReadAt: null,
+    multiFileChapter: true,
+    syncProgress: false,
+    remoteProgressKnown: false,
+    remoteReadDateKnown: false,
+  });
+  expect(books[1]).toMatchObject({
+    id: 'primary:77:7002',
+    fileId: 8003,
+    fileName: 'Dune Messiah.epub',
+    pages: 180,
+    pagesRead: 45,
+    lastReadAt: '2026-09-11T12:00:00.000Z',
+    multiFileChapter: false,
+    syncProgress: true,
+  });
 });

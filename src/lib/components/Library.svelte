@@ -9603,11 +9603,25 @@
     connectionGeneration += 1;
     const nextGeneration = connectionGeneration;
     startupStateReadFailed = false;
-    const remappedCatalog = activeConfirm.mapped.map((item) => ({
-      ...item,
-      id: `${nextServerId}:${item.seriesId}:${item.chapterId}`,
-      serverId: nextServerId,
-    }));
+    const chapterCounts: Record<string, number> = Object.create(null);
+    for (const item of activeConfirm.mapped) {
+      const slot = `${item.seriesId}:${item.chapterId}`;
+      chapterCounts[slot] = (chapterCounts[slot] ?? 0) + 1;
+    }
+    const remappedCatalog = activeConfirm.mapped.map((item) => {
+      const singleChapterId = `${item.serverId}:${item.seriesId}:${item.chapterId}`;
+      const keepFileId =
+        item.fileId != null &&
+        (item.id !== singleChapterId ||
+          (chapterCounts[`${item.seriesId}:${item.chapterId}`] ?? 0) > 1);
+      return {
+        ...item,
+        id: keepFileId
+          ? `${nextServerId}:${item.seriesId}:${item.chapterId}:${item.fileId}`
+          : `${nextServerId}:${item.seriesId}:${item.chapterId}`,
+        serverId: nextServerId,
+      };
+    });
     pendingCleanupJournal = nextJournal;
     onPendingCleanupJournalChange?.(nextJournal);
     currentIdentityBinding = parseServerIdentityBinding(nextBindingRaw, nextServerId);

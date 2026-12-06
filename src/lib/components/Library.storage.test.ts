@@ -506,6 +506,7 @@ import {
   serializePendingServerIdentityGate,
   serializeServerIdentityBinding,
 } from '../kavita/connection';
+import { issue51VolumeDetail } from '../kavita/fixtures/issue-51-volume-detail';
 
 const server: ServerConfig = {
   id: 'server-1',
@@ -2429,5 +2430,84 @@ describe('Library local EPUB reconciliation and server deletion gating', () => {
       parseServerIdentityBinding(prefsAfterKeep.get('serverIdentityBinding'), server.id)?.libraries,
     ).toEqual(libraries);
     expect(harness.files.has(epubPath)).toBe(true);
+  });
+
+  it('preserves all five rows including multi-EPUB sibling fileIds when confirmGateContinuityReset rotates serverId', async () => {
+    const oldBook = createCatalogBook(1, 'A Wizard of Earthsea');
+    const libraries = [{ id: 1, name: 'Books', type: 2 }];
+    await saveServer(server, {
+      pendingIdentityGate: serializePendingServerIdentityGate({
+        serverId: server.id,
+        expectedAccountKey: null,
+        libraryFingerprint: createLibraryFingerprint(libraries),
+        createdAt: '2026-09-02T00:00:00.000Z',
+        reason: 'unbound-legacy',
+      }),
+    });
+    await reconcileBooks(server.id, [oldBook]);
+
+    harness.httpHandler = async ({ url }) => {
+      const parsed = new URL(url);
+      if (parsed.pathname === '/api/Library/libraries') {
+        return { status: 200, headers: {}, data: libraries };
+      }
+      if (parsed.pathname === '/api/Plugin/version') {
+        return { status: 200, headers: {}, data: '0.8.8' };
+      }
+      if (parsed.pathname === '/api/Account/refresh-account') {
+        return { status: 403, headers: {}, data: {} };
+      }
+      if (parsed.pathname === '/api/Series/v2') {
+        return {
+          status: 200,
+          headers: {},
+          data: [
+            {
+              id: 82,
+              libraryId: 1,
+              name: 'The Seven Great Monarchies Of The Ancient Eastern World',
+              format: 3,
+              pages: 44,
+              pagesRead: 0,
+            },
+          ],
+        };
+      }
+      if (parsed.pathname === '/api/Series/series-detail') {
+        return { status: 200, headers: {}, data: issue51VolumeDetail };
+      }
+      return { status: 200, headers: {}, data: {} };
+    };
+
+    const onServerChange = vi.fn();
+    const { target } = await mountLibrary({ onServerChange });
+    await vi.waitFor(() => {
+      const dialog = target.querySelector('[role="alertdialog"]');
+      expect(dialog?.textContent).toContain('Reset local data');
+    });
+
+    findButton(target, 'Reset local data')!.click();
+    flushSync();
+
+    await vi.waitFor(() => {
+      expect(onServerChange).toHaveBeenCalledOnce();
+    });
+
+    const rotatedServer = (await getServer())!;
+    expect(rotatedServer.id).not.toBe(server.id);
+
+    await vi.waitFor(async () => {
+      const rotatedBooks = await getBooks(rotatedServer.id);
+      expect(rotatedBooks).toHaveLength(5);
+      expect(rotatedBooks.map((item) => item.id).sort()).toEqual(
+        [
+          `${rotatedServer.id}:82:1406:2114`,
+          `${rotatedServer.id}:82:1406:2115`,
+          `${rotatedServer.id}:82:1407`,
+          `${rotatedServer.id}:82:1408`,
+          `${rotatedServer.id}:82:1409`,
+        ].sort(),
+      );
+    });
   });
 });

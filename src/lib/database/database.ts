@@ -670,7 +670,7 @@ function findMatchingExistingBook<T extends ExistingBookIdentity>(
         return leftId - rightId;
       })[0];
     }
-    if (book.syncProgress !== false) {
+    if ((book.chapterEpubIndex ?? 0) === 0) {
       const legacyId = legacyChapterBookId(serverId, book);
       const nullMatches = candidates.filter((row) => {
         if (row.fileId != null) return false;
@@ -2910,6 +2910,7 @@ export async function reconcileBooks(
   } = options;
   if (!Capacitor.isNativePlatform()) {
     let remapped = new Map<string, string>();
+    const remappedSnapshotJournalCleanupIds: string[] = [];
     updateBrowserState((state) => {
       const nextFingerprints: Record<string, BrowserSeriesFingerprintRow> = {
         ...(state.seriesFingerprints ?? {}),
@@ -3027,6 +3028,7 @@ export async function reconcileBooks(
       }
 
       const recordedInvalidatedIds = new Set<string>([...plan.evictedIds, ...displacedEvictedIds]);
+      const disabledSyncIds = new Set<string>();
 
       const clearBookLocalArtifacts = (bookId: string): void => {
         delete state.readingState[bookId];
@@ -3084,6 +3086,7 @@ export async function reconcileBooks(
         const oldQueue = previousSyncQueue[oldId];
         if (oldQueue) {
           if (newBook.syncProgress === false) {
+            disabledSyncIds.add(newId);
             delete state.syncQueue[newId];
           } else {
             const oldHasDownload =
@@ -3280,10 +3283,24 @@ export async function reconcileBooks(
               reading?.percentage ?? null,
             );
         const nextPagesRead = preserveProgress ? preservedPagesRead : book.pagesRead;
-        if (!remapped.has(previous.id) && state.syncQueue[book.id]) {
+        if (!remapped.has(previous.id)) {
           if (book.syncProgress === false) {
+            if (
+              state.syncQueue[book.id] ||
+              previousSyncQueue[previous.id] ||
+              previous.syncProgress !== false
+            ) {
+              disabledSyncIds.add(book.id);
+              disabledSyncIds.add(previous.id);
+            }
             delete state.syncQueue[book.id];
-          } else {
+            if (state.readingState[book.id]?.pendingSync) {
+              state.readingState[book.id] = {
+                ...state.readingState[book.id]!,
+                pendingSync: false,
+              };
+            }
+          } else if (state.syncQueue[book.id]) {
             const currentQueue = state.syncQueue[book.id]!;
             state.syncQueue[book.id] = {
               ...currentQueue,
@@ -3359,8 +3376,14 @@ export async function reconcileBooks(
         displacedRetainedMoves,
         recordedInvalidatedIds,
       );
+      for (const id of disabledSyncIds) {
+        remappedSnapshotJournalCleanupIds.push(id);
+      }
     });
-    const staleJournalIds = new Set<string>(remapped.keys());
+    const staleJournalIds = new Set<string>([
+      ...remapped.keys(),
+      ...remappedSnapshotJournalCleanupIds,
+    ]);
     const postState = readBrowserState();
     for (const book of postState.books) {
       if (
@@ -3671,7 +3694,7 @@ function sqlOnlyIdentityTasks(serverId: string, incomingBooks: readonly BookReco
     let matchParams: unknown[];
     if (book.fileId != null) {
       const legacyId = legacyChapterBookId(serverId, book);
-      const allowNull = book.syncProgress === false ? 0 : 1;
+      const allowNull = (book.chapterEpubIndex ?? 0) === 0 ? 1 : 0;
       matchSubquery = `(SELECT id FROM books
         WHERE server_id = ?
           AND id NOT LIKE '${REKEY_TEMP_PREFIX}%'
@@ -4198,7 +4221,17 @@ export async function reconcileBooksInTransaction(
           const prior = existingById.get(plan?.matchedOldIdByIncomingId.get(book.id) ?? book.id);
           return prior && prior.pages > 0 && book.pages > 0 && prior.pages !== book.pages;
         });
-        if (remapped.size > 0 || displacedCandidates.length > 0 || hasInPlacePageChange) {
+        const hasSyncProgressDisable = books.some((book) => {
+          if (book.syncProgress !== false) return false;
+          const prior = existingById.get(plan?.matchedOldIdByIncomingId.get(book.id) ?? book.id);
+          return Boolean(prior);
+        });
+        if (
+          remapped.size > 0 ||
+          displacedCandidates.length > 0 ||
+          hasInPlacePageChange ||
+          hasSyncProgressDisable
+        ) {
           const prefChunks: Promise<DBSQLiteValues>[] = [];
           for (let offset = 0; offset < prefKeysToLoad.length; offset += 450) {
             const chunk = prefKeysToLoad.slice(offset, offset + 450);
@@ -4333,6 +4366,7 @@ export async function reconcileBooksInTransaction(
     for (const book of books) incomingById.set(book.id, book);
     const began = normalizedSnapshotStartedAt ? Date.parse(normalizedSnapshotStartedAt) : Infinity;
 
+    const disabledSyncJournalIds = new Set<string>();
     const tasks: capTask[] = [];
     if (!preserveMissing) {
       if (useDeltaRetention) {
@@ -4460,6 +4494,7 @@ export async function reconcileBooksInTransaction(
           statement: 'DELETE FROM sync_queue WHERE book_id=?',
           values: [targetId],
         });
+        disabledSyncJournalIds.add(targetId);
       } else if (newBook && oldRow && syncPayloadByBookId.has(sourceId)) {
         const oldPayloadJson = syncPayloadByBookId.get(sourceId)!;
         const percentage = readingByBookId.get(sourceId)?.percentage ?? null;
@@ -4543,16 +4578,33 @@ export async function reconcileBooksInTransaction(
             ? undefined
             : existingById.get(matchedOldId);
         const matchedPayloadJson = syncPayloadByBookId.get(matchedOldId);
-        if (matchedOldRow && matchedPayloadJson !== undefined) {
-          if (book.syncProgress === false) {
-            tasks.push({
-              statement: 'DELETE FROM sync_queue WHERE book_id=?',
-              values: [book.id],
-            });
-          } else {
+        const matchedReading = readingByBookId.get(matchedOldId);
+        if (
+          book.syncProgress === false &&
+          (typeof db.query !== 'function' ||
+            (matchedOldRow !== undefined &&
+              (matchedPayloadJson !== undefined ||
+                matchedReading?.pendingSync === true ||
+                matchedOldRow.syncProgress !== false)))
+        ) {
+          tasks.push({
+            statement: 'UPDATE reading_state SET pending_sync=0 WHERE book_id=?',
+            values: [book.id],
+          });
+          tasks.push({
+            statement: 'DELETE FROM sync_queue WHERE book_id=?',
+            values: [book.id],
+          });
+          disabledSyncJournalIds.add(book.id);
+          disabledSyncJournalIds.add(matchedOldId);
+        } else if (
+          matchedOldRow &&
+          matchedPayloadJson !== undefined &&
+          book.syncProgress !== false
+        ) {
+          {
             const isLegacyMultiFileSplit =
               matchedOldRow.fileId == null && Boolean(book.multiFileChapter);
-            const matchedReading = readingByBookId.get(matchedOldId);
             const matchedHasDownload =
               Boolean(matchedOldRow.downloadPath) || matchedOldRow.downloadStatus === 'available';
             const matchedDownloadedPages = matchedHasDownload
@@ -4802,6 +4854,7 @@ export async function reconcileBooksInTransaction(
         ...displacedRetainedMoves.keys(),
         ...displacedEvictedIds,
         ...evictedIds,
+        ...disabledSyncJournalIds,
       ]);
       for (const oldId of staleJournalIds) {
         await deleteUnconfirmedUpload(serverId, oldId);

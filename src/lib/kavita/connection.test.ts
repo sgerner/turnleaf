@@ -10,6 +10,7 @@ import {
   doesCatalogMatchSavedServer,
   evaluateServerContinuity,
   formatAccountIdentityKey,
+  hasConflictingSavedChapters,
   hasIncompatibleLibraries,
   hasPendingServerIdentityGate,
   INITIAL_SETUP_MESSAGES,
@@ -29,6 +30,9 @@ import {
   verifyKavitaConnection,
 } from './connection';
 import { ServerUrlError } from './url';
+import { issue51VolumeDetail } from './fixtures/issue-51-volume-detail';
+import { mapSeriesToBooks } from './mapper';
+import { normalizeSeriesPage } from './normalization';
 
 const mocks = vi.hoisted(() => ({
   removeServer: vi.fn(),
@@ -837,5 +841,49 @@ describe('connection helpers', () => {
       clearDownloadedBooks: clearBooks,
     });
     expect(remainingRetry).toEqual([]);
+  });
+
+  it('matches multi-EPUB catalogs per fileId without self-conflict while preserving legacy single-file chapter fallback', () => {
+    const series = normalizeSeriesPage([
+      {
+        id: 82,
+        libraryId: 1,
+        format: 3,
+        name: 'The Seven Great Monarchies Of The Ancient Eastern World',
+      },
+    ])[0]!;
+    const multiEpubBooks = mapSeriesToBooks('primary', series, issue51VolumeDetail);
+    expect(multiEpubBooks).toHaveLength(5);
+
+    expect(hasConflictingSavedChapters(multiEpubBooks, multiEpubBooks)).toBe(false);
+    expect(doesCatalogMatchSavedServer(multiEpubBooks, multiEpubBooks)).toBe(true);
+
+    // Reversed sibling order within chapter 1406 still matches cleanly by fileId
+    const reorderedIncoming = [multiEpubBooks[1]!, multiEpubBooks[0]!, ...multiEpubBooks.slice(2)];
+    expect(hasConflictingSavedChapters(multiEpubBooks, reorderedIncoming)).toBe(false);
+    expect(doesCatalogMatchSavedServer(multiEpubBooks, reorderedIncoming)).toBe(true);
+
+    // Legacy single-file rows with fileId: null still match incoming books that report fileId
+    const legacySavedSingle = multiEpubBooks.slice(2).map((book) => ({ ...book, fileId: null }));
+    expect(hasConflictingSavedChapters(legacySavedSingle, multiEpubBooks.slice(2))).toBe(false);
+    expect(doesCatalogMatchSavedServer(legacySavedSingle, multiEpubBooks.slice(2))).toBe(true);
+
+    // Conflicting title on sibling fileId 2115 is caught
+    const conflictingIncoming = multiEpubBooks.map((book) =>
+      book.fileId === 2115
+        ? { ...book, title: 'Completely Unrelated Novel', author: 'Other Author', series: 'Other' }
+        : book,
+    );
+    expect(hasConflictingSavedChapters(multiEpubBooks, conflictingIncoming)).toBe(true);
+    expect(doesCatalogMatchSavedServer(multiEpubBooks, conflictingIncoming)).toBe(false);
+
+    // Duplicate incoming fileIds in the same chapter fail closed
+    const duplicateFileIncoming = [
+      multiEpubBooks[0]!,
+      { ...multiEpubBooks[1]!, fileId: 2114 },
+      ...multiEpubBooks.slice(2),
+    ];
+    expect(hasConflictingSavedChapters(multiEpubBooks, duplicateFileIncoming)).toBe(true);
+    expect(doesCatalogMatchSavedServer(multiEpubBooks, duplicateFileIncoming)).toBe(false);
   });
 });

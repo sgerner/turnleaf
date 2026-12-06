@@ -358,22 +358,69 @@ export function hasIncompatibleLibraries(
   return false;
 }
 
+interface IndexedIncomingCatalog {
+  byFile: Map<string, CatalogIdentityBook>;
+  byChapter: Map<string, CatalogIdentityBook[]>;
+}
+
+function indexIncomingCatalogBooks(
+  incomingBooks: readonly CatalogIdentityBook[],
+): IndexedIncomingCatalog | null {
+  const byFile = new Map<string, CatalogIdentityBook>();
+  const byChapter = new Map<string, CatalogIdentityBook[]>();
+  for (const book of incomingBooks) {
+    const chapterKey = `${book.libraryId}:${book.seriesId}:${book.chapterId}`;
+    const chapterGroup = byChapter.get(chapterKey);
+    if (chapterGroup) {
+      chapterGroup.push(book);
+    } else {
+      byChapter.set(chapterKey, [book]);
+    }
+    if (book.fileId != null) {
+      const fileKey = `${chapterKey}:${book.fileId}`;
+      if (byFile.has(fileKey)) return null;
+      byFile.set(fileKey, book);
+    }
+  }
+  for (const group of byChapter.values()) {
+    if (group.length > 1 && group.some((book) => book.fileId == null)) {
+      return null;
+    }
+  }
+  return { byFile, byChapter };
+}
+
 export function hasConflictingSavedChapters(
   existingBooks: readonly CatalogIdentityBook[],
   incomingBooks: readonly CatalogIdentityBook[],
 ): boolean {
   if (existingBooks.length === 0 || incomingBooks.length === 0) return false;
-  const incomingByChapter = new Map<string, CatalogIdentityBook>();
-  for (const book of incomingBooks) {
-    const key = `${book.libraryId}:${book.seriesId}:${book.chapterId}`;
-    if (incomingByChapter.has(key)) return true;
-    incomingByChapter.set(key, book);
-  }
+  const indexed = indexIncomingCatalogBooks(incomingBooks);
+  if (!indexed) return true;
   for (const oldBook of existingBooks) {
-    const sameChapter = incomingByChapter.get(
-      `${oldBook.libraryId}:${oldBook.seriesId}:${oldBook.chapterId}`,
-    );
-    if (sameChapter && !hasSameChapterWorkIdentity(oldBook, sameChapter)) {
+    const chapterKey = `${oldBook.libraryId}:${oldBook.seriesId}:${oldBook.chapterId}`;
+    const chapterGroup = indexed.byChapter.get(chapterKey);
+    if (!chapterGroup) continue;
+    if (oldBook.fileId != null) {
+      const sameFile = indexed.byFile.get(`${chapterKey}:${oldBook.fileId}`);
+      if (sameFile) {
+        if (!hasSameChapterWorkIdentity(oldBook, sameFile)) return true;
+        continue;
+      }
+      if (chapterGroup.length === 1 && chapterGroup[0]!.fileId == null) {
+        if (!hasSameChapterWorkIdentity(oldBook, chapterGroup[0]!)) return true;
+        continue;
+      }
+      if (!chapterGroup.some((candidate) => hasSameChapterWorkIdentity(oldBook, candidate))) {
+        return true;
+      }
+      continue;
+    }
+    if (chapterGroup.length === 1) {
+      if (!hasSameChapterWorkIdentity(oldBook, chapterGroup[0]!)) return true;
+      continue;
+    }
+    if (!chapterGroup.some((candidate) => hasSameChapterWorkIdentity(oldBook, candidate))) {
       return true;
     }
   }
@@ -392,34 +439,44 @@ export function doesCatalogMatchSavedServer(
   if (activeExisting.length === 0 || incomingBooks.length === 0) return false;
   if (activeExisting.length !== incomingBooks.length) return false;
 
-  const incomingByChapter = new Map<string, CatalogIdentityBook>();
-  for (const book of incomingBooks) {
-    const key = `${book.libraryId}:${book.seriesId}:${book.chapterId}`;
-    if (incomingByChapter.has(key)) return false;
-    incomingByChapter.set(key, book);
-  }
+  const indexed = indexIncomingCatalogBooks(incomingBooks);
+  if (!indexed) return false;
+  if (hasConflictingSavedChapters(existingBooks, incomingBooks)) return false;
 
-  for (const oldBook of existingBooks) {
-    const sameChapter = incomingByChapter.get(
-      `${oldBook.libraryId}:${oldBook.seriesId}:${oldBook.chapterId}`,
-    );
-    if (sameChapter && !hasSameChapterWorkIdentity(oldBook, sameChapter)) {
-      return false;
-    }
-  }
-
-  const matchedKeys = new Set<string>();
+  const matchedSlots = new Set<string>();
   for (const oldBook of activeExisting) {
-    const key = `${oldBook.libraryId}:${oldBook.seriesId}:${oldBook.chapterId}`;
-    if (matchedKeys.has(key)) return false;
-    const sameChapter = incomingByChapter.get(key);
-    if (!sameChapter || !hasSameChapterWorkIdentity(oldBook, sameChapter)) {
+    const chapterKey = `${oldBook.libraryId}:${oldBook.seriesId}:${oldBook.chapterId}`;
+    const chapterGroup = indexed.byChapter.get(chapterKey);
+    if (!chapterGroup) return false;
+
+    let matchedIncoming: CatalogIdentityBook | undefined;
+    let slotKey: string;
+    if (oldBook.fileId != null) {
+      const exactFile = indexed.byFile.get(`${chapterKey}:${oldBook.fileId}`);
+      if (exactFile) {
+        matchedIncoming = exactFile;
+        slotKey = `${chapterKey}:${oldBook.fileId}`;
+      } else if (chapterGroup.length === 1 && chapterGroup[0]!.fileId == null) {
+        matchedIncoming = chapterGroup[0]!;
+        slotKey = chapterKey;
+      } else {
+        return false;
+      }
+    } else if (chapterGroup.length === 1) {
+      const onlyIncoming = chapterGroup[0]!;
+      matchedIncoming = onlyIncoming;
+      slotKey = onlyIncoming.fileId != null ? `${chapterKey}:${onlyIncoming.fileId}` : chapterKey;
+    } else {
       return false;
     }
-    matchedKeys.add(key);
+
+    if (matchedSlots.has(slotKey) || !hasSameChapterWorkIdentity(oldBook, matchedIncoming)) {
+      return false;
+    }
+    matchedSlots.add(slotKey);
   }
 
-  return matchedKeys.size === incomingByChapter.size;
+  return matchedSlots.size === incomingBooks.length;
 }
 
 export interface ContinuityDecisionInput {
