@@ -4,6 +4,9 @@
 
 - fix(reader): scope display abort state and stabilize android journey
 - feat(reader): commit excursions on page turns and flushes
+
+## 0.6.0
+
 - refactor: unify bounded copy loops in Android transfers
 - fix: validate Android transfers with hardened java.net.URL parsing
 - fix: enforce subprocess timeouts across CLI scripts
