@@ -4,6 +4,7 @@ import { issue51VolumeDetail } from './fixtures/issue-51-volume-detail';
 import { mapSeriesToBooks } from './mapper';
 import {
   KavitaPayloadError,
+  hasKnownShelfItemCount,
   normalizeCollections,
   normalizeKavitaUtcTimestamp,
   normalizeLibraries,
@@ -1239,38 +1240,6 @@ describe('normalizeReadingLists, normalizeReadingListItems, and normalizeCollect
     ]);
   });
 
-  it('distinguishes explicit zero itemCount from omitted or malformed itemCount while preserving return fields', () => {
-    expect(
-      normalizeReadingLists([
-        { id: 1, title: 'Empty Numeric', promoted: false, itemCount: 0 },
-        { id: 2, title: 'Empty String', promoted: true, itemCount: '0' },
-        { id: 3, title: 'Omitted Count', promoted: false },
-        { id: 4, title: 'Malformed Count', promoted: false, itemCount: 'unknown' },
-        { id: 5, title: 'Populated', promoted: false, itemCount: 3 },
-      ]),
-    ).toEqual([
-      { id: 1, title: 'Empty Numeric', promoted: false, itemCount: 0, knownEmpty: true },
-      { id: 2, title: 'Empty String', promoted: true, itemCount: 0, knownEmpty: true },
-      { id: 3, title: 'Omitted Count', promoted: false, itemCount: 0 },
-      { id: 4, title: 'Malformed Count', promoted: false, itemCount: 0 },
-      { id: 5, title: 'Populated', promoted: false, itemCount: 3 },
-    ]);
-
-    expect(
-      normalizeCollections([
-        { id: 11, title: 'Empty Collection', promoted: false, itemCount: 0 },
-        { id: 12, title: 'Empty String Collection', promoted: true, itemCount: '0' },
-        { id: 13, title: 'Legacy Collection', promoted: false },
-        { id: 14, title: 'Malformed Collection', promoted: false, itemCount: null },
-      ]),
-    ).toEqual([
-      { id: 11, title: 'Empty Collection', promoted: false, itemCount: 0, knownEmpty: true },
-      { id: 12, title: 'Empty String Collection', promoted: true, itemCount: 0, knownEmpty: true },
-      { id: 13, title: 'Legacy Collection', promoted: false, itemCount: 0 },
-      { id: 14, title: 'Malformed Collection', promoted: false, itemCount: 0 },
-    ]);
-  });
-
   it('sorts reading list items by curated order and drops known non-EPUB media', () => {
     const items = normalizeReadingListItems([
       { id: 1, order: 2, seriesId: 20, chapterId: 200, seriesFormat: 3 },
@@ -1283,6 +1252,48 @@ describe('normalizeReadingLists, normalizeReadingListItems, and normalizeCollect
       { id: 2, order: 0, seriesId: 10, chapterId: 100 },
       { id: 4, order: 1, seriesId: 30, chapterId: 0 },
       { id: 1, order: 2, seriesId: 20, chapterId: 200, seriesFormat: 3 },
+    ]);
+  });
+
+  it('tracks whether reading list and collection itemCount was explicitly supplied without fallback', () => {
+    const lists = normalizeReadingLists([
+      { id: 1, title: 'Explicit Zero', itemCount: 0 },
+      { id: 2, title: 'Explicit Zero String', promoted: true, itemCount: '0' },
+      { id: 3, title: 'Explicit Positive', itemCount: '3' },
+      { id: 4, title: 'Omitted Count' },
+      { id: 5, title: 'Null Count', itemCount: null },
+      { id: 6, title: 'Malformed Count', itemCount: 'unknown' },
+    ]);
+    expect(lists).toEqual([
+      { id: 1, title: 'Explicit Zero', promoted: false, itemCount: 0 },
+      { id: 2, title: 'Explicit Zero String', promoted: true, itemCount: 0 },
+      { id: 3, title: 'Explicit Positive', promoted: false, itemCount: 3 },
+      { id: 4, title: 'Omitted Count', promoted: false, itemCount: 0 },
+      { id: 5, title: 'Null Count', promoted: false, itemCount: 0 },
+      { id: 6, title: 'Malformed Count', promoted: false, itemCount: 0 },
+    ]);
+    expect(lists.map((list) => hasKnownShelfItemCount(list))).toEqual([
+      true,
+      true,
+      true,
+      false,
+      false,
+      false,
+    ]);
+
+    const collections = normalizeCollections([
+      { id: 1, title: 'Explicit Zero', itemCount: 0 },
+      { id: 2, title: 'Explicit Zero String', promoted: true, itemCount: '0' },
+      { id: 3, title: 'Omitted Count' },
+      { id: 4, title: 'Null Count', itemCount: null },
+      { id: 5, title: 'Malformed Count', itemCount: 'unknown' },
+    ]);
+    expect(collections.map((collection) => hasKnownShelfItemCount(collection))).toEqual([
+      true,
+      true,
+      false,
+      false,
+      false,
     ]);
   });
 });

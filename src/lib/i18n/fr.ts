@@ -212,6 +212,7 @@ export const fr: PartialMessages = {
   'library.refreshLibraryAriaLabel': 'Actualiser la bibliothèque',
   'library.refreshTitle': 'Actualiser',
   'library.continueReadingNextVolume': 'Reprendre la lecture · Tome suivant',
+  'library.continueReadingNextInList': 'Reprendre la lecture · Suivant dans la liste',
   'library.downloadToResumeSuffix': '· Télécharger pour reprendre',
   'library.continueReading': 'Reprendre la lecture',
   'library.unknownAuthor': 'Auteur inconnu',
@@ -248,9 +249,7 @@ export const fr: PartialMessages = {
   'library.allAuthors': 'Tous les auteurs',
   'library.series': 'Série',
   'library.allSeries': 'Toutes les séries',
-  'library.activeAuthorChip': 'Auteur : {author}',
   'library.clearAuthorChipAriaLabel': 'Auteur : {author}, effacer le filtre',
-  'library.activeSeriesChip': 'Série : {series}',
   'library.clearSeriesChipAriaLabel': 'Série : {series}, effacer le filtre',
   'library.clearFilterValue': 'Effacer le filtre {label}',
   'library.filterSelectedAnnouncement': '{label} : {value}',
@@ -265,9 +264,7 @@ export const fr: PartialMessages = {
   'library.chipSort': 'Tri : {sort}',
   'library.removeSortFilter': 'Retirer l’ordre de tri : {sort}',
   'library.chipAuthor': 'Auteur : {author}',
-  'library.removeAuthorFilter': 'Retirer le filtre d’auteur : {author}',
   'library.chipSeries': 'Série : {series}',
-  'library.removeSeriesFilter': 'Retirer le filtre de série : {series}',
   'library.viewAriaLabel': 'Vue de la bibliothèque',
   'library.viewGrid': 'Grille',
   'library.viewList': 'Liste',
@@ -398,9 +395,6 @@ export const fr: PartialMessages = {
   'library.msg.savedPositionChangedResync':
     'La position de lecture enregistrée a changé. Synchronisez à nouveau pour réessayer.',
   'library.msg.markedAsRead': '{title} marqué comme lu.',
-  'library.msg.removedBook': '{title} supprimé de cet appareil.',
-  'library.msg.removeAllConfirmOne': 'Supprimer {count} livre téléchargé de cet appareil ?',
-  'library.msg.removeAllConfirmOther': 'Supprimer {count} livres téléchargés de cet appareil ?',
   'library.msg.removedAllOne': '{count} livre téléchargé supprimé. Kavita n’a pas été modifié.',
   'library.msg.removedAllOther':
     '{count} livres téléchargés supprimés. Kavita n’a pas été modifié.',
@@ -605,10 +599,6 @@ export const fr: PartialMessages = {
   'reader.excursionReturnCountAriaLabel': 'Revenir ({count}) à l’emplacement de lecture précédent',
   'reader.excursionStay': 'Rester',
   'reader.excursionStayAriaLabel': 'Rester sur cette page et enregistrer la position de lecture',
-  'reader.returnToLinkAriaLabel': 'Revenir au lien d’origine',
-  'reader.returnToLink': 'Revenir au lien',
-  'reader.returnToPreviousAriaLabel': 'Revenir à la position de lecture précédente',
-  'reader.returnToPreviousPage': 'Revenir à la page précédente',
   'reader.pageOfProgress': 'Page {page} sur {total} · {progress}',
   'reader.scrubBookProgressAriaLabel': 'Parcourir la progression de lecture du livre',
   'reader.bookProgressAriaLabel': 'Progression de lecture du livre',
@@ -818,8 +808,6 @@ export const fr: PartialMessages = {
   'reader.error.retryDownload': 'Réessayer le téléchargement',
   'reader.error.savedLocationUnavailable':
     'Cet emplacement enregistré n’est plus disponible dans l’EPUB actuel.',
-  'reader.error.linkLocationUnavailable':
-    'L’emplacement avant ce lien n’est plus disponible dans l’EPUB actuel.',
   'reader.error.previousLocationUnavailable':
     'L’emplacement de lecture précédent n’est plus disponible dans l’EPUB actuel.',
   'reader.error.pageDisplayFailed':

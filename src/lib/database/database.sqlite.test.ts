@@ -4324,6 +4324,7 @@ describe('SQLite shelf query plans and diffed batched multi-row persistence', ()
       id: index + 1,
       title: `Reading List ${index + 1}`,
       promoted: index % 2 === 0,
+      ...(index % 3 === 0 ? { remoteItemCount: 5 } : {}),
       items: Array.from({ length: 5 }, (__, itemIndex) => ({
         order: itemIndex,
         seriesId: index * 10 + itemIndex + 1,
@@ -4334,6 +4335,7 @@ describe('SQLite shelf query plans and diffed batched multi-row persistence', ()
       id: index + 1,
       title: `Collection ${index + 1}`,
       promoted: false,
+      ...(index % 2 === 0 ? { remoteItemCount: 3 } : {}),
       seriesIds: [index + 1, index + 2, index + 3],
     }));
 

@@ -3,6 +3,8 @@
 ## Unreleased
 
 - perf: overlap shelf fetches and diff SQLite shelf writes
+- fix: scope library shelves and reading list continuation to EPUB books
+- refactor(i18n): prune orphaned locale keys and update chip tests
 - test: replace obsolete Svelte teardown shims in Library tests
 
 ## 0.5.0

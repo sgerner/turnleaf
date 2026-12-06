@@ -113,7 +113,6 @@ export interface KavitaReadingList {
   title: string;
   promoted: boolean;
   itemCount: number;
-  knownEmpty?: boolean;
 }
 
 export interface KavitaReadingListItem {
@@ -129,5 +128,4 @@ export interface KavitaCollection {
   title: string;
   promoted: boolean;
   itemCount: number;
-  knownEmpty?: boolean;
 }

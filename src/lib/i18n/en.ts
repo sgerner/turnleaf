@@ -153,6 +153,7 @@ export const en = {
   'library.refreshLibraryAriaLabel': 'Refresh library',
   'library.refreshTitle': 'Refresh',
   'library.continueReadingNextVolume': 'Continue reading · Next volume',
+  'library.continueReadingNextInList': 'Continue reading · Next in list',
   'library.downloadToResumeSuffix': '· Download to resume',
   'library.continueReading': 'Continue reading',
   'library.unknownAuthor': 'Unknown author',
@@ -189,9 +190,7 @@ export const en = {
   'library.allAuthors': 'All authors',
   'library.series': 'Series',
   'library.allSeries': 'All series',
-  'library.activeAuthorChip': 'Author: {author}',
   'library.clearAuthorChipAriaLabel': 'Author: {author}, clear filter',
-  'library.activeSeriesChip': 'Series: {series}',
   'library.clearSeriesChipAriaLabel': 'Series: {series}, clear filter',
   'library.clearFilterValue': 'Clear {label} filter',
   'library.filterSelectedAnnouncement': '{label}: {value}',
@@ -206,9 +205,7 @@ export const en = {
   'library.chipSort': 'Sort: {sort}',
   'library.removeSortFilter': 'Remove sort order: {sort}',
   'library.chipAuthor': 'Author: {author}',
-  'library.removeAuthorFilter': 'Remove author filter: {author}',
   'library.chipSeries': 'Series: {series}',
-  'library.removeSeriesFilter': 'Remove series filter: {series}',
   'library.viewAriaLabel': 'Library view',
   'library.viewGrid': 'Grid',
   'library.viewList': 'List',
@@ -329,9 +326,6 @@ export const en = {
   'library.msg.savedPositionChangedResync':
     'The saved reading position changed. Sync again to retry.',
   'library.msg.markedAsRead': '{title} marked as read.',
-  'library.msg.removedBook': '{title} removed from this device.',
-  'library.msg.removeAllConfirmOne': 'Remove {count} downloaded book from this device?',
-  'library.msg.removeAllConfirmOther': 'Remove {count} downloaded books from this device?',
   'library.msg.removedAllOne': 'Removed {count} downloaded book. Kavita was not changed.',
   'library.msg.removedAllOther': 'Removed {count} downloaded books. Kavita was not changed.',
   'library.msg.removedPartialOne':
@@ -537,10 +531,6 @@ export const en = {
   'reader.excursionReturnCountAriaLabel': 'Return ({count}) to previous reading location',
   'reader.excursionStay': 'Stay',
   'reader.excursionStayAriaLabel': 'Stay at this page and save reading position',
-  'reader.returnToLinkAriaLabel': 'Return to link origin',
-  'reader.returnToLink': 'Return to link',
-  'reader.returnToPreviousAriaLabel': 'Return to previous reading position',
-  'reader.returnToPreviousPage': 'Return to previous page',
   'reader.pageOfProgress': 'Page {page} of {total} · {progress}',
   'reader.scrubBookProgressAriaLabel': 'Scrub book reading progress',
   'reader.bookProgressAriaLabel': 'Book reading progress',
@@ -749,8 +739,6 @@ export const en = {
   'reader.error.retryDownload': 'Retry download',
   'reader.error.savedLocationUnavailable':
     'This saved location is no longer available in the current EPUB.',
-  'reader.error.linkLocationUnavailable':
-    'The location before this link is no longer available in the current EPUB.',
   'reader.error.previousLocationUnavailable':
     'The previous reading location is no longer available in the current EPUB.',
   'reader.error.pageDisplayFailed': 'This page could not be displayed. Try reopening the book.',

@@ -13,6 +13,7 @@ import {
 } from './database';
 import {
   computeReadingListBookOrder,
+  deriveShelfCatalog,
   emptyServerShelves,
   getServerShelves,
   saveCollectionShelves,
@@ -247,7 +248,139 @@ describe('offline shelf and co-author persistence', () => {
     ]);
   });
 
-  it('diffs incoming shelf sections against previousSnapshot and preserves omitted sections on partial failures', async () => {
+  it('matches positive chapterId items strictly without pulling unlisted EPUB volumes via series fallback', () => {
+    const books = [
+      makeBook({ id: 'b1', seriesId: 10, chapterId: 101, title: 'Dune' }),
+      makeBook({ id: 'b2', seriesId: 10, chapterId: 102, title: 'Dune Messiah' }),
+      makeBook({ id: 'b3', seriesId: 20, chapterId: 201, title: 'Foundation' }),
+    ];
+
+    const pdfOrDeletedOrderMap = computeReadingListBookOrder(
+      {
+        id: 6,
+        title: 'PDF Special Only',
+        promoted: false,
+        items: [{ order: 0, seriesId: 10, chapterId: 999 }],
+      },
+      books,
+    );
+    expect(pdfOrDeletedOrderMap.size).toBe(0);
+
+    const mixedOrderMap = computeReadingListBookOrder(
+      {
+        id: 7,
+        title: 'Mixed Series And Chapter',
+        promoted: false,
+        items: [
+          { order: 0, seriesId: 10, chapterId: 999 },
+          { order: 1, seriesId: 20, chapterId: 0 },
+        ],
+      },
+      books,
+    );
+    expect([...mixedOrderMap.entries()]).toEqual([['b3', 1]]);
+  });
+
+  it('derives populated custom shelf counts, hides zero-EPUB custom shelves, and persists remoteItemCount', async () => {
+    const books = [
+      makeBook({ id: 'b1', libraryId: 1, seriesId: 10, chapterId: 101, title: 'Dune' }),
+      makeBook({ id: 'b2', libraryId: 1, seriesId: 10, chapterId: 102, title: 'Dune Messiah' }),
+      makeBook({ id: 'b3', libraryId: 2, seriesId: 20, chapterId: 201, title: 'Neuromancer' }),
+    ];
+
+    await saveServerLibraries(server.id, [
+      { id: 1, name: 'Space Opera', type: 2 },
+      { id: 2, name: 'Cyberpunk', type: 2 },
+      { id: 3, name: 'Empty PDFs', type: 2 },
+    ]);
+    await saveReadingListShelves(server.id, [
+      {
+        id: 5,
+        title: 'Mixed List',
+        promoted: false,
+        remoteItemCount: 8,
+        items: [
+          { order: 0, seriesId: 10, chapterId: 101 },
+          { order: 1, seriesId: 10, chapterId: 999 },
+        ],
+      },
+      {
+        id: 6,
+        title: 'Manga Only List',
+        promoted: true,
+        remoteItemCount: 4,
+        items: [],
+      },
+    ]);
+    await saveCollectionShelves(server.id, [
+      {
+        id: 8,
+        title: 'Cyber Classics',
+        promoted: false,
+        remoteItemCount: 3,
+        seriesIds: [20],
+      },
+      {
+        id: 9,
+        title: 'Zero EPUB Collection',
+        promoted: false,
+        remoteItemCount: 0,
+        seriesIds: [],
+      },
+    ]);
+
+    const snapshot = await getServerShelves(server.id);
+    expect(snapshot.readingLists).toEqual([
+      {
+        id: 5,
+        title: 'Mixed List',
+        promoted: false,
+        remoteItemCount: 8,
+        items: [
+          { order: 0, seriesId: 10, chapterId: 101 },
+          { order: 1, seriesId: 10, chapterId: 999 },
+        ],
+      },
+      {
+        id: 6,
+        title: 'Manga Only List',
+        promoted: true,
+        remoteItemCount: 4,
+        items: [],
+      },
+    ]);
+    expect(snapshot.collections).toEqual([
+      {
+        id: 8,
+        title: 'Cyber Classics',
+        promoted: false,
+        remoteItemCount: 3,
+        seriesIds: [20],
+      },
+      {
+        id: 9,
+        title: 'Zero EPUB Collection',
+        promoted: false,
+        remoteItemCount: 0,
+        seriesIds: [],
+      },
+    ]);
+
+    const catalog = deriveShelfCatalog(snapshot, books);
+    expect([...catalog.bookCountByLibraryId.entries()]).toEqual([
+      [1, 2],
+      [2, 1],
+    ]);
+    expect(catalog.distinctBookLibraryIds).toEqual([1, 2]);
+    expect([...(catalog.readingListMemberships.get(5)?.entries() ?? [])]).toEqual([['b1', 0]]);
+    expect(catalog.readingListMemberships.get(6)?.size).toBe(0);
+    expect([...catalog.collectionBookCounts.entries()]).toEqual([
+      [8, 1],
+      [9, 0],
+    ]);
+  });
+
+  it('diffs incoming shelf sections including remoteItemCount against previousSnapshot and preserves omitted sections on partial failures', async () => {
     const updateBrowserSpy = vi.spyOn(databaseModule, 'updateBrowserShelfData');
 
     const initial = await saveServerShelves(
@@ -260,15 +393,20 @@ describe('offline shelf and co-author persistence', () => {
             id: 5,
             title: 'Starter',
             promoted: false,
+            remoteItemCount: 2,
             items: [{ order: 0, seriesId: 10, chapterId: 100 }],
           },
         ],
-        collections: [{ id: 8, title: 'Classics', promoted: true, seriesIds: [10] }],
+        collections: [
+          { id: 8, title: 'Classics', promoted: true, remoteItemCount: 1, seriesIds: [10] },
+        ],
       },
       emptyServerShelves(),
     );
     expect(initial.changed).toBe(true);
     expect(initial.snapshot.wantToReadSynced).toBe(true);
+    expect(initial.snapshot.readingLists[0]?.remoteItemCount).toBe(2);
+    expect(initial.snapshot.collections[0]?.remoteItemCount).toBe(1);
     expect(updateBrowserSpy).toHaveBeenCalledTimes(1);
 
     updateBrowserSpy.mockClear();
@@ -284,15 +422,42 @@ describe('offline shelf and co-author persistence', () => {
             id: 5,
             title: 'Starter',
             promoted: false,
+            remoteItemCount: 2,
             items: [{ order: 0, seriesId: 10, chapterId: 100 }],
           },
         ],
-        collections: [{ id: 8, title: 'Classics', promoted: true, seriesIds: [10] }],
+        collections: [
+          { id: 8, title: 'Classics', promoted: true, remoteItemCount: 1, seriesIds: [10] },
+        ],
       },
       initial.snapshot,
     );
     expect(second.changed).toBe(false);
     expect(updateBrowserSpy).not.toHaveBeenCalled();
+
+    // Updating remoteItemCount (e.g. non-EPUB items added/removed remotely) persists the new count
+    const countUpdated = await saveServerShelves(
+      server.id,
+      {
+        libraries: [{ id: 1, name: 'Fiction', type: 2 }],
+        wantToReadSeriesIds: [],
+        readingLists: [
+          {
+            id: 5,
+            title: 'Starter',
+            promoted: false,
+            remoteItemCount: 4,
+            items: [{ order: 0, seriesId: 10, chapterId: 100 }],
+          },
+        ],
+        collections: [
+          { id: 8, title: 'Classics', promoted: true, remoteItemCount: 1, seriesIds: [10] },
+        ],
+      },
+      initial.snapshot,
+    );
+    expect(countUpdated.changed).toBe(true);
+    expect(updateBrowserSpy).toHaveBeenCalledTimes(1);
 
     // Partial failure (readingLists and collections undefined) keeps prior sections intact
     const partialFallback = await saveServerShelves(
@@ -301,12 +466,12 @@ describe('offline shelf and co-author persistence', () => {
         libraries: [{ id: 1, name: 'Fiction', type: 2 }],
         wantToReadSeriesIds: [10],
       },
-      initial.snapshot,
+      countUpdated.snapshot,
     );
     expect(partialFallback.changed).toBe(true);
     expect(partialFallback.snapshot.wantToReadSeriesIds).toEqual([10]);
-    expect(partialFallback.snapshot.readingLists).toEqual(initial.snapshot.readingLists);
-    expect(partialFallback.snapshot.collections).toEqual(initial.snapshot.collections);
+    expect(partialFallback.snapshot.readingLists).toEqual(countUpdated.snapshot.readingLists);
+    expect(partialFallback.snapshot.collections).toEqual(countUpdated.snapshot.collections);
     expect(await getServerShelves(server.id)).toEqual(partialFallback.snapshot);
   });
 });
