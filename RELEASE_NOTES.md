@@ -4,6 +4,7 @@
 
 - test: keep Android reading journey mid-chapter checkpoint before final page
 - Complete linear EPUBs automatically on final linear pages
+- ci: harden AST checks in workflow linters
 
 ## 0.6.0
 
